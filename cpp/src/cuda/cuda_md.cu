@@ -151,7 +151,7 @@ __global__ void __launch_bounds__(kBlock) k_md_com_sub(int64_t n, const double* 
 __device__ void finish_pre(const MdPreArgs& a, int64_t slot, int64_t s, double mx, int bad, double* red_b,
                            int* is_last) {
   const int tid = threadIdx.x;
-  auto block_max = [&](double m) {
+  auto reduce_bound = [&](double m) {
     for (int o = 16; o > 0; o >>= 1) m = max_nan(m, __shfl_xor_sync(0xffffffffu, m, o));
     if ((tid & 31) == 0) red_b[tid >> 5] = m;
     __syncthreads();
@@ -160,7 +160,7 @@ __device__ void finish_pre(const MdPreArgs& a, int64_t slot, int64_t s, double m
     return m;  // (thread 0)
   };
   double* bounds = P<double>(a.scratch);
-  mx = block_max(mx);
+  mx = reduce_bound(mx);
   const int any_bad = __syncthreads_or(bad);
   if (tid == 0) {
     bounds[2 * s] = mx;
@@ -177,7 +177,7 @@ __device__ void finish_pre(const MdPreArgs& a, int64_t slot, int64_t s, double m
     m = max_nan(m, P<const volatile double>(a.scratch)[2 * j]);
     b |= P<const volatile double>(a.scratch)[2 * j + 1] > 0.0;
   }
-  m = block_max(m);
+  m = reduce_bound(m);
   b = __syncthreads_or(b);
   if (tid) return;
   double* chk = P<double>(a.chk) + 2 * slot;
@@ -520,16 +520,16 @@ void cuda_md_pre(const MdPreArgs& a, uintptr_t stream) {
   check_launch("pre");
 }
 
-void cuda_md_pre_split(const MdPreArgs& a, int blocks, uintptr_t stream) {
-  if (blocks < 1 || blocks > a.n_atoms || a.n_systems != 1 ||
-      (a.langevin && blocks != (a.n_atoms + kBlock - 1) / kBlock))
+void cuda_md_pre_split(const MdPreArgs& a, int num_blocks, uintptr_t stream) {
+  if (num_blocks < 1 || num_blocks > a.n_atoms || a.n_systems != 1 ||
+      (a.langevin && num_blocks != (a.n_atoms + kBlock - 1) / kBlock))
     throw std::invalid_argument("split MD pre-step requires one system, with Langevin noise in blocks of 256 atoms");
   const auto st = reinterpret_cast<cudaStream_t>(stream);
   if (a.langevin) {
-    k_md_noise<<<blocks, kBlock, 0, st>>>(a);
-    k_md_drift<<<blocks, kBlock, 0, st>>>(a);
+    k_md_noise<<<num_blocks, kBlock, 0, st>>>(a);
+    k_md_drift<<<num_blocks, kBlock, 0, st>>>(a);
   } else {
-    k_md_pre<true><<<blocks, kBlock, 0, st>>>(a);
+    k_md_pre<true><<<num_blocks, kBlock, 0, st>>>(a);
   }
   check_launch("pre split");
 }

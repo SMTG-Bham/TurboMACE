@@ -14,7 +14,7 @@ from bench import suite
 from bench.cuda_simulation import initial
 from bench.cuda_workloads import Case, CELLS
 
-DYNAMICS = ("nve", "nvt", "npt")
+DYNAMICS = ("nve", "nvt", "nvt_langevin", "npt")
 POLICIES = (*DYNAMICS, "fire", "cell_fire", "lbfgs", "cell_lbfgs")
 
 
@@ -26,9 +26,10 @@ def workflow(model, args):
     case = Case(args.system, args.atoms, "simulation", "nve" if md else "fire", batch=args.batch)
     atoms, digest, temp, dt = initial(case)
     if md:
-        ensemble = {"nve": NVE(), "nvt": NVT(Bussi()), "npt": NPT(Langevin(), CRescale())}
-        driver = MD(model, ensemble=ensemble[args.policy], timestep=dt, fix_com=False, seed=53,
-                    log_interval=1, noise="hash", max_atoms=args.max_atoms)
+        ensemble = {"nve": NVE(), "nvt": NVT(Bussi()), "nvt_langevin": NVT(Langevin()),
+                    "npt": NPT(Langevin(), CRescale())}
+        driver = MD(model, ensemble=ensemble[args.policy], timestep=dt, fix_com=args.fix_com, seed=53,
+                    log_interval=1, noise=args.noise, max_atoms=args.max_atoms)
         options = {"temperature": temp}
     else:
         opt = LBFGS() if args.policy.endswith("lbfgs") else FIRE()
@@ -41,7 +42,8 @@ def workflow(model, args):
 
     return run, dict(policy=args.policy, system=args.system, atoms_per_system=args.atoms,
                      systems=args.batch, steps=args.steps, max_atoms=args.max_atoms, fixture_sha256=digest,
-                     temperature_K=temp if md else None, timestep_fs=dt if md else None)
+                     temperature_K=temp if md else None, timestep_fs=dt if md else None,
+                     fix_com=args.fix_com if md else None, noise=args.noise if md else None)
 
 
 def validate(model, results, args):
@@ -56,6 +58,16 @@ def validate(model, results, args):
     expected = load(model.program, device="cpu", precision="fp64", radial="exact").compute(frames, stress=stress)
     case = dict(precision=args.precision, radial=args.radial, outputs="efs" if stress else "ef")
     return suite._accuracy(actual, expected, frames, case, "final frames, TurboMACE CPU fp64 exact radial")
+
+
+def graph_usage(counters):
+    """Distinguish deliberate eager controls, replay and capture fallback."""
+    replay = all(c["graph_captures"] and c["graph_steps"] and not c["graph_fallbacks"] for c in counters)
+    fused = replay and all(c["fused_pre_steps"] == c["graph_steps"]
+                           and c["fused_post_steps"] == c["graph_post_steps"] > 0 for c in counters)
+    return dict(replayed_every_run=replay, fused_every_replay=fused,
+                chunks_every_run=all(c["graph_chunks"] > 0 for c in counters),
+                discarded_steps=sum(c["graph_undone_steps"] for c in counters))
 
 
 def measure(args):
@@ -114,6 +126,7 @@ def measure(args):
                timing=timing, memory=memory, counters_including_cold=counters, final_eV_per_atom=energy,
                accuracy=accuracy, repeat_final_energy_equal=all(row == energy[0] for row in energy[1:]))
     if args.policy in DYNAMICS:
+        out["step_graph"] = graph_usage(counters)
         out["mean_temperature_K"] = [float(np.mean(r.log["temperature"][1:])) for r in results]
     if args.policy == "nve":
         out["max_energy_excursion_eV_per_atom"] = [
@@ -134,8 +147,19 @@ def main():
     parser.add_argument("--radial", choices=("spline", "exact"), default="spline")
     parser.add_argument("--steps", type=int, default=32)
     parser.add_argument("--samples", type=int, default=3)
+    parser.add_argument("--fix-com", action="store_true", help="remove centre-of-mass motion in MD")
+    parser.add_argument("--noise", choices=("hash", "torch"), default="hash")
+    parser.add_argument("--require-fused", action="store_true",
+                        help="require both native halves on every replay, including the cold run")
+    parser.add_argument("--require-graph", action="store_true",
+                        help="fail unless every run used captured integrator graphs without fallback")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
+    if args.require_fused and (args.device == "cpu" or not (
+            args.policy == "nve" or (args.policy == "nvt_langevin" and args.noise == "torch"))):
+        parser.error("--require-fused needs AMD and nve or nvt_langevin with --noise torch")
+    if args.require_graph and (args.policy not in DYNAMICS or args.device == "cpu"):
+        parser.error("--require-graph needs a dynamics policy and an AMD device")
     if args.device != "cpu" and not args.device.isdecimal():
         parser.error("--device requires a nonnegative card index or cpu")
     if min(args.steps, args.samples, args.batch) < 1 or (args.max_atoms is not None and args.max_atoms < 1):
@@ -148,6 +172,10 @@ def main():
     args.output.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
     if not report["accuracy"]["passed"]:
         raise SystemExit("final-frame accuracy check failed")
+    if args.require_fused and not report["step_graph"]["fused_every_replay"]:
+        raise SystemExit("both fused integrator halves were required on every replay")
+    if args.require_graph and not report["step_graph"]["replayed_every_run"]:
+        raise SystemExit("requested step replay was absent or fell back to eager execution")
 
 
 if __name__ == "__main__":

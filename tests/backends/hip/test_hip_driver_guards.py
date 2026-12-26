@@ -29,7 +29,10 @@ def test_capture_padding_and_native_com_are_off(monkeypatch):
     x = torch.ones(3).as_subclass(DeviceView)
     assert _graphed.graphed(lambda value: value)(x) is x
     assert not _graphed.padding_on(x)
+    monkeypatch.delenv("TM_HIP_MD_FUSED", raising=False)
     batch = object.__new__(driver._Batch)
+    batch.md_backend = driver.md_backend(torch.device("cuda", 0))
+    assert batch.md_backend is None
     batch.com_mask, batch.pos, batch.real = None, x, torch.float64
     monkeypatch.setattr(driver._Batch, "segments", SimpleNamespace(offsets=x, perm=None))
     monkeypatch.setattr(driver.MDState, "remove_com_velocity", lambda self: "tensor")

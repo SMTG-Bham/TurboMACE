@@ -35,7 +35,7 @@ struct MdPreArgs {
 };
 
 // One system over several blocks. With Langevin noise a block takes 256 atoms (two launches, the bits of cuda_md_pre).
-void cuda_md_pre_split(const MdPreArgs& a, int blocks, uintptr_t stream);
+void cuda_md_pre_split(const MdPreArgs& a, int num_blocks, uintptr_t stream);
 void cuda_md_pre(const MdPreArgs& a, uintptr_t stream);
 // Subtract each system's centre-of-mass velocity, to the bit as cuda_md_pre does after the noise.
 void cuda_md_com(int64_t n_systems, uintptr_t offsets, uintptr_t mass, uintptr_t total_mass, uintptr_t vel,

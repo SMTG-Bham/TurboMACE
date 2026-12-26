@@ -14,6 +14,7 @@
 #include "turbomace/cuda_engine.hpp"
 #include "turbomace/cuda_preload.hpp"
 #include "turbomace/cuda_md.hpp"
+#include "md_args_binding.hpp"
 #include "turbomace/cuda_relax.hpp"
 #include "turbomace/cuda_neighbors.hpp"
 #include "turbomace/nl_table.hpp"
@@ -907,35 +908,7 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
   });
 
   // fused integrator halves of the MD step graphs (turbomace.md._stepgraph, TM_MD_FUSED)
-  nb::class_<MdPreArgs>(m, "MdPreArgs")
-      .def("__init__", [](MdPreArgs* p) { new (p) MdPreArgs{}; })
-      .def_rw("n_atoms", &MdPreArgs::n_atoms)
-      .def_rw("n_systems", &MdPreArgs::n_systems)
-      .def_rw("blob_numel", &MdPreArgs::blob_numel)
-      .def_rw("has_w", &MdPreArgs::has_w)
-      .def_rw("langevin", &MdPreArgs::langevin)
-      .def_rw("fix_com", &MdPreArgs::fix_com)
-      .def_rw("half", &MdPreArgs::half)
-      .def_rw("dt", &MdPreArgs::dt)
-      .def_rw("c1", &MdPreArgs::c1)
-      .def_rw("offsets", &MdPreArgs::offsets)
-      .def_rw("pos", &MdPreArgs::pos)
-      .def_rw("vel", &MdPreArgs::vel)
-      .def_rw("forces", &MdPreArgs::forces)
-      .def_rw("energy", &MdPreArgs::energy)
-      .def_rw("virial", &MdPreArgs::virial)
-      .def_rw("ring", &MdPreArgs::ring)
-      .def_rw("slot", &MdPreArgs::slot)
-      .def_rw("inv_mass", &MdPreArgs::inv_mass)
-      .def_rw("mass", &MdPreArgs::mass)
-      .def_rw("total_mass", &MdPreArgs::total_mass)
-      .def_rw("sigma", &MdPreArgs::sigma)
-      .def_rw("noise", &MdPreArgs::noise)
-      .def_rw("anchor", &MdPreArgs::anchor)
-      .def_rw("extra", &MdPreArgs::extra)
-      .def_rw("chk", &MdPreArgs::chk)
-      .def_rw("scratch", &MdPreArgs::scratch)
-      .def_rw("ticket", &MdPreArgs::ticket);
+  bind_md_pre_args<MdPreArgs>(m);
   m.def("md_pre_split", &cuda_md_pre_split);
   m.def("_cuda_cv_rotation", &cuda_cv_rotation);
   m.def("_cuda_cv_images", &cuda_cv_images);

@@ -46,7 +46,7 @@ def test_generated_engine_has_no_nvidia_execution_paths(tmp_path, translator):
     assert "E.gemm(" in node and "lsm::" not in node
     assert "k_conv_bwd_send_blk" in (tmp_path / "hip_conv.hip").read_text()
     manifest = json.loads((tmp_path / "source-manifest.json").read_text())
-    assert len(manifest) == len(translator.STAGES) * 2 + 6
+    assert len(manifest) == len(translator.STAGES) * 2 + 9
     assert "cpp/src/cuda/cuda_neighbors.cu" in manifest
     assert all(len(value) == 64 for value in manifest.values())
 
@@ -804,6 +804,20 @@ def test_neighbor_buffers_and_logical_lane_order(tmp_path, translator):
     assert "supports_pair_buffer" not in source and "k_nl_prep_small" not in source
     run_native_test(tmp_path, "hip_neighbor_buffers_test.cpp", flags=("-Wall", "-Wextra", "-Werror"),
                     includes=(tmp_path, "tests/native/hip_stub", "cpp/src/hip", "cpp/include"))
+
+
+def test_generated_md_on_host(tmp_path, translator):
+    """Run both integrator halves with real block barriers and a logical 32-lane shuffle on the host."""
+    from support.process_helpers import run_native_test
+
+    translator.generate(ROOT, tmp_path)
+    source = (tmp_path / "hip_md.hip").read_text()
+    assert source.count("hip_detail::subgroup::shuffle_xor32(") == 3
+    assert "hipcub::DeviceSegmentedReduce::Reduce(" in source
+    kernels = source[source.index("__global__ void k_md_begin"):source.index("// A failed launch")]
+    (tmp_path / "generated-md.hpp").write_text(kernels)
+    run_native_test(tmp_path, "hip_md_host.cpp", includes=(tmp_path,),
+                    flags=("-O2", "-pthread", "-ffp-contract=off"))
 
 
 def test_generated_neighbor_search_on_host(tmp_path, translator, monkeypatch):

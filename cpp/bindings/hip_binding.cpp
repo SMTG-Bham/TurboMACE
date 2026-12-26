@@ -2,6 +2,8 @@
 #include <nanobind/stl/string.h>
 
 #include "turbomace/hip_runtime.hpp"
+#include "turbomace/hip_native_md.hpp"
+#include "md_args_binding.hpp"
 #include "turbomace_build_info.h"
 #include "../src/hip/hip_errors.hpp"
 #include "../src/hip/hip_memory.hpp"
@@ -27,6 +29,22 @@ NB_MODULE(_hip, m) {
   m.attr("has_caller_streams") = true;
   nb::exception<turbomace::hip_detail::OutOfMemory>(m, "OutOfMemoryError", PyExc_RuntimeError);
   bind_hip_engines(m);
+  m.attr("has_experimental_md") = true;
+  turbomace::bind_md_pre_args<turbomace::HipMdPreArgs>(m);
+  m.def("md_pre", &turbomace::hip_md_pre);
+  m.def("md_pre_split", &turbomace::hip_md_pre_split);
+  m.def("md_post", &turbomace::hip_md_post);
+  m.def("md_begin", &turbomace::hip_md_begin);
+  m.def("md_com", &turbomace::hip_md_com);
+  m.def("md_com_split", &turbomace::hip_md_com_split);
+  m.def("md_flags", &turbomace::hip_md_flags);
+  m.def("md_status", &turbomace::hip_md_status);
+  m.def("md_twice_ke", &turbomace::hip_md_twice_ke);
+  m.def("md_sum", &turbomace::hip_md_sum);
+  m.def("md_log", &turbomace::hip_md_log);
+  m.def("_md_stretch", &turbomace::hip_md_stretch);
+  m.def("_hip_cv_images", &turbomace::hip_cv_images);
+  m.def("_hip_cv_rotation", &turbomace::hip_cv_rotation);
   m.attr("has_experimental_neighbors") = true;
   m.def("_nl_assign", &turbomace::hip_detail::neighbor_assign, nb::call_guard<nb::gil_scoped_release>());
   m.def("_nl_pairs", &turbomace::hip_detail::neighbor_pairs, nb::call_guard<nb::gil_scoped_release>());
