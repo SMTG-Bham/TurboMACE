@@ -323,6 +323,16 @@ continued = simulation.run(
 
 Reuse the same `MD` object, or one with the same seed, timestep, ensemble and `structure_ids`. With `noise="hash"`, the stateless thermostats (`Langevin`, `Bussi`, `Berendsen`, `Andersen` and `GJF`) reproduce one unbroken run to rounding (bit for bit on CUDA only with `TM_DETERMINISTIC=1`; see [Accuracy](../accuracy.md)). With `noise="torch"`, the random stream restarts on each call and repeats the first call's noise. Nosé–Hoover chains, barostat momenta and Monte Carlo step sizes restart with each call. `first_step` is unavailable with replica exchange and with `domains`; a `domains` run continues from its checkpoints instead (see [Simulate very large systems](large-systems.md)).
 
+## Check a force split for liquids
+
+The CPU benchmark `turbomace bench liquid-mts` fits a short-range pair
+potential to forces and their changes on saved trajectories. It checks
+the residual on independent trajectories and can test symmetric
+residual kicks against full Verlet at the same masses.
+[Water and aluminium measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/liquid-mts-cpu-2026-12-26.md)
+show the cost of generating the fit, and where energy drift or
+resonance rules out longer steps. This is an experimental benchmark.
+
 ## Opt-in quartic NVE
 
 Use {py:class}`turbomace.md.QuarticNVE` for an equilibrated, fixed-cell diamond crystal.
