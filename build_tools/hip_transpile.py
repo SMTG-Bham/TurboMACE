@@ -364,6 +364,7 @@ template <class Impl> void CudaEngineT<Impl>::set_host_offload(int mode) {""")
                       '  m["rtc_add_memory_hits"] = E.rtc_add_context ? E.rtc_add_context->memory_hits.load() : 0;\n'
                       '  m["rtc_add_launches"] = E.rtc_add_context ? E.rtc_add_context->launches.load() : 0;\n'
                       '  m["rtc_add_fallbacks"] = E.rtc_add_context ? E.rtc_add_context->fallbacks.load() : 0;\n'
+                      '  m["hip_conv_ops"] = std::count_if(E.ops.begin(), E.ops.end(), [](const auto& op) { return op->tag == "conv"; });\n'
                       '  E.rtc_conv_buffer.report(m, "rtc_conv_buffer");\n'
                       '  m["hip_conv_buffer_parts"] = E.hip_conv_buffer_parts;\n'
                       '  m["hip_gh_gathers"] = E.hip_gh_gathers;\n'

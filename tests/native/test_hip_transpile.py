@@ -428,6 +428,7 @@ def test_hiprtc_convolution_shares_the_weight_view_and_disables_capture(tmp_path
     assert "!hip_detail::rtc::conv_recv_enabled() && !E.rtc_conv_recv.tried" in engine
     assert 'E.rtc_conv_recv.report(m, "rtc_conv_recv")' in engine
     assert 'E.rtc_conv_buffer.report(m, "rtc_conv_buffer")' in engine
+    assert 'm["hip_conv_ops"] = std::count_if(E.ops.begin()' in engine
     assert "hip_detail::plan_conv_buffer<fp>(E, N, Ne, grads)" in engine
     allocation = engine.split("if (E.gh_active && !E.gh_edge.p)", 1)[1].split("E.stale_graph()", 1)[0]
     assert allocation.index("check_prior_error") < allocation.index("try {") < allocation.index("ensure_exact")

@@ -24,7 +24,7 @@ class ConvKernels {
       const auto p = detail::pack_conv_schedule<Real>(op.host);
       threads_ = conv::block_threads(op.host);
       slabs_ = unsigned((op.host.C + threads_ - 1) / threads_);
-      const int outputs = conv::partition_size(std::getenv("TM_HIP_CONV_OUTPUTS"), 32, 16);
+      const int outputs = conv::partition_size(std::getenv("TM_HIP_CONV_OUTPUTS"), 64, 16);
       if (p.nco > 32 * outputs) throw std::invalid_argument("too many HIPRTC forward parts");
       Kernels staged;
       for (int first = 0; first < p.nco; first += outputs) {

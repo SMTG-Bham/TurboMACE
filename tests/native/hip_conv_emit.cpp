@@ -40,6 +40,7 @@ template <class Real> void emit(int c) {
   namespace src = turbomace::hip_detail::rtc::conv;
   assert(src::partition_size(nullptr,32,16) == 16 && src::partition_size("",32,16) == 16);
   assert(src::partition_size("32",32,16) == 32 && src::partition_size("1",32,16) == 1);
+  assert(src::partition_size("64",64,16) == 64);
   for (const char* invalid : {"-1","0","2x","+3"," 4","33","9999999999999999999999999"}) {
     bool rejected = false;
     try { (void)src::partition_size(invalid,32,16); }

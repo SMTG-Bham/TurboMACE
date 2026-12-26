@@ -71,7 +71,7 @@ void validate(const Host& host) {
 template <class Real, class Host>
 std::string forward(const Host& host, const detail::PackedConvSchedule<Real>& p,
                     const char* math, Layout layout, int first, int last) {
-  if (first < 0 || first >= last || last > p.nco || last - first > 32)
+  if (first < 0 || first >= last || last > p.nco || last - first > 64)
     throw std::invalid_argument("invalid HIPRTC forward output range");
   std::vector<int> tptr{0}, harmonic;
   std::vector<Real> coefficient;
