@@ -749,6 +749,13 @@ kept), so the difference is what keeping the graph costs. `--cases` loads only t
 [15 December baseline](baselines/readout-sweeps-2026-12-15.md) and the
 [19 December memory baseline](baselines/readout-sweeps-memory-2026-12-19-rtx4080.md).
 
+Use `--mixed --cases mixed --frames 24 --batch-sizes 6 --timed --seed-block 4`
+to time blocks on mixed-size structures, including the cost of choosing a
+direction. Repeat with `--seed-block 1` for the scalar baseline. On CUDA
+add `--capture` to record derivatives separately for each batch. The JSON
+report includes pilot estimates, recording times and the largest differences
+in force and stress derivatives.
+
 `turbomace bench readout-stability MODEL.tmace DATA_DIR` takes `readout-ridge`'s fits away from their data: the
 penalty sweep, the fitted correction on test frames stretched ×1.5 and ×2, and Langevin NVT at 500 and 1000 K (bonds
 checked with hysteresis) and NVE for the base model, the selected fit and two stronger penalties. See the

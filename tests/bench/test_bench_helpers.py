@@ -471,3 +471,36 @@ def test_training_shape_plan_only_needs_the_host_training_split(tmp_path, monkey
     row, = result["rows"]
     assert row["hits"] == 5 and row["recordings"] == row["unique_shapes"] == 1
     assert row["padded_edges"] == row["edges"] == 24 and not row["evictions"]
+
+
+def test_mixed_readout_sweeps_and_selection_report(tmp_path, monkeypatch):
+    import json
+    import numpy as np
+    from bench import readout_sweeps as bench
+    from turbomace import readout_fit
+    from turbomace.program import Program
+
+    for name, n in zip(("ethanol", "malonaldehyde", "uracil"), (9, 9, 12)):
+        np.savez(tmp_path / f"rmd17_{name}_train_01.npz", nuclear_charges=np.ones(n, dtype=int),
+                 coords=np.zeros((192, n, 3)))
+    calls = []
+
+    def features(program, structures, *, orientation="auto", **kw):
+        assert kw["batch_size"] == 3 and kw["seed_block"] == 4 and not kw["capture"]
+        assert [len(s) for s in structures] == [9, 9, 12]
+        calls.append(orientation)
+        return types.SimpleNamespace(phi=np.ones((3, 7)), jac=np.ones((90, 7)), sjac=None, record_seconds=0.,
+                                     orientation={"weights": 1, "coordinates": 0},
+                                     sweep_timings=[{"direction": "weights"}])
+
+    monkeypatch.setattr(readout_fit, "readout_features", features)
+    monkeypatch.setattr(Program, "load", lambda path: object())
+    path = tmp_path / "rows.json"
+    bench.main(["test", str(tmp_path), "--mixed", "--cases", "mixed", "--timed", "--frames", "3",
+                "--batch-sizes", "3", "--repeats", "1", "--seed-block", "4", "--json", str(path)])
+    row, = json.loads(path.read_text())["rows"]
+    assert row["sweeps_coordinates"] == 36 and row["sweeps_weights"] == 7
+    assert row["timed_pilots"] == [{"direction": "weights"}] and row["timed_jac_max_abs_diff"] == 0.
+    assert calls.count("timed") == 2 and calls.count("weights") == calls.count("coordinates") == 2
+    with pytest.raises(SystemExit):
+        bench.main(["test", str(tmp_path), "--capture"])
