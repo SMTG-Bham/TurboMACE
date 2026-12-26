@@ -333,8 +333,19 @@ def test_resident_polar_system_inputs_and_readback(resident_standin):
     with pytest.raises(ValueError, match="finite"):
         resident.compute(*args, host_cells=cell, pbc=[True, True, False], total_charges=[np.nan])
     assert not inputs and model.engine.calls is None
+    field = device(torch.tensor([.1, -.2, .3], dtype=torch.float64))
+    with pytest.raises(ValueError, match="resident polar input must be a contiguous"):
+        resident.compute(*args, host_cells=cell, pbc=[True, True, False],
+                         external_fields=device(torch.zeros(6, dtype=torch.float64)[::2]))
+    # Reject a scalar energy output inside the field buffer before the
+    # system input setter can replace engine state.
+    storage = device(torch.zeros(3, dtype=torch.float64))
+    out = (storage[1:2], device(torch.zeros_like(x)), device(torch.zeros((1, 3, 3), dtype=torch.float64)))
+    with pytest.raises(ValueError, match="must not overlap"):
+        resident.compute(*args[:-1], out, host_cells=cell, pbc=[True, True, False], external_fields=storage)
+    assert not inputs and model.engine.calls is None
     result = resident.compute(*args, host_cells=cell, pbc=[True, True, False],
-                              total_charges=[1.], total_spins=[2.], external_fields=[.1, -.2, .3])
+                              total_charges=[1.], total_spins=[2.], external_fields=field)
     assert inputs[0][0] == 1
     for actual, expected in zip(inputs[0][1:], (cell.ravel(), [1., 1., 0.], [1.], [2.], [.1, -.2, .3])):
         np.testing.assert_equal(actual, expected)
