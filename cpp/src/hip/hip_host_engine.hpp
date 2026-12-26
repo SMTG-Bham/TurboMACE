@@ -321,19 +321,7 @@ class HostEngine {
 
   void set_owned_rows(int64_t owned, int64_t total) {
     auto lock = resident.lock();
-    if (halo.active()) throw std::runtime_error("clear the HIP halo before changing owned rows");
-    if (!(owned == -1 && total == -1) && (owned < 0 || owned > total || total > INT32_MAX))
-      throw std::invalid_argument("HIP owned rows require 0 <= owned <= total <= INT32_MAX or (-1, -1)");
-    if (owned_rows == owned && owned_total == total) return;
-    DeviceGuard guard(device);
-    resident.finish();
-    native->set_owned_rows(owned, total);
-    owned_rows = owned;
-    owned_total = total;
-    // The permutation changes when the owned prefix changes, even at the same public graph version.
-    graph_kind = 0;
-    prepared_serial = prepared_version = host_topology_serial = -1;
-    output_rows = -1;
+    change_ownership(owned, total);
   }
 
   void set_halo(const std::vector<int64_t>& send_off, uintptr_t send_idx, const std::vector<int64_t>& recv_off,
@@ -405,7 +393,7 @@ class HostEngine {
                const int32_t* sn, const int32_t* rc, const double* sh, int64_t version, bool want_forces,
                bool want_virial, double* en, double* fo, double* vi, double* ne) {
     auto lock = resident.lock();
-    if (owned_rows >= 0) throw std::runtime_error("clear HIP owned rows before host-array inference");
+    if (owned_rows >= 0) change_ownership(-1, -1);
     const auto previous_topology_serial = host_topology_serial;
     host_topology_serial = -1;  // Every exceptional exit fails closed, including validation.
     begin_call(S);
@@ -576,7 +564,8 @@ class HostEngine {
     DeviceGuard guard(device);
     auto stream = resident.caller(stream_ptr);
     const bool owned = cells && !sn && !rc && !shifts;
-    if (owned_rows >= 0 && (!owned || (owned_rows < owned_total && !halo.active())))
+    if (owned_rows >= 0 && !owned) change_ownership(-1, -1);
+    if (owned_rows >= 0 && owned_rows < owned_total && !halo.active())
       throw std::invalid_argument("HIP domain inference requires its prepared graph and halo");
     if (owned && (prepared_version != version || prepared_serial != graph_serial || graph_kind != 3 ||
                   N != graph_n || E != graph_e || S != graph_s))
@@ -634,6 +623,24 @@ class HostEngine {
   }
 
  private:
+  // A non-domain call can replace an idle domain graph between evaluations.
+  // The caller holds the resident lock, including during setup and teardown.
+  void change_ownership(int64_t owned, int64_t total) {
+    if (halo.active()) throw std::runtime_error("clear the HIP halo before changing owned rows");
+    if (!(owned == -1 && total == -1) && (owned < 0 || owned > total || total > INT32_MAX))
+      throw std::invalid_argument("HIP owned rows require 0 <= owned <= total <= INT32_MAX or (-1, -1)");
+    if (owned_rows == owned && owned_total == total) return;
+    DeviceGuard guard(device);
+    resident.finish();
+    native->set_owned_rows(owned, total);
+    owned_rows = owned;
+    owned_total = total;
+    // The permutation changes when the owned prefix changes, even at the same public graph version.
+    graph_kind = 0;
+    prepared_serial = prepared_version = host_topology_serial = -1;
+    output_rows = -1;
+  }
+
   // A plan setter can drop captured work or invalidate the addresses of arena values.
   // Wait for borrowed streams under the same per-engine lock as compute_ptr.
   template <class T>

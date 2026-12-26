@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import math
 import numpy as np
 import torch
@@ -35,10 +36,20 @@ def _device(model=None):
 
     if getattr(model, "halo_host", False) or getattr(getattr(model, "model", None), "halo_host", False):
         return torch.device("cpu")
+    loaded = model if hasattr(model, "compute_torch") else getattr(model, "model", None)
+    if getattr(loaded, "is_hip", False):
+        from ._hip import tensor_device
+
+        return tensor_device(loaded)
     if hasattr(model, "compute_torch"):
         asked = getattr(model, "device", None)
     else:
         asked = (getattr(model, "_options", None) or {}).get("device")
+    if asked is not None and (str(asked).partition(":")[0] == "hip" or
+                              (torch.version.hip and str(asked).partition(":")[0] == "cuda")):
+        from ._hip import rank_device
+
+        return rank_device(asked)
     if (asked is not None and str(asked).split(":")[0] == "cpu") or cpu_ranks():
         return torch.device("cpu")
     if not torch.cuda.is_available():
@@ -57,6 +68,11 @@ def _model(model, dev, precision="fp64", **load_options):
             raise ValueError("domains= does not run Metal models: CUDA, or the CPU (one gloo process per domain)")
         if getattr(model, "halo_host", False):  # Gaudi (#178): host tensors, the model reaches its card itself
             pass
+        elif getattr(model, "is_hip", False):
+            from ._hip import tensor_device
+
+            if tensor_device(model) != torch.device(dev):
+                raise ValueError("HIP domain model and rank tensors must use the same device")
         elif torch.device(dev).type == "cpu":
             if str(getattr(model, "device", "")).split(":")[0] != "cpu":
                 raise ValueError("CPU ranks need a CPU model (load(..., device='cpu'))")
@@ -67,6 +83,11 @@ def _model(model, dev, precision="fp64", **load_options):
         return model
     from ..model import load
 
+    kind = str(dev).partition(":")[0]
+    if kind == "hip" or (kind == "cuda" and torch.version.hip):
+        from ._hip import rank_device
+
+        dev = f"hip:{rank_device(dev).index}"
     return load(str(model), device=str(dev), precision=precision or "fp64", **load_options)
 
 
@@ -190,14 +211,19 @@ def setup(
     from .._batching import _structure_list
 
     _require_dist()
-    dev = _device(model)  # a simulation configuration: its options, or the Gaudi model it holds
     comm = Comm()
     from .._simulation import _SimulationConfig
+    from ._hip import collective_setup
 
-    if isinstance(model, _SimulationConfig):
-        model = model._resolve_model(dev)
-    tm = _model(model, dev)
-    dev = torch.device("cpu") if getattr(tm, "halo_host", False) else torch.device(tm.device)
+    # A rank-local load failure must be visible before any peer starts migration.
+    check = torch.version.hip and comm.backend == "gloo"
+    with collective_setup(comm, "simulation setup") if check else contextlib.nullcontext():
+        dev = _device(model)
+        if isinstance(model, _SimulationConfig):
+            model = model._resolve_model(dev)
+        tm = _model(model, dev)
+        if not getattr(tm, "is_hip", False):
+            dev = torch.device("cpu") if getattr(tm, "halo_host", False) else torch.device(tm.device)
     at = None
     step0 = 0
     resumed = _resume(resume_dir, comm, tm, skin, dev) if resume_dir is not None else None

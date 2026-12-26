@@ -131,6 +131,10 @@ void test_halo() {
     e.compute_ptr(4, 0, 1, uintptr_t(xyz.p), uintptr_t(index.p), uintptr_t(index.p), 0, 0, 0,
                   23, false, false, out, 0, 0, 0, uintptr_t(first.handle), uintptr_t(cells.p));
   };
+  auto ordinary = [&] {
+    e.compute_ptr(4, 0, 1, uintptr_t(xyz.p), uintptr_t(index.p), uintptr_t(index.p), 0, 0, 0,
+                  24, false, false, uintptr_t(energy.p), 0, 0, 0, uintptr_t(first.handle));
+  };
   std::vector<int64_t> so{0, 1, 2}, ro{0, 1, 2};
   sent.p[0] = 0; sent.p[1] = 0;  // shared by two peers
   received.p[0] = 3; received.p[1] = 2;
@@ -180,6 +184,7 @@ void test_halo() {
   invalid([&]{ e.set_system_inputs(1, nullptr, nullptr, nullptr, nullptr, nullptr); });
   try { prepare(); assert(false); } catch (const std::runtime_error&) {}
   try { e.set_owned_rows(-1, -1); assert(false); } catch (const std::runtime_error&) {}
+  try { ordinary(); assert(false); } catch (const std::runtime_error&) {}
   invalid([&]{ run(uintptr_t(send.p)); });
   run(uintptr_t(energy.p));
   assert((calls == std::vector<int>{0, 1}));
@@ -196,7 +201,9 @@ void test_halo() {
   callback_error = false;
   run(uintptr_t(energy.p));
   e.clear_halo();
-  e.set_owned_rows(-1, -1);
+  ordinary();
+  e.synchronize();
+  assert(e.native->owned == -1 && e.native->total == -1);
   invalid([&]{ run(uintptr_t(energy.p)); });
 }
 

@@ -273,7 +273,7 @@ FEATURES = (
                            "`total_charges`/`total_spins`"),
              cuda=_c("yes", "also `domains=`, from the `ase.Atoms` input; a `DistributedAtoms` input has no `info` and "
                             "gets the defaults (charge 0, spin 1)"),
-             hip=_c("yes", "`torch_op.energy`; HIP has no MD or relaxation drivers"),
+             hip=_c("yes", "`torch_op.energy` and the experimental short-range simulation drivers"),
              metal=_c("yes"))),
     dict(id="torchsim", group="frontends", label="torch-sim model", cells=dict(
         cpu=_c("yes"), cuda=_c("yes"),
@@ -324,8 +324,10 @@ FEATURES = (
                       "and MACELES models with their long-range sums all-reduced over the ranks"),
         cuda=_c("yes", "fully periodic structures; polar and MACELES models with their long-range sums "
                        "all-reduced over the ranks; MACEField models at the structure's field"),
-        hip=_c("no", "`NotImplementedError`", _src("python/turbomace/domain_decomposition/driver.py",
-                                                    "HIP domain decomposition and halo exchange are not implemented")),
+        hip=_c("partial", "experimental `DomainSystem` with `TM_HIP_DOMAINS=1`, one ROCm device per rank, "
+               "host-staged Gloo and short-range models without dispersion. Add `TM_HIP_SIMULATION=1` for "
+               "MD and relaxation",
+               _src("python/turbomace/domain_decomposition/_hip.py", "TM_HIP_DOMAINS")),
         metal=_c("no", "`ValueError`", ("probe", "domains_reject_metal")))),
     dict(id="multigpu", group="scale", label="`MultiGPU` (batches over devices)", cells=dict(
         cpu=_c("no", "`MultiGPU` raises `ValueError` at construction",

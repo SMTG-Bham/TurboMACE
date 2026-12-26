@@ -16,7 +16,7 @@ print(out["energy"], out["forces"].shape)
 
 By default, host calls build neighbour lists on CPU and finish device work before returning. Geometry and outputs are float64 at both feature precisions. `max_atoms` bounds batches of independent structures. A typed allocation failure can trigger a smaller batch. An individual structure must still fit.
 
-The ASE calculator, host-driven ASE MD and optimisation, [Vibrations, phonons and thermochemistry](vibrations.md) and [Split independent structures across GPUs](multi-gpu.md) inference can use this route. An explicit D2, D3 or D4 correction runs on the host. Native MD, relaxation and [path-integral MD](hip-runtime-preparation.md#check-batched-bead-forces) have opt-in paths on ROCm. LAMMPS and domain decomposition have no HIP path. See [Capability matrix](../reference/capabilities.md) for model coverage.
+The ASE calculator, host-driven ASE MD and optimisation, [Vibrations, phonons and thermochemistry](vibrations.md) and [Split independent structures across GPUs](multi-gpu.md) inference can use this route. An explicit D2, D3 or D4 correction runs on the host. Native MD, relaxation and [path-integral MD](hip-runtime-preparation.md#check-batched-bead-forces) have opt-in paths on ROCm. Short-range [domain decomposition](#test-multiple-rocm-ranks) is experimental. LAMMPS has no HIP path. See [Capability matrix](../reference/capabilities.md) for model coverage.
 
 ## Check an experimental MACE-POLAR model
 
@@ -165,6 +165,120 @@ and reports full evaluation time separately from setup. Inspect
 `halo_gap_fwd_us` / `halo_gap_bwd_us` alongside throughput and peak memory.
 `--device cpu` exercises the host control. This local copy measures no
 interconnect traffic. Numerical and timing qualification on AMD is pending.
+
+## Test multiple ROCm ranks
+
+For distribute-by-atoms evaluation (#260), build with the experimental halo
+and cell-list bindings and install ROCm PyTorch with Gloo. Set
+`TM_HIP_DOMAINS=1` on every rank. Give each process a different AMD device.
+With multiple visible devices the local rank selects the device. With one
+visible device the scheduler must assign a different card to each process.
+For a short-range model without dispersion, each rank can run the following
+code with the same periodic ASE structure `atoms`.
+
+```python
+import torch.distributed as dist
+from turbomace import load
+from turbomace.domain_decomposition import Comm, DistributedAtoms, DomainSystem, Grid, init_from_slurm
+
+rank, size, dev = init_from_slurm("gloo", device="hip")
+model = load("model.tmace", device=dev.replace("cuda:", "hip:"))
+grid = Grid(atoms.cell.array, size, model.r_max + 0.4)
+local = DistributedAtoms.from_replicated(atoms, grid, rank, dev)
+domains = DomainSystem(model, local, Comm(), skin=0.4, halo_buffer_mb=16)
+try:
+    result = domains.compute()
+    # Forces follow local.ids. Energy and stress are global.
+finally:
+    domains.close()
+    dist.destroy_process_group()
+```
+
+PyTorch spells the tensor device `cuda:N` on ROCm. Use the same model,
+precision, halo budget, grid, force flags and stress flags on every rank.
+Each split direction needs at least one halo width per domain. Gloo stages
+rows synchronously through host memory. Communicators using NCCL or RCCL,
+overlapped exchange and long-range sums are unsupported here. The two
+buffers hold at least one column each. Every rank computes the same chunk
+width from the maximum row count. The model can do ordinary inference after
+a call. Close and rebuild the domain graph on all ranks before resuming.
+Configuration, preparation and installation errors propagate before feature
+exchange. A device failure during an exchange can still require relaunching
+the process group.
+
+Compare fixed-size runs using a model supporting H, C and O, for example
+
+```bash
+export TM_HIP_DOMAINS=1
+torchrun --standalone --nproc-per-node=1 -m bench.hip_domains --model MODEL.tmace --grid 1 1 1 --reps 4 --output one.json
+torchrun --standalone --nproc-per-node=2 -m bench.hip_domains --model MODEL.tmace --grid 2 1 1 --reps 4 --output slab.json
+torchrun --standalone --nproc-per-node=8 -m bench.hip_domains --model MODEL.tmace --grid 2 2 2 --reps 4 --output cube.json
+python -m pytest -m hip tests/domain_decomposition/test_hip_domains.py
+```
+
+Keep the whole benchmark structure small enough for the single-device
+reference. Rank zero checks ordinary inference after timing. The benchmark
+reports the slowest rank per sample including ghost updates and reductions,
+per-rank time in the feature exchange, imbalance, peak host RSS, engine
+accounting and PyTorch memory separately. Divide the single-rank time by the
+multi-rank time for speedup. Repeat at both precisions, then compare with the
+base revision on the same idle hardware. `--device cpu` runs the native CPU
+control. AMD scaling, memory limits and numerical validation remain open.
+
+## Run simulations across ROCm ranks
+
+Use the same group, process-to-card mapping and short-range restrictions as
+[domain evaluation](#test-multiple-rocm-ranks). On every rank enable both
+`TM_HIP_DOMAINS=1` and `TM_HIP_SIMULATION=1`. Pass the model path or a loaded
+model on the current card. The existing distributed drivers handle migration,
+skin rebuilds, balancing and optimizer state. Only the optimizer and cell
+combinations already supported by `domains=` are available. GPU validation
+remains open (#265, #266).
+
+For example, after calling `init_from_slurm("gloo", device="hip")` on each
+rank, run the same periodic structure on all ranks as follows.
+
+```python
+from turbomace.md import MD, NVT, Langevin
+from turbomace.relax import LBFGS, ExpCell, Relaxation
+
+relax = Relaxation("model.tmace", device="hip", domains="auto",
+                   optimizer=LBFGS(), cell=ExpCell(), skin=0.5)
+minimum = relax.run(atoms, steps=100)
+minimum.domain.close()
+if minimum.converged:
+    md = MD("model.tmace", device="hip", domains="auto", skin=0.5,
+            ensemble=NVT(Langevin(friction=0.02)), noise="hash", seed=37)
+    run = md.run(minimum.atoms, temperature=300., steps=1000,
+                 checkpoint_dir="shared/md", checkpoint_interval=100)
+    run.domain.close()
+```
+
+Use a shared checkpoint directory and the same ensemble, seed and timestep
+when restarting. Set `steps` to the target step number. When the process count
+changes the driver redistributes checkpoint shards, including per-atom bath
+state, using global IDs. Counter-based noise follows the same IDs after
+migration. For structures above the automatic gathering limit, request
+`gather=True` only if each process can hold the full structure.
+
+Compare complete workflows with the following checks.
+
+```bash
+export TM_HIP_DOMAINS=1 TM_HIP_SIMULATION=1
+python -m pytest -m hip tests/domain_decomposition/test_hip_domain_runs.py
+torchrun --standalone --nproc-per-node=2 -m bench.hip_domains --mode nve --model MODEL.tmace --grid 2 1 1 --reps 4 --steps 20 --output md.json
+torchrun --standalone --nproc-per-node=2 -m bench.hip_domains --mode lbfgs-cell --model MODEL.tmace --grid 2 1 1 --reps 4 --steps 4 --output relax.json
+```
+
+Keep `--reps` fixed while varying `--grid` and the number of ranks for strong
+scaling. Add `--weak` to repeat the base cell by the grid dimensions for
+constant atoms per rank. Compare `--balance 1.1` with the unbalanced control.
+The benchmark also supports `langevin`, `fire` and `lbfgs`. It times complete
+runs including construction, rebuilds and result gathering. Exchange and
+reduction times include waits and overlap the build and evaluation timers.
+The feature exchange is part of communication. Do not sum those timers.
+Check per-rank samples, final imbalance and memory counters alongside
+endpoints, forces and the MD log differences against one device.
 
 ## Try MD and relaxation on ROCm
 
