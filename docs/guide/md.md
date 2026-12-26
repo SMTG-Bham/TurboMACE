@@ -75,6 +75,43 @@ sum at zero. Analyse each uninterrupted segment separately. Domain checkpoints
 include the sum. A temperature ramp, changing bias or untracked barostat
 can still add work to the system.
 
+## Estimate timestep bias
+
+For an equilibrated fixed-volume run, compare each observable with the
+change in `conserved` over a memory window. This estimates how much the
+timestep shifts the mean. The example uses BAOAB with heat tracking and
+two velocity relaxation times (200 fs).
+
+```python
+from turbomace.md import Langevin, MD, NVT, timestep_error
+
+bath = Langevin(friction=0.01, track_heat=True)
+md = MD(model, ensemble=NVT(bath), timestep=1.0, log_interval=5)
+result = md.run(atoms, temperature=300, steps=20000)
+production = result.log[result.log["step"] >= 2000]
+report = timestep_error(production, timestep=1.0, friction=bath.friction)
+k = report["kinetic"]
+print(k.mean, k.error, k.shift, k.shift_error)  # eV
+```
+
+A negative shift means the finite-step mean is too low. Both errors are
+standard errors over contiguous blocks. The method correlates the current
+value with the preceding increase in conserved energy divided by kT.
+`window` in fs overrides `2 / friction`. Use it to check that the estimate
+has settled and choose blocks several times longer than the window. A
+short final log interval is dropped. For another observable, supply
+`observables={"distance": distances}` with one sample per input log row.
+
+For a harmonic oscillator, BAOAB gives a kinetic energy smaller than
+the continuous-time value by a fraction `(omega * dt)**2 / 4`. At
+`omega * dt = 0.5`, a 34 fs window at friction 0.12/fs estimated a 6.0%
+deficit against the exact 6.25% over twelve independent runs.
+This first-order estimate can miss large shifts. Check a smaller timestep
+when the shift matters for the observable. The oscillator check covers
+Langevin and its G-JF equivalent. Heat accounting alone does not establish
+the estimator's accuracy for non-splitting VEC dynamics, constraints,
+changing targets or time-dependent biases.
+
 ## Neighbour-list skin
 
 The list reaches `r_max + skin` and lasts until an atom has moved half the

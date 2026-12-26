@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `timestep_error` estimates first-order shifts and block errors from heat-inclusive
+  MD and PIMD logs, including user-supplied observables (#1084).
+
 - `track_heat=True` adds the energy removed by Langevin, Bussi, Andersen, G-JF and VEC
   Langevin to the logged conserved energy. The default logs are unchanged (#1084).
 

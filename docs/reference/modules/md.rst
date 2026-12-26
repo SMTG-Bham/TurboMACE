@@ -27,6 +27,10 @@ Run dynamics and read results
 
 .. autoclass:: MDStats
 
+.. autofunction:: timestep_error
+
+.. autoclass:: TimestepError
+
 .. py:data:: LOG_DTYPE
 
    NumPy record layout for a standard MD log. Optional observables add fields.

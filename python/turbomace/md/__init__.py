@@ -19,6 +19,7 @@ from .barostats import Barostat, BerendsenBarostat, CRescale, LangevinPiston
 from .bias import MovingRestraint, NativeBias, Restraint, Wall
 from .component import Stage
 from .contour import Contour, ContourExploration
+from .._timestep import TimestepError, timestep_error
 from .driver import LOG_DTYPE, MD, MDFrame, MDResult, MDStats
 from .ensembles import NPT, NVE, NVT, Ensemble, ensemble_from_dict
 from .exchange import ReplicaExchange
@@ -39,6 +40,7 @@ from .swap import SwapMonteCarlo, SwapResult
 from .thermostats import AdaptiveQTB, GJF, QTB, Andersen, Berendsen, Bussi, Langevin, NoseHooverChain, Thermostat, VECLangevin
 
 __all__ = [
+    "timestep_error", "TimestepError",
     "AdaptiveQTB", "Andersen", "Barostat", "Berendsen", "BerendsenBarostat", "Bussi", "checkpoint_ensemble",
     "Constraint", "Contour", "ContourExploration", "CRescale", "Ensemble", "ensemble_from_dict", "ExternalForce",
     "FixAtoms", "FixBondLengths", "FixCartesian", "FixCom", "FixedLine", "FixedPlane", "FixInternals", "GJF", "GLE",

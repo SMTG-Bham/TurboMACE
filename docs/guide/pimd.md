@@ -155,6 +155,30 @@ With the physical masses the run stops at 2 fs.
 - **Momenta.** `temperature`, `kinetic_md`, `bead_momenta` and `centroid_momenta` belong to the sampling masses. The momenta of `result.atoms` are scaled to the physical ones.
 - **Constraints.** A centroid held by `constrain_centroid` samples the weight `Z^(1/2)` with the sampling masses. `kinetic_isotope_effect` corrects for it.
 
+### Estimate timestep bias from one ring
+
+An existing PIMD log already includes the heat removed by the thermostat
+in `conserved`. Analyse each equilibrated, fixed-volume walker separately.
+Supply the sampled temperature and the number of beads. The estimator
+uses the change in conserved energy divided by P kT and infers the log
+spacing from `time`.
+
+```python
+from turbomace.pimd import timestep_error
+
+production = result.log[result.log["time"] >= 1000]  # fs
+report = timestep_error(production, temperature=300, beads=32, window=40)
+u = report["potential"]
+print(u.shift, u.shift_error)  # eV, estimated bias and block standard error
+```
+
+Increase `window` until the estimate stabilises. Two relaxation times of
+the slowest relevant mode are a starting point. A ring has several
+relaxation rates, so the centroid rate alone may miss long correlations.
+Compare with a shorter step if the shift is significant. This tests time
+integration. Check bead convergence separately. See the [MD
+example](md.md#estimate-timestep-bias) for the sign, units and limitations.
+
 ## Checkpoints and restarts
 
 Pass `checkpoint_dir="water-run"` and `checkpoint_interval=500` to save bead positions, momenta, force and thermostat state, logs and frames. Repeat the call with the same settings to resume. Increase `steps` to extend the run to a new **total** length. A checkpoint written with a different model, ensemble or seed raises `ValueError`. Each independent calculation needs its own checkpoint directory. `read_log(checkpoint_dir, structure_id)` and `read_trajectory(checkpoint_dir, structure_id)` read a walker's files from disk.
