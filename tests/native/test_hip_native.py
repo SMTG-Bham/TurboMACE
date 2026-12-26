@@ -13,8 +13,9 @@ def test_hip_native_contracts(tmp_path, source):
                     includes=("tests/native/hip_stub", "cpp/src/hip", "cpp/include"))
 
 
-def test_hip_runtime_discovery(tmp_path):
-    run_native_test(tmp_path, "hip_runtime_test.cpp", flags=("-Wall", "-Wextra", "-Werror"),
+@pytest.mark.parametrize("source", ["hip_runtime_test.cpp", "hip_image_probe_test.cpp"])
+def test_hip_runtime_discovery(tmp_path, source):
+    run_native_test(tmp_path, source, flags=("-Wall", "-Wextra", "-Werror"),
                     includes=("tests/native/hip_stub", "cpp/src/hip", "cpp/include"))
 
 
