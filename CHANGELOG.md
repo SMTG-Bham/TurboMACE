@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Check the selected AMD device against a compiled HIP kernel before loading
+  an engine or a GPU dispersion context. Verify CPU import isolation and both
+  LAMMPS libraries from a fresh Linux wheel installation (#204).
+
 - Add optional AMD small-row linear kernels and a benchmark comparing their timing and dispatch with hipBLAS. The separate HIP event profile now records GEMM shapes and bias launches (#212, #223).
 
 - Add opt-in HIPRTC convolution and per-edge gradient storage with a memory limit. Compare generic, generated, partitioned and buffered paths with `bench.hip --conv`. AMD execution and performance qualification are pending. (#224, #225, #237, #240)

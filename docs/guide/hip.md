@@ -2,6 +2,29 @@
 
 The experimental Linux HIP backend supports fp64 and fp32 MACE inference with spline or exact radial functions. Generic eager execution is the default. Explicit tiling and optional runtime specialisation or graph replay have separate controls and qualification scope. The tested hardware is the MI210 (gfx90a, wave64, ROCm 6.3.4). Trained-model exceptions and compiler-dependent errors are listed in [Accuracy and validation](../accuracy.md). Radeon and wave32 remain unqualified. The PyPI wheels do not include HIP. [Build from source](../getting-started/installation.md#build-from-source) to compile the extension.
 
+## Check the installed wheel
+
+The [Linux build procedure](https://github.com/SMTG-Bham/TurboMACE/blob/main/build_tools/README.md#build-and-check-a-linux-hip-wheel)
+produces a wheel for the selected Python ABI, host libraries and GPU targets.
+The HIP runtime resolves the kernel image for the selected logical device
+when constructing a model or a standalone GPU dispersion context. Check
+that step before loading a large model.
+
+```python
+from turbomace._hip_backend import load_backend
+
+hip = load_backend()
+print(hip.build_info()["architectures"])
+print(hip.device_info(0))
+hip.check_device(0)
+```
+
+A missing image error gives the device architecture and the compiled targets.
+Install a matching ROCm runtime and rebuild for the required target if needed.
+The check queries a compiled kernel without launching it. Follow it with
+the [numerical validation procedure](https://github.com/SMTG-Bham/TurboMACE/blob/main/build_tools/README.md#archer2-mi210-validation)
+on the device you plan to use.
+
 ## Compute from ASE structures
 
 ```python

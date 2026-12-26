@@ -45,41 +45,23 @@ jobs:
             -Ccmake.define.CMAKE_HIP_COMPILER="$ROCM_PATH/llvm/bin/clang++" \
             -Ccmake.define.CMAKE_HIP_ARCHITECTURES='gfx90a;gfx1100' \
             -Ccmake.define.TURBOMACE_ISA_VARIANTS=OFF 2>&1 | tee build/hip-build.log
-          for engine in hip_engine hip_engine_f32 hip_polar hip_polar_f32 hip_md; do
-            object="build/hip-ci/CMakeFiles/turbomace_hip.dir/hip-generated/$engine.hip.o"
+          for engine in hip_engine hip_engine_f32 hip_polar hip_polar_f32 hip_md hip_runtime; do
+            subdir=hip-generated
+            if [[ "$engine" == hip_runtime ]]; then subdir=cpp/src/hip; fi
+            object="build/hip-ci/CMakeFiles/turbomace_hip.dir/$subdir/$engine.hip.o"
             "$ROCM_PATH/llvm/bin/llvm-objcopy" --dump-section ".hip_fatbin=build/$engine.fatbin" "$object" /dev/null
             "$ROCM_PATH/llvm/bin/clang-offload-bundler" --type=o --list --input="build/$engine.fatbin" > "build/$engine.targets"
             for arch in gfx90a gfx1100; do grep -Fxq "hipv4-amdgcn-amd-amdhsa--$arch" "build/$engine.targets"; done
           done
-          pip install --no-deps build/hip-wheel/*.whl
-          python -c 'from turbomace import _core, _hip; b = _hip.build_info(); assert not _core.has_cuda and _hip.has_inference and set(b["architectures"].split(",")) == {"gfx90a", "gfx1100"} and (b["fp32_feature_bytes"], b["fp64_feature_bytes"]) == (4, 8), b'
-          python - <<'PY'
-          import json
-          from turbomace_doctor.info import provenance
-          report = provenance()  # reads the installed wheel without loading ROCm
-          hip_build = next(e["build"] for e in report["extensions"] if e["file"].startswith("_hip"))
-          from turbomace import _core, _hip
-          assert _hip.has_experimental_md and _hip.MdPreArgs().langevin == 0
-          import ctypes
-          from pathlib import Path
-          lib = Path(_hip.__file__).with_name("libturbomace_lammps_hip.so")
-          assert any(e["file"] == lib.name and e["build"] == hip_build for e in report["extensions"])
-          native = ctypes.CDLL(str(lib))
-          native.turbomace_lammps_hip_api.restype = ctypes.POINTER(ctypes.c_int)
-          assert native.turbomace_lammps_hip_api()[0] == 1
-          assert _hip.has_experimental_halo
-          assert _hip.has_experimental_regen and _hip.has_experimental_dispersion
-          assert all(hasattr(_hip.DispersionContext, key) for key in ("evaluate", "compute_ptr", "set_charge"))
-          for cls in (_hip.HipEngine, _hip.HipEngineF32):
-              assert all(hasattr(cls, key) for key in ("set_owned_rows", "set_halo", "clear_halo", "halo_width"))
-          for entry in ("md_pre", "md_pre_split", "md_post", "md_begin", "md_com", "md_com_split",
-                        "md_flags", "md_status", "md_twice_ke", "md_sum", "md_log"):
-              assert callable(getattr(_hip, entry)), entry
-          assert hip_build == json.loads(_core.build_info_json), report
-          assert hip_build["hip_architectures"] == _hip.build_info()["architectures"], hip_build
-          assert hip_build["hip_version"] and hip_build["hip_compiler"].startswith("Clang "), hip_build
-          PY
+          # Capture the compiler and backend package versions from the builder.
+          python -m pip install --no-deps build/hip-wheel/*.whl
           python build_tools/record_build.py --build-dir build/hip-ci
+          # Exercise the installed distribution outside the build environment,
+          # including its runtime dependencies and CPU import isolation.
+          /usr/bin/python3.12 -m venv build/hip-runtime
+          build/hip-runtime/bin/python -m pip install build/hip-wheel/*.whl
+          build/hip-runtime/bin/python -m pip check
+          build/hip-runtime/bin/python -I build_tools/check_hip_wheel.py --targets gfx90a gfx1100
           (cd build/hip-wheel && sha256sum *.whl > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
@@ -95,6 +77,7 @@ jobs:
             build/hip_engine*.targets
             build/hip_polar*.targets
             build/hip_md.targets
+            build/hip_runtime.targets
             build/hip-ci/CMakeCache.txt
             build/hip-ci/hip-generated/source-manifest.json
             build/provenance/
