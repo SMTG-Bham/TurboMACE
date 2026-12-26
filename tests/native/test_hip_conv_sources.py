@@ -1,0 +1,54 @@
+"""Check the actual emitted HIP convolution programs with a CPU workgroup."""
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+import pytest
+
+
+ROOT = Path(__file__).resolve().parents[2]
+NATIVE = ROOT / "tests/native"
+pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="HIP preparation requires Linux")
+
+
+@pytest.fixture(scope="module")
+def emitter(tmp_path_factory):
+    compiler = shutil.which(os.environ.get("CXX", "c++"))
+    if not compiler:
+        pytest.skip("C++ compiler required")
+    path = tmp_path_factory.mktemp("hip-conv")
+    subprocess.run([sys.executable, str(ROOT / "build_tools/hip_transpile.py"), "--root", str(ROOT),
+                    "--output", str(path)], check=True, timeout=60)
+    source = (path / "hip_conv.hip").read_text()
+    literal = source.split("static constexpr char hip_conv_math[] = ", 1)[1].split(')TM_MATH";', 1)[0]
+    (path / "conv_types.inc").write_text(literal + ')TM_MATH"')
+    program = path / "emit"
+    subprocess.run([compiler, "-std=c++20", "-I", str(path), "-I", str(ROOT / "cpp/src/hip"),
+                    str(NATIVE / "hip_conv_emit.cpp"), "-o", str(program)], timeout=60, check=True)
+    return compiler, program
+
+
+@pytest.mark.parametrize("precision,channels", [("fp32", 5), ("fp64", 65)])
+def test_hip_convolution_partitions(emitter, tmp_path, precision, channels):
+    compiler, program = emitter
+    source = subprocess.check_output([program, precision, str(channels)], text=True, timeout=10)
+    parts = source.split("// part\n")[1:]
+    assert len(parts) == 2
+    tables = "__device__ __constant__ int offsets"
+    header = parts[0][:parts[0].index(tables)]
+    code = [header]
+    for i, part in enumerate(parts):
+        assert part.startswith(header)
+        assert part.count("__syncthreads()") == 2
+        assert part.index("__syncthreads()") < part.index("if (u<C)")
+        body = part[len(header):].replace("tm_conv_fwd(", f"forward_{i}(")
+        code.append(f"namespace part{i} {{\n{body}}}\n")
+    code.append("template<class... Args> void run_forward(Args... args) {\n"
+                "  part0::forward_0(args...); __syncthreads(); part1::forward_1(args...);\n}")
+    (tmp_path / "kernels.inc").write_text("\n".join(code))
+    replay = tmp_path / "replay"
+    subprocess.run([compiler, "-std=c++20", "-pthread", "-I", str(tmp_path), f"-DTEST_CHANNELS={channels}",
+                    str(NATIVE / "hip_conv_replay.cpp"), "-o", str(replay)], timeout=60, check=True)
+    subprocess.run([replay], timeout=60, check=True)

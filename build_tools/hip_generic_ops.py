@@ -96,6 +96,7 @@ def _conv(source: str) -> str:
     kernels = kernels[kernels.index('#include "cuda_engine_impl.cuh"'):]
     kernels += '#include "hip_conv_sender.cuh"\n'
     fields = _span(source, "struct CConv : COp {", "  explicit CConv(")
+    fields += "  hip_detail::rtc::ConvKernels rtc_conv;\n"
     fields = _replace(fields, _span(fields, "  cuda_detail::DriverModule jit_mod;", "  DBuf<int32_t> comp_ptr"), "")
     members = "".join(_function(source, sig) for sig in (
         "  explicit CConv(", "  void build_T_tables()", "  void declare(",
@@ -106,6 +107,7 @@ def _conv(source: str) -> str:
     const size_t sh_r = sizeof(fp) * size_t(E.values[0].cols + 1) * (threads + 2 * (threads / 32));
     if (std::max({sh_f, sh_b, sh_r}) > E.max_shared)
       throw std::runtime_error("conv: generic kernel exceeds shared memory");
+    rtc_conv.prepare<fp>(E, *this, hip_conv_math, {RadialOp::kSeg, sizeof(DSpline), sizeof(WSrc), sizeof(RowRange)});
   }
 """
     forward = _function(source, "  void forward(")
@@ -118,6 +120,12 @@ def _conv(source: str) -> str:
     forward = _replace(forward, "    const WholeView whole(E);\n", "")
     # (the first-layer radial basis path, TM_CONV_BASIS, uses the CUDA tensor-core GEMM and is not ported)
     forward = _replace(forward, "    if (basis_forward(E, hx)) return;  // TM_CONV_BASIS\n", "")
+    # Exact weights can be materialised lazily. Request each view once.
+    forward = _replace(forward, "c, spl(E), wsrc(E), E.gv.rows()", "c, spl(E), weights, E.gv.rows()")
+    forward = _replace(forward, "    k_conv_fwd<<<", """    const auto weights = wsrc(E);
+    if (rtc_conv.has_forward() && rtc_conv.forward(E, *this, hi, spl(E), weights)) return;
+    ++E.hip_conv_fwd_generic;
+    k_conv_fwd<<<""")
     backward = _function(source, "  void backward(")
     backward = _replace(backward, "    const WholeView whole(E);\n", "")
     backward = _remove_scope(backward, "    if (bs.fwd && !hx) {")

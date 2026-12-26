@@ -29,7 +29,8 @@ def graph_pipeline(source):
   const bool hip_graphs = hip_detail::experimental_graph_enabled();
   const bool hip_graph_eligible = hip_graphs && N > 0 && !E.lr && !E.halo.on && !E.atom_vir_out && E.inputs.empty() && !prof.on &&
       E.active_tile_rows == 0 && !E.sender_chunk && !E.geo_tiled && !hip_detail::rtc::add_enabled() && !E.rtc_add_context_tried &&
-      !hip_detail::rtc::symcon_enabled() && !E.rtc_symcon.tried;
+      !hip_detail::rtc::symcon_enabled() && !E.rtc_symcon.tried &&
+      !hip_detail::rtc::conv_fwd_enabled() && !E.rtc_conv_fwd.tried;
   if (!hip_graph_eligible) {
     if (E.hip_replay) {
       E.hip_replay->invalidate();
@@ -37,7 +38,8 @@ def graph_pipeline(source):
     }
     if (hip_graphs && (E.lr || E.active_tile_rows || E.sender_chunk || E.geo_tiled || E.halo.on || E.atom_vir_out || !E.inputs.empty() ||
                       hip_detail::rtc::add_enabled() || E.rtc_add_context_tried ||
-                      hip_detail::rtc::symcon_enabled() || E.rtc_symcon.tried))
+                      hip_detail::rtc::symcon_enabled() || E.rtc_symcon.tried ||
+                      hip_detail::rtc::conv_fwd_enabled() || E.rtc_conv_fwd.tried))
       E.notify("experimental HIP graph replay is unavailable for polar models, tiling, sender chunks, halos, node inputs, per-atom virials or HIPRTC kernels. Running eagerly");
     pipeline(positions, shifts, uintptr_t(E.image_cells), energy, forces, virial, node_energy);
     CK(cudaGetLastError());

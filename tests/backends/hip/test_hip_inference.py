@@ -255,6 +255,10 @@ def test_all_variants_against_cpu_and_oracle(hip_native, variant_cases, precisio
                 model = load(program, device="hip", radial=radial, precision=precision)
                 cpu = load(program, radial=radial)
             actual = engine_on_oracle_graph(model, oracle, version=19)
+            if os.environ.get("TM_HIP_RTC_CONV_FWD") == "1":
+                stats = model.engine.memory_report()
+                assert stats["rtc_conv_fwd_launches"] > 0 and stats["rtc_conv_fwd_fallbacks"] == 0
+                assert stats["hip_conv_fwd_generic"] == 0
             if os.environ.get("TM_HIP_RTC_SYMCON") == "1":
                 stats = model.engine.memory_report()
                 assert stats["rtc_symcon_launches"] > 0 and stats["rtc_symcon_fallbacks"] == 0

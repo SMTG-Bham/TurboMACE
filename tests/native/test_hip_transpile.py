@@ -409,6 +409,23 @@ def test_structural_source_changes_require_port_review(translator):
         translator.adapt("cuda_node_ops.cu", changed)
 
 
+def test_hiprtc_convolution_shares_the_weight_view_and_disables_capture(tmp_path, translator):
+    translator.generate(ROOT, tmp_path)
+    conv = (tmp_path / "hip_conv.hip").read_text()
+    fwd = conv.split("  void forward(", 1)[1].split("  void backward(", 1)[0]
+    assert fwd.count("wsrc(E)") == 1
+    assert fwd.index("E.halo_exchange") < fwd.index("rtc_conv.forward") < fwd.index("k_conv_fwd<<<")
+    assert "hip_conv_math" in conv and "static constexpr char hip_conv_math[]" in conv
+    assert "rtc_conv.prepare<fp>" in conv and "RadialOp::kSeg" in conv
+    engine = (tmp_path / "hip_engine.hip").read_text()
+    assert "!hip_detail::rtc::conv_fwd_enabled() && !E.rtc_conv_fwd.tried" in engine
+    assert 'E.rtc_conv_fwd.report(m, "rtc_conv_fwd")' in engine
+    math = (tmp_path / "hip_math.cuh").read_text()
+    assert "pair_ab" not in translator.convolution_types(math)
+    with pytest.raises(ValueError, match="conditional"):
+        translator.convolution_types(math.replace("struct RowRange", "#error changed layout\\nstruct RowRange"))
+
+
 def test_generic_symcon_keeps_a_separate_backward(tmp_path, translator):
     translator.generate(ROOT, tmp_path)
     symcon = (tmp_path / "hip_symcon.hip").read_text()
