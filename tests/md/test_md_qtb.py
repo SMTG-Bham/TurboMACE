@@ -7,6 +7,7 @@ from ase import Atoms, units
 from ase.io import read, write
 
 from support.pimd_helpers import HarmonicTrap
+from turbomace import TurboMACEWarning
 from turbomace.md import AdaptiveQTB, MD, NVT, QTB, ensemble_from_dict
 from turbomace.md.stepper import MDState
 
@@ -49,6 +50,51 @@ def test_harmonic_mode_energy(bath_type, temperature):
             energies.append(0.5 * (st.vel.square() + k*x.square()).numpy())
     means = np.mean(energies, axis=0)
     np.testing.assert_array_less(abs(means.mean(0) - expected), 4*means.std(0)/np.sqrt(n) + 0.03 * expected)
+
+
+@pytest.mark.parametrize("cls", [QTB, AdaptiveQTB])
+def test_noise_power_between_grid_frequencies(cls):
+    """Evaluate the actual FIR response at 801 points, including the gaps between grid bins."""
+    omega = np.linspace(3000., 3800., 801) * 2 * np.pi * units._c * 1e-13
+    x = 0.5 * omega * units._hbar * units.J * 1e15
+    target = x / np.tanh(x / (300 * units.kB))
+    phase = np.exp(0.5j * np.outer(omega, np.arange(256)))
+
+    def error(bath):
+        st = bath_state(bath, 300., timestep=0.5)
+        taps = bath._taps(st, bath._spectrum(st))[0].numpy()
+        return np.abs(abs(phase @ taps)**2 / target - 1).max()
+
+    assert error(cls(smooth=False)) > 0.06
+    assert error(cls()) < 0.005
+
+
+def test_segment_advice_accounts_for_low_temperature_and_the_shortest_resolved_time():
+    import warnings
+
+    with pytest.warns(TurboMACEWarning, match="segment=512"):
+        QTB()._check_segment(0.5, [300.])
+    with pytest.warns(TurboMACEWarning, match="segment=2292"):
+        QTB(segment=512)._check_segment(0.5, [300., 20.])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", TurboMACEWarning)
+        QTB(segment=2300)._check_segment(0.5, [300., 20.])
+    with pytest.raises(ValueError, match="smooth"):
+        AdaptiveQTB(smooth=1)
+
+
+def test_legacy_noise_records_need_the_original_filter():
+    a = Atoms("H", positions=[[.14, .07, .23]])
+    args = dict(timestep=1., seed=11, fix_com=False)
+    md = MD(HarmonicTrap(2.0), ensemble=NVT(QTB(smooth=False)), **args)
+    whole = md.run(a, steps=260, temperature=300)
+    old = md.run(a, steps=3, temperature=300).atoms
+    del old.info[QTB.restart_key]["thermostat"]["smooth"]
+    with pytest.raises(ValueError, match="matching saved bath"):
+        MD(HarmonicTrap(2.0), ensemble=NVT(QTB()), **args).run(old, first_step=3, steps=257, temperature=300)
+    resumed = md.run(old, first_step=3, steps=257, temperature=300)
+    np.testing.assert_array_equal(resumed.atoms.positions, whole.atoms.positions)
+    np.testing.assert_array_equal(resumed.atoms.get_momenta(), whole.atoms.get_momenta())
 
 
 def test_fdt_update_scales_noise_by_frequency():

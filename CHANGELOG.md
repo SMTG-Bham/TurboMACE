@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `QTB` and `AdaptiveQTB` smooth the cutoff and window the noise filter by default. Trajectories
+  change for the same seed. Set `smooth=False` to continue an older trajectory. Short segments
+  now trigger a warning with a suggested length (#1081).
+
 - All four variable-cell filters accept `cell_factor="sqrt"` for a scale of 2√N, with the usual
   per-atom convergence threshold. `max_strain` limits cell steps independently of the atomic
   scale. Existing defaults are unchanged (#1096).

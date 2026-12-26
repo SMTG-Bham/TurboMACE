@@ -282,7 +282,7 @@ def main():
     primitive = {str(p): quantum_reference(16, beads=p).tolist() for p in (64, 128, 256)}
     result = dict(fields=FIELDS, steps=args.steps, replicas=args.replicas, temperature_K=TEMPERATURE,
                   exact_by_basis=reference, primitive_by_beads=primitive, baths={}, seed=args.seed,
-                  segment=args.segment, cutoff_cm1=args.cutoff, rate=args.rate, memory=args.memory)
+                  segment=args.segment, cutoff_cm1=args.cutoff, rate=args.rate, memory=args.memory, smooth=False)
     def summarize(rows):
         return dict(mean=rows.mean(axis=0).tolist(), se=(rows.std(axis=0, ddof=1) / np.sqrt(len(rows))).tolist())
 
@@ -298,7 +298,8 @@ def main():
         result["pimd"] = {str(p): summarize(sample_pimd(p, args.pimd_replicas, args.pimd_steps, args.seed))
                           for p in args.pimd_beads}
     for friction in args.friction:
-        common = dict(friction=friction, cutoff=args.cutoff, segment=args.segment)
+        # The published comparison and the impulse response in correct_position_spectrum use the sharp cutoff.
+        common = dict(friction=friction, cutoff=args.cutoff, segment=args.segment, smooth=False)
         values = {}
         feedback = dict(rate=args.rate, memory=args.memory)
         baths = [QTB(**common), AdaptiveQTB(**common, **feedback)]

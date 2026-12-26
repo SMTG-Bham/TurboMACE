@@ -850,6 +850,8 @@ class MD(_SimulationConfig):
         if bias is not None:
             plumed_mod.check_structures(bias, structures, ramps)
         temps = np.array([s[0] for s in sched], dtype=np.float64)
+        if isinstance(ensemble.thermostat, QTB):
+            ensemble.thermostat._check_segment(timestep, temps)
         ids = list(range(len(structures))) if structure_ids is None else [int(k) for k in structure_ids]
         if len(ids) != len(structures):
             raise ValueError("structure_ids needs one id per structure")

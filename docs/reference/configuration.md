@@ -158,6 +158,13 @@ accept two scaling options.
 | `cell_factor` | `None` | Multiply the cell variable by the atom count N, by a given positive number or by 2√N with `"sqrt"`. Only `"sqrt"` rescales the stopping test back to the default per-atom units. |
 | `max_strain` | `None` | Positive dimensionless limit on a trial change in log strain or linear deformation, in the optimiser's norm. When omitted, `"sqrt"` uses 0.05 and other factors retain the optimiser's limit on scaled rows. |
 
+## Quantum thermal baths
+
+`QTB` and `AdaptiveQTB` use `smooth=True` by default. The noise amplitude rolls off from
+0.8 times `cutoff` to `cutoff` (default 5000 cm⁻¹). `segment` is an even step count
+(default 256). [Choose the block length and cutoff](../guide/quantum-thermal-bath.md#choose-the-noise-filter)
+for the temperature and timestep. Use `smooth=False` for trajectories saved before this option.
+
 ## Quartic NVE
 
 Construct {py:class}`turbomace.md.QuarticNVE` explicitly to enable the
