@@ -106,4 +106,9 @@ def test_exit_status_of_the_driver_is_the_command_status(code, tmp_path, monkeyp
         monkeypatch.delitem(sys.modules, name)
     monkeypatch.setattr(sys, "path", list(sys.path))
     monkeypatch.setattr(sys, "argv", list(sys.argv))
-    assert benchmarks.run("probe-exit", []) == code
+    try:
+        assert benchmarks.run("probe-exit", []) == code
+    finally:
+        # If bench was absent on entry, monkeypatch has no deletion to undo.
+        # find_spec imports the temporary package even when the driver exits.
+        sys.modules.pop("bench", None)

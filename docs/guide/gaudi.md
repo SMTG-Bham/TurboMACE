@@ -22,7 +22,7 @@ runs = MD(model, ensemble=NVE()).run([atoms], temperature=300, steps=1000)   # T
 relaxed = Relaxation(model, cell=NoCell()).run(structures, fmax=0.02)
 ```
 
-The batched drivers and the torch-sim wrapper call `GaudiModel.compute_torch`, which takes CPU tensors:
+By default, the batched drivers and the torch-sim wrapper call `GaudiModel.compute_torch`, which takes CPU tensors:
 positions, velocities and the integrator stay in host memory, and each step sends the neighbour graph to
 the card (the grouping is reused until the skin list is rebuilt). Skin lists of fewer than 2^17 listed edges
 (about 1,500 atoms of a dense solid with MP-0 medium) keep their edges on the card from one rebuild to the
@@ -38,6 +38,28 @@ indexing the `(E, 3)` image shifts alone took 0.36 s, and the stall was 0.70–0
 native search's int32 indices and image shifts instead of copying them to int64/float64 and back. Through ASE the stall
 remains; the device-resident loops below build the next list in the background on this path too (#168).
 
+To try the card integrator through the regular MD driver, opt in on one model (#168).
+
+```python
+from turbomace.md import Bussi, MD, NVT
+
+model.resident_md = True
+md = MD(model, ensemble=NVT(Bussi(tau=20.0)), noise="hash", skin=0.5,
+        timestep=1.0, log_interval=10, trajectory_interval=50, seed=5)
+results = md.run(structures, steps=1000, temperature=300.0)
+```
+
+This experimental switch defaults to `False` pending card qualification. It applies to fixed-cell NVE and
+constant-temperature Langevin or Bussi NVT with `noise="hash"`, positive skin and one positive temperature
+per batch. MD retains its initial force calculation, absolute step numbers, structure IDs, logging, stress,
+trajectory and result objects. Positions and velocities on the card use float32 displacements and velocities,
+so trajectories can differ from host integration by rounding. The driver stages output until the batch succeeds.
+If it detects a runaway or non-finite result, it retries from the initial state with the host integrator.
+Unsupported requests use the regular host integrator, including constraints, heat tracking, biases, ramps,
+callbacks, replica exchange, dispersion, charge or spin features, host force terms and harmonic mapping.
+
+The direct methods below mutate the input structures. `MD.run` leaves them unchanged.
+
 `model.md_nve(atoms, steps, timestep=1.0, skin=0.5, log_interval=0)` runs velocity Verlet (NVE) with the
 displacements and velocities resident on the card. Each step does:
 - the kicks and drift as small kernels;
@@ -47,8 +69,9 @@ displacements and velocities resident on the card. Each step does:
 It updates `atoms` in place and returns `(step, E_pot, E_kin)` entries. It follows ASE's `VelocityVerlet` to 2e-7 Å
 over 100 steps and is 8–22% faster per step (864 and 108 atoms). Lists that do not use the device geometry (above
 `DGEO_MAX_EDGES` listed edges, or with it switched off) take the host-geometry path: u and the velocities stay on the
-card and the integrator runs there, but each force step reads u back and the host forms the live edges from x0 + u
-through the list's stored grouping. It raises `ValueError` for dispersion, charge/spin features and host terms (ZBL,
+card and the integrator runs there. The host uses the same displacement download for the skin check, the live edges
+from x0 + u and the trajectory. Bussi reuses its velocity download for logging. FIRE takes the pinned force rows
+returned by the force calculation. It raises `ValueError` for dispersion, charge/spin features and host terms (ZBL,
 density sums), whose forces are not all in the card's force buffer.
 
 `md_nve` also takes a list of structures (#168): they run as one block-diagonal skin list, each with its own cell
@@ -69,7 +92,9 @@ run follows the CPU engine's to 1e-5 Å.
 fix_com=True, step0=0)` does the same with `turbomace.md.Langevin` (BAOAB) or `turbomace.md.Bussi`. Its random numbers
 are `turbomace.md`'s counter-based ones (`noise="hash"`), so it follows `MD(model, NVT(thermostat), seed=seed,
 noise="hash")` step for step (1.5e-7 Å over 40 steps across rebuilds); `step0` continues a run with the numbers an
-unbroken one would draw. Per step it costs 0.1–0.3 ms more than `md_nve` (108 atoms 1.39 / 1.43 ms, 864 atoms 4.93 /
+unbroken one would draw. A continued run takes the supplied velocities as they are. With `fix_com=True`, Langevin
+removes the centre-of-mass motion in its thermostat step, including any supplied momentum and force impulse.
+Per step it costs 0.1–0.3 ms more than `md_nve` (108 atoms 1.39 / 1.43 ms, 864 atoms 4.93 /
 5.09 ms for Langevin / Bussi, against 2.7 and 7.2 ms through `turbomace.md.MD`). Other thermostats and barostats
 still go through `turbomace.md.MD`.
 

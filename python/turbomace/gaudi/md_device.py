@@ -5,7 +5,7 @@ steps. A step is: half kick and drift on the card, the displacements read back f
 per atom), the force evaluation through the device-geometry launch plan (#167) reading u where it lies,
 and the second half kick. Positions are x0 + u, with x0 the float64 positions at the last rebuild on the host and u
 in float32 (its length stays below half the skin, so its float32 rounding is ~1e-8 A). At a rebuild u and the velocities
-come back to the host, the skin list is rebuilt from x0 + u and u restarts from zero; by default the next list is
+are referred to the new list without reordering the velocities. By default the next list is
 prepared on a background thread and swapped in at a fixed displacement (_Resident.step_list).
 
 Thermostats (:func:`nvt`): ``turbomace.md.Langevin`` (BAOAB: the Ornstein-Uhlenbeck step between the two half drifts,
@@ -19,7 +19,7 @@ degrees of freedom.
 Units are ASE's (positions in A, velocities in A / ASE time, masses in amu, energies in eV); timestep in fs.
 Skin lists with fewer than ``DGEO_MAX_EDGES`` listed edges use the device geometry (``GaudiModel.device_geometry``)
 as above. Larger lists, or every list with the device geometry off, take the host-geometry path: u and v still stay
-on the card and the integrators run there, but each force step reads u back, forms the live edges on the host from
+on the card and the integrators run there. Each force step reuses u from the skin check, forms live edges from
 x0 + u through the list's stored grouping (``GaudiModel._graph_edges_host``) and uploads them. The asynchronous
 rebuild works on both: on the host-geometry path the thread only groups the next list
 (``GaudiModel.group_skin_list``, which writes no model state, so the steps it overlaps need no replay), and the
@@ -166,6 +166,8 @@ class _Resident:
         if not self.parts:
             raise ValueError(f"{what}: no structures")
         for a in self.parts:
+            if not len(a):
+                raise ValueError(f"{what}: empty structure")
             model.species_of(a.numbers)  # unsupported elements raise here
         sizes = [len(a) for a in self.parts]
         self.offsets = np.concatenate([[0], np.cumsum(sizes)]).astype(np.int64)
@@ -282,7 +284,8 @@ class _Resident:
                                             and self.model._replay_last[0] is self.up))):
             self.start(self.positions_from(u_sorted))
         if self.pending is not None and 2.0 * umax >= self.ASYNC_SWAP * skin:
-            prepared, self.pending = self.pending.result(), None
+            pending, self.pending = self.pending, None
+            prepared = pending.result()
             pos = self.positions_from(u_sorted)
             if 2.0 * self.install(prepared, pos) < skin:
                 self.swaps += 1
@@ -307,51 +310,52 @@ class _Resident:
 
     def close(self) -> None:
         self.model.last_resident_stats = {"rebuilds": self.rebuilds - 1, "async_swaps": self.swaps}
-        if self.pending is not None:
-            self.pending.result()
-            self.pending = None
-        if self._pool is not None:
-            self._pool.shutdown(wait=True)
-            self._pool = None
+        pending, self.pending = self.pending, None
+        pool, self._pool = self._pool, None
+        try:
+            if pending is not None:
+                pending.result()
+        finally:
+            if pool is not None:
+                pool.shutdown(wait=True)
 
     def to_sorted(self, a) -> np.ndarray:
         r = np.zeros((self.N, 4), np.float32)
         r[:, :3] = a[self.perm]
         return r
 
-    def forces(self) -> float:
-        """The force step (forces stay on the card, in the model's ``F`` buffer); returns the potential energy."""
+    def forces(self, u_sorted) -> float:
+        """Compute forces in the card's ``F`` buffer and return the potential energy.
+
+        On the host geometry path reuse the skin check's displacements (FIRE supplies the rows it just
+        uploaded). The force step itself already returns pinned force and virial rows to the host.
+        """
         model = self.model
         if self.host_geometry:
-            # above DGEO_MAX_EDGES: the edge vectors (live edges only) are formed on the host from x0 + u, with u
-            # read back from the card (the integrators keep it there), through the stored grouping of this list
             g = self.graph
-            _, sp, up = model._graph_edges_host(self.positions(), g.species, g.sender, g.receiver, g.shifts,
+            pos = self.positions_from(u_sorted)
+            _, sp, up = model._graph_edges_host(pos, g.species, g.sender, g.receiver, g.shifts,
                                                 version=int(g.version))
-            node_e, _, _ = model._step(up, sp, True)
+            node_e, self.force_rows, self.virial_rows = model._step(up, sp, True)
             self.node_e = np.asarray(node_e, np.float64)
             return float(self.node_e.sum())
         model._dg_resident = True
         try:
             # the same topology and no allocation since the last step: replay its plan without the dry host pass
             res = model._replay_resident(self.up, self.sp) if self.fast else None
-            node_e, _, _ = res if res is not None else model._step(self.up, self.sp, True)
+            node_e, self.force_rows, self.virial_rows = res if res is not None else model._step(self.up, self.sp, True)
         finally:
             model._dg_resident = False
         self.node_e = np.asarray(node_e, np.float64)
         return float(self.node_e.sum())
 
-    def u_sorted(self) -> np.ndarray:
-        return self.rt.d2h(self.dU, np.empty((self.N, 4), np.float32))[:, :3].astype(np.float64)
-
-    def positions(self) -> np.ndarray:
-        pos = np.empty((self.N, 3))
-        pos[self.perm] = self.x0 + self.u_sorted()
-        return pos
+    def relative_to_list(self, pos):
+        """Sorted displacement uploaded by install, including the float32 rounding after a swap."""
+        return (pos[self.perm] - self.x0).astype(np.float32)
 
 
 def _run(model, atoms, steps, timestep, skin, log_interval, thermostat=None, temperature_K=None, seed=0, fix_com=True,
-         step0=0):
+         step0=0, driver=None):
     from ase import units
 
     if steps < 0 or not timestep > 0:
@@ -371,18 +375,26 @@ def _run(model, atoms, steps, timestep, skin, log_interval, thermostat=None, tem
     log: List[tuple] = []
     logs: list[list[tuple]] = [[] for _ in R.parts]  # a batch: one log per structure
     state = {}
-    noise = (_Noise(N, masses, temperature_K, seed, fix_com, kind, R.system if batch else None)
+    ids = None if driver is None else driver.structure_ids
+    noise = (_Noise(N, masses, temperature_K, seed, fix_com, kind, R.system if batch else None, ids)
              if thermostat is not None else None)
-    if noise is not None and fix_com:  # as turbomace.md: the given velocities without their centre-of-mass motion
+    if noise is not None and fix_com and driver is None and not step0:  # the MD driver already prepared velocities
         vel = noise.without_com(vel)
     rebuild, to_sorted, forces = R.rebuild, R.to_sorted, R.forces
 
+    u = np.zeros((N, 3), np.float32)
+    vs = None
+
     def host_state():
-        pos = R.positions()
-        v = rt.d2h(dV, np.empty((N, 4), np.float32))[:, :3].astype(np.float64)
+        nonlocal vs
+        pos = R.positions_from(u)
+        if vs is None:
+            vs = rt.d2h(dV, vbuf)[:, :3].astype(np.float64)
+            if driver is not None:
+                driver.reads += 1
         vv = np.empty((N, 3))
         a = state.get("alpha", 1.0)  # Bussi: the factor not yet applied on the card (per atom for a batch)
-        vv[R.perm] = v * (a[:, None] if np.ndim(a) else a)
+        vv[R.perm] = vs * (a[:, None] if np.ndim(a) else a)
         return pos, vv
 
     rebuild(np.concatenate([np.asarray(a.positions, np.float64) for a in R.parts]))
@@ -390,8 +402,14 @@ def _run(model, atoms, steps, timestep, skin, log_interval, thermostat=None, tem
     im[:, :3] = (1.0 / masses[R.perm])[:, None]
     rt.h2d(im, dIM)
     rt.h2d(to_sorted(vel), dV)
-    epot = forces()
     F_addr = b.get("F", 3 * N * 4)
+    if driver is None:
+        forces(u)
+    else:
+        # The initial driver evaluation already computed the forces. Its output
+        # is in input order, and the resident list has no node padding.
+        R.force_rows = np.ascontiguousarray(driver.b.forces.numpy()[R.perm], np.float32)
+        rt.h2d(R.force_rows, F_addr)
     space = [G]
     t3, t4 = ([3, N], "f32"), ([4, N], "f32")
     if kind == "langevin":
@@ -424,7 +442,17 @@ def _run(model, atoms, steps, timestep, skin, log_interval, thermostat=None, tem
         for step in range(1, steps + 1):
             nstep = step0 + step
             if kind == "langevin":
-                rt.h2d(to_sorted(noise.langevin(nstep)), dETA)
+                impulse = None
+                if fix_com:
+                    # The previous O step removed COM motion. The two neighbouring half kicks
+                    # use the same force. At entry there is just the first half kick, plus
+                    # any momentum supplied on restart. No velocity download is needed.
+                    impulse = np.empty_like(vel)
+                    impulse[R.perm] = R.force_rows
+                    impulse *= c1 * (0.5 * dt if step == 1 else dt)
+                    if step == 1:
+                        impulse += c1 * masses[:, None] * vel
+                rt.h2d(to_sorted(noise.langevin(nstep, impulse)), dETA)
             elif kind == "bussi" and batch:
                 arow[:, :3] = state["alpha"][:, None]
                 rt.h2d(arow, dA)
@@ -433,9 +461,15 @@ def _run(model, atoms, steps, timestep, skin, log_interval, thermostat=None, tem
                 rt.h2d(np.full(64, state["alpha"], np.float32), dA)
                 state["alpha"] = 1.0
             rt.launch(nd_kd, args_kd)
-            R.step_list(rt.d2h(dU, ubuf)[:, :3].astype(np.float64), skin)  # v stays: the atom order never changes
-            epot = forces()
+            u = rt.d2h(dU, ubuf)[:, :3].astype(np.float64)
+            if driver is not None:
+                driver.drift(R, u)
+            pos = R.step_list(u, skin)  # v stays: the atom order never changes
+            if pos is not None:
+                u = R.relative_to_list(pos)
+            epot = forces(u)
             rt.launch(nd_k, [F_addr, dIM, dV])
+            vs = None
             if kind == "bussi":  # rescaled by the next step's first kernel (or by host_state)
                 vs = rt.d2h(dV, vbuf)[:, :3].astype(np.float64)
                 if batch:
@@ -445,7 +479,9 @@ def _run(model, atoms, steps, timestep, skin, log_interval, thermostat=None, tem
                 else:
                     k = 0.5 * float((masses[R.perm][:, None] * vs * vs).sum())
                     state["alpha"] = noise.bussi_alpha(k, nstep)
-            if (log_interval and step % log_interval == 0) or step == steps:
+            if driver is not None:
+                driver.observe(R, nstep, host_state)
+            elif (log_interval and step % log_interval == 0) or step == steps:
                 _, v = host_state()
                 if batch:
                     ek = np.bincount(R.system, weights=0.5 * (masses[:, None] * v * v).sum(1), minlength=len(logs))
@@ -454,14 +490,132 @@ def _run(model, atoms, steps, timestep, skin, log_interval, thermostat=None, tem
                 else:
                     log.append((step, epot, 0.5 * float((masses[:, None] * v * v).sum())))
     finally:
-        R.close()
-    if noise is not None:
-        noise.close()
+        try:
+            R.close()
+        finally:
+            if noise is not None:
+                noise.close()
+    if driver is not None:
+        return
     pos, v = host_state()
     for a, o0, o1 in zip(R.parts, R.offsets[:-1], R.offsets[1:]):
         a.positions = pos[o0:o1]
         a.set_velocities(v[o0:o1])
     return logs if batch else log
+
+
+class _RetryOnHost(Exception):
+    """Re-run an unhealthy batch with the MD driver's per-system failure handling."""
+
+
+class _DriverOutput:
+    """Stage a resident run privately until all the steps of the batch have succeeded."""
+
+    def __init__(self, run, batch):
+        from copy import copy
+
+        self.run = run
+        self.structure_ids = [it.sid for it in batch.items]
+        self.b = copy(batch)
+        self.b.logs = list(batch.logs)
+        self.b.frames = list(batch.frames)
+        self.b.bad = None
+        self.previous = None
+        self.reads = 0
+
+    def drift(self, resident, u):
+        from ..md.driver import _RUNAWAY_DIST, _RUNAWAY_STEP
+
+        # Use the existing displacement download. The sorted order is fixed
+        # across rebuilds even though the displacement origin can change.
+        current = resident.x0 + u
+        previous = resident.x0 if self.previous is None else self.previous
+        delta = current - previous
+        if not (np.abs(current).max() <= _RUNAWAY_DIST and
+                np.einsum("ij,ij->i", delta, delta).max() <= _RUNAWAY_STEP**2):
+            raise _RetryOnHost
+        self.previous = current
+
+    def observe(self, resident, step, host_state):
+        import torch
+
+        b, cfg = self.b, self.run.cfg
+        if not (np.isfinite(resident.node_e).all() and np.isfinite(resident.force_rows).all()):
+            raise _RetryOnHost
+        b.step = step
+        log = step == cfg["steps"] or step % cfg["log_interval"] == 0
+        frame = self.run.traj_every and step % self.run.traj_every == 0
+        if not (log or frame):
+            return
+        from ..md.driver import _RUNAWAY_STEP
+
+        # Positions use the current list's reference. Velocities include
+        # the Bussi scale that the next half kick will apply on the card.
+        pos, vel = host_state()
+        if not np.einsum("ij,ij->i", vel, vel).max() * cfg["dt"]**2 <= _RUNAWAY_STEP**2:
+            raise _RetryOnHost
+        b.pos, b.vel = torch.from_numpy(pos), torch.from_numpy(vel)
+        if frame:
+            b.frames.append((step, b.pos))
+        if log:
+            b.energy = torch.from_numpy(resident.system_energies())
+            if b.any_periodic:
+                # The force call has already downloaded each atom's six
+                # virial entries to a reused buffer in element-sorted order.
+                if not np.isfinite(resident.virial_rows).all():
+                    raise _RetryOnHost
+                system = resident.system[resident.perm]
+                w = np.stack([np.bincount(system, weights=v, minlength=b.S) for v in resident.virial_rows.T], 1)
+                b.W = torch.from_numpy(w[:, [[0, 5, 4], [5, 1, 3], [4, 3, 2]]])
+            self.run.record(b)
+        if step == cfg["steps"]:
+            forces = np.empty_like(pos)
+            forces[resident.perm] = resident.force_rows
+            b.forces = torch.from_numpy(forces)
+
+
+def _run_md_batch(run, batch):
+    """Use Gaudi2 for a supported fixed-cell batch. Return False to keep the host integrator."""
+    from ..md import Bussi, Langevin, NVE, NVT
+    from ..md.driver import _fast_of
+
+    cfg, model = run.cfg, run.tm
+    ensemble, skin = cfg["ensemble"], cfg["skin"]
+    if (type(ensemble) not in (NVE, NVT) or skin <= 0 or cfg["has_bias"] or cfg["exchange_index"] is not None
+            or cfg["callback"] is not None or cfg["hma"] is not None or cfg["force_dev"]
+            or batch.constraints is not None or model.dispersion is not None or model.node_inputs
+            or model.host_ops or model.edge_sums or getattr(model, "_halo", None) is not None
+            or any(not it.n or it.schedule is not None for it in batch.items)):
+        return False
+    bath = ensemble.thermostat
+    kt = batch.items[0].kt
+    if bath is not None and (type(bath) not in (Langevin, Bussi) or not cfg["hash_noise"] or bath.track_heat
+                             or kt <= 0 or any(it.kt != kt for it in batch.items)):
+        return False
+    steps = cfg["steps"] - batch.step
+    if steps <= 0 or batch.bad.any() or _fast_of(batch, cfg["dt"]).any():
+        return False
+    parts = []
+    for it in batch.items:
+        atoms = run.structures[it.index].copy()
+        atoms.set_constraint()  # use the velocities prepared by MD, with no ASE projection on assignment
+        atoms.positions = it.positions
+        atoms.set_velocities(it.velocities)
+        parts.append(atoms)
+    output = _DriverOutput(run, batch)
+    try:
+        _run(model, parts, steps, cfg["timestep"], skin, 0, bath, kt / cfg["kB"], cfg["seed"],
+             cfg["fix_com"], batch.step, output)
+    except _RetryOnHost:
+        # No callbacks or visible writes until harvest. Leave the original
+        # batch's step-zero evaluation, counters, frames and logs intact.
+        return False
+    run.stats.steps += steps
+    run.stats.atom_steps += steps * batch.n_atoms
+    run.stats.host_syncs += steps * (2 if isinstance(bath, Bussi) else 1) + output.reads
+    run.stats.rebuilds += 1 + model.last_resident_stats["rebuilds"]
+    run.harvest(output.b)
+    return True
 
 
 def _hash_normals(ids: np.ndarray, seed: int, dim: int = 3) -> np.ndarray:
@@ -483,8 +637,8 @@ def _hash_normals(ids: np.ndarray, seed: int, dim: int = 3) -> np.ndarray:
 
 def fire(model, atoms, fmax: float = 0.01, steps: int = 1500, optimizer=None, skin: float = 0.5) -> dict:
     """Relax ``atoms`` (fixed cell; positions updated in place) with ``turbomace.relax.FIRE`` (default parameters, or
-    the instance ``optimizer``), the displacements u resident on the card. Each step reads the forces back (12 bytes
-    per atom: the convergence test and FIRE's power and norms need them), takes the FIRE step on the host in
+    the instance ``optimizer``), the displacements u resident on the card. Each step uses the force evaluation's
+    pinned rows for the convergence test and FIRE's power and norms, takes the FIRE step on the host in
     float64 exactly as ``Relaxation(model, optimizer=FIRE(), cell=NoCell())`` does for one structure (unit masses,
     the step norm capped at ``maxstep``), and uploads u (16 bytes per atom); skin lists as in
     :meth:`_Resident.step_list`. Stops when the largest atomic force is below ``fmax`` or after ``steps`` steps.
@@ -502,14 +656,14 @@ def fire(model, atoms, fmax: float = 0.01, steps: int = 1500, optimizer=None, sk
     R = _Resident(model, atoms, skin, "relax_fire")
     rt, N = model.rt, len(atoms)
     R.rebuild(np.asarray(atoms.positions, np.float64))
-    fbuf, urow = np.empty((N, 3), np.float32), np.zeros((N, 4), np.float32)
+    urow = np.zeros((N, 4), np.float32)
     u, v = np.zeros((N, 3)), np.zeros((N, 3))  # element-sorted order, as on the card
     dt, a, n, fresh = float(opt.dt0), float(opt.astart), 0, True
     k, converged = 0, False
     try:
         while True:
-            energy = R.forces()
-            f = rt.d2h(model.buf.get("F", 12 * N), fbuf).astype(np.float64)  # the force step's buffer (after it ran)
+            energy = R.forces(urow[:, :3])
+            f = R.force_rows.astype(np.float64)
             fa = float(np.sqrt(np.einsum("ij,ij->i", f, f).max())) if N else 0.0
             if not (np.isfinite(energy) and np.isfinite(fa)):
                 break
@@ -540,6 +694,7 @@ def fire(model, atoms, fmax: float = 0.01, steps: int = 1500, optimizer=None, sk
                 rt.h2d(urow, R.dU)
             else:  # a new list: u (already on the card) is relative to its reference; v stays (same atom order)
                 u = pos[R.perm] - R.x0
+                urow[:, :3] = u
     finally:
         R.close()
     pos, forces = np.empty((N, 3)), np.empty((N, 3))
@@ -561,15 +716,15 @@ def _fire_batch(model, structures, fmax, steps, opt, skin) -> list:
     R.rebuild(np.concatenate([np.asarray(a.positions, np.float64) for a in structures]))
     sys_sorted = R.system[R.perm]
     rows = [np.nonzero(sys_sorted == s)[0] for s in range(len(structures))]
-    fbuf, urow = np.empty((N, 3), np.float32), np.zeros((N, 4), np.float32)
+    urow = np.zeros((N, 4), np.float32)
     u, v = np.zeros((N, 3)), np.zeros((N, 3))  # element-sorted order, as on the card
     st = [{"dt": float(opt.dt0), "a": float(opt.astart), "n": 0, "fresh": True, "k": 0, "live": True,
            "converged": False, "energy": float("nan"), "fmax": float("nan"), "forces": None} for _ in structures]
     try:
         while True:
-            R.forces()
+            R.forces(urow[:, :3])
             energies = R.system_energies()
-            f = rt.d2h(model.buf.get("F", 12 * N), fbuf).astype(np.float64)
+            f = R.force_rows.astype(np.float64)
             moved = False
             for s, r in enumerate(rows):
                 x = st[s]
@@ -613,6 +768,7 @@ def _fire_batch(model, structures, fmax, steps, opt, skin) -> list:
                 rt.h2d(urow, R.dU)
             else:  # a new list: u (already on the card) is relative to its reference; v stays (same atom order)
                 u = pos[R.perm] - R.x0
+                urow[:, :3] = u
     finally:
         R.close()
     pos, forces = np.empty((N, 3)), np.empty((N, 3))
@@ -631,7 +787,7 @@ class _Noise:
     """``turbomace.md``'s counter-based thermostat noise for one structure (structure id 0, keys = atom indices):
     turbomace.md.integrators.hashed_normals, langevin_o_hash and bussi_hash_terms / bussi_alpha, in numpy."""
 
-    def __init__(self, N, masses, temperature_K, seed, fix_com, kind, system=None):
+    def __init__(self, N, masses, temperature_K, seed, fix_com, kind, system=None, structure_ids=None):
         from ase import units
 
         from ..md import integrators as integ
@@ -641,14 +797,16 @@ class _Noise:
         self.kt = units.kB * float(temperature_K)
         self.masses = masses
         self.keys = np.arange(N, dtype=np.int64)  # atom_keys(0, index)
-        # a batch (Langevin only): structure s's atoms are keyed atom_keys(s, index within s), as turbomace.md keys a
-        # batch's structure ids, and the centre-of-mass removal is per structure
-        self.system = None if system is None or not len(system) or int(system.max()) == 0 else np.asarray(system)
+        # A list of one structure is still a batch. Bussi needs its per-system
+        # degrees of freedom, and atom keys use the index within each structure.
+        self.system = None if system is None else np.asarray(system)
         if self.system is not None:
             S = int(self.system.max()) + 1
             first = np.searchsorted(self.system, np.arange(S))
             self.local = self.keys - first[self.system]
-            self.keys = (self.system.astype(np.int64) << 32) + self.local
+            self.ids = (np.arange(S, dtype=np.int64) if structure_ids is None
+                        else np.asarray(structure_ids, dtype=np.int64))
+            self.keys = (self.ids[self.system] << 32) + self.local
             self.msum = np.bincount(self.system, weights=masses)
             self.n_s = np.bincount(self.system, minlength=S)
             self.dof_s = 3 * self.n_s - (3 if fix_com else 0)
@@ -684,21 +842,26 @@ class _Noise:
         if getattr(self, "_pool", None) is not None:
             self._pool.shutdown(wait=True)
             self._pool = None
+        self._blk.clear()
 
-    def langevin(self, nstep: int) -> np.ndarray:
-        """The Ornstein-Uhlenbeck step's additive part sigma xi [N, 3] (input order), with its centre-of-mass
-        velocity removed under ``fix_com``. turbomace.md removes the centre-of-mass velocity of c1 v + sigma xi;
-        c1 v carries none (the forces sum to zero and every step removes it), so the two agree to rounding."""
+    def langevin(self, nstep: int, impulse=None) -> np.ndarray:
+        """O-step noise in input order, projecting c1 v + sigma xi for each system under ``fix_com``.
+
+        ``impulse`` supplies c1 times the momentum gained since the last projection.
+        """
         xi = self._normals(self.keys, nstep, self.integ.langevin_stream(self.seed))
         eta = np.sqrt((1.0 - self.c1 ** 2) * self.kt / self.masses)[:, None] * xi
-        return self.without_com(eta) if self.fix_com else eta
+        return self.without_com(eta, impulse) if self.fix_com else eta
 
-    def without_com(self, x: np.ndarray) -> np.ndarray:
-        """``x`` [N, 3] (input order) minus its mass-weighted mean, per structure for a batch."""
+    def without_com(self, x: np.ndarray, impulse=None) -> np.ndarray:
+        """Subtract the COM velocity, including any supplied momentum, per structure."""
         m = self.masses
+        p = m[:, None] * x
+        if impulse is not None:
+            p += impulse
         if self.system is None:
-            return x - (m[:, None] * x).sum(0) / m.sum()
-        mean = np.stack([np.bincount(self.system, weights=m * x[:, q]) for q in range(3)], 1) / self.msum[:, None]
+            return x - p.sum(0) / m.sum()
+        mean = np.stack([np.bincount(self.system, weights=v) for v in p.T], 1) / self.msum[:, None]
         return x - mean[self.system]
 
     def bussi_alpha(self, k: float, nstep: int) -> float:
@@ -726,7 +889,7 @@ class _Noise:
         comp = self.local[:, None] * 3 + np.arange(3)[None, :]
         keep = comp >= (3 * self.n_s - np.maximum(self.dof_s - 1, 0))[self.system][:, None]
         chi = np.bincount(self.system, weights=(z * z * keep).sum(1), minlength=len(self.n_s))
-        r1 = self._normals(np.arange(len(self.n_s), dtype=np.int64), nstep, s_r1)[:, 0]
+        r1 = self._normals(self.ids, nstep, s_r1)[:, 0]
         out = np.ones(len(self.n_s))
         for s in range(len(self.n_s)):
             if not (self.dof_s[s] > 0 and k[s] > 0):

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Opt into Gaudi2 device integration through `MD.run` with `model.resident_md = True`.
+  Reuse displacement, velocity and force downloads in MD and FIRE, fix Bussi rescaling for
+  a one-structure list and preserve centre-of-mass handling on restart (#168).
+
 - Project both molecular partition functions onto J = 0 in `pimd_splitting(..., project_rotation=True)` and report per-walker acceptance (#1089).
 
 - Evaluate independent fixed-site chains together with

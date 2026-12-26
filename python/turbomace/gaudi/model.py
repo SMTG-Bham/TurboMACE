@@ -1149,6 +1149,7 @@ class GaudiModel:
         self._blocks16: Dict[int, np.ndarray] = {}  # R1 block ranges per padded edge count (_upload)
         self._nchunks: Dict[int, np.ndarray] = {}  # node chunks per node count (_upload)
         self._replay_last = None  # (upload tuple, plan key) of the last replayed device-resident step (#168)
+        self.resident_md = False  # opt into the device loop for supported MD.run batches (#168)
         self.resident_fast_replay = True  # md_nve/md_nvt replay an unchanged key without the dry pass (A/B switch)
         self.resident_async_rebuild = True  # md_nve/md_nvt/relax_fire prepare the next skin list on a thread (#168)
         self.last_resident_stats: dict = {}  # rebuilds and asynchronous swaps of the last md_nve/md_nvt/relax_fire
@@ -1787,6 +1788,13 @@ class GaudiModel:
                   [self.dVec, Ys, v6s])
         self._to_rows(Ys, self.dY, Eb, 16)
         self._to_rows(v6s, self.dV6, Eb, 6)
+
+    def _try_resident_md(self, run, batch) -> bool:
+        if not self.resident_md:
+            return False
+        from .md_device import _run_md_batch
+
+        return _run_md_batch(run, batch)
 
     def md_nve(self, atoms, steps: int, timestep: float = 1.0, skin: float = 0.5, log_interval: int = 0):
         """Velocity Verlet NVE with the displacements and velocities resident on the card (#168): see
