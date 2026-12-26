@@ -93,6 +93,8 @@ def _add_profile(row, case, env, timeout, calls):
                 left["hip_extension_sha256"] != right["hip_extension_sha256"]):
             raise ValueError("profile worker provenance changed")
         row["hip_event_profile"] = _event_table(prof["stderr_tail"], calls)
+        if prof.get("hip_linear_shapes") is not None:
+            row["hip_event_profile"]["linear_shapes"] = prof["hip_linear_shapes"]
     except (KeyError, ValueError) as exc:
         row.update(status="error", error=f"HIP profiling failed: {exc}", profile_stderr_tail=prof["stderr_tail"][-4000:])
 
@@ -116,6 +118,8 @@ def main(argv=None):
                         help="require host or hipCUB construction on every uncached graph or resident call")
     parser.add_argument("--replay", choices=("staged", "direct"),
                         help="require experimental HIP graph replay on every timed resident call")
+    parser.add_argument("--linear-rows", type=int,
+                        help="verify eager HIP small-row launches (1 to 256), or 0 for the hipBLAS control")
     parser.add_argument("--conv", choices=suite.HIP_CONV_MODES,
                         help="require the selected HIP convolution and verify timed launches and buffering")
     parser.add_argument("--symcon", choices=tuple(suite.HIP_SYMCON),
@@ -136,6 +140,8 @@ def main(argv=None):
     cuda = args.device.startswith("cuda")
     if args.graph_builder and (cuda or args.cache or set(args.scopes) - {"graph", "resident"}):
         parser.error("--graph-builder requires --no-cache and HIP graph or resident cases")
+    if args.linear_rows is not None and (cuda or args.replay or not 0 <= args.linear_rows <= 256):
+        parser.error("--linear-rows requires eager HIP execution and an integer between 0 and 256")
     if args.conv and (cuda or args.replay):
         parser.error("--conv needs eager HIP execution")
     if args.symcon and (cuda or args.replay):
@@ -166,6 +172,10 @@ def main(argv=None):
                 env["TM_HIP_EXPERIMENTAL_GRAPH"] = "0"
             if args.symcon:
                 env.update(suite.HIP_SYMCON[args.symcon])
+                env["TM_HIP_EXPERIMENTAL_GRAPH"] = "0"
+            if args.linear_rows is not None:
+                env["TM_HIP_LINEAR_ROWS"] = str(args.linear_rows)
+                env["TM_BENCH_HIP_LINEAR"] = "1"
                 env["TM_HIP_EXPERIMENTAL_GRAPH"] = "0"
             if args.sender:
                 env["TM_HIP_SENDER"] = args.sender

@@ -182,6 +182,52 @@ all three forward and both receiver parts. The extra launches need
 device measurements to establish the overall cost. Device accuracy,
 race checks, memory traffic and throughput remain open.
 
+## Compare grouped linear maps
+
+HIP uses hipBLAS for dense and element-dependent linear maps by default.
+To try the experimental fp32 or fp64 kernel, set `TM_HIP_LINEAR_ROWS`
+to an integer from 1 to 256 before loading the model. Zero turns it off.
+The limit is in rows of a matrix product, including the `2*l + 1`
+components and counted separately for each nonempty element range.
+
+The kernel uses ordinary fused multiply-adds in the feature precision.
+A workgroup covers eight rows and 32 output columns. In both directions
+it reads weights in contiguous runs and sums contributions to a block
+in path order. Bias and density scaling still use the existing kernels.
+A grouped call needs no new persistent device buffers.
+
+A call stays on the generic implementation unless **all** its products fit.
+The kernel supports widths up to 512, at most 16 output groups and 24
+products including repeated element and ghost ranges. Unwritten output
+blocks also select hipBLAS. The device and compiled images must agree on
+gfx90a with wave64 or gfx1100 with wave32. Feature-qualified images
+require an exact match. Other architectures keep the generic path.
+
+Start with the native checks. On the same idle device compare two
+processes from the same build. The value 128 is a trial limit.
+
+```bash
+python -m pytest -m hip -rs tests/backends/hip/test_hip_inference.py -k small_linear
+for rows in 0 128
+do
+    python -m bench.hip --linear-rows "$rows" --scopes graph --repeats 1 2 \
+        --variants residual density att --event-calls 2 --require-controlled \
+        --output "linear-$rows.json"
+done
+python -m bench.suite compare linear-0.json linear-128.json \
+    --compare-hip-linear --require-controlled
+```
+
+The comparison requires bitwise repeats and checks the row limit,
+the binary and the counts of grouped forward and backward launches
+between the start and end of timing. The report includes the number
+of products these launches handle and the number of operations that
+fell back. `hip_event_profile.linear_shapes` describes remaining
+hipBLAS submissions and bias launches. Use the control to see the
+original row counts and strides. Run again with trained models and
+check total wall time, atom-steps/s, peak memory and numerical errors
+before choosing a limit. There is no measured AMD crossover yet.
+
 ## Test graph replay
 
 `TM_HIP_EXPERIMENTAL_GRAPH=1` enables an experimental replay path for untiled inference without polar ops, halos, per-atom virials, node inputs, profiling or HIPRTC kernels. `TM_GRAPH=0` disables it. The first eligible call warms resources. Other schedules use eager execution. Check `experimental_graph_captures` and `experimental_graph_replays` in `memory_report()` and compare changing geometry against eager results. A graph launch failure propagates to the caller.

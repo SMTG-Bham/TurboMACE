@@ -43,6 +43,7 @@ def test_bench_hip_profiles_only_after_timing(monkeypatch, tmp_path, mismatch):
 
     def worker(case, env, timeout, *, hip_events=0, **kwargs):
         runs.append((hip_events, env.get("TM_PROFILE")))
+        assert env["TM_BENCH_HIP_LINEAR"] == "1" and env["TM_HIP_LINEAR_ROWS"] == "32"
         assert env["TM_HIP_SENDER"] == "wave" and env["TM_BENCH_HIP_CHUNK_ROWS"] == "7"
         assert env["TM_HIP_RTC_SYMCON"] == "1" and env["TM_HIP_SYMCON_NODES"] == "2"
         assert env["TM_HIP_RTC_CONV_FWD"] == env["TM_HIP_RTC_CONV_RECV"] == "1"
@@ -53,7 +54,8 @@ def test_bench_hip_profiles_only_after_timing(monkeypatch, tmp_path, mismatch):
         if hip_events:
             if mismatch:
                 p["runtime"]["hip_extension_sha256"] = "other"
-            return dict(deepcopy(row), stderr_tail=_sample(0), timing={"median_seconds": 99})
+            return dict(deepcopy(row), stderr_tail=_sample(0), timing={"median_seconds": 99},
+                        hip_linear_shapes=[{"kind": "gemm", "calls": 4}])
         return dict(row, timing={"median_seconds": .25})
 
     monkeypatch.delenv("TM_PROFILE", raising=False)
@@ -61,7 +63,7 @@ def test_bench_hip_profiles_only_after_timing(monkeypatch, tmp_path, mismatch):
     monkeypatch.setattr(suite, "_source_metadata", lambda: {})
     status = hip.main(["--precisions", "fp64", "--radials", "exact", "--repeats", "1", "--event-calls", "1",
                        "--sender", "wave", "--sender-chunk-rows", "7", "--symcon", "pair",
-                       "--conv", "both", "--output", str(report)])
+                       "--conv", "both", "--linear-rows", "32", "--output", str(report)])
     assert runs == [(0, None), (1, "1")]
     row, = json.loads(report.read_text())["results"]
     assert row["timing"]["median_seconds"] == .25
@@ -69,3 +71,22 @@ def test_bench_hip_profiles_only_after_timing(monkeypatch, tmp_path, mismatch):
         assert status == 1 and "provenance changed" in row["error"] and "hip_event_profile" not in row
     else:
         assert status == 0 and row["hip_event_profile"]["calls"] == 1
+        assert row["hip_event_profile"]["linear_shapes"] == [{"kind": "gemm", "calls": 4}]
+
+
+def test_linear_shapes_exclude_warmup_and_omit_unavailable_counts():
+    a = "hip_linear_shape/0/1/0/1/3/5/2/2/2/5/1"
+    b = "hip_linear_shape/1/0/0/0/1/5/0/0/0/5/1"
+    old = dict(hip_linear_dropped=0, unrelated=0)
+    assert suite._hip_linear_shapes({}, {}) is None
+    assert suite._hip_linear_shapes(old, old) == []
+    rows = suite._hip_linear_shapes({**old, a: 2}, {**old, a: 6, b: 2})
+    assert rows == [
+        dict(kind="gemm", calls=4, element=True, transpose_a=False, transpose_b=True, m=3, n=5,
+             k=2, lda=2, ldb=2, ldc=5, accumulate=True),
+        dict(kind="bias", calls=2, element=False, m=1, n=5, ldc=5),
+    ]
+    with pytest.raises(ValueError, match="reset"):
+        suite._hip_linear_shapes({**old, a: 2}, old)
+    with pytest.raises(ValueError, match="too many"):
+        suite._hip_linear_shapes(old, {**old, "hip_linear_dropped": 1})

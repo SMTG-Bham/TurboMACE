@@ -171,3 +171,23 @@ def test_hip_worker_uses_requested_boundary_and_native_memory(monkeypatch, scope
     else:
         assert not any("torch_peak" in key or key.startswith("cuda") for key in result["memory"])
         assert "HIP host call waits" in result["timing"]["clock"]
+    if scope == "resident":
+        monkeypatch.setenv("TM_BENCH_HIP_LINEAR", "1")
+        monkeypatch.setenv("TM_HIP_LINEAR_ROWS", "32")
+        monkeypatch.setenv("TM_HIP_EXPERIMENTAL_GRAPH", "1")
+        with pytest.raises(ValueError, match="linear benchmark switches"):
+            suite._worker(case)
+        monkeypatch.setenv("TM_HIP_EXPERIMENTAL_GRAPH", "0")
+        shape = "hip_linear_shape/0/0/0/0/2/5/4/4/5/5/0"
+        events.clear()
+        monkeypatch.setattr(HostModel.engine, "memory_report",
+                            lambda: {"hip_linear_dropped": 0, shape: events.count("run") * 3,
+                                     "hip_linear_requested": 32, "hip_linear_rows": 32,
+                                     "hip_linear_fallbacks": 0, "hip_linear_products": events.count("run") * 4,
+                                     "hip_linear_forward": events.count("run"), "hip_linear_backward": events.count("run")})
+        timed = suite._worker(case)
+        assert timed["memory"]["hip_timed_linear"]["counts"]["hip_linear_products"] == 4
+        monkeypatch.setenv("TM_PROFILE", "1")
+        profile = suite._worker(case, hip_events=2)
+        assert profile["hip_linear_shapes"][0]["calls"] == 6
+        assert "timing" not in profile and "memory" not in profile

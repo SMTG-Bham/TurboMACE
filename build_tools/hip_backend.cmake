@@ -101,6 +101,8 @@ nanobind_add_module(_hip NB_STATIC NB_DOMAIN turbomace_hip
 target_include_directories(_hip PRIVATE "${TM_HIP_GENERATED}" "${PROJECT_SOURCE_DIR}/cpp/include")
 target_link_libraries(_hip PRIVATE turbomace_hip)
 string(REPLACE ";" "," TM_HIP_TARGETS "${CMAKE_HIP_ARCHITECTURES}")
+set_property(SOURCE "${TM_HIP_GENERATED}/hip_engine.hip" "${TM_HIP_GENERATED}/hip_engine_f32.hip"
+             APPEND PROPERTY COMPILE_DEFINITIONS TM_HIP_TARGETS="${TM_HIP_TARGETS}")
 target_compile_definitions(_hip PRIVATE TM_HIP_TARGETS="${TM_HIP_TARGETS}")
 install(TARGETS _hip LIBRARY DESTINATION turbomace)
 message(STATUS "turbomace: experimental generic HIP inference enabled (${TM_HIP_TARGETS}); qualified targets are listed in docs/accuracy.md")
