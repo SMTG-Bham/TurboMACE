@@ -221,3 +221,66 @@ def test_metal_att_first_layer_pair_radial(name, monkeypatch):
     _close(a, r0, 2e-5)
     _close(b, r0, 2e-5)
     _close(a, b, 2e-5)
+
+
+@pytest.mark.filterwarnings("ignore:the .* spline table")
+def test_metal_element_growth_exhausts_quintic_budget(monkeypatch):
+    """Grow without changing options, release the exact workspace and then restore both table types."""
+    prog = variant_export("agnesi_zbl")
+    frames = sample_structures()
+    subset = [a.copy() for a in frames]
+    for a in subset:
+        a.numbers[a.numbers == 8] = 1
+
+    def new(budget, radial="spline"):
+        return load(prog, device="metal", precision="fp32", radial=radial, spline_mem_budget=budget)
+
+    def same(actual, reference):
+        for key in _KEYS:
+            np.testing.assert_array_equal(actual[key], reference[key], err_msg=key)
+
+    ref = load(prog, device="cpu", precision="fp64", radial="exact")
+    small, large = [build_graph(cells, ref.r_max, ref.species_of)[0] for cells in (subset, frames)]
+    truth = ref.compute_graph(large)
+    exact = new(0, "exact").compute_graph(large)
+    sizes, expected = {}, {}
+    for mode, force, graph in (("subset", "1", small), ("quintic", "1", large), ("cubic", "0", large)):
+        monkeypatch.setenv("TM_METAL_QUINTIC", force)
+        tm = new(1 << 30)
+        expected[mode] = tm.compute_graph(graph)
+        sizes[mode] = tm.engine.memory_report()["spline_tables"]
+    assert 0 < sizes["subset"] < sizes["quintic"] < sizes["cubic"]
+
+    # The subset fits exactly. Keep both the budget and the automatic policy fixed during growth.
+    monkeypatch.delenv("TM_METAL_QUINTIC")
+    tm = new(sizes["subset"])
+    same(tm.compute_graph(small), expected["subset"])
+    old = tm.engine.memory_report()
+    assert old["spline_tables"] == old["spline_tables_peak"] == sizes["subset"]
+    assert any(key.endswith(" quintic") for key in old)
+    grown = tm.compute_graph(large)
+    same(grown, exact)
+    _close(grown, truth, 5e-6)
+    fallback = tm.engine.memory_report()
+    assert fallback["spline_tables_peak"] == sizes["subset"] and fallback["spline_tables"] == 0
+    assert any(key.endswith(" exact") for key in fallback)
+    width = sum(op.attrs["n_out"] for op in prog.ops if op.op == "radial")
+    assert width and fallback["op_workspaces"] >= 16 * width * len(large.sender)
+    tm.engine.release_workspace()
+    released = tm.engine.memory_report()
+    assert released["op_workspaces"] == released["spline_tables"] == 0
+    same(tm.compute_graph(large), exact)
+
+    previous = 0
+    for mode in ("quintic", "cubic"):
+        tm.engine.set_options(True, tm.spline_tol, sizes[mode])
+        result = tm.compute_graph(large)
+        same(result, expected[mode])
+        _close(result, truth, 5e-6)
+        current = tm.engine.memory_report()
+        assert current["spline_tables"] == sizes[mode]
+        assert current["spline_tables_peak"] == previous + sizes[mode]
+        tm.engine.release_workspace()
+        assert tm.engine.memory_report()["spline_tables"] == sizes[mode]
+        same(tm.compute_graph(large), result)
+        previous = sizes[mode]
