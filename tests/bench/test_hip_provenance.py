@@ -63,7 +63,7 @@ def test_hip_metadata_reads_native_api_without_torch_cuda(tmp_path, monkeypatch)
     assert runtime["hip_build_provenance"]["status"] == "unrecorded"
 
 
-@pytest.mark.parametrize("scope", ["graph", "e2e", "ase", "resident"])
+@pytest.mark.parametrize("scope", ["graph", "e2e", "ase", "resident", "torchsim"])
 def test_hip_worker_uses_requested_boundary_and_native_memory(monkeypatch, scope):
     np = pytest.importorskip("numpy")
     torch = pytest.importorskip("torch")
@@ -103,7 +103,7 @@ def test_hip_worker_uses_requested_boundary_and_native_memory(monkeypatch, scope
                           device_count=lambda: 1, memory_stats=lambda index: {
                               "current_bytes": 64, "peak_bytes": 96, "scope": "test-owned-allocations"})
     monkeypatch.setattr(_hip_backend, "import_module", lambda name: hip)
-    if scope == "resident":
+    if scope in ("resident", "torchsim"):
         monkeypatch.setattr(torch.version, "hip", "6.3", raising=False)
         monkeypatch.setattr(torch, "cuda", SimpleNamespace(
             is_available=lambda: True, set_device=events.append, synchronize=lambda dev: events.append("sync"),
@@ -137,13 +137,31 @@ def test_hip_worker_uses_requested_boundary_and_native_memory(monkeypatch, scope
         # Keep the calculator contract under test without requiring isinstance(HostModel, TurboMACE).
         monkeypatch.setattr("turbomace.ase.resolve_potential", lambda model, frontend, **kwargs: model)
         HostModel.is_hip, HostModel.is_cuda, HostModel.is_metal = True, False, False
+    if scope == "torchsim":
+        import sys
+
+        def state(inputs, device, dtype):
+            assert inputs == [atoms] and str(device) == "cuda:0" and dtype == torch.float64
+            return inputs
+
+        def adapter(model, compute_forces, compute_stress, skin):
+            assert compute_forces and compute_stress and skin == .5
+
+            def forward(inputs):
+                events.append("run")
+                return model.compute(inputs)
+            return forward
+
+        monkeypatch.setenv("TM_HIP_TORCHSIM", "1")
+        monkeypatch.setitem(sys.modules, "torch_sim", SimpleNamespace(io=SimpleNamespace(atoms_to_state=state)))
+        monkeypatch.setitem(sys.modules, "turbomace.torchsim", SimpleNamespace(TorchSimModel=adapter))
     case = {**suite.DEFAULTS, "device": "hip", "scope": scope, "warmup": 1, "samples": 1, "iterations": 1}
     result = suite._worker(case)
     assert selected == ["hip", "cpu"]  # CPU runs only as the untimed validation oracle.
     assert result["status"] == "success"
     assert result["memory"]["hip_owned_device"]["peak_bytes"] == 96
     assert result["memory"]["hip_engine_memory_report"]["n_nodes"] == 2
-    if scope == "resident":
+    if scope in ("resident", "torchsim"):
         assert events == ["cuda:0", "sync", "sync", "run", "sync", "run", "sync", "reset",
                           "sync", "run", "sync", "geometry", "run", "run"]
         assert result["memory"]["torch_peak_allocated_bytes"] == 10

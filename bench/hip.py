@@ -1,7 +1,7 @@
 """Benchmark HIP with host arrays or resident ROCm tensors.
 
-Host scopes need the HIP extension and an AMD GPU. The resident scope also
-requires ROCm PyTorch. For matched runs select CUDA and the same resident,
+Host scopes need the HIP extension and an AMD GPU. The resident and torchsim scopes also
+require ROCm PyTorch. For matched runs select CUDA and the same resident,
 e2e or ASE scopes on a second machine. Run ``python -m bench.suite compare`` on the
 resulting baseline/candidate reports; see bench/README.md for memory scope.
 """
@@ -20,11 +20,11 @@ from bench import suite
 
 def make_config(*, device="hip:0", precisions=("fp64", "fp32"), radials=("spline", "exact"),
                 scopes=("graph",), repeats=(1, 2), variants=("residual",), threads=1,
-                warmup=3, samples=7, iterations=5, cache=True):
+                warmup=3, samples=7, iterations=5, cache=True, batch=1):
     return {
         "schema_version": suite.SCHEMA_VERSION,
-        "name": "hip-host" if device.startswith("hip") and "resident" not in scopes else "device-matrix",
-        "defaults": {"device": device, "threads": threads, "warmup": warmup,
+        "name": "hip-host" if device.startswith("hip") and not {"resident", "torchsim"}.intersection(scopes) else "device-matrix",
+        "defaults": {"device": device, "batch": batch, "threads": threads, "warmup": warmup,
                      "samples": samples, "iterations": iterations, "cache": cache},
         "cases": [
             {"name": f"{variant}-{precision}-{radial}-{scope}-r{repeat}",
@@ -102,9 +102,10 @@ def main(argv=None):
     parser.add_argument("--device", default="hip:0")
     parser.add_argument("--precisions", nargs="+", choices=("fp64", "fp32"), default=["fp64", "fp32"])
     parser.add_argument("--radials", nargs="+", choices=("spline", "exact"), default=["spline", "exact"])
-    parser.add_argument("--scopes", nargs="+", choices=("graph", "resident", "e2e", "ase"), default=["graph"])
+    parser.add_argument("--scopes", nargs="+", choices=("graph", "resident", "e2e", "ase", "torchsim"), default=["graph"])
     parser.add_argument("--repeats", nargs="+", type=int, default=[1, 2])
     parser.add_argument("--variants", nargs="+", choices=sorted(suite.VARIANTS), default=["residual"])
+    parser.add_argument("--batch", type=int, default=1, help="number of independent systems in each case")
     parser.add_argument("--threads", type=int, default=1)
     parser.add_argument("--warmup", type=int, default=3)
     parser.add_argument("--samples", type=int, default=7)
@@ -134,14 +135,14 @@ def main(argv=None):
     if args.replay and (cuda or args.scopes != ["resident"] or not args.cache or args.event_calls):
         parser.error("--replay needs cached HIP --scopes resident without --event-calls")
     if cuda and ("graph" in args.scopes or args.sender or args.sender_chunk_rows or args.event_calls):
-        parser.error("CUDA comparisons require resident, e2e or ASE scopes without HIP-specific options")
+        parser.error("CUDA comparisons require resident, torchsim, e2e or ASE scopes without HIP-specific options")
     if not (args.device.startswith("hip") or cuda):
         parser.error("this matrix requires HIP or a matched CUDA configuration")
     if not args.list and not args.output:
         parser.error("--output is required unless --list is used")
     config = make_config(**{key: getattr(args, key) for key in (
         "device", "precisions", "radials", "scopes", "repeats", "variants", "threads",
-        "warmup", "samples", "iterations", "cache")})
+        "warmup", "samples", "iterations", "cache", "batch")})
     try:
         with tempfile.TemporaryDirectory(prefix="turbomace-hip-config-") as temp:
             path = Path(temp) / "hip.json"
@@ -155,6 +156,8 @@ def main(argv=None):
             if args.sender:
                 env["TM_HIP_SENDER"] = args.sender
             if not cuda:
+                if case["scope"] == "torchsim":
+                    env["TM_HIP_TORCHSIM"] = "1"
                 env["TM_BENCH_HIP_CHUNK_ROWS"] = str(args.sender_chunk_rows)
             if args.graph_builder:
                 env["TM_HIP_DEVICE_GRAPH_EDGES"] = "1" if args.graph_builder == "device" else "0"

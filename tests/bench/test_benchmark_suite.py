@@ -664,6 +664,22 @@ def device_reports(hip_report):
     return hip_report, cuda_report
 
 
+def test_match_torchsim_versions_in_device_reports(device_reports):
+    from bench.device_pair import pair
+
+    for report in device_reports:
+        measurement = report["results"][0]
+        measurement["case"]["scope"] = "torchsim"
+        measurement["case_id"] = suite.case_id(measurement["case"])
+        report["expected_case_ids"] = [measurement["case_id"]]
+        measurement["provenance"]["runtime"]["packages"] = {"torch-sim-atomistic": "0.5.0"}
+    left, right = device_reports
+    assert pair(left, right)["pairs"][0]["workload"]["case"]["torch_sim_version"] == "0.5.0"
+    right["results"][0]["provenance"]["runtime"]["packages"]["torch-sim-atomistic"] = "0.8.0"
+    with pytest.raises(ValueError):
+        pair(left, right)
+
+
 def test_device_pair_reports_observations_without_regression_gate(tmp_path, device_reports):
     from bench.device_pair import pair
     left, right = device_reports
