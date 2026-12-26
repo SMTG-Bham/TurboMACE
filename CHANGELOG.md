@@ -721,6 +721,8 @@
     (shared OPES walkers, domains, relaxation, umbrella MD).
 
   `CONTRIBUTING.md` now says that open work goes in issues.
+- The Metal spline benchmark checks energy, force and stress hashes after element growth
+  and workspace release. It records failed workers before reporting a comparison (#968, #969).
 - Metal reports retained spline coefficients, the peak during the last rebuild and the selected radial path.
   Switching back to splines releases exact-mode scratch buffers (#968).
 - Metal now tries cubic tables up to 512 MiB, then quintic tables up to 1/16 of unified memory

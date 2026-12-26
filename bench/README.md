@@ -1214,8 +1214,20 @@ After releasing scratch and warming up three times, the worker times synchronous
 fp32 energy, force and stress calls. Fresh workers also run NVE at a 0.05 fs
 step from 300 K. MD timing includes driver startup, with the model already warm.
 `timing.atoms_per_second` is atom-steps/s for both the median call and the mean
-MD step. The initial evaluation of the final cell is checked against its forced
-Metal path and CPU fp64 exact evaluation outside the timing windows. Inspect
-`512.json`, `auto.json` and `comparison.json`. The command fails on an incomplete
-comparison, failed accuracy check or a slowdown above 3% in steady calls or MD.
-Inspect first-call and growth costs separately when choosing a budget for short runs.
+MD step. Outside the timing windows, the worker checks the initial evaluation
+of the final cell against the CPU fp64 exact reference. Its full energy, force
+and stress arrays must match the first warmup after workspace release and a
+separate Metal engine forced to the selected mode. Each growth run must also
+match the fresh worker's program, fixture, method, table bytes and output hash.
+
+Inspect `512.json`, `auto.json` and `comparison.json`. The command fails on an
+incomplete comparison, failed accuracy check or a slowdown above 3% in steady
+calls or MD. The parent records a failed worker's policy, requested case and
+return code in `comparison.json`. A negative code indicates a signal on macOS.
+A running report is incomplete. Use separate directories for concurrent runs.
+
+For short runs compare the last entry in `transitions` for a growth worker
+and its fresh control. It records the elapsed time and sampled process peak
+of just that call. The coefficient overlap for this single radial provider is
+`previous_table_bytes` plus `memory.spline_tables`. That sum can exceed the
+policy's limit for a finished table.

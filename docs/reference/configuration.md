@@ -311,8 +311,10 @@ After a call, read `model.engine.memory_report()` in bytes.
 
 The coefficient limit applies to one finished table. Process memory also
 includes temporary build storage, graph and model data, allocator overhead and
-the rest of the runtime. Measure process peaks separately with the
-`metal-splines` benchmark.
+the rest of the runtime. The
+[Metal spline benchmark](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/metal_splines.py)
+samples process peaks separately. It also compares the outputs of a grown
+engine with a fresh engine and repeats the check after workspace release.
 
 ## Threads
 
