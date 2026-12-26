@@ -620,6 +620,20 @@ the **inner** step. Divide that bound by the timestep gain of the best
 valid full-force baseline, and include time for generating labels and
 fitting before deciding to pursue a split.
 
+To check stability, add `--nve-fs 480 --inner-fs 0.5 --full-ratios 1 2 3`
+and supply the last frame's `velocities` (atoms, 3) in ASE units in each
+test file. This first compares 12 single-step residual kicks against
+direct Verlet. It then starts each trial from the same state and saves
+`full-K-Q.npz` and `split-K-Q.npz` for trajectory K and step ratio Q.
+The full controls use Q times the reference step. The split trajectories
+take Q inner steps per outer step. In both cases `velocities` and
+`total_ev` are at outer endpoints, `positions` includes every step,
+and all include the initial state. Use `--hydrogen-mass 4.032` to
+repartition masses in every arm and preserve the original kinetic
+energy after removing translation. Compare each run against the
+small-step reference with the same masses. The 20 meV/atom abort limit
+only catches severe failures. Set accuracy tolerances before running.
+
 ## Independent classical umbrella windows
 
 Run `python -m bench.umbrella_md --model mp0_medium.tmace --device cuda`

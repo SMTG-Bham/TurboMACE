@@ -100,3 +100,55 @@ def test_minimum_image_and_topology_guards(dimer):
     tilted.cell[0, 1] = .2
     with pytest.raises(ValueError, match="orthorhombic"):
         PairPotential(tilted, 3.)
+
+
+def test_symmetric_kicks_recover_verlet_and_reverse(dimer):
+    from bench.liquid_mts import _integrate
+
+    def full(x):
+        return .5 * np.sum(x*x), -x
+
+    def fast(x):
+        return .2 * np.sum(x*x), -.4 * x
+
+    state = dimer.atoms.copy()
+    state.positions[0, 0] = .5
+    state.set_velocities([[0., .1, 0.], [.1, 0., 0.]])
+    start = state.copy()
+    _, direct = _integrate(state, full, None, .5, 1, 32)
+    for m in (1, 4):
+        stats, forward = _integrate(state, full, fast, .5, m, 32 // m)
+        assert stats["completed"] and stats["outer_steps"] == 32 // m
+        if m == 1:
+            for key in ("positions", "velocities", "total_ev"):
+                np.testing.assert_allclose(forward[key], direct[key], atol=1.e-13, rtol=0)
+        assert len(forward["positions"]) == 33 and len(forward["total_ev"]) == 32 // m + 1
+        end = state.copy()
+        end.positions[:] = forward["positions"][-1]
+        end.set_velocities(-forward["velocities"][-1])
+        _, backward = _integrate(end, full, fast, .5, m, 32 // m)
+        np.testing.assert_allclose(backward["positions"][-1], start.positions, atol=1.e-14)
+        np.testing.assert_allclose(backward["velocities"][-1], -start.get_velocities(), atol=1.e-14)
+    assert state == start
+    stats, _ = _integrate(state, full, fast, 100., 4, 32)
+    assert not stats["completed"] and stats["outer_steps"] == 1 and stats["drift_mev_atom_ps"] is None
+
+
+def test_repartitioned_start_has_no_translation_and_preserves_kinetic_energy():
+    from ase.build import molecule
+    from bench.liquid_mts import _start
+
+    atoms = molecule("H2O")
+    atoms.center(vacuum=3.)
+    atoms.pbc = True
+    x = np.repeat(atoms.positions[None], 4, axis=0)
+    batch = Trajectory(atoms, .5, x, np.zeros_like(x))
+    v = np.random.default_rng(1021).normal(size=atoms.positions.shape)
+    original = _start(batch, v, None)
+    heavy = _start(batch, v, 4.032)
+    assert original.get_kinetic_energy() == pytest.approx(heavy.get_kinetic_energy())
+    assert heavy.get_masses()[1] == pytest.approx(4.032)
+    assert original.get_masses().sum() == pytest.approx(heavy.get_masses().sum())
+    np.testing.assert_allclose(heavy.get_momenta().sum(axis=0), 0., atol=1.e-14)
+    with pytest.raises(ValueError, match="velocities"):
+        _start(batch, v[:1], None)

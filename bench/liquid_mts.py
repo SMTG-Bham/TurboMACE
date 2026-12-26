@@ -219,6 +219,97 @@ def force_cost(inner, frames, model, ratios, samples):
                 upper_speedup={str(m): outer_s / (inner_s + outer_s / m) for m in ratios})
 
 
+def _start(frames, velocities, hydrogen_mass):
+    """Use the last held-out frame. Remove translation and preserve total kinetic energy under HMR."""
+    atoms = frames.atoms.copy()
+    atoms.positions[:] = frames.positions[-1]
+    if velocities.shape != atoms.positions.shape or not np.isfinite(velocities).all():
+        raise ValueError("velocities must be the final (atoms, 3) frame in ASE units")
+    mass = atoms.get_masses()
+    v = velocities - np.average(velocities, axis=0, weights=mass)
+    if hydrogen_mass is not None:
+        from turbomace.md import repartition_masses
+
+        atoms = repartition_masses(atoms, hydrogen_mass=hydrogen_mass)
+        new = atoms.get_masses()
+        kinetic = (mass[:, None] * v**2).sum()
+        v *= np.sqrt(mass / new)[:, None]
+        v -= np.average(v, axis=0, weights=new)
+        if kinetic:
+            v *= np.sqrt(kinetic / (new[:, None] * v**2).sum())
+    atoms.set_velocities(v)
+    return atoms
+
+
+def _integrate(atoms, full, inner, dt_fs, m, steps):
+    """Symmetric residual kicks around m inner Verlet steps. Store endpoint energies and velocities."""
+    from ase import units
+
+    if inner is None and m != 1:
+        raise ValueError("direct Verlet has no inner loop")
+    start = perf_counter()
+    h = units.fs * dt_fs
+    mass = atoms.get_masses()[:, None]
+    x, v = atoms.positions.copy(), atoms.get_velocities()
+    positions, velocities = [x.copy()], [v.copy()]
+    energy, f = full(x)
+    total = [energy + .5 * np.sum(mass * v**2)]
+    fast = inner(x)[1] if inner else f
+    for _ in range(steps):
+        if inner:
+            v += .5 * m * h * (f - fast) / mass
+        for _ in range(m):
+            v += .5 * h * fast / mass
+            x += h * v
+            positions.append(x.copy())
+            if inner:
+                fast = inner(x)[1]
+            else:
+                energy, fast = full(x)
+            v += .5 * h * fast / mass
+        if inner:
+            energy, f = full(x)
+            v += .5 * m * h * (f - fast) / mass
+        velocities.append(v.copy())
+        total.append(energy + .5 * np.sum(mass * v**2))
+        # Abort large excursions even if the caller has looser tolerances.
+        if not abs(total[-1] - total[0]) < .02 * len(atoms):
+            break
+    elapsed = perf_counter() - start
+    delta = (np.asarray(total) - total[0]) * 1000 / len(atoms)
+    passed = np.isfinite(delta).all() and np.max(np.abs(delta)) < 20.
+    output = dict(positions=np.array(positions), velocities=np.array(velocities), total_ev=np.array(total),
+                  mass=mass[:, 0], cell=atoms.cell.array, numbers=atoms.numbers, inner_fs=dt_fs, m=m)
+    drift = np.polyfit(np.arange(len(delta)) * dt_fs * m * .001, delta, 1)[0] if passed else None
+    summary = dict(seconds=elapsed, outer_steps=len(delta) - 1, completed=bool(passed),
+                   drift_mev_atom_ps=float(drift) if passed else None,
+                   excursion_mev_atom=float(np.max(np.abs(delta))) if np.isfinite(delta).all() else None)
+    return summary, output
+
+
+def _sweep(args, initial, inner, model, k):
+    full = _outer(model, initial)
+    dt = args.inner_fs
+    # Verify the limiting case before timing. No trajectories share a mutable initial state.
+    check, one = _integrate(initial, full, inner, dt, 1, 12)
+    control, ref = _integrate(initial, full, None, dt, 1, 12)
+    if not check["completed"] or not control["completed"]:
+        raise ValueError("m=1 energy guard failed")
+    for field in ("positions", "velocities", "total_ev"):
+        np.testing.assert_allclose(one[field], ref[field], atol=1.e-9, rtol=1.e-11)
+    cases = [("full", q) for q in args.full_ratios] + [("split", q) for q in args.ratios]
+    runs = {}
+    for i in np.random.default_rng(1021 + k).permutation(len(cases)):
+        mode, q = cases[i]
+        direct = mode == "full"
+        steps = round(args.nve_fs / (q * dt))
+        result, output = _integrate(initial, full, None if direct else inner,
+                                    dt * q if direct else dt, 1 if direct else q, steps)
+        np.savez(args.output / f"{mode}-{k}-{q}.npz", **output)
+        runs[f"{mode}-{q}"] = result
+    return dict(duration_fs=args.nve_fs, inner_fs=dt, hydrogen_mass=args.hydrogen_mass, runs=runs)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--train", required=True, type=Path, nargs="+")
@@ -230,14 +321,30 @@ def main(argv=None):
     parser.add_argument("--intervals", type=int, default=32)
     parser.add_argument("--ratios", nargs="+", type=int, default=[2, 3, 4, 6, 8])
     parser.add_argument("--calls", type=int, default=64)
+    parser.add_argument("--nve-fs", type=float, help="also run NVE from the final held-out state for this time")
+    parser.add_argument("--inner-fs", type=float, help="inner step and direct reference step")
+    parser.add_argument("--full-ratios", nargs="+", type=int, default=[1, 2, 3])
+    parser.add_argument("--hydrogen-mass", type=float, help="repartition H masses in amu in every NVE arm")
     args = parser.parse_args(argv)
     inputs = {p.resolve() for p in args.train + args.test}
     if any((args.output / f"residual-{i}.npz").resolve() in inputs for i in range(len(args.test))):
         parser.error("output path would overwrite an input trajectory")
     if len(inputs) != len(args.train) + len(args.test):
         parser.error("use distinct trajectory files for training and testing")
-    if min(args.calls, *args.ratios) < 1:
+    if min(args.calls, *args.ratios, *args.full_ratios) < 1:
         parser.error("calls and time step ratios must be positive")
+    if args.nve_fs is not None:
+        if not args.model or not args.inner_fs or not 0 < args.inner_fs <= args.nve_fs < np.inf:
+            parser.error("NVE requires --model, --inner-fs and a finite positive duration")
+        for mode, ratios in (("full", args.full_ratios), ("split", args.ratios)):
+            for q in ratios:
+                steps = args.nve_fs / (args.inner_fs * q)
+                if steps < 1 or abs(round(steps) - steps) > 1.e-9:
+                    parser.error("NVE duration must be divisible by every outer step")
+                if any((args.output / f"{mode}-{i}-{q}.npz").resolve() in inputs for i in range(len(args.test))):
+                    parser.error("NVE output path would overwrite an input trajectory")
+    elif args.hydrogen_mass is not None or args.inner_fs is not None:
+        parser.error("--hydrogen-mass and --inner-fs require --nve-fs")
     training = [Trajectory.read(path) for path in args.train]
 
     def identity(series):
@@ -270,6 +377,12 @@ def main(argv=None):
         report, arrays = diagnostic(inner, holdout, args.ratios)
         if args.model:
             report.update(force_cost(inner, holdout, model, args.ratios, args.calls))
+        if args.nve_fs is not None:
+            with np.load(path, allow_pickle=False) as data:
+                if "velocities" not in data:
+                    parser.error("NVE needs final velocities in each held-out file")
+                initial = _start(holdout, data["velocities"], args.hydrogen_mass)
+            report.update(_sweep(args, initial, inner, model, k))
         np.savez(args.output / f"residual-{k}.npz", **arrays)
         print(json.dumps(dict(test=str(path), fit_s=fit_s, train=list(map(str, args.train)),
                               intervals=args.intervals, cutoff=args.cutoff, change_weight=args.change_weight,
