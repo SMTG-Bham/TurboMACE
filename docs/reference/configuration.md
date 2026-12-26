@@ -1031,6 +1031,10 @@ Qualification and limitations are in [Test experimental HIP execution modes](../
 | --- | --- |
 | `TM_GAUDI_MALLOC=0` | Leave glibc's malloc settings alone. By default a `GaudiModel`, from its first step of at least 2^18 edges, keeps freed host memory in the heap (`M_MMAP_MAX=0`, `M_TRIM_THRESHOLD=INT_MAX`), which makes batches of more than about 10k atoms up to 23% faster (#404). Also skipped when any `MALLOC_*_` variable or `glibc.malloc` tunable is set. |
 
+On a `GaudiModel`, `model.resident_md = True` enables the experimental card integrator for fixed-cell NVE
+and constant-temperature NVT with Bussi or Langevin and `noise="hash"`. The default is `False`. Unsupported
+batches use the host integrator. The direct `md_nve`, `md_nvt` and `relax_fire` methods run independently of this flag.
+
 The other Gaudi2 variables are listed in [Run on Intel Gaudi2](../guide/gaudi.md).
 
 </details>
