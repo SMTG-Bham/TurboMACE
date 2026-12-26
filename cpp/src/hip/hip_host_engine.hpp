@@ -12,6 +12,7 @@
 #include <cmath>
 #include <algorithm>
 #include <limits>
+#include <optional>
 
 namespace turbomace::hip_detail {
 
@@ -22,7 +23,10 @@ class HostEngine {
   const int n_values;
   Stream stream;
   std::unique_ptr<Native> native;
-  DeviceBuffer<double> pos, shifts, energy, forces, virial, node_energy;
+  DeviceBuffer<double> pos, shifts, energy, forces, virial, node_energy, readback;
+  std::vector<int> outputs;
+  int64_t output_rows = -1, output_systems = 0;
+  std::optional<int64_t> input_systems;
   DeviceBuffer<int32_t> species, system, sender, receiver;
   std::map<int, DeviceBuffer<double>> inputs;
   int64_t tile_keep_fallbacks = 0;
@@ -56,6 +60,78 @@ class HostEngine {
     DeviceGuard guard(device);
     resident.finish();
     native->add_op(kind, std::move(in), out, p);
+  }
+  // The system inputs are copied by the native engine. A previous resident
+  // launch may still be reading its host staging buffers on a caller stream.
+  void set_system_inputs(int64_t S, const double* cells, const double* pbc, const double* charge,
+                         const double* spin, const double* field) {
+    auto lock = resident.lock();
+    counts(0, 0, S);
+    DeviceGuard guard(device);
+    resident.finish();
+    output_rows = -1;
+    input_systems = -1;
+    native->set_system_inputs(S, cells, pbc, charge, spin, field);
+    input_systems = S;
+  }
+  void add_output(int id) {
+    auto lock = resident.lock();
+    check_value_id(id);
+    DeviceGuard guard(device);
+    resident.finish();
+    output_rows = -1;
+    native->add_output(id);
+    if (std::find(outputs.begin(), outputs.end(), id) == outputs.end()) outputs.push_back(id);
+  }
+  int64_t value_width(int id) const {
+    auto lock = resident.lock();
+    check_value_id(id);
+    return native->value_width(id);
+  }
+  std::pair<size_t, size_t> output_shape(int id, const std::vector<int>& cols) const {
+    auto lock = resident.lock();
+    return shape(id, cols);
+  }
+  void node_output(int id, double* dst, size_t rows, size_t width, const std::vector<int>& cols) {
+    auto lock = resident.lock();
+    if (shape(id, cols) != std::make_pair(rows, width))
+      throw std::invalid_argument("HIP node_output: shape changed");
+    if (!rows || !width) return;
+    if (!dst) throw std::invalid_argument("HIP node_output: missing output");
+    DeviceGuard guard(device);
+    resident.finish();
+    readback.ensure(rows * width);
+    try {
+      native->node_output(id, uintptr_t(readback.p), uintptr_t(stream.handle), cols);
+      download(readback, dst, rows * width);
+      check_hip(hipStreamSynchronize(stream.handle), "hipStreamSynchronize node_output");
+    } catch (...) {
+      // The caller owns dst and can free it as soon as this call returns.
+      (void)hipStreamSynchronize(stream.handle);
+      throw;
+    }
+  }
+  void node_output_ptr(int id, uintptr_t dst, uintptr_t user, const std::vector<int>& cols) {
+    auto lock = resident.lock();
+    auto [rows, width] = shape(id, cols);
+    DeviceGuard guard(device);
+    device_span(dst, rows * width * sizeof(double), alignof(double), device);
+    if (rows && width) on_stream(user, [&] { native->node_output(id, dst, user, cols); });
+  }
+  void system_sums_ptr(uintptr_t x, int64_t w, uintptr_t dst, uintptr_t user) {
+    auto lock = resident.lock();
+    if (output_rows < 0) throw std::runtime_error("HIP system_sums: no completed call");
+    if (w < 1 || w > 65535) throw std::invalid_argument("HIP system_sums: invalid column count");
+    DeviceGuard guard(device);
+    auto a = device_span(x, size_t(output_rows * w) * sizeof(double), alignof(double), device);
+    auto b = device_span(dst, size_t(output_systems * w) * sizeof(double), alignof(double), device);
+    if (overlaps(a, b)) throw std::invalid_argument("HIP system_sums output aliases its input");
+    if (!output_systems) return;
+    on_stream(user, [&] {
+      if (output_rows) native->system_sums(x, w, dst, user);
+      else check_hip(hipMemsetAsync(reinterpret_cast<void*>(dst), 0, b.bytes, reinterpret_cast<hipStream_t>(user)),
+                     "hipMemsetAsync empty sums");
+    });
   }
   void set_options(const Options& options) {
     auto lock = resident.lock();
@@ -183,6 +259,7 @@ class HostEngine {
     host_topology_serial = -1;
     DeviceGuard guard(device);
     resident.finish();
+    output_rows = -1;
     native->release_workspace();
     // The automatic chooser caches fixed-size calls. Releasing workspace after
     // an allocation failure must reconsider changed external memory pressure.
@@ -191,6 +268,7 @@ class HostEngine {
     native->set_auto_tile(false);
     // Keep input allocations: cached per-system embeddings are not re-sent by Python.
     pos.release(); shifts.release(); energy.release(); forces.release(); virial.release(); node_energy.release();
+    readback.release();
     species.release(); system.release(); sender.release(); receiver.release();
   }
   std::map<std::string, int64_t> memory_report() const {
@@ -198,7 +276,7 @@ class HostEngine {
     DeviceGuard guard(device);
     auto report = native->memory_report();
     size_t bytes = pos.bytes() + shifts.bytes() + energy.bytes() + forces.bytes() + virial.bytes() +
-                   node_energy.bytes() + species.bytes() + system.bytes() + sender.bytes() + receiver.bytes();
+                   node_energy.bytes() + readback.bytes() + species.bytes() + system.bytes() + sender.bytes() + receiver.bytes();
     for (const auto& entry : inputs) bytes += entry.second.bytes();
     report["host staging device buffers"] = int64_t(bytes);
     report["tile_keep_fallbacks"] = tile_keep_fallbacks;
@@ -212,6 +290,7 @@ class HostEngine {
     auto lock = resident.lock();
     const auto previous_topology_serial = host_topology_serial;
     host_topology_serial = -1;  // Every exceptional exit fails closed, including validation.
+    begin_call(S);
     tile_keep_fallback_active = false;
     const int64_t maximum = std::numeric_limits<int32_t>::max();
     if (N < 0 || N > maximum || E < 0 || E > maximum || S < 0 || S > maximum || (N && !S))
@@ -224,6 +303,8 @@ class HostEngine {
     last_empty = !N;
     if (!N) {
       if (E) throw std::invalid_argument("an empty HIP graph cannot contain edges");
+      output_rows = 0;
+      output_systems = S;
       // Several generic node operations assume at least one launch block. The
       // empty sum is exactly zero and needs no device work or graph-cache change.
       if (S) {
@@ -281,6 +362,8 @@ class HostEngine {
       if (ne) download(node_energy, ne, size_t(N));
       check_hip(hipStreamSynchronize(stream.handle), "hipStreamSynchronize");
       host_topology_serial = version;
+      output_rows = N;
+      output_systems = S;
     } catch (...) {
       // No asynchronous access to NumPy memory may outlive this binding call.
       (void)hipStreamSynchronize(stream.handle);
@@ -312,6 +395,7 @@ class HostEngine {
       if (!last_empty) native->check_geometry();
     } catch (...) {
       host_topology_serial = -1;
+      output_rows = -1;
       throw;
     }
   }
@@ -331,6 +415,7 @@ class HostEngine {
                      uintptr_t rc, uintptr_t shifts, int64_t version, uintptr_t stream_ptr) {
     auto lock = resident.lock();
     host_topology_serial = -1;
+    output_rows = -1;
     counts(N, E, S);
     if (version < 0) throw std::invalid_argument("HIP prepare_graph needs a nonnegative version");
     DeviceGuard guard(device);
@@ -362,6 +447,7 @@ class HostEngine {
                    uintptr_t stream_ptr, uintptr_t cells = 0) {
     auto lock = resident.lock();
     host_topology_serial = -1;
+    begin_call(S);
     tile_keep_fallback_active = false;
     counts(N, E, S);
     DeviceGuard guard(device);
@@ -407,6 +493,8 @@ class HostEngine {
         native->set_image_cells(0);
       }
       resident.record(stream);
+      output_rows = N;
+      output_systems = S;
     } catch (...) {
       native->set_image_cells(0);
       (void)hipStreamSynchronize(stream);
@@ -416,6 +504,39 @@ class HostEngine {
   }
 
  private:
+  // Invalidate readback before validating a replacement graph or starting
+  // any compute. The empty-graph fast paths never enter the native engine.
+  void begin_call(int64_t S) {
+    output_rows = -1;
+    if (input_systems && *input_systems != S)
+      throw std::invalid_argument("HIP compute: polar inputs must match the number of systems");
+  }
+  std::pair<size_t, size_t> shape(int id, const std::vector<int>& cols) const {
+    check_value_id(id);
+    if (output_rows < 0) throw std::runtime_error("HIP node_output: no completed call");
+    if (std::find(outputs.begin(), outputs.end(), id) == outputs.end())
+      throw std::invalid_argument("HIP node_output: register the value with add_output first");
+    const int64_t width = native->value_width(id);
+    for (int c : cols)
+      if (c < 0 || c >= width) throw std::invalid_argument("HIP node_output: column out of range");
+    if (width < 0) throw std::overflow_error("invalid HIP node width");
+    const size_t w = cols.empty() ? size_t(width) : cols.size();
+    if (w && size_t(output_rows) > SIZE_MAX / sizeof(double) / w)
+      throw std::overflow_error("HIP node output exceeds size_t");
+    return {size_t(output_rows), w};
+  }
+  template <class Work>
+  void on_stream(uintptr_t user, Work work) {
+    auto stream = resident.caller(user);
+    resident.wait(stream);
+    try {
+      work();
+      resident.record(stream);
+    } catch (...) {
+      (void)hipStreamSynchronize(stream);
+      throw;
+    }
+  }
   static bool plan_enabled() {
     static const bool enabled = [] {
       const char* value = std::getenv("TM_PLAN");

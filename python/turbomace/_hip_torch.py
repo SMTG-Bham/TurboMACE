@@ -142,7 +142,8 @@ def _embedding(model, torch, system, S, features, device):
 
 
 def compute(model, positions, species, system, sender, receiver, shifts, n_systems, version,
-            forces, virial, features, node_energy, check_geometry, cells, out):
+            forces, virial, features, node_energy, check_geometry, cells, out, *, pbc=None, host_cells=None,
+            total_charges=None, total_spins=None, external_fields=None):
     if getattr(model, "dispersion", None) is not None:
         raise NotImplementedError("HIP resident dispersion is not implemented; use explicit host-array evaluation")
     import torch
@@ -206,7 +207,21 @@ def compute(model, positions, species, system, sender, receiver, shifts, n_syste
         feature_inputs = [x for x in (features or {}).values() if isinstance(x, torch.Tensor) and x.device == device]
         for value in feature_inputs:
             tensor(torch, value, "resident feature", device, value.dtype)
+        polar = getattr(model, "is_polar", False)
+        if polar:
+            # Eager electrostatics uses small host inputs even on a caller stream. The
+            # native setter drains the previous call before replacing these arrays.
+            from .polar import set_inputs
+
+            hcells = cells if host_cells is None else host_cells
+            extras = (hcells, pbc, total_charges, total_spins, external_fields)
+            for t in extras:
+                if isinstance(t, torch.Tensor) and t.device.type != "cpu":
+                    tensor(torch, t, "resident polar input", device, t.dtype)
+                    reads.append(t)
         no_alias(reads + feature_inputs, writes)
+        if polar:
+            set_inputs(model.engine, S, *extras)
         stream = torch.cuda.current_stream(device)
         # Register ownership before embedding can queue any consumer and then fail
         # on a later feature. An engine completion event cannot retain Torch storage.
@@ -247,6 +262,8 @@ def compute(model, positions, species, system, sender, receiver, shifts, n_syste
             result["dE_dstrain"] = outputs[2]
         if node_energy:
             result["node_energy"] = ne
+        if polar:
+            result.update(model._polar_outputs_torch(positions, system, N, S))
         return result
 
 

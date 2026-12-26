@@ -45,6 +45,21 @@ struct BoundaryNative {
   bool automatic_tiles = false;
   std::vector<int32_t> last_species, last_sender;
   std::vector<double> last_shifts;
+  int64_t input_systems = 0;
+  double charge = 0;
+  void set_system_inputs(int64_t count, const double*, const double*, const double* q, const double*, const double*) {
+    assert(hip_test::current_device == 0);
+    input_systems = count;
+    charge = q ? q[0] : 0.;
+  }
+  void add_output(int id) { assert(id == 3); }
+  int64_t value_width(int) const { return 4; }
+  void node_output(int id, uintptr_t dst, uintptr_t stream, const std::vector<int>& cols) {
+    assert(id == 3 && stream && hip_test::current_device == 0);
+    pending.push_back([=] {
+      for (size_t k = 0; k < cols.size(); ++k) reinterpret_cast<double*>(dst)[k] = 10 + cols[k];
+    });
+  }
   void set_image_cells(uintptr_t) {}
   template <class... Args> void prepare_graph(Args...) {}
   void set_tile_rows(int64_t v) { assert(hip_test::current_device == 0); rows = v; }
@@ -138,6 +153,47 @@ int main() {
     for (int i = 0; i < 3; ++i) assert(force[i] == x[i]);
     for (double v : virial) assert(v == 8);
     assert(hip_test::current_device == 1);
+    {
+      HostEngine<BoundaryNative> polar(5, 1, 1, 4., 0);
+      polar.add_output(3);
+      assert(polar.value_width(3) == 4);
+      const double q = -1.;
+      polar.set_system_inputs(1, nullptr, nullptr, &q, nullptr, nullptr);
+      assert(polar.native->charge == -1. && polar.native->input_systems == 1);
+      auto run = [&](int s = 1) {
+        polar.compute(1, 1, s, x, indices, indices, indices, indices, shifts, -1, false, false,
+                      &energy, nullptr, nullptr, nullptr);
+      };
+      try { run(2); assert(false); } catch (const std::invalid_argument&) {}
+      const std::vector<int> cols{3, 1, 2};
+      auto no_output = [&] {
+        try { polar.output_shape(3, cols); assert(false); } catch (const std::runtime_error&) {}
+      };
+      no_output();
+      run();
+      assert(polar.output_shape(3, cols) == std::make_pair(size_t(1), size_t(3)));
+      double d[3]{};
+      try { polar.node_output(3, d, 1, 2, cols); assert(false); } catch (const std::invalid_argument&) {}
+      try { polar.output_shape(3, {-1}); assert(false); } catch (const std::invalid_argument&) {}
+      try { polar.output_shape(3, {4}); assert(false); } catch (const std::invalid_argument&) {}
+      try { polar.output_shape(2, cols); assert(false); } catch (const std::invalid_argument&) {}
+      hip_test::inject("hipMalloc", hipErrorOutOfMemory);
+      try { polar.node_output(3, d, 1, 3, cols); assert(false); } catch (const OutOfMemory&) {}
+      assert(pending.empty() && hip_test::current_device == 1);
+      polar.node_output(3, d, 1, 3, cols);
+      assert(pending.empty() && d[0] == 13 && d[1] == 11 && d[2] == 12);
+      fail_compute = true;
+      try { run(); assert(false); } catch (const std::runtime_error&) {}
+      fail_compute = false;
+      no_output();
+      polar.compute(0, 0, 1, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, -1, false, false,
+                    &energy, nullptr, nullptr, nullptr);
+      polar.node_output(3, nullptr, 0, 3, cols);
+      assert(energy == 0. && pending.empty());
+      polar.release_workspace();
+      no_output();
+      assert(!polar.readback.bytes() && hip_test::current_device == 1);
+    }
     // Stable topology owns its device copies, independent of temporary host addresses.
     // Position and Cartesian shift values remain live on every call.
     {

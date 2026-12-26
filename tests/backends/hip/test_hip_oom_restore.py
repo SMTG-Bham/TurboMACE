@@ -1,6 +1,6 @@
 """HIP compute(): after a typed OOM regroups the structures by element set, every output is put back in input order,
-the polar ones (per-atom charges and dipoles, per-system dipole) included (DR9). Non-numerical recorder, no AMD
-execution; HIP rejects polar models today, so this guards the restore for when it does not."""
+the polar ones (per-atom charges and dipoles, per-system dipole) included (DR9). A non-numerical recorder exercises the
+restore without AMD hardware."""
 
 from types import SimpleNamespace
 
