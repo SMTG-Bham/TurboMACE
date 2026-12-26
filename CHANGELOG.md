@@ -156,6 +156,8 @@
 - Share the bead force calculations of a ring or exchange group across
   CUDA devices with `MultiGPU.pimd(..., split_beads=True)`. Keep a
   single checkpoint and exchange history on the first device (#1070).
+  Check every timed repeat against the single-device run, report final
+  bead and sampled energy errors, and verify the exchange attempts (#67).
 
 - Fit a short-range conservative pair potential to saved liquid forces
   and their changes, and check residual spectra and CPU costs with

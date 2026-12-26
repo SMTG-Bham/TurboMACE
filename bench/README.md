@@ -599,12 +599,23 @@ python -m bench.pimd_dispersion --model ~/.cache/mace/MACE-OFF23_small.tmace --b
     --systems water:32 water:64 benzene:2 --output bench/results/pimd-dispersion.json
 ```
 
-`pimd_multi_gpu` compares one device with a `MultiGPU` pool and checks that the walkers' kinetic energies agree.
-Use `--split-beads` for one shared ring of 32 beads (64, 128 and 256 water
-molecules by default), or add `--walkers 4 --exchange-interval 10` to
-compare sharing the forces of a temperature ladder. Check the reported
-maximum difference in final positions and the exchange counts before
-interpreting any speedup.
+`pimd_multi_gpu` compares one device with a `MultiGPU` pool. Use
+`--split-beads` for one shared ring of 32 beads (64, 128 and 256 water
+molecules by default). Keep that flag and add `--walkers 4 --exchange-interval 10`
+to share one temperature ladder. Without bead sharing the whole ladder
+would stay on one GPU. The interval must allow at least one exchange round.
+
+The report includes model and structure hashes, device order, the scheduled
+work for each device and each repeat's elapsed time. The first single-device
+run serves as a check for the other single-device runs. All pooled runs are
+compared with the fastest single-device run. The case shows the worst pooled
+errors in final beads, sampled potential and centroid-virial kinetic energy,
+and the relative difference of each walker's mean kinetic energy. Check the
+exchange counts and per-repeat errors before interpreting the best times.
+Efficiency and GPU-hours charge all requested devices, including idle ones.
+The first device reuses its model after releasing the single-device workspace.
+Torch peaks and the engine's buffer snapshots are separate measurements.
+
 `pimd_ipi` compares i-PI with `turbomace-ipi` clients against native `turbomace.pimd`; `--target-sem-mev 1` projects
 the wall time to a 1 meV/atom standard error. `pimd_dispersion` gives the share of a step spent in D3 or D4. The
 studies (`qtb-anharmonic`, `pimd-adiabatic`, `mean-force-variance`, `gle-harmonic`) are described in the
