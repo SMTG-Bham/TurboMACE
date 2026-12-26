@@ -36,6 +36,7 @@ BENCHMARKS: Dict[str, Benchmark] = {
     "native": Benchmark("bench.compare_native", SPEED, "warm single-call timings on matched TurboMACE and Symmetrix exports", needs="CUDA and Symmetrix"),
     "cuda-workloads": Benchmark("bench.cuda_workloads", SPEED, "single-GPU inference by system size, motion, model and interface", needs="CUDA"),
     "cuda-simulation": Benchmark("bench.cuda_simulation", SPEED, "complete NVE and FIRE runs on the CUDA workload matrix", needs="CUDA"),
+    "hip-neighbors": Benchmark("bench.hip_neighbors", SPEED, "measure HIP cell-list construction, skin rebuilds and reuse", needs="ROCm"),
     "cuda-history": Benchmark("bench.cuda_history", SPEED, "repeat MgO inference after changing the set of elements", needs="CUDA"),
     "crystal-auto": Benchmark("bench.crystal_auto", SPEED, "automatic cell recognition and equivalent-site motion", needs="CUDA"),
     "crystal-strain": Benchmark("bench.crystal_strain", SPEED, "prepared strain scans and full-graph evaluation", needs="CUDA and Symmetrix"),
