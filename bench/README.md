@@ -64,6 +64,27 @@ sections require Mg and O. For the last, include all requested elements or
 limit each invocation with, for example, `--systems Si sheet Cu slab cluster`.
 Use `--section smoke --blocks 1` only for setup checks.
 
+For #1023, compare the automatic mixed CUDA linears with the previous
+768-row crossover in separate processes. Use a clean environment with the
+default atomic receiver and no other tuning overrides. Repeat on both A100
+and B200 with MPA-0 medium and OMAT-0 medium. Keep the models in separate
+output directories.
+
+```bash
+args=(--revision "$(git rev-parse HEAD)" --model "$MPA" --precision mixed --section mixed-density)
+env -u TM_LIN_SMALL_N python -m bench.cuda_workloads "${args[@]}" > auto.jsonl
+TM_LIN_SMALL_N=768 python -m bench.cuda_workloads "${args[@]}" > previous.jsonl
+```
+
+This section measures accuracy only. Each worker evaluates the same
+ordered graph in exact CUDA fp64 and three times in mixed precision.
+`--blocks` changes the mixed call count. Match the model, extension,
+fixture hashes and per-system edge counts before comparing. Errors are
+reported separately for each structure, including site energies and
+stress divided by that structure's volume. Inspect the spline diagnostic
+and the notices as well as the errors. A successful exit verifies the
+calculation completed even if the energy error exceeds 1e-6 eV per atom.
+
 Keep stdout JSONL and stderr logs. The first record includes the supplied
 revision and hashes of the files actually loaded. Check them before comparing.
 Use a separate process per section to reproduce the element history and keep

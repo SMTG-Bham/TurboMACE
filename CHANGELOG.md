@@ -499,6 +499,10 @@
   readout keeps its existing precision. Set `TM_SM100_MIXED_PROJECTION=0`
   before loading the model to compare with split FP16.
 
+- Compare mixed precision against exact CUDA fp64 for each member of
+  mixed-density silicon batches. Add the Si512 contact case and larger
+  compressed cells to `bench.cuda_workloads` (#1023).
+
 - On SM80, eligible fp32 spline calls can execute while the host records
   a replacement CUDA graph. Set `TM_GRAPH_OVERLAP=0` for serial capture.
 

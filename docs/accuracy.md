@@ -697,6 +697,16 @@ guarantee an error bound. A compressed Si1000 cell exceeded 1e−6 eV/atom
 against exact fp64 with both the earlier and current mixed schedules.
 See the [measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/mixed-crossover-2026-12-15.md).
 
+To test a batch on either side of the scheduling cutoffs, run
+`turbomace bench cuda-workloads --model MODEL.tmace --revision REV --section mixed-density --precision mixed`.
+Each Si512 batch contains four 128-atom structures. The first compressed
+structure stays fixed as the number of compressed structures increases
+from one to four. With a 6 Å cutoff and 0.015 Å skin its mean degree is
+about 98, while the whole batch starts at about 59. Check each component
+of `max_abs_error` by structure against the exact CUDA fp64 calculation.
+The study also includes an ambient batch, a short contact and compressed
+single crystals up to 4,096 atoms.
+
 On A100, eligible mixed linear layers can switch kernels at 256 atoms. The different products
 and sums can change rounding. In fp32 and mixed precision, splitting a receiver across two
 blocks can also change the order of floating-point atomic additions. Compare energy per atom,
