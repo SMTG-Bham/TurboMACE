@@ -9,8 +9,7 @@ size (see :mod:`turbomace.relax.cell`).
   ``C0 F^T``), minimising the enthalpy ``E + p V``. In ``L`` the volume is ``V0 exp(tr L)``, so the constraints
   ``hydrostatic_strain`` (``L`` a multiple of the identity) and ``constant_volume`` (``tr L = 0``) and a ``mask``
   of the strain components are exact linear projections of the gradient and the step.
-* :class:`FrechetCell`: :class:`ExpCell` with a configurable scale of the cell rows (``cell_factor``); the variable
-  is the matrix logarithm of the deformation gradient and its forces are exact Frechet derivatives.
+* :class:`FrechetCell`: the same log-strain and exact Frechet derivatives as :class:`ExpCell`.
 * :class:`UnitCell`: the deformation gradient ``F`` itself as the (linear) cell variable, conjugate to the first
   Piola-Kirchhoff stress (Tadmor, Smith, Bernstein and Kaxiras, Phys. Rev. B 59, 235 (1999)).
 * :class:`StrainCell`: a homogeneous symmetric strain ``eps`` (``F = I + eps``) with the atoms' fractional
@@ -67,6 +66,7 @@ class CellFilter:
     n_rows = 0
     pressure = 0.0
     cell_factor = None
+    max_strain = None
     params: tuple = ()
 
     def __init_subclass__(cls, **kw):
@@ -89,7 +89,23 @@ class CellFilter:
         optimiser's rows (``X = c * variable``, cell forces ``-dH/d(variable) / c``)."""
         if self.cell_factor is None:
             return cf
+        if self.cell_factor == "sqrt":
+            return 2 * cf.sqrt()
         return torch.full_like(cf, float(self.cell_factor))
+
+    def _step_scale(self, cf, n_atoms, maxstep):
+        """Translate the cell step limit into the optimiser's maxstep units for its norm calculation."""
+        if self.max_strain is None:
+            return None
+        scale = (maxstep / self.max_strain) / self.row_scale(cf)
+        return torch.cat((cf.new_ones(n_atoms), scale.repeat_interleave(3)))[:, None]
+
+    def _convergence(self, cell_forces, cf):
+        """Keep the per-atom stopping criterion when changing the optimiser metric to 2 sqrt(N)."""
+        maximum = torch.linalg.vector_norm(cell_forces, dim=-1).amax(-1)
+        if self.cell_factor == "sqrt":
+            maximum = maximum * (self.row_scale(cf) / cf)
+        return maximum
 
     def stiffness_scale(self, ref_cell: torch.Tensor, cf: torch.Tensor):
         """Per system ``s`` (Angstrom^3) such that the Hessian of the enthalpy in the optimiser's cell variable
@@ -144,7 +160,7 @@ class _VariableCell(CellFilter):
         pos = torch.einsum("nj,nij->ni", s, f_def[system])
         return pos, cell
 
-    def _options(self, pressure, mask, hydrostatic_strain, constant_volume, cell_factor=None):
+    def _options(self, pressure, mask, hydrostatic_strain, constant_volume, cell_factor=None, max_strain=None):
         self.pressure = as_float("pressure", pressure)
         if not math.isfinite(self.pressure):
             raise ValueError("pressure must be finite")
@@ -156,16 +172,26 @@ class _VariableCell(CellFilter):
         self.hydrostatic_strain, self.constant_volume = hydrostatic_strain, constant_volume
         self.mask = None if mask is None else _mask_matrix(mask)
         self._constrained = self.mask is not None or hydrostatic_strain or constant_volume
-        if cell_factor is not None:
+        if isinstance(cell_factor, str) and cell_factor == "sqrt":
+            if max_strain is None:
+                max_strain = 0.05
+        elif cell_factor is not None:
             if isinstance(cell_factor, bool):
-                raise ValueError(f"cell_factor must be a positive number or None, got {cell_factor!r}")
+                raise ValueError(f"cell_factor must be 'sqrt', a positive number or None, got {cell_factor!r}")
             try:
                 cell_factor = float(cell_factor)
             except (TypeError, ValueError):
-                raise ValueError(f"cell_factor must be a positive number or None, got {cell_factor!r}") from None
+                raise ValueError(f"cell_factor must be 'sqrt', a positive number or None, got {cell_factor!r}") from None
             if not (math.isfinite(cell_factor) and cell_factor > 0):
                 raise ValueError(f"cell_factor must be positive and finite, got {cell_factor!r}")
         self.cell_factor = cell_factor
+        if max_strain is not None:
+            if isinstance(max_strain, bool):
+                raise ValueError("max_strain must be positive and finite")
+            max_strain = as_float("max_strain", max_strain)
+            if not (math.isfinite(max_strain) and max_strain > 0):
+                raise ValueError("max_strain must be positive and finite")
+        self.max_strain = max_strain
 
     def check_structure(self, index, pbc, cell=None):
         """A fully periodic structure takes any options. A structure periodic along some axes only (a slab or a
@@ -204,8 +230,9 @@ class _VariableCell(CellFilter):
 class ExpCell(_VariableCell):
     """Variable cell through the exponential of a log-strain (see :mod:`turbomace.relax.cell`).
 
-    Minimises the enthalpy ``E + p V``; the cell rows of the optimiser carry ``-dH/dL`` divided by the number of
-    atoms (as ASE's ``FrechetCellFilter`` scales them). Needs structures periodic in all three directions, or slabs and wires with the open axes masked.
+    Minimises the enthalpy ``E + p V``. The cell rows carry ``-dH/dL`` divided by the row scale, by default
+    the number of atoms as in ASE's ``FrechetCellFilter``. Needs a periodic structure or a slab or wire
+    with the open axes masked.
 
     Parameters
     ----------
@@ -218,14 +245,21 @@ class ExpCell(_VariableCell):
         Only scale the cell uniformly (its shape is kept).
     constant_volume : bool
         Keep the volume (``tr L = 0``); the shape relaxes.
+    cell_factor : float or "sqrt", optional
+        Optimiser row scale. Defaults to the atom count N. A positive number fixes the scale.
+        ``"sqrt"`` uses twice the square root of N and retains the default per-atom stopping criterion.
+    max_strain : float, optional
+        Dimensionless limit on a step of the log strain, using the optimiser's norm convention.
+        Defaults to 0.05 for ``cell_factor="sqrt"``. Otherwise the same limit as for atoms applies
+        to the scaled cell rows.
     """
 
     supports_domains = True
-    params = ("pressure", "mask", "hydrostatic_strain", "constant_volume")
+    params = ("pressure", "mask", "hydrostatic_strain", "constant_volume", "cell_factor", "max_strain")
 
     def __init__(self, pressure: float = 0.0, mask=None, hydrostatic_strain: bool = False,
-                 constant_volume: bool = False):
-        self._options(pressure, mask, hydrostatic_strain, constant_volume)
+                 constant_volume: bool = False, cell_factor=None, max_strain=None):
+        self._options(pressure, mask, hydrostatic_strain, constant_volume, cell_factor, max_strain)
 
     def project(self, g: torch.Tensor) -> torch.Tensor:
         """The part of ``g`` ``(S, 3, 3)`` (a log-strain gradient or step) that the constraints allow."""
@@ -328,24 +362,9 @@ class FrechetCell(ExpCell):
     of the matrix exponential, computed from ``expm([[L, E], [0, L]])`` (Higham, *Functions of Matrices*, SIAM
     2008, Thm. 3.6 and Sec. 10.6; Najfeld and Havel, Adv. Appl. Math. 16, 321 (1995)). This is :class:`ExpCell`
     exactly: ``ExpCell`` keeps ``L`` itself as the variable (no ``logm`` is evaluated, ``F = expm(L)``), which is
-    the same parametrisation, the same gradient and the same steps. ``FrechetCell`` adds ``cell_factor``, the scale
-    ``c`` of the optimiser's cell rows ``X = c L`` (ASE's ``exp_cell_factor``); ``FrechetCell()`` and
-    ``ExpCell()`` give identical relaxations.
-
-    Parameters
-    ----------
-    pressure, mask, hydrostatic_strain, constant_volume
-        As :class:`ExpCell` (``pressure`` in eV/Angstrom^3, the scalar pressure ``p`` of ``H = E + p V``).
-    cell_factor : float, optional
-        Scale of the cell rows (dimensionless, positive). Default ``None``: the system's number of atoms.
-        Larger values make the cell stiffer for the optimiser (smaller cell steps).
+    the same parametrisation, gradient and steps. All options, including ``cell_factor`` (ASE's
+    ``exp_cell_factor``) and ``max_strain``, are the same as for :class:`ExpCell`.
     """
-
-    params = ExpCell.params + ("cell_factor",)
-
-    def __init__(self, pressure: float = 0.0, mask=None, hydrostatic_strain: bool = False,
-                 constant_volume: bool = False, cell_factor=None):
-        self._options(pressure, mask, hydrostatic_strain, constant_volume, cell_factor)
 
 
 class _LinearCell(_VariableCell):
@@ -361,11 +380,11 @@ class _LinearCell(_VariableCell):
 
     symmetric = False
     supports_domains = True  # relax(domains=) runs gradients and advance on its one system
-    params = ("pressure", "mask", "hydrostatic_strain", "constant_volume", "cell_factor")
+    params = ExpCell.params
 
     def __init__(self, pressure: float = 0.0, mask=None, hydrostatic_strain: bool = False,
-                 constant_volume: bool = False, cell_factor=None):
-        self._options(pressure, mask, hydrostatic_strain, constant_volume, cell_factor)
+                 constant_volume: bool = False, cell_factor=None, max_strain=None):
+        self._options(pressure, mask, hydrostatic_strain, constant_volume, cell_factor, max_strain)
         if constant_volume and self.mask is not None and not np.diagonal(self.mask).any():
             # The volume normal F^-T is diagonal at F = I, so it vanishes on a shear-only subspace: there det F = 1
             # is not a smooth constraint (a symmetric shear g has det(I + g) = 1 - g^2, so only g = 0 keeps it).
@@ -462,8 +481,10 @@ class UnitCell(_LinearCell):
     constant_volume : bool
         ``det F = 1`` (exactly, to rounding): the volume is kept, the shape relaxes. Needs a ``mask`` that relaxes
         at least one diagonal component (``ValueError`` otherwise; use :class:`ExpCell` for shear-only masks).
-    cell_factor : float, optional
-        Scale ``c`` of the cell rows (dimensionless, positive); default the system's number of atoms.
+    cell_factor : float or "sqrt", optional
+        Row scale as in :class:`ExpCell`, by default the number of atoms.
+    max_strain : float, optional
+        Step limit as in :class:`ExpCell`, applied to the linear variable ``F - I``.
     """
 
 
@@ -488,8 +509,10 @@ class StrainCell(_LinearCell):
     constant_volume : bool
         ``det(I + eps) = 1`` to rounding. Needs a ``mask`` that relaxes at least one diagonal component
         (``ValueError`` otherwise; use :class:`ExpCell` for shear-only masks).
-    cell_factor : float, optional
-        Scale ``c`` of the cell rows (dimensionless, positive); default the system's number of atoms.
+    cell_factor : float or "sqrt", optional
+        Row scale as in :class:`ExpCell`, by default the number of atoms.
+    max_strain : float, optional
+        Step limit as in :class:`ExpCell`, applied to the linear variable ``F - I``.
     """
 
     symmetric = True

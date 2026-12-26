@@ -182,6 +182,7 @@ class _Batch:
         self.relax_cell, self.cellf = relax_cell, cellf
         self.fast = fast
         self.need_scale = getattr(opt, "uses_cell_scale", False)
+        self.maxstep = opt.maxstep if cellf.max_strain is not None else None
         self.nl = None
         if finish:
             self.finish(dev)
@@ -207,6 +208,7 @@ class _Batch:
             cell_scale = self.cellf.stiffness_scale(self.ref_cell, self.cf)
         self.layout = Layout(torch.from_numpy(row_sys).to(dev), S, torch.from_numpy(local).to(dev),
                              max_rows, cell_sys, cell_dense, cell_scale).plan_from_host(row_sys)
+        self.layout.step_scale = self.cellf._step_scale(self.cf, self.n_atoms, self.maxstep)
         from ..constraints import BatchConstraints
 
         # the projections use unit weights (the optimiser's metric); cell: the reference cells (fixed cell: the cell)
@@ -257,6 +259,7 @@ class _Batch:
             if self.need_scale:
                 cell_scale = self.cellf.stiffness_scale(self.ref_cell, self.cf)
         lay = Layout(row_t, S, views["local"], max_rows, cell_sys, cell_dense, cell_scale)
+        lay.step_scale = self.cellf._step_scale(self.cf, self.n_atoms, self.maxstep)
         lay._seg = Segments(row_t, S, offsets=views["offsets"], perm=views.get("perm"))
         self.layout = lay
         self.cons = None
@@ -489,7 +492,7 @@ class Relaxation(_SimulationConfig):
         ``ExpCell(pressure=0.0, ...)`` (default: relax the cell too, all three directions periodic; ``pressure`` in
         eV/Angstrom^3, the enthalpy ``E + pV`` is minimised and the reported energy is ``E``; ``mask``,
         ``hydrostatic_strain`` and ``constant_volume`` constrain it) or ``NoCell()`` (positions only at a fixed
-        cell; molecules and slabs). ``FrechetCell`` (``ExpCell`` with a ``cell_factor``), ``UnitCell`` (the
+        cell; molecules and slabs). ``FrechetCell`` (equivalent to ``ExpCell``), ``UnitCell`` (the
         deformation gradient as a linear variable) and ``StrainCell`` (symmetric strain, atoms at fixed
         fractional coordinates) take the same options. See :mod:`turbomace.relax.filters`.
     skin : float or "auto", optional
@@ -1238,7 +1241,7 @@ def _advance_once(b: _Batch, res, pos, cell, opt, lay, fmax, max_steps, model=No
                 cell_f = b.cellf.project(cell_f, b.cellf.deformation(b.x_cell, b.cf))
             else:
                 cell_f = b.cellf.project(cell_f)
-        fc = torch.linalg.vector_norm(cell_f, dim=-1).amax(-1)
+        fc = b.cellf._convergence(cell_f, b.cf)
         if not b.cellf.relax_positions:  # the atoms follow the cell: only the cell forces converge
             fa = torch.where(torch.isfinite(fa), torch.zeros_like(fa), fa)
         f_rows = torch.cat([f_atoms, cell_f.reshape(-1, 3)])

@@ -202,7 +202,7 @@ class LineSearchOptimizer(Optimizer):
         p_new = w(lay.rows(steep), -self.h0 * g, p_new)
         d_new = w(steep, -self.h0 * lay.sdot(g, g), d_new)
         self.direction_chosen(st, lay, g, newdir, steep)
-        longest = lay.smax(torch.linalg.vector_norm(p_new, dim=-1))
+        longest = lay.smax(torch.linalg.vector_norm(lay._measure(p_new), dim=-1))
         amax = self.maxstep / longest.clamp_min(1e-300)
 
         rn = lay.rows(newdir)

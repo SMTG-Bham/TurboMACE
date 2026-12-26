@@ -109,6 +109,7 @@ class Layout:
     cell_sys: torch.Tensor = None    # [Sc] int64, or None (fixed cell)
     cell_dense: torch.Tensor = None  # [Sc, 9] int64, or None
     cell_scale: torch.Tensor = None  # [S] float64 Angstrom^3, or None
+    step_scale: torch.Tensor = None  # [R, 1] dimensionless row weights for step limits only
     _seg: Segments = field(default=None, init=False, repr=False, compare=False)  # plan of ssum (lazy)
     _padded: dict = field(default_factory=dict, init=False, repr=False, compare=False)  # padded plans
 
@@ -119,6 +120,10 @@ class Layout:
         counts = torch.as_tensor(np.asarray(atom_counts, dtype=np.int64).reshape(-1))
         dense = 3 * counts[:, None] + torch.arange(9)
         return torch.arange(len(counts)).to(device), dense.to(device)
+
+    def _measure(self, step):
+        """Apply a strain limit in maxstep units without changing the optimisation coordinates."""
+        return step if self.step_scale is None else step * self.step_scale
 
     def ssum(self, rowvals: torch.Tensor) -> torch.Tensor:
         """Per-system sum of a per-row value ``[R]`` (deterministic on CUDA: :mod:`turbomace._segsum`)."""
@@ -195,13 +200,14 @@ class StepContext:
 
 def cap_norm(lay: Layout, dr: torch.Tensor, maxstep: float) -> torch.Tensor:
     """Scale each system's step so its total norm is at most ``maxstep``."""
-    norm = lay.sdot(dr, dr).sqrt()
+    measured = lay._measure(dr)
+    norm = lay.sdot(measured, measured).sqrt()
     return dr * lay.rows(torch.clamp(maxstep / norm.clamp_min(1e-300), max=1.0))
 
 
 def cap_rows(lay: Layout, dr: torch.Tensor, maxstep: float) -> torch.Tensor:
     """Scale each system's step so its longest row is at most ``maxstep``."""
-    longest = lay.smax(torch.linalg.vector_norm(dr, dim=-1))
+    longest = lay.smax(torch.linalg.vector_norm(lay._measure(dr), dim=-1))
     return dr * lay.rows(torch.clamp(maxstep / longest.clamp_min(1e-300), max=1.0))
 
 
@@ -419,6 +425,8 @@ class FIRE2(Optimizer):
             a = a.clamp_min(1e-10)
             mixed = mixed * lay.rows(1.0 / (1.0 - (1.0 - a) ** (n + 1).to(a.dtype)))
             vmax = lay.rows(self.maxstep / dt)
+            if lay.step_scale is not None:
+                vmax = vmax / lay.step_scale
             mixed = torch.maximum(torch.minimum(mixed, vmax), -vmax)
         v = torch.where(lay.rows(move), mixed, v)
         dr = lay.rows(dt) * v
@@ -516,7 +524,8 @@ def _layout_call(core, lay, tags, *args):
     if type(lay) is Layout:
         if padding_on(lay.row_sys):
             return _padded_call(core, lay, tags, *args)
-        return _graphed_core(core, lay.row_sys, lay.n_sys, _plan_args(lay.segments), *args)
+        scale = () if lay.step_scale is None else (lay.step_scale,)
+        return _graphed_core(core, lay.row_sys, lay.n_sys, _plan_args(lay.segments), scale, *args)
     return core(lay, *args)
 
 
@@ -539,8 +548,9 @@ def _padded_call(core, lay, tags, state, x, f, live, *rest):
     dim = [1 if tag.startswith("hist") else 0 for tag in tags]
     rows = [tag.endswith("row") for tag in tags]
     st = tuple(pad0(t, Rb if r else Sb, dim=d) for t, d, r in zip(state, dim, rows))
-    out = _graphed_core(core, row_sys, Sb, lay.padded_plan(R, Rb, Sb), st, pad0(x, Rb), pad0(f, Rb), pad0(live, Sb),
-                        *rest)
+    scale = () if lay.step_scale is None else (pad0(lay.step_scale, Rb),)
+    out = _graphed_core(core, row_sys, Sb, lay.padded_plan(R, Rb, Sb), scale, st, pad0(x, Rb), pad0(f, Rb),
+                        pad0(live, Sb), *rest)
     return tuple(t.narrow(d, 0, R if r else S) for t, d, r in zip(out, dim, rows)) + (out[-1][:R],)
 
 
@@ -555,8 +565,8 @@ def _flat(args):
 @graphed
 def _graphed_flat(core, row_sys, n_sys, shape, *flat):
     it = iter(flat)
-    plan, *args = [tuple(next(it) for _ in range(n)) if n >= 0 else next(it) for n in shape]
-    lay = Layout(row_sys, n_sys, row_sys, 0)
+    plan, scale, *args = [tuple(next(it) for _ in range(n)) if n >= 0 else next(it) for n in shape]
+    lay = Layout(row_sys, n_sys, row_sys, 0, step_scale=scale[0] if scale else None)
     if plan:  # the caller's sum plan (see _plan_args)
         lay._seg = Segments(row_sys, n_sys, offsets=plan[0], perm=plan[1] if len(plan) > 1 else None)
     return core(lay, *args)

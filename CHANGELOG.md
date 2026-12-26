@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- All four variable-cell filters accept `cell_factor="sqrt"` for a scale of 2√N, with the usual
+  per-atom convergence threshold. `max_strain` limits cell steps independently of the atomic
+  scale. Existing defaults are unchanged (#1096).
+
 - `ridge_path` now reports optional leave-one-structure-out or grouped energy, force and stress
   residuals from the same SVD as the full fits (#1097).
 

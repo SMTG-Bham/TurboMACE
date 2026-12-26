@@ -148,6 +148,16 @@ program without dispersion or extra inputs. Supply a real host array of
 shape `(len(mobile), 3)` to the [prepared evaluator](../guide/compute.md#fixed-background-updates).
 It uses a fixed cell and ignores subsequent changes to the original atoms.
 
+## Variable-cell relaxation
+
+[`ExpCell`, `FrechetCell`, `UnitCell` and `StrainCell`](../guide/relax.md#scale-the-cell-for-supercells)
+accept two scaling options.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `cell_factor` | `None` | Multiply the cell variable by the atom count N, by a given positive number or by 2√N with `"sqrt"`. Only `"sqrt"` rescales the stopping test back to the default per-atom units. |
+| `max_strain` | `None` | Positive dimensionless limit on a trial change in log strain or linear deformation, in the optimiser's norm. When omitted, `"sqrt"` uses 0.05 and other factors retain the optimiser's limit on scaled rows. |
+
 ## Quartic NVE
 
 Construct {py:class}`turbomace.md.QuarticNVE` explicitly to enable the
