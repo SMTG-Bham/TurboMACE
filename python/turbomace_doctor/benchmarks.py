@@ -122,6 +122,7 @@ BENCHMARKS: Dict[str, Benchmark] = {
     "gle-harmonic": Benchmark("bench.pimd_gle_harmonic", STUDY, "exact finite-timestep harmonic check of a GLE4MD/i-PI thermostat XML"),
     "pimd-adiabatic": Benchmark("bench.pimd_adiabatic_anharmonic", STUDY, "two-bead anharmonic centroid spectra against the adiabatic limit",
                                 (("--cost", "bench.pimd_adiabatic_cost", "harmonic timestep and force-count study for Te-PIGS"),)),
+    "conditional-force": Benchmark("bench.conditional_force", STUDY, "centroid and bead label noise on independent Trotter snapshots (#534)"),
     "mean-force-variance": Benchmark("bench.mean_force_variance", STUDY, "noise of single-replica mean-force labels against centroid_forces in a quartic trap (#534)"),
     "md-thermostat": Benchmark("bench.diagnose_md_thermostat", STUDY, "where a mean temperature away from the target comes from"),
     "plumed-metad-grid": Benchmark("bench.plumed_metad_grid", STUDY, "direct against gridded 1D PLUMED METAD: deposition, restart and evaluation cost and accuracy at fixed histories", needs="PLUMED (PLUMED_KERNEL and the plumed binding)"),
