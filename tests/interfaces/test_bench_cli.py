@@ -33,6 +33,7 @@ def test_every_bench_module_is_a_benchmark_or_shared_code():
     "hip-halo",
     "hip-domains",
     "hip-regen",
+    "hip-dispersion",
     "collective-variables", "cuda-history", "cuda-simulation", "cuda-workloads",
     "domain-staggered", "skin-stretch", "skin-stretch-driver", "umbrella-md", "liquid-mts", "materials-transfer",
 ])

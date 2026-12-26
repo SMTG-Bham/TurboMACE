@@ -16,12 +16,22 @@ import sys
 from xml.etree import ElementTree
 
 
-def qualification_results(path: Path, pytest_status: int, *, polar=False) -> dict:
+def qualification_results(path: Path, pytest_status: int, *, polar=False, dispersion=False) -> dict:
     """Read pytest's JUnit results. Every variant in both radial modes must pass in both precisions."""
     counts = dict(passed=0, skipped=0, failure=0, error=0)
     required = {f"test_all_variants_against_cpu_and_oracle[{radial}-{precision}]": "missing"
                 for precision in ("fp64", "fp32") for radial in ("exact", "spline")}
     modules = dict.fromkeys(required, "test_hip_inference")
+    if dispersion:
+        for precision in ("fp32", "fp64"):
+            for model in ("d3", "d4"):
+                modules[f"test_combined_model_on_amd[{precision}-{model}]"] = "test_hip_dispersion"
+        for model, suffix in (("d3", "P1"), ("d4", "Q2")):
+            name = f"test_native_and_resident_match_pinned_dispersion_oracles[hip-{model}-periodic-skewed_triclinic-{suffix}]"
+            modules[name] = "test_dispersion_cuda"
+            modules[f"test_resident_stage_report[{model}]"] = "test_hip_dispersion_bench"
+        modules["test_d4_minres_charge_update_and_resident_parity[hip]"] = "test_dispersion_cuda"
+        required.update(dict.fromkeys(modules, "missing"))
     if polar:
         cases = {f"test_hip_polar[{kind}-{precision}]": "missing"
                  for kind in ("synthetic", "trained") for precision in ("fp64", "fp32")}
@@ -91,6 +101,9 @@ def qualify(args, record, report, lock):
     junit = args.output / "pytest.xml"
     command = [sys.executable, "-m", "pytest", "-q", "-ra", "tests/backends/hip", "-m", "hip",
                f"--junitxml={junit}"]
+    dispersion = record["build"].get("has_experimental_dispersion", False)
+    if dispersion:
+        command.extend(["tests/dispersion/test_dispersion_cuda.py", "tests/bench/test_hip_dispersion_bench.py"])
     record["command"] = command
     write_record(report, record)
     log = args.output / "pytest.log"
@@ -104,7 +117,7 @@ def qualify(args, record, report, lock):
             output.write(line)
         status = process.wait()
     record["pytest_exit_code"] = status
-    record.update(qualification_results(junit, status, polar=bool(args.polar_model)))
+    record.update(qualification_results(junit, status, polar=bool(args.polar_model), dispersion=dispersion))
     if args.polar_model and digest(path) != record["polar_model"]["sha256"]:
         raise ValueError("POLAR model changed during qualification")
 

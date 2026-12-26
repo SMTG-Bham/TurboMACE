@@ -61,7 +61,7 @@ def test_second_validation_cannot_replace_an_active_attempt(tmp_path, monkeypatc
     assert json.loads(report.read_text())["started"] == "first attempt"
 
 
-def write_test_results(path, last="passed"):
+def write_test_results(path, last="passed", *, dispersion=False):
     suite = ET.Element("testsuite")
     for mode in ("exact-fp32", "exact-fp64", "spline-fp32", "spline-fp64"):
         outcome = last if mode == "spline-fp32" else "passed"
@@ -70,6 +70,17 @@ def write_test_results(path, last="passed"):
                                  name=f"test_all_variants_against_cpu_and_oracle[{mode}]")
             if outcome == "skipped":
                 ET.SubElement(case, "skipped")
+    if dispersion:
+        for kind, params in (("d3", "P1"), ("d4", "Q2")):
+            for precision in ("fp32", "fp64"):
+                ET.SubElement(suite, "testcase", classname="tests.backends.hip.test_hip_dispersion",
+                              name=f"test_combined_model_on_amd[{precision}-{kind}]")
+            ET.SubElement(suite, "testcase", classname="tests.bench.test_hip_dispersion_bench",
+                          name=f"test_resident_stage_report[{kind}]")
+            name = f"test_native_and_resident_match_pinned_dispersion_oracles[hip-{kind}-periodic-skewed_triclinic-{params}]"
+            ET.SubElement(suite, "testcase", classname="tests.dispersion.test_dispersion_cuda", name=name)
+        ET.SubElement(suite, "testcase", classname="tests.dispersion.test_dispersion_cuda",
+                      name="test_d4_minres_charge_update_and_resident_parity[hip]")
     optional = ET.SubElement(suite, "testcase", name="test_two_gpus")
     ET.SubElement(optional, "skipped")
     ET.ElementTree(suite).write(path)
@@ -79,13 +90,14 @@ def write_test_results(path, last="passed"):
     (None, True), ("gfx90a", True), ("gfx90a:xnack-", True),
     ("gfx942", False), ("gfx90a:xnack+", False),
 ])
-def test_only_primary_architecture_can_qualify(tmp_path, monkeypatch, expected, matches):
+@pytest.mark.parametrize("dispersion", [False, True])
+def test_only_primary_architecture_can_qualify(tmp_path, monkeypatch, expected, matches, dispersion):
     devices = [
         {"index": 0, "name": "MI210", "architecture": "gfx90a:sramecc+:xnack-", "wave_size": 64},
         {"index": 1, "name": "MI300X", "architecture": "gfx942", "wave_size": 64},
     ]
     hip = SimpleNamespace(device_count=lambda: len(devices), device_info=devices.__getitem__,
-                          build_info=lambda: {}, runtime_version=lambda: 60342134)
+                          build_info=lambda: {"has_experimental_dispersion": dispersion}, runtime_version=lambda: 60342134)
     monkeypatch.setitem(sys.modules, "turbomace._hip_backend", SimpleNamespace(load_backend=lambda: hip))
     args = [str(SCRIPT), "--output", str(tmp_path)]
     monkeypatch.setattr(sys, "argv", args if expected is None else [*args, "--expected-gfx", expected])
@@ -94,8 +106,10 @@ def test_only_primary_architecture_can_qualify(tmp_path, monkeypatch, expected, 
 
     def start_pytest(command, **kwargs):
         assert matches, "wrong target must fail before starting pytest"
+        assert ("tests/dispersion/test_dispersion_cuda.py" in command) == dispersion
+        assert ("tests/bench/test_hip_dispersion_bench.py" in command) == dispersion
         junit_option = next(arg for arg in command if arg.startswith("--junitxml="))
-        write_test_results(Path(junit_option.split("=", 1)[1]))
+        write_test_results(Path(junit_option.split("=", 1)[1]), dispersion=dispersion)
         return SimpleNamespace(stdout=(), wait=lambda: 0)
 
     monkeypatch.setattr(runner["subprocess"], "Popen", start_pytest)
@@ -105,7 +119,7 @@ def test_only_primary_architecture_can_qualify(tmp_path, monkeypatch, expected, 
     assert record["devices"] == devices
     assert record["expected_gfx"] == expected
     if matches:
-        assert record["counts"]["passed"] == 4
+        assert record["counts"]["passed"] == (13 if dispersion else 4)
     else:
         assert record["exit_code"] == 1 and "logical HIP device 0" in record["report_error"]
         assert not (tmp_path / "pytest.xml").exists()
@@ -176,3 +190,19 @@ def test_polar_model_request_records_digest_and_requires_cases(tmp_path, monkeyp
     record = json.loads((tmp_path / "environment.json").read_text())
     assert record["polar_model"] == {"file": path.name, "sha256": hashlib.sha256(b"fixture").hexdigest()}
     assert record["required_cases"]["test_hip_polar[trained-fp64]"] == "missing"
+
+
+def test_advertised_dispersion_requires_completed_checks(tmp_path):
+    path = tmp_path / "report.xml"
+    write_test_results(path)
+    missing = qualification_results(path, 0, dispersion=True)
+    assert missing["exit_code"] == 1
+    assert missing["required_cases"]["test_combined_model_on_amd[fp64-d3]"] == "missing"
+    write_test_results(path, dispersion=True)
+    tree = ET.parse(path)
+    case = next(case for case in tree.iter("testcase") if case.get("name") == "test_resident_stage_report[d4]")
+    ET.SubElement(case, "skipped")
+    tree.write(path)
+    skipped = qualification_results(path, 0, dispersion=True)
+    assert skipped["exit_code"] == 1
+    assert skipped["required_cases"]["test_resident_stage_report[d4]"] == "skipped"

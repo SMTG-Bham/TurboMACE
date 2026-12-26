@@ -12,7 +12,36 @@ def replace(source, old, new, count=1):
     return source.replace(old, new)
 
 
+def profile(name, source):
+    """Collect stage events only for explicit resident profiling runs."""
+    if name not in ("bridge.cu", "context.cu", "d4_context.cu"):
+        return source
+    source = '#include "hip_dispersion_profile.hpp"\nusing turbomace::hip_detail::DispersionProfile;\n' + source
+    if name == "bridge.cu":
+        source = replace(source, "  const std::size_t n;", "  DispersionProfile profile;\n  const std::size_t n;")
+        source = replace(source, "  if (energy_eV == 0", "  DispersionProfile::Scope measure(impl_->profile);\n"
+                         "  if (energy_eV == 0")
+        source = replace(source, "  if (impl_->n != 0 && positions_A == nullptr)",
+                         "  impl_->profile.last.clear();\n  if (impl_->n != 0 && positions_A == nullptr)")
+        source = replace(source, '  return {{"evaluations", result.evaluations}',
+                         '  DispersionProfile::Metrics metrics{{"evaluations", result.evaluations}')
+        return replace(source, '{"capacity_edges", result.capacity_edges}};',
+                       '{"capacity_edges", result.capacity_edges}};\n'
+                       '  metrics.insert(impl_->profile.last.begin(), impl_->profile.last.end());\n'
+                       '  return metrics;')
+    resident = "!resident" if name == "context.cu" else "device_output == nullptr"
+    source = replace(source, "StageTimer timer(options.collect_timings && " + resident + ", s, events);",
+                     "StageTimer timer(DispersionProfile::active || (options.collect_timings && " + resident +
+                     "), s, events);")
+    diagnostics = "      DispersionProfile::charge(result.eeq);\n" if name == "d4_context.cu" else ""
+    tail = ("q" if name == "d4_context.cu" else "nullptr") + ", properties, *device_output, s);\n"
+    start = "sums.data(), " + tail
+    return replace(source, start + "      return result;", start + diagnostics +
+                   "      DispersionProfile::stages(timer, stream);\n      return result;")
+
+
 def adapt(name, source):
+    source = profile(name, source)
     # Every shared-memory handoff must be a block barrier. Run one logical
     # 32-lane item per block in the two kernels with intra-item dependencies.
     # A barrier in a partial wave of a multi-item block can deadlock.
