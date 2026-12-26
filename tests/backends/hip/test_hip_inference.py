@@ -88,6 +88,70 @@ def test_experimental_add_unavailable_provider_uses_generic(hip_native, variant_
     assert sum("HIPRTC add uses generic fallback" in notice for notice in model.engine.notices) == 1
 
 
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_experimental_generated_symcon(hip_native, variant_cases, monkeypatch, tmp_path, precision):
+    """Use three fresh engines and exercise element-table changes and workspace release."""
+    from support.helpers import sample_structures
+    from turbomace import load
+
+    provider = os.environ.get("TM_HIP_RTC_LIBRARY")
+    if not provider:
+        pytest.skip("set an absolute TM_HIP_RTC_LIBRARY for generated symmetric contractions")
+    assert Path(provider).is_absolute()
+    program, _ = variant_cases("residual")[0]
+    structures = sample_structures()
+    monkeypatch.setenv("TM_HIP_RTC_CACHE", str(tmp_path / "cache"))
+    monkeypatch.setenv("TM_HIP_RTC_ADD", "0")
+    monkeypatch.setenv("TM_JIT", "1")
+    monkeypatch.setenv("TM_SYMCON_JIT_PART", "128")
+    reference = []
+    for mode in ("walk", "block", "rtc"):
+        monkeypatch.setenv("TM_SYMCON_DFS", "0" if mode == "block" else "1")
+        monkeypatch.setenv("TM_HIP_RTC_SYMCON", "1" if mode == "rtc" else "0")
+        model = load(program, device="hip", precision=precision, radial="exact")
+        for i, atoms in enumerate((structures[:1], structures, structures[-1:], structures)):
+            actual = model.compute(atoms, node_energy=True)
+            model.engine.release_workspace()
+            repeated = model.compute(atoms, node_energy=True)
+            if mode == "walk":
+                reference.append(actual)
+            for key, values in actual.items():
+                np.testing.assert_array_equal(values, repeated[key])
+                tolerance = 1e-9 if precision == "fp64" else 2e-5
+                np.testing.assert_allclose(values, reference[i][key], rtol=tolerance, atol=tolerance)
+        stats = model.engine.memory_report()
+        assert stats["rtc_symcon_fallbacks"] == 0
+        assert (stats["rtc_symcon_launches"] > 0) == (mode == "rtc")
+        assert (stats["rtc_symcon_preparations"] > 0) == (mode == "rtc")
+
+
+@pytest.mark.parametrize("cause", ["provider", "limit"])
+def test_experimental_symcon_generic_fallback(hip_native, variant_cases, monkeypatch, tmp_path, cause):
+    from support.helpers import sample_structures
+    from turbomace import load
+
+    if cause == "limit" and not os.environ.get("TM_HIP_RTC_LIBRARY"):
+        pytest.skip("the source size check follows HIPRTC provider selection")
+    program, _ = variant_cases("residual")[0]
+    monkeypatch.setenv("TM_JIT", "1")
+    monkeypatch.setenv("TM_SYMCON_DFS", "1")
+    monkeypatch.setenv("TM_HIP_RTC_SYMCON", "0")
+    expected = load(program, device="hip").compute(sample_structures(), node_energy=True)
+    monkeypatch.setenv("TM_HIP_RTC_SYMCON", "1")
+    if cause == "provider":
+        monkeypatch.setenv("TM_HIP_RTC_LIBRARY", str(tmp_path / "missing.so"))
+    else:
+        monkeypatch.setenv("TM_SYMCON_JIT_MAX", "1")
+    model = load(program, device="hip")
+    for _ in range(2):
+        actual = model.compute(sample_structures(), node_energy=True)
+        for key in expected:
+            np.testing.assert_array_equal(actual[key], expected[key])
+    stats = model.engine.memory_report()
+    assert stats["rtc_symcon_fallbacks"] > 0 and stats["rtc_symcon_launches"] == 0
+    assert sum("HIPRTC symcon uses generic fallback" in n for n in model.engine.notices) == 1
+
+
 @pytest.mark.parametrize("variant,radial,precision", [("embedding", "exact", "fp64"), ("embedding", "spline", "fp32")])
 def test_host_batch_budget_preserves_native_results(hip_native, variant_cases, precision, radial, variant):
     from support.helpers import FEATURES, sample_structures
@@ -188,6 +252,9 @@ def test_all_variants_against_cpu_and_oracle(hip_native, variant_cases, precisio
                 model = load(program, device="hip", radial=radial, precision=precision)
                 cpu = load(program, radial=radial)
             actual = engine_on_oracle_graph(model, oracle, version=19)
+            if os.environ.get("TM_HIP_RTC_SYMCON") == "1":
+                stats = model.engine.memory_report()
+                assert stats["rtc_symcon_launches"] > 0 and stats["rtc_symcon_fallbacks"] == 0
             if radial == "spline":
                 assert_spline_tables_used(model)
             try:

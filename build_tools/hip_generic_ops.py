@@ -2,8 +2,8 @@
 
 This runs before API/name translation. Source markers are checked, so a CUDA
 refactor requires reviewing its HIP counterpart instead of silently selecting a
-different region. No runtime compiler, generated CUDA strings or driver handles
-are emitted. The numerical kernels and their model tables remain canonical.
+different region. The portable DFS emitter is also used by opt-in HIPRTC.
+CUDA compiler and driver calls stay out of the HIP operations.
 """
 
 from __future__ import annotations
@@ -226,7 +226,20 @@ def _symcon(source: str) -> str:
     backward = _remove_scope(backward, "    if (extra_ovw && !nd_now(E))")
     members = "".join(_function(source, sig) for sig in (
         "  explicit CSymcon(", "  void declare(", "  void build_walk()", "  void upload_walk()",
+        "  std::vector<std::pair<int, int>> dfs_parts(", "  std::string gen_part_dfs(",
     ))
+    # A 128-thread maximum matches the launcher. The unrestricted HIPRTC
+    # default forces heavy VGPR spills in the fp64 adjoint on gfx90a.
+    for entry in ("symcon_fwd_jit", "symcon_bwd_jit"):
+        members = _replace(members, f"__global__ void {entry}(",
+                           f"__global__ __launch_bounds__(128) void {entry}(")
+    fields += "  hip_detail::rtc::SymconKernels rtc_symcon;\n"
+    prepare = _replace(prepare, "    if (dfs && walk_ok) upload_walk();",
+                       "    if (dfs && walk_ok) upload_walk();\n    rtc_symcon.prepare(E, *this, sizeof(fp) == 4);")
+    forward = _replace(forward, "    if (use_walk()) {",
+                       "    if (rtc_symcon.launch(E, *this, true)) return;\n    if (use_walk()) {")
+    backward = _replace(backward, "    if (use_walk()) {",
+                        "    if (rtc_symcon.launch(E, *this, false)) return;\n    if (use_walk()) {")
     return kernels + fields + members + prepare + forward + """
   bool use_walk() const { return dfs && walk_ok; }
 """ + backward + """

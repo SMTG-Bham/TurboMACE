@@ -27,7 +27,7 @@ struct Family {
     } catch (const std::bad_alloc&) {
       throw;
     } catch (const std::exception& error) {
-      if (!fallbacks++)
+      if (++fallbacks == 1)
         engine.notify(std::string("experimental HIPRTC ") + family + " uses generic fallback. " + error.what());
     }
   }

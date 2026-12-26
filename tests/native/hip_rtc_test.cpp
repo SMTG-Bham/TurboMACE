@@ -97,8 +97,10 @@ hipError_t hipModuleUnload(hipModule_t p) {
 hipError_t hipModuleGetFunction(hipFunction_t* f,hipModule_t m,const char*) {
   assert(m->device==hip_test::current_device);*f=&m->function;return failure=="function" ? hipErrorInvalidValue : hipSuccess;
 }
-hipError_t hipModuleLaunchKernel(hipFunction_t f,unsigned,unsigned,unsigned,unsigned,unsigned,unsigned,unsigned,
-                                hipStream_t stream,void**,void**) {
+static std::function<void(unsigned,unsigned,hipStream_t,void**)> inspect_launch;
+hipError_t hipModuleLaunchKernel(hipFunction_t f,unsigned grid,unsigned,unsigned,unsigned block,unsigned,unsigned,unsigned,
+                                hipStream_t stream,void** args,void**) {
+  if (inspect_launch) inspect_launch(grid,block,stream,args);
   assert(f->module->device==hip_test::current_device);++launches;
   queued[stream].push_back([=] { assert(modules.count(f->module)); });
   return failure=="launch" || failure=="launch_sync" ? hipErrorInvalidValue : hipSuccess;
@@ -107,6 +109,7 @@ hipError_t hipModuleLaunchKernel(hipFunction_t f,unsigned,unsigned,unsigned,unsi
 #include "hip_rtc_prewarm.hpp"
 #include "hip_rtc_add.hpp"
 #include "hip_rtc_program.hpp"
+#include "hip_symcon_dispatch.hpp"
 
 int main() {
   using namespace turbomace::hip_detail;
@@ -267,6 +270,8 @@ int main() {
       assert(counters.at("test_launches") == 1 && counters.at("test_fallbacks") == 2);
       assert(counters.at("test_memory_hits") >= 4 && counters.at("test_retained_code_bytes") > 0);
     }
+    assert(modules.empty() && hip_test::current_device == 1);
+    symcon_test::run(library,fingerprints);
     assert(modules.empty() && hip_test::current_device == 1);
     cache::Store disabled({});
     assert(!disabled.load(key,unchanged) && !disabled.store(key,code.bytes));

@@ -5,7 +5,7 @@ checked adaptation, not a general CUDA translator. Structural edits fail closed
 when their anchors change. Generated files live in the build directory; changes
 to canonical GPU algorithms are therefore shared rather than copied indefinitely.
 NVIDIA-only linear kernels and runtime compilation/replay are excluded. Native
-HIPRTC add and conservative staged HIP graph replay are separately opt-in.
+HIPRTC add, symmetric contraction and HIP graph replay are separately opt-in.
 """
 from __future__ import annotations
 
@@ -349,6 +349,7 @@ template <class Impl> void CudaEngineT<Impl>::set_host_offload(int mode) {""")
                       '  m["rtc_add_memory_hits"] = E.rtc_add_context ? E.rtc_add_context->memory_hits.load() : 0;\n'
                       '  m["rtc_add_launches"] = E.rtc_add_context ? E.rtc_add_context->launches.load() : 0;\n'
                       '  m["rtc_add_fallbacks"] = E.rtc_add_context ? E.rtc_add_context->fallbacks.load() : 0;\n'
+                      '  E.rtc_symcon.report(m, "rtc_symcon");\n'
                       '  m["hip_device_graph_builds"] = E.hip_device_builds;\n'
                       '  m["hip_host_graph_builds"] = E.hip_host_builds;\n'
                       '  m["hip_device_graph_verified"] = E.hip_graph_verified;\n'
@@ -486,7 +487,7 @@ template <class Impl> void CudaEngineT<Impl>::set_host_offload(int mode) {""")
         source = once(source, "    chunk_key[0] = graph_epoch;",
                       "    ++hip_chunk_builds;\n    chunk_key[0] = graph_epoch;")
         source = once(source, '#include "cuda_resources.hpp"', '#include "hip_nojit.hpp"')
-        source = '#include "hip_graph.hpp"\n#include "hip_device_graph.hpp"\n#include "hip_rtc_add.hpp"\n' + source
+        source = '#include "hip_graph.hpp"\n#include "hip_device_graph.hpp"\n#include "hip_rtc_add.hpp"\n#include "hip_rtc_symcon.hpp"\n' + source
         source = once(source, "  DBuf<char> scr[10];", """  DBuf<char> scr[10];
   size_t hip_sort_bytes = 0, hip_scan_bytes = 0;""")
         source = once(source, "  cudaGraphExec_t gexec = nullptr;", """  std::unique_ptr<hip_detail::GraphReplay> hip_replay;
@@ -524,6 +525,7 @@ template <class Impl> void CudaEngineT<Impl>::set_host_offload(int mode) {""")
                       "  void abort_compute(cudaStream_t user) noexcept {\n    hip_graph_abort();\n")
         source = once(source, "  ~CudaEngineImpl() {\n", "  ~CudaEngineImpl() {\n    hip_graph_abort();\n")
         source = once(source, "  std::vector<std::unique_ptr<COp>> ops;", """  std::shared_ptr<hip_detail::rtc::AddContext> rtc_add_context;
+  hip_detail::rtc::Family rtc_symcon;
   hip_detail::TileBudget hip_tile_budget;
   int64_t hip_offload_refusals = 0;
   std::atomic<size_t> hip_hk_pinned{0};
