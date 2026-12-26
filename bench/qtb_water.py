@@ -9,6 +9,7 @@ import json
 import time
 from pathlib import Path
 
+
 def add_arguments(parser):
     parser.add_argument("--model", type=Path, required=True)
     parser.add_argument("--device", default="cpu")
@@ -29,6 +30,32 @@ def add_arguments(parser):
     parser.add_argument("--output", type=Path, required=True)
 
 
+def observation_steps(steps, discard, stride):
+    import numpy as np
+
+    # MD trajectories start after step 0, PIMD can include the initial state,
+    # and both logs can contain an extra final step outside the saving grid.
+    if not 0 <= discard < steps or stride < 1:
+        raise ValueError("need 0 <= discard < steps and a positive stride")
+    first = max(1, (discard + stride - 1) // stride) * stride
+    keep = np.arange(first, steps + 1, stride)
+    if len(keep) < 2:
+        raise ValueError("need at least two regular frames after discard")
+    return keep
+
+
+def _select(records, steps, keep):
+    import numpy as np
+
+    steps = np.asarray(steps)
+    if steps.shape != (len(records),) or np.any(steps[1:] <= steps[:-1]):
+        raise ValueError("need a strictly increasing step for each record")
+    i = np.searchsorted(steps, keep)
+    if i[-1] >= len(records) or not np.array_equal(steps[i], keep):
+        raise ValueError("missing scheduled water observations")
+    return records[i]
+
+
 def run(args):
     import numpy as np
 
@@ -38,8 +65,9 @@ def run(args):
     from turbomace.md import AdaptiveQTB, Langevin, MD, NVT, QTB
     from turbomace.pimd import PILE, mean_and_error, pimd
 
-    if not 0 <= args.discard < args.steps or args.stride < 1 or args.steps - args.discard < 2 * args.stride:
-        raise ValueError("need at least two logged frames after discard")
+    keep = observation_steps(args.steps, args.discard, args.stride)
+    if any(p < 1 for p in args.reference_beads) or len(set(args.reference_beads)) != len(args.reference_beads):
+        raise ValueError("need distinct positive reference bead counts")
     if args.molecules < 2:
         raise ValueError("the intermolecular RDF needs at least two waters")
     model = load(args.model, device=args.device, precision=args.precision)
@@ -52,6 +80,7 @@ def run(args):
            "steps": args.steps, "discard": args.discard, "stride": args.stride, "friction_per_fs": args.friction,
            "segment": args.segment, "cutoff_cm_inv": args.cutoff, "smooth": args.smooth,
            "group_by": args.group_by, "rate": args.rate, "memory": args.memory,
+           "observations": {"first": int(keep[0]), "last": int(keep[-1]), "count": len(keep)},
            "rdf_r_A": (0.5*(edges[:-1]+edges[1:])).tolist(),
            "runs": {}}
     # Reproduce the published water comparison with its original noise filter.
@@ -80,8 +109,8 @@ def run(args):
         elapsed = time.perf_counter() - start
         if result.failed or result.steps != args.steps:
             raise RuntimeError(f"{name} stopped before the requested final step")
-        data = result.log[result.log["step"] >= args.discard]
-        frames = result.trajectory[result.trajectory_steps >= args.discard]
+        data = _select(result.log, result.log["step"], keep)
+        frames = _select(result.trajectory, result.trajectory_steps, keep)
         row = {"wall_s": elapsed, "atom_steps_per_s": args.steps*len(box)/elapsed,
                "rdf_OH": water_rdf(frames, o, h, length, edges).tolist(),
                "rdf_OO": water_rdf(frames, o, o, length, edges).tolist(),
