@@ -150,10 +150,12 @@ def test_sender_chunks_match_one_pass(precision):
         assert np.abs(out[k] - ref[k]).max() / (np.abs(ref[k]).max() + 1e-30) < tol, k
 
 
-def test_sender_chunks_follow_unversioned_topology(monkeypatch):
+@pytest.mark.parametrize("policy", ["chunks", "tiles", "lazy", "offload"])
+def test_sender_lists_follow_unversioned_topology(monkeypatch, policy):
     """Reusing -1 does not promise the previous sender list, even at identical node and edge counts."""
     skip_unless_cuda()
-    from support.helpers import make_model, sample_structures
+    from ase import Atoms
+    from support.helpers import make_model
     from turbomace import load
     from turbomace.export.mace_export import export_model
     from turbomace.neighbors import build_graph
@@ -163,12 +165,20 @@ def test_sender_chunks_follow_unversioned_topology(monkeypatch):
     p = export_model(make_model(num_interactions=3))
     chunked = load(p, device="cuda", precision="fp64")
     reference = load(p, device="cuda", precision="fp64")
-    chunked.engine.sender_chunk_rows = 3
-    a = sample_structures()[0]
-    a.numbers[:] = 6  # preserve row order under the internal species sort
-    for atoms in (a, a[::-1], a):
+    if policy == "chunks":
+        chunked.engine.sender_chunk_rows = 3
+    else:
+        chunked.engine.tile_rows = 3
+        chunked.engine.tile_geometry = 1
+        chunked.engine.lazy_tile_lists = int(policy == "lazy")
+        chunked.engine.host_offload = int(policy == "offload")
+
+    # Same six atoms and six edges, but the first tile goes from four edges to six.
+    a = Atoms("C6", positions=[[0, 0, 0], [1.3, 0, 0], [0, 1.4, 0], [10, 0, 0], [20, 0, 0], [30, 0, 0]])
+    split = a[[0, 3, 1, 4, 2, 5]]
+    for atoms in (split, a, split):
         g, _, _ = build_graph([atoms], reference.r_max, reference.species_of)
-        g.version = -1
+        assert len(g.sender) == 6 and g.version == -1
         want = reference.compute_graph(g)
         got = chunked.compute_graph(g)
         for key in want:

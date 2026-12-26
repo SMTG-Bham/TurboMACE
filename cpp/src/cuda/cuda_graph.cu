@@ -997,7 +997,8 @@ void CudaEngineImpl::build_tiles() {
   const bool unread = geo_off && conv_whole_all(*this) &&
                       std::none_of(ops.begin(), ops.end(), [](const auto& op) { return op->tag == "edge_mlp"; });
   const int64_t kind = lazy_lists ? 1 : unread ? 2 : 0;
-  if (tile_key[0] == version && tile_key[1] == active_tile_rows && tile_key[2] == kind && tile_key[3] == NA &&
+  // A rebuild can change the maximum tile size even at the same N, edge count and public version.
+  if (tile_key[0] == graph_epoch && tile_key[1] == active_tile_rows && tile_key[2] == kind && tile_key[3] == NA &&
       !tiles.empty())
     return;
   tiles.clear();
@@ -1014,7 +1015,7 @@ void CudaEngineImpl::build_tiles() {
     t_sedges = DBuf<int32_t>();
     t_sptr = DBuf<int64_t>();
     for (int64_t t = 0; t < T; ++t) tiles.push_back({t * R, std::min(NA, (t + 1) * R), 0, 0, 0});
-    tile_key[0] = version;
+    tile_key[0] = graph_epoch;
     tile_key[1] = active_tile_rows;
     tile_key[2] = 1;
     tile_key[3] = NA;
@@ -1022,7 +1023,7 @@ void CudaEngineImpl::build_tiles() {
   }
   if (unread) tiles.push_back({0, NA, 0, 0, 0});
   else build_sender_lists(R, seg, tiles, t_snodes, t_sptr, t_sedges, NA);
-  tile_key[0] = version;
+  tile_key[0] = graph_epoch;
   tile_key[1] = active_tile_rows;
   tile_key[2] = kind;
   tile_key[3] = NA;

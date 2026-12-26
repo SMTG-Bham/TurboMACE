@@ -413,7 +413,9 @@ __global__ void k_tile_recv_forces(int64_t nt, int64_t n0, const int64_t* __rest
   }
   const int64_t m = fperm ? fperm[n] : n;  // fperm: straight into the caller's forces (user order, W1)
   for (int a = 0; a < 3; ++a) f[3 * m + a] -= fs[a];
-  for (int k = 0; k < 9; ++k) w[9 * n + k] = (set_w ? 0.0 : w[9 * n + k]) + W[k];
+  // Per-system reduction consumes this tile only. Keep its pointer within the allocation.
+  double* const row = w + 9 * (set_w ? j : n);
+  for (int k = 0; k < 9; ++k) row[k] = (set_w ? 0.0 : row[k]) + W[k];
 }
 // senders of the tile's edges: f[s] += sum of dE/dvec over its edges into the tile (fixed order)
 __global__ void k_tile_send_forces(int64_t ns, const int32_t* __restrict__ snodes, const int64_t* __restrict__ sptr,
@@ -3743,7 +3745,7 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
           if (t.n1 > t.n0)
             k_tile_recv_forces<<<nblocks(t.n1 - t.n0, 128), 128, 0, E.stream>>>(
                 t.n1 - t.n0, t.n0, g.row_ptr.p, e0, E.tile_vec.p, E.tile_dvec.p, f_acc,
-                E.vir_per_sys ? E.tile_w.p - 9 * t.n0 : E.w_node.p, E.vir_per_sys, f_perm);
+                E.vir_per_sys ? E.tile_w.p : E.w_node.p, E.vir_per_sys, f_perm);
           if (E.vir_per_sys && S && t.n1 > t.n0)
             k_tile_sys_virial<<<unsigned(S), 128, 9 * 128 * sizeof(double), E.stream>>>(t.n1 - t.n0, t.n0, g.system.p,
                                                                                     E.tile_w.p, E.vir_acc.p);

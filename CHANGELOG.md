@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Add opt-in HIP host storage for tile intermediates, with progressive pinning and byte counters for pageable transfers (#242).
+
+- Allow tiled HIP layers to cache inputs in mapped host memory with optional prefetch. `host_offload` defaults to off pending hardware tests (#229).
+
+- Refresh automatic HIP tile plans when memory pressure changes. External reservations and conservative tile regrowth are opt-in (#244).
+
+- Size GPU receiver tiles and pinned input caches from the latest topology, also when two unversioned graphs have the same atom and edge counts (#229, #232).
+
+- Expose experimental HIP tile geometry, per-system virial sums, narrow-value retention and input recomputation. The existing defaults remain in effect (#231, #232, #243, #245).
+
 - Add opt-in HIP convolution sender slabs for wave32 and wave64, receiver chunks and sender-list memory counters (#211, #221). Both need hardware qualification.
 
 - Rebuild receiver-chunk sender lists with their GPU graph, including repeated calls with an unversioned graph and different edges (#221).

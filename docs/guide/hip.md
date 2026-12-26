@@ -88,6 +88,78 @@ Selecting chunks disables experimental graph replay. The memory report records
 
 ## Fit a graph into memory
 
-HIP defaults to untiled execution with checkpointing off. With the arena planner enabled, set a positive `model.engine.tile_rows` to limit receiver rows per tile. `keep_tiles=-1` lets available memory decide whether to retain backward values. `lazy_tile_lists=1` builds lists as needed. Tiling leaves geometry and exact radial buffers at full-graph size.
+HIP defaults to untiled execution with checkpointing off. With the arena planner enabled, set a positive `model.engine.tile_rows` to limit receiver rows per tile. `keep_tiles=-1` lets available memory decide whether to retain backward values. `lazy_tile_lists=1` builds lists as needed. By default geometry and exact radial buffers remain graph-sized.
+
+For eligible layers, `tile_geometry = 1` recomputes edge vectors, distances
+and spherical harmonics per receiver tile. Mode `0` keeps them for the whole
+graph, while `-1` follows the memory estimate or uses tiles with lazy lists.
+The exact radial MLP still materialises graph-sized weights and uses full
+geometry, even when harmonics are tiled. Check `engine.geometry_tiled` and the
+`harmonics_tiled` and `radial_exact_planned` fields of `memory_report()`.
+
+With tiled geometry, `node_virial = 0` replaces the 72-byte per-atom virial
+with tile and system sums for batches of up to 64 systems. The summation
+order changes. Mode `-1` does this only with lazy lists. The default `1`
+and batches above 64 systems use per-atom storage. `tile_virial_per_system`
+reports the last choice and `tile_virial_bytes` the allocated capacity,
+already included in `node_forces`. These modes await AMD hardware checks
+(#231 and #232).
+
+For experimental automatic sizing, leave `tile_rows = 0` and set
+`auto_tile = True`. Set `reserve_external` in bytes for **future**
+allocations beside the engine. Device free memory already reflects existing
+external and library allocations. The estimate credits reusable engine buffers,
+subtracts the reservation, and leaves a 15% margin. If no size fits, the call
+raises `OutOfMemoryError`. Exact radial weights still have to fit.
+
+The chooser checks free memory each call. Any decrease in the available
+budget or an accumulated increase of at least 64 MiB triggers a fresh
+estimate. `regrow_tiles = True` allows a second choice after a successful
+tiled call, using the lower of current and previously measured free memory.
+`tile_budget_free` and `tile_budget_available` report the most recent snapshot
+and adjusted bytes. The choice is a planning estimate. It cannot guarantee
+that another process will leave the memory free (#244).
+
+With receiver tiling, `host_offload = 1` requests mapped pinned host memory
+for eligible convolution inputs. The backward pass caches sender rows on
+device and can prefetch them while the previous tile runs. Mode `-1`
+requests offload only under device pressure. The default is `0`. Set
+`TM_H_PREFETCH=0` before loading to compare serial transfers.
+
+HIP asks the runtime for one contiguous device mapping. The host budget
+reserves the larger of 4 GiB and 10% of available RAM, accounting for
+Linux cgroup limits. With unknown headroom or failed mapping, fixed tiles
+fall back to device storage if it fits. An automatic plan that needs the
+host allocation raises `OutOfMemoryError`. Check `host_offload_active`,
+`host_offload_refusals` (cumulative), `host_offload_cache` (device bytes)
+and `host_offload_pinned` (host bytes). `release_workspace()` also returns
+the mapped buffer. Transfer overlap and capacity still need AMD tests (#229).
+
+For tiled layers that would replay a convolution, set `keep_tiles = 0`
+and `tile_host_keep = 1` to save eligible intermediate values on the host.
+A pair of device slots lets one tile copy while the other computes. Set
+`TM_TILE_HOST_FRAC=0.5` before loading to request half the bytes, rounded
+down to whole tiles. Mode `-1` selects a share from host and device budgets.
+`TM_TILE_HOST_MB` sets an explicit automatic host budget in MiB. The default
+mode `0` disables this path. Input offload takes priority when active.
+
+Large buffers register in 128 MiB chunks on a worker. Each transfer waits
+for its slice. A failed registration leaves the remaining pages available
+for synchronous transfers. If the initial allocation fails, the layer
+replays. `memory_report()` shows host bytes allocated (`tile_host_keep_capacity`),
+registered (`tile_host_keep_pinned`) and transferred synchronously after a
+registration failure (`tile_host_keep_pageable_transfers`, both directions
+in the last call). `tile_host_keep_tiles` counts copied tiles across layers.
+Tiled schedules bypass experimental graph replay. AMD validation is
+pending (#242).
+
+On a replaying layer, `keep_narrow` retains values up to a column count
+and `recompute_inputs` rebuilds eligible graph-sized inputs before the
+backward pass. Both are experimental on AMD and off by default (#243 and #245).
+To compare with full replay, fix `tile_rows` and `keep_tiles = 0`, then try
+`keep_narrow = 64` and `recompute_inputs = True` independently. In
+`memory_report()`, `tile_kept_value_bytes` counts logical retained data,
+`tile_replay_ops` counts operations per tile summed over layers, and
+`tile_input_replay_ops` counts graph-sized reconstructions.
 
 Use `model.engine.auto_checkpoint = -1` to allow interaction-layer recomputation when the untiled estimate exceeds available memory. `release_workspace()` refreshes the estimate. Recovery requires a typed allocation failure. Extreme ROCm exhaustion can abort the process. See [Options and environment variables](../reference/configuration.md) for controls and [Test experimental HIP execution modes](hip-runtime-preparation.md) for experimental execution modes.

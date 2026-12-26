@@ -40,11 +40,34 @@ struct BoundaryNative {
   int compute_calls = 0;
   bool checkpoint = false;
   int checkpoint_mode = 0, checkpoint_sets = 0;
+  int offload = 0, host_keep = 0;
+  void set_tile_host_keep(int v) { assert(hip_test::current_device == 0); host_keep = v; }
+  int tile_host_keep() const { assert(hip_test::current_device == 0); return host_keep; }
+  void set_host_offload(int v) { assert(hip_test::current_device == 0); offload = v; }
+  int host_offload() const { assert(hip_test::current_device == 0); return offload; }
+  bool host_offload_active() const { return false; }
+  int geom_mode = 0, vir_mode = 1;
+  void set_tile_geometry(int v) { assert(hip_test::current_device == 0); geom_mode = v; }
+  int tile_geometry() const { assert(hip_test::current_device == 0); return geom_mode; }
+  bool geometry_tiled() const { return tile_geometry() == 1; }
+  void set_node_virial(int v) { assert(hip_test::current_device == 0); vir_mode = v; }
+  int node_virial() const { assert(hip_test::current_device == 0); return vir_mode; }
+  int64_t narrow = 0;
+  bool recompute = false;
+  void set_keep_narrow(int64_t v) { assert(hip_test::current_device == 0); narrow = v; }
+  int64_t keep_narrow() const { assert(hip_test::current_device == 0); return narrow; }
+  void set_recompute_inputs(bool v) { assert(hip_test::current_device == 0); recompute = v; }
+  bool recompute_inputs() const { assert(hip_test::current_device == 0); return recompute; }
   int64_t rows = 0, chunk_rows = 0;
   void set_sender_chunk_rows(int64_t v) { assert(hip_test::current_device == 0); chunk_rows = v; }
   int64_t sender_chunk_rows() const { assert(hip_test::current_device == 0); return chunk_rows; }
   int keep_mode = -1, keep_cached = -1, keep_selected = 0, keep_queries = 0, lazy_mode = 0;
-  bool automatic_tiles = false;
+  bool automatic_tiles = false, regrow = false;
+  int64_t reserve = 0;
+  void set_regrow_tiles(bool v) { assert(hip_test::current_device == 0); regrow = v; }
+  bool regrow_tiles() const { return regrow; }
+  void set_reserve_external(int64_t bytes) { assert(hip_test::current_device == 0); reserve = bytes; }
+  int64_t reserve_external() const { return reserve; }
   std::vector<int32_t> last_species, last_sender;
   std::vector<double> last_shifts;
   int64_t input_systems = 0;
@@ -277,6 +300,29 @@ int main() {
     engine.compute(1, 1, 1, x, indices, indices, indices, indices, shifts, 10, true, true,
                    &energy, force, virial, &node);
     assert(compute2(10) == 6);  // Counts changed even though the public version did not.
+    assert(engine.tile_host_keep() == 0);
+    assert(engine.host_offload() == 0 && !engine.host_offload_active());
+    assert(!engine.geometry_tiled() && engine.tile_geometry() == 0 && engine.node_virial() == 1);
+    for (int v : {-1, 0, 1}) {
+      engine.set_tile_host_keep(v);
+      assert(engine.tile_host_keep() == v);
+      engine.set_host_offload(v);
+      assert(engine.host_offload() == v && !engine.host_offload_active());
+      engine.set_tile_geometry(v);
+      engine.set_node_virial(v);
+      assert(engine.tile_geometry() == v && engine.geometry_tiled() == (v == 1) && engine.node_virial() == v);
+    }
+    for (int v : {-2, 2}) {
+      try { engine.set_tile_host_keep(v); assert(false); } catch (const std::invalid_argument&) {}
+      try { engine.set_host_offload(v); assert(false); } catch (const std::invalid_argument&) {}
+      try { engine.set_tile_geometry(v); assert(false); } catch (const std::invalid_argument&) {}
+      try { engine.set_node_virial(v); assert(false); } catch (const std::invalid_argument&) {}
+    }
+    assert(engine.keep_narrow() == 0 && !engine.recompute_inputs());
+    engine.set_keep_narrow(64);
+    engine.set_recompute_inputs(true);
+    try { engine.set_keep_narrow(-1); assert(false); } catch (const std::invalid_argument&) {}
+    assert(engine.keep_narrow() == 64 && engine.recompute_inputs());
     assert(engine.sender_chunk_rows() == 0);
     engine.set_sender_chunk_rows(3);
     assert(engine.sender_chunk_rows() == 3);
@@ -290,7 +336,16 @@ int main() {
       try { engine.set_lazy_tile_lists(invalid); assert(false); } catch (const std::invalid_argument&) {}
     }
     try { engine.set_tile_rows(-1); assert(false); } catch (const std::invalid_argument&) {}
-    try { engine.set_auto_tile(true); assert(false); } catch (const std::invalid_argument&) {}
+    assert(!engine.regrow_tiles() && engine.reserve_external() == 0);
+    engine.set_auto_tile(true);
+    engine.set_regrow_tiles(true);
+    engine.set_reserve_external(1024);
+    try { engine.set_reserve_external(-1); assert(false); } catch (const std::invalid_argument&) {}
+    engine.release_workspace();
+    assert(engine.auto_tile() && engine.regrow_tiles() && engine.reserve_external() == 1024);
+    engine.set_auto_tile(false);
+    engine.set_regrow_tiles(false);
+    engine.set_reserve_external(0);
     try { engine.set_lazy_tile_lists(-1); assert(false); } catch (const std::invalid_argument&) {}
     engine.set_lazy_tile_lists(1);
     assert(engine.lazy_tile_lists() == 1 && engine.tile_lists_lazy());

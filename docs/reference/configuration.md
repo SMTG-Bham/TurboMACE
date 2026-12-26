@@ -259,10 +259,17 @@ Change settings on `model.engine`. Inspect [Capability matrix](capabilities.md) 
 | `mixed` | `False` | Mixed precision on a CUDA fp32 model: what `precision="mixed"` sets. Setting it rebuilds the engine's preparation. |
 | `checkpointing` | `False` | Recompute interaction-layer values during backward on CUDA or HIP. |
 | `auto_checkpoint` | CUDA `-1`, HIP `0` | Choose automatically (−1), never (0), or whenever eligible (1). `checkpoint_active` reports the last decision. |
-| `auto_tile`, `tile_rows` | CUDA `True`, `0` | Tile CUDA interactions when needed, or set a positive row count. On HIP, `auto_tile` is off and tiling requires an explicit size. |
+| `auto_tile`, `tile_rows` | CUDA `True`, `0` | Tile CUDA interactions when needed, or set a positive row count. On HIP, `auto_tile` is experimental and defaults to `False`. Fixed rows take precedence. |
+| `reserve_external` | `0` | Budget this many additional bytes for the caller outside the GPU engine. |
+| `regrow_tiles` | CUDA `True`, HIP `False` | Revisit automatic tile sizes using the memory left after a previous tiled call. |
 | `sender_chunk_rows` | `0` | Split an untiled CUDA or HIP convolution sender pass into receiver chunks of this many rows. Zero selects one pass. |
+| `tile_geometry` | CUDA `-1`, HIP `0` | Store geometry for the whole graph (0), recompute per tile if eligible (1), or choose from available memory (−1). |
+| `node_virial` | CUDA `-1`, HIP `1` | With tiled geometry, keep a virial per atom (1), reduce per system up to 64 systems (0), or reduce per system with lazy lists (−1). |
+| `keep_narrow` | CUDA `64`, HIP `0` | Retain local values with at most this many columns while replaying a tiled layer. Zero replays all widths. |
+| `recompute_inputs` | CUDA `True`, HIP `False` | Rebuild graph-derived inputs just before a replaying tiled layer's backward pass. |
 | `keep_tiles` | Automatic | Keep (1) or recompute (0) intermediate values in tiled CUDA or HIP runs. |
-| `host_offload` | CUDA `-1` | Move eligible tiled inputs to pinned host memory automatically (−1), never (0) or whenever eligible (1). |
+| `tile_host_keep` | HIP `0` | Copy replayable tile intermediates to host memory automatically (−1), never (0) or whenever eligible (1). |
+| `host_offload` | CUDA `-1`, HIP `0` | Move eligible tiled inputs to pinned host memory automatically (−1), never (0) or whenever eligible (1). |
 | `memory_report()` | — | Inspect engine allocations by category. Some diagnostics overlap. |
 | `release_workspace()` | — | Release per-call buffers. The next evaluation allocates the buffers it needs. |
 | `set_options(spline, tol, budget, rmin=0.4)` | — | Change radial mode and table options after loading. |
@@ -467,12 +474,12 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_COUNTS_REGEN=0` | Limit edge regeneration after offload materialisation to lazy tile lists. |
 | `TM_DD_COUNTS=0/1` | Use stored (0) or counts-only (1) graphs for CUDA domain decomposition. By default, ranks that keep a cell list for edge regeneration (from 2^20 rows) store their edges when every such rank has room for them (36 bytes per edge plus 2 GiB), and use counts-only graphs from 2^21 rows or when any rank lacks room. |
 | `TM_ENGINE_RESERVE=0` | Disable reservations for memory needed by MD and relaxation alongside the CUDA engine. |
-| `TM_H_ALLOC=1` | Use cudaHostAlloc for pinned offload buffers. |
-| `TM_H_CHUNKED=0`, `TM_H_CHUNK_KB=n` | Disable chunked host-offload registration or choose its chunk size in KiB (default 128 MiB). |
-| `TM_H_COPY_BLOCKS=n` | Set CUDA row-copy thread blocks during host offload (default 16). |
+| `TM_H_ALLOC=1` | Use `cudaHostAlloc` or `hipHostMalloc` for pinned offload buffers. |
+| `TM_H_CHUNKED=0`, `TM_H_CHUNK_KB=n` | Disable CUDA chunked host-offload registration or choose its chunk size in KiB (default 128 MiB). |
+| `TM_H_COPY_BLOCKS=n` | Set CUDA or HIP row-copy thread blocks during host offload (default 16). |
 | `TM_H_OFFLOAD=0/1` | Disable (0) or force (1) CUDA host offload of tiled layer inputs. Automatic mode checks device and host memory. |
-| `TM_H_PREFETCH=0` | Fetch CUDA offload data immediately before each tile executes. |
-| `TM_H_STREAM_FWD=1` | Opt into streaming eligible tiled CUDA forward outputs to pinned host memory with host offload. The next convolution fetches sender rows from there. Default off. Extra transfers can slow the calculation. |
+| `TM_H_PREFETCH=0` | Fetch CUDA or HIP offload data immediately before each tile executes. |
+| `TM_H_STREAM_FWD=1` | Opt into streaming eligible tiled CUDA or HIP forward outputs to pinned host memory with host offload. The next convolution fetches sender rows from there. Default off. Extra transfers can slow the calculation. |
 | `TM_HK_PROGRESSIVE=0`, `TM_HK_CHUNK_MB=n` | Disable progressive registration of host-keep buffers or choose the registration chunk size in MiB. |
 | `TM_HK_SYNC=0` | Prepare large pinned host-keep buffers in the background. |
 | `TM_HOST_RANKS=n` | Set the number of local ranks sharing host memory for CUDA halo offload. The default comes from the launcher. |
@@ -494,7 +501,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_TILE_HOST_FRAC=f` | Set the fraction of tiles copied to host within the safety budget. |
 | `TM_TILE_HOST_MB=n` | Set the automatic host-keep budget in MiB, bounded by available process memory. |
 | `TM_TILE_HOST_SHARE=f` | Set the share of available host memory budgeted for tile values (default 0.25). |
-| `TM_TILE_HOST=0/1` | Disable (0) or request (1) keeping tiled intermediate results in pinned host memory. Automatic mode follows the pinned-memory budget and safety margin. |
+| `TM_TILE_HOST=0/1` | Disable (0) or request (1) keeping tiled CUDA intermediate results in pinned host memory. On HIP set `engine.tile_host_keep`. Automatic mode follows the pinned-memory budget and safety margin. |
 | `TM_TILE_KEEP=0/1` | Force replay (0) or retention (1) of tiled CUDA layer values. The default is automatic. |
 | `TM_TILE_LOCAL_IDS=0` | Store global edge IDs in lazy CUDA tile lists. |
 | `TM_TILE_RESERVE_GB=x` | Set the first-call tile growth reserve in GiB (default 1). |

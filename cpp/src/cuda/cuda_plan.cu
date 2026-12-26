@@ -33,8 +33,11 @@ static const std::set<std::string>& long_range_ops() {
 // functions of values that are kept alive for them, so results are unchanged.
 int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
   tr = tr > 0 && tr < N ? tr : 0;
+  // Tiled arenas and offload caches depend on the degree distribution. Two unversioned
+  // calls can differ even when N and Ne match. The untiled static plan uses the caller key.
+  const int64_t topology = tr > 0 ? graph_epoch : version;
   if (!dry && plan_key[0] == N && plan_key[1] == int64_t(checkpoint) && plan_key[2] == int64_t(grads) &&
-      plan_key[3] == tr && plan_key[4] == int64_t(tile_keep) && plan_key[5] == version &&
+      plan_key[3] == tr && plan_key[4] == int64_t(tile_keep) && plan_key[5] == topology &&
       plan_key[6] == int64_t(h_offload) && plan_key[7] == int64_t(hk_plan))
     return arena_used;
   static const bool enabled = [] {  // TM_PLAN=0: every value in its own buffer (A/B and debugging)
@@ -876,7 +879,7 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
   plan_key[2] = int64_t(grads);
   plan_key[3] = tr;
   plan_key[4] = int64_t(tile_keep);
-  plan_key[5] = version;  // a new graph plans again (it frees graph-sized edge state)
+  plan_key[5] = topology;  // a new graph plans again (it frees graph-sized edge state)
   plan_key[6] = int64_t(h_offload);
   plan_key[7] = int64_t(hk_plan);
   active_tile_rows = tr;

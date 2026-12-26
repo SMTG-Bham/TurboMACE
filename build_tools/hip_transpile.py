@@ -55,6 +55,10 @@ def adapt(name: str, source: str) -> str:
         source = once(source, '#include "turbomace/cuda_preload.hpp"\n', "")
         source = once(source, _function(source, "void " + preload), "")
     source = transform(name, source)
+    if name == "cuda_engine.hpp":
+        source = once(source, "  bool host_offload_active() const;", """  bool host_offload_active() const;
+  void set_tile_host_keep(int mode);
+  int tile_host_keep() const;""")
     if name == "cuda_graph.cu":
         # Large counts-only graphs and tile-local ids have separate HIP gates.
         source = once(source, _function(source, "static bool local_ids()"),
@@ -169,6 +173,31 @@ def adapt(name: str, source: str) -> str:
                       "  CK(cudaSetDevice(E.device));\n"
                       "  if (E.hip_replay && E.stream != user) E.hip_graph_invalidate(false);\n"
                       "  E.stream = user;")
+        source = once(source, "  impl->h_mode = mode;", "  impl->h_mode = mode;\n  impl->forget_choices();")
+        source = once(source, "  impl->release_workspace();", """  impl->release_workspace();
+  if (impl->h_host) impl->h_free_host();
+  impl->h_list.clear();
+  impl->hk_join();
+  impl->hk_free_host();
+  impl->hk_fail_n = 0;
+  impl->hk_copied = 0;
+  impl->hip_hk_pageable = 0;
+  impl->forget_choices();""")
+        source = once(source, "template <class Impl> void CudaEngineT<Impl>::set_host_offload(int mode) {",
+                      """template <class Impl> void CudaEngineT<Impl>::set_tile_host_keep(int mode) {
+  if (mode < -1 || mode > 1) throw std::invalid_argument("tile_host_keep must be -1, 0 or 1");
+  impl->hk_mode = mode;
+  impl->forget_choices();
+  impl->plan_key[0] = -1;
+  impl->drop_graph();
+}
+template <class Impl> int CudaEngineT<Impl>::tile_host_keep() const { return impl->hk_mode; }
+template <class Impl> void CudaEngineT<Impl>::set_host_offload(int mode) {""")
+        source = once(source, '  m["tile_host_keep_pinned"] = int64_t(E.hk_host_n * sizeof(*E.hk_host));',
+                      """  m["tile_host_keep_capacity"] = int64_t(E.hk_host_n * sizeof(*E.hk_host));
+  m["tile_host_keep_pageable_transfers"] = E.hip_hk_pageable;
+  m["tile_host_keep_pinned"] = E.hk_chunked ? int64_t(E.hip_hk_pinned.load()) : m["tile_host_keep_capacity"];""")
+        source = once(source, "    E.hk_copied = 0;", "    E.hk_copied = 0; E.hip_hk_pageable = 0;")
         source = once(source, "void CudaEngineT<Impl>::set_static_io(bool on) { impl->static_io = on; }",
                       "void CudaEngineT<Impl>::set_static_io(bool on) { impl->drop_graph(); impl->static_io = on; }")
         source = once(source, "void CudaEngineT<Impl>::set_input_ptr(int id, uintptr_t ptr, int64_t n, bool per_system) {\n",
@@ -189,13 +218,27 @@ def adapt(name: str, source: str) -> str:
                       "  CB(hipblasSetPointerMode(E.blas, HIPBLAS_POINTER_MODE_HOST));\n"
                       "  CB(hipblasSetAtomicsMode(E.blas, HIPBLAS_ATOMICS_NOT_ALLOWED));\n"
                       "  E.auto_tile = false; E.ckpt_mode = 0; E.h_mode = 0; E.gh_mode = 0;\n"
-                      "  E.regen_mode = 0; E.hk_mode = 0; E.geo_mode = 0;\n"
+                      "  E.regen_mode = 0; E.hk_mode = 0; E.hk_dev_mode = 0; E.geo_mode = 0;\n"
                       "  E.keep_mode = -1; E.lazy_mode = 0; E.narrow_keep = 0;\n"
                       "  E.recompute_inputs = false; E.regrow_tiles = false; E.grow_tiles = false;\n"
                       "  E.node_virial = 1;  // graph-sized geometry/virials; later HIP qualifications\n")
+        source = once(source, "  if (E.geo_tiled) {  // geometry per tile only",
+                      "  E.vir_per_sys = false;  // clear the last mode on energy-only calls\n"
+                      "  if (E.geo_tiled) {  // geometry per tile only")
         source = once(source, '  m["tile_rows_active"] = E.active_tile_rows;',
                       '  m["tile_rows_active"] = E.active_tile_rows;\n'
                       '  m["hip_sender_width"] = E.hip_sender_width;\n'
+                      '  m["tile_budget_checks"] = E.hip_tile_budget.checks;\n'
+                      '  m["tile_budget_changes"] = E.hip_tile_budget.changes;\n'
+                      '  m["tile_budget_free"] = E.hip_tile_budget.free_bytes;\n'
+                      '  m["tile_budget_available"] = E.hip_tile_budget.available;\n'
+                      '  m["tile_budget_reserved"] = E.reserve_ext;\n'
+                      '  m["tile_regrow_checked"] = E.regrown;\n'
+                      '  m["host_offload_refusals"] = E.hip_offload_refusals;\n'
+                      '  m["geometry_tiled"] = E.geo_tiled;\n'
+                      '  m["harmonics_tiled"] = E.y_tiled;\n'
+                      '  m["tile_virial_per_system"] = E.geo_tiled && E.vir_per_sys;\n'
+                      '  m["tile_virial_bytes"] = bytes(E.tile_w) + bytes(E.vir_acc) + bytes(E.w_node);\n'
                       '  m["sender_chunks"] = int64_t(E.chunks.size());\n'
                       '  m["sender_chunk_bytes"] = bytes(E.c_snodes) + bytes(E.c_sptr) + bytes(E.c_sedges);\n'
                       '  m["sender_chunk_builds"] = E.hip_chunk_builds;\n'
@@ -214,9 +257,15 @@ def adapt(name: str, source: str) -> str:
                       '  m["tile_keep_mask"] = int64_t(E.tile_keep);\n'
                       '  m["tile_layer_count"] = int64_t(E.tsegs.size());\n'
                       '  m["tile_lists_lazy"] = E.lazy_lists ? 1 : 0;\n'
-                      '  int64_t kept_bytes = 0;\n'
-                      '  for (const auto& ts : E.tsegs)\n'
+                      '  int64_t kept_bytes = 0, replay_ops = 0, input_ops = 0;\n'
+                      '  for (const auto& ts : E.tsegs) {\n'
                       '    for (int v : ts.keep) kept_bytes += g.N * E.values[size_t(v)].width() * int64_t(sizeof(fp));\n'
+                      '    replay_ops += int64_t(ts.replay.size());\n'
+                      '    if (size_t(ts.last) < E.replay_before.size())\n'
+                      '      input_ops += int64_t(E.replay_before[size_t(ts.last)].size());\n'
+                      '  }\n'
+                      '  m["tile_replay_ops"] = replay_ops;  // op slots per full sweep, before multiplying by tile count\n'
+                      '  m["tile_input_replay_ops"] = input_ops;  // graph-sized input reconstruction\n'
                       '  m["tile_kept_value_bytes"] = kept_bytes;  // logical bytes, overlaps node_values\n')
         source = region(source, "  static const int64_t device_graph_edges = [] {",
                         "  bool built = false;",
@@ -334,6 +383,10 @@ def adapt(name: str, source: str) -> str:
                       "  void abort_compute(cudaStream_t user) noexcept {\n    hip_graph_abort();\n")
         source = once(source, "  ~CudaEngineImpl() {\n", "  ~CudaEngineImpl() {\n    hip_graph_abort();\n")
         source = once(source, "  std::vector<std::unique_ptr<COp>> ops;", """  std::shared_ptr<hip_detail::rtc::AddContext> rtc_add_context;
+  hip_detail::TileBudget hip_tile_budget;
+  int64_t hip_offload_refusals = 0;
+  std::atomic<size_t> hip_hk_pinned{0};
+  mutable int64_t hip_hk_pageable = 0;
   int hip_sender_width = 0;  // zero selects the conservative block sender
   bool rtc_add_context_tried = false, rtc_add_notice = false;
   std::vector<std::unique_ptr<COp>> ops;""")
@@ -344,7 +397,84 @@ def adapt(name: str, source: str) -> str:
         # device/*.cuh implementation header paths.
         source = re.sub(r'#include <cub/device/[^>]+>\n', '', source)
         source = '#include <hipcub/hipcub.hpp>\n' + source
+    if name == "cuda_offload.cu":
+        # Always ask HIP for a device mapping. Adjacent registrations need
+        # not alias their host addresses or even share a device address range.
+        source = '#include "hip_pinned.hpp"\n' + source
+        source = region(source, '  static const bool chunked = env_on("TM_H_CHUNKED");',
+                        "  p = nullptr;\n  bool reg = false;", "  CK(hipPeekAtLastError());\n")
+        source = once(source, "  if (avail < 0) return true;  // unknown: the pinned allocation decides",
+                      "  if (avail < 0) return false;  // no safe host budget")
+        source = once(source, "cudaHostAlloc(&p, abytes, cudaHostAllocMapped)",
+                      "hipHostMalloc(&p, abytes, hipHostMallocMapped)")
+        source = once(source, "cudaHostGetDevicePointer(&d, p, 0) != cudaSuccess",
+                      "cudaHostGetDevicePointer(&d, p, 0) != cudaSuccess || !d")
+        alloc = _function(source, "void* hk_pinned_alloc(size_t bytes, int device, unsigned flags) {")
+        source = once(source, alloc, region(alloc,
+            "  const unsigned hw = std::max(1u, std::thread::hardware_concurrency());",
+            "  if (cudaSetDevice(device) != cudaSuccess", "  hip_detail::first_touch(p, bytes);\n"))
+        source = once(source, "  const int64_t ha = host_available();",
+                      "  const int64_t ha = host_available();\n  if (ha < 0) return false;")
+        source = once(source, "  hk_thread = std::thread([this, bytes, dev] {",
+                      "  try {\n    hk_thread = std::thread([this, bytes, dev] {")
+        source = once(source, "    hk_state = p ? 2 : 3;\n  });", """    hk_state = p ? 2 : 3;
+    });
+  } catch (...) {
+    hk_state = 0;
+    hk_pend_n = 0;
+    return false;
+  }""")
+        source = once(source, "if (sync && progressive && bytes > 2 * chunk)",
+                      "if (sync && progressive && chunk && chunk <= (bytes - 1) / 2)")
+        # Each progressive chunk has its own registration. Preserve the
+        # published prefix on failure. The remaining transfers must wait for
+        # the device ring slot before using ordinary pageable memory.
+        source = region(source, "    hk_prog = std::thread([this, p, bytes, dev] {",
+                        "    stale_graph();\n    if (env_flag(\"TM_DEBUG\"))\n      fprintf(stderr, \"tile host keep: %.2f GiB of pinned memory", """    if (!hip_detail::prepare_tiles(*this, p, bytes, chunk,
+        [dev] { return hipSetDevice(dev) == hipSuccess; },
+        [](void* c, size_t n) { return hipHostRegister(c, n, hipHostRegisterDefault) == hipSuccess; })) {
+      std::free(p);
+      hk_host = nullptr;
+      hk_host_n = 0;
+      hk_chunked = false;
+      hk_fail_n = size_t(elems);
+      return false;
+    }
+""")
+        source = once(source,
+                      "    CK(cudaMemcpyAsync(static_cast<char*>(dst) + done, static_cast<const char*>(src) + done, n, kind, hk_stream));",
+                      """    auto* d = static_cast<char*>(dst) + done;
+    const auto* s = static_cast<const char*>(src) + done;
+    if (off0 + done + n <= hip_hk_pinned.load()) {
+      CK(hipMemcpyAsync(d, s, n, kind, hk_stream));
+    } else {
+      CK(hipStreamSynchronize(hk_stream));
+      CK(hipMemcpy(d, s, n, kind));
+      hip_hk_pageable += int64_t(n);
+    }""")
     if name == "cuda_plan.cu":
+        source = once(source, "    h_offload = false;\n    return plan(N, grads, tr, dry);",
+                      """    ++hip_offload_refusals;
+    h_offload = false;
+    if (auto_tile && tile_rows == 0)
+      throw hip_detail::OutOfMemory("HIP automatic tile plan requires unavailable pinned host memory");
+    return plan(N, grads, tr, dry);""")
+        # Change only the opt-in automatic HIP chooser. Keep the canonical 15% margin
+        # at the first call. Never attempt CUDA's over-budget fallback allocation.
+        source = once(source, "  int64_t* key = choose_key;", """  size_t hip_free = 0, hip_total = 0;
+  CK(hipMemGetInfo(&hip_free, &hip_total));
+  if (hip_tile_budget.observe(int64_t(hip_free), room_held(nullptr, hip_free), est_S, est_f_given)) {
+    forget_choices();
+    plan_key[0] = -1;
+  }
+  int64_t* key = choose_key;""")
+        source = once(source, "double(last_free_after) - double(reserve_ext)",
+                      "double(hip_tile_budget.regrow_free(last_free_after)) - double(reserve_ext)")
+        source = region(source, "    // near the capacity limit: nothing fits under the margin",
+                        "    tile_keep = keep0;\n  }\n  h_chosen =", """    if (!fit)
+      throw hip_detail::OutOfMemory("HIP automatic tiling: no plan fits with the reserved memory and 15% margin");
+    chosen_fallback = regrow_tiles && chosen < (int64_t(1) << 15) && chosen < N;
+""")
         source = once(source, "    return arena_used;\n  static const bool enabled",
                       "    return arena_used;\n  if (!dry) hip_graph_invalidate(false);  // drain before replan releases storage\n"
                       "  static const bool enabled")

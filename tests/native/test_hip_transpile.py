@@ -433,7 +433,8 @@ def test_receiver_tiles_keep_only_qualified_generic_policies(tmp_path, translato
                    "E.recompute_inputs = false", "E.regrow_tiles = false", "E.grow_tiles = false",
                    "E.node_virial = 1"):
         assert policy in engine
-    for field in ("tile_keep_mask", "tile_layer_count", "tile_lists_lazy", "tile_kept_value_bytes"):
+    for field in ("tile_keep_mask", "tile_layer_count", "tile_lists_lazy", "tile_kept_value_bytes",
+                  "tile_replay_ops", "tile_input_replay_ops"):
         assert f'm["{field}"]' in engine
     # Stable receiver slices retain global edge identities and gather senders;
     # no divergent barrier/slab kernel is reintroduced by policy exposure.
@@ -542,3 +543,194 @@ int main() {
     sample, = _event_table("TM_HIP_EVENT_BEGIN 0\n" + output + "TM_HIP_EVENT_END 0\n", 1)["samples"]
     assert sample["ops_ms"] == {"bwd conv": 2.5, "bwd final": 1.25}
     assert sample["parts_ms"] == {"conv send pass": 2.5}
+
+
+def test_tiled_virials_use_local_storage_and_ordered_reduction(translator, tmp_path):
+    """Use the generated kernels on host threads with guarded tile buffers and a nonzero tile offset."""
+    from hip_generic_ops import _function
+
+    compiler = shutil.which(os.environ.get("CXX", "c++"))
+    if not compiler:
+        pytest.skip("requires a C++ compiler")
+    translator.generate(ROOT, tmp_path)
+    engine = (tmp_path / "hip_engine.hip").read_text()
+    assert "E.vir_per_sys ? E.tile_w.p : E.w_node.p" in engine
+    kernels = "".join(_function(engine, marker) for marker in (
+        "__global__ void k_tile_recv_forces(", "template <int NV>\n__device__ void block_reduce(",
+        "__global__ void k_tile_sys_virial("))
+    source = tmp_path / "tile_virial.cpp"
+    exe = tmp_path / "tile_virial"
+    source.write_text(r"""
+#include <array>
+#include <barrier>
+#include <cassert>
+#include <cstdint>
+#include <thread>
+#include <vector>
+#define __global__
+#define __shared__
+#define __device__
+struct Id { int x; };
+thread_local Id threadIdx, blockIdx;
+constexpr int lanes = 8;
+constexpr Id blockDim{lanes};
+std::barrier sync_point(lanes);
+void __syncthreads() { sync_point.arrive_and_wait(); }
+double sh[lanes * 9];
+""" + kernels + r"""
+int main() {
+  constexpr int n0 = 5, nt = 19, n = n0 + nt;
+  double v[3 * nt], dv[3 * nt], f[3 * n] = {}, atoms[9 * n] = {}, tile[9 * n + 2] = {};
+  int64_t ptr[n + 1], perm[n];
+  int32_t sys[n];
+  for (int i = 0; i < n; ++i) {
+    ptr[i] = i;
+    perm[i] = n - 1 - i;
+    sys[i] = i % 3;
+  }
+  ptr[n] = n;
+  for (int i = 0; i < 3 * nt; ++i) { v[i] = i + 1; dv[i] = 3 - i; }
+  for (double& value : tile) value = -1;
+  for (int i = 0; i < nt; ++i) {
+    threadIdx.x = i % lanes;
+    blockIdx.x = i / lanes;
+    k_tile_recv_forces(nt, n0, ptr, n0, v, dv, f, tile + 1, true, perm);
+    k_tile_recv_forces(nt, n0, ptr, n0, v, dv, f, atoms, false, perm);
+    k_tile_recv_forces(nt, n0, ptr, n0, v, dv, f, atoms, false, perm);
+    for (int a = 0; a < 3; ++a) {
+      assert(f[3 * perm[n0 + i] + a] == -3 * dv[3 * i + a]);
+      for (int b = 0; b < 3; ++b) {
+        const int k = 3 * a + b;
+        assert(tile[1 + 9 * i + k] == v[3 * i + a] * dv[3 * i + b]);
+        assert(atoms[9 * (n0 + i) + k] == 2 * tile[1 + 9 * i + k]);
+      }
+    }
+  }
+  assert(tile[0] == -1);
+  for (int k = 9 * nt + 1; k < 9 * n + 2; ++k) assert(tile[k] == -1);
+  double out[27] = {}, want[27] = {};
+  for (int s = 0; s < 3; ++s) {
+    std::vector<std::thread> threads;
+    for (int l = 0; l < lanes; ++l)
+      threads.emplace_back([&, l] {
+        threadIdx.x = l;
+        blockIdx.x = s;
+        k_tile_sys_virial(nt, n0, sys, tile + 1, out);
+      });
+    for (auto& t : threads) t.join();
+  }
+  for (int i = 0; i < nt; ++i)
+    for (int k = 0; k < 9; ++k) want[9 * sys[i + n0] + k] += tile[1 + 9 * i + k];
+  for (int k = 0; k < 27; ++k) assert(out[k] == want[k]);
+}
+""")
+    subprocess.run([compiler, "-std=c++20", "-pthread", str(source), "-o", str(exe)], check=True)
+    subprocess.run([str(exe)], check=True, timeout=30)
+
+
+def test_unversioned_graph_rebuild_sizes_tiles_and_sender_chunks(tmp_path, translator):
+    """Run the host layout routines without a device. Only the list upload is replaced."""
+    from hip_generic_ops import _function
+
+    compiler = shutil.which(os.environ.get("CXX", "c++"))
+    if not compiler:
+        pytest.skip("requires a C++ compiler")
+    translator.generate(ROOT, tmp_path)
+    graph = (tmp_path / "hip_graph.hip").read_text()
+    impl = (tmp_path / "hip_engine_impl.cuh").read_text()
+    plan = (tmp_path / "hip_plan.hip").read_text()
+    offload = (tmp_path / "hip_offload.hip").read_text()
+    assert "tr > 0 ? graph_epoch : version" in plan
+    assert "h_nsnd_key[0] != graph_epoch" in offload
+    source = tmp_path / "layout.cpp"
+    exe = tmp_path / "layout"
+    source.write_text(r"""
+#include <algorithm>
+#include <cassert>
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <vector>
+struct Op { std::string tag; };
+template<class T> struct DBuf { T* p = nullptr; };
+struct Tile { int64_t n0, n1, so, ns, sp; };
+struct HipNativeEngineImpl {
+  int64_t version = -1, graph_epoch = 1, tile_max_edges = 0, active_tile_rows = 2;
+  int64_t tile_key[4] = {-1,-1,-1,-1}, chunk_key[2] = {-1,-1}, hip_chunk_builds = 0;
+  bool lazy_lists = true, geo_off = false;
+  std::vector<Tile> tiles;
+  std::vector<Op*> ops;
+  DBuf<int32_t> t_snodes, t_sedges, c_snodes, c_sedges;
+  DBuf<int64_t> t_sptr, c_sptr;
+  std::vector<int64_t> row_ptr_h = {0,1,3,4,5}, chunks;
+  struct { int64_t E = 5, N = 4; bool has_transpose = false; DBuf<int32_t> send_edges32; } g;
+  int64_t tile_cover() { return 4; }
+  void build_tiles();
+  void build_sender_lists(int64_t, const std::vector<int64_t>& offsets, std::vector<int64_t>& dest,
+                          DBuf<int32_t>, DBuf<int64_t>, DBuf<int32_t>, int64_t, const int32_t*) { dest = offsets; }
+  void build_sender_lists(int64_t, const std::vector<int64_t>&, std::vector<Tile>&,
+                          DBuf<int32_t>, DBuf<int64_t>, DBuf<int32_t>, int64_t) { assert(false); }
+""" + _function(impl, "  void build_chunks(") + r"""
+};
+bool conv_whole_all(const HipNativeEngineImpl&) { return false; }
+""" + _function(graph, "void HipNativeEngineImpl::build_tiles()") + r"""
+int main() {
+  HipNativeEngineImpl e;
+  e.build_tiles();
+  e.build_chunks(2);
+  e.build_chunks(2);
+  assert(e.tile_max_edges == 3 && e.chunks[1] == 3 && e.hip_chunk_builds == 1);
+  e.row_ptr_h = {0,0,0,2,5};
+  ++e.graph_epoch;
+  e.build_tiles();
+  e.build_chunks(2);
+  assert(e.tile_max_edges == 5 && e.chunks[1] == 0 && e.hip_chunk_builds == 2);
+}
+""")
+    subprocess.run([compiler, "-std=c++20", str(source), "-o", str(exe)], check=True)
+    subprocess.run([str(exe)], check=True)
+
+
+def test_hip_tile_budget_under_external_pressure(translator, tmp_path):
+    from hip_generic_ops import _function
+    from support.process_helpers import run_native_test
+
+    translator.generate(ROOT, tmp_path)
+    plan = (tmp_path / "hip_plan.hip").read_text()
+    (tmp_path / "tile_chooser.inc").write_text(_function(plan, "int64_t HipNativeEngineImpl::choose_tile_rows("))
+    run_native_test(tmp_path, "hip_tile_budget_test.cpp", includes=("cpp/src/hip", tmp_path))
+
+
+@pytest.mark.parametrize("single", [False, True])
+def test_offload_registration_fallback_and_prefetch(translator, tmp_path, single):
+    from hip_generic_ops import _function
+    from support.process_helpers import run_native_test
+
+    translator.generate(ROOT, tmp_path)
+    source = (tmp_path / "hip_offload.hip").read_text()
+    assert "hipDeviceAttributeCanUseHostPointerForRegisteredMem" not in source
+    kernels = source[source.index("constexpr int kHBlocks"):source.index("// distinct senders of one tile")]
+    kernels += "".join(_function(source, "__global__ void k_hc_" + name + "(")
+                       for name in ("mark", "free", "flist", "assign", "copy", "remap"))
+    alloc = _function(source, "void* hk_pinned_alloc(size_t bytes, int device, unsigned flags) {")
+    alloc += "".join(_function(source, name + "(") for name in (
+        "void HipNativeEngineImpl::h_release_pinned", "void HipNativeEngineImpl::h_free_host",
+        "bool HipNativeEngineImpl::h_ensure_host"))
+    (tmp_path / "hip_offload.inc").write_text(alloc + kernels)
+    flags = ["-O2", "-pthread", "-fno-strict-aliasing"] + (["-DSINGLE"] if single else [])
+    run_native_test(tmp_path, "hip_offload_test.cpp", flags=flags, includes=("cpp/src/hip", tmp_path))
+
+
+def test_partial_host_keep_and_registration_lifetime(translator, tmp_path):
+    from hip_generic_ops import _function
+    from support.process_helpers import run_native_test
+
+    translator.generate(ROOT, tmp_path)
+    source = (tmp_path / "hip_offload.hip").read_text()
+    body = "".join(_function(source, name + "(") for name in (
+        "void HipNativeEngineImpl::hk_select", "void HipNativeEngineImpl::hk_join",
+        "void HipNativeEngineImpl::hk_free_host", "bool HipNativeEngineImpl::hk_ensure_host",
+        "void HipNativeEngineImpl::hk_wait", "void HipNativeEngineImpl::hk_copy"))
+    (tmp_path / "host_keep.inc").write_text(body)
+    run_native_test(tmp_path, "hip_host_keep_test.cpp", flags=("-O2", "-pthread"),
+                    includes=("cpp/src/hip", tmp_path), timeout=30)
