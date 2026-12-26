@@ -10,6 +10,7 @@ from .. import units
 from .._validation import count, finite, positive
 from .bias import CentroidBias, original_walkers
 from .config import array_digest
+from .gle import require_canonical
 from .isotopes import QuantumExcess, gauss_legendre, quantum_excess_free_energy
 from .noise import stage_seed
 from .rpmd import _stages
@@ -135,7 +136,9 @@ def crystal_free_energy(reference, model, beads, temperature=300.0, *, points=4,
     runs as a walker of a batch. The classical walkers sample the linearly mixed potential at fixed COM.
     Free translation is restored in the harmonic reference. The quantum excess of a translationally invariant
     potential is independent of the centroid COM and is sampled with a free centroid. The stages use independent
-    noise streams and resume under `run_dir`. Times are in fs. The default thermostat is PILE-L.
+    noise streams and resume under `run_dir`. Both estimates use multiples of `sample_interval` at times
+    of at least `discard`. An extra final log row between samples is excluded. Times are in fs.
+    The default thermostat is PILE-L.
 
     The result describes one labelled, localized crystal basin in the supplied cell. Symmetry, permutation and
     disorder multiplicities depend on the chosen physical phase. Converge timestep, quadrature orders, bead
@@ -154,6 +157,7 @@ def crystal_free_energy(reference, model, beads, temperature=300.0, *, points=4,
     discard = finite("discard", discard)
     if discard < 0 or discard > (steps // cadence) * cadence * timestep or steps < cadence:
         raise ValueError("discard and sample_interval must leave production samples")
+    require_canonical(thermostat, "crystal_free_energy")
     bath = PILE() if thermostat is None else thermostat
     atoms = reference.atoms.copy()
     atoms.set_constraint(FixCom())
@@ -172,7 +176,8 @@ def crystal_free_energy(reference, model, beads, temperature=300.0, *, points=4,
         for r in results[i * replicas:(i + 1) * replicas]:
             if r.failed:
                 raise RuntimeError("a classical integration walker stopped with non-finite energy or force")
-            rows = r.log[r.log["time"] >= discard]
+            # The log also includes the last step. Match the uniform grid used by the quantum stage.
+            rows = r.log[(r.log["step"] % cadence == 0) & (r.log["time"] >= discard)]
             series.append(mean_and_error(-rows["bias"] / (1.0 - node)))
         mean, err = pooled_mean(series, f"anharmonic integrand at lambda = {node:.3g}")
         integrand.append(mean)
@@ -307,6 +312,7 @@ def crystal_gibbs_free_energy(references, model, beads, temperature, pressure, *
                 and np.array_equal(atoms.get_masses(), ref.atoms.get_masses())
                 and np.allclose(ref.atoms.cell.array / np.cbrt(v), shape, rtol=1e-8, atol=1e-10)):
             raise ValueError("volume references must have the same cell shape, atoms and masses")
+    require_canonical(options.get("thermostat"), "crystal_gibbs_free_energy")
     stage = _stages(run_dir, "crystal_gibbs_free_energy",
                     dict(volumes=volumes, geometries=[array_digest(r.atoms.positions, r.hessian) for r in refs],
                          beads=beads, temperature=temperature, seed=seed, **options))

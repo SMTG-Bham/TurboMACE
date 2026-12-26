@@ -28,6 +28,41 @@ def test_translating_crystal_partition_function_and_restart(tmp_path):
         crystal_free_energy(HarmonicCrystal(ref.atoms, 2 * ref.hessian, -1.), PairCrystal(), **options)
 
 
+def test_piglet_is_rejected_before_writing_crystal_checkpoints(tmp_path):
+    from turbomace.pimd.crystal import crystal_gibbs_free_energy
+    from turbomace.pimd.gle import PIGLET
+
+    bath = PIGLET([[[.1]]], [[[300.]]], 300.)
+    with pytest.raises(ValueError, match="crystal_free_energy requires canonically sampled paths"):
+        crystal_free_energy(crystal(), PairCrystal(), beads=2, thermostat=bath,
+                            steps=4, discard=0., sample_interval=2, run_dir=tmp_path)
+    assert not list(tmp_path.iterdir())
+
+    ref = crystal()
+    larger = ref.atoms.copy()
+    larger.set_cell([11.] * 3)
+    refs = [ref, HarmonicCrystal(larger, ref.hessian, ref.energy)]
+    with pytest.raises(ValueError, match="crystal_gibbs_free_energy requires canonically sampled paths"):
+        crystal_gibbs_free_energy(refs, PairCrystal(), beads=2, temperature=300., pressure=0.,
+                                  thermostat=bath, steps=4, discard=0., sample_interval=2, run_dir=tmp_path)
+    assert not list(tmp_path.iterdir())
+
+
+def test_classical_and_quantum_stages_use_the_same_sample_grid(tmp_path):
+    # A run ending between samples retains its last log row for inspection.
+    # It must not enter a uniform-grid estimate, on the first run or after a restart.
+    options = dict(beads=2, points=1, mass_points=1, sample_interval=4, timestep=.5, discard=0.)
+    ref, model = crystal(), PairCrystal(quartic=5.)
+    expected = crystal_free_energy(ref, model, steps=8, **options)
+    for _ in range(2):
+        result = crystal_free_energy(ref, model, steps=11, run_dir=tmp_path, **options)
+        np.testing.assert_array_equal(result.classical_results[0].log["step"], [0, 4, 8, 11])
+        np.testing.assert_array_equal(result.integrand, expected.integrand)
+        np.testing.assert_array_equal(result.integrand_error, expected.integrand_error)
+        assert result.quantum.delta_f == expected.quantum.delta_f
+        assert result.free_energy == expected.free_energy and result.error == expected.error
+
+
 def test_reference_refuses_unstable_or_pinned_crystals():
     ref = crystal()
     with pytest.raises(ValueError, match="translations"):
