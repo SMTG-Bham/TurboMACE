@@ -2,7 +2,10 @@
 
 ``python -m bench.training_graph_buckets MODEL.tmace DATA_DIR [--molecules ...] [--epochs 3] [--batches 200]
 [--size 8] [--buckets 64 256] [--max-graphs 4 16 64] [--pools own shared] [--lr 1e-5] [--validation 100]
-[--dtype float32] [--json OUT]``
+[--dtype float32] [--json OUT] [--plan-only]``
+
+``--plan-only`` builds the host graphs and predicts cache counts for the same batches without CUDA,
+training or validation labels. GPU runs compare the measured cache counts to this plan.
 
 Each epoch is ``--batches`` batches of ``--size`` molecules, each drawn at random from ``--molecules`` of rMD17
 (train split 01, ``DATA_DIR`` as for ``bench.readout_ridge``). The default, ethanol, malonaldehyde and uracil (9 or 12
@@ -58,8 +61,11 @@ def main(argv=None):
     p.add_argument("--validation", type=int, default=100)
     p.add_argument("--molecules", nargs="+", default=list(MOLECULES))
     p.add_argument("--dtype", default="float32")
+    p.add_argument("--plan-only", action="store_true", help="predict cache counts on the CPU without training")
     p.add_argument("--json")
     a = p.parse_args(argv)
+    if min(a.epochs, a.batches, a.size, a.validation, *a.buckets, *a.max_graphs) < 1:
+        p.error("counts, buckets and cache sizes must be positive")
     import torch
     from ase import Atoms
 
@@ -74,14 +80,19 @@ def main(argv=None):
     tm = load(program, radial="exact")
     molecules = tuple(a.molecules)
     train = {m: np.load(os.path.join(a.data, f"rmd17_{m}_train_01.npz")) for m in molecules}
-    test = {m: np.load(os.path.join(a.data, f"rmd17_{m}_test_01.npz")) for m in molecules}
+    if not a.plan_only:
+        test = {m: np.load(os.path.join(a.data, f"rmd17_{m}_test_01.npz")) for m in molecules}
     elements = sorted({int(z) for d in train.values() for z in d["nuclear_charges"]})
 
     def pack(picks, data):
         """A host batch (pinned tensors) of the (molecule, frame) picks, its compositions and energies."""
         ats = [Atoms(numbers=data[m]["nuclear_charges"], positions=data[m]["coords"][i]) for m, i in picks]
         g, _, _ = build_graph(ats, tm.r_max, tm.species_of)
-        t = lambda x, dt=dtype: torch.as_tensor(np.asarray(x), dtype=dt).pin_memory()  # noqa: E731
+
+        def t(x, dt=dtype):
+            host = torch.as_tensor(np.asarray(x), dtype=dt)
+            return host if a.plan_only else host.pin_memory()
+
         forces = np.concatenate([data[m]["forces"][i] for m, i in picks]) * KCAL
         batch = dict(positions=t(g.positions), species=t(g.species, torch.long), system=t(g.system, torch.long),
                      sender=t(g.sender, torch.long), receiver=t(g.receiver, torch.long), shifts=t(g.shifts),
@@ -97,6 +108,32 @@ def main(argv=None):
                                                                      rng.integers(0, 1000, a.size))], train)
                        for _ in range(a.batches)])
         packing.append(time.perf_counter() - t0)
+
+    # Energy calibration changes values only. The shape plan needs no model predictions.
+    def batches():
+        for ep in epochs:
+            for b, _, e in ep:
+                yield dict(b, energy=torch.as_tensor(e, dtype=dtype))
+
+    plans = {}
+    for bucket in a.buckets:
+        for slots in a.max_graphs:
+            policy = GraphedSteps(None, None, None, r_max=tm.r_max, edge_bucket=bucket, max_graphs=slots)
+            plans[bucket, slots] = policy.plan(batches())
+    if a.plan_only:
+        rows = []
+        for (bucket, slots), plan in plans.items():
+            rows.append(dict(edge_bucket=bucket, max_graphs=slots, **plan,
+                             hit_rate=plan["hits"] / plan["calls"],
+                             padding_fraction=plan["padded_edges"] / (plan["edges"] + plan["padded_edges"])))
+            print(rows[-1], flush=True)
+        if a.json:
+            with open(a.json, "w") as fh:
+                json.dump(dict(device="cpu", plan_only=True, torch=torch.__version__, dtype=a.dtype,
+                               epochs=a.epochs, batches=a.batches, size=a.size, molecules=molecules,
+                               packing_seconds=packing, rows=rows), fh, indent=1)
+        return
+
     base = TrainableProgram(program).to(dev, dtype)
     # per-element offsets: the least-squares fit (minimum norm) of the labels minus the untrained model's energies
     # to the compositions, over all training batches; subtracted from the training and validation labels
@@ -193,6 +230,10 @@ def main(argv=None):
         diff = max(float((x - y).detach().abs().max())
                    for x, y in zip(net_e.weights.values(), net.weights.values()))
         st = dict(steps.stats)
+        plan = plans[bucket, max_graphs]
+        if any(st[k] != plan[k] for k in st.keys() & plan.keys()):
+            raise RuntimeError(f"cache activity disagrees with the shape plan {plan}. Observed {st}")
+        st["unique_shapes"] = plan["unique_shapes"]
         rows.append(dict(way="replay", pool=pool, edge_bucket=bucket, max_graphs=max_graphs, epoch_seconds=seconds,
                          median_step_ms=median, hit_rate=steps.hit_rate,
                          padding_fraction=st["padded_edges"] / (st["edges"] + st["padded_edges"]),

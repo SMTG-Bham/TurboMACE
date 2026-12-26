@@ -772,7 +772,10 @@ gradients with those of `OneShift`, from two first-order passes (#1073).
 drawn at random from ethanol, malonaldehyde and uracil, so atom and edge counts change from batch to batch, eagerly and
 with `GraphedSteps` for several edge buckets and cache sizes. It reports the pass time with recordings included,
 the median step, the hit rate, recordings, evictions, recording time, the memory the recordings keep and the
-padding fraction.
+padding fraction. Pass `--plan-only` to predict the number of recordings, evictions
+and hits on the CPU using the same training batches. This skips GPU training
+and the validation split. A training run checks its cache counters against
+the plan.
 
 ## Centred energy and other fine-tuning objectives
 

@@ -447,3 +447,27 @@ def test_pimd_timing_includes_all_walkers_and_equal_classical_work(monkeypatch):
         bench.run_case(model, 1, 2, 4, "cpu", False, 1, combine_thermostat=True)
     with pytest.raises(ValueError, match="PLUMED"):
         bench.run_case(model, 1, 2, 4, "cpu", True, 1, walkers=3)
+
+
+def test_training_shape_plan_only_needs_the_host_training_split(tmp_path, monkeypatch):
+    import json
+    import numpy as np
+    import torch
+    from bench import training_graph_buckets as bench
+    from support.model_cases import variant_export
+    from turbomace.program import Program
+
+    program = variant_export("residual")
+    monkeypatch.setattr(Program, "load", lambda path: program)
+    monkeypatch.setattr(torch.Tensor, "pin_memory", lambda *_: pytest.fail("a CPU plan pinned device inputs"))
+    xyz = np.array([[[0., 0., 0.], [.74, 0., 0.]]]).repeat(1000, axis=0)
+    np.savez(tmp_path / "rmd17_h2_train_01.npz", nuclear_charges=[1, 1], coords=xyz,
+             forces=np.zeros_like(xyz), energies=np.zeros(1000))
+    path = tmp_path / "plan.json"
+    bench.main(["test", str(tmp_path), "--molecules", "h2", "--plan-only", "--size", "2", "--buckets", "8",
+                "--max-graphs", "1", "--epochs", "2", "--batches", "3", "--json", str(path)])
+    result = json.loads(path.read_text())
+    assert result["plan_only"] and result["device"] == "cpu"
+    row, = result["rows"]
+    assert row["hits"] == 5 and row["recordings"] == row["unique_shapes"] == 1
+    assert row["padded_edges"] == row["edges"] == 24 and not row["evictions"]

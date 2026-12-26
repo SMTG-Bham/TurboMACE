@@ -637,11 +637,7 @@ class GraphedSteps:
             return ("value", value)
         return ("object", id(value))
 
-    def __call__(self, batch: dict) -> torch.Tensor:
-        """Pad ``batch``'s edges, then replay the recording of its shape (recording it first if it is new); returns
-        that recording's :attr:`GraphedStep.loss`."""
-        import time
-
+    def _prepare(self, batch):
         if not isinstance(batch, dict):
             raise ValueError("a batch is a dict of tensors")
         e = int(batch["sender"].shape[0])
@@ -651,6 +647,43 @@ class GraphedSteps:
         if self.n_systems is not None:
             n = int(self.n_systems(batch))
             key = key + (("n_systems", n),)
+        return batch, key, n, e
+
+    def plan(self, batches) -> dict:
+        """Predict hits, recordings, evictions and padding for a sequence, starting with an empty cache.
+
+        Use host batches to compare cache sizes and buckets without allocating CUDA graphs. The input
+        sequence must have the same layouts, labels and order as the training batches. This uses the
+        same shape keys and edge padding as training, including a custom ``n_systems`` function. No
+        model, loss or optimizer is called. The live cache and its statistics are unchanged. This
+        predicts counts only and does not check the numerical values or GPU memory requirements.
+        """
+        held = OrderedDict()
+        unique = set()
+        edges = padded = hits = recordings = 0
+        for raw in batches:
+            batch, key, _, e = self._prepare(raw)
+            edges += e
+            padded += int(batch["sender"].shape[0]) - e
+            if key in held:
+                held.move_to_end(key)
+                hits += 1
+            else:
+                if len(held) == self.max_graphs:
+                    held.popitem(last=False)
+                held[key] = None
+                unique.add(key)
+                recordings += 1
+        return dict(calls=hits + recordings, hits=hits, recordings=recordings,
+                    evictions=recordings - len(held), graphs=len(held), unique_shapes=len(unique),
+                    edges=edges, padded_edges=padded)
+
+    def __call__(self, batch: dict) -> torch.Tensor:
+        """Pad ``batch``'s edges, then replay the recording of its shape (recording it first if it is new); returns
+        that recording's :attr:`GraphedStep.loss`."""
+        import time
+
+        batch, key, n, e = self._prepare(batch)
         step = self._held.get(key)
         self.stats["calls"] += 1
         self.stats["edges"] += e

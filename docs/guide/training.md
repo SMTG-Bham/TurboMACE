@@ -287,7 +287,8 @@ for batch in batches:
   steps.stats                   # calls, hits, recordings, evictions, record_seconds, pool_bytes, padded_edges
   ```
 
-  - Each batch's edges are padded with `pad_edges` up to the next multiple of `edge_bucket`, so batches of one atom count whose edge counts differ by less than a bucket share a recording. Atom counts stay exact.
+  - Each batch's edges are padded with `pad_edges` up to the next multiple of `edge_bucket`. Counts on opposite sides of a bucket boundary use separate recordings. Atom counts stay exact.
+  - Call `steps.plan(host_batches)` to predict cache activity from an empty cache before training. Use the same shapes, labels and order you intend to train on. The difference between `recordings` and `unique_shapes` counts extra recordings after evictions. Compare it with `padded_edges` when sizing buckets. This also works on CPU with `GraphedSteps(None, None, None, r_max=model.r_max)`.
   - A new shape is recorded with `train_warmup=False`, then replayed, so every call is exactly one training step on its batch. When `max_graphs` recordings are held, the least recently used one is dropped.
   - **Memory.** By default all recordings share one memory pool (`share_pool=True`), so they hold about one recording's working memory between them. Each recording's own pool is about 1.2 GB for eight molecules of about 150 atoms on MACE-OMAT-0 medium. The returned loss, and the outputs of `steps.last`, are then valid only until the next call, whatever its shape. Read or copy them first; device work queued before the next call, such as `total += loss`, is safe.
   - **Cache size.** Give `max_graphs` room for every shape that recurs. If shapes keep getting evicted and recorded again, training runs slower than eager steps: up to 3× slower in the benchmark below.
