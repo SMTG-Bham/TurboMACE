@@ -229,6 +229,7 @@ for batch in batches:
   - `"embedding"`, `"radial"`, `"contraction"`: the remaining weights.
 
   For MACE-OMAT-0 medium, Muon takes 25 tensors (35 matrices for H, C and O) and Adam the other 17. `elements` limits the element maps' Muon updates to the data's rows.
+- **Compact models and other roles.** `elements` uses atomic numbers, including after `TrainableProgram(..., elements=...)` has selected compact rows. To include the radial networks, pass `muon_roles=("channel", "element_channel", "radial")`. Scalars and vectors stay with Adam. Set `max_matrix_dim=512` to leave matrices larger than 512 along either dimension with Adam too.
 - **The step.** `ChannelMuon` keeps one momentum per matrix and batches equal shapes through five Newton–Schulz iterations. It scales the step by `0.2 √max(m, n)` to match Adam's update size.
   - A matrix with a non-finite gradient is skipped, and its momentum is kept.
   - Frozen weights (`requires_grad=False`) are left out.

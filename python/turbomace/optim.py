@@ -125,6 +125,10 @@ class ChannelMuon(torch.optim.Optimizer):
         self._nonfinite = 0
         self._rows = {}
 
+    def load_state_dict(self, state_dict):
+        super().load_state_dict(state_dict)
+        self._rows.clear()  # the restored groups may select different element rows
+
     @property
     def nonfinite(self) -> int:
         """Number of matrix updates skipped for a non-finite gradient (read lazily: reading it synchronises)."""
@@ -223,7 +227,7 @@ class HybridOptimizer:
 
 def hybrid_optimizer(net, lr: float = 1e-4, *, adam_lr: Optional[float] = None, elements: Optional[Iterable[int]] = None,
                      muon_roles: Sequence[str] = ("channel", "element_channel"), adam_kwargs: Optional[dict] = None,
-                     **muon_kwargs) -> HybridOptimizer:
+                     max_matrix_dim: Optional[int] = None, **muon_kwargs) -> HybridOptimizer:
     """Muon on ``net``'s channel matrices and Adam on every other trainable weight.
 
     Parameters
@@ -239,19 +243,31 @@ def hybrid_optimizer(net, lr: float = 1e-4, *, adam_lr: Optional[float] = None, 
         Roles (:func:`parameter_roles`) given to Muon (default the channel matrices). ``()`` gives Adam everywhere.
     adam_kwargs : dict, optional
         Further arguments of :class:`torch.optim.Adam` (``fused=True`` on CUDA, for example).
+    max_matrix_dim : int, optional
+        Give matrices with either dimension larger than this to Adam. Scalars, vectors and other
+        unsupported shapes always go to Adam, even for a selected role.
     **muon_kwargs
         Further arguments of :class:`ChannelMuon`.
     """
     roles = parameter_roles(net)
     rows = None
     if elements is not None:
-        numbers = [int(z) for z in net.program.meta["atomic_numbers"]]
-        rows = sorted(numbers.index(int(z)) for z in elements)
+        numbers = list(net.active_numbers or net.program.meta["atomic_numbers"])
+        selected = {int(z) for z in elements}
+        if not selected or not selected.issubset(numbers):
+            raise ValueError(f"elements must be a nonempty subset of the module's active elements {numbers}")
+        rows = sorted(numbers.index(z) for z in selected)
+    if max_matrix_dim is not None and (isinstance(max_matrix_dim, bool) or not isinstance(max_matrix_dim, int)
+                                       or max_matrix_dim < 1):
+        raise ValueError("max_matrix_dim must be a positive integer")
     muon, adam = [], []
     for key, p in net.weights.items():
         if not p.requires_grad:
             continue
-        (muon if roles[key] in muon_roles else adam).append((key, p))
+        eligible = p.dim() == 2 or (p.dim() == 3 and roles[key] == "element_channel")
+        if eligible and max_matrix_dim is not None:
+            eligible = max(p.shape[-2:]) <= max_matrix_dim
+        (muon if eligible and roles[key] in muon_roles else adam).append((key, p))
     groups = []
     flat = [p for k, p in muon if p.dim() == 2]
     if flat:

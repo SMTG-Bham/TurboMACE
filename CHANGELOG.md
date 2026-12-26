@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Select compact element rows correctly in `hybrid_optimizer`. Keep
+  scalar and vector weights with Adam when trying additional roles
+  and allow a matrix size limit with `max_matrix_dim` (#806).
+
 - Batch readout derivative seeds with `readout_features(..., seed_block=...)`
   for weights, mixed-size coordinates and stress. Measure both directions
   with `orientation="timed"` and optionally record the derivative block

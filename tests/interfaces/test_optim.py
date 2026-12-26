@@ -211,3 +211,42 @@ def test_groups_of_one_shape_keep_their_own_rates():
             _reference_step(w, m, g, None, 0.03 if k < 2 else 0.005, mu=0.95 if k < 2 else 0.9)
     for p, w in zip(ps, ref):
         np.testing.assert_allclose(p.detach().numpy(), w.numpy(), rtol=0, atol=1e-12)
+
+
+def test_hybrid_uses_compact_element_indices_and_routes_every_trainable_parameter():
+    module = TrainableProgram(variant_export("residual"), elements=[1, 8])
+    roles = parameter_roles(module)
+    element = next(p for k, p in module.weights.items() if roles[k] == "element_channel")
+    before = element.detach().clone()
+    element.grad = torch.ones_like(element)
+    opt = hybrid_optimizer(module, elements=[8, 8])
+    opt.step()
+    assert torch.equal(element[0], before[0]) and not torch.equal(element[1], before[1])
+    assert opt.optimizers[0].state[element]["momentum_buffer"].shape[0] == 1
+    for invalid in ([], [6], [8, 92]):
+        with pytest.raises(ValueError, match="active elements"):
+            hybrid_optimizer(module, elements=invalid)
+    with pytest.raises(ValueError, match="max_matrix_dim"):
+        hybrid_optimizer(module, max_matrix_dim=0)
+
+    module = TrainableProgram(variant_export("nonlinear_mixed"), train_density_norm=True)
+    opt = hybrid_optimizer(module, muon_roles=("radial", "channel", "other"), max_matrix_dim=32)
+    all_params = [p for group in opt.param_groups for p in group["params"]]
+    assert len(all_params) == len(set(all_params)) == len(module.weights)
+    assert set(all_params) == set(module.parameters())
+    matrices, other = opt.optimizers
+    assert isinstance(matrices, ChannelMuon) and isinstance(other, torch.optim.Adam)
+    assert all(p.ndim == 2 and max(p.shape) <= 32 for g in matrices.param_groups for p in g["params"])
+    assert any(p.ndim < 2 for g in other.param_groups for p in g["params"])
+
+
+def test_channel_rows_refresh_when_loading_a_different_selection():
+    p = torch.nn.Parameter(torch.zeros(3, 2, 2))
+    opt = ChannelMuon([{"params": [p], "rows": [0]}])
+    p.grad = torch.ones_like(p)
+    opt.step()
+    other = ChannelMuon([{"params": [p], "rows": [2]}])
+    opt.load_state_dict(other.state_dict())
+    before = p.detach().clone()
+    opt.step()
+    assert torch.equal(p[:2], before[:2]) and not torch.equal(p[2], before[2])
