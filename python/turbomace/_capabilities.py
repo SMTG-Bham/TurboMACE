@@ -43,7 +43,7 @@ def _src(path, text):
 
 
 _SIM = "python/turbomace/_simulation.py"
-_HIP_SIM = _src(_SIM, "HIP MD/relaxation drivers are not implemented")
+_HIP_SIM = _src(_SIM, "TM_HIP_SIMULATION")
 
 GROUPS = (
     ("model", "Model options"),
@@ -223,7 +223,8 @@ FEATURES = (
              metal=_c("partial", "as on the CPU: float64 from host arrays, float32 on resident `mps` tensors"))),
     dict(id="md_relax", group="frontends", label="Batched MD and relaxation", cells=dict(
         cpu=_c("yes"), cuda=_c("yes", "state on the GPU"),
-        hip=_c("no", "`NotImplementedError`; use the ASE calculator", _HIP_SIM),
+        hip=_c("partial", "experimental single-device ROCm with `TM_HIP_SIMULATION=1`, single-head short-range "
+               "models without dispersion", _HIP_SIM),
         metal=_c("yes", "float32 `mps` state from 1024 atoms per call (MD), 6144 (relaxation) and 192 (BFGS); float64 host state below that, for polar models and MACELES and for the components without an `mps` path (`TM_METAL_STATE`)"))),
     dict(id="pimd", group="frontends", label="Path-integral MD", cells=dict(
         cpu=_c("yes"), cuda=_c("yes"),

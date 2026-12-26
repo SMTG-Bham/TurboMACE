@@ -16,7 +16,7 @@ print(out["energy"], out["forces"].shape)
 
 By default, host calls build neighbour lists on CPU and finish device work before returning. Geometry and outputs are float64 at both feature precisions. `max_atoms` bounds batches of independent structures. A typed allocation failure can trigger a smaller batch. An individual structure must still fit.
 
-The ASE calculator, host-driven ASE MD and optimisation, [Vibrations, phonons and thermochemistry](vibrations.md) and [Split independent structures across GPUs](multi-gpu.md) inference can use this route. An explicit D2, D3 or D4 correction runs on the host. TurboMACE's native MD, relaxation and PIMD drivers, LAMMPS and domain decomposition have no HIP path. See [Capability matrix](../reference/capabilities.md) for model coverage.
+The ASE calculator, host-driven ASE MD and optimisation, [Vibrations, phonons and thermochemistry](vibrations.md) and [Split independent structures across GPUs](multi-gpu.md) inference can use this route. An explicit D2, D3 or D4 correction runs on the host. Native MD and relaxation have a separate opt-in path on ROCm. PIMD, LAMMPS and domain decomposition have no HIP path. See [Capability matrix](../reference/capabilities.md) for model coverage.
 
 ## Check an experimental MACE-POLAR model
 
@@ -120,6 +120,38 @@ atoms per second, process peak RSS and PyTorch device allocator readings.
 the start of the timed block, including returned tensors. Other allocators
 and driver workspaces need a separate device profiler. RSS includes setup
 and excludes the subsequent reference run.
+
+## Try MD and relaxation on ROCm
+
+Install a compatible ROCm PyTorch and rebuild the HIP extension with caller
+streams, prepared graphs and device neighbour search. Set
+`TM_HIP_SIMULATION=1` to use one AMD card with a single-head short-range
+model without dispersion. AMD validation is pending (#256, #257).
+
+```python
+import os
+
+from ase.io import read
+from turbomace import load
+from turbomace.md import MD, Bussi, NVT
+from turbomace.relax import FIRE, NoCell, Relaxation
+
+os.environ["TM_HIP_SIMULATION"] = "1"
+model = load("model.tmace", device="hip:0")
+atoms = read("structure.xyz")
+md = MD(model, ensemble=NVT(Bussi()), timestep=0.5, seed=53, noise="hash")
+trajectory = md.run(atoms, steps=100, temperature=300)
+opt = Relaxation(model, optimizer=FIRE(), cell=NoCell(), batching="batched")
+relaxed = opt.run(trajectory.atoms, steps=50, fmax=0.05)
+```
+
+The drivers use ROCm tensors for integration and optimisation. CUDA-specific
+native step kernels and step graphs are disabled. The driver waits for
+caller-stream work before releasing the workspace after an allocation error.
+For a first check, run
+`python -m pytest -m hip tests/backends/hip/test_hip_drivers.py`.
+Use `python -m bench.hip_simulation --help` to time full runs and compare the
+returned energies, forces and available stresses with CPU fp64 evaluations.
 
 ## Run a torch-sim state on ROCm
 

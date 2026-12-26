@@ -30,3 +30,15 @@ def species_indices(model, numbers):
     if bool(((idx < 0) | (idx >= len(table)) | (species < 0)).any()):
         model.species_of(numbers.cpu().numpy())  # raises the same diagnostics as ASE
     return species.contiguous()
+
+
+def release_for_retry(model):
+    """Fence caller-stream work and invalidate state before abandoning an owned graph."""
+    from ._batching import _release_device_workspace
+
+    # A resident call runs on a caller stream. Wait for that call before
+    # releasing any buffer that may still be visible to a queued kernel.
+    model.engine.synchronize()
+    _release_device_workspace("hip", model)
+    model._prepared = None
+    model._hip_hx_keep = None
