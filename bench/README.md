@@ -742,6 +742,14 @@ the scatter of chain means. The rate errors propagate uncertainty in the
 autocorrelation time only. `break_even_s_*` includes the fit and is null when
 the arm never catches up with one serial walker on the point estimates.
 
+Add `--cache 4096` to measure the serial kernel with a bounded cache of
+occupation energies. It starts empty after warm-up, coalesces identical
+configurations in one call and evicts the least recently used occupations.
+The JSON includes requested and evaluated counts. This control assumes the
+same fixed sites, cell, model and inputs throughout. With `--retime` it can
+also add cached timings to previously measured serial statistics and reuses
+the recorded pilot sample count.
+
 ## Readout ridge fits
 
 `turbomace bench readout-ridge MODEL.tmace DATA_DIR` reruns the held-out experiment of #803 on rMD17 molecules. It

@@ -40,6 +40,7 @@ speeds again for a previous output's rows and recomputes the effective samples p
 from __future__ import annotations
 
 import argparse
+from collections import OrderedDict
 import json
 import platform
 import time
@@ -210,6 +211,62 @@ def seconds_per_attempt(model, at, temperature, attempts, walkers=1, **kw):
     return (time.perf_counter() - t0) / (attempts * walkers)
 
 
+class _FixedEnergyCache:
+    """Energy-only control for a single fixed CuNi geometry. Discard the cache between timing runs."""
+
+    def __init__(self, model, at, capacity):
+        self.model, self.geometry = model, at.copy()
+        self.capacity = capacity
+        self.entries = OrderedDict()
+        self.requested = self.evaluated = 0
+
+    def compute(self, structures, *, forces, stress, **kwargs):
+        if forces or stress:
+            raise ValueError("the occupation cache only stores energies")
+        self.requested += len(structures)
+        keys, energies, todo = [], {}, {}
+        for at in structures:
+            if (not np.array_equal(at.positions, self.geometry.positions)
+                    or not np.array_equal(at.cell.array, self.geometry.cell.array)
+                    or not np.array_equal(at.pbc, self.geometry.pbc)):
+                raise ValueError("the occupation cache requires fixed sites")
+            key = at.numbers.tobytes()
+            keys.append(key)
+            if key in self.entries:
+                energies[key] = self.entries[key]
+            else:
+                todo[key] = at
+        if todo:
+            result = self.model.compute(list(todo.values()), forces=False, stress=False, **kwargs)
+            values = np.asarray(result["energy"], dtype=float).reshape(-1)
+            if values.shape != (len(todo),) or not np.isfinite(values).all():
+                raise ValueError("the occupation cache needs one finite energy per configuration")
+            self.evaluated += len(todo)
+            energies.update(zip(todo, values))
+        for key in keys:
+            self.entries[key] = energies[key]
+            self.entries.move_to_end(key)
+            if len(self.entries) > self.capacity:
+                self.entries.popitem(last=False)
+        return {"energy": np.array([energies[key] for key in keys])}
+
+
+def time_cache(model, at, temperature, attempts, walkers, capacity):
+    from turbomace.md import SurrogateSwapMonteCarlo
+
+    def run(n, seed):
+        control = _FixedEnergyCache(model, at, capacity)
+        mc = SurrogateSwapMonteCarlo(control, seed=seed)
+        mc.run_many([at] * walkers, temperature=temperature, blocks=n, steps=1, surrogate=Zero())
+        return control
+
+    run(max(4, attempts // 10), 6)
+    start = time.perf_counter()
+    cache = run(attempts, 7)
+    return dict(seconds_per_block=(time.perf_counter() - start) / (attempts * walkers), cache_capacity=capacity,
+                cache_evaluations=cache.evaluated, cache_requests=cache.requested, cache_entries=len(cache.entries))
+
+
 SERIAL = {"serial": dict(prefetch=1), "prefetch auto": dict(prefetch="auto"), "local": dict(local=True)}
 
 
@@ -253,6 +310,8 @@ def main(argv=None):
     parser.add_argument("--chains", type=int, default=4)
     parser.add_argument("--batch-chains", action="store_true",
                         help="sample the chains together and time both single walkers and batches of --chains")
+    parser.add_argument("--cache", type=int, default=0,
+                        help="also time storing this many previously visited occupations at the same sites")
     parser.add_argument("--attempts", type=int, default=16000, help="serial attempts per chain")
     parser.add_argument("--blocks", type=int, default=4000, help="surrogate blocks per chain")
     parser.add_argument("--samples", type=int, default=64, help="pilot energies for the surrogate fit")
@@ -270,7 +329,7 @@ def main(argv=None):
     parser.add_argument("--output")
     args = parser.parse_args(argv)
     if (min(args.chains, args.attempts, args.blocks, args.timing, args.samples, *args.repeats, *args.k) <= 0
-            or args.equilibrate < 0 or not 0 <= args.burn < 1):
+            or args.equilibrate < 0 or args.cache < 0 or not 0 <= args.burn < 1):
         parser.error("use positive sizes, nonnegative equilibration and a burn fraction in [0, 1)")
     if not args.retime and any(n - int(n * args.burn) < 4 for n in (args.attempts, args.blocks)):
         parser.error("keep at least four samples per chain for the split diagnostics")
@@ -290,13 +349,26 @@ def main(argv=None):
         at = structure(repeat)
         counter = observer(at)
         mc = SurrogateSwapMonteCarlo(model)
-        fit = mc.fit(at, samples=args.samples)
+        samples = args.samples
+        if args.retime:
+            pilot = {r["fit_samples"] for r in old if r["atoms"] == len(at) and r.get("fit_samples")}
+            if len(pilot) > 1:
+                parser.error("cannot reuse chains from different pilots at one size")
+            samples = next(iter(pilot), samples)
+        fit = mc.fit(at, samples=samples)
         print(f"{len(at)} atoms: surrogate fit {fit.seconds:.2f} s on {fit.samples} pilot energies, rmse "
               f"{1e3 * fit.rmse / len(at):.3f} meV/atom", flush=True)
         if args.retime:
             group = [dict(r) for r in old if r["atoms"] == len(at)]
+            if args.cache:
+                widths = {r.get("walkers", 1) for r in group if r["method"] == "cached"}
+                group.extend(dict(r, method="cached") for r in list(group)
+                             if r["method"] == "serial" and r.get("walkers", 1) not in widths)
             for row in group:
-                if row["method"] == "surrogate":
+                if row["method"] == "cached":
+                    row.update(time_cache(model, at, row["temperature"], args.timing, row.get("walkers", 1),
+                                          args.cache or row["cache_capacity"]))
+                elif row["method"] == "surrogate":
                     row["seconds_per_block"] = seconds_per_block(mc, at, row["k"], fit.surrogate, row["temperature"],
                                                                  args.timing, row.get("walkers", 1))
                     row.update(fit_seconds=fit.seconds, fit_rmse=fit.rmse, fit_samples=fit.samples)
@@ -337,6 +409,10 @@ def main(argv=None):
             for name, kw in SERIAL.items():
                 sec = seconds_per_attempt(model, at, args.temperature, args.timing, walkers=walkers, **kw)
                 group.append(dict(base, method=name, k=1, seconds_per_block=sec, **serial, fit_seconds=0.0,
+                                  walkers=walkers, timing=args.timing))
+            if args.cache:
+                timing = time_cache(model, at, args.temperature, args.timing, walkers, args.cache)
+                group.append(dict(base, method="cached", k=1, **timing, **serial, fit_seconds=0.,
                                   walkers=walkers, timing=args.timing))
         for k in args.k:
             stats = chains_of(mc, at, k, fit.surrogate, args.temperature, args.blocks, args.chains, counter, **chain_kw)

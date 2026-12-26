@@ -691,3 +691,27 @@ def test_swap_batch_statistics_and_setup_cost(capsys):
     assert group[1]["break_even_s_energy"] == 8.
     assert group[1]["break_even_s_unlike"] is None
     assert "surrogate" in capsys.readouterr().out
+
+
+def test_swap_energy_cache_handles_same_batch_duplicates_and_eviction():
+    import numpy as np
+    from bench import surrogate_swap as bench
+    from md.test_md_surrogate_swap import Toy
+
+    a = bench.structure(1)
+    b = a.copy()
+    b.numbers = np.roll(b.numbers, 1)
+    assert not np.array_equal(b.numbers, a.numbers)
+    cache = bench._FixedEnergyCache(Toy(), a, 1)
+    for structures in ([a, a, b, a], [b, a, b], [b]):
+        got = cache.compute(structures, forces=False, stress=False)
+        np.testing.assert_array_equal(got["energy"], Toy().compute(structures)["energy"])
+        assert len(cache.entries) == 1
+    assert (cache.requested, cache.evaluated) == (8, 3)
+    changed = a.copy()
+    changed.positions[0, 0] += .01
+    with pytest.raises(ValueError, match="fixed sites"):
+        cache.compute([changed], forces=False, stress=False)
+    report = bench.time_cache(Toy(), a, 300, 16, 3, 6)
+    assert report["cache_requests"] == 3 * 17 and report["cache_evaluations"] <= 6
+    assert report["cache_capacity"] == 6 and report["seconds_per_block"] > 0
