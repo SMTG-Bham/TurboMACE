@@ -369,7 +369,7 @@ class _Batch(MDState):
 
         offs = self.segments.offsets
         if (self.com_mask is not None or offs is None or self.segments.perm is not None or not self.pos.is_cuda
-                or self.real != torch.float64 or not hasattr(_core, "md_com")):
+                or torch.version.hip is not None or self.real != torch.float64 or not hasattr(_core, "md_com")):
             return super().remove_com_velocity()
         stream = torch.cuda.current_stream(self.pos.device).cuda_stream
         mass, total, vel = self.mass.data_ptr(), self.total_mass.data_ptr(), self.vel.data_ptr()
