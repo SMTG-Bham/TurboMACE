@@ -55,6 +55,27 @@ def test_pressure_stays_bounded_and_frees_only_owned_allocations():
     assert external not in native.freed
 
 
+def test_failed_free_is_not_retried_and_other_allocations_are_cleaned():
+    native = Allocator(256*runner.MIB)
+    pressure = runner.Pressure(native, minimum_free=64*runner.MIB, maximum_fraction=.99, block_bytes=32*runner.MIB)
+    pressure.hold_free(128*runner.MIB)
+    old_free, last = native.free, pressure.allocations[-1][0]
+    calls = []
+
+    def fail(pointer):
+        calls.append(pointer)
+        if pointer is last:
+            raise RuntimeError("uncertain free")
+        old_free(pointer)
+
+    native.free = fail
+    with pytest.raises(RuntimeError, match="uncertain free"):
+        pressure.close()
+    pressure.close()
+    assert native.live == {last: pressure.owned} and pressure.owned == 32*runner.MIB
+    assert len(calls) == 4 and calls.count(last) == 1
+
+
 def test_partial_allocation_failure_keeps_successful_ownership_for_cleanup():
     native = Allocator()
     native.fail_on = 2
@@ -315,7 +336,8 @@ def test_grouping_acceptance_rejects_contiguous_mixed_retries():
     runner.require_grouping(grouped, atoms)
 
 
-def test_structure_enumeration_preserves_selected_gpu_for_every_mode(monkeypatch, tmp_path):
+@pytest.mark.parametrize("uncertain_cleanup", [False, True])
+def test_structure_enumeration_preserves_selected_gpu_for_every_mode(monkeypatch, tmp_path, uncertain_cleanup):
     from types import SimpleNamespace
     from ase import Atoms
     import torch
@@ -349,10 +371,19 @@ def test_structure_enumeration_preserves_selected_gpu_for_every_mode(monkeypatch
         import json
         saved = json.loads((tmp_path / "qualification.json").read_text())
         assert saved["modes"][-1]["stage"] == "observed"
+        if uncertain_cleanup:
+            result["external_owned_after_cleanup"] = 128
+            raise RuntimeError("failed to free pressure")
 
     monkeypatch.setattr(runner, "one_mode", mode)
     args = SimpleNamespace(device="hip:2", channels=16, atoms=2, systems=8, output=tmp_path)
     report = {}
+    if uncertain_cleanup:
+        with pytest.raises(RuntimeError, match="failed to free pressure"):
+            runner.run(args, report, tmp_path / "qualification.json")
+        assert devices == [2, "restored"] and calls == [(2, "fp64", "exact")]
+        assert report["modes"][0]["failed_stage"] == "observed"
+        return
     assert runner.run(args, report, tmp_path / "qualification.json") == 0
     assert devices == [2, "restored"] and report["device_index"] == 2
     assert calls == [(2, precision, radial) for precision in ("fp64", "fp32") for radial in ("exact", "spline")]
@@ -442,6 +473,7 @@ def test_single_pressure_uses_fresh_warmed_model_and_recovers_that_model(monkeyp
         with pytest.raises(RuntimeError, match="single warmup failed"):
             runner.one_mode(args, object(), atoms, hip, 2, object(), mode)
         assert len(phases) == 1
+        assert mode["failed_stage"] == "single_model_warmup" and mode["stage"] == "external_cleanup_complete"
     else:
         runner.one_mode(args, object(), atoms, hip, 2, object(), mode)
         assert len(phases) == 2 and mode["stage"] == "passed"

@@ -335,6 +335,7 @@ def one_mode(args, program, atoms, hip, index, runtime, mode, checkpoint=lambda:
         mode["pressured_batch_outputs"] = outputs(reference, actual, precision)
         stage("grouped_batch_passed")
         tm.engine.release_workspace()
+        stage("batch_cleanup")
         # The batch model can retain large exact-radial scratch after release.
         # A retry could discard it and make a single system fit. Use a separately
         # warmed single-system model so its irreducible allocation is measured
@@ -375,13 +376,21 @@ def one_mode(args, program, atoms, hip, index, runtime, mode, checkpoint=lambda:
                                       after_cleanup=snapshot(hip, index))
         else:
             raise AssertionError("single-system call did not rethrow the required typed native OOM")
+    except Exception:
+        mode["failed_stage"] = mode["stage"]
+        raise
     finally:
         if pressure is not None:
+            # A failed hipFree may have consumed its pointer. Never retry it,
+            # and never run another mode with uncertain external ownership.
             try:
-                pressure.close()
+                try:
+                    stage("external_cleanup")
+                finally:
+                    pressure.close()
             finally:
                 mode["external_owned_after_cleanup"] = pressure.owned
-                stage("external_cleanup_complete")
+                stage("external_cleanup_failed" if pressure.owned else "external_cleanup_complete")
     # Free pressure before the recovery call, preserving the same model object.
     stage("unpressured_recovery")
     recovered_single = single_tm.compute(atoms[0], node_energy=True)
@@ -396,11 +405,11 @@ def one_mode(args, program, atoms, hip, index, runtime, mode, checkpoint=lambda:
 
 
 def run(args, report, report_path):
+    hip, device_index = qualification.preflight(args.device)
     import torch
     from turbomace._testing import bulk_structures, make_model
     from turbomace.export import export_model
 
-    hip, device_index = qualification.preflight(args.device)
     if not issubclass(hip.OutOfMemoryError, RuntimeError) or not callable(getattr(hip, "mem_get_info", None)):
         raise RuntimeError("rebuild HIP with typed allocation errors and native free-memory queries")
     report.update(qualification.provenance(hip, device_index))
@@ -433,7 +442,10 @@ def run(args, report, report_path):
                              checkpoint=lambda: qualification.write_report(report_path, report))
                     mode["status"] = "passed"
                 except Exception as error:
+                    mode.setdefault("failed_stage", mode.get("stage"))
                     mode.update(status="failed", error=f"{type(error).__name__}: {error}", traceback=traceback.format_exc())
+                    if mode.get("external_owned_after_cleanup"):
+                        raise
                 finally:
                     gc.collect()
                     qualification.write_report(report_path, report)
