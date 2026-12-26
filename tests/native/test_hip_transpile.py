@@ -1006,3 +1006,21 @@ def test_generated_neighbor_search_on_host(tmp_path, translator, monkeypatch):
     line[0, 0] = np.nan
     with pytest.raises(RuntimeError, match="nonfinite"):
         run(line, *spec)
+
+
+def test_linear_batches_preserve_bias_fold_and_hipblas_fallback(tmp_path, translator):
+    translator.generate(ROOT, tmp_path)
+    node = (tmp_path / "hip_node_ops.hip").read_text()
+    linear = node[node.index("struct CLinear : COp {"):node.index("struct CAdd : COp {")]
+    forward, backward = linear.split("  void backward(")
+    call = "!grouped_linear<false>(E, x, y, false)) forward_blas(E, x, y);"
+    assert forward.index(call) < forward.index("forward_bias(E, y);") < forward.index("fold->forward_inplace")
+    assert forward.count("k_bias<<<") == forward.count("k_bias_elem<<<") == 1
+    assert "small::grouped<Backward, fp><<<args.blocks, small::threads, 0, E.stream>>>" in forward
+    assert "E.gemm(ta, tb, m, n, k" in forward
+    assert forward.count("linear_product(E,") == backward.count("linear_product(E,") == 2
+    assert backward.index("fold->backward(") < backward.index("if (!X.needs_grad) return;")
+    assert backward.index("if (!X.needs_grad) return;") < backward.index("grouped_linear<true>(E, gy, gx, !ovw(0))")
+    engine = (tmp_path / "hip_engine.hip").read_text()
+    assert "hip_detail::linear::supported(device_info.gcnArchName, device_info.warpSize, TM_HIP_TARGETS)" in engine
+    assert 'row_limit(std::getenv("TM_HIP_LINEAR_ROWS"))' in engine

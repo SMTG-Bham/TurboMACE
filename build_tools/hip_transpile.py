@@ -223,7 +223,32 @@ def adapt(name: str, source: str) -> str:
         for kind, name_bias in (("false", "k_bias"), ("true", "k_bias_elem")):
             linear = once(linear, f"      {name_bias}<<<",
                           f"      E.hip_linear_profile.bias({kind}, N, Bo.mul);\n      {name_bias}<<<")
+        linear = once(linear, "    forward_blas(E, x, y);", """    if (!E.hip_linear_rows || !grouped_linear<false>(E, x, y, false)) forward_blas(E, x, y);
+    forward_bias(E, y);""")
+        linear = once(linear, "    for (auto& bb : bias) {", """  }
+  void forward_bias(CudaEngineImpl& E, fp* y) {
+    const int64_t N = E.gv.N;
+    for (auto& bb : bias) {""")
+        linear = once(linear, "    if (!X.needs_grad) return;", """    if (!X.needs_grad) return;
+    if (E.hip_linear_rows && grouped_linear<true>(E, gy, gx, !ovw(0))) return;""")
+        linear = once(linear, "  void linear_product(", """  template <bool Backward>
+  bool grouped_linear(CudaEngineImpl& E, const fp* x, fp* y, bool accumulate) const {
+    namespace small = hip_detail::linear;
+    small::Batch<fp> args{};
+    if (!small::plan<Backward>(args, *this, E.gv, E.n_elements, E.hip_linear_rows, x, y, accumulate)) {
+      ++E.hip_linear_fallbacks;
+      return false;
+    }
+    small::grouped<Backward, fp><<<args.blocks, small::threads, 0, E.stream>>>(args);
+    CK(cudaGetLastError());
+    ++(Backward ? E.hip_linear_backward : E.hip_linear_forward);
+    E.hip_linear_products += args.term_count;
+    return true;
+  }
+  void linear_product(""")
         source = source[:a] + linear + source[b:]
+        source = once(source, '#include "cuda_engine_impl.cuh"',
+                      '#include "cuda_engine_impl.cuh"\n#include "hip_linear.cuh"')
         for backward in (False, True):
             x, y, acc = ("gy", "gx", "!ovw(0)") if backward else ("x", "y", "false")
             for path in ("tc", "small", "narrow"):
@@ -320,6 +345,15 @@ template <class Impl> void CudaEngineT<Impl>::set_host_offload(int mode) {""")
                       "void CudaEngineT<Impl>::set_input_ptr(int id, uintptr_t ptr, int64_t n, bool per_system) {\n"
                       "  impl->drop_graph();\n")
         source = once(source, "  CB(cublasCreate(&E.blas));", """  E.hip_linear_profile.enabled = profile_enabled();
+  E.hip_linear_requested = hip_detail::linear::row_limit(std::getenv("TM_HIP_LINEAR_ROWS"));
+#ifdef TM_HIP_TARGETS
+  if (E.hip_linear_requested) {
+    hipDeviceProp_t device_info{};
+    CK(hipGetDeviceProperties(&device_info, E.device));
+    if (hip_detail::linear::supported(device_info.gcnArchName, device_info.warpSize, TM_HIP_TARGETS))
+      E.hip_linear_rows = E.hip_linear_requested;
+  }
+#endif
   if (const char* mode = std::getenv("TM_HIP_SENDER")) {
     if (!std::strcmp(mode, "wave")) {
       CK(hipDeviceGetAttribute(&E.hip_sender_width, hipDeviceAttributeWarpSize, E.device));
@@ -361,6 +395,12 @@ template <class Impl> void CudaEngineT<Impl>::set_host_offload(int mode) {""")
                       '  m["tile_rows_active"] = E.active_tile_rows;\n'
                       '  m["hip_sender_width"] = E.hip_sender_width;\n'
                       '  E.hip_linear_profile.report(m);\n'
+                      '  m["hip_linear_requested"] = E.hip_linear_requested;\n'
+                      '  m["hip_linear_rows"] = E.hip_linear_rows;\n'
+                      '  m["hip_linear_forward"] = E.hip_linear_forward;\n'
+                      '  m["hip_linear_backward"] = E.hip_linear_backward;\n'
+                      '  m["hip_linear_products"] = E.hip_linear_products;\n'
+                      '  m["hip_linear_fallbacks"] = E.hip_linear_fallbacks;\n'
                       '  m["tile_budget_checks"] = E.hip_tile_budget.checks;\n'
                       '  m["tile_budget_changes"] = E.hip_tile_budget.changes;\n'
                       '  m["tile_budget_free"] = E.hip_tile_budget.free_bytes;\n'
@@ -535,7 +575,7 @@ template <class Impl> void CudaEngineT<Impl>::set_host_offload(int mode) {""")
         source = once(source, "    chunk_key[0] = graph_epoch;",
                       "    ++hip_chunk_builds;\n    chunk_key[0] = graph_epoch;")
         source = once(source, '#include "cuda_resources.hpp"', '#include "hip_nojit.hpp"')
-        source = '#include "hip_linear_profile.hpp"\n#include "hip_graph.hpp"\n#include "hip_device_graph.hpp"\n#include "hip_rtc_add.hpp"\n#include "hip_rtc_symcon.hpp"\n#include "hip_rtc_conv.hpp"\n' + source
+        source = '#include "hip_linear.hpp"\n#include "hip_linear_profile.hpp"\n#include "hip_graph.hpp"\n#include "hip_device_graph.hpp"\n#include "hip_rtc_add.hpp"\n#include "hip_rtc_symcon.hpp"\n#include "hip_rtc_conv.hpp"\n' + source
         source = once(source, "  DBuf<char> scr[10];", """  DBuf<char> scr[10];
   size_t hip_sort_bytes = 0, hip_scan_bytes = 0;""")
         source = once(source, "  cudaGraphExec_t gexec = nullptr;", """  std::unique_ptr<hip_detail::GraphReplay> hip_replay;
@@ -585,6 +625,8 @@ template <class Impl> void CudaEngineT<Impl>::set_host_offload(int mode) {""")
   std::atomic<size_t> hip_hk_pinned{0};
   mutable int64_t hip_hk_pageable = 0;
   hip_detail::LinearProfile hip_linear_profile;
+  int hip_linear_requested = 0, hip_linear_rows = 0;
+  int64_t hip_linear_forward = 0, hip_linear_backward = 0, hip_linear_products = 0, hip_linear_fallbacks = 0;
   int hip_sender_width = 0;  // zero selects the conservative block sender
   bool rtc_add_context_tried = false, rtc_add_notice = false;
   std::vector<std::unique_ptr<COp>> ops;""")

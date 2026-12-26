@@ -619,6 +619,40 @@ def sender_program():
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 @pytest.mark.parametrize("radial", ["exact", "spline"])
+def test_hip_small_linear(hip_native, sender_program, monkeypatch, precision, radial):
+    from support.helpers import sample_structures
+    from turbomace import load
+
+    device = hip_native.device_info(0)
+    arch = device["architecture"].split(":")[0]
+    images = hip_native.build_info()["architectures"].split(",")
+    supported = ((arch, device["wave_size"]) in (("gfx90a", 64), ("gfx1100", 32))
+                 and (arch in images or device["architecture"] in images))
+    opts = dict(device="hip:0", precision=precision, radial=radial)
+    monkeypatch.setenv("TM_HIP_LINEAR_ROWS", "0")
+    reference = load(sender_program, **opts)
+    monkeypatch.setenv("TM_HIP_LINEAR_ROWS", "256")
+    candidate = load(sender_program, **opts)
+    structures = sample_structures()
+    for atoms in (structures[:1], structures, structures[-1:]):
+        expected = reference.compute(atoms, node_energy=True)
+        actual = candidate.compute(atoms, node_energy=True)
+        candidate.engine.release_workspace()
+        repeat = candidate.compute(atoms, node_energy=True)
+        for key in expected:
+            np.testing.assert_array_equal(actual[key], repeat[key])
+            tol = 1e-9 if precision == "fp64" else 2e-5
+            np.testing.assert_allclose(actual[key], expected[key], rtol=tol, atol=tol)
+    report = candidate.engine.memory_report()
+    assert reference.engine.memory_report()["hip_linear_forward"] == 0
+    assert report["hip_linear_requested"] == 256
+    assert report["hip_linear_rows"] == (256 if supported else 0)
+    for key in ("hip_linear_forward", "hip_linear_backward", "hip_linear_products"):
+        assert (report[key] > 0) == supported
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+@pytest.mark.parametrize("radial", ["exact", "spline"])
 def test_hip_wave_sender(hip_native, sender_program, monkeypatch, precision, radial):
     from support.helpers import assert_spline_tables_used, sample_structures
     from turbomace import load
