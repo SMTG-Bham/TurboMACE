@@ -11,6 +11,7 @@ std::vector<hipStream_t> synchronized;
 }
 hipError_t hipStreamSynchronize(hipStream_t stream) {
   assert(!stream || stream->device == hip_test::current_device);
+  if (auto result = hip_test::maybe_fail("hipStreamSynchronize"); result != hipSuccess) return result;
   synchronized.push_back(stream);
   auto work = std::move(queued[stream]);
   queued[stream].clear();
@@ -58,6 +59,7 @@ struct ResidentNative {
   template <class... Args> void set_system_inputs(Args...) { assert(false); }
   int calls = 0, preparations = 0;
   int allocation_failures = 0;
+  bool fail_after_enqueue = false;
   int64_t version = -1;
   hipStream_t stream = nullptr;
   int64_t narrow = 0;
@@ -128,6 +130,11 @@ struct ResidentNative {
       if (virial) for (int64_t i = 0; i < 9 * S; ++i) reinterpret_cast<double*>(vi)[i] = 8;
       if (ne) for (int64_t i = 0; i < N; ++i) reinterpret_cast<double*>(ne)[i] = 9;
     });
+    if (fail_after_enqueue) {
+      fail_after_enqueue = false;
+      hip_test::inject("hipStreamSynchronize");
+      throw turbomace::hip_detail::OutOfMemory("failed after partial submission");
+    }
   }
 };
 
@@ -403,6 +410,39 @@ int main() {
     }
     assert(queued[first.handle].empty() && queued[second.handle].empty());
     assert(hip_test::events.empty());
+    {
+      Engine e(5, 1, 1, 4.0, 0);
+      // Both the native call and the first attempt to drain its queued work fail.
+      // Synchronising only the event from the previous success would miss second.
+      call(e, first.handle);
+      e.native->fail_after_enqueue = true;
+      try { call(e, second.handle); assert(false); } catch (const RuntimeError&) {}
+      assert(!queued[second.handle].empty() && e.graph_kind == 0);
+      e.synchronize();
+      assert(queued[second.handle].empty() && synchronized.back() == second.handle);
+      assert(!e.resident.pending && hipGetLastError() == hipSuccess);
+    }
+    {
+      Engine e(5, 1, 1, 4.0, 0);
+      e.native->fail_after_enqueue = true;
+      try { call(e, nullptr); assert(false); } catch (const RuntimeError&) {}
+      assert(e.resident.unrecorded && !queued[nullptr].empty());
+      hip_test::inject("hipStreamSynchronize");
+      try { e.release_workspace(); assert(false); } catch (const RuntimeError&) {}
+      assert(e.resident.pending && !queued[nullptr].empty());
+      call(e, second.handle);  // wait must finish the unrecorded default-stream work first
+      assert(queued[nullptr].empty() && !e.resident.unrecorded);
+      assert(!queued[second.handle].empty());
+    }
+    {
+      Engine e(5, 1, 1, 4.0, 0);
+      call(e, second.handle);
+      hip_test::inject("hipStreamSynchronize");
+      hip_test::current_device = 1;  // even the error path must select the owner
+    }
+    assert(hip_test::current_device == 1);
+    assert(queued[second.handle].empty() && hip_test::events.empty());
+    hip_test::current_device = 0;
     {
       Engine e(5, 1, 1, 4.0, 0);
       // Null stream is the owning device's default stream, not a null work queue.

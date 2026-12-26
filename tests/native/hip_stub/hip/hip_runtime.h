@@ -198,6 +198,7 @@ inline hipError_t hipStreamWaitEvent(hipStream_t, hipEvent_t event, unsigned) {
   return hipEventSynchronize(event);
 }
 inline hipError_t hipEventDestroy(hipEvent_t event) {
+  assert(event->device == hip_test::current_device);
   assert(hip_test::events.erase(event) == 1);
   delete event;
   return hipSuccess;
