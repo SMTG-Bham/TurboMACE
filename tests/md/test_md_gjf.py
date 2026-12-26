@@ -267,3 +267,94 @@ def test_npt_trajectory_does_not_depend_on_batching_or_requeueing():
         assert np.abs(r.atoms.cell.array - alone.atoms.cell.array).max() < 1e-10
         assert np.abs(r.atoms.get_velocities() - alone.atoms.get_velocities()).max() < 1e-10
     assert abs(alone.log["volume"][-1] / alone.log["volume"][0] - 1) > 1e-3  # the cell moved
+
+
+@pytest.mark.parametrize("anisotropic", [False, True])
+def test_piston_exponential_work_identity(anisotropic):
+    """Start from the exact Gibbs distribution. The mean of exp(-work/kT) must stay one.
+
+    In reduced units kT=1. Use an ideal gas with U=0, P=1 for a volume piston. For three
+    lengths a pressure alone would leave the shape unbounded, so set P=0 and apply an
+    external cell energy sum(L_i^2)/2. The lengths then have independent chi distributions.
+    In either case the particle contribution cancels against its G-JF bath heat.
+    """
+    from turbomace.md.stepper import MDState, MDStepper
+
+    class Gas(MDState):
+        def set_cell(self, cell, volume):
+            self.cell, self.volume = cell, volume
+
+        def evaluate(self):
+            self.W = self.cell.square() if anisotropic else torch.zeros_like(self.cell)
+            self.energy = 0.5 * self.W.sum((1, 2))
+
+    rng = np.random.default_rng(8)
+    m, n = 8192, 12
+    st = Gas()
+    st.S, st.dt = m, 0.55
+    st.timestep = st.dt / units.fs
+    st.dof, st.kt = torch.full((m,), 3. * n), torch.ones(m)
+    st.hash_noise, st.fix_com = False, False
+    st.gen = torch.Generator().manual_seed(15)
+    st.system = torch.arange(m).repeat_interleave(n)
+    st.mass = st.inv_mass = torch.ones(m * n)
+    st.vel = torch.randn((m * n, 3), generator=st.gen)
+    st.forces = torch.zeros_like(st.vel)
+    if anisotropic:
+        lengths = np.sqrt(rng.chisquare(n + 1, (m, 3)))
+    else:
+        lengths = np.repeat(rng.gamma(n + 1, size=(m, 1)) ** (1 / 3), 3, axis=1)
+    lengths = torch.from_numpy(lengths)
+    st.set_cell(torch.diag_embed(lengths), lengths.prod(1))
+    st.pos = torch.rand(st.vel.shape, generator=st.gen) * lengths[st.system]
+    st.evaluate()
+    piston = LangevinPiston(pressure=(0. if anisotropic else 1. / units.GPa), friction=.06,
+                            anisotropic=anisotropic, track_heat=True)
+    ensemble = NPT(GJF(.06, track_heat=True), piston)
+    assert ensemble_from_dict(ensemble.to_dict()) == ensemble
+    stepper = MDStepper(ensemble)
+    st.comp_state = [c.init_state(st) for c in ensemble.components]
+    # Hold Q fixed across the sample and thermalise its velocity, unlike a cold start.
+    cs = st.comp_state[1]
+    cs["mass"].fill_(1. if anisotropic else 1. / n)
+    cs["vel"].normal_(generator=st.gen).div_(cs["mass"].sqrt())
+
+    def energy():
+        return st.energy + st.kinetic() + stepper.extended_energy(st)
+
+    initial = energy()
+    for _ in range(5):
+        stepper.before_forces(st)
+        st.evaluate()
+        stepper.after_forces(st)
+    work = energy() - initial
+    ratio = (-work).exp()
+    print("piston", anisotropic, "mean work", work.mean().item(), "mean exp(-work)", ratio.mean().item(),
+          "se", ratio.std().item() / math.sqrt(m))
+    assert torch.isfinite(work).all() and work.std() > .02
+    assert abs(ratio.mean() - 1.) < 4 * ratio.std() / math.sqrt(m)
+
+
+@pytest.mark.parametrize("anisotropic", [False, True])
+def test_piston_log_and_window(anisotropic):
+    from turbomace.md import timestep_error
+
+    atoms = argon(seed=37)
+
+    def ensemble(track):
+        return NPT(GJF(.01, track_heat=track),
+                   LangevinPiston(.01, tau=200., anisotropic=anisotropic, track_heat=track))
+
+    def run(track):
+        return MD(LJModel(), ensemble=ensemble(track), timestep=2., noise="hash", seed=4,
+                  log_interval=2).run(atoms, temperature=60., steps=80)
+
+    plain, tracked = run(False), run(True)
+    assert not tracked.failed and tracked.steps == 80
+    np.testing.assert_array_equal(tracked.atoms.positions, plain.atoms.positions)
+    np.testing.assert_array_equal(tracked.log["volume"], plain.log["volume"])
+    assert np.ptp(tracked.log["conserved"]) < np.ptp(plain.log["conserved"])
+    with pytest.raises(ValueError, match="variable volume"):
+        timestep_error(tracked.log, timestep=2., window=8., ensemble=ensemble(False))
+    out = timestep_error(tracked.log, timestep=2., window=8., ensemble=ensemble(True))
+    assert np.isfinite(out["volume"].shift) and out["volume"].shift_error > 0

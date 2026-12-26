@@ -116,7 +116,8 @@ class MDResult:
         structure is periodic in all three directions), ``volume`` (Angstrom^3, NaN unless periodic) and
         ``conserved`` (eV: potential plus kinetic energy plus the thermostat's and barostat's extended-system
         energy, :meth:`turbomace.md.component.Component.energy`; constant up to integration error for NVE and
-        Nose-Hoover chains, and simply ``energy + kinetic`` for the stochastic methods), every ``log_interval``
+        Nose-Hoover chains. With ``track_heat=True`` the stochastic thermostat also contributes its accumulated
+        heat, starting at zero on a fresh call), every ``log_interval``
         steps and at the last step (and step 0 of a fresh start). With ``MD(model, log_stress=True).run(...)`` also
         ``stress`` (3x3, GPa: ``(W - sum m v v^T)/V`` with ``W = dE/dstrain``, the bond constraints' virial included
         under a barostat; ``-trace/3`` is ``pressure``; NaN where the pressure is). With ``MD(model, hma=HMA(...))``
@@ -850,6 +851,8 @@ class MD(_SimulationConfig):
         if bias is not None:
             plumed_mod.check_structures(bias, structures, ramps)
         temps = np.array([s[0] for s in sched], dtype=np.float64)
+        if isinstance(ensemble.thermostat, QTB):
+            ensemble.thermostat._check_segment(timestep, temps)
         ids = list(range(len(structures))) if structure_ids is None else [int(k) for k in structure_ids]
         if len(ids) != len(structures):
             raise ValueError("structure_ids needs one id per structure")

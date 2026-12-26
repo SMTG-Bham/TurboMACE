@@ -155,6 +155,30 @@ With the physical masses the run stops at 2 fs.
 - **Momenta.** `temperature`, `kinetic_md`, `bead_momenta` and `centroid_momenta` belong to the sampling masses. The momenta of `result.atoms` are scaled to the physical ones.
 - **Constraints.** A centroid held by `constrain_centroid` samples the weight `Z^(1/2)` with the sampling masses. `kinetic_isotope_effect` corrects for it.
 
+### Estimate timestep bias from one ring
+
+An existing PIMD log already includes the heat removed by the thermostat
+in `conserved`. Analyse each equilibrated, fixed-volume walker separately.
+Supply the sampled temperature and the number of beads. The estimator
+uses the change in conserved energy divided by P kT and infers the log
+spacing from `time`.
+
+```python
+from turbomace.pimd import timestep_error
+
+production = result.log[result.log["time"] >= 1000]  # fs
+report = timestep_error(production, temperature=300, beads=32, window=40)
+u = report["potential"]
+print(u.shift, u.shift_error)  # eV, estimated bias and block standard error
+```
+
+Increase `window` until the estimate stabilises. Two relaxation times of
+the slowest relevant mode are a starting point. A ring has several
+relaxation rates, so the centroid rate alone may miss long correlations.
+Compare with a shorter step if the shift is significant. This tests time
+integration. Check bead convergence separately. See the [MD
+example](md.md#estimate-timestep-bias) for the sign, units and limitations.
+
 ## Checkpoints and restarts
 
 Pass `checkpoint_dir="water-run"` and `checkpoint_interval=500` to save bead positions, momenta, force and thermostat state, logs and frames. Repeat the call with the same settings to resume. Increase `steps` to extend the run to a new **total** length. A checkpoint written with a different model, ensemble or seed raises `ValueError`. Each independent calculation needs its own checkpoint directory. `read_log(checkpoint_dir, structure_id)` and `read_trajectory(checkpoint_dir, structure_id)` read a walker's files from disk.
@@ -175,6 +199,35 @@ Pass `checkpoint_dir="water-run"` and `checkpoint_interval=500` to save bead pos
 Drivers with several stages (`rpmd`, `rpmd_rate`, `isotope_free_energy`, `isotope_fep`, `quantum_excess_free_energy`, `kinetic_isotope_effect` and `crystal_free_energy`) take `run_dir` instead of `checkpoint_dir`. Call them again with the same arguments to resume.
 
 The [PIMD API](../reference/modules/pimd.rst) describes constraints, constant-pressure sampling, estimators, biases and restart compatibility. The [worked PIMD examples](https://github.com/SMTG-Bham/TurboMACE/tree/main/examples/pimd) cover classical versus quantum water, isotope substitution and kinetic isotope effects, spectra, and umbrella sampling with restarts; run each script with `--help`.
+
+## Stop fitting a noisy spectrum
+
+For a classical Langevin velocity spectrum or a PILE-L centroid, the
+harmonic Langevin kernel can approximately undo thermostat broadening.
+The misfit keeps falling even when the iteration starts fitting noise.
+To estimate the noise, split the independent trajectories into two equal
+groups. Compute their mean spectra `a` and `b` on the same wavenumber grid
+with the same window and normalization.
+
+```python
+import numpy as np
+from turbomace.pimd.rpmd import deconvolve
+
+observed = (a + b) / 2
+noise = np.linalg.norm(a - b) / 2
+corrected, residuals = deconvolve(nu, observed, friction=1 / tau_fs, noise=noise)
+```
+
+The half-difference has the same variance as the mean for independent,
+equally precise halves. Pass its **absolute** norm in the units of the
+spectrum. The returned residuals are relative to the norm of the clipped
+observations. Their count gives the number of updates, possibly zero.
+If the misfit never reaches the estimated noise, `iterations` caps the work
+(default 2000). Leaving out `noise` runs exactly that many updates.
+
+This approximation assumes direct Langevin friction on the observed
+velocity. It does not apply to TRPMD, where the thermostat acts on the
+internal modes, or to global rescaling thermostats.
 
 ## Evaluate a correction every few steps
 
@@ -339,6 +392,17 @@ result = group.run(atoms, model, beads=8, bias=bias, temperature=300,
   Do not use `INCLUDE`, `LOAD` or restart directives. A failed walker stops the group
   at a coordination point with `ReplicaError`. A lost rank or failure inside a native
   collective may still require the MPI launcher to terminate the job.
+
+The four-rank CPU test in
+[`test_plumed_replicas.py`](https://github.com/SMTG-Bham/TurboMACE/blob/main/tests/pimd/test_plumed_replicas.py)
+runs two groups of two walkers, with one and eight beads. It compares shared
+`METAD` and `OPES_METAD` histories with direct PLUMED calls and checks that
+a missing capability on one rank reaches its peers. The same job compares
+four exchanging restraint windows with PLUMED GREX, including restarts just
+before and at an exchange. Run it with
+`TM_PLUMED_MPI_KERNEL="$PLUMED_KERNEL" python -m pytest tests/pimd/test_plumed_replicas.py`.
+The worker launches four local ranks. It passed with PLUMED 2.10.2, Open MPI
+5.0.7 and mpi4py 4.1.2 on Linux.
 
 ### Resume a shared history
 

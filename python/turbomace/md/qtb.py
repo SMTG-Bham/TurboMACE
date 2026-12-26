@@ -27,20 +27,43 @@ class QTB(RestartableBath, Thermostat):
     ``segment`` is the even number of MD steps per noise block. Its frequency spacing is
     1/(segment*timestep). The positive and negative frequencies have the same spectrum. The
     zero-frequency energy is kT and the zero-temperature spectrum includes zero-point energy.
+    By default the noise amplitude rolls off over the last fifth of the band and the impulse
+    response has a flat-centred cosine window. Set ``smooth=False`` for the former sharp cutoff,
+    including when continuing a trajectory written before the smooth filter was introduced.
     """
 
     stages = (Stage.MID,)
-    params = ("friction", "cutoff", "segment")
+    params = ("friction", "cutoff", "segment", "smooth")
     state_tags = {"noise": "atom"}
     adaptive = False
     restart_key = "turbomace_qtb"
 
-    def __init__(self, friction=0.002, cutoff=5000.0, segment=256):
+    def __init__(self, friction=0.002, cutoff=5000.0, segment=256, *, smooth=True):
+        if not isinstance(smooth, bool):
+            raise ValueError("smooth must be True or False")
+        self.smooth = smooth
         self.friction = number("friction", friction)
         self.cutoff = number("cutoff", cutoff)
         self.segment = count("segment", segment)
         if self.segment < 4 or self.segment % 2:
             raise ValueError("segment must be an even number of at least four MD steps")
+
+    def _matches_bath(self, saved):
+        # Old records omit the flag and contain noise from the sharp filter.
+        return isinstance(saved, dict) and {"smooth": False, **saved} == self.to_dict()
+
+    def _check_segment(self, timestep, temperatures):
+        """Advise once on the host, before batching the structures."""
+        import warnings
+        from .._warn import TurboMACEWarning
+
+        thermal = max((3 * _HBAR_FS / (units.kB * t) for t in temperatures if t > 0), default=0.)
+        duration = max(256., thermal)
+        if self.segment * timestep < duration:
+            even = 2 * math.ceil(duration / (2 * timestep))
+            warnings.warn(f"QTB segment spans only {self.segment * timestep:g} fs. Try segment={even} or longer "
+                          f"({duration:g} fs) to resolve the low-frequency noise, and check convergence.",
+                          TurboMACEWarning, stacklevel=3)
 
     def init_state(self, st):
         if self.cutoff * _WAVENUMBER > math.pi / st.timestep:
@@ -56,7 +79,25 @@ class QTB(RestartableBath, Thermostat):
         kt = st.kt[:, None]
         theta = torch.where(kt > 0, x / torch.tanh(x / kt), x)
         theta[:, 0] = st.kt
-        return torch.where(omega <= self.cutoff * _WAVENUMBER, theta, 0.)
+        limit = self.cutoff * _WAVENUMBER
+        if self.smooth:
+            # A quarter cosine in amplitude from 0.8 of the cutoff to the cutoff.
+            angle = ((omega / limit - 0.8) * 5).clamp(0, 1) * (math.pi / 2)
+            theta = theta * angle.cos().square()
+        return torch.where(omega <= limit, theta, 0.)
+
+    def _taps(self, st, spectrum):
+        """Causal filter with an even impulse response about lag segment/2."""
+        length = self.segment
+        taps = torch.fft.irfft(spectrum.sqrt(), n=length).roll(length // 2, dims=-1)
+        if self.smooth:
+            def window():
+                lag = torch.arange(length, device=taps.device, dtype=taps.dtype) - length // 2
+                phase = (2 * lag.abs() / length - 0.5).clamp_min(0) * math.pi
+                return phase.cos().square()
+
+            taps = taps * st.cached(("qtb_taper", length), window)
+        return taps
 
     def _noise(self, st):
         """Overlap-save FIR filtering of the *same* atom/time-keyed white noise across block edges."""
@@ -70,12 +111,16 @@ class QTB(RestartableBath, Thermostat):
         time = times.expand(len(st.keys), -1).reshape(-1)
         white = integ.hashed_normals(keys, time, integ.langevin_stream(st.seed)).reshape(-1, 2 * length, 3)
         white = white.transpose(1, 2)
-        spectrum = st.cached(("qtb_spectrum", self.cutoff, length), lambda: self._spectrum(st))[st.system]
+        key = ("qtb_spectrum", self.cutoff, length, self.smooth)
+        spectrum = st.cached(key, lambda: self._spectrum(st))
         if self.adaptive:
-            spectrum = spectrum * st.cstate["coupling"]
-        # Causal finite impulse response, centred at lag length/2. Its phase shift leaves the PSD unchanged.
-        taps = torch.fft.irfft(spectrum.sqrt(), n=length).roll(length // 2, dims=-1)
-        shaped = torch.fft.rfft(white) * torch.fft.rfft(taps, n=2 * length)[:, None, :]
+            taps = self._taps(st, spectrum[st.system] * st.cstate["coupling"])
+            response = torch.fft.rfft(taps, n=2 * length)
+        else:
+            # All atoms of a system share this fixed filter across blocks.
+            response = st.cached(("qtb_response", key),
+                                 lambda: torch.fft.rfft(self._taps(st, spectrum), n=2 * length))[st.system]
+        shaped = torch.fft.rfft(white) * response[:, None, :]
         return torch.fft.irfft(shaped, n=2 * length)[..., length:].contiguous()
 
     def apply(self, st, stage):
@@ -113,14 +158,15 @@ class AdaptiveQTB(QTB):
     The dissipative friction is constant. Each block updates the positive noise power multiplier
     so Re C_vR = m gamma_r C_vv. ``rate`` controls the maximum logarithmic update per block and
     ``memory`` the weight of earlier spectra in the exponentially averaged periodograms.
+    The cutoff and ``smooth`` option are the same as for :class:`QTB`.
     """
 
     params = QTB.params + ("rate", "memory")
     state_tags = dict(QTB.state_tags, velocity="atom", coupling="atom", cross="atom", power="atom", residual="atom")
     adaptive = True
 
-    def __init__(self, friction=0.002, cutoff=5000., segment=256, rate=0.03, memory=0.9):
-        super().__init__(friction, cutoff, segment)
+    def __init__(self, friction=0.002, cutoff=5000., segment=256, rate=0.03, memory=0.9, *, smooth=True):
+        super().__init__(friction, cutoff, segment, smooth=smooth)
         self.rate = number("rate", rate, maximum=1.0)
         self.memory = number("memory", memory, positive=False, minimum=0., maximum=1., open_max=True)
 

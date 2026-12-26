@@ -28,6 +28,7 @@ from .native import NativeCentroidBias
 from .crystal import CrystalFreeEnergy, CrystalGibbsEnergy, HarmonicCrystal, crystal_free_energy, crystal_gibbs_free_energy
 from .cv import CartesianCV, DistanceCV
 from .exchange import ReplicaExchange
+from .._timestep import timestep_error
 from .driver import LOG_DTYPE, PIMDFrame, PIMDResult, PIMDStats, pimd, read_log, read_trajectory
 from .gle import PIGLET
 from .hma import HMA, HarmonicEstimates
@@ -46,6 +47,7 @@ from .umbrella import UmbrellaWindows, umbrella, umbrella_pmf
 from .umbrella_isotopes import UmbrellaIsotopeEffect, umbrella_isotope_effect
 
 __all__ = [
+    "timestep_error",
     "CartesianCV", "CentroidBarostat", "CentroidBias", "CrystalFreeEnergy", "CrystalGibbsEnergy", "DistanceCV",
     "DistanceRestraint", "NativeCentroidBias", "HMA", "HarmonicCrystal", "HarmonicEstimates", "InstantonRate", "InstantonSplitting",
     "IsotopeFEP", "IsotopeFEPComparison", "IsotopeTI", "IsotopeTransmission", "KineticIsotopeEffect", "LOG_DTYPE", "PIGLET", "PILE",

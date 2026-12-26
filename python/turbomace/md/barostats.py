@@ -269,10 +269,15 @@ class LangevinPiston(Barostat):
         mass instead of every atom (default ``False``): the particles of eq. 32 are the centres, ``N`` is their
         number (three degrees of freedom each, less the removed translations) and the pressure is the molecular one
         (see :class:`CRescale`).
+    track_heat : bool, optional
+        Add the piston kinetic energy, ``P V - N kT ln V`` and cumulative heat removed from
+        the piston to ``conserved`` (default False). Pair with ``GJF(track_heat=True)`` for the
+        particle heat as well. No extra force evaluation is needed.
     """
 
     stages = (Stage.AFTER_KICK, Stage.POST_STEP)
     params = ("pressure", "compressibility", "tau", "friction", "anisotropic")
+    track_heat = False
     state_tags = {"mass": "sys", "vel": "sys"}  # piston mass Q and velocity dX/dt, (S, 1) or (S, 3) per system
 
     @property
@@ -282,7 +287,13 @@ class LangevinPiston(Barostat):
         return not self.anisotropic and not self.molecular
 
     def __init__(self, pressure: float = 0.0, compressibility: float = 0.45, tau: float = 1000.0,
-                 friction: float = 0.005, anisotropic: bool = False, molecular: bool = False):
+                 friction: float = 0.005, anisotropic: bool = False, molecular: bool = False, *, track_heat=False):
+        if not isinstance(track_heat, bool):
+            raise ValueError("track_heat must be True or False")
+        if track_heat:
+            self.track_heat = True
+            self.state_tags = dict(self.state_tags, heat="sys")
+            self.params = (*self.params, "track_heat")
         self.pressure = finite("pressure", pressure)
         self.compressibility = positive("compressibility", compressibility)
         self.tau = positive("tau", tau)
@@ -306,7 +317,20 @@ class LangevinPiston(Barostat):
             mass = vol[:, None] / (beta * w2 * lengths ** 2)
         else:
             mass = 1.0 / (beta * w2 * vol[:, None])
-        return {"mass": mass, "vel": torch.zeros_like(mass)}
+        cs = {"mass": mass, "vel": torch.zeros_like(mass)}
+        if self.track_heat:
+            cs["heat"] = torch.zeros_like(st.kt)
+        return cs
+
+    def energy(self, st):
+        """Piston energy and cumulative heat per system in eV, with volume measured in Angstrom cubed."""
+        if not self.track_heat:
+            return None
+        cs = st.cstate
+        kinetic = 0.5 * (cs["mass"] * cs["vel"].square()).sum(1)
+        # All three log-length terms sum to log volume (up to a fixed angle factor).
+        pressure = self.pressure * units.GPa * st.volume
+        return kinetic + cs["heat"] + pressure - self._dof(st) / 3 * st.kt * st.volume.log()
 
     def _force(self, st):
         """``-dU_eff/dX`` of every system at the current configuration (eV per unit of ``X``)."""
@@ -340,6 +364,9 @@ class LangevinPiston(Barostat):
         ud = b * (yh + 0.5 * noise)
         x_new = x + dt * ud
         cs["vel"] = 2 * ud - yh  # a Y + a dt f/(2Q) + b beta~/Q; POST_STEP adds dt f(n+1)/(2Q)
+        if self.track_heat:
+            # Cancel the stochastic kinetic change between the two deterministic half kicks.
+            cs["heat"].add_(0.5 * (q * (yh - cs["vel"]) * (yh + cs["vel"])).sum(1))
         lam = x_new / x
         if self.molecular:  # eq. 32 for the scaled centres: R' = lambda R + (c - 1) dt V, the atoms follow rigidly
             eye = torch.eye(3, dtype=lam.dtype, device=lam.device)

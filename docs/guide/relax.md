@@ -51,7 +51,29 @@ A cell filter decides which cell degrees of freedom move. `NoCell()` relaxes pos
 
 `pressure` is in eV/Å³, so multiply a value in GPa by `units.GPa`. At finite pressure the optimiser minimises the enthalpy E + pV but `result.energy` reports E. `mask` lists the strain components to relax in Voigt order (xx, yy, zz, yz, xz, xy). A slab or wire needs open axes aligned with Cartesian axes, zero pressure and a mask that fixes every strain involving an open axis.
 
-`FrechetCell`, `UnitCell` and `StrainCell` take the same options with a different cell variable. `StrainCell` keeps fractional coordinates fixed and relaxes only the cell. Use [Constraints and restraints](constraints.md) to hold selected atoms or internal coordinates fixed.
+`FrechetCell` uses the same log-strain and exact derivative as `ExpCell`. `UnitCell` uses the deformation gradient. `StrainCell` keeps fractional coordinates fixed and relaxes only the symmetric strain. Use [Constraints and restraints](constraints.md) to hold selected atoms or internal coordinates fixed.
+
+### Scale the cell for supercells
+
+For a crystal repeated many times, try `ExpCell(cell_factor="sqrt")`. The default multiplies
+the cell variable by the number of atoms $N$. With `"sqrt"` the multiplier is $2\sqrt{N}$,
+so a repeated cell has the same stiffness in the optimiser's coordinates. For example,
+
+```python
+relax = Relaxation(model, optimizer=LBFGS(maxstep=0.2),
+                   cell=ExpCell(cell_factor="sqrt", max_strain=0.05))
+results = relax.run(crystals, fmax=0.01)
+```
+
+The longest proposed atomic row is limited to 0.2 Å and the longest log-strain row to 0.05.
+L-BFGS shortens the whole step when either limit would be exceeded. Optimisers that limit
+a total norm, such as FIRE, include both kinds of rows in that norm. Trust regions and
+constraints can further change the step.
+
+All four variable-cell filters accept these options. For `"sqrt"`, the cell part of the
+stopping test still compares the cell gradient divided by $N$ with `fmax`. The strain limit
+defaults to 0.05 in this mode. Leaving both options unset preserves the original path.
+A different path can reach a different local minimum, so compare final energies and stresses.
 
 ## Relax a small mobile region
 

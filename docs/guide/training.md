@@ -152,6 +152,31 @@ best = min(fits, key=lambda fit: score(fit.predict(valid)))  # your validation c
 apply_fit(program, best, train).save("refit.tmace")
 ```
 
+For a small set, `leave_one_out=True` estimates the errors on each structure when
+it is omitted. All the fits still use the whole set. This example scores the
+energy and force components with equal weights and keeps a penalty floor of
+`1e-4` for stability in dynamics.
+
+```python
+import numpy as np
+
+fits = ridge_path(train, train_energies, train_forces,
+                  lambdas=[10.0 ** k for k in range(-4, 2)], leave_one_out=True)
+best = min(fits, key=lambda fit: np.mean(fit.loo_energy**2) + np.mean(fit.loo_forces**2))
+print(best.lam, np.mean(abs(best.loo_energy)), np.mean(abs(best.loo_forces)))
+```
+
+The residuals are reference minus prediction in input order. `loo_stress` contains the six
+Voigt components per structure when fitting stresses. Leaving one frame out of a correlated
+trajectory can be too optimistic. Pass `groups=block_ids`, one label per structure, to omit
+all frames with the same label together. Check the chosen model on an independent test set.
+
+The calculation reuses the singular vectors. For each penalty and group, it solves a system
+no larger than the smaller of the group's row count and the number of weights plus independent
+offsets. Row weights keep their full-data normalisation. If a group contains the only example of
+an element or a composition direction, its energy offset cannot be predicted and the call raises
+`ValueError`. The streaming accumulator discards the individual rows needed for this calculation.
+
 - **Stress.** `readout_features(..., stress=True)` also caches stresses and their derivatives, for `ridge_path(..., stresses=...)`.
 - **Datasets that don't fit in memory.** `ridge_path` holds every structure's features at once, and the force derivatives alone take 3 × atoms × weights numbers. `RidgeAccumulator` folds them in block by block instead: each `add` keeps a QR factor of the rows so far, about (elements + weights)² numbers whatever the dataset size, so a block's features can be dropped once added. `path` then gives the same fits as `ridge_path` on all the rows, with the energy, force and stress weights chosen when solving. An accumulator of validation structures scores any fit exactly with `errors(fit)`, also without keeping their features:
 

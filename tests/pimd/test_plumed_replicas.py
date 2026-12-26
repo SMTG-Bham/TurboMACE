@@ -220,6 +220,32 @@ def _exchange(comm, root):
     attempted, accepted = comm.allreduce(np.array(result.exchanges))
     assert 0 < accepted < attempted
 
+    # Restart immediately before and on an exchange attempt. Check both the
+    # rank-local statistics and the trajectory, including the force after a swap.
+    for split in (24, 25):
+        folder = root / f"split{split}.{rank}"
+        folder.mkdir()
+        window = folder / "window.dat"
+        window.write_text(dat.read_text().replace(str(root / f"col{rank}"), str(folder / "COLVAR")))
+
+        def run(steps, directory):
+            return group.run(walkers[rank], HarmonicTrap(.01), bias=PlumedBias(window),
+                             exchange=ReplicaExchange(5), checkpoint_dir=directory,
+                             checkpoint_interval=split, **{**opts, "steps": steps})
+
+        directory = folder / "checkpoints"
+        run(split, directory)
+        if split == 24:  # one missing rank must fail the whole group before propagation
+            with pytest.raises(ReplicaError, match="different steps"):
+                run(opts["steps"], directory if rank else folder / "missing")
+        resumed = run(opts["steps"], directory)
+        assert resumed.exchanges == result.exchanges
+        np.testing.assert_allclose(resumed.beads, result.beads, rtol=0, atol=1e-12)
+        np.testing.assert_allclose(resumed.bead_momenta, result.bead_momenta, rtol=0, atol=1e-12)
+        np.testing.assert_allclose(resumed.trajectory, result.trajectory, rtol=0, atol=1e-12)
+        for field in result.log.dtype.names:
+            np.testing.assert_allclose(resumed.log[field], result.log[field], rtol=0, atol=1e-10, err_msg=field)
+
     kernel = _kernel(dat, root / f"grex{rank}.log", comm, walkers[rank])
     try:
         for (step, xyz), measured in zip(before, changes):
@@ -306,13 +332,26 @@ def _worker(root):
     # peers once, even through the PLUMED context's exception handling.
     connect = PlumedReplicas._connect
 
-    def fail_one(self, kernel):
-        if self.rank:
-            raise RuntimeError("kernel unavailable")
-        connect(self, kernel)
+    def missing_capability(command, message):
+        def fail_one(self, kernel):
+            class Kernel:
+                def cmd(self, name, arg=None):
+                    if name == command:
+                        if name.startswith("checkAction"):
+                            arg.fill(0)
+                            return
+                        raise RuntimeError("built without MPI" if name == "setMPIFComm" else "GREX binding failed")
+                    return kernel.cmd(name) if arg is None else kernel.cmd(name, arg)
 
-    with patch.object(PlumedReplicas, "_connect", fail_one), pytest.raises(ReplicaError, match="kernel unavailable"):
-        group.run(atoms, HarmonicTrap(.01), beads=1, bias=bias, **opts)
+            connect(self, Kernel() if self.rank else kernel)
+
+        dat = _input(root / command.split()[0], comm, "opes")
+        with patch.object(PlumedReplicas, "_connect", fail_one), pytest.raises(ReplicaError, match=message):
+            group.run(atoms, HarmonicTrap(.01), beads=1, bias=PlumedBias(dat, policy="passthrough"), **opts)
+
+    missing_capability("checkAction OPES_METAD", "PLUMED_OPES=1")
+    missing_capability("setMPIFComm", "MPI-enabled PLUMED kernel")
+    missing_capability("GREX setMPIFIntracomm", "GREX binding failed")
     with pytest.raises(ReplicaError, match="cannot drop"):
         group.run(atoms, NaNLater(2 if comm.rank else 100), beads=1,
                   bias=PlumedBias(_input(root / "fail", comm), policy="passthrough"), **opts)

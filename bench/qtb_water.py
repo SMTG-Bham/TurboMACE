@@ -46,10 +46,12 @@ def run(args):
     out = {"model": str(args.model), "device": args.device, "precision": args.precision,
            "temperature_K": 300., "molecules": args.molecules, "timestep_fs": args.timestep,
            "steps": args.steps, "discard": args.discard, "stride": args.stride, "friction_per_fs": args.friction,
-           "segment": args.segment, "cutoff_cm_inv": args.cutoff, "rdf_r_A": (0.5*(edges[:-1]+edges[1:])).tolist(),
+           "segment": args.segment, "cutoff_cm_inv": args.cutoff, "smooth": False,
+           "rdf_r_A": (0.5*(edges[:-1]+edges[1:])).tolist(),
            "runs": {}}
-    baths = [Langevin(args.friction), QTB(args.friction, args.cutoff, args.segment),
-             AdaptiveQTB(args.friction, args.cutoff, args.segment)]
+    # Reproduce the published water comparison with its original noise filter.
+    baths = [Langevin(args.friction), QTB(args.friction, args.cutoff, args.segment, smooth=False),
+             AdaptiveQTB(args.friction, args.cutoff, args.segment, smooth=False)]
     # The model initialises spline tables and graph kernels on its first call.
     MD(model, ensemble=NVT(baths[0]), timestep=args.timestep).run(box, steps=2)
     for scheme in [type(b).__name__ for b in baths] + list(args.reference_beads):

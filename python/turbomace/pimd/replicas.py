@@ -195,6 +195,9 @@ class PlumedReplicas:
         self._agree("kernel setup")
         kernel.cmd("GREX setMPIFIntercomm", inter)
         kernel.cmd("GREX setMPIFIntracomm", intra)
+        # A rank can still fail while binding GREX. Keep its peers out of
+        # the collective init until every rank has attached both communicators.
+        self._agree("GREX setup")
         kernel.cmd("GREX init")
 
     def _share(self, bias, options):

@@ -104,7 +104,8 @@ class Component(Params):
 
         Called at log steps with ``state.cstate`` set, after the step is complete. The drivers log
         ``conserved = potential + kinetic + sum of the components' energies``, which a deterministic extended
-        system (Nose-Hoover chains) conserves; components without extended variables return ``None``."""
+        system (Nose-Hoover chains) conserves. Stochastic thermostats can return the accumulated heat
+        they have removed. Components with no contribution return ``None``."""
         return None
 
     @classmethod
@@ -138,12 +139,15 @@ class RestartableBath:
                     masses=item.masses.copy(), positions=item.positions.copy(),
                     velocities=item.velocities.copy(), bath=item.comp_state[0])
 
+    def _matches_bath(self, saved):
+        return saved == self.to_dict()
+
     def restore(self, item, atoms, timestep, seed, fix_com):
         import numpy as np
 
         record = atoms.info.get(self.restart_key)
         name = type(self).__name__
-        if (not isinstance(record, dict) or record.get("thermostat") != self.to_dict()
+        if (not isinstance(record, dict) or not self._matches_bath(record.get("thermostat"))
                 or (record.get("step"), record.get("timestep"), record.get("seed"), record.get("structure_id"),
                     record.get("kt")) != (item.steps_done, timestep, seed, item.sid, item.kt)
                 or record.get("fix_com") != bool(fix_com) or not np.array_equal(record.get("positions"), item.positions)

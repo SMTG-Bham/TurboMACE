@@ -7,13 +7,34 @@ from ase.io import read
 from turbomace.md import AdaptiveQTB, MD, NVT
 
 atoms = read("structure.extxyz")
-bath = AdaptiveQTB(friction=0.002, cutoff=5000, segment=512)
+bath = AdaptiveQTB(friction=0.002, cutoff=5000, segment=1024)
 md = MD("model.tmace", ensemble=NVT(bath), timestep=0.25, seed=7)
 run = md.run(atoms, temperature=300, steps=10000)
 continued = md.run(run.atoms, temperature=300, first_step=run.steps, steps=10000)
 ```
 
-Set `cutoff` in cm⁻¹ to cover the vibrational bands of interest. `segment` counts timesteps in each noise block. Longer blocks give finer frequency resolution. `friction` is in fs⁻¹. Vary friction and timestep to check sensitivity.
+## Choose the noise filter
+
+Set `cutoff` in cm⁻¹ so that the modes of interest lie below 80% of it. The amplitude
+falls smoothly to zero over the top fifth of the band. A squared-cosine window
+tapers the outer quarters of the time-domain filter, reducing oscillations between
+frequency bins. With `cutoff=5000`, the roll-off starts at 4000 cm⁻¹.
+The cutoff must fit below the Nyquist frequency for the timestep.
+
+`segment` counts timesteps per noise block. Longer blocks give finer frequency
+resolution. Start with an even number of steps covering at least 256 fs and, at
+positive temperature, at least $3\hbar/(k_B T)$. For a timestep of 0.5 fs that means
+512 steps at 300 K and 2292 steps at 20 K. The driver warns for shorter blocks.
+At zero temperature, check the lowest relevant frequency by increasing `segment`.
+`friction` is in fs⁻¹. Vary friction and timestep to check sensitivity.
+
+For a 256-step block at 300 K and 0.5 fs, the maximum relative noise-power error
+from 3000 to 3800 cm⁻¹ fell from 6.4% to 0.44% or less in a direct filter check.
+The filter alone cannot resolve low frequencies in a short block.
+
+Use `smooth=False` to continue an old sharp-cutoff trajectory or reproduce the
+older benchmark settings. The endpoint stores the choice. The anharmonic and
+liquid-water comparisons below used the sharp cutoff.
 
 ## Check for zero-point energy leakage
 

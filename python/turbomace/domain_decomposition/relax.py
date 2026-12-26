@@ -154,7 +154,7 @@ class _DomainRelaxRun:
         self.opt = self.optimizer.fresh()
         stats = RelaxStats(max_atoms=self.n_total, batch_atoms=[self.n_total])
         self.live = torch.ones(1, dtype=torch.bool, device=self.dev)
-        # The filter owns the cell-row scaling, including FrechetCell's optional cell_factor.
+        # The filter owns the cell-row scaling.
         self.cf = torch.tensor([float(self.n_total)], dtype=self.f64, device=self.dev)
         cell_row_scale = self.cellf.row_scale(self.cf).view(-1, 1, 1)
 
@@ -215,7 +215,7 @@ class _DomainRelaxRun:
                     if cons is not None and cons.has_cell:
                         cell_f = self.cellf.project(cons.cell(cref, cell_f[None]))[0]
                     f_atoms = forces @ f_def
-                fc = float(torch.linalg.vector_norm(cell_f, dim=-1).max())
+                fc = float(self.cellf._convergence(cell_f[None], self.cf)[0])
             else:
                 cell_f, fc, f_atoms = None, 0.0, forces
             failed = not (math.isfinite(energy) and math.isfinite(float(fa.item())) and math.isfinite(fc))
@@ -234,6 +234,8 @@ class _DomainRelaxRun:
                 """The optimiser step, or at the step limit (Optimizer.retreat) the move back to a better evaluated
                 point, which is evaluated once more and not counted; ``(dx, go)``, ``go`` false to stop here.
                 """
+                if self.relax_cell and (self.dense or self.rank0):
+                    lay.step_scale = self.cellf._step_scale(self.cf, len(x_rows) - 3, self.opt.maxstep)
                 if not self.at_limit:
                     return self.opt.step(self.st, lay, x_rows, f_rows, self.live, **self.kw), True
                 back = self.opt.retreat(self.st, lay, x_rows, self.live, **self.kw)

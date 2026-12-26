@@ -565,7 +565,7 @@ class PreconLBFGS(_Precon):
             st["valid"] = st["valid"] & ~uphill.unsqueeze(0)
             d = torch.where(lay.rows(uphill), -self.precon.solve(st, lay, ctx, gb), d)
             slope = lay.sdot(gb, d)
-        longest = lay.smax(torch.linalg.vector_norm(d, dim=-1))
+        longest = lay.smax(torch.linalg.vector_norm(lay._measure(d), dim=-1))
         a0 = torch.clamp(self.maxstep / longest.clamp_min(1e-300), max=1.0)
         rn = lay.rows(new_dir)
         st["x0"] = torch.where(rn, xb, st["x0"])

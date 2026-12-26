@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+- Coordinate PLUMED GREX setup failures before collective initialisation and test
+  four-rank exchange restarts across an attempted swap (#856).
+
+- Track heat and effective energy for isotropic and anisotropic Langevin pistons, including
+  molecular scaling. The timestep estimator accepts NpT logs with tracking on both G-JF
+  and the piston (#1098).
+
+- `timestep_error` estimates first-order shifts and block errors from heat-inclusive
+  MD and PIMD logs, including user-supplied observables (#1084).
+
+- `track_heat=True` adds the energy removed by Langevin, Bussi, Andersen, G-JF and VEC
+  Langevin to the logged conserved energy. The default logs are unchanged (#1084).
+
+- Stop Langevin spectrum deconvolution at a supplied noise norm and avoid forming the dense
+  normal matrix (#1082).
+
+- `QTB` and `AdaptiveQTB` smooth the cutoff and window the noise filter by default. Trajectories
+  change for the same seed. Set `smooth=False` to continue an older trajectory. Short segments
+  now trigger a warning with a suggested length (#1081).
+
+- All four variable-cell filters accept `cell_factor="sqrt"` for a scale of 2√N, with the usual
+  per-atom convergence threshold. `max_strain` limits cell steps independently of the atomic
+  scale. Existing defaults are unchanged (#1096).
+
+- `ridge_path` now reports optional leave-one-structure-out or grouped energy, force and stress
+  residuals from the same SVD as the full fits (#1097).
+
 - Document the height dependence of polar slab energies and how to compare slabs at a common
   origin. The trained-model tests check the effect against mace-torch (#1079).
 

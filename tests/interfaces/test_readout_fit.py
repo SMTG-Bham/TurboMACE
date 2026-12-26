@@ -9,8 +9,8 @@ from support.helpers import sample_structures
 from support.model_cases import variant_export
 from turbomace import TurboMACE
 from turbomace.neighbors import build_graph
-from turbomace.readout_fit import (RidgeAccumulator, RidgeFit, apply_fit, readout_features, readout_weights,
-                                  ridge_path)
+from turbomace.readout_fit import (ReadoutFeatures, RidgeAccumulator, RidgeFit, apply_fit, readout_features,
+                                  readout_weights, ridge_path)
 
 
 def _engine(program, structures, head=None, precision="fp64"):
@@ -410,3 +410,79 @@ def test_streamed_stress_and_other_heads_weights():
     acc.add(readout_features(multi, structures[:1], head=head), fm.energy[:1] + 1.0, fm.forces[:n0] + 0.1)
     acc.add(readout_features(multi, structures[1:2], head=head), fm.energy[1:] + 1.0, fm.forces[n0:] + 0.1)
     assert 0 < used.sum() < used.size and np.all(acc.path([1e-6])[0].d[~used] == 0)
+
+
+def _random_features(nweights=6):
+    """Mixed compositions and sizes, with every omission leaving the two offsets determined."""
+    rng = np.random.default_rng(61)
+    numbers = [np.array([1] * (i % 3 + 1) + [8] * (i % 2 + 1)) for i in range(12)]
+    n, m = len(numbers), sum(map(len, numbers))
+    random = rng.normal
+    return ReadoutFeatures(["readout"], [(nweights,)], random(size=n), random(size=(m, 3)),
+                           random(size=(n, nweights)), random(size=(3 * m, nweights)), numbers,
+                           stress=random(size=(n, 6)), sjac=random(size=(6 * n, nweights)))
+
+
+@pytest.mark.parametrize("force,stress,grouped", [(False, False, False), (False, True, True), (True, False, False),
+                                                 (True, True, True)])
+def test_leave_out_reproduces_explicit_refits(force, stress, grouped):
+    """Every target, non-contiguous groups, both sizes of block solve and fixed full-fit row weights."""
+    rng = np.random.default_rng(237)
+    ft = _random_features()
+    n, m, p = len(ft.energy), len(ft.forces), ft.phi.shape[1]
+    e = rng.normal(size=n)
+    f = rng.normal(size=(m, 3)) if force else None
+    s = rng.normal(size=(n, 6)) if stress else None
+    labels = np.arange(n) % 4 if grouped else np.arange(n)
+    options = dict(groups=labels) if grouped else dict(leave_one_out=True)
+    penalties = [0., 1e-4, 1.]
+    weights = dict(energy_weight=1.2, force_weight=2.5, stress_weight=0.6)
+    fits = ridge_path(ft, e, f, penalties, stresses=s, **weights, **options)
+    plain = ridge_path(ft, e, f, penalties, stresses=s, **weights)
+    for fit, full in zip(fits, plain):
+        np.testing.assert_array_equal(fit.d, full.d)
+        np.testing.assert_array_equal(fit.offsets, full.offsets)
+        assert full.loo_energy is full.loo_forces is full.loo_stress is None
+        assert (fit.loo_forces is not None) == force
+        assert (fit.loo_stress is not None) == stress
+
+    for label in np.unique(labels):
+        keep = labels != label
+        atoms = np.repeat(keep, [len(z) for z in ft.numbers])
+        sub = ReadoutFeatures(ft.names, ft.shapes, ft.energy[keep], ft.forces[atoms], ft.phi[keep],
+                              ft.jac.reshape(m, 3, p)[atoms].reshape(-1, p),
+                              [z for z, use in zip(ft.numbers, keep) if use], stress=ft.stress[keep],
+                              sjac=ft.sjac.reshape(n, 6, p)[keep].reshape(-1, p))
+        refits = ridge_path(sub, e[keep], f[atoms] if force else None, penalties,
+                            stresses=s[keep] if stress else None,
+                            energy_weight=1.2 * np.sqrt(keep.mean()), force_weight=2.5 * np.sqrt(atoms.mean()),
+                            stress_weight=0.6 * np.sqrt(keep.mean()))
+        for fit, refit in zip(fits, refits):
+            pe, pf = refit.predict(ft)
+            np.testing.assert_allclose(fit.loo_energy[~keep], (e - pe)[~keep], atol=1e-10, rtol=0)
+            if force:
+                np.testing.assert_allclose(fit.loo_forces[~atoms], (f - pf)[~atoms], atol=1e-10, rtol=0)
+            if stress:
+                np.testing.assert_allclose(fit.loo_stress[~keep], (s - refit.predict_stress(ft))[~keep],
+                                           atol=1e-10, rtol=0)
+
+
+def test_leave_out_refusals_and_one_stoichiometry():
+    ft = _random_features()
+    with pytest.raises(ValueError, match="leave_one_out"):
+        ridge_path(ft, ft.energy, leave_one_out="False")
+    for labels in (1, [1], [1] * 12, [np.nan] * 12, [[0]] * 12):
+        with pytest.raises(ValueError, match="groups"):
+            ridge_path(ft, ft.energy, groups=labels)
+    with pytest.raises(ValueError, match="positive finite weights"):
+        ridge_path(ft, ft.energy, ft.forces, leave_one_out=True, force_weight=0)
+    ft.numbers[0][0] = 6  # carbon appears in one structure only
+    with pytest.raises(ValueError, match="loses an element offset"):
+        ridge_path(ft, ft.energy, leave_one_out=True)
+    ft = _random_features(24)
+    ft.numbers = [np.array([1, 1, 8])] * 12
+    with pytest.raises(ValueError, match="larger penalty"):
+        ridge_path(ft, ft.energy, lambdas=[0.0], leave_one_out=True)
+    fit = ridge_path(ft, ft.energy + 1., lambdas=[1e-3], leave_one_out=True)[0]
+    assert fit.null_directions.shape == (1, 2)
+    np.testing.assert_allclose(fit.loo_energy, 0, atol=1e-10)

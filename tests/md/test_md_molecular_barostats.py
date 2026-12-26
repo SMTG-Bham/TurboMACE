@@ -214,3 +214,26 @@ def test_validation_and_refusals():
     with pytest.raises(NotImplementedError, match="Melchionna"):
         Melchionna(molecular=True)
     assert not Melchionna().molecular
+
+
+@pytest.mark.parametrize("anisotropic", [False, True])
+def test_piston_heat_counts_centres_but_keeps_rotational_kinetic_energy(anisotropic):
+    n = 4
+    atoms = _dimers(n, seed=8)
+    # Pure rotation, zero centre velocity for each pair. The piston acts on n-1 centres,
+    # but the internal motion must still enter the logged particle kinetic energy.
+    direction = atoms.positions[1::2] - atoms.positions[::2]
+    v = 0.02 * np.cross(direction, [0., 1., 0.])
+    atoms.set_velocities(np.stack([v, -v], axis=1).reshape(-1, 3))
+    bath = GJF(.01, track_heat=True)
+    piston = LangevinPiston(P_GPA, compressibility=1 / P_GPA, tau=200., molecular=True,
+                            anisotropic=anisotropic, track_heat=True)
+    sim = MD(IdealGasModel(), ensemble=NPT(bath, piston), timestep=.2, seed=5, log_interval=1,
+             noise="hash", constraints=_bonds(n))
+    result = sim.run(atoms, steps=4, temperature=TEMP)
+    assert not result.failed
+    volume, kinetic = atoms.get_volume(), atoms.get_kinetic_energy()
+    expected = kinetic + P_GPA * units.GPa * volume - (n - 1) * units.kB * TEMP * np.log(volume)
+    assert result.log["kinetic"][0] == pytest.approx(kinetic, abs=1e-12)
+    assert result.log["conserved"][0] == pytest.approx(expected, abs=1e-12)
+    assert np.ptp(result.log["conserved"]) < .01 * np.ptp(result.log["kinetic"])

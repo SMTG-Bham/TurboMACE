@@ -58,6 +58,87 @@ committee implementation for this check.
 
 With `trajectory_interval=N`, `result.trajectory` holds the positions every N steps as an array of shape (frames, atoms, 3) in Å. `result.trajectory_steps` gives each frame's step number. Frames store positions only, not the cell.
 
+## Track heat exchanged with the bath
+
+Set `track_heat=True` on `Langevin`, `GJF`, `VECLangevin`, `Bussi` or `Andersen`
+to add the heat the bath **removes** to `conserved`. With this option, a
+free gas at fixed volume keeps a constant sum even as its kinetic energy
+fluctuates. Heat is accumulated at every step, including between log rows.
+For G-JF the kinetic energies bracket the noise update, excluding the two
+force kicks. Bussi uses the kinetic energy times one minus the squared velocity
+scale factor.
+
+The option is off by default to preserve existing logs and avoid extra
+per-step reductions. Tracked Langevin runs use the general pre-step in
+CUDA graphs. A new single-device call, including `first_step`, starts the heat
+sum at zero. Analyse each uninterrupted segment separately. Domain checkpoints
+include the sum. A temperature ramp, changing bias or untracked barostat
+can still add work to the system.
+
+## Estimate timestep bias
+
+For an equilibrated fixed-volume run, compare each observable with the
+change in `conserved` over a memory window. This estimates how much the
+timestep shifts the mean. The example uses BAOAB with heat tracking and
+two velocity relaxation times (200 fs).
+
+```python
+from turbomace.md import Langevin, MD, NVT, timestep_error
+
+bath = Langevin(friction=0.01, track_heat=True)
+md = MD(model, ensemble=NVT(bath), timestep=1.0, log_interval=5)
+result = md.run(atoms, temperature=300, steps=20000)
+production = result.log[result.log["step"] >= 2000]
+report = timestep_error(production, timestep=1.0, friction=bath.friction)
+k = report["kinetic"]
+print(k.mean, k.error, k.shift, k.shift_error)  # eV
+```
+
+A negative shift means the finite-step mean is too low. Both errors are
+standard errors over contiguous blocks. The method correlates the current
+value with the preceding increase in conserved energy divided by kT.
+`window` in fs overrides `2 / friction`. Use it to check that the estimate
+has settled and choose blocks several times longer than the window. A
+short final log interval is dropped. For another observable, supply
+`observables={"distance": distances}` with one sample per input log row.
+
+For a harmonic oscillator, BAOAB gives a kinetic energy smaller than
+the continuous-time value by a fraction `(omega * dt)**2 / 4`. At
+`omega * dt = 0.5`, a 34 fs window at friction 0.12/fs estimated a 6.0%
+deficit against the exact 6.25% over twelve independent runs.
+This first-order estimate can miss large shifts. Check a smaller timestep
+when the shift matters for the observable. The oscillator check covers
+Langevin and its G-JF equivalent. Heat accounting alone does not establish
+the estimator's accuracy for non-splitting VEC dynamics, constraints,
+changing targets or time-dependent biases.
+
+### Include a Langevin piston
+
+For NpT with a G-JF thermostat and a Langevin piston, turn on heat tracking
+for **both** components. Pass the same ensemble when analysing the log.
+Use a window long enough for volume and particle velocities to relax.
+
+```python
+from turbomace.md import GJF, MD, NPT, LangevinPiston, timestep_error
+
+ensemble = NPT(GJF(0.01, track_heat=True),
+               LangevinPiston(pressure=0.1, tau=400, track_heat=True))
+run = MD(model, ensemble=ensemble, timestep=1.0, log_interval=10)
+result = run.run(atoms, steps=50000, temperature=300)
+report = timestep_error(result.log[500:], timestep=1.0, ensemble=ensemble, window=1200)
+print(report["volume"].shift, report["volume"].shift_error)  # Å³
+```
+
+The piston contributes its kinetic energy, its bath heat and
+`P V - N kT ln V` with V in Å³. Here N is one third of the degrees of
+freedom in its force. In molecular mode the piston counts the translating
+centres while the particle kinetic energy still includes rotations.
+The three length pistons in anisotropic mode share the same log-volume
+term. Each bath cancels the kinetic energy change between deterministic
+half kicks, using the velocities already in the integrator. No extra
+model evaluation is needed. Other barostats, including `CRescale`, lack
+this heat accounting. Avoid the estimator for those runs.
+
 ## Neighbour-list skin
 
 The list reaches `r_max + skin` and lasts until an atom has moved half the

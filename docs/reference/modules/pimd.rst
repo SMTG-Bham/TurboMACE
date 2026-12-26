@@ -34,6 +34,10 @@ Results, trajectories and uncertainty
 
 .. autoclass:: PIMDStats
 
+.. autofunction:: timestep_error
+
+The result for each column is a :class:`~turbomace.md.TimestepError`.
+
 .. autoclass:: PIMDFrame
 
 .. autofunction:: read_log

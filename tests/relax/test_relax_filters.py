@@ -17,7 +17,8 @@ from ase.optimize import BFGS as ASE_BFGS
 
 from support.relax_helpers import RC, LJCalculator, LJModel
 from turbomace.neighbors import batched_neighbor_list
-from turbomace.relax import BFGS, LBFGS, CellFilter, ExpCell, FrechetCell, NoCell, StrainCell, UnitCell, Relaxation
+from turbomace.relax import (BFGS, LBFGS, CellAwareBFGS, CellFilter, ExpCell, FrechetCell, LBFGSLineSearch,
+                             NoCell, StrainCell, UnitCell, Relaxation)
 from turbomace.relax.cell import det33
 
 torch.set_default_dtype(torch.float64)
@@ -117,6 +118,54 @@ def test_projected_cell_forces(cls, opts):
             continue
         fd = (enthalpy(x + h * d) - enthalpy(x - h * d)) / (2 * h)
         assert abs(fd + float((cell_f * d).sum())) < 1e-8
+
+
+@pytest.mark.parametrize("cls", [ExpCell, FrechetCell, UnitCell, StrainCell])
+def test_sqrt_scaling_follows_the_same_path_in_supercells(cls):
+    """Repeat one distorted cell with identical atomic displacements, in a single mixed-size batch."""
+    base = strained(reps=(1, 1, 1))
+    reps = [(1, 1, 1), (1, 1, 2), (2, 2, 2)]
+    frames = [base * r for r in reps]
+    filt = cls(cell_factor="sqrt")
+    assert CellFilter.from_dict(filt.to_dict()) == filt
+    assert filt.max_strain == 0.05
+    results = Relaxation(LJModel(), optimizer=LBFGS(), cell=filt).run(frames, fmax=1e-4, steps=80)
+    for r, repeat in zip(results, reps):
+        assert r.converged and r.steps == results[0].steps
+        assert r.energy == pytest.approx(results[0].energy * np.prod(repeat), abs=1e-10)
+        expected = results[0].atoms * repeat
+        np.testing.assert_allclose(r.atoms.cell.array, expected.cell.array, atol=1e-9, rtol=0)
+        np.testing.assert_allclose(r.atoms.positions, expected.positions, atol=1e-9, rtol=0)
+
+
+@pytest.mark.parametrize("opt", [LBFGS(), CellAwareBFGS(), LBFGSLineSearch()])
+def test_max_strain_caps_the_step_separately_from_atoms(opt, monkeypatch):
+    if type(opt) is LBFGS:
+        # Exercise the padded compact path on CPU as well as the ordinary recursion above.
+        monkeypatch.setenv("TM_LBFGS_COMPACT", "1")
+        monkeypatch.setattr("turbomace.relax.optimizers.padding_on", lambda _: True)
+    frames = [strained(reps=(1, 1, n)) for n in (1, 2)]
+    limit = 0.001
+    filt = UnitCell(pressure=0.1, hydrostatic_strain=True, cell_factor="sqrt", max_strain=limit)
+    results = Relaxation(LJModel(), optimizer=opt, cell=filt).run(frames, steps=1, fmax=1e-6)
+    for a, r in zip(frames, results):
+        assert r.steps == 1 and not r.failed
+        np.testing.assert_allclose(r.atoms.cell.array, (1 - limit) * a.cell.array, atol=1e-11, rtol=0)
+
+
+def test_sqrt_scaling_keeps_the_original_force_threshold():
+    n = torch.tensor([3., 4., 64.])
+    grad = torch.arange(27.).view(3, 3, 3)
+    filt = ExpCell(cell_factor="sqrt")
+    cf = filt.row_scale(n)
+    torch.testing.assert_close(cf, 2 * n.sqrt())
+    torch.testing.assert_close(filt._convergence(grad / cf[:, None, None], n),
+                               ExpCell()._convergence(grad / n[:, None, None], n))
+    for bad in (True, "bad", 0, -1, np.inf, np.nan):
+        with pytest.raises(ValueError, match="max_strain"):
+            ExpCell(max_strain=bad)
+    with pytest.raises(ValueError, match="cell_factor"):
+        ExpCell(cell_factor="linear")
 
 
 # ---------------------------------------------------------------- minima against ASE (black box)
