@@ -208,6 +208,23 @@ an element or a composition direction, its energy offset cannot be predicted and
   - See the baselines [readout-ridge](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/readout-ridge-2026-12-15.md), [readout-sweeps](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/readout-sweeps-2026-12-15.md) and [its memory](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/readout-sweeps-memory-2026-12-19-rtx4080.md).
 - **Limits.** Small penalties give large weight changes: |d| ≈ 460 for ethanol, against weights of order 1. Validation alone picks such fits (λ = 1e-10 to 1e-7 on rMD17), and in 1000 K NVT they broke bonds the base model keeps in 3 of 10 molecules (ethanol, uracil, azobenzene). With a floor of λ = 1e-4, no fit broke a bond the base model keeps, at 1–16 meV more test energy error. Use a floor, or check force stability in hot dynamics, before running dynamics with the result; see the [16 December](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/readout-stability-2026-12-16-b200.md) and [19 December](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/readout-stability-2026-12-19-b200.md) stability baselines. Full fine-tuning reaches lower errors; this is a fast baseline or a starting point.
 
+## Compare fits on periodic systems
+
+Use `turbomace bench materials-transfer MODEL.tmace CASE --loo --json result.json`
+to compare readout ridge, Adam with several energy losses and matrix optimizers.
+The [input format and protocol](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/README.md)
+use separate ASE extended XYZ splits. Fit the reference energies on training
+data and choose the checkpoint on validation errors. Set `--targets` for
+energy per atom (meV), force components (meV/Å) and stress components (GPa)
+before running. The report charges each method for preparing its own fit,
+including ridge feature generation, and records the first time all three
+validation errors meet their targets.
+
+In the [small Ni/Cu and Si/Ge comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/materials-transfer-cpu-2026-12-26.md),
+ridge reached the three targets on both tasks. Its fitted forces changed
+by 65–68 meV/Å on unrelated structures. Include geometries outside the fit
+in `retention.xyz` to check this effect before running dynamics.
+
 ## Muon on the channel matrices
 
 `turbomace.optim.hybrid_optimizer` puts an orthogonalised-momentum (Muon) step on the hidden channel matrices and Adam on every other weight:
