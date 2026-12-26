@@ -298,6 +298,41 @@ only on the same node type and build settings; otherwise rerun the base in the s
   exact radial evaluation.
 - Many CUDA tests need a trained export: set `TM_REPEATED_MP0` or `TM_REPEATED_MPA0` to its absolute path.
 
+### Fixed bonds in single-device MD
+
+Use the same checkpoint and device in fresh processes. For example, compare
+216 rigid water molecules at 300 K with MACE-MP-0b2 small, a Langevin bath
+and 2 fs steps. Run from a checkout with an installed TurboMACE.
+
+```bash
+for mode in sweep default explicit graph; do
+    extra=(--reference /tmp/water-sweep.npz)
+    if [ "$mode" = sweep ]; then extra=(--frame /tmp/water-sweep.npz); fi
+    turbomace bench bond-md --model "$MODEL" --device cuda --case water \
+        --reps 6 --steps 50 --warmup 5 --repeat 3 --mode "$mode" \
+        "${extra[@]}" --output "/tmp/water-$mode.json"
+done
+```
+
+The sweep and default modes also work on CPU. Explicit and graph use the
+same small CUDA solves, respectively eager and with both integrator halves
+captured. Any unexpected replay count or fallback fails the run. A reference
+must match the checkpoint digest, precision, step count and system. Start
+with a few steps for close comparisons. A long trajectory can diverge from
+roundoff. Check the bond residual, stress, energy and all final atom fields.
+
+For the single-device controls of #514, use MACE-OMAT-0 medium,
+`--precision fp32 --reps 10` (2,985 atoms) or `--reps 22` (31,929 atoms).
+Choose `--case solute` to constrain the six acetamide bonds or
+`--case solution` to hold the water rigid as well. Both use Bussi at 300 K
+and 1 fs. Use separate reference files for each case.
+
+Each timed run includes setup, graph capture, integration and final readout.
+Compare median wall time and atom-steps/s. Process peak RSS and peak PyTorch
+allocation include warmup. The engine buffer total excludes the CUDA context
+and spline tables. The driver sync counter omits scalar reads inside eager
+solves. Use a profiler to count all synchronizations.
+
 ## Comparisons with other MACE implementations
 
 ### Warm CUDA calls against a matching Symmetrix export

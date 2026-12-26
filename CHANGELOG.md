@@ -160,6 +160,9 @@
 
 - Solve small connected sets of fixed bonds together for SHAKE and RATTLE.
   Long chains and unsuccessful solves keep the iterative sweep path (#1085).
+  Try single-step CUDA replay with `TM_MD_GRAPH_BONDS=1` for groups of up to
+  three bonds. Compare against the eager and sweep paths with
+  `turbomace bench bond-md`.
 
 - Add `turbomace.md.stiffness_masses` for classical sampling of solids. Report the
   estimated harmonic Verlet limits before and after redistributing mass by

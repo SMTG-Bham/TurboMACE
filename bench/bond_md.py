@@ -22,7 +22,7 @@ def _solution(reps):
     """Reproduce bench/domain/constraints_dd.py at 73329fb2, using local cells for placement."""
     from ase import Atoms
     from ase.build import molecule
-    from ase.md.velocitydistribution import MaxwellBoltzmannDistribution, Stationary
+    from ase.md import velocitydistribution
     from scipy.spatial.transform import Rotation
 
     rng = np.random.default_rng(11)
@@ -57,8 +57,11 @@ def _solution(reps):
     atoms.set_cell([length] * 3)
     atoms.set_pbc(True)
     atoms.wrap()
-    MaxwellBoltzmannDistribution(atoms, temperature_K=300., rng=np.random.default_rng(1))
-    Stationary(atoms)
+    initialize = getattr(velocitydistribution, "thermalize_momenta", None)
+    if initialize is None:  # older ASE
+        initialize = velocitydistribution.MaxwellBoltzmannDistribution
+    initialize(atoms, temperature_K=300., rng=np.random.default_rng(1))
+    velocitydistribution.Stationary(atoms)
     return atoms, n
 
 
