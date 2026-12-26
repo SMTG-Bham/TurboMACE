@@ -1291,6 +1291,9 @@ synStreamHandle stream_of(uint32_t s) {
   return g_streams[s - 1];
 }
 
+// The optional HCCL halo uses the same stream as the pack and scatter kernels (#433).
+__attribute__((visibility("default"))) synStreamHandle tmg_compute_stream() { return stream_of(0); }
+
 // Command recording (experiment): while g_rec is set, every queued launch, copy, event record and
 // wait is appended to g_cmds with its bound tensor infos, so tmg_replay can issue the same step
 // again from C without Python or name lookups (the CUDA-graph analogue). Host pointers and device
