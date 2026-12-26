@@ -45,7 +45,7 @@ jobs:
             -Ccmake.define.CMAKE_HIP_COMPILER="$ROCM_PATH/llvm/bin/clang++" \
             -Ccmake.define.CMAKE_HIP_ARCHITECTURES='gfx90a;gfx1100' \
             -Ccmake.define.TURBOMACE_ISA_VARIANTS=OFF 2>&1 | tee build/hip-build.log
-          for engine in hip_engine hip_engine_f32; do
+          for engine in hip_engine hip_engine_f32 hip_polar hip_polar_f32; do
             object="build/hip-ci/CMakeFiles/turbomace_hip.dir/hip-generated/$engine.hip.o"
             "$ROCM_PATH/llvm/bin/llvm-objcopy" --dump-section ".hip_fatbin=build/$engine.fatbin" "$object" /dev/null
             "$ROCM_PATH/llvm/bin/clang-offload-bundler" --type=o --list --input="build/$engine.fatbin" > "build/$engine.targets"
@@ -77,6 +77,7 @@ jobs:
           path: |
             build/hip-build.log
             build/hip_engine*.targets
+            build/hip_polar*.targets
             build/hip-ci/CMakeCache.txt
             build/hip-ci/hip-generated/source-manifest.json
             build/provenance/

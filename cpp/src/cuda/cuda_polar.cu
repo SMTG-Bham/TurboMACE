@@ -278,7 +278,7 @@ __global__ void k_sfac(SysDev D, int64_t N, const double* Q, double* Sre, double
   const int64_t k = blockIdx.x;
   const int s = D.ksys[k];
   const int64_t p0 = D.ptr[s], ns = D.ptr[s + 1] - p0;
-  const KPow P(D, s, ns, k);
+  const KPow P{D, s, ns, k};
   const double2* T = D.tab + D.t0[s];
   double acc[2 * NC];
   for (int i = 0; i < 2 * NC; ++i) acc[i] = 0;
@@ -581,7 +581,7 @@ __global__ void k_feat_gsum(SysDev D, int f2, int64_t N, const double* G, double
   const int64_t k = blockIdx.x;
   const int s = D.ksys[k];
   const int64_t p0 = D.ptr[s], ns = D.ptr[s + 1] - p0;
-  const KPow P(D, s, ns, k);
+  const KPow P{D, s, ns, k};
   const double2* T = D.tab + D.t0[s];
   double acc[2 * F2];
   for (int i = 0; i < 2 * F2; ++i) acc[i] = 0;
@@ -2102,7 +2102,7 @@ struct CUvu : COp {
   std::vector<DBuf<fp>> zs;
   DBuf<fp> gz;
   CUvu(const Params& p, bool d)
-      : dot(d), ir1(Irreps::from(p.ints("irreps_in1"))), ir2(Irreps::from(p.ints("irreps_in2"))),
+      : dot{d}, ir1(Irreps::from(p.ints("irreps_in1"))), ir2(Irreps::from(p.ints("irreps_in2"))),
         iro(Irreps::from(p.ints("irreps_out"))) {
     const auto& pp = p.ints("paths");
     for (size_t k = 0; k < pp.size() / 3; ++k) {
