@@ -128,3 +128,51 @@ def test_incomplete_report_cannot_pass(tmp_path):
     xml.write_text("<testsuites>")
     result = qualification_results(xml, 0)
     assert result["exit_code"] == 1 and "report_error" in result
+
+
+@pytest.mark.parametrize("status", ["passed", "absent", "skipped", "failure", "other-module", "duplicate"])
+def test_polar_checks_cannot_skip_a_precision_or_substitute_a_case(tmp_path, status):
+    xml = tmp_path / "pytest.xml"
+    write_test_results(xml)
+    suite = ET.parse(xml).getroot()
+    for kind in ("synthetic", "trained"):
+        for precision in ("fp32", "fp64"):
+            name = f"test_hip_polar[{kind}-{precision}]"
+            outcome = status if name == "test_hip_polar[trained-fp64]" else "passed"
+            if outcome == "absent":
+                continue
+            module = "test_hip_inference" if outcome == "other-module" else "test_hip_polar"
+            case = ET.SubElement(suite, "testcase", classname="tests.backends.hip." + module, name=name)
+            if outcome in ("skipped", "failure"):
+                ET.SubElement(case, outcome)
+            if outcome == "duplicate":
+                ET.SubElement(suite, "testcase", **case.attrib)
+    ET.ElementTree(suite).write(xml)
+    record = qualification_results(xml, 0, polar=True)
+    assert len(record["required_cases"]) == 8
+    assert record["exit_code"] == (0 if status == "passed" else 1)
+
+
+def test_polar_model_request_records_digest_and_requires_cases(tmp_path, monkeypatch):
+    import hashlib
+
+    path = tmp_path / "trained.tmace"
+    path.write_bytes(b"fixture")
+    gpu = {"index": 0, "name": "MI210", "architecture": "gfx90a", "wave_size": 64}
+    hip = SimpleNamespace(device_count=lambda: 1, device_info=lambda i: gpu,
+                          build_info=lambda: {}, runtime_version=lambda: 60342134)
+    monkeypatch.setitem(sys.modules, "turbomace._hip_backend", SimpleNamespace(load_backend=lambda: hip))
+    monkeypatch.setattr(sys, "argv", [str(SCRIPT), "--output", str(tmp_path), "--polar-model", str(path)])
+    monkeypatch.setattr(runner["subprocess"], "check_output", lambda *args, **kwargs: "test")
+    monkeypatch.setattr(runner["importlib"], "import_module", lambda name: None)
+
+    def only_generic_cases(command, **kwargs):
+        assert kwargs["env"]["TM_HIP_POLAR_MODEL"] == str(path)
+        write_test_results(tmp_path / "pytest.xml")
+        return SimpleNamespace(stdout=(), wait=lambda: 0)
+
+    monkeypatch.setattr(runner["subprocess"], "Popen", only_generic_cases)
+    assert runner["main"]() == 1
+    record = json.loads((tmp_path / "environment.json").read_text())
+    assert record["polar_model"] == {"file": path.name, "sha256": hashlib.sha256(b"fixture").hexdigest()}
+    assert record["required_cases"]["test_hip_polar[trained-fp64]"] == "missing"

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import fcntl
 from datetime import datetime, timezone
+import hashlib
 import importlib
 import json
 import os
@@ -15,11 +16,17 @@ import sys
 from xml.etree import ElementTree
 
 
-def qualification_results(path: Path, pytest_status: int) -> dict:
+def qualification_results(path: Path, pytest_status: int, *, polar=False) -> dict:
     """Read pytest's JUnit results. Every variant in both radial modes must pass in both precisions."""
     counts = dict(passed=0, skipped=0, failure=0, error=0)
     required = {f"test_all_variants_against_cpu_and_oracle[{radial}-{precision}]": "missing"
                 for precision in ("fp64", "fp32") for radial in ("exact", "spline")}
+    modules = dict.fromkeys(required, "test_hip_inference")
+    if polar:
+        cases = {f"test_hip_polar[{kind}-{precision}]": "missing"
+                 for kind in ("synthetic", "trained") for precision in ("fp64", "fp32")}
+        required.update(cases)
+        modules.update(dict.fromkeys(cases, "test_hip_polar"))
     try:
         report = ElementTree.parse(path)
     except (OSError, ElementTree.ParseError) as exc:
@@ -27,9 +34,9 @@ def qualification_results(path: Path, pytest_status: int) -> dict:
     for case in report.iter("testcase"):
         outcome = next((tag for tag in ("error", "failure", "skipped") if case.find(tag) is not None), "passed")
         counts[outcome] += 1
-        if (case.get("classname", "").split(".")[-1] == "test_hip_inference"
-                and case.get("name") in required):
-            required[case.get("name")] = outcome
+        name = case.get("name")
+        if name in required and case.get("classname", "").split(".")[-1] == modules[name]:
+            required[name] = outcome if required[name] == "missing" else "duplicate"
     complete = all(outcome == "passed" for outcome in required.values())
     return {"counts": counts, "required_cases": required, "exit_code": pytest_status or int(not complete)}
 
@@ -38,6 +45,14 @@ def write_record(path, record):
     temporary = path.with_suffix(".json.tmp")
     temporary.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
     temporary.replace(path)
+
+
+def digest(path):
+    result = hashlib.sha256()
+    with path.open("rb") as source:
+        for block in iter(lambda: source.read(1 << 20), b""):
+            result.update(block)
+    return result.hexdigest()
 
 
 def qualify(args, record, report, lock):
@@ -66,6 +81,12 @@ def qualify(args, record, report, lock):
     # Require the export API and numerical oracle before accepting a pytest result.
     for module in ("pytest", "torch", "mace.modules", "e3nn", "ase"):
         importlib.import_module(module)
+    env = os.environ.copy()
+    if args.polar_model:
+        path = args.polar_model.resolve(strict=True)
+        env["TM_HIP_POLAR_MODEL"] = str(path)
+        record["polar_model"] = {"file": path.name, "sha256": digest(path)}
+        record["polar_radial"] = "exact"
     print(json.dumps(record, indent=2), flush=True)
     junit = args.output / "pytest.xml"
     command = [sys.executable, "-m", "pytest", "-q", "-ra", "tests/backends/hip", "-m", "hip",
@@ -76,14 +97,16 @@ def qualify(args, record, report, lock):
     print(f"Running AMD acceptance; output: {log}", flush=True)
     with log.open("w") as output:
         process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                                   pass_fds=(lock.fileno(),))
+                                   pass_fds=(lock.fileno(),), env=env)
         assert process.stdout is not None
         for line in process.stdout:
             print(line, end="", flush=True)
             output.write(line)
         status = process.wait()
     record["pytest_exit_code"] = status
-    record.update(qualification_results(junit, status))
+    record.update(qualification_results(junit, status, polar=bool(args.polar_model)))
+    if args.polar_model and digest(path) != record["polar_model"]["sha256"]:
+        raise ValueError("POLAR model changed during qualification")
 
 
 def main() -> int:
@@ -91,7 +114,11 @@ def main() -> int:
     parser.add_argument("--output", type=Path, default=Path("build/hip-validation"))
     parser.add_argument("--expected-gfx", help="require this architecture and any colon-separated features "
                         "on logical device 0 (e.g. gfx90a:xnack-)")
+    parser.add_argument("--polar-model", type=Path, default=os.environ.get("TM_HIP_POLAR_MODEL"),
+                        help="require MACE-POLAR synthetic and trained cases with this .tmace file")
     args = parser.parse_args()
+    if args.polar_model:
+        args.polar_model = args.polar_model.absolute()
     root = Path(__file__).resolve().parents[2]
     os.chdir(root)
     for variable in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
