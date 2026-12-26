@@ -23,6 +23,33 @@ print(out["energy"], out["charges"], out["dipole"])
 
 `charge` is the system charge in elementary charges. `spin` is the multiplicity, with 1 for a singlet. The uniform external field is in V/Å. Defaults are a neutral singlet and zero field. For explicit graphs, supply `cells` and `pbc`, and pass any nondefault `total_charges`, `total_spins` or `external_fields`.
 
+## Check precision in compressed cells
+
+Use `precision="fp64"` on CPU for stress-sensitive calculations in small, compressed
+periodic cells. On 25 two-atom H/O structures the fp32 CPU engine exceeded the
+scaled stress limit on three frames with MACE-POLAR-1-M and seven with
+MACE-POLAR-1-L. The S model passed all 25. Exact and spline radial evaluation
+gave the same failure counts, although the failing frames could change. These
+are [numerical stress tests](https://github.com/SMTG-Bham/TurboMACE/issues/1119).
+Check the geometries and model you plan to use separately.
+
+From the source checkout, compare your exported H/O model with the float64
+PyTorch reference executor. Each frame starts from the same cell, with a
+separate displacement or rescaling.
+
+```bash
+OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python -m bench.polar_precision \
+    --model polar.tmace --output polar-precision.json
+```
+
+The command tests fp32 exact radial evaluation. Add `--radial spline` to test
+spline evaluation. A nonzero exit status indicates an error or a failed
+comparison. The JSON report identifies the frame, component and error for
+each observable. Limits are 2 × 10⁻⁵ for energy per atom in eV and stress in
+eV/Å³, and 2 × 10⁻⁴ for forces in eV/Å. Each limit scales by the larger of
+one and the largest absolute reference component for that observable on
+that frame.
+
 ## Choose the periodic convention
 
 In the model's automatic mode, an isolated molecule uses the real-space pair sum. Periodic systems use a reciprocal-space sum. An xy slab with periodic flags `(True, True, False)` receives the slab dipole correction. Stress is available for fully periodic structures.

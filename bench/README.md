@@ -93,7 +93,7 @@ the selector flags below.
 | `skin-stretch`, `skin-stretch-driver` | `skin_stretch.py`, `skin_stretch_driver.py` | CUDA kernel (needs `nvcc`) and full MD driver |
 | `dispersion` | `bench_dispersion.py` | `--host`: `dispersion_cpu.py` |
 | `cg-reuse` | `cg_reuse.py` | `--sass`: `cg_reuse_sass.py` (two `TM_KERNEL_CACHE` directories, cuobjdump) |
-| `polar` | `polar.py` | `--outputs`: `polar_outputs.py`; `--cpu`: `polar_cpu.py` |
+| `polar` | `polar.py` | `--outputs`: `polar_outputs.py`; `--cpu`: `polar_cpu.py`; `--check-precision`: `polar_precision.py` |
 | `phonons` | `phonon_frontends.py` | `--sweep`: `phonon_sweep.py` |
 | `phonon-displacements` | `phonon_displacements.py` | `--strategies`: `all`, `symmetry`, `coloring`, `both`, `hops3`, `hops2` |
 | `pimd` | `pimd.py` | `--multi-gpu`: `pimd_multi_gpu.py`; `--dispersion`: `pimd_dispersion.py` |
@@ -528,6 +528,17 @@ excluded, and `--no-mace` to A/B an engine change.
 ```bash
 python -m bench.polar --model ~/.cache/mace/MACE-POLAR-1-S.model --device cuda --precision fp32 \
     --sizes 2 4 6 --clusters 64 --repeat 20 --output bench/results/polar-cuda-fp32.json
+```
+
+For a numerical stress test, compare fp32 with the float64 PyTorch reference executor on the 25 compressed
+periodic H/O cells in [#1119](https://github.com/SMTG-Bham/TurboMACE/issues/1119). Use an exported
+`.tmace` model with H and O. Each structure runs alone. The command reports every failure in the JSON
+file and exits with status 1 if any frame exceeds the scaled energy, force or stress limit. The model
+checksum identifies the export. Use `--radial spline` for a separate spline check.
+
+```bash
+OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python -m bench.polar_precision --model polar-L.tmace \
+    --output polar-precision.json
 ```
 
 **Dispersion.** `bench.bench_dispersion` times MACE alone, host composition and resident composition of MACE plus
