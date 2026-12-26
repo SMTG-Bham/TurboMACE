@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add an experimental SM75 CUDA source build with cuBLAS linear maps, shared-memory checks and device diagnostics. Linux wheels still require SM80 or newer (#981).
+
 - Restore the previous parallel fp32 spline layout conversion as a CUDA host benchmark control, `TM_TABLE_DIRECT=0`. Report layout and upload times separately under `TM_PROFILE=1` (#972).
 
 - Add opt-in HIP host storage for tile intermediates, with progressive pinning and byte counters for pageable transfers (#242).
