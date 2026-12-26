@@ -22,8 +22,17 @@ for beads in (1, 16):
     field = "kinetic_md" if beads == 1 else "kinetic_cv"
     mean, error, _ = run.mean(field, discard=250)
     print(f"{beads:2d} beads  {field} = {mean:.3f} ± {error:.3f} eV")
+    if beads > 1:
+        corrected, se, _ = run.mean(field, discard=250, reweight="ti")
+        print(f"Reweighted kinetic energy = {corrected:.3f} ± {se:.3f} eV")
+        print(f"Shift from reweighting = {corrected - mean:+.3f} eV")
 ```
 
 The one-bead run measures kinetic energy from the nuclear momenta (`kinetic_md`). For three unconstrained atoms the classical average is $3 N k_B T / 2$, about **0.116 eV**. The 16-bead run estimates quantum kinetic energy from the forces and bead positions (`kinetic_cv`). Expect a higher value because water's vibrations retain zero-point motion.
+
+Sixteen beads make the example inexpensive but can underestimate the kinetic energy by much more than
+its sampling error. The reweighted estimate uses the same run. Compare the shift with the error bars,
+then repeat at 32 beads to check convergence. The [bead count guide](../guide/pimd.md#choose-a-bead-count)
+explains how to choose a starting value and check the reweighting.
 
 Each run lasts 1 ps. The printed mean and standard error exclude the first 250 fs. To check convergence, increase the bead count and sampling time. The [eight-replica water example](https://github.com/SMTG-Bham/TurboMACE/blob/main/examples/pimd/classical_vs_pimd.py) shows how to batch independent molecules and measure how far the hydrogen beads spread. See the [PIMD guide](../guide/pimd.md) for trajectories and estimators.

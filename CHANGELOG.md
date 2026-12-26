@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- With `reweight="ti"`, `PIMDResult.mean("energy")` now uses the same centroid-virial correction as
+  `kinetic_cv`. The PIMD guide gives starting bead counts and a reweighting check (#1093).
+
 - PIMD uses a second autocorrelation window to avoid underestimating the errors of slowly damped
   vibrations. Reported errors and resampling blocks can grow, including for isotope windows (#1103).
 

@@ -21,7 +21,9 @@ result = pimd(
 if result.failed:
     raise RuntimeError(f"Walker stopped at step {result.steps}")
 mean, error, inefficiency = result.mean("kinetic_cv", discard=250)
-print(mean, error)  # quantum kinetic energy and its standard error, eV
+corrected, corrected_error, _ = result.mean("kinetic_cv", discard=250, reweight="ti")
+print(mean, error)  # ordinary estimate and standard error, eV
+print(corrected, corrected_error, corrected - mean)  # reweighted estimate, error and shift, eV
 ```
 
 `PILE` is the path-integral Langevin thermostat, and `tau` is the centroid relaxation time in fs. `init="free"` spreads each ring around its atom as free springs would at the target temperature; the default, `"classical"`, starts every bead on the input position. The run logs every 10 steps and keeps the centroids every 20 steps. `mean` returns the average, its standard error and the statistical inefficiency. Times, including `discard`, are in fs.
@@ -58,6 +60,46 @@ even when a single long run gives a stable mean.
 Walkers started from the same box are not independent at first. Until they have forgotten it, even the scatter is too small. For a liquid, start each walker from its own equilibrated box, or discard more of each run.
 
 For constant pressure, pass `barostat=CentroidBarostat(pressure=0.0)` (GPa), imported from `turbomace.pimd`. It needs fully periodic walkers and a CPU or CUDA model.
+
+## Choose a bead count
+
+Start with the highest relevant vibrational wavenumber $\nu$ in cm⁻¹ and the temperature $T$ in K.
+For $P$ beads, set $s=1.4388\,\nu/(P T)$. The table gives a first estimate for a harmonic
+mode, using the leading small-$s$ error at low temperature. Round the bead count up, to an even
+number for Suzuki–Chin. Force evaluations count individual bead configurations, which the engine
+can batch together.
+
+| Method | Relative energy error scale | $P$ for about 1% | O–H stretch at 3,700 cm⁻¹ and 300 K | Force evaluations per step |
+| --- | ---: | ---: | ---: | ---: |
+| Default Trotter | $s^2/8$ | $5.09\,\nu/T$ | 63 | $P$ |
+| Trotter with Takahashi–Imada reweighting | $s^4/144$ | $1.31\,\nu/T$ | 17 | $P$ |
+| [Suzuki–Chin](suzuki-chin.md) | $s^4/54$ | $1.68\,\nu/T$ | 22 | $2P$ |
+
+These estimates concern the energy of one mode. For an anharmonic material, a different observable
+or Eco springs, check the result by increasing $P$. Keep the timestep small enough at both bead counts.
+The standard error of a run measures sampling uncertainty and excludes the error from using too few beads.
+
+For a small system, compare the plain mean with `reweight="ti"` as in the example above.
+The [Takahashi–Imada correction](https://doi.org/10.1021/ct400911m) uses the forces already in
+the log through `ti_correction`. The difference gives a quick indication of the bead error.
+Use `kinetic_cv` for the kinetic energy. The corrected `energy` mean equals the corrected `potential`
+plus `kinetic_cv` means, with their covariance included in its error.
+
+Use an unbiased, unconstrained Trotter run at fixed volume and temperature with full-bead forces
+and canonical sampling. For a large system a few frames can dominate the reweighted mean.
+For example, at 16 beads the [MACE-MP-0b2 small water measurements in #1093](https://github.com/SMTG-Bham/TurboMACE/issues/1093)
+gave effective sample fractions of 0.94 for one molecule and 0.06 for 64. Below 0.1 the code warns.
+Check the fraction even above that threshold. Increase $P$ or sample a fourth-order action directly
+when the weights are uneven.
+
+```python
+from turbomace.pimd.statistics import effective_sample_fraction
+from turbomace.pimd.estimators import takahashi_imada
+
+rows = result.log[result.log["time"] >= 250]
+_, log_weights = takahashi_imada(rows, "potential", 300)
+print(effective_sample_fraction(log_weights))
+```
 
 ## Choose a timestep
 

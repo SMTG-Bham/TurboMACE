@@ -243,8 +243,8 @@ def takahashi_imada(log, name: str, temperature: float):
     3 dV)>/<w>``, so the potential is ``<w (potential + 2 dV)>/<w>`` (``w = exp(-beta dV)``). Each is fourth order
     in ``1/P``. ``energy`` here is the primitive form, not the logged ``kinetic_cv +
     potential``. For ``rgyr`` the weighted mean gives the geometry of the finite-P TI paths.
-    Use ``PIMDResult.mean("kinetic_cv", reweight="ti")`` for the virial estimator, which also has an
-    unweighted term."""
+    Use ``PIMDResult.mean(name, reweight="ti")`` with ``"kinetic_cv"`` or ``"energy"`` for the virial
+    estimators, which also have an unweighted term."""
     import numpy as np
 
     if name not in TI_FIELDS:
