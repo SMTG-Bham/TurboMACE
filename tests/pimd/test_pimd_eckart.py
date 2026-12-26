@@ -70,3 +70,157 @@ def test_angular_forces_are_conservative_and_have_no_net_torque():
     minus = spring(x - h * dx, y - h * dy)[0]
     torch.testing.assert_close((minus - plus) / (2 * h), (fx * dx + fy * dy).sum((-1, -2)),
                                rtol=1.e-7, atol=1.e-7)
+
+
+
+def _molecule():
+    from ase import Atoms
+
+    positions = np.random.default_rng(7).normal(scale=.25, size=(4, 3))
+    return Atoms("H4", positions=positions - positions.mean(axis=0), masses=np.ones(4))
+
+
+@pytest.mark.parametrize("scheme", ["exact", "cayley"])
+def test_open_molecular_modes_and_reversible_closure(scheme):
+    from turbomace import units
+    from turbomace.pimd._eckart import _OpenModes
+    from turbomace.pimd.twisted import _Symmetry
+
+    atoms = _molecule()
+    m = np.array([2., 2., 4., 8.])
+    sym = _Symmetry(atoms, m, [1, 0, 2, 3], np.diag([-1., 1., 1.]), np.zeros(3), None)
+    xi = np.array([0., .35, 1.])
+    beads, replicas = 7, 2
+    modes = _OpenModes(atoms, m, sym, beads, xi, replicas, 300. * units.kB, 2. * units.fs, 1., scheme, "cpu")
+    assert modes.inner > 1
+    rng = np.random.default_rng(17)
+    x, p, dq = modes.project(torch.from_numpy(rng.normal(size=(3, beads, 6, 4, 3))))
+    q = modes.product(modes.C.T, x)
+    torch.testing.assert_close(modes.product(modes.C, q), x)
+    spring = beads * 300 * units.kB / units.hbar
+    expected = .5 * spring**2 * x.diff(dim=0).square().sum((0, 2, 3))
+    torch.testing.assert_close(modes.open_hamiltonian(q, p * 0.), expected)
+    e, f, derivative = modes.closure(q)
+    torch.testing.assert_close(e, modes.link(x[0], x[-1])[0] + modes.xi * beads * derivative)
+    assert (modes.translation * f).sum(-2).abs().max() < 1.e-12
+    h = 1.e-5
+    fd = (modes.closure(q - h * dq)[0] - modes.closure(q + h * dq)[0]) / (2 * h)
+    torch.testing.assert_close(fd, (dq * f).sum((0, 2, 3)), atol=1.e-7, rtol=1.e-7)
+    new_q, new_p, _, new_f, _ = modes.propagate(q, p, f)
+    back_q, back_p, _, _, _ = modes.propagate(new_q, -new_p, new_f)
+    torch.testing.assert_close(back_q, q, rtol=0., atol=1.e-12)
+    torch.testing.assert_close(back_p, -p, rtol=0., atol=1.e-12)
+
+
+def _gaussian_ratio(beads, k, temperature, odd):
+    """Independent path integral. Integrate out every Cartesian coordinate first.
+
+    Four equal masses with fixed centre of mass give three internal 3D
+    oscillators. A transposition changes one sign and inversion all three.
+    Isotropy leaves just the class angle with density (1-cos(theta))/pi.
+    """
+    from turbomace import units
+
+    x, w = np.polynomial.legendre.leggauss(64)
+    theta = np.pi * (1 + x) / 2
+    c, s = np.cos(theta), np.sin(theta)
+    rotations = np.zeros((len(theta), 3, 3))
+    rotations[:, 0, 0] = rotations[:, 1, 1] = c
+    rotations[:, 0, 1], rotations[:, 1, 0], rotations[:, 2, 2] = s, -s, 1.
+    eye = np.eye(3 * beads)
+    diff = eye[3:] - eye[:-3]
+    spring = beads * temperature * units.kB / units.hbar
+    open_path = diff.T @ diff + k / spring**2 * eye
+
+    def normalizer(sign):
+        link = eye[-3:] - sign * rotations @ eye[:3]
+        return np.linalg.det(open_path + link.swapaxes(-1, -2) @ link)**(-.5)
+
+    ordinary, inverted = normalizer(1), normalizer(-1)
+    measure = w * (1 - c) / 2
+    return (measure @ (ordinary**(3 - odd) * inverted**odd)) / (measure @ ordinary**3)
+
+
+def test_projected_sampler_matches_independent_full_gaussian_integral():
+    from support.pimd_helpers import HarmonicTrap
+    from turbomace.pimd import pimd_splitting
+
+    # The centred trap on the COM-free subspace equals k/2 sum |x_i - COM|^2.
+    # Test the partition ratio. A harmonic oscillator has no two-level doublet.
+    model, beads, k, temperature = HarmonicTrap(.1), 4, .1, 300.
+    target = np.log(_gaussian_ratio(beads, k, temperature, odd=1))
+    out = pimd_splitting(_molecule(), model, beads, temperature, steps=1200, timestep=2.,
+                         permutation=[1, 0, 2, 3], project_rotation=True, points=6, replicas=6,
+                         discard=480., tau=6., seed=13)
+    assert out.acceptance.shape == (6, 6) and .8 < out.acceptance.min() < 1.
+    assert 0. < out.log_ratio_error < .15
+    assert abs(out.log_ratio - target) < 5 * out.log_ratio_error
+    assert model.calls == 1201
+
+
+def test_projected_inversion_is_independent_of_origin_and_proper_rotation():
+    from support.pimd_helpers import HarmonicTrap
+    from turbomace.pimd import pimd_splitting
+
+    at = _molecule()
+    opts = dict(beads=3, temperature=300., steps=18, project_rotation=True, points=3, replicas=2,
+                seed=25, free_ring="exact")
+    a = pimd_splitting(at, HarmonicTrap(.5), rotation=-np.eye(3), **opts)
+    at.translate([.5, -.2, .9])
+    b = pimd_splitting(at, HarmonicTrap(.5, at.get_center_of_mass()), origin=[8., 0., 0.],
+                       rotation=np.diag([1., -1., 1.]), max_atoms=12, **opts)
+    np.testing.assert_allclose(a.integrand, b.integrand, atol=1.e-12)
+    np.testing.assert_array_equal(a.acceptance, b.acceptance)
+
+
+def test_projected_splitting_validates_free_molecular_symmetry():
+    from ase.constraints import FixAtoms
+    from support.pimd_helpers import HarmonicTrap
+    from turbomace.pimd import pimd_splitting
+
+    at = _molecule()
+    opts = dict(beads=3, temperature=300., steps=4, project_rotation=True, points=2, rotation=-np.eye(3))
+    trap = HarmonicTrap(1.)
+    with pytest.raises(ValueError, match="boolean"):
+        pimd_splitting(at, trap, **dict(opts, project_rotation="false"))
+    with pytest.raises(ValueError, match="coincide"):
+        pimd_splitting(at, trap, **dict(opts, rotation=np.diag([-1., -1., 1.])))
+    with pytest.raises(ValueError, match="coincide"):
+        pimd_splitting(at[:3], trap, **opts)
+    fixed = at.copy()
+    fixed.positions[0] = 0.
+    fixed.set_constraint(FixAtoms(indices=[0]))
+    with pytest.raises(ValueError, match="unconstrained"):
+        pimd_splitting(fixed, trap, **opts)
+    at.cell, at.pbc = [8., 8., 8.], True
+    with pytest.raises(ValueError, match="isolated"):
+        pimd_splitting(at, trap, **opts)
+    with pytest.raises(ValueError, match="non-finite"):
+        pimd_splitting(_molecule(), HarmonicTrap(np.nan), **opts)
+    with pytest.raises(ValueError, match="accepted no steps"):
+        pimd_splitting(_molecule(), HarmonicTrap(200.), timestep=3., **opts)
+    trap.is_polar = True
+    with pytest.raises(ValueError, match="polar"):
+        pimd_splitting(_molecule(), trap, **opts)
+    field = _molecule()
+    field.info["external_field"] = [0., .1, 0.]
+    with pytest.raises(ValueError, match="field"):
+        pimd_splitting(field, trap, **opts)
+
+
+
+def test_permuted_inputs_must_respect_the_molecular_symmetry():
+    from types import SimpleNamespace
+
+    from turbomace.pimd._eckart import _check_molecule
+    from turbomace.pimd.twisted import _Symmetry
+
+    at = _molecule()
+    sym = _Symmetry(at, at.get_masses(), [1, 0, 2, 3], None, np.zeros(3), None)
+    program = SimpleNamespace(meta={"embedding": {"features": [{"name": "site", "per": "atom"}]}})
+    model = SimpleNamespace(program=program)
+    inputs = {"fields": None, "features": {"site": np.arange(4.)[:, None]}}
+    with pytest.raises(ValueError, match="per-atom feature 'site'"):
+        _check_molecule(at, at.get_masses(), sym, inputs, model)
+    inputs["features"]["site"][0] = 1.
+    _check_molecule(at, at.get_masses(), sym, inputs, model)

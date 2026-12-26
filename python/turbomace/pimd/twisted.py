@@ -156,7 +156,9 @@ class PIMDSplitting:
     derivative of the spring energy divided by the bead count (eV), with
     standard errors ``integrand_error``. The errors describe sampling at fixed
     bead count, quadrature and timestep. A nonnegative log ratio gives NaN for
-    the unresolved splitting and its error.
+    the unresolved splitting and its error. With rotational projection,
+    ``acceptance`` gives the post-discard fraction of accepted integration
+    steps for each (point, replica). Otherwise it is None.
     """
 
     splitting: float
@@ -167,6 +169,7 @@ class PIMDSplitting:
     weights: np.ndarray
     integrand: np.ndarray
     integrand_error: np.ndarray
+    acceptance: np.ndarray | None = None
 
 
 def _estimate(values, xi, weights, kT):
@@ -223,7 +226,8 @@ def _sample(state, forces, modes, dt, steps, skip, seed):
 
 def pimd_splitting(left, model, beads, temperature, *, steps, permutation=None, rotation=None,
                    origin=(0., 0., 0.), images=None, points=10, replicas=1, timestep=.25, discard=0.,
-                   tau=10., free_ring="cayley", masses=None, seed=0, skin=1., max_atoms=None):
+                   tau=10., free_ring="cayley", masses=None, seed=0, skin=1., max_atoms=None,
+                   project_rotation=False):
     """Estimate a tunnelling splitting from ordinary and symmetry-twisted rings.
 
     Supply an involution exchanging two equivalent wells. For row coordinates
@@ -231,7 +235,7 @@ def pimd_splitting(left, model, beads, temperature, *, steps, permutation=None, 
     + origin + images[i] @ cell``. The operation must preserve the Hamiltonian,
     including external fields. The assumed two-state relation requires higher
     levels to be thermally inaccessible. Use a bound coordinate or a fixed
-    frame. There is no rotational projection for freely rotating molecules.
+    frame, or request rotational projection for an isolated molecule.
 
     Parameters
     ----------
@@ -260,7 +264,9 @@ def pimd_splitting(left, model, beads, temperature, *, steps, permutation=None, 
         Timestep, equilibration time to discard and longest thermostat time in fs.
         The friction in each mode is the larger of twice its frequency and 1/tau.
     free_ring : {"cayley", "exact"}, optional
-        Two half steps of the mixed free ring around the thermostat.
+        Free propagation scheme. By default the mixed ring takes two half
+        steps around the thermostat. For a free molecule with projection,
+        this controls the open-chain steps within the spring proposal.
     masses : dict or array_like, optional
         Isotope masses in amu, preserving the permutation.
     seed : int, optional
@@ -269,6 +275,12 @@ def pimd_splitting(left, model, beads, temperature, *, steps, permutation=None, 
         Neighbour list skin in Å.
     max_atoms : int, optional
         Atom limit per force microbatch.
+    project_rotation : bool, optional
+        For an isolated unconstrained molecule, project both partition
+        functions onto J = 0. The potential and all extra inputs must respect
+        free translations, rotations and the supplied symmetry. The closing
+        spring averages over proper rotations and the sampler uses a
+        Metropolis correction per walker. Defaults to False.
 
     Returns
     -------
@@ -293,6 +305,8 @@ def pimd_splitting(left, model, beads, temperature, *, steps, permutation=None, 
     seed = operator.index(seed)
     if seed < 0:
         raise ValueError("seed must be nonnegative")
+    if not isinstance(project_rotation, (bool, np.bool_)):
+        raise ValueError("project_rotation must be a boolean")
     mass = resolve_masses(left, masses)
     symmetry = _Symmetry(left, mass, permutation, rotation, origin, images)
     tm = resolve_potential(model, "pimd_splitting", needs=(("compute_torch", "engine"),))
@@ -304,8 +318,26 @@ def pimd_splitting(left, model, beads, temperature, *, steps, permutation=None, 
                                    [left.cell.array] * walkers, [resolve_pbc(left)] * walkers, np.arange(walkers),
                                    np.full(walkers, temperature), beads, device)
     kT, dt = units.kB * temperature, units.fs * timestep
-    modes = _Modes(symmetry, mass, beads, xi, replicas, kT, dt, units.fs * tau, free_ring, device)
-    forces = BeadForces(tm, state, skin=skin, max_atoms=max_atoms, **bead_inputs(tm, [left] * walkers))
+    inputs = bead_inputs(tm, [left] * walkers)
+    if project_rotation:
+        from ._eckart import _check_molecule, _OpenModes, _sample_projected
+
+        _check_molecule(left, mass, symmetry, inputs, tm)
+        modes = _OpenModes(left, mass, symmetry, beads, xi, replicas, kT, dt, units.fs * tau, free_ring, device)
+    else:
+        modes = _Modes(symmetry, mass, beads, xi, replicas, kT, dt, units.fs * tau, free_ring, device)
+    forces = BeadForces(tm, state, skin=skin, max_atoms=max_atoms, **inputs)
     with torch.no_grad():
-        values = _sample(state, forces, modes, dt, steps, skip, seed)
-    return _estimate(values, xi, weights, kT)
+        if project_rotation:
+            values, acceptance = _sample_projected(state, forces, modes, dt, steps, skip, seed)
+            if np.any(acceptance == 0):
+                raise ValueError("a projected walker accepted no steps after discard. Reduce the timestep")
+            if np.any(acceptance < .5):
+                warnings.warn("low acceptance in projected pimd_splitting. Reduce the timestep and check mixing",
+                              TurboMACEWarning, stacklevel=2)
+        else:
+            values = _sample(state, forces, modes, dt, steps, skip, seed)
+            acceptance = None
+    result = _estimate(values, xi, weights, kT)
+    result.acceptance = acceptance
+    return result
