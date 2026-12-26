@@ -17,7 +17,8 @@ for target in "$@"; do
         exit 2
     fi
     file="$out/probe-$target"
-    "$tools/clang++" -std=c++17 -O2 --rocm-path="$rocm" --hip-path="$rocm" \
+    # One translation unit per executable. Keep its device symbol names independent of the output directory.
+    "$tools/clang++" -std=c++17 -O2 "-cuid=tm_probe_$target" --rocm-path="$rocm" --hip-path="$rocm" \
         --hip-device-lib-path="$rocm/amdgcn/bitcode" --offload-arch="$target" \
         -I"$root/cpp/include" -I"$root/cpp/src/hip" "-DTM_HIP_TARGETS=\"$target\"" \
         "$root/tests/native/hip_image_probe.hip" -o "$file"
