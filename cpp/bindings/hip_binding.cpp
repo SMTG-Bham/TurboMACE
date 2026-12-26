@@ -5,6 +5,7 @@
 #include "turbomace_build_info.h"
 #include "../src/hip/hip_errors.hpp"
 #include "../src/hip/hip_memory.hpp"
+#include "../src/hip/hip_neighbors.hpp"
 
 // Read by turbomace version even when the host cannot load the ROCm libraries.
 extern "C" __attribute__((visibility("default"), used)) const char tm_hip_build_info_marker[] =
@@ -26,6 +27,9 @@ NB_MODULE(_hip, m) {
   m.attr("has_caller_streams") = true;
   nb::exception<turbomace::hip_detail::OutOfMemory>(m, "OutOfMemoryError", PyExc_RuntimeError);
   bind_hip_engines(m);
+  m.attr("has_experimental_neighbors") = true;
+  m.def("_nl_assign", &turbomace::hip_detail::neighbor_assign, nb::call_guard<nb::gil_scoped_release>());
+  m.def("_nl_pairs", &turbomace::hip_detail::neighbor_pairs, nb::call_guard<nb::gil_scoped_release>());
   m.def("build_info", [] {
     nb::dict info;
     info["backend"] = "hip";
@@ -36,6 +40,7 @@ NB_MODULE(_hip, m) {
     info["resident_api_version"] = 1;
     info["has_resident"] = true;
     info["has_prepared_graph"] = true;
+    info["has_experimental_neighbors"] = true;
     info["has_caller_streams"] = true;
     info["compiled_hip_version"] = hip::compiled_hip_version();
     info["architectures"] = TM_HIP_TARGETS;

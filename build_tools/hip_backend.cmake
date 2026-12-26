@@ -37,7 +37,7 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${TM_HIP_INPUTS}
 execute_process(COMMAND "${Python_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/build_tools/hip_transpile.py"
   --root "${PROJECT_SOURCE_DIR}" --output "${TM_HIP_GENERATED}"
   COMMAND_ERROR_IS_FATAL ANY)
-set(TM_HIP_SOURCES)
+set(TM_HIP_SOURCES "${TM_HIP_GENERATED}/hip_neighbors.hip")
 foreach(stage engine plan graph offload node_ops radial conv symcon polar)
   list(APPEND TM_HIP_SOURCES "${TM_HIP_GENERATED}/hip_${stage}.hip"
                              "${TM_HIP_GENERATED}/hip_${stage}_f32.hip")

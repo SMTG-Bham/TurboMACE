@@ -46,7 +46,8 @@ def test_generated_engine_has_no_nvidia_execution_paths(tmp_path, translator):
     assert "E.gemm(" in node and "lsm::" not in node
     assert "k_conv_bwd_send_blk" in (tmp_path / "hip_conv.hip").read_text()
     manifest = json.loads((tmp_path / "source-manifest.json").read_text())
-    assert len(manifest) == len(translator.STAGES) * 2 + 5
+    assert len(manifest) == len(translator.STAGES) * 2 + 6
+    assert "cpp/src/cuda/cuda_neighbors.cu" in manifest
     assert all(len(value) == 64 for value in manifest.values())
 
 
@@ -791,3 +792,15 @@ template <class... T> void morton_order(T&&...) { assert(false); }
     run_native_test(tmp_path, "hip_device_graph_test.cpp", includes=(tmp_path, "tests/native/hip_stub",
                     "cpp/include", "cpp/src/hip"), sources=("cpp/src/common/graph.cpp",))
     subprocess.run([tmp_path / "hip_device_graph_test", "local-scratch-and-scan"], check=True, timeout=30)
+
+
+def test_neighbor_buffers_and_logical_lane_order(tmp_path, translator):
+    from support.process_helpers import run_native_test
+
+    translator.generate(ROOT, tmp_path)
+    source = (tmp_path / "hip_neighbors.hip").read_text()
+    assert "hip_detail::subgroup::shuffle_up32" in source
+    assert "constexpr int kPairsBlock = 32;" in source
+    assert "supports_pair_buffer" not in source and "k_nl_prep_small" not in source
+    run_native_test(tmp_path, "hip_neighbor_buffers_test.cpp", flags=("-Wall", "-Wextra", "-Werror"),
+                    includes=(tmp_path, "tests/native/hip_stub", "cpp/src/hip", "cpp/include"))

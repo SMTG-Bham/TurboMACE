@@ -55,6 +55,25 @@ def adapt(name: str, source: str) -> str:
         source = once(source, '#include "turbomace/cuda_preload.hpp"\n', "")
         source = once(source, _function(source, "void " + preload), "")
     source = transform(name, source)
+    if name == "cuda_neighbors.cu":
+        # Use one full logical subgroup per atom on both wave sizes. Stable
+        # sort, bin starts and the count scan are provided by ROCm PyTorch.
+        source = region(source, "#include <cub/device/device_radix_sort.cuh>", "#include <algorithm>",
+                        '#include "hip_subgroup.hpp"\n')
+        source = once(source, '#include "cuda_row_edges.cuh"\n', "")
+        source = region(source, "__global__ void k_nl_ids(", "__device__ __forceinline__ int64_t warp_prefix(", "")
+        source = region(source, "// Exclusive offset of each thread", "constexpr int kLaneCapacity",
+                        "constexpr int kPairsBlock = 32;\n")
+        source = region(source, "bool supports_pair_buffer(", "template <class T>\ninline T* ptr(", "")
+        source = region(source, "  if (fill && n_atoms >= 1536", "  else args(k_nl_pairs<false>);",
+                        "  if (fill) args(k_nl_pairs<true>);\n")
+        source = region(source, "void cuda_nl_prep_small(", "}  // namespace turbomace", "")
+        if "__shfl_up_sync(0xffffffffu, x, d)" not in source or "o += 32" not in source:
+            raise ValueError("HIP neighbour search requires reviewed logical-32 prefix and lane order")
+    if name == "cuda_neighbors.hpp":
+        source = region(source, "// Systems of up to 4096 atoms:", "#ifdef __CUDACC__", "")
+    if name in ("cuda_neighbors.hpp", "cuda_neighbors.cu"):
+        source = source.replace("cuda_nl_", "hip_nl_")
     if name == "cuda_engine.hpp":
         source = once(source, "  bool host_offload_active() const;", """  bool host_offload_active() const;
   void set_tile_host_keep(int mode);
@@ -593,6 +612,7 @@ def generate(root: Path, output: Path) -> None:
         emit(root / f"cpp/src/cuda/cuda_{name}", f"hip_{name}")
     emit(root / "cpp/include/turbomace/cuda_engine.hpp", "turbomace/hip_native_engine.hpp")
     emit(root / "cpp/include/turbomace/cuda_neighbors.hpp", "turbomace/hip_native_neighbors.hpp")
+    emit(root / "cpp/src/cuda/cuda_neighbors.cu", "hip_neighbors.hip")
     (output / "source-manifest.json").write_text(json.dumps(inputs, indent=2) + "\n", encoding="utf-8")
 
 
