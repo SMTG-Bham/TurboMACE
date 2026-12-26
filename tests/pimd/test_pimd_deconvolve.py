@@ -77,6 +77,40 @@ def test_synthetic_lines_are_recovered():
     assert np.sum(got) == pytest.approx(np.sum(f), rel=0.02)
 
 
+def test_stop_before_fitting_noise():
+    nu = np.arange(0., 5000., 10.)
+    bands = [(0.5, 170, 60), (0.9, 600, 120), (0.7, 1650, 45), (1., 3400, 105)]
+    truth = sum(a * np.exp(-0.5 * ((nu - centre) / width) ** 2) for a, centre, width in bands)
+    gamma = 1 / 30.
+    K = langevin_kernel(nu, gamma)
+    clean = K @ truth
+    norm = np.linalg.norm
+    eta = np.random.default_rng(0).normal(size=len(nu))
+    y = np.maximum(0., clean + 0.1 * norm(clean) * eta / norm(eta))
+    noise = norm(y - clean)
+    got, res = deconvolve(nu, y, gamma, noise=noise)
+    long, history = deconvolve(nu, y, gamma)
+    assert 1 < len(res) < 100 and len(history) == 2000
+    assert res[-1] <= noise / norm(y) < min(res[:-1])
+    np.testing.assert_allclose(res, history[:len(res)])
+    assert res[-1] == pytest.approx(norm(K @ got - y) / norm(y))
+    assert norm(got - truth) < 0.5 * min(norm(long - truth), norm(y - truth))
+    assert history[-1] < res[-1]
+
+
+def test_noise_scale_and_iteration_limit():
+    nu = np.arange(10.)
+    y = nu - 2
+    got, res = deconvolve(nu, y, 0.1, noise=100.)
+    np.testing.assert_array_equal(got, y.clip(min=0.))
+    assert len(res) == 0
+    assert len(deconvolve(nu, 0 * y, 0.1, noise=0.)[1]) == 0
+    assert len(deconvolve(nu, y, 0.1, iterations=2, noise=0.)[1]) == 2
+    for bad in (True, -0.01, np.inf, np.nan):
+        with pytest.raises(ValueError, match="noise"):
+            deconvolve(nu, y, 0.1, noise=bad)
+
+
 def test_harmonic_oscillators_under_langevin_recover_the_unthermostatted_line():
     """Hydrogens in a trap (one bead: classical Langevin dynamics, PILE's centroid friction ``1/tau``, ``tau`` =
     20 fs): the thermostatted velocity spectrum is four times wider than the unthermostatted one; deconvolved, its

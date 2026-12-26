@@ -30,6 +30,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from .. import units
+from .._validation import number
 
 __all__ = ["RPMDCorrelation", "autocorrelation", "deconvolve", "langevin_kernel", "rpmd", "spectrum"]
 
@@ -141,15 +142,21 @@ def langevin_kernel(wavenumbers, friction: float):
     return k * weights[None, :]
 
 
-def deconvolve(wavenumbers, intensity, friction: float, iterations: int = 2000):
+def deconvolve(wavenumbers, intensity, friction: float, iterations: int = 2000, *, noise: float | None = None):
     """The unthermostatted spectrum behind a Langevin-thermostatted one: ``(intensity, residuals)``.
 
     Solves ``y = K f`` for ``f >= 0`` with ``K`` = :func:`langevin_kernel` by the image space reconstruction
     algorithm, ``f <- f (K^T y) / (K^T K f)`` from ``f = y`` (Daube-Witherspoon and Muehllehner, IEEE Trans. Med.
     Imaging 5, 61 (1986); applied to thermostatted spectra by Rossi, Kapil and Ceriotti, J. Chem. Phys. 148, 102301
-    (2018)), which keeps ``f`` non-negative. ``residuals`` is ``|K f - y| / |y|`` after every iteration, the
-    convergence diagnostic; more iterations sharpen the lines towards the resolution of the input (its window and
-    length), which they cannot beat, and amplify noise, so stop where the residual stops falling.
+    (2018)), which keeps ``f`` non-negative. ``residuals`` contains the relative Euclidean misfit
+    ``|K f - y| / |y|`` after each iteration. It keeps falling even as the reconstruction fits the noise.
+
+    Set ``noise`` to the **absolute** Euclidean norm of the noise in the clipped spectrum. Stop at the
+    first ``|K f - y| <= noise`` or after ``iterations`` updates, whichever comes first. If the initial
+    spectrum is already within the noise, return it with an empty residual history. For two independent
+    half-sample spectra, estimate the noise in their mean as half the norm of their difference.
+    Without ``noise``, run the specified number of iterations. The input window and length limit the
+    resolution even with noise-free data.
 
     ``wavenumbers`` and ``intensity`` as :func:`spectrum` returns them (one spectrum; negative values from the
     window are set to zero), ``friction`` the thermostat's (1/fs; ``1/tau`` for :class:`turbomace.md.Langevin` and
@@ -162,17 +169,27 @@ def deconvolve(wavenumbers, intensity, friction: float, iterations: int = 2000):
         raise ValueError(f"intensity must have one value per wavenumber, got {y.shape} and {nu.shape}")
     if int(iterations) < 1:
         raise ValueError("iterations must be at least 1")
+    if noise is not None:
+        noise = number("noise", noise, positive=False, minimum=0.)
     K = langevin_kernel(nu, friction)
     norm = float(np.linalg.norm(y))
+    if noise is not None and np.linalg.norm(K @ y - y) <= noise:
+        return y.copy(), np.empty(0)
     if norm == 0.0:
         return y.copy(), np.zeros(int(iterations))
-    kty, ktk = K.T @ y, K.T @ K
+    kty = K.T @ y
     f = y + 1e-12 * norm / np.sqrt(len(y))  # strictly positive start
+    prediction = K @ f
     residuals = np.empty(int(iterations))
     tiny = np.finfo(np.float64).tiny
     for it in range(int(iterations)):
-        f *= kty / np.maximum(ktk @ f, tiny)
-        residuals[it] = np.linalg.norm(K @ f - y) / norm
+        # Reuse the prediction from the misfit, avoiding a dense K.T @ K.
+        f *= kty / np.maximum(K.T @ prediction, tiny)
+        prediction = K @ f
+        misfit = np.linalg.norm(prediction - y)
+        residuals[it] = misfit / norm
+        if noise is not None and misfit <= noise:
+            return f, residuals[:it + 1].copy()
     return f, residuals
 
 

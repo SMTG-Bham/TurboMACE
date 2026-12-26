@@ -176,6 +176,35 @@ Drivers with several stages (`rpmd`, `rpmd_rate`, `isotope_free_energy`, `isotop
 
 The [PIMD API](../reference/modules/pimd.rst) describes constraints, constant-pressure sampling, estimators, biases and restart compatibility. The [worked PIMD examples](https://github.com/SMTG-Bham/TurboMACE/tree/main/examples/pimd) cover classical versus quantum water, isotope substitution and kinetic isotope effects, spectra, and umbrella sampling with restarts; run each script with `--help`.
 
+## Stop fitting a noisy spectrum
+
+For a classical Langevin velocity spectrum or a PILE-L centroid, the
+harmonic Langevin kernel can approximately undo thermostat broadening.
+The misfit keeps falling even when the iteration starts fitting noise.
+To estimate the noise, split the independent trajectories into two equal
+groups. Compute their mean spectra `a` and `b` on the same wavenumber grid
+with the same window and normalization.
+
+```python
+import numpy as np
+from turbomace.pimd.rpmd import deconvolve
+
+observed = (a + b) / 2
+noise = np.linalg.norm(a - b) / 2
+corrected, residuals = deconvolve(nu, observed, friction=1 / tau_fs, noise=noise)
+```
+
+The half-difference has the same variance as the mean for independent,
+equally precise halves. Pass its **absolute** norm in the units of the
+spectrum. The returned residuals are relative to the norm of the clipped
+observations. Their count gives the number of updates, possibly zero.
+If the misfit never reaches the estimated noise, `iterations` caps the work
+(default 2000). Leaving out `noise` runs exactly that many updates.
+
+This approximation assumes direct Langevin friction on the observed
+velocity. It does not apply to TRPMD, where the thermostat acts on the
+internal modes, or to global rescaling thermostats.
+
 ## Evaluate a correction every few steps
 
 A smooth and costly correction, such as D3 dispersion, does not need every step. This run of a periodic `box` with a PBE model evaluates it on 4 of 32 beads at every fourth step:

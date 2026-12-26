@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Stop Langevin spectrum deconvolution at a supplied noise norm and avoid forming the dense
+  normal matrix (#1082).
+
 - `QTB` and `AdaptiveQTB` smooth the cutoff and window the noise filter by default. Trajectories
   change for the same seed. Set `smooth=False` to continue an older trajectory. Short segments
   now trigger a warning with a suggested length (#1081).
