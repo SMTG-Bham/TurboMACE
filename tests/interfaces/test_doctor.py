@@ -465,3 +465,10 @@ def test_doctor_cuda_target_warning(cc, architectures, expected):
         assert warning is None
     else:
         assert "example" in warning and expected in warning
+
+
+def test_hip_lammps_library_has_independent_provenance(tmp_path):
+    path = tmp_path / "libturbomace_lammps_hip.so"
+    path.write_bytes(b'prefixTURBOMACE_BUILD_INFO_BEGIN{"hip":true}TURBOMACE_BUILD_INFO_ENDsuffix')
+    assert info.extension_files(str(tmp_path)) == [
+        {"file": path.name, "bytes": path.stat().st_size, "build": {"hip": True}}]

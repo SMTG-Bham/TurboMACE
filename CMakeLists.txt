@@ -380,12 +380,16 @@ endif()
 # reader, for the LAMMPS pair styles; CPU engines always, the CUDA engine with the CUDA backend, the Metal engine
 # with the Metal backend (added in the Metal section below); no Python.
 option(TURBOMACE_LAMMPS_LIB "Build libturbomace_lammps (LAMMPS pair styles)" ON)
+option(TURBOMACE_LAMMPS_HIP_LIB "With TURBOMACE_HIP, build the separate libturbomace_lammps_hip" ON)
 set(TURBOMACE_LAMMPS_MARCH "" CACHE STRING "-march for libturbomace_lammps's CPU engine (e.g. native, x86-64-v3)")
 if(TURBOMACE_LAMMPS_LIB)
   # TM_LAMMPS_LIBS: the libraries built. With TURBOMACE_CUDA_MODULE (the wheels) libturbomace_lammps is CPU-only, so it
   # loads without the NVIDIA libraries, and libturbomace_lammps_cuda is the same library with the CUDA engine; a LAMMPS
   # plugin links the one it needs (TURBOMACE_LAMMPS_LIBRARY). Otherwise libturbomace_lammps has the CUDA engine itself.
   set(TM_LAMMPS_LIBS turbomace_lammps)
+  if(TARGET turbomace_hip AND TURBOMACE_LAMMPS_HIP_LIB)
+    list(APPEND TM_LAMMPS_LIBS turbomace_lammps_hip)
+  endif()
   set(TM_LAMMPS_CUDA_LIB turbomace_lammps)
   if(TURBOMACE_CUDA_MODULE)
     set(TM_LAMMPS_CUDA_LIB "")
@@ -408,6 +412,11 @@ if(TURBOMACE_LAMMPS_LIB)
       target_compile_definitions(${tm_lib} PRIVATE TM_LAMMPS_MARCH_NAME="${TURBOMACE_LAMMPS_MARCH}")
     endif()
   endforeach()
+  if(TARGET turbomace_lammps_hip)
+    target_include_directories(turbomace_lammps_hip PRIVATE "${TM_HIP_GENERATED}")
+    target_compile_definitions(turbomace_lammps_hip PRIVATE TURBOMACE_LAMMPS_HIP)
+    target_link_libraries(turbomace_lammps_hip PRIVATE turbomace_hip)
+  endif()
   # ISA variants of the CPU engines: libturbomace_lammps_v3.so and _v4.so beside the library, built from the
   # same sources for x86-64-v3 / -v4; the library loads the newest one the CPU runs at the first CPU load
   # (cpp/bindings/lammps_cpu_isa.cpp; TM_ISA forces one). Built when the _core ISA variants are (x86-64, not macOS,
@@ -594,7 +603,7 @@ string(REPLACE "\"" "" TM_J_BLAS "${TM_J_BLAS}")
 set(TM_BUILD_JSON "{\"version\":\"${TM_BUILD_VERSION}\",\"commit\":\"${TM_GIT_COMMIT}\",\"dirty\":\"${TM_GIT_DIRTY}\",\"build_type\":\"${CMAKE_BUILD_TYPE}\",\"compiler\":\"${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}\",\"cuda\":${TM_J_CUDA},\"cuda_architectures\":\"${TM_J_CUDA_ARCH}\",\"cuda_toolkit\":\"${TM_J_CUDA_TOOLKIT}\",\"metal\":${TM_J_METAL},\"hip\":${TM_J_HIP},${TM_J_HIP_FIELDS}\"openmp\":${TM_J_OPENMP},\"dispersion\":${TM_J_DISPERSION},\"native\":${TM_J_NATIVE},\"isa_variants\":[${TM_J_ISA}],\"lammps_library\":${TM_J_LAMMPS},\"blas\":\"${TM_J_BLAS}\"}")
 string(REPLACE "\"" "\\\"" TM_BUILD_JSON_ESC "${TM_BUILD_JSON}")
 configure_file(cpp/bindings/build_info.h.in "${CMAKE_BINARY_DIR}/generated/turbomace_build_info.h" @ONLY)
-foreach(tgt _core ${TM_CUDA_CORE} _core_v3 _core_v4 _hip turbomace_lammps turbomace_lammps_cuda turbomace_lammps_v3 turbomace_lammps_v4)
+foreach(tgt _core ${TM_CUDA_CORE} _core_v3 _core_v4 _hip turbomace_lammps turbomace_lammps_cuda turbomace_lammps_hip turbomace_lammps_v3 turbomace_lammps_v4)
   if(TARGET ${tgt})
     target_include_directories(${tgt} PRIVATE "${CMAKE_BINARY_DIR}/generated")
   endif()

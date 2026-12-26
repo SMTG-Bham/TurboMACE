@@ -31,6 +31,9 @@
 #include "turbomace/metal_engine.hpp"
 #endif
 #include "lammps_cpu.hpp"
+#ifdef TURBOMACE_LAMMPS_HIP
+#include "lammps_hip.hpp"
+#endif
 #ifdef TURBOMACE_LAMMPS_FD3
 #include "turbomace/fourier_d3.hpp"
 #endif
@@ -44,7 +47,12 @@ extern "C" __attribute__((visibility("default"), used)) const char tm_lammps_bui
 
 namespace {
 
-enum Kind { kCuda64 = 0, kCuda32 = 1, kCpu64 = 2, kCpu32 = 3, kMetal = 4 };
+enum Kind { kCuda64 = 0, kCuda32 = 1, kCpu64 = 2, kCpu32 = 3, kMetal = 4, kHip64 = 5, kHip32 = 6 };
+
+#ifdef TURBOMACE_LAMMPS_HIP
+using Hip64 = turbomace::hip_detail::LammpsHip<turbomace::HipNativeEngine, double>;
+using Hip32 = turbomace::hip_detail::LammpsHip<turbomace::HipNativeEngineF32, float>;
+#endif
 
 #ifdef TURBOMACE_CUDA
 // the engine's CUDA error classes (cuda_buffer.hpp): an allocation failure is cuda_detail::OutOfMemory
@@ -872,8 +880,22 @@ void* build(const turbomace::tmace::Lowered& L, int device, double tol, int64_t 
 }
 #endif
 
+#ifdef TURBOMACE_LAMMPS_HIP
+template <class Pair>
+void* build_hip(const turbomace::tmace::Lowered& l, int device, double tol, int64_t budget, TmStageTiming& timing) {
+  auto pair = std::make_unique<Pair>(l.n_values, l.n_elements, l.sh_lmax, l.r_max, device, timing);
+  turbomace::Options options;
+  options.spline = true;
+  options.spline_tol = tol;
+  options.spline_mem_budget = budget;
+  pair->engine.set_options(options);
+  turbomace::tmace::add_ops(*pair->engine.native, l);
+  return pair.release();
+}
+#endif
+
 void* tm_load_program(const char* path, const char* head, int fp32, int device, double tol, int64_t budget,
-                      char* err, int errlen) {
+                      char* err, int errlen, bool hip = false) {
   try {
     if (!path) throw std::invalid_argument("no model path");
     if (tol <= 0) tol = 1e-7;
@@ -889,6 +911,25 @@ void* tm_load_program(const char* path, const char* head, int fp32, int device, 
     s->long_range = L.long_range || L.les;
     s->les = L.les;
     s->field_model = L.field_model;
+    if (hip) {
+#ifdef TURBOMACE_LAMMPS_HIP
+      if (device < 0) throw std::invalid_argument("HIP device ordinal must be nonnegative");
+      if (s->long_range || s->field_model || s->node_inputs)
+        throw std::invalid_argument("HIP LAMMPS requires a short-range model without per-atom inputs");
+      turbomace::hip_detail::DeviceGuard guard(device);
+      if (budget <= 0) {
+        hipDeviceProp_t prop{};
+        turbomace::hip_detail::check_hip(hipGetDeviceProperties(&prop, device), "hipGetDeviceProperties");
+        budget = std::min<int64_t>(4096 * MiB, std::max<int64_t>(512 * MiB, int64_t(prop.totalGlobalMem / 16)));
+      }
+      s->kind = fp32 ? kHip32 : kHip64;
+      s->engine = fp32 ? build_hip<Hip32>(L, device, tol, budget, s->cpu.timing)
+                       : build_hip<Hip64>(L, device, tol, budget, s->cpu.timing);
+      return s.release();
+#else
+      throw std::runtime_error("libturbomace_lammps was built without HIP");
+#endif
+    }
     if (device == TM_LOAD_METAL) {
 #ifdef TURBOMACE_METAL
       if (!fp32)
@@ -964,6 +1005,20 @@ void tm_destroy(void* state) {
     case kCuda64: cudaSetDevice(s->device); delete static_cast<turbomace::CudaEngine*>(s->engine); break;
     case kCuda32: cudaSetDevice(s->device); delete static_cast<turbomace::CudaEngineF32*>(s->engine); break;
 #endif
+#ifdef TURBOMACE_LAMMPS_HIP
+    case kHip64:
+    case kHip32: {
+      auto destroy = [](auto* pair) {
+        try {
+          if (turbomace::env_flag("TM_LAMMPS_PROFILE")) pair->report();
+        } catch (...) {}  // diagnostics must not prevent teardown
+        delete pair;
+      };
+      if (s->kind == kHip64) destroy(static_cast<Hip64*>(s->engine));
+      else destroy(static_cast<Hip32*>(s->engine));
+      break;
+    }
+#endif
     case kCpu64: tm_cpu().report_64(s->engine, s->cpu); tm_cpu().destroy_64(s->engine); break;
     case kCpu32: tm_cpu().report_32(s->engine, s->cpu); tm_cpu().destroy_32(s->engine); break;
 #ifdef TURBOMACE_METAL
@@ -980,6 +1035,19 @@ int tm_compute(void* state, int flags, int64_t nlocal, int64_t nghost, int64_t E
   auto& s = *static_cast<State*>(state);
   try {
     s.cpu.timing.begin();  // compute turbomace/timing; off: nothing
+#ifdef TURBOMACE_LAMMPS_HIP
+    if (s.kind == kHip64 || s.kind == kHip32) {
+      if (atom_virial) throw std::invalid_argument("HIP LAMMPS does not supply per-atom virials");
+      auto run_pair = [&](auto* pair) {
+        pair->run(flags, nlocal, nghost, E, x, species, sender, receiver, halo, version, chunk, exchange,
+                  user, node_energy, forces, virial);
+      };
+      if (s.kind == kHip64) run_pair(static_cast<Hip64*>(s.engine));
+      else run_pair(static_cast<Hip32*>(s.engine));
+      s.cpu.timing.finish();
+      return 0;
+    }
+#endif
     const int64_t rows = std::max<int64_t>(nlocal + nghost, 0);
 #ifdef TURBOMACE_CUDA
     const bool searches = s.search_cut > 0.0;
@@ -1077,6 +1145,10 @@ void tm_info(void* state, tm_model_info* out) {
     case kCuda64: out->halo_width = static_cast<turbomace::CudaEngine*>(s.engine)->halo_width(); break;
     case kCuda32: out->halo_width = static_cast<turbomace::CudaEngineF32*>(s.engine)->halo_width(); break;
 #endif
+#ifdef TURBOMACE_LAMMPS_HIP
+    case kHip64: out->halo_width = static_cast<Hip64*>(s.engine)->engine.halo_width(); break;
+    case kHip32: out->halo_width = static_cast<Hip32*>(s.engine)->engine.halo_width(); break;
+#endif
     case kCpu64: out->halo_width = tm_cpu().halo_width_64(s.engine); break;
     case kCpu32: out->halo_width = tm_cpu().halo_width_32(s.engine); break;
 #ifdef TURBOMACE_METAL
@@ -1146,6 +1218,14 @@ int tm_set_polar(void* state, const double* cell, const int* pbc, double total_c
 int tm_set_option(void* state, const char* name, int64_t value, char* err, int errlen) {
   auto& s = *static_cast<State*>(state);
   try {
+#ifdef TURBOMACE_LAMMPS_HIP
+    if (name && std::string(name) == "mpi_rank" && (s.kind == kHip64 || s.kind == kHip32)) {
+      if (value < 0 || value > INT32_MAX) throw std::invalid_argument("invalid MPI rank");
+      if (s.kind == kHip64) static_cast<Hip64*>(s.engine)->rank = int(value);
+      else static_cast<Hip32*>(s.engine)->rank = int(value);
+      return 0;
+    }
+#endif
     if (name && std::string(name) == "mixed") {  // mixed precision: the CUDA float32 engine only
       if (value < 0 || value > 1) throw std::invalid_argument("mixed must be 0 or 1");
 #ifdef TURBOMACE_CUDA
@@ -1162,6 +1242,15 @@ int tm_set_option(void* state, const char* name, int64_t value, char* err, int e
       throw std::invalid_argument(std::string("unknown option ") + (name ? name : "(null)"));
     if (value < -1 || value > 1) throw std::invalid_argument("conv_ghbuf must be -1 (auto), 0 or 1");
     switch (s.kind) {
+#ifdef TURBOMACE_LAMMPS_HIP
+      case kHip64:
+      case kHip32: {
+        turbomace::hip_detail::DeviceGuard guard(s.device);
+        if (s.kind == kHip64) static_cast<Hip64*>(s.engine)->engine.native->set_conv_ghbuf(int(value));
+        else static_cast<Hip32*>(s.engine)->engine.native->set_conv_ghbuf(int(value));
+        break;
+      }
+#endif
 #ifdef TURBOMACE_CUDA
       case kCuda64:
         cudaSetDevice(s.device);
@@ -1318,6 +1407,18 @@ int tm_fd3_compute(void* p, const double* x, const double* cell, double* energy,
   }
 }
 
+#ifdef TURBOMACE_LAMMPS_HIP
+int tm_hip_devices() {
+  int count = 0;
+  return hipGetDeviceCount(&count) == hipSuccess ? count : 0;
+}
+void* tm_load_hip(const char* path, const char* head, int fp32, int device, double tol, int64_t budget,
+                  char* err, int errlen) {
+  return tm_load_program(path, head ? head : "", fp32, device, tol, budget, err, errlen, true);
+}
+const tm_lammps_hip_api kHipApi = {TM_LAMMPS_HIP_API_VERSION, tm_hip_devices, tm_load_hip};
+#endif
+
 const tm_lammps_api kApi = {TM_LAMMPS_API_VERSION, tm_load, tm_destroy, tm_info, tm_compute, tm_cuda_devices,
                          tm_set_option, tm_metal_devices, tm_set_polar, tm_load_head, tm_set_field,
                          tm_fd3_create, tm_fd3_destroy, tm_fd3_compute};
@@ -1325,6 +1426,14 @@ const tm_lammps_api kApi = {TM_LAMMPS_API_VERSION, tm_load, tm_destroy, tm_info,
 }  // namespace
 
 extern "C" __attribute__((visibility("default"))) const tm_lammps_api* turbomace_lammps_api(void) { return &kApi; }
+
+extern "C" __attribute__((visibility("default"))) const tm_lammps_hip_api* turbomace_lammps_hip_api(void) {
+#ifdef TURBOMACE_LAMMPS_HIP
+  return &kHipApi;
+#else
+  return nullptr;
+#endif
+}
 
 extern "C" __attribute__((visibility("default"))) const char* turbomace_lammps_build(void) {
   static const std::string text = std::string(TM_BUILD_INFO_VERSION) + " (commit " +

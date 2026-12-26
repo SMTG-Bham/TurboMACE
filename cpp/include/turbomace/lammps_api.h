@@ -143,6 +143,25 @@ typedef struct tm_lammps_api {
 
 const tm_lammps_api* turbomace_lammps_api(void);
 
+/* Optional extension outside the original table. Look up this symbol weakly
+   for compatibility with older libraries. NULL means no HIP build. A state
+   returned by load_head uses the regular info, compute, set_option and
+   destroy functions in the same library. Use an explicit HIP ordinal.
+   Short-range only. Device flags refer to HIP memory. Exchange is always
+   host staged, atom_virial must be NULL and the cell images must be present
+   in x as ghost rows. An unchanged nonnegative version promises unchanged
+   topology, species, row ownership and halo maps. Set the optional
+   "mpi_rank" option for per-rank TM_LAMMPS_PROFILE diagnostics. */
+#define TM_LAMMPS_HIP_API_VERSION 1
+typedef struct tm_lammps_hip_api {
+  int version;
+  int (*devices)(void);
+  void* (*load_head)(const char* path, const char* head, int fp32, int device, double tol, int64_t budget,
+                     char* err, int errlen);
+} tm_lammps_hip_api;
+
+const tm_lammps_hip_api* turbomace_lammps_hip_api(void);
+
 /* The build of the CPU engines this library runs (outside the table, so its version is unchanged): "x86-64-v4",
    "x86-64-v3" (ISA variants beside the library, chosen at the first CPU load; TM_ISA=base|v3|v4 forces one),
    "x86-64 portable", "-march=<flag>" (a TURBOMACE_LAMMPS_MARCH build) or the target's name. The pair styles
