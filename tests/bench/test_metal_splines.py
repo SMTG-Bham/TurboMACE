@@ -123,3 +123,62 @@ def test_worker_checks_all_static_predictions_without_increasing_timed_work(
     assert check["identical_after_release"] == (different != "release")
     assert check["forced_path"]["identical"] == (different != "forced")
     assert check["forced_path"]["passed"]
+
+
+@pytest.mark.parametrize("failure", ["signal", "empty", "wrong_case", "truncated", "failed", "none"])
+def test_worker_exit_cannot_preserve_an_old_pass(tmp_path, monkeypatch, failure):
+    import json
+    from pathlib import Path
+    from types import SimpleNamespace
+    from bench import suite
+
+    def launch(command, *, input, **kwargs):
+        request = json.loads(input)
+        path = Path(command[-1])
+        assert json.loads(path.read_text())["status"] == "running"
+        assert json.loads((tmp_path / "comparison.json").read_text())["status"] == "running"
+        rows = []
+        for case in study._cases(request["initial"], request["final"], request["threads"],
+                                 request["samples"], request["md_steps"]):
+            row = dict(status="success", case_id=suite.case_id(case), case=case, accuracy={"passed": True},
+                       released=memory("quintic", 32), mode="quintic", outputs_sha256="same",
+                       provenance={"program_sha256": "same", "fixture_sha256": str(request["final"])})
+            if "steps" in case:
+                row["md"] = {"seconds": 1}
+            rows.append(row)
+        fail = failure if path.name == "auto-0-8.json" else "none"
+        if fail == "failed":
+            rows[0]["status"] = "failed"
+        if fail == "wrong_case":
+            rows[0]["case"]["initial"] = 99
+        if fail == "truncated":
+            rows.pop()
+        if fail != "empty":
+            suite._write_json(path, rows)
+        return SimpleNamespace(returncode=-9 if fail == "signal" else 0)
+
+    def compare(before, after, **kwargs):
+        assert before["status"] == after["status"] == "pass"
+        assert len(before["results"]) == len(after["results"]) == 9
+        assert kwargs == dict(threshold=.03, strict=True)
+        return dict(status="pass")
+
+    monkeypatch.setattr(study.subprocess, "run", launch)
+    monkeypatch.setattr(suite, "_source_metadata", lambda: {"runner_sha256": "test"})
+    monkeypatch.setattr(suite, "compare_reports", compare)
+    model = tmp_path / "mpa.tmace"
+    model.touch()
+    for name in ("comparison", "512", "auto", "auto-0-8"):
+        suite._write_json(tmp_path / f"{name}.json", dict(status="pass"))
+    code = study.main([str(model), "--output", str(tmp_path)])
+    result = json.loads((tmp_path / "comparison.json").read_text())
+    auto = json.loads((tmp_path / "auto.json").read_text())
+    old = json.loads((tmp_path / "512.json").read_text())
+    if failure == "none":
+        assert not code and result["status"] == auto["status"] == old["status"] == "pass"
+    else:
+        assert code and result["status"] == auto["status"] == "fail"
+        assert auto["failure"] == result
+        assert result["policy"] == "auto" and result["request"]["final"] == 8
+        assert result["worker_returncode"] == (-9 if failure == "signal" else None)
+        assert old["status"] == "running" and len(old["results"]) == 2

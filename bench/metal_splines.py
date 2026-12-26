@@ -197,7 +197,27 @@ def _worker(model, initial, final, budget, threads, samples, md_steps):
     return rows
 
 
-def main():
+def _worker_results(path, model, request, env, expected):
+    # A signal or a zero exit without a write must never pick up data from a previous invocation.
+    suite._write_json(path, dict(status="running", request=request))
+    command = [sys.executable, "-m", "bench.metal_splines", str(model), "--worker", str(path)]
+    worker = subprocess.run(command, input=json.dumps(request), text=True, env=env)
+    if worker.returncode:
+        raise subprocess.CalledProcessError(worker.returncode, command)
+    rows = json.loads(path.read_text())
+    expected_ids = [suite.case_id(case) for case in expected]
+    if not isinstance(rows, list) or len(rows) != len(expected_ids):
+        raise ValueError(f"{path.name} does not contain the requested benchmark cases")
+    for key, row in zip(expected_ids, rows):
+        if not isinstance(row, dict) or row.get("status") != "success":
+            raise ValueError(f"{path.name} did not complete {key}")
+        case = row.get("case")
+        if row.get("case_id") != key or not isinstance(case, dict) or suite.case_id(case) != key:
+            raise ValueError(f"{path.name} returned a different case for {key}")
+    return rows
+
+
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("model", type=Path, help="MACE-MPA-0 medium .tmace")
     parser.add_argument("--output", type=Path, default=Path("bench/results/metal-splines"))
@@ -205,7 +225,7 @@ def main():
     parser.add_argument("--samples", type=int, default=30)
     parser.add_argument("--md-steps", type=int, default=1000)
     parser.add_argument("--worker", type=Path, help=argparse.SUPPRESS)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.worker:
         suite._write_json(args.worker, _worker(str(args.model.resolve()), **json.load(sys.stdin)))
         return
@@ -214,6 +234,8 @@ def main():
     env = suite.worker_env(vars(args))
     for key in ("TM_METAL_QUINTIC", "TM_PROFILE"):
         env.pop(key, None)
+    comparison_path = args.output / "comparison.json"
+    suite._write_json(comparison_path, dict(status="running"))
     metadata = suite._source_metadata()
     metadata["runner_sha256"] = suite._digest([metadata["runner_sha256"], suite._file_hash(__file__)])
     manifest = [suite.case_id(case) for start, final in GROWTH for initial in (0, start)
@@ -222,6 +244,7 @@ def main():
     for policy in ("512", "auto"):
         reports[policy] = dict(schema_version=suite.SCHEMA_VERSION, metadata=metadata, policy=policy,
                                results=[], expected_case_ids=manifest, status="running")
+        suite._write_json(args.output / f"{policy}.json", reports[policy])
     for start, final in GROWTH:
         for initial in (0, start):
             for policy, report in reports.items():
@@ -230,20 +253,27 @@ def main():
                 request = dict(initial=initial, final=final,
                                budget=CUBIC if policy == "512" else None, threads=args.threads,
                                samples=args.samples, md_steps=args.md_steps)
-                command = [sys.executable, "-m", "bench.metal_splines", str(args.model), "--worker", str(path)]
-                worker = subprocess.run(command, input=json.dumps(request), text=True, env=env)
-                if worker.returncode:
-                    return worker.returncode
-                rows = json.loads(path.read_text())
+                expected = _cases(initial, final, args.threads, args.samples, args.md_steps)
+                try:
+                    rows = _worker_results(path, args.model, request, env, expected)
+                except (OSError, ValueError, subprocess.CalledProcessError) as error:
+                    failure = dict(status="fail", policy=policy, request=request, error=str(error),
+                                   worker_returncode=getattr(error, "returncode", None))
+                    report.update(status="fail", failure=failure)
+                    suite._write_json(args.output / f"{policy}.json", report)
+                    suite._write_json(comparison_path, failure)
+                    print(f"Failed {path.name}: {error}", file=sys.stderr)
+                    return 1
                 report["results"].extend(rows)
+                suite._write_json(args.output / f"{policy}.json", report)
     for policy, report in reports.items():
         _compare_fresh(report["results"])
         report["finished_utc"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         report["status"] = "pass" if all(r["accuracy"]["passed"] for r in report["results"]) else "fail"
         suite._write_json(args.output / f"{policy}.json", report)
     comparison = suite.compare_reports(reports["512"], reports["auto"], threshold=0.03, strict=True)
-    suite._write_json(args.output / "comparison.json", comparison)
-    print(args.output / "comparison.json", comparison["status"])
+    suite._write_json(comparison_path, comparison)
+    print(comparison_path, comparison["status"])
     return int(comparison["status"] != "pass")
 
 
