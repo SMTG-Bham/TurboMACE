@@ -87,6 +87,10 @@ def compare(results, expected, atol):
         assert not got.failed and not ref.failed and got.steps == ref.steps
         np.testing.assert_allclose(got.atoms.positions, ref.atoms.positions, atol=atol, rtol=0.)
         np.testing.assert_allclose(got.atoms.cell.array, ref.atoms.cell.array, atol=atol, rtol=0.)
+        assert got.energy == pytest.approx(ref.energy, abs=atol, rel=0.)
+        np.testing.assert_allclose(got.atoms.get_forces(), ref.atoms.get_forces(), atol=atol, rtol=0.)
+        if "stress" in ref.atoms.calc.results:
+            np.testing.assert_allclose(got.atoms.get_stress(), ref.atoms.get_stress(), atol=atol, rtol=0.)
         if hasattr(got, "trajectory"):
             np.testing.assert_allclose(got.trajectory, ref.trajectory, atol=atol, rtol=0.)
             np.testing.assert_allclose(got.atoms.get_velocities(), ref.atoms.get_velocities(), atol=atol, rtol=0.)
@@ -183,12 +187,13 @@ def test_hip_tensor_oom_is_typed_and_device_specific(monkeypatch):
     assert not _is_device_oom("hip", torch.cuda.OutOfMemoryError("NVIDIA"))
 
 
-def test_late_oom_preserves_native_stochastic_trajectory(monkeypatch):
+@pytest.mark.parametrize("ensemble,fail_at", [(NVT(Langevin()), 4), (NPT(Langevin(), CRescale()), 8)])
+def test_late_oom_preserves_native_stochastic_trajectory(monkeypatch, ensemble, fail_at):
     model, observed = host_policy(monkeypatch)
-    config = dynamics(model, NVT(Langevin()))
+    config = dynamics(model, ensemble)
     expected = config.run(structures(), temperature=80., steps=6)
     observed.calls.clear()
-    observed.fail_at = 4
+    observed.fail_at = fail_at
     got, stats = config.run(structures(), temperature=80., steps=6, return_stats=True)
     assert stats.oom_retries == 1 and observed.released == ["wait", "release"]
     compare(got, expected, 1e-9)
