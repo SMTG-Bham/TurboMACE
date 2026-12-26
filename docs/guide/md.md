@@ -616,7 +616,11 @@ endpoints together. Returning to the original occupation still contributes one
 observation. Each result counts the model evaluations including that walker.
 The recorded seconds cover the batch, so use them once for the total throughput.
 Keep the same seeds when reordering walkers. A different batch shape can change
-a decision near its threshold through model rounding.
+a decision near its threshold through model rounding. Check several
+observables and compare independently started chains. In the
+[small CuNi experiment](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/surrogate-swap-cpu-2026-12-26.md),
+the longest concentration wave exposed poor mixing even where the two halves
+of the pooled trace gave nearly identical means.
 
 #### Separate decisions in large cells
 

@@ -748,7 +748,11 @@ configurations in one call and evicts the least recently used occupations.
 The JSON includes requested and evaluated counts. This control assumes the
 same fixed sites, cell, model and inputs throughout. With `--retime` it can
 also add cached timings to previously measured serial statistics and reuses
-the recorded pilot sample count.
+the recorded pilot sample count. Timings use the same starting occupations
+as the chains, saved in `meta.timing_starts`. Older files without starts use
+the original fixed disordered occupation. A missing autocorrelation window
+or zero variance gives null in JSON. See the
+[matched-start CPU measurements](baselines/surrogate-swap-cpu-2026-12-26.md).
 
 ## Readout ridge fits
 
