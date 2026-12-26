@@ -138,8 +138,10 @@ with a missing `libcublas.so.12` unless `torch` is imported first.
 
 Set `TURBOMACE_NATIVE=ON` only for machine-specific experiments and record it with
 the results. Avoid comparing portable and native builds as if their flags match.
-See [the benchmark guide](../bench/README.md) for cases, scopes and comparisons. The
-`cuda_inventory.py` indexes the CUDA constructs a further port would touch; the Intel porting notes built on it are in
+See [the benchmark guide](../bench/README.md) for cases, scopes and comparisons.
+Run `python build_tools/cuda_inventory.py` at the repository root to index
+CUDA constructs. The [SYCL feasibility study](../bench/baselines/sycl-receiver-2026-12-26.md)
+describes the receiver and graph checks for
 [#126](https://github.com/SMTG-Bham/TurboMACE/issues/126).
 
 ## PLUMED and the path-integral reference environment
