@@ -228,6 +228,62 @@ original row counts and strides. Run again with trained models and
 check total wall time, atom-steps/s, peak memory and numerical errors
 before choosing a limit. There is no measured AMD crossover yet.
 
+## Count small-graph reductions
+
+The HIP adapter inherits two CUDA cutoffs. The short force/virial path
+uses up to 1,280 atoms and standalone ZBL switches from a block per
+receiver to a logical warp above 4,096 atoms. Neither cutoff is
+qualified on AMD. Measure Instinct and Radeon separately. Record the
+gfx target, wave size, ROCm version and exact model with each result.
+
+Start with the shape tests. They include empty batches, one isolated
+atom, a row of 170 periodic images and a mixture of systems. Then run
+two modes from **one row** of the table on a single idle device. Use a
+fresh process for each mode because the engine caches policy switches.
+
+| Family | Modes passed to `--reductions` | What changes |
+|---|---|---|
+| Energy | `energy-split`, `energy-fused` | Separate additions or one energy kernel each way. Both disable readout composition so the energy operation runs. |
+| Fold | `fold-off`, `fold-on` | Separate or folded system energy, gradient seed and eligible virial finalisation. |
+| Tail | `tail-auto`, `tail-separate`, `tail-small`, `tail-warp`, `tail-fused` | Derivative, force and virial launches. Warp and fused need one system. The experiment disables convolution derivative fusion. |
+| ZBL | `zbl-auto`, `zbl-block`, `zbl-warp`, `zbl-forward`, `zbl-pair` | Block or warp per receiver, or share the paired density reduction in the forward or both directions. Sharing needs two eligible density terms. |
+
+```bash
+python -m pytest -m hip -rs tests/backends/hip/test_hip_inference.py -k reduction_shapes
+for mode in zbl-warp zbl-pair
+do
+    python -m bench.hip --reductions "$mode" --variants density_zbl \
+        --structure triclinic --scopes resident --repeats 1 3 --event-calls 2 \
+        --require-controlled --output "$mode.json"
+done
+python -m bench.suite compare zbl-warp.json zbl-pair.json \
+    --compare-hip-reductions --require-controlled
+```
+
+The triclinic cell includes short contacts inside the repulsion cutoff.
+Use `--batch 2` for two systems. For an initial threshold sweep use
+`--structure bulk --repeats 5 6` for forces and `--repeats 8 9` for
+ZBL. Those single-system cells contain 1,000 and 1,728 atoms or 4,096
+and 5,832 atoms. Check available device memory first. Repeat with
+`--model` and a trusted local checkpoint. The auto modes apply the
+inherited size tests with the other switches in their family fixed.
+
+For graph replay, replace `--event-calls 2` with `--replay direct` on
+**both** sides, and save separate reports. Inspect
+`memory.hip_timed_reductions.kernels_per_call`. It counts the selected
+energy, density, ZBL, zeroing and force/virial kernels only. This excludes
+copies, library calls and the rest of inference. Eager measurements
+use submission counters around timing. For a replay the counts come
+from the captured pipeline. The runner checks that all timed calls
+replayed and no new reduction kernels were submitted by the host.
+`--scopes graph` works for eager host-array tests without ROCm PyTorch.
+
+The comparison checks the extension hash, dispatch counts and bitwise
+repeats. Compare wall time, atom-steps/s, process RSS and peak owned
+device bytes alongside the oracle errors and separate event profile.
+Keep the existing thresholds until measurements on each target show
+a repeatable latency benefit without regressions elsewhere.
+
 ## Test graph replay
 
 `TM_HIP_EXPERIMENTAL_GRAPH=1` enables an experimental replay path for untiled inference without polar ops, halos, per-atom virials, node inputs, profiling or HIPRTC kernels. `TM_GRAPH=0` disables it. The first eligible call warms resources. Other schedules use eager execution. Check `experimental_graph_captures` and `experimental_graph_replays` in `memory_report()` and compare changing geometry against eager results. A graph launch failure propagates to the caller.

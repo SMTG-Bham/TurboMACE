@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Compare HIP energy, ZBL, force and virial reduction schedules in
+  eager and replayed inference. Count the selected kernel launches and
+  verify the requested path before comparing timings (#227, #241).
+
 - Check the selected AMD device against a compiled HIP kernel before loading
   an engine or a GPU dispersion context. Verify CPU import isolation and both
   LAMMPS libraries from a fresh Linux wheel installation (#204).

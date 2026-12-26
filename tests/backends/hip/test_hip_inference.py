@@ -805,3 +805,37 @@ def test_device_graph_prepared_shift_widths(hip_native, variant_cases, precision
     report = model.engine.memory_report()
     assert report["hip_device_graph_builds"] == report["hip_device_graph_verified"] == 8
     assert report["hip_device_graph_rejected"] == report["hip_host_graph_builds"] == 0
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+@pytest.mark.parametrize("radial", ["exact", "spline"])
+def test_hip_reduction_shapes(hip_native, precision, radial):
+    """Include a self-image row spanning several waves and the entire ZBL block."""
+    from ase import Atoms
+    from bench import suite
+    from turbomace import load
+    from turbomace.neighbors import build_graph
+
+    program, _, _ = suite._model({"model": {"kind": "synthetic", "variant": "density_zbl", "seed": 0}})
+    cpu = load(program, precision=precision, radial=radial)
+    gpu = load(program, device="hip", precision=precision, radial=radial)
+    isolated = Atoms("C", positions=[[0., 0., 0.]], cell=np.eye(3) * 12, pbc=True)
+    dense = Atoms("C", positions=[[0., 0., 0.]], cell=np.eye(3) * 1.30, pbc=True)
+    pair = Atoms("CO", positions=[[0., 0., 0.], [1.15, .1, .05]], cell=np.eye(3) * 8, pbc=True)
+    graph, _, _ = build_graph([dense], cpu.r_max, cpu.species_of)
+    assert len(graph.sender) > 128
+    empty = gpu.compute([], node_energy=True, stress=True)
+    assert empty["energy"].shape == empty["node_energy"].shape == (0,)
+    assert empty["forces"].shape == (0, 3) and empty["stress"].shape == (0, 3, 3)
+    tol = 1e-9 if precision == "fp64" else 2e-5
+    for frames in ([isolated], [dense], [isolated, dense, pair], [pair]):
+        expected = cpu.compute(frames, node_energy=True, stress=True)
+        result = gpu.compute(frames, node_energy=True, stress=True)
+        repeat = gpu.compute(frames, node_energy=True, stress=True)
+        assert result.keys() == expected.keys() == repeat.keys()
+        for field in expected:
+            np.testing.assert_allclose(result[field], expected[field], atol=tol, rtol=tol)
+            np.testing.assert_array_equal(result[field], repeat[field])
+        np.testing.assert_allclose(result["forces"].sum(axis=0), 0, atol=tol)
+    stats = gpu.engine.memory_report()
+    assert sum(stats["hip_reduction/" + k] for k in ("zbl_block", "zbl_warp", "density_zbl_fwd")) > 0
