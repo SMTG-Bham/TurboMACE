@@ -81,11 +81,19 @@ def adapt(name: str, source: str) -> str:
         source = region(source, "// Systems of up to 4096 atoms:", "#ifdef __CUDACC__", "")
     if name in ("cuda_neighbors.hpp", "cuda_neighbors.cu"):
         source = source.replace("cuda_nl_", "hip_nl_")
+    if name in ("cuda_engine.hpp", "cuda_graph.cu"):
+        source = once(source, "std::function<void(int, int64_t)> callback)",
+                      "std::function<void(int, int64_t)> callback, uintptr_t exchange_stream)")
     if name == "cuda_engine.hpp":
         source = once(source, "  bool host_offload_active() const;", """  bool host_offload_active() const;
   void set_tile_host_keep(int mode);
   int tile_host_keep() const;""")
     if name == "cuda_graph.cu":
+        # Installation may follow preparation on a different or already released stream.
+        halo = _function(source, "void CudaEngineT<Impl>::set_halo(")
+        source = once(source, halo, halo.replace("E.stream", "reinterpret_cast<hipStream_t>(exchange_stream)"))
+        source = once(source, "int64_t, std::function<void(int, int64_t)>);",
+                      "int64_t, std::function<void(int, int64_t)>, uintptr_t);")
         # Reject invalid keys before the partial-bit sort. Invalid high bits
         # could leave overlapping intervals in the sorted-offset kernel.
         source = region(source, "  // The check's flags are read with the host copies", "  int* err = nullptr;",
@@ -186,6 +194,20 @@ def adapt(name: str, source: str) -> str:
         source = once(source, "        R->set_ok();\n", "")
         source = once(source, "    R->set_ok();  // (compose_div_linears)\n", "")
     if name == "cuda_engine.cu":
+        # The synchronous Python callback can use a host-staged collective. Keep
+        # peer order and never enter CUDA's concurrent callback path on HIP.
+        source = region(source, "  {  // halo overlap, read per call:", '    const char* t = std::getenv("TM_HALO_TIME");',
+                        "  {\n    E.hx = 0;\n")
+        # HIP halos require ghosts after the owned rows. Exclude their energies
+        # in the untiled case too, before summing or scattering the readout.
+        source = once(source, "if (const int64_t na = E.active_tile_rows && !E.tiles.empty() ? E.tiles.back().n1 : N;",
+                      "if (const int64_t na = E.halo.on && E.owned_total == N ? E.owned_rows :\n"
+                      "          E.active_tile_rows && !E.tiles.empty() ? E.tiles.back().n1 : N;")
+        # Both graph builders already have the sorted receiver offsets on the host.
+        source = once(source, "  if (E.graph_only) {  // prepare_graph:", """  if (E.graph_only && E.split_rows(N) &&
+      (g.owned_built != E.owned_rows || E.row_ptr_h.at(size_t(E.owned_rows)) != Ne))
+    throw std::invalid_argument("HIP prepare_graph requires owned receivers and no edges into ghost rows");
+  if (E.graph_only) {  // prepare_graph:""")
         source = once(source, '  E.blas_linears = arch == "--gpu-architecture=sm_75" || !ampere_linear_image();\n', "")
         # Moving a row's active edges to its front (TM_SKIN_ROWS) stages them with warp-local barriers and serves the
         # NVRTC receiver pass. HIP keeps the list order.
@@ -278,6 +300,7 @@ template <class Impl> void CudaEngineT<Impl>::set_host_offload(int mode) {""")
                       '  m["harmonics_tiled"] = E.y_tiled;\n'
                       '  m["tile_virial_per_system"] = E.geo_tiled && E.vir_per_sys;\n'
                       '  m["tile_virial_bytes"] = bytes(E.tile_w) + bytes(E.vir_acc) + bytes(E.w_node);\n'
+                      '  m["halo_index_bytes"] = bytes(E.halo.send_idx) + bytes(E.halo.recv_idx) + bytes(E.halo.ghost);\n'
                       '  m["sender_chunks"] = int64_t(E.chunks.size());\n'
                       '  m["sender_chunk_bytes"] = bytes(E.c_snodes) + bytes(E.c_sptr) + bytes(E.c_sedges);\n'
                       '  m["sender_chunk_builds"] = E.hip_chunk_builds;\n'
