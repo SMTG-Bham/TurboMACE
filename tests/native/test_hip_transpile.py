@@ -626,3 +626,66 @@ int main() {
 """)
     subprocess.run([compiler, "-std=c++20", "-pthread", str(source), "-o", str(exe)], check=True)
     subprocess.run([str(exe)], check=True, timeout=30)
+
+
+def test_unversioned_graph_rebuild_sizes_tiles_and_sender_chunks(tmp_path, translator):
+    """Run the host layout routines without a device. Only the list upload is replaced."""
+    from hip_generic_ops import _function
+
+    compiler = shutil.which(os.environ.get("CXX", "c++"))
+    if not compiler:
+        pytest.skip("requires a C++ compiler")
+    translator.generate(ROOT, tmp_path)
+    graph = (tmp_path / "hip_graph.hip").read_text()
+    impl = (tmp_path / "hip_engine_impl.cuh").read_text()
+    plan = (tmp_path / "hip_plan.hip").read_text()
+    offload = (tmp_path / "hip_offload.hip").read_text()
+    assert "tr > 0 ? graph_epoch : version" in plan
+    assert "h_nsnd_key[0] != graph_epoch" in offload
+    source = tmp_path / "layout.cpp"
+    exe = tmp_path / "layout"
+    source.write_text(r"""
+#include <algorithm>
+#include <cassert>
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <vector>
+struct Op { std::string tag; };
+template<class T> struct DBuf { T* p = nullptr; };
+struct Tile { int64_t n0, n1, so, ns, sp; };
+struct HipNativeEngineImpl {
+  int64_t version = -1, graph_epoch = 1, tile_max_edges = 0, active_tile_rows = 2;
+  int64_t tile_key[4] = {-1,-1,-1,-1}, chunk_key[2] = {-1,-1}, hip_chunk_builds = 0;
+  bool lazy_lists = true, geo_off = false;
+  std::vector<Tile> tiles;
+  std::vector<Op*> ops;
+  DBuf<int32_t> t_snodes, t_sedges, c_snodes, c_sedges;
+  DBuf<int64_t> t_sptr, c_sptr;
+  std::vector<int64_t> row_ptr_h = {0,1,3,4,5}, chunks;
+  struct { int64_t E = 5, N = 4; bool has_transpose = false; DBuf<int32_t> send_edges32; } g;
+  int64_t tile_cover() { return 4; }
+  void build_tiles();
+  void build_sender_lists(int64_t, const std::vector<int64_t>& offsets, std::vector<int64_t>& dest,
+                          DBuf<int32_t>, DBuf<int64_t>, DBuf<int32_t>, int64_t, const int32_t*) { dest = offsets; }
+  void build_sender_lists(int64_t, const std::vector<int64_t>&, std::vector<Tile>&,
+                          DBuf<int32_t>, DBuf<int64_t>, DBuf<int32_t>, int64_t) { assert(false); }
+""" + _function(impl, "  void build_chunks(") + r"""
+};
+bool conv_whole_all(const HipNativeEngineImpl&) { return false; }
+""" + _function(graph, "void HipNativeEngineImpl::build_tiles()") + r"""
+int main() {
+  HipNativeEngineImpl e;
+  e.build_tiles();
+  e.build_chunks(2);
+  e.build_chunks(2);
+  assert(e.tile_max_edges == 3 && e.chunks[1] == 3 && e.hip_chunk_builds == 1);
+  e.row_ptr_h = {0,0,0,2,5};
+  ++e.graph_epoch;
+  e.build_tiles();
+  e.build_chunks(2);
+  assert(e.tile_max_edges == 5 && e.chunks[1] == 0 && e.hip_chunk_builds == 2);
+}
+""")
+    subprocess.run([compiler, "-std=c++20", str(source), "-o", str(exe)], check=True)
+    subprocess.run([str(exe)], check=True)

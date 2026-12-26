@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Size GPU receiver tiles and pinned input caches from the latest topology, also when two unversioned graphs have the same atom and edge counts (#229, #232).
+
 - Expose experimental HIP tile geometry, per-system virial sums, narrow-value retention and input recomputation. The existing defaults remain in effect (#231, #232, #243, #245).
 
 - Add opt-in HIP convolution sender slabs for wave32 and wave64, receiver chunks and sender-list memory counters (#211, #221). Both need hardware qualification.

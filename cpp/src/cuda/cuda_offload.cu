@@ -199,9 +199,9 @@ int64_t host_available() {
 // regeneration) the largest tile's edge count bounds it; a counts-only graph regenerates them first.
 int64_t CudaEngineImpl::h_senders(int64_t R) {
   const int64_t NA = tile_cover(), N = g.N;
-  if (h_nsnd_key[0] != version || h_nsnd_key[1] != NA) {
+  if (h_nsnd_key[0] != graph_epoch || h_nsnd_key[1] != NA) {
     h_nsnd.clear();
-    h_nsnd_key[0] = version;
+    h_nsnd_key[0] = graph_epoch;
     h_nsnd_key[1] = NA;
   }
   if (auto it = h_nsnd.find(R); it != h_nsnd.end()) return it->second;
