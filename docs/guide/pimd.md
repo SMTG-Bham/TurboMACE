@@ -312,7 +312,9 @@ A nearly constant path can have high acceptance and poor sampling.
 
 The relation between the ratio and the splitting still assumes two
 thermally accessible levels. For a semiclassical comparison use
-`instanton_splitting(..., rigid_rotor=True)`.
+`instanton_splitting(..., rigid_rotor=True)`. The
+[ammonia example](https://github.com/SMTG-Bham/TurboMACE/blob/main/examples/pimd/ammonia_inversion.py)
+relaxes a minimum, reflects it and runs both methods with the same model.
 
 ## Stop fitting a noisy spectrum
 

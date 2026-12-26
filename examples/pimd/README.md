@@ -8,6 +8,7 @@ Runnable examples of `turbomace.pimd` (see the [path-integral MD guide](https://
 | `isotope_substitution.py` | H2O against D2O with isotope masses (same potential) |
 | `cayley_bcocb_water.py` | Larger timesteps: the default step, the Cayley step with the BCOCB splitting, and heavier hydrogens (`sampling_masses`), against BCOCB and Cayley at 0.25 fs; and RPMD correlation functions with the Cayley step |
 | `liquid_water.py` | Liquid-water qualification (#146): per-element kinetic energies, bead RDFs, D2O, convergence in P and timestep, throughput |
+| `ammonia_inversion.py` | Compare a J = 0 projected ring with a rigid-rotor instanton on the same potential (#1089). Supply `--model` with a trained N/H potential. |
 | `slab_hydrogen.py` | Hydrogen on a Cu(100) slab with its bottom layers fixed (`FixAtoms`, #527): the hydrogen's quantum kinetic energy parallel and perpendicular to the surface, and a restart from a checkpoint halfway. Needs a model of Cu and H (default MACE-MP-0 medium, `~/.cache/mace/MACE-MP-0_medium.tmace`) |
 | `eco_water.py` | Economised (Eco) against Trotter springs (#373): bead sweeps of liquid water's energies, bead spread and RDFs against a converged Trotter reference, with wall times |
 | `water_spectra.py` | TRPMD against classical power spectra of liquid water: the quantum red shift of the O-H stretch |
@@ -24,7 +25,7 @@ Runnable examples of `turbomace.pimd` (see the [path-integral MD guide](https://
 | `tepigs_water.py` | Te-PIGS centroid correction for water: writes the force-matching labels, then computes the spectrum with `--correction` ([guide](https://turbomace.readthedocs.io/en/latest/guide/pimd-coarse-graining.html)) |
 | `water_ti.py` | Takahashi-Imada reweighting of liquid water at P = 8 and 16 against plain P = 64, and the effective sample size of the weights against system size |
 
-They use MACE-OFF23 small from `~/.cache/mace/MACE-OFF23_small.tmace` by default (export one with
+Unless a model is specified above, the examples use MACE-OFF23 small from `~/.cache/mace/MACE-OFF23_small.tmace` by default (export one with
 `turbomace-export`, or pass `--model`), on the GPU when there is one. `--synthetic` swaps in a small random MACE
 model to check the workflow quickly. Its numbers mean nothing physically.
 
@@ -37,9 +38,27 @@ python examples/pimd/liquid_water.py --out liquid_water.json
 python examples/pimd/eco_water.py --out eco_water.json
 python examples/pimd/water_ti.py --out water_ti.json
 python examples/pimd/slab_hydrogen.py
+python examples/pimd/ammonia_inversion.py --model MODEL.tmace
 python examples/pimd/malonaldehyde_kie.py
 PLUMED_KERNEL=$PWD/.conda/plumed/lib/libplumedKernel.so python examples/pimd/umbrella_restart.py --run-dir /tmp/pt
 PLUMED_KERNEL=$PWD/.conda/plumed/lib/libplumedKernel.so python examples/pimd/plumed_passthrough.py --run-dir /tmp/angle
 ```
+
+For the ammonia comparison, use a trained potential with two stable
+pyramidal minima. The example uses fp64 and exact radial evaluation. It
+has no synthetic mode. To seed a colder instanton from a converged path,
+keep the same model and relaxed endpoints.
+
+```bash
+python examples/pimd/ammonia_inversion.py --model MODEL.tmace --temperature 100 \
+    --instanton-beads 24 --max-iter 1000 --save-path warm24.npy
+python examples/pimd/ammonia_inversion.py --model MODEL.tmace --temperature 70 \
+    --instanton-beads 48 --initial-path warm24.npy --instanton-tol 1e-6
+```
+
+The saved path initialises only the instanton. Vary the optimizer tolerance
+and check that the action and splitting have settled. For the rings, repeat
+with independent seeds, increase `--beads`, `--points` and `--replicas`, and
+check equilibration and sampling length. The short defaults show the workflow.
 
 The umbrella example needs PLUMED 2.10.2 (`build_tools/install_plumed.sh`).
