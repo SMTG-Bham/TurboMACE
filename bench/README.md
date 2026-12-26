@@ -1154,6 +1154,13 @@ centroids, every walker's evaluation and `update`, and the force on the device. 
 against the device `DistanceRestraint`, with passthrough inputs (where `PlumedBias` has them), PRINT at every step and
 a direct METAD. See the [15 December baseline](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/plumed-walkers-2026-12-15.md).
 
+Before timing, a separate context follows a different O–H path for each walker.
+It checks energy, force and strain on both sides of the restraint, every PRINT
+row and the first two METAD hills. It also checks the force after each deposit.
+`--check-only` runs the paths and writes their maximum errors without the timing
+loop. The [CPU checks](baselines/plumed-cpu-2026-12-26.md#independent-walker-paths)
+include the optional C++ context.
+
 `turbomace bench plumed-md --model MODEL.tmace` times a whole classical MD run with `MD.run(..., bias=PlumedBias(...))`
 against the same run unbiased, with one sync per step, and with a device `Hookean` restraint, for water boxes on CPU
 and CUDA (#853). See the [16 December baseline](baselines/plumed-md-2026-12-16.md).
@@ -1161,7 +1168,8 @@ and CUDA (#853). See the [16 December baseline](baselines/plumed-md-2026-12-16.m
 For PIMD supply `--beads 1 8 32`. The same box and first O–H pair are used throughout.
 Use `native` for the matching harmonic CV restraint in both drivers. The older
 `device` control uses a one-sided Hookean constraint in MD and a two-sided
-distance restraint in PIMD. Choose `plumed-cpp` for the compiled context.
+distance restraint in PIMD. Each row records the `distance_restraint` convention.
+Choose `plumed-cpp` for the compiled context.
 `print` writes every step, `sparse` every 100 steps. The `energy` input needs
 MD or a single bead. Compare checkpoint costs with the same PIMD command
 with and without `--checkpoint-interval 100`.
