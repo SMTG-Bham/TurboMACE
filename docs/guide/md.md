@@ -623,6 +623,12 @@ direct = gas.run(host, temperature=300, pressure=1.0, blocks=5000)
 print(direct.counts[1000:, 0].mean())  # molecules per cell after an illustrative burn-in
 ```
 
+To run an isotherm, use `pressure=[0.5, 1., 2.]` and optionally
+`exchange_interval=10`. All changed endpoints share one model batch per block.
+At each exchange the driver tries alternating pairs of neighbours in input
+order. For two pressures it tries the pair at every exchange. The columns of
+`counts` and `energies` stay with their pressures after exchanges.
+
 Pressure is in bar. For a nonideal reservoir, pass its fugacity in bar. The ideal
 activity times the cell volume is $pV/(k_B T)$. The driver subtracts the energy
 of an isolated guest per molecule in the acceptance test, using the same model

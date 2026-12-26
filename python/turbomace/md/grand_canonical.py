@@ -23,7 +23,9 @@ class GrandCanonicalResult:
     counts changed endpoints and ``accepted`` counts those kept, by pressure.
     ``model_calls`` counts batches submitted to the model, including the initial
     host and isolated guest reference if evaluated. ``evaluations`` counts
-    individual structures in those batches. ``seconds`` includes setup.
+    individual structures in those batches. ``exchange_attempts`` and
+    ``exchange_accepted`` count exchanges between adjacent columns. Counts
+    and energies are recorded after exchanges. ``seconds`` includes setup.
     """
 
     pressures: np.ndarray
@@ -32,6 +34,8 @@ class GrandCanonicalResult:
     structures: list
     proposed: np.ndarray
     accepted: np.ndarray
+    exchange_attempts: np.ndarray
+    exchange_accepted: np.ndarray
     model_calls: int
     evaluations: int
     gas_energy: float
@@ -163,8 +167,8 @@ class GrandCanonicalMonteCarlo:
 
     Parameters
     ----------
-    model : potential or path
-        Model with a batched ``compute`` method. Use the same energy terms in the
+    model : object or str
+        Model with a batched ``compute`` method or a file name. Use the same energy terms in the
         periodic system and the gas, including any dispersion correction.
     guest : ase.Atoms
         One isolated molecule in Å, with intact bonds across its coordinates.
@@ -199,7 +203,8 @@ class GrandCanonicalMonteCarlo:
             return evaluate([box.host, self.guest])
         return evaluate([box.host])[0], self.gas_energy
 
-    def run(self, host, *, temperature, pressure, blocks, steps=1, surrogate=None, shift=1.):
+    def run(self, host, *, temperature, pressure, blocks, steps=1, surrogate=None, shift=1.,
+            exchange_interval=None):
         """Start with an empty host and sample one state per block.
 
         Parameters
@@ -208,8 +213,9 @@ class GrandCanonicalMonteCarlo:
             Fixed, fully periodic host. The cell can be empty.
         temperature : float
             Temperature in K.
-        pressure : float
-            Ideal-gas pressure or fugacity in bar, strictly positive.
+        pressure : float or sequence of float
+            Positive ideal-gas pressures or fugacities in bar. All changed
+            endpoints in a block share a batched model call.
         blocks : int
             Number of observations, including rejections.
         steps : int, optional
@@ -222,6 +228,9 @@ class GrandCanonicalMonteCarlo:
             this argument gives direct Metropolis sampling.
         shift : float, optional
             Maximum translation per Cartesian component in Å.
+        exchange_interval : int, optional
+            Number of blocks between neighbour exchange attempts, alternating
+            disjoint pairs in input order. By default chains are independent.
 
         Returns
         -------
@@ -231,7 +240,14 @@ class GrandCanonicalMonteCarlo:
         start = time.perf_counter()
         box = _Box(host, self.guest)
         temperature = number("temperature", temperature)
-        pressures = np.array([number("pressure", pressure)])
+        pressures = np.atleast_1d(np.asarray(pressure, dtype=object))
+        if pressures.ndim != 1 or not len(pressures):
+            raise ValueError("pressure must be a scalar or a nonempty vector")
+        pressures = np.array([number("pressure", p) for p in pressures])
+        if exchange_interval is not None:
+            exchange_interval = count("exchange_interval", exchange_interval)
+            if len(pressures) < 2:
+                raise ValueError("exchange_interval requires at least two pressures")
         steps, blocks = count("steps", steps), count("blocks", blocks)
         shift = number("shift", shift)
         if surrogate is None and steps != 1:
@@ -247,6 +263,9 @@ class GrandCanonicalMonteCarlo:
         states = [_State(box.empty, host_energy, h0) for _ in pressures]
         proposed = np.zeros(len(states), dtype=np.int64)
         accepted = np.zeros_like(proposed)
+        exchange_attempts = np.zeros(len(states) - 1, dtype=np.int64)
+        exchange_accepted = np.zeros_like(exchange_attempts)
+        parity = 0
         counts = np.empty((blocks, len(states)), dtype=np.int64)
         energies = np.empty_like(counts, dtype=float)
         for b in range(blocks):
@@ -263,6 +282,16 @@ class GrandCanonicalMonteCarlo:
                 if _accept(log_ratio - beta * delta, rng):
                     states[i] = _State(xyz, energy, h)
                     accepted[i] += 1
+            if exchange_interval is not None and (b + 1) % exchange_interval == 0:
+                # At fixed T, all energies and factorials cancel in a pair exchange.
+                for i in range(parity, len(states) - 1, 2):
+                    exchange_attempts[i] += 1
+                    dn = len(states[i].xyz) - len(states[i + 1].xyz)
+                    if _accept(dn * (log_activity[i + 1] - log_activity[i]), rng):
+                        states[i], states[i + 1] = states[i + 1], states[i]
+                        exchange_accepted[i] += 1
+                if len(states) > 2:
+                    parity ^= 1
             for i, state in enumerate(states):
                 counts[b, i], energies[b, i] = len(state.xyz), state.energy
         structures = []
@@ -271,4 +300,5 @@ class GrandCanonicalMonteCarlo:
             atoms.calc = SinglePointCalculator(atoms, energy=state.energy)
             structures.append(atoms)
         return GrandCanonicalResult(pressures, counts, energies, structures, proposed, accepted,
-                                    evaluate.calls, evaluate.evaluations, float(gas), time.perf_counter() - start)
+                                    exchange_attempts, exchange_accepted, evaluate.calls, evaluate.evaluations,
+                                    float(gas), time.perf_counter() - start)

@@ -148,3 +148,41 @@ def test_rejects_invalid_gas_or_settings():
     for key, value in [("temperature", 0), ("pressure", -1), ("shift", np.nan), ("blocks", True)]:
         with pytest.raises(ValueError, match=key):
             driver.run(box(), **{**opts, key: value})
+
+
+def test_pressure_replicas_exchange_and_keep_their_ideal_gas_laws():
+    """Three 4,800-observation chains at three fugacities. Means and variances
+    must match the independent Poisson targets within five batch errors.
+    """
+    target = np.array([.6, 1.8, 4.])
+    host = box()
+    values = []
+    for seed in range(3):
+        model = Gas()
+        driver = GrandCanonicalMonteCarlo(model, Atoms("H"), seed=seed)
+        r = driver.run(host, temperature=300., pressure=bar(host, target), blocks=5000,
+                       exchange_interval=2, surrogate=lambda x: -.009 * len(x), steps=3)
+        assert r.model_calls == len(model.batches) <= 5001
+        assert max(model.batches) == 3
+        np.testing.assert_array_equal(r.exchange_attempts, [1250, 1250])
+        assert (r.exchange_accepted > 0).all() and (r.exchange_accepted < r.exchange_attempts).all()
+        np.testing.assert_array_equal(r.energies, -3.5 * r.counts - 5.5)
+        np.testing.assert_array_equal([len(s) for s in r.structures], 1 + r.counts[-1])
+        n = r.counts[200:]
+        values.append(np.column_stack((n, (n - target)**2)))
+    mean, error = _batch_stats(np.concatenate(values))
+    assert (np.abs(mean - np.tile(target, 2)) < 5 * error).all(), (mean, error)
+
+
+def test_exchange_schedule_and_validation():
+    driver = GrandCanonicalMonteCarlo(Gas(), Atoms("H"))
+    opts = dict(temperature=300., blocks=15, exchange_interval=3)
+    r = driver.run(box(), pressure=[1., 1.], **opts)
+    assert r.exchange_attempts[0] == r.exchange_accepted[0] == 5
+    r = driver.run(box(), pressure=[.1, 1., 10.], **{**opts, "exchange_interval": None})
+    assert not r.exchange_attempts.any()
+    for pressure in (1., [], [[2.]], [1., np.inf], [1., -1.]):
+        with pytest.raises(ValueError, match="pressure"):
+            driver.run(box(), pressure=pressure, **opts)
+    with pytest.raises(ValueError, match="exchange_interval"):
+        driver.run(box(), pressure=[1., 2.], **{**opts, "exchange_interval": 0})
