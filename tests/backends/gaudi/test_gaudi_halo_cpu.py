@@ -113,3 +113,117 @@ def test_unsupported_shapes_stay_on_host_before_any_launch(rt, columns, channels
     for reverse in (False, True):
         assert not halo.move(model, "input", None, reverse)
     assert not model.buf
+
+
+@pytest.mark.parametrize("dims", [(2, 1, 1), (2, 2, 1)])
+def test_domain_system_routes_owner_rows_and_ghost_gradients(rt, monkeypatch, dims):
+    """Actual DomainSystem graphs and kernels, with messages copied between CPU threads."""
+    import threading
+
+    import torch
+    from ase import Atoms
+
+    from support.thread_comm import run_ok
+    from turbomace.domain_decomposition import DistributedAtoms, DomainSystem, Grid
+    from turbomace.gaudi import hccl
+
+    class Wire:
+        def __init__(self, runtime, comm):
+            self.comm = comm
+            self.count = self.builds = 0
+            self.closed = False
+
+        def configure(self, send_rank, recv_rank, send_off, recv_off):
+            self.send = send_rank, send_off
+            self.recv = recv_rank, recv_off
+            self.builds += 1
+
+        def exchange(self, backward, width, send, recv):
+            def pieces(buf, side):
+                peers, off = side
+                t = torch.from_numpy(buf)
+                return [t[i * width:j * width] for i, j in zip(off, off[1:])], peers
+
+            a, b = (self.recv, self.send) if backward else (self.send, self.recv)
+            self.comm.exchange(*pieces(send, a), *pieces(recv, b))
+            self.count += 1
+
+        def close(self):
+            self.closed = True
+
+    monkeypatch.setattr(hccl, "HcclHalo", Wire)
+    # The CPU intrinsics share their emulated launch dimensions.
+    lock, launch = threading.Lock(), rt.launch
+
+    def serial(*args):
+        with lock:
+            launch(*args)
+
+    monkeypatch.setattr(rt, "launch", serial)
+    at = Atoms("C100", scaled_positions=np.random.default_rng(42).uniform(size=(100, 3)),
+               cell=[11., 12., 9.], pbc=True)
+    ranks = int(np.prod(dims))
+
+    def rank_main(rank, comm):
+        grid = Grid(at.cell.array, ranks, 3.2, dims=dims)
+        local = DistributedAtoms.from_replicated(at, grid, rank, "cpu")
+        engine = GaudiModel.__new__(GaudiModel)
+        engine.rt, engine.buf, engine._node_sel, engine.dispersion = rt, _Buffers(), None, None
+        engine.bmeta, engine.steps, engine.species_vals = {"input": [(64, 0), (64, 1)]}, [("conv", 0, 0, "input")], ()
+        model = SimpleNamespace(engine=engine, device="hpu", r_max=3.2, species_of=np.asarray,
+                                prepare_graph=lambda *a: None)
+        dom = DomainSystem(model, local, comm, halo_transport="hccl", halo_buffer_mb=.04)
+        wire = dom._hccl
+
+        def compute(pos, *args, **kwargs):
+            n = len(pos)
+            engine.g = {"N": n}
+            perm = np.random.default_rng(rank).permutation(n)
+            engine._halo_rows = engine._halo_device_rows(perm)
+            data = np.zeros(engine._size("input"), np.float32)
+            ids = np.r_[local.ids.numpy(), dom.ghost_ids.numpy()]
+            values = (ids[:, None] * 512 + np.arange(256)[None, :]).astype(np.float32)
+            values = values[perm]
+            slices = [(0, 64), (64, 256)]
+            blocks = engine._halo_blocks("input", data)
+            for block, (i, j) in zip(blocks, slices):
+                view = block.reshape(n, -1)
+                view[perm < len(local)] = values[perm < len(local), i:j]
+            engine._halo_forward("input", data)
+            for block, (i, j) in zip(blocks, slices):
+                np.testing.assert_array_equal(block.reshape(n, -1), values[:, i:j])
+            engine._halo_backward("input", data)
+            counts = np.bincount(dom._send_idx.numpy(), minlength=len(local))
+            factors = np.r_[counts + 1, np.zeros(dom.n_gh)][perm]
+            for block, (i, j) in zip(blocks, slices):
+                np.testing.assert_array_equal(block.reshape(n, -1), factors[:, None] * values[:, i:j])
+            return {"node_energy": torch.ones(n, dtype=torch.float64)}
+
+        model.compute_torch = compute
+        try:
+            for _ in range(2):
+                dom.build()
+                assert dom.compute(forces=False, stress=False)["energy"] == len(at)
+                assert engine._halo is None
+            assert wire.builds == 2 and wire.count >= 8
+        finally:
+            dom.close()
+        assert wire.closed and dom._hccl is None
+        dom.close()
+        return wire.count
+
+    assert len(set(run_ok(ranks, rank_main))) == 1
+
+
+def test_ranks_reject_mismatched_transports_before_initialisation():
+    from support.thread_comm import run_ranks
+    from turbomace.domain_decomposition import DomainSystem, Grid
+
+    def rank_main(rank, comm):
+        model = SimpleNamespace(device="hpu", engine=SimpleNamespace(halo_host=True))
+        grid = Grid(np.eye(3) * 12., 2, 3.)
+        DomainSystem(model, SimpleNamespace(grid=grid), comm, halo_transport="hccl" if rank else "host")
+
+    _, errors = run_ranks(2, rank_main)
+    assert set(errors) == {0, 1}
+    assert all(isinstance(e, ValueError) and "agree" in str(e) for e in errors.values())
