@@ -107,6 +107,17 @@ def assess_energies(report, tolerance, walker_sem=False):
                 fastest_measured=fastest)
 
 
+def timing_identity(model):
+    """Keep per-case provenance when a sweep resumes or acquires more bead counts."""
+    from turbomace import _core
+
+    build = json.loads(_core.build_info_json)
+    device = torch.cuda.get_device_properties(model.device) if model.is_cuda else None
+    return dict(build={k: build.get(k) for k in ("version", "commit", "dirty", "cuda_toolkit", "compiler")},
+                device_uuid=str(getattr(device, "uuid", "") or ""), torch=str(torch.__version__),
+                driver_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
+
+
 def main():
     p = parser(__doc__.splitlines()[0], steps=0)
     p.add_argument("--structure", type=Path, help="prepared periodic water or ice (any ASE-readable format)")
@@ -245,11 +256,15 @@ def sweep(args, p):
         box = water_box(model, args.molecules, T, equilibration=args.equil_steps)
     if not args.independent_boxes:
         starts = [box] * args.walkers
+    if len(starts) != args.walkers:
+        p.error("the saved sweep has a different number of generated boxes")
     for start in {id(start): start for start in starts}.values():
         start.set_momenta(None)
     O, H = np.flatnonzero(box.numbers == 8), np.flatnonzero(box.numbers == 1)
     edges = np.linspace(0.0, water_rdf_radius(box.cell), 201)
     nmol = len(O)
+
+    identity = timing_identity(model)
 
     def run(beads, scheme, role, fit=None):
         case_id = ("reference", "trotter", "eco", "suzuki-chin", "piglet").index(role)
@@ -294,7 +309,7 @@ def sweep(args, p):
         logs = [r.log[:len(grid)][keep] for r in res]
         setup = None if resumed else setup_end - t0
         out = {"beads": beads, "scheme": scheme, "seed": seed, "wall_s": None if resumed else wall, "setup_s": setup,
-               "resumed_trajectory": resumed, "samples": samples, "sample_interval": every,
+               "resumed_trajectory": resumed, "samples": samples, "sample_interval": every, "timing_identity": identity,
                "propagation_s": None if resumed else wall - setup,
                "ms_per_step": None if resumed else 1000 * (wall - setup) / steps,
                "torch_peak_bytes": torch.cuda.max_memory_allocated(model.device) if model.is_cuda else None}
