@@ -64,6 +64,53 @@ def test_wham_takes_a_temperature():
     np.testing.assert_allclose(F, pmf.free_energy, rtol=0, atol=1e-12)
 
 
+def test_counted_mbar_matches_expanding_samples():
+    u = np.random.default_rng(14).normal(size=(4, 6))
+    counts = np.array([1, 4, 0, 3, 2, 1])
+    N = np.array([0, 5, 4, 2])
+    f, logw = mbar(u, N, counts=counts)
+    expanded, logs = mbar(u.repeat(counts, axis=1), N)
+    np.testing.assert_allclose(f, expanded, atol=1e-12)
+    assert f[0] == 0 and np.isneginf(logw[2])
+    totals = np.bincount(np.arange(len(counts)).repeat(counts), weights=np.exp(logs))
+    np.testing.assert_allclose(np.exp(logw), totals, atol=1e-12)
+    scaled = mbar(u, N / 2, counts=counts / 2)
+    np.testing.assert_allclose(scaled[0], f, atol=1e-12)
+    np.testing.assert_allclose(scaled[1], logw, atol=1e-12)
+    for invalid in (counts[:-1], -counts, counts + 1, counts * np.nan):
+        with pytest.raises(ValueError, match="counts"):
+            mbar(u, N, counts=invalid)
+
+
+def test_wham_matches_weighted_histogram_with_empty_bins():
+    from turbomace.pimd.analysis import wham
+
+    x = [[0.1, 0.2, 0.5, 1.4, 3.2], [0.3, 1.2, 1.4, 3.8, 4.0]]
+    edges = [0, 1, 2, 3, 4]
+    bias = harmonic_bias([0.8, 1.2], .03)
+    grid, profile, f = wham(x, bias, T, edges, g_k=[1, 2])
+    counts = np.array([3.5, 2., 0., 2.])
+    fw, lw = mbar(bias(grid) / KT, [5, 2.5], counts=counts)
+    np.testing.assert_allclose(fw, f, atol=1e-9)
+    assert np.isnan(profile[2])
+    used = counts > 0
+    np.testing.assert_allclose(profile[used], KT * (lw.max() - lw[used]), atol=1e-10)
+    with pytest.raises(ValueError, match="g_k"):
+        wham(x, bias, T, edges, g_k=[1, 0])
+
+
+def test_solvers_warn_on_unconverged_output():
+    from turbomace._warn import TurboMACEWarning
+    from turbomace.pimd.analysis import wham
+
+    bias = harmonic_bias([0., .3], 2.)
+    x = [[0., .1, .18], [.2, .23, .35]]
+    with pytest.warns(TurboMACEWarning, match="did not converge"):
+        mbar(bias(np.concatenate(x)) / KT, [3, 3], max_iter=0)
+    with pytest.warns(TurboMACEWarning, match="did not converge"):
+        wham(x, bias, T, np.linspace(0., .4, 11), max_iter=0)
+
+
 def test_mbar_reproduces_known_window_free_energies():
     """Harmonic windows on a flat landscape have analytic free energies: f_k equal for unconfined windows."""
     centres = np.array([0.0, 0.15, 0.3])

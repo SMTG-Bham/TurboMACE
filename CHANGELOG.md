@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- WHAM uses counted MBAR Newton updates. `mbar` accepts fractional column counts and warns
+  when the solver stops before convergence. WHAM now accounts for uneven bin widths (#1087).
+
 - Coordinate PLUMED GREX setup failures before collective initialisation and test
   four-rank exchange restarts across an attempted swap (#856).
 

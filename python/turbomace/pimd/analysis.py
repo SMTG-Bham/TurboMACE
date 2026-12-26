@@ -11,10 +11,15 @@ ring-polymer centroids is a centroid PMF.
 from __future__ import annotations
 
 import json
+import warnings
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
+
+from .. import units
+from .._validation import number
+from .._warn import TurboMACEWarning
 
 __all__ = ["PMF", "free_energy_profile", "harmonic_bias", "mbar", "overlap_matrix", "read_colvar", "wham"]
 
@@ -73,61 +78,103 @@ def harmonic_bias(centres, kappas):
     return bias
 
 
-def mbar(u_kn, N_k, tol: float = 1e-10, max_iter: int = 200):
-    """Reduced free energies ``f_k`` (``f_0 = 0``) of the MBAR equations (Shirts and Chodera, J. Chem. Phys. 129,
-    124105 (2008), eq. 11) and the log weights ``log w_n`` of every sample in the unbiased state.
+def mbar(u_kn, N_k, tol: float = 1e-10, max_iter: int = 200, *, counts=None):
+    """Solve the MBAR equations by damped Newton steps after a self-consistent warm start.
 
-    ``u_kn[k, n]``: reduced bias of sample ``n`` (pooled over windows) in window ``k``; ``N_k``: samples per window.
-    Solved by Newton's method on the convex objective ``sum_n ln sum_k N_k exp(f_k - u_kn) - sum_k N_k f_k``
-    (its gradient vanishes exactly at the MBAR equations), with a backtracking line search, starting from a few
-    self-consistent iterations."""
+    Parameters
+    ----------
+    u_kn : array_like
+        Reduced bias of each pooled sample in every window, shape (windows, samples).
+    N_k : array_like
+        Number of samples in each window. Windows with zero samples are reweighted after fitting.
+    tol : float, optional
+        Relative tolerance on the likelihood gradient (default 1e-10).
+    max_iter : int, optional
+        Newton iteration limit after ten warm-up updates. Warn on an unconverged result.
+    counts : array_like, optional
+        Multiplicity of each column (default one). Non-negative fractional counts are
+        allowed. The total must match the sum of ``N_k``.
+
+    Returns
+    -------
+    f_k, logw : numpy.ndarray
+        Reduced window free energies (first window zero) and log weights in the unbiased
+        state. Each weight includes its column's multiplicity. A zero count gives minus infinity.
+
+    Notes
+    -----
+    Shirts and Chodera, J. Chem. Phys. 129, 124105 (2008), eq. 11. The objective is
+    ``sum_n counts_n ln sum_k N_k exp(f_k - u_kn) - sum_k N_k f_k``.
+    """
     u = np.asarray(u_kn, dtype=np.float64)
     N = np.asarray(N_k, dtype=np.float64)
-    keep = np.nonzero(N > 0)[0]
+    if u.ndim != 2 or N.shape != (len(u),) or not np.isfinite(u).all():
+        raise ValueError("u_kn must be a finite matrix with one row per window in N_k")
+    if not np.isfinite(N).all() or np.any(N < 0) or not np.any(N > 0):
+        raise ValueError("N_k must be non-negative and finite with at least one sampled window")
+    tol = number("tol", tol)
+    max_iter = number("max_iter", max_iter, integer=True, positive=False, minimum=0)
+    n = u.shape[1]
+    if counts is None:
+        mult, log_mult, total = 1., 0., n
+    else:
+        mult = np.asarray(counts, dtype=np.float64)
+        if mult.shape != (n,) or not np.isfinite(mult).all() or np.any(mult < 0):
+            raise ValueError("counts must be finite and non-negative with one entry per column")
+        log_mult = np.log(mult, where=mult > 0, out=np.full(n, -np.inf))
+        total = mult.sum()
+    if not np.isclose(total, N.sum(), rtol=1e-12, atol=0.):
+        raise ValueError("the sum of counts must match the sum of N_k")
+    keep = N > 0
     uk, Nk = u[keep], N[keep]
     logN = np.log(Nk)
 
-    def parts(f):
-        a = (logN + f)[:, None] - uk
-        logd = _logsumexp(a, axis=0)
-        return np.exp(a - logd[None, :]), logd
+    def denominator(f):
+        return _logsumexp((logN + f)[:, None] - uk, axis=0)
 
     def objective(f):
-        return np.sum(_logsumexp((logN + f)[:, None] - uk, axis=0)) - np.dot(Nk, f)
+        return np.sum(mult * denominator(f)) - np.dot(Nk, f)
 
-    if len(keep) == 1:
-        # One sampled window fixes its own gauge; the remaining states only need reweighting.
-        logd = logN[0] - uk[0]
-        return -_logsumexp(-u - logd, axis=1), -logd
-    f = np.zeros(len(keep))
-    for _ in range(10):  # self-consistent warm start
-        _, logd = parts(f)
-        f = -_logsumexp(-uk - logd[None, :], axis=1)
-        f -= f[0]
-    for _ in range(max_iter):
-        w, _ = parts(f)
-        grad = w.sum(1) - Nk
-        if np.max(np.abs(grad[1:] / Nk[1:])) < tol:
-            break
-        H = np.diag(w.sum(1)) - w @ w.T
-        step = np.zeros_like(f)
-        try:
-            step[1:] = -np.linalg.solve(H[1:, 1:], grad[1:])
-        except np.linalg.LinAlgError:  # windows that share no samples' weight: the least-squares step
-            step[1:] = -np.linalg.lstsq(H[1:, 1:], grad[1:], rcond=None)[0]
-        if not np.isfinite(step).all():
-            break
-        a0, t = objective(f), 1.0
-        while objective(f + t * step) > a0 + 1e-4 * t * np.dot(grad, step) and t > 1e-8:
-            t *= 0.5
-        f = f + t * step
-    out = np.zeros(u.shape[0])
+    f = np.zeros(len(Nk))
+    if len(Nk) > 1:
+        for _ in range(10):
+            f = -_logsumexp(log_mult - uk - denominator(f), axis=1)
+            f -= f[0]
+        for iteration in range(max_iter + 1):
+            w = np.exp((logN + f)[:, None] - uk - denominator(f))
+            weighted = w if counts is None else w * mult
+            sums = weighted.sum(1)
+            grad = sums - Nk
+            residual = np.max(np.abs(grad / Nk))
+            if residual < tol or iteration == max_iter:
+                break
+            H = np.diag(sums) - weighted @ w.T
+            step = np.zeros_like(f)
+            try:
+                step[1:] = -np.linalg.solve(H[1:, 1:], grad[1:])
+            except np.linalg.LinAlgError:
+                step[1:] = -np.linalg.lstsq(H[1:, 1:], grad[1:], rcond=None)[0]
+            if not np.isfinite(step).all() or not np.any(step):
+                break
+            a0, t = objective(f), 1.
+            # Close to the optimum a Newton improvement can be below objective roundoff.
+            slack = 8 * np.finfo(float).eps * max(abs(a0), total)
+            slope = 1e-4 * np.dot(grad, step)
+            while t > 1e-8 and objective(f + t * step) > a0 + t * slope + slack:
+                t *= 0.5
+            if t <= 1e-8:
+                break
+            f += t * step
+        if not residual < tol:
+            warnings.warn(f"MBAR did not converge after {iteration} Newton steps "
+                          f"(relative residual {residual:.3g}, tolerance {tol:g}). Check window overlap.",
+                          TurboMACEWarning, stacklevel=2)
+    logw = log_mult - denominator(f)
+    out = np.empty(len(N))
     out[keep] = f
-    others = np.setdiff1d(np.arange(u.shape[0]), keep)
-    _, logd = parts(f)
-    if len(others):  # states without samples: f_k from the pooled weights
-        out[others] = -_logsumexp(-u[others] - logd[None, :], axis=1)
-    return out, -logd
+    if not keep.all():
+        out[~keep] = -_logsumexp(logw - u[~keep], axis=1)
+    return out - out[0], logw + out[0]
 
 
 def overlap_matrix(u_kn, N_k, f_k):
@@ -142,37 +189,45 @@ def overlap_matrix(u_kn, N_k, f_k):
     return W @ (W.T * N[None, :])
 
 
-def wham(x_k, bias, temperature: float, bins, g_k=None, tol: float = 1e-12, max_iter: int = 100000):
-    """Histogram WHAM (Kumar et al., J. Comput. Chem. 13, 1011 (1992)): ``(bin centres, F(x) (eV, min 0, NaN where
-    empty), f_k)``.
-
-    ``x_k``: CV samples per window; ``bias(x)`` the bias energies ``[K, len(x)]`` (eV); ``temperature`` in K, as
-    in :func:`free_energy_profile`; ``g_k`` statistical inefficiencies (counts are divided by them)."""
-    from .. import units
-
-    kT = units.kB * float(temperature)
-    edges = np.asarray(bins, dtype=np.float64)
+def _histogram(x_k, bias, kT, edges, g_k=None):
+    g = np.ones(len(x_k)) if g_k is None else np.asarray(g_k, dtype=np.float64)
+    if g.shape != (len(x_k),) or not np.isfinite(g).all() or np.any(g <= 0):
+        raise ValueError("g_k needs a positive, finite inefficiency for each window")
+    hist = np.array([np.histogram(x, edges)[0] for x in x_k], dtype=np.float64) / g[:, None]
     centres = 0.5 * (edges[1:] + edges[:-1])
-    K = len(x_k)
-    g = np.ones(K) if g_k is None else np.asarray(g_k, dtype=np.float64)
-    n_kb = np.array([np.histogram(x, edges)[0] for x in x_k], dtype=np.float64) / g[:, None]
-    N_k = n_kb.sum(1)
-    u_kb = bias(centres) / kT
-    num = n_kb.sum(0)
-    f = np.zeros(K)
-    logN = np.log(np.where(N_k > 0, N_k, 1.0))
-    for _ in range(max_iter):
-        logp = np.where(num > 0, np.log(np.where(num > 0, num, 1.0)), -np.inf) - \
-            _logsumexp((logN + f)[N_k > 0][:, None] - u_kb[N_k > 0], axis=0)
-        f_new = -_logsumexp(logp[None, :] - u_kb, axis=1)
-        f_new -= f_new[0]
-        if np.max(np.abs(f_new - f)) < tol:
-            f = f_new
-            break
-        f = f_new
-    F = -kT * logp
-    F = np.where(np.isfinite(F), F - np.nanmin(np.where(np.isfinite(F), F, np.nan)), np.nan)
-    return centres, F, f
+    return bias(centres) / kT, hist.sum(1), hist.sum(0)
+
+
+def _free_energy(logp, edges, kT):
+    F = kT * (np.log(np.diff(edges)) - logp)
+    occupied = np.isfinite(F)
+    if not occupied.any():
+        raise ValueError("no samples in the requested bins")
+    return np.where(occupied, F - F[occupied].min(), np.nan)
+
+
+def wham(x_k, bias, temperature: float, bins, g_k=None, tol: float = 1e-12, max_iter: int = 200):
+    """Histogram WHAM (Kumar et al., J. Comput. Chem. 13, 1011 (1992)) using counted MBAR.
+
+    ``x_k`` holds CV samples per window. ``bias(x)`` gives the bias energies in eV and ``temperature``
+    is in K. Divide each window's histogram by its statistical inefficiency in ``g_k`` if given.
+    The tolerance and Newton step limit are those of :func:`mbar`. Returns bin centres, the
+    free energy density profile (eV, minimum zero, NaN for empty bins) and reduced window energies.
+    """
+    kT = units.kB * number("temperature", temperature)
+    edges = _edges(bins)
+    u, N, counts = _histogram(x_k, bias, kT, edges, g_k)
+    if not counts.any():
+        raise ValueError("no samples in the requested bins")
+    f, logp = mbar(u, N, tol, max_iter, counts=counts)
+    return 0.5 * (edges[1:] + edges[:-1]), _free_energy(logp, edges, kT), f
+
+
+def _edges(bins):
+    edges = np.asarray(bins, dtype=np.float64)
+    if edges.ndim != 1 or len(edges) < 2 or not np.isfinite(edges).all() or np.any(np.diff(edges) <= 0):
+        raise ValueError("bins must be finite, strictly increasing edges")
+    return edges
 
 
 @dataclass
@@ -257,7 +312,6 @@ def free_energy_profile(x_k, bias, temperature: float, bins=50, method: str = "m
     into groups that do not overlap at all (their relative free energies are then undetermined); weak overlap is
     left to the caller to judge from ``PMF.overlap``."""
     from .statistics import statistical_inefficiency
-    from .. import units
 
     if method not in ("mbar", "wham"):
         raise ValueError(f"method must be 'mbar' or 'wham', got {method!r}")
