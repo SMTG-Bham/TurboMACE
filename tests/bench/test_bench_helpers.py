@@ -378,3 +378,72 @@ def test_molecular_umbrella_checks_packed_prefix_and_common_grid(tmp_path, capsy
     assert max(prefix["max_difference"].values()) < 1e-9
     assert first["seed"] != second["seed"] and first["grid"] == second["grid"]
     assert comparison["common_bins"] > 0 and comparison["rms_from_first_mev"][0] > 0
+
+
+@pytest.mark.parametrize("count,exchange", [(1, 0), (3, 2)])
+def test_pimd_timing_shares_one_ring_and_checks_every_repeat(monkeypatch, count, exchange):
+    import torch
+    from ase.build import molecule
+
+    from bench import pimd_multi_gpu as bench
+    from support.pimd_helpers import HarmonicTrap
+    from turbomace.multi_gpu import MultiGPU
+
+    models = [HarmonicTrap(.5), HarmonicTrap(.5)]
+    devices = ["cuda:0", "cuda:1"]
+    for device, model in zip(devices, models):
+        model.device = device
+    monkeypatch.setattr(bench, "_sync_all", lambda devices: None)
+    monkeypatch.setattr(bench, "_engine_bytes", lambda model: 12)
+    monkeypatch.setattr(bench, "usable_boxes", lambda *a: [molecule("H2O") for _ in range(count)])
+    monkeypatch.setattr(torch.cuda, "max_memory_allocated", lambda d: 21)
+    monkeypatch.setattr(torch.cuda, "reset_peak_memory_stats", lambda d: None)
+    pool = MultiGPU(models)
+    result = bench.run_case(HarmonicTrap(.5), pool, devices, 1, 5, count, 6, 2, 2, 1.,
+                            split_beads=True, exchange_interval=exchange)
+    assert result["split_beads"] and result["beads_per_device"] == [3, 2]
+    assert result["exchange_counts_match"] and result["max_bead_error_angstrom"] < 1.e-12
+    assert result["pool"]["peak_torch_bytes"] == {d: 21 for d in devices}
+    assert result["kinetic_cv_max_rel_diff"] < 1.e-12 and result["speedup"] > 0
+    assert all(m.batch_atoms for m in models)
+
+
+def test_mode_products_check_both_directions_and_single_walkers(tmp_path):
+    import json
+    from bench.pimd import main
+
+    path = tmp_path / "probe" / "products.json"
+    main(["products", "--atoms", "3", "7", "--beads", "4", "--walkers", "5", "--repeat", "2",
+          "--output", str(path)])
+    data = json.loads(path.read_text())
+    assert data["meta"]["device"] == "cpu"
+    assert len(data["rows"]) == 4
+    assert {r["direction"] for r in data["rows"]} == {"to_modes", "from_modes"}
+    for row in data["rows"]:
+        assert row["loop_us"] > 0 and row["bmm_us"] > 0 and row["max_abs"] < 1.e-12
+        for field in ("loop_vs_alone", "bmm_vs_loop", "bmm_vs_alone"):
+            assert 0 <= row[field] <= 3 * row["atoms"] * 4 * 5
+    with pytest.raises(SystemExit):
+        main(["products", "--atoms", "0"])
+
+
+def test_pimd_timing_includes_all_walkers_and_equal_classical_work(monkeypatch):
+    from ase.build import molecule
+
+    from bench import pimd as bench
+    from support.pimd_helpers import HarmonicTrap
+
+    monkeypatch.setattr(bench, "water_box", lambda n: molecule("H2O"))
+    model = HarmonicTrap(.4)
+    result = bench.run_case(model, 1, 4, 4, "cpu", False, 2, walkers=3, repeat=2,
+                            mode_state=True, combine_thermostat=True)
+    assert result["bead_atoms"] == 36 and result["walkers"] == 3
+    assert result["mode_state"] and result["combine_thermostat"]
+    assert len(result["wall_s"]) == len(result["classical_wall_s"]) == 2
+    assert result["bead_atom_steps_per_s"] == pytest.approx(36 * 4 / min(result["wall_s"]))
+    assert result["stage_ms_per_step"]["propagation"] > 0
+    assert all(b == 36 for b in model.batch_atoms)
+    with pytest.raises(ValueError, match="combine_thermostat"):
+        bench.run_case(model, 1, 2, 4, "cpu", False, 1, combine_thermostat=True)
+    with pytest.raises(ValueError, match="PLUMED"):
+        bench.run_case(model, 1, 2, 4, "cpu", True, 1, walkers=3)

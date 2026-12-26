@@ -22,14 +22,14 @@ def bath(P, temp):
     return PIGLET(A, C, temp)
 
 
-@pytest.mark.parametrize("P", [1, 4])
-def test_gle_checkpoint_and_batch(tmp_path, monkeypatch, P):
+@pytest.mark.parametrize("P,mode_state", [(1, False), (4, False), (4, True)])
+def test_gle_checkpoint_and_batch(tmp_path, monkeypatch, P, mode_state):
     monkeypatch.setenv("TM_PIMD_SYNC", "4")
     T = 300
     thermostat = bath(P, T)
     atom = Atoms("H", positions=[[0.2, 0, 0]])
     options = dict(beads=P, thermostat=thermostat, temperature=T, timestep=0.2, log_interval=1,
-                   seed=5, structure_ids=[8], steps=8, skin=0.0001)
+                   seed=5, structure_ids=[8], steps=8, skin=0.0001, mode_state=mode_state)
     full, = pimd([atom], HarmonicTrap(0.4), **options)
     pair = pimd([atom, atom], HarmonicTrap(0.4), **dict(options, structure_ids=[7, 8]))[1]
     cp = tmp_path / "restart"

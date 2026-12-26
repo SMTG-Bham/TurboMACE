@@ -226,7 +226,12 @@ class MultiGPU:
 
         Takes the options of :func:`turbomace.pimd.pimd`. Walker IDs, temperatures, isotope masses, distance
         restraints and PLUMED inputs follow each structure. Callbacks run in each device's thread with global
-        indices. Independent exchange groups stay intact on their assigned devices. Checkpoints live under ``checkpoint_dir/cuda_N`` and record the device assignment for restart.
+        indices. Independent exchange groups stay intact on their assigned devices. Checkpoints live under
+        ``checkpoint_dir/cuda_N`` and record the device assignment for restart.
+
+        With ``split_beads=True`` the pool shares each walker's bead forces across devices instead. One ring
+        or a single exchange group can use several GPUs. Biases, exchange and checkpoints follow the ordinary
+        single-device layout on the first device. Only that device reports aggregate statistics.
         """
         from .pimd.parallel import run
 

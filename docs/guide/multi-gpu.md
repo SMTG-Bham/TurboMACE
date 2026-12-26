@@ -35,6 +35,34 @@ runs = dynamics.run(structures, steps=1000, temperature=300)
 
 Each result list is in input order. A per-structure `temperature` list and per-structure constraints follow their structures to the device. `noise="hash"` draws the thermostat noise from the seed, atom and step, so a run does not depend on how the batch is split. An MD `callback` runs in each device's worker thread. With `return_stats=True`, the statistics come back as a dictionary keyed by device.
 
-For [path-integral molecular dynamics](pimd.md), pass `multi` as the model or call `multi.pimd(structures, beads=16, ...)`. Each walker keeps its beads and checkpoint on one device, and a replica-exchange group stays on one device. Give the exchange groups as indices into the full input list.
+For [path-integral molecular dynamics](pimd.md), pass `multi` as the model or call `multi.pimd(structures, beads=16, ...)`. By default each walker keeps its beads and checkpoint on one device, and a replica-exchange group stays on one device. Give the exchange groups as indices into the full input list.
+
+### Share one ring across GPUs
+
+For a long path or a single exchange ladder, use `split_beads=True`.
+
+```python
+ring, stats = multi.pimd(structures[0], beads=32, steps=500, temperature=300,
+                         split_beads=True, checkpoint_dir="ring", return_stats=True)
+print(stats["cuda:0"].force_batches)
+```
+
+The first device advances all paths, evaluates the bias and decides
+exchanges. It sends contiguous bead ranges to the other devices and
+collects their forces, energies and any strain derivatives. Each range
+contains the same walkers, so the atom counts are balanced to within one
+bead. `max_atoms` still limits individual force calls on each GPU. Extra
+devices beyond the number of beads are idle.
+
+The first device reports aggregate statistics. The checkpoint directory
+has one `latest` file, as for a single device. Use a fresh directory when
+switching from a pool that split whole walkers. Use the same model and
+numerical settings on all devices. This option supports full-bead Trotter
+and Eco runs. Contractions and Suzuki–Chin forces are unsupported.
+
+This scheduling option is experimental. Transfers and extra launches can
+outweigh the saving on small paths. Measure the same case with
+`turbomace bench pimd --multi-gpu --split-beads --model MODEL.tmace`
+on the intended GPUs.
 
 See the [`MultiGPU` API](../reference/modules/turbomace.rst) for all options.

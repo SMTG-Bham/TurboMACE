@@ -483,7 +483,18 @@ device-wide change). `--plumed` adds a restraint per walker; `--neighbor-list ce
 between beads (compare full-step time before enabling it); the `contraction` subcommand compares D3 on all beads,
 on fewer beads and at the centroid, and `--cases 4/8` evaluates it on 4 beads at every eighth step.
 
+For equal work across batches, compare `--beads 32 --walkers 1 --molecules 64`
+with `--beads 32 --walkers 64 --molecules 1`. The latter uses independent
+small periodic boxes. Repeat each first with `--mode-state`, then with both
+`--mode-state --combine-thermostat`. Use `ms_per_step` for end-to-end timing.
+The separate diagnostics run synchronizes stages and reports the integrator
+under `stage_ms_per_step.propagation`. Compare output cadences with `--log-interval`.
+The product check counts differing fp64 elements against the current loop
+and each walker alone, in both transform directions. It needs no model.
+
 ```bash
+turbomace bench pimd --products --device cpu --output bench/results/pimd-products-cpu.json
+python -m bench.pimd products --device cuda --output bench/results/pimd-products-cuda.json
 python -m bench.pimd --model ~/.cache/mace/MACE-OFF23_small.tmace --device cuda --precision fp32 \
     --molecules 32 64 --beads 8 32 --steps 200 --skin 1.0 --output bench/results/pimd-cuda-fp32.json
 python -m bench.pimd_multi_gpu --model ~/.cache/mace/MACE-OFF23_small.tmace --precision fp32 \
@@ -496,6 +507,11 @@ python -m bench.pimd_dispersion --model ~/.cache/mace/MACE-OFF23_small.tmace --b
 ```
 
 `pimd_multi_gpu` compares one device with a `MultiGPU` pool and checks that the walkers' kinetic energies agree.
+Use `--split-beads` for one shared ring of 32 beads (64, 128 and 256 water
+molecules by default), or add `--walkers 4 --exchange-interval 10` to
+compare sharing the forces of a temperature ladder. Check the reported
+maximum difference in final positions and the exchange counts before
+interpreting any speedup.
 `pimd_ipi` compares i-PI with `turbomace-ipi` clients against native `turbomace.pimd`; `--target-sem-mev 1` projects
 the wall time to a 1 meV/atom standard error. `pimd_dispersion` gives the share of a step spent in D3 or D4. The
 studies (`qtb-anharmonic`, `pimd-adiabatic`, `mean-force-variance`, `gle-harmonic`) are described in the

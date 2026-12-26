@@ -207,3 +207,105 @@ def test_single_ladder_uses_one_device_and_constraints_are_checked_globally(exch
     atoms[2] = Atoms("H" * 8, positions=np.arange(24).reshape(8, 3)*.1)
     out = pimd(atoms, exchange_pool, **dict(opts, exchange=ReplicaExchange(1, [[0, 1]])))
     assert out[2].config["exchange"]["groups"] == [] and out[2].exchanges == (0, 0)
+
+
+@pytest.mark.parametrize("walkers,beads,budget", [(1, 7, None), (2, 5, 4), (3, 1, None)])
+def test_shared_beads_follow_whole_ring_and_flat_restart(exchange_pool, tmp_path, walkers, beads, budget):
+    items = [Atoms("H" * n, positions=np.arange(n * 3).reshape(n, 3) * .1) for n in range(2, 2 + walkers)]
+    atoms = items[0] if walkers == 1 else items
+    opts = dict(beads=beads, temperature=np.linspace(240., 350., walkers).tolist(), max_atoms=budget, init="free",
+                log_interval=1, trajectory_interval=1, beads_in_trajectory=True, skin=.03, seed=816,
+                free_ring="cayley", splitting="bcocb", structure_ids=[17 + 2*i for i in range(walkers)])
+    ref = pimd(atoms, HarmonicTrap(.5), steps=12, **opts)
+    first, report = exchange_pool.pimd(atoms, steps=5, split_beads=True, return_stats=True,
+                                       checkpoint_dir=tmp_path, **opts)
+    assert (tmp_path / "latest").is_file() and set(report) == {"cuda:0"}
+    active = min(beads, 2)
+    assert report["cuda:0"].force_batches >= active
+    assert report["cuda:0"].rebuilds > 1
+    for i, model in enumerate(exchange_pool.models):
+        if i >= active:
+            assert not model.batch_atoms
+        elif budget is not None:
+            assert max(model.batch_atoms) <= budget
+        else:
+            assert set(model.batch_atoms) == {sum(map(len, items)) * ((beads + 1 - i) // 2)}
+    got, stats = pimd(atoms, exchange_pool, split_beads=True, steps=12, checkpoint_dir=tmp_path, return_stats=True,
+                      **opts)
+    assert stats["cuda:0"].restarted_from == 5
+    for a, b in zip([ref] if walkers == 1 else ref, [got] if walkers == 1 else got, strict=True):
+        assert not b.failed and b.steps == 12
+        assert_batch_equal(a.beads, b.beads)
+        assert_batch_equal(a.trajectory, b.trajectory)
+        assert_batch_equal(a.log, b.log)
+
+
+def test_shared_exchange_ladder_uses_both_devices(exchange_pool, tmp_path):
+    from turbomace.pimd import ReplicaExchange
+
+    atoms = [Atoms("H2", positions=[[0., 0., 0.], [.7 + .02*i, 0., 0.]]) for i in range(3)]
+
+    def settings():
+        return dict(beads=6, seed=728, temperature=[290., 300., 310.], exchange=ReplicaExchange(2),
+                    log_interval=1, trajectory_interval=1, init="free", structure_ids=[11, 7, 9])
+
+    reference = pimd(atoms, HarmonicTrap(.5), steps=20, **settings())
+    pimd(atoms, exchange_pool, steps=7, checkpoint_dir=tmp_path, split_beads=True, **settings())
+    resumed = pimd(atoms, exchange_pool, steps=20, checkpoint_dir=tmp_path, split_beads=True, **settings())
+    assert all(set(m.batch_atoms) == {18} for m in exchange_pool.models)
+    assert sum(r.exchanges[1] for r in resumed) > 0
+    for a, b in zip(reference, resumed, strict=True):
+        assert a.exchanges == b.exchanges and a.structure_id == b.structure_id
+        assert_batch_equal(a.beads, b.beads)
+        assert_batch_equal(a.log, b.log)
+        assert_batch_equal(a.trajectory, b.trajectory)
+
+
+def test_shared_beads_refuse_other_hamiltonians_and_checkpoint_layouts(exchange_pool, tmp_path):
+    a = Atoms("H", positions=[[0., 0., 0.]])
+    opts = dict(beads=4, steps=2, split_beads=True)
+    with pytest.raises(TypeError, match="MultiGPU"):
+        pimd(a, HarmonicTrap(.5), **opts)
+    with pytest.raises(ValueError, match="full-bead"):
+        pimd(a, exchange_pool, path_integral="suzuki-chin", **opts)
+    with pytest.raises(TypeError, match="boolean"):
+        pimd(a, exchange_pool, **dict(opts, split_beads="yes"))
+    exchange_pool.pimd(a, beads=4, steps=1, checkpoint_dir=tmp_path)
+    with pytest.raises(ValueError, match="flat"):
+        pimd(a, exchange_pool, checkpoint_dir=tmp_path, **opts)
+    exchange_pool.models[1].r_max += .1
+    with pytest.raises(ValueError, match="same potential"):
+        pimd(a, exchange_pool, **opts)
+
+
+def test_shared_pressure_and_periodic_images_survive_rebuild(tmp_path, monkeypatch):
+    from support.relax_helpers import LJModel, thermal_argon
+    from turbomace.pimd import CentroidBarostat, PILE
+
+    models = [LJModel(), LJModel()]
+    for i, model in enumerate(models):
+        model.device = f"cuda:{i}"
+    atoms = thermal_argon((2, 2, 2), 60., seed=7)
+    atoms.positions[0] += atoms.cell[0]
+    pool = MultiGPU(models)
+    opts = dict(beads=5, temperature=60., timestep=3., seed=8, thermostat=PILE(tau=100.), log_interval=1,
+                init="free", trajectory_interval=2, skin=.2, max_atoms=2 * len(atoms),
+                barostat=CentroidBarostat(pressure=.5, compressibility=.3, tau=200.))
+    monkeypatch.setenv("TM_PIMD_SYNC", "1")
+    ref = pimd(atoms, LJModel(), steps=22, **opts)
+    # The Lennard-Jones test double uses autograd reductions over the list. Rebuilding
+    # at step 9 can change their last bit, so compare the same restarts in both layouts.
+    pimd(atoms, LJModel(), steps=9, checkpoint_dir=tmp_path / "one", **opts)
+    restarted = pimd(atoms, LJModel(), steps=22, checkpoint_dir=tmp_path / "one", **opts)
+    monkeypatch.setenv("TM_PIMD_SYNC", "8")
+    whole = pool.pimd(atoms, **opts, split_beads=True, steps=22)
+    partial = pool.pimd(atoms, **opts, split_beads=True, steps=9, checkpoint_dir=tmp_path / "pool")
+    assert not partial.failed
+    out, stats = pool.pimd(atoms, **opts, split_beads=True, steps=22, return_stats=True,
+                           checkpoint_dir=tmp_path / "pool")
+    assert stats["cuda:0"].force_batches == 3 and stats["cuda:0"].rebuilds > 1
+    for expected, actual in ((ref, whole), (restarted, out)):
+        assert not actual.failed and np.ptp(actual.log["volume"]) > 0
+        assert_batch_equal(expected.beads, actual.beads)
+        assert_batch_equal(expected.log, actual.log)
+        assert_batch_equal(expected.trajectory, actual.trajectory)

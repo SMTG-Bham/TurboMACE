@@ -1,6 +1,9 @@
-"""Path-integral walkers on one CUDA device against a ``MultiGPU`` pool: throughput, scaling and memory.
+"""Path-integral walkers or shared bead forces on one CUDA device against a ``MultiGPU`` pool: throughput, scaling and memory.
 
-Every case runs ``W`` independent water walkers (``P`` beads each, liquid density, ``bench.pimd.water_box`` with
+Use ``--split-beads`` to measure one ring on several devices (default: 32 beads of 64, 128 and 256 waters).
+With ``--walkers 4 --exchange-interval 10``, share the force calculations of one exchange ladder.
+
+Every case runs ``W`` water walkers (``P`` beads each, liquid density, ``bench.pimd.water_box`` with
 another seed per walker, keeping boxes whose walkers survive a warm-up) for the same number of steps, first all on
 ``cuda:0`` and then split over the pool's devices by bead-atom count. Each timing is the best of ``--repeat`` runs
 after a warm-up run of the same walkers on
@@ -60,7 +63,8 @@ def usable_boxes(model, n_mol, count, kw, steps):
     return boxes
 
 
-def run_case(single, pool, devices, n_mol, beads, walkers, steps, warmup, repeat, skin):
+def run_case(single, pool, devices, n_mol, beads, walkers, steps, warmup, repeat, skin,
+             *, split_beads=False, exchange_interval=0):
     import torch
 
     from turbomace.pimd import PILE, pimd
@@ -71,19 +75,29 @@ def run_case(single, pool, devices, n_mol, beads, walkers, steps, warmup, repeat
     kw["structure_ids"] = list(range(walkers))
 
     def timed(model):
-        pimd(boxes, model, steps=warmup, **kw)  # kernel compilation, spline tables, CUDA graphs
+        def run(count):
+            extra = {}
+            if exchange_interval:
+                from turbomace.pimd import ReplicaExchange
+
+                extra.update(temperature=np.linspace(280., 320., walkers), exchange=ReplicaExchange(exchange_interval))
+            results = pimd(boxes, model, steps=count, **dict(kw, **extra),
+                           split_beads=split_beads and model is pool)
+            bad = [r.structure_id for r in results if r.failed or r.steps != count]
+            if len(results) != walkers or bad:
+                raise RuntimeError(f"incomplete PIMD batch, walkers {bad} stopped before step {count}")
+            return results
+
+        run(warmup)  # kernel compilation, spline tables, CUDA graphs
         for d in devices:
             torch.cuda.reset_peak_memory_stats(d)
         best, last = float("inf"), None
         for _ in range(repeat):
             _sync_all(devices)
             t0 = time.perf_counter()
-            last = pimd(boxes, model, steps=steps, **kw)
+            last = run(steps)
             _sync_all(devices)
             best = min(best, time.perf_counter() - t0)
-        bad = [r.structure_id for r in last if r.failed or r.steps != steps]
-        if bad:
-            raise RuntimeError(f"walkers {bad} stopped before step {steps}")
         peaks = {d: int(torch.cuda.max_memory_allocated(d)) for d in devices}
         return best, last, peaks
 
@@ -96,6 +110,11 @@ def run_case(single, pool, devices, n_mol, beads, walkers, steps, warmup, repeat
     speedup = t1 / tn
     return {
         "molecules": n_mol, "atoms": atoms, "beads": beads, "walkers": walkers, "steps": steps,
+        "split_beads": split_beads, "exchange_interval": exchange_interval,
+        "beads_per_device": ([beads // len(devices) + int(d < beads % len(devices))
+                              for d in range(len(devices))] if split_beads else None),
+        "max_bead_error_angstrom": max(float(np.abs(a.beads - b.beads).max()) for a, b in zip(r1, rn, strict=True)),
+        "exchange_counts_match": all(a.exchanges == b.exchanges for a, b in zip(r1, rn, strict=True)),
         "one_device": {"ms_per_step": 1e3 * t1 / steps, "walker_steps_per_s": walkers * steps / t1,
                        "bead_atom_steps_per_s": walkers * beads * atoms * steps / t1,
                        "gpu_hours_per_walker_ns": t1 / 3600 / (walkers * ns),
@@ -116,15 +135,23 @@ def main(argv=None):
     p.add_argument("--model", required=True)
     p.add_argument("--precision", default="fp32", choices=["fp32", "fp64"])
     p.add_argument("--devices", nargs="+", help="pool devices (default: every visible CUDA device)")
-    p.add_argument("--molecules", type=int, nargs="+", default=[64])
+    p.add_argument("--molecules", type=int, nargs="+")
+    p.add_argument("--split-beads", action="store_true", help="share each ring across the pool")
+    p.add_argument("--exchange-interval", type=int, default=0, help="steps between exchanges of one ladder")
     p.add_argument("--beads", type=int, nargs="+", default=[32])
-    p.add_argument("--walkers", type=int, nargs="+", default=[2, 4, 8])
+    p.add_argument("--walkers", type=int, nargs="+")
     p.add_argument("--steps", type=int, default=100)
     p.add_argument("--warmup", type=int, default=10)
     p.add_argument("--repeat", type=int, default=3)
     p.add_argument("--skin", type=float, default=0.5)
     p.add_argument("--output")
     args = p.parse_args(argv)
+    args.molecules = args.molecules or ([64, 128, 256] if args.split_beads else [64])
+    args.walkers = args.walkers or ([1] if args.split_beads else [2, 4, 8])
+    if min(args.steps, args.repeat, args.warmup, *args.molecules, *args.beads, *args.walkers) < 1:
+        p.error("steps, repeats, warmup and all sizes must be positive")
+    if args.exchange_interval < 0 or (args.exchange_interval and min(args.walkers) < 2):
+        p.error("exchange requires at least two walkers and a positive interval")
 
     import torch
 
@@ -141,7 +168,8 @@ def main(argv=None):
         for beads in args.beads:
             for walkers in args.walkers:
                 case = run_case(single, pool, devices, n_mol, beads, walkers, args.steps, args.warmup,
-                                args.repeat, args.skin)
+                                args.repeat, args.skin, split_beads=args.split_beads,
+                                exchange_interval=args.exchange_interval)
                 cases.append(case)
                 print(f"{n_mol} H2O x {beads} beads x {walkers} walkers: "
                       f"1 GPU {case['one_device']['ms_per_step']:.2f} ms/step, "

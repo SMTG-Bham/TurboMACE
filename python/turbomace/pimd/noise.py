@@ -3,7 +3,9 @@
 Every random number is a function of ``(seed, purpose, walker id, normal mode, atom of the walker, counter)``
 alone, so it does not depend on how walkers and beads are packed into force calls, on the order of the walkers or
 on which other walkers share the run, and the generator's state is the step counter: a checkpoint restores it
-exactly. The thermostat's counter is ``2 step + half`` (the two O half-steps of a step).
+exactly. The thermostat's counter is ``2 step + half`` (the two O half-steps of a step). With joined
+OBABO thermostat updates, even counters drive the combined steps, odd counters supply independent
+noise for the observed intermediate momentum.
 
 A noise key is ``(walker id << 40) + (mode << 24) + atom`` (walkers below ``2^23``, beads below ``2^16``, atoms of a
 walker below ``2^24``). Keys are hashed once per run (:func:`hashed_keys`); each draw XORs in a tag mixed from the

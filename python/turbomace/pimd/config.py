@@ -27,7 +27,7 @@ _FIXED = ("beads", "temperature", "timestep", "thermostat", "seed", "noise", "st
           "beads_in_trajectory",  # the frame files' layout
           "initial_beads", "freeze_centroid",  # digests of the starting paths and frozen-coordinate masks
           "sampling_masses",  # digest of the momenta's own masses
-          "free_ring", "splitting",  # the free ring-polymer step and the order of a step's parts
+          "mode_state", "combine_thermostat", "free_ring", "splitting",  # the free ring-polymer step and the order of a step's parts
           "cayley_half_step",  # of BCOCB with the Cayley step: None in checkpoints with Cayley steps over dt/2 (#1065)
           "constrain_centroid",  # the centroid's collective-variable constraint
           "contraction",  # ring-polymer contraction of a correction: P2 and the full model
@@ -142,6 +142,8 @@ class PIMDConfig:
     versions: dict = field(default_factory=_versions)
     schema: str = CONFIG_SCHEMA
     version: int = CONFIG_VERSION
+    mode_state: bool = False
+    combine_thermostat: bool = False
 
     def to_dict(self) -> dict:
         return asdict(self)

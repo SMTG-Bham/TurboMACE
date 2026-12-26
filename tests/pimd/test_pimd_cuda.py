@@ -31,13 +31,16 @@ def _walkers():
     return [bulk_structures(16, 1, (1, 6, 8), seed=2)[0], mol]
 
 
-def test_cuda_follows_the_cpu_engine(synthetic, tmp_path):
-    """fp64 CUDA and CPU runs (periodic crystal and molecule, P = 4, a centroid restraint) agree step by step, and a
+@pytest.mark.parametrize("mode_state", [False, True])
+def test_cuda_follows_the_cpu_engine(synthetic, tmp_path, mode_state):
+    """fp64 CUDA and CPU runs (periodic crystal and molecule, P = 4, with and without bias) agree step by step, and a
     CUDA restart continues the CUDA run."""
     from turbomace import load
 
     kw = dict(beads=4, temperature=300.0, timestep=0.25, steps=20, seed=1, log_interval=5, init="free",
               thermostat=PILE(tau=50.0), bias=DistanceRestraint(0, 1, 1.5, 2.0))
+    if mode_state:
+        kw.update(mode_state=True, bias=None)
     cpu = pimd(_walkers(), load(synthetic), **kw)
     gpu = pimd(_walkers(), load(synthetic, device="cuda"), **kw)
     for a, b in zip(cpu, gpu):
@@ -63,7 +66,8 @@ def test_cuda_fp32_runs_and_stays_close(synthetic):
         np.testing.assert_allclose(b.beads, a.beads, rtol=0, atol=1e-4)
 
 
-def test_cuda_graphs_and_chunks_are_bit_identical(synthetic, monkeypatch):
+@pytest.mark.parametrize("combined", [False, True])
+def test_cuda_graphs_and_chunks_are_bit_identical(synthetic, monkeypatch, combined):
     """CUDA-graph replay of the half steps and speculative chunks (the defaults on CUDA) give the trajectory of
     single, directly launched steps bit for bit, with neighbour-list rebuilds and a device restraint."""
     from turbomace import load
@@ -73,6 +77,8 @@ def test_cuda_graphs_and_chunks_are_bit_identical(synthetic, monkeypatch):
               init="free", skin=0.2, thermostat=PILE(tau=50.0), bias=DistanceRestraint(0, 1, 1.5, 2.0))
     monkeypatch.setenv("TM_PIMD_GRAPH", "0")
     monkeypatch.setenv("TM_PIMD_SYNC", "1")
+    if combined:
+        kw.update(mode_state=True, combine_thermostat=True, bias=None)
     plain, s1 = pimd(_walkers(), model, return_stats=True, **kw)
     monkeypatch.delenv("TM_PIMD_GRAPH")
     monkeypatch.delenv("TM_PIMD_SYNC")
@@ -470,3 +476,27 @@ def test_cuda_plumed_overlap_matches_the_blocking_path(synthetic, tmp_path, monk
     np.testing.assert_allclose(a.beads, b.beads, rtol=0, atol=1e-10)
     np.testing.assert_allclose(a.log["volume"], b.log["volume"], rtol=1e-12)
     np.testing.assert_allclose(a.log["bias"], b.log["bias"], rtol=1e-12, atol=1e-14)
+
+
+def test_one_ring_across_two_devices_and_restart(synthetic, tmp_path):
+    """Uneven bead ranges use both models. Check the trajectory and restart against one physical GPU."""
+    from turbomace import load
+    from turbomace.multi_gpu import MultiGPU
+
+    if torch.cuda.device_count() < 2:
+        pytest.skip("needs two CUDA devices")
+    atoms = _walkers()[0]
+    opts = dict(beads=7, timestep=.2, temperature=300., seed=1070, log_interval=2, init="free",
+                trajectory_interval=2, structure_ids=[59], beads_in_trajectory=True)
+    one = pimd(atoms, load(synthetic, device="cuda:0"), steps=20, **opts)
+    pool = MultiGPU.load(synthetic, devices=["cuda:0", "cuda:1"])
+    two, stats = pimd(atoms, pool, split_beads=True, steps=20, return_stats=True, **opts)
+    assert stats["cuda:0"].force_batches == 2 and not two.failed
+    pool.pimd(atoms, split_beads=True, steps=9, checkpoint_dir=tmp_path, **opts)
+    resumed, again = pool.pimd(atoms, split_beads=True, steps=20, checkpoint_dir=tmp_path,
+                               return_stats=True, **opts)
+    assert again["cuda:0"].restarted_from == 9 and not resumed.failed
+    for result in (two, resumed):
+        np.testing.assert_allclose(result.beads, one.beads, rtol=0, atol=1.e-9)
+        np.testing.assert_allclose(result.trajectory, one.trajectory, rtol=0, atol=1.e-9)
+        np.testing.assert_allclose(result.log["kinetic_cv"], one.log["kinetic_cv"], rtol=1.e-8)
