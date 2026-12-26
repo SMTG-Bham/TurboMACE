@@ -886,6 +886,7 @@ transposed products and exclude tiling, halos, alchemy, repeated weights and che
 | `TM_SYMCON_TREE_MAX=n` | Set the largest coupling tree in product terms (default 4000). Larger trees use the depth-first walk. |
 | `TM_SYMCON_DIVF=0/1` | Apply the density normalisation inside the CUDA symmetric contraction (default 1 in fp32 and mixed, 0 in fp64). |
 | `TM_SYMLIN=0/1/2`, `TM_SYMLIN_MAXN=n` | Fuse the last CUDA symmetric contraction with the readout never (0), up to `TM_SYMLIN_MAXN` atoms (1, the default, with 256 atoms) or at every size (2). Eligible short schedules fuse them above that limit too. |
+| `TM_TABLE_DIRECT=0` | Compare direct fp32 host fill with the previous parallel layout conversion. Set `TM_TABLE_DEVICE=0` and keep `TM_TABLE_PAR=1`. This has no effect on device builds or fp64. |
 | `TM_TABLE_PAR=0` | In the CUDA host builder, use the serial interleave. By default fp32 rows are filled directly in upload order. This switch has no effect on the GPU builder. |
 | `TM_CUDA_QUINTIC_WIDE=0` | Use one warp per edge for all quintic tables. With paired loads and 1,794 columns the default uses 128 threads per edge on SM80 when evaluating derivatives in any precision and on SM100 with fp32 storage (including mixed) for all outputs. Set before loading. |
 | `TM_CUDA_QUINTIC_PAIRS=0` | Read six scalar coefficients per quintic column. The default uses three aligned pairs with the same polynomial, row layout and memory budget. Set before loading a model. |

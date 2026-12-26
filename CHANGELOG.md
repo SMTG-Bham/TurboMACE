@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Restore the previous parallel fp32 spline layout conversion as a CUDA host benchmark control, `TM_TABLE_DIRECT=0`. Report layout and upload times separately under `TM_PROFILE=1` (#972).
+
 - Add opt-in HIP host storage for tile intermediates, with progressive pinning and byte counters for pageable transfers (#242).
 
 - Allow tiled HIP layers to cache inputs in mapped host memory with optional prefetch. `host_offload` defaults to off pending hardware tests (#229).

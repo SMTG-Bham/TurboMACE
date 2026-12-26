@@ -47,12 +47,17 @@ def run(device, variant, precision, env):
     env = dict(env, TM_TABLE_HASH="1", TM_PROFILE="1")
     if device == "cuda":
         env.setdefault("TM_TABLE_DEVICE", "0")
+        env.setdefault("TM_TABLE_DIRECT", "1")
+        env.setdefault("TM_TABLE_PAR", "1")
     p = run_python(code, env=python_env(env))
     line = [ln for ln in p.stdout.splitlines() if ln.startswith("RESULT")][0]
     hashes = re.findall(r"TABLE_HASH (\w+) rows (\d+) tables (\d+) err (\S+)", p.stderr)
     reused = [int(m) for m in re.findall(r"\((\d+) reused,", p.stderr)]
     if device == "cuda" and precision == "fp32" and env["TM_TABLE_DEVICE"] == "0":
-        assert ("direct fp32 upload" in p.stderr) == (env.get("TM_TABLE_PAR") != "0")
+        direct = all(env.get(key) != "0" for key in ("TM_TABLE_PAR", "TM_TABLE_DIRECT"))
+        assert ("direct fp32 upload" in p.stderr) == direct
+        if env.get("TM_TABLE_DIRECT") == "0" and env.get("TM_TABLE_PAR") == "1":
+            assert "spline tables: host layout " in p.stderr
     return json.loads(line[6:]), hashes, reused
 
 
@@ -86,9 +91,11 @@ def test_packed_fill_bit_identical(variant):
 def test_cuda_direct_host_fill(variant):
     """The float upload rows and the previous interleave agree throughout incremental growth."""
     old = run("cuda", variant, "fp32", {"TM_TABLE_PAR": "0"})
+    parallel = run("cuda", variant, "fp32", {"TM_TABLE_PAR": "1", "TM_TABLE_DIRECT": "0"})
     new = run("cuda", variant, "fp32", {"TM_TABLE_PAR": "1"})
     assert len(new[1]) == len(STAGES) and any(new[2])
-    assert new == old
+    assert new == parallel == old
+
 
 @pytest.mark.cuda
 @requires_cuda
