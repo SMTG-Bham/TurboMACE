@@ -1684,6 +1684,7 @@ template <class Impl> CudaEngineT<Impl>::CudaEngineT(int n_values, int n_element
   CK(cudaDeviceGetAttribute(&E.n_sm, cudaDevAttrMultiProcessorCount, device));
   if (sh_lmax > sph::kMaxL) throw std::runtime_error("sh_lmax above generated maximum");
   const auto arch = nvrtc_architecture(device);
+  E.blas_linears = arch == "--gpu-architecture=sm_75" || !ampere_linear_image();
   E.sm80 = arch == "--gpu-architecture=sm_80";
   E.sm100 = arch == "--gpu-architecture=sm_100";
   E.sh_lmax = sh_lmax;

@@ -148,6 +148,7 @@ def adapt(name: str, source: str) -> str:
         source = once(source, "        R->set_ok();\n", "")
         source = once(source, "    R->set_ok();  // (compose_div_linears)\n", "")
     if name == "cuda_engine.cu":
+        source = once(source, '  E.blas_linears = arch == "--gpu-architecture=sm_75" || !ampere_linear_image();\n', "")
         # Moving a row's active edges to its front (TM_SKIN_ROWS) stages them with warp-local barriers and serves the
         # NVRTC receiver pass. HIP keeps the list order.
         source = region(source, "// The harmonics of a warp's active edges into consecutive rows of Y",
@@ -324,6 +325,7 @@ template <class Impl> void CudaEngineT<Impl>::set_host_offload(int mode) {""")
         source = once(source, "prepare_host(E, use_five, prune && !use_five);", "prepare_host(E, use_five);")
     if name == "cuda_engine_impl.cuh":
         # No HIP definition exists; without the declaration a remaining call fails to compile.
+        source = once(source, "bool ampere_linear_image();\n", "")
         source = once(source,
                       "// cuda_node_ops.cu: C = A B (row-major, A [m, k], B [k, n], C row stride ldc) on the 3xTF32 kernel; false: not\n"
                       "// applicable (fp64, TM_REX_TC=0, shapes/alignment), use E.gemm\n"
@@ -342,8 +344,9 @@ template <class Impl> void CudaEngineT<Impl>::set_host_offload(int mode) {""")
                       "// (dry: only whether the call would take the products, nothing launched; sc: LinScale)\n"
                       "bool lin_gemms(CudaEngineImpl& E, const std::vector<LinGemm>& g, const LinScale* sc = nullptr, bool dry = false, bool trim40 = false);\n",
                       "")
-        source = region(source, "inline std::string nvrtc_architecture(int device)",
-                        "using DSpline =", 'inline std::string nvrtc_architecture(int) { return "disabled"; }\n\n')
+        source = once(source, '#include "cuda_target.hpp"\n', "")
+        source = once(source, "using cuda_detail::nvrtc_architecture;",
+                      'inline std::string nvrtc_architecture(int) { return "disabled"; }')
         source = source.replace('#include <cuda.h>\n', '').replace('#include <nvrtc.h>\n', '')
         source = once(source, "  int64_t sender_chunk = 0;",
                       "  int64_t sender_chunk = 0, hip_chunk_builds = 0;")

@@ -1776,8 +1776,8 @@ struct CConv : COp {
     return on;
   }
   void mx_basis_split(CudaEngineImpl& E) {
-    bs.mx = false;
-    if (sizeof(fp) != 4 || !E.mixed || !mx_bfwd_on()) return;
+    bs.mx = bs.mxb = false;
+    if (E.blas_linears || sizeof(fp) != 4 || !E.mixed || !mx_bfwd_on()) return;
     const int64_t C = host.C, ZK = int64_t(bs.Z) * bs.Kp;
     const int np = int(host.ins.size());
     const int64_t zr_n = bs.lf.per_elem ? bs.Z : 1;  // (an elem_linear folded in: G per receiver element)
