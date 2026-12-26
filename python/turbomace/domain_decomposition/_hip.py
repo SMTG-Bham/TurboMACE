@@ -23,11 +23,28 @@ def collective_setup(comm, phase):
         raise RuntimeError(f"HIP {phase} failed on another domain rank")
 
 
+def rank_device(requested):
+    """Resolve a path's GPU choice before loading a native engine on this rank."""
+    import torch
+    from .._hip_sim import require_opt_in
+
+    require_opt_in("TM_HIP_DOMAINS", "HIP domain decomposition")
+    if not torch.version.hip or not torch.cuda.is_available():
+        raise RuntimeError("HIP domains require ROCm PyTorch and a visible AMD device")
+    current = torch.cuda.current_device()
+    requested = torch.device(str(requested).replace("hip", "cuda", 1))
+    if requested.index not in (None, current):
+        raise ValueError("HIP domains need the current device of this rank")
+    return torch.device("cuda", current)
+
+
 def tensor_device(model):
     """The model uses hip:N. ROCm PyTorch exposes this card as cuda:N."""
     import torch
     from .._hip_backend import resident_backend
+    from .._hip_sim import require_opt_in
 
+    require_opt_in("TM_HIP_DOMAINS", "HIP domain decomposition")
     if model.dispersion is not None or model.is_polar or model.is_les or model.is_field:
         raise NotImplementedError("HIP domains require a short-range model without dispersion")
     device = resident_backend(model, torch, "has_caller_streams", "has_prepared_graph",

@@ -81,7 +81,7 @@ class _SimulationConfig:
 
                 require_opt_in("TM_HIP_SIMULATION", "HIP MD/relaxation")
                 if self.domains is not None:
-                    raise NotImplementedError("HIP simulation needs a single device without domains")
+                    require_opt_in("TM_HIP_DOMAINS", "HIP domain decomposition")
             object.__setattr__(self, "_resolved_model", model)
         return self._resolved_model
 

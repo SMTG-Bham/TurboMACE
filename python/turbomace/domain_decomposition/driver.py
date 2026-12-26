@@ -747,7 +747,11 @@ def _migrate(dom, extra=None):
         m = leave & (owner == r) & ~taken if r != comm.rank else torch.zeros_like(leave)
         taken |= m
         rows.append(torch.nonzero(m).flatten())
-    if bool((leave & ~taken).any()):
+    missed = (leave & ~taken).any()
+    if getattr(dom, "_hip", False) and comm.size > 1:
+        # If one rank cannot route an atom, stop every rank before the counts exchange.
+        missed = comm.allreduce(missed.to(torch.int32).reshape(1), "max")[0]
+    if bool(missed):
         raise RuntimeError("an atom moved further than a neighbouring domain between neighbour-list rebuilds")
     counts = torch.tensor([len(r) for r in rows], dtype=torch.int64, device=at.device)
     incoming = torch.empty_like(counts)
