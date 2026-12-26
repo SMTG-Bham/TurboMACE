@@ -324,8 +324,9 @@ FEATURES = (
                       "and MACELES models with their long-range sums all-reduced over the ranks"),
         cuda=_c("yes", "fully periodic structures; polar and MACELES models with their long-range sums "
                        "all-reduced over the ranks; MACEField models at the structure's field"),
-        hip=_c("no", "`NotImplementedError`", _src("python/turbomace/domain_decomposition/driver.py",
-                                                    "HIP domain decomposition and halo exchange are not implemented")),
+        hip=_c("partial", "experimental `DomainSystem` with `TM_HIP_DOMAINS=1`, one ROCm device per rank, "
+               "host-staged Gloo and short-range models without dispersion",
+               _src("python/turbomace/domain_decomposition/_hip.py", "TM_HIP_DOMAINS")),
         metal=_c("no", "`ValueError`", ("probe", "domains_reject_metal")))),
     dict(id="multigpu", group="scale", label="`MultiGPU` (batches over devices)", cells=dict(
         cpu=_c("no", "`MultiGPU` raises `ValueError` at construction",

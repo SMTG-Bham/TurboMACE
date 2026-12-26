@@ -1032,6 +1032,7 @@ transposed products and exclude tiling, halos, alchemy, repeated weights and che
 | `TM_HIP_RTC_LIBRARY` | Absolute path to the required HIPRTC provider. |
 | `TM_HIP_RTC_CACHE` | Absolute persistent-cache directory. Unset for in-memory preparation only. |
 | `TM_HIP_SENDER=wave` | Experimental convolution sender with one channel slab per physical wave. Default `block`. Select before loading. |
+| `TM_HIP_DOMAINS=1` | Try [distributed ROCm inference](../guide/hip.md#test-multiple-rocm-ranks) on short-range models with synchronous Gloo host staging. |
 | `TM_HIP_PIMD=1` | Try the [single-device path-integral sampler](../guide/hip-runtime-preparation.md#check-batched-bead-forces) on ROCm. |
 | `TM_HIP_MD_FUSED=1` | Try [native ROCm MD kernels](../guide/hip.md#test-fused-integrator-halves) for eligible graph steps, centre-of-mass projection and scalar NVE controls. Disabled by `TM_MD_FUSED=0`. |
 | `TM_HIP_MD_GRAPH=1` | Try [ROCm integrator capture](../guide/hip.md#compare-eager-and-captured-integration) with `TM_MD_SYNC` greater than one. |

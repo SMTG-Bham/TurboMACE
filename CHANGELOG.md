@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add experimental short-range ROCm domain evaluation with bounded, host-staged Gloo exchange, collective setup checks and a fixed-size scaling benchmark. AMD device qualification remains open (#260).
+
 - Expose ordered HIP halo exchange on prepared graphs with owned receiver
   rows and bounded column chunks. Validate peer indices and device spans,
   suppress ghost energies, and compare folded forces with a periodic
