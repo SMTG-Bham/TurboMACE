@@ -45,7 +45,7 @@ jobs:
             -Ccmake.define.CMAKE_HIP_COMPILER="$ROCM_PATH/llvm/bin/clang++" \
             -Ccmake.define.CMAKE_HIP_ARCHITECTURES='gfx90a;gfx1100' \
             -Ccmake.define.TURBOMACE_ISA_VARIANTS=OFF 2>&1 | tee build/hip-build.log
-          for engine in hip_engine hip_engine_f32 hip_polar hip_polar_f32; do
+          for engine in hip_engine hip_engine_f32 hip_polar hip_polar_f32 hip_md; do
             object="build/hip-ci/CMakeFiles/turbomace_hip.dir/hip-generated/$engine.hip.o"
             "$ROCM_PATH/llvm/bin/llvm-objcopy" --dump-section ".hip_fatbin=build/$engine.fatbin" "$object" /dev/null
             "$ROCM_PATH/llvm/bin/clang-offload-bundler" --type=o --list --input="build/$engine.fatbin" > "build/$engine.targets"
@@ -59,6 +59,10 @@ jobs:
           report = provenance()  # reads the installed wheel without loading ROCm
           hip_build = next(e["build"] for e in report["extensions"] if e["file"].startswith("_hip"))
           from turbomace import _core, _hip
+          assert _hip.has_experimental_md and _hip.MdPreArgs().langevin == 0
+          for entry in ("md_pre", "md_pre_split", "md_post", "md_begin", "md_com", "md_com_split",
+                        "md_flags", "md_status", "md_twice_ke", "md_sum", "md_log"):
+              assert callable(getattr(_hip, entry)), entry
           assert hip_build == json.loads(_core.build_info_json), report
           assert hip_build["hip_architectures"] == _hip.build_info()["architectures"], hip_build
           assert hip_build["hip_version"] and hip_build["hip_compiler"].startswith("Clang "), hip_build
@@ -78,6 +82,7 @@ jobs:
             build/hip-build.log
             build/hip_engine*.targets
             build/hip_polar*.targets
+            build/hip_md.targets
             build/hip-ci/CMakeCache.txt
             build/hip-ci/hip-generated/source-manifest.json
             build/provenance/
