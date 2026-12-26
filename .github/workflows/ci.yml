@@ -99,6 +99,10 @@ jobs:
       - name: Benchmark smoke and accuracy checks
         if: matrix.part == 'oracles'
         run: python -m bench.suite run --config bench/configs/smoke.json --output bench/results/ci-smoke.json
+      # A batched product can change the last bits on some BLAS implementations (#1071).
+      - name: Compare PIMD mode products on this BLAS
+        if: matrix.part == 'oracles'
+        run: python -m bench.pimd products --device cpu --repeat 4 --output bench/results/pimd-products.json
       # Keep the ordinary suite on its pinned MACE API; the polar and MACELES oracles need a newer one.
       # les (ChengUCB/les) is not on PyPI: pinned to a commit.
       - name: Install polar and MACELES oracles

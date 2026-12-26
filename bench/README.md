@@ -483,7 +483,18 @@ device-wide change). `--plumed` adds a restraint per walker; `--neighbor-list ce
 between beads (compare full-step time before enabling it); the `contraction` subcommand compares D3 on all beads,
 on fewer beads and at the centroid, and `--cases 4/8` evaluates it on 4 beads at every eighth step.
 
+For equal work across batches, compare `--beads 32 --walkers 1 --molecules 64`
+with `--beads 32 --walkers 64 --molecules 1`. The latter uses independent
+small periodic boxes. Repeat each first with `--mode-state`, then with both
+`--mode-state --combine-thermostat`. Use `ms_per_step` for end-to-end timing.
+The separate diagnostics run synchronizes stages and reports the integrator
+under `stage_ms_per_step.propagation`. Compare output cadences with `--log-interval`.
+The product check counts differing fp64 elements against the current loop
+and each walker alone, in both transform directions. It needs no model.
+
 ```bash
+python -m bench.pimd products --device cpu --output bench/results/pimd-products-cpu.json
+python -m bench.pimd products --device cuda --output bench/results/pimd-products-cuda.json
 python -m bench.pimd --model ~/.cache/mace/MACE-OFF23_small.tmace --device cuda --precision fp32 \
     --molecules 32 64 --beads 8 32 --steps 200 --skin 1.0 --output bench/results/pimd-cuda-fp32.json
 python -m bench.pimd_multi_gpu --model ~/.cache/mace/MACE-OFF23_small.tmace --precision fp32 \
