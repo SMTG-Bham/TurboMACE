@@ -112,3 +112,37 @@ def test_batch_errors_are_the_loops(monkeypatch):
     kind, msg = _raises(atoms, no_oxygen, monkeypatch)
     assert kind is ValueError and msg == "element 8 not in the model"
 
+
+
+@pytest.mark.parametrize("backend", ["native", "vesin", "cuda", "hip"])
+@pytest.mark.parametrize("images", [False, True])
+def test_no_structures_requires_no_neighbour_search(backend, images, monkeypatch):
+    def unexpected(*args, **kwargs):
+        pytest.fail("an empty sequence has no atoms to map or neighbours to find")
+
+    monkeypatch.setattr("turbomace.neighbors._single_nl", unexpected)
+    graph, cells, pbcs = build_graph((), 4.5, unexpected, backend=backend, images=images)
+    assert graph.n_systems == 0 and graph.version == -1
+    assert cells == pbcs == []
+    assert graph.positions.shape == graph.shifts.shape == (0, 3)
+    assert graph.positions.dtype == np.float64
+    assert graph.shifts.dtype == (np.int32 if images and backend != "cuda" else np.float64)
+    for indices in graph.species, graph.system, graph.sender, graph.receiver:
+        assert indices.dtype == np.int32 and indices.shape == (0,)
+    with pytest.raises(ValueError, match="neighbor_backend"):
+        build_graph([], 4.5, unexpected, backend="invalid")
+
+
+@pytest.mark.parametrize("images", [False, True])
+def test_empty_graph_and_one_empty_structure(variant_cases, images):
+    from turbomace import load
+
+    program, _ = variant_cases()[0]
+    model = load(program)
+    for structures in ([], [Atoms()]):
+        graph, cells, pbcs = build_graph(structures, model.r_max, model.species_of, images=images)
+        assert graph.n_systems == len(cells) == len(pbcs) == len(structures)
+        outputs = model.compute_graph(graph, cells=cells, pbc=pbcs, node_energy=True)
+        assert outputs["energy"].shape == (len(structures),)
+        assert outputs["dE_dstrain"].shape == (len(structures), 3, 3)
+        assert outputs["forces"].shape == (0, 3) and outputs["node_energy"].shape == (0,)

@@ -1380,7 +1380,8 @@ def build_graph(atoms_list: Sequence, cutoff: float, species_of: Callable, backe
     Parameters
     ----------
     atoms_list : sequence of ase.Atoms
-        Structures to batch.
+        Structures to batch. An empty sequence gives a graph with zero systems and empty
+        cell and periodicity lists. A single zero-atom structure still counts as one system.
     cutoff : float
         Neighbour cutoff in Angstrom.
     species_of : callable
@@ -1407,6 +1408,15 @@ def build_graph(atoms_list: Sequence, cutoff: float, species_of: Callable, backe
         Boolean periodic-boundary flags of shape ``(3,)`` of each structure.
     """
     from .model import Graph
+
+    if len(atoms_list) == 0:
+        check_neighbor_backend(backend)
+        shift_type = np.int32 if images and backend != "cuda" else np.float64
+        empty = Graph(positions=np.empty((0, 3)), species=np.empty(0, dtype=np.int32),
+                      system=np.empty(0, dtype=np.int32), sender=np.empty(0, dtype=np.int32),
+                      receiver=np.empty(0, dtype=np.int32), shifts=np.empty((0, 3), dtype=shift_type),
+                      n_systems=0, version=-1)
+        return empty, [], []
 
     batch = _native_batch_nl(atoms_list, cutoff) if backend == "native" else None
     if batch is not None:
