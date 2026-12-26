@@ -15,6 +15,10 @@ beads, all beads at the molecule's geometry. The variants:
 * ``metad``: ``managed`` plus a direct well-tempered METAD on the distance (PACE=10, with the HILLS it deposits
   over the measured steps).
 
+Before timing, a fresh context checks each walker's own moving centroid, forces, strain derivatives and
+output records against an independent formula. ``--check-only`` runs just these checks. Timings use a
+separate context and the static geometry. Library initialization may already be warm.
+
 Setup (``bias.setup``) is timed separately. The model is not run: the numbers are the bias's own cost per step,
 which a whole run adds to the model's. PLUMED runs on one thread (``PLUMED_NUM_THREADS=1``).
 
@@ -165,10 +169,13 @@ def check_path(variant, walkers, beads, device):
                     peaks[field] = max(peaks[field], float(np.max(np.abs(values - target))))
                 if variant == "metad" and step in (10, 20):
                     hills.append(distances)
+            if variant != "device":
+                bias.describe()
         finally:
             bias.close()
         _check_files(root, variant, path, hills)
-    return dict(steps=steps, hills_per_walker=len(hills), max_abs=peaks)
+    return dict(steps=steps, hills_per_walker=len(hills), max_abs=peaks,
+                plumed=getattr(bias, "versions", None))
 
 
 def measure(variant, walkers, beads, device, steps, warmup, repeats):

@@ -53,6 +53,8 @@ def test_distinct_centroids_and_hill_forces(variant, device):
     if variant == "plumed-cpp":
         pytest.importorskip("turbomace._plumed_native")
     row = plumed_walkers.check_path(variant, 3, 4, device)
+    if variant != "device":
+        assert row["plumed"]["kernel"]
     assert row["steps"] == (102 if variant == "sparse" else 22)
     assert row["hills_per_walker"] == (2 if variant == "metad" else 0)
     assert max(row["max_abs"].values()) < 1.e-10
