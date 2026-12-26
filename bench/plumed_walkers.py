@@ -183,6 +183,10 @@ def main(argv=None):
                           f"({r['per_walker_us']:6.1f} per walker, range {r['step_us_range'][0]:.1f}-"
                           f"{r['step_us_range'][1]:.1f})  setup {r['setup_ms']:7.2f} ms", flush=True)
     if a.output:
+        import turbomace._core as core
+        from bench.suite import _runtime_metadata
+
+        meta["runtime"] = {d: _runtime_metadata(torch, core, d) for d in a.device}
         Path(a.output).parent.mkdir(parents=True, exist_ok=True)
         Path(a.output).write_text(json.dumps({"meta": meta, "rows": rows}, indent=1))
 

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Compare PLUMED contexts, sparse output and checkpoint costs across MD and
+  PIMD in the bench CLI, with optional separate profiles and traces (#851).
+
 - Check native MD and PIMD bias histories for repeated deposits and verify the
   energy of the committed bias on restart (#735).
 

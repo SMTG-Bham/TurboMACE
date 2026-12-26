@@ -605,6 +605,36 @@ a direct METAD. See the [15 December baseline](https://github.com/SMTG-Bham/Turb
 against the same run unbiased, with one sync per step, and with a device `Hookean` restraint, for water boxes on CPU
 and CUDA (#853). See the [16 December baseline](baselines/plumed-md-2026-12-16.md).
 
+For PIMD supply `--beads 1 8 32`. The same box and first O–H pair are used throughout.
+Use `native` for the matching harmonic CV restraint in both drivers. The older
+`device` control uses a one-sided Hookean constraint in MD and a two-sided
+distance restraint in PIMD. Choose `plumed-cpp` for the compiled context.
+`print` writes every step, `sparse` every 100 steps. The `energy` input needs
+MD or a single bead. Compare checkpoint costs with the same PIMD command
+with and without `--checkpoint-interval 100`.
+
+```bash
+python -m bench.plumed_walkers --walkers 1 8 32 64 --beads 1 8 32 \
+    --variants device managed plumed-cpp passthrough print sparse metad --output walkers.json
+python -m bench.plumed_md --model MODEL.tmace --molecules 32 --structures 1 \
+    --variants none native plumed plumed-cpp energy history --ensemble npt --output md.json
+python -m bench.plumed_md --model MODEL.tmace --molecules 32 --structures 1 \
+    --variants none native plumed plumed-cpp --beads 1 8 32 --profile --output pimd.json
+```
+
+The JSON preserves every short/long pair in seconds. Throughput uses the
+median wall time of the long run, including setup. The paired difference
+estimates step cost and its intercept estimates setup. Increase the length
+difference if either is negative or the ranges are wide. Process RSS covers
+the whole process so far, including earlier cases.
+
+`--profile` records host syncs and retries on a separate pass, with stage
+times in PIMD. Add `--device cuda --trace-dir traces` for a separate Chrome
+trace of up to five steps per case. Copy bytes and time in CUDA synchronization
+calls cover events reported by the profiler. Empty maps mean no such events
+were reported. The trace includes startup and teardown. Keep it separate
+from the uninstrumented wall times.
+
 ## Block surrogate swaps
 
 `turbomace bench surrogate-swap MODEL.tmace` compares `SurrogateSwapMonteCarlo` (#794) with serial, prefetched and

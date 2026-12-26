@@ -119,7 +119,7 @@ BENCHMARKS: Dict[str, Benchmark] = {
     "sampling-statistics": Benchmark("bench.sampling_statistics", STUDY, "seeded local Metropolis tests of native sampling updates on finite CV grids (#731)"),
     "shared-walkers": Benchmark("bench.shared_walkers", STUDY, "shared OPES walker histories: time to a water hydrogen-exchange symmetry error (#732)", needs="CUDA"),
     "cuda-spline-tables": Benchmark("bench.cuda_spline_tables", STUDY, "CUDA spline tables: automatic against forced cubic, quintic and exact (select), incremental growth (grow), host builds (host) and fixed single-pair grids (grid), one process per case (#970-#972, #1024)", needs="CUDA, nvidia-smi"),
-    "plumed-md": Benchmark("bench.plumed_md", STUDY, "what a PLUMED bias costs classical MD end to end, against unbiased, one-sync and device-restraint runs", needs="PLUMED (PLUMED_KERNEL and the plumed binding)"),
+    "plumed-md": Benchmark("bench.plumed_md", STUDY, "what a PLUMED bias costs MD and PIMD end to end, against unbiased, one-sync and device-restraint runs", needs="PLUMED (PLUMED_KERNEL and the plumed binding)"),
     # ---- tools
     "split-radial": Benchmark("bench.split_radial", TOOL, "write an experimental MPA-0 model with a separate final radial grid"),
     "report": Benchmark("bench.report", TOOL, "regenerate the benchmark tables and plots of the docs from archived result sets"),
