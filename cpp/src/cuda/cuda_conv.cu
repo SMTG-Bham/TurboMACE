@@ -8430,6 +8430,14 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     if (const DValue& Wv = E.val(in[2]); Wv.grad.p && Wv.grad.p == Wv.data.p && Hv.needs_grad && !gh && !ga)
       throw std::logic_error("conv: dE/dR shares R's buffer (TM_ATT_ALIAS) but this call's receiver pass cannot take "
                              "the per-edge dE/dH path; set TM_ATT_ALIAS=0 and report this");
+    // Count the final choice after checking each row buffer. A retained
+    // allocation alone cannot tell which sender path this call selected.
+    if (Hv.needs_grad) {
+      if (ga && gx) ++E.sender_fixed;
+      else if (ga) ++E.sender_atomic;
+      else if (gh) ++E.sender_rows;
+      else ++E.sender_other;
+    }
     const auto loc = loc_run(E, hi.snd, hi.sp);  // (TM_CONV_LOC) for the receiver and sender passes
     // TM_CONV_GHSKIP (default on): with the location buffer, no dE/dH rows for edges past the cutoff (skin lists)
     const bool ghskip = gh && loc.first && conv_ghskip_env();
@@ -8978,6 +8986,7 @@ bool conv_gx_overflow(CudaEngineImpl& E) {
   bool any = false;
   for (size_t i = 0; i < cs.size(); ++i)
     if (f[i]) {
+      ++E.sender_overflows;
       cs[i]->gx_over = any = true;
       cs[i]->gx_bad = DBuf<int>();
       if (env_flag("TM_DEBUG"))
@@ -9015,6 +9024,7 @@ bool conv_gx_flags_read(CudaEngineImpl& E) {
   for (size_t i = 0; i < E.gx_pending.size(); ++i)
     if (E.gx_flags_h[i]) {
       auto* cv = static_cast<CConv*>(E.gx_pending[i]);
+      ++E.sender_overflows;
       cv->gx_over = any = true;
       cv->gx_bad = DBuf<int>();
       if (env_flag("TM_DEBUG"))

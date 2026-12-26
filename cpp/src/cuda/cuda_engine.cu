@@ -2314,6 +2314,16 @@ template <class Impl> std::map<std::string, int64_t> CudaEngineT<Impl>::memory_r
   m["radial_exact_held"] = rex_held(E, &m);
   m["radial_exact_planned"] = E.active_tile_rows > 0 ? rex_view_need(E, g.E, E.tile_max_edges) : rex_need(E, g.E);
   m["conv_gh_edge"] = bytes(E.gh_edge);  // per-edge dE/dH rows of the conv sender pass (TM_CONV_GHBUF)
+#if !defined(__HIPCC__)
+  // Host selections and successful captures/replays, not buffer sizes (#1062).
+  m["cuda_graph_captures"] = E.graph_captures;
+  m["cuda_graph_replays"] = E.graph_replays;
+  m["cuda_sender_fixed"] = E.sender_fixed;
+  m["cuda_sender_atomic"] = E.sender_atomic;
+  m["cuda_sender_rows"] = E.sender_rows;
+  m["cuda_sender_other"] = E.sender_other;
+  m["cuda_sender_overflows"] = E.sender_overflows;
+#endif
   m["conv_gx"] = E.gx_held();  // fixed-point dE/dH sums of the conv receiver passes (#766, #1062)
   m["conv_gh_sub"] = E.gh_sub_held();  // scratch of the per-tile receiver block lists (tiled TM_CONV_GHBUF)
   m["conv_gh_room"] = E.gh_room;  // free + reusable bytes at the last choose_ghbuf evaluation (stable across calls)
@@ -4304,6 +4314,7 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
       }
     }
     if (!updated) CK(cudaGraphInstantiate(&E.gexec, gr.handle, 0));
+    ++E.graph_captures;
     if (env_flag("TM_DEBUG"))
       fprintf(stderr, "cuda graph: %s (update result %d, static io %d)\n", updated ? "updated in place" : "instantiated",
               why, int(sio));
@@ -4315,7 +4326,10 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
     E.st_in_cap = E.inputs;
     if (env_flag("TM_DEBUG") && !E.inputs.empty()) fprintf(stderr, "cuda graph: captured with node inputs\n");
   }
-  if (!eager_update) CK(cudaGraphLaunch(E.gexec, E.stream));
+  if (!eager_update) {
+    CK(cudaGraphLaunch(E.gexec, E.stream));
+    if (replay) ++E.graph_replays;
+  }
   if (S && !sio) CK(cudaMemcpyAsync((void*)energy, E.st_en.p, S * 8, cudaMemcpyDeviceToDevice, E.stream));
   if (node_energy && N) CK(cudaMemcpyAsync((void*)node_energy, E.st_ne.p, N * 8, cudaMemcpyDeviceToDevice, E.stream));
   if (need_forces && forces && N && !sio) CK(cudaMemcpyAsync((void*)forces, E.st_fo.p, 3 * N * 8, cudaMemcpyDeviceToDevice, E.stream));

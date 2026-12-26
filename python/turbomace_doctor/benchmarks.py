@@ -34,6 +34,7 @@ BENCHMARKS: Dict[str, Benchmark] = {
     "cpu-gate": Benchmark("bench.cpu_gate", SPEED, "controlled CPU gate: a base build against a candidate build, interleaved", needs="two builds (scripts/cluster/cpu_gate.slurm)"),
     "serial": Benchmark("bench.compare_serial", SPEED, "speed-up over serial mace-torch: mace-torch, symmetrix-xl and TurboMACE on the same weights", needs="mace-torch; symmetrix optional"),
     "native": Benchmark("bench.compare_native", SPEED, "warm single-call timings on matched TurboMACE and Symmetrix exports", needs="CUDA and Symmetrix"),
+    "cuda-sender": Benchmark("bench.cuda_sender", STUDY, "compare deterministic CUDA sender sums, rows and float atomics", needs="a CUDA GPU, NVML or nvidia-smi and a two-interaction Si .tmace"),
     "cuda-workloads": Benchmark("bench.cuda_workloads", SPEED, "single-GPU inference by system size, motion, model and interface", needs="CUDA"),
     "cuda-simulation": Benchmark("bench.cuda_simulation", SPEED, "complete NVE and FIRE runs on the CUDA workload matrix", needs="CUDA"),
     "hip-dispersion": Benchmark("bench.hip_dispersion", SPEED, "measure D3 and D4 with a short-range model or independently", needs="CPU or ROCm"),

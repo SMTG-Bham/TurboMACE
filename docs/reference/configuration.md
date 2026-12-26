@@ -1081,6 +1081,17 @@ repeat it with per-edge rows and keep using rows for that convolution.
 The two paths can differ by rounding. Compare forces and stress on your
 model against fp64 before using the experimental option.
 
+The CUDA memory report also has lifetime counters. Each host selection
+increments one of `cuda_sender_fixed`, `cuda_sender_rows`, `cuda_sender_atomic`
+or `cuda_sender_other`. A flagged convolution increments `cuda_sender_overflows`
+before the retry. `cuda_graph_captures` includes executable updates.
+`cuda_graph_replays` counts launches of an existing executable. A replay
+reuses the captured sender selection without incrementing it.
+
+Use `turbomace bench cuda-sender --model MODEL.tmace --output OUT.json`
+on an unshared device with a two-interaction silicon model. Add `--sizes 8`
+for a quick check or `--scale 0.74` for a compressed cell.
+
 ## Tunnelling splittings
 
 `pimd_splitting` defaults to a fixed frame (`project_rotation=False`).

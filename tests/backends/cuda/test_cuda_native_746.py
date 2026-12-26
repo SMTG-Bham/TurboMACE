@@ -50,6 +50,9 @@ for name, prog in progs.items():
                 dg.positions = base + 1e-3 * rep
                 for k, v in tm.compute_graph(dg, forces=True, virial=True).items():
                     out[f"{name}/{precision}/{tag}/n{rep}/{k}"] = np.asarray(v, dtype=np.float64)
+            if tag == "s":
+                report = tm.engine.memory_report()
+                assert report["cuda_graph_captures"] > 0 and report["cuda_graph_replays"] > 0, report
             for k, v in tm.compute_graph(g, node_energy=True, cells=gc, pbc=gp).items():  # the per-array path
                 out[f"{name}/{precision}/{tag}/pa/{k}"] = np.asarray(v, dtype=np.float64)
             res = tm.compute([a])  # compute(): the packed host path
@@ -61,7 +64,8 @@ np.savez(sys.argv[1], **out)
 
 def _run(tmp_path, tag, env):
     path = tmp_path / f"{tag}.npz"
-    full = python_env({"TM_DETERMINISTIC": "1", **env}, remove=("TM_PROFILE", "TM_GRAPH", "TM_RO_FB", "TM_GX_DEFER"))
+    full = python_env({"TM_DETERMINISTIC": "1", **env},
+                      remove=("TM_PROFILE", "TM_GRAPH", "TM_GRAPH_MAX", "TM_RO_FB", "TM_GX_DEFER"))
     r = run_python(SCRIPT, path, cwd=ROOT, env=full, timeout=1800)
     res = dict(np.load(path))
     assert res
@@ -98,7 +102,7 @@ from turbomace import load
 from turbomace.export.mace_export import export_model
 from turbomace.neighbors import build_graph
 
-tm = load(export_model(make_model(**VARIANTS["chebyshev_basis"])), device="cuda", precision="fp64", radial="spline")
+tm = load(export_model(make_model(**VARIANTS["chebyshev_basis"])), device="cuda", precision=sys.argv[2], radial="spline")
 out = {}
 g, _, _ = build_graph(sample_structures() * 4, tm.r_max, tm.species_of)
 dg = tm.device_graph(g)
@@ -108,13 +112,19 @@ for rep in range(4):
     dg.positions = base + 1e-4 * rep
     for k, v in tm.compute_graph(dg, forces=True, virial=True).items():
         out[f"n{rep}/{k}"] = np.asarray(v)
+    report = tm.engine.memory_report()
+    if rep == 0:
+        first_flags = report["cuda_sender_overflows"]
+        assert bool(first_flags) == (sys.argv[3] != "rows"), report
+    assert report["cuda_sender_overflows"] == first_flags and report["cuda_sender_rows"] > 0, report
 np.savez(sys.argv[1], **out)
 '''
 OVER = "fixed-point dE/dH out of range"
 
 
 @pytest.mark.cuda
-def test_gx_defer_recomputes_flagged_call(tmp_path):
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_gx_defer_recomputes_flagged_call(tmp_path, precision):
     """#766's Chebyshev case on the device-graph call: the first call's flags (read after compute_io's own
     synchronisation) take its convs to the per-edge rows and compute it again: finite, the rows' bits
     (TM_CONV_FIXED=0) and compute's own check's bits (TM_GX_DEFER=0), the fallback in the first call only."""
@@ -127,8 +137,9 @@ def test_gx_defer_recomputes_flagged_call(tmp_path):
             if k.startswith(("TM_CONV_", "TM_RECV_", "TM_DEBUG", "TM_GRAPH", "TM_DETERMINISTIC")):
                 env.pop(k)
         env.update(extra, TM_DETERMINISTIC="1", TM_DEBUG="1")
+        env.setdefault("TM_CONV_FIXED", "1")
         path = tmp_path / f"cheb_{tag}.npz"
-        r = run_python(CHEB_SCRIPT, path, cwd=ROOT, env=env, timeout=1800)
+        r = run_python(CHEB_SCRIPT, path, precision, tag, cwd=ROOT, env=env, timeout=1800)
         res[tag], errs[tag] = dict(np.load(path)), r.stderr
     calls = errs["defer"].split("CALL ")
     assert OVER in calls[1], errs["defer"][-2000:]
