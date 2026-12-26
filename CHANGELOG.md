@@ -16,6 +16,10 @@
 
 - Add opt-in HIPRTC convolution and per-edge gradient storage with a memory limit. Compare generic, generated, partitioned and buffered paths with `bench.hip --conv`. AMD execution and performance qualification are pending. (#224, #225, #237, #240)
 
+- Report graph and view capacities for exact radial weights and derivatives
+  on CUDA and HIP. Estimate HIP buffer sizes on CPU and compare matched
+  exact and cubic calls with separate final-layer timings (#248).
+
 - Add opt-in HIPRTC symmetric contractions with bounded DFS partitions, optional two-node coefficient reuse and checks for the kernels actually used during a benchmark. AMD device qualification is pending (#226, #239).
 
 - Add explicit `device hip` selection to the native LAMMPS and KOKKOS pair styles, with host-staged MPI, per-rank profiles and a separate ROCm library. Hardware qualification remains open (#254, #261).

@@ -2311,7 +2311,7 @@ template <class Impl> std::map<std::string, int64_t> CudaEngineT<Impl>::memory_r
   m["conv_basis_large"] = E.large_held();  // the first layer's basis products when over 4 GiB (TM_CONV_BASIS_MB)
   m["radial_exact_scratch"] = bytes(E.rex_scratch);
   // Diagnostics overlap op_workspaces and radial_exact_scratch; the estimate uses the actual largest tile.
-  m["radial_exact_held"] = rex_held(E);
+  m["radial_exact_held"] = rex_held(E, &m);
   m["radial_exact_planned"] = E.active_tile_rows > 0 ? rex_view_need(E, g.E, E.tile_max_edges) : rex_need(E, g.E);
   m["conv_gh_edge"] = bytes(E.gh_edge);  // per-edge dE/dH rows of the conv sender pass (TM_CONV_GHBUF)
   m["conv_gx"] = E.gx_held();  // fixed-point dE/dH sums of the conv receiver passes (#766, #1062)
