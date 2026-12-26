@@ -57,10 +57,32 @@ def test_graph_report_checks_every_sample_including_warmup():
 @pytest.mark.parametrize("options", [["--steps", "0"], ["--samples", "0"], ["--max-atoms", "-1"],
                                      ["--device", "cuda:0"], ["--atoms", "13825"],
                                      ["--device", "cpu", "--require-fused"],
-                                     ["--policy", "nvt_langevin", "--require-fused"]])
+                                     ["--policy", "nvt_langevin", "--require-fused"],
+                                     ["--rebuild-mode", "overlap", "--device", "cpu"],
+                                     ["--rebuild-mode", "sync", "--require-graph"],
+                                     ["--rebuild-mode", "serial", "--skin", "0"],
+                                     ["--prefetch-after", "0"], ["--skin", "nan"], ["--require-prefetch"]])
 def test_reject_bad_request_before_loading(monkeypatch, options, tmp_path):
     monkeypatch.setattr(sys, "argv", ["hip_simulation", "--model", "missing", "--policy", "nve",
                                      "--output", str(tmp_path / "out.json"), *options])
     with pytest.raises(SystemExit) as exc:
         bench.main()
     assert exc.value.code == 2
+
+
+@pytest.mark.parametrize("mode", ["sync", "serial"])
+def test_rebuild_trial_records_all_runs(monkeypatch, mode):
+    monkeypatch.setattr(bench, "initial", initial)
+    args = SimpleNamespace(device="cpu", policy="nve", model=MODEL, system="Si", batch=2, atoms=3, steps=8,
+                           samples=1, max_atoms=None, precision="fp64", radial="exact", fix_com=True, noise="torch",
+                           skin=.01, prefetch_after=1, rebuild_mode=mode)
+    report = bench.measure(args)
+    json.dumps(report, allow_nan=False)
+    assert report["case"]["requested_skin"] == .01
+    assert len(report["rebuilds_including_cold"]) == 2 and report["repeat_final_state_equal"]
+    assert len(report["final_state_sha256"][0]) == 64 and report["accuracy"]["passed"]
+    assert report["source"]["rebuild_switches"]["TM_HIP_EXPERIMENTAL_GRAPH"] == "0"
+    for row in report["rebuilds_including_cold"]:
+        assert row["mode"] == mode
+        assert row["host_seconds"]["initial"] > 0
+        assert (row["peak_spare_bytes"] > 0) == (mode == "serial")
