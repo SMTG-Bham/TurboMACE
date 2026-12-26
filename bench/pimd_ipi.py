@@ -107,9 +107,8 @@ def precision_report(series, steps, atoms, discard, target, wall, active, total_
 
 
 def run_ipi(ipi, model_path, atoms, beads, steps, clients, device, precision, workdir, temperature=300.0,
-            timestep=0.25, tau=100.0, *, target=None, discard=0, interval=1):
-    """One i-PI run served by ``clients`` ``turbomace-ipi`` processes on ``device``; the clients' request counts
-    and times, and i-PI's wall time."""
+            timestep=0.25, tau=100.0, *, target=None, discard=0, interval=1, batch_wait_ms=None, devices=None):
+    """One i-PI run with independent clients or a single process batching their force calls."""
     from ase.io import write
 
     workdir.mkdir(parents=True, exist_ok=True)
@@ -128,7 +127,9 @@ def run_ipi(ipi, model_path, atoms, beads, steps, clients, device, precision, wo
     sock = Path(f"/tmp/ipi_{address}")
     if sock.exists():
         sock.unlink()
-    cpu_share = max(1, _cores() // clients)
+    batched = batch_wait_ms is not None
+    devices = devices or (["cuda:0"] if device == "cuda" else [device])
+    cpu_share = max(1, _cores() // (1 if batched else clients))
     threads = 1 if device.startswith("cuda") else min(cpu_share, int(os.environ.get("OMP_NUM_THREADS", cpu_share)))
     env = dict(os.environ, OMP_NUM_THREADS=str(threads))
     t0 = time.perf_counter()
@@ -148,13 +149,16 @@ def run_ipi(ipi, model_path, atoms, beads, steps, clients, device, precision, wo
                 time.sleep(0.1)
             else:
                 raise TimeoutError("i-PI did not open its socket in 60 seconds")
-            for i in range(clients):
+            module = "bench.ipi_batch" if batched else "turbomace.ipi"
+            args = (["--devices", *devices, "--clients", str(clients), "--wait-ms", str(batch_wait_ms)]
+                    if batched else ["--device", device])
+            for i in range(1 if batched else clients):
                 path = workdir / f"client-{i}.log"
                 out = files.enter_context(path.open("w"))
-                procs.append(subprocess.Popen([sys.executable, "-m", "turbomace.ipi", "--model", str(model_path),
+                procs.append(subprocess.Popen([sys.executable, "-m", module, "--model", str(model_path),
                                                "--structure", str(workdir / "species.xyz"), "--unix", address,
-                                               "--device", device, "--precision", precision], env=env,
-                                              stdout=out, stderr=subprocess.STDOUT))
+                                               "--precision", precision, *args], env=env, stdout=out,
+                                              stderr=subprocess.STDOUT))
                 client_logs.append(path)
             deadline = time.monotonic() + 7200
             while server.poll() is None:
@@ -167,35 +171,47 @@ def run_ipi(ipi, model_path, atoms, beads, steps, clients, device, precision, wo
             if server.returncode:
                 raise RuntimeError(server_log.read_text())
             wall = time.perf_counter() - t0
-            requests, seconds = [], []
+            requests, seconds, batch = [], [], {}
             for proc, path in zip(procs, client_logs):
                 proc.wait(timeout=120)
                 output = path.read_text()
-                lines = [line for line in output.splitlines() if line.startswith("turbomace-ipi:")]
+                prefix = "turbomace-ipi-batch:" if batched else "turbomace-ipi:"
+                lines = [line for line in output.splitlines() if line.startswith(prefix)]
                 if proc.returncode or not lines:
                     raise RuntimeError(output)
-                words = lines[-1].split()
-                requests.append(int(words[1]))
-                seconds.append(float(words[4]))
+                if batched:
+                    batch = json.loads(lines[-1][len(prefix):])
+                    requests, seconds = batch.pop("client_requests"), batch.pop("client_seconds")
+                else:
+                    words = lines[-1].split()
+                    requests.append(int(words[1]))
+                    seconds.append(float(words[4]))
         finally:
             for proc in [server, *procs]:
                 if proc.poll() is None:
                     proc.kill()
                 proc.wait()
             sock.unlink(missing_ok=True)
-    if max(seconds) <= 0:
+    active = batch["service_s"] if batched else max(seconds)
+    if not np.isfinite(active) or active <= 0:
         raise ValueError("no i-PI client recorded a positive service time")
     total = sum(requests)
     expected = beads * (steps + 1)
-    row = {"forces": f"i-PI + {clients} turbomace-ipi client(s) on {device}", "clients": clients, "device": device,
-            "omp_threads_per_client": threads, "requests": total, "expected_requests": expected,
-            "client_requests": requests, "client_seconds": seconds, "ipi_wall_s": wall,
-            "bead_evaluations_per_s": total / max(seconds)}
+    if total != expected:
+        raise ValueError(f"i-PI served {total} requests, expected {expected}")
+    label = "batched sockets" if batched else "turbomace-ipi client(s)"
+    row = {"forces": f"i-PI + {clients} {label} on {device}", "clients": clients, "device": device,
+           "requests": total, "expected_requests": expected, "client_requests": requests,
+           "client_seconds": seconds, "ipi_wall_s": wall, "bead_evaluations_per_s": total / active}
+    if batched:
+        row.update(batch, batch_wait_ms=batch_wait_ms, omp_threads_per_process=threads, devices=devices)
+    else:
+        row["omp_threads_per_client"] = threads
     if target is not None:
         step, _, kinetic = np.loadtxt(workdir / "sim.out", ndmin=2).T
         if not np.array_equal(step, np.arange(0, steps + 1, interval)):
             raise ValueError("i-PI property output does not cover the requested sampling grid")
-        row["precision"] = precision_report([kinetic], step, len(atoms), discard, target, wall, max(seconds), steps)
+        row["precision"] = precision_report([kinetic], step, len(atoms), discard, target, wall, active, steps)
     return row
 
 
