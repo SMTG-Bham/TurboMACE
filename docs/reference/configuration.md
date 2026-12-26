@@ -260,6 +260,7 @@ Change settings on `model.engine`. Inspect [Capability matrix](capabilities.md) 
 | `checkpointing` | `False` | Recompute interaction-layer values during backward on CUDA or HIP. |
 | `auto_checkpoint` | CUDA `-1`, HIP `0` | Choose automatically (−1), never (0), or whenever eligible (1). `checkpoint_active` reports the last decision. |
 | `auto_tile`, `tile_rows` | CUDA `True`, `0` | Tile CUDA interactions when needed, or set a positive row count. On HIP, `auto_tile` is off and tiling requires an explicit size. |
+| `sender_chunk_rows` | `0` | Split an untiled CUDA or HIP convolution sender pass into receiver chunks of this many rows. Zero selects one pass. |
 | `keep_tiles` | Automatic | Keep (1) or recompute (0) intermediate values in tiled CUDA or HIP runs. |
 | `host_offload` | CUDA `-1` | Move eligible tiled inputs to pinned host memory automatically (−1), never (0) or whenever eligible (1). |
 | `memory_report()` | — | Inspect engine allocations by category. Some diagnostics overlap. |
@@ -1022,6 +1023,7 @@ transposed products and exclude tiling, halos, alchemy, repeated weights and che
 | `TM_HIP_RTC_ADD=1` | Opt into the experimental generated addition kernel. `TM_JIT=0` disables it. |
 | `TM_HIP_RTC_LIBRARY` | Absolute path to the required HIPRTC provider. |
 | `TM_HIP_RTC_CACHE` | Absolute persistent-cache directory. Unset for in-memory preparation only. |
+| `TM_HIP_SENDER=wave` | Experimental convolution sender with one channel slab per physical wave. Default `block`. Select before loading. |
 | `TM_HIP_POLAR=1` | Opt into experimental MACE-POLAR device kernels with float64 electrostatics. These calls run eagerly. |
 | `TM_HIP_EXPERIMENTAL_GRAPH=1` | Opt into graph capture on eligible schedules. `TM_GRAPH=0` disables it. |
 

@@ -776,13 +776,15 @@ struct CudaEngineImpl {
   DBuf<int64_t> c_sptr;
   int64_t chunk_key[2] = {-1, -1};
   void build_chunks(int64_t R) {  // R: sender_chunk, or gh_chunk (TM_CONV_GHBUF)
-    if (chunk_key[0] == version && chunk_key[1] == R && !chunks.empty()) return;
+    // A negative caller version forces a rebuild every time. Reusing that sentinel can
+    // otherwise carry sender ids and offsets into an unrelated graph of the same size.
+    if (chunk_key[0] == graph_epoch && chunk_key[1] == R && !chunks.empty()) return;
     const int64_t T = (g.N + R - 1) / R;
     std::vector<int64_t> seg(size_t(T + 1));
     for (int64_t t = 0; t < T; ++t) seg[size_t(t)] = row_ptr_h[size_t(t * R)];
     seg[size_t(T)] = g.E;
     build_sender_lists(R, seg, chunks, c_snodes, c_sptr, c_sedges, -1, g.has_transpose ? g.send_edges32.p : nullptr);
-    chunk_key[0] = version;
+    chunk_key[0] = graph_epoch;
     chunk_key[1] = R;
   }
   // Memory/speed trade-offs, each on its own switch:

@@ -86,15 +86,15 @@ def _remove_scope(source: str, signature: str) -> str:
 
 
 def _conv(source: str) -> str:
-    # The slab sender has divergent 32-lane edge loops and shared-memory warp
-    # barriers. Use the already-existing block sender on AMD; its barriers are
-    # uniform even when two logical 32-lane groups share a physical wave64.
+    # CUDA's four divergent 32-lane subgroups cannot share a block barrier.
+    # Keep the uniform block sender and optionally use one physical wave per slab.
     kernels = source[:_index(source, "// sender pass of the backward: dE/dH (gather over edges grouped by sender).")]
     kernels = _replace(kernels, _span(kernels, "// Fused conv sender pass", "// ---------------------------------------------------------------- convolution"), "")
     # (the halo overlap's sender ids serve only the NVRTC receiver pass)
     kernels = _replace(kernels, _span(kernels, "// TM_HALO_OVERLAP: sender ids", "// Sender pass from the per-edge"), "")
     kernels = _replace(kernels, _span(kernels, "// Sender pass from the per-edge", "__device__ __forceinline__ void conv_stage_T("), "")
     kernels = kernels[kernels.index('#include "cuda_engine_impl.cuh"'):]
+    kernels += '#include "hip_conv_sender.cuh"\n'
     fields = _span(source, "struct CConv : COp {", "  explicit CConv(")
     fields = _replace(fields, _span(fields, "  cuda_detail::DriverModule jit_mod;", "  DBuf<int32_t> comp_ptr"), "")
     members = "".join(_function(source, sig) for sig in (
@@ -126,6 +126,12 @@ def _conv(source: str) -> str:
                         "    E.hx_now = false;\n", "    E.hx_now = false;  // (TM_HALO_OVERLAP)\n")
     recv = _span(backward, "    const int Jp = J >= 8", "#undef TM_RECV") + "#undef TM_RECV\n"
     sender = _span(backward, "        k_conv_bwd_send_blk<<<", "    }\n  }")
+    # All variants consume the same lists and view offsets as the canonical block launch.
+    for old, new in (("E.gv.n_snd", "ns"), ("E.gv.snodes.p", "snodes"),
+                     ("E.gv.send_ptr.p", "ptr"), ("E.gv.send_edges32.p", "edges"),
+                     ("E.gv.send_base", "base")):
+        sender = _replace(sender, old, new)
+    args = sender[_index(sender, ">>>(") + 3:].strip()
     backward = backward[:_index(backward, "    const bool fz = fused_ok(E, Hv);")] + """    const HIn hi = h_in(E);
 """ + recv + """    E.unmark();
     if (!Hv.needs_grad || E.gv.n_snd == 0) return;
@@ -134,9 +140,28 @@ def _conv(source: str) -> str:
       CudaEngineImpl& e;
       ~Unmark() { e.unmark(); }
     } unmark_send{E};
-    // TODO(perf, #211): benchmark a native wave-aware sender against this block
-    // implementation on both AMD families before enabling slab parallelism.
-""" + sender + "  }\n"
+    auto send = [&](int64_t ns, const int32_t* snodes, const int64_t* ptr, const int32_t* edges, int64_t base) {
+      if (!ns) return;
+      if (const int W = E.hip_sender_width) {
+        const dim3 grid(unsigned(ns), unsigned((c.C + W - 1) / W));
+        const size_t smem = sizeof(fp) * (size_t(c.nci) * std::min(c.C, W) + 2 * size_t(c.nT));
+        if (W == 64)
+          k_conv_bwd_send_wave<64><<<grid, 64, smem, E.stream>>>""" + args + """
+        else
+          k_conv_bwd_send_wave<32><<<grid, 32, smem, E.stream>>>""" + args + """
+      } else {
+""" + sender + """      }
+    };
+    // Lists use global edge ids. Receiver chunks can revisit a sender, so add
+    // their contributions in ascending row order on a single stream.
+    if (!E.chunks.empty() && E.gv.n0 == 0 && E.gv.N == E.g.N) {
+      for (const auto& ch : E.chunks)
+        send(ch.nsnd, E.c_snodes.p + ch.snode_off, E.c_sptr.p + ch.sptr_off, E.c_sedges.p, 0);
+    } else {
+      send(E.gv.n_snd, E.gv.snodes.p, E.gv.send_ptr.p, E.gv.send_edges32.p, E.gv.send_base);
+    }
+  }
+"""
     helpers = "".join(_function(source, sig) for sig in
                       ("  std::pair<int64_t, int64_t> w_cols() const", "  WSrc wsrc(", "  DSpline spl("))
     helpers += _span(source, "  struct HIn {", "  // Warps per (node, slab)")

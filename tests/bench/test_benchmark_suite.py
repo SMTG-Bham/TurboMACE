@@ -267,6 +267,39 @@ def test_hip_comparison_allows_changed_extension_and_applies_gate(hip_report):
     assert suite.compare_reports(hip_report, candidate)["status"] == "fail"
 
 
+def test_sender_comparison_holds_binary_and_numerical_checks_fixed(hip_report):
+    before = hip_report["results"][0]
+    before["accuracy"]["repeat_bitwise_equal"] = True
+    before["provenance"]["runtime"]["hip_sender"] = {"sender": "block", "chunk_rows": 0}
+    other = deepcopy(hip_report)
+    after = other["results"][0]
+    runtime = after["provenance"]["runtime"]
+    runtime["hip_sender"] = {"sender": "wave", "chunk_rows": 5}
+    after["memory"]["hip_engine_memory_report"] = {"sender_chunk_bytes": 256}
+    assert suite.compare_reports(hip_report, other)["status"] == "incomparable"
+    compare = lambda: suite.compare_reports(hip_report, other, compare_hip_sender=True)
+    report = compare()
+    assert report["status"] == "pass"
+    row = report["comparisons"][0]
+    assert row["candidate_sender_list_bytes"] == 256 and row["baseline_peak_bytes"] == 2048
+    after["timing"]["median_seconds"] = 1.031
+    assert compare()["status"] == "fail"
+    after["accuracy"]["repeat_bitwise_equal"] = False
+    assert compare()["status"] == "incomparable"
+    after["accuracy"]["repeat_bitwise_equal"] = True
+    runtime["hip_extension_sha256"] = "rebuilt"
+    assert compare()["status"] == "incomparable"
+
+
+def test_sender_run_checks_actual_dispatch_and_chunking():
+    runtime = {"hip_sender": {"sender": "wave", "chunk_rows": 7}, "gpu": {"wave_size": 64}}
+    report = dict(hip_sender_width=64, sender_chunks=4, sender_chunk_bytes=42)
+    suite._check_hip_sender(runtime, report, 22)
+    for k, v in (("hip_sender_width", 32), ("sender_chunks", 3), ("sender_chunk_bytes", 0)):
+        with pytest.raises(ValueError, match="HIP sender"):
+            suite._check_hip_sender(runtime, {**report, k: v}, 22)
+
+
 @pytest.mark.parametrize("field", ["hip_build_provenance", "hip_runtime_version"])
 def test_hip_comparison_rejects_missing_native_provenance(hip_report, field):
     del hip_report["results"][0]["provenance"]["runtime"][field]

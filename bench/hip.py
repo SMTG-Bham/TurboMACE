@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
+import sys
 from pathlib import Path
 import tempfile
 
@@ -34,6 +36,66 @@ def make_config(*, device="hip:0", precisions=("fp64", "fp32"), radials=("spline
     }
 
 
+def _event_table(stderr, calls):
+    """Read complete native TM_PROFILE records, excluding warmup and nested event double counting."""
+    stage = re.compile(r"hip (.+?) +([0-9]+\.[0-9]+) ms(?: +\((\d+) x\))?")
+    total = re.compile(r"hip TOTAL +[0-9.]+ ms +\(device sum; host graph build ([0-9]+\.[0-9]+) ms\)")
+    host = re.compile(r"hip host: graph ([0-9.]+) choose ([0-9.]+) tiles ([0-9.]+) plan ([0-9.]+) ms")
+    samples = []
+    current = None
+    for line in stderr.splitlines():
+        if line.startswith("TM_HIP_EVENT_BEGIN "):
+            if current is not None or line != f"TM_HIP_EVENT_BEGIN {len(samples)}":
+                raise ValueError("unexpected HIP event start")
+            current = dict(ops_ms={}, parts_ms={}, host_ms={}, engine_calls=0)
+            have_op = have_total = False
+        elif line.startswith("TM_HIP_EVENT_END "):
+            if (current is None or line != f"TM_HIP_EVENT_END {len(samples)}" or not current["engine_calls"]
+                    or have_op or have_total):
+                raise ValueError("incomplete HIP event record")
+            samples.append(current)
+            current = None
+        elif current is not None and line.startswith("hip "):
+            if (m := stage.fullmatch(line)) and not have_total:
+                name = m[1]
+                key = "parts_ms" if name.startswith(" ") else "ops_ms"
+                values = current[key]
+                values[name.strip()] = values.get(name.strip(), 0.) + float(m[2])
+                have_op = True
+            elif total.fullmatch(line) and have_op and not have_total:
+                # The engine's displayed TOTAL also includes the nested parts. Never sum it into ops.
+                have_total = True
+            elif (m := host.fullmatch(line)) and have_total:
+                values = current["host_ms"]
+                for name, value in zip(("graph", "choose", "tiles", "plan"), m.groups()):
+                    values[name] = values.get(name, 0.) + float(value)
+                current["engine_calls"] += 1
+                have_total = have_op = False
+            else:
+                raise ValueError(f"unexpected HIP event record {line[:160]}")
+    if current is not None or len(samples) != calls or calls < 1:
+        raise ValueError(f"expected {calls} HIP profiles, found {len(samples)}")
+    return {"calls": calls, "samples": samples, "clock": "HIP events in a separate process, host phases use wall time"}
+
+
+def _add_profile(row, case, env, timeout, calls):
+    prof = suite.run_worker(case, {**env, "TM_PROFILE": "1"}, timeout, hip_events=calls, tail=sys.maxsize)
+    try:
+        if prof["status"] != "success":
+            raise ValueError(prof.get("error") or "profile worker failed")
+        # The event worker must measure the same fixture with the same engine and settings.
+        left, right = row["provenance"]["runtime"], prof["provenance"]["runtime"]
+        if right["environment"].pop("TM_PROFILE", None) != "1":
+            raise ValueError("profile worker did not enable TM_PROFILE")
+        right["environment"]["TM_PROFILE"] = None
+        if (suite._comparable_provenance(row) != suite._comparable_provenance(prof) or
+                left["hip_extension_sha256"] != right["hip_extension_sha256"]):
+            raise ValueError("profile worker provenance changed")
+        row["hip_event_profile"] = _event_table(prof["stderr_tail"], calls)
+    except (KeyError, ValueError) as exc:
+        row.update(status="error", error=f"HIP profiling failed: {exc}", profile_stderr_tail=prof["stderr_tail"][-4000:])
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--device", default="hip:0")
@@ -48,10 +110,19 @@ def main(argv=None):
     parser.add_argument("--iterations", type=int, default=5)
     parser.add_argument("--cache", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--model", help="trusted local checkpoint or .tmace program; never downloads")
+    parser.add_argument("--sender", choices=("block", "wave"), help="override TM_HIP_SENDER before loading")
+    parser.add_argument("--sender-chunk-rows", type=int, default=0, help="receivers per sender pass (zero for one pass)")
+    parser.add_argument("--event-calls", type=int, default=0,
+                        help="collect per-op HIP event times for this many warm calls in a separate process")
+    parser.add_argument("--require-controlled", action="store_true")
     parser.add_argument("--output")
     parser.add_argument("--timeout", type=float, default=600)
     parser.add_argument("--list", action="store_true", help="list cases without importing numerical packages")
     args = parser.parse_args(argv)
+    if args.event_calls < 0:
+        parser.error("--event-calls must be nonnegative")
+    if args.sender_chunk_rows < 0:
+        parser.error("--sender-chunk-rows must be nonnegative")
     if not args.device.startswith("hip"):
         parser.error("this matrix requires device hip or hip:index")
     if not args.list and not args.output:
@@ -68,7 +139,17 @@ def main(argv=None):
             for case in config["cases"]:
                 print(f"{suite.case_id(case)}  {case['device']} {case['scope']} {case['radial']} {case['precision']}")
             return 0
-        return suite.run_suite(config, args.output, args.timeout, require_all=True)
+        def run(case, env, timeout):
+            if args.sender:
+                env["TM_HIP_SENDER"] = args.sender
+            env["TM_BENCH_HIP_CHUNK_ROWS"] = str(args.sender_chunk_rows)
+            row = suite.run_worker(case, env, timeout)
+            if args.event_calls and row["status"] == "success":
+                _add_profile(row, case, env, timeout, args.event_calls)
+            return row
+
+        return suite.run_suite(config, args.output, args.timeout, require_all=True,
+                               require_controlled=args.require_controlled, case_runner=run)
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
 
