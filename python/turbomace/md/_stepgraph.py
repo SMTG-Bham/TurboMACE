@@ -104,7 +104,7 @@ class StepGraph:
         torch kernels."""
         self.fused_pre = self.fused_post = False
         self.args = None
-        if not _fused_on() or b.constraints is not None or b.kt_schedule is not None:
+        if torch.version.hip is not None or not _fused_on() or b.constraints is not None or b.kt_schedule is not None:
             return  # (a moving target temperature: the torch kernels recompute the noise scale each step)
         try:
             from .. import _core
@@ -328,46 +328,52 @@ class StepGraph:
         """Run both halves eagerly once on a copy of the state (lazy kernels, cached constants, cuBLAS handles),
         then put the state, counters and the generator back."""
         b = self.b
-        pos, vel = b.pos.clone(), b.vel.clone()
         saved = self.blob.clone()  # cell, volume and component state too
         others = {kn: self.state_v[kn].clone() for kn in self.other_keys}
         gst = b.gen.get_state() if b.gen is not None else None
         self._begin_chunk(1)
         side = torch.cuda.Stream(b.pos.device)
-        side.wait_stream(torch.cuda.current_stream(b.pos.device))
-        with torch.cuda.stream(side):
-            self._pre()
-            self._post()
-        torch.cuda.current_stream(b.pos.device).wait_stream(side)
-        torch.cuda.synchronize(b.pos.device)
-        self.blob.copy_(saved)
-        for kn, t in others.items():
-            self.state_v[kn].copy_(t)
-        b.pos.copy_(pos)
-        if hasattr(b.native_bias, "restore_grid"):
-            b.native_bias.restore_grid()
-        b.vel.copy_(vel)
-        if gst is not None:
-            b.gen.set_state(gst)
+        current = torch.cuda.current_stream(b.pos.device)
+        side.wait_stream(current)
+        try:
+            with torch.cuda.stream(side):
+                self._pre()
+                self._post()
+        finally:
+            # Warm-up may fail after the pre half has already advanced
+            # positions, component state and the random stream.
+            current.wait_stream(side)
+            torch.cuda.synchronize(b.pos.device)
+            self.blob.copy_(saved)
+            for kn, t in others.items():
+                self.state_v[kn].copy_(t)
+            self._restore_views(b)
+            if hasattr(b.native_bias, "restore_grid"):
+                b.native_bias.restore_grid()
+            if gst is not None:
+                b.gen.set_state(gst)
 
     def ready(self):
         if self.pre_g is None:
             b = self.b
             gst = b.gen.get_state() if b.gen is not None else None
             self._warm()
-            self.pre_g = self._capture(self._pre, not self.fused_pre or self.lang is not None)
-            self.post_g = self._capture(self._post, not self.fused_post or b.native_bias is not None)
-            # Pace is known from the host loop, even during speculation. Capture
-            # the ordinary step separately so it runs no kernel compression.
-            bias = b.native_bias
-            if hasattr(bias, "skip_deposit") and bias.spec.pace > 1:
-                bias.skip_deposit = True
-                try:
-                    self.idle_post_g = self._capture(self._post)
-                finally:
-                    bias.skip_deposit = False
-            if gst is not None:
-                b.gen.set_state(gst)
+            try:
+                self.pre_g = self._capture(self._pre, not self.fused_pre or self.lang is not None)
+                self.post_g = self._capture(self._post, not self.fused_post or b.native_bias is not None)
+                # Pace is known from the host loop, even during speculation. Capture
+                # the ordinary step separately so it runs no kernel compression.
+                bias = b.native_bias
+                if hasattr(bias, "skip_deposit") and bias.spec.pace > 1:
+                    bias.skip_deposit = True
+                    try:
+                        self.idle_post_g = self._capture(self._post)
+                    finally:
+                        bias.skip_deposit = False
+            finally:
+                self._restore_views(b)
+                if gst is not None:
+                    b.gen.set_state(gst)
 
     # ------------------------------------------------------------------ per-chunk use
     def begin(self, b):
@@ -432,6 +438,10 @@ class StepGraph:
         self.blob.copy_(self.ring[j])
         for kn in self.other_keys:
             self.state_v[kn].copy_(self.other_rings[kn][j])
+        self._restore_views(b)
+
+    def _restore_views(self, b):
+        b.pos, b.vel = self.pos_v, self.vel_v
         b.forces, b.energy = self.Fs, self.Es
         if self.Ws is not None:
             b.W = self.Ws
