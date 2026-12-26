@@ -117,8 +117,9 @@ def test_subgroup_fixture_has_unordered_bidirectional_edges():
 def test_subgroup_workspace_lifetime(hip_module, variant_cases, monkeypatch, precision, radial):
     """Interleave two live engines, including rejected topology and reallocation on each."""
     import gc
+    from contextlib import nullcontext
     from dataclasses import replace
-    from support.helpers import assert_spline_tables_used
+    from support.helpers import assert_spline_tables_used, gpu_spline_table
     from turbomace import load, next_graph_version
 
     if not hip_module.device_count():
@@ -130,7 +131,9 @@ def test_subgroup_workspace_lifetime(hip_module, variant_cases, monkeypatch, pre
     opts = dict(precision=precision, radial=radial, spline_tol=1e-10 if precision == "fp64" else 1e-7,
                 spline_mem_budget=1536 << 20)
     cpu = load(program, **opts)
-    expected = [cpu.compute_graph(g, node_energy=True) for g in graphs]
+    # Compare against the full double coefficients uploaded by HIP (#456).
+    with gpu_spline_table() if (radial, precision) == ("spline", "fp64") else nullcontext():
+        expected = [cpu.compute_graph(g, node_energy=True) for g in graphs]
     if radial == "spline":
         assert_spline_tables_used(cpu)
     tolerance = 1e-9 if precision == "fp64" else 2e-5
