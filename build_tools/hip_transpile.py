@@ -435,6 +435,10 @@ template <class Impl> void CudaEngineT<Impl>::set_host_offload(int mode) {""")
                       '  m["hip_loc_fills"] = E.hip_loc_fills;\n'
                       '  m["hip_loc_hits"] = E.hip_loc_hits;\n'
                       '  m["hip_loc_refusals"] = E.hip_loc_refusals;\n'
+                      '  E.rtc_conv_reverse.report(m, "rtc_conv_reverse");\n'
+                      '  m["hip_conv_reverse_parts"] = E.hip_conv_reverse_parts;\n'
+                      '  m["hip_reverse_ops"] = E.hip_reverse_ops;\n'
+                      '  m["hip_reverse_passes"] = E.hip_reverse_passes;\n'
                       '  E.rtc_conv_buffer.report(m, "rtc_conv_buffer");\n'
                       '  m["hip_conv_buffer_parts"] = E.hip_conv_buffer_parts;\n'
                       '  m["hip_gh_gathers"] = E.hip_gh_gathers;\n'
@@ -626,7 +630,8 @@ template <class Impl> void CudaEngineT<Impl>::set_host_offload(int mode) {""")
                       "  void abort_compute(cudaStream_t user) noexcept {\n    hip_graph_abort();\n")
         source = once(source, "  ~CudaEngineImpl() {\n", "  ~CudaEngineImpl() {\n    hip_graph_abort();\n")
         source = once(source, "  std::vector<std::unique_ptr<COp>> ops;", """  std::shared_ptr<hip_detail::rtc::AddContext> rtc_add_context;
-  hip_detail::rtc::Family rtc_conv_fwd, rtc_conv_recv, rtc_conv_buffer;
+  hip_detail::rtc::Family rtc_conv_fwd, rtc_conv_recv, rtc_conv_buffer, rtc_conv_reverse;
+  int64_t hip_conv_reverse_parts = 0, hip_reverse_passes = 0, hip_reverse_ops = 0;
   int64_t hip_gh_budget = 0, hip_gh_gathers = 0, hip_gh_refusals = 0, hip_conv_buffer_parts = 0;
   int64_t hip_loc_budget = -1, hip_loc_rows = 0;
   int64_t hip_loc_fills = 0, hip_loc_hits = 0, hip_loc_refusals = 0;

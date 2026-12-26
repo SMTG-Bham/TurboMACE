@@ -59,7 +59,7 @@ void input_derivative(std::ostringstream& o, const Path& path, int64_t in, int64
       o << "            gh+=contraction*GO[" << index("N",out,reverse_channels ? "s" : "n",path.d2,path.pM[p]) << "]; }\n";
     }
     if (reverse_channels)
-      o << "          partial[" << in / reverse_channels + m << "][slab]+=w*gh; }\n";
+      o << "          partial[" << in / reverse_channels + m << "][slab][threadIdx.x]+=w*gh; }\n";
     else
       o << "          edge_grad[e*" << width << "LL+" << in << "LL+" << m << "*C+u]+=w*gh; }\n";
   }
@@ -89,7 +89,12 @@ extern "C" __global__ __launch_bounds__(64) void tm_conv_recv(
   if (reverse) {
     // Each logical group owns all edges of one receiver, including
     // the contributions to its input gradient through reverse edges.
-    o << "  fp partial[" << host.ir_in.dim / host.C << "][(C+31)/32]={};\n";
+    // The slab loop needs a dynamic index. Keep the accumulator in
+    // lane-private columns of LDS (<=32 KiB), without barriers or
+    // unrolling all channel slabs into the same register allocation.
+    const int components = host.ir_in.dim / host.C;
+    o << "  __shared__ fp partial[" << components << "][(C+31)/32][64];\n"
+      << "  for (int j=0;j<" << components << ";++j) for (int k=0;k<(C+31)/32;++k) partial[j][k][threadIdx.x]=0;\n";
     o << R"RTC(  const long long n=2LL*blockIdx.x+(threadIdx.x>>5);
   if (n>=N) return;
   const int lane=threadIdx.x&31, index=0;
@@ -120,7 +125,7 @@ extern "C" __global__ __launch_bounds__(64) void tm_conv_recv(
     fp dy[NY]={};
 )RTC";
   if (reverse) {
-    o << R"RTC(#pragma unroll
+    o << R"RTC(#pragma unroll 1
     for (int slab=0;slab<(C+31)/32;++slab) {
       const int u=32*slab+lane;
       if (u>=C) continue;
@@ -173,7 +178,7 @@ extern "C" __global__ __launch_bounds__(64) void tm_conv_recv(
       if (block.off < 0 || block.off % host.C || block.off / host.C > host.ir_in.dim / host.C - d)
         throw std::invalid_argument("invalid reverse input block");
       for (int m = 0; m < d; ++m)
-        o << "    GH[" << index("N",block.off,"n",d,m) << "]+=partial[" << block.off/host.C+m << "][slab];\n";
+        o << "    GH[" << index("N",block.off,"n",d,m) << "]+=partial[" << block.off/host.C+m << "][slab][threadIdx.x];\n";
     }
     o << "  }\n";
   }
