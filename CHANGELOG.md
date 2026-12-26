@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `ridge_path` now reports optional leave-one-structure-out or grouped energy, force and stress
+  residuals from the same SVD as the full fits (#1097).
+
 - Document the height dependence of polar slab energies and how to compare slabs at a common
   origin. The trained-model tests check the effect against mace-torch (#1079).
 

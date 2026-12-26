@@ -317,6 +317,10 @@ class RidgeFit:
         every element); adding any multiple changes no prediction on the data.
     condition : float
         Ratio of the design's largest to smallest nonzero singular value.
+    loo_energy, loo_forces, loo_stress : numpy.ndarray or None
+        Held-out residuals (reference minus prediction) in input order, with shapes ``(S,)`` in eV,
+        ``(M, 3)`` in eV/Angstrom and ``(S, 6)`` in eV/Angstrom^3. Available for the targets fitted
+        with ``leave_one_out=True`` or ``groups`` in :func:`ridge_path`.
     """
 
     lam: float
@@ -326,6 +330,9 @@ class RidgeFit:
     null_directions: np.ndarray
     condition: float
     info: dict = field(default_factory=dict)
+    loo_energy: Optional[np.ndarray] = None
+    loo_forces: Optional[np.ndarray] = None
+    loo_stress: Optional[np.ndarray] = None
 
     @property
     def norm(self) -> float:
@@ -347,7 +354,7 @@ class RidgeFit:
 
 def ridge_path(features: ReadoutFeatures, energies, forces=None, lambdas=(1e-8, 1e-6, 1e-4, 1e-2, 1.0), *,
                stresses=None, energy_weight: float = 1.0, force_weight: float = 1.0, stress_weight: float = 1.0,
-               rcond: float = 1e-10) -> list:
+               rcond: float = 1e-10, leave_one_out: bool = False, groups: Optional[Sequence] = None) -> list:
     """Fit the readout change ``d`` and element offsets ``c`` for each penalty, from one SVD.
 
     Minimises ``w_E^2 |E_base + phi d + n c - E|^2 / S + w_F^2 |F_base + J d - F|^2 / (3M)
@@ -372,6 +379,14 @@ def ridge_path(features: ReadoutFeatures, energies, forces=None, lambdas=(1e-8, 
         ``w_E``, ``w_F`` and ``w_S``.
     rcond : float
         Relative cut-off for the compositions' rank.
+    leave_one_out : bool
+        Also compute the residuals when leaving out each structure, using the full fit's row
+        weights and a block solve per structure and penalty. The fitted weights still use all
+        structures. Requires positive weights for the targets included and a training composition
+        span that survives each omission.
+    groups : sequence, optional
+        One label per structure. Enables the residuals and omits all structures with the same label
+        together, for example neighbouring frames of a trajectory.
 
     Returns
     -------
@@ -380,13 +395,81 @@ def ridge_path(features: ReadoutFeatures, energies, forces=None, lambdas=(1e-8, 
     """
     elements = sorted({int(z) for zs in features.numbers for z in zs})
     t_e, t_f, t_s = _targets(features, energies, forces, stresses)
-    groups = []
+    blocks = []
     if t_f is not None:
-        groups.append((force_weight, len(t_f), features.jac, t_f))
+        blocks.append((force_weight, len(t_f), features.jac, t_f))
     if t_s is not None:
-        groups.append((stress_weight, len(t_s), features.sjac, t_s))
-    return _solve(features.composition(elements), features.phi, t_e, len(t_e), energy_weight, groups, lambdas,
-                  elements, rcond)
+        blocks.append((stress_weight, len(t_s), features.sjac, t_s))
+    if not isinstance(leave_one_out, (bool, np.bool_)):
+        raise ValueError("leave_one_out must be True or False")
+    held_out = None
+    if leave_one_out or groups is not None:
+        held_out = _holdouts(features.numbers, groups, t_f is not None, t_s is not None)
+    return _solve(features.composition(elements), features.phi, t_e, len(t_e), energy_weight, blocks, lambdas,
+                  elements, rcond, held_out)
+
+
+def _holdouts(numbers, labels, forces, stress):
+    """Row indices in the stacked design, with all energy rows first within each holdout."""
+    n = len(numbers)
+    if labels is None:
+        labels = range(n)
+    if isinstance(labels, (str, bytes)) or not hasattr(labels, "__len__") or len(labels) != n:
+        raise ValueError("groups must have one label per structure")
+    groups = {}
+    for i, label in enumerate(labels):
+        try:
+            if label != label:  # NaN
+                raise ValueError
+            groups.setdefault(label, []).append(i)
+        except (TypeError, ValueError):
+            raise ValueError("groups must contain hashable labels without NaNs") from None
+    if len(groups) < 2:
+        raise ValueError("leave-one-out needs at least two structures or groups")
+    ends = 3 * np.cumsum([0] + [len(z) for z in numbers]) if forces else None
+    nf = int(ends[-1]) if forces else 0
+    folds = []
+    for group in groups.values():
+        parts = [np.asarray(group)]
+        if forces:
+            parts.extend(np.arange(n + ends[i], n + ends[i + 1]) for i in group)
+        if stress:
+            parts.extend(n + nf + 6 * i + np.arange(6) for i in group)
+        folds.append((len(group), np.concatenate(parts)))
+    return folds, nf
+
+
+def _leave_out(fit, held_out, q, u, gain, residual, row_scale):
+    """Block deletion identity. On the held-out rows the hat matrix is B B^T, including the
+    unpenalised composition projector on energy rows. Solve in the smaller of row and feature space.
+    """
+    folds, nf = held_out
+    n, rank = q.shape
+    errors = np.empty_like(residual)
+    root = np.sqrt(gain)
+    for ne, rows in folds:
+        b = np.zeros((len(rows), rank + len(root)))
+        b[:ne, :rank] = q[rows[:ne]]
+        b[:, rank:] = u[rows] * root
+        r = residual[rows]
+        small = len(rows) <= b.shape[1]
+        h = b @ b.T if small else b.T @ b
+        matrix = np.eye(len(h)) - h
+        try:
+            if fit.lam == 0 and np.linalg.eigvalsh(matrix)[0] <= 1e-12:
+                raise np.linalg.LinAlgError
+            if small:
+                errors[rows] = np.linalg.solve(matrix, r)
+            else:
+                errors[rows] = r + b @ np.linalg.solve(matrix, b.T @ r)
+        except np.linalg.LinAlgError:
+            raise ValueError("singular leave-one-out system, try a larger penalty") from None
+    errors /= row_scale
+    fit.loo_energy = errors[:n]
+    if nf:
+        fit.loo_forces = errors[n:n + nf].reshape(-1, 3)
+    if len(errors) > n + nf:
+        fit.loo_stress = errors[n + nf:].reshape(-1, 6)
 
 
 def _targets(features: ReadoutFeatures, energies, forces=None, stresses=None):
@@ -416,11 +499,12 @@ def _targets(features: ReadoutFeatures, energies, forces=None, stresses=None):
     return e - features.energy, t_f, t_s
 
 
-def _solve(comp, phi, t_e, n_energy, energy_weight, groups, lambdas, elements, rcond):
+def _solve(comp, phi, t_e, n_energy, energy_weight, groups, lambdas, elements, rcond, held_out=None):
     """The ridge path from the energy rows ``[comp | phi | t_e]`` (``n_energy`` structures) and the other row groups
     ``(weight, rows, J, t)``. Any matrices with the same Gram matrix as the data give the same fits: the data's rows
     themselves (:func:`ridge_path`) or a QR factor of them (:class:`RidgeAccumulator`)."""
-    u, sv, vt = np.linalg.svd(comp)  # full: vt's last rows span the compositions' null space
+    # Keep a full right basis for the null space without forming a square matrix of structures.
+    u, sv, vt = np.linalg.svd(comp, full_matrices=comp.shape[0] < comp.shape[1])
     rank = int(np.sum(sv > rcond * sv[0]))
     q = u[:, :rank]
     null = vt[rank:]
@@ -431,6 +515,16 @@ def _solve(comp, phi, t_e, n_energy, energy_weight, groups, lambdas, elements, r
         blocks.append(weight * jac / np.sqrt(rows))
         targets.append(weight * t / np.sqrt(rows))
     A, b = np.vstack(blocks), np.concatenate(targets)
+    if held_out is not None:
+        weights = [energy_weight] + [g[0] for g in groups]
+        if any(not np.isfinite(w) or w <= 0 for w in weights):
+            raise ValueError("leave-one-out needs positive finite weights for the included targets")
+        row_scale = np.concatenate([np.full(len(t), w / np.sqrt(len(t))) for w, t in zip(weights, targets)])
+        for ne, rows in held_out[0]:
+            qs = q[rows[:ne]]
+            if rank and np.linalg.eigvalsh(qs.T @ qs)[-1] >= 1 - 1e-12:
+                raise ValueError("leaving out this group loses an element offset or composition direction "
+                                 f"(structure {rows[0]})")
     unseen = ~np.any(A != 0, axis=0)  # weights the data do not reach (another head's): left exactly unchanged
     U, sig, Vt = np.linalg.svd(A, full_matrices=False)
     ub = U.T @ b
@@ -438,8 +532,8 @@ def _solve(comp, phi, t_e, n_energy, energy_weight, groups, lambdas, elements, r
     condition = float(sig[0] / sig[keep][-1]) if keep.any() else float("inf")  # nothing determined: d = 0
     fits = []
     for lam in lambdas:
-        if lam < 0:
-            raise ValueError("penalties must be nonnegative")
+        if not np.isfinite(lam) or lam < 0:
+            raise ValueError("penalties must be nonnegative and finite")
         with np.errstate(divide="ignore", invalid="ignore"):
             scale = np.where(keep, sig / (sig ** 2 + lam), 0.0)
         d = Vt.T @ (scale * ub)
@@ -447,6 +541,9 @@ def _solve(comp, phi, t_e, n_energy, energy_weight, groups, lambdas, elements, r
         offsets = np.linalg.lstsq(comp, t_e - phi @ d, rcond=rcond)[0]
         fits.append(RidgeFit(float(lam), d, list(elements), offsets, null, condition,
                              dict(rank=rank, singular_values=sig)))
+        if held_out is not None:
+            gain = sig * scale
+            _leave_out(fits[-1], held_out, q, U, gain, b - U @ (gain * ub), row_scale)
     return fits
 
 
