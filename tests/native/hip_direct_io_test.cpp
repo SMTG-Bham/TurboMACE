@@ -56,9 +56,9 @@ struct Args {
   uintptr_t positions, shifts, cells, energy, forces, virial, node_energy = 0;
 };
 
-void call(State& E, hipStream_t user, Args args, bool internal = false) {
+void call(State& E, hipStream_t user, Args args, bool internal = false, int64_t N = 1) {
   const auto [positions, shifts, cells, energy, forces, virial, node_energy] = args;
-  const int64_t N = 1, Ne = 1, S = 1, nl_version = 4;
+  const int64_t Ne = 1, S = 1, nl_version = 4;
   const bool need_forces = forces != 0, need_virial = virial != 0, ishift = cells != 0;
   struct { bool internal_shifts; } g{internal};
   E.image_cells = reinterpret_cast<double*>(cells);
@@ -76,7 +76,10 @@ void call(State& E, hipStream_t user, Args args, bool internal = false) {
       *reinterpret_cast<double*>(en) = x;
       if (need_forces) *reinterpret_cast<double*>(fo) = x + 1;
       if (need_virial) *reinterpret_cast<double*>(vi) = x + 2;
-      if (ne && node_energy) *reinterpret_cast<double*>(ne) = x + 3;
+      if (ne && node_energy) {
+        for (int64_t i = 0; i < N; ++i)
+          reinterpret_cast<double*>(ne)[i] = x + 3 + i;
+      }
     });
   };
 #include "direct_io.inc"
@@ -138,6 +141,21 @@ int main() {
       assert(node == out2 + 3 && out2 == 61 + i);
     }
     assert(copied == 3 * (24 + 72 + 8 + 72 + 8));
+    assert(E.hip_graph_direct_calls == direct && E.hip_graph_staged_bytes == int64_t(copied));
+    // Grow the node output, then shrink it again without touching the old tail.
+    double batch[6]{7}, nodes[2]{-1, -1};
+    auto larger = a;
+    larger.positions = uintptr_t(batch);
+    larger.node_energy = uintptr_t(nodes);
+    ++E.graph_epoch;
+    call(E, stream, larger, true, 2);
+    assert(nodes[0] == 53 && nodes[1] == 54);
+    nodes[1] = -7;
+    batch[0] = 8;
+    ++E.graph_epoch;
+    call(E, stream, larger, true, 1);
+    assert(nodes[0] == 54 && nodes[1] == -7);
+    assert(copied == 3 * (24 + 72 + 8 + 72 + 8) + (48 + 72 + 8 + 72 + 16) + (24 + 72 + 8 + 72 + 8));
     assert(E.hip_graph_direct_calls == direct && E.hip_graph_staged_bytes == int64_t(copied));
     E.static_io = false;
     a.node_energy = 0;
