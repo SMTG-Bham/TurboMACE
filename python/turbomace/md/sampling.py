@@ -94,9 +94,45 @@ class SamplingBias(NativeBias):
         if not first:
             self.rows.clear()
             self.velocities.clear()
-        elif len(self.rows) != n or any(r[0] != first for r in self.rows.values()):
+        elif set(self.rows) != set(range(n)) or any(r[0] != first for r in self.rows.values()):
             raise ValueError("bias history does not match first_step")
         self.timestep = timestep
+        for i, (step, row, *records) in self.rows.items():
+            if row.get("_dt", timestep) != timestep:
+                raise ValueError("sampling restart requires the same timestep")
+            self._check_history(i, step, row, *records)
+
+    def _check_history(self, index, step, row, records):
+        width = len(self.columns) + getattr(self, "hidden", 0)
+        if records.ndim != 2 or records.shape[1] != width or len(records) > self.capacity:
+            raise ValueError(f"invalid sampling history shape at step {step}")
+        if not np.isfinite(records).all() or row["energy"] != row[self.label + ".bias"]:
+            raise ValueError(f"inconsistent sampling history at step {step}")
+        times = records[:, 0]
+        if np.any((times <= 0) | (times > step) | (times % self.pace != 0)) or np.any(np.diff(times) < 0):
+            raise ValueError(f"invalid deposition steps in sampling history at step {step}")
+        # A shared history can have one simultaneous contribution per original
+        # walker. Dropping walkers can reduce, but never increase, that limit.
+        size = len(self.groups[self.group_of[index]])
+        repeated = np.flatnonzero(times[size:] == times[:-size])
+        if len(repeated):
+            raise RuntimeError(f"repeated bias deposition at step {int(times[repeated[0]])}")
+        if len(records) != row["count"]:
+            raise ValueError(f"inconsistent sampling history count at step {step}")
+
+    def _check_endpoint(self, b, energy):
+        # Compare *after* the last deposit, independently of the saved kick
+        # from *before* it. Older state dicts and internal retries may lack it.
+        tolerance = 1e-10 if energy.dtype == torch.float64 else 1e-5
+        for item, value in zip(b.items, energy.detach().cpu().numpy()):
+            saved = self.rows[item.index][1].get("_after")
+            if saved is not None and (
+                not np.isfinite(value) or not np.isclose(value, saved, rtol=tolerance, atol=tolerance)
+            ):
+                raise RuntimeError(
+                    f"restarted bias energy differs at step {b.step} for structure {item.index} "
+                    f"({value:.12g} eV against {saved:.12g} eV)"
+                )
 
     def init_state(self, b):
         state = {
@@ -104,8 +140,9 @@ class SamplingBias(NativeBias):
         }
         for j, it in enumerate(b.items):
             if it.index in self.rows:
-                for key, value in self.rows[it.index][1].items():
-                    state[key][j].copy_(torch.as_tensor(value, device=b.pos.device))
+                row = self.rows[it.index][1]
+                for key in state:
+                    state[key][j].copy_(torch.as_tensor(row[key], device=b.pos.device))
         return state
 
     def bind(self, b):
@@ -169,11 +206,16 @@ class History:
         for source, present in self.walker_slots:
             yield present & due[source], tuple(v[source] for v in values)
 
-    def save(self, b):
+    def save(self, b, *, endpoint=True):
         state = b.comp_state[-1]
+        if endpoint:
+            after = self.energy(b.pos, b.cell, b.step + 1).detach().cpu().numpy()
         for j, it in enumerate(b.items):
             row = {k: v[j].detach().cpu().numpy().copy() for k, v in state.items()}
             records = self.data[j, : int(row["count"])].detach().cpu().numpy().copy()
+            if endpoint:
+                row["_after"], row["_dt"] = after[j], self.spec.timestep
+                self.spec._check_history(it.index, b.step, row, records)
             self.spec.rows[it.index] = b.step, row, records
 
     def append(self, state, row, due):
@@ -241,6 +283,9 @@ class Hills(History):
         x, grad, tensor = self.evaluate(b.pos, b.cell)
         v, derivative = self.potential(x[:, None], state, step)
         v, derivative = v[:, 0], derivative[:, 0]
+        if initial and self.spec.rows and b.step:
+            after = v if "last_slope" in state else self.potential(x[:, None], state, b.step + 1)[0][:, 0]
+            self.spec._check_endpoint(b, after)
         if "last_slope" in state:
             if initial and b.step:
                 v, derivative = state["energy"].clone(), state["last_slope"].clone()

@@ -38,6 +38,15 @@ CUDA runs. Rebuilding a cached neighbour list at a restart can change
 floating-point summation order. Keep the returned ASE momenta unchanged
 to reuse the exact endpoint velocities saved with the bias.
 
+Continue with the same timestep. At a run boundary, the driver checks deposition
+times, allowing one simultaneous contribution per walker in a shared history.
+New state dictionaries store a second energy evaluated **after** the last
+deposition. On continuation the driver checks this energy at the supplied
+positions, while retaining the kick from before deposition for grid and OPES
+biases. Expanded ensembles check the updated ladder at the saved thermodynamic
+inputs because a barostat may have moved the cell since the last force call.
+Older state dictionaries still load without the new energy check.
+
 ## Sharing a bias
 
 Set `walkers=["a","b","a"]` to share deposits between structures 0 and 2.
