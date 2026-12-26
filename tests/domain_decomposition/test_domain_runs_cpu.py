@@ -440,6 +440,35 @@ def test_md_over_domains_matches_one_device(one_rank, name):
     assert stats.steps == 20 and stats.atom_steps == 20 * len(at)
 
 
+@pytest.mark.parametrize("runaway", [True, False])
+def test_rescaled_domain_endpoint_failure_keeps_the_committed_step(one_rank, monkeypatch, runaway):
+    """A rejected final halo update cannot return the calculator from the preceding cell."""
+    from contextlib import nullcontext
+    import turbomace.domain_decomposition.md as domain_md
+
+    refresh = domain_md._refresh
+    calls = []
+
+    def check(dom, st, rule, balance):
+        calls.append(st.nstep)
+        if len(calls) == 4:
+            if runaway:
+                raise domain_md.RunawayStep(50.)
+            raise FloatingPointError("invalid final cell")
+        return refresh(dom, st, rule, balance)
+
+    monkeypatch.setattr(domain_md, "_refresh", check)
+    atoms = _argon((2, 2, 1))
+    warning = pytest.warns(UserWarning, match="final geometry at step 3") if runaway else nullcontext()
+    with warning:
+        result, stats = _md(_ensembles()["crescale"]).run(atoms, steps=3, temperature=300., return_stats=True)
+    assert calls == [1, 2, 3, 3]
+    assert result.failed and result.steps == stats.steps == 3
+    assert np.isnan(result.energy) and result.atoms.calc is None
+    assert stats.atom_steps == 3 * len(atoms)
+    np.testing.assert_array_equal(result.log["step"], [0, 3])
+
+
 def test_md_over_domains_with_velocities_and_distributed_atoms(one_rank):
     """Given velocities lose their centre-of-mass motion as on one device; a ``DistributedAtoms`` input gets the
     counter-based draw (centre of mass removed) and its result is assembled from the gathered numbers."""
