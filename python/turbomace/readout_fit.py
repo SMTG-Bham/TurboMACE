@@ -24,7 +24,7 @@ from typing import Optional, Sequence
 import numpy as np
 import torch
 
-from ._readout_sweeps import Sweep, voigt as _voigt
+from ._readout_sweeps import Sweep, calibrate, sweep_stream, voigt as _voigt
 from .program import Program
 from .reference.executor import ReferenceExecutor
 
@@ -83,6 +83,13 @@ class ReadoutFeatures:
         sign), with ``stress=True``.
     sjac : numpy.ndarray or None
         ``(6 S, P)`` stress derivatives ``d sigma / dw`` (rows structure-major), with ``stress=True``.
+    orientation : dict
+        Number of batches evaluated in each sweep direction.
+    sweep_timings : list
+        Pilot costs per distinct batch layout with ``orientation="timed"``, including the first block,
+        median later block, recording cost, estimated total and selected direction. All times in seconds.
+    record_seconds : float
+        Warm-up and graph recording for the selected derivative sweeps, excluding the pilots.
     """
 
     names: list
@@ -95,6 +102,9 @@ class ReadoutFeatures:
     seconds: float = 0.0
     stress: Optional[np.ndarray] = None
     sjac: Optional[np.ndarray] = None
+    orientation: dict = field(default_factory=dict)
+    sweep_timings: list = field(default_factory=list)
+    record_seconds: float = 0.
 
     def composition(self, elements: Sequence[int]) -> np.ndarray:
         """``(S, len(elements))`` atom counts of each structure."""
@@ -103,7 +113,8 @@ class ReadoutFeatures:
 
 def readout_features(program, structures, *, forces: bool = True, stress: bool = False,
                      names: Optional[Sequence[str]] = None, batch_size: int = 32, dtype=torch.float64, device=None,
-                     head: Optional[str] = None, orientation: str = "auto", seed_block: int = 1) -> ReadoutFeatures:
+                     head: Optional[str] = None, orientation: str = "auto", seed_block: int = 1,
+                     capture: bool = False) -> ReadoutFeatures:
     """Evaluate ``E_base``, ``F_base``, ``phi = dE/dw`` and ``J = dF/dw`` for the readout weights.
 
     Each structure gets its own zero-valued copy of the readout weights, so one backward pass gives ``phi`` of every
@@ -130,15 +141,17 @@ def readout_features(program, structures, *, forces: bool = True, stress: bool =
         Precision and device of the evaluation (default float64 on the CPU).
     head : str, optional
         The head of a multi-head program.
-    orientation : {"auto", "weights", "coordinates"}
-        How ``J`` is swept (see above); the results agree to rounding.
+    orientation : {"auto", "weights", "coordinates", "timed"}
+        How ``J`` is swept. The results agree to rounding. With ``"timed"``, probe both directions
+        once per layout in this call. Select the lower estimate including setup and any recording.
+        Probing costs extra work and is most useful with repeated layouts.
     seed_block : int
         Number of derivative seeds to evaluate together with batched vector-Jacobian products. The default
         of one minimises intermediate storage. Larger blocks can use more memory and depend on operator support.
+    capture : bool
+        On CUDA, record and replay the derivative for one fixed-width seed block. Record afresh for each
+        new batch so that the forward graph and its saved tensors always belong to the current structures.
     """
-    import time
-
-    from .neighbors import build_graph
 
     if not isinstance(program, Program):
         if getattr(program, "dispersion", None) is not None:
@@ -151,8 +164,8 @@ def readout_features(program, structures, *, forces: bool = True, stress: bool =
     bad = [n for n in names if n not in eligible]
     if bad:
         raise ValueError(f"{bad} are not readout weights of this program (the energy is not affine in them)")
-    if orientation not in ("auto", "weights", "coordinates"):
-        raise ValueError('orientation must be "auto", "weights" or "coordinates"')
+    if orientation not in ("auto", "weights", "coordinates", "timed"):
+        raise ValueError('orientation must be "auto", "weights", "coordinates" or "timed"')
     for key, value in (("batch_size", batch_size), ("seed_block", seed_block)):
         if isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value < 1:
             raise ValueError(f"{key} must be a positive integer")
@@ -165,8 +178,23 @@ def readout_features(program, structures, *, forces: bool = True, stress: bool =
         raise ValueError("stress=True needs forces=True")
     if stress and not all(np.all(a.pbc) for a in structures):
         raise ValueError("stress=True needs fully periodic structures")
-    t0 = time.perf_counter()
     device = torch.device(device) if device is not None else torch.device("cpu")
+    if not isinstance(capture, (bool, np.bool_)):
+        raise TypeError("capture must be boolean")
+    if capture and (not forces or device.type != "cuda"):
+        raise ValueError("capture needs CUDA and forces=True")
+    with sweep_stream(device, capture):
+        return _features(program, structures, forces, stress, names, batch_size, dtype, device, head,
+                         orientation, int(seed_block), capture)
+
+
+def _features(program, structures, forces, stress, names, batch_size, dtype, device, head,
+              orientation, seed_block, capture):
+    import time
+
+    from .neighbors import build_graph
+
+    t0 = time.perf_counter()
     shapes = [tuple(np.asarray(program.tensors[n]).shape) for n in names]
     sizes = [int(np.prod(s)) for s in shapes]
     P = sum(sizes)
@@ -174,6 +202,7 @@ def readout_features(program, structures, *, forces: bool = True, stress: bool =
     E, F, PHI, JAC, SIG, SJAC = [], [], [], [], [], []
     consts = None
     used = {"weights": 0, "coordinates": 0}
+    plans, record_seconds = {}, 0.
     for start in range(0, len(structures), batch_size):
         chunk = structures[start:start + batch_size]
         S = len(chunk)
@@ -213,20 +242,33 @@ def readout_features(program, structures, *, forces: bool = True, stress: bool =
         counts = np.bincount(np.asarray(g.system), minlength=S)
         sweeps = 3 * int(counts.max()) + (6 if stress else 0)
         way = orientation if orientation != "auto" else ("coordinates" if sweeps < P else "weights")
+        if orientation == "timed":
+            key = (tuple(counts.tolist()), len(g.sender))
+            if key not in plans and phi.requires_grad:
+                plans[key] = dict(counts=list(key[0]), edges=key[1],
+                                  **calibrate(phi, wrt, counts, volume, seed_block, capture))
+            way = plans[key]["direction"] if phi.requires_grad else "weights"
         used[way] += 1
         if phi.requires_grad:
-            force_jac, stress_jac = Sweep(phi, wrt, counts, volume, way, seed_block).run()
+            sweep = Sweep(phi, wrt, counts, volume, way, seed_block)
+            if capture:
+                sweep.record()
+                record_seconds += sweep.record_seconds
+            force_jac, stress_jac = sweep.run()
         else:  # a constant feature (for example, a bias-only fit)
             force_jac = phi.new_zeros((3 * len(pos), P))
             stress_jac = phi.new_zeros((6 * S, P))
         JAC.append(force_jac.double().cpu().numpy())
         if stress:
             SJAC.append(stress_jac.double().cpu().numpy())
+        if phi.requires_grad:
+            del sweep  # all result rows now own their storage, independently of the recording
+        del phi, grads, energy, first, force_jac, stress_jac
     out = ReadoutFeatures(names, shapes, np.concatenate(E), np.concatenate(F) if forces else None,
                           np.concatenate(PHI), np.concatenate(JAC) if forces else None, numbers,
                           time.perf_counter() - t0, np.concatenate(SIG) if stress else None,
                           np.concatenate(SJAC) if stress else None)
-    out.orientation = used
+    out.orientation, out.sweep_timings, out.record_seconds = used, list(plans.values()), record_seconds
     return out
 
 

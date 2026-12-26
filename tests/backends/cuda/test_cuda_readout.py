@@ -35,3 +35,28 @@ def test_cuda_readout_matches_cpu(name):
     cpu = load(prog).compute(structs)
     _close(load(prog, device="cuda").compute(structs), cpu, 1e-9, (name, "fp64"))
     _close(load(prog, device="cuda", precision="fp32").compute(structs), cpu, 2e-4, (name, "fp32"))
+
+
+@pytest.mark.parametrize("direction,block", [("weights", 1), ("coordinates", 1), ("timed", 3)])
+def test_captured_feature_rows_outlive_replays_and_changing_structures(direction, block):
+    import torch
+
+    from support.helpers import sample_structures
+    from support.model_cases import variant_export
+    from turbomace.readout_fit import readout_features
+
+    model = variant_export("residual")
+    batch = sample_structures()[:2]
+    changed = [a.copy() for a in batch]
+    for atom in changed:
+        atom.rattle(.04, seed=5)
+    structures = batch + changed + [batch[1]]
+    kw = dict(device="cuda", batch_size=2, stress=True, dtype=torch.float64)
+    reference = readout_features(model, structures, orientation="weights", **kw)
+    actual = readout_features(model, structures, orientation=direction, seed_block=block, capture=True, **kw)
+    assert actual.record_seconds > 0
+    assert sum(actual.orientation.values()) == 3
+    # A subsequent call may have reused the allocator's storage and the original stream.
+    readout_features(model, changed, orientation="coordinates", capture=True, **kw)
+    for key in ("energy", "forces", "phi", "jac", "stress", "sjac"):
+        np.testing.assert_allclose(getattr(actual, key), getattr(reference, key), atol=1.e-10, rtol=1.e-10)

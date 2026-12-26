@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import time
+from contextlib import contextmanager
+
 import numpy as np
 import torch
 
@@ -41,6 +44,29 @@ def _layout(counts, stress):
     return local, system
 
 
+@contextmanager
+def sweep_stream(device, capture):
+    """Run the forward and all corresponding backwards on the same side stream."""
+    if not capture:
+        yield
+        return
+    with torch.cuda.device(device):
+        caller = torch.cuda.current_stream(device)
+        side = torch.cuda.Stream(device=device)
+        side.wait_stream(caller)
+        try:
+            with torch.cuda.stream(side):
+                yield
+        finally:
+            caller.wait_stream(side)
+
+
+def _clock(device):
+    if device.type == "cuda":
+        torch.cuda.current_stream(device).synchronize()
+    return time.perf_counter()
+
+
 class Sweep:
     """One direction of the mixed derivative on one batch's live autograd graph."""
 
@@ -72,6 +98,21 @@ class Sweep:
             self.indices = self.columns[self.order]
         self.width = min(block, self.count)
         self.offsets = torch.arange(self.width, device=phi.device)
+        self.graph = None
+        self.record_seconds = 0.
+
+    def record(self):
+        """Capture only the VJP. All saved tensors belong to this batch and stay live until its last copy."""
+        from ._graphed import capture
+
+        start = _clock(self.phi.device)
+        self.static = self.seed(0)
+
+        def run():
+            self.value = self.apply(self.static)
+
+        self.graph = capture(run, torch.cuda.current_stream(self.phi.device), None, warm=run)
+        self.record_seconds = _clock(self.phi.device) - start
 
     def seed(self, start):
         # A short final block has zero seeds at the end, keeping every replay the same shape.
@@ -84,14 +125,54 @@ class Sweep:
             return self.phi.new_zeros((len(seed), *self.phi.shape))
         return _grad(self.output, (self.c,), seed)[0]
 
+    def _write(self, result, first):
+        stop = min(first + self.width, self.count)
+        if self.graph is None:
+            value = self.apply(self.seed(first))
+        else:
+            self.static.copy_(self.seed(first))
+            self.graph.replay()
+            value = self.value
+        # The replay overwrites value. Each copy below completes on its stream before the next replay.
+        if self.direct:
+            result[:, first:stop].copy_(value[:stop - first].T)
+        else:
+            part = slice(int(self.cuts[first]), int(self.cuts[stop]))
+            result.index_copy_(0, self.order[part], value[self.indices[part] - first, self.members[part]])
+
     def run(self):
         result = self.phi.new_empty((self.rows, self.phi.shape[1]))
         for first in range(0, self.count, self.width):
-            stop = min(first + self.width, self.count)
-            value = self.apply(self.seed(first))
-            if self.direct:
-                result[:, first:stop].copy_(value[:stop - first].T)
-            else:
-                part = slice(int(self.cuts[first]), int(self.cuts[stop]))
-                result.index_copy_(0, self.order[part], value[self.indices[part] - first, self.members[part]])
+            self._write(result, first)
         return result[:self.force_rows], result[self.force_rows:]
+
+    def estimate(self, started):
+        """Time setup plus three representative blocks, including seed generation and output copies."""
+        result = self.phi.new_empty((self.rows, self.phi.shape[1]))
+        blocks = (self.count + self.width - 1) // self.width
+        self._write(result, 0)
+        ready = _clock(self.phi.device)
+        samples = []
+        for block in (0, blocks // 2, blocks - 1):
+            begin = _clock(self.phi.device)
+            self._write(result, block * self.width)
+            samples.append(_clock(self.phi.device) - begin)
+        per_block = float(np.median(samples))
+        return dict(first_seconds=ready - started, blocks=blocks, block_seconds=per_block,
+                    record_seconds=self.record_seconds,
+                    estimate_seconds=ready - started + (blocks - 1) * per_block)
+
+
+def calibrate(phi, wrt, counts, volume, block, capture):
+    """Compare the two ways on the same retained forward graph. Keep only scalar timing data."""
+    start = _clock(phi.device)
+    estimates = {}
+    for direction in ("weights", "coordinates"):
+        before = _clock(phi.device)
+        probe = Sweep(phi, wrt, counts, volume, direction, block)
+        if capture:
+            probe.record()
+        estimates[direction] = probe.estimate(before)
+        del probe
+    chosen = min(estimates, key=lambda name: estimates[name]["estimate_seconds"])
+    return dict(direction=chosen, costs=estimates, probe_seconds=_clock(phi.device) - start)
