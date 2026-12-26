@@ -3030,9 +3030,9 @@ class GaudiModel:
     def _halo_forward(self, name: str, addr: int) -> None:
         """Fill the ghost rows of conv input ``name`` (device buffer ``addr``) from their owners."""
         if self._halo.get("transport") is not None:
-            from .halo import move
+            from .halo import _move
 
-            if move(self, name, addr, backward=False):
+            if _move(self, name, addr, backward=False):
                 return
         rt = self.rt
         send_rows, ghost_rows, _ = self._halo_rows
@@ -3073,9 +3073,9 @@ class GaudiModel:
         """Send the ghost rows of the gradient of conv input ``name`` to their owners, add what comes back to the
         owned rows (an atom sent in several directions gets each share), then zero the ghost rows."""
         if self._halo.get("transport") is not None:
-            from .halo import move
+            from .halo import _move
 
-            if move(self, name, addr, backward=True):
+            if _move(self, name, addr, backward=True):
                 return
         rt = self.rt
         send_rows, ghost_rows, _ = self._halo_rows

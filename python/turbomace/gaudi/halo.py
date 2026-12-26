@@ -80,7 +80,7 @@ def _device_rows(model, rows):
     return h["indices"]
 
 
-def move(model, name: str, addr: int, backward: bool) -> bool:
+def _move(model, name: str, addr: int, backward: bool) -> bool:
     """Exchange a conv input or its gradient in place. Return False before any work for host fallback."""
     h = model._halo
     widths = [c * (2 * l + 1) for c, l in model.bmeta[name]]

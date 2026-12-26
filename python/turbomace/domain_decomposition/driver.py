@@ -122,9 +122,9 @@ class DomainSystem:
             if lo != -hi or hi < 0:
                 raise ValueError("halo_transport must be 'host' or 'hccl' and agree on all ranks")
             if hi:
-                from ..gaudi.hccl import HcclHalo
+                from ..gaudi.hccl import _HcclHalo
 
-                self._hccl = HcclHalo(engine.rt, comm)
+                self._hccl = _HcclHalo(engine.rt, comm)
         elif halo_transport is not None:
             raise ValueError("halo_transport is specific to Gaudi2 models")
 

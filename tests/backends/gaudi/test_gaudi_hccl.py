@@ -10,7 +10,7 @@ import pytest
 import torch
 
 from support.process_helpers import ROOT
-from turbomace.gaudi.hccl import HcclHalo
+from turbomace.gaudi.hccl import _HcclHalo
 from turbomace.gaudi.runtime import GaudiError
 
 
@@ -42,7 +42,7 @@ def comm(monkeypatch):
 def test_ordered_exchange_and_lifetime(library, comm):
     syncs = []
     rt = SimpleNamespace(L=library, _closed=False, sync=lambda: syncs.append(1))
-    transport = HcclHalo(rt, comm)
+    transport = _HcclHalo(rt, comm)
     try:
         assert library.tmg_live_count() == 1
         # Two differently sized sends to one peer, an empty segment and one self-copy.
@@ -67,7 +67,7 @@ def test_ordered_exchange_and_lifetime(library, comm):
 
 def test_failed_group_is_balanced_and_next_exchange_works(library, comm):
     rt = SimpleNamespace(L=library, _closed=False, sync=lambda: None)
-    transport = HcclHalo(rt, comm)
+    transport = _HcclHalo(rt, comm)
     x, y = np.arange(32, dtype=np.float32), np.zeros(32, dtype=np.float32)
     try:
         with pytest.raises(ValueError, match="offsets"):
@@ -87,11 +87,11 @@ def test_failed_group_is_balanced_and_next_exchange_works(library, comm):
 
 def test_missing_or_incompatible_sdk_fails_before_rank_initialisation(library, comm):
     with pytest.raises(GaudiError, match="TURBOMACE_GAUDI_HCCL=ON"):
-        HcclHalo(SimpleNamespace(L=object()), comm)
+        _HcclHalo(SimpleNamespace(L=object()), comm)
     comm.allreduce = lambda x, op: torch.tensor([x[0].item(), 0])  # partner missing its HCCL build
     with pytest.raises(GaudiError, match="matching"):
-        HcclHalo(SimpleNamespace(L=library), comm)
+        _HcclHalo(SimpleNamespace(L=library), comm)
     assert library.tmg_live_count() == 0
     comm.nccl = True
     with pytest.raises(ValueError, match="gloo"):
-        HcclHalo(SimpleNamespace(L=library), comm)
+        _HcclHalo(SimpleNamespace(L=library), comm)

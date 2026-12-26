@@ -54,7 +54,7 @@ def _identifier(lib, comm):
     return raw
 
 
-class HcclHalo:
+class _HcclHalo:
     """One communicator per DomainSystem. Reuse it as the neighbour lists change."""
 
     def __init__(self, rt, comm):

@@ -101,7 +101,7 @@ def test_both_directions_match_host_order(rt, columns, counts):
             dest[:source.size] = source.ravel()
 
         model._halo["transport"] = SimpleNamespace(exchange=exchange)
-        assert halo.move(model, "input", data, reverse)
+        assert halo._move(model, "input", data, reverse)
         assert not packets
         np.testing.assert_array_equal(data, reference)
     assert rt.copies - start == int(len(owned) > 0) + int(len(ghosts) > 0)
@@ -111,7 +111,7 @@ def test_both_directions_match_host_order(rt, columns, counts):
 def test_unsupported_shapes_stay_on_host_before_any_launch(rt, columns, channels):
     model = _model(rt, columns, (3, 4, 9), blocks=[(64, 0), (channels, 1)])
     for reverse in (False, True):
-        assert not halo.move(model, "input", None, reverse)
+        assert not halo._move(model, "input", None, reverse)
     assert not model.buf
 
 
@@ -151,7 +151,7 @@ def test_domain_system_routes_owner_rows_and_ghost_gradients(rt, monkeypatch, di
         def close(self):
             self.closed = True
 
-    monkeypatch.setattr(hccl, "HcclHalo", Wire)
+    monkeypatch.setattr(hccl, "_HcclHalo", Wire)
     # The CPU intrinsics share their emulated launch dimensions.
     lock, launch = threading.Lock(), rt.launch
 
