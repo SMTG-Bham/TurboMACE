@@ -590,8 +590,8 @@ class HostEngine {
       prepared_version = version;
       prepared_serial = cell_serial = graph_serial;
     } catch (...) {
-      (void)hipStreamSynchronize(stream);
       graph_kind = 0;
+      resident.drain_failed(stream);
       throw;
     }
   }
@@ -624,8 +624,8 @@ class HostEngine {
       prepared_version = version;
       prepared_serial = serial;
     } catch (...) {
-      (void)hipStreamSynchronize(stream);
       graph_kind = 0;
+      resident.drain_failed(stream);
       throw;
     }
   }
@@ -694,8 +694,8 @@ class HostEngine {
       output_systems = S;
     } catch (...) {
       native->set_image_cells(0);
-      (void)hipStreamSynchronize(stream);
       graph_kind = 0;
+      resident.drain_failed(stream);
       throw;
     }
   }
@@ -764,7 +764,7 @@ class HostEngine {
       work();
       resident.record(stream);
     } catch (...) {
-      (void)hipStreamSynchronize(stream);
+      resident.drain_failed(stream);
       throw;
     }
   }

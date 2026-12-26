@@ -65,10 +65,20 @@ class ResidentState {
     if (pending && stream != last_stream)
       check_hip(hipStreamWaitEvent(stream, completion, 0), "hipStreamWaitEvent");
   }
-  void record(hipStream_t stream) {
+  // The new stream is already ordered after the previous submission by wait().
+  // Until an event is recorded or the stream drains, the old event cannot
+  // establish completion, including when work throws part-way through queuing.
+  void mark_unrecorded(hipStream_t stream) {
     last_stream = stream;
     pending = true;
     unrecorded = true;
+  }
+  void drain_failed(hipStream_t stream) {
+    mark_unrecorded(stream);
+    finish();  // failure keeps the stream pending for the next wait or finish
+  }
+  void record(hipStream_t stream) {
+    mark_unrecorded(stream);
     try {
       if (!completion) check_hip(hipEventCreateWithFlags(&completion, hipEventDisableTiming), "hipEventCreateWithFlags");
       check_hip(hipEventRecord(completion, stream), "hipEventRecord");
@@ -90,7 +100,14 @@ class ResidentState {
   ~ResidentState() noexcept {
     try {
       DeviceGuard guard(device);
-      finish();
+      try {
+        finish();
+      } catch (...) {
+        // A transient synchronisation failure must not skip event destruction.
+        // Retry the same boundary once while the owner and buffers are live.
+        if (unrecorded) (void)hipStreamSynchronize(last_stream);
+        else if (completion) (void)hipEventSynchronize(completion);
+      }
       if (completion) (void)hipEventDestroy(completion);
     } catch (...) { /* Runtime teardown must not throw. */ }
   }
