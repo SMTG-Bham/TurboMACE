@@ -29,6 +29,32 @@ In the model's automatic mode, an isolated molecule uses the real-space pair sum
 
 An export can instead specify a fixed electrostatic treatment. For a fully open structure evaluated under `pbc` or `slab`, the ASE calculator and `compute` use mace-torch's box around the molecule by default. Set `polar_open_cell="given"` to evaluate the supplied cell. This matters for charged systems. The torch-sim adapter defaults to the given cell.
 
+## Compare polar slabs
+
+With the slab dipole correction, the potential seen by each atom depends on its absolute
+height. For a slab with a dipole, shifting the whole structure along z can change the
+predicted charges and energy, and the forces along z can have a nonzero sum. TurboMACE
+preserves the convention of the released models. This affects `auto`, `slab` and
+`mixed_periodic` when they apply that correction. See [#1079](https://github.com/SMTG-Bham/TurboMACE/issues/1079).
+
+For single-point comparisons, use a common origin such as zero mean height. For a neutral
+xy slab with no applied field, the following defines a centred energy and its forces.
+
+```python
+centred = slab.copy()
+centred.positions[:, 2] -= centred.positions[:, 2].mean()
+out = model.compute(centred, stress=False)
+energy = out["energy"]
+forces = out["forces"].copy()
+forces[:, 2] -= forces[:, 2].mean()
+```
+
+The last line differentiates the subtraction of the mean height. Use that line only
+when evaluating the energy at centred coordinates for every configuration.
+Centring the initial positions alone allows a free trajectory to drift again.
+This convention changes the energy function and needs separate validation for the
+observable of interest. A fully periodic calculation also changes the boundary conditions.
+
 <a id="polar-field-response"></a>
 
 ## Measure field response
