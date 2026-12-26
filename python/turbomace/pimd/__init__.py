@@ -43,11 +43,12 @@ from .rpmd import RPMDCorrelation, rpmd, spectrum
 from .splitting import InstantonSplitting, instanton_splitting
 from .statistics import mean_and_error, pooled_mean, replica_mean, statistical_inefficiency, subsample
 from .thermostats import PILE
+from .twisted import PIMDSplitting, pimd_splitting
 from .umbrella import UmbrellaWindows, umbrella, umbrella_pmf
 from .umbrella_isotopes import UmbrellaIsotopeEffect, umbrella_isotope_effect
 
 __all__ = [
-    "timestep_error",
+    "timestep_error", "pimd_splitting", "PIMDSplitting",
     "CartesianCV", "CentroidBarostat", "CentroidBias", "CrystalFreeEnergy", "CrystalGibbsEnergy", "DistanceCV",
     "DistanceRestraint", "NativeCentroidBias", "HMA", "HarmonicCrystal", "HarmonicEstimates", "InstantonRate", "InstantonSplitting",
     "IsotopeFEP", "IsotopeFEPComparison", "IsotopeTI", "IsotopeTransmission", "KineticIsotopeEffect", "LOG_DTYPE", "PIGLET", "PILE",

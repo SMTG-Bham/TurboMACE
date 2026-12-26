@@ -136,6 +136,13 @@ class GraphedStep:
         Also pass the loss each system's strain derivative ``de_dstrain`` ``(n_systems, 3, 3)`` in eV, from
         :meth:`~turbomace.training.TrainableProgram.energy_forces_strain`, for stress or virial losses: stress in
         ASE's sign is ``de_dstrain / volume`` (carry the volumes in the batch).
+    one_shift : turbomace.training.OneShift, optional
+        Estimate the weight gradient with two first-order passes. Give one
+        estimator for this net with the same ``strain`` setting, shared across
+        shapes. The default uses exact gradients. A fresh estimator uses the
+        first example to initialise its scale, even with ``train_warmup=False``.
+        With training disabled during warm-up, the random stream, scale and
+        outlier count are restored in place before recording.
 
     Attributes
     ----------
@@ -178,7 +185,7 @@ class GraphedStep:
     def __init__(self, net, optimizer, loss_fn: Callable, example, *, n_systems: Optional[int] = None,
                  features: Optional[dict] = None, warmup: int = 3, train_warmup: bool = True,
                  backward_inputs: bool = True, accumulate: int = 1, skip_nonfinite: bool = False,
-                 strain: bool = False, pool=None):
+                 strain: bool = False, pool=None, one_shift=None):
         import time
 
         weight = next(iter(net.weights.values()))
@@ -200,6 +207,19 @@ class GraphedStep:
                 raise ValueError(f"the batch lacks {missing}")
         self.net, self.optimizer, self.loss_fn = net, optimizer, loss_fn
         self.strain = bool(strain)
+        self.one_shift = one_shift
+        if one_shift is not None:
+            from .training import OneShift
+
+            if not isinstance(one_shift, OneShift) or one_shift.net is not net or one_shift.strain != self.strain:
+                raise ValueError("one_shift must be a OneShift for this net with matching strain")
+            if not backward_inputs:
+                raise ValueError("one_shift accumulates gradients only on the parameters, use backward_inputs=True")
+            if one_shift.generator is not None:
+                if one_shift.generator.device != weight.device:
+                    raise ValueError("the OneShift random generator must be on the weights' CUDA device")
+                if not hasattr(torch.cuda.CUDAGraph, "register_generator_state"):
+                    raise ValueError("this PyTorch version needs the default generator for recorded OneShift")
         if n_systems is None:
             n_systems = int(torch.unique(examples[0]["system"]).numel())
         self.n_systems = int(n_systems)
@@ -230,16 +250,30 @@ class GraphedStep:
                                  f"state of Adam and AdamW only: take one ordinary step with this "
                                  f"{type(optimizer).__name__} first")
             kept = self._snapshot(owned)
+            if one_shift is not None:
+                # A fresh estimator needs one pilot to set its first scale. Save
+                # that scale and the random stream before the warm-up steps.
+                inputs = self._batch_rows(self._static[0], self._inputs[0])
+                self._shifted(self._static[0], inputs, prime=True)
+                rng = one_shift.generator or torch.cuda.default_generators[weight.device.index]
+                shift_state, rng_state = one_shift.state_dict(), rng.get_state()
 
         stream = torch.cuda.Stream(device=weight.device)
         stream.wait_stream(torch.cuda.current_stream(weight.device))
-        with torch.cuda.stream(stream):
-            for _ in range(warmup):
-                self._eager_step()
-        torch.cuda.current_stream(weight.device).wait_stream(stream)
-        torch.cuda.synchronize(weight.device)
-        if not train_warmup:
-            self._restore(owned, kept)
+        try:
+            with torch.cuda.stream(stream):
+                for _ in range(warmup):
+                    self._eager_step()
+        finally:
+            torch.cuda.current_stream(weight.device).wait_stream(stream)
+            torch.cuda.synchronize(weight.device)
+            if not train_warmup:
+                self._restore(owned, kept)
+                if one_shift is not None:
+                    # Other shapes can already hold these two addresses.
+                    one_shift._size.copy_(shift_state["size"])
+                    one_shift._limited.copy_(shift_state["limited"])
+                    rng.set_state(rng_state)
         self.skip_nonfinite = bool(skip_nonfinite)
         self.skipped = self.skips = None
         if self.skip_nonfinite:  # every tensor the optimiser step writes, and a copy to put back
@@ -250,6 +284,8 @@ class GraphedStep:
             self.skips = torch.zeros((), dtype=torch.int64, device=weight.device)
         torch.cuda.synchronize(weight.device)
         self.graph = torch.cuda.CUDAGraph()
+        if one_shift is not None and one_shift.generator is not None:
+            self.graph.register_generator_state(one_shift.generator)
         t0 = time.perf_counter()
         with torch.cuda.graph(self.graph, pool=pool):
             self.loss, self.energy, self.forces, self.de_dstrain = self._step()
@@ -338,7 +374,15 @@ class GraphedStep:
                    {k: (("tensor", v.data_ptr()) if torch.is_tensor(v) else v) for k, v in g.items()
                     if k != "params" and not (k == "lr" and not torch.is_tensor(v))})
                   for g in self.optimizer.param_groups]
-        return dict(weights=tuple((id(p), p.data_ptr()) for p in params),
+        shift = self.one_shift
+        estimate = None
+        if shift is not None:
+            from .training import _reduced_matmul
+
+            estimate = (id(shift), id(shift.net), shift.step, shift.limit, shift.strain, id(shift.generator),
+                        tuple((id(t), t.data_ptr()) if t is not None else None for t in (shift._size, shift._limited)),
+                        params[0].dtype == torch.float32 and _reduced_matmul())
+        return dict(estimate=estimate, weights=tuple((id(p), p.data_ptr()) for p in params),
                     dtype=tuple((p.dtype, p.device) for p in params),
                     trainable=tuple(p.requires_grad for p in params), groups=groups)
 
@@ -355,14 +399,39 @@ class GraphedStep:
     def _eager_step(self):
         return self._step(record=False)
 
+    def _batch_rows(self, batch, inputs):
+        if self._rows is None:
+            return inputs
+        system = batch["system"].long()
+        return {k: (None if v is None else v[system]) for k, v in self._rows.items()}
+
+    def _shifted(self, batch, inputs, prime=False):
+        """Use the existing loss signature and return unscaled predictions for logging."""
+        count = len(self._static)
+
+        def loss_fn(energy, forces, *strain):
+            loss = self.loss_fn(energy, forces, batch, *strain)
+            return loss / count if count > 1 else loss
+
+        args = tuple(batch[k] for k in _GRAPH)
+        return self.one_shift._backward(loss_fn, *args, self.n_systems, inputs=inputs, prime=prime)
+
     def _step(self, record=True):
         k = len(self._static)
+        if record and self.skip_nonfinite and self.one_shift is not None:
+            shift_buffers = (self.one_shift._size, self.one_shift._limited)
+            previous = tuple(t.clone() for t in shift_buffers)
         self.optimizer.zero_grad(set_to_none=True)
         losses, energies, forces_, strains = [], [], [], []
         for s, inputs in zip(self._static, self._inputs):
-            if self._rows is not None:  # this batch's atoms take their systems' rows
-                system = s["system"].long()
-                inputs = {k: (None if v is None else v[system]) for k, v in self._rows.items()}
+            inputs = self._batch_rows(s, inputs)
+            if self.one_shift is not None:
+                scaled, predictions = self._shifted(s, inputs)
+                losses.append(scaled * k if k > 1 else scaled)
+                energies.append(predictions[0])
+                forces_.append(predictions[1])
+                strains.append(predictions[2] if self.strain else None)
+                continue
             args = (s["positions"], s["species"], s["system"], s["sender"], s["receiver"], s["shifts"],
                     self.n_systems)
             if self.strain:
@@ -390,6 +459,9 @@ class GraphedStep:
                 for t, kept in zip(self._live, self._kept):
                     t = t.detach()
                     torch.where(ok, t, kept, out=t)
+                if self.one_shift is not None:
+                    for t, kept in zip(shift_buffers, previous):
+                        torch.where(ok, t, kept, out=t)
                 self.skipped.copy_(~ok)
                 self.skips.add_((~ok).long())
         else:
@@ -400,7 +472,8 @@ class GraphedStep:
 
     def _changes(self):
         now, rec = self._fingerprint(), self._recorded
-        why = {"dtype": "the weights' dtype or device (net.to())",
+        why = {"estimate": "the OneShift state, settings or matrix precision",
+               "dtype": "the weights' dtype or device (net.to())",
                "weights": "the weights' storage (net.to(), a replaced Parameter or .data)",
                "trainable": "the trainable set (requires_grad)",
                "groups": "the optimiser's parameter groups or options (add_param_group, betas, weight decay, ...)"}

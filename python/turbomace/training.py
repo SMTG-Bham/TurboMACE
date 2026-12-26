@@ -602,11 +602,13 @@ class OneShift:
 
     def state_dict(self) -> dict:
         """What a resumed run needs to go on like an unbroken one, apart from the state of the random generator."""
-        return {"size": self._size, "limited": self._limited}
+        return {"size": None if self._size is None else self._size.clone(),
+                "limited": None if self._limited is None else self._limited.clone()}
 
     def load_state_dict(self, state: dict) -> None:
         """Continue from a :meth:`state_dict`."""
-        self._size, self._limited = state["size"], state["limited"]
+        self._size = None if state["size"] is None else state["size"].clone()
+        self._limited = None if state["limited"] is None else state["limited"].clone()
 
     def backward(self, loss_fn, positions, species, system, sender, receiver, shifts, n_systems: int, *,
                  features: Optional[dict] = None, inputs: Optional[dict] = None) -> torch.Tensor:
@@ -630,6 +632,15 @@ class OneShift:
         ValueError
             If the weights are float32 and matrix products are set to a lower precision
             (``torch.set_float32_matmul_precision``, ``torch.backends.cuda.matmul.allow_tf32``).
+        """
+        loss, _ = self._backward(loss_fn, positions, species, system, sender, receiver, shifts, n_systems,
+                                 features=features, inputs=inputs)
+        return loss
+
+    def _backward(self, loss_fn, positions, species, system, sender, receiver, shifts, n_systems, *,
+                  features=None, inputs=None, prime=False):
+        """Also return the detached predictions for a recorded step. With prime=True only
+        initialise the two device scalars, without a sign draw or any parameter gradients.
         """
         module = getattr(self.net, "module", self.net)  # without the wrapper of DistributedDataParallel
         params = [p for p in module.parameters() if p.requires_grad]
@@ -675,17 +686,23 @@ class OneShift:
         if self._size is None:
             self._size = derivatives(predict(x.new_ones(n), []), [])[2].max().clamp(min=floor)
             self._limited = torch.zeros((), dtype=torch.int64, device=x.device)
-        size = self._size.to(x)
+        self._size = self._size.to(x)
+        self._limited = self._limited.to(device=x.device)
+        if prime:
+            return
+        size = self._size
         rate = self._signs(n, x) * size / self.step  # s/h
-        loss, d, move = derivatives(predict(-rate, params), params)
+        prediction = predict(-rate, params)
+        loss, d, move = derivatives(prediction, params)
         far = self.limit * size / move.clamp(min=floor)
         shift = far.clamp(max=1.0) / rate  # s h
         energy = energies(self.net, x - shift[owner, None] * d[1], shift[:, None, None] * d[2] if self.strain else None)
         (energy * (d[0] + rate)).sum().backward(inputs=params)
-        self._limited = self._limited + (far < 1).sum()
+        # Every recorded shape reads the same two addresses on its next replay.
+        self._limited.add_((far < 1).sum())
         largest = torch.nan_to_num(move.max(), nan=0.0, posinf=0.0)  # a loss that is not finite does not count
-        self._size = torch.maximum(self._DECAY * size, largest).clamp(min=floor)
-        return loss
+        self._size.copy_(torch.maximum(self._DECAY * size, largest).clamp(min=floor))
+        return loss, tuple(p.detach() for p in prediction)
 
     def _signs(self, n, like):
         """One random sign per system. Half of them are positive, or one more or less of an odd number."""

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Allow `GraphedStep` and `GraphedSteps` to record both passes of `OneShift`, sharing the scale and outlier count across shapes (#1073).
+
+- Batch complex Bloch Hessian products on one primitive-cell force graph with `method="tangent"`. The three-copy reference now uses one product per complex direction (#783).
+
+- Fix incomplete Bloch force constants when the number of wave vectors equals three times the primitive cell atom count (#783).
+
+- Estimate two-well tunnelling splittings with `pimd_splitting`, mixed closing springs and independent replicas per quadrature point (#1089).
+
 - Add `GrandCanonicalMonteCarlo` for rigid guests in fixed periodic hosts with optional corrected blocks of cheap trials (#1102).
 
 - `SurrogateSwapMonteCarlo.run(region_radius=...)` accepts independent regions in one evaluation, with optional CPU message updates and whole-cell mixing (#1099, #1059).

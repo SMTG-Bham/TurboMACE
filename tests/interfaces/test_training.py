@@ -658,6 +658,32 @@ def test_one_shift_averages_to_the_central_difference(name):
     assert both / both_half == pytest.approx(4.0, rel=0.05) and one / one_half == pytest.approx(2.0, rel=0.05)
 
 
+def test_one_shift_state_addresses_are_stable_and_checkpoints_are_independent():
+    program = variant_export("residual")
+    net = TrainableProgram(program)
+    args = _graph(program, sample_structures())[2]
+    rng = torch.Generator().manual_seed(5)
+    before = rng.get_state()
+    shift = OneShift(net, generator=rng)
+
+    def loss(e, f):
+        return e.square().mean() + f.square().mean()
+
+    shift._backward(loss, *args, prime=True)
+    assert torch.equal(before, rng.get_state())
+    assert all(p.grad is None for p in net.parameters())
+    addresses = shift._size.data_ptr(), shift._limited.data_ptr()
+    saved = shift.state_dict()
+    original = saved["size"].clone()
+    shift.backward(lambda e, f: 20 * loss(e, f), *args)
+    assert (shift._size.data_ptr(), shift._limited.data_ptr()) == addresses
+    assert shift.limited > 0 and shift._size > original
+    assert torch.equal(saved["size"], original) and saved["limited"] == 0
+    shift.load_state_dict(saved)
+    shift.backward(lambda e, f: 10 * loss(e, f), *args)
+    assert torch.equal(saved["size"], original) and saved["limited"] == 0
+
+
 def test_one_shift_adds_to_the_gradients_like_backward():
     """A loss of the energies alone moves nothing and gives the exact gradient, also of ``e0``. Gradients add up over
     batches; a penalty on the weights enters once and exactly; the inputs of the batch get no gradient; and losses of

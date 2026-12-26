@@ -194,11 +194,56 @@ Pass `checkpoint_dir="water-run"` and `checkpoint_interval=500` to save bead pos
 | Reduce the cost of dispersion | Import `Contraction` from `turbomace.pimd.forces`. Use `contraction=Contraction(full, beads=...)` to evaluate the difference between a full and a base potential on fewer beads for a fixed cell. [`interval=`](#evaluate-a-correction-every-few-steps) also skips steps. Compare with all-bead results. |
 | Use a larger timestep | Pass `free_ring="cayley", splitting="bcocb"` and compare with the defaults (`"exact"`, `"obabo"`) at a short timestep, as in [`cayley_bcocb_water.py`](https://github.com/SMTG-Bham/TurboMACE/blob/main/examples/pimd/cayley_bcocb_water.py). |
 | Fit a classical model to centroid forces | Follow [Centroid force matching for water](pimd-coarse-graining.md). |
-| Bias a centroid or sample rare events | Use `UmbrellaWindows`, `umbrella` and `umbrella_pmf` for umbrella sampling, or `rpmd_rate` for RPMD rate constants. Use `instanton_rate` for semiclassical rates and `instanton_splitting` for ground-state tunnelling splittings. For an isolated structure, `constrain_centroid=(cv, at)` holds a `CartesianCV` or `DistanceCV` of the centroid at a value. |
+| Bias a centroid or sample rare events | Use `UmbrellaWindows`, `umbrella` and `umbrella_pmf` for umbrella sampling, or `rpmd_rate` for RPMD rate constants. Use `instanton_rate` for semiclassical rates, `instanton_splitting` for a semiclassical splitting or `pimd_splitting` to sample the full two-well path integral. For an isolated structure, `constrain_centroid=(cv, at)` holds a `CartesianCV` or `DistanceCV` of the centroid at a value. |
 
 Drivers with several stages (`rpmd`, `rpmd_rate`, `isotope_free_energy`, `isotope_fep`, `quantum_excess_free_energy`, `kinetic_isotope_effect` and `crystal_free_energy`) take `run_dir` instead of `checkpoint_dir`. Call them again with the same arguments to resume.
 
 The [PIMD API](../reference/modules/pimd.rst) describes constraints, constant-pressure sampling, estimators, biases and restart compatibility. The [worked PIMD examples](https://github.com/SMTG-Bham/TurboMACE/tree/main/examples/pimd) cover classical versus quantum water, isotope substitution and kinetic isotope effects, spectra, and umbrella sampling with restarts; run each script with `--help`.
+
+## Tunnelling between equivalent wells
+
+For two equivalent wells in a fixed frame, `pimd_splitting` samples the ratio
+of two partition functions. The ordinary ring closes onto its first bead.
+The other closes onto the symmetry image of that bead. If the two lowest
+states dominate the partition function, the ratio is
+$\tanh(\Delta/(2 k_B T))$, where $\Delta$ is the splitting.
+
+The example assumes that reflecting the mobile coordinates about $x=0$
+exchanges the wells and preserves the host. Use ASE `FixAtoms` to hold a
+host fixed. Supply `permutation` if identical atoms exchange labels under
+the reflection. The complete operation must also preserve masses, the
+periodic lattice, external fields and any model inputs.
+
+```python
+import numpy as np
+from turbomace.pimd import pimd_splitting
+
+result = pimd_splitting(left, model, beads=64, temperature=100, steps=40000,
+                        rotation=np.diag([-1., 1., 1.]), points=10, replicas=4,
+                        timestep=0.5, discard=2000., seed=3)
+print(result.splitting, result.error)  # eV
+```
+
+For row coordinates, the operation permutes atoms, applies the matrix about
+`origin` and adds `images @ left.cell.array` if integer image shifts are needed.
+Applying it twice must return the original Cartesian positions. Verify that
+the two wells have equal energies and symmetry-related forces. For a free
+molecule the rotational ground state needs a separate projection. Use
+`instanton_splitting(..., rigid_rotor=True)` for a semiclassical estimate there.
+
+Each Gauss–Legendre point mixes the ordinary and transformed closing springs.
+The driver diagonalises the spring matrix once per point for the coordinates
+that change sign. It propagates the closing link with all the other springs
+in the free ring step. All points and replicas share one batched force call
+per step, subject to `max_atoms`. For background see
+[Trenins et al.](https://arxiv.org/abs/2305.11002).
+
+Check convergence with the number of beads, quadrature points, timestep,
+equilibration and temperature. The error uses correlations within each
+replica and scatter between replicas. Near a ratio of one, converting the
+ratio to a splitting amplifies small errors. Inspect `result.log_ratio` and
+`result.log_ratio_error`. A nonnegative estimate of the log ratio gives a
+warning and an undefined splitting, with the quadrature results preserved.
 
 ## Stop fitting a noisy spectrum
 

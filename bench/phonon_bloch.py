@@ -59,6 +59,8 @@ def main(argv=None):
     p.add_argument("--supercells", type=int, nargs="+", default=[2, 3, 4, 5])
     p.add_argument("--points", type=int, default=60)
     p.add_argument("--chunk", type=int, default=8, help="q-points per Bloch evaluation (memory grows with it)")
+    p.add_argument("--method", choices=["copies", "tangent"], default="copies")
+    p.add_argument("--batch-size", type=int, default=4, help="wave vector and direction pairs per tangent batch")
     p.add_argument("--structures", nargs="+", default=["si", "srtio3"])
     p.add_argument("--mesh", type=int, help="a Gamma-centred MESH^3 grid of q-points instead of the band path")
     p.add_argument("--legacy-images", dest="mean_images", action="store_false",
@@ -85,17 +87,18 @@ def main(argv=None):
         q = np.vstack([kpts, extra])  # the path (or mesh), then Gamma and two q-points commensurate with each supercell
         npath = len(kpts)
         # warm-up (allocator, kernels) on one point, then the timed run
-        dynamical_matrices(program, atoms, q[:1], device=a.device)
+        options = dict(device=a.device, method=a.method, batch_size=a.batch_size)
+        dynamical_matrices(program, atoms, q[:1], **options)
         _reset(a.device)
         t0 = time.perf_counter()
-        bloch = np.concatenate([dynamical_matrices(program, atoms, q[i:i + a.chunk], device=a.device)[1]
+        bloch = np.concatenate([dynamical_matrices(program, atoms, q[i:i + a.chunk], **options)[1]
                                 for i in range(0, len(q), a.chunk)])
         if a.device.startswith("cuda"):
             torch.cuda.synchronize()
         tb = time.perf_counter() - t0
         rows.append(dict(structure=name, atoms=len(atoms), method="bloch", supercell=None, qpoints=len(q), mesh=a.mesh,
                          seconds=tb, peak_mib=_peak(a.device), chunk=a.chunk, path_error_mev=0.0,
-                         commensurate_error_mev=0.0,
+                         commensurate_error_mev=0.0, bloch_method=a.method, batch_size=a.batch_size,
                          lowest_mev=float(bloch[:, 0].min() * 1e3)))
         print(f"{name}: Bloch {len(q)} q-points {tb:.2f} s, peak {rows[-1]['peak_mib']:.0f} MiB, "
               f"lowest mode {rows[-1]['lowest_mev']:.2f} meV", flush=True)

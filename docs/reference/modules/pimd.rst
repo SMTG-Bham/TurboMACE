@@ -171,6 +171,10 @@ Spectra, rate constants and tunnelling
 
 .. autoclass:: InstantonSplitting
 
+.. autofunction:: pimd_splitting
+
+.. autoclass:: PIMDSplitting
+
 Building blocks
 ---------------
 
