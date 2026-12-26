@@ -393,6 +393,17 @@ result = group.run(atoms, model, beads=8, bias=bias, temperature=300,
   at a coordination point with `ReplicaError`. A lost rank or failure inside a native
   collective may still require the MPI launcher to terminate the job.
 
+The four-rank CPU test in
+[`test_plumed_replicas.py`](https://github.com/SMTG-Bham/TurboMACE/blob/main/tests/pimd/test_plumed_replicas.py)
+runs two groups of two walkers, with one and eight beads. It compares shared
+`METAD` and `OPES_METAD` histories with direct PLUMED calls and checks that
+a missing capability on one rank reaches its peers. The same job compares
+four exchanging restraint windows with PLUMED GREX, including restarts just
+before and at an exchange. Run it with
+`TM_PLUMED_MPI_KERNEL="$PLUMED_KERNEL" python -m pytest tests/pimd/test_plumed_replicas.py`.
+The worker launches four local ranks. It passed with PLUMED 2.10.2, Open MPI
+5.0.7 and mpi4py 4.1.2 on Linux.
+
 ### Resume a shared history
 
 Give each rank its own checkpoint directory and all ranks the same absolute paths

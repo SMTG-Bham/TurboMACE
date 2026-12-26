@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Coordinate PLUMED GREX setup failures before collective initialisation and test
+  four-rank exchange restarts across an attempted swap (#856).
+
 - Track heat and effective energy for isotropic and anisotropic Langevin pistons, including
   molecular scaling. The timestep estimator accepts NpT logs with tracking on both G-JF
   and the piston (#1098).
