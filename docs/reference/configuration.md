@@ -1035,6 +1035,14 @@ The other Gaudi2 variables are listed in [Run on Intel Gaudi2](../guide/gaudi.md
 
 </details>
 
+## Tunnelling splittings
+
+`pimd_splitting` defaults to a fixed frame (`project_rotation=False`).
+For an isolated molecule, `project_rotation=True` selects the
+[rotationally projected sampler](../guide/pimd.md#freely-rotating-molecules).
+Both paths default to 10 quadrature points, one replica per point,
+a 0.25 fs timestep, 10 fs maximum thermostat time and `free_ring="cayley"`.
+
 ## Classical umbrella windows
 
 For `MD.run(..., bias=NativeBias(...))`, static `Restraint` and `Wall`
