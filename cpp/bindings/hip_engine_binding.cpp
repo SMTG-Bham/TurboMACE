@@ -15,6 +15,32 @@ void bind_hip_engine(nb::module_& m, const char* name) {
         nb::gil_scoped_release release;
         e.add_op(kind, std::move(in), out, params);
       })
+      .def("set_system_inputs", [](Engine& e, int64_t S, F64 cells, F64 pbc, F64 charge, F64 spin, F64 field) {
+        if (S < 0 || S > std::numeric_limits<int32_t>::max())
+          throw nb::value_error("HIP set_system_inputs needs a nonnegative int32 system count");
+        auto ptr = [S](const F64& a, size_t w, const char* name) -> const double* {
+          if (!a.size()) return nullptr;
+          if (a.size() != size_t(S) * w) throw nb::value_error((std::string(name) + ": wrong size").c_str());
+          return a.data();
+        };
+        const double *c = ptr(cells, 9, "cells"), *p = ptr(pbc, 3, "pbc"), *q = ptr(charge, 1, "total_charge"),
+                     *s = ptr(spin, 1, "total_spin"), *f = ptr(field, 3, "external_field");
+        nb::gil_scoped_release release;
+        e.set_system_inputs(S, c, p, q, s, f);
+      }, nb::arg("n_systems"), nb::arg("cells"), nb::arg("pbc"), nb::arg("total_charge"),
+         nb::arg("total_spin"), nb::arg("external_field"))
+      .def("add_output", &Engine::add_output, nb::arg("id"), nb::call_guard<nb::gil_scoped_release>())
+      .def("value_width", &Engine::value_width, nb::arg("id"))
+      .def("node_output", [](Engine& e, int id, nb::object out, std::vector<int> cols) {
+        auto [n, w] = e.output_shape(id, cols);
+        F64 o = require_output(out, {n, w}, "out", "[N, width] or [N, len(cols)]");
+        nb::gil_scoped_release release;
+        e.node_output(id, o.data(), n, w, cols);
+      }, nb::arg("id"), nb::arg("out"), nb::arg("cols") = std::vector<int>())
+      .def("node_output_ptr", &Engine::node_output_ptr, nb::arg("id"), nb::arg("out"), nb::arg("stream"),
+           nb::arg("cols") = std::vector<int>(), nb::call_guard<nb::gil_scoped_release>())
+      .def("system_sums_ptr", &Engine::system_sums_ptr, nb::arg("x"), nb::arg("w"), nb::arg("out"),
+           nb::arg("stream"), nb::call_guard<nb::gil_scoped_release>())
       .def("set_options", [](Engine& e, bool spline, double tol, int64_t budget, double rmin) {
         e.set_options(make_options(spline, tol, budget, rmin));
       }, nb::arg("spline"), nb::arg("tol"), nb::arg("budget"), nb::arg("rmin") = 0.4)

@@ -43,6 +43,21 @@ struct ResidentNative {
   void set_auto_tile(bool value) { assert_drained(); assert(!value); }
   bool auto_tile() const { return false; }
   ResidentNative(int, int, int, double, int) {}
+  void add_output(int id) { assert(id == 3); }
+  int64_t value_width(int) const { return 4; }
+  void node_output(int id, uintptr_t out, uintptr_t user, const std::vector<int>& cols) {
+    assert(id == 3 && cols.size() == 1);
+    queued[reinterpret_cast<hipStream_t>(user)].push_back([=] {
+      reinterpret_cast<double*>(out)[0] = 11;
+      reinterpret_cast<double*>(out)[1] = 12;
+    });
+  }
+  void system_sums(uintptr_t x, int64_t w, uintptr_t out, uintptr_t user) {
+    assert(w == 1);
+    queued[reinterpret_cast<hipStream_t>(user)].push_back([=] {
+      *reinterpret_cast<double*>(out) = reinterpret_cast<double*>(x)[0] + reinterpret_cast<double*>(x)[1];
+    });
+  }
   void set_image_cells(uintptr_t value) { cells = value; }
   void set_input_ptr(int, uintptr_t pointer, int64_t, bool) { input = pointer; }
   void set_auto_checkpoint(int) {}
@@ -96,6 +111,21 @@ int main() {
     }
     {
       Engine e(5, 1, 1, 4.0, 0);
+      e.add_output(3);
+      call(e, first.handle);
+      auto read = [&](uintptr_t p, hipStream_t st) { e.node_output_ptr(3, p, uintptr_t(st), {0}); };
+      try { read(uintptr_t(energy.p), first.handle); assert(false); } catch (const std::invalid_argument&) {}
+      try { read(uintptr_t(node.p), foreign.handle); assert(false); } catch (const std::invalid_argument&) {}
+      read(uintptr_t(node.p), second.handle);
+      assert(queued[first.handle].empty() && !queued[second.handle].empty());
+      try {
+        e.system_sums_ptr(uintptr_t(node.p), 1, uintptr_t(node.p), uintptr_t(first.handle));
+        assert(false);
+      } catch (const std::invalid_argument&) {}
+      e.system_sums_ptr(uintptr_t(node.p), 1, uintptr_t(energy.p), uintptr_t(first.handle));
+      assert(queued[second.handle].empty() && !queued[first.handle].empty());
+      e.synchronize();
+      assert(energy.p[0] == 23);
       // A valid interior pointer remains legal, but offsets cannot exceed allocation capacity.
       call(e, first.handle, uintptr_t(positions.p + 3));
       assert(!queued[first.handle].empty());

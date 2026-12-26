@@ -27,17 +27,18 @@ def graph_pipeline(source):
                       "  if (own_stream) {\n    CK(cudaEventRecord(E.ev_out")
     output = output.replace("S && !sio", "S").replace(" && !sio", "")
     return r'''  // Explicit HIP experiment only. TM_GRAPH=0 remains a veto; no CUDA size threshold.
+  if (E.lr) lr_prepare(E, (const double*)positions);
   const bool hip_graphs = hip_detail::experimental_graph_enabled();
-  const bool hip_graph_eligible = hip_graphs && N > 0 && !E.halo.on && !E.atom_vir_out && E.inputs.empty() && !prof.on &&
+  const bool hip_graph_eligible = hip_graphs && N > 0 && !E.lr && !E.halo.on && !E.atom_vir_out && E.inputs.empty() && !prof.on &&
       E.active_tile_rows == 0 && !E.geo_tiled && !hip_detail::rtc::add_enabled() && !E.rtc_add_context_tried;
   if (!hip_graph_eligible) {
     if (E.hip_replay) {
       E.hip_replay->invalidate();
       ++E.hip_graph_unsupported;
     }
-    if (hip_graphs && (E.active_tile_rows || E.geo_tiled || E.halo.on || E.atom_vir_out || !E.inputs.empty() ||
+    if (hip_graphs && (E.lr || E.active_tile_rows || E.geo_tiled || E.halo.on || E.atom_vir_out || !E.inputs.empty() ||
                       hip_detail::rtc::add_enabled() || E.rtc_add_context_tried))
-      E.notify("experimental HIP graph replay is unavailable for tiling, halos, node inputs, per-atom virials or HIPRTC add; running eagerly");
+      E.notify("experimental HIP graph replay is unavailable for polar models, tiling, halos, node inputs, per-atom virials or HIPRTC add; running eagerly");
     pipeline(positions, shifts, uintptr_t(E.image_cells), energy, forces, virial, node_energy);
     CK(cudaGetLastError());
     return;

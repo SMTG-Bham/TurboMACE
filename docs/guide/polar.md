@@ -1,6 +1,6 @@
 # Run a MACE-POLAR model
 
-MACE-POLAR adds charge equilibration and long-range electrostatics to the local energy. It returns atomic charges and dipoles as well as energy and forces. CPU and CUDA support fp64 and fp32. Metal runs in fp32 with the polar operations on the host.
+MACE-POLAR adds charge equilibration and long-range electrostatics to the local energy. It returns atomic charges and dipoles as well as energy and forces. CPU and CUDA support fp64 and fp32. Metal runs in fp32 with the polar operations on the host. Experimental paths are available for [HIP](hip.md#check-an-experimental-mace-polar-model) and [Gaudi2](gaudi.md#experimental-mace-polar-evaluation). Both need hardware qualification.
 
 ## Prepare the model and structure
 

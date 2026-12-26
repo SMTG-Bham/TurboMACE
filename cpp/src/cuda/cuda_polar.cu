@@ -278,7 +278,7 @@ __global__ void k_sfac(SysDev D, int64_t N, const double* Q, double* Sre, double
   const int64_t k = blockIdx.x;
   const int s = D.ksys[k];
   const int64_t p0 = D.ptr[s], ns = D.ptr[s + 1] - p0;
-  const KPow P(D, s, ns, k);
+  const KPow P{D, s, ns, k};
   const double2* T = D.tab + D.t0[s];
   double acc[2 * NC];
   for (int i = 0; i < 2 * NC; ++i) acc[i] = 0;
@@ -581,7 +581,7 @@ __global__ void k_feat_gsum(SysDev D, int f2, int64_t N, const double* G, double
   const int64_t k = blockIdx.x;
   const int s = D.ksys[k];
   const int64_t p0 = D.ptr[s], ns = D.ptr[s + 1] - p0;
-  const KPow P(D, s, ns, k);
+  const KPow P{D, s, ns, k};
   const double2* T = D.tab + D.t0[s];
   double acc[2 * F2];
   for (int i = 0; i < 2 * F2; ++i) acc[i] = 0;
@@ -1893,7 +1893,12 @@ LrGeomC& geometry_host(CudaEngineImpl& E, double kc, int handling, const double*
     G.box = box;
     G.any_box = want_box;
     G.sys_ptr.assign(size_t(S + 1), 0);
-    if (S) CK(cudaMemcpy(G.sys_ptr.data(), E.g.sys_node_ptr.p, sizeof(int64_t) * size_t(S + 1), cudaMemcpyDeviceToHost));
+    if (S) {
+      // Device graph construction can still be writing these offsets on a non-blocking caller stream.
+      CK(cudaMemcpyAsync(G.sys_ptr.data(), E.g.sys_node_ptr.p, sizeof(int64_t) * size_t(S + 1),
+                         cudaMemcpyDeviceToHost, E.stream));
+      CK(cudaStreamSynchronize(E.stream));
+    }
     G.mode.assign(size_t(S), 0);
     G.k0.assign(size_t(S), 0);
     G.nk.assign(size_t(S), 0);
@@ -2102,7 +2107,7 @@ struct CUvu : COp {
   std::vector<DBuf<fp>> zs;
   DBuf<fp> gz;
   CUvu(const Params& p, bool d)
-      : dot(d), ir1(Irreps::from(p.ints("irreps_in1"))), ir2(Irreps::from(p.ints("irreps_in2"))),
+      : dot{d}, ir1(Irreps::from(p.ints("irreps_in1"))), ir2(Irreps::from(p.ints("irreps_in2"))),
         iro(Irreps::from(p.ints("irreps_out"))) {
     const auto& pp = p.ints("paths");
     for (size_t k = 0; k < pp.size() / 3; ++k) {

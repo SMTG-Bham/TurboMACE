@@ -295,3 +295,48 @@ def test_corrected_resident_rejects_before_runtime_or_state_changes(monkeypatch,
         else:
             model.prepare_graph(None, None, None, None, None, 1, 17)
     assert model._prepared == (17, 2, 2, 1)
+
+
+def test_resident_polar_system_inputs_and_readback(resident_standin):
+    from turbomace.model import TurboMACE
+
+    model, device = resident_standin
+    model.is_hip = model.is_polar = model._rho_dipoles = True
+    model.is_cuda = False
+    model._rho_id, model._spin_id, model._spin_width = 7, 6, 8
+    model._polar_outputs_torch = TurboMACE._polar_outputs_torch.__get__(model)
+    inputs, reads = [], []
+    model.engine.set_system_inputs = lambda *args: inputs.append(args)
+    model.engine.node_output_ptr = lambda val, dst, stream, cols: reads.append((val, stream, tuple(cols)))
+    model.engine.system_sums_ptr = lambda src, width, dst, stream: reads.append(("sum", stream, width))
+    x = device(torch.zeros((2, 3), dtype=torch.float64))
+    indices = device(torch.zeros(2, dtype=torch.int32))
+    shifts = device(torch.zeros((2, 3), dtype=torch.float64))
+    args = (model, x, indices, indices, indices, indices, shifts, 1, 7, True, True, None, False, True, None, None)
+    cell = np.diag([4., 4., 10.])
+    with pytest.raises(ValueError, match="periodic flags"):
+        resident.compute(*args)
+    assert not inputs and model.engine.calls is None
+    with pytest.raises(ValueError, match="finite"):
+        resident.compute(*args, host_cells=cell, pbc=[True, True, False], total_charges=[np.nan])
+    assert not inputs and model.engine.calls is None
+    field = device(torch.tensor([.1, -.2, .3], dtype=torch.float64))
+    with pytest.raises(ValueError, match="resident polar input must be a contiguous"):
+        resident.compute(*args, host_cells=cell, pbc=[True, True, False],
+                         external_fields=device(torch.zeros(6, dtype=torch.float64)[::2]))
+    # Reject a scalar energy output inside the field buffer before the
+    # system input setter can replace engine state.
+    storage = device(torch.zeros(3, dtype=torch.float64))
+    out = (storage[1:2], device(torch.zeros_like(x)), device(torch.zeros((1, 3, 3), dtype=torch.float64)))
+    with pytest.raises(ValueError, match="must not overlap"):
+        resident.compute(*args[:-1], out, host_cells=cell, pbc=[True, True, False], external_fields=storage)
+    assert not inputs and model.engine.calls is None
+    result = resident.compute(*args, host_cells=cell, pbc=[True, True, False],
+                              total_charges=[1.], total_spins=[2.], external_fields=field)
+    assert inputs[0][0] == 1
+    for actual, expected in zip(inputs[0][1:], (cell.ravel(), [1., 1., 0.], [1.], [2.], [.1, -.2, .3])):
+        np.testing.assert_equal(actual, expected)
+    assert reads == [(7, 123, (0,)), (7, 123, (3, 1, 2)), ("sum", 123, 3), (6, 123, tuple(range(8)))]
+    for key, shape in (("charges", (2,)), ("dipole", (1, 3)), ("dipoles", (2, 3)), ("spins", (2,)),
+                       ("spin_charge_density", (2, 2, 4))):
+        assert result[key].shape == shape and result[key].device == x.device

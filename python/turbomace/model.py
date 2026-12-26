@@ -1335,7 +1335,9 @@ class TurboMACE:
             from ._hip_torch import compute
 
             return compute(self, positions, species, system, sender, receiver, shifts, n_systems, version,
-                           forces, virial, features, node_energy, check_geometry, cells, out)
+                           forces, virial, features, node_energy, check_geometry, cells, out, pbc=pbc,
+                           host_cells=host_cells, total_charges=total_charges, total_spins=total_spins,
+                           external_fields=external_fields)
         if self.is_hip:
             if any(isinstance(t, torch.Tensor) and t.device.type != "cpu"
                    for t in (positions, species, system, sender, receiver, shifts, cells)):
@@ -1599,7 +1601,7 @@ class TurboMACE:
         """Charges, atomic dipoles and per-system total dipoles of the last call as torch tensors."""
         import torch
 
-        if not self.is_cuda:
+        if not (self.is_cuda or (self.is_hip and positions.device.type == "cuda")):
             q, p = self._polar_multipoles(N)
             # Metal resident (MPS) tensors: float64 on the host, returned like the other outputs (float32 on MPS)
             pos, sys_ = (positions.detach().cpu().double(), system.cpu()) if positions.device.type == "mps" \
@@ -2704,6 +2706,10 @@ class TurboMACE:
                 result["stress"] = np.empty((0, 3, 3), dtype=np.float64)
             if node_energy:
                 result["node_energy"] = np.empty(0, dtype=np.float64)
+            if self.is_polar:
+                result.update(charges=np.empty(0), dipoles=np.empty((0, 3)), dipole=np.empty((0, 3)))
+                if self._spin_id is not None:
+                    result.update(spins=np.empty(0), spin_charge_density=np.empty((0, 2, self._spin_width // 2)))
             return result
         # A single structure cannot be split, so it needs no synchronising free-memory query.
         budget = ((1 << 62) if max_atoms is None and len(atoms_list) == 1 else

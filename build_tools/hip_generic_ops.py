@@ -232,10 +232,53 @@ def _graph(source: str) -> str:
                                  "  rg_key.ensure(cap);"), "")
 
 
+def _polar(source: str) -> str:
+    """Six MACE-POLAR ops. The field tensor product and the cuFFT path of MACELES stay out."""
+    def heading(text):
+        # Match a unique section heading without depending on the width of its rule.
+        line, = re.findall(r"^// -+ " + re.escape(text) + r".*$", source, re.M)
+        return line
+
+    for start, end in (
+        ("// a cuFFT plan", "// per-call geometry shared by the polar ops"),
+        ("  lesmesh::Options mesh_opt;", "  int64_t call_id = -1, epoch = -1;"),
+        (heading("lr_les (MACELES"), heading("fukui")),
+        (heading("lr_les mesh"), "LrGeomC& geometry(CudaEngineImpl& E,"),
+        (heading("field_tp"), "struct CNodeMlp : COp {"),
+        ("// MACELES latent Ewald summation:", "}  // namespace\n\nstd::unique_ptr<COp> make_cuda_polar_op"),
+        ("    std::vector<LesMeshC> old_mesh", "    for (int64_t s = 0; s < S; ++s) {\n      bool p[3]"),
+        ("      const int64_t natoms = G.sys_ptr", "      const polar::KCell c = polar::kvectors"),
+        ("    G.mesh_w.ensure(", "    G.epoch = E.graph_epoch;"),
+    ):
+        source = _replace(source, _span(source, start, end), "")
+    for line in ('#include <cufft.h>', '#include "../fourier_d3/fd3_math.hpp"', '#include "../mesh/les_mesh.hpp"',
+                 '    for (const auto& m : mesh) b += m.bytes();',
+                 '  if (kind == "field_tp") return std::make_unique<CFieldTp>(p);',
+                 '  if (kind == "lr_les") return std::make_unique<CLrLes>(p);'):
+        source = _replace(source, line + "\n", "")
+    source = _replace(source, " + mesh_w.n", "")
+    source = _replace(source, _span(source, "(!want_box || box == G.box) &&", "  if (!same) {"),
+                      "(!want_box || box == G.box);\n")
+
+    # The backward LayerNorm kernel has two row-local barriers. Give a row a
+    # whole 32-thread block, including on wave64. Both exits are now uniform
+    # over the block, unlike a tail block of four rows in the CUDA launch.
+    kernel = _function(source, "__global__ void k_mlp_row_bwd(")
+    if (kernel.count("__syncwarp();") != 2 or kernel.count("return") != 2 or
+            "if (n >= N) return;" not in kernel or "if (eps < 0) return;" not in kernel):
+        raise ValueError("HIP polar: review LayerNorm block convergence")
+    body = _replace(kernel, "(int64_t(blockIdx.x) * blockDim.x + threadIdx.x) / 32;", "blockIdx.x;")
+    source = _replace(source, kernel, body.replace("__syncwarp();", "__syncthreads();"))
+    source = _replace(source, "k_mlp_row_bwd<<<nblocks(N * 32, 128), 128, 0, E.stream>>>",
+                      "k_mlp_row_bwd<<<unsigned(N), 32, 0, E.stream>>>")
+    return source
+
+
 def transform(name: str, source: str) -> str:
-    """Return generic source for conv/symcon, leave all other files unchanged."""
+    """Select generic GPU operations and leave other files unchanged."""
     name = name.replace("\\", "/").rsplit("/", 1)[-1]
-    operation = {"cuda_conv.cu": _conv, "cuda_symcon.cu": _symcon, "cuda_graph.cu": _graph}.get(name)
+    operation = {"cuda_conv.cu": _conv, "cuda_symcon.cu": _symcon, "cuda_graph.cu": _graph,
+                 "cuda_polar.cu": _polar}.get(name)
     if operation is None:
         return source
     result = operation(source)

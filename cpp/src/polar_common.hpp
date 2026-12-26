@@ -2,7 +2,7 @@
 // Pieces of the long-range (polar) ops shared by the CPU (cpu/polar.cpp) and CUDA (cuda/cuda_polar.cu)
 // backends: the GTO Fourier bases and their k-derivatives, graph_longrange's smoothed real-space Coulomb kernel,
 // the displaced point charges of l = 1 multipoles, the per-system periodic handling and the k-vectors.
-// Everything is float64. Functions callable from device code are TM_HD.
+// Everything is float64. Functions callable from device code are TM_POLAR_HD.
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -11,10 +11,10 @@
 #include <string>
 #include <vector>
 
-#ifdef __CUDACC__
-#define TM_HD __host__ __device__ __forceinline__
+#if defined(__CUDACC__) || defined(__HIP__) || defined(__HIPCC__)
+#define TM_POLAR_HD __host__ __device__ __forceinline__
 #else
-#define TM_HD inline
+#define TM_POLAR_HD inline
 #endif
 
 namespace turbomace {
@@ -27,7 +27,7 @@ constexpr double kY0 = 0.28209479177387814;  // 1 / sqrt(4 pi)
 constexpr double kY1 = 0.48860251190291992;  // sqrt(3 / (4 pi))
 
 // e3nn order (y, z, x) of the l = 1 components: component m is Cartesian axis perm(m)
-TM_HD int perm(int m) { return m == 0 ? 1 : (m == 1 ? 2 : 0); }
+TM_POLAR_HD int perm(int m) { return m == 0 ? 1 : (m == 1 ? 2 : 0); }
 
 // pbc_handling codes (lowering: auto 0, realspace 1, pbc 2, slab 3, mixed_periodic 4, molecule_in_box 5; plus the
 // flag H_OPEN_BOX below) and
@@ -47,12 +47,12 @@ struct GtoBasis {
   int lmax = 0, nw = 0;
   double sigma2[kMaxW] = {};
   double pref[kMaxW][2] = {};
-  TM_HD int nlm() const { return (lmax + 1) * (lmax + 1); }
-  TM_HD int size() const { return nw * nlm(); }
+  TM_POLAR_HD int nlm() const { return (lmax + 1) * (lmax + 1); }
+  TM_POLAR_HD int size() const { return nw * nlm(); }
 };
 
 // values in the order (l, width, m): l = 0 real, l = 1 imaginary
-TM_HD void basis_eval(const GtoBasis& B, const double* kv, double k2, double* re, double* im) {
+TM_POLAR_HD void basis_eval(const GtoBasis& B, const double* kv, double k2, double* re, double* im) {
   const int nw = B.nw;
   for (int w = 0; w < nw; ++w) {
     const double g = exp(-0.5 * B.sigma2[w] * k2);
@@ -66,7 +66,7 @@ TM_HD void basis_eval(const GtoBasis& B, const double* kv, double k2, double* re
   }
 }
 // d/dk_b of the basis (same order)
-TM_HD void basis_grad(const GtoBasis& B, const double* kv, double k2, int b, double* re, double* im) {
+TM_POLAR_HD void basis_grad(const GtoBasis& B, const double* kv, double k2, int b, double* re, double* im) {
   const int nw = B.nw;
   for (int w = 0; w < nw; ++w) {
     const double s2 = B.sigma2[w], g = exp(-0.5 * s2 * k2);
@@ -82,13 +82,13 @@ TM_HD void basis_grad(const GtoBasis& B, const double* kv, double k2, int b, dou
 }
 
 // erf(d / (2 tau)) / (d + 1e-6) x c4 and its derivative in d
-TM_HD void rs_kernel(double d, double tau, double c4, double& f, double& df) {
+TM_POLAR_HD void rs_kernel(double d, double tau, double c4, double& f, double& df) {
   const double x = 0.5 / tau, e = erf(x * d), den = 1.0 / (d + 1e-6);
   f = c4 * e * den;
   df = c4 * (2.0 * x / sqrt(kPi) * exp(-x * x * d * d) * den - e * den * den);
 }
 // displaced point charges of one atom's multipoles q ([q, p_y, p_z, p_x] for ld = 1) at r, r + delta x, y, z
-TM_HD int rs_charges(int ld, const double* q, double delta, double* Q) {
+TM_POLAR_HD int rs_charges(int ld, const double* q, double delta, double* Q) {
   if (ld == 0) {
     Q[0] = q[0];
     return 1;
@@ -99,27 +99,27 @@ TM_HD int rs_charges(int ld, const double* q, double delta, double* Q) {
   Q[0] = q[0] - (Q[1] + Q[2] + Q[3]);
   return 4;
 }
-TM_HD void rs_charges_bwd(int ld, const double* dQ, double delta, double* dq) {
+TM_POLAR_HD void rs_charges_bwd(int ld, const double* dQ, double delta, double* dq) {
   dq[0] += dQ[0];
   if (ld == 0) return;
   dq[3] += (dQ[1] - dQ[0]) / delta;
   dq[1] += (dQ[2] - dQ[0]) / delta;
   dq[2] += (dQ[3] - dQ[0]) / delta;
 }
-TM_HD void sub_pos(const double* r, int sub, double delta, double* out) {
+TM_POLAR_HD void sub_pos(const double* r, int sub, double delta, double* out) {
   out[0] = r[0];
   out[1] = r[1];
   out[2] = r[2];
   if (sub > 0) out[sub - 1] += delta;
 }
 // (r, i) = (ar + i ai) (br + i bi)
-TM_HD void cmul(double ar, double ai, double br, double bi, double& r, double& i) {
+TM_POLAR_HD void cmul(double ar, double ai, double br, double bi, double& r, double& i) {
   r = ar * br - ai * bi;
   i = ar * bi + ai * br;
 }
 // e^{i k.r} = cs + i sn of k = n1 b1 + n2 b2 + n3 b3 from the power-table entries (c_a, s_a) = z_a^{n_a}:
 // (z1 z2) z3 (the caller conjugates the entries of negative n_a)
-TM_HD void pow_phase(double c1, double s1, double c2, double s2, double c3, double s3, double& cs, double& sn) {
+TM_POLAR_HD void pow_phase(double c1, double s1, double c2, double s2, double c3, double s3, double& cs, double& sn) {
   double xr, xi;
   cmul(c1, s1, c2, s2, xr, xi);
   cmul(xr, xi, c3, s3, cs, sn);
@@ -434,3 +434,5 @@ LrParams read_lr_params(const P& p, int max_widths, const char* too_many) {
 
 }  // namespace polar
 }  // namespace turbomace
+
+#undef TM_POLAR_HD
