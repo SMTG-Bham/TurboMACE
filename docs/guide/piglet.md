@@ -18,6 +18,24 @@ print(run.mean("kinetic_cv", discard=250))
 
 A checkpoint includes the fit and auxiliary momenta. Use the same fit to resume. Compare static position averages and centroid-virial kinetic energy with ordinary PILE sampling at increasing bead count. Isotope estimators and real-time correlations require their own validation. For RPMD or TRPMD, prepare canonical paths. [PIGLET method](https://pubmed.ncbi.nlm.nih.gov/23005275/)
 
+## Compare timesteps at a fixed fit
+
+In a source checkout, supply the XML files for the desired bead counts.
+The water benchmark uses 300 K and checks the centroid covariance of
+each fit. The XML matrices remain local.
+
+```bash
+python -m bench.pimd water --model water.tmace --device cuda \
+    --piglet-xml water-6beads.xml water-8beads.xml water-12beads.xml \
+    --output piglet-timesteps.json
+```
+
+For each fit the reference uses OBABO at 0.1 fs. Two further runs use
+BCOCB at 0.25 and 0.5 fs. All three use the exact ring step and the same
+observation times. Each fit has its own comparison of the potential,
+centroid-virial kinetic energy and intermolecular RDFs. Agreement in a
+harmonic check alone does not establish accuracy in liquid water.
+
 ## Single-bead quantum thermostat
 
 For a single-bead GLE fit at the target temperature, use `GLE.from_xml` with classical MD. Measure kinetic energy from the physical momenta. Anharmonic coupling can move zero-point energy between modes, so compare against [Path-integral molecular dynamics](pimd.md) for the property of interest.

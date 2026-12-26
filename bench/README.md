@@ -484,6 +484,39 @@ device-wide change). `--plumed` adds a restraint per walker; `--neighbor-list ce
 between beads (compare full-step time before enabling it); the `contraction` subcommand compares D3 on all beads,
 on fewer beads and at the centroid, and `--cases 4/8` evaluates it on 4 beads at every eighth step.
 
+For timestep studies, compare static averages at the same physical times.
+
+```bash
+python -m bench.pimd water --model model.tmace --device cuda --beads 32 \
+    --walkers 4 --duration-fs 6000 --discard-fs 1200 --output water-pile.json
+python -m bench.pimd water --model model.tmace --device cuda \
+    --piglet-xml water-6beads.xml water-8beads.xml water-12beads.xml \
+    --walkers 4 --duration-fs 6000 --discard-fs 1200 --output water-piglet.json
+```
+
+The default starting box contains 32 waters at 300 K. Supply
+`--structure` to read a prepared periodic box, including a triclinic one.
+For smaller devices reduce `--walker-batch` or set `--max-atoms` to bound
+the number of atoms per force microbatch. For a quick workflow check
+use `--synthetic` in place of the model and add `--device cpu --molecules 4
+--box-equilibration 4 --beads 4 --duration-fs 12 --discard-fs 0
+--sample-fs 6 --motion-steps 4` to the first command, with a new output file.
+
+The JSON stores the initial box and each finished case. Repeat the
+command to run any missing cases from that same box. If interrupted, the
+unfinished case starts over. Keep the software, hardware and settings
+fixed. Use a new file for a different comparison. Time grids must
+include the discard and end times. PILE needs a multiple of 6 fs between
+samples so all six timesteps land on each observation.
+
+Each group contains per-walker energy estimates, 50-bin intermolecular
+RDFs and paired differences from the group's reference. Errors are
+standard errors across walker differences, with `null` for one walker.
+The reported speedup compares wall times for the same simulated duration.
+It excludes warmup, RDF analysis and the separate motion probe.
+`process_peak_rss_bytes` covers the process so far. The Torch peak and
+planned engine bytes describe separate device allocations.
+
 To isolate the outer interval, hold the D3 contraction at four beads.
 Use the same four-bead reference for the saved report and the summary.
 

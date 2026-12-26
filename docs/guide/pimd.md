@@ -155,6 +155,32 @@ With the physical masses the run stops at 2 fs.
 - **Momenta.** `temperature`, `kinetic_md`, `bead_momenta` and `centroid_momenta` belong to the sampling masses. The momenta of `result.atoms` are scaled to the physical ones.
 - **Constraints.** A centroid held by `constrain_centroid` samples the weight `Z^(1/2)` with the sampling masses. `kinetic_isotope_effect` corrects for it.
 
+### Compare static water averages
+
+The source checkout includes a water-box test for timesteps and sampling
+masses. Use a trusted water model and run on an idle device.
+
+```bash
+python -m bench.pimd water --model water.tmace --device cuda \
+    --beads 32 --walkers 4 --output water-timesteps.json
+```
+
+The reference uses OBABO with the exact ring step at 0.25 fs. The other
+cases use BCOCB with the Cayley step at 0.25, 0.5, 0.75 and 1 fs, and at
+2 fs with four times the hydrogen sampling mass. All have the same duration
+and sample times. Compare the paired differences in `kinetic_cv`, potential
+energy per molecule and the O–O, O–H and H–H radial distributions.
+Check equilibration and uncertainty before using a larger timestep.
+
+For PILE, a separate short run starts from each final bead configuration
+with fresh thermal momenta. It records the root-mean-square displacement
+of the physical centre of mass of each molecule between successive
+centroid frames, one integration step apart. Each step needs one new
+evaluation of the bead forces. Batching, retries and initial forces can
+change the number of calls to the model. This is a sampling diagnostic.
+It cannot estimate a physical diffusion coefficient. Set
+`--motion-steps 0` to omit it.
+
 ### Estimate timestep bias from one ring
 
 An existing PIMD log already includes the heat removed by the thermostat
