@@ -920,6 +920,12 @@ The domain-scaling runs of November 2026 used one to thirty 40 GB A100 GPUs conn
 
 Strong scaling keeps the total system size fixed. Weak scaling keeps the work per GPU fixed.
 
+The [domain scaling tables](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/domain-scaling-2026-12.md)
+compare repeated SrTiO₃ runs within a single B200 node and across A100 nodes.
+On eight B200s, strong-scaling efficiency reached 89.38% at 172k atoms per
+GPU and 60.72% at 15k. Weak scaling at 1M atoms per GPU reached 86.92%.
+Use `turbomace bench domain --scaling` to check energy traces and reproduce the rates.
+
 ## CPU engine
 
 On AVX-512, compare force and stress calls with the default and

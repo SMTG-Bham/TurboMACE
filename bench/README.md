@@ -97,7 +97,7 @@ the selector flags below.
 | `phonons` | `phonon_frontends.py` | `--sweep`: `phonon_sweep.py` |
 | `phonon-displacements` | `phonon_displacements.py` | `--strategies`: `all`, `symmetry`, `coloring`, `both`, `hops3`, `hops2` |
 | `pimd` | `pimd.py` | `--multi-gpu`: `pimd_multi_gpu.py`; `--dispersion`: `pimd_dispersion.py` |
-| `domain` | `domain/dd.py` | `--capacity`: `domain/cap_dd.py`; `--check`: `domain/check_energies.py` |
+| `domain` | `domain/dd.py` | `--capacity`: `domain/cap_dd.py`; `--check`: `domain/check_energies.py`; `--scaling`: `domain/scaling.py` |
 | `liquid-mts` | `liquid_mts.py` | Fit a conservative split and check residuals and CPU costs on held-out liquid trajectories |
 | [`quartic-validation`](baselines/b200-quartic-nve-780.md) | `quartic_validation.py` | `--model PATH --element Si --temperature 450 --seed 13107 --ps 96` compares the public driver with full-force controls. Use the same equilibrated start in every arm. |
 | `gaudi` | `gaudi/ef_steps.py` (Gaudi2 card) | `--ab`: `gaudi/ab.py`; `--kernels`: `gaudi/kernel_times.py`; `--timeline`: `gaudi/host_timeline.py`; `--bundles`: `gaudi/bundles.py` |
@@ -659,6 +659,35 @@ rank runs the command, one per GPU; rank 0 prints a `DD {json}` line that `colle
 ```bash
 MASTER_ADDR=$(hostname) MASTER_PORT=29500 srun -n 3 --gres=gpu:3 turbomace bench domain 41 60 --model omat.tmace
 ```
+
+The first 10 steps are warm-up. Request at least 20 steps. The steady-state
+time is the largest rank interval from step 10 to the last complete log
+step, including neighbour rebuilds. Use `--backend gloo` to compare
+host-staged transfers against the default NCCL. Keep profiling and timing
+in separate jobs. The report records the largest rank RSS and PyTorch
+allocator peak separately from the device-wide memory in use at the end.
+The device snapshot includes other processes and driver allocations.
+
+Collect the job logs and check strong scaling for a fixed cell with
+matching labels on each rank count. Quote the tag pattern to keep the
+shell from expanding it.
+
+```bash
+python -m bench.domain.collect records.jsonl logs/*.log
+turbomace bench domain --scaling records.jsonl --tag 'strong170-rep[12]' \
+    --gpus 1,2,4,8 --target 90 --output strong.json
+```
+
+Use `--weak-atoms 1000000` to request a fixed load per GPU. Choose the
+cubic repeat immediately below or above the ideal side at each count.
+The report checks the energy at every log step against the reference
+of the same size, including repeats. It requires two runs per count by
+default. Use `--repeats 1` for exploratory runs. A single weak-scaling
+run at a given cell size has no energy comparison. `--target` checks the
+efficiency at the largest requested GPU count, in percent. A missed
+target still writes the table and returns a failure status.
+For the archived results and exact selection commands, see
+[domain scaling](baselines/domain-scaling-2026-12.md).
 
 **Device memory (CUDA).** `python -m bench.memory_breakdown model.tmace --sizes 6 12 20 --precision fp32 fp64
 --output mem.json` prints the engine's device memory per atom by category for rattled SrTiO3 cells.

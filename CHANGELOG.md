@@ -18,6 +18,11 @@
 
 - Add opt-in HIP counts-only graphs and tile regeneration for resident inference and drivers. Include a stored-graph comparison and memory benchmark (#258).
 
+- Check all logged energies and summarise strong and weak GPU scaling
+  with `turbomace bench domain --scaling`. Domain benchmarks now record
+  the slowest rank, allocator peaks, process RSS, transport, model and
+  build. Compare NCCL with host-staged Gloo using `--backend` (#120).
+
 - Route distributed MD and relaxation through opt-in HIP domains. Add checks for cross-grid restart, constraint handling, pressure, convergence and per-rank scaling (#265, #266).
 
 - Add experimental short-range ROCm domain evaluation with bounded, host-staged Gloo exchange, collective setup checks and a fixed-size scaling benchmark. AMD device qualification remains open (#260).
