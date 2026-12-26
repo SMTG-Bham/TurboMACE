@@ -94,7 +94,7 @@ the calling stream before reading the result.
 
 `batched_neighbor_list(..., compact=True, cells=storage)` retains the
 device table, offsets, order, image wraps and coordinates in the caller's
-dictionary. The counts-only path remains unavailable. To qualify the search,
+dictionary. To qualify the search,
 run `python -m pytest -m hip tests/backends/hip/test_hip_neighbors.py` on
 both wave sizes. The host simulation checks geometry and edge ordering
 with a serial prefix sum. GPU ordering and performance remain unqualified.
@@ -120,6 +120,65 @@ atoms per second, process peak RSS and PyTorch device allocator readings.
 the start of the timed block, including returned tensors. Other allocators
 and driver workspaces need a separate device profiler. RSS includes setup
 and excludes the subsequent reference run.
+
+### Regenerate graph tiles from receiver counts
+
+HIP stores the edges by default. For an experimental resident graph,
+enable regeneration before building it. Use int32 species and system
+indices, float64 geometry and boolean periodicity on the same device.
+
+```python
+from turbomace.neighbors import batched_neighbor_list
+
+model.engine.regen_edges = 1
+model.engine.tile_rows = 64
+model.engine.tile_geometry = 1
+storage = {}
+sender, receiver, _, shifts = batched_neighbor_list(
+    positions, cell, pbc, model.r_max + 0.4, system.long(), len(cell),
+    compact=True, cells=storage, with_system=False, counts_only=True,
+)
+if sender is None:
+    model.prepare_graph_counts(species, system, storage, len(cell), version)
+else:
+    model.prepare_graph(species, system, sender, receiver, shifts, len(cell), version)
+result = model.compute_torch(positions, species, system, None, None, None,
+                             len(cell), version, cells=cell)
+```
+
+An empty graph returns stored arrays. To compare a nonempty stored graph
+with the same regeneration policy, search with `counts_only=False`, prepare
+the original arrays, then call `model.set_cell_list(storage)`. Use the
+unmodified dictionary from the same search. After preparation the engine
+owns the data. Use a fresh nonnegative version at every rebuild, including
+after changing the policy. Keep motion within the skin between rebuilds.
+
+The counts path visits incoming neighbours in the same operand order as
+the fill kernel, including at rounding boundaries. Fully tiled plans
+regenerate edges and image shifts from the saved search geometry. Other
+plans materialize edges for the call. Atom, edge, system and bin-offset
+array sizes must each be below 2,147,483,647. For simulation drivers use
+`TM_MD_REGEN=0` to force stored edges, including across microbatches that
+share a model. `TM_COUNTS_GRAPH=0` disables the counts path for the skin
+graph and `TM_DD_COUNTS=0` disables it for domain graphs.
+
+Compare fresh processes on each target, including near the memory limit.
+Use `--tile-rows 0` to exercise untiled materialization on small systems.
+
+```bash
+python -m pytest -m hip tests/backends/hip/test_hip_counts.py tests/bench/test_hip_regen.py
+for mode in stored attached counts; do
+  python -m bench.hip_regen --model model.tmace --mode "$mode" --reps 4 --tile-rows 64 --output "$mode.json"
+done
+```
+
+Use a short-range model that supports H, C and O. The report separates
+construction, the first evaluation, repeated calls and a rebuild.
+It checks the requested policy against the engine report, checks repeated
+outputs for exact agreement and compares energy, forces, node energy and
+stress with CPU inference. Engine, allocator and process peaks overlap.
+Compare each separately. Capacity, memory savings and throughput still
+need measurements on AMD cards.
 
 ## Check a domain halo on one AMD device
 
