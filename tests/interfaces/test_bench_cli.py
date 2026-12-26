@@ -28,7 +28,7 @@ def test_every_bench_module_is_a_benchmark_or_shared_code():
 
 
 @pytest.mark.parametrize("name", [
-    "hip-neighbors", "pimd-water",
+    "hip-neighbors",
     "collective-variables", "cuda-history", "cuda-simulation", "cuda-workloads",
     "domain-staggered", "skin-stretch", "skin-stretch-driver", "umbrella-md", "liquid-mts", "materials-transfer",
 ])
@@ -61,6 +61,8 @@ def test_selectors_and_shortcuts_resolve_to_the_right_driver():
     assert resolve("md", ["--model", "m"], ROOT) == ("bench.compare_md", ["--model", "m"])
     assert resolve("pimd", ["--products", "--device", "cpu"], ROOT) == ("bench.pimd_products", ["--device", "cpu"])
     assert resolve("pimd", ["--dispersion"], ROOT)[0] == "bench.pimd_dispersion"
+    water = ["--piglet-xml", "fit.xml", "--output", "study.json"]
+    assert resolve("pimd-water", water, ROOT) == ("bench.pimd_water", water)
     assert resolve("domain", ["--check", "x.jsonl"], ROOT) == ("bench.domain.check_energies", ["x.jsonl"])
     module, args = resolve("suite", ["run", "--config", "cpu", "--output", "o.json"], ROOT)
     assert module == "bench.suite" and args[2] == str(ROOT / "bench" / "configs" / "cpu.json")
