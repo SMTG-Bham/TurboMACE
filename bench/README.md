@@ -678,7 +678,9 @@ The default matrix has eight graph cases (fp64/fp32, spline/exact, two sizes), 3
 input staging and readback. A report must carry the HIP build, runtime and device provenance and the native owned-device
 and host-RSS peaks to be comparable; the owned-device peak excludes hipBLAS workspace and runtime allocations, so it
 is not a complete device-memory peak. `scripts/hip/bench_displacements.py` times serial and batched Vibrations and
-Phonons, and `scripts/hip/qualify_foundation.py` checks a trained checkpoint. For opt-in runtime compilation and
+Phonons. For a trained checkpoint, use the [foundation qualification and CPU control](../docs/guide/hip.md#check-a-trained-short-range-checkpoint).
+Run `scripts/hip/qualify_foundation.py --help` for options to repeat the fp64 spline sweep and retain complete outputs.
+For opt-in runtime compilation and
 graph replay, keep a generic reference and require positive dispatch counters; see
 [runtime preparation](https://turbomace.readthedocs.io/en/latest/guide/hip-runtime-preparation.html).
 

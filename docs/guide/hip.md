@@ -41,6 +41,52 @@ By default, host calls build neighbour lists on CPU and finish device work befor
 
 The ASE calculator, host-driven ASE MD and optimisation, [Vibrations, phonons and thermochemistry](vibrations.md) and [Split independent structures across GPUs](multi-gpu.md) inference can use this route. D2, D3 and D4 use the host by default, with [optional GPU dispersion](#try-amd-dispersion). Native MD, relaxation and [path-integral MD](hip-runtime-preparation.md#check-batched-bead-forces) have opt-in paths on ROCm. Short-range [domain decomposition](#test-multiple-rocm-ranks) is experimental. The [experimental LAMMPS plugin](lammps.md#try-the-amd-hip-plugin) uses host-staged MPI. See [Capability matrix](../reference/capabilities.md) for model coverage.
 
+## Check a trained short-range checkpoint
+
+Run these commands from a checkout matching the installed build. Use an
+offline MACE checkpoint you trust. Loading a pickle can execute code.
+Verify its SHA256 independently and use a new output directory for each run.
+The native HIP check requires a visible AMD GPU. The CPU control uses
+full double coefficients for comparison with the GPU fp64 tables.
+
+```bash
+args=(--checkpoint "$CHECKPOINT" --checkpoint-sha256 "$CHECKPOINT_SHA256"
+      --diagnostics --extra-spline-tol 1e-8 --extra-spline-tol 1e-10
+      --spline-mem-budget-mib 6144)
+TM_SPLINE_PACK=0 python scripts/hip/qualify_foundation.py "${args[@]}" \
+    --cpu-control --output build/foundation-cpu
+python scripts/hip/qualify_foundation.py "${args[@]}" \
+    --device hip:0 --output build/foundation-hip
+```
+
+The first command writes `cpu-control.json`. Only the second produces
+a HIP `qualification.json`. Each command exits nonzero on failure.
+Both compare with the public float64 MACE oracle. Inspect individual
+cases, repeat calls, results after workspace release, and the force
+and strain derivative sweep. Both use the strict HIP limits, including
+5 × 10⁻¹⁰ eV/atom for fp64 spline energy and 5 × 10⁻⁸ eV/Å³ for fp32
+stress. The wider OMAT and CPU exceptions in the
+[trained-model parity tests](../accuracy.md#how-close-to-mace-torch)
+do not apply to these controls.
+
+The four standard modes always run at each head. Each extra tolerance
+adds an fp64 spline run while preserving the default `1e-7` result.
+The example allows 6 GiB per radial operator. Check the available host
+and device memory before using this budget. A missing table or exact
+fallback fails a spline run. Inspect `radial_methods`, `spline_bytes`,
+`notices` and `stored_error_within_tol` separately. The sampled table
+error can exceed its target even when every prediction passes.
+
+With `--diagnostics`, compare program and geometry hashes, then match
+`fixed_graphs` by group, edge order and graph hash across runs.
+The fp32 exact controls evaluate each structure alone and the first
+three together on the same host-built graphs, with the original order
+and a seeded permutation. Each order must repeat exactly. Differences
+between orders and the separate float32 MACE comparison are diagnostics.
+The reports name the NumPy archives and give hashes of the files and
+individual arrays. The output directory also contains exported models.
+Check their licences before sharing any files.
+
 ## Check an experimental MACE-POLAR model
 
 Set `TM_HIP_POLAR=1` before loading a [MACE-POLAR export](polar.md). The six polar
