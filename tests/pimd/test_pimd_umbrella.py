@@ -72,6 +72,8 @@ def test_counted_mbar_matches_expanding_samples():
     expanded, logs = mbar(u.repeat(counts, axis=1), N)
     np.testing.assert_allclose(f, expanded, atol=1e-12)
     assert f[0] == 0 and np.isneginf(logw[2])
+    np.testing.assert_allclose(overlap_matrix(u, N, f, counts=counts),
+                               overlap_matrix(u.repeat(counts, axis=1), N, expanded), atol=1e-13)
     totals = np.bincount(np.arange(len(counts)).repeat(counts), weights=np.exp(logs))
     np.testing.assert_allclose(np.exp(logw), totals, atol=1e-12)
     scaled = mbar(u, N / 2, counts=counts / 2)
@@ -109,6 +111,50 @@ def test_solvers_warn_on_unconverged_output():
         mbar(bias(np.concatenate(x)) / KT, [3, 3], max_iter=0)
     with pytest.warns(TurboMACEWarning, match="did not converge"):
         wham(x, bias, T, np.linspace(0., .4, 11), max_iter=0)
+
+
+@pytest.mark.parametrize("method", ["mbar", "wham"])
+def test_weight_errors_against_perturbed_states(method):
+    """Compare each indicator-function state and its error with the public PyMBAR estimator."""
+    pymbar = pytest.importorskip("pymbar")
+    rng = np.random.default_rng(729)
+    c = np.linspace(-.25, .25, 5)
+    xs = [rng.normal(mu, .15, 500) for mu in c]
+    bias = harmonic_bias(c, KT / .15**2)
+    edges = np.linspace(-.45, .45, 10)
+    p = free_energy_profile(xs, bias, T, edges, method, decorrelate=False)
+    ref = int(np.nanargmin(p.free_energy))
+    if method == "wham":
+        xs = [np.repeat(p.grid, np.histogram(x, edges)[0]) for x in xs]
+    x = np.concatenate(xs)
+    oracle = pymbar.MBAR(bias(x) / KT, np.array([len(v) for v in xs]))
+    idx = np.digitize(x, edges) - 1
+    states = np.where(idx[None, :] == np.arange(len(p.grid))[:, None], 0., np.inf)
+    result = oracle.compute_perturbed_free_energies(states)
+    np.testing.assert_allclose(p.error / KT, result["dDelta_f"][ref], atol=1e-8)
+    np.testing.assert_allclose(p.free_energy / KT, result["Delta_f"][ref], atol=1e-8)
+
+
+@pytest.mark.parametrize("method", ["mbar", "wham"])
+def test_profile_weight_errors_and_bin_conventions(method):
+    # In a single unbiased window the log probability ratio has variance 1/n + 1/n_ref.
+    # The last bin includes its right endpoint. The first and third have equal density.
+    xs = [np.repeat([0., 1.25, 5.], [40, 120, 80])]
+    args = dict(x_k=xs, bias=harmonic_bias([0.], 0.), temperature=T, bins=[0, 1, 1.5, 3, 5],
+                method=method, decorrelate=False)
+    p = free_energy_profile(**args)
+    assert np.isnan(p.error[2]) and np.isnan(p.free_energy[2])
+    np.testing.assert_allclose(p.free_energy[[0, 1, 3]], KT * np.log([6., 1., 6.]), atol=1e-12)
+    np.testing.assert_allclose(p.error[[0, 1, 3]], KT * np.sqrt([1 / 40 + 1 / 120, 0., 1 / 80 + 1 / 120]))
+    assert np.isnan(free_energy_profile(**args, n_bootstrap=0).error).all()
+    boot = free_energy_profile(**args, n_bootstrap=200, seed=73)
+    np.testing.assert_allclose(boot.error, p.error, rtol=.2, equal_nan=True)
+    with pytest.raises(ValueError, match="bins"):
+        free_energy_profile(**{**args, "bins": [3, 1, 4]})
+    with pytest.raises(ValueError, match="no samples"):
+        free_energy_profile(**{**args, "bins": [7, 8, 9]})
+    with pytest.raises(ValueError, match="n_bootstrap"):
+        free_energy_profile(**args, n_bootstrap=-2)
 
 
 def test_mbar_reproduces_known_window_free_energies():

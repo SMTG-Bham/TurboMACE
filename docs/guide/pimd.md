@@ -305,6 +305,37 @@ The CPU OPES comparison uses the OPES module in the PLUMED kernel or a trusted
 plugin specified by `PLUMED_OPES_PLUGIN`. It checks the centroid trajectory,
 bias energies and deposited kernels for fixed input sigma and no compression.
 
+## Read an umbrella profile and its uncertainty
+
+`umbrella_pmf` and `free_energy_profile` estimate the standard error of
+each bin relative to the bin of minimum free energy. By default the
+estimate comes from the MBAR covariance of the fitted weights. It uses
+one fit. The minimum bin has zero error by definition. Empty bins have
+`NaN` for both the free energy and its error.
+
+```python
+from turbomace.pimd import umbrella_pmf
+
+pmf = umbrella_pmf(windows, bins=40, discard=500)
+print(pmf.grid, pmf.free_energy, pmf.error)  # CV, eV, eV
+print(pmf.samples, pmf.overlap)
+check = umbrella_pmf(windows, bins=40, discard=500, n_bootstrap=200, seed=7)
+```
+
+A positive `n_bootstrap` resamples each window separately and refits the
+profile, using the original minimum as the reference. Use `n_bootstrap=0`
+to skip errors. Both methods assume independent observations. Discard the
+initial transient and leave `decorrelate=True` to subsample each window
+by its estimated statistical inefficiency. Check the overlap and repeat
+with independent runs when windows barely overlap or bins are sparse.
+
+`method="mbar"` uses the individual CV samples, including those outside
+the plotted range in the window fit. `method="wham"` uses the histogram
+within the chosen edges. It solves the same equations at the bin centres
+with the bin counts as multiplicities. Its overlap is evaluated on this
+grid. In either method, the last bin includes its right edge and the free
+energy accounts for the bin widths.
+
 ## Use a PLUMED centroid bias
 
 Install the PLUMED Python bindings and a matching kernel library. If the kernel is not found, pass its path as `kernel=` or set `PLUMED_KERNEL`. Supply one PLUMED input file per walker. A single path is valid for a single walker.

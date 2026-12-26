@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Estimate umbrella profile errors from the fitted weights by default. For the previous
+  bootstrap calculation, pass `n_bootstrap=100`. Include the last histogram edge in MBAR
+  and compute WHAM overlap on its fitted bins (#1087).
+
 - WHAM uses counted MBAR Newton updates. `mbar` accepts fractional column counts and warns
   when the solver stops before convergence. WHAM now accounts for uneven bin widths (#1087).
 

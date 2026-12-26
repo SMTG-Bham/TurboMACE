@@ -2,7 +2,7 @@
 
 The coordinate is ``d(O1-H) - d(O2-H)``. Every window is one walker of a single batched run, with its own PLUMED
 context and files under ``--run-dir``. The run stops halfway (as a crashed or timed-out job would) and is
-continued from its checkpoint; then MBAR and WHAM reconstruct the centroid PMF with bootstrap errors and the
+continued from its checkpoint; then MBAR and WHAM reconstruct the centroid PMF with errors from the weights and the
 windows' overlap. Needs PLUMED (``build_tools/install_plumed.sh``, ``PLUMED_KERNEL``).
 
     python examples/pimd/umbrella_restart.py --run-dir /tmp/pt
@@ -50,7 +50,7 @@ print(f"finished at step {full[0].steps}")
 
 for method in ("mbar", "wham"):
     pmf = umbrella_pmf(args.run_dir, method=method, bins=np.linspace(-0.9, 0.9, 25),  # the run's temperature
-                       discard=0.1 * args.steps * 0.25, n_bootstrap=100)
+                       discard=0.1 * args.steps * 0.25)
     print(f"\n{pmf.label} ({method}), eV:")
     for x, f, e in zip(pmf.grid, pmf.free_energy, pmf.error):
         print(f"  {x:+.3f}  {f:8.4f} +- {e:.4f}")

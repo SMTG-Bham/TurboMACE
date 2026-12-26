@@ -4,7 +4,7 @@
 directory; :func:`umbrella` runs every window as a walker of one batched :func:`turbomace.pimd.pimd` call (one GPU,
 one force call per step for all windows and beads) with checkpoints, so an interrupted run resumes; and
 :func:`umbrella_pmf` reads the windows' COLVAR files (dropping restart bootstrap records) and reconstructs the
-centroid PMF with MBAR or WHAM, its bootstrap uncertainty and the windows' overlap.
+centroid PMF with MBAR or WHAM, its uncertainty and the windows' overlap.
 
 Template placeholders: ``{AT}`` (the window's centre), ``{KAPPA}`` (force constant), ``{DIR}`` (the window's absolute
 directory) and ``{STRIDE}``. The restraint must be ``RESTRAINT ARG=<cv> AT={AT} KAPPA={KAPPA}`` on the CV that
@@ -474,7 +474,7 @@ def umbrella(structures, model, windows: UmbrellaWindows, beads: int, temperatur
 
 
 def umbrella_pmf(windows, temperature=None, method: str = "mbar", bins=50, discard: float = 0.0,
-                 n_bootstrap: int = 100, seed: int = 0, decorrelate: bool = True, bias=None):
+                 n_bootstrap: int | None = None, seed: int = 0, decorrelate: bool = True, bias=None):
     """Centroid PMF along the windows' CV (:class:`~turbomace.pimd.analysis.PMF`, eV).
 
     ``windows``: an :class:`UmbrellaWindows` or its ``run_dir``; ``temperature`` (K): by default the one
