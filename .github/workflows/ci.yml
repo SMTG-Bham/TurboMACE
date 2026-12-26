@@ -177,14 +177,31 @@ jobs:
       - run: pip install -r build_tools/requirements-dev.txt
       - run: pip install --no-build-isolation -e . -Cbuild-dir=build/ci -Ccmake.define.OpenMP_ROOT=$(brew --prefix libomp)
       - name: Metal, host arrays
-        run: python -X faulthandler -m pytest -q -W ignore tests/ -m metal -p no:cacheprovider -k "not (mps or resident or zero_copy or torchsim or torch_op)" --cov=turbomace --cov-report=
+        run: python -X faulthandler -m pytest -q -W ignore tests/ -m metal -p no:cacheprovider -k "not (mps or resident or zero_copy or torchsim or torch_op)" --durations=30 --file-seconds=metal-host.json --junitxml=metal-host.xml --cov=turbomace --cov-report=
       - name: Metal, resident torch MPS tensors
-        run: python -X faulthandler -m pytest -q -W ignore tests/ -m metal -p no:cacheprovider -k "(mps or resident or zero_copy or torch_op) and not torchsim" --cov=turbomace --cov-append --cov-report=
+        run: python -X faulthandler -m pytest -q -W ignore tests/ -m metal -p no:cacheprovider -k "(mps or resident or zero_copy or torch_op) and not torchsim" --durations=30 --file-seconds=metal-resident.json --junitxml=metal-resident.xml --cov=turbomace --cov-append --cov-report=
       - name: Metal, TorchSim on MPS
         run: |
           python -m pip install torch-sim-atomistic==0.5.0 mace-torch==0.3.17 graph_longrange==0.4.4
           PYTHONPATH=tests python -c "import torch_sim; from support.polar_cases import oracle_skip; reason = oracle_skip(); assert reason is None, reason"
-          python -X faulthandler -m pytest -q -rs -W ignore tests/ -m metal -p no:cacheprovider -k torchsim --cov=turbomace --cov-append --cov-report=
+          python -X faulthandler -m pytest -q -rs -W ignore tests/ -m metal -p no:cacheprovider -k torchsim --durations=30 --file-seconds=metal-torchsim.json --junitxml=metal-torchsim.xml --cov=turbomace --cov-append --cov-report=
+      - name: Metal test times by file
+        if: ${{ !cancelled() && hashFiles('metal-*.json') != '' }}
+        run: |
+          for report in metal-*.json; do
+            echo "$report"
+            cat "$report"
+            echo
+          done
+      - name: Upload Metal test timings
+        if: ${{ !cancelled() && hashFiles('metal-*.xml') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-times-metal-macOS
+          path: |
+            metal-*.json
+            metal-*.xml
+          retention-days: 7
       # The Metal-only Python (MPS graphs, segment sums, the float32 MD state), merged with the CPU reports on Codecov
       - name: Metal coverage report
         if: ${{ !cancelled() && hashFiles('.coverage') != '' }}
