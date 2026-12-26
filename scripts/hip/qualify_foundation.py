@@ -4,6 +4,7 @@
 Checkpoint loading executes Python pickle data: supply only a checkpoint you trust,
 with an independently verified SHA256. No model is downloaded and no check skips.
 Run from the repository's Python environment inside an AMD GPU allocation.
+Use --cpu-control for a separate host comparison that cannot qualify HIP.
 """
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ import hashlib
 import importlib
 import importlib.metadata
 import json
+import math
 import os
 from pathlib import Path
 import platform
@@ -34,6 +36,7 @@ LIMITS = {
     ("fp32", "spline"): dict(E=5e-7, F=1e-5, S=5e-8, NE=1e-5),
 }
 UNITS = dict(E="eV/atom", F="eV/Angstrom", S="eV/Angstrom^3", NE="eV")
+DEFAULT_TOL = 1e-7
 FD_STEPS = (1e-2, 1e-3, 1e-4, 1e-5, 1e-6)
 
 
@@ -99,8 +102,13 @@ def provenance(hip, index):
         "variables": {k: v for k, v in sorted(os.environ.items()) if k.startswith("TM_") or k in {
             "OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "HIP_VISIBLE_DEVICES",
             "ROCR_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES", "TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"}},
-        "hip_build": hip.build_info(), "hip_runtime": hip.runtime_version(), "device": hip.device_info(index),
     }
+    if hip is None:
+        from turbomace import _isa
+
+        environment.update(device="cpu", cpu_isa=_isa.name)
+    else:
+        environment.update(hip_build=hip.build_info(), hip_runtime=hip.runtime_version(), device=hip.device_info(index))
     return dict(source={"sha256": json_hash(files), "files": files}, git=git, extensions=extensions,
                 environment=environment, environment_sha256=json_hash(environment))
 
@@ -191,7 +199,7 @@ def oracle(model, atoms, head):
             if key != "stress" or atoms.pbc.all()}
 
 
-def absolute_errors(reference, actual, n_atoms, periodic):
+def absolute_errors(reference, actual, n_atoms, periodic, backend="HIP"):
     import numpy as np
 
     # The oracle takes a one-structure batch. TurboMACE takes a single Atoms.
@@ -207,9 +215,9 @@ def absolute_errors(reference, actual, n_atoms, periodic):
         if expected.shape != oracle_shape:
             raise ValueError(f"oracle {key} shape {expected.shape}, expected {oracle_shape}")
         if observed.shape != shape:
-            raise ValueError(f"HIP {key} shape {observed.shape}, expected {shape}")
+            raise ValueError(f"{backend} {key} shape {observed.shape}, expected {shape}")
         if not np.isfinite(expected).all() or not np.isfinite(observed).all():
-            raise ValueError(f"non-finite {key} in oracle or HIP result")
+            raise ValueError(f"non-finite {key} in oracle or {backend} result")
         result[quantity] = float(np.abs(expected.reshape(shape) - observed).max()/scale)
     return result
 
@@ -227,6 +235,49 @@ def record_radial_status(tm, mode):
     mode["spline_error"] = float(tm.spline_error)
     if mode["radial"] == "spline" and any("falling back to the exact radial MLP" in notice for notice in tm.notices):
         raise RuntimeError("spline qualification cannot pass with exact-radial fallback")
+
+
+def settings(extra_tols):
+    """Keep all four standard modes, including the default spline, for every run."""
+    for precision in ("fp64", "fp32"):
+        for radial in ("exact", "spline"):
+            yield precision, radial, DEFAULT_TOL
+    for tol in extra_tols:
+        yield "fp64", "spline", tol
+
+
+def check_engine(tm, hip, precision):
+    if hip is None:
+        from turbomace import _isa
+
+        expected = _isa.cpu.EngineF32 if precision == "fp32" else _isa.cpu.Engine
+        if tm.device != "cpu" or type(tm.engine) is not expected:
+            raise RuntimeError("control requires the native CPU engine at the requested precision")
+    else:
+        expected = hip.HipEngineF32 if precision == "fp32" else hip.HipEngine
+        if not tm.is_hip or type(tm.engine) is not expected:
+            raise RuntimeError("qualification requires the native HIP engine at the requested precision")
+
+
+def check_radial_path(tm, mode):
+    """A small prediction error cannot certify that the requested table was used."""
+    report = tm.engine.memory_report()
+    methods = {k: v for k, v in report.items() if k.startswith("radial ")}
+    size = report["spline_tables"]
+    mode.update(radial_methods=methods, spline_bytes=size)
+    record_radial_status(tm, mode)
+    spline = mode["radial"] == "spline"
+    allowed = {"cubic", "xtable", "quintic"} if spline else {"exact"}
+    valid = all(key.split()[-1] in allowed and (value > 0 if spline else value == 0)
+                for key, value in methods.items())
+    if not methods or not valid or sum(methods.values()) != size:
+        raise RuntimeError(f"expected {mode['radial']} on every radial operation, got {methods} ({size} table bytes)")
+    error = mode["spline_error"]
+    if not math.isfinite(error) or error < 0:
+        raise ValueError("invalid stored spline error")
+    # This sample is diagnostic. Absolute oracle, repeatability and derivative gates are unchanged.
+    if spline:
+        mode["stored_error_within_tol"] = error <= mode["spline_tol"]
 
 
 def derivatives(tm, atoms, precision, radial):
@@ -294,7 +345,11 @@ def run(args, report, report_path):
         declared = report["checkpoint"]["provenance"].get("sha256")
         if declared is not None and declared != report["checkpoint"]["sha256"]:
             raise ValueError("provenance sidecar SHA256 does not match the checkpoint")
-    hip, device_index = preflight(args.device)
+    if args.cpu_control:
+        importlib.import_module("turbomace._isa")  # load the selected native module before taking provenance
+        hip, device_index = None, None
+    else:
+        hip, device_index = preflight(args.device)
     report.update(provenance(hip, device_index))
     write_report(report_path, report)
     import torch
@@ -322,53 +377,54 @@ def run(args, report, report_path):
         program.save(str(program_path))
         report["programs"].append(dict(head=head, path=str(program_path), sha256=sha256(program_path), meta=program.meta))
         references = {name: oracle(model, atoms, head) for name, atoms in cases}
-        for precision in ("fp64", "fp32"):
-            for radial in ("exact", "spline"):
-                mode = dict(head=head, precision=precision, radial=radial, limits=LIMITS[precision, radial],
-                            spline_tol=1e-7, cases=[], status="running")
-                report["modes"].append(mode)
-                write_report(report_path, report)
-                print(f"Checking {head}/{precision}/{radial}", flush=True)
-                tm = None
-                try:
-                    tm = load(program, device=args.device, precision=precision, radial=radial, elements=elements,
-                              spline_tol=1e-7, spline_mem_budget=args.spline_mem_budget_mib * 1024**2
-                              if args.spline_mem_budget_mib else None)
-                    expected_engine = hip.HipEngineF32 if precision == "fp32" else hip.HipEngine
-                    if not tm.is_hip or type(tm.engine) is not expected_engine:
-                        raise RuntimeError("qualification requires the native HIP engine at the requested precision")
-                    for name, atoms in cases:
-                        periodic = bool(atoms.pbc.all())
-                        values = tm.compute(atoms, forces=True, stress=periodic, node_energy=True)
-                        record_radial_status(tm, mode)
-                        first = {key: np.asarray(value).copy() for key, value in values.items()}
-                        errors = absolute_errors(references[name], first, len(atoms), periodic)
-                        repeats = [equal_outputs(first, tm.compute(atoms, forces=True, stress=periodic, node_energy=True), periodic)
-                                   for _ in range(2)]
-                        tm.engine.release_workspace()
-                        released = equal_outputs(first, tm.compute(atoms, forces=True, stress=periodic, node_energy=True), periodic)
-                        passed = all(value <= mode["limits"][key] for key, value in errors.items())
-                        passed = passed and all(all(row.values()) for row in [*repeats, released])
-                        mode["cases"].append(dict(name=name, errors=errors, stress_applicable=periodic,
-                                                 identical_repeats=repeats, identical_after_release=released, passed=passed))
-                        if not passed:
-                            failures.append(f"{head}/{precision}/{radial}/{name}")
-                        write_report(report_path, report)
-                    mode["derivatives"] = derivatives(tm, dict(cases)["short_triclinic"], precision, radial)
-                    mode["derivatives"]["geometry"] = "short_triclinic"
-                    record_radial_status(tm, mode)
-                    mode["memory_report"] = tm.engine.memory_report()
-                    mode["memory_stats"] = hip.memory_stats(device_index)
-                    if mode["derivatives"]["passed"] is False:
-                        failures.append(f"{head}/{precision}/{radial}/derivatives")
-                    mode["status"] = "passed" if all(case["passed"] for case in mode["cases"]) and mode["derivatives"]["passed"] is not False else "failed"
-                except Exception as error:
-                    mode.update(status="failed", error=f"{type(error).__name__}: {error}", traceback=traceback.format_exc())
-                    failures.append(f"{head}/{precision}/{radial}/exception")
-                finally:
-                    del tm
-                    gc.collect()
+        for precision, radial, tol in settings(args.extra_spline_tol):
+            label = f"{head}/{precision}/{radial}"
+            if radial == "spline":
+                label += f"/{tol}"
+            mode = dict(head=head, precision=precision, radial=radial, limits=LIMITS[precision, radial],
+                        spline_tol=tol, cases=[], status="running")
+            report["modes"].append(mode)
+            write_report(report_path, report)
+            print(f"Checking {label}", flush=True)
+            tm = None
+            try:
+                tm = load(program, device=args.device, precision=precision, radial=radial, elements=elements,
+                          spline_tol=tol, spline_mem_budget=args.spline_mem_budget_mib * 1024**2
+                          if args.spline_mem_budget_mib else None)
+                check_engine(tm, hip, precision)
+                for name, atoms in cases:
+                    periodic = bool(atoms.pbc.all())
+                    values = tm.compute(atoms, forces=True, stress=periodic, node_energy=True)
+                    check_radial_path(tm, mode)
+                    first = {key: np.asarray(value).copy() for key, value in values.items()}
+                    errors = absolute_errors(references[name], first, len(atoms), periodic, report["backend"])
+                    repeats = [equal_outputs(first, tm.compute(atoms, forces=True, stress=periodic, node_energy=True), periodic)
+                               for _ in range(2)]
+                    tm.engine.release_workspace()
+                    released = equal_outputs(first, tm.compute(atoms, forces=True, stress=periodic, node_energy=True), periodic)
+                    passed = all(value <= mode["limits"][key] for key, value in errors.items())
+                    passed = passed and all(all(row.values()) for row in [*repeats, released])
+                    mode["cases"].append(dict(name=name, errors=errors, stress_applicable=periodic,
+                                             identical_repeats=repeats, identical_after_release=released, passed=passed))
+                    if not passed:
+                        failures.append(f"{label}/{name}")
                     write_report(report_path, report)
+                mode["derivatives"] = derivatives(tm, dict(cases)["short_triclinic"], precision, radial)
+                mode["derivatives"]["geometry"] = "short_triclinic"
+                check_radial_path(tm, mode)
+                mode["memory_report"] = tm.engine.memory_report()
+                if hip is not None:
+                    mode["memory_stats"] = hip.memory_stats(device_index)
+                if mode["derivatives"]["passed"] is False:
+                    failures.append(f"{label}/derivatives")
+                mode["status"] = "passed" if all(case["passed"] for case in mode["cases"]) and mode["derivatives"]["passed"] is not False else "failed"
+            except Exception as error:
+                mode.update(status="failed", error=f"{type(error).__name__}: {error}", traceback=traceback.format_exc())
+                failures.append(f"{label}/exception")
+            finally:
+                del tm
+                gc.collect()
+                write_report(report_path, report)
     report["failures"] = failures
     report["status"] = "failed" if failures else "passed"
     return 1 if failures else 0
@@ -380,24 +436,37 @@ def main(argv=None):
     parser.add_argument("--checkpoint-sha256", required=True, help="independently verified checkpoint SHA256")
     parser.add_argument("--provenance", type=Path, help="optional download/license provenance JSON (default: checkpoint.provenance.json)")
     parser.add_argument("--output", required=True, type=Path, help="new report directory; existing reports are not overwritten")
-    parser.add_argument("--device", default="hip:0")
+    device = parser.add_mutually_exclusive_group()
+    device.add_argument("--device", default="hip:0")
+    device.add_argument("--cpu-control", action="store_true", help="write cpu-control.json for a native CPU comparison")
+    parser.add_argument("--extra-spline-tol", action="append", type=float, default=[], metavar="TOL",
+                        help="also evaluate a tighter fp64 spline setting, repeat for several tolerances")
     parser.add_argument("--profile", choices=("auto", "materials", "organic"), default="auto")
     parser.add_argument("--spline-mem-budget-mib", type=int)
     args = parser.parse_args(argv)
     if args.spline_mem_budget_mib is not None and args.spline_mem_budget_mib <= 0:
         parser.error("--spline-mem-budget-mib must be positive")
+    if any(not 0 < tol < DEFAULT_TOL for tol in args.extra_spline_tol):
+        parser.error(f"each --extra-spline-tol must be positive and below {DEFAULT_TOL}")
+    if len(set(args.extra_spline_tol)) != len(args.extra_spline_tol):
+        parser.error("duplicate --extra-spline-tol")
+    if args.cpu_control:
+        args.device = "cpu"
     args.checkpoint = args.checkpoint.resolve()
     args.output = args.output.resolve()
     try:
         args.output.mkdir(parents=True, exist_ok=False)
     except FileExistsError:
         parser.error(f"output already exists: {args.output}; choose a new --output directory")
-    report_path = args.output / "qualification.json"
+    report_path = args.output / ("cpu-control.json" if args.cpu_control else "qualification.json")
     for variable in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
         os.environ.setdefault(variable, "1")
     os.environ.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
+    command = [sys.executable, sys.argv[0], *(sys.argv[1:] if argv is None else argv)]
     report = dict(schema_version=1, status="running", started=datetime.now(timezone.utc).isoformat(),
-                  command=[sys.executable, *sys.argv], units=UNITS,
+                  command=command, units=UNITS,
+                  backend="CPU" if args.cpu_control else "HIP", device=args.device,
+                  purpose="cpu_control" if args.cpu_control else "hip_qualification",
                   gate_sources=["docs/accuracy.md", "tests/parity/test_parity_mace_torch.py::REAL_TOL",
                                 "tests/qualification/test_q1_parity.py", "tests/qualification/test_q2_consistency.py"],
                   performance_acceptance="Not measured by this numerical qualification; separate controlled 3% gate required.")
@@ -409,7 +478,7 @@ def main(argv=None):
         status = 1
     report["finished"] = datetime.now(timezone.utc).isoformat()
     write_report(report_path, report)
-    print(f"{report['status'].upper()}: {report_path}", flush=True)
+    print(f"{report['backend']} {report['status'].upper()}: {report_path}", flush=True)
     return status
 
 
