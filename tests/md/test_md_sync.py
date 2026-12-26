@@ -56,7 +56,8 @@ def test_rebuilds_inside_chunks_are_undone_and_replayed(monkeypatch, ensemble, g
     a, sa = _run(monkeypatch, 1, structures, LJModel(), **kw)
     b, sb = _run(monkeypatch, 12, structures, LJModel(), **kw)
     _same(a, b)
-    assert sa.host_syncs == sa.steps + 1
+    # One result transfer and, after CRescale, one final skin check.
+    assert sa.host_syncs == sa.steps + 1 + int(ensemble is NPT_CR)
     assert sb.rebuilds == sa.rebuilds > 2 and (greedy or sb.host_syncs < sa.host_syncs)
     assert sb.steps == sa.steps and sb.atom_steps == sa.atom_steps
     if greedy:
