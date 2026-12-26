@@ -433,7 +433,8 @@ def test_receiver_tiles_keep_only_qualified_generic_policies(tmp_path, translato
                    "E.recompute_inputs = false", "E.regrow_tiles = false", "E.grow_tiles = false",
                    "E.node_virial = 1"):
         assert policy in engine
-    for field in ("tile_keep_mask", "tile_layer_count", "tile_lists_lazy", "tile_kept_value_bytes"):
+    for field in ("tile_keep_mask", "tile_layer_count", "tile_lists_lazy", "tile_kept_value_bytes",
+                  "tile_replay_ops", "tile_input_replay_ops"):
         assert f'm["{field}"]' in engine
     # Stable receiver slices retain global edge identities and gather senders;
     # no divergent barrier/slab kernel is reintroduced by policy exposure.

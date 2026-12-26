@@ -125,3 +125,52 @@ def test_checkpoint_reduces_live_and_allocated_arena(hip_native, variant_cases, 
     assert after["node_values"] < before["node_values"]
     model.engine.checkpointing = False
     same(baseline, model.compute_graph(graph, node_energy=True))
+
+
+@pytest.mark.parametrize("precision,radial", [("fp64", "exact"), ("fp32", "spline")])
+@pytest.mark.parametrize("variant", ["three_layers", "embedding_density", "att"])
+def test_tile_replay_inputs(hip_native, variant_cases, precision, radial, variant):
+    """Retaining a narrow value or rebuilding an input must not change its bits."""
+    from support.helpers import FEATURES, sample_structures
+    from turbomace import load
+    from turbomace.neighbors import build_graph
+
+    program = variant_cases(variant)[0][0]
+    model = load(program, device="hip", precision=precision, radial=radial)
+    e = model.engine
+    assert e.keep_narrow == 0 and not e.recompute_inputs
+    with pytest.raises(ValueError, match="keep_narrow"):
+        e.keep_narrow = -1
+    e.tile_rows = 7
+    e.keep_tiles = 0
+    e.checkpointing = True
+    for version in (7, 8):
+        g, _, _ = build_graph(sample_structures(seed=version), model.r_max, model.species_of)
+        g.version = version
+        variants = [None]
+        if variant == "embedding_density":
+            variants = [FEATURES, {key: list(reversed(values)) for key, values in FEATURES.items()}, FEATURES]
+        e.keep_narrow, e.recompute_inputs = 0, False
+        expected = [model.compute_graph(g, features=f, node_energy=True) for f in variants]
+        baseline = e.memory_report()
+        assert baseline["tile_layer_count"] > 0 and baseline["tile_input_replay_ops"] == 0
+        if len(variants) > 1:
+            assert not np.array_equal(expected[0]["energy"], expected[1]["energy"])
+            same(expected[0], expected[2])
+        for cols, rec in ((0, True), (8, False), (64, True), (1 << 20, False)):
+            e.keep_narrow, e.recompute_inputs = cols, rec
+            assert (e.keep_narrow, e.recompute_inputs) == (cols, rec)
+            for f, want in zip(variants, expected):
+                same(want, model.compute_graph(g, features=f, node_energy=True))
+            report = e.memory_report()
+            assert report["tile_kept_value_bytes"] >= baseline["tile_kept_value_bytes"]
+            assert report["tile_replay_ops"] <= baseline["tile_replay_ops"]
+            if not rec:
+                assert report["tile_input_replay_ops"] == 0
+            if variant == "three_layers":
+                if rec:
+                    assert report["tile_input_replay_ops"] > 0
+                if cols == 1 << 20:
+                    assert report["tile_kept_value_bytes"] > 0 and report["tile_replay_ops"] == 0
+        e.release_workspace()
+        same(expected[0], model.compute_graph(g, features=variants[0], node_energy=True))

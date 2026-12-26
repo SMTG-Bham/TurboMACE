@@ -40,6 +40,12 @@ struct BoundaryNative {
   int compute_calls = 0;
   bool checkpoint = false;
   int checkpoint_mode = 0, checkpoint_sets = 0;
+  int64_t narrow = 0;
+  bool recompute = false;
+  void set_keep_narrow(int64_t v) { assert(hip_test::current_device == 0); narrow = v; }
+  int64_t keep_narrow() const { assert(hip_test::current_device == 0); return narrow; }
+  void set_recompute_inputs(bool v) { assert(hip_test::current_device == 0); recompute = v; }
+  bool recompute_inputs() const { assert(hip_test::current_device == 0); return recompute; }
   int64_t rows = 0, chunk_rows = 0;
   void set_sender_chunk_rows(int64_t v) { assert(hip_test::current_device == 0); chunk_rows = v; }
   int64_t sender_chunk_rows() const { assert(hip_test::current_device == 0); return chunk_rows; }
@@ -277,6 +283,11 @@ int main() {
     engine.compute(1, 1, 1, x, indices, indices, indices, indices, shifts, 10, true, true,
                    &energy, force, virial, &node);
     assert(compute2(10) == 6);  // Counts changed even though the public version did not.
+    assert(engine.keep_narrow() == 0 && !engine.recompute_inputs());
+    engine.set_keep_narrow(64);
+    engine.set_recompute_inputs(true);
+    try { engine.set_keep_narrow(-1); assert(false); } catch (const std::invalid_argument&) {}
+    assert(engine.keep_narrow() == 64 && engine.recompute_inputs());
     assert(engine.sender_chunk_rows() == 0);
     engine.set_sender_chunk_rows(3);
     assert(engine.sender_chunk_rows() == 3);

@@ -90,4 +90,13 @@ Selecting chunks disables experimental graph replay. The memory report records
 
 HIP defaults to untiled execution with checkpointing off. With the arena planner enabled, set a positive `model.engine.tile_rows` to limit receiver rows per tile. `keep_tiles=-1` lets available memory decide whether to retain backward values. `lazy_tile_lists=1` builds lists as needed. Tiling leaves geometry and exact radial buffers at full-graph size.
 
+On a replaying layer, `keep_narrow` retains values up to a column count
+and `recompute_inputs` rebuilds eligible graph-sized inputs before the
+backward pass. Both are experimental on AMD and off by default (#243 and #245).
+To compare with full replay, fix `tile_rows` and `keep_tiles = 0`, then try
+`keep_narrow = 64` and `recompute_inputs = True` independently. In
+`memory_report()`, `tile_kept_value_bytes` counts logical retained data,
+`tile_replay_ops` counts operations per tile summed over layers, and
+`tile_input_replay_ops` counts graph-sized reconstructions.
+
 Use `model.engine.auto_checkpoint = -1` to allow interaction-layer recomputation when the untiled estimate exceeds available memory. `release_workspace()` refreshes the estimate. Recovery requires a typed allocation failure. Extreme ROCm exhaustion can abort the process. See [Options and environment variables](../reference/configuration.md) for controls and [Test experimental HIP execution modes](hip-runtime-preparation.md) for experimental execution modes.

@@ -214,9 +214,15 @@ def adapt(name: str, source: str) -> str:
                       '  m["tile_keep_mask"] = int64_t(E.tile_keep);\n'
                       '  m["tile_layer_count"] = int64_t(E.tsegs.size());\n'
                       '  m["tile_lists_lazy"] = E.lazy_lists ? 1 : 0;\n'
-                      '  int64_t kept_bytes = 0;\n'
-                      '  for (const auto& ts : E.tsegs)\n'
+                      '  int64_t kept_bytes = 0, replay_ops = 0, input_ops = 0;\n'
+                      '  for (const auto& ts : E.tsegs) {\n'
                       '    for (int v : ts.keep) kept_bytes += g.N * E.values[size_t(v)].width() * int64_t(sizeof(fp));\n'
+                      '    replay_ops += int64_t(ts.replay.size());\n'
+                      '    if (size_t(ts.last) < E.replay_before.size())\n'
+                      '      input_ops += int64_t(E.replay_before[size_t(ts.last)].size());\n'
+                      '  }\n'
+                      '  m["tile_replay_ops"] = replay_ops;  // op slots per full sweep, before multiplying by tile count\n'
+                      '  m["tile_input_replay_ops"] = input_ops;  // graph-sized input reconstruction\n'
                       '  m["tile_kept_value_bytes"] = kept_bytes;  // logical bytes, overlaps node_values\n')
         source = region(source, "  static const int64_t device_graph_edges = [] {",
                         "  bool built = false;",

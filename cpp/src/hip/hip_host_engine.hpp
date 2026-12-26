@@ -180,6 +180,13 @@ class HostEngine {
     DeviceGuard guard(device);
     return native->spline_error();
   }
+  void set_keep_narrow(int64_t cols) {
+    if (cols < 0) throw std::invalid_argument("keep_narrow must be nonnegative");
+    update_plan(&Native::set_keep_narrow, cols);
+  }
+  int64_t keep_narrow() const { return plan_setting(&Native::keep_narrow); }
+  void set_recompute_inputs(bool on) { update_plan(&Native::set_recompute_inputs, on); }
+  bool recompute_inputs() const { return plan_setting(&Native::recompute_inputs); }
   void set_sender_chunk_rows(int64_t rows) {
     auto lock = resident.lock();
     if (rows < 0) throw std::invalid_argument("sender_chunk_rows must be nonnegative");
@@ -517,6 +524,22 @@ class HostEngine {
   }
 
  private:
+  // A plan setter can drop captured work or invalidate the addresses of arena values.
+  // Wait for borrowed streams under the same per-engine lock as compute_ptr.
+  template <class T>
+  void update_plan(void (Native::*setter)(T), T value) {
+    auto lock = resident.lock();
+    DeviceGuard guard(device);
+    resident.finish();
+    ((*native).*setter)(value);
+  }
+  template <class T>
+  T plan_setting(T (Native::*getter)() const) const {
+    auto lock = resident.lock();
+    DeviceGuard guard(device);
+    return ((*native).*getter)();
+  }
+
   // Invalidate readback before validating a replacement graph or starting
   // any compute. The empty-graph fast paths never enter the native engine.
   void begin_call(int64_t S) {

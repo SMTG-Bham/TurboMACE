@@ -28,6 +28,12 @@ struct ResidentNative {
   int allocation_failures = 0;
   int64_t version = -1;
   hipStream_t stream = nullptr;
+  int64_t narrow = 0;
+  bool recompute = false;
+  void set_keep_narrow(int64_t value) { assert_drained(); narrow = value; }
+  int64_t keep_narrow() const { return narrow; }
+  void set_recompute_inputs(bool value) { assert_drained(); recompute = value; }
+  bool recompute_inputs() const { return recompute; }
   int64_t rows = 0;
   int keep = -1, lazy = 0;
   void assert_drained() const { if (stream) assert(queued[stream].empty()); }
@@ -132,6 +138,10 @@ int main() {
       e.synchronize();
       assert(force.p[0] == 4 && energy.p[0] == 7 && node.p[0] == 9);
       // Policy changes must finish borrowed-stream work before native plan/cache mutation.
+      call(e, first.handle); e.set_keep_narrow(64);
+      assert(queued[first.handle].empty() && e.keep_narrow() == 64);
+      call(e, second.handle); e.set_recompute_inputs(true);
+      assert(queued[second.handle].empty() && e.recompute_inputs());
       call(e, first.handle); e.set_tile_rows(1);
       assert(queued[first.handle].empty() && e.tile_rows() == 1);
       call(e, second.handle); e.set_keep_tiles(0);
