@@ -97,8 +97,10 @@ hipError_t hipModuleUnload(hipModule_t p) {
 hipError_t hipModuleGetFunction(hipFunction_t* f,hipModule_t m,const char*) {
   assert(m->device==hip_test::current_device);*f=&m->function;return failure=="function" ? hipErrorInvalidValue : hipSuccess;
 }
-hipError_t hipModuleLaunchKernel(hipFunction_t f,unsigned,unsigned,unsigned,unsigned,unsigned,unsigned,unsigned,
-                                hipStream_t stream,void**,void**) {
+static std::function<void(unsigned,unsigned,hipStream_t,void**)> inspect_launch;
+hipError_t hipModuleLaunchKernel(hipFunction_t f,unsigned grid,unsigned,unsigned,unsigned block,unsigned,unsigned,unsigned,
+                                hipStream_t stream,void** args,void**) {
+  if (inspect_launch) inspect_launch(grid,block,stream,args);
   assert(f->module->device==hip_test::current_device);++launches;
   queued[stream].push_back([=] { assert(modules.count(f->module)); });
   return failure=="launch" || failure=="launch_sync" ? hipErrorInvalidValue : hipSuccess;
@@ -106,6 +108,8 @@ hipError_t hipModuleLaunchKernel(hipFunction_t f,unsigned,unsigned,unsigned,unsi
 #include "hip_rtc_prepare.hpp"
 #include "hip_rtc_prewarm.hpp"
 #include "hip_rtc_add.hpp"
+#include "hip_rtc_program.hpp"
+#include "hip_symcon_dispatch.hpp"
 
 int main() {
   using namespace turbomace::hip_detail;
@@ -223,6 +227,52 @@ int main() {
       try{prepare_cached(library,request,fingerprints,store,module);assert(false);}catch(const OutOfMemory&){}
       assert(compiler_calls==before_oom && !module.loaded() && modules.empty());failure.clear();
     }
+    {
+      // Each part is resolved before any submission. A failure preparing
+      // part two discards the first one, without touching the inputs.
+      struct Owner {
+        int device = 0;
+        std::vector<std::string> notices;
+        void notify(const std::string& text) { notices.push_back(text); }
+      } engine;
+      Family family;
+      family.tried = true;
+      family.context = std::make_shared<ProgramContext>(library,fingerprints,cache::Store({}),"gfx90a",60342134);
+      std::vector<std::unique_ptr<PreparedKernel>> parts;
+      auto build = [&](ProgramContext& context) {
+        decltype(parts) staged;
+        for (const char* entry : {"first", "second"}) {
+          if (staged.size() == 1) failure = "function";
+          staged.push_back(std::make_unique<PreparedKernel>(context,0,request,entry));
+        }
+        parts = std::move(staged);
+      };
+      const int before = launches;
+      family.prepare(engine,"test",build);
+      assert(parts.empty() && modules.empty() && launches == before);
+      assert(family.fallbacks == 1 && engine.notices.size() == 1);
+      family.prepare(engine,"test",build);
+      assert(family.fallbacks == 2 && engine.notices.size() == 1);
+      failure="load_oom";
+      try { family.prepare(engine,"test",build); assert(false); } catch (const OutOfMemory&) {}
+      assert(family.fallbacks == 2 && modules.empty());
+      failure.clear();
+      Stream stream(0);
+      PreparedKernel ready(*family.context,0,request,"first");
+      failure="function";  // A pre-resolved entry never needs a second lookup.
+      ready.launch(*family.context,1,64,nullptr,stream.handle);
+      failure="launch";
+      try { ready.launch(*family.context,1,64,nullptr,stream.handle); assert(false); }
+      catch (const RuntimeError&) {}
+      failure.clear();
+      std::map<std::string,int64_t> counters;
+      family.report(counters,"test");
+      assert(counters.at("test_launches") == 1 && counters.at("test_fallbacks") == 2);
+      assert(counters.at("test_memory_hits") >= 4 && counters.at("test_retained_code_bytes") > 0);
+    }
+    assert(modules.empty() && hip_test::current_device == 1);
+    symcon_test::run(library,fingerprints);
+    assert(modules.empty() && hip_test::current_device == 1);
     cache::Store disabled({});
     assert(!disabled.load(key,unchanged) && !disabled.store(key,code.bytes));
     assert(cache::file_digest(store.path(key)).size()==64);

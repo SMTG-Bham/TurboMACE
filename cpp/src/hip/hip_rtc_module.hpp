@@ -53,6 +53,16 @@ class Module {
   }
   bool loaded() const { auto lock = submitted_.lock(); return usable_ && handle_; }
 
+  // A partitioned operation must resolve every function before its first
+  // write. An additive partial sum cannot be replayed through the fallback.
+  void resolve(const std::string& entry) {
+    auto lock = submitted_.lock();
+    DeviceGuard guard(device);
+    if (!usable_ || !handle_ || entry.empty() || entry.find('\0') != std::string::npos)
+      throw std::invalid_argument("HIP lookup requires a loaded entry");
+    resolve_locked(entry);
+  }
+
   void launch(const std::string& entry, unsigned gx, unsigned gy, unsigned gz,
               unsigned bx, unsigned by, unsigned bz, unsigned shared_bytes,
               void** arguments, hipStream_t stream) {
@@ -62,18 +72,12 @@ class Module {
         !gx || !gy || !gz || !bx || !by || !bz)
       throw std::invalid_argument("HIP launch requires a loaded entry and positive dimensions");
     stream = submitted_.caller(reinterpret_cast<uintptr_t>(stream));
-    auto found = functions_.find(entry);
-    if (found == functions_.end()) {
-      hipFunction_t function = nullptr;
-      check_hip(api_.function(&function, handle_, entry.c_str()), "hipModuleGetFunction");
-      if (!function) throw RuntimeError("HIP loader returned a null function");
-      found = functions_.emplace(entry, function).first;
-    }
+    const auto function = resolve_locked(entry);
     submitted_.wait(stream);  // Allocate completion event before any launch.
     submitted_.last_stream = stream;
     submitted_.pending = submitted_.unrecorded = true;
     try {
-      check_hip(api_.launch(found->second, gx, gy, gz, bx, by, bz, shared_bytes, stream, arguments, nullptr),
+      check_hip(api_.launch(function, gx, gy, gz, bx, by, bz, shared_bytes, stream, arguments, nullptr),
                 "hipModuleLaunchKernel");
       submitted_.record(stream);
     } catch (...) {
@@ -98,6 +102,16 @@ class Module {
   bool usable_ = false;
   std::map<std::string, hipFunction_t> functions_;
   mutable ResidentState submitted_;
+  hipFunction_t resolve_locked(const std::string& entry) {
+    auto found = functions_.find(entry);
+    if (found == functions_.end()) {
+      hipFunction_t function = nullptr;
+      check_hip(api_.function(&function, handle_, entry.c_str()), "hipModuleGetFunction");
+      if (!function) throw RuntimeError("HIP loader returned a null function");
+      found = functions_.emplace(entry, function).first;
+    }
+    return found->second;
+  }
   void reset_locked() {
     usable_ = false;
     functions_.clear();

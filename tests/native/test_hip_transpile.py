@@ -191,7 +191,17 @@ def _uses(text):
 
 def _referenced(name, code):
     """name is called, launched or instantiated (not a member access)."""
-    return re.search(rf"(?<![\w.])(?<!->){re.escape(name)}\s*[(<]", code) is not None
+    # Require a closing angle bracket so a comparison such as
+    # "start < int(walk.size())" is not mistaken for a template call.
+    return re.search(rf"(?<![\w.])(?<!->){re.escape(name)}\s*(?:\(|<(?=[^;{{}}]*>))", code) is not None
+
+
+def test_reference_scanner_distinguishes_comparisons_and_instantiations():
+    assert not _referenced("start", "if (start < int(walk.size())) parts.push_back({start, i});")
+    assert _referenced("start", "auto kernel = start<fp>;")
+    assert _referenced("start", "start<<<grid, block>>>(arg);")
+    assert _referenced("start", "start(x);")
+    assert not _referenced("start", "op.start(x); p->start(x);")
 
 
 # Definitions from device paths outside the HIP build.
@@ -405,6 +415,14 @@ def test_generic_symcon_keeps_a_separate_backward(tmp_path, translator):
     assert "static constexpr bool joint_fb() { return false; }" in symcon
     assert "fb_did" not in symcon
     assert "jit_joint" not in symcon
+    assert symcon.count("__launch_bounds__(128) void symcon_") == 2
+    assert "rtc_symcon.prepare(E, *this, sizeof(fp) == 4)" in symcon
+    assert "rtc_symcon.launch(E, *this, true)" in symcon
+    assert "rtc_symcon.launch(E, *this, false)" in symcon
+    assert "return q == 0 && use_walk();" in symcon
+    engine = (tmp_path / "hip_engine.hip").read_text()
+    assert "!hip_detail::rtc::symcon_enabled() && !E.rtc_symcon.tried" in engine
+    assert 'E.rtc_symcon.report(m, "rtc_symcon")' in engine
 
 
 def test_generic_port_preserves_checkpoint_backward_reads_and_replay(tmp_path, translator):
