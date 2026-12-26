@@ -86,7 +86,7 @@ _NPT_INPUT = """<simulation verbosity='low'>
 
 
 def run_ipi(tmp_path, atoms, calc, beads, temperature, timestep, steps, tau, stride, seed=31415, clients=None,
-            pressure=None, tau_p=None, properties=None, bead_positions=False, fixed_atoms=()):
+            pressure=None, tau_p=None, properties=None, bead_positions=False, fixed_atoms=(), serve_model=False):
     """Run i-PI on ``atoms`` with forces from ``calc``, or from ``clients`` ``turbomace-ipi`` processes for the model
     ``calc`` (a path) instead; ``(potential, kinetic_cv)`` series (eV). With ``pressure`` (GPa), an isotropic NPT run
     (i-PI's Bussi-Zykova-Parrinello barostat with time constant ``tau_p`` fs) in ``atoms``' cubic cell instead:
@@ -137,6 +137,12 @@ def run_ipi(tmp_path, atoms, calc, beads, temperature, timestep, steps, tau, str
                 for c in procs:
                     out = c.communicate(timeout=60)[0]
                     assert c.returncode == 0 and "requests" in out, out
+            elif serve_model:
+                from turbomace.ipi import serve
+
+                stats = serve(calc, atoms, unixsocket=address, timeout=60)
+                assert stats.requests > 0
+                proc.wait(timeout=60)
             else:
                 client_atoms = atoms.copy()
                 client_atoms.calc = calc
@@ -176,7 +182,8 @@ def test_harmonic_trap_agrees_with_ipi(tmp_path):
 
 @needs_ipi
 @pytest.mark.skipif(not os.environ.get("TM_PIMD_MODEL"), reason="set TM_PIMD_MODEL to a .tmace model")
-def test_turbomace_ipi_client_serves_the_model_energy(tmp_path):
+@pytest.mark.parametrize("client", ["cli", "cpu", pytest.param("hip:0", marks=pytest.mark.hip)])
+def test_turbomace_ipi_client_serves_the_model_energy(tmp_path, client):
     """``turbomace-ipi`` answers i-PI with the model: i-PI starts every bead on the input geometry, so its
     potential at step 0 is the model's energy there (to the unit conversions and i-PI's printed digits)."""
     from ase.build import molecule
@@ -184,7 +191,12 @@ def test_turbomace_ipi_client_serves_the_model_energy(tmp_path):
     import turbomace
 
     atoms = molecule("H2O")
-    v_ipi, _ = run_ipi(tmp_path, atoms, os.environ["TM_PIMD_MODEL"], 4, 300.0, 0.25, 2, 20.0, stride=1, clients=2)
+    model = os.environ["TM_PIMD_MODEL"]
+    if client == "cli":
+        v_ipi, _ = run_ipi(tmp_path, atoms, model, 4, 300.0, 0.25, 2, 20.0, stride=1, clients=2)
+    else:
+        tm = turbomace.load(model, device=client)
+        v_ipi, _ = run_ipi(tmp_path, atoms, tm, 4, 300.0, 0.25, 2, 20.0, stride=1, serve_model=True)
     e = turbomace.load(os.environ["TM_PIMD_MODEL"]).compute([atoms])["energy"][0]
     # 1e-6 relative: the socket protocol is in atomic units, and ASE's and i-PI's Hartree differ at about 1e-7
     assert v_ipi[0] == pytest.approx(e, rel=1e-6)
