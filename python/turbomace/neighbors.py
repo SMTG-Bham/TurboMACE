@@ -1,6 +1,6 @@
 """Neighbour lists for ``ase.Atoms``, in the graph convention of the engine.
 
-Lists are built with the native C++ neighbour list or, optionally, with vesin.
+Use the native C++ host list, vesin, CUDA or the experimental HIP cell search.
 """
 
 from __future__ import annotations
@@ -17,13 +17,15 @@ from ._memory import _is_oom
 
 
 
-def _single_nl(atoms, cutoff: float, backend: str = "native", images: bool = False):
+def _single_nl(atoms, cutoff: float, backend: str = "native", images: bool = False, *, hip_device=None):
     """Full neighbour list: (i, j, S) with vec = pos[j] - pos[i] + S @ cell.
 
     Returns int64 ``i``, ``j`` and float64 ``S``. With ``images=True`` (not for the ``"cuda"``
     backend) the arrays are returned as the search made them, without a copy where it can be avoided:
     int32 ``i``, ``j`` and int32 integer image indices ``S`` of shape ``(E, 3)``.
     """
+    if backend == "hip":
+        return _hip_nl_numpy(atoms, cutoff, images=images, device=hip_device)
     if backend == "cuda":
         return _cuda_nl_numpy(atoms, cutoff)
     if backend == "native":
@@ -61,7 +63,7 @@ def _vesin_nl(positions, cell, pbc, cutoff: float):
 
 
 #: Names of the neighbour-list builders the ASE calculator and the torch-sim model take as ``neighbor_backend``.
-NEIGHBOR_BACKENDS = ("native", "vesin", "cuda")
+NEIGHBOR_BACKENDS = ("native", "vesin", "cuda", "hip")
 
 
 def check_neighbor_backend(backend: str) -> str:
@@ -75,13 +77,15 @@ def check_neighbor_backend(backend: str) -> str:
 def torchsim_neighbor_list(backend: str):
     """The neighbour list ``backend`` (see :data:`NEIGHBOR_BACKENDS`) with the signature of torch-sim's lists.
 
-    ``"cuda"`` is :func:`cuda_neighbor_list`. ``"native"`` (the C++ list, systems searched in parallel) and
+    ``"cuda"`` is :func:`cuda_neighbor_list` and ``"hip"`` is :func:`hip_neighbor_list`. ``"native"`` (the C++ list, systems searched in parallel) and
     ``"vesin"`` (one call per system) search on the host and return their tensors on the device of ``positions``.
     Every function takes ``(positions, cell, pbc, cutoff, system_idx)`` and returns ``(mapping, system_mapping,
     shifts_idx)`` as :func:`cuda_neighbor_list` describes.
     """
     if check_neighbor_backend(backend) == "cuda":
         return cuda_neighbor_list
+    if backend == "hip":
+        return hip_neighbor_list
 
     def host_neighbor_list(positions, cell, pbc, cutoff, system_idx):
         import torch
@@ -462,7 +466,8 @@ def _cuda_nl_core(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interaction:
                                prep, trusted_system, lin, host_extent, ws)
     except RuntimeError as exc:
         if _is_oom(exc) and not isinstance(exc, torch.cuda.OutOfMemoryError):
-            raise torch.cuda.OutOfMemoryError(f"CUDA out of memory in the TurboMACE neighbour list ({exc})") from exc
+            backend = "HIP" if getattr(torch.version, "hip", None) else "CUDA"
+            raise torch.cuda.OutOfMemoryError(f"{backend} out of memory in the TurboMACE neighbour list ({exc})") from exc
         raise
 
 
@@ -500,10 +505,20 @@ def _cuda_nl_search(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interactio
     """
     import torch
 
-    from . import _core
+    hip = bool(getattr(torch.version, "hip", None))
+    if hip:
+        from ._hip_backend import check_tensor_runtime, load_backend
 
-    if not getattr(_core, "has_cuda", False):
-        raise RuntimeError("turbomace was built without CUDA support (no nvcc at build time)")
+        _core = load_backend()
+        if not getattr(_core, "has_experimental_neighbors", False):
+            raise NotImplementedError("this HIP extension lacks the experimental neighbour search")
+        check_tensor_runtime(_core, torch, pos.device.index)
+        if counts_only is not False:
+            raise NotImplementedError("HIP counts-only neighbour search is not implemented")
+    else:
+        from . import _core
+        if not getattr(_core, "has_cuda", False):
+            raise RuntimeError("turbomace was built without CUDA support (no nvcc at build time)")
     _check_cutoff(cutoff)
     dev = pos.device
     if ws is not None:
@@ -525,7 +540,13 @@ def _cuda_nl_search(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interactio
             return (torch.empty(0, dtype=torch.int32, device=dev), torch.empty(0, dtype=torch.int32, device=dev),
                     torch.empty((0, 3), dtype=torch.int32, device=dev))
     with torch.cuda.device(dev):
-        stream = torch.cuda.current_stream(dev).cuda_stream
+        current = torch.cuda.current_stream(dev)
+        stream = current.cuda_stream
+        if hip:
+            # The final fill is asynchronous. Retain caller storage on this
+            # stream, including cached metadata allocated on an earlier one.
+            pos.record_stream(current)
+            sysidx.record_stream(current)
         if cached is not None:
             safe, bad_sys, total_bins, tab_t = cached[1:]
         else:
@@ -575,7 +596,10 @@ def _cuda_nl_search(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interactio
                 prep["search"] = (key, safe, bad_sys, total_bins, tab_t)
         if ws is not None:  # the skin reference reads the frames and inverses from this table (_skin_reference_host)
             ws["tab_out"] = tab_t
-        fused = (bad_sys is None and cells is None and counts_only is False
+        if hip:
+            safe.record_stream(current)
+            tab_t.record_stream(current)
+        fused = (not hip and bad_sys is None and cells is None and counts_only is False
                  and hasattr(_core, "nl_prep_small") and os.environ.get("TM_NL_FUSE_SMALL", "1") != "0")
         radix = False
         if (fused and 4096 < N <= 131072 and 0 < total_bins <= 16777216 and S == 1
@@ -632,15 +656,17 @@ def _cuda_nl_search(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interactio
         xw = torch.empty((N, 3), dtype=torch.float64, device=dev)
         err = torch.zeros(1, dtype=torch.int32, device=dev)
         bad = torch.full((1,), 1 << 62, dtype=torch.int64, device=dev)
-        _core.nl_assign(N, pos.data_ptr(), safe.data_ptr(), tab_t.data_ptr(), bin_id.data_ptr(),
-                        wrap.data_ptr(), xw.data_ptr(), err.data_ptr(), stream)
+        assign = _core._nl_assign if hip else _core.nl_assign
+        pairs = _core._nl_pairs if hip else _core.nl_pairs
+        assign(N, pos.data_ptr(), safe.data_ptr(), tab_t.data_ptr(), bin_id.data_ptr(),
+               wrap.data_ptr(), xw.data_ptr(), err.data_ptr(), stream, *((S,) if hip else ()))
         order = torch.argsort(bin_id, stable=True)
         bin_start = torch.searchsorted(bin_id[order], torch.arange(total_bins + 1, dtype=torch.int64, device=dev))
         counts = torch.empty(N, dtype=torch.int64, device=dev)
         common = (N, pos.data_ptr(), safe.data_ptr(), tab_t.data_ptr(), bin_id.data_ptr(), wrap.data_ptr(),
                   xw.data_ptr(), order.data_ptr(), bin_start.data_ptr(), float(cutoff), bool(self_interaction))
-        _core.nl_pairs(False, *common, counts.data_ptr(), 0, 0, 0, err.data_ptr(), bad.data_ptr(), stream,
-                       int(receiver_limit))
+        pairs(False, *common, counts.data_ptr(), 0, 0, 0, err.data_ptr(), bad.data_ptr(), stream,
+              int(receiver_limit), *((S, total_bins, 0) if hip else ()))
         offsets = torch.cumsum(counts, 0)
         parts = [err[0].to(torch.int64), offsets[-1], bad[0]] + ([] if bad_sys is None else [bad_sys.to(torch.int64)])
         status = torch.stack(parts).cpu().numpy()
@@ -681,13 +707,16 @@ def _cuda_nl_search(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interactio
                          cutoff=float(cutoff), self_interaction=bool(self_interaction), n_systems=S, counts=counts,
                          n_edges=n_edges, **extra)
             return None, None, None
+        if hip and not 0 <= n_edges < 2**31:
+            raise ValueError("HIP neighbour list must fit int32 edge ids")
         snd = torch.empty(n_edges, dtype=torch.int32, device=dev)
         rcv = torch.empty(n_edges, dtype=torch.int32, device=dev)
         shift = torch.empty((n_edges, 3), dtype=torch.int32, device=dev)
         if n_edges:
             starts = offsets - counts
-            _core.nl_pairs(True, *common, starts.data_ptr(), snd.data_ptr(), rcv.data_ptr(), shift.data_ptr(),
-                           err.data_ptr(), bad.data_ptr(), stream, int(receiver_limit))
+            pairs(True, *common, starts.data_ptr(), snd.data_ptr(), rcv.data_ptr(), shift.data_ptr(),
+                  err.data_ptr(), bad.data_ptr(), stream, int(receiver_limit),
+                  *((S, total_bins, n_edges) if hip else ()))
         if cells is not None:
             cells.update(tab=tab_t, bin_id=bin_id, wrap=wrap, xw=xw, order=order, bin_start=bin_start, system=safe,
                          cutoff=float(cutoff), self_interaction=bool(self_interaction), n_systems=S)
@@ -749,6 +778,27 @@ def cuda_neighbor_list(positions, cell, pbc, cutoff, system_idx, self_interactio
     return mapping, sysidx[mapping[0]], shift.to(torch.int64)
 
 
+def hip_neighbor_list(positions, cell, pbc, cutoff, system_idx, self_interaction: bool = False):
+    """Experimental deterministic cell-list search on a ROCm PyTorch device.
+
+    Arguments and return shapes follow :func:`cuda_neighbor_list`. Use a
+    ROCm tensor for positions. The current PyTorch stream owns the search.
+    The small system table and allocation counts cross the host boundary.
+    The stable sort, bin offsets, pair enumeration and returned tensors
+    stay on the selected AMD GPU. Requires a matching HIP extension.
+    """
+    import torch
+
+    if not getattr(torch.version, "hip", None):
+        raise RuntimeError("HIP neighbour search requires a ROCm PyTorch build")
+    if not torch.is_tensor(positions) or not positions.is_cuda:
+        raise ValueError("HIP neighbour search requires ROCm positions on the GPU")
+    pos, cell_np, pbc_arr, sysidx = _cuda_nl_args(positions, cell, pbc, system_idx)
+    snd, rcv, shift = _cuda_nl_core(pos, cell_np, pbc_arr, float(cutoff), sysidx, bool(self_interaction))
+    mapping = torch.stack([snd, rcv]).to(torch.int64)
+    return mapping, sysidx[mapping[0]], shift.to(torch.int64)
+
+
 def _cuda_nl_args(positions, cell, pbc, system_idx):
     """Checked ``(pos float64, cell (S,3,3) numpy, pbc (S,3) numpy, system int64)`` for the GPU search."""
     import torch
@@ -794,6 +844,19 @@ def _host_lists(snd, rcv, shift):
     """``(i, j, S)`` numpy arrays (int64, int64, float64) of the device list of :func:`_cuda_nl_device`."""
     return (snd.cpu().numpy().astype(np.int64), rcv.cpu().numpy().astype(np.int64),
             shift.cpu().numpy().astype(np.float64))
+
+
+def _hip_nl_numpy(atoms, cutoff, *, images, device):
+    """Keep the ASE skin record on the host after a search on the model's card."""
+    import torch
+
+    if not getattr(torch.version, "hip", None):
+        raise RuntimeError("HIP neighbour search requires a ROCm PyTorch build")
+    with torch.cuda.device(torch.cuda.current_device() if device is None else device):
+        result = _cuda_nl_device(atoms, cutoff)
+        if images:
+            return tuple(t.cpu().numpy() for t in result)
+        return _host_lists(*result)
 
 
 def _cuda_nl_numpy(atoms, cutoff: float):
@@ -1136,7 +1199,8 @@ def batched_neighbor_list(positions, cell, pbc, cutoff: float, system_idx, n_sys
                           host_extent=None, ws=None):
     """Full neighbour list of a batch of systems with TurboMACE's own lists.
 
-    On CUDA tensors this is :func:`cuda_neighbor_list`; on the CPU the native C++ list is called once
+    With ROCm PyTorch this uses :func:`hip_neighbor_list` for GPU tensors. NVIDIA CUDA tensors use
+    :func:`cuda_neighbor_list`. On the CPU the native C++ list is called once
     per system. The edge vector is ``positions[receiver] - positions[sender] + shifts_idx @ cell[sys]``.
 
     Parameters
@@ -1224,7 +1288,8 @@ def batched_neighbor_list(positions, cell, pbc, cutoff: float, system_idx, n_sys
         esys = sysidx.to(torch.int32).index_select(0, snd.cpu().long()).to(dev) if with_system else None
         return snd, rcv, esys, shift
     if dev.type == "cuda":
-        mapping, sys_map, shifts_idx = cuda_neighbor_list(positions, cell, pbc, cutoff, system_idx)
+        search = hip_neighbor_list if getattr(torch.version, "hip", None) else cuda_neighbor_list
+        mapping, sys_map, shifts_idx = search(positions, cell, pbc, cutoff, system_idx)
         return (mapping[0].to(torch.int32).contiguous(), mapping[1].to(torch.int32).contiguous(),
                 sys_map, shifts_idx.to(torch.float64))
     from . import _core
@@ -1296,9 +1361,9 @@ def build_graph(atoms_list: Sequence, cutoff: float, species_of: Callable, backe
         Maps an array of atomic numbers to model element indices, for example
         :meth:`~turbomace.model.TurboMACE.species_of`.
     backend : str, optional
-        ``"native"`` (default) for the C++ neighbour list, ``"cuda"`` for the GPU cell list
-        (:func:`cuda_neighbor_list`; CUDA build and device required); any other value selects
-        ``vesin``, which must then be installed.
+        ``"native"`` (default) uses the C++ host list. Select ``"cuda"`` for :func:`cuda_neighbor_list`,
+        ``"hip"`` for :func:`hip_neighbor_list` on the current ROCm device, or ``"vesin"`` for vesin.
+        GPU searches copy the result to host arrays for this interface.
     images : bool, optional
         Keep the neighbour list's int32 indices and integer image indices (``Graph.shifts`` is then an
         int32 ``(E, 3)`` array, to be passed to the engine with the returned ``cells``), instead of forming
@@ -1622,6 +1687,7 @@ class SkinGraphBuilder:
         self.skin = AUTO_SKIN_SMALL if self._auto else float(skin)
         self.species_of = species_of
         self.backend = backend
+        self.hip_device = None
         self.n_builds = 0
         self.version = -1
         self.device_lists = 0
@@ -2093,7 +2159,10 @@ class SkinGraphBuilder:
             else:
                 # the search's own int32 arrays and integer image shifts, without the int64/float64 copies (#168:
                 # 0.1 s of a rebuild at 8M edges); __call__ forms the float64 shifts once per list
-                i, j, S = _single_nl(atoms, self.cutoff + self.skin, self.backend, images=self.backend != "cuda")
+                if self.backend == "hip":
+                    i, j, S = _single_nl(atoms, self.cutoff + self.skin, "hip", images=True, hip_device=self.hip_device)
+                else:
+                    i, j, S = _single_nl(atoms, self.cutoff + self.skin, self.backend, images=self.backend != "cuda")
                 lists = {"i": i, "j": j, "S": S}
             if not pbc.any():
                 cinv = None

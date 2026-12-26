@@ -92,12 +92,21 @@ def resident_backend(model, torch, *capabilities):
     key = (id(backend), torch.version.hip, model.device)
     if model.__dict__.get("_hip_runtime_key") == key:
         return torch.device("cuda", int(model.device.split(":")[1]))
+    device = int(model.device.split(":")[1])
+    check_tensor_runtime(backend, torch, device)
+    model._hip_runtime_key = key
+    return torch.device("cuda", device)
+
+
+def check_tensor_runtime(backend, torch, device):
+    """Shared guard for resident model calls and standalone cell-list searches."""
+    if not getattr(torch.version, "hip", None):
+        raise RuntimeError("HIP resident tensors require a ROCm PyTorch build")
     if not torch.cuda.is_initialized():
         raise RuntimeError("import and initialize ROCm PyTorch before constructing a resident HIP model")
     if not torch.cuda.is_available():
         raise RuntimeError("ROCm PyTorch cannot access an AMD GPU")
-    device = int(model.device.split(":")[1])
-    if device >= backend.device_count() or device >= torch.cuda.device_count():
+    if device < 0 or device >= backend.device_count() or device >= torch.cuda.device_count():
         raise ValueError("HIP native and ROCm tensor device indices are incompatible")
     version = int(backend.runtime_version())
     runtime = (version // 10000000, version // 100000 % 100)
@@ -107,5 +116,3 @@ def resident_backend(model, torch, *capabilities):
         raise RuntimeError("cannot identify the ROCm PyTorch runtime") from None
     if runtime != torch_version:
         raise RuntimeError(f"HIP native runtime {runtime} is incompatible with ROCm PyTorch {torch_version}")
-    model._hip_runtime_key = key
-    return torch.device("cuda", device)

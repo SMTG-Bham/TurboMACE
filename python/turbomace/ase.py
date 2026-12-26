@@ -143,9 +143,9 @@ class TurboMACECalculator(Calculator):
         0.5 Angstrom list can try a wider skin up to 1.25 Angstroms at
         that same reference. An explicit skin disables these trials.
     neighbor_backend : str, optional
-        ``"native"`` (C++ on the CPU), ``"vesin"`` or ``"cuda"`` (the GPU cell list, needs a
-        CUDA build and device); another name raises ``ValueError``. The default is ``"cuda"`` for a
-        model on the GPU and ``"native"`` otherwise. See :func:`~turbomace.neighbors.build_graph`.
+        ``"native"`` (C++ on the CPU), ``"vesin"``, ``"cuda"`` (NVIDIA) or ``"hip"`` (experimental
+        AMD device search with ROCm PyTorch). The default is ``"cuda"`` on NVIDIA and
+        ``"native"`` otherwise. See :func:`~turbomace.neighbors.build_graph`.
     **kwargs
         Passed to :class:`ase.calculators.calculator.Calculator`: ``restart``,
         ``ignore_bad_restart_file``, ``label``, ``atoms`` and ``directory``. Any other keyword
@@ -217,11 +217,15 @@ class TurboMACECalculator(Calculator):
             neighbor_backend = "cuda" if str(self.model.device).startswith("cuda") else "native"
         check_neighbor_backend(neighbor_backend)
         if getattr(self.model, "is_hip", False) and neighbor_backend == "cuda":
-            raise NotImplementedError("HIP models use host neighbour lists; neighbor_backend='cuda' "
-                                      "selects the NVIDIA implementation")
+            raise NotImplementedError("neighbor_backend='cuda' selects the NVIDIA implementation. "
+                                      "HIP models use host neighbour lists by default or explicit neighbor_backend='hip'")
         self.neighbors = SkinGraphBuilder(self.model.r_max, self.model.species_of, skin=skin,
                                           cuda=bool(getattr(self.model, "is_cuda", False)),
                                           backend=neighbor_backend)
+        if neighbor_backend == "hip":
+            if not getattr(self.model, "is_hip", False):
+                raise ValueError("neighbor_backend='hip' requires a HIP model")
+            self.neighbors.hip_device = int(self.model.device.split(":")[1])
         if (getattr(self.model, "is_cuda", False) and getattr(self.model, "dispersion", None) is None
                 and not getattr(self.model, "takes_system_inputs", False)):
             self.neighbors.device_lists = _PACKED_IO_MAX_ATOMS  # the CUDA fast path's structures (_compute_skin_cuda)
