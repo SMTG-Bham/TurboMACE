@@ -6,12 +6,12 @@
 #
 # LAMMPS_HEADER_DIR is the src directory of the LAMMPS version the plugin runs in (it needs lammpsplugin.h,
 # version.h and the core headers; scripts/lammps/fetch_headers.sh gets them for a release tag). The plugin
-# links libturbomace_lammps.so (built with TurboMACE; CPU engines always, the CUDA engine with the CUDA backend,
-# or the separate libturbomace_lammps_hip.so for explicit HIP selection,
-# the Metal engine on macOS, where it is libturbomace_lammps.dylib), which reads .tmace files natively and runs
-# the engine through the C table in cpp/include/turbomace/lammps_api.h: no Python at run time.
+# links the requested library, which reads .tmace files natively. Use the separate libturbomace_lammps_hip.so
+# for explicit HIP selection. The CPU/CUDA/Metal C table in cpp/include/turbomace/lammps_api.h stays at v13.
+# No Python is needed at run time.
 #
-# KOKKOS variant (turbomace/kk): configure with the LAMMPS build's nvcc_wrapper as the C++ compiler and
+# For KOKKOS HIP, use the LAMMPS build's hipcc, TURBOMACE_KOKKOS=ON and LAMMPS_BUILD_DIR.
+# For KOKKOS CUDA, configure with the LAMMPS build's nvcc_wrapper as the C++ compiler and
 #   -DTURBOMACE_KOKKOS=ON -DLAMMPS_BUILD_DIR=<the LAMMPS cmake build directory> -DKokkos_ARCH=sm_80
 # The plugin then compiles against that build's KOKKOS configuration and resolves Kokkos from the lmp binary.
 cmake_minimum_required(VERSION 3.16)
@@ -51,7 +51,6 @@ endif()
 
 if(TURBOMACE_KOKKOS)
   set(LAMMPS_BUILD_DIR "" CACHE PATH "the KOKKOS LAMMPS cmake build directory (styles/, lib/kokkos/)")
-  set(Kokkos_ARCH "sm_80" CACHE STRING "CUDA architecture of the LAMMPS KOKKOS build")
   if(NOT EXISTS "${LAMMPS_BUILD_DIR}/lib/kokkos/KokkosCore_config.h")
     message(FATAL_ERROR "set LAMMPS_BUILD_DIR to the KOKKOS LAMMPS build directory")
   endif()
@@ -64,8 +63,35 @@ if(TURBOMACE_KOKKOS)
   # the KOKKOS package's definitions in the LAMMPS build (double precision, GPU, legacy layout)
   set(TURBOMACE_KOKKOS_DEFINES "LMP_KOKKOS;LMP_KOKKOS_GPU;LMP_KOKKOS_DOUBLE_DOUBLE;LMP_KOKKOS_LAYOUT_LEGACY;KOKKOS_DEPENDENCE"
       CACHE STRING "definitions the LAMMPS KOKKOS build compiles with")
-  target_compile_definitions(turbomaceplugin PRIVATE TM_LAMMPS_KOKKOS ${TURBOMACE_KOKKOS_DEFINES})
   set_target_properties(turbomaceplugin PROPERTIES CXX_STANDARD 20)
-  target_compile_options(turbomaceplugin PRIVATE -extended-lambda -arch=${Kokkos_ARCH}
-                         -Xcudafe --diag_suppress=unrecognized_pragma,--diag_suppress=128,--diag_suppress=186)
+  # Read the actual execution space from the LAMMPS build. A CUDA compiler
+  # and an AMD pointer must never meet at the C API boundary.
+  file(STRINGS "${KK_BLD}/KokkosCore_config.h" KK_HIP REGEX "^#define KOKKOS_ENABLE_HIP( |$)")
+  file(STRINGS "${KK_BLD}/KokkosCore_config.h" KK_CUDA REGEX "^#define KOKKOS_ENABLE_CUDA( |$)")
+  if(KK_HIP)
+    file(STRINGS "${KK_BLD}/KokkosCore_config.h" KK_AMD REGEX "^#define KOKKOS_ARCH_AMD_GPU ")
+    if(NOT KK_AMD MATCHES "(gfx[0-9a-f]+)")
+      message(FATAL_ERROR "The Kokkos HIP build must specify an AMD architecture")
+    endif()
+    set(KK_GFX "${CMAKE_MATCH_1}")
+    load_cache("${LAMMPS_BUILD_DIR}" READ_WITH_PREFIX LMP_ KOKKOS_LAYOUT KOKKOS_PREC)
+    string(TOUPPER "${LMP_KOKKOS_LAYOUT}" KK_LAYOUT)
+    string(TOUPPER "${LMP_KOKKOS_PREC}" KK_PREC)
+    if(NOT KK_PREC STREQUAL "DOUBLE" OR NOT KK_LAYOUT MATCHES "^(DEFAULT|LEGACY)$")
+      message(FATAL_ERROR "Use a double precision LAMMPS HIP build with KOKKOS_LAYOUT=default or legacy")
+    endif()
+    list(REMOVE_ITEM TURBOMACE_KOKKOS_DEFINES LMP_KOKKOS_LAYOUT_LEGACY LMP_KOKKOS_LAYOUT_DEFAULT)
+    list(APPEND TURBOMACE_KOKKOS_DEFINES LMP_KOKKOS_LAYOUT_${KK_LAYOUT})
+    message(STATUS "TurboMACE Kokkos HIP device target: ${KK_GFX}")
+    target_compile_definitions(turbomaceplugin PRIVATE TM_KOKKOS_HIP)
+    target_compile_options(turbomaceplugin PRIVATE -x hip --offload-arch=${KK_GFX})
+    target_link_options(turbomaceplugin PRIVATE --offload-arch=${KK_GFX})
+  elseif(KK_CUDA)
+    set(Kokkos_ARCH "sm_80" CACHE STRING "CUDA architecture of the LAMMPS KOKKOS build")
+    target_compile_options(turbomaceplugin PRIVATE -extended-lambda -arch=${Kokkos_ARCH}
+                           -Xcudafe --diag_suppress=unrecognized_pragma,--diag_suppress=128,--diag_suppress=186)
+  else()
+    message(FATAL_ERROR "turbomace/kk requires a CUDA or HIP execution space in the LAMMPS Kokkos build")
+  endif()
+  target_compile_definitions(turbomaceplugin PRIVATE TM_LAMMPS_KOKKOS ${TURBOMACE_KOKKOS_DEFINES})
 endif()

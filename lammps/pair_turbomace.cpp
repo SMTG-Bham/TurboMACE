@@ -519,7 +519,8 @@ void PairTurboMACE::load_model()
     else
       utils::logmesg(lmp, "TurboMACE: {} ({}), cutoff {} A, {} elements, {} device {} on rank 0, {} exchange\n",
                      model_path, precision, r_max, model_z.size(), on_hip ? "HIP" : "CUDA", device,
-                     on_hip ? "host-staged MPI" : kokkos_variant ? "KOKKOS gpu/aware" : gpu_aware ? "GPU-aware MPI" : "host-staged MPI");
+                     on_hip ? (kokkos_variant ? "KOKKOS host-staged MPI" : "host-staged MPI")
+                            : kokkos_variant ? "KOKKOS gpu/aware" : gpu_aware ? "GPU-aware MPI" : "host-staged MPI");
   }
 }
 

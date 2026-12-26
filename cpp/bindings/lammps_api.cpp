@@ -1245,9 +1245,9 @@ int tm_set_option(void* state, const char* name, int64_t value, char* err, int e
 #ifdef TURBOMACE_LAMMPS_HIP
       case kHip64:
       case kHip32: {
-        turbomace::hip_detail::DeviceGuard guard(s.device);
-        if (s.kind == kHip64) static_cast<Hip64*>(s.engine)->engine.native->set_conv_ghbuf(int(value));
-        else static_cast<Hip32*>(s.engine)->engine.native->set_conv_ghbuf(int(value));
+        // The generic HIP convolution recomputes these rows. Forcing
+        // CUDA's planner here would reserve a buffer no HIP op consumes.
+        if (value > 0) throw std::invalid_argument("ghbuf yes needs the CUDA convolution backend");
         break;
       }
 #endif

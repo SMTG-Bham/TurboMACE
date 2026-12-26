@@ -5,7 +5,8 @@ The plugin and the run command come from the same variables as the LAMMPS tests 
 KOKKOS one; the run command is a template with ``{n}`` for the rank count, e.g.
 ``TM_LAMMPS_RUN="mpirun -np {n} lmp"``. ``--plugin`` and ``--run`` override them. Variants as in the tests: ``plain``
 (CUDA, GPU-aware MPI), ``staged`` (CUDA, host-staged), ``kk`` / ``kk_staged`` (KOKKOS), ``cpu``, ``metal`` and
-``hip`` (host-staged, TM_LAMMPS_HIP_PLUGIN and TM_LAMMPS_HIP_RUN).
+``hip`` (host-staged, TM_LAMMPS_HIP_PLUGIN and TM_LAMMPS_HIP_RUN). For ``kk_hip``, use TM_LAMMPS_KK_HIP_PLUGIN
+and TM_LAMMPS_KK_HIP_RUN ending with ``-pk kokkos newton on neigh half``. The command adds ``gpu/aware off``.
 
 Each (variant, ranks) runs ``--warmup`` steps and then ``--steps`` timed steps in one LAMMPS process; the rate is
 from LAMMPS's own "Loop time" line of the timed run (setup, model load and first-call compiles are in the warm-up).
@@ -36,6 +37,8 @@ VARIANTS = {
     "cpu": ("TM_LAMMPS_PLUGIN", "TM_LAMMPS_RUN", "device cpu", "", {}),
     "metal": ("TM_LAMMPS_PLUGIN", "TM_LAMMPS_RUN", "device metal", "", {}),
     "hip": ("TM_LAMMPS_HIP_PLUGIN", "TM_LAMMPS_HIP_RUN", "device hip", "", {"TM_LAMMPS_PROFILE": "1"}),
+    "kk_hip": ("TM_LAMMPS_KK_HIP_PLUGIN", "TM_LAMMPS_KK_HIP_RUN", "device hip", " gpu/aware off",
+               {"TM_LAMMPS_PROFILE": "1"}),
 }
 LOOP = re.compile(r"Loop time of ([0-9.eE+-]+) on (\d+) procs for (\d+) steps with (\d+) atoms")
 
@@ -109,7 +112,9 @@ def run_case(args, variant, ranks, workdir):
     row = {"variant": variant, "ranks": ranks, "threads": args.threads, "lammps_procs": int(procs), "atoms": atoms,
            "steps": steps, "loop_s": seconds, "atom_steps_per_s": atoms * steps / seconds,
            "ms_per_step": 1e3 * seconds / steps, "warmup_loop_s": float(loops[-2][0])}
-    if variant == "hip":
+    if variant in ("hip", "kk_hip"):
+        if ("KOKKOS host-staged MPI exchange" in out.stdout) != (variant == "kk_hip"):
+            raise ValueError("HIP LAMMPS did not run the requested pair style, check the Kokkos suffix")
         profiles = hip_rank_profiles(out.stderr, ranks, args.precision)
         if sum(p["owned"] for p in profiles) != atoms or any(not p["calls"] for p in profiles):
             raise ValueError("HIP LAMMPS ownership or call counts disagree with the timed run")

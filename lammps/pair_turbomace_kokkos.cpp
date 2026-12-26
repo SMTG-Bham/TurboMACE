@@ -51,6 +51,14 @@ template <class DeviceType>
 void PairTurboMACEKokkos<DeviceType>::init_style()
 {
   PairTurboMACE::init_style();
+#ifdef TM_KOKKOS_HIP
+  static_assert(std::is_same_v<typename DeviceType::execution_space, Kokkos::HIP>,
+                "HIP LAMMPS requires a Kokkos HIP device instantiation");
+  if (!on_hip || kokkos_device() < 0)
+    error->all(FLERR, "pair_style turbomace/kk on AMD requires device hip");
+  if (lmp->kokkos->gpu_aware_flag)
+    error->all(FLERR, "pair_style turbomace/kk on AMD requires -pk kokkos gpu/aware off");
+#endif
   if (auto request = neighbor->find_request(this)) {  // none when the engine finds the neighbours
     request->set_kokkos_host(std::is_same_v<DeviceType, LMPHostType> && !std::is_same_v<DeviceType, LMPDeviceType>);
     request->set_kokkos_device(std::is_same_v<DeviceType, LMPDeviceType>);
@@ -161,7 +169,7 @@ void PairTurboMACEKokkos<DeviceType>::compute(int eflag, int vflag)
   ev_init(eflag, vflag, 0);
   if (vflag_atom) error->all(FLERR, "pair_style turbomace/kk does not compute per-atom virials");
   if (on_cpu || on_metal)
-    error->all(FLERR, "pair_style turbomace/kk needs the model on a CUDA device (not device {})", device_kind);
+    error->all(FLERR, "pair_style turbomace/kk needs a compatible GPU, got device {}", device_kind);
   if (eflag_atom) {
     memoryKK->destroy_kokkos(k_eatom, eatom);
     memoryKK->create_kokkos(k_eatom, eatom, maxeatom, "pair:eatom");
@@ -198,16 +206,32 @@ void PairTurboMACEKokkos<DeviceType>::compute(int eflag, int vflag)
   if (int64_t(d_ne.extent(0)) < std::max(nlocal, 1))
     d_ne = Kokkos::View<double *, DeviceType>(Kokkos::view_alloc(Kokkos::WithoutInitializing, "turbomace:energy"),
                                               size_t(std::max(nlocal, 1) * 1.1) + 1);
+  const double *positions = x.data();
+#ifdef TM_KOKKOS_HIP
+  // The legacy layout has three consecutive doubles per atom. The default
+  // layout can have separate x/y/z columns and padding between them.
+  if (N && (x.stride(0) != 3 || x.stride(1) != 1)) {
+    if (int64_t(d_xyz.extent(0)) < 3 * N)
+      d_xyz = Kokkos::View<double *, DeviceType>(
+          Kokkos::view_alloc(Kokkos::WithoutInitializing, "turbomace:positions"), size_t(3 * N));
+    auto xyz = d_xyz;
+    Kokkos::parallel_for(
+        "turbomace:pack_positions", Kokkos::RangePolicy<DeviceType>(0, N), KOKKOS_LAMBDA(const int i) {
+          for (int d = 0; d < 3; ++d) xyz(3 * int64_t(i) + d) = x(i, d);
+        });
+    positions = xyz.data();
+  }
+#endif
   Kokkos::fence();  // the engine runs on its own stream: everything KOKKOS wrote must be done
 
   int flags = TM_DEVICE_INPUTS | TM_DEVICE_OUTPUTS;
-  if (lmp->kokkos->gpu_aware_flag) flags |= TM_DEVICE_EXCHANGE;
+  if (!on_hip && lmp->kokkos->gpu_aware_flag) flags |= TM_DEVICE_EXCHANGE;
   give_box();
   char err[1024] = {0};
   double vir[9] = {0};
   tm_halo_spec halo{int64_t(peer_rank.size()), peer_rank.data(), send_off.data(), send_rows.data(),
                     recv_off.data(), recv_rows.data()};
-  const int rc = api->compute(state, flags, nlocal, nghost, n_edges, x.data(), d_species.data(), d_sender.data(),
+  const int rc = api->compute(state, flags, nlocal, nghost, n_edges, positions, d_species.data(), d_sender.data(),
                               d_receiver.data(), &halo, version, chunk_width(), &exchange_trampoline_kk, this,
                               d_ne.data(), d_frc.data(), vflag_global ? vir : nullptr, nullptr, err, sizeof(err));
   if (rc) error->one(FLERR, "pair_style turbomace/kk: {}", err);
