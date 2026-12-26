@@ -1158,7 +1158,7 @@ class GaudiModel:
         self._plan_pf: Dict[tuple, object] = {}  # keys not fused yet -> their recipe prefetch (Runtime.plan_prefetch)
         self._rec_split = None
         self._topo = None  # receiver/sender grouping of the last skin list (see _graph_edges_host)
-        self._shift_cache = None  # (key, shift tensor, private host copy) of the last compute_torch call
+        self._shift_cache = None  # (versions, input tensors, private Cartesian copy)
         # a call that runs out of device memory releases the workspace kept from earlier calls and is repeated once,
         # if the release freed memory held before the call (#403); not under a halo (the other ranks are mid-exchange)
         self.oom_retry = True
@@ -3140,15 +3140,19 @@ class GaudiModel:
         # value, because the drivers form a new shift tensor every step even when the cell is fixed: matching by
         # identity re-permuted 334k shifts on every step of a relaxation (9.4 ms at 4,284 atoms, #409); the
         # comparison costs about 1 ms there. An unchanged tensor (same object and version) skips it.
-        key = (id(shifts), getattr(shifts, "_version", None), None if cells is None else id(cells),
-               getattr(cells, "_version", None))
+        # Integer images also depend on the receiver-to-system map. Keep the objects alive for
+        # identity checks. Inference tensors and NumPy inputs can change without a version bump.
+        images = isinstance(shifts, torch.Tensor) and not shifts.is_floating_point()
+        inputs = (shifts, cells, system, receiver) if images else (shifts,)
+        tracked = all(isinstance(t, torch.Tensor) and not t.is_inference() for t in inputs)
+        key = tuple(t._version for t in inputs) if tracked else None
         last = self._shift_cache
-        if last is not None and last[0] == key and last[1] is shifts:
+        if (last is not None and key is not None and last[0] == key
+                and all(x is y for x, y in zip(last[1], inputs))):
             sh = last[2]
         else:
-            sh = host(shifts, np.float64 if not (isinstance(shifts, torch.Tensor) and not shifts.is_floating_point())
-                      else np.int64).reshape(-1, 3)
-            if sh.dtype != np.float64:  # image indices: Cartesian shifts from the receiver's cell
+            sh = host(shifts, np.int64 if images else np.float64).reshape(-1, 3)
+            if images:  # image indices: Cartesian shifts from the receiver's cell
                 if cells is None:
                     raise ValueError("integer shifts need cells")
                 c = host(cells, np.float64).reshape(-1, 3, 3)
@@ -3157,7 +3161,7 @@ class GaudiModel:
                 sh = last[2]
             else:
                 sh = np.array(sh, np.float64, order="C")  # a private copy: the caller may reuse its tensor's memory
-            self._shift_cache = (key, shifts, sh)
+            self._shift_cache = (key, inputs if tracked else (), sh)
         disp = None
         if self.dispersion is not None:
             dcells = cells if host_cells is None else host_cells

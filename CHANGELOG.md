@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Refresh periodic shifts in Gaudi tensor calls when a receiver or its system changes.
+  Inference tensors now use the value check without reading PyTorch version counters (#190).
+
 - Add an experimental `turbomace.gaudi.GaudiPolarModel` for single-card parity checks.
   The local network runs on the card and a float64 PyTorch readout on the host contributes
   electrostatic energies, charges, dipoles and derivatives. Gaudi2 validation is pending (#190).
