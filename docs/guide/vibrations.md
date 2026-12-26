@@ -198,6 +198,25 @@ These runs used MACE-MPA-0 medium in fp64 at `delta=0.01`. The largest force con
 - **Sum rule.** Raw approximate force constants miss the acoustic sum rule, by up to 0.7 eV/Å² for SrTiO₃ with two hops. Keep `acoustic=True`, the default of `Phonons`, which restores it.
 - **Checkpoints.** Approximate and exact records never mix. A checkpoint resumes only with the same `coloring_hops`, and a group with a missing record is evaluated again as a whole.
 
+### Check the grouping on a new crystal
+
+Use `turbomace bench phonon-displacements MODEL.tmace --structure CELL.extxyz
+--supercells 1 --strategies all coloring hops3 hops2`. The first strategy
+provides the reference. Add `--raw` to check the sum rule before corrections.
+For separate process memory peaks run one strategy per process.
+
+For example, in a strained, disordered 96-atom Si–Ge cell the shorter
+supports both used 144 groups and 301 structures, including checks. Exact
+grouping fell back to all 577 structures. On one CPU thread the full and
+exact strategies took 45.6 and 45.7 s, against 30.8 and 26.3 s at three and
+two hops. Each process peaked at 678–679 MiB. These are individual runs
+of MACE-OMAT-0 medium in fp64 on a shared machine, with up to five
+structures per batch. At two hops the largest phonon energy difference
+was 0.0124 meV. In an 80-atom SrTiO₃ cell it was 4.64 meV even though the
+300 K heat capacity changed by only 0.31%. The largest raw sum rule
+violation there was 0.63 eV/Å². A sampled column error is an estimate.
+Recheck sensitive modes with the full displacements.
+
 ## ASE thermochemistry
 
 For the relaxed nonlinear water molecule above, ASE combines the normal modes with translation and rotation to obtain the ideal-gas Gibbs energy in eV.
