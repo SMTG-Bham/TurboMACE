@@ -1,27 +1,36 @@
-"""dd.py REPS STEPS [--prof] [--tag TAG] -- md over domains (NCCL, one rank per GPU) on SrTiO3 REPS^3 x 5 atoms,
+"""dd.py REPS STEPS [--prof] [--tag TAG] -- md over domains (NCCL or host-staged Gloo, one rank per GPU) on SrTiO3 REPS^3 x 5 atoms,
 MACE-OMAT-0 medium fp32, NVT Langevin (0.01/fs), 2 fs, skin 0.5 A, rattle 0.02 A.
 
 The rate runs from the step-10 log to the last log (start-up and NVRTC compiles excluded, neighbour-list rebuilds
 included). Rank 0 prints one ``DD {json}`` line. With --prof every rank also wraps DomainSystem.compute /
 update_ghosts / build with synchronised timers (from step 10 on) and prints ``DDPROF {json}``; the syncs perturb the
 step slightly, so --prof runs are not used for the rates.
-bench/domain/README.md has the modes and the job scripts."""
-import argparse, json, os, time
-
-
+The timed interval is the slowest rank's elapsed time. See bench/README.md for the scaling report."""
+import argparse
+import json
+import os
+from pathlib import Path
+import sys
+import time
 
 import numpy as np
 import torch
 from ase import Atoms
 
-from turbomace import load
+from turbomace import _core, load
 from turbomace.domain_decomposition import Comm, DistributedAtoms, DomainSystem, Grid, init_from_slurm, run_md
 from turbomace.md import NVT, Langevin
+
+if not __package__:  # Also support python bench/domain/dd.py from a checkout.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from bench.domain.scaling import protocol
+from bench.suite import _peak_rss_bytes
 
 ap = argparse.ArgumentParser()
 ap.add_argument("reps", type=int)
 ap.add_argument("steps", type=int)
 ap.add_argument("--prof", action="store_true")
+ap.add_argument("--backend", choices=("nccl", "gloo"), default="nccl", help="Gloo stages transfers through host memory")
 ap.add_argument("--tag", default="")
 ap.add_argument("--model", default=os.environ.get("TM_OMAT_TMACE"), help="the .tmace model (default TM_OMAT_TMACE)")
 ap.add_argument("--mode", choices=("auto", "untiled", "tiled", "tiled-keep", "offload"), default="auto",
@@ -31,6 +40,10 @@ ap.add_argument("--set", default="", help="engine settings after the mode's, k=v
 ap.add_argument("--grid", default="",
                 help="domain grid PxxPyxPz, e.g. 1x3x6 (default: choose_grid, the fewest ghost atoms per owned atom)")
 a = ap.parse_args()
+if a.reps <= 0 or a.steps < 20:
+    ap.error("supply positive repeats and at least 20 steps including 10 warm-up steps")
+if not a.model:
+    ap.error("set TM_OMAT_TMACE or supply --model")
 
 # Fixed memory modes, so every GPU count runs the same algorithm per atom (a mode that does not fit fails with
 # out of memory instead of switching). Engine settings; TM_TILE_HOST (host keep) is read when the engine is made.
@@ -53,7 +66,8 @@ if a.mode != "auto":
     os.environ.setdefault("TM_TILE_HOST", "0")  # (a caller's TM_TILE_HOST wins: A/B)
     a.tag = a.tag or a.mode
 
-rank, size, device = init_from_slurm()
+rank, size, device = init_from_slurm(a.backend)
+collective_device = device if a.backend == "nccl" else "cpu"
 tm = load(a.model, device=device, precision="fp32")
 if a.mode != "auto":
     for k, v in MODES[a.mode].items():
@@ -107,7 +121,7 @@ if a.prof:
     def set_halo_split():
         _set_halo()
         inner = system._exchange
-        tok = torch.zeros(1, device=device)
+        tok = torch.zeros(1, device=collective_device)
 
         def exchange(kind, w):
             sync()
@@ -193,11 +207,16 @@ _rep = tm.engine.memory_report()
 _mv = [float(_rep.get(k, -1)) for k in MODE_KEYS] + [float(bool(getattr(tm.engine, "checkpoint_active", False))),
                                                       float(getattr(tm.engine, "keep_tiles", -9)),
                                                       float(bool(getattr(tm.engine, "host_offload_active", False)))]
-_mt = torch.tensor(_mv, dtype=torch.float64, device=device)
+# Collect rank maxima after the timed interval. The Torch allocator only
+# covers tensors. Keep its peak distinct from the device-wide snapshot.
+_free, _total = torch.cuda.mem_get_info(device)
+_metrics = [t1 - t0, t_total, peak, (_total - _free) / 2**30, _peak_rss_bytes() or -1, system.n_own, system.n_gh]
+_mt = torch.tensor(_mv + _metrics, dtype=torch.float64, device=collective_device)
 _mo = [torch.zeros_like(_mt) for _ in range(size)]
 torch.distributed.all_gather(_mo, _mt)
 if rank == 0:
     _o = torch.stack(_mo).cpu().numpy()
+    seconds, wall, torch_peak, used, rss, max_owned, max_ghosts = _o[:, len(_mv):].max(axis=0)
     names = list(MODE_KEYS) + ["checkpoint_active", "keep_tiles", "host_offload_active"]
     _modeinfo = dict(mode=a.mode, counts_graph=bool(getattr(system, "counts_graph", False)),
                      **{nm: sorted({int(x) for x in _o[:, i]}) for i, nm in enumerate(names)})
@@ -205,9 +224,12 @@ if rank == 0:
 if rank == 0:
     n = 5 * a.reps ** 3
     print("DD " + json.dumps(dict(
+        protocol=protocol(a, torch, _core, device),
+        peak_torch_gib_max=round(float(torch_peak), 3), device_used_gib_max=round(float(used), 3),
+        peak_rss_bytes_max=int(rss) if rss > 0 else None, owned_max=int(max_owned), ghosts_max=int(max_ghosts),
         tag=a.tag, prof=a.prof, atoms=n, reps=a.reps, gpus=size, nodes=int(os.environ.get("SLURM_STEP_NUM_NODES", 1)),
-        grid=list(grid.dims), steps=nsteps, ms_per_step=round(1e3 * (t1 - t0) / nsteps, 2),
-        atom_steps_per_s=round(n * nsteps / (t1 - t0)), wall_s=round(t_total, 1), peak_gib_rank0=round(peak, 2),
+        grid=list(grid.dims), steps=nsteps, ms_per_step=round(1e3 * seconds / nsteps, 2),
+        atom_steps_per_s=round(n * nsteps / seconds), wall_s=round(wall, 1), peak_gib_rank0=round(peak, 2),
         engine=_modeinfo,
         energy=[[st, round(e, 6), round(k, 6)] for st, e, k in energies],  # before imbalance: scale_ov.slurm's sed cuts the DD line from "imbalance" on
         imbalance=imb, stats={k: (round(v, 4) if isinstance(v, float) else v) for k, v in system.stats.items()},
