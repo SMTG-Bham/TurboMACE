@@ -334,7 +334,7 @@ def test_resident_polar_system_inputs_and_readback(resident_standin):
         resident.compute(*args, host_cells=cell, pbc=[True, True, False], total_charges=[np.nan])
     assert not inputs and model.engine.calls is None
     field = device(torch.tensor([.1, -.2, .3], dtype=torch.float64))
-    with pytest.raises(ValueError, match="resident polar input must be a contiguous"):
+    with pytest.raises(ValueError, match="resident system input must be a contiguous"):
         resident.compute(*args, host_cells=cell, pbc=[True, True, False],
                          external_fields=device(torch.zeros(6, dtype=torch.float64)[::2]))
     # Reject a scalar energy output inside the field buffer before the
