@@ -4,7 +4,7 @@
 #include "turbomace/hip_native_md.hpp"
 #include <algorithm>
 #include <atomic>
-#include <barrier>
+#include "hip_block_barrier.hpp"
 #include <bit>
 #include <cassert>
 #include <cmath>
@@ -33,7 +33,7 @@ constexpr int kBlock = 256, kRows = 4;
 struct Index { int x; };
 thread_local Index threadIdx, blockIdx, gridDim;
 constexpr Index blockDim{kBlock};
-barrier sync_point(kBlock);
+HipHostBarrier sync_point(kBlock);
 void __syncthreads() { sync_point.arrive_and_wait(); }
 int __syncthreads_or(int x) {
   static int flags[kBlock];
@@ -46,10 +46,12 @@ int __syncthreads_or(int x) {
 namespace hip_detail::subgroup {
 double shuffle_xor32(double x, int offset) {
   static double values[kBlock];
+  static HipHostBarrier groups[kBlock / 32];
+  auto& group = groups[threadIdx.x / 32];
   values[threadIdx.x] = x;
-  __syncthreads();
+  group.arrive_and_wait();
   const double y = values[threadIdx.x ^ offset];
-  __syncthreads();
+  group.arrive_and_wait();
   return y;
 }
 }
