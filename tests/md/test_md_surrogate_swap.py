@@ -48,11 +48,15 @@ def poor_surrogate(energy, states, seed):
     return lambda y: -0.7 * energy[tuple(y)] + noise[tuple(y)]
 
 
-def block_kernel(states, energy, H, beta, steps, correct=True):
+def block_kernel(states, energy, H, beta, steps, correct=True, sites=None):
     index = {s: k for k, s in enumerate(states)}
     K = np.zeros((len(states), len(states)))
     for x in states:
-        for i, j, p in _proposals(np.array(x)):
+        if sites is None:
+            pairs = _proposals(np.array(x))
+        else:
+            pairs = ((i, j, 1 / len(sites)**2) for i in sites for j in sites)
+        for i, j, p in pairs:
             y = list(x)
             y[i], y[j] = y[j], y[i]
             y = tuple(y)
@@ -228,3 +232,131 @@ def test_rejects_what_it_cannot_sample():
         mc.run(fixed, temperature=300, blocks=1, surrogate=H)
     with pytest.raises(TypeError, match="one ase.Atoms"):
         mc.run([at], temperature=300, blocks=1, surrogate=H)
+
+
+class _ShortRange:
+    """Two three-site chains. A site term and a bond term over nearest neighbours."""
+    r_max = 1.1
+    calls = 0
+
+    @staticmethod
+    def species_of(numbers):
+        return np.asarray(numbers, dtype=np.int32) - 1
+
+    @staticmethod
+    def sites(numbers):
+        x = np.asarray(numbers, dtype=float) - 1
+        nodes = .01 * x * np.array([1., -.5, -.2, -.8, .9, -.2])
+        first = np.array([0, 1, 3, 4])
+        nodes[first] += .014 * (x[first] != x[first + 1])
+        return nodes
+
+    def compute(self, structures, *, node_energy, **kwargs):
+        self.calls += 1
+        assert node_energy and len(structures) == 1
+        nodes = self.sites(structures[0].numbers)
+        return dict(energy=np.array([nodes.sum()]), node_energy=nodes)
+
+
+def _two_regions():
+    return Atoms(numbers=[1, 2]*3, positions=[[i, 0, 0] for i in (0, 1, 2, 7, 8, 9)])
+
+
+def test_regional_swaps_sample_every_occupation_with_one_call_per_block(monkeypatch):
+    """Exact balance on all 20 states, then four chains of 6,000 observations.
+    Each frequency must agree within five standard errors from 24 batches of 1,000.
+    """
+    from turbomace.md import _swap_regions
+
+    # Only this analytic test double has the one-hop guarantee. The production
+    # guard requires a local energy program, checked separately below.
+    monkeypatch.setattr(_swap_regions, "_local_layers", lambda model: 1)
+    model = _ShortRange()
+    at = _two_regions()
+    shell = ShellSurrogate(at, shells=1, cutoff=1.1)
+    shell.J[0, 0, 1] = shell.J[0, 1, 0] = -.012  # favours exactly the wrong bonds
+    states = states_of(at.numbers)
+    energy = {s: model.sites(s).sum() for s in states}
+    labels = {s: i for i, s in enumerate(states)}
+    beta = 1 / (kB * 330.)
+    p = boltzmann(states, energy, beta)
+    left, right, whole = [block_kernel(states, energy, shell.energy, beta, steps=3, sites=r)
+                          for r in (range(3), range(3, 6), range(6))]
+    regional = left @ right
+    np.testing.assert_allclose(regional, right @ left, rtol=0, atol=1.e-14)
+    for kernel in (regional, whole):
+        flow = p[:, None] * kernel
+        np.testing.assert_allclose(flow, flow.T, rtol=0, atol=1.e-14)
+    np.testing.assert_allclose(p @ np.linalg.matrix_power(regional, 3) @ whole, p, rtol=0, atol=1.e-14)
+    visits = []
+    for seed in range(4):
+        model.calls = 0
+        run = SurrogateSwapMonteCarlo(model, seed=seed).run(
+            at, temperature=330., blocks=6400, steps=3, surrogate=shell, region_radius=2.1,
+            global_interval=4, observe=lambda z: labels[tuple(z)])
+        visits.extend(run.observations[400:])
+        np.testing.assert_allclose(run.energies, [energy[states[i]] for i in run.observations], rtol=0, atol=1.e-13)
+        assert run.model_calls == model.calls == 1 + run.blocks - run.returns
+        assert run.region_attempts == 2 * 4800 + 1600
+        assert 0 < run.region_accepted < run.region_proposals
+        assert run.region_accepted > run.accepted
+        assert run.changed_sites >= 2 * run.region_accepted
+    batches = np.asarray(visits).reshape(24, -1)
+    freq = np.stack([np.bincount(b, minlength=len(states)) / b.size for b in batches])
+    assert (freq.sum(axis=0) > 0).all()
+    assert (np.abs(freq.mean(axis=0) - p) < 5 * freq.std(axis=0, ddof=1) / np.sqrt(len(batches))).all()
+    np.testing.assert_array_equal(at.numbers, [1, 2]*3)
+
+
+def test_long_surrogate_edges_exclude_otherwise_independent_regions(monkeypatch):
+    from turbomace.md import _swap_regions
+
+    monkeypatch.setattr(_swap_regions, "_local_layers", lambda model: 1)
+    at = _two_regions()
+    # The third shell includes the edge from site 2 to site 3.
+    shell = ShellSurrogate(at, shells=3, cutoff=5.2)
+    run = SurrogateSwapMonteCarlo(_ShortRange()).run(
+        at, temperature=330., blocks=20, surrogate=shell, region_radius=2.1, global_interval=None)
+    assert run.region_attempts == 20
+
+
+def test_regional_blocks_with_several_swaps_agree_with_stored_sums():
+    from support.model_cases import variant_export
+    from turbomace import load
+    from md.test_md_swap import chain
+
+    at = chain(20)
+    model = load(variant_export("density"))
+    shell = ShellSurrogate(at, shells=1, cutoff=2.1)
+    shell.J[0, 0, 1] = shell.J[0, 1, 0] = .01
+    opts = dict(temperature=3000., blocks=30, steps=5, surrogate=shell, region_radius=2.4,
+                global_interval=7, observe=lambda x: tuple(x))
+    driver = SurrogateSwapMonteCarlo(model, seed=34)
+    full = driver.run(at, **opts)
+    local = driver.run(at, **opts, local=True)
+    assert full.region_attempts > full.blocks and full.region_accepted > 0
+    assert full.region_accepted == local.region_accepted
+    assert full.observations == local.observations
+    np.testing.assert_allclose(full.energies, local.energies, rtol=0, atol=1.e-9)
+    for b in range(0, full.blocks, 4):
+        trial = at.copy()
+        trial.numbers = full.observations[b]
+        assert full.energies[b] == pytest.approx(model.compute(trial, forces=False, stress=False)["energy"], abs=1.e-9)
+
+
+def test_regions_require_known_locality_for_both_energies():
+    at = _two_regions()
+    shell = ShellSurrogate(at, shells=1, cutoff=1.1)
+    driver = SurrogateSwapMonteCarlo(Toy())
+    kw = dict(temperature=300., blocks=2)
+    with pytest.raises(TypeError, match="ShellSurrogate"):
+        driver.run(at, region_radius=2., surrogate=lambda x: 0., **kw)
+    with pytest.raises(ValueError, match="local site energies"):
+        driver.run(at, region_radius=2., surrogate=shell, **kw)
+    with pytest.raises(ValueError, match="region_radius"):
+        driver.run(at, local=True, surrogate=shell, **kw)
+    with pytest.raises(ValueError, match="global_interval"):
+        driver.run(at, region_radius=2., global_interval=0, surrogate=shell, **kw)
+    shell.J[0, 0, 1] = .3
+    with pytest.raises(ValueError, match="symmetric"):
+        driver.run(at, region_radius=2., surrogate=shell, **kw)

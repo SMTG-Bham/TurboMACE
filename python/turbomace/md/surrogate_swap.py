@@ -174,7 +174,14 @@ def _proposals(numbers):
 
 @dataclass
 class SurrogateSwapResult:
-    """One chain: the final configuration and model energy (eV), counts, and one energy (and observation) per block."""
+    """Final configuration, energy (eV), counts and one energy and observation per block.
+
+    With regions, ``accepted`` counts blocks that change the occupation and ``returns`` those
+    with no proposed changes. ``region_attempts`` counts regions including null moves and
+    whole-cell regions, ``region_proposals`` their nontrivial endpoints, ``region_accepted``
+    their accepted changes and ``changed_sites`` the total accepted site changes between
+    endpoints. ``model_calls`` counts the initial evaluation and joint endpoint evaluations.
+    """
 
     atoms: object
     energy: float
@@ -187,6 +194,10 @@ class SurrogateSwapResult:
     energies: np.ndarray
     observations: list = field(default_factory=list)
     seconds: float = 0.0
+    region_attempts: int = 0
+    region_proposals: int = 0
+    region_accepted: int = 0
+    changed_sites: int = 0
 
 
 @dataclass
@@ -270,9 +281,19 @@ class SurrogateSwapMonteCarlo:
         rmse = surrogate.fit(occupations, energies)
         return SurrogateFit(surrogate, len(occupations), rmse, time.perf_counter() - t0)
 
-    def run(self, structure, *, temperature, blocks, steps=4, surrogate, observe=None):
-        """Run ``blocks`` blocks of ``steps`` surrogate swaps each; ``temperature`` in K. ``observe(numbers)`` is called
-        after every block with the occupation (atomic numbers by site) and its values are returned."""
+    def run(self, structure, *, temperature, blocks, steps=4, surrogate, observe=None, region_radius=None,
+            global_interval=10, local=False):
+        """Run ``blocks`` blocks of ``steps`` surrogate swaps each, with ``temperature`` in K.
+        ``observe(numbers)`` is called after every block with the occupation (atomic numbers by site).
+
+        Give ``region_radius`` in Å to propose ``steps`` random site pairs in each of several
+        separated spheres. Rejections and like pairs count. All proposals share a single
+        model evaluation and have independent acceptance tests. Requires a local TurboMACE
+        potential and a frozen :class:`ShellSurrogate`. With ``local=True``, the CPU updates
+        stored message sums for the affected sites. Every ``global_interval`` blocks, use
+        the entire cell as one region to mix distant sites. Passing None disables global
+        blocks and can prevent exchange between disconnected regions.
+        """
         self._check(structure)
         if isinstance(surrogate, SurrogateFit):
             surrogate = surrogate.surrogate
@@ -284,6 +305,13 @@ class SurrogateSwapMonteCarlo:
         if not (math.isfinite(temperature) and temperature > 0):
             raise ValueError("surrogate swap MC needs a positive temperature")
         beta = 1.0 / (kB * temperature)
+        if region_radius is not None:
+            from ._swap_regions import run_regions
+
+            return run_regions(self, structure, beta, blocks, steps, surrogate, observe, region_radius,
+                               global_interval, local)
+        if local or global_interval != 10:
+            raise ValueError("local and global_interval require region_radius")
         t0 = time.perf_counter()
         rng = np.random.default_rng([self.seed, 0, 0])
         numbers = structure.numbers.copy()

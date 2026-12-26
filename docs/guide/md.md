@@ -46,6 +46,43 @@ Other thermostats include `Berendsen`, `Andersen`, `GJF` and `NoseHooverChain`. 
 
 For a temperature ramp, import `Ramp` from `turbomace.md` and pass `temperature=Ramp(300, 600, steps=1000)` to `run`. The target moves linearly from 300 K to 600 K over 1000 steps. For constrained systems, see [Constraints and restraints](constraints.md).
 
+## Monte Carlo cell moves
+
+`MonteCarloBarostat` attempts a change of log volume every `interval` MD steps.
+Use `anisotropic=True` to sample all six strains of a solid under hydrostatic
+pressure. The five additional changes are symmetric and traceless. A fluid
+has no restoring force for these shape changes, so keep its cell isotropic.
+The cell can rotate over successive shape moves.
+
+```python
+from turbomace.md import Langevin, MD, MonteCarloBarostat, NPT
+
+barostat = MonteCarloBarostat(pressure=0.1, interval=10, anisotropic=True,
+                             max_dv=0.005, adapt_moves=100)
+run = MD(model, ensemble=NPT(Langevin(0.01), barostat), timestep=1.0)
+result = run.run(atoms, temperature=300, steps=5000)
+production = result.log[result.log["step"] > 1000]
+```
+
+Here `max_dv` sets the initial width of each strain component. The proposal
+adapts for 100 attempts, so discard at least the first 1,000 steps. Use
+`adapt=False` to keep the width fixed.
+
+With `aimed=True`, the virial guides the trial volume and, if requested,
+the five shape components. The Gaussian proposal has initial standard
+deviation `max_dv`. During warmup each strain component learns its stiffness
+from changes in the strain force, including on rejected trials. The acceptance
+test includes the probability of proposing the reverse move. The driver
+computes the virial during MD and makes one extra force call at each trial,
+keeping its forces on acceptance. The random method needs an energy call
+per trial and a fresh force evaluation on acceptance. Compare independent
+volume samples per second when choosing between them.
+
+Both new modes reject strains whose Frobenius norm exceeds one and default
+to a warmup of 100 attempts. They require unconstrained atoms and no PLUMED
+or native bias. Standard isotropic random moves retain support for rigid
+molecular scaling and PLUMED.
+
 ## Logs and trajectories
 
 `result.atoms` holds the final positions and velocities, with a calculator holding the final energy and forces. Positions are not wrapped into the cell.
@@ -433,7 +470,7 @@ print(result.log["energy"], result.log["bias"])
 - **Logs and results.** The log's `energy` is the potential without the bias, the new `bias` column is the bias energy, and `conserved` includes both. `result.energy`, its forces and stress are those of the biased run; `result.bias` is the bias's part of `result.energy`.
 - **Example.** [`examples/water_metad_md.py`](https://github.com/SMTG-Bham/TurboMACE/blob/main/examples/water_metad_md.py) runs well-tempered METAD on eight water molecules in one batch.
 - **Cost.** On a B200 a bias adds about 0.7 ms per step at one structure (0.4 ms of it the lost speculation) and 0.8 ms at 32 structures. PLUMED runs on the host while the device computes the model's forces. On a CPU it is within a few percent ([benchmark](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/plumed-md-2026-12-16.md)).
-- **What is supported.** (See the [support table](../reference/configuration.md#what-each-driver-supports) for MD and PIMD side by side.) Independent structures under `NVE`, a thermostat, a continuous barostat (which reads the bias's virial; PLUMED gets the moving box at every step) or `MonteCarloBarostat` (its trial volumes include the bias, and PLUMED is calculated again at the accepted geometry before its update), fully periodic or isolated, at constant temperatures, on one device. Each structure keeps its own PLUMED context, so the run may split into several batches. A `Ramp` target temperature works with managed inputs without `METAD` (a static bias does not depend on the temperature).
+- **What is supported.** (See the [support table](../reference/configuration.md#what-each-driver-supports) for MD and PIMD side by side.) Independent structures under `NVE`, a thermostat, a continuous barostat (which reads the bias's virial; PLUMED gets the moving box at every step) or isotropic random `MonteCarloBarostat` (its trial volumes include the bias, and PLUMED is calculated again at the accepted geometry before its update), fully periodic or isolated, at constant temperatures, on one device. Each structure keeps its own PLUMED context, so the run may split into several batches. A `Ramp` target temperature works with managed inputs without `METAD` (a static bias does not depend on the temperature).
 - **What is refused, and why.** Each of these raises before PLUMED opens a file (#991):
   - **`METAD` or a passthrough input with a `Ramp` target temperature.** PLUMED takes kBT once, at setup (`setKbT`), and has no command to change it after `init`. Well-tempered `METAD` and OPES read it, so their bias would stay at the starting temperature while the thermostat follows the ramp.
   - **`domains=` and `MultiGPU`.** A structure split over ranks would need its positions gathered on one rank for PLUMED, and the bias forces and virial scattered back, at every step. Each structure's PLUMED context would also have to follow it across a `MultiGPU` split. Neither exists yet.
@@ -543,5 +580,82 @@ sample = sampler.run(alloy, temperature=300, blocks=5000, steps=4, surrogate=fit
 - **Fixed sites.** A swap exchanges the atomic numbers of two sites. The structure must carry no other per-atom data and no constraints, and temperatures must be positive. There are no MD blocks. Any callable of the occupation can serve as H.
 - **One observation per block.** `sample.energies` holds the model energy after each block, and `observe=` records your own observables.
 - **Measured, not recommended yet.** On 256-atom CuNi at 300 K on a B200 with MACE-OMAT-0 medium, `steps` = 1–4 gave about 1.3–3× serial's effective samples per second for the energy and the chemical order. The spread is the uncertainty of the autocorrelation times. Longer blocks lose acceptance as the shell surrogate's error adds up. See the [baseline](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/surrogate-swap-2026-12-15.md) (`turbomace bench surrogate-swap`).
+
+#### Separate decisions in large cells
+
+With a local TurboMACE model and a fitted `ShellSurrogate`, you can try several short
+blocks in the same model call. Set the region radius in Å.
+
+```python
+sample = sampler.run(alloy, temperature=600, blocks=5000, steps=4, surrogate=fit,
+                     region_radius=5.4, global_interval=10, local=True)
+```
+
+The sampler shuffles the candidate sphere centres independently of the elements.
+For a model with $L$ message-passing layers, sites from different spheres must be
+more than $2L$ graph edges apart, including across periodic boundaries.
+The sampler also excludes any pair edge of the surrogate between spheres.
+Each site energy can then change in response to at most one sphere. The correction
+uses each sphere's own sum of site energy changes, so one rejection leaves the
+other decisions intact. By default the model evaluates all site energies together.
+On the CPU, `local=True` instead updates the stored message sums of the affected sites.
+
+Each sphere gets exactly `steps` random site pairs. Like pairs, repeated sites and
+rejections count. Every tenth block by default uses the whole cell as one region
+so distant sites can exchange elements. Setting `global_interval=None` can leave
+parts of the cell at fixed composition. On a small cell only one sphere may fit.
+Monitor `sample.region_attempts`, `sample.region_proposals` (changed endpoints)
+and `sample.region_accepted`, and compare independent samples per second of
+chemical order and long-wavelength concentration as well as energy.
+
+## Adsorption in a fixed host
+
+`GrandCanonicalMonteCarlo` inserts, removes, translates and turns rigid molecules
+in a fully periodic cell at fixed temperature. Supply an isolated guest with
+unwrapped bonds. The run starts with an empty host.
+
+```python
+from ase.build import molecule
+from turbomace.md import GrandCanonicalMonteCarlo
+
+gas = GrandCanonicalMonteCarlo(model, molecule("CO2"), seed=17)
+direct = gas.run(host, temperature=300, pressure=1.0, blocks=5000)
+print(direct.counts[1000:, 0].mean())  # molecules per cell after an illustrative burn-in
+```
+
+To run an isotherm, use `pressure=[0.5, 1., 2.]` and optionally
+`exchange_interval=10`. All changed endpoints share one model batch per block.
+At each exchange the driver tries alternating pairs of neighbours in input
+order. For two pressures it tries the pair at every exchange. The columns of
+`counts` and `energies` stay with their pressures after exchanges.
+
+Pressure is in bar. For a nonideal reservoir, pass its fugacity in bar. The ideal
+activity times the cell volume is $pV/(k_B T)$. The driver subtracts the energy
+of an isolated guest per molecule in the acceptance test, using the same model
+unless you pass `gas_energy` in eV. Returned energies are absolute model energies.
+Check adsorption energies against a reference, including dispersion where needed.
+
+Fit a proposal on an independent set of random positions and orientations.
+Each element pair has a radial function for guest–host contacts and another
+for different guest molecules. The fit includes periodic images and downweights
+high-energy overlaps. The stored `fit.rmse` includes those overlaps without
+downweighting. Look at endpoint acceptance and loading decorrelation too.
+
+```python
+fit = gas.fit(host, samples=256, max_guests=2)
+sample = gas.run(host, temperature=300, pressure=[0.5, 1., 2.], blocks=5000,
+                 steps=8, surrogate=fit, exchange_interval=10)
+print(sample.counts[1000:].mean(axis=0), sample.accepted, sample.model_calls)
+```
+
+You can also pass a frozen `surrogate(xyz)` returning an interaction energy
+in eV. The argument has shape `(molecules, atoms_per_guest, 3)` in Å, including
+the empty array. With `steps=8`, for example, the driver makes eight cheap trials
+including null moves and rejections. It evaluates a changed endpoint once. The
+correction uses the change of model interaction energy minus the change of
+surrogate energy. The activity and insertion and deletion factors already enter
+the cheap trials. Hold the surrogate and the number of trials fixed during
+sampling. Check equilibration and correlation times of the loading. Insertion
+into dense phases can be extremely slow even with a good surrogate.
 
 See the [MD API](../reference/modules/md.rst) for every ensemble and option, and [Split independent structures across GPUs](multi-gpu.md) to spread structures over several GPUs.

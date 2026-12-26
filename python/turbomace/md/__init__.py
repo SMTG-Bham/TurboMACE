@@ -15,6 +15,7 @@ ASE's values to the last bit.
 
 from ..constraints import (Constraint, ExternalForce, FixAtoms, FixBondLengths, FixCartesian, FixCom, FixInternals, FixedLine,
                            FixedPlane, Hookean)
+from ._adsorption_pairs import AdsorptionPairFit
 from .barostats import Barostat, BerendsenBarostat, CRescale, LangevinPiston
 from .bias import MovingRestraint, NativeBias, Restraint, Wall
 from .component import Stage
@@ -25,6 +26,7 @@ from .ensembles import NPT, NVE, NVT, Ensemble, ensemble_from_dict
 from .exchange import ReplicaExchange
 from .expanded import MultiThermal, MultiThermalMultiBaric, OPESExpanded
 from .gle import GLE
+from .grand_canonical import GrandCanonicalMonteCarlo, GrandCanonicalResult
 from .hill_grid import GridMetadynamics
 from .hma import HMA
 from .hmr import StiffnessMasses, repartition_masses, stiffness_masses
@@ -44,6 +46,7 @@ __all__ = [
     "AdaptiveQTB", "Andersen", "Barostat", "Berendsen", "BerendsenBarostat", "Bussi", "checkpoint_ensemble",
     "Constraint", "Contour", "ContourExploration", "CRescale", "Ensemble", "ensemble_from_dict", "ExternalForce",
     "FixAtoms", "FixBondLengths", "FixCartesian", "FixCom", "FixedLine", "FixedPlane", "FixInternals", "GJF", "GLE",
+    "AdsorptionPairFit", "GrandCanonicalMonteCarlo", "GrandCanonicalResult",
     "GridMetadynamics", "HMA", "Hookean", "IsotropicMTK", "Langevin", "LangevinPiston", "LOG_DTYPE", "MaskedMTK", "MD",
     "MDFrame", "MDResult", "MDStats", "Melchionna", "MelchionnaThermostat", "Metadynamics", "MonteCarloBarostat",
     "MovingRestraint", "MTK", "MultiThermal", "MultiThermalMultiBaric", "NativeBias", "NoseHooverChain", "NPT", "NVE",

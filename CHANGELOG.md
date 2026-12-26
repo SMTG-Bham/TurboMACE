@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Add `GrandCanonicalMonteCarlo` for rigid guests in fixed periodic hosts with optional corrected blocks of cheap trials (#1102).
+
+- `SurrogateSwapMonteCarlo.run(region_radius=...)` accepts independent regions in one evaluation, with optional CPU message updates and whole-cell mixing (#1099, #1059).
+
+- Add virial-guided Monte Carlo cell moves with `aimed=True`. Learn the
+  stiffness during equilibration and reuse forces on accepted trials (#1100).
+
+- Sample the six strains of a solid with `MonteCarloBarostat(anisotropic=True)`.
+  `adapt_moves` limits adaptation to the specified number of trials (#1100).
+
 - Solve small connected sets of fixed bonds together for SHAKE and RATTLE.
   Long chains and unsuccessful solves keep the iterative sweep path (#1085).
 
