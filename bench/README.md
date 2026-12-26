@@ -730,6 +730,18 @@ row reports the unlike count's means over both halves of its chains. `--retime O
 keeping a previous run's chains. The [19 December baseline](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/surrogate-swap-2048-2026-12-19-b200.md) has
 the equilibrium measurement at 2,048 atoms.
 
+Use `--batch-chains --chains 4` to sample four independent chains together and
+time each method with both one and four walkers. `seconds_per_block` divides
+elapsed time by the total number of blocks across walkers. The two widths share
+the measured autocorrelations. `--equilibrate N --independent` starts each chain
+from its own preliminary run. Check the split R-hat values for energy, first-shell
+chemical order and the longest concentration wave. Drift between halves or starts
+can give short within-chain autocorrelation times despite poor mixing.
+The reported mean errors take the larger of the autocorrelation estimate and
+the scatter of chain means. The rate errors propagate uncertainty in the
+autocorrelation time only. `break_even_s_*` includes the fit and is null when
+the arm never catches up with one serial walker on the point estimates.
+
 ## Readout ridge fits
 
 `turbomace bench readout-ridge MODEL.tmace DATA_DIR` reruns the held-out experiment of #803 on rMD17 molecules. It

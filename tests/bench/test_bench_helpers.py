@@ -657,3 +657,37 @@ def test_rmd17_matrix_optimizer_search_and_held_out_evaluation(tmp_path, monkeyp
     assert 0. < bench._lr_factor(160, 160, 8) < .001
     with pytest.raises(SystemExit):
         bench.main(args + ["--warmup", "2"])
+
+
+def test_swap_batch_statistics_and_setup_cost(capsys):
+    import numpy as np
+
+    from bench import surrogate_swap as bench
+    from md.test_md_surrogate_swap import Toy
+    from turbomace.md import SurrogateSwapMonteCarlo
+
+    mc = SurrogateSwapMonteCarlo(Toy())
+    at = bench.structure(1)
+    kw = dict(temperature=2000., blocks=128, chains=3, counter=bench.observer(at))
+    for k, h in [(1, bench.Zero()), (4, mc.fit(at, samples=10))]:
+        a = bench.chains_of(mc, at, k, h, **kw)
+        b = bench.chains_of(mc, at, k, h, batched=True, **kw)
+        for key in a:
+            np.testing.assert_equal(a[key], b[key])
+        assert bench.seconds_per_block(mc, at, k, h, 600, 3, walkers=2) > 0
+    assert bench.seconds_per_attempt(mc.model, at, 600, 4, walkers=2) > 0
+    separated = np.random.default_rng(10).normal(size=(3, 400))
+    assert bench.split_rhat(separated) == pytest.approx(1., abs=.01)
+    separated[2] += 5.
+    assert bench.split_rhat(separated) > 2.
+    assert np.isnan(bench.split_rhat(np.ones((2, 40))))
+    assert np.isnan(bench.split_rhat(np.ones((2, 2))))
+    a.update(tau_energy=2., tau_energy_error=.5, tau_unlike=3., tau_wave=2.)
+    base = dict(a, method="serial", k=1, seconds_per_block=1., fit_seconds=0.)
+    faster = dict(base, method="surrogate", k=4, seconds_per_block=.5, fit_seconds=4., tau_unlike=8.)
+    group = bench._finish([base, faster], len(at))
+    assert group[1]["gain_energy"] == 2.
+    assert group[1]["ess_per_second_error_energy"] == .25
+    assert group[1]["break_even_s_energy"] == 8.
+    assert group[1]["break_even_s_unlike"] is None
+    assert "surrogate" in capsys.readouterr().out
