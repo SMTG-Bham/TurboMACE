@@ -16,7 +16,7 @@ print(out["energy"], out["forces"].shape)
 
 By default, host calls build neighbour lists on CPU and finish device work before returning. Geometry and outputs are float64 at both feature precisions. `max_atoms` bounds batches of independent structures. A typed allocation failure can trigger a smaller batch. An individual structure must still fit.
 
-The ASE calculator, host-driven ASE MD and optimisation, [Vibrations, phonons and thermochemistry](vibrations.md) and [Split independent structures across GPUs](multi-gpu.md) inference can use this route. An explicit D2, D3 or D4 correction runs on the host. TurboMACE's native MD, relaxation and PIMD drivers, torch-sim, LAMMPS and domain decomposition have no HIP path. See [Capability matrix](../reference/capabilities.md) for model coverage.
+The ASE calculator, host-driven ASE MD and optimisation, [Vibrations, phonons and thermochemistry](vibrations.md) and [Split independent structures across GPUs](multi-gpu.md) inference can use this route. An explicit D2, D3 or D4 correction runs on the host. TurboMACE's native MD, relaxation and PIMD drivers, LAMMPS and domain decomposition have no HIP path. See [Capability matrix](../reference/capabilities.md) for model coverage.
 
 ## Check an experimental MACE-POLAR model
 
@@ -120,6 +120,41 @@ atoms per second, process peak RSS and PyTorch device allocator readings.
 the start of the timed block, including returned tensors. Other allocators
 and driver workspaces need a separate device profiler. RSS includes setup
 and excludes the subsequent reference run.
+
+## Run a torch-sim state on ROCm
+
+Set `TM_HIP_TORCHSIM=1` before loading the experimental adapter. Install
+a compatible ROCm PyTorch first, followed by the `torchsim` extra.
+Use a single-head short-range program without dispersion. Model device
+`hip:0` maps to the ROCm PyTorch device `cuda:0`.
+
+```python
+import torch
+import torch_sim as ts
+from turbomace.torchsim import TorchSimModel
+
+adapter = TorchSimModel("model.tmace", device="hip:0", skin=0.5)
+state = ts.io.atoms_to_state(structures, device=adapter.device, dtype=torch.float64)
+result = adapter(state)
+```
+
+Positions, cells, atomic numbers and system indices must be on the model's
+card. Rebuilds use the built-in HIP search and retain compact integer
+images on that card. A cached forward checks one skin predicate on the
+host, reuses the graph under safe strain and reads current feature values.
+Topology setup can move metadata and feature validation reads scalars.
+Outputs include energy, optional forces, stress and per-atom energy.
+Use a single ordered caller stream. Custom lists, per-atom stress,
+multi-head selection and polar models are outside this path.
+
+For hardware qualification run
+`python -m pytest -m hip tests/backends/hip/test_hip_torchsim.py tests/qualification/test_torchsim_skin.py`.
+This includes changing charge, cell and species, strided cell views,
+autobatched NPT and cell-filter FIRE. Set `TM_TORCHSIM_QUAL_MODEL` to
+a trusted water program for the longer trajectory. Compare
+`python -m bench.hip --scopes torchsim --batch 8 --output cached.json`
+with the same command using `--no-cache --output rebuilt.json`.
+The timed workload repeats a fixed state and excludes integration.
 
 ## Build graph indices on the device
 

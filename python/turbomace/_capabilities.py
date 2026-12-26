@@ -276,8 +276,8 @@ FEATURES = (
              metal=_c("yes"))),
     dict(id="torchsim", group="frontends", label="torch-sim model", cells=dict(
         cpu=_c("yes"), cuda=_c("yes"),
-        hip=_c("no", "`NotImplementedError`", _src("python/turbomace/torchsim.py",
-                                                    "the HIP backend does not support TorchSimModel yet")),
+        hip=_c("partial", "experimental `TM_HIP_TORCHSIM=1` with ROCm PyTorch and a single short-range head",
+               _src("python/turbomace/torchsim.py", 'require_opt_in("TM_HIP_TORCHSIM"')),
         metal=_c("yes", "`mps` tensors in fp32; the neighbour list is built on the host"))),
     dict(id="lammps", group="frontends", label="LAMMPS `pair_style turbomace`", cells=dict(
         cpu=_c("yes", "polar models with `charge`, `spin` and `efield` keywords and MACELES models: fully periodic "

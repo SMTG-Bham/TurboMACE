@@ -68,7 +68,9 @@ class TorchSimModel(ModelInterface):
         Device of the torch-sim state. For a model given as a path it is also the device the
         model is loaded on (``"mps"``: the Metal device, in float32 unless ``precision`` says
         otherwise); a loaded model must be on it (``"cuda"`` matches any CUDA device). Defaults to
-        the model's device.
+        the model's device. With ``TM_HIP_TORCHSIM=1``, use ``"hip:N"`` for the model
+        and ROCm PyTorch's ``"cuda:N"`` for state tensors. Both names resolve to the
+        same card in a ROCm PyTorch process.
     dtype : torch.dtype, optional
         Floating dtype of the returned energy, forces and stress (default ``torch.float64``).
         Use ``torch.float32`` on Metal. On CPU and CUDA, the loaded model sets the calculation precision.
@@ -98,7 +100,8 @@ class TorchSimModel(ModelInterface):
         Select the neighbour list by the ASE calculator's names instead: ``"native"`` (C++ on the
         host), ``"vesin"`` or ``"cuda"`` (the GPU cell list; CUDA models only); see
         :func:`~turbomace.neighbors.torchsim_neighbor_list`. The default, as in the ASE calculator, is
-        ``"cuda"`` on a CUDA model and ``"native"`` otherwise. Not together with ``neighbor_list_fn``.
+        ``"cuda"`` on a CUDA model, ``"hip"`` on HIP and ``"native"`` otherwise.
+        HIP requires its built-in search. Use only one of ``neighbor_backend`` and ``neighbor_list_fn``.
     per_atom_energies : bool, optional
         Also return per-atom energies as ``"energies"`` (default ``False``). torch-sim's name, as in its pair
         potential models.
@@ -140,7 +143,8 @@ class TorchSimModel(ModelInterface):
         ``neighbor_list_fn``, for a structure periodic in some directions only whose cell is singular (ASE's slab cell
         ``[a, b, 0]``): that list gave wrong pairs for it.
     NotImplementedError
-        If a HIP device or a HIP model is supplied.
+        For HIP without opt-in or a compatible extension, or for unsupported HIP options.
+        HIP requires a single-head short-range model without dispersion or per-atom stresses.
     TypeError
         If ``model`` is not a TurboMACE model or a path (``SumModel``, ``Electrostatics`` and ``MultiGPU`` run in
         ``MD`` and ``Relaxation``, not in this adapter).

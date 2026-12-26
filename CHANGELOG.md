@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add experimental ROCm torch-sim forward evaluation with compact device image lists, live feature updates and skin reuse. Set `TM_HIP_TORCHSIM=1` to opt in (#255).
+
 - Add experimental ROCm tensor neighbour search and an explicit HIP backend for ASE skin lists. The host list remains the ASE default on AMD (#253).
 
 - Enable experimental stable hipCUB graph construction from explicit edge arrays with an opt-in minimum edge count. Add a host array oracle, workspace metrics and a benchmark that verifies timed rebuild counts (#250).
