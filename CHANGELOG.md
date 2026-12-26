@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add optional AMD small-row linear kernels and a benchmark comparing their timing and dispatch with hipBLAS. The separate HIP event profile now records GEMM shapes and bias launches (#212, #223).
+
 - Add opt-in HIPRTC convolution and per-edge gradient storage with a memory limit. Compare generic, generated, partitioned and buffered paths with `bench.hip --conv`. AMD execution and performance qualification are pending. (#224, #225, #237, #240)
 
 - Add opt-in HIPRTC symmetric contractions with bounded DFS partitions, optional two-node coefficient reuse and checks for the kernels actually used during a benchmark. AMD device qualification is pending (#226, #239).

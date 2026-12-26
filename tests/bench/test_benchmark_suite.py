@@ -896,3 +896,47 @@ def test_conv_comparison_verifies_each_launch_and_gradient_buffer(hip_report, mo
     if mode == "unsplit":
         with pytest.raises(ValueError, match="parts"):
             suite._conv_delta(mode, before, {**after, "hip_conv_recv_parts": 3}, 6)
+
+
+def test_linear_comparison_checks_dispatch_and_controls(hip_report):
+    candidate = deepcopy(hip_report)
+    for report, rows in ((hip_report, 0), (candidate, 64)):
+        item, = report["results"]
+        item["accuracy"]["repeat_bitwise_equal"] = True
+        runtime = item["provenance"]["runtime"]
+        runtime["hip_switches"] = {"TM_HIP_EXPERIMENTAL_GRAPH": "0", "TM_HIP_LINEAR_ROWS": str(rows),
+                                   "TM_BENCH_HIP_LINEAR": "1", "TM_HIP_SENDER": "block"}
+        before = dict(hip_linear_forward=1, hip_linear_backward=2, hip_linear_products=4, hip_linear_fallbacks=1)
+        after = {**before, "hip_linear_requested": rows, "hip_linear_rows": rows}
+        if rows:
+            after.update(hip_linear_forward=13, hip_linear_backward=8, hip_linear_products=40, hip_linear_fallbacks=7)
+        item["memory"]["hip_engine_memory_report"] = after
+        item["memory"]["hip_timed_linear"] = suite._linear_delta(rows, before, after, 6, True)
+
+    def compare():
+        return suite.compare_reports(hip_report, candidate, compare_hip_linear=True)
+
+    assert suite.compare_reports(hip_report, candidate)["status"] == "incomparable"
+    assert compare()["status"] == "pass"
+    assert compare()["comparisons"][0]["candidate_linear"]["counts"]["hip_linear_products"] == 36
+    assert suite.compare_reports(candidate, hip_report, compare_hip_linear=True)["status"] == "incomparable"
+    with pytest.raises(ValueError, match="one HIP policy"):
+        suite.compare_reports(hip_report, candidate, compare_hip_linear=True, compare_hip_replay=True)
+    item["timing"]["median_seconds"] = 1.031
+    assert compare()["status"] == "fail"
+    for mapping, field, change in ((runtime, "hip_extension_sha256", "rebuilt"),
+                                   (runtime["hip_switches"], "TM_HIP_SENDER", "wave"),
+                                   (runtime["hip_switches"], "TM_HIP_EXPERIMENTAL_GRAPH", "1"),
+                                   (item["accuracy"], "repeat_bitwise_equal", False),
+                                   (item["memory"]["hip_timed_linear"], "calls", 5),
+                                   (after, "hip_linear_forward", 6), (after, "hip_linear_products", 19),
+                                   (after, "hip_linear_backward", 7), (after, "hip_linear_fallbacks", 0),
+                                   (after, "hip_linear_requested", 0), (after, "hip_linear_rows", 0)):
+        original = mapping[field]
+        mapping[field] = change
+        assert compare()["status"] == "incomparable", field
+        mapping[field] = original
+    forward = {**after, "hip_linear_backward": 2}
+    assert suite._linear_delta(64, before, forward, 6, False)["counts"]["hip_linear_backward"] == 0
+    with pytest.raises(ValueError, match="dispatch"):
+        suite._linear_delta(0, before, {**after, "hip_linear_requested": 0, "hip_linear_rows": 0}, 6, True)

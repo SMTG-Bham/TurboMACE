@@ -43,6 +43,7 @@ def test_bench_hip_profiles_only_after_timing(monkeypatch, tmp_path, mismatch):
 
     def worker(case, env, timeout, *, hip_events=0, **kwargs):
         runs.append((hip_events, env.get("TM_PROFILE")))
+        assert env["TM_BENCH_HIP_LINEAR"] == "1" and env["TM_HIP_LINEAR_ROWS"] == "32"
         assert env["TM_HIP_SENDER"] == "wave" and env["TM_BENCH_HIP_CHUNK_ROWS"] == "7"
         assert env["TM_HIP_RTC_SYMCON"] == "1" and env["TM_HIP_SYMCON_NODES"] == "2"
         assert env["TM_HIP_RTC_CONV_FWD"] == env["TM_HIP_RTC_CONV_RECV"] == "1"
@@ -62,7 +63,7 @@ def test_bench_hip_profiles_only_after_timing(monkeypatch, tmp_path, mismatch):
     monkeypatch.setattr(suite, "_source_metadata", lambda: {})
     status = hip.main(["--precisions", "fp64", "--radials", "exact", "--repeats", "1", "--event-calls", "1",
                        "--sender", "wave", "--sender-chunk-rows", "7", "--symcon", "pair",
-                       "--conv", "both", "--output", str(report)])
+                       "--conv", "both", "--linear-rows", "32", "--output", str(report)])
     assert runs == [(0, None), (1, "1")]
     row, = json.loads(report.read_text())["results"]
     assert row["timing"]["median_seconds"] == .25

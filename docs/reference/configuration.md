@@ -1034,6 +1034,7 @@ transposed products and exclude tiling, halos, alchemy, repeated weights and che
 | `TM_SYMCON_JIT_PART`, `TM_SYMCON_JIT_MAX` | Limit walk nodes plus pairs per part and per operation. HIP defaults to 128 per part (64 with paired nodes), 20,000 overall. |
 | `TM_HIP_RTC_LIBRARY` | Absolute path to the required HIPRTC provider. |
 | `TM_HIP_RTC_CACHE` | Absolute persistent-cache directory. Unset for in-memory preparation only. |
+| `TM_HIP_LINEAR_ROWS` | Try [grouped small linear maps](../guide/hip-runtime-preparation.md#compare-grouped-linear-maps) up to this many rows per product. Default 0 for hipBLAS. |
 | `TM_HIP_SENDER=wave` | Experimental convolution sender with one channel slab per physical wave. Default `block`. Select before loading. |
 | `TM_HIP_DOMAINS=1` | Try [distributed ROCm inference](../guide/hip.md#test-multiple-rocm-ranks) on short-range models with synchronous Gloo host staging. Also enable `TM_HIP_SIMULATION=1` for [distributed MD and relaxation](../guide/hip.md#run-simulations-across-rocm-ranks). |
 | `TM_HIP_PIMD=1` | Try the [single-device path-integral sampler](../guide/hip-runtime-preparation.md#check-batched-bead-forces) on ROCm. |
