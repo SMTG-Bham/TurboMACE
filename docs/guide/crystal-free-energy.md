@@ -82,11 +82,18 @@ The stochastic self-consistent harmonic approximation (SSCHA) finds the harmonic
 ```python
 from turbomace.sscha import sscha
 
-result = sscha(reference, model, temperature=300, population=128, run_dir="phase-I-sscha")
+result = sscha(reference, model, temperature=300, population=128, iterations=20,
+               average=True, run_dir="phase-I-sscha")
 if not result.converged:
     raise RuntimeError("SSCHA did not converge")
 print(result.free_energy, result.error)  # eV per supercell
 auxiliary = result.auxiliary  # a HarmonicCrystal with the self-consistent force constants
 ```
+
+With `average=True`, each population contains opposite displacements in pairs. Use an even size of at least four. A run of 20 iterations with 128 configurations evaluates 20 fresh populations and one final population, or 2,688 configurations, unless the starting crystal is already stationary to roundoff. The trial averages the undamped proposals from iterations 11–20. All ten of those populations and the final one contribute to the reported free energy and stress, weighted by the ratio of the final Gaussian density to the mixture density. The error estimates combine the two members of each pair before measuring scatter.
+
+Check `result.pooled_samples` against the 1,408 configurations used in that estimate. A low effective count indicates little overlap. The convergence check allows two standard errors of the averaged proposals above each tolerance. Inspect `result.centroid_error` (Å) and `result.curvature_error` (relative) to see how well the update is resolved. Repeat with another seed and a fresh directory to check the remaining scatter of the fitted crystal. Increase the population if the noise is too large.
+
+The default `average=False` can save model evaluations by reusing a population while it overlaps the current trial. Its error estimate uses only a fresh final population. Use a separate `run_dir` for each mode.
 
 `population` is the number of configurations per iteration. `temperature=0` gives the quantum ground state. `symprec` (Å) enforces the starting space group. `stress=True` also returns the stress. `relax_sscha_volume` finds the volume at a target pressure at fixed cell shape, and `relax_sscha_cell` relaxes all six cell strains. Both are in `turbomace.sscha`, with pressures in GPa. See the [SSCHA API](../reference/modules/sscha.rst).

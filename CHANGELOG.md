@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add `sscha(..., average=True)` for opposite displacements, averaging late trial
+  crystals and estimating energy and stress from the pooled populations. The default
+  retains sample reuse and existing checkpoints (#1090).
+
 - Speed up polar phonon bands and densities of states by balancing the Ewald sum in the
   dielectric metric and reusing image blocks across wavevectors (#1086).
 

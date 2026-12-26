@@ -29,6 +29,10 @@ class SSCHAResult:
     in eV/Å², and squared frequencies in internal units. These are the auxiliary phonons. If requested,
     `stress` and `stress_error` are symmetric Cartesian tensors in eV/Å³ using tension-positive ASE stress.
     `pressure_error` (GPa) uses the trace of each sample and includes correlations between diagonal elements.
+    With `average=True`, `pooled_samples` is the final Kish count of configurations before pairing.
+    `centroid_error` (Å) and `curvature_error` (relative) estimate the sampling noise of the averaged
+    proposals using the same norms as the residuals. The free-energy error measures sampling within
+    the fitted trial. Check independent seeds for the remaining uncertainty in the trial itself.
     """
 
     free_energy: float
@@ -42,6 +46,9 @@ class SSCHAResult:
     stress: np.ndarray | None = None
     stress_error: np.ndarray | None = None
     pressure_error: float | None = None
+    pooled_samples: float | None = None
+    centroid_error: float | None = None
+    curvature_error: float | None = None
 
 
 def _thermal(D, kt):
@@ -62,6 +69,74 @@ def _weights(log_ratio):
     w = np.exp(log_ratio - log_ratio.max())
     w /= w.sum()
     return w, 1.0 / (w @ w)
+
+
+@dataclass
+class _Population:
+    """Samples together with the Gaussian that generated them."""
+
+    centre: np.ndarray
+    modes: np.ndarray
+    variance: np.ndarray
+    z: np.ndarray
+    energy: np.ndarray
+    force: np.ndarray
+    norm: np.ndarray
+    stress: np.ndarray | None
+
+    def log_density(self, z):
+        squared = (((z - self.centre) @ self.modes)**2 / self.variance).sum(1)
+        return -0.5 * (squared + np.log(self.variance).sum())  # common normalisation cancels
+
+
+def _pool(populations, basis, cart, volume):
+    """Balance-heuristic weights for the final Gaussian and stress about its centroid."""
+    final = populations[-1]
+    z = np.concatenate([p.z for p in populations])
+    energy = np.concatenate([p.energy for p in populations])
+    force = np.concatenate([p.force for p in populations])
+    target = final.log_density(z)
+    denominator = np.log(len(final.z)) + target
+    for p in populations[:-1]:
+        denominator = np.logaddexp(denominator, np.log(len(p.z)) + p.log_density(z))
+    weights, ess = _weights(target - denominator)
+    tensors = None
+    if final.stress is not None:
+        corrected = []
+        for p in populations:
+            # Saved stress holds displacements relative to p.centre fixed. The final reference
+            # differs by a constant displacement with zero mass-weighted sum. The omitted
+            # translational force therefore makes no contribution to this change of virial.
+            shift = ((p.centre - final.centre) @ cart).reshape(-1, 3)
+            forces = (p.force @ basis.T).reshape(len(p.z), -1, 3)
+            delta = np.einsum("pia,ib->pab", forces, shift) / volume
+            corrected.append(p.stress + 0.5 * (delta + delta.transpose(0, 2, 1)))
+        tensors = np.concatenate(corrected)
+    return z, energy, force, tensors, weights, float(ess)
+
+
+def _paired_statistics(values, weights, population):
+    """Self-normalized estimate with one independent contribution per opposite pair."""
+    mean = np.tensordot(weights, values, axes=1)
+    shape = values.shape[1:]
+    part = weights.reshape((-1,) + (1,) * len(shape)) * (values - mean)
+    pairs = part.reshape(-1, 2, population // 2, *shape).sum(1).reshape(-1, *shape)
+    n = len(pairs)
+    return mean, np.sqrt((pairs**2).sum(0) * n / (n - 1))
+
+
+def _update(z, force, weights, y, D, U, var, ops):
+    """Undamped centroid and curvature steps, with the harmonic force as control variate."""
+    u = z - y
+    residual_force = force + u @ D
+    force_mean = weights @ residual_force
+    inv_cov = (U / var) @ U.T
+    change = -(residual_force * weights[:, None]).T @ u @ inv_cov
+    change = 0.5 * (change + change.T)
+    if ops:
+        force_mean = sum(O @ force_mean for O in ops) / len(ops)
+        change = sum(O @ change @ O.T for O in ops) / len(ops)
+    return np.linalg.solve(D, force_mean), change
 
 
 def _symmetries(ref, B, symprec):
@@ -85,15 +160,25 @@ def _symmetries(ref, B, symprec):
 
 def sscha(reference, model, temperature=300., *, population=128, iterations=20, mixing=0.4,
           centroid_tol=1e-3, curvature_tol=0.02, reuse_fraction=0.6, symprec=None,
-          seed=0, run_dir=None, max_atoms=None, stress=False):
+          seed=0, run_dir=None, max_atoms=None, stress=False, average=False):
     """Optimize the quantum Gaussian distribution at fixed cell by damped self-consistency.
 
-    `reference` is a HarmonicCrystal. Each fresh population is a batch of `population` independent
-    supercells drawn with Philox. Reuse the latest population with Gaussian likelihood ratios while the
-    effective population fraction is at least `reuse_fraction`. The harmonic force is a control variate
-    for both gradients. `mixing` controls the damped centroid and force-constant updates. Stop when both
-    residuals fall below their tolerances or the iteration limit is reached. For an optimized trial, report
-    its energy and error on an independent population. At 0 K the trial is the harmonic ground state.
+    `reference` is a HarmonicCrystal. The harmonic force is a control variate for both gradients.
+    `mixing` controls the damped centroid and force-constant updates. At 0 K the trial is the harmonic
+    ground state. By default each fresh population is a batch of `population` independent supercells
+    drawn with Philox. Reuse it while the effective population fraction is at least `reuse_fraction`.
+    Stop at the requested residual tolerances or the iteration limit and evaluate the energy and
+    error on an independent population.
+
+    For lower sampling error, `average=True` draws fresh opposite pairs every iteration (even
+    `population` of at least four, `reuse_fraction` ignored). Use the full iteration budget unless
+    the initial trial is already stationary to roundoff. Average undamped proposals over the second
+    half, then reweight all those samples and a final fresh population to the averaged Gaussian.
+    Free energy and stress errors use the independent pairs. Check each pooled residual against its
+    tolerance plus two standard errors of the corresponding proposal mean. Increase `population`
+    and compare seeds to resolve smaller shifts. An unstable average is rejected and the last stable
+    trial is returned with `converged=False`.
+
     `run_dir` retains each completed population,
     allowing deterministic replay after interruption. `symprec` (Å) optionally enforces the starting
     space group's isotope-preserving operations using ASE and spglib. The starting force constants must
@@ -112,6 +197,10 @@ def sscha(reference, model, temperature=300., *, population=128, iterations=20, 
     population, iterations = count("population", population), count("iterations", iterations)
     if population < 2:
         raise ValueError("population must be at least two to estimate an error")
+    if not isinstance(average, (bool, np.bool_)):
+        raise TypeError("average must be a boolean")
+    if average and (population < 4 or population % 2):
+        raise ValueError("average=True requires an even population of at least four")
     if not isinstance(stress, (bool, np.bool_)):
         raise TypeError("stress must be a boolean")
     if isinstance(seed, (bool, np.bool_)) or not isinstance(seed, (int, np.integer)) or seed < 0:
@@ -129,6 +218,7 @@ def sscha(reference, model, temperature=300., *, population=128, iterations=20, 
     y = np.zeros(len(D))
     x0 = ref.atoms.positions.ravel()
     cart = B.T / ref.sqrt_mass
+    basis = ref.sqrt_mass[:, None] * B
     translation = 0.
     if kt > 0:
         translation = -kt * (np.log(ref.atoms.get_volume()) +
@@ -142,11 +232,13 @@ def sscha(reference, model, temperature=300., *, population=128, iterations=20, 
                              model=model_identity(tm),
                              temperature=temperature, population=population, mixing=mixing, reuse_fraction=reuse_fraction,
                              centroid_tol=centroid_tol, curvature_tol=curvature_tol, seed=seed, symprec=symprec,
-                             max_atoms=max_atoms))
+                             max_atoms=max_atoms, average=True if average else None))
 
     def draw(stream, U, variance, need_stress=False):
         rng = np.random.Generator(np.random.Philox(np.random.SeedSequence([seed, stream])))
-        normal = rng.standard_normal((population, len(y)))
+        normal = rng.standard_normal((population // 2 if average else population, len(y)))
+        if average:
+            normal = np.concatenate((normal, -normal))
         z = y + (normal * np.sqrt(variance)) @ U.T
         path = root / f"population-{stream}.npz" if root else None
         if path is not None and path.exists():
@@ -155,7 +247,8 @@ def sscha(reference, model, temperature=300., *, population=128, iterations=20, 
                     raise ValueError(f"SSCHA population in {path} differs from the trial distribution")
                 if not need_stress or "stress" in saved:
                     tensors = saved["stress"] if need_stress else None
-                    return z, saved["energy"], saved["forces"], (normal**2).sum(1), tensors
+                    return _Population(y.copy(), U, variance, z, saved["energy"], saved["forces"],
+                                       (normal**2).sum(1), tensors)
         X = (x0 + z @ cart).reshape(population, -1, 3)
         out = _evaluate(tm, ref.atoms, X, m, max_atoms, strain=need_stress)
         energy, forces = out[:2]
@@ -176,35 +269,46 @@ def sscha(reference, model, temperature=300., *, population=128, iterations=20, 
             arrays["stress"] = tensors
         if path is not None:
             _atomic_write(path, lambda stream: np.savez(stream, **arrays))
-        return z, energy, force, (normal**2).sum(1), tensors
+        return _Population(y.copy(), U, variance, z, energy, force, (normal**2).sum(1), tensors)
+
+    def displacements(step):
+        return np.linalg.norm((step @ cart).reshape(-1, 3), axis=1)
 
     samples = None
     history = []
+    later = []
+    # Keep running proposal means and sums of squared deviations. Only the generating
+    # Gaussians and their samples are needed individually for the final reweighting.
+    y_mean = D_mean = 0.
+    centre_spread = curve_spread = 0.
+    atom_error = 0.
+    centre_error = curve_error = pooled_samples = None
     for it in range(iterations):
         w2, U, var, vibrational = _thermal(D, kt)
-        if samples is not None:
-            z, energy, force, old_norm, _ = samples
-            norm = (((z - y) @ U)**2 / var).sum(1)
-            weights, ess = _weights(0.5 * (old_norm - norm))
-        if samples is None or ess < reuse_fraction * population:
-            samples = draw(2 * it, U, var)
-            z, energy, force, _, _ = samples
+        collect = average and it >= iterations // 2
+        if samples is not None and not average:
+            norm = (((samples.z - y) @ U)**2 / var).sum(1)
+            weights, ess = _weights(0.5 * (samples.norm - norm))
+        if average or samples is None or ess < reuse_fraction * population:
+            samples = draw(2 * it, U, var, need_stress=stress and collect)
             weights, ess = np.full(population, 1.0 / population), float(population)
         history.append(ess)
-        u = z - y
-        residual_force = force + u @ D
-        force_mean = weights @ residual_force
-        inv_cov = (U / var) @ U.T
-        change = -(residual_force * weights[:, None]).T @ u @ inv_cov
-        change = 0.5 * (change + change.T)
-        if ops:
-            force_mean = sum(O @ force_mean for O in ops) / len(ops)
-            change = sum(O @ change @ O.T for O in ops) / len(ops)
-        dy = np.linalg.solve(D, force_mean)
-        centre_res = float(np.linalg.norm((dy @ cart).reshape(-1, 3), axis=1).max())
+        dy, change = _update(samples.z, samples.force, weights, y, D, U, var, ops)
+        centre_res = float(displacements(dy).max())
         curve_res = float(np.linalg.norm(change) / np.linalg.norm(D))
         converged = centre_res <= centroid_tol and curve_res <= curvature_tol
-        if converged or it + 1 == iterations:
+        if average:
+            if it == 0 and converged and max(centre_res, curve_res) < 1.e-13:
+                break
+            if collect:
+                later.append(samples)
+                n = len(later)
+                delta_y, delta_D = y + dy - y_mean, D + change - D_mean
+                y_mean = y_mean + delta_y / n
+                D_mean = D_mean + delta_D / n
+                centre_spread += ((n - 1) / n) * displacements(delta_y)**2
+                curve_spread += ((n - 1) / n) * np.linalg.norm(delta_D)**2
+        if (converged and not average) or it + 1 == iterations:
             break
         # Bound the damping so that the new trial retains at least half the old curvature in every direction.
         whiten = (U / np.sqrt(w2)) @ U.T
@@ -213,26 +317,57 @@ def sscha(reference, model, temperature=300., *, population=128, iterations=20, 
         y += damping * dy
         D += damping * change
 
+    stable = True
+    if later:
+        n = len(later)
+        stable = np.linalg.eigvalsh(D_mean)[0] > 0
+        if stable:
+            y, D = y_mean, D_mean
+            w2, U, var, vibrational = _thermal(D, kt)
+        if n > 1:
+            atom_error = np.sqrt(centre_spread / (n * (n - 1)))
+            centre_error = float(atom_error.max())
+            curve_error = float(np.sqrt(curve_spread / (n * (n - 1))) / np.linalg.norm(D))
+
     # Even first-iteration convergence uses the sampled residuals to decide whether to accept the trial.
-    z, energy, _, _, tensors = draw(2 * it + 1, U, var, need_stress=stress)
+    final = draw(2 * it + 1, U, var, need_stress=stress)
+    if average:
+        later.append(final)
+        z, energy, force, tensors, weights, pooled_samples = _pool(later, basis, cart, ref.atoms.get_volume())
+        dy, change = _update(z, force, weights, y, D, U, var, ops)
+        shifts = displacements(dy)
+        centre_res = float(shifts.max())
+        curve_res = float(np.linalg.norm(change) / np.linalg.norm(D))
+        converged = bool(stable and np.all(shifts <= centroid_tol + 2 * atom_error)
+                         and curve_res <= curvature_tol + 2 * (curve_error or 0.))
+    else:
+        z, energy, tensors = final.z, final.energy, final.stress
     u = z - y
     residual = energy - 0.5 * (u * (u @ D)).sum(1)
-    free_energy = float(translation + vibrational + residual.mean())
-    error = float(residual.std(ddof=1) / np.sqrt(population))
+    tensor = tensor_error = pressure_error = None
+    if average:
+        mean, error = _paired_statistics(residual, weights, population)
+        if stress:
+            tensor, tensor_error = _paired_statistics(tensors, weights, population)
+            trace = tensors.trace(axis1=1, axis2=2)
+            pressure_error = float(_paired_statistics(trace, weights, population)[1] / (3 * units.GPa))
+    else:
+        mean, error = residual.mean(), residual.std(ddof=1) / np.sqrt(population)
+        if stress:
+            tensor, tensor_error = tensors.mean(0), tensors.std(0, ddof=1) / np.sqrt(population)
+            pressure_error = float(tensors.trace(axis1=1, axis2=2).std(ddof=1) / (3 * units.GPa * np.sqrt(population)))
+    free_energy = float(translation + vibrational + mean)
     at = ref.atoms.copy()
     at.set_positions((x0 + y @ cart).reshape(-1, 3), apply_constraint=False)
-    basis = ref.sqrt_mass[:, None] * B
     # Get the energy at the optimized centroid so the returned reference can itself initialize a later TI.
     if np.any(y != 0):
         site_energy = float(_evaluate(tm, at, at.positions[None], m, max_atoms)[0][0])
     else:
         site_energy = ref.energy
     auxiliary = HarmonicCrystal(at, basis @ D @ basis.T, site_energy)
-    return SSCHAResult(free_energy, error, auxiliary, converged, it + 1, np.asarray(history), centre_res, curve_res,
-                       tensors.mean(0) if stress else None,
-                       tensors.std(0, ddof=1) / np.sqrt(population) if stress else None,
-                       float(tensors.trace(axis1=1, axis2=2).std(ddof=1) / (3 * units.GPa * np.sqrt(population)))
-                       if stress else None)
+    return SSCHAResult(free_energy, float(error), auxiliary, converged, it + 1, np.asarray(history),
+                       centre_res, curve_res, tensor, tensor_error, pressure_error, pooled_samples,
+                       centre_error, curve_error)
 
 
 @dataclass
