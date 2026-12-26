@@ -133,3 +133,133 @@ def test_profiles_are_reproducible_and_reject_unsupported_elements(profile, elem
     assert len(first[-1][1]) == 1 and not first[-1][1].pbc.any()
     with pytest.raises(ValueError, match="unsupported elements"):
         runner.structures(profile, [8])
+
+
+@pytest.mark.parametrize("path,size,requested", [
+    ({}, 0, "spline"),
+    ({"radial 3 exact": 0}, 0, "spline"),
+    ({"radial 3 cubic": 8, "radial 4 exact": 0}, 8, "spline"),
+    ({"radial 3 cubic": 8}, 0, "spline"),
+    ({"radial 3 cubic": 0}, 0, "spline"),
+    ({"radial 3 quintic": 8}, 8, "exact"),
+    ({"radial 3 unknown": 8}, 8, "spline"),
+])
+def test_radial_report_must_confirm_every_operation(path, size, requested):
+    engine = SimpleNamespace(memory_report=lambda: dict(path, spline_tables=size))
+    tm = SimpleNamespace(engine=engine, notices=[], spline_error=0.)
+    mode = dict(radial=requested)
+    with pytest.raises(RuntimeError, match="every radial operation"):
+        runner.check_radial_path(tm, mode)
+    assert mode["radial_methods"] == path and mode["spline_bytes"] == size
+
+
+def test_table_target_and_oracle_limits_are_independent():
+    engine = SimpleNamespace(memory_report=lambda: {"radial 4 cubic": 80, "spline_tables": 80})
+    tm = SimpleNamespace(engine=engine, notices=["interval cap"], spline_error=2e-10)
+    mode = dict(radial="spline", spline_tol=1e-10)
+    runner.check_radial_path(tm, mode)
+    assert mode["stored_error_within_tol"] is False
+    assert mode["notices"] == tm.notices
+    tm.spline_error = float("nan")
+    with pytest.raises(ValueError, match="stored spline error"):
+        runner.check_radial_path(tm, mode)
+
+
+@pytest.mark.parametrize("args", [
+    ["--extra-spline-tol", "0"], ["--extra-spline-tol", "1e-7"], ["--extra-spline-tol", "nan"],
+    ["--extra-spline-tol", "1e-8", "--extra-spline-tol", "1.0e-8"], ["--cpu-control", "--device", "hip"],
+])
+def test_invalid_controls_rejected_before_starting(args, tmp_path):
+    output = tmp_path / "out"
+    with pytest.raises(SystemExit) as error:
+        runner.main(["--checkpoint", "unused.model", "--checkpoint-sha256", "0"*64, "--output", str(output), *args])
+    assert error.value.code == 2 and not output.exists()
+
+
+def test_control_still_requires_native_engine_and_precision():
+    cpu = SimpleNamespace(device="cpu", is_hip=False, engine=object())
+    with pytest.raises(RuntimeError, match="native CPU"):
+        runner.check_engine(cpu, None, "fp32")
+    hip = SimpleNamespace(HipEngine=object, HipEngineF32=type(None))
+    with pytest.raises(RuntimeError, match="native HIP"):
+        runner.check_engine(cpu, hip, "fp64")
+    cpu.is_hip = True
+    runner.check_engine(cpu, hip, "fp64")
+    with pytest.raises(RuntimeError, match="native HIP"):
+        runner.check_engine(cpu, hip, "fp32")
+
+
+def test_cpu_control_is_separate_and_keeps_default_cases(tmp_path, monkeypatch):
+    import torch
+    from support.helpers import make_model, sample_structures
+
+    checkpoint = tmp_path / "tiny.model"
+    output = tmp_path / "results"
+    torch.save(make_model(), checkpoint)
+    _, periodic, cluster = sample_structures()
+    cases = [("short_triclinic", periodic), ("cluster", cluster)]
+    monkeypatch.setattr(runner, "structures", lambda *args: ("tiny", cases, [1, 6, 8]))
+    monkeypatch.setattr(runner, "preflight", lambda device: pytest.fail("unexpected HIP preflight"))
+    monkeypatch.setenv("OMP_NUM_THREADS", "1")
+    dtype, threads = torch.get_default_dtype(), torch.get_num_threads()
+    try:
+        status = runner.main(["--checkpoint", str(checkpoint), "--checkpoint-sha256", runner.sha256(checkpoint),
+                              "--output", str(output), "--cpu-control", "--diagnostics", "--extra-spline-tol", "1e-8"])
+    finally:
+        torch.set_default_dtype(dtype)
+        torch.set_num_threads(threads)
+    report = json.loads((output / "cpu-control.json").read_text())
+    assert not (output / "qualification.json").exists()
+    assert report["purpose"] == "cpu_control" and report["device"] == "cpu"
+    assert report["environment"]["device"] == "cpu" and "hip_build" not in report["environment"]
+    assert [(m["precision"], m["radial"], m["spline_tol"]) for m in report["modes"]] == [
+        ("fp64", "exact", 1e-7), ("fp64", "spline", 1e-7),
+        ("fp32", "exact", 1e-7), ("fp32", "spline", 1e-7), ("fp64", "spline", 1e-8)]
+    for mode in report["modes"]:
+        assert len(mode["cases"]) == 2 and "derivatives" in mode, mode.get("error")
+        assert all(all(c["identical_after_release"].values()) for c in mode["cases"])
+        assert bool(mode["spline_bytes"]) == (mode["radial"] == "spline")
+    program = report["programs"][0]
+    assert len(program["mace_fp32"]) == len(program["oracle"]) == 2
+    for name in ("short_triclinic", "cluster"):
+        assert runner.sha256(output / program["oracle"][name]["file"]) == program["oracle"][name]["file_sha256"]
+    graphs = report["modes"][2]["fixed_graphs"]
+    assert len(graphs) == 6
+    assert graphs[-1]["group"] == ["short_triclinic", "cluster"]
+    for row in graphs:
+        assert all(row["identical_repeat"].values())
+        assert [case["name"] for case in row["cases"]] == row["group"]
+        with np.load(output / row["outputs"]["file"], allow_pickle=False) as data:
+            assert set(data) == {"energy", "forces", "dE_dstrain", "node_energy"}
+    native, permuted = [row["graph"] for row in graphs[-2:]]
+    assert native["sha256"] != permuted["sha256"]
+    with np.load(output / native["file"]) as base, np.load(output / permuted["file"]) as shuffled:
+        order = np.random.default_rng(202).permutation(len(base["sender"]))
+        for key in base:
+            expected = base[key][order] if key in ("sender", "receiver", "shifts") else base[key]
+            np.testing.assert_array_equal(expected, shuffled[key])
+    # A synthetic checkpoint may miss the trained-model gates. Never relabel those misses as passes.
+    assert status == int(any(m["status"] != "passed" for m in report["modes"]))
+    assert (report["status"] == "failed") == bool(status)
+
+
+def test_array_hash_includes_layout_and_rejects_corrupt_evidence(tmp_path):
+    array = np.arange(6, dtype=np.float64).reshape(2, 3)
+    save = runner.save_arrays
+    first = save(tmp_path, "a", {"forces": array})
+    assert first["sha256"] == save(tmp_path, "b", {"forces": np.asfortranarray(array)})["sha256"]
+    assert first["sha256"] != save(tmp_path, "c", {"forces": array.ravel()})["sha256"]
+    with pytest.raises(ValueError, match="invalid array"):
+        save(tmp_path, "d", {"forces": [float("inf")]})
+    assert not (tmp_path / "d.npz").exists()
+
+
+def test_graph_result_checks_layout_before_splitting():
+    from ase import Atoms
+
+    frame = Atoms("O", pbc=True, cell=np.eye(3)*2)
+    values = dict(energy=np.zeros(1), forces=np.zeros((1, 3)), node_energy=np.zeros(1), dE_dstrain=np.ones((1, 3, 3)))
+    ((_, _, result),) = runner.graph_cases([("test", frame)], values)
+    np.testing.assert_allclose(result["stress"], np.ones((3, 3))/8)
+    with pytest.raises(ValueError, match="graph dE_dstrain shape"):
+        list(runner.graph_cases([("test", frame)], dict(values, dE_dstrain=np.ones((3, 3)))))

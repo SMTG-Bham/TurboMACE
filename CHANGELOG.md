@@ -376,6 +376,10 @@
 - Fix `MultiGPU.pimd` with `PlumedBias(..., charges=...)`: splitting the walkers across devices dropped their
   charges, so inputs that read charges stopped at the first step.
 
+- Add a separate CPU control, extra fp64 spline tolerances and optional
+  fixed-graph diagnostics to the HIP foundation checker. Spline runs now
+  verify the native method and table bytes after preparation (#202).
+
 - The CPU refines coarse segments of fp64 Bessel spline tables by the same rule as CUDA, so the default tables of both
   agree more closely. With MACE-MP-0 medium the RMS error against `radial="exact"` falls from 1.5 × 10⁻⁹ to
   2.8 × 10⁻¹⁰ eV/atom, and the pressure error by a factor of 3.6. Such energies shift by about 10⁻⁹ eV/atom (#1076).
