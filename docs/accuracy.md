@@ -176,8 +176,8 @@ For mapped ASE outputs on SM100, test changing positions, replacing the
 pinned host buffer, interleaving graph calls and retaining earlier results.
 A geometry failure must still be reported before returning any arrays.
 Recheck your own export and structures.
-The offline benchmark for approximate fp64 projection writes a different
-model and bounds only the local contraction error.
+The offline [benchmark for approximate fp64 projection](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/approximate_angular_projection.py),
+now in the TurboMACE data store, writes a different model and bounds only the local contraction error.
 
 ## CUDA convolution on B200
 
@@ -299,7 +299,10 @@ untransformed Bessel table with a cutoff. They propose 16 intervals for
 segments with fewer than 16. The full proposal must fit
 `spline_mem_budget` and add at most 1% to the interval count. Only
 segments whose sampled errors decrease and meet the tolerance change.
-Plain fp32, mixed and pair-dependent tables keep their original grids.
+In mixed precision, CUDA can refine the outer eighth of the range to
+12 intervals per segment for a 1,792-column table with several elements.
+This requires ordinary species and the default non-deterministic mode.
+Plain fp32 and pair-dependent tables keep their original grids.
 
 The table lists RMS errors against `radial="exact"` on the CPU, over
 eight crystals at 61 volumes each, from 0.94 to 1.08 times the lattice
@@ -432,8 +435,8 @@ and the effects of extra edges on the reductions separately.
 The CUDA calculator's optional 0.1 Å inner skin normally limits each
 Cartesian component of displacement to less than 0.025 Å at fixed cell.
 The change in pair distance is below 2 × √3 × 0.025 Å, which leaves every
-omitted pair beyond the cutoff. At 2,048–65,536 atoms, when one scan can
-validate both lists and the rounding allowance is below 0.01 Å, the limit
+omitted pair beyond the cutoff. At 2,048–65,536 atoms with the 0.5 Å
+outer list, when one scan can validate both lists and the rounding allowance is below 0.01 Å, the limit
 is on distance instead. Twice the largest Euclidean displacement must fit
 within 0.1 Å after that allowance, which gives the same guarantee. Different lists can change floating-point summation
 order. The same checks apply at every
@@ -579,12 +582,14 @@ approximation or force extrapolation is used.
 
 ## How close to mace-torch
 
-The table gives the absolute limits of the trained short-range model parity test. Energy differences are divided by atom count, and the other columns use the largest difference over components or atoms. Other tests use different limits. [Trained-model parity test](https://github.com/SMTG-Bham/TurboMACE/blob/452e07e1/tests/parity/test_parity_mace_torch.py)
+The table gives the absolute limits of the trained short-range model parity test. Energy differences are divided by atom count, and the other columns use the largest difference over components or atoms. Other tests use different limits. [Trained-model parity test](https://github.com/SMTG-Bham/TurboMACE/blob/main/tests/parity/test_parity_mace_torch.py)
 
 | Network precision | Energy (eV/atom) | Force (eV/Å) | Stress (eV/Å³) | Atomic energy (eV) |
 | --- | ---: | ---: | ---: | ---: |
 | fp64, default splines | 5 × 10⁻¹⁰ | 1 × 10⁻⁶ | 1 × 10⁻⁸ | 5 × 10⁻⁹ |
 | fp32 | 5 × 10⁻⁷ | 1 × 10⁻⁵ | 5 × 10⁻⁸ | 1 × 10⁻⁵ |
+
+Two limits are wider: 4 × 10⁻⁹ eV/atom for the fp64 energy of MACE-OMAT-0 medium with splines, and 3 × 10⁻⁷ eV/Å³ for the fp32 stress on the CPU.
 
 Synthetic exact-radial CPU qualification uses absolute limits of 10⁻¹⁰ eV/atom, 10⁻⁹ eV/Å and 10⁻¹⁰ eV/Å³. The shared fp32 contract for other test families uses 2 × 10⁻⁵, 2 × 10⁻⁴ and 2 × 10⁻⁵ respectively, with each limit scaled by the larger of one or the corresponding reference magnitude. The CUDA TF32 smoke test compares against fp32 with a relative error threshold of 10⁻². These are test limits, and actual errors depend on the checkpoint and structure. [Qualification tests](https://github.com/SMTG-Bham/TurboMACE/blob/452e07e1/tests/qualification/test_q1_parity.py) · [Shared tolerances](https://github.com/SMTG-Bham/TurboMACE/blob/452e07e1/tests/support/tolerances.py) · [CUDA tests](https://github.com/SMTG-Bham/TurboMACE/blob/452e07e1/tests/backends/cuda/test_cuda.py)
 
@@ -682,10 +687,12 @@ With default atomic reductions the order of gradient sums can still vary
 across calls.
 
 The early mixed linear crossover on A100 (256 atoms) and B200 (512 atoms) applies
-only at up to 64 directed edges per atom on average. Denser graphs keep the
-previous small-row arithmetic through 768 atoms. This limits rounding error
-on the compressed Si512 cells tested. Average degree depends on the neighbour
-skin and the entire batch. It cannot identify individual close contacts or
+at up to 64 directed edges per atom on average. Eligible denser graphs also switch
+early, up to 80 edges per atom in the forward pass and 128 in the reverse pass.
+Others keep the previous small-row arithmetic through 768 atoms. This limits rounding error
+on the compressed Si512 cells tested. Average degree covers the entire
+batch. It includes the skin, except where
+[`TM_SKIN_ROWS`](reference/configuration.md) leaves it out. It cannot identify individual close contacts or
 guarantee an error bound. A compressed Si1000 cell exceeded 1e−6 eV/atom
 against exact fp64 with both the earlier and current mixed schedules.
 See the [measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/mixed-crossover-2026-12-15.md).
@@ -753,7 +760,7 @@ faster arithmetic in two places, each compensated so the error stays at float32 
   block), three half-precision products per tile are summed in float32, and the products' round-toward-zero bias is
   corrected. The linear of the species embedding stays in float32: its rows are the same for every atom of an
   element, so its rounding would not average out.
-- **First-layer convolution**: the basis path from 300 atoms, its products on the same split-fp16 kernel.
+- **First-layer convolution**: the basis path from 300 atoms (for eligible graphs from 128 on a full A100 and 208 on a B200), its products on the same split-fp16 kernel.
 
 Energies are summed in float64. For full K tiles the specialised CUDA kernel uses the same
 per-row scales and rounding correction as the general mixed kernel. The floating-point atomic
@@ -907,7 +914,8 @@ with both MBAR and WHAM after reading the COLVAR files.
 - **Hessians and phonons.** Check a displacement sweep with fp64 exact radial evaluation before interpreting a soft mode. Splines have piecewise curvature, and small displacements amplify force errors. See [Vibrations, phonons and thermochemistry](guide/vibrations.md).
 - **Cutoff and basis.** Some attention or nonlinear models already have a jump at the cutoff. The export preserves it. For the Chebyshev basis, TurboMACE differentiates the radial term that mace-torch omits from its forces.
 - **Stress on open axes.** TurboMACE divides the strain derivative by the supplied cell volume. In a slab or a molecule in a box, mace-torch may extend the cell before dividing. Compare virials or use the same volume when checking stress.
-- **Polar models.** Atomic energies include electrostatic terms and sum to the total. Open-boundary dipolar models inherit an orientation dependence from the finite charge displacement used in real space. For checkpoints trained with pair repulsion, select the export convention used during training. See [Run a MACE-POLAR model](guide/polar.md).
+- **Polar models.** Atomic energies include electrostatic terms and sum to the total. Open-boundary dipolar models inherit an [orientation dependence](https://github.com/ACEsuit/mace/issues/1719) from the finite charge displacement used in real space. For checkpoints trained with pair repulsion, select the export convention used during training. See [Run a MACE-POLAR model](guide/polar.md).
+- **Polar slabs.** With the slab dipole correction, shifting all atoms together along z can change the energy and leave a net force. This also occurs in mace-torch 0.3.17 with graph_longrange 0.4.4. For [water on MgO(001)](https://github.com/SMTG-Bham/TurboMACE/issues/1079), a 1 Å shift changed the MACE-POLAR-1-S energy by −0.193 eV. [Keep a common height when comparing slabs](guide/polar.md#compare-polar-slabs).
 - **AMD GPUs.** The synthetic suite passed on the MI210. Of 60 trained-model cases, MACE-OFF23 small passed all 20. MP-0 and OMAT-0 medium each passed 13 of 20. See issue #202 for the investigation and the cases that also failed on CPU. Radeon coverage remains unqualified. [MI210 qualification investigation](https://github.com/SMTG-Bham/TurboMACE/issues/202)
 - **Intel Gaudi2** (`device="hpu"`, float32, in development; [Gaudi2 guide](guide/gaudi.md)). Against the fp64 CPU engine: MACE-MP-0 medium 3-5 × 10⁻⁸ eV/atom and at most 1.3 × 10⁻⁶ eV/Å; MACE-MH-1, MACE-OFF23 small and MACE-OMOL-0 extra large at most 6 × 10⁻⁷ eV/atom and 4 × 10⁻⁶ eV/Å. An NVE run follows the CPU trajectory to 5 × 10⁻⁸ Å over 200 steps (MP-0) and 10⁻⁵ Å over 40 steps (MH-1). Results are bitwise repeatable within a process and across processes, with a warm or a cold recipe cache (#164). Every synthetic variant except attention is validated, plus these four trained checkpoints.
 
@@ -928,7 +936,7 @@ Use `TM_LIN_TC=0` to disable the automatic choice.
 
 Explicit tuning covers more models. The compensated TF32 linears (`TM_LIN_TC=1`) are 6-8% faster per call from 4,096 atoms on an A100, but their sums truncate. There, on MACE-MP-0 Si the energy error against fp64 rises about 2x and the stress error 8x; on MACE-MPA-0 BaTiO3 the energy error rises about 30x and the stress error 2.5x.
 
-From 200 atoms in fp32 (at every size in fp64), CUDA evaluates the first interaction layer through the radial MLP's hidden layer, which sums in a different order. Some eligible fp32 graphs start earlier: from 128 atoms for one species or 180 for three on an A100 with 108 streaming multiprocessors, and from 64 atoms for two species at 80–128 stored edges per atom. See the [size and density limits](reference/configuration.md). On MACE-MP-0 and MACE-MPA-0 its largest fp32 errors against fp64 are within 1.2 times those with `TM_CONV_BASIS=0`, which turns the path off.
+From 200 atoms in fp32 (at every size in fp64), CUDA evaluates the first interaction layer through the radial MLP's hidden layer, which sums in a different order. Some eligible fp32 graphs start earlier: from 128 atoms for one species or 180 for three on an A100 with 108 streaming multiprocessors, and from 64 atoms for two species at 80–128 edges per atom. See the [size and density limits](reference/configuration.md). On MACE-MP-0 and MACE-MPA-0 its largest fp32 errors against fp64 are within 1.2 times those with `TM_CONV_BASIS=0`, which turns the path off.
 
 For trajectories and free energies, convergence also depends on the timestep, system
 size, sampling and, for path integrals, the bead count. See [Molecular dynamics](guide/md.md),

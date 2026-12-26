@@ -123,6 +123,33 @@ def test_statistical_inefficiency_of_an_ar1_series():
     assert statistical_inefficiency(x) == pytest.approx((1 + phi) / (1 - phi), rel=0.1)
 
 
+def test_energy_of_a_weakly_damped_vibration():
+    """Two independent Gaussian quadratures with AR(1) decay give a vibration with correlation
+    exp(-lag/400) cos(pi lag/10). Its squared amplitude has the square of that correlation. Across
+    64 independent series its estimated variance should be within 20% of the known value. The first
+    crossing alone misses most of the tail when noise makes the minimum at lag five negative.
+    """
+    from scipy.signal import lfilter
+
+    rng = np.random.default_rng(143)
+    n = 40000
+    t = np.arange(n)
+    w = np.pi / 10
+    r = np.exp(-1 / 400)
+    corr = (r ** t * np.cos(w * t)) ** 2
+    exact = 1 + 2 * np.sum((1 - t[1:] / n) * corr[1:])
+    estimates = []
+    for _ in range(64):
+        noise = rng.normal(size=(2, n))
+        noise[:, 1:] *= np.sqrt(1 - r * r)
+        x, y = lfilter([1.], [1., -r], noise)
+        energy = (x * np.cos(w * t) + y * np.sin(w * t)) ** 2
+        estimates.append(statistical_inefficiency(energy))
+    assert np.mean(estimates) == pytest.approx(exact, rel=0.2)
+    assert statistical_inefficiency([1.]) == statistical_inefficiency([1., 1.]) == 1.
+    assert statistical_inefficiency([1., -1.], mintime=0) == 1.
+
+
 def test_windows_write_absolute_inputs(tmp_path):
     win = UmbrellaWindows.proton_transfer(0, 1, 2, np.linspace(-0.5, 0.5, 3), 4.0, tmp_path / "pt")
     paths = win.write()

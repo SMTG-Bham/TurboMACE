@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- Document the height dependence of polar slab energies and how to compare slabs at a common
+  origin. The trained-model tests check the effect against mace-torch (#1079).
+
+- `FixSymmetry` checks that the operations form a group, matches unwrapped atoms in fractional
+  coordinates and uses one fitted cell for all rotations. This keeps the projector and its
+  count of free coordinates consistent near the symmetry tolerance (#1078).
+
+- With `reweight="ti"`, `PIMDResult.mean("energy")` now uses the same centroid-virial correction as
+  `kinetic_cv`. The PIMD guide gives starting bead counts and a reweighting check (#1093).
+
+- PIMD uses a second autocorrelation window to avoid underestimating the errors of slowly damped
+  vibrations. Reported errors and resampling blocks can grow, including for isotope windows (#1103).
+
+- `kinetic_isotope_effect` corrects the bootstrap errors for small replica counts. With one replica these
+  errors are now `NaN`. The isotope ratios and free energies are unchanged (#1091).
+
+- The `export` and `test` extras select PyTorch 2.3 through 2.15. The exporter explains how to convert a
+  checkpoint if PyTorch lacks `torch.jit.load`. Loading a `.tmace` file is unchanged (#1088).
+
 - `Phonons(..., symmetry=True)` evaluates only the displacements that crystal symmetry does not relate and rebuilds
   the forces of the others: 1 of 12 for diamond silicon, 4 of 30 for cubic SrTiO3. On four CPU cores 4 × 4 × 4
   supercells took 3.5 to 7 times less time. `symprec` sets the tolerance, checkpoints serve runs with and without it,
@@ -345,6 +364,9 @@
   second such list in a row it takes the fresh path for the next 1, 2, 4 … 32 calls; a reused list resets the count.
   On a B200 with MPA-0, 4,096-atom 0.05 Å jitter builds 7 lists instead of 29 and goes from 13–14% to 4% slower than
   `skin=0`. The other 52 cases of `bench auto-list-displacement` are unchanged.
+- Finished benchmark drivers and their reports moved to the TurboMACE data store. `turbomace bench` no longer runs
+  `expanded-water`, `grid-hint-store`, `omitted-pairs`, `spline-shells`, `training-graph`, `training-symcon-orders`,
+  `training-trace` or `tune-cache`. Links below to moved files show them at their last revision here.
 - `turbomace bench auto-list-displacement` (`bench/auto_list_displacement.py`) measures the automatic
   `compute(atoms)` neighbour list under larger displacements (#1025,
   [`bench/baselines/b200-auto-list-displacement-1025.md`](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-auto-list-displacement-1025.md)). On a B200 it saves 29–76% up to 0.05 Å steps at 64 and

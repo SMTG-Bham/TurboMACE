@@ -21,7 +21,9 @@ result = pimd(
 if result.failed:
     raise RuntimeError(f"Walker stopped at step {result.steps}")
 mean, error, inefficiency = result.mean("kinetic_cv", discard=250)
-print(mean, error)  # quantum kinetic energy and its standard error, eV
+corrected, corrected_error, _ = result.mean("kinetic_cv", discard=250, reweight="ti")
+print(mean, error)  # ordinary estimate and standard error, eV
+print(corrected, corrected_error, corrected - mean)  # reweighted estimate, error and shift, eV
 ```
 
 `PILE` is the path-integral Langevin thermostat, and `tau` is the centroid relaxation time in fs. `init="free"` spreads each ring around its atom as free springs would at the target temperature; the default, `"classical"`, starts every bead on the input position. The run logs every 10 steps and keeps the centroids every 20 steps. `mean` returns the average, its standard error and the statistical inefficiency. Times, including `discard`, are in fs.
@@ -44,9 +46,60 @@ A list of structures launches independent walkers and returns a result per input
 
 `replica_mean` returns the mean of the walkers and its standard error. That error is the larger of two: the walkers' own errors combined, and the scatter between their means. A walker that ran for only a few correlation times gives too small an error of its own, but the scatter stays right. When the scatter is much larger, a warning says that the runs are too short. The free-energy and rate drivers combine their `replicas` in the same way, and `pooled_mean` does it for any other series.
 
+A vibrating molecule can retain energy correlations long after their first dip to zero.
+`statistical_inefficiency` uses the larger of the sum up to the first non-positive correlation
+after the minimum lag and a sum over [Sokal’s window](https://doi.org/10.1007/978-1-4899-0319-8_6)
+of five integrated correlation times. For small systems with weak friction, run many independent
+walkers. Even this longer window can underestimate the error when a run spans only a few damping times.
+
+For a bound reactant or a distance CV, `kinetic_isotope_effect` estimates the ratio error by resampling
+whole walkers at each point. The standard error includes a factor of `sqrt(R / (R - 1))` for `R` replicas.
+A single replica cannot give a bootstrap error, so those errors are `NaN`. Use several independent replicas
+even when a single long run gives a stable mean.
+
 Walkers started from the same box are not independent at first. Until they have forgotten it, even the scatter is too small. For a liquid, start each walker from its own equilibrated box, or discard more of each run.
 
 For constant pressure, pass `barostat=CentroidBarostat(pressure=0.0)` (GPa), imported from `turbomace.pimd`. It needs fully periodic walkers and a CPU or CUDA model.
+
+## Choose a bead count
+
+Start with the highest relevant vibrational wavenumber $\nu$ in cm⁻¹ and the temperature $T$ in K.
+For $P$ beads, set $s=1.4388\,\nu/(P T)$. The table gives a first estimate for a harmonic
+mode, using the leading small-$s$ error at low temperature. Round the bead count up, to an even
+number for Suzuki–Chin. Force evaluations count individual bead configurations, which the engine
+can batch together.
+
+| Method | Relative energy error scale | $P$ for about 1% | O–H stretch at 3,700 cm⁻¹ and 300 K | Force evaluations per step |
+| --- | ---: | ---: | ---: | ---: |
+| Default Trotter | $s^2/8$ | $5.09\,\nu/T$ | 63 | $P$ |
+| Trotter with Takahashi–Imada reweighting | $s^4/144$ | $1.31\,\nu/T$ | 17 | $P$ |
+| [Suzuki–Chin](suzuki-chin.md) | $s^4/54$ | $1.68\,\nu/T$ | 22 | $2P$ |
+
+These estimates concern the energy of one mode. For an anharmonic material, a different observable
+or Eco springs, check the result by increasing $P$. Keep the timestep small enough at both bead counts.
+The standard error of a run measures sampling uncertainty and excludes the error from using too few beads.
+
+For a small system, compare the plain mean with `reweight="ti"` as in the example above.
+The [Takahashi–Imada correction](https://doi.org/10.1021/ct400911m) uses the forces already in
+the log through `ti_correction`. The difference gives a quick indication of the bead error.
+Use `kinetic_cv` for the kinetic energy. The corrected `energy` mean equals the corrected `potential`
+plus `kinetic_cv` means, with their covariance included in its error.
+
+Use an unbiased, unconstrained Trotter run at fixed volume and temperature with full-bead forces
+and canonical sampling. For a large system a few frames can dominate the reweighted mean.
+For example, at 16 beads the [MACE-MP-0b2 small water measurements in #1093](https://github.com/SMTG-Bham/TurboMACE/issues/1093)
+gave effective sample fractions of 0.94 for one molecule and 0.06 for 64. Below 0.1 the code warns.
+Check the fraction even above that threshold. Increase $P$ or sample a fourth-order action directly
+when the weights are uneven.
+
+```python
+from turbomace.pimd.statistics import effective_sample_fraction
+from turbomace.pimd.estimators import takahashi_imada
+
+rows = result.log[result.log["time"] >= 250]
+_, log_weights = takahashi_imada(rows, "potential", 300)
+print(effective_sample_fraction(log_weights))
+```
 
 ## Choose a timestep
 
@@ -115,8 +168,9 @@ Pass `checkpoint_dir="water-run"` and `checkpoint_interval=500` to save bead pos
 | Compute a vibrational spectrum | Call `rpmd(atoms, model, beads=..., method="rpmd")` or `method="trpmd"`. It prepares the starting paths with a thermostatted run and returns centroid correlation functions; pass their `times` and `velocity` to `spectrum`. PIMD sampling time alone has no real-time interpretation. |
 | Change isotope or estimate free energies | Use `masses` for a substitution, `isotope_free_energy` (mass integration) or `isotope_fep` (perturbation from one run) for its free energy, or [Crystal free energies](crystal-free-energy.md) for a localised solid. |
 | Reduce the cost of dispersion | Import `Contraction` from `turbomace.pimd.forces`. Use `contraction=Contraction(full, beads=...)` to evaluate the difference between a full and a base potential on fewer beads for a fixed cell. [`interval=`](#evaluate-a-correction-every-few-steps) also skips steps. Compare with all-bead results. |
+| Use a larger timestep | Pass `free_ring="cayley", splitting="bcocb"` and compare with the defaults (`"exact"`, `"obabo"`) at a short timestep, as in [`cayley_bcocb_water.py`](https://github.com/SMTG-Bham/TurboMACE/blob/main/examples/pimd/cayley_bcocb_water.py). |
 | Fit a classical model to centroid forces | Follow [Centroid force matching for water](pimd-coarse-graining.md). |
-| Bias a centroid or sample rare events | Use `UmbrellaWindows`, `umbrella` and `umbrella_pmf` for umbrella sampling, or `rpmd_rate` for RPMD rate constants. Use `instanton_rate` for semiclassical rates and `instanton_splitting` for ground-state tunnelling splittings. |
+| Bias a centroid or sample rare events | Use `UmbrellaWindows`, `umbrella` and `umbrella_pmf` for umbrella sampling, or `rpmd_rate` for RPMD rate constants. Use `instanton_rate` for semiclassical rates and `instanton_splitting` for ground-state tunnelling splittings. For an isolated structure, `constrain_centroid=(cv, at)` holds a `CartesianCV` or `DistanceCV` of the centroid at a value. |
 
 Drivers with several stages (`rpmd`, `rpmd_rate`, `isotope_free_energy`, `isotope_fep`, `quantum_excess_free_energy`, `kinetic_isotope_effect` and `crystal_free_energy`) take `run_dir` instead of `checkpoint_dir`. Call them again with the same arguments to resume.
 
@@ -366,7 +420,7 @@ To use an i-PI integrator, start the server with a Unix socket named `driver`, t
 turbomace-ipi --model model.tmace --structure init.xyz --unix driver --device cpu
 ```
 
-The client handles one bead per request. Native PIMD can batch all beads of a walker, so compare the two workflows with their actual socket and batching overheads. The [i-PI API](../reference/modules/ipi.rst) covers the socket client.
+For a TCP socket, pass `--port` and `--host` instead of `--unix`. The client handles one bead per request. Native PIMD can batch all beads of a walker, so compare the two workflows with their actual socket and batching overheads. The [i-PI API](../reference/modules/ipi.rst) covers the socket client.
 
 ### Device collective variables
 

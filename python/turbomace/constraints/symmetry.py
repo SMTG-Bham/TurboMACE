@@ -23,7 +23,7 @@ _MAX_LATTICE_POINTS = 1 << 26
 
 
 def _lattice_rotations(cell, symprec, angle_tolerance=None):
-    """Cartesian rotations ``Q`` (orthogonalised) that map the lattice of ``cell`` (rows) onto itself.
+    """Integer fractional rotations and the tolerance each needs, in Angstrom.
 
     Lengths must match within ``symprec`` (Angstrom). The angles between the vectors are matched through their dot
     products (within ``symprec`` times the lengths) or, with ``angle_tolerance`` (degrees), directly as angles.
@@ -45,45 +45,79 @@ def _lattice_rotations(cell, symprec, angle_tolerance=None):
     vlen = np.linalg.norm(vecs, axis=1)
     cand = [np.flatnonzero(np.abs(vlen - lengths[k]) <= symprec) for k in range(3)]
     metric = cell @ cell.T
-    tol_dot = symprec * (lengths[:, None] + lengths[None, :])
     if angle_tolerance is not None:
         cos_ref = metric / np.outer(lengths, lengths)
         tol_rad = np.radians(angle_tolerance)
 
-        def off(u, v, k, m):  # the angle between u and v differs from that of cell vectors k, m by more than the tolerance
+        def mismatch(u, v, k, m):
             c = np.clip(u @ v / (np.linalg.norm(u) * np.linalg.norm(v)), -1.0, 1.0)
-            return abs(np.arccos(c) - np.arccos(np.clip(cos_ref[k, m], -1.0, 1.0))) > tol_rad
+            return abs(np.arccos(c) - np.arccos(np.clip(cos_ref[k, m], -1.0, 1.0))) * symprec / tol_rad
     else:
-        def off(u, v, k, m):
-            return abs(u @ v - metric[k, m]) > tol_dot[k, m]
-    rots = []
+        def mismatch(u, v, k, m):
+            return abs(u @ v - metric[k, m]) / (lengths[k] + lengths[m])
+
     for a in cand[0]:
         va = vecs[a]
         for b in cand[1]:
             vb = vecs[b]
-            if off(va, vb, 0, 1):
+            ab = mismatch(va, vb, 0, 1)
+            if ab > symprec:
                 continue
             for c in cand[2]:
                 vc = vecs[c]
-                if off(va, vc, 0, 2) or off(vb, vc, 1, 2):
+                off = max(ab, mismatch(va, vc, 0, 2), mismatch(vb, vc, 1, 2))
+                if off > symprec:
                     continue
                 n = np.stack([grid[a], grid[b], grid[c]])
                 if abs(round(np.linalg.det(n))) != 1:
                     continue
-                q = (inv @ np.stack([va, vb, vc])).T  # Q a_k = v_k (columns)
-                u, _, vt = np.linalg.svd(q)
-                rots.append(u @ vt)
-    return rots
+                yield n.T, max(off, np.abs(vlen[[a, b, c]] - lengths).max())
+
+
+def _is_group(rot, trans, perm):
+    """Check closure of fractional operations (modulo lattice translations) and their atom maps.
+
+    A rotation and the image of one atom identify an operation. Checking left multiplication by
+    generators suffices, even for a supercell with many translations. After adding a generator,
+    mark every product reachable from the identity before choosing another.
+    """
+    index = {(r.tobytes(), int(p[0])): i for i, (r, p) in enumerate(zip(rot, perm))}
+    identity = index.get((np.eye(3, dtype=rot.dtype).tobytes(), 0))
+    if len(index) != len(rot) or identity is None or not np.array_equal(perm[identity], np.arange(perm.shape[1])):
+        return False
+    if np.max(np.abs(trans[identity] - np.rint(trans[identity]))) > 1e-8:
+        return False
+    reached = {identity}
+    generators = []
+    for i in range(len(rot)):
+        if i in reached:
+            continue
+        products = [index.get((r.tobytes(), int(j))) for r, j in zip(rot[i] @ rot, perm[i, perm[:, 0]])]
+        if None in products or not np.array_equal(perm[products], perm[i, perm]):
+            return False
+        dt = trans @ rot[i].T + trans[i] - trans[products]
+        if np.max(np.abs(dt - np.rint(dt))) > 1e-8:
+            return False
+        generators.append(products)
+        todo = list(reached)
+        while todo:
+            j = todo.pop()
+            for product in generators:
+                if product[j] not in reached:
+                    reached.add(product[j])
+                    todo.append(product[j])
+    return True
 
 
 def find_symmetry(cell, positions, numbers, symprec=0.01, angle_tolerance=None):
     """The space-group operations of a periodic structure, found directly (no spglib).
 
     The lattice rotations are the triples of lattice vectors with the lengths and mutual angles of the cell vectors
-    (within ``symprec``); for each, the translations are those that bring one atom of the rarest species onto an
-    atom of that species, kept if every atom then lands on an atom of its species within ``symprec`` Angstrom
-    (minimum image). ``angle_tolerance`` (degrees, default ``None``) matches the cell angles directly as angles
-    instead of through the dot products (see :func:`_lattice_rotations`).
+    (within ``symprec``). A match of one atom of the rarest species gives a trial translation, refined over
+    all atoms. Every atom must land on one of its species within ``symprec`` Angstrom (minimum image).
+    ``angle_tolerance`` (degrees, default ``None``) matches the cell angles directly as angles instead of through
+    the dot products. If the operations fail to form a group, the search tightens the tolerances together.
+    Matching uses the original lattice. The orthogonal rotations use the nearest cell with the group metric.
 
     Returns
     -------
@@ -95,10 +129,19 @@ def find_symmetry(cell, positions, numbers, symprec=0.01, angle_tolerance=None):
         ``perm[g, i]``: the atom that atom ``i`` is mapped onto by operation ``g``.
     """
     cell = np.asarray(cell, dtype=np.float64)
-    x = np.asarray(positions, dtype=np.float64)
+    w_rot, w_trans, perm = _search(cell, positions, numbers, symprec, angle_tolerance)
+    return (*_cart_ops(cell, w_rot, w_trans), perm)
+
+
+def _search(cell, positions, numbers, symprec, angle_tolerance, *, complete=False):
+    symprec = _number("symprec", symprec, positive=True)
+    if angle_tolerance is not None:
+        angle_tolerance = _number("angle_tolerance", angle_tolerance, positive=True)
+    x = (np.asarray(positions, dtype=np.float64) @ np.linalg.inv(cell)) % 1.0
     z = np.asarray(numbers)
     n = len(x)
-    inv = np.linalg.inv(cell)
+    if not n:
+        raise ValueError("symmetry search needs at least one atom")
     same = z[:, None] == z[None, :]
     species, counts = np.unique(z, return_counts=True)
     i0 = int(np.flatnonzero(z == species[np.argmin(counts)])[0])
@@ -106,27 +149,53 @@ def find_symmetry(cell, positions, numbers, symprec=0.01, angle_tolerance=None):
     # A cell without symmetry has many candidates, and nearly all fail on the first few atoms. Test those before the
     # n^2 distances of the whole structure.
     probes = [i for i in range(n) if i != i0][:4]
-    rots, trans, perms = [], [], []
-    for q in _lattice_rotations(cell, symprec, angle_tolerance):
-        y = x @ q.T
+    rots, trans, perms, errors = [], [], [], []
+    limit = 1.25 * symprec if complete else symprec
+    for w, lattice_error in _lattice_rotations(cell, symprec, angle_tolerance):
+        y = x @ w.T
         shifts = x[targets] - y[i0]
         for i in probes:
-            f = ((y[i] + shifts)[:, None, :] - x[None, same[i]]) @ inv
+            f = (y[i] + shifts)[:, None, :] - x[None, same[i]]
             f -= np.round(f)
-            shifts = shifts[np.linalg.norm(f @ cell, axis=-1).min(1) <= symprec]
+            # Both the probe and the anchor can be off by the tolerance before refining the shift.
+            shifts = shifts[np.linalg.norm(f @ cell, axis=-1).min(1) <= 2 * limit]
         for t in shifts:
-            d = (y + t)[:, None, :] - x[None, :, :]
-            f = d @ inv
+            f = (y + t)[:, None, :] - x[None, :, :]
             f -= np.round(f)
             dist = np.linalg.norm(f @ cell, axis=-1)
             dist = np.where(same, dist, np.inf)
             p = dist.argmin(1)
-            if dist[np.arange(n), p].max() > symprec or len(np.unique(p)) != n:
+            if len(np.unique(p)) != n:
                 continue
-            rots.append(q)
-            trans.append(t)
+            residual = f[np.arange(n), p]
+            offset = residual.mean(0)
+            error = np.linalg.norm((residual - offset) @ cell, axis=1).max()
+            if error > limit:
+                continue
+            rots.append(w)
+            trans.append(t - offset)
             perms.append(p)
-    return np.array(rots).reshape(-1, 3, 3), np.array(trans).reshape(-1, 3), np.array(perms, dtype=np.int64).reshape(-1, n)
+            errors.append(max(error, lattice_error))
+    # Drop marginal matches until the remaining operations close. Reuse the candidate maps
+    # so tightening the tolerances never repeats the distance search.
+    groups = np.asarray(rots, dtype=np.int64), np.asarray(trans), np.asarray(perms, dtype=np.int64)
+    errors = np.asarray(errors)
+    keep = errors <= symprec
+    while keep.any():
+        subset = tuple(a[keep] for a in groups)
+        if _is_group(*subset):
+            return subset
+        # Only symmetrize() can move the atoms to restore missing products. A proper subgroup
+        # has at most half the elements, so a strict majority generates the entire larger group.
+        if complete and len(errors) > keep.sum() > len(errors) / 2 and _is_group(*groups):
+            return groups
+        complete = False
+        # Remove the worst match and its ties. For a large group, discard at least 5% per
+        # iteration to bound the cost of repeated checks.
+        drop = max(1, int(keep.sum()) // 20)
+        limit = np.partition(errors[keep], -drop)[-drop]
+        keep = errors < limit * (1 - 1e-12)
+    raise ValueError("symmetry search could not match the identity, check for coincident atoms")
 
 
 # ---------------------------------------------------------------- operations in the frame of a cell
@@ -140,13 +209,21 @@ def _frac_ops(cell, rots, trans):
     return np.rint(w_rot).astype(np.int64), np.asarray(trans, dtype=np.float64) @ ainv_t.T
 
 
+def _symmetric_cell(a, w_rot):
+    """Fit one cell metric to the whole group. Rounding each rotation independently can break closure."""
+    w = w_rot.astype(np.float64)
+    metric = a @ a.T
+    g_sym = np.mean(np.einsum("gji,jk,gkl->gil", w, metric, w), axis=0)
+    g_sym = 0.5 * (g_sym + g_sym.T)
+    chol = np.linalg.cholesky(g_sym)  # rows: a lattice with metric g_sym
+    u, _, vt = np.linalg.svd(chol.T @ a)
+    return chol @ (u @ vt)  # the nearest such lattice to the input
+
+
 def _cart_ops(cell, w_rot, w_trans):
-    """Cartesian rotations ``Q = A^T W A^-T`` (orthogonalised) and translations ``t = A^T w`` of fractional operations
-    in ``cell`` (rows)."""
-    a = np.asarray(cell, dtype=np.float64)
-    q = np.einsum("ij,gjk,kl->gil", a.T, np.asarray(w_rot, dtype=np.float64), np.linalg.inv(a).T)
-    u, _, vt = np.linalg.svd(q)
-    return u @ vt, np.asarray(w_trans, dtype=np.float64) @ a
+    """Cartesian rotations in the fitted cell and translations in the original cell."""
+    a = _symmetric_cell(cell, w_rot)
+    return a.T @ w_rot @ np.linalg.inv(a).T, w_trans @ cell
 
 
 def _atom_maps(cell, positions, numbers, w_rot, w_trans, tol):
@@ -158,6 +235,8 @@ def _atom_maps(cell, positions, numbers, w_rot, w_trans, tol):
     z = np.asarray(numbers)
     same = z[:, None] == z[None, :]
     n = len(frac)
+    if not n:
+        raise ValueError("symmetry operations need at least one atom")
     perms, worst = [], 0.0
     for w_r, w_t in zip(np.asarray(w_rot, dtype=np.float64), np.asarray(w_trans, dtype=np.float64)):
         img = frac @ w_r.T + w_t
@@ -173,20 +252,22 @@ def _atom_maps(cell, positions, numbers, w_rot, w_trans, tol):
     return np.array(perms, dtype=np.int64).reshape(-1, n), worst
 
 
-def _operations(atoms, symprec, angle_tolerance=None, rotations=None, translations=None):
+def _operations(atoms, symprec, angle_tolerance=None, rotations=None, translations=None, *, complete=False):
     """``(rot, trans, perm, W, w)`` of ``atoms``: found (:func:`find_symmetry`) or from the given fractional
     ``rotations`` / ``translations`` (``ValueError`` if they do not map the atoms within ``symprec``)."""
     cell = np.asarray(atoms.cell.array, dtype=np.float64)
     if rotations is None:
-        rot, trans, perm = find_symmetry(cell, atoms.positions, atoms.numbers, symprec, angle_tolerance)
-        w_rot, w_trans = _frac_ops(cell, rot, trans)
-        return rot, trans, perm, w_rot, w_trans
-    w_rot = np.asarray(rotations, dtype=np.int64).reshape(-1, 3, 3)
-    w_trans = np.asarray(translations, dtype=np.float64).reshape(-1, 3)
-    perm, worst = _atom_maps(cell, atoms.positions, atoms.numbers, w_rot, w_trans, symprec)
-    if perm is None:
-        raise ValueError(f"the given symmetry operations do not map the atoms onto each other within symprec "
-                         f"({worst:.3g} > {symprec:g} Angstrom); symmetrize() the structure first or raise symprec")
+        w_rot, w_trans, perm = _search(cell, atoms.positions, atoms.numbers, symprec, angle_tolerance,
+                                      complete=complete)
+    else:
+        w_rot = np.asarray(_rotations("rotations", rotations), dtype=np.int64)
+        w_trans = np.asarray(_translations("translations", translations, len(w_rot)), dtype=np.float64)
+        perm, worst = _atom_maps(cell, atoms.positions, atoms.numbers, w_rot, w_trans, symprec)
+        if perm is None:
+            raise ValueError(f"the given symmetry operations do not map the atoms onto each other within symprec "
+                             f"({worst:.3g} > {symprec:g} Angstrom). Use symmetrize() first or raise symprec")
+        if not np.all(np.abs(np.rint(np.linalg.det(w_rot))) == 1) or not _is_group(w_rot, w_trans, perm):
+            raise ValueError("the given symmetry operations must form a group, with every operation listed once")
     rot, trans = _cart_ops(cell, w_rot, w_trans)
     return rot, trans, perm, w_rot, w_trans
 
@@ -199,7 +280,7 @@ def _rotations(name, value):
     except (TypeError, ValueError):
         raise ValueError(f"{name} must be integer 3x3 matrices, got {value!r}") from None
     arr = arr.reshape(-1, 3, 3) if arr.size and arr.size % 9 == 0 else None
-    if arr is None or not np.all(arr == np.rint(arr)):
+    if arr is None or not np.all(np.isfinite(arr)) or not np.all(arr == np.rint(arr)):
         raise ValueError(f"{name} must be a sequence of integer 3x3 matrices (fractional rotations)")
     return tuple(tuple(tuple(int(x) for x in row) for row in m) for m in arr)
 
@@ -246,7 +327,8 @@ class FixSymmetry(Constraint):
         the dot products within ``symprec``).
     rotations, translations : array-like, optional
         The operations to keep, as integer fractional rotations ``W`` (G, 3, 3) and fractional translations ``w``
-        (G, 3) (``x_frac -> W x_frac + w``), instead of searching. They must map the atoms within ``symprec``.
+        (G, 3) (``x_frac -> W x_frac + w``), instead of searching. They must form a group modulo
+        lattice translations and map the atoms within ``symprec``.
     """
 
     params = ("symprec", "adjust_positions", "adjust_cell", "angle_tolerance", "rotations", "translations")
@@ -395,7 +477,9 @@ def symmetrize(atoms, symprec=0.01, angle_tolerance=None, rotations=None, transl
     """A copy of ``atoms`` moved onto the exact symmetric structure of its space-group operations.
 
     The operations are found within ``symprec`` (and ``angle_tolerance``, as in :class:`FixSymmetry`) or given as
-    fractional ``rotations`` / ``translations``. The lattice gets the group-averaged metric
+    fractional ``rotations`` / ``translations``. For an incomplete set from the search, this function can
+    restore missing products that map atoms within ``1.25 * symprec`` if a majority passed the original
+    tolerance and the larger set forms a group. The lattice gets the group-averaged metric
     ``G' = (1/|G|) sum_g W^T G W`` (``G = A A^T``); of the lattices with that metric the one nearest the input is taken
     (orthogonal Procrustes), so the cell keeps its orientation. Each atom then moves to the average of the images that
     land on it (the Reynolds average of the configuration), with fractional coordinates kept through the cell change.
@@ -406,20 +490,14 @@ def symmetrize(atoms, symprec=0.01, angle_tolerance=None, rotations=None, transl
         raise ValueError("symmetrize needs a structure periodic in all three directions")
     if (rotations is None) != (translations is None):
         raise ValueError("rotations and translations go together (both or neither)")
-    _, _, perm, w_rot, w_trans = _operations(atoms, symprec, angle_tolerance, rotations, translations)
+    _, _, perm, w_rot, w_trans = _operations(atoms, symprec, angle_tolerance, rotations, translations, complete=True)
     a = np.asarray(atoms.cell.array, dtype=np.float64)
     w = w_rot.astype(np.float64)
-    metric = a @ a.T
-    g_sym = np.mean(np.einsum("gji,jk,gkl->gil", w, metric, w), axis=0)
-    g_sym = 0.5 * (g_sym + g_sym.T)
-    chol = np.linalg.cholesky(g_sym)  # rows: a lattice with metric g_sym
-    u, _, vt = np.linalg.svd(chol.T @ a)
-    a_new = chol @ (u @ vt)           # the nearest such lattice to the input
+    a_new = _symmetric_cell(a, w_rot)
     frac = np.asarray(atoms.positions, dtype=np.float64) @ np.linalg.inv(a)
     w_trans = np.asarray(w_trans, dtype=np.float64).copy()
-    # Reynolds average of the positions. Translations found from a noisy structure carry its noise and do not
-    # quite form a group, so they are re-estimated from the averaged positions (least squares over the atoms) and
-    # the average repeated until the operations map the structure onto itself to rounding.
+    # Reynolds average of the positions. Refine any rounding in supplied translations until the
+    # operations map the structure onto itself to machine precision.
     for _ in range(200):
         shift = np.zeros_like(frac)
         for g in range(len(w)):

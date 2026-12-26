@@ -14,7 +14,13 @@ pip install "turbomace[export,cuda12]"
 
 Then run `turbomace doctor` to list the available devices and run a calculation with a bundled test model. Use `turbomace version` to inspect the compiled options even when the extension fails to load.
 
-The `export` extra installs PyTorch's default build if PyTorch is missing, which on Linux is a CUDA build of several GB. For a CPU-only build, a particular CUDA version or your cluster's own PyTorch, install it first by following the [PyTorch instructions](https://pytorch.org/get-started/locally/), for example `pip install torch --index-url https://download.pytorch.org/whl/cpu`. pip keeps an existing PyTorch 2.3 or newer.
+The `export` extra installs PyTorch's default build if PyTorch is missing, which on Linux is a CUDA build of several GB. For a CPU-only build, a particular CUDA version or your cluster's own PyTorch, install it first by following the [PyTorch instructions](https://pytorch.org/get-started/locally/), for example `pip install "torch>=2.3,<2.16" --index-url https://download.pytorch.org/whl/cpu`.
+
+PyTorch 2.16 removed the TorchScript loader that MACE checkpoints need.
+The `export` and `test` extras select PyTorch 2.3 through 2.15. If your
+simulation uses a newer PyTorch, install `turbomace[export]` in a separate
+environment, run `turbomace-export` there, then load the `.tmace` file in
+your simulation environment. Inference from that file does not need TorchScript.
 
 ## What the PyPI wheels include
 
@@ -23,7 +29,7 @@ The `export` extra installs PyTorch's default build if PyTorch is missing, which
 | Linux x86_64 (glibc 2.28 or newer) | CPU, and NVIDIA CUDA 13 on compute capability 8.0 or newer (A100, A10, L4, L40, RTX 30 and 40 series, H100). CUDA needs an NVIDIA driver for CUDA 13 (580 or newer) and a CUDA 13 build of PyTorch, PyPI's default on Linux; with a CUDA 12 PyTorch, the `cuda12` extra adds the CUDA 12 engine. Otherwise the wheel runs on the CPU. The LAMMPS library in the wheel is CPU-only. |
 | macOS on Apple Silicon (macOS 15 or newer) | CPU and Apple Metal. Select Metal at load time with `device="metal", precision="fp32"`. |
 
-For older NVIDIA GPUs or drivers, LAMMPS on the GPU, or AMD HIP, [build from source](#build-from-source). On other platforms, such as Linux on ARM or Intel macOS, pip compiles the source distribution instead, which needs the toolchain described below.
+For older NVIDIA drivers, LAMMPS on the GPU, or AMD HIP, [build from source](#build-from-source). On other platforms, such as Linux on ARM or Intel macOS, pip compiles the source distribution instead, which needs the toolchain described below.
 
 ## Install only the interfaces you use
 

@@ -41,14 +41,14 @@ Documentation = "https://turbomace.readthedocs.io/en/latest/"
 Issues = "https://github.com/SMTG-Bham/TurboMACE/issues"
 
 [project.optional-dependencies]
-export = ["torch>=2.3", "mace-torch>=0.3.10"]
+export = ["torch>=2.3,<2.16", "mace-torch>=0.3.10"]
 # ase is a core dependency; the extra is kept so that existing `turbomace[ase,...]` installs still resolve.
 ase = ["ase>=3.23"]
 torchsim = ["torch>=2.3", "torch-sim-atomistic>=0.5"]
 symmetry = ["moyopy>=0.4"]
 # The CUDA 12 GPU engine (Linux x86_64), for a CUDA 12 build of PyTorch; the turbomace wheel's engine is CUDA 13
 cuda12 = ["turbomace-cuda12==0.1.1; sys_platform == 'linux' and platform_machine == 'x86_64'"]
-test = ["pytest", "ase>=3.23", "vesin>=0.3", "torch>=2.3", "mace-torch>=0.3.10"]
+test = ["pytest", "ase>=3.23", "vesin>=0.3", "torch>=2.3,<2.16", "mace-torch>=0.3.10"]
 
 [project.scripts]
 turbomace = "turbomace_doctor.cli:main"

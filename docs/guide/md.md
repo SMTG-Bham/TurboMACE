@@ -103,8 +103,8 @@ above still apply. Both settings of `fix_com` are supported and the minimum
 log interval is 10 steps, the default. Temperature ramps, replica exchange
 and other thermostats keep the ordinary schedule.
 
-For fewer than 1,024 atoms, fp64 runs use the 1.15 planning factor and a
-skin of 0.64 Å (or the [wider one](#neighbour-list-skin) where it applies),
+Below 1,024 atoms, tuned runs use the 1.15 planning factor. In fp64 they also
+use a skin of 0.64 Å (or the [wider one](#neighbour-list-skin) where it applies),
 or the ordinary schedule if the fastest initial atom would travel at least
 0.019 Å in one step. In fp32 and mixed a narrower list is no
 cheaper per call, so its extra rebuilds cost time on B200 (#1025) and the

@@ -141,7 +141,9 @@ def kinetic_isotope_effect(atoms, model, masses, beads: int, x_reactant: float, 
     temperature : float
         K.
     replicas : int
-        Walkers at each of the two points.
+        Independent walkers at each node. For a bound reactant or a distance CV the ratio error uses a
+        bootstrap of whole walkers at each node, with the finite-sample correction
+        ``sqrt(replicas / (replicas - 1))``. With one walker, bootstrap errors are NaN.
     steps, discard, trajectory_interval :
         The run's length (steps), the equilibration left out (fs) and the frame interval (steps).
     initial_masses : dict or array_like, optional
@@ -316,18 +318,36 @@ def kinetic_isotope_effect(atoms, model, masses, beads: int, x_reactant: float, 
         df = np.array([_normalised_weights([series[j][i] for i in pick[j]], beta)[0] for j in range(len(nodes))])
         g0 = _barrier_profile(nodes, force)
         g1 = g0 + df - df[-1]
-        return prefactor * _boltzmann_integral(nodes, g1, beta) / _boltzmann_integral(nodes, g0, beta), g0, df
-    kie, g0, df = ratio_of([list(range(R))] * len(nodes))
-    rng = np.random.default_rng(int(seed))
-    boot = [ratio_of([list(rng.integers(0, R, R)) for _ in nodes])[0] for _ in range(200)]
+        ratio = prefactor * _boltzmann_integral(nodes, g1, beta) / _boltzmann_integral(nodes, g0, beta)
+        return ratio, prefactor, df, g0
+
+    kie, _, df, g0 = ratio_of([range(R)] * len(nodes))
+    err, _, _ = _replica_errors(ratio_of, len(nodes), R, seed)
     f_r = float(df[0])
     f_b = float(df[-1])
     e_r = exponential_average(series[0], beta)[1]
     e_b = exponential_average(series[-1], beta)[1]
-    return KineticIsotopeEffect(ratio=float(kie), error=float(np.std(boot, ddof=1)), delta_f_reactant=f_r,
+    return KineticIsotopeEffect(ratio=float(kie), error=err, delta_f_reactant=f_r,
                                 delta_f_reactant_error=e_r, delta_f_barrier=f_b, delta_f_barrier_error=e_b,
                                 prefactor=prefactor, m0=m0, m1=m1, results=results, nodes=nodes, profile=g0,
                                 delta_f_profile=df - df[-1], transmission=transmission)
+
+
+def _replica_errors(estimate, points, replicas, seed):
+    """Bootstrap the ratio and endpoint free energies, keeping each walker's observables together.
+
+    Resampling from R replicas uses their population variance (denominator R). Correct this to the
+    sample variance (R - 1), independently of the ddof of the bootstrap draws. Exact for a linear
+    statistic in the limit of many draws, first-order for a smooth ratio.
+    """
+    if replicas == 1:
+        return (float("nan"),) * 3
+    rng = np.random.default_rng(int(seed))
+    draws = np.empty((200, 3))
+    for row in draws:
+        ratio, _, df, _ = estimate(rng.integers(replicas, size=(points, replicas)))
+        row[:] = ratio, df[0], df[-1]
+    return tuple(map(float, draws.std(axis=0, ddof=1) * np.sqrt(replicas / (replicas - 1))))
 
 
 def _shoot_isotopes(model, atoms, surface, dv, cv, barrier, sign, m0, m1, moving, temperature, beads, timestep,
@@ -408,12 +428,8 @@ def _general(cv, results, dvs, nodes, R, m0, m1, moving, beta, timestep, discard
         return prefactor * _boltzmann_integral(nodes, g1, beta) / _boltzmann_integral(nodes, g0, beta), prefactor, \
             df, g0
 
-    kie, prefactor, df, g0 = estimate([list(range(R))] * J)
-    rng = np.random.default_rng(int(seed))
-    boot = [estimate([list(rng.integers(0, R, R)) for _ in range(J)]) for _ in range(200)]
-    err = float(np.std([b[0] for b in boot], ddof=1)) if R > 1 else 0.0
-    e_r = float(np.std([b[2][0] for b in boot], ddof=1)) if R > 1 else 0.0
-    e_b = float(np.std([b[2][-1] for b in boot], ddof=1)) if R > 1 else 0.0
+    kie, prefactor, df, g0 = estimate([range(R)] * J)
+    err, e_r, e_b = _replica_errors(estimate, J, R, seed)
     bound = reactant == "bound"
     return KineticIsotopeEffect(ratio=float(kie), error=err, delta_f_reactant=float(df[0]), delta_f_reactant_error=e_r,
                                 delta_f_barrier=float(df[-1]), delta_f_barrier_error=e_b, prefactor=float(prefactor),

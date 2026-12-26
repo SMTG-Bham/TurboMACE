@@ -2,8 +2,10 @@
 
 The statistical inefficiency ``g = 1 + 2 sum_t (1 - t/N) C(t)`` of a stationary series (``C`` the normalised
 autocorrelation) is the number of correlated samples worth one independent sample; the standard error of the mean
-is ``sqrt(g var / N)``. The sum stops at the first non-positive ``C(t)`` (Chodera, Swope, Pitera, Seok and Dill,
-J. Chem. Theory Comput. 3, 26 (2007), section 2.4; Janke, NIC Series 10, 423 (2002)).
+is ``sqrt(g var / N)``. Use the larger estimate from stopping at the first non-positive ``C(t)`` after a short
+minimum lag (Chodera et al., J. Chem. Theory Comput. 3, 26 (2007), section 2.4) and a self-consistent window
+of five integrated correlation times (Sokal, DOI 10.1007/978-1-4899-0319-8_6). A vibration's energy can remain
+correlated for many periods even when the first minimum touches zero.
 
 That error is too small for a series of only a few correlation times. Independent replicas show it, since their means
 then scatter more than their errors allow: :func:`pooled_mean` returns the larger of the two.
@@ -31,18 +33,29 @@ def _weighted_autocorrelation(x):
 
 
 def statistical_inefficiency(x, mintime: int = 3) -> float:
-    """``g >= 1`` of the series ``x`` (1 for a constant or very short series)."""
+    """``g >= 1`` of the series ``x`` (1 for a constant or a single sample).
+
+    Keep the larger sum from the first non-positive lag after ``mintime`` and Sokal's window.
+    Both sums include the finite-length weight once.
+    """
     x = np.asarray(x, dtype=np.float64)
     n = len(x)
     if n < 2 or np.var(x) == 0:
         return 1.0
     c = _weighted_autocorrelation(x)
-    g = 1.0
-    for t in range(1, n):
-        if c[t] <= 0 and t > mintime:
-            break
-        g += 2.0 * c[t]
-    return max(1.0, g)
+    # The first sum excludes the lag at the crossing. Keep it for slowly decaying positive correlations.
+    first = max(1, int(mintime) + 1)
+    stop = n
+    if first < n:
+        crossed = c[first:] <= 0
+        if crossed.any():
+            stop = first + int(crossed.argmax())
+    # The same partial sums give both estimates. At lag t, tau_int(t) = g(t) / 2 in sample units.
+    c[1:] *= 2
+    g = np.cumsum(c, out=c)
+    reached = np.arange(n) >= 2.5 * np.maximum(1.0, g)
+    window = g[reached.argmax()] if reached.any() else g.max()
+    return float(max(1.0, g[stop - 1], window))
 
 
 def mean_and_error(x, skip: int = 0):

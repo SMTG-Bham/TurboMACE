@@ -81,17 +81,17 @@ def crystal_operations(atoms, *, model=None, symprec=1e-5):
 
     Every atom must land within ``symprec`` Angstrom of one of its species with the same per-atom inputs.
     """
-    from .constraints.symmetry import _frac_ops, find_symmetry
+    from .constraints.symmetry import _cart_ops, _search
 
     classes = _atom_classes(atoms, model)
     if classes is None:
         return None
     cell = np.asarray(atoms.cell.array, dtype=float)
     try:
-        rotations, translations, perm = find_symmetry(cell, atoms.positions, classes, symprec)
+        integer, shift, perm = _search(cell, atoms.positions, classes, symprec, None)
     except ValueError:  # a cell too thin or too skewed to search
         return None
-    integer, shift = _frac_ops(cell, rotations, translations)
+    rotations, _ = _cart_ops(cell, integer, shift)
     frac = atoms.positions @ np.linalg.inv(cell)
     offsets = np.rint(np.einsum("gab,ib->gia", integer, frac) + shift[:, None] - frac[perm]).astype(np.int64)
     # a lattice that is symmetric only within symprec turns the axes by about symprec / length
@@ -150,8 +150,7 @@ class DisplacementSymmetry:
 
     def _derive(self, site, source, stabiliser, sources, near):
         """Record how the six displacements of ``site`` follow from those evaluated at ``source``: through each
-        operation ``h`` that keeps ``source`` in place, then one ``g`` that carries it onto ``site``. Operations found
-        close to ``symprec`` need not form a group, so those that map ``source`` onto ``site`` may not suffice."""
+        operation ``h`` that keeps ``source`` in place, then one ``g`` that carries it onto ``site``."""
         if site == source:
             distance = np.abs(self.rotations[stabiliser] - np.eye(3)).sum(axis=(1, 2))
             g = int(stabiliser[distance.argmin()])

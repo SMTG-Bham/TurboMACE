@@ -132,6 +132,20 @@ def test_takahashi_imada_estimators_match_exact_finite_p():
     assert min(frac) > 0.9  # 24 degrees of freedom: nearly even weights
 
 
+def test_reweighted_energy_includes_the_virial_offset_and_covariance():
+    result = pimd(hydrogens(1, 2)[0], HarmonicTrap(K_TRAP), beads=4, temperature=T, steps=100,
+                  timestep=0.5, seed=5, log_interval=2)
+    discard = 10.
+    rows = result.log[result.log["time"] >= discard]
+    values, log_w = takahashi_imada(rows, "energy", T)
+    offset = rows["kinetic_cv"] - rows["kinetic_prim"]
+    total = result.mean("energy", discard, reweight="ti")
+    assert total == pytest.approx(reweighted_mean(values, log_w, offset=offset))
+    assert total[0] == pytest.approx(sum(result.mean(name, discard, reweight="ti")[0]
+                                       for name in ("potential", "kinetic_cv")))
+    assert abs(offset.mean()) > 1e-6  # a primitive total would fail this check
+
+
 def test_takahashi_imada_contracts(tmp_path):
     res = pimd(hydrogens(1, 2)[0], HarmonicTrap(K_TRAP), beads=4, temperature=T, steps=20, seed=1, log_interval=5,
                checkpoint_dir=tmp_path, checkpoint_interval=10)

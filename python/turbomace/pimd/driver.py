@@ -183,7 +183,9 @@ class PIMDResult:
         ``discard`` fs (the equilibration left out, as in :func:`~turbomace.pimd.umbrella_pmf`).
 
         ``reweight="ti"`` gives the Takahashi-Imada potential, kinetic (``kinetic_cv`` or ``kinetic_prim``)
-        and primitive total energy, or the mean radius of gyration of the finite-P TI paths (``rgyr``).
+        and total energy (``energy``), or the mean radius of gyration of the finite-P TI paths (``rgyr``).
+        The total uses the same centroid-virial correction as ``kinetic_cv`` and includes its covariance
+        with the potential in the error.
         ``temperature`` (K) defaults to the walker's sampling temperature. Applies to unbiased, unconstrained
         runs with full-bead forces. Warns
         (:class:`~turbomace.TurboMACEWarning`) when the weights' effective sample fraction is below
@@ -227,9 +229,10 @@ class PIMDResult:
 
         # Eq. 22 of doi:10.1021/ct400911m adds the primitive TI correction to the ordinary virial mean.
         offset = None
-        if name == "kinetic_cv":
-            name = "kinetic_prim"
+        if name in ("kinetic_cv", "energy"):
             offset = rows["kinetic_cv"] - rows["kinetic_prim"]
+            if name == "kinetic_cv":
+                name = "kinetic_prim"
         values, log_w = takahashi_imada(rows, name, temperature)
         frac = effective_sample_fraction(log_w)
         if frac < TI_MIN_SAMPLE_FRACTION:

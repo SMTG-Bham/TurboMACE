@@ -323,6 +323,14 @@ def test_unsupported_model_components(checkpoint):
             _export_metatrain(model)
 
 
+def test_export_without_torchscript_explains_how_to_convert(monkeypatch, tmp_path):
+    """PyTorch 2.16 removed torch.jit.load. Fail before reading even a trusted file."""
+    monkeypatch.delattr(torch.jit, "load")
+    with pytest.raises(ImportError, match=r"torch\.jit\.load.*torch>=2\.3,<2\.16.*\.tmace") as exc:
+        export_model_file(tmp_path / "unread.model")
+    assert str(torch.__version__) in str(exc.value)
+
+
 def test_jit_load_defaults_to_cpu_and_keeps_explicit_location(monkeypatch):
     calls = []
     monkeypatch.setattr(torch.jit, "load", lambda f, map_location=None, *a, **k: calls.append(map_location))

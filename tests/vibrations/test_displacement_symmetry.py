@@ -106,10 +106,9 @@ def test_threefold_directions_converge_like_the_finite_difference():
 
 @pytest.mark.parametrize("name,r0,seeds", [("diamond", 2.3, (7, 15)), ("rocksalt", 2.1, (1, 10)), ("rutile", 1.9, (16, 20)),
                                            ("perovskite", 1.9, (1, 11)), ("wurtzite", 1.9, (56, 3))])
-def test_cells_at_the_tolerance_use_a_partial_set_of_operations(name, r0, seeds):
-    """Noise close to ``symprec`` leaves operations that need not form a group. In all but the last of these cells an
-    axis then has a copy for one sign only, whose second-order response (2e-3 to 1e-2 eV/Angstrom^2 here) must not
-    remain in the force constants."""
+def test_cells_at_the_tolerance_still_reconstruct_the_force_constants(name, r0, seeds):
+    """Noise close to ``symprec`` can reduce the symmetry to a subgroup. The reconstructed force constants
+    must still reproduce both signs of the displacements to cancel the second-order response."""
     model = MorsePairs(r0=r0, cutoff=4.1)
     options = dict(supercell=(2, 2, 2), method="standard", symmetrize=0, acoustic=False)
     for seed in seeds:

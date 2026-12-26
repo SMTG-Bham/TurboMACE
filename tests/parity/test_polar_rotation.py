@@ -1,4 +1,4 @@
-"""MACE-POLAR-1 rotation error of open-boundary systems, against mace-torch's own.
+"""MACE-POLAR-1 orientation of open systems and height of polar slabs, against mace-torch.
 
 graph_longrange's real-space electrostatics (``pbc=False``) evaluate each l = 1 multipole as point charges displaced
 by a small ``delta`` along the lab-frame axes, so a model with atomic dipoles is not exactly rotationally invariant
@@ -84,8 +84,8 @@ def _errors(calc, at):
 
 
 @pytest.fixture(scope="module", params=SIZES)
-def checkpoint(request):
-    """(size, exported program, structures, mace-torch's errors per structure)."""
+def polar_model(request):
+    """Share each trained checkpoint and its export across both invariance tests."""
     size = request.param
     if _SKIP:
         pytest.skip(_SKIP)
@@ -96,7 +96,12 @@ def checkpoint(request):
     from turbomace.export.mace_export import export_model
 
     mc = MACECalculator(model_paths=PATHS[size], device="cpu", default_dtype="float64", model_type="PolarMACE")
-    prog = export_model(mc.models[0])
+    return size, export_model(mc.models[0]), mc
+
+
+@pytest.fixture(scope="module")
+def checkpoint(polar_model):
+    size, prog, mc = polar_model
     structs = _structures()
     return size, prog, structs, {name: _errors(mc, at) for name, at in structs.items()}
 
@@ -130,3 +135,56 @@ def test_rotation_error_matches_mace_torch(checkpoint, device):
                 largest = max(largest, abs(de_m))
     if lmax >= 1:  # at least ten times the matching tolerance (MACE-POLAR-1-S: 3e-8 eV), so the match means something
         assert largest > 1e-8, "no rotation error on open molecules: the check above did not exercise it"
+
+
+def _wet_mgo():
+    """One water on one side of a neutral two-layer MgO(001) slab."""
+    from ase.build import bulk, molecule
+
+    surface = bulk("MgO", "rocksalt", a=4.21, cubic=True)
+    surface.cell[2, 2] = 20
+    surface.pbc = (True, True, False)
+    mg = max((x for x in surface if x.symbol == "Mg"), key=lambda x: x.position[2])
+    water = molecule("H2O")
+    water.rotate(180, "x")
+    water.translate(mg.position + [0, 0, 2.3] - water.positions[0])
+    surface += water
+    surface.positions[:, 2] -= surface.positions[:, 2].mean()
+    return surface
+
+
+@pytest.mark.slow
+def test_slab_height_error_matches_mace_torch(polar_model):
+    """The slab correction in graph_longrange 0.4.4 uses absolute heights (#1079). Check parity
+    with the released model, an in-plane control and the force for a centred energy convention."""
+    from turbomace import load
+    from turbomace.ase import TurboMACECalculator
+
+    size, prog, mc = polar_model
+    tc = TurboMACECalculator(load(prog, device="cpu", precision="fp64", radial="exact"))
+    slab = _wet_mgo()
+    e0, f0 = _evaluate(tc, slab)
+    for shift in ([0, 0, 0], [0.7, 0.3, 0], [0, 0, 1]):
+        atoms = slab.copy()
+        atoms.translate(shift)
+        e, f = _evaluate(tc, atoms)
+        em, fm = _evaluate(mc, atoms)
+        assert abs(e - em) < 2e-8
+        np.testing.assert_allclose(f, fm, atol=2e-8, rtol=0)
+        if shift[2] == 0:
+            assert abs(e - e0) < 1e-9
+            np.testing.assert_allclose(f, f0, atol=1e-9, rtol=0)
+        else:
+            print(f"MACE-POLAR-1-{size} slab +1 Angstrom, dE {e - e0:+.6f} eV, "
+                  f"initial net Fz {f0[:, 2].sum():+.6f} eV/Angstrom")
+            assert abs(e - e0) > 1e-5  # revisit the warning when the upstream convention changes
+
+    def centred_energy(dz):
+        a = slab.copy()
+        a.positions[-1, 2] += dz
+        a.positions[:, 2] -= a.positions[:, 2].mean()
+        return _evaluate(tc, a)[0]
+
+    h = 1e-4
+    fd = (centred_energy(-h) - centred_energy(h)) / (2 * h)
+    assert f0[-1, 2] - f0[:, 2].mean() == pytest.approx(fd, abs=2e-6)

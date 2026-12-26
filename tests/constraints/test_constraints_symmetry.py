@@ -10,6 +10,7 @@ import pytest
 import torch
 from ase import Atoms
 from ase.build import bulk
+from ase.spacegroup import crystal
 from ase.md.velocitydistribution import MaxwellBoltzmannDistribution
 
 from support.constraint_helpers import bond_errors
@@ -185,6 +186,67 @@ def test_supplied_operations_match_found_ones_and_round_trip():
         FixSymmetry(rotations=w_rot, translations=w_trans).bind(bad)
     with pytest.raises(ValueError, match="together"):
         FixSymmetry(rotations=w_rot)
+
+
+def _quartz():
+    return crystal(["Si", "O"], basis=[(0.4697, 0, 0), (0.4133, 0.2672, 0.1188)],
+                   spacegroup=152, cellpar=[4.914, 4.914, 5.405, 90, 90, 120])
+
+
+@pytest.mark.parametrize("seed", [4, 10])
+def test_noisy_quartz_projects_onto_a_closed_group(seed):
+    at = _quartz()
+    at.rattle(0.002, seed=seed)
+    c = FixSymmetry()
+    data = c.bind(at)
+    if seed == 4:  # the single-anchor search found three of six operations, leaving twelve free coordinates
+        assert len(data["rot"]) == 6
+        assert 3 * len(at) - c.removed_dof(data) == 6
+    else:  # a marginal match must be dropped to close the group
+        assert 1 < len(data["rot"]) < 6
+    assert c.kept(at, data)
+    assert projector_rank(at) == pytest.approx(3 * len(at) - c.removed_dof(data), abs=1e-12)
+    packed = c.pack([(c, data, 0, 0)], _ctx(len(at)))
+    v = torch.tensor(np.random.default_rng(seed).normal(size=(len(at), 3)))
+    packed.project(None, v, None)
+    once = v.clone()
+    packed.project(None, v, None)
+    torch.testing.assert_close(v, once, atol=1e-12, rtol=0)
+
+
+def test_strained_quartz_maps_unwrapped_atoms_and_rotations_compose():
+    at = _quartz()
+    rng = np.random.default_rng(2)
+    at.set_cell(at.cell.array + rng.normal(0, 1e-3, (3, 3)), scale_atoms=True)
+    c = FixSymmetry()
+    wrapped = c.bind(at)
+    at.positions += rng.integers(-30, 31, size=(len(at), 3)) @ at.cell.array
+    d = c.bind(at)
+    assert len(d["rot"]) == 6
+    assert np.array_equal(d["perm"], wrapped["perm"])
+    for q, p in zip(d["rot"], d["perm"]):
+        for r, s in zip(d["rot"], d["perm"]):
+            matches = np.flatnonzero((d["perm"] == p[s]).all(axis=1))
+            assert len(matches) == 1
+            np.testing.assert_allclose(d["rot"][matches[0]], q @ r, atol=1e-12, rtol=0)
+
+
+def test_given_operations_must_form_a_group_modulo_lattice_translations():
+    at = Atoms("Ar", positions=[[0, 0, 0]], cell=[4, 4, 5], pbc=True)
+    unit = np.eye(3, dtype=int)
+    quarter = np.array([[0, -1, 0], [1, 0, 0], [0, 0, 1]])
+    zero = np.zeros(3)
+    for rotations, translations in (
+        ([unit, quarter], [zero, zero]),  # missing products
+        ([unit, unit], [zero, [1, 0, 0]]),  # duplicate
+        ([unit, -unit], [[0, 0, 0.001], zero]),  # perturbed identity still passes the atom tolerance
+        ([unit, np.diag([1, 1, 0])], [zero, zero]),  # singular
+    ):
+        with pytest.raises(ValueError, match="form a group"):
+            FixSymmetry(rotations=rotations, translations=translations).bind(at)
+        with pytest.raises(ValueError, match="form a group"):
+            symmetrize(at, rotations=rotations, translations=translations)
+    assert len(FixSymmetry(rotations=[unit, -unit], translations=[[1, 0, 0], zero]).bind(at)["rot"]) == 2
 
 
 def test_symmetrize_is_exact_and_idempotent():

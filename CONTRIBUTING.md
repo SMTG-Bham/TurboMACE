@@ -49,14 +49,14 @@ The [Python package](python/turbomace) contains the user interfaces and simulati
 
 | Change or question | What to run |
 | --- | --- |
-| Routine CPU change | `make test` uses one OpenMP and BLAS thread. To see the slowest tests, run `python -m pytest -q -m "not cuda and not slow" --durations=20 tests/` with the same thread settings. |
+| Routine CPU change | `make test` uses one OpenMP and BLAS thread. To see the slowest tests, run `python -m pytest -q -m "not cuda and not slow and not gaudi" --durations=20 tests/` with the same thread settings. |
 | Model export or operator change | `python -m pytest -q tests/qualification/test_q1_parity.py -k test_cpu_against_mace` checks exact radial evaluation for every architecture variant and splines for variants with distinct radial paths. |
 | One backend | On the matching device and build, run `python -m pytest -q -m cuda tests/` or `python -m pytest -q -m metal tests/`. For HIP qualification on MI210, follow the [HIP build and validation procedure](build_tools/README.md#archer2-mi210-validation). |
 | Extended dynamics or foundation models | Run the relevant test with `-m slow -rs`. Skip messages identify missing checkpoints, such as `TM_OMAT_TMACE`, `TM_MACE_OFF_DIR`, `TM_MPA0_MODEL` or `TM_MACEFIELD_MH1`. |
 
-On pushes and pull requests, CI runs CPU tests, polar parity checks and benchmark smoke
-cases on Linux and macOS, and exercises Metal host arrays and resident MPS tensors on
-macOS. The CUDA job compiles and imports the extension. Run CUDA kernel changes on an
+On pull requests and pushes to `main`, CI runs CPU tests, polar and MACELES parity checks,
+metatrain checkpoint export and benchmark smoke cases on Linux and macOS, and exercises
+Metal host arrays, resident MPS tensors and TorchSim on macOS. The CUDA job compiles and imports the extension. Run CUDA kernel changes on an
 NVIDIA GPU. The HIP workflow builds on pull requests and can run the MI210 suite on a
 configured trusted-main runner. Shared runners check execution and accuracy. Use controlled
 hardware for the 3% timing gate. [CI workflow](.github/workflows/ci.yml) ·
