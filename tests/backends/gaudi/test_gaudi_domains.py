@@ -61,7 +61,7 @@ def test_cpu_neighbour_list_receiver_limit():
         assert torch.equal(x[keep], y)
 
 
-def _rank(rank, size, port, cards, model, out, kind="mp0"):
+def _rank(rank, size, port, cards, model, out, kind="mp0", hccl=False):
     os.environ.update(RANK=str(rank), WORLD_SIZE=str(size), MASTER_ADDR="127.0.0.1", MASTER_PORT=str(port))
     import torch.distributed as dist
     from turbomace.gaudi.multi import pin_rank
@@ -83,6 +83,18 @@ def _rank(rank, size, port, cards, model, out, kind="mp0"):
     comm = Comm()
     dom = DomainSystem(tm, da, comm)
     res = dom.compute()
+    if hccl:
+        direct = DomainSystem(tm, da, comm, halo_transport="hccl")
+        try:
+            for _ in range(2):  # reuse the communicator and the graph
+                trial = direct.compute()
+                assert direct._hccl.calls > 0
+                assert abs(trial["energy"] - res["energy"]) < len(at) * 1.e-6
+                torch.testing.assert_close(trial["forces"], res["forces"], atol=2.e-5, rtol=0)
+                torch.testing.assert_close(trial["stress"], res["stress"], atol=2.e-6, rtol=0)
+            res = trial
+        finally:
+            direct.close()
     F = torch.zeros((len(at), 3), dtype=torch.float64)
     F[da.ids] = res["forces"].to(torch.float64)
     comm.allreduce(F)
@@ -104,7 +116,9 @@ def _rank(rank, size, port, cards, model, out, kind="mp0"):
 
 @pytest.mark.gaudi
 @pytest.mark.skipif(not os.path.exists(os.path.join(FIX, "mp0_medium.tmace")), reason="fixtures missing")
-def test_two_domains_match_cpu(tmp_path):
+@pytest.mark.parametrize("hccl", [False, True], ids=["host", "hccl"])
+def test_two_domains_match_cpu(tmp_path, hccl):
+    import ctypes
     import multiprocessing as mp
 
     from turbomace.gaudi import runtime as grt
@@ -114,13 +128,15 @@ def test_two_domains_match_cpu(tmp_path):
     cards = [c for c in range(assigned_cards()) if c != held][:2]
     if len(cards) < 2:
         pytest.skip("needs two free Gaudi cards")
+    if hccl and not hasattr(ctypes.CDLL(os.path.join(grt.lib_dir(), "libtm_gaudi_rt.so")), "tmg_hccl_exchange"):
+        pytest.skip("needs the Gaudi runtime built with TURBOMACE_GAUDI_HCCL=ON")
     model = os.path.join(FIX, "mp0_medium.tmace")
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
     out = str(tmp_path / "dd.npz")
     ctx = mp.get_context("spawn")
-    ps = [ctx.Process(target=_rank, args=(r, 2, port, cards, model, out)) for r in range(2)]
+    ps = [ctx.Process(target=_rank, args=(r, 2, port, cards, model, out, "mp0", hccl)) for r in range(2)]
     for p in ps:
         p.start()
     for p in ps:

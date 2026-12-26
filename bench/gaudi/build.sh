@@ -19,7 +19,11 @@ $CXX -O2 -std=c++17 -Wall -fPIC -fno-exceptions -fno-rtti -fvisibility=hidden -I
 $CC -shared -Wl,--no-undefined -o "$OUT/libtm_bench.so" "$OUT/tm_bench.o" -lpthread
 
 # Runtime of the Gaudi backend prototype (python/turbomace/gaudi): a C API over libSynapse.
-$CXX -O2 -std=c++20 -Wall -fPIC -shared -I"$SYN_INC" -I"$ROOT/cpp/src/gaudi" "$ROOT/cpp/src/gaudi/runtime.cpp" -L"$SYN_LIB" \
+runtime=("$ROOT/cpp/src/gaudi/runtime.cpp")
+if [[ "${TURBOMACE_GAUDI_HCCL:-OFF}" == ON ]]; then
+    runtime+=("$ROOT/cpp/src/gaudi/hccl.cpp")
+fi
+$CXX -O2 -std=c++20 -Wall -fPIC -shared -I"$SYN_INC" -I"$ROOT/cpp/src/gaudi" "${runtime[@]}" -L"$SYN_LIB" \
     -Wl,-rpath,"$SYN_LIB" -lSynapse -ldl -lpthread -o "$OUT/libtm_gaudi_rt.so"
 
 echo "built into $OUT"

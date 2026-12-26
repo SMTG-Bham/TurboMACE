@@ -2950,7 +2950,8 @@ class GaudiModel:
             sh = torch.round(sh).to(torch.int64)
         self._prepared = (species, system, sender, receiver, sh, int(n_systems), int(version))
 
-    def set_halo(self, send_off, send_idx, recv_off, recv_idx, sendbuf, recvbuf, exchange, cap=None) -> None:
+    def set_halo(self, send_off, send_idx, recv_off, recv_idx, sendbuf, recvbuf, exchange, cap=None,
+                 transport=None) -> None:
         """Exchange ghost rows with the neighbouring domains during the next calls (until :meth:`clear_halo`).
 
         ``send_idx``: owned atoms to send, direction by direction (``send_off`` offsets); ``recv_idx``: the ghost
@@ -2962,7 +2963,9 @@ class GaudiModel:
         The buffers are float32 host tensors or arrays. ``cap`` (values; default the smaller buffer's size): a round
         moves ``cap // max(send rows, ghost rows)`` columns. DomainSystem passes its rows across all ranks times the
         chunk width, so every rank exchanges the same chunks; chunks sized from a rank's own rows gave ranks with
-        more halo rows an extra round, and the exchange hung (#120)."""
+        more halo rows an extra round, and the exchange hung (#120). With a configured HCCL ``transport``
+        (#433), whole vector chunks go directly between cards on the compute stream. Other layers still
+        use these host buffers."""
         def host(t, dtype):
             return t.detach().cpu().numpy().astype(dtype, copy=False) if hasattr(t, "detach") else np.asarray(t, dtype)
 
@@ -2974,6 +2977,7 @@ class GaudiModel:
             raise TypeError("set_halo needs float32 exchange buffers")
         self._halo = {"send_idx": host(send_idx, np.int64), "recv_idx": host(recv_idx, np.int64), "sendbuf": sb,
                       "recvbuf": rb, "exchange": exchange, "send_off": list(send_off), "recv_off": list(recv_off),
+                      "transport": transport,
                       "cap": int(min(sb.size, rb.size) if cap is None else min(int(cap), sb.size, rb.size))}
 
     def clear_halo(self) -> None:
@@ -3025,6 +3029,11 @@ class GaudiModel:
 
     def _halo_forward(self, name: str, addr: int) -> None:
         """Fill the ghost rows of conv input ``name`` (device buffer ``addr``) from their owners."""
+        if self._halo.get("transport") is not None:
+            from .halo import _move
+
+            if _move(self, name, addr, backward=False):
+                return
         rt = self.rt
         send_rows, ghost_rows, _ = self._halo_rows
         rt.sync()
@@ -3063,6 +3072,11 @@ class GaudiModel:
     def _halo_backward(self, name: str, addr: int) -> None:
         """Send the ghost rows of the gradient of conv input ``name`` to their owners, add what comes back to the
         owned rows (an atom sent in several directions gets each share), then zero the ghost rows."""
+        if self._halo.get("transport") is not None:
+            from .halo import _move
+
+            if _move(self, name, addr, backward=True):
+                return
         rt = self.rt
         send_rows, ghost_rows, _ = self._halo_rows
         rt.sync()

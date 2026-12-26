@@ -71,10 +71,14 @@ class DomainSystem:
         as one untiled graph, whose kernels are faster than the time the overlap hides, and overlaps from the
         neighbour-list rebuild after a call that ran in tiles. ``TM_HALO_OVERLAP`` overrides it (``0`` off). The two
         orders agree to rounding.
+    halo_transport : str, optional
+        Gaudi2 only. The default (``None`` or ``"host"``) stages feature rows through Gloo. ``"hccl"``
+        uses the optional HCCL library for supported layers and keeps Gloo for the others and for
+        reductions. Select the same transport on every rank and call :meth:`close` before teardown.
     """
 
     def __init__(self, model, atoms, comm, skin: float = 0.0, halo_buffer_mb: float = 256.0, features=None,
-                 polar=None, halo_overlap: bool | None = None):
+                 polar=None, halo_overlap: bool | None = None, halo_transport: str | None = None):
         if not getattr(model, "supports_domains", True):
             raise NotImplementedError(f"{type(model).__name__} does not support domain decomposition")
         if getattr(model, "is_hip", False):
@@ -108,6 +112,27 @@ class DomainSystem:
         self._elapsed = 0.
         self._trial_reference = None
         self._reject_staggered = False
+        self._hccl = None
+        if getattr(engine, "halo_host", False):  # Gaudi2 (#433)
+            import torch
+
+            mode = {None: 0, "host": 0, "hccl": 1}.get(halo_transport, -1)
+            # All ranks must enter HCCL initialisation or all keep the host path.
+            lo, hi = comm.allreduce(torch.tensor([-mode, mode]), "max").tolist()
+            if lo != -hi or hi < 0:
+                raise ValueError("halo_transport must be 'host' or 'hccl' and agree on all ranks")
+            if hi:
+                from ..gaudi.hccl import _HcclHalo
+
+                self._hccl = _HcclHalo(engine.rt, comm)
+        elif halo_transport is not None:
+            raise ValueError("halo_transport is specific to Gaudi2 models")
+
+    def close(self):
+        """Release this system's optional HCCL communicator. Subsequent calls use host staging."""
+        if self._hccl is not None:
+            self._hccl.close()
+            self._hccl = None
 
     # ---------------------------------------------------------------- halo
     def _exchange_rows(self, send_rows, values, recv_counts, width, dtype):
@@ -329,6 +354,8 @@ class DomainSystem:
         self._recv_idx = torch.arange(self.n_own, self.n_own + self.n_gh, dtype=torch.int32, device=dev)
         so, ro, comm = self.send_off, self.recv_off, self.comm
         nd = len(self.grid.directions)
+        if self._hccl is not None:
+            self._hccl.configure(self.send_rank, self.recv_rank, so, ro)
 
         def segments(buf, off, w):
             return [buf[off[d] * w:off[d + 1] * w] for d in range(nd)]
@@ -528,7 +555,7 @@ class DomainSystem:
             pass
         elif getattr(tm.engine, "halo_host", False):  # Gaudi (#178): host tensors, the model moves the rows
             tm.engine.set_halo(list(self.send_off), self._send_idx, list(self.recv_off), self._recv_idx, sendbuf,
-                               recvbuf, self._exchange, cap=int(self._halo_cap))
+                               recvbuf, self._exchange, cap=int(self._halo_cap), transport=self._hccl)
         else:
             tm.engine.set_halo(list(self.send_off), self._send_idx.data_ptr(), list(self.recv_off),
                                self._recv_idx.data_ptr(), sendbuf.data_ptr(), recvbuf.data_ptr(), int(self._halo_cap),

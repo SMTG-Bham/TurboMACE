@@ -198,6 +198,10 @@ the device, imbalance and size checks. Pass `staggered=False` for shared
 planes or `True` to allow a separate row of cuts per slab on the second
 split axis. See [large systems](../guide/large-systems.md#checkpoint-and-balance-long-runs).
 
+On Gaudi2, `DomainSystem(..., halo_transport="host")` stages feature rows through Gloo (the default).
+With `TURBOMACE_GAUDI_HCCL=ON` at build time, `halo_transport="hccl"` opts into experimental device
+exchange. Every rank must choose the same transport. See [Gaudi2 domain exchange](../guide/gaudi.md#direct-domain-exchange).
+
 ## CUDA forward calibration
 
 `TurboMACECalculator.autotune(atoms, *, cache_dir=None, refresh=False)` is opt-in.
@@ -1124,6 +1128,7 @@ See [Installation](../getting-started/installation.md) for prerequisites.
 | `TURBOMACE_CUDA` | `AUTO` | Build CUDA when nvcc is available. Set `ON` to require CUDA or `OFF` for a build without it. |
 | `CMAKE_CUDA_ARCHITECTURES` | Toolchain dependent | CUDA architecture list such as `80;90` for A100 and H100. |
 | `TURBOMACE_METAL` | `AUTO` | Build Metal on macOS. Set `ON` or `OFF` to override detection. |
+| `TURBOMACE_GAUDI_HCCL` | `OFF` | Include the optional HCCL bridge for direct Gaudi2 feature exchange. Requires a Gaudi build, `hccl.h` and the HCCL entry points in `libSynapse`. |
 | `TURBOMACE_GAUDI` | `OFF` | Build the Intel Gaudi2 runtime libraries (`ON`, `OFF` or `AUTO`, which builds them when the Habana SDK is found). `TURBOMACE_SYNAPSE_INCLUDE` and `TURBOMACE_SYNAPSE_LIB` locate the SDK. |
 | `TURBOMACE_HIP` | `OFF` | Build experimental Linux HIP support with ROCm, hipBLAS and hipCUB. Set `CMAKE_HIP_ARCHITECTURES` explicitly. |
 | `TURBOMACE_DISPERSION` | `ON` | Include D3/D4 dispersion. |
