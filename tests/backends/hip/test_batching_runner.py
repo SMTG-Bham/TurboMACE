@@ -485,3 +485,128 @@ def test_single_pressure_uses_fresh_warmed_model_and_recovers_that_model(monkeyp
         assert mode["single_oom"]["runtime_error_subclass"]
         assert mode["single_model_radial"] == {"radial": "exact", "notices": [], "spline_error": 0.}
     assert all(phase.owned == 0 for phase in phases) and not state.pressure_active
+
+
+def _complete_run():
+    return {"status": "passed", "modes": [
+        dict(precision=p, radial=r, status="passed", stage="passed",
+             external_owned_after_cleanup=0, external_owned_after_batch_cleanup=0)
+        for p in ("fp64", "fp32") for r in ("exact", "spline")]}
+
+
+def test_pressure_supervisor_requires_clean_exit_even_after_last_mode(tmp_path):
+    import signal
+
+    checkpoint = tmp_path / "worker.json"
+    saved = _complete_run()
+    runner.qualification.write_report(checkpoint, saved)
+    report = {}
+    assert runner._finish(report, checkpoint, 0, None) == 0
+    assert report["status"] == "passed"
+    for status in (1, -signal.SIGABRT):
+        report = {}
+        assert runner._finish(report, checkpoint, status, None) == 1
+        assert report["status"] == "failed" and report["worker"]["exit_code"] == status
+        if status < 0:
+            assert report["worker"]["signal"] == "SIGABRT"
+
+
+@pytest.mark.parametrize("change", ["missing", "duplicate", "running", "stage", "owned", "batch", "invalid"])
+def test_zero_worker_exit_cannot_mask_missing_evidence(tmp_path, change):
+    checkpoint = tmp_path / "worker.json"
+    saved = _complete_run()
+    if change == "missing":
+        saved["modes"].pop()
+    elif change == "duplicate":
+        saved["modes"][0] = saved["modes"][1]
+    elif change == "running":
+        saved["status"] = "running"
+    elif change == "stage":
+        saved["modes"][0]["stage"] = "external_cleanup_complete"
+    elif change == "owned":
+        saved["modes"][0]["external_owned_after_cleanup"] = 1024
+    elif change == "batch":
+        del saved["modes"][0]["external_owned_after_batch_cleanup"]
+    else:
+        saved["modes"] = [False]
+    runner.qualification.write_report(checkpoint, saved)
+    report = {}
+    assert runner._finish(report, checkpoint, 0, None) == 1 and report["status"] == "failed"
+
+
+@pytest.mark.parametrize("content", [None, "{", "[]"])
+def test_worker_death_without_a_readable_checkpoint(tmp_path, content):
+    import signal
+
+    checkpoint = tmp_path / "worker.json"
+    if content is not None:
+        checkpoint.write_text(content)
+    report = {"status": "running", "device": "hip:1"}
+    assert runner._finish(report, checkpoint, -signal.SIGTERM, None) == 1
+    assert report["status"] == "failed" and report["device"] == "hip:1"
+    assert report["worker"]["signal"] == "SIGTERM" and report["worker"]["checkpoint_error"]
+
+
+@pytest.mark.parametrize("reason,expected", [(None, 1), ("timeout", 1), ("interrupted", 130)])
+def test_worker_abort_records_last_success_and_active_stage(tmp_path, reason, expected):
+    import signal
+
+    checkpoint = tmp_path / "worker.json"
+    saved = _complete_run()
+    saved["status"] = "running"
+    saved["modes"] = saved["modes"][:2]
+    saved["modes"][1].update(status="running", stage="single_system_oom")
+    runner.qualification.write_report(checkpoint, saved)
+    report = {}
+    assert runner._finish(report, checkpoint, -signal.SIGABRT, reason) == expected
+    assert report["worker"]["signal"] == "SIGABRT"
+    assert report["error"] == (reason or "SIGABRT")
+    assert report["modes"][0]["status"] == "passed"
+    failed = report["modes"][1]
+    assert failed["status"] == "failed" and failed["failed_stage"] == "single_system_oom"
+    assert "single_oom" not in failed
+
+
+@pytest.mark.parametrize("interrupt,stuck", [(False, False), (False, True), (True, False)])
+def test_pressure_supervisor_stops_and_reaps_the_worker(interrupt, stuck):
+    calls = []
+
+    class Process:
+        exitcode = None
+
+        def join(self, timeout=None):
+            calls.append(("join", timeout))
+            if len(calls) == 1 and interrupt:
+                raise KeyboardInterrupt
+            if timeout is None or (timeout == 5 and not stuck):
+                self.exitcode = 1
+
+        def terminate(self):
+            calls.append("terminate")
+
+        def kill(self):
+            calls.append("kill")
+
+    process = Process()
+    assert runner._wait(process, 10) == ("interrupted" if interrupt else "timeout")
+    assert process.exitcode == 1
+    assert calls == [("join", 10), "terminate", ("join", 5)] + (["kill", ("join", None)] if stuck else [])
+
+
+def test_pressure_cli_spawns_worker_and_keeps_preflight_failure(tmp_path):
+    import json
+    import subprocess
+    import sys
+
+    # Reject a CPU request before importing ROCm or allocating anything.
+    output = tmp_path / "bad-device"
+    cmd = [sys.executable, str(SPEC.origin), "--device", "cpu", "--output", str(output)]
+    failed = subprocess.run([*cmd, "--timeout-seconds", "0"], capture_output=True, text=True, timeout=30)
+    assert failed.returncode == 2 and "positive" in failed.stderr and not output.exists()
+    failed = subprocess.run([*cmd, "--timeout-seconds", "20"], capture_output=True, text=True, timeout=30)
+    assert failed.returncode == 1, failed.stderr
+    report = json.loads((output / "qualification.json").read_text())
+    assert report["status"] == "failed" and report["worker"]["exit_code"] == 1
+    assert "requires device hip" in report["error"] and report["finished"]
+    assert report["timeout_seconds"] == 20
+    assert json.loads((output / "worker.json").read_text())["error"] == report["error"]
