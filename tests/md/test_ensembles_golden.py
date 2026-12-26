@@ -20,7 +20,7 @@ from support.golden_cases import (
     MD_CASES, RELAX_CASES, assert_record_matches as _compare,
     md_record, md_structures, relax_record, relax_structures,
 )
-from support.relax_helpers import LJModel
+from support.relax_helpers import LJCalculator, LJModel
 
 torch.set_default_dtype(torch.float64)
 HERE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "fixtures", "ensembles_golden")
@@ -74,6 +74,20 @@ def test_md_matches_recording_and_repeats_exactly(name, monkeypatch):
         return MD._run_with_options(md_structures(), LJModel(), return_stats=True, **MD_CASES[name], **_md_new()[name])
 
     ref = np.load(os.path.join(HERE, "md_aniso.npz" if "_aniso_" in name else "md.npz"))
+    if name.startswith("npt_"):
+        # The historical calculator held the last kick, before CRescale
+        # moved the cell. Check that energy in the log and use an independent
+        # single-point evaluation on the recorded geometry for the readout.
+        ref = {k: ref[k] for k in ref if k.startswith(name + ".")}
+        for i, atoms in enumerate(md_structures()):
+            key = f"{name}.{i}."
+            np.testing.assert_array_equal(ref[key + "energy"], ref[key + "log_energy"][-1:])
+            atoms.set_cell(ref[key + "cell"])
+            atoms.positions = ref[key + "positions"]
+            atoms.calc = LJCalculator()
+            ref[key + "energy"] = np.array([atoms.get_potential_energy()])
+            ref[key + "forces"] = atoms.get_forces()
+            ref[key + "stress"] = atoms.get_stress()
     res, _ = run(1)
     _compare(md_record(name, res), ref, name)
     repeated, st = run(8)
