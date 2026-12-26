@@ -26,6 +26,10 @@
   Collect Linux host affinity and CPU load on HIP runs so the documented
   `--require-controlled` gate can evaluate the host conditions (#203).
 
+- Retain the latest HIP stream after a partial submission fails to drain.
+  Retry transient cleanup failures before releasing host arrays, halo rows
+  and completion events (#201).
+
 - Isolate HIP allocation-pressure qualification in a child process. Record
   aborted workers and uncertain cleanup. Require engine lifetime checks
   across wave boundaries and support `--expected-wave-size` in the device
