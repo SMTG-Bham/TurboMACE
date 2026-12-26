@@ -10,7 +10,6 @@ namespace hip_detail = turbomace::hip_detail;
 
 namespace {
 size_t copied = 0;
-constexpr int hipMemcpyDeviceToDevice = 2;
 void drain() {
   for (auto& item : graph_test::inflight)
     if (!item.second.empty()) CK(hipStreamSynchronize(item.first));
