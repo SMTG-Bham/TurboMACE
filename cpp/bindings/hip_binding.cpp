@@ -48,7 +48,8 @@ NB_MODULE(_hip, m) {
   m.attr("has_experimental_halo") = true;
   m.attr("has_experimental_neighbors") = true;
   m.def("_nl_assign", &turbomace::hip_detail::neighbor_assign, nb::call_guard<nb::gil_scoped_release>());
-  m.def("_nl_pairs", &turbomace::hip_detail::neighbor_pairs, nb::call_guard<nb::gil_scoped_release>());
+  m.def("_nl_pairs", &turbomace::hip_detail::neighbor_pairs<false>, nb::call_guard<nb::gil_scoped_release>());
+  m.def("_nl_receiver_counts", &turbomace::hip_detail::neighbor_pairs<true>, nb::call_guard<nb::gil_scoped_release>());
   m.def("build_info", [] {
     nb::dict info;
     info["backend"] = "hip";

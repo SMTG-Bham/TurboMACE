@@ -35,7 +35,7 @@ extern "C" void host_pairs(bool fill, int64_t n, double* x, int64_t* sys, NlSys*
                            int32_t* wrap, double* xw, int64_t* order, int64_t* start, double cutoff,
                            bool self, int64_t* offsets, int* snd, int* rcv, int* image, int* err,
                            unsigned long long* bad, uintptr_t, int64_t limit, int64_t systems,
-                           int64_t bins, int64_t edges) {
+                           int64_t bins, int64_t edges, bool receiving) {
   assert(start[bins] == n);
   for (int i = 0; i < n; ++i) {
     assert(sys[i] >= 0 && sys[i] < systems);
@@ -46,6 +46,7 @@ extern "C" void host_pairs(bool fill, int64_t n, double* x, int64_t* sys, NlSys*
                   self, limit < 0 ? n : limit, fill ? offsets[i] + count : 0, snd, rcv, image, err, bad, nullptr);
       };
       if (fill) count += apply(lane_pairs<true>);
+      else if (receiving) count += apply(lane_pairs<false, false, true>);
       else count += apply(lane_pairs<false>);
     }
     if (fill) assert(offsets[i] + count == (i + 1 == n ? edges : offsets[i + 1]));

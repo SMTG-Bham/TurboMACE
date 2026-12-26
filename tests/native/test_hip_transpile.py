@@ -869,9 +869,11 @@ def test_generated_neighbor_search_on_host(tmp_path, translator, monkeypatch):
     kernels = ct.CDLL(str(so))
     kernels.host_assign.argtypes = [ct.c_int64] + [ct.c_void_p] * 8 + [ct.c_int64]
     kernels.host_pairs.argtypes = ([ct.c_bool, ct.c_int64] + [ct.c_void_p] * 8 + [ct.c_double, ct.c_bool] +
-                                   [ct.c_void_p] * 7 + [ct.c_int64] * 4)
+                                   [ct.c_void_p] * 7 + [ct.c_int64] * 4 + [ct.c_bool])
     kernels.host_assign.restype = kernels.host_pairs.restype = None
-    shim = SimpleNamespace(has_experimental_neighbors=True, _nl_assign=kernels.host_assign, _nl_pairs=kernels.host_pairs)
+    shim = SimpleNamespace(has_experimental_neighbors=True, _nl_assign=kernels.host_assign,
+                           _nl_pairs=lambda *args: kernels.host_pairs(*args, False),
+                           _nl_receiver_counts=lambda *args: kernels.host_pairs(*args, True))
     monkeypatch.setattr(_hip_backend, "load_backend", lambda: shim)
     monkeypatch.setattr(_hip_backend, "check_tensor_runtime", lambda *args: None)
     monkeypatch.setattr(torch.version, "hip", "6.3", raising=False)
@@ -879,10 +881,11 @@ def test_generated_neighbor_search_on_host(tmp_path, translator, monkeypatch):
     monkeypatch.setattr(torch.cuda, "current_stream", lambda d: SimpleNamespace(cuda_stream=0))
     monkeypatch.setattr(torch.Tensor, "record_stream", lambda *args: None)
 
-    def run(x, cell, pbc, sysidx, cutoff, limit=-1, self=False):
+    def run(x, cell, pbc, sysidx, cutoff, limit=-1, self=False, retained=None):
         return neighbors._cuda_nl_core(torch.as_tensor(x, dtype=torch.float64), np.asarray(cell, dtype=float),
                                        np.asarray(pbc, dtype=bool), cutoff, torch.as_tensor(sysidx, dtype=torch.int64),
-                                       self_interaction=self, receiver_limit=limit)
+                                       self_interaction=self, receiver_limit=limit,
+                                       cells=retained, counts_only=retained is not None)
 
     def triples(edges):
         i, j, s = (v.tolist() for v in edges)
@@ -904,8 +907,28 @@ def test_generated_neighbor_search_on_host(tmp_path, translator, monkeypatch):
         actual = triples(run(*args))
         assert sorted(actual) == sorted(ref)
         assert actual == triples(run(*args))
+        for limit in (-1, 11):
+            for self in (False, True):
+                retained = {}
+                edges = run(*args, limit=limit, self=self)
+                counted = run(*args, limit=limit, self=self, retained=retained)
+                if not len(edges[0]):
+                    assert all(not t.numel() for t in counted)
+                    continue
+                assert counted == (None, None, None)
+                assert retained["n_edges"] == len(edges[0])
+                assert retained["receiver_limit"] == limit
+                assert torch.equal(retained["counts"], torch.bincount(edges[1].long(), minlength=len(x)))
         assert [edge for edge in actual if edge[1] < 11] == triples(run(*args, limit=11))
         assert sorted(triples(run(*args, self=True))) == sorted(ref + [(i, i, (0, 0, 0)) for i in range(len(x))])
+    # One direction rounds to exactly the cutoff. Counting outgoing pairs by atom would
+    # give the reversed row lengths and leave one of the regenerated edges unwritten.
+    asymmetric = [[.003, 0., 0.], [3.003, 0., 0.]], [np.eye(3) * 4], [[1, 0, 0]], [0, 0], 1.
+    edges, records = run(*asymmetric), {}
+    assert len(edges[0]) == 1
+    assert run(*asymmetric, retained=records) == (None, None, None)
+    assert torch.equal(records["counts"], torch.bincount(edges[1].long(), minlength=2))
+    assert not torch.equal(records["counts"], torch.bincount(edges[0].long(), minlength=2))
     line = np.array([[0., 0., 0.], [1., 0., 0.]])
     spec = cells[2:], pbc[2:], [0, 0], 1.
     assert not triples(run(line, *spec))

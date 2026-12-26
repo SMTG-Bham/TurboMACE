@@ -11,7 +11,7 @@ void hip_nl_assign(int64_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_
 }
 void hip_nl_pairs(bool fill, int64_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t,
                   uintptr_t, uintptr_t, double, bool, uintptr_t, uintptr_t, uintptr_t, uintptr_t,
-                  uintptr_t, uintptr_t, uintptr_t, int64_t) {
+                  uintptr_t, uintptr_t, uintptr_t, int64_t, bool) {
   if (fill) ++filled;
   else ++counted;
 }

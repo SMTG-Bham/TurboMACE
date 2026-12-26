@@ -513,8 +513,8 @@ def _cuda_nl_search(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interactio
         if not getattr(_core, "has_experimental_neighbors", False):
             raise NotImplementedError("this HIP extension lacks the experimental neighbour search")
         check_tensor_runtime(_core, torch, pos.device.index)
-        if counts_only is not False:
-            raise NotImplementedError("HIP counts-only neighbour search is not implemented")
+        if counts_only is not False and not hasattr(_core, "_nl_receiver_counts"):
+            raise NotImplementedError("rebuild the HIP extension for counts-only neighbour search")
     else:
         from . import _core
         if not getattr(_core, "has_cuda", False):
@@ -690,7 +690,16 @@ def _cuda_nl_search(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interactio
             if cells is None:
                 raise ValueError("counts_only needs a cells dict")
             extra = {}
-            if 0 <= receiver_limit < N:
+            if hip:
+                if max(N, S, total_bins + 1, n_edges) >= 2**31 - 1:
+                    raise ValueError("HIP counts-only graph sizes must stay below INT32_MAX")
+                # The forward count validated all geometry. Reuse its storage for incoming degrees,
+                # testing each candidate in the exact order of operands of the sender's pair test.
+                # Periodic image rounding at the cutoff need not give symmetric degrees.
+                _core._nl_receiver_counts(False, *common, counts.data_ptr(), 0, 0, 0, err.data_ptr(),
+                                          bad.data_ptr(), stream, int(receiver_limit), S, total_bins, 0)
+                extra["receiver_limit"] = int(receiver_limit)
+            elif 0 <= receiver_limit < N:
                 # A domain: the pass above counted each atom's neighbours below the limit, its edges as a
                 # sender. A receiver's edges come from all its neighbours (the pair test is symmetric), so count again
                 # without the limit: owned atoms receive that many, ghosts none, and an owned atom with neighbours
@@ -1223,7 +1232,7 @@ def batched_neighbor_list(positions, cell, pbc, cutoff: float, system_idx, n_sys
         Keep only edges whose receiver index is below it (a domain's owned atoms first, ghosts after them);
         default all. CUDA applies it with ``compact``; the CPU list filters after the search (#178).
     counts_only : bool, optional
-        CUDA with ``compact`` and ``cells``: only count each atom's neighbours (no edge arrays, no fill pass); returns
+        CUDA or HIP with ``compact`` and ``cells``: only count each atom's neighbours (no edge arrays, no fill pass); returns
         four ``None`` and puts the degrees in ``cells["counts"]`` (see ``_cuda_nl_search``).
     with_system : bool, optional
         With ``compact`` on CUDA, ``False`` skips the per-edge system array (4 bytes per edge) and returns ``None``

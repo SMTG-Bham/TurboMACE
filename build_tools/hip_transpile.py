@@ -73,11 +73,29 @@ def adapt(name: str, source: str) -> str:
                         "constexpr int kPairsBlock = 32;\n")
         source = region(source, "bool supports_pair_buffer(", "template <class T>\ninline T* ptr(", "")
         source = region(source, "  if (fill && n_atoms >= 1536", "  else args(k_nl_pairs<false>);",
-                        "  if (fill) args(k_nl_pairs<true>);\n")
+                        "  if (fill) args(k_nl_pairs<true>);\n"
+                        "  else if (receiving) args(k_nl_pairs<false, false, true>);\n")
+        # Count by receiver after the ordinary pass validated shifts and coordinates. Reverse the
+        # bin displacement as well as the atom arguments so the cutoff decision has exactly the
+        # stored edge's rounding, even with a skew cell and a pair at the cutoff.
+        for kind in ("WRITE", "FILL"):
+            source = once(source, f"template <bool {kind}, bool CACHE = false>",
+                          f"template <bool {kind}, bool CACHE = false, bool RECEIVING = false>")
+        source = once(source, "lane_pairs<false, CACHE>(", "lane_pairs<false, CACHE, RECEIVING>(")
+        source = once(source, "if (j >= rcv_limit) continue;", "if ((RECEIVING ? i : j) >= rcv_limit) continue;")
+        source = once(source, "if (!(nl_pair_r2(T, q0, q1, q2, xw + 3 * j, xiv) < rc2)) continue;",
+                      "if (!((RECEIVING ? nl_pair_r2(T, -q0, -q1, -q2, xiv, xw + 3 * j) :\n"
+                      "                        nl_pair_r2(T, q0, q1, q2, xw + 3 * j, xiv)) < rc2)) continue;")
+        source = once(source, "      // shift for the unwrapped input positions",
+                      "      if constexpr (RECEIVING) { ++cnt; continue; }\n"
+                      "      // shift for the unwrapped input positions")
+        source = once(source, "int64_t receiver_limit) {", "int64_t receiver_limit, bool receiving) {")
         source = region(source, "void cuda_nl_prep_small(", "}  // namespace turbomace", "")
         if "__shfl_up_sync(0xffffffffu, x, d)" not in source or "o += 32" not in source:
             raise ValueError("HIP neighbour search requires reviewed logical-32 prefix and lane order")
     if name == "cuda_neighbors.hpp":
+        source = once(source, "int64_t receiver_limit = -1);",
+                      "int64_t receiver_limit = -1, bool receiving = false);")
         source = region(source, "// Systems of up to 4096 atoms:", "#ifdef __CUDACC__", "")
     if name in ("cuda_neighbors.hpp", "cuda_neighbors.cu"):
         source = source.replace("cuda_nl_", "hip_nl_")
