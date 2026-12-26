@@ -22,6 +22,15 @@ def test_reject_unequal_host_and_cuda_graph_or_hip_flags(args):
         hip.main(["--list", "--device", "cuda:1", *args])
 
 
+def test_torchsim_batch_matrix(tmp_path):
+    path = tmp_path / "matrix.json"
+    path.write_text(json.dumps(hip.make_config(scopes=("torchsim",), batch=8)))
+    cases = suite.load_config(path)["cases"]
+    assert len(cases) == 8 and all(row["scope"] == "torchsim" and row["batch"] == 8 for row in cases)
+    with pytest.raises(SystemExit):
+        hip.main(["--list", "--scopes", "torchsim", "--batch", "0"])
+
+
 def test_resident_config_rejects_other_devices(tmp_path):
     config = tmp_path / "cases.json"
     config.write_text(json.dumps(hip.make_config(device="cpu", scopes=("resident",))))
@@ -61,13 +70,14 @@ def test_reuse_device_inputs_and_requested_outputs(force, stress, version):
     assert all(a is b for a, b in zip(*calls))
 
 
-def test_hip_resident_requires_rocm_before_device_access(monkeypatch):
+@pytest.mark.parametrize("scope", ["resident", "torchsim"])
+def test_hip_resident_requires_rocm_before_device_access(monkeypatch, scope):
     torch = pytest.importorskip("torch")
     monkeypatch.setattr(torch, "set_num_interop_threads", lambda n: None)
     monkeypatch.setattr(torch.version, "hip", None, raising=False)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: pytest.fail("unexpected CUDA access"))
     with pytest.raises(suite.UnsupportedCase, match="ROCm PyTorch"):
-        suite._worker({**suite.DEFAULTS, "device": "hip:2", "scope": "resident"})
+        suite._worker({**suite.DEFAULTS, "device": "hip:2", "scope": scope})
 
 
 @pytest.mark.parametrize("args", [[], ["--scopes", "resident", "--no-cache"],

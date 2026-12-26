@@ -287,7 +287,7 @@ def _runtime_metadata(torch, core, device, hip_backend=None):
         metadata["hip_sender"] = {"sender": os.environ.get("TM_HIP_SENDER") or "block",
                                   "chunk_rows": int(os.environ.get("TM_BENCH_HIP_CHUNK_ROWS", "0"))}
         metadata["hip_switches"] = {key: os.environ[key] for key in (
-            "TM_HIP_EXPERIMENTAL_GRAPH", "TM_HIP_POLAR", "TM_HIP_RTC_ADD", "TM_HIP_RTC_CACHE",
+            "TM_HIP_EXPERIMENTAL_GRAPH", "TM_HIP_TORCHSIM", "TM_HIP_POLAR", "TM_HIP_RTC_ADD", "TM_HIP_RTC_CACHE",
             "TM_HIP_RTC_LIBRARY", "TM_BENCH_HIP_REPLAY", "TM_HIP_DEVICE_GRAPH_EDGES",
             "TM_HIP_DEVICE_GRAPH_CHECK", "TM_GRAPH_SCRATCH", "TM_SORTED_OFFSETS") if key in os.environ}
         metadata["hip_extension_sha256"] = _file_hash(hip_backend.__file__)
@@ -686,6 +686,7 @@ def _worker(case, *, hip_events=0):
             raise UnsupportedCase(f"scope {case['scope']} is not supported on hpu")
     hip = device.startswith("hip")
     resident = case["scope"] == "resident"
+    hip_torch = hip and case["scope"] in ("resident", "torchsim")
     if resident and not (hip or cuda):
         raise UnsupportedCase("resident requires HIP or CUDA")
     replay = os.environ.get("TM_BENCH_HIP_REPLAY")
@@ -696,10 +697,12 @@ def _worker(case, *, hip_events=0):
     hip_backend = None
     hip_index = int(device.split(":")[1]) if hip and ":" in device else 0
     if hip:
-        if case["scope"] not in {"graph", "resident", "e2e", "ase"}:
-            raise UnsupportedCase("HIP benchmarks support graph, resident, e2e and ASE scopes only")
-        if resident and (not getattr(torch.version, "hip", None) or not torch.cuda.is_available()):
-            raise UnsupportedCase("HIP resident benchmarks require ROCm PyTorch and a usable GPU")
+        if case["scope"] not in {"graph", "resident", "e2e", "ase", "torchsim"}:
+            raise UnsupportedCase("HIP benchmarks support graph, resident, torchsim, e2e and ASE scopes only")
+        if hip_torch and (not getattr(torch.version, "hip", None) or not torch.cuda.is_available()):
+            raise UnsupportedCase("HIP tensor benchmarks require ROCm PyTorch and a usable GPU")
+        if case["scope"] == "torchsim" and os.environ.get("TM_HIP_TORCHSIM") != "1":
+            raise UnsupportedCase("HIP torchsim benchmarks require TM_HIP_TORCHSIM=1")
         from turbomace._hip_backend import load_backend
         try:
             hip_backend = load_backend()
@@ -730,8 +733,8 @@ def _worker(case, *, hip_events=0):
             raise ValueError("HIP event collection requires a HIP device and TM_PROFILE=1")
     elif "TM_PROFILE" in os.environ:
         raise ValueError("TM_PROFILE changes synchronization/timing; unset it for benchmark runs")
-    torch_device = f"cuda:{hip_index}" if hip and resident else device
-    if cuda or resident:
+    torch_device = f"cuda:{hip_index}" if hip_torch else device
+    if cuda or hip_torch:
         torch.cuda.set_device("cuda:0" if torch_device == "cuda" else torch_device)
         sync = lambda: torch.cuda.synchronize(torch_device)  # noqa: E731
     elif case["scope"] in ("mps", "torchsim") and metal:
@@ -827,7 +830,7 @@ def _worker(case, *, hip_events=0):
             adapter = TorchSimModel(model, device=torch.device("mps"), dtype=torch.float32, compute_forces=force,
                                     compute_stress=stress, skin=0.5 if case["cache"] else 0.0)
         else:
-            state = ts.io.atoms_to_state(atoms, device=torch.device(device), dtype=torch.float64)
+            state = ts.io.atoms_to_state(atoms, device=torch.device(torch_device), dtype=torch.float64)
             adapter = TorchSimModel(model, compute_forces=force, compute_stress=stress,
                                     skin=0.5 if case["cache"] else 0.0)
         run = lambda: adapter(state)
@@ -856,7 +859,7 @@ def _worker(case, *, hip_events=0):
         run()
     sync()
     memory = {}
-    if cuda or resident:
+    if cuda or hip_torch:
         torch.cuda.reset_peak_memory_stats(torch_device)
         free, total = torch.cuda.mem_get_info(torch_device)
         platform_key = "hip" if hip else "cuda"
@@ -880,12 +883,12 @@ def _worker(case, *, hip_events=0):
         sample_ns.append(elapsed)
         samples.append(elapsed * 1e-9 / case["iterations"])
     environment_check = watch.finish()
-    if cuda or resident:
+    if cuda or hip_torch:
         free, total = torch.cuda.mem_get_info(torch_device)
         memory.update({platform_key + "_device_used_after_timing_bytes": total - free,
                        "torch_peak_allocated_bytes": torch.cuda.max_memory_allocated(torch_device),
                        "torch_peak_reserved_bytes": torch.cuda.max_memory_reserved(torch_device)})
-    if resident:
+    if resident or hip_torch:
         model.engine.check_geometry()
     if hpu:
         rep = model.memory_report()
@@ -956,7 +959,7 @@ def _worker(case, *, hip_events=0):
                    "warmup_calls": case["warmup"], "first_call_seconds": first_call_seconds,
                    "setup_seconds": setup_seconds, "scope_description": scope_description,
                    "clock": "perf_counter_ns; CUDA synchronized before/after each sample" if cuda else
-                            "perf_counter_ns; HIP synchronized before/after each sample" if hip and resident else
+                            "perf_counter_ns; HIP synchronized before/after each sample" if hip_torch else
                             "perf_counter_ns; each Metal call waits for its command buffer" if metal else
                             "perf_counter_ns; each HIP host call waits for device completion" if hip else "perf_counter_ns"})
     return {"status": "success" if accuracy["passed"] else "error",

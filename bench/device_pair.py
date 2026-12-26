@@ -33,9 +33,14 @@ def _workload(row):
     # Local paths may differ. Check both the file digest and the loaded program digest.
     case = dict(row["case"])
     case.pop("device")
-    if case["scope"] not in ("resident", "e2e", "ase"):
-        raise ValueError("use resident, e2e or ase for matching boundaries")
+    if case["scope"] not in ("resident", "e2e", "ase", "torchsim"):
+        raise ValueError("use resident, torchsim, e2e or ase for matching boundaries")
     provenance = row["provenance"]
+    if case["scope"] == "torchsim":
+        version = provenance["runtime"]["packages"].get("torch-sim-atomistic")
+        if not version:
+            raise ValueError("missing torch-sim version")
+        case["torch_sim_version"] = version
     source = provenance["model_source"]
     if case["model"]["kind"] in ("checkpoint", "program"):
         if not re.fullmatch("[0-9a-f]{64}", source.get("file_sha256", "")):
@@ -62,11 +67,11 @@ def _measurement(row, backend):
                 or not settings["compiler_versions"].get("CMAKE_CUDA_COMPILER")
                 or not settings["cache"].get("CMAKE_CUDA_ARCHITECTURES")):
             raise ValueError("CUDA device, compiler or architecture missing")
-    elif row["case"]["scope"] == "resident" and not runtime.get("torch_hip"):
+    elif row["case"]["scope"] in ("resident", "torchsim") and not runtime.get("torch_hip"):
         raise ValueError("ROCm PyTorch version missing")
     memory = row["memory"]
     required = ["process_peak_rss_before_validation_bytes"]
-    if row["case"]["scope"] == "resident":
+    if row["case"]["scope"] in ("resident", "torchsim"):
         required.extend(["torch_peak_allocated_bytes", "torch_peak_reserved_bytes"])
     if any(type(memory.get(k)) is not int or memory[k] <= 0 for k in required):
         raise ValueError("missing host or Torch memory measurements")

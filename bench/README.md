@@ -581,8 +581,11 @@ graph replay, keep a generic reference and require positive dispatch counters; s
 
 For a matched comparison, use the same exported program, source revision,
 driver settings appropriate to each device and the same cases. Run the
-following commands on the respective hosts. The HIP `resident` scope requires
-a compatible ROCm PyTorch build. The host scopes still work with CPU PyTorch.
+following commands on the respective hosts. The HIP `resident` and `torchsim` scopes require
+a compatible ROCm PyTorch build. The latter selects `TM_HIP_TORCHSIM=1`
+in the HIP worker and requires matching torch-sim versions to pair reports.
+Use `--batch 8` to time eight independent systems per call. For the
+torch-sim scope, `--no-cache` forces neighbour reconstruction every call. The host scopes still work with CPU PyTorch.
 
 ```bash
 python -m bench.hip --device hip:0 --scopes resident e2e ase --model model.tmace --output bench/results/amd.json

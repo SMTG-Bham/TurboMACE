@@ -19,6 +19,7 @@ from typing import Optional
 import torch
 
 from ._graph_version import next_graph_version
+from ._hip_backend import canonical_device
 from .embedding import system_value
 from .model import TurboMACE, resolve_potential
 from .neighbors import check_skin, resolve_skin, skin_bound, skin_reference, torchsim_neighbor_list
@@ -67,7 +68,9 @@ class TorchSimModel(ModelInterface):
         Device of the torch-sim state. For a model given as a path it is also the device the
         model is loaded on (``"mps"``: the Metal device, in float32 unless ``precision`` says
         otherwise); a loaded model must be on it (``"cuda"`` matches any CUDA device). Defaults to
-        the model's device.
+        the model's device. With ``TM_HIP_TORCHSIM=1``, use ``"hip:N"`` for the model
+        and ROCm PyTorch's ``"cuda:N"`` for state tensors. Both names resolve to the
+        same card in a ROCm PyTorch process.
     dtype : torch.dtype, optional
         Floating dtype of the returned energy, forces and stress (default ``torch.float64``).
         Use ``torch.float32`` on Metal. On CPU and CUDA, the loaded model sets the calculation precision.
@@ -97,7 +100,8 @@ class TorchSimModel(ModelInterface):
         Select the neighbour list by the ASE calculator's names instead: ``"native"`` (C++ on the
         host), ``"vesin"`` or ``"cuda"`` (the GPU cell list; CUDA models only); see
         :func:`~turbomace.neighbors.torchsim_neighbor_list`. The default, as in the ASE calculator, is
-        ``"cuda"`` on a CUDA model and ``"native"`` otherwise. Not together with ``neighbor_list_fn``.
+        ``"cuda"`` on a CUDA model, ``"hip"`` on HIP and ``"native"`` otherwise.
+        HIP requires its built-in search. Use only one of ``neighbor_backend`` and ``neighbor_list_fn``.
     per_atom_energies : bool, optional
         Also return per-atom energies as ``"energies"`` (default ``False``). torch-sim's name, as in its pair
         potential models.
@@ -139,7 +143,8 @@ class TorchSimModel(ModelInterface):
         ``neighbor_list_fn``, for a structure periodic in some directions only whose cell is singular (ASE's slab cell
         ``[a, b, 0]``): that list gave wrong pairs for it.
     NotImplementedError
-        If a HIP device or a HIP model is supplied.
+        For HIP without opt-in or a compatible extension, or for unsupported HIP options.
+        HIP requires a single-head short-range model without dispersion or per-atom stresses.
     TypeError
         If ``model`` is not a TurboMACE model or a path (``SumModel``, ``Electrostatics`` and ``MultiGPU`` run in
         ``MD`` and ``Relaxation``, not in this adapter).
@@ -158,24 +163,35 @@ class TorchSimModel(ModelInterface):
         super().__init__()
         if polar_open_cell is not None and polar_open_cell not in OPEN_CELLS:
             raise ValueError(f"polar_open_cell must be one of {OPEN_CELLS} or None, got {polar_open_cell!r}")
-        if (getattr(model, "is_hip", False)
-                or (device is not None and (str(device) == "hip" or str(device).startswith("hip:")))):
-            raise NotImplementedError("the HIP backend does not support TorchSimModel yet; use compute or "
-                                      "the ASE calculator with host arrays")
+        requested = None if device is None else canonical_device(str(device))
+        hip = getattr(model, "is_hip", False) or (requested or "").partition(":")[0] == "hip"
+        if hip:
+            from ._hip_sim import require_opt_in
+
+            require_opt_in("TM_HIP_TORCHSIM", "TorchSimModel")
+        elif requested is not None:
+            requested = str(torch.device(device))
         # one rule for paths and loaded models; "mps" loads a path for Metal, in float32 by default. A path
         # is loaded with polar_open_cell; a loaded model with another choice is wrapped as a copy
         self.tm = _with_open_cell(resolve_potential(
             model, "TorchSimModel", radial=radial, spline_tol=spline_tol,
-            device=None if device is None else str(torch.device(device)), dispersion=dispersion, precision=precision,
+            device=requested, dispersion=dispersion, precision=precision,
             elements=elements, spline_mem_budget=spline_mem_budget, num_threads=num_threads, head=head,
             polar_open_cell=None if isinstance(model, TurboMACE) else polar_open_cell), polar_open_cell)
-        if getattr(self.tm, "is_hip", False):
-            raise NotImplementedError("the HIP backend does not support TorchSimModel yet; use compute or "
-                                      "the ASE calculator with host arrays")
-        # torch's name for the Metal device is "mps"; a Gaudi model takes host (CPU) tensors
-        tm_device = (torch.device("mps") if self.tm.is_metal else torch.device("cpu") if self.tm.device == "hpu"
-                     else torch.device(self.tm.device))
-        self._device = torch.device(device or tm_device)
+        self._hip = getattr(self.tm, "is_hip", False)
+        if self._hip:
+            from ._hip_sim import require_opt_in, simulation_device
+
+            if not hip:
+                require_opt_in("TM_HIP_TORCHSIM", "TorchSimModel")
+            if neighbor_list_fn is not None or neighbor_backend not in (None, "hip"):
+                raise ValueError("HIP TorchSimModel requires its built-in HIP neighbour search")
+            tm_device = self._device = simulation_device(self.tm, torch, "TorchSimModel")
+        else:
+            # Torch's name for the Metal device is mps. Gaudi takes host tensors.
+            tm_device = (torch.device("mps") if self.tm.is_metal else torch.device("cpu") if self.tm.device == "hpu"
+                         else torch.device(self.tm.device))
+            self._device = torch.device(device or tm_device)
         if self._device.type != tm_device.type:
             raise ValueError(f"model loaded on {self.tm.device}, torch-sim device {self._device}")
         if self._device.type == "mps" and dtype != torch.float32:
@@ -194,6 +210,10 @@ class TorchSimModel(ModelInterface):
         self._auto_skin = isinstance(skin, str)  # "auto": resolved from the atoms of each call
         self.skin = resolve_skin(skin, 0, self._device.type == "cuda")
         self.r_max = self.tm.r_max
+        if self._hip:
+            neighbor_backend = "hip"
+        elif neighbor_backend == "hip":
+            raise ValueError("neighbor_backend='hip' requires a HIP model")
         if neighbor_backend is not None:
             if neighbor_list_fn is not None:
                 raise ValueError("give neighbor_backend or neighbor_list_fn, not both")
@@ -230,7 +250,8 @@ class TorchSimModel(ModelInterface):
         if (c is None or self.skin <= 0 or c["n"] != pos.shape[0]
                 or c["S"] != cell.shape[0] or pbc.shape != c["pbc"].shape):
             return True
-        if numbers.device != c["numbers"].device or system.device != c["system"].device:
+        if (numbers.device != c["numbers"].device or system.device != c["system"].device
+                or pbc.device != c["pbc"].device):
             return True
         # The periodic flags are three booleans: compare them by value, on the host if they live there.
         if pbc.device.type == "cpu":
@@ -277,10 +298,22 @@ class TorchSimModel(ModelInterface):
 
     def _rebuild(self, pos, cell, pbc, numbers, system):
         cutoff = torch.tensor(self.r_max + self.skin, dtype=pos.dtype)
-        ref = skin_reference(pos, cell, pbc, system.clone())
-        if ref["mode"] == "cell_must_match" and self.nl_fn is torchsim_nl:
-            self._refuse_open_singular(cell, pbc)
-        mapping, sys_map, shifts_idx = self.nl_fn(pos, cell, pbc, cutoff, system)
+        if self._hip:
+            from ._hip_sim import species_indices
+            from .neighbors import batched_neighbor_list
+
+            # Validate system membership in the search before indexing the reference cells.
+            i, j, sys_map, shifts_idx = batched_neighbor_list(
+                pos, cell, pbc, cutoff, system, cell.shape[0], compact=True, with_system=False)
+            mapping = i, j
+            species = species_indices(self.tm, numbers)
+            ref = skin_reference(pos, cell, pbc, system.clone())
+        else:
+            ref = skin_reference(pos, cell, pbc, system.clone())
+            if ref["mode"] == "cell_must_match" and self.nl_fn is torchsim_nl:
+                self._refuse_open_singular(cell, pbc)
+            mapping, sys_map, shifts_idx = self.nl_fn(pos, cell, pbc, cutoff, system)
+            species = torch.from_numpy(self.tm.species_of(numbers.cpu().numpy())).to(pos.device)
         # torch-sim: dr = pos[m1] - pos[m0] + shift  ->  receiver = m1, sender = m0
         self._cache = {
             "n": pos.shape[0], "S": cell.shape[0], "numbers": numbers.clone(),
@@ -292,8 +325,8 @@ class TorchSimModel(ModelInterface):
             "periodic_rows": torch.as_tensor(pbc).reshape(-1, 3).all(-1).to(cell.device),
             "sender": mapping[0].to(torch.int32).contiguous(),
             "receiver": mapping[1].to(torch.int32).contiguous(),
-            "sys_map": sys_map, "shifts_idx": shifts_idx.to(pos.dtype),
-            "species": torch.from_numpy(self.tm.species_of(numbers.cpu().numpy())).to(pos.device),
+            "sys_map": sys_map, "shifts_idx": shifts_idx if self._hip else shifts_idx.to(pos.dtype),
+            "species": species,
             "version": next_graph_version(),
         }
         if self._device.type == "mps":  # the engine reads these in place; the list itself is built on the host
@@ -404,6 +437,12 @@ class TorchSimModel(ModelInterface):
         pbc = host(torch.as_tensor(state.pbc, dtype=torch.bool))
         numbers = host(state.atomic_numbers)
         system = host(state.system_idx).to(torch.int64)
+        if self._hip:
+            if any(x.device != self._device for x in (pos, cell, numbers, system)):
+                raise ValueError(f"HIP TorchSimModel needs positions, cell, numbers and system_idx on {self._device}")
+            if numbers.shape != (len(pos),) or system.shape != (len(pos),):
+                raise ValueError("atomic_numbers and system_idx must have one entry per atom")
+            cell = cell.contiguous()
         if self._auto_skin:  # the skin for this call's size; a different one drops the stored list
             skin = resolve_skin("auto", pos.shape[0], self._device.type == "cuda")
             if skin != self.skin:
@@ -411,8 +450,14 @@ class TorchSimModel(ModelInterface):
         if self._needs_rebuild(pos, cell, pbc, numbers, system):
             self._rebuild(pos, cell, pbc, numbers, system)
         c = self._cache
-        shifts = compute_cell_shifts(cell, c["shifts_idx"], c["sys_map"]).contiguous()
-        dispersion_inputs = {}
+        if self._hip:
+            # Keep lattice images compact across cell changes. The engine forms
+            # current Cartesian shifts without allocating an E x 3 double tensor.
+            shifts = c["shifts_idx"]
+            dispersion_inputs = {"cells": cell}
+        else:
+            shifts = compute_cell_shifts(cell, c["shifts_idx"], c["sys_map"]).contiguous()
+            dispersion_inputs = {}
         charge = system_value(state, POLAR_KEYS["total_charge"])  # total_charge, else charge
         if self.tm.dispersion is not None:
             dispersion_inputs = {"cells": cell, "pbc": pbc}
