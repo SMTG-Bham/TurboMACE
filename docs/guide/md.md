@@ -581,4 +581,31 @@ sample = sampler.run(alloy, temperature=300, blocks=5000, steps=4, surrogate=fit
 - **One observation per block.** `sample.energies` holds the model energy after each block, and `observe=` records your own observables.
 - **Measured, not recommended yet.** On 256-atom CuNi at 300 K on a B200 with MACE-OMAT-0 medium, `steps` = 1–4 gave about 1.3–3× serial's effective samples per second for the energy and the chemical order. The spread is the uncertainty of the autocorrelation times. Longer blocks lose acceptance as the shell surrogate's error adds up. See the [baseline](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/surrogate-swap-2026-12-15.md) (`turbomace bench surrogate-swap`).
 
+#### Separate decisions in large cells
+
+With a local TurboMACE model and a fitted `ShellSurrogate`, you can try several short
+blocks in the same model call. Set the region radius in Å.
+
+```python
+sample = sampler.run(alloy, temperature=600, blocks=5000, steps=4, surrogate=fit,
+                     region_radius=5.4, global_interval=10, local=True)
+```
+
+The sampler shuffles the candidate sphere centres independently of the elements.
+For a model with $L$ message-passing layers, sites from different spheres must be
+more than $2L$ graph edges apart, including across periodic boundaries.
+The sampler also excludes any pair edge of the surrogate between spheres.
+Each site energy can then change in response to at most one sphere. The correction
+uses each sphere's own sum of site energy changes, so one rejection leaves the
+other decisions intact. By default the model evaluates all site energies together.
+On the CPU, `local=True` instead updates the stored message sums of the affected sites.
+
+Each sphere gets exactly `steps` random site pairs. Like pairs, repeated sites and
+rejections count. Every tenth block by default uses the whole cell as one region
+so distant sites can exchange elements. Setting `global_interval=None` can leave
+parts of the cell at fixed composition. On a small cell only one sphere may fit.
+Monitor `sample.region_attempts`, `sample.region_proposals` (changed endpoints)
+and `sample.region_accepted`, and compare independent samples per second of
+chemical order and long-wavelength concentration as well as energy.
+
 See the [MD API](../reference/modules/md.rst) for every ensemble and option, and [Split independent structures across GPUs](multi-gpu.md) to spread structures over several GPUs.
