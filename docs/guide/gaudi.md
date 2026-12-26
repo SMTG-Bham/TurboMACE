@@ -315,7 +315,7 @@ own = DistributedAtoms.from_replicated(atoms, grid, rank, "cpu")
 res = DomainSystem(tm, own, Comm()).compute()      # energy (all ranks), forces on this rank's atoms, stress
 ```
 
-- **How.** Each rank holds its domain's atoms and ghosts (atoms of the neighbouring domains within one cutoff).
+- **Default host exchange.** Each rank holds its domain's atoms and ghosts (atoms of the neighbouring domains within one cutoff).
   Edges go into owned atoms only. Before every conv whose input is not an element embedding, `GaudiModel`
   downloads that input, sends the owned rows the neighbours hold as ghosts, and uploads the ghost rows it
   receives (`GaudiModel.set_halo`). After that conv's backward, the ghost rows' gradients go back to their
@@ -378,11 +378,8 @@ res = DomainSystem(tm, own, Comm()).compute()      # energy (all ranks), forces 
       29 MB, about 0.9 ms. Gathering and scattering the rows on the card and sending them through HCCL would
       remove most of the 0.26 s of staging, at most about 1.9× on 2 cards at 131k atoms. That is an upper
       bound: the gloo time includes waiting for the peer, and the on-card gather and scatter add card time.
-      Not implemented yet.
-    - **Needed:**
-      - a row gather into a send buffer and a scatter (forward) or scatter-add (backward) on the card;
-      - the runtime's stream handle, so HCCL calls order with the step;
-      - the direction pairing of `Comm.exchange` mapped onto `hcclSend`/`hcclRecv` in a group.
+      The experimental [direct exchange](#direct-domain-exchange) implements this design. The measurements
+      above cover the underlying link. The end-to-end gain is still unknown.
   - Launch plans are off while a halo is set; they only apply below 2^17 edges anyway.
 - **MD and relaxation.** `run_md(DomainSystem, ...)` and the public entry points take a `GaudiModel` once
   `torch.distributed` (gloo) is initialised and each rank is pinned. The entry points are
@@ -394,6 +391,45 @@ res = DomainSystem(tm, own, Comm()).compute()      # energy (all ranks), forces 
     points on 2 cards agree with 1 card to 8e-8.
   - **Variable cell:** a FIRE relaxation with `ExpCell` from a 2% compression, where the domain virial drives
     the cell, follows the one-card run on 2 cards to within 1e-5 (`test_gaudi_domains.py`).
+
+### Direct domain exchange
+
+The experimental HCCL transport (#433) keeps convolution feature rows and their gradients on the cards.
+The default `"host"` path above remains available with either build. To try HCCL, build with
+`-DTURBOMACE_GAUDI=ON -DTURBOMACE_GAUDI_HCCL=ON` or run
+`TURBOMACE_GAUDI_HCCL=ON bash bench/gaudi/build.sh`. This requires `hccl.h` and a `libSynapse` that
+exports the HCCL group, communicator, send and receive functions. Restart all rank processes after rebuilding.
+
+In the example above, replace the final call on every rank with the following block.
+
+```python
+domains = DomainSystem(tm, own, Comm(), halo_transport="hccl")
+try:
+    res = domains.compute()
+finally:
+    domains.close()  # on every rank, before destroying the Gloo group
+```
+
+A Gloo subgroup broadcasts the communicator ID. All ranks must request the same transport. The communicator
+survives list rebuilds. The card gathers owned rows, exchanges them on the compute stream and writes them to
+ghost nodes. In the backward pass each direction adds its share to the owner in order. A layer uses host
+staging when any of its block widths is not a multiple of 64 floats or the common buffer budget fits fewer
+than 64 columns. Gloo still carries atom data, final forces and small reductions. Communication errors propagate
+to the caller. A failed transfer cannot safely switch protocols mid-call.
+
+For qualification on an idle node, run the two-card parity test, then compare the same prepared Cu graph with
+both transports on 2, 4 and 8 cards. The example uses the MP-0 medium fixture and 131,072 and 1,048,576 atoms.
+Adjust `--nproc-per-node` for the allocation and omit the larger size if it does not fit.
+
+```bash
+python -m pytest -m gaudi tests/backends/gaudi/test_gaudi_domains.py -k two_domains_match_cpu
+torchrun --standalone --nproc-per-node=2 bench/gaudi/ab.py --halo-cells 32 64 --calls 20
+```
+
+The benchmark alternates which mode runs first in each pair. It checks the maximum energy, force and stress
+differences and reports the median of the slowest rank per call, throughput, peak host RSS across both modes,
+and a paired bootstrap interval for the time ratio. A complete fallback, non-finite result, parity failure or
+slowdown above the 3% gate fails the run. These commands still need to be run on Gaudi2.
 
 ## Environment variables
 

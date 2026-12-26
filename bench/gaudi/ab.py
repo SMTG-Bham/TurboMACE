@@ -7,6 +7,13 @@ most of that drift. Both models load the same program; they differ only in the k
     python bench/gaudi/ab.py --a '{}' --b '{"symcon_wf": false}' [CASE ...] [--calls 40] [--warmup 6]
     python bench/gaudi/ab.py --b-env TM_SOME_SWITCH=1 ...     # B sees these variables during its calls
 
+    torchrun --standalone --nproc-per-node=2 bench/gaudi/ab.py --halo-cells 32 64
+
+The last form compares host and HCCL domain exchange on one prepared FCC Cu graph per size, with
+energy, forces and stress (#433). It requires an HCCL build. Times are the slowest rank per call.
+The errors are maxima over all pairs and ranks. The peak RSS is the largest per-rank high-water
+mark over both modes. Cases are repetitions of the four-atom conventional cell.
+
 CASE defaults to mp0_ops_108 mp0_864 mp0_10976 (``build/gaudi/fixtures``). Each structure is rattled per
 call (fixed seeds, same for A and B) so geometry-keyed launch plans see new positions, as in MD. Prints one
 JSON line per case with the medians, B/A, a bootstrap 95% interval of B/A, and a verdict against
@@ -64,6 +71,89 @@ def verdict(lo, hi, threshold):
     return "same"
 
 
+def _halo_pairs(dom, comm, atoms, warmup, calls, threshold):
+    """Compare two transports on the exact same engine, prepared graph and communicator."""
+    import resource
+
+    import torch
+
+    transport = dom._hccl
+    times = ([], [])
+    worst = np.zeros(3)
+    dt = [0., 0.]
+    try:
+        for k in range(warmup + calls):
+            pair = [None, None]
+            count = transport.calls
+            for j in ((0, 1) if k % 2 == 0 else (1, 0)):
+                dom._hccl = transport if j else None
+                comm.allreduce(torch.ones(1, dtype=torch.int64))  # barrier outside the timing
+                start = time.perf_counter()
+                pair[j] = dom.compute()
+                dt[j] = time.perf_counter() - start
+            a, b = pair
+            diff = [abs(a["energy"] - b["energy"]) / atoms]
+            for key in ("forces", "stress"):
+                delta = (a[key] - b[key]).abs()
+                diff.append(float(delta.max()) if delta.numel() else 0.)
+            # Fail on every rank if even one took the fallback for the entire call or had invalid output.
+            bad = int(transport.calls == count or not np.isfinite(diff).all())
+            result = comm.allreduce(torch.tensor([*dt, *diff, bad], dtype=torch.float64), "max").numpy()
+            if result[-1]:
+                raise RuntimeError("HCCL comparison needs active HCCL exchanges and finite results on every rank")
+            if k >= warmup:
+                for j in range(2):
+                    times[j].append(float(result[j]))
+            worst = np.maximum(worst, result[2:5])
+    finally:
+        dom._hccl = transport
+
+    rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024  # Linux, KiB
+    peak = float(comm.allreduce(torch.tensor([rss], dtype=torch.float64), "max")[0])
+    ratio, lo, hi = ratio_interval(*times)
+    med = np.median(times, axis=1)
+    return dict(atoms=atoms, ranks=comm.size, pairs=calls, host_ms=1.e3 * med[0], hccl_ms=1.e3 * med[1],
+                host_atom_steps_s=atoms / med[0], hccl_atom_steps_s=atoms / med[1], peak_rank_rss_mib=peak,
+                hccl_over_host=ratio, ci95=[lo, hi], verdict=verdict(lo, hi, threshold),
+                energy_diff_per_atom=worst[0], force_diff=worst[1], stress_diff=worst[2],
+                parity=bool(np.all(worst <= [1.e-6, 2.e-5, 2.e-6])))
+
+
+def _halo_main(args, path):
+    from turbomace.gaudi.multi import pin_rank
+
+    local = int(os.environ["LOCAL_RANK"])
+    pin_rank(local, int(os.environ["LOCAL_WORLD_SIZE"]))
+    import torch.distributed as dist
+    from ase.build import bulk
+
+    from turbomace.domain_decomposition import Comm, DistributedAtoms, DomainSystem, Grid
+    from turbomace.gaudi import GaudiModel
+
+    dist.init_process_group("gloo")
+    try:
+        comm = Comm()
+        model = GaudiModel(path, card=local)
+        failed = False
+        for cells in args.halo_cells:
+            atoms = bulk("Cu", "fcc", a=3.61, cubic=True).repeat((cells,) * 3)
+            atoms.rattle(args.rattle, seed=1)
+            grid = Grid(atoms.cell.array, comm.size, model.r_max)
+            owned = DistributedAtoms.from_replicated(atoms, grid, comm.rank, "cpu")
+            dom = DomainSystem(model, owned, comm, halo_buffer_mb=args.halo_buffer_mb, halo_transport="hccl")
+            try:
+                dom.build()
+                row = _halo_pairs(dom, comm, len(atoms), args.warmup, args.calls, args.threshold)
+                if comm.rank == 0:
+                    print(json.dumps(row, allow_nan=False), flush=True)
+                failed |= not row["parity"] or row["verdict"] == "slower"
+            finally:
+                dom.close()
+        return int(failed)
+    finally:
+        dist.destroy_process_group()
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("cases", nargs="*", default=["mp0_ops_108", "mp0_864", "mp0_10976"])
@@ -80,13 +170,25 @@ def main(argv=None) -> int:
     ap.add_argument("--threshold", type=float, default=0.03)
     ap.add_argument("--b-slowdown", type=float, default=0.0, metavar="FRACTION",
                     help="busy-wait this fraction of A's median so far inside B's timed calls (checks the gate)")
+    ap.add_argument("--halo-cells", nargs="+", type=int, help="compare domain transports for these Cu sizes")
+    ap.add_argument("--halo-buffer-mb", type=float, default=256., help="per-buffer column chunk budget in MiB")
     args = ap.parse_args(argv)
+    path = args.model or os.path.join(args.fixtures, "mp0_medium.tmace")
+    if args.calls < 1 or args.warmup < 0:
+        ap.error("need positive calls and nonnegative warmup")
+    if args.halo_cells:
+        if min(args.halo_cells) < 1 or args.halo_buffer_mb < 0:
+            ap.error("need positive cell repeats and nonnegative halo buffer size")
+        if args.a != "{}" or args.b != "{}" or args.b_env or args.b_slowdown:
+            ap.error("--halo-cells compares transports on one model with the same settings")
+        if "LOCAL_RANK" not in os.environ or "LOCAL_WORLD_SIZE" not in os.environ:
+            ap.error("--halo-cells requires torchrun")
+        return _halo_main(args, path)
 
     from ase import Atoms
 
     from turbomace.gaudi import GaudiModel
 
-    path = args.model or os.path.join(args.fixtures, "mp0_medium.tmace")
     env_b = dict(kv.split("=", 1) for kv in args.b_env)
     model_a = GaudiModel(path, **json.loads(args.a))
     with _Env(env_b):
