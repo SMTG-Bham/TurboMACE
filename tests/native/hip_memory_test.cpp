@@ -9,6 +9,23 @@ using namespace turbomace::hip_detail;
 
 int main() {
   assert(memory_stats(0).current_bytes == 0 && memory_stats(0).peak_bytes == 0);
+  {
+    TileBudget budget;
+    constexpr int64_t MiB = int64_t(1) << 20;
+    assert(budget.observe(800 * MiB, 200 * MiB, 1, true));
+    assert(!budget.observe(700 * MiB, 300 * MiB, 1, true));
+    assert(budget.regrow_free(800 * MiB) == 700 * MiB);
+    assert(budget.regrow_free(500 * MiB) == 500 * MiB);
+    assert(!budget.observe(710 * MiB, 300 * MiB, 1, true));
+    assert(budget.observe(764 * MiB, 300 * MiB, 1, true));  // accumulated increase
+    assert(!budget.observe(780 * MiB, 300 * MiB, 1, true));
+    assert(budget.observe(779 * MiB, 300 * MiB, 1, true));  // loss within the growth threshold
+    assert(budget.observe(764 * MiB - 1, 300 * MiB, 1, true));
+    assert(budget.observe(764 * MiB - 1, 300 * MiB, 65, true));
+    assert(budget.observe(764 * MiB - 1, 300 * MiB, 65, false));
+    assert(budget.observe(10 * MiB, -100 * MiB, 65, false));
+    assert(budget.available == 0 && budget.changes == 7 && budget.checks == 10);
+  }
   reset_peak_memory_stats(99);  // no runtime initialization or allocation required
   assert(memory_stats(99).peak_bytes == 0);
   {

@@ -171,8 +171,8 @@ FEATURES = (
     dict(id="tiling", group="engine", label="Receiver tiling and tile budgets", cells=dict(
         cpu=_c("no", "no such engine option", ("probe", "no_tiling_option")),
         cuda=_c("yes", "automatic"),
-        hip=_c("partial", "explicit `tile_rows`; `auto_tile` rejects true",
-               _src("cpp/src/hip/hip_host_engine.hpp", "automatic HIP tiling is not qualified")),
+        hip=_c("partial", "explicit `tile_rows` or experimental `auto_tile` with `reserve_external`",
+               _src("cpp/src/hip/hip_host_engine.hpp", "automatic HIP tiling requires TM_PLAN enabled")),
         metal=_c("no", "no such engine option", ("probe", "no_tiling_option")))),
     dict(id="checkpointing", group="engine", label="Checkpointing (recompute layers in backward)", cells=dict(
         cpu=_c("no", "no such engine option", ("probe", "no_checkpointing_option")),

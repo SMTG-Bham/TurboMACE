@@ -1,12 +1,41 @@
 #pragma once
 
+#include <algorithm>
 #include <cassert>
+#include <cstdint>
 #include <cstddef>
 #include <map>
 #include <mutex>
 #include <stdexcept>
 
 namespace turbomace::hip_detail {
+
+// hipMemGetInfo includes current library and external allocations. Credit only
+// buffers this engine's planner can reuse, less its explicit external reservation.
+struct TileBudget {
+  int64_t free_bytes = -1, available = -1, planned = -1, systems = -1;
+  int64_t checks = 0, changes = 0;
+  bool direct = false;
+
+  bool observe(int64_t free_now, int64_t reusable_less_reserve, int64_t count, bool direct_force) {
+    ++checks;
+    free_bytes = free_now;
+    const int64_t previous = available;
+    available = std::max<int64_t>(0, free_now + reusable_less_reserve);
+    // Never ignore a loss of room. Small positive fluctuations can wait
+    // until 64 MiB have accumulated. A new graph could have used an
+    // interim increase, so compare losses to the previous observation.
+    if (planned >= 0 && count == systems && direct_force == direct &&
+        available >= previous && available - planned < (int64_t(64) << 20)) return false;
+    planned = available;
+    systems = count;
+    direct = direct_force;
+    ++changes;
+    return true;
+  }
+
+  int64_t regrow_free(int64_t previous) const { return std::min(previous, free_bytes); }
+};
 
 struct MemoryStats {
   size_t current_bytes = 0;

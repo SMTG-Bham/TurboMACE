@@ -62,6 +62,8 @@ void bind_hip_engine(nb::module_& m, const char* name) {
       .def_prop_rw("sender_chunk_rows", &Engine::sender_chunk_rows, &Engine::set_sender_chunk_rows)
       .def_prop_rw("tile_rows", &Engine::tile_rows, &Engine::set_tile_rows)
       .def_prop_rw("auto_tile", &Engine::auto_tile, &Engine::set_auto_tile)
+      .def_prop_rw("regrow_tiles", &Engine::regrow_tiles, &Engine::set_regrow_tiles)
+      .def_prop_rw("reserve_external", &Engine::reserve_external, &Engine::set_reserve_external)
       .def_prop_rw("keep_tiles", &Engine::keep_tiles, &Engine::set_keep_tiles)
       .def_prop_rw("lazy_tile_lists", &Engine::lazy_tile_lists, &Engine::set_lazy_tile_lists)
       .def_prop_ro("tile_lists_lazy", &Engine::tile_lists_lazy)

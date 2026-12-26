@@ -226,17 +226,17 @@ class HostEngine {
     return native->tile_rows();
   }
   void set_auto_tile(bool enabled) {
-    auto lock = resident.lock();
-    if (enabled) throw std::invalid_argument("automatic HIP tiling is not qualified; select tile_rows explicitly");
-    DeviceGuard guard(device);
-    resident.finish();
-    native->set_auto_tile(false);
+    if (enabled && !plan_enabled()) throw std::invalid_argument("automatic HIP tiling requires TM_PLAN enabled");
+    update_plan(&Native::set_auto_tile, enabled);
   }
-  bool auto_tile() const {
-    auto lock = resident.lock();
-    DeviceGuard guard(device);
-    return native->auto_tile();
+  bool auto_tile() const { return plan_setting(&Native::auto_tile); }
+  void set_regrow_tiles(bool enabled) { update_plan(&Native::set_regrow_tiles, enabled); }
+  bool regrow_tiles() const { return plan_setting(&Native::regrow_tiles); }
+  void set_reserve_external(int64_t bytes) {
+    if (bytes < 0) throw std::invalid_argument("reserve_external must be nonnegative");
+    update_plan(&Native::set_reserve_external, bytes);
   }
+  int64_t reserve_external() const { return plan_setting(&Native::reserve_external); }
   void set_keep_tiles(int mode) {
     auto lock = resident.lock();
     if (mode < -1 || mode > 1) throw std::invalid_argument("keep_tiles must be -1, 0 or 1");
@@ -296,7 +296,7 @@ class HostEngine {
     // an allocation failure must reconsider changed external memory pressure.
     if (native->auto_checkpoint() == -1) native->set_auto_checkpoint(-1);
     native->set_keep_tiles(native->keep_tiles());
-    native->set_auto_tile(false);
+    native->set_auto_tile(native->auto_tile());
     // Keep input allocations: cached per-system embeddings are not re-sent by Python.
     pos.release(); shifts.release(); energy.release(); forces.release(); virial.release(); node_energy.release();
     readback.release();
@@ -372,7 +372,8 @@ class HostEngine {
       } catch (const OutOfMemory&) {
         // Only automatic retention may fall back. Explicit keep remains an
         // observable typed failure, and replay cannot shrink full-graph exact weights.
-        if (!(native->tile_rows() > 0 && native->tile_rows() < N && native->keep_tiles() == -1)) throw;
+        const auto rows = native->tile_rows();
+        if (native->keep_tiles() != -1 || !(rows > 0 ? rows < N : native->auto_tile())) throw;
         ++tile_keep_fallbacks;
         native->release_workspace();
         if (native->auto_checkpoint() == -1) native->set_auto_checkpoint(-1);

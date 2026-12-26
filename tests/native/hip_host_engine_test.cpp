@@ -56,7 +56,12 @@ struct BoundaryNative {
   void set_sender_chunk_rows(int64_t v) { assert(hip_test::current_device == 0); chunk_rows = v; }
   int64_t sender_chunk_rows() const { assert(hip_test::current_device == 0); return chunk_rows; }
   int keep_mode = -1, keep_cached = -1, keep_selected = 0, keep_queries = 0, lazy_mode = 0;
-  bool automatic_tiles = false;
+  bool automatic_tiles = false, regrow = false;
+  int64_t reserve = 0;
+  void set_regrow_tiles(bool v) { assert(hip_test::current_device == 0); regrow = v; }
+  bool regrow_tiles() const { return regrow; }
+  void set_reserve_external(int64_t bytes) { assert(hip_test::current_device == 0); reserve = bytes; }
+  int64_t reserve_external() const { return reserve; }
   std::vector<int32_t> last_species, last_sender;
   std::vector<double> last_shifts;
   int64_t input_systems = 0;
@@ -317,7 +322,16 @@ int main() {
       try { engine.set_lazy_tile_lists(invalid); assert(false); } catch (const std::invalid_argument&) {}
     }
     try { engine.set_tile_rows(-1); assert(false); } catch (const std::invalid_argument&) {}
-    try { engine.set_auto_tile(true); assert(false); } catch (const std::invalid_argument&) {}
+    assert(!engine.regrow_tiles() && engine.reserve_external() == 0);
+    engine.set_auto_tile(true);
+    engine.set_regrow_tiles(true);
+    engine.set_reserve_external(1024);
+    try { engine.set_reserve_external(-1); assert(false); } catch (const std::invalid_argument&) {}
+    engine.release_workspace();
+    assert(engine.auto_tile() && engine.regrow_tiles() && engine.reserve_external() == 1024);
+    engine.set_auto_tile(false);
+    engine.set_regrow_tiles(false);
+    engine.set_reserve_external(0);
     try { engine.set_lazy_tile_lists(-1); assert(false); } catch (const std::invalid_argument&) {}
     engine.set_lazy_tile_lists(1);
     assert(engine.lazy_tile_lists() == 1 && engine.tile_lists_lazy());

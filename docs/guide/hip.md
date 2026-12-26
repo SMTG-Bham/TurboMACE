@@ -105,6 +105,21 @@ reports the last choice and `tile_virial_bytes` the allocated capacity,
 already included in `node_forces`. These modes await AMD hardware checks
 (#231 and #232).
 
+For experimental automatic sizing, leave `tile_rows = 0` and set
+`auto_tile = True`. Set `reserve_external` in bytes for **future**
+allocations beside the engine. Device free memory already reflects existing
+external and library allocations. The estimate credits reusable engine buffers,
+subtracts the reservation, and leaves a 15% margin. If no size fits, the call
+raises `OutOfMemoryError`. Exact radial weights still have to fit.
+
+The chooser checks free memory each call. Any decrease in the available
+budget or an accumulated increase of at least 64 MiB triggers a fresh
+estimate. `regrow_tiles = True` allows a second choice after a successful
+tiled call, using the lower of current and previously measured free memory.
+`tile_budget_free` and `tile_budget_available` report the most recent snapshot
+and adjusted bytes. The choice is a planning estimate. It cannot guarantee
+that another process will leave the memory free (#244).
+
 On a replaying layer, `keep_narrow` retains values up to a column count
 and `recompute_inputs` rebuilds eligible graph-sized inputs before the
 backward pass. Both are experimental on AMD and off by default (#243 and #245).

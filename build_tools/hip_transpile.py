@@ -199,6 +199,12 @@ def adapt(name: str, source: str) -> str:
         source = once(source, '  m["tile_rows_active"] = E.active_tile_rows;',
                       '  m["tile_rows_active"] = E.active_tile_rows;\n'
                       '  m["hip_sender_width"] = E.hip_sender_width;\n'
+                      '  m["tile_budget_checks"] = E.hip_tile_budget.checks;\n'
+                      '  m["tile_budget_changes"] = E.hip_tile_budget.changes;\n'
+                      '  m["tile_budget_free"] = E.hip_tile_budget.free_bytes;\n'
+                      '  m["tile_budget_available"] = E.hip_tile_budget.available;\n'
+                      '  m["tile_budget_reserved"] = E.reserve_ext;\n'
+                      '  m["tile_regrow_checked"] = E.regrown;\n'
                       '  m["geometry_tiled"] = E.geo_tiled;\n'
                       '  m["harmonics_tiled"] = E.y_tiled;\n'
                       '  m["tile_virial_per_system"] = E.geo_tiled && E.vir_per_sys;\n'
@@ -347,6 +353,7 @@ def adapt(name: str, source: str) -> str:
                       "  void abort_compute(cudaStream_t user) noexcept {\n    hip_graph_abort();\n")
         source = once(source, "  ~CudaEngineImpl() {\n", "  ~CudaEngineImpl() {\n    hip_graph_abort();\n")
         source = once(source, "  std::vector<std::unique_ptr<COp>> ops;", """  std::shared_ptr<hip_detail::rtc::AddContext> rtc_add_context;
+  hip_detail::TileBudget hip_tile_budget;
   int hip_sender_width = 0;  // zero selects the conservative block sender
   bool rtc_add_context_tried = false, rtc_add_notice = false;
   std::vector<std::unique_ptr<COp>> ops;""")
@@ -358,6 +365,22 @@ def adapt(name: str, source: str) -> str:
         source = re.sub(r'#include <cub/device/[^>]+>\n', '', source)
         source = '#include <hipcub/hipcub.hpp>\n' + source
     if name == "cuda_plan.cu":
+        # Change only the opt-in automatic HIP chooser. Keep the canonical 15% margin
+        # at the first call. Never attempt CUDA's over-budget fallback allocation.
+        source = once(source, "  int64_t* key = choose_key;", """  size_t hip_free = 0, hip_total = 0;
+  CK(hipMemGetInfo(&hip_free, &hip_total));
+  if (hip_tile_budget.observe(int64_t(hip_free), room_held(nullptr, hip_free), est_S, est_f_given)) {
+    forget_choices();
+    plan_key[0] = -1;
+  }
+  int64_t* key = choose_key;""")
+        source = once(source, "double(last_free_after) - double(reserve_ext)",
+                      "double(hip_tile_budget.regrow_free(last_free_after)) - double(reserve_ext)")
+        source = region(source, "    // near the capacity limit: nothing fits under the margin",
+                        "    tile_keep = keep0;\n  }\n  h_chosen =", """    if (!fit)
+      throw hip_detail::OutOfMemory("HIP automatic tiling: no plan fits with the reserved memory and 15% margin");
+    chosen_fallback = regrow_tiles && chosen < (int64_t(1) << 15) && chosen < N;
+""")
         source = once(source, "    return arena_used;\n  static const bool enabled",
                       "    return arena_used;\n  if (!dry) hip_graph_invalidate(false);  // drain before replan releases storage\n"
                       "  static const bool enabled")

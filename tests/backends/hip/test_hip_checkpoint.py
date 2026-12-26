@@ -252,3 +252,34 @@ def test_hip_tiled_system_virial_limit(hip_native, variant_cases, precision, sys
                 np.testing.assert_array_equal(out[key], ref[key])
         m.compute_graph(g, forces=False, virial=False)
         assert not e.memory_report()["tile_virial_per_system"]
+
+
+def test_hip_reservation_exhaustion_and_recovery(hip_native, variant_cases):
+    """Exercise the planner failure with a reservation, without filling device memory."""
+    from support.helpers import sample_structures
+    from turbomace import load
+    from turbomace.neighbors import build_graph
+
+    m = load(variant_cases("residual")[0][0], device="hip:0", precision="fp64", radial="exact")
+    g, _, _ = build_graph(sample_structures(), m.r_max, m.species_of)
+    g.version = 19
+    e = m.engine
+    assert not e.auto_tile and not e.regrow_tiles and e.reserve_external == 0
+    ref = m.compute_graph(g)
+    with pytest.raises(ValueError, match="reserve_external"):
+        e.reserve_external = -1
+    e.auto_tile = e.regrow_tiles = True
+    same(ref, m.compute_graph(g))
+    before = e.memory_report()
+    assert before["tile_budget_checks"] > 0 and before["tile_budget_available"] > 0
+    # More than the entire device, enforced as a plan constraint only.
+    e.reserve_external = 2 * hip_native.device_info(0)["total_memory"]
+    with pytest.raises(hip_native.OutOfMemoryError, match="no plan fits"):
+        m.compute_graph(g)
+    e.reserve_external = 0
+    e.release_workspace()
+    assert e.auto_tile and e.regrow_tiles
+    same(ref, m.compute_graph(g))
+    after = e.memory_report()
+    assert after["tile_budget_checks"] > before["tile_budget_checks"] and after["tile_budget_reserved"] == 0
+    assert e.keep_tiles == -1 and not after["tile_keep_fallback_active"]

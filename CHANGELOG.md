@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Refresh automatic HIP tile plans when memory pressure changes. External reservations and conservative tile regrowth are opt-in (#244).
+
 - Size GPU receiver tiles and pinned input caches from the latest topology, also when two unversioned graphs have the same atom and edge counts (#229, #232).
 
 - Expose experimental HIP tile geometry, per-system virial sums, narrow-value retention and input recomputation. The existing defaults remain in effect (#231, #232, #243, #245).

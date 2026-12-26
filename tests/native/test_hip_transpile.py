@@ -689,3 +689,13 @@ int main() {
 """)
     subprocess.run([compiler, "-std=c++20", str(source), "-o", str(exe)], check=True)
     subprocess.run([str(exe)], check=True)
+
+
+def test_hip_tile_budget_under_external_pressure(translator, tmp_path):
+    from hip_generic_ops import _function
+    from support.process_helpers import run_native_test
+
+    translator.generate(ROOT, tmp_path)
+    plan = (tmp_path / "hip_plan.hip").read_text()
+    (tmp_path / "tile_chooser.inc").write_text(_function(plan, "int64_t HipNativeEngineImpl::choose_tile_rows("))
+    run_native_test(tmp_path, "hip_tile_budget_test.cpp", includes=("cpp/src/hip", tmp_path))

@@ -259,7 +259,9 @@ Change settings on `model.engine`. Inspect [Capability matrix](capabilities.md) 
 | `mixed` | `False` | Mixed precision on a CUDA fp32 model: what `precision="mixed"` sets. Setting it rebuilds the engine's preparation. |
 | `checkpointing` | `False` | Recompute interaction-layer values during backward on CUDA or HIP. |
 | `auto_checkpoint` | CUDA `-1`, HIP `0` | Choose automatically (−1), never (0), or whenever eligible (1). `checkpoint_active` reports the last decision. |
-| `auto_tile`, `tile_rows` | CUDA `True`, `0` | Tile CUDA interactions when needed, or set a positive row count. On HIP, `auto_tile` is off and tiling requires an explicit size. |
+| `auto_tile`, `tile_rows` | CUDA `True`, `0` | Tile CUDA interactions when needed, or set a positive row count. On HIP, `auto_tile` is experimental and defaults to `False`. Fixed rows take precedence. |
+| `reserve_external` | `0` | Budget this many additional bytes for the caller outside the GPU engine. |
+| `regrow_tiles` | CUDA `True`, HIP `False` | Revisit automatic tile sizes using the memory left after a previous tiled call. |
 | `sender_chunk_rows` | `0` | Split an untiled CUDA or HIP convolution sender pass into receiver chunks of this many rows. Zero selects one pass. |
 | `tile_geometry` | CUDA `-1`, HIP `0` | Store geometry for the whole graph (0), recompute per tile if eligible (1), or choose from available memory (−1). |
 | `node_virial` | CUDA `-1`, HIP `1` | With tiled geometry, keep a virial per atom (1), reduce per system up to 64 systems (0), or reduce per system with lazy lists (−1). |
