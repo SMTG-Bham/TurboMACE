@@ -621,3 +621,39 @@ def test_channel_scaling_matches_explicit_optimizer_coordinates(method):
         _step(subject, [(w, scale)])
         torch.testing.assert_close(w.grad, gradient)
         torch.testing.assert_close(w, u / scale)
+
+
+def test_rmd17_matrix_optimizer_search_and_held_out_evaluation(tmp_path, monkeypatch):
+    import json
+    import numpy as np
+    from bench import hybrid_muon as bench
+    from support.model_cases import variant_export
+    from turbomace.program import Program
+
+    program = variant_export("residual")
+    monkeypatch.setattr(Program, "load", lambda path: program)
+    monkeypatch.setattr(bench, "SEEDS", [17])
+    monkeypatch.setattr(bench, "CHECKPOINTS", [1, 2])
+    for k, split in enumerate(["train", "test"]):
+        xyz = np.zeros((620, 2, 3))
+        xyz[:, 1, 0] = np.linspace(.7, .8, len(xyz))
+        np.savez(tmp_path / f"rmd17_h2_{split}_01.npz", nuclear_charges=[1, 1], coords=xyz,
+                 forces=np.zeros_like(xyz), energies=np.zeros(len(xyz)), old_indices=np.arange(len(xyz)) + k * 1000)
+    output = tmp_path / "report.json"
+    args = ["case", str(tmp_path), "--device", "cpu", "--molecules", "h2", "--dtype", "float64",
+            "--arms", "adam", "hybrid", "soap", "--warmup", "1", "--rates", "3e-5", "--soap-rates", "2e-5",
+            "--channel-fan-in", "--json", str(output)]
+    bench.main(args)
+    row, = json.loads(output.read_text())["rows"]
+    for name in ("adam", "hybrid", "soap"):
+        case, = row[name]
+        assert case["rate"] == (2.e-5 if name == "soap" else 3.e-5)
+        assert case["steps"] == min(case["curve"], key=lambda r: r["score"])["step"]
+        first, last = case["curve"]
+        assert first["state_bytes"] > 0 and last["search_s"] > first["search_s"] > 0
+    assert bench._lr_factor(1, 160, None) == 1.
+    assert bench._lr_factor(2, 160, 8) == .25
+    assert bench._lr_factor(8, 160, 8) == 1.
+    assert 0. < bench._lr_factor(160, 160, 8) < .001
+    with pytest.raises(SystemExit):
+        bench.main(args + ["--warmup", "2"])

@@ -862,6 +862,14 @@ molecules (split 01 NPZ files, as for `readout-ridge`). It compares Adam on ever
 the same weights and see the same batches, over three learning rates, three checkpoints and three seeds. See the
 [15 December baseline](baselines/hybrid-muon-2026-12-15.md).
 
+Use `--arms adam hybrid channels radial rms soap --max-matrix-dim 512` to include
+the other matrix updates from `materials-transfer`. Set `--soap-rates` independently
+and use `--warmup 8` for eight steps of linear warm-up followed by cosine decay
+in all arms. The default keeps the original constant learning rates. The per-seed
+JSON curves give training time at each rate, total search time through validation
+and optimizer tensor storage. The chosen weights are evaluated on the test split
+once after the search.
+
 ## Metal spline memory and throughput
 
 Run on an otherwise idle Mac with a Metal build and a local, single-radial

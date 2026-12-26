@@ -182,7 +182,7 @@ def _train_step(net, optimizer, batch, arm, offset, projector, stress_weight, sc
     _step(optimizer, scales)
 
 
-def _optimizer(net, arm, rate, elements, frequency, max_dim):
+def _optimizer(net, arm, rate, elements, frequency, max_dim, *, fused=None):
     import torch
 
     from turbomace.optim import hybrid_optimizer
@@ -193,12 +193,13 @@ def _optimizer(net, arm, rate, elements, frequency, max_dim):
         for key, weight in net.weights.items():
             weight.requires_grad_(net.tensor_names.get(key) in names)
     if arm not in ("muon", "channels", "radial", "rms", "soap"):
-        return torch.optim.Adam((p for p in net.parameters() if p.requires_grad), lr=rate)
+        return torch.optim.Adam((p for p in net.parameters() if p.requires_grad), lr=rate, fused=fused)
     roles = ("channel",) if arm == "channels" else ("channel", "element_channel")
     if arm == "radial":
         roles += ("radial",)
     kw = dict(matrix_optimizer="soap", frequency=frequency) if arm == "soap" else dict(normalize_rms=arm == "rms")
-    return hybrid_optimizer(net, lr=rate, elements=elements, muon_roles=roles, max_matrix_dim=max_dim, **kw)
+    return hybrid_optimizer(net, lr=rate, elements=elements, muon_roles=roles, max_matrix_dim=max_dim,
+                            adam_kwargs=dict(fused=fused), **kw)
 
 
 def _storage(value):
