@@ -93,6 +93,8 @@ void bind_hip_engine(nb::module_& m, const char* name) {
       .def("record_stream", &Engine::record_stream)
       .def("synchronize", &Engine::synchronize, nb::call_guard<nb::gil_scoped_release>())
       .def("check_geometry", &Engine::check_geometry, nb::call_guard<nb::gil_scoped_release>())
+      .def_prop_rw("regen_edges", &Engine::regen_edges, &Engine::set_regen_edges)
+      .def("_prepare_cells", &Engine::prepare_cells, nb::call_guard<nb::gil_scoped_release>())
       .def("prepare_graph", &Engine::prepare_graph, nb::call_guard<nb::gil_scoped_release>())
       .def("compute_ptr", &Engine::compute_ptr, nb::arg("N"), nb::arg("E"), nb::arg("S"),
            nb::arg("positions"), nb::arg("species"), nb::arg("system"), nb::arg("sender"),

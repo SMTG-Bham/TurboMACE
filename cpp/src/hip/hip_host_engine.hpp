@@ -38,7 +38,7 @@ class HostEngine {
   mutable ResidentState resident;
   int64_t graph_serial = 0, graph_version = -1, graph_n = -1, graph_e = -1, graph_s = -1;
   int graph_kind = 0;
-  int64_t prepared_version = -1, prepared_serial = -1;
+  int64_t prepared_version = -1, prepared_serial = -1, cell_serial = -1;
   // Owned staging copies, valid only after a successful synchronous host call.
   int64_t host_topology_serial = -1;
   bool last_empty = false;
@@ -519,6 +519,75 @@ class HostEngine {
     native->set_input_ptr(id, pointer, n, per_system);
     resident_inputs[id] = span;
   }
+  void set_regen_edges(int mode) {
+    if (mode != 0 && mode != 1) throw std::invalid_argument("HIP regen_edges must be 0 or 1");
+    auto lock = resident.lock();
+    if (halo.active()) throw std::runtime_error("clear the HIP halo before changing edge regeneration");
+    DeviceGuard guard(device);
+    if (mode == native->regen_edges()) return;
+    resident.finish();
+    native->set_regen_edges(mode);
+    if (!mode && cell_serial == graph_serial) {
+      // A tiled call may already have dropped the graph's stored edge arrays.
+      graph_kind = 0;
+      prepared_version = prepared_serial = -1;
+    }
+  }
+  int regen_edges() const { return plan_setting(&Native::regen_edges); }
+
+  // The private entry point takes the search tensors checked by _hip_counts.py.
+  // Either attach the matching list to a stored graph or build and attach atomically.
+  void prepare_cells(int64_t N, int64_t E, int64_t S, uintptr_t sp, uintptr_t sy, uintptr_t degrees,
+                     uintptr_t system64, uintptr_t table, uintptr_t bin, uintptr_t wrap, uintptr_t xw,
+                     uintptr_t order, uintptr_t starts, int64_t length, double cutoff, bool self_interaction,
+                     int64_t receivers, int64_t version, uintptr_t stream_ptr) {
+    auto lock = resident.lock();
+    counts(N, E, S);
+    if (!N || !E || N >= INT32_MAX || E >= INT32_MAX || S >= INT32_MAX || length <= 1 ||
+        length >= INT32_MAX || version < 0 || !std::isfinite(cutoff) || cutoff <= 0)
+      throw std::invalid_argument("HIP regeneration needs positive graph sizes below INT32_MAX and a valid cutoff");
+    if (halo.active()) throw std::runtime_error("clear the HIP halo before installing a cell list");
+    if (receivers != (owned_rows < 0 ? N : owned_rows) || (owned_rows >= 0 && N != owned_total))
+      throw std::invalid_argument("HIP cell-list receivers disagree with the owned rows");
+    DeviceGuard guard(device);
+    auto stream = resident.caller(stream_ptr);
+    if (!native->regen_edges()) throw std::invalid_argument("set HIP regen_edges to 1 before using a cell list");
+    if (degrees) {
+      device_span(sp, size_t(N) * 4, 4, device);
+      device_span(sy, size_t(N) * 4, 4, device);
+      device_span(degrees, size_t(N) * 8, 8, device);
+    } else if (sp || sy || prepared_version != version || prepared_serial != graph_serial || graph_kind != 3 ||
+               graph_n != N || graph_e != E || graph_s != S || cell_serial == graph_serial) {
+      throw std::invalid_argument("HIP cell list requires a matching prepared graph without an existing cell list");
+    }
+    device_span(system64, size_t(N) * 8, 8, device);
+    device_span(table, size_t(S) * 240, 8, device);  // NlSys layout, statically checked in the search
+    device_span(bin, size_t(N) * 8, 8, device);
+    device_span(wrap, size_t(N) * 12, 4, device);
+    device_span(xw, size_t(N) * 24, 8, device);
+    device_span(order, size_t(N) * 8, 8, device);
+    device_span(starts, size_t(length) * 8, 8, device);
+    resident.wait(stream);
+    host_topology_serial = output_rows = -1;
+    prepared_version = prepared_serial = -1;
+    try {
+      if (degrees) {
+        graph_kind = 0;
+        auto serial = mapped_version(3, N, E, S, version);
+        native->prepare_graph_counts(N, E, S, sp, sy, degrees, serial, stream_ptr, 0);
+      }
+      native->set_cell_list(N, S, 0, system64, table, bin, wrap, xw, order, starts, length, cutoff,
+                            self_interaction, stream_ptr);
+      resident.record(stream);
+      prepared_version = version;
+      prepared_serial = cell_serial = graph_serial;
+    } catch (...) {
+      (void)hipStreamSynchronize(stream);
+      graph_kind = 0;
+      throw;
+    }
+  }
+
   void prepare_graph(int64_t N, int64_t E, int64_t S, uintptr_t sp, uintptr_t sy, uintptr_t sn,
                      uintptr_t rc, uintptr_t shifts, int64_t version, uintptr_t stream_ptr) {
     auto lock = resident.lock();

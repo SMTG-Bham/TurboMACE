@@ -26,6 +26,7 @@ NB_MODULE(_hip, m) {
   m.attr("resident_api_version") = 1;
   m.attr("has_resident") = true;
   m.attr("has_prepared_graph") = true;
+  m.attr("has_experimental_regen") = true;
   m.attr("has_caller_streams") = true;
   nb::exception<turbomace::hip_detail::OutOfMemory>(m, "OutOfMemoryError", PyExc_RuntimeError);
   bind_hip_engines(m);
@@ -60,6 +61,7 @@ NB_MODULE(_hip, m) {
     info["resident_api_version"] = 1;
     info["has_resident"] = true;
     info["has_prepared_graph"] = true;
+    info["has_experimental_regen"] = true;
     info["has_experimental_neighbors"] = true;
     info["has_caller_streams"] = true;
     info["compiled_hip_version"] = hip::compiled_hip_version();

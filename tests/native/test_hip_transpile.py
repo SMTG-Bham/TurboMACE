@@ -863,6 +863,9 @@ def test_generated_neighbor_search_on_host(tmp_path, translator, monkeypatch):
     code = (src[src.index("__device__ __forceinline__ int floor_div"):src.index("__global__ void k_nl_assign")] +
             src[src.index("constexpr int kPairsBlock"):src.index("template <bool FILL,")])
     (tmp_path / "generated-neighbor-search.hpp").write_text(code)
+    graph = (tmp_path / "hip_graph.hip").read_text()
+    start = graph.index("template <bool WRITE>\nstatic __device__ int64_t regen_lane")
+    (tmp_path / "generated-regeneration.hpp").write_text(graph[start:graph.index("// one warp per receiver", start)])
     so = tmp_path / "search.so"
     subprocess.run([compiler, "-std=c++20", "-shared", "-fPIC", "-ffp-contract=off", "-I", tmp_path,
                     ROOT / "tests/native/hip_neighbor_search_host.cpp", "-o", so], check=True, timeout=60)
@@ -870,7 +873,9 @@ def test_generated_neighbor_search_on_host(tmp_path, translator, monkeypatch):
     kernels.host_assign.argtypes = [ct.c_int64] + [ct.c_void_p] * 8 + [ct.c_int64]
     kernels.host_pairs.argtypes = ([ct.c_bool, ct.c_int64] + [ct.c_void_p] * 8 + [ct.c_double, ct.c_bool] +
                                    [ct.c_void_p] * 7 + [ct.c_int64] * 4 + [ct.c_bool])
-    kernels.host_assign.restype = kernels.host_pairs.restype = None
+    kernels.host_regenerate.argtypes = ([ct.c_int64] + [ct.c_void_p] * 7 + [ct.c_int64, ct.c_double, ct.c_bool,
+                                       ct.c_void_p, ct.c_int64] + [ct.c_void_p] * 3)
+    kernels.host_assign.restype = kernels.host_pairs.restype = kernels.host_regenerate.restype = None
     shim = SimpleNamespace(has_experimental_neighbors=True, _nl_assign=kernels.host_assign,
                            _nl_pairs=lambda *args: kernels.host_pairs(*args, False),
                            _nl_receiver_counts=lambda *args: kernels.host_pairs(*args, True))
@@ -878,7 +883,7 @@ def test_generated_neighbor_search_on_host(tmp_path, translator, monkeypatch):
     monkeypatch.setattr(_hip_backend, "check_tensor_runtime", lambda *args: None)
     monkeypatch.setattr(torch.version, "hip", "6.3", raising=False)
     monkeypatch.setattr(torch.cuda, "device", lambda d: nullcontext())
-    monkeypatch.setattr(torch.cuda, "current_stream", lambda d: SimpleNamespace(cuda_stream=0))
+    monkeypatch.setattr(torch.cuda, "current_stream", lambda d: SimpleNamespace(cuda_stream=0, record_event=object))
     monkeypatch.setattr(torch.Tensor, "record_stream", lambda *args: None)
 
     def run(x, cell, pbc, sysidx, cutoff, limit=-1, self=False, retained=None):
@@ -886,6 +891,16 @@ def test_generated_neighbor_search_on_host(tmp_path, translator, monkeypatch):
                                        np.asarray(pbc, dtype=bool), cutoff, torch.as_tensor(sysidx, dtype=torch.int64),
                                        self_interaction=self, receiver_limit=limit,
                                        cells=retained, counts_only=retained is not None)
+
+    def regenerate(data, stored):
+        result = [torch.empty_like(value) for value in stored]
+        keys = ("system", "tab", "bin_id", "wrap", "xw", "order", "bin_start")
+        kernels.host_regenerate(len(data["system"]), *(data[k].data_ptr() for k in keys),
+                                len(data["bin_start"]), data["cutoff"], data["self_interaction"],
+                                data["counts"].data_ptr(), data["n_edges"], *(a.data_ptr() for a in result))
+        perm = torch.argsort(stored[1], stable=True)
+        for actual, original in zip(result, stored):
+            assert torch.equal(actual, original[perm])
 
     def triples(edges):
         i, j, s = (v.tolist() for v in edges)
@@ -916,6 +931,7 @@ def test_generated_neighbor_search_on_host(tmp_path, translator, monkeypatch):
                     assert all(not t.numel() for t in counted)
                     continue
                 assert counted == (None, None, None)
+                regenerate(retained, edges)
                 assert retained["n_edges"] == len(edges[0])
                 assert retained["receiver_limit"] == limit
                 assert torch.equal(retained["counts"], torch.bincount(edges[1].long(), minlength=len(x)))
@@ -927,6 +943,7 @@ def test_generated_neighbor_search_on_host(tmp_path, translator, monkeypatch):
     edges, records = run(*asymmetric), {}
     assert len(edges[0]) == 1
     assert run(*asymmetric, retained=records) == (None, None, None)
+    regenerate(records, edges)
     assert torch.equal(records["counts"], torch.bincount(edges[1].long(), minlength=2))
     assert not torch.equal(records["counts"], torch.bincount(edges[0].long(), minlength=2))
     line = np.array([[0., 0., 0.], [1., 0., 0.]])

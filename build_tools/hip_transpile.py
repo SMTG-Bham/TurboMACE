@@ -112,6 +112,28 @@ def adapt(name: str, source: str) -> str:
         source = once(source, halo, halo.replace("E.stream", "reinterpret_cast<hipStream_t>(exchange_stream)"))
         source = once(source, "int64_t, std::function<void(int, int64_t)>);",
                       "int64_t, std::function<void(int, int64_t)>, uintptr_t);")
+        # Stream zero is a caller stream too. Do not borrow a possibly destroyed build stream.
+        source = once(source, "cudaStream_t st = stream ? reinterpret_cast<cudaStream_t>(stream) : E.stream;",
+                      "cudaStream_t st = reinterpret_cast<cudaStream_t>(stream);")
+        # A bounds-checked 31-bit sender followed by a lane and 26-bit lane offset.
+        # The table permits as many as 2^31 - 1 offsets, including narrow periodic cells.
+        source = once(source, "((unsigned long long)i << 21) | ((unsigned long long)(o_i & 31) << 16)",
+                      "((unsigned long long)i << 31) | ((unsigned long long)(o_i & 31) << 26)")
+        source = once(source, "const int bits = 21 + key_bits(g.N);", "const int bits = 31 + key_bits(g.N);")
+        for axis in range(3):
+            source = once(source, f"= -q{axis} - wrap[3 * j", f"= -int64_t(q{axis}) - wrap[3 * j")
+        source = once(source, "  if (E.row_ptr_h[size_t(N)] != Ne)", """  if (!std::is_sorted(E.row_ptr_h.begin(), E.row_ptr_h.end()))
+    throw std::invalid_argument("HIP graph degrees must be nonnegative");
+  if (E.row_ptr_h[size_t(N)] != Ne)""")
+        # If a degree mismatches, the error flag is read after the launch. The segmented
+        # sort and gather must still see initialized, in-range ids until it is reported.
+        source = once(source, "    if (lane == 0) atomicOr(err, 32);", """    if (lane == 0) atomicOr(err, 32);
+    for (int64_t k = row_ptr[n] - e0 + lane; k < row_ptr[n + 1] - e0; k += 32) {
+      key[k] = 0;
+      val[k] = int32_t(k);
+      osnd[k] = 0;
+      osh[3 * k] = osh[3 * k + 1] = osh[3 * k + 2] = 0;
+    }""")
         # Reject invalid keys before the partial-bit sort. Invalid high bits
         # could leave overlapping intervals in the sorted-offset kernel.
         source = region(source, "  // The check's flags are read with the host copies", "  int* err = nullptr;",
@@ -297,7 +319,7 @@ template <class Impl> void CudaEngineT<Impl>::set_host_offload(int mode) {""")
                       "  CB(hipblasSetPointerMode(E.blas, HIPBLAS_POINTER_MODE_HOST));\n"
                       "  CB(hipblasSetAtomicsMode(E.blas, HIPBLAS_ATOMICS_NOT_ALLOWED));\n"
                       "  E.auto_tile = false; E.ckpt_mode = 0; E.h_mode = 0; E.gh_mode = 0;\n"
-                      "  E.regen_mode = 0; E.hk_mode = 0; E.hk_dev_mode = 0; E.geo_mode = 0;\n"
+                      "  E.regen_mode = 0; E.regen_once_mode = 0; E.hk_mode = 0; E.hk_dev_mode = 0; E.geo_mode = 0;\n"
                       "  E.keep_mode = -1; E.lazy_mode = 0; E.narrow_keep = 0;\n"
                       "  E.recompute_inputs = false; E.regrow_tiles = false; E.grow_tiles = false;\n"
                       "  E.node_virial = 1;  // graph-sized geometry/virials; later HIP qualifications\n")
@@ -572,6 +594,9 @@ template <class Impl> void CudaEngineT<Impl>::set_host_offload(int mode) {""")
       hip_hk_pageable += int64_t(n);
     }""")
     if name == "cuda_plan.cu":
+        # A supplied cell list must reproduce the stored graph before dropping its arrays.
+        source = once(source, 'static const bool check = env_flag("TM_REGEN_CHECK");',
+                      "constexpr bool check = true;")
         source = once(source, "    h_offload = false;\n    return plan(N, grads, tr, dry);",
                       """    ++hip_offload_refusals;
     h_offload = false;
