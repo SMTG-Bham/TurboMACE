@@ -6,6 +6,7 @@
 #define TM_BASIS_LOC_CUDA
 #endif
 
+#include "cuda_conv_launch.hpp"
 #include "cuda_engine_impl.cuh"
 #include "cg_reuse.hpp"
 #include "turbomace/cuda_preload.hpp"
@@ -7443,6 +7444,9 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     }
     gen_y00 = s;
   }
+  cuda_detail::ConvSenderLaunch sender_launch(const CudaEngineImpl& E) const {
+    return {sh_send(), sh_send_blk(), E.max_shared};
+  }
   size_t sh_send_blk() const { return sizeof(fp) * (size_t(c.in_dim) + 2 * size_t(c.nT)); }
   size_t sh_send() const {
     return sizeof(fp) * (4 * (2 * size_t(c.nT) + size_t(c.n_ins) * 32) + 4 * size_t(c.nci) * 32);
@@ -7572,9 +7576,9 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       gw_full = ok;
     }
     const size_t sh_f = sh_fwd();
-    const size_t sh_b = sh_send();
-    if (std::max(sh_f, sh_b) > E.max_shared)
-      throw std::runtime_error("conv: per-node accumulator exceeds shared memory");
+    const auto sender = sender_launch(E);
+    const size_t sh_b = sender.slab_bytes;
+    sender.check(sh_f);
     CK(cudaFuncSetAttribute(k_conv_fwd, cudaFuncAttributeMaxDynamicSharedMemorySize, int(sh_f)));
     const bool wm = !spline_w(E);  // materialised weights: edge_mlp output or the exact radial MLP
     if (!wm && sizeof(fp) == 4 && mixed_receiver != E.mixed) {
@@ -7654,7 +7658,8 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       const auto receiver = compact_cd_jit ? k_conv_bwd_recv<1, true> : k_conv_bwd_recv<1>;
       CK(cudaFuncSetAttribute(receiver, cudaFuncAttributeMaxDynamicSharedMemorySize, int(sh_r)));
       CK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&nb_f, k_conv_fwd, 128, sh_f));
-      CK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&nb_s, k_conv_bwd_send, 128, sh_b));
+      if (sender.slabs_fit())
+        CK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&nb_s, k_conv_bwd_send, 128, sh_b));
       CK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&nb_r, receiver, gen_rthreads, sh_r));
       fprintf(stderr,
               "conv: n_ins %d Q %zu nT %d groups %d C %d in_dim %lld out_dim %lld threads %d | smem fwd %zu send %zu recv %zu "
@@ -7662,8 +7667,10 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
               c.n_ins, size_t(host.ins.empty() ? 0 : [&] { size_t q = 0; for (auto& I : host.ins) q += I.cg.size(); return q; }()), c.nT, n_groups_fwd, c.C, (long long)c.in_dim, (long long)c.out_dim, threads, sh_f, sh_b, sh_r,
               nb_f, nb_s, nb_r);
     }
-    CK(cudaFuncSetAttribute(k_conv_bwd_send, cudaFuncAttributeMaxDynamicSharedMemorySize, int(sh_b)));
-    CK(cudaFuncSetAttribute(k_conv_bwd_send_blk, cudaFuncAttributeMaxDynamicSharedMemorySize, int(sh_send_blk())));
+    if (sender.slabs_fit())
+      CK(cudaFuncSetAttribute(k_conv_bwd_send, cudaFuncAttributeMaxDynamicSharedMemorySize, int(sh_b)));
+    if (sender.block_fits())
+      CK(cudaFuncSetAttribute(k_conv_bwd_send_blk, cudaFuncAttributeMaxDynamicSharedMemorySize, int(sender.block_bytes)));
     basis_prepare(E);
   }
   bool conv_columns(int64_t& lo, int64_t& hi, bool& high) const override {
@@ -8838,7 +8845,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         launch();
       }
     } else if (Hv.needs_grad) {
-      if (E.gv.n_snd < 5 * E.n_sm)  // small systems: (sender, slab) blocks fill the GPU
+      if (sender_launch(E).use_slabs(E.gv.n_snd, E.n_sm))
         k_conv_bwd_send<<<unsigned(E.gv.n_snd * c.slabs), 128, sh_send(), E.stream>>>(
             E.gv.N, E.gv.NH, E.gv.n0, E.gv.snodes.p, c, spl(E), wsrc(E), E.gv.send_ptr.p, E.gv.send_edges32.p, E.gv.send_base,
             E.gv.receiver.p, E.gv.row_ptr.p, E.gv.species_all.p, E.gv.r.p, Yv.data.p, nY, E.val(out).grad.p,

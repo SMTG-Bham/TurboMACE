@@ -58,3 +58,8 @@ def test_cuda_device_and_selected_image(tmp_path, targets, ampere_only):
     if targets:
         flags.append(f"-D__CUDA_ARCH_LIST__={targets}")
     run_native_test(tmp_path, "cuda_target_test.cpp", flags=flags, includes=_INCLUDES)
+
+
+def test_cuda_convolution_shared_memory_dispatch(tmp_path):
+    run_native_test(tmp_path, "cuda_conv_launch_test.cpp", flags=("-Wall", "-Wextra", "-Werror"),
+                    includes=("cpp/src/cuda",))
