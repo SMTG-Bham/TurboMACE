@@ -496,3 +496,49 @@ def test_polar_kind_list_change_fails_closed(tmp_path, translator, monkeypatch):
     monkeypatch.setattr(translator, "POLAR_KINDS", translator.POLAR_KINDS[:-1])
     with pytest.raises(ValueError, match="make_cuda_polar_op kinds changed"):
         translator.generate(ROOT, tmp_path)
+
+
+def test_hip_profile_format_matches_benchmark_parser(translator, tmp_path):
+    """Exercise the generated formatter including nested detail and repeated phase names."""
+    from bench.hip import _event_table
+    from hip_generic_ops import _function
+
+    compiler = shutil.which(os.environ.get("CXX", "c++"))
+    if not compiler:
+        pytest.skip("requires a C++ compiler")
+    translator.generate(ROOT, tmp_path)
+    text = (tmp_path / "hip_engine.hip").read_text()
+    source = tmp_path / "events.cpp"
+    exe = tmp_path / "events"
+    source.write_text(r"""
+#include <cstdio>
+#include <map>
+#include <string>
+#include <vector>
+using fp = double;
+using hipEvent_t = void*;
+using hipStream_t = void*;
+bool profile_enabled() { return true; }
+void hipEventCreate(hipEvent_t*) {}
+void hipEventRecord(hipEvent_t, hipStream_t) {}
+void hipStreamSynchronize(hipStream_t) {}
+void hipEventElapsedTime(float* ms, hipEvent_t, hipEvent_t) { *ms = 1.25f; }
+void hipEventDestroy(hipEvent_t) {}
+""" + _function(text, "struct HipProf {") + r""";
+int main() {
+  HipProf p(nullptr);
+  for (int i = 0; i < 2; ++i) {
+    p.begin("bwd conv");
+    p.begin("  conv send pass");
+    p.end();
+    p.end();
+  }
+  p.begin("bwd final");
+  p.end();
+}
+""")
+    subprocess.run([compiler, "-std=c++20", str(source), "-o", str(exe)], check=True)
+    output = subprocess.run([str(exe)], capture_output=True, text=True, check=True).stderr
+    sample, = _event_table("TM_HIP_EVENT_BEGIN 0\n" + output + "TM_HIP_EVENT_END 0\n", 1)["samples"]
+    assert sample["ops_ms"] == {"bwd conv": 2.5, "bwd final": 1.25}
+    assert sample["parts_ms"] == {"conv send pass": 2.5}

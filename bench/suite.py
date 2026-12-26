@@ -634,7 +634,7 @@ def _profile_pass(model, run, sync, calls):
     return profile_table(record, wall_ns, calls) if record["calls"] else None
 
 
-def _worker(case):
+def _worker(case, *, hip_events=0):
     import numpy as np
     import torch
     import turbomace
@@ -690,7 +690,10 @@ def _worker(case):
         raise UnsupportedCase("scope mps needs a Metal model and torch MPS")
     if case["scope"] == "ase" and case["outputs"] == "e":
         raise UnsupportedCase("ASE calculator always computes forces; use ef or efs")
-    if "TM_PROFILE" in os.environ:
+    if hip_events:
+        if hip_events < 0 or not hip or os.environ.get("TM_PROFILE") != "1":
+            raise ValueError("HIP event collection requires a HIP device and TM_PROFILE=1")
+    elif "TM_PROFILE" in os.environ:
         raise ValueError("TM_PROFILE changes synchronization/timing; unset it for benchmark runs")
     if cuda:
         torch.cuda.set_device("cuda:0" if device == "cuda" else device)
@@ -792,6 +795,15 @@ def _worker(case):
         scope_description = "neighbor construction and batched graph packing only; no model inference"
     sync()
     setup_seconds = time.perf_counter() - setup_start
+    if hip_events:
+        # Fresh process with event profiling. Emit no timing samples or peaks.
+        for _ in range(1 + case["warmup"]):
+            run()
+        for i in range(hip_events):
+            print(f"TM_HIP_EVENT_BEGIN {i}", file=sys.stderr, flush=True)
+            run()
+            print(f"TM_HIP_EVENT_END {i}", file=sys.stderr, flush=True)
+        return {"status": "success", "provenance": provenance}
     # Cold execution includes engine allocation, spline generation and CUDA JIT.
     sync()
     start = time.perf_counter_ns()
@@ -1157,7 +1169,7 @@ def worker_env(case):
     return env
 
 
-def run_worker(case, env, timeout, *, python=None, prefix=(), cwd=ROOT, tail=4000):
+def run_worker(case, env, timeout, *, python=None, prefix=(), cwd=ROOT, tail=4000, hip_events=0):
     """Run one case in a fresh ``bench/suite.py _worker`` process (the protocol of run_suite and bench/cpu_gate.py).
 
     The case goes in as a JSON file and the worker writes its result row as JSON. Returns that row with
@@ -1169,6 +1181,8 @@ def run_worker(case, env, timeout, *, python=None, prefix=(), cwd=ROOT, tail=400
         input_path.write_text(json.dumps(case))
         command = [*prefix, str(python or sys.executable), str(Path(__file__).resolve()), "_worker",
                    str(input_path), str(result_path)]
+        if hip_events:
+            command.extend(["--hip-events", str(hip_events)])
         row = {}
         try:
             proc = subprocess.run(command, cwd=cwd, env=env, text=True, capture_output=True, timeout=timeout)
@@ -1250,10 +1264,11 @@ def main(argv=None):
     worker = commands.add_parser("_worker", help=argparse.SUPPRESS)
     worker.add_argument("input")
     worker.add_argument("output")
+    worker.add_argument("--hip-events", type=int, default=0)
     args = parser.parse_args(argv)
     if args.command == "_worker":
         try:
-            result = _worker(json.loads(Path(args.input).read_text()))
+            result = _worker(json.loads(Path(args.input).read_text()), hip_events=args.hip_events)
         except UnsupportedCase as exc:
             result = {"status": "skipped", "error": str(exc)}
         except Exception as exc:

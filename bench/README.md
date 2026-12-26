@@ -578,6 +578,14 @@ Phonons, and `scripts/hip/qualify_foundation.py` checks a trained checkpoint. Fo
 graph replay, keep a generic reference and require positive dispatch counters; see
 [runtime preparation](https://turbomace.readthedocs.io/en/latest/guide/hip-runtime-preparation.html).
 
+Add `--event-calls 3` to collect HIP event timings after each successful case.
+The runner launches a fresh worker for the same program, graph and HIP binary
+with `TM_PROFILE=1`. It discards setup, the cold call and warmup calls. The
+`hip_event_profile.samples` list stores milliseconds for each call, including
+the number of engine evaluations. The `parts_ms` entries are already inside
+`ops_ms`. Keep host phases and nested parts separate. Timings in the main
+samples and the memory peaks always come from the unprofiled worker.
+
 For a sender-only comparison on one idle GPU use the same binary and fixtures.
 
 ```bash
