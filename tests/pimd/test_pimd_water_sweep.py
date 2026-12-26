@@ -320,6 +320,7 @@ def test_water_timesteps_match_observation_times_and_resume_cases(tmp_path, monk
     report = cli.main(args)
     assert report == json.loads(path.read_text())
     group = report["groups"]["pile"]
+    assert report["settings"]["first_sample_fs"] == 6 and report["settings"]["box_seed"] == 11
     assert group["reference"] == "obabo-0.25"
     assert len(group["runs"]) == 6 and len(group["case_minus_reference"]) == 5
     for key, run in group["runs"].items():
@@ -329,7 +330,7 @@ def test_water_timesteps_match_observation_times_and_resume_cases(tmp_path, monk
         assert run["wall_s"] > 0 and run["bead_atom_steps_per_s"] > 0
         assert [s["walker"] for s in run["samples"]] == [0, 1]
         for sample in run["samples"]:
-            assert sample["frames"] == 1 and sample[sweep.MOTION] > 0
+            assert sample["frames"] == 2 and sample[sweep.MOTION] > 0
             assert all(len(sample["rdf"][pair]) == 50 for pair in ("OO", "OH", "HH"))
     heavy = group["runs"]["bcocb-H4-2"]
     ratio = np.asarray(heavy["sampling_masses"]) / report["box"]["masses_u"]
@@ -360,11 +361,13 @@ def test_water_timestep_piglet_each_fit_has_its_own_reference(tmp_path, monkeypa
     args = ["--synthetic", "--walkers", "1", "--structure", str(start), "--piglet-xml", *inputs, *inputs,
             "--duration-fs", "2", "--discard-fs", "0", "--sample-fs", "1", "--output", str(path)]
     report = sweep.main(args)
+    assert report["settings"]["first_sample_fs"] == 1
     assert len(report["groups"]) == 2
     assert set(report["groups"]) == set(report["settings"]["piglet_sha256"])
     assert sorted(g["beads"] for g in report["groups"].values()) == [2, 4]
     for g in report["groups"].values():
         assert g["reference"] == "obabo-0.1"
+        assert {r["seed"] for r in g["runs"].values()} == {sweep.stage_seed(11, 8 * g["beads"] + 4)}
         assert [r["steps"] for r in g["runs"].values()] == [20, 8, 4]
         assert all(r["free_ring"] == "exact" and r["sampling_masses"] is None for r in g["runs"].values())
         for d in g["case_minus_reference"].values():

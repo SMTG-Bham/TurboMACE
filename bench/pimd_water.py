@@ -18,6 +18,7 @@ import numpy as np
 from examples.pimd._common import (load_model, paired_water_comparisons, prepared_water, water_box, water_rdf,
                                    water_rdf_radius)
 from turbomace.pimd import PIGLET, PILE, pimd
+from turbomace.pimd.noise import stage_seed
 
 TEMPERATURE = 300.
 MOTION = "centroid_com_rms_A_per_step"
@@ -65,9 +66,12 @@ def molecular_motion(centroids, box):
 def analyse(result, box, edges, steps, every, discard):
     if result.failed or result.steps != steps:
         raise RuntimeError(f"walker {result.structure_id} stopped at step {result.steps} of {steps}")
-    expected = np.arange(discard + every, steps + 1, every)
-    log = result.log[result.log["step"] > discard]
-    keep = result.trajectory_steps > discard
+    # Match eco_water.py at a positive discard boundary. Always leave out
+    # the initial classical path, including in short workflow checks.
+    start = max(discard, every)
+    expected = np.arange(start, steps + 1, every)
+    log = result.log[result.log["step"] >= start]
+    keep = result.trajectory_steps >= start
     if not (np.array_equal(log["step"], expected) and np.array_equal(result.trajectory_steps[keep], expected)):
         raise ValueError("missing observations on the common sampling grid")
     frames = result.trajectory[keep]
@@ -87,6 +91,8 @@ def run_case(args, model, box, edges, beads, thermostat, case):
 
     _, dt, splitting, ring, factor = case
     steps, every, discard = (round(t / dt) for t in (args.duration_fs, args.sample_fs, args.discard_fs))
+    # The archived eco_water.py PIGLET sweeps assign role 4 to this fit.
+    seed = stage_seed(args.seed, 8 * beads + 4) if isinstance(thermostat, PIGLET) else args.seed
     sampling = None
     if factor != 1:
         sampling = (box.get_masses() * np.where(box.numbers == 1, factor, 1)).tolist()
@@ -99,7 +105,7 @@ def run_case(args, model, box, edges, beads, thermostat, case):
             torch.cuda.synchronize(model.device)
 
     # Exclude warmup, RDF calculation and the separate one-step motion probe.
-    pimd([box] * args.walker_batch, model, steps=1, seed=args.seed, **kw)
+    pimd([box] * args.walker_batch, model, steps=1, seed=seed, **kw)
     sync()
     wall = 0.
     peak = engine = None
@@ -111,7 +117,7 @@ def run_case(args, model, box, edges, beads, thermostat, case):
             import torch
             torch.cuda.reset_peak_memory_stats(model.device)
         t0 = time.perf_counter()
-        results = pimd([box] * len(ids), model, steps=steps, structure_ids=ids, seed=args.seed,
+        results = pimd([box] * len(ids), model, steps=steps, structure_ids=ids, seed=seed,
                        trajectory_interval=every, log_interval=every, beads_in_trajectory=True, **kw)
         sync()
         wall += time.perf_counter() - t0
@@ -132,7 +138,7 @@ def run_case(args, model, box, edges, beads, thermostat, case):
                     raise RuntimeError(f"incomplete centroid motion probe for walker {r.structure_id}")
                 batch[r.structure_id][MOTION] = molecular_motion(r.trajectory, box)
         samples.extend(batch[i] for i in ids)
-    return dict(timestep_fs=dt, steps=steps, sampling_masses=sampling, splitting=splitting, free_ring=ring,
+    return dict(timestep_fs=dt, steps=steps, seed=seed, sampling_masses=sampling, splitting=splitting, free_ring=ring,
                 wall_s=wall, ms_per_step=1000 * wall / steps, walker_fs_per_s=args.duration_fs * args.walkers / wall,
                 bead_atom_steps_per_s=len(box) * args.walkers * beads * steps / wall,
                 peak_torch_bytes=peak, engine_device_bytes=engine, process_peak_rss_bytes=_peak_rss_bytes(),
@@ -164,10 +170,10 @@ def main(argv=None):
     parser.add_argument("--walker-batch", type=int, help="maximum concurrent walkers")
     parser.add_argument("--max-atoms", type=int, help="atom budget per force microbatch")
     parser.add_argument("--duration-fs", type=int, default=6000, help="total fs per walker including equilibration")
-    parser.add_argument("--discard-fs", type=int, default=1200, help="discard observations up to this time")
+    parser.add_argument("--discard-fs", type=int, default=1200, help="discard observations before this time and always omit step zero")
     parser.add_argument("--sample-fs", type=int, default=12, help="spacing of stored frames and energy samples")
     parser.add_argument("--motion-steps", type=int, default=64, help="extra PILE steps to measure motion (0 disables)")
-    parser.add_argument("--seed", type=int, default=11)
+    parser.add_argument("--seed", type=int, default=11, help="walker seed or base seed for PIGLET")
     parser.add_argument("--output", type=Path, required=True, help="JSON report, updated after each completed case")
     args = parser.parse_args(argv)
     if args.piglet_xml and args.beads is not None:
@@ -191,7 +197,8 @@ def main(argv=None):
     except (OSError, ValueError, ParseError) as exc:
         parser.error(str(exc))
     model = load_model(args)
-    metadata = dict(model_sha256=None if args.synthetic else hashlib.sha256(Path(args.model).read_bytes()).hexdigest(),
+    metadata = dict(first_sample_fs=max(args.discard_fs, args.sample_fs),
+                    model_sha256=None if args.synthetic else hashlib.sha256(Path(args.model).read_bytes()).hexdigest(),
                     synthetic=args.synthetic, device=str(model.device), precision=args.precision,
                     temperature_K=TEMPERATURE, walkers=args.walkers, seed=args.seed, walker_batch=args.walker_batch,
                     max_atoms=args.max_atoms, motion_steps=0 if fits else args.motion_steps,
@@ -203,7 +210,8 @@ def main(argv=None):
     if args.structure:
         metadata["structure_sha256"] = hashlib.sha256(args.structure.read_bytes()).hexdigest()
     else:
-        metadata.update(molecules=args.molecules, box_equilibration=args.box_equilibration)
+        metadata.update(molecules=args.molecules, box_equilibration=args.box_equilibration,
+                        box_seed=0 if fits else args.seed)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     if args.output.exists():
         from ase import Atoms
@@ -219,7 +227,8 @@ def main(argv=None):
             from ase.io import read
             box = prepared_water(read(args.structure))
         else:
-            box = water_box(model, args.molecules, TEMPERATURE, seed=args.seed, equilibration=args.box_equilibration)
+            box = water_box(model, args.molecules, TEMPERATURE, seed=metadata["box_seed"],
+                            equilibration=args.box_equilibration)
         box.set_momenta(None)
         initial = dict(molecules=len(box) // 3, cell_A=box.cell.array.tolist(), positions_A=box.positions.tolist(),
                        masses_u=box.get_masses().tolist())

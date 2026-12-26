@@ -26,9 +26,15 @@ each fit. The XML matrices remain local.
 
 ```bash
 python -m bench.pimd water --model water.tmace --device cuda \
+    --precision fp32 --walkers 8 --duration-fs 3000 --discard-fs 1000 --sample-fs 20 \
     --piglet-xml water-6beads.xml water-8beads.xml water-12beads.xml \
     --output piglet-timesteps.json
 ```
+
+The example uses eight 3 ps walkers and samples every 20 fs from
+1 ps onwards. The generated box uses seed 0. Each bead count uses
+the PIGLET seed from `examples/pimd/eco_water.py`, shared across
+timesteps. The JSON records the seeds and fit hashes.
 
 For each fit the reference uses OBABO at 0.1 fs. Two further runs use
 BCOCB at 0.25 and 0.5 fs. All three use the exact ring step and the same

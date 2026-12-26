@@ -491,9 +491,16 @@ The same options are available through `turbomace bench pimd-water`.
 python -m bench.pimd water --model model.tmace --device cuda --beads 32 \
     --walkers 4 --duration-fs 6000 --discard-fs 1200 --output water-pile.json
 python -m bench.pimd water --model model.tmace --device cuda \
+    --precision fp32 --walkers 8 --duration-fs 3000 --discard-fs 1000 --sample-fs 20 \
     --piglet-xml water-6beads.xml water-8beads.xml water-12beads.xml \
-    --walkers 4 --duration-fs 6000 --discard-fs 1200 --output water-piglet.json
+    --output water-piglet.json
 ```
+
+For the PIGLET settings of [#135](https://github.com/SMTG-Bham/TurboMACE/issues/135)
+use a licensed MACE-OFF23 small export and the corresponding GLE4MD fits.
+The generated box and per-bead-count seeds follow `examples/pimd/eco_water.py`.
+The first retained frame is at the discard time or the first sample,
+whichever is later. Step zero is always excluded.
 
 The default starting box contains 32 waters at 300 K. Supply
 `--structure` to read a prepared periodic box, including a triclinic one.
@@ -520,9 +527,11 @@ planned engine bytes describe separate device allocations.
 
 To isolate the outer interval, hold the D3 contraction at four beads.
 Use the same four-bead reference for the saved report and the summary.
+With the MACE-OFF23 small export, the command below uses the water box,
+timestep and trajectory lengths of [#137](https://github.com/SMTG-Bham/TurboMACE/issues/137).
 
 ```bash
-python -m bench.pimd contraction --model model.tmace --device cuda --steps 4000 \
+python -m bench.pimd contraction --model model.tmace --device cuda --steps 8000 --walkers 8 \
     --reference 4 --cases 4 4/2 4/4 4/8 --output water-intervals.json
 python -m bench.pimd contraction --summarize water-intervals.json --reference 4
 ```
