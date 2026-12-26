@@ -94,7 +94,7 @@ BENCHMARKS: Dict[str, Benchmark] = {
                             "one CPU process per socket (gloo) against one over the node; launch every rank with srun"),
     "collective-variables": Benchmark("bench.collective_variables", SPEED, "coordination sums and RMSD alongside resident forces and virials"),
     "domain-staggered": Benchmark("bench.domain_staggered", SPEED, "shared against staggered domain load balancing", needs="4 CUDA ranks"),
-    "md-schedule": Benchmark("bench.md_schedule", STUDY, "SM100 fixed-cell NVT and NVE scheduling forced for other thermostats and timesteps, against tuning off (#1025)", needs="CUDA"),
+    "md-schedule": Benchmark("bench.md_schedule", STUDY, "SM100 fixed-cell NVT and NVE schedules, effective skin widths and paired trajectory checks (#1025)", needs="CUDA"),
     "skin-stretch": Benchmark("bench.skin_stretch", SPEED, "translation and minimum-stretch skin bounds", needs="CUDA and nvcc"),
     "auto-list-displacement": Benchmark("bench.auto_list_displacement", STUDY, "the automatic compute(atoms) neighbour list against skin=0 under larger random-walk and jitter displacements (#1025)", needs="CUDA, MPA-0 or MP-0 medium"),
     "first-md": Benchmark("bench.first_md", STUDY, "first native NVE trajectory in fresh processes: per-process and per-instance costs, cold compilation and kernel-cache filesystem (#1025)", needs="CUDA"),

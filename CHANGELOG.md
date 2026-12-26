@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Compare the current SM100 NVT schedule with explicit 0.64 Å and 1 Å
+  choices in `bench.md_schedule`. Record the actual skin and check both
+  trajectory pairs in every round (#1025).
+
 - Compare cubic-only and automatic interpolation at the default CUDA budget
   using the original alloy fixtures on the same device. Linux CUDA workers
   now record host load and pinning (#970).
