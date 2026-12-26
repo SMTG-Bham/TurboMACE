@@ -63,6 +63,14 @@ and Eco runs. Contractions and Suzuki–Chin forces are unsupported.
 This scheduling option is experimental. Transfers and extra launches can
 outweigh the saving on small paths. Measure the same case with
 `turbomace bench pimd --multi-gpu --split-beads --model MODEL.tmace`
-on the intended GPUs.
+on the intended GPUs. To compare an entire temperature ladder, use
+
+```bash
+turbomace bench pimd --multi-gpu --model MODEL.tmace --devices cuda:0 cuda:1 \
+    --split-beads --walkers 4 --exchange-interval 10 --output ladder.json
+```
+
+Inspect every timed repeat for exchange counts, final bead displacements and
+differences in the logged energies before comparing the fastest times.
 
 See the [`MultiGPU` API](../reference/modules/turbomace.rst) for all options.

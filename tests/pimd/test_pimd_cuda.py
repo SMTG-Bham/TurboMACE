@@ -478,25 +478,42 @@ def test_cuda_plumed_overlap_matches_the_blocking_path(synthetic, tmp_path, monk
     np.testing.assert_allclose(a.log["bias"], b.log["bias"], rtol=1e-12, atol=1e-14)
 
 
-def test_one_ring_across_two_devices_and_restart(synthetic, tmp_path):
-    """Uneven bead ranges use both models. Check the trajectory and restart against one physical GPU."""
+@pytest.mark.parametrize("ladder", [False, True], ids=["ring", "exchange"])
+def test_one_ring_across_two_devices_and_restart(synthetic, tmp_path, ladder):
+    """Split each ring 4 + 3 beads. Check one walker or an entire ladder across a restart."""
     from turbomace import load
     from turbomace.multi_gpu import MultiGPU
+    from turbomace.pimd import ReplicaExchange
 
     if torch.cuda.device_count() < 2:
         pytest.skip("needs two CUDA devices")
-    atoms = _walkers()[0]
-    opts = dict(beads=7, timestep=.2, temperature=300., seed=1070, log_interval=2, init="free",
-                trajectory_interval=2, structure_ids=[59], beads_in_trajectory=True)
-    one = pimd(atoms, load(synthetic, device="cuda:0"), steps=20, **opts)
+    crystal = _walkers()[0]
+    atoms = [crystal.copy() for _ in range(3)] if ladder else crystal
+
+    def settings():
+        # A checkpoint at step 9 always logs that step. Compare the same frames in the uninterrupted run.
+        return dict(beads=7, timestep=.2, temperature=[290., 300., 310.] if ladder else 300., seed=1070,
+                    log_interval=1, trajectory_interval=2, beads_in_trajectory=True, init="free",
+                    structure_ids=[19, 3, 41] if ladder else [59], exchange=ReplicaExchange(2) if ladder else None)
+
+    one = pimd(atoms, load(synthetic, device="cuda:0"), steps=20, **settings())
     pool = MultiGPU.load(synthetic, devices=["cuda:0", "cuda:1"])
-    two, stats = pimd(atoms, pool, split_beads=True, steps=20, return_stats=True, **opts)
-    assert stats["cuda:0"].force_batches == 2 and not two.failed
-    pool.pimd(atoms, split_beads=True, steps=9, checkpoint_dir=tmp_path, **opts)
+    two, stats = pimd(atoms, pool, split_beads=True, steps=20, return_stats=True, **settings())
+    assert stats["cuda:0"].force_batches == 2
+    pool.pimd(atoms, split_beads=True, steps=9, checkpoint_dir=tmp_path, **settings())
     resumed, again = pool.pimd(atoms, split_beads=True, steps=20, checkpoint_dir=tmp_path,
-                               return_stats=True, **opts)
-    assert again["cuda:0"].restarted_from == 9 and not resumed.failed
-    for result in (two, resumed):
-        np.testing.assert_allclose(result.beads, one.beads, rtol=0, atol=1.e-9)
-        np.testing.assert_allclose(result.trajectory, one.trajectory, rtol=0, atol=1.e-9)
-        np.testing.assert_allclose(result.log["kinetic_cv"], one.log["kinetic_cv"], rtol=1.e-8)
+                               return_stats=True, **settings())
+    assert again["cuda:0"].restarted_from == 9
+    if ladder:
+        assert sum(r.exchanges[0] for r in one) == 10
+    else:
+        one, two, resumed = [one], [two], [resumed]
+    for reference, full, restart in zip(one, two, resumed, strict=True):
+        assert not reference.failed
+        for result in (full, restart):
+            assert not result.failed and result.structure_id == reference.structure_id
+            assert result.exchanges == reference.exchanges
+            np.testing.assert_allclose(result.beads, reference.beads, rtol=0, atol=1.e-9)
+            np.testing.assert_allclose(result.trajectory, reference.trajectory, rtol=0, atol=1.e-9)
+            np.testing.assert_array_equal(result.log["step"], reference.log["step"])
+            np.testing.assert_allclose(result.log["kinetic_cv"], reference.log["kinetic_cv"], rtol=1.e-8)
