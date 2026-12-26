@@ -61,6 +61,8 @@ jobs:
           from turbomace import _core, _hip
           assert _hip.has_experimental_md and _hip.MdPreArgs().langevin == 0
           assert _hip.has_experimental_halo
+          assert _hip.has_experimental_regen and _hip.has_experimental_dispersion
+          assert all(hasattr(_hip.DispersionContext, key) for key in ("evaluate", "compute_ptr", "set_charge"))
           for cls in (_hip.HipEngine, _hip.HipEngineF32):
               assert all(hasattr(cls, key) for key in ("set_owned_rows", "set_halo", "clear_halo", "halo_width"))
           for entry in ("md_pre", "md_pre_split", "md_post", "md_begin", "md_com", "md_com_split",

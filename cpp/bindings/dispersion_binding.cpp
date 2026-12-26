@@ -1,4 +1,8 @@
 #include "dispersion_binding.hpp"
+#ifdef TURBOMACE_HIP_DISPERSION
+#include "turbomace/hip_dispersion.hpp"
+#include "../src/hip/hip_resident.hpp"
+#endif
 
 #include <array>
 
@@ -51,9 +55,13 @@ nb::dict evaluate_context(Context& ctx, DispersionF64 pos, DispersionF64 cell,
 
 }  // namespace
 
-#ifdef TURBOMACE_DISPERSION
+#if defined(TURBOMACE_DISPERSION) || defined(TURBOMACE_HIP_DISPERSION)
 void bind_dispersion(nb::module_& m) {
+#ifdef TURBOMACE_HIP_DISPERSION
+  using DispersionContext = turbomace::HipDispersionContext;
+#else
   using turbomace::DispersionContext;
+#endif
   nb::class_<DispersionContext>(m, "DispersionContext")
       .def(
           "__init__",
@@ -81,6 +89,25 @@ void bind_dispersion(nb::module_& m) {
              uintptr_t stream, bool accumulate) {
             const auto pbc = check_geometry(cell, periodic);
             nb::gil_scoped_release release;
+#ifdef TURBOMACE_HIP_DISPERSION
+            using namespace turbomace::hip_detail;
+            DeviceGuard guard(ctx.device());
+            ResidentState(ctx.device()).caller(stream);
+            const size_t n = static_cast<size_t>(ctx.max_index() + 1);
+            std::vector<DeviceSpan> buffers;
+            auto add = [&](uintptr_t ptr, size_t count) {
+              auto span = device_span(ptr, sizeof(double) * count, alignof(double), ctx.device());
+              for (const auto& other : buffers)
+                if (overlaps(span, other)) throw std::invalid_argument("overlapping HIP dispersion buffers");
+              buffers.push_back(span);
+            };
+            add(pos, 3 * n);
+            add(energy, 1);
+            if (forces) add(forces, 3 * n);
+            if (virial) add(virial, 9);
+            if (node_energy) add(node_energy, n);
+            if (charges) add(charges, n);
+#endif
             ctx.compute_ptr(pos, cell.data(), pbc.data(), energy, forces, virial,
                             node_energy, charges, stream, accumulate);
           },
@@ -93,8 +120,9 @@ void bind_dispersion(nb::module_& m) {
           nb::arg("positions"), nb::arg("cell"), nb::arg("pbc"), nb::arg("forces") = true,
           nb::arg("virial") = false, nb::arg("node_energy") = false);
 }
-#endif  // TURBOMACE_DISPERSION
+#endif  // GPU dispersion
 
+#ifndef TURBOMACE_HIP_DISPERSION
 void bind_host_dispersion(nb::module_& m) {
   using turbomace::HostDispersionContext;
   // The host twin of DispersionContext: the same constructor, and compute_ptr takes host
@@ -179,3 +207,4 @@ void bind_host_dispersion(nb::module_& m) {
       },
       nb::arg("numbers"));
 }
+#endif

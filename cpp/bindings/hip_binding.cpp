@@ -16,6 +16,12 @@ extern "C" __attribute__((visibility("default"), used)) const char tm_hip_build_
 namespace nb = nanobind;
 namespace hip = turbomace::hip_backend;
 void bind_hip_engines(nb::module_& m);
+#ifdef TURBOMACE_HIP_DISPERSION
+void bind_dispersion(nb::module_& m);
+static constexpr bool has_dispersion = true;
+#else
+static constexpr bool has_dispersion = false;
+#endif
 
 NB_MODULE(_hip, m) {
   m.doc() = "Experimental AMD HIP generic inference; qualified targets are listed in docs/accuracy.md.";
@@ -30,6 +36,10 @@ NB_MODULE(_hip, m) {
   m.attr("has_caller_streams") = true;
   nb::exception<turbomace::hip_detail::OutOfMemory>(m, "OutOfMemoryError", PyExc_RuntimeError);
   bind_hip_engines(m);
+#ifdef TURBOMACE_HIP_DISPERSION
+  bind_dispersion(m);
+#endif
+  m.attr("has_experimental_dispersion") = has_dispersion;
   m.attr("has_experimental_md") = true;
   turbomace::bind_md_pre_args<turbomace::HipMdPreArgs>(m);
   m.def("md_pre", &turbomace::hip_md_pre);
@@ -62,6 +72,7 @@ NB_MODULE(_hip, m) {
     info["has_resident"] = true;
     info["has_prepared_graph"] = true;
     info["has_experimental_regen"] = true;
+    info["has_experimental_dispersion"] = has_dispersion;
     info["has_experimental_neighbors"] = true;
     info["has_caller_streams"] = true;
     info["compiled_hip_version"] = hip::compiled_hip_version();

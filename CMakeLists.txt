@@ -10,7 +10,7 @@ set(TURBOMACE_METAL "AUTO" CACHE STRING "Build the Metal backend (ON/OFF/AUTO; A
 option(TURBOMACE_HIP "Build the experimental AMD HIP generic inference backend" OFF)
 option(TURBOMACE_OPENMP "Use OpenMP on the CPU backend and host spline preparation" ON)
 option(TURBOMACE_NATIVE "Compile for this machine's CPU: -march=native, -mcpu=native on arm64 (local builds only)" OFF)
-option(TURBOMACE_DISPERSION "Build the integrated D3/D4 dispersion (host, and CUDA with the CUDA backend)" ON)
+option(TURBOMACE_DISPERSION "Build the integrated D3/D4 dispersion (host, plus CUDA or HIP when built)" ON)
 option(TURBOMACE_CUDA_MODULE "Put the CUDA engine in its own extension module beside a CPU-only _core (the PyPI wheels)" OFF)
 set(TURBOMACE_CUDA_MODULE_NAME "_core_cuda" CACHE STRING
     "Name of that module: _core_cuda13 in the turbomace wheel, _core_cuda12 in the turbomace-cuda12 add-on")
@@ -310,6 +310,9 @@ include(build_tools/hip_backend.cmake)
 # component is added with the CUDA backend (cpp/dispersion/CMakeLists.txt).
 if(TURBOMACE_DISPERSION)
   add_subdirectory(cpp/dispersion)
+  if(TURBOMACE_HIP)
+    include(build_tools/hip_dispersion.cmake)
+  endif()
   foreach(tm_core ${TM_BASE_CORES})
     target_sources(${tm_core} PRIVATE cpp/bindings/dispersion_binding.cpp)
   endforeach()
