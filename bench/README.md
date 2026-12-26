@@ -496,6 +496,11 @@ python -m bench.pimd_dispersion --model ~/.cache/mace/MACE-OFF23_small.tmace --b
 ```
 
 `pimd_multi_gpu` compares one device with a `MultiGPU` pool and checks that the walkers' kinetic energies agree.
+Use `--split-beads` for one shared ring of 32 beads (64, 128 and 256 water
+molecules by default), or add `--walkers 4 --exchange-interval 10` to
+compare sharing the forces of a temperature ladder. Check the reported
+maximum difference in final positions and the exchange counts before
+interpreting any speedup.
 `pimd_ipi` compares i-PI with `turbomace-ipi` clients against native `turbomace.pimd`; `--target-sem-mev 1` projects
 the wall time to a 1 meV/atom standard error. `pimd_dispersion` gives the share of a step spent in D3 or D4. The
 studies (`qtb-anharmonic`, `pimd-adiabatic`, `mean-force-variance`, `gle-harmonic`) are described in the
