@@ -132,7 +132,8 @@ def main(argv=None):
     parser.add_argument("--sender-chunk-rows", type=int, default=0, help="receivers per sender pass (zero for one pass)")
     parser.add_argument("--event-calls", type=int, default=0,
                         help="collect per-op HIP event times for this many warm calls in a separate process")
-    parser.add_argument("--require-controlled", action="store_true")
+    parser.add_argument("--require-controlled", action="store_true",
+                        help="require observed Linux host pinning and node load for HIP. Check GPU use separately")
     parser.add_argument("--output")
     parser.add_argument("--timeout", type=float, default=600)
     parser.add_argument("--list", action="store_true", help="list cases without importing numerical packages")

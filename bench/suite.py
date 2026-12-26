@@ -510,7 +510,7 @@ def _peak_footprint_bytes():
     return _footprint_bytes(peak=True)
 
 
-FOREIGN_CORES_LIMIT = 0.5  # CPU time of other processes (in cores) above which a CPU run is flagged as on a busy node
+FOREIGN_CORES_LIMIT = 0.5  # CPU time of other processes (in cores) above which the host is busy
 
 
 def _cpu_busy_seconds():
@@ -560,7 +560,9 @@ def _allowed_cpus():
 
 
 class _EnvironmentWatch:
-    """CPU runs: does the pinning match the thread count, and was anyone else using the node?
+    """Check host pinning and other CPU activity for Linux CPU and HIP runs.
+
+    These observations cannot determine whether another process is using the GPU.
 
     The node's busy CPU time (/proc/stat) minus this process's own CPU time, over a 0.5 s window before the timed
     calls and over the timed calls themselves, gives the cores used by other processes. The 1-minute load average is
@@ -569,7 +571,8 @@ class _EnvironmentWatch:
 
     def __init__(self, case):
         self.case = case
-        self.active = case["device"] == "cpu" and sys.platform.startswith("linux")
+        device = case["device"]
+        self.active = sys.platform.startswith("linux") and (device == "cpu" or device.startswith("hip"))
         if not self.active:
             return
         self.foreign = {"before the timed calls": self._window(0.5)}
@@ -604,6 +607,7 @@ class _EnvironmentWatch:
             load = None
         checked = affinity is not None and all(cores is not None for cores in self.foreign.values())
         return {"checked": checked, "controlled": checked and not warnings, "warnings": warnings,
+                "scope": "host CPU affinity and node CPU load",
                 "threads": self.case["threads"],
                 "affinity_cpus": affinity, "node_cpus": os.cpu_count(), "load_average": load,
                 "foreign_cores": {k: None if v is None else round(v, 3) for k, v in self.foreign.items()},

@@ -2,6 +2,14 @@
 
 The default HIP engine uses eager execution and generic kernels. The generated add and replay options produced correct outputs in scoped MI210 tests. Replay gave at most a 1% gain across the tested sizes. Radeon and wave32 remain unqualified. See [Run on AMD GPUs with HIP](hip.md) for supported inference and the [MI210 measurement notes](https://github.com/SMTG-Bham/TurboMACE/issues/209#issuecomment-7550407168) for test conditions. The MI210 tests passed for fp64 and fp32, each with exact and spline radials. Generated add was 2.8–3.2% slower in the measured cases. Peak-memory qualification remains pending.
 
+For the benchmark commands below, bind the process to a subset of host CPUs
+on the device's socket. On Linux, `--require-controlled` checks host affinity
+and samples node CPU activity before and during the timing window. For
+multiple host threads set `OMP_PROC_BIND=close` and `OMP_PLACES=cores`.
+Check the recorded `environment_check` warnings if a run fails. Monitor
+GPU use and clocks separately on an exclusive device. Repeat older HIP
+runs that lack these host observations before using this comparison gate.
+
 ## Try a generated node-add kernel
 
 Set `TM_HIP_RTC_ADD=1` and point `TM_HIP_RTC_LIBRARY` to the absolute path of the pinned HIPRTC provider. An optional absolute `TM_HIP_RTC_CACHE` directory persists compiled code across processes. `TM_JIT=0` disables this path. Only the forward node-add operation is specialised.
