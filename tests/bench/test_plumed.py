@@ -125,3 +125,49 @@ def test_trace_counts_only_reported_copies_and_waits():
         {"cat": "cpu_op", "name": "cudaStreamSynchronize", "dur": 40},
     ])
     assert report == {"copy_bytes": {"HtoD": 24}, "synchronize_us": {"cudaStreamSynchronize": 3.75}}
+
+
+def test_grid_checks_every_deposition(tmp_path):
+    from bench import plumed_metad_grid as grid
+
+    xs = grid.walk(5)
+    rows = np.array([[i * grid.DT, x, grid.SIGMA, 0.01, grid.BIASF] for i, x in enumerate(xs[1:], start=1)])
+    path = tmp_path / "HILLS"
+    np.savetxt(path, rows)
+    grid._check_hills(path, xs)
+    rows[2, 0] = rows[1, 0]
+    np.savetxt(path, rows)
+    with pytest.raises(AssertionError):
+        grid._check_hills(path, xs)
+    np.savetxt(path, rows[:-1])
+    with pytest.raises(RuntimeError, match="hill count"):
+        grid._check_hills(path, xs)
+
+
+def test_missing_grid_kernel(monkeypatch, capsys):
+    from bench import plumed_metad_grid as grid
+
+    monkeypatch.setattr("turbomace.pimd.plumed.plumed_kernel", lambda: None)
+    monkeypatch.setenv("PLUMED_NUM_THREADS", "1")
+    with pytest.raises(SystemExit):
+        grid.main([])
+    assert "set PLUMED_KERNEL" in capsys.readouterr().err
+
+
+@pytest.mark.skipif(not os.getenv("PLUMED_KERNEL"), reason="requires PLUMED_KERNEL")
+def test_grid_fixed_history_matches_native(tmp_path):
+    from bench import plumed_metad_grid as grid
+
+    pytest.importorskip("turbomace._plumed_native")
+    xs = grid.walk(21)
+    probes = np.linspace(1.95, 2.05, 11)
+    results = []
+    for backend in ("python", "native"):
+        folder = tmp_path / backend
+        grid.deposit(folder, (120, True), xs, backend)
+        hills = (folder / "HILLS").read_text()
+        _, _, energy, force, boundary = grid.restart_and_probe(folder, (120, True), hills, probes, 1, backend)
+        assert "outside the grid" in boundary
+        results.append((hills, energy, force))
+    assert results[0][0] == results[1][0]
+    np.testing.assert_array_equal(results[0][1:], results[1][1:])

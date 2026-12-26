@@ -577,7 +577,11 @@ replaces the CPU rows of the relax/MD set.
 ## PLUMED metadynamics grids
 
 `turbomace bench plumed-metad-grid` times direct and gridded one-dimensional METAD through TurboMACE's PLUMED context
-at fixed histories and reports the differences from the direct sum. See the
+at fixed histories and reports the differences from the direct sum. Use
+`--backend native` with the optional C++ context, or `--backend python`
+for the binding. Both check that every grown history has the expected
+number of hills, times, centres, widths and bias factor. Use `--workdir`
+to retain PLUMED files after the comparison. See the
 [15 December comparison](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/plumed-metad-grid-2026-12-15.md).
 
 ## Independent classical umbrella windows
