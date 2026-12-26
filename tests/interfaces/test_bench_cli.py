@@ -28,6 +28,10 @@ def test_every_bench_module_is_a_benchmark_or_shared_code():
 
 
 @pytest.mark.parametrize("name", [
+    "hip-neighbors",
+    "hip-simulation",
+    "hip-halo",
+    "hip-domains",
     "collective-variables", "cuda-history", "cuda-simulation", "cuda-workloads",
     "domain-staggered", "skin-stretch", "skin-stretch-driver", "umbrella-md", "liquid-mts", "materials-transfer",
 ])
