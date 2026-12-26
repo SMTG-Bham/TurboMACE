@@ -577,6 +577,7 @@ class ReferenceExecutor:
         pos = V["pos"]
         N = pos.shape[0]
         C = a["field_constant"]
+        ext = torch.as_tensor(a["ext_matrix"], dtype=pos.dtype, device=pos.device)
         chans = [torch.cat([x.reshape(N, -1) for x in xs[c * nb:(c + 1) * nb]], 1) for c in range(2)]
         feats = [torch.zeros(N, K * nf, dtype=pos.dtype) for _ in range(2)]  # layout (l, width, m)
         modes = self._lr_modes(a, n_systems)
@@ -597,14 +598,12 @@ class ReferenceExecutor:
                     for w in range(K):
                         Kmat = self._rs_kernel(PR, P, ownR, own, a["rs_tau"][w], C)
                         sc.append(Kmat @ Q)  # [n * (4 or 1)]
-                    sc = torch.stack(sc, 1)
+                    sc = torch.stack(sc, 1).reshape(len(idx), nf, K)
                     f = torch.zeros(len(idx), K * nf, dtype=pos.dtype)
-                    if lf == 0:
-                        f[:, :K] = torch.as_tensor(a["rs_l0"]) * sc
-                    else:
-                        sc = sc.reshape(len(idx), 4, K)
-                        f[:, :K] = torch.as_tensor(a["rs_l0"]) * sc[:, 0]
-                        l1 = torch.as_tensor(a["rs_l1"])
+                    l0 = torch.as_tensor(a["rs_l0"], dtype=pos.dtype, device=pos.device)
+                    f[:, :K] = l0 * sc[:, 0]
+                    if lf:
+                        l1 = torch.as_tensor(a["rs_l1"], dtype=pos.dtype, device=pos.device)
                         for m, sub in enumerate((2, 3, 1)):  # y, z, x displaced receivers
                             f[:, K + m::3] = l1 * (sc[:, sub] - sc[:, 0])
                     if a["field_si"]:
@@ -628,13 +627,13 @@ class ReferenceExecutor:
                         Ez = C * mz / vol
                         nfld = torch.stack([Ez * ps[:, 2], Ez.expand(len(idx)), torch.zeros_like(ps[:, 0]),
                                             torch.zeros_like(ps[:, 0])], 1)  # [V, Ez, Ex, Ey]
-                        f = f + nfld @ torch.as_tensor(a["ext_matrix"]).T
+                        f = f + nfld @ ext.T
                 feats[c] = feats[c].index_put((idx,), f)
             # external field, about the barycentre of each system
             E = torch.as_tensor(self.systems["field"][s], dtype=pos.dtype)
             rel = ps - ps.mean(0)
             nfld = torch.cat([(rel @ E)[:, None], E[[2, 0, 1]].expand(len(idx), 3)], 1)
-            half = 0.5 * nfld @ torch.as_tensor(a["ext_matrix"]).T
+            half = 0.5 * nfld @ ext.T
             for c in range(2):
                 feats[c] = feats[c].index_put((idx,), feats[c][idx] + half)
         norms = torch.as_tensor(a["norms"], dtype=pos.dtype)

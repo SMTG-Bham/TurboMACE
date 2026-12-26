@@ -66,6 +66,7 @@ BENCHMARKS: Dict[str, Benchmark] = {
     "capacity": Benchmark("bench.plan.capacity", SPEED, "the largest system a package completes on one device (bisection over fresh processes)", needs="the cluster environments of scripts/cluster/envs"),
     "polar": Benchmark("bench.polar", SPEED, "MACE-POLAR: TurboMACE against mace-torch on NaCl cells and water clusters",
                        (("--outputs", "bench.polar_outputs", "cost of the charge/dipole/spin outputs and per-op times (CUDA)"),
+                        ("--check-precision", "bench.polar_precision", "fp32 vs the fp64 reference on compressed periodic cells"),
                         ("--cpu", "bench.polar_cpu", "one fresh-process MACE-POLAR-1-S CPU full call")), needs="mace-torch with polar support"),
     "phonons": Benchmark("bench.phonon_frontends", SPEED, "finite-displacement phonons: native batches against serial ASE",
                          (("--sweep", "bench.phonon_sweep", "fp32 error against an fp64 exact-radial reference over supercells"),)),
