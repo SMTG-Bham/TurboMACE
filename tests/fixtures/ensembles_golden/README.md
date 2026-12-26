@@ -12,6 +12,13 @@ longer compared. The original
 recordings did not retain package versions or platform metadata. Keep these
 files unchanged unless a deliberate simulation change requires new references.
 
+The NPT recordings store the energy and derivatives just before CRescale
+moves the cell. The replay checks this energy against the final log row.
+For the calculator returned with the scaled cell (#1126), the test evaluates
+the Lennard-Jones potential separately at the recorded positions and cell.
+All recorded trajectories, cells, velocities and logs retain their original
+comparisons and tolerances.
+
 The fixed-cell 13-atom cluster now uses the atom indices from those recordings:
 `[28, 7, 10, 17, 21, 25, 15, 14, 12, 23, 26, 24, 20]`. The old expression
 selected the closest FCC atoms with an unstable `numpy.argsort`; equal radii

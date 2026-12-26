@@ -278,6 +278,21 @@ class Hills(History):
         x = self.evaluate(pos, cell)[0]
         return self.potential(x[:, None], self.batch.comp_state[-1], step)[0][:, 0]
 
+    def readout(self, b, energy, forces, strain):
+        """Use the committed hills, including any deposited on the final step."""
+        x, grad, tensor = self.evaluate(b.pos, b.cell)
+        v, derivative = self.potential(x[:, None], b.comp_state[-1], b.step + 1)
+        self._add(b, v[:, 0], derivative[:, 0], grad, tensor, energy, forces, strain)
+        return v[:, 0]
+
+    @staticmethod
+    def _add(b, v, derivative, grad, tensor, energy, forces, strain):
+        energy.add_(v)
+        forces.sub_((derivative[b.system, :, None] * grad).sum(1))
+        if strain is not None:
+            w = (derivative[:, :, None, None] * tensor).sum(1)
+            strain.add_((w + w.transpose(1, 2)) * 0.5)
+
     def apply(self, b, step, energy, forces, strain, *, initial=False, defer=False):
         state = b.comp_state[-1]
         x, grad, tensor = self.evaluate(b.pos, b.cell)
@@ -295,11 +310,7 @@ class Hills(History):
             state[key].copy_(val)
         state["energy"].copy_(v)
         state[self.spec.label + ".bias"].copy_(v)
-        energy.add_(v)
-        forces.sub_((derivative[b.system, :, None] * grad).sum(1))
-        if strain is not None:
-            w = (derivative[:, :, None, None] * tensor).sum(1)
-            strain.add_((w + w.transpose(1, 2)) * 0.5)
+        self._add(b, v, derivative, grad, tensor, energy, forces, strain)
         if not initial:
             self.pending = (state, step, x, v, energy.isfinite())
             if not defer:

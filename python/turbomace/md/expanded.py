@@ -401,6 +401,36 @@ class _Expanded:
                 self.spec._check_history(it.index, b.step, row, data, grid, obs)
             self.spec.rows[it.index] = b.step, row, data, grid, obs
 
+    def _weights(self, df, u, volume):
+        s = self.spec
+        logits = df / s.kt - self.a * u[:, None] + self.mask
+        if s.expansion.baric:
+            logits.sub_(self.c * volume[:, None])
+        z = logits.logsumexp(1)
+        prob = (logits - z[:, None]).exp()
+        du = s.kt * (prob * self.a).sum(1)
+        dv = s.kt * (prob * self.c).sum(1) if s.expansion.baric else None
+        return logits, s.kt * (self.log_n - z), du, dv
+
+    @staticmethod
+    def _add(b, energy, forces, strain, bias, du, dv):
+        energy.add_(bias)
+        scale = 1 + du
+        forces.mul_(scale if scale.numel() == 1 else scale[b.system, None])
+        if strain is not None:
+            strain.mul_(scale[:, None, None])
+            if dv is not None:
+                strain.diagonal(dim1=1, dim2=2).add_((b.volume * dv)[:, None])
+
+    def readout(self, b, energy, forces, strain):
+        """Differentiate the committed weights at this geometry, without another observation."""
+        if self.obs is not None:
+            return torch.zeros_like(energy)
+        df = b.comp_state[-1]["df"][:, : self.a.size(1)]
+        _, bias, du, dv = self._weights(df, energy, b.volume)
+        self._add(b, energy, forces, strain, bias, du, dv)
+        return bias
+
     def apply(self, b, step, energy, forces, strain, *, initial=False):
         s = self.spec
         state = b.comp_state[-1]
@@ -423,13 +453,7 @@ class _Expanded:
         if not initial:
             self.update(state, step, u, volume)
         # A restart needs the derivatives applied *before* the last update.
-        energy.add_(state["energy"])
-        scale = 1 + state["du"]
-        forces.mul_(scale if scale.numel() == 1 else scale[b.system, None])
-        if strain is not None:
-            strain.mul_(scale[:, None, None])
-            if s.expansion.baric:
-                strain.diagonal(dim1=1, dim2=2).add_((volume * state["dv"])[:, None])
+        self._add(b, energy, forces, strain, state["energy"], state["du"], state.get("dv"))
 
     def update(self, state, step, u, volume):
         s = self.spec
@@ -456,16 +480,12 @@ class _Expanded:
                 num_warps=1,
             )
             return
-        logits = df / s.kt - self.a * u[:, None] + self.mask
-        if s.expansion.baric:
-            logits.sub_(self.c * volume[:, None])
-        z = logits.logsumexp(1)
-        prob = (logits - z[:, None]).exp()
+        logits, value, du, dv = self._weights(df, u, volume)
         bias = state["energy"]
-        bias.copy_(s.kt * (self.log_n - z))
-        state["du"].copy_(s.kt * (prob * self.a).sum(1))
-        if s.expansion.baric:
-            state["dv"].copy_(s.kt * (prob * self.c).sum(1))
+        bias.copy_(value)
+        state["du"].copy_(du)
+        if dv is not None:
+            state["dv"].copy_(dv)
 
         if self.skip_deposit or (isinstance(step, int) and step % s.pace):
             return

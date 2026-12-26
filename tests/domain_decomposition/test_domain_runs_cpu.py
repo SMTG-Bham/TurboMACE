@@ -376,13 +376,15 @@ def test_constraint_structure_gathers_distributed_atoms(_gloo):
 
 
 def _ensembles():
-    from turbomace.md import GLE, MTK, NPT, NVE, NVT, AdaptiveQTB, Bussi, CRescale, Langevin, NoseHooverChain
+    from turbomace.md import (GLE, MTK, NPT, NVE, NVT, AdaptiveQTB, BerendsenBarostat, Bussi, CRescale,
+                               Langevin, NoseHooverChain)
 
     return {
         "nve": NVE(),
         "langevin": NVT(Langevin(0.02)),
         "nhc": NVT(NoseHooverChain(50.0)),
         "crescale": NPT(Bussi(30.0), CRescale(pressure=1.0, compressibility=0.05, tau=50.0)),
+        "berendsen": NPT(Bussi(30.0), BerendsenBarostat(pressure=1.0, compressibility=0.05, tau=50.0)),
         "mtk": NPT(NoseHooverChain(50.0), MTK(pressure=1.0, tau=200.0)),
         "gle": NVT(GLE([[0.1, 0.05], [-0.05, 0.2]], np.diag([300.0, 400.0]), 300.0)),
         "adqtb": NVT(AdaptiveQTB()),
@@ -432,16 +434,39 @@ def test_md_over_domains_matches_one_device(one_rank, name):
     ref = _md(ensemble, domains=False, noise="hash", log_stress=True).run(at, steps=20, temperature=temperature)
     got, stats = _md(ensemble, log_stress=True, balance=1.5).run(at, steps=20, temperature=temperature,
                                                                    callback=frames.append, return_stats=True)
-    _same_md(got, ref, stress=name != "crescale")
-    if name == "crescale":
-        # CRescale scales the cell after the last force call: the final stress is the virial over the volume it was
-        # evaluated at here, over the scaled volume on one device (the same tensor up to that volume ratio)
-        ratio = got.atoms.get_stress() / ref.atoms.get_stress()
-        np.testing.assert_allclose(ratio, ratio[0], rtol=1e-9)
-        assert ratio[0] == pytest.approx(1.0, abs=1e-2) and ratio[0] != 1.0
+    _same_md(got, ref)
     assert [f.step for f in frames] == list(ref.log["step"]) and got.domain is one_rank[0]
     assert stats.rebuilds == one_rank[0].builds > 2 and one_rank[0].rebalances == stats.rebuilds
     assert stats.steps == 20 and stats.atom_steps == 20 * len(at)
+
+
+@pytest.mark.parametrize("runaway", [True, False])
+def test_rescaled_domain_endpoint_failure_keeps_the_committed_step(one_rank, monkeypatch, runaway):
+    """A rejected final halo update cannot return the calculator from the preceding cell."""
+    from contextlib import nullcontext
+    import turbomace.domain_decomposition.md as domain_md
+
+    refresh = domain_md._refresh
+    calls = []
+
+    def check(dom, st, rule, balance):
+        calls.append(st.nstep)
+        if len(calls) == 4:
+            if runaway:
+                raise domain_md.RunawayStep(50.)
+            raise FloatingPointError("invalid final cell")
+        return refresh(dom, st, rule, balance)
+
+    monkeypatch.setattr(domain_md, "_refresh", check)
+    atoms = _argon((2, 2, 1))
+    warning = pytest.warns(UserWarning, match="final geometry at step 3") if runaway else nullcontext()
+    with warning:
+        result, stats = _md(_ensembles()["crescale"]).run(atoms, steps=3, temperature=300., return_stats=True)
+    assert calls == [1, 2, 3, 3]
+    assert result.failed and result.steps == stats.steps == 3
+    assert np.isnan(result.energy) and result.atoms.calc is None
+    assert stats.atom_steps == 3 * len(atoms)
+    np.testing.assert_array_equal(result.log["step"], [0, 3])
 
 
 def test_md_over_domains_with_velocities_and_distributed_atoms(one_rank):

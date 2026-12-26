@@ -394,6 +394,19 @@ class _DomainMDRun:
             self.save(step)
         if writer is not None:
             writer.close()
+        if not failed and step > step0 and getattr(self.ensemble.barostat, "refresh_final", False):
+            # Match the single-device readout after the barostat changed the
+            # geometry. The new cell may also require migrating atoms.
+            try:
+                rebuilt, _ = _refresh(self.dom, self.st, rule, self.balance)
+            except RunawayStep as exc:
+                warnings.warn(f"MD: the final geometry at step {step} failed the displacement check ({exc})")
+                failed = True
+            except FloatingPointError:
+                failed = True
+            else:
+                stats.rebuilds += int(rebuilt)
+                out, failed = self.evaluate(True)
         stats.wall = time.perf_counter() - t_start
         from ..md.qtb import AdaptiveQTB
 

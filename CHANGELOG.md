@@ -20,6 +20,10 @@
 - Add experimental Gaudi2 HCCL feature exchange to `DomainSystem`. Both the build flag
   and the per-system transport are opt-in. The default exchange still uses Gloo (#433).
 
+- Evaluate the final MD energy, forces and stress at the returned geometry after
+  `CRescale` or `BerendsenBarostat` changes the cell. Keep the integration log
+  unchanged on one device and across domains (#1126).
+
 - Opt into Gaudi2 device integration through `MD.run` with `model.resident_md = True`.
   Reuse displacement, velocity and force downloads in MD and FIRE, fix Bussi rescaling for
   a one-structure list and preserve centre-of-mass handling on restart (#168).
