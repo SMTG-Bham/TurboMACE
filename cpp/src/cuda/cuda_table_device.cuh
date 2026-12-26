@@ -1386,6 +1386,51 @@ bool try_build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, D
   if (hi > lo && !std::isfinite(stored_err)) return false;
   if (!std::isfinite(stored_err)) throw std::runtime_error("radial spline storage produced nonfinite values or derivatives");
   if ((fixed || hi > lo) && stored_err > tol) return false;
+  // Optional per-preparation evidence without CUDA events on subsequent calls.
+  if (env_flag("TM_TABLE_TRACE"))
+    fprintf(stderr, "DEVICE_TABLE %s rows %lld bytes %lld pairs %lld reused %d err %.17g\n",
+            Quintic ? "quintic" : "cubic", (long long)rows_all, (long long)(table.n * sizeof(T)),
+            (long long)P, reused, stored_err);
+  if (env_flag("TM_TABLE_HASH")) {
+    // Debug-only logical digest, before any model-specific repacking.
+    // Read just the initialised bytes of each plane. Exclude alignment
+    // prefixes and row padding, which can differ after device reuse.
+    cache::Sha256 digest;
+    digest.field("turbomace.cuda.table.v1");
+    auto field = [&](const auto& x) { digest.field(&x, sizeof(x)); };
+    field(nk);
+    field(no);
+    field(planes);
+    field(lo);
+    field(hi);
+    field(NS);
+    field(SL);
+    digest.field(h.pair_table.data(), h.pair_table.size() * sizeof(h.pair_table[0]));
+    digest.field(nseg.data(), nseg.size() * sizeof(nseg[0]));
+    CK(cudaStreamSynchronize(E.stream));
+    auto read = [&](int64_t offset, int64_t width) {
+      if (!width) return;
+      const size_t bytes_per_row = size_t(width) * sizeof(T);
+      const int64_t batch = std::max<int64_t>(1, (4 << 20) / bytes_per_row);
+      std::vector<uint8_t> host(size_t(std::min(batch, rows_all)) * bytes_per_row);
+      for (int64_t start = 0; start < rows_all; start += batch) {
+        const size_t count = size_t(std::min(batch, rows_all - start));
+        CK(cudaMemcpy2D(host.data(), bytes_per_row, table.p + prefix + start * stride + offset,
+                        size_t(stride) * sizeof(T), bytes_per_row, count, cudaMemcpyDeviceToHost));
+        digest.update(host.data(), count * bytes_per_row);
+      }
+    };
+    if (planes) {
+      read(0, 2 * no);
+      read(2 * pitch, 2 * no - DSpline::saved(lo, hi));
+    } else {
+      read(0, nk * no);
+    }
+    cache::Key result;
+    digest.finish(result.digest);
+    fprintf(stderr, "TABLE_HASH %s rows %lld tables %lld err %.17g\n", result.hex().c_str(),
+            (long long)rows_all, (long long)P, stored_err);
+  }
   if (fixed && env_flag("TM_DEBUG"))
     fprintf(stderr, "spline (device): fixed single-pair grid on %s, %lld intervals\n",
             E.sm100 ? "SM100" : E.sm80 ? "SM80" : "SM86", (long long)h.n_int);

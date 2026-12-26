@@ -101,7 +101,7 @@ the selector flags below.
 | `liquid-mts` | `liquid_mts.py` | Fit a conservative split and check residuals and CPU costs on held-out liquid trajectories |
 | [`quartic-validation`](baselines/b200-quartic-nve-780.md) | `quartic_validation.py` | `--model PATH --element Si --temperature 450 --seed 13107 --ps 96` compares the public driver with full-force controls. Use the same equilibrated start in every arm. |
 | `gaudi` | `gaudi/ef_steps.py` (Gaudi2 card) | `--ab`: `gaudi/ab.py`; `--kernels`: `gaudi/kernel_times.py`; `--timeline`: `gaudi/host_timeline.py`; `--bundles`: `gaudi/bundles.py` |
-| [`cuda-spline-tables`](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-spline-tables-970.md) | `cuda_spline_tables.py` | `select`, `grow`, `host`, `layout` or `grid`, then `MODEL.tmace --sets 8 12 30 --precision fp32 fp64 --output OUT.json`. One process per case, run twice (the first can compile kernels). Needs an unshared GPU: device memory comes from `nvidia-smi`. |
+| [`cuda-spline-tables`](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-spline-tables-970.md) | `cuda_spline_tables.py` | `select`, `grow`, `host`, `layout` or `grid`, then `MODEL.tmace --sets 8 12 30 --precision fp32 fp64 --output OUT.json`. One process per case, run twice (the first can compile kernels). Needs an unshared GPU. NVML or `nvidia-smi` samples CUDA device zero by GPU UUID. |
 | studies | `qtb-anharmonic`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`, `mean-force-variance`), `md-thermostat`, `plumed-metad-grid`, `plumed-walkers`, `plumed-md`, `surrogate-swap`, `readout-ridge`, `readout-stability`, `readout-sweeps`, `readout-stream`, `training-changing`, `centred-energy`, `training-graph-buckets`, `phonon-bloch`, `materials-transfer`, `hybrid-muon`, `native-sampling` (`--deposition`: `sampling_deposition.py`), `sampling-statistics`, `shared-walkers` | |
 | tools | `report` (`report.py`), `stats` (`repeat_stats.py`), `piglet-xml` (`piglet_xml.py`), `gaudi-fixtures` (`gaudi_fixtures.py`), `op-inventory` (`op_inventory.py`), `split-radial` (`split_radial.py`) | |
 
@@ -929,6 +929,43 @@ For the benchmark-only neighbour prefetch experiment, compare
 The [HIP guide](../docs/guide/hip.md#measure-neighbour-rebuild-overlap)
 explains the second stream, the handover checks, how to count wasted
 searches and how to interpret the event timings.
+
+### Check incremental CUDA spline tables
+
+On a single idle CUDA device, compare adding Li to the seven- and
+eleven-element starting sets of MACE-OMAT-0 medium. For MACE-MPA-0
+also try the thirty-element set. Do not use `--add 3` with that set,
+which already contains Li.
+
+```bash
+python -m bench.cuda_spline_tables grow "$TM_OMAT_TMACE" --verify-growth --sets 8 12 --add 3 --repeats 4 --output omat-growth.json
+python -m bench.cuda_spline_tables grow "$TM_REPEATED_MPA0" --verify-growth --sets 8 12 30 --repeats 4 --output mpa-growth.json
+```
+
+Each precision and composition starts with three profiled processes.
+One adds the last element with reuse enabled, one rebuilds with
+`TM_TABLE_INCR=0` and one sees the full set for the first time. The
+logical device tables, stored errors and deterministic energy, forces
+and stress must agree. The profile includes column scaling, search and
+fill times. An exact or host fallback stops this comparison. Zero reused
+pairs is a valid measurement, for example when the grid or polynomial
+order changes. Check the `reused` and `built` counts in `summary`.
+
+Timed processes alternate which growth path goes first and include a
+fresh control per round. They disable profiling and table hashing, keep
+the preparation trace and fingerprint the first result outside timing.
+Both phases use cold interval searches, warm kernel caches, fp32 or
+fp64, deterministic execution and `TM_CONV_ATOMIC=0`. Use even
+`--repeats`. For normal cache behaviour run `grow` separately without
+`--verify-growth`.
+
+The report includes the model and extension hashes, device UUID and
+checkout revision. Inspect `load_s` for preparation and `first_s` for
+the addition or fresh call. Compare the steady median, atom-steps/s,
+peak RSS and sampled peak and retained VRAM. A median slowdown above 3%
+for the adding call or steady time against the forced rebuild exits
+nonzero. Overlapping rounds give `inconclusive` in that case. Repeat
+noisy comparisons on controlled hardware. Sampling can miss short peaks.
 
 ### Compare CUDA host spline layouts
 
