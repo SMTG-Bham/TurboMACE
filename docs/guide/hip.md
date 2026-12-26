@@ -16,7 +16,7 @@ print(out["energy"], out["forces"].shape)
 
 By default, host calls build neighbour lists on CPU and finish device work before returning. Geometry and outputs are float64 at both feature precisions. `max_atoms` bounds batches of independent structures. A typed allocation failure can trigger a smaller batch. An individual structure must still fit.
 
-The ASE calculator, host-driven ASE MD and optimisation, [Vibrations, phonons and thermochemistry](vibrations.md) and [Split independent structures across GPUs](multi-gpu.md) inference can use this route. D2, D3 and D4 use the host by default, with [optional GPU dispersion](#try-amd-dispersion). Native MD, relaxation and [path-integral MD](hip-runtime-preparation.md#check-batched-bead-forces) have opt-in paths on ROCm. Short-range [domain decomposition](#test-multiple-rocm-ranks) is experimental. LAMMPS has no HIP path. See [Capability matrix](../reference/capabilities.md) for model coverage.
+The ASE calculator, host-driven ASE MD and optimisation, [Vibrations, phonons and thermochemistry](vibrations.md) and [Split independent structures across GPUs](multi-gpu.md) inference can use this route. D2, D3 and D4 use the host by default, with [optional GPU dispersion](#try-amd-dispersion). Native MD, relaxation and [path-integral MD](hip-runtime-preparation.md#check-batched-bead-forces) have opt-in paths on ROCm. Short-range [domain decomposition](#test-multiple-rocm-ranks) is experimental. The [experimental LAMMPS plugin](lammps.md#try-the-amd-hip-plugin) uses host-staged MPI. See [Capability matrix](../reference/capabilities.md) for model coverage.
 
 ## Check an experimental MACE-POLAR model
 

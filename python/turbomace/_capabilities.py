@@ -289,8 +289,9 @@ FEATURES = (
                        "rank; MACELES models in periodic boxes on any number of ranks, open boxes on one "
                        "rank, not with KOKKOS; MACEField models with `efield` on any number of ranks, not with "
                        "KOKKOS"),
-        hip=_c("no", "`device` takes cuda, metal, cpu or auto",
-               _src("lammps/pair_turbomace.cpp", "device must be cuda, metal, cpu or auto")),
+        hip=_c("partial", "experimental `device hip` with the separate HIP library. Short-range models, "
+                          "host-staged MPI and KOKKOS HIP. AMD qualification pending",
+               _src("lammps/pair_turbomace.cpp", "device hip needs libturbomace_lammps_hip")),
         metal=_c("partial", "fp32; any number of MPI ranks, the layer features exchanged through host memory; "
                          "polar and MACELES models as on the CPU (tested on an M1 Max on 1, 2 and 4 "
                          "ranks in a periodic box, polar models also in slab and open boxes, with and without a "
@@ -305,7 +306,8 @@ FEATURES = (
                     _src("lammps/pair_turbomace.cpp", "needs per-atom input features, which LAMMPS does not provide")),
              cuda=_c("partial", "as on the CPU; `pair_style turbomace/kk` rejects per-atom virials and FourierD3",
                      _src("lammps/pair_turbomace_kokkos.cpp", "does not compute per-atom virials")),
-             hip=_c("n/a", "no HIP device in LAMMPS"),
+             hip=_c("no", "global virial and per-atom energies only. No dispersion or per-atom inputs",
+                    _src("cpp/bindings/lammps_api.cpp", "HIP LAMMPS does not supply per-atom virials")),
              metal=_c("partial", "per-atom virials (`compute stress/atom`) work on one and several ranks; "
                                 "per-atom input features raise (fix a charge and spin at export where applicable); `fourier_d3` for fully periodic cells; no D4",
                       _src("lammps/pair_turbomace.cpp", "needs per-atom input features, which LAMMPS does not provide")))),
@@ -315,7 +317,8 @@ FEATURES = (
                            ""),
              cuda=_c("yes", "also KOKKOS; adds the host-device copies; synchronises the GPU at each stage boundary "
                             "only while the compute is defined"),
-             hip=_c("n/a", "no HIP device in LAMMPS"),
+             hip=_c("partial", "experimental graph, transfer, forward, backward and staged halo timings",
+                    _src("cpp/bindings/lammps_hip.hpp", "tm_stage_hook(*engine.native, timing)")),
              metal=_c("partial", "the engine's whole pass is reported as forward (no forward/backward split); not "
                                  "tested on a Mac"))),
     # ---- several devices
@@ -406,8 +409,8 @@ _GAUDI = dict(
     embedding_frontends=_c("partial", "`compute`, `compute_graph` and `compute_torch` take `features`; `md_nve` "
                                       "raises `ValueError`; not checked through MD, relaxation or PIMD"),
     torchsim=_c("yes", "state on `device='cpu'`"),
-    lammps=_c("no", "`device` takes cuda, metal, cpu or auto",
-              _src("lammps/pair_turbomace.cpp", "device must be cuda, metal, cpu or auto")),
+    lammps=_c("no", "`device` takes cuda, hip, metal, cpu or auto",
+              _src("lammps/pair_turbomace.cpp", "device must be cuda, hip, metal, cpu or auto")),
     lammps_inputs=_c("n/a", "no Gaudi device in LAMMPS"),
     lammps_timing=_c("n/a", "no Gaudi device in LAMMPS"),
     domains=_c("partial", "host-staged halo exchange (gloo), `pin_rank` per rank; fully periodic, no dispersion"),
