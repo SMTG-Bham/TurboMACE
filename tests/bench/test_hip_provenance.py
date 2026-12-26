@@ -110,7 +110,8 @@ def test_hip_worker_uses_synchronous_host_boundary_and_native_memory(monkeypatch
         return HostModel()
 
     monkeypatch.setattr(turbomace, "load", load)
-    monkeypatch.setattr(suite, "_runtime_metadata", lambda torch, core, device, backend: {"test": backend is hip})
+    monkeypatch.setattr(suite, "_runtime_metadata", lambda torch, core, device, backend: {
+        "test": backend is hip, "hip_sender": {"sender": "block", "chunk_rows": 0}})
     monkeypatch.setattr(torch, "set_num_interop_threads", lambda threads: None)
     if scope == "ase":
         # Keep the calculator contract under test without requiring isinstance(HostModel, TurboMACE).
