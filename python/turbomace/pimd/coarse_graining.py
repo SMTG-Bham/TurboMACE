@@ -12,6 +12,21 @@ from .. import units
 from ..model import resolve_potential
 
 
+def _replica_inputs(positions, forces, masses, temperature, replica):
+    q, f = np.asarray(positions, dtype=float), np.asarray(forces, dtype=float)
+    m = np.asarray(masses, dtype=float)
+    if q.ndim < 3 or q.shape[-1] != 3 or q.shape != f.shape:
+        raise ValueError("positions and forces must have matching shape [..., P, atoms, 3]")
+    P, n = q.shape[-3:-1]
+    if m.shape != (n,) or not np.isfinite(m).all() or np.any(m <= 0):
+        raise ValueError("masses must be positive and finite, one per atom")
+    if not np.isfinite(temperature) or temperature <= 0:
+        raise ValueError("temperature must be positive and finite")
+    if isinstance(replica, bool) or not isinstance(replica, (int, np.integer)) or not 0 <= replica < P:
+        raise ValueError("replica must be a bead index")
+    return q, f, m, P
+
+
 def replica_mean_force(positions, forces, masses, temperature, weights, replica=0):
     """Scaled-gradient estimate of the single-replica mean force (Kapil, arXiv:2610.32652, eq. 4).
 
@@ -21,19 +36,10 @@ def replica_mean_force(positions, forces, masses, temperature, weights, replica=
     with first weight one. Choose fixed weights or fit them on independent data. All-one
     weights give the bead-averaged force, still conditioned on the selected bead.
     """
-    q, f = np.asarray(positions, dtype=float), np.asarray(forces, dtype=float)
-    m, w = np.asarray(masses, dtype=float), np.asarray(weights, dtype=float)
-    if q.ndim < 3 or q.shape[-1] != 3 or q.shape != f.shape:
-        raise ValueError("positions and forces must have matching shape [..., P, atoms, 3]")
-    P, n = q.shape[-3:-1]
-    if w.shape != (P,) or P < 1 or w[0] != 1 or not np.isfinite(w).all():
+    q, f, m, P = _replica_inputs(positions, forces, masses, temperature, replica)
+    w = np.asarray(weights, dtype=float)
+    if w.shape != (P,) or w[0] != 1 or not np.isfinite(w).all():
         raise ValueError("weights must have P finite entries starting with 1")
-    if m.shape != (n,) or not np.isfinite(m).all() or np.any(m <= 0):
-        raise ValueError("masses must be positive and finite, one per atom")
-    if not np.isfinite(temperature) or temperature <= 0:
-        raise ValueError("temperature must be positive and finite")
-    if not isinstance(replica, (int, np.integer)) or not 0 <= replica < P:
-        raise ValueError("replica must be a bead index")
     omega_p = P * units.kB * temperature / units.hbar
     # Move the symmetric cyclic Laplacian to the weights. Equal weights cancel the
     # springs exactly without forming large, nearly cancelling spring forces.
@@ -42,6 +48,42 @@ def replica_mean_force(positions, forces, masses, temperature, weights, replica=
     physical = np.einsum("p,...pij->...ij", w, f)
     spring = -omega_p**2 * m[:, None] * np.einsum("p,...pij->...ij", curvature, q - q[..., :1, :, :])
     return (physical + spring) / P
+
+
+def harmonic_replica_force(positions, forces, masses, temperature, hessian, replica=0):
+    """Estimate the single-bead mean force with one weight vector per normal mode.
+
+    Arguments and result follow :func:`replica_mean_force`. Replace its scalar
+    weights by a symmetric Cartesian ``hessian`` in eV/Å², shape (3N, 3N),
+    in the same atom order and frame. Use one fixed reference or the Hessian
+    at the selected bead. Do not use other beads of this path to choose it.
+
+    For a positive semidefinite quadratic potential, these weights cancel all
+    conditional noise, including correlations between different atoms and
+    directions. Anharmonic forces retain the same conditional mean as any
+    other weighting. Negative reference curvatures are treated as flat, with
+    equal bead weights. This needs a dense eigendecomposition once per call.
+    """
+    q, f, m, P = _replica_inputs(positions, forces, masses, temperature, replica)
+    h = np.asarray(hessian, dtype=float)
+    d = 3 * len(m)
+    if h.shape != (d, d) or not np.isfinite(h).all() or not np.allclose(h, h.T, rtol=1e-9, atol=1e-12):
+        raise ValueError("hessian must be a finite symmetric (3N, 3N) matrix")
+    mass = np.repeat(np.sqrt(m), 3)
+    values, modes = np.linalg.eigh((h + h.T) * 0.5 / mass[:, None] / mass)
+    omega_p = P * units.kB * temperature / units.hbar
+    # The bounded exponential form of cosh((P/2 - p) alpha) / cosh(P alpha/2)
+    # also works at zero frequency and at very low temperature.
+    alpha = 2 * np.arcsinh(np.sqrt(np.maximum(values, 0.)) / (2 * omega_p))
+    p = ((np.arange(P) - int(replica)) % P)[:, None]
+    w = (np.exp(-p * alpha) + np.exp(-(P - p) * alpha)) / (1 + np.exp(-P * alpha))
+    lap = (w - np.roll(w, 1, axis=0)) + (w - np.roll(w, -1, axis=0))
+    # Displacements and forces transform dually in mass-weighted coordinates.
+    shape = (*q.shape[:-2], d)
+    x = ((q - q[..., replica, None, :, :]).reshape(shape) * mass) @ modes
+    force = (f.reshape(shape) / mass) @ modes
+    label = (force * w - omega_p**2 * x * lap).mean(axis=-2)
+    return ((label @ modes.T) * mass).reshape(*q.shape[:-3], len(m), 3)
 
 
 def fit_replica_weights(positions, forces, masses, temperature, replica=0):

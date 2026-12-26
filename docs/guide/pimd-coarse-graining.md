@@ -23,7 +23,8 @@ Every weight vector that starts with 1 gives the same mean, and the weights set 
 
 - **Fitted weights:** `fit_replica_weights(positions, forces, masses, temperature)` returns the weights with the smallest mean square of the label, which are the least noisy. It is a least-squares fit over the beads, needing no bins of the coordinate. Fit on other frames than you label, for example on one half of the walkers for the other. In the trap these gave 2–8% of the centroid label's noise, as did the harmonic weights for the run's mean curvature, `<-F . q> / <q . q>`.
 - **Fixed weights:** the trap's harmonic part, bead 0 alone or all ones are noisier, and lose more as `P` grows.
-- **Not measured:** the weights are shared by every atom and direction. Compare the weightings on the system itself: their differences in noise are the differences in the label's mean square.
+- **Coupled modes.** A single weight vector treats stiff and soft modes alike. With a reference Hessian, `harmonic_replica_force` uses the harmonic weights separately in each mass-weighted normal mode. This cancels all noise for coupled stable harmonic vibrations. For a negative reference curvature it takes equal weights.
+- **Choosing weights.** Compare the weightings on the system itself. Their differences in noise are the differences in the label's mean square. Use a fixed Hessian, or one computed from the selected bead alone. Dependence on the other beads can bias the mean.
 
 ### Measure noise at one geometry
 
@@ -58,6 +59,24 @@ potential energy. This preserves the finite-bead equilibrium density without a
 timestep. It stores repeated paths on rejection. Decrease `refresh` if acceptance
 is low and check equilibration and mixing between chains. This is a small-system
 diagnostic. An extended system may hardly ever accept a whole-ring proposal.
+
+Apply a reference Hessian to the bead-0 paths from the last iteration. The
+finite differences below cost 6N displaced force evaluations for N atoms, once
+for a fixed reference. Keep atom order and axes consistent with the reference.
+
+```python
+from turbomace.pimd.coarse_graining import harmonic_replica_force
+from turbomace.pimd.instanton import bead_hessians
+
+H, _, _ = bead_hessians(model, water, water.positions[None])
+label = harmonic_replica_force(q[:, 300:], f[:, 300:], water.get_masses(), 600, H[0])
+```
+
+Each mode has unit weight at the labelled bead. The other beads contribute
+only their physical plus spring force, whose conditional mean is zero.
+This leaves the target unchanged even with an approximate Hessian. Check the
+variance on independent paths, especially for molecules that rotate relative
+to a fixed reference.
 
 ## Fit and compare the spectrum
 

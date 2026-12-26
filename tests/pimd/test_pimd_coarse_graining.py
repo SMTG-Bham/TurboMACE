@@ -9,7 +9,7 @@ from support.pimd_helpers import HarmonicTrap
 from turbomace import units
 from turbomace.pimd import pimd
 from turbomace.pimd.coarse_graining import (conditional_paths, export_centroid_forces, fit_replica_weights,
-                                             replica_force_series, replica_mean_force)
+                                             harmonic_replica_force, replica_force_series, replica_mean_force)
 
 
 class Trap(HarmonicTrap):
@@ -235,3 +235,36 @@ def test_conditional_paths_reject_bad_inputs_and_predictions():
     atoms.set_constraint(FixAtoms(indices=[0]))
     with pytest.raises(ValueError, match="unconstrained"):
         conditional_paths(atoms, Trap(1), 4, 300, steps=2)
+
+
+@pytest.mark.parametrize("beads,replica", [(1, 0), (2, 1), (7, 3)])
+def test_coupled_mode_weights_cancel_harmonic_noise(beads, replica):
+    """Integrate out every other bead by a Schur complement in Cartesian coordinates."""
+    rng = np.random.default_rng(524)
+    masses, temperature = [1., 13.], 275.
+    a = rng.normal(size=(6, 6))
+    h = a.T @ a
+    q = rng.normal(size=(2, 4, beads, 6))
+    q[..., replica, :] = rng.normal(size=6)
+    f = -q @ h
+    eye = np.eye(beads)
+    lap = 2 * eye - np.roll(eye, 1, 0) - np.roll(eye, -1, 0)
+    spring = (beads * temperature * units.kB / units.hbar)**2 * np.diag(np.repeat(masses, 3))
+    ring = (np.kron(eye, h) + np.kron(lap, spring)) / beads
+    effective = ring[:6, :6] - ring[:6, 6:] @ np.linalg.solve(ring[6:, 6:], ring[6:, :6])
+    expected = -q[..., replica, :] @ effective
+    shape = (2, 4, beads, 2, 3)
+    result = harmonic_replica_force(q.reshape(shape), f.reshape(shape), masses, temperature, h, replica)
+    np.testing.assert_allclose(result, expected.reshape(2, 4, 2, 3), atol=2e-12)
+
+
+def test_mode_weights_flat_unstable_and_low_temperature_limits():
+    q = np.random.default_rng(43).normal(size=(8, 1, 3))
+    f = np.sin(q)
+    h = np.diag([0., -1., 10.])
+    result = harmonic_replica_force(q, f, [2.], 1e-9, h, 4)
+    np.testing.assert_allclose(result[:, :2], f.mean(0)[:, :2])
+    np.testing.assert_allclose(result[:, 2], f[4, :, 2] / len(q))
+    for bad in [np.ones(3), np.eye(4), np.tril(np.ones((3, 3))), np.full((3, 3), np.nan)]:
+        with pytest.raises(ValueError, match="hessian"):
+            harmonic_replica_force(q, f, [2.], 300, bad)
