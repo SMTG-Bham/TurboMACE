@@ -25,6 +25,8 @@
   verify the requested path before comparing timings (#227, #241).
   Collect Linux host affinity and CPU load on HIP runs so the documented
   `--require-controlled` gate can evaluate the host conditions (#203).
+  Add `--require-idle-samples` to check Linux amdgpu activity around
+  HIP timings and event profiles on the selected PCI device (#203).
 
 - Isolate HIP allocation-pressure qualification in a child process. Record
   aborted workers and uncertain cleanup. Require engine lifetime checks

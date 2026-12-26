@@ -798,6 +798,16 @@ The [convolution guide](hip-runtime-preparation.md#compile-convolution-kernels-o
 covers the optional HIPRTC forward and receiver kernels, per-edge input
 gradients, memory limits and timed dispatch checks.
 
+## Check for GPU activity before timing
+
+On Linux, use `python -m bench.hip --require-idle-samples` with your
+benchmark options to require zero activity in four amdgpu samples before
+and four after each worker. Check the selected device's PCI address and
+allocation independently. The samples cannot detect all competing work.
+Combine this with `--require-controlled` for CPU affinity and load.
+See the [sampling procedure](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/README.md#check-gpu-activity-around-hip-timings)
+for the exact checks, failure conditions and separate event profiles.
+
 ## Compare convolution senders
 
 Before loading, set `TM_HIP_SENDER=wave` to give one workgroup of 32 or 64 lanes
