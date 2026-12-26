@@ -1,7 +1,7 @@
 // Threads execute the emitted code, including the workgroup barriers.
 // The HIP compiler and a real AMD device still need separate tests.
 #include <algorithm>
-#include <barrier>
+#include "hip_block_barrier.hpp"
 #include <cassert>
 #include <cmath>
 #include <thread>
@@ -20,10 +20,10 @@ struct int2 { int x,y; };
 template <class T> T __ldg(const T* x) { return *x; }
 struct Dim { unsigned x=0, y=1; };
 thread_local Dim threadIdx, blockIdx, blockDim, gridDim;
-std::barrier<>* workgroup;
+HipHostBarrier* workgroup;
 void __syncthreads() { workgroup->arrive_and_wait(); }
 // Shuffles are independent within each designated set of 32 threads.
-std::barrier group0(32), group1(32);
+HipHostBarrier group0, group1;
 double shuttle[64];
 template <class T> T __shfl_down(T x, unsigned delta, int width) {
   const unsigned u = threadIdx.x;
@@ -46,7 +46,7 @@ double distance[] = {.25,1.5,32.,2.75,3.25};
 
 template <class Kernel>
 void launch(int blocks, Kernel kernel, int threads_per_block = B) {
-  std::barrier wait(threads_per_block);
+  HipHostBarrier wait(threads_per_block);
   workgroup = &wait;
   std::vector<std::thread> threads;
   for (unsigned lane = 0; lane < unsigned(threads_per_block); ++lane) threads.emplace_back([&,lane] {
