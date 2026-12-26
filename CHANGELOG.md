@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Calibrate the RMS of each Muon matrix update with `normalize_rms=True` (#806).
+
 - Add `ChannelSOAP` for eager training with separate channel and element
   covariances. Save the moving bases and optimizer moments on resume
   with `hybrid_optimizer(..., matrix_optimizer="soap")` (#806).

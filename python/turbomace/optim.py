@@ -106,6 +106,9 @@ class ChannelMuon(torch.optim.Optimizer):
     scale : float
         Update RMS factor: the step is ``lr scale sqrt(max(m, n))`` times the orthogonalised direction (default
         0.2, matching Adam's update RMS).
+    normalize_rms : bool
+        Explicitly scale each nonzero direction to update RMS ``lr * scale`` instead of relying
+        on unit singular values. The norm floor still applies to very small directions.
 
     Notes
     -----
@@ -115,11 +118,11 @@ class ChannelMuon(torch.optim.Optimizer):
     """
 
     def __init__(self, params, lr: float = 1e-4, momentum: float = 0.95, nesterov: bool = True, ns_steps: int = 5,
-                 eps: float = 1e-7, scale: float = 0.2):
+                 eps: float = 1e-7, scale: float = 0.2, normalize_rms: bool = False):
         if lr < 0 or not 0 <= momentum < 1 or ns_steps < 0 or eps <= 0:
             raise ValueError("lr >= 0, 0 <= momentum < 1, ns_steps >= 0 and eps > 0 are required")
         super().__init__(params, dict(lr=lr, momentum=momentum, nesterov=nesterov, ns_steps=ns_steps, eps=eps,
-                                      scale=scale, rows=None))
+                                      scale=scale, rows=None, normalize_rms=normalize_rms))
         for group in self.param_groups:
             for p in group["params"]:
                 if p.dim() not in (2, 3):
@@ -169,10 +172,10 @@ class ChannelMuon(torch.optim.Optimizer):
                                                            dtype=mdtype, device=p.device)
                 buf = state["momentum_buffer"]
                 key = (tuple(g.shape[-2:]), mdtype, p.device, group["momentum"], group["nesterov"],
-                       group["ns_steps"], group["eps"])
+                       group["ns_steps"], group["eps"], group.get("normalize_rms", False))
                 coeff = group["lr"] * group["scale"] * math.sqrt(max(g.shape[-2:]))
                 batches.setdefault(key, []).append((p, rows, g, buf.reshape(-1, *g.shape[-2:]), coeff))
-        for (shape, mdtype, device, mu, nesterov, steps, eps), items in batches.items():
+        for (shape, mdtype, device, mu, nesterov, steps, eps, normalize), items in batches.items():
             G = torch.cat([g for _, _, g, _, _ in items]).to(mdtype)
             B = torch.cat([b for _, _, _, b, _ in items])
             finite = torch.isfinite(G).all(dim=(-1, -2))[:, None, None]
@@ -187,6 +190,8 @@ class ChannelMuon(torch.optim.Optimizer):
             X = _newton_schulz(X if wide else X.transpose(-1, -2), steps)
             if not wide:
                 X = X.transpose(-1, -2)
+            if normalize:
+                X = X * (math.sqrt(min(shape)) / X.norm(dim=(-1, -2), keepdim=True).clamp_min(eps))
             parts = torch._foreach_mul(list(X.split(counts)), [c for _, _, _, _, c in items])
             flat = [(p, u[0]) for (p, rows, _, _, _), u in zip(items, parts) if rows is None]
             if flat:

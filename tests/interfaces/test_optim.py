@@ -382,3 +382,19 @@ def test_matrix_updates_preserve_rotations_and_conservative_forces_on_export(met
         moved.positions += sign * h * direction
         energies.append(float(evaluate(moved)["energy"][0]))
     assert (energies[1] - energies[0]) / (2 * h) == pytest.approx(-np.sum(direction * ref["forces"]), abs=1.e-7)
+
+
+def test_channel_update_rms_can_be_calibrated_per_matrix():
+    p = torch.nn.Parameter(torch.zeros(3, 2, 5, dtype=torch.float64))
+    p.grad = torch.arange(30, dtype=p.dtype).reshape_as(p)
+    p.grad[1] = 0.
+    opt = ChannelMuon([p], lr=.03, scale=.24, normalize_rms=True)
+    opt.step()
+    rms = p.square().mean((-2, -1)).sqrt()
+    torch.testing.assert_close(rms, p.new_tensor([.03 * .24, 0., .03 * .24]), atol=1.e-14, rtol=0)
+    # State dictionaries from before the option existed restore the original scaling.
+    legacy = opt.state_dict()
+    legacy["param_groups"][0].pop("normalize_rms")
+    opt.load_state_dict(legacy)
+    opt.step()
+    assert torch.isfinite(p).all()
