@@ -10,10 +10,9 @@ import numpy as np
 import pytest
 from ase.build import bulk
 
-from support.model_cases import VARIANTS, engine_on_oracle_graph
+from support.model_cases import VARIANTS, engine_on_oracle_graph, variant_export
 from support.devices import requires_metal
 from turbomace import load, next_graph_version
-from turbomace.export.mace_export import export_model
 from turbomace.neighbors import build_graph
 
 pytestmark = [pytest.mark.metal,
@@ -67,14 +66,11 @@ def _atoms(rep, seed):
     return at
 
 
-@pytest.mark.parametrize("variant", [{}, dict(hidden="8x0e+8x1o+8x2e", max_ell=2),
-                                     dict(correlation=4, hidden="8x0e+8x1o", max_ell=2)])
+@pytest.mark.parametrize("variant", ["residual", "hidden_l2", "corr4"])
 def test_lin_fused_larger_graphs(variant, monkeypatch):
     """216 and 64 atoms of three elements in uneven counts (element ranges that are not multiples of the tile), the
     graph changing between calls so the launch tables are rebuilt; energy, forces and virial; both tile heights."""
-    from support.helpers import make_model
-
-    prog = export_model(make_model(r_max=4.5, **variant))
+    prog = variant_export(variant)
     tm = load(prog, device="metal", precision="fp32")
     for rep, seed in ((3, 0), (2, 1), (3, 2)):
         graph, _, _ = build_graph([_atoms(rep, seed)], tm.r_max, tm.species_of)

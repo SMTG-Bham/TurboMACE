@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from support.helpers import assert_spline_tables_used, make_model, sample_structures
-from support.model_cases import VARIANTS, check, engine_on_oracle_graph
+from support.model_cases import VARIANTS, check, engine_on_oracle_graph, variant_model
 from support.tolerances import FP32_CONTRACT
 from support.devices import requires_metal, virtual_metal_gpu
 from turbomace import TurboMACEWarning, load
@@ -161,8 +161,9 @@ def test_metal_fused_conv_backward_matches_the_gather(monkeypatch, capfd):
 def wide_model():
     """1024 channels in the first interaction, as MACE-OMOL-0 extra-large: the generic receiver kernel's per-channel
     columns (17 x 1088 floats) exceed the 32 KB of threadgroup memory."""
-    return make_model(hidden="1024x0e", max_ell=3, correlation=1, num_interactions=1, radial_MLP=(8,), mlp="4x0e",
-                      seed=7)
+    model = make_model(hidden="1024x0e", max_ell=3, correlation=1, num_interactions=1, radial_MLP=(8,), mlp="4x0e",
+                       seed=7)
+    return model, export_model(model)
 
 
 def test_metal_runs_a_1024_channel_conv_with_the_specialised_kernels(wide_model):
@@ -171,8 +172,9 @@ def test_metal_runs_a_1024_channel_conv_with_the_specialised_kernels(wide_model)
     from support.helpers import mace_oracle
 
     at = sample_structures(seed=2)[:1]
-    o = mace_oracle(wide_model.double(), at)
-    tm = load(export_model(wide_model), device="metal", precision="fp32")
+    model, prog = wide_model
+    o = mace_oracle(model, at)
+    tm = load(prog, device="metal", precision="fp32")
     r = engine_on_oracle_graph(tm, o, version=5)
     check(o, r, *FP32_CONTRACT)
     again = engine_on_oracle_graph(tm, o, version=5)
@@ -181,9 +183,10 @@ def test_metal_runs_a_1024_channel_conv_with_the_specialised_kernels(wide_model)
 
 
 def test_metal_1024_channel_conv_without_specialised_kernels_names_the_cause(wide_model, monkeypatch):
+    _, prog = wide_model
     monkeypatch.setenv("TM_JIT", "0")
     with pytest.raises(RuntimeError, match="receiver kernel needs .* bytes of threadgroup memory.*TM_JIT=0"):
-        load(export_model(wide_model), device="metal", precision="fp32").compute(sample_structures(seed=2)[:1])
+        load(prog, device="metal", precision="fp32").compute(sample_structures(seed=2)[:1])
 
 
 @mps
@@ -203,7 +206,7 @@ def test_metal_matches_mace_torch_on_mps(name):
     old = torch.get_default_dtype()
     torch.set_default_dtype(torch.float64)
     try:
-        model = make_model(**VARIANTS[name])
+        model = variant_model(name)
         prog = export_model(model)
         structures = sample_structures()
         oracle = mace_oracle(model, structures)

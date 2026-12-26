@@ -7,7 +7,6 @@ import pytest
 from ase.build import bulk
 
 from turbomace import load, next_graph_version
-from turbomace.export.mace_export import export_model
 from support.devices import requires_metal
 
 torch = pytest.importorskip("torch")
@@ -19,9 +18,9 @@ pytestmark = [pytest.mark.metal,
 
 @pytest.fixture(scope="module")
 def tm():
-    from support.helpers import make_model
+    from support.model_cases import variant_export
 
-    return load(export_model(make_model(r_max=4.5)), device="metal", precision="fp32")
+    return load(variant_export("residual"), device="metal", precision="fp32")
 
 
 @pytest.fixture

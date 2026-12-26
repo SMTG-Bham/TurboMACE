@@ -5,6 +5,9 @@ and dE/dstrain are bitwise the same: on every synthetic architecture, on larger 
 several virial chunks, a system boundary inside a chunk, an edge count that is not a multiple of four, lmax 1-4 so
 the specialised and the generic branch run) and on polar models (harmonics in the yzx frame, host polar terms)."""
 
+from copy import deepcopy
+from functools import cache
+
 import numpy as np
 import pytest
 from ase.build import bulk
@@ -54,15 +57,20 @@ def _atoms(rep, seed, a=3.57):
     return at
 
 
+@cache
+def _host_program(max_ell):
+    from support.helpers import make_model
+
+    return export_model(make_model(r_max=4.5, hidden="8x0e+8x1o", max_ell=max_ell,
+                                   correlation=2 if max_ell > 3 else 3))
+
+
 @pytest.mark.parametrize("max_ell,frame", [(1, "xyz"), (2, "xyz"), (3, "xyz"), (4, "xyz"), (3, "yzx"), (4, "yzx")])
 def test_host_post_larger_graphs(max_ell, frame, monkeypatch):
     """Three systems in one graph (216, 64 and 213 atoms; > 8192 edges, so every loop runs in parallel and the virial
     has several chunks with system boundaries inside them), then a single system; the edge count of the batch is not
     a multiple of four. "yzx": the harmonics in the PolarMACE frame (forced on a plain model; both paths alike)."""
-    from support.helpers import make_model
-
-    prog = export_model(make_model(r_max=4.5, hidden="8x0e+8x1o", max_ell=max_ell,
-                                    correlation=2 if max_ell > 3 else 3))
+    prog = deepcopy(_host_program(max_ell))
     prog.meta["sh_frame"] = frame
     tm = load(prog, device="metal", precision="fp32")
     small = _atoms(3, 5, a=3.62)
@@ -100,9 +108,7 @@ def test_host_post_polar(monkeypatch):
 def test_host_post_parallel_validation(bad, monkeypatch):
     """The geometry checks of a graph above 4096 edges run in parallel and raise the serial check's error: the first
     invalid edge in edge order (here past the first chunks; "two": two invalid edges in different chunks)."""
-    from support.helpers import make_model
-
-    tm = load(export_model(make_model(r_max=4.5, hidden="8x0e+8x1o")), device="metal", precision="fp32")
+    tm = load(deepcopy(_host_program(3)), device="metal", precision="fp32")
     graph, _, _ = build_graph([_atoms(3, 0), _atoms(3, 1)], tm.r_max, tm.species_of)
     ne = graph.sender.size
     assert ne > 8192

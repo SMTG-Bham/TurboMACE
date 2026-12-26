@@ -9,10 +9,9 @@ import numpy as np
 import pytest
 
 from support.devices import requires_metal
-from support.helpers import make_model, sample_structures
-from support.model_cases import VARIANTS
+from support.helpers import sample_structures
+from support.model_cases import variant_export
 from turbomace import load
-from turbomace.export.mace_export import export_model
 from turbomace.neighbors import build_graph
 
 pytestmark = [pytest.mark.metal, requires_metal]
@@ -23,7 +22,7 @@ def test_mps_gemm_result_across_a_2gib_boundary():
     rounding with the guard on (the default, and for every GEMM); an input buffer there needs no guard. Without the
     guard MPS gives NaN there on the machine this was found on; that is reported, not asserted, so a fixed MPS does not
     fail the test. This is the deterministic regression test: it searches for such a buffer."""
-    tm = load(export_model(make_model(**VARIANTS["residual"])), device="metal", precision="fp32")
+    tm = load(variant_export("residual"), device="metal", precision="fp32")
     r = tm.engine._mps_boundary_selftest()
     if not r["found"]:
         pytest.skip("no buffer with a 2 GiB-aligned GPU address inside it was allocated")
@@ -43,7 +42,7 @@ def test_gemm_guard_gives_the_same_bits(name, replay, monkeypatch):
     monkeypatch.setenv("TM_METAL_REPLAY", replay)
     monkeypatch.setenv("TM_METAL_LIN_FUSED", "0")  # every linear layer on MPS
     monkeypatch.setenv("TM_METAL_FAST_GEMM", "0")
-    prog = export_model(make_model(**VARIANTS[name]))
+    prog = variant_export(name)
     tm = load(prog, device="metal", precision="fp32")
     g, _, _ = build_graph(sample_structures(), tm.r_max, tm.species_of)
     a = tm.compute_graph(g)
@@ -66,9 +65,9 @@ def test_attention_engine_after_a_large_residual_call():
     from support.lammps_helpers import lammps_structure
 
     atoms = lammps_structure() * (2, 2, 2)
-    load(export_model(make_model(**VARIANTS["residual"])), device="metal", precision="fp32").compute(
+    load(variant_export("residual"), device="metal", precision="fp32").compute(
         atoms, forces=True, stress=True)
-    prog = export_model(make_model(**VARIANTS["att"]))
+    prog = variant_export("att")
     tm = load(prog, device="metal", precision="fp32")
     g, _, _ = build_graph([atoms], tm.r_max, tm.species_of)
     first = tm.compute_graph(g)

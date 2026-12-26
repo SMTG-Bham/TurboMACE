@@ -7,8 +7,8 @@ import numpy as np
 import pytest
 
 from support.devices import requires_metal
-from support.helpers import make_model, sample_structures
-from support.model_cases import VARIANTS
+from support.helpers import sample_structures
+from support.model_cases import variant_model
 from turbomace import load
 from turbomace.export.mace_export import export_model
 from turbomace.neighbors import build_graph
@@ -29,7 +29,7 @@ def programs():
     try:
         out = {}
         for kind in ("residual", "nonlinear", "att"):
-            m = make_model(**VARIANTS[kind])
+            m = variant_model(kind)
             out[kind] = (m, export_model(m))
         return out
     finally:
