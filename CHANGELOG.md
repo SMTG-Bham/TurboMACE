@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Compare ridge, projected losses and channel optimizers with
+  `turbomace bench materials-transfer` on user-supplied periodic structures
+  (#803, #805, #806).
+
 - Calibrate the RMS of each Muon matrix update with `normalize_rms=True` (#806).
 
 - Add `ChannelSOAP` for eager training with separate channel and element
