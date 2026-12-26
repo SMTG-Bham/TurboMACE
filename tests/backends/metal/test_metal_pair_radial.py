@@ -6,8 +6,8 @@ import numpy as np
 import pytest
 
 from support.devices import requires_metal
-from support.helpers import make_model, sample_structures
-from support.model_cases import VARIANTS
+from support.helpers import sample_structures
+from support.model_cases import variant_export, variant_model
 from turbomace import load
 from turbomace.export.mace_export import export_model
 from turbomace.neighbors import build_graph
@@ -41,7 +41,7 @@ def test_metal_per_pair_grids(name, monkeypatch, capfd):
     """Models with several pair tables (distance transforms, element-pair inputs) get per-pair grids: smaller tables,
     and the host and resident (GPU locate) paths agree with the fp64 exact radial and with the shared grid to fp32
     rounding."""
-    prog = export_model(make_model(**VARIANTS[name]))
+    prog = variant_export(name)
     ref = load(prog, device="cpu", precision="fp64", radial="exact")
     g, _, _ = build_graph(sample_structures(), ref.r_max, ref.species_of)
     r0 = ref.compute_graph(g)
@@ -70,7 +70,7 @@ def test_metal_quintic_tables(name, jit, monkeypatch):
     """The quintic tables and the cubic ones (TM_METAL_QUINTIC=0) agree with the fp64 exact radial to fp32 rounding, on
     the specialised and the generic kernels, the host and the resident (GPU locate) paths; the quintic ones are
     smaller."""
-    prog = export_model(make_model(**VARIANTS[name]))
+    prog = variant_export(name)
     ref = load(prog, device="cpu", precision="fp64", radial="exact")
     g, _, _ = build_graph(sample_structures(), ref.r_max, ref.species_of)
     r0 = ref.compute_graph(g)
@@ -93,7 +93,7 @@ def test_metal_quintic_tables(name, jit, monkeypatch):
 def test_metal_quintic_tables_replace_cubic_over_budget(name, monkeypatch):
     """By default the tables are cubic when they fit the memory budget, else quintic, else the radial is exact: at any
     budget the results are those of the first forced choice that fits, bit for bit."""
-    prog = export_model(make_model(**VARIANTS[name]))
+    prog = variant_export(name)
 
     def run(budget, force=None, radial="spline"):
         if force is None:
@@ -136,7 +136,7 @@ def test_metal_quintic_tables_new_element(monkeypatch):
     """An engine whose cubic tables stop fitting when an element is added changes to quintic ones, and back when the
     budget is raised: the same results as engines prepared for all the elements at once."""
     monkeypatch.delenv("TM_METAL_QUINTIC", raising=False)
-    prog = export_model(make_model(**VARIANTS["agnesi_zbl"]))
+    prog = variant_export("agnesi_zbl")
     structures = sample_structures()
     zs = sorted(set(int(z) for s in structures for z in s.numbers))
     sub = [s.copy() for s in structures]
@@ -179,7 +179,7 @@ def test_metal_quintic_tables_new_element(monkeypatch):
 def test_metal_per_pair_grids_new_element():
     """A graph with a new element extends the prepared tables (the pairs already built are kept): the same results as
     an engine prepared for all elements at once."""
-    prog = export_model(make_model(**VARIANTS["agnesi_zbl"]))
+    prog = variant_export("agnesi_zbl")
     structures = sample_structures()
     tm = load(prog, device="metal", precision="fp32")
     g, _, _ = build_graph(structures, tm.r_max, tm.species_of)
@@ -208,9 +208,9 @@ def test_metal_att_first_layer_pair_radial(name, monkeypatch):
     """The first attention layer as an element-pair radial (the default export) and as a per-edge edge_mlp
     (TM_ATT_PAIR=0) agree on Metal, and both with the fp64 CPU engine on the edge_mlp export, to fp32 rounding."""
     monkeypatch.setenv("TM_ATT_PAIR", "0")
-    prog_mlp = export_model(make_model(**VARIANTS[name]))
+    prog_mlp = export_model(variant_model(name))
     monkeypatch.setenv("TM_ATT_PAIR", "1")
-    prog_pair = export_model(make_model(**VARIANTS[name]))
+    prog_pair = export_model(variant_model(name))
     kinds = [op.op for op in prog_pair.ops]
     assert "radial" in kinds and kinds.count("edge_mlp") == 1
     ref = load(prog_mlp, device="cpu", precision="fp64", radial="exact")

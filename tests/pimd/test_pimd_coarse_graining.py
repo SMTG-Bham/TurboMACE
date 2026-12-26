@@ -8,13 +8,14 @@ from ase.io import read
 from support.pimd_helpers import HarmonicTrap
 from turbomace import units
 from turbomace.pimd import pimd
-from turbomace.pimd.coarse_graining import (export_centroid_forces, fit_replica_weights, replica_force_series,
-                                             replica_mean_force)
+from turbomace.pimd.coarse_graining import (conditional_paths, export_centroid_forces, fit_replica_weights,
+                                             harmonic_replica_force, replica_force_series, replica_mean_force)
 
 
 class Trap(HarmonicTrap):
     def compute(self, frames, forces, stress):
-        return {"forces": np.concatenate([-self.k0 * (a.positions - self.centre.numpy()) for a in frames])}
+        q = np.stack([a.positions for a in frames]) - self.centre.numpy()
+        return {"energy": 0.5 * self.k0 * (q * q).sum((1, 2)), "forces": -self.k0 * q.reshape(-1, 3)}
 
 
 def test_export_rejects_broadcast_forces_and_preserves_previous_data(tmp_path):
@@ -165,3 +166,105 @@ def test_force_variance_conditional_on_one_bead():
     with pytest.raises(ValueError, match="P - 1"):
         fit_replica_weights(q[:1], -k * q[:1], [mass], T)  # 3 components for 7 weights
     np.testing.assert_array_equal(fit_replica_weights(q[:, :1], -k * q[:, :1], [mass], T), [1.0])
+
+
+@pytest.mark.parametrize("replica", [None, 3])
+def test_conditional_chains_match_harmonic_gaussian(replica):
+    """12 independent walkers, 1,200 samples each after 200 proposals. Check the
+    conditional mean and covariance to five walker errors with a small floor for
+    the fixed coordinate. Both are sensitive to the factor P in the action."""
+    P, T, k = 5, 480., 6.
+    atoms = Atoms("H", positions=[[0.055, -0.035, 0.07]], masses=[1.4])
+    target = atoms.positions.copy()
+    eye = np.eye(P)
+    spring = atoms.get_masses()[0] * (P * T * units.kB / units.hbar)**2
+    h = k * eye + spring * (2 * eye - np.roll(eye, 1, 0) - np.roll(eye, -1, 0))
+    cov = P * T * units.kB * np.linalg.inv(h)
+    w = np.ones(P) / P if replica is None else eye[replica]
+    gain = (cov @ w) / (w @ cov @ w)
+    mean = gain[:, None] * target
+    expected = cov - np.outer(gain, w @ cov)
+    q, f, acceptance = conditional_paths(atoms, Trap(k), P, T, replica=replica, walkers=12,
+                                         steps=1400, refresh=0.85, seed=865)
+    np.testing.assert_array_equal(atoms.positions, target)
+    fixed = q.mean(2) if replica is None else q[:, :, replica]
+    np.testing.assert_allclose(fixed, np.broadcast_to(target, fixed.shape), atol=1e-15, rtol=0)
+    np.testing.assert_allclose(f, -k * q, atol=1e-15)
+    assert np.all((acceptance > .12) & (acceptance < .99))
+    saved = q[:, 200:, :, 0]
+    centred = saved - mean
+    for values, reference, tolerance in [(saved.mean(1), mean, .013),
+                                         (np.einsum("wtpc,wtqc->wpq", centred, centred) / 3600, expected, .0013)]:
+        error = np.abs(values.mean(0) - reference)
+        assert error.max() < tolerance
+        assert np.all(error < 5 * values.std(0, ddof=1) / np.sqrt(len(values)) + 1e-8)
+
+
+def test_conditional_paths_retain_rejections_and_force_buffers():
+    class Alternate:
+        def __init__(self):
+            self.force = np.empty((12, 3))
+            self.count = 0
+
+        def compute(self, frames, forces, stress):
+            assert all(a.info["total_charge"] == 1 and a.pbc.all() for a in frames)
+            self.count += 1
+            self.force.fill(self.count)
+            return dict(energy=np.full(len(frames), 1000. if self.count % 2 == 0 else 0.), forces=self.force)
+
+    atoms = Atoms("H2", positions=[[0, 0, 0], [1, 0, 0]], pbc=True, cell=[6]*3, info={"total_charge": 1})
+    q, f, accepted = conditional_paths(atoms, Alternate(), 3, 300., replica=1, walkers=2, steps=5)
+    np.testing.assert_array_equal(accepted, [.4, .4])
+    np.testing.assert_array_equal(f[0, :, 0, 0, 0], [1, 3, 3, 5, 5])
+    np.testing.assert_array_equal(q[:, 1::2], q[:, 2::2])
+    sparse = conditional_paths(atoms, Alternate(), 3, 300., replica=1, walkers=2, steps=5, interval=2)
+    np.testing.assert_array_equal(sparse[0], q[:, 1::2])
+    np.testing.assert_array_equal(sparse[1], f[:, 1::2])
+
+
+def test_conditional_paths_reject_bad_inputs_and_predictions():
+    from ase.constraints import FixAtoms
+
+    atoms = Atoms("H")
+    for kw in [dict(beads=1), dict(steps=0), dict(replica=False), dict(replica=4), dict(refresh=0),
+               dict(interval=3), dict(refresh=1.01), dict(temperature=np.nan)]:
+        with pytest.raises(ValueError):
+            conditional_paths(atoms, Trap(1), **(dict(beads=4, steps=2, temperature=300) | kw))
+    with pytest.raises(ValueError, match="non-finite"):
+        conditional_paths(atoms, Trap(float("nan")), 4, 300, steps=2)
+    atoms.set_constraint(FixAtoms(indices=[0]))
+    with pytest.raises(ValueError, match="unconstrained"):
+        conditional_paths(atoms, Trap(1), 4, 300, steps=2)
+
+
+@pytest.mark.parametrize("beads,replica", [(1, 0), (2, 1), (7, 3)])
+def test_coupled_mode_weights_cancel_harmonic_noise(beads, replica):
+    """Integrate out every other bead by a Schur complement in Cartesian coordinates."""
+    rng = np.random.default_rng(524)
+    masses, temperature = [1., 13.], 275.
+    a = rng.normal(size=(6, 6))
+    h = a.T @ a
+    q = rng.normal(size=(2, 4, beads, 6))
+    q[..., replica, :] = rng.normal(size=6)
+    f = -q @ h
+    eye = np.eye(beads)
+    lap = 2 * eye - np.roll(eye, 1, 0) - np.roll(eye, -1, 0)
+    spring = (beads * temperature * units.kB / units.hbar)**2 * np.diag(np.repeat(masses, 3))
+    ring = (np.kron(eye, h) + np.kron(lap, spring)) / beads
+    effective = ring[:6, :6] - ring[:6, 6:] @ np.linalg.solve(ring[6:, 6:], ring[6:, :6])
+    expected = -q[..., replica, :] @ effective
+    shape = (2, 4, beads, 2, 3)
+    result = harmonic_replica_force(q.reshape(shape), f.reshape(shape), masses, temperature, h, replica)
+    np.testing.assert_allclose(result, expected.reshape(2, 4, 2, 3), atol=2e-12)
+
+
+def test_mode_weights_flat_unstable_and_low_temperature_limits():
+    q = np.random.default_rng(43).normal(size=(8, 1, 3))
+    f = np.sin(q)
+    h = np.diag([0., -1., 10.])
+    result = harmonic_replica_force(q, f, [2.], 1e-9, h, 4)
+    np.testing.assert_allclose(result[:, :2], f.mean(0)[:, :2])
+    np.testing.assert_allclose(result[:, 2], f[4, :, 2] / len(q))
+    for bad in [np.ones(3), np.eye(4), np.tril(np.ones((3, 3))), np.full((3, 3), np.nan)]:
+        with pytest.raises(ValueError, match="hessian"):
+            harmonic_replica_force(q, f, [2.], 300, bad)

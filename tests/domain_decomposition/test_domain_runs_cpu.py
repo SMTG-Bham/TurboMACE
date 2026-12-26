@@ -386,6 +386,7 @@ def _ensembles():
         "mtk": NPT(NoseHooverChain(50.0), MTK(pressure=1.0, tau=200.0)),
         "gle": NVT(GLE([[0.1, 0.05], [-0.05, 0.2]], np.diag([300.0, 400.0]), 300.0)),
         "adqtb": NVT(AdaptiveQTB()),
+        "element_adqtb": NVT(AdaptiveQTB(segment=8, group_by="element")),
     }
 
 

@@ -7,7 +7,6 @@ from ase import Atoms
 from ase.build import bulk, molecule
 
 from turbomace import load, next_graph_version
-from turbomace.export.mace_export import export_model
 from turbomace.neighbors import batched_neighbor_list, metal_neighbor_list
 from support.devices import requires_metal
 
@@ -22,9 +21,11 @@ R_MAX = 4.5
 
 @pytest.fixture(scope="module")
 def tm():
-    from support.helpers import make_model
+    from support.model_cases import variant_export
 
-    return load(export_model(make_model(r_max=R_MAX)), device="metal", precision="fp32")
+    model = load(variant_export("residual"), device="metal", precision="fp32")
+    assert model.r_max == R_MAX
+    return model
 
 
 def _structures():

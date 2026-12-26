@@ -8,7 +8,11 @@ turbomace.pimd.coarse_graining
 
 .. currentmodule:: turbomace.pimd.coarse_graining
 
+.. autofunction:: conditional_paths
+
 .. autofunction:: replica_mean_force
+
+.. autofunction:: harmonic_replica_force
 
 .. autofunction:: fit_replica_weights
 

@@ -8,11 +8,9 @@ import pytest
 from ase.build import bulk
 
 from support.devices import requires_metal
-from support.helpers import make_model
-from support.model_cases import VARIANTS, check, engine_on_oracle_graph
+from support.model_cases import check, engine_on_oracle_graph, variant_export
 from support.tolerances import FP32_CONTRACT
 from turbomace import TurboMACEWarning, load, next_graph_version
-from turbomace.export.mace_export import export_model
 
 torch = pytest.importorskip("torch")
 mps = pytest.mark.skipif(not torch.backends.mps.is_available(), reason="needs torch MPS")
@@ -72,7 +70,7 @@ def test_metal_release_workspace_same_bits(name, kw, replay, variant_cases, monk
 def test_metal_release_workspace_keeps_owned_graph():
     """An engine-owned graph (the GPU cell-list search of ``compute``) survives a release: the next call on it gives
     the same bits."""
-    tm = load(export_model(make_model(**VARIANTS["residual"])), device="metal", precision="fp32")
+    tm = load(variant_export("residual"), device="metal", precision="fp32")
     at = bulk("C", "diamond", a=3.57, cubic=True) * (3, 3, 3)
     at.rattle(0.05, seed=3)
     a = tm.compute(at, forces=True, stress=True)
