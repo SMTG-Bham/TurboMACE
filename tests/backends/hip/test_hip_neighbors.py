@@ -77,3 +77,17 @@ def test_cutoff_and_invalid_geometry_recovery(rocm_search):
         run()
     index[1] = 0
     assert run().shape == (2, 2)
+
+
+@pytest.mark.parametrize("mode", ["resident", "rebuild", "reuse"])
+def test_measured_search_and_rebuild_counts(rocm_search, mode):
+    from argparse import Namespace
+    from bench.hip_neighbors import benchmark
+
+    torch, _ = rocm_search
+    args = Namespace(device=torch.cuda.current_device(), backend="hip", mode=mode,
+                     repeat=2, cutoff=5.0, samples=3)
+    report = benchmark(args)
+    assert report["timed_searches"] == (0 if mode == "reuse" else args.samples)
+    assert min(report["verified_edge_counts"]) > 0
+    assert report["torch_device_bytes"]["peak_increase"] >= 0

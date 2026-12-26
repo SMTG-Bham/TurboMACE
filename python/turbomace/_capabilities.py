@@ -164,8 +164,8 @@ FEATURES = (
     dict(id="device_neighbors", group="engine", label="Neighbour list and graph built on the device", cells=dict(
         cpu=_c("n/a", "host lists"),
         cuda=_c("yes", "`batched_neighbor_list`"),
-        hip=_c("partial", "host neighbour search. Experimental hipCUB graph construction uses `TM_HIP_DEVICE_GRAPH_EDGES=1`",
-               _src("python/turbomace/ase.py", "HIP models use host neighbour lists")),
+        hip=_c("partial", "experimental ROCm `hip_neighbor_list` and hipCUB graph construction with `TM_HIP_DEVICE_GRAPH_EDGES=1`",
+               _src("python/turbomace/neighbors.py", "def hip_neighbor_list(")),
         metal=_c("partial", "GPU cell-list search (`prepare_graph_search`) for the drivers; `compute(atoms)` "
                             "builds on the host"))),
     dict(id="tiling", group="engine", label="Receiver tiling and tile budgets", cells=dict(

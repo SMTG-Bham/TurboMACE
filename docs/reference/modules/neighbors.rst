@@ -26,6 +26,8 @@ Neighbour-list backends
 
 .. autofunction:: cuda_neighbor_list
 
+.. autofunction:: hip_neighbor_list
+
 .. autofunction:: metal_neighbor_list
 
 .. autofunction:: torchsim_neighbor_list

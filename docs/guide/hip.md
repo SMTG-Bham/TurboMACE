@@ -14,7 +14,7 @@ out = model.compute(atoms, node_energy=True)
 print(out["energy"], out["forces"].shape)
 ```
 
-Host calls build neighbour lists on CPU and finish device work before returning. Geometry and outputs are float64 at both feature precisions. `max_atoms` bounds batches of independent structures. A typed allocation failure can trigger a smaller batch. An individual structure must still fit.
+By default, host calls build neighbour lists on CPU and finish device work before returning. Geometry and outputs are float64 at both feature precisions. `max_atoms` bounds batches of independent structures. A typed allocation failure can trigger a smaller batch. An individual structure must still fit.
 
 The ASE calculator, host-driven ASE MD and optimisation, [Vibrations, phonons and thermochemistry](vibrations.md) and [Split independent structures across GPUs](multi-gpu.md) inference can use this route. An explicit D2, D3 or D4 correction runs on the host. TurboMACE's native MD, relaxation and PIMD drivers, torch-sim, LAMMPS and domain decomposition have no HIP path. See [Capability matrix](../reference/capabilities.md) for model coverage.
 
@@ -67,6 +67,59 @@ out = model.compute_torch(*inputs, g.n_systems, version=version, check_geometry=
 Geometry is float64 and indices are int32. Increment the version when species, system assignments, edges or image indices change. When using integer image shifts, supply current cells as well. `prepare_graph` can retain the topology across calls. Position derivatives use `torch_op.energy`. Resident calls exclude host dispersion.
 
 Calls enqueue on the current PyTorch stream. Order external producers and consumers with events or `wait_stream`. Warm, untiled calls with cached topology and `check_geometry=False` can enqueue asynchronously. Graph preparation, feature checks and geometry checks may synchronize. Use `model.engine.check_geometry()` to check the last call. Serialize calls sharing a model.
+
+## Try the ROCm cell-list search
+
+A compatible ROCm PyTorch installation and the optional HIP extension are
+required. PyTorch uses the device name `cuda` for AMD tensors.
+For ASE, pass `neighbor_backend="hip"` to the calculator. It searches on
+the model's card and copies the list back for the existing host skin cache.
+The skin, species, cell and periodicity checks still decide when to rebuild.
+
+```python
+from turbomace.ase import TurboMACECalculator
+from turbomace.neighbors import hip_neighbor_list
+
+atoms.calc = TurboMACECalculator(model, neighbor_backend="hip", skin=0.5)
+mapping, edge_system, image = hip_neighbor_list(positions, cell, pbc, cutoff, system)
+```
+
+The tensor API runs on the current stream of the positions' device.
+It builds a small table of cell frames and bin counts on the host.
+ROCm PyTorch stably sorts atom indices within the bin grid. Device
+kernels count and fill pairs in deterministic order, including for mixed
+periodicity and triclinic cells. A host read checks errors and sizes the
+outputs. The final fill runs asynchronously. Order any other stream after
+the calling stream before reading the result.
+
+`batched_neighbor_list(..., compact=True, cells=storage)` retains the
+device table, offsets, order, image wraps and coordinates in the caller's
+dictionary. The counts-only path remains unavailable. To qualify the search,
+run `python -m pytest -m hip tests/backends/hip/test_hip_neighbors.py` on
+both wave sizes. The host simulation checks geometry and edge ordering
+with a serial prefix sum. GPU ordering and performance remain unqualified.
+
+Measure each mode in a fresh process on an idle card. Use identical
+thread and affinity settings for the host baseline.
+
+```bash
+python -m bench.hip_neighbors --mode resident --output resident.json
+for mode in rebuild reuse; do
+  python -m bench.hip_neighbors --mode "$mode" --output "hip-$mode.json"
+  python -m bench.hip_neighbors --mode "$mode" --backend native --output "host-$mode.json"
+done
+```
+
+The resident case starts from GPU positions and returns GPU indices.
+The two ASE cases move a pair of Si atoms in opposite directions with a
+0.5 Å skin. The benchmark checks every rebuild decision and compares
+both frames' directed in-cutoff edges and periodic images to native search
+after measurement. It records cold, warm-up and synchronized sample times,
+atoms per second, process peak RSS and PyTorch device allocator readings.
+`peak_increase` is the allocator high-water mark above live allocations at
+the start of the timed block, including returned tensors. Other allocators
+and driver workspaces need a separate device profiler. RSS includes setup
+and excludes the subsequent reference run.
 
 ## Build graph indices on the device
 
