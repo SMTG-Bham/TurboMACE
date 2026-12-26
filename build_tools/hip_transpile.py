@@ -323,6 +323,21 @@ template <class Impl> void CudaEngineT<Impl>::set_host_offload(int mode) {""")
                       "  E.keep_mode = -1; E.lazy_mode = 0; E.narrow_keep = 0;\n"
                       "  E.recompute_inputs = false; E.regrow_tiles = false; E.grow_tiles = false;\n"
                       "  E.node_virial = 1;  // graph-sized geometry/virials; later HIP qualifications\n")
+        # The generated receiver owns full edge rows only. Re-evaluate the
+        # budget before each call and release excess capacity after a shrink.
+        source = once(source, "!(E.active_tile_rows && grads && conv_whole_all(E)) && E.choose_ghbuf(N, Ne, grads)",
+                      "hip_detail::plan_conv_buffer<fp>(E, N, Ne, grads)")
+        source = once(source, "E.gh_edge.n < gh_n", "E.gh_edge.n != gh_n")
+        source = once(source, """    if (E.gh_active && !E.gh_edge.p) {
+      try {
+        E.gh_edge.ensure_exact(gh_n);
+      } catch (const std::exception&) {  // no room after all: the sender kernels, as without the buffer
+        (void)cudaGetLastError();""", """    if (E.gh_active && !E.gh_edge.p) {
+      hip_detail::rtc::check_prior_error();
+      try {
+        E.gh_edge.ensure_exact(gh_n);
+      } catch (const hip_detail::OutOfMemory&) {
+        ++E.hip_gh_refusals;""")
         source = once(source, "  if (E.geo_tiled) {  // geometry per tile only",
                       "  E.vir_per_sys = false;  // clear the last mode on energy-only calls\n"
                       "  if (E.geo_tiled) {  // geometry per tile only")
@@ -349,6 +364,12 @@ template <class Impl> void CudaEngineT<Impl>::set_host_offload(int mode) {""")
                       '  m["rtc_add_memory_hits"] = E.rtc_add_context ? E.rtc_add_context->memory_hits.load() : 0;\n'
                       '  m["rtc_add_launches"] = E.rtc_add_context ? E.rtc_add_context->launches.load() : 0;\n'
                       '  m["rtc_add_fallbacks"] = E.rtc_add_context ? E.rtc_add_context->fallbacks.load() : 0;\n'
+                      '  E.rtc_conv_buffer.report(m, "rtc_conv_buffer");\n'
+                      '  m["hip_conv_buffer_parts"] = E.hip_conv_buffer_parts;\n'
+                      '  m["hip_gh_gathers"] = E.hip_gh_gathers;\n'
+                      '  m["hip_gh_refusals"] = E.hip_gh_refusals;\n'
+                      '  m["hip_gh_budget"] = E.hip_gh_budget;\n'
+                      '  m["hip_gh_cols"] = E.gh_cols;\n'
                       '  E.rtc_conv_recv.report(m, "rtc_conv_recv");\n'
                       '  m["hip_conv_recv_generic"] = E.hip_conv_recv_generic;\n'
                       '  m["hip_conv_recv_parts"] = E.hip_conv_recv_parts;\n'
@@ -534,7 +555,8 @@ template <class Impl> void CudaEngineT<Impl>::set_host_offload(int mode) {""")
                       "  void abort_compute(cudaStream_t user) noexcept {\n    hip_graph_abort();\n")
         source = once(source, "  ~CudaEngineImpl() {\n", "  ~CudaEngineImpl() {\n    hip_graph_abort();\n")
         source = once(source, "  std::vector<std::unique_ptr<COp>> ops;", """  std::shared_ptr<hip_detail::rtc::AddContext> rtc_add_context;
-  hip_detail::rtc::Family rtc_conv_fwd, rtc_conv_recv;
+  hip_detail::rtc::Family rtc_conv_fwd, rtc_conv_recv, rtc_conv_buffer;
+  int64_t hip_gh_budget = 0, hip_gh_gathers = 0, hip_gh_refusals = 0, hip_conv_buffer_parts = 0;
   int64_t hip_conv_fwd_generic = 0, hip_conv_recv_generic = 0;
   int64_t hip_conv_fwd_parts = 0, hip_conv_recv_parts = 0;
   hip_detail::rtc::Family rtc_symcon;

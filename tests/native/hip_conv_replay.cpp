@@ -110,6 +110,8 @@ int main() {
     for (int mode=0; mode<(materialised ? 3 : 1); ++mode) {
       std::vector<fp> gy(E*Y,.25), gw(E*W,.125), gr(E,-.25);
       auto ry = gy, rw = gw, rr = gr;
+      std::vector<fp> edge(E*3*C), ref_edge(edge);
+      auto by = gy, bw = gw, br = gr;
       ws.dWm = materialised && mode == 0 ? dw.data() : nullptr;
       ws.gWm = mode ? gw.data() : nullptr;
       ws.ovw = mode == 2;
@@ -129,6 +131,8 @@ int main() {
           fp g=go[3*n*C+u], h=go[(3*n+1)*C+u];
           fp w0=coeff(u,false), w1=coeff(u+C,false);
           fp q0=((.5*v-.25*t)*a+.75*t*b)*g, q1=v*a*g+.5*t*b*h;
+          ref_edge[3*e*C+u] = ((.5*v-.25*t)*w0+v*w1)*g;
+          ref_edge[(3*e+1)*C+u] = t*(.75*w0*g+.5*w1*h);
           ry[Y*e] += (.5*w0+w1)*a*g;
           ry[Y*e+1] += w0*(-.25*a+.75*b)*g+.5*w1*b*h;
           if (mode) {
@@ -143,6 +147,12 @@ int main() {
                      x.data(),go.data(),gy.data(),gr.data());
       },64);
       assert(gy == ry && gw == rw && gr == rr);
+      if (mode) ws.gWm = bw.data();
+      launch(N*groups, [&] {
+        run_buffered(N,NH,sp,ws,rows,sender,species,species,distance,y.data(),groups,
+                     x.data(),go.data(),by.data(),br.data(),edge.data());
+      },64);
+      assert(gy == by && gw == bw && gr == br && edge == ref_edge);
     }
   }
 }

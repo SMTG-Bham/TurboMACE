@@ -34,6 +34,8 @@ def emitter(tmp_path_factory):
 def test_hip_convolution_partitions(emitter, tmp_path, precision, channels):
     compiler, program = emitter
     source = subprocess.check_output([program, precision, str(channels)], text=True, timeout=10)
+    source, *buffered = source.split("// buffered\n")
+    assert len(buffered) == 2
     forward, *receivers = source.split("// receiver\n")
     assert len(receivers) == 2
     parts = forward.split("// part\n")[1:]
@@ -54,6 +56,11 @@ def test_hip_convolution_partitions(emitter, tmp_path, precision, channels):
         code.append(part[len(header):].replace("tm_conv_recv(", f"receiver_{i}("))
     code.append("template<class... Args> void run_receiver(Args... args) {\n"
                 "  receiver_0(args...); __syncthreads(); receiver_1(args...);\n}")
+    for i, part in enumerate(buffered):
+        assert part.startswith(header) and "edge_grad[" in part
+        code.append(part[len(header):].replace("tm_conv_recv(", f"buffered_{i}("))
+    code.append("template<class... Args> void run_buffered(Args... args) {\n"
+                "  buffered_0(args...); __syncthreads(); buffered_1(args...);\n}")
     (tmp_path / "kernels.inc").write_text("\n".join(code))
     replay = tmp_path / "replay"
     subprocess.run([compiler, "-std=c++20", "-pthread", "-I", str(tmp_path), f"-DTEST_CHANNELS={channels}",

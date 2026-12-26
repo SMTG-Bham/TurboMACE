@@ -1,4 +1,5 @@
 #pragma once
+#include "hip_conv_buffer.hpp"
 #include "hip_conv_receiver.hpp"
 #include "hip_rtc_program.hpp"
 
@@ -9,7 +10,7 @@ inline bool conv_recv_enabled() { return enabled("TM_HIP_RTC_CONV_RECV"); }
 
 class ConvKernels {
   using Kernels = std::vector<std::unique_ptr<PreparedKernel>>;
-  Kernels forward_, receiver_;
+  Kernels forward_, receiver_, buffered_;
   bool tried_fwd_ = false, tried_recv_ = false;
   int ny_ = 0;
   unsigned threads_ = 0, slabs_ = 0;
@@ -43,7 +44,7 @@ class ConvKernels {
   void prepare(Engine& E, const Op& op, const char* math, conv::Layout layout) {
     prepare_forward<Real>(E, op, math, layout);
     if (tried_recv_ || !conv_recv_enabled()) return;
-    E.rtc_conv_recv.prepare(E, "convolution receiver", [&](ProgramContext& context) {
+    auto prepare_variant = [&](ProgramContext& context, bool buffered) {
       conv::validate(op.host);
       ny_ = int(E.val(op.in[1]).cols);
       // The larger fp64 program spills on gfx1100. Keep each weight
@@ -53,22 +54,33 @@ class ConvKernels {
       const auto parts = conv::receiver_parts(op.host, terms);
       Kernels staged;
       for (auto [first, last] : parts) {
-        auto src = conv::receiver<Real>(op.host, ny_, math, layout, first, last);
+        auto src = conv::receiver<Real>(op.host, ny_, math, layout, first, last, buffered);
         if (src.size() > (size_t(1) << 20)) throw std::invalid_argument("HIPRTC receiver source exceeds 1 MiB");
         Request request{std::move(src), "tm_conv_recv.hip", context.target,
                         sizeof(Real) == 4 ? "fp32" : "fp64", {}, context.runtime};
         staged.push_back(std::make_unique<PreparedKernel>(context, E.device, std::move(request), "tm_conv_recv"));
       }
-      receiver_ = std::move(staged);
+      return staged;
+    };
+    E.rtc_conv_recv.prepare(E, "convolution receiver", [&](ProgramContext& context) {
+      receiver_ = prepare_variant(context, false);
       E.hip_conv_recv_parts += int64_t(receiver_.size());
     });
+    if (!receiver_.empty() && enabled("TM_HIP_CONV_GHBUF") && E.val(op.in[0]).needs_grad) {
+      E.rtc_conv_buffer.prepare(E, "buffered convolution", [&](ProgramContext& context) {
+        E.hip_gh_budget = conv_buffer_budget(std::getenv("TM_HIP_CONV_GHBUF_BYTES"));
+        buffered_ = prepare_variant(context, true);
+        E.gh_cols = std::max(E.gh_cols, int64_t(op.c.in_dim));
+        E.hip_conv_buffer_parts += int64_t(buffered_.size());
+      });
+    }
     tried_recv_ = true;
   }
 
   bool has_receiver() const { return !receiver_.empty(); }
 
   template <class Engine, class Op, class Input, class Spline, class Weights>
-  bool receiver(Engine& E, Op& op, Input hi, Spline sp, Weights ws, int splits) {
+  bool receiver(Engine& E, Op& op, Input hi, Spline sp, Weights ws, int splits, bool& gather) {
     if (receiver_.empty()) return false;
     check_prior_error();
     int64_t n = E.gv.N;
@@ -78,10 +90,23 @@ class ConvKernels {
     if (y.cols != ny_ || op.gen_rthreads != 32 || n <= 0 ||
         uint64_t(n) > UINT32_MAX / threads / unsigned(groups)) return false;
     auto rows = E.gv.rows();
+    const bool buffered = !buffered_.empty() && E.gh_active && E.gh_edge.p && E.gv.E == E.gh_rows &&
+        E.gv.n0 == 0 && E.gv.NH == n && E.gv.n_snd > 0 && E.gv.send_base == 0 &&
+        E.chunks.empty() && E.val(op.in[0]).needs_grad && op.c.in_dim <= E.gh_cols;
+    if (buffered) {
+      // Rows excluded by the cutoff or the active skin still exist in the
+      // transpose. They must contribute zero on every invocation.
+      const size_t count = size_t(E.gv.E) * size_t(op.c.in_dim);
+      if (E.gh_edge.n < count) throw std::logic_error("HIP gradient buffer underallocated");
+      check_hip(hipMemsetAsync(E.gh_edge.p, 0, count * sizeof(*E.gh_edge.p), E.stream), "zero edge gradients");
+    }
     void* args[] = {&n, &hi.NH, &sp, &ws, &rows, &hi.snd, &hi.sp, &E.gv.species.p,
-                    &E.gv.r.p, &y.data.p, &groups, &hi.H, &E.val(op.out).grad.p, &y.grad.p, &E.val(E.r_id).grad.p};
-    for (auto& kernel : receiver_)
-      kernel->launch(*E.rtc_conv_recv.context, unsigned(n * groups), threads, args, E.stream);
+                    &E.gv.r.p, &y.data.p, &groups, &hi.H, &E.val(op.out).grad.p, &y.grad.p, &E.val(E.r_id).grad.p,
+                    &E.gh_edge.p};
+    auto& family = buffered ? E.rtc_conv_buffer : E.rtc_conv_recv;
+    for (auto& kernel : buffered ? buffered_ : receiver_)
+      kernel->launch(*family.context, unsigned(n * groups), threads, args, E.stream);
+    gather = buffered;
     return true;
   }
 

@@ -94,7 +94,7 @@ def _conv(source: str) -> str:
     kernels = _replace(kernels, _span(kernels, "// TM_HALO_OVERLAP: sender ids", "// Sender pass from the per-edge"), "")
     kernels = _replace(kernels, _span(kernels, "// Sender pass from the per-edge", "__device__ __forceinline__ void conv_stage_T("), "")
     kernels = kernels[kernels.index('#include "cuda_engine_impl.cuh"'):]
-    kernels += '#include "hip_conv_sender.cuh"\n'
+    kernels += '#include "hip_conv_sender.cuh"\n#include "hip_conv_gather.cuh"\n'
     fields = _span(source, "struct CConv : COp {", "  explicit CConv(")
     fields += "  hip_detail::rtc::ConvKernels rtc_conv;\n"
     fields = _replace(fields, _span(fields, "  cuda_detail::DriverModule jit_mod;", "  DBuf<int32_t> comp_ptr"), "")
@@ -135,7 +135,8 @@ def _conv(source: str) -> str:
     recv = _span(backward, "    const int Jp = J >= 8", "#undef TM_RECV") + "#undef TM_RECV\n"
     recv = _replace(recv, "c, spl(E), wsrc(E), E.gv.rows()", "c, spl(E), receiver_weights, E.gv.rows()")
     recv = """    const auto receiver_weights = wsrc(E);
-    if (!rtc_conv.has_receiver() || !rtc_conv.receiver(E, *this, hi, spl(E), receiver_weights, J)) {
+    bool gather = false;
+    if (!rtc_conv.has_receiver() || !rtc_conv.receiver(E, *this, hi, spl(E), receiver_weights, J, gather)) {
       ++E.hip_conv_recv_generic;
 """ + recv + "    }\n"
     sender = _span(backward, "        k_conv_bwd_send_blk<<<", "    }\n  }")
@@ -153,6 +154,12 @@ def _conv(source: str) -> str:
       CudaEngineImpl& e;
       ~Unmark() { e.unmark(); }
     } unmark_send{E};
+    if (gather) {
+      k_conv_gather<<<unsigned(E.gv.n_snd), 128, 0, E.stream>>>(
+          E.gv.NH, E.gv.snodes.p, c, E.gv.send_ptr.p, E.gv.send_edges32.p, E.gv.send_base, E.gh_edge.p, Hv.grad.p);
+      ++E.hip_gh_gathers;
+      return;
+    }
     auto send = [&](int64_t ns, const int32_t* snodes, const int64_t* ptr, const int32_t* edges, int64_t base) {
       if (!ns) return;
       if (const int W = E.hip_sender_width) {

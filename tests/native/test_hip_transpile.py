@@ -420,11 +420,18 @@ def test_hiprtc_convolution_shares_the_weight_view_and_disables_capture(tmp_path
     assert recv.count("wsrc(E)") == 1
     assert recv.index("rtc_conv.receiver") < recv.index("++E.hip_conv_recv_generic") < recv.index("k_conv_bwd_recv<")
     assert "rtc_conv.prepare<fp>" in conv and "RadialOp::kSeg" in conv
+    assert conv.index("bool gather = false;") < conv.index("if (gather)") < conv.index("k_conv_gather<<<")
+    assert conv.index("k_conv_gather<<<") < conv.index("auto send =")
     engine = (tmp_path / "hip_engine.hip").read_text()
     assert "!hip_detail::rtc::conv_fwd_enabled() && !E.rtc_conv_fwd.tried" in engine
     assert 'E.rtc_conv_fwd.report(m, "rtc_conv_fwd")' in engine
     assert "!hip_detail::rtc::conv_recv_enabled() && !E.rtc_conv_recv.tried" in engine
     assert 'E.rtc_conv_recv.report(m, "rtc_conv_recv")' in engine
+    assert 'E.rtc_conv_buffer.report(m, "rtc_conv_buffer")' in engine
+    assert "hip_detail::plan_conv_buffer<fp>(E, N, Ne, grads)" in engine
+    allocation = engine.split("if (E.gh_active && !E.gh_edge.p)", 1)[1].split("E.stale_graph()", 1)[0]
+    assert allocation.index("check_prior_error") < allocation.index("try {") < allocation.index("ensure_exact")
+    assert "catch (const hip_detail::OutOfMemory&)" in allocation and "std::exception" not in allocation
     math = (tmp_path / "hip_math.cuh").read_text()
     assert "pair_ab" not in translator.convolution_types(math)
     with pytest.raises(ValueError, match="conditional"):

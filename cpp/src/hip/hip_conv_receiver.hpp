@@ -34,8 +34,33 @@ std::vector<std::pair<int, int>> receiver_parts(const Host& host, size_t budget)
   return result;
 }
 
+// Use the sender's pair order. The value of a pair is the contraction of
+// the spherical harmonics with all coefficients for that (M, m1).
+template <class Real, class Path>
+void input_derivative(std::ostringstream& o, const Path& path, int64_t in, int64_t out,
+                      int64_t width, int ny) {
+  for (int m = 0; m < path.d1; ++m) {
+    if (path.mm_ptr[m] == path.mm_ptr[m+1]) continue;
+    o << "        { fp gh=0;\n";
+    for (int i = path.mm_ptr[m]; i < path.mm_ptr[m+1]; ++i) {
+      int p = path.mm_pairs[i];
+      o << "          { fp contraction=0;\n";
+      for (int j = path.pair_k[p]; j < path.pair_k[p+1]; ++j) {
+        const int y = path.sh_off + path.tm2[j];
+        if (y < 0 || y >= ny) throw std::invalid_argument("invalid HIPRTC pair harmonic");
+        o << "            contraction+=(";
+        constant(o, Real(path.tcg[j]));
+        o << ")*y[" << y << "];\n";
+      }
+      o << "            gh+=contraction*GO[" << index("N",out,"n",path.d2,path.pM[p]) << "]; }\n";
+    }
+    o << "          edge_grad[e*" << width << "LL+" << in << "LL+" << m << "*C+u]+=w*gh; }\n";
+  }
+}
+
 template <class Real, class Host>
-std::string receiver(const Host& host, int ny, const char* math, Layout layout, int first, int last) {
+std::string receiver(const Host& host, int ny, const char* math, Layout layout, int first, int last,
+                     bool buffered = false) {
   if (first < 0 || first >= last || last > int(host.ins.size()) || ny < 1 || ny > 64)
     throw std::invalid_argument("invalid HIPRTC receiver range");
   std::ostringstream o;
@@ -47,8 +72,8 @@ std::string receiver(const Host& host, int ny, const char* math, Layout layout, 
 extern "C" __global__ __launch_bounds__(64) void tm_conv_recv(
     long long N, long long NH, Spline sp, Weights ws, RowRange rows,
     const int* snd, const int* species, const int* species_r, const double* r,
-    const fp* Y, int groups, const fp* H, const fp* GO, fp* gY, fp* gr) {
-)RTC";
+    const fp* Y, int groups, const fp* H, const fp* GO, fp* gY, fp* gr)RTC"
+    << (buffered ? ", fp* edge_grad" : "") << ") {\n";
   o << "  constexpr int C=" << host.C << ", NY=" << ny << ";\n"
     << R"RTC(  const long long n=blockIdx.x/groups;
   const int lane=threadIdx.x&31, index=2*(blockIdx.x%groups)+(threadIdx.x>>5);
@@ -97,8 +122,9 @@ extern "C" __global__ __launch_bounds__(64) void tm_conv_recv(
           else ws.gWm[wc]+=gw;
         }
         if (!ws.Wm || ws.dWm) radial+=gw*dw;
-      }
 )RTC";
+    if (buffered) input_derivative<Real>(o, path, in, out, host.ir_in.dim, ny);
+    o << "      }\n";
   }
   o << "    }\n";
   // Mirror the generic receiver's logical-32 reduction, including the

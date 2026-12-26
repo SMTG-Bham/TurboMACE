@@ -139,6 +139,7 @@ def test_generated_convolution_modes(hip_native, variant_cases, monkeypatch, tmp
     program, _ = variant_cases("residual")[0]
     monkeypatch.setenv("TM_HIP_RTC_CACHE", str(tmp_path / "cache"))
     monkeypatch.setenv("TM_JIT", "1")
+    monkeypatch.setenv("TM_HIP_CONV_GHBUF", "0")
     structures = sample_structures()
     reference = []
     for fwd, recv in ((False, False), (True, False), (False, True), (True, True)):
@@ -161,6 +162,52 @@ def test_generated_convolution_modes(hip_native, variant_cases, monkeypatch, tmp
             assert (stats[f"rtc_conv_{stage}_launches"] > 0) == enabled
             assert (stats[f"hip_conv_{stage}_generic"] == 0) == enabled
             assert (stats[f"hip_conv_{stage}_parts"] > 0) == enabled
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+@pytest.mark.parametrize("variant,radial", [("residual", "spline"), ("residual", "exact"), ("att", "exact")])
+def test_buffered_convolution_gradients(hip_native, variant_cases, monkeypatch, tmp_path,
+                                        precision, variant, radial):
+    from support.helpers import sample_structures
+    from turbomace import load
+
+    if not os.environ.get("TM_HIP_RTC_LIBRARY"):
+        pytest.skip("set an absolute TM_HIP_RTC_LIBRARY for buffered receivers")
+    program, _ = variant_cases(variant)[0]
+    monkeypatch.setenv("TM_HIP_RTC_CACHE", str(tmp_path / "cache"))
+    monkeypatch.setenv("TM_HIP_RTC_CONV_RECV", "1")
+    monkeypatch.setenv("TM_JIT", "1")
+    structures = sample_structures()
+    reference = []
+    for mode in ("recompute", "buffer", "pressure"):
+        monkeypatch.setenv("TM_HIP_CONV_GHBUF", "0" if mode == "recompute" else "1")
+        monkeypatch.setenv("TM_HIP_CONV_GHBUF_BYTES", "1" if mode == "pressure" else str(1 << 28))
+        model = load(program, device="hip", precision=precision, radial=radial)
+        for i, atoms in enumerate((structures, structures[:1], structures)):
+            before = model.engine.memory_report()
+            actual = model.compute(atoms, node_energy=True)
+            stats = model.engine.memory_report()
+            assert stats["rtc_conv_recv_fallbacks"] == stats["rtc_conv_buffer_fallbacks"] == 0
+            assert stats["hip_conv_recv_generic"] == 0
+            gathered = stats["hip_gh_gathers"] - before["hip_gh_gathers"]
+            if mode == "buffer":
+                assert gathered > 0
+                assert 0 < stats["conv_gh_edge"] <= stats["hip_gh_budget"]
+                assert stats["rtc_conv_buffer_launches"] > before["rtc_conv_buffer_launches"]
+            else:
+                assert stats["conv_gh_edge"] == 0 and gathered == 0
+                assert stats["rtc_conv_recv_launches"] > before["rtc_conv_recv_launches"]
+            if mode == "pressure":
+                assert stats["hip_gh_refusals"] > before["hip_gh_refusals"]
+            if mode == "recompute":
+                reference.append(actual)
+            repeat = model.compute(atoms, node_energy=True)
+            for key, values in actual.items():
+                np.testing.assert_array_equal(values, repeat[key])
+                tolerance = 1e-9 if precision == "fp64" else 2e-5
+                np.testing.assert_allclose(values, reference[i][key], rtol=tolerance, atol=tolerance)
+        model.engine.release_workspace()
+        assert model.engine.memory_report()["conv_gh_edge"] == 0
 
 
 @pytest.mark.parametrize("cause", ["missing_compiler", "part_limits"])
@@ -328,7 +375,8 @@ def test_all_variants_against_cpu_and_oracle(hip_native, variant_cases, precisio
                 assert stats["hip_conv_fwd_generic"] == 0
             if os.environ.get("TM_HIP_RTC_CONV_RECV") == "1":
                 stats = model.engine.memory_report()
-                assert stats["rtc_conv_recv_launches"] > 0 and stats["rtc_conv_recv_fallbacks"] == 0
+                assert stats["rtc_conv_recv_launches"] + stats["rtc_conv_buffer_launches"] > 0
+                assert stats["rtc_conv_recv_fallbacks"] == stats["rtc_conv_buffer_fallbacks"] == 0
                 assert stats["hip_conv_recv_generic"] == 0
             if os.environ.get("TM_HIP_RTC_SYMCON") == "1":
                 stats = model.engine.memory_report()

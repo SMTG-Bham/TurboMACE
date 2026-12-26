@@ -25,11 +25,13 @@ struct Host {
     a.M = {0,0,0}; a.m1 = {0,0,1}; a.m2 = a.tm2 = {0,1,1};
     a.cg = a.tcg = {.5,-.25,.75};
     a.pM = {0,0}; a.pm1 = {0,1}; a.pair_k = {0,2,3};
+    a.mm_ptr = {0,1,2,2}; a.mm_pairs = {0,1};
     a.grp_M = {0}; a.grp_p = {0,2};
     auto& b = ins[1];
     b.w_off = C;
     b.M = b.pM = {0,1}; b.m1 = b.pm1 = {0,1}; b.m2 = b.tm2 = {0,1};
     b.cg = b.tcg = {1.,.5}; b.pair_k = {0,1,2};
+    b.mm_ptr = {0,1,2,2}; b.mm_pairs = {0,1};
     b.grp_M = {0,1}; b.grp_p = {0,1,2};
   }
 };
@@ -58,6 +60,8 @@ template <class Real> void emit(int c) {
   assert(pieces.size() == 2);
   for (auto [a,b] : pieces)
     std::cout << "// receiver\n" << src::receiver<Real>(h,4,math,layout,a,b);
+  for (auto [a,b] : pieces)
+    std::cout << "// buffered\n" << src::receiver<Real>(h,4,math,layout,a,b,true);
   bool rejected = false;
   try { (void)src::forward(h,p,math,layout,1,4); }
   catch (const std::invalid_argument&) { rejected = true; }
