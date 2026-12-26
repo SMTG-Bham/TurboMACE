@@ -41,3 +41,33 @@ def arguments(tmp_path, *extra):
 def test_reject_invalid_reference_beads(tmp_path, beads):
     with pytest.raises(ValueError, match="distinct positive"):
         qtb.run(arguments(tmp_path, "--reference-beads", *beads))
+
+
+def test_oxygen_contacts_count_each_bead_and_wrap_images():
+    cell = np.diag([6., 6., 6.])
+    frame = np.array([[0.1, 0., 0.], [5.1, 0., 0.], [0.1, 1., 0.],
+                      [3.1, 0., 0.], [3.1, -1., 0.], [3.1, 1., 0.]])
+    frames = np.tile(frame, (2, 3, 1, 1))
+    steps = np.array([8, 16])
+    row = qtb.oxygen_contacts(frames[:, 0], steps, cell)
+    assert row["slices"] == 2 and row["first_step"] is None
+    assert row["longest_parent_OH_A"] == pytest.approx(1.)
+    frames[1, 0, 1] = [3.2, 0., 0.]
+    frames[1, 1, 1:3] = [3.2, 0., 0.]
+    for c in (cell, cell + np.array([[0., 0., 0.], [.5, 0., 0.], [0., 0., 0.]])):
+        got = qtb.oxygen_contacts(frames, steps, c)
+        assert got["first_step"] == 16 and got["steps_affected"] == 1
+        assert got["last_step_max"] == got["max_in_one_slice"] == 2
+        assert got["hydrogen_observations"] == 24 and got["nearer_other_oxygen"] == 3
+        assert got["longest_parent_OH_A"] == pytest.approx(2.9)
+    frames[0, 0, 0, 0] = np.nan
+    with pytest.raises(ValueError, match="nonfinite"):
+        qtb.oxygen_contacts(frames, steps, cell)
+
+
+def test_half_means_exclude_middle_but_full_estimate_keeps_it():
+    energy, info = qtb.energy_summary(np.array([1., 3., 20., 7., 9.]))
+    assert energy[0] == 8.
+    assert info["first_half_eV"] == 2 and info["last_half_eV"] == 8
+    assert info["frames_per_half"] == 2 and info["change_eV"] == 6
+    assert 0 < info["effective_samples"] <= 5

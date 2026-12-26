@@ -56,6 +56,55 @@ def _select(records, steps, keep):
     return records[i]
 
 
+def oxygen_contacts(frames, steps, cell):
+    """Check O,H,H neighbours per saved configuration, separately for each PIMD bead."""
+    import numpy as np
+    from ase.geometry import find_mic
+
+    if not np.isfinite(frames).all():
+        raise ValueError("nonfinite water trajectory")
+    snapshots = frames.reshape(-1, *frames.shape[-2:])
+    beads = len(snapshots) // len(steps)
+    # Count strict changes only. Each molecule is in its starting O,H,H order.
+    n = frames.shape[-2] // 3
+    parent = np.repeat(np.arange(n), 2)
+    orthogonal = np.array_equal(cell, np.diag(np.diag(cell)))
+    side = np.diag(cell)
+    counts = []
+    longest = 0.
+    # Bound temporary storage even when the trajectory contains many beads.
+    chunk = max(1, 65536 // (n * n))
+    for first in range(0, len(snapshots), chunk):
+        xyz = snapshots[first:first + chunk].reshape(-1, n, 3, 3)
+        h = xyz[:, :, 1:].reshape(len(xyz), 2 * n, 3)
+        v = h[:, :, None] - xyz[:, None, :, 0]
+        if orthogonal:
+            distance = np.linalg.norm(v - side * np.rint(v / side), axis=-1)
+        else:
+            distance = find_mic(v.reshape(-1, 3), cell)[1].reshape(v.shape[:-1])
+        original = distance[:, np.arange(2 * n), parent]
+        longest = max(longest, float(original.max()))
+        counts.extend((distance.min(axis=-1) < original).sum(axis=1))
+    counts = np.asarray(counts).reshape(-1, beads)
+    changed = np.flatnonzero(counts.any(axis=1))
+    return {"slices": int(counts.size), "hydrogen_observations": int(counts.size * 2 * n),
+            "nearer_other_oxygen": int(counts.sum()), "max_in_one_slice": int(counts.max()),
+            "last_step_max": int(counts[-1].max()), "steps_affected": len(changed),
+            "first_step": int(steps[changed[0]]) if len(changed) else None,
+            "longest_parent_OH_A": longest}
+
+
+def energy_summary(values):
+    """Means of equal first and last windows diagnose drift, without treating them as independent."""
+    from turbomace.pimd import mean_and_error
+
+    mean, error, g = mean_and_error(values)
+    half = len(values) // 2
+    first, last = float(values[:half].mean()), float(values[-half:].mean())
+    return [mean, error], {"effective_samples": len(values) / g, "frames_per_half": half,
+                           "first_half_eV": first, "last_half_eV": last, "change_eV": last - first}
+
+
 def run(args):
     import numpy as np
 
@@ -63,7 +112,7 @@ def run(args):
     from examples.pimd._common import water_rdf
     from turbomace import load
     from turbomace.md import AdaptiveQTB, Langevin, MD, NVT, QTB
-    from turbomace.pimd import PILE, mean_and_error, pimd
+    from turbomace.pimd import PILE, pimd
 
     keep = observation_steps(args.steps, args.discard, args.stride)
     if any(p < 1 for p in args.reference_beads) or len(set(args.reference_beads)) != len(args.reference_beads):
@@ -115,9 +164,12 @@ def run(args):
                "rdf_OH": water_rdf(frames, o, h, length, edges).tolist(),
                "rdf_OO": water_rdf(frames, o, o, length, edges).tolist(),
                "rdf_HH": water_rdf(frames, h, h, length, edges).tolist()}
+        row["oxygen_contacts"] = oxygen_contacts(frames, keep, box.cell.array)
+        row["drift_per_molecule"] = {}
         for label, field in zip(("potential", "kinetic"), fields):
-            mean, error, _ = mean_and_error(data[field] / args.molecules)
-            row[label + "_eV_per_molecule"] = [mean, error]
+            energy, stats = energy_summary(data[field] / args.molecules)
+            row[label + "_eV_per_molecule"] = energy
+            row["drift_per_molecule"][label] = stats
         row["wall_vs_langevin"] = elapsed / out["runs"].get("Langevin", row)["wall_s"]
         if "qtb_fdt" in data.dtype.names:
             val = float(data["qtb_fdt"][-1])
