@@ -177,6 +177,38 @@ and both sync settings. Use a different output file for each case. Inspect
 `graph_chunks` and `host_syncs` alongside full-run timing and memory.
 `--require-graph` fails if any run skipped replay or fell back.
 
+### Test fused integrator halves
+
+With a new HIP extension, set `TM_HIP_MD_FUSED=1` to try native integration
+on the captured path (#263). The default stays on ROCm tensor operations.
+For velocity Verlet the first kernel saves a snapshot, advances velocities
+and positions, and checks the skin and previous evaluation. The second
+applies the final half kick. Langevin integration can use pre-drawn noise
+with `noise="torch"`, constant temperature and heat tracking off. Hashed
+noise, mixed centre-of-mass masks and unsupported stages retain the
+corresponding tensor half. Constraints still run eagerly.
+
+The same opt-in enables compatible centre-of-mass reductions and the
+single-system periodic NVE controls, including speed checks and ordinary
+scalar logs up to 32,768 atoms. Stress logging and temperature schedules
+keep the ordinary controls. Set `TM_MD_FUSED=0` to disable the HIP kernels.
+
+```bash
+TM_MD_SYNC=8 TM_HIP_MD_GRAPH=1 TM_HIP_MD_FUSED=1 python -m bench.hip_simulation \
+  --model MODEL.tmace --policy nvt_langevin --fix-com --noise torch \
+  --steps 100 --require-fused --output fused.json
+```
+
+Repeat with `TM_HIP_MD_FUSED=0`, `--require-graph` in place of
+`--require-fused`, and a fresh output path. Compare wall time, atom-steps/s,
+synchronisations, launches and peak memory on the same idle AMD card.
+`--require-fused` requires replay in every run and checks `fused_pre_steps`
+and `fused_post_steps` against the respective replay counts. A rejected
+skin check can skip the second half. Run
+`python -m pytest -m hip tests/backends/hip/test_hip_md_graph.py` to check
+seeded trajectories and logs against tensor controls. Device accuracy,
+determinism and performance still require AMD measurements.
+
 ## Run a torch-sim state on ROCm
 
 Set `TM_HIP_TORCHSIM=1` before loading the experimental adapter. Install

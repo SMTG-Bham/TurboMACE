@@ -288,7 +288,7 @@ def _runtime_metadata(torch, core, device, hip_backend=None):
                                   "chunk_rows": int(os.environ.get("TM_BENCH_HIP_CHUNK_ROWS", "0"))}
         metadata["hip_switches"] = {key: os.environ[key] for key in (
             "TM_HIP_EXPERIMENTAL_GRAPH", "TM_HIP_TORCHSIM", "TM_HIP_POLAR", "TM_HIP_SIMULATION", "TM_HIP_MD_GRAPH",
-            "TM_HIP_RTC_ADD", "TM_HIP_RTC_CACHE",
+            "TM_HIP_MD_FUSED", "TM_HIP_RTC_ADD", "TM_HIP_RTC_CACHE",
             "TM_HIP_RTC_LIBRARY", "TM_BENCH_HIP_REPLAY", "TM_HIP_DEVICE_GRAPH_EDGES",
             "TM_HIP_DEVICE_GRAPH_CHECK", "TM_GRAPH_SCRATCH", "TM_SORTED_OFFSETS") if key in os.environ}
         metadata["hip_extension_sha256"] = _file_hash(hip_backend.__file__)
