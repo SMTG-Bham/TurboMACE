@@ -225,6 +225,61 @@ multi-rank time for speedup. Repeat at both precisions, then compare with the
 base revision on the same idle hardware. `--device cpu` runs the native CPU
 control. AMD scaling, memory limits and numerical validation remain open.
 
+## Run simulations across ROCm ranks
+
+Use the same group, process-to-card mapping and short-range restrictions as
+[domain evaluation](#test-multiple-rocm-ranks). On every rank enable both
+`TM_HIP_DOMAINS=1` and `TM_HIP_SIMULATION=1`. Pass the model path or a loaded
+model on the current card. The existing distributed drivers handle migration,
+skin rebuilds, balancing and optimizer state. Only the optimizer and cell
+combinations already supported by `domains=` are available. GPU validation
+remains open (#265, #266).
+
+For example, after calling `init_from_slurm("gloo", device="hip")` on each
+rank, run the same periodic structure on all ranks as follows.
+
+```python
+from turbomace.md import MD, NVT, Langevin
+from turbomace.relax import LBFGS, ExpCell, Relaxation
+
+relax = Relaxation("model.tmace", device="hip", domains="auto",
+                   optimizer=LBFGS(), cell=ExpCell(), skin=0.5)
+minimum = relax.run(atoms, steps=100)
+minimum.domain.close()
+if minimum.converged:
+    md = MD("model.tmace", device="hip", domains="auto", skin=0.5,
+            ensemble=NVT(Langevin(friction=0.02)), noise="hash", seed=37)
+    run = md.run(minimum.atoms, temperature=300., steps=1000,
+                 checkpoint_dir="shared/md", checkpoint_interval=100)
+    run.domain.close()
+```
+
+Use a shared checkpoint directory and the same ensemble, seed and timestep
+when restarting. Set `steps` to the target step number. When the process count
+changes the driver redistributes checkpoint shards, including per-atom bath
+state, using global IDs. Counter-based noise follows the same IDs after
+migration. For structures above the automatic gathering limit, request
+`gather=True` only if each process can hold the full structure.
+
+Compare complete workflows with the following checks.
+
+```bash
+export TM_HIP_DOMAINS=1 TM_HIP_SIMULATION=1
+python -m pytest -m hip tests/domain_decomposition/test_hip_domain_runs.py
+torchrun --standalone --nproc-per-node=2 -m bench.hip_domains --mode nve --model MODEL.tmace --grid 2 1 1 --reps 4 --steps 20 --output md.json
+torchrun --standalone --nproc-per-node=2 -m bench.hip_domains --mode lbfgs-cell --model MODEL.tmace --grid 2 1 1 --reps 4 --steps 4 --output relax.json
+```
+
+Keep `--reps` fixed while varying `--grid` and the number of ranks for strong
+scaling. Add `--weak` to repeat the base cell by the grid dimensions for
+constant atoms per rank. Compare `--balance 1.1` with the unbalanced control.
+The benchmark also supports `langevin`, `fire` and `lbfgs`. It times complete
+runs including construction, rebuilds and result gathering. Exchange and
+reduction times include waits and overlap the build and evaluation timers.
+The feature exchange is part of communication. Do not sum those timers.
+Check per-rank samples, final imbalance and memory counters alongside
+endpoints, forces and the MD log differences against one device.
+
 ## Try MD and relaxation on ROCm
 
 Install a compatible ROCm PyTorch and rebuild the HIP extension with caller

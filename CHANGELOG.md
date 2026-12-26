@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Route distributed MD and relaxation through opt-in HIP domains. Add checks for cross-grid restart, constraint handling, pressure, convergence and per-rank scaling (#265, #266).
+
 - Add experimental short-range ROCm domain evaluation with bounded, host-staged Gloo exchange, collective setup checks and a fixed-size scaling benchmark. AMD device qualification remains open (#260).
 
 - Expose ordered HIP halo exchange on prepared graphs with owned receiver
