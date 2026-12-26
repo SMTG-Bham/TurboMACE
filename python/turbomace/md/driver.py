@@ -44,7 +44,7 @@ from . import integrators as integ
 from .ensembles import NVE, NVT, as_ensemble
 from .stepper import MDState, MDStepper
 from .schedule import KtSchedule, resolve as resolve_schedule, target_at, warn_unfollowed
-from ._stepgraph import StepGraph, fused_max_atoms, split_blocks
+from ._stepgraph import StepGraph, fused_max_atoms, md_backend, split_blocks
 from .thermostats import Bussi, Langevin
 from .qtb import AdaptiveQTB, BathState, QTB
 from .component import RestartableBath
@@ -191,6 +191,9 @@ class MDStats:
     graph_setup_seconds: float = 0.0  # first begin, including warm-up and failed attempts
     graph_steps: int = 0  # pre-half launches, including later rollback
     graph_undone_steps: int = 0  # individual steps discarded from the snapshot ring
+    graph_post_steps: int = 0  # a failed pre-step check can skip the post half
+    fused_pre_steps: int = 0  # launches in replay, excluding capture and warm-up
+    fused_post_steps: int = 0
 
     @property
     def atom_steps_per_s(self) -> float:
@@ -255,6 +258,7 @@ class _Batch(MDState):
         self.S = S = geometry.S
         self.n_atoms = geometry.n_atoms
         self.species, self.pos = geometry.species, geometry.pos
+        self.md_backend = md_backend(self.pos.device)
         cat = np.concatenate
         t = lambda a, dt=real: torch.as_tensor(np.ascontiguousarray(a), dtype=dt, device=dev)  # noqa: E731
         counts = np.asarray(self.counts, dtype=np.int64)
@@ -371,22 +375,20 @@ class _Batch(MDState):
             self.kt_schedule = _ExchangeTargets(cfg["exchange_index"])
 
     def remove_com_velocity(self):
-        """Subtract each system's centre-of-mass velocity: on CUDA with the sums of the fused step
-        (``_stepgraph.StepGraph``), so eager and fused steps agree bit for bit."""
-        from .. import _core
-
+        """Use the fused step's summation order for eligible eager projections."""
+        core = self.md_backend
         offs = self.segments.offsets
-        if (self.com_mask is not None or offs is None or self.segments.perm is not None or not self.pos.is_cuda
-                or torch.version.hip is not None or self.real != torch.float64 or not hasattr(_core, "md_com")):
+        if (self.com_mask is not None or offs is None or self.segments.perm is not None
+                or self.real != torch.float64 or not hasattr(core, "md_com")):
             return super().remove_com_velocity()
         stream = torch.cuda.current_stream(self.pos.device).cuda_stream
         mass, total, vel = self.mass.data_ptr(), self.total_mass.data_ptr(), self.vel.data_ptr()
         blocks = split_blocks(self)
         if blocks > 1:
             sums = self.vel.new_empty(3 * blocks)
-            _core.md_com_split(self.n_atoms, mass, total, vel, sums.data_ptr(), stream)
+            core.md_com_split(self.n_atoms, mass, total, vel, sums.data_ptr(), stream)
         elif max(self.counts) <= fused_max_atoms(self.pos.device):
-            _core.md_com(self.S, offs.data_ptr(), mass, total, vel, stream)
+            core.md_com(self.S, offs.data_ptr(), mass, total, vel, stream)
         else:
             super().remove_com_velocity()
 
@@ -1192,6 +1194,13 @@ class _BatchedMDRun:
         return True
 
     def run_batch(self, items):
+        # Explicit pointers and PyTorch's current stream must refer to the same HIP device.
+        if self.kind == "hip" and self.dev.type == "cuda":
+            with torch.cuda.device(self.dev):
+                return self._run_batch(items)
+        return self._run_batch(items)
+
+    def _run_batch(self, items):
         steps = self.cfg["steps"]
         log_every = self.cfg["log_interval"]
         sync_max = _sync_interval(self.sync_kind)
@@ -1337,6 +1346,7 @@ class _BatchedMDRun:
                 rng_before_step = b.gen.get_state()
                 gst0 = rng_before_step
                 sg.pre()
+                self.stats.fused_pre_steps += int(sg.fused_pre)
                 self.stats.graph_steps += 1
                 nxt = b.step + 1
                 log_now = nxt % log_every == 0 or nxt == steps
@@ -1368,6 +1378,8 @@ class _BatchedMDRun:
                             b.gen.set_state(gst0)
                         break
                     sg.post()
+                    self.stats.graph_post_steps += 1
+                    self.stats.fused_post_steps += int(sg.fused_post)
                     b.step = nxt
                     self.stats.steps += 1
                     self.stats.atom_steps += b.n_atoms
@@ -1479,6 +1491,7 @@ class _BatchedMDRun:
                         nxt = b.step + 1
                         log_now = nxt % log_every == 0 or nxt == steps
                         sg.pre()
+                        self.stats.fused_pre_steps += int(sg.fused_pre)
                         self.stats.graph_steps += 1
                         if i == k - 1:  # the chunk's one sync
                             self.stats.host_syncs += 1
@@ -1492,6 +1505,8 @@ class _BatchedMDRun:
                         self.evaluate(b, False, b.any_periodic and (log_now or needs_virial), exact=False, probe=False,
                                  out=sg.outputs)
                         sg.post()
+                        self.stats.graph_post_steps += 1
+                        self.stats.fused_post_steps += int(sg.fused_post)
                         b.step = nxt
                         self.stats.steps += 1
                         self.stats.atom_steps += b.n_atoms
@@ -2347,20 +2362,20 @@ def _fast_reason(vmax, dt):
 
 
 def _nve_core(b, cfg, model):
-    """Fused status and log kernels for one ordinary periodic CUDA NVE system."""
-    if (b.S != 1 or b.pos.device.type != "cuda" or torch.version.hip is not None or b.real != torch.float64
+    """Fused status and log kernels for one ordinary periodic NVE system."""
+    if (b.S != 1 or b.pos.device.type != "cuda" or b.real != torch.float64
             or not b.any_periodic or not 0 < b.n_atoms <= 32768 or type(cfg["ensemble"]) is not NVE
             or b.constraints is not None or b.kt_schedule is not None or cfg["log_stress"]
             or cfg.get("hma") is not None or cfg.get("force_dev") or cfg.get("plumed") is not None
             or env_off("TM_MD_FUSED")):
         return None
-    from .. import _core
     from ..model import TurboMACE
 
-    if (type(model) is TurboMACE and hasattr(_core, "md_status")
-            and torch.cuda.get_device_capability(b.pos.device) == (10, 0)):
-        return _core
-    return None
+    if type(model) is not TurboMACE or not hasattr(b.md_backend, "md_status"):
+        return None
+    if torch.version.hip is not None:
+        return b.md_backend if model.is_hip else None
+    return b.md_backend if torch.cuda.get_device_capability(b.pos.device) == (10, 0) else None
 
 
 def _step_status(b, checks):

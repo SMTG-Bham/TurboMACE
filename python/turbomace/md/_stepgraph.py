@@ -19,11 +19,32 @@ static buffers (``TM_STATIC_IO``).
 
 from __future__ import annotations
 
+import os
+
 import torch
 
 from .. import _graphed  # capture(); the step graphs' switch is TM_MD_GRAPH (md.driver._step_graph_on)
 
 _F64 = torch.float64
+
+
+def md_backend(device):
+    """Resolve raw MD entry points once per batch, before any graph capture."""
+    if device.type != "cuda":
+        return None
+    if torch.version.hip is None:
+        from .. import _core
+
+        return _core
+    if os.environ.get("TM_HIP_MD_FUSED") != "1" or not _fused_on():
+        return None
+    from .._hip_backend import check_tensor_runtime, load_backend
+
+    backend = load_backend()
+    if not getattr(backend, "has_experimental_md", False):
+        return None
+    check_tensor_runtime(backend, torch, device.index)
+    return backend
 
 
 class StepGraph:
@@ -90,6 +111,7 @@ class StepGraph:
         self.nl_version = None
         self.pre_g = self.post_g = self.idle_post_g = None
         self.pool = torch.cuda.graph_pool_handle()
+        self.core = b.md_backend
         self._init_fused(b, stepper)
         self._previous_event = None
         self._original_pre = None
@@ -99,23 +121,24 @@ class StepGraph:
     def _init_fused(self, b, stepper):
         """TM_MD_FUSED: the halves as the fused kernels of ``cuda_md.cu`` when the ensemble is plain velocity Verlet
         (optionally with Langevin noise from the batch generator and centre-of-mass removal) on a batch without
-        constraints. A larger single system is split across blocks (Langevin: :func:`split_blocks`, NVE: SM100). The
+        constraints. A larger single system is split across blocks (Langevin: :func:`split_blocks`, NVE: SM100 or opt-in HIP). The
         ordinary pre-step handles at most :func:`fused_max_atoms` per system. Halves with additional components use
         torch kernels."""
         self.fused_pre = self.fused_post = False
         self.args = None
-        if torch.version.hip is not None or not _fused_on() or b.constraints is not None or b.kt_schedule is not None:
+        if self.core is None or not _fused_on() or b.constraints is not None or b.kt_schedule is not None:
             return  # (a moving target temperature: the torch kernels recompute the noise scale each step)
         try:
-            from .. import _core
             from .thermostats import Langevin
             from .component import Stage
 
-            if not hasattr(_core, "md_pre"):
+            if not hasattr(self.core, "md_pre"):
                 return
             at = stepper.at
             mid = at[Stage.MID]
-            pre_ok = not at[Stage.PRE_STEP] and not at[Stage.AFTER_KICK] and b.com_mask is None
+            # With projection disabled a zero COM mask has no effect on the dynamics.
+            uniform = b.com_mask is None or (torch.version.hip is not None and not b.fix_com)
+            pre_ok = not at[Stage.PRE_STEP] and not at[Stage.AFTER_KICK] and uniform
             lang = None
             if mid:
                 pre_ok = (pre_ok and len(mid) == 1 and type(mid[0][1]) is Langevin and not b.hash_noise
@@ -136,7 +159,7 @@ class StepGraph:
             if not pre_ok:
                 return
             N, S = self.pos_v.shape[0], b.S
-            a = _core.MdPreArgs()
+            a = self.core.MdPreArgs()
             a.n_atoms, a.n_systems, a.blob_numel = N, S, self.blob.numel()
             a.has_w = int(self.Ws is not None)
             a.langevin, a.fix_com = int(lang is not None), int(bool(b.fix_com))
@@ -214,11 +237,9 @@ class StepGraph:
                 self.noise.normal_(0.0, 1.0, generator=b.gen)
             stream = torch.cuda.current_stream(b.pos.device).cuda_stream
             if self.blocks > 1:
-                from .. import _core
-
-                _core.md_pre_split(self.args, self.blocks, stream)
+                self.core.md_pre_split(self.args, self.blocks, stream)
             else:
-                _core_md_pre(self.args, stream)
+                self.core.md_pre(self.args, stream)
             return
         b, i = self.b, self.slot
         self.ring.index_copy_(0, i, self.blob[None])
@@ -240,11 +261,9 @@ class StepGraph:
         if b.native_bias is not None:
             b.native_bias.apply(b, self.nstep, self.Es, self.Fs, self.Ws)
         if self.fused_post:
-            from .. import _core
-
-            _core.md_post(self.pos_v.shape[0], 0.5 * b.dt, self.vel_v.data_ptr(), self.Fs.data_ptr(),
-                          b.inv_mass.data_ptr(), self.nstep.data_ptr(),
-                          torch.cuda.current_stream(b.pos.device).cuda_stream)
+            self.core.md_post(self.pos_v.shape[0], 0.5 * b.dt, self.vel_v.data_ptr(), self.Fs.data_ptr(),
+                              b.inv_mass.data_ptr(), self.nstep.data_ptr(),
+                              torch.cuda.current_stream(b.pos.device).cuda_stream)
             return
         self.stepper.after_forces(b)
         self._settle_state(b)
@@ -315,11 +334,9 @@ class StepGraph:
 
     def _begin_chunk(self, step):
         if self.fused_pre or getattr(self.b, "md_core", None) is not None:  # (the build has the kernels)
-            from .. import _core
-
             with torch.cuda.device(self.slot.device):
-                _core.md_begin(self.slot.data_ptr(), self.nstep.data_ptr(), step,
-                               torch.cuda.current_stream().cuda_stream)
+                self.core.md_begin(self.slot.data_ptr(), self.nstep.data_ptr(), step,
+                                   torch.cuda.current_stream().cuda_stream)
         else:
             self.slot.zero_()
             self.nstep.fill_(step)
@@ -459,12 +476,10 @@ _FUSED_MAX_ATOMS, _FUSED_MAX_ATOMS_SM100 = 1280, 4096
 def split_blocks(b):
     """Blocks of the split kernels for the Langevin half step and the centre of mass of batch ``b``, which take 256 atoms
     of a single system each, or 1 where one block per system is used."""
-    from .. import _core
-
     n = b.n_atoms
-    if b.S != 1 or torch.version.hip is not None or not hasattr(_core, "md_com_split"):
+    if b.S != 1 or not hasattr(b.md_backend, "md_com_split"):
         return 1
-    sm100 = torch.cuda.get_device_capability(b.pos.device) == (10, 0)
+    sm100 = torch.version.hip is None and torch.cuda.get_device_capability(b.pos.device) == (10, 0)
     return (n + 255) // 256 if n > (256 if sm100 else _FUSED_MAX_ATOMS) else 1
 
 
@@ -477,12 +492,4 @@ def fused_max_atoms(device):
 def _fused_on():
     """``TM_MD_FUSED``: the integrator halves of the step graphs as the fused kernels of ``cuda_md.cu`` (default on;
     ``0`` for the torch kernels, A/B; trajectories are the same bit for bit)."""
-    import os
-
     return not os.environ.get("TM_MD_FUSED", "").strip().startswith("0")
-
-
-def _core_md_pre(args, stream):
-    from .. import _core
-
-    _core.md_pre(args, stream)
