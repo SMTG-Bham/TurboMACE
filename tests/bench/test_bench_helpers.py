@@ -715,3 +715,43 @@ def test_swap_energy_cache_handles_same_batch_duplicates_and_eviction():
     report = bench.time_cache(Toy(), a, 300, 16, 3, 6)
     assert report["cache_requests"] == 3 * 17 and report["cache_evaluations"] <= 6
     assert report["cache_capacity"] == 6 and report["seconds_per_block"] > 0
+
+
+@pytest.mark.parametrize("equilibrate", [[], ["--equilibrate", "1"], ["--equilibrate", "4", "--independent"]])
+def test_swap_retiming_preserves_starts_fit_and_undefined_statistics(tmp_path, monkeypatch, equilibrate):
+    import json
+
+    import numpy as np
+    import turbomace
+    from bench import surrogate_swap as bench
+    from md.test_md_surrogate_swap import Toy
+
+    monkeypatch.setattr(turbomace, "load", lambda *a, **kw: Toy())
+    # The first shell of the four-atom cell connects all pairs. At fixed composition the count has no variance.
+    path = tmp_path / "one.json"
+    args = ["toy", "--device", "cpu", "--timing", "2", "--output", str(path)]
+    with pytest.warns(RuntimeWarning, match="local=True"):
+        bench.main(args + ["--repeats", "1", "--k", "1", "--chains", "2", "--batch-chains", "--attempts", "16",
+                           "--blocks", "16", "--samples", "4", *equilibrate])
+    old = json.loads(path.read_text(), parse_constant=pytest.fail)
+    z = old["meta"]["timing_starts"]["4"]
+    at = bench.structure(1)
+    if not equilibrate:
+        assert z == [np.random.default_rng([i, 99]).permutation(at.numbers).tolist() for i in range(2)]
+    elif "--independent" not in equilibrate:
+        assert z[0] == z[1]
+    assert old["rows"][0]["tau_unlike"] is None
+    assert old["rows"][0]["ess_per_second_unlike"] is None
+    with pytest.warns(RuntimeWarning, match="local=True"):
+        bench.main(args + ["--retime", str(path), "--cache", "6"])
+    new = json.loads(path.read_text(), parse_constant=pytest.fail)
+    assert new["meta"]["timing_starts"] == old["meta"]["timing_starts"]
+    assert [r["fit_samples"] for r in new["rows"] if r["method"] == "surrogate"] == [4, 4]
+    assert {r["walkers"] for r in new["rows"] if r["method"] == "cached"} == {1, 2}
+    for prev, row in zip(old["rows"], new["rows"]):
+        for key in ("method", "walkers", "k", "acceptance", "mean_energy", "tau_wave", "rhat_wave", "tau_unlike"):
+            assert row[key] == prev[key]
+    with pytest.raises(ValueError, match="starts"):
+        bench._restore_starts(at, [[29, 29, 29, 29]])
+    with pytest.raises(ValueError, match="starts"):
+        bench._timing_atoms([at], 2)
