@@ -247,9 +247,7 @@ print(result.splitting, result.error)  # eV
 For row coordinates, the operation permutes atoms, applies the matrix about
 `origin` and adds `images @ left.cell.array` if integer image shifts are needed.
 Applying it twice must return the original Cartesian positions. Verify that
-the two wells have equal energies and symmetry-related forces. For a free
-molecule the rotational ground state needs a separate projection. Use
-`instanton_splitting(..., rigid_rotor=True)` for a semiclassical estimate there.
+the two wells have equal energies and symmetry-related forces.
 
 Each Gauss–Legendre point mixes the ordinary and transformed closing springs.
 The driver diagonalises the spring matrix once per point for the coordinates
@@ -264,6 +262,57 @@ replica and scatter between replicas. Near a ratio of one, converting the
 ratio to a splitting amplifies small errors. Inspect `result.log_ratio` and
 `result.log_ratio_error`. A nonnegative estimate of the log ratio gives a
 warning and an undefined splitting, with the quadrature results preserved.
+
+### Freely rotating molecules
+
+Set `project_rotation=True` to project both partition functions onto the
+rotational ground state ($J=0$). Use an isolated, unconstrained molecule,
+a potential invariant to translations and proper rotations, and a symmetry
+relating two distinct internal configurations. External fields and
+open-boundary polar models are unsupported. A proper rotation alone leaves
+the internal configuration unchanged. An improper rotation is equivalent
+to inversion after projection. A permutation can also change the internal
+configuration and must preserve per-atom inputs.
+
+For an inversion doublet, start from one pyramidal minimum. Here `molecule`
+is an ASE structure, and the simulation lengths are illustrative.
+
+```python
+result = pimd_splitting(molecule, model, beads=64, temperature=100, steps=40000,
+                        rotation=-np.eye(3), project_rotation=True, points=10,
+                        replicas=4, timestep=0.25, discard=1000., seed=3)
+print(result.acceptance.min(), result.log_ratio, result.log_ratio_error)
+```
+
+Each closing spring averages its Boltzmann factor over proper rotations.
+The centre of mass of each bead is fixed because translational factors
+cancel in the ratio. For centred mass-weighted ends $x,y$ the effective
+spring energy is
+
+$$
+-Pk_B T \log \int_{SO(3)}
+\exp\left(-\frac{\omega_P^2 |xR-y|^2}{2Pk_B T}\right)\,dR .
+$$
+
+The measure has total mass one. The driver integrates two Euler angles
+analytically and the third by one-dimensional quadrature. This retains
+the angular width around the best alignment, including for nearly linear
+structures. The coupling interpolates the two **effective energies**.
+
+The nonlinear link and the open-chain modes advance together in symmetric
+inner steps with $\omega_P\,\delta t\leq 0.25$. Each outer step refreshes
+momenta with mode-dependent friction and makes one reversible proposal per
+walker. A Metropolis test includes the molecular, spring and kinetic energies.
+Rejections reverse the refreshed momentum and contribute the previous
+configuration again. Only one new batched molecular evaluation is needed
+per outer step. The trajectory samples equilibrium and has no physical
+time interpretation. Inspect `result.acceptance` for each point and replica
+and reduce the timestep at low acceptance. Also check mixing between wells.
+A nearly constant path can have high acceptance and poor sampling.
+
+The relation between the ratio and the splitting still assumes two
+thermally accessible levels. For a semiclassical comparison use
+`instanton_splitting(..., rigid_rotor=True)`.
 
 ## Stop fitting a noisy spectrum
 

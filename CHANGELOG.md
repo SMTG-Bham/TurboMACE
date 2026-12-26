@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Project both molecular partition functions onto J = 0 in `pimd_splitting(..., project_rotation=True)` and report per-walker acceptance (#1089).
+
 - Evaluate independent fixed-site chains together with
   `SurrogateSwapMonteCarlo.run_many`. Skip model calls for unchanged
   endpoints and keep observations independent of later updates (#794).
