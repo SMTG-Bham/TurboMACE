@@ -12,7 +12,8 @@
 #include <unordered_map>
 #include <utility>
 
-enum hipError_t { hipSuccess = 0, hipErrorInvalidValue = 1, hipErrorOutOfMemory = 2, hipErrorNoDevice = 100 };
+enum hipError_t { hipSuccess = 0, hipErrorInvalidValue = 1, hipErrorOutOfMemory = 2,
+                  hipErrorInvalidDeviceFunction = 98, hipErrorNoDevice = 100, hipErrorNoBinaryForGpu = 209 };
 enum hipMemcpyKind { hipMemcpyHostToDevice, hipMemcpyDeviceToHost, hipMemcpyDeviceToDevice };
 struct TestHipStream { int device; };
 using hipStream_t = TestHipStream*;
@@ -40,6 +41,7 @@ inline std::unordered_map<hipEvent_t, int> events;
 inline size_t event_waits = 0;
 inline size_t malloc_calls = 0, free_calls = 0, stream_creates = 0, stream_destroys = 0;
 inline int current_device = 0;
+inline int probed_device = -1;
 inline int device_count = 2;
 inline int runtime_version = 70000000;
 inline hipError_t last_error = hipSuccess;
@@ -77,6 +79,12 @@ inline hipError_t hipGetDeviceProperties(hipDeviceProp_t* properties, int device
   properties->warpSize = device == 0 ? 64 : 32;
   properties->totalGlobalMem = size_t(16) << 30;
   return hipSuccess;
+}
+struct hipFuncAttributes {};
+inline hipError_t hipFuncGetAttributes(hipFuncAttributes* attr, const void* kernel) {
+  assert(attr && kernel);
+  hip_test::probed_device = hip_test::current_device;
+  return hip_test::maybe_fail("hipFuncGetAttributes");
 }
 inline hipError_t hipRuntimeGetVersion(int* version) {
   if (const auto result = hip_test::maybe_fail("hipRuntimeGetVersion"); result != hipSuccess) return result;

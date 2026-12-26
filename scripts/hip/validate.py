@@ -88,6 +88,9 @@ def qualify(args, record, report, lock):
         if architecture != expected or not set(required_features).issubset(features):
             raise RuntimeError(f"Expected {args.expected_gfx}, but the required inference tests use "
                                f"logical HIP device 0 ({actual})")
+    # A visible device need not have a compatible image in this wheel.
+    hip.check_device(0)
+    record["kernel_image_resolved"] = True
     # Require the export API and numerical oracle before accepting a pytest result.
     for module in ("pytest", "torch", "mace.modules", "e3nn", "ase"):
         importlib.import_module(module)

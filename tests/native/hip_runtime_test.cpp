@@ -1,5 +1,5 @@
 // Test discovery/error semantics against the host stand-in, not an AMD device.
-#include "hip_runtime.hip"
+#include "runtime_fixture.hpp"
 #include "hip_precision.hip"
 #include "hip_precision_f32.hip"
 
@@ -15,6 +15,27 @@ int main() {
   assert(second.index == 1 && second.architecture == "gfx1100" && second.wave_size == 32);
   assert(first.total_memory == (size_t(16) << 30));
   assert(hip_test::current_device == 1);  // querying another GPU must not select it
+  assert(hip_test::probed_device == -1);
+  runtime::check_device(0);
+  assert(hip_test::probed_device == 0 && hip_test::current_device == 1);
+  for (auto code : {hipErrorNoBinaryForGpu, hipErrorInvalidDeviceFunction}) {
+    hip_test::inject("hipFuncGetAttributes", code);
+    bool rejected = false;
+    try { runtime::check_device(1); }
+    catch (const turbomace::hip_detail::RuntimeError& e) {
+      const std::string message(e.what());
+      rejected = message.find("hip:1 (Mock AMD GPU 1, gfx1100)") != std::string::npos &&
+                 message.find("Compiled targets: gfx90a,gfx1100") != std::string::npos &&
+                 message.find("CMAKE_HIP_ARCHITECTURES") != std::string::npos;
+    }
+    assert(rejected && hip_test::probed_device == 1 && hip_test::last_error == hipSuccess);
+  }
+  hip_test::inject("hipFuncGetAttributes", hipErrorOutOfMemory);
+  bool oom = false;
+  try { runtime::check_device(0); }
+  catch (const turbomace::hip_detail::OutOfMemory&) { oom = true; }
+  assert(oom && hip_test::current_device == 1 && hip_test::last_error == hipSuccess);
+  runtime::check_device(0);
   const auto memory = runtime::mem_get_info(0);
   assert(memory.free == (size_t(8) << 30) && memory.total == first.total_memory);
   assert(hip_test::current_device == 1);

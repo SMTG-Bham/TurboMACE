@@ -24,7 +24,7 @@ def test_hip_build_metadata(hip_module):
     assert info["has_inference"] and hip_module.has_inference
     assert callable(hip_module.HipEngine) and callable(hip_module.HipEngineF32)
     assert issubclass(hip_module.OutOfMemoryError, RuntimeError)
-    assert callable(hip_module.mem_get_info)
+    assert callable(hip_module.mem_get_info) and callable(hip_module.check_device)
     assert info["fp32_feature_bytes"] == 4
     assert info["fp64_feature_bytes"] == 8
     assert info["compiled_hip_version"] > 0
@@ -37,6 +37,7 @@ def test_hip_device_discovery(hip_module):
     if count == 0:
         pytest.skip("no AMD HIP device is available")
     assert hip_module.runtime_version() > 0
+    hip_module.check_device(0)  # discovery alone does not guarantee a compatible kernel image
     for index in range(count):
         device = hip_module.device_info(index)
         assert device["index"] == index

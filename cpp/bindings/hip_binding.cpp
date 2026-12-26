@@ -84,6 +84,7 @@ NB_MODULE(_hip, m) {
     return info;
   });
   m.def("device_count", &hip::device_count, nb::call_guard<nb::gil_scoped_release>());
+  m.def("check_device", &hip::check_device, nb::arg("index"), nb::call_guard<nb::gil_scoped_release>());
   m.def("runtime_version", &hip::runtime_version, nb::call_guard<nb::gil_scoped_release>());
   m.def("mem_get_info", [](int index) {
     hip::MemoryInfo info;

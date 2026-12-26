@@ -14,7 +14,8 @@ qualification_results = runner["qualification_results"]
 
 
 @pytest.mark.parametrize("failure,diagnostic", [
-    ("loader", "runtime unavailable"), ("device", "no AMD device"), ("dependency", "missing oracle"),
+    ("loader", "runtime unavailable"), ("device", "no AMD device"),
+    ("image", "missing image"), ("dependency", "missing oracle"),
 ])
 def test_preflight_failure_replaces_previous_qualification(tmp_path, monkeypatch, failure, diagnostic):
     report = tmp_path / "environment.json"
@@ -23,12 +24,17 @@ def test_preflight_failure_replaces_previous_qualification(tmp_path, monkeypatch
     (tmp_path / "pytest.log").write_text("previous tests passed")
     devices = [] if failure == "device" else [{"index": 0, "architecture": "gfx90a"}]
 
+    def image(index):
+        assert index == 0
+        if failure == "image":
+            raise RuntimeError("missing image")
+
     def load():
         assert json.loads(report.read_text())["status"] == "running"
         assert not (tmp_path / "pytest.xml").exists() and not (tmp_path / "pytest.log").exists()
         if failure == "loader":
             raise RuntimeError("runtime unavailable")
-        return SimpleNamespace(device_count=lambda: len(devices), device_info=devices.__getitem__,
+        return SimpleNamespace(device_count=lambda: len(devices), device_info=devices.__getitem__, check_device=image,
                                build_info=lambda: {}, runtime_version=lambda: 60342134)
 
     def dependency(name):
@@ -45,7 +51,8 @@ def test_preflight_failure_replaces_previous_qualification(tmp_path, monkeypatch
     assert "counts" not in record and not (tmp_path / "pytest.xml").exists()
     if failure != "loader":
         assert record["devices"] == devices and record["runtime_version"] == 60342134
-    if failure == "dependency":
+    assert bool(record.get("kernel_image_resolved")) == (failure == "dependency")
+    if failure in ("image", "dependency"):
         assert record["qualification_device"] == devices[0]
 
 
@@ -96,7 +103,8 @@ def test_only_primary_architecture_can_qualify(tmp_path, monkeypatch, expected, 
         {"index": 0, "name": "MI210", "architecture": "gfx90a:sramecc+:xnack-", "wave_size": 64},
         {"index": 1, "name": "MI300X", "architecture": "gfx942", "wave_size": 64},
     ]
-    hip = SimpleNamespace(device_count=lambda: len(devices), device_info=devices.__getitem__,
+    checked = []
+    hip = SimpleNamespace(device_count=lambda: len(devices), device_info=devices.__getitem__, check_device=checked.append,
                           build_info=lambda: {"has_experimental_dispersion": dispersion}, runtime_version=lambda: 60342134)
     monkeypatch.setitem(sys.modules, "turbomace._hip_backend", SimpleNamespace(load_backend=lambda: hip))
     args = [str(SCRIPT), "--output", str(tmp_path)]
@@ -114,6 +122,7 @@ def test_only_primary_architecture_can_qualify(tmp_path, monkeypatch, expected, 
 
     monkeypatch.setattr(runner["subprocess"], "Popen", start_pytest)
     assert runner["main"]() == (0 if matches else 1)
+    assert checked == ([0] if matches else [])
     record = json.loads((tmp_path / "environment.json").read_text())
     assert record["qualification_device"] == devices[0]
     assert record["devices"] == devices
@@ -173,7 +182,7 @@ def test_polar_model_request_records_digest_and_requires_cases(tmp_path, monkeyp
     path = tmp_path / "trained.tmace"
     path.write_bytes(b"fixture")
     gpu = {"index": 0, "name": "MI210", "architecture": "gfx90a", "wave_size": 64}
-    hip = SimpleNamespace(device_count=lambda: 1, device_info=lambda i: gpu,
+    hip = SimpleNamespace(device_count=lambda: 1, device_info=lambda i: gpu, check_device=lambda i: None,
                           build_info=lambda: {}, runtime_version=lambda: 60342134)
     monkeypatch.setitem(sys.modules, "turbomace._hip_backend", SimpleNamespace(load_backend=lambda: hip))
     monkeypatch.setattr(sys, "argv", [str(SCRIPT), "--output", str(tmp_path), "--polar-model", str(path)])
