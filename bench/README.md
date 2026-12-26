@@ -612,6 +612,57 @@ studies (`qtb-anharmonic`, `pimd-adiabatic`, `mean-force-variance`, `gle-harmoni
 [quantum thermal bath](https://turbomace.readthedocs.io/en/latest/guide/quantum-thermal-bath.html) and
 [centroid potential](https://turbomace.readthedocs.io/en/latest/guide/pimd-coarse-graining.html) guides.
 
+**Batching the i-PI requests.** Start with a local comparison and a trusted
+water model. Set `TM_IPI` to the i-PI executable and `TM_PIMD_MODEL` to the
+exported `.tmace` file. The live tests compare the potential and centroid-virial
+kinetic energy logs of one socket and four batched sockets at matching seeds.
+
+```bash
+python -m pytest -q tests/bench/test_ipi_batch.py
+turbomace bench pimd-ipi --model "$TM_PIMD_MODEL" --system box --molecules 8 \
+    --beads 5 --clients cpu:4 --batch-wait-ms 5 --walkers 1 --steps 17 --pimd-steps 17 \
+    --target-sem-mev 1 --sample-interval 3 --output bench/results/ipi-check.json
+```
+
+With `--batch-wait-ms`, one benchmark process with an ASE client per
+socket shares one model per device. It submits a full batch when all
+sockets have requests or flushes a partial batch after the specified
+wait from the oldest request. Zero collects only work already queued.
+The server can schedule fewer requests than there are sockets. Use at
+most one socket per bead. Without the flag each client has its own process.
+
+Use `--cuda-devices` to run both drivers on the same ordered set of GPUs.
+The native sampler shares bead forces across the pool. Start with a single
+device and repeat with two. Choose socket counts at least as large as the
+device count. Measure several wait times on the same host.
+
+```bash
+turbomace bench pimd-ipi --model "$TM_PIMD_MODEL" --precision fp32 \
+    --system box --molecules 64 --beads 32 --steps 400 --pimd-steps 400 \
+    --batch-wait-ms 2 --clients cuda:8 cuda:32 --cuda-devices cuda:0 cuda:1 \
+    --walkers 1 --repeat 3 --target-sem-mev 1 --discard-steps 100 \
+    --output bench/results/ipi-pair.json
+```
+
+* Check `requests`, `computed_beads`, `cached_requests` and the histogram
+  `batch_sizes`. ASE can reuse an unchanged geometry. A partially filled
+  batch uses at most one GPU per structure. The summary excludes a socket
+  case from rate comparisons if every batch is smaller than the pool.
+* The service rate for a batched client covers the first request through
+  the final reply after warming up the model. The native rate covers the
+  fastest repeat. Use `wall_s`, `wall_ms_per_step`, `bead_atom_steps_per_s`
+  and `gpu_hours` for costs including setup. These include server and
+  worker startup for i-PI or one model load, warm-up and the fastest
+  repeat for native PIMD. GPU-hours charge every requested GPU.
+* `process_peak_rss_bytes` is the peak for the batched worker or native
+  sampler process. Engine buffers and the native PyTorch allocator are
+  reported separately. Use a device monitor for total GPU memory.
+* `precision.projected_gpu_hours` extrapolates production at the measured
+  variance and sampling efficiency, adding setup and discard once. The
+  timing and statistics come from the same run. The starting boxes and
+  short examples above are throughput controls. Use equilibrated runs
+  and check convergence before budgeting a production estimate.
+
 **Polar models.** `bench.polar` times a MACE-POLAR checkpoint against mace-torch through ASE on NaCl cells and water
 clusters. mace-torch needs `mace-torch==0.3.17` and `graph_longrange==0.4.4` (install them with `--no-deps --target
 .conda/oracle` and set `PYTHONPATH=$PWD/.conda/oracle`). Use `--repeat 20` or more so mace-torch's warm-up is

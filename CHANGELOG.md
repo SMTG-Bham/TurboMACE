@@ -7,6 +7,10 @@
   matched partitions and verified dispatch. The default keeps a separate
   sender pass (#247).
 
+- Compare batched i-PI socket requests and native PIMD on a shared CUDA
+  pool. Report batch sizes, end-to-end costs and projected GPU-hours for
+  a target kinetic-energy standard error (#67).
+
 - Add an opt-in, byte-limited HIPRTC spline lookup cache shared by the
   convolution forward and receiver passes. Compare it with direct lookup
   using `bench.hip --conv locations --radials spline` and verify the number
