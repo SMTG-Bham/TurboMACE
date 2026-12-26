@@ -68,6 +68,38 @@ Geometry is float64 and indices are int32. Increment the version when species, s
 
 Calls enqueue on the current PyTorch stream. Order external producers and consumers with events or `wait_stream`. Warm, untiled calls with cached topology and `check_geometry=False` can enqueue asynchronously. Graph preparation, feature checks and geometry checks may synchronize. Use `model.engine.check_geometry()` to check the last call. Serialize calls sharing a model.
 
+## Reuse caller buffers during graph replay
+
+To test experimental graph replay, set `TM_HIP_EXPERIMENTAL_GRAPH=1` before
+starting Python. Setting `TM_GRAPH=0` disables it. The default replay path
+copies inputs to persistent staging buffers and copies results back.
+For an untiled resident calculation, opt into direct access with
+`model.engine.static_io = True`. Reuse the input and output tensors at
+the same addresses. For example, after the first call above, run
+
+```python
+model.engine.static_io = True
+buffers = (out["energy"], out["forces"], out["dE_dstrain"])
+for _ in range(4):
+    model.compute_torch(*inputs, g.n_systems, version=version, out=buffers)
+model.engine.check_geometry()
+print(model.engine.memory_report())
+```
+
+A new key warms up eagerly before capture. Changing a captured position,
+shift, cell or output address, the topology version or the requested
+observables prevents a stale replay. A different stream also invalidates
+the previous capture. Keep buffers alive until the caller stream has
+finished. Direct access retains the completion wait on that stream.
+
+Host-array calls and per-atom energies still use staging. Feature inputs,
+polar evaluations, tiling and sender chunks run eagerly. Check
+`experimental_graph_direct_replays` for actual replays. The cumulative
+`experimental_graph_staging_bytes` and
+`experimental_graph_staging_bytes_avoided` counters cover the input and
+output copies at this boundary, including warm-up calls. They exclude
+internal kernels and geometry checks. AMD hardware validation is pending.
+
 ## Compare convolution senders
 
 Before loading, set `TM_HIP_SENDER=wave` to give one workgroup of 32 or 64 lanes

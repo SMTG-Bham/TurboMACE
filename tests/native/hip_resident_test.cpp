@@ -30,6 +30,8 @@ struct ResidentNative {
   hipStream_t stream = nullptr;
   int64_t narrow = 0;
   bool recompute = false;
+  bool direct = false;
+  void set_static_io(bool value) { direct = value; }
   void set_keep_narrow(int64_t value) { assert_drained(); narrow = value; }
   int64_t keep_narrow() const { return narrow; }
   void set_recompute_inputs(bool value) { assert_drained(); recompute = value; }
@@ -150,13 +152,18 @@ int main() {
       assert(queued[first.handle].empty() && e.tile_lists_lazy());
       call(e, second.handle); e.set_auto_tile(false);
       assert(queued[second.handle].empty() && !e.auto_tile());
+      assert(!e.static_io() && !e.native->direct);
+      call(e, first.handle); e.set_static_io(true);
+      assert(queued[first.handle].empty() && e.static_io() && e.native->direct);
       // Last-call telemetry must not carry a successful host-only retry into resident work.
       e.set_keep_tiles(-1);
       e.native->allocation_failures = 1;
       e.compute(2, 2, 1, positions.p, index.p, index.p, index.p, index.p, shifts.p, 19,
                 true, true, energy.p, force.p, virial.p, node.p);
       assert(e.tile_keep_fallback_active && e.tile_keep_fallbacks == 1);
+      assert(e.static_io() && !e.native->direct);  // host calls stage
       call(e, first.handle);
+      assert(e.native->direct);
       assert(!e.tile_keep_fallback_active && e.tile_keep_fallbacks == 1);
       e.synchronize();
       int before = e.native->calls;
