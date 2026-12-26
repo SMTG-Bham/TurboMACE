@@ -331,3 +331,50 @@ def test_metal_transition_excludes_earlier_lifetime_peak(monkeypatch):
     assert sample["before_bytes"] == 20
     assert sample["sampled_peak_bytes"] == sample["after_bytes"] == 30
     assert sample["lifetime_peak_bytes"] == 100
+
+
+def test_molecular_umbrella_overlap_and_effective_samples():
+    """Five harmonic windows of 4000 samples. Slow amplitudes can hide behind fast bond oscillations."""
+    import json
+
+    import numpy as np
+
+    from bench.umbrella_md import _sample_metrics
+
+    rng = np.random.default_rng(962)
+    centres = np.linspace(.94, 1.06, 5)
+    k = np.full(5, 30.)
+    # The sign decorrelates quickly, but each window keeps the amplitude for 20 frames.
+    radii = np.repeat(np.abs(rng.normal(0., .029, (5, 200))), 20, axis=1)
+    samples = centres[:, None] + radii * rng.choice([-1, 1], radii.shape)
+    row, curve = _sample_metrics(samples, centres, k, seconds=4.)
+    json.dumps(row, allow_nan=False)
+    assert len(row["overlap"]) == 4 and min(row["overlap"]) == row["min_overlap"] > .05
+    assert len(curve) == 40 and row["core_bins"] >= 20
+    assert row["max_mbar_wham_mev"] < 5.
+    assert row["distance_ess_per_s"] == pytest.approx(sum(row["distance_ess"]) / 4)
+    assert row["variance_ess_per_s"] == pytest.approx(sum(row["variance_ess"]) / 4)
+    assert 0 < row["variance_ess_per_s"] < row["distance_ess_per_s"] / 5
+    assert all(0 < n <= samples.shape[1] for n in row["retained"])
+
+
+def test_molecular_umbrella_checks_packed_prefix_and_common_grid(tmp_path, capsys):
+    import json
+
+    from bench.umbrella_md import main
+    from support.helpers import make_model
+    from support.model_cases import VARIANTS
+    from turbomace.export.mace_export import export_model
+
+    model = tmp_path / "small.tmace"
+    export_model(make_model(**VARIANTS["residual"])).save(str(model))
+    capsys.readouterr()
+    args = ["--model", str(model), "--molecule", "H2O", "--windows", "5", "--repeats", "2"]
+    with pytest.raises(SystemExit):
+        main([*args, "--steps", "23"])
+    main([*args, "--steps", "80"])
+    head, prefix, first, second, comparison = map(json.loads, capsys.readouterr().out.splitlines())
+    assert head["molecule"] == "H2O" and prefix["prefix_steps"] == 80
+    assert max(prefix["max_difference"].values()) < 1e-9
+    assert first["seed"] != second["seed"] and first["grid"] == second["grid"]
+    assert comparison["common_bins"] > 0 and comparison["rms_from_first_mev"][0] > 0

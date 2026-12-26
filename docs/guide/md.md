@@ -447,6 +447,16 @@ Check neighbouring window overlap and convergence before interpreting the
 profile. The harmonic analysis above uses a nonperiodic distance. A torsion
 needs an analysis bias with the angular displacement wrapped as in the run.
 
+For an end-to-end check, run `turbomace bench umbrella-md --model MODEL.tmace
+--molecule H2O --steps 20000` or select `CO2`. It checks a short prefix
+against independent trajectories, then measures overlap in both directions
+between neighbouring windows and compares independently seeded profiles.
+The effective sample rate is observable dependent. A bond length can decorrelate
+long before its squared deviation from the mean. Check both rates and the
+spread of repeated profiles before choosing a trajectory length. The
+[one-thread measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/umbrella-md-cpu-2026-12-26.md)
+include both rates for 10 ps trajectories.
+
 ## Bias a run on the device
 
 See [native sampling](native-sampling.md) for bias setup, deposition schedules and restarts. [Grid metadynamics](hill-grid.md) keeps evaluation cost independent of the hill count.

@@ -592,6 +592,20 @@ random streams for separate and packed NVT trajectories. It reports setup
 and propagation together, amortised time per window, total atom-steps/s,
 host syncs and CUDA graph chunks for 1, 8 and 32 windows.
 
+Use `--molecule H2O` or `--molecule CO2` for O–H and C–O profiles.
+The first 240 steps (or the entire run if shorter) check packed against
+separate trajectories. The full runs use eight packed windows by default,
+a spring of 30 eV/Å², 300 K, 0.5 fs steps and fresh noise for each repeat.
+They discard the first fifth and sample every 2 fs.
+The JSON lines include the smaller of the two adjacent overlap entries,
+effective samples per wall second for the distance and its squared deviation
+from the mean, counts after subsampling, and profile differences in meV.
+The two rates use the full production count divided by statistical
+inefficiency and include equilibration time. They do not measure the
+effective sample size of a reweighted free energy.
+Use `--steps 20000 --repeats 2` to reproduce the
+[molecular distance checks](baselines/umbrella-md-cpu-2026-12-26.md).
+
 ## PLUMED per step across walkers
 
 These measurements cover independent contexts. For shared OPES, time

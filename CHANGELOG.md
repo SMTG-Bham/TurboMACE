@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Check overlap, independent free-energy profiles and sampling rates for
+  two molecular bonds with `turbomace bench umbrella-md --molecule` (#1026).
+
 - Reduce the number of displacement groups on periodic chains and repeated
   cells by testing interleaved site orders with the same support checks (#1060).
 
