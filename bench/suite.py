@@ -25,8 +25,9 @@ import time
 import traceback
 
 if __package__:
-    from . import hip_reductions
+    from . import cuda_spline_tables, hip_reductions
 else:  # fresh worker invoked by absolute filename
+    import cuda_spline_tables
     import hip_reductions
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -146,9 +147,18 @@ def load_config(path, model_override=None):
         structure = case["structure"]
         if not isinstance(structure, dict):
             raise ValueError(f"{name}: structure must be a JSON object")
-        if structure.get("kind") not in {"bulk", "triclinic", "molecule", "perovskite", "mgo"}:
+        alloy = structure.get("kind") == "spline_alloy"
+        if not alloy and structure.get("kind") not in {"bulk", "triclinic", "molecule", "perovskite", "mgo"}:
             raise ValueError(f"{name}: unknown structure kind")
-        if set(structure) - {"kind", "repeat", "seed"}:
+        fields = {"kind", "repeat", "seed"}
+        if alloy:
+            fields.add("elements")
+            count = structure.get("elements")
+            if type(count) is not int or count not in cuda_spline_tables.SETS:
+                raise ValueError(f"{name}: spline_alloy needs 2, 8, 12 or 30 elements")
+            if structure.get("repeat") != 1:
+                raise ValueError(f"{name}: spline_alloy has a fixed size of 1536 atoms")
+        if set(structure) - fields:
             raise ValueError(f"{name}: unknown structure fields")
         if type(structure.get("repeat")) is not int or structure["repeat"] < 1:
             raise ValueError(f"{name}: structure.repeat must be a positive integer")
@@ -377,6 +387,11 @@ def _structures(case, atomic_numbers):
         from turbomace._testing import bulk_structures
 
         return bulk_structures(8 * spec["repeat"] ** 3, case["batch"], atomic_numbers, seed=spec["seed"])
+    if spec["kind"] == "spline_alloy":
+        numbers = cuda_spline_tables.SETS[spec["elements"]]
+        if not set(numbers) <= set(atomic_numbers):
+            raise UnsupportedCase("spline_alloy needs a model covering the entire element set (pass --model)")
+        return [cuda_spline_tables.cell(numbers, seed=spec["seed"] + system) for system in range(case["batch"])]
     if spec["kind"] == "mgo":
         from ase.build import bulk
 
@@ -567,7 +582,7 @@ def _allowed_cpus():
 
 
 class _EnvironmentWatch:
-    """Check host pinning and other CPU activity for Linux CPU and HIP runs.
+    """Check host pinning and other CPU activity for Linux CPU, CUDA and HIP runs.
 
     These observations cannot determine whether another process is using the GPU.
 
@@ -579,7 +594,7 @@ class _EnvironmentWatch:
     def __init__(self, case):
         self.case = case
         device = case["device"]
-        self.active = sys.platform.startswith("linux") and (device == "cpu" or device.startswith("hip"))
+        self.active = sys.platform.startswith("linux") and (device == "cpu" or device.startswith(("hip", "cuda")))
         if not self.active:
             return
         self.foreign = {"before the timed calls": self._window(0.5)}

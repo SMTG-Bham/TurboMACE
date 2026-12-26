@@ -141,7 +141,7 @@ def test_environment_watch_finds_no_foreign_load_on_an_idle_python_process(monke
     watch = suite._EnvironmentWatch({"device": "cpu", "threads": 1})
     check = watch.finish()
     assert check["checked"] and set(check["foreign_cores"]) == {"before the timed calls", "during the timed calls"}
-    assert suite._EnvironmentWatch({"device": "cuda", "threads": 1}).finish() is None
+    assert suite._EnvironmentWatch({"device": "metal", "threads": 1}).finish() is None
 
 
 def test_aggregate_uses_the_median_round_and_keeps_the_first_rounds_accuracy():
@@ -336,9 +336,9 @@ def test_allowed_cpus_counts_the_union_over_threads():
     assert suite._allowed_cpus() >= len(suite.os.sched_getaffinity(0))
 
 
-@pytest.mark.parametrize("device", ["hip", "hip:1"])
+@pytest.mark.parametrize("device", ["cuda", "cuda:1", "hip", "hip:1"])
 @pytest.mark.parametrize("foreign,expected", [(0.1, True), (2., False), (None, False)])
-def test_hip_controlled_requires_observed_host_conditions(monkeypatch, device, foreign, expected):
+def test_gpu_controlled_requires_observed_host_conditions(monkeypatch, device, foreign, expected):
     monkeypatch.setattr(suite.sys, "platform", "linux")
     monkeypatch.setattr(suite, "_allowed_cpus", lambda: 1)
     monkeypatch.setattr(suite.os, "cpu_count", lambda: 32)
@@ -356,6 +356,7 @@ def test_hip_controlled_requires_observed_host_conditions(monkeypatch, device, f
         assert "node busy during the timed calls" in report["warnings"][0]
 
 
-def test_hip_controlled_no_observation_off_linux(monkeypatch):
+@pytest.mark.parametrize("device", ["cuda:0", "hip:0"])
+def test_gpu_controlled_no_observation_off_linux(monkeypatch, device):
     monkeypatch.setattr(suite.sys, "platform", "darwin")
-    assert suite._EnvironmentWatch({"device": "hip:0", "threads": 1}).finish() is None
+    assert suite._EnvironmentWatch({"device": device, "threads": 1}).finish() is None

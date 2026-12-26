@@ -1,0 +1,76 @@
+{
+  "schema_version": 1,
+  "name": "cuda-spline-policy",
+  "defaults": {
+    "device": "cuda",
+    "threads": 1,
+    "scope": "e2e",
+    "outputs": "efs",
+    "radial": "spline",
+    "warmup": 10,
+    "samples": 9,
+    "iterations": 20,
+    "structure": {
+      "kind": "spline_alloy",
+      "seed": 0
+    }
+  },
+  "cases": [
+    {
+      "name": "mpa-2-fp32",
+      "precision": "fp32",
+      "structure": {
+        "elements": 2
+      }
+    },
+    {
+      "name": "mpa-8-fp32",
+      "precision": "fp32",
+      "structure": {
+        "elements": 8
+      }
+    },
+    {
+      "name": "mpa-12-fp32",
+      "precision": "fp32",
+      "structure": {
+        "elements": 12
+      }
+    },
+    {
+      "name": "mpa-30-fp32",
+      "precision": "fp32",
+      "structure": {
+        "elements": 30
+      }
+    },
+    {
+      "name": "mpa-2-fp64",
+      "precision": "fp64",
+      "structure": {
+        "elements": 2
+      }
+    },
+    {
+      "name": "mpa-8-fp64",
+      "precision": "fp64",
+      "structure": {
+        "elements": 8
+      }
+    },
+    {
+      "name": "mpa-12-fp64",
+      "precision": "fp64",
+      "structure": {
+        "elements": 12
+      }
+    },
+    {
+      "name": "mpa-30-fp64",
+      "precision": "fp64",
+      "structure": {
+        "elements": 30
+      }
+    }
+  ]
+}
