@@ -844,6 +844,12 @@ coordinates are checked against CPU fp64 exact radial evaluations outside the
 timing window. The runner exits with an error if that accuracy check fails.
 Separately qualify ensemble statistics and convergence on representative runs.
 
+For the benchmark-only neighbour prefetch experiment, compare
+`--rebuild-mode sync`, `serial` and `overlap` with an explicit `--skin`.
+The [HIP guide](../docs/guide/hip.md#measure-neighbour-rebuild-overlap)
+explains the second stream, the handover checks, how to count wasted
+searches and how to interpret the event timings.
+
 ### Compare CUDA host spline layouts
 
 Run the following on one idle GPU with enough memory for the model and the chosen tables.
