@@ -1486,8 +1486,8 @@ def test_md_nve_batch(model):
             assert np.allclose([x[1:] for x in log], [x[1:] for x in ref], rtol=0, atol=1e-4 * len(s))
 
 
-@pytest.mark.parametrize("kind", ["langevin", "bussi"])
-def test_md_nvt_batch(model, kind):
+@pytest.mark.parametrize("kind,count", [("langevin", 2), ("bussi", 1), ("bussi", 2)])
+def test_md_nvt_batch(model, kind, count):
     """#168 step 4: md_nvt over a list of structures follows turbomace.md's MD on the same list with the same
     thermostat, seed and counter-based noise (each structure's atoms keyed by its index in the batch, the
     centre-of-mass motion removed per structure, Bussi's factor per structure), 40 steps at 2 fs across skin-list
@@ -1499,6 +1499,7 @@ def test_md_nvt_batch(model, kind):
 
     th = Langevin(friction=0.02) if kind == "langevin" else Bussi(tau=20.0)
     structs = [atoms_of("mp0_ops_108")[0], bulk("Cu", "fcc", a=3.6, cubic=True).repeat((3, 3, 3))]
+    structs = structs[:count]
     for k, s in enumerate(structs):
         MaxwellBoltzmannDistribution(s, temperature_K=1000, rng=np.random.default_rng(3 + k))
         Stationary(s)
@@ -1506,7 +1507,7 @@ def test_md_nvt_batch(model, kind):
     logs = model.md_nvt(batch, 40, th, temperature_K=600, timestep=2.0, skin=0.3, log_interval=10, seed=5)
     res = MD(model, ensemble=NVT(th), timestep=2.0, seed=5, noise="hash", skin=0.3).run(
         [s.copy() for s in structs], steps=40, temperature=600)
-    assert len(logs) == len(res) == 2
+    assert len(logs) == len(res) == count
     for out, r, log in zip(batch, res, logs):
         ref = r.atoms
         assert _mic_max(out, ref) < 2e-5

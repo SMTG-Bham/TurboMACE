@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fix Bussi velocity rescaling in Gaudi2 resident MD for a one-structure list (#168).
+
 - Project both molecular partition functions onto J = 0 in `pimd_splitting(..., project_rotation=True)` and report per-walker acceptance (#1089).
 
 - Evaluate independent fixed-site chains together with

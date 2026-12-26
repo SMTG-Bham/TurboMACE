@@ -166,6 +166,8 @@ class _Resident:
         if not self.parts:
             raise ValueError(f"{what}: no structures")
         for a in self.parts:
+            if not len(a):
+                raise ValueError(f"{what}: empty structure")
             model.species_of(a.numbers)  # unsupported elements raise here
         sizes = [len(a) for a in self.parts]
         self.offsets = np.concatenate([[0], np.cumsum(sizes)]).astype(np.int64)
@@ -641,9 +643,9 @@ class _Noise:
         self.kt = units.kB * float(temperature_K)
         self.masses = masses
         self.keys = np.arange(N, dtype=np.int64)  # atom_keys(0, index)
-        # a batch (Langevin only): structure s's atoms are keyed atom_keys(s, index within s), as turbomace.md keys a
-        # batch's structure ids, and the centre-of-mass removal is per structure
-        self.system = None if system is None or not len(system) or int(system.max()) == 0 else np.asarray(system)
+        # A list of one structure is still a batch. Bussi needs its per-system
+        # degrees of freedom, and atom keys use the index within each structure.
+        self.system = None if system is None else np.asarray(system)
         if self.system is not None:
             S = int(self.system.max()) + 1
             first = np.searchsorted(self.system, np.arange(S))
