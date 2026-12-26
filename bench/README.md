@@ -660,6 +660,16 @@ the number of engine evaluations. The `parts_ms` entries are already inside
 `ops_ms`. Keep host phases and nested parts separate. Timings in the main
 samples and the memory peaks always come from the unprofiled worker.
 
+The event worker records `hip_event_profile.linear_shapes` for dense
+and element-dependent linear maps. Counts cover the profiled calls only.
+Each GEMM entry gives the row-major dimensions, leading dimensions,
+transposes and whether the output accumulates into an existing block.
+Bias launches have separate entries. Empty species ranges make no calls.
+The profile fails if it would omit a shape after 512 distinct entries.
+These are host submissions. A single hipBLAS call can launch multiple
+kernels. Library workspace is outside the engine buffer totals. Compare
+device-wide use and allocator peaks separately on a dedicated device.
+
 For a sender-only comparison on one idle GPU use the same binary and fixtures.
 
 ```bash

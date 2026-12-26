@@ -171,3 +171,12 @@ def test_hip_worker_uses_requested_boundary_and_native_memory(monkeypatch, scope
     else:
         assert not any("torch_peak" in key or key.startswith("cuda") for key in result["memory"])
         assert "HIP host call waits" in result["timing"]["clock"]
+    if scope == "resident":
+        monkeypatch.setenv("TM_PROFILE", "1")
+        shape = "hip_linear_shape/0/0/0/0/2/5/4/4/5/5/0"
+        events.clear()
+        monkeypatch.setattr(HostModel.engine, "memory_report",
+                            lambda: {"hip_linear_dropped": 0, shape: events.count("run") * 3})
+        profile = suite._worker(case, hip_events=2)
+        assert profile["hip_linear_shapes"][0]["calls"] == 6
+        assert "timing" not in profile and "memory" not in profile

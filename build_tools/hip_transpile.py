@@ -208,6 +208,21 @@ def adapt(name: str, source: str) -> str:
             linear = linear[:i] + linear[j:]
         linear = region(linear, "    // the small-row kernel needs every multiplicity",
                         "  void declare(CudaEngineImpl& E) override {", "  }\n")
+        # Count actual submissions in a separate event profile. In particular,
+        # empty species ranges produce no calls and every repeated path counts.
+        if linear.count("E.gemm(") != 4:
+            raise ValueError("HIP adaptation expected four dense and element-linear GEMM sites")
+        linear = linear.replace("E.gemm(", "linear_product(E, ")
+        linear = once(linear, "  void forward_blas(", """  void linear_product(CudaEngineImpl& E, bool ta, bool tb,
+                      int64_t m, int64_t n, int64_t k, fp alpha, const fp* x, int64_t lda,
+                      const fp* w, int64_t ldb, fp beta, fp* y, int64_t ldc) const {
+    E.gemm(ta, tb, m, n, k, alpha, x, lda, w, ldb, beta, y, ldc);
+    E.hip_linear_profile.product(per_elem, ta, tb, m, n, k, lda, ldb, ldc, beta != fp(0));
+  }
+  void forward_blas(""")
+        for kind, name_bias in (("false", "k_bias"), ("true", "k_bias_elem")):
+            linear = once(linear, f"      {name_bias}<<<",
+                          f"      E.hip_linear_profile.bias({kind}, N, Bo.mul);\n      {name_bias}<<<")
         source = source[:a] + linear + source[b:]
         for backward in (False, True):
             x, y, acc = ("gy", "gx", "!ovw(0)") if backward else ("x", "y", "false")
@@ -304,7 +319,8 @@ template <class Impl> void CudaEngineT<Impl>::set_host_offload(int mode) {""")
         source = once(source, "void CudaEngineT<Impl>::set_input_ptr(int id, uintptr_t ptr, int64_t n, bool per_system) {\n",
                       "void CudaEngineT<Impl>::set_input_ptr(int id, uintptr_t ptr, int64_t n, bool per_system) {\n"
                       "  impl->drop_graph();\n")
-        source = once(source, "  CB(cublasCreate(&E.blas));", """  if (const char* mode = std::getenv("TM_HIP_SENDER")) {
+        source = once(source, "  CB(cublasCreate(&E.blas));", """  E.hip_linear_profile.enabled = profile_enabled();
+  if (const char* mode = std::getenv("TM_HIP_SENDER")) {
     if (!std::strcmp(mode, "wave")) {
       CK(hipDeviceGetAttribute(&E.hip_sender_width, hipDeviceAttributeWarpSize, E.device));
       if (!hip_detail::supported_wave(E.hip_sender_width))
@@ -344,6 +360,7 @@ template <class Impl> void CudaEngineT<Impl>::set_host_offload(int mode) {""")
         source = once(source, '  m["tile_rows_active"] = E.active_tile_rows;',
                       '  m["tile_rows_active"] = E.active_tile_rows;\n'
                       '  m["hip_sender_width"] = E.hip_sender_width;\n'
+                      '  E.hip_linear_profile.report(m);\n'
                       '  m["tile_budget_checks"] = E.hip_tile_budget.checks;\n'
                       '  m["tile_budget_changes"] = E.hip_tile_budget.changes;\n'
                       '  m["tile_budget_free"] = E.hip_tile_budget.free_bytes;\n'
@@ -518,7 +535,7 @@ template <class Impl> void CudaEngineT<Impl>::set_host_offload(int mode) {""")
         source = once(source, "    chunk_key[0] = graph_epoch;",
                       "    ++hip_chunk_builds;\n    chunk_key[0] = graph_epoch;")
         source = once(source, '#include "cuda_resources.hpp"', '#include "hip_nojit.hpp"')
-        source = '#include "hip_graph.hpp"\n#include "hip_device_graph.hpp"\n#include "hip_rtc_add.hpp"\n#include "hip_rtc_symcon.hpp"\n#include "hip_rtc_conv.hpp"\n' + source
+        source = '#include "hip_linear_profile.hpp"\n#include "hip_graph.hpp"\n#include "hip_device_graph.hpp"\n#include "hip_rtc_add.hpp"\n#include "hip_rtc_symcon.hpp"\n#include "hip_rtc_conv.hpp"\n' + source
         source = once(source, "  DBuf<char> scr[10];", """  DBuf<char> scr[10];
   size_t hip_sort_bytes = 0, hip_scan_bytes = 0;""")
         source = once(source, "  cudaGraphExec_t gexec = nullptr;", """  std::unique_ptr<hip_detail::GraphReplay> hip_replay;
@@ -567,6 +584,7 @@ template <class Impl> void CudaEngineT<Impl>::set_host_offload(int mode) {""")
   int64_t hip_offload_refusals = 0;
   std::atomic<size_t> hip_hk_pinned{0};
   mutable int64_t hip_hk_pageable = 0;
+  hip_detail::LinearProfile hip_linear_profile;
   int hip_sender_width = 0;  // zero selects the conservative block sender
   bool rtc_add_context_tried = false, rtc_add_notice = false;
   std::vector<std::unique_ptr<COp>> ops;""")

@@ -786,6 +786,30 @@ def _valid_hip_symcon(row):
         return False
 
 
+def _hip_linear_shapes(before, after):
+    """Decode the event worker's row-major GEMM and bias calls, excluding its warmup."""
+    prefix = "hip_linear_shape/"
+    if "hip_linear_dropped" not in after:  # benchmark older extensions as well
+        return None
+    if after["hip_linear_dropped"] != before.get("hip_linear_dropped", 0):
+        raise ValueError("too many distinct HIP linear shapes for a complete event profile")
+    shapes = []
+    for key in sorted(before.keys() | after.keys()):
+        if not key.startswith(prefix):
+            continue
+        count = after.get(key, 0) - before.get(key, 0)
+        if count < 0:
+            raise ValueError("HIP linear profile counters reset during measurement")
+        if not count:
+            continue
+        op, element, ta, tb, m, n, k, lda, ldb, ldc, add = map(int, key[len(prefix):].split("/"))
+        row = dict(kind="bias" if op else "gemm", element=bool(element), calls=count, m=m, n=n, ldc=ldc)
+        if not op:
+            row.update(k=k, lda=lda, ldb=ldb, transpose_a=bool(ta), transpose_b=bool(tb), accumulate=bool(add))
+        shapes.append(row)
+    return shapes
+
+
 def _worker(case, *, hip_events=0):
     import numpy as np
     import torch
@@ -979,17 +1003,18 @@ def _worker(case, *, hip_events=0):
         # Fresh process with event profiling. Emit no timing samples or peaks.
         for _ in range(1 + case["warmup"]):
             run()
-        if symcon or conv:
-            before = model.engine.memory_report()
+        before = model.engine.memory_report()
         for i in range(hip_events):
             print(f"TM_HIP_EVENT_BEGIN {i}", file=sys.stderr, flush=True)
             run()
             print(f"TM_HIP_EVENT_END {i}", file=sys.stderr, flush=True)
+        after = model.engine.memory_report()
         if conv:
-            _conv_delta(conv, before, model.engine.memory_report(), hip_events)
+            _conv_delta(conv, before, after, hip_events)
         if symcon:
-            _symcon_delta(symcon, before, model.engine.memory_report(), hip_events)
-        return {"status": "success", "provenance": provenance}
+            _symcon_delta(symcon, before, after, hip_events)
+        return {"status": "success", "provenance": provenance,
+                "hip_linear_shapes": _hip_linear_shapes(before, after)}
     # Cold execution includes engine allocation, spline generation and CUDA JIT.
     sync()
     start = time.perf_counter_ns()
