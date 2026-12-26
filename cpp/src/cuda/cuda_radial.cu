@@ -1682,10 +1682,25 @@ struct CRadial : COp {
           const int wo = int(G.layers[j].n_out);
           const Layer& L = G.layers[j];
           if (dir && j + 1 == nl) {  // values into Wm, d/dr into dWm (row stride ld)
+#ifdef __HIPCC__
+            // Nested events isolate only the GEMMs writing directly to the two
+            // graph-sized outputs. Staged groups are timed separately below.
+            E.mark("  radial Wm");
+#endif
             rgemm(E, n, wo, w, x, dg[g].layers[j].W.p, Wo + G.col, ld);
+#ifdef __HIPCC__
+            E.unmark();
+            if (der) E.mark("  radial dWm");
+#endif
             if (der) rgemm(E, n, wo, w, x + n * w, dg[g].layers[j].W.p, dWo + G.col, ld);
+#ifdef __HIPCC__
+            if (der) E.unmark();
+#endif
             break;
           }
+#ifdef __HIPCC__
+          if (j + 1 == nl) E.mark("  radial staged final");
+#endif
           rgemm(E, der ? 2 * n : n, wo, w, x, dg[g].layers[j].W.p, z, wo);
           RexFold F;
           if (dir && j + 2 == nl) {  // input of the last layer
@@ -1706,6 +1721,10 @@ struct CRadial : COp {
           k_rex_out<<<nblocks(n * G.ncol, 256), 256, 0, E.stream>>>(
               n, w, int(G.ncol), G.col, ld, G.post, R.host.apply_cutoff, R.host.cut_p, R.host.cut_rmax, r, x, Wo,
               der ? dWo : nullptr);
+#ifdef __HIPCC__
+        // The staged path includes the final layer, activation and output scatter.
+        if (!dir && nl) E.unmark();
+#endif
       }
     }
   }
@@ -2634,12 +2653,25 @@ int64_t rex_need(const CudaEngineImpl& E, int64_t Ne) {
     }
   return (Ne * per_edge + scratch) * int64_t(sizeof(fp));
 }
-int64_t rex_held(const CudaEngineImpl& E) {
-  int64_t b = int64_t(E.rex_scratch.n);
+int64_t rex_held(const CudaEngineImpl& E, std::map<std::string, int64_t>* report) {
+  // These are retained capacities. Wm/dWm and the tile views also occur in
+  // op_workspaces. Keep the planner's aggregate inclusive of shared scratch.
+  int64_t w = 0, dw = 0, v = 0, dv = 0;
   for (const auto& op : E.ops)
-    if (const auto* p = dynamic_cast<const CRadial*>(op.get()))
-      b += int64_t(p->R.Wm.n + p->R.dWm.n + p->R.Vm.n + p->R.dVm.n);
-  return b * int64_t(sizeof(fp));
+    if (const auto* p = dynamic_cast<const CRadial*>(op.get())) {
+      w += int64_t(p->R.Wm.n);
+      dw += int64_t(p->R.dWm.n);
+      v += int64_t(p->R.Vm.n);
+      dv += int64_t(p->R.dVm.n);
+    }
+  const int64_t bytes = sizeof(fp);
+  if (report) {
+    (*report)["radial_graph_weights"] = w * bytes;
+    (*report)["radial_graph_derivatives"] = dw * bytes;
+    (*report)["radial_view_weights"] = v * bytes;
+    (*report)["radial_view_derivatives"] = dv * bytes;
+  }
+  return (w + dw + v + dv + int64_t(E.rex_scratch.n)) * bytes;
 }
 
 bool rex_view_on() {

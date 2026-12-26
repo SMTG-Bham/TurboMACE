@@ -548,6 +548,60 @@ def test_polar_kind_list_change_fails_closed(tmp_path, translator, monkeypatch):
         translator.generate(ROOT, tmp_path)
 
 
+@pytest.mark.parametrize("scalar", ["float", "double"])
+def test_hip_radial_storage_breakdown(translator, tmp_path, scalar):
+    """Compile the generated accounting with unequal capacities and multiple operators."""
+    from hip_generic_ops import _function
+
+    compiler = shutil.which(os.environ.get("CXX", "c++"))
+    if not compiler:
+        pytest.skip("requires a C++ compiler")
+    translator.generate(ROOT, tmp_path)
+    radial = (tmp_path / "hip_radial.hip").read_text()
+    for name in ("Wm", "dWm", "staged final"):
+        assert f'E.mark("  radial {name}");' in radial
+    source = tmp_path / "storage.cpp"
+    exe = tmp_path / "storage"
+    source.write_text(r"""
+#include <cassert>
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+using fp = SCALAR;
+struct Buffer { size_t n = 0; };
+struct COp { virtual ~COp() = default; };
+struct CRadial : COp { struct { Buffer Wm, dWm, Vm, dVm; } R; };
+struct HipNativeEngineImpl { Buffer rex_scratch; std::vector<std::unique_ptr<COp>> ops; };
+""".replace("SCALAR", scalar) + _function(radial, "int64_t rex_held(") + r"""
+int main() {
+  HipNativeEngineImpl E;
+  std::map<std::string, int64_t> m;
+  assert(rex_held(E, &m) == 0);
+  assert(m.size() == 4);
+  E.rex_scratch.n = 17;
+  E.ops.emplace_back(std::make_unique<COp>());
+  for (int i = 1; i <= 2; ++i) {
+    auto p = std::make_unique<CRadial>();
+    p->R.Wm.n = i;
+    p->R.dWm.n = 2 * i;
+    p->R.Vm.n = 3 * i;
+    p->R.dVm.n = 4 * i;
+    E.ops.emplace_back(std::move(p));
+  }
+  const int64_t total = rex_held(E, &m);
+  assert(rex_held(E, nullptr) == total && total == 47 * sizeof(fp));
+  assert(m.at("radial_graph_weights") == 3 * sizeof(fp));
+  assert(m.at("radial_graph_derivatives") == 6 * sizeof(fp));
+  assert(m.at("radial_view_weights") == 9 * sizeof(fp));
+  assert(m.at("radial_view_derivatives") == 12 * sizeof(fp));
+}
+""")
+    subprocess.run([compiler, "-std=c++20", str(source), "-o", str(exe)], check=True)
+    subprocess.run([str(exe)], check=True)
+
+
 def test_hip_profile_format_matches_benchmark_parser(translator, tmp_path):
     """Exercise the generated formatter including nested detail and repeated phase names."""
     from bench.hip import _event_table
