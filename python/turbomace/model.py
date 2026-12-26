@@ -2494,7 +2494,9 @@ class TurboMACE:
         Parameters
         ----------
         atoms_list : ase.Atoms or sequence of ase.Atoms
-            One structure, or a list, tuple or other iterable of structures.
+            One structure, or a list, tuple or other iterable of structures. With the
+            default neighbour search, an empty iterable returns the requested arrays
+            with zero systems and zero atoms. A single empty structure is one system.
         forces : bool, optional
             Return the forces (default ``True``).
         stress : bool, optional
@@ -2509,7 +2511,7 @@ class TurboMACE:
             A structure larger than the budget is evaluated on its
             own. Ignored on the CPU and Metal, which evaluate the batch in one call, and for the
             CUDA calls that use the host neighbour list (under 128 atoms, the atoms of
-            structures with a non-periodic axis counting half). HIP accepts an empty list and returns correctly shaped empty outputs.
+            structures with a non-periodic axis counting half).
         skin : float, optional
             Verlet skin in Angstrom. The default (``None``) can automatically reuse a checked list
             for repeated single-structure force calls on SM100 with a 6 Angstrom MP-0 or MPA-0
@@ -2618,6 +2620,12 @@ class TurboMACE:
 
                 _validate_batch_limits(max_atoms=max_atoms)
             return self._compute_skin(atoms_list, single, skin, forces, stress, node_energy, atom_virial)
+        if not atoms_list:
+            if self.is_cuda or self.is_hip:
+                from ._batching import _validate_batch_limits
+
+                _validate_batch_limits(max_atoms=max_atoms)
+            return self._empty_batch(forces, stress, node_energy, atom_virial)
         if self.is_hip:
             return self._compute_hip(atoms_list, forces, stress, node_energy, single, max_atoms)
         if self.is_cuda:
@@ -2705,6 +2713,29 @@ class TurboMACE:
         return self._compute_built(atoms_list, g, cells, pbcs, forces, stress, node_energy, single,
                                    atom_virial=atom_virial)
 
+    def _empty_batch(self, forces, stress, node_energy, atom_virial):
+        """No structures to dispatch. Match the output layout of a regular batch."""
+        result = {"energy": np.empty(0)}
+        if forces:
+            result["forces"] = np.empty((0, 3))
+        if stress:
+            result["stress"] = np.empty((0, 3, 3))
+        if node_energy:
+            result["node_energy"] = np.empty(0)
+        if atom_virial:
+            result["atom_virial"] = np.empty((0, 3, 3))
+        if self.is_polar:
+            result.update(charges=np.empty(0), dipoles=np.empty((0, 3)), dipole=np.empty((0, 3)))
+            if self._spin_id is not None:
+                result.update(spins=np.empty(0), spin_charge_density=np.empty((0, 2, self._spin_width // 2)))
+        elif self.is_field and (forces or stress or atom_virial):
+            result["dipole"] = np.empty((0, 3))
+        if self.is_les:
+            result.update(latent_charges=np.empty(0), les_energy=np.empty(0))
+            if node_energy:
+                result["les_node_energy"] = np.empty(0)
+        return result
+
     def _compute_hip(self, atoms_list, forces, stress, node_energy, single, max_atoms):
         """Host-neighbour HIP batches, with typed OOM backoff and reactive species groups."""
         from ._batching import (_atom_budget, _halved_budget, _is_device_oom,
@@ -2712,19 +2743,6 @@ class TurboMACE:
         from .neighbors import build_graph
 
         _validate_batch_limits(max_atoms=max_atoms)
-        if not atoms_list:
-            result = {"energy": np.empty(0, dtype=np.float64)}
-            if forces:
-                result["forces"] = np.empty((0, 3), dtype=np.float64)
-            if stress:
-                result["stress"] = np.empty((0, 3, 3), dtype=np.float64)
-            if node_energy:
-                result["node_energy"] = np.empty(0, dtype=np.float64)
-            if self.is_polar:
-                result.update(charges=np.empty(0), dipoles=np.empty((0, 3)), dipole=np.empty((0, 3)))
-                if self._spin_id is not None:
-                    result.update(spins=np.empty(0), spin_charge_density=np.empty((0, 2, self._spin_width // 2)))
-            return result
         # A single structure cannot be split, so it needs no synchronising free-memory query.
         budget = ((1 << 62) if max_atoms is None and len(atoms_list) == 1 else
                   _atom_budget(max_atoms, self.device, "hip", self))
