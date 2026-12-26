@@ -111,6 +111,8 @@ def main(argv=None):
     parser.add_argument("--iterations", type=int, default=5)
     parser.add_argument("--cache", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--model", help="trusted local checkpoint or .tmace program; never downloads")
+    parser.add_argument("--replay", choices=("staged", "direct"),
+                        help="require experimental HIP graph replay on every timed resident call")
     parser.add_argument("--sender", choices=("block", "wave"), help="override TM_HIP_SENDER before loading")
     parser.add_argument("--sender-chunk-rows", type=int, default=0, help="receivers per sender pass (zero for one pass)")
     parser.add_argument("--event-calls", type=int, default=0,
@@ -125,6 +127,8 @@ def main(argv=None):
     if args.sender_chunk_rows < 0:
         parser.error("--sender-chunk-rows must be nonnegative")
     cuda = args.device.startswith("cuda")
+    if args.replay and (cuda or args.scopes != ["resident"] or not args.cache or args.event_calls):
+        parser.error("--replay needs cached HIP --scopes resident without --event-calls")
     if cuda and ("graph" in args.scopes or args.sender or args.sender_chunk_rows or args.event_calls):
         parser.error("CUDA comparisons require resident, e2e or ASE scopes without HIP-specific options")
     if not (args.device.startswith("hip") or cuda):
@@ -148,6 +152,9 @@ def main(argv=None):
                 env["TM_HIP_SENDER"] = args.sender
             if not cuda:
                 env["TM_BENCH_HIP_CHUNK_ROWS"] = str(args.sender_chunk_rows)
+            if args.replay:
+                env["TM_HIP_EXPERIMENTAL_GRAPH"] = "1"
+                env["TM_BENCH_HIP_REPLAY"] = args.replay
             row = suite.run_worker(case, env, timeout)
             if args.event_calls and row["status"] == "success":
                 _add_profile(row, case, env, timeout, args.event_calls)

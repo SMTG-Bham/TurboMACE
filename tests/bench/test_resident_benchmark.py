@@ -68,3 +68,28 @@ def test_hip_resident_requires_rocm_before_device_access(monkeypatch):
     monkeypatch.setattr(torch.cuda, "is_available", lambda: pytest.fail("unexpected CUDA access"))
     with pytest.raises(suite.UnsupportedCase, match="ROCm PyTorch"):
         suite._worker({**suite.DEFAULTS, "device": "hip:2", "scope": "resident"})
+
+
+@pytest.mark.parametrize("args", [[], ["--scopes", "resident", "--no-cache"],
+                                  ["--scopes", "resident", "--device", "cuda"],
+                                  ["--scopes", "resident", "--event-calls", "1"]])
+def test_replay_requires_unprofiled_cached_hip_resident(args):
+    with pytest.raises(SystemExit):
+        hip.main(["--list", "--replay", "direct", *args])
+
+
+@pytest.mark.parametrize("direct", [False, True])
+def test_replay_counts_exclude_setup_and_reject_eager_fallback(direct):
+    policy = "direct" if direct else "staged"
+
+    def counters(n):
+        return {"experimental_graph_replays": n, "experimental_graph_direct_replays": n if direct else 0,
+                "experimental_graph_staging_bytes": 0 if direct else n * 192,
+                "experimental_graph_staging_bytes_avoided": n * 192 if direct else 0}
+
+    assert suite._replay_delta(counters(2), counters(8), policy, 6) == {
+        "replays": 6, "direct_replays": 6 if direct else 0, "staging_bytes": 0 if direct else 1152,
+        "staging_bytes_avoided": 1152 if direct else 0}
+    for bad in (counters(7), counters(1), {}, {**counters(8), "experimental_graph_direct_replays": 1}):
+        with pytest.raises(ValueError, match="HIP"):
+            suite._replay_delta(counters(2), bad, policy, 6)

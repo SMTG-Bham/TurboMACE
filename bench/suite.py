@@ -288,7 +288,7 @@ def _runtime_metadata(torch, core, device, hip_backend=None):
                                   "chunk_rows": int(os.environ.get("TM_BENCH_HIP_CHUNK_ROWS", "0"))}
         metadata["hip_switches"] = {key: os.environ[key] for key in (
             "TM_HIP_EXPERIMENTAL_GRAPH", "TM_HIP_POLAR", "TM_HIP_RTC_ADD", "TM_HIP_RTC_CACHE",
-            "TM_HIP_RTC_LIBRARY") if key in os.environ}
+            "TM_HIP_RTC_LIBRARY", "TM_BENCH_HIP_REPLAY") if key in os.environ}
         metadata["hip_extension_sha256"] = _file_hash(hip_backend.__file__)
         metadata["hip_build_provenance"] = _build_provenance(metadata["hip_extension_sha256"])
     extension_sha = _file_hash(core.__file__)
@@ -687,6 +687,11 @@ def _worker(case, *, hip_events=0):
     resident = case["scope"] == "resident"
     if resident and not (hip or cuda):
         raise UnsupportedCase("resident requires HIP or CUDA")
+    replay = os.environ.get("TM_BENCH_HIP_REPLAY")
+    if replay is not None and (replay not in ("staged", "direct") or not hip or not resident
+                               or not case["cache"] or hip_events or os.environ.get("TM_GRAPH") == "0"
+                               or os.environ.get("TM_HIP_EXPERIMENTAL_GRAPH") != "1"):
+        raise ValueError("HIP replay requires cached resident input and enabled experimental graphs without profiling")
     hip_backend = None
     hip_index = int(device.split(":")[1]) if hip and ":" in device else 0
     if hip:
@@ -740,6 +745,8 @@ def _worker(case, *, hip_events=0):
     model = turbomace.load(program, device=device, radial=case["radial"],
                           precision=case["precision"], spline_tol=case["spline_tol"])
     if hip:
+        if replay:
+            model.engine.static_io = replay == "direct"
         chunk_rows = int(os.environ.get("TM_BENCH_HIP_CHUNK_ROWS", "0"))
         if chunk_rows:
             model.engine.sender_chunk_rows = chunk_rows
@@ -856,6 +863,8 @@ def _worker(case, *, hip_events=0):
         memory["torch_memory_note" if hip else "cuda_memory_note"] = (
             "Device-wide snapshots include other processes and native allocations. "
             "Torch peaks exclude native engine workspace and cover timed samples only.")
+    if replay:
+        pre_timing = model.engine.memory_report()
     watch = _EnvironmentWatch(case)
     samples, sample_ns = [], []
     for _ in range(case["samples"]):
@@ -883,6 +892,9 @@ def _worker(case, *, hip_events=0):
         memory["hip_engine_memory_report"] = model.engine.memory_report()
         _check_hip_sender(provenance["runtime"], memory["hip_engine_memory_report"],
                           sum(map(len, atoms)) if scope in ("graph", "resident") and force else None)
+        if replay:
+            memory["hip_timed_replay"] = _replay_delta(
+                pre_timing, memory["hip_engine_memory_report"], replay, case["samples"] * case["iterations"])
         memory["hip_owned_device"] = hip_backend.memory_stats(hip_index)
         memory["hip_memory_note"] = ("owned DeviceBuffer allocations in this isolated worker on the selected device; "
                                      "peak includes setup, cold call and timing, before the accuracy oracle; "
@@ -959,6 +971,44 @@ def _check_hip_sender(runtime, report, n):
             raise ValueError("HIP sender chunks did not run")
 
 
+def _replay_delta(before, after, policy, calls):
+    """Bracket only the timed samples. A capture, fallback or eager run loses the comparison."""
+    delta = {}
+    for key in ("replays", "direct_replays", "staging_bytes", "staging_bytes_avoided"):
+        name = "experimental_graph_" + key
+        a, b = before.get(name), after.get(name)
+        if type(a) is not int or type(b) is not int or not 0 <= a <= b:
+            raise ValueError(f"invalid HIP graph counter {name}")
+        delta[key] = b - a
+    if not _replayed(delta, policy, calls):
+        raise ValueError(f"expected {calls} {policy} HIP replays, got {delta}")
+    return delta
+
+
+def _replayed(delta, policy, calls):
+    if (policy not in ("staged", "direct") or type(calls) is not int or calls < 1 or not isinstance(delta, dict)
+            or any(type(delta.get(key)) is not int for key in
+                   ("replays", "direct_replays", "staging_bytes", "staging_bytes_avoided"))):
+        return False
+    direct = policy == "direct"
+    return (delta["replays"] == calls and delta["direct_replays"] == (calls if direct else 0)
+            and (delta["staging_bytes_avoided"] > 0 and delta["staging_bytes"] == 0 if direct else
+                 delta["staging_bytes"] > 0 and delta["staging_bytes_avoided"] == 0))
+
+
+def _valid_hip_replay(row, policy):
+    case = row["case"]
+    runtime = row["provenance"]["runtime"]
+    switches = runtime.get("hip_switches")
+    memory = row.get("memory", {})
+    return (case["device"].startswith("hip") and case.get("scope") == "resident" and case.get("cache") is True
+            and type(case.get("samples")) is int and type(case.get("iterations")) is int
+            and min(case["samples"], case["iterations"]) > 0 and isinstance(switches, dict)
+            and switches.get("TM_HIP_EXPERIMENTAL_GRAPH") == "1" and switches.get("TM_BENCH_HIP_REPLAY") == policy
+            and _replayed(memory.get("hip_timed_replay"), policy, case["samples"] * case["iterations"])
+            and row["accuracy"].get("repeat_bitwise_equal") is True)
+
+
 def _valid_hip_sender(row):
     policy = row["provenance"]["runtime"].get("hip_sender")
     return (isinstance(policy, dict) and set(policy) == {"sender", "chunk_rows"}
@@ -966,7 +1016,7 @@ def _valid_hip_sender(row):
             and policy["chunk_rows"] >= 0 and row["accuracy"].get("repeat_bitwise_equal") is True)
 
 
-def _comparable_provenance(row, compare_hip_sender=False):
+def _comparable_provenance(row, compare_hip_sender=False, compare_hip_replay=False):
     provenance = dict(row.get("provenance", {}))
     runtime = dict(provenance.get("runtime", {}))
     # Extension code is expected to change when measuring an optimization.
@@ -975,6 +1025,8 @@ def _comparable_provenance(row, compare_hip_sender=False):
     if compare_hip_sender and row.get("case", {}).get("device", "").startswith("hip"):
         # A sender-only comparison holds even the HIP extension binary fixed.
         runtime.pop("hip_sender", None)
+    elif compare_hip_replay:
+        runtime["hip_switches"] = {k: v for k, v in runtime["hip_switches"].items() if k != "TM_BENCH_HIP_REPLAY"}
     else:
         runtime.pop("hip_extension_sha256", None)
     # Which cores a job was given differs from job to job on a shared node; the count is what matters.
@@ -1086,7 +1138,7 @@ def _report_controlled(rows):
 
 
 def compare_reports(baseline, candidate, threshold=0.03, require_controlled=False, strict=False, *,
-                    compare_hip_sender=False):
+                    compare_hip_sender=False, compare_hip_replay=False):
     """Fail closed on missing cases, failed accuracy or changed benchmark inputs.
 
     Noise rule. Reports from bench/cpu_gate.py carry the median of every interleaved round
@@ -1097,6 +1149,8 @@ def compare_reports(baseline, candidate, threshold=0.03, require_controlled=Fals
     reports without rounds (a single process per case), use the plain median rule. `require_controlled` makes a case
     without a confirmed controlled environment (including for every interleaved round) incomparable.
     """
+    if compare_hip_replay and compare_hip_sender:
+        raise ValueError("change only one HIP policy in a comparison")
     if not math.isfinite(threshold) or threshold < 0:
         raise ValueError("threshold must be finite and nonnegative")
     if baseline.get("schema_version") != SCHEMA_VERSION or candidate.get("schema_version") != SCHEMA_VERSION:
@@ -1131,8 +1185,13 @@ def compare_reports(baseline, candidate, threshold=0.03, require_controlled=Fals
         elif compare_hip_sender and (not left.get("case", {}).get("device", "").startswith("hip") or
                                      not all(_valid_hip_sender(item) for item in (left, right))):
             reason = "HIP sender comparison needs recorded policies and bitwise repeats on both sides"
-        elif not left.get("provenance") or (_comparable_provenance(left, compare_hip_sender) !=
-                                            _comparable_provenance(right, compare_hip_sender)):
+        elif compare_hip_replay and (not _valid_hip_replay(left, "staged") or not _valid_hip_replay(right, "direct")
+                                     or left["memory"]["hip_timed_replay"]["staging_bytes"] !=
+                                     right["memory"]["hip_timed_replay"]["staging_bytes_avoided"]):
+            reason = "HIP replay comparison needs matched staged and direct replays and bitwise repeats"
+        elif not left.get("provenance") or (
+                _comparable_provenance(left, compare_hip_sender, compare_hip_replay) !=
+                _comparable_provenance(right, compare_hip_sender, compare_hip_replay)):
             reason = "model, fixture, dependencies, hardware or build/runtime settings changed"
         elif require_controlled and not all(_environment_controlled(item) for item in (left, right)):
             warnings = _environment_warnings_of(left, right)
@@ -1142,6 +1201,10 @@ def compare_reports(baseline, candidate, threshold=0.03, require_controlled=Fals
             row.update(status="incomparable", reason=reason)
             incomparable = True
         else:
+            if compare_hip_replay:
+                row["timed_staging_bytes_avoided"] = right["memory"]["hip_timed_replay"]["staging_bytes_avoided"]
+                for key, item in (("baseline", left), ("candidate", right)):
+                    row[key + "_peak_bytes"] = item["memory"]["hip_owned_device"]["peak_bytes"]
             if compare_hip_sender:
                 for key, item in (("baseline", left), ("candidate", right)):
                     row[key + "_sender"] = item["provenance"]["runtime"]["hip_sender"]
@@ -1298,6 +1361,8 @@ def main(argv=None):
     compare.add_argument("--strict", action="store_true", help="plain median rule: ignore the round medians of cpu_gate reports")
     compare.add_argument("--require-controlled", action="store_true",
                          help="require verified control for both measurements of each case")
+    compare.add_argument("--compare-hip-replay", action="store_true",
+                         help="compare staged and direct HIP replay, holding the HIP binary fixed")
     compare.add_argument("--compare-hip-sender", action="store_true",
                          help="allow only the HIP sender schedule to differ, holding the HIP binary fixed")
     compare.add_argument("--output")
@@ -1322,7 +1387,8 @@ def main(argv=None):
         if args.command == "compare":
             result = compare_reports(json.loads(Path(args.baseline).read_text()),
                                      json.loads(Path(args.candidate).read_text()), args.threshold,
-                                     args.require_controlled, args.strict, compare_hip_sender=args.compare_hip_sender)
+                                     args.require_controlled, args.strict, compare_hip_sender=args.compare_hip_sender,
+                                     compare_hip_replay=args.compare_hip_replay)
             if args.output:
                 _write_json(args.output, result)
             print(json.dumps(result, indent=2))

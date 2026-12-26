@@ -591,3 +591,42 @@ def test_energy_only_accuracy_does_not_require_force_or_stress_outputs(benchmark
     result = {"energy": np.array([0.0])}
     atoms = [ase.Atoms("H", positions=[[0, 0, 0]])]
     assert suite._accuracy(result, result, atoms, case, "test oracle")["passed"]
+
+
+def test_replay_comparison_requires_equal_bytes_and_verified_mode(hip_report):
+    before = hip_report["results"][0]
+    before["case"].update(scope="resident", cache=True, samples=2, iterations=3)
+    before["case_id"] = suite.case_id(before["case"])
+    hip_report["expected_case_ids"] = [before["case_id"]]
+    before["accuracy"]["repeat_bitwise_equal"] = True
+    before["provenance"]["runtime"]["hip_switches"] = {
+        "TM_HIP_EXPERIMENTAL_GRAPH": "1", "TM_BENCH_HIP_REPLAY": "staged"}
+    before["memory"]["hip_timed_replay"] = dict(replays=6, direct_replays=0, staging_bytes=768,
+                                                staging_bytes_avoided=0)
+    other = deepcopy(hip_report)
+    after = other["results"][0]
+    runtime = after["provenance"]["runtime"]
+    runtime["hip_switches"]["TM_BENCH_HIP_REPLAY"] = "direct"
+    metrics = after["memory"]["hip_timed_replay"]
+    metrics.update(direct_replays=6, staging_bytes=0, staging_bytes_avoided=768)
+    assert suite.compare_reports(hip_report, other)["status"] == "incomparable"
+
+    def compare():
+        return suite.compare_reports(hip_report, other, compare_hip_replay=True)
+
+    result = compare()
+    assert result["status"] == "pass"
+    assert result["comparisons"][0]["timed_staging_bytes_avoided"] == 768
+    assert result["comparisons"][0]["candidate_peak_bytes"] == 2048
+    after["timing"]["median_seconds"] = 1.031
+    assert compare()["status"] == "fail"
+    for obj, key, new in [(metrics, "replays", 7), (metrics, "direct_replays", 5),
+                          (metrics, "staging_bytes_avoided", 96), (metrics, "staging_bytes", 768),
+                          (after["accuracy"], "repeat_bitwise_equal", False),
+                          (runtime, "hip_extension_sha256", "different"),
+                          (runtime["hip_switches"], "TM_HIP_EXPERIMENTAL_GRAPH", "0")]:
+        previous, obj[key] = obj[key], new
+        assert compare()["status"] == "incomparable"
+        obj[key] = previous
+    with pytest.raises(ValueError, match="only one"):
+        suite.compare_reports(hip_report, other, compare_hip_replay=True, compare_hip_sender=True)

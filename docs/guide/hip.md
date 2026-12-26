@@ -70,6 +70,14 @@ Calls enqueue on the current PyTorch stream. Order external producers and consum
 
 ## Reuse caller buffers during graph replay
 
+To measure the copies avoided, run `python -m bench.hip --scopes resident`
+with `--replay staged` and `--replay direct`, each with its own `--output`
+file. Compare the pair using `python -m bench.suite compare staged.json
+direct.json --compare-hip-replay`. This requires identical binaries on
+one device and successful replay of every timed call. It rejects a changed
+staging byte count or a failed bitwise repeat. Keep HIP event profiles
+separate from these runs.
+
 To test experimental graph replay, set `TM_HIP_EXPERIMENTAL_GRAPH=1` before
 starting Python. Setting `TM_GRAPH=0` disables it. The default replay path
 copies inputs to persistent staging buffers and copies results back.

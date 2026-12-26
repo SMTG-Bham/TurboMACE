@@ -596,6 +596,24 @@ peaks during the timed region separately from device-wide snapshots and HIP nati
 capacity. Do not sum these measurements. Use the same-device comparison gate for
 regressions only. Cross-device results describe a specific pair of systems.
 
+For the experimental HIP replay A/B, keep the binary, device, input and
+sender settings fixed. Use a fresh process per mode with `TM_GRAPH` unset.
+
+```bash
+python -m bench.hip --scopes resident --replay staged --output bench/results/staged.json
+python -m bench.hip --scopes resident --replay direct --output bench/results/direct.json
+python -m bench.suite compare bench/results/staged.json bench/results/direct.json --compare-hip-replay
+```
+
+Both modes opt in to experimental graphs. The worker brackets the timed
+samples with native counters. Any eager execution, recapture or fallback
+during timing fails the run. `memory.hip_timed_replay` records the number
+of staged or direct replays and bytes staged or avoided, excluding setup,
+warmup and validation. The comparison checks that these byte counts match
+and that both accuracy runs repeat bitwise. Synchronization at the sample
+boundaries is identical. The counters measure logical copy volume and do
+not estimate device bandwidth or time saved.
+
 Add `--event-calls 3` to collect HIP event timings after each successful case.
 The runner launches a fresh worker for the same program, graph and HIP binary
 with `TM_PROFILE=1`. It discards setup, the cold call and warmup calls. The
