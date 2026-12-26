@@ -346,6 +346,9 @@ __global__ void k_lin_wt(int64_t n, int R, int C, const fp* __restrict__ src, fp
   dst[b * rc + (q % C) * R + q / C] = src[i];
 }
 
+// In a fat binary every kernel must have a symbol on every target. For SM75
+// the Ampere-only entry points below trap if an invalid dispatch reaches
+// them. The checked runtime paths use the cuBLAS fallback on that device.
 // one m8n8k4 fp64 tensor-core step (sm_80); the float overload is never called
 __device__ __forceinline__ void lsm_dmma(double& c0, double& c1, double a, double b) {
   asm volatile("mma.sync.aligned.m8n8k4.row.col.f64.f64.f64.f64 {%0, %1}, {%2}, {%3}, {%0, %1};"
@@ -611,6 +614,9 @@ __device__ __forceinline__ void lin_small_pass(const lsm::Args& a, int pass) {
 template <int KS, int KCD, int RM, bool SC = false, bool DB = false, bool Full = false, bool Tail = false,
           bool Square = false, bool Separate = false>
 __global__ void __launch_bounds__(lsm::NT) k_lin_small(const __grid_constant__ lsm::Args a) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+  __trap();
+#else
   // The two reverse maps must finish their own K reductions before
   // addition. Keep the scalar tiles in one block across both passes.
   lin_small_pass<KS, KCD, RM, SC, DB, Full, Tail, Square, Separate>(a, 0);
@@ -619,6 +625,7 @@ __global__ void __launch_bounds__(lsm::NT) k_lin_small(const __grid_constant__ l
     __syncthreads();
     lin_small_pass<KS, KCD, RM, SC, DB, Full, Tail, Square, Separate>(a, 1);
   }
+#endif
 }
 
 // ---------------------------------------------------------------- narrow linear (TM_LIN_NARROW)
@@ -689,6 +696,9 @@ __device__ __forceinline__ void tc_mma(float* c, const unsigned* a, unsigned b0,
 }
 template <bool ON, int CH, bool SC = false>  // SC: as k_lin_small's
 __global__ void __launch_bounds__(128) k_lin_tc(const __grid_constant__ lsm::Args a) {  // CH: k8 steps per fp32 add
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+  __trap();
+#else
   if constexpr (ON) {
     using namespace lsm;
     __shared__ __align__(16) float As[2][TCM * TCAS];
@@ -838,6 +848,7 @@ __global__ void __launch_bounds__(128) k_lin_tc(const __grid_constant__ lsm::Arg
         }
       }
   }
+#endif
 }
 
 // ---- k_lin_tc2 (TM_LIN_TC2): the same arithmetic as k_lin_tc, bit for bit, in a tile shape and instruction order the
@@ -868,6 +879,9 @@ __device__ __forceinline__ void tc_mma_free(float* c, const unsigned* a, unsigne
 // reading dE/dx scaled by its kernel
 template <bool ON, int SC = 0>
 __global__ void __launch_bounds__(lsm::T2THREADS, 2) k_lin_tc2(const __grid_constant__ lsm::Args a) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+  __trap();
+#else
   if constexpr (ON) {
     using namespace lsm;
     constexpr int MT = 2, NT = 4, ST = 2;
@@ -1033,6 +1047,7 @@ __global__ void __launch_bounds__(lsm::T2THREADS, 2) k_lin_tc2(const __grid_cons
         }
       }
   }
+#endif
 }
 
 // Short graphs have relatively few output tiles. Keep the ordinary
@@ -1042,6 +1057,9 @@ __global__ void __launch_bounds__(lsm::T2THREADS, 2) k_lin_tc2(const __grid_cons
 // from a group of rows map to distinct banks.
 template <bool SC, int IN = 128, int C = 128>
 __global__ void __launch_bounds__(lsm::NT) k_lin_short_staged(const __grid_constant__ lsm::Args a) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+  __trap();
+#else
   if constexpr (sizeof(fp) == 4) {
     using namespace lsm;
     constexpr int N = TN, M = 64, T = NT, K = 16, R = 4;
@@ -1138,6 +1156,7 @@ __global__ void __launch_bounds__(lsm::NT) k_lin_short_staged(const __grid_const
       *dst = make_float4(acc[i][0], acc[i][1], acc[i][2], acc[i][3]);
     }
   }
+#endif
 }
 
 // ---------------------------------------------------------------- large-graph linears without TF32 (TM_LIN_BIG, #763)
@@ -1184,6 +1203,9 @@ static bool dmma_full(const lsm::Args& a) {
 template <int BN, int SC, bool Full = false, int K = 0, int N = 0, bool Multi = false,
           bool ShareScale = false>
 __global__ void __launch_bounds__(BN * 2) k_lin_dmma(const __grid_constant__ lsm::Args a) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+  __trap();
+#else
   if constexpr (sizeof(fp) == 8) {
     using namespace lsm;
     constexpr bool Fixed = K != 0;
@@ -1324,6 +1346,7 @@ __global__ void __launch_bounds__(BN * 2) k_lin_dmma(const __grid_constant__ lsm
       }
     }
   }
+#endif
 }
 // Only the common SM100 widths justify unrolling a whole term. Non-multiple
 // row counts still need predicated A loads and output stores. The K and N
@@ -1655,6 +1678,9 @@ template <int BN, int SC, int KS = 1, bool Full = false, int K = 0, int N = 0, b
           bool WideWarp = false, bool BasisTrim = false, bool Separate = false, bool Angular = false,
           int Rows = lsm::MXM, lsm::MxReadout Pair = lsm::MxReadout::None>
 __global__ void __launch_bounds__(2 * Rows, 2) k_lin_mx(const __grid_constant__ lsm::Args a) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+  __trap();
+#else
   if constexpr (sizeof(fp) == 4) {
     using namespace lsm;
     // B200: a full-width warp scales and splits each A fragment once per CTA. Pair the two
@@ -1936,6 +1962,7 @@ __global__ void __launch_bounds__(2 * Rows, 2) k_lin_mx(const __grid_constant__ 
         }
       }
   }
+#endif
 }
 
 // One block per element. Split each weight once and populate both packed layouts.
@@ -1996,10 +2023,15 @@ __global__ void k_mx_bsplit(int64_t k, int64_t n, const float* __restrict__ B, c
 }
 }  // namespace (tc_gemm has external linkage: cuda_radial.cu calls it)
 
+bool ampere_linear_image() {
+  return cuda_detail::ampere_image(k_lin_small<1, 2, 4>);
+}
+
 // Plain row-major fp32 GEMM C[m, n] (row stride ldc) = A[m, k] B[k, n] on k_lin_tc2 (3xTF32, for the exact radial
 // MLP; fp32 with TM_REX_TC=1 only, since #747). False when it does not apply (fp64, TM_REX_TC unset or 0, engine.tf32, k or n not a multiple of 4, unaligned
 // pointers, more rows than one segment holds); the caller then uses cuBLAS.
 bool tc_gemm(CudaEngineImpl& E, int64_t m, int64_t n, int64_t k, const fp* A, const fp* B, fp* C, int64_t ldc) {
+  if (E.blas_linears) return false;
   static const bool on = env_flag("TM_REX_TC");  // (off by default since #747: the MMA's sums truncate)
   if constexpr (sizeof(fp) != 4) return false;
   if (!on || E.tf32 || m <= 0 || n <= 0 || k % 4 || n % 4 || ldc % 2 || ldc > INT32_MAX || m > INT32_MAX ||
@@ -2028,6 +2060,7 @@ bool tc_gemm(CudaEngineImpl& E, int64_t m, int64_t n, int64_t k, const fp* A, co
 // tc_gemm's bits); TM_LIN_BIG=0: neither (cuBLAS). False when it does not apply (nothing launched); the caller then
 // makes its own GEMMs.
 bool lin_gemms(CudaEngineImpl& E, const std::vector<LinGemm>& g, const LinScale* sc, bool dry, bool trim40) {
+  if (E.blas_linears) return false;
   static const bool rex = env_flag("TM_REX_TC");
   static const int big = int(env_int("TM_LIN_BIG", -1));
   constexpr bool F64 = sizeof(fp) == 8;
@@ -2250,6 +2283,7 @@ static bool sm80_short_products(const CudaEngineImpl& E, int first = 128, int la
 }
 
 bool mx_gemms(CudaEngineImpl& E, const std::vector<MxGemm>& g, int64_t hoff, const int* dsh, bool trim40) {
+  if (E.blas_linears) return false;
   if constexpr (sizeof(fp) != 4) {
     return false;
   } else {
@@ -2527,6 +2561,9 @@ struct CLinear : COp {
     return (h & 0x8000u) ? -v : v;
   }
   void prepare(CudaEngineImpl& E) override {
+    // Turing has no TF32, FP64 MMA or asynchronous shared-memory loads.
+    // Keep the original cuBLAS weights even if a tuning flag forces a fast path.
+    if (E.blas_linears) return;
     linear_sm100 = !E.mixed && E.sm100;
     if (sizeof(fp) == 8 && linear_sm100 && !std::getenv("TM_LIN_BIG_N")) big_max_n = 32768;
     prepare_wt(E);  // TM_LIN_WT
@@ -2815,6 +2852,7 @@ struct CLinear : COp {
     return true;
   }
   bool use_tc(const CudaEngineImpl& E, const void* x, const void* y, bool bwd = false) const {
+    if (E.blas_linears) return false;
     if (!ls_ok || ((uintptr_t(x) | uintptr_t(y)) & 15)) return false;
     if (mx_kind && !E.mixed && split_rows(E)) return true;
     if (mx_kind && E.mixed) {
@@ -2832,6 +2870,7 @@ struct CLinear : COp {
     return tc_chain == 1 && tc2_mode != 0 && (tc2_mode == 1 || E.g.N >= tc2_min_n);
   }
   bool use_small(const CudaEngineImpl& E, const void* x, const void* y) const {
+    if (E.blas_linears) return false;
     if (!ls_ok || ls_mode == 0 || ((uintptr_t(x) | uintptr_t(y)) & 15)) return false;
     return ls_mode == 1 || small_rows(E);
   }
@@ -2840,6 +2879,7 @@ struct CLinear : COp {
   bool nw_ok = false;
   int nw_mode = -1;
   bool use_narrow(const CudaEngineImpl& E) const {
+    if (E.blas_linears) return false;
     if (ls_ok || !nw_ok || nw_mode == 0 || ls_mode == 0) return false;
     return nw_mode == 1 || small_rows(E);
   }
@@ -3296,6 +3336,7 @@ struct CLinear : COp {
   // output views. The reverse reads both upstream gradients
   // and adds their independently reduced scalar contributions in order.
   CLinear* sibling(CudaEngineImpl& E, bool reverse) {
+    if (E.blas_linears) return nullptr;
     if constexpr (sizeof(fp) != 4) return nullptr;
     if (in.size() != 1 || ir_in.dim != 512 || (ir_out.dim != 20 && ir_out.dim != 512) ||
         E.gv.N < 1 || E.gv.N > 768 || E.gv.N != E.g.N || E.gv.n0 || E.g.S != 1 ||

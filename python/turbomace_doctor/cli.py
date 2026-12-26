@@ -105,6 +105,27 @@ def _run_smoke_tests(report, check, timeout, require_smoke):
             reference, against = result, "the CPU fp64 result"
 
 
+def _cuda_target_warning(device, targets):
+    # nvidia-smi may list GPUs outside CUDA_VISIBLE_DEVICES. An incompatible
+    # device merits a warning even if the smoke test passes on another one.
+    try:
+        cc = float(device.get("compute_capability"))
+    except (TypeError, ValueError):
+        return None
+    if cc < 7.5:
+        return f"{device['name']} has compute capability {cc:g}. TurboMACE requires at least 7.5."
+    if cc != 7.5:
+        return None
+    arches = {a.strip().split("-")[0] for a in (targets or "").replace(";", ",").split(",") if a.strip()}
+    sm75 = f"{device['name']} (SM75)"
+    if "75" in arches:
+        return f"{sm75} uses experimental source support. Verify energy, forces and stress before production."
+    message = ("This build has no SM75 target." if arches and all(a.isdigit() for a in arches)
+               else "Could not confirm an SM75 target in this build.")
+    return (f"{sm75} requires a source build. {message} The wheels require SM80 or newer. "
+            "For experimental support rebuild with -Ccmake.define.CMAKE_CUDA_ARCHITECTURES=75.")
+
+
 def run_doctor(smoke: bool = True, timeout: float = 180.0, *, require_smoke: bool = False) -> Dict[str, Any]:
     """Collect everything and return the report (``ok`` false if any check failed)."""
     if require_smoke and not smoke:
@@ -163,6 +184,10 @@ def run_doctor(smoke: bool = True, timeout: float = 180.0, *, require_smoke: boo
         if dev:
             check("cuda device", OK, "; ".join(f"{d['name']} (driver {d['driver']}, {d['memory']}, "
                                                f"cc {d['compute_capability']})" for d in dev))
+            for device in dev:
+                warning = _cuda_target_warning(device, build.get("cuda_architectures"))
+                if warning:
+                    check("cuda target", WARN, warning)
         else:
             check("cuda device", WARN, gpu.get("error") or "no NVIDIA GPU found (nvidia-smi missing or empty)")
         # _nvrtc_library() loads libnvrtc: empty means none could be, and the engine runs its generic kernels

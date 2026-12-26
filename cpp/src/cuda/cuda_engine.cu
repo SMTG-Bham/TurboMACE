@@ -1684,6 +1684,7 @@ template <class Impl> CudaEngineT<Impl>::CudaEngineT(int n_values, int n_element
   CK(cudaDeviceGetAttribute(&E.n_sm, cudaDevAttrMultiProcessorCount, device));
   if (sh_lmax > sph::kMaxL) throw std::runtime_error("sh_lmax above generated maximum");
   const auto arch = nvrtc_architecture(device);
+  E.blas_linears = arch == "--gpu-architecture=sm_75" || !ampere_linear_image();
   E.sm80 = arch == "--gpu-architecture=sm_80";
   E.sm100 = arch == "--gpu-architecture=sm_100";
   E.sh_lmax = sh_lmax;
@@ -2304,7 +2305,7 @@ template <class Impl> std::map<std::string, int64_t> CudaEngineT<Impl>::memory_r
   m["radial_exact_held"] = rex_held(E);
   m["radial_exact_planned"] = E.active_tile_rows > 0 ? rex_view_need(E, g.E, E.tile_max_edges) : rex_need(E, g.E);
   m["conv_gh_edge"] = bytes(E.gh_edge);  // per-edge dE/dH rows of the conv sender pass (TM_CONV_GHBUF)
-  m["conv_gx"] = E.gx_held();  // fixed-point dE/dH sums of the conv receiver passes (fp64, #766)
+  m["conv_gx"] = E.gx_held();  // fixed-point dE/dH sums of the conv receiver passes (#766, #1062)
   m["conv_gh_sub"] = E.gh_sub_held();  // scratch of the per-tile receiver block lists (tiled TM_CONV_GHBUF)
   m["conv_gh_room"] = E.gh_room;  // free + reusable bytes at the last choose_ghbuf evaluation (stable across calls)
   m["tile_arena"] = bytes(E.tile_arena);

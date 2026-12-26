@@ -1166,7 +1166,9 @@ struct CRadial : COp {
   std::unique_ptr<float[]> host_rows;
   size_t host_count = 0;
   void prepare_host(CudaEngineImpl& E, bool use_five, bool prune = false) {
-    const bool direct = std::is_same_v<fp, float> && env_on("TM_TABLE_PAR");
+    // Keep the earlier parallel layout conversion independently selectable
+    // from the legacy serial path, which also zero-fills a second vector.
+    const bool direct = std::is_same_v<fp, float> && env_on("TM_TABLE_PAR") && env_on("TM_TABLE_DIRECT");
     std::unique_ptr<float[]> next;
     size_t count = 0;
     if (direct) {
@@ -1440,7 +1442,7 @@ struct CRadial : COp {
         fprintf(stderr, "spline tables: direct fp32 upload %.1f ms (%.0f MB)\n",
                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count(),
                 double(host_count) * sizeof(float) / 1048576.0);
-    } else if (!dev) {  // host rows are [4][n_out]; the device keeps [n_out][4] (one vector load per column; fp64: planes)
+    } else if (!dev) {  // host rows are [nk][n_out]; the device keeps [n_out][4] (one vector load per column; fp64: planes)
       const auto t_il0 = std::chrono::steady_clock::now();
       const int nk = quintic ? 6 : 4;
       const int64_t no = R.host.n_out, rows = no ? int64_t(R.host.table.size()) / (nk * no) : 0;
@@ -1463,7 +1465,12 @@ struct CRadial : COp {
         for (int64_t q = 0; q < rows; ++q)
           for (int64_t c = 0; c < no; ++c)
             for (int k = 0; k < nk; ++k) dst[dix(q, c, k)] = fp(src[size_t((q * nk + k) * no + c)]);
+        const auto converted = std::chrono::steady_clock::now();
         R.table.upload(il.get(), n);
+        if (env_flag("TM_PROFILE"))
+          fprintf(stderr, "spline tables: host layout %.3f ms, upload %.3f ms\n",
+                  std::chrono::duration<double, std::milli>(converted - t_il0).count(),
+                  std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - converted).count());
       } else {
         std::vector<std::decay_t<decltype(R.host.table[0])>> il(R.host.table.size());
         for (int64_t q = 0; q < rows; ++q)

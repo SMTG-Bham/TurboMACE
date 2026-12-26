@@ -4,6 +4,37 @@
 // this header has no host-library or runtime filesystem dependency.
 namespace turbomace::cuda_detail {
 
+#if !defined(__HIPCC__)
+// One unsigned atomic sum per sender component. The signed value uses 36
+// fractional bits. Each edge contributes at most once to a given component.
+// Bound the contribution using all graph slots (including skin) so the check
+// is independent of the order of the atomics and needs no degree reduction.
+struct Fixed32 {
+  unsigned long long* sums;
+  float bound;
+
+  __host__ __device__ static constexpr float limit(long long slots) {
+    // Leave one guard bit for rounding. Even if every edge goes to one
+    // sender, the sum of absolute quantised contributions fits in int64.
+    float bound = 0x1p26f;  // 2^(62 - 36)
+    for (long long n = slots - 1; n > 0; n >>= 1) bound *= 0.5f;
+    return bound;
+  }
+  __device__ __forceinline__ void add(long long i, int* bad, float x) const {
+    // A saturating conversion could hide two cancelling outliers. Check
+    // each value before converting, including NaN and both infinities.
+    if (!(x > -bound && x < bound)) {
+      atomicOr(bad, 1);
+      return;
+    }
+    atomicAdd(sums + i, static_cast<unsigned long long>(__float2ll_rn(x * 0x1p36f)));
+  }
+  __device__ __forceinline__ static float value(unsigned long long sum) {
+    return static_cast<float>(static_cast<long long>(sum)) * 0x1p-36f;
+  }
+};
+#endif
+
 // Interval location remains float64; coefficients and the polynomial use the
 // feature precision. These objects are also passed by value to JIT kernels.
 template <class Real, int Segments>

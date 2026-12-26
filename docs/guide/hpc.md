@@ -4,7 +4,7 @@ The examples assume NVIDIA GPUs and the BlueBEAR modules. Use your site's module
 
 ## Install from PyPI
 
-On Linux x86_64 nodes with GPUs of compute capability 8.0 or newer, the PyPI wheels may be enough: `pip install "turbomace[export]"` in a virtual environment. If the site's PyTorch is a CUDA 12 build, which is common on clusters, add the CUDA 12 engine with `pip install "turbomace[cuda12]"`. Run `turbomace doctor` on a GPU node to check which engine loads. Build from source, as below, to link the site's own CUDA and BLAS, for older GPUs or drivers, or for LAMMPS on the GPU.
+On Linux x86_64 nodes with GPUs of compute capability 8.0 or newer, the PyPI wheels may be enough: `pip install "turbomace[export]"` in a virtual environment. If the site's PyTorch is a CUDA 12 build, which is common on clusters, add the CUDA 12 engine with `pip install "turbomace[cuda12]"`. Run `turbomace doctor` on a GPU node to check which engine loads. Build from source, as below, to link the site's own CUDA and BLAS or for LAMMPS on the GPU. For Turing nodes, see the [experimental SM75 source build](../getting-started/installation.md#build-from-source).
 
 ## Build against the cluster environment
 

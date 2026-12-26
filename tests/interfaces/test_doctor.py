@@ -442,3 +442,26 @@ def test_editable_install_found_in_either_search_order(tmp_path, monkeypatch, re
     assert prov["build"]["version"] == "9.8.7"
     assert prov["source_tree"]["root"] == str(tmp_path / "repo")
     assert not any("_core" in w for w in prov["warnings"])
+
+
+@pytest.mark.parametrize(("cc", "architectures", "expected"), [
+    ("7.0", "70,80", "requires at least 7.5"),
+    ("7.5", "80-real,90-virtual", "no SM75 target"),
+    ("7.5", "native", "Could not confirm"),
+    ("7.5", "", "Could not confirm"),
+    ("7.5", "75;80", "experimental source support"),
+    ("7.5", "75-virtual,80", "experimental source support"),
+    ("7.5", "75-real,80", "experimental source support"),
+    ("8.0", "75,80", None),
+    ("10.0", "native", None),
+    ("N/A", "75", None),
+    (None, "75", None),
+])
+def test_doctor_cuda_target_warning(cc, architectures, expected):
+    from turbomace_doctor.cli import _cuda_target_warning
+
+    warning = _cuda_target_warning({"name": "example", "compute_capability": cc}, architectures)
+    if expected is None:
+        assert warning is None
+    else:
+        assert "example" in warning and expected in warning

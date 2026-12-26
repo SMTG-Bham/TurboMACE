@@ -52,6 +52,7 @@ namespace cub = CUB_NS_QUALIFIER;
 #include "turbomace/math/sph_harm_gen.hpp"
 #include "cuda_buffer.hpp"
 #include "cuda_resources.hpp"
+#include "cuda_target.hpp"
 #include "cuda_compile.hpp"
 #include "cuda_math.cuh"
 #include "cuda_math_source.hpp"
@@ -132,12 +133,7 @@ inline cublasStatus_t tm_gemm(cublasHandle_t h, cublasOperation_t a, cublasOpera
 template <class T>
 using DBuf = cuda_detail::DeviceBuffer<T>;
 
-inline std::string nvrtc_architecture(int device) {
-  int major = 0, minor = 0;
-  cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, device);
-  cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, device);
-  return "--gpu-architecture=sm_" + std::to_string(major * 10 + minor);
-}
+using cuda_detail::nvrtc_architecture;
 
 using DSpline = cuda_detail::DeviceSpline<fp, RadialOp::kSeg>;
 using WSrc = cuda_detail::DeviceWeights<fp>;
@@ -460,6 +456,7 @@ struct CudaEngineImpl {
   size_t max_shared = 48 * 1024;
   int n_sm = 108;
   bool sm80 = false, sm100 = false;
+  bool blas_linears = false;  // pre-Ampere device or PTX image
   // The opt-in search shares one set of compiled candidates. Graph executables
   // are invalidated separately on each change of launch configuration.
   struct ForwardSchedule {
@@ -900,7 +897,7 @@ struct CudaEngineImpl {
     return int64_t((loc_q.n + loc_o.n) * sizeof(int32_t) + (loc_t.n + loc_ot.n) * sizeof(fp));
   }
   // fixed-point dE/dH sums of the conv receiver passes (#766, cuda_conv.cu): one buffer for every conv,
-  // [H rows * in_dim][2] (each conv keeps its out-of-range flag, CConv::gx_bad); sized by conv_gx_prepare for untiled
+  // [H rows * in_dim][1 fp32 or 2 fp64 words] (flags in CConv::gx_bad), sized by conv_gx_prepare for untiled
   // calls whose convs all take that pass (gx_plan), which then need no per-edge dE/dH rows (choose_ghbuf)
   DBuf<unsigned long long> gx_sum;
   bool gx_plan = false;
@@ -1567,6 +1564,7 @@ struct LinScale {
   int mode = 0;
   int64_t N = 0;
 };
+bool ampere_linear_image();
 // cuda_node_ops.cu: C = A B (row-major, A [m, k], B [k, n], C row stride ldc) on the 3xTF32 kernel; false: not
 // applicable (fp64, TM_REX_TC=0, shapes/alignment), use E.gemm
 bool tc_gemm(CudaEngineImpl& E, int64_t m, int64_t n, int64_t k, const fp* A, const fp* B, fp* C, int64_t ldc);

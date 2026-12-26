@@ -37,7 +37,7 @@ The base installation (`pip install turbomace`) includes NumPy, safetensors and 
 
 ## Build from source
 
-Build from source for AMD HIP or to change compile options. The CUDA engine needs compute capability 8.0 or newer from source as well: older NVIDIA GPUs such as the V100 (sm_70) are not supported (#186). You need Linux or macOS with a C++20 compiler, CMake 3.24 or newer and BLAS development libraries. On Linux, GCC 13 is a tested compiler choice. Install OpenBLAS and its CBLAS headers. For example, on Ubuntu 24.04 use `sudo apt install build-essential cmake libopenblas-dev python3-venv python3-dev`. On macOS, install the Xcode Command Line Tools for Accelerate and Metal.
+Build from source for AMD HIP or to change compile options. Supported CUDA configurations start at compute capability 8.0. Turing (7.5) has an experimental source build. Older devices such as the V100 (7.0) remain unsupported (#186). You need Linux or macOS with a C++20 compiler, CMake 3.24 or newer and BLAS development libraries. On Linux, GCC 13 is a tested compiler choice. Install OpenBLAS and its CBLAS headers. For example, on Ubuntu 24.04 use `sudo apt install build-essential cmake libopenblas-dev python3-venv python3-dev`. On macOS, install the Xcode Command Line Tools for Accelerate and Metal.
 
 ```bash
 git clone https://github.com/SMTG-Bham/TurboMACE.git
@@ -50,7 +50,7 @@ Run the device-specific commands below from the cloned repository.
 | Device | Build |
 | --- | --- |
 | CPU | Set `TURBOMACE_CUDA=OFF` to skip CUDA detection on a Linux host with a toolkit installed. |
-| NVIDIA CUDA | Use compute capability 8.0 or newer. Install a full CUDA 12 or 13 toolkit with `nvcc`, cuBLAS and NVRTC, and a compatible host compiler. Use `TURBOMACE_CUDA=ON pip install ".[export]"` to require CUDA. |
+| NVIDIA CUDA | For compute capability 8.0 or newer, install a full CUDA 12 or 13 toolkit with `nvcc`, cuBLAS and NVRTC, and a compatible host compiler. Use `TURBOMACE_CUDA=ON pip install ".[export]"` to require CUDA. |
 | Apple Metal | The macOS build enables Metal when available. Homebrew’s `libomp` enables CPU OpenMP. |
 | AMD HIP (experimental) | On a Linux ROCm host with HIP-Clang, hipBLAS and hipCUB, select your GPU architecture explicitly. For MI210 use the command below. Check [AMD workflow support](../guide/hip.md) before choosing a simulation driver. |
 | Intel Gaudi2 (in development) | On a host with the Habana driver and SDK (`libSynapse.so`, the headers in `/usr/include/habanalabs/`) and `tpc-clang` (package `habanalabs-tools`), use `TURBOMACE_GAUDI=ON pip install ".[export]"` to build the Gaudi2 runtime libraries into `turbomace/gaudi/lib` (`TURBOMACE_SYNAPSE_INCLUDE`, `TURBOMACE_SYNAPSE_LIB` locate the SDK). The model's TPC kernels are compiled with `tpc-clang` when a model is loaded and cached (`~/.cache/turbomace/gaudi`, or `TM_GAUDI_KCACHE` / `TM_GAUDI_RCACHE`). See the [Gaudi2 guide](../guide/gaudi.md). |
@@ -61,6 +61,21 @@ TURBOMACE_CUDA=OFF TURBOMACE_HIP=ON pip install ".[export]" \
 ```
 
 On a CUDA login node, pass the compute-node target explicitly, for example `-Ccmake.define.CMAKE_CUDA_ARCHITECTURES="80;90"` for A100 and H100.
+
+For experiments on Turing (T4 or GeForce RTX 20 series), use a toolkit that can target SM75 and a compatible driver. The Linux wheels start at SM80. From the repository root run
+
+```bash
+TURBOMACE_CUDA=ON pip install ".[export,test]" -Ccmake.define.CMAKE_CUDA_ARCHITECTURES=75
+turbomace doctor --require-smoke
+python -m pytest -q -m cuda tests/backends/cuda/test_cuda_sm75.py
+```
+
+Use `-Ccmake.define.CMAKE_CUDA_ARCHITECTURES="75;80"` to target both Turing and A100.
+Turing uses cuBLAS for linear maps, including in mixed precision. It lacks TF32,
+FP64 tensor cores and asynchronous global-to-shared copies. Linear tuning
+overrides cannot enable those instructions on SM75. The device test checks
+moving atoms against CPU fp64 with JIT on and off. Accuracy and performance
+on real Turing hardware are still pending [#981](https://github.com/SMTG-Bham/TurboMACE/issues/981).
 
 For other toolchains and build flags, see the [developer build recipes](https://github.com/SMTG-Bham/TurboMACE/blob/main/build_tools/README.md) or the [Slurm guide](../guide/hpc.md). The [LAMMPS plugin](../guide/lammps.md) also needs a source build.
 

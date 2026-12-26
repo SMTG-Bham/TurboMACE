@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Add opt-in fixed-point sender sums for deterministic fp32 CUDA inference (`TM_DETERMINISTIC=1 TM_CONV_FIXED=1`). Out-of-range contributions trigger a retry with per-edge rows. The default stays unchanged pending device measurements (#1062).
+
+- Add an experimental SM75 CUDA source build with cuBLAS linear maps, shared-memory checks and device diagnostics. Linux wheels still require SM80 or newer (#981).
+
+- Restore the previous parallel fp32 spline layout conversion as a CUDA host benchmark control, `TM_TABLE_DIRECT=0`. Report layout and upload times separately under `TM_PROFILE=1` (#972).
+
 - Add opt-in HIP host storage for tile intermediates, with progressive pinning and byte counters for pageable transfers (#242).
 
 - Allow tiled HIP layers to cache inputs in mapped host memory with optional prefetch. `host_offload` defaults to off pending hardware tests (#229).
