@@ -77,7 +77,7 @@ BENCHMARKS: Dict[str, Benchmark] = {
                       (("--multi-gpu", "bench.pimd_multi_gpu", "walkers on one GPU against a MultiGPU pool"),
                        ("--products", "bench.pimd_products", "walker batching and normal-mode rounding checks"),
                        ("--dispersion", "bench.pimd_dispersion", "share of a PIMD step spent in D3/D4"))),
-    "pimd-ipi": Benchmark("bench.pimd_ipi", SPEED, "i-PI served by turbomace-ipi clients against turbomace.pimd", needs="i-PI"),
+    "pimd-ipi": Benchmark("bench.pimd_ipi", SPEED, "i-PI with independent or batched sockets against turbomace.pimd", needs="i-PI"),
     "qtb": Benchmark("bench.qtb_water", SPEED, "classical MD, QTB and adaptive QTB on liquid water, optionally against PIMD"),
     "domain": Benchmark("bench.domain.dd", SPEED, "MD over domains (NCCL or Gloo, one rank per GPU), launch every rank with srun or torchrun",
                         (("--capacity", "bench.domain.cap_dd", "largest system per memory mode"),
@@ -145,7 +145,7 @@ BENCHMARKS: Dict[str, Benchmark] = {
 
 # bench modules that are shared code, not commands (the registry test classifies every bench/**/*.py)
 LIBRARIES = frozenset({"bench", "bench.compare_common", "bench.device_pair", "bench.hip_rebuild",
-                       "bench.md_common", "bench.structures", "bench.plan",
+                       "bench.ipi_batch", "bench.md_common", "bench.structures", "bench.plan",
                        "bench.plan.common", "bench.plan.records", "bench.plan.probe", "bench.plan.compete_report",
                        "bench.domain.collect", "bench.hip_reductions"})
 SUITE_HIP = "bench.hip"

@@ -163,8 +163,14 @@ def main(argv=None):
     else:
         model = MultiGPU.load(args.model, devices=args.devices, precision=args.precision)
         models = model.models
-    result = serve(model, read(args.structure), args.clients, args.unix, args.wait_ms)
-    result.update(process_peak_rss_bytes=_peak_rss_bytes(),
+    atoms = read(args.structure)
+    # Keep lazy initialisation in the full wall time, outside the service
+    # interval used to project production costs.
+    started = time.perf_counter()
+    _compute(model, [atoms] * args.clients, bool(atoms.pbc.all()))
+    warmup = time.perf_counter() - started
+    result = serve(model, atoms, args.clients, args.unix, args.wait_ms)
+    result.update(warmup_force_s=warmup, process_peak_rss_bytes=_peak_rss_bytes(),
                   engine_device_bytes={m.device: engine_device_bytes(m) for m in models})
     print("turbomace-ipi-batch:", json.dumps(result, allow_nan=False), flush=True)
 
