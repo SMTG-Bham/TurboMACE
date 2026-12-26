@@ -709,6 +709,17 @@ and the change in the heat capacity. `--strategies` adds `coloring=True`, alone 
 truncated supports (`hops3` and `hops2`, #1060). Those group the atoms of one large cell: pass it with
 `--structure FILE --supercells 1`.
 
+The JSON gives heat capacity changes at 30, 100 and 300 K relative to the
+first strategy. Undefined ratios are `null`. The benchmark counts changes
+between stable and unstable frequencies at the same sorted mode index,
+excluding energies within 0.05 meV of zero on either side. This counts
+sign changes without tracking individual eigenvectors across degeneracies.
+Use `--raw` to measure the acoustic sum-rule error in eV/Å² before
+Frederiksen, symmetrisation and acoustic corrections. Compare physical
+spectra in a separate run with the default corrections. For nearly symmetric
+cells, set `--rattle 0.001` for reproducible 0.001 Å Gaussian noise and
+compare `--symprec 1e-5` with `--symprec 0.01`.
+
 ## Phonons at any wave vector
 
 `turbomace bench phonon-bloch MODEL.tmace [--device cuda]` evaluates `turbomace.bloch.dynamical_matrices` along a

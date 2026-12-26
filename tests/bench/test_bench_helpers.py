@@ -252,7 +252,33 @@ def test_phonon_displacements_reports_every_strategy_against_the_first(tmp_path,
     assert every["force_constant_error"] == 0 and distinct["force_constant_error"] < 1e-9
     assert distinct["energy_error_mev"] < 1e-3 and distinct["seconds"] > 0
     assert abs(distinct["heat_capacity_error"]) < 1e-6 and distinct["estimated_error"] is None
+    assert set(distinct["heat_capacity_errors"]) == {"30", "100", "300"}
+    assert distinct["heat_capacity_errors"]["300"] == distinct["heat_capacity_error"]
+    assert distinct["acoustic_error"] < 1e-10 and distinct["samples_s"] == [distinct["seconds"]]
+    assert distinct["stabilized"] == distinct["destabilized"] == 0
     assert sum(" structures " in line for line in capsys.readouterr().out.splitlines()) == 2
+
+
+def test_phonon_displacements_flag_missing_soft_modes_and_net_force():
+    import numpy as np
+
+    from bench.phonon_displacements import acoustic_error, heat_capacity, mode_errors
+
+    # The small signed translation at the origin must not count as an instability.
+    exact = np.array([[-.005, -.00001, .007, .05]])
+    shifted = np.array([[.004, .00002, -.002, .05]])
+    row = mode_errors(shifted, exact)
+    assert row["unstable_modes"] == row["stabilized"] == row["destabilized"] == 1
+    assert row["lowest_mev"] == -2 and row["energy_error_mev"] == pytest.approx(9)
+    assert mode_errors(shifted, -np.abs(exact))["heat_capacity_error"] is None
+    with np.errstate(over="raise"):
+        assert heat_capacity(np.array([100.]), temperature=30) == 0.
+    blocks = np.zeros((2, 6, 6))
+    blocks[0, 4, 0] = .125
+    blocks[1, 4, 3] = -.125
+    assert acoustic_error(blocks) == 0.
+    blocks[1, 4, 3] += .01
+    assert acoustic_error(blocks) == pytest.approx(.01)
 
 
 def test_readout_stability_graph_test_has_hysteresis():

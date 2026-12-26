@@ -9,16 +9,15 @@ that reverses every round. Reports the median and shortest wall time of ``Phonon
 analysis), the structures evaluated and, against the first strategy, the largest differences in force constants and in
 phonon energies (at random wave vectors away from Gamma) and the change in the harmonic heat capacity. ``coloring``
 and ``hops`` group only the atoms of one large input cell. The peak memory of the process (``peak_rss_mib``) belongs to
-a strategy when it runs alone. Writes JSON with --json.
+a strategy when it runs alone. Use --raw for the acoustic sum rule before any corrections and --rattle to check
+the sensitivity to the symmetry tolerance. Writes JSON with --json.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
-import resource
 import statistics
-import sys
 import time
 
 import numpy as np
@@ -50,14 +49,40 @@ def heat_capacity(energies, temperature=300.):
     from ase.units import kB
 
     x = energies[energies > 5e-5] / (kB * temperature)
-    return float(np.sum((x / (2 * np.sinh(x / 2)))**2)) / energies.size
+    # The large-x tail vanishes even where sinh would overflow.
+    return float(np.sum((x * np.exp(-x / 2) / -np.expm1(-x))**2)) / energies.size
+
+
+def acoustic_error(blocks):
+    """Largest net force component per unit displacement, summed over atoms and cells."""
+    n = blocks.shape[-1] // 3
+    return float(np.abs(blocks.reshape(-1, 3 * n, n, 3).sum(axis=(0, 2))).max())
+
+
+def mode_errors(energies, exact):
+    """Check stability separately from heat capacity, which omits imaginary modes."""
+    threshold = 5e-5  # eV, exclude nearly zero translations
+    lost = (exact < -threshold) & (energies > threshold)
+    gained = (exact > threshold) & (energies < -threshold)
+    cv = {}
+    for temperature in (30, 100, 300):
+        reference = heat_capacity(exact, temperature)
+        value = heat_capacity(energies, temperature)
+        cv[str(temperature)] = value / reference - 1 if reference else None
+    return dict(lowest_mev=float(1e3 * energies.min()), unstable_modes=int((energies < -threshold).sum()),
+                stabilized=int(lost.sum()), destabilized=int(gained.sum()),
+                energy_error_mev=float(1e3 * np.abs(energies - exact).max()),
+                mean_energy_error_mev=float(1e3 * np.abs(energies - exact).mean()),
+                heat_capacity_error=cv["300"], heat_capacity_errors=cv)
 
 
 def compare(model, name, atoms, supercell, strategies, args):
     """One row per strategy; the first is the reference of the errors."""
     from turbomace.phonons import Phonons
 
-    options = dict(supercell=(supercell,) * 3, delta=args.delta, max_batch=args.max_batch)
+    options = dict(supercell=(supercell,) * 3, delta=args.delta, max_batch=args.max_batch, symprec=args.symprec)
+    if args.raw:
+        options.update(method="standard", symmetrize=0, acoustic=False)
     Phonons(model, symmetry=True, **options).run(atoms)  # allocator, tables and threads
     seconds, last = {s: [] for s in strategies}, {}
     for r in range(args.repeats):
@@ -70,17 +95,21 @@ def compare(model, name, atoms, supercell, strategies, args):
             raise RuntimeError(f"{name}, {s}: {result.error}")
     q = np.random.default_rng(0).uniform(.1, .5, (args.qpoints, 3))
     energies = {s: last[s][0].band_structure(q) for s in strategies}
-    reference, exact = last[strategies[0]][0], energies[strategies[0]]
+    reference = last[strategies[0]][0].get_force_constants()
+    exact = energies[strategies[0]]
     rows = []
     for s in strategies:
         result, stats = last[s]
+        blocks = result.get_force_constants()
+        if not np.isfinite(energies[s]).all() or not np.isfinite(blocks).all():
+            raise RuntimeError(f"{name}, {s}: nonfinite force constants or energies")
         rows.append(dict(
             structure=name, atoms=len(atoms), supercell=supercell, strategy=s,
             seconds=statistics.median(seconds[s]), seconds_min=min(seconds[s]), evaluations=stats.evaluations,
             colored_columns=stats.colored_columns, color_groups=stats.color_groups, rebuilt=stats.rebuilt,
-            force_constant_error=float(np.abs(result.get_force_constants() - reference.get_force_constants()).max()),
-            energy_error_mev=float(1e3 * np.abs(energies[s] - exact).max()), estimated_error=result.coloring_error,
-            heat_capacity_error=heat_capacity(energies[s]) / heat_capacity(exact) - 1))
+            samples_s=seconds[s], force_constant_error=float(np.abs(blocks - reference).max()),
+            acoustic_error=acoustic_error(blocks), estimated_error=result.coloring_error,
+            **mode_errors(energies[s], exact)))
     return rows
 
 
@@ -97,11 +126,19 @@ def main(argv=None):
     p.add_argument("--max-batch", type=int, help="displaced structures per compute call")
     p.add_argument("--repeats", type=int, default=5)
     p.add_argument("--qpoints", type=int, default=20, help="wave vectors of the energy differences")
+    p.add_argument("--raw", action="store_true", help="disable Frederiksen, symmetrisation and acoustic corrections")
+    p.add_argument("--rattle", type=float, default=0., help="displacement standard deviation in Angstrom (seed 1)")
+    p.add_argument("--symprec", type=float, default=1e-5, help="symmetry tolerance in Angstrom")
     p.add_argument("--json")
     args = p.parse_args(argv)
     if min(args.repeats, args.qpoints, *args.supercells) < 1:
         p.error("repeats, qpoints and supercells must be positive")
+    if not np.isfinite(args.rattle) or args.rattle < 0 or not np.isfinite(args.symprec) or args.symprec <= 0:
+        p.error("--rattle must be nonnegative and --symprec positive")
+    if len(set(args.strategies)) != len(args.strategies):
+        p.error("each strategy must occur only once")
     from turbomace import load
+    from bench.suite import _peak_rss_bytes
 
     model = load(args.model, device=args.device, precision=args.precision)
     if args.structure:
@@ -112,19 +149,28 @@ def main(argv=None):
         crystals = {name: structures()[name] for name in args.structures}
     rows = []
     for name, atoms in crystals.items():
+        if args.rattle:
+            atoms.rattle(args.rattle, seed=1)
         for n in args.supercells:
             for row in compare(model, name, atoms, n, args.strategies, args):
                 rows.append(row)
+                cv = row["heat_capacity_error"]
+                label = "undefined" if cv is None else f"{100 * cv:+.2f}%"
                 print(f"{name:8s} {n}x{n}x{n} {row['atoms'] * n**3:5d} atoms  {row['strategy']:9s} "
                       f"{row['evaluations']:4d} structures  {row['seconds']:8.3f} s (min {row['seconds_min']:.3f})  "
                       f"dC {row['force_constant_error']:.1e} eV/A^2  dE {row['energy_error_mev']:.1e} meV  "
-                      f"Cv(300 K) {100 * row['heat_capacity_error']:+.2f}%", flush=True)
-    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (1 if sys.platform == "darwin" else 1024)
-    print(f"peak memory of this process: {peak / (1 << 20):.0f} MiB")
+                      f"Cv(300 K) {label}  ASR {row['acoustic_error']:.2g} eV/A^2  "
+                      f"stable to unstable {row['destabilized']}, reverse {row['stabilized']}", flush=True)
+    peak = _peak_rss_bytes()
+    peak_mib = peak / (1 << 20) if peak is not None else None
+    if peak_mib is not None:
+        print(f"peak memory of this process: {peak_mib:.0f} MiB")
     if args.json:
         with open(args.json, "w") as f:
             json.dump(dict(model=args.model, device=args.device, precision=args.precision, delta=args.delta,
-                           repeats=args.repeats, rows=rows, peak_rss_mib=peak / (1 << 20)), f, indent=1)
+                           repeats=args.repeats, qpoints=args.qpoints, max_batch=args.max_batch, raw=args.raw,
+                           rattle=args.rattle, symprec=args.symprec, reference=args.strategies[0],
+                           rows=rows, peak_rss_mib=peak_mib), f, indent=1, allow_nan=False)
 
 
 if __name__ == "__main__":
