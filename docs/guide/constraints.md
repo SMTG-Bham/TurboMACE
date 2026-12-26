@@ -49,6 +49,18 @@ Position constraints act on the displacement after the atoms move with the cell.
 
 [Path-integral molecular dynamics](pimd.md) has its own constraint support. See the [constraints API](../reference/modules/constraints.rst) for constructor arguments and tolerances.
 
+## Preserve a crystal symmetry
+
+Use `symmetrize(atoms, symprec=0.01)` from `turbomace.constraints` before applying `FixSymmetry`
+to a nearly symmetric cell. Check the returned structure and space group first. The constraint
+projects forces and motion onto the symmetric directions and leaves any initial distortion in place.
+The search matches atoms modulo lattice vectors. If only some operations pass the tolerance,
+it tightens the tolerance until the operations form a group. This can give a subgroup with more
+free coordinates. When moving atoms onto ideal sites, `symmetrize` can also restore missing
+products within 1.25 times the position tolerance when a majority already match.
+Supplied fractional operations must include the identity and every product exactly once
+modulo lattice translations.
+
 ## Repartition hydrogen masses
 
 To study longer timesteps, `turbomace.md.repartition_masses(water, hydrogen_mass=3.024)` makes a copy that transfers mass from bonded heavy atoms to hydrogen. Apply `FixBondLengths(hydrogen_bonds(system))` to that copy after importing `hydrogen_bonds` from `turbomace.constraints`. Inspect the bond pairs and test energy drift as the timestep increases. Repartitioning preserves total mass and changes dynamical observables such as diffusion and spectra.

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `FixSymmetry` checks that the operations form a group, matches unwrapped atoms in fractional
+  coordinates and uses one fitted cell for all rotations. This keeps the projector and its
+  count of free coordinates consistent near the symmetry tolerance (#1078).
+
 - With `reweight="ti"`, `PIMDResult.mean("energy")` now uses the same centroid-virial correction as
   `kinetic_cv`. The PIMD guide gives starting bead counts and a reweighting check (#1093).
 
