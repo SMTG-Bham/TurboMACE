@@ -1032,6 +1032,7 @@ transposed products and exclude tiling, halos, alchemy, repeated weights and che
 | `TM_HIP_RTC_LIBRARY` | Absolute path to the required HIPRTC provider. |
 | `TM_HIP_RTC_CACHE` | Absolute persistent-cache directory. Unset for in-memory preparation only. |
 | `TM_HIP_SENDER=wave` | Experimental convolution sender with one channel slab per physical wave. Default `block`. Select before loading. |
+| `TM_HIP_SIMULATION=1` | Try [MD and relaxation on ROCm](../guide/hip.md#try-md-and-relaxation-on-rocm) with single-head short-range models. |
 | `TM_HIP_TORCHSIM=1` | Enable the experimental [torch-sim adapter on ROCm](../guide/hip.md#run-a-torch-sim-state-on-rocm). |
 | `TM_HIP_POLAR=1` | Opt into experimental MACE-POLAR device kernels with float64 electrostatics. These calls run eagerly. |
 | `TM_HIP_EXPERIMENTAL_GRAPH=1` | Opt into graph capture on eligible schedules. `TM_GRAPH=0` disables it. |

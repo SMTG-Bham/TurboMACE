@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add opt-in batched MD and relaxation on one ROCm device with
+  `TM_HIP_SIMULATION=1`. Use device neighbour lists and tensor integration,
+  and fence the HIP stream before retrying an allocation (#256, #257).
+
 - Add experimental ROCm torch-sim forward evaluation with compact device image lists, live feature updates and skin reuse. Set `TM_HIP_TORCHSIM=1` to opt in (#255).
 
 - Add experimental ROCm tensor neighbour search and an explicit HIP backend for ASE skin lists. The host list remains the ASE default on AMD (#253).
