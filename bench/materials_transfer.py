@@ -127,7 +127,37 @@ def _projector(counts):
     return np.eye(len(counts)) - span @ span.T
 
 
-def _train_step(net, optimizer, batch, arm, offset, projector, stress_weight):
+def _channel_scales(net):
+    """Test the effect of parameterising each folded channel matrix W as U / sqrt(fan_in)."""
+    from turbomace.optim import parameter_roles
+
+    roles = parameter_roles(net)
+    return [(p, float(np.sqrt(p.shape[-2]))) for k, p in net.weights.items()
+            if p.requires_grad and roles[k] in ("channel", "element_channel")]
+
+
+def _step(optimizer, scales):
+    import torch
+
+    if not scales:
+        optimizer.step()
+        return
+    # U has the same object identity at every optimizer call. Keep the running
+    # moments in U coordinates and always evaluate/export the program in W.
+    with torch.no_grad():
+        active = [(p, factor) for p, factor in scales if p.grad is not None]
+        for p, factor in active:
+            p.mul_(factor)
+            p.grad.div_(factor)
+        try:
+            optimizer.step()
+        finally:
+            for p, factor in active:
+                p.div_(factor)
+                p.grad.mul_(factor)
+
+
+def _train_step(net, optimizer, batch, arm, offset, projector, stress_weight, scales, energy_weight):
     import torch
 
     from turbomace._readout_sweeps import voigt
@@ -140,7 +170,7 @@ def _train_step(net, optimizer, batch, arm, offset, projector, stress_weight):
     if arm == "per-atom":
         delta = delta / torch.as_tensor(batch.sizes)
     elif arm == "weak":
-        delta = .1 * delta
+        delta = energy_weight * delta
     elif arm not in ("total", "joint"):
         delta = projector @ delta
     loss = (force - torch.as_tensor(f)).square().mean()
@@ -149,7 +179,7 @@ def _train_step(net, optimizer, batch, arm, offset, projector, stress_weight):
     if not bool(torch.isfinite(loss)):
         raise ValueError(f"non-finite training loss for {arm}")
     loss.backward()
-    optimizer.step()
+    _step(optimizer, scales)
 
 
 def _optimizer(net, arm, rate, elements, frequency, max_dim):
@@ -299,16 +329,18 @@ def run_case(program, folder, options):
             for rate in options.soap_rates if arm == "soap" else options.rates:
                 net = TrainableProgram(initial, elements=elements, train_e0=arm == "joint")
                 opt = _optimizer(net, arm, rate, elements, options.frequency, options.max_matrix_dim)
+                scales = _channel_scales(net) if options.channel_fan_in else []
                 training = 0.
                 for step in range(1, max(options.checkpoints) + 1):
                     t = time.perf_counter()
-                    _train_step(net, opt, train, arm, static(train.counts), projector, options.stress_weight)
+                    _train_step(net, opt, train, arm, static(train.counts), projector, options.stress_weight,
+                                scales, options.weak_weight)
                     training += time.perf_counter() - t
                     if step in options.checkpoints:
                         offset = CompositionOffsets(train.counts, train.targets[0] - train.predict(net)[0])
                         record(valid.predict(net), offset, net.to_program, rate=rate, step=step,
                                training_s=training, state_bytes=_storage(opt.state_dict()))
-                del net, opt
+                del net, opt, scales
         total = prep + time.perf_counter() - started
         selected, offset, index = best
         report = _report(selected, test, offset, retention, original, options.nve_steps)
@@ -333,13 +365,15 @@ def main(argv=None):
     p.add_argument("--loo", action="store_true", help="time a separate leave-one-structure-out ridge path")
     p.add_argument("--targets", nargs=3, type=float, default=[15., 80., .5], metavar=METRICS)
     p.add_argument("--stress-weight", type=float, default=10.)
+    p.add_argument("--weak-weight", type=float, default=.1, help="energy weight for the weak control")
+    p.add_argument("--channel-fan-in", action="store_true", help="step in U for channel weights W = U / sqrt(fan_in)")
     p.add_argument("--max-matrix-dim", type=int, default=512)
     p.add_argument("--frequency", type=int, default=2, help="SOAP basis refresh period")
     p.add_argument("--nve-steps", type=int, default=8, help="short post-selection check, 0 disables")
     p.add_argument("--json", type=Path)
     a = p.parse_args(argv)
     for values in (a.rates, a.soap_rates, a.penalties, a.targets, a.checkpoints,
-                   [a.stress_weight, a.frequency, a.max_matrix_dim]):
+                   [a.stress_weight, a.weak_weight, a.frequency, a.max_matrix_dim]):
         if not np.isfinite(values).all() or min(values) <= 0:
             p.error("rates, penalties, targets, steps, weights and dimensions must be finite and positive")
     if a.nve_steps < 0 or len(set(a.arms)) != len(a.arms):

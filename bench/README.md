@@ -831,7 +831,7 @@ translated copies with the same cell. Keep entire trajectories together when spl
 - The `offset` control fits training-only reference energies. All arms repeat this
   calibration on the current weights before scoring. `total` uses the initial calibration
   during Adam updates, `joint` also trains the reference energies, `per-atom` divides
-  each training energy error by the atom count and `weak` scales it by 0.1.
+  each training energy error by the atom count and `weak` scales it by `--weak-weight` (0.1 by default).
   `forces` drops both energy and stress. The other gradient fits project the full
   training energy residual off the span of the composition columns (`centred` for Adam).
   The loss adds the means of the squared energy, force and stress residuals after
@@ -843,6 +843,10 @@ translated copies with the same cell. Keep entire trajectories together when spl
   `radial` includes the radial matrices and `rms` calibrates each update. `soap` uses
   the channel and element matrices, with separate `--soap-rates`. Matrix fits keep Adam
   on the rest, including matrices above `--max-matrix-dim`.
+  For a scaling sensitivity check, repeat with `--channel-fan-in`. This takes
+  updates in U where each exported channel matrix is W = U / √(input channels).
+  Both runs start from the same function. The rescaling is a controlled change
+  of coordinates, independent of the particular normalisation used upstream.
 - Choose `--targets` in meV/atom, meV/Å and GPa before running. A hit requires all
   three validation MAEs at once. Selection minimises their summed squared ratios
   to the targets. The JSON gives cumulative wall time through each checkpoint, including

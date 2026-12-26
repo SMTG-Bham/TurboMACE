@@ -596,3 +596,28 @@ def test_materials_transfer_removes_only_composition_directions():
     np.testing.assert_allclose(p @ counts, 0., atol=1.e-14)
     score, hit = _score(dict(energy_mev_atom=5., force_mev_a=20., stress_gpa=.5), [5., 40., 1.])
     assert hit and score == pytest.approx(1.5)
+
+
+@pytest.mark.parametrize("method", ["adam", "muon", "soap"])
+def test_channel_scaling_matches_explicit_optimizer_coordinates(method):
+    import torch
+    from bench.materials_transfer import _step
+    from turbomace.optim import ChannelMuon, ChannelSOAP
+
+    def make(p):
+        return {"adam": torch.optim.Adam, "muon": ChannelMuon, "soap": ChannelSOAP}[method]([p], lr=.01)
+
+    generator = torch.Generator().manual_seed(714)
+    w = torch.nn.Parameter(torch.randn(3, 5, dtype=torch.float64, generator=generator))
+    scale = 3. ** .5
+    u = torch.nn.Parameter(w.detach() * scale)
+    subject, reference = make(w), make(u)
+    for _ in range(3):
+        gradient = torch.randn(w.shape, dtype=w.dtype, generator=generator)
+        w.grad = gradient.clone()
+        ((u / scale) * gradient).sum().backward()
+        reference.step()
+        reference.zero_grad()
+        _step(subject, [(w, scale)])
+        torch.testing.assert_close(w.grad, gradient)
+        torch.testing.assert_close(w, u / scale)
