@@ -13,7 +13,8 @@
 #include <utility>
 
 enum hipError_t { hipSuccess = 0, hipErrorInvalidValue = 1, hipErrorOutOfMemory = 2,
-                  hipErrorInvalidDeviceFunction = 98, hipErrorNoDevice = 100, hipErrorNoBinaryForGpu = 209 };
+                  hipErrorInvalidDeviceFunction = 98, hipErrorNoDevice = 100, hipErrorNoBinaryForGpu = 209,
+                  hipErrorIllegalAddress = 700 };
 enum hipMemcpyKind { hipMemcpyHostToDevice, hipMemcpyDeviceToHost, hipMemcpyDeviceToDevice };
 struct TestHipStream { int device; };
 using hipStream_t = TestHipStream*;

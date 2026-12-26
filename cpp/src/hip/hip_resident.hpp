@@ -77,6 +77,17 @@ class ResidentState {
     mark_unrecorded(stream);
     finish();  // failure keeps the stream pending for the next wait or finish
   }
+  void drain_before_release(hipStream_t stream) {
+    // Stack vectors and caller arrays cannot wait for the next engine call.
+    // Give a transient cleanup failure one retry before unwinding the caller.
+    try {
+      drain_failed(stream);
+    } catch (const ContextLost&) {
+      throw;
+    } catch (const RuntimeError&) {
+      finish();
+    }
+  }
   void record(hipStream_t stream) {
     mark_unrecorded(stream);
     try {

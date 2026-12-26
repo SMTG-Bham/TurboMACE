@@ -8,6 +8,7 @@
 namespace {
 std::map<hipStream_t, std::vector<std::function<void()>>> queued;
 std::vector<hipStream_t> synchronized;
+int fail_copy_in = 0;
 }
 hipError_t hipStreamSynchronize(hipStream_t stream) {
   assert(!stream || stream->device == hip_test::current_device);
@@ -19,6 +20,10 @@ hipError_t hipStreamSynchronize(hipStream_t stream) {
   return hipSuccess;
 }
 hipError_t hipMemcpyAsync(void* dst, const void* src, size_t bytes, hipMemcpyKind, hipStream_t stream) {
+  if (fail_copy_in && !--fail_copy_in) {
+    hip_test::inject("hipStreamSynchronize");
+    return hipErrorOutOfMemory;
+  }
   queued[stream].push_back([=] { std::memcpy(dst, src, bytes); });
   return hipSuccess;
 }
@@ -52,7 +57,11 @@ struct ResidentNative {
     assert_drained();
     assert(owned == 2 && total == 4 && synchronized.back() == reinterpret_cast<hipStream_t>(user));
     exchange = std::move(cb);
-    if (reject_setup) throw std::runtime_error("halo setup");
+    if (reject_setup) {
+      queued[reinterpret_cast<hipStream_t>(user)].push_back([] {});
+      hip_test::inject("hipStreamSynchronize");
+      throw std::runtime_error("halo setup");
+    }
   }
   void clear_halo() { assert_drained(); exchange = {}; }
   std::map<std::string, int64_t> memory_report() const { return {}; }
@@ -196,12 +205,17 @@ void test_halo() {
   received.p[0] = 1;
   invalid([&]{ install(); });  // a receive overwrites an owned row
   received.p[0] = 3;
+  // When the second download and then cleanup fail, the first download
+  // must finish before the stack-owned send index vector is destroyed.
+  fail_copy_in = 2;
+  try { install(); assert(false); } catch (const OutOfMemory&) {}
+  assert(queued[second.handle].empty() && !e.native->exchange && hipGetLastError() == hipSuccess);
   sent.p[1] = 2;
   invalid([&]{ install(); });  // a ghost cannot be an owner
   queued[second.handle].push_back([&]{ sent.p[1] = 0; });  // validated on the supplied stream
   e.native->reject_setup = true;
   try { install(); assert(false); } catch (const std::runtime_error&) {}
-  assert(!e.native->exchange);
+  assert(!e.native->exchange && !e.halo.active() && hipGetLastError() == hipSuccess);
   e.native->reject_setup = false;
   install();
   assert(e.memory_report().at("halo_buffer_bytes") == int64_t(4 * sizeof(Feature)));
@@ -443,6 +457,12 @@ int main() {
     assert(hip_test::current_device == 1);
     assert(queued[second.handle].empty() && hip_test::events.empty());
     hip_test::current_device = 0;
+    {
+      ResidentState state(0);
+      hip_test::inject("hipStreamSynchronize", hipErrorIllegalAddress);
+      try { state.drain_before_release(first.handle); assert(false); } catch (const ContextLost&) {}
+      assert(state.pending && state.unrecorded);  // never retry and mask context loss
+    }
     {
       Engine e(5, 1, 1, 4.0, 0);
       // Null stream is the owning device's default stream, not a null work queue.
