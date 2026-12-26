@@ -323,6 +323,21 @@ template <class Impl> void CudaEngineT<Impl>::set_host_offload(int mode) {""")
                       "  E.keep_mode = -1; E.lazy_mode = 0; E.narrow_keep = 0;\n"
                       "  E.recompute_inputs = false; E.regrow_tiles = false; E.grow_tiles = false;\n"
                       "  E.node_virial = 1;  // graph-sized geometry/virials; later HIP qualifications\n")
+        # The generated receiver owns full edge rows only. Re-evaluate the
+        # budget before each call and release excess capacity after a shrink.
+        source = once(source, "!(E.active_tile_rows && grads && conv_whole_all(E)) && E.choose_ghbuf(N, Ne, grads)",
+                      "hip_detail::plan_conv_buffer<fp>(E, N, Ne, grads)")
+        source = once(source, "E.gh_edge.n < gh_n", "E.gh_edge.n != gh_n")
+        source = once(source, """    if (E.gh_active && !E.gh_edge.p) {
+      try {
+        E.gh_edge.ensure_exact(gh_n);
+      } catch (const std::exception&) {  // no room after all: the sender kernels, as without the buffer
+        (void)cudaGetLastError();""", """    if (E.gh_active && !E.gh_edge.p) {
+      hip_detail::rtc::check_prior_error();
+      try {
+        E.gh_edge.ensure_exact(gh_n);
+      } catch (const hip_detail::OutOfMemory&) {
+        ++E.hip_gh_refusals;""")
         source = once(source, "  if (E.geo_tiled) {  // geometry per tile only",
                       "  E.vir_per_sys = false;  // clear the last mode on energy-only calls\n"
                       "  if (E.geo_tiled) {  // geometry per tile only")
@@ -349,6 +364,19 @@ template <class Impl> void CudaEngineT<Impl>::set_host_offload(int mode) {""")
                       '  m["rtc_add_memory_hits"] = E.rtc_add_context ? E.rtc_add_context->memory_hits.load() : 0;\n'
                       '  m["rtc_add_launches"] = E.rtc_add_context ? E.rtc_add_context->launches.load() : 0;\n'
                       '  m["rtc_add_fallbacks"] = E.rtc_add_context ? E.rtc_add_context->fallbacks.load() : 0;\n'
+                      '  m["hip_conv_ops"] = std::count_if(E.ops.begin(), E.ops.end(), [](const auto& op) { return op->tag == "conv"; });\n'
+                      '  E.rtc_conv_buffer.report(m, "rtc_conv_buffer");\n'
+                      '  m["hip_conv_buffer_parts"] = E.hip_conv_buffer_parts;\n'
+                      '  m["hip_gh_gathers"] = E.hip_gh_gathers;\n'
+                      '  m["hip_gh_refusals"] = E.hip_gh_refusals;\n'
+                      '  m["hip_gh_budget"] = E.hip_gh_budget;\n'
+                      '  m["hip_gh_cols"] = E.gh_cols;\n'
+                      '  E.rtc_conv_recv.report(m, "rtc_conv_recv");\n'
+                      '  m["hip_conv_recv_generic"] = E.hip_conv_recv_generic;\n'
+                      '  m["hip_conv_recv_parts"] = E.hip_conv_recv_parts;\n'
+                      '  E.rtc_conv_fwd.report(m, "rtc_conv_fwd");\n'
+                      '  m["hip_conv_fwd_generic"] = E.hip_conv_fwd_generic;\n'
+                      '  m["hip_conv_fwd_parts"] = E.hip_conv_fwd_parts;\n'
                       '  E.rtc_symcon.report(m, "rtc_symcon");\n'
                       '  m["rtc_symcon_nodes"] = E.hip_symcon_nodes;\n'
                       '  m["hip_symcon_walk"] = E.hip_symcon_walk;\n'
@@ -490,7 +518,7 @@ template <class Impl> void CudaEngineT<Impl>::set_host_offload(int mode) {""")
         source = once(source, "    chunk_key[0] = graph_epoch;",
                       "    ++hip_chunk_builds;\n    chunk_key[0] = graph_epoch;")
         source = once(source, '#include "cuda_resources.hpp"', '#include "hip_nojit.hpp"')
-        source = '#include "hip_graph.hpp"\n#include "hip_device_graph.hpp"\n#include "hip_rtc_add.hpp"\n#include "hip_rtc_symcon.hpp"\n' + source
+        source = '#include "hip_graph.hpp"\n#include "hip_device_graph.hpp"\n#include "hip_rtc_add.hpp"\n#include "hip_rtc_symcon.hpp"\n#include "hip_rtc_conv.hpp"\n' + source
         source = once(source, "  DBuf<char> scr[10];", """  DBuf<char> scr[10];
   size_t hip_sort_bytes = 0, hip_scan_bytes = 0;""")
         source = once(source, "  cudaGraphExec_t gexec = nullptr;", """  std::unique_ptr<hip_detail::GraphReplay> hip_replay;
@@ -528,6 +556,10 @@ template <class Impl> void CudaEngineT<Impl>::set_host_offload(int mode) {""")
                       "  void abort_compute(cudaStream_t user) noexcept {\n    hip_graph_abort();\n")
         source = once(source, "  ~CudaEngineImpl() {\n", "  ~CudaEngineImpl() {\n    hip_graph_abort();\n")
         source = once(source, "  std::vector<std::unique_ptr<COp>> ops;", """  std::shared_ptr<hip_detail::rtc::AddContext> rtc_add_context;
+  hip_detail::rtc::Family rtc_conv_fwd, rtc_conv_recv, rtc_conv_buffer;
+  int64_t hip_gh_budget = 0, hip_gh_gathers = 0, hip_gh_refusals = 0, hip_conv_buffer_parts = 0;
+  int64_t hip_conv_fwd_generic = 0, hip_conv_recv_generic = 0;
+  int64_t hip_conv_fwd_parts = 0, hip_conv_recv_parts = 0;
   hip_detail::rtc::Family rtc_symcon;
   int hip_symcon_nodes = 0;
   int64_t hip_symcon_walk = 0, hip_symcon_block = 0;
@@ -667,6 +699,23 @@ template <class Impl> void CudaEngineT<Impl>::set_host_offload(int mode) {""")
     return source
 
 
+def convolution_types(math: str) -> str:
+    """HIPRTC receives the same by-value spline, weight and row layouts as the engine."""
+    from hip_generic_ops import _span
+
+    types = _span(math, "template <class Real, int Segments>\nstruct DeviceSpline",
+                  "template <class Index>\n__device__ __forceinline__ Index csr_row")
+    # The packed CUDA table is never a HIP layout. Its host-compiler guards
+    # may differ from HIPRTC's and its intrinsics have no place in the source.
+    types = region(types, "#if !defined(__HIPCC__)", "  __device__ __forceinline__ bool locate_q", "")
+    types = region(types, "#if !defined(TM_FULL_CD) && !defined(__HIPCC__)",
+                   "      const double2 v0 = *reinterpret_cast", "")
+    types = re.sub(r"//[^\n]*", "", types)
+    if "#" in types or ')TM_MATH"' in types:
+        raise ValueError("review new conditional or delimiter in HIPRTC math types")
+    return types
+
+
 def generate(root: Path, output: Path) -> None:
     output.mkdir(parents=True, exist_ok=True)
     (output / "turbomace").mkdir(exist_ok=True)
@@ -675,6 +724,13 @@ def generate(root: Path, output: Path) -> None:
         raw = src.read_text(encoding="utf-8")
         inputs[src.relative_to(root).as_posix()] = hashlib.sha256(raw.encode()).hexdigest()
         body = adapt(src.name, raw)
+        if src.name == "cuda_conv.cu":
+            # cuda_math.cuh also goes in the source manifest as hip_math.cuh.
+            math = src.with_name("cuda_math.cuh")
+            types = convolution_types(adapt(math.name, math.read_text(encoding="utf-8")))
+            body = once(body, '#include "hip_engine_impl.cuh"',
+                        '#include "hip_engine_impl.cuh"\n'
+                        'static constexpr char hip_conv_math[] = R"TM_MATH(' + types + ')TM_MATH";')
         text = "// Build-generated from " + src.relative_to(root).as_posix() + "; see hip_transpile.py.\n" + body
         target = output / dest
         if not target.exists() or target.read_text(encoding="utf-8") != text:
