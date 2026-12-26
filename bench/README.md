@@ -71,6 +71,39 @@ profiling separate from timing. Inspect every error record and the exit status.
 These workload measurements complement the matched-build `bench.suite compare`
 gate for engine changes.
 
+### Deterministic sender reductions on CUDA
+
+Use a trusted two-interaction silicon program on an unshared A100 or B200.
+The matrix uses rattled diamond Si with 1,000, 20,480 and 32,768 atoms.
+Start with `--sizes 8` to check the environment. Use fresh output paths.
+
+```bash
+python -m bench.cuda_sender --model "$MPA" --sizes 8 --output smoke.json
+python -m bench.cuda_sender --model "$MPA" --output si.json
+python -m bench.cuda_sender --model "$MPA" --scale 0.74 --output compressed.json
+python -m bench.cuda_sender --model "$MPA" --radial exact --output exact.json
+```
+
+Each size uses a fresh eager fp64 per-edge reference and six fp32 workers.
+Both eager and forced CUDA graph runs compare deterministic rows, opt-in
+integer sums and float atomics. The atomic control allows the other default
+non-deterministic schedules too. The workers clear inherited `TM_*` tuning
+apart from the kernel cache and NVRTC library paths. Each wall time covers
+one `compute_graph` on a resident full graph through delivery of host energy,
+forces and virial. First calls, capture and steady-state samples are separate.
+The report includes peak process RSS in bytes, a baseline and sampled total
+device memory in MiB. Sampling can miss short peaks.
+
+Check `complete` and `summary` before comparing times. Every call, including
+warmup, contributes to maximum absolute errors in energy per atom, force
+components and stress components. An unexpected dispatch, fallback, change
+in deterministic bits between calls or workers, or larger fixed-point error
+than rows suppresses the ratios and returns a nonzero status. Partial output
+retains finished workers. Ratios over one in `rows_over_fixed` favour integer
+sums. Repeat on the target models and the compressed cells before considering
+a change to the default. Run `tests/backends/cuda/test_cuda_native_746.py`
+separately for deliberate overflow and retry.
+
 ## `turbomace bench <name>`
 
 Every benchmark runs by name: `turbomace bench --list` lists them, with the devices and packages each needs, and
@@ -101,6 +134,7 @@ the selector flags below.
 | `liquid-mts` | `liquid_mts.py` | Fit a conservative split and check residuals and CPU costs on held-out liquid trajectories |
 | [`quartic-validation`](baselines/b200-quartic-nve-780.md) | `quartic_validation.py` | `--model PATH --element Si --temperature 450 --seed 13107 --ps 96` compares the public driver with full-force controls. Use the same equilibrated start in every arm. |
 | `gaudi` | `gaudi/ef_steps.py` (Gaudi2 card) | `--ab`: `gaudi/ab.py`; `--kernels`: `gaudi/kernel_times.py`; `--timeline`: `gaudi/host_timeline.py`; `--bundles`: `gaudi/bundles.py` |
+| `cuda-sender` | `cuda_sender.py` | `--model MODEL.tmace --output OUT.json` on one CUDA device with NVML or `nvidia-smi` |
 | [`cuda-spline-tables`](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-spline-tables-970.md) | `cuda_spline_tables.py` | `select`, `grow`, `host`, `layout` or `grid`, then `MODEL.tmace --sets 8 12 30 --precision fp32 fp64 --output OUT.json`. One process per case, run twice (the first can compile kernels). Needs an unshared GPU. NVML or `nvidia-smi` samples CUDA device zero by GPU UUID. |
 | studies | `qtb-anharmonic`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`, `mean-force-variance`), `md-thermostat`, `plumed-metad-grid`, `plumed-walkers`, `plumed-md`, `surrogate-swap`, `readout-ridge`, `readout-stability`, `readout-sweeps`, `readout-stream`, `training-changing`, `centred-energy`, `training-graph-buckets`, `phonon-bloch`, `materials-transfer`, `hybrid-muon`, `native-sampling` (`--deposition`: `sampling_deposition.py`), `sampling-statistics`, `shared-walkers` | |
 | tools | `report` (`report.py`), `stats` (`repeat_stats.py`), `piglet-xml` (`piglet_xml.py`), `gaudi-fixtures` (`gaudi_fixtures.py`), `op-inventory` (`op_inventory.py`), `split-radial` (`split_radial.py`) | |

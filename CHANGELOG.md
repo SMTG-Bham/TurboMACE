@@ -93,6 +93,11 @@
 
 - Allow experimental HIP graph replay to use stable resident input and output buffers with `engine.static_io=True`. Report direct replays and staging bytes in `memory_report()` (#249).
 
+- Count CUDA sender dispatches, overflow retries and graph reuse in the
+  engine memory report. Add `turbomace bench cuda-sender` to check fp32
+  accuracy and compare wall time and peak memory against rows and float
+  atomics on the same device (#1062).
+
 - Add opt-in fixed-point sender sums for deterministic fp32 CUDA inference (`TM_DETERMINISTIC=1 TM_CONV_FIXED=1`). Out-of-range contributions trigger a retry with per-edge rows. The default stays unchanged pending device measurements (#1062).
 
 - Add an experimental SM75 CUDA source build with cuBLAS linear maps, shared-memory checks and device diagnostics. Linux wheels still require SM80 or newer (#981).
