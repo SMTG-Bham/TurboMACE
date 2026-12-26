@@ -1064,7 +1064,7 @@ paths in the same input order. See [the worked example](../guide/md.md#batch-ind
 | `backend` | `"python"` or `"native"` | `"python"` or `"native"` | `"python"`; either with `exchange=` |
 | Extra kernel modules | Those the input uses, such as `PLUMED_OPES=1` | Those the input uses | `PLUMED_MPI=1` for a shared history |
 | `ENERGY` (passthrough) | Yes | With `beads=1` | Not tested |
-| Changing cell | Continuous barostats and `MonteCarloBarostat` | Centroid barostat | No |
+| Changing cell | Continuous barostats and isotropic random `MonteCarloBarostat` | Centroid barostat | No |
 | Temperature `Ramp` | Managed inputs without `METAD` | No | No |
 | Replica exchange | Managed inputs; `METAD` not under `MonteCarloBarostat` | No: use `DistanceRestraint` or `PlumedReplicas` | With `exchange=` |
 | Several GPUs | No | `MultiGPU`, whole walkers | One per rank |

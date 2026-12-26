@@ -285,3 +285,113 @@ def test_cuda_moves_that_need_a_new_list(monkeypatch):
     assert (True, False) in flags  # ordinary force evaluations omit the virial between logs
     assert sum(not forces for forces, _ in flags) == 30
     assert all(not virial for forces, virial in flags if not forces)
+
+
+def _elastic_gas(barostat, runs=256, n=4, seed=173):
+    """Free atoms confined in shape only. U = c (tr(H^T H) / V^(2/3) - 3) / 2."""
+    import torch
+    from turbomace.md.stepper import MDState
+
+    class ElasticState(MDState):
+        def trial_energy(self, pos, cell):
+            return self.evaluate(cell)[0]
+
+        def evaluate(self, cell):
+            metric = cell.mT @ cell / torch.linalg.det(cell)[:, None, None]**(2/3)
+            trace = metric.diagonal(dim1=1, dim2=2).sum(1)
+            return 3 * (trace - 3), 6 * (metric - (trace / 3)[:, None, None] * torch.eye(3, dtype=cell.dtype))
+
+        def request_forces(self, which):
+            self.energy, self.W = self.evaluate(self.cell)
+
+        def set_cell(self, cell, volume):
+            self.cell, self.volume = cell, volume
+
+    st = ElasticState()
+    st.gen, st.hash_noise = torch.Generator().manual_seed(seed), False
+    st.S = runs
+    st.system = torch.arange(runs).repeat_interleave(n)
+    st.kt = torch.ones(runs, dtype=torch.float64)
+    st.mass = st.kt[st.system]
+    st.volume = st.kt * (n + 1)
+    st.cell = torch.eye(3, dtype=torch.float64)[None] * st.volume[:, None, None]**(1/3)
+    st.pos = torch.rand((n * runs, 3), dtype=torch.float64, generator=st.gen)
+    st.vel = torch.zeros_like(st.pos)
+    st.request_forces(None)
+    st.cstate = barostat.init_state(st)
+    return st
+
+
+def test_symmetric_strain_inverse_and_volume_for_skew_cells():
+    import torch
+    from turbomace.md.montecarlo import _deform, _strain_basis
+
+    st = _elastic_gas(MonteCarloBarostat(anisotropic=True), runs=4)
+    st.cell[:, 0, 2] = .3
+    st.cell[:, 1, 0] = -.8
+    step = torch.randn((4, 6), dtype=torch.float64, generator=st.gen) * .12
+    original = st.pos, st.cell
+    basis = _strain_basis(st.cell)
+    st.pos, st.cell = _deform(st, step, basis)
+    torch.testing.assert_close(st.cell.det() / st.volume, step[:, 0].exp(), rtol=1.e-13, atol=1.e-14)
+    for initial, back in zip(original, _deform(st, -step, basis)):
+        torch.testing.assert_close(initial, back, rtol=1.e-13, atol=1.e-14)
+
+
+def test_shape_moves_sample_the_free_atom_volume_law():
+    import torch
+
+    baro = MonteCarloBarostat(1 / units.GPa, interval=1, anisotropic=True, max_dv=.24, adapt=False)
+    st = _elastic_gas(baro)
+    volumes = []
+    for st.nstep in range(1, 1101):
+        baro.apply(st, None)
+        if st.nstep > 200:
+            volumes.append(st.volume)
+    # The elastic energy depends only on shape, so V has a Gamma(N+1, 1) law.
+    v = torch.stack(volumes)
+    assert abs(float(v.mean()) - 5.) < .14
+    assert abs(float(v.var()) - 5.) < .6
+    assert float(st.cell[:, 0, 1].std()) > .1
+    torch.testing.assert_close(st.cell.det(), st.volume, atol=2.e-10, rtol=2.e-11)
+
+
+def test_random_shape_trials_use_native_batches_and_keep_hash_noise_local():
+    import torch
+
+    model = CountingLJ()
+    baro = MonteCarloBarostat(.05, interval=2, anisotropic=True, max_dv=.007, adapt_moves=10)
+    ensemble = NPT(Langevin(.02), baro)
+    assert ensemble_from_dict(ensemble.to_dict()) == ensemble
+    opts = dict(temperature=60., timestep=3., steps=26, log_interval=2, noise="hash", seed=132, ensemble=ensemble)
+    frames = [thermal_argon(seed=i, temperature=60.) for i in range(2)]
+    results = md(frames, model, **opts)
+    assert model.flags.count((False, False)) == 13
+    for i, r in enumerate(results):
+        alone = md([frames[i]], LJModel(), structure_ids=[i], **opts)[0]
+        assert not r.failed and not alone.failed
+        np.testing.assert_allclose(alone.atoms.cell.array, r.atoms.cell.array, atol=1.e-11)
+        np.testing.assert_allclose(alone.atoms.positions, r.atoms.positions, atol=1.e-9)
+        assert np.abs(np.tril(r.atoms.cell.array, k=-1)).max() > 1.e-5
+    # A window after the requested warm-up cannot change the step.
+    st = _elastic_gas(baro, runs=8)
+    for st.nstep in range(1, 21):
+        baro.apply(st, None)
+    frozen = st.cstate["dlnv"].clone()
+    for st.nstep in range(21, 81):
+        baro.apply(st, None)
+    assert torch.equal(st.cstate["dlnv"], frozen)
+
+
+def test_shape_rejects_incompatible_constraints_and_bias():
+    from turbomace.md import FixBondLengths
+
+    baro = MonteCarloBarostat(anisotropic=True)
+    npt = NPT(Langevin(.02), baro)
+    with pytest.raises(NotImplementedError, match="unconstrained"):
+        MD(IdealGasModel(), ensemble=npt, constraints=[FixBondLengths([(0, 1)])]).run(_gas(), steps=1)
+    with pytest.raises(NotImplementedError, match="PLUMED"):
+        MD(IdealGasModel(), ensemble=npt).run(_gas(), steps=1, bias=object())
+    for kw in [dict(anisotropic=1), dict(adapt_moves=0), dict(adapt_moves=True)]:
+        with pytest.raises(ValueError):
+            MonteCarloBarostat(**kw)

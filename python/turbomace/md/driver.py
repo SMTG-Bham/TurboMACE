@@ -716,6 +716,11 @@ class MD(_SimulationConfig):
         first_step = int(first_step)
         native = None
         if bias is not None:
+            from .montecarlo import MonteCarloBarostat
+
+            barostat = self.ensemble.barostat
+            if isinstance(barostat, MonteCarloBarostat) and barostat.anisotropic:
+                raise NotImplementedError("anisotropic MonteCarloBarostat does not support PLUMED or native biases")
             from .bias import NativeBias
             if isinstance(bias, NativeBias):
                 if self.domains is not None or type(self.model).__name__ == "MultiGPU":
@@ -2497,6 +2502,9 @@ def check_npt_constraints(ensemble, bound, domains=False):
     from .melchionna import Melchionna
 
     from .montecarlo import MonteCarloBarostat
+
+    if isinstance(ensemble.barostat, MonteCarloBarostat) and ensemble.barostat.anisotropic:
+        raise NotImplementedError("anisotropic MonteCarloBarostat needs unconstrained atoms without restraints")
 
     # barostats that scale the bonded clusters as rigid bodies: the Monte-Carlo move and the time-stepping barostats
     # with molecular=True

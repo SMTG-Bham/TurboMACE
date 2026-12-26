@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Sample the six strains of a solid with `MonteCarloBarostat(anisotropic=True)`.
+  `adapt_moves` limits adaptation to the specified number of trials (#1100).
+
 - Solve small connected sets of fixed bonds together for SHAKE and RATTLE.
   Long chains and unsuccessful solves keep the iterative sweep path (#1085).
 

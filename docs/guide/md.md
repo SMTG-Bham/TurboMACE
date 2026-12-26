@@ -46,6 +46,30 @@ Other thermostats include `Berendsen`, `Andersen`, `GJF` and `NoseHooverChain`. 
 
 For a temperature ramp, import `Ramp` from `turbomace.md` and pass `temperature=Ramp(300, 600, steps=1000)` to `run`. The target moves linearly from 300 K to 600 K over 1000 steps. For constrained systems, see [Constraints and restraints](constraints.md).
 
+## Monte Carlo cell moves
+
+`MonteCarloBarostat` attempts a change of log volume every `interval` MD steps.
+Use `anisotropic=True` to sample all six strains of a solid under hydrostatic
+pressure. The five additional changes are symmetric and traceless. A fluid
+has no restoring force for these shape changes, so keep its cell isotropic.
+The cell can rotate over successive shape moves.
+
+```python
+from turbomace.md import Langevin, MD, MonteCarloBarostat, NPT
+
+barostat = MonteCarloBarostat(pressure=0.1, interval=10, anisotropic=True,
+                             max_dv=0.005, adapt_moves=100)
+run = MD(model, ensemble=NPT(Langevin(0.01), barostat), timestep=1.0)
+result = run.run(atoms, temperature=300, steps=5000)
+production = result.log[result.log["step"] > 1000]
+```
+
+Here `max_dv` sets the initial width of each strain component. The proposal
+adapts for 100 attempts, so discard at least the first 1,000 steps. Use
+`adapt=False` to keep the width fixed. Anisotropic moves require unconstrained
+atoms and no PLUMED or native bias. Standard isotropic volume moves retain
+support for rigid molecular scaling and PLUMED.
+
 ## Logs and trajectories
 
 `result.atoms` holds the final positions and velocities, with a calculator holding the final energy and forces. Positions are not wrapped into the cell.
@@ -433,7 +457,7 @@ print(result.log["energy"], result.log["bias"])
 - **Logs and results.** The log's `energy` is the potential without the bias, the new `bias` column is the bias energy, and `conserved` includes both. `result.energy`, its forces and stress are those of the biased run; `result.bias` is the bias's part of `result.energy`.
 - **Example.** [`examples/water_metad_md.py`](https://github.com/SMTG-Bham/TurboMACE/blob/main/examples/water_metad_md.py) runs well-tempered METAD on eight water molecules in one batch.
 - **Cost.** On a B200 a bias adds about 0.7 ms per step at one structure (0.4 ms of it the lost speculation) and 0.8 ms at 32 structures. PLUMED runs on the host while the device computes the model's forces. On a CPU it is within a few percent ([benchmark](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/plumed-md-2026-12-16.md)).
-- **What is supported.** (See the [support table](../reference/configuration.md#what-each-driver-supports) for MD and PIMD side by side.) Independent structures under `NVE`, a thermostat, a continuous barostat (which reads the bias's virial; PLUMED gets the moving box at every step) or `MonteCarloBarostat` (its trial volumes include the bias, and PLUMED is calculated again at the accepted geometry before its update), fully periodic or isolated, at constant temperatures, on one device. Each structure keeps its own PLUMED context, so the run may split into several batches. A `Ramp` target temperature works with managed inputs without `METAD` (a static bias does not depend on the temperature).
+- **What is supported.** (See the [support table](../reference/configuration.md#what-each-driver-supports) for MD and PIMD side by side.) Independent structures under `NVE`, a thermostat, a continuous barostat (which reads the bias's virial; PLUMED gets the moving box at every step) or isotropic random `MonteCarloBarostat` (its trial volumes include the bias, and PLUMED is calculated again at the accepted geometry before its update), fully periodic or isolated, at constant temperatures, on one device. Each structure keeps its own PLUMED context, so the run may split into several batches. A `Ramp` target temperature works with managed inputs without `METAD` (a static bias does not depend on the temperature).
 - **What is refused, and why.** Each of these raises before PLUMED opens a file (#991):
   - **`METAD` or a passthrough input with a `Ramp` target temperature.** PLUMED takes kBT once, at setup (`setKbT`), and has no command to change it after `init`. Well-tempered `METAD` and OPES read it, so their bias would stay at the starting temperature while the thermostat follows the ramp.
   - **`domains=` and `MultiGPU`.** A structure split over ranks would need its positions gathered on one rank for PLUMED, and the bias forces and virial scattered back, at every step. Each structure's PLUMED context would also have to follow it across a `MultiGPU` split. Neither exists yet.
