@@ -716,8 +716,29 @@ On CUDA the cost and memory grow as the number of sites times the number of
 neighbours, because a captured graph needs fixed shapes. The CPU evaluates only
 the pairs inside the cutoff. On four cores, Q6 over every atom of a 500-atom
 copper cell takes about 15 ms in fp32, next to 45 ms for energy, forces and
-stress with MACE-MP-0b2 small. The benchmark `python -m
-bench.collective_variables --steinhardt 500` compares the two for your model.
+stress with MACE-MP-0b2 small. Compare a local mean and a global Q6 with
+a resident force and virial call from a checkout. Use a model covering Cu.
+
+```bash
+turbomace bench collective-variables --model mp0b2-small.tmace --device cpu \
+    --steinhardt 32 108 256 500 --warmup 5 --samples 30 --output q6-cpu.json
+```
+
+For CUDA, use `--device cuda --output q6-cuda.json`. Start with 32 atoms
+and increase the cell size after checking the memory requirement. Each size,
+precision and mode runs in a fresh process. The model uses fp32. The benchmark
+warms up the model, keeps it resident and then measures the CV, its gradient
+and its strain derivative in fp32 or fp64. The possible directed pair count
+is an upper bound before filtering. On CUDA, the force and virial stay on
+the device. The separate replay measurement excludes capture time and checks
+all three replay outputs against eager evaluation.
+
+Process peak RSS covers startup through the indicated phase, including
+the resident model. CUDA reports separate PyTorch allocation peaks for
+model setup and evaluation, eager CV binding and evaluation, and capture
+and replay. `torch_extra_peak_bytes` is the increase over the allocation at
+the start of each phase. `engine_device_bytes` counts the engine buffers
+separately and excludes the CUDA context and spline tables.
 
 For a vector of `d` CVs, call `cv.bind_many(variables, offsets, cells, pbc)`
 once. The resulting callable takes the current positions and cells and returns

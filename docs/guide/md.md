@@ -417,6 +417,11 @@ changes in both parameters. Work starts at zero in each new run.
 Any `turbomace.cv` variable can be restrained. For example, a lower `Wall` on
 `Steinhardt(sites, r0, l=6)` keeps a superheated crystal ordered
 ([example](https://github.com/SMTG-Bham/TurboMACE/blob/main/examples/steinhardt_wall_md.py)).
+For a short comparison with and without a wall, run
+`python examples/steinhardt_wall_md.py --model mp0b2-small.tmace --steps 500`.
+The runs share the initial structure, temperature and random seed. Inspect
+the mean Q6 over the second half alongside the bias energy. A short run
+demonstrates the restraint and cannot establish a melting point.
 
 Each term adds its CV as a log column. The `bias` column holds their total
 energy, `energy` holds the underlying potential, and `conserved` includes both.
