@@ -1161,3 +1161,103 @@ def test_reduction_comparison_verifies_launches_and_replay(hip_report, replay):
     if replay:
         memory["hip_timed_replay"]["replays"] -= 1
         assert compare()["status"] == "incomparable"
+
+@pytest.fixture
+def cuda_spline_reports(successful_report, monkeypatch):
+    from types import SimpleNamespace
+    from bench import cuda_spline_policy as policy
+
+    for switch in policy.SWITCHES:
+        monkeypatch.delenv(switch, raising=False)
+    model = SimpleNamespace(spline_mem_budget=4 << 30, notices=[])
+    props = SimpleNamespace(uuid=bytes(range(16)))
+    report = successful_report
+    row = report["results"][0]
+    case = suite.load_config(suite.ROOT / "bench/configs/cuda_spline_policy.json")["cases"][-1]
+    case["model"] = {"kind": "program", "path": "mpa.tmace"}
+    row.update(case=case, case_id=suite.case_id(case), atoms=1536, systems=1)
+    row["provenance"]["model_source"] = {"file_sha256": "same-model"}
+    report["expected_case_ids"] = [row["case_id"]]
+    row["accuracy"].update(repeat_bitwise_equal=True, absolute_tolerances=suite._accuracy_limits(case),
+                           max_absolute_error={"energy_per_atom": 0., "forces": 1e-8, "stress": 1e-10})
+    row["timing"]["first_call_seconds"] = .25
+    runtime = row["provenance"]["runtime"]
+    runtime.update(gpu={"total_memory_bytes": 80 << 30}, cuda_build=True)
+    model.engine = SimpleNamespace(memory_report=lambda: {"radial 4 exact": 0, "spline_tables": 0, "arena": 1})
+    row["memory"] = {"cuda_radial": policy.tables(model), "process_peak_rss_before_validation_bytes": 100,
+                     "cuda_device_used_after_timing_bytes": 200}
+    monkeypatch.setenv("TM_CUDA_QUINTIC", "0")
+    runtime["cuda_spline"] = policy.provenance(model, props)
+    candidate = deepcopy(report)
+    right = candidate["results"][0]
+    monkeypatch.delenv("TM_CUDA_QUINTIC")
+    right["provenance"]["runtime"]["cuda_spline"] = policy.provenance(model, props)
+    model.engine = SimpleNamespace(memory_report=lambda: {"radial 4 quintic": 800, "spline_tables": 800})
+    right["memory"]["cuda_radial"] = policy.tables(model)
+    return report, candidate
+
+
+def test_compare_cuda_quintic_requires_explicit_mode_and_keeps_evidence(cuda_spline_reports):
+    left, right = cuda_spline_reports
+    original = deepcopy(cuda_spline_reports)
+    assert suite.compare_reports(left, right)["status"] == "incomparable"
+    result = suite.compare_reports(left, right, compare_cuda_quintic=True)
+    assert result["status"] == "pass"
+    row, = result["comparisons"]
+    assert row["baseline_radial"]["operators"] == {"radial 4 exact": 0}
+    assert row["candidate_radial"]["operators"] == {"radial 4 quintic": 800}
+    assert row["candidate_first_seconds"] == .25 and row["baseline_peak_rss_bytes"] == 100
+    assert row["candidate_device_used_bytes"] == 200
+    assert original == cuda_spline_reports
+    assert suite.compare_reports(right, left, compare_cuda_quintic=True)["status"] == "incomparable"
+    with pytest.raises(ValueError, match="one HIP policy"):
+        suite.compare_reports(left, right, compare_hip_builder=True, compare_cuda_quintic=True)
+    right["results"][0]["timing"]["median_seconds"] = 1.04
+    assert suite.compare_reports(left, right, compare_cuda_quintic=True)["status"] == "fail"
+
+
+@pytest.mark.parametrize("path,value", [
+    ("provenance.runtime.extension_sha256", "another"),
+    ("provenance.runtime.cuda_spline.gpu_uuid", "00112233-4455-6677-8899-aabbccddeeff"),
+    ("provenance.runtime.cuda_spline.gpu_uuid", None),
+    ("provenance.runtime.cuda_spline.switches.TM_TABLE_DEVICE", "0"),
+    ("provenance.runtime.cuda_spline.switches.TM_CUDA_QUINTIC", "1"),
+    ("provenance.runtime.cuda_spline.budget", 3 << 30),
+    ("memory.cuda_radial", {}),
+    ("memory.cuda_radial.operators", {"radial 4 cubic": 300}),
+    ("memory.cuda_radial.operators", {"radial 4 exact": 800}),
+    ("memory.cuda_radial.operators", {"radial 4 missing": 800}),
+    ("memory.cuda_radial.operators", {"radial 4 quintic": 800, "radial 7 exact": 0}),
+    ("memory.cuda_radial", {"operators": {"radial 4 cubic": 0}, "total_bytes": 0}),
+    ("memory.cuda_radial", {"operators": {"radial 4 quintic": 5 << 30}, "total_bytes": 5 << 30}),
+    ("memory.process_peak_rss_before_validation_bytes", None),
+    ("memory.cuda_device_used_after_timing_bytes", 0),
+    ("accuracy.repeat_bitwise_equal", False),
+    ("accuracy.max_absolute_error.forces", 1.),
+    ("accuracy.max_absolute_error.stress", None),
+    ("accuracy.absolute_tolerances.energy_per_atom", 1.),
+    ("timing.first_call_seconds", math.inf),
+])
+def test_cuda_quintic_gate_rejects_missing_or_unmatched_evidence(cuda_spline_reports, path, value):
+    left, right = cuda_spline_reports
+    keys = path.split(".")
+    target = right["results"][0]
+    for key in keys[:-1]:
+        target = target[key]
+    target[keys[-1]] = value
+    assert suite.compare_reports(left, right, compare_cuda_quintic=True)["status"] == "incomparable"
+
+
+@pytest.mark.parametrize("kind,size", [("cubic", 240), ("exact", 0)])
+def test_cuda_quintic_cli_preserves_unchanged_controls(cuda_spline_reports, kind, size, tmp_path):
+    paths = []
+    for i, report in enumerate(cuda_spline_reports):
+        radial = report["results"][0]["memory"]["cuda_radial"]
+        radial.update(operators={f"radial 4 {kind}": size}, total_bytes=size)
+        path = tmp_path / f"arm-{i}.json"
+        path.write_text(json.dumps(report))
+        paths.append(str(path))
+    result = tmp_path / "comparison.json"
+    assert suite.main(["compare", *paths, "--compare-cuda-quintic", "--output", str(result)]) == 0
+    row, = json.loads(result.read_text())["comparisons"]
+    assert row["candidate_radial"]["operators"] == {f"radial 4 {kind}": size}

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Compare cubic-only and automatic interpolation at the default CUDA budget
+  using the original alloy fixtures on the same device. Linux CUDA workers
+  now record host load and pinning (#970).
+
 - Add a gated HIPRTC reverse-edge backward experiment for reciprocal host
   graphs. Compare `bench.hip --conv separate` and `--conv reverse` with
   matched partitions and verified dispatch. The default keeps a separate
