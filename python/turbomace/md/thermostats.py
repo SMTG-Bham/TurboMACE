@@ -40,11 +40,13 @@ __all__ = ["AdaptiveQTB", "QTB", "Andersen", "Berendsen", "Bussi", "GJF", "Lange
 class _Heat:
     """Accumulate energy removed by the stochastic substep, in the component's checkpoint state."""
 
+    track_heat = False
+
     def _set_heat(self, track_heat):
         if not isinstance(track_heat, bool):
             raise ValueError("track_heat must be True or False")
-        self.track_heat = track_heat
         if track_heat:  # preserve old serialisations and the stateless path otherwise
+            self.track_heat = True
             self.params = (*self.params, "track_heat")
             self.state_tags = dict(self.state_tags, heat="sys")
 

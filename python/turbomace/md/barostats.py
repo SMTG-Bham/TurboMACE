@@ -277,6 +277,7 @@ class LangevinPiston(Barostat):
 
     stages = (Stage.AFTER_KICK, Stage.POST_STEP)
     params = ("pressure", "compressibility", "tau", "friction", "anisotropic")
+    track_heat = False
     state_tags = {"mass": "sys", "vel": "sys"}  # piston mass Q and velocity dX/dt, (S, 1) or (S, 3) per system
 
     @property
@@ -289,8 +290,8 @@ class LangevinPiston(Barostat):
                  friction: float = 0.005, anisotropic: bool = False, molecular: bool = False, *, track_heat=False):
         if not isinstance(track_heat, bool):
             raise ValueError("track_heat must be True or False")
-        self.track_heat = track_heat
         if track_heat:
+            self.track_heat = True
             self.state_tags = dict(self.state_tags, heat="sys")
             self.params = (*self.params, "track_heat")
         self.pressure = finite("pressure", pressure)

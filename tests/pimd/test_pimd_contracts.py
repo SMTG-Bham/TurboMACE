@@ -305,7 +305,7 @@ def test_top_level_namespace_is_the_user_api():
     import turbomace.pimd as tp
 
     assert set(tp.__all__) == {
-        "pimd", "PIMDResult", "PIMDStats", "LOG_DTYPE", "read_log", "PILE", "CentroidBias", "DistanceRestraint",
+        "pimd", "PIMDResult", "PIMDStats", "LOG_DTYPE", "read_log", "timestep_error", "PILE", "CentroidBias", "DistanceRestraint",
         "NativeCentroidBias", "PlumedBias", "PlumedReplicas", "ReplicaError",
         "UmbrellaWindows", "umbrella", "umbrella_pmf", "PMF", "free_energy_profile", "read_colvar",
         "mean_and_error", "pooled_mean", "statistical_inefficiency", "subsample", "isotope_free_energy", "IsotopeTI",
