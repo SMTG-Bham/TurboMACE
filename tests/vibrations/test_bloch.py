@@ -97,6 +97,18 @@ def test_symmetries_relabelling_and_matrix_action():
     assert np.abs(phi32 - phi).max() < 1e-3 * scale
 
 
+def test_square_wavevector_batch_still_builds_all_columns():
+    """When nq == 3n a 2-D input means one vector per q. The identity needs an explicit q axis."""
+    at = Atoms("C", positions=[[0., 0., 0.]], cell=[2.6, 2.8, 3.2], pbc=True)
+    qs = [[.12, 0., 0.], [.1, .22, -.3], [0., .25, .31]]
+    hessian = BlochHessian(variant_export("residual"), at, qs)
+    columns = hessian.matvec(np.eye(3)[None])
+    assert columns.shape == (3, 3, 3) and np.linalg.norm(columns) > 1.e-8
+    np.testing.assert_allclose(hessian.matrices(), columns, rtol=0, atol=1.e-11)
+    np.testing.assert_allclose(hessian.matvec(np.eye(3))[..., 0], columns[np.arange(3), :, np.arange(3)],
+                               rtol=0, atol=1.e-11)
+
+
 def test_dynamical_matrices_and_refusals():
     """Mass weighting and phonon energies (three zero modes at Gamma, negative for an unstable mode); structures and
     programs the method does not cover are refused."""

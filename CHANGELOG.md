@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fix incomplete Bloch force constants when the number of wave vectors equals three times the primitive cell atom count (#783).
+
 - Estimate two-well tunnelling splittings with `pimd_splitting`, mixed closing springs and independent replicas per quadrature point (#1089).
 
 - Add `GrandCanonicalMonteCarlo` for rigid guests in fixed periodic hosts with optional corrected blocks of cheap trials (#1102).

@@ -166,7 +166,8 @@ class BlochHessian:
         """``Phi(q)`` for every q-point, ``(nq, 3n, 3n)`` complex in eV/Angstrom^2 (rows and columns atom-major,
         ``3 a + i``): ``3n`` products, the forward pass shared."""
         m = 3 * self.n_atoms
-        phi = self.matvec(np.eye(m))
+        # When nq == m, a 2-D square input means a different vector per q.
+        phi = self.matvec(np.eye(m)[None])
         return 0.5 * (phi + phi.conj().transpose(0, 2, 1))  # Hermitian up to rounding
 
 
