@@ -278,8 +278,9 @@ pinning or load problem. With `BASE=CAND`, any case beyond the threshold is list
 `python -m bench.suite compare` applies the same round rule to any two reports with round medians (`--strict` for
 the plain median rule).
 
-Linux CPU workers record `environment_check`: unset `OMP_PROC_BIND`/`OMP_PLACES` with several threads, more
-threads than allowed CPUs, no restriction to part of the node, and other processes busy during the timed calls.
+Linux CPU, CUDA and HIP workers record host conditions in `environment_check`. They check
+`OMP_PROC_BIND` and `OMP_PLACES` with several threads, thread counts against the allowed CPUs,
+affinity and other CPU activity. Monitor GPU use and clocks separately.
 `--require-controlled` fails a run, or makes a comparison incomparable, when that evidence is missing or bad.
 
 To record a baseline, run the gate with `BASE=CAND` on an exclusive node, check `gate.json`, and save `base.json`
@@ -875,6 +876,46 @@ in MiB. The `peak_vram_*` fields are samples and may miss short peaks.
 `conversion` separates the parallel interleave from upload. The direct
 path has only an `upload` time. Use the `host` study for a device-builder
 control and run the usual suite comparison separately.
+
+### Compare cubic-only and automatic CUDA spline selection
+
+Use the same MACE-MPA-0 medium export and one exclusive A100 or B200.
+The eight cases in [cuda_spline_policy.json](configs/cuda_spline_policy.json)
+reuse the seed-zero, 1,536-atom cells of the
+[original B200 study](https://github.com/SMTG-Bham/TurboMACE/blob/0ef91485/bench/baselines/b200-spline-tables-970.md).
+They cover two, eight, twelve and thirty elements in fp32 and fp64.
+The measured call includes the neighbour search, energy, forces, stress
+and transfers to the host. After timing, the suite checks all three
+outputs against the CPU fp64 exact model and checks a repeat.
+
+Start from a clean environment with the CPU pinned near the device,
+a recorded build and a trusted export in `MPA`. Keep the default budget
+on both sides. The baseline tries cubic and falls back to exact.
+Automatic selection can also use quintic before falling back.
+
+```bash
+unset TM_CUDA_QUINTIC TM_PROFILE TM_TABLE_HASH TM_TABLE_TRACE
+export TM_DETERMINISTIC=1 TM_CONV_ATOMIC=0
+args=(--config bench/configs/cuda_spline_policy.json --model "$MPA" --require-all --require-controlled)
+TM_CUDA_QUINTIC=0 python -m bench.suite run "${args[@]}" --output cubic-only.json
+python -m bench.suite run "${args[@]}" --output automatic.json
+python -m bench.suite compare cubic-only.json automatic.json --require-controlled \
+    --compare-cuda-quintic --output comparison.json
+```
+
+The 3% comparison checks the GPU UUID, binary, budget and recorded switches.
+Of the recorded table switches, only `TM_CUDA_QUINTIC` can differ. Read both radial reports to distinguish an
+actual change from two identical choices. A zero-byte exact entry means the
+MLP ran. Repeat noisy pairs in reverse launch order and keep both sets of
+timings. Report first-call latency separately. Record atom-steps/s from
+`timing.atoms_per_second` and host RSS from before the oracle.
+
+The device memory figure is a device-wide snapshot after timing. Use
+`python -m bench.cuda_spline_tables select "$MPA" --sets 2 8 12 30 --precision fp32 fp64 --output select.json`
+separately for sampled peaks, preparation profiles and forced cubic, quintic
+and exact paths. That study temporarily allows up to 64 GiB for a forced
+table. Check capacity first. The archived 30-element forced fp64 cubic run
+peaked near 19,800 MiB. Sampling can miss brief allocations.
 
 ## Publishing results
 

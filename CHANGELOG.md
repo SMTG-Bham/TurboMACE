@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Compare cubic-only and automatic interpolation at the default CUDA budget
+  using the original alloy fixtures on the same device. Linux CUDA workers
+  now record host load and pinning (#970).
+
 - Add an opt-in, byte-limited HIPRTC spline lookup cache shared by the
   convolution forward and receiver passes. Compare it with direct lookup
   using `bench.hip --conv locations --radials spline` and verify the number
