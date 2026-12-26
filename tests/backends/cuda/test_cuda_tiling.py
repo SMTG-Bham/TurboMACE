@@ -150,6 +150,31 @@ def test_sender_chunks_match_one_pass(precision):
         assert np.abs(out[k] - ref[k]).max() / (np.abs(ref[k]).max() + 1e-30) < tol, k
 
 
+def test_sender_chunks_follow_unversioned_topology(monkeypatch):
+    """Reusing -1 does not promise the previous sender list, even at identical node and edge counts."""
+    skip_unless_cuda()
+    from support.helpers import make_model, sample_structures
+    from turbomace import load
+    from turbomace.export.mace_export import export_model
+    from turbomace.neighbors import build_graph
+
+    monkeypatch.setenv("TM_CONV_GHBUF", "1")
+    monkeypatch.setenv("TM_DETERMINISTIC", "1")
+    p = export_model(make_model(num_interactions=3))
+    chunked = load(p, device="cuda", precision="fp64")
+    reference = load(p, device="cuda", precision="fp64")
+    chunked.engine.sender_chunk_rows = 3
+    a = sample_structures()[0]
+    a.numbers[:] = 6  # preserve row order under the internal species sort
+    for atoms in (a, a[::-1], a):
+        g, _, _ = build_graph([atoms], reference.r_max, reference.species_of)
+        g.version = -1
+        want = reference.compute_graph(g)
+        got = chunked.compute_graph(g)
+        for key in want:
+            np.testing.assert_allclose(got[key], want[key], rtol=1e-11, atol=1e-11)
+
+
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_node_virial_switch(precision):
     """Tiled runs can add each tile's virials to per-system sums instead of keeping a per-atom buffer:

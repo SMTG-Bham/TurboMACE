@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Rebuild receiver-chunk sender lists with their GPU graph, including repeated calls with an unversioned graph and different edges (#221).
+
 - Add experimental MACE-POLAR kernels for HIP behind `TM_HIP_POLAR=1`. The AMD qualification
   runner accepts `--polar-model` to require trained and synthetic checks in both precisions.
   Hardware qualification is pending (#555).
