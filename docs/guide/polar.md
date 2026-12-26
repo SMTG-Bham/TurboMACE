@@ -42,10 +42,20 @@ OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python -m bench.polar_precision \
     --model polar.tmace --output polar-precision.json
 ```
 
-The command tests fp32 exact radial evaluation. Add `--radial spline` to test
-spline evaluation. A nonzero exit status indicates an error or a failed
-comparison. The JSON report identifies the frame, component and error for
-each observable. Limits are 2 × 10⁻⁵ for energy per atom in eV and stress in
+The default is fp32 with exact radial evaluation. Add `--precision fp64` for
+a control with the same error limits. Use `--radial spline` to test splines.
+The JSON report records each frame, component and error, along with the
+radial methods, table sizes and preparation notices. The command exits with
+a nonzero status if a comparison fails or if the engine switches even one
+radial operator to exact evaluation during a spline check.
+
+For example, on CPU both M and L passed all 25 frames with fp64 and the
+default spline tolerance of 1e-7. With `--spline-tol 1e-9` each model
+exceeded the default 4 GiB budget and fell back to exact evaluation.
+`--spline-mem-budget` sets the per-operator limit in bytes. Check free memory
+before increasing it. See [radial memory reporting](compute.md#inspect-radial-tables) for details.
+
+Both precisions use the fp32 contract. Limits are 2 × 10⁻⁵ for energy per atom in eV and stress in
 eV/Å³, and 2 × 10⁻⁴ for forces in eV/Å. Each limit scales by the larger of
 one and the largest absolute reference component for that observable on
 that frame.
