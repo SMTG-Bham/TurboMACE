@@ -16,6 +16,7 @@ struct Engine {
   hipStream_t stream = nullptr;
   std::vector<std::string> notices;
   Family rtc_symcon;
+  int hip_symcon_nodes = 0;
   void notify(const std::string& message) { notices.push_back(message); }
 };
 
@@ -49,13 +50,16 @@ inline void run(const std::shared_ptr<CompilerLibrary>& library, const cache::Fi
   family.context = std::make_shared<ProgramContext>(library,fingerprints,cache::Store({}),"gfx90a",60342134);
   Op op;
   setenv("TM_HIP_RTC_SYMCON","1",1);
+  unsetenv("TM_HIP_SYMCON_NODES");
   setenv("TM_JIT","0",1);
   SymconKernels ready;
   ready.prepare(e,op,false);
   assert(!ready.launch(e,op,true));
   unsetenv("TM_JIT");
   op.dfs = false;
-  ready.prepare(e,op,false);
+  SymconKernels per_block;
+  per_block.prepare(e,op,false);
+  assert(!per_block.launch(e,op,true) && family.fallbacks == 1);
   op.dfs = true;
   const int prior = compiler_calls;
   for (auto option : {"TM_SYMCON_JIT_MAX", "TM_SYMCON_JIT_PART"}) {
@@ -67,14 +71,14 @@ inline void run(const std::shared_ptr<CompilerLibrary>& library, const cache::Fi
     }
     unsetenv(option);
   }
-  assert(compiler_calls == prior && family.fallbacks == 8 && e.notices.size() == 1);
+  assert(compiler_calls == prior && family.fallbacks == 9 && e.notices.size() == 1);
   ready.prepare(e,op,false);
-  assert(compiler_calls == prior+4 && modules.size() == 4);
+  assert(compiler_calls == prior+4 && modules.size() == 4 && e.hip_symcon_nodes == 1);
   bool forward = true;
   int seen = 0;
   inspect_launch = [&](unsigned grid, unsigned threads, hipStream_t s, void** args) {
     ++seen;
-    assert(grid == 2 && threads == 128 && s == stream.handle);
+    assert(grid == (e.hip_symcon_nodes == 2 ? 1u : 2u) && threads == 128 && s == stream.handle);
     assert(*static_cast<int64_t*>(args[0]) == e.gv.N && *static_cast<int*>(args[1]) == 32);
     assert(args[2] == &e.gv.species.p && args[3] == &op.el_slot.p);
     assert(args[4] == &e.val(0).data.p);
@@ -98,6 +102,17 @@ inline void run(const std::shared_ptr<CompilerLibrary>& library, const cache::Fi
   assert(ready.launch(e,op,false) && seen == 6);
   e.gv.N = INT64_MAX;
   assert(!ready.launch(e,op,true) && seen == 6);
+  e.gv.N = 5;
+  setenv("TM_HIP_SYMCON_NODES","3",1);
+  SymconKernels invalid;
+  invalid.prepare(e,op,false);
+  assert(!invalid.launch(e,op,false) && family.fallbacks == 10 && seen == 6);
+  setenv("TM_HIP_SYMCON_NODES","2",1);
+  SymconKernels pair;
+  pair.prepare(e,op,false);
+  assert(e.hip_symcon_nodes == 2 && compiler_calls == prior+8);
+  assert(pair.launch(e,op,false) && seen == 8);
+  unsetenv("TM_HIP_SYMCON_NODES");
   inspect_launch = {};
   unsetenv("TM_HIP_RTC_SYMCON");
 }

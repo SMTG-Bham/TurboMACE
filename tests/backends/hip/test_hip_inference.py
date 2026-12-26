@@ -89,7 +89,8 @@ def test_experimental_add_unavailable_provider_uses_generic(hip_native, variant_
 
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_experimental_generated_symcon(hip_native, variant_cases, monkeypatch, tmp_path, precision):
+@pytest.mark.parametrize("nodes", [1, 2])
+def test_experimental_generated_symcon(hip_native, variant_cases, monkeypatch, tmp_path, precision, nodes):
     """Use three fresh engines and exercise element-table changes and workspace release."""
     from support.helpers import sample_structures
     from turbomace import load
@@ -103,7 +104,8 @@ def test_experimental_generated_symcon(hip_native, variant_cases, monkeypatch, t
     monkeypatch.setenv("TM_HIP_RTC_CACHE", str(tmp_path / "cache"))
     monkeypatch.setenv("TM_HIP_RTC_ADD", "0")
     monkeypatch.setenv("TM_JIT", "1")
-    monkeypatch.setenv("TM_SYMCON_JIT_PART", "128")
+    monkeypatch.delenv("TM_SYMCON_JIT_PART", raising=False)
+    monkeypatch.setenv("TM_HIP_SYMCON_NODES", str(nodes))
     reference = []
     for mode in ("walk", "block", "rtc"):
         monkeypatch.setenv("TM_SYMCON_DFS", "0" if mode == "block" else "1")
@@ -123,6 +125,7 @@ def test_experimental_generated_symcon(hip_native, variant_cases, monkeypatch, t
         assert stats["rtc_symcon_fallbacks"] == 0
         assert (stats["rtc_symcon_launches"] > 0) == (mode == "rtc")
         assert (stats["rtc_symcon_preparations"] > 0) == (mode == "rtc")
+        assert stats["rtc_symcon_nodes"] == (nodes if mode == "rtc" else 0)
 
 
 @pytest.mark.parametrize("cause", ["provider", "limit"])

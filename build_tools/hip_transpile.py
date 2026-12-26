@@ -350,6 +350,7 @@ template <class Impl> void CudaEngineT<Impl>::set_host_offload(int mode) {""")
                       '  m["rtc_add_launches"] = E.rtc_add_context ? E.rtc_add_context->launches.load() : 0;\n'
                       '  m["rtc_add_fallbacks"] = E.rtc_add_context ? E.rtc_add_context->fallbacks.load() : 0;\n'
                       '  E.rtc_symcon.report(m, "rtc_symcon");\n'
+                      '  m["rtc_symcon_nodes"] = E.hip_symcon_nodes;\n'
                       '  m["hip_device_graph_builds"] = E.hip_device_builds;\n'
                       '  m["hip_host_graph_builds"] = E.hip_host_builds;\n'
                       '  m["hip_device_graph_verified"] = E.hip_graph_verified;\n'
@@ -526,6 +527,7 @@ template <class Impl> void CudaEngineT<Impl>::set_host_offload(int mode) {""")
         source = once(source, "  ~CudaEngineImpl() {\n", "  ~CudaEngineImpl() {\n    hip_graph_abort();\n")
         source = once(source, "  std::vector<std::unique_ptr<COp>> ops;", """  std::shared_ptr<hip_detail::rtc::AddContext> rtc_add_context;
   hip_detail::rtc::Family rtc_symcon;
+  int hip_symcon_nodes = 0;
   hip_detail::TileBudget hip_tile_budget;
   int64_t hip_offload_refusals = 0;
   std::atomic<size_t> hip_hk_pinned{0};

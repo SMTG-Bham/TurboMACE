@@ -61,7 +61,8 @@ def kernels(emitter, tmp_path, dtype, nodes, budget, agnostic):
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
-@pytest.mark.parametrize("nodes,budget,agnostic", [(1, 8, False), (1, 2, False)])
+@pytest.mark.parametrize("nodes", [1, 2])
+@pytest.mark.parametrize("budget,agnostic", [(8, False), (2, False), (2, True)])
 def test_emitted_symcon_against_polynomial(emitter, tmp_path, dtype, nodes, budget, agnostic):
     replay = kernels(emitter, tmp_path, dtype, nodes, budget, agnostic)
     z = np.array([0, 0, 1, 0, 1], dtype=np.int32)

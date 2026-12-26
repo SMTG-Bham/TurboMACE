@@ -16,6 +16,7 @@ class SymconKernels {
   struct Part { Kernel forward, backward; };
   std::vector<Part> parts_;
   bool attempted_ = false;
+  int nodes_ = 1;
 
   static size_t limit(const char* name, size_t maximum, size_t fallback) {
     const char* text = std::getenv(name);
@@ -31,10 +32,17 @@ class SymconKernels {
  public:
   template <class Engine, class Op>
   void prepare(Engine& E, const Op& op, bool fp32) {
-    if (attempted_ || !op.use_walk() || !symcon_enabled()) return;
+    if (attempted_ || !symcon_enabled()) return;
     E.rtc_symcon.prepare(E, "symcon", [&](ProgramContext& context) {
+      if (!op.use_walk()) throw std::invalid_argument("symmetric contraction requires an eligible DFS walk");
       const auto& host = op.host;
-      const size_t budget = limit("TM_SYMCON_JIT_PART", 2000, 128);
+      // At most two nodes share a coefficient load. Shorten each program
+      // to keep the extra live values within the tested register budget.
+      const char* value = std::getenv("TM_HIP_SYMCON_NODES");
+      if (value && *value && std::string(value) != "1" && std::string(value) != "2")
+        throw std::invalid_argument("TM_HIP_SYMCON_NODES must be 1 or 2");
+      nodes_ = value && *value == '2' ? 2 : 1;
+      const size_t budget = limit("TM_SYMCON_JIT_PART", 2000, 128 / nodes_);
       const size_t total = limit("TM_SYMCON_JIT_MAX", 20000, 20000);
       if (!budget || host.n_comp > 64 || host.n_out > 64 || host.walk.empty() ||
           host.blocks.empty() || host.blocks.size() > max_blocks ||
@@ -50,7 +58,7 @@ class SymconKernels {
         if (size_t(end - begin) + size_t(host.walk[end - 1].pe - host.walk[begin].pb) > budget)
           throw std::invalid_argument("symmetric contraction monomial exceeds HIPRTC part limit");
         auto kernel = [&](bool fwd) {
-          auto src = op.gen_part_dfs(begin, end, fwd, 1);
+          auto src = op.gen_part_dfs(begin, end, fwd, nodes_);
           if (src.size() > max_source || src.size() > max_total - bytes)
             throw std::invalid_argument("symmetric contraction exceeds HIPRTC source limit");
           bytes += src.size();
@@ -62,6 +70,7 @@ class SymconKernels {
         staged.push_back({kernel(true), kernel(false)});
       }
       parts_ = std::move(staged);
+      E.hip_symcon_nodes = nodes_;
     });
     attempted_ = true;
   }
@@ -74,9 +83,10 @@ class SymconKernels {
     int channels = op.d.C;
     constexpr unsigned threads = 128;
     if (n == 0) return true;
-    if (n < 0 || channels <= 0 || uint64_t(n) > uint64_t(UINT32_MAX - threads + 1) / unsigned(channels))
-      return false;
-    const unsigned grid = (uint64_t(n) * channels + threads - 1) / threads;
+    if (n < 0 || channels <= 0) return false;
+    const uint64_t groups = (uint64_t(n) + nodes_ - 1) / nodes_;
+    if (groups > uint64_t(UINT32_MAX - threads + 1) / unsigned(channels)) return false;
+    const unsigned grid = (groups * channels + threads - 1) / threads;
     // The element set can change between calls. Use this preparation's
     // coefficient and slot pointers even when the modules are reused.
     std::array<void*, 8 + max_blocks> args{};
