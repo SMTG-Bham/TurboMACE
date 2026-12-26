@@ -85,7 +85,7 @@ def _errors(calc, at):
 
 @pytest.fixture(scope="module", params=SIZES)
 def polar_model(request):
-    """Share each trained checkpoint and its export across both invariance tests."""
+    """Share each trained checkpoint and its export across the rotation and slab tests."""
     size = request.param
     if _SKIP:
         pytest.skip(_SKIP)
@@ -188,3 +188,48 @@ def test_slab_height_error_matches_mace_torch(polar_model):
     h = 1e-4
     fd = (centred_energy(-h) - centred_energy(h)) / (2 * h)
     assert f0[-1, 2] - f0[:, 2].mean() == pytest.approx(fd, abs=2e-6)
+
+
+@pytest.mark.slow
+def test_centred_slab_batch(polar_model):
+    """Check the documented single-point convention independently for each slab (#1079)."""
+    from turbomace import load
+
+    _, prog, _ = polar_model
+    model = load(prog, device="cpu", precision="fp64", radial="exact")
+    first = _wet_mgo()
+    second = first * (2, 1, 1)
+    second.positions[-1] += [.08, -.03, .12]
+    first.translate([0., 0., 1.])
+    second.translate([0., 0., -3.])
+
+    def centred(slabs):
+        inputs = [a.copy() for a in slabs]
+        for a in inputs:
+            a.positions[:, 2] -= a.positions[:, 2].mean()
+        out = model.compute(inputs, stress=False)
+        offsets = np.cumsum([len(a) for a in inputs])
+        forces = np.split(out["forces"].copy(), offsets[:-1])
+        for f in forces:
+            f[:, 2] -= f[:, 2].mean()
+        return out["energy"], forces
+
+    energy, forces = centred([first, second])
+    for k, slab in enumerate((first, second)):
+        # Re-evaluate as a single system at a different height.
+        moved = slab.copy()
+        moved.translate([0., 0., 2.25])
+        single, (f,) = centred([moved])
+        assert energy[k] == pytest.approx(single[0], abs=1.e-9, rel=0.)
+        np.testing.assert_allclose(forces[k], f, atol=1.e-9, rtol=0.)
+        assert abs(f[:, 2].sum()) < 1.e-12
+
+        # A nonzero mean displacement tests the derivative of re-centring.
+        direction = np.random.default_rng(1079 + k).normal(size=len(slab)) + .5
+        direction /= np.linalg.norm(direction)
+        h = 1.e-4
+        pair = [slab.copy(), slab.copy()]
+        pair[0].positions[:, 2] -= h * direction
+        pair[1].positions[:, 2] += h * direction
+        (minus, plus), _ = centred(pair)
+        assert forces[k][:, 2] @ direction == pytest.approx((minus - plus) / (2 * h), abs=2.e-6, rel=0.)
