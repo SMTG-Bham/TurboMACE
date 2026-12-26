@@ -62,6 +62,22 @@ def test_cpu_against_mace(name, mode, tols, qual, variant_cases):
         qual.check("1 cpu parity", tag + " stress", ds, tols[2] * scale[2], "eV/A^3")
 
 
+def test_spline_qualification_needs_prepared_tables(variant_cases):
+    (prog, oracle), = variant_cases("residual")
+    tm = load(prog, radial="spline")
+    with pytest.raises(AssertionError):
+        assert_spline_tables_used(tm)
+    with gpu_spline_table():
+        engine_on_oracle_graph(tm, oracle)
+    assert_spline_tables_used(tm)
+    tm.engine.release_workspace()
+    assert_spline_tables_used(tm)
+    exact = load(prog, radial="exact")
+    engine_on_oracle_graph(exact, oracle)
+    with pytest.raises(AssertionError):
+        assert_spline_tables_used(exact)
+
+
 def test_variant_cases_do_not_depend_on_the_default_dtype():
     """The session-cached oracle is built by whichever test asks first: it must not follow torch's default dtype."""
     import torch

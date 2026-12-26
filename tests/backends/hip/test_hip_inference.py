@@ -497,14 +497,22 @@ def test_all_variants_against_cpu_and_oracle(hip_native, variant_cases, precisio
                 assert_spline_tables_used(model)
             try:
                 if precision == "fp64":
-                    # HIP uploads double coefficients. Build the CPU reference with the same spline grid.
+                    # Build both tables with double coefficients. The grid searches can round differently.
                     with gpu_spline_table() if radial == "spline" else nullcontext():
                         reference = engine_on_oracle_graph(cpu, oracle)
                     if radial == "spline":
                         assert_spline_tables_used(cpu)
                     for key in ("energy", "forces", "stress"):
-                        relative = np.abs(actual[key] - reference[key]).max() / max(1.0, np.abs(reference[key]).max())
-                        assert relative <= 1e-9, (key, relative)
+                        error = np.abs(actual[key] - reference[key])
+                        relative = error.max() / max(1.0, np.abs(reference[key]).max())
+                        if not np.isfinite(relative) or relative > 1e-9:
+                            index = tuple(map(int, np.unravel_index(error.argmax(), error.shape)))
+                            tables = {side: {k: v for k, v in engine.memory_report().items()
+                                             if k.startswith("radial ")}
+                                      for side, engine in (("cpu", cpu.engine), ("hip", model.engine))}
+                            raise AssertionError(f"{key}{index} relative error {relative}, "
+                                                 f"HIP {actual[key][index]}, CPU {reference[key][index]}, "
+                                                 f"radial modes and bytes {tables}")
                     check(oracle, actual, *((1e-10, 1e-9, 1e-10) if radial == "exact" else (1e-6, 1e-5, 1e-6)))
                 else:
                     check(oracle, actual, *FP32_CONTRACT)

@@ -25,6 +25,51 @@ The check queries a compiled kernel without launching it. Follow it with
 the [numerical validation procedure](https://github.com/SMTG-Bham/TurboMACE/blob/main/build_tools/README.md#archer2-mi210-validation)
 on the device you plan to use.
 
+### Verify the target and engine lifetime
+
+From a checkout matching the build, run the qualification on the intended
+device. For an MI210 visible as logical device zero, use
+
+```bash
+python scripts/hip/validate.py --expected-gfx gfx90a --expected-wave-size 64 --output build/mi210
+```
+
+For an MI300X use `gfx942` and 64. For a wave32 Radeon build targeting
+`gfx1100` use `gfx1100` and 32. Check the device name, reported architecture,
+wave size, build, runtime, extension hash and test outcomes in
+`environment.json`. The selected device must match both requested values.
+The validator lists skipped cases and rejects unexplained skips. Check the
+reasons against the hardware and optional features available in that run.
+
+In addition to the model comparisons, all four combinations of fp32, fp64,
+exact and spline must pass the workspace tests. These alternate two engines
+using block and wave senders. They exercise empty rows, degrees 31–33 and
+63–65, a 129-neighbour row, a failed graph change, repeated workspace
+release and a return to the initial native allocation count. The count
+covers the tracked engine allocations in `memory_stats`, excluding external
+libraries. Use device-specific race and leak checks separately.
+
+### Check allocation failure on an exclusive device
+
+Run this only in a separate job on an exclusive GPU. The worker deliberately
+holds most free device memory to test typed allocation failures, smaller
+batch retries and recovery of the original models. Start with the default
+64 MiB minimum reserve or increase it. Do not reduce the reserve on MI210.
+
+```bash
+python scripts/hip/qualify_batching.py --device hip:0 --timeout-seconds 1800 --output build/hip-pressure
+```
+
+Choose a new output directory. Set the optional timeout below the job
+time limit to allow the supervisor to collect the result. Inspect
+`qualification.json` after the process exits. The last checkpoint in
+`worker.json` can help localise a failure. A signal, timeout, unfinished
+mode or uncertain release fails the run, even if the runtime stopped after
+the last successful comparison. An HSA abort under extreme pressure counts
+as a process failure. Only a typed out-of-memory error followed by the
+required checks demonstrates recovery. Keep the logs and repeat on a clean
+device with a larger reserve if necessary.
+
 ## Compute from ASE structures
 
 ```python

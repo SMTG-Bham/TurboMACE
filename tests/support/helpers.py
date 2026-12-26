@@ -57,8 +57,16 @@ def gpu_spline_table():
 
 
 def assert_spline_tables_used(model):
-    """Reject partial or total exact fallback in tests claiming spline coverage."""
+    """Require an active interpolation table for every radial output on both sides of a comparison."""
     assert not any("falling back to the exact radial MLP" in message for message in model.notices), model.notices
+    # Notices alone cannot distinguish an unprepared engine or explicit exact mode from a spline.
+    stats = model.engine.memory_report()
+    tables = {k: v for k, v in stats.items() if k.startswith("radial ")}
+    expected = {model.value_ids[op.output] for op in model.program.ops if op.op == "radial"}
+    assert expected and len(tables) == len(expected), (expected, tables)
+    assert {int(k.split()[1]) for k in tables} == expected, (expected, tables)
+    assert all(k.split()[-1] in {"cubic", "quintic", "xtable"} and v > 0 for k, v in tables.items()), tables
+    assert sum(tables.values()) == stats["spline_tables"], (tables, stats["spline_tables"])
 
 
 def regen_cases(counts="1"):

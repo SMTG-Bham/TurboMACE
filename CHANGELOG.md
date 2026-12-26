@@ -18,6 +18,11 @@
   Collect Linux host affinity and CPU load on HIP runs so the documented
   `--require-controlled` gate can evaluate the host conditions (#203).
 
+- Isolate HIP allocation-pressure qualification in a child process. Record
+  aborted workers and uncertain cleanup. Require engine lifetime checks
+  across wave boundaries and support `--expected-wave-size` in the device
+  validator (#199, #201, #206).
+
 - Check the selected AMD device against a compiled HIP kernel before loading
   an engine or a GPU dispersion context. Verify CPU import isolation and both
   LAMMPS libraries from a fresh Linux wheel installation (#204).

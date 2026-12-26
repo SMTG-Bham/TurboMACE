@@ -3,8 +3,8 @@
 
 Run this separately from timing jobs. External hipMalloc allocations deliberately
 consume most free device memory, never host memory or PyTorch allocator storage.
-Every allocation made here is freed in a finally block. A setup that does not
-produce the required native allocation errors fails rather than skipping.
+The worker attempts cleanup in a finally block. The supervisor treats a
+runtime abort, timeout or missing allocation error as a failed qualification.
 """
 from __future__ import annotations
 
@@ -13,7 +13,10 @@ import ctypes
 from datetime import datetime, timezone
 import gc
 import importlib.util
+import json
+import multiprocessing
 import os
+import signal
 from pathlib import Path
 import sys
 import traceback
@@ -335,6 +338,7 @@ def one_mode(args, program, atoms, hip, index, runtime, mode, checkpoint=lambda:
         mode["pressured_batch_outputs"] = outputs(reference, actual, precision)
         stage("grouped_batch_passed")
         tm.engine.release_workspace()
+        stage("batch_cleanup")
         # The batch model can retain large exact-radial scratch after release.
         # A retry could discard it and make a single system fit. Use a separately
         # warmed single-system model so its irreducible allocation is measured
@@ -375,13 +379,21 @@ def one_mode(args, program, atoms, hip, index, runtime, mode, checkpoint=lambda:
                                       after_cleanup=snapshot(hip, index))
         else:
             raise AssertionError("single-system call did not rethrow the required typed native OOM")
+    except Exception:
+        mode["failed_stage"] = mode["stage"]
+        raise
     finally:
         if pressure is not None:
+            # A failed hipFree may have consumed its pointer. Never retry it,
+            # and never run another mode with uncertain external ownership.
             try:
-                pressure.close()
+                try:
+                    stage("external_cleanup")
+                finally:
+                    pressure.close()
             finally:
                 mode["external_owned_after_cleanup"] = pressure.owned
-                stage("external_cleanup_complete")
+                stage("external_cleanup_failed" if pressure.owned else "external_cleanup_complete")
     # Free pressure before the recovery call, preserving the same model object.
     stage("unpressured_recovery")
     recovered_single = single_tm.compute(atoms[0], node_energy=True)
@@ -396,11 +408,11 @@ def one_mode(args, program, atoms, hip, index, runtime, mode, checkpoint=lambda:
 
 
 def run(args, report, report_path):
+    hip, device_index = qualification.preflight(args.device)
     import torch
     from turbomace._testing import bulk_structures, make_model
     from turbomace.export import export_model
 
-    hip, device_index = qualification.preflight(args.device)
     if not issubclass(hip.OutOfMemoryError, RuntimeError) or not callable(getattr(hip, "mem_get_info", None)):
         raise RuntimeError("rebuild HIP with typed allocation errors and native free-memory queries")
     report.update(qualification.provenance(hip, device_index))
@@ -433,7 +445,10 @@ def run(args, report, report_path):
                              checkpoint=lambda: qualification.write_report(report_path, report))
                     mode["status"] = "passed"
                 except Exception as error:
+                    mode.setdefault("failed_stage", mode.get("stage"))
                     mode.update(status="failed", error=f"{type(error).__name__}: {error}", traceback=traceback.format_exc())
+                    if mode.get("external_owned_after_cleanup"):
+                        raise
                 finally:
                     gc.collect()
                     qualification.write_report(report_path, report)
@@ -441,6 +456,74 @@ def run(args, report, report_path):
         runtime.restore()
     report["status"] = "passed" if all(mode["status"] == "passed" for mode in report["modes"]) else "failed"
     return 0 if report["status"] == "passed" else 1
+
+
+def _worker(args, report, checkpoint):
+    # Keep the HIP runtime and its allocator entirely in this process.
+    try:
+        status = run(args, report, checkpoint)
+    except Exception as error:
+        report.update(status="failed", error=f"{type(error).__name__}: {error}", traceback=traceback.format_exc())
+        status = 1
+    qualification.write_report(checkpoint, report)
+    raise SystemExit(status)
+
+
+def _wait(process, timeout):
+    """Always reap the worker before inspecting its final checkpoint."""
+    reason = None
+    try:
+        process.join(timeout)
+        if process.exitcode is None:
+            reason = "timeout"
+    except KeyboardInterrupt:
+        reason = "interrupted"
+    finally:
+        if process.exitcode is None:
+            process.terminate()
+            process.join(5)
+            if process.exitcode is None:
+                process.kill()
+                process.join()
+    return reason
+
+
+def _finish(report, checkpoint, exitcode, reason):
+    """A completed JSON file alone cannot prove survival of runtime teardown."""
+    evidence = {"exit_code": exitcode, "reason": reason}
+    if exitcode is not None and exitcode < 0:
+        try:
+            evidence["signal"] = signal.Signals(-exitcode).name
+        except ValueError:
+            evidence["signal"] = f"signal {-exitcode}"
+    try:
+        saved = json.loads(checkpoint.read_text(encoding="utf-8"))
+        if not isinstance(saved, dict):
+            raise ValueError("expected an object")
+        modes = saved.get("modes", [])
+        if not isinstance(modes, list) or any(not isinstance(mode, dict) for mode in modes):
+            raise ValueError("invalid mode records")
+        report.update(saved)
+    except (OSError, ValueError) as error:
+        evidence["checkpoint_error"] = str(error)
+        modes = []
+    report["worker"] = evidence
+    expected = [(precision, radial) for precision in ("fp64", "fp32") for radial in ("exact", "spline")]
+    complete = ([(m.get("precision"), m.get("radial")) for m in modes] == expected and
+                all(m.get("status") == m.get("stage") == "passed" and
+                    m.get("external_owned_after_batch_cleanup") == m.get("external_owned_after_cleanup") == 0
+                    for m in modes))
+    if exitcode == 0 and not reason and complete and report.get("status") == "passed":
+        return 0
+    report["status"] = "failed"
+    why = reason or evidence.get("signal") or evidence.get("checkpoint_error") or (
+        f"worker exited with status {exitcode}" if exitcode else "incomplete pressure qualification")
+    report.setdefault("error", why)
+    for mode in modes:
+        if mode.get("status") == "running":
+            mode.setdefault("failed_stage", mode.get("stage"))
+            mode.update(status="failed", error=why)
+    return 130 if reason == "interrupted" else 1
 
 
 def main(argv=None):
@@ -454,7 +537,10 @@ def main(argv=None):
                         help="free-memory floor for ROCm queue/runtime allocations; do not reduce on MI210")
     parser.add_argument("--maximum-fraction", type=float, default=.9999,
                         help="maximum fraction of total GPU memory owned by external allocations")
+    parser.add_argument("--timeout-seconds", type=int, help="stop the entire pressure worker after this many seconds")
     args = parser.parse_args(argv)
+    if args.timeout_seconds is not None and args.timeout_seconds <= 0:
+        parser.error("--timeout-seconds must be positive")
     if (args.atoms < 8 or args.systems < 4 or args.channels < 1 or args.minimum_free_mib < 64
             or not 0 < args.maximum_fraction < 1):
         parser.error("require atoms>=8, systems>=4, channels>=1, minimum-free-mib>=64 and 0<maximum-fraction<1")
@@ -467,23 +553,37 @@ def main(argv=None):
         os.environ.setdefault(name, "1")
     os.environ.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
     report = dict(schema_version=1, status="running", started=datetime.now(timezone.utc).isoformat(),
-                  command=[sys.executable, *sys.argv],
+                  command=[sys.executable, sys.argv[0], *(sys.argv[1:] if argv is None else argv)],
+                  device=args.device, timeout_seconds=args.timeout_seconds,
                   scope="Real allocation failure, stable species-group retry, original output ordering and model recovery on one GPU. "
                         "Path comparison only; independent numerical qualification and timing gates remain separate.",
                   pressure=dict(minimum_free_bytes=args.minimum_free_mib*MIB, maximum_fraction=args.maximum_fraction,
                                 allocator="public libamdhip64 hipMalloc/hipFree; allocations are not touched"))
     report_path = args.output / "qualification.json"
     qualification.write_report(report_path, report)
+    # Spawn from a clean interpreter. Forking an initialized GPU runtime is unsafe.
+    checkpoint = args.output / "worker.json"
+    qualification.write_report(checkpoint, report)
     try:
-        status = run(args, report, report_path)
-    except Exception as error:
+        process = multiprocessing.get_context("spawn").Process(target=_worker, args=(args, report, checkpoint))
+        process.start()
+        reason = _wait(process, args.timeout_seconds)
+        status = _finish(report, checkpoint, process.exitcode, reason)
+        process.close()
+    except (Exception, KeyboardInterrupt) as error:
         report.update(status="failed", error=f"{type(error).__name__}: {error}", traceback=traceback.format_exc())
-        status = 1
+        status = 130 if isinstance(error, KeyboardInterrupt) else 1
     report["finished"] = datetime.now(timezone.utc).isoformat()
     qualification.write_report(report_path, report)
     print(f"{report['status'].upper()}: {report_path}", flush=True)
     return status
 
 
+def _interrupt(signum, frame):
+    # A scheduler may signal only the supervisor. Stop its pressure worker too.
+    raise KeyboardInterrupt
+
+
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, _interrupt)
     raise SystemExit(main())
