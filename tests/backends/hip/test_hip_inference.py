@@ -369,17 +369,19 @@ def test_all_variants_against_cpu_and_oracle(hip_native, variant_cases, precisio
                 model = load(program, device="hip", radial=radial, precision=precision)
                 cpu = load(program, radial=radial)
             actual = engine_on_oracle_graph(model, oracle, version=19)
+            stats = model.engine.memory_report()
+            tables = {k: v for k, v in stats.items() if k.startswith("radial ")}
+            assert tables and all(k.endswith(" exact") == (radial == "exact") for k in tables)
+            assert stats["spline_tables"] == sum(tables.values())
+            assert (stats["spline_tables"] > 0) == (radial == "spline")
             if os.environ.get("TM_HIP_RTC_CONV_FWD") == "1":
-                stats = model.engine.memory_report()
                 assert stats["rtc_conv_fwd_launches"] > 0 and stats["rtc_conv_fwd_fallbacks"] == 0
                 assert stats["hip_conv_fwd_generic"] == 0
             if os.environ.get("TM_HIP_RTC_CONV_RECV") == "1":
-                stats = model.engine.memory_report()
                 assert stats["rtc_conv_recv_launches"] + stats["rtc_conv_buffer_launches"] > 0
                 assert stats["rtc_conv_recv_fallbacks"] == stats["rtc_conv_buffer_fallbacks"] == 0
                 assert stats["hip_conv_recv_generic"] == 0
             if os.environ.get("TM_HIP_RTC_SYMCON") == "1":
-                stats = model.engine.memory_report()
                 assert stats["rtc_symcon_launches"] > 0 and stats["rtc_symcon_fallbacks"] == 0
             if radial == "spline":
                 assert_spline_tables_used(model)

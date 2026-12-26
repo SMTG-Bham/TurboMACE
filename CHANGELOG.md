@@ -238,6 +238,9 @@
 - Keep MACE-POLAR field coefficients in double precision in the reference
   executor when PyTorch defaults to float32. Add a precision check for
   compressed cells and document fp32 force and stress errors (#1119).
+  Include fp64 controls and reject a spline check when the engine falls back
+  to exact evaluation. Report each radial method and coefficient size on
+  CPU, CUDA and HIP alongside the existing Metal diagnostics.
 
 - Document the height dependence of polar slab energies and how to compare slabs at a common
   origin. The trained-model tests check the effect against mace-torch and the

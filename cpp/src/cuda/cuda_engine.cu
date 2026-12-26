@@ -2296,8 +2296,17 @@ template <class Impl> std::map<std::string, int64_t> CudaEngineT<Impl>::memory_r
   m["graph_replay_staging"] = bytes(E.st_pos) + bytes(E.st_shift) + bytes(E.st_cells) + bytes(E.st_en) + bytes(E.st_fo) +
                               bytes(E.st_vi) + bytes(E.st_ne);
   for (const auto& kv : E.st_in) m["graph_replay_staging"] += bytes(kv.second);
-  int64_t ws = 0;
-  for (const auto& op : E.ops) ws += int64_t(op->workspace_bytes());
+  int64_t ws = 0, tables = 0;
+  for (const auto& op : E.ops) {
+    ws += int64_t(op->workspace_bytes());
+    if (!E.prepared) continue;
+    size_t n = 0;
+    if (const char* mode = op->radial_mode(n)) {
+      m["radial " + std::to_string(op->out) + " " + mode] = int64_t(n);
+      tables += int64_t(n);
+    }
+  }
+  m["spline_tables"] = tables;
   m["op_workspaces"] = ws;
   m["conv_basis_large"] = E.large_held();  // the first layer's basis products when over 4 GiB (TM_CONV_BASIS_MB)
   m["radial_exact_scratch"] = bytes(E.rex_scratch);

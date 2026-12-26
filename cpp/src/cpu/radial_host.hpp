@@ -258,6 +258,15 @@ struct RadialOp : Op, RadialFn {
   const unsigned char* packed_rd() const { return ext_rows ? ext_rows : packed.data(); }
   const real* ilv_rd() const { return ext_rows ? reinterpret_cast<const real*>(ext_rows) : ilv.data(); }
   const real* table_rd() const { return ext_rows ? reinterpret_cast<const real*>(ext_rows) : table.data(); }
+  const char* radial_mode(size_t& bytes) const override {
+    bytes = 0;
+    if (!use_spline) return "exact";
+    if (ext_rows)
+      bytes = ext_bytes;
+    else
+      active_rows(&bytes);
+    return xtab ? "xtable" : "cubic";
+  }
   size_t table_rows(const void** p) const override {
     if (!use_spline || xtab) return 0;
     if (ext_rows) return *p = ext_rows, ext_bytes;
