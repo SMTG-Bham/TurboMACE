@@ -7,7 +7,7 @@ import pytest
 import torch
 from ase import Atoms, units
 
-from turbomace.gaudi import md_device
+from turbomace.gaudi import GaudiModel, md_device
 from turbomace.md import integrators
 
 
@@ -51,7 +51,6 @@ def test_empty_batch_member_is_rejected_before_any_upload():
                             species_of=np.asarray)
     with pytest.raises(ValueError, match="empty structure"):
         md_device._Resident(model, [Atoms("H"), Atoms()], .5, "md_nvt")
-
 
 
 def _resident():
@@ -99,7 +98,6 @@ def test_close_waits_for_thermostat_and_releases_prefetched_blocks():
         np.testing.assert_array_equal(noise.langevin(32), expected)
     finally:
         noise.close()
-
 
 
 class _Runtime:
@@ -155,7 +153,8 @@ def _potential(runtime):
 
     class Model(HarmonicTrap):
         dispersion = node_inputs = host_ops = edge_sums = None
-        resident_fast_replay = device_geometry = False
+        _try_resident_md = GaudiModel._try_resident_md
+        resident_md = resident_fast_replay = device_geometry = False
         resident_async_rebuild = True
         r_max = 2.
 
@@ -214,3 +213,105 @@ def test_resident_kernels_through_rebuilds(runtime, kind, count):
         np.testing.assert_allclose(a.get_velocities(), result.atoms.get_velocities(), rtol=0, atol=3.e-6)
         np.testing.assert_allclose(log, np.stack([result.log[key][1:] for key in ("step", "energy", "kinetic")], 1),
                                    rtol=0, atol=5.e-6)
+
+
+@pytest.mark.parametrize("kind", ["nve", "langevin", "bussi"])
+@pytest.mark.parametrize("max_systems", [None, 1])
+def test_md_driver_matches_host_outputs_and_ids(runtime, kind, max_systems):
+    from turbomace.md import Bussi, Langevin, MD, NVE, NVT
+
+    model = _potential(runtime)
+    structures = _parts()
+    structures[1].cell, structures[1].pbc = [6., 7., 8.], True
+    original = [a.copy() for a in structures]
+    ensemble = {"nve": NVE(), "langevin": NVT(Langevin(.025)), "bussi": NVT(Bussi(15.))}[kind]
+    driver = MD(model, ensemble=ensemble, timestep=.4, log_interval=5, trajectory_interval=7, noise="hash",
+                seed=13, fix_com=False, log_stress=True, max_systems=max_systems, skin=.12)
+    kw = dict(steps=39, first_step=11, structure_ids=[37, 5], temperature=500., return_stats=True)
+    expected, reference = driver.run(structures, **kw)
+    before = runtime.launches
+    model.resident_md = True
+    results, stats = driver.run(structures, **kw)
+    assert runtime.launches - before == 2 * 39 * reference.batches
+    assert stats.steps == reference.steps and stats.atom_steps == reference.atom_steps
+    assert stats.batches == reference.batches and stats.rebuilds >= stats.batches
+    for start, untouched, out, ref in zip(structures, original, results, expected):
+        np.testing.assert_array_equal(start.positions, untouched.positions)
+        np.testing.assert_array_equal(start.get_velocities(), untouched.get_velocities())
+        assert out.steps == ref.steps == 50 and not out.failed
+        np.testing.assert_array_equal(out.trajectory_steps, ref.trajectory_steps)
+        np.testing.assert_allclose(out.trajectory, ref.trajectory, atol=3.e-6, rtol=0)
+        np.testing.assert_allclose(out.atoms.positions, ref.atoms.positions, atol=3.e-6, rtol=0)
+        np.testing.assert_allclose(out.atoms.get_velocities(), ref.atoms.get_velocities(), atol=3.e-6, rtol=0)
+        np.testing.assert_allclose(out.atoms.get_forces(), ref.atoms.get_forces(), atol=3.e-6, rtol=0)
+        if start.pbc.all():
+            np.testing.assert_allclose(out.atoms.get_stress(), ref.atoms.get_stress(), atol=2.e-7, rtol=0)
+        for name in ref.log.dtype.names:
+            np.testing.assert_allclose(out.log[name], ref.log[name], atol=.002 if name == "temperature" else 5.e-6,
+                                       rtol=0, equal_nan=True, err_msg=name)
+
+
+@pytest.mark.parametrize("option", ["torch", "auto", "no_skin", "ramp", "different_t", "callback", "charge",
+                                    "host", "heat", "constraint", "other_bath", "zero_steps"])
+def test_md_driver_keeps_unsupported_batches_on_host(runtime, option):
+    from turbomace.md import Andersen, FixAtoms, Langevin, MD, NVT, Ramp
+
+    model = _potential(runtime)
+    model.resident_md = True
+    if option == "charge":
+        model.node_inputs = ["charge"]
+    if option == "host":
+        model.host_ops = ["ZBL"]
+    bath = Andersen(.01) if option == "other_bath" else Langevin(.02, track_heat=option == "heat")
+    calls = []
+    driver = MD(model, ensemble=NVT(bath), noise=option if option in ("torch", "auto") else "hash",
+                log_interval=2, skin=0. if option == "no_skin" else .3,
+                constraints=[FixAtoms([0])] if option == "constraint" else None)
+    temp = {"ramp": Ramp(300., 500.), "different_t": [300., 500.]}.get(option, 500.)
+    before = runtime.launches
+    result = driver.run(_parts(), temperature=temp, steps=0 if option == "zero_steps" else 3,
+                        callback=calls.append if option == "callback" else None)
+    assert runtime.launches == before and not any(r.failed for r in result)
+    if option == "callback":
+        assert [frame.step for frame in calls] == [0, 2, 3]
+
+
+@pytest.mark.parametrize("failure", ["energy", "force", "stress", "runaway"])
+def test_md_driver_discards_partial_logs_and_frames_before_retry(runtime, failure):
+    from turbomace.md import Langevin, MD, NVT
+
+    model = _potential(runtime)
+    structures = _parts()
+    structures[1].cell, structures[1].pbc = [6., 7., 8.], True
+    driver = MD(model, ensemble=NVT(Langevin(.025)), seed=9, noise="hash", log_interval=2,
+                trajectory_interval=3, timestep=.5, skin=.12, log_stress=True)
+    kw = dict(steps=19, temperature=300., return_stats=True)
+    reference, expected = driver.run(structures, **kw)
+    step = model._step
+    calls = 0
+
+    def unstable(*args):
+        nonlocal calls
+        calls += 1
+        e, f, w = step(*args)
+        if calls >= 9:
+            if failure == "runaway":
+                f[1, 1] = 1.e8
+            else:
+                {"energy": e, "force": f, "stress": w}[failure].flat[0] = np.nan
+        return e, f, w
+
+    model._step = unstable
+    model.resident_md = True
+    results, actual = driver.run(structures, **kw)
+    assert 9 <= calls <= 10
+    assert expected.steps == actual.steps and expected.atom_steps == actual.atom_steps
+    for ref, result in zip(reference, results):
+        assert result.steps == 19 and not result.failed
+        for name in ref.log.dtype.names:
+            np.testing.assert_array_equal(result.log[name], ref.log[name])
+        np.testing.assert_array_equal(result.trajectory_steps, ref.trajectory_steps)
+        np.testing.assert_array_equal(result.trajectory, ref.trajectory)
+        np.testing.assert_array_equal(result.atoms.positions, ref.atoms.positions)
+        np.testing.assert_array_equal(result.atoms.get_velocities(), ref.atoms.get_velocities())
+        np.testing.assert_array_equal(result.atoms.get_forces(), ref.atoms.get_forces())

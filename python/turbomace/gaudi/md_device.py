@@ -333,14 +333,14 @@ class _Resident:
             g = self.graph
             _, sp, up = model._graph_edges_host(self.positions(), g.species, g.sender, g.receiver, g.shifts,
                                                 version=int(g.version))
-            node_e, _, _ = model._step(up, sp, True)
+            node_e, self.force_rows, self.virial_rows = model._step(up, sp, True)
             self.node_e = np.asarray(node_e, np.float64)
             return float(self.node_e.sum())
         model._dg_resident = True
         try:
             # the same topology and no allocation since the last step: replay its plan without the dry host pass
             res = model._replay_resident(self.up, self.sp) if self.fast else None
-            node_e, _, _ = res if res is not None else model._step(self.up, self.sp, True)
+            node_e, self.force_rows, self.virial_rows = res if res is not None else model._step(self.up, self.sp, True)
         finally:
             model._dg_resident = False
         self.node_e = np.asarray(node_e, np.float64)
@@ -356,7 +356,7 @@ class _Resident:
 
 
 def _run(model, atoms, steps, timestep, skin, log_interval, thermostat=None, temperature_K=None, seed=0, fix_com=True,
-         step0=0):
+         step0=0, driver=None):
     from ase import units
 
     if steps < 0 or not timestep > 0:
@@ -376,9 +376,10 @@ def _run(model, atoms, steps, timestep, skin, log_interval, thermostat=None, tem
     log: List[tuple] = []
     logs: list[list[tuple]] = [[] for _ in R.parts]  # a batch: one log per structure
     state = {}
-    noise = (_Noise(N, masses, temperature_K, seed, fix_com, kind, R.system if batch else None)
+    ids = None if driver is None else driver.structure_ids
+    noise = (_Noise(N, masses, temperature_K, seed, fix_com, kind, R.system if batch else None, ids)
              if thermostat is not None else None)
-    if noise is not None and fix_com:  # as turbomace.md: the given velocities without their centre-of-mass motion
+    if noise is not None and fix_com and driver is None and not step0:  # the MD driver already prepared velocities
         vel = noise.without_com(vel)
     rebuild, to_sorted, forces = R.rebuild, R.to_sorted, R.forces
 
@@ -438,7 +439,10 @@ def _run(model, atoms, steps, timestep, skin, log_interval, thermostat=None, tem
                 rt.h2d(np.full(64, state["alpha"], np.float32), dA)
                 state["alpha"] = 1.0
             rt.launch(nd_kd, args_kd)
-            R.step_list(rt.d2h(dU, ubuf)[:, :3].astype(np.float64), skin)  # v stays: the atom order never changes
+            u = rt.d2h(dU, ubuf)[:, :3].astype(np.float64)
+            if driver is not None:
+                driver.drift(R, u)
+            R.step_list(u, skin)  # v stays: the atom order never changes
             epot = forces()
             rt.launch(nd_k, [F_addr, dIM, dV])
             if kind == "bussi":  # rescaled by the next step's first kernel (or by host_state)
@@ -450,7 +454,9 @@ def _run(model, atoms, steps, timestep, skin, log_interval, thermostat=None, tem
                 else:
                     k = 0.5 * float((masses[R.perm][:, None] * vs * vs).sum())
                     state["alpha"] = noise.bussi_alpha(k, nstep)
-            if (log_interval and step % log_interval == 0) or step == steps:
+            if driver is not None:
+                driver.observe(R, nstep, host_state)
+            elif (log_interval and step % log_interval == 0) or step == steps:
                 _, v = host_state()
                 if batch:
                     ek = np.bincount(R.system, weights=0.5 * (masses[:, None] * v * v).sum(1), minlength=len(logs))
@@ -464,11 +470,128 @@ def _run(model, atoms, steps, timestep, skin, log_interval, thermostat=None, tem
         finally:
             if noise is not None:
                 noise.close()
+    if driver is not None:
+        return
     pos, v = host_state()
     for a, o0, o1 in zip(R.parts, R.offsets[:-1], R.offsets[1:]):
         a.positions = pos[o0:o1]
         a.set_velocities(v[o0:o1])
     return logs if batch else log
+
+
+class _RetryOnHost(Exception):
+    """Re-run an unhealthy batch with the MD driver's per-system failure handling."""
+
+
+class _DriverOutput:
+    """Stage a resident run privately until all the steps of the batch have succeeded."""
+
+    def __init__(self, run, batch):
+        from copy import copy
+
+        self.run = run
+        self.structure_ids = [it.sid for it in batch.items]
+        self.b = copy(batch)
+        self.b.logs = list(batch.logs)
+        self.b.frames = list(batch.frames)
+        self.b.bad = None
+        self.previous = None
+        self.reads = 0
+
+    def drift(self, resident, u):
+        from ..md.driver import _RUNAWAY_DIST, _RUNAWAY_STEP
+
+        # Use the existing displacement download. The sorted order is fixed
+        # across rebuilds even though the displacement origin can change.
+        current = resident.x0 + u
+        previous = resident.x0 if self.previous is None else self.previous
+        delta = current - previous
+        if not (np.abs(current).max() <= _RUNAWAY_DIST and
+                np.einsum("ij,ij->i", delta, delta).max() <= _RUNAWAY_STEP**2):
+            raise _RetryOnHost
+        self.previous = current
+
+    def observe(self, resident, step, host_state):
+        import torch
+
+        b, cfg = self.b, self.run.cfg
+        if not (np.isfinite(resident.node_e).all() and np.isfinite(resident.force_rows).all()):
+            raise _RetryOnHost
+        b.step = step
+        log = step == cfg["steps"] or step % cfg["log_interval"] == 0
+        frame = self.run.traj_every and step % self.run.traj_every == 0
+        if not (log or frame):
+            return
+        from ..md.driver import _RUNAWAY_STEP
+
+        # Positions use the current list's reference. Velocities include
+        # the Bussi scale that the next half kick will apply on the card.
+        pos, vel = host_state()
+        self.reads += 2
+        if not np.einsum("ij,ij->i", vel, vel).max() * cfg["dt"]**2 <= _RUNAWAY_STEP**2:
+            raise _RetryOnHost
+        b.pos, b.vel = torch.from_numpy(pos), torch.from_numpy(vel)
+        if frame:
+            b.frames.append((step, b.pos))
+        if log:
+            b.energy = torch.from_numpy(resident.system_energies())
+            if b.any_periodic:
+                # The force call has already downloaded each atom's six
+                # virial entries to a reused buffer in element-sorted order.
+                if not np.isfinite(resident.virial_rows).all():
+                    raise _RetryOnHost
+                system = resident.system[resident.perm]
+                w = np.stack([np.bincount(system, weights=v, minlength=b.S) for v in resident.virial_rows.T], 1)
+                b.W = torch.from_numpy(w[:, [[0, 5, 4], [5, 1, 3], [4, 3, 2]]])
+            self.run.record(b)
+        if step == cfg["steps"]:
+            forces = np.empty_like(pos)
+            forces[resident.perm] = resident.force_rows
+            b.forces = torch.from_numpy(forces)
+
+
+def _run_md_batch(run, batch):
+    """Use Gaudi2 for a supported fixed-cell batch. Return False to keep the host integrator."""
+    from ..md import Bussi, Langevin, NVE, NVT
+    from ..md.driver import _fast_of
+
+    cfg, model = run.cfg, run.tm
+    ensemble, skin = cfg["ensemble"], cfg["skin"]
+    if (type(ensemble) not in (NVE, NVT) or skin <= 0 or cfg["has_bias"] or cfg["exchange_index"] is not None
+            or cfg["callback"] is not None or cfg["hma"] is not None or cfg["force_dev"]
+            or batch.constraints is not None or model.dispersion is not None or model.node_inputs
+            or model.host_ops or model.edge_sums or getattr(model, "_halo", None) is not None
+            or any(not it.n or it.schedule is not None for it in batch.items)):
+        return False
+    bath = ensemble.thermostat
+    kt = batch.items[0].kt
+    if bath is not None and (type(bath) not in (Langevin, Bussi) or not cfg["hash_noise"] or bath.track_heat
+                             or kt <= 0 or any(it.kt != kt for it in batch.items)):
+        return False
+    steps = cfg["steps"] - batch.step
+    if steps <= 0 or batch.bad.any() or _fast_of(batch, cfg["dt"]).any():
+        return False
+    parts = []
+    for it in batch.items:
+        atoms = run.structures[it.index].copy()
+        atoms.set_constraint()  # use the velocities prepared by MD, with no ASE projection on assignment
+        atoms.positions = it.positions
+        atoms.set_velocities(it.velocities)
+        parts.append(atoms)
+    output = _DriverOutput(run, batch)
+    try:
+        _run(model, parts, steps, cfg["timestep"], skin, 0, bath, kt / cfg["kB"], cfg["seed"],
+             cfg["fix_com"], batch.step, output)
+    except _RetryOnHost:
+        # No callbacks or visible writes until harvest. Leave the original
+        # batch's step-zero evaluation, counters, frames and logs intact.
+        return False
+    run.stats.steps += steps
+    run.stats.atom_steps += steps * batch.n_atoms
+    run.stats.host_syncs += steps * (2 if isinstance(bath, Bussi) else 1) + output.reads
+    run.stats.rebuilds += 1 + model.last_resident_stats["rebuilds"]
+    run.harvest(output.b)
+    return True
 
 
 def _hash_normals(ids: np.ndarray, seed: int, dim: int = 3) -> np.ndarray:
@@ -638,7 +761,7 @@ class _Noise:
     """``turbomace.md``'s counter-based thermostat noise for one structure (structure id 0, keys = atom indices):
     turbomace.md.integrators.hashed_normals, langevin_o_hash and bussi_hash_terms / bussi_alpha, in numpy."""
 
-    def __init__(self, N, masses, temperature_K, seed, fix_com, kind, system=None):
+    def __init__(self, N, masses, temperature_K, seed, fix_com, kind, system=None, structure_ids=None):
         from ase import units
 
         from ..md import integrators as integ
@@ -655,7 +778,9 @@ class _Noise:
             S = int(self.system.max()) + 1
             first = np.searchsorted(self.system, np.arange(S))
             self.local = self.keys - first[self.system]
-            self.keys = (self.system.astype(np.int64) << 32) + self.local
+            self.ids = (np.arange(S, dtype=np.int64) if structure_ids is None
+                        else np.asarray(structure_ids, dtype=np.int64))
+            self.keys = (self.ids[self.system] << 32) + self.local
             self.msum = np.bincount(self.system, weights=masses)
             self.n_s = np.bincount(self.system, minlength=S)
             self.dof_s = 3 * self.n_s - (3 if fix_com else 0)
@@ -734,7 +859,7 @@ class _Noise:
         comp = self.local[:, None] * 3 + np.arange(3)[None, :]
         keep = comp >= (3 * self.n_s - np.maximum(self.dof_s - 1, 0))[self.system][:, None]
         chi = np.bincount(self.system, weights=(z * z * keep).sum(1), minlength=len(self.n_s))
-        r1 = self._normals(np.arange(len(self.n_s), dtype=np.int64), nstep, s_r1)[:, 0]
+        r1 = self._normals(self.ids, nstep, s_r1)[:, 0]
         out = np.ones(len(self.n_s))
         for s in range(len(self.n_s)):
             if not (self.dof_s[s] > 0 and k[s] > 0):

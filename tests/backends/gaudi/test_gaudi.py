@@ -1516,6 +1516,36 @@ def test_md_nvt_batch(model, kind, count):
         assert abs(np.sum(out.get_masses()[:, None] * out.get_velocities(), 0)).max() < 1e-4  # fix_com per structure
 
 
+@pytest.mark.parametrize("kind", ["nve", "langevin", "bussi"])
+def test_md_driver_resident_batch(model, monkeypatch, kind):
+    """#168: the ordinary MD driver using the card integrator, including logs, stress and absolute steps."""
+    from ase.build import bulk
+
+    from turbomace.md import MD, NVE, NVT, Bussi, Langevin
+
+    structs = [atoms_of("mp0_ops_108")[0], bulk("Cu", "fcc", a=3.6, cubic=True).repeat((3, 3, 3))]
+    ensemble = {"nve": NVE(), "langevin": NVT(Langevin(.02)), "bussi": NVT(Bussi(20.))}[kind]
+    md = MD(model, ensemble=ensemble, noise="hash", seed=5, timestep=1., log_interval=5,
+            trajectory_interval=3, log_stress=True, skin=.3)
+    kw = dict(steps=20, first_step=14, structure_ids=[37, 5], temperature=600.)
+    monkeypatch.setattr(model, "resident_md", False)
+    expected = md.run(structs, **kw)
+    monkeypatch.setattr(model, "last_resident_stats", {})
+    model.resident_md = True
+    actual = md.run(structs, **kw)
+    assert "rebuilds" in model.last_resident_stats
+    for r, ref in zip(actual, expected):
+        assert not r.failed and r.steps == ref.steps == 34
+        np.testing.assert_array_equal(r.trajectory_steps, ref.trajectory_steps)
+        np.testing.assert_array_equal(r.log["step"], ref.log["step"])
+        np.testing.assert_allclose(r.trajectory, ref.trajectory, atol=2.e-5, rtol=0)
+        np.testing.assert_allclose(r.atoms.get_velocities(), ref.atoms.get_velocities(), atol=2.e-5, rtol=0)
+        np.testing.assert_allclose(r.atoms.get_forces(), ref.atoms.get_forces(), atol=1.e-3, rtol=0)
+        np.testing.assert_allclose(r.atoms.get_stress(), ref.atoms.get_stress(), atol=1.e-4, rtol=0)
+        for name in ("kinetic", "energy"):
+            np.testing.assert_allclose(r.log[name], ref.log[name], atol=1.e-4 * len(r.atoms), rtol=0)
+
+
 def test_relax_fire_batch(model):
     """#168 step 4: relax_fire over a list of structures (one block-diagonal skin list) keeps FIRE's state per
     structure and stops each on its own (a live mask): every structure takes the steps of its run alone, to the same

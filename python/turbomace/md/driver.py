@@ -1243,6 +1243,9 @@ class _BatchedMDRun:
             b.items[0].eval_state = None
         if b.step == 0 and not any(it.log for it in b.items):  # a fresh start (not a requeued batch)
             self.record(b)
+        resident = getattr(self.tm, "_try_resident_md", None)
+        if resident is not None and resident(self, b):
+            return False
         if plumed is not None and plumed.stops():  # a structure that starts in its COMMITTOR basin (#850)
             self.harvest(b, plumed.stops())
             return False
