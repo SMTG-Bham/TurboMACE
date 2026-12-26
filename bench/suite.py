@@ -289,12 +289,12 @@ def _runtime_metadata(torch, core, device, hip_backend=None):
         metadata["hip_switches"] = {key: os.environ[key] for key in (
             "TM_HIP_EXPERIMENTAL_GRAPH", "TM_HIP_TORCHSIM", "TM_HIP_POLAR", "TM_HIP_SIMULATION", "TM_HIP_MD_GRAPH",
             "TM_HIP_MD_FUSED", "TM_HIP_LINEAR_ROWS", "TM_BENCH_HIP_LINEAR", "TM_HIP_RTC_ADD", "TM_HIP_RTC_CACHE",
+            "TM_REX_CHUNK", "TM_REX_DIRECT", "TM_REX_VIEW",
             "TM_HIP_RTC_SYMCON", "TM_HIP_SYMCON_NODES", "TM_SYMCON_DFS", "TM_BENCH_HIP_SYMCON",
             "TM_SYMCON_JIT_MAX", "TM_SYMCON_JIT_PART", "TM_BENCH_HIP_CONV",
             "TM_HIP_RTC_CONV_FWD", "TM_HIP_RTC_CONV_RECV", "TM_HIP_CONV_GHBUF",
             "TM_HIP_CONV_OUTPUTS", "TM_HIP_CONV_TERMS", "TM_HIP_CONV_GHBUF_BYTES",
             "TM_HIP_RTC_LIBRARY", "TM_BENCH_HIP_REPLAY", "TM_HIP_DEVICE_GRAPH_EDGES",
-            "TM_REX_CHUNK", "TM_REX_DIRECT", "TM_REX_VIEW",
             "TM_HIP_DEVICE_GRAPH_CHECK", "TM_GRAPH_SCRATCH", "TM_SORTED_OFFSETS") if key in os.environ}
         metadata["hip_extension_sha256"] = _file_hash(hip_backend.__file__)
         metadata["hip_build_provenance"] = _build_provenance(metadata["hip_extension_sha256"])

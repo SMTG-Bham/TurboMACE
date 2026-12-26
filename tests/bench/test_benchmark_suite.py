@@ -259,6 +259,138 @@ def hip_report(successful_report):
     return successful_report
 
 
+@pytest.fixture
+def radial_pair(hip_report):
+    report = hip_report
+    spline, = report["results"]
+    exact = deepcopy(spline)
+    report["results"].append(exact)
+    for row, mode in ((spline, "cubic"), (exact, "exact")):
+        if mode == "exact":
+            row["case"]["radial"] = "exact"
+            row["case_id"] = suite.case_id(row["case"])
+            report["expected_case_ids"].append(row["case_id"])
+        row.update(atoms=8, systems=1)
+        row["accuracy"].update(oracle="model", absolute_tolerances=suite._accuracy_limits(row["case"]),
+                               max_absolute_error=dict(energy_per_atom=0., forces=0., stress=0.))
+        row["provenance"]["runtime"]["hip_switches"] = {"TM_REX_DIRECT": "1"}
+        size = 128 if mode == "exact" else 0
+        tables = 0 if size else 400
+        memory = {"radial 3 " + mode: tables, "n_nodes": 8, "n_edges": 12, "tile_rows_active": 5,
+                  "spline_tables": tables, "radial_exact_held": 3 * size, "radial_exact_scratch": size,
+                  "radial_exact_planned": 3 * size, "radial_graph_weights": size,
+                  "radial_graph_derivatives": size, "radial_view_weights": 0, "radial_view_derivatives": 0}
+        row["memory"]["hip_engine_memory_report"] = memory
+        samples = []
+        for u, v in ((.1, .3), (.3, .2), (.5, .1)):
+            parts = {"conv recv pass": 3.}
+            if size:
+                parts.update({"radial Wm": u, "radial dWm": v, "radial staged final": .05})
+            samples.append({"parts_ms": parts, "engine_calls": 1})
+        row["hip_event_profile"] = dict(samples=samples, calls=3, radial_layout=suite._hip_radial_layout(memory))
+    exact["timing"] = suite.timing_stats([1.5, 1.6, 1.8], 8, 1)
+    return report
+
+
+def test_hip_radial_summary(radial_pair, tmp_path):
+    from bench import hip_radial
+
+    source = tmp_path / "hip.json"
+    output = tmp_path / "summary.json"
+    source.write_text(json.dumps(radial_pair))
+    assert hip_radial.main([str(source), "--output", str(output)]) == 0
+    result = json.loads(output.read_text())
+    assert result["report_sha256"] == suite._file_hash(source)
+    pair, = result["pairs"]
+    exact = pair["exact"]
+    assert exact["wall_ms"] == 1600 and exact["atom_steps_per_second"] == 5
+    assert exact["buffers_bytes"]["radial_exact_held"] == 384 and exact["owned_device_peak_bytes"] == 2048
+    assert exact["final_layer_ms"]["final_total"] == pytest.approx(.55)
+    assert pair["spline"]["final_layer_ms"]["final_total"] == 0
+    assert pair["spline"]["buffers_bytes"]["spline_tables"] == 400
+    assert pair["exact_over_spline_wall"] == 1.6
+    with pytest.raises(SystemExit):
+        hip_radial.main([str(source), "--output", str(source)])
+    source.write_text("{}")
+    with pytest.raises(SystemExit):
+        hip_radial.main([str(source), "--output", str(output)])
+
+
+@pytest.mark.parametrize("key,value", [
+    ("status", "error"),
+    ("provenance.fixture_sha256", "new"),
+    ("provenance.runtime.hip_extension_sha256", "changed"),
+    ("provenance.runtime.hip_switches.TM_REX_DIRECT", "0"),
+    ("provenance.runtime.hip_build_provenance.status", "unrecorded"),
+    ("accuracy.max_absolute_error.stress", 0.5),
+    ("accuracy.absolute_tolerances.forces", 1.0),
+    ("hip_event_profile.radial_layout.tile_rows_active", 99),
+    ("hip_event_profile.calls", 4),
+    ("timing.median_seconds", 1.1),
+    ("memory.hip_engine_memory_report.radial_exact_held", 0),
+    ("memory.hip_engine_memory_report.radial_graph_weights", -1),
+    ("memory.hip_engine_memory_report.spline_tables", 64),
+])
+def test_hip_radial_rejects_incompatible_runs(radial_pair, key, value):
+    from bench import hip_radial
+
+    target = radial_pair["results"][1]
+    *path, field = key.split(".")
+    for item in path:
+        target = target[item]
+    target[field] = value
+    with pytest.raises(ValueError):
+        hip_radial.summarize(radial_pair)
+
+
+def test_hip_radial_rejects_fallback_and_partial_coverage(radial_pair):
+    from bench import hip_radial
+
+    spline, exact = radial_pair["results"]
+    memory = spline["memory"]["hip_engine_memory_report"]
+    memory["radial 7 exact"] = 0
+    spline["hip_event_profile"]["radial_layout"] = suite._hip_radial_layout(memory)
+    with pytest.raises(ValueError, match="every HIP radial"):
+        hip_radial.summarize(radial_pair)
+    del memory["radial 7 exact"]
+    spline["hip_event_profile"]["radial_layout"] = suite._hip_radial_layout(memory)
+    parts = exact["hip_event_profile"]["samples"][0]["parts_ms"]
+    del parts["radial dWm"]
+    with pytest.raises(ValueError, match="final-layer events"):
+        hip_radial.summarize(radial_pair)
+    parts["radial dWm"] = float("nan")
+    with pytest.raises(ValueError, match="invalid final-layer"):
+        hip_radial.summarize(radial_pair)
+    radial_pair["results"].pop()
+    with pytest.raises(ValueError, match="manifest"):
+        hip_radial.summarize(radial_pair)
+    radial_pair["expected_case_ids"].pop()
+    with pytest.raises(ValueError, match="one exact"):
+        hip_radial.summarize(radial_pair)
+
+
+def test_hip_radial_rejects_repeat_cases_and_views(radial_pair):
+    from bench import hip_radial
+
+    spline, exact = radial_pair["results"]
+    exact["hip_event_profile"]["samples"][0]["engine_calls"] = 2
+    with pytest.raises(ValueError, match="one native evaluation"):
+        hip_radial.summarize(radial_pair)
+    exact["hip_event_profile"]["samples"][0]["engine_calls"] = 1
+    memory = exact["memory"]["hip_engine_memory_report"]
+    memory.update(radial_view_weights=128, radial_graph_weights=0)
+    with pytest.raises(ValueError, match="graph-sized"):
+        hip_radial.summarize(radial_pair)
+    memory.update(radial_view_weights=0, radial_exact_held=256)
+    with pytest.raises(ValueError, match="unexpected materialised"):
+        hip_radial.summarize(radial_pair)
+    exact["case"].update(name="renamed", radial="spline")
+    exact["case_id"] = suite.case_id(exact["case"])
+    radial_pair["expected_case_ids"][1] = exact["case_id"]
+    with pytest.raises(ValueError, match="duplicate"):
+        hip_radial.summarize(radial_pair)
+
+
 def test_hip_comparison_allows_changed_extension_and_applies_gate(hip_report):
     candidate = deepcopy(hip_report)
     candidate["results"][0]["provenance"]["runtime"]["hip_extension_sha256"] = "hip-candidate"
@@ -940,135 +1072,3 @@ def test_linear_comparison_checks_dispatch_and_controls(hip_report):
     assert suite._linear_delta(64, before, forward, 6, False)["counts"]["hip_linear_backward"] == 0
     with pytest.raises(ValueError, match="dispatch"):
         suite._linear_delta(0, before, {**after, "hip_linear_requested": 0, "hip_linear_rows": 0}, 6, True)
-
-
-@pytest.fixture
-def radial_pair(hip_report):
-    report = hip_report
-    spline, = report["results"]
-    exact = deepcopy(spline)
-    report["results"].append(exact)
-    for row, mode in ((spline, "cubic"), (exact, "exact")):
-        if mode == "exact":
-            row["case"]["radial"] = "exact"
-            row["case_id"] = suite.case_id(row["case"])
-            report["expected_case_ids"].append(row["case_id"])
-        row.update(atoms=8, systems=1)
-        row["accuracy"].update(oracle="model", absolute_tolerances=suite._accuracy_limits(row["case"]),
-                               max_absolute_error=dict(energy_per_atom=0., forces=0., stress=0.))
-        row["provenance"]["runtime"]["hip_switches"] = {"TM_REX_DIRECT": "1"}
-        size = 128 if mode == "exact" else 0
-        tables = 0 if size else 400
-        memory = {"radial 3 " + mode: tables, "n_nodes": 8, "n_edges": 12, "tile_rows_active": 5,
-                  "spline_tables": tables, "radial_exact_held": 3 * size, "radial_exact_scratch": size,
-                  "radial_exact_planned": 3 * size, "radial_graph_weights": size,
-                  "radial_graph_derivatives": size, "radial_view_weights": 0, "radial_view_derivatives": 0}
-        row["memory"]["hip_engine_memory_report"] = memory
-        samples = []
-        for u, v in ((.1, .3), (.3, .2), (.5, .1)):
-            parts = {"conv recv pass": 3.}
-            if size:
-                parts.update({"radial Wm": u, "radial dWm": v, "radial staged final": .05})
-            samples.append({"parts_ms": parts, "engine_calls": 1})
-        row["hip_event_profile"] = dict(samples=samples, calls=3, radial_layout=suite._hip_radial_layout(memory))
-    exact["timing"] = suite.timing_stats([1.5, 1.6, 1.8], 8, 1)
-    return report
-
-
-def test_hip_radial_summary(radial_pair, tmp_path):
-    from bench import hip_radial
-
-    source = tmp_path / "hip.json"
-    output = tmp_path / "summary.json"
-    source.write_text(json.dumps(radial_pair))
-    assert hip_radial.main([str(source), "--output", str(output)]) == 0
-    result = json.loads(output.read_text())
-    assert result["report_sha256"] == suite._file_hash(source)
-    pair, = result["pairs"]
-    exact = pair["exact"]
-    assert exact["wall_ms"] == 1600 and exact["atom_steps_per_second"] == 5
-    assert exact["buffers_bytes"]["radial_exact_held"] == 384 and exact["owned_device_peak_bytes"] == 2048
-    assert exact["final_layer_ms"]["final_total"] == pytest.approx(.55)
-    assert pair["spline"]["final_layer_ms"]["final_total"] == 0
-    assert pair["spline"]["buffers_bytes"]["spline_tables"] == 400
-    assert pair["exact_over_spline_wall"] == 1.6
-    with pytest.raises(SystemExit):
-        hip_radial.main([str(source), "--output", str(source)])
-    source.write_text("{}")
-    with pytest.raises(SystemExit):
-        hip_radial.main([str(source), "--output", str(output)])
-
-
-@pytest.mark.parametrize("key,value", [
-    ("status", "error"),
-    ("provenance.fixture_sha256", "new"),
-    ("provenance.runtime.hip_extension_sha256", "changed"),
-    ("provenance.runtime.hip_switches.TM_REX_DIRECT", "0"),
-    ("provenance.runtime.hip_build_provenance.status", "unrecorded"),
-    ("accuracy.max_absolute_error.stress", 0.5),
-    ("accuracy.absolute_tolerances.forces", 1.0),
-    ("hip_event_profile.radial_layout.tile_rows_active", 99),
-    ("hip_event_profile.calls", 4),
-    ("timing.median_seconds", 1.1),
-    ("memory.hip_engine_memory_report.radial_exact_held", 0),
-    ("memory.hip_engine_memory_report.radial_graph_weights", -1),
-    ("memory.hip_engine_memory_report.spline_tables", 64),
-])
-def test_hip_radial_rejects_incompatible_runs(radial_pair, key, value):
-    from bench import hip_radial
-
-    target = radial_pair["results"][1]
-    *path, field = key.split(".")
-    for item in path:
-        target = target[item]
-    target[field] = value
-    with pytest.raises(ValueError):
-        hip_radial.summarize(radial_pair)
-
-
-def test_hip_radial_rejects_fallback_and_partial_coverage(radial_pair):
-    from bench import hip_radial
-
-    spline, exact = radial_pair["results"]
-    memory = spline["memory"]["hip_engine_memory_report"]
-    memory["radial 7 exact"] = 0
-    spline["hip_event_profile"]["radial_layout"] = suite._hip_radial_layout(memory)
-    with pytest.raises(ValueError, match="every HIP radial"):
-        hip_radial.summarize(radial_pair)
-    del memory["radial 7 exact"]
-    spline["hip_event_profile"]["radial_layout"] = suite._hip_radial_layout(memory)
-    parts = exact["hip_event_profile"]["samples"][0]["parts_ms"]
-    del parts["radial dWm"]
-    with pytest.raises(ValueError, match="final-layer events"):
-        hip_radial.summarize(radial_pair)
-    parts["radial dWm"] = float("nan")
-    with pytest.raises(ValueError, match="invalid final-layer"):
-        hip_radial.summarize(radial_pair)
-    radial_pair["results"].pop()
-    with pytest.raises(ValueError, match="manifest"):
-        hip_radial.summarize(radial_pair)
-    radial_pair["expected_case_ids"].pop()
-    with pytest.raises(ValueError, match="one exact"):
-        hip_radial.summarize(radial_pair)
-
-
-def test_hip_radial_rejects_repeat_cases_and_views(radial_pair):
-    from bench import hip_radial
-
-    spline, exact = radial_pair["results"]
-    exact["hip_event_profile"]["samples"][0]["engine_calls"] = 2
-    with pytest.raises(ValueError, match="one native evaluation"):
-        hip_radial.summarize(radial_pair)
-    exact["hip_event_profile"]["samples"][0]["engine_calls"] = 1
-    memory = exact["memory"]["hip_engine_memory_report"]
-    memory.update(radial_view_weights=128, radial_graph_weights=0)
-    with pytest.raises(ValueError, match="graph-sized"):
-        hip_radial.summarize(radial_pair)
-    memory.update(radial_view_weights=0, radial_exact_held=256)
-    with pytest.raises(ValueError, match="unexpected materialised"):
-        hip_radial.summarize(radial_pair)
-    exact["case"].update(name="renamed", radial="spline")
-    exact["case_id"] = suite.case_id(exact["case"])
-    radial_pair["expected_case_ids"][1] = exact["case_id"]
-    with pytest.raises(ValueError, match="duplicate"):
-        hip_radial.summarize(radial_pair)

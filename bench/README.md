@@ -738,6 +738,37 @@ These are host submissions. A single hipBLAS call can launch multiple
 kernels. Library workspace is outside the engine buffer totals. Compare
 device-wide use and allocator peaks separately on a dedicated device.
 
+For the [HIP exact radial study](https://github.com/SMTG-Bham/TurboMACE/issues/248),
+estimate logical graph weight and derivative bytes on CPU first. On a
+dedicated AMD device, start with the smaller repeats. Record the build
+with the suite's build-provenance tools. Use a trained export without
+additional graph inputs and repeat the study on relevant heads and
+attention models.
+
+```bash
+python -m bench.hip_radial --estimate model.tmace --repeats 1 2 4 8 --output sizes.json
+python -m bench.hip --model model.tmace --radials exact spline --scopes graph \
+    --repeats 1 2 4 --event-calls 5 --output paired.json
+python -m bench.hip_radial paired.json --output radial.json
+```
+
+The summary requires both paths, complete oracle checks, matching fixtures,
+device and HIP binary, and the same profiled and timed graph layout for
+each case. Each exact run retains full-graph buffers even when receivers
+are tiled. The per-call median wall times and peaks come from the original
+workers. The event workers separately time the final hipBLAS products
+writing the weights (`radial Wm`) and derivatives (`radial dWm`). Groups
+requiring an intermediate output use `radial staged final`, including
+activation and scatter. `final_total` takes the median after summing the
+parts within each call. These nested times are already included in their
+parent operations. The event clock rounds to 0.001 ms.
+
+Compare the weight and derivative capacities with the total owned device
+peak and inspect the full event profile for other dominant work. Check
+the GPU's idle state independently. A time ratio here compares exact and
+cubic evaluation. Testing final-layer fusion would require a separate
+comparison against the exact control.
+
 For a sender-only comparison on one idle GPU use the same binary and fixtures.
 
 ```bash
