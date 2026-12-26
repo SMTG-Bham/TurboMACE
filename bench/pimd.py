@@ -171,6 +171,10 @@ def run_case(model, n_mol, beads, steps, device, plumed, warmup, skin=0.5, repea
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["water"]:
+        from bench.pimd_water import main as compare_water
+
+        return compare_water(argv[1:])
     if argv[:1] == ["products"]:
         from bench.pimd_products import main as products
 
@@ -180,7 +184,7 @@ def main(argv=None):
 
         return compare_contraction(argv[1:])
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0],
-                                epilog="Use 'products' for mode product checks or 'contraction' for water RDFs.")
+                                epilog="Use 'water' for timesteps, 'products' for mode products or 'contraction' for D3.")
     p.add_argument("--model", required=True)
     p.add_argument("--device", default="cuda")
     p.add_argument("--precision", default="fp32", choices=["fp32", "fp64"])

@@ -20,8 +20,10 @@ import numpy as np
 
 if __package__:
     from ._common import load_model, parser, water_box, water_rdf
+    from ._common import paired_water_comparisons as paired_comparisons
 else:
     from _common import load_model, parser, water_box, water_rdf
+    from _common import paired_water_comparisons as paired_comparisons
 
 
 def contraction_case(text):
@@ -79,45 +81,6 @@ def common_intervals(cases, steps):
     if steps < 1 or steps % stride:
         raise ValueError(f"--steps must be a positive multiple of {stride} for the requested corrections")
     return tuple(max(1, min(target, steps) // stride) * stride for target in (4, 80))
-
-
-def paired_comparisons(runs, reference_case="full"):
-    """Compare mean energies and each RDF bin with the chosen case using independent walker pairs.
-
-    Older reports stored walkers in increasing ID order without recording the ID.
-    A single walker gives a mean difference and an unknown between-walker standard error.
-    """
-    def by_walker(run):
-        samples = run["samples"]
-        indexed = {sample.get("walker", i): sample for i, sample in enumerate(samples)}
-        if not samples or len(indexed) != len(samples):
-            raise ValueError("each run needs nonempty samples with unique walker IDs")
-        return indexed
-
-    def difference(values):
-        values = np.asarray(values, dtype=float)
-        sem = values.std(axis=0, ddof=1) / np.sqrt(len(values)) if len(values) > 1 else None
-        return dict(mean=values.mean(axis=0).tolist(), sem=None if sem is None else sem.tolist())
-
-    reference = by_walker(runs[reference_case])
-    comparisons = {}
-    for label, run in runs.items():
-        if label == reference_case:
-            continue
-        candidate = by_walker(run)
-        if candidate.keys() != reference.keys():
-            raise ValueError(f"{label} and {reference_case} need the same walkers")
-        pairs = [(sample, reference[i]) for i, sample in candidate.items()]
-        baseline = runs[reference_case]
-        summary = dict(walkers=len(pairs), speedup=baseline["ms_per_step"] / run["ms_per_step"])
-        for key in ("potential_meV_per_molecule", "kinetic_cv_meV_per_molecule"):
-            summary[key] = difference([sample[key] - ref[key] for sample, ref in pairs])
-        summary["rdf"] = {
-            key: difference([np.subtract(sample["rdf"][key], ref["rdf"][key]) for sample, ref in pairs])
-            for key in next(iter(reference.values()))["rdf"]
-        }
-        comparisons[label] = summary
-    return comparisons
 
 
 def main(argv=None):

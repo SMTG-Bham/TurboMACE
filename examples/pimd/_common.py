@@ -108,3 +108,44 @@ def water_rdf(frames, a, b, length, edges):
         counts += np.histogram(np.linalg.norm(delta, axis=-1), edges)[0]
     shell = 4 * np.pi / 3 * np.diff(edges ** 3)
     return counts * (abs(np.linalg.det(cell)) / (len(slices) * len(i))) / shell
+
+
+def paired_water_comparisons(runs, reference_case="full", *, timing="ms_per_step", extra=()):
+    """Compare mean energies and each RDF bin with the chosen case using independent walker pairs.
+
+    Older reports stored walkers in increasing ID order without recording the ID.
+    A single walker gives a mean difference and an unknown between-walker standard error.
+    """
+    import numpy as np
+
+    def by_walker(run):
+        samples = run["samples"]
+        indexed = {sample.get("walker", i): sample for i, sample in enumerate(samples)}
+        if not samples or len(indexed) != len(samples):
+            raise ValueError("each run needs nonempty samples with unique walker IDs")
+        return indexed
+
+    def difference(values):
+        values = np.asarray(values, dtype=float)
+        sem = values.std(axis=0, ddof=1) / np.sqrt(len(values)) if len(values) > 1 else None
+        return dict(mean=values.mean(axis=0).tolist(), sem=None if sem is None else sem.tolist())
+
+    reference = by_walker(runs[reference_case])
+    comparisons = {}
+    for label, run in runs.items():
+        if label == reference_case:
+            continue
+        candidate = by_walker(run)
+        if candidate.keys() != reference.keys():
+            raise ValueError(f"{label} and {reference_case} need the same walkers")
+        pairs = [(sample, reference[i]) for i, sample in candidate.items()]
+        baseline = runs[reference_case]
+        summary = dict(walkers=len(pairs), speedup=baseline[timing] / run[timing])
+        for key in ("potential_meV_per_molecule", "kinetic_cv_meV_per_molecule", *extra):
+            summary[key] = difference([sample[key] - ref[key] for sample, ref in pairs])
+        summary["rdf"] = {
+            key: difference([np.subtract(sample["rdf"][key], ref["rdf"][key]) for sample, ref in pairs])
+            for key in next(iter(reference.values()))["rdf"]
+        }
+        comparisons[label] = summary
+    return comparisons
