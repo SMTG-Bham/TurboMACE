@@ -1,4 +1,7 @@
 #include <cassert>
+#include <algorithm>
+#include <cmath>
+#include <random>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -25,6 +28,9 @@ inline float __uint_as_float(unsigned bits) {
   return value;
 }
 inline double2 __ldg(const double2* p) { return *p; }
+inline long long __float2ll_rn(float f) { return std::llrint(f); }
+inline void atomicOr(int* flag, int bit) { *flag |= bit; }
+inline void atomicAdd(unsigned long long* p, unsigned long long v) { *p += v; }
 #include "cuda_math.cuh"
 
 namespace {
@@ -103,7 +109,40 @@ void check_rows() {
 }
 }  // namespace
 
+void test_fixed32() {
+  using turbomace::cuda_detail::Fixed32;
+  constexpr float limit = Fixed32::limit(1 << 22);
+  static_assert(limit == 16.0f && Fixed32::limit((1 << 22) + 1) == 8.0f);
+  static_assert(Fixed32::limit(1) == 0x1p26f && Fixed32::limit(0) == Fixed32::limit(1));
+  static_assert(Fixed32::limit(INT64_MAX) == 0x1p-37f);
+  std::mt19937 rng(252);
+  float terms[] = {1.f, 0x1p-26f, -1.f, -0x1p-36f, 0x1p-37f, -3.f * 0x1p-37f};
+  for (int rep = 0; rep < 100; ++rep) {
+    std::shuffle(std::begin(terms), std::end(terms), rng);
+    unsigned long long total = 0;
+    int bad = 0;
+    for (float x : terms) Fixed32::add(&total, &bad, x, limit);
+    assert(!bad && Fixed32::value(total) == 0x1p-26f - 3.f * 0x1p-36f);
+  }
+  for (const float x : {limit, -limit, INFINITY, -INFINITY, NAN}) {
+    unsigned long long total = 0;
+    int bad = 0;
+    Fixed32::add(&total, &bad, x, limit);
+    Fixed32::add(&total, &bad, -x, limit);
+    assert(bad && total == 0);
+  }
+  for (const float sign : {-1.f, 1.f}) {
+    unsigned long long total = 0;
+    int bad = 0;
+    const float x = std::nextafter(sign * limit, 0.f);
+    Fixed32::add(&total, &bad, x, limit);
+    assert(!bad && Fixed32::value(total) == x);
+    assert(Fixed32::value(total * (1 << 22)) == x * (1 << 22));
+  }
+}
+
 int main() {
+  test_fixed32();
   check<float>();
   check<double>();
   check_rows<int64_t>();
