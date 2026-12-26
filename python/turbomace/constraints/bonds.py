@@ -1,4 +1,4 @@
-"""Fixed bond lengths (:class:`FixBondLengths`): SHAKE/RATTLE, the pairs processed colour by colour."""
+"""Fixed bond lengths (:class:`FixBondLengths`): batched SHAKE/RATTLE for small connected components."""
 
 from __future__ import annotations
 
@@ -26,6 +26,9 @@ class FixBondLengths(Constraint):
     degree of freedom per pair (the pairs must be independent constraints). With a variable cell (``relax``,
     not :class:`~turbomace.relax.StrainCell`) the atoms first move with the cell, which stretches the bonds, and SHAKE
     then restores the lengths in Cartesian coordinates at the new cell (ASE's cell filters).
+
+    For up to eight connected bonds, a batched Newton solve couples all lengths and a single
+    linear solve projects the velocities. Larger components and failed solves use coloured sweeps.
 
     Parameters
     ----------
@@ -92,14 +95,61 @@ class FixBondLengths(Constraint):
         dev, f64, i64 = ctx.device, torch.float64, torch.int64
         pairs = np.concatenate([d["pairs"] + off for _, d, off, _ in entries])
         psys = np.concatenate([np.full(len(d["pairs"]), j) for _, d, _, j in entries])
-        colours = _colour(pairs)
         tol = min(c.tolerance for c, _, _, _ in entries)
         maxiter = max(c.maxiter for c, _, _, _ in entries)
-        return _PackedBonds(torch.as_tensor(pairs, dtype=i64, device=dev),
-                            _cat([d["image"] for _, d, _, _ in entries], f64, dev, (0, 3)),
-                            _cat([d["d2"] for _, d, _, _ in entries], f64, dev),
-                            torch.as_tensor(psys, dtype=i64, device=dev),
-                            [torch.as_tensor(c, dtype=i64, device=dev) for c in colours], tol, maxiter)
+        image = _cat([d["image"] for _, d, _, _ in entries], f64, dev, (0, 3))
+        d2 = _cat([d["d2"] for _, d, _, _ in entries], f64, dev)
+        psys = torch.as_tensor(psys, dtype=i64, device=dev)
+        parts = []
+        for (size, _), (rows, atoms) in _components(pairs).items():
+            idx = np.asarray(rows).ravel()
+            p = pairs[idx]
+            take = torch.as_tensor(idx, dtype=i64, device=dev)
+            colours = [torch.as_tensor(c, dtype=i64, device=dev) for c in _colour(p)]
+            sweep = _Sweeps(torch.as_tensor(p, dtype=i64, device=dev), image[take], d2[take], psys[take],
+                            colours, tol, maxiter)
+            if size:
+                nodes = torch.as_tensor(np.asarray(atoms), dtype=i64, device=dev)
+                parts.append(_CoupledBonds(sweep, size, nodes, ctx.w_bonds))
+            else:
+                parts.append(sweep)
+        return _PackedBonds(parts)
+
+
+_DIRECT_LIMIT = 8
+
+
+def _components(pairs):
+    """Group disconnected molecules by bond and atom count, leaving long chains in one sweep."""
+    incident = {}
+    for k, (a, b) in enumerate(pairs):
+        incident.setdefault(a, []).append(k)
+        incident.setdefault(b, []).append(k)
+    groups = {}
+    seen = set()
+    for row in range(len(pairs)):
+        if row in seen:
+            continue
+        stack, edges, atoms = [row], [], []
+        while stack:
+            k = stack.pop()
+            if k in seen:
+                continue
+            seen.add(k)
+            edges.append(k)
+            for a in pairs[k]:
+                if a in incident:
+                    atoms.append(a)
+                    stack.extend(incident.pop(a))
+        if len(edges) <= _DIRECT_LIMIT:
+            rows, nodes = groups.setdefault((len(edges), len(atoms)), ([], []))
+            rows.append(sorted(edges))
+            nodes.append(atoms)
+        else:
+            groups.setdefault((0, 0), ([], []))[0].extend(edges)
+    if (0, 0) in groups:
+        groups[(0, 0)][0].sort()
+    return groups
 
 
 def _colour(pairs):
@@ -122,6 +172,88 @@ def _colour(pairs):
 class _PackedBonds(_Packed):
     internal = True  # internal constraint forces (sum and torque zero per bond): in a barostat's virial
 
+    def __init__(self, parts):
+        self.parts = parts
+
+    def adjust_positions(self, ctx, x_old, x_new):
+        for part in self.parts:
+            part.adjust_positions(ctx, x_old, x_new)
+
+    def project(self, ctx, u, pos):
+        for part in self.parts:
+            part.project(ctx, u, pos)
+
+
+class _CoupledBonds:
+    """Solve one small constraint system per molecule, grouped into equal-sized batches."""
+
+    def __init__(self, sweep, size, atoms, weights):
+        self.sweep, self.atoms = sweep, atoms
+        self.i = sweep.i.view(-1, size)
+        self.j = sweep.j.view(-1, size)
+        self.d2 = sweep.d2.view(-1, size)
+        # Each row of C is +1 at i and -1 at j. W = C diag(w) C^T converts a
+        # correction along the bonds to the resulting changes in bond vectors.
+        c = ((self.i[..., None] == atoms[:, None]).to(weights.dtype)
+             - (self.j[..., None] == atoms[:, None]).to(weights.dtype))
+        self.distribute = (c * weights[atoms][:, None]).mT.contiguous()
+        self.W = c @ self.distribute
+        # A row with both ends fixed cannot change and must not make the solve singular.
+        self.active = self.W.diagonal(dim1=1, dim2=2) > 0
+        self.fixed = torch.diag_embed((~self.active).to(weights.dtype))
+
+    def _solve(self, s, r, rhs):
+        system = self.W * (s @ r.mT) + self.fixed
+        if self.i.shape[1] == 1:
+            return (rhs / system[..., 0]).unsqueeze(-1), None
+        return torch.linalg.solve_ex(system, rhs.unsqueeze(-1), check_errors=False)
+
+    def _apply(self, x, correction):
+        # Distinct groups never share an atom. Sum all of its bond contributions
+        # first, so the index_add has no competing writes even for a rigid ring.
+        change = self.distribute @ correction
+        x.index_add_(0, self.atoms.flatten(), change.reshape(-1, 3))
+
+    def adjust_positions(self, ctx, x_old, x_new):
+        shift = self.sweep._shift(ctx).view(*self.i.shape, 3)
+        r = x_old[self.i] - x_old[self.j] + shift
+        s = x_new[self.i] - x_new[self.j] + shift
+        correction = 0.
+        failed = torch.zeros((), dtype=torch.bool, device=s.device)
+        for _ in range(min(4, self.sweep.maxiter)):
+            # Newton step for (|s|² - d²)/2, moving only along the old bonds r.
+            lam, info = self._solve(s, r, 0.5 * (self.d2 - (s * s).sum(-1)))
+            if info is not None:
+                failed |= (info != 0).any()
+            step = lam * r
+            correction = correction + step
+            s = s + self.W @ step
+        err = ((self.d2 - (s * s).sum(-1)).abs() / (2 * self.d2)).amax()
+        if (err <= self.sweep.tol) & ~failed:
+            self._apply(x_new, correction)
+        else:
+            # Neither input field has been touched. A dependent constraint, a bad
+            # linearization or a large drift can use the original iteration safely.
+            self.sweep.adjust_positions(ctx, x_old, x_new)
+
+    def project(self, ctx, u, pos):
+        r = pos[self.i] - pos[self.j] + self.sweep._shift(ctx).view(*self.i.shape, 3)
+        v = u[self.i] - u[self.j]
+        lam, info = self._solve(r, r, -(r * v).sum(-1))
+        correction = lam * r
+        remaining = v + self.W @ correction
+        scale = torch.sqrt((u * u).sum() / max(u.shape[0], 1)).clamp_min(1e-300)
+        residual = (remaining * r).sum(-1).abs() * self.active
+        passed = (residual <= self.sweep.tol * r.norm(dim=-1) * scale).all()
+        if info is not None:
+            passed = passed & (info == 0).all()
+        if passed:
+            self._apply(u, correction)
+        else:
+            self.sweep.project(ctx, u, pos)
+
+
+class _Sweeps:
     def __init__(self, pairs, image, d2, psys, colours, tol, maxiter):
         self.i, self.j = pairs[:, 0].contiguous(), pairs[:, 1].contiguous()
         self.image, self.d2, self.psys, self.colours = image, d2, psys, colours

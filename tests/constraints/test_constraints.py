@@ -247,6 +247,84 @@ def test_md_lines_planes_and_cartesian_components():
     assert np.allclose(r.log["temperature"], 2 * r.log["kinetic"] / (dof * units.kB))
 
 
+@pytest.mark.parametrize("fixed", [(), (0,), (0, 1)])
+@pytest.mark.parametrize("unit_weights", [True, False])
+def test_coupled_bonds_match_sweeps_for_mixed_components_and_virials(monkeypatch, fixed, unit_weights):
+    from ase.build import molecule
+    from turbomace.constraints import bind_all, bonds
+
+    # Two water molecules, one crossing the cell, a three-bond star, a single bond
+    # and a longer chain which still uses sweeps. Shuffle the bonds and reverse some.
+    rng = np.random.default_rng(305)
+    water = molecule("H2O")
+    water.translate([.1, .1, .1])
+    second = water.copy()
+    second.translate([6., 6., 6.])
+    at = water + second
+    at += Atoms("CH3", positions=[[4, 4, 4], [4.8, 4.6, 4], [4, 4.5, 4.9], [3.3, 4.5, 3.4]])
+    at += Atoms("OH", positions=[[8, 3, 2], [9, 3, 2]])
+    at += Atoms("C11", positions=[[2 + i, 9 + i % 2, 5] for i in range(11)])
+    at.set_cell([[16, 0, 0], [1., 15, 0], [0, 1., 17.]])
+    at.pbc = True
+    at.wrap()
+    pairs = [(0, 1), (2, 0), (1, 2), (3, 4), (3, 5), (4, 5), (6, 7), (8, 6), (6, 9), (11, 10)]
+    pairs.extend((i, i + 1) for i in range(12, 22))
+    rng.shuffle(pairs)
+    cons = [FixBondLengths(pairs, tolerance=1.e-12)]
+    if fixed:
+        cons.append(FixAtoms(fixed))
+    bound = bind_all([cons], [at], "md")
+    batch = SimpleNamespace(system=torch.zeros(len(at), dtype=torch.int64), cell=torch.as_tensor(at.cell.array[None]))
+    mass = torch.as_tensor(at.get_masses())
+    pos = torch.as_tensor(at.positions)
+    velocity, force = [torch.from_numpy(rng.standard_normal(pos.shape)) for _ in range(2)]
+    velocity[list(fixed)] = 0.
+    drift = pos + .02 * velocity
+
+    def run(limit):
+        monkeypatch.setattr(bonds, "_DIRECT_LIMIT", limit)
+        weights = torch.ones_like(mass) if unit_weights else 1. / mass
+        bc = BatchConstraints.build(bound, [0], 1, torch.device("cpu"), weights, mass)
+        parts = bc.internal[0].parts
+        assert sum(isinstance(p, bonds._CoupledBonds) for p in parts) == (3 if limit else 0)
+        assert sum(isinstance(p, bonds._Sweeps) for p in parts) == 1
+        x, v, f = drift.clone(), velocity.clone(), force.clone()
+        ctx = bc._ctx(batch)
+        bc.internal[0].adjust_positions(ctx, pos, x)
+        bc.internal[0].project(ctx, v, x)
+        if fixed:
+            assert torch.equal(x[list(fixed)], pos[list(fixed)])
+            assert torch.equal(v[list(fixed)], velocity[list(fixed)])
+        virial = torch.zeros(1, 3, 3)
+        bc.forces(batch, pos, f, torch.zeros(1), virial=virial)
+        shake = bc.shake_virial(batch, pos, drift, .02, .04)
+        return x, v, f, virial, shake
+
+    for direct, swept in zip(run(8), run(0)):
+        torch.testing.assert_close(direct, swept, rtol=1.e-9, atol=2.e-9)
+
+
+def test_dependent_rigid_bonds_fall_back_without_changing_input_before_sweeps():
+    from turbomace.constraints import bind_all, bonds
+
+    # A redundant distance on a line makes both linear systems singular.
+    at = Atoms("H3", positions=[[0, 0, 0], [1, 0, 0], [2, 0, 0]])
+    cons = FixBondLengths([(0, 1), (1, 2), (2, 0)])
+    bound = bind_all([[cons]], [at], "md")
+    bc = BatchConstraints.build(bound, [0], 1, torch.device("cpu"), torch.ones(3), torch.ones(3))
+    batch = SimpleNamespace(system=torch.zeros(3, dtype=torch.int64), cell=torch.eye(3)[None])
+    ctx = bc._ctx(batch)
+    packed = bc.internal[0]
+    assert isinstance(packed.parts[0], bonds._CoupledBonds)
+    pos = torch.as_tensor(at.positions)
+    v = torch.tensor([[1., 0, 0], [-2., 0, 0], [1., 0, 0]])
+    trial = pos + .01 * v
+    packed.adjust_positions(ctx, pos, trial)
+    packed.project(ctx, v, pos)
+    torch.testing.assert_close(trial, pos, rtol=0, atol=1.e-9)
+    torch.testing.assert_close(v, torch.zeros_like(v), rtol=0, atol=1.e-9)
+
+
 def test_md_rattle_keeps_bond_lengths_and_conserves_energy():
     """NVE with RATTLE on triangles: every bond length within the tolerance at every step, r_ij . v_ij = 0, and the
     total energy conserved as by velocity Verlet (the coupled, coloured SHAKE sweeps)."""

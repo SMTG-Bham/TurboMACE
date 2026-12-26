@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Solve small connected sets of fixed bonds together for SHAKE and RATTLE.
+  Long chains and unsuccessful solves keep the iterative sweep path (#1085).
+
 - Add `turbomace.md.stiffness_masses` for classical sampling of solids. Report the
   estimated harmonic Verlet limits before and after redistributing mass by
   element stiffness (#1101).
