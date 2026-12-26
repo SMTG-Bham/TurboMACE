@@ -663,6 +663,22 @@ turbomace-ipi --model model.tmace --structure init.xyz --unix driver --device cp
 
 For a TCP socket, pass `--port` and `--host` instead of `--unix`. The client handles one bead per request. Native PIMD can batch all beads of a walker, so compare the two workflows with their actual socket and batching overheads. The [i-PI API](../reference/modules/ipi.rst) covers the socket client.
 
+For a comparison with batched socket requests, point `TM_IPI` at the
+i-PI executable. This benchmark groups requests arriving within a short
+window. Each socket still uses the standard one-configuration protocol.
+
+```bash
+turbomace bench pimd-ipi --model model.tmace --system box --molecules 8 \
+    --clients cpu:4 --batch-wait-ms 5 --beads 4 --steps 20 --pimd-steps 20 \
+    --walkers 1 --output ipi-batch.json
+```
+
+Use `--clients cuda:8 --cuda-devices cuda:0 cuda:1` with at least eight beads
+to share the same devices across both methods. Inspect the batch-size
+histogram and exchange of work between devices before comparing rates.
+The [benchmark guide](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/README.md)
+describes the setup costs and the projection to a target standard error.
+
 ### Device collective variables
 
 `turbomace.cv` evaluates one variable per structure in a packed batch on CPU

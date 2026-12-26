@@ -9,8 +9,11 @@ This script measures both on the same system, model, precision and machine, in o
   e.g. ``cuda:1 cuda:4 cpu:4``). The rate is the clients' total requests over the longest client's time from its first
   request (``turbomace.ipi.serve``'s ``ClientStats``), so model
   loading is not counted. CPU clients share the job's
-  cores (``OMP_NUM_THREADS`` = cores / clients); GPU clients get one thread each.
-* **turbomace.pimd:** the same system with ``W`` walkers (``--walkers``), best of ``--repeat`` runs of ``--steps``
+  cores (``OMP_NUM_THREADS`` = cores / clients). GPU clients get one thread each.
+* **Batched i-PI:** with ``--batch-wait-ms``, one worker coalesces requests from several ASE sockets.
+  It starts its service clock with the first request after warming the model. The full wall time also
+  includes startup. Use ``--cuda-devices cuda:0 cuda:1`` to give both drivers the same pool.
+* **turbomace.pimd:** the same system with ``W`` walkers (``--walkers``), best of ``--repeat`` runs of ``--pimd-steps``
   steps after a warm-up run; bead evaluations/s = ``W * P * steps / wall``.
 
 Systems: ``--system molecule`` (one water molecule, open boundaries) or ``--system box`` (``--molecules`` waters at
@@ -106,10 +109,21 @@ def precision_report(series, steps, atoms, discard, target, wall, active, total_
                 projected_wall_s=fixed + production * (sem / target)**2)
 
 
+def _account(row, devices, atoms, beads, steps, wall):
+    """Charge the entire requested allocation, including any idle devices."""
+    n = len(devices) if row["device"] == "cuda" else 0
+    row.update(devices=devices, gpu_count=n, gpu_hours=wall * n / 3600,
+               wall_s=wall, wall_ms_per_step=1e3 * wall / steps,
+               bead_atom_steps_per_s=atoms * beads * steps * row.get("walkers", 1) / wall)
+    if "precision" in row:
+        precision = row["precision"]
+        precision["projected_gpu_hours"] = precision["projected_wall_s"] * n / 3600
+    return row
+
+
 def run_ipi(ipi, model_path, atoms, beads, steps, clients, device, precision, workdir, temperature=300.0,
-            timestep=0.25, tau=100.0, *, target=None, discard=0, interval=1):
-    """One i-PI run served by ``clients`` ``turbomace-ipi`` processes on ``device``; the clients' request counts
-    and times, and i-PI's wall time."""
+            timestep=0.25, tau=100.0, *, target=None, discard=0, interval=1, batch_wait_ms=None, devices=None):
+    """One i-PI run with independent clients or a single process batching their force calls."""
     from ase.io import write
 
     workdir.mkdir(parents=True, exist_ok=True)
@@ -128,7 +142,9 @@ def run_ipi(ipi, model_path, atoms, beads, steps, clients, device, precision, wo
     sock = Path(f"/tmp/ipi_{address}")
     if sock.exists():
         sock.unlink()
-    cpu_share = max(1, _cores() // clients)
+    batched = batch_wait_ms is not None
+    devices = devices or (["cuda:0"] if device == "cuda" else [device])
+    cpu_share = max(1, _cores() // (1 if batched else clients))
     threads = 1 if device.startswith("cuda") else min(cpu_share, int(os.environ.get("OMP_NUM_THREADS", cpu_share)))
     env = dict(os.environ, OMP_NUM_THREADS=str(threads))
     t0 = time.perf_counter()
@@ -148,13 +164,16 @@ def run_ipi(ipi, model_path, atoms, beads, steps, clients, device, precision, wo
                 time.sleep(0.1)
             else:
                 raise TimeoutError("i-PI did not open its socket in 60 seconds")
-            for i in range(clients):
+            module = "bench.ipi_batch" if batched else "turbomace.ipi"
+            args = (["--devices", *devices, "--clients", str(clients), "--wait-ms", str(batch_wait_ms)]
+                    if batched else ["--device", device])
+            for i in range(1 if batched else clients):
                 path = workdir / f"client-{i}.log"
                 out = files.enter_context(path.open("w"))
-                procs.append(subprocess.Popen([sys.executable, "-m", "turbomace.ipi", "--model", str(model_path),
+                procs.append(subprocess.Popen([sys.executable, "-m", module, "--model", str(model_path),
                                                "--structure", str(workdir / "species.xyz"), "--unix", address,
-                                               "--device", device, "--precision", precision], env=env,
-                                              stdout=out, stderr=subprocess.STDOUT))
+                                               "--precision", precision, *args], env=env, stdout=out,
+                                              stderr=subprocess.STDOUT))
                 client_logs.append(path)
             deadline = time.monotonic() + 7200
             while server.poll() is None:
@@ -167,57 +186,87 @@ def run_ipi(ipi, model_path, atoms, beads, steps, clients, device, precision, wo
             if server.returncode:
                 raise RuntimeError(server_log.read_text())
             wall = time.perf_counter() - t0
-            requests, seconds = [], []
+            requests, seconds, batch = [], [], {}
             for proc, path in zip(procs, client_logs):
                 proc.wait(timeout=120)
                 output = path.read_text()
-                lines = [line for line in output.splitlines() if line.startswith("turbomace-ipi:")]
+                prefix = "turbomace-ipi-batch:" if batched else "turbomace-ipi:"
+                lines = [line for line in output.splitlines() if line.startswith(prefix)]
                 if proc.returncode or not lines:
                     raise RuntimeError(output)
-                words = lines[-1].split()
-                requests.append(int(words[1]))
-                seconds.append(float(words[4]))
+                if batched:
+                    batch = json.loads(lines[-1][len(prefix):])
+                    requests, seconds = batch.pop("client_requests"), batch.pop("client_seconds")
+                else:
+                    words = lines[-1].split()
+                    requests.append(int(words[1]))
+                    seconds.append(float(words[4]))
         finally:
             for proc in [server, *procs]:
                 if proc.poll() is None:
                     proc.kill()
                 proc.wait()
             sock.unlink(missing_ok=True)
-    if max(seconds) <= 0:
+    active = batch["service_s"] if batched else max(seconds)
+    if not np.isfinite(active) or active <= 0:
         raise ValueError("no i-PI client recorded a positive service time")
     total = sum(requests)
     expected = beads * (steps + 1)
-    row = {"forces": f"i-PI + {clients} turbomace-ipi client(s) on {device}", "clients": clients, "device": device,
-            "omp_threads_per_client": threads, "requests": total, "expected_requests": expected,
-            "client_requests": requests, "client_seconds": seconds, "ipi_wall_s": wall,
-            "bead_evaluations_per_s": total / max(seconds)}
+    if total != expected:
+        raise ValueError(f"i-PI served {total} requests, expected {expected}")
+    label = "batched sockets" if batched else "turbomace-ipi client(s)"
+    row = {"forces": f"i-PI + {clients} {label} on {device}", "clients": clients, "device": device,
+           "requests": total, "expected_requests": expected, "client_requests": requests,
+           "client_seconds": seconds, "ipi_wall_s": wall, "bead_evaluations_per_s": total / active}
+    if batched:
+        sizes = {int(k): v for k, v in batch["batch_sizes"].items()}
+        if (not sizes or min(sizes) < 1 or max(sizes) > clients or min(sizes.values()) < 1
+                or sum(k * v for k, v in sizes.items()) != batch["computed_beads"]
+                or batch["computed_beads"] > total or len(requests) != clients):
+            raise ValueError("inconsistent i-PI batch accounting")
+        row.update(batch, batch_wait_ms=batch_wait_ms, omp_threads_per_process=threads,
+                   max_devices_per_batch=min(max(sizes), len(devices)), cached_requests=total - batch["computed_beads"])
+    else:
+        row["omp_threads_per_client"] = threads
     if target is not None:
         step, _, kinetic = np.loadtxt(workdir / "sim.out", ndmin=2).T
         if not np.array_equal(step, np.arange(0, steps + 1, interval)):
             raise ValueError("i-PI property output does not cover the requested sampling grid")
-        row["precision"] = precision_report([kinetic], step, len(atoms), discard, target, wall, max(seconds), steps)
-    return row
+        row["precision"] = precision_report([kinetic], step, len(atoms), discard, target, wall, active, steps)
+    return _account(row, devices, len(atoms), beads, steps, wall)
 
 
 def run_pimd(model, atoms, beads, steps, walkers, repeat, warmup, device, *, target=None, discard=0, interval=1,
-             load_seconds=0.0):
+             load_seconds=0.0, devices=None):
     import torch
 
+    from bench.pimd import engine_device_bytes
+    from bench.suite import _peak_rss_bytes
     from turbomace.pimd import PILE, pimd
 
+    devices = devices or (["cuda:0"] if device == "cuda" else [device])
+    shared = len(devices) > 1
+    cuda = devices if device == "cuda" else []
+
+    def sync():
+        for d in cuda:
+            torch.cuda.synchronize(d)
+
     kw = dict(beads=beads, temperature=300.0, timestep=0.25, thermostat=PILE(tau=100.0), init="classical",
-              log_interval=1 << 30 if target is None else interval)
+              log_interval=1 << 30 if target is None else interval, split_beads=shared)
     batch = [atoms] * walkers
     started = time.perf_counter()
-    pimd(batch, model, steps=warmup, **kw)
-    if device.startswith("cuda"):
-        torch.cuda.synchronize()
+    warm = pimd(batch, model, steps=warmup, **kw)
+    if len(warm) != walkers or any(r.failed or r.steps != warmup for r in warm):
+        raise RuntimeError("a PIMD walker stopped during warm-up")
+    sync()
+    for d in cuda:
+        torch.cuda.reset_peak_memory_stats(d)
     setup = load_seconds + (time.perf_counter() - started)
     walls = []
-    active = []
+    best = None
     for _ in range(repeat):
-        if device.startswith("cuda"):
-            torch.cuda.synchronize()
+        sync()
         t0 = time.perf_counter()
         first_log = []
 
@@ -226,23 +275,31 @@ def run_pimd(model, atoms, beads, steps, walkers, repeat, warmup, device, *, tar
                 first_log.append(time.perf_counter())
 
         results = pimd(batch, model, steps=steps, callback=mark_start if target is not None else None, **kw)
-        if any(r.failed or r.steps != steps for r in results):
-            raise RuntimeError("a PIMD walker stopped before the benchmark finished")
-        if device.startswith("cuda"):
-            torch.cuda.synchronize()
+        sync()
         end = time.perf_counter()
+        if len(results) != walkers or any(r.failed or r.steps != steps for r in results):
+            raise RuntimeError("a PIMD walker stopped before the benchmark finished")
+        if target is not None and len(first_log) != 1:
+            raise RuntimeError("missing the step-zero time for PIMD precision")
         walls.append(end - t0)
-        if first_log:
-            active.append(end - first_log[0])
-    wall = min(walls)
+        if best is None or walls[-1] < best[0]:
+            best = (walls[-1], results, end - first_log[0] if first_log else None)
+    wall, results, active = best
+    models = model.models if shared else [model]
     row = {"forces": f"turbomace.pimd on {device}, {walkers} walker(s)", "walkers": walkers, "device": device,
-            "walls_s": walls, "bead_evaluations_per_s": walkers * beads * steps / wall}
+           "walls_s": walls, "bead_evaluations_per_s": walkers * beads * steps / wall, "split_beads": shared,
+           "process_peak_rss_bytes": _peak_rss_bytes(), "peak_torch_bytes": {
+               d: int(torch.cuda.max_memory_allocated(d)) for d in cuda},
+           "engine_device_bytes": {m.device: engine_device_bytes(m) for m in models}}
     if target is not None:
         # PIMD also logs a final off-stride row. Use the same uniform grid as i-PI.
         logs = [r.log[r.log["step"] % interval == 0] for r in results]
-        row["precision"] = precision_report([log["kinetic_cv"] for log in logs], logs[0]["step"],
-                                            len(atoms), discard, target, setup + wall, active[np.argmin(walls)], steps)
-    return row
+        grid = np.arange(0, steps + 1, interval)
+        if any(not np.array_equal(log["step"], grid) for log in logs):
+            raise ValueError("PIMD log does not cover the requested sampling grid")
+        row["precision"] = precision_report([log["kinetic_cv"] for log in logs], grid, len(atoms),
+                                            discard, target, setup + wall, active, steps)
+    return _account(row, devices, len(atoms), beads, steps, setup + wall)
 
 
 def main(argv=None):
@@ -257,6 +314,8 @@ def main(argv=None):
     p.add_argument("--pimd-steps", type=int, default=400)
     p.add_argument("--clients", nargs="*", default=["cuda:1", "cuda:4", "cpu:4"],
                    help="i-PI client sets as device:count")
+    p.add_argument("--batch-wait-ms", type=float, help="batch socket requests in one worker, wait up to N ms")
+    p.add_argument("--cuda-devices", nargs="+", help="CUDA pool for both batched i-PI and native bead forces")
     p.add_argument("--walkers", type=int, nargs="*", default=[1, 8])
     p.add_argument("--pimd-device", choices=["cpu", "cuda"],
                    help="TurboMACE device (default: CPU for a CPU-only client list, otherwise CUDA if available)")
@@ -268,8 +327,25 @@ def main(argv=None):
     p.add_argument("--workdir", default=None, help="keep i-PI's inputs and logs here (default: a temporary dir)")
     p.add_argument("--output")
     args = p.parse_args(argv)
-    if args.repeat < 1:
-        p.error("--repeat must be positive")
+    if min(args.steps, args.pimd_steps, args.warmup, args.repeat, args.beads, args.molecules, *args.walkers) < 1:
+        p.error("step counts, repeat, warmup and system sizes must be positive")
+    specs = []
+    for spec in args.clients:
+        backend, _, count = spec.partition(":")
+        if backend not in {"cpu", "cuda"} or not count.isdecimal() or int(count) < 1:
+            p.error("give each client set as cpu:N or cuda:N with positive N")
+        specs.append((backend, int(count)))
+    if args.batch_wait_ms is not None:
+        if not np.isfinite(args.batch_wait_ms) or args.batch_wait_ms < 0:
+            p.error("--batch-wait-ms must be finite and non-negative")
+        if any(n > args.beads for _, n in specs):
+            p.error("use at most one batched socket per bead")
+    if args.cuda_devices:
+        counts = [n for device, n in specs if device == "cuda"]
+        if args.batch_wait_ms is None or not counts or args.pimd_device == "cpu":
+            p.error("--cuda-devices requires batched CUDA clients and a matching native device")
+        if len(args.cuda_devices) > min(counts):
+            p.error("give at least one CUDA socket per requested device")
     if args.target_sem_mev is not None:
         lengths = ([args.steps] if args.clients else []) + ([args.pimd_steps] if args.walkers else [])
         if not np.isfinite(args.target_sem_mev) or args.target_sem_mev <= 0:
@@ -289,46 +365,68 @@ def main(argv=None):
     import torch
 
     import turbomace
+    from bench.suite import _file_hash
 
+    if args.cuda_devices:
+        visible = [f"cuda:{i}" for i in range(torch.cuda.device_count())]
+        if len(set(args.cuda_devices)) != len(args.cuda_devices) or not set(args.cuda_devices).issubset(visible):
+            p.error(f"choose distinct visible CUDA devices from {visible}")
+        if not turbomace._core.has_cuda:
+            p.error("a CUDA-enabled TurboMACE build is required")
+    model_path = Path(args.model).expanduser()
     atoms = system(args.system, args.molecules)
     tmp = None if args.workdir else tempfile.TemporaryDirectory()
     root = Path(args.workdir or tmp.name)
     meta = {"model": args.model, "precision": args.precision, "system": args.system, "atoms": len(atoms),
             "beads": args.beads, "ipi_steps": args.steps, "pimd_steps": args.pimd_steps, "temperature_K": 300.0,
             "timestep_fs": 0.25, "thermostat": "PILE-L, centroid tau 100 fs", "ipi": args.ipi,
-            "gpu": torch.cuda.get_device_name() if torch.cuda.is_available() else None,
+            "gpu": (torch.cuda.get_device_name(args.cuda_devices[0]) if args.cuda_devices else
+                    torch.cuda.get_device_name() if torch.cuda.is_available() else None),
             "cores": _cores(), "turbomace": turbomace.__version__, "torch": torch.__version__}
     if args.target_sem_mev is not None:
         meta.update(sample_interval_steps=args.sample_interval, discard_steps=args.discard_steps,
                     target_sem_meV_per_atom=args.target_sem_mev)
+    if model_path.is_file():
+        meta["model_sha256"] = _file_hash(model_path)
+    if args.cuda_devices:
+        meta["cuda_devices"] = {d: {"name": torch.cuda.get_device_name(d),
+                                    "uuid": str(getattr(torch.cuda.get_device_properties(d), "uuid", ""))}
+                                for d in args.cuda_devices}
     rows = []
-    for spec in args.clients:
-        device, n = spec.split(":")
-        r = run_ipi(args.ipi, Path(args.model).expanduser(), atoms, args.beads, args.steps, int(n), device,
-                    args.precision, root / f"ipi_{device}_{n}", **sampling)
+    for device, n in specs:
+        r = run_ipi(args.ipi, model_path, atoms, args.beads, args.steps, n, device,
+                    args.precision, root / f"ipi_{device}_{n}", **sampling, batch_wait_ms=args.batch_wait_ms,
+                    devices=args.cuda_devices if device == "cuda" else None)
         rows.append(r)
-        print(json.dumps(r), flush=True)
+        print(json.dumps(r, allow_nan=False), flush=True)
+        if "max_devices_per_batch" in r and r["max_devices_per_batch"] < r["gpu_count"]:
+            print("WARNING: no socket batch filled the requested GPU pool", file=sys.stderr)
     if args.walkers:
         client_devices = {r["device"] for r in rows}
         prefer_cuda = client_devices != {"cpu"} and torch.cuda.is_available() and turbomace._core.has_cuda
-        device = args.pimd_device or ("cuda" if prefer_cuda else "cpu")
+        device = args.pimd_device or ("cuda" if args.cuda_devices or prefer_cuda else "cpu")
         meta["pimd_device"] = device
         started = time.perf_counter()
-        model = turbomace.load(str(Path(args.model).expanduser()), device=device, precision=args.precision)
+        if args.cuda_devices and len(args.cuda_devices) > 1:
+            from turbomace.multi_gpu import MultiGPU
+
+            model = MultiGPU.load(model_path, devices=args.cuda_devices, precision=args.precision)
+        else:
+            model = turbomace.load(str(model_path), device=(args.cuda_devices or [device])[0], precision=args.precision)
         load_seconds = time.perf_counter() - started
         for w in args.walkers:
             r = run_pimd(model, atoms, args.beads, args.pimd_steps, w, args.repeat, args.warmup, device,
-                         load_seconds=load_seconds, **sampling)
+                         load_seconds=load_seconds, devices=args.cuda_devices, **sampling)
             rows.append(r)
-            print(json.dumps(r), flush=True)
+            print(json.dumps(r, allow_nan=False), flush=True)
     if tmp is not None:
         tmp.cleanup()
     if args.output:
         Path(args.output).parent.mkdir(parents=True, exist_ok=True)
-        Path(args.output).write_text(json.dumps({"meta": meta, "rows": rows}, indent=1) + "\n")
+        Path(args.output).write_text(json.dumps({"meta": meta, "rows": rows}, indent=1, allow_nan=False) + "\n")
     best_ipi = {}
     for r in rows:
-        if "clients" in r:
+        if "clients" in r and ("max_devices_per_batch" not in r or r["max_devices_per_batch"] >= r["gpu_count"]):
             device = r["device"]
             best_ipi[device] = max(best_ipi.get(device, 0), r["bead_evaluations_per_s"])
     for r in rows:
