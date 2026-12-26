@@ -460,3 +460,47 @@ def test_local_cuda_makes_the_full_decisions(cuda_device, monkeypatch):
     changes, _ = mc._changes([at], mc._energies([at]), sites, [(0, i, j) for i, j in pairs])
     full = mc._energies([at] + [SwapMonteCarlo._swapped(at, i, j) for i, j in pairs])
     np.testing.assert_allclose(changes, full[1:] - full[0], rtol=0, atol=1e-9)
+
+
+@pytest.mark.parametrize("variant", ["one_layer", "density", "agnesi_zbl", "three_layers"])
+def test_stored_sums_commit_independent_sets_of_sites(variant):
+    """Compare a single pass over three separated changes with serial decisions and fresh sums."""
+    from support.model_cases import variant_export
+    from turbomace import load
+    from turbomace.md._swap_sums import Stages, StoredSums
+
+    model = load(variant_export(variant))
+    at = chain(32)
+    stages = Stages(model)
+    sites = StoredSums(stages, at)
+    # The first change straddles the periodic boundary. Every region can change
+    # several mutually interacting sites, but its affected energies are disjoint.
+    groups = [np.array([len(at)-1, 0, 1, 2, 3, 4]), np.arange(80, 87), np.arange(160, 169)]
+    regions = [(sites.hops(g, stages.depth) >= 0) for g in groups]
+    assert np.max(np.sum(regions, axis=0)) == 1
+    for keep in ([False]*3, [True, False, True], [False, True, False], [True]*3):
+        trial = at.copy()
+        for g in groups:
+            trial.numbers[g] = np.roll(at.numbers[g], 1)
+        changed = np.flatnonzero(at.numbers != trial.numbers)
+        targets, new = sites.propose_sites(changed, model.species_of(trial.numbers[changed]))
+        current = float(model.compute(at, forces=False, stress=False)["energy"])
+        mask = np.zeros(len(at), dtype=bool)
+        for g, region, accepted in zip(groups, regions, keep):
+            select = region[targets]
+            delta = (new[select] - sites.site_energy[targets[select]]).sum()
+            single = at.copy()
+            single.numbers[g] = trial.numbers[g]
+            energy = float(model.compute(single, forces=False, stress=False)["energy"])
+            assert delta == pytest.approx(energy - current, abs=1.e-9)
+            if accepted:
+                at, current = single, energy
+                mask |= region
+        sites.accept_sites(mask)
+        assert sites.site_energy.sum() == pytest.approx(current, abs=1.e-9)
+        with pytest.raises(RuntimeError, match="do not hold"):
+            sites.accept_sites(mask)
+    fresh = StoredSums(stages, at)
+    np.testing.assert_array_equal(sites.species, fresh.species)
+    for name, values in fresh.values.items():
+        np.testing.assert_allclose(sites.values[name][:len(at)], values, rtol=0, atol=2.e-11, err_msg=name)

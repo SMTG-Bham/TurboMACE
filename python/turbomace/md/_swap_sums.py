@@ -284,25 +284,40 @@ class StoredSums(SiteGraph):
     def change(self, i, j):
         """The energy change in eV of swapping atoms i and j; :meth:`accept` commits it, before any other call."""
         pair = np.sort(self.site_of[[i, j]])
-        before = self.species[pair]
-        self.species[pair] = before[::-1]
-        done = []
-        try:
-            change = self._change(pair, before, done)
-        finally:
-            self.species[pair] = before
-            for where, (sites, _) in zip(self.where, done):
-                where[sites] = sites
+        done, change = self._stage(pair, self.species[pair[::-1]])
         self.stages.pending = (self, (i, j), done, change)
         return float((change - self.site_energy[done[-1][0]]).sum())
 
-    def _change(self, pair, before, done):
+    def propose_sites(self, sites, species):
+        """Evaluate simultaneous occupation changes. Return affected rows and their trial energies.
+
+        ``sites`` are distinct, in ascending order. Use only with fixed site indices,
+        without mixing in the atom-tracking change/accept interface.
+        """
+        done, energies = self._stage(sites, species)
+        self.stages.pending = (self, None, done, energies, sites, species)
+        return done[-1][0], energies
+
+    def _stage(self, sites, species):
+        self.stages.pending = None
+        before = self.species[sites]
+        self.species[sites] = species
+        done = []
+        try:
+            energies = self._change(sites, before, done)
+        finally:
+            self.species[sites] = before
+            for where, (changed, _) in zip(self.where, done):
+                where[changed] = changed
+        return done, energies
+
+    def _change(self, seeds, before, done):
         n, ptr, species, stages = self.n, self.edge_ptr, self.species, self.stages
-        first, last = ptr[pair], ptr[pair + 1]
-        back = ranges(first, last)  # the edges into the pair are the reverses of those out of it
-        back_site, back_shift = np.repeat([0, 1], last - first), -self.shifts[back]
+        first, last = ptr[seeds], ptr[seeds + 1]
+        back = ranges(first, last)  # all incoming edges of changed elements, including between them
+        back_site, back_shift = np.repeat(np.arange(len(seeds)), last - first), -self.shifts[back]
         others, back_from = np.unique(self.receiver[back], return_inverse=True)
-        changed = pair
+        changed = seeds
         for k, layer in enumerate(stages.layers, 1):
             first, last = ptr[changed], ptr[changed + 1]
             edges = ranges(first, last)
@@ -312,15 +327,23 @@ class StoredSums(SiteGraph):
             self.inside[target] = True
             sites = np.flatnonzero(self.inside)
             self.local[sites] = np.arange(len(sites))
-            other = (target != pair[0]) & (target != pair[1])
+            # Recompute the seeds' sums from scratch. Other receivers get a
+            # difference for each changed sender, subtracting its original element's
+            # message explicitly when that sender itself changed element.
+            self.inside.fill(False)
+            self.inside[seeds] = True
+            other = ~self.inside[target]
             source, target, shifts = source[other], self.local[target[other]], self.shifts[edges[other]]
-            at = np.searchsorted(changed, pair)
-            old = np.flatnonzero((source == at[0]) | (source == at[1]))
-            # nodes: the receivers | the changed sites | the pair as it was | the senders to the pair
-            nodes = np.concatenate([sites, changed, pair, others])
+            at = np.searchsorted(changed, seeds)
+            old_index = np.full(len(changed), -1, dtype=np.int64)
+            old_index[at] = np.arange(len(seeds))
+            old = np.flatnonzero(old_index[source] >= 0)
+            # nodes: receivers | changed sites | seeds as they were | senders to seeds
+            nodes = np.concatenate([sites, changed, seeds, others])
             m, c = len(sites), len(changed)
+            end = m + c + len(seeds)
             kinds = species[nodes]
-            kinds[m + c:m + c + 2] = before
+            kinds[m + c:end] = before
             weights = np.ones(len(source) + len(old) + len(back))
             weights[len(source):len(source) + len(old)] = -1
             inputs = []
@@ -329,7 +352,7 @@ class StoredSums(SiteGraph):
                 rows = np.full(len(nodes), -1)
                 if kind == "sum":
                     rows[:m] = sites
-                    rows[self.local[pair]] = -1
+                    rows[self.local[seeds]] = -1
                 elif q == 0:
                     rows[:] = kinds
                 elif kind == "site":
@@ -337,12 +360,12 @@ class StoredSums(SiteGraph):
                 else:
                     rows[m:m + c] = n + c + np.arange(c)  # new minus stored features
                     rows[m + at] = n + at
-                    rows[m + c:m + c + 2] = pair
-                    rows[m + c + 2:] = self.where[q - 1][others]
+                    rows[m + c:end] = seeds
+                    rows[end:] = self.where[q - 1][others]
                 inputs.append((stages.table[name] if q == 0 else self.values[name], rows))
             energies = layer.run(self.positions[nodes], kinds, m,
-                                 np.concatenate([m + source, m + c + (source[old] == at[1]), m + c + 2 + back_from]),
-                                 np.concatenate([target, target[old], self.local[pair][back_site]]),
+                                 np.concatenate([m + source, m + c + old_index[source[old]], end + back_from]),
+                                 np.concatenate([target, target[old], self.local[seeds][back_site]]),
                                  np.concatenate([shifts, shifts[old], back_shift]), weights, inputs,
                                  stages.model.num_threads)
             rows = np.full(len(nodes), -1)
@@ -366,11 +389,34 @@ class StoredSums(SiteGraph):
         if pending is None or pending[0] is not self or pending[1] != (i, j):
             raise RuntimeError("the engines do not hold the change of this swap")
         _, _, done, energies = pending
-        for layer, (_, rows) in zip(self.stages.layers, done):
+        self.exchange(i, j)
+        self._commit(done, energies)
+
+    def accept_sites(self, mask):
+        """Install a union of independent proposals, including all their affected rows.
+
+        The caller separates their influence regions *before* proposing any changes.
+        Dropping rejected rows at every layer leaves the stored sums at those sites intact.
+        """
+        pending, self.stages.pending = self.stages.pending, None
+        if pending is None or pending[0] is not self or pending[1] is not None:
+            raise RuntimeError("the engines do not hold a change of site occupations")
+        _, _, done, energies, seeds, species = pending
+        accept = mask[seeds]
+        if accept.any():
+            self.species[seeds[accept]] = species[accept]
+            self._commit(done, energies, mask)
+
+    def _commit(self, done, energies, mask=None):
+        for layer, (changed, rows) in zip(self.stages.layers, done):
+            if mask is not None:
+                rows[:len(changed)] = np.where(mask[changed], changed, -1)
             for id_, name in layer.keeps:
                 layer.engine.node_output_rows(id_, self.values[name], rows)
-        self.exchange(i, j)
         sites = done[-1][0]
+        if mask is not None:
+            keep = mask[sites]
+            sites, energies = sites[keep], energies[keep]
         self.site_energy[sites] = energies
         self.updated += len(sites)
         if self.updated >= REBUILD * self.n:
