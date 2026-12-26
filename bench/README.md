@@ -101,7 +101,7 @@ the selector flags below.
 | `liquid-mts` | `liquid_mts.py` | Fit a conservative split and check residuals and CPU costs on held-out liquid trajectories |
 | [`quartic-validation`](baselines/b200-quartic-nve-780.md) | `quartic_validation.py` | `--model PATH --element Si --temperature 450 --seed 13107 --ps 96` compares the public driver with full-force controls. Use the same equilibrated start in every arm. |
 | `gaudi` | `gaudi/ef_steps.py` (Gaudi2 card) | `--ab`: `gaudi/ab.py`; `--kernels`: `gaudi/kernel_times.py`; `--timeline`: `gaudi/host_timeline.py`; `--bundles`: `gaudi/bundles.py` |
-| [`cuda-spline-tables`](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-spline-tables-970.md) | `cuda_spline_tables.py` | `select`, `grow`, `host` or `grid`, then `MODEL.tmace --sets 8 12 30 --precision fp32 fp64 --output OUT.json`. One process per case, run twice (the first can compile kernels). Needs an unshared GPU: device memory comes from `nvidia-smi`. |
+| [`cuda-spline-tables`](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-spline-tables-970.md) | `cuda_spline_tables.py` | `select`, `grow`, `host`, `layout` or `grid`, then `MODEL.tmace --sets 8 12 30 --precision fp32 fp64 --output OUT.json`. One process per case, run twice (the first can compile kernels). Needs an unshared GPU: device memory comes from `nvidia-smi`. |
 | studies | `qtb-anharmonic`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`, `mean-force-variance`), `md-thermostat`, `plumed-metad-grid`, `plumed-walkers`, `plumed-md`, `surrogate-swap`, `readout-ridge`, `readout-stability`, `readout-sweeps`, `readout-stream`, `training-changing`, `centred-energy`, `training-graph-buckets`, `phonon-bloch`, `materials-transfer`, `hybrid-muon`, `native-sampling` (`--deposition`: `sampling_deposition.py`), `sampling-statistics`, `shared-walkers` | |
 | tools | `report` (`report.py`), `stats` (`repeat_stats.py`), `piglet-xml` (`piglet_xml.py`), `gaudi-fixtures` (`gaudi_fixtures.py`), `op-inventory` (`op_inventory.py`), `split-radial` (`split_radial.py`) | |
 
@@ -601,6 +601,32 @@ allows the two sender settings to differ and requires identical HIP binaries and
 bitwise repeats for each policy. Results include the two sender-list footprints
 and owned allocation peaks. A prebuilt graph with fewer rows than a chunk runs one pass.
 Use `--require-controlled` for the host checks and separately verify that the GPU is idle.
+
+### Compare CUDA host spline layouts
+
+Run the following on one idle GPU with enough memory for the model and the chosen tables.
+
+```bash
+python -m bench.cuda_spline_tables layout MODEL.tmace --sets 2 8 --precision fp32 fp64 --repeats 2 --output layout.json
+```
+
+The `layout` study keeps the host builder and its parallel loops enabled.
+A uses the older parallel interleave (`TM_TABLE_DIRECT=0`). B fills fp32
+rows in upload order. Both use the same conversion for the fp64 control.
+Use `--quintic` for six coefficients per column. Use `--budget` in bytes
+to accommodate larger sets.
+
+Each fresh build and each one-element extension has a separate pair of
+verification processes. They check logical coefficient hashes, stored
+errors and deterministic energies, forces and stresses. Hardware timings
+exclude those processes. A missing profile, unexpected exact fallback or
+disagreement stops the study with a nonzero status. The JSON stores
+`verification` separately from `cases`, which follow ABBA order for each
+repeat. Read `rss_after_first_mb` alongside `peak_rss_mb` for host memory
+in MiB. The `peak_vram_*` fields are samples and may miss short peaks.
+`conversion` separates the parallel interleave from upload. The direct
+path has only an `upload` time. Use the `host` study for a device-builder
+control and run the usual suite comparison separately.
 
 ## Publishing results
 

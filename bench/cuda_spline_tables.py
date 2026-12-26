@@ -1,6 +1,6 @@
 """CUDA spline-table choices, growth and host builds, one fresh process per case (#970, #971, #972).
 
-Three studies on a random-alloy cell (MACE-MPA-0 or MACE-OMAT-0 medium, fixed element sets):
+Studies on a random-alloy cell (MACE-MPA-0 or MACE-OMAT-0 medium, fixed element sets):
 
 * ``select`` (#970): the automatic choice against forced cubic (``TM_CUDA_QUINTIC=0`` with a budget that fits),
   forced quintic (``TM_CUDA_QUINTIC=1``) and ``radial="exact"``. The default budget is kept for ``auto``.
@@ -8,6 +8,8 @@ Three studies on a random-alloy cell (MACE-MPA-0 or MACE-OMAT-0 medium, fixed el
   device reuse (default) against ``TM_TABLE_INCR=0``, with the reused and rebuilt pair counts from ``TM_PROFILE``.
 * ``host`` (#972): the host builder (``TM_TABLE_DEVICE=0``) against the default device builder, for fresh builds and
   for one added element. Host RSS is reported separately from device memory.
+* ``layout`` (#972): compare the parallel host interleave and direct fp32 rows. Check logical table hashes and
+  deterministic outputs in separate processes before timing each pair in ABBA order. fp64 is an unchanged control.
 * ``grid`` (#1024, following #807): ``TM_GRID_STEPS=3`` against the default interval search on single-element
   crystals (``--structures si64 al256 c512 ...``), in ABBA order with one fresh process per arm.
 
@@ -18,6 +20,7 @@ GPU must not be shared) and parses the table choice, coefficient bytes and build
     python -m bench.cuda_spline_tables select MODEL.tmace --sets 2 8 12 30 --precision fp32 fp64 --output OUT.json
     python -m bench.cuda_spline_tables grow MODEL.tmace --sets 8 12 30 --precision fp32 fp64 --output OUT.json
     python -m bench.cuda_spline_tables grow OMAT.tmace --sets 8 --add 3 --output OUT.json   # 7 elements, then Li
+    python -m bench.cuda_spline_tables layout MODEL.tmace --sets 2 8 --precision fp32 fp64 --output OUT.json
     python -m bench.cuda_spline_tables host MODEL.tmace --sets 8 12 30 --precision fp32 fp64 --output OUT.json
 """
 
@@ -49,6 +52,9 @@ _RADIAL = re.compile(r"CUDA radial: (\w+), (\d+) coefficient bytes")
 _PAIRS = re.compile(r"spline tables \(device\): (\d+) pairs \((\d+) reused, (\d+) built\)")
 _SEARCH = re.compile(r"spline tables \(device\): (\d+) pair\(s\), (\d+) intervals, (\d+) columns: colmax ([\d.]+) ms, "
                      r"search ([\d.]+) ms, fill ([\d.]+) ms")
+_HASH = re.compile(r"TABLE_HASH (\w+) rows (\d+) tables (\d+) err (\S+)")
+_LAYOUT = re.compile(r"spline tables: host layout ([\d.]+) ms, upload ([\d.]+) ms")
+_HOST = re.compile(r"spline tables: (\d+) pair\(s\) \((\d+) reused, (\d+) segments redone\), (\d+) intervals")
 _UPLOAD = re.compile(r"spline tables: (direct fp32 upload|device layout \+ upload) ([\d.]+) ms \((\d+) MB\)")
 
 
@@ -104,6 +110,13 @@ def parse_profile(err: str) -> dict:
     ups = [m.groups() for m in _UPLOAD.finditer(err)]
     if ups:
         out["upload"] = [{"kind": u[0], "ms": float(u[1]), "MB": int(u[2])} for u in ups]
+    if host := _HOST.findall(err):
+        out["pairs"], out["reused"], out["segments_redone"], out["intervals"] = map(int, host[-1])
+    if layouts := _LAYOUT.findall(err):
+        out["conversion"] = [{"layout_ms": float(a), "upload_ms": float(b)} for a, b in layouts]
+    if hashes := _HASH.findall(err):
+        out["table_hashes"] = [{"hash": h, "rows": int(r), "tables": int(t), "error": float(e)}
+                               for h, r, t, e in hashes]
     out["device_build"] = "spline tables (device)" in err
     return out
 
@@ -116,6 +129,20 @@ def _rss_mb() -> float:
 def _peak_rss_mb() -> float:
     import resource
     return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0
+
+
+def _fingerprints(outputs):
+    """Compare deterministic results including signed zero without copying large force arrays to JSON."""
+    import hashlib
+    import numpy as np
+
+    result = {}
+    for key in ("energy", "forces", "stress"):
+        a = np.ascontiguousarray(outputs[key])
+        if not a.size or not np.isfinite(a).all():
+            raise ValueError(f"invalid {key} in layout verification")
+        result[key] = [a.dtype.str, list(a.shape), hashlib.sha256(a.tobytes()).hexdigest()]
+    return result
 
 
 def child(spec: dict) -> dict:
@@ -144,6 +171,7 @@ def child(spec: dict) -> dict:
     t_first = time.perf_counter() - t0
     stamps["first"] = time.time()
     rss_first, peak_first = _rss_mb(), _peak_rss_mb()
+    signatures = _fingerprints(first) if spec.get("verify") else None
     time.sleep(HOLD)
     times = []
     for i in range(spec["warmup"] + spec["calls"]):
@@ -152,6 +180,8 @@ def child(spec: dict) -> dict:
         np.asarray(r["forces"])
         if i >= spec["warmup"]:
             times.append(time.perf_counter() - t0)
+        if signatures and _fingerprints(r) != signatures:
+            raise ValueError("layout verification changed on a repeated call")
     stamps["steady"] = time.time()
     time.sleep(HOLD)
     stamps["end"] = time.time()
@@ -160,7 +190,7 @@ def child(spec: dict) -> dict:
             "min_ms": 1e3 * min(times), "max_ms": 1e3 * max(times), "atom_steps_per_s": len(at) / med,
             "energy": float(first["energy"]), "forces": np.asarray(first["forces"]).tolist() if spec.get("keep") else None,
             "rss_load_mb": rss_load, "rss_after_first_mb": rss_first, "peak_rss_mb": peak_first,
-            "atoms": len(at), "stamps": stamps}
+            "atoms": len(at), "stamps": stamps, **({"outputs": signatures} if signatures else {})}
 
 
 class Sampler:
@@ -230,7 +260,8 @@ class Sampler:
 
 def run_case(spec: dict, env: dict, sampler: Sampler, base_mib: float) -> dict:
     e = dict(os.environ)
-    for k in ("TM_CUDA_QUINTIC", "TM_TABLE_INCR", "TM_TABLE_DEVICE", "TM_TABLE_CACHE", "TM_DEBUG"):
+    for k in ("TM_CUDA_QUINTIC", "TM_TABLE_INCR", "TM_TABLE_DEVICE", "TM_TABLE_CACHE", "TM_DEBUG",
+              "TM_TABLE_DIRECT", "TM_TABLE_PAR", "TM_TABLE_HASH"):
         e.pop(k, None)
     e.update({k: str(v) for k, v in env.items()})
     e["TM_PROFILE"] = "1"
@@ -285,6 +316,20 @@ def cases(study, sets, precisions, args):
                            {**common, "precision": p, "numbers": nums, "prepare": nums[:-1], "budget": args.budget},
                            {"TM_TABLE_INCR": incr})
                 yield (f"{p} {n} fresh", {**common, "precision": p, "numbers": nums, "budget": args.budget}, {})
+            elif study == "layout":
+                for grow in (False, True):
+                    size = f"{len(nums) - 1}->{len(nums)}" if grow else str(len(nums))
+                    spec = {**common, "precision": p, "numbers": nums, "budget": args.budget}
+                    if grow:
+                        spec["prepare"] = nums[:-1]
+                    for verify, order in ((True, (0, 1)), (False, (0, 1, 1, 0) * args.repeats)):
+                        for direct in order:
+                            env = {"TM_TABLE_DEVICE": 0, "TM_TABLE_PAR": 1, "TM_TABLE_DIRECT": direct,
+                                   "TM_TABLE_HASH": int(verify), "TM_DETERMINISTIC": 1, "TM_CONV_ATOMIC": 0}
+                            if args.quintic:
+                                env["TM_CUDA_QUINTIC"] = 1
+                            run = {**spec, "verify": True, "calls": 1, "warmup": 0} if verify else spec
+                            yield f"{p} {size} direct={direct}", run, env
             elif study == "host":
                 for dev in (1, 0):
                     yield (f"{p} {n} fresh device={dev}",
@@ -294,10 +339,36 @@ def cases(study, sets, precisions, args):
                            {"TM_TABLE_DEVICE": dev})
 
 
+def _check_layout(result, spec, env, checks):
+    """Fail closed on an exact fallback, an older binary or different verification results."""
+    if "error" in result:
+        return
+    key = (spec["precision"], tuple(spec["numbers"]), tuple(spec.get("prepare", ())))
+    direct = bool(env["TM_TABLE_DIRECT"] and spec["precision"] == "fp32")
+    kind = "direct fp32 upload" if direct else "device layout + upload"
+    uploads = result.get("upload", [])
+    if result.get("device_build") or result.get("radial") not in ("cubic", "quintic"):
+        result["error"] = "missing host table or unexpected exact/device fallback"
+    elif not uploads or any(u["kind"] != kind for u in uploads) or (not direct and not result.get("conversion")):
+        result["error"] = f"expected {kind} from this build"
+    elif env.get("TM_CUDA_QUINTIC") and result["radial"] != "quintic":
+        result["error"] = "forced quintic was unavailable"
+    elif spec.get("verify"):
+        hashes = result.get("table_hashes")
+        if not hashes or len(hashes) != len(uploads) or not result.get("outputs"):
+            result["error"] = "missing logical coefficient hashes or output fingerprints"
+            return
+        actual = (hashes, result["outputs"], result["tables"])
+        if checks.setdefault(key, actual) != actual:
+            result["error"] = "layouts disagree on coefficients, stored errors, table bytes or deterministic outputs"
+    elif key not in checks or result["tables"] != checks[key][2]:
+        result["error"] = "timed table choice or size differs from verification"
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--child", help=argparse.SUPPRESS)
-    ap.add_argument("study", nargs="?", choices=("select", "grow", "host", "grid"))
+    ap.add_argument("study", nargs="?", choices=("select", "grow", "host", "layout", "grid"))
     ap.add_argument("model", nargs="?")
     ap.add_argument("--sets", type=int, nargs="+", default=[8, 12, 30], choices=sorted(SETS))
     ap.add_argument("--precision", nargs="+", default=["fp32", "fp64"], choices=("fp32", "fp64", "mixed"))
@@ -305,11 +376,12 @@ def main(argv=None):
     ap.add_argument("--warmup", type=int, default=3)
     ap.add_argument("--calls", type=int, default=20)
     ap.add_argument("--budget", type=int, default=None,
-                    help="spline_mem_budget in bytes for grow and host (default: the device default)")
+                    help="spline_mem_budget in bytes for grow, host and layout (default: the device default)")
     ap.add_argument("--add", type=int, default=None,
-                    help="grow and host: the element added to the first n-1 of each set (default: the set's last)")
+                    help="grow, host and layout: the element added to the first n-1 of each set (default: the set's last)")
     ap.add_argument("--repeats", type=int, default=2,
-                    help="processes per case, back to back (the first can compile kernels; report the last)")
+                    help="processes per case, or ABBA blocks for layout")
+    ap.add_argument("--quintic", action="store_true", help="force quintic tables in the layout study")
     ap.add_argument("--no-grid-cache", action="store_true",
                     help="TM_TABLE_CACHE=0 in every case: cold interval searches (kernels stay cached)")
     ap.add_argument("--structures", nargs="+", default=["si64", "si216", "si512", "al108", "al256", "al500", "c64", "c216", "c512"],
@@ -321,6 +393,14 @@ def main(argv=None):
         return 0
     if not args.study or not args.model:
         ap.error("study and model are required")
+    if args.calls < 1 or args.repeats < 1 or args.warmup < 0:
+        ap.error("calls and repeats must be positive and warmup nonnegative")
+    if args.quintic and args.study != "layout":
+        ap.error("--quintic is specific to layout")
+    if args.study == "layout" and "mixed" in args.precision:
+        ap.error("layout compares fp32 with an unchanged fp64 control")
+    if args.study == "layout" and args.add and any(args.add in SETS[n][:-1] for n in args.sets):
+        ap.error("the added element is already in a requested starting set")
     sampler = Sampler()
     time.sleep(0.5)
     base = min(m for _, m in sampler.samples) if sampler.samples else 0.0
@@ -336,24 +416,38 @@ def main(argv=None):
     out["revision"] = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True,
                                      cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))).stdout.strip()
     out["grid_cache"] = not args.no_grid_cache
+    checks, seen = {}, {}
+    if args.study == "layout":
+        out["verification"] = []
     for label, spec, env in cases(args.study, args.sets, args.precision, args):
         if args.no_grid_cache:
             env = {**env, "TM_TABLE_CACHE": 0}
-        for rep in range(1 if args.study == "grid" else args.repeats):  # grid cases are already in ABBA order
+        for rep in range(1 if args.study in ("grid", "layout") else args.repeats):
             r = run_case(spec, env, sampler, base)
+            group = "verification" if spec.get("verify") else "cases"
+            if args.study == "layout":
+                _check_layout(r, spec, env, checks)
+                rep = seen.get((group, label), 0)
+                seen[group, label] = rep + 1
             r["label"], r["repeat"] = label, rep
-            out["cases"].append(r)
+            out[group].append(r)
+            if args.output:
+                with open(args.output, "w") as f:
+                    json.dump(out, f, indent=1)
             if "error" in r:
                 print(f"{label:28s} ERROR {r['error'][-300:]}", flush=True)
+                if args.study == "layout":
+                    sampler.stop()
+                    return 1
+                continue
+            if spec.get("verify"):
+                print(f"{label:28s} verified", flush=True)
                 continue
             print(f"{label:28s} {r.get('radial', '?'):8s} {r.get('bytes', 0) / 2**20:8.1f} MiB  "
                   f"first {r['first_s']:6.2f} s  median {r['median_ms']:8.2f} ms  "
                   f"VRAM peak {r['peak_vram_total_mib'] or 0:7.0f} kept {r['retained_vram_steady_mib'] or 0:7.0f} MiB  "
                   f"RSS {r['peak_rss_mb']:6.0f} MB  pairs {r.get('reused', '-')}/{r.get('pairs', '-')} reused",
                   flush=True)
-            if args.output:
-                with open(args.output, "w") as f:
-                    json.dump(out, f, indent=1)
     sampler.stop()
     return 0
 

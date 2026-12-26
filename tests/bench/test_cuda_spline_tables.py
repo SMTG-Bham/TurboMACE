@@ -89,3 +89,123 @@ def test_grid_cases_alternate_the_fixed_grid_in_abba_order():
                                               "mixed si64 default"]
     assert [env for _, _, env in got] == [{}, {"TM_GRID_STEPS": 3}, {"TM_GRID_STEPS": 3}, {}]
     assert all(spec["structure"] == "si64" for _, spec, _ in got)
+
+
+def test_host_profile_separates_interleave_upload_and_reuse():
+    profile = parse_profile("""spline tables: 10 pair(s) (6 reused, 23 segments redone), 12937 intervals, 1794 columns:
+TABLE_HASH 7d61488fbeb95623 rows 12937 tables 10 err 1.28e-07
+CUDA radial: cubic, 371343648 coefficient bytes
+spline tables: host layout 34.700 ms, upload 6.125 ms
+spline tables: device layout + upload 40.8 ms (354 MB)
+""")
+    assert profile["conversion"] == [{"layout_ms": 34.7, "upload_ms": 6.125}]
+    assert profile["reused"] == 6 and profile["segments_redone"] == 23
+    assert profile["intervals"] == 12937 and not profile["device_build"]
+    assert profile["table_hashes"] == [{"hash": "7d61488fbeb95623", "rows": 12937, "tables": 10, "error": 1.28e-7}]
+
+
+def test_layout_checks_are_separate_from_abba_pairs():
+    arms = list(cases("layout", [8], ["fp32"], _args(repeats=2, quintic=True)))
+    assert len(arms) == 20
+    for prepare, group in ((False, arms[:10]), (True, arms[10:])):
+        assert [e["TM_TABLE_DIRECT"] for _, _, e in group] == [0, 1] + [0, 1, 1, 0] * 2
+        for idx, (_, spec, env) in enumerate(group):
+            assert ("prepare" in spec) == prepare
+            assert env["TM_TABLE_DEVICE"] == 0 and env["TM_TABLE_PAR"] == env["TM_CUDA_QUINTIC"] == 1
+            assert env["TM_DETERMINISTIC"] == 1 and env["TM_CONV_ATOMIC"] == 0
+            assert bool(env["TM_TABLE_HASH"]) == bool(spec.get("verify")) == (idx < 2)
+            assert spec["calls"] == (1 if idx < 2 else 20)
+
+
+@pytest.mark.parametrize("change", ["hash", "outputs", "bytes", "layout", "missing", "exact", "device", None])
+def test_layout_detects_changed_outputs_and_wrong_paths(change):
+    from bench.cuda_spline_tables import _check_layout
+
+    checks = {}
+    for direct in (0, 1):
+        out = {"radial": "cubic", "tables": [{"radial": "cubic", "bytes": 48}], "conversion": [{"layout_ms": 0.1}],
+               "upload": [{"kind": "direct fp32 upload" if direct else "device layout + upload"}],
+               "outputs": {"forces": "same"}, "table_hashes": [{"hash": "same"}]}
+        if direct:
+            if change == "hash":
+                out["table_hashes"][0]["hash"] = "different"
+            if change == "outputs":
+                out["outputs"]["forces"] = "different"
+            if change == "bytes":
+                out["tables"][0]["bytes"] = 20
+            if change == "layout":
+                out["upload"][0]["kind"] = "device layout + upload"
+            if change == "missing":
+                del out["table_hashes"]
+            if change == "exact":
+                out["radial"] = "exact"
+            if change == "device":
+                out["device_build"] = True
+        _check_layout(out, {"verify": True, "numbers": [14, 8], "precision": "fp32"},
+                      {"TM_TABLE_DIRECT": direct}, checks)
+        assert ("error" in out) == bool(direct and change)
+
+
+def test_layout_fingerprints_cover_stress_and_reject_bad_values():
+    from bench.cuda_spline_tables import _fingerprints
+
+    inputs = {"energy": 1., "forces": [[1., 2., 3.]], "stress": [0.] * 6}
+    ref = _fingerprints(inputs)
+    inputs["stress"][1] = -0.
+    assert ref["stress"] != _fingerprints(inputs)["stress"]
+    inputs["forces"][0][2] = float("nan")
+    with pytest.raises(ValueError, match="invalid forces"):
+        _fingerprints(inputs)
+
+
+def test_layout_cli_keeps_hash_processes_out_of_timing(tmp_path, monkeypatch):
+    import json
+    import torch
+    from bench import cuda_spline_tables as study
+
+    class DummySampler:
+        samples = [(0, 20)]
+        method = "test"
+        stopped = False
+
+        def stop(self):
+            self.stopped = True
+
+    def run(spec, env, sampler, base):
+        if not env:  # unmeasured cache warmup
+            return {}
+        direct = env["TM_TABLE_DIRECT"] and spec["precision"] == "fp32"
+        r = {"radial": "cubic", "bytes": 1024, "tables": [{"radial": "cubic", "bytes": 1024}],
+             "first_s": 0.5, "median_ms": 1, "peak_vram_total_mib": 5, "retained_vram_steady_mib": 4,
+             "peak_rss_mb": 100, "env": env}
+        if direct:
+            r["upload"] = [{"kind": "direct fp32 upload"}]
+        else:
+            r.update(upload=[{"kind": "device layout + upload"}], conversion=[{"layout_ms": 0.5}])
+        if spec.get("verify"):
+            r.update(outputs={"stress": "0"}, table_hashes=[{"hash": "h"}])
+        return r
+
+    sampler = DummySampler()
+    monkeypatch.setattr(study, "Sampler", lambda: sampler)
+    monkeypatch.setattr(study.time, "sleep", lambda t: None)
+    monkeypatch.setattr(study, "run_case", run)
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda i: "test")
+    path = tmp_path / "study.json"
+    args = ["layout", "model.tmace", "--sets", "2", "--repeats", "1", "--output", str(path)]
+    assert study.main(args) == 0 and sampler.stopped
+    out = json.loads(path.read_text())
+    assert len(out["cases"]) == 16 and len(out["verification"]) == 8
+    assert all("outputs" not in r and "table_hashes" not in r for r in out["cases"])
+    assert [r["repeat"] for r in out["cases"][:4]] == [0, 0, 1, 1]
+
+    def changed(spec, *args):
+        r = run(spec, *args)
+        if r and not spec.get("verify"):
+            r["tables"][0]["bytes"] = 2048
+        return r
+
+    monkeypatch.setattr(study, "run_case", changed)
+    sampler.stopped = False
+    assert study.main(args) == 1 and sampler.stopped
+    assert "differs" in json.loads(path.read_text())["cases"][-1]["error"]
