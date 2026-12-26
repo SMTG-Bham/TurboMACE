@@ -70,7 +70,7 @@ std::string receiver(const Host& host, int ny, const char* math, Layout layout, 
   // all 32 lanes, even when C < 32 or the last channel slab is incomplete.
   o << R"RTC(
 extern "C" __global__ __launch_bounds__(64) void tm_conv_recv(
-    long long N, long long NH, Spline sp, Weights ws, RowRange rows,
+    )RTC" << location_args(layout) << R"RTC(long long N, long long NH, Spline sp, Weights ws, RowRange rows,
     const int* snd, const int* species, const int* species_r, const double* r,
     const fp* Y, int groups, const fp* H, const fp* GO, fp* gY, fp* gr)RTC"
     << (buffered ? ", fp* edge_grad" : "") << ") {\n";
@@ -81,18 +81,18 @@ extern "C" __global__ __launch_bounds__(64) void tm_conv_recv(
   long long e=rows.begin[n]+index;
   if (e>=end) return;
   int next_s=snd[e];
-  double next_r=ws.Wm?0:r[e];
+  const bool read_r=)RTC" << (layout.locations ? "!loc_q && " : "") << R"RTC(!ws.Wm;
+  double next_r=read_r?r[e]:0;
   for (;e<end;e+=stride) {
     const long long s=next_s;
     const double distance=next_r;
     if (e+stride<end) {
       next_s=snd[e+stride];
-      if (!ws.Wm) next_r=r[e+stride];
+      if (read_r) next_r=r[e+stride];
     }
     const fp* row=nullptr;
     fp t=0,ih=0;
-    if (!ws.Wm && !sp.locate(species[s],species_r[n],distance,row,t,ih)) continue;
-    const fp* y=Y+e*NY;
+)RTC" << location_lookup(layout, "distance") << R"RTC(    const fp* y=Y+e*NY;
     fp radial=0;
     fp dy[NY]={};
 #pragma unroll 1

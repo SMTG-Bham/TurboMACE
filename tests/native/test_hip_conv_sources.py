@@ -31,9 +31,12 @@ def emitter(tmp_path_factory):
 
 
 @pytest.mark.parametrize("precision,channels", [("fp32", 5), ("fp64", 65)])
-def test_hip_convolution_partitions(emitter, tmp_path, precision, channels):
+@pytest.mark.parametrize("locations", [False, True])
+def test_hip_convolution_partitions(emitter, tmp_path, precision, channels, locations):
     compiler, program = emitter
-    source = subprocess.check_output([program, precision, str(channels)], text=True, timeout=10)
+    options = ["locations"] if locations else []
+    source = subprocess.check_output([program, precision, str(channels), *options], text=True, timeout=10)
+    assert ("loc_q" in source) == locations
     source, *buffered = source.split("// buffered\n")
     assert len(buffered) == 2
     forward, *receivers = source.split("// receiver\n")
@@ -43,6 +46,8 @@ def test_hip_convolution_partitions(emitter, tmp_path, precision, channels):
     tables = "__device__ __constant__ int offsets"
     header = parts[0][:parts[0].index(tables)]
     code = [header]
+    if locations:
+        code.append("const int* cached_q = nullptr; const fp* cached_t = nullptr;")
     for i, part in enumerate(parts):
         assert part.startswith(header)
         assert part.count("__syncthreads()") == 2
@@ -61,8 +66,12 @@ def test_hip_convolution_partitions(emitter, tmp_path, precision, channels):
         code.append(part[len(header):].replace("tm_conv_recv(", f"buffered_{i}("))
     code.append("template<class... Args> void run_buffered(Args... args) {\n"
                 "  buffered_0(args...); __syncthreads(); buffered_1(args...);\n}")
-    (tmp_path / "kernels.inc").write_text("\n".join(code))
+    generated = "\n".join(code)
+    if locations:
+        generated = generated.replace("(args...)", "(cached_q,cached_t,args...)")
+    (tmp_path / "kernels.inc").write_text(generated)
     replay = tmp_path / "replay"
     subprocess.run([compiler, "-std=c++20", "-pthread", "-I", str(tmp_path), f"-DTEST_CHANNELS={channels}",
+                    "-I", str(ROOT / "cpp/src/hip"), f"-DTEST_LOCATIONS={int(locations)}",
                     str(NATIVE / "hip_conv_replay.cpp"), "-o", str(replay)], timeout=60, check=True)
     subprocess.run([replay], timeout=60, check=True)
