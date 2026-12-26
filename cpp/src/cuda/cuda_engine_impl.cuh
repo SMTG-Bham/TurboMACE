@@ -897,7 +897,7 @@ struct CudaEngineImpl {
     return int64_t((loc_q.n + loc_o.n) * sizeof(int32_t) + (loc_t.n + loc_ot.n) * sizeof(fp));
   }
   // fixed-point dE/dH sums of the conv receiver passes (#766, cuda_conv.cu): one buffer for every conv,
-  // [H rows * in_dim][2] (each conv keeps its out-of-range flag, CConv::gx_bad); sized by conv_gx_prepare for untiled
+  // [H rows * in_dim][1 fp32 or 2 fp64 words] (flags in CConv::gx_bad), sized by conv_gx_prepare for untiled
   // calls whose convs all take that pass (gx_plan), which then need no per-edge dE/dH rows (choose_ghbuf)
   DBuf<unsigned long long> gx_sum;
   bool gx_plan = false;

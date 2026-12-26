@@ -111,6 +111,8 @@ void check_rows() {
 
 void test_fixed32() {
   using turbomace::cuda_detail::Fixed32;
+  static_assert(std::is_standard_layout_v<Fixed32> && std::is_trivially_copyable_v<Fixed32>);
+  static_assert(offsetof(Fixed32, bound) == sizeof(void*));
   constexpr float limit = Fixed32::limit(1 << 22);
   static_assert(limit == 16.0f && Fixed32::limit((1 << 22) + 1) == 8.0f);
   static_assert(Fixed32::limit(1) == 0x1p26f && Fixed32::limit(0) == Fixed32::limit(1));
@@ -121,21 +123,21 @@ void test_fixed32() {
     std::shuffle(std::begin(terms), std::end(terms), rng);
     unsigned long long total = 0;
     int bad = 0;
-    for (float x : terms) Fixed32::add(&total, &bad, x, limit);
+    for (float x : terms) Fixed32{&total, limit}.add(0, &bad, x);
     assert(!bad && Fixed32::value(total) == 0x1p-26f - 3.f * 0x1p-36f);
   }
   for (const float x : {limit, -limit, INFINITY, -INFINITY, NAN}) {
     unsigned long long total = 0;
     int bad = 0;
-    Fixed32::add(&total, &bad, x, limit);
-    Fixed32::add(&total, &bad, -x, limit);
+    Fixed32{&total, limit}.add(0, &bad, x);
+    Fixed32{&total, limit}.add(0, &bad, -x);
     assert(bad && total == 0);
   }
   for (const float sign : {-1.f, 1.f}) {
     unsigned long long total = 0;
     int bad = 0;
     const float x = std::nextafter(sign * limit, 0.f);
-    Fixed32::add(&total, &bad, x, limit);
+    Fixed32{&total, limit}.add(0, &bad, x);
     assert(!bad && Fixed32::value(total) == x);
     assert(Fixed32::value(total * (1 << 22)) == x * (1 << 22));
   }
