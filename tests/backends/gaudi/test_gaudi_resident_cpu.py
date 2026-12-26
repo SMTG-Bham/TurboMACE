@@ -374,3 +374,29 @@ def test_no_extra_downloads_for_host_geometry_or_repeated_logs(runtime, operatio
         else:
             for x, y in zip(out, expected):
                 np.testing.assert_array_equal(x, y)
+
+
+@pytest.mark.parametrize("first", [0, 17])
+@pytest.mark.parametrize("kind", ["bussi", "langevin"])
+def test_resident_thermostat_com_and_restart(runtime, first, kind):
+    """A continued run starts with nonzero momentum. The trap also exerts a net force."""
+    from turbomace.md import Bussi, Langevin, MD, NVT
+
+    model = _potential(runtime)
+    original = _parts()
+    bath = Bussi(20.) if kind == "bussi" else Langevin(.01)
+    kwargs = dict(steps=32, timestep=.5, skin=.2, log_interval=8)
+    driver = MD(model, ensemble=NVT(bath), timestep=.5, noise="hash", fix_com=True, log_interval=8,
+                seed=5, skin=.2)
+    args = dict(steps=32, temperature=500., first_step=first)
+    ref = driver.run(original, **args)
+    model.resident_md = True
+    results = driver.run(original, **args)
+    for group in (original[:1], original):
+        direct = [a.copy() for a in group]
+        md_device.nvt(model, direct if len(group) > 1 else direct[0], thermostat=bath, temperature_K=500.,
+                      seed=5, fix_com=True, step0=first, **kwargs)
+        for a, r, expected in zip(direct, results, ref):
+            for final in (a, r.atoms):
+                np.testing.assert_allclose(final.positions, expected.atoms.positions, rtol=0, atol=3.e-6)
+                np.testing.assert_allclose(final.get_velocities(), expected.atoms.get_velocities(), rtol=0, atol=3.e-6)

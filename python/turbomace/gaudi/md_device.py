@@ -408,7 +408,8 @@ def _run(model, atoms, steps, timestep, skin, log_interval, thermostat=None, tem
     else:
         # The initial driver evaluation already computed the forces. Its output
         # is in input order, and the resident list has no node padding.
-        rt.h2d(np.ascontiguousarray(driver.b.forces.numpy()[R.perm], np.float32), F_addr)
+        R.force_rows = np.ascontiguousarray(driver.b.forces.numpy()[R.perm], np.float32)
+        rt.h2d(R.force_rows, F_addr)
     space = [G]
     t3, t4 = ([3, N], "f32"), ([4, N], "f32")
     if kind == "langevin":
@@ -441,7 +442,17 @@ def _run(model, atoms, steps, timestep, skin, log_interval, thermostat=None, tem
         for step in range(1, steps + 1):
             nstep = step0 + step
             if kind == "langevin":
-                rt.h2d(to_sorted(noise.langevin(nstep)), dETA)
+                impulse = None
+                if fix_com:
+                    # The previous O step removed COM motion. The two neighbouring half kicks
+                    # use the same force. At entry there is just the first half kick, plus
+                    # any momentum supplied on restart. No velocity download is needed.
+                    impulse = np.empty_like(vel)
+                    impulse[R.perm] = R.force_rows
+                    impulse *= c1 * (0.5 * dt if step == 1 else dt)
+                    if step == 1:
+                        impulse += c1 * masses[:, None] * vel
+                rt.h2d(to_sorted(noise.langevin(nstep, impulse)), dETA)
             elif kind == "bussi" and batch:
                 arow[:, :3] = state["alpha"][:, None]
                 rt.h2d(arow, dA)
@@ -833,20 +844,24 @@ class _Noise:
             self._pool = None
         self._blk.clear()
 
-    def langevin(self, nstep: int) -> np.ndarray:
-        """The Ornstein-Uhlenbeck step's additive part sigma xi [N, 3] (input order), with its centre-of-mass
-        velocity removed under ``fix_com``. turbomace.md removes the centre-of-mass velocity of c1 v + sigma xi;
-        c1 v carries none (the forces sum to zero and every step removes it), so the two agree to rounding."""
+    def langevin(self, nstep: int, impulse=None) -> np.ndarray:
+        """O-step noise in input order, projecting c1 v + sigma xi for each system under ``fix_com``.
+
+        ``impulse`` supplies c1 times the momentum gained since the last projection.
+        """
         xi = self._normals(self.keys, nstep, self.integ.langevin_stream(self.seed))
         eta = np.sqrt((1.0 - self.c1 ** 2) * self.kt / self.masses)[:, None] * xi
-        return self.without_com(eta) if self.fix_com else eta
+        return self.without_com(eta, impulse) if self.fix_com else eta
 
-    def without_com(self, x: np.ndarray) -> np.ndarray:
-        """``x`` [N, 3] (input order) minus its mass-weighted mean, per structure for a batch."""
+    def without_com(self, x: np.ndarray, impulse=None) -> np.ndarray:
+        """Subtract the COM velocity, including any supplied momentum, per structure."""
         m = self.masses
+        p = m[:, None] * x
+        if impulse is not None:
+            p += impulse
         if self.system is None:
-            return x - (m[:, None] * x).sum(0) / m.sum()
-        mean = np.stack([np.bincount(self.system, weights=m * x[:, q]) for q in range(3)], 1) / self.msum[:, None]
+            return x - p.sum(0) / m.sum()
+        mean = np.stack([np.bincount(self.system, weights=v) for v in p.T], 1) / self.msum[:, None]
         return x - mean[self.system]
 
     def bussi_alpha(self, k: float, nstep: int) -> float:
