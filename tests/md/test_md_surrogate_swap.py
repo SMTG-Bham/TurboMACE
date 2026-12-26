@@ -360,3 +360,91 @@ def test_regions_require_known_locality_for_both_energies():
     shell.J[0, 0, 1] = .3
     with pytest.raises(ValueError, match="symmetric"):
         driver.run(at, region_radius=2., surrogate=shell, **kw)
+
+
+def test_batched_walkers_pack_only_changed_endpoints_and_match_serial_streams():
+    class Batches(Toy):
+        def __init__(self):
+            self.sizes = []
+
+        def compute(self, structures, **kwargs):
+            self.sizes.append(len(structures))
+            return super().compute(structures, **kwargs)
+
+    model = Batches()
+    sampler = SurrogateSwapMonteCarlo(model, seed=51)
+    starts = [cluster([1, 8]), cluster([29, 28, 29, 28]), cluster([6, 1, 1, 8, 1], 9)]
+    original = [at.numbers.copy() for at in starts]
+    # The first walker always returns after two accepted cheap swaps.
+    surrogates = [lambda y: 0., lambda y: np.sin(y).sum(), lambda y: .03 * y[1]]
+    temps = [300., 510., 1240.]
+    seeds = [44, 10, 181]
+    kw = dict(blocks=80, steps=2, observe=lambda y: y)
+    results = sampler.run_many(starts, temperature=temps, surrogate=surrogates, seeds=seeds, **kw)
+    assert model.sizes[0] == 3 and set(model.sizes[1:]) == {1, 2}
+    assert sum(model.sizes) == sum(r.model_calls for r in results)
+    assert results[0].returns == kw["blocks"] and results[0].model_calls == 1
+    assert len({r.seconds for r in results}) == 1
+    for i, r in enumerate(results):
+        ref = SurrogateSwapMonteCarlo(Toy(), seed=seeds[i]).run(
+            starts[i], temperature=temps[i], surrogate=surrogates[i], **kw)
+        for attr in ("model_calls", "accepted", "cheap_accepted", "returns", "energy"):
+            assert getattr(r, attr) == getattr(ref, attr)
+        np.testing.assert_array_equal(starts[i].numbers, original[i])
+        np.testing.assert_array_equal(r.atoms.numbers, ref.atoms.numbers)
+        np.testing.assert_array_equal(r.energies, ref.energies)
+        np.testing.assert_array_equal(r.observations, ref.observations)
+        for energy, numbers in zip(r.energies, r.observations):
+            a = starts[i].copy()
+            a.numbers = numbers
+            assert Toy().compute([a])["energy"][0] == energy
+    # Moving a walker in the batch cannot change its random stream.
+    back = sampler.run_many(starts[::-1], temperature=temps[::-1], surrogate=surrogates[::-1],
+                            seeds=seeds[::-1], **kw)
+    for r, b in zip(results, back[::-1]):
+        np.testing.assert_array_equal(r.observations, b.observations)
+
+
+def test_run_many_uses_frozen_fit_and_default_seeds_on_periodic_cells():
+    from support.model_cases import variant_export
+    from turbomace import load
+
+    model = load(variant_export("residual"))
+    at = bulk("C", "diamond", a=3.57, cubic=True)
+    at.numbers[::2] = 8
+    other = at.copy()
+    other.numbers = at.numbers[::-1].copy()
+    mc = SurrogateSwapMonteCarlo(model, seed=24)
+    fit = mc.fit(at, samples=8)
+    old = fit.surrogate.J.copy()
+    kwargs = dict(blocks=12, steps=3, temperature=500., surrogate=fit, observe=lambda y: y)
+    batch = mc.run_many([at, other], **kwargs)
+    for seed, start, row in zip((24, 25), (at, other), batch):
+        serial = SurrogateSwapMonteCarlo(model, seed=seed).run(start, **kwargs)
+        np.testing.assert_array_equal(row.observations, serial.observations)
+        np.testing.assert_allclose(row.energies, serial.energies, rtol=0., atol=1.e-10)
+    np.testing.assert_array_equal(fit.surrogate.J, old)
+
+
+def test_run_many_return_only_empty_and_invalid_inputs():
+    at = cluster([29, 28])
+    mc = SurrogateSwapMonteCarlo(Toy())
+    kw = dict(temperature=300, blocks=5, steps=2, surrogate=lambda y: 0.)
+    assert mc.run_many([], **kw) == []
+    Toy.calls = 0
+    r, = mc.run_many([at], **kw)
+    assert Toy.calls == 1 and r.model_calls == 1 and r.returns == 5
+    r, = mc.run_many([at], **{**kw, "blocks": 0})
+    assert r.accepted == 0 and not len(r.energies) and r.atoms.get_potential_energy() == r.energy
+    for seeds in ([-1, 0], [1, 1], [0]):
+        with pytest.raises(ValueError, match="seed"):
+            mc.run_many([at, at], **kw, seeds=seeds)
+    with pytest.raises(ValueError, match="one surrogate per walker"):
+        mc.run_many([at, at], **{**kw, "surrogate": [kw["surrogate"]]})
+    with pytest.raises(ValueError, match="positive temperature"):
+        mc.run_many([at, at], **{**kw, "temperature": [300., np.nan]})
+    with pytest.raises(ValueError, match="non-finite"):
+        mc.run_many([at], **{**kw, "surrogate": lambda y: np.nan})
+    shell = ShellSurrogate(_two_regions(), shells=1, cutoff=1.1)
+    with pytest.raises(ValueError, match="site count"):
+        mc.run_many([at], **{**kw, "surrogate": shell})

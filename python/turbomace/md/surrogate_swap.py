@@ -210,6 +210,89 @@ class SurrogateFit:
     seconds: float
 
 
+def _frozen(surrogate, structure):
+    if isinstance(surrogate, SurrogateFit):
+        surrogate = surrogate.surrogate
+    h = _as_surrogate(surrogate)
+    if isinstance(h, ShellSurrogate):
+        if h.n != len(structure) or not np.array_equal(h.species, np.unique(structure.numbers)):
+            raise ValueError("the surrogate must have the same site count and elements as the structure")
+        if not np.array_equal(h.J, h.J.transpose(0, 2, 1)) or not np.isfinite(h.J).all():
+            raise ValueError("the surrogate needs finite symmetric pair energies")
+    return h
+
+
+def _schedule(blocks, steps, temperature, count):
+    blocks, steps = operator.index(blocks), operator.index(steps)
+    if blocks < 0 or steps < 1:
+        raise ValueError("blocks must be nonnegative and steps positive")
+    temps = np.broadcast_to(np.asarray(temperature, dtype=float), (count,))
+    if not (np.isfinite(temps) & (temps > 0)).all():
+        raise ValueError("surrogate swap MC needs a positive temperature")
+    return blocks, steps, 1. / (kB * temps)
+
+
+class _Chain:
+    """Random stream and occupation index of one walker. A model evaluation can be shared with other walkers."""
+
+    def __init__(self, structure, energy, surrogate, beta, seed, blocks):
+        self.atoms = structure.copy()
+        self.numbers = self.atoms.numbers
+        self.rng = np.random.default_rng([seed, 0, 0])
+        self.surrogate, self.beta = surrogate, float(beta)
+        self.energy = float(energy)
+        self.trace, self.observations = np.empty(blocks), []
+        self.accepted = self.returns = self.cheap = 0
+        self.members = [np.flatnonzero(self.numbers == z) for z in np.unique(self.numbers)]
+        self.slot = np.empty(len(self.numbers), dtype=np.int64)
+        self.kind = np.empty(len(self.numbers), dtype=np.int64)
+        for t, m in enumerate(self.members):
+            self.slot[m], self.kind[m] = np.arange(len(m)), t
+
+    def exchange(self, i, j):
+        a, b = self.kind[i], self.kind[j]
+        self.members[a][self.slot[i]], self.members[b][self.slot[j]] = j, i
+        self.slot[i], self.slot[j] = self.slot[j], self.slot[i]
+        self.kind[i], self.kind[j] = b, a
+        self.numbers[i], self.numbers[j] = self.numbers[j], self.numbers[i]
+
+    def propose(self, steps):
+        before = {}
+        self.done, self.change = [], 0.
+        rng = self.rng
+        for _ in range(steps):
+            a, b = rng.choice(len(self.members), 2, replace=False)
+            i, j = int(rng.choice(self.members[a])), int(rng.choice(self.members[b]))
+            d = self.surrogate.delta(self.numbers, i, j)
+            if not math.isfinite(d):
+                raise ValueError("non-finite surrogate energy change")
+            if d <= 0 or rng.random() < _cheap_acceptance(d, self.beta):
+                before.setdefault(i, self.numbers[i])
+                before.setdefault(j, self.numbers[j])
+                self.exchange(i, j)
+                self.done.append((i, j))
+                self.change += d
+                self.cheap += 1
+        if all(self.numbers[i] == z for i, z in before.items()):
+            self.returns += 1
+            return False
+        return True
+
+    def correct(self, new):
+        if self.rng.random() < _correction_acceptance(new - self.energy, self.change, self.beta):
+            self.energy = new
+            self.accepted += 1
+        else:
+            for i, j in reversed(self.done):
+                self.exchange(i, j)
+
+    def result(self, steps, seconds):
+        self.atoms.calc = SinglePointCalculator(self.atoms, energy=self.energy)
+        blocks = len(self.trace)
+        return SurrogateSwapResult(self.atoms, self.energy, blocks, steps, 1 + blocks - self.returns,
+                                   self.accepted, self.returns, self.cheap, self.trace, self.observations, seconds)
+
+
 class SurrogateSwapMonteCarlo:
     """Swap Monte Carlo at fixed sites in blocks of ``steps`` surrogate swaps with one corrected model energy.
 
@@ -295,75 +378,63 @@ class SurrogateSwapMonteCarlo:
         blocks and can prevent exchange between disconnected regions.
         """
         self._check(structure)
-        if isinstance(surrogate, SurrogateFit):
-            surrogate = surrogate.surrogate
-        surrogate = _as_surrogate(surrogate)
-        blocks, steps = operator.index(blocks), operator.index(steps)
-        if blocks < 0 or steps < 1:
-            raise ValueError("blocks must be nonnegative and steps positive")
-        temperature = float(temperature)
-        if not (math.isfinite(temperature) and temperature > 0):
-            raise ValueError("surrogate swap MC needs a positive temperature")
-        beta = 1.0 / (kB * temperature)
+        surrogate = _frozen(surrogate, structure)
+        blocks, steps, beta = _schedule(blocks, steps, temperature, 1)
         if region_radius is not None:
             from ._swap_regions import run_regions
 
-            return run_regions(self, structure, beta, blocks, steps, surrogate, observe, region_radius,
+            return run_regions(self, structure, float(beta[0]), blocks, steps, surrogate, observe, region_radius,
                                global_interval, local)
         if local or global_interval != 10:
             raise ValueError("local and global_interval require region_radius")
-        t0 = time.perf_counter()
-        rng = np.random.default_rng([self.seed, 0, 0])
-        numbers = structure.numbers.copy()
-        types = np.unique(numbers)
-        members = [np.flatnonzero(numbers == z) for z in types]
-        slot = np.empty(len(numbers), dtype=np.int64)
-        kind = np.empty(len(numbers), dtype=np.int64)
-        for t, m in enumerate(members):
-            slot[m], kind[m] = np.arange(len(m)), t
-        trial = structure.copy()
-        trial.calc = None
-        energy = float(self._energies([structure])[0])
-        calls, accepted, returns, cheap = 1, 0, 0, 0
-        trace, observations = np.empty(blocks), []
+        return self._run_batch([structure], beta, blocks, steps, [surrogate], observe, [self.seed])[0]
 
-        def exchange(i, j):
-            a, b = kind[i], kind[j]
-            members[a][slot[i]], members[b][slot[j]] = j, i
-            slot[i], slot[j] = slot[j], slot[i]
-            kind[i], kind[j] = b, a
-            numbers[i], numbers[j] = numbers[j], numbers[i]
+    def run_many(self, structures, *, temperature, blocks, steps=4, surrogate, observe=None, seeds=None):
+        """Evaluate the changed endpoints of independent fixed-site chains together.
 
+        Pass a sequence of structures. Temperature in K and the frozen surrogate may
+        each be shared or supplied per walker. Use a list or tuple for per-walker
+        surrogates. A shared shell fit must have the same site indexing on every
+        structure. Use one distinct nonnegative seed per walker (default the sampler
+        seed plus the walker index). Each stream follows a separate :meth:`run`
+        with its own seed, up to model rounding in different batches.
+
+        Returns
+        -------
+        list of SurrogateSwapResult
+            One result per input in order. Each result counts the evaluations
+            that included that walker. All report the elapsed time of the batch.
+            As in :meth:`run`, the observer receives a copy of the occupation
+            after every block, including rejections and returns.
+        """
+        structures = list(structures)
+        n = len(structures)
+        blocks, steps, beta = _schedule(blocks, steps, temperature, n)
+        seeds = list(range(self.seed, self.seed + n)) if seeds is None else [operator.index(s) for s in seeds]
+        if len(seeds) != n or len(set(seeds)) != n or any(s < 0 for s in seeds):
+            raise ValueError("seeds must give one distinct nonnegative seed per walker")
+        models = surrogate if isinstance(surrogate, (list, tuple)) else [surrogate] * n
+        if len(models) != n:
+            raise ValueError("provide one surrogate per walker or a shared surrogate")
+        for structure in structures:
+            self._check(structure)
+        models = [_frozen(h, at) for h, at in zip(models, structures)]
+        return self._run_batch(structures, beta, blocks, steps, models, observe, seeds)
+
+    def _run_batch(self, structures, beta, blocks, steps, models, observe, seeds):
+        if not structures:
+            return []
+        start = time.perf_counter()
+        energies = self._energies(structures)
+        walkers = [_Chain(*args, blocks) for args in zip(structures, energies, models, beta, seeds)]
         for block in range(blocks):
-            done, before, change = [], {}, 0.0
-            for _ in range(steps):
-                a, b = rng.choice(len(types), 2, replace=False)
-                i, j = int(rng.choice(members[a])), int(rng.choice(members[b]))
-                d = surrogate.delta(numbers, i, j)
-                if d <= 0 or rng.random() < _cheap_acceptance(d, beta):
-                    before.setdefault(i, numbers[i])
-                    before.setdefault(j, numbers[j])
-                    exchange(i, j)
-                    done.append((i, j))
-                    change += d
-                    cheap += 1
-            if all(numbers[s] == z for s, z in before.items()):
-                returns += 1  # back at x (or never left): no model call
-            else:
-                trial.numbers = numbers
-                new = float(self._energies([trial])[0])
-                calls += 1
-                if rng.random() < _correction_acceptance(new - energy, change, beta):
-                    energy = new
-                    accepted += 1
-                else:
-                    for i, j in reversed(done):
-                        exchange(i, j)
-            trace[block] = energy
-            if observe is not None:
-                observations.append(observe(numbers))
-        final = structure.copy()
-        final.numbers = numbers
-        final.calc = SinglePointCalculator(final, energy=energy)
-        return SurrogateSwapResult(final, energy, blocks, steps, calls, accepted, returns, cheap, trace,
-                                   observations, time.perf_counter() - t0)
+            active = [w for w in walkers if w.propose(steps)]
+            if active:
+                for w, energy in zip(active, self._energies([w.atoms for w in active])):
+                    w.correct(float(energy))
+            for w in walkers:
+                w.trace[block] = w.energy
+                if observe is not None:
+                    w.observations.append(observe(w.numbers.copy()))
+        seconds = time.perf_counter() - start
+        return [w.result(steps, seconds) for w in walkers]
