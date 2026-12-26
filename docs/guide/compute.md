@@ -203,10 +203,16 @@ import numpy as np
 structures = [atoms, atoms.repeat((2, 1, 1))]
 batch = model.compute(structures, node_energy=True)
 splits = np.cumsum([len(a) for a in structures])[:-1]
-forces_per_structure = np.split(batch["forces"], splits)
+forces_per_structure = np.split(batch["forces"], splits) if structures else []
 ```
 
 Structures and atoms keep their input order. For CUDA batches using the device neighbour list and for HIP host-input batches, `max_atoms` sets the target size per engine call. A structure larger than the limit runs alone. For independent calculations on several GPUs, see [Split independent structures across GPUs](multi-gpu.md).
+
+If filtering removes every structure, `model.compute([], node_energy=True)`
+returns `energy` and `node_energy` of shape `(0,)`, `forces` of shape
+`(0, 3)` and `stress` of shape `(0, 3, 3)`. A list containing a single
+empty ASE structure still gives one energy and one stress tensor.
+The `skin` option for caching neighbours requires exactly one structure.
 
 ## Choose an engine
 
