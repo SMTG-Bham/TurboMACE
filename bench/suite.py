@@ -294,6 +294,7 @@ def _runtime_metadata(torch, core, device, hip_backend=None):
             "TM_HIP_RTC_CONV_FWD", "TM_HIP_RTC_CONV_RECV", "TM_HIP_CONV_GHBUF",
             "TM_HIP_CONV_OUTPUTS", "TM_HIP_CONV_TERMS", "TM_HIP_CONV_GHBUF_BYTES",
             "TM_HIP_RTC_LIBRARY", "TM_BENCH_HIP_REPLAY", "TM_HIP_DEVICE_GRAPH_EDGES",
+            "TM_REX_CHUNK", "TM_REX_DIRECT", "TM_REX_VIEW",
             "TM_HIP_DEVICE_GRAPH_CHECK", "TM_GRAPH_SCRATCH", "TM_SORTED_OFFSETS") if key in os.environ}
         metadata["hip_extension_sha256"] = _file_hash(hip_backend.__file__)
         metadata["hip_build_provenance"] = _build_provenance(metadata["hip_extension_sha256"])
@@ -421,9 +422,7 @@ def _result_arrays(result, cells, pbcs):
     return out
 
 
-def _accuracy(actual, expected, atoms, case, oracle):
-    import numpy as np
-
+def _accuracy_limits(case):
     if case["precision"] == "fp32":
         tolerances = {"energy_per_atom": 2e-5, "forces": 2e-4, "stress": 2e-5}
     elif case["radial"] == "exact":
@@ -431,6 +430,13 @@ def _accuracy(actual, expected, atoms, case, oracle):
     else:
         tolerances = {"energy_per_atom": 1e-6, "forces": 1e-5, "stress": 1e-6}
     tolerances.update(case.get("tolerances", {}))
+    return tolerances
+
+
+def _accuracy(actual, expected, atoms, case, oracle):
+    import numpy as np
+
+    tolerances = _accuracy_limits(case)
     counts = np.asarray([len(at) for at in atoms])
     errors = {"energy_per_atom": float(np.max(np.abs(actual["energy"] - expected["energy"]) / counts))}
     if case["outputs"] != "e":
@@ -821,6 +827,12 @@ def _valid_hip_linear(row, baseline):
         return False
 
 
+def _hip_radial_layout(report):
+    """Identify the profiled graph and interpolation path, without using its allocations for peaks."""
+    return {k: v for k, v in report.items()
+            if k.startswith("radial ") or k in ("n_nodes", "n_edges", "tile_rows_active")}
+
+
 def _hip_linear_shapes(before, after):
     """Decode the event worker's row-major GEMM and bias calls, excluding its warmup."""
     prefix = "hip_linear_shape/"
@@ -1057,6 +1069,7 @@ def _worker(case, *, hip_events=0):
         if symcon:
             _symcon_delta(symcon, before, after, hip_events)
         return {"status": "success", "provenance": provenance,
+                "hip_radial_layout": _hip_radial_layout(after),
                 "hip_linear_shapes": _hip_linear_shapes(before, after)}
     # Cold execution includes engine allocation, spline generation and CUDA JIT.
     sync()

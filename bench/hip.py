@@ -93,6 +93,8 @@ def _add_profile(row, case, env, timeout, calls):
                 left["hip_extension_sha256"] != right["hip_extension_sha256"]):
             raise ValueError("profile worker provenance changed")
         row["hip_event_profile"] = _event_table(prof["stderr_tail"], calls)
+        if "hip_radial_layout" in prof:
+            row["hip_event_profile"]["radial_layout"] = prof["hip_radial_layout"]
         if prof.get("hip_linear_shapes") is not None:
             row["hip_event_profile"]["linear_shapes"] = prof["hip_linear_shapes"]
     except (KeyError, ValueError) as exc:

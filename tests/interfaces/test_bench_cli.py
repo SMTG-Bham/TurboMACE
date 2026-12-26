@@ -32,6 +32,7 @@ def test_every_bench_module_is_a_benchmark_or_shared_code():
     "hip-simulation",
     "hip-halo",
     "hip-domains",
+    "hip-radial",
     "hip-regen",
     "hip-dispersion",
     "collective-variables", "cuda-history", "cuda-simulation", "cuda-workloads",
