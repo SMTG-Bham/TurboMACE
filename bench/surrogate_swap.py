@@ -12,7 +12,7 @@ autocorrelation time ``tau`` (Sokal's automatic window, c = 5, on the autocorrel
 model energy, of the first-shell unlike-pair count and of the long-wave amplitude (:func:`long_wave`, the box's
 longest concentration wave, through which clustering coarsens) is given in blocks (attempts for serial), with
 ``tau``'s statistical error, and so are the means with their standard errors (every method samples the same
-distribution). ``tau`` is NaN where no window fits in the chains: they are too short for that observable.
+distribution). A missing window or zero variance gives NaN (null in JSON).
 
 With ``--equilibrate N``, one serial chain of ``N`` attempts from a random occupation is run first, and every chain
 then starts from its final configuration with its own seed (``--burn`` sets the discarded fraction): at 2,048 atoms
@@ -21,6 +21,10 @@ chain, each from its own random occupation, and every method's chain ``c`` start
 the means of the unlike count and of the long wave over the first and second halves of the kept blocks, as a
 stationarity check.
 
+Use ``--batch-chains`` to submit independent chains in a single batch, with separate seeds and the same pilot.
+Each width uses the same correlation times. Inspect the split R-hat and halves before using the rates for
+production planning. Between-chain scatter contributes a floor to the standard errors of the means.
+
 Speed: the seconds per block (per attempt for serial) come from separate runs without observations: the surrogate
 sampler's own run, and ``SwapMonteCarlo.run`` with ``prefetch=1``, ``prefetch="auto"`` and ``local=True`` for the serial
 chain (all three make the serial chain's decisions, so they share its ``tau``). Effective samples per second are
@@ -28,6 +32,8 @@ chain (all three make the serial chain's decisions, so they share its ``tau``). 
 apart, as a one-off cost. Each speed run is ``--timing`` attempts or blocks (default 10,000) after a warm-up, so a
 run's fixed setup is a small part of it; the timings need an otherwise idle host. ``--retime OUT.json`` measures the
 speeds again for a previous output's rows and recomputes the effective samples per second, keeping its chains.
+Timings use the same starting occupations as those chains, first chain only for one walker. Older JSON files
+without saved starts keep their original timing scheme (the same fixed disordered occupation for all walkers).
 
     python -m bench.surrogate_swap MODEL.tmace --device cuda:0 --repeats 4 8 --k 1 4 16 \\
         --output bench/results/surrogate-swap.json
@@ -36,6 +42,7 @@ speeds again for a previous output's rows and recomputes the effective samples p
 from __future__ import annotations
 
 import argparse
+from collections import OrderedDict
 import json
 import platform
 import time
@@ -109,24 +116,54 @@ def tau(chains, c=5.0):
             break
     else:  # no window: the chains are too short for this observable
         return float("nan"), float("nan")
+    if t <= 0:
+        return float('nan'), float('nan')
     error = t * np.sqrt(2 * (2 * w + 1) / (n * len(x)))
     return float(t), float(error)
 
 
-def chains_of(mc, at, k, surrogate, temperature, blocks, chains, counter, common=None, burn_fraction=0.25):
-    """``chains`` chains, each from its own random occupation, or with ``common`` (an equilibrated configuration, or a
-    list of one per chain) from that with their own seeds; the first ``burn_fraction`` of each is discarded."""
-    energies, counts, waves, info = [], [], [], dict(calls=0, accepted=0, returns=0, blocks=0)
-    halves = []
+def split_rhat(chains):
+    """Classical split R-hat. Report between-start or within-chain drift even when the within-chain tau is small."""
+    x = np.asarray(chains, dtype=float)
+    n = x.shape[1] // 2
+    if n < 2:
+        return float("nan")
+    half = np.concatenate([x[:, :n], x[:, -n:]])
+    within = half.var(axis=1, ddof=1).mean()
+    if within <= 0:
+        return float("nan")
+    return float(np.sqrt((n - 1) / n + half.mean(axis=1).var(ddof=1) / within))
+
+
+def _chain_starts(at, chains, common):
+    starts = []
     for c in range(chains):
         start = at.copy()
         if common is None:
             start.numbers = np.random.default_rng([c, 99]).permutation(at.numbers)
         else:
             start.numbers = (common[c] if isinstance(common, list) else common).numbers.copy()
-        mc.seed = 1000 + c
-        out = mc.run(start, temperature=temperature, blocks=blocks, steps=k, surrogate=surrogate, observe=counter)
-        burn = int(blocks * burn_fraction)
+        starts.append(start)
+    return starts
+
+
+def chains_of(mc, at, k, surrogate, temperature, blocks, chains, counter, common=None, burn_fraction=0.25,
+              batched=False):
+    """``chains`` chains, each from its own random occupation, or with ``common`` (an equilibrated configuration, or a
+    list of one per chain) from that with their own seeds; the first ``burn_fraction`` of each is discarded."""
+    energies, counts, waves, info = [], [], [], dict(calls=0, accepted=0, returns=0, blocks=0)
+    starts = _chain_starts(at, chains, common)
+    args = dict(temperature=temperature, blocks=blocks, steps=k, surrogate=surrogate, observe=counter)
+    mc.seed = 1000
+    if batched:
+        results = mc.run_many(starts, **args)
+    else:
+        results = []
+        for c, start in enumerate(starts):
+            mc.seed = 1000 + c
+            results.append(mc.run(start, **args))
+    burn = int(blocks * burn_fraction)
+    for out in results:
         energies.append(out.energies[burn:])
         observed = np.asarray(out.observations[burn:], dtype=float)
         counts.append(observed[:, 0])
@@ -141,11 +178,15 @@ def chains_of(mc, at, k, surrogate, temperature, blocks, chains, counter, common
     half = len(counts[0]) // 2  # stationarity check: the two halves' means of the unlike count
     halves = [float(np.mean([x[:half] for x in counts])), float(np.mean([x[half:] for x in counts]))]
 
-    def error(series, t):  # standard error of the mean: the spread within chains over the effective sample count
+    def error(series, t):
         x = np.asarray(series, dtype=float)
-        return float(np.sqrt(np.mean(x.var(axis=1, ddof=1)) * t / x.size))
+        within = float(np.sqrt(np.mean(x.var(axis=1, ddof=1)) * t / x.size)) if t > 0 else float("nan")
+        if len(x) == 1 or not np.isfinite(within):
+            return within
+        return max(within, float(x.mean(1).std(ddof=1) / np.sqrt(len(x))))
 
-    return dict(tau_energy=te, tau_energy_error=te_err, tau_unlike=tc, tau_unlike_error=tc_err,
+    return dict(rhat_energy=split_rhat(energies), rhat_unlike=split_rhat(counts), rhat_wave=split_rhat(waves),
+                tau_energy=te, tau_energy_error=te_err, tau_unlike=tc, tau_unlike_error=tc_err,
                 tau_wave=tw, tau_wave_error=tw_err,
                 call_fraction=info["calls"] / info["blocks"], acceptance=info["accepted"] / max(info["calls"], 1),
                 mean_energy=float(np.mean(energies)), mean_energy_error=error(energies, te),
@@ -154,21 +195,110 @@ def chains_of(mc, at, k, surrogate, temperature, blocks, chains, counter, common
                 wave_halves=[float(np.mean([x[:half] for x in waves])), float(np.mean([x[half:] for x in waves]))])
 
 
-def seconds_per_block(mc, at, k, surrogate, temperature, blocks):
+def _timing_atoms(at, walkers):
+    if not isinstance(at, list):
+        return [at] * walkers
+    if len(at) < walkers:
+        raise ValueError("too few timing starts")
+    return at[:walkers]
+
+
+def _restore_starts(at, numbers):
+    """Only occupations vary between chains. Validate that the stored starts have the right composition."""
+    result = []
+    for z in numbers:
+        if not np.array_equal(np.sort(z), np.sort(at.numbers)):
+            raise ValueError("invalid occupation in saved timing starts")
+        start = at.copy()
+        start.numbers = z
+        result.append(start)
+    return result
+
+
+def seconds_per_block(mc, at, k, surrogate, temperature, blocks, walkers=1):
+    atoms = _timing_atoms(at, walkers)
     mc.seed = 7
-    mc.run(at, temperature=temperature, blocks=max(4, blocks // 10), steps=k, surrogate=surrogate)  # warm-up
+
+    def run(count):
+        args = dict(temperature=temperature, blocks=count, steps=k, surrogate=surrogate)
+        if walkers == 1:
+            return mc.run(atoms[0], **args)
+        return mc.run_many(atoms, **args)
+
+    run(max(4, blocks // 10))
     t0 = time.perf_counter()
-    mc.run(at, temperature=temperature, blocks=blocks, steps=k, surrogate=surrogate)
-    return (time.perf_counter() - t0) / blocks
+    run(blocks)
+    return (time.perf_counter() - t0) / (blocks * walkers)
 
 
-def seconds_per_attempt(model, at, temperature, attempts, **kw):
+def seconds_per_attempt(model, at, temperature, attempts, walkers=1, **kw):
     from turbomace.md import SwapMonteCarlo
 
-    SwapMonteCarlo(model, seed=6).run(at, temperature=temperature, swaps_per_cycle=max(8, attempts // 10), **kw)
+    atoms = _timing_atoms(at, walkers)
+    if walkers == 1:
+        atoms = atoms[0]
+    SwapMonteCarlo(model, seed=6).run(atoms, temperature=temperature, swaps_per_cycle=max(8, attempts // 10), **kw)
     t0 = time.perf_counter()
-    SwapMonteCarlo(model, seed=7).run(at, temperature=temperature, swaps_per_cycle=attempts, **kw)
-    return (time.perf_counter() - t0) / attempts
+    SwapMonteCarlo(model, seed=7).run(atoms, temperature=temperature, swaps_per_cycle=attempts, **kw)
+    return (time.perf_counter() - t0) / (attempts * walkers)
+
+
+class _FixedEnergyCache:
+    """Energy-only control for a single fixed CuNi geometry. Discard the cache between timing runs."""
+
+    def __init__(self, model, at, capacity):
+        self.model, self.geometry = model, at.copy()
+        self.capacity = capacity
+        self.entries = OrderedDict()
+        self.requested = self.evaluated = 0
+
+    def compute(self, structures, *, forces, stress, **kwargs):
+        if forces or stress:
+            raise ValueError("the occupation cache only stores energies")
+        self.requested += len(structures)
+        keys, energies, todo = [], {}, {}
+        for at in structures:
+            if (not np.array_equal(at.positions, self.geometry.positions)
+                    or not np.array_equal(at.cell.array, self.geometry.cell.array)
+                    or not np.array_equal(at.pbc, self.geometry.pbc)):
+                raise ValueError("the occupation cache requires fixed sites")
+            key = at.numbers.tobytes()
+            keys.append(key)
+            if key in self.entries:
+                energies[key] = self.entries[key]
+            else:
+                todo[key] = at
+        if todo:
+            result = self.model.compute(list(todo.values()), forces=False, stress=False, **kwargs)
+            values = np.asarray(result["energy"], dtype=float).reshape(-1)
+            if values.shape != (len(todo),) or not np.isfinite(values).all():
+                raise ValueError("the occupation cache needs one finite energy per configuration")
+            self.evaluated += len(todo)
+            energies.update(zip(todo, values))
+        for key in keys:
+            self.entries[key] = energies[key]
+            self.entries.move_to_end(key)
+            if len(self.entries) > self.capacity:
+                self.entries.popitem(last=False)
+        return {"energy": np.array([energies[key] for key in keys])}
+
+
+def time_cache(model, at, temperature, attempts, walkers, capacity):
+    from turbomace.md import SurrogateSwapMonteCarlo
+
+    atoms = _timing_atoms(at, walkers)
+
+    def run(n, seed):
+        control = _FixedEnergyCache(model, atoms[0], capacity)
+        mc = SurrogateSwapMonteCarlo(control, seed=seed)
+        mc.run_many(atoms, temperature=temperature, blocks=n, steps=1, surrogate=Zero())
+        return control
+
+    run(max(4, attempts // 10), 6)
+    start = time.perf_counter()
+    cache = run(attempts, 7)
+    return dict(seconds_per_block=(time.perf_counter() - start) / (attempts * walkers), cache_capacity=capacity,
+                cache_evaluations=cache.evaluated, cache_requests=cache.requested, cache_entries=len(cache.entries))
 
 
 SERIAL = {"serial": dict(prefetch=1), "prefetch auto": dict(prefetch="auto"), "local": dict(local=True)}
@@ -176,14 +306,25 @@ SERIAL = {"serial": dict(prefetch=1), "prefetch auto": dict(prefetch="auto"), "l
 
 def _finish(group, n):
     """Effective samples per second and the gains over the serial row of one system size; prints the rows."""
-    ref = next(r for r in group if r["method"] == "serial")
+    for row in group:  # read missing estimates from strict JSON as floats for arithmetic and formatting
+        for key, value in row.items():
+            if value is None and key.startswith(("tau_", "rhat_", "mean_")):
+                row[key] = float("nan")
+    ref = next(r for r in group if r["method"] == "serial" and r.get("walkers", 1) == 1)
     for row in group:
         for obs in ("energy", "unlike", "wave"):
             if f"tau_{obs}" not in row:  # outputs from before the long-wave observable
                 continue
-            row[f"ess_per_second_{obs}"] = 1 / (row[f"tau_{obs}"] * row["seconds_per_block"])
-            row[f"gain_{obs}"] = row[f"ess_per_second_{obs}"] / ref[f"ess_per_second_{obs}"]
-        print(f"{n:5d} {row['method']:13s} k={row['k']:2d} {1e3 * row['seconds_per_block']:7.3f} ms/block "
+            t = row[f"tau_{obs}"]
+            rate = 1. / (t * row["seconds_per_block"]) if t > 0 else float("nan")
+            baseline = ref[f"tau_{obs}"] * ref["seconds_per_block"]
+            gain = rate * baseline if baseline > 0 else float("nan")
+            row[f"ess_per_second_{obs}"] = rate
+            row[f"ess_per_second_error_{obs}"] = rate * row[f"tau_{obs}_error"] / t if t > 0 else float("nan")
+            row[f"gain_{obs}"] = gain
+            # Total wall time at which the faster arm catches up to serial after paying its one-off pilot.
+            row[f"break_even_s_{obs}"] = row["fit_seconds"] / (1 - 1 / gain) if gain > 1 else None
+        print(f"{n:5d} {row['method']:13s} walkers={row.get('walkers', 1)} k={row['k']:2d} {1e3 * row['seconds_per_block']:7.3f} ms/block "
               f"calls/block {row['call_fraction']:.3f} acc {row['acceptance']:.3f} tau E {row['tau_energy']:8.1f}"
               f"±{row['tau_energy_error']:.1f} unlike {row['tau_unlike']:8.1f}±{row['tau_unlike_error']:.1f} "
               f"gain E {row['gain_energy']:5.2f} unlike {row['gain_unlike']:5.2f} | <E>/atom "
@@ -205,6 +346,10 @@ def main(argv=None):
     parser.add_argument("--temperature", type=float, default=300.0)
     parser.add_argument("--k", nargs="+", type=int, default=[1, 4, 16])
     parser.add_argument("--chains", type=int, default=4)
+    parser.add_argument("--batch-chains", action="store_true",
+                        help="sample the chains together and time both single walkers and batches of --chains")
+    parser.add_argument("--cache", type=int, default=0,
+                        help="also time storing this many previously visited occupations at the same sites")
     parser.add_argument("--attempts", type=int, default=16000, help="serial attempts per chain")
     parser.add_argument("--blocks", type=int, default=4000, help="surrogate blocks per chain")
     parser.add_argument("--samples", type=int, default=64, help="pilot energies for the surrogate fit")
@@ -221,34 +366,57 @@ def main(argv=None):
                                          "effective samples per second, keeping its chain statistics")
     parser.add_argument("--output")
     args = parser.parse_args(argv)
+    if (min(args.chains, args.attempts, args.blocks, args.timing, args.samples, *args.repeats, *args.k) <= 0
+            or args.equilibrate < 0 or args.cache < 0 or not 0 <= args.burn < 1):
+        parser.error("use positive sizes, nonnegative equilibration and a burn fraction in [0, 1)")
+    if not args.retime and any(n - int(n * args.burn) < 4 for n in (args.attempts, args.blocks)):
+        parser.error("keep at least four samples per chain for the split diagnostics")
 
     import torch
     import turbomace
     from turbomace.md import SurrogateSwapMonteCarlo
 
     model = turbomace.load(args.model, device=args.device, precision=args.precision)
-    rows = []
+    rows, timing_starts = [], {}
     if args.retime:
         with open(args.retime) as f:
-            old = json.load(f)["rows"]
+            saved = json.load(f)
+            old = saved["rows"]
+            timing_starts = saved.get("meta", {}).get("timing_starts", {})
         args.repeats = sorted({round((r["atoms"] / 4) ** (1 / 3)) for r in old})
         args.k = sorted({r["k"] for r in old if r["method"] == "surrogate"})
     for repeat in args.repeats:
         at = structure(repeat)
         counter = observer(at)
         mc = SurrogateSwapMonteCarlo(model)
-        fit = mc.fit(at, samples=args.samples)
+        samples = args.samples
+        if args.retime:
+            pilot = {r["fit_samples"] for r in old if r["atoms"] == len(at) and r.get("fit_samples")}
+            if len(pilot) > 1:
+                parser.error("cannot reuse chains from different pilots at one size")
+            samples = next(iter(pilot), samples)
+        fit = mc.fit(at, samples=samples)
         print(f"{len(at)} atoms: surrogate fit {fit.seconds:.2f} s on {fit.samples} pilot energies, rmse "
               f"{1e3 * fit.rmse / len(at):.3f} meV/atom", flush=True)
         if args.retime:
             group = [dict(r) for r in old if r["atoms"] == len(at)]
+            numbers = timing_starts.get(str(len(at)))
+            timing_at = at if numbers is None else _restore_starts(at, numbers)
+            if args.cache:
+                widths = {r.get("walkers", 1) for r in group if r["method"] == "cached"}
+                group.extend(dict(r, method="cached") for r in list(group)
+                             if r["method"] == "serial" and r.get("walkers", 1) not in widths)
             for row in group:
-                if row["method"] == "surrogate":
-                    row["seconds_per_block"] = seconds_per_block(mc, at, row["k"], fit.surrogate, row["temperature"],
-                                                                 args.timing)
+                if row["method"] == "cached":
+                    row.update(time_cache(model, timing_at, row["temperature"], args.timing, row.get("walkers", 1),
+                                          args.cache or row["cache_capacity"]))
+                elif row["method"] == "surrogate":
+                    row["seconds_per_block"] = seconds_per_block(mc, timing_at, row["k"], fit.surrogate, row["temperature"],
+                                                                 args.timing, row.get("walkers", 1))
+                    row.update(fit_seconds=fit.seconds, fit_rmse=fit.rmse, fit_samples=fit.samples)
                 else:
-                    row["seconds_per_block"] = seconds_per_attempt(model, at, row["temperature"], args.timing,
-                                                                   **SERIAL[row["method"]])
+                    row["seconds_per_block"] = seconds_per_attempt(model, timing_at, row["temperature"], args.timing,
+                                                                   walkers=row.get("walkers", 1), **SERIAL[row["method"]])
                 row["timing"] = args.timing
             rows += _finish(group, len(at))
             continue
@@ -265,36 +433,49 @@ def main(argv=None):
                 equilibrate_s += time.perf_counter() - t0
                 common.append(eq.atoms)
                 obs = np.asarray(eq.observations, dtype=float)
+                if len(obs) < 2:
+                    continue
                 tenth = max(1, len(obs) // 10)
                 print(f"{len(at)} atoms: start {c} equilibrated by {args.equilibrate} serial attempts; unlike count "
                       f"{obs[0, 0]:.0f} -> mean of last tenth {obs[-tenth:, 0].mean():.1f} (second-last tenth "
                       f"{obs[-2 * tenth:-tenth, 0].mean():.1f}); long wave {obs[0, 1]:.2f} -> "
                       f"{obs[-tenth:, 1].mean():.2f} ({obs[-2 * tenth:-tenth, 1].mean():.2f})", flush=True)
             common = common if args.independent else common[0]
-        chain_kw = dict(common=common, burn_fraction=args.burn)
+        timing_at = _chain_starts(at, args.chains, common)
+        timing_starts[str(len(at))] = [start.numbers.tolist() for start in timing_at]
+        chain_kw = dict(common=common, burn_fraction=args.burn, batched=args.batch_chains)
         serial = chains_of(mc, at, 1, Zero(), args.temperature, args.attempts, args.chains, counter, **chain_kw)
         base = dict(atoms=len(at), temperature=args.temperature, chains=args.chains,
                     start=("random" if common is None else "equilibrated, independent" if args.independent
                            else "equilibrated"), equilibrate_attempts=args.equilibrate,
                     equilibrate_seconds=equilibrate_s)
         group = []
-        for name, kw in SERIAL.items():
-            sec = seconds_per_attempt(model, at, args.temperature, args.timing, **kw)
-            group.append(dict(base, method=name, k=1, seconds_per_block=sec, **serial, fit_seconds=0.0,
-                              timing=args.timing))
+        widths = [1, args.chains] if args.batch_chains and args.chains > 1 else [1]
+        for walkers in widths:
+            for name, kw in SERIAL.items():
+                sec = seconds_per_attempt(model, timing_at, args.temperature, args.timing, walkers=walkers, **kw)
+                group.append(dict(base, method=name, k=1, seconds_per_block=sec, **serial, fit_seconds=0.0,
+                                  walkers=walkers, timing=args.timing))
+            if args.cache:
+                timing = time_cache(model, timing_at, args.temperature, args.timing, walkers, args.cache)
+                group.append(dict(base, method="cached", k=1, **timing, **serial, fit_seconds=0.,
+                                  walkers=walkers, timing=args.timing))
         for k in args.k:
             stats = chains_of(mc, at, k, fit.surrogate, args.temperature, args.blocks, args.chains, counter, **chain_kw)
-            sec = seconds_per_block(mc, at, k, fit.surrogate, args.temperature, args.timing)
-            group.append(dict(base, method="surrogate", k=k, seconds_per_block=sec, **stats, fit_seconds=fit.seconds,
-                              fit_rmse=fit.rmse, fit_samples=fit.samples, timing=args.timing))
+            for walkers in widths:
+                sec = seconds_per_block(mc, timing_at, k, fit.surrogate, args.temperature, args.timing, walkers)
+                group.append(dict(base, method="surrogate", k=k, seconds_per_block=sec, **stats, fit_seconds=fit.seconds,
+                                  fit_rmse=fit.rmse, fit_samples=fit.samples, walkers=walkers, timing=args.timing))
         rows += _finish(group, len(at))
     meta = dict(model=args.model, device=args.device, precision=args.precision, host=platform.node(),
-                timing=args.timing, retimed_from=args.retime,
+                timing=args.timing, retimed_from=args.retime, options=vars(args), timing_starts=timing_starts,
                 torch=torch.__version__, gpu=torch.cuda.get_device_name() if args.device.startswith("cuda") else
                 platform.processor())
     if args.output:
         with open(args.output, "w") as f:
-            json.dump(dict(meta=meta, rows=rows), f, indent=1)
+            clean = [{k: None if isinstance(v, float) and not np.isfinite(v) else v for k, v in row.items()}
+                     for row in rows]
+            json.dump(dict(meta=meta, rows=clean), f, indent=1, allow_nan=False)
     return rows
 
 

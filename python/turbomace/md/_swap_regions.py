@@ -80,10 +80,6 @@ def run_regions(driver, structure, beta, blocks, steps, surrogate, observe, radi
         raise ValueError("local must be True or False for regional swaps")
     if type(surrogate) is not ShellSurrogate:
         raise TypeError("regional swaps require a frozen ShellSurrogate with known pair edges")
-    if surrogate.n != len(structure) or not np.array_equal(surrogate.species, np.unique(structure.numbers)):
-        raise ValueError("the surrogate must have the same site count and elements as the structure")
-    if not np.array_equal(surrogate.J, surrogate.J.transpose(0, 2, 1)) or not np.isfinite(surrogate.J).all():
-        raise ValueError("the surrogate needs finite symmetric pair energies")
     model = driver.model
     layers = _local_layers(model)
     if layers is None or "compute" in vars(model):

@@ -601,6 +601,27 @@ sample = sampler.run(alloy, temperature=300, blocks=5000, steps=4, surrogate=fit
 - **One observation per block.** `sample.energies` holds the model energy after each block, and `observe=` records your own observables.
 - **Measured, not recommended yet.** On 256-atom CuNi at 300 K on a B200 with MACE-OMAT-0 medium, `steps` = 1–4 gave about 1.3–3× serial's effective samples per second for the energy and the chemical order. The spread is the uncertainty of the autocorrelation times. Longer blocks lose acceptance as the shell surrogate's error adds up. See the [baseline](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/surrogate-swap-2026-12-15.md) (`turbomace bench surrogate-swap`).
 
+#### Independent chains in a batch
+
+```python
+samples = sampler.run_many(starts, temperature=300, blocks=5000, steps=4,
+                           surrogate=fit, seeds=[1000 + i for i in range(len(starts))])
+```
+
+Give one initial structure per chain. For independent starts, shuffle occupations
+separately and allow each chain to equilibrate. Pass a list of temperatures or
+surrogate fits if they differ between chains. Share a shell fit only among
+structures with the same ordered sites. The sampler evaluates only changed
+endpoints together. Returning to the original occupation still contributes one
+observation. Each result counts the model evaluations including that walker.
+The recorded seconds cover the batch, so use them once for the total throughput.
+Keep the same seeds when reordering walkers. A different batch shape can change
+a decision near its threshold through model rounding. Check several
+observables and compare independently started chains. In the
+[small CuNi experiment](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/surrogate-swap-cpu-2026-12-26.md),
+the longest concentration wave exposed poor mixing even where the two halves
+of the pooled trace gave nearly identical means.
+
 #### Separate decisions in large cells
 
 With a local TurboMACE model and a fitted `ShellSurrogate`, you can try several short

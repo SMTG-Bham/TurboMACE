@@ -110,7 +110,7 @@ Replica exchange, swaps and contour exploration
 .. autoclass:: SwapResult
 
 .. autoclass:: SurrogateSwapMonteCarlo
-   :members: fit, run
+   :members: fit, run, run_many
 
 .. autoclass:: SurrogateSwapResult
 

@@ -657,3 +657,101 @@ def test_rmd17_matrix_optimizer_search_and_held_out_evaluation(tmp_path, monkeyp
     assert 0. < bench._lr_factor(160, 160, 8) < .001
     with pytest.raises(SystemExit):
         bench.main(args + ["--warmup", "2"])
+
+
+def test_swap_batch_statistics_and_setup_cost(capsys):
+    import numpy as np
+
+    from bench import surrogate_swap as bench
+    from md.test_md_surrogate_swap import Toy
+    from turbomace.md import SurrogateSwapMonteCarlo
+
+    mc = SurrogateSwapMonteCarlo(Toy())
+    at = bench.structure(1)
+    kw = dict(temperature=2000., blocks=128, chains=3, counter=bench.observer(at))
+    for k, h in [(1, bench.Zero()), (4, mc.fit(at, samples=10))]:
+        a = bench.chains_of(mc, at, k, h, **kw)
+        b = bench.chains_of(mc, at, k, h, batched=True, **kw)
+        for key in a:
+            np.testing.assert_equal(a[key], b[key])
+        assert bench.seconds_per_block(mc, at, k, h, 600, 3, walkers=2) > 0
+    assert bench.seconds_per_attempt(mc.model, at, 600, 4, walkers=2) > 0
+    separated = np.random.default_rng(10).normal(size=(3, 400))
+    assert bench.split_rhat(separated) == pytest.approx(1., abs=.01)
+    separated[2] += 5.
+    assert bench.split_rhat(separated) > 2.
+    assert np.isnan(bench.split_rhat(np.ones((2, 40))))
+    assert np.isnan(bench.split_rhat(np.ones((2, 2))))
+    a.update(tau_energy=2., tau_energy_error=.5, tau_unlike=3., tau_wave=2.)
+    base = dict(a, method="serial", k=1, seconds_per_block=1., fit_seconds=0.)
+    faster = dict(base, method="surrogate", k=4, seconds_per_block=.5, fit_seconds=4., tau_unlike=8.)
+    group = bench._finish([base, faster], len(at))
+    assert group[1]["gain_energy"] == 2.
+    assert group[1]["ess_per_second_error_energy"] == .25
+    assert group[1]["break_even_s_energy"] == 8.
+    assert group[1]["break_even_s_unlike"] is None
+    assert "surrogate" in capsys.readouterr().out
+
+
+def test_swap_energy_cache_handles_same_batch_duplicates_and_eviction():
+    import numpy as np
+    from bench import surrogate_swap as bench
+    from md.test_md_surrogate_swap import Toy
+
+    a = bench.structure(1)
+    b = a.copy()
+    b.numbers = np.roll(b.numbers, 1)
+    assert not np.array_equal(b.numbers, a.numbers)
+    cache = bench._FixedEnergyCache(Toy(), a, 1)
+    for structures in ([a, a, b, a], [b, a, b], [b]):
+        got = cache.compute(structures, forces=False, stress=False)
+        np.testing.assert_array_equal(got["energy"], Toy().compute(structures)["energy"])
+        assert len(cache.entries) == 1
+    assert (cache.requested, cache.evaluated) == (8, 3)
+    changed = a.copy()
+    changed.positions[0, 0] += .01
+    with pytest.raises(ValueError, match="fixed sites"):
+        cache.compute([changed], forces=False, stress=False)
+    report = bench.time_cache(Toy(), a, 300, 16, 3, 6)
+    assert report["cache_requests"] == 3 * 17 and report["cache_evaluations"] <= 6
+    assert report["cache_capacity"] == 6 and report["seconds_per_block"] > 0
+
+
+@pytest.mark.parametrize("equilibrate", [[], ["--equilibrate", "1"], ["--equilibrate", "4", "--independent"]])
+def test_swap_retiming_preserves_starts_fit_and_undefined_statistics(tmp_path, monkeypatch, equilibrate):
+    import json
+
+    import numpy as np
+    import turbomace
+    from bench import surrogate_swap as bench
+    from md.test_md_surrogate_swap import Toy
+
+    monkeypatch.setattr(turbomace, "load", lambda *a, **kw: Toy())
+    # The first shell of the four-atom cell connects all pairs. At fixed composition the count has no variance.
+    path = tmp_path / "one.json"
+    args = ["toy", "--device", "cpu", "--timing", "2", "--output", str(path)]
+    with pytest.warns(RuntimeWarning, match="local=True"):
+        bench.main(args + ["--repeats", "1", "--k", "1", "--chains", "2", "--batch-chains", "--attempts", "16",
+                           "--blocks", "16", "--samples", "4", *equilibrate])
+    old = json.loads(path.read_text(), parse_constant=pytest.fail)
+    z = old["meta"]["timing_starts"]["4"]
+    at = bench.structure(1)
+    if not equilibrate:
+        assert z == [np.random.default_rng([i, 99]).permutation(at.numbers).tolist() for i in range(2)]
+    elif "--independent" not in equilibrate:
+        assert z[0] == z[1]
+    assert old["rows"][0]["tau_unlike"] is None
+    assert old["rows"][0]["ess_per_second_unlike"] is None
+    with pytest.warns(RuntimeWarning, match="local=True"):
+        bench.main(args + ["--retime", str(path), "--cache", "6"])
+    new = json.loads(path.read_text(), parse_constant=pytest.fail)
+    assert new["meta"]["timing_starts"] == old["meta"]["timing_starts"]
+    assert [r["fit_samples"] for r in new["rows"] if r["method"] == "surrogate"] == [4, 4]
+    assert {r["walkers"] for r in new["rows"] if r["method"] == "cached"} == {1, 2}
+    for prev, row in zip(old["rows"], new["rows"]):
+        for key in ("method", "walkers", "k", "acceptance", "mean_energy", "tau_wave", "rhat_wave", "tau_unlike"):
+            assert row[key] == prev[key]
+    with pytest.raises(ValueError, match="starts"):
+        bench._restore_starts(at, [[29, 29, 29, 29]])
+    with pytest.raises(ValueError, match="starts"):
+        bench._timing_atoms([at], 2)

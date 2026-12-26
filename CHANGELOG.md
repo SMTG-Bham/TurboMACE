@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Evaluate independent fixed-site chains together with
+  `SurrogateSwapMonteCarlo.run_many`. Skip model calls for unchanged
+  endpoints and keep observations independent of later updates (#794).
+
 - Compare ridge, projected losses and channel optimizers with
   `turbomace bench materials-transfer` on user-supplied periodic structures
   (#803, #805, #806).
