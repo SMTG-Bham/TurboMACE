@@ -2,6 +2,14 @@
 
 The default HIP engine uses eager execution and generic kernels. The generated add and replay options produced correct outputs in scoped MI210 tests. Replay gave at most a 1% gain across the tested sizes. Radeon and wave32 remain unqualified. See [Run on AMD GPUs with HIP](hip.md) for supported inference and the [MI210 measurement notes](https://github.com/SMTG-Bham/TurboMACE/issues/209#issuecomment-7550407168) for test conditions. The MI210 tests passed for fp64 and fp32, each with exact and spline radials. Generated add was 2.8–3.2% slower in the measured cases. Peak-memory qualification remains pending.
 
+For the benchmark commands below, bind the process to a subset of host CPUs
+on the device's socket. On Linux, `--require-controlled` checks host affinity
+and samples node CPU activity before and during the timing window. For
+multiple host threads set `OMP_PROC_BIND=close` and `OMP_PLACES=cores`.
+Check the recorded `environment_check` warnings if a run fails. Monitor
+GPU use and clocks separately on an exclusive device. Repeat older HIP
+runs that lack these host observations before using this comparison gate.
+
 ## Try a generated node-add kernel
 
 Set `TM_HIP_RTC_ADD=1` and point `TM_HIP_RTC_LIBRARY` to the absolute path of the pinned HIPRTC provider. An optional absolute `TM_HIP_RTC_CACHE` directory persists compiled code across processes. `TM_JIT=0` disables this path. Only the forward node-add operation is specialised.
@@ -105,6 +113,8 @@ and sender kernels. For a controlled trial, configure an absolute
 | `TM_HIP_CONV_TERMS` | Receiver budget per launch, 1 to 2048. Each instruction costs one plus its number of coefficients. Defaults are 56 for fp64 and 128 for fp32. |
 | `TM_HIP_CONV_GHBUF=1` | With the generated receiver, store input gradients per edge for an ordered sender sum. |
 | `TM_HIP_CONV_GHBUF_BYTES` | Optional limit on extra edge storage in bytes. Zero refuses every allocation. |
+| `TM_HIP_CONV_LOC=1` | Share cubic spline locations between the generated forward and receiver. Requires both directions. |
+| `TM_HIP_CONV_LOC_BYTES` | Limit extra location storage in bytes. Defaults to 64 MiB. Zero refuses every allocation. |
 
 The forward kernel assigns each output component to a single launch.
 Every lane participates in both shared-memory barriers, including the
@@ -121,6 +131,48 @@ overlapping weight ranges in the receiver, programs over 1 MiB per
 part or schedules requiring more than 32 parts select the corresponding
 fallback. `TM_JIT=0` disables generation. Use eager execution for these
 trials. A launch error propagates to the caller.
+
+### Measure location reuse
+
+The [A100 measurements in #124](https://github.com/SMTG-Bham/TurboMACE/issues/124)
+put the standalone lookup pass at 0.56 ms in a 216.6 ms call. The HIP
+control performs the lookup inside **each** generated part. Splitting to
+avoid spills can repeat the species gather and interval arithmetic.
+The experiment trades these reads and calculations for an extra launch
+and a write followed by reads of 12 bytes per edge in fp32 or 20 in fp64.
+The balance depends on partition count, wave size and memory traffic.
+
+The first consumer computes the row, local coordinate and inverse spacing
+using the same shared or per-pair grid as a direct lookup. At and beyond
+the cutoff, the row is negative. All parts keep their existing coefficient
+layout and accumulation order. The cache expires at every new geometry,
+even with an unchanged neighbour-list version. Only full, untiled passes
+with a single cubic provider qualify. Exact and materialised weights,
+halos, mixed precision, checkpointing and allocation refusals keep direct
+lookup. The generic kernels and sender are unchanged.
+
+Set the HIPRTC library path as above. Start on one idle card, with the
+same pinned CPU, extension, compiler, model and graph in both processes.
+
+```bash
+python -m pytest -m hip -rs tests/backends/hip/test_hip_inference.py -k convolution_locations
+for mode in both locations
+do
+    python -m bench.hip --conv "$mode" --radials spline --scopes graph \
+        --variants residual density --repeats 1 2 --event-calls 2 \
+        --require-controlled --output "lookup-$mode.json"
+done
+python -m bench.suite compare lookup-both.json lookup-locations.json \
+    --compare-hip-conv --require-controlled
+```
+
+The benchmark checks `hip_loc_fills`, `hip_loc_hits` and `hip_loc_refusals`
+across the timed calls. Each cached call must fill once and reuse that
+result on every other forward or receiver pass. `conv_spline_loc` gives
+the retained bytes. Check the energy, force and virial errors, compare
+wall time, atom-steps/s, peak device memory and host RSS, then repeat
+with a local trained model. Keep direct lookup as the default pending
+results on Instinct and Radeon. Investigate regressions above 3%.
 
 ### Measure the sender memory tradeoff
 
@@ -227,6 +279,62 @@ hipBLAS submissions and bias launches. Use the control to see the
 original row counts and strides. Run again with trained models and
 check total wall time, atom-steps/s, peak memory and numerical errors
 before choosing a limit. There is no measured AMD crossover yet.
+
+## Count small-graph reductions
+
+The HIP adapter inherits two CUDA cutoffs. The short force/virial path
+uses up to 1,280 atoms and standalone ZBL switches from a block per
+receiver to a logical warp above 4,096 atoms. Neither cutoff is
+qualified on AMD. Measure Instinct and Radeon separately. Record the
+gfx target, wave size, ROCm version and exact model with each result.
+
+Start with the shape tests. They include empty batches, one isolated
+atom, a row of 170 periodic images and a mixture of systems. Then run
+two modes from **one row** of the table on a single idle device. Use a
+fresh process for each mode because the engine caches policy switches.
+
+| Family | Modes passed to `--reductions` | What changes |
+|---|---|---|
+| Energy | `energy-split`, `energy-fused` | Separate additions or one energy kernel each way. Both disable readout composition so the energy operation runs. |
+| Fold | `fold-off`, `fold-on` | Separate or folded system energy, gradient seed and eligible virial finalisation. |
+| Tail | `tail-auto`, `tail-separate`, `tail-small`, `tail-warp`, `tail-fused` | Derivative, force and virial launches. Warp and fused need one system. The experiment disables convolution derivative fusion. |
+| ZBL | `zbl-auto`, `zbl-block`, `zbl-warp`, `zbl-forward`, `zbl-pair` | Block or warp per receiver, or share the paired density reduction in the forward or both directions. Sharing needs two eligible density terms. |
+
+```bash
+python -m pytest -m hip -rs tests/backends/hip/test_hip_inference.py -k reduction_shapes
+for mode in zbl-warp zbl-pair
+do
+    python -m bench.hip --reductions "$mode" --variants density_zbl \
+        --structure triclinic --scopes resident --repeats 1 3 --event-calls 2 \
+        --require-controlled --output "$mode.json"
+done
+python -m bench.suite compare zbl-warp.json zbl-pair.json \
+    --compare-hip-reductions --require-controlled
+```
+
+The triclinic cell includes short contacts inside the repulsion cutoff.
+Use `--batch 2` for two systems. For an initial threshold sweep use
+`--structure bulk --repeats 5 6` for forces and `--repeats 8 9` for
+ZBL. Those single-system cells contain 1,000 and 1,728 atoms or 4,096
+and 5,832 atoms. Check available device memory first. Repeat with
+`--model` and a trusted local checkpoint. The auto modes apply the
+inherited size tests with the other switches in their family fixed.
+
+For graph replay, replace `--event-calls 2` with `--replay direct` on
+**both** sides, and save separate reports. Inspect
+`memory.hip_timed_reductions.kernels_per_call`. It counts the selected
+energy, density, ZBL, zeroing and force/virial kernels only. This excludes
+copies, library calls and the rest of inference. Eager measurements
+use submission counters around timing. For a replay the counts come
+from the captured pipeline. The runner checks that all timed calls
+replayed and no new reduction kernels were submitted by the host.
+`--scopes graph` works for eager host-array tests without ROCm PyTorch.
+
+The comparison checks the extension hash, dispatch counts and bitwise
+repeats. Compare wall time, atom-steps/s, process RSS and peak owned
+device bytes alongside the oracle errors and separate event profile.
+Keep the existing thresholds until measurements on each target show
+a repeatable latency benefit without regressions elsewhere.
 
 ## Test graph replay
 

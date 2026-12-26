@@ -234,6 +234,10 @@ def test_one_table_in_transformed_distance(xprogram, precision, monkeypatch, cap
     """apply_cutoff=False, no pair inputs, TM_XTABLE=1: one table in x for the ten pair transforms, at least 4x
     smaller than the per-pair tables, within the same tolerance of the exact radial MLP."""
     mx, x = _xrun(xprogram, monkeypatch, {"TM_XTABLE": "1"}, precision)
+    report = mx.engine.memory_report()
+    rows = {k: v for k, v in report.items() if k.startswith("radial ")}
+    assert rows and all(k.endswith(" xtable") and v > 0 for k, v in rows.items())
+    assert report["spline_tables"] == sum(rows.values())
     err = capfd.readouterr().err
     assert re.search(r"radial: 1 x-table for 10 pair transform", err), err[-2000:]
     mb_x = float(re.findall(r"radial: 1 x-table .* ([0-9.]+) MB", err)[-1])

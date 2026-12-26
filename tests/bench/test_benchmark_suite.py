@@ -259,6 +259,138 @@ def hip_report(successful_report):
     return successful_report
 
 
+@pytest.fixture
+def radial_pair(hip_report):
+    report = hip_report
+    spline, = report["results"]
+    exact = deepcopy(spline)
+    report["results"].append(exact)
+    for row, mode in ((spline, "cubic"), (exact, "exact")):
+        if mode == "exact":
+            row["case"]["radial"] = "exact"
+            row["case_id"] = suite.case_id(row["case"])
+            report["expected_case_ids"].append(row["case_id"])
+        row.update(atoms=8, systems=1)
+        row["accuracy"].update(oracle="model", absolute_tolerances=suite._accuracy_limits(row["case"]),
+                               max_absolute_error=dict(energy_per_atom=0., forces=0., stress=0.))
+        row["provenance"]["runtime"]["hip_switches"] = {"TM_REX_DIRECT": "1"}
+        size = 128 if mode == "exact" else 0
+        tables = 0 if size else 400
+        memory = {"radial 3 " + mode: tables, "n_nodes": 8, "n_edges": 12, "tile_rows_active": 5,
+                  "spline_tables": tables, "radial_exact_held": 3 * size, "radial_exact_scratch": size,
+                  "radial_exact_planned": 3 * size, "radial_graph_weights": size,
+                  "radial_graph_derivatives": size, "radial_view_weights": 0, "radial_view_derivatives": 0}
+        row["memory"]["hip_engine_memory_report"] = memory
+        samples = []
+        for u, v in ((.1, .3), (.3, .2), (.5, .1)):
+            parts = {"conv recv pass": 3.}
+            if size:
+                parts.update({"radial Wm": u, "radial dWm": v, "radial staged final": .05})
+            samples.append({"parts_ms": parts, "engine_calls": 1})
+        row["hip_event_profile"] = dict(samples=samples, calls=3, radial_layout=suite._hip_radial_layout(memory))
+    exact["timing"] = suite.timing_stats([1.5, 1.6, 1.8], 8, 1)
+    return report
+
+
+def test_hip_radial_summary(radial_pair, tmp_path):
+    from bench import hip_radial
+
+    source = tmp_path / "hip.json"
+    output = tmp_path / "summary.json"
+    source.write_text(json.dumps(radial_pair))
+    assert hip_radial.main([str(source), "--output", str(output)]) == 0
+    result = json.loads(output.read_text())
+    assert result["report_sha256"] == suite._file_hash(source)
+    pair, = result["pairs"]
+    exact = pair["exact"]
+    assert exact["wall_ms"] == 1600 and exact["atom_steps_per_second"] == 5
+    assert exact["buffers_bytes"]["radial_exact_held"] == 384 and exact["owned_device_peak_bytes"] == 2048
+    assert exact["final_layer_ms"]["final_total"] == pytest.approx(.55)
+    assert pair["spline"]["final_layer_ms"]["final_total"] == 0
+    assert pair["spline"]["buffers_bytes"]["spline_tables"] == 400
+    assert pair["exact_over_spline_wall"] == 1.6
+    with pytest.raises(SystemExit):
+        hip_radial.main([str(source), "--output", str(source)])
+    source.write_text("{}")
+    with pytest.raises(SystemExit):
+        hip_radial.main([str(source), "--output", str(output)])
+
+
+@pytest.mark.parametrize("key,value", [
+    ("status", "error"),
+    ("provenance.fixture_sha256", "new"),
+    ("provenance.runtime.hip_extension_sha256", "changed"),
+    ("provenance.runtime.hip_switches.TM_REX_DIRECT", "0"),
+    ("provenance.runtime.hip_build_provenance.status", "unrecorded"),
+    ("accuracy.max_absolute_error.stress", 0.5),
+    ("accuracy.absolute_tolerances.forces", 1.0),
+    ("hip_event_profile.radial_layout.tile_rows_active", 99),
+    ("hip_event_profile.calls", 4),
+    ("timing.median_seconds", 1.1),
+    ("memory.hip_engine_memory_report.radial_exact_held", 0),
+    ("memory.hip_engine_memory_report.radial_graph_weights", -1),
+    ("memory.hip_engine_memory_report.spline_tables", 64),
+])
+def test_hip_radial_rejects_incompatible_runs(radial_pair, key, value):
+    from bench import hip_radial
+
+    target = radial_pair["results"][1]
+    *path, field = key.split(".")
+    for item in path:
+        target = target[item]
+    target[field] = value
+    with pytest.raises(ValueError):
+        hip_radial.summarize(radial_pair)
+
+
+def test_hip_radial_rejects_fallback_and_partial_coverage(radial_pair):
+    from bench import hip_radial
+
+    spline, exact = radial_pair["results"]
+    memory = spline["memory"]["hip_engine_memory_report"]
+    memory["radial 7 exact"] = 0
+    spline["hip_event_profile"]["radial_layout"] = suite._hip_radial_layout(memory)
+    with pytest.raises(ValueError, match="every HIP radial"):
+        hip_radial.summarize(radial_pair)
+    del memory["radial 7 exact"]
+    spline["hip_event_profile"]["radial_layout"] = suite._hip_radial_layout(memory)
+    parts = exact["hip_event_profile"]["samples"][0]["parts_ms"]
+    del parts["radial dWm"]
+    with pytest.raises(ValueError, match="final-layer events"):
+        hip_radial.summarize(radial_pair)
+    parts["radial dWm"] = float("nan")
+    with pytest.raises(ValueError, match="invalid final-layer"):
+        hip_radial.summarize(radial_pair)
+    radial_pair["results"].pop()
+    with pytest.raises(ValueError, match="manifest"):
+        hip_radial.summarize(radial_pair)
+    radial_pair["expected_case_ids"].pop()
+    with pytest.raises(ValueError, match="one exact"):
+        hip_radial.summarize(radial_pair)
+
+
+def test_hip_radial_rejects_repeat_cases_and_views(radial_pair):
+    from bench import hip_radial
+
+    spline, exact = radial_pair["results"]
+    exact["hip_event_profile"]["samples"][0]["engine_calls"] = 2
+    with pytest.raises(ValueError, match="one native evaluation"):
+        hip_radial.summarize(radial_pair)
+    exact["hip_event_profile"]["samples"][0]["engine_calls"] = 1
+    memory = exact["memory"]["hip_engine_memory_report"]
+    memory.update(radial_view_weights=128, radial_graph_weights=0)
+    with pytest.raises(ValueError, match="graph-sized"):
+        hip_radial.summarize(radial_pair)
+    memory.update(radial_view_weights=0, radial_exact_held=256)
+    with pytest.raises(ValueError, match="unexpected materialised"):
+        hip_radial.summarize(radial_pair)
+    exact["case"].update(name="renamed", radial="spline")
+    exact["case_id"] = suite.case_id(exact["case"])
+    radial_pair["expected_case_ids"][1] = exact["case_id"]
+    with pytest.raises(ValueError, match="duplicate"):
+        hip_radial.summarize(radial_pair)
+
+
 def test_hip_comparison_allows_changed_extension_and_applies_gate(hip_report):
     candidate = deepcopy(hip_report)
     candidate["results"][0]["provenance"]["runtime"]["hip_extension_sha256"] = "hip-candidate"
@@ -829,7 +961,7 @@ def test_symcon_comparison_requires_timed_calls_and_matching_binary(hip_report, 
         mapping[field] = previous
 
 
-@pytest.mark.parametrize("mode", ["forward", "receiver", "both", "unsplit", "buffered"])
+@pytest.mark.parametrize("mode", ["forward", "receiver", "both", "unsplit", "buffered", "locations"])
 def test_conv_comparison_verifies_each_launch_and_gradient_buffer(hip_report, mode):
     other = deepcopy(hip_report)
     for report, selected in ((hip_report, "generic"), (other, mode)):
@@ -841,20 +973,24 @@ def test_conv_comparison_verifies_each_launch_and_gradient_buffer(hip_report, mo
         fwd = selected not in ("generic", "receiver")
         recv = selected not in ("generic", "forward")
         buffered = selected == "buffered"
+        locations = selected == "locations"
+        assert switches["TM_HIP_CONV_LOC"] == str(int(locations))
         parts = 2 if selected == "unsplit" else 4
         after = dict(hip_conv_ops=2, hip_conv_fwd_parts=parts if fwd else 0,
                      hip_conv_recv_parts=parts if recv else 0, hip_conv_buffer_parts=2 if buffered else 0,
                      rtc_conv_fwd_fallbacks=0, rtc_conv_recv_fallbacks=0, rtc_conv_buffer_fallbacks=0,
-                     conv_gh_edge=4096 if buffered else 0)
+                     conv_gh_edge=4096 if buffered else 0, n_edges=16,
+                     conv_spline_loc=320 if locations else 0, hip_loc_budget=1024 if locations else -1)
         deltas = dict(hip_conv_fwd_generic=0 if fwd else 12, hip_conv_recv_generic=0 if recv else 12,
                       rtc_conv_fwd_launches=6 * after["hip_conv_fwd_parts"],
                       rtc_conv_recv_launches=12 if buffered else 6 * after["hip_conv_recv_parts"],
                       rtc_conv_buffer_launches=6 * after["hip_conv_buffer_parts"],
-                      hip_gh_gathers=6 if buffered else 0, hip_gh_refusals=0)
+                      hip_gh_gathers=6 if buffered else 0, hip_gh_refusals=0, hip_loc_refusals=0,
+                      hip_loc_fills=6 if locations else 0, hip_loc_hits=18 if locations else 0)
         before = {key: 10 for key in deltas}
         after.update({key: before[key] + count for key, count in deltas.items()})
         item["memory"]["hip_engine_memory_report"] = after
-        item["memory"]["hip_timed_conv"] = suite._conv_delta(selected, before, after, 6)
+        item["memory"]["hip_timed_conv"] = suite._conv_delta(selected, before, after, 6, "fp64")
 
     def compare():
         return suite.compare_reports(hip_report, other, compare_hip_conv=True)
@@ -883,7 +1019,9 @@ def test_conv_comparison_verifies_each_launch_and_gradient_buffer(hip_report, mo
                                    (after, "hip_conv_ops", 0), (after, "hip_conv_recv_generic", 11),
                                    (after, "rtc_conv_fwd_launches", 9), (after, "rtc_conv_recv_fallbacks", 1),
                                    (after, "hip_gh_refusals", 11), (after, "hip_gh_gathers", 11),
-                                   (after, "conv_gh_edge", 0 if buffered else 12)):
+                                   (after, "hip_loc_refusals", 11), (after, "hip_loc_fills", 15),
+                                   (after, "hip_loc_hits", 27), (after, "conv_spline_loc", 40),
+                                   (after, "hip_loc_budget", 1), (after, "conv_gh_edge", 0 if buffered else 12)):
         previous = mapping[field]
         mapping[field] = change
         assert compare()["status"] == "incomparable", field
@@ -892,10 +1030,16 @@ def test_conv_comparison_verifies_each_launch_and_gradient_buffer(hip_report, mo
     for field in ("rtc_conv_fwd_launches", "hip_conv_recv_generic", "rtc_conv_recv_launches"):
         if deltas[field]:
             with pytest.raises(ValueError, match="convolution count"):
-                suite._conv_delta(mode, before, {**after, field: before[field]}, 6)
+                suite._conv_delta(mode, before, {**after, field: before[field]}, 6, "fp64")
+    if locations:
+        for field, value in (("n_edges", 17), ("conv_spline_loc", 0), ("hip_loc_budget", None)):
+            with pytest.raises(ValueError, match="spline locations"):
+                suite._conv_delta(mode, before, {**after, field: value}, 6, "fp64")
+        for_fp32 = suite._conv_delta(mode, before, {**after, "conv_spline_loc": 192}, 6, "fp32")
+        assert for_fp32["location_bytes"] == 192
     if mode == "unsplit":
         with pytest.raises(ValueError, match="parts"):
-            suite._conv_delta(mode, before, {**after, "hip_conv_recv_parts": 3}, 6)
+            suite._conv_delta(mode, before, {**after, "hip_conv_recv_parts": 3}, 6, "fp64")
 
 
 def test_linear_comparison_checks_dispatch_and_controls(hip_report):
@@ -940,3 +1084,54 @@ def test_linear_comparison_checks_dispatch_and_controls(hip_report):
     assert suite._linear_delta(64, before, forward, 6, False)["counts"]["hip_linear_backward"] == 0
     with pytest.raises(ValueError, match="dispatch"):
         suite._linear_delta(0, before, {**after, "hip_linear_requested": 0, "hip_linear_rows": 0}, 6, True)
+
+
+@pytest.mark.parametrize("replay", [None, "staged"])
+def test_reduction_comparison_verifies_launches_and_replay(hip_report, replay):
+    from bench import hip_reductions as hr
+
+    candidate = deepcopy(hip_report)
+    for report, mode in ((hip_report, "fold-off"), (candidate, "fold-on")):
+        item, = report["results"]
+        item["case"]["scope"] = "resident"
+        item["case_id"] = suite.case_id(item["case"])
+        report["expected_case_ids"] = [item["case_id"]]
+        item.update(atoms=8, systems=1)
+        item["accuracy"]["repeat_bitwise_equal"] = True
+        runtime = item["provenance"]["runtime"]
+        env = runtime["hip_switches"] = hr.switches(mode, replay)
+        memory = item["memory"]
+        launches = {"zero_multi": 1, "seed": int(mode == "fold-off"), "sys_energy": int(mode == "fold-off")}
+        before = {"hip_reduction/" + k: 0 for k in launches}
+        after = {**before, "tile_rows_active": 0}
+        if replay:
+            env["TM_BENCH_HIP_REPLAY"] = replay
+            memory["hip_timed_replay"] = dict(replays=6, direct_replays=0, staging_bytes=1024, staging_bytes_avoided=0)
+            for k, v in launches.items():
+                before["hip_graph_reduction/" + k] = after["hip_graph_reduction/" + k] = v
+        else:
+            after.update({"hip_reduction/" + k: 6 * v for k, v in launches.items()})
+        memory["hip_engine_memory_report"] = after
+        memory["hip_timed_reductions"] = hr.timed(mode, before, after, 6, replay, 8, 1)
+
+    def compare():
+        return suite.compare_reports(hip_report, candidate, compare_hip_reductions=True)
+
+    assert suite.compare_reports(hip_report, candidate)["status"] == "incomparable"
+    assert compare()["status"] == "pass"
+    assert compare()["comparisons"][0]["candidate_reductions"]["kernels_per_call"] == {"zero_multi": 1}
+    assert suite.compare_reports(hip_report, hip_report, compare_hip_reductions=True)["status"] == "incomparable"
+    with pytest.raises(ValueError, match="one HIP policy"):
+        suite.compare_reports(hip_report, candidate, compare_hip_reductions=True, compare_hip_linear=True)
+    item["timing"]["median_seconds"] = 1.031
+    assert compare()["status"] == "fail"
+    for mapping, key, bad in ((runtime, "hip_extension_sha256", "changed"), (env, "TM_TAIL_FOLD", "0"),
+                              (item["accuracy"], "repeat_bitwise_equal", False),
+                              (memory["hip_timed_reductions"], "calls", 7), (after, "hip_reduction/seed", 6)):
+        orig = mapping[key]
+        mapping[key] = bad
+        assert compare()["status"] == "incomparable"
+        mapping[key] = orig
+    if replay:
+        memory["hip_timed_replay"]["replays"] -= 1
+        assert compare()["status"] == "incomparable"

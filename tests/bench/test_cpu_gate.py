@@ -334,3 +334,28 @@ def test_allowed_cpus_counts_the_union_over_threads():
     if not hasattr(suite.os, "sched_getaffinity"):
         pytest.skip("needs sched_getaffinity")
     assert suite._allowed_cpus() >= len(suite.os.sched_getaffinity(0))
+
+
+@pytest.mark.parametrize("device", ["hip", "hip:1"])
+@pytest.mark.parametrize("foreign,expected", [(0.1, True), (2., False), (None, False)])
+def test_hip_controlled_requires_observed_host_conditions(monkeypatch, device, foreign, expected):
+    monkeypatch.setattr(suite.sys, "platform", "linux")
+    monkeypatch.setattr(suite, "_allowed_cpus", lambda: 1)
+    monkeypatch.setattr(suite.os, "cpu_count", lambda: 32)
+    # A quiet preflight. During timing, one core belongs to this worker.
+    busy = None if foreign is None else 2.0 + foreign
+    snapshots = iter(((0., 1., 0.), (.5, 1., 0.), (1., 1., 0.), (2., busy, 1.)))
+    monkeypatch.setattr(suite._EnvironmentWatch, "_snapshot", staticmethod(lambda: next(snapshots)))
+    monkeypatch.setattr(suite.time, "sleep", lambda _: None)
+    report = suite._EnvironmentWatch({"device": device, "threads": 1}).finish()
+    assert report["scope"] == "host CPU affinity and node CPU load"
+    assert report["checked"] is (foreign is not None)
+    assert report["controlled"] is expected
+    assert suite._report_controlled([{"status": "success", "environment_check": report}]) is expected
+    if foreign == 2.:
+        assert "node busy during the timed calls" in report["warnings"][0]
+
+
+def test_hip_controlled_no_observation_off_linux(monkeypatch):
+    monkeypatch.setattr(suite.sys, "platform", "darwin")
+    assert suite._EnvironmentWatch({"device": "hip:0", "threads": 1}).finish() is None

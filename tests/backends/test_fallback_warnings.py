@@ -40,6 +40,32 @@ def test_spline_budget_fallback_warns_once_and_stays_correct(case):
     assert np.abs(res["forces"] - exact["forces"]).max() < 1e-9 * max(1.0, np.abs(exact["forces"]).max())
 
 
+@pytest.mark.parametrize("precision", ["fp32", "fp64"])
+def test_radial_memory_tracks_preparation_and_fallback(case, precision):
+    prog, oracle = case
+    model = load(prog, precision=precision)
+    engine = model.engine
+    assert engine.memory_report()["spline_tables"] == 0
+    assert not any(k.startswith("radial ") for k in engine.memory_report())
+
+    engine_on_oracle_graph(model, oracle, version=1)
+    report = engine.memory_report()
+    rows = {k: v for k, v in report.items() if k.startswith("radial ")}
+    assert rows and all(k.endswith(" cubic") and v > 0 for k, v in rows.items())
+    assert report["spline_tables"] == sum(rows.values()) == sum(engine._table_bytes())
+    engine.release_workspace()
+    assert engine.memory_report()["spline_tables"] == sum(rows.values())
+
+    engine.set_options(True, model.spline_tol, 1)
+    with pytest.warns(TurboMACEWarning, match="exact radial MLP"):
+        engine_on_oracle_graph(model, oracle, version=2)
+    fallback = engine.memory_report()
+    assert fallback["spline_tables"] == 0
+    assert {k: v for k, v in fallback.items() if k.startswith("radial ")} == {
+        k.replace(" cubic", " exact"): 0 for k in rows
+    }
+
+
 def test_packed_spline_table_refusal_warns_once(case):
     """fp64 CPU: a spline_tol below the float floor of the packed table's C and D planes rebuilds the table in
     double (slower) with a notice; the default tolerance keeps the packed table silently (test_normal_run_is_silent)."""

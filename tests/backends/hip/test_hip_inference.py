@@ -165,6 +165,59 @@ def test_generated_convolution_modes(hip_native, variant_cases, monkeypatch, tmp
 
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
+@pytest.mark.parametrize("radial", ["spline", "exact"])
+def test_generated_convolution_locations(hip_native, variant_cases, monkeypatch, tmp_path, precision, radial):
+    from support.helpers import sample_structures
+    from turbomace import load, next_graph_version
+    from turbomace.neighbors import build_graph
+
+    if not os.environ.get("TM_HIP_RTC_LIBRARY"):
+        pytest.skip("set an absolute TM_HIP_RTC_LIBRARY for generated convolution")
+    program, _ = variant_cases("residual")[0]
+    monkeypatch.setenv("TM_HIP_RTC_CACHE", str(tmp_path / "cache"))
+    monkeypatch.setenv("TM_JIT", "1")
+    monkeypatch.setenv("TM_HIP_RTC_CONV_FWD", "1")
+    monkeypatch.setenv("TM_HIP_RTC_CONV_RECV", "1")
+    monkeypatch.setenv("TM_HIP_CONV_GHBUF", "0")
+    reference = []
+    for mode in ("direct", "cached", "pressure"):
+        monkeypatch.setenv("TM_HIP_CONV_LOC", "0" if mode == "direct" else "1")
+        monkeypatch.setenv("TM_HIP_CONV_LOC_BYTES", "1" if mode == "pressure" else str(1 << 20))
+        model = load(program, device="hip", precision=precision, radial=radial)
+        cutoff = model.r_max
+        atoms = sample_structures()[-1]
+        atoms.positions[1] = [cutoff, 0., 0.]
+        graph, _, _ = build_graph([atoms], cutoff + .25, model.species_of)
+        graph.version = next_graph_version()
+        for i, distance in enumerate((cutoff - .1, np.nextafter(cutoff, 0.), cutoff,
+                                      np.nextafter(cutoff, np.inf), cutoff - .2)):
+            graph.positions[1, 0] = distance
+            before = model.engine.memory_report()
+            actual = model.compute_graph(graph, node_energy=True)
+            stats = model.engine.memory_report()
+            repeat = model.compute_graph(graph, node_energy=True)
+            if mode == "direct":
+                reference.append(actual)
+            for key, values in actual.items():
+                np.testing.assert_array_equal(values, repeat[key])
+                tolerance = 1e-9 if precision == "fp64" else 2e-5
+                np.testing.assert_allclose(values, reference[i][key], rtol=tolerance, atol=tolerance)
+            assert stats["rtc_conv_fwd_fallbacks"] == stats["rtc_conv_recv_fallbacks"] == 0
+            fills = stats["hip_loc_fills"] - before["hip_loc_fills"]
+            hits = stats["hip_loc_hits"] - before["hip_loc_hits"]
+            if mode == "cached" and radial == "spline":
+                assert fills == 1 and hits == 2 * stats["hip_conv_ops"] - 1
+                assert stats["conv_spline_loc"] == len(graph.sender) * (12 if precision == "fp32" else 20)
+                assert stats["hip_loc_refusals"] == 0
+            else:
+                assert not (fills or hits or stats["conv_spline_loc"])
+                if mode != "direct":
+                    assert stats["hip_loc_refusals"] > before["hip_loc_refusals"]
+        model.engine.release_workspace()
+        assert model.engine.memory_report()["conv_spline_loc"] == 0
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
 @pytest.mark.parametrize("variant,radial", [("residual", "spline"), ("residual", "exact"), ("att", "exact")])
 def test_buffered_convolution_gradients(hip_native, variant_cases, monkeypatch, tmp_path,
                                         precision, variant, radial):
@@ -369,17 +422,19 @@ def test_all_variants_against_cpu_and_oracle(hip_native, variant_cases, precisio
                 model = load(program, device="hip", radial=radial, precision=precision)
                 cpu = load(program, radial=radial)
             actual = engine_on_oracle_graph(model, oracle, version=19)
+            stats = model.engine.memory_report()
+            tables = {k: v for k, v in stats.items() if k.startswith("radial ")}
+            assert tables and all(k.endswith(" exact") == (radial == "exact") for k in tables)
+            assert stats["spline_tables"] == sum(tables.values())
+            assert (stats["spline_tables"] > 0) == (radial == "spline")
             if os.environ.get("TM_HIP_RTC_CONV_FWD") == "1":
-                stats = model.engine.memory_report()
                 assert stats["rtc_conv_fwd_launches"] > 0 and stats["rtc_conv_fwd_fallbacks"] == 0
                 assert stats["hip_conv_fwd_generic"] == 0
             if os.environ.get("TM_HIP_RTC_CONV_RECV") == "1":
-                stats = model.engine.memory_report()
                 assert stats["rtc_conv_recv_launches"] + stats["rtc_conv_buffer_launches"] > 0
                 assert stats["rtc_conv_recv_fallbacks"] == stats["rtc_conv_buffer_fallbacks"] == 0
                 assert stats["hip_conv_recv_generic"] == 0
             if os.environ.get("TM_HIP_RTC_SYMCON") == "1":
-                stats = model.engine.memory_report()
                 assert stats["rtc_symcon_launches"] > 0 and stats["rtc_symcon_fallbacks"] == 0
             if radial == "spline":
                 assert_spline_tables_used(model)
@@ -805,3 +860,37 @@ def test_device_graph_prepared_shift_widths(hip_native, variant_cases, precision
     report = model.engine.memory_report()
     assert report["hip_device_graph_builds"] == report["hip_device_graph_verified"] == 8
     assert report["hip_device_graph_rejected"] == report["hip_host_graph_builds"] == 0
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+@pytest.mark.parametrize("radial", ["exact", "spline"])
+def test_hip_reduction_shapes(hip_native, precision, radial):
+    """Include a self-image row spanning several waves and the entire ZBL block."""
+    from ase import Atoms
+    from bench import suite
+    from turbomace import load
+    from turbomace.neighbors import build_graph
+
+    program, _, _ = suite._model({"model": {"kind": "synthetic", "variant": "density_zbl", "seed": 0}})
+    cpu = load(program, precision=precision, radial=radial)
+    gpu = load(program, device="hip", precision=precision, radial=radial)
+    isolated = Atoms("C", positions=[[0., 0., 0.]], cell=np.eye(3) * 12, pbc=True)
+    dense = Atoms("C", positions=[[0., 0., 0.]], cell=np.eye(3) * 1.30, pbc=True)
+    pair = Atoms("CO", positions=[[0., 0., 0.], [1.15, .1, .05]], cell=np.eye(3) * 8, pbc=True)
+    graph, _, _ = build_graph([dense], cpu.r_max, cpu.species_of)
+    assert len(graph.sender) > 128
+    empty = gpu.compute([], node_energy=True, stress=True)
+    assert empty["energy"].shape == empty["node_energy"].shape == (0,)
+    assert empty["forces"].shape == (0, 3) and empty["stress"].shape == (0, 3, 3)
+    tol = 1e-9 if precision == "fp64" else 2e-5
+    for frames in ([isolated], [dense], [isolated, dense, pair], [pair]):
+        expected = cpu.compute(frames, node_energy=True, stress=True)
+        result = gpu.compute(frames, node_energy=True, stress=True)
+        repeat = gpu.compute(frames, node_energy=True, stress=True)
+        assert result.keys() == expected.keys() == repeat.keys()
+        for field in expected:
+            np.testing.assert_allclose(result[field], expected[field], atol=tol, rtol=tol)
+            np.testing.assert_array_equal(result[field], repeat[field])
+        np.testing.assert_allclose(result["forces"].sum(axis=0), 0, atol=tol)
+    stats = gpu.engine.memory_report()
+    assert sum(stats["hip_reduction/" + k] for k in ("zbl_block", "zbl_warp", "density_zbl_fwd")) > 0

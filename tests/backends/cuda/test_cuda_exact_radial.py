@@ -252,7 +252,10 @@ def test_cuda_tiled_exact_to_spline_releases_weights(precision, variant_cases):
     tm = load(prog, device="cuda", precision=precision, radial="exact")
     tm.engine.tile_rows = 4
     engine_on_oracle_graph(tm, o, version=1)
-    exact_workspace = tm.engine.memory_report()["op_workspaces"]
+    exact = tm.engine.memory_report()
+    assert exact["spline_tables"] == 0
+    assert any(k.startswith("radial ") and k.endswith(" exact") for k in exact)
+    exact_workspace = exact["op_workspaces"]
     assert exact_workspace > 0
 
     tm.engine.set_options(True, tm.spline_tol, 1 << 30)
@@ -260,7 +263,11 @@ def test_cuda_tiled_exact_to_spline_releases_weights(precision, variant_cases):
     fresh = load(prog, device="cuda", precision=precision)
     fresh.engine.tile_rows = 4
     expected = engine_on_oracle_graph(fresh, o, version=2)
-    workspace = tm.engine.memory_report()["op_workspaces"]
+    report = tm.engine.memory_report()
+    rows = {k: v for k, v in report.items() if k.startswith("radial ")}
+    assert rows and all(not k.endswith(" exact") and v > 0 for k, v in rows.items())
+    assert report["spline_tables"] == sum(rows.values()) == fresh.engine.memory_report()["spline_tables"]
+    workspace = report["op_workspaces"]
     assert workspace == fresh.engine.memory_report()["op_workspaces"]
     assert workspace < exact_workspace
     tol = 1e-12 if precision == "fp64" else 1e-5

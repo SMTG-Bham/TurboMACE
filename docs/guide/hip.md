@@ -474,6 +474,59 @@ For a first check, run
 Use `python -m bench.hip_simulation --help` to time full runs and compare the
 returned energies, forces and available stresses with CPU fp64 evaluations.
 
+### Measure neighbour rebuild overlap
+
+The benchmark has an experimental second list for resident MD and
+relaxation (#268). It leaves the production drivers unchanged. Compare
+three modes with the same model, device, skin, cells, CPU affinity and
+sample counts on an idle card.
+
+* `sync` builds a list on demand and times the force calls.
+* `serial` builds one spare on the caller stream after a warm force call.
+* `overlap` starts the same search on a second stream. A readiness event
+  orders it after the current positions and cell. The integrator waits
+  for the search to finish before it can write either array again.
+
+All three modes use eager execution with one status check per MD step.
+They disable integrator and engine graph replay and keep ordinary edge
+lists. The spare owns its search workspace and a new list version. It
+never prepares the engine's graph until the driver requests a rebuild.
+A change of batch or topology discards it. The full strain-aware skin
+bound, including any change in the cell, must still pass strictly at
+handover. Otherwise the driver builds a fresh list at the current
+geometry. Failure to allocate the spare disables prefetch for the rest
+of that run. Other runtime failures propagate. The trial skips empty
+batches and large searches that could release engine buffers.
+
+```bash
+python -m pytest -m hip -rs tests/bench/test_hip_rebuild.py
+for mode in sync serial overlap
+do
+    python -m bench.hip_simulation --device 0 --model MODEL.tmace \
+        --system MgO --atoms 64 --batch 2 --policy npt --skin .055 \
+        --steps 32 --samples 5 --rebuild-mode "$mode" --output "rebuild-$mode.json"
+done
+```
+
+Use `--prefetch-after N` on both prefetch runs to start the search on
+the Nth warm evaluation of each graph. Starting too early can make
+the spare stale by the time it is needed. Starting too late can miss
+the rebuild. Inspect `rebuilds_including_cold` for the number built,
+adopted, rejected and unused. Add `--require-prefetch` to those two
+commands to fail if any run never uses a spare or hits an allocation
+failure. Repeat for fixed-cell MD and for `cell_fire` or `cell_lbfgs`.
+
+Check the final-frame CPU errors and the per-run state hashes. Serial
+and overlap must produce the same final state for the same inputs and
+admission decisions. The on-demand run can visit different list orders.
+Compare the full-run median, atom-steps/s, peak device and PyTorch
+memory, retained spare bytes and peak RSS. Treat `stream_ms.concurrent_window`
+as the intersection of the search and evaluation event intervals. It
+can include idle time. Confirm actual kernel overlap with a device
+profile. Use the on-demand run for the end-to-end comparison and the
+serial trial to isolate the scheduling effect. Report regressions above
+3% and keep this experiment out of production pending AMD measurements.
+
 ### Compare eager and captured integration
 
 The default on ROCm is one host synchronisation per MD step. Use
@@ -682,6 +735,23 @@ graph, while `-1` follows the memory estimate or uses tiles with lazy lists.
 The exact radial MLP still materialises graph-sized weights and uses full
 geometry, even when harmonics are tiled. Check `engine.geometry_tiled` and the
 `harmonics_tiled` and `radial_exact_planned` fields of `memory_report()`.
+
+For exact evaluation, `radial_graph_weights` and
+`radial_graph_derivatives` give the retained capacities in bytes. They
+already count towards `op_workspaces`. Both `radial_view_weights` and
+`radial_view_derivatives` remain zero on HIP. The `radial_exact_held`
+total includes all four and the shared `radial_exact_scratch`. Keep these
+overlapping counters separate when interpreting peaks.
+
+Estimate the two graph-sized buffers before allocating a device. The CPU
+command builds the same bulk graphs as `bench.hip`. It counts two scalars
+per directed edge per output column across the radial operators. The
+estimate excludes activations, scratch, skin edges, allocator rounding and
+other model or graph buffers.
+
+```bash
+python -m bench.hip_radial --estimate model.tmace --repeats 1 2 4 8 --output sizes.json
+```
 
 With tiled geometry, `node_virial = 0` replaces the 72-byte per-atom virial
 with tile and system sums for batches of up to 64 systems. The summation

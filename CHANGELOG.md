@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Add an opt-in, byte-limited HIPRTC spline lookup cache shared by the
+  convolution forward and receiver passes. Compare it with direct lookup
+  using `bench.hip --conv locations --radials spline` and verify the number
+  of fills, reuses and bytes held (#238).
+
+- Compare HIP energy, ZBL, force and virial reduction schedules in
+  eager and replayed inference. Count the selected kernel launches and
+  verify the requested path before comparing timings (#227, #241).
+  Collect Linux host affinity and CPU load on HIP runs so the documented
+  `--require-controlled` gate can evaluate the host conditions (#203).
+
 - Check the selected AMD device against a compiled HIP kernel before loading
   an engine or a GPU dispersion context. Verify CPU import isolation and both
   LAMMPS libraries from a fresh Linux wheel installation (#204).
@@ -9,6 +20,10 @@
 - Add optional AMD small-row linear kernels and a benchmark comparing their timing and dispatch with hipBLAS. The separate HIP event profile now records GEMM shapes and bias launches (#212, #223).
 
 - Add opt-in HIPRTC convolution and per-edge gradient storage with a memory limit. Compare generic, generated, partitioned and buffered paths with `bench.hip --conv`. AMD execution and performance qualification are pending. (#224, #225, #237, #240)
+
+- Report graph and view capacities for exact radial weights and derivatives
+  on CUDA and HIP. Estimate HIP buffer sizes on CPU and compare matched
+  exact and cubic calls with separate final-layer timings (#248).
 
 - Add opt-in HIPRTC symmetric contractions with bounded DFS partitions, optional two-node coefficient reuse and checks for the kernels actually used during a benchmark. AMD device qualification is pending (#226, #239).
 
@@ -48,6 +63,10 @@
 - Add opt-in batched MD and relaxation on one ROCm device with
   `TM_HIP_SIMULATION=1`. Use device neighbour lists and tensor integration,
   and fence the HIP stream before retrying an allocation (#256, #257).
+
+- Add a benchmark-only HIP neighbour-list prefetch trial for MD and
+  relaxation. Compare on-demand rebuilds with serial and second-stream
+  searches, including rejected lists and retained memory (#268).
 
 - Add experimental ROCm torch-sim forward evaluation with compact device image lists, live feature updates and skin reuse. Set `TM_HIP_TORCHSIM=1` to opt in (#255).
 
@@ -233,6 +252,9 @@
 - Keep MACE-POLAR field coefficients in double precision in the reference
   executor when PyTorch defaults to float32. Add a precision check for
   compressed cells and document fp32 force and stress errors (#1119).
+  Include fp64 controls and reject a spline check when the engine falls back
+  to exact evaluation. Report each radial method and coefficient size on
+  CPU, CUDA and HIP alongside the existing Metal diagnostics.
 
 - Document the height dependence of polar slab energies and how to compare slabs at a common
   origin. The trained-model tests check the effect against mace-torch and the
