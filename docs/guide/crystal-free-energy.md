@@ -33,6 +33,8 @@ Both integrations use multiples of `sample_interval` steps at or after `discard`
 
 The result also holds the parts of the total: `harmonic`, `anharmonic` and `quantum.delta_f`, all in eV per supercell. `error` combines the sampling errors of the two integrations. Check bead count, quadrature, timestep and supercell size separately. Reuse a run directory to resume the same calculation. Use a separate directory for each phase and convergence setting. Each result describes one labelled basin, so include relevant degeneracies when comparing phases. For the method, see [Crystal free-energy method](https://pmc.ncbi.nlm.nih.gov/articles/PMC8832981/).
 
+Before sampling, check whether the relaxed structure still belongs to the intended phase. The [benzene I and II reference checks](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/benzene-references-2026-12-26.md) show how a change of potential can alter the space group or produce an unstable mode even at a small residual force.
+
 ## Isotropic Gibbs free energy from a volume grid
 
 The Gibbs free energy adds the pressure–volume term and lets the volume fluctuate. `crystal_gibbs_free_energy` runs the fixed-volume calculation at each volume of a grid and integrates over volume. Scale one cell isotropically to each volume, then relax the internal coordinates at fixed cell. Here `volume-grid.extxyz` contains the relaxed cells in increasing volume order, all with the same atoms in the same order. This continues the first example.
