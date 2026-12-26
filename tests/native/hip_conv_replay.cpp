@@ -95,6 +95,38 @@ void check_boundaries(Spline sp) {
   }
 }
 
+#if !TEST_LOCATIONS
+// Compare the generated reverse pass with the original per-edge input
+// derivatives summed by sender. Include an empty row, an incomplete final
+// pair of receivers, opposite odd harmonics and an exact cutoff image.
+void check_reverse(Spline sp, const std::vector<fp>& x) {
+  long long offsets[] = {0,0,3,6};
+  int snd[] = {2,2,2,1,1,1}, element[] = {0,0,1}, tables[] = {0,1,1,3};
+  double r[] = {.5,2.25,32.,.5,2.25,32.};
+  sp.pair_table = tables;
+  RowRange rows{offsets,offsets+1};
+  std::vector<fp> go(N*3*C), y(6*Y), gy(6*Y,.125), gr(6,-.25), gh(N*3*C,.25), edge(6*3*C);
+  for (int j=0; j<N*3*C; ++j) go[j] = fp(j%7-3)/8;
+  for (int i=0; i<6; ++i) {
+    y[Y*i] = .25;
+    y[Y*i+1] = fp(i%3+1)*(i<3 ? .125 : -.125);
+  }
+  auto ry=gy, rr=gr, rh=gh;
+  launch(N,[&] {
+    run_buffered(N,N,sp,Weights{},rows,snd,element,element,r,y.data(),1,x.data(),
+                 go.data(),ry.data(),rr.data(),edge.data());
+  },64);
+  for (int e=0; e<6; ++e)
+    for (int j=0; j<3*C; ++j) rh[snd[e]*3*C+j] += edge[e*3*C+j];
+  launch((N+1)/2,[&] {
+    run_reverse(N,N,sp,Weights{},rows,snd,element,element,r,y.data(),1,x.data(),
+                go.data(),gy.data(),gr.data(),gh.data());
+  },64);
+  assert(ry==gy && rr==gr && rh==gh);
+  assert(std::any_of(gh.begin(),gh.end(),[](fp v){return v!=.25;}));
+}
+#endif
+
 int main() {
   std::vector<fp> table(4*64*W*4), weight(E*W), x(NH*3*C), y(E*Y);
   auto fill = [](auto& v, int mod) {
@@ -134,6 +166,9 @@ int main() {
         planes[4*q*W+2*col+(k/2)*2*W+k%2] = table[4*(q*W+col)+k];
       sp.table = planes.data();
     }
+#if !TEST_LOCATIONS
+    if (!materialised) check_reverse(sp,x);
+#endif
     const double* r = distance;
 #if TEST_LOCATIONS
     int q[E];
