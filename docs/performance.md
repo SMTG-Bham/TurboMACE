@@ -989,4 +989,6 @@ For displacements include graph searches and unpacking. For constrained relaxati
 
 For CUDA device builds, compare element additions with and without `TM_TABLE_INCR=0`. The profile reports how many pair tables were copied. Include both buffers in peak VRAM measurements.
 
+For MACE-OMAT-0 medium, run `python -m bench.cuda_spline_tables grow "$TM_OMAT_TMACE" --verify-growth --sets 8 12 --add 3 --repeats 4 --output growth.json` on an idle CUDA device. This compares the same final element set across incremental preparation, a forced rebuild and a fresh engine. It checks logical coefficients and deterministic outputs separately before timing. Both growth paths search the grid from scratch. Inspect the reuse count even when the timing comparison passes.
+
 Compare CUDA table choices with `TM_CUDA_QUINTIC=0`, `=1` and the default. Use the same element sequence, report time spent on both searches and include the materialised per-edge weights in peak memory. Check `TM_DEBUG=1` for the selected polynomial and coefficient bytes.
