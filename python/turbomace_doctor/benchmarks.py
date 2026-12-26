@@ -45,6 +45,7 @@ BENCHMARKS: Dict[str, Benchmark] = {
     "crystal-strain": Benchmark("bench.crystal_strain", SPEED, "prepared strain scans and full-graph evaluation", needs="CUDA and Symmetrix"),
     "crystal-updates": Benchmark("bench.crystal_updates", SPEED, "fixed-background local updates", needs="CUDA"),
     "batched": Benchmark("bench.compare_batched", SPEED, "batching: mace-torch through torch-sim against TurboMACE over cell and batch sizes", needs="mace-torch, torch-sim"),
+    "bond-md": Benchmark("bench.bond_md", SPEED, "rigid water and acetamide with fixed bond lengths", needs="CPU or CUDA"),
     "md": Benchmark("bench.compare_md", SPEED, "MD: turbomace.md against torch-sim and ASE",
                     (("--sweep", "bench.sweep_md", "speed against structure size"),), needs="torch-sim, mace-torch for its rows"),
     "relax": Benchmark("bench.compare_relax", SPEED, "relaxation: turbomace.relax against torch-sim's optimize",
