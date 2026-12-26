@@ -16,7 +16,7 @@ class _SimulationConfig:
 
     _run_options = frozenset()
     # Finite-displacement workflows submit host arrays through compute(). The
-    # resident MD/relaxation drivers must remain gated until their HIP paths exist.
+    # MD and relaxation drivers instead need the resident ROCm tensor API.
     _hip_host_compute = False
 
     def _configure(self, model, options):
@@ -77,8 +77,11 @@ class _SimulationConfig:
                     model = resolve_potential(model, type(self).__name__,
                                               needs=("compute_torch", "_batched_evaluator"), **load)
             if getattr(model, "is_hip", False) and not self._hip_host_compute:
-                raise NotImplementedError("HIP MD/relaxation drivers are not implemented; use the ASE "
-                                          "calculator for host-driven simulations")
+                from ._hip_sim import require_opt_in
+
+                require_opt_in("TM_HIP_SIMULATION", "HIP MD/relaxation")
+                if self.domains is not None:
+                    raise NotImplementedError("HIP simulation needs a single device without domains")
             object.__setattr__(self, "_resolved_model", model)
         return self._resolved_model
 
@@ -117,11 +120,18 @@ def sync_interval(var, defaults, kind):
     return defaults.get(kind, 1)
 
 
+def driver_kind(tm, device):
+    """The backend owning the device allocator, independent of the PyTorch spelling."""
+    if getattr(tm, "is_hip", False):
+        return "hip"
+    return "cuda" if device.type == "cuda" else "cpu"
+
+
 def state_device(tm, unsupported=None, atoms=None, min_atoms=0):
     """``(device, real dtype)`` of a single-device driver's packed state (positions, velocities, forces, cells and the
     optimiser or thermostat state).
 
-    CUDA models keep float64 state on their device; CPU models float64 state on the CPU. Metal models can keep
+    CUDA and HIP models keep float64 state on their device; CPU models float64 state on the CPU. Metal models can keep
     float32 state on ``mps``, where ``compute_torch`` reads and writes it in place (Apple GPUs have no float64), so a
     step makes no host round trip beyond the drivers' neighbour-list and finiteness checks and the log rows.
     ``unsupported``: why this run cannot keep its state on ``mps`` (``None`` when it can); it then keeps float64 state
@@ -131,6 +141,10 @@ def state_device(tm, unsupported=None, atoms=None, min_atoms=0):
     is kept. ``TM_METAL_STATE``: ``auto`` (default, as above), ``mps`` (the device state at any size; raises
     ``NotImplementedError`` with the reason for a run it does not cover) or ``cpu`` (always the host state).
     """
+    if getattr(tm, "is_hip", False):
+        from ._hip_sim import simulation_device
+
+        return simulation_device(tm, torch, "MD/relaxation"), torch.float64
     if getattr(tm, "is_cuda", False):
         return torch.device(tm.device), torch.float64
     if getattr(tm, "is_metal", False):

@@ -75,7 +75,7 @@ class _Graphed:
             return self.fn(*args, **kwargs)
         tensors = [a for a in args if isinstance(a, torch.Tensor)]
         if (not _ENABLED or not tensors or not tensors[0].is_cuda or any(t.requires_grad for t in tensors)
-                or torch.cuda.is_current_stream_capturing()):
+                or torch.version.hip is not None or torch.cuda.is_current_stream_capturing()):
             return self.fn(*args)
         key = tuple((tuple(a.shape), a.stride(), a.dtype, a.device) if isinstance(a, torch.Tensor) else a
                     for a in args) + (threading.get_ident(),)
@@ -141,7 +141,7 @@ def bucket(n: int, steps: int = 8) -> int:
 def padding_on(t: torch.Tensor) -> bool:
     """Whether to pad a call on ``t`` to :func:`bucket` sizes: only when it would be replayed as a CUDA graph
     (``TM_PY_GRAPH_PAD=0`` turns the padding off, A/B)."""
-    return _ENABLED and _PAD and t.is_cuda
+    return _ENABLED and _PAD and t.is_cuda and torch.version.hip is None
 
 
 _PAD = not os.environ.get("TM_PY_GRAPH_PAD", "").strip().startswith("0")

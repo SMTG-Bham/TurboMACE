@@ -17,7 +17,7 @@ driver = importlib.import_module("turbomace.md.driver")
 @pytest.fixture
 def injected_oom(monkeypatch):
     # The model remains on the CPU; only the error classification uses the CUDA recovery path.
-    monkeypatch.setattr(driver, "_is_cuda_oom", lambda kind, exc: isinstance(exc, torch.cuda.OutOfMemoryError))
+    monkeypatch.setattr(driver, "_is_device_oom", lambda kind, exc: isinstance(exc, torch.cuda.OutOfMemoryError))
 
     def inject(model, at_call, repeat=False):
         original = model.compute_torch

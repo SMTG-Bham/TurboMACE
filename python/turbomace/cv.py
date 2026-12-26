@@ -85,8 +85,8 @@ class _Images:
             basis = minkowski_reduce(complete, pbc=axes)[1]
             transforms[i, : len(active)] = basis[axes]
         self.transform = torch.as_tensor(transforms, device=cells.device, dtype=torch.float64)
-        self.rank = torch.as_tensor(mask.sum(1).astype(np.int32), device=cells.device)
-        self.cuda = cells.device.type == "cuda"
+        self.cuda = cells.device.type == "cuda" and torch.version.hip is None
+        self.rank = torch.as_tensor(mask.sum(1).astype(np.int32), device=cells.device if self.cuda else "cpu")
         self.image = _core._cuda_cv_images if self.cuda else _core._cv_images
 
     def __call__(self, d, cells):
@@ -94,7 +94,7 @@ class _Images:
         # search remains valid even when a barostat subsequently shears this basis.
         lattice = self.transform @ cells.double()
         delta = d.to(torch.float64).contiguous()
-        output = torch.empty_like(delta)
+        output = torch.empty_like(delta, device=delta.device if self.cuda else "cpu")
         if self.cuda:
             with torch.cuda.device(d.device):
                 self.image(
@@ -107,8 +107,9 @@ class _Images:
                     torch.cuda.current_stream(d.device).cuda_stream,
                 )
         else:
-            self.image(delta.detach().numpy(), lattice.detach().numpy(), self.rank.numpy(), output.numpy())
-        return output.to(d.dtype)
+            # ROCm uses the same exact host search on the selected CV vectors.
+            self.image(delta.detach().cpu().numpy(), lattice.detach().cpu().numpy(), self.rank.numpy(), output.numpy())
+        return output.to(device=d.device, dtype=d.dtype)
 
 
 class _Batch:
@@ -354,15 +355,16 @@ class CellLength(CollectiveVariable):
 
 def _quaternion_rotation(cov, kernel):
     matrix = cov.double().contiguous()
-    result = torch.empty_like(matrix)
-    if matrix.is_cuda:
+    cuda = matrix.is_cuda and torch.version.hip is None
+    result = torch.empty_like(matrix, device=matrix.device if cuda else "cpu")
+    if cuda:
         with torch.cuda.device(matrix.device):
             kernel(
                 len(matrix), matrix.data_ptr(), result.data_ptr(), torch.cuda.current_stream(matrix.device).cuda_stream
             )
     else:
-        kernel(matrix.detach().numpy(), result.numpy())
-    return result.to(cov.dtype)
+        kernel(matrix.detach().cpu().numpy(), result.numpy())
+    return result.to(device=cov.device, dtype=cov.dtype)
 
 
 @dataclass
@@ -386,7 +388,7 @@ class RMSD(CollectiveVariable):
             cells.new_tensor(w)[None, :, None],
             cells.new_tensor(ref - w @ ref),
             16 * torch.finfo(cells.dtype).eps * np.linalg.norm(ref - w @ ref, axis=1).max(),
-            _core._cuda_cv_rotation if cells.is_cuda else _core._cv_rotation,
+            _core._cuda_cv_rotation if cells.is_cuda and torch.version.hip is None else _core._cv_rotation,
         )
 
     def terms(self, x, cell, image, data):

@@ -228,7 +228,7 @@ def test_relaxation_recovers_from_rebuild_oom(monkeypatch):
 
     monkeypatch.setattr(_evaluation, "build_graph", limited)
     monkeypatch.setattr(
-        "turbomace.relax.driver._is_cuda_oom", lambda kind, exc: isinstance(exc, torch.cuda.OutOfMemoryError)
+        "turbomace.relax.driver._is_device_oom", lambda kind, exc: isinstance(exc, torch.cuda.OutOfMemoryError)
     )
     results, stats = Relaxation(LJModel(), cell=NoCell()).run(
         [argon_cluster(), argon_cluster()], steps=2, return_stats=True

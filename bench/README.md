@@ -676,6 +676,30 @@ bitwise repeats for each policy. Results include the two sender-list footprints
 and owned allocation peaks. A prebuilt graph with fewer rows than a chunk runs one pass.
 Use `--require-controlled` for the host checks and separately verify that the GPU is idle.
 
+### Time a full simulation on AMD
+
+Run a fresh process on an idle ROCm device for each policy. The runner enables
+`TM_HIP_SIMULATION=1` for the selected AMD card. Use `--device cpu` to test
+the harness locally. The available policies are `nve`, `nvt` (Bussi), `npt`
+(Langevin with CRescale), `fire`, `cell_fire`, `lbfgs` and `cell_lbfgs`.
+
+```bash
+python -m bench.hip_simulation --model MODEL.tmace --device 0 --policy npt --system Si --atoms 64 --batch 4 --steps 100 --samples 5 --output npt.json
+python -m bench.hip_simulation --model MODEL.tmace --device 0 --policy cell_lbfgs --system sheared --atoms 64 --steps 10 --output relax.json
+```
+
+The runner times complete calls after model loading, with a device fence at
+each end. It reports the first call separately, then wall times, atom-steps/s,
+peak process RSS, PyTorch and native memory counters and driver statistics.
+Optimisation uses a fixed step budget with a tight force threshold. Early
+convergence or failure invalidates that timing. Use `--max-atoms` to vary
+batching and check rebuild, retry and evaluation counts. The output includes
+the final energy of each repeat, the mean logged temperature for dynamics
+and the largest per-atom energy excursion for NVE. The last sample's
+coordinates are checked against CPU fp64 exact radial evaluations outside the
+timing window. The runner exits with an error if that accuracy check fails.
+Separately qualify ensemble statistics and convergence on representative runs.
+
 ### Compare CUDA host spline layouts
 
 Run the following on one idle GPU with enough memory for the model and the chosen tables.
