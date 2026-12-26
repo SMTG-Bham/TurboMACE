@@ -635,7 +635,20 @@ of an isolated guest per molecule in the acceptance test, using the same model
 unless you pass `gas_energy` in eV. Returned energies are absolute model energies.
 Check adsorption energies against a reference, including dispersion where needed.
 
-To screen moves, pass a frozen `surrogate(xyz)` returning an interaction energy
+Fit a proposal on an independent set of random positions and orientations.
+Each element pair has a radial function for guest–host contacts and another
+for different guest molecules. The fit includes periodic images and downweights
+high-energy overlaps. The stored `fit.rmse` includes those overlaps without
+downweighting. Look at endpoint acceptance and loading decorrelation too.
+
+```python
+fit = gas.fit(host, samples=256, max_guests=2)
+sample = gas.run(host, temperature=300, pressure=[0.5, 1., 2.], blocks=5000,
+                 steps=8, surrogate=fit, exchange_interval=10)
+print(sample.counts[1000:].mean(axis=0), sample.accepted, sample.model_calls)
+```
+
+You can also pass a frozen `surrogate(xyz)` returning an interaction energy
 in eV. The argument has shape `(molecules, atoms_per_guest, 3)` in Å, including
 the empty array. With `steps=8`, for example, the driver makes eight cheap trials
 including null moves and rejections. It evaluates a changed endpoint once. The

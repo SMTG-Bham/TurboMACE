@@ -118,7 +118,9 @@ Replica exchange, swaps and contour exploration
    :members: fit, energy, delta, features
 
 .. autoclass:: GrandCanonicalMonteCarlo
-   :members: run
+   :members: fit, run
+
+.. autoclass:: AdsorptionPairFit
 
 .. autoclass:: GrandCanonicalResult
 

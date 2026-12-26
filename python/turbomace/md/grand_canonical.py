@@ -11,6 +11,7 @@ from ase.calculators.singlepoint import SinglePointCalculator
 
 from .._validation import count, number
 from ..units import GPa, kB
+from ._adsorption_pairs import AdsorptionPairFit, _fit_pairs, _Pairs
 
 
 @dataclass
@@ -203,6 +204,59 @@ class GrandCanonicalMonteCarlo:
             return evaluate([box.host, self.guest])
         return evaluate([box.host])[0], self.gas_energy
 
+    def fit(self, host, *, samples=128, max_guests=2, cutoff=5., knots=16, scale=.2, ridge=1.e-6, batch=8):
+        """Fit a frozen pair energy from random insertions before sampling.
+
+        Parameters
+        ----------
+        host : ase.Atoms
+            The same fixed, periodic host used for sampling.
+        samples : int, optional
+            Number of independently drawn configurations.
+        max_guests : int, optional
+            Pilot counts cycle from one up to this many molecules.
+        cutoff : float, optional
+            Pair distance in Å at which the fitted energy vanishes.
+        knots : int, optional
+            Number of free values per element pair, uniformly spaced from
+            zero to just below the cutoff, with linear interpolation.
+        scale : float, optional
+            Energy scale in eV. Divide residuals by
+            ``sqrt(1 + (interaction_energy / scale)**2)`` to limit the effect of overlaps.
+        ridge : float, optional
+            Positive penalty on the sum of squared coefficients.
+        batch : int, optional
+            Pilot structures per batched model call.
+
+        Returns
+        -------
+        AdsorptionPairFit
+            Callable energy with separate pair functions for host contacts
+            and between different guest molecules, including periodic images.
+        """
+        start = time.perf_counter()
+        box = _Box(host, self.guest)
+        pairs = _Pairs(box, cutoff, knots)
+        samples, batch = count("samples", samples), count("batch", batch)
+        max_guests = count("max_guests", max_guests)
+        ridge, scale = number("ridge", ridge), number("scale", scale)
+        rng = np.random.default_rng([self.seed, 1])
+        evaluate = _Energies(self.model, self.max_atoms)
+        host_energy, gas = self._references(box, evaluate)
+        pilot = []
+        for i in range(samples):
+            xyz = box.empty
+            for _ in range(1 + i % max_guests):
+                xyz = box.insert(xyz, rng)
+            pilot.append(xyz)
+        interaction = np.empty(samples)
+        for i in range(0, samples, batch):
+            chunk = pilot[i:i + batch]
+            values = evaluate([box.structure(xyz) for xyz in chunk])
+            interaction[i:i + batch] = values - host_energy - gas * np.array([len(xyz) for xyz in chunk])
+        weights, rmse = _fit_pairs(pairs, pilot, interaction, ridge, scale)
+        return AdsorptionPairFit(samples, rmse, time.perf_counter() - start, pairs, weights)
+
     def run(self, host, *, temperature, pressure, blocks, steps=1, surrogate=None, shift=1.,
             exchange_interval=None):
         """Start with an empty host and sample one state per block.
@@ -254,6 +308,8 @@ class GrandCanonicalMonteCarlo:
             raise ValueError("steps must be 1 without a surrogate")
         if surrogate is not None and not callable(surrogate):
             raise TypeError("surrogate must be callable")
+        if isinstance(surrogate, AdsorptionPairFit):
+            surrogate._check(box)
         beta = 1 / (kB * temperature)
         log_activity = np.log(pressures) + math.log(1.e-4 * GPa * box.volume * beta)
         rng = np.random.default_rng([self.seed, 0])
@@ -299,6 +355,7 @@ class GrandCanonicalMonteCarlo:
             atoms = box.structure(state.xyz)
             atoms.calc = SinglePointCalculator(atoms, energy=state.energy)
             structures.append(atoms)
-        return GrandCanonicalResult(pressures, counts, energies, structures, proposed, accepted,
-                                    exchange_attempts, exchange_accepted, evaluate.calls, evaluate.evaluations,
-                                    float(gas), time.perf_counter() - start)
+        return GrandCanonicalResult(
+            pressures, counts, energies, structures, proposed, accepted, exchange_attempts,
+            exchange_accepted, evaluate.calls, evaluate.evaluations, float(gas), time.perf_counter() - start,
+        )

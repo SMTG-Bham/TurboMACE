@@ -186,3 +186,69 @@ def test_exchange_schedule_and_validation():
             driver.run(box(), pressure=pressure, **opts)
     with pytest.raises(ValueError, match="exchange_interval"):
         driver.run(box(), pressure=[1., 2.], **{**opts, "exchange_interval": 0})
+
+
+class PairModel(Gas):
+    """Triclinic crystal with linearly decaying pair energies, enumerating images explicitly."""
+
+    shifts = np.indices((5, 5, 5)).reshape(3, -1).T - 2
+
+    def energy(self, at):
+        e = super().energy(at)
+        if not at.pbc.all() or len(at) == 1:
+            return e
+        i, j = np.triu_indices(len(at), 1)
+        mask = (i == 0) | ((i - 1) // 3 != (j - 1) // 3)
+        i, j = i[mask], j[mask]
+        diff = at.positions[i] - at.positions[j]
+        d = np.linalg.norm(diff[:, None] + self.shifts @ at.cell.array, axis=2)
+        species = at.numbers[i] + at.numbers[j]
+        amplitude = np.where(i == 0, -.002, .006) * species
+        return e + (np.maximum(1 - d / 4.2, 0.) * amplitude[:, None]).sum()
+
+
+def test_frozen_pair_fit_resolves_host_contacts_and_guest_pairs_through_periodic_faces():
+    from turbomace.md.grand_canonical import _Box
+
+    host = box()
+    guest = Atoms("H2O", positions=[[.7, .65, 0.], [-.7, .65, 0.], [0., 0., 0.]])
+    model = PairModel()
+    mc = GrandCanonicalMonteCarlo(model, guest, seed=43)
+    fit = mc.fit(host, samples=301, cutoff=4.2, knots=3, max_guests=3, ridge=1.e-12, batch=10)
+    assert fit.samples == 301 and fit.rmse < 1.e-9
+    assert model.batches == [2] + [10] * 30 + [1]
+    pilot_calls = len(model.batches)
+    moves = _Box(host, guest)
+    rng = np.random.default_rng(91)
+    xyz = moves.empty
+    assert fit(xyz) == 0.
+    for n in range(1, 6):
+        xyz = moves.insert(xyz, rng)
+        expected = model.energy(moves.structure(xyz)) - model.energy(host) - n * model.energy(guest)
+        assert fit(xyz) == pytest.approx(expected, abs=1.e-9)
+        translated = xyz.copy()
+        translated[0] += host.cell[2] - host.cell[1]
+        assert fit(translated) == pytest.approx(expected, abs=1.e-9)
+    assert len(model.batches) == pilot_calls
+    before = fit(xyz)
+    r = mc.run(host, blocks=60, steps=6, pressure=bar(host, 1.5), temperature=300., surrogate=fit)
+    assert r.proposed[0] > 0 and r.proposed[0] == r.accepted[0]
+    assert fit(xyz) == before
+    wrong = host.copy()
+    wrong.positions[0, 0] += .1
+    with pytest.raises(ValueError, match="same host"):
+        mc.run(wrong, blocks=5, pressure=1., temperature=300., surrogate=fit)
+
+
+def test_frozen_pair_fit_and_trajectory_reproduce_for_empty_host():
+    host = box(empty=True)
+    driver = GrandCanonicalMonteCarlo(Gas(), Atoms("He"), seed=7)
+    fit = driver.fit(host, samples=12)
+    assert fit.rmse == 0.
+    opts = dict(temperature=300., pressure=bar(host, 1.5), blocks=100, steps=3)
+    a = driver.run(host, **opts, surrogate=fit)
+    b = driver.run(host, **opts, surrogate=lambda xyz: 0.)
+    np.testing.assert_array_equal(a.counts, b.counts)
+    np.testing.assert_array_equal(a.structures[0].positions, b.structures[0].positions)
+    with pytest.raises(ValueError, match="ridge"):
+        driver.fit(host, ridge=0.)
