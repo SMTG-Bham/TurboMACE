@@ -70,6 +70,9 @@ def graph_pipeline(source):
   hip_key[17] = uint64_t(sio);  // never confuse a recycled address with a staging slot
   if (!E.hip_replay) E.hip_replay = std::make_unique<hip_detail::GraphReplay>(E.device, true);
   auto hip_enqueue = [&](cudaStream_t target) {
+    // Snapshot each prepared pipeline, including re-captures. A replay
+    // submits the graph without revisiting any of these launch sites.
+    const auto before = E.hip_reductions;
     E.stream = target;
     try {
       CB(cublasSetStream(E.blas, target));
@@ -82,6 +85,8 @@ def graph_pipeline(source):
       (void)cublasSetStream(E.blas, user);
       throw;
     }
+    for (size_t i = 0; i < before.size(); ++i)
+      E.hip_graph_reductions[i] = E.hip_reductions[i] - before[i];
     E.stream = user;
     CB(cublasSetStream(E.blas, user));
   };

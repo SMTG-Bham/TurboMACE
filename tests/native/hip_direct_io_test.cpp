@@ -2,6 +2,7 @@
 // The HIP stand-in captures pointer values and replays the saved operations.
 #include "hip_graph_stub.hpp"
 
+#include <array>
 #include <memory>
 
 namespace hip_detail = turbomace::hip_detail;
@@ -37,6 +38,7 @@ struct Buffer {
 };
 
 struct State {
+  std::array<int64_t, 2> hip_reductions{}, hip_graph_reductions{};
   int device = 0, blas = 0, lr_epoch = 0, graph_epoch = 1;
   bool static_io = false, hip_graph_drop_deferred = false;
   const double* image_cells = nullptr;
@@ -64,6 +66,8 @@ void call(State& E, hipStream_t user, Args args, bool internal = false, int64_t 
   E.stream = user;
   auto pipeline = [&](uintptr_t pos, uintptr_t sh, uintptr_t cell, uintptr_t en, uintptr_t fo,
                       uintptr_t vi, uintptr_t ne) {
+    ++E.hip_reductions[0];
+    if (ne) E.hip_reductions[1] += 3;
     graph_test::enqueue(E.stream, [=] {
       double x = *reinterpret_cast<const double*>(pos);
       if (ishift) {
@@ -101,6 +105,9 @@ int main() {
       assert(out == 13 + i && fo[0] == out + 1 && vi[0] == out + 2);
     }
     assert(E.hip_graph_direct_replays == 2 && E.hip_graph_direct_calls == 4);
+    // Only warmup and capture run the callback. The two replays must
+    // retain the single captured submission without incrementing the host count.
+    assert(E.hip_reductions[0] == 2 && E.hip_graph_reductions[0] == 1 && E.hip_graph_reductions[1] == 0);
     assert(!copied && !E.st_pos.p && E.hip_graph_direct_bytes == 4 * 152);
     // Change only one address at a time. A stale graph writes to the old outputs.
     double x2[3]{20}, dx2[3]{4}, out2 = 0, fo2[3]{}, vi2[9]{};
@@ -140,6 +147,7 @@ int main() {
       assert(node == out2 + 3 && out2 == 61 + i);
     }
     assert(copied == 3 * (24 + 72 + 8 + 72 + 8));
+    assert(E.hip_reductions[1] == 6 && E.hip_graph_reductions[1] == 3);
     assert(E.hip_graph_direct_calls == direct && E.hip_graph_staged_bytes == int64_t(copied));
     // Grow the node output, then shrink it again without touching the old tail.
     double batch[6]{7}, nodes[2]{-1, -1};

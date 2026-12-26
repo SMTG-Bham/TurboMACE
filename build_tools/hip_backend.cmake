@@ -42,7 +42,8 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${TM_HIP_INPUTS}
   "${PROJECT_SOURCE_DIR}/cpp/include/turbomace/cuda_md.hpp"
   "${PROJECT_SOURCE_DIR}/build_tools/hip_transpile.py"
   "${PROJECT_SOURCE_DIR}/build_tools/hip_generic_ops.py"
-  "${PROJECT_SOURCE_DIR}/build_tools/hip_graph_adapter.py")
+  "${PROJECT_SOURCE_DIR}/build_tools/hip_graph_adapter.py"
+  "${PROJECT_SOURCE_DIR}/build_tools/hip_reduction_adapter.py")
 execute_process(COMMAND "${Python_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/build_tools/hip_transpile.py"
   --root "${PROJECT_SOURCE_DIR}" --output "${TM_HIP_GENERATED}"
   COMMAND_ERROR_IS_FATAL ANY)
