@@ -5,6 +5,7 @@ python -m bench.polar_precision --model polar-L.tmace --output polar-precision.j
 """
 
 import argparse
+from dataclasses import replace
 import json
 from pathlib import Path
 
@@ -90,7 +91,32 @@ def _radial_path(model, radial):
     }
 
 
-def run(program, device, radial, precision="fp32", spline_tol=1e-7, spline_mem_budget=None):
+def _round_embedding(program, elements):
+    """Make a native control with only the chosen input lookup rows stored at fp32 precision."""
+    if elements not in ("H", "O", "HO"):
+        raise ValueError("expected H, O or HO")
+    matches = [op for op in program.ops if op.op == "embed" and op.output == "h0"]
+    if len(matches) != 1 or "table" not in matches[0].params:
+        raise ValueError("expected a single h0 embedding table")
+    name = matches[0].params["table"]
+    # Other embeddings in the charge-update layers must remain unchanged.
+    if sum(value == name for op in program.ops for value in op.params.values()) != 1:
+        raise ValueError("h0 must have a separate embedding table")
+    table = program.tensors[name]
+    if table.dtype != np.float64:
+        raise ValueError("expected an fp64 embedding table")
+    numbers = list(program.meta["atomic_numbers"])
+    rows = [numbers.index({"H": 1, "O": 8}[element]) for element in elements]
+    rounded = table.copy()
+    rounded[rows] = table[rows].astype(np.float32)
+    shift = float(np.abs(rounded[rows] - table[rows]).max())
+    if not np.isfinite(shift):
+        raise ValueError("nonfinite rounded embedding")
+    info = {"elements": elements, "tensor": name, "rows": rows, "peak_cast_shift": shift}
+    return replace(program, tensors={**program.tensors, name: rounded}), info
+
+
+def run(program, device, radial, precision="fp32", spline_tol=1e-7, spline_mem_budget=None, *, round_embedding=None):
     from turbomace import load
     from turbomace.reference.executor import compute_atoms
 
@@ -98,7 +124,13 @@ def run(program, device, radial, precision="fp32", spline_tol=1e-7, spline_mem_b
         raise ValueError("expected an exported MACE-POLAR model")
     if not np.isfinite(spline_tol) or spline_tol <= 0:
         raise ValueError("spline_tol must be finite and positive")
-    model = load(program, device=device, precision=precision, radial=radial,
+    probe = program
+    cast = None
+    if round_embedding is not None:
+        if (device, precision, radial) != ("cpu", "fp64", "exact"):
+            raise ValueError("--round-embedding requires --device cpu --precision fp64 --radial exact")
+        probe, cast = _round_embedding(program, round_embedding)
+    model = load(probe, device=device, precision=precision, radial=radial,
                  spline_tol=spline_tol, spline_mem_budget=spline_mem_budget)
     rows = {}
     for label, atoms in compressed_cells():
@@ -107,7 +139,8 @@ def run(program, device, radial, precision="fp32", spline_tol=1e-7, spline_mem_b
     failures = {k: sum(not row[k]["passed"] for row in rows.values()) for k in LIMITS}
     path = _radial_path(model, radial)
     return {"device": device, "precision": precision, "radial": radial, "oracle": "reference-fp64",
-            "radial_check": path, "contract": "FP32_CONTRACT", "limits": LIMITS, "frames": rows,
+            "embedding_cast": cast, "radial_check": path, "contract": "FP32_CONTRACT",
+            "limits": LIMITS, "frames": rows,
             "failures": failures, "passed": path["passed"] and not any(failures.values())}
 
 
@@ -118,6 +151,8 @@ def main(argv=None):
     parser.add_argument("--precision", choices=("fp32", "fp64"), default="fp32",
                         help="native precision. Both runs check the same fp32 limits")
     parser.add_argument("--radial", choices=("exact", "spline"), default="exact")
+    parser.add_argument("--round-embedding", choices=("H", "O", "HO"),
+                        help="CPU fp64 exact only. Round these h0 rows to fp32 in a copy and keep the reference intact")
     parser.add_argument("--spline-tol", type=float, default=1e-7)
     parser.add_argument("--spline-mem-budget", type=int, help="coefficient limit in bytes per radial operator")
     parser.add_argument("--output", type=Path, help="write all frame errors as JSON")
@@ -128,12 +163,15 @@ def main(argv=None):
 
     digest = _file_hash(args.model)
     report = run(Program.load(str(args.model)), args.device, args.radial, args.precision,
-                 args.spline_tol, args.spline_mem_budget)
+                 args.spline_tol, args.spline_mem_budget, round_embedding=args.round_embedding)
     report["model_sha256"] = digest
     if args.output:
         args.output.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     path = report["radial_check"]
     print(f"{args.precision} {args.radial} vs reference-fp64  limits {report['contract']}")
+    if report["embedding_cast"] is not None:
+        print(f"rounded h0 rows for {args.round_embedding} to fp32, "
+              f"largest coefficient change {report['embedding_cast']['peak_cast_shift']:.6g}")
     if path["spline_table_bytes"] is not None:
         print(f"spline coefficients {path['spline_table_bytes']} bytes  {path['operators']}")
     if not path["passed"]:
