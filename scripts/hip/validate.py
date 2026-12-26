@@ -19,9 +19,11 @@ from xml.etree import ElementTree
 def qualification_results(path: Path, pytest_status: int, *, polar=False, dispersion=False) -> dict:
     """Read pytest's JUnit results. Every variant in both radial modes must pass in both precisions."""
     counts = dict(passed=0, skipped=0, failure=0, error=0)
-    required = {f"test_all_variants_against_cpu_and_oracle[{radial}-{precision}]": "missing"
-                for precision in ("fp64", "fp32") for radial in ("exact", "spline")}
-    modules = dict.fromkeys(required, "test_hip_inference")
+    modules = {}
+    for precision in ("fp64", "fp32"):
+        for radial in ("exact", "spline"):
+            modules[f"test_all_variants_against_cpu_and_oracle[{radial}-{precision}]"] = "test_hip_inference"
+            modules[f"test_subgroup_workspace_lifetime[{radial}-{precision}]"] = "test_hip_runtime"
     if dispersion:
         for precision in ("fp32", "fp64"):
             for model in ("d3", "d4"):
@@ -31,12 +33,12 @@ def qualification_results(path: Path, pytest_status: int, *, polar=False, disper
             modules[name] = "test_dispersion_cuda"
             modules[f"test_resident_stage_report[{model}]"] = "test_hip_dispersion_bench"
         modules["test_d4_minres_charge_update_and_resident_parity[hip]"] = "test_dispersion_cuda"
-        required.update(dict.fromkeys(modules, "missing"))
     if polar:
-        cases = {f"test_hip_polar[{kind}-{precision}]": "missing"
-                 for kind in ("synthetic", "trained") for precision in ("fp64", "fp32")}
-        required.update(cases)
-        modules.update(dict.fromkeys(cases, "test_hip_polar"))
+        for kind in ("synthetic", "trained"):
+            for precision in ("fp64", "fp32"):
+                modules[f"test_hip_polar[{kind}-{precision}]"] = "test_hip_polar"
+    required = dict.fromkeys(modules, "missing")
+    skips = []
     try:
         report = ElementTree.parse(path)
     except (OSError, ElementTree.ParseError) as exc:
@@ -45,10 +47,16 @@ def qualification_results(path: Path, pytest_status: int, *, polar=False, disper
         outcome = next((tag for tag in ("error", "failure", "skipped") if case.find(tag) is not None), "passed")
         counts[outcome] += 1
         name = case.get("name")
+        if outcome == "skipped":
+            skip = case.find("skipped")
+            reason = (skip.get("message") or skip.text or "").strip()
+            skips.append({"module": case.get("classname"), "case": name, "reason": reason})
         if name in required and case.get("classname", "").split(".")[-1] == modules[name]:
             required[name] = outcome if required[name] == "missing" else "duplicate"
-    complete = all(outcome == "passed" for outcome in required.values())
-    return {"counts": counts, "required_cases": required, "exit_code": pytest_status or int(not complete)}
+    complete = (all(outcome == "passed" for outcome in required.values())
+                and not counts["failure"] and not counts["error"] and all(s["reason"] for s in skips))
+    return {"counts": counts, "required_cases": required, "skipped_cases": skips,
+            "exit_code": pytest_status or int(not complete)}
 
 
 def write_record(path, record):
@@ -72,6 +80,9 @@ def qualify(args, record, report, lock):
 
     hip = load_backend()  # share ROCm PyTorch's runtime before the native device query
     record["build"] = hip.build_info()
+    image = Path(hip.__file__) if getattr(hip, "__file__", None) else None
+    if image is not None:
+        record["extension"] = {"file": image.name, "sha256": digest(image)}
     record["runtime_version"] = hip.runtime_version()
     devices = record["devices"] = []
     for index in range(hip.device_count()):
@@ -88,6 +99,9 @@ def qualify(args, record, report, lock):
         if architecture != expected or not set(required_features).issubset(features):
             raise RuntimeError(f"Expected {args.expected_gfx}, but the required inference tests use "
                                f"logical HIP device 0 ({actual})")
+    if args.expected_wave_size is not None and qualification_device.get("wave_size") != args.expected_wave_size:
+        raise RuntimeError(f"Expected wave size {args.expected_wave_size}, but logical HIP device 0 reports "
+                           f"{qualification_device.get('wave_size')}")
     # A visible device need not have a compatible image in this wheel.
     hip.check_device(0)
     record["kernel_image_resolved"] = True
@@ -121,6 +135,8 @@ def qualify(args, record, report, lock):
         status = process.wait()
     record["pytest_exit_code"] = status
     record.update(qualification_results(junit, status, polar=bool(args.polar_model), dispersion=dispersion))
+    if image is not None and digest(image) != record["extension"]["sha256"]:
+        raise ValueError("HIP extension changed during qualification")
     if args.polar_model and digest(path) != record["polar_model"]["sha256"]:
         raise ValueError("POLAR model changed during qualification")
 
@@ -130,6 +146,8 @@ def main() -> int:
     parser.add_argument("--output", type=Path, default=Path("build/hip-validation"))
     parser.add_argument("--expected-gfx", help="require this architecture and any colon-separated features "
                         "on logical device 0 (e.g. gfx90a:xnack-)")
+    parser.add_argument("--expected-wave-size", type=int, choices=(32, 64),
+                        help="require this wave size on logical HIP device 0")
     parser.add_argument("--polar-model", type=Path, default=os.environ.get("TM_HIP_POLAR_MODEL"),
                         help="require MACE-POLAR synthetic and trained cases with this .tmace file")
     args = parser.parse_args()
@@ -149,7 +167,7 @@ def main() -> int:
             print(f"AMD qualification already running in {args.output}", file=sys.stderr)
             return 1
         record = dict(status="running", started=datetime.now(timezone.utc).isoformat(), expected_gfx=args.expected_gfx,
-                      python=sys.version, platform=platform.platform())
+                      expected_wave_size=args.expected_wave_size, python=sys.version, platform=platform.platform())
         write_record(report, record)
         try:
             for filename in ("pytest.xml", "pytest.log"):
