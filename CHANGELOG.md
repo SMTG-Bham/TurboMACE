@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Enable experimental stable hipCUB graph construction from explicit edge arrays with an opt-in minimum edge count. Add a host array oracle, workspace metrics and a benchmark that verifies timed rebuild counts (#250).
+
 - Add a matched resident benchmark for CUDA and ROCm PyTorch with reusable outputs, explicit synchronization and separate native and Torch memory measurements. Pair reports from the same source and model without applying a cross-device regression threshold (#216). Measure staged and direct HIP replay with verified timed dispatch counts and matched staging bytes (#249).
 
 - Allow experimental HIP graph replay to use stable resident input and output buffers with `engine.static_io=True`. Report direct replays and staging bytes in `memory_report()` (#249).

@@ -505,3 +505,76 @@ def test_hip_sender_chunks(hip_native, variant_cases, monkeypatch, precision, ra
     e.tile_rows = 7
     tm.compute_graph(g)
     assert not e.memory_report()["sender_chunks"]
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+@pytest.mark.parametrize("radial", ["exact", "spline"])
+def test_device_graph_sort_and_reuse(hip_native, variant_cases, precision, radial):
+    """Require the native array oracle, independently of end-to-end E/F/stress parity."""
+    if (os.environ.get("TM_HIP_DEVICE_GRAPH_EDGES"), os.environ.get("TM_HIP_DEVICE_GRAPH_CHECK")) != ("1", "1"):
+        pytest.skip("enable HIP device graph construction and its host check in a fresh process")
+    from support.model_cases import check, engine_on_oracle_graph
+    from support.tolerances import FP32_CONTRACT
+    from turbomace import load
+
+    program, oracle = variant_cases("residual", reference_forces=True)[0]
+    model = load(program, device="hip", radial=radial, precision=precision)
+    tolerance = (FP32_CONTRACT if precision == "fp32" else
+                 (1e-10, 1e-9, 1e-10) if radial == "exact" else (1e-6, 1e-5, 1e-6))
+    first = engine_on_oracle_graph(model, oracle, version=11)
+    check(oracle, first, *tolerance)
+    again = engine_on_oracle_graph(model, oracle, version=11)
+    for key in first:
+        np.testing.assert_array_equal(again[key], first[key])
+    assert model.engine.memory_report()["hip_device_graph_builds"] == 1
+    # Change the caller's edge order without changing graph size. Equal rows
+    # must stay stable in the new order even if the resulting energy agrees.
+    changed = {**oracle, "edge_index": oracle["edge_index"][:, ::-1].copy(),
+               "unit_shifts": oracle["unit_shifts"][::-1].copy()}
+    check(oracle, engine_on_oracle_graph(model, changed, version=12), *tolerance)
+    report = model.engine.memory_report()
+    assert report["hip_device_graph_builds"] == report["hip_device_graph_verified"] == 2
+    assert report["hip_device_graph_rejected"] == report["hip_host_graph_builds"] == 0
+    assert report["hip_sort_workspace_max_bytes"] > 0
+    if os.environ.get("TM_SORTED_OFFSETS") == "0":
+        assert report["hip_scan_workspace_max_bytes"] > 0
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_device_graph_prepared_shift_widths(hip_native, variant_cases, precision):
+    if (os.environ.get("TM_HIP_DEVICE_GRAPH_EDGES"), os.environ.get("TM_HIP_DEVICE_GRAPH_CHECK")) != ("1", "1"):
+        pytest.skip("enable HIP device graph construction and its host check in a fresh process")
+    torch = pytest.importorskip("torch")
+    if not getattr(torch.version, "hip", None):
+        pytest.skip("ROCm PyTorch is required for prepared graphs")
+    from turbomace import load
+
+    program, _ = variant_cases("residual")[0]
+    model = load(program, device="hip", radial="exact", precision=precision)
+    device = "cuda:0"
+    species = torch.zeros(4, dtype=torch.int32, device=device)
+    system = torch.tensor([2, 0, 0, 2], dtype=torch.int32, device=device)
+    src = torch.tensor([0, 1, 3, 2], dtype=torch.int32, device=device)
+    dst = torch.tensor([3, 2, 0, 1], dtype=torch.int32, device=device)
+    cell = torch.eye(3, device=device, dtype=torch.float64).repeat(3, 1, 1)
+    stream = torch.cuda.Stream(device=device)
+    stream.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(stream):
+        for version, width in enumerate((1, 127, 128, 1), start=1):
+            # Keep the physical displacement fixed as the index width changes.
+            cell[:, 0, 0] = 1.0 / width
+            x = torch.zeros((4, 3), dtype=torch.float64, device=device)
+            images = torch.zeros((4, 3), dtype=torch.int32, device=device)
+            images[:2, 0] = width
+            images[2:, 0] = -width
+            kw = dict(version=version, cells=cell, node_energy=True, check_geometry=True)
+            ref = model.compute_torch(x, species, system, src, dst, images, 3, **kw)
+            model.prepare_graph(species, system, src, dst, images, 3, version)
+            images.zero_()  # preparation owns the packed, sorted shifts
+            got = model.compute_torch(x, species, system, None, None, None, 3, **kw)
+            for key, expected in ref.items():
+                torch.testing.assert_close(got[key], expected, rtol=0, atol=0)
+    stream.synchronize()
+    report = model.engine.memory_report()
+    assert report["hip_device_graph_builds"] == report["hip_device_graph_verified"] == 8
+    assert report["hip_device_graph_rejected"] == report["hip_host_graph_builds"] == 0

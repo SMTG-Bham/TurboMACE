@@ -613,6 +613,24 @@ peaks during the timed region separately from device-wide snapshots and HIP nati
 capacity. Do not sum these measurements. Use the same-device comparison gate for
 regressions only. Cross-device results describe a specific pair of systems.
 
+To measure device graph construction, compare fresh processes on one AMD GPU.
+Select `--no-cache` to rebuild for every timed call and leave
+`TM_HIP_DEVICE_GRAPH_CHECK` unset. For example, with ROCm PyTorch run
+
+```bash
+python -m bench.hip --scopes resident --no-cache --graph-builder host --repeats 1 2 4 --output bench/results/host-build.json
+python -m bench.hip --scopes resident --no-cache --graph-builder device --repeats 1 2 4 --output bench/results/device-build.json
+python -m bench.suite compare bench/results/host-build.json bench/results/device-build.json --compare-hip-builder
+```
+
+Use `--scopes graph` on both sides for the host-array path. Timings include
+inference. The comparison requires the same HIP binary, bitwise repeats,
+passing numerical checks and an exact count of the requested builds during
+timing. Inspect `memory.hip_engine_memory_report` for retained scratch and the
+largest hipCUB sort and scan requests. Use several repeats and representative
+trained models before choosing a crossover. Keep qualification and timing in
+separate processes.
+
 For the experimental HIP replay A/B, keep the binary, device, input and
 sender settings fixed. Use a fresh process per mode with `TM_GRAPH` unset.
 

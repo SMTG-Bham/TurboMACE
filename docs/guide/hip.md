@@ -68,6 +68,43 @@ Geometry is float64 and indices are int32. Increment the version when species, s
 
 Calls enqueue on the current PyTorch stream. Order external producers and consumers with events or `wait_stream`. Warm, untiled calls with cached topology and `check_geometry=False` can enqueue asynchronously. Graph preparation, feature checks and geometry checks may synchronize. Use `model.engine.check_geometry()` to check the last call. Serialize calls sharing a model.
 
+## Build graph indices on the device
+
+HIP normally sorts neighbour lists on the host. To try device sorting, set
+`TM_HIP_DEVICE_GRAPH_EDGES` to a positive minimum edge count before starting
+Python. A value of `1` selects every eligible nonempty list. Zero or an unset
+variable retains the host builder. The threshold is experimental and has no
+measured default. This applies to explicit edge arrays, including inputs to
+`prepare_graph`. It leaves neighbour search and command graph replay unchanged.
+
+The builder checks the indices before sorting. It stably groups atoms by
+species, then edges by internal receiver. It builds the sender transpose and
+per-system edge lists on demand. Empty graphs, domain layouts, spatial
+ordering and unsupported index widths keep their existing paths. Invalid
+indices go through host validation to report the offending input.
+
+For qualification, run the following on each target wave size.
+
+```bash
+TM_HIP_DEVICE_GRAPH_EDGES=1 TM_HIP_DEVICE_GRAPH_CHECK=1 \
+  python -m pytest -m hip tests/backends/hip/test_hip_inference.py
+```
+
+The checker materializes the lazy lists, waits for completion and compares
+the device permutations, receiver and sender offsets, edge ids and per-system
+lists against a fresh host build before publishing the graph version. This
+adds copies and synchronization. Leave the checker off for timing.
+Repeat with `TM_GRAPH_SCRATCH=0 TM_SORTED_OFFSETS=0` for temporary allocations
+and the scan path. Prepared image tests also require ROCm PyTorch.
+
+`model.engine.memory_report()` gives cumulative counts in
+`hip_device_graph_builds`, `hip_host_graph_builds`, `hip_device_graph_verified`
+and `hip_device_graph_rejected`. The last counts failed device index checks.
+`hip_sort_workspace_max_bytes` and `hip_scan_workspace_max_bytes` are the
+largest individual workspace requests seen, including transient storage.
+They can overlap `graph_scratch`, which reports retained capacity.
+Use the native allocation peak for measuring combined storage.
+
 ## Reuse caller buffers during graph replay
 
 To measure the copies avoided, run `python -m bench.hip --scopes resident`
