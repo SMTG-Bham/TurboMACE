@@ -1024,3 +1024,30 @@ def test_linear_batches_preserve_bias_fold_and_hipblas_fallback(tmp_path, transl
     engine = (tmp_path / "hip_engine.hip").read_text()
     assert "hip_detail::linear::supported(device_info.gcnArchName, device_info.warpSize, TM_HIP_TARGETS)" in engine
     assert 'row_limit(std::getenv("TM_HIP_LINEAR_ROWS"))' in engine
+
+
+def test_hip_reduction_launch_sites(tmp_path, translator):
+    from hip_reduction_adapter import KEYS
+
+    translator.generate(ROOT, tmp_path)
+    bodies = {stage: (tmp_path / f"hip_{stage}.hip").read_text() for stage in ("node_ops", "engine", "radial")}
+    slots = re.findall(r"E\.hip_reduction_stream\((\d+)\)>>>", "".join(bodies.values()))
+    assert set(map(int, slots)) == set(range(len(KEYS)))
+    assert len(KEYS) == len(set(KEYS))
+    assert "++hip_reductions[slot]" in (tmp_path / "hip_engine_impl.cuh").read_text()
+    assert 'm[std::string("hip_reduction/")' in bodies["engine"]
+    assert 'm[std::string("hip_graph_reduction/")' in bodies["engine"]
+    callback = bodies["engine"].split("auto hip_enqueue =")[1].split("E.hip_replay->run(")[0]
+    assert callback.index("before = E.hip_reductions;") < callback.index("pipeline(")
+    assert callback.rindex("pipeline(") < callback.index("hip_graph_reductions[i] = E.hip_reductions[i] - before[i]")
+    # One separate CAdd site uses the same axpy kernel as CEnergy.
+    assert "k_axpy_ow<<<nblocks(n, 256), 256, 0, E.stream>>>" in bodies["node_ops"]
+    for kernel, key in (("kernel<<<grid, two_warps", "density_zbl_fwd"),
+                        ("kernel<<<grid, lead->two_warps", "density_zbl_bwd")):
+        assert f"E.hip_reduction_stream({KEYS.index(key)})" in bodies["radial"].split(kernel)[1].split(">>>")[0]
+
+
+def test_hip_reduction_site_drift_fails_generation(translator):
+    src = (ROOT / "cpp/src/cuda/cuda_engine.cu").read_text()
+    with pytest.raises(ValueError, match="HIP reduction sites for virial_fin"):
+        translator.adapt("cuda_engine.cu", src.replace("k_sys_virial_fin<<<", "changed<<<", 1))

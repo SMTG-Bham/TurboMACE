@@ -756,7 +756,8 @@ template <class Impl> void CudaEngineT<Impl>::set_host_offload(int mode) {""")
     source = source.replace('"cuda ', '"hip ')
     if re.search(r'\basm\s*(?:volatile\s*)?\(', source):
         raise ValueError(f"NVIDIA assembly remains in {name}")
-    return source
+    from hip_reduction_adapter import reductions
+    return reductions(name, source)
 
 
 def convolution_types(math: str) -> str:
