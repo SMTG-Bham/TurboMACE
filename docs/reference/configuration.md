@@ -260,6 +260,7 @@ Change settings on `model.engine`. Inspect [Capability matrix](capabilities.md) 
 | `checkpointing` | `False` | Recompute interaction-layer values during backward on CUDA or HIP. |
 | `auto_checkpoint` | CUDA `-1`, HIP `0` | Choose automatically (−1), never (0), or whenever eligible (1). `checkpoint_active` reports the last decision. |
 | `auto_tile`, `tile_rows` | CUDA `True`, `0` | Tile CUDA interactions when needed, or set a positive row count. On HIP, `auto_tile` is off and tiling requires an explicit size. |
+| `sender_chunk_rows` | `0` | Split an untiled CUDA or HIP convolution sender pass into receiver chunks of this many rows. Zero selects one pass. |
 | `keep_tiles` | Automatic | Keep (1) or recompute (0) intermediate values in tiled CUDA or HIP runs. |
 | `host_offload` | CUDA `-1` | Move eligible tiled inputs to pinned host memory automatically (−1), never (0) or whenever eligible (1). |
 | `memory_report()` | — | Inspect engine allocations by category. Some diagnostics overlap. |

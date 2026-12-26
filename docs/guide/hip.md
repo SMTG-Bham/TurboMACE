@@ -77,6 +77,15 @@ The default `block` uses a workgroup per sender. Check
 (zero for `block`). Both schedules use deterministic gathers. The wave
 schedule needs accuracy and performance checks on both AMD families (#211).
 
+Set `model.engine.sender_chunk_rows` to a positive number to split the untiled
+backward pass into groups of that many receivers (#221). The default of zero
+uses one pass. With fewer rows than atoms, both senders use the extra lists in
+ascending receiver order. Grouping changes rounding. Reuse a nonnegative graph
+version only while the topology is unchanged. Receiver tiling takes precedence.
+Selecting chunks disables experimental graph replay. The memory report records
+`sender_chunks`, `sender_chunk_builds` and `sender_chunk_bytes` (included in
+`tile_lists`). The extra memory can outweigh any speedup.
+
 ## Fit a graph into memory
 
 HIP defaults to untiled execution with checkpointing off. With the arena planner enabled, set a positive `model.engine.tile_rows` to limit receiver rows per tile. `keep_tiles=-1` lets available memory decide whether to retain backward values. `lazy_tile_lists=1` builds lists as needed. Tiling leaves geometry and exact radial buffers at full-graph size.

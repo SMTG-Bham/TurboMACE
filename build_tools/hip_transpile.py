@@ -196,6 +196,9 @@ def adapt(name: str, source: str) -> str:
         source = once(source, '  m["tile_rows_active"] = E.active_tile_rows;',
                       '  m["tile_rows_active"] = E.active_tile_rows;\n'
                       '  m["hip_sender_width"] = E.hip_sender_width;\n'
+                      '  m["sender_chunks"] = int64_t(E.chunks.size());\n'
+                      '  m["sender_chunk_bytes"] = bytes(E.c_snodes) + bytes(E.c_sptr) + bytes(E.c_sedges);\n'
+                      '  m["sender_chunk_builds"] = E.hip_chunk_builds;\n'
                       '  m["rtc_add_preparations"] = E.rtc_add_context ? E.rtc_add_context->preparations.load() : 0;\n'
                       '  m["rtc_add_cache_hits"] = E.rtc_add_context ? E.rtc_add_context->cache_hits.load() : 0;\n'
                       '  m["rtc_add_memory_hits"] = E.rtc_add_context ? E.rtc_add_context->memory_hits.load() : 0;\n'
@@ -293,6 +296,10 @@ def adapt(name: str, source: str) -> str:
         source = region(source, "inline std::string nvrtc_architecture(int device)",
                         "using DSpline =", 'inline std::string nvrtc_architecture(int) { return "disabled"; }\n\n')
         source = source.replace('#include <cuda.h>\n', '').replace('#include <nvrtc.h>\n', '')
+        source = once(source, "  int64_t sender_chunk = 0;",
+                      "  int64_t sender_chunk = 0, hip_chunk_builds = 0;")
+        source = once(source, "    chunk_key[0] = graph_epoch;",
+                      "    ++hip_chunk_builds;\n    chunk_key[0] = graph_epoch;")
         source = once(source, '#include "cuda_resources.hpp"', '#include "hip_nojit.hpp"')
         source = '#include "hip_graph.hpp"\n#include "hip_rtc_add.hpp"\n' + source
         source = once(source, "  cudaGraphExec_t gexec = nullptr;", """  std::unique_ptr<hip_detail::GraphReplay> hip_replay;

@@ -442,6 +442,11 @@ def test_receiver_tiles_keep_only_qualified_generic_policies(tmp_path, translato
     assert "k_conv_bwd_send_wave<32><<<grid, 32" in conv
     assert "k_conv_bwd_send_wave<64><<<grid, 64" in conv
     assert "hipDeviceAttributeWarpSize" in engine and "hip_detail::supported_wave" in engine
+    assert "for (const auto& ch : E.chunks)" in conv
+    assert "E.c_sptr.p + ch.sptr_off, E.c_sedges.p, 0" in conv
+    assert '!E.sender_chunk && !E.geo_tiled' in engine
+    impl = (tmp_path / "hip_engine_impl.cuh").read_text()
+    assert "chunk_key[0] == graph_epoch" in impl and "++hip_chunk_builds" in impl
     assert "lazy_lists" in plan and "tile_keep" in plan
     # Exact radial weights remain full-graph; receiver tiling cannot budget
     # these as though they only covered the active receiver slice.

@@ -180,6 +180,19 @@ class HostEngine {
     DeviceGuard guard(device);
     return native->spline_error();
   }
+  void set_sender_chunk_rows(int64_t rows) {
+    auto lock = resident.lock();
+    if (rows < 0) throw std::invalid_argument("sender_chunk_rows must be nonnegative");
+    DeviceGuard guard(device);
+    if (rows == native->sender_chunk_rows()) return;
+    resident.finish();
+    native->set_sender_chunk_rows(rows);
+  }
+  int64_t sender_chunk_rows() const {
+    auto lock = resident.lock();
+    DeviceGuard guard(device);
+    return native->sender_chunk_rows();
+  }
   void set_tile_rows(int64_t rows) {
     auto lock = resident.lock();
     if (rows < 0) throw std::invalid_argument("tile_rows must be nonnegative");

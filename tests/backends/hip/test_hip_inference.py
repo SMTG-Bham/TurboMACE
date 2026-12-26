@@ -454,3 +454,54 @@ def test_hip_wave_sender(hip_native, sender_program, monkeypatch, precision, rad
     if radial == "spline":
         for m in (block, wave):
             assert_spline_tables_used(m)
+
+
+@pytest.mark.parametrize("precision,radial", [("fp64", "exact"), ("fp32", "spline")])
+@pytest.mark.parametrize("sender", ["block", "wave"])
+def test_hip_sender_chunks(hip_native, variant_cases, monkeypatch, precision, radial, sender):
+    from support.helpers import sample_structures
+    from turbomace import load
+    from turbomace.neighbors import build_graph
+
+    monkeypatch.setenv("TM_HIP_SENDER", sender)
+    program, _ = variant_cases("three_layers")[0]
+    tm = load(program, device="hip:0", precision=precision, radial=radial)
+    ref = load(program, device="hip:0", precision=precision, radial=radial)
+    e = tm.engine
+    assert e.sender_chunk_rows == 0
+    with pytest.raises(ValueError, match="sender_chunk_rows"):
+        e.sender_chunk_rows = -1
+    tol = 1.e-11 if precision == "fp64" else 1.e-5
+    for i, atoms in enumerate((sample_structures(), sample_structures(seed=1))):
+        g, _, _ = build_graph(atoms, tm.r_max, tm.species_of)
+        g.version = 17 + i
+        n = len(g.positions)
+        expected = ref.compute_graph(g, node_energy=True)
+        for rows in (1, 7, n - 1, n, 0):
+            e.sender_chunk_rows = rows
+            out = tm.compute_graph(g, node_energy=True)
+            report = e.memory_report()
+            count = (n + rows - 1) // rows if 0 < rows < n else 0
+            assert report["sender_chunks"] == count
+            if count:
+                assert report["sender_chunk_bytes"] >= 4 * len(g.sender)
+            else:
+                assert report["sender_chunk_bytes"] == 0
+            again = tm.compute_graph(g, node_energy=True)
+            assert e.memory_report()["sender_chunk_builds"] == report["sender_chunk_builds"]
+            for key in out:
+                np.testing.assert_array_equal(again[key], out[key])
+                np.testing.assert_allclose(out[key], expected[key], rtol=tol, atol=tol)
+
+    e.sender_chunk_rows = 7
+    for atoms in (sample_structures(), list(reversed(sample_structures()))):
+        g, _, _ = build_graph(atoms, tm.r_max, tm.species_of)
+        assert g.version < 0
+        old = e.memory_report()["sender_chunk_builds"]
+        out = tm.compute_graph(g)
+        assert e.memory_report()["sender_chunk_builds"] == old + 1
+        for key, want in ref.compute_graph(g).items():
+            np.testing.assert_allclose(out[key], want, rtol=tol, atol=tol)
+    e.tile_rows = 7
+    tm.compute_graph(g)
+    assert not e.memory_report()["sender_chunks"]

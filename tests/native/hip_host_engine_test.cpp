@@ -40,7 +40,9 @@ struct BoundaryNative {
   int compute_calls = 0;
   bool checkpoint = false;
   int checkpoint_mode = 0, checkpoint_sets = 0;
-  int64_t rows = 0;
+  int64_t rows = 0, chunk_rows = 0;
+  void set_sender_chunk_rows(int64_t v) { assert(hip_test::current_device == 0); chunk_rows = v; }
+  int64_t sender_chunk_rows() const { assert(hip_test::current_device == 0); return chunk_rows; }
   int keep_mode = -1, keep_cached = -1, keep_selected = 0, keep_queries = 0, lazy_mode = 0;
   bool automatic_tiles = false;
   std::vector<int32_t> last_species, last_sender;
@@ -275,6 +277,12 @@ int main() {
     engine.compute(1, 1, 1, x, indices, indices, indices, indices, shifts, 10, true, true,
                    &energy, force, virial, &node);
     assert(compute2(10) == 6);  // Counts changed even though the public version did not.
+    assert(engine.sender_chunk_rows() == 0);
+    engine.set_sender_chunk_rows(3);
+    assert(engine.sender_chunk_rows() == 3);
+    try { engine.set_sender_chunk_rows(-1); assert(false); } catch (const std::invalid_argument&) {}
+    assert(engine.sender_chunk_rows() == 3);
+    engine.set_sender_chunk_rows(0);
     engine.set_tile_rows(1);
     assert(engine.tile_rows() == 1 && !engine.auto_tile());
     for (int invalid : {-2, 2}) {

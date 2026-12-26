@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add opt-in HIP convolution sender slabs for wave32 and wave64, receiver chunks and sender-list memory counters (#211, #221). Both need hardware qualification.
+
 - Rebuild receiver-chunk sender lists with their GPU graph, including repeated calls with an unversioned graph and different edges (#221).
 
 - Add experimental MACE-POLAR kernels for HIP behind `TM_HIP_POLAR=1`. The AMD qualification
