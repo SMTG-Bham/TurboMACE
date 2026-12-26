@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Add experimental fused ROCm MD kernels for velocity Verlet, pre-drawn
+  Langevin noise, centre-of-mass removal, snapshot and skin checks, and
+  single-system NVE controls. Enable with `TM_HIP_MD_FUSED=1` and verify
+  replay with `bench.hip_simulation --require-fused` (#263).
+
+- Add experimental ROCm integrator replay with `TM_HIP_MD_GRAPH=1` and
+  `TM_MD_SYNC` above one. Honour the snapshot limit after eager steps,
+  restore component and generator state on fallback, and preserve the
+  retained forces when an NPT batch needs to split on retry (#262).
+
 - Run the shared path-integral sampler on a single ROCm device with
   `TM_HIP_PIMD=1`. Add resident bead, microbatch, restart and socket checks
   for AMD qualification (#269).

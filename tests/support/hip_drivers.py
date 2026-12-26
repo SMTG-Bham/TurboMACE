@@ -51,7 +51,16 @@ def host_policy(monkeypatch, *, allow_explicit=False):
         observed.calls.append((len(pos), version))
         if observed.fail_at == len(observed.calls):
             raise observed.error("injected")
-        return cpu.compute_torch(pos, species, system, i, j, shifts, count, version, **kwargs)
+        outputs = kwargs.pop("out", None)
+        result = cpu.compute_torch(pos, species, system, i, j, shifts, count, version, **kwargs)
+        if outputs is not None:
+            # CPU has no static output buffers. Mirror resident writes so the
+            # integrator reads the same buffers that its snapshots point to.
+            for key, out in zip(("energy", "forces", "dE_dstrain"), outputs, strict=True):
+                if out is not None:
+                    out.copy_(result[key])
+                    result[key] = out
+        return result
 
     engine = model.engine
     model.engine = SimpleNamespace(synchronize=lambda: observed.released.append("wait"),

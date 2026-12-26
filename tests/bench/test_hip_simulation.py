@@ -25,7 +25,7 @@ def test_driver_smoke(monkeypatch, policy):
     monkeypatch.setattr(bench, "initial", initial)
     monkeypatch.setenv("TM_MD_SYNC", "1")
     args = SimpleNamespace(device="cpu", policy=policy, model=MODEL, system="Si", batch=2, atoms=3, steps=3,
-                           samples=2, max_atoms=3, precision="fp64", radial="exact")
+                           samples=2, max_atoms=3, precision="fp64", radial="exact", fix_com=True, noise="torch")
     report = bench.measure(args)
     json.dumps(report, allow_nan=False)
     assert report["accuracy"]["passed"]
@@ -35,12 +35,29 @@ def test_driver_smoke(monkeypatch, policy):
     assert report["timing"]["atom_steps_per_second"] == pytest.approx(18 / report["timing"]["median_seconds"])
     assert report["source"]["simulation_switches"]["TM_MD_SYNC"] == "1"
     assert report["case"]["fixture_sha256"] == "fixture"
+    if policy in bench.DYNAMICS:
+        assert not report["step_graph"]["replayed_every_run"]
+        assert not report["step_graph"]["fused_every_replay"]
+        assert report["case"]["noise"] == "torch" and report["case"]["fix_com"]
     assert ("mean_temperature_K" in report) == (policy in bench.DYNAMICS)
     assert ("max_energy_excursion_eV_per_atom" in report) == (policy == "nve")
 
 
+def test_graph_report_checks_every_sample_including_warmup():
+    row = dict(graph_captures=1, graph_steps=12, graph_post_steps=11, graph_fallbacks=0, graph_chunks=3,
+               graph_undone_steps=2, fused_pre_steps=12, fused_post_steps=11)
+    usage = bench.graph_usage([row, row])
+    assert usage == dict(replayed_every_run=True, chunks_every_run=True, discarded_steps=4, fused_every_replay=True)
+    for key in ("fused_pre_steps", "fused_post_steps", "graph_post_steps"):
+        assert not bench.graph_usage([{**row, key: 0}, row])["fused_every_replay"]
+    for key, value in [("graph_steps", 0), ("graph_fallbacks", 1), ("graph_captures", 0)]:
+        assert not bench.graph_usage([{**row, key: value}, row])["replayed_every_run"]
+
+
 @pytest.mark.parametrize("options", [["--steps", "0"], ["--samples", "0"], ["--max-atoms", "-1"],
-                                     ["--device", "cuda:0"], ["--atoms", "13825"]])
+                                     ["--device", "cuda:0"], ["--atoms", "13825"],
+                                     ["--device", "cpu", "--require-fused"],
+                                     ["--policy", "nvt_langevin", "--require-fused"]])
 def test_reject_bad_request_before_loading(monkeypatch, options, tmp_path):
     monkeypatch.setattr(sys, "argv", ["hip_simulation", "--model", "missing", "--policy", "nve",
                                      "--output", str(tmp_path / "out.json"), *options])

@@ -145,13 +145,69 @@ opt = Relaxation(model, optimizer=FIRE(), cell=NoCell(), batching="batched")
 relaxed = opt.run(trajectory.atoms, steps=50, fmax=0.05)
 ```
 
-The drivers use ROCm tensors for integration and optimisation. CUDA-specific
-native step kernels and step graphs are disabled. The driver waits for
+The drivers use ROCm tensors for integration and optimisation. NVIDIA-specific
+kernels stay disabled. Step graphs require a separate opt-in. The driver waits for
 caller-stream work before releasing the workspace after an allocation error.
 For a first check, run
 `python -m pytest -m hip tests/backends/hip/test_hip_drivers.py`.
 Use `python -m bench.hip_simulation --help` to time full runs and compare the
 returned energies, forces and available stresses with CPU fp64 evaluations.
+
+### Compare eager and captured integration
+
+The default on ROCm is one host synchronisation per MD step. Use
+`TM_MD_SYNC=8` for bounded speculative chunks. Add `TM_HIP_MD_GRAPH=1`
+to capture eligible integrator halves in ROCm PyTorch. The force call runs
+between the halves, so rebuilding the neighbour graph does not capture new
+edges into the integrator. The snapshot ring uses the same memory limit
+even when the first step runs eagerly. Capture failure restores the state
+and generator and warns before continuing eagerly.
+
+Constraints, PLUMED, native biases and components without graph support
+stay off the captured path. Set `TM_MD_GRAPH=0` to keep eager chunks or
+`TM_MD_SYNC=1` to disable speculation. Graph replay is experimental (#262).
+
+```bash
+TM_MD_SYNC=8 TM_HIP_MD_GRAPH=1 python -m bench.hip_simulation --model MODEL.tmace --policy nvt --steps 100 --require-graph --output replay.json
+```
+
+For controls, omit `--require-graph` and repeat with `TM_HIP_MD_GRAPH=0`
+and both sync settings. Use a different output file for each case. Inspect
+`graph_setup_seconds`, `graph_captures`, `graph_steps`, `graph_undone_steps`,
+`graph_chunks` and `host_syncs` alongside full-run timing and memory.
+`--require-graph` fails if any run skipped replay or fell back.
+
+### Test fused integrator halves
+
+With a new HIP extension, set `TM_HIP_MD_FUSED=1` to try native integration
+on the captured path (#263). The default stays on ROCm tensor operations.
+For velocity Verlet the first kernel saves a snapshot, advances velocities
+and positions, and checks the skin and previous evaluation. The second
+applies the final half kick. Langevin integration can use pre-drawn noise
+with `noise="torch"`, constant temperature and heat tracking off. Hashed
+noise, mixed centre-of-mass masks and unsupported stages retain the
+corresponding tensor half. Constraints still run eagerly.
+
+The same opt-in enables compatible centre-of-mass reductions and the
+single-system periodic NVE controls, including speed checks and ordinary
+scalar logs up to 32,768 atoms. Stress logging and temperature schedules
+keep the ordinary controls. Set `TM_MD_FUSED=0` to disable the HIP kernels.
+
+```bash
+TM_MD_SYNC=8 TM_HIP_MD_GRAPH=1 TM_HIP_MD_FUSED=1 python -m bench.hip_simulation \
+  --model MODEL.tmace --policy nvt_langevin --fix-com --noise torch \
+  --steps 100 --require-fused --output fused.json
+```
+
+Repeat with `TM_HIP_MD_FUSED=0`, `--require-graph` in place of
+`--require-fused`, and a fresh output path. Compare wall time, atom-steps/s,
+synchronisations, launches and peak memory on the same idle AMD card.
+`--require-fused` requires replay in every run and checks `fused_pre_steps`
+and `fused_post_steps` against the respective replay counts. A rejected
+skin check can skip the second half. Run
+`python -m pytest -m hip tests/backends/hip/test_hip_md_graph.py` to check
+seeded trajectories and logs against tensor controls. Device accuracy,
+determinism and performance still require AMD measurements.
 
 ## Run a torch-sim state on ROCm
 

@@ -44,7 +44,7 @@ from . import integrators as integ
 from .ensembles import NVE, NVT, as_ensemble
 from .stepper import MDState, MDStepper
 from .schedule import KtSchedule, resolve as resolve_schedule, target_at, warn_unfollowed
-from ._stepgraph import StepGraph, fused_max_atoms, split_blocks
+from ._stepgraph import StepGraph, fused_max_atoms, md_backend, split_blocks
 from .thermostats import Bussi, Langevin
 from .qtb import AdaptiveQTB, BathState, QTB
 from .component import RestartableBath
@@ -186,6 +186,14 @@ class MDStats:
     wall: float = 0.0
     max_atoms: int = 0
     batch_atoms: List[int] = field(default_factory=list)
+    graph_captures: int = 0  # successful integrator graph sets, including after re-batching
+    graph_fallbacks: int = 0
+    graph_setup_seconds: float = 0.0  # first begin, including warm-up and failed attempts
+    graph_steps: int = 0  # pre-half launches, including later rollback
+    graph_undone_steps: int = 0  # individual steps discarded from the snapshot ring
+    graph_post_steps: int = 0  # a failed pre-step check can skip the post half
+    fused_pre_steps: int = 0  # launches in replay, excluding capture and warm-up
+    fused_post_steps: int = 0
 
     @property
     def atom_steps_per_s(self) -> float:
@@ -250,6 +258,7 @@ class _Batch(MDState):
         self.S = S = geometry.S
         self.n_atoms = geometry.n_atoms
         self.species, self.pos = geometry.species, geometry.pos
+        self.md_backend = md_backend(self.pos.device)
         cat = np.concatenate
         t = lambda a, dt=real: torch.as_tensor(np.ascontiguousarray(a), dtype=dt, device=dev)  # noqa: E731
         counts = np.asarray(self.counts, dtype=np.int64)
@@ -366,22 +375,20 @@ class _Batch(MDState):
             self.kt_schedule = _ExchangeTargets(cfg["exchange_index"])
 
     def remove_com_velocity(self):
-        """Subtract each system's centre-of-mass velocity: on CUDA with the sums of the fused step
-        (``_stepgraph.StepGraph``), so eager and fused steps agree bit for bit."""
-        from .. import _core
-
+        """Use the fused step's summation order for eligible eager projections."""
+        core = self.md_backend
         offs = self.segments.offsets
-        if (self.com_mask is not None or offs is None or self.segments.perm is not None or not self.pos.is_cuda
-                or torch.version.hip is not None or self.real != torch.float64 or not hasattr(_core, "md_com")):
+        if (self.com_mask is not None or offs is None or self.segments.perm is not None
+                or self.real != torch.float64 or not hasattr(core, "md_com")):
             return super().remove_com_velocity()
         stream = torch.cuda.current_stream(self.pos.device).cuda_stream
         mass, total, vel = self.mass.data_ptr(), self.total_mass.data_ptr(), self.vel.data_ptr()
         blocks = split_blocks(self)
         if blocks > 1:
             sums = self.vel.new_empty(3 * blocks)
-            _core.md_com_split(self.n_atoms, mass, total, vel, sums.data_ptr(), stream)
+            core.md_com_split(self.n_atoms, mass, total, vel, sums.data_ptr(), stream)
         elif max(self.counts) <= fused_max_atoms(self.pos.device):
-            _core.md_com(self.S, offs.data_ptr(), mass, total, vel, stream)
+            core.md_com(self.S, offs.data_ptr(), mass, total, vel, stream)
         else:
             super().remove_com_velocity()
 
@@ -1187,6 +1194,13 @@ class _BatchedMDRun:
         return True
 
     def run_batch(self, items):
+        # Explicit pointers and PyTorch's current stream must refer to the same HIP device.
+        if self.kind == "hip" and self.dev.type == "cuda":
+            with torch.cuda.device(self.dev):
+                return self._run_batch(items)
+        return self._run_batch(items)
+
+    def _run_batch(self, items):
         steps = self.cfg["steps"]
         log_every = self.cfg["log_interval"]
         sync_max = _sync_interval(self.sync_kind)
@@ -1241,14 +1255,19 @@ class _BatchedMDRun:
                 return True
             self.requeue(b, _halved_budget(b.n_atoms))
             return True
-        if b.S == 1 and b.items[0].eval_state is not None:
-            # Post-step barostats rescale the cell without recomputing forces. Rebuilding the graph must not replace
-            # those retained outputs, which the next half kick uses, or round the saved volume differently.
-            for dst, src in zip((b.energy, b.forces, b.W, b.volume), b.items[0].eval_state):
-                if dst is not None and src is not None:
-                    dst.copy_(torch.from_numpy(src))
+        if self.varies_cell and any(it.eval_state is not None for it in b.items):
+            # A post-step barostat retains the kick at the old cell. Rebuilding
+            # the graph after splitting a batch must preserve each retained row.
+            for j, it in enumerate(b.items):
+                if it.eval_state is None:
+                    continue
+                rows = slice(b.offsets[j], b.offsets[j + 1])
+                for dst, src in zip((b.energy, b.forces, b.W, b.volume), it.eval_state):
+                    if dst is not None and src is not None:
+                        target = dst[rows] if dst is b.forces else dst[j:j + 1]
+                        target.copy_(torch.from_numpy(src))
+                it.eval_state = None
             b.bad = _bad_of(b)
-            b.items[0].eval_state = None
         if b.step == 0 and not any(it.log for it in b.items):  # a fresh start (not a requeued batch)
             self.record(b)
         resident = getattr(self.tm, "_try_resident_md", None)
@@ -1281,7 +1300,7 @@ class _BatchedMDRun:
                            and (not self.varies_cell or not env_off("TM_MD_GRAPH_NPT"))
                            and (not self.stateful or not env_off("TM_MD_GRAPH_STATE"))
                            and all(c.graph_safe for c in self.cfg["ensemble"].components))
-        sg_on = sg_on and kcap > 1
+        sg_on = sg_on and kcap > 1 and (self.kind != "hip" or b.native_bias is None)
         # an atom faster than _RUNAWAY_STEP per step, read with the skin check at each sync (vmax). A chunk whose
         # last step shows one goes back to its start and takes single steps to its end, so the failing step is found
         # as with one sync per step.
@@ -1313,18 +1332,22 @@ class _BatchedMDRun:
                 # done right here from the positions the graph just produced (no undo, no second integrator half)
                 try:
                     if sg is None:
-                        sg = StepGraph(b, self.stepper, kcap, self.r_list)
-                    sg.begin(b)
+                        sg = self.start_step_graph(b, kcap)
+                    else:
+                        sg.begin(b)
                 except Exception as exc:  # the capture failed: this run takes the eager steps
                     import warnings
 
                     warnings.warn(f"MD step graph not used ({type(exc).__name__}: {exc}); TM_MD_GRAPH=0 silences this")
+                    self.stats.graph_fallbacks += 1
                     sg_on = False
                     sg = None
                     continue
                 rng_before_step = b.gen.get_state()
                 gst0 = rng_before_step
                 sg.pre()
+                self.stats.fused_pre_steps += int(sg.fused_pre)
+                self.stats.graph_steps += 1
                 nxt = b.step + 1
                 log_now = nxt % log_every == 0 or nxt == steps
                 status = _step_status(b, sg.checks(1))  # the step's one sync
@@ -1343,6 +1366,10 @@ class _BatchedMDRun:
                     if outcome in ("oom", "bad"):
                         bad_now = b.bad
                         sg.restore(b, 0)  # requeue from the state before this step
+                        self.stats.graph_undone_steps += 1
+                        b.cs0 = b.comp_state if self.stateful else None
+                        if self.varies_cell:
+                            eval_before_step = (b.energy, b.forces, b.W, b.volume)
                         b.x0.copy_(b.pos)
                         b.v0.copy_(b.vel)
                         b.c0.copy_(b.cell)
@@ -1351,6 +1378,8 @@ class _BatchedMDRun:
                             b.gen.set_state(gst0)
                         break
                     sg.post()
+                    self.stats.graph_post_steps += 1
+                    self.stats.fused_post_steps += int(sg.fused_post)
                     b.step = nxt
                     self.stats.steps += 1
                     self.stats.atom_steps += b.n_atoms
@@ -1364,6 +1393,7 @@ class _BatchedMDRun:
                 # the evaluation before this step was not finite, or an atom moves too fast: back to before it, the
                 # eager step below drops the structures that went bad
                 sg.restore(b, 0)
+                self.stats.graph_undone_steps += 1
                 if gst0 is not None:
                     b.gen.set_state(gst0)
                 b.bad = None
@@ -1432,12 +1462,14 @@ class _BatchedMDRun:
             if sg_on and k > 1:  # a speculative chunk on the captured step graphs (_stepgraph.StepGraph)
                 try:
                     if sg is None:
-                        sg = StepGraph(b, self.stepper, sync_max, self.r_list)
-                    sg.begin(b)
+                        sg = self.start_step_graph(b, kcap)
+                    else:
+                        sg.begin(b)
                 except Exception as exc:  # the capture failed: this run takes the eager chunks
                     import warnings
 
                     warnings.warn(f"MD step graph not used ({type(exc).__name__}: {exc}); TM_MD_GRAPH=0 silences this")
+                    self.stats.graph_fallbacks += 1
                     sg_on = False
                     sg = None
                     continue
@@ -1459,6 +1491,8 @@ class _BatchedMDRun:
                         nxt = b.step + 1
                         log_now = nxt % log_every == 0 or nxt == steps
                         sg.pre()
+                        self.stats.fused_pre_steps += int(sg.fused_pre)
+                        self.stats.graph_steps += 1
                         if i == k - 1:  # the chunk's one sync
                             self.stats.host_syncs += 1
                             if early > 1:
@@ -1471,6 +1505,8 @@ class _BatchedMDRun:
                         self.evaluate(b, False, b.any_periodic and (log_now or needs_virial), exact=False, probe=False,
                                  out=sg.outputs)
                         sg.post()
+                        self.stats.graph_post_steps += 1
+                        self.stats.fused_post_steps += int(sg.fused_post)
                         b.step = nxt
                         self.stats.steps += 1
                         self.stats.atom_steps += b.n_atoms
@@ -1495,6 +1531,7 @@ class _BatchedMDRun:
                     self.stats.steps -= b.step - (step0 + fail)
                     self.stats.atom_steps -= (b.step - (step0 + fail)) * b.n_atoms
                     sg.restore(b, fail)
+                    self.stats.graph_undone_steps += len(gst) - fail
                     if hasattr(b.native_bias, "restore_grid"):
                         b.native_bias.restore_grid()
                     b.x0.copy_(b.pos)
@@ -1507,6 +1544,11 @@ class _BatchedMDRun:
                     del b.logs[n_logs[fail]:]
                     del b.frames[n_frames[fail]:]
                     if outcome == "oom":
+                        # The ring now holds the last committed kick. An earlier
+                        # eager step's component snapshot may be many steps old.
+                        b.cs0 = b.comp_state if self.stateful else None
+                        if self.varies_cell:
+                            eval_before_step = (b.energy, b.forces, b.W, b.volume)
                         rng_before_step = b.gen.get_state()
                         break
                     self.stats.replays += 1
@@ -1604,8 +1646,19 @@ class _BatchedMDRun:
             elif self.one_unit(b):
                 self.fail_unit(b)
             else:
-                self.requeue(b, _halved_budget(b.n_atoms))
+                self.requeue(b, _halved_budget(b.n_atoms), eval_before_step)
         return outcome == "oom"
+
+    def start_step_graph(self, b, kcap):
+        """Limit the snapshot ring to the planned capacity, including after an eager first step."""
+        start = time.perf_counter()
+        try:
+            sg = StepGraph(b, self.stepper, kcap, self.r_list)
+            sg.begin(b)
+            self.stats.graph_captures += 1
+            return sg
+        finally:
+            self.stats.graph_setup_seconds += time.perf_counter() - start
 
     def requeue_final(self, b, *, bad, oom=False):
         """Only final results remain, so a retry starts at the committed geometry."""
@@ -1993,8 +2046,14 @@ class _BatchedMDRun:
         for it in reversed(keep):
             self.queue.appendleft(it)
 
-    def requeue(self, b, budget_now):
+    def requeue(self, b, budget_now, eval_state=None):
         """Return the batch's structures to the front of the queue at their last completed step."""
+        if eval_state is not None:
+            saved = [None if t is None else t.cpu().numpy() for t in eval_state]
+            for j, it in enumerate(b.items):
+                rows = slice(b.offsets[j], b.offsets[j + 1])
+                it.eval_state = tuple(None if t is None else (t[rows] if k == 1 else t[j:j + 1]).copy()
+                                      for k, t in enumerate(saved))
         for it in reversed(self.to_items(b, b.x0, b.v0, b.c0, b.cs0)):
             self.queue.appendleft(it)
         self.budget = budget_now
@@ -2303,20 +2362,20 @@ def _fast_reason(vmax, dt):
 
 
 def _nve_core(b, cfg, model):
-    """Fused status and log kernels for one ordinary periodic CUDA NVE system."""
-    if (b.S != 1 or b.pos.device.type != "cuda" or torch.version.hip is not None or b.real != torch.float64
+    """Fused status and log kernels for one ordinary periodic NVE system."""
+    if (b.S != 1 or b.pos.device.type != "cuda" or b.real != torch.float64
             or not b.any_periodic or not 0 < b.n_atoms <= 32768 or type(cfg["ensemble"]) is not NVE
             or b.constraints is not None or b.kt_schedule is not None or cfg["log_stress"]
             or cfg.get("hma") is not None or cfg.get("force_dev") or cfg.get("plumed") is not None
             or env_off("TM_MD_FUSED")):
         return None
-    from .. import _core
     from ..model import TurboMACE
 
-    if (type(model) is TurboMACE and hasattr(_core, "md_status")
-            and torch.cuda.get_device_capability(b.pos.device) == (10, 0)):
-        return _core
-    return None
+    if type(model) is not TurboMACE or not hasattr(b.md_backend, "md_status"):
+        return None
+    if torch.version.hip is not None:
+        return b.md_backend if model.is_hip else None
+    return b.md_backend if torch.cuda.get_device_capability(b.pos.device) == (10, 0) else None
 
 
 def _step_status(b, checks):
@@ -2484,11 +2543,9 @@ def _graph_single_on():
 
 
 def _step_graph_on(kind):
-    """``TM_MD_GRAPH``: replay the integrator half of the steps of a speculative chunk as CUDA graphs (default on, CUDA
-    only; ``0`` for the eager chunk, A/B; trajectories are the same bit for bit)."""
-    import os
-
-    return kind == "cuda" and not os.environ.get("TM_MD_GRAPH", "").strip().startswith("0")
+    """Replay integrator halves by default on CUDA, or by explicit opt-in on ROCm."""
+    enabled = kind == "cuda" or (kind == "hip" and os.environ.get("TM_HIP_MD_GRAPH") == "1")
+    return enabled and not os.environ.get("TM_MD_GRAPH", "").strip().startswith("0")
 
 
 def _snapshot_cap(b, sync_max, reserved=0):

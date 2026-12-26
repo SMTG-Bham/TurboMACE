@@ -55,6 +55,13 @@ def adapt(name: str, source: str) -> str:
         source = once(source, '#include "turbomace/cuda_preload.hpp"\n', "")
         source = once(source, _function(source, "void " + preload), "")
     source = transform(name, source)
+    if name in ("cuda_md.cu", "cuda_md.hpp"):
+        source = source.replace("cuda_md_", "hip_md_").replace("cuda_cv_", "hip_cv_")
+        source = source.replace("MdPreArgs", "HipMdPreArgs")
+    if name == "cuda_md.cu":
+        source = region(source, "#include <cub/device/device_segmented_reduce.cuh>", "#include <algorithm>",
+                        '#include <hipcub/hipcub.hpp>\n#include "hip_subgroup.hpp"\n\n')
+        source = once(source, '"turbomace/cuda_md.hpp"', '"turbomace/hip_native_md.hpp"')
     if name == "cuda_neighbors.cu":
         # Use one full logical subgroup per atom on both wave sizes. Stable
         # sort, bin starts and the count scan are provided by ROCm PyTorch.
@@ -613,6 +620,9 @@ def generate(root: Path, output: Path) -> None:
     emit(root / "cpp/include/turbomace/cuda_engine.hpp", "turbomace/hip_native_engine.hpp")
     emit(root / "cpp/include/turbomace/cuda_neighbors.hpp", "turbomace/hip_native_neighbors.hpp")
     emit(root / "cpp/src/cuda/cuda_neighbors.cu", "hip_neighbors.hip")
+    emit(root / "cpp/include/turbomace/cuda_md.hpp", "turbomace/hip_native_md.hpp")
+    emit(root / "cpp/src/cuda/cuda_md_stretch.cuh", "hip_md_stretch.cuh")
+    emit(root / "cpp/src/cuda/cuda_md.cu", "hip_md.hip")
     (output / "source-manifest.json").write_text(json.dumps(inputs, indent=2) + "\n", encoding="utf-8")
 
 

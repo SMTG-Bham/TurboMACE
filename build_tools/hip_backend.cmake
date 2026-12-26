@@ -31,13 +31,14 @@ file(GLOB TM_HIP_INPUTS CONFIGURE_DEPENDS
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${TM_HIP_INPUTS}
   "${PROJECT_SOURCE_DIR}/cpp/include/turbomace/cuda_engine.hpp"
   "${PROJECT_SOURCE_DIR}/cpp/include/turbomace/cuda_neighbors.hpp"
+  "${PROJECT_SOURCE_DIR}/cpp/include/turbomace/cuda_md.hpp"
   "${PROJECT_SOURCE_DIR}/build_tools/hip_transpile.py"
   "${PROJECT_SOURCE_DIR}/build_tools/hip_generic_ops.py"
   "${PROJECT_SOURCE_DIR}/build_tools/hip_graph_adapter.py")
 execute_process(COMMAND "${Python_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/build_tools/hip_transpile.py"
   --root "${PROJECT_SOURCE_DIR}" --output "${TM_HIP_GENERATED}"
   COMMAND_ERROR_IS_FATAL ANY)
-set(TM_HIP_SOURCES "${TM_HIP_GENERATED}/hip_neighbors.hip")
+set(TM_HIP_SOURCES "${TM_HIP_GENERATED}/hip_neighbors.hip" "${TM_HIP_GENERATED}/hip_md.hip")
 foreach(stage engine plan graph offload node_ops radial conv symcon polar)
   list(APPEND TM_HIP_SOURCES "${TM_HIP_GENERATED}/hip_${stage}.hip"
                              "${TM_HIP_GENERATED}/hip_${stage}_f32.hip")
