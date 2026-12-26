@@ -136,8 +136,8 @@ def _conv(source: str) -> str:
     recv = _span(backward, "    const int Jp = J >= 8", "#undef TM_RECV") + "#undef TM_RECV\n"
     recv = _replace(recv, "c, spl(E), wsrc(E), E.gv.rows()", "c, spl(E), receiver_weights, E.gv.rows()")
     recv = """    const auto receiver_weights = wsrc(E);
-    bool gather = false;
-    if (!rtc_conv.has_receiver() || !rtc_conv.receiver(E, *this, hi, spl(E), receiver_weights, J, gather)) {
+    bool gather = false, reversed = false;
+    if (!rtc_conv.has_receiver() || !rtc_conv.receiver(E, *this, hi, spl(E), receiver_weights, J, gather, reversed)) {
       ++E.hip_conv_recv_generic;
 """ + recv + "    }\n"
     sender = _span(backward, "        k_conv_bwd_send_blk<<<", "    }\n  }")
@@ -149,7 +149,7 @@ def _conv(source: str) -> str:
     args = sender[_index(sender, ">>>(") + 3:].strip()
     backward = backward[:_index(backward, "    const bool fz = fused_ok(E, Hv);")] + """    const HIn hi = h_in(E);
 """ + recv + """    E.unmark();
-    if (!Hv.needs_grad || E.gv.n_snd == 0) return;
+    if (reversed || !Hv.needs_grad || E.gv.n_snd == 0) return;
     E.mark("  conv send pass");
     struct Unmark {
       CudaEngineImpl& e;
@@ -187,6 +187,14 @@ def _conv(source: str) -> str:
                       ("  std::pair<int64_t, int64_t> w_cols() const", "  WSrc wsrc(", "  DSpline spl("))
     helpers += _span(source, "  struct HIn {", "  // Warps per (node, slab)")
     helpers += """
+  bool reverse_eligible(CudaEngineImpl& E) const {
+    if (!E.hip_symmetric || !E.val(in[0]).needs_grad || E.alch || E.mixed || E.halo.on ||
+        E.owned_rows >= 0 || E.repeated_weights || E.active_tile_rows || E.checkpoint || E.h_offload ||
+        E.skin_rows || E.geo_tiled || E.y_tiled || E.h_bound >= 0 || !E.tsegs.empty() || !E.chunks.empty() || !E.h_list.empty() ||
+        E.gv.n0 || E.gv.N != E.g.N || E.gv.NH != E.g.N || E.gv.E != E.g.E || E.gv.n_snd <= 0)
+      return false;
+    return hip_detail::reciprocal_spline(static_cast<const CudaRadial*>(E.val(in[2]).provider));
+  }
   std::pair<const int32_t*, const fp*> locations(CudaEngineImpl& E, const HIn& hi, const DSpline& sp,
                                                  const WSrc& weights) const {
     if (!rtc_conv.uses_locations() || weights.Wm) return {};

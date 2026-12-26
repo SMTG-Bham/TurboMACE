@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Add a gated HIPRTC reverse-edge backward experiment for reciprocal host
+  graphs. Compare `bench.hip --conv separate` and `--conv reverse` with
+  matched partitions and verified dispatch. The default keeps a separate
+  sender pass (#247).
+
 - Add an opt-in, byte-limited HIPRTC spline lookup cache shared by the
   convolution forward and receiver passes. Compare it with direct lookup
   using `bench.hip --conv locations --radials spline` and verify the number

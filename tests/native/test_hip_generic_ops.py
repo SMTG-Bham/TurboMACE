@@ -28,7 +28,15 @@ class HipGenericSourceTests(unittest.TestCase):
                     self.assertNotIn("k_conv_bwd_send<<<", result)
                     self.assertIn("k_conv_bwd_send_blk<<<", result)
                     self.assertIn("const size_t sh_f = sh_fwd(), sh_b = sh_send_blk();", result)
-                    self.assertIn("if (!Hv.needs_grad || E.gv.n_snd == 0) return;", result)
+                    # A reverse receiver has already accumulated dE/dH. No gather, wave or block
+                    # sender may run a second time. Generic receivers still need both original guards.
+                    guard = "if (reversed || !Hv.needs_grad || E.gv.n_snd == 0) return;"
+                    self.assertEqual(result.count(guard), 1)
+                    stop = result.index(guard)
+                    self.assertLess(result.index("receiver_weights, J, gather, reversed)"), stop)
+                    for launch in ("k_conv_gather<<<", "k_conv_bwd_send_wave<32><<<", "k_conv_bwd_send_wave<64><<<",
+                                   "k_conv_bwd_send_blk<<<"):
+                        self.assertLess(stop, result.index(launch))
                 else:
                     signatures = ("__global__ void k_symcon_fwd(", "__global__ void k_symcon_bwd(",
                                   "__global__ void k_symcon_fwd_walk(", "__global__ void k_symcon_bwd_walk(",
