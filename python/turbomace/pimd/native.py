@@ -47,6 +47,8 @@ class NativeCentroidBias(CentroidBias):
             self.group_size = max(map(len, groups), default=1)
             self.bias.rows.clear()
             self.bias.timestep = timestep_fs
+        self._restoring = restart
+        self._pending_step = None
         self.counter = torch.zeros((), dtype=torch.long, device=state.device)
         self._bind(state, indices)
 
@@ -76,6 +78,30 @@ class NativeCentroidBias(CentroidBias):
             tensors["history"] = self.bound.data
         return tensors
 
+    def _checkpoint_energy(self, state):
+        # The stored kick came before commit. Evaluate the committed potential
+        # independently at the checkpoint positions, without another deposit.
+        if self.history:
+            return self.bound.energy(state.centroid(), state.cells, state.step + 1)
+
+    def _validate_checkpoint(self, state, arrays):
+        if not self.history:
+            return
+        from .driver import _check_restored_bias
+
+        step = state.step
+        for j, item in enumerate(self.batch.items):
+            row = {key: arrays["centroid_" + key][j] for key in self.bias.state_tags}
+            count = int(row["count"])
+            self.bias._check_history(item.index, step, row, arrays["centroid_history"][j, :count])
+        if not np.array_equal(arrays["centroid_energy"], arrays["bias_energy"]):
+            raise ValueError(f"inconsistent saved bias energy at step {step}")
+        if "centroid_after" in arrays:  # absent from older checkpoints
+            after = self._checkpoint_energy(state)
+            saved = after.new_tensor(arrays["centroid_after"])
+            _check_restored_bias(after, saved, step, state.walker_ids, allow_nan=False)
+        self._restoring = False
+
     def evaluate(self, step, state, checkpoint=False, centroids=None):
         if self.history and step // self.bias.pace * self.group_size > self.bias.capacity:
             raise ValueError("increase sampling capacity for this run")
@@ -84,6 +110,7 @@ class NativeCentroidBias(CentroidBias):
         if state.q is not self.state.q or state.cells is not self.state.cells:
             self.graphs.clear()
         self.state = state
+        self._pending_step = step
         self.counter.fill_(step)
         if self.side is None or not step:
             return self._apply(step == 0)
@@ -112,6 +139,9 @@ class NativeCentroidBias(CentroidBias):
 
     def commit(self, step):
         if self.history and step:
+            if self._pending_step != step:
+                raise RuntimeError(f"repeated or out-of-order bias commit at step {step}")
+            self._pending_step = None
             self.bound.skip_deposit = bool(step % self.bias.pace)
             # The two schedules read the same captured pending tensors. OPES
             # still updates adaptive statistics on non-deposition steps.
@@ -141,7 +171,7 @@ class NativeCentroidBias(CentroidBias):
             self.evaluate(self.state.step, self.state)
 
     def close(self):
-        if self.batch is not None and self.history:
+        if self.batch is not None and self.history and not self._restoring:
             self.bound.save(self.batch)
             for item in self.batch.items:
                 self.bias.write(item.index)

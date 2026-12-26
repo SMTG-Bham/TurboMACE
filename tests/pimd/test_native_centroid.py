@@ -238,3 +238,47 @@ o: OPES_METAD ARG=d SIGMA=0.2 PACE=2 BIASFACTOR=5 BARRIER=0.3 COMPRESSION_THRESH
     rows = spec.rows[0][2]
     np.testing.assert_array_equal(kernels[:, 0], rows[:, 0] * KW["timestep"])
     np.testing.assert_allclose(kernels[:, 1:], rows[:, 1:5], atol=1e-7, rtol=0)
+
+
+@pytest.mark.parametrize("kind", ["metad", "opes"])
+@pytest.mark.parametrize("damage", ["amplitude", "step", "nan", "old"])
+def test_check_committed_bias(tmp_path, kind, damage):
+    from turbomace.pimd import checkpoint
+
+    def run(steps):
+        bias = make_bias(kind)
+        bias.records = (tmp_path / "first", tmp_path / "second")
+        return pimd(walkers(), HarmonicTrap(0.5), steps=steps, checkpoint_dir=tmp_path,
+                    bias=NativeCentroidBias(bias), **KW)
+
+    run(12)
+    path = checkpoint.latest(tmp_path)
+    if damage == "old":
+        # A legacy checkpoint contains the pre-deposition energy and kick only.
+        (path / "centroid_after.npy").unlink()
+        assert all(not r.failed and r.steps == 16 for r in run(16))
+        return
+    output = (tmp_path / "first").read_bytes()
+    history = np.load(path / "centroid_history.npy")
+    last = int(np.load(path / "centroid_count.npy")[0]) - 1
+    if damage == "step":
+        history[0, last, 0] = history[0, last - 1, 0]
+        error = "repeated bias deposition at step 10"
+    else:
+        history[0, last, -2] *= np.nan if damage == "nan" else 2
+        error = "sampling history at step 12" if damage == "nan" else "bias energy at step 12"
+    np.save(path / "centroid_history.npy", history)
+    with pytest.raises((ValueError, RuntimeError), match=error):
+        run(16)
+    assert (tmp_path / "first").read_bytes() == output
+
+
+def test_duplicate_commit():
+    state = state_from(walkers(), P=4)
+    bias = NativeCentroidBias(make_bias("metad"))
+    bias.setup(state, 0.5)
+    bias.evaluate(2, state)
+    bias.commit(2)
+    with pytest.raises(RuntimeError, match="bias commit at step 2"):
+        bias.commit(2)
+    bias.close()
