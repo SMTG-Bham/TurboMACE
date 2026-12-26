@@ -91,6 +91,143 @@ the two targets, both precisions and both node counts. These are offline
 compiler results. Device accuracy and performance remain open in #226
 and #239.
 
+## Compile convolution kernels on demand
+
+The default HIP implementation uses the generic forward, receiver
+and sender kernels. For a controlled trial, configure an absolute
+`TM_HIP_RTC_LIBRARY` as above and set these options **before loading**.
+
+| Setting | Effect |
+| --- | --- |
+| `TM_HIP_RTC_CONV_FWD=1` | Specialise the forward path to the packed convolution schedule. |
+| `TM_HIP_RTC_CONV_RECV=1` | Generate receiver derivatives for harmonics, distances and materialised weights. |
+| `TM_HIP_CONV_OUTPUTS` | Output components per forward launch, 1 to 64. Default 16. |
+| `TM_HIP_CONV_TERMS` | Receiver budget per launch, 1 to 2048. Each instruction costs one plus its number of coefficients. Defaults are 56 for fp64 and 128 for fp32. |
+| `TM_HIP_CONV_GHBUF=1` | With the generated receiver, store input gradients per edge for an ordered sender sum. |
+| `TM_HIP_CONV_GHBUF_BYTES` | Optional limit on extra edge storage in bytes. Zero refuses every allocation. |
+
+The forward kernel assigns each output component to a single launch.
+Every lane participates in both shared-memory barriers, including the
+last incomplete channel group. The receiver uses independent groups of
+32 lanes on both wave sizes. It keeps the next edge's sender and
+distance ready, and processes all channels of a weight derivative in the
+same launch. The stream orders the additions to the harmonic and
+distance gradients. Changing partition boundaries can change rounding.
+
+The two directions can be enabled independently. They support spline
+tables, exact radial weights and stored attention weights. Each direction
+resolves all of its kernels before the first write. Missing compilers,
+overlapping weight ranges in the receiver, programs over 1 MiB per
+part or schedules requiring more than 32 parts select the corresponding
+fallback. `TM_JIT=0` disables generation. Use eager execution for these
+trials. A launch error propagates to the caller.
+
+### Measure the sender memory tradeoff
+
+An eligible backward pass reuses an allocation of
+`edges × widest input × bytes per feature` across layers. The width
+includes all input components of layers that need an input derivative.
+Each layer clears its rows, so cutoff edges and inactive skin entries
+contribute zero. Each sender sums contributions in transpose order.
+
+The planner checks available memory before each call and reserves 15%
+headroom. It uses the original sender when space is insufficient, the
+byte limit is exceeded or the optional allocation runs out of memory.
+Tiling, checkpointing, sender chunks, counts-only graphs and halo plans
+keep the original sender. The independent buffered program can also fail
+preparation without invalidating the ordinary receiver.
+
+Use `memory_report()` to check `conv_gh_edge` for retained bytes,
+`hip_gh_cols` for planned width, `hip_gh_gathers` for completed dispatches
+and `hip_gh_refusals` for memory refusals. The `rtc_conv_fwd`,
+`rtc_conv_recv` and `rtc_conv_buffer` prefixes cover preparation,
+launches, cache hits and fallbacks. The `hip_conv_*` counters include
+the number of operators, loaded parts and generic calls.
+
+### Compare generated and generic convolution
+
+Use a fixed binary on an idle AMD device with controlled clocks and
+affinity. First run the hardware tests with the compiler available.
+Review skips, then compare each mode in a new process.
+
+```bash
+TM_HIP_RTC_CONV_FWD=1 TM_HIP_RTC_CONV_RECV=1 \
+    python -m pytest -m hip -rs tests/backends/hip/test_hip_inference.py \
+    -k 'convolution or all_variants_against_cpu_and_oracle'
+for mode in generic forward receiver both unsplit buffered
+do
+    python -m bench.hip --conv "$mode" --scopes graph --repeats 1 2 \
+        --variants residual density att --event-calls 2 \
+        --require-controlled --output "conv-$mode.json"
+done
+for pair in generic:forward generic:receiver generic:both unsplit:both both:buffered
+do
+    python -m bench.suite compare "conv-${pair%:*}.json" "conv-${pair#*:}.json" \
+        --compare-hip-conv --require-controlled
+done
+```
+
+The unsplit trial requires one program per operator in each direction.
+Buffered trials require actual sender gathers during timing. Both the
+timing and profiling workers check counter differences. Comparison also
+requires bitwise repeats, matching settings outside the schedule and the
+same HIP extension hash. Repeat with trained models using `--model` and
+one variant. Record kernel profiles, wall time, atom-steps/s, peak device
+bytes and host RSS, and investigate regressions above 3%.
+
+For the second OMAT-0-medium convolution, ROCm 6.3.4 targeting gfx1100
+reported 23 vector spills for an unsplit fp64 forward program and 128
+for its receiver. With the defaults the compiler reported zero for
+all three forward and both receiver parts. The extra launches need
+device measurements to establish the overall cost. Device accuracy,
+race checks, memory traffic and throughput remain open.
+
+## Compare grouped linear maps
+
+HIP uses hipBLAS for dense and element-dependent linear maps by default.
+To try the experimental fp32 or fp64 kernel, set `TM_HIP_LINEAR_ROWS`
+to an integer from 1 to 256 before loading the model. Zero turns it off.
+The limit is in rows of a matrix product, including the `2*l + 1`
+components and counted separately for each nonempty element range.
+
+The kernel uses ordinary fused multiply-adds in the feature precision.
+A workgroup covers eight rows and 32 output columns. In both directions
+it reads weights in contiguous runs and sums contributions to a block
+in path order. Bias and density scaling still use the existing kernels.
+A grouped call needs no new persistent device buffers.
+
+A call stays on the generic implementation unless **all** its products fit.
+The kernel supports widths up to 512, at most 16 output groups and 24
+products including repeated element and ghost ranges. Unwritten output
+blocks also select hipBLAS. The device and compiled images must agree on
+gfx90a with wave64 or gfx1100 with wave32. Feature-qualified images
+require an exact match. Other architectures keep the generic path.
+
+Start with the native checks. On the same idle device compare two
+processes from the same build. The value 128 is a trial limit.
+
+```bash
+python -m pytest -m hip -rs tests/backends/hip/test_hip_inference.py -k small_linear
+for rows in 0 128
+do
+    python -m bench.hip --linear-rows "$rows" --scopes graph --repeats 1 2 \
+        --variants residual density att --event-calls 2 --require-controlled \
+        --output "linear-$rows.json"
+done
+python -m bench.suite compare linear-0.json linear-128.json \
+    --compare-hip-linear --require-controlled
+```
+
+The comparison requires bitwise repeats and checks the row limit,
+the binary and the counts of grouped forward and backward launches
+between the start and end of timing. The report includes the number
+of products these launches handle and the number of operations that
+fell back. `hip_event_profile.linear_shapes` describes remaining
+hipBLAS submissions and bias launches. Use the control to see the
+original row counts and strides. Run again with trained models and
+check total wall time, atom-steps/s, peak memory and numerical errors
+before choosing a limit. There is no measured AMD crossover yet.
+
 ## Test graph replay
 
 `TM_HIP_EXPERIMENTAL_GRAPH=1` enables an experimental replay path for untiled inference without polar ops, halos, per-atom virials, node inputs, profiling or HIPRTC kernels. `TM_GRAPH=0` disables it. The first eligible call warms resources. Other schedules use eager execution. Check `experimental_graph_captures` and `experimental_graph_replays` in `memory_report()` and compare changing geometry against eager results. A graph launch failure propagates to the caller.

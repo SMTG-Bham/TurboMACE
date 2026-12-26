@@ -94,8 +94,9 @@ def _conv(source: str) -> str:
     kernels = _replace(kernels, _span(kernels, "// TM_HALO_OVERLAP: sender ids", "// Sender pass from the per-edge"), "")
     kernels = _replace(kernels, _span(kernels, "// Sender pass from the per-edge", "__device__ __forceinline__ void conv_stage_T("), "")
     kernels = kernels[kernels.index('#include "cuda_engine_impl.cuh"'):]
-    kernels += '#include "hip_conv_sender.cuh"\n'
+    kernels += '#include "hip_conv_sender.cuh"\n#include "hip_conv_gather.cuh"\n'
     fields = _span(source, "struct CConv : COp {", "  explicit CConv(")
+    fields += "  hip_detail::rtc::ConvKernels rtc_conv;\n"
     fields = _replace(fields, _span(fields, "  cuda_detail::DriverModule jit_mod;", "  DBuf<int32_t> comp_ptr"), "")
     members = "".join(_function(source, sig) for sig in (
         "  explicit CConv(", "  void build_T_tables()", "  void declare(",
@@ -106,6 +107,7 @@ def _conv(source: str) -> str:
     const size_t sh_r = sizeof(fp) * size_t(E.values[0].cols + 1) * (threads + 2 * (threads / 32));
     if (std::max({sh_f, sh_b, sh_r}) > E.max_shared)
       throw std::runtime_error("conv: generic kernel exceeds shared memory");
+    rtc_conv.prepare<fp>(E, *this, hip_conv_math, {RadialOp::kSeg, sizeof(DSpline), sizeof(WSrc), sizeof(RowRange)});
   }
 """
     forward = _function(source, "  void forward(")
@@ -118,6 +120,12 @@ def _conv(source: str) -> str:
     forward = _replace(forward, "    const WholeView whole(E);\n", "")
     # (the first-layer radial basis path, TM_CONV_BASIS, uses the CUDA tensor-core GEMM and is not ported)
     forward = _replace(forward, "    if (basis_forward(E, hx)) return;  // TM_CONV_BASIS\n", "")
+    # Exact weights can be materialised lazily. Request each view once.
+    forward = _replace(forward, "c, spl(E), wsrc(E), E.gv.rows()", "c, spl(E), weights, E.gv.rows()")
+    forward = _replace(forward, "    k_conv_fwd<<<", """    const auto weights = wsrc(E);
+    if (rtc_conv.has_forward() && rtc_conv.forward(E, *this, hi, spl(E), weights)) return;
+    ++E.hip_conv_fwd_generic;
+    k_conv_fwd<<<""")
     backward = _function(source, "  void backward(")
     backward = _replace(backward, "    const WholeView whole(E);\n", "")
     backward = _remove_scope(backward, "    if (bs.fwd && !hx) {")
@@ -125,6 +133,12 @@ def _conv(source: str) -> str:
     backward = _replace(backward, "    const bool hx = E.hx_now;  // TM_HALO_OVERLAP: this op may return the ghost rows' dE/dH itself\n"
                         "    E.hx_now = false;\n", "    E.hx_now = false;  // (TM_HALO_OVERLAP)\n")
     recv = _span(backward, "    const int Jp = J >= 8", "#undef TM_RECV") + "#undef TM_RECV\n"
+    recv = _replace(recv, "c, spl(E), wsrc(E), E.gv.rows()", "c, spl(E), receiver_weights, E.gv.rows()")
+    recv = """    const auto receiver_weights = wsrc(E);
+    bool gather = false;
+    if (!rtc_conv.has_receiver() || !rtc_conv.receiver(E, *this, hi, spl(E), receiver_weights, J, gather)) {
+      ++E.hip_conv_recv_generic;
+""" + recv + "    }\n"
     sender = _span(backward, "        k_conv_bwd_send_blk<<<", "    }\n  }")
     # All variants consume the same lists and view offsets as the canonical block launch.
     for old, new in (("E.gv.n_snd", "ns"), ("E.gv.snodes.p", "snodes"),
@@ -140,6 +154,12 @@ def _conv(source: str) -> str:
       CudaEngineImpl& e;
       ~Unmark() { e.unmark(); }
     } unmark_send{E};
+    if (gather) {
+      k_conv_gather<<<unsigned(E.gv.n_snd), 128, 0, E.stream>>>(
+          E.gv.NH, E.gv.snodes.p, c, E.gv.send_ptr.p, E.gv.send_edges32.p, E.gv.send_base, E.gh_edge.p, Hv.grad.p);
+      ++E.hip_gh_gathers;
+      return;
+    }
     auto send = [&](int64_t ns, const int32_t* snodes, const int64_t* ptr, const int32_t* edges, int64_t base) {
       if (!ns) return;
       if (const int W = E.hip_sender_width) {

@@ -288,9 +288,11 @@ def _runtime_metadata(torch, core, device, hip_backend=None):
                                   "chunk_rows": int(os.environ.get("TM_BENCH_HIP_CHUNK_ROWS", "0"))}
         metadata["hip_switches"] = {key: os.environ[key] for key in (
             "TM_HIP_EXPERIMENTAL_GRAPH", "TM_HIP_TORCHSIM", "TM_HIP_POLAR", "TM_HIP_SIMULATION", "TM_HIP_MD_GRAPH",
-            "TM_HIP_MD_FUSED", "TM_HIP_RTC_ADD", "TM_HIP_RTC_CACHE",
+            "TM_HIP_MD_FUSED", "TM_HIP_LINEAR_ROWS", "TM_BENCH_HIP_LINEAR", "TM_HIP_RTC_ADD", "TM_HIP_RTC_CACHE",
             "TM_HIP_RTC_SYMCON", "TM_HIP_SYMCON_NODES", "TM_SYMCON_DFS", "TM_BENCH_HIP_SYMCON",
-            "TM_SYMCON_JIT_MAX", "TM_SYMCON_JIT_PART",
+            "TM_SYMCON_JIT_MAX", "TM_SYMCON_JIT_PART", "TM_BENCH_HIP_CONV",
+            "TM_HIP_RTC_CONV_FWD", "TM_HIP_RTC_CONV_RECV", "TM_HIP_CONV_GHBUF",
+            "TM_HIP_CONV_OUTPUTS", "TM_HIP_CONV_TERMS", "TM_HIP_CONV_GHBUF_BYTES",
             "TM_HIP_RTC_LIBRARY", "TM_BENCH_HIP_REPLAY", "TM_HIP_DEVICE_GRAPH_EDGES",
             "TM_HIP_DEVICE_GRAPH_CHECK", "TM_GRAPH_SCRATCH", "TM_SORTED_OFFSETS") if key in os.environ}
         metadata["hip_extension_sha256"] = _file_hash(hip_backend.__file__)
@@ -662,6 +664,85 @@ def _resident_call(torch, model, graph, device, force, stress):
     return run
 
 
+HIP_CONV_MODES = ("generic", "forward", "receiver", "both", "unsplit", "buffered")
+
+
+def _conv_switches(mode, precision):
+    if mode not in HIP_CONV_MODES or precision not in ("fp32", "fp64"):
+        raise ValueError("unknown HIP convolution schedule")
+    return {
+        "TM_BENCH_HIP_CONV": mode,
+        "TM_HIP_RTC_CONV_FWD": "0" if mode in ("generic", "receiver") else "1",
+        "TM_HIP_RTC_CONV_RECV": "0" if mode in ("generic", "forward") else "1",
+        "TM_HIP_CONV_GHBUF": "1" if mode == "buffered" else "0",
+        "TM_HIP_CONV_OUTPUTS": "64" if mode == "unsplit" else "16",
+        "TM_HIP_CONV_TERMS": "2048" if mode == "unsplit" else "128" if precision == "fp32" else "56",
+    }
+
+
+def _conv_delta(mode, before, after, calls):
+    """Verify actual launches in the timed window, including the sender used after each receiver."""
+    switches = _conv_switches(mode, "fp64")
+    ops = after.get("hip_conv_ops")
+    if type(ops) is not int or ops < 1 or type(calls) is not int or calls < 1:
+        raise ValueError("missing HIP convolution calls")
+    keys = ("hip_conv_fwd_generic", "hip_conv_recv_generic", "rtc_conv_fwd_launches",
+            "rtc_conv_recv_launches", "rtc_conv_buffer_launches", "hip_gh_gathers", "hip_gh_refusals")
+    delta = {}
+    for key in keys:
+        a, b = before.get(key), after.get(key)
+        if type(a) is not int or type(b) is not int or not 0 <= a <= b:
+            raise ValueError(f"invalid HIP convolution counter {key}")
+        delta[key] = b - a
+    parts = {}
+    for stage, switch in (("fwd", "TM_HIP_RTC_CONV_FWD"), ("recv", "TM_HIP_RTC_CONV_RECV"),
+                          ("buffer", "TM_HIP_CONV_GHBUF")):
+        active = switches[switch] == "1"
+        count = after.get(f"hip_conv_{stage}_parts")
+        launched = delta[f"rtc_conv_{stage}_launches"]
+        required = 1 if stage == "buffer" else ops
+        if (after.get(f"rtc_conv_{stage}_fallbacks") != 0 or type(count) is not int
+                or (active and count < required) or (not active and count)
+                or (mode == "unsplit" and active and count != ops)):
+            raise ValueError(f"unavailable HIP convolution parts for {stage}")
+        parts[stage] = count
+        if stage != "buffer":
+            generic = delta[f"hip_conv_{stage}_generic"]
+            if (active and generic) or (not active and generic < calls * ops):
+                raise ValueError(f"unexpected generic HIP convolution count for {stage}")
+        if stage == "recv" and mode == "buffered":
+            # Layers whose input requires no derivative keep their ordinary receiver.
+            launched += delta["rtc_conv_buffer_launches"]
+        if (active and launched < calls * count) or (not active and launched):
+            raise ValueError(f"unexpected generated HIP convolution count for {stage}")
+    edge_bytes = after.get("conv_gh_edge")
+    gathers = delta["hip_gh_gathers"]
+    if (type(edge_bytes) is not int or delta["hip_gh_refusals"]
+            or (mode == "buffered" and (gathers < calls or edge_bytes <= 0))
+            or (mode != "buffered" and (gathers or edge_bytes))):
+        raise ValueError("unexpected HIP convolution gradient buffering")
+    return {"mode": mode, "calls": calls, "ops": ops, "counts": delta, "parts": parts,
+            "edge_bytes": edge_bytes, "before": {key: before[key] for key in keys}}
+
+
+def _valid_hip_conv(row):
+    try:
+        case = row["case"]
+        switches = row["provenance"]["runtime"]["hip_switches"]
+        mode = switches["TM_BENCH_HIP_CONV"]
+        memory = row["memory"]
+        saved = memory["hip_timed_conv"]
+        binary = row["provenance"]["runtime"]["hip_extension_sha256"]
+        return (isinstance(binary, str) and bool(binary) and case["device"].startswith("hip")
+                and row["accuracy"]["repeat_bitwise_equal"] is True
+                and switches["TM_HIP_EXPERIMENTAL_GRAPH"] == "0"
+                and all(switches[k] == v for k, v in _conv_switches(mode, case["precision"]).items())
+                and saved == _conv_delta(mode, saved["before"], memory["hip_engine_memory_report"],
+                                         case["samples"] * case["iterations"]))
+    except (KeyError, ValueError, TypeError, AttributeError):
+        return False
+
+
 HIP_SYMCON = {
     name: {"TM_BENCH_HIP_SYMCON": name, "TM_SYMCON_DFS": "0" if name == "block" else "1",
            "TM_HIP_RTC_SYMCON": "1" if name in ("rtc", "pair") else "0",
@@ -705,6 +786,65 @@ def _valid_hip_symcon(row):
         return False
 
 
+def _linear_delta(rows, before, after, calls, backward):
+    """Check the engine actually used the selected linear path inside the measured window."""
+    if (type(rows) is not int or not 0 <= rows <= 256 or calls <= 0
+            or after.get("hip_linear_requested") != rows or after.get("hip_linear_rows") != rows):
+        raise ValueError("HIP linear policy unavailable or different from the requested row limit")
+    delta = {}
+    keys = ("hip_linear_forward", "hip_linear_backward", "hip_linear_products", "hip_linear_fallbacks")
+    for key in keys:
+        a, b = before.get(key), after.get(key)
+        if type(a) is not int or type(b) is not int or a < 0 or b < a:
+            raise ValueError(f"invalid HIP linear counter {key}")
+        delta[key] = b - a
+    fwd, bwd, products, _ = delta.values()
+    if (rows and (fwd < calls or (backward and bwd < calls) or products < fwd + bwd)
+            or not rows and any(delta.values())):
+        raise ValueError("HIP linear dispatch does not cover the timed calls")
+    return {"rows": rows, "calls": calls, "counts": delta, "before": {k: before[k] for k in keys}}
+
+
+def _valid_hip_linear(row, baseline):
+    try:
+        case = row["case"]
+        switches = row["provenance"]["runtime"]["hip_switches"]
+        rows = int(switches["TM_HIP_LINEAR_ROWS"])
+        memory = row["memory"]
+        saved = memory["hip_timed_linear"]
+        return (case["device"].startswith("hip") and row["accuracy"]["repeat_bitwise_equal"] is True
+                and switches["TM_HIP_EXPERIMENTAL_GRAPH"] == "0" and switches["TM_BENCH_HIP_LINEAR"] == "1"
+                and (rows == 0) == baseline and str(rows) == switches["TM_HIP_LINEAR_ROWS"]
+                and saved == _linear_delta(rows, saved["before"], memory["hip_engine_memory_report"],
+                                           case["samples"] * case["iterations"], case["outputs"] != "e"))
+    except (KeyError, ValueError, TypeError, AttributeError):
+        return False
+
+
+def _hip_linear_shapes(before, after):
+    """Decode the event worker's row-major GEMM and bias calls, excluding its warmup."""
+    prefix = "hip_linear_shape/"
+    if "hip_linear_dropped" not in after:  # benchmark older extensions as well
+        return None
+    if after["hip_linear_dropped"] != before.get("hip_linear_dropped", 0):
+        raise ValueError("too many distinct HIP linear shapes for a complete event profile")
+    shapes = []
+    for key in sorted(before.keys() | after.keys()):
+        if not key.startswith(prefix):
+            continue
+        count = after.get(key, 0) - before.get(key, 0)
+        if count < 0:
+            raise ValueError("HIP linear profile counters reset during measurement")
+        if not count:
+            continue
+        op, element, ta, tb, m, n, k, lda, ldb, ldc, add = map(int, key[len(prefix):].split("/"))
+        row = dict(kind="bias" if op else "gemm", element=bool(element), calls=count, m=m, n=n, ldc=ldc)
+        if not op:
+            row.update(k=k, lda=lda, ldb=ldb, transpose_a=bool(ta), transpose_b=bool(tb), accumulate=bool(add))
+        shapes.append(row)
+    return shapes
+
+
 def _worker(case, *, hip_events=0):
     import numpy as np
     import torch
@@ -735,6 +875,16 @@ def _worker(case, *, hip_events=0):
     hip_torch = hip and case["scope"] in ("resident", "torchsim")
     if resident and not (hip or cuda):
         raise UnsupportedCase("resident requires HIP or CUDA")
+    conv = os.environ.get("TM_BENCH_HIP_CONV")
+    if conv is not None and (not hip or os.environ.get("TM_HIP_EXPERIMENTAL_GRAPH") != "0"
+                             or any(os.environ.get(k) != v for k, v in _conv_switches(conv, case["precision"]).items())):
+        raise ValueError("invalid HIP convolution benchmark switches")
+    linear = None
+    if "TM_BENCH_HIP_LINEAR" in os.environ:
+        linear = int(os.environ.get("TM_HIP_LINEAR_ROWS", "-1"))
+        if (not hip or os.environ.get("TM_HIP_EXPERIMENTAL_GRAPH") != "0" or not 0 <= linear <= 256
+                or os.environ["TM_BENCH_HIP_LINEAR"] != "1"):
+            raise ValueError("invalid HIP linear benchmark switches")
     symcon = os.environ.get("TM_BENCH_HIP_SYMCON")
     if symcon is not None and (not hip or symcon not in HIP_SYMCON or os.environ.get("TM_HIP_EXPERIMENTAL_GRAPH") != "0"
                                or any(os.environ.get(k) != v for k, v in HIP_SYMCON[symcon].items())):
@@ -894,15 +1044,20 @@ def _worker(case, *, hip_events=0):
         # Fresh process with event profiling. Emit no timing samples or peaks.
         for _ in range(1 + case["warmup"]):
             run()
-        if symcon:
-            before = model.engine.memory_report()
+        before = model.engine.memory_report()
         for i in range(hip_events):
             print(f"TM_HIP_EVENT_BEGIN {i}", file=sys.stderr, flush=True)
             run()
             print(f"TM_HIP_EVENT_END {i}", file=sys.stderr, flush=True)
+        after = model.engine.memory_report()
+        if linear is not None:
+            _linear_delta(linear, before, after, hip_events, force)
+        if conv:
+            _conv_delta(conv, before, after, hip_events)
         if symcon:
-            _symcon_delta(symcon, before, model.engine.memory_report(), hip_events)
-        return {"status": "success", "provenance": provenance}
+            _symcon_delta(symcon, before, after, hip_events)
+        return {"status": "success", "provenance": provenance,
+                "hip_linear_shapes": _hip_linear_shapes(before, after)}
     # Cold execution includes engine allocation, spline generation and CUDA JIT.
     sync()
     start = time.perf_counter_ns()
@@ -923,7 +1078,7 @@ def _worker(case, *, hip_events=0):
             "Torch peaks exclude native engine workspace and cover timed samples only.")
     track_builder = (hip and scope in ("graph", "resident") and not case["cache"]
                      and "TM_HIP_DEVICE_GRAPH_EDGES" in os.environ)
-    if replay or track_builder or symcon:
+    if replay or track_builder or symcon or conv or linear is not None:
         pre_timing = model.engine.memory_report()
     watch = _EnvironmentWatch(case)
     samples, sample_ns = [], []
@@ -952,6 +1107,12 @@ def _worker(case, *, hip_events=0):
         memory["hip_engine_memory_report"] = model.engine.memory_report()
         _check_hip_sender(provenance["runtime"], memory["hip_engine_memory_report"],
                           sum(map(len, atoms)) if scope in ("graph", "resident") and force else None)
+        if linear is not None:
+            memory["hip_timed_linear"] = _linear_delta(
+                linear, pre_timing, memory["hip_engine_memory_report"], case["samples"] * case["iterations"], force)
+        if conv:
+            memory["hip_timed_conv"] = _conv_delta(
+                conv, pre_timing, memory["hip_engine_memory_report"], case["samples"] * case["iterations"])
         if symcon:
             memory["hip_timed_symcon"] = _symcon_delta(
                 symcon, pre_timing, memory["hip_engine_memory_report"], case["samples"] * case["iterations"])
@@ -1112,7 +1273,7 @@ def _valid_hip_sender(row):
 
 
 def _comparable_provenance(row, compare_hip_sender=False, compare_hip_replay=False, compare_hip_builder=False,
-                           compare_hip_symcon=False):
+                           compare_hip_symcon=False, compare_hip_conv=False, compare_hip_linear=False):
     provenance = dict(row.get("provenance", {}))
     runtime = dict(provenance.get("runtime", {}))
     # Extension code is expected to change when measuring an optimization.
@@ -1121,6 +1282,11 @@ def _comparable_provenance(row, compare_hip_sender=False, compare_hip_replay=Fal
     if compare_hip_sender and row.get("case", {}).get("device", "").startswith("hip"):
         # A sender-only comparison holds even the HIP extension binary fixed.
         runtime.pop("hip_sender", None)
+    elif compare_hip_linear:
+        runtime["hip_switches"] = {k: v for k, v in runtime["hip_switches"].items() if k != "TM_HIP_LINEAR_ROWS"}
+    elif compare_hip_conv:
+        varying = _conv_switches("generic", "fp64")
+        runtime["hip_switches"] = {k: v for k, v in runtime["hip_switches"].items() if k not in varying}
     elif compare_hip_symcon:
         runtime["hip_switches"] = {k: v for k, v in runtime["hip_switches"].items() if k not in HIP_SYMCON["walk"]}
     elif compare_hip_replay or compare_hip_builder:
@@ -1238,7 +1404,7 @@ def _report_controlled(rows):
 
 def compare_reports(baseline, candidate, threshold=0.03, require_controlled=False, strict=False, *,
                     compare_hip_sender=False, compare_hip_replay=False, compare_hip_builder=False,
-                    compare_hip_symcon=False):
+                    compare_hip_symcon=False, compare_hip_conv=False, compare_hip_linear=False):
     """Fail closed on missing cases, failed accuracy or changed benchmark inputs.
 
     Noise rule. Reports from bench/cpu_gate.py carry the median of every interleaved round
@@ -1249,7 +1415,8 @@ def compare_reports(baseline, candidate, threshold=0.03, require_controlled=Fals
     reports without rounds (a single process per case), use the plain median rule. `require_controlled` makes a case
     without a confirmed controlled environment (including for every interleaved round) incomparable.
     """
-    if sum((compare_hip_sender, compare_hip_replay, compare_hip_builder, compare_hip_symcon)) > 1:
+    if sum((compare_hip_sender, compare_hip_replay, compare_hip_builder, compare_hip_symcon, compare_hip_conv,
+            compare_hip_linear)) > 1:
         raise ValueError("change only one HIP policy in a comparison")
     if not math.isfinite(threshold) or threshold < 0:
         raise ValueError("threshold must be finite and nonnegative")
@@ -1289,13 +1456,19 @@ def compare_reports(baseline, candidate, threshold=0.03, require_controlled=Fals
                                      or left["memory"]["hip_timed_replay"]["staging_bytes"] !=
                                      right["memory"]["hip_timed_replay"]["staging_bytes_avoided"]):
             reason = "HIP replay comparison needs matched staged and direct replays and bitwise repeats"
+        elif compare_hip_linear and (not _valid_hip_linear(left, True) or not _valid_hip_linear(right, False)):
+            reason = "HIP linear comparison needs strict hipBLAS then grouped products and bitwise repeats"
+        elif compare_hip_conv and not all(_valid_hip_conv(item) for item in (left, right)):
+            reason = "HIP convolution comparison needs verified schedules and bitwise repeats"
         elif compare_hip_symcon and not all(_valid_hip_symcon(item) for item in (left, right)):
             reason = "HIP symmetric contraction comparison needs verified schedules and bitwise repeats"
         elif compare_hip_builder and (not _valid_hip_builder(left, False) or not _valid_hip_builder(right, True)):
             reason = "HIP graph comparison needs uncached host and device builds and bitwise repeats"
         elif not left.get("provenance") or (
-                _comparable_provenance(left, compare_hip_sender, compare_hip_replay, compare_hip_builder, compare_hip_symcon) !=
-                _comparable_provenance(right, compare_hip_sender, compare_hip_replay, compare_hip_builder, compare_hip_symcon)):
+                _comparable_provenance(left, compare_hip_sender, compare_hip_replay, compare_hip_builder,
+                                       compare_hip_symcon, compare_hip_conv, compare_hip_linear) !=
+                _comparable_provenance(right, compare_hip_sender, compare_hip_replay, compare_hip_builder,
+                                       compare_hip_symcon, compare_hip_conv, compare_hip_linear)):
             reason = "model, fixture, dependencies, hardware or build/runtime settings changed"
         elif require_controlled and not all(_environment_controlled(item) for item in (left, right)):
             warnings = _environment_warnings_of(left, right)
@@ -1305,6 +1478,14 @@ def compare_reports(baseline, candidate, threshold=0.03, require_controlled=Fals
             row.update(status="incomparable", reason=reason)
             incomparable = True
         else:
+            if compare_hip_linear:
+                for key, item in (("baseline", left), ("candidate", right)):
+                    row[key + "_peak_bytes"] = item["memory"]["hip_owned_device"]["peak_bytes"]
+                    row[key + "_linear"] = item["memory"]["hip_timed_linear"]
+            if compare_hip_conv:
+                for key, item in (("baseline", left), ("candidate", right)):
+                    row[key + "_peak_bytes"] = item["memory"]["hip_owned_device"]["peak_bytes"]
+                    row[key + "_conv"] = item["memory"]["hip_timed_conv"]
             if compare_hip_symcon:
                 for key, item in (("baseline", left), ("candidate", right)):
                     row[key + "_peak_bytes"] = item["memory"]["hip_owned_device"]["peak_bytes"]
@@ -1477,6 +1658,10 @@ def main(argv=None):
     compare.add_argument("--strict", action="store_true", help="plain median rule: ignore the round medians of cpu_gate reports")
     compare.add_argument("--require-controlled", action="store_true",
                          help="require verified control for both measurements of each case")
+    compare.add_argument("--compare-hip-conv", action="store_true",
+                         help="compare verified convolution schedules on the same HIP binary")
+    compare.add_argument("--compare-hip-linear", action="store_true",
+                         help="compare strict hipBLAS with the grouped small-row policy in the same binary")
     compare.add_argument("--compare-hip-symcon", action="store_true",
                          help="compare verified symmetric contraction schedules on the same HIP binary")
     compare.add_argument("--compare-hip-builder", action="store_true",
@@ -1521,7 +1706,9 @@ def main(argv=None):
                                      args.require_controlled, args.strict, compare_hip_sender=args.compare_hip_sender,
                                      compare_hip_replay=args.compare_hip_replay,
                                      compare_hip_builder=args.compare_hip_builder,
-                                     compare_hip_symcon=args.compare_hip_symcon)
+                                     compare_hip_symcon=args.compare_hip_symcon,
+                                     compare_hip_conv=args.compare_hip_conv,
+                                     compare_hip_linear=args.compare_hip_linear)
             if args.output:
                 _write_json(args.output, result)
             print(json.dumps(result, indent=2))

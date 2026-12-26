@@ -409,6 +409,36 @@ def test_structural_source_changes_require_port_review(translator):
         translator.adapt("cuda_node_ops.cu", changed)
 
 
+def test_hiprtc_convolution_shares_the_weight_view_and_disables_capture(tmp_path, translator):
+    translator.generate(ROOT, tmp_path)
+    conv = (tmp_path / "hip_conv.hip").read_text()
+    fwd = conv.split("  void forward(", 1)[1].split("  void backward(", 1)[0]
+    assert fwd.count("wsrc(E)") == 1
+    assert fwd.index("E.halo_exchange") < fwd.index("rtc_conv.forward") < fwd.index("k_conv_fwd<<<")
+    assert "hip_conv_math" in conv and "static constexpr char hip_conv_math[]" in conv
+    recv = conv.split("  void backward(", 1)[1].split("    E.unmark();", 1)[0]
+    assert recv.count("wsrc(E)") == 1
+    assert recv.index("rtc_conv.receiver") < recv.index("++E.hip_conv_recv_generic") < recv.index("k_conv_bwd_recv<")
+    assert "rtc_conv.prepare<fp>" in conv and "RadialOp::kSeg" in conv
+    assert conv.index("bool gather = false;") < conv.index("if (gather)") < conv.index("k_conv_gather<<<")
+    assert conv.index("k_conv_gather<<<") < conv.index("auto send =")
+    engine = (tmp_path / "hip_engine.hip").read_text()
+    assert "!hip_detail::rtc::conv_fwd_enabled() && !E.rtc_conv_fwd.tried" in engine
+    assert 'E.rtc_conv_fwd.report(m, "rtc_conv_fwd")' in engine
+    assert "!hip_detail::rtc::conv_recv_enabled() && !E.rtc_conv_recv.tried" in engine
+    assert 'E.rtc_conv_recv.report(m, "rtc_conv_recv")' in engine
+    assert 'E.rtc_conv_buffer.report(m, "rtc_conv_buffer")' in engine
+    assert 'm["hip_conv_ops"] = std::count_if(E.ops.begin()' in engine
+    assert "hip_detail::plan_conv_buffer<fp>(E, N, Ne, grads)" in engine
+    allocation = engine.split("if (E.gh_active && !E.gh_edge.p)", 1)[1].split("E.stale_graph()", 1)[0]
+    assert allocation.index("check_prior_error") < allocation.index("try {") < allocation.index("ensure_exact")
+    assert "catch (const hip_detail::OutOfMemory&)" in allocation and "std::exception" not in allocation
+    math = (tmp_path / "hip_math.cuh").read_text()
+    assert "pair_ab" not in translator.convolution_types(math)
+    with pytest.raises(ValueError, match="conditional"):
+        translator.convolution_types(math.replace("struct RowRange", "#error changed layout\\nstruct RowRange"))
+
+
 def test_generic_symcon_keeps_a_separate_backward(tmp_path, translator):
     translator.generate(ROOT, tmp_path)
     symcon = (tmp_path / "hip_symcon.hip").read_text()
@@ -976,3 +1006,21 @@ def test_generated_neighbor_search_on_host(tmp_path, translator, monkeypatch):
     line[0, 0] = np.nan
     with pytest.raises(RuntimeError, match="nonfinite"):
         run(line, *spec)
+
+
+def test_linear_batches_preserve_bias_fold_and_hipblas_fallback(tmp_path, translator):
+    translator.generate(ROOT, tmp_path)
+    node = (tmp_path / "hip_node_ops.hip").read_text()
+    linear = node[node.index("struct CLinear : COp {"):node.index("struct CAdd : COp {")]
+    forward, backward = linear.split("  void backward(")
+    call = "!grouped_linear<false>(E, x, y, false)) forward_blas(E, x, y);"
+    assert forward.index(call) < forward.index("forward_bias(E, y);") < forward.index("fold->forward_inplace")
+    assert forward.count("k_bias<<<") == forward.count("k_bias_elem<<<") == 1
+    assert "small::grouped<Backward, fp><<<args.blocks, small::threads, 0, E.stream>>>" in forward
+    assert "E.gemm(ta, tb, m, n, k" in forward
+    assert forward.count("linear_product(E,") == backward.count("linear_product(E,") == 2
+    assert backward.index("fold->backward(") < backward.index("if (!X.needs_grad) return;")
+    assert backward.index("if (!X.needs_grad) return;") < backward.index("grouped_linear<true>(E, gy, gx, !ovw(0))")
+    engine = (tmp_path / "hip_engine.hip").read_text()
+    assert "hip_detail::linear::supported(device_info.gcnArchName, device_info.warpSize, TM_HIP_TARGETS)" in engine
+    assert 'row_limit(std::getenv("TM_HIP_LINEAR_ROWS"))' in engine
