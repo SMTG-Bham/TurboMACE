@@ -25,10 +25,11 @@ import time
 import traceback
 
 if __package__:
-    from . import cuda_spline_policy, cuda_spline_tables, hip_reductions
+    from . import cuda_spline_policy, cuda_spline_tables, hip_idle, hip_reductions
 else:  # fresh worker invoked by absolute filename
     import cuda_spline_policy
     import cuda_spline_tables
+    import hip_idle
     import hip_reductions
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -316,7 +317,7 @@ def _runtime_metadata(torch, core, device, hip_backend=None):
             "TM_HIP_CONV_LOC", "TM_HIP_CONV_LOC_BYTES", "TM_HIP_CONV_REVERSE",
             "TM_HIP_RTC_LIBRARY", "TM_BENCH_HIP_REPLAY", "TM_HIP_DEVICE_GRAPH_EDGES",
             "TM_HIP_DEVICE_GRAPH_CHECK", "TM_GRAPH_SCRATCH", "TM_SORTED_OFFSETS",
-            *hip_reductions.TRACKED) if key in os.environ}
+            hip_idle.MARKER, *hip_reductions.TRACKED) if key in os.environ}
         metadata["hip_extension_sha256"] = _file_hash(hip_backend.__file__)
         metadata["hip_build_provenance"] = _build_provenance(metadata["hip_extension_sha256"])
     extension_sha = _file_hash(core.__file__)
@@ -1372,6 +1373,8 @@ def _comparable_provenance(row, compare_hip_sender=False, compare_hip_replay=Fal
     else:
         runtime.pop("extension_sha256", None)
     runtime.pop("cpu_extension_sha256", None)
+    if isinstance(row.get("hip_idle_samples"), dict):
+        runtime["hip_pci_bus_id"] = row["hip_idle_samples"].get("pci_bus_id")
     if compare_hip_sender and row.get("case", {}).get("device", "").startswith("hip"):
         # A sender-only comparison holds even the HIP extension binary fixed.
         runtime.pop("hip_sender", None)
@@ -1435,6 +1438,18 @@ def _provenance_problem(row):
     if device.startswith(("cuda", "metal", "hip")) and not runtime.get("gpu"):
         return "benchmark GPU provenance missing"
     if device.startswith("hip"):
+        switches = runtime.get("hip_switches") or {}
+        if not isinstance(switches, dict):
+            return "invalid HIP switch provenance"
+        if hip_idle.MARKER in switches or "hip_idle_samples" in row:
+            samples = row.get("hip_idle_samples")
+            if switches.get(hip_idle.MARKER) != "1" or not hip_idle.valid(samples, device):
+                return "HIP idle sample evidence incomplete or busy"
+            if "hip_event_profile" in row:
+                profile = row["hip_event_profile"]
+                evidence = profile.get("hip_idle_samples") if isinstance(profile, dict) else None
+                if not hip_idle.valid(evidence, device) or evidence["pci_bus_id"] != samples["pci_bus_id"]:
+                    return "HIP profile idle samples missing or mismatched"
         build, info, gpu = (runtime.get(key) for key in ("hip_build_provenance", "hip_build_info", "gpu"))
         settings = build.get("settings") if isinstance(build, dict) else None
         if (not all(isinstance(value, dict) for value in (build, settings, info, gpu))
@@ -1800,7 +1815,11 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.command == "_worker":
         try:
-            result = _worker(json.loads(Path(args.input).read_text()), hip_events=args.hip_events)
+            case = json.loads(Path(args.input).read_text())
+            if os.environ.get(hip_idle.MARKER) == "1":
+                result = hip_idle.bracket(case["device"], lambda: _worker(case, hip_events=args.hip_events))
+            else:
+                result = _worker(case, hip_events=args.hip_events)
         except UnsupportedCase as exc:
             result = {"status": "skipped", "error": str(exc)}
         except Exception as exc:
