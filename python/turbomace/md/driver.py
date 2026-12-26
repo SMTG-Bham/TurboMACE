@@ -1304,6 +1304,10 @@ class _BatchedMDRun:
                            and (not self.stateful or not env_off("TM_MD_GRAPH_STATE"))
                            and all(c.graph_safe for c in self.cfg["ensemble"].components))
         sg_on = sg_on and kcap > 1 and (self.kind != "hip" or b.native_bias is None)
+        # Check each constrained step before committing it. Keep the existing
+        # single-slot rollback ring and never speculate across a failed solve.
+        if b.bond_groups:
+            sg_on = graph_single and self.cfg["skin"] > 0 and _step_graph_on(self.kind)
         # an atom faster than _RUNAWAY_STEP per step, read with the skin check at each sync (vmax). A chunk whose
         # last step shows one goes back to its start and takes single steps to its end, so the failing step is found
         # as with one sync per step.
@@ -1383,13 +1387,20 @@ class _BatchedMDRun:
                     sg.post()
                     self.stats.graph_post_steps += 1
                     self.stats.fused_post_steps += int(sg.fused_post)
-                    b.step = nxt
-                    self.stats.steps += 1
-                    self.stats.atom_steps += b.n_atoms
-                    if log_now:
-                        self.record(b)
-                    if self.traj_every and nxt % self.traj_every == 0:
-                        b.frames.append((nxt, b.pos.to("cpu", non_blocking=True)))
+                    if b.bond_groups:
+                        self.stats.host_syncs += 1
+                        if bool(sg.bond_failure):
+                            # Failed force or velocity projection. No log, trajectory
+                            # or callback has seen the step. Recompute it eagerly,
+                            # including its noise and a fresh neighbour list.
+                            sg.restore(b, 0)
+                            b.gen.set_state(gst0)
+                            b.bad = b.nl = None
+                            self.stats.graph_undone_steps += 1
+                            self.stats.graph_fallbacks += 1
+                            sg_on, sg = False, None
+                            continue
+                    self.finish_step(b, nxt, log_now)
                     last_sync, plan_k = _plan_chunk(last_sync, nxt, 0.0 if rebuild else float(status[0]),
                                                     float(status[2]), self.cfg)
                     continue
@@ -1400,6 +1411,9 @@ class _BatchedMDRun:
                 if gst0 is not None:
                     b.gen.set_state(gst0)
                 b.bad = None
+                if b.bond_groups:
+                    self.stats.graph_fallbacks += 1
+                    sg_on, sg = False, None
             if k == 1:  # one step, one sync
                 rng_before_step = b.gen.get_state()
                 eval_before_step = (b.energy, b.forces, b.W, b.volume.clone()) if self.varies_cell else None
@@ -1751,7 +1765,8 @@ class _BatchedMDRun:
                 b.final_bias = b.native_bias.readout(b, b.energy, b.forces, b.W)
             else:
                 b.native_bias.apply(b, number, b.energy, b.forces, b.W, initial=initial)
-        if b.constraints is not None:
+        if b.constraints is not None and out is None:
+            # A captured post half projects the static outputs itself.
             b.energy, b.forces = b.energy.clone(), b.forces.clone()
             self.stepper.constrain_forces(b)
         if not exact:
@@ -2537,14 +2552,16 @@ def _rebuild_cache_on():
 
 
 def _small_bond_groups(kind, b, cfg):
-    """Opt in only to fixed-cell CUDA NVE and ordinary Langevin with pure bond constraints."""
+    """Opt in to fixed-cell CUDA NVE or stateless Langevin and Bussi with only bond constraints."""
     if kind != "cuda" or b.constraints is None or os.environ.get("TM_MD_GRAPH_BONDS") != "1":
         return ()
     from ..constraints.bonds import _PackedBonds
 
     ensemble = cfg["ensemble"]
-    if type(ensemble) is not NVE and not (type(ensemble) is NVT and type(ensemble.thermostat) is Langevin
-                                         and not ensemble.thermostat.track_heat):
+    if type(ensemble) is not NVE and not (
+        type(ensemble) is NVT and type(ensemble.thermostat) in (Langevin, Bussi)
+        and not ensemble.thermostat.track_heat
+    ):
         return ()
     if b.kt_schedule is not None or b.native_bias is not None or cfg.get("plumed") is not None:
         return ()

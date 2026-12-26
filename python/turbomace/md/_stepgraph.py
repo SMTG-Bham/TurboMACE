@@ -103,6 +103,8 @@ class StepGraph:
         self._bind_state(b)
         self.ring = z(K, self.blob.numel())
         self.chk = z(K, 2)
+        self.bond_groups = getattr(b, "bond_groups", ())
+        self.bond_failure = z(dt=torch.bool) if self.bond_groups else None
         self.anchor, self.extra = z(N, 3), z()
         if self.var_cell:  # the strain form of the skin bound (neighbors.skin_bound): the reference of the list
             self.frac, self.cinv, self.cell0 = z(N, 3), z(S, 3, 3), z(S, 3, 3)
@@ -225,6 +227,22 @@ class StepGraph:
         self.extra.copy_(eps * self.r_list)
 
     # ------------------------------------------------------------------ the bodies
+    def _bond_half(self, pre):
+        """Record a flag for the whole step, then restore ordinary eager fallback even on capture failure."""
+        for group in self.bond_groups:
+            group.failure = self.bond_failure
+        try:
+            if pre:
+                self.bond_failure.zero_()
+                self.stepper.before_forces(self.b)
+            else:
+                # The engine has written raw forces into Fs since the pre half.
+                self.stepper.constrain_forces(self.b)
+                self.stepper.after_forces(self.b)
+        finally:
+            for group in self.bond_groups:
+                group.failure = None
+
     def _pre(self):
         if self.fused_pre:
             b = self.b
@@ -247,7 +265,13 @@ class StepGraph:
             self.other_rings[kn].index_copy_(0, i, self.state_v[kn][None])
         probe = self.Es.sum() + self.Fs.sum()
         b.nstep = self.nstep
-        self.stepper.before_forces(b)
+        if self.bond_groups:
+            self._bond_half(True)
+            # Reuse the normal pre-step check to roll back a failed drift
+            # before evaluating any forces at the tentative positions.
+            probe.masked_fill_(self.bond_failure, float("nan"))
+        else:
+            self.stepper.before_forces(b)
         self._settle_state(b)
         if self.var_cell:  # a pre-step barostat may have moved the cell
             self._cell_ref()
@@ -265,7 +289,10 @@ class StepGraph:
                               b.inv_mass.data_ptr(), self.nstep.data_ptr(),
                               torch.cuda.current_stream(b.pos.device).cuda_stream)
             return
-        self.stepper.after_forces(b)
+        if self.bond_groups:
+            self._bond_half(False)
+        else:
+            self.stepper.after_forces(b)
         self._settle_state(b)
         if self.var_cell and self.fused_pre:  # the fused pre reads anchor and extra: those of the moved cell
             self._cell_ref()

@@ -9,7 +9,7 @@ from ase import Atoms
 
 from turbomace.constraints import BatchConstraints, FixAtoms, FixBondLengths, bind_all
 from turbomace.constraints.bonds import _small_solve
-from turbomace.md import Bussi, Langevin, NVE, NVT
+from turbomace.md import Berendsen, Bussi, Langevin, NVE, NVT
 from turbomace.md.driver import _small_bond_groups
 
 
@@ -53,7 +53,8 @@ def test_group_selection(monkeypatch):
     assert _small_bond_groups("cuda", b, {"ensemble": NVT(Langevin())})
     for kind in ("cpu", "hip"):
         assert not _small_bond_groups(kind, b, cfg)
-    for ensemble in (NVT(Bussi()), NVT(Langevin(track_heat=True))):
+    assert _small_bond_groups("cuda", b, {"ensemble": NVT(Bussi())})
+    for ensemble in (NVT(Berendsen()), NVT(Bussi(track_heat=True)), NVT(Langevin(track_heat=True))):
         assert not _small_bond_groups("cuda", b, {"ensemble": ensemble})
     assert not _small_bond_groups("cuda", b, dict(cfg, plumed=object()))
     for attr in ("kt_schedule", "native_bias"):
