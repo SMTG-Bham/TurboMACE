@@ -234,6 +234,9 @@
 - `turbomace.cv.Steinhardt` evaluates only the pairs inside its cutoff on the CPU. Q6 over all 500 atoms of a copper
   cell takes about 15 ms instead of 245 ms in fp32 on four cores, less than the 45 ms of MACE-MP-0b2 small. Values are
   equal to rounding, and CUDA is unchanged (#963).
+  `turbomace bench collective-variables --steinhardt` now isolates each
+  comparison in a fresh process and reports peak RSS, CUDA memory and
+  timing samples for the resident model and order parameter.
 
 - `SwapMonteCarlo.run(local=True)` on the CPU stores each layer's message sums and evaluates only the messages a swap
   changes, so its cost no longer depends on the cell. On four cores a swap in CuNi with MACE-MPA-0 medium (fp64) takes
