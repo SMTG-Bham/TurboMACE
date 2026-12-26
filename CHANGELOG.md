@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Add an opt-in, byte-limited HIPRTC spline lookup cache shared by the
+  convolution forward and receiver passes. Compare it with direct lookup
+  using `bench.hip --conv locations --radials spline` and verify the number
+  of fills, reuses and bytes held (#238).
+
 - Compare HIP energy, ZBL, force and virial reduction schedules in
   eager and replayed inference. Count the selected kernel launches and
   verify the requested path before comparing timings (#227, #241).

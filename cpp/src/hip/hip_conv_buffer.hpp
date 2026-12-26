@@ -9,13 +9,14 @@ namespace turbomace::hip_detail {
 
 // An optional byte ceiling for the extra allocation. The engine's normal
 // free-memory check still applies, including when no ceiling is specified.
-inline int64_t conv_buffer_budget(const char* value) {
-  if (!value || !*value) return std::numeric_limits<int64_t>::max();
+inline int64_t conv_buffer_budget(const char* value, const char* option = "TM_HIP_CONV_GHBUF_BYTES",
+                                  int64_t fallback = std::numeric_limits<int64_t>::max()) {
+  if (!value || !*value) return fallback;
   const char* end = value + std::char_traits<char>::length(value);
   int64_t result = 0;
   auto parsed = std::from_chars(value, end, result);
   if (parsed.ec != std::errc() || parsed.ptr != end || result < 0)
-    throw std::invalid_argument("invalid TM_HIP_CONV_GHBUF_BYTES");
+    throw std::invalid_argument(std::string("invalid ") + option);
   return result;
 }
 

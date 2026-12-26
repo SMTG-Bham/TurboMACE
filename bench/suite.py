@@ -302,6 +302,7 @@ def _runtime_metadata(torch, core, device, hip_backend=None):
             "TM_SYMCON_JIT_MAX", "TM_SYMCON_JIT_PART", "TM_BENCH_HIP_CONV",
             "TM_HIP_RTC_CONV_FWD", "TM_HIP_RTC_CONV_RECV", "TM_HIP_CONV_GHBUF",
             "TM_HIP_CONV_OUTPUTS", "TM_HIP_CONV_TERMS", "TM_HIP_CONV_GHBUF_BYTES",
+            "TM_HIP_CONV_LOC", "TM_HIP_CONV_LOC_BYTES",
             "TM_HIP_RTC_LIBRARY", "TM_BENCH_HIP_REPLAY", "TM_HIP_DEVICE_GRAPH_EDGES",
             "TM_HIP_DEVICE_GRAPH_CHECK", "TM_GRAPH_SCRATCH", "TM_SORTED_OFFSETS",
             *hip_reductions.TRACKED) if key in os.environ}
@@ -683,7 +684,7 @@ def _resident_call(torch, model, graph, device, force, stress):
     return run
 
 
-HIP_CONV_MODES = ("generic", "forward", "receiver", "both", "unsplit", "buffered")
+HIP_CONV_MODES = ("generic", "forward", "receiver", "both", "unsplit", "buffered", "locations")
 
 
 def _conv_switches(mode, precision):
@@ -694,19 +695,21 @@ def _conv_switches(mode, precision):
         "TM_HIP_RTC_CONV_FWD": "0" if mode in ("generic", "receiver") else "1",
         "TM_HIP_RTC_CONV_RECV": "0" if mode in ("generic", "forward") else "1",
         "TM_HIP_CONV_GHBUF": "1" if mode == "buffered" else "0",
+        "TM_HIP_CONV_LOC": "1" if mode == "locations" else "0",
         "TM_HIP_CONV_OUTPUTS": "64" if mode == "unsplit" else "16",
         "TM_HIP_CONV_TERMS": "2048" if mode == "unsplit" else "128" if precision == "fp32" else "56",
     }
 
 
-def _conv_delta(mode, before, after, calls):
+def _conv_delta(mode, before, after, calls, precision):
     """Verify actual launches in the timed window, including the sender used after each receiver."""
-    switches = _conv_switches(mode, "fp64")
+    switches = _conv_switches(mode, precision)
     ops = after.get("hip_conv_ops")
     if type(ops) is not int or ops < 1 or type(calls) is not int or calls < 1:
         raise ValueError("missing HIP convolution calls")
     keys = ("hip_conv_fwd_generic", "hip_conv_recv_generic", "rtc_conv_fwd_launches",
-            "rtc_conv_recv_launches", "rtc_conv_buffer_launches", "hip_gh_gathers", "hip_gh_refusals")
+            "rtc_conv_recv_launches", "rtc_conv_buffer_launches", "hip_gh_gathers", "hip_gh_refusals",
+            "hip_loc_fills", "hip_loc_hits", "hip_loc_refusals")
     delta = {}
     for key in keys:
         a, b = before.get(key), after.get(key)
@@ -740,8 +743,16 @@ def _conv_delta(mode, before, after, calls):
             or (mode == "buffered" and (gathers < calls or edge_bytes <= 0))
             or (mode != "buffered" and (gathers or edge_bytes))):
         raise ValueError("unexpected HIP convolution gradient buffering")
+    locations = mode == "locations"
+    held, budget, edges = (after.get(k) for k in ("conv_spline_loc", "hip_loc_budget", "n_edges"))
+    if (any(type(v) is not int for v in (held, budget, edges)) or delta["hip_loc_refusals"]
+            or delta["hip_loc_fills"] != (calls if locations else 0)
+            or delta["hip_loc_hits"] != ((2 * ops - 1) * calls if locations else 0)
+            or (locations and (not 0 < held <= budget or held != edges * (12 if precision == "fp32" else 20)))
+            or (not locations and (held or budget != -1))):
+        raise ValueError("unexpected HIP convolution spline locations")
     return {"mode": mode, "calls": calls, "ops": ops, "counts": delta, "parts": parts,
-            "edge_bytes": edge_bytes, "before": {key: before[key] for key in keys}}
+            "edge_bytes": edge_bytes, "location_bytes": held, "before": {key: before[key] for key in keys}}
 
 
 def _valid_hip_conv(row):
@@ -756,8 +767,9 @@ def _valid_hip_conv(row):
                 and row["accuracy"]["repeat_bitwise_equal"] is True
                 and switches["TM_HIP_EXPERIMENTAL_GRAPH"] == "0"
                 and all(switches[k] == v for k, v in _conv_switches(mode, case["precision"]).items())
+                and (mode != "locations" or case["radial"] == "spline")
                 and saved == _conv_delta(mode, saved["before"], memory["hip_engine_memory_report"],
-                                         case["samples"] * case["iterations"]))
+                                         case["samples"] * case["iterations"], case["precision"]))
     except (KeyError, ValueError, TypeError, AttributeError):
         return False
 
@@ -1081,7 +1093,7 @@ def _worker(case, *, hip_events=0):
         if linear is not None:
             _linear_delta(linear, before, after, hip_events, force)
         if conv:
-            _conv_delta(conv, before, after, hip_events)
+            _conv_delta(conv, before, after, hip_events, case["precision"])
         if symcon:
             _symcon_delta(symcon, before, after, hip_events)
         return {"status": "success", "provenance": provenance,
@@ -1145,7 +1157,8 @@ def _worker(case, *, hip_events=0):
                 linear, pre_timing, memory["hip_engine_memory_report"], case["samples"] * case["iterations"], force)
         if conv:
             memory["hip_timed_conv"] = _conv_delta(
-                conv, pre_timing, memory["hip_engine_memory_report"], case["samples"] * case["iterations"])
+                conv, pre_timing, memory["hip_engine_memory_report"],
+                case["samples"] * case["iterations"], case["precision"])
         if symcon:
             memory["hip_timed_symcon"] = _symcon_delta(
                 symcon, pre_timing, memory["hip_engine_memory_report"], case["samples"] * case["iterations"])

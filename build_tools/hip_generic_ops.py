@@ -95,6 +95,7 @@ def _conv(source: str) -> str:
     kernels = _replace(kernels, _span(kernels, "// Sender pass from the per-edge", "__device__ __forceinline__ void conv_stage_T("), "")
     kernels = kernels[kernels.index('#include "cuda_engine_impl.cuh"'):]
     kernels += '#include "hip_conv_sender.cuh"\n#include "hip_conv_gather.cuh"\n'
+    kernels += '#include "hip_conv_locations.cuh"\n'
     fields = _span(source, "struct CConv : COp {", "  explicit CConv(")
     fields += "  hip_detail::rtc::ConvKernels rtc_conv;\n"
     fields = _replace(fields, _span(fields, "  cuda_detail::DriverModule jit_mod;", "  DBuf<int32_t> comp_ptr"), "")
@@ -185,14 +186,24 @@ def _conv(source: str) -> str:
     helpers = "".join(_function(source, sig) for sig in
                       ("  std::pair<int64_t, int64_t> w_cols() const", "  WSrc wsrc(", "  DSpline spl("))
     helpers += _span(source, "  struct HIn {", "  // Warps per (node, slab)")
+    helpers += """
+  std::pair<const int32_t*, const fp*> locations(CudaEngineImpl& E, const HIn& hi, const DSpline& sp,
+                                                 const WSrc& weights) const {
+    if (!rtc_conv.uses_locations() || weights.Wm) return {};
+    return hip_detail::conv_locations<fp>(E, hi, sp, [&] {
+      k_hip_conv_locations<<<unsigned(E.gv.N), 128, 0, E.stream>>>(
+          sp, E.gv.rows(), hi.snd, hi.sp, E.gv.species.p, E.gv.r.p, E.loc_q.p, E.loc_t.p);
+      CK(hipGetLastError());
+    });
+  }
+"""
     footer = """
 };
 
 }  // namespace
 
 """ + _function(source, "int conv_gw_full_input(") + """
-// The generic kernels locate splines directly. These planner hooks reserve no
-// location cache, which is consumed only by runtime-specialised CUDA kernels.
+// The optional HIPRTC location cache never fuses with geometry or reorders edges.
 bool conv_loc_env() { return false; }
 bool conv_order_env() { return false; }
 // The generic receiver pass has no atomic dE/dH variant (the NVRTC one, #748/#757): the planner keeps its rows.
@@ -209,8 +220,14 @@ bool conv_gx_flags_read(CudaEngineImpl&) { return false; }
 // TM_ATT_ALIAS shares an Att conv's dE/dR with R where the NVRTC receiver pass overwrites R in place; the
 // generic receiver pass never does, so no conv input is aliased.
 int conv_alias_input(CudaEngineImpl&, const COp&) { return -1; }
-int64_t conv_loc_bytes(const CudaEngineImpl&, int64_t) { return 0; }
-void conv_loc_prepare(CudaEngineImpl&, int64_t, bool) {}
+int64_t conv_loc_bytes(const CudaEngineImpl& E, int64_t edges) {
+  return hip_detail::conv_location_bytes<fp, CConv, CudaRadial>(E, edges);
+}
+void conv_loc_prepare(CudaEngineImpl& E, int64_t edges, bool tiled) {
+  if (E.hip_loc_budget < 0) return;
+  const bool eligible = !tiled && !E.checkpoint && !E.h_offload && conv_loc_bytes(E, edges) > 0;
+  hip_detail::plan_conv_locations(E, edges, eligible);
+}
 
 """ + _function(source, "std::unique_ptr<COp> make_cuda_conv_op(") + """
 }  // namespace TM_NS

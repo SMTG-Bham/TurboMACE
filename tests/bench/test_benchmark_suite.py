@@ -961,7 +961,7 @@ def test_symcon_comparison_requires_timed_calls_and_matching_binary(hip_report, 
         mapping[field] = previous
 
 
-@pytest.mark.parametrize("mode", ["forward", "receiver", "both", "unsplit", "buffered"])
+@pytest.mark.parametrize("mode", ["forward", "receiver", "both", "unsplit", "buffered", "locations"])
 def test_conv_comparison_verifies_each_launch_and_gradient_buffer(hip_report, mode):
     other = deepcopy(hip_report)
     for report, selected in ((hip_report, "generic"), (other, mode)):
@@ -973,20 +973,24 @@ def test_conv_comparison_verifies_each_launch_and_gradient_buffer(hip_report, mo
         fwd = selected not in ("generic", "receiver")
         recv = selected not in ("generic", "forward")
         buffered = selected == "buffered"
+        locations = selected == "locations"
+        assert switches["TM_HIP_CONV_LOC"] == str(int(locations))
         parts = 2 if selected == "unsplit" else 4
         after = dict(hip_conv_ops=2, hip_conv_fwd_parts=parts if fwd else 0,
                      hip_conv_recv_parts=parts if recv else 0, hip_conv_buffer_parts=2 if buffered else 0,
                      rtc_conv_fwd_fallbacks=0, rtc_conv_recv_fallbacks=0, rtc_conv_buffer_fallbacks=0,
-                     conv_gh_edge=4096 if buffered else 0)
+                     conv_gh_edge=4096 if buffered else 0, n_edges=16,
+                     conv_spline_loc=320 if locations else 0, hip_loc_budget=1024 if locations else -1)
         deltas = dict(hip_conv_fwd_generic=0 if fwd else 12, hip_conv_recv_generic=0 if recv else 12,
                       rtc_conv_fwd_launches=6 * after["hip_conv_fwd_parts"],
                       rtc_conv_recv_launches=12 if buffered else 6 * after["hip_conv_recv_parts"],
                       rtc_conv_buffer_launches=6 * after["hip_conv_buffer_parts"],
-                      hip_gh_gathers=6 if buffered else 0, hip_gh_refusals=0)
+                      hip_gh_gathers=6 if buffered else 0, hip_gh_refusals=0, hip_loc_refusals=0,
+                      hip_loc_fills=6 if locations else 0, hip_loc_hits=18 if locations else 0)
         before = {key: 10 for key in deltas}
         after.update({key: before[key] + count for key, count in deltas.items()})
         item["memory"]["hip_engine_memory_report"] = after
-        item["memory"]["hip_timed_conv"] = suite._conv_delta(selected, before, after, 6)
+        item["memory"]["hip_timed_conv"] = suite._conv_delta(selected, before, after, 6, "fp64")
 
     def compare():
         return suite.compare_reports(hip_report, other, compare_hip_conv=True)
@@ -1015,7 +1019,9 @@ def test_conv_comparison_verifies_each_launch_and_gradient_buffer(hip_report, mo
                                    (after, "hip_conv_ops", 0), (after, "hip_conv_recv_generic", 11),
                                    (after, "rtc_conv_fwd_launches", 9), (after, "rtc_conv_recv_fallbacks", 1),
                                    (after, "hip_gh_refusals", 11), (after, "hip_gh_gathers", 11),
-                                   (after, "conv_gh_edge", 0 if buffered else 12)):
+                                   (after, "hip_loc_refusals", 11), (after, "hip_loc_fills", 15),
+                                   (after, "hip_loc_hits", 27), (after, "conv_spline_loc", 40),
+                                   (after, "hip_loc_budget", 1), (after, "conv_gh_edge", 0 if buffered else 12)):
         previous = mapping[field]
         mapping[field] = change
         assert compare()["status"] == "incomparable", field
@@ -1024,10 +1030,16 @@ def test_conv_comparison_verifies_each_launch_and_gradient_buffer(hip_report, mo
     for field in ("rtc_conv_fwd_launches", "hip_conv_recv_generic", "rtc_conv_recv_launches"):
         if deltas[field]:
             with pytest.raises(ValueError, match="convolution count"):
-                suite._conv_delta(mode, before, {**after, field: before[field]}, 6)
+                suite._conv_delta(mode, before, {**after, field: before[field]}, 6, "fp64")
+    if locations:
+        for field, value in (("n_edges", 17), ("conv_spline_loc", 0), ("hip_loc_budget", None)):
+            with pytest.raises(ValueError, match="spline locations"):
+                suite._conv_delta(mode, before, {**after, field: value}, 6, "fp64")
+        for_fp32 = suite._conv_delta(mode, before, {**after, "conv_spline_loc": 192}, 6, "fp32")
+        assert for_fp32["location_bytes"] == 192
     if mode == "unsplit":
         with pytest.raises(ValueError, match="parts"):
-            suite._conv_delta(mode, before, {**after, "hip_conv_recv_parts": 3}, 6)
+            suite._conv_delta(mode, before, {**after, "hip_conv_recv_parts": 3}, 6, "fp64")
 
 
 def test_linear_comparison_checks_dispatch_and_controls(hip_report):

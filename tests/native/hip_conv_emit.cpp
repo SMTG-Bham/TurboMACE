@@ -36,7 +36,7 @@ struct Host {
   }
 };
 
-template <class Real> void emit(int c) {
+template <class Real> void emit(int c, bool locations) {
   namespace src = turbomace::hip_detail::rtc::conv;
   assert(src::partition_size(nullptr,32,16) == 16 && src::partition_size("",32,16) == 16);
   assert(src::partition_size("32",32,16) == 32 && src::partition_size("1",32,16) == 1);
@@ -53,7 +53,7 @@ template <class Real> void emit(int c) {
   const char* math =
 #include "conv_types.inc"
   ;
-  src::Layout layout{32,768,40,16};
+  src::Layout layout{32,768,40,16,locations};
   for (int i : {0,1}) {
     std::cout << "// part\n" << src::forward(h,p,math,layout,i,i ? 3 : 1);
   }
@@ -87,7 +87,7 @@ template <class Real> void emit(int c) {
 }
 
 int main(int argc, char** argv) {
-  if (argc != 3) return 1;
-  if (std::string(argv[1]) == "fp64") emit<double>(std::stoi(argv[2]));
-  else emit<float>(std::stoi(argv[2]));
+  if (argc != 3 && argc != 4) return 1;
+  if (std::string(argv[1]) == "fp64") emit<double>(std::stoi(argv[2]), argc == 4);
+  else emit<float>(std::stoi(argv[2]), argc == 4);
 }
