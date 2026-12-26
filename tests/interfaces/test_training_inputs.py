@@ -127,6 +127,28 @@ def test_graphed_steps_keep_one_recording_per_padded_shape(recordings):
         == dict(calls=7, hits=3, recordings=4, evictions=2, graphs=2, edges=50, padded_edges=22)
 
 
+@pytest.mark.parametrize("slots,shared", [(1, True), (1, False), (3, True), (3, False)])
+def test_pool_bookkeeping_is_bounded_across_evictions(recordings, monkeypatch, slots, shared):
+    import weakref
+
+    steps = GraphedSteps(None, None, None, edge_bucket=None, max_graphs=slots, share_pool=shared)
+    refs = []
+    samples = iter([0, 1024] * 64)
+
+    def reserved(device):
+        # At most slots-1 old recordings survive when the replacement is allocated.
+        assert sum(ref() is not None for ref in refs) < slots
+        return next(samples)
+
+    monkeypatch.setattr(torch.cuda, "memory_reserved", reserved)
+    for i in range(64):
+        steps(_sized(3 + i % (slots + 1), 4))
+        refs.append(weakref.ref(steps.last))
+        assert len(steps._pool) <= (1 if shared else slots)
+    assert steps.stats["recordings"] == 64 and steps.stats["evictions"] == 64 - slots
+    assert steps.stats["pool_bytes"] == 1024 * (64 if shared and slots > 1 else slots)
+
+
 def test_graphed_steps_tell_system_counts_apart(recordings):
     batch = {k: v for k, v in _sized(6, 4, 2).items() if k != "energy"}
     exact = GraphedSteps(None, None, None, edge_bucket=None)
