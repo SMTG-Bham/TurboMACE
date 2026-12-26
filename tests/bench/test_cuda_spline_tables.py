@@ -16,6 +16,17 @@ spline tables: direct fp32 upload 88.1 ms (480 MB)
 """
 
 
+def test_script_help_without_project_on_pythonpath(tmp_path):
+    from pathlib import Path
+    import subprocess
+    import sys
+
+    script = Path(__file__).resolve().parents[2] / "bench" / "cuda_spline_tables.py"
+    run = subprocess.run([sys.executable, "-E", str(script), "--help"], cwd=tmp_path,
+                         check=True, text=True, capture_output=True)
+    assert "--verify-growth" in run.stdout
+
+
 def test_profile_lines_give_the_choice_bytes_reuse_and_timings():
     p = parse_profile(PROFILE)
     assert (p["radial"], p["bytes"]) == ("quintic", 503316480)

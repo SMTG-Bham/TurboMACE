@@ -39,7 +39,10 @@ import time
 from datetime import datetime
 from uuid import UUID
 
-from bench import cuda_spline_growth as growth
+if __package__:
+    from . import cuda_spline_growth as growth
+else:
+    import cuda_spline_growth as growth
 
 # Fixed element sets. 8 is the perovskite set of default_spline_budget's docstring; the rest extend it.
 SETS = {
