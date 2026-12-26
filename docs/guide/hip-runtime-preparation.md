@@ -20,4 +20,30 @@ Run this qualification tool on an AMD GPU with a local H/O model and a new outpu
 python scripts/hip/qualify_pimd.py --model MACE-OFF23_small.tmace --device hip:0 --output hip-pimd
 ```
 
-The runner compares HIP bead energies and forces with CPU fp64 and records throughput and peak engine-owned device memory. `--device cpu` exercises the reference check. The public PIMD driver remains unavailable for HIP. See the [hardware qualification scripts](https://github.com/SMTG-Bham/TurboMACE/tree/main/scripts/hip).
+The runner compares HIP bead energies and forces with CPU fp64 and records throughput and peak engine-owned device memory. `--device cpu` exercises the reference check. Add `--resident` to exercise the shared sampler as well.
+
+For experimental sampling, set `TM_HIP_PIMD=1` and pass a model loaded on
+`hip:0` to [pimd](pimd.md). This requires ROCm PyTorch and a HIP build with
+caller streams, prepared graphs and device neighbour search. Use one card and
+a single-head short-range model without dispersion. The sampler uses eager
+propagation and synchronises each step by default. A failed allocation splits
+a force call between whole bead systems. Multi-device PIMD remains disabled
+for HIP. AMD qualification is pending (#269).
+
+```bash
+python scripts/hip/qualify_pimd.py --model MACE-OFF23_small.tmace --device hip:0 --resident --output hip-pimd-resident
+python -m pytest -m hip tests/backends/hip/test_hip_pimd.py
+```
+
+The resident check uses four beads and two walkers. It compares full batches,
+one bead system per call and a checkpoint restart against a seeded CPU run.
+The report includes centroid forces, kinetic estimators, trajectory and
+momentum errors, full-call wall times, bead-atom steps/s and peak memory.
+These short tests check execution and parity. They leave long-run sampling
+statistics and performance qualification to separate measurements.
+
+The i-PI socket client uses the ASE calculator and accepts `--device hip:0`
+independently of the sampler switch. To check the socket against an installed
+i-PI executable, set `TM_IPI` to its path and `TM_PIMD_MODEL` to a water
+program, then run
+`python -m pytest -m hip tests/pimd/test_pimd_ipi.py -k client_serves`.
