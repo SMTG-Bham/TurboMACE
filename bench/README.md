@@ -493,7 +493,7 @@ The product check counts differing fp64 elements against the current loop
 and each walker alone, in both transform directions. It needs no model.
 
 ```bash
-python -m bench.pimd products --device cpu --output bench/results/pimd-products-cpu.json
+turbomace bench pimd --products --device cpu --output bench/results/pimd-products-cpu.json
 python -m bench.pimd products --device cuda --output bench/results/pimd-products-cuda.json
 python -m bench.pimd --model ~/.cache/mace/MACE-OFF23_small.tmace --device cuda --precision fp32 \
     --molecules 32 64 --beads 8 32 --steps 200 --skin 1.0 --output bench/results/pimd-cuda-fp32.json
