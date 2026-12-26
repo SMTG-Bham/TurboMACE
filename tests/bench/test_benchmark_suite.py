@@ -827,3 +827,72 @@ def test_symcon_comparison_requires_timed_calls_and_matching_binary(hip_report, 
         mapping[field] = change
         assert compare()["status"] == "incomparable", field
         mapping[field] = previous
+
+
+@pytest.mark.parametrize("mode", ["forward", "receiver", "both", "unsplit", "buffered"])
+def test_conv_comparison_verifies_each_launch_and_gradient_buffer(hip_report, mode):
+    other = deepcopy(hip_report)
+    for report, selected in ((hip_report, "generic"), (other, mode)):
+        item, = report["results"]
+        item["accuracy"]["repeat_bitwise_equal"] = True
+        runtime = item["provenance"]["runtime"]
+        switches = suite._conv_switches(selected, item["case"]["precision"])
+        runtime["hip_switches"] = {**switches, "TM_HIP_EXPERIMENTAL_GRAPH": "0", "TM_HIP_CONV_GHBUF_BYTES": "8192"}
+        fwd = selected not in ("generic", "receiver")
+        recv = selected not in ("generic", "forward")
+        buffered = selected == "buffered"
+        parts = 2 if selected == "unsplit" else 4
+        after = dict(hip_conv_ops=2, hip_conv_fwd_parts=parts if fwd else 0,
+                     hip_conv_recv_parts=parts if recv else 0, hip_conv_buffer_parts=2 if buffered else 0,
+                     rtc_conv_fwd_fallbacks=0, rtc_conv_recv_fallbacks=0, rtc_conv_buffer_fallbacks=0,
+                     conv_gh_edge=4096 if buffered else 0)
+        deltas = dict(hip_conv_fwd_generic=0 if fwd else 12, hip_conv_recv_generic=0 if recv else 12,
+                      rtc_conv_fwd_launches=6 * after["hip_conv_fwd_parts"],
+                      rtc_conv_recv_launches=12 if buffered else 6 * after["hip_conv_recv_parts"],
+                      rtc_conv_buffer_launches=6 * after["hip_conv_buffer_parts"],
+                      hip_gh_gathers=6 if buffered else 0, hip_gh_refusals=0)
+        before = {key: 10 for key in deltas}
+        after.update({key: before[key] + count for key, count in deltas.items()})
+        item["memory"]["hip_engine_memory_report"] = after
+        item["memory"]["hip_timed_conv"] = suite._conv_delta(selected, before, after, 6)
+
+    def compare():
+        return suite.compare_reports(hip_report, other, compare_hip_conv=True)
+
+    assert suite.compare_reports(hip_report, other)["status"] == "incomparable"
+    assert compare()["status"] == "pass"
+    assert compare()["comparisons"][0]["candidate_conv"]["mode"] == mode
+    assert suite._conv_switches("both", "fp32")["TM_HIP_CONV_TERMS"] == "128"
+    assert suite._conv_switches("both", "fp64")["TM_HIP_CONV_TERMS"] == "56"
+    with pytest.raises(ValueError, match="unknown HIP convolution schedule"):
+        suite._conv_switches("both", "fp16")
+    baseline = hip_report["results"][0]["provenance"]["runtime"]
+    binary = runtime.pop("hip_extension_sha256")
+    del baseline["hip_extension_sha256"]
+    assert compare()["status"] == "incomparable"
+    runtime["hip_extension_sha256"] = baseline["hip_extension_sha256"] = binary
+    with pytest.raises(ValueError, match="one HIP policy"):
+        suite.compare_reports(hip_report, other, compare_hip_conv=True, compare_hip_symcon=True)
+    item["timing"]["median_seconds"] = 1.031
+    assert compare()["status"] == "fail"
+    for mapping, field, change in ((runtime, "hip_extension_sha256", "other"),
+                                   (runtime["hip_switches"], "TM_HIP_CONV_GHBUF_BYTES", "4096"),
+                                   (runtime["hip_switches"], "TM_HIP_CONV_OUTPUTS", "8"),
+                                   (item["accuracy"], "repeat_bitwise_equal", False),
+                                   (item["memory"]["hip_timed_conv"], "calls", 1),
+                                   (after, "hip_conv_ops", 0), (after, "hip_conv_recv_generic", 11),
+                                   (after, "rtc_conv_fwd_launches", 9), (after, "rtc_conv_recv_fallbacks", 1),
+                                   (after, "hip_gh_refusals", 11), (after, "hip_gh_gathers", 11),
+                                   (after, "conv_gh_edge", 0 if buffered else 12)):
+        previous = mapping[field]
+        mapping[field] = change
+        assert compare()["status"] == "incomparable", field
+        mapping[field] = previous
+
+    for field in ("rtc_conv_fwd_launches", "hip_conv_recv_generic", "rtc_conv_recv_launches"):
+        if deltas[field]:
+            with pytest.raises(ValueError, match="convolution count"):
+                suite._conv_delta(mode, before, {**after, field: before[field]}, 6)
+    if mode == "unsplit":
+        with pytest.raises(ValueError, match="parts"):
+            suite._conv_delta(mode, before, {**after, "hip_conv_recv_parts": 3}, 6)
