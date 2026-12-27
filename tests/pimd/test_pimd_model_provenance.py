@@ -1,4 +1,4 @@
-"""Restarting an uncontracted run must keep the potential and its walker-specific inputs."""
+"""Contraction and restart must keep the potential and its walker-specific inputs."""
 
 import json
 from importlib.resources import files
@@ -89,3 +89,28 @@ def test_legacy_skew_cell_endpoint_replay_with_periodic_images(tmp_path, doctor)
     continued = pimd(atoms, corrected, steps=3, **options)
     direct = pimd(atoms, corrected, steps=3, **dict(options, checkpoint_dir=None))
     np.testing.assert_allclose(continued.beads, direct.beads, atol=1e-12, rtol=0)
+
+
+def _potential(budget, radial="spline"):
+    program = files("turbomace_doctor").joinpath("data/doctor.tmace")
+    return load(program, device="cpu", radial=radial, spline_mem_budget=budget)
+
+
+@pytest.mark.parametrize("from_path", [False, True])
+def test_identical_contracted_potentials_cancel_with_tiny_spline_budget(from_path):
+    from turbomace.pimd.forces import Contraction, _twin, resolve_contraction
+
+    base = _potential(1)
+    full = files("turbomace_doctor").joinpath("data/doctor.tmace") if from_path else _potential(1)
+    correction = Contraction(full, beads=2)
+    resolved, _, _ = resolve_contraction(base, correction, 4)
+    assert resolved.spline_mem_budget == _twin(base).spline_mem_budget == 1
+
+    # This budget forces exact evaluation. Using the default on just the contracted beads changes the force.
+    atoms = molecule("H2O")
+    options = dict(beads=4, steps=4, init="free", log_interval=1)
+    plain = pimd(atoms, base, **options)
+    split = pimd(atoms, base, **options, contraction=correction)
+    np.testing.assert_array_equal(split.beads, plain.beads)
+    np.testing.assert_array_equal(split.bead_momenta, plain.bead_momenta)
+    np.testing.assert_array_equal(split.log["potential"], plain.log["potential"])

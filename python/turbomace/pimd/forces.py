@@ -435,7 +435,8 @@ class Contraction:
     Parameters
     ----------
     full : TurboMACE, str or os.PathLike
-        The model whose difference from ``model`` is contracted, on the same device.
+        The model whose difference from ``model`` is contracted, on the same device. A path inherits the base
+        precision, radial mode, spline tolerance and table budget. Pass a loaded model to choose other settings.
     beads : int
         ``P2``, between 1 and the run's ``P``.
     interval : int
@@ -488,7 +489,7 @@ def _twin(tm):
     from ..model import load
 
     return load(program, device=tm.device, precision=tm.precision, radial=tm.radial, spline_tol=tm.spline_tol,
-                dispersion=tm.dispersion)
+                spline_mem_budget=getattr(tm, "_spline_budget_option", None), dispersion=tm.dispersion)
 
 
 class ContractedForces:
@@ -603,7 +604,8 @@ def resolve_contraction(model, setting, beads):
     full = setting.full
     if not hasattr(full, "compute_torch"):
         full = load(full, device=model.device, precision=getattr(model, "precision", "fp64"),
-                    radial=getattr(model, "radial", "spline"), spline_tol=getattr(model, "spline_tol", 1e-7))
+                    radial=getattr(model, "radial", "spline"), spline_tol=getattr(model, "spline_tol", 1e-7),
+                    spline_mem_budget=getattr(model, "_spline_budget_option", None))
     if str(full.device) != str(model.device):
         raise ValueError("the contraction's full model must be on the run's device")
     return full, setting.beads, setting.interval
