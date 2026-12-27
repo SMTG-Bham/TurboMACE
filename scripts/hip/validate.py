@@ -18,8 +18,23 @@ import sys
 from xml.etree import ElementTree
 
 
-SUITES = ("resident", "simulation", "graphs", "hiprtc", "multi-gpu", "torchsim",
-          "device-graph", "neighbors", "inference", "tiling", "dispersion")
+STANDARD_SUITES = ("resident", "simulation", "graphs", "hiprtc", "multi-gpu", "torchsim",
+                   "device-graph", "neighbors", "inference", "tiling", "dispersion")
+MPI_PLUGINS = {"lammps": "HIP", "kokkos": "KK_HIP"}
+# Keep larger allocations, external executables and trained inputs strictly opt-in.
+EXTERNAL_SUITES = ("domains", "domains-8", "ipi", "torchsim-water", *MPI_PLUGINS)
+SUITES = STANDARD_SUITES + EXTERNAL_SUITES
+TEST_DIRS = {
+    "test_dispersion_cuda": "dispersion",
+    "test_hip_dispersion_bench": "bench",
+    "test_hip_regen": "bench",
+    "test_hip_rebuild": "bench",
+    "test_torchsim_skin": "qualification",
+    "test_pimd_ipi": "pimd",
+    "test_lammps_hip": "interfaces",
+    "test_hip_domain_runs": "domain_decomposition",
+    "test_hip_domains": "domain_decomposition",
+}
 
 
 def dispersion_cases(*, full):
@@ -147,6 +162,23 @@ def suite_cases(suites):
         include("torchsim", "torchsim_on_amd", precisions)
         for workflow in ("npt", "cell-filter"):
             cases[f"test_autobatched_changing_cells_match_fresh_graphs[{workflow}-hip]"] = "test_torchsim_skin"
+    if "domains" in suites:
+        include("domain_runs", "hip_domain_runs", ["True"])
+        include("domains", "hip_domains_on_rocm", [2])
+    if "domains-8" in suites:
+        include("domains", "hip_domains_on_rocm", [8])
+    if "ipi" in suites:
+        cases["test_turbomace_ipi_client_serves_the_model_energy[hip:0]"] = "test_pimd_ipi"
+    if "torchsim-water" in suites:
+        for workflow in ("npt", "cell-filter"):
+            cases[f"test_trained_water_autobatched_runs_match_fresh_graphs[{workflow}-hip]"] = "test_torchsim_skin"
+    for suite, mode in MPI_PLUGINS.items():
+        if suite in suites:
+            for policy in ("gpu_aware yes-on-requires host-staged MPI", "gpu_aware no-off-requires newton pair on"):
+                cases[f"test_hip_rejections[{policy}-{mode}]"] = "test_lammps_hip"
+            for ranks in (1, 2):
+                for prec in precisions:
+                    cases[f"test_hip_lammps[{mode}-{ranks}-{prec}]"] = "test_lammps_hip"
     return cases
 
 
@@ -321,12 +353,12 @@ def required_cases(suites, *, dispersion, polar):
 
 def pytest_selection(suites, *, dispersion, polar, only_required):
     """Use pytest node IDs to limit an allocation to its required checks, including the core."""
-    if only_required:
-        modules = required_cases(suites, dispersion=dispersion, polar=polar)
-        locations = {"test_dispersion_cuda": "dispersion", "test_hip_dispersion_bench": "bench",
-                     "test_hip_regen": "bench", "test_hip_rebuild": "bench", "test_torchsim_skin": "qualification"}
-        return sorted(f"tests/{locations.get(module, 'backends/hip')}/{module}.py::{name}"
+    def nodes(modules):
+        return sorted(f"tests/{TEST_DIRS.get(module, 'backends/hip')}/{module}.py::{name}"
                       for name, module in modules.items())
+
+    if only_required:
+        return nodes(required_cases(suites, dispersion=dispersion, polar=polar))
     paths = ["tests/backends/hip"]
     if dispersion:
         paths.extend(["tests/dispersion/test_dispersion_cuda.py", "tests/bench/test_hip_dispersion_bench.py"])
@@ -334,6 +366,8 @@ def pytest_selection(suites, *, dispersion, polar, only_required):
         paths.extend(["tests/bench/test_hip_regen.py", "tests/bench/test_hip_rebuild.py"])
     if "torchsim" in suites:
         paths.append("tests/qualification/test_torchsim_skin.py::test_autobatched_changing_cells_match_fresh_graphs")
+    # Use exact IDs even in broad runs. A two-device test file can also contain an eight-device job.
+    paths.extend(nodes(suite_cases(set(suites).intersection(EXTERNAL_SUITES))))
     return paths
 
 

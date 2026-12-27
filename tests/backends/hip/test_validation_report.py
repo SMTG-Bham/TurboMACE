@@ -383,15 +383,17 @@ class Inventory:
 
 args = ["--collect-only", "-q", "-m", "hip", "-p", "no:cacheprovider", "tests/backends/hip",
         "tests/dispersion/test_dispersion_cuda.py", "tests/bench/test_hip_dispersion_bench.py",
-        "tests/bench/test_hip_regen.py", "tests/bench/test_hip_rebuild.py"]
+        "tests/bench/test_hip_regen.py", "tests/bench/test_hip_rebuild.py",
+        "tests/domain_decomposition/test_hip_domain_runs.py", "tests/domain_decomposition/test_hip_domains.py",
+        "tests/interfaces/test_lammps_hip.py", "tests/pimd/test_pimd_ipi.py"]
 if importlib.util.find_spec("torch_sim") is not None:
-    args.append("tests/qualification/test_torchsim_skin.py::test_autobatched_changing_cells_match_fresh_graphs")
+    args.append("tests/qualification/test_torchsim_skin.py")
 raise SystemExit(pytest.main(args, plugins=[Inventory()]))
 """, path, env=python_env(remove=("PYTEST_ADDOPTS",)), cwd=ROOT)
     collected = json.loads(path.read_text())
     suites = set(runner["SUITES"])
     if not collected["torchsim"]:
-        suites.remove("torchsim")
+        suites.difference_update(("torchsim", "torchsim-water"))
     required = runner["pytest_selection"](suites, dispersion=True, polar=True, only_required=True)
     assert sorted(collected["ids"]) == sorted(required)
 
@@ -400,6 +402,9 @@ raise SystemExit(pytest.main(args, plugins=[Inventory()]))
     ([], False, False, 8), ([], True, True, 21), (["resident", "simulation"], False, False, 47),
     (["neighbors", "device-graph"], True, False, 38), (["torchsim", "torchsim"], False, True, 16),
     (["dispersion"], True, False, 46), (["inference", "tiling"], True, False, 79),
+    (["domains"], False, False, 10), (["domains-8"], False, False, 9),
+    (["ipi", "lammps", "kokkos", "torchsim-water"], False, False, 23),
+    (runner["SUITES"], True, True, 232),
 ])
 def test_small_selection_keeps_core_and_all_requested_tests(suites, dispersion, polar, count):
     paths = runner["pytest_selection"](suites, dispersion=dispersion, polar=polar, only_required=True)
@@ -480,6 +485,12 @@ def test_device_graph_requires_verified_builds_and_workspace(tmp_path, fault):
     ("multi-gpu", 1, "test_multi_gpu_host_inference[embedding-spline-fp32]"),
     ("torchsim", 4, "test_torchsim_on_amd[fp64]"),
     ("simulation", 19, "test_native_step_dispatch[hip-torch-com]"),
+    ("domains", 2, "test_hip_domain_runs[True]"),
+    ("domains-8", 1, "test_hip_domains_on_rocm[8]"),
+    ("lammps", 6, "test_hip_lammps[HIP-2-fp64]"),
+    ("kokkos", 6, "test_hip_rejections[gpu_aware yes-on-requires host-staged MPI-KK_HIP]"),
+    ("ipi", 1, "test_turbomace_ipi_client_serves_the_model_energy[hip:0]"),
+    ("torchsim-water", 2, "test_trained_water_autobatched_runs_match_fresh_graphs[npt-hip]"),
 ])
 def test_requested_suite_cannot_be_skipped_or_replaced(tmp_path, suite, count, sample):
     path = tmp_path / "report.xml"
@@ -579,7 +590,7 @@ def test_combined_suites_bind_the_compiler_and_test_both_devices(tmp_path, monke
         write_test_results(path)
         tree = ET.parse(path)
         add_graph_records(tree.getroot())
-        for name, module in runner["suite_cases"](runner["SUITES"]).items():
+        for name, module in runner["suite_cases"](runner["STANDARD_SUITES"]).items():
             ET.SubElement(tree.getroot(), "testcase", name=name, classname=module)
         tree.write(path)
         if replace_provider:
@@ -590,7 +601,7 @@ def test_combined_suites_bind_the_compiler_and_test_both_devices(tmp_path, monke
     assert runner["main"]() == int(replace_provider)
     record = json.loads((tmp_path / "environment.json").read_text())
     assert checked == [0, 1]
-    assert record["required_suites"] == sorted(runner["SUITES"])
+    assert record["required_suites"] == sorted(runner["STANDARD_SUITES"])
     assert len(record["required_cases"]) == 210
     assert record["only_required"] == required_only
     assert record["device_graph_settings"] == switches
@@ -683,3 +694,18 @@ def test_same_cpu_reference_is_required_in_both_modes(tmp_path, change):
     result = qualification_results(path, 0)
     assert result["exit_code"] == 1 and "CPU reference" in result["report_error"]
     assert len(result["fp64_comparisons"]["spline"]) == 3
+
+
+def test_external_allocations_require_explicit_selection():
+    select = runner["pytest_selection"]
+    external = runner["EXTERNAL_SUITES"]
+    broad = select(runner["STANDARD_SUITES"], dispersion=True, polar=False, only_required=False)
+    for suite in external:
+        extra = set(select([suite], dispersion=False, polar=False, only_required=False)) - {"tests/backends/hip"}
+        alone = set(select([suite], dispersion=False, polar=False, only_required=True))
+        assert len(extra) == len(runner["suite_cases"]([suite]))
+        assert extra <= alone
+        for node in extra:
+            assert all(not node.startswith(path) for path in broad)
+        others = [s for s in external if s != suite]
+        assert not extra.intersection(select(others, dispersion=False, polar=False, only_required=False))
