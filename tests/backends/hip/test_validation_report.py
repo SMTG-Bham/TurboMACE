@@ -473,6 +473,63 @@ def test_device_graph_requires_verified_builds_and_workspace(tmp_path, fault):
     assert result["exit_code"] == 1 and "device graph" in result["report_error"]
 
 
+def add_lammps_records(root, modules):
+    properties = ET.SubElement(root, "properties")
+    for name in modules:
+        if name.startswith("test_hip_lammps["):
+            mode, n, precision = name.split("[")[1][:-1].split("-")
+            n = int(n)
+            profiles = [dict(rank=i, device=i, calls=10, builds=4, owned=216 // n, edges=3840, ghosts=210,
+                             peak_device_buffer_bytes=32304, peak_rss_bytes=98304, mpi_staged_bytes=1024 * (n - 1),
+                             pinned_bytes=2048 * (n - 1)) for i in range(n)]
+            prefix = "KOKKOS " if mode == "KK_HIP" else ""
+            row = dict(atoms=216, mpi_grid=[1, 1, n], precision=precision, rank_profiles=profiles,
+                       pair_style=f"HIP device 0 on rank 0, {prefix}host-staged MPI exchange")
+            ET.SubElement(properties, "property", name="turbomace.hip.lammps." + name, value=json.dumps(row))
+    return properties
+
+
+@pytest.mark.parametrize("fault", ["missing", "duplicate", "precision", "grid", "backend", "ownership", "rank",
+                                   "negative", "empty", "staging", "calls", "workspace", "rss", "float"])
+def test_both_plugin_reports_must_cover_all_ranks(tmp_path, fault):
+    path = tmp_path / "report.xml"
+    write_test_results(path)
+    tree = ET.parse(path)
+    root = tree.getroot()
+    suites = ["lammps", "kokkos"]
+    cases = runner["suite_cases"](suites)
+    for name, module in cases.items():
+        ET.SubElement(root, "testcase", name=name, classname="tests.interfaces." + module)
+    props = add_lammps_records(root, cases)
+    tree.write(path)
+    result = qualification_results(path, 0, suites=suites)
+    assert result["exit_code"] == 0 and len(result["lammps"]) == 8
+    assert sum(len(item["rank_profiles"]) for item in result["lammps"].values()) == 12
+
+    item = next(p for p in props if p.get("name").endswith("[KK_HIP-2-fp64]"))
+    row = json.loads(item.get("value"))
+    if fault == "missing":
+        props.remove(item)
+    elif fault == "duplicate":
+        props.append(item)
+    elif fault == "precision":
+        row["precision"] = "fp32"
+    elif fault == "grid":
+        row["mpi_grid"] = [1, 1, 1]
+    elif fault == "backend":
+        row["pair_style"] = row["pair_style"].replace("KOKKOS ", "")
+    else:
+        field, value = {"ownership": ("owned", 2), "rank": ("rank", 0), "negative": ("device", -1),
+                        "empty": ("edges", 0), "staging": ("mpi_staged_bytes", 0), "calls": ("calls", 9),
+                        "workspace": ("peak_device_buffer_bytes", 0), "rss": ("peak_rss_bytes", 0),
+                        "float": ("ghosts", 2.5)}[fault]
+        row["rank_profiles"][1][field] = value
+    item.set("value", json.dumps(row))
+    tree.write(path)
+    result = qualification_results(path, 0, suites=suites)
+    assert result["exit_code"] and "LAMMPS" in result["report_error"]
+
+
 @pytest.mark.parametrize("suite, count, sample", [
     ("inference", 36, "test_hip_wave_sender[exact-fp32]"),
     ("tiling", 26, "test_hip_reservation_exhaustion_and_recovery"),
@@ -499,6 +556,8 @@ def test_requested_suite_cannot_be_skipped_or_replaced(tmp_path, suite, count, s
     if suite == "device-graph":
         add_graph_records(tree.getroot())
     modules = runner["suite_cases"]([suite])
+    if suite in ("lammps", "kokkos"):
+        add_lammps_records(tree.getroot(), modules)
     assert len(modules) == count and sample in modules
     for name, module in modules.items():
         case = ET.SubElement(tree.getroot(), "testcase", name=name, classname="tests.backends.hip." + module)

@@ -268,6 +268,40 @@ def fp64_results(report):
     return rows, complete
 
 
+def lammps_results(report, rows, required):
+    """Account for every rank of each requested nine-step, 216-atom motion check."""
+    prefix = "turbomace.hip.lammps."
+    for prop in report.iter("property"):
+        key = prop.get("name", "")
+        if key.startswith(prefix):
+            name = key.removeprefix(prefix)
+            if name in rows:
+                raise ValueError(f"duplicate LAMMPS measurements for {name}")
+            rows[name] = json.loads(prop.get("value", ""))
+    if rows.keys() != {key for key in required if key.startswith("test_hip_lammps[")}:
+        raise ValueError("missing or unexpected LAMMPS measurements")
+    for name, row in rows.items():
+        mode, rank_count, precision = name.split("[")[1][:-1].split("-")
+        ranks = int(rank_count)
+        profiles, grid = row["rank_profiles"], row["mpi_grid"]
+        if (row["precision"] != precision or row["atoms"] != 216 or not isinstance(grid, list) or len(grid) != 3
+                or not all(type(i) is int and i > 0 for i in grid) or math.prod(grid) != ranks
+                or not isinstance(profiles, list) or len(profiles) != ranks):
+            raise ValueError(f"inconsistent LAMMPS layout for {name}")
+        exchange = ("KOKKOS " if mode == "KK_HIP" else "") + "host-staged MPI exchange"
+        if row["pair_style"] != f"HIP device {profiles[0]['device']} on rank 0, {exchange}":
+            raise ValueError(f"inconsistent LAMMPS backend for {name}")
+        if sum(p["owned"] for p in profiles) != row["atoms"] or len({p["calls"] for p in profiles}) != 1:
+            raise ValueError(f"inconsistent LAMMPS ownership or calls for {name}")
+        for rank, p in enumerate(profiles):
+            if (not isinstance(p, dict) or any(type(x) is not int or x < 0 for x in p.values())
+                    or p["rank"] != rank or p["device"] < 0 or p["calls"] < 10 or not 2 <= p["builds"] <= p["calls"]
+                    or not p["owned"] or not p["ghosts"] or not p["edges"]
+                    or not p["peak_device_buffer_bytes"] or not p["peak_rss_bytes"]
+                    or bool(p["mpi_staged_bytes"]) != (ranks == 2) or bool(p["pinned_bytes"]) != (ranks == 2)):
+                raise ValueError(f"invalid LAMMPS profile for {name} on rank {rank}")
+
+
 def device_graph_results(report, rows, require_scan):
     """Require one native device build check per changed graph, including the prepared inputs."""
     prefix = "turbomace.hip.device_graph."
@@ -417,6 +451,13 @@ def qualification_results(path: Path, pytest_status: int, *, polar_sha256=None, 
         except (KeyError, TypeError, ValueError) as exc:
             prior = result.get("report_error", "")
             result["report_error"] = f"{prior} Invalid device graph measurements: {exc}".strip()
+    if set(suites).intersection(MPI_PLUGINS):
+        result["lammps"] = {}
+        try:
+            lammps_results(report, result["lammps"], required)
+        except (KeyError, TypeError, ValueError, IndexError) as exc:
+            prior = result.get("report_error", "")
+            result["report_error"] = f"{prior} Invalid LAMMPS measurements: {exc}".strip()
     result["exit_code"] = pytest_status or int(not complete or "report_error" in result)
     return result
 
