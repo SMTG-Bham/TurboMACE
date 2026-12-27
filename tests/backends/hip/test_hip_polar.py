@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from support.hip_accuracy import worst_component
 from support.polar_cases import structures, with_inputs
 from support.synthetic_polar import make_synthetic_polar_program
 from support.tolerances import FP32_CONTRACT
@@ -13,21 +14,35 @@ from turbomace.neighbors import build_graph
 from turbomace.polar import system_inputs
 
 
-def _compare(result, ref, counts, precision):
+def _shapes(counts, mode):
+    n, b = int(np.sum(counts)), len(counts)
+    shapes = dict(energy=(b,), charges=(n,), dipoles=(n, 3), dipole=(b, 3), spins=(n,),
+                  spin_charge_density=(n, 2, 4))
+    if mode != "graph":
+        shapes["node_energy"] = (n,)
+    if mode != "energy":
+        shapes["forces"] = (n, 3)
+    if mode == "stress":
+        shapes["stress"] = (b, 3, 3)
+    return shapes
+
+
+def _compare(result, ref, counts, precision, mode):
     """Use the polar reference gates, including energy per atom and the spin difference allowance."""
     e, f, s = (1.e-10, 1.e-9, 1.e-10) if precision == "fp64" else FP32_CONTRACT
     q = 1.e-10 if precision == "fp64" else 5.e-5
     spin = q if precision == "fp64" else 4 * q
     tolerances = dict(energy=e, forces=f, stress=s, node_energy=f, spins=spin, spin_charge_density=spin)
-    assert set(result) == set(ref)
-    for key, value in result.items():
-        a, b = np.asarray(value), np.asarray(ref[key])
-        assert a.shape == b.shape, key
+    shapes = _shapes(counts, mode)
+    assert result.keys() == ref.keys() == shapes.keys()
+    for key, shape in shapes.items():
+        a, b = np.asarray(result[key]), np.asarray(ref[key])
+        assert a.shape == b.shape == shape, (key, a.shape, b.shape, shape)
         if key == "energy":
             a, b = a / counts, b / counts
         tol = tolerances.get(key, q)
-        err = float(np.abs(a - b).max())
-        assert err <= tol * max(1., float(np.abs(b).max())), (key, err)
+        err = worst_component(key, a, b)
+        assert err["scaled"] <= tol, (key, err, tol)
 
 
 def _exercise(model, ref):
@@ -38,7 +53,8 @@ def _exercise(model, ref):
         counts = np.array([len(a) for a in group])
         for derivatives in (True, False):
             kw = dict(forces=derivatives, stress=derivatives, node_energy=True, max_atoms=1000)
-            _compare(model.compute(group, **kw), ref.compute(group, **kw), counts, model.precision)
+            _compare(model.compute(group, **kw), ref.compute(group, **kw), counts, model.precision,
+                     "stress" if derivatives else "energy")
     # Reuse the graph with new charge and field inputs, including a host torch call.
     g, cells, pbc = build_graph(atoms, model.r_max, model.species_of)
     args = [torch.as_tensor(v) for v in (g.positions, g.species, g.system, g.sender, g.receiver, g.shifts)]
@@ -47,7 +63,22 @@ def _exercise(model, ref):
         kw = dict(cells=cells, pbc=pbc, **system_inputs(atoms, polar=True))
         expected = ref.compute_graph(g, virial=False, **kw)
         out = model.compute_torch(*args, len(atoms), version=9, virial=False, **kw)
-        _compare(out, expected, np.array([len(a) for a in atoms]), model.precision)
+        _compare(out, expected, np.array([len(a) for a in atoms]), model.precision, "graph")
+
+
+@pytest.mark.parametrize("mode, key", [
+    ("graph", "forces"), ("energy", "node_energy"), ("stress", "stress"), ("stress", "energy"),
+    ("graph", "dipoles"), ("graph", "spin_charge_density"), ("energy", "charges"),
+])
+def test_matching_but_incomplete_cpu_and_hip_results_fail(mode, key):
+    counts = np.array([4, 8])
+    ref = {k: np.zeros(shape) for k, shape in _shapes(counts, mode).items()}
+    for malformed in (ref[key][:1], np.full_like(ref[key], np.inf), None):
+        result = {**ref, key: malformed}
+        if malformed is None:
+            del result[key]
+        with pytest.raises(AssertionError):
+            _compare(result, result, counts, "fp32", mode)
 
 
 @pytest.mark.parametrize("precision", ["fp32", "fp64"])
@@ -118,4 +149,4 @@ def test_hip_polar_caller_stream(monkeypatch, precision):
     for stream, (actual, expected) in zip(streams, previous):
         stream.synchronize()
         _compare({k: t.cpu().numpy() for k, t in actual.items()}, expected,
-                 np.array([len(a) for a in atoms]), precision)
+                 np.array([len(a) for a in atoms]), precision, "graph")
