@@ -45,9 +45,9 @@ class TangentExecutor(ReferenceExecutor):
     the conjugate phase, before contributions from different images are summed.
     """
 
-    def __init__(self, program, phases, **kw):
+    def __init__(self, program, cosine, sine, **kw):
         super().__init__(program, **kw)
-        self.cosine, self.sine = phases.cos(), phases.sin()
+        self.cosine, self.sine = cosine, sine
         self._rotation = None
         self._lock = threading.Lock()
 
