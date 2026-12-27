@@ -58,7 +58,10 @@ compare the `nonlinear` rows in `exact` and `spline`. Keep the whole
 directory, including `pytest.xml`, when a test fails. A complete run
 currently records 27 comparisons in each mode. Run the validator
 without pytest-xdist so pytest writes its suite properties. The validator
-rejects missing or duplicate comparisons.
+rejects missing or duplicate comparisons. It recomputes the error from
+each saved CPU and HIP value and checks the component indices and
+scales. In each comparison both engines must report the same radial
+output identifiers, with active tables only for the spline run.
 
 In addition to the model comparisons, all four combinations of fp32, fp64,
 exact and spline must pass the workspace tests. These alternate two engines
