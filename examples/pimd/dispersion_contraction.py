@@ -9,8 +9,10 @@ A case such as 4/8 evaluates D3 on 4 beads at every 8th step only.
 Use --fixed-paths to evaluate paired force and estimator differences on new short base-model paths.
 Use --summarize water.json to compute paired differences and speedups from an existing equilibrium report.
 To isolate the interval, use --reference 4 --cases 4 4/2 4/4 4/8, keeping the contracted bead count fixed.
+To continue a saved equilibrium sweep, repeat its command with --resume and the same --output file.
 """
 
+from hashlib import sha256
 import json
 import math
 import time
@@ -19,10 +21,12 @@ from pathlib import Path
 import numpy as np
 
 if __package__:
-    from ._common import load_model, parser, save_water_report, water_box, water_rdf
+    from ._common import (load_model, parser, restore_generated_water, save_water_report,
+                          water_box, water_box_record, water_rdf)
     from ._common import paired_water_comparisons as paired_comparisons
 else:
-    from _common import load_model, parser, save_water_report, water_box, water_rdf
+    from _common import (load_model, parser, restore_generated_water, save_water_report,
+                         water_box, water_box_record, water_rdf)
     from _common import paired_water_comparisons as paired_comparisons
 
 
@@ -83,6 +87,26 @@ def common_intervals(cases, steps):
     return tuple(max(1, min(target, steps) // stride) * stride for target in (4, 80))
 
 
+def _digest(report):
+    """Detect accidental changes to the shared starting box or completed results."""
+    contents = json.dumps(report, allow_nan=False, sort_keys=True, separators=(",", ":"))
+    return sha256(contents.encode()).hexdigest()
+
+
+def _save_sweep(path, report):
+    save_water_report(path, dict(report, sweep_sha256=_digest(report)))
+
+
+def _resume_sweep(path, settings):
+    saved = json.loads(path.read_text())
+    if not isinstance(saved, dict) or any(k not in saved or saved[k] != v for k, v in settings.items()):
+        raise ValueError("saved contraction report has different settings or lacks restart data")
+    checksum = saved.pop("sweep_sha256", None)
+    if checksum != _digest(saved):
+        raise ValueError("saved contraction report is incomplete or has been edited")
+    return restore_generated_water(saved["box"], settings["molecules"]), saved["runs"]
+
+
 def main(argv=None):
     p = parser(__doc__, steps=4000)
     p.set_defaults(precision="fp32", steps=None)
@@ -94,6 +118,8 @@ def main(argv=None):
     p.add_argument("--walkers", type=int, default=4)
     p.add_argument("--walker-batch", type=int, help="maximum concurrent walkers (default: all)")
     p.add_argument("--output", type=Path, help="write timings and per-walker observables as JSON")
+    p.add_argument("--resume", action="store_true",
+                   help="reuse the starting box and completed equilibrium cases in --output if it exists")
     p.add_argument("--fixed-paths", action="store_true",
                    help="screen contraction on each walker's final base-model path (default 8 steps, cases 8 and 16)")
     p.add_argument("--box-equilibration", type=int, help="classical preparation steps (default 4000, or 40 for fixed paths)")
@@ -101,6 +127,8 @@ def main(argv=None):
     p.add_argument("--cases", nargs="+", type=contraction_case,
                    help="short-range base, full D3, number of D3 beads, or beads and interval in steps (4/8)")
     args = p.parse_args(argv)
+    if args.resume and (not args.output or args.fixed_paths or args.summarize):
+        p.error("--resume requires --output for an equilibrium sweep")
     if args.summarize:
         report = json.loads(args.summarize.read_text())
         reference = _label(args.reference) if args.reference else report.get("reference") or "full"
@@ -134,13 +162,12 @@ def main(argv=None):
     import torch
     from turbomace import Dispersion, load
     from turbomace.pimd import PILE, pimd
+    from turbomace.pimd.config import dispersion_identity, model_identity
     from turbomace.pimd.forces import Contraction
 
     base = load_model(args)
     full = load(base.program, device=base.device, precision=base.precision,
                 dispersion=Dispersion(model="d3", method="pbe", skin=2.0))
-    box = water_box(base, args.molecules, 300.0, equilibration=args.box_equilibration)
-    box.set_momenta(None)
     dt, beads, seed = 0.25, 32, 7
     kw = dict(beads=beads, temperature=300.0, timestep=dt, thermostat=PILE(tau=100.0),
               init="classical", seed=seed, max_atoms=args.max_atoms)
@@ -150,11 +177,24 @@ def main(argv=None):
                   temperature_K=300, seed=seed, walker_batch=min(batch, args.walkers),
                   dispersion="D3(BJ), PBE, skin 2.0 Å", box_equilibration=args.box_equilibration, max_atoms=args.max_atoms)
     if not args.synthetic:
-        from hashlib import sha256
         report["model_sha256"] = sha256(Path(args.model).read_bytes()).hexdigest()
+    cases = list(dict.fromkeys(args.cases))
+    if not args.fixed_paths:
+        report.update(cases=cases, base_model=model_identity(base), correction=dispersion_identity(full),
+                      discard_fs=args.steps * dt / 4, log_interval=log_every, trajectory_interval=stride,
+                      reference=reference if args.reference in cases else None)
+    runs = {}
+    if args.resume and args.output.exists():
+        try:
+            box, runs = _resume_sweep(args.output, report)
+        except ValueError as exc:
+            p.error(f"{exc}. Choose a fresh --output.")
+    else:
+        box = water_box(base, args.molecules, 300.0, equilibration=args.box_equilibration)
+        box.set_momenta(None)
     if args.fixed_paths:
         report.update(mode="fixed-paths", path_source="base, classical initialization", samples=[])
-        counts = [int(case) for case in dict.fromkeys(args.cases)]
+        counts = [int(case) for case in cases]
         for first in range(0, args.walkers, batch):
             ids = list(range(first, min(first + batch, args.walkers)))
             results = pimd([box] * len(ids), base, steps=args.steps, structure_ids=ids, **kw)
@@ -170,11 +210,17 @@ def main(argv=None):
     edges = np.linspace(0, length / 2, 51)
     oxygen, hydrogen = np.flatnonzero(box.numbers == 8), np.flatnonzero(box.numbers == 1)
     pairs = {"OO": (oxygen, oxygen), "OH": (oxygen, hydrogen), "HH": (hydrogen, hydrogen)}
-    discard = args.steps * dt / 4
-    report.update(discard_fs=discard, log_interval=log_every, trajectory_interval=stride,
-                  reference=reference if args.reference in args.cases else None, rdf_edges_A=edges.tolist(), runs={})
-    for case in dict.fromkeys(args.cases):
+    discard = report["discard_fs"]
+    report.update(box=water_box_record(box), rdf_edges_A=edges.tolist(), runs=runs)
+    if args.output and not args.output.exists():
+        _save_sweep(args.output, report)
+    frame_steps = np.arange(0, args.steps + 1, stride)
+    log_steps = np.r_[np.arange(0, args.steps, log_every), args.steps]
+    for case in cases:
         label = _label(case)
+        if label in runs:
+            print(f"{label} already complete", flush=True)
+            continue
         model = full if case == "full" else base
         corr = Contraction(full, *map(int, case.split("/"))) if case[0].isdigit() else None
         every = corr.interval if corr else 1  # energies are complete at multiples of it
@@ -192,12 +238,19 @@ def main(argv=None):
         if base.is_cuda:
             torch.cuda.synchronize(base.device)
         ms = 1000 * (time.perf_counter() - start) / args.steps
+        if sorted(r.structure_id for r in results) != list(range(args.walkers)):
+            raise RuntimeError(f"{label} did not return the requested walkers")
         samples = []
         for r in results:
             if r.failed or r.steps != args.steps:
                 raise RuntimeError(f"{label} stopped at step {r.steps}")
+            if not (np.array_equal(r.trajectory_steps, frame_steps) and np.array_equal(r.log["step"], log_steps)):
+                raise RuntimeError(f"{label} is missing trajectory frames or log entries")
             frames = r.trajectory[r.trajectory_steps * dt >= discard]
-            log = r.log[r.log["time"] >= discard]
+            log = r.log[r.log["step"] * dt >= discard]
+            if not (np.isfinite(frames).all() and np.isfinite(log["kinetic_cv"]).all()
+                    and np.isfinite(log["potential"]).all()):
+                raise RuntimeError(f"{label} has nonfinite observations")
             samples.append(dict(walker=r.structure_id, kinetic_cv_meV_per_molecule=float(log["kinetic_cv"].mean() * 1000 / args.molecules),
                                 potential_meV_per_molecule=float(log["potential"].mean() * 1000 / args.molecules),
                                 frames=len(frames),
@@ -210,7 +263,7 @@ def main(argv=None):
         print(f"{label} took {ms:.2f} ms/step for {args.walkers} walkers, "
               f"K_cv {kinetic:.3f} and potential {potential:.3f} meV/molecule", flush=True)
         if args.output:
-            save_water_report(args.output, report)
+            _save_sweep(args.output, report)
 
 
 if __name__ == "__main__":
