@@ -86,15 +86,10 @@ def _check_layout(split_beads, exchange_interval, walkers, beads, steps):
         raise ValueError("sharing a ring needs at least two beads")
 
 
-def _check_run(results, walkers, count, exchange_interval):
-    ids = [r.structure_id for r in results]
-    bad = [r.structure_id for r in results if r.failed or r.steps != count]
-    if ids != list(range(walkers)) or bad:
-        raise RuntimeError(f"incomplete PIMD batch at step {count}, got IDs {ids}, failed walkers {bad}")
-    for r in results:
-        if not (len(r.log) and r.log["step"][-1] == count and np.isfinite(r.beads).all()
-                and np.isfinite(r.log["kinetic_cv"]).all() and np.isfinite(r.log["potential"]).all()):
-            raise RuntimeError(f"incomplete or non-finite samples for walker {r.structure_id}")
+def _check_run(results, walkers, count, exchange_interval, shape, interval):
+    from bench.pimd import check_pimd_run
+
+    check_pimd_run(results, walkers, count, shape, interval)
     if exchange_interval:
         # Adjacent pairs alternate, starting with (0, 1) at the first attempt.
         rounds = count // exchange_interval
@@ -138,6 +133,8 @@ def run_case(single, pool, devices, n_mol, beads, walkers, steps, warmup, repeat
     structure_hash = _array_hash({f"{i}/{name}": np.asarray(getattr(box, name)) for i, box in enumerate(boxes)
                                   for name in ("numbers", "positions", "cell", "pbc")})
 
+    shape = (beads, len(boxes[0]), 3)
+
     def timed(model, reference=None):
         def run(count):
             extra = {}
@@ -147,7 +144,7 @@ def run_case(single, pool, devices, n_mol, beads, walkers, steps, warmup, repeat
                 extra.update(temperature=np.linspace(280., 320., walkers), exchange=ReplicaExchange(exchange_interval))
             return pimd(boxes, model, steps=count, **dict(kw, **extra), split_beads=split_beads and model is pool)
 
-        _check_run(run(warmup), walkers, warmup, exchange_interval)
+        _check_run(run(warmup), walkers, warmup, exchange_interval, shape, kw["log_interval"])
         for d in devices:
             torch.cuda.reset_peak_memory_stats(d)
         best, fastest = float("inf"), None
@@ -158,7 +155,7 @@ def run_case(single, pool, devices, n_mol, beads, walkers, steps, warmup, repeat
             results = run(steps)
             _sync_all(devices)
             elapsed = time.perf_counter() - t0
-            _check_run(results, walkers, steps, exchange_interval)
+            _check_run(results, walkers, steps, exchange_interval, shape, kw["log_interval"])
             if reference is None:
                 reference = results
             sample = {"seconds": elapsed, **_compare(reference, results)}

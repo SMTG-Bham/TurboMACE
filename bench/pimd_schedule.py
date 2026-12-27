@@ -12,8 +12,7 @@ import time
 
 import numpy as np
 
-from bench.pimd import _sync, engine_device_bytes, water_box
-from bench.pimd_multi_gpu import _check_run
+from bench.pimd import _sync, check_pimd_run, engine_device_bytes, water_box
 from bench.suite import _array_hash, _file_hash, _peak_rss_bytes, _runtime_metadata, _source_metadata, timing_stats
 
 SCHEDULES = {
@@ -25,18 +24,13 @@ SCHEDULES = {
 
 def _observations(runs, arm, count, walkers, shape, interval):
     """Check every walker before including its timing. Copy only final states and scalar logs."""
-    _check_run(runs, walkers, count, 0)
-    expected = [*range(0, count, interval), count]
+    check_pimd_run(runs, walkers, count, shape, interval)
     for run in runs:
         if not all(run.config.get(k) == v for k, v in SCHEDULES[arm].items()):
             raise RuntimeError(f"unexpected PIMD settings for {arm}")
-        if not np.array_equal(run.log["step"], expected):
-            raise RuntimeError(f"incomplete log for walker {run.structure_id}")
-        if run.beads.shape != shape or run.bead_momenta.shape != shape:
-            raise RuntimeError(f"unexpected bead shape for walker {run.structure_id}")
     arrays = {k: np.stack([getattr(r, k) for r in runs]) for k in ("beads", "bead_momenta")}
     arrays.update({k: np.stack([r.log[k] for r in runs]) for k in ("potential", "kinetic_cv", "conserved")})
-    if not all(np.isfinite(v).all() for v in arrays.values()):
+    if not np.isfinite(arrays["conserved"]).all():
         raise RuntimeError(f"non-finite PIMD results for {arm}")
     return arrays
 
