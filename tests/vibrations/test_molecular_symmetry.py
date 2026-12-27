@@ -59,6 +59,22 @@ def test_reconstruct_molecular_hessian(name, nfree):
     np.testing.assert_allclose(out.to_ase().get_hessian_2d(), full, atol=tolerance * np.abs(full).max(), rtol=0)
 
 
+def test_nearly_degenerate_molecular_frames():
+    """At a loose tolerance even the apex and the opposite base corner are candidates."""
+    a = Atoms("C5", positions=[[0., 0., 1.125], [1.85, 0., 0.], [0., 1.85, 0.],
+                              [-1.85, 0., 0.], [0., -1.85, 0.]])
+    expected = molecule_operations(a)
+    assert len(expected.perm) == 8
+    # Disjoint balls still identify every site. Exclude near-central and
+    # near-collinear frames before normalising either spanning vector.
+    loose = molecule_operations(a, symprec=1.)
+    assert set(map(tuple, loose.perm)) == set(map(tuple, expected.perm))
+    x = a.positions - a.positions.mean(0)
+    for q, p in zip(loose.rotations, loose.perm):
+        np.testing.assert_allclose(x @ q.T, x[p], atol=1.e-12)
+    assert molecule_operations(a, symprec=1.1) is None  # overlapping tolerance balls
+
+
 def test_molecular_inputs_and_tolerance():
     a = molecule("CH4")
     a.positions[1:] += 1.e-4 * np.random.default_rng(8).normal(size=(4, 3))
