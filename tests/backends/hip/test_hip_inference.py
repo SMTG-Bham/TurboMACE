@@ -2,6 +2,7 @@
 
 from contextlib import nullcontext
 from importlib import import_module
+import json
 import os
 from pathlib import Path
 
@@ -462,16 +463,23 @@ def test_grouped_retry_restores_native_outputs_and_features(
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 @pytest.mark.parametrize("radial", ["exact", "spline"])
-def test_all_variants_against_cpu_and_oracle(hip_native, variant_cases, precision, radial):
+def test_all_variants_against_cpu_and_oracle(hip_native, variant_cases, precision, radial, record_testsuite_property):
     # Imports stay after the HIP fixture so CPU-only discovery needs neither
     # mace-torch nor a numerical stand-in for the native AMD implementation.
     from support.helpers import assert_spline_tables_used, gpu_spline_table, load_spline_for_accuracy
+    from support.hip_accuracy import compare_fp64, cpu_reference
     from support.model_cases import VARIANTS, check, engine_on_oracle_graph
     from support.tolerances import FP32_CONTRACT
     from turbomace import load
 
+    if precision == "fp64":
+        record_testsuite_property(f"turbomace.hip.cpu_reference.{radial}", json.dumps(cpu_reference()))
+    if precision == "fp64" and radial == "exact":
+        expected = [(name, head) for name, spec in VARIANTS.items() for head in (spec.get("heads") or [None])]
+        record_testsuite_property("turbomace.hip.fp64.cases", json.dumps(expected))
     for name in VARIANTS:
-        for program, oracle in variant_cases(name, reference_forces=True):
+        heads = VARIANTS[name].get("heads") or [None]
+        for head, (program, oracle) in zip(heads, variant_cases(name, reference_forces=True), strict=True):
             if radial == "spline" and precision == "fp64":
                 model = load_spline_for_accuracy(program, device="hip")
                 cpu = load_spline_for_accuracy(program)
@@ -502,17 +510,9 @@ def test_all_variants_against_cpu_and_oracle(hip_native, variant_cases, precisio
                         reference = engine_on_oracle_graph(cpu, oracle)
                     if radial == "spline":
                         assert_spline_tables_used(cpu)
-                    for key in ("energy", "forces", "stress"):
-                        error = np.abs(actual[key] - reference[key])
-                        relative = error.max() / max(1.0, np.abs(reference[key]).max())
-                        if not np.isfinite(relative) or relative > 1e-9:
-                            index = tuple(map(int, np.unravel_index(error.argmax(), error.shape)))
-                            tables = {side: {k: v for k, v in engine.memory_report().items()
-                                             if k.startswith("radial ")}
-                                      for side, engine in (("cpu", cpu.engine), ("hip", model.engine))}
-                            raise AssertionError(f"{key}{index} relative error {relative}, "
-                                                 f"HIP {actual[key][index]}, CPU {reference[key][index]}, "
-                                                 f"radial modes and bytes {tables}")
+                    cpu_tables = {k: v for k, v in cpu.engine.memory_report().items() if k.startswith("radial ")}
+                    compare_fp64(actual, reference, radial=radial, variant=name, head=head,
+                                 tables={"cpu": cpu_tables, "hip": tables}, record=record_testsuite_property)
                     check(oracle, actual, *((1e-10, 1e-9, 1e-10) if radial == "exact" else (1e-6, 1e-5, 1e-6)))
                 else:
                     check(oracle, actual, *FP32_CONTRACT)

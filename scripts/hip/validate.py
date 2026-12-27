@@ -8,9 +8,11 @@ from datetime import datetime, timezone
 import hashlib
 import importlib
 import json
+import math
 import os
 from pathlib import Path
 import platform
+import re
 import subprocess
 import sys
 from xml.etree import ElementTree
@@ -72,6 +74,89 @@ def suite_cases(suites):
     return cases
 
 
+def cpu_reference(report):
+    """Both fp64 tests must have used the same CPU binary, including when a forced ISA fell back."""
+    references = []
+    for mode in ("exact", "spline"):
+        name = f"turbomace.hip.cpu_reference.{mode}"
+        entries = report.findall(f".//property[@name='{name}']")
+        if len(entries) != 1:
+            raise ValueError(f"expected one CPU reference for {mode}")
+        references.append(json.loads(entries[0].get("value", "")))
+    cpu, other = references
+    if cpu != other:
+        raise ValueError("different CPU references for exact and spline comparisons")
+    if (not cpu["file"] or not cpu["isa"] or not re.fullmatch("[0-9a-f]{64}", cpu["sha256"])):
+        raise ValueError("incomplete CPU reference")
+    return cpu
+
+
+def radial_ids(tables, mode):
+    """The radial output slots must match. Table sizes may differ between CPU and HIP."""
+    slots = set()
+    if not isinstance(tables, dict) or not tables:
+        raise ValueError("missing radial memory report")
+    for label, size in tables.items():
+        prefix, slot, method = label.split()
+        valid = (size == 0 and method == "exact" if mode == "exact"
+                 else size > 0 and method in {"cubic", "quintic", "xtable"})
+        if prefix != "radial" or not slot.isdecimal() or int(slot) in slots or type(size) is not int or not valid:
+            raise ValueError(f"invalid {mode} radial entry {label!r} with {size} bytes")
+        slots.add(int(slot))
+    return slots
+
+
+def consistent_error(error, ndim):
+    """Recompute the signed pair's discrepancy after the round trip through JSON and JUnit."""
+    index = error["index"]
+    if not isinstance(index, list) or len(index) != ndim or any(type(i) is not int or i < 0 for i in index):
+        return False
+    if any(i >= 3 for i in index[1:]):  # Cartesian component(s) after the system or atom number
+        return False
+    values = [error[k] for k in ("cpu", "hip", "scale", "absolute", "scaled")]
+    if not all(type(v) in (float, int) and math.isfinite(v) for v in values):
+        return False
+    cpu, hip, scale, absolute, scaled = values
+    return (scale >= max(1., abs(cpu)) and absolute == abs(hip - cpu)
+            and scaled == absolute / scale and scaled <= 1e-9)
+
+
+def fp64_results(report):
+    """Collect CPU comparisons even when a hardware test failed part way through the model matrix."""
+    rows = {"exact": [], "spline": []}
+    cases = None
+    for prop in report.iter("property"):
+        key = prop.get("name", "")
+        if not key.startswith("turbomace.hip.fp64."):
+            continue
+        mode = key.removeprefix("turbomace.hip.fp64.")
+        data = json.loads(prop.get("value", ""))
+        if mode == "cases":
+            if cases is not None:
+                raise ValueError("duplicate fp64 model list")
+            cases = data
+        else:
+            rows[mode].append(data)
+    if not cases or ["nonlinear", None] not in cases:
+        raise ValueError("missing fp64 model list or nonlinear control")
+    expected = {tuple(case) for case in cases}
+    complete = len(expected) == len(cases)
+    for mode, values in rows.items():
+        seen = {(item["variant"], item["head"]) for item in values}
+        if len(values) != len(expected) or seen != expected:
+            complete = False
+        for item in values:
+            tables = item["radial_bytes"]
+            if radial_ids(tables["cpu"], mode) != radial_ids(tables["hip"], mode):
+                complete = False
+            if item["limit"] != 1e-9:
+                complete = False
+            for ndim, key in enumerate(("energy", "forces", "stress"), 1):
+                if not consistent_error(item["errors"][key], ndim):
+                    complete = False
+    return rows, complete
+
+
 def qualification_results(path: Path, pytest_status: int, *, polar=False, dispersion=False, suites=()) -> dict:
     """Read pytest's JUnit results. Every variant in both radial modes must pass in both precisions."""
     counts = dict(passed=0, skipped=0, failure=0, error=0)
@@ -111,8 +196,16 @@ def qualification_results(path: Path, pytest_status: int, *, polar=False, disper
             required[name] = outcome if required[name] == "missing" else "duplicate"
     complete = (all(outcome == "passed" for outcome in required.values())
                 and not counts["failure"] and not counts["error"] and all(s["reason"] for s in skips))
-    return {"counts": counts, "required_cases": required, "skipped_cases": skips,
-            "exit_code": pytest_status or int(not complete)}
+    result = {"counts": counts, "required_cases": required, "skipped_cases": skips}
+    try:
+        result["fp64_comparisons"], comparisons_ok = fp64_results(report)
+        result["cpu_reference"] = cpu_reference(report)
+        if not comparisons_ok:
+            result["report_error"] = "Incomplete, inconsistent or out-of-tolerance fp64 comparisons"
+    except (KeyError, TypeError, ValueError, OverflowError) as exc:
+        result["report_error"] = f"Invalid fp64 comparisons: {exc}"
+    result["exit_code"] = pytest_status or int(not complete or "report_error" in result)
+    return result
 
 
 def write_record(path, record):
