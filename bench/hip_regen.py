@@ -46,6 +46,17 @@ def _policy(mode, rows, construction, steady):
         raise RuntimeError("requested edge policy was not used, inspect tiling eligibility")
 
 
+def _spline_state(model):
+    # Capture the actual interpolation path after lazy preparation, including rounding warnings.
+    report = model.engine.memory_report()
+    error = float(model.spline_error)
+    if not np.isfinite(error) or error < 0:
+        raise ValueError("invalid sampled spline error")
+    return dict(methods={k: v for k, v in report.items() if k.startswith("radial ")},
+                table_bytes=report["spline_tables"], sampled_error=error, tolerance=model.spline_tol,
+                within_tolerance=error <= model.spline_tol, notices=list(model.notices))
+
+
 def measure(args, *, configure=None, outputs=None):
     import torch
     from turbomace import _hip_backend, load
@@ -139,7 +150,8 @@ def measure(args, *, configure=None, outputs=None):
     rebuild_memory = memory()
     _policy(args.mode, args.tile_rows, build_memory["engine"], rebuild_memory["engine"])
     # Run the independent reference outside the device timing and peak windows.
-    ref = load(args.model, device="cpu", precision=args.precision).compute(atoms, node_energy=True)
+    cpu = load(args.model, device="cpu", precision=args.precision)
+    ref = cpu.compute(atoms, node_energy=True)
     errors = _errors(baseline, ref, atoms.get_volume(), args.precision)
     if outputs is not None:
         outputs.update(baseline)
@@ -147,6 +159,7 @@ def measure(args, *, configure=None, outputs=None):
     timing["atom_steps_per_second"] = timing["atoms_per_second"]
     return dict(model=str(args.model), mode=args.mode, tile_rows=args.tile_rows, precision=args.precision,
                 atoms=n, edges=edges, device=torch.cuda.get_device_name(dev), torch_hip=torch.version.hip,
+                radial=dict(cpu=_spline_state(cpu), hip=_spline_state(model)),
                 construction_seconds=build_seconds, first_call_seconds=first_seconds, timing=timing,
                 construction=build_memory, through_first_call=first_memory, steady=hot_memory, rebuild=rebuild_memory,
                 max_absolute_error=errors)

@@ -26,6 +26,10 @@ def test_reference_units_and_output_shapes(precision):
     model.prepare_graph(sp, sy, i, j, images.int(), 1, 42)
     out = model.compute_torch(pos, sp, sy, None, None, None, 1, 42, cells=cell, node_energy=True)
     values = {k: v.numpy() for k, v in out.items()}
+    state = bench._spline_state(model)
+    assert state["methods"] and state["table_bytes"] == sum(state["methods"].values()) > 0
+    assert state["sampled_error"] == model.spline_error and state["notices"] == list(model.notices)
+    assert state["within_tolerance"] == (model.spline_error <= model.spline_tol)
     vol = atoms.get_volume()
     assert bench._errors(values, ref, vol, precision).keys() == ref.keys()
     with pytest.raises(ValueError, match="dimensions"):

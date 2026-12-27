@@ -27,9 +27,11 @@ def _measurement(args, policy):
                   node_arena_used=1024, node_values=2048, tile_arena=8192, tile_layer_count=2,
                   tile_input_replay_ops=2 if "inputs" in policy else 0,
                   tile_kept_value_bytes=(1 << 20) if narrow or keep else 0, tile_replay_ops=0 if keep else 4 if narrow else 8)
+    engine.update({"radial 4 cubic": 256, "spline_tables": 256})
+    radial = {key: dict(methods={"radial 4 cubic": 256}, table_bytes=256) for key in ("cpu", "hip")}
     memory = dict(engine=engine, owned=dict(peak_bytes=8000 if system else 12000, current_bytes=6000),
                   torch_allocated=1, torch_peak=2)
-    row = dict(policy=policy, settings=tiles._settings(policy, args.columns), atoms=n, edges=160, tile_rows=args.tile_rows,
+    row = dict(radial=radial, policy=policy, settings=tiles._settings(policy, args.columns), atoms=n, edges=160, tile_rows=args.tile_rows,
                model_sha256="a" * 64, precision=args.precision, mode=args.mode, runtime={}, torch_hip="test", device="test",
                through_first_call=deepcopy(memory), steady=memory, rebuild=deepcopy(memory),
                timing=tiles.suite.timing_stats([.25, .75], n, 1))
@@ -71,7 +73,7 @@ def test_driver_uses_fresh_options_and_reports_deltas(monkeypatch, tmp_path):
 @pytest.mark.parametrize("field", ["tile_keep_fallbacks", "tile_keep_mask", "n_edges", "tile_layer_count",
                                    "tile_virial_per_system", "tile_virial_bytes", "tile_rows_active", "geometry_tiled",
                                    "tile_host_keep_tiles", "node_values", "tile_arena", "tile_kept_value_bytes",
-                                   "tile_input_replay_ops", "tile_lists_lazy"])
+                                   "tile_input_replay_ops", "tile_lists_lazy", "radial 4 cubic", "spline_tables"])
 @pytest.mark.parametrize("phase", ["through_first_call", "steady", "rebuild"])
 def test_require_scheduled_work(options, phase, field):
     row, _ = _measurement(options, "replay")
@@ -82,12 +84,16 @@ def test_require_scheduled_work(options, phase, field):
 
 
 @pytest.mark.parametrize("failure", ["model_sha256", "runtime", "device", "edges", "rank", "nan", "scalar",
-                                     "stress", "keep", "memory", "timing", "calls"])
+                                     "stress", "keep", "memory", "timing", "calls", "cpu", "hip", "layout"])
 def test_failed_run_invalidates_sweep(monkeypatch, options, failure):
     def fail(args, policy):
         row, values = _measurement(args, policy)
         if policy == "keep":
-            if failure == "rank":
+            if failure in ("cpu", "hip"):
+                row["radial"][failure] = dict(methods={"radial 4 exact": 0}, table_bytes=0)
+            elif failure == "layout":
+                row["radial"]["cpu"] = dict(methods={"radial 4 quintic": 128}, table_bytes=128)
+            elif failure == "rank":
                 values["forces"] = values["forces"].T
             elif failure == "nan":
                 values["node_energy"][-1] = np.nan

@@ -1182,7 +1182,10 @@ both retention and reconstruction, and full retention. Each compares its
 first output with CPU inference and verifies every repeated and rebuilt
 result. Across policies only the per-system virial may differ within the
 fp64 or fp32 tolerance of 1e-11 or 1e-6 respectively. The timed samples include synchronization and exclude
-output copies and graph construction.
+output copies and graph construction. The `radial` field records notices,
+sampled table errors and tolerances for both engines. A rounding warning
+remains visible even when all physical outputs pass. An exact fallback or a
+change of table layout during this spline comparison invalidates the run.
 
 `vs_replay` gives the ratio of median call times, the change in peak
 TurboMACE-owned device bytes on repeated calls and the replay work saved

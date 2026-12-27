@@ -59,11 +59,19 @@ def _validate(row, args, policy):
     timing = suite.timing_stats(row["timing"]["samples_seconds"], row["atoms"], 1)
     if any(v != row["timing"][k] for k, v in timing.items()):
         raise ValueError("invalid timing summary")
+    for target in ("cpu", "hip"):
+        state = row["radial"][target]
+        methods = state["methods"]
+        if (not methods or sum(methods.values()) != state["table_bytes"]
+                or any(k.split()[-1] not in ("cubic", "xtable", "quintic") or v <= 0 for k, v in methods.items())):
+            raise ValueError(f"expected spline tables for {target}")
     for phase in ("through_first_call", "steady", "rebuild"):
         memory = row[phase]
         report = memory["engine"]
         owned = memory["owned"]
-        if (not 0 < owned["current_bytes"] <= owned["peak_bytes"]
+        radial = {k: v for k, v in report.items() if k.startswith("radial ")}
+        if (radial != row["radial"]["hip"]["methods"] or sum(radial.values()) != report["spline_tables"]
+                or not 0 < owned["current_bytes"] <= owned["peak_bytes"]
                 or not 0 < memory["torch_allocated"] <= memory["torch_peak"]
                 or report["n_nodes"] != row["atoms"] or report["n_edges"] != row["edges"]
                 or report["geometry_tiled"] != 1 or report["tile_rows_active"] != args.tile_rows
@@ -84,6 +92,9 @@ def _compare(row, values, ref, expected):
     for name in ("model_sha256", "runtime", "device", "torch_hip", "atoms", "edges"):
         if row[name] != ref[name]:
             raise ValueError(f"{name} changed during the sweep")
+    for target in ("cpu", "hip"):
+        if row["radial"][target]["methods"] != ref["radial"][target]["methods"]:
+            raise ValueError(f"{target} radial layout changed during the sweep")
     for key, value in expected.items():
         current = values[key]
         if value.shape != current.shape or not np.isfinite(current).all():
