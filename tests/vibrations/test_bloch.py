@@ -256,3 +256,32 @@ def test_polar_limit_at_gamma():
     prim.info["charge"] = 1.0
     with pytest.raises(ValueError, match="neutral"):
         gamma_limit(program, prim, direction, **response)
+
+
+
+@pytest.mark.parametrize("method", ["copies", "tangent"])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_reciprocal_lattice_equivalence(method, dtype):
+    """The same physical wave vector in a different zone must give the same product."""
+    q = np.array([.125, -.25, .375])
+    # Exactly representable fractions, even in the last zone in fp64.
+    qs = [q + [i, -3*i, 2*i] for i in (0, 1, 4096, 2**20, 2**35)]
+    v = np.arange(1, 10) * (.05 + .1j)
+    hessian = BlochHessian(variant_export("residual"), triclinic(), qs, dtype=dtype, method=method)
+    result = hessian.matvec(v)
+    assert np.linalg.norm(result[0]) > 1.e-6
+    tol = 3.e-6 if dtype == torch.float32 else 2.e-12
+    assert np.abs(result[1:] - result[0]).max() <= tol * np.abs(result[0]).max()
+
+
+@pytest.mark.parametrize("method", ["copies", "tangent"])
+def test_image_choice_changes_only_the_basis_phase(method):
+    p, cell = variant_export("residual"), triclinic()
+    q = np.array([[.13, -.32, .5], [0., .5, -.5]])
+    old = force_constants(p, cell, q, method=method)
+    translations = np.array([[1, -2, 3], [0, 0, 0], [-3, 4, 1]])
+    cell.positions += translations @ cell.cell.array
+    new = force_constants(p, cell, q, method=method)
+    phase = np.repeat(np.exp(2j*np.pi * (q @ translations.T)), 3, axis=1)
+    np.testing.assert_allclose(new, phase[:, :, None] * old * phase[:, None, :].conj(), atol=1.e-11)
+    assert np.abs(new[1].imag).max() < 1.e-12

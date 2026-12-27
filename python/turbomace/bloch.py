@@ -125,18 +125,25 @@ class BlochHessian:
         self.atoms, self.qpoints, self.n_atoms = atoms, q, n
         self.dtype, self.device = dtype, torch.device(device) if device is not None else torch.device("cpu")
         shifts = np.asarray(g.shifts, dtype=np.float64)
-        images = -shifts @ np.linalg.inv(cells[0])  # the sender's lattice translation R (integers up to rounding)
-        theta = 2.0 * math.pi * (q @ images.T)  # [nq, E]
+        # Both q and q + G describe the same mode for any reciprocal lattice
+        # vector G. Recover the integer translations before multiplying, and
+        # reduce in turns before casting anything to the working precision.
+        images = np.rint(-shifts @ np.linalg.inv(cells[0]))
+        turns = (q - np.rint(q)) @ images.T
+        turns -= np.rint(turns)
+        theta = 2.0 * math.pi * turns
+        cosine, sine = np.cos(theta), np.sin(theta)
+        sine[np.abs(turns) == .5] = 0.  # the phase is exactly real at a half turn
         t = lambda a, dt=dtype: torch.as_tensor(np.ascontiguousarray(a), dtype=dt, device=self.device)  # noqa: E731
         if method == "tangent":
             from ._bloch_tangent import TangentExecutor
 
             copies = 1
-            self._executor = TangentExecutor(program, t(theta), dtype=dtype, device=self.device)
+            self._executor = TangentExecutor(program, t(cosine), t(sine), dtype=dtype, device=self.device)
         else:
             copies = nq * 3
-            P = (_D[None, None] + np.cos(theta)[..., None, None] * (np.eye(3) - _D)[None, None]
-                 + np.sin(theta)[..., None, None] * (np.outer(_S, _C) - np.outer(_C, _S))[None, None])
+            P = (_D[None, None] + cosine[..., None, None] * (np.eye(3) - _D)[None, None]
+                 + sine[..., None, None] * (np.outer(_S, _C) - np.outer(_C, _S))[None, None])
             self._executor = _BlochExecutor(program, t(P), n, e, dtype=dtype, device=self.device)
             self._c, self._s = t(_C), t(_S)
         offsets = (np.arange(copies) * n)[:, None]
