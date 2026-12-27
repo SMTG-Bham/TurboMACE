@@ -83,6 +83,18 @@ def mace_reference(model, atoms_list, device="cpu", head=None):
     }
 
 
+def _pair(base, got, key, shape=None, select=None):
+    """Require the requested output on both sides before subtraction can broadcast a missing row."""
+    assert key in base and key in got, f"missing {key}"
+    a, b = np.asarray(base[key], dtype=np.float64), np.asarray(got[key], dtype=np.float64)
+    expected = a.shape if shape is None else shape
+    assert a.shape == b.shape == expected, f"{key} shapes {a.shape} and {b.shape}, expected {expected}"
+    if select is not None:
+        a, b = a[select], b[select]
+    assert np.isfinite(a).all() and np.isfinite(b).all(), f"nonfinite {key}"
+    return a, b
+
+
 def _errors(ref, got):
     """Per quantity: the max abs error ``X``, relative to the largest reference magnitude ``X_rel``, and the
     checked value ``X_chk`` = abs error / max(1, largest magnitude) (absolute for outputs of order one, relative
@@ -90,21 +102,20 @@ def _errors(ref, got):
     n, per = ref["n_atoms"], ref["periodic"]
     out = {}
 
-    def put(q, err, scale):
+    def put(q, key, shape, *, select=None, divisor=1.):
+        a, b = _pair(ref, got, key, shape, select)
+        err = np.abs((a - b) / divisor).max()
+        scale = np.abs(a / divisor).max()
         out[q] = float(err)
         out[q + "_rel"] = float(err / max(scale, 1e-300))
         out[q + "_chk"] = float(err / max(scale, 1.0))
 
-    e_got = np.atleast_1d(np.asarray(got["energy"], dtype=np.float64))
-    put("E", (np.abs(e_got - ref["energy"]) / n).max(), np.abs(ref["energy"] / n).max())
-    if "forces" in got:
-        put("F", np.abs(np.asarray(got["forces"]) - ref["forces"]).max(), np.abs(ref["forces"]).max())
-    if "stress" in got and per.any():
-        s_got = np.asarray(got["stress"]).reshape(-1, 3, 3)
-        put("S", np.abs(s_got[per] - ref["stress"][per]).max(), np.abs(ref["stress"][per]).max())
-    if "node_energy" in got:
-        put("NE", np.abs(np.asarray(got["node_energy"]) - ref["node_energy"]).max(),
-            np.abs(ref["node_energy"]).max())
+    atoms = int(n.sum())
+    put("E", "energy", (len(n),), divisor=n)
+    put("F", "forces", (atoms, 3))
+    if per.any():
+        put("S", "stress", (len(n), 3, 3), select=per)
+    put("NE", "node_energy", (atoms,))
     return out
 
 
@@ -138,15 +149,49 @@ def check_path(feature, precision, model, base, got):
     rel = T(f"path/{precision}", model)
     err = {}
     for k in ("energy", "forces", "stress", "node_energy"):
-        if k in base and k in got:
-            a, b = np.asarray(base[k], dtype=np.float64), np.asarray(got[k], dtype=np.float64)
-            err[k] = float(np.abs(a - b).max() / max(np.abs(a).max(), 1e-300))
+        a, b = _pair(base, got, k)
+        err[k] = float(np.abs(a - b).max() / max(np.abs(a).max(), 1e-300))
     _record(feature, precision, model, "default path", err, rel)
     if MEASURE:
         return err
     bad = {k: v for k, v in err.items() if not v <= rel}
     assert not bad, f"{feature} {precision} {model}: differs from the default path {bad} (tol {rel})"
     return err
+
+
+@pytest.mark.parametrize("key", ["energy", "forces", "stress", "node_energy"])
+@pytest.mark.parametrize("fault", ["missing", "short", "nonfinite"])
+def test_parity_requires_complete_batches(tmp_path, monkeypatch, key, fault):
+    # Equal systems make the missing row invisible to broadcast subtraction.
+    monkeypatch.setitem(globals(), "LOG", tmp_path / "errors.jsonl")
+    base = dict(energy=np.ones(2), forces=np.zeros((2, 3)), stress=np.zeros((2, 3, 3)), node_energy=np.ones(2))
+    ref = dict(base, n_atoms=np.array([1, 1]), periodic=np.ones(2, dtype=bool))
+    got = {k: a.copy() for k, a in base.items()}
+    if fault == "missing":
+        del got[key]
+    elif fault == "short":
+        got[key] = got[key][:1]
+    else:
+        got[key][1] = np.nan
+    with pytest.raises(AssertionError, match=key):
+        check_mace("test", "fp64", "fixture", ref, got, REAL_TOL["fp64"])
+    for a, b in ((base, got), (got, base)):
+        with pytest.raises(AssertionError, match=key):
+            check_path("test", "fp64", "fixture", a, b)
+    assert not LOG.exists()
+
+
+def test_parity_compares_stress_only_on_periodic_systems():
+    base = dict(energy=np.ones(2), forces=np.zeros((3, 3)), stress=np.zeros((2, 3, 3)), node_energy=np.ones(3))
+    ref = dict(base, n_atoms=np.array([2, 1]), periodic=np.array([True, False]))
+    got = {k: a.copy() for k, a in base.items()}
+    got["stress"][1] = np.nan
+    got["stress"][0, 1, 1] = 1.e-4
+    assert _errors(ref, got)["S"] == 1.e-4
+    for a in (ref, got):
+        a["forces"] = a["forces"][:1]
+    with pytest.raises(AssertionError, match="forces"):
+        _errors(ref, got)
 
 
 # ---------------------------------------------------------------------------------------------- fixtures
