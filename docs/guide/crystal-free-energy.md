@@ -39,8 +39,9 @@ Before sampling, check whether the relaxed structure still belongs to the intend
 
 ## Check whether atoms stay on their sites
 
-A molecule can rotate so that atoms exchange sites while the final
-structure and energy still match the reference. For a pilot run, set
+In a [benzene II check](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/benzene-references-2026-12-26.md#localisation-near-the-soft-mode-of-ii)
+one molecule exchanged 12 sites while the final structure and energy
+still matched the reference. For a pilot run, set
 `save_classical_trajectory=True` in the `crystal_free_energy` call above
 and use a new `run_dir`. This keeps the classical centroid frames every
 `sample_interval` steps. The quantum stage already saves its centroids.
