@@ -311,7 +311,8 @@
   compressed cells and document fp32 force and stress errors (#1119).
   Include fp64 controls and reject a spline check when the engine falls back
   to exact evaluation. Report each radial method and coefficient size on
-  CPU, CUDA and HIP alongside the existing Metal diagnostics.
+  CPU, CUDA and HIP alongside the existing Metal diagnostics. Isolate
+  rounding of hydrogen and oxygen lookup rows in the fp64 CPU control.
 
 - Document the height dependence of polar slab energies and how to compare slabs at a common
   origin. The trained-model tests check the effect against mace-torch and the

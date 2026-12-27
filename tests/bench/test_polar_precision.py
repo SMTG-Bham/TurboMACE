@@ -118,3 +118,70 @@ def test_radial_path_requires_all_providers():
     model.device, model.radial = "hpu", "spline"
     assert check._radial_path(model, "spline")["passed"]
     assert not check._radial_path(model, "exact")["passed"]
+
+
+def test_round_only_chosen_embedding_rows():
+    from support.synthetic_polar import make_synthetic_polar_program
+
+    p = make_synthetic_polar_program()
+    op = next(op for op in p.ops if op.output == "h0")
+    key = op.params["table"]
+    table = p.tensors[key]
+    table[:] = np.pi  # ensure that each row changes on a cast
+    h, o = (list(p.meta["atomic_numbers"]).index(z) for z in (1, 8))
+    for elements, rows in (("H", [h]), ("O", [o]), ("HO", [h, o])):
+        probe, info = check._round_embedding(p, elements)
+        expected = table.copy()
+        expected[rows] = np.float32(np.pi)
+        np.testing.assert_array_equal(probe.tensors[key], expected)
+        np.testing.assert_array_equal(p.tensors[key], np.pi)
+        assert all(probe.tensors[name] is value for name, value in p.tensors.items() if name != key)
+        assert info["rows"] == rows and info["peak_cast_shift"] == abs(float(np.float32(np.pi)) - np.pi)
+    for device, precision, radial in (("cuda", "fp64", "exact"), ("cpu", "fp32", "exact"), ("cpu", "fp64", "spline")):
+        with pytest.raises(ValueError, match="--round-embedding requires"):
+            check.run(p, device, radial, precision, round_embedding="H")
+    with pytest.raises(ValueError, match="H, O or HO"):
+        check._round_embedding(p, "C")
+    with pytest.raises(ValueError, match="nonfinite"):
+        table[h] = np.nan
+        check._round_embedding(p, "H")
+    p.tensors[key] = table.astype(np.float32)
+    with pytest.raises(ValueError, match="fp64 embedding"):
+        check._round_embedding(p, "H")
+    other = next(x for x in p.ops if x.op == "embed" and x.output != "h0")
+    other.params["table"] = key
+    with pytest.raises(ValueError, match="separate"):
+        check._round_embedding(p, "O")
+    del op.params["table"]
+    with pytest.raises(ValueError, match="single h0"):
+        check._round_embedding(p, "O")
+
+
+def test_cast_control_uses_unmodified_reference(tmp_path, capsys, monkeypatch):
+    from support.synthetic_polar import make_synthetic_polar_program
+    from turbomace import Program, load
+    from turbomace.reference.executor import compute_atoms
+
+    p = make_synthetic_polar_program()
+    key = next(op for op in p.ops if op.output == "h0").params["table"]
+    # Synthetic weights may already be fp32-representable. Force a nonzero change.
+    p.tensors[key] += 1.23456789123e-8
+    path, report = tmp_path / "input.tmace", tmp_path / "result.json"
+    p.save(str(path))
+    original = path.read_bytes()
+    name, atoms = next(check.compressed_cells())
+    monkeypatch.setattr(check, "compressed_cells", lambda: [(name, atoms)])
+    status = check.main(["--model", str(path), "--precision", "fp64", "--round-embedding", "O",
+                         "--output", str(report)])
+    assert path.read_bytes() == original
+    data = json.loads(report.read_text())
+    assert status == int(not data["passed"]) and data["radial_check"]["passed"]
+    assert data["embedding_cast"]["peak_cast_shift"] > 0
+    assert data["embedding_cast"]["elements"] == "O"
+    assert "rounded h0 rows for O" in capsys.readouterr().out
+    copy = Program.load(str(path))
+    o = list(copy.meta["atomic_numbers"]).index(8)
+    copy.tensors[key][o] = copy.tensors[key][o].astype(np.float32)
+    got = load(copy, device="cpu", precision="fp64", radial="exact").compute([atoms])
+    assert data["frames"][name] == check.compare(got, compute_atoms(p, [atoms]), len(atoms))
+    assert data["frames"][name]["energy_per_atom"]["absolute_error"] > 1e-12
