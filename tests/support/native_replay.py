@@ -28,7 +28,7 @@ from pathlib import Path
 import numpy as np
 from ase.units import GPa, kB
 
-from support.plumed_replay import FULL, driver_env, plumed_binary, read_hills
+from support.plumed_replay import FULL, driver_env, plumed_binary, read_hills, replay_workspace
 from turbomace.pimd.analysis import read_colvar
 
 PLUMED_KB = 0.0083144621  # kJ/mol/K, in PLUMED 2.10
@@ -118,7 +118,7 @@ def replay_native(bias, colvars, history, timestep_fs, workdir, *, walkers=False
     history, in the order of the run, and ``PLUMED_MPI_DRIVER`` runs the replay (see
     ``tests/md/test_walker_oracle.py``). Returns ``{"run": records, "replay": records, "fields": names, "trace_run":
     ..., "trace_replay": ..., "time": ...}``: both deposition lists and the bias fields at every logged step, with
-    walkers as the first axis."""
+    walkers as the first axis. Driver files stay in a fresh subdirectory of ``workdir`` for inspection."""
     action, fields = plumed_action(bias)
     cols = [_rows([c] if isinstance(c, (str, Path)) else list(c)) for c in (colvars if walkers else [colvars])]
     if not cols:
@@ -144,8 +144,7 @@ def replay_native(bias, colvars, history, timestep_fs, workdir, *, walkers=False
         raise ValueError("the COLVAR rows are not evenly spaced in steps")
     if bias.pace % stride:
         raise ValueError(f"pace {bias.pace} is not a multiple of the logged stride {stride}")
-    work = Path(workdir).resolve()
-    work.mkdir(parents=True, exist_ok=True)
+    work = replay_workspace(workdir)
     inputs = getattr(bias, "names", bias.fields)  # an expanded ensemble reads the energy and volume it logs
     header = ["#! FIELDS time " + " ".join(inputs)]
     for name, cv in zip(inputs, getattr(bias, "cvs", ())):
@@ -157,10 +156,10 @@ def replay_native(bias, colvars, history, timestep_fs, workdir, *, walkers=False
             f.write("\n".join(header) + "\n")
             for i in range(len(t)):
                 f.write(" ".join(repr(float(col[k][i])) for k in ["time", *inputs]) + "\n")
-    files = ("@replicas:" if walkers else "") + ",".join(f"{work}/CV{end}" for end in suffix)
+    files = ("@replicas:" if walkers else "") + ",".join(f"CV{end}" for end in suffix)
     lines = [f"{name}: READ FILE={files} VALUES={name} IGNORE_TIME IGNORE_FORCES" for name in inputs]
-    lines.append(f"{action} FILE={work}/HISTORY FMT={FULL}" + (" WALKERS_MPI" if walkers else ""))
-    lines.append(f"PRINT ARG={','.join(fields)} FILE={work}/COLVAR FMT={FULL}")
+    lines.append(f"{action} FILE=HISTORY FMT={FULL}" + (" WALKERS_MPI" if walkers else ""))
+    lines.append(f"PRINT ARG={','.join(fields)} FILE=COLVAR FMT={FULL}")
     (work / "plumed.dat").write_text("\n".join(lines) + "\n")
     if walkers:  # the wrapper sets its own library path
         cmd, env = [os.environ["PLUMED_MPI_DRIVER"], "--multi", str(len(cols))], None
@@ -169,7 +168,7 @@ def replay_native(bias, colvars, history, timestep_fs, workdir, *, walkers=False
         if exe is None:
             raise FileNotFoundError("no plumed executable (PLUMED_KERNEL's bin/plumed or PATH)")
         cmd = [exe, "driver"]
-    cmd += ["--noatoms", "--plumed", str(work / "plumed.dat"), "--timestep", repr(float(timestep_fs)),
+    cmd += ["--noatoms", "--plumed", "plumed.dat", "--timestep", repr(float(timestep_fs)),
             "--trajectory-stride", str(stride), "--kt", repr(float(bias.kt))]
     run = subprocess.run(cmd, cwd=work, env=env, capture_output=True, text=True, timeout=300)
     if run.returncode:

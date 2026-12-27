@@ -196,6 +196,23 @@ def _replays(tmp_path, inputs):
 
 
 @needs_driver
+@pytest.mark.parametrize("under_run", [False, True])
+def test_metad_replay_preserves_finished_run(tmp_path, monkeypatch, under_run):
+    """The replay may use the run directory or a relative parent containing spaces."""
+    from support.plumed_replay import assert_replays
+
+    inputs = [full_input(tmp_path / f"w{w}", 2) for w in range(2)]
+    pimd(walkers(), HarmonicTrap(0.5), steps=5, bias=PlumedBias(inputs), **KW)
+    run = inputs[0].parent
+    saved = {name: (run / name).read_bytes() for name in ("plumed.dat", "COLVAR", "HILLS")}
+    monkeypatch.chdir(tmp_path)
+    parent = run if under_run else "test outputs/replay"
+    for _ in range(2):
+        assert_replays(inputs[0], _kt(), DT, parent)
+        assert saved == {name: (run / name).read_bytes() for name in saved}
+
+
+@needs_driver
 @pytest.mark.parametrize("pace,stop", [(1, 6), (3, 5), (3, 6), (3, 7)])
 def test_plumed_driver_replays_restarted_runs(tmp_path, pace, stop):
     """PLUMED's driver, fed each walker's COLVAR from step 0, rebuilds the hills and the bias at every row of a run

@@ -17,6 +17,7 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
+from tempfile import mkdtemp
 
 import numpy as np
 
@@ -49,6 +50,13 @@ def driver_env():
     return env
 
 
+def replay_workspace(parent):
+    """Keep generated inputs and driver outputs apart from the run, even if parent is the run directory."""
+    root = Path(parent).resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    return Path(mkdtemp(prefix="replay-", dir=root))
+
+
 def read_hills(path):
     """Rows of a HILLS file (``#!`` header and comment lines skipped) as a float array."""
     rows = [line.split() for line in Path(path).read_text().splitlines() if line.strip() and not line.startswith("#")]
@@ -74,7 +82,8 @@ def replay_metad(input_path, kt_ev: float, timestep_fs: float, workdir):
     """Rebuild every METAD of the run input ``input_path`` from its COLVAR with ``plumed driver --noatoms``.
 
     ``kt_ev``: the kT (eV) the run gave PLUMED (``state.kt()``, the physical temperature's); ``timestep_fs``: the
-    MD timestep. Returns ``{label: {"run": hills, "replay": hills, "bias_run": ..., "bias_replay": ...,
+    MD timestep. Driver files stay in a fresh subdirectory of ``workdir`` for inspection.
+    Returns ``{label: {"run": hills, "replay": hills, "bias_run": ..., "bias_replay": ...,
     "time": ...}}`` with the HILLS rows of the run and of the replay and the bias at every COLVAR row."""
     exe = plumed_binary()
     if exe is None:
@@ -92,21 +101,20 @@ def replay_metad(input_path, kt_ev: float, timestep_fs: float, workdir):
                          "restart bootstrap records")
     if len(t) and abs(t[0]) > 1e-9 * max(1.0, timestep_fs):
         raise ValueError(f"{pr['FILE']} does not start at time 0 (the replay starts from an empty bias)")
-    work = Path(workdir)
-    work.mkdir(parents=True, exist_ok=True)
+    work = replay_workspace(workdir)
     args = sorted({a for _, keys in metads for a in keys["ARG"].split(",")})
     with open(work / "CV", "w") as f:
         f.write("#! FIELDS time " + " ".join(args) + "\n")
         for i in range(len(t)):
             f.write(" ".join(repr(float(col[k][i])) for k in ["time"] + args) + "\n")
-    lines = units + [f"{a}: READ FILE={work}/CV VALUES={a} IGNORE_TIME IGNORE_FORCES" for a in args]
+    lines = units + [f"{a}: READ FILE=CV VALUES={a} IGNORE_TIME IGNORE_FORCES" for a in args]
     for label, keys in metads:
         opts = " ".join(f"{k}={v}" for k, v in keys.items() if k not in ("FILE", "FMT", "LABEL"))
-        lines.append(f"{label}: METAD {opts} FILE={work}/HILLS.{label} FMT={FULL}")
-    lines.append(f"PRINT ARG={','.join(f'{label}.bias' for label, _ in metads)} FILE={work}/COLVAR FMT={FULL}")
+        lines.append(f"{label}: METAD {opts} FILE=HILLS.{label} FMT={FULL}")
+    lines.append(f"PRINT ARG={','.join(f'{label}.bias' for label, _ in metads)} FILE=COLVAR FMT={FULL}")
     (work / "plumed.dat").write_text("\n".join(lines) + "\n")
     env = driver_env()
-    cmd = [exe, "driver", "--noatoms", "--plumed", str(work / "plumed.dat"), "--timestep", repr(timestep_fs / 1000),
+    cmd = [exe, "driver", "--noatoms", "--plumed", "plumed.dat", "--timestep", repr(float(timestep_fs) / 1000),
            "--trajectory-stride", str(stride), "--kt", repr(float(kt_ev) * PLUMED_EV_KJMOL)]
     out = subprocess.run(cmd, cwd=work, env=env, capture_output=True, text=True)
     if out.returncode:
