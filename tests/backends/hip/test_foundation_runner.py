@@ -15,6 +15,21 @@ runner = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(runner)
 
 
+@pytest.mark.parametrize("device", ["cpu", "hip"])
+def test_provenance_records_the_cpu_module_used_for_reference(device):
+    from turbomace import _isa
+
+    hip = SimpleNamespace(build_info=lambda: {}, runtime_version=lambda: 60300,
+                          device_info=lambda i: {"index": i}) if device == "hip" else None
+    result = runner.provenance(hip, 2 if hip else None)
+    env = result["environment"]
+    assert env["device"] == ({"index": 2} if hip else "cpu")
+    assert env["cpu_isa"] == _isa.name
+    assert env["cpu_compile_features"] == getattr(_isa.cpu, "cpu_compile_features", None)
+    assert result["extensions"][_isa.cpu.__name__]["sha256"] == runner.sha256(_isa.cpu.__file__)
+    assert result["environment_sha256"] == runner.json_hash(env)
+
+
 def test_absolute_trained_gates_ignore_atomic_offsets():
     reference = dict(energy=np.array([-100000.]), forces=np.ones((2, 3)), node_energy=np.array([-50000., -50000.]),
                      stress=np.zeros((1, 3, 3)))

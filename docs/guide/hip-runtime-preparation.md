@@ -395,7 +395,35 @@ a repeatable latency benefit without regressions elsewhere.
 
 ## Check batched bead forces
 
-Run this qualification tool on an AMD GPU with a local H/O model and a new output directory.
+Start with a trusted, single-head H/O export. Use a new output directory each time.
+To check both precisions before reserving a device, run on CPU with PyTorch and ASE.
+A saved program needs no MACE installation on the worker.
+
+```bash
+python scripts/hip/qualify_pimd.py --model MACE-OFF23_small.tmace --device cpu --check-precisions --resident --output cpu-pimd
+```
+
+In `qualification.json` check the two `cpu_controls` entries. Each compares 24 frozen
+bead systems against CPU fp64, both packed together and in reverse order with a
+one-system batch limit. CPU `compute` ignores `max_atoms`, so the reverse CPU
+check makes one explicit call per system. HIP uses a single call with the batch
+limit to exercise the device's own partitioning. Inspect the largest absolute
+error per output, including
+the corresponding signed values, index, step, bead and structure ID. Per-walker
+averages have a null bead. In each order there are 48 energy and force comparisons
+and 18 comparisons of potential, centroid force and centroid-virial kinetic energy.
+A failure returns a nonzero exit status and prevents timing that precision. Retain
+the measurements for comparison with any device failure. A CPU control leaves
+`modes` empty. It cannot qualify a GPU.
+
+Compare `environment.cpu_isa`, `environment.cpu_compile_features` and the
+`extensions` hashes when checking a result on another host. A native `base`
+module can use AVX2 and FMA while a portable `base` module uses BLAS for
+linear layers. Older binaries can report null features. Keep the
+[CPU kernel settings](../reference/configuration.md) fixed and compare both
+layouts. The same model can miss a different fp32 limit in separate calls.
+
+On an AMD GPU run the following with the same model digest.
 
 ```bash
 python scripts/hip/qualify_pimd.py --model MACE-OFF23_small.tmace --device hip:0 --output hip-pimd
@@ -418,8 +446,10 @@ python -m pytest -m hip tests/backends/hip/test_hip_pimd.py
 
 The resident check uses four beads and two walkers. It compares full batches,
 one bead system per call and a checkpoint restart against a seeded CPU run.
-The report includes centroid forces, kinetic estimators, trajectory and
-momentum errors, full-call wall times, bead-atom steps/s and peak memory.
+Every timed repeat must match both the CPU run and the warmup. See
+`timed_max_absolute_errors` for each repeat, including centroid forces, kinetic
+estimators, radius of gyration, trajectory and momentum errors. The report also
+gives full-call wall times, bead-atom steps/s and peak memory.
 These short tests check execution and parity. They leave long-run sampling
 statistics and performance qualification to separate measurements.
 

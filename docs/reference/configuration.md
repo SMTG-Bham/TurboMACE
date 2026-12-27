@@ -374,7 +374,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_SM80_REBUILD=0` | Restore the previous native fp32 search on SM80. By default a fixed-cell rebuild at 8,193–65,536 atoms can use a stable radix sort and defer fractional coordinates until the cell changes. |
 | `TM_GRID_STEPS` | Set `0` to keep power-of-two interval counts during adaptive radial spline fitting. By default per-pair grids can test intermediate counts. On SM80 and SM86, an unset value or `3` tries 1,792 intervals for a single 1,794-column fp32 Agnesi table with a 6 Å cutoff, 0.4 Å minimum and 1e-7 tolerance. Set `1` to skip this trial. Mixed and fp64 retain the ordinary search on SM80 and SM86. Set `TM_GRID_STEPS=2` to let the SM100 fp64 device builder also test an intermediate count for a single 1,794-column Agnesi table, as in single-element MPA-0 medium. Set `TM_GRID_STEPS=3` to try 1,792 intervals for the same SM100 table in fp32, mixed or fp64 at the default tolerance (1e-7), 0.4 Å minimum and 6 Å cutoff. The ordinary search remains the fallback. With `TM_GRID_STEPS=3` and a separate split export on B200 in any of these three precisions, the single-pair search tries 1,792 intervals for the 514-column table and 1,536 for the 1,280-column final convolution. Each table retains the ordinary fallback. Eligible density passes can prepare the final convolution indices from 64 atoms in fp32 and mixed or 512 atoms in fp64. Set before preparing the tables. |
 | `TM_GRID_PROBE=0` | Turn off early rejection in the CPU spline grid search. By default a trial grid is first checked on two of its sampled intervals and dropped when they already miss the tolerance, so fewer radial MLP rows are evaluated; the tables are the same bits (MACE-OMAT-0 medium first call 11-17% faster). |
-| `TM_ISA=base/v3/v4` | Force the baseline, AVX2 (v3) or AVX-512 (v4) CPU module. By default the best supported module loads. |
+| `TM_ISA=base/v3/v4` | Request the base, AVX2 (v3) or AVX-512 (v4) CPU module. A missing or unsupported variant falls back to base. A native build can include vector instructions in base. By default the best supported module loads. |
 | `TM_JIT=0` | Disable model-specialised CUDA or Metal kernels. |
 | `TM_BASIS_CHECK_DEVICE=0` | Run the hidden-basis reconstruction check on the host and disable projection reuse. The default SM80 and SM100 paths can retain one 512 KiB host entry per thread and feature precision for byte-identical projection inputs. By default both use the GPU for 64 hidden channels, 512 columns and up to 2,048 held-out rows. Debug mode uses the host for extra diagnostics. |
 | `TM_TABLE_CACHE=0` | Disable spline interval-count caching. By default eligible SM80 and SM100 cubic and quintic device tables with 1,794 columns, the Agnesi transform, per-pair refinement and at least eight distinct pair tables reuse checked `.grid` hints in the kernel cache. The hints hold interval counts only and are separate for each architecture and polynomial order. This also applies to six pair tables with 16-byte fp64 angular records. `TM_KERNEL_CACHE=0` disables both disk caches. |
@@ -923,12 +923,19 @@ transposed products and exclude tiling, halos, alchemy, repeated weights and che
 <details>
 <summary>CPU kernels and shared tables</summary>
 
+Set `TM_LIN_KERNEL`, `TM_ATT_GEMM` and `TM_REX_KERNEL` independently before starting
+Python. Changing one leaves the others at their own defaults unless you set them
+too. For a reproducibility check, keep the CPU module, BLAS library, thread
+settings and batch layout fixed. Regrouping structures can change how BLAS
+rounds a row. Forcing packed multiplies on a build without fused multiply-add
+can also increase fp32 errors.
+
 | Setting | Effect |
 | --- | --- |
 | `TM_ACT_SIMD=0` | Use scalar CPU activation functions. |
 | `TM_ALIGN=0` | Use standard alignment for CPU buffers. |
 | `TM_ATT_FUSE=0` | Disable fusion of elementwise CPU attention operations. |
-| `TM_ATT_GEMM=0/blas/kernel` | Select BLAS or the packed kernel for CPU attention matrix products. The default follows the CPU linear kernel. Value 0 selects the earlier threaded split. |
+| `TM_ATT_GEMM=0/blas/kernel` | Select BLAS or the packed kernel for CPU attention matrix products. The default is packed on x86-64 builds with FMA and either AVX2 or AVX-512F, and BLAS elsewhere. Value 0 selects the earlier threaded split. |
 | `TM_BLAS_SCOPE=0` | Use the legacy process-wide OpenBLAS thread setting. |
 | `TM_CONV_CC=0` | Read every CPU convolution channel count at runtime. |
 | `TM_CONV_CHUNK=n` | Set nodes per dynamically scheduled CPU convolution chunk. Automatic sizes range from 1 to 4. |
@@ -947,7 +954,7 @@ transposed products and exclude tiling, halos, alchemy, repeated weights and che
 | `TM_CONV_TILE=0/1/2` | Select per-edge (0), order-preserving tiled (1) or reordered tiled (2) CPU convolution. Default 2 on v3/v4, 1 on base/arm64 for eligible layers. `TM_CONV_TILE_EDGES` sets edges per tile (1–64). |
 | `TM_FLUSH_SUBNORMAL=0` | Preserve subnormal operation parameters during export and load. The default flushes them to zero in engine precision. |
 | `TM_LIN_FIXED=0` | Use thread-count-dependent tasks for CPU BLAS linears. |
-| `TM_LIN_KERNEL=0/1` | Use BLAS (0) or the packed CPU linear kernel (1). The default uses the kernel in v3/v4 and Linux arm64 builds and BLAS elsewhere. |
+| `TM_LIN_KERNEL=0/1` | Use BLAS (0) or the packed CPU linear kernel (1). The default is packed on Linux arm64 and on x86-64 builds with FMA and either AVX2 or AVX-512F. Other builds use BLAS. |
 | `TM_LIN_PREFETCH=0` | Disable weight prefetch in large packed CPU linear blocks. |
 | `TM_LIN_TASKS=0` | Use per-path CPU linear scheduling with the baseline BLAS path. |
 | `TM_LR_MB=n` | Set the CPU polar phase-table budget in MB (default one quarter of physical memory). Over budget the engine recomputes phases. |
@@ -956,7 +963,7 @@ transposed products and exclude tiling, halos, alchemy, repeated weights and che
 | `TM_PLAN=0` | Allocate separate node-value buffers on CPU, CUDA or HIP. This also disables CUDA tiling. |
 | `TM_POLAR_ROWS=0` | Split packed polar matrix products only over columns on CPU. `TM_POLAR_PACK` selects packed products. |
 | `TM_REX_BLOCK=0` | Materialise exact radial weights and derivatives for every CPU edge, subject to `TM_REX_MB`. |
-| `TM_REX_KERNEL=0/1` | Select BLAS (0) or packed kernels (1) for CPU exact radial layers. The default follows `TM_LIN_KERNEL`. |
+| `TM_REX_KERNEL=0/1` | Select BLAS (0) or the packed kernel (1) for the last layer of the blocked exact radial MLP. The default is packed on x86-64 builds with AVX2 and FMA, and BLAS elsewhere. |
 | `TM_REX_MB=n` | Set the budget in MB for materialised CPU exact radial weights with `TM_REX_BLOCK=0` (default one quarter of physical memory). |
 | `TM_REX_ROWS=n` | Set maximum rows per CPU exact radial output product (default 48 with packed kernels, 128 with BLAS). |
 | `TM_REX=0` | Evaluate exact radial functions one CPU edge at a time in float64. |
