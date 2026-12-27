@@ -87,8 +87,9 @@ def _rank(rank, size, port, cards, model, out, kind="mp0", hccl=False):
         direct = DomainSystem(tm, da, comm, halo_transport="hccl")
         try:
             for _ in range(2):  # reuse the communicator and the graph
+                before = direct._hccl.calls
                 trial = direct.compute()
-                assert direct._hccl.calls > 0
+                assert direct._hccl.calls > before
                 assert abs(trial["energy"] - res["energy"]) < len(at) * 1.e-6
                 torch.testing.assert_close(trial["forces"], res["forces"], atol=2.e-5, rtol=0)
                 torch.testing.assert_close(trial["stress"], res["stress"], atol=2.e-6, rtol=0)

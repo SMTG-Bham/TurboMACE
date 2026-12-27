@@ -426,10 +426,22 @@ python -m pytest -m gaudi tests/backends/gaudi/test_gaudi_domains.py -k two_doma
 torchrun --standalone --nproc-per-node=2 bench/gaudi/ab.py --halo-cells 32 64 --calls 20
 ```
 
-The benchmark alternates which mode runs first in each pair. It checks the maximum energy, force and stress
-differences and reports the median of the slowest rank per call, throughput, peak host RSS across both modes,
-and a paired bootstrap interval for the time ratio. A complete fallback, non-finite result, parity failure or
-slowdown above the 3% gate fails the run. These commands still need to be run on Gaudi2.
+The benchmark alternates which mode runs first in each pair. Check that both tests ran before timing.
+For every warm-up and timed pair, each rank must have one force vector per owned atom and a full stress
+matrix in both modes. Empty domains contribute zero force rows. The host path must use no HCCL calls.
+The card path must make a positive, consistent number of HCCL exchanges on every rank. Layers that use
+host staging throughout may still be present. Check `hccl_exchanges_per_call` alongside the model layout.
+
+Read `rank_stats` in rank order. Each entry gives the module ID, owned and ghost counts and named device
+buffers retained after both modes. These bytes include reusable allocations from earlier sizes and
+exclude recipe workspaces and binaries. Use a separate invocation per size to isolate the allocations.
+Peak host RSS covers the whole process across both modes.
+
+The report keeps both lists of slowest-rank times in seconds, median throughput, the maximum errors over all
+pairs and ranks, and a paired bootstrap interval for the time ratio. An invalid measurement, parity failure,
+slowdown or inconclusive timing returns nonzero. With fewer than two pairs or an interval crossing the 3%
+slowdown limit, rerun the comparison with more pairs on an idle allocation. These commands still need
+to be run on Gaudi2.
 
 ## Environment variables
 

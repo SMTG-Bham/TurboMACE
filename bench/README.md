@@ -203,13 +203,45 @@ standard cases need no download.
 `torchsim.json` records its GPU cases as skipped, so keep only its three CPU cases for a `--require-all` run.
 Synthetic models exercise the supported architectures; their timings do not predict every trained model.
 
-Gaudi2 scripts in `bench/gaudi/` (fixtures from `python -m bench.gaudi_fixtures`):
+Prepare the Gaudi2 fixtures on a CPU host from a trusted MACE-MP-0 medium export. For the
+small resident and domain checks, run the following from the checkout.
 
-- `ef_steps.py`: accuracy against the CPU references and step times on the G0 fixtures.
+```bash
+python -m bench.gaudi_fixtures --program "$MP0_TMACE" --sizes 864
+```
+
+This writes `residual_ops`, `mp0_ops_108` and `mp0_864` in `build/gaudi/fixtures`.
+The default includes a synthetic program built from the test helpers and the reference
+executor's values and gradients. Omit `--sizes 864` to add the two larger benchmarks
+needed for a complete `ef_steps.py` run. Those cost considerably more CPU memory and time.
+The output directory includes the supplied program under the name `mp0_medium.tmace` used
+by the Gaudi tools. Select a fresh `--out` directory if a different program already exists.
+Transfer the directory intact. Run the first command on the receiving host before
+requesting card time. It checks the names and hashes of all programs and NPZ files
+listed in a trusted `manifest.json`. Older manifests lack the NPZ hashes and need to
+be regenerated. Then run the step comparison on one card.
+
+```bash
+python -m bench.gaudi_fixtures --verify
+turbomace bench gaudi mp0_ops_108 mp0_864 --steps 4
+```
+
+Gaudi2 scripts in `bench/gaudi/` include the following tools.
+
+- `ef_steps.py` checks each call against the CPU fp64 and fp32 spline references and the
+  fp64 exact-radial reference where present (required up to 20,000 atoms). The G2 limits
+  are 2e-5 eV/atom, 2e-4 eV/Å and 2e-5 eV/Å³. Error fields are maxima over all calls.
+  A failing comparison or a change between repeated calls returns nonzero. The first
+  step includes compilation. A single call leaves repeatability and warm throughput
+  unset. `edges` includes padding and `live_edges` excludes it.
 - `ab.py`: in-process interleaved A/B of two `GaudiModel` configurations (`--a`/`--b` keyword arguments as JSON,
   `--b-env NAME=VALUE`), alternating call by call so the shared node's drift cancels; prints B/A with a bootstrap
-  95% interval and a verdict against the 3% gate (exit 1 if B is slower). Host timings on the shared Gaudi nodes
-  vary by about 10% between processes, so use this rather than two separate `bench.suite` runs for small changes.
+  95% interval and a verdict against the 3% gate. Every pair, including warm-up, must agree on
+  energy, forces and any requested stress within the G2 limits. These comparisons use displaced
+  structures. Check the unmodified structure with `ef_steps.py` first. The separate `--halo-cells`
+  mode compares host and HCCL exchange and checks every rank. Both modes return nonzero for a
+  parity failure, a slowdown or inconclusive timing (fewer than two pairs or an interval crossing
+  the slowdown limit). Use an idle allocation for the final decision.
 - `kernel_times.py`: per-kernel device times, one sync around each launch (plans off).
 - `host_timeline.py`: when each host phase of a step starts and returns, and the number of launches.
 

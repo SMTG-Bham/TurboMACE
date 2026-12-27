@@ -3,11 +3,14 @@
     python -m bench.gaudi_fixtures [--out build/gaudi/fixtures] [--program build/gaudi/fixtures/mp0_medium.tmace]
         [--sizes 1000,10000,100000] [--ops-atoms 108] [--no-residual]
 
-Writes one ``<case>.npz`` per case and ``manifest.json`` (case list, files, sha256 of each program,
-atom and edge counts, versions, commit, host). A Gaudi run needs only numpy and these files.
+    python -m bench.gaudi_fixtures --verify [--out build/gaudi/fixtures]
+
+Writes one ``<case>.npz`` per case and ``manifest.json`` (case list, files, SHA-256 of each program
+and case, atom and edge counts, versions, commit, host). If the input program is elsewhere, stage
+it as ``mp0_medium.tmace`` beside the cases. A different program at that path is an error.
 
 Cases:
-  * ``residual_ops``: the synthetic ``residual`` architecture of the test suite (tests/model_cases.py),
+  * ``residual_ops``: the synthetic ``residual`` architecture of the test suite (tests/support/model_cases.py),
     exported to ``residual.tmace``, on its sample structures, with per-op values and gradients.
   * ``mp0_ops_<n>``: MACE-MP-0 medium on a rattled Cu/Ni/Al fcc supercell of about ``--ops-atoms``
     atoms, with per-op values and gradients.
@@ -32,8 +35,11 @@ import hashlib
 import json
 import os
 import platform
+import re
+import shutil
 import subprocess
 import sys
+import tempfile
 
 import numpy as np
 
@@ -46,6 +52,32 @@ def sha256(path: str) -> str:
         for block in iter(lambda: f.read(1 << 20), b""):
             h.update(block)
     return h.hexdigest()
+
+
+def verify(out_dir):
+    """Check all transferred G0 files against a trusted manifest without importing the card runtime."""
+    with open(os.path.join(out_dir, "manifest.json")) as f:
+        manifest = json.load(f)
+    expected = {"mp0_medium.tmace"}
+    seen = set()
+    for case in manifest["cases"]:
+        name = case["name"]
+        if name in seen or not re.fullmatch(r"residual_ops|mp0_(ops_)?[0-9]+", name):
+            raise ValueError(f"invalid or duplicate Gaudi case {name!r}")
+        seen.add(name)
+        program = "residual.tmace" if name == "residual_ops" else "mp0_medium.tmace"
+        expected.add(program)
+        if case["file"] != name + ".npz" or case["program"] != program:
+            raise ValueError(f"{name} has an inconsistent file or program")
+        if case.get("sha256") != sha256(os.path.join(out_dir, case["file"])):
+            raise ValueError(f"{name} has a missing or incorrect SHA-256, check or regenerate the fixtures")
+    if not any(name.startswith("mp0_ops_") for name in seen) or set(manifest["programs"]) != expected:
+        raise ValueError("incomplete Gaudi program or case list")
+    for name in sorted(expected):
+        info = manifest["programs"][name]
+        if not isinstance(info, dict) or info.get("sha256") != sha256(os.path.join(out_dir, name)):
+            raise ValueError(f"{name} has a missing or incorrect SHA-256")
+    print(f"Verified {len(expected)} programs and {len(seen)} cases: {', '.join(sorted(seen))}")
 
 
 def alloy(n_atoms: int, seed: int = 0):
@@ -137,7 +169,8 @@ def per_op(program, arrays):
 def write_case(out_dir, name, program_file, arrays, refs, ops, manifest, note):
     path = os.path.join(out_dir, name + ".npz")
     np.savez(path, **arrays, **refs, **ops)
-    manifest["cases"].append({"name": name, "file": os.path.basename(path), "program": os.path.basename(program_file),
+    manifest["cases"].append({"name": name, "file": os.path.basename(path), "sha256": sha256(path),
+                              "program": os.path.basename(program_file),
                               "atoms": int(len(arrays["positions"])), "edges": int(len(arrays["sender"])),
                               "systems": int(arrays["system"].max()) + 1, "per_op": bool(ops),
                               "references": sorted({k.split("/")[1] for k in refs}), "structure": note})
@@ -150,11 +183,18 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--out", default=os.path.join(ROOT, "build", "gaudi", "fixtures"))
     ap.add_argument("--program", default=os.path.join(ROOT, "build", "gaudi", "fixtures", "mp0_medium.tmace"),
-                    help="exported MACE-MP-0 medium program")
+                    help="exported MACE-MP-0 medium program (copied into --out as mp0_medium.tmace if absent)")
     ap.add_argument("--sizes", default="1000,10000,100000")
     ap.add_argument("--ops-atoms", type=int, default=108)
     ap.add_argument("--no-residual", action="store_true")
+    ap.add_argument("--verify", action="store_true", help="only check files listed in the manifest in --out")
     args = ap.parse_args()
+    if args.verify:
+        try:
+            verify(args.out)
+        except (KeyError, TypeError, ValueError, OSError) as exc:
+            ap.error(f"invalid Gaudi fixtures in {args.out}: {exc}")
+        return 0
     os.environ.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
     import torch
     import turbomace
@@ -167,34 +207,59 @@ def main() -> int:
                 "commit": commit, "host": platform.node(), "numpy": np.__version__, "torch": torch.__version__,
                 "programs": {}, "cases": []}
 
-    if not args.no_residual:
-        sys.path.insert(0, os.path.join(ROOT, "tests"))
-        from helpers import make_model, sample_structures
+    # Every consumer opens this name in the fixture directory. Never pair fresh
+    # references with a stale or missing program when --program points elsewhere.
+    pname = "mp0_medium.tmace"
+    target = os.path.join(args.out, pname)
+    residual = os.path.join(args.out, "residual.tmace")
+    if not args.no_residual and os.path.exists(residual) and (
+            os.path.samefile(residual, args.program) or os.path.exists(target) and os.path.samefile(residual, target)):
+        ap.error("the input program would be overwritten by the synthetic residual case")
+    digest = sha256(args.program)
+    trained = Program.load(args.program)
+    if not os.path.exists(target):
+        # Publish only a complete copy and leave any concurrently created target alone.
+        with open(args.program, "rb") as src, tempfile.NamedTemporaryFile(dir=args.out) as dst:
+            shutil.copyfileobj(src, dst)
+            dst.flush()
+            os.link(dst.name, target)
+    if sha256(target) != digest:
+        ap.error(f"{target} differs from --program, choose a fresh --out directory")
+    manifest["programs"][pname] = {"sha256": digest, "source": "MACE-MP-0 medium checkpoint export"}
 
+    if not args.no_residual:
         from turbomace.export.mace_export import export_model
 
+        sys.path.insert(0, os.path.join(ROOT, "tests"))
+        try:
+            from support.helpers import make_model, sample_structures
+        finally:
+            sys.path.pop(0)
+
         prog = export_model(make_model())
-        pfile = os.path.join(args.out, "residual.tmace")
-        prog.save(pfile)
-        manifest["programs"]["residual.tmace"] = {"sha256": sha256(pfile), "source": "tests/helpers.make_model()"}
+        prog.save(residual)
+        manifest["programs"]["residual.tmace"] = {"sha256": sha256(residual),
+                                                  "source": "tests/support/helpers.make_model()"}
         model = turbomace.load(prog)
         structs = sample_structures()
         _, arrays = structure_arrays(model, structs)
-        write_case(args.out, "residual_ops", pfile, arrays, references(prog, structs, True), per_op(prog, arrays),
-                   manifest, "tests/helpers.sample_structures(): 3 systems (periodic, small triclinic, molecule)")
+        write_case(args.out, "residual_ops", residual, arrays, references(prog, structs, True), per_op(prog, arrays),
+                   manifest, "tests/support/helpers.sample_structures(): 3 systems (periodic, small triclinic, molecule)")
 
-    prog = Program.load(args.program)
-    pname = os.path.basename(args.program)
-    manifest["programs"][pname] = {"sha256": sha256(args.program), "source": "MACE-MP-0 medium checkpoint export"}
+    prog = trained
     model = turbomace.load(prog)
     a = alloy(args.ops_atoms)
     _, arrays = structure_arrays(model, [a])
-    write_case(args.out, f"mp0_ops_{len(a)}", args.program, arrays, references(prog, [a], True), per_op(prog, arrays),
+    write_case(args.out, f"mp0_ops_{len(a)}", target, arrays, references(prog, [a], True), per_op(prog, arrays),
                manifest, f"rattled fcc Cu/Ni/Al ({len(a)} atoms, a=3.6, rattle 0.05, seed 0)")
+    sizes = set()
     for n in (int(x) for x in args.sizes.split(",") if x):
         a = alloy(n)
+        if len(a) in sizes:  # several requests can round to the same number of whole cells
+            continue
+        sizes.add(len(a))
         _, arrays = structure_arrays(model, [a])
-        write_case(args.out, f"mp0_{len(a)}", args.program, arrays, references(prog, [a], len(a) <= 20000), {},
+        write_case(args.out, f"mp0_{len(a)}", target, arrays, references(prog, [a], len(a) <= 20000), {},
                    manifest, f"rattled fcc Cu/Ni/Al ({len(a)} atoms, a=3.6, rattle 0.05, seed 0)")
     with open(os.path.join(args.out, "manifest.json"), "w") as f:
         json.dump(manifest, f, indent=1)
