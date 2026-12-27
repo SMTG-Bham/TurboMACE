@@ -138,6 +138,10 @@ with a missing `libcublas.so.12` unless `torch` is imported first.
 
 Set `TURBOMACE_NATIVE=ON` only for machine-specific experiments and record it with
 the results. Avoid comparing portable and native builds as if their flags match.
+A native build may have a single `_core` module named `base` that uses AVX2
+and FMA. Check `extension.cpu_compile_features` in `turbomace doctor --json`
+for the selected module's vector features. These describe the compilation
+target. The `cpu` section describes what the current host supports.
 See [the benchmark guide](../bench/README.md) for cases, scopes and comparisons.
 Run `python build_tools/cuda_inventory.py` at the repository root to index
 CUDA constructs. The [SYCL feasibility study](../bench/baselines/sycl-receiver-2026-12-26.md)

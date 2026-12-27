@@ -12,7 +12,7 @@ from support.process_helpers import python_env, run_python
 from support.helpers import make_model, sample_structures
 from support.model_cases import VARIANTS
 from support.devices import skip_unless_cuda
-from support.isa_helpers import default_module, isa_params
+from support.isa_helpers import default_module, isa_params, x86_packed_default
 from turbomace import load
 from turbomace.export.mace_export import export_model
 from turbomace.neighbors import build_graph
@@ -260,7 +260,7 @@ def _same_runs(runs, ref, keys):
 @pytest.mark.parametrize("isa", isa_params())
 def test_att_results_do_not_depend_on_thread_count(tmp_path, att_programs, isa):
     """The edge MLP's GEMMs (TM_ATT_GEMM) give every row the same arithmetic at any thread count: the packed linear
-    kernel (default in v3/v4) or OpenBLAS in calls whose rows depend on the row count only (default in base).
+    kernel (default on x86 with AVX2 and FMA) or OpenBLAS in calls whose rows depend on the row count only.
     Energy, forces, virial and node energies of a 216-atom cell at 1, 4 and 16 threads are the same bits (fresh
     processes; each ISA module this machine loads; the lean and the original MLP path; both
     modes; the linear layers on their default path; fp64 and fp32 in one process). Before, the rows were cut into one OpenBLAS chunk per thread and
@@ -272,13 +272,13 @@ def test_att_results_do_not_depend_on_thread_count(tmp_path, att_programs, isa):
             runs[lean, t] = _run_threads(tmp_path, att_programs,
                                          dict(base_env, **_on("TM_ATT_MLP", lean), OMP_NUM_THREADS=t))
         _same_runs(runs, (lean, "1"), [(lean, "4"), (lean, "16")])
-    other = "kernel" if isa == "base" else "blas"
+    other = "blas" if x86_packed_default(isa) else "kernel"
     for t in ("1", "16"):
         runs[other, t] = _run_threads(tmp_path, att_programs, dict(base_env, TM_ATT_GEMM=other, OMP_NUM_THREADS=t))
     _same_runs(runs, (other, "1"), [(other, "16")])
     old = _run_threads(tmp_path, att_programs, dict(base_env, TM_ATT_GEMM="0", OMP_NUM_THREADS="4"))
-    # the kernel in the baseline module has no FMA and rounds every product on its own (why it is not the default
-    # there, as for TM_LIN_KERNEL): only its thread-count independence is checked above
+    # A portable x86-64 kernel without FMA rounds each product on its own.
+    # The extra kernel run checks thread-count independence only.
     for new in [runs["1", "4"]] + ([runs[other, "1"]] if other == "blas" else []):
         assert old.keys() == new.keys()
         for k in new:

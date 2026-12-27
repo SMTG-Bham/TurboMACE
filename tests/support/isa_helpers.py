@@ -45,6 +45,22 @@ def skip_reason(name, compiled=False):
     return None
 
 
+def compiled_features(name=None):
+    """Vector features of the actual CPU module, including single-module native builds."""
+    from turbomace import _isa
+
+    selected, module = _isa.select(name)
+    if name is not None:
+        assert selected == name
+    return set(module.cpu_compile_features)
+
+
+def x86_packed_default(name):
+    """Whether the x86 packed linear and attention kernels are the defaults."""
+    features = compiled_features(name)
+    return "fma" in features and bool(features & {"avx2", "avx512f"})
+
+
 def modules():
     """The distinct modules ``TM_ISA`` loads on this machine, from base up."""
     return [name for name in NAMES if skip_reason(name) is None]

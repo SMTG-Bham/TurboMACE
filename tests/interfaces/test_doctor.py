@@ -84,6 +84,8 @@ def test_version_command_prints_and_json_parses():
 
 
 def test_doctor_passes_on_this_machine():
+    from turbomace import _isa
+
     r = _run("doctor", "--json", "--require-smoke")
     rep = json.loads(r.stdout)
     bad = [c for c in rep["checks"] if c["status"] == "fail"]
@@ -94,6 +96,9 @@ def test_doctor_passes_on_this_machine():
         assert k in rep
     human = _run("doctor")
     assert human.returncode == 0 and "all checks passed" in human.stdout
+    features = rep["extension"]["cpu_compile_features"]
+    assert features == list(_isa.cpu.cpu_compile_features)
+    assert ", ".join([_isa.name, *features]) in human.stdout
 
 
 def test_doctor_fails_when_two_openmp_runtimes_are_loaded(monkeypatch):
