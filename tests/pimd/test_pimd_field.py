@@ -108,3 +108,30 @@ def test_lattice_shifts_preserve_polar_field_potential():
         sym.check_inputs(bead_inputs(m, [a]), m)
     a.info["external_field"] = [0., 1., 0.]
     sym.check_inputs(bead_inputs(m, [a]), m)
+
+
+@pytest.mark.parametrize("mode", ["suzuki-chin", "contraction", "both-levels"])
+def test_field_in_the_path_action(mode):
+    a = molecule("H2")
+    f = np.array([.25, 0., -.5])
+    a.info["external_field"] = f
+    base = HarmonicTrap(0.) if mode == "contraction" else FieldModel()
+    opts = ({"path_integral": mode} if mode == "suzuki-chin"
+            else {"contraction": Contraction(FieldModel(), beads=1)})
+    run = pimd(a, base, beads=4, steps=2, temperature=300., timestep=.1,
+               log_interval=1, trajectory_interval=1, seed=24, **opts)
+    np.testing.assert_array_equal(run.centroid_dipole, np.tile(2 * f, (3, 1)))
+
+
+def test_exchange_rejects_different_fields():
+    from turbomace.pimd import ReplicaExchange
+
+    a = molecule("H2")
+    b = a.copy()
+    a.info["external_field"] = [0., .25, -.5]
+    b.info["external_field"] = [0., -.25, .5]
+    opts = dict(beads=4, steps=2, temperature=[240, 300], exchange=ReplicaExchange(interval=1))
+    with pytest.raises(ValueError, match="identical model inputs"):
+        pimd([a, b], FieldModel(), **opts)
+    with pytest.raises(ValueError, match="identical model inputs"):
+        pimd([a, b], HarmonicTrap(0.), contraction=Contraction(FieldModel(), 1), **opts)
