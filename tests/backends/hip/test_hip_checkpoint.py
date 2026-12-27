@@ -1,5 +1,6 @@
 """Native AMD checkpoint replay acceptance; no CPU stand-in for execution."""
 from importlib import import_module
+import json
 
 import numpy as np
 import pytest
@@ -25,6 +26,8 @@ def hip_native():
 def same(expected, actual):
     assert expected.keys() == actual.keys()
     for key in expected:
+        assert expected[key].shape == actual[key].shape
+        assert np.isfinite(expected[key]).all() and np.isfinite(actual[key]).all(), key
         np.testing.assert_array_equal(actual[key], expected[key], err_msg=key)
 
 
@@ -129,7 +132,7 @@ def test_checkpoint_reduces_live_and_allocated_arena(hip_native, variant_cases, 
 
 @pytest.mark.parametrize("precision,radial", [("fp64", "exact"), ("fp32", "spline")])
 @pytest.mark.parametrize("variant", ["three_layers", "embedding_density", "att"])
-def test_tile_replay_inputs(hip_native, variant_cases, precision, radial, variant):
+def test_tile_replay_inputs(hip_native, variant_cases, precision, radial, variant, request, record_testsuite_property):
     """Retaining a narrow value or rebuilding an input must not change its bits."""
     from support.helpers import FEATURES, sample_structures
     from turbomace import load
@@ -144,25 +147,31 @@ def test_tile_replay_inputs(hip_native, variant_cases, precision, radial, varian
     e.tile_rows = 7
     e.keep_tiles = 0
     e.checkpointing = True
+    rows = []
     for version in (7, 8):
         g, _, _ = build_graph(sample_structures(seed=version), model.r_max, model.species_of)
         g.version = version
         variants = [None]
         if variant == "embedding_density":
             variants = [FEATURES, {key: list(reversed(values)) for key, values in FEATURES.items()}, FEATURES]
-        e.keep_narrow, e.recompute_inputs = 0, False
+            # Exercise both the engine's per-system gather and the expanded per-atom rows.
+            model._hx_per_system = True
+            model._hx_cache = None
+        e.keep_tiles, e.keep_narrow, e.recompute_inputs = 0, 0, False
         expected = [model.compute_graph(g, features=f, node_energy=True) for f in variants]
         baseline = e.memory_report()
         assert baseline["tile_layer_count"] > 0 and baseline["tile_input_replay_ops"] == 0
         if len(variants) > 1:
             assert not np.array_equal(expected[0]["energy"], expected[1]["energy"])
             same(expected[0], expected[2])
-        for cols, rec in ((0, True), (8, False), (64, True), (1 << 20, False)):
-            e.keep_narrow, e.recompute_inputs = cols, rec
-            assert (e.keep_narrow, e.recompute_inputs) == (cols, rec)
+        for cols, rec, keep in ((0, False, 0), (0, True, 0), (8, False, 0), (64, False, 0),
+                                (64, True, 0), (1 << 20, False, 0), (0, False, 1)):
+            e.keep_tiles, e.keep_narrow, e.recompute_inputs = keep, cols, rec
+            assert (e.keep_tiles, e.keep_narrow, e.recompute_inputs) == (keep, cols, rec)
             for f, want in zip(variants, expected):
                 same(want, model.compute_graph(g, features=f, node_energy=True))
             report = e.memory_report()
+            assert report["tile_rows_active"] == 7 and report["tile_layer_count"] == baseline["tile_layer_count"]
             assert report["tile_kept_value_bytes"] >= baseline["tile_kept_value_bytes"]
             assert report["tile_replay_ops"] <= baseline["tile_replay_ops"]
             if not rec:
@@ -170,10 +179,22 @@ def test_tile_replay_inputs(hip_native, variant_cases, precision, radial, varian
             if variant == "three_layers":
                 if rec:
                     assert report["tile_input_replay_ops"] > 0
-                if cols == 1 << 20:
+                if cols == 1 << 20 or keep:
                     assert report["tile_kept_value_bytes"] > 0 and report["tile_replay_ops"] == 0
+            if len(variants) > 1:
+                for per_system in (False, True):
+                    model._hx_per_system = per_system
+                    model._hx_cache = None  # never satisfy the new layout from the previous layout's cache
+                    for f, want in zip(variants, expected):
+                        same(want, model.compute_graph(g, features=f, node_energy=True))
+            fields = ("tile_rows_active", "tile_layer_count", "tile_keep_mask", "tile_keep_fallbacks", "tile_arena",
+                      "tile_replay_ops", "tile_input_replay_ops", "tile_kept_value_bytes", "node_arena_used", "node_values")
+            assert not report["tile_keep_fallbacks"]
+            rows.append(dict(version=version, atoms=len(g.positions), edges=len(g.sender), columns=cols,
+                             recompute=rec, keep=keep, **{key: report[key] for key in fields}))
         e.release_workspace()
         same(expected[0], model.compute_graph(g, features=variants[0], node_energy=True))
+    record_testsuite_property(f"turbomace.hip.tiling.{request.node.name}", json.dumps(rows, allow_nan=False))
 
 
 @pytest.mark.parametrize("precision,radial", [("fp64", "spline"), ("fp32", "exact")])
@@ -224,7 +245,7 @@ def test_tiled_geometry_and_cutoff(hip_native, variant_cases, precision, radial)
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 @pytest.mark.parametrize("systems", [1, 64, 65])
-def test_hip_tiled_system_virial_limit(hip_native, variant_cases, precision, systems):
+def test_hip_tiled_system_virial_limit(hip_native, variant_cases, precision, systems, request, record_testsuite_property):
     from support.helpers import assert_spline_tables_used, sample_structures
     from turbomace import load
     from turbomace.neighbors import build_graph
@@ -241,23 +262,44 @@ def test_hip_tiled_system_virial_limit(hip_native, variant_cases, precision, sys
     full = e.memory_report()
     assert e.geometry_tiled and not full["tile_virial_per_system"]
     assert full["tile_virial_bytes"] >= 72 * len(g.positions)
-    for mode, lazy in ((0, 0), (-1, 0), (-1, 1), (1, 1)):
+    volumes = np.array([at.get_volume() for at in atoms])[:, None, None]
+    baseline = ref["dE_dstrain"] / volumes
+    assert baseline.shape == (systems, 3, 3) and np.isfinite(baseline).all()
+    rows = []
+    for mode, lazy in ((1, 0), (0, 0), (-1, 0), (-1, 1), (1, 1)):
         e.node_virial, e.lazy_tile_lists = mode, lazy
         out = m.compute_graph(g, node_energy=True)
         rep = e.memory_report()
         per_system = systems <= 64 and (mode == 0 or mode < 0 and lazy == 1)
+        assert rep["geometry_tiled"] and rep["tile_rows_active"] == 7 and rep["tile_lists_lazy"] == lazy
         assert bool(rep["tile_virial_per_system"]) == per_system
         if per_system:
-            assert rep["tile_virial_bytes"] < full["tile_virial_bytes"]
+            assert 72 * (7 + systems) <= rep["tile_virial_bytes"] < full["tile_virial_bytes"]
+        else:
+            assert rep["tile_virial_bytes"] >= 72 * len(g.positions)
         same(out, m.compute_graph(g, node_energy=True))
+        # Switching the outputs must not change values or leave the last reduction marked active.
+        for forces, virial in ((False, True), (True, False)):
+            quantity = "forces" if forces else "dE_dstrain"
+            subset = {"energy": out["energy"], quantity: out[quantity]}
+            same(subset, m.compute_graph(g, forces=forces, virial=virial))
+        stress = out["dE_dstrain"] / volumes
+        tol = 1.e-11 if precision == "fp64" else 1.e-6
+        np.testing.assert_allclose(stress, baseline, rtol=tol, atol=tol, equal_nan=False)
+        rows.append(dict(mode=mode, lazy=lazy, per_system=rep["tile_virial_per_system"],
+                         atoms=len(g.positions), systems=systems, tile_rows=rep["tile_rows_active"],
+                         capacity=rep["tile_virial_bytes"], stress_max=float(np.abs(stress - baseline).max()),
+                         stress_scaled=float((np.abs(stress - baseline) / (1. + np.abs(baseline))).max())))
         for key in ref:
             if key == "dE_dstrain":
-                tol = 1.e-11 if precision == "fp64" else 1.e-6
-                np.testing.assert_allclose(out[key], ref[key], rtol=tol, atol=tol)
+                np.testing.assert_allclose(out[key], ref[key], rtol=tol, atol=tol, equal_nan=False)
             else:
                 np.testing.assert_array_equal(out[key], ref[key])
-        m.compute_graph(g, forces=False, virial=False)
+        energy = m.compute_graph(g, forces=False, virial=False)
+        assert list(energy) == ["energy"]
+        np.testing.assert_allclose(energy["energy"], ref["energy"], rtol=tol, atol=tol, equal_nan=False)
         assert not e.memory_report()["tile_virial_per_system"]
+    record_testsuite_property(f"turbomace.hip.tiling.{request.node.name}", json.dumps(rows, allow_nan=False))
 
 
 def test_hip_reservation_exhaustion_and_recovery(hip_native, variant_cases):

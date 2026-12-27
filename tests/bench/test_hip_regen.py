@@ -26,10 +26,21 @@ def test_reference_units_and_output_shapes(precision):
     model.prepare_graph(sp, sy, i, j, images.int(), 1, 42)
     out = model.compute_torch(pos, sp, sy, None, None, None, 1, 42, cells=cell, node_energy=True)
     values = {k: v.numpy() for k, v in out.items()}
+    state = bench._spline_state(model)
+    assert state["methods"] and state["table_bytes"] == sum(state["methods"].values()) > 0
+    assert state["sampled_error"] == model.spline_error and state["notices"] == list(model.notices)
+    assert state["within_tolerance"] == (model.spline_error <= model.spline_tol)
     vol = atoms.get_volume()
     assert bench._errors(values, ref, vol, precision).keys() == ref.keys()
     with pytest.raises(ValueError, match="dimensions"):
         bench._errors(dict(values, forces=values["forces"].T), ref, vol, precision)
+    for key in ("dE_dstrain", "energy"):
+        extra = {**values, key: np.repeat(values[key], 2, axis=0)}
+        with pytest.raises(ValueError, match="dimensions"):
+            bench._errors(extra, ref, vol, precision)
+        with pytest.raises(ValueError, match="invalid repeated"):
+            bench._check_repeat({**values, key: values[key][0]}, values)
+    bench._check_repeat(values, values)
     with pytest.raises(ValueError, match="stress error"):
         bench._errors(dict(values, dE_dstrain=values["dE_dstrain"] + np.nan), ref, vol, precision)
 

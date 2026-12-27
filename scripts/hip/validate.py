@@ -326,6 +326,88 @@ def device_graph_results(report, rows, require_scan):
             raise ValueError(f"invalid device graph counters for {name}")
 
 
+def _replay_measurements(name, rows):
+    """Read the same two graphs under each independent replay and retention policy."""
+    policies = ((0, False, 0), (0, True, 0), (8, False, 0), (64, False, 0),
+                (64, True, 0), (1 << 20, False, 0), (0, False, 1))
+    if not isinstance(rows, list) or len(rows) != 2 * len(policies):
+        raise ValueError(f"incomplete replay sweep for {name}")
+    edges = set()
+    for offset, version in enumerate((7, 8)):
+        start = offset * len(policies)
+        batch = rows[start:start + len(policies)]
+        ref = batch[0]
+        if not isinstance(ref, dict) or not ref["edges"] or ref["tile_kept_value_bytes"]:
+            raise ValueError(f"missing full replay reference for {name}")
+        edges.add(ref["edges"])
+        for r, (cols, rec, keep) in zip(batch, policies):
+            if (not isinstance(r, dict) or r["recompute"] is not rec
+                    or any(type(v) is not int or v < 0 for k, v in r.items() if k != "recompute")
+                    or (r["version"], r["columns"], r["keep"]) != (version, cols, keep)
+                    or r["atoms"] != 22 or r["tile_rows_active"] != 7 or r["edges"] != ref["edges"]
+                    or not r["tile_layer_count"] or r["tile_layer_count"] != ref["tile_layer_count"]
+                    or r["tile_keep_fallbacks"] or r["tile_keep_mask"] != (0xffffffff if keep else 0)
+                    or not 0 < r["node_arena_used"] <= r["node_values"] or not r["tile_arena"]
+                    or r["tile_replay_ops"] > ref["tile_replay_ops"]
+                    or r["tile_kept_value_bytes"] % (r["atoms"] * (4 if "fp32" in name else 8))
+                    or (not rec and r["tile_input_replay_ops"])
+                    or ("three_layers" in name and rec and not r["tile_input_replay_ops"])
+                    or ((keep or cols == 1 << 20) and r["tile_replay_ops"])):
+                raise ValueError(f"invalid replay measurements for {name}")
+        if (batch[-2]["tile_kept_value_bytes"] != batch[-1]["tile_kept_value_bytes"]
+                or ("three_layers" in name and not batch[-1]["tile_kept_value_bytes"])):
+            raise ValueError(f"inconsistent full retention for {name}")
+        for r in batch:
+            r["replay_ops_saved_per_tile"] = ref["tile_replay_ops"] - r["tile_replay_ops"]
+            r["node_arena_delta_bytes"] = r["node_arena_used"] - ref["node_arena_used"]
+    if len(edges) != 2:
+        raise ValueError(f"unchanged topology for {name}")
+
+
+def _virial_measurements(name, rows):
+    """Virial capacity includes allocator headroom and any system sums retained across mode changes."""
+    modes = ((1, 0), (0, 0), (-1, 0), (-1, 1), (1, 1))
+    if not isinstance(rows, list) or len(rows) != len(modes):
+        raise ValueError(f"incomplete virial sweep for {name}")
+    count, precision = name.split("[")[1][:-1].split("-")
+    systems = int(count)
+    atoms = {1: 16, 64: 204, 65: 208}[systems]
+    for r, (mode, lazy) in zip(rows, modes):
+        per_system = systems <= 64 and (mode == 0 or mode == -1 and lazy == 1)
+        if (not isinstance(r, dict)
+                or any(type(r[k]) is not int for k in ("atoms", "systems", "mode", "lazy", "tile_rows", "per_system",
+                                                        "capacity"))
+                or (r["atoms"], r["systems"], r["mode"], r["lazy"]) != (atoms, systems, mode, lazy)
+                or r["tile_rows"] != 7 or r["per_system"] != int(per_system)
+                or r["capacity"] < 72 * (7 + systems if per_system else atoms)
+                or (per_system and r["capacity"] >= rows[0]["capacity"])
+                or not all(type(r[k]) in (float, int) and math.isfinite(r[k]) for k in ("stress_max", "stress_scaled"))
+                or not 0 <= r["stress_scaled"] <= r["stress_max"]
+                or r["stress_scaled"] > (1.e-11 if precision == "fp64" else 1.e-6)):
+            raise ValueError(f"invalid virial measurements for {name}")
+        r["capacity_saved"] = rows[0]["capacity"] - r["capacity"]
+
+
+def tiling_results(report, rows):
+    prefix = "turbomace.hip.tiling."
+    for prop in report.iter("property"):
+        key = prop.get("name", "")
+        if key.startswith(prefix):
+            name = key.removeprefix(prefix)
+            if name in rows:
+                raise ValueError(f"duplicate tiling measurements for {name}")
+            rows[name] = json.loads(prop.get("value", ""))
+    expected = {k for k in suite_cases(["tiling"]) if k.startswith(("test_tile_replay_inputs[",
+                                                                  "test_hip_tiled_system_virial_limit["))}
+    if rows.keys() != expected:
+        raise ValueError("missing or unexpected tiling measurements")
+    for name, values in rows.items():
+        if name.startswith("test_tile_replay_inputs["):
+            _replay_measurements(name, values)
+        else:
+            _virial_measurements(name, values)
+
+
 def polar_results(report, rows, digest):
     """Check six full-output calls per model and precision. Preserve failed measurements for diagnosis."""
     # The two bulk cells have the same size and different charges. See support.polar_cases.
@@ -451,6 +533,13 @@ def qualification_results(path: Path, pytest_status: int, *, polar_sha256=None, 
         except (KeyError, TypeError, ValueError) as exc:
             prior = result.get("report_error", "")
             result["report_error"] = f"{prior} Invalid device graph measurements: {exc}".strip()
+    if "tiling" in suites:
+        result["tiling"] = {}
+        try:
+            tiling_results(report, result["tiling"])
+        except (KeyError, TypeError, ValueError, OverflowError) as exc:
+            prior = result.get("report_error", "")
+            result["report_error"] = f"{prior} Invalid tiling measurements: {exc}".strip()
     if set(suites).intersection(MPI_PLUGINS):
         result["lammps"] = {}
         try:

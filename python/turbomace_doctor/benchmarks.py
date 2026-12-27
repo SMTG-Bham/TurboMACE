@@ -40,6 +40,7 @@ BENCHMARKS: Dict[str, Benchmark] = {
     "hip-dispersion": Benchmark("bench.hip_dispersion", SPEED, "measure D3 and D4 with a short-range model or independently", needs="CPU or ROCm"),
     "hip-radial": Benchmark("bench.hip_radial", SPEED, "compare HIP exact and spline memory and final-layer timings", needs="a paired HIP event report"),
     "hip-regen": Benchmark("bench.hip_regen", SPEED, "compare stored HIP edges, attached cells and counts-only graph peaks", needs="ROCm"),
+    "hip-tiles": Benchmark("bench.hip_tiles", SPEED, "compare HIP tile replay, retention, input reconstruction and virial storage", needs="ROCm PyTorch and a short-range H, C and O model"),
     "hip-domains": Benchmark("bench.hip_domains", SPEED, "measure distributed short-range inference under torchrun", needs="Gloo and CPU or ROCm"),
     "hip-halo": Benchmark("bench.hip_halo", SPEED, "measure local halo exchange against a periodic reference", needs="CPU or ROCm"),
     "hip-simulation": Benchmark("bench.hip_simulation", SPEED, "measure complete ROCm MD and relaxation steps with final-state checks", needs="ROCm"),
