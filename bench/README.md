@@ -152,7 +152,7 @@ the selector flags below.
 | `phonon-displacements` | `phonon_displacements.py` | `--strategies`: `all`, `symmetry`, `coloring`, `both`, `hops3`, `hops2` |
 | `pimd` | `pimd.py` | `--multi-gpu`: `pimd_multi_gpu.py`; `--dispersion`: `pimd_dispersion.py` |
 | `domain` | `domain/dd.py` | `--capacity`: `domain/cap_dd.py`; `--check`: `domain/check_energies.py`; `--scaling`: `domain/scaling.py` |
-| `liquid-mts` | `liquid_mts.py` | Fit a conservative split and check residuals and CPU costs. `--assess`: `liquid_mts_assess.py` |
+| `liquid-mts` | `liquid_mts.py` | Fit a conservative split and check residuals and CPU costs on held-out liquid trajectories |
 | [`quartic-validation`](baselines/b200-quartic-nve-780.md) | `quartic_validation.py` | `--model PATH --element Si --temperature 450 --seed 13107 --ps 96` compares the public driver with full-force controls. Use the same equilibrated start in every arm. |
 | `gaudi` | `gaudi/ef_steps.py` (Gaudi2 card) | `--ab`: `gaudi/ab.py`; `--kernels`: `gaudi/kernel_times.py`; `--timeline`: `gaudi/host_timeline.py`; `--bundles`: `gaudi/bundles.py` |
 | `cuda-sender` | `cuda_sender.py` | `--model MODEL.tmace --output OUT.json` on one CUDA device with NVML or `nvidia-smi` |
@@ -1174,7 +1174,8 @@ energy after removing translation. Compare each run against the
 small-step reference with the same masses. The 20 meV/atom abort limit
 only catches severe failures. Set accuracy tolerances before running.
 
-Assess a water or aluminium sweep with the [short-run limits](baselines/liquid-mts-cpu-2026-12-26.md#nve-rejection-checks).
+Use `--assess` ([source](liquid_mts_assess.py)) to check water or aluminium
+using the [short-run limits](baselines/liquid-mts-cpu-2026-12-26.md#nve-rejection-checks).
 Give the number of independent test trajectories and the requested duration
 per trial. Use a separate directory per model, fit, cell and mass choice.
 
