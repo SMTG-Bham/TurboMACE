@@ -88,15 +88,18 @@ def pooled(res, name, skip):
     pytest.param("global", "obabo", "trotter", np.array([5.0, 3.0]), marks=pytest.mark.slow),
     pytest.param("local", "obabo", "eco", None, marks=pytest.mark.slow)])
 def test_relative_motion_is_exact(centroid, splitting, scheme, moving):
-    """Eight H-D pairs (P = 8, 300 K) with PILE-L or PILE-G, Trotter or Eco springs: the potential, both kinetic
+    """H-D pairs (P = 8, 300 K) with PILE-L or PILE-G, Trotter or Eco springs: the potential, both kinetic
     estimators and the temperature are the relative oscillator's exact values within errors, each atom's kinetic
     energy is its share ``m_j/M`` of the relative one (and the trace of its tensor), and the centroid centre of mass
     does not move. Other masses ``moving`` of the momenta change none of this: the centre and the shares are those of
     the physical masses."""
     P = 8
     eco = dict(path_integral="eco", omega_max=4000.0) if scheme == "eco" else {}
-    res = pimd(pairs(8), PairSpring(), beads=P, temperature=T, timestep=0.5, steps=12000, seed=3, init="free",
-               masses=[MASSES] * 8, thermostat=PILE(tau=50.0, centroid=centroid), splitting=splitting,
+    # The slow PILE-G case with heavier momenta has a long potential-energy correlation time. Eight pairs
+    # give a 2.28% standard error after including the vibrational tail. Keep the 2% limit and sample more pairs.
+    walkers = 24 if centroid == "global" and moving is not None else 8
+    res = pimd(pairs(walkers), PairSpring(), beads=P, temperature=T, timestep=0.5, steps=12000, seed=3, init="free",
+               masses=[MASSES] * walkers, thermostat=PILE(tau=50.0, centroid=centroid), splitting=splitting,
                log_interval=5, trajectory_interval=5, kinetic_cv_tensors=True, sampling_masses=moving, **eco)
     exact = relative_potential(P, eco_fit(P, reduced_cutoff(4000.0, T)).ratios if eco else None)
     for name, bound in (("potential", 0.02), ("kinetic_cv", 0.02), ("kinetic_prim", 0.05)):  # prim: noisier
@@ -110,13 +113,14 @@ def test_relative_motion_is_exact(centroid, splitting, scheme, moving):
     for r in res:
         np.testing.assert_allclose(np.trace(r.kinetic_cv_tensors, axis1=2, axis2=3), r.kinetic_cv_atoms, rtol=1e-12,
                                    atol=1e-15)
-    for r, a in zip(res, pairs(8)):
+    assert len(res) == walkers
+    for r, a in zip(res, pairs(walkers)):
         com = centroid_com(r)
         start = (MASSES[:, None] * a.positions).sum(0) / MASSES.sum()
         np.testing.assert_allclose(com, np.broadcast_to(start, com.shape), atol=1e-12)
         drift = r.centroid_momenta if moving is None else r.centroid_momenta * (MASSES / moving)[:, None]
         np.testing.assert_allclose(drift.sum(1), 0.0, atol=1e-12)
-    assert res[0].config["fix_com"] == list(range(8))
+    assert res[0].config["fix_com"] == list(range(walkers))
 
 
 def test_without_fix_com_the_centre_of_mass_counts():
