@@ -6,14 +6,51 @@ LAMMPS libraries). No GPU or PyTorch is needed. Use --cpu-only on a host without
 
 import argparse
 import ctypes
+import importlib.util
 import json
 from pathlib import Path
 import sys
+import zipfile
 
 
 def require(ok, message):
     if not ok:
         raise RuntimeError(message)
+
+
+def check_package(wheel, name, directory):
+    """Compare installed files with a trusted wheel. Never use archive paths to open local files."""
+    members = [p for p in wheel.namelist() if p.startswith(name + "/") and not p.endswith("/")]
+    require(name + "/__init__.py" in members and len(set(members)) == len(members),
+            f"missing or duplicate package members for {name}")
+    installed = {name + "/" + path.relative_to(directory).as_posix(): path
+                 for path in directory.rglob("*") if path.is_file() and "__pycache__" not in path.parts}
+    missing = set(members) - installed.keys()
+    extra = sorted(key for key in installed.keys() - set(members) if key.endswith((".so", ".py")))
+    require(not missing and not extra, f"{name} wheel mismatch: missing {sorted(missing)}, extra {extra}")
+    for key in members:
+        with wheel.open(key) as expected, installed[key].open("rb") as actual:
+            while True:
+                block = expected.read(1024 * 1024)
+                require(block == actual.read(1024 * 1024), f"installed file differs from wheel: {key}")
+                if not block:
+                    break
+    return len(members)
+
+
+def check_installation(path):
+    """Check the import locations before importing the installed modules."""
+    count = 0
+    with zipfile.ZipFile(path) as wheel:
+        for name in ("turbomace", "turbomace_doctor"):
+            spec = importlib.util.find_spec(name)
+            dirs = spec.submodule_search_locations if spec else None
+            require(dirs and len(dirs) == 1, f"expected one installed {name} package, got {dirs}")
+            directory = Path(next(iter(dirs))).resolve()
+            require(directory.is_relative_to(Path(sys.prefix).resolve()),
+                    f"expected a wheel installed under {sys.prefix}, got {directory}")
+            count += check_package(wheel, name, directory)
+    print(f"Matched {count} installed package files against {path}", flush=True)
 
 
 def cpu_isolated():
@@ -30,7 +67,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--targets", nargs="+", required=True, help="expected CMake gfx targets, separated by spaces")
     parser.add_argument("--cpu-only", action="store_true", help="stop before importing the AMD extension")
+    parser.add_argument("--wheel", type=Path, help="compare both installed packages with this trusted wheel before import")
     args = parser.parse_args()
+    if args.wheel:
+        check_installation(args.wheel)
     from turbomace_doctor.info import provenance
 
     installed = {item["file"]: item.get("build") for item in provenance()["extensions"]}

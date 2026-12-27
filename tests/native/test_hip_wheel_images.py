@@ -144,3 +144,41 @@ def test_system_library_check_rejects_paths_in_needed_entries(name):
     assert name in audit.dependencies(listing, False)["needed"]
     with pytest.raises(ValueError, match="bare dependency names"):
         audit.dependencies(listing, False, system_libraries=True)
+
+
+@pytest.mark.parametrize("change", ["last_byte", "append", "missing", "python", "extra", "split"])
+def test_install_matches_selected_wheel(tmp_path, monkeypatch, change):
+    """The same version and target list can refer to different builds."""
+    from types import SimpleNamespace
+    from build_tools import check_hip_wheel as check
+
+    path = tmp_path / "selected.whl"
+    files = {"turbomace/__init__.py": b"# python", "turbomace/_hip.test.so": b"x" * (1024 * 1024) + b"a",
+             "turbomace_doctor/__init__.py": b"# doctor", "turbomace_doctor/info.py": b"# info"}
+    with zipfile.ZipFile(path, "w") as wheel:
+        for name, data in files.items():
+            wheel.writestr(name, data)
+            dest = tmp_path / name
+            dest.parent.mkdir(exist_ok=True)
+            dest.write_bytes(data)
+    specs = {name: SimpleNamespace(submodule_search_locations=[str(tmp_path / name)])
+             for name in ("turbomace", "turbomace_doctor")}
+    monkeypatch.setattr(check.importlib.util, "find_spec", specs.get)
+    monkeypatch.setattr(check.sys, "prefix", str(tmp_path))
+    check.check_installation(path)
+
+    core = tmp_path / "turbomace/_hip.test.so"
+    if change == "last_byte":
+        core.write_bytes(core.read_bytes()[:-1] + b"b")
+    elif change == "append":
+        core.write_bytes(core.read_bytes() + b"b")
+    elif change == "missing":
+        core.unlink()
+    elif change == "python":
+        (tmp_path / "turbomace_doctor/info.py").write_bytes(b"# stale")
+    elif change == "extra":
+        (core.parent / "_core_v3.test.so").write_bytes(b"unused")
+    else:
+        specs["turbomace"].submodule_search_locations.append("other")
+    with pytest.raises(RuntimeError, match="differs from wheel|wheel mismatch|one installed"):
+        check.check_installation(path)
