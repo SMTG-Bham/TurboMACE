@@ -14,9 +14,9 @@ import numpy as np
 _MIN_SPREAD = 1 / 8  # smallest accepted eigenvalue of the mean d d^T over the directions an atom's forces are known for
 
 
-def displacement_name(site, axis, sign):
-    """ASE's name for moving atom ``site`` along Cartesian ``axis`` by ``sign * delta``."""
-    return f"{site}{'xyz'[axis]}{'-' if sign < 0 else '+'}"
+def displacement_name(site, axis, sign, step=1):
+    """ASE's name for moving atom ``site`` along Cartesian ``axis`` by ``step * sign * delta``."""
+    return f"{site}{'xyz'[axis]}" + ("-" if sign < 0 else "+") * step
 
 
 def _atom_classes(atoms, model):
@@ -123,7 +123,7 @@ class DisplacementSymmetry:
     atom. :meth:`forces` gives the raw forces of any displacement from those. Where one operation maps an evaluated
     displacement onto the requested one, the two calculations agree to rounding. Where the crystal only offers rotated
     directions (y from x under a threefold axis), the central difference is combined from those, which agrees up to the
-    ``delta**2`` error of the finite difference itself.
+    error of the requested finite difference. A four-point stencil combines both radii separately.
 
     Built by :func:`displacement_symmetry` from operations that also keep the supercell lattice. ``basis`` and
     ``shifts`` give each supercell atom's input-cell atom and lattice translation, ``sites`` the supercell index of the
@@ -251,17 +251,19 @@ class SymmetricForces(Mapping):
 
     writable = False
 
-    def __init__(self, cache, symmetry):
+    def __init__(self, cache, symmetry, nfree=2):
         self._cache, self._symmetry = cache, symmetry
         self.directory = cache.directory
-        self._names = {displacement_name(site, axis, sign): (site, axis, sign)
-                       for site in range(symmetry.perm.shape[1]) for axis in range(3) for sign in (-1, 1)}
+        self._names = {displacement_name(site, axis, sign, step): ((site, axis, sign), step)
+                       for site in range(symmetry.perm.shape[1]) for axis in range(3) for sign in (-1, 1)
+                       for step in range(1, nfree // 2 + 1)}
 
     def __getitem__(self, name):
         if name not in self._names or name in self._cache:
             return self._cache[name]
-        return {"forces": self._symmetry.forces(self._names[name], self._cache["eq"]["forces"],
-                                                lambda d: self._cache[displacement_name(*d)]["forces"])}
+        direction, step = self._names[name]
+        return {"forces": self._symmetry.forces(direction, self._cache["eq"]["forces"],
+                                                lambda d: self._cache[displacement_name(*d, step)]["forces"])}
 
     def __iter__(self):
         return iter([*(k for k in self._cache if k not in self._names), *self._names])

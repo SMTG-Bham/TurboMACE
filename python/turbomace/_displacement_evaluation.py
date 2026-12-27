@@ -42,7 +42,8 @@ class DisplacementStats:
     With coloring, ``colored_columns`` counts uncached Cartesian columns in
     accepted plans and ``color_groups`` counts their groups before separating
     signs. Both are zero on ordinary batches. With crystal symmetry, ``rebuilt``
-    counts displacements whose forces are rotated copies of evaluated ones.
+    counts omitted displacements at each radius, including directions
+    reconstructed from combinations of rotated forces.
     """
 
     evaluations: int = 0
