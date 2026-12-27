@@ -206,13 +206,16 @@ def test_packed_fire_matches_the_direct_state_and_step(monkeypatch, cut, scale):
     run_ok(2, run)
 
 
-@pytest.mark.parametrize("v0,v1,expected_calls", [
-    (-1., 2., [6, 1]),  # positive raw power, negative measured cross term
-    (-1., 1., [6, 1, 1, 1, 1]),  # zero power
-    (-1., 1. + 1e-15, [6, 1, 1, 1, 1]),  # sign sensitive to reduction order
-    (float("nan"), 1., [6, 1, 1, 1, 1]),  # the scalar path resets the velocity
+@pytest.mark.parametrize("v0,v1,limit,expected_calls", [
+    (-1., 2., 0.2, [6, 1]),  # positive raw power, negative measured cross term, clipped
+    (-1., 2., 2., [6, 1]),  # the upper bound exceeds the cap but the true length does not
+    (-1., 2., .5 * math.sqrt(.9**2 * 104 + (.5 + .1 * math.sqrt(2.5))**2 * 101), [6, 1]),  # at the bound
+    (-1., 2., 10., [6]),  # even the upper bound fits, so cancellation is irrelevant
+    (-1., 1., 0.2, [6, 1, 1, 1, 1]),  # zero power
+    (-1., 1. + 1e-15, 0.2, [6, 1, 1, 1, 1]),  # sign sensitive to reduction order
+    (float("nan"), 1., 0.2, [6, 1, 1, 1, 1]),  # the scalar path resets the velocity
 ])
-def test_packed_fire_ranks_agree_on_fallback(v0, v1, expected_calls):
+def test_packed_fire_ranks_agree_on_fallback(v0, v1, limit, expected_calls):
     from turbomace.domain_decomposition.relax import _layout
     from turbomace.relax.optimizers import FIRE
 
@@ -221,7 +224,7 @@ def test_packed_fire_ranks_agree_on_fallback(v0, v1, expected_calls):
         lay = _layout(comm, 1, f.device)
         if rank == 0:
             lay.step_scale = f.new_tensor([[10.]])
-        opt = FIRE(dt=0.5)
+        opt = FIRE(dt=0.5, maxstep=limit)
         state = opt.new_state(1, 1, 1, f)
         state["fresh"].fill_(False)
         state["v"][0, 0] = (v0, v1)[rank]

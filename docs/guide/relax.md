@@ -150,8 +150,10 @@ their strain-scaled counterparts. This lets the optimiser cap the displacement
 while storing the full velocity. Force evaluation and cell broadcasts are separate.
 
 The packed path changes rounding in the step length. It repeats scalar reductions
-for an uncertain power sign or nonfinite products, and checks the displacement
-directly for cancellation, very small or nonfinite lengths and steps near the cap.
+for an uncertain power sign or nonfinite products. A negative strain-scaled cross
+term can only shorten the step. Omitting that term gives an upper bound. If it
+lies safely below the cap, the full displacement is used. Otherwise cancellation,
+very small or nonfinite lengths and steps near the cap trigger a direct measurement.
 These decisions involve host waits. Compare total time to the same convergence
 threshold on the intended hardware before enabling it in production. Single-device
 FIRE, FIRE2, ABC-FIRE and preconditioned FIRE are unaffected.

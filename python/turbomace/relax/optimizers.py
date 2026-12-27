@@ -316,11 +316,11 @@ def _fire_cap(lay, dr, maxstep, measured, dt, x, y):
     """Measure dt * (x v + y f) with the moments of the scaled rows. Clip only the displacement."""
     power, ff, vv = measured
     cross = 2 * x * y * power
-    norm = dt * (x.square() * vv + cross + y.square() * ff).sqrt()
-    # The measured power can be negative even on a mixing step. Prefer the actual rows when
-    # terms cancel, at the cap boundary or outside the useful range of the squared norm.
+    # A negative measured cross term can only shorten the step. Drop it to get an upper
+    # bound without cancellation. If even that bound is below the cap, return the full step.
+    norm = dt * (x.square() * vv + cross.clamp_min(0.0) + y.square() * ff).sqrt()
     fp = torch.finfo(norm.dtype)
-    suspect = (cross < 0) | ~torch.isfinite(norm) | (norm < fp.tiny ** 0.5)
+    suspect = ((cross < 0) & (norm > maxstep)) | ~torch.isfinite(norm) | (norm < fp.tiny ** 0.5)
     if bool((suspect | ((norm - maxstep).abs() <= 32 * fp.eps * maxstep)).any()):
         return cap_norm(lay, dr, maxstep)
     return dr * lay.rows(torch.clamp(maxstep / norm.clamp_min(1e-300), max=1.0))
