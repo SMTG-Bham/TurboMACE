@@ -711,6 +711,36 @@ must be divisible by every requested interval. The report includes
 paired walker differences in the two energy estimates and each RDF bin.
 Use `--molecules` for smaller workflow checks.
 
+For a paired OBABO comparison, use the same water model on an idle
+device. Measure a large periodic box and many independent small ones
+in separate processes. Both examples use 6,144 bead atoms.
+
+```bash
+turbomace bench pimd --schedule --model water.tmace --device cuda --molecules 64 --walkers 1 --beads 32 --output large-box.json
+turbomace bench pimd --schedule --model water.tmace --device cuda --molecules 1 --walkers 64 --beads 32 --output many-boxes.json
+```
+
+Each round (`--rounds`) runs all six orders of the three schedules after
+warm-up. The schedules use bead coordinates, persistent modes and
+persistent modes with joined local PILE steps. Compare `median_ms_per_step`,
+the median absolute deviation, bead-atom steps/s and the changes in each
+block. For `joined_vs_modes`, for example, each change is the joined
+time divided by the modes time minus one. A negative value means that
+the joined update ran faster. If the sign varies between blocks, repeat
+on an idle device. The timings include initialisation and graph recording. Each
+arm has a separate synchronised profile. Check `stage_ms_per_step.propagation`
+and the half-step capture and replay counts. Repeat with `TM_PIMD_GRAPH=0`
+for a direct control or `--log-interval 1` to observe every step. Keep
+`TM_PROFILE` off. Torch allocation peaks are per run, the engine reports
+its retained workspaces, and peak RSS covers the process.
+
+All runs start with the same seed. The report checks each walker, final
+states and log cadence and records the differences between repeats.
+Investigate changed fingerprints before interpreting the times. Only
+the first two schedules share noise. The joined updates use a different
+sequence with the same distribution. These short timings and repeated
+seeds cannot establish convergence of a physical observable.
+
 For equal work across batches, compare `--beads 32 --walkers 1 --molecules 64`
 with `--beads 32 --walkers 64 --molecules 1`. The latter uses independent
 small periodic boxes. Repeat each first with `--mode-state`, then with both
@@ -744,8 +774,11 @@ The report includes model and structure hashes, device order, the scheduled
 work for each device and each repeat's elapsed time. The first single-device
 run serves as a check for the other single-device runs. All pooled runs are
 compared with the fastest single-device run. The case shows the worst pooled
-errors in final beads, sampled potential and centroid-virial kinetic energy,
-and the relative difference of each walker's mean kinetic energy. Check the
+errors in final bead positions and momenta, sampled potential and centroid-virial
+kinetic energy, and the relative difference of each walker's mean kinetic energy.
+`max_bead_momentum_error` uses the units of `PIMDResult.bead_momenta`.
+Each repeat must contain every walker, a complete final state and the requested
+log rows, including the last step when it falls between samples. Check the
 exchange counts and per-repeat errors before interpreting the best times.
 Efficiency and GPU-hours charge all requested devices, including idle ones.
 The first device reuses its model after releasing the single-device workspace.
@@ -805,8 +838,13 @@ turbomace bench pimd-ipi --model "$TM_PIMD_MODEL" --precision fp32 \
   reported separately. Use a device monitor for total GPU memory.
 * `precision.projected_gpu_hours` extrapolates production at the measured
   variance and sampling efficiency, adding setup and discard once. The
-  timing and statistics come from the same run. The starting boxes and
-  short examples above are throughput controls. Use equilibrated runs
+  timing and statistics come from the same run. For native timings, the
+  zero-based `selected_repeat` points to that entry in `walls_s` and
+  `precision_by_repeat`. These timing repeats reuse noise streams.
+  Only regular samples enter the estimate. With 17 steps and interval 3,
+  native PIMD must also log step 17, but both estimates use steps 3 through
+  15 after discarding step zero. The starting boxes and short examples
+  above are throughput controls. Use equilibrated runs
   and check convergence before budgeting a production estimate.
 
 **Polar models.** `bench.polar` times a MACE-POLAR checkpoint against mace-torch through ASE on NaCl cells and water

@@ -12,10 +12,10 @@ from bench import pimd_multi_gpu as bench
 
 
 def _result(i, steps, attempts):
-    log = np.array([(0, 2., 3.), (steps, 4., 1.)],
+    log = np.array([(s, 2., 3.) for s in range(steps)] + [(steps, 4., 1.)],
                    dtype=[("step", int), ("kinetic_cv", float), ("potential", float)])
     return SimpleNamespace(structure_id=i, steps=steps, failed=False, exchanges=(attempts, 0),
-                           beads=np.zeros((5, 3, 3)), log=log)
+                           beads=np.zeros((5, 3, 3)), bead_momenta=np.zeros((5, 3, 3)), log=log)
 
 
 def test_pooled_repeats_use_fastest_control_and_report_a_bad_first_repeat(monkeypatch, tmp_path, capsys):
@@ -42,7 +42,8 @@ def test_pooled_repeats_use_fastest_control_and_report_a_bad_first_repeat(monkey
             results[0].beads += 0.5
         if len(calls) == 5:  # fastest pooled run, last repeat agrees
             results[1].beads += 0.125
-            results[1].log["kinetic_cv"] += [1., -1.]
+            results[2].bead_momenta[0] -= 0.25
+            results[1].log["kinetic_cv"][:2] += [1., -1.]
             results[2].log["potential"] += 1.25
             results[0].exchanges = (2, 1)
         return results
@@ -80,6 +81,8 @@ def test_pooled_repeats_use_fastest_control_and_report_a_bad_first_repeat(monkey
     assert case["max_bead_error_angstrom"] == 0.125 and not case["exchange_counts_match"]
     assert case["kinetic_cv_max_rel_diff"] == 0 and case["max_logged_kinetic_cv_error_ev"] == 1.
     assert case["max_logged_potential_error_ev"] == 1.25
+    assert case["max_bead_momentum_error"] == .25
+    assert [s["max_bead_momentum_error"] for s in case["pool"]["samples"]] == [.25, 0.]
     assert case["pool"]["samples"][0]["exchanges"][0] == [2, 1]
     assert case["pool"]["samples"][1]["exchange_counts_match"]
 
@@ -103,15 +106,50 @@ def test_reject_invalid_benchmarks_before_loading_a_model(monkeypatch, capsys, o
     assert message in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("fault", ["cadence", "shape", "nonfinite"])
+def test_all_layouts_must_return_the_requested_beads_and_frames(monkeypatch, fault):
+    import torch
+    from ase.build import molecule
+    from support.pimd_helpers import HarmonicTrap
+    from turbomace import pimd
+    from turbomace.multi_gpu import MultiGPU
+
+    # Agreement between the two paths is insufficient if both omit the same work.
+    models = [HarmonicTrap(.5), HarmonicTrap(.5)]
+    devices = ["cuda:0", "cuda:1"]
+    for device, model in zip(devices, models):
+        model.device = device
+    monkeypatch.setattr(bench, "_sync_all", lambda devices: None)
+    monkeypatch.setattr(bench, "usable_boxes", lambda *a: [molecule("H2O")])
+    monkeypatch.setattr(torch.cuda, "max_memory_allocated", lambda d: 21)
+    monkeypatch.setattr(torch.cuda, "reset_peak_memory_stats", lambda d: None)
+    original = pimd.pimd
+
+    def run(*args, **kwargs):
+        results = original(*args, **kwargs)
+        for r in results:
+            if fault == "cadence":
+                r.log = r.log[-1:]
+            elif fault == "shape":
+                r.beads = r.beads[:1]
+            else:
+                r.bead_momenta[0, 1, 1] = np.nan
+        return results
+
+    monkeypatch.setattr(pimd, "pimd", run)
+    with pytest.raises(RuntimeError, match="PIMD"):
+        bench.run_case(HarmonicTrap(.5), MultiGPU(models), devices, 1, 5, 1, 6, 2, 2, 1., split_beads=True)
+
+
 def test_incomplete_or_nonfinite_run_cannot_supply_a_time():
     result = _result(0, 2, 0)
     with pytest.raises(RuntimeError, match="incomplete PIMD"):
-        bench._check_run([result], 2, 2, 0)
+        bench._check_run([result], 2, 2, 0, (5, 3, 3), 1)
     with pytest.raises(RuntimeError, match="exchange counts"):
-        bench._check_run([result, _result(1, 2, 0)], 2, 2, 2)
+        bench._check_run([result, _result(1, 2, 0)], 2, 2, 2, (5, 3, 3), 1)
     result.beads[0, 1, 2] = np.nan
     with pytest.raises(RuntimeError, match="non-finite"):
-        bench._check_run([result], 1, 2, 0)
+        bench._check_run([result], 1, 2, 0, (5, 3, 3), 1)
 
 
 def test_only_compare_matching_frames_with_defined_kinetic_differences():

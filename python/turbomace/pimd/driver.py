@@ -268,7 +268,10 @@ class PIMDStats:
 
     ``host_syncs`` counts the driver's synchronisations (skin and non-finite checks, chunk ends, centroid copies for a
     host-side bias), ``chunks`` the speculative chunks, ``replays`` those undone and ``replayed_steps`` the steps
-    taken again. Stage times sync the device at every stage, so they profile a run but slow it."""
+    taken again. ``step_graph_captures`` and ``step_graph_replays`` count successful CUDA half-step
+    recordings and launches, including speculative work. ``step_graph_setup_s`` is host time inside the
+    capture calls, already included in propagation. Stage times sync the device at every stage, so they
+    profile a run but slow it."""
 
     steps: int = 0
     rebuilds: int = 0
@@ -281,6 +284,9 @@ class PIMDStats:
     replayed_steps: int = 0
     times: dict = field(default_factory=lambda: {k: 0.0 for k in
                                                  ("forces", "neighbours", "propagation", "bias", "io", "total")})
+    step_graph_captures: int = 0
+    step_graph_replays: int = 0
+    step_graph_setup_s: float = 0.0
 
 
 def _validate(beads, steps, timestep, log_interval, trajectory_interval, checkpoint_interval, keep, init, seed,
@@ -1028,11 +1034,12 @@ class _StepGraphs:
     cells): they are part of the key, and the warm-up before a capture restores them, since it runs the step on
     copies of the arguments only. ``TM_PIMD_GRAPH=0`` runs everything directly (A/B)."""
 
-    def __init__(self, device):
+    def __init__(self, device, stats=None):
         import os
 
         import torch
 
+        self.stats = stats
         self.enabled = (device.type == "cuda" and not torch.version.hip
                         and not os.environ.get("TM_PIMD_GRAPH", "").strip().startswith("0"))
         self.entries = {}
@@ -1054,9 +1061,16 @@ class _StepGraphs:
         entry = self.entries.get(name)
         if entry is not None and entry[0] == key:
             entry[1].replay()
+            if self.stats is not None:
+                self.stats.step_graph_replays += 1
             return
-        fn(*tensors)  # this step runs directly; the graph serves the next ones
+        fn(*tensors)  # this step runs directly, the graph serves the next ones
+        if self.stats is not None:
+            start = time.perf_counter()
         self.entries[name] = (key, self._capture(name, fn, tensors, extra))
+        if self.stats is not None:
+            self.stats.step_graph_setup_s += time.perf_counter() - start
+            self.stats.step_graph_captures += 1
 
     def _capture(self, name, fn, tensors, extra=()):
         import torch
@@ -1155,7 +1169,7 @@ class _Run:
         self.frame_steps = {i: [] for i in self.all_ids}
         self.seedtag = seed_tag(config.seed)
         self.n_t = torch.zeros((), dtype=torch.int64, device=state.device)  # steps completed, on the device
-        self.graphs = _StepGraphs(state.device)
+        self.graphs = _StepGraphs(state.device, stats)
         self.kmax = _sync_interval("hip" if getattr(tm, "is_hip", False) else state.device.type)
         self.chunks_ok = (self.kmax > 1 and skin > 0
                           and (bias is None or (bias.on_device and bias.chunk_safe)))

@@ -213,6 +213,11 @@
   continuation of the integration. Combine adjacent local PILE half-steps
   in OBABO with `combine_thermostat=True` for sparse output (#1071).
 
+- Profile CUDA PIMD half-step recording and replay separately from
+  speculative chunk retries. Compare bead coordinates, persistent modes
+  and joined local PILE updates with `turbomace bench pimd --schedule`
+  (#1071, #67).
+
 - Share the bead force calculations of a ring or exchange group across
   CUDA devices with `MultiGPU.pimd(..., split_beads=True)`. Keep a
   single checkpoint and exchange history on the first device (#1070).

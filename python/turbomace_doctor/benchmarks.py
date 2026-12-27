@@ -77,6 +77,7 @@ BENCHMARKS: Dict[str, Benchmark] = {
     "phonon-displacements": Benchmark("bench.phonon_displacements", SPEED, "time full, symmetry-reduced or grouped displacements for phonons and molecular vibrations"),
     "pimd": Benchmark("bench.pimd", SPEED, "path-integral MD: step time, its stages, throughput and memory",
                       (("--multi-gpu", "bench.pimd_multi_gpu", "walkers on one GPU against a MultiGPU pool"),
+                       ("--schedule", "bench.pimd_schedule", "balanced comparison of bead, mode and joined PILE steps"),
                        ("--products", "bench.pimd_products", "walker batching and normal-mode rounding checks"),
                        ("--dispersion", "bench.pimd_dispersion", "share of a PIMD step spent in D3/D4"))),
     "pimd-ipi": Benchmark("bench.pimd_ipi", SPEED, "i-PI with independent or batched sockets against turbomace.pimd", needs="i-PI"),

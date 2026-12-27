@@ -69,6 +69,23 @@ def engine_device_bytes(model):
     return int(sum(rep.get(k, 0) for k in _ENGINE_DEVICE_KEYS))
 
 
+def check_pimd_run(results, walkers, count, shape, interval):
+    """Require the full workload even when two paths happen to omit the same frames."""
+    ids = [r.structure_id for r in results]
+    bad = [r.structure_id for r in results if r.failed or r.steps != count]
+    if ids != list(range(walkers)) or bad:
+        raise RuntimeError(f"incomplete PIMD batch at step {count}, got IDs {ids}, failed walkers {bad}")
+    # PIMD always includes the last step, even off the regular logging grid.
+    expected = [*range(0, count, interval), count]
+    for r in results:
+        if not np.array_equal(r.log["step"], expected):
+            raise RuntimeError(f"incomplete log for PIMD walker {r.structure_id}")
+        if r.beads.shape != shape or r.bead_momenta.shape != shape:
+            raise RuntimeError(f"unexpected bead shape for PIMD walker {r.structure_id}, expected {shape}")
+        if not all(np.isfinite(x).all() for x in (r.beads, r.bead_momenta, r.log["kinetic_cv"], r.log["potential"])):
+            raise RuntimeError(f"non-finite PIMD samples for walker {r.structure_id}")
+
+
 def run_case(model, n_mol, beads, steps, device, plumed, warmup, skin=0.5, repeat=3, used0=None, log_stress=False,
              profile_engine=False, log_interval=1 << 30, walkers=1, mode_state=False, combine_thermostat=False):
     """Wall time per step (best of ``repeat`` runs without ``return_stats``, whose per-stage syncs would slow the
@@ -85,7 +102,7 @@ def run_case(model, n_mol, beads, steps, device, plumed, warmup, skin=0.5, repea
     if plumed and (walkers != 1 or mode_state):
         raise ValueError("the PLUMED timing uses one walker in bead coordinates")
 
-    def check(runs, expected, count, stage):
+    def check_md(runs, expected, count, stage):
         if len(runs) != count:
             raise RuntimeError(f"{stage} returned {len(runs)} of {count} walkers")
         for i, run in enumerate(runs):
@@ -93,6 +110,7 @@ def run_case(model, n_mol, beads, steps, device, plumed, warmup, skin=0.5, repea
                 raise RuntimeError(f"{stage} walker {i} stopped at step {run.steps} of {expected}")
 
     box = water_box(n_mol)
+    shape = (beads, len(box), 3)
     boxes = [box] * walkers
     tmp = tempfile.TemporaryDirectory() if plumed else None
 
@@ -109,7 +127,8 @@ def run_case(model, n_mol, beads, steps, device, plumed, warmup, skin=0.5, repea
               combine_thermostat=combine_thermostat)
     if device.startswith("cuda"):
         torch.cuda.reset_peak_memory_stats(device)
-    check(pimd(boxes, model, steps=warmup, bias=bias(), **kw), warmup, walkers, "PIMD warm-up")
+    warm = pimd(boxes, model, steps=warmup, bias=bias(), **kw)
+    check_pimd_run(warm, walkers, warmup, shape, log_interval)
     walls = []
     for _ in range(repeat):
         _sync(device)
@@ -117,7 +136,7 @@ def run_case(model, n_mol, beads, steps, device, plumed, warmup, skin=0.5, repea
         runs = pimd(boxes, model, steps=steps, bias=bias(), **kw)
         _sync(device)
         walls.append(time.perf_counter() - t0)
-        check(runs, steps, walkers, "timed PIMD")
+        check_pimd_run(runs, walkers, steps, shape, log_interval)
     wall = min(walls)
     peak = torch.cuda.max_memory_allocated(device) if device.startswith("cuda") else None  # torch's allocator only
     engine_bytes = engine_device_bytes(model)
@@ -132,7 +151,7 @@ def run_case(model, n_mol, beads, steps, device, plumed, warmup, skin=0.5, repea
         model.engine.set_profiling(True)
     try:
         diagnostics, stats = pimd(boxes, model, steps=steps, return_stats=True, bias=bias(), **kw)
-        check(diagnostics, steps, walkers, "PIMD diagnostics")
+        check_pimd_run(diagnostics, walkers, steps, shape, log_interval)
         if profile_engine:
             engine_profile = model.engine.profile()
     finally:
@@ -141,7 +160,7 @@ def run_case(model, n_mol, beads, steps, device, plumed, warmup, skin=0.5, repea
             model.engine.reset_profile()
     classical_md = MD(model, ensemble=NVT(Langevin(friction=0.01)), timestep=0.25, log_interval=steps)
     reps = boxes * beads
-    check(classical_md.run(reps, steps=warmup), warmup, len(reps), "MD warm-up")
+    check_md(classical_md.run(reps, steps=warmup), warmup, len(reps), "MD warm-up")
     classical = []
     for _ in range(repeat):
         _sync(device)
@@ -149,7 +168,7 @@ def run_case(model, n_mol, beads, steps, device, plumed, warmup, skin=0.5, repea
         runs = classical_md.run(reps, steps=steps)
         _sync(device)
         classical.append(time.perf_counter() - t0)
-        check(runs, steps, len(reps), "timed MD")
+        check_md(runs, steps, len(reps), "timed MD")
     if tmp is not None:
         tmp.cleanup()
     n_bead_atoms = walkers * beads * len(box)
@@ -165,6 +184,8 @@ def run_case(model, n_mol, beads, steps, device, plumed, warmup, skin=0.5, repea
             "engine_device_bytes": engine_bytes, "device_used_since_start_bytes": used,
             "process_peak_rss_bytes": rss, "engine_profile": engine_profile,
             "rebuilds": stats.rebuilds, "force_batches": stats.force_batches,
+            "step_graph_captures": stats.step_graph_captures, "step_graph_replays": stats.step_graph_replays,
+            "step_graph_setup_s": stats.step_graph_setup_s,
             "host_syncs": getattr(stats, "host_syncs", None),
             "stage_ms_per_step": {k: 1e3 * v / max(1, stats.steps) for k, v in stats.times.items()}}
 
@@ -175,6 +196,10 @@ def main(argv=None):
         from bench.pimd_water import main as compare_water
 
         return compare_water(argv[1:])
+    if argv[:1] == ["schedule"]:
+        from bench.pimd_schedule import main as compare_schedule
+
+        return compare_schedule(argv[1:])
     if argv[:1] == ["products"]:
         from bench.pimd_products import main as products
 
@@ -184,7 +209,7 @@ def main(argv=None):
 
         return compare_contraction(argv[1:])
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0],
-                                epilog="Use 'water' for timesteps, 'products' for mode products or 'contraction' for D3.")
+                                epilog="Use 'water' for timesteps, 'products' for transforms, 'schedule' for OBABO or 'contraction' for D3.")
     p.add_argument("--model", required=True)
     p.add_argument("--device", default="cuda")
     p.add_argument("--precision", default="fp32", choices=["fp32", "fp64"])
