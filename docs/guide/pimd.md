@@ -674,6 +674,11 @@ before and at an exchange. Run it with
 The worker launches four local ranks. It passed with PLUMED 2.10.2, Open MPI
 5.0.7 and mpi4py 4.1.2 on Linux.
 
+To compare restart and checkpoint costs, use the
+[shared OPES benchmark](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/README.md#shared-opes-histories-on-mpi-ranks).
+The [two- and four-rank CPU results](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/shared-opes-cpu-2026-12-27.md)
+check each walker and the shared kernels against an uninterrupted run.
+
 ### Resume a shared history
 
 Give each rank its own checkpoint directory and all ranks the same absolute paths
