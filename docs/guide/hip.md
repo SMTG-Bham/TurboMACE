@@ -44,6 +44,22 @@ wave size, build, runtime, extension hash and test outcomes in
 The validator lists skipped cases and rejects unexplained skips. Check the
 reasons against the hardware and optional features available in that run.
 
+The `fp64_comparisons` section records the CPU and HIP values at the largest
+absolute discrepancy in energy, force and stress for each synthetic model
+and head. Both engines evaluate the same graph. The units are eV per
+system, eV/Å and eV/Å³ respectively. Each `scaled` error divides that
+absolute discrepancy by the larger of one and the largest absolute CPU
+component. All three must be at most 1e-9. `radial_bytes` gives each
+engine’s radial methods and storage. Grid sizes can differ even when
+both engines use double coefficients.
+
+For [the MI210 stress regression](https://github.com/SMTG-Bham/TurboMACE/issues/456),
+compare the `nonlinear` rows in `exact` and `spline`. Keep the whole
+directory, including `pytest.xml`, when a test fails. A complete run
+currently records 27 comparisons in each mode. Run the validator
+without pytest-xdist so pytest writes its suite properties. The validator
+rejects missing or duplicate comparisons.
+
 In addition to the model comparisons, all four combinations of fp32, fp64,
 exact and spline must pass the workspace tests. These alternate two engines
 using block and wave senders. They exercise empty rows, degrees 31–33 and

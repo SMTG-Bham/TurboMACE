@@ -70,6 +70,14 @@ def test_second_validation_cannot_replace_an_active_attempt(tmp_path, monkeypatc
 
 def write_test_results(path, last="passed", *, dispersion=False):
     suite = ET.Element("testsuite")
+    props = ET.SubElement(suite, "properties")
+    cases = [("nonlinear", None), ("test", "a"), ("test", "b")]
+    ET.SubElement(props, "property", name="turbomace.hip.fp64.cases", value=json.dumps(cases))
+    for radial in ("exact", "spline"):
+        for variant, head in cases:
+            row = dict(variant=variant, head=head, limit=1e-9,
+                       errors={k: {"scaled": 1e-10} for k in ("energy", "forces", "stress")})
+            ET.SubElement(props, "property", name=f"turbomace.hip.fp64.{radial}", value=json.dumps(row))
     for mode in ("exact-fp32", "exact-fp64", "spline-fp32", "spline-fp64"):
         ET.SubElement(suite, "testcase", classname="tests.backends.hip.test_hip_runtime",
                       name=f"test_subgroup_workspace_lifetime[{mode}]")
@@ -386,3 +394,33 @@ def test_combined_suites_bind_the_compiler_and_test_both_devices(tmp_path, monke
         assert record["status"] == "failed" and "HIPRTC library changed" in record["report_error"]
     else:
         assert record["status"] == "passed"
+
+
+@pytest.mark.parametrize("change", ["pass", "missing_head", "repeat", "stress", "no_list", "bad_json"])
+def test_fp64_comparisons_survive_junit_and_must_pass(tmp_path, change):
+    xml = tmp_path / "pytest.xml"
+    write_test_results(xml)
+    tree = ET.parse(xml)
+    props = tree.getroot().find("properties")
+    prop = props[-1]
+    if change == "missing_head":
+        props.remove(prop)
+    elif change == "repeat":
+        ET.SubElement(props, "property", **prop.attrib)
+    elif change == "stress":
+        row = json.loads(prop.get("value"))
+        row["errors"]["stress"]["scaled"] = 1.1e-9
+        prop.set("value", json.dumps(row))
+    elif change == "no_list":
+        props.remove(props[0])
+    elif change == "bad_json":
+        prop.set("value", "{")
+    tree.write(xml)
+    result = qualification_results(xml, 0)
+    assert result["exit_code"] == int(change != "pass")
+    assert ("report_error" in result) == (change != "pass")
+    if change == "pass":
+        for rows in result["fp64_comparisons"].values():
+            assert [row["head"] for row in rows] == [None, "a", "b"]
+    if change == "stress":
+        assert result["fp64_comparisons"]["spline"][-1]["errors"]["stress"]["scaled"] == 1.1e-9

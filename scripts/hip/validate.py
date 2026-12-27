@@ -72,6 +72,37 @@ def suite_cases(suites):
     return cases
 
 
+def fp64_results(report):
+    """Collect CPU comparisons even when a hardware test failed part way through the model matrix."""
+    rows = {"exact": [], "spline": []}
+    cases = None
+    for prop in report.iter("property"):
+        key = prop.get("name", "")
+        if not key.startswith("turbomace.hip.fp64."):
+            continue
+        mode = key.removeprefix("turbomace.hip.fp64.")
+        data = json.loads(prop.get("value", ""))
+        if mode == "cases":
+            if cases is not None:
+                raise ValueError("duplicate fp64 model list")
+            cases = data
+        else:
+            rows[mode].append(data)
+    if not cases or ["nonlinear", None] not in cases:
+        raise ValueError("missing fp64 model list or nonlinear control")
+    expected = {tuple(case) for case in cases}
+    complete = len(expected) == len(cases)
+    for values in rows.values():
+        seen = {(item["variant"], item["head"]) for item in values}
+        if len(values) != len(expected) or seen != expected:
+            complete = False
+        for item in values:
+            errors = item["errors"]
+            if item["limit"] != 1e-9 or any(not 0 <= errors[k]["scaled"] <= 1e-9 for k in ("energy", "forces", "stress")):
+                complete = False
+    return rows, complete
+
+
 def qualification_results(path: Path, pytest_status: int, *, polar=False, dispersion=False, suites=()) -> dict:
     """Read pytest's JUnit results. Every variant in both radial modes must pass in both precisions."""
     counts = dict(passed=0, skipped=0, failure=0, error=0)
@@ -111,8 +142,15 @@ def qualification_results(path: Path, pytest_status: int, *, polar=False, disper
             required[name] = outcome if required[name] == "missing" else "duplicate"
     complete = (all(outcome == "passed" for outcome in required.values())
                 and not counts["failure"] and not counts["error"] and all(s["reason"] for s in skips))
-    return {"counts": counts, "required_cases": required, "skipped_cases": skips,
-            "exit_code": pytest_status or int(not complete)}
+    result = {"counts": counts, "required_cases": required, "skipped_cases": skips}
+    try:
+        result["fp64_comparisons"], comparisons_ok = fp64_results(report)
+        if not comparisons_ok:
+            result["report_error"] = "Incomplete, duplicate or out-of-tolerance fp64 comparisons"
+    except (KeyError, TypeError, ValueError) as exc:
+        result["report_error"] = f"Invalid fp64 comparisons: {exc}"
+    result["exit_code"] = pytest_status or int(not complete or "report_error" in result)
+    return result
 
 
 def write_record(path, record):
