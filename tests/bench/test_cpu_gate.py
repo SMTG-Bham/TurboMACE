@@ -156,6 +156,85 @@ def test_aggregate_uses_the_median_round_and_keeps_the_first_rounds_accuracy():
     assert "stdout_tail" not in out
 
 
+@pytest.mark.parametrize("field", [
+    "fixture_sha256", "program_sha256", "model_source", "cpu_extension_sha256", "extension_sha256",
+    "cpu_isa", "engine_threads", "atoms", "systems", "edges_at_cutoff",
+])
+@pytest.mark.parametrize("round_index", [0, 2])
+def test_gate_preserves_the_identity_of_every_worker(field, round_index):
+    rows = [worker_row(t) for t in (1., 1.001, 1.002)]
+    # The middle round supplies the timing. Neither the validated round
+    # nor the last one can use a different input or CPU kernel.
+    changed = rows[round_index]
+    if field in changed:
+        changed[field] += 1
+    elif field in changed["provenance"]:
+        changed["provenance"][field] = {"v": 2} if field == "model_source" else "other"
+    else:
+        runtime = changed["provenance"]["runtime"]
+        runtime[field] = {"cpu_isa": "v4", "engine_threads": 8}.get(field, "other")
+
+    out = cpu_gate.aggregate_rounds(rows)
+    assert out["status"] == "error" and "round" in out["error"]
+    base = report(CASE, [1.] * 3)
+    candidate = report(CASE, [1.] * 3)
+    candidate["results"][0].update(out)
+    assert suite.compare_reports(base, candidate, require_controlled=True)["status"] == "incomparable"
+
+
+@pytest.mark.parametrize("change", ["accuracy", "repeat", "missing", "median", "missing_module"])
+def test_gate_rejects_invalid_rounds_with_success_status(change):
+    rows = [worker_row(t) for t in (1., 1.001, 1.002)]
+    later = rows[-1]
+    if change == "accuracy":
+        later["accuracy"]["passed"] = False
+    elif change == "repeat":
+        later["accuracy"]["repeat_bitwise_equal"] = False
+    elif change == "missing":
+        del later["accuracy"]
+    elif change == "median":
+        later["timing"]["median_seconds"] = float("nan")
+    else:
+        del later["provenance"]["runtime"]["cpu_extension_sha256"]
+    out = cpu_gate.aggregate_rounds(rows)
+    assert out["status"] == "error" and "round 3" in out["error"]
+    json.dumps(out, allow_nan=False)
+
+
+def test_gate_accepts_different_core_numbers_and_retains_full_validation():
+    rows = [worker_row(t) for t in (1., 1.001, 1.002)]
+    for index, row in enumerate(rows):
+        row["provenance"]["runtime"]["cpu_affinity"] = list(range(index, index + 16))
+        row["accuracy"]["oracle"] = "full" if not index else "repeat"
+        row["accuracy"]["repeat_bitwise_equal"] = True
+    out = cpu_gate.aggregate_rounds(rows)
+    assert out["status"] == "success" and out["accuracy"] == rows[0]["accuracy"]
+    assert out["timing"]["median_seconds"] == 1.001
+    assert verdict([1.] * 3, [1.] * 3)["status"] == "pass"
+    assert suite.compare_reports(report(CASE, [1.] * 3, sha="original"),
+                                 report(CASE, [1.] * 3, sha="optimized"))["status"] == "pass"
+
+
+@pytest.mark.parametrize("field", ["extension_sha256", "cpu_extension_sha256"])
+def test_same_build_requires_the_active_binary_in_each_case(field):
+    base, other = report(CASE, [1.] * 3), report(CASE, [1.] * 3)
+    # Replacing only the dispatch target can keep the base module identical.
+    other["results"][0]["provenance"]["runtime"][field] = "changed"
+    comparison = suite.compare_reports(base, other)
+    assert comparison["status"] == "pass"
+    assert not cpu_gate.summarise(comparison, base, other, .03)["same_build"]
+
+
+def test_changed_round_is_an_error_in_the_report(tmp_path):
+    rows = [worker_row(t) for t in (1., 1.001, 1.002)]
+    rows[0]["provenance"]["fixture_sha256"] = "validated-on-another-fixture"
+    builds = {"cand": {suite.case_id(CASE): rows}}
+    result = cpu_gate.build_report("cand", tmp_path, "one", [CASE], builds, 3, "start")
+    failed, = result["results"]
+    assert result["status"] == "fail" and failed["status"] == "error"
+    assert "fixture" in failed["error"] and "timing" not in failed
+
+
 def test_aggregate_keeps_the_first_rounds_profile():
     rows = [worker_row(0.9), worker_row(1.5), worker_row(1.0)]
     rows[0]["profile"] = {"calls": 3, "wall_ms": 1.0}

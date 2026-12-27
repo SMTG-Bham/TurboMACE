@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 from copy import deepcopy
 import json
+import math
 from pathlib import Path
 import re
 import shlex
@@ -39,6 +40,37 @@ def _median_row_index(medians):
     return sorted(range(len(medians)), key=lambda i: medians[i])[(len(medians) - 1) // 2]
 
 
+def _binary(row):
+    """Identify both the base module and the module selected by the CPU dispatcher."""
+    runtime = row.get("provenance", {}).get("runtime", {})
+    return runtime.get("extension_sha256"), runtime.get("cpu_extension_sha256")
+
+
+def _round_problem(first, row):
+    accuracy = row.get("accuracy")
+    if not isinstance(accuracy, dict) or accuracy.get("passed") is not True:
+        return "accuracy validation missing or failed"
+    if accuracy.get("repeat_bitwise_equal", True) is not True:
+        return "bitwise repeat failed"
+    timing = row.get("timing")
+    median = timing.get("median_seconds") if isinstance(timing, dict) else None
+    if type(median) not in (int, float) or not math.isfinite(median) or median <= 0:
+        return "invalid median timing"
+    if problem := suite._provenance_problem(row):
+        return problem
+    if not all(_binary(row)):
+        return "missing CPU binary identity"
+    # The suite allows the extension to change between builds. Each build
+    # must use its own round 1 binaries for the whole comparison.
+    if _binary(first) != _binary(row):
+        return "CPU binary changed since round 1"
+    if any(row.get(k) != first.get(k) for k in ("atoms", "systems", "edges_at_cutoff")):
+        return "workload size changed since round 1"
+    if suite._comparable_provenance(row) != suite._comparable_provenance(first):
+        return "model, fixture or runtime settings changed since round 1"
+    return None
+
+
 def aggregate_rounds(rows):
     """One bench.suite result row from the worker rows of the successive rounds of one case and build.
 
@@ -49,6 +81,9 @@ def aggregate_rounds(rows):
     for row in rows:
         if row.get("status") != "success":
             return {key: value for key, value in row.items() if key not in ("stdout_tail", "stderr_tail") or row.get("error")}
+    for number, row in enumerate(rows, 1):
+        if problem := _round_problem(rows[0], row):
+            return {"status": "error", "error": f"round {number}: {problem}"}
     medians = [row["timing"]["median_seconds"] for row in rows]
     out = deepcopy(rows[_median_row_index(medians)])
     out["accuracy"] = deepcopy(rows[0]["accuracy"])
@@ -189,9 +224,11 @@ def format_table(rows, markdown=False):
 
 def summarise(comparison, base, cand, threshold):
     """gate.json: the verdict, the cases that cannot be gated on, and whether the two builds are the same binary."""
-    def hashes(report):
-        return sorted({row.get("provenance", {}).get("runtime", {}).get("extension_sha256") for row in report["results"]} - {None})
-    same_build = hashes(base) == hashes(cand) and bool(hashes(base))
+    def binaries(report):
+        return {row["case_id"]: _binary(row) for row in report["results"]}
+
+    modules = binaries(base)
+    same_build = bool(modules) and modules == binaries(cand) and all(all(pair) for pair in modules.values())
     spread = set(comparison.get("noisy_cases", []))
     # the same binary twice must agree within the threshold: a case that does not is too noisy to gate on. Between
     # different builds the evidence for that is the spread of the rounds.
