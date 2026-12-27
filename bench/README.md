@@ -668,11 +668,6 @@ python -m bench.pimd contraction --model model.tmace --device cuda --steps 8000 
 python -m bench.pimd contraction --summarize water-intervals.json --reference 4
 ```
 
-All cases use the same log and trajectory strides. The total step count
-must be divisible by every requested interval. The report includes
-paired walker differences in the two energy estimates and each RDF bin.
-Use `--molecules` for smaller workflow checks.
-
 With `--resume`, repeat the same command after an interruption. The first
 run saves the equilibrated box and replaces the JSON after each completed
 case. An interrupted case starts from the saved box. Completed cases keep
@@ -683,6 +678,11 @@ edited report stops the run. Use a fresh output file for a new study.
 Without `--resume`, the command runs all cases again. Older reports can
 still be read with `--summarize`. They lack the starting box needed to
 resume. The separate `--fixed-paths` screen has no case checkpoints.
+
+All cases use the same log and trajectory strides. The total step count
+must be divisible by every requested interval. The report includes
+paired walker differences in the two energy estimates and each RDF bin.
+Use `--molecules` for smaller workflow checks.
 
 For equal work across batches, compare `--beads 32 --walkers 1 --molecules 64`
 with `--beads 32 --walkers 64 --molecules 1`. The latter uses independent
