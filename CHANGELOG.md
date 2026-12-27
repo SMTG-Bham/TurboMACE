@@ -9,6 +9,11 @@
 
 - CUDA host spline layout comparisons now separate profiling from timing, check deterministic results and device allocations in each process, and report a 3% timing comparison with an unchanged fp64 control (#972).
 
+- Variable-cell relaxation computes all nine log-strain gradient entries
+  with one adjoint block exponential per system. The basis calculation
+  remains available for individual directions. The operation order changes
+  at floating-point precision (#1248).
+
 - Compare the current SM100 NVT schedule with explicit 0.64 Å and 1 Å
   choices in `bench.md_schedule`. Record the actual skin and check both
   trajectory pairs in every round (#1025).

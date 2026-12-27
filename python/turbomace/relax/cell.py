@@ -12,7 +12,9 @@ pressure ``p`` the enthalpy ``H = E + p V`` adds ``p V F^-T`` (``dV/dF = V F^-T`
 through ``F = expm(L)`` needs the Frechet derivative ``D(L)[E]`` of the matrix exponential in each
 direction ``E_kl``, ``dH/dL_kl = <dH/dF, D(L)[E_kl]>``; it is read off the block identity
 ``expm([[L, E], [0, L]]) = [[expm(L), D(L)[E]], [0, expm(L)]]`` (Higham, *Functions of Matrices*,
-SIAM 2008, Thm. 3.6 / Sec. 10.6). For the atoms, ``dE/ds = -f F`` with ``f`` the Cartesian forces.
+SIAM 2008, Thm. 3.6 / Sec. 10.6). Under the Frobenius pairing, the adjoint of ``D(L)`` is
+``D(L^T)``, so a single block gives all nine entries of ``dH/dL = D(L^T)[dH/dF]``. For the atoms,
+``dE/ds = -f F`` with ``f`` the Cartesian forces.
 
 The optimisers see the cell through ``X = c L`` with ``c`` the number of atoms of the system, so
 the cell rows carry forces ``-dH/dL / c`` that are comparable in size to atomic forces (the same
@@ -86,5 +88,13 @@ def cell_gradient(log_f: torch.Tensor, f_def: torch.Tensor, dE_dstrain: torch.Te
     if pressure:
         w = w + pressure * volume.view(-1, 1, 1) * torch.eye(3, dtype=w.dtype, device=w.device)
     d_f = w @ inv33(f_def).transpose(-1, -2)               # dH/dF
-    basis = frechet_basis(log_f)                            # [S, 9, 3, 3]
-    return (basis * d_f[:, None]).sum((-2, -1)).view(-1, 3, 3)
+    # Each power contributes a sum of L^i E L^j. Moving both factors across the inner product
+    # transposes L on both sides, leaving d_f and the result in their original orientations.
+    # Bound the load's row sums by one to retain the Taylor input range even for extensive virials.
+    scale = d_f.abs().sum(-1, keepdim=True).amax(-2, keepdim=True).clamp(1.0, torch.finfo(d_f.dtype).max)
+    lt = log_f.transpose(-1, -2)
+    block = log_f.new_zeros((log_f.shape[0], 6, 6))
+    block[:, :3, :3] = lt
+    block[:, 3:, 3:] = lt
+    block[:, :3, 3:] = d_f / scale
+    return expm(block)[:, :3, 3:] * scale
