@@ -209,6 +209,26 @@ from 4.08 × 10⁻⁸ to 6.65 × 10⁻⁸ eV/Å³ for the original edge order,
 crossing the 5 × 10⁻⁸ limit. With the permuted edges both passed.
 Keep the module digest and compiler features with the comparison.
 
+Add `--weight-control` for two extra CPU models per head. Both run the
+exact radial method with fp64 arithmetic. The first uses the exported
+parameters. The second rounds each fp64 parameter tensor through fp32
+except the final energy operation's tensors, including the atomic offsets.
+The source program, operation attributes and saved arrays stay unchanged.
+This comparison needs enough host memory for the two additional models.
+
+Check `fp64_vs_oracle`, `rounded_vs_oracle` and `rounded_vs_fp64`.
+The first two use the same absolute fp32 limits as the original graph
+comparison. They measure how much of a discrepancy can arise from storing
+the parameters alone in lower precision. The last compares the two fp64
+calculations directly. This experiment omits fp32 intermediate values,
+reductions and any difference in native fp32 planning or dispatch.
+
+For example, on the native CPU build the rounded-parameter calculation
+passed all 48 structure comparisons across 36 saved graphs. Its maximum
+absolute stress error was 1.29 × 10⁻⁸ eV/Å³ on OMAT-0 medium. The ordinary
+fp32 calculation missed the stress limit for rutile in both orders and
+batch sizes. Keep the original fp32 results for device qualification.
+
 ## Check an experimental MACE-POLAR model
 
 Set `TM_HIP_POLAR=1` before loading a [MACE-POLAR export](polar.md). The six polar

@@ -108,3 +108,57 @@ def test_replay_rejects_incomplete_or_unmatched_evidence(tmp_path, replay, saved
         bad = dict(arrays)
         bad[name] = arrays[name] + change
         reject(rows[0], "graph", q.save_arrays(tmp_path, name, bad), reason)
+
+
+
+def test_weight_control_uses_fp64_original_and_preserves_energy_offsets(tmp_path, replay, saved, monkeypatch):
+    from turbomace import Program, neighbors
+
+    source = tmp_path / "cpu-control.json"
+    source.write_text(json.dumps(saved))
+    output = tmp_path / "weight-control.json"
+    monkeypatch.setattr(neighbors, "build_graph", lambda *args: pytest.fail("unexpected neighbour rebuild"))
+    baseline = replay.replay(source)
+    assert "weight_control" not in baseline["heads"][0]
+    assert replay.main([str(source), "--output", str(output), "--weight-control"]) == 0
+    result = json.loads(output.read_text())
+    assert result["limits"] == replay.qualification.LIMITS["fp32", "exact"]
+    assert result["source_status"] == baseline["source_status"]
+    head = result["heads"][0]
+    control = head["weight_control"]
+    assert control["changed_values"] > 0 and control["peak_cast_shift"] > 0
+    assert head["program_sha256"] == replay.qualification.sha256(tmp_path / "head-0.tmace")
+    p = Program.load(str(CHECKPOINT))
+    rounded, meta = replay.rounded_parameters(p)
+    assert meta == control
+    e0, = [op.params["e0"] for op in p.ops if op.op == "energy"]
+    assert control["preserved"] == [e0]
+    np.testing.assert_array_equal(rounded.tensors[e0], p.tensors[e0])
+    assert sum(np.count_nonzero(x != rounded.tensors[k]) for k, x in p.tensors.items()) == meta["changed_values"]
+    for k, x in p.tensors.items():
+        if k != e0 and x.dtype == np.float64:
+            np.testing.assert_array_equal(rounded.tensors[k], x.astype(np.float32).astype(np.float64))
+    for row, old in zip(head["graphs"], baseline["heads"][0]["graphs"], strict=True):
+        assert row["graph_sha256"] == old["graph_sha256"]
+        for case, previous in zip(row["cases"], old["cases"], strict=True):
+            assert all(case[k] == v for k, v in previous.items())
+            assert max(case["fp64_vs_oracle"].values()) < 1e-11
+            assert case["fp64_over_limit"] == []
+            assert case["rounded_vs_oracle"] == pytest.approx(case["rounded_vs_fp64"], abs=1e-11)
+            assert ("S" in case["rounded_vs_oracle"]) == (case["name"] == "crystal")
+            assert case["rounded_over_limit"] == [k for k, v in case["rounded_vs_oracle"].items()
+                                                  if v > result["limits"][k]]
+
+
+def test_weight_control_refuses_missing_or_overflowing_parameters(replay):
+    from dataclasses import replace
+    from turbomace import Program
+
+    p = Program.load(str(CHECKPOINT))
+    tensors = {name: x.astype(np.float32) if x.dtype == np.float64 else x for name, x in p.tensors.items()}
+    with pytest.raises(ValueError, match="fp64 parameters"):
+        replay.rounded_parameters(replace(p, tensors=tensors))
+    first = next(x for o in p.ops if o.op != "energy" for x in o.params.values() if p.tensors[x].dtype == np.float64)
+    tensors[first] = np.full_like(p.tensors[first], 1e300)
+    with pytest.raises(ValueError, match="nonfinite parameter"):
+        replay.rounded_parameters(replace(p, tensors=tensors))

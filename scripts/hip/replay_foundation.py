@@ -6,6 +6,7 @@ qualify_foundation.py. This comparison cannot certify an accelerator.
 """
 
 import argparse
+from dataclasses import replace
 import json
 from pathlib import Path
 
@@ -64,15 +65,52 @@ def checked_graph(arrays, group, model, n_edges):
     return graph
 
 
-def compare_group(directory, model, row, group, oracle, backend, arrays):
+def rounded_parameters(program):
+    """Cast non-offset parameter tensors through fp32, leaving metadata and the source export intact."""
+    offsets = {key for op in program.ops if op.op == "energy" for key in op.params.values()}
+    names = {key for op in program.ops for key in op.params.values()} - offsets
+    tensors = dict(program.tensors)
+    changed, count, peak = 0, 0, 0.
+    for name in sorted(names):
+        x = tensors[name]
+        if x.dtype != np.float64:
+            continue
+        with np.errstate(over="ignore"):
+            rounded = x.astype(np.float32).astype(np.float64)
+        if not np.isfinite(rounded).all():
+            raise ValueError(f"nonfinite parameter after fp32 rounding: {name}")
+        tensors[name] = rounded
+        count += 1
+        changed += int(np.count_nonzero(x != rounded))
+        peak = max(peak, float(np.max(np.abs(x - rounded), initial=0.)))
+    if not count:
+        raise ValueError("expected fp64 parameters for the weight control")
+    return replace(program, tensors=tensors), dict(tensors=count, changed_values=changed,
+                                                  peak_cast_shift=peak, preserved=sorted(offsets))
+
+
+def repeated_outputs(model, graph, row):
+    first = {k: v.copy() for k, v in model.compute_graph(graph, node_energy=True).items()}
+    repeat = model.compute_graph(graph, node_energy=True)
+    if (set(first) != set(repeat) or set(first) != set(row["identical_repeat"])
+            or not all(val is True for val in row["identical_repeat"].values())
+            or not all(np.array_equal(v, repeat[k]) for k, v in first.items())):
+        raise ValueError(f"missing or non-repeating graph outputs for {row['group']}")
+    return first
+
+
+def batch_result(values):
+    """Restore the oracle's one-system batch dimension for a direct comparison."""
+    return {k: np.asarray(v)[None] if k in ("energy", "stress") else v for k, v in values.items()}
+
+
+def compare_group(directory, model, row, group, oracle, backend, arrays, controls):
     graph = checked_graph(arrays, group, model, row["n_edges"])
     recorded = qualification.load_arrays(directory, row["outputs"])
-    cpu = {k: v.copy() for k, v in model.compute_graph(graph, node_energy=True).items()}
-    repeat = model.compute_graph(graph, node_energy=True)
-    if (set(cpu) != set(recorded) or set(cpu) != set(row["identical_repeat"])
-            or not all(val is True for val in row["identical_repeat"].values())
-            or not all(np.array_equal(v, repeat[k]) for k, v in cpu.items())):
-        raise ValueError(f"missing or non-repeating graph outputs for {row['group']}")
+    cpu = repeated_outputs(model, graph, row)
+    if set(cpu) != set(recorded):
+        raise ValueError(f"missing or unexpected recorded arrays for {row['group']}")
+    limits = qualification.LIMITS["fp32", "exact"]
     comparisons = []
     for data, replay, reported in zip(qualification.graph_cases(group, recorded),
                                       qualification.graph_cases(group, cpu), row["cases"], strict=True):
@@ -85,19 +123,26 @@ def compare_group(directory, model, row, group, oracle, backend, arrays):
                 or any(not np.isclose(v, reported["errors"][k], rtol=1e-10, atol=1e-14) for k, v in original.items())):
             raise ValueError(f"recorded errors disagree with the arrays for {name}")
         current = qualification.absolute_errors(reference, observed, len(atoms), periodic, "CPU")
-        # Restore the oracle's one-system batch dimension for the direct comparison.
-        batch = {k: np.asarray(v)[None] if k in ("energy", "stress") else v for k, v in saved.items()}
-        delta = qualification.absolute_errors(batch, observed, len(atoms), periodic, "CPU")
-        limits = qualification.LIMITS["fp32", "exact"]
+        delta = qualification.absolute_errors(batch_result(saved), observed, len(atoms), periodic, "CPU")
         comparisons.append(dict(name=name, recorded_vs_oracle=original, cpu_vs_oracle=current,
                                 cpu_vs_recorded=delta,
                                 recorded_over_limit=[k for k, v in original.items() if v > limits[k]],
                                 cpu_over_limit=[k for k, v in current.items() if v > limits[k]]))
+    if controls:
+        original_cases, rounded_cases = (qualification.graph_cases(group, repeated_outputs(m, graph, row))
+                                         for m in controls)
+        for case, (_, atoms, base), (_, _, test) in zip(comparisons, original_cases, rounded_cases, strict=True):
+            periodic = bool(atoms.pbc.all())
+            for label, values in (("fp64", base), ("rounded", test)):
+                errors = qualification.absolute_errors(oracle[case["name"]], values, len(atoms), periodic, "CPU")
+                case[label + "_vs_oracle"] = errors
+                case[label + "_over_limit"] = [k for k, v in errors.items() if v > limits[k]]
+            case["rounded_vs_fp64"] = qualification.absolute_errors(batch_result(base), test, len(atoms), periodic, "CPU")
     return dict(group=row["group"], order=row["order"], n_edges=graph.sender.size, graph_sha256=row["graph"]["sha256"],
                 identical=all(np.array_equal(cpu[k], v) for k, v in recorded.items()), cases=comparisons)
 
 
-def replay_head(directory, model, cases, oracle, rows, backend):
+def replay_head(directory, model, cases, oracle, rows, backend, controls):
     groups = [[name] for name in cases] + [list(cases)[:3]]
     if len(rows) != 2 * len(groups):
         raise ValueError("expected two orders for each single graph and the batch")
@@ -115,11 +160,11 @@ def replay_head(directory, model, cases, oracle, rows, backend):
                 for key in ("sender", "receiver", "shifts"):
                     if not np.array_equal(original[key][perm], arrays[key]):
                         raise ValueError(f"incorrect edge permutation for {names}")
-            results.append(compare_group(directory, model, row, group, oracle, backend, arrays))
+            results.append(compare_group(directory, model, row, group, oracle, backend, arrays, controls))
     return results
 
 
-def replay(report_path, program_dir=None):
+def replay(report_path, program_dir=None, *, weight_control=False):
     from turbomace import Program, _isa, load
 
     report = json.loads(report_path.read_text(encoding="utf-8"))
@@ -144,19 +189,28 @@ def replay(report_path, program_dir=None):
                   cpu_extension_sha256=qualification.sha256(_isa.cpu.__file__),
                   cpu_compile_features=getattr(_isa.cpu, "cpu_compile_features", None),
                   units=qualification.UNITS, limits=limits, heads=[])
-    for i, (program, mode) in enumerate(zip(report["programs"], modes)):
+    for i, (program, mode) in enumerate(zip(report["programs"], modes, strict=True)):
         path = (program_dir or directory) / f"head-{i}.tmace"
         if qualification.sha256(path) != program["sha256"]:
             raise ValueError(f"program SHA256 mismatch for {path.name}")
         if mode["limits"] != limits or set(program["oracle"]) != set(cases):
             raise ValueError("expected the original fp32 limits and all oracle cases")
         oracle = {name: qualification.load_arrays(directory, record) for name, record in program["oracle"].items()}
-        model = load(Program.load(str(path)), device="cpu", precision="fp32", radial="exact",
-                     elements=report["coverage"]["elements"])
+        subject = Program.load(str(path))
+        options = dict(device="cpu", radial="exact", elements=report["coverage"]["elements"])
+        model = load(subject, precision="fp32", **options)
         qualification.check_engine(model, None, "fp32")
-        graphs = replay_head(directory, model, cases, oracle, mode["fixed_graphs"], backend)
-        qualification.check_radial_path(model, {"radial": "exact"})
-        result["heads"].append(dict(head=program["head"], program_sha256=program["sha256"], graphs=graphs))
+        head = dict(head=program["head"], program_sha256=program["sha256"])
+        controls = []
+        if weight_control:
+            rounded, head["weight_control"] = rounded_parameters(subject)
+            controls = [load(source, precision="fp64", **options) for source in (subject, rounded)]
+            for control in controls:
+                qualification.check_engine(control, None, "fp64")
+        head["graphs"] = replay_head(directory, model, cases, oracle, mode["fixed_graphs"], backend, controls)
+        for engine in (model, *controls):
+            qualification.check_radial_path(engine, {"radial": "exact"})
+        result["heads"].append(head)
     return result
 
 
@@ -164,11 +218,13 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("report", type=Path, help="qualification.json or cpu-control.json from --diagnostics")
     parser.add_argument("--program-dir", type=Path, help="directory of matching head-N.tmace files (default: beside report)")
+    parser.add_argument("--weight-control", action="store_true",
+                        help="also run fp64 before and after rounding non-offset parameters through fp32")
     parser.add_argument("--output", type=Path, required=True, help="new JSON file of per-graph differences")
     args = parser.parse_args(argv)
     if args.output.exists():
         parser.error(f"output already exists: {args.output}")
-    result = replay(args.report, args.program_dir)
+    result = replay(args.report, args.program_dir, weight_control=args.weight_control)
     with args.output.open("x", encoding="utf-8") as out:
         json.dump(result, out, allow_nan=False, indent=2)
         out.write("\n")
@@ -182,7 +238,13 @@ def main(argv=None):
         current = sum(bool(case["cpu_over_limit"]) for case in cases)
         print(f"  Over the oracle limits, counting each order and batch separately: "
               f"recorded {recorded}/{len(cases)}, CPU {current}/{len(cases)}.")
-        for label in ("recorded_vs_oracle", "cpu_vs_oracle", "cpu_vs_recorded"):
+        labels = ["recorded_vs_oracle", "cpu_vs_oracle", "cpu_vs_recorded"]
+        if args.weight_control:
+            labels.extend(["fp64_vs_oracle", "rounded_vs_oracle", "rounded_vs_fp64"])
+            for name in ("fp64", "rounded"):
+                misses = sum(bool(case[name + "_over_limit"]) for case in cases)
+                print(f"  {name} over fp32 limits: {misses}/{len(cases)}")
+        for label in labels:
             errors = [case[label] for case in cases]
             maxima = {k: max(e[k] for e in errors if k in e) for k in result["limits"] if any(k in e for e in errors)}
             print(f"  {label}: " + ", ".join(f"{k} {v:.4g} {result['units'][k]}" for k, v in maxima.items()))
