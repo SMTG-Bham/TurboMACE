@@ -314,6 +314,10 @@
   estimated harmonic Verlet limits before and after redistributing mass by
   element stiffness (#1101).
 
+- Keep classical crystal trajectories on request and check labelled
+  displacements against periodic site assignments in both integration
+  stages with `HarmonicCrystal.site_distances` (#535).
+
 - Use the same sampling grid for the classical and quantum parts of crystal
   free energies. Keep off-grid final steps in the log only. Reject PIGLET
   before recording the run configuration for either crystal driver (#535).

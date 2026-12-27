@@ -37,6 +37,42 @@ The result also holds the parts of the total: `harmonic`, `anharmonic` and `quan
 
 Before sampling, check whether the relaxed structure still belongs to the intended phase. The [benzene I and II reference checks](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/benzene-references-2026-12-26.md) show how a change of potential can alter the space group or produce an unstable mode even at a small residual force.
 
+## Check whether atoms stay on their sites
+
+In a [benzene II check](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/benzene-references-2026-12-26.md#localisation-near-the-soft-mode-of-ii)
+one molecule exchanged 12 sites while the final structure and energy
+still matched the reference. For a pilot run, set
+`save_classical_trajectory=True` in the `crystal_free_energy` call above
+and use a new `run_dir`. This keeps the classical centroid frames every
+`sample_interval` steps. The quantum stage already saves its centroids.
+Check every walker, including equilibration, at each volume.
+
+```python
+import numpy as np
+
+for stage, walkers in [("classical", result.classical_results),
+                       ("quantum", result.quantum.results)]:
+    for walker in walkers:
+        d = reference.site_distances(walker.trajectory)
+        moved = (d.sites != np.arange(len(reference.atoms))).sum(axis=1)
+        print(stage, walker.structure_id, d.labelled.max(), d.matched.max(),
+              walker.trajectory_steps[moved > 0])
+```
+
+Use continuous, unwrapped coordinates in the reference cell. Each frame
+is shifted by its mass-weighted translation. `labelled` is the distance
+from each atom to its original site in Å. `matched` uses periodic images
+and a minimum-cost one-to-one assignment between sites of the same
+element and mass. `sites` records the assigned reference indices.
+
+Inspect sustained changes of assignment and large labelled displacements,
+especially when matching makes the residual small. A large displacement
+can also come from diffusion through a cell boundary. Poor matches even
+after reassignment can indicate a change of phase. Inspect the structures
+and repeat with more frequent frames before interpreting the integral.
+Events between saved frames and bead excursions around a centroid can
+go undetected. This analysis leaves the free energies unchanged.
+
 ## Isotropic Gibbs free energy from a volume grid
 
 The Gibbs free energy adds the pressure–volume term and lets the volume fluctuate. `crystal_gibbs_free_energy` runs the fixed-volume calculation at each volume of a grid and integrates over volume. Scale one cell isotropically to each volume, then relax the internal coordinates at fixed cell. Here `volume-grid.extxyz` contains the relaxed cells in increasing volume order, all with the same atoms in the same order. This continues the first example.

@@ -18,6 +18,35 @@ from .state import resolve_pbc
 from .statistics import mean_and_error, pooled_mean
 
 
+@dataclass
+class CrystalSiteDistances:
+    """Per-atom distances in Å after removing the mass-weighted translation of each frame.
+
+    `labelled` measures continuous displacement from the original site.
+    `matched` is the minimum-image distance to the assigned site. `sites`
+    gives the zero-based reference index assigned to each atom, preserving
+    element and mass. All arrays have shape `(..., n)`.
+    """
+
+    labelled: np.ndarray
+    matched: np.ndarray
+    sites: np.ndarray
+
+
+def _site_distances(positions, reference, cell):
+    """Squared minimum-image distances. Bound the working arrays used to enumerate periodic images."""
+    from ase.geometry import find_mic
+
+    n = len(reference)
+    batch = max(1, 4096 // n)
+    cost = np.empty((n, n))
+    for i in range(0, n, batch):
+        vectors = positions[i:i + batch, None] - reference[None]
+        _, lengths = find_mic(vectors.reshape(-1, 3), cell)
+        cost[i:i + batch] = lengths.reshape(-1, n)**2
+    return cost
+
+
 class HarmonicCrystal:
     """A harmonic reference about relaxed sites in one fully periodic simulation cell.
 
@@ -61,6 +90,54 @@ class HarmonicCrystal:
     def from_vibrations(cls, result):
         """Construct from an all-atom `turbomace.vibrations.Vibrations` result for the same supercell."""
         return cls(result.atoms, result.to_ase().get_hessian_2d(), result.energy)
+
+    def site_distances(self, positions):
+        """Compare labelled displacements with a periodic one-to-one assignment of equivalent sites.
+
+        Pass continuous, unwrapped coordinates in Å with shape `(..., n, 3)`,
+        in the same order and cell as the reference. Each frame is translated
+        to the reference centre of mass. For each element and mass, minimise
+        the sum of squared minimum-image distances, preferring the identity
+        on ties. A different assignment is a reason to inspect the trajectory.
+        The test does not determine the phase or change any free energy.
+
+        Returns a :class:`CrystalSiteDistances`. Matching needs quadratic space
+        in the largest group and can take cubic time for a displaced frame.
+        """
+        from ase.geometry import minkowski_reduce
+        from scipy.optimize import linear_sum_assignment
+
+        coords = np.asarray(positions, dtype=float)
+        atoms = self.atoms
+        if not coords.size or coords.shape[-2:] != (len(atoms), 3) or not np.isfinite(coords).all():
+            raise ValueError("expected finite unwrapped positions of shape (..., n, 3)")
+        masses = atoms.get_masses()
+        delta = coords.reshape(-1, len(atoms), 3) - atoms.positions
+        delta -= np.average(delta, axis=1, weights=masses)[:, None]
+        labelled = np.linalg.norm(delta, axis=-1)
+        matched = labelled.copy()
+        sites = np.broadcast_to(np.arange(len(atoms)), labelled.shape).copy()
+        cell, _ = minkowski_reduce(atoms.cell)
+        shortest = np.linalg.norm(cell, axis=1).min()
+        groups = {}
+        for i, key in enumerate(zip(atoms.numbers, masses)):
+            groups.setdefault(key, []).append(i)
+        for group in groups.values():
+            reference = atoms.positions[group]
+            # Inside half the nearest separation every atom is closest to
+            # its own site, including periodic images of the same site.
+            distances = _site_distances(reference, reference, cell)
+            np.fill_diagonal(distances, shortest**2)
+            radius = .5 * np.sqrt(distances.min(axis=1))
+            for frame in np.flatnonzero((labelled[:, group] >= radius).any(axis=1)):
+                cost = _site_distances(reference + delta[frame, group], reference, cell)
+                rows, cols = linear_sum_assignment(cost)
+                if np.isclose(cost[rows, cols].sum(), np.trace(cost), rtol=1e-14, atol=0.):
+                    cols = rows
+                matched[frame, group] = np.sqrt(cost[rows, cols])
+                sites[frame, group] = np.asarray(group)[cols]
+        shape = coords.shape[:-1]
+        return CrystalSiteDistances(labelled.reshape(shape), matched.reshape(shape), sites.reshape(shape))
 
     def classical_free_energy(self, temperature):
         """Classical reference in eV for one labelled crystal basin, including free translation in the cell."""
@@ -129,7 +206,8 @@ class CrystalFreeEnergy:
 
 def crystal_free_energy(reference, model, beads, temperature=300.0, *, points=4, mass_points=6, replicas=1,
                         steps=20000, discard=1000.0, sample_interval=10, timestep=0.5, seed=0, run_dir=None,
-                        checkpoint_interval=0, max_atoms=None, thermostat=None):
+                        checkpoint_interval=0, max_atoms=None, thermostat=None,
+                        save_classical_trajectory=False):
     """Classical harmonic reference + classical anharmonic TI + quantum mass TI at a fixed cell.
 
     `reference` is a HarmonicCrystal for this model and relaxed geometry. Each quadrature node and replica
@@ -139,6 +217,10 @@ def crystal_free_energy(reference, model, beads, temperature=300.0, *, points=4,
     noise streams and resume under `run_dir`. Both estimates use multiples of `sample_interval` at times
     of at least `discard`. An extra final log row between samples is excluded. Times are in fs.
     The default thermostat is PILE-L.
+
+    Set `save_classical_trajectory=True` to keep the classical centroid frames every
+    `sample_interval` steps as well as the quantum trajectories. Use
+    :meth:`HarmonicCrystal.site_distances` on these frames to check the site labels.
 
     The result describes one labelled, localized crystal basin in the supplied cell. Symmetry, permutation and
     disorder multiplicities depend on the chosen physical phase. Converge timestep, quadrature orders, bead
@@ -165,11 +247,16 @@ def crystal_free_energy(reference, model, beads, temperature=300.0, *, points=4,
     mix = _HarmonicMix(reference, np.repeat(lam, replicas))
     options = dict(steps=steps, timestep=timestep, thermostat=bath, max_atoms=max_atoms,
                    checkpoint_interval=checkpoint_interval)
-    stage = _stages(run_dir, "crystal_free_energy", dict(atoms=atoms, mix=mix.describe(), beads=beads,
-                    mass_points=mass_points, replicas=replicas, temperature=temperature, cadence=cadence,
-                    seed=seed, **options))
+    if not isinstance(save_classical_trajectory, (bool, np.bool_)):
+        raise TypeError("save_classical_trajectory must be a boolean")
+    record = dict(atoms=atoms, mix=mix.describe(), beads=beads, mass_points=mass_points, replicas=replicas,
+                  temperature=temperature, cadence=cadence, seed=seed, **options)
+    if save_classical_trajectory:
+        record["save_classical_trajectory"] = True
+    stage = _stages(run_dir, "crystal_free_energy", record)
     results = pimd([atoms.copy() for _ in mix.lambdas], model, beads=1, temperature=temperature, seed=seed,
-                   bias=mix, log_interval=cadence, checkpoint_dir=stage("classical"), **options)
+                   bias=mix, log_interval=cadence, trajectory_interval=cadence if save_classical_trajectory else 0,
+                   checkpoint_dir=stage("classical"), **options)
     integrand, errors = [], []
     for i, node in enumerate(lam):
         series = []
