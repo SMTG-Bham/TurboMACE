@@ -3,10 +3,11 @@
 Use a CUDA fp64 model and periodic diamond reference accepted by QuarticNVE.
 All timed paths start from the same full-force equilibration. The held-out
 velocity sample, sampling interval and limits are fixed across replicas.
+Use --cpu-response to compare two independent force derivatives with
+the harmonic approximation at a specified cell size before GPU work.
 """
 
 import argparse
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -17,8 +18,8 @@ import torch
 from ase import units
 from ase.build import bulk
 
-from bench.suite import _peak_rss_bytes
-from turbomace import load
+from bench.suite import _file_hash, _peak_rss_bytes, _runtime_metadata, _source_metadata
+from turbomace import _core, load
 from turbomace.md import MD, NVE, QuarticNVE
 from turbomace.neighbors import build_graph
 
@@ -40,6 +41,47 @@ def _force_evaluator(model, reference):
         return model.compute_graph(graph, forces=True, virial=False)
 
     return evaluate
+
+
+def _response(model, reference, repeat, seed):
+    """Check the FFT harmonic part against independent off-origin and extended displacements on CPU."""
+    from turbomace.md import _quartic as fit
+
+    x = reference.get_positions()
+    if x.shape != (8 * repeat**3, 3):
+        raise ValueError("reference does not match the diamond repeat")
+    full = fit.force_evaluator(model, reference)
+    harmonic = fit.harmonic(x, full, repeat, on_host=True)
+    rng = np.random.default_rng(seed)
+    local = np.zeros_like(x)
+    local[-1] = rng.normal(size=3)
+    collective = rng.normal(size=x.shape)
+    collective -= collective.mean(0)
+
+    def check(u):
+        u /= np.linalg.norm(u, axis=1).max()
+        h = 1.e-4
+        plus = full(x + h * u)["forces"].copy()
+        fd = (plus - full(x - h * u)["forces"]) / (2 * h)
+        response = (harmonic(torch.from_numpy(u)) - harmonic.zero).numpy()
+        norm = np.linalg.norm(fd)
+        if not 0 < norm < np.inf or not np.isfinite(response).all():
+            raise ValueError("invalid reference or FFT response")
+        error = response - fd
+        return dict(relative_l2=float(np.linalg.norm(error) / norm),
+                    max_abs_eV_A2=float(np.abs(error).max()))
+
+    checks = dict(last_site=check(local), collective=check(collective))
+    # This finite-amplitude residual includes physical anharmonicity. Only the two derivatives test the FFT.
+    probe = rng.normal(0., .035, x.shape)
+    diff = full(x + probe)["forces"] - harmonic(torch.from_numpy(probe)).numpy()
+    if not np.isfinite(diff).all():
+        raise ValueError("non-finite force residual")
+    limit = 1.e-5
+    return dict(checks=checks, relative_l2_limit=limit, displacement_A=1.e-4,
+                failed=[key for key, row in checks.items() if not row["relative_l2"] < limit],
+                probe_std_A=.035, harmonic_residual_rms_eV_A=float(np.sqrt(np.mean(diff**2))),
+                peak_displacement_A=full.peak, peak_rss_bytes=_peak_rss_bytes())
 
 
 def _initial(model, reference, temperature, seed):
@@ -189,24 +231,55 @@ def compare(model, args):
     return rows
 
 
-def main():
+def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--model", type=Path, required=True)
     p.add_argument("--element", choices=tuple(_LATTICE), required=True)
-    p.add_argument("--temperature", type=int, required=True)
+    p.add_argument("--temperature", type=int, help="initial target in K, required for dynamics")
     p.add_argument("--seed", type=int, required=True)
-    p.add_argument("--ps", type=int, default=48)
-    args = p.parse_args()
-    if args.temperature <= 0 or args.ps < 1 or args.seed < 0:
-        p.error("temperature and ps must be positive and seed non-negative")
-    model = load(str(args.model), device="cuda", precision="fp64")
-    rows = compare(model, args)
-    print(json.dumps(dict(results=rows, job=os.getenv("SLURM_JOB_ID"),
-                          element=args.element, repeat=8, temperature=args.temperature,
-                          seed=args.seed, ps=args.ps, model_sha256=hashlib.sha256(args.model.read_bytes()).hexdigest()),
-                     allow_nan=False))
-    if rows["quartic"]["failed"] or rows["reference"]["failed"]:
-        raise SystemExit("reference or quartic trajectory failed the NVE checks")
+    p.add_argument("--ps", type=int, help="duration in ps for dynamics (default 48)")
+    p.add_argument("--repeat", type=int, default=8, help="cubic ASE repeats along each axis (minimum 3)")
+    p.add_argument("--cpu-response", action="store_true", help="check only the harmonic force response on CPU")
+    p.add_argument("--output", type=Path, help="write the complete JSON report here as well as to stdout")
+    args = p.parse_args(argv)
+    if args.repeat < 3 or args.seed < 0:
+        p.error("need a repeat of at least 3 and a non-negative seed")
+    if args.cpu_response:
+        if args.temperature is not None or args.ps is not None:
+            p.error("temperature and ps do not apply to the CPU response check")
+    else:
+        args.ps = 48 if args.ps is None else args.ps
+        if args.temperature is None or args.temperature <= 0 or args.ps < 1:
+            p.error("temperature and ps must be positive")
+        if args.repeat != 8:
+            p.error("qualified QuarticNVE runs require --repeat 8")
+
+    device = "cpu" if args.cpu_response else "cuda"
+    radial = "exact" if args.cpu_response else "spline"
+    source = _source_metadata()
+    source["benchmark_sha256"] = _file_hash(Path(__file__))
+    digest = _file_hash(args.model)
+    model = load(str(args.model), device=device, precision="fp64", radial=radial)
+    report = dict(job=os.getenv("SLURM_JOB_ID"), element=args.element, repeat=args.repeat,
+                  atoms=8 * args.repeat**3, temperature=args.temperature, seed=args.seed, ps=args.ps,
+                  model_sha256=digest, source=source, runtime=_runtime_metadata(torch, _core, device),
+                  device=device, precision=model.precision, radial=model.radial)
+    if args.cpu_response:
+        unit = bulk(args.element, "diamond", a=_LATTICE[args.element], cubic=True)
+        rows = _response(model, unit * args.repeat, args.repeat, args.seed)
+        report.update(mode="cpu-response", results=rows)
+        failed = rows["failed"]
+    else:
+        rows = compare(model, args)
+        report.update(mode="qualified", results=rows, limits=_LIMITS)
+        failed = rows["quartic"]["failed"] or rows["reference"]["failed"]
+    data = json.dumps(report, allow_nan=False)
+    if args.output:
+        args.output.write_text(data + "\n")
+    print(data)
+    if failed:
+        message = "force response failed" if args.cpu_response else "reference or quartic trajectory failed the NVE checks"
+        raise SystemExit(message)
 
 
 if __name__ == "__main__":

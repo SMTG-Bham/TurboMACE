@@ -43,3 +43,54 @@ def test_mismatch_and_invalid_grid():
         _Samples(atoms, 3.)
     with pytest.raises(ValueError, match="incomplete"):
         _Samples(atoms, 2.).diagnostics([], 2., 128)
+
+
+@pytest.mark.parametrize("repeat", [3, 4])
+def test_harmonic_response_uses_all_cells_and_rejects_broken_periodicity(repeat):
+    from types import SimpleNamespace
+
+    from bench.quartic_validation import _response
+
+    reference = bulk("Si", "diamond", a=5.43, cubic=True) * repeat
+
+    class Potential:
+        r_max = 6.
+        defect = False
+
+        @staticmethod
+        def species_of(z):
+            return np.zeros_like(z, dtype=np.int32)
+
+        @staticmethod
+        def device_graph(host, *, repeated):
+            return SimpleNamespace(positions=None)
+
+        def compute_graph(self, graph, *, forces, virial):
+            u = (graph.positions - reference.positions).reshape(repeat, repeat, repeat, 24)
+            f = (np.roll(u, 1, 1) + np.roll(u, -1, 1) - 3 * u).reshape(-1, 3)
+            if self.defect:
+                f[-1] *= 2
+            f += np.array([.04, -.01, .02])
+            return {"forces": f}
+
+    model = Potential()
+    row = _response(model, reference, repeat, seed=17)
+    assert row["failed"] == []
+    assert row["harmonic_residual_rms_eV_A"] < 1.e-10
+    assert max(r["relative_l2"] for r in row["checks"].values()) < 1.e-9
+    model.defect = True
+    assert _response(model, reference, repeat, seed=17)["failed"] == ["last_site", "collective"]
+
+
+def test_response_cli_keeps_production_settings_separate(capsys):
+    from bench.quartic_validation import main
+
+    common = ["--model", "unused", "--element", "Si", "--seed", "6"]
+    for args, message in [(["--repeat", "2"], "at least 3"),
+                          (["--cpu-response", "--ps", "1"], "do not apply"),
+                          (["--cpu-response", "--temperature", "300"], "do not apply"),
+                          (["--temperature", "300", "--repeat", "4"], "require --repeat 8"),
+                          ([], "must be positive")]:
+        with pytest.raises(SystemExit) as exc:
+            main(common + args)
+        assert exc.value.code == 2 and message in capsys.readouterr().err
