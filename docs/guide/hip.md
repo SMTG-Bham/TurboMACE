@@ -182,6 +182,14 @@ Geometry is float64 and indices are int32. Increment the version when species, s
 
 Calls enqueue on the current PyTorch stream. Order external producers and consumers with events or `wait_stream`. Warm, untiled calls with cached topology and `check_geometry=False` can enqueue asynchronously. Graph preparation, feature checks and geometry checks may synchronize. Use `model.engine.check_geometry()` to check the last call. Serialize calls sharing a model.
 
+If a resident call raises a HIP synchronization error after submitting work,
+keep the caller stream and all borrowed tensors alive. For a transient error,
+wait for `model.engine.synchronize()` to succeed before releasing them or
+reusing the workspace. A partially submitted call can leave work on a newer
+stream than the last successfully recorded event. If halo setup fails during
+cleanup, also call `clear_halo()` after synchronization before reinstalling it.
+A lost device context requires a fresh process. Do not retry work on it.
+
 ## Try AMD dispersion
 
 Build with `TURBOMACE_HIP=ON` and `TURBOMACE_DISPERSION=ON`. The second

@@ -38,10 +38,11 @@ inline void unique_halo_rows(int32_t* begin, int32_t* end, int64_t lo, int64_t h
 }
 
 template <class Feature>
-HaloBuffers check_halo(int device, hipStream_t stream, int64_t owned, int64_t total,
+HaloBuffers check_halo(ResidentState& resident, hipStream_t stream, int64_t owned, int64_t total,
                        const std::vector<int64_t>& send_off, uintptr_t send_idx,
                        const std::vector<int64_t>& recv_off, uintptr_t recv_idx,
                        uintptr_t sendbuf, uintptr_t recvbuf, int64_t capacity) {
+  const int device = resident.device;
   const int64_t ns = halo_count(send_off), nr = halo_count(recv_off);
   if (send_off.size() != recv_off.size() || nr != total - owned)
     throw std::invalid_argument("HIP halo needs matching peer counts and exactly one receive row per ghost");
@@ -65,7 +66,7 @@ HaloBuffers check_halo(int device, hipStream_t stream, int64_t owned, int64_t to
     download(received, recv_idx);
     check_hip(hipStreamSynchronize(stream), "hipStreamSynchronize halo rows");
   } catch (...) {
-    (void)hipStreamSynchronize(stream);
+    resident.drain_before_release(stream);
     throw;
   }
   // One thread adds each returned gradient in a peer segment. A row
