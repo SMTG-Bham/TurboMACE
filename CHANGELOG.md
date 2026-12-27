@@ -51,6 +51,10 @@
 
 - Add opt-in HIP counts-only graphs and tile regeneration for resident inference and drivers. Include a stored-graph comparison and memory benchmark (#258).
 
+- Collect domain profiles on rank zero and flag missing or repeated ranks
+  with `turbomace bench domain --rank-summary`. Keep full precision when
+  logging small energy differences (#120).
+
 - Check all logged energies and summarise strong and weak GPU scaling
   with `turbomace bench domain --scaling`. Domain benchmarks now record
   the slowest rank, allocator peaks, process RSS, transport, model and
