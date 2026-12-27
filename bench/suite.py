@@ -478,6 +478,26 @@ def _accuracy(actual, expected, atoms, case, oracle):
             "units": {"energy_per_atom": "eV/atom", "forces": "eV/angstrom", "stress": "eV/angstrom^3"}}
 
 
+def _repeat_validation(actual, repeated):
+    """Large cases and later CPU rounds use repeatability as their only check."""
+    import numpy as np
+
+    equal = all(np.array_equal(actual[key], repeated[key]) for key in actual)
+    finite = all(bool(np.isfinite(value).all()) for value in actual.values())
+    return {"passed": finite and equal, "repeat_bitwise_equal": equal,
+            "oracle": "none (validate=repeat): finite outputs and a bitwise repeat only"}
+
+
+def _validated(row):
+    accuracy = row.get("accuracy")
+    if not isinstance(accuracy, dict) or accuracy.get("passed") is not True:
+        return False
+    case = row.get("case", {})
+    if case.get("validate") == "repeat" and case.get("scope") != "neighbors":
+        return accuracy.get("repeat_bitwise_equal") is True
+    return True
+
+
 class UnsupportedCase(Exception):
     """Requested backend or optional integration is unavailable."""
 
@@ -1229,10 +1249,8 @@ def _worker(case, *, hip_events=0):
     elif case.get("validate") == "repeat" or os.environ.get("TM_BENCH_VALIDATE") == "repeat":
         # No oracle (the gate's later rounds, and sizes at which the oracle cannot run): finite outputs, bitwise repeat
         actual = _result_arrays(run(), cells, pbcs)
-        accuracy = {"passed": all(bool(np.isfinite(value).all()) for value in actual.values()),
-                    "oracle": "none (validate=repeat): finite outputs and a bitwise repeat only"}
         repeated = _result_arrays(run(), cells, pbcs)
-        accuracy["repeat_bitwise_equal"] = all(np.array_equal(actual[key], repeated[key]) for key in actual)
+        accuracy = _repeat_validation(actual, repeated)
     else:
         actual = _result_arrays(run(), cells, pbcs)
         if mace_model is not None:
@@ -1269,7 +1287,7 @@ def _worker(case, *, hip_events=0):
                             "perf_counter_ns; each Metal call waits for its command buffer" if metal else
                             "perf_counter_ns; each HIP host call waits for device completion" if hip else "perf_counter_ns"})
     return {"status": "success" if accuracy["passed"] else "error",
-            "error": None if accuracy["passed"] else "accuracy tolerance exceeded",
+            "error": None if accuracy["passed"] else "accuracy or repeat validation failed",
             "atoms": sum(map(len, atoms)), "systems": len(atoms), "edges_at_cutoff": len(graph.sender),
             "timing": timing, "accuracy": accuracy, "memory": memory, "provenance": provenance,
             "spline_error": model.spline_error, "environment_check": environment_check, "profile": profile}
@@ -1483,12 +1501,52 @@ def _completion_problem(report, rows):
     return None
 
 
-def _round_medians(timing):
-    """The per-round medians of a report written by bench/cpu_gate.py (at least three), else None."""
-    values = timing.get("round_medians_seconds") if isinstance(timing, dict) else None
-    if (isinstance(values, list) and len(values) >= 3
-            and all(isinstance(v, (int, float)) and math.isfinite(v) and v > 0 for v in values)):
-        return values
+def _positive_times(values):
+    return (isinstance(values, list) and bool(values)
+            and all(type(v) in (int, float) and 0 < v <= sys.float_info.max for v in values))
+
+
+def _timing_problem(report, row):
+    """Check the raw measurements before applying either timing rule."""
+    timing, case = row.get("timing"), row.get("case", {})
+    if not isinstance(timing, dict) or not _positive_times([timing.get("median_seconds")]):
+        return "invalid median timing"
+    samples = timing.get("samples_seconds")
+    expected = case.get("samples")
+    if not _positive_times(samples) or (expected is not None and len(samples) != expected):
+        return "invalid or incomplete timing samples"
+    for field, setting in (("warmup_calls", "warmup"), ("iterations_per_sample", "iterations")):
+        if field in timing and setting in case and (type(timing[field]) is not int or timing[field] != case[setting]):
+            return f"timing disagrees with configured {setting}"
+    if "sample_elapsed_ns" in timing:
+        elapsed = timing["sample_elapsed_ns"]
+        iterations = timing.get("iterations_per_sample")
+        if (type(iterations) is not int or iterations < 1
+                or not _positive_times(elapsed) or len(elapsed) != len(samples)
+                or any(type(ns) is not int or not math.isclose(ns * 1e-9 / iterations, value, rel_tol=1e-12)
+                       for ns, value in zip(elapsed, samples))):
+            return "timing samples disagree with elapsed nanoseconds or iteration count"
+    if "round_medians_seconds" not in timing and "round_samples_seconds" not in timing:
+        if statistics.median(samples) != timing["median_seconds"]:
+            return "median timing disagrees with samples"
+        return None
+    medians = timing.get("round_medians_seconds")
+    if (not _positive_times(medians) or len(medians) < 3
+            or any(r.get("rounds", len(medians)) != len(medians) for r in (row, report))):
+        return "invalid or incomplete timing rounds"
+    if timing.get("median_seconds") != statistics.median(medians):
+        return "median timing disagrees with round medians"
+    if "round_samples_seconds" in timing:
+        groups = timing["round_samples_seconds"]
+        if not isinstance(groups, list) or len(groups) != len(medians):
+            return "incomplete round samples"
+        for i, (group, median) in enumerate(zip(groups, medians), 1):
+            if (not _positive_times(group) or len(group) != len(samples)
+                    or statistics.median(group) != median):
+                return f"invalid samples or inconsistent timing in round {i}"
+        # cpu_gate stores the lower middle round's samples for even round counts.
+        if samples != sorted(groups, key=statistics.median)[(len(groups) - 1) // 2]:
+            return "representative samples disagree with the selected round"
     return None
 
 
@@ -1556,12 +1614,14 @@ def compare_reports(baseline, candidate, threshold=0.03, require_controlled=Fals
             reason = "case missing from baseline or candidate"
         elif left.get("status") != "success" or right.get("status") != "success":
             reason = "case did not succeed in both runs"
-        elif not left.get("accuracy", {}).get("passed") or not right.get("accuracy", {}).get("passed"):
+        elif not _validated(left) or not _validated(right):
             reason = "accuracy validation missing or failed"
         elif left.get("case") != right.get("case"):
             reason = "case configuration changed"
         elif _provenance_problem(left) or _provenance_problem(right):
             reason = _provenance_problem(left) or _provenance_problem(right)
+        elif problem := _timing_problem(baseline, left) or _timing_problem(candidate, right):
+            reason = problem
         elif compare_cuda_quintic and (problem := cuda_spline_policy.problem(left, right, _accuracy_limits)):
             reason = problem
         elif compare_hip_sender and (not left.get("case", {}).get("device", "").startswith("hip") or
@@ -1637,34 +1697,30 @@ def compare_reports(baseline, candidate, threshold=0.03, require_controlled=Fals
                     row[key + "_peak_bytes"] = item["memory"]["hip_owned_device"]["peak_bytes"]
                     row[key + "_sender_list_bytes"] = item["memory"].get("hip_engine_memory_report", {}).get(
                         "sender_chunk_bytes", 0)
-            old = left.get("timing", {}).get("median_seconds", 0)
-            new = right.get("timing", {}).get("median_seconds", 0)
-            if not isinstance(old, (int, float)) or not isinstance(new, (int, float)) or not math.isfinite(old) or not math.isfinite(new) or min(old, new) <= 0:
-                row.update(status="incomparable", reason="invalid median timing")
-                incomparable = True
-            else:
-                change = new / old - 1
-                limit = old * (1 + threshold)
-                failed = new > limit and not math.isclose(new, limit, rel_tol=1e-12, abs_tol=0)
-                verdict = "regression" if failed else "pass"
-                old_rounds, new_rounds = _round_medians(left["timing"]), _round_medians(right["timing"])
-                if old_rounds and new_rounds and not strict:
-                    spreads = [(max(r) - min(r)) / statistics.median(r) for r in (old_rounds, new_rounds)]
-                    separated = min(new_rounds) > max(old_rounds)
-                    row.update(baseline_rounds=len(old_rounds), candidate_rounds=len(new_rounds),
-                               baseline_spread_fraction=spreads[0], candidate_spread_fraction=spreads[1],
-                               noisy=max(spreads) > threshold)
-                    if failed and not separated:
-                        verdict, failed = "inconclusive", False
-                        inconclusive = True
-                regression |= failed
-                warnings = _environment_warnings_of(left, right)
-                if warnings:
-                    row["environment_warnings"] = warnings
-                row.update(status=verdict, baseline_seconds=old,
-                           candidate_seconds=new, change_fraction=change,
-                           baseline_mad_seconds=left["timing"].get("mad_seconds"),
-                           candidate_mad_seconds=right["timing"].get("mad_seconds"))
+            old, new = left["timing"]["median_seconds"], right["timing"]["median_seconds"]
+            change = new / old - 1
+            limit = old * (1 + threshold)
+            failed = new > limit and not math.isclose(new, limit, rel_tol=1e-12, abs_tol=0)
+            verdict = "regression" if failed else "pass"
+            old_rounds = left["timing"].get("round_medians_seconds")
+            new_rounds = right["timing"].get("round_medians_seconds")
+            if old_rounds and new_rounds and not strict:
+                spreads = [(max(r) - min(r)) / statistics.median(r) for r in (old_rounds, new_rounds)]
+                separated = min(new_rounds) > max(old_rounds)
+                row.update(baseline_rounds=len(old_rounds), candidate_rounds=len(new_rounds),
+                           baseline_spread_fraction=spreads[0], candidate_spread_fraction=spreads[1],
+                           noisy=max(spreads) > threshold)
+                if failed and not separated:
+                    verdict, failed = "inconclusive", False
+                    inconclusive = True
+            regression |= failed
+            warnings = _environment_warnings_of(left, right)
+            if warnings:
+                row["environment_warnings"] = warnings
+            row.update(status=verdict, baseline_seconds=old,
+                       candidate_seconds=new, change_fraction=change,
+                       baseline_mad_seconds=left["timing"].get("mad_seconds"),
+                       candidate_mad_seconds=right["timing"].get("mad_seconds"))
         comparisons.append(row)
     if not comparisons:
         incomparable = True

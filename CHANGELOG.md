@@ -54,7 +54,10 @@
   an engine or a GPU dispersion context. Verify CPU import isolation and both
   LAMMPS libraries from a fresh Linux wheel installation (#204).
   Check each linked AMD image against its target and record the host symbol
-  versions in the HIP wheel artifact (#204, #205).
+  versions in the HIP wheel artifact (#204, #205). Keep the builder's
+  runtime search paths out of the image probes and check the shared
+  libraries with `inspect_hip_wheel.py --system-libraries`. Compare the
+  installed files with the selected wheel before testing (`check_hip_wheel.py --wheel`).
 
 - Add optional AMD small-row linear kernels and a benchmark comparing their timing and dispatch with hipBLAS. The separate HIP event profile now records GEMM shapes and bias launches (#212, #223).
 
@@ -205,6 +208,10 @@
   with `orientation="timed"` and optionally record the derivative block
   with `capture=True` on CUDA (#804).
 
+- Record every derivative sweep on the selected CUDA device. Release
+  readout feature blocks during `readout-stream --stream-only` and
+  compare time to a shared validation error with `--target-score` (#804).
+
 - Bound memory accounting for shared CUDA graph pools when training
   cycles through more shapes than fit in `GraphedSteps` (#802).
 
@@ -212,6 +219,11 @@
   PIMD evaluations with `mode_state=True`. Save the mode state for exact
   continuation of the integration. Combine adjacent local PILE half-steps
   in OBABO with `combine_thermostat=True` for sparse output (#1071).
+
+- Profile CUDA PIMD half-step recording and replay separately from
+  speculative chunk retries. Compare bead coordinates, persistent modes
+  and joined local PILE updates with `turbomace bench pimd --schedule`
+  (#1071, #67).
 
 - Share the bead force calculations of a ring or exchange group across
   CUDA devices with `MultiGPU.pimd(..., split_beads=True)`. Keep a
@@ -302,6 +314,10 @@
   estimated harmonic Verlet limits before and after redistributing mass by
   element stiffness (#1101).
 
+- Keep classical crystal trajectories on request and check labelled
+  displacements against periodic site assignments in both integration
+  stages with `HarmonicCrystal.site_distances` (#535).
+
 - Use the same sampling grid for the classical and quantum parts of crystal
   free energies. Keep off-grid final steps in the log only. Reject PIGLET
   before recording the run configuration for either crystal driver (#535).
@@ -386,6 +402,10 @@
 
 - `kinetic_isotope_effect` corrects the bootstrap errors for small replica counts. With one replica these
   errors are now `NaN`. The isotope ratios and free energies are unchanged (#1091).
+
+- Reduce CPU work and peak memory during export by probing independent
+  components of standard e3nn linear layers together. Existing `.tmace` files
+  and inference are unchanged (#202).
 
 - The `export` and `test` extras select PyTorch 2.3 through 2.15. The exporter explains how to convert a
   checkpoint if PyTorch lacks `torch.jit.load`. Loading a `.tmace` file is unchanged (#1088).
@@ -494,7 +514,9 @@
   exact graphs on CPU with `scripts/hip/replay_foundation.py`. Use
   `--weight-control` to isolate the effect of fp32 parameter storage (#202).
   The qualification runner can check every element individually and in
-  a batch with `--isolated-elements` in both exact modes.
+  a batch with `--isolated-elements` in both exact modes. Reuse a trusted
+  CPU control with `--cpu-reference` to move checkpoint loading, export
+  and MACE prediction off the GPU node.
 
 - The CPU refines coarse segments of fp64 Bessel spline tables by the same rule as CUDA, so the default tables of both
   agree more closely. With MACE-MP-0 medium the RMS error against `radial="exact"` falls from 1.5 × 10⁻⁹ to
@@ -2052,6 +2074,10 @@
   against finite differences of its own energy and loss, not only against the reference contraction (#798).
 - `centred_energy_mse(..., weights=1 / p)` handles batches drawn with unequal probabilities: a self-normalised
   weighted variance, exactly offset-invariant per batch and consistent for the training set's variance (#805).
+- Report the wave vector, band and signed energies for the largest phonon discrepancies. Split the time spent
+  on displacements and on band evaluation. Compare direct and interpolated spectra on the same mesh (#783).
+- Use the requested CUDA device for indexed benchmark timings and memory readings. Report the Bloch process
+  peak in MiB on macOS as well as Linux (#1211).
 - `turbomace bench phonon-bloch` gains `--structures srtio3-triclinic` (SrTiO3 without symmetry) and `--mesh M`; the
   baseline shows supercell phonons converging to the Bloch result only at 8 × 8 × 8 on that cell (#783).
 - The thermodynamic isotope estimator `isotope_fep(..., method="td")` is checked against i-PI's `isotope_zetatd` on a

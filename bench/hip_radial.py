@@ -91,7 +91,7 @@ def _measure(row):
     exact = case["radial"] == "exact"
     timing = row["timing"]
     stats = suite.timing_stats(timing["samples_seconds"], row["atoms"], row["systems"])
-    if stats["median_seconds"] != timing["median_seconds"] or len(timing["samples_seconds"]) != case["samples"]:
+    if stats["median_seconds"] != timing["median_seconds"]:
         raise ValueError("inconsistent whole-call timing samples")
     return dict(case_id=row["case_id"], tile_rows=report["tile_rows_active"],
                 wall_ms=1000 * stats["median_seconds"], atom_steps_per_second=stats["atoms_per_second"],
@@ -108,6 +108,8 @@ def summarize(report):
         raise ValueError("expected a complete, successful HIP benchmark manifest")
     pairs = {}
     for row in rows:
+        if problem := suite._timing_problem(report, row):
+            raise ValueError(problem)
         case = row["case"]
         key = suite._digest({k: v for k, v in case.items() if k not in ("name", "radial")})
         group = pairs.setdefault(key, {})

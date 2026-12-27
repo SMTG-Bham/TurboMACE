@@ -65,6 +65,7 @@ def test_selectors_and_shortcuts_resolve_to_the_right_driver():
     assert resolve("split-radial", args, ROOT) == ("bench.split_radial", args)
     assert resolve("md", ["--model", "m", "--sweep"], ROOT) == ("bench.sweep_md", ["--model", "m"])
     assert resolve("md", ["--model", "m"], ROOT) == ("bench.compare_md", ["--model", "m"])
+    assert resolve("pimd", ["--schedule", "--device", "cuda"], ROOT) == ("bench.pimd_schedule", ["--device", "cuda"])
     assert resolve("pimd", ["--products", "--device", "cpu"], ROOT) == ("bench.pimd_products", ["--device", "cpu"])
     assert resolve("pimd", ["--dispersion"], ROOT)[0] == "bench.pimd_dispersion"
     water = ["--piglet-xml", "fit.xml", "--output", "study.json"]

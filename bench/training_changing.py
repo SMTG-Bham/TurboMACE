@@ -56,12 +56,12 @@ def main(argv=None):
                 cell=[lat] * 3, pbc=True)
     dt = getattr(torch, a.dtype)
     cuda = a.device.startswith("cuda")
-    sync = torch.cuda.synchronize if cuda else (lambda: None)
+    sync = (lambda: torch.cuda.synchronize(a.device)) if cuda else (lambda: None)
     nets = {way: TrainableProgram(prog, contraction="reference" if way == "reference" else "projected").to(a.device, dt)
             for way in a.ways}
     opts = {way: torch.optim.Adam(net.parameters(), lr=1e-5, fused=cuda) for way, net in nets.items()}
     shift = OneShift(nets["one-shift"]) if "one-shift" in nets else None
-    out = dict(device=torch.cuda.get_device_name(0) if cuda else "cpu", torch=torch.__version__, dtype=a.dtype,
+    out = dict(device=torch.cuda.get_device_name(a.device) if cuda else "cpu", torch=torch.__version__, dtype=a.dtype,
                steps=a.steps, rows=[])
 
     def tensors(g):
@@ -104,8 +104,8 @@ def main(argv=None):
                 args = tensors(g)
                 sync(); t1 = time.perf_counter()
                 if cuda:
-                    torch.cuda.reset_peak_memory_stats()
-                    base = torch.cuda.memory_allocated()
+                    torch.cuda.reset_peak_memory_stats(a.device)
+                    base = torch.cuda.memory_allocated(a.device)
                 try:
                     step(way, args)
                     sync()
@@ -117,7 +117,7 @@ def main(argv=None):
                     times.append(t2 - t1)
                     copy_s.append(t1 - t0)
                     if cuda:
-                        peak = max(peak, (torch.cuda.max_memory_allocated() - base) / 2 ** 20)
+                        peak = max(peak, (torch.cuda.max_memory_allocated(a.device) - base) / 2 ** 20)
                 del args
             if cuda:
                 torch.cuda.empty_cache()

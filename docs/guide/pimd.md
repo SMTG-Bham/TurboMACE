@@ -302,6 +302,14 @@ and the next step's noise. Sparse output saves work. Writing every
 step can be slower. The same seed now gives a different trajectory,
 but changing the output interval or restarting preserves that path.
 
+Use `return_stats=True` for a separate diagnostic run. On CUDA,
+`step_graph_captures` counts recorded half-steps and `step_graph_replays`
+counts launches of those recordings, including speculative work.
+`step_graph_setup_s` measures host time spent recording the graphs and
+is already part of the propagation time. The `replays` counter refers
+to speculative chunks undone by the driver. Stage profiling synchronises
+the device, so measure complete trajectories with diagnostics off.
+
 ## Checkpoints and restarts
 
 Pass `checkpoint_dir="water-run"` and `checkpoint_interval=500` to save bead positions, momenta, force and thermostat state, logs and frames. Repeat the call with the same settings to resume. Increase `steps` to extend the run to a new **total** length. A checkpoint written with a different model, ensemble or seed raises `ValueError`. Each independent calculation needs its own checkpoint directory. `read_log(checkpoint_dir, structure_id)` and `read_trajectory(checkpoint_dir, structure_id)` read a walker's files from disk.

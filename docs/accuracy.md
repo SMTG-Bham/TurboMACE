@@ -603,6 +603,18 @@ The table gives the absolute limits of the trained short-range model parity test
 
 Two limits are wider: 4 × 10⁻⁹ eV/atom for the fp64 energy of MACE-OMAT-0 medium with splines, and 3 × 10⁻⁷ eV/Å³ for the fp32 stress on the CPU.
 
+To check a trusted local export against the original checkpoint, set `TM_OMAT_MODEL` to the MACE-OMAT-0 medium
+`.model` file or `TM_MACE_OFF_DIR` to a directory containing `MACE-OFF23_small.model` or `MACE-OFF23_medium.model`.
+The CPU selection runs the fp64 and fp32 spline paths and exact fp64 with a CPU mace-torch reference.
+Use `-m 'slow and cuda'` for the three CUDA paths and their CUDA reference. Without a matching file the cases skip.
+
+```bash
+python -m pytest -q -rs -m 'slow and not cuda' tests/parity/test_parity_mace_torch.py::test_real_models
+```
+
+Each comparison checks batch shapes before subtracting. The test compares stress only for fully periodic systems.
+The default log is `build/parity/errors.jsonl`. Keep `TM_PARITY_MEASURE` unset to enforce the limits.
+
 Synthetic exact-radial CPU qualification uses absolute limits of 10⁻¹⁰ eV/atom, 10⁻⁹ eV/Å and 10⁻¹⁰ eV/Å³. The shared fp32 contract for other test families uses 2 × 10⁻⁵, 2 × 10⁻⁴ and 2 × 10⁻⁵ respectively, with each limit scaled by the larger of one or the corresponding reference magnitude. The CUDA TF32 smoke test compares against fp32 with a relative error threshold of 10⁻². These are test limits, and actual errors depend on the checkpoint and structure. [Qualification tests](https://github.com/SMTG-Bham/TurboMACE/blob/452e07e1/tests/qualification/test_q1_parity.py) · [Shared tolerances](https://github.com/SMTG-Bham/TurboMACE/blob/452e07e1/tests/support/tolerances.py) · [CUDA tests](https://github.com/SMTG-Bham/TurboMACE/blob/452e07e1/tests/backends/cuda/test_cuda.py)
 
 - **Reference calculation.** Use `precision="fp64", radial="exact"` on CPU or CUDA to evaluate the radial network directly. Short-range models typically agree with mace-torch to floating-point rounding.

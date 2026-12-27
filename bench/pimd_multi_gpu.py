@@ -7,7 +7,7 @@ Every case runs ``W`` water walkers (``P`` beads each, liquid density, ``bench.p
 another seed per walker, keeping boxes whose walkers survive a warm-up) for the same number of steps, first all on
 the first GPU and then split over the pool's devices by bead-atom count. Each timing is the best of ``--repeat``
 runs after warming up the same walkers on each layout. Compare each pooled run with the fastest single-device run
-outside the timed section. Use the same structure IDs and noise streams. Check final beads, logged kinetic and
+outside the timed section. Use the same structure IDs and noise streams. Check bead positions and momenta, logged kinetic and
 potential energies and exchanges, as differences in rounding can affect an exchange decision.
 
 Reported per case: wall time per step, walker-steps and bead-atom-steps per second, the speed-up of the pool over one
@@ -86,15 +86,10 @@ def _check_layout(split_beads, exchange_interval, walkers, beads, steps):
         raise ValueError("sharing a ring needs at least two beads")
 
 
-def _check_run(results, walkers, count, exchange_interval):
-    ids = [r.structure_id for r in results]
-    bad = [r.structure_id for r in results if r.failed or r.steps != count]
-    if ids != list(range(walkers)) or bad:
-        raise RuntimeError(f"incomplete PIMD batch at step {count}, got IDs {ids}, failed walkers {bad}")
-    for r in results:
-        if not (len(r.log) and r.log["step"][-1] == count and np.isfinite(r.beads).all()
-                and np.isfinite(r.log["kinetic_cv"]).all() and np.isfinite(r.log["potential"]).all()):
-            raise RuntimeError(f"incomplete or non-finite samples for walker {r.structure_id}")
+def _check_run(results, walkers, count, exchange_interval, shape, interval):
+    from bench.pimd import check_pimd_run
+
+    check_pimd_run(results, walkers, count, shape, interval)
     if exchange_interval:
         # Adjacent pairs alternate, starting with (0, 1) at the first attempt.
         rounds = count // exchange_interval
@@ -105,11 +100,13 @@ def _check_run(results, walkers, count, exchange_interval):
 
 
 def _compare(reference, results):
-    bead, potential, kinetic, relative = 0., 0., 0., 0.
+    bead, momentum, potential, kinetic, relative = 0., 0., 0., 0., 0.
     for a, b in zip(reference, results, strict=True):
-        if a.beads.shape != b.beads.shape or not np.array_equal(a.log["step"], b.log["step"]):
+        if (a.beads.shape != b.beads.shape or a.bead_momenta.shape != b.bead_momenta.shape
+                or not np.array_equal(a.log["step"], b.log["step"])):
             raise RuntimeError(f"different frames or bead shapes for walker {a.structure_id}")
         bead = max(bead, float(np.max(np.abs(a.beads - b.beads))))
+        momentum = max(momentum, float(np.max(np.abs(a.bead_momenta - b.bead_momenta))))
         potential = max(potential, float(np.max(np.abs(a.log["potential"] - b.log["potential"]))))
         ka, kb = a.log["kinetic_cv"], b.log["kinetic_cv"]
         kinetic = max(kinetic, float(np.max(np.abs(ka - kb))))
@@ -118,7 +115,8 @@ def _compare(reference, results):
         if not scale and delta:
             raise RuntimeError(f"zero mean kinetic reference for walker {a.structure_id}")
         relative = max(relative, delta / scale if scale else 0.)
-    return {"max_bead_error_angstrom": bead, "max_logged_potential_error_ev": potential,
+    return {"max_bead_error_angstrom": bead, "max_bead_momentum_error": momentum,
+            "max_logged_potential_error_ev": potential,
             "max_logged_kinetic_cv_error_ev": kinetic, "kinetic_cv_max_rel_diff": relative,
             "exchange_counts_match": all(a.exchanges == b.exchanges for a, b in zip(reference, results))}
 
@@ -138,6 +136,8 @@ def run_case(single, pool, devices, n_mol, beads, walkers, steps, warmup, repeat
     structure_hash = _array_hash({f"{i}/{name}": np.asarray(getattr(box, name)) for i, box in enumerate(boxes)
                                   for name in ("numbers", "positions", "cell", "pbc")})
 
+    shape = (beads, len(boxes[0]), 3)
+
     def timed(model, reference=None):
         def run(count):
             extra = {}
@@ -147,7 +147,7 @@ def run_case(single, pool, devices, n_mol, beads, walkers, steps, warmup, repeat
                 extra.update(temperature=np.linspace(280., 320., walkers), exchange=ReplicaExchange(exchange_interval))
             return pimd(boxes, model, steps=count, **dict(kw, **extra), split_beads=split_beads and model is pool)
 
-        _check_run(run(warmup), walkers, warmup, exchange_interval)
+        _check_run(run(warmup), walkers, warmup, exchange_interval, shape, kw["log_interval"])
         for d in devices:
             torch.cuda.reset_peak_memory_stats(d)
         best, fastest = float("inf"), None
@@ -158,7 +158,7 @@ def run_case(single, pool, devices, n_mol, beads, walkers, steps, warmup, repeat
             results = run(steps)
             _sync_all(devices)
             elapsed = time.perf_counter() - t0
-            _check_run(results, walkers, steps, exchange_interval)
+            _check_run(results, walkers, steps, exchange_interval, shape, kw["log_interval"])
             if reference is None:
                 reference = results
             sample = {"seconds": elapsed, **_compare(reference, results)}
@@ -182,7 +182,7 @@ def run_case(single, pool, devices, n_mol, beads, walkers, steps, warmup, repeat
     speedup = t1 / tn
     work = beads if split_beads else walkers
     shares = [work // len(devices) + int(d < work % len(devices)) for d in range(len(devices))]
-    metrics = ("max_bead_error_angstrom", "max_logged_potential_error_ev",
+    metrics = ("max_bead_error_angstrom", "max_bead_momentum_error", "max_logged_potential_error_ev",
                "max_logged_kinetic_cv_error_ev", "kinetic_cv_max_rel_diff")
     return {
         "molecules": n_mol, "atoms": atoms, "beads": beads, "walkers": walkers, "steps": steps,

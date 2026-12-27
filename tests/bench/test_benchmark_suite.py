@@ -146,10 +146,16 @@ def successful_report(tmp_path, benchmark_config):
     }
 
 
+def _set_sample_times(row, seconds):
+    """Simulate an actual slowdown, including the samples that produced the median."""
+    values = [seconds] * row["case"]["samples"]
+    row["timing"].update(suite.timing_stats(values, row.get("atoms", 8), row.get("systems", 1)))
+
+
 @pytest.mark.parametrize("median,status", [(1.03, "pass"), (1.031, "fail")])
 def test_comparison_applies_strict_regression_threshold(successful_report, median, status):
     candidate = deepcopy(successful_report)
-    candidate["results"][0]["timing"]["median_seconds"] = median
+    _set_sample_times(candidate["results"][0], median)
     comparison = suite.compare_reports(successful_report, candidate)
     assert comparison["status"] == status
     assert comparison["comparisons"][0]["change_fraction"] == pytest.approx(median - 1)
@@ -418,7 +424,7 @@ def test_hip_comparison_allows_changed_extension_and_applies_gate(hip_report):
     candidate = deepcopy(hip_report)
     candidate["results"][0]["provenance"]["runtime"]["hip_extension_sha256"] = "hip-candidate"
     assert suite.compare_reports(hip_report, candidate)["status"] == "pass"
-    candidate["results"][0]["timing"]["median_seconds"] = 1.031
+    _set_sample_times(candidate["results"][0], 1.031)
     assert suite.compare_reports(hip_report, candidate)["status"] == "fail"
 
 
@@ -437,7 +443,7 @@ def test_sender_comparison_holds_binary_and_numerical_checks_fixed(hip_report):
     assert report["status"] == "pass"
     row = report["comparisons"][0]
     assert row["candidate_sender_list_bytes"] == 256 and row["baseline_peak_bytes"] == 2048
-    after["timing"]["median_seconds"] = 1.031
+    _set_sample_times(after, 1.031)
     assert compare()["status"] == "fail"
     after["accuracy"]["repeat_bitwise_equal"] = False
     assert compare()["status"] == "incomparable"
@@ -549,6 +555,76 @@ def test_invalid_report_timings_are_incomparable(successful_report, median):
     candidate = deepcopy(successful_report)
     candidate["results"][0]["timing"]["median_seconds"] = median
     assert suite.compare_reports(successful_report, candidate)["status"] == "incomparable"
+
+
+@pytest.mark.parametrize("backend", ["cpu", "hip", "cuda"])
+@pytest.mark.parametrize("change", [
+    "median", "count", "elapsed", "nanoseconds", "iterations", "warmup", "nonpositive", "truth", "timing",
+])
+def test_gate_matches_each_timed_sample_to_its_clock(backend, change, request):
+    if backend == "cuda":
+        base, other = request.getfixturevalue("cuda_spline_reports")
+    else:
+        base = request.getfixturevalue("hip_report" if backend == "hip" else "successful_report")
+        other = deepcopy(base)
+    for report in (base, other):
+        row = report["results"][0]
+        n = row["case"]["iterations"]
+        row["timing"].update(iterations_per_sample=n, sample_elapsed_ns=[n * 10**9] * row["case"]["samples"])
+    options = {"compare_cuda_quintic": backend == "cuda"}
+    assert suite.compare_reports(base, other, **options)["status"] == "pass"
+    row = other["results"][0]
+    t = row["timing"]
+    if change == "median":
+        t["median_seconds"] = .9
+    elif change == "count":
+        t["samples_seconds"].pop()
+        t["sample_elapsed_ns"].pop()
+    elif change == "elapsed":
+        t["sample_elapsed_ns"][0] += 1
+    elif change == "nanoseconds":
+        t["sample_elapsed_ns"].pop()
+    elif change == "iterations":
+        t["iterations_per_sample"] += 1
+    elif change == "warmup":
+        t["warmup_calls"] = row["case"]["warmup"] + 1
+    elif change == "nonpositive":
+        t["samples_seconds"][1] = 0.
+    elif change == "truth":
+        t["median_seconds"] = True
+    else:
+        row["timing"] = None
+    result = suite.compare_reports(base, other, **options)
+    assert result["status"] == "incomparable" and "timing" in result["comparisons"][0]["reason"]
+
+
+def test_summarised_time_needs_the_matching_samples_without_nanoseconds(successful_report):
+    candidate = deepcopy(successful_report)
+    candidate["results"][0]["timing"]["samples_seconds"] = [1.1] * 3
+    assert suite.compare_reports(successful_report, candidate)["status"] == "incomparable"
+
+
+def test_repeat_validation_requires_finite_identical_values():
+    import numpy as np
+
+    actual = {"energy": np.array([1.])}
+    assert suite._repeat_validation(actual, actual)["passed"]
+    changed = {"energy": np.nextafter(actual["energy"], 2.)}
+    result = suite._repeat_validation(actual, changed)
+    assert not result["passed"] and not result["repeat_bitwise_equal"]
+    bad = {"energy": np.array([np.inf])}
+    assert not suite._repeat_validation(bad, bad)["passed"]
+
+
+def test_gate_requires_repeat_evidence_in_repeat_only_cases(successful_report):
+    row, = successful_report["results"]
+    row["case"]["validate"] = "repeat"
+    row["case_id"] = suite.case_id(row["case"])
+    successful_report["expected_case_ids"] = [row["case_id"]]
+    for flag, expected in [(None, "incomparable"), (False, "incomparable"), (True, "pass")]:
+        if flag is not None:
+            row["accuracy"]["repeat_bitwise_equal"] = flag
+        assert suite.compare_reports(successful_report, successful_report)["status"] == expected
 
 
 def test_invalid_comparison_threshold_is_rejected(successful_report):
@@ -751,6 +827,7 @@ def test_energy_only_accuracy_does_not_require_force_or_stress_outputs(benchmark
 def test_replay_comparison_requires_equal_bytes_and_verified_mode(hip_report):
     before = hip_report["results"][0]
     before["case"].update(scope="resident", cache=True, samples=2, iterations=3)
+    _set_sample_times(before, 1.)
     before["case_id"] = suite.case_id(before["case"])
     hip_report["expected_case_ids"] = [before["case_id"]]
     before["accuracy"]["repeat_bitwise_equal"] = True
@@ -773,7 +850,7 @@ def test_replay_comparison_requires_equal_bytes_and_verified_mode(hip_report):
     assert result["status"] == "pass"
     assert result["comparisons"][0]["timed_staging_bytes_avoided"] == 768
     assert result["comparisons"][0]["candidate_peak_bytes"] == 2048
-    after["timing"]["median_seconds"] = 1.031
+    _set_sample_times(after, 1.031)
     assert compare()["status"] == "fail"
     for obj, key, new in [(metrics, "replays", 7), (metrics, "direct_replays", 5),
                           (metrics, "staging_bytes_avoided", 96), (metrics, "staging_bytes", 768),
@@ -817,6 +894,30 @@ def device_reports(hip_report):
         measurement["case_id"] = suite.case_id(measurement["case"])
         report["expected_case_ids"] = [measurement["case_id"]]
     return hip_report, cuda_report
+
+
+@pytest.mark.parametrize("kind", ["device", "radial"])
+def test_device_comparisons_reject_stale_raw_clock_readings(kind, request):
+    from bench.device_pair import pair
+    from bench.hip_radial import summarize
+
+    if kind == "device":
+        analyze, reports = pair, request.getfixturevalue("device_reports")
+    else:
+        analyze, reports = summarize, (request.getfixturevalue("radial_pair"),)
+    for report in reports:
+        row = report["results"][0]
+        iters = row["case"]["iterations"]
+        t = row["timing"]
+        t.update(iterations_per_sample=iters,
+                 sample_elapsed_ns=[round(x * 1e9 * iters) for x in t["samples_seconds"]])
+    analyze(*reports)
+    for report in reports:
+        elapsed = report["results"][0]["timing"]["sample_elapsed_ns"]
+        elapsed[0] += 1
+        with pytest.raises(ValueError, match="nanoseconds"):
+            analyze(*reports)
+        elapsed[0] -= 1
 
 
 def test_match_torchsim_versions_in_device_reports(device_reports):
@@ -915,6 +1016,7 @@ def test_device_pair_rejects_unmatched_or_incomplete_evidence(device_reports, fi
 def test_graph_builder_comparison_requires_actual_dispatch(hip_report):
     before = hip_report["results"][0]
     before["case"].update(scope="resident", cache=False, samples=2, iterations=3)
+    _set_sample_times(before, 1.)
     before["case_id"] = suite.case_id(before["case"])
     hip_report["expected_case_ids"] = [before["case_id"]]
     before["accuracy"]["repeat_bitwise_equal"] = True
@@ -933,7 +1035,7 @@ def test_graph_builder_comparison_requires_actual_dispatch(hip_report):
     result = compare()
     assert result["status"] == "pass"
     assert result["comparisons"][0]["candidate_builds"] == {"host": 0, "device": 6}
-    after["timing"]["median_seconds"] = 1.031
+    _set_sample_times(after, 1.031)
     assert compare()["status"] == "fail"
     for obj, key, bad in [(after["memory"], "hip_timed_graph_builds", {"host": 1, "device": 5}),
                           (runtime, "hip_extension_sha256", "rebuilt"),
@@ -982,7 +1084,7 @@ def test_symcon_comparison_requires_timed_calls_and_matching_binary(hip_report, 
     assert compare()["comparisons"][0]["candidate_symcon"]["mode"] == candidate
     with pytest.raises(ValueError, match="one HIP policy"):
         suite.compare_reports(hip_report, other, compare_hip_symcon=True, compare_hip_sender=True)
-    item["timing"]["median_seconds"] = 1.031
+    _set_sample_times(item, 1.031)
     assert compare()["status"] == "fail"
     for mapping, field, change in ((runtime, "hip_extension_sha256", "rebuilt"),
                                    (runtime["hip_switches"], "TM_SYMCON_JIT_PART", "128"),
@@ -1055,7 +1157,7 @@ def test_conv_comparison_verifies_each_launch_and_gradient_buffer(hip_report, mo
     runtime["hip_extension_sha256"] = baseline["hip_extension_sha256"] = binary
     with pytest.raises(ValueError, match="one HIP policy"):
         suite.compare_reports(hip_report, other, compare_hip_conv=True, compare_hip_symcon=True)
-    item["timing"]["median_seconds"] = 1.031
+    _set_sample_times(item, 1.031)
     assert compare()["status"] == "fail"
     for mapping, field, change in ((runtime, "hip_extension_sha256", "other"),
                                    (runtime["hip_switches"], "TM_HIP_CONV_GHBUF_BYTES", "4096"),
@@ -1128,7 +1230,7 @@ def test_linear_comparison_checks_dispatch_and_controls(hip_report):
     assert suite.compare_reports(candidate, hip_report, compare_hip_linear=True)["status"] == "incomparable"
     with pytest.raises(ValueError, match="one HIP policy"):
         suite.compare_reports(hip_report, candidate, compare_hip_linear=True, compare_hip_replay=True)
-    item["timing"]["median_seconds"] = 1.031
+    _set_sample_times(item, 1.031)
     assert compare()["status"] == "fail"
     for mapping, field, change in ((runtime, "hip_extension_sha256", "rebuilt"),
                                    (runtime["hip_switches"], "TM_HIP_SENDER", "wave"),
@@ -1185,7 +1287,7 @@ def test_reduction_comparison_verifies_launches_and_replay(hip_report, replay):
     assert suite.compare_reports(hip_report, hip_report, compare_hip_reductions=True)["status"] == "incomparable"
     with pytest.raises(ValueError, match="one HIP policy"):
         suite.compare_reports(hip_report, candidate, compare_hip_reductions=True, compare_hip_linear=True)
-    item["timing"]["median_seconds"] = 1.031
+    _set_sample_times(item, 1.031)
     assert compare()["status"] == "fail"
     for mapping, key, bad in ((runtime, "hip_extension_sha256", "changed"), (env, "TM_TAIL_FOLD", "0"),
                               (item["accuracy"], "repeat_bitwise_equal", False),
@@ -1212,6 +1314,7 @@ def cuda_spline_reports(successful_report, monkeypatch):
     case = suite.load_config(suite.ROOT / "bench/configs/cuda_spline_policy.json")["cases"][-1]
     case["model"] = {"kind": "program", "path": "mpa.tmace"}
     row.update(case=case, case_id=suite.case_id(case), atoms=1536, systems=1)
+    _set_sample_times(row, 1.)
     row["provenance"]["model_source"] = {"file_sha256": "same-model"}
     report["expected_case_ids"] = [row["case_id"]]
     row["accuracy"].update(repeat_bitwise_equal=True, absolute_tolerances=suite._accuracy_limits(case),
@@ -1248,7 +1351,7 @@ def test_compare_cuda_quintic_requires_explicit_mode_and_keeps_evidence(cuda_spl
     assert suite.compare_reports(right, left, compare_cuda_quintic=True)["status"] == "incomparable"
     with pytest.raises(ValueError, match="one HIP policy"):
         suite.compare_reports(left, right, compare_hip_builder=True, compare_cuda_quintic=True)
-    right["results"][0]["timing"]["median_seconds"] = 1.04
+    _set_sample_times(right["results"][0], 1.04)
     assert suite.compare_reports(left, right, compare_cuda_quintic=True)["status"] == "fail"
 
 

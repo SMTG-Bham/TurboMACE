@@ -193,7 +193,7 @@ def main(argv=None):
                     elapsed = 0.0
                     for step, idx in enumerate(order, 1):
                         if cuda:
-                            torch.cuda.synchronize()
+                            torch.cuda.synchronize(a.device)
                         t0 = time.perf_counter()
                         args, e_ref, f_ref = train.take(idx)
                         opt.zero_grad()
@@ -203,7 +203,7 @@ def main(argv=None):
                                 group["lr"] = rate * _lr_factor(step, len(order), a.warmup)
                         _step(opt, scales)
                         if cuda:
-                            torch.cuda.synchronize()
+                            torch.cuda.synchronize(a.device)
                         elapsed += time.perf_counter() - t0
                         if step in a.checkpoints:
                             pe, _ = _predict(net, train, 0.0, len(trf))
