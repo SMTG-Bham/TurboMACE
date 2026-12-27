@@ -117,7 +117,8 @@ jobs:
           status=0
           build/hip-wheel/probe-gfx90a gfx90a accept 2>&1 | tee build/hip-validation/image-match.log || status=1
           build/hip-wheel/probe-gfx1100 gfx90a reject 2>&1 | tee build/hip-validation/image-mismatch.log || status=1
-          python scripts/hip/validate.py || status=1
+          python scripts/hip/validate.py --expected-gfx gfx90a --expected-wave-size 64 \
+            --require resident simulation || status=1
           exit "$status"
       - uses: actions/upload-artifact@v4
         if: always()

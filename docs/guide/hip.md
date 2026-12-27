@@ -49,6 +49,47 @@ release and a return to the initial native allocation count. The count
 covers the tracked engine allocations in `memory_stats`, excluding external
 libraries. Use device-specific race and leak checks separately.
 
+### Require optional hardware tests
+
+Use `--require` to name the features being qualified on this allocation.
+The validator runs the same test selection. Every named case must appear
+once and pass, even when pytest would allow a skip with a reason. Missing
+prerequisites fail the run. The required suites, outcomes and reasons for
+other skips are in `environment.json`.
+
+| Suite | Extra required cases | What the tests exercise |
+| --- | ---: | --- |
+| `resident` | 19 | Gradients, caller streams, synthetic POLAR, halos and PIMD restarts |
+| `simulation` | 19 | MD integration, chunk replay, rollback, constraints and relaxation |
+| `graphs` | 8 | Experimental inference replay with staged and direct inputs |
+| `hiprtc` | 29 | Generated operations and their generic fallbacks |
+| `multi-gpu` | 1 | Host dispatch and recovery on logical devices zero and one |
+| `torchsim` | 2 | TorchSim in both precisions |
+
+On a single AMD device with ROCm PyTorch, start with the following checks.
+The second command also needs a compatible TorchSim installation.
+
+```bash
+python scripts/hip/validate.py --require resident simulation --output build/amd-resident
+python scripts/hip/validate.py --require torchsim --output build/amd-torchsim
+```
+
+For the experimental paths, enable each independently in a fresh process.
+Leave `TM_GRAPH` unset. Choose the absolute path of the trusted compiler
+library for the installed ROCm version. The validator checks its digest
+again after the tests.
+
+```bash
+TM_HIP_EXPERIMENTAL_GRAPH=1 python scripts/hip/validate.py --require graphs --output build/amd-replay
+TM_HIP_RTC_LIBRARY="$ROCM_PATH/lib/libhiprtc.so" python scripts/hip/validate.py --require hiprtc --output build/amd-rtc
+```
+
+Use `--require multi-gpu` only with two visible devices. The validator
+checks the image on both devices. Architecture and wave-size arguments
+apply to device zero. For trained POLAR comparisons, also supply
+`--polar-model`. Allow separate time for long runs, allocation pressure
+and timing measurements.
+
 ### Check allocation failure on an exclusive device
 
 Run this only in a separate job on an exclusive GPU. The worker deliberately

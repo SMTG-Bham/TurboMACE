@@ -34,6 +34,9 @@
   aborted workers and uncertain cleanup. Require engine lifetime checks
   across wave boundaries and support `--expected-wave-size` in the device
   validator (#199, #201, #206).
+  Use `scripts/hip/validate.py --require` to reject missing or skipped cases
+  in requested suites. The MI210 job requires the resident and simulation
+  suites on ROCm PyTorch (#201, #209, #269).
 
 - Check the selected AMD device against a compiled HIP kernel before loading
   an engine or a GPU dispersion context. Verify CPU import isolation and both
