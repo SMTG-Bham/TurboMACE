@@ -115,6 +115,7 @@ def test_doctor_fails_when_two_openmp_runtimes_are_loaded(monkeypatch):
     assert all(path in check["detail"] for path in images)
 
 
+@pytest.mark.cuda
 def test_doctor_checks_the_cuda_backend_when_a_device_is_visible():
     from support.devices import cuda_available
 

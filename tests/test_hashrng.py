@@ -58,6 +58,7 @@ def test_hash_normal_matches_the_frozen_generator(dim, seed):
     assert torch.equal(_hash_normal(ids, seed, dim), _frozen_hash_normal(ids, seed, dim))
 
 
+@pytest.mark.metal
 @pytest.mark.skipif(not torch.backends.mps.is_available(), reason="needs torch with the MPS backend")
 @pytest.mark.parametrize("seed", [0, 3, (1 << 21) + 4])
 def test_hash_normal_on_mps_matches_the_frozen_generator(seed):

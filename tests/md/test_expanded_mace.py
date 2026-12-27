@@ -6,12 +6,15 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 import torch
+from support.devices import requires_cuda
 from support.molecules import water_lattice
 from turbomace.md import MD, MultiThermal, OPESExpanded
 
-pytestmark = pytest.mark.skipif(
-    not os.getenv("TM_EXPANDED_MODEL"), reason="needs OFF23 and CUDA"
-)
+pytestmark = [
+    pytest.mark.cuda,
+    requires_cuda,
+    pytest.mark.skipif(not os.getenv("TM_EXPANDED_MODEL"), reason="set TM_EXPANDED_MODEL to OFF23-small"),
+]
 
 
 def test_graphs(monkeypatch):

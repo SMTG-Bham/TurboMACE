@@ -146,6 +146,7 @@ def test_subnormal_weights_notice_and_flush(case, monkeypatch, precision, value,
     _check_subnormal_flush(case, monkeypatch, precision, value, other)
 
 
+@pytest.mark.cuda
 @pytest.mark.parametrize("precision,value,other", [("fp64", 3e-310, "fp32"), ("fp32", 3e-40, "fp64")])
 def test_cuda_subnormal_weights_notice_and_flush(case, monkeypatch, precision, value, other):
     """The CUDA engine (and the HIP engine generated from it) sets subnormal weights to zero as the CPU does."""
@@ -153,6 +154,7 @@ def test_cuda_subnormal_weights_notice_and_flush(case, monkeypatch, precision, v
     _check_subnormal_flush(case, monkeypatch, precision, value, other, device="cuda")
 
 
+@pytest.mark.metal
 @requires_metal
 def test_metal_subnormal_weights_notice_and_flush(case, monkeypatch):
     """The Metal engine (fp32 only) sets fp32-subnormal weights to zero as the CPU does."""
