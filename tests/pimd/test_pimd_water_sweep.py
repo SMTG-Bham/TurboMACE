@@ -344,6 +344,91 @@ def test_water_timesteps_match_observation_times_and_resume_cases(tmp_path, monk
     assert report == json.loads(path.read_text())
 
 
+def _water_fit(path, beads=2):
+    drift, cov = " ".join(["0.12"] * beads), " ".join([str(300*beads)] * beads)
+    path.write_text(f'<thermostat mode="nm_gle"><A shape="({beads},1,1)" units="inversefemtosecond">{drift}</A>'
+                    f'<C shape="({beads},1,1)" units="kelvin">{cov}</C></thermostat>')
+
+
+@pytest.mark.parametrize("piglet", [False, True])
+def test_water_resume_keeps_prepared_constraints_and_inputs(tmp_path, monkeypatch, piglet):
+    from ase.constraints import FixAtoms
+    from bench import pimd_water as sweep
+
+    start = tmp_path / "water.traj"
+    box = water()
+    if not piglet:  # PIGLET requires unconstrained atoms.
+        box.set_constraint(FixAtoms(indices=[1]))
+    box.info["external_field"] = [0., 0., .015]
+    box.set_tags([1, 2, 3, 4, 5, 6])
+    box.set_momenta(np.ones((len(box), 3)))
+    write(start, box)
+    args = ["--synthetic", "--device", "cpu", "--walkers", "2", "--structure", str(start),
+            "--duration-fs", "12", "--discard-fs", "0", "--sample-fs", "6", "--motion-steps", "2"]
+    if piglet:
+        fit = tmp_path / "fit.xml"
+        _water_fit(fit)
+        args.extend(["--piglet-xml", str(fit)])
+    else:
+        args.extend(["--beads", "2"])
+    monkeypatch.setattr(sweep, "load_model", lambda args: HarmonicTrap(.1))
+    control = sweep.main([*args, "--output", str(tmp_path / "whole.json")])
+    path = tmp_path / "partial.json"
+    original = sweep.run_case
+
+    def interrupt(*a):
+        if a[-1][0] == "bcocb-0.25":
+            raise InterruptedError
+        return original(*a)
+
+    monkeypatch.setattr(sweep, "run_case", interrupt)
+    with pytest.raises(InterruptedError):
+        sweep.main([*args, "--output", str(path)])
+    first = json.loads(path.read_text())
+
+    def resume(*a):
+        atoms = a[2]
+        assert a[-1][0].startswith("bcocb")
+        assert not atoms.has("momenta")
+        if not piglet:
+            fixed, = atoms.constraints
+            np.testing.assert_array_equal(fixed.get_indices(), [3])
+        np.testing.assert_array_equal(atoms.get_tags(), [1, 3, 4, 2, 5, 6])
+        np.testing.assert_array_equal(atoms.info["external_field"], box.info["external_field"])
+        return original(*a)
+
+    monkeypatch.setattr(sweep, "run_case", resume)
+    resumed = sweep.main([*args, "--output", str(path)])
+    for key, group in control["groups"].items():
+        actual = resumed["groups"][key]["runs"]
+        assert actual[group["reference"]] == first["groups"][key]["runs"][group["reference"]]
+        assert {k: v["samples"] for k, v in actual.items()} == {k: v["samples"] for k, v in group["runs"].items()}
+
+    first["box"]["positions_A"][0][0] += .25
+    sweep.save(path, first)
+    with pytest.raises(SystemExit):
+        sweep.main([*args, "--output", str(path)])
+    assert json.loads(path.read_text()) == first
+
+
+def test_water_retry_preserves_piglet_constraint_refusal(tmp_path, monkeypatch):
+    from ase.constraints import FixAtoms
+    from bench import pimd_water as sweep
+
+    start, fit, out = (tmp_path / name for name in ("fixed.traj", "fit.xml", "report.json"))
+    box = water()
+    box.set_constraint(FixAtoms(indices=[1]))
+    write(start, box)
+    _water_fit(fit)
+    monkeypatch.setattr(sweep, "load_model", lambda args: HarmonicTrap(.1))
+    args = ["--synthetic", "--structure", str(start), "--piglet-xml", str(fit), "--walkers", "1",
+            "--duration-fs", "2", "--discard-fs", "0", "--sample-fs", "1", "--output", str(out)]
+    for _ in range(2):
+        with pytest.raises(ValueError, match="PIGLET fits apply to unconstrained"):
+            sweep.main(args)
+        assert not json.loads(out.read_text())["groups"]
+
+
 def test_water_timestep_piglet_each_fit_has_its_own_reference(tmp_path, monkeypatch):
     from bench import pimd_water as sweep
 
@@ -352,9 +437,7 @@ def test_water_timestep_piglet_each_fit_has_its_own_reference(tmp_path, monkeypa
     inputs = []
     for p in (2, 4):
         fit = tmp_path / f"fit-{p}.xml"
-        drift, cov = " ".join(["0.12"] * p), " ".join([str(300*p)] * p)
-        fit.write_text(f'<thermostat mode="nm_gle"><A shape="({p},1,1)" units="inversefemtosecond">{drift}</A>'
-                       f'<C shape="({p},1,1)" units="kelvin">{cov}</C></thermostat>')
+        _water_fit(fit, p)
         inputs.append(str(fit))
     path = tmp_path / "report.json"
     monkeypatch.setattr(sweep, "load_model", lambda args: HarmonicTrap(.1))

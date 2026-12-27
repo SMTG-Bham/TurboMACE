@@ -419,7 +419,8 @@
 - Compare PILE and PIGLET timesteps within each thermostat fit using `python -m bench.pimd water`.
   Save completed cases and matched water-box observations, including a separate molecular motion check
   for heavier hydrogen sampling masses. The D3 benchmark can use a fixed contraction as its reference.
-  (#1066, #1067, #1068, #1069)
+  On resume, preserve the prepared structure’s constraints and model inputs.
+  (#1066, #1067, #1068, #1069, #1201)
 
 - `turbomace bench gle-harmonic` gives the timestep error of a PIGLET fit for either order of the step
   (`--splitting bcocb`) and either ring step (`--free-ring cayley`) as well (#1068).

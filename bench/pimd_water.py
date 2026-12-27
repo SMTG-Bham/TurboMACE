@@ -213,28 +213,36 @@ def main(argv=None):
         metadata.update(molecules=args.molecules, box_equilibration=args.box_equilibration,
                         box_seed=0 if fits else args.seed)
     args.output.parent.mkdir(parents=True, exist_ok=True)
+    report = None
     if args.output.exists():
-        from ase import Atoms
         report = json.loads(args.output.read_text())
         if report.get("settings") != metadata:
             parser.error("saved water report has different settings, choose a new --output")
-        # Recover the same prepared box without running classical MD again.
+    if args.structure:
+        from ase.io import read
+
+        # Reapply the O,H,H permutation to the original ASE object. Positions,
+        # cell and masses alone lose constraints, fields and per-atom inputs.
+        box = prepared_water(read(args.structure))
+    elif report is not None:
+        from ase import Atoms
+
+        # A generated box has no user inputs. Reuse it without equilibrating again.
         initial = report["box"]
         box = Atoms(numbers=[8, 1, 1] * initial["molecules"], positions=initial["positions_A"],
                     cell=initial["cell_A"], masses=initial["masses_u"], pbc=True)
     else:
-        if args.structure:
-            from ase.io import read
-            box = prepared_water(read(args.structure))
-        else:
-            box = water_box(model, args.molecules, TEMPERATURE, seed=metadata["box_seed"],
-                            equilibration=args.box_equilibration)
-        box.set_momenta(None)
-        initial = dict(molecules=len(box) // 3, cell_A=box.cell.array.tolist(), positions_A=box.positions.tolist(),
-                       masses_u=box.get_masses().tolist())
+        box = water_box(model, args.molecules, TEMPERATURE, seed=metadata["box_seed"],
+                        equilibration=args.box_equilibration)
+    box.set_momenta(None)
+    initial = dict(molecules=len(box) // 3, cell_A=box.cell.array.tolist(), positions_A=box.positions.tolist(),
+                   masses_u=box.get_masses().tolist())
+    if report is None:
         report = dict(settings=metadata, box=initial, groups={},
                       rdf_edges_A=np.linspace(0, water_rdf_radius(box.cell.array), 51).tolist())
         save(args.output, report)
+    elif report.get("box") != initial:
+        parser.error("saved water box differs from the prepared structure, choose a new --output")
     edges = np.asarray(report["rdf_edges_A"])
     for key, beads, bath, cases in schedules(args.beads, fits):
         reference = cases[0][0]
