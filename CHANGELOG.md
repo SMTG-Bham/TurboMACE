@@ -21,6 +21,10 @@
   pool. Report batch sizes, end-to-end costs and projected GPU-hours for
   a target kinetic-energy standard error (#67).
 
+- PIMD checks the number of systems and atoms in every model response.
+  A single returned energy, strain matrix or dipole could otherwise be
+  copied to multiple beads or walkers (#1218).
+
 - Add an opt-in, byte-limited HIPRTC spline lookup cache shared by the
   convolution forward and receiver passes. Compare it with direct lookup
   using `bench.hip --conv locations --radials spline` and verify the number
