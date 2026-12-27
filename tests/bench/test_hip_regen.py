@@ -30,6 +30,13 @@ def test_reference_units_and_output_shapes(precision):
     assert bench._errors(values, ref, vol, precision).keys() == ref.keys()
     with pytest.raises(ValueError, match="dimensions"):
         bench._errors(dict(values, forces=values["forces"].T), ref, vol, precision)
+    for key in ("dE_dstrain", "energy"):
+        extra = {**values, key: np.repeat(values[key], 2, axis=0)}
+        with pytest.raises(ValueError, match="dimensions"):
+            bench._errors(extra, ref, vol, precision)
+        with pytest.raises(ValueError, match="invalid repeated"):
+            bench._check_repeat({**values, key: values[key][0]}, values)
+    bench._check_repeat(values, values)
     with pytest.raises(ValueError, match="stress error"):
         bench._errors(dict(values, dE_dstrain=values["dE_dstrain"] + np.nan), ref, vol, precision)
 

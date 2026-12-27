@@ -16,16 +16,27 @@ def _errors(values, reference, volume, precision):
     errors = {}
     for key in ("energy", "forces", "node_energy", "stress"):
         expected = np.asarray(reference[key])
-        got = values["dE_dstrain"][0] / volume if key == "stress" else values[key]
+        got = np.asarray(values["dE_dstrain" if key == "stress" else key])
+        shape = (1, *expected.shape) if key in ("energy", "stress") else expected.shape
+        if got.shape != shape:
+            raise ValueError(f"{key} output dimensions changed")
         if key == "energy":
             got = got[0]
-        if expected.shape != np.shape(got):
-            raise ValueError(f"{key} output dimensions changed")
+        if key == "stress":
+            got = got[0] / volume
         errors[key] = float(np.max(np.abs(expected - got)))
         limit = (1e-10 if precision == "fp64" else 2e-5) * max(1., float(np.max(np.abs(expected))))
         if not np.isfinite(errors[key]) or errors[key] > limit:
             raise ValueError(f"{key} error {errors[key]} exceeds {limit}")
     return errors
+
+
+def _check_repeat(values, reference):
+    for key, expected in reference.items():
+        got = values[key]
+        if got.shape != expected.shape or not np.isfinite(got).all():
+            raise ValueError(f"invalid repeated {key} output")
+        np.testing.assert_array_equal(got, expected)
 
 
 def _policy(mode, rows, construction, steady):
@@ -114,15 +125,13 @@ def measure(args):
         result = run(1)
         stream.synchronize()
         times.append(time.perf_counter() - start)
-        for key, value in read(result).items():
-            np.testing.assert_array_equal(value, baseline[key])
+        _check_repeat(read(result), baseline)
         del result
     hot_memory = memory()
     reset()
     if prepare(2) != edges:
         raise RuntimeError("edge count changed on rebuild")
-    for key, value in read(run(2)).items():
-        np.testing.assert_array_equal(value, baseline[key])
+    _check_repeat(read(run(2)), baseline)
     rebuild_memory = memory()
     _policy(args.mode, args.tile_rows, build_memory["engine"], rebuild_memory["engine"])
     # Run the independent reference outside the device timing and peak windows.
