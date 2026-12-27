@@ -60,6 +60,38 @@ LAMMPS builds neighbour lists on one thread per rank. With the OPENMP package (`
 
 For CUDA KOKKOS, use a double-precision KOKKOS LAMMPS build. The plugin has been tested with `stable_30Sep2026_update1`. Configure its build with `-DTURBOMACE_KOKKOS=ON`, `-DLAMMPS_BUILD_DIR` pointing to that build, its `nvcc_wrapper` as C++ compiler and the matching `Kokkos_ARCH`. Launch with `-k on g 4 -sf kk -pk kokkos newton on neigh half` for four GPUs. The KOKKOS variant supports ordinary short-range models and global virials. Use the plain style for per-atom virials.
 
+## Verify the benchmark layout
+
+With a matching CPU plugin and a local model that covers Sr, Ti and O,
+set the paths and run the CPU tests and a short benchmark first.
+
+```bash
+export TM_LAMMPS_PLUGIN="$PWD/build/lammps/turbomaceplugin.so"
+export TM_LAMMPS_RUN='mpirun -np {n} lmp'
+python -m pytest -q -rs -m 'not cuda and not hip and not metal' \
+    tests/interfaces/test_lammps.py tests/interfaces/test_lammps_hip.py
+python -m bench.lammps_md --model omat.tmace --variant cpu --ranks 1,2 \
+    --threads 2 --cells 1 --warmup 1 --steps 2 --output lammps-cpu.json
+```
+
+The full CPU selection uses up to four MPI ranks. Build LAMMPS with
+`-DPKG_EXTRA-PAIR=ON` for the three `dispersion/d3` overlay checks.
+Check the skips for optional model packages and ISA builds. In `test_lammps.py`, select
+CUDA with `-m cuda` and Metal with `-m metal`. Keep the screen output
+enabled for all launchers.
+
+In each benchmark row, `mpi_grid` is the observed processor grid.
+Its product must equal `ranks`. LAMMPS reports `lammps_procs` as ranks
+times its own `lammps_threads` per rank. The `threads` field records
+the requested `OMP_NUM_THREADS`. A LAMMPS build without OpenMP can still
+load a threaded plugin. Check both thread counts when comparing runs.
+
+The benchmark checks both loop summaries against the requested atom and
+step counts. It verifies precision and records the reported `pair_style`.
+The CUDA variants request CUDA explicitly. Rebuild older Kokkos plugins
+that print only `KOKKOS gpu/aware exchange`. The benchmark needs the
+actual exchange mode to distinguish `kk` from `kk_staged`.
+
 ## Try the AMD HIP plugin
 
 The experimental plugin uses the short-range model, with fp32 or fp64

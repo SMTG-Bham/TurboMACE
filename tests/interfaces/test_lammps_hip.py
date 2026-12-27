@@ -5,12 +5,13 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from bench.lammps_md import check_pair_style, mpi_grids
 from support.hip_drivers import CHECKPOINT
 from support.lammps_helpers import BAR, lammps_structure, lammps_variant, run_lammps
 
 
 def rejection(tmp_path, ranks, plugin, run, options, newton="on"):
-    return run_lammps(tmp_path, ranks, f"""units metal
+    code, output = run_lammps(tmp_path, ranks, f"""units metal
 atom_style atomic
 newton {newton}
 region box block 0 15 0 15 0 15
@@ -22,6 +23,8 @@ pair_style turbomace {CHECKPOINT} {options}
 pair_coeff * * H
 run 0
 """, run, check=False)
+    mpi_grids(output, ranks)
+    return code, output
 
 
 @pytest.mark.parametrize("ranks", [1, 2])
@@ -96,7 +99,8 @@ run 9
 
 @pytest.mark.parametrize("ranks", [1, 2])
 def test_motion_reference(tmp_path, ranks):
-    check_motion(tmp_path, ranks, "fp64", *lammps_variant("cpu"))
+    output = check_motion(tmp_path, ranks, "fp64", *lammps_variant("cpu"))
+    check_pair_style(output, "cpu", "fp64")
 
 
 def hip_variant(mode):
@@ -129,5 +133,4 @@ def test_hip_rejections(tmp_path, mode, options, newton, reason):
 def test_hip_lammps(tmp_path, precision, ranks, mode):
     plugin, run = hip_variant(mode)
     output = check_motion(tmp_path, ranks, precision, plugin, run, "device hip")
-    assert "HIP device" in output and "host-staged MPI exchange" in output
-    assert ("KOKKOS host-staged MPI" in output) == (mode == "KK_HIP")
+    check_pair_style(output, mode.lower(), precision)

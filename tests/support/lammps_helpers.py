@@ -19,10 +19,10 @@ _KK = (os.environ.get("TM_LAMMPS_KK_PLUGIN", ""), os.environ.get("TM_LAMMPS_KK_R
 # cannot read device memory)
 _UCX = {"OMPI_MCA_pml": "ucx"}
 VARIANTS = {
-    "plain": (_PLAIN, "gpu_aware yes", "", "cuda", _UCX),
-    "staged": (_PLAIN, "", "", "cuda", {}),
-    "kk": (_KK, "", " gpu/aware on", "cuda", _UCX),
-    "kk_staged": (_KK, "", " gpu/aware off", "cuda", {}),
+    "plain": (_PLAIN, "device cuda gpu_aware yes", "", "cuda", _UCX),
+    "staged": (_PLAIN, "device cuda gpu_aware no", "", "cuda", {}),
+    "kk": (_KK, "device cuda", " gpu/aware on", "cuda", _UCX),
+    "kk_staged": (_KK, "device cuda", " gpu/aware off", "cuda", {}),
     "cpu": (_PLAIN, "device cpu", "", None, {}),
     "metal": (_PLAIN, "device metal", "", "metal", {}),  # one rank, fp32 (tests/interfaces/test_lammps_metal.py)
 }
@@ -90,7 +90,10 @@ def run_lammps(case, n, script, run_cmd, stderr=False, check=True):
                          text=True, timeout=900, env=env)
     if not check:
         return run.returncode, run.stdout + run.stderr
+    from bench.lammps_md import mpi_grids
+
     assert run.returncode == 0, (run.stdout + run.stderr)[-3000:]
+    mpi_grids(run.stdout, n)
     return (run.stdout, run.stderr) if stderr else run.stdout
 
 
