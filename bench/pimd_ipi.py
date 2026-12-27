@@ -22,8 +22,9 @@ measured).
 
 With `--target-sem-mev`, both drivers log centroid-virial kinetic energy on the same step grid. The report
 combines independent walkers after the requested discard. It extrapolates the production portion of the run
-at the measured variance and sampling efficiency, adding setup and equilibration once. Use equilibrated,
-representative runs to interpret the projection.
+at the measured variance and sampling efficiency, adding setup and equilibration once. The native report
+pairs each timed repeat with its own precision estimate. Timing repeats reuse the same noise streams.
+Use equilibrated, representative runs to interpret the projection.
 
     TM_IPI=$PWD/.conda/ref/bin/i-pi python -m bench.pimd_ipi --model ~/.cache/mace/MACE-OFF23_small.tmace \\
         --system box --molecules 32 --beads 32 --steps 400 --clients cuda:1 cuda:4 cpu:4 --walkers 1 8 --output ipi.json
@@ -116,9 +117,20 @@ def _account(row, devices, atoms, beads, steps, wall):
                wall_s=wall, wall_ms_per_step=1e3 * wall / steps,
                bead_atom_steps_per_s=atoms * beads * steps * row.get("walkers", 1) / wall)
     if "precision" in row:
-        precision = row["precision"]
-        precision["projected_gpu_hours"] = precision["projected_wall_s"] * n / 3600
+        for estimate in row.get("precision_by_repeat", [row["precision"]]):
+            estimate["projected_gpu_hours"] = estimate["projected_wall_s"] * n / 3600
     return row
+
+
+def _property_samples(path, steps, stride):
+    """i-PI logs a uniform grid. Its last sample can precede the final step."""
+    data = np.loadtxt(path, ndmin=2)
+    grid = np.arange(0, steps + 1, stride)
+    if data.shape != (len(grid), 3) or not np.array_equal(data[:, 0], grid):
+        raise ValueError("i-PI property output does not cover the requested sampling grid")
+    if not np.isfinite(data).all():
+        raise ValueError("non-finite i-PI potential or kinetic energy")
+    return grid, data[:, 2]
 
 
 def run_ipi(ipi, model_path, atoms, beads, steps, clients, device, precision, workdir, temperature=300.0,
@@ -228,10 +240,8 @@ def run_ipi(ipi, model_path, atoms, beads, steps, clients, device, precision, wo
                    max_devices_per_batch=min(max(sizes), len(devices)), cached_requests=total - batch["computed_beads"])
     else:
         row["omp_threads_per_client"] = threads
+    step, kinetic = _property_samples(workdir / "sim.out", steps, stride)
     if target is not None:
-        step, _, kinetic = np.loadtxt(workdir / "sim.out", ndmin=2).T
-        if not np.array_equal(step, np.arange(0, steps + 1, interval)):
-            raise ValueError("i-PI property output does not cover the requested sampling grid")
         row["precision"] = precision_report([kinetic], step, len(atoms), discard, target, wall, active, steps)
     return _account(row, devices, len(atoms), beads, steps, wall)
 
@@ -240,7 +250,7 @@ def run_pimd(model, atoms, beads, steps, walkers, repeat, warmup, device, *, tar
              load_seconds=0.0, devices=None):
     import torch
 
-    from bench.pimd import engine_device_bytes
+    from bench.pimd import check_pimd_run, engine_device_bytes
     from bench.suite import _peak_rss_bytes
     from turbomace.pimd import PILE, pimd
 
@@ -257,14 +267,14 @@ def run_pimd(model, atoms, beads, steps, walkers, repeat, warmup, device, *, tar
     batch = [atoms] * walkers
     started = time.perf_counter()
     warm = pimd(batch, model, steps=warmup, **kw)
-    if len(warm) != walkers or any(r.failed or r.steps != warmup for r in warm):
-        raise RuntimeError("a PIMD walker stopped during warm-up")
+    shape = (beads, len(atoms), 3)
+    check_pimd_run(warm, walkers, warmup, shape, kw["log_interval"])
     sync()
     for d in cuda:
         torch.cuda.reset_peak_memory_stats(d)
     setup = load_seconds + (time.perf_counter() - started)
     walls = []
-    best = None
+    estimates = []
     for _ in range(repeat):
         sync()
         t0 = time.perf_counter()
@@ -277,28 +287,28 @@ def run_pimd(model, atoms, beads, steps, walkers, repeat, warmup, device, *, tar
         results = pimd(batch, model, steps=steps, callback=mark_start if target is not None else None, **kw)
         sync()
         end = time.perf_counter()
-        if len(results) != walkers or any(r.failed or r.steps != steps for r in results):
-            raise RuntimeError("a PIMD walker stopped before the benchmark finished")
-        if target is not None and len(first_log) != 1:
-            raise RuntimeError("missing the step-zero time for PIMD precision")
+        check_pimd_run(results, walkers, steps, shape, kw["log_interval"])
         walls.append(end - t0)
-        if best is None or walls[-1] < best[0]:
-            best = (walls[-1], results, end - first_log[0] if first_log else None)
-    wall, results, active = best
+        if target is not None:
+            if len(first_log) != 1:
+                raise RuntimeError("missing the step-zero time for PIMD precision")
+            # The final off-stride row is required above but excluded from the uniform i-PI grid.
+            grid = np.arange(0, steps + 1, interval)
+            series = [r.log["kinetic_cv"][:len(grid)] for r in results]
+            estimates.append(precision_report(series, grid, len(atoms), discard, target,
+                                              setup + walls[-1], end - first_log[0], steps))
+    best = int(np.argmin(walls))
+    wall = walls[best]
     models = model.models if shared else [model]
     row = {"forces": f"turbomace.pimd on {device}, {walkers} walker(s)", "walkers": walkers, "device": device,
-           "walls_s": walls, "bead_evaluations_per_s": walkers * beads * steps / wall, "split_beads": shared,
+           "walls_s": walls, "selected_repeat": best, "split_beads": shared,
+           "bead_evaluations_per_s": walkers * beads * steps / wall,
            "process_peak_rss_bytes": _peak_rss_bytes(), "peak_torch_bytes": {
                d: int(torch.cuda.max_memory_allocated(d)) for d in cuda},
            "engine_device_bytes": {m.device: engine_device_bytes(m) for m in models}}
     if target is not None:
-        # PIMD also logs a final off-stride row. Use the same uniform grid as i-PI.
-        logs = [r.log[r.log["step"] % interval == 0] for r in results]
-        grid = np.arange(0, steps + 1, interval)
-        if any(not np.array_equal(log["step"], grid) for log in logs):
-            raise ValueError("PIMD log does not cover the requested sampling grid")
-        row["precision"] = precision_report([log["kinetic_cv"] for log in logs], grid, len(atoms),
-                                            discard, target, setup + wall, active, steps)
+        row["precision_by_repeat"] = estimates
+        row["precision"] = estimates[best]
     return _account(row, devices, len(atoms), beads, steps, setup + wall)
 
 

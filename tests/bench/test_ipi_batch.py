@@ -94,7 +94,75 @@ def test_worker_error_propagates_and_empty_service_is_refused(monkeypatch):
         batch._drive(Queue(), Potential(), 1, 0., False)
 
 
-def test_best_pimd_wall_and_statistics_are_from_the_same_repeat(monkeypatch):
+def test_ipi_requires_finite_properties_on_its_uniform_grid(tmp_path):
+    from bench.pimd_ipi import _property_samples
+
+    path = tmp_path / "sim.out"
+    rows = np.array([[0., -2., 1.], [2., -3., 2.], [4., 0., 3.]])
+    np.savetxt(path, rows)
+    step, kinetic = _property_samples(path, 5, 2)
+    np.testing.assert_array_equal(step, [0, 2, 4])
+    np.testing.assert_array_equal(kinetic, [1, 2, 3])
+    for bad in (rows[1:], rows[:, :2], rows[[0, 2, 1]], np.vstack([rows, [5., -3., 2.]])):
+        np.savetxt(path, bad)
+        with pytest.raises(ValueError, match="grid"):
+            _property_samples(path, 5, 2)
+    for column in [1, 2]:
+        bad = rows.copy()
+        bad[0, column] = np.nan
+        np.savetxt(path, bad)
+        with pytest.raises(ValueError, match="non-finite"):
+            _property_samples(path, 5, 2)
+
+
+@pytest.mark.parametrize("mistake,call", [
+    ("id", 1), ("steps", 2), ("momentum", 2), ("cadence", 3), ("off-stride", 3),
+    ("potential", 2), ("kinetic", 3), ("beads", 3),
+])
+def test_ipi_comparison_checks_warmup_and_slower_native_repeats(monkeypatch, mistake, call):
+    from types import SimpleNamespace
+    from bench import pimd_ipi
+    from support.pimd_helpers import HarmonicTrap
+    from turbomace import pimd
+
+    # The second measured repeat is slower and must still have a complete final state and uniform samples.
+    clock = iter([0., 2., 3., 3.5, 5., 6., 6.5, 10.])
+    monkeypatch.setattr(pimd_ipi, "time", SimpleNamespace(perf_counter=lambda: next(clock)))
+    original = pimd.pimd
+    calls = 0
+
+    def run(*args, **kwargs):
+        nonlocal calls
+        result = original(*args, **kwargs)
+        calls += 1
+        if calls == call:
+            r = result[-1]
+            if mistake == "id":
+                r.structure_id = 0
+            elif mistake == "steps":
+                r.steps -= 1
+            elif mistake == "momentum":
+                r.bead_momenta[0, 0, 0] = np.inf
+            elif mistake == "cadence":
+                r.log = r.log[1:]
+            elif mistake == "off-stride":
+                r.log = r.log[:-1]
+            elif mistake == "potential":
+                r.log["potential"][-1] = np.nan
+            elif mistake == "kinetic":
+                r.log["kinetic_cv"][0] = np.nan
+            elif mistake == "beads":
+                r.beads = r.beads[:1]
+        return result
+
+    monkeypatch.setattr(pimd, "pimd", run)
+    with pytest.raises(RuntimeError, match="PIMD"):
+        pimd_ipi.run_pimd(HarmonicTrap(.4), molecule("H2O"), 4, 7, 2, 2, 1, "cpu", target=1., interval=2)
+    assert calls == call
+
+
+@pytest.mark.parametrize("fastest", [0, 1])
+def test_best_pimd_wall_and_statistics_are_from_the_same_repeat(monkeypatch, fastest):
     from types import SimpleNamespace
 
     import torch
@@ -104,7 +172,8 @@ def test_best_pimd_wall_and_statistics_are_from_the_same_repeat(monkeypatch):
     devices = ["cuda:1", "cuda:0"]
     models = [SimpleNamespace(device=d, is_cuda=False) for d in devices]
     sync, calls = [], []
-    ticks = iter([0., 2., 3., 3.5, 5., 6., 6.5, 10.])
+    lengths = [2., 4.] if fastest == 0 else [4., 2.]
+    ticks = iter([0., 2., 3., 3.5, 3. + lengths[0], 8., 8.5, 8. + lengths[1]])
 
     def simulate(atoms, model, steps, callback=None, **kw):
         assert kw["split_beads"] and model.models == models
@@ -112,15 +181,17 @@ def test_best_pimd_wall_and_statistics_are_from_the_same_repeat(monkeypatch):
             callback(SimpleNamespace(step=0))
         calls.append(steps)
         # Include the off-stride final log row of step 7.
-        log = np.array([(i, i + 100 * len(calls)) for i in [0, 2, 4, 6, 7]],
-                       dtype=[("step", int), ("kinetic_cv", float)])
-        return [SimpleNamespace(steps=steps, failed=False, log=log)]
+        log = np.array([(i, i + 100 * len(calls), 1.) for i in [*range(0, steps, 2), steps]],
+                       dtype=[("step", int), ("kinetic_cv", float), ("potential", float)])
+        return [SimpleNamespace(steps=steps, failed=False, log=log, structure_id=0, beads=np.zeros((4, 3, 3)),
+                                bead_momenta=np.zeros((4, 3, 3)))]
 
     def estimate(series, grid, atoms, discard, target, wall, active, steps):
         np.testing.assert_array_equal(grid, [0, 2, 4, 6])
-        np.testing.assert_array_equal(series[0], grid + 200)
-        assert wall == 5 and active == 1.5 and steps == 7
-        return {"projected_wall_s": 900.}
+        np.testing.assert_array_equal(series[0], grid + 100 * len(calls))
+        elapsed = lengths[len(calls) - 2]
+        assert (wall, active, steps) == (elapsed + 3, elapsed - .5, 7)
+        return {"projected_wall_s": 450. * elapsed}
 
     monkeypatch.setattr(pimd, "pimd", simulate)
     monkeypatch.setattr(bench, "time", SimpleNamespace(perf_counter=lambda: next(ticks)))
@@ -131,8 +202,10 @@ def test_best_pimd_wall_and_statistics_are_from_the_same_repeat(monkeypatch):
     row = bench.run_pimd(SimpleNamespace(models=models), molecule("H2O"), 4, 7, 1, 2, 1, "cuda",
                          target=1., interval=2, load_seconds=1., devices=devices)
     assert sync == devices * 5 and calls == [1, 7, 7]
+    assert row["selected_repeat"] == fastest and row["precision"] == row["precision_by_repeat"][fastest]
+    assert [r["projected_gpu_hours"] for r in row["precision_by_repeat"]] == [s / 4 for s in lengths]
     assert row["devices"] == devices and row["split_beads"] and row["gpu_count"] == 2
-    assert row["walls_s"] == [2., 4.] and row["wall_s"] == 5.
+    assert row["walls_s"] == lengths and row["wall_s"] == 5.
     assert row["bead_atom_steps_per_s"] == 3 * 4 * 7 / 5
     assert row["peak_torch_bytes"] == dict.fromkeys(devices, 42)
     assert row["gpu_hours"] == 10 / 3600 and row["precision"]["projected_gpu_hours"] == .5
