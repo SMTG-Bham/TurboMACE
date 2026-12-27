@@ -787,6 +787,50 @@ def test_mgo_trajectory_start(tmp_path, benchmark_config):
         np.testing.assert_array_equal(atoms.cell.array, reference.cell.array)
 
 
+@pytest.mark.parametrize("source", ["actual", "expected"])
+@pytest.mark.parametrize("key,shape", [
+    ("energy", (1,)), ("energy", (2, 1)), ("forces", (1, 3)), ("forces", (4, 1)),
+    ("stress", (2, 1, 3)), ("stress", (3, 3, 3)), ("stress", None),
+])
+def test_accuracy_refuses_incomplete_batches_before_broadcast_or_indexing(source, key, shape):
+    import numpy as np
+    from ase import Atoms
+
+    atoms = [Atoms("HH", pbc=True, cell=[8] * 3), Atoms("HH")]
+    full = dict(energy=np.zeros(2), forces=np.zeros((4, 3)), stress=np.zeros((2, 3, 3)))
+    partial = full.copy()
+    if shape is None:
+        del partial[key]
+    else:
+        partial[key] = np.zeros(shape)
+    left, right = (partial, full) if source == "actual" else (full, partial)
+    with pytest.raises(ValueError, match=source + " " + key):
+        suite._accuracy(left, right, atoms, suite.DEFAULTS, "test oracle")
+
+
+@pytest.mark.parametrize("shape", [(1, 3, 3), (2, 3, 1), (3, 3, 3)])
+def test_strain_conversion_requires_a_tensor_per_structure(shape):
+    import numpy as np
+
+    cells, pbc = [np.eye(3)] * 2, [np.ones(3), np.zeros(3)]
+    with pytest.raises(ValueError, match="dE_dstrain"):
+        suite._result_arrays(dict(dE_dstrain=np.zeros(shape)), cells, pbc)
+
+
+def test_complete_batches_keep_the_original_nonperiodic_stress_convention():
+    import numpy as np
+    from ase import Atoms
+
+    atoms = [Atoms("H", pbc=True, cell=[2] * 3), Atoms("HHH", cell=[4] * 3)]
+    full = dict(energy=np.zeros(2), forces=np.zeros((4, 3)), dE_dstrain=np.ones((2, 3, 3)))
+    actual = suite._result_arrays(full, [a.cell for a in atoms], [a.pbc for a in atoms])
+    np.testing.assert_allclose(actual["stress"][0], 1 / 8)
+    np.testing.assert_array_equal(actual["stress"][1], np.zeros((3, 3)))
+    ref = dict(actual, stress=actual["stress"].copy())
+    ref["stress"][1] = 12.
+    assert suite._accuracy(actual, ref, atoms, suite.DEFAULTS, "test oracle")["passed"]
+
+
 @pytest.mark.parametrize("error", [1e-3, math.nan])
 def test_accuracy_gate_rejects_large_and_nonfinite_errors(benchmark_config, error):
     np = pytest.importorskip("numpy")

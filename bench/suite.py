@@ -433,6 +433,24 @@ def _structures(case, atomic_numbers):
     return atoms
 
 
+def _check_result(name, array, shape):
+    import numpy as np
+
+    value = np.asarray(array)
+    if value.shape != shape or value.dtype.kind != "f":
+        raise ValueError(f"{name} needs a floating-point array of shape {shape}, got "
+                         f"{value.shape} with dtype {value.dtype}")
+
+
+def _check_outputs(result, atoms, outputs, source):
+    """Check every requested row before broadcasting, selecting periodic rows or comparing repeats."""
+    _check_result(f"{source} energy", result.get("energy"), (len(atoms),))
+    if outputs != "e":
+        _check_result(f"{source} forces", result.get("forces"), (sum(map(len, atoms)), 3))
+    if outputs == "efs":
+        _check_result(f"{source} stress", result.get("stress"), (len(atoms), 3, 3))
+
+
 def _result_arrays(result, cells, pbcs):
     import numpy as np
 
@@ -440,6 +458,7 @@ def _result_arrays(result, cells, pbcs):
            for key, value in result.items()}
     if "dE_dstrain" in out:
         virial = out.pop("dE_dstrain")
+        _check_result("dE_dstrain", virial, (len(cells), 3, 3))
         stress = np.zeros_like(virial)
         for i, (cell, pbc) in enumerate(zip(cells, pbcs)):
             volume = abs(np.linalg.det(cell))
@@ -463,6 +482,8 @@ def _accuracy_limits(case):
 def _accuracy(actual, expected, atoms, case, oracle):
     import numpy as np
 
+    _check_outputs(actual, atoms, case["outputs"], "actual")
+    _check_outputs(expected, atoms, case["outputs"], "expected")
     tolerances = _accuracy_limits(case)
     counts = np.asarray([len(at) for at in atoms])
     errors = {"energy_per_atom": float(np.max(np.abs(actual["energy"] - expected["energy"]) / counts))}
