@@ -176,6 +176,39 @@ The reports name the NumPy archives and give hashes of the files and
 individual arrays. The output directory also contains exported models.
 Check their licences before sharing any files.
 
+### Replay a saved graph on CPU
+
+To separate a host precision issue from a device difference, replay the
+**same** fp32 exact graphs with their original atom indices and periodic
+shifts. Copy the diagnostic JSON, its `.npz` files and `head-N.tmace` exports
+to a trusted host with a native CPU build. The replay checks the digests
+and uses the saved float64 MACE outputs. It needs neither a GPU nor the
+original pickle checkpoint.
+
+```bash
+OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 \
+    python scripts/hip/replay_foundation.py build/foundation-hip/qualification.json \
+    --output build/graph-replay.json
+```
+
+A CPU `cpu-control.json` works too. Use `--program-dir` when the matching
+exports are kept separately. Start with a new output filename.
+Each result contains three sets of absolute errors. Check `recorded_vs_oracle`
+and `cpu_vs_oracle` against the original limits, then `cpu_vs_recorded` for
+the direct difference. Stress is reported only for periodic structures.
+The counts include each occurrence of a structure in both edge orders
+and in any batch. They are diagnostic. Exit zero means that the evidence
+was consistent and the replay completed. The original qualification status
+is preserved in `source_status`.
+
+The CPU module matters for these comparisons. In a one-thread control
+on EPYC 9V74, the native and x86-64-v4 builds reproduced all 36 saved
+graphs from MP-0 medium, OMAT-0 medium and OFF23 small exactly.
+The portable base module changed MP-0's short triclinic stress error
+from 4.08 × 10⁻⁸ to 6.65 × 10⁻⁸ eV/Å³ for the original edge order,
+crossing the 5 × 10⁻⁸ limit. With the permuted edges both passed.
+Keep the module digest and compiler features with the comparison.
+
 ## Check an experimental MACE-POLAR model
 
 Set `TM_HIP_POLAR=1` before loading a [MACE-POLAR export](polar.md). The six polar
