@@ -120,6 +120,34 @@ def test_peak_rss_is_bytes_on_linux_and_macos(monkeypatch, platform, maxrss, exp
     assert suite._peak_rss_bytes() == expected and type(suite._peak_rss_bytes()) is int
 
 
+def test_bloch_cpu_peak_uses_the_shared_rss_units(monkeypatch):
+    from bench import phonon_bloch as bloch
+
+    resource = pytest.importorskip("resource")
+    monkeypatch.setattr(suite, "sys", types.SimpleNamespace(platform="darwin"))
+    monkeypatch.setattr(resource, "getrusage", lambda who: types.SimpleNamespace(ru_maxrss=512 * 2**20))
+    assert bloch._peak("cpu") == 512
+    monkeypatch.setattr(suite, "_peak_rss_bytes", lambda: None)
+    assert bloch._peak("cpu") is None
+
+
+def test_bloch_peak_on_indexed_cuda_device(monkeypatch):
+    import torch
+    from bench import phonon_bloch as bloch
+
+    calls = []
+    for fn in ("synchronize", "reset_peak_memory_stats", "max_memory_allocated"):
+        def record(device, name=fn):
+            calls.append((name, device))
+            return 5 * 2**20
+        monkeypatch.setattr(torch.cuda, fn, record)
+    bloch._reset("cpu")
+    bloch._reset("cuda:1")
+    assert bloch._peak("cuda:1") == 5
+    assert calls == [("synchronize", "cuda:1"), ("reset_peak_memory_stats", "cuda:1"),
+                     ("max_memory_allocated", "cuda:1")]
+
+
 def test_dispersion_rss_keeps_its_mib_unit(monkeypatch):
     from bench import dispersion_cpu
 
@@ -425,6 +453,58 @@ def test_mode_products_check_both_directions_and_single_walkers(tmp_path):
             assert 0 <= row[field] <= 3 * row["atoms"] * 4 * 5
     with pytest.raises(SystemExit):
         main(["products", "--atoms", "0"])
+
+
+def test_pimd_uses_the_same_device_for_timing_and_memory(monkeypatch, tmp_path):
+    import json
+
+    import torch
+    import turbomace
+    from ase.build import molecule
+    from bench import pimd
+    from support.pimd_helpers import HarmonicTrap
+
+    calls = []
+    readings = iter([(900, 1000), (650, 1000)])
+
+    def probe(key, value=None):
+        def read(device):
+            calls.append((key, device))
+            return next(readings) if key == "mem_get_info" else value
+        monkeypatch.setattr(torch.cuda, key, read)
+
+    probe("mem_get_info")
+    probe("synchronize")
+    probe("reset_peak_memory_stats")
+    probe("max_memory_allocated", 42)
+    probe("get_device_name", "second GPU")
+    monkeypatch.setattr(turbomace, "load", lambda *args, **kwargs: HarmonicTrap(.4))
+    monkeypatch.setattr(pimd, "water_box", lambda n: molecule("H2O"))
+    monkeypatch.setenv("TM_PIMD_CENTROID", "0")
+    out = tmp_path / "pimd.json"
+    pimd.main(["--device", "cuda:1", "--model", "test", "--steps", "4", "--warmup", "2", "--repeat", "1",
+               "--molecules", "1", "--beads", "4", "--output", str(out)])
+    result = json.loads(out.read_text())
+    assert result["meta"]["gpu"] == "second GPU"
+    row, = result["rows"]
+    assert (row["device_used_since_start_bytes"], row["peak_torch_bytes"]) == (250, 42)
+    assert [key for key, _ in calls].count("synchronize") == 4  # both sides of PIMD and classical MD
+    assert ("reset_peak_memory_stats", "cuda:1") in calls
+    assert {device for _, device in calls} == {"cuda:1"}
+
+
+def test_polar_synchronizes_only_the_gpu_under_test(monkeypatch):
+    import torch
+    from ase.build import molecule
+    from ase.calculators.emt import EMT
+    from bench.polar import time_calc
+
+    calls = []
+    monkeypatch.setattr(torch.cuda, "synchronize", calls.append)
+    time_calc(EMT(), molecule("H2"), 1)
+    assert not calls
+    time_calc(EMT(), molecule("H2"), 2, sync_device="cuda:1")
+    assert calls == ["cuda:1"] * 6
 
 
 def test_pimd_timing_includes_all_walkers_and_equal_classical_work(monkeypatch):

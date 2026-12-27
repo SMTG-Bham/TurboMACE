@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import resource
 import time
 
 import numpy as np
@@ -37,19 +36,22 @@ def _structures():
 
 
 def _peak(device):
-    import torch
-
     if device.startswith("cuda"):
-        return torch.cuda.max_memory_allocated() / 2 ** 20
-    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024  # process high-water mark, MiB
+        import torch
+
+        return torch.cuda.max_memory_allocated(device) / 2 ** 20
+    from bench.suite import _peak_rss_bytes
+
+    peak = _peak_rss_bytes()
+    return None if peak is None else peak / 2 ** 20
 
 
 def _reset(device):
-    import torch
-
     if device.startswith("cuda"):
-        torch.cuda.synchronize()
-        torch.cuda.reset_peak_memory_stats()
+        import torch
+
+        torch.cuda.synchronize(device)
+        torch.cuda.reset_peak_memory_stats(device)
 
 
 def main(argv=None):
@@ -94,20 +96,22 @@ def main(argv=None):
         bloch = np.concatenate([dynamical_matrices(program, atoms, q[i:i + a.chunk], **options)[1]
                                 for i in range(0, len(q), a.chunk)])
         if a.device.startswith("cuda"):
-            torch.cuda.synchronize()
+            torch.cuda.synchronize(a.device)
         tb = time.perf_counter() - t0
         rows.append(dict(structure=name, atoms=len(atoms), method="bloch", supercell=None, qpoints=len(q), mesh=a.mesh,
                          seconds=tb, peak_mib=_peak(a.device), chunk=a.chunk, path_error_mev=0.0,
                          commensurate_error_mev=0.0, bloch_method=a.method, batch_size=a.batch_size,
                          lowest_mev=float(bloch[:, 0].min() * 1e3)))
-        print(f"{name}: Bloch {len(q)} q-points {tb:.2f} s, peak {rows[-1]['peak_mib']:.0f} MiB, "
+        peak = rows[-1]["peak_mib"]
+        memory = "unavailable" if peak is None else f"{peak:.0f} MiB"
+        print(f"{name}: Bloch {len(q)} q-points {tb:.2f} s, peak {memory}, "
               f"lowest mode {rows[-1]['lowest_mev']:.2f} meV", flush=True)
         for k, n in enumerate(a.supercells):
             t0 = time.perf_counter()
             res = Phonons(model, supercell=(n, n, n), use_mean_minimum_images=a.mean_images).run(atoms)
             e = res.band_structure(q)
             if a.device.startswith("cuda"):
-                torch.cuda.synchronize()
+                torch.cuda.synchronize(a.device)
             ts = time.perf_counter() - t0
             err = np.abs(np.sort(e, axis=1) - bloch) * 1e3
             mine = [npath, npath + 1 + 2 * k, npath + 2 + 2 * k]  # Gamma, (1/n, 0, 0), (1/n, 1/n, 1/n)

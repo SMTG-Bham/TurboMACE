@@ -52,7 +52,7 @@ def _sync(device):
     import torch
 
     if device.startswith("cuda"):
-        torch.cuda.synchronize()
+        torch.cuda.synchronize(device)
 
 
 _ENGINE_DEVICE_KEYS = ("cell_list", "edge_geometry", "edge_values", "graph", "graph_replay_staging", "graph_shifts",
@@ -126,7 +126,7 @@ def run_case(model, n_mol, beads, steps, device, plumed, warmup, skin=0.5, repea
               log_interval=log_interval, skin=skin, log_stress=log_stress, mode_state=mode_state,
               combine_thermostat=combine_thermostat)
     if device.startswith("cuda"):
-        torch.cuda.reset_peak_memory_stats()
+        torch.cuda.reset_peak_memory_stats(device)
     warm = pimd(boxes, model, steps=warmup, bias=bias(), **kw)
     check_pimd_run(warm, walkers, warmup, shape, log_interval)
     walls = []
@@ -138,11 +138,11 @@ def run_case(model, n_mol, beads, steps, device, plumed, warmup, skin=0.5, repea
         walls.append(time.perf_counter() - t0)
         check_pimd_run(runs, walkers, steps, shape, log_interval)
     wall = min(walls)
-    peak = torch.cuda.max_memory_allocated() if device.startswith("cuda") else None  # torch's allocator only
+    peak = torch.cuda.max_memory_allocated(device) if device.startswith("cuda") else None  # torch's allocator only
     engine_bytes = engine_device_bytes(model)
     used = None
     if device.startswith("cuda") and used0 is not None:  # device-wide, so other processes' changes count too
-        free, total = torch.cuda.mem_get_info()
+        free, total = torch.cuda.mem_get_info(device)
         used = int(total - free - used0)
     # Profile the diagnostics pass so engine instrumentation stays outside the timed repeats.
     engine_profile = None
@@ -246,12 +246,12 @@ def main(argv=None):
 
     used0 = None
     if args.device.startswith("cuda"):
-        free, total = torch.cuda.mem_get_info()
+        free, total = torch.cuda.mem_get_info(args.device)
         used0 = int(total - free)  # before the model: the baseline of device_used_since_start_bytes
     model = turbomace.load(args.model, device=args.device, precision=args.precision)
     meta = {"model": args.model, "device": args.device, "precision": args.precision,
             "neighbor_list": args.neighbor_list, "log_stress": args.log_stress, "log_interval": args.log_interval,
-            "gpu": torch.cuda.get_device_name() if args.device.startswith("cuda") else None,
+            "gpu": torch.cuda.get_device_name(args.device) if args.device.startswith("cuda") else None,
             "turbomace": turbomace.__version__, "torch": torch.__version__}
     rows = []
     for n in args.molecules:

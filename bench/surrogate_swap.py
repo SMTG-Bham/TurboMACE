@@ -609,7 +609,7 @@ def main(argv=None):
         rows += _finish(group, len(at), args.max_rhat)
     meta = dict(model=args.model, model_sha256=digest, device=args.device, precision=args.precision, host=platform.node(),
                 timing=args.timing, retimed_from=args.retime, options=vars(args), timing_starts=timing_starts,
-                torch=torch.__version__, gpu=torch.cuda.get_device_name() if args.device.startswith("cuda") else
+                torch=torch.__version__, gpu=torch.cuda.get_device_name(args.device) if args.device.startswith("cuda") else
                 platform.processor())
     if args.output:
         with open(args.output, "w") as f:
