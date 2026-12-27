@@ -665,8 +665,8 @@ class CommensuratePhononResult:
     for an imaginary frequency). ``modes`` (only with ``modes=True``) has shape (q-points, 3N, N, 3): Cartesian
     displacement patterns in the cell-periodic convention of :meth:`dynamical_matrix`, normalised to unit mass norm.
     ``supercells`` is the plan that was run. ``evaluations`` counts displaced structures and ``atoms_evaluated``
-    their atoms. ``hermitian_error`` is the largest ``|D - D^H| / |D|`` before symmetrisation over the computed
-    points (finite-displacement noise; it vanishes for exact force constants).
+    their atoms. ``hermitian_error`` is the largest ``|D - D^H| / |D|`` over the computed points before the
+    Gamma projection and symmetrisation (finite-displacement noise that vanishes for exact force constants).
     """
 
     atoms: object
@@ -716,12 +716,14 @@ class CommensuratePhonons:
     symprec : float
         Largest distance in Angstrom between an atom and the image that an operation maps onto it (default 1e-5).
     acoustic : bool
-        Impose the translational sum rule on each supercell's force constants (default True), so the Gamma point has
-        three zero modes.
+        Impose the translational sum rule on each supercell's force constants (default True). At Gamma also
+        project out the mass-weighted translations on both sides of the dynamical matrix to preserve the three
+        zero modes through symmetrisation.
     max_atoms : int
         Atoms per native ``compute`` call (default 3000).
     max_denominator : int
-        Largest denominator of a requested coordinate (default 64).
+        Largest denominator of a requested coordinate (default 64). The supercells and phases use the resulting
+        fractions modulo reciprocal lattice vectors. Coordinates must agree with the fractions to within 1e-8.
 
     Notes
     -----
