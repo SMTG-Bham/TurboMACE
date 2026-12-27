@@ -4,6 +4,7 @@ Studies on a random-alloy cell (MACE-MPA-0 or MACE-OMAT-0 medium, fixed element 
 
 * ``select`` (#970): the automatic choice against forced cubic (``TM_CUDA_QUINTIC=0`` with a budget that fits),
   forced quintic (``TM_CUDA_QUINTIC=1``) and ``radial="exact"``. The default budget is kept for ``auto``.
+  ``--verify-selection`` checks the observed mode and all three outputs against CPU fp64 exact after timing.
 * ``grow`` (#971): prepare the first ``n-1`` elements of a set, then call a cell that adds the last one. Incremental
   device reuse (default) against ``TM_TABLE_INCR=0``, with the reused and rebuilt pair counts from ``TM_PROFILE``.
   ``--verify-growth`` checks logical tables and outputs against both a rebuild and a fresh engine before timing.
@@ -18,7 +19,7 @@ Each case runs in a child process with the kernel cache warm (one throw-away cas
 load, first-call and steady-state times; the parent samples device memory through NVML (or ``nvidia-smi``; the job's
 GPU must not be shared) and parses the table choice, coefficient bytes and build timings from the child's ``TM_PROFILE`` output.
 
-    python -m bench.cuda_spline_tables select MODEL.tmace --sets 2 8 12 30 --precision fp32 fp64 --output OUT.json
+    python -m bench.cuda_spline_tables select MODEL.tmace --verify-selection --sets 2 8 12 30 --precision fp32 fp64 --output OUT.json
     python -m bench.cuda_spline_tables grow MODEL.tmace --sets 8 12 30 --precision fp32 fp64 --output OUT.json
     python -m bench.cuda_spline_tables grow OMAT.tmace --sets 8 --add 3 --output OUT.json   # 7 elements, then Li
     python -m bench.cuda_spline_tables layout MODEL.tmace --sets 2 8 --precision fp32 fp64 --output OUT.json
@@ -42,9 +43,11 @@ from uuid import UUID
 if __package__:
     from . import cuda_spline_growth as growth
     from . import cuda_spline_layout as layout
+    from . import cuda_spline_policy as policy
 else:
     import cuda_spline_growth as growth
     import cuda_spline_layout as layout
+    import cuda_spline_policy as policy
 
 # Fixed element sets. 8 is the perovskite set of default_spline_budget's docstring; the rest extend it.
 SETS = {
@@ -188,7 +191,7 @@ def child(spec: dict) -> dict:
     t_first = time.perf_counter() - t0
     stamps["first"] = time.time()
     rss_first, peak_rss = _rss_mb(), _peak_rss_mb()
-    paired = spec.get("growth_arm") or spec.get("layout_arm")
+    paired = spec.get("growth_arm") or spec.get("layout_arm") or spec.get("selection_arm")
     signatures = _fingerprints(first, len(at)) if spec.get("verify") or paired else None
     time.sleep(HOLD)
     times = []
@@ -214,9 +217,12 @@ def child(spec: dict) -> dict:
         from turbomace import _core
         from bench.suite import _file_hash
 
+        props = torch.cuda.get_device_properties(0)
         extra["source"] = {"model_sha256": _file_hash(spec["model"]), "extension_sha256": _file_hash(_core.__file__),
-                           "gpu_uuid": _gpu_uuid(torch.cuda.get_device_properties(0).uuid),
-                           "torch": str(torch.__version__), "cuda": torch.version.cuda}
+                           "gpu_uuid": _gpu_uuid(props.uuid), "torch": str(torch.__version__), "cuda": torch.version.cuda}
+        if spec.get("selection_arm"):
+            extra.update(policy.selection_reference(tm, at, r, props.total_memory))
+            extra["accuracy"]["repeat_bitwise_equal"] = True
     return {**extra, "load_s": t_load, "first_s": t_first, "median_ms": 1e3 * med,
             "min_ms": 1e3 * min(times), "max_ms": 1e3 * max(times), "atom_steps_per_s": len(at) / med,
             "energy": float(first["energy"]), "forces": np.asarray(first["forces"]).tolist() if spec.get("keep") else None,
@@ -316,6 +322,9 @@ def run_case(spec: dict, env: dict, sampler: Sampler, base_mib: float) -> dict:
     for k in ("TM_CUDA_QUINTIC", "TM_TABLE_INCR", "TM_TABLE_DEVICE", "TM_TABLE_CACHE", "TM_DEBUG",
               "TM_TABLE_DIRECT", "TM_TABLE_PAR", "TM_TABLE_HASH", "TM_TABLE_TRACE"):
         e.pop(k, None)
+    if spec.get("selection_arm") or spec.get("selection_warmup"):
+        for k in policy.SWITCHES:
+            e.pop(k, None)
     if spec.get("structure") or spec.get("growth_arm") or spec.get("layout_arm"):
         e.pop("TM_GRID_STEPS", None)
     e.update({k: str(v) for k, v in env.items()})
@@ -417,6 +426,8 @@ def main(argv=None):
                     help="grow, host and layout: the element added to the first n-1 of each set (default: the set's last)")
     ap.add_argument("--repeats", type=int, default=2,
                     help="processes per case, or ABBA blocks for layout")
+    ap.add_argument("--verify-selection", action="store_true",
+                    help="select only, verify table modes, repeats and CPU fp64 exact energy, forces and stress")
     ap.add_argument("--verify-growth", action="store_true",
                     help="grow only, check cold device builds before paired timings (even number of repeats)")
     ap.add_argument("--quintic", action="store_true", help="force quintic tables in the layout study")
@@ -433,6 +444,13 @@ def main(argv=None):
         ap.error("study and model are required")
     if args.calls < 1 or args.repeats < 1 or args.warmup < 0:
         ap.error("calls and repeats must be positive and warmup nonnegative")
+    if args.verify_selection:
+        if args.study != "select" or "mixed" in args.precision:
+            ap.error("--verify-selection requires select and fp32 or fp64")
+        if args.repeats < 2:
+            ap.error("--verify-selection needs at least two processes per case")
+        if len(set(args.precision)) != len(args.precision) or len(set(args.sets)) != len(args.sets):
+            ap.error("--verify-selection needs distinct precisions and element sets")
     if args.verify_growth:
         if args.study != "grow" or args.repeats % 2 or "mixed" in args.precision:
             ap.error("--verify-growth requires grow, even repeats and fp32 or fp64")
@@ -468,8 +486,11 @@ def _study(args, sampler):
     # warm the kernel cache once so first calls measure the tables, not NVRTC
     warm = {"model": args.model, "atoms": args.atoms, "warmup": 0, "calls": 1, "precision": args.precision[0],
             "numbers": SETS[2]}
+    selection_flags = dict(TM_DETERMINISTIC=1, TM_CONV_ATOMIC=0, TM_PROFILE=1)
+    if args.verify_selection:
+        warm["selection_warmup"] = True
     for p in args.precision:
-        first = run_case({**warm, "precision": p}, {}, sampler, base)
+        first = run_case({**warm, "precision": p}, selection_flags if args.verify_selection else {}, sampler, base)
         if "error" in first:
             print(f"cache warm-up failed for {p} {first['error'][-300:]}", file=sys.stderr)
             return 1
@@ -487,32 +508,41 @@ def _study(args, sampler):
 
     checks, seen = {}, {}
     jobs = cases(args.study, args.sets, args.precision, args)
-    validating = args.study == "layout" or args.verify_growth
+    paired = args.study == "layout" or args.verify_growth
+    validating = paired or args.verify_selection
     if validating:
         from bench.suite import _file_hash
 
-        comparison = growth if args.verify_growth else layout
-        out["verification"] = []
-
+        comparison = policy if args.verify_selection else growth if args.verify_growth else layout
         dirty = subprocess.run(["git", "status", "--porcelain", "--untracked-files=no"], cwd=root,
                                capture_output=True, text=True)
-        out.update(verify_growth=args.verify_growth, threshold_fraction=growth.THRESHOLD, status="incomplete",
-                   dirty=bool(dirty.stdout) if not dirty.returncode else None,
+        out.update(status="incomplete", dirty=bool(dirty.stdout) if not dirty.returncode else None,
                    runner_sha256=_file_hash(__file__), comparison_sha256=_file_hash(comparison.__file__))
-        if args.verify_growth:
-            jobs = growth.plan(jobs, args.repeats)
-        else:
+        if not args.verify_growth:
             out["growth_sha256"] = _file_hash(growth.__file__)
+        if paired:
+            out.update(verify_growth=args.verify_growth, threshold_fraction=growth.THRESHOLD, verification=[])
+            if args.verify_growth:
+                jobs = growth.plan(jobs, args.repeats)
+        else:
+            from bench import suite
+
+            out.update(verify_selection=True, suite_sha256=_file_hash(suite.__file__))
     for label, spec, env in jobs:
+        if args.verify_selection:
+            arm = "exact" if spec.get("exact") else {None: "auto", 0: "cubic", 1: "quintic"}[env.get("TM_CUDA_QUINTIC")]
+            spec = dict(spec, selection_arm=arm)
+            env = {**env, **selection_flags}
         if args.no_grid_cache:
             env = {**env, "TM_TABLE_CACHE": 0}
-        for rep in range(1 if validating or args.study == "grid" else args.repeats):
+        for rep in range(1 if paired or args.study == "grid" else args.repeats):
             r = run_case(spec, env, sampler, base)
             group = "verification" if spec.get("verify") else "cases"
             if validating:
                 comparison.check(r, spec, sampler.uuid, checks)
                 if "error" in r:
                     out["status"] = "error"
+            if paired:
                 rep = seen.get((group, label), 0)
                 seen[group, label] = rep + 1
             r["label"], r["repeat"] = label, rep
@@ -531,7 +561,10 @@ def _study(args, sampler):
                   f"VRAM peak {r['peak_vram_total_mib'] or 0:7.0f} kept {r['retained_vram_steady_mib'] or 0:7.0f} MiB  "
                   f"RSS {r['peak_rss_mb']:6.0f} MB  pairs {r.get('reused', '-')}/{r.get('pairs', '-')} reused",
                   flush=True)
-    if validating:
+    if args.verify_selection:
+        out["status"] = "verified"
+        save()
+    if paired:
         out["summary"] = comparison.summarize(out["cases"])
         verdicts = {c["status"] for s in out["summary"] for c in s["comparisons"].values()}
         out["status"] = ("regression" if "regression" in verdicts else

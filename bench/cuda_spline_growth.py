@@ -46,14 +46,15 @@ def valid_outputs(outputs, atoms):
 def check_observations(row, spec, uuid, checks):
     """Require comparable child processes, complete fingerprints and valid measurements."""
     source = row.get("source", {})
-    if (not uuid or source.get("gpu_uuid") != uuid
-            or not all(re.fullmatch("[0-9a-f]{64}", source.get(k) or "") for k in ("model_sha256", "extension_sha256"))):
+    if (not uuid or not isinstance(source, dict) or source.get("gpu_uuid") != uuid
+            or not all(isinstance(source.get(k), str) and re.fullmatch("[0-9a-f]{64}", source[k])
+                       for k in ("model_sha256", "extension_sha256"))):
         row["error"] = "missing model or extension identity, or child GPU differs from sampler"
     elif checks.setdefault("source", source) != source:
         row["error"] = "binary, model or runtime changed"
     elif row.get("atoms") != spec["atoms"] or not valid_outputs(row.get("outputs"), spec["atoms"]):
         row["error"] = "missing or incomplete output fingerprints"
-    elif not all(math.isfinite(row.get(k) or 0) and (row.get(k) or 0) > 0
+    elif not all(type(row.get(k)) in (float, int) and math.isfinite(row[k]) and row[k] > 0
                  for k in ("load_s", "first_s", "median_ms", "atom_steps_per_s", "peak_rss_mb",
                            "peak_vram_total_mib", "retained_vram_steady_mib")):
         row["error"] = "invalid time, throughput or memory sample"
