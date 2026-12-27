@@ -215,14 +215,28 @@ def test_incomplete_report_cannot_pass(tmp_path):
     assert result["exit_code"] == 1 and "report_error" in result
 
 
-@pytest.mark.parametrize("status", ["passed", "absent", "skipped", "failure", "other-module", "duplicate"])
-def test_polar_checks_cannot_skip_a_precision_or_substitute_a_case(tmp_path, status):
-    xml = tmp_path / "pytest.xml"
+def write_polar_results(xml, status="passed"):
+    import numpy as np
+
+    from support.hip_accuracy import compare_polar, polar_shapes
+    from support.polar_cases import structures, with_inputs
+
+    atoms = with_inputs(structures())
     write_test_results(xml)
     suite = ET.parse(xml).getroot()
     for kind in ("synthetic", "trained"):
         for precision in ("fp32", "fp64"):
             name = f"test_hip_polar[{kind}-{precision}]"
+            model = dict(sha256="a" * 64 if kind == "trained" else None, interactions=1, elements=83)
+            for group in [[a] for a in atoms] + [atoms]:
+                counts = np.array([len(a) for a in group])
+                outputs = {k: np.zeros(shape) for k, shape in polar_shapes(counts, "stress").items()}
+                rows = []
+                compare_polar(outputs, outputs, counts, precision, "stress", rows.append)
+                row = dict(atoms=counts.tolist(), pbc=[a.pbc.tolist() for a in group], errors=rows[0], model=model,
+                           total_charges=[a.info["total_charge"] for a in group])
+                ET.SubElement(suite.find("properties"), "property", name=f"turbomace.hip.polar.{kind}-{precision}",
+                              value=json.dumps(row))
             outcome = status if name == "test_hip_polar[trained-fp64]" else "passed"
             if outcome == "absent":
                 continue
@@ -233,9 +247,60 @@ def test_polar_checks_cannot_skip_a_precision_or_substitute_a_case(tmp_path, sta
             if outcome == "duplicate":
                 ET.SubElement(suite, "testcase", **case.attrib)
     ET.ElementTree(suite).write(xml)
-    record = qualification_results(xml, 0, polar=True)
+
+
+@pytest.mark.parametrize("status", ["passed", "absent", "skipped", "failure", "other-module", "duplicate"])
+def test_polar_checks_cannot_skip_a_precision_or_substitute_a_case(tmp_path, status):
+    xml = tmp_path / "pytest.xml"
+    write_polar_results(xml, status)
+    record = qualification_results(xml, 0, polar_sha256="a" * 64)
+    assert "report_error" not in record and len(record["polar_comparisons"]["trained-fp32"]) == 6
     assert len(record["required_cases"]) == 12
     assert record["exit_code"] == (0 if status == "passed" else 1)
+
+
+@pytest.mark.parametrize("problem", [
+    "digest", "architecture", "missing", "duplicate", "pbc", "size", "index", "limit", "over", "nonfinite", "scaled",
+    "repeat-bulk",
+])
+def test_recheck_polar_reports_with_passing_test_ids(tmp_path, problem):
+    xml = tmp_path / "pytest.xml"
+    write_polar_results(xml)
+    report = ET.parse(xml)
+    props = report.find("properties")
+    slab = props.findall("property[@name='turbomace.hip.polar.trained-fp32']")[2]
+    data = json.loads(slab.get("value"))
+    error = data["errors"]["stress"]
+    if problem == "digest":
+        data["model"]["sha256"] = "b" * 64
+    elif problem == "architecture":
+        data["model"]["interactions"] = 2
+    elif problem == "missing":
+        props.remove(slab)
+    elif problem == "duplicate":
+        props.append(slab)
+    elif problem == "repeat-bulk":
+        group = props.findall("property[@name='turbomace.hip.polar.trained-fp32']")
+        group[3].set("value", group[0].get("value"))
+    elif problem == "pbc":
+        data["pbc"][0][2] = True
+    elif problem == "size":
+        data["atoms"] = [4]
+    elif problem == "index":
+        data["errors"]["spin_charge_density"]["index"] = [8, 1, 3]
+    elif problem == "limit":
+        error["limit"] = 1e-3
+    elif problem == "over":
+        error.update(hip=3e-5, absolute=3e-5, scaled=3e-5)
+    elif problem == "nonfinite":
+        error["cpu"] = float("nan")
+    else:
+        error["scaled"] = 1e-12
+    slab.set("value", json.dumps(data))
+    report.write(xml)
+    result = qualification_results(xml, 0, polar_sha256="a" * 64)
+    assert result["exit_code"] == 1 and "POLAR" in result["report_error"]
+    assert "trained-fp32" in result["polar_comparisons"]
 
 
 def test_polar_model_request_records_digest_and_requires_cases(tmp_path, monkeypatch):

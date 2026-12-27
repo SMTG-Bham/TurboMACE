@@ -106,19 +106,21 @@ def radial_ids(tables, mode):
     return slots
 
 
-def consistent_error(error, ndim):
+def consistent_error(error, ndim, *, shape=None, limit=1e-9):
     """Recompute the signed pair's discrepancy after the round trip through JSON and JUnit."""
     index = error["index"]
     if not isinstance(index, list) or len(index) != ndim or any(type(i) is not int or i < 0 for i in index):
         return False
-    if any(i >= 3 for i in index[1:]):  # Cartesian component(s) after the system or atom number
+    if shape is None:  # Cartesian component(s) after the system or atom number
+        shape = (None,) + (3,) * (ndim - 1)
+    if any(size is not None and i >= size for i, size in zip(index, shape)):
         return False
     values = [error[k] for k in ("cpu", "hip", "scale", "absolute", "scaled")]
     if not all(type(v) in (float, int) and math.isfinite(v) for v in values):
         return False
     cpu, hip, scale, absolute, scaled = values
     return (scale >= max(1., abs(cpu)) and absolute == abs(hip - cpu)
-            and scaled == absolute / scale and scaled <= 1e-9)
+            and scaled == absolute / scale and scaled <= limit)
 
 
 def fp64_results(report):
@@ -157,7 +159,52 @@ def fp64_results(report):
     return rows, complete
 
 
-def qualification_results(path: Path, pytest_status: int, *, polar=False, dispersion=False, suites=()) -> dict:
+def polar_results(report, rows, digest):
+    """Check six full-output calls per model and precision. Preserve failed measurements for diagnosis."""
+    # The two bulk cells have the same size and different charges. See support.polar_cases.
+    counts = [16, 4, 8, 16, 2]
+    bulk = [True] * 3
+    pbc = [bulk, [False] * 3, [True, True, False], bulk, bulk]
+    charges = [1., -1., 0., 2., 0.]
+    groups = [([n], [flags], [q]) for n, flags, q in zip(counts, pbc, charges)] + [(counts, pbc, charges)]
+    for kind in ("synthetic", "trained"):
+        for precision in ("fp64", "fp32"):
+            name = f"{kind}-{precision}"
+            entries = report.findall(f".//property[@name='turbomace.hip.polar.{name}']")
+            rows[name] = [json.loads(prop.get("value", "")) for prop in entries]
+    for kind in ("synthetic", "trained"):
+        model = None
+        for precision in ("fp64", "fp32"):
+            name = f"{kind}-{precision}"
+            e, f, q = (1e-10, 1e-9, 1e-10) if precision == "fp64" else (2e-5, 2e-4, 5e-5)
+            spin = q if precision == "fp64" else 4 * q
+            for item, (atoms, flags, totals) in zip(rows[name], groups):
+                if (item["atoms"] != atoms or item["pbc"] != flags
+                        or item["total_charges"] != totals or any(type(q) is not float for q in item["total_charges"])
+                        or any(type(n) is not int for n in item["atoms"])
+                        or any(type(flag) is not bool for axes in item["pbc"] for flag in axes)):
+                    raise ValueError(f"unexpected POLAR inputs for {name}")
+                info = item["model"]
+                if model is None:
+                    model = info
+                for field in ("interactions", "elements"):
+                    if type(info[field]) is not int or info[field] <= 0:
+                        raise ValueError(f"invalid POLAR {field} for {name}")
+                if info != model or info["sha256"] != (digest if kind == "trained" else None):
+                    raise ValueError(f"mismatched POLAR model for {name}")
+                n, b = sum(atoms), len(atoms)
+                outputs = dict(energy=((b,), e), node_energy=((n,), f), forces=((n, 3), f),
+                               stress=((b, 3, 3), e), charges=((n,), q), dipoles=((n, 3), q),
+                               dipole=((b, 3), q), spins=((n,), spin), spin_charge_density=((n, 2, 4), spin))
+                for key, (shape, limit) in outputs.items():
+                    error = item["errors"][key]
+                    if error["limit"] != limit or not consistent_error(error, len(shape), shape=shape, limit=limit):
+                        raise ValueError(f"invalid or out-of-tolerance POLAR {key} for {name} with {atoms} atoms")
+            if len(rows[name]) != len(groups):
+                raise ValueError(f"expected {len(groups)} POLAR comparisons for {name}")
+
+
+def qualification_results(path: Path, pytest_status: int, *, polar_sha256=None, dispersion=False, suites=()) -> dict:
     """Read pytest's JUnit results. Every variant in both radial modes must pass in both precisions."""
     counts = dict(passed=0, skipped=0, failure=0, error=0)
     modules = suite_cases(suites)
@@ -174,7 +221,7 @@ def qualification_results(path: Path, pytest_status: int, *, polar=False, disper
             modules[name] = "test_dispersion_cuda"
             modules[f"test_resident_stage_report[{model}]"] = "test_hip_dispersion_bench"
         modules["test_d4_minres_charge_update_and_resident_parity[hip]"] = "test_dispersion_cuda"
-    if polar:
+    if polar_sha256 is not None:
         for kind in ("synthetic", "trained"):
             for precision in ("fp64", "fp32"):
                 modules[f"test_hip_polar[{kind}-{precision}]"] = "test_hip_polar"
@@ -204,6 +251,13 @@ def qualification_results(path: Path, pytest_status: int, *, polar=False, disper
             result["report_error"] = "Incomplete, inconsistent or out-of-tolerance fp64 comparisons"
     except (KeyError, TypeError, ValueError, OverflowError) as exc:
         result["report_error"] = f"Invalid fp64 comparisons: {exc}"
+    if polar_sha256 is not None:
+        result["polar_comparisons"] = {}
+        try:
+            polar_results(report, result["polar_comparisons"], polar_sha256)
+        except (KeyError, TypeError, ValueError, OverflowError) as exc:
+            prior = result.get("report_error", "")
+            result["report_error"] = f"{prior} Invalid POLAR comparisons: {exc}".strip()
     result["exit_code"] = pytest_status or int(not complete or "report_error" in result)
     return result
 
@@ -306,8 +360,8 @@ def qualify(args, record, report, lock):
             output.write(line)
         status = process.wait()
     record["pytest_exit_code"] = status
-    record.update(qualification_results(junit, status, polar=bool(args.polar_model), dispersion=dispersion,
-                                        suites=args.require))
+    record.update(qualification_results(junit, status, polar_sha256=record.get("polar_model", {}).get("sha256"),
+                                        dispersion=dispersion, suites=args.require))
     if "hiprtc" in record and digest(Path(record["hiprtc"]["file"])) != record["hiprtc"]["sha256"]:
         raise ValueError("HIPRTC library changed during qualification")
     if image is not None and digest(image) != record["extension"]["sha256"]:

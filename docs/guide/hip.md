@@ -322,10 +322,19 @@ architecture of logical device zero.
 python scripts/hip/validate.py --expected-gfx gfx90a --polar-model polar-1-s.tmace --output build/hip-polar
 ```
 
-The report records the model digest. The usual four generic checks and all four POLAR cases
-(synthetic and trained, fp64 and fp32 with exact radial evaluation) must run and pass.
-They compare isolated and batched systems to the fp64 CPU engine, then change fields on a reused
-graph. The two-stream test also runs when ROCm PyTorch is available.
+Check the model digest against your trusted export. The runner checks the single-head
+PolarMACE metadata and records the number of elements and interactions. These checks
+cannot establish the origin of the weights.
+
+The eight core cases and all four POLAR cases (synthetic and trained, fp64 and fp32
+with exact radial evaluation) must pass. In `environment.json`, `polar_comparisons` gives
+the signed CPU and HIP values at the largest absolute error for each of nine outputs,
+including energy per atom, forces, stress and spin density. Each row also gives the
+index, reference scale, scaled error and limit. The runner rechecks the values and
+limits for five systems and their batch. Two bulk cells have 16 atoms each and
+different total charges (+1 and +2). The other inputs are an open molecule, a slab
+and a two-atom cell. Tests also cover energy-only calls and changes of field on a reused graph.
+The two-stream test runs with ROCm PyTorch. Use `--require resident` to require it.
 
 ## Keep tensors on the device
 
