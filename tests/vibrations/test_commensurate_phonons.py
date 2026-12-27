@@ -8,7 +8,7 @@ import pytest
 from ase import Atoms
 from ase.build import bulk
 
-from support.vibration_helpers import PHONON_ENERGY, MorsePairs
+from support.vibration_helpers import PHONON_ENERGY, BatchPotential, MorsePairs
 from turbomace.phonons import CommensuratePhonons, Phonons, commensurate_supercell
 
 
@@ -51,6 +51,49 @@ def test_smallest_supercell_is_minimal_and_reduced():
         commensurate_supercell([[0.1234567, 0, 0]])
 
 
+def test_planning_mixed_denominators_does_not_overflow_unused_diagonal_cell():
+    from math import prod
+
+    atoms = skew_crystal()
+    model = MorsePairs(cutoff=SKEW_CUTOFF)
+    primes = [13, 17, 19, 23, 29, 31]
+    q = [[1. / d] * 3 for d in primes]
+    calc = CommensuratePhonons(model, symmetry=False)
+    cells, _ = calc.plan(atoms, q)
+    assert sorted(c.size for c in cells) == primes
+    diagonal = CommensuratePhonons(model, symmetry=False, plan="diagonal")
+    (cell,), _ = diagonal.plan(atoms, q)
+    assert cell.size == prod(primes) ** 3 > np.iinfo(np.int64).max
+    with pytest.raises(ValueError, match="maximum array size"):
+        diagonal.run(atoms, q)
+    # Even a single repeat of the unused diagonal can exceed int64.
+    primes += [37, 41, 43, 47, 53, 59, 61, 11]
+    q = [[1. / d] * 3 for d in primes]
+    assert prod(primes) > np.iinfo(np.int64).max
+    for plan in ("auto", "nondiagonal"):
+        cells, _ = CommensuratePhonons(model, symmetry=False, plan=plan).plan(atoms, q)
+        assert sorted(c.size for c in cells) == sorted(primes)
+    with pytest.raises(ValueError, match="int64"):
+        diagonal.plan(atoms, q)
+    assert model.evaluations == 0
+
+
+def test_exact_common_cell_for_coprime_wave_vectors():
+    from math import prod
+
+    primes = [13, 17, 19, 23, 29, 31]
+    m = commensurate_supercell([[1. / d] * 3 for d in primes])
+    assert m.dtype == np.int64
+    assert round(np.linalg.det(m)) == prod(primes)
+    assert all(not np.any(m.sum(axis=1) % d) for d in primes)
+    # All three final repeats fit in int64, though the common denominator does not.
+    primes += [37, 41, 43, 47, 53, 59, 61, 11]
+    q = [np.eye(3)[i % 3] / d for i, d in enumerate(primes)]
+    np.testing.assert_array_equal(commensurate_supercell(q), np.diag([prod(primes[i::3]) for i in range(3)]))
+    with pytest.raises(ValueError, match="int64"):
+        commensurate_supercell([[1. / d, 0., 0.] for d in primes])
+
+
 @pytest.mark.parametrize("q", [[0, 0, 0], [0.5, 0, 0], [0.2, 0.4, 0.2], [1 / 3, -1 / 3, 0.5], [0.25, 0.75, 1 / 6]])
 def test_skew_cell_matches_the_analytic_lattice_sum(q):
     atoms, model = skew_crystal(), MorsePairs(cutoff=SKEW_CUTOFF)
@@ -67,6 +110,65 @@ def test_finite_displacement_converges_quadratically():
     err = [np.abs(CommensuratePhonons(model, delta=h, acoustic=False, symmetry=False).run(atoms, q).energies[0]
                   - exact).max() for h in (0.02, 0.01)]
     assert 3.0 < err[0] / err[1] < 5.0
+
+
+@pytest.mark.parametrize("sign", [1., -1.])
+def test_acoustic_correction_preserves_translations_after_hermitian_average(sign):
+    """Finite differences of a coupled quartic have unequal row and column sums (#1212)."""
+    class Coupled(BatchPotential):
+        def evaluate(self, atoms):
+            # Independent triplets in cell-major order. The plus sign gives a
+            # minimum. The minus sign tests a genuine unstable internal mode.
+            x = atoms.positions.reshape(-1, 3, 3)
+            u, v = x[:, 1] - x[:, 0], x[:, 2] - x[:, 0]
+            s = (u**2 + v**2).sum(axis=1) - 2.
+            forces = 2. * sign * s[:, None, None] * np.stack([u + v, -u, -v], axis=1)
+            return sign * .5 * (s @ s), forces.reshape(-1, 3)
+
+    a = Atoms("HCO", positions=[[0, 0, 0], [1, 0, 0], [0, 1, 0]], cell=[8, 9, 10], pbc=True)
+    qs = [[.5, 0., 0.], [0., 0., 0.], [2**26, -2, 3]]
+    model = Coupled()
+    raw = CommensuratePhonons(model, symmetry=False, acoustic=False).run(a, qs, modes=True)
+    result = CommensuratePhonons(model, symmetry=False).run(a, qs, modes=True)
+    weight = np.repeat(np.sqrt(a.get_masses()), 3)
+    translations = weight[:, None] * np.tile(np.eye(3), (len(a), 1))
+    gram = translations.T @ translations
+    project = np.eye(9) - translations @ np.linalg.solve(gram, translations.T)
+    original = raw.dynamical_matrix(1)
+    assert abs(original @ translations).max() > 1.e-4
+    # The correction must leave the internal block alone and preserve a
+    # physical instability even if it sorts before the three translations.
+    for i in (1, 2):
+        d = result.dynamical_matrix(i)
+        np.testing.assert_allclose(d, d.conj().T, atol=1.e-14)
+        np.testing.assert_allclose(d @ translations, 0., atol=1.e-14)
+        np.testing.assert_allclose(d, project @ original @ project, atol=1.e-13, rtol=0.)
+        np.testing.assert_allclose(np.sort(abs(result.energies[i]))[:3], 0., atol=1.e-8)
+        modes = result.modes[i].reshape(9, 9) * weight
+        w2 = np.sign(result.energies[i]) * (result.energies[i] / PHONON_ENERGY)**2
+        np.testing.assert_allclose(d @ modes.T, modes.T * w2, atol=1.e-13)
+    if sign < 0:
+        assert result.energies[1, 0] < -.1
+    np.testing.assert_allclose(result.dynamical_matrix(0), raw.dynamical_matrix(0), atol=1.e-13, rtol=0.)
+    np.testing.assert_allclose(result.qpoints, qs, atol=0., rtol=0.)
+    assert result.evaluations == raw.evaluations
+
+
+@pytest.mark.parametrize("acoustic", [False, True])
+def test_commensurate_phases_use_the_rational_points_of_the_plan(acoustic):
+    # The dyadic fractions are exact even after adding this reciprocal vector.
+    # Multiplying the large coordinates directly by 2 pi loses phase bits.
+    q = np.array([.25, .5, .25])
+    g = 2**36 * np.array([1., -1., 2.])
+    qs = np.array([q, q + g, q - g, -q, np.zeros(3), g])
+    model = MorsePairs(cutoff=SKEW_CUTOFF)
+    result = CommensuratePhonons(model, symmetry=False, acoustic=acoustic).run(skew_crystal(), qs, modes=True)
+    for i in (1, 2):
+        np.testing.assert_array_equal(result.dynamical_matrix(i), result.dynamical_matrix(0))
+        np.testing.assert_array_equal(result.energies[i], result.energies[0])
+    np.testing.assert_array_equal(result.dynamical_matrix(4), result.dynamical_matrix(5))
+    np.testing.assert_allclose(result.dynamical_matrix(3), result.dynamical_matrix(0).conj(), atol=1.e-14, rtol=0.)
+    np.testing.assert_array_equal(result.qpoints, qs)
 
 
 def test_gamma_soft_modes_degeneracies_and_modes():

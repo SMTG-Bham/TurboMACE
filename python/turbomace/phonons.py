@@ -600,7 +600,8 @@ def _hnf_rows(rows):
         for j in range(i):
             f = basis[j][i] // basis[i][i]
             basis[j] = [x - f * y for x, y in zip(basis[j], basis[i])]
-    return np.array(basis, dtype=np.int64)
+    # A shared denominator can exceed int64 even for a small final basis.
+    return np.array(basis, dtype=object)
 
 
 def _commensurate_index(points):
@@ -611,7 +612,7 @@ def _commensurate_index(points):
     gens = [[den if i == j else 0 for j in range(3)] for i in range(3)]
     gens += [[n * (den // d) for n in num] for num, d in points]
     b = _hnf_rows(gens)
-    return den**3 // int(round(abs(np.linalg.det(b)))), den, b
+    return den**3 // (b[0, 0] * b[1, 1] * b[2, 2]), den, b
 
 
 def commensurate_supercell(qpoints, cell=None, *, max_denominator=64):
@@ -621,30 +622,34 @@ def commensurate_supercell(qpoints, cell=None, *, max_denominator=64):
     Its determinant is the order of the group the points generate modulo reciprocal lattice vectors, so the cell is
     also commensurate with every integer multiple of each point, including ``-q``. For q = (1, 2, 1)/5 that is 5, not
     the 125 of a diagonal 5 x 5 x 5 cell. With ``cell`` (rows: the input cell's vectors in Angstrom), the result is
-    Minkowski-reduced: the same superlattice with the shortest vectors.
+    Minkowski-reduced: the same superlattice with the shortest vectors. The basis is constructed with exact
+    integers before any geometric reduction. A matrix outside the range of int64 raises ``ValueError``.
     """
     points = _rational_qpoints(qpoints, max_denominator)
     index, den, b = _commensurate_index(points)
-    # the supercell lattice is the dual of the lattice spanned by the points: M = den * inv(B)^T, B = den * that basis
-    adj = np.round(np.linalg.inv(b.astype(float)) * np.linalg.det(b.astype(float))).astype(np.int64)
-    detb = int(round(np.linalg.det(b.astype(float))))
-    m = den * adj.T
-    if np.any(m % detb):
-        raise RuntimeError("commensurate supercell: non-integral dual basis")
-    m //= detb
-    if np.linalg.det(m.astype(float)) < 0:
-        m[0] = -m[0]
+    # B is upper triangular with positive diagonal. Solve B M^T = den I
+    # in Python integers so even a very large common denominator is exact.
+    mt = den * np.eye(3, dtype=object)
+    for i in (2, 1, 0):
+        for j in range(i + 1, 3):
+            mt[i] -= b[i, j] * mt[j]
+        assert not np.any(mt[i] % b[i, i])
+        mt[i] //= b[i, i]
+    m = mt.T
+    assert m[0, 0] * m[1, 1] * m[2, 2] == index
     if cell is not None:
         from ase.geometry.minkowski_reduction import minkowski_reduce
 
-        _, op = minkowski_reduce(m @ np.asarray(cell, dtype=float))
-        m = np.asarray(op, dtype=np.int64) @ m
-        if np.linalg.det(m.astype(float)) < 0:
+        _, op = minkowski_reduce(m.astype(float) @ np.asarray(cell, dtype=float))
+        m = np.asarray(op, dtype=object) @ m
+        if np.linalg.det(op) < 0:
             m = -m
-    assert int(round(np.linalg.det(m.astype(float)))) == index
     for num, d in points:
-        assert not np.any((m @ np.array(num, dtype=np.int64)) % d)
-    return m
+        assert not np.any((m @ np.array(num, dtype=object)) % d)
+    try:
+        return m.astype(np.int64)
+    except OverflowError as exc:
+        raise ValueError("commensurate supercell matrix exceeds int64") from exc
 
 
 @dataclass
@@ -665,8 +670,8 @@ class CommensuratePhononResult:
     for an imaginary frequency). ``modes`` (only with ``modes=True``) has shape (q-points, 3N, N, 3): Cartesian
     displacement patterns in the cell-periodic convention of :meth:`dynamical_matrix`, normalised to unit mass norm.
     ``supercells`` is the plan that was run. ``evaluations`` counts displaced structures and ``atoms_evaluated``
-    their atoms. ``hermitian_error`` is the largest ``|D - D^H| / |D|`` before symmetrisation over the computed
-    points (finite-displacement noise; it vanishes for exact force constants).
+    their atoms. ``hermitian_error`` is the largest ``|D - D^H| / |D|`` over the computed points before the
+    Gamma projection and symmetrisation (finite-displacement noise that vanishes for exact force constants).
     """
 
     atoms: object
@@ -716,12 +721,14 @@ class CommensuratePhonons:
     symprec : float
         Largest distance in Angstrom between an atom and the image that an operation maps onto it (default 1e-5).
     acoustic : bool
-        Impose the translational sum rule on each supercell's force constants (default True), so the Gamma point has
-        three zero modes.
+        Impose the translational sum rule on each supercell's force constants (default True). At Gamma also
+        project out the mass-weighted translations on both sides of the dynamical matrix to preserve the three
+        zero modes through symmetrisation.
     max_atoms : int
         Atoms per native ``compute`` call (default 3000).
     max_denominator : int
-        Largest denominator of a requested coordinate (default 64).
+        Largest denominator of a requested coordinate (default 64). The supercells and phases use the resulting
+        fractions modulo reciprocal lattice vectors. Coordinates must agree with the fractions to within 1e-8.
 
     Notes
     -----
@@ -782,23 +789,35 @@ class CommensuratePhonons:
         return np.array(rep)
 
     def plan(self, atoms, qpoints, *, modes=False):
-        """The supercells :meth:`run` would use, and for each requested point the point it is computed at."""
-        return self._plan(atoms, qpoints, modes, self._operations(atoms))
+        """The supercells :meth:`run` would use, and for each requested point the point it is computed at.
 
-    def _plan(self, atoms, qpoints, modes, operations):
-        from math import lcm
+        The sizes count input cells, without constructing the atoms. For mixed denominators, check the sizes
+        before running a diagonal plan, which takes the least common multiple along each axis.
+        """
+        points = _rational_qpoints(qpoints, self.max_denominator)
+        return self._plan(atoms, points, modes, self._operations(atoms))
+
+    def _plan(self, atoms, points, modes, operations):
+        from math import gcd, lcm, prod
 
         from ._displacement_symmetry import displacement_count
 
-        points = _rational_qpoints(qpoints, self.max_denominator)
         equivalent = (self._classes(atoms, points, operations) if self.symmetry and not modes
                       else np.arange(len(points)))
         needed = sorted(set(equivalent.tolist()))
         cell = np.asarray(atoms.cell.array, dtype=float)
-        diag = [lcm(*(d // np.gcd(int(n[k]), d) for n, d in (points[i] for i in needed))) for k in range(3)]
-        diagonal = [CommensurateSupercell(np.diag(diag).astype(np.int64), int(np.prod(diag)), needed)]
+        # Individual denominators can be small even when the volume of
+        # the common diagonal cell exceeds int64. Keep its cost exact.
+        diag = [lcm(*(d // gcd(n[k], d) for n, d in (points[i] for i in needed))) for k in range(3)]
+        volume = prod(diag)
+
+        def diagonal():
+            if max(diag) > np.iinfo(np.int64).max:
+                raise ValueError("diagonal supercell repeats exceed int64")
+            return [CommensurateSupercell(np.diag(diag).astype(np.int64), volume, needed)]
+
         if self.plan_kind == "diagonal":
-            return diagonal, equivalent
+            return diagonal(), equivalent
         # a point in the cyclic group of another shares its cell; then merge two groups while one cell for both is
         # no larger than the two cells (greedy, for up to 64 groups: beyond that the gain rarely pays for the search)
         groups, orbits = [], []
@@ -839,8 +858,14 @@ class CommensuratePhonons:
         def evaluated(cells):  # a small cell can have less symmetry and so more distinct displacements
             return sum(c.size * displacement_count(operations, c.matrix, len(atoms)) for c in cells)
 
-        if self.plan_kind == "auto" and evaluated(diagonal) <= evaluated(smallest):
-            return diagonal, equivalent
+        if self.plan_kind == "auto":
+            cost = evaluated(smallest)
+            # The diagonal needs at least one displacement. Skip building
+            # its matrix if even this lower bound loses to the small cells.
+            if volume <= cost:
+                candidate = diagonal()
+                if evaluated(candidate) <= cost:
+                    return candidate, equivalent
         return smallest, equivalent
 
     def run(self, atoms, qpoints, *, modes=False):
@@ -854,7 +879,9 @@ class CommensuratePhonons:
         (atoms,), _, _, _ = _inputs([atoms], "phonons", None)
         q = np.atleast_2d(np.asarray(qpoints, dtype=float))
         operations = self._operations(atoms)
-        cells, equivalent = self._plan(atoms, q, modes, operations)
+        points = _rational_qpoints(q, self.max_denominator)
+        cells, equivalent = self._plan(atoms, points, modes, operations)
+        gamma = np.array([self.acoustic and den == 1 for _, den in points])
         n = len(atoms)
         masses = atoms.get_masses()
         frac0 = atoms.get_scaled_positions(wrap=False)
@@ -862,6 +889,8 @@ class CommensuratePhonons:
         every = [(b, axis, sign) for b in range(n) for axis in range(3) for sign in (1, -1)]
         jobs, layout = [], []
         for c, plan in enumerate(cells):
+            if plan.size * n * 3 * np.dtype(float).itemsize > np.iinfo(np.intp).max:
+                raise ValueError("supercell positions exceed the maximum array size")
             sc = make_supercell(atoms, plan.matrix.astype(float), order="cell-major", wrap=False)
             sc.info = _supercell_info(atoms.info, (plan.size,))
             # each supercell atom as (basis atom, integer translation in input cells)
@@ -903,7 +932,9 @@ class CommensuratePhonons:
             basis, trans, ref, _ = layout[c]
             onehot = np.zeros((len(basis), n))
             onehot[np.arange(len(basis)), basis] = 1.0
-            qs = q[plan.qpoints]
+            # Use the same reduced fractions as the planner. Forming the
+            # phase from q + G loses precision for large reciprocal shifts.
+            qs = np.asarray([_qpoint_row(points[i]) for i in plan.qpoints])
             d = np.zeros((len(qs), n, 3, n, 3), dtype=complex)
             for b in range(n):
                 phase = np.exp(-2j * np.pi * (qs @ (trans - trans[ref[b]]).T))  # [q, supercell atom]
@@ -912,6 +943,13 @@ class CommensuratePhonons:
             for i, di in zip(plan.qpoints, d):
                 scale = max(np.abs(di).max(), 1e-300)
                 herm = max(herm, float(np.abs(di - di.conj().T).max() / scale))
+                if gamma[i]:
+                    # The real-space correction fixes row sums. The adjoint
+                    # can reintroduce translation components from column
+                    # sums at finite delta. Project both sides before averaging.
+                    t = np.kron(np.sqrt(masses / masses.sum())[:, None], np.eye(3))
+                    di = di - (di @ t) @ t.T
+                    di -= t @ (t.T @ di)
                 dyn[i] = (di + di.conj().T) / 2
         factor = units._hbar * 1e10 / np.sqrt(units._e * units._amu)
         energies = np.zeros((len(q), 3 * n))

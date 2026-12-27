@@ -1349,6 +1349,13 @@
   constants on the device rather than copying them each call (#802).
 - `turbomace bench training-trace` shows what `loss.backward(inputs=trainable)` prunes from a force-training step
   on each PyTorch version, with a baseline for 2.3.1 to 2.9.1 (#800).
+- Use exact integer counts and bases for commensurate supercells. Large diagonal
+  repeats can no longer overflow and win the automatic plan by mistake (#1213).
+
+- Preserve the three translational zero modes at Γ when symmetrising commensurate
+  phonons with `acoustic=True`. Use the planner's reduced fractions for phases so
+  reciprocal lattice shifts give the same matrices (#1212, #783).
+
 - `turbomace.phonons.CommensuratePhonons` computes phonons at selected commensurate wave vectors, each in the smallest
   supercell that contains its phases (`commensurate_supercell`), grouped by shared cells and symmetry, with a
   diagonal cell when that is cheaper (#782). Each cell evaluates only its distinct displacements, and rotations that
