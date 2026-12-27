@@ -54,16 +54,44 @@ def _np(t: torch.Tensor) -> np.ndarray:
     return t.detach().cpu().to(torch.float64).numpy()
 
 
+def _selector_rows(fctp, irreps_in, irreps_out, n_el):
+    """Map input coordinates to simultaneous basis probes for a scalar selector.
+
+    A 0e selector preserves (l, parity) and the magnetic component m.
+    With distinct input irreps, only one input block can reach a given
+    output block. At fixed m its channels need distinct probe rows, but
+    other m and other blocks can share them. Rotate the channel order
+    across m and verify every output component against the m=0 map.
+    Other modules and repeated input irreps keep the dense identity.
+    """
+    from e3nn import o3
+
+    if (type(fctp) is not o3.FullyConnectedTensorProduct
+            or getattr(fctp.forward, "__func__", None) is not o3.FullyConnectedTensorProduct.forward
+            or _irreps(fctp.irreps_in1) != irreps_in or _irreps(fctp.irreps_in2) != [[n_el, 0, 1]]
+            or _irreps(fctp.irreps_out) != irreps_out
+            or len({(l, p) for _, l, p in irreps_in}) != len(irreps_in)):
+        return None
+    n = max(mul for mul, _, _ in irreps_in)
+    if n >= irreps_dim(irreps_in):
+        return None
+    return np.concatenate([((np.arange(mul)[:, None] + np.arange(2 * l + 1)) % n).ravel()
+                           for mul, l, _ in irreps_in])
+
+
 def _dense_to_paths(
-    M: np.ndarray, irreps_in: Irreps, irreps_out: Irreps, tol: float = 1e-11
+    M: np.ndarray, irreps_in: Irreps, irreps_out: Irreps, tol: float = 1e-11, *, probe_rows=None
 ) -> List[Tuple[int, int, np.ndarray]]:
     """Split a dense equivariant matrix (mul_ir layout) into per-block weights.
 
     Returns a list of (in_block, out_block, W[mul_in, mul_out]) and checks that
     the reconstruction reproduces ``M`` (i.e. that the map really is
     block-diagonal in irreps and acts as identity on the m index).
+    With simultaneous probes, check the corresponding rows of the response.
     """
     oi, oo = block_offsets(irreps_in), block_offsets(irreps_out)
+    if probe_rows is None:
+        probe_rows = np.arange(irreps_dim(irreps_in))
     paths = []
     recon = np.zeros_like(M)
     for bi, (mi, li, pi) in enumerate(irreps_in):
@@ -73,12 +101,12 @@ def _dense_to_paths(
             d = 2 * li + 1
             rows = oi[bi] + np.arange(mi) * d
             cols = oo[bo] + np.arange(mo) * d
-            W = M[np.ix_(rows, cols)].copy()  # m = 0 component
+            W = M[np.ix_(probe_rows[rows], cols)].copy()  # m = 0 component
             if np.abs(W).max(initial=0.0) == 0.0:
                 continue
             paths.append((bi, bo, W))
             for m in range(d):
-                recon[np.ix_(rows + m, cols + m)] = W
+                recon[np.ix_(probe_rows[rows + m], cols + m)] = W
     err = np.abs(recon - M).max(initial=0.0)
     scale = max(np.abs(M).max(initial=0.0), 1.0)
     if err > tol * scale:
@@ -264,16 +292,22 @@ class Exporter:
                          n_el: int) -> str:
         """One-hot "selector" tensor product -> per-element linear map."""
         D = irreps_dim(irreps_in)
+        rows = _selector_rows(fctp, irreps_in, irreps_out, n_el)
+        if rows is None:
+            basis = torch.eye(D, dtype=torch.float64)
+        else:
+            basis = torch.zeros(int(rows.max()) + 1, D, dtype=torch.float64)
+            basis[rows, np.arange(D)] = 1.0
         per_el = []
         for e in range(n_el):
-            attrs = torch.zeros(D, n_el, dtype=torch.float64)
+            attrs = torch.zeros(len(basis), n_el, dtype=torch.float64)
             attrs[:, e] = 1.0
             with torch.no_grad():
-                M = fctp(torch.eye(D, dtype=torch.float64), attrs)
+                M = fctp(basis, attrs)
                 z = fctp(torch.zeros(1, D, dtype=torch.float64), attrs[:1])
             if np.abs(_np(z)).max() > 0:
                 raise RuntimeError("element linear map has a bias")
-            per_el.append(_dense_to_paths(_np(M), irreps_in, irreps_out))
+            per_el.append(_dense_to_paths(_np(M), irreps_in, irreps_out, probe_rows=rows))
         keys = sorted({(bi, bo) for paths in per_el for bi, bo, _ in paths})
         attrs = {"irreps_in": irreps_in, "irreps_out": irreps_out, "paths": []}
         params = {}

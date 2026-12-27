@@ -68,3 +68,62 @@ def test_a_fresh_process_needs_no_override_of_weights_only_loading(allowed, tmp_
         pytest.skip("PyTorch without allowed globals")
     variant_export("residual").save(tmp_path / "model.tmace")
     run_python(FRESH, tmp_path / "model.tmace", allowed, env=python_env(remove=["TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"]))
+
+
+def _export_selector(tp):
+    from types import SimpleNamespace
+    from turbomace.export.mace_export import Exporter, _irreps
+
+    prog = Program(meta={}, ops=[], tensors={})
+    Exporter.emit_elem_linear(SimpleNamespace(prog=prog), "x", "h", tp, _irreps(tp.irreps_in1),
+                              _irreps(tp.irreps_out), tp.irreps_in2.dim)
+    return prog
+
+
+@pytest.mark.parametrize("normalization", ["component", "norm"])
+def test_selector_basis_matches_the_dense_probe(monkeypatch, normalization):
+    """All m, a repeated output, a missing path, opposite parities and unequal multiplicities."""
+    import torch
+    from e3nn import o3
+    from turbomace.export import mace_export as ex
+
+    tp = o3.FullyConnectedTensorProduct("3x0e+2x1o+1x1e+2x3o", "4x0e", "2x1e+1x2e+2x1o+3x3o+1x0e+1x1o",
+                                       irrep_normalization=normalization).double()
+    with torch.no_grad():
+        tp.weight.copy_(torch.linspace(-0.9, 0.8, tp.weight.numel(), dtype=torch.float64))
+        tp.weight_view_for_instruction(0)[:, 1, :] = 0  # one path is absent on element 1
+    args = (tp, ex._irreps(tp.irreps_in1), ex._irreps(tp.irreps_out), 4)
+    rows = ex._selector_rows(*args)
+    assert len(rows) == tp.irreps_in1.dim and set(rows) == {0, 1, 2}
+    got = _export_selector(tp)
+    monkeypatch.setattr(ex, "_selector_rows", lambda *args: None)
+    reference = _export_selector(tp)
+    assert got.ops == reference.ops
+    assert got.tensors.keys() == reference.tensors.keys()
+    for key, value in got.tensors.items():
+        np.testing.assert_array_equal(value, reference.tensors[key])
+
+
+def test_selector_uses_dense_probes_for_other_maps():
+    from e3nn import o3
+    from turbomace.export import mace_export as ex
+
+    class Custom(o3.FullyConnectedTensorProduct):
+        pass
+
+    for tp in (Custom("2x1o", "2x0e", "3x1o"),
+               o3.FullyConnectedTensorProduct("2x1o+1x1o", "2x0e", "3x1o"),
+               o3.FullyConnectedTensorProduct("2x0e", "2x0e", "3x0e")):
+        assert ex._selector_rows(tp, ex._irreps(tp.irreps_in1), ex._irreps(tp.irreps_out), 2) is None
+
+
+def test_simultaneous_probe_checks_nonzero_m():
+    from turbomace.export.mace_export import _dense_to_paths
+
+    ir = [[2, 1, -1]]
+    rows = np.array([0, 1, 0, 1, 0, 1])
+    response = np.eye(2)[:, rows]
+    _dense_to_paths(response, ir, ir, probe_rows=rows)
+    response[0, 5] += 1.e-9
+    with pytest.raises(RuntimeError, match="not irrep-block structured"):
+        _dense_to_paths(response, ir, ir, probe_rows=rows)
