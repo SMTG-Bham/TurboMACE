@@ -23,7 +23,12 @@ stationarity check.
 
 Use ``--batch-chains`` to submit independent chains in a single batch, with separate seeds and the same pilot.
 Each width uses the same correlation times. Inspect the split R-hat and halves before using the rates for
-production planning. Between-chain scatter contributes a floor to the standard errors of the means.
+production planning. Between-chain scatter contributes a floor to the standard errors of the means. Pass
+``--max-rhat 1.05`` to withhold rates without independent starts and usable diagnostics for all three observables.
+
+``--region-radii`` adds one-pair and fitted blocks in separated spheres, timed one chain at a time. Each sampled
+block counts once, even if only some regions changed. Every ``--global-interval`` blocks the whole cell is one
+region. Use ``--region-eval both`` on CPU for full evaluations and stored message sums.
 
 Speed: the seconds per block (per attempt for serial) come from separate runs without observations: the surrogate
 sampler's own run, and ``SwapMonteCarlo.run`` with ``prefetch=1``, ``prefetch="auto"`` and ``local=True`` for the serial
@@ -44,6 +49,7 @@ from __future__ import annotations
 import argparse
 from collections import OrderedDict
 import json
+from pathlib import Path
 import platform
 import time
 
@@ -353,21 +359,40 @@ def _regional_rows(args, base, mc, at, timing_at, common, counter, fit):
                            fit_rmse=rmse, fit_samples=samples, walkers=1, timing=args.timing, **region)
 
 
-def _finish(group, n):
+def _reasons(row, limit):
+    """Diagnostic exclusions, not a test that the retained samples have equilibrated."""
+    if limit is None:
+        return []
+    reasons = []
+    if row.get("chains", 0) < 2 or row.get("start") not in ("random", "equilibrated, independent"):
+        reasons.append("need independent starts")
+    for obs in ("energy", "unlike", "wave"):
+        if not 0 < row.get(f"rhat_{obs}", float("nan")) <= limit:
+            reasons.append(f"rhat_{obs}")
+        if not 0 < row.get(f"tau_{obs}", float("nan")) < np.inf:
+            reasons.append(f"tau_{obs}")
+    return reasons
+
+
+def _finish(group, n, max_rhat=None):
     """Effective samples per second and the gains over the serial row of one system size; prints the rows."""
     for row in group:  # read missing estimates from strict JSON as floats for arithmetic and formatting
         for key, value in row.items():
             if value is None and key.startswith(("tau_", "rhat_", "mean_")):
                 row[key] = float("nan")
     ref = next(r for r in group if r["method"] == "serial" and r.get("walkers", 1) == 1)
+    serial_failed = bool(_reasons(ref, max_rhat))
     for row in group:
+        reasons = _reasons(row, max_rhat)
+        if max_rhat is not None:
+            row.update(rate_exclusions=reasons, reference_excluded=serial_failed)
         for obs in ("energy", "unlike", "wave"):
             if f"tau_{obs}" not in row:  # outputs from before the long-wave observable
                 continue
             t = row[f"tau_{obs}"]
-            rate = 1. / (t * row["seconds_per_block"]) if t > 0 else float("nan")
-            baseline = ref[f"tau_{obs}"] * ref["seconds_per_block"]
-            gain = rate * baseline if baseline > 0 else float("nan")
+            rate = 1. / (t * row["seconds_per_block"]) if t > 0 and not reasons else float("nan")
+            baseline = ref.get(f"tau_{obs}", float("nan")) * ref["seconds_per_block"]
+            gain = rate * baseline if baseline > 0 and not serial_failed else float("nan")
             row[f"ess_per_second_{obs}"] = rate
             row[f"ess_per_second_error_{obs}"] = rate * row[f"tau_{obs}_error"] / t if t > 0 else float("nan")
             row[f"gain_{obs}"] = gain
@@ -377,6 +402,8 @@ def _finish(group, n):
         if "region_radius" in row:
             path = "sums" if row["local"] else "full"
             name += f" {row['region_radius']:g} A {path}"
+        if reasons:
+            print(f"{n:5d} {name} k={row['k']} rate withheld ({', '.join(reasons)})", flush=True)
         print(f"{n:5d} {name:13s} walkers={row.get('walkers', 1)} k={row['k']:2d} {1e3 * row['seconds_per_block']:7.3f} ms/block "
               f"calls/block {row['call_fraction']:.3f} acc {row['acceptance']:.3f} tau E {row['tau_energy']:8.1f}"
               f"±{row['tau_energy_error']:.1f} unlike {row['tau_unlike']:8.1f}±{row['tau_unlike_error']:.1f} "
@@ -394,13 +421,15 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("model", help="a .tmace file (#794 used MACE-OMAT-0 medium)")
     parser.add_argument("--device", default="cuda:0")
-    parser.add_argument("--precision", default="fp64")
+    parser.add_argument("--precision", help="default fp64, or the saved precision when retiming")
     parser.add_argument("--repeats", nargs="+", type=int, default=[4, 8])
     parser.add_argument("--temperature", type=float, default=300.0)
     parser.add_argument("--k", nargs="+", type=int, default=[1, 4, 16])
     parser.add_argument("--chains", type=int, default=4)
     parser.add_argument("--batch-chains", action="store_true",
                         help="sample the chains together and time both single walkers and batches of --chains")
+    parser.add_argument("--max-rhat", type=float,
+                        help="withhold rates if any split R-hat exceeds this bound or any diagnostic is missing")
     parser.add_argument("--region-radii", nargs="+", type=float,
                         help="also compare a single pair per region with fitted regional blocks at these radii in A")
     parser.add_argument("--region-eval", choices=("full", "sums", "both"), default="full",
@@ -449,21 +478,45 @@ def main(argv=None):
     import turbomace
     from turbomace.md import SurrogateSwapMonteCarlo
 
-    model = turbomace.load(args.model, device=args.device, precision=args.precision)
+    from bench.suite import _file_hash
+
+    source = Path(args.model)
+    if args.output and Path(args.output).exists() and source.is_file() and source.samefile(args.output):
+        parser.error("choose a different output file from the model")
+    digest = _file_hash(source) if source.is_file() else None
     rows, timing_starts = [], {}
     if args.retime:
         with open(args.retime) as f:
             saved = json.load(f)
             old = saved["rows"]
-            timing_starts = saved.get("meta", {}).get("timing_starts", {})
+            meta = saved.get("meta", {})
+            timing_starts = meta.get("timing_starts", {})
+        if meta.get("model_sha256") and meta["model_sha256"] != digest:
+            parser.error("cannot reuse chain statistics from a different model")
+        if args.precision is not None and meta.get("precision", args.precision) != args.precision:
+            parser.error("retime with the original precision")
+        args.precision = args.precision or meta.get("precision")
+        if args.max_rhat is None:
+            args.max_rhat = meta.get("options", {}).get("max_rhat")
         for row in old:
             if row.get("method") in ("region pairs", "region fit"):
                 if row["local"] and args.device != "cpu":
                     parser.error("stored regional sums require --device cpu")
-                if args.timing % row["global_interval"]:
+                if not meta.get("precision") or not meta.get("model_sha256"):
+                    parser.error("regional timings require the original model hash and precision")
+                starts = timing_starts.get(str(row["atoms"]), [])
+                if not starts or len(starts) != row.get("chains"):
+                    parser.error("regional timings require the saved occupation for each chain")
+                if row["method"] == "region fit" and not row.get("fit_samples"):
+                    parser.error("regional timings require the original pilot sample count")
+                if row.get("global_interval", 0) < 2 or args.timing % row["global_interval"]:
                     parser.error("use a whole number of saved regional periods in --timing")
         args.repeats = sorted({round((r["atoms"] / 4) ** (1 / 3)) for r in old})
         args.k = sorted({r["k"] for r in old if r["method"] == "surrogate"})
+    if args.max_rhat is not None and not 1 <= args.max_rhat < np.inf:
+        parser.error("--max-rhat must be finite and at least one")
+    args.precision = args.precision or "fp64"
+    model = turbomace.load(args.model, device=args.device, precision=args.precision)
     for repeat in args.repeats:
         at = structure(repeat)
         counter = observer(at)
@@ -504,7 +557,7 @@ def main(argv=None):
                     row["seconds_per_block"] = seconds_per_attempt(model, timing_at, row["temperature"], args.timing,
                                                                    walkers=row.get("walkers", 1), **SERIAL[row["method"]])
                 row["timing"] = args.timing
-            rows += _finish(group, len(at))
+            rows += _finish(group, len(at), args.max_rhat)
             continue
         common, equilibrate_s = None, 0.0
         if args.equilibrate:
@@ -553,8 +606,8 @@ def main(argv=None):
                 group.append(dict(base, method="surrogate", k=k, seconds_per_block=sec, **stats, fit_seconds=fit.seconds,
                                   fit_rmse=fit.rmse, fit_samples=fit.samples, walkers=walkers, timing=args.timing))
         group.extend(_regional_rows(args, base, mc, at, timing_at, common, counter, fit))
-        rows += _finish(group, len(at))
-    meta = dict(model=args.model, device=args.device, precision=args.precision, host=platform.node(),
+        rows += _finish(group, len(at), args.max_rhat)
+    meta = dict(model=args.model, model_sha256=digest, device=args.device, precision=args.precision, host=platform.node(),
                 timing=args.timing, retimed_from=args.retime, options=vars(args), timing_starts=timing_starts,
                 torch=torch.__version__, gpu=torch.cuda.get_device_name() if args.device.startswith("cuda") else
                 platform.processor())

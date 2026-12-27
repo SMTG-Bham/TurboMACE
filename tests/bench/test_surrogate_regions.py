@@ -27,7 +27,7 @@ def _small_run(tmp_path, monkeypatch, extra=()):
 
 
 def test_regional_rows_and_retiming(tmp_path, monkeypatch):
-    model, path, result = _small_run(tmp_path, monkeypatch)
+    model, path, result = _small_run(tmp_path, monkeypatch, ["--max-rhat", "1.05"])
     regions = [r for r in result["rows"] if "region_radius" in r]
     assert len(regions) == 4
     for a, b in zip(regions[:2], regions[2:]):
@@ -49,8 +49,13 @@ def test_regional_rows_and_retiming(tmp_path, monkeypatch):
     args = [str(model), "--device", "cpu", "--retime", str(path), "--output", str(dest)]
     with pytest.raises(SystemExit):
         bench.main([*args, "--timing", "3"])
+    with pytest.raises(SystemExit):
+        bench.main([*args, "--timing", "8", "--device", "cuda:0"])
     bench.main([*args, "--timing", "8"])
     new = json.loads(dest.read_text(), parse_constant=pytest.fail)
+    assert new["meta"]["options"]["max_rhat"] == 1.05
+    assert new["meta"]["model_sha256"] == result["meta"]["model_sha256"]
+    assert len(new["meta"]["model_sha256"]) == 64
     assert new["meta"]["timing_starts"] == result["meta"]["timing_starts"]
     retimed = [r for r in new["rows"] if "region_radius" in r]
     assert len(retimed) == 4
@@ -58,6 +63,15 @@ def test_regional_rows_and_retiming(tmp_path, monkeypatch):
         assert row["timing"] == 8 and row["seconds_per_block"] > 0
         for key in ("method", "k", "region_radius", "global_interval", "local", "tau_unlike", "changed_sites"):
             assert old[key] == row[key]
+
+    for section, key in (("meta", "timing_starts"), ("meta", "precision"), ("meta", "model_sha256"),
+                         ("region fit", "fit_samples")):
+        broken = json.loads(json.dumps(result))
+        target = broken["meta"] if section == "meta" else next(r for r in broken["rows"] if r["method"] == section)
+        del target[key]
+        path.write_text(json.dumps(broken))
+        with pytest.raises(SystemExit):
+            bench.main([*args, "--timing", "8"])
 
 
 @pytest.mark.parametrize("flags", [
@@ -79,3 +93,45 @@ def test_regional_chain_batches_are_unsupported():
     with pytest.raises(ValueError, match="one structure"):
         bench.seconds_per_block(bench.Zero(), [at, at], 1, bench.Zero(), 300., 4,
                                 walkers=2, region={"region_radius": 1.})
+
+
+def test_stationarity_screen_withholds_all_three_rates_and_invalid_baselines():
+    serial = dict(method="serial", walkers=1, k=1, chains=4, start="random", fit_seconds=0.,
+                  rhat_energy=1., rhat_wave=1., rhat_unlike=1., tau_energy=1., tau_wave=1., tau_unlike=1.,
+                  tau_energy_error=.1, tau_unlike_error=.2, tau_wave_error=.3, seconds_per_block=2.,
+                  mean_energy=1., mean_unlike=0., mean_unlike_error=0., unlike_halves=[0., 0.], mean_wave=0.,
+                  mean_wave_error=0., call_fraction=1., acceptance=.3)
+    candidate = dict(serial, method="surrogate", k=4, seconds_per_block=1., fit_seconds=1.)
+    passing = bench._finish([serial.copy(), candidate.copy()], 10, 1.05)
+    assert passing[1]["rate_exclusions"] == [] and passing[1]["gain_wave"] == 2.
+    failed = bench._finish([serial.copy(), dict(candidate, rhat_wave=1.6, tau_energy=None)], 10, 1.05)
+    assert set(failed[1]["rate_exclusions"]) == {"tau_energy", "rhat_wave"}
+    assert not failed[1]["reference_excluded"]
+    for name in ("energy", "wave", "unlike"):
+        assert np.isnan(failed[1][f"ess_per_second_{name}"])
+        assert np.isnan(failed[1][f"gain_{name}"])
+        assert failed[1][f"break_even_s_{name}"] is None
+    no_reference = bench._finish([dict(serial, start="equilibrated"), candidate.copy()], 10, 1.05)
+    assert no_reference[1]["reference_excluded"]
+    assert no_reference[1]["ess_per_second_energy"] == 1.
+    assert np.isnan(no_reference[1]["gain_energy"])
+    assert no_reference[0]["rate_exclusions"] == ["need independent starts"]
+
+
+def test_retiming_needs_original_model_and_precision(tmp_path):
+    f = tmp_path / "model.tmace"
+    f.write_bytes(b"test")
+    results = tmp_path / "test.json"
+    results.write_text(json.dumps({"rows": [], "meta": {"model_sha256": "changed"}}))
+    args = [str(f), "--retime", str(results)]
+    with pytest.raises(SystemExit):
+        bench.main(args)
+    results.write_text(json.dumps({"rows": [], "meta": {"precision": "fp64"}}))
+    with pytest.raises(SystemExit):
+        bench.main([*args, "--precision", "fp32"])
+    with pytest.raises(SystemExit):
+        bench.main([*args, "--output", str(f)])
+    for limit in ("0.5", "nan", "inf"):
+        with pytest.raises(SystemExit):
+            bench.main([*args, "--max-rhat", limit])
+    assert f.read_bytes() == b"test"
