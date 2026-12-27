@@ -63,8 +63,10 @@ class _Symmetry:
         elif np.any(images):
             raise ValueError("images require a periodic cell")
 
+        self.shifts = images @ atoms.cell.array
+
         def apply(x):
-            return (x[perm] - origin) @ rotation.T + origin + images @ atoms.cell.array
+            return (x[perm] - origin) @ rotation.T + origin + self.shifts
 
         left = atoms.positions
         right = apply(left)
@@ -85,6 +87,25 @@ class _Symmetry:
         self.rotation = rotation
         self.perm = perm.astype(np.int64)
         self.mobile = ~fixed
+
+    def check_inputs(self, inputs, model):
+        """All walkers start with identical descriptors. Check one copy of each."""
+        from ..embedding import per_atom_names
+
+        for name in per_atom_names(getattr(model, "program", None)):
+            if name in (inputs["features"] or {}):
+                rows = np.asarray(inputs["features"][name])[:len(self.perm)]
+                if not np.array_equal(rows, rows[self.perm]):
+                    raise ValueError(f"permutation must preserve per-atom feature '{name}'")
+        if inputs["fields"] is not None:
+            field = np.asarray(inputs["fields"])[0]
+            scale = np.max(np.abs(field))
+            if not np.allclose(field @ self.rotation.T, field, rtol=0., atol=1.e-12 * scale):
+                raise ValueError("rotation must preserve the external field")
+            # A PolarMACE image shift along E changes the scalar potential at
+            # the atom. MACEField only sees the uniform vector.
+            if getattr(model, "is_polar", False) and np.any(np.abs(self.shifts @ field) > 1.e-9 * scale):
+                raise ValueError("lattice images must preserve the potential in the external field")
 
 
 class _Modes:
@@ -325,6 +346,7 @@ def pimd_splitting(left, model, beads, temperature, *, steps, permutation=None, 
         _check_molecule(left, mass, symmetry, inputs, tm)
         modes = _OpenModes(left, mass, symmetry, beads, xi, replicas, kT, dt, units.fs * tau, free_ring, device)
     else:
+        symmetry.check_inputs(inputs, tm)
         modes = _Modes(symmetry, mass, beads, xi, replicas, kT, dt, units.fs * tau, free_ring, device)
     forces = BeadForces(tm, state, skin=skin, max_atoms=max_atoms, **inputs)
     with torch.no_grad():

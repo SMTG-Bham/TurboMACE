@@ -195,6 +195,84 @@ def _replays(tmp_path, inputs):
         assert_replays(p, _kt(), DT, tmp_path / f"replay{w}")
 
 
+@pytest.mark.parametrize("timestep", [0.0, -0.5, np.inf, np.nan])
+def test_metad_replay_refuses_invalid_timestep(tmp_path, timestep):
+    from support.plumed_replay import replay_metad
+
+    with pytest.raises(ValueError, match="timestep_fs"):
+        replay_metad(full_input(tmp_path, 2), _kt(), timestep, tmp_path)
+
+
+@pytest.mark.parametrize("rows,reason", [
+    ("", "need COLVAR rows"),
+    ("nan 1 0", "non-finite"),
+    ("0 inf 0", "non-finite"),
+    ("0 1 nan", "non-finite"),
+    ("0.0000000001 1 0", "start at time 0"),
+    ("0 1 0\n0 1 0", "increase strictly"),
+    ("0 1 0\n0.45 1 0", "rows are not every"),
+])
+def test_metad_replay_checks_trace_before_driver(tmp_path, rows, reason):
+    from support.plumed_replay import replay_metad
+
+    path = full_input(tmp_path, 2)
+    (tmp_path / "COLVAR").write_text("#! FIELDS time d1 m.bias\n" + rows + "\n")
+    with pytest.raises(ValueError, match=reason):
+        replay_metad(path, _kt(), DT, tmp_path)
+
+
+@pytest.mark.parametrize("key", ["STRIDE", "PACE"])
+def test_metad_replay_rejects_nonpositive_intervals(tmp_path, key):
+    from support.plumed_replay import replay_metad
+
+    path = full_input(tmp_path, 1)
+    path.write_text(path.read_text().replace(f"{key}=1", f"{key}=0"))
+    with pytest.raises(ValueError, match=f"{key} must be positive"):
+        replay_metad(path, _kt(), DT, tmp_path)
+
+
+@pytest.mark.parametrize("options", ["WALKERS_MPI", "WALKERS_N=2 WALKERS_ID=0 WALKERS_DIR=/unused"])
+def test_single_colvar_replay_refuses_shared_histories(tmp_path, options):
+    from support.plumed_replay import replay_metad
+
+    path = metad_input(tmp_path, 1, extra=options)
+    with pytest.raises(ValueError, match="shared walker history"):
+        replay_metad(path, _kt(), DT, tmp_path)
+
+
+def test_metad_replay_checks_temperature(tmp_path):
+    from support.plumed_replay import replay_metad
+
+    with pytest.raises(ValueError, match="kt_ev"):
+        replay_metad(full_input(tmp_path, 2), np.nan, DT, tmp_path)
+
+
+def test_replay_rejects_nonfinite_hill(tmp_path):
+    from support.plumed_replay import read_hills
+
+    path = tmp_path / "HILLS"
+    path.write_text("#! FIELDS time d1 sigma_d1 height biasf\n1 2 0.2 nan 8\n")
+    with pytest.raises(ValueError, match="non-finite deposition"):
+        read_hills(path)
+
+
+@needs_driver
+@pytest.mark.parametrize("under_run", [False, True])
+def test_metad_replay_preserves_finished_run(tmp_path, monkeypatch, under_run):
+    """The replay may use the run directory or a relative parent containing spaces."""
+    from support.plumed_replay import assert_replays
+
+    inputs = [full_input(tmp_path / f"w{w}", 2) for w in range(2)]
+    pimd(walkers(), HarmonicTrap(0.5), steps=5, bias=PlumedBias(inputs), **KW)
+    run = inputs[0].parent
+    saved = {name: (run / name).read_bytes() for name in ("plumed.dat", "COLVAR", "HILLS")}
+    monkeypatch.chdir(tmp_path)
+    parent = run if under_run else "test outputs/replay"
+    for _ in range(2):
+        assert_replays(inputs[0], _kt(), DT, parent)
+        assert saved == {name: (run / name).read_bytes() for name in saved}
+
+
 @needs_driver
 @pytest.mark.parametrize("pace,stop", [(1, 6), (3, 5), (3, 6), (3, 7)])
 def test_plumed_driver_replays_restarted_runs(tmp_path, pace, stop):

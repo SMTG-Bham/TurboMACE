@@ -164,6 +164,10 @@
   Reuse displacement, velocity and force downloads in MD and FIRE, fix Bussi rescaling for
   a one-structure list and preserve centre-of-mass handling on restart (#168).
 
+- Pass each walker's external field to MACEField in PIMD, record the
+  total dipole and check fields on restart and exchange (#1175).
+  Require tunnelling operations to preserve external fields and
+  per-atom model inputs (#1089).
 - Project both molecular partition functions onto J = 0 in `pimd_splitting(..., project_rotation=True)` and report per-walker acceptance (#1089).
 
 - Evaluate independent fixed-site chains together with
@@ -216,10 +220,18 @@
 - Compare PLUMED contexts, sparse output and checkpoint costs across MD and
   PIMD in the bench CLI, with optional separate profiles and traces (#851).
 
+- Preserve the spline table budget on contracted beads. Check it for
+  both potentials on PIMD restart. Include any custom model's
+  `checkpoint_fingerprint()` in the identity and verify available
+  endpoint values in older checkpoints (#1186).
+
 - Check native MD and PIMD bias histories for repeated deposits and verify the
   energy of the committed bias on restart (#735).
 
 - `AdaptiveQTB(group_by="element")` optionally pools spectra before adapting, separately for each system and atomic number (#532).
+  Match the energy and structure samples in the liquid QTB benchmark.
+  Compare both feedback options with shared PIMD references and report
+  changes in kinetic energy and hydrogen neighbours across saved frames.
 
 - `harmonic_replica_force` uses a reference Hessian to reduce single-bead force noise in coupled vibrational modes (#534).
 

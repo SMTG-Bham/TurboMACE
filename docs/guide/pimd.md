@@ -297,6 +297,27 @@ but changing the output interval or restarting preserves that path.
 
 Pass `checkpoint_dir="water-run"` and `checkpoint_interval=500` to save bead positions, momenta, force and thermostat state, logs and frames. Repeat the call with the same settings to resume. Increase `steps` to extend the run to a new **total** length. A checkpoint written with a different model, ensemble or seed raises `ValueError`. Each independent calculation needs its own checkpoint directory. `read_log(checkpoint_dir, structure_id)` and `read_trajectory(checkpoint_dir, structure_id)` read a walker's files from disk.
 
+For `radial="spline"`, keep the same table memory budget on restart. A table
+that exceeds `spline_mem_budget` can switch to exact evaluation and change
+the saved forces. Version 3 of the PIMD configuration records the resolved
+byte limit for both the base model and any contracted correction. On Metal,
+it also distinguishes automatic limits from an explicit budget. With
+`radial="exact"` the budget is unused.
+
+Version 3 also records a digest when a custom model without a program
+implements `checkpoint_fingerprint()`. Return a stable value describing
+every force setting, including any fitted coefficients. Without this method,
+PIMD can only check the class name and cutoff of a custom model.
+
+Older records lack the spline budget and any custom fingerprint. When the
+current model supplies a missing setting, TurboMACE checks the saved
+endpoint before continuing an active run. It compares the energy, forces,
+any saved strain derivative and multiple-time-step kicks. This checks one
+configuration within numerical tolerance. Keep the original settings even
+if the check passes. For an older checkpoint between two contracted
+corrections, the full potential cannot be checked. Resume from a checkpoint
+at a correction step or use a new directory.
+
 ## Select a method
 
 | Goal | Entry point |
@@ -326,7 +347,10 @@ The example assumes that reflecting the mobile coordinates about $x=0$
 exchanges the wells and preserves the host. Use ASE `FixAtoms` to hold a
 host fixed. Supply `permutation` if identical atoms exchange labels under
 the reflection. The complete operation must also preserve masses, the
-periodic lattice, external fields and any model inputs.
+periodic lattice, external fields and any model inputs. The driver checks
+the rotation against the field and verifies that permuted atoms have the
+same per-atom features. For PolarMACE, any lattice shifts in `images` must
+also leave the electric potential at each site unchanged.
 
 ```python
 import numpy as np
@@ -626,8 +650,9 @@ result = group.run(atoms, model, beads=8, bias=bias, temperature=300,
   Starting positions and GPU indices can differ. The group rank separates the random streams.
   Before the first force call, ranks compare the checkpoint identities of the model,
   model inputs, dispersion and any contraction correction. For TurboMACE this includes
-  the program and weights. For a stand-in without a program, only its class name
-  and cutoff identify the model. Check any other stand-in parameters yourself.
+  the program, weights and any spline table budget. For a stand-in without a program,
+  ranks compare its class name, cutoff and any `checkpoint_fingerprint()`
+  [supplied by the model](#checkpoints-and-restarts).
 - In the example PLUMED writes one `KERNELS` or `HILLS` file and separate `COLVAR.0` and
   `COLVAR.1` files. TurboMACE appends `.rank0`, `.rank1`, etc. to the logs.
   For independent groups use `MPI.COMM_WORLD.Split` and a separate directory
