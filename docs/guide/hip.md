@@ -129,6 +129,56 @@ apply to device zero. For trained POLAR comparisons, also supply
 `--polar-model`. Allow separate time for long runs, allocation pressure
 and timing measurements.
 
+### Require allocation-specific checks
+
+These suites are opt-in even for a broad run. Choose just the ones that
+match the allocation. The validator checks the image on each required
+logical device before starting pytest. The architecture and wave size
+options still refer to device zero.
+
+| Suite | Cases | Required allocation and inputs |
+| --- | ---: | --- |
+| `ipi` | 1 | One device, `TM_IPI` set to an executable and `TM_PIMD_MODEL` set to a trusted water program |
+| `torchsim-water` | 2 | One device, ROCm PyTorch, TorchSim and a trusted `TM_TORCHSIM_QUAL_MODEL` |
+| `domains` | 2 | Two devices on one host with ROCm PyTorch for domain inference, MD and relaxation |
+| `domains-8` | 1 | Eight devices on one host with ROCm PyTorch for the three-dimensional decomposition |
+| `lammps` | 6 | Two devices, `TM_LAMMPS_HIP_PLUGIN` and `TM_LAMMPS_HIP_RUN` |
+| `kokkos` | 6 | Two devices, `TM_LAMMPS_KK_HIP_PLUGIN` and `TM_LAMMPS_KK_HIP_RUN` |
+
+Use a separate process and output directory for each run. Start the domain
+tests once from a single process. Pytest starts the workers. Request the
+eight-device job separately after checking the two-device result.
+
+```bash
+python scripts/hip/validate.py --only-required --require ipi --output build/amd-ipi
+python scripts/hip/validate.py --only-required --require torchsim-water --output build/amd-water
+python scripts/hip/validate.py --only-required --require domains --output build/amd-pair
+python scripts/hip/validate.py --only-required --require domains-8 --output build/amd-eight
+```
+
+The `allocation_inputs` entry in `environment.json` gives the SHA-256
+digests of requested files and launcher templates. The validator checks
+files again after the tests. Record executable versions, MPI bindings,
+device visibility and the model identity separately. For TorchSim the
+default changing-cell run uses six steps with a synthetic model and 200
+with trained water. `TM_TORCHSIM_QUAL_STEPS` overrides both counts.
+
+Follow the [LAMMPS setup](lammps.md#check-the-lammps-backends). The launcher
+template must expand `{n}` and propagate `TM_LAMMPS_PROFILE` to every rank.
+Run each Kokkos layout in a separate output directory.
+
+```bash
+python scripts/hip/validate.py --only-required --require lammps kokkos --output build/amd-plugins
+```
+
+Inspect the eight motion checks under `lammps` in the JSON. Each plugin
+has one- and two-rank results in both precisions. Check all 12 rank
+profiles for ownership, ghost rows, neighbour rebuilds, peak buffer
+sizes and staged bytes. The two-rank runs must transfer data through
+host buffers. The reported device ordinals are local to each process.
+Confirm the physical placement independently if the launcher remaps them.
+The other four tests check expected input errors.
+
 ### Check allocation failure on an exclusive device
 
 Run this only in a separate job on an exclusive GPU. The worker deliberately

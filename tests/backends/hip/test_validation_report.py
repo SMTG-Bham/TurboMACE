@@ -383,15 +383,17 @@ class Inventory:
 
 args = ["--collect-only", "-q", "-m", "hip", "-p", "no:cacheprovider", "tests/backends/hip",
         "tests/dispersion/test_dispersion_cuda.py", "tests/bench/test_hip_dispersion_bench.py",
-        "tests/bench/test_hip_regen.py", "tests/bench/test_hip_rebuild.py"]
+        "tests/bench/test_hip_regen.py", "tests/bench/test_hip_rebuild.py",
+        "tests/domain_decomposition/test_hip_domain_runs.py", "tests/domain_decomposition/test_hip_domains.py",
+        "tests/interfaces/test_lammps_hip.py", "tests/pimd/test_pimd_ipi.py"]
 if importlib.util.find_spec("torch_sim") is not None:
-    args.append("tests/qualification/test_torchsim_skin.py::test_autobatched_changing_cells_match_fresh_graphs")
+    args.append("tests/qualification/test_torchsim_skin.py")
 raise SystemExit(pytest.main(args, plugins=[Inventory()]))
 """, path, env=python_env(remove=("PYTEST_ADDOPTS",)), cwd=ROOT)
     collected = json.loads(path.read_text())
     suites = set(runner["SUITES"])
     if not collected["torchsim"]:
-        suites.remove("torchsim")
+        suites.difference_update(("torchsim", "torchsim-water"))
     required = runner["pytest_selection"](suites, dispersion=True, polar=True, only_required=True)
     assert sorted(collected["ids"]) == sorted(required)
 
@@ -400,6 +402,9 @@ raise SystemExit(pytest.main(args, plugins=[Inventory()]))
     ([], False, False, 8), ([], True, True, 21), (["resident", "simulation"], False, False, 47),
     (["neighbors", "device-graph"], True, False, 38), (["torchsim", "torchsim"], False, True, 16),
     (["dispersion"], True, False, 46), (["inference", "tiling"], True, False, 79),
+    (["domains"], False, False, 10), (["domains-8"], False, False, 9),
+    (["ipi", "lammps", "kokkos", "torchsim-water"], False, False, 23),
+    (runner["SUITES"], True, True, 232),
 ])
 def test_small_selection_keeps_core_and_all_requested_tests(suites, dispersion, polar, count):
     paths = runner["pytest_selection"](suites, dispersion=dispersion, polar=polar, only_required=True)
@@ -468,6 +473,63 @@ def test_device_graph_requires_verified_builds_and_workspace(tmp_path, fault):
     assert result["exit_code"] == 1 and "device graph" in result["report_error"]
 
 
+def add_lammps_records(root, modules):
+    properties = ET.SubElement(root, "properties")
+    for name in modules:
+        if name.startswith("test_hip_lammps["):
+            mode, n, precision = name.split("[")[1][:-1].split("-")
+            n = int(n)
+            profiles = [dict(rank=i, device=i, calls=10, builds=4, owned=216 // n, edges=3840, ghosts=210,
+                             peak_device_buffer_bytes=32304, peak_rss_bytes=98304, mpi_staged_bytes=1024 * (n - 1),
+                             pinned_bytes=2048 * (n - 1)) for i in range(n)]
+            prefix = "KOKKOS " if mode == "KK_HIP" else ""
+            row = dict(atoms=216, mpi_grid=[1, 1, n], precision=precision, rank_profiles=profiles,
+                       pair_style=f"HIP device 0 on rank 0, {prefix}host-staged MPI exchange")
+            ET.SubElement(properties, "property", name="turbomace.hip.lammps." + name, value=json.dumps(row))
+    return properties
+
+
+@pytest.mark.parametrize("fault", ["missing", "duplicate", "precision", "grid", "backend", "ownership", "rank",
+                                   "negative", "empty", "staging", "calls", "workspace", "rss", "float"])
+def test_both_plugin_reports_must_cover_all_ranks(tmp_path, fault):
+    path = tmp_path / "report.xml"
+    write_test_results(path)
+    tree = ET.parse(path)
+    root = tree.getroot()
+    suites = ["lammps", "kokkos"]
+    cases = runner["suite_cases"](suites)
+    for name, module in cases.items():
+        ET.SubElement(root, "testcase", name=name, classname="tests.interfaces." + module)
+    props = add_lammps_records(root, cases)
+    tree.write(path)
+    result = qualification_results(path, 0, suites=suites)
+    assert result["exit_code"] == 0 and len(result["lammps"]) == 8
+    assert sum(len(item["rank_profiles"]) for item in result["lammps"].values()) == 12
+
+    item = next(p for p in props if p.get("name").endswith("[KK_HIP-2-fp64]"))
+    row = json.loads(item.get("value"))
+    if fault == "missing":
+        props.remove(item)
+    elif fault == "duplicate":
+        props.append(item)
+    elif fault == "precision":
+        row["precision"] = "fp32"
+    elif fault == "grid":
+        row["mpi_grid"] = [1, 1, 1]
+    elif fault == "backend":
+        row["pair_style"] = row["pair_style"].replace("KOKKOS ", "")
+    else:
+        field, value = {"ownership": ("owned", 2), "rank": ("rank", 0), "negative": ("device", -1),
+                        "empty": ("edges", 0), "staging": ("mpi_staged_bytes", 0), "calls": ("calls", 9),
+                        "workspace": ("peak_device_buffer_bytes", 0), "rss": ("peak_rss_bytes", 0),
+                        "float": ("ghosts", 2.5)}[fault]
+        row["rank_profiles"][1][field] = value
+    item.set("value", json.dumps(row))
+    tree.write(path)
+    result = qualification_results(path, 0, suites=suites)
+    assert result["exit_code"] and "LAMMPS" in result["report_error"]
+
+
 @pytest.mark.parametrize("suite, count, sample", [
     ("inference", 36, "test_hip_wave_sender[exact-fp32]"),
     ("tiling", 26, "test_hip_reservation_exhaustion_and_recovery"),
@@ -480,6 +542,12 @@ def test_device_graph_requires_verified_builds_and_workspace(tmp_path, fault):
     ("multi-gpu", 1, "test_multi_gpu_host_inference[embedding-spline-fp32]"),
     ("torchsim", 4, "test_torchsim_on_amd[fp64]"),
     ("simulation", 19, "test_native_step_dispatch[hip-torch-com]"),
+    ("domains", 2, "test_hip_domain_runs[True]"),
+    ("domains-8", 1, "test_hip_domains_on_rocm[8]"),
+    ("lammps", 6, "test_hip_lammps[HIP-2-fp64]"),
+    ("kokkos", 6, "test_hip_rejections[gpu_aware yes-on-requires host-staged MPI-KK_HIP]"),
+    ("ipi", 1, "test_turbomace_ipi_client_serves_the_model_energy[hip:0]"),
+    ("torchsim-water", 2, "test_trained_water_autobatched_runs_match_fresh_graphs[npt-hip]"),
 ])
 def test_requested_suite_cannot_be_skipped_or_replaced(tmp_path, suite, count, sample):
     path = tmp_path / "report.xml"
@@ -488,6 +556,8 @@ def test_requested_suite_cannot_be_skipped_or_replaced(tmp_path, suite, count, s
     if suite == "device-graph":
         add_graph_records(tree.getroot())
     modules = runner["suite_cases"]([suite])
+    if suite in ("lammps", "kokkos"):
+        add_lammps_records(tree.getroot(), modules)
     assert len(modules) == count and sample in modules
     for name, module in modules.items():
         case = ET.SubElement(tree.getroot(), "testcase", name=name, classname="tests.backends.hip." + module)
@@ -579,7 +649,7 @@ def test_combined_suites_bind_the_compiler_and_test_both_devices(tmp_path, monke
         write_test_results(path)
         tree = ET.parse(path)
         add_graph_records(tree.getroot())
-        for name, module in runner["suite_cases"](runner["SUITES"]).items():
+        for name, module in runner["suite_cases"](runner["STANDARD_SUITES"]).items():
             ET.SubElement(tree.getroot(), "testcase", name=name, classname=module)
         tree.write(path)
         if replace_provider:
@@ -590,7 +660,7 @@ def test_combined_suites_bind_the_compiler_and_test_both_devices(tmp_path, monke
     assert runner["main"]() == int(replace_provider)
     record = json.loads((tmp_path / "environment.json").read_text())
     assert checked == [0, 1]
-    assert record["required_suites"] == sorted(runner["SUITES"])
+    assert record["required_suites"] == sorted(runner["STANDARD_SUITES"])
     assert len(record["required_cases"]) == 210
     assert record["only_required"] == required_only
     assert record["device_graph_settings"] == switches
@@ -683,3 +753,122 @@ def test_same_cpu_reference_is_required_in_both_modes(tmp_path, change):
     result = qualification_results(path, 0)
     assert result["exit_code"] == 1 and "CPU reference" in result["report_error"]
     assert len(result["fp64_comparisons"]["spline"]) == 3
+
+
+def test_external_allocations_require_explicit_selection():
+    select = runner["pytest_selection"]
+    external = runner["EXTERNAL_SUITES"]
+    broad = select(runner["STANDARD_SUITES"], dispersion=True, polar=False, only_required=False)
+    for suite in external:
+        extra = set(select([suite], dispersion=False, polar=False, only_required=False)) - {"tests/backends/hip"}
+        alone = set(select([suite], dispersion=False, polar=False, only_required=True))
+        assert len(extra) == len(runner["suite_cases"]([suite]))
+        assert extra <= alone
+        for node in extra:
+            assert all(not node.startswith(path) for path in broad)
+        others = [s for s in external if s != suite]
+        assert not extra.intersection(select(others, dispersion=False, polar=False, only_required=False))
+
+
+@pytest.mark.parametrize("suite,required,missing", [
+    ("domains", 2, "two"), ("domains-8", 8, "eight"), ("lammps", 2, "two"), ("kokkos", 2, "two"),
+])
+def test_visible_devices_checked_before_launch(suite, required, missing):
+    def unavailable(index):
+        raise RuntimeError(f"missing image on {index}")
+
+    check = runner["check_suites"]
+    devices = [{}] * required
+    hip = SimpleNamespace(check_device=unavailable)
+    with pytest.raises(RuntimeError, match=missing + " visible"):
+        check([suite], devices[:-1], hip, {}, {})
+    with pytest.raises(RuntimeError, match="missing image on 1"):
+        check([suite], devices, hip, {}, {})
+
+
+def test_domain_allocation_checks_every_image_and_rocms_device_count(monkeypatch):
+    checked = []
+    hip = SimpleNamespace(check_device=checked.append)
+    torch = SimpleNamespace(__version__="2.7", version=SimpleNamespace(hip="6.3"),
+                            cuda=SimpleNamespace(is_available=lambda: True, device_count=lambda: 2))
+    monkeypatch.setattr(runner["importlib"], "import_module", lambda name: torch)
+    check = runner["check_suites"]
+    check(["domains"], [{}] * 8, hip, {}, {})
+    assert checked == [1]
+    checked.clear()
+    with pytest.raises(RuntimeError, match="8 AMD devices visible to ROCm PyTorch"):
+        check(["domains", "domains-8"], [{}] * 8, hip, {}, {})
+    assert checked == list(range(1, 8))
+
+
+def test_only_named_suites_inspect_external_inputs(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    inputs = runner["allocation_inputs"]
+    env = {"TM_IPI": "ipi", "TM_PIMD_MODEL": "trained", "TM_TORCHSIM_QUAL_MODEL": "trained",
+           "TM_LAMMPS_HIP_PLUGIN": "plugin", "TM_LAMMPS_KK_HIP_PLUGIN": "plugin-kk"}
+    assert not inputs([], env)
+    for suite, key in [("ipi", "TM_IPI"), ("torchsim-water", "TM_TORCHSIM_QUAL_MODEL"),
+                       ("lammps", "TM_LAMMPS_HIP_PLUGIN"), ("kokkos", "TM_LAMMPS_KK_HIP_PLUGIN")]:
+        with pytest.raises(RuntimeError, match=key):
+            inputs([suite], env)
+    for name in env.values():
+        Path(name).write_text(name)
+    with pytest.raises(RuntimeError, match="executable"):
+        inputs(["ipi"], env)
+    Path("ipi").chmod(0o700)
+    for invalid in ("", "0", "-3", "2.5", "nan"):
+        with pytest.raises(RuntimeError, match="positive integer"):
+            inputs(["torchsim-water"], dict(env, TM_TORCHSIM_QUAL_STEPS=invalid))
+    for cmd in ("", "mpirun -np 1 lmp", "mpirun -np {{n}} lmp", "run {count}", "'unclosed-{n}"):
+        with pytest.raises(RuntimeError, match="TM_LAMMPS_HIP_RUN"):
+            inputs(["lammps"], dict(env, TM_LAMMPS_HIP_RUN=cmd))
+    env.update(TM_LAMMPS_HIP_RUN="srun -n {n} lmp",
+               TM_LAMMPS_KK_HIP_RUN="srun -n {n} lmp-kk -k on g {n} -sf kk -pk kokkos")
+    settings = inputs(runner["SUITES"], env)
+    assert len(settings["files"]) == 5
+    for variable, item in settings["files"].items():
+        path = Path(env[variable])
+        assert path.is_absolute()
+        assert item == {"file": path.name, "sha256": runner["digest"](path)}
+    assert len(set(settings["launcher_sha256"].values())) == 2
+    assert "srun" not in json.dumps(settings)
+    assert settings["torchsim_steps"] == {"torchsim": 6, "torchsim-water": 200}
+    env["TM_TORCHSIM_QUAL_STEPS"] = "60"
+    assert inputs(["torchsim-water"], env)["torchsim_steps"] == {"torchsim-water": 60}
+
+
+@pytest.mark.parametrize("change", [None, "TM_IPI", "TM_PIMD_MODEL"])
+def test_ipi_qualification_keeps_executable_and_model_digests(tmp_path, monkeypatch, change):
+    for key in ("TM_IPI", "TM_PIMD_MODEL"):
+        path = tmp_path / key
+        path.write_text(key)
+        path.chmod(0o700)
+        monkeypatch.setenv(key, str(path))
+    hip = SimpleNamespace(device_count=lambda: 1, device_info=lambda i: {"index": i}, check_device=lambda i: None,
+                          runtime_version=lambda: 60342134, build_info=lambda: {})
+    monkeypatch.setitem(sys.modules, "turbomace._hip_backend", SimpleNamespace(load_backend=lambda: hip))
+    monkeypatch.setattr(runner["importlib"], "import_module", lambda name: None)
+    monkeypatch.setattr(runner["subprocess"], "check_output", lambda *a, **kw: "test")
+    monkeypatch.setattr(sys, "argv", [str(SCRIPT), "--output", str(tmp_path), "--require", "ipi", "--only-required"])
+
+    def start(command, *, env, **kwargs):
+        assert "tests/pimd/test_pimd_ipi.py::test_turbomace_ipi_client_serves_the_model_energy[hip:0]" in command
+        path = tmp_path / "pytest.xml"
+        write_test_results(path)
+        tree = ET.parse(path)
+        for name, module in runner["suite_cases"](["ipi"]).items():
+            ET.SubElement(tree.getroot(), "testcase", name=name, classname=module)
+        tree.write(path)
+        if change:
+            Path(env[change]).write_text("replaced")
+        return SimpleNamespace(stdout=(), wait=lambda: 0)
+
+    monkeypatch.setattr(runner["subprocess"], "Popen", start)
+    assert runner["main"]() == int(change is not None)
+    record = json.loads((tmp_path / "environment.json").read_text())
+    assert record["pytest_exit_code"] == 0
+    assert set(record["allocation_inputs"]["files"]) == {"TM_IPI", "TM_PIMD_MODEL"}
+    if change:
+        assert change + " changed during qualification" in record["report_error"]
+    else:
+        assert record["status"] == "passed"

@@ -13,13 +13,29 @@ import os
 from pathlib import Path
 import platform
 import re
+import shlex
 import subprocess
 import sys
 from xml.etree import ElementTree
 
 
-SUITES = ("resident", "simulation", "graphs", "hiprtc", "multi-gpu", "torchsim",
-          "device-graph", "neighbors", "inference", "tiling", "dispersion")
+STANDARD_SUITES = ("resident", "simulation", "graphs", "hiprtc", "multi-gpu", "torchsim",
+                   "device-graph", "neighbors", "inference", "tiling", "dispersion")
+MPI_PLUGINS = {"lammps": "HIP", "kokkos": "KK_HIP"}
+# Keep larger allocations, external executables and trained inputs strictly opt-in.
+EXTERNAL_SUITES = ("domains", "domains-8", "ipi", "torchsim-water", *MPI_PLUGINS)
+SUITES = STANDARD_SUITES + EXTERNAL_SUITES
+TEST_DIRS = {
+    "test_dispersion_cuda": "dispersion",
+    "test_hip_dispersion_bench": "bench",
+    "test_hip_regen": "bench",
+    "test_hip_rebuild": "bench",
+    "test_torchsim_skin": "qualification",
+    "test_pimd_ipi": "pimd",
+    "test_lammps_hip": "interfaces",
+    "test_hip_domain_runs": "domain_decomposition",
+    "test_hip_domains": "domain_decomposition",
+}
 
 
 def dispersion_cases(*, full):
@@ -147,6 +163,23 @@ def suite_cases(suites):
         include("torchsim", "torchsim_on_amd", precisions)
         for workflow in ("npt", "cell-filter"):
             cases[f"test_autobatched_changing_cells_match_fresh_graphs[{workflow}-hip]"] = "test_torchsim_skin"
+    if "domains" in suites:
+        include("domain_runs", "hip_domain_runs", ["True"])
+        include("domains", "hip_domains_on_rocm", [2])
+    if "domains-8" in suites:
+        include("domains", "hip_domains_on_rocm", [8])
+    if "ipi" in suites:
+        cases["test_turbomace_ipi_client_serves_the_model_energy[hip:0]"] = "test_pimd_ipi"
+    if "torchsim-water" in suites:
+        for workflow in ("npt", "cell-filter"):
+            cases[f"test_trained_water_autobatched_runs_match_fresh_graphs[{workflow}-hip]"] = "test_torchsim_skin"
+    for suite, mode in MPI_PLUGINS.items():
+        if suite in suites:
+            for policy in ("gpu_aware yes-on-requires host-staged MPI", "gpu_aware no-off-requires newton pair on"):
+                cases[f"test_hip_rejections[{policy}-{mode}]"] = "test_lammps_hip"
+            for ranks in (1, 2):
+                for prec in precisions:
+                    cases[f"test_hip_lammps[{mode}-{ranks}-{prec}]"] = "test_lammps_hip"
     return cases
 
 
@@ -235,6 +268,40 @@ def fp64_results(report):
     return rows, complete
 
 
+def lammps_results(report, rows, required):
+    """Account for every rank of each requested nine-step, 216-atom motion check."""
+    prefix = "turbomace.hip.lammps."
+    for prop in report.iter("property"):
+        key = prop.get("name", "")
+        if key.startswith(prefix):
+            name = key.removeprefix(prefix)
+            if name in rows:
+                raise ValueError(f"duplicate LAMMPS measurements for {name}")
+            rows[name] = json.loads(prop.get("value", ""))
+    if rows.keys() != {key for key in required if key.startswith("test_hip_lammps[")}:
+        raise ValueError("missing or unexpected LAMMPS measurements")
+    for name, row in rows.items():
+        mode, rank_count, precision = name.split("[")[1][:-1].split("-")
+        ranks = int(rank_count)
+        profiles, grid = row["rank_profiles"], row["mpi_grid"]
+        if (row["precision"] != precision or row["atoms"] != 216 or not isinstance(grid, list) or len(grid) != 3
+                or not all(type(i) is int and i > 0 for i in grid) or math.prod(grid) != ranks
+                or not isinstance(profiles, list) or len(profiles) != ranks):
+            raise ValueError(f"inconsistent LAMMPS layout for {name}")
+        exchange = ("KOKKOS " if mode == "KK_HIP" else "") + "host-staged MPI exchange"
+        if row["pair_style"] != f"HIP device {profiles[0]['device']} on rank 0, {exchange}":
+            raise ValueError(f"inconsistent LAMMPS backend for {name}")
+        if sum(p["owned"] for p in profiles) != row["atoms"] or len({p["calls"] for p in profiles}) != 1:
+            raise ValueError(f"inconsistent LAMMPS ownership or calls for {name}")
+        for rank, p in enumerate(profiles):
+            if (not isinstance(p, dict) or any(type(x) is not int or x < 0 for x in p.values())
+                    or p["rank"] != rank or p["device"] < 0 or p["calls"] < 10 or not 2 <= p["builds"] <= p["calls"]
+                    or not p["owned"] or not p["ghosts"] or not p["edges"]
+                    or not p["peak_device_buffer_bytes"] or not p["peak_rss_bytes"]
+                    or bool(p["mpi_staged_bytes"]) != (ranks == 2) or bool(p["pinned_bytes"]) != (ranks == 2)):
+                raise ValueError(f"invalid LAMMPS profile for {name} on rank {rank}")
+
+
 def device_graph_results(report, rows, require_scan):
     """Require one native device build check per changed graph, including the prepared inputs."""
     prefix = "turbomace.hip.device_graph."
@@ -321,12 +388,12 @@ def required_cases(suites, *, dispersion, polar):
 
 def pytest_selection(suites, *, dispersion, polar, only_required):
     """Use pytest node IDs to limit an allocation to its required checks, including the core."""
-    if only_required:
-        modules = required_cases(suites, dispersion=dispersion, polar=polar)
-        locations = {"test_dispersion_cuda": "dispersion", "test_hip_dispersion_bench": "bench",
-                     "test_hip_regen": "bench", "test_hip_rebuild": "bench", "test_torchsim_skin": "qualification"}
-        return sorted(f"tests/{locations.get(module, 'backends/hip')}/{module}.py::{name}"
+    def nodes(modules):
+        return sorted(f"tests/{TEST_DIRS.get(module, 'backends/hip')}/{module}.py::{name}"
                       for name, module in modules.items())
+
+    if only_required:
+        return nodes(required_cases(suites, dispersion=dispersion, polar=polar))
     paths = ["tests/backends/hip"]
     if dispersion:
         paths.extend(["tests/dispersion/test_dispersion_cuda.py", "tests/bench/test_hip_dispersion_bench.py"])
@@ -334,6 +401,8 @@ def pytest_selection(suites, *, dispersion, polar, only_required):
         paths.extend(["tests/bench/test_hip_regen.py", "tests/bench/test_hip_rebuild.py"])
     if "torchsim" in suites:
         paths.append("tests/qualification/test_torchsim_skin.py::test_autobatched_changing_cells_match_fresh_graphs")
+    # Use exact IDs even in broad runs. A two-device test file can also contain an eight-device job.
+    paths.extend(nodes(suite_cases(set(suites).intersection(EXTERNAL_SUITES))))
     return paths
 
 
@@ -382,6 +451,13 @@ def qualification_results(path: Path, pytest_status: int, *, polar_sha256=None, 
         except (KeyError, TypeError, ValueError) as exc:
             prior = result.get("report_error", "")
             result["report_error"] = f"{prior} Invalid device graph measurements: {exc}".strip()
+    if set(suites).intersection(MPI_PLUGINS):
+        result["lammps"] = {}
+        try:
+            lammps_results(report, result["lammps"], required)
+        except (KeyError, TypeError, ValueError, IndexError) as exc:
+            prior = result.get("report_error", "")
+            result["report_error"] = f"{prior} Invalid LAMMPS measurements: {exc}".strip()
     result["exit_code"] = pytest_status or int(not complete or "report_error" in result)
     return result
 
@@ -400,12 +476,62 @@ def digest(path):
     return result.hexdigest()
 
 
+def allocation_inputs(suites, env):
+    """Resolve explicitly requested external inputs before the first test changes directory."""
+    files = {}
+    extra = {}
+
+    def require_file(key, *, executable=False):
+        path = Path(env.get(key, "")).absolute()
+        if not path.is_file() or (executable and not os.access(path, os.X_OK)):
+            kind = "executable" if executable else "file"
+            raise RuntimeError(f"set {key} to an existing {kind}")
+        env[key] = str(path)
+        files[key] = {"file": path.name, "sha256": digest(path)}
+
+    if "ipi" in suites:
+        require_file("TM_IPI", executable=True)
+        require_file("TM_PIMD_MODEL")
+    if "torchsim-water" in suites:
+        require_file("TM_TORCHSIM_QUAL_MODEL")
+    for suite, default in (("torchsim", 6), ("torchsim-water", 200)):
+        if suite in suites:
+            value = env.get("TM_TORCHSIM_QUAL_STEPS", str(default))
+            if not re.fullmatch(r"[0-9]+", value) or int(value) < 1:
+                raise RuntimeError("TM_TORCHSIM_QUAL_STEPS must be a positive integer")
+            extra.setdefault("torchsim_steps", {})[suite] = int(value)
+
+    for suite, mode in MPI_PLUGINS.items():
+        if suite not in suites:
+            continue
+        prefix = f"TM_LAMMPS_{mode}"
+        require_file(prefix + "_PLUGIN")
+        key = prefix + "_RUN"
+        launch = env.get(key, "")
+        try:
+            one, two = (shlex.split(launch.format(n=n)) for n in (1, 2))
+        except (ValueError, KeyError, IndexError, AttributeError) as exc:
+            raise RuntimeError(f"invalid {key} template") from exc
+        if not one or not two or one == two:
+            raise RuntimeError(f"set {key} to a launch template with {{n}} for the rank count")
+        # Launcher arguments can contain credentials. Only retain a digest for comparisons.
+        extra.setdefault("launcher_sha256", {})[key] = hashlib.sha256(launch.encode()).hexdigest()
+    if files:
+        extra["files"] = files
+    return extra
+
+
 def check_suites(suites, devices, hip, env, record):
     """Check prerequisites without enabling experimental paths implicitly."""
-    if "multi-gpu" in suites:
-        if len(devices) < 2:
-            raise RuntimeError("multi-gpu requires two visible AMD devices")
-        hip.check_device(1)
+    two_devices = {"multi-gpu", "domains", *MPI_PLUGINS}
+    count = 8 if "domains-8" in suites else 2 if two_devices.intersection(suites) else 1
+    if count > 1 and len(devices) < count:
+        needed = "eight" if count == 8 else "two"
+        raise RuntimeError(f"the requested suites require {needed} visible AMD devices on one host")
+    for device in range(1, count):
+        hip.check_device(device)
+    if inputs := allocation_inputs(suites, env):
+        record["allocation_inputs"] = inputs
     if "device-graph" in suites:
         keys = ("TM_HIP_DEVICE_GRAPH_EDGES", "TM_HIP_DEVICE_GRAPH_CHECK", "TM_GRAPH_SCRATCH", "TM_SORTED_OFFSETS")
         record["device_graph_settings"] = {key: env.get(key) for key in keys}
@@ -420,13 +546,16 @@ def check_suites(suites, devices, hip, env, record):
         record["hiprtc"] = {"file": str(provider), "sha256": digest(provider)}
     if "dispersion" in suites and not record["build"].get("has_experimental_dispersion", False):
         raise RuntimeError("dispersion requires a native HIP dispersion build")
-    tensor_suites = ("graphs", "resident", "simulation", "torchsim", "device-graph", "neighbors", "dispersion")
+    tensor_suites = ("graphs", "resident", "simulation", "torchsim", "device-graph", "neighbors", "dispersion",
+                     "domains", "domains-8", "torchsim-water")
     if set(suites).intersection(tensor_suites):
         torch = importlib.import_module("torch")
         if not torch.version.hip or not torch.cuda.is_available():
             raise RuntimeError("the requested suites need ROCm PyTorch with an AMD device")
         record["torch"] = {"version": str(torch.__version__), "hip": torch.version.hip}
-    if "torchsim" in suites:
+        if {"domains", "domains-8"}.intersection(suites) and torch.cuda.device_count() < count:
+            raise RuntimeError(f"the requested domains need {count} AMD devices visible to ROCm PyTorch")
+    if {"torchsim", "torchsim-water"}.intersection(suites):
         importlib.import_module("torch_sim")
 
 
@@ -494,6 +623,9 @@ def qualify(args, record, report, lock):
     record.update(qualification_results(junit, status, polar_sha256=record.get("polar_model", {}).get("sha256"),
                                         dispersion=dispersion, suites=args.require,
                                         require_scan=env.get("TM_SORTED_OFFSETS") == "0"))
+    for key, entry in record.get("allocation_inputs", {}).get("files", {}).items():
+        if digest(Path(env[key])) != entry["sha256"]:
+            raise ValueError(f"{key} changed during qualification")
     if "hiprtc" in record and digest(Path(record["hiprtc"]["file"])) != record["hiprtc"]["sha256"]:
         raise ValueError("HIPRTC library changed during qualification")
     if image is not None and digest(image) != record["extension"]["sha256"]:

@@ -1,11 +1,12 @@
 """Standalone MPI controls and hardware-gated HIP LAMMPS parity tests."""
+import json
 import os
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-from bench.lammps_md import check_pair_style, mpi_grids
+from bench.lammps_md import check_pair_style, hip_rank_profiles, mpi_grids
 from support.hip_drivers import CHECKPOINT
 from support.lammps_helpers import BAR, lammps_structure, lammps_variant, run_lammps
 
@@ -51,7 +52,7 @@ def check_motion(tmp_path, ranks, precision, plugin, run, extra):
 
     atoms = lammps_structure()
     write(tmp_path / "data.lmp", atoms, format="lammps-data", specorder=["H", "C", "O"], masses=True)
-    output = run_lammps(tmp_path, ranks, f"""units metal
+    output, stderr = run_lammps(tmp_path, ranks, f"""units metal
 atom_style atomic
 boundary p p p
 atom_modify map array
@@ -72,7 +73,7 @@ thermo 9
 dump d all custom 9 frame.* id type x y z fx fy fz c_per
 dump_modify d sort id format float %.16g
 run 9
-""", run)
+""", run, stderr=True)
     builds = [line for line in output.splitlines() if "Neighbor list builds" in line]
     assert builds and int(builds[-1].split("=")[1].split()[0]) >= 2
     ref = load(CHECKPOINT, device="cpu", precision=precision)
@@ -94,12 +95,12 @@ run 9
         np.testing.assert_allclose(rows[:, 8], values["node_energy"], atol=te, rtol=te)
         np.testing.assert_allclose(rows[:, 5:8], values["forces"], atol=tf, rtol=tf)
         assert np.abs(thermo[2:] - pressure).max() < max(tp, rp * np.abs(pressure).max())
-    return output
+    return output, stderr, len(atoms)
 
 
 @pytest.mark.parametrize("ranks", [1, 2])
 def test_motion_reference(tmp_path, ranks):
-    output = check_motion(tmp_path, ranks, "fp64", *lammps_variant("cpu"))
+    output, _, _ = check_motion(tmp_path, ranks, "fp64", *lammps_variant("cpu"))
     check_pair_style(output, "cpu", "fp64")
 
 
@@ -130,7 +131,15 @@ def test_hip_rejections(tmp_path, mode, options, newton, reason):
 @pytest.mark.parametrize("precision", ["fp32", "fp64"])
 @pytest.mark.parametrize("ranks", [1, 2])
 @pytest.mark.parametrize("mode", ["HIP", "KK_HIP"])
-def test_hip_lammps(tmp_path, precision, ranks, mode):
+def test_hip_lammps(tmp_path, precision, ranks, mode, monkeypatch, request, record_testsuite_property):
     plugin, run = hip_variant(mode)
-    output = check_motion(tmp_path, ranks, precision, plugin, run, "device hip")
-    check_pair_style(output, mode.lower(), precision)
+    monkeypatch.setenv("TM_LAMMPS_PROFILE", "1")
+    output, stderr, atoms = check_motion(tmp_path, ranks, precision, plugin, run, "device hip")
+    style = check_pair_style(output, mode.lower(), precision)
+    profiles = hip_rank_profiles(stderr, ranks, precision)
+    row = dict(atoms=atoms, mpi_grid=mpi_grids(output, ranks)[0], precision=precision, pair_style=style,
+               rank_profiles=profiles)
+    record_testsuite_property("turbomace.hip.lammps." + request.node.name, json.dumps(row))
+    assert sum(p["owned"] for p in profiles) == atoms
+    assert all(p["calls"] >= 10 and p["builds"] >= 2 and p["ghosts"] > 0 for p in profiles)
+    assert all((p["mpi_staged_bytes"] > 0) == (ranks > 1) for p in profiles)
