@@ -225,6 +225,8 @@
 - Add `GrandCanonicalMonteCarlo` for rigid guests in fixed periodic hosts with optional corrected blocks of cheap trials (#1102).
 
 - `SurrogateSwapMonteCarlo.run(region_radius=...)` accepts independent regions in one evaluation, with optional CPU message updates and whole-cell mixing (#1099, #1059).
+  Compare one-pair and fitted regional blocks with `bench surrogate-swap --region-radii`.
+  Use `--max-rhat` to withhold rates when independent chains disagree (#794).
 
 - Add virial-guided Monte Carlo cell moves with `aimed=True`. Learn the
   stiffness during equilibration and reuse forces on accepted trials (#1100).
