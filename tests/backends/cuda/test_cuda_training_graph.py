@@ -645,3 +645,24 @@ def test_one_shift_replay_shares_estimate_across_shapes_and_restores_warmup(stra
     replay.load_state_dict(saved)
     with pytest.raises(ValueError, match="OneShift"):
         big(batches[0])
+
+
+def test_matched_force_training_benchmark(monkeypatch, tmp_path):
+    import json
+
+    from bench import training_replay
+    from turbomace import Program
+
+    program = variant_export("residual")
+    monkeypatch.setattr(Program, "load", lambda _: program)
+    path = tmp_path / "replay.json"
+    training_replay.main(["case", "--cases", "ethanol", "--steps", "3", "--dtype", "float64", "--json", str(path)])
+    rows = json.loads(path.read_text())["rows"][0]["runs"]
+    assert [(r["gradient"], r["mode"]) for r in rows] == [
+        (g, mode) for g in ("exact", "one-shift") for mode in ("eager", "replay")]
+    for row in rows:
+        assert row["status"] == "ok" and row["peak_allocated_bytes"] > 0
+        assert len(row["loss"]) == 5 and row["median_ms"] > 0.
+        if row["mode"] == "replay":
+            assert row["record_s"] > 0. and row["same_limited"]
+            assert row["weight_max_abs"] < 1.e-8 and row["loss_max_abs"] < 1.e-8

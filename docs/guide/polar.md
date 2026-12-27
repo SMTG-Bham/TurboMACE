@@ -49,6 +49,13 @@ radial methods, table sizes and preparation notices. The command exits with
 a nonzero status if a comparison fails or if the engine switches even one
 radial operator to exact evaluation during a spline check.
 
+To isolate the first input lookup, add `--precision fp64 --round-embedding O`.
+This uses exact CPU evaluation and rounds only the oxygen row of `h0` to
+fp32 in a copy. The reference keeps the original weights. Use `H` for
+hydrogen or `HO` for both. The
+[input sensitivity report](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/polar-inputs-2026-12-26.md)
+shows why the original and displaced cells can fail for different reasons.
+
 For example, on CPU both M and L passed all 25 frames with fp64 and the
 default spline tolerance of 1e-7. With `--spline-tol 1e-9` each model
 exceeded the default 4 GiB budget and fell back to exact evaluation.

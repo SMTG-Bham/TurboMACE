@@ -4,7 +4,7 @@ A MACEField model's field blocks act on each atom's own features, so every rank 
 structure's field from ``atoms.info["external_field"]``. The energy, forces and stress of a periodic structure at a
 general field and at zero field (single points through a variable-cell relaxation of one step), and a short NVE run
 at the field, must match one GPU to rounding. The model is the synthetic MACEField of
-``tests/support/macefield_synthetic_oracle.py`` (built by mace-field's public constructor, exported for one head),
+``tests/support/macefield_oracle.py synthetic`` (built by mace-field's public constructor, exported for one head),
 made in a subprocess with ``TM_MACEFIELD_OVERLAY`` first on the path; without it the test skips.
 """
 import os
@@ -80,10 +80,11 @@ def program(tmp_path_factory):
     if not (_OVERLAY and Path(_OVERLAY).is_dir()):
         pytest.skip("set TM_MACEFIELD_OVERLAY (mace-field's package directory)")
     out = tmp_path_factory.mktemp("macefield_domains")
-    script = Path(__file__).resolve().parents[1] / "support" / "macefield_synthetic_oracle.py"
+    script = Path(__file__).resolve().parents[1] / "support" / "macefield_oracle.py"
     env = dict(os.environ, PYTHONPATH=os.pathsep.join(filter(None, [_OVERLAY, os.environ.get("PYTHONPATH", "")])),
                CUDA_VISIBLE_DEVICES="")
-    r = subprocess.run([sys.executable, "-W", "ignore", str(script), str(out)], env=env, capture_output=True, text=True)
+    r = subprocess.run([sys.executable, "-W", "ignore", str(script), "synthetic", str(out)],
+                       env=env, capture_output=True, text=True)
     assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
     return str(out / "program_b.tmace")
 
