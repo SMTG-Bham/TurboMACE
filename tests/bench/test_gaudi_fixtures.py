@@ -19,7 +19,7 @@ def alloy_program(tmp_path_factory):
 
 def _generate(monkeypatch, source, dest, *extra):
     monkeypatch.setattr(sys, "argv", ["gaudi-fixtures", "--program", str(source), "--out", str(dest),
-                                      "--sizes", "32", "--ops-atoms", "4", *extra])
+                                      "--sizes", "32,33", "--ops-atoms", "4", *extra])
     return fixtures.main()
 
 
@@ -61,6 +61,7 @@ def test_default_fixtures_are_self_contained(tmp_path, monkeypatch, alloy_progra
                         np.testing.assert_allclose(stress, z["ref/cpu_fp64_exact/stress"][i], rtol=0, atol=1.e-9)
             else:
                 assert "val/E" not in z
+    fixtures.verify(tmp_path)
     # Reuse the model in place without adding a residual entry to the new manifest.
     assert _generate(monkeypatch, tmp_path / "mp0_medium.tmace", tmp_path, "--no-residual") == 0
     assert list(json.loads((tmp_path / "manifest.json").read_text())["programs"]) == ["mp0_medium.tmace"]
@@ -81,3 +82,33 @@ def test_input_named_like_the_residual_is_preserved(tmp_path, monkeypatch, alloy
     with pytest.raises(SystemExit) as err:
         _generate(monkeypatch, target, tmp_path)
     assert err.value.code == 2 and target.read_bytes() == alloy_program.read_bytes()
+
+
+@pytest.mark.parametrize("damage", ["program", "case", "missing digest", "case list", "label", "duplicate", None])
+def test_transfer_hashes_before_loading_a_card(tmp_path, monkeypatch, damage, capsys):
+    p, c = tmp_path / "mp0_medium.tmace", tmp_path / "mp0_ops_4.npz"
+    p.write_bytes(b"trained program")
+    c.write_bytes(b"case")
+    case = dict(name="mp0_ops_4", file=c.name, sha256=fixtures.sha256(c), program=p.name)
+    manifest = dict(programs={p.name: dict(sha256=fixtures.sha256(p))}, cases=[case])
+    if damage == "program":
+        p.write_bytes(b"other program")
+    elif damage == "case":
+        c.write_bytes(b"incomplete")
+    elif damage == "missing digest":
+        del case["sha256"]
+    elif damage == "case list":
+        manifest["cases"].clear()
+    elif damage == "label":
+        case["program"] = "residual.tmace"
+    elif damage == "duplicate":
+        manifest["cases"].append(case)
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest))
+    monkeypatch.setattr(sys, "argv", ["gaudi-fixtures", "--out", str(tmp_path), "--verify"])
+    if damage is None:
+        assert fixtures.main() == 0 and "mp0_ops_4" in capsys.readouterr().out
+    else:
+        with pytest.raises(SystemExit) as exc:
+            fixtures.main()
+        assert exc.value.code == 2 and "invalid Gaudi fixtures" in capsys.readouterr().err
+    assert not (tmp_path / "residual.tmace").exists()

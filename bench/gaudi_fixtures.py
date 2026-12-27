@@ -3,6 +3,8 @@
     python -m bench.gaudi_fixtures [--out build/gaudi/fixtures] [--program build/gaudi/fixtures/mp0_medium.tmace]
         [--sizes 1000,10000,100000] [--ops-atoms 108] [--no-residual]
 
+    python -m bench.gaudi_fixtures --verify [--out build/gaudi/fixtures]
+
 Writes one ``<case>.npz`` per case and ``manifest.json`` (case list, files, SHA-256 of each program
 and case, atom and edge counts, versions, commit, host). If the input program is elsewhere, stage
 it as ``mp0_medium.tmace`` beside the cases. A different program at that path is an error.
@@ -33,6 +35,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -49,6 +52,32 @@ def sha256(path: str) -> str:
         for block in iter(lambda: f.read(1 << 20), b""):
             h.update(block)
     return h.hexdigest()
+
+
+def verify(out_dir):
+    """Check all transferred G0 files against a trusted manifest without importing the card runtime."""
+    with open(os.path.join(out_dir, "manifest.json")) as f:
+        manifest = json.load(f)
+    expected = {"mp0_medium.tmace"}
+    seen = set()
+    for case in manifest["cases"]:
+        name = case["name"]
+        if name in seen or not re.fullmatch(r"residual_ops|mp0_(ops_)?[0-9]+", name):
+            raise ValueError(f"invalid or duplicate Gaudi case {name!r}")
+        seen.add(name)
+        program = "residual.tmace" if name == "residual_ops" else "mp0_medium.tmace"
+        expected.add(program)
+        if case["file"] != name + ".npz" or case["program"] != program:
+            raise ValueError(f"{name} has an inconsistent file or program")
+        if case.get("sha256") != sha256(os.path.join(out_dir, case["file"])):
+            raise ValueError(f"{name} has a missing or incorrect SHA-256, check or regenerate the fixtures")
+    if not any(name.startswith("mp0_ops_") for name in seen) or set(manifest["programs"]) != expected:
+        raise ValueError("incomplete Gaudi program or case list")
+    for name in sorted(expected):
+        info = manifest["programs"][name]
+        if not isinstance(info, dict) or info.get("sha256") != sha256(os.path.join(out_dir, name)):
+            raise ValueError(f"{name} has a missing or incorrect SHA-256")
+    print(f"Verified {len(expected)} programs and {len(seen)} cases: {', '.join(sorted(seen))}")
 
 
 def alloy(n_atoms: int, seed: int = 0):
@@ -158,7 +187,14 @@ def main() -> int:
     ap.add_argument("--sizes", default="1000,10000,100000")
     ap.add_argument("--ops-atoms", type=int, default=108)
     ap.add_argument("--no-residual", action="store_true")
+    ap.add_argument("--verify", action="store_true", help="only check files listed in the manifest in --out")
     args = ap.parse_args()
+    if args.verify:
+        try:
+            verify(args.out)
+        except (KeyError, TypeError, ValueError, OSError) as exc:
+            ap.error(f"invalid Gaudi fixtures in {args.out}: {exc}")
+        return 0
     os.environ.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
     import torch
     import turbomace
@@ -216,8 +252,12 @@ def main() -> int:
     _, arrays = structure_arrays(model, [a])
     write_case(args.out, f"mp0_ops_{len(a)}", target, arrays, references(prog, [a], True), per_op(prog, arrays),
                manifest, f"rattled fcc Cu/Ni/Al ({len(a)} atoms, a=3.6, rattle 0.05, seed 0)")
+    sizes = set()
     for n in (int(x) for x in args.sizes.split(",") if x):
         a = alloy(n)
+        if len(a) in sizes:  # several requests can round to the same number of whole cells
+            continue
+        sizes.add(len(a))
         _, arrays = structure_arrays(model, [a])
         write_case(args.out, f"mp0_{len(a)}", target, arrays, references(prog, [a], len(a) <= 20000), {},
                    manifest, f"rattled fcc Cu/Ni/Al ({len(a)} atoms, a=3.6, rattle 0.05, seed 0)")
