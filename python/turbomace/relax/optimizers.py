@@ -102,6 +102,7 @@ class Layout:
     ``C`` (eV/Angstrom^3).
     """
 
+    _distributed = False  # a distributed layout communicates to finish its per-system reductions
     row_sys: torch.Tensor   # [R] int64
     n_sys: int
     row_local: torch.Tensor  # [R] int64 index of the row within its system

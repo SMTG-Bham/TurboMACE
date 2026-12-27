@@ -515,6 +515,12 @@ class PreconLBFGS(_Precon):
         return -_two_loop(lay, st["s"], st["y"], st["rho"], st["valid"], st["head"], gb,
                           lambda q: self.precon.solve(st, lay, ctx, q))
 
+    @staticmethod
+    def _trial(st, lay, x, act, probing, dr_probe):
+        target = st["x0"] + lay.rows(st["alpha"]) * st["p"]
+        dr = (target - x) * lay.rows(act)
+        return torch.where(lay.rows(probing), dr_probe, dr)
+
     def step(self, st, lay, x, f, live, ctx=None):
         if ctx is None:
             raise ValueError("PreconLBFGS needs the driver's step context")
@@ -537,6 +543,13 @@ class PreconLBFGS(_Precon):
         reset = tiny & has_hist
         giveup = tiny & ~has_hist
         back = fail & ~tiny
+        # A tiny step needs a new direction from the origin (reset) or the trial point (give up).
+        # Ordinary retries keep the line. The probe and graph bookkeeping in begin still run.
+        at_x = act & (~started | ok | giveup)
+        new_dir = at_x | reset
+        if type(self) is PreconLBFGS and type(self.precon) is Exp and not bool(new_dir.any()):
+            st["alpha"] = torch.where(back, a_new, a)
+            return self._trial(st, lay, x, act, probing, dr_probe)
         # the pair of an accepted step
         s, y = x - st["x0"], g - st["g0"]
         sy = lay.sdot(s, y)
@@ -553,8 +566,6 @@ class PreconLBFGS(_Precon):
         st["head"] = torch.where(add, (k + 1) % self.memory, k)
         st["valid"] = st["valid"] & ~reset.unsqueeze(0)
         # a new direction from x (first step, accepted step, failed search without history) or from x0 (reset)
-        at_x = act & (~started | ok | giveup)
-        new_dir = at_x | reset
         rx = lay.rows(at_x)
         xb, gb = torch.where(rx, x, st["x0"]), torch.where(rx, g, st["g0"])
         eb = torch.where(at_x, e, st["e0"])
@@ -575,9 +586,7 @@ class PreconLBFGS(_Precon):
         st["slope"] = torch.where(new_dir, slope, st["slope"])
         st["alpha"] = torch.where(new_dir, a0, torch.where(back, a_new, st["alpha"]))
         st["started"] = started | act
-        target = st["x0"] + lay.rows(st["alpha"]) * st["p"]
-        dr = (target - x) * lay.rows(act)
-        return torch.where(lay.rows(probing), dr_probe, dr)
+        return self._trial(st, lay, x, act, probing, dr_probe)
 
 
 class PreconFIRE(_Precon):

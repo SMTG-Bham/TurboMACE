@@ -211,6 +211,50 @@ def test_cg_cap_warns():
             assert torch.allclose(pre.apply(st, lay, ctx, z), q, atol=1e-9)
 
 
+@pytest.mark.parametrize("solver", ["cg", "direct"])
+def test_armijo_retries_reuse_the_direction(solver, monkeypatch):
+    """Keep probes, ordinary retries, mixed acceptance, history reset and give-up in step with the eager path."""
+    class EagerArmijo(PreconLBFGS):
+        pass
+
+    ctx, lay = ctx_of([vacancy(), vacancy(seed=3)])
+    live = torch.tensor([True, True])
+    opt, ref = (cls(precon=Exp(solver=solver), memory=3) for cls in (PreconLBFGS, EagerArmijo))
+    x = ctx.positions.clone()
+    initial = x.clone()
+    st, eager = (alg.new_state(len(x), 2, lay.max_rows, x) for alg in (opt, ref))
+    f0 = torch.randn(x.shape, generator=torch.Generator().manual_seed(7))
+    solve = opt.precon.solve
+    calls = []
+
+    def counted(*args):
+        calls.append(1)
+        return solve(*args)
+
+    monkeypatch.setattr(opt.precon, "solve", counted)
+    for i, (energies, solves) in enumerate([([0., 0.], 0), ([0., 0.], 1), ([1., 1.], 0),
+                                            ([-1., 1.], 1), ([2., 2.], 1)]):
+        if i == 4:
+            # Only the first system has an accepted pair. The other gives up at the trial.
+            assert st["valid"].any(0).tolist() == [True, False]
+            for state in (st, eager):
+                state["alpha"].fill_(1e-12)
+            x = st["x0"] + lay.rows(st["alpha"]) * st["p"]
+        ctx.energy = x.new_tensor(energies)
+        ctx.positions = x
+        f = f0 - 2 * (x - initial)
+        calls.clear()
+        dx = opt.step(st, lay, x, f, live, ctx=ctx)
+        want = ref.step(eager, lay, x, f, live, ctx=ctx)
+        assert len(calls) == solves
+        torch.testing.assert_close(dx, want, rtol=0, atol=0)
+        for key in opt.tags:
+            torch.testing.assert_close(st[key], eager[key], rtol=0, atol=0, equal_nan=True)
+        x = x + dx
+    assert not st["valid"].any()
+    assert st["e0"].tolist() == [-1., 2.]
+
+
 def test_mu_probe_matches_eq14():
     """The first step is the test displacement of eq. 15; mu then follows eq. 14 (checked with ASE forces)."""
     a = vacancy((3, 2, 2), rattle=0.05)
