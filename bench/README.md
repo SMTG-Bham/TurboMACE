@@ -1571,7 +1571,10 @@ to time blocks on mixed-size structures, including the cost of choosing a
 direction. Repeat with `--seed-block 1` for the scalar baseline. On CUDA
 add `--capture` to record derivatives separately for each batch. The JSON
 report includes pilot estimates, recording times and the largest differences
-in force and stress derivatives.
+in force and stress derivatives. Each timed repeat is compared with the first
+weight sweep. `samples` keeps the timings, memory, direction counts and
+pilots from every repeat. The CUDA peak in each summary is the maximum
+over all timed repeats on the requested device.
 
 `turbomace bench readout-stability MODEL.tmace DATA_DIR` takes `readout-ridge`'s fits away from their data: the
 penalty sweep, the fitted correction on test frames stretched ×1.5 and ×2, and Langevin NVT at 500 and 1000 K (bonds
@@ -1584,6 +1587,29 @@ checked with hysteresis) and NVE for the base model, the selected fit and two st
 learning curve, the time to come within 10% of the final validation score, and against `ridge_path` on the same rows
 in memory: the bytes kept, the solve times and the largest difference between the fits. See the
 [19 December baseline](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/readout-stream-2026-12-19-b200.md).
+
+For the memory measurement use `--stream-only`. It folds the training,
+validation and test designs in blocks of at most `--block` frames and
+releases each block before extracting the next. It omits the dense
+control. The NPZ loader still reads the source arrays. Keep the ordinary
+run for parity checks, then measure each candidate in a fresh process.
+
+```bash
+turbomace bench readout-stream MODEL.tmace DATA_DIR --molecules ethanol --device cuda \
+    --stream-only --orientation coordinates --seed-block 4 --target-score "$TARGET" --json coordinates.json
+```
+
+Choose `TARGET` once per molecule using a reference validation score.
+It is the sum of the squared energy RMSE in eV per structure and the
+squared force RMSE in eV/Å per component. Repeat with `--orientation weights`,
+`auto` or `timed`, keeping the split, dtype, block size and target fixed.
+Use `--capture` to include graph recording on CUDA. `time_to_target` is
+null when the threshold is never reached. `seconds` counts training
+extraction, folding and penalty selection. `wall_s` also includes held-out
+preparation, input reads during fitting and test scoring. Both exclude model
+loading, split validation and the optional dense comparison. The block
+byte counts cover only φ and its force Jacobian. The RSS peak covers the
+whole process and the Torch peak covers the selected CUDA allocator.
 
 ## Training steps on changing structures
 

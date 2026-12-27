@@ -33,8 +33,9 @@ def _cases(data, batch_sizes, wanted=lambda name: True, mixed=False):
     for mol in ("ethanol", "malonaldehyde", "uracil"):
         if not combine and not any(wanted(f"{mol}, batch {b}") for b in batch_sizes):
             continue
-        d = np.load(os.path.join(data, f"rmd17_{mol}_train_01.npz"))
-        frames = [Atoms(numbers=d["nuclear_charges"], positions=d["coords"][i]) for i in range(192)]
+        with np.load(os.path.join(data, f"rmd17_{mol}_train_01.npz")) as d:
+            numbers, xyz = d["nuclear_charges"], d["coords"][:192]
+        frames = [Atoms(numbers=numbers, positions=x) for x in xyz]
         parts.append(frames)
         for b in batch_sizes:
             out.append((f"{mol}, batch {b}", frames, dict(batch_size=b)))
@@ -52,6 +53,21 @@ def _cases(data, batch_sizes, wanted=lambda name: True, mixed=False):
         cells.append(c)
     out.append(("SrTiO3 135 atoms, stress, batch 8", cells, dict(batch_size=8, stress=True)))
     return out
+
+
+def _compare(reference, trial, stress):
+    """Check every timed design against the first weight sweep, including captured replays."""
+    result = {}
+    for name in ("phi", "jac", "sjac") if stress else ("phi", "jac"):
+        x, y = getattr(reference, name), getattr(trial, name)
+        if x is None or y is None or x.shape != y.shape or not y.size or not np.isfinite(y).all():
+            raise RuntimeError(f"missing, invalid or non-finite {name} in readout sweep")
+        delta = y - x
+        result[f"{name}_max_abs"] = float(np.abs(delta).max())
+        if name == "jac":
+            scale = max(np.linalg.norm(x), np.finfo(float).tiny)
+            result["jac_rel_frobenius"] = float(np.linalg.norm(delta) / scale)
+    return result
 
 
 def main(argv=None):
@@ -91,35 +107,49 @@ def main(argv=None):
                 continue
             structures = structures[:a.frames]
             kw.update(seed_block=a.seed_block, capture=a.capture)
-            res = {}
+            res, samples = {}, {}
+            reference = None
             phi_peak = None
             if cuda:  # energies and phi only: no derivative graph is kept
                 readout_features(program, structures[:kw["batch_size"]], dtype=dtype, device=a.device,
                                  forces=False, batch_size=kw["batch_size"])  # warm-up
-                torch.cuda.synchronize()
-                torch.cuda.reset_peak_memory_stats()
+                torch.cuda.synchronize(a.device)
+                torch.cuda.reset_peak_memory_stats(a.device)
                 readout_features(program, structures, dtype=dtype, device=a.device, forces=False,
                                  batch_size=kw["batch_size"])
-                torch.cuda.synchronize()
-                phi_peak = torch.cuda.max_memory_allocated() / 2 ** 20
+                torch.cuda.synchronize(a.device)
+                phi_peak = torch.cuda.max_memory_allocated(a.device) / 2 ** 20
             for way in (("weights", "coordinates", "timed") if a.timed else ("weights", "coordinates")):
                 readout_features(program, structures[:kw["batch_size"]], dtype=dtype, device=a.device,
                                  orientation=way, **kw)  # warm-up
-                times = []
+                samples[way] = []
                 for _ in range(a.repeats):
                     if cuda:
-                        torch.cuda.synchronize()
-                        torch.cuda.reset_peak_memory_stats()
+                        torch.cuda.synchronize(a.device)
+                        torch.cuda.reset_peak_memory_stats(a.device)
                     t0 = time.perf_counter()
                     f = readout_features(program, structures, dtype=dtype, device=a.device, orientation=way, **kw)
                     if cuda:
-                        torch.cuda.synchronize()
-                    times.append(time.perf_counter() - t0)
-                peak = torch.cuda.max_memory_allocated() / 2 ** 20 if cuda else None
-                res[way] = (float(np.median(times)), peak, f)
-            fw, fc = res["weights"][2], res["coordinates"][2]
-            diff = float(np.abs(fw.jac - fc.jac).max())
-            rel = float(np.linalg.norm(fw.jac - fc.jac) / max(np.linalg.norm(fw.jac), np.finfo(float).tiny))
+                        torch.cuda.synchronize(a.device)
+                    elapsed = time.perf_counter() - t0
+                    peak = torch.cuda.max_memory_allocated(a.device) / 2 ** 20 if cuda else None
+                    if reference is None:
+                        reference = f
+                    samples[way].append(dict(seconds=elapsed, peak_mib=peak, record_s=f.record_seconds,
+                                             directions=f.orientation, pilots=f.sweep_timings,
+                                             **_compare(reference, f, kw.get("stress", False))))
+                peak = max(s["peak_mib"] for s in samples[way]) if cuda else None
+                res[way] = (float(np.median([s["seconds"] for s in samples[way]])), peak, f)
+
+            def worst(way, metric):
+                return max(s[metric] for s in samples[way])
+
+            def recording(way):
+                return float(np.median([s["record_s"] for s in samples[way]]))
+
+            fw = res["weights"][2]
+            diff = worst("coordinates", "jac_max_abs")
+            rel = worst("coordinates", "jac_rel_frobenius")
             auto = readout_features(program, structures[:kw["batch_size"]], dtype=dtype, device=a.device,
                                     forces=True, **kw).orientation
             n_max = max(len(s) for s in structures)
@@ -129,16 +159,16 @@ def main(argv=None):
                        sweeps_weights=fw.phi.shape[1],
                        sweeps_coordinates=3 * n_max + (6 if kw.get("stress") else 0), max_abs_diff=diff,
                        rel_frobenius_diff=rel, auto=max(auto, key=auto.get))
-            row.update(seed_block=a.seed_block, capture=a.capture, frames_per_batch=kw["batch_size"],
+            row.update(seed_block=a.seed_block, capture=a.capture, frames_per_batch=kw["batch_size"], samples=samples,
                        process_peak_rss_bytes=_peak_rss_bytes(),
-                       stress_max_abs_diff=None if fw.sjac is None else float(np.abs(fw.sjac - fc.sjac).max()),
-                       weights_record_s=fw.record_seconds, coordinates_record_s=fc.record_seconds)
+                       stress_max_abs_diff=None if fw.sjac is None else worst("coordinates", "sjac_max_abs"),
+                       weights_record_s=recording("weights"), coordinates_record_s=recording("coordinates"))
             if a.timed:
                 seconds, peak, ft = res["timed"]
-                row.update(timed_s=seconds, timed_peak_mib=peak, timed_record_s=ft.record_seconds,
+                row.update(timed_s=seconds, timed_peak_mib=peak, timed_record_s=recording("timed"),
                            timed_pilots=ft.sweep_timings, timed_directions=ft.orientation,
-                           timed_jac_max_abs_diff=float(np.abs(ft.jac - fw.jac).max()),
-                           timed_stress_max_abs_diff=None if fw.sjac is None else float(np.abs(ft.sjac - fw.sjac).max()))
+                           timed_jac_max_abs_diff=worst("timed", "jac_max_abs"),
+                           timed_stress_max_abs_diff=None if fw.sjac is None else worst("timed", "sjac_max_abs"))
             rows.append(row)
             pk = (f", peak {row['weights_peak_mib']:.0f} / {row['coordinates_peak_mib']:.0f} MiB (phi only "
                   f"{phi_peak:.0f})" if cuda else "")
@@ -146,13 +176,13 @@ def main(argv=None):
                   f"{row['coordinates_s']:.2f} s ({row['sweeps_coordinates']}), x{row['weights_s'] / row['coordinates_s']:.2f}"
                   f"{pk}, max diff {diff:.1e} (rel {rel:.1e}), auto {row['auto']}", flush=True)
             if a.timed:
-                print(f"timed {seconds:.3f} s, directions {ft.orientation}, recording {ft.record_seconds:.3f} s",
+                print(f"timed {seconds:.3f} s, directions {ft.orientation}, recording {recording('timed'):.3f} s",
                       flush=True)
     if not rows:
         p.error("no matching cases")
     if a.json:
         with open(a.json, "w") as fh:
-            json.dump(dict(device=a.device, torch=torch.__version__, rows=rows), fh, indent=1)
+            json.dump(dict(device=a.device, torch=torch.__version__, rows=rows), fh, indent=1, allow_nan=False)
 
 
 if __name__ == "__main__":

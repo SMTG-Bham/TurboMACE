@@ -13,7 +13,8 @@ learning curve: training frames, cumulative time (features, folds, solves), chos
 RMSE. "Time to target" is the cumulative time at the first block whose validation score is within 10% of the final
 one. At the end ``ridge_path`` solves the same 950 frames from their features held in memory; the report gives both
 solves' times, the bytes each keeps (the accumulators against ``phi`` and ``J``) and the largest difference
-between the two fits' weight changes and test predictions.
+between the two fits' weight changes and test predictions. Use ``--stream-only`` to bound every design block
+and omit that control, and ``--target-score`` to compare policies at a fixed validation error.
 """
 
 from __future__ import annotations
@@ -31,18 +32,155 @@ KCAL = 0.0433641153087705  # eV per kcal/mol
 LAMBDAS = [10.0 ** k for k in range(-10, 2)]
 
 
+def _indices(path, rows):
+    with np.load(path) as d:
+        ids = d["old_indices"][list(rows)]
+    if ids.shape != (len(rows),) or not np.issubdtype(ids.dtype, np.integer) or len(np.unique(ids)) != len(ids):
+        raise ValueError(f"invalid or repeated MD17 frame ids in {path}")
+    return set(ids.tolist())
+
+
 def _load(path, rows):
     from ase import Atoms
 
-    d = np.load(path)
-    rows = list(rows)
-    z = d["nuclear_charges"].astype(int)
-    atoms = [Atoms(numbers=z, positions=d["coords"][i]) for i in rows]
-    return atoms, d["energies"][rows] * KCAL, d["forces"][rows].reshape(-1, 3) * KCAL, d["old_indices"][rows]
+    idx = list(rows)
+    with np.load(path) as d:
+        z = d["nuclear_charges"].astype(int)
+        xyz, energies, forces = (d[k][idx] for k in ("coords", "energies", "forces"))
+    if not all(np.isfinite(v).all() for v in (xyz, energies, forces)):
+        raise ValueError(f"non-finite geometries or labels in {path}")
+    return [Atoms(numbers=z, positions=x) for x in xyz], energies * KCAL, forces.reshape(-1, 3) * KCAL
 
 
 def _score(err):
     return err["energy"] ** 2 + err["forces"] ** 2
+
+
+def _direct(kept, fts, streamed):
+    """Optional in-memory control, on exactly the same training rows and penalties."""
+    from turbomace.readout_fit import ReadoutFeatures, ridge_path
+
+    fs, energies, forces = zip(*kept, strict=True)
+    full = ReadoutFeatures(fs[0].names, fs[0].shapes, np.concatenate([f.energy for f in fs]),
+                           np.concatenate([f.forces for f in fs]), np.concatenate([f.phi for f in fs]),
+                           np.concatenate([f.jac for f in fs]), [z for f in fs for z in f.numbers])
+    e_all, f_all = np.concatenate(energies), np.concatenate(forces)
+    t0 = time.perf_counter()
+    direct = ridge_path(full, e_all, f_all, lambdas=LAMBDAS)
+    t_direct = time.perf_counter() - t0
+    diffs = []
+    for s_fit, d_fit in zip(streamed, direct, strict=True):
+        pe_s, pf_s = s_fit.predict(fts)
+        pe_d, pf_d = d_fit.predict(fts)
+        change, scale = np.abs(s_fit.d - d_fit.d).max(), np.abs(d_fit.d).max()
+        diffs.append(dict(lam=s_fit.lam, d_abs=float(change), d_rel=float(change / scale) if scale else None,
+                          energy_mev=float(np.abs(pe_s - pe_d).max() * 1e3),
+                          forces_mev_a=float(np.abs(pf_s - pf_d).max() * 1e3)))
+    return dict(solve_in_memory_s=t_direct, fit_differences=diffs)
+
+
+def _bytes(acc):
+    return sum(m.nbytes for m in (acc._e, acc._f) if m is not None)
+
+
+def _study(program, mol, args):
+    import torch
+
+    from bench.suite import _file_hash, _peak_rss_bytes
+    from turbomace.readout_fit import RidgeAccumulator, readout_features
+
+    train_file = os.path.join(args.data, f"rmd17_{mol}_train_01.npz")
+    test_file = os.path.join(args.data, f"rmd17_{mol}_test_01.npz")
+    train_rows, val_rows, test_rows = range(args.frames), range(950, 1000), range(96)
+    seen, v_ids, s_ids = (_indices(train_file, train_rows), _indices(train_file, val_rows), _indices(test_file, test_rows))
+    if seen & v_ids or seen & s_ids or v_ids & s_ids:
+        raise RuntimeError(f"{mol}: overlapping MD17 frame ids between the sets")
+    options = dict(device=args.device, batch_size=args.batch_size, dtype=getattr(torch, args.dtype),
+                   orientation=args.orientation, seed_block=args.seed_block, capture=args.capture)
+    cuda = args.device.startswith("cuda")
+    if cuda:
+        torch.cuda.synchronize(args.device)
+        torch.cuda.reset_peak_memory_stats(args.device)
+
+    peak_block = 0
+
+    def extract(atoms):
+        nonlocal peak_block
+        f = readout_features(program, atoms, **options)
+        if not all(v is not None and np.isfinite(v).all() for v in (f.energy, f.forces, f.phi, f.jac)):
+            raise RuntimeError(f"{mol}: non-finite readout features")
+        peak_block = max(peak_block, f.phi.nbytes + f.jac.nbytes)
+        return f
+
+    def held_out(path, indices, keep=False):
+        acc = RidgeAccumulator()
+        block = args.block if args.stream_only else len(indices)
+        for i in range(0, len(indices), block):
+            atoms, e, forces = _load(path, indices[i:i + block])
+            f = extract(atoms)
+            acc.add(f, e, forces)
+            if keep:
+                return acc, f
+            del f
+        return acc, None
+
+    start_wall = time.perf_counter()
+    valid, _ = held_out(train_file, val_rows)
+    test, fts = held_out(test_file, test_rows, keep=not args.stream_only)
+    setup = time.perf_counter() - start_wall
+    acc = RidgeAccumulator()
+    curve, kept = [], []
+    t_feat = t_fold = t_solve = 0.0
+    design_bytes = 0
+    for start in range(0, args.frames, args.block):
+        atoms, e, forces = _load(train_file, train_rows[start:start + args.block])
+        if cuda:
+            torch.cuda.synchronize(args.device)
+        t0 = time.perf_counter()
+        f = extract(atoms)
+        if cuda:
+            torch.cuda.synchronize(args.device)
+        t1 = time.perf_counter()
+        acc.add(f, e, forces)
+        t2 = time.perf_counter()
+        fits = acc.path(LAMBDAS)
+        scores = [_score(valid.errors(fit)) for fit in fits]
+        if not np.isfinite(scores).all():
+            raise RuntimeError(f"{mol}: non-finite validation score")
+        best = fits[int(np.argmin(scores))]
+        t3 = time.perf_counter()
+        t_feat += t1 - t0
+        t_fold += t2 - t1
+        t_solve += t3 - t2
+        design_bytes += f.phi.nbytes + f.jac.nbytes
+        if not args.stream_only:
+            kept.append((f, e, forces))
+        v, t = valid.errors(best), test.errors(best)
+        if not np.isfinite(_score(t)):
+            raise RuntimeError(f"{mol}: non-finite test score")
+        curve.append(dict(frames=acc.structures, seconds=t_feat + t_fold + t_solve, features_s=t_feat,
+                          wall_s=time.perf_counter() - start_wall, fold_s=t_fold, solve_s=t_solve,
+                          record_s=f.record_seconds, directions=f.orientation, pilots=f.sweep_timings,
+                          lam=best.lam, norm_d=best.norm, valid_rmse=[v["energy"] * 1e3, v["forces"] * 1e3],
+                          test_rmse=[t["energy"] * 1e3, t["forces"] * 1e3], score=float(min(scores))))
+        del f
+    threshold = args.target_score if args.target_score is not None else 1.1 * curve[-1]["score"]
+    target = next((c for c in curve if c["score"] <= threshold), None)
+    t0 = time.perf_counter()
+    streamed = acc.path(LAMBDAS)
+    t_stream = time.perf_counter() - t0
+    row = dict(molecule=mol, block=args.block, curve=curve, target_score=threshold, held_out_setup_s=setup,
+               time_to_target=None if target is None else {k: target[k] for k in
+                                                           ("frames", "seconds", "wall_s", "valid_rmse", "test_rmse")},
+               solve_streamed_s=t_stream, accumulator_bytes=_bytes(acc), held_out_bytes=_bytes(valid) + _bytes(test),
+               max_block_feature_bytes=peak_block, in_memory_feature_bytes=design_bytes,
+               retained_training_feature_bytes=design_bytes if kept else 0,
+               torch_peak_bytes=torch.cuda.max_memory_allocated(args.device) if cuda else None,
+               train_sha256=_file_hash(train_file), test_sha256=_file_hash(test_file))
+    if kept:
+        row.update(_direct(kept, fts, streamed))
+    row["process_peak_rss_bytes"] = _peak_rss_bytes()
+    return row
 
 
 def main(argv=None):
@@ -54,93 +192,44 @@ def main(argv=None):
     p.add_argument("--block", type=int, default=50)
     p.add_argument("--frames", type=int, default=950, help="training frames, from the start of the train file")
     p.add_argument("--batch-size", type=int, default=32)
+    p.add_argument("--orientation", choices=("auto", "weights", "coordinates", "timed"), default="auto")
+    p.add_argument("--dtype", choices=("float32", "float64"), default="float64")
+    p.add_argument("--seed-block", type=int, default=1)
+    p.add_argument("--capture", action="store_true", help="record each batch's derivative block on CUDA")
+    p.add_argument("--stream-only", action="store_true", help="discard each design block and omit the in-memory fit")
+    p.add_argument("--target-score", type=float, help="common validation threshold, energy MSE plus force-component MSE")
     p.add_argument("--json")
-    a = p.parse_args(argv)
-    if a.frames > 950:
-        p.error("--frames is at most 950 (frames [950, 1000) validate)")
+    args = p.parse_args(argv)
+    if min(args.frames, args.block, args.batch_size, args.seed_block) < 1 or args.frames > 950:
+        p.error("counts must be positive and --frames at most 950")
+    if args.target_score is not None and not 0 <= args.target_score < np.inf:
+        p.error("--target-score must be finite and non-negative")
+    if args.capture and not args.device.startswith("cuda"):
+        p.error("--capture requires CUDA")
+
     import torch
-
+    from bench.suite import _file_hash, _source_metadata
     from turbomace.program import Program
-    from turbomace.readout_fit import RidgeAccumulator, readout_features, ridge_path
 
-    program = Program.load(a.model)
-    sync = (lambda: torch.cuda.synchronize()) if a.device.startswith("cuda") else (lambda: None)
+    metadata = {}
+    if args.json:
+        metadata = dict(model_sha256=_file_hash(args.model), source=_source_metadata(), stream_sha256=_file_hash(__file__))
+    program = Program.load(args.model)
     rows = []
-    for mol in a.molecules:
-        train_file = os.path.join(a.data, f"rmd17_{mol}_train_01.npz")
-        va, ve, vf, vid = _load(train_file, range(950, 1000))
-        ts, se, sf, sid = _load(os.path.join(a.data, f"rmd17_{mol}_test_01.npz"), range(0, 96))
-        feats = lambda atoms: readout_features(program, atoms, device=a.device, batch_size=a.batch_size)  # noqa: E731
-        valid, test = RidgeAccumulator(), RidgeAccumulator()
-        valid.add(feats(va), ve, vf)
-        fts = feats(ts)
-        test.add(fts, se, sf)
-        acc = RidgeAccumulator()
-        curve, kept = [], []
-        t_feat = t_fold = t_solve = 0.0
-        seen = set()
-        for start in range(0, a.frames, a.block):
-            tr, te_, tf, tid = _load(train_file, range(start, min(start + a.block, a.frames)))
-            seen |= set(int(i) for i in tid)
-            sync(); t0 = time.perf_counter()
-            f = feats(tr)
-            sync(); t1 = time.perf_counter()
-            acc.add(f, te_, tf)
-            t2 = time.perf_counter()
-            fits = acc.path(LAMBDAS)
-            scores = [_score(valid.errors(fit)) for fit in fits]
-            best = fits[int(np.argmin(scores))]
-            t3 = time.perf_counter()
-            t_feat, t_fold, t_solve = t_feat + t1 - t0, t_fold + t2 - t1, t_solve + t3 - t2
-            kept.append((f, te_, tf))
-            v, t = valid.errors(best), test.errors(best)
-            curve.append(dict(frames=acc.structures, seconds=t_feat + t_fold + t_solve, features_s=t_feat,
-                              fold_s=t_fold, solve_s=t_solve, lam=best.lam, norm_d=best.norm,
-                              valid_rmse=[v["energy"] * 1e3, v["forces"] * 1e3],
-                              test_rmse=[t["energy"] * 1e3, t["forces"] * 1e3], score=float(min(scores))))
-            print(mol, curve[-1], flush=True)
-        v_ids, s_ids = set(int(i) for i in vid), set(int(i) for i in sid)
-        if seen & v_ids or seen & s_ids or v_ids & s_ids:
-            raise RuntimeError(f"{mol}: overlapping MD17 frame ids between the sets")
-        final = curve[-1]["score"]
-        target = next(c for c in curve if c["score"] <= 1.1 * final)
-        # the same rows in memory: concatenated features, ridge_path
-        from turbomace.readout_fit import ReadoutFeatures
-
-        fs = [k[0] for k in kept]
-        full = ReadoutFeatures(fs[0].names, fs[0].shapes, np.concatenate([f.energy for f in fs]),
-                               np.concatenate([f.forces for f in fs]), np.concatenate([f.phi for f in fs]),
-                               np.concatenate([f.jac for f in fs]), [z for f in fs for z in f.numbers])
-        e_all = np.concatenate([k[1] for k in kept])
-        f_all = np.concatenate([k[2] for k in kept])
-        t0 = time.perf_counter()
-        direct = ridge_path(full, e_all, f_all, lambdas=LAMBDAS)
-        t_direct = time.perf_counter() - t0
-        t0 = time.perf_counter()
-        streamed = acc.path(LAMBDAS)
-        t_stream = time.perf_counter() - t0
-        diffs = []
-        for s_fit, d_fit in zip(streamed, direct):
-            pe_s, pf_s = s_fit.predict(fts)
-            pe_d, pf_d = d_fit.predict(fts)
-            diffs.append(dict(lam=s_fit.lam, d_rel=float(np.abs(s_fit.d - d_fit.d).max() / np.abs(d_fit.d).max()),
-                              energy_mev=float(np.abs(pe_s - pe_d).max() * 1e3),
-                              forces_mev_a=float(np.abs(pf_s - pf_d).max() * 1e3)))
-        held = full.phi.nbytes + full.jac.nbytes
-        acc_bytes = acc._e.nbytes + acc._f.nbytes
-        row = dict(molecule=mol, block=a.block, curve=curve,
-                   time_to_target=dict(frames=target["frames"], seconds=target["seconds"],
-                                       valid_rmse=target["valid_rmse"], test_rmse=target["test_rmse"]),
-                   solve_streamed_s=t_stream, solve_in_memory_s=t_direct, accumulator_bytes=acc_bytes,
-                   in_memory_feature_bytes=held, fit_differences=diffs)
-        print(mol, {k: v for k, v in row.items() if k not in ("curve", "fit_differences")}, flush=True)
-        print(mol, "largest difference streamed vs in memory:",
-              max(diffs, key=lambda x: x["forces_mev_a"]), flush=True)
+    for mol in args.molecules:
+        row = _study(program, mol, args)
         rows.append(row)
-    if a.json:
-        with open(a.json, "w") as fh:
-            json.dump(dict(device=a.device, torch=torch.__version__, block=a.block, lambdas=LAMBDAS, rows=rows), fh,
-                      indent=1)
+        for item in row["curve"]:
+            print(mol, item, flush=True)
+        print(mol, {k: v for k, v in row.items() if k not in ("curve", "fit_differences")}, flush=True)
+        if "fit_differences" in row:
+            print(mol, "largest difference streamed vs in memory:",
+                  max(row["fit_differences"], key=lambda x: x["forces_mev_a"]), flush=True)
+    if args.json:
+        settings = {k: v for k, v in vars(args).items() if k not in ("data", "json")}
+        with open(args.json, "w") as fh:
+            json.dump(dict(**settings, **metadata, torch=str(torch.__version__), lambdas=LAMBDAS, rows=rows),
+                      fh, indent=1, allow_nan=False)
 
 
 if __name__ == "__main__":

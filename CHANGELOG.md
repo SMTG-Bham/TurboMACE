@@ -205,6 +205,10 @@
   with `orientation="timed"` and optionally record the derivative block
   with `capture=True` on CUDA (#804).
 
+- Record every derivative sweep on the selected CUDA device. Release
+  readout feature blocks during `readout-stream --stream-only` and
+  compare time to a shared validation error with `--target-score` (#804).
+
 - Bound memory accounting for shared CUDA graph pools when training
   cycles through more shapes than fit in `GraphedSteps` (#802).
 
