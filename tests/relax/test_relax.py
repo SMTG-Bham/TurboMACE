@@ -217,6 +217,50 @@ def test_frechet_basis_matches_finite_difference():
         assert torch.allclose(basis[:, k], fd, atol=1e-8)
 
 
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=[pytest.mark.cuda, pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="needs a CUDA device")])])
+@pytest.mark.parametrize("pressure", [0.0, -0.02, 0.03])
+def test_cell_adjoint_matches_nine_directions(monkeypatch, device, pressure):
+    """Noncommuting, nonsymmetric inputs distinguish transposing the strain from transposing the load."""
+    from turbomace.relax import cell
+
+    gen = torch.Generator().manual_seed(19)
+    L = torch.rand((7, 3, 3), generator=gen, dtype=torch.float64) - 0.5
+    L[0].zero_()
+    L[1] = torch.tensor([[1.99, -1.95, 1.98], [0.2, -1.8, 1.0], [1.0, 0.0, -0.3]])
+    L = L.to(device)
+    F = expm(L)
+    w = torch.randn(L.shape, generator=gen, dtype=L.dtype).to(device)
+    w *= L.new_tensor([1.0, 1.0, 0.0, 1e-120, 1e6, 1e60, 1e200])[:, None, None]
+    vol = L.new_tensor([5, 70, 60, 1, 200, 1e8, 1e40])
+    load = (w + pressure * vol[:, None, None] * torch.eye(3, device=device, dtype=L.dtype)) @ inv33(F).mT
+    want = (frechet_basis(L) * load[:, None]).sum((-2, -1)).reshape_as(L)
+    blocks = []
+
+    def record(block):
+        blocks.append(block)
+        return expm(block)
+
+    monkeypatch.setattr(cell, "expm", record)
+    got = cell_gradient(L, F, w, vol, pressure)
+    assert len(blocks) == 1 and blocks[0].shape == (len(L), 6, 6)
+    assert blocks[0].abs().sum(-1).amax() <= 7
+    scale = load.abs().amax((-2, -1), keepdim=True).clamp_min(1e-200)
+    torch.testing.assert_close(got / scale, want / scale, rtol=2e-12, atol=2e-13)
+
+
+def test_cell_adjoint_exceptional_loads_stay_local():
+    """A nonfinite system remains detectable. A finite row can have an overflowing absolute sum."""
+    L = torch.zeros((4, 3, 3), dtype=torch.float64)
+    w = torch.ones_like(L)
+    w[0, 1, 2] = torch.inf
+    w[1, 2, 0] = torch.nan
+    w[2] *= 0.6 * torch.finfo(w.dtype).max
+    got = cell_gradient(L, expm(L), w, torch.ones(len(L)))
+    assert (~torch.isfinite(got[:2])).flatten(1).any(1).all()
+    torch.testing.assert_close(got[2:], w[2:], rtol=1e-14, atol=0)
+
+
 def test_inv33_and_det33():
     m = torch.rand((20, 3, 3), generator=torch.Generator().manual_seed(2)) + torch.eye(3)
     assert torch.allclose(det33(m), torch.linalg.det(m), atol=1e-12)
