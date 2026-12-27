@@ -54,7 +54,7 @@ jobs:
             for arch in gfx90a gfx1100; do grep -Fxq "hipv4-amdgcn-amd-amdhsa--$arch" "build/$engine.targets"; done
           done
           # Inspect the final linked libraries too. A section may contain many bundles.
-          python build_tools/inspect_hip_wheel.py build/hip-wheel/*.whl --targets gfx90a gfx1100 \
+          python build_tools/inspect_hip_wheel.py build/hip-wheel/*.whl --system-libraries --targets gfx90a gfx1100 \
             --output build/hip-wheel/images.json
           # Capture the compiler and backend package versions from the builder.
           python -m pip install --no-deps build/hip-wheel/*.whl
@@ -64,7 +64,7 @@ jobs:
           /usr/bin/python3.12 -m venv build/hip-runtime
           build/hip-runtime/bin/python -m pip install build/hip-wheel/*.whl
           build/hip-runtime/bin/python -m pip check
-          build/hip-runtime/bin/python -I build_tools/check_hip_wheel.py --targets gfx90a gfx1100
+          build/hip-runtime/bin/python -I build_tools/check_hip_wheel.py --targets gfx90a gfx1100 --wheel build/hip-wheel/*.whl
           # Keep the expected failure out of the interpreter that runs inference.
           bash build_tools/hip_image_probes.sh build/hip-wheel gfx90a gfx1100
           (cd build/hip-wheel && sha256sum *.whl images.json probe-* > SHA256SUMS)
@@ -112,6 +112,7 @@ jobs:
           export LD_LIBRARY_PATH="$ROCM_PATH/lib"
           pip install torch==2.7.1 --index-url https://download.pytorch.org/whl/rocm6.3
           pip install -r build_tools/requirements-dev.txt build/hip-wheel/*.whl
+          python -I build_tools/check_hip_wheel.py --targets gfx90a gfx1100 --wheel build/hip-wheel/*.whl
           python -c 'import torch; from turbomace import _hip; assert torch.version.hip and torch.cuda.is_available(); assert _hip.device_info(0)["architecture"].split(":")[0] == "gfx90a"'
           # Artifact downloads lose executable bits. Only run verified binaries from this trusted main build.
           set -o pipefail
