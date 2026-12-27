@@ -28,6 +28,8 @@ def ext() -> dict:
     out["version"] = turbomace.__version__
     out["cpu_module"] = _isa.cpu.__name__
     out["cpu_isa"] = _isa.name
+    if hasattr(_isa.cpu, "cpu_compile_features"):
+        out["cpu_compile_features"] = list(_isa.cpu.cpu_compile_features)
     out["cpu_modules_built"] = [n for n in ("_core", "_core_v3", "_core_v4") if find_spec("turbomace." + n) is not None]
     out["has_cuda"] = bool(_core.has_cuda)
     from turbomace import _core_loader
