@@ -60,6 +60,7 @@ _PAIRS = re.compile(r"spline tables \(device\): (\d+) pairs \((\d+) reused, (\d+
 _SEARCH = re.compile(r"spline tables \(device\): (\d+) pair\(s\), (\d+) intervals, (\d+) columns: colmax ([\d.]+) ms, "
                      r"search ([\d.]+) ms, fill ([\d.]+) ms")
 _DEVICE = re.compile(r"DEVICE_TABLE (\w+) rows (\d+) bytes (\d+) pairs (\d+) reused (\d+) err (\S+)")
+_HOST_TABLE = re.compile(r"HOST_TABLE (\w+) rows (\d+) columns (\d+) bytes (\d+) capacity (\d+) direct ([01])")
 _HASH = re.compile(r"TABLE_HASH (\w+) rows (\d+) tables (\d+) err (\S+)")
 _LAYOUT = re.compile(r"spline tables: host layout ([\d.]+) ms, upload ([\d.]+) ms")
 _HOST = re.compile(r"spline tables: (\d+) pair\(s\) \((\d+) reused, (\d+) segments redone\), (\d+) intervals")
@@ -122,6 +123,9 @@ def parse_profile(err: str) -> dict:
         out["pairs"], out["reused"], out["segments_redone"], out["intervals"] = map(int, host[-1])
     if layouts := _LAYOUT.findall(err):
         out["conversion"] = [{"layout_ms": float(a), "upload_ms": float(b)} for a, b in layouts]
+    if uploads := _HOST_TABLE.findall(err):
+        out["host_tables"] = [{"radial": k, "rows": int(r), "columns": int(c), "bytes": int(b),
+                               "capacity": int(n), "direct": int(d)} for k, r, c, b, n, d in uploads]
     if hashes := _HASH.findall(err):
         out["table_hashes"] = [{"hash": h, "rows": int(r), "tables": int(t), "error": float(e)}
                                for h, r, t, e in hashes]

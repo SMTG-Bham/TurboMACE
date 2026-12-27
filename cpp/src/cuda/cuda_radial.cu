@@ -1488,6 +1488,14 @@ struct CRadial : COp {
                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_il0).count(),
                 double(R.host.table.size()) * sizeof(fp) / 1048576.0);
     }
+    // One summary per host preparation without TM_PROFILE's per-op device events.
+    if (!dev && env_flag("TM_TABLE_TRACE")) {
+      const size_t count = host_rows ? host_count : R.host.table.size();
+      const size_t width = size_t(R.host.n_out) * (quintic ? 6 : 4);
+      fprintf(stderr, "HOST_TABLE %s rows %zu columns %lld bytes %zu capacity %zu direct %d\n",
+              quintic ? "quintic" : "cubic", width ? count / width : 0, (long long)R.host.n_out,
+              count * sizeof(fp), R.table.n * sizeof(fp), int(bool(host_rows)));
+    }
     R.pair_table.upload(R.host.pair_table);
     s.table = dev && prefix ? R.table.p + prefix : R.table.p;
     const bool split = pitch == 514 && R.host.transform == TRANSFORM_AGNESI &&

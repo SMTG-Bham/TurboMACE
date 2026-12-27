@@ -13,6 +13,7 @@ spline tables (device): 28 pairs (21 reused, 7 built)
 spline tables (device): 28 pair(s), 1309 intervals, 1794 columns: colmax 3.2 ms, search 41.5 ms, fill 12.0 ms, 64 rows per batch
 CUDA radial: quintic, 503316480 coefficient bytes
 spline tables: direct fp32 upload 88.1 ms (480 MB)
+HOST_TABLE cubic rows 30720 columns 1024 bytes 503316480 capacity 503316480 direct 1
 """
 
 
@@ -33,6 +34,8 @@ def test_profile_lines_give_the_choice_bytes_reuse_and_timings():
     assert (p["pairs"], p["reused"], p["built"]) == (28, 21, 7)
     assert p["search_ms"] == [41.5] and p["fill_ms"] == [12.0] and p["colmax_ms"] == [3.2]
     assert p["intervals"] == 1309 and p["device_build"]
+    assert p["host_tables"] == [{"radial": "cubic", "rows": 30720, "columns": 1024,
+                                 "bytes": 503316480, "capacity": 503316480, "direct": 1}]
     assert p["upload"] == [{"kind": "direct fp32 upload", "ms": 88.1, "MB": 480}]
 
 
