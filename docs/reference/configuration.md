@@ -158,6 +158,16 @@ accept two scaling options.
 | `cell_factor` | `None` | Multiply the cell variable by the atom count N, by a given positive number or by 2√N with `"sqrt"`. Only `"sqrt"` rescales the stopping test back to the default per-atom units. |
 | `max_strain` | `None` | Positive dimensionless limit on a trial change in log strain or linear deformation, in the optimiser's norm. When omitted, `"sqrt"` uses 0.05 and other factors retain the optimiser's limit on scaled rows. |
 
+## Finite-displacement symmetry
+
+`Vibrations` and `Phonons` both default to `symmetry=False` and
+`symprec=1e-5` Å. `Vibrations` supports symmetry for both `nfree=2`
+(default) and `nfree=4` with unconstrained all-atom inputs. It uses
+[point operations](../guide/vibrations.md#use-molecular-symmetry)
+for isolated molecules and [space-group operations](../guide/vibrations.md#use-crystal-symmetry)
+for fully periodic cells. `Phonons` requires a fully periodic crystal.
+Check the tolerance against the coordinate precision and displacement.
+
 ## Umbrella analysis
 
 `free_energy_profile` and `umbrella_pmf` default to `n_bootstrap=None`

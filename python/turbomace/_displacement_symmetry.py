@@ -1,7 +1,7 @@
-"""Crystal symmetry of finite displacements: which ones to evaluate, and the raw forces of the others.
+"""Symmetry of finite displacements: which ones to evaluate, and the raw forces of the others.
 
-An operation ``x -> Q x + t`` that maps a crystal and its supercell lattice onto themselves turns one displaced
-supercell into another and carries its forces along: if atom ``k`` lands on atom ``p(k)``, then
+An operation ``x -> Q x + t`` that maps a molecule or a crystal (including its supercell lattice) onto itself
+turns one displaced structure into another and carries its forces along: if atom ``k`` lands on atom ``p(k)``, then
 ``F'[p(k)] = Q F[k]``. Only displacements that no operation relates need evaluating.
 """
 
@@ -14,9 +14,9 @@ import numpy as np
 _MIN_SPREAD = 1 / 8  # smallest accepted eigenvalue of the mean d d^T over the directions an atom's forces are known for
 
 
-def displacement_name(site, axis, sign):
-    """ASE's name for moving atom ``site`` along Cartesian ``axis`` by ``sign * delta``."""
-    return f"{site}{'xyz'[axis]}{'-' if sign < 0 else '+'}"
+def displacement_name(site, axis, sign, step=1):
+    """ASE's name for moving atom ``site`` along Cartesian ``axis`` by ``step * sign * delta``."""
+    return f"{site}{'xyz'[axis]}" + ("-" if sign < 0 else "+") * step
 
 
 def _atom_classes(atoms, model):
@@ -45,9 +45,10 @@ def _atom_classes(atoms, model):
 
 @dataclass(frozen=True)
 class CrystalOperations:
-    """Operations that map a crystal onto itself: ``rotations`` (G, 3, 3) are Cartesian and ``integer`` the same in
+    """Operations that map a structure onto itself: ``rotations`` (G, 3, 3) are Cartesian and ``integer`` the same in
     fractional coordinates; ``perm[g, i]`` is the atom that ``g`` carries atom ``i`` onto, up to the lattice
-    translation ``offsets[g, i]``. Directions closer than ``near`` count as the same."""
+    translation ``offsets[g, i]``. For isolated molecules there are no lattice images to transform, so
+    ``integer`` is the identity and ``offsets`` zero. Directions closer than ``near`` count as the same."""
 
     rotations: np.ndarray
     integer: np.ndarray
@@ -99,6 +100,87 @@ def crystal_operations(atoms, *, model=None, symprec=1e-5):
     return CrystalOperations(rotations, integer, perm, offsets, near)
 
 
+def _molecular_rotations(x, classes, symprec):
+    """Candidate Cartesian isometries of a centred molecule.
+
+    Two non-collinear radii and their images determine an orthogonal map
+    up to the sign of the plane normal. Choose long, well-separated radii.
+    """
+    lengths = np.linalg.norm(x, axis=1)
+    a = lengths.argmax()
+    axis = x[a] / lengths[a]
+    heights = np.linalg.norm(np.cross(axis, x), axis=1)
+    b = heights.argmax()
+    if heights[b] <= symprec:
+        # A finite subset of the axial group suffices for a linear
+        # molecule. Quarter turns relate its two transverse directions.
+        axial = np.outer(axis, axis)
+        transverse = np.eye(3) - axial
+        turn = np.cross(axis, np.eye(3))
+        for along in (axial, -axial):
+            for across in (transverse, turn, -transverse, -turn):
+                yield along + across
+        return
+
+    def frame(i, j):
+        u = x[i] / lengths[i]
+        w = np.cross(u, x[j])
+        w /= np.linalg.norm(w)
+        return np.stack([u, np.cross(w, u), w])
+
+    def images(index):
+        return (classes == classes[index]) & (np.abs(lengths - lengths[index]) <= symprec)
+
+    source = frame(a, b)
+    second = images(b)
+    distance = np.linalg.norm(x[a] - x[b])
+    for i in np.flatnonzero(images(a)):
+        if lengths[i] <= symprec:
+            continue
+        separation = np.linalg.norm(x - x[i], axis=1)
+        for j in np.flatnonzero(second & (np.abs(separation - distance) <= 2 * symprec)):
+            if np.linalg.norm(np.cross(x[i] / lengths[i], x[j])) <= symprec:
+                continue
+            target = frame(i, j)
+            yield target.T @ source
+            target[2] *= -1
+            yield target.T @ source
+
+
+def molecule_operations(atoms, *, model=None, symprec=1e-5):
+    """Point operations for an isolated molecule. There are no lattice shifts.
+
+    Retain a map only if every site lands on a matching site. Refuse
+    ambiguous neighbours and the open polar convention of issue #386.
+    """
+    if atoms.pbc.any() or len(atoms) < 2 or getattr(model, "is_polar", False):
+        return None
+    classes = _atom_classes(atoms, model)
+    if classes is None:
+        return None
+    from scipy.spatial import cKDTree
+
+    x = atoms.positions - atoms.positions.mean(0)
+    tree = cKDTree(x)
+    # Disjoint tolerance balls make a nearest match unique. Since the
+    # transformation is orthogonal, no two sites can share a target.
+    if tree.query(x, k=2)[0][:, 1].min() <= 2 * symprec:
+        return None
+    rotations, perms = [np.eye(3)], [np.arange(len(x))]
+    for q in _molecular_rotations(x, classes, symprec):
+        if np.max(np.abs(q - np.eye(3))) < 1e-12:
+            continue
+        d, perm = tree.query(x @ q.T)
+        if d.max() <= symprec and np.array_equal(classes[perm], classes):
+            rotations.append(q)
+            perms.append(perm)
+    if len(rotations) == 1:
+        return None
+    integer = np.broadcast_to(np.eye(3, dtype=np.int64), (len(rotations), 3, 3))
+    offsets = np.broadcast_to(np.int64(0), (len(rotations), len(x), 3))
+    return CrystalOperations(np.asarray(rotations), integer, np.asarray(perms), offsets, near=1e-7)
+
+
 def _axes(site_rotations, near):
     """The Cartesian axes to displace an atom along so that its site rotations supply every other direction, with the
     fewest evaluations: one for an axis that a rotation reverses, two otherwise."""
@@ -117,13 +199,13 @@ def _axes(site_rotations, near):
 
 
 class DisplacementSymmetry:
-    """The distinct ``+-delta`` displacements of a crystal's atoms in one supercell.
+    """The distinct ``+-delta`` displacements of a molecule or a crystal in one supercell.
 
     ``computed`` lists the displacements ``(site, axis, sign)`` to evaluate, in the order of the full set of six per
     atom. :meth:`forces` gives the raw forces of any displacement from those. Where one operation maps an evaluated
     displacement onto the requested one, the two calculations agree to rounding. Where the crystal only offers rotated
     directions (y from x under a threefold axis), the central difference is combined from those, which agrees up to the
-    ``delta**2`` error of the finite difference itself.
+    error of the requested finite difference. A four-point stencil combines both radii separately.
 
     Built by :func:`displacement_symmetry` from operations that also keep the supercell lattice. ``basis`` and
     ``shifts`` give each supercell atom's input-cell atom and lattice translation, ``sites`` the supercell index of the
@@ -251,17 +333,19 @@ class SymmetricForces(Mapping):
 
     writable = False
 
-    def __init__(self, cache, symmetry):
+    def __init__(self, cache, symmetry, nfree=2):
         self._cache, self._symmetry = cache, symmetry
         self.directory = cache.directory
-        self._names = {displacement_name(site, axis, sign): (site, axis, sign)
-                       for site in range(symmetry.perm.shape[1]) for axis in range(3) for sign in (-1, 1)}
+        self._names = {displacement_name(site, axis, sign, step): ((site, axis, sign), step)
+                       for site in range(symmetry.perm.shape[1]) for axis in range(3) for sign in (-1, 1)
+                       for step in range(1, nfree // 2 + 1)}
 
     def __getitem__(self, name):
         if name not in self._names or name in self._cache:
             return self._cache[name]
-        return {"forces": self._symmetry.forces(self._names[name], self._cache["eq"]["forces"],
-                                                lambda d: self._cache[displacement_name(*d)]["forces"])}
+        direction, step = self._names[name]
+        return {"forces": self._symmetry.forces(direction, self._cache["eq"]["forces"],
+                                                lambda d: self._cache[displacement_name(*d, step)]["forces"])}
 
     def __iter__(self):
         return iter([*(k for k in self._cache if k not in self._names), *self._names])

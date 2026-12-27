@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from ._displacement_evaluation import DisplacementStats
-from ._displacement_run import run_displacements, validate_settings
+from ._displacement_run import _check_symprec, run_displacements, validate_settings
 from ._simulation import _SimulationConfig
 
 __all__ = ["Vibrations", "VibrationResult", "VibrationStats"]
@@ -113,6 +113,12 @@ class Vibrations(_SimulationConfig):
         Message-passing hops within which ``coloring=True`` assumes that an atom affects forces. None (default) takes
         all that the model can reach, four for its two layers, which is exact. 2 or 3 groups more atoms, but the
         force constants are then approximate: compare ``coloring_error`` of the result with your tolerance.
+    symmetry : bool
+        Use point symmetry in an isolated molecule or space-group symmetry in a fully
+        periodic cell to reconstruct equivalent forces for either stencil. Requires all
+        atoms active and no constraints. Off by default.
+    symprec : float
+        Site matching tolerance in Angstrom. Keep small compared to the displacement.
 
     Model calls sharing a native model must run sequentially. Requires ASE and
     PyTorch. Inputs are not relaxed automatically; check displacement convergence
@@ -125,11 +131,15 @@ class Vibrations(_SimulationConfig):
     _result_type = VibrationResult
 
     def __init__(self, model, *, delta=0.01, nfree=2, method="standard", max_atoms=None, max_batch=None, coloring=False,
-                 coloring_hops=None):
+                 coloring_hops=None, symmetry=False, symprec=1e-5):
         validate_settings(delta, max_atoms, max_batch, method, coloring, coloring_hops)
         if isinstance(nfree, (bool, np.bool_)) or nfree not in (2, 4):
             raise ValueError("nfree must be 2 or 4")
+        if not isinstance(symmetry, (bool, np.bool_)):
+            raise ValueError("symmetry must be a boolean")
+        _check_symprec(symprec)
         self._configure(model, dict(delta=float(delta), nfree=int(nfree), method=method,
+                                    symmetry=bool(symmetry), symprec=float(symprec),
                                     max_atoms=max_atoms, max_batch=max_batch, coloring=bool(coloring),
                                     coloring_hops=None if coloring_hops is None else int(coloring_hops), domains=None))
 

@@ -382,6 +382,14 @@
 - The `export` and `test` extras select PyTorch 2.3 through 2.15. The exporter explains how to convert a
   checkpoint if PyTorch lacks `torch.jit.load`. Loading a `.tmace` file is unchanged (#1088).
 
+- `Vibrations(..., symmetry=True)` can now use crystal symmetry to compute a full Cartesian Hessian.
+  A four-point stencil on the two benzene cells took 73 force evaluations each, down from 577 and 289.
+  Subsets, constraints and partial periodicity keep the usual plan (#1061, #535).
+
+- `Vibrations(..., symmetry=True)` also recognises point symmetry in isolated molecules.
+  The four-point methane Hessian can use seven force evaluations including equilibrium.
+  An external field or the open-boundary PolarMACE model disables this reduction (#1061).
+
 - `Phonons(..., symmetry=True)` evaluates only the displacements that crystal symmetry does not relate and rebuilds
   the forces of the others: 1 of 12 for diamond silicon, 4 of 30 for cubic SrTiO3. On four CPU cores 4 × 4 × 4
   supercells took 3.5 to 7 times less time. `symprec` sets the tolerance, checkpoints serve runs with and without it,

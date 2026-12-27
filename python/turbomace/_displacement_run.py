@@ -15,8 +15,14 @@ from ._displacement_store import (
     ASEForceCache, atoms_identity, checkpoint_store, geometry_key, model_identity,
 )
 from ._displacement_symmetry import (
-    SymmetricForces, crystal_operations, displacement_name, displacement_symmetry, repeated_cell,
+    SymmetricForces, crystal_operations, displacement_name, displacement_symmetry, molecule_operations, repeated_cell,
 )
+
+
+def _check_symprec(symprec):
+    if (isinstance(symprec, (bool, np.bool_)) or not isinstance(symprec, (int, float, np.integer, np.floating))
+            or not np.isfinite(symprec) or symprec <= 0):
+        raise ValueError("symprec must be positive and finite")
 
 
 def validate_settings(delta, max_atoms, max_batch, method, coloring=False, coloring_hops=None):
@@ -130,18 +136,18 @@ def _supercell_info(info, repeats):
     return out
 
 
-def _phonon_geometries(atoms, repeats, delta, displacements=None):
-    """ASE's two-point, first-reference-cell recipe, without its private cache API. ``displacements`` restricts it to
-    the given ``(atom, axis, sign)``."""
+def _phonon_geometries(atoms, repeats, delta, displacements=None, nfree=2):
+    """Displace the first reference cell. Four-point vibrations also need the outer pair of forces."""
     supercell = atoms.repeat(repeats)
     supercell.info = _supercell_info(atoms.info, repeats)
     yield "eq", supercell
     if displacements is None:
         displacements = ((atom, axis, sign) for atom in range(len(atoms)) for axis in range(3) for sign in (-1, 1))
     for atom, axis, sign in displacements:
-        displaced = supercell.copy()
-        displaced.positions[atom, axis] += sign * delta
-        yield displacement_name(atom, axis, sign), displaced
+        for step in range(1, nfree // 2 + 1):
+            displaced = supercell.copy()
+            displaced.positions[atom, axis] += step * sign * delta
+            yield displacement_name(atom, axis, sign, step), displaced
 
 
 def _alone(eq, columns, delta):
@@ -184,6 +190,8 @@ def run_displacements(config, structures, *, kind, indices=None, return_stats=Fa
         comm = None
     atoms_list, selections, single, plans = _inputs(structures, kind, indices)
     stats = config._stats_type()
+    nfree = config.nfree if kind == "vibrations" else 2
+    repeats = config.supercell if kind == "phonons" else (1, 1, 1)
     if not atoms_list:
         return ([], stats) if return_stats else []
     extra = _phonon_kwargs(config) if kind == "phonons" else {}
@@ -215,9 +223,11 @@ def run_displacements(config, structures, *, kind, indices=None, return_stats=Fa
         checks = [[] for _ in atoms_list]  # with truncated supports: the columns that are evaluated alone as well
         for i, (atoms, selected, bases) in enumerate(zip(atoms_list, selections, plans)):
             symmetries.append(None)
-            if kind == "phonons" and config.symmetry:
-                operations = crystal_operations(atoms, model=reference_model, symprec=config.symprec)
-                symmetries[i] = displacement_symmetry(operations, *repeated_cell(len(atoms), config.supercell))
+            if (config.symmetry and not atoms.constraints and (atoms.pbc.all() or not atoms.pbc.any())
+                    and (selected is None or len(selected) == len(atoms))):
+                search = crystal_operations if atoms.pbc.all() else molecule_operations
+                operations = search(atoms, model=reference_model, symprec=config.symprec)
+                symmetries[i] = displacement_symmetry(operations, *repeated_cell(len(atoms), repeats))
             working = atoms.copy()
             working.info = deepcopy(atoms.info)
             # ASE uses this name for its cache identity; the read-only adapter
@@ -251,20 +261,20 @@ def run_displacements(config, structures, *, kind, indices=None, return_stats=Fa
                 if hasattr(analysis, "geometries"):  # ConstrainedPlan
                     geometries = analysis.geometries()
                 else:
-                    if kind == "vibrations":
+                    symmetry = symmetries[parent]
+                    wanted = None if symmetry is None else symmetry.computed
+                    eligible = eligible and nfree == 2
+                    if kind == "vibrations" and wanted is None:
                         active = selections[parent]
-                        eligible = eligible and config.nfree == 2
                         geometries = ((disp.name, image) for disp, image in analysis.iterdisplace(inplace=False))
                         header = []
                     else:
                         # Only the first reference cell contributes active phonon columns.
-                        symmetry = symmetries[parent]
-                        wanted = None if symmetry is None else symmetry.computed
                         active = range(len(atoms)) if wanted is None else sorted({site for site, _, _ in wanted})
                         if wanted is not None:
-                            stats.rebuilt += 6 * len(atoms) - len(wanted)
-                        geometries = _phonon_geometries(atoms, config.supercell, config.delta, wanted)
-                        header = [("reference", atoms)]
+                            stats.rebuilt += (6 * len(atoms) - len(wanted)) * (nfree // 2)
+                        geometries = _phonon_geometries(atoms, repeats, config.delta, wanted, nfree)
+                        header = [("reference", atoms)] if kind == "phonons" else []
                     if eligible:
                         label, eq = next(geometries)
                         header.append((label, eq))
@@ -273,7 +283,7 @@ def run_displacements(config, structures, *, kind, indices=None, return_stats=Fa
                         if support is not None:
                             grouped, checks[parent] = grouped_jobs(
                                 parent, eq, active, config.delta, support, records[parent], seen, store, stats,
-                                None if kind == "vibrations" else wanted, hops)
+                                wanted, hops)
                             geometries = _alone(eq, checks[parent], config.delta)
                     geometries = chain(header, geometries)
                 for label, image in geometries:
@@ -365,7 +375,7 @@ def run_displacements(config, structures, *, kind, indices=None, return_stats=Fa
             # no second displacement pass or per-displacement JSON is needed.
             analysis.cache = ASEForceCache(store, records[parent], store.directory)
             if symmetries[parent] is not None:
-                analysis.cache = SymmetricForces(analysis.cache, symmetries[parent])
+                analysis.cache = SymmetricForces(analysis.cache, symmetries[parent], nfree)
             atoms.calc = SinglePointCalculator(atoms, energy=energy, forces=forces)
             grouping_error = None
             try:
