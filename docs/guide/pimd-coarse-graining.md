@@ -13,6 +13,15 @@ python examples/pimd/tepigs_water.py --model water.tmace --seed 81 --labels vali
 
 For an existing run, use `export_centroid_forces(path, results, model, discard=...)` from `turbomace.pimd.coarse_graining`. See {py:func}`turbomace.pimd.coarse_graining.export_centroid_forces` for the accepted results and output fields. Set `trajectory_interval` when sampling and give `discard` in fs. The extended XYZ file stores the residual in `REF_forces` in eV/Å. Use unconstrained bead coordinates and full forces for this export. A centroid bias changes the distribution of sampled geometries.
 
+For either label route, pass the potential used for sampling, including the
+same dispersion settings. Keep the walker's input features on `result.atoms`.
+The functions check the saved program or custom model fingerprint, dispersion
+and per-walker inputs where the result records them. They allow re-evaluation
+on another device or with different numerical settings. For a legacy run or
+a custom model without `checkpoint_fingerprint()`, check any unrecorded
+settings yourself. Keep positions, steps, forces and any variable cells
+aligned when selecting frames. An export error leaves an existing file intact.
+
 ## Labels at one bead
 
 `replica_force_series(result, model, weights)` labels each saved frame at bead 0 instead of the centroid. It returns `replica_mean_force`, the scaled-gradient estimator of [Kapil](https://arxiv.org/abs/2610.32652): a weighted sum of the physical and spring forces on the beads. It needs `beads_in_trajectory=True` and unconstrained, unbiased Trotter sampling. Its conditional mean is the mean force of one bead's distribution, the quantum position density, not the centroid potential of mean force, so it fits a different correction from the Te-PIGS one above.

@@ -140,6 +140,39 @@ def _label_walker(result, tm, identity):
     return walker
 
 
+def _check_frames(result):
+    cfg = result.config
+    n, atoms = len(result.trajectory), len(result.atoms)
+    shape = result.trajectory.shape
+    if shape not in ((n, atoms, 3), (n, cfg["beads"], atoms, 3)):
+        raise ValueError(f"unexpected trajectory shape {shape} for {atoms} atoms and {cfg['beads']} beads")
+    steps = np.asarray(result.trajectory_steps)
+    if steps.shape != (n,) or steps.dtype.kind not in "iu" or np.any(steps < 0):
+        raise ValueError("trajectory steps must give one nonnegative integer per frame")
+    cells = result.trajectory_cells
+    if cells is None and cfg.get("barostat") is not None:
+        raise ValueError("a variable-cell trajectory needs saved cells")
+    if cells is not None and cells.shape != (n, 3, 3):
+        raise ValueError("trajectory cells must have shape (frames, 3, 3)")
+    return steps
+
+
+def _geometry(result, j):
+    q = result.trajectory[j]
+    cell = None if result.trajectory_cells is None else result.trajectory_cells[j]
+    if not np.isfinite(q).all() or (cell is not None and not np.isfinite(cell).all()):
+        raise ValueError(f"non-finite training geometry at step {result.trajectory_steps[j]}")
+    return q, cell
+
+
+def _baseline_forces(tm, frames, n_atoms):
+    forces = np.asarray(tm.compute(frames, forces=True, stress=False)["forces"])
+    expected = (len(frames) * n_atoms, 3)
+    if forces.shape != expected:
+        raise ValueError(f"baseline forces have shape {forces.shape}, expected {expected}")
+    return forces.reshape(len(frames), n_atoms, 3)
+
+
 def export_centroid_forces(path, results, model, *, discard=0.0, chunk=32):
     """Write a force-only MACE training set in extended XYZ and return the number of frames.
 
@@ -183,22 +216,19 @@ def export_centroid_forces(path, results, model, *, discard=0.0, chunk=32):
                 expected = (len(r.trajectory), n_atoms, 3)
                 if labels.shape != expected:
                     raise ValueError(f"centroid forces have shape {labels.shape}, expected {expected}")
-                indices = np.flatnonzero(r.trajectory_steps * cfg["timestep"] >= discard)
+                indices = np.flatnonzero(_check_frames(r) * cfg["timestep"] >= discard)
                 for i in range(0, len(indices), chunk):
                     batch = indices[i:i + chunk]
                     frames = []
                     for j in batch:
                         frame = r.atoms.copy()  # keep features the baseline may read
-                        q = r.trajectory[j]
+                        q, cell = _geometry(r, j)
                         frame.positions = q.mean(axis=0) if q.ndim == 3 else q
-                        if r.trajectory_cells is not None:
-                            frame.set_cell(r.trajectory_cells[j])
+                        if cell is not None:
+                            frame.set_cell(cell)
                         frames.append(frame)
-                    baseline = np.asarray(tm.compute(frames, forces=True, stress=False)["forces"])
-                    expected = (len(frames) * n_atoms, 3)
-                    if baseline.shape != expected:
-                        raise ValueError(f"baseline forces have shape {baseline.shape}, expected {expected}")
-                    for j, frame, force in zip(batch, frames, baseline.reshape(len(frames), n_atoms, 3)):
+                    baseline = _baseline_forces(tm, frames, n_atoms)
+                    for j, frame, force in zip(batch, frames, baseline):
                         label = labels[j]
                         residual = label - force
                         if not np.isfinite(residual).all():
@@ -207,7 +237,8 @@ def export_centroid_forces(path, results, model, *, discard=0.0, chunk=32):
                         # conditions. Keep them on the training frame. Remove final-step momenta and
                         # pre-existing targets that do not describe this geometry or residual model.
                         for key in ("momenta", "forces", "energy", "energies", "free_energy", "stress",
-                                    "stresses", "REF_forces", "REF_energy", "REF_stress", "REF_virials"):
+                                    "stresses", "centroid_forces", "REF_forces", "REF_energy", "REF_stress",
+                                    "REF_virials"):
                             frame.info.pop(key, None)
                             frame.arrays.pop(key, None)
                         frame.set_constraint()
@@ -246,13 +277,17 @@ def replica_force_series(result, model, weights, *, replica=0):
     masses = result.atoms.get_masses()
     frames = [result.atoms.copy() for _ in range(cfg["beads"])]
     labels = []
-    for j, path in enumerate(result.trajectory):
+    for j, step in enumerate(_check_frames(result)):
+        path, cell = _geometry(result, j)
         for frame, q in zip(frames, path):
             frame.positions = q
-            if result.trajectory_cells is not None:
-                frame.set_cell(result.trajectory_cells[j])
-        physical = tm.compute(frames, forces=True, stress=False)["forces"].reshape(path.shape)
-        labels.append(replica_mean_force(path, physical, masses, temperature, weights, replica=replica))
+            if cell is not None:
+                frame.set_cell(cell)
+        physical = _baseline_forces(tm, frames, len(masses))
+        label = replica_mean_force(path, physical, masses, temperature, weights, replica=replica)
+        if not np.isfinite(label).all():
+            raise ValueError(f"non-finite training force at step {step}")
+        labels.append(label)
     return np.stack(labels)
 
 

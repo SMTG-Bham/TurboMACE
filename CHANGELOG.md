@@ -225,6 +225,10 @@
   `checkpoint_fingerprint()` in the identity and verify available
   endpoint values in older checkpoints (#1186).
 
+- Check the sampled model, dispersion, walker inputs and trajectory
+  arrays before exporting centroid forces or labelling individual
+  beads for force matching (#1191).
+
 - Check native MD and PIMD bias histories for repeated deposits and verify the
   energy of the committed bias on restart (#735).
 
