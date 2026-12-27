@@ -1,5 +1,6 @@
 """Native AMD checkpoint replay acceptance; no CPU stand-in for execution."""
 from importlib import import_module
+import json
 
 import numpy as np
 import pytest
@@ -25,6 +26,8 @@ def hip_native():
 def same(expected, actual):
     assert expected.keys() == actual.keys()
     for key in expected:
+        assert expected[key].shape == actual[key].shape
+        assert np.isfinite(expected[key]).all() and np.isfinite(actual[key]).all(), key
         np.testing.assert_array_equal(actual[key], expected[key], err_msg=key)
 
 
@@ -224,7 +227,7 @@ def test_tiled_geometry_and_cutoff(hip_native, variant_cases, precision, radial)
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 @pytest.mark.parametrize("systems", [1, 64, 65])
-def test_hip_tiled_system_virial_limit(hip_native, variant_cases, precision, systems):
+def test_hip_tiled_system_virial_limit(hip_native, variant_cases, precision, systems, request, record_testsuite_property):
     from support.helpers import assert_spline_tables_used, sample_structures
     from turbomace import load
     from turbomace.neighbors import build_graph
@@ -241,23 +244,43 @@ def test_hip_tiled_system_virial_limit(hip_native, variant_cases, precision, sys
     full = e.memory_report()
     assert e.geometry_tiled and not full["tile_virial_per_system"]
     assert full["tile_virial_bytes"] >= 72 * len(g.positions)
-    for mode, lazy in ((0, 0), (-1, 0), (-1, 1), (1, 1)):
+    volumes = np.array([at.get_volume() for at in atoms])[:, None, None]
+    baseline = ref["dE_dstrain"] / volumes
+    assert baseline.shape == (systems, 3, 3) and np.isfinite(baseline).all()
+    rows = []
+    for mode, lazy in ((1, 0), (0, 0), (-1, 0), (-1, 1), (1, 1)):
         e.node_virial, e.lazy_tile_lists = mode, lazy
         out = m.compute_graph(g, node_energy=True)
         rep = e.memory_report()
         per_system = systems <= 64 and (mode == 0 or mode < 0 and lazy == 1)
+        assert rep["geometry_tiled"] and rep["tile_rows_active"] == 7 and rep["tile_lists_lazy"] == lazy
         assert bool(rep["tile_virial_per_system"]) == per_system
         if per_system:
-            assert rep["tile_virial_bytes"] < full["tile_virial_bytes"]
+            assert 72 * (7 + systems) <= rep["tile_virial_bytes"] < full["tile_virial_bytes"]
+        else:
+            assert rep["tile_virial_bytes"] >= 72 * len(g.positions)
         same(out, m.compute_graph(g, node_energy=True))
+        # Switching the outputs must not change values or leave the last reduction marked active.
+        for forces, virial in ((False, True), (True, False)):
+            quantity = "forces" if forces else "dE_dstrain"
+            subset = {"energy": out["energy"], quantity: out[quantity]}
+            same(subset, m.compute_graph(g, forces=forces, virial=virial))
+        stress = out["dE_dstrain"] / volumes
+        tol = 1.e-11 if precision == "fp64" else 1.e-6
+        np.testing.assert_allclose(stress, baseline, rtol=tol, atol=tol, equal_nan=False)
+        rows.append(dict(mode=mode, lazy=lazy, per_system=rep["tile_virial_per_system"],
+                         atoms=len(g.positions), systems=systems, tile_rows=rep["tile_rows_active"],
+                         capacity=rep["tile_virial_bytes"], stress_max=float(np.abs(stress - baseline).max())))
         for key in ref:
             if key == "dE_dstrain":
-                tol = 1.e-11 if precision == "fp64" else 1.e-6
-                np.testing.assert_allclose(out[key], ref[key], rtol=tol, atol=tol)
+                np.testing.assert_allclose(out[key], ref[key], rtol=tol, atol=tol, equal_nan=False)
             else:
                 np.testing.assert_array_equal(out[key], ref[key])
-        m.compute_graph(g, forces=False, virial=False)
+        energy = m.compute_graph(g, forces=False, virial=False)
+        assert list(energy) == ["energy"]
+        np.testing.assert_allclose(energy["energy"], ref["energy"], rtol=tol, atol=tol, equal_nan=False)
         assert not e.memory_report()["tile_virial_per_system"]
+    record_testsuite_property(f"turbomace.hip.tiling.{request.node.name}", json.dumps(rows, allow_nan=False))
 
 
 def test_hip_reservation_exhaustion_and_recovery(hip_native, variant_cases):
