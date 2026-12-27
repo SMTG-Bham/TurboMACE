@@ -2,12 +2,12 @@
 
 ``python -m bench.phonon_bloch MODEL.tmace [--device cuda] [--supercells 2 3 4 5] [--points 60]``
 
-For each structure (diamond Si, cubic SrTiO3, and with ``--structures srtio3-triclinic`` SrTiO3 without symmetry:
-a sheared cell with unequal axes and every atom off its site), times ``turbomace.bloch.dynamical_matrices`` on a band path (exact at
-every point, from the reference executor; with ``--mesh M`` on a Gamma-centred M x M x M grid instead), and ``Phonons(model, supercell=(N, N, N)).run`` + ``band_structure`` on
-the same path for each N (finite displacements on the engine, interpolated between commensurate q-points). Reports
-wall time, the Bloch path's peak memory (the engine's own allocations are not counted) and the largest phonon-energy difference along the path from the Bloch result (meV), and the
-difference at Gamma and at (1/N, 0, 0) and (1/N, 1/N, 1/N), which each supercell contains exactly. Writes JSON with --json.
+Compare the Bloch response with supercell interpolation on a band path or Gamma-centred mesh. Include Gamma
+and two extra probes per size. Use --probes-only to skip the path. With --mesh or --probes-only,
+--commensurate also evaluates the same rational points in the smaller supercells planned for them.
+
+--json records the worst modes, the two triangles at Gamma, displacement and band times, and the Bloch peak
+(CUDA PyTorch allocator or process high-water RSS). See bench/README.md for the sampling and memory conventions.
 """
 
 from __future__ import annotations
