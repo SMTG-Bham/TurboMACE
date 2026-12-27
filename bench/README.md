@@ -257,6 +257,10 @@ vesin. Default absolute tolerances:
 | fp64 spline | 1e-6 | 1e-5 | 1e-6 |
 | fp32 | 2e-5 | 2e-4 | 2e-5 |
 
+For large cases with `"validate": "repeat"`, the worker requires both
+finite outputs and an identical repeat. This checks repeatability only.
+Use the full oracle on a smaller case to establish accuracy.
+
 An accuracy failure makes the case an error even when timing completed. Case statuses are `success`, `skipped`,
 `error` and `timeout`; use `--require-all` for a baseline, since otherwise a successful run can contain skips. Each
 case runs in a fresh process with thread limits set before numerical libraries load, and the report is saved after
@@ -287,6 +291,12 @@ and rerun noisy cases: the threshold is a policy, not a significance test. On a 
 `scripts/cluster/merged_gate.slurm` (stage `bench`) runs `bench/configs/cuda.json` on the candidate and on `BASE`
 (default `origin/main`) with one harness, then compares.
 
+The comparison checks that the sample count and median match the report.
+Where the worker recorded elapsed nanoseconds, it also checks each sample
+against the clock reading divided by the iteration count. A missing sample,
+stale median or changed warm-up count makes the comparison `incomparable`.
+Use the same harness to regenerate both reports after correcting the cause.
+
 To benchmark a trusted model of your own, pass `--model /absolute/path/to/model.model` (or a `.tmace`). PyTorch
 checkpoint loading can execute code, so only load files you trust, and choose fixtures with elements the model
 supports.
@@ -312,6 +322,22 @@ accuracy oracle and profile run in round 1 only. It sets `TM_BENCH_ENGINE_ROOT` 
 build are recorded) so one harness measures both builds, and `TM_BENCH_VALIDATE=repeat` for later rounds. Output in `OUT`: `base.json` and `cand.json` (suite reports with
 every round's median), `compare.json`, `table.txt`/`table.md`, `gate.json` (verdict and flagged cases), `runs.jsonl`
 and `environment.txt`. The exit status is 0 only when every case passes.
+
+Within each build the gate checks every worker against round 1. Keep the
+fixture, exported program, workload size, thread settings and both CPU
+modules fixed. The base module and the one selected for the instruction
+set can each change **between** builds. A failed repeat or a change within
+one build produces a case error. See `error` in `base.json` or `cand.json`
+for the round and cause.
+
+`timing.round_samples_seconds` retains the samples of every round. The
+comparison recomputes each round median and checks the median of those
+medians. `timing.samples_seconds` still describes one round, the lower
+middle round by elapsed time for an even number of rounds. For older
+reports with only the round medians, the comparison checks the reported
+overall median against them. Regenerate old reports if any round might
+have used a different model or binary. The stored median alone cannot
+establish which binary ran each round.
 
 | Config | Cases |
 |---|---|
