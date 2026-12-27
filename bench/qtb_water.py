@@ -22,7 +22,8 @@ def add_arguments(parser):
     parser.add_argument("--friction", type=float, default=0.002)
     parser.add_argument("--segment", type=int, default=256)
     parser.add_argument("--cutoff", type=float, default=5000.)
-    parser.add_argument("--group-by", choices=["atom", "element"], default="atom")
+    parser.add_argument("--group-by", choices=["atom", "element", "both"], default="atom",
+                        help="run both feedback rules on matched starts to share the PIMD references")
     parser.add_argument("--rate", type=float, default=0.03)
     parser.add_argument("--memory", type=float, default=0.9)
     parser.add_argument("--smooth", action="store_true", help="use the smooth noise filter on both baths")
@@ -56,6 +57,8 @@ def _select(records, steps, keep):
     i = np.searchsorted(steps, keep)
     if i[-1] >= len(records) or not np.array_equal(steps[i], keep):
         raise ValueError("missing scheduled water observations")
+    if i[-1] - i[0] + 1 == len(i):
+        return records[i[0]:i[-1] + 1]  # avoid duplicating full bead trajectories
     return records[i]
 
 
@@ -64,8 +67,6 @@ def oxygen_contacts(frames, steps, cell):
     import numpy as np
     from ase.geometry import find_mic
 
-    if not np.isfinite(frames).all():
-        raise ValueError("nonfinite water trajectory")
     snapshots = frames.reshape(-1, *frames.shape[-2:])
     beads = len(snapshots) // len(steps)
     # Count strict changes only. Each molecule is in its starting O,H,H order.
@@ -79,6 +80,8 @@ def oxygen_contacts(frames, steps, cell):
     chunk = max(1, 65536 // (n * n))
     for first in range(0, len(snapshots), chunk):
         xyz = snapshots[first:first + chunk].reshape(-1, n, 3, 3)
+        if not np.isfinite(xyz).all():
+            raise ValueError("nonfinite water trajectory")
         h = xyz[:, :, 1:].reshape(len(xyz), 2 * n, 3)
         v = h[:, :, None] - xyz[:, None, :, 0]
         if orthogonal:
@@ -185,7 +188,9 @@ def run(args):
            "seeds": args.seeds, "cell_A": cell.tolist(), "model_sha256": _file_hash(args.model),
            "starts_sha256": _file_hash(args.starts) if args.starts else None}
     # The first call initialises spline tables and graph kernels.
-    MD(model, ensemble=NVT(Langevin(args.friction)), timestep=args.timestep).run(boxes[0].copy(), steps=2)
+    warm = MD(model, ensemble=NVT(Langevin(args.friction)), timestep=args.timestep).run(boxes[0].copy(), steps=2)
+    if warm.failed or warm.steps != 2:
+        raise RuntimeError("water benchmark warmup failed")
     samples = [_sample(args, model, box, seed, edges, keep) for seed, box in zip(args.seeds, boxes, strict=True)]
     if len(samples) == 1:
         out["runs"] = samples[0]  # preserve the single-run report
@@ -193,6 +198,9 @@ def run(args):
         out["replicates"] = [{"seed": seed, "runs": runs} for seed, runs in zip(args.seeds, samples, strict=True)]
     if args.reference_beads:
         out["comparison"] = _comparisons(samples, f"PIMD_P{max(args.reference_beads)}")
+    if args.group_by == "both":
+        adaptive = [{k: v for k, v in sample.items() if k.startswith("AdaptiveQTB_")} for sample in samples]
+        out["feedback_comparison"] = _comparisons(adaptive, "AdaptiveQTB_atom")
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(out, indent=2, allow_nan=False) + "\n")
 
@@ -208,10 +216,13 @@ def _sample(args, model, box, seed, edges, keep):
     runs = {}
     o, h = np.flatnonzero(box.numbers == 8), np.flatnonzero(box.numbers == 1)
     # Reproduce the published water comparison with its original noise filter.
-    baths = [Langevin(args.friction), QTB(args.friction, args.cutoff, args.segment, smooth=args.smooth),
-             AdaptiveQTB(args.friction, args.cutoff, args.segment, smooth=args.smooth, group_by=args.group_by,
-                         rate=args.rate, memory=args.memory)]
-    for scheme in [type(b).__name__ for b in baths] + list(args.reference_beads):
+    common = dict(friction=args.friction, cutoff=args.cutoff, segment=args.segment, smooth=args.smooth)
+    baths = {"Langevin": Langevin(args.friction), "QTB": QTB(**common)}
+    groups = ("atom", "element") if args.group_by == "both" else (args.group_by,)
+    for group in groups:
+        key = f"AdaptiveQTB_{group}" if len(groups) > 1 else "AdaptiveQTB"
+        baths[key] = AdaptiveQTB(**common, group_by=group, rate=args.rate, memory=args.memory)
+    for scheme in [*baths, *args.reference_beads]:
         _sync(args.device)
         start = time.perf_counter()
         if isinstance(scheme, int):
@@ -221,7 +232,7 @@ def _sample(args, model, box, seed, edges, keep):
             fields = ("potential", "kinetic_cv")
             name = f"PIMD_P{scheme}"
         else:
-            bath = next(b for b in baths if type(b).__name__ == scheme)
+            bath = baths[scheme]
             result = MD(model, ensemble=NVT(bath), timestep=args.timestep, log_interval=args.stride,
                         trajectory_interval=args.stride, seed=seed, noise="hash", fix_com=False).run(
                             box.copy(), temperature=300., steps=args.steps)
@@ -247,6 +258,7 @@ def _sample(args, model, box, seed, edges, keep):
         if "qtb_fdt" in data.dtype.names:
             val = float(data["qtb_fdt"][-1])
             row["final_fdt_rms"] = val if np.isfinite(val) else None
+        del result, data, frames
         runs[name] = row
         print(f"seed {seed} {name}  {elapsed:.3f} s, {row['wall_vs_langevin']:.2f}x classical", flush=True)
     return runs

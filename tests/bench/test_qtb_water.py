@@ -17,6 +17,9 @@ def test_match_logs_and_frames_on_stride_only():
         got = qtb._select(records, steps, keep)
         np.testing.assert_array_equal(got[:, 0], keep)
         np.testing.assert_array_equal(got[:, 1], keep**2)
+    # A contiguous trajectory can be shared even when the log has extra entries.
+    assert np.shares_memory(got, records)
+    np.testing.assert_array_equal(qtb._select(np.arange(36), np.arange(36), keep), keep)
     np.testing.assert_array_equal(qtb.observation_steps(32, 16, 8), [16, 24, 32])
     np.testing.assert_array_equal(qtb.observation_steps(32, 17, 8), [24, 32])
     for steps in ([8, 16, 32], [8, 16, 24], [8, 8, 16, 24, 32]):
@@ -119,7 +122,7 @@ def test_water_control_uses_paired_seed_errors(tmp_path, monkeypatch):
     start = tmp_path / "boxes.xyz"
     write(start, [water_box(3), water_box(3, seed=1)])
     args = arguments(tmp_path, "--reference-beads", "4", "2", "--segment", "16",
-                     "--group-by", "element", "--seeds", "13", "15", "--starts", str(start))
+                     "--group-by", "both", "--seeds", "13", "15", "--starts", str(start))
     qtb.run(args)
     report = json.loads(args.output.read_text())
     assert report["starts_sha256"] == hashlib.sha256(start.read_bytes()).hexdigest()
@@ -128,11 +131,37 @@ def test_water_control_uses_paired_seed_errors(tmp_path, monkeypatch):
     comparisons = report["comparison"]
     assert comparisons["reference"] == "PIMD_P4" and comparisons["pairs"] == 2
     runs = [r["runs"] for r in report["replicates"]]
-    assert all(np.isfinite(r["AdaptiveQTB"]["final_fdt_rms"]) for r in runs)
+    assert all(np.isfinite(r["AdaptiveQTB_element"]["final_fdt_rms"]) for r in runs)
+    feedback = report["feedback_comparison"]
+    assert feedback["reference"] == "AdaptiveQTB_atom"
+    diffs = feedback["differences"]
+    assert list(diffs) == ["AdaptiveQTB_element"]
+    delta = [r["AdaptiveQTB_element"]["kinetic_eV_per_molecule"][0]
+             - r["AdaptiveQTB_atom"]["kinetic_eV_per_molecule"][0] for r in runs]
+    assert diffs["AdaptiveQTB_element"]["kinetic_eV_per_molecule"]["mean"] == pytest.approx(np.mean(delta))
     for key in ("kinetic_eV_per_molecule", "rdf_OH"):
-        x = np.array([np.subtract(r["AdaptiveQTB"][key], r["PIMD_P4"][key]) for r in runs])
+        x = np.array([np.subtract(r["AdaptiveQTB_element"][key], r["PIMD_P4"][key]) for r in runs])
         if key.startswith("kinetic"):
             x = x[:, 0]
-        measured = comparisons["differences"]["AdaptiveQTB"][key]
+        measured = comparisons["differences"]["AdaptiveQTB_element"][key]
         np.testing.assert_allclose(measured["mean"], x.mean(axis=0))
         np.testing.assert_allclose(measured["sem"], np.abs(x[0] - x[1]) / 2)
+
+
+@pytest.mark.parametrize("fail_after", [0, 1])
+def test_water_check_refuses_a_failed_run(tmp_path, monkeypatch, fail_after):
+    from types import SimpleNamespace
+
+    import turbomace.md
+
+    def simulate(self, *a, steps, **kw):
+        return SimpleNamespace(steps=steps, failed=steps != 2 or fail_after == 0)
+
+    monkeypatch.setattr("turbomace.load", lambda *a, **kw: None)
+    monkeypatch.setattr(turbomace.md.MD, "__init__", lambda *a, **kw: None)
+    monkeypatch.setattr(turbomace.md.MD, "run", simulate)
+    opts = arguments(tmp_path)
+    opts.model.write_bytes(b"model")
+    with pytest.raises(RuntimeError, match="warmup" if fail_after == 0 else "Langevin stopped"):
+        qtb.run(opts)
+    assert not opts.output.exists()
