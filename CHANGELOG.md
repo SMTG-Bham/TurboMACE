@@ -21,6 +21,10 @@
   pool. Report batch sizes, end-to-end costs and projected GPU-hours for
   a target kinetic-energy standard error (#67).
 
+- PIMD checks the number of systems and atoms in every model response.
+  A single returned energy, strain matrix or dipole could otherwise be
+  copied to multiple beads or walkers (#1218).
+
 - Add an opt-in, byte-limited HIPRTC spline lookup cache shared by the
   convolution forward and receiver passes. Compare it with direct lookup
   using `bench.hip --conv locations --radials spline` and verify the number
@@ -387,6 +391,10 @@
 
 - `kinetic_isotope_effect` corrects the bootstrap errors for small replica counts. With one replica these
   errors are now `NaN`. The isotope ratios and free energies are unchanged (#1091).
+
+- Reduce CPU work and peak memory during export by probing independent
+  components of standard e3nn linear layers together. Existing `.tmace` files
+  and inference are unchanged (#202).
 
 - The `export` and `test` extras select PyTorch 2.3 through 2.15. The exporter explains how to convert a
   checkpoint if PyTorch lacks `torch.jit.load`. Loading a `.tmace` file is unchanged (#1088).
@@ -956,6 +964,10 @@
   managed run's continuation), and the errors give the same reasons. Nothing that ran before is refused, and
   nothing refused now runs; the refusal test also covers HMA and `domains=`.
 
+- Report the selected CPU module's compiled vector features in
+  `turbomace doctor` and check the linear kernel default on native builds
+  as well as portable builds (#1192).
+
 - Check the BLAS libraries used by the CPU engine on Linux AArch64 (#822). If either single- or double-precision
   GEMM resolves to Cray LibSci, engine creation stops with instructions for switching to OpenBLAS. This prevents
   crashes and incorrect results observed on NVIDIA Grace.
@@ -1350,6 +1362,13 @@
   constants on the device rather than copying them each call (#802).
 - `turbomace bench training-trace` shows what `loss.backward(inputs=trainable)` prunes from a force-training step
   on each PyTorch version, with a baseline for 2.3.1 to 2.9.1 (#800).
+- Use exact integer counts and bases for commensurate supercells. Large diagonal
+  repeats can no longer overflow and win the automatic plan by mistake (#1213).
+
+- Preserve the three translational zero modes at Γ when symmetrising commensurate
+  phonons with `acoustic=True`. Use the planner's reduced fractions for phases so
+  reciprocal lattice shifts give the same matrices (#1212, #783).
+
 - `turbomace.phonons.CommensuratePhonons` computes phonons at selected commensurate wave vectors, each in the smallest
   supercell that contains its phases (`commensurate_supercell`), grouped by shared cells and symmetry, with a
   diagonal cell when that is cheaper (#782). Each cell evaluates only its distinct displacements, and rotations that
@@ -2042,6 +2061,10 @@
   against finite differences of its own energy and loss, not only against the reference contraction (#798).
 - `centred_energy_mse(..., weights=1 / p)` handles batches drawn with unequal probabilities: a self-normalised
   weighted variance, exactly offset-invariant per batch and consistent for the training set's variance (#805).
+- Report the wave vector, band and signed energies for the largest phonon discrepancies. Split the time spent
+  on displacements and on band evaluation. Compare direct and interpolated spectra on the same mesh (#783).
+- Use the requested CUDA device for indexed benchmark timings and memory readings. Report the Bloch process
+  peak in MiB on macOS as well as Linux (#1211).
 - `turbomace bench phonon-bloch` gains `--structures srtio3-triclinic` (SrTiO3 without symmetry) and `--mesh M`; the
   baseline shows supercell phonons converging to the Bloch result only at 8 × 8 × 8 on that cell (#783).
 - The thermodynamic isotope estimator `isotope_fep(..., method="td")` is checked against i-PI's `isotope_zetatd` on a

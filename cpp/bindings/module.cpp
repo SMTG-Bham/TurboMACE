@@ -377,6 +377,25 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
 #else
   m.attr("has_metal") = false;
 #endif
+  // A local -march=native build still calls its only module _core ("base").
+  // Report the vector instructions enabled for this module independently of the loader name.
+  nb::list features;
+#ifdef __AVX2__
+  features.append("avx2");
+#endif
+#ifdef __AVX512F__
+  features.append("avx512f");
+#endif
+#ifdef __FMA__
+  features.append("fma");
+#endif
+#ifdef __ARM_NEON
+  features.append("neon");
+#endif
+#ifdef __ARM_FEATURE_SVE
+  features.append("sve");
+#endif
+  m.attr("cpu_compile_features") = nb::tuple(features);
   m.attr("build_info_json") = std::string(tm_build_info_marker + sizeof("TURBOMACE_BUILD_INFO_BEGIN") - 1,
                                          sizeof(tm_build_info_marker) - sizeof("TURBOMACE_BUILD_INFO_BEGIN") -
                                              sizeof("TURBOMACE_BUILD_INFO_END") + 1);

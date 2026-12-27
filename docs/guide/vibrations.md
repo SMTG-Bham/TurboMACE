@@ -50,6 +50,15 @@ For example, the following counts include the equilibrium geometry. The structur
 
 The coordinates in these examples have finite precision. At 1e-5 Å, the approximate threefold axis of ammonia shifted an internal mode by 0.035 meV against the full stencil. At 1e-8 Å the remaining mirror plane still saved 16 evaluations, with agreement within 1e-8 meV. This check used MACE-MP-0b2 small on CPU in fp64 with exact radial weights and `delta=0.003` Å. The comparison projects out rigid translations and rotations at the same geometry. Relax the molecule on your model before interpreting its spectrum.
 
+You can check a particular geometry against the full stencil from a source checkout.
+
+```bash
+turbomace bench phonon-displacements model.tmace --molecule water-relaxed.xyz \
+    --nfree 4 --delta 0.003 --radial exact --symprec 1e-8 --json vibration-check.json
+```
+
+Read `energy_error_mev` and `internal_energies_mev` in the JSON. The benchmark projects out translations and rotations for both strategies. It keeps 3N − 5 internal modes for a linear molecule and 3N − 6 otherwise, with negative energies for imaginary frequencies. The public `vib.get_energies()` still returns all modes. Check both the timing and the evaluation count, since many displacements can share a single batch.
+
 Each operation must map every atom within `symprec` of a site of the same species and model inputs. Subsets, constraints, partial periodicity, ambiguous matches, a nonzero external field or an open-boundary PolarMACE model keep the full plan. For a custom potential, check invariance to translations, rotations and reflections, including any auxiliary inputs. Compare with `symmetry=False` before using the reduced calculation for small frequency differences.
 
 ### All-atom vibrations of one crystal cell
@@ -135,12 +144,12 @@ print(result.energies)  # eV, shape (points, 3N), negative for unstable modes
 print([c.size for c in result.supercells], result.atoms_evaluated)
 ```
 
-The coordinates are scaled reciprocal coordinates, as for `band_structure`, and each must be a fraction with a denominator of at most 64. At these points the result is the harmonic dynamical matrix up to the finite displacement, with no interpolation.
+The coordinates are scaled reciprocal coordinates, as for `band_structure`. Each must be within 1e-8 of a fraction with a denominator of at most 64 by default. The calculation uses that fraction modulo a reciprocal lattice vector for both planning and phases. `result.qpoints` keeps the supplied coordinates. At these points the result is the harmonic dynamical matrix up to the finite displacement, with no interpolation.
 
-- **Planning.** By default, points related by the crystal's rotations or by time reversal are computed once, and each cell evaluates only its [distinct displacements](#use-crystal-symmetry) (`symmetry=True`, with the same `symprec`). Points join one cell when that cell is no larger than their separate cells. If a single diagonal cell commensurate with every point needs fewer atoms evaluated, that cell is used instead (`plan="auto"`). `calc.plan(crystal, qpoints)` shows the cells without running them.
+- **Planning.** By default, points related by the crystal's rotations or by time reversal are computed once, and each cell evaluates only its [distinct displacements](#use-crystal-symmetry) (`symmetry=True`, with the same `symprec`). Points join one cell when that cell is no larger than their separate cells. If a single diagonal cell commensurate with every point needs fewer atoms evaluated, that cell is used instead (`plan="auto"`). For mixed denominators, inspect `cells, _ = calc.plan(crystal, qpoints)` first. Each `c.size` is the number of input cells. Even small denominators can have a very large least common multiple. A batch limit cannot split a single supercell.
 - **Modes.** `run(..., modes=True)` also returns displacement patterns. It computes every point directly instead of relating them by symmetry, and `result.dynamical_matrix(i)` gives the matrix.
 - **When to use it.** It helps most for a few points, and for crystals with little symmetry. The small cells are less symmetric than a diagonal one, so in a crystal like silicon they gain little for many points. With MACE-MPA-0 medium on four CPU cores, 48 points of a 5 × 5 × 5 grid took 87 ms in eight 10-atom cells and 85 ms in one 250-atom cell, but 18 points with denominator 8 along a band path took 125 ms against 264 ms in one 1,024-atom cell. An [earlier comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/phonon-commensurate-2026-12-15.md) shows the plans with all displacements evaluated. Energies on a mesh are only energies at its points. For a smooth band structure or a DOS on a denser mesh, use `Phonons`, which interpolates its force constants anywhere.
-- **Conventions.** Masses come from the input cell. `acoustic=True` (the default) imposes the translational sum rule in each supercell, so Gamma has three zero modes. The polar non-analytic correction vanishes at every commensurate point except Gamma, so for its directional limit use `PhononResult.gamma_limit`.
+- **Conventions.** Masses come from the input cell. `acoustic=True` (the default) imposes the translational sum rule in each supercell. At Γ it also projects out the three mass-weighted translations on both sides of the dynamical matrix. This keeps them at zero to numerical precision even when finite differences give slightly different mixed derivatives. A genuine unstable mode can still have a negative energy. `result.hermitian_error` measures the discrepancy before projection and symmetrisation. The polar non-analytic correction vanishes at every commensurate point except Gamma, so for its directional limit use `PhononResult.gamma_limit`.
 
 ## Force constants at any wave vector
 
@@ -168,6 +177,7 @@ phi = BlochHessian("model.tmace", crystal, [[0.01, 0, 0]]).matrices()  # force c
 
   See the [baseline](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/phonon-bloch-2026-12-15.md) (`turbomace bench phonon-bloch`).
 - **Against finite displacements.** Central differences of the engine's forces approach the exact result with `delta²`. For a distorted SrTiO₃ cell in MACE-MPA-0 medium, the largest gap at Γ is 0.02 eV/Å² (of 15) at the default `delta=0.01`. Below 0.001 Å the engine's radial splines keep it near 4e-4 eV/Å². To go further, load the model with `spline_tol=1e-11`.
+- **Near-zero energies.** The signed square root that converts eigenvalues to energies amplifies small errors near zero. In the [triclinic displacement sweep](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/phonon-gamma-2026-12-27.md), halving the displacement halved the largest error on a translation at Γ and cut the errors at the two nonzero probes by a factor of four. Use `--probes-only --commensurate --json result.json` to compare the same rational points and inspect the worst mode’s translation weight.
 - **Polar insulators.** Without long-range interactions, `Φ(q)` is continuous at Γ and does not split longitudinal from transverse optical modes. `turbomace.bloch.gamma_limit("model.tmace", crystal, direction, becs=..., dielectric=...)` gives the phonon energies as q approaches Γ along a Cartesian direction, with the inputs and conventions of [`phonons.gamma_limit`](#periodic-phonons). No other wave vector is corrected.
 - **Cost.** Compare the two methods with `turbomace bench phonon-bloch MODEL.tmace --method tangent --batch-size 4` and `--method copies`. The three-copy reference usually costs more than converged supercell phonons, at about 50 ms per wave vector on a B200 for a 2–5-atom cell (0.2–2.8 s on 12 CPU threads). Memory grows with the number of wave vectors in one call (about 0.3 GB each for 2 atoms and 1.2 GB for 5), so evaluate a long path in pieces.
 - **Use it for:** long wavelengths, exact soft-mode wave vectors, and checking supercell convergence.

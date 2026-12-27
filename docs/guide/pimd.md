@@ -44,6 +44,15 @@ Input structures must be isolated or fully periodic. For a slab, pad a fully per
 
 A list of structures launches independent walkers and returns a result per input. `temperature` can be one value or one per walker. `max_atoms` limits the number of bead-atoms per force call. CPU, CUDA and Metal models support PIMD. Metal evaluates forces on the Apple GPU and advances the ring polymers on the CPU. See [Split independent structures across GPUs](multi-gpu.md) for distributing whole walkers or sharing the forces of one ring with `split_beads=True` on CUDA.
 
+For a custom `compute_torch` model, each force call covers `S` bead and walker
+pairs with `N` atoms in total. Both counts can change between calls when a
+ring is split. Return `energy` with shape `(S,)`, `forces` with shape `(N, 3)`
+and, when requested, `dE_dstrain` with shape `(S, 3, 3)`. A field model
+supplies `dipole` with shape `(S, 3)`. A polar model supplies `charges` with
+shape `(N,)` and `dipoles` with shape `(N, 3)`. Keep the leading dimension
+even for a single system. An incomplete response raises `RuntimeError`
+before the sampler copies that batch.
+
 `replica_mean` returns the mean of the walkers and its standard error. That error is the larger of two: the walkers' own errors combined, and the scatter between their means. A walker that ran for only a few correlation times gives too small an error of its own, but the scatter stays right. When the scatter is much larger, a warning says that the runs are too short. The free-energy and rate drivers combine their `replicas` in the same way, and `pooled_mean` does it for any other series.
 
 A vibrating molecule can retain energy correlations long after their first dip to zero.

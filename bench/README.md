@@ -257,6 +257,10 @@ vesin. Default absolute tolerances:
 | fp64 spline | 1e-6 | 1e-5 | 1e-6 |
 | fp32 | 2e-5 | 2e-4 | 2e-5 |
 
+For large cases with `"validate": "repeat"`, the worker requires both
+finite outputs and an identical repeat. This checks repeatability only.
+Use the full oracle on a smaller case to establish accuracy.
+
 An accuracy failure makes the case an error even when timing completed. Case statuses are `success`, `skipped`,
 `error` and `timeout`; use `--require-all` for a baseline, since otherwise a successful run can contain skips. Each
 case runs in a fresh process with thread limits set before numerical libraries load, and the report is saved after
@@ -287,6 +291,12 @@ and rerun noisy cases: the threshold is a policy, not a significance test. On a 
 `scripts/cluster/merged_gate.slurm` (stage `bench`) runs `bench/configs/cuda.json` on the candidate and on `BASE`
 (default `origin/main`) with one harness, then compares.
 
+The comparison checks that the sample count and median match the report.
+Where the worker recorded elapsed nanoseconds, it also checks each sample
+against the clock reading divided by the iteration count. A missing sample,
+stale median or changed warm-up count makes the comparison `incomparable`.
+Use the same harness to regenerate both reports after correcting the cause.
+
 To benchmark a trusted model of your own, pass `--model /absolute/path/to/model.model` (or a `.tmace`). PyTorch
 checkpoint loading can execute code, so only load files you trust, and choose fixtures with elements the model
 supports.
@@ -312,6 +322,22 @@ accuracy oracle and profile run in round 1 only. It sets `TM_BENCH_ENGINE_ROOT` 
 build are recorded) so one harness measures both builds, and `TM_BENCH_VALIDATE=repeat` for later rounds. Output in `OUT`: `base.json` and `cand.json` (suite reports with
 every round's median), `compare.json`, `table.txt`/`table.md`, `gate.json` (verdict and flagged cases), `runs.jsonl`
 and `environment.txt`. The exit status is 0 only when every case passes.
+
+Within each build the gate checks every worker against round 1. Keep the
+fixture, exported program, workload size, thread settings and both CPU
+modules fixed. The base module and the one selected for the instruction
+set can each change **between** builds. A failed repeat or a change within
+one build produces a case error. See `error` in `base.json` or `cand.json`
+for the round and cause.
+
+`timing.round_samples_seconds` retains the samples of every round. The
+comparison recomputes each round median and checks the median of those
+medians. `timing.samples_seconds` still describes one round, the lower
+middle round by elapsed time for an even number of rounds. For older
+reports with only the round medians, the comparison checks the reported
+overall median against them. Regenerate old reports if any round might
+have used a different model or binary. The stored median alone cannot
+establish which binary ran each round.
 
 | Config | Cases |
 |---|---|
@@ -1617,6 +1643,28 @@ and the change in the heat capacity. `--strategies` adds `coloring=True`, alone 
 truncated supports (`hops3` and `hops2`, #1060). Those group the atoms of one large cell: pass it with
 `--structure FILE --supercells 1`.
 
+For one isolated, field-free molecule without constraints, use
+`--molecule FILE --nfree 4 --delta 0.003 --radial exact`. This runs
+`Vibrations` and compares the Hessians and the signed internal energies
+after projecting out the mass-weighted translations and rotations.
+The default molecular stencil is two-point. Four-point stencils support
+`all` and `symmetry`. Open-boundary PolarMACE cannot use this projection
+because its energy can depend on the orientation (#386).
+
+Compare `--symprec 1e-5` and `--symprec 1e-8` on rounded inputs. In a
+four-point CPU check with MACE-MP-0b2 small on ASE 3.30.0 ammonia, the
+largest internal energy difference from full batching fell from 0.035
+to 3 × 10⁻¹² meV in fp64 at 0.003 Å. With fp32 at 0.01 Å it fell from
+0.167 to 0.00024 meV. Both checks used exact radial weights. Tightening
+the tolerance raised the count from 17 to 33 out of 49 evaluations,
+including equilibrium. A smaller count alone cannot predict wall time.
+
+The warm-up uses symmetry if requested, otherwise the first strategy.
+A failed warm-up or repeat stops the comparison immediately. Each force
+constant check runs after its timer stops. Spectra use the final result
+of each strategy. The JSON includes all timed samples, the model hash and
+the input file hash for user-supplied geometries.
+
 The JSON gives heat capacity changes at 30, 100 and 300 K relative to the
 first strategy. Undefined ratios are `null`. The benchmark counts changes
 between stable and unstable frequencies at the same sorted mode index,
@@ -1635,6 +1683,30 @@ band path of diamond Si and cubic SrTiO3, then runs `Phonons` with N × N × N s
 the time, the Bloch path's peak memory, and the largest difference in phonon energy along the path and at
 q-points each supercell contains. See the [15 December baseline](baselines/phonon-bloch-2026-12-15.md). `--structures srtio3-triclinic` takes SrTiO3 without symmetry and `--mesh M` a Γ-centred
 mesh instead of the path. See the [16 December low-symmetry baseline](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/phonon-bloch-triclinic-2026-12-16-b200.md).
+
+Use `--probes-only --supercells 2 3 4 --commensurate --delta 0.005 --json result.json` to compare seven
+rational points with `CommensuratePhonons` and ordinary supercells. `--commensurate` also accepts `--mesh M`.
+`--coloring` asks `Phonons` to group displacements with disjoint force supports. Check `colored_columns` for
+actual use. `--symmetry` reduces displacements in both methods. `--max-atoms` sets the target number of atoms
+per force submission. `--max-batch` limits the number of structures in a `Phonons` batch.
+
+Each method uses exact radial fp64. Timings exclude loading the model and include the extra probes.
+The Bloch path warms up at one point before timing. Its peak is the selected PyTorch allocator on CUDA
+or the process high-water RSS on CPU, in MiB. The CUDA peak excludes the engine's own allocations.
+`displacement_seconds` includes force calls and real-space processing. `band_seconds` covers the band evaluation.
+The error analysis runs outside those times.
+
+For each N the historical `commensurate_error_mev` covers only Γ, (1/N, 0, 0) and (1/N, 1/N, 1/N).
+For the optional direct calculation it covers the union of the probes. `path_error_mev` covers the path,
+mesh or, with `--probes-only`, the union of the probes. In a `phonons` row, `worst.commensurate` and
+`worst.interpolated` split those samples by whether N times each component is integral to within 1e-10.
+Empty groups are null. `worst.above_5_mev` keeps bands with absolute Bloch energy above 5 meV.
+Indices and sorted band numbers start at zero. `difference_mev` is the measured signed energy minus Bloch.
+
+At Γ check `gamma_check.translation_weight` for the worst probe band. It is the squared projection of the
+mass-weighted eigenvector onto rigid translations and can depend on basis choice at exact degeneracy.
+`triangle_difference_mev` compares the two triangles over all Γ bands. See the
+[displacement sweep](baselines/phonon-gamma-2026-12-27.md) for an example.
 
 ## Muon on the channel matrices
 

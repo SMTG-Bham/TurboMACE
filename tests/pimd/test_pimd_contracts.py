@@ -248,6 +248,44 @@ def test_bead_forces_virial_matches_systems():
         torch.testing.assert_close(Wv[s, 0], ref["dE_dstrain"][0], rtol=1e-12, atol=1e-12)
 
 
+@pytest.mark.parametrize("key", ["energy", "forces", "dE_dstrain", "dipole", "charges", "dipoles"])
+@pytest.mark.parametrize("fault", ["missing", "one_row", "no_batch_axis"])
+def test_incomplete_bead_response_cannot_broadcast_over_a_part(key, fault):
+    from ase import Atoms
+
+    class Incomplete(HarmonicTrap):
+        is_polar = key in {"charges", "dipoles"}
+        is_field = key == "dipole"
+
+        def compute_torch(self, positions, *args, **kw):
+            out = super().compute_torch(positions, *args, **kw)
+            if self.is_polar:
+                out["charges"] = positions[:, 0]
+                out["dipoles"] = positions.clone()
+            if self.is_field:
+                out["dipole"] = positions.new_zeros((len(out["energy"]), 3))
+            if self.calls == 2:
+                if fault == "missing":
+                    del out[key]
+                elif fault == "one_row":
+                    out[key] = out[key][:1]
+                else:
+                    out[key] = out[key][0]
+            return out
+
+    # Two walkers, three atoms per bead. The first part is valid, the next lacks one or more rows.
+    state = state_from([Atoms("H", positions=[[1., 0., 0.]]),
+                        Atoms("H2", positions=[[2., 0., 0.], [3., 0., 0.]])], P=3)
+    model = Incomplete(1.)
+    adapter = BeadForces(model, state, max_atoms=3)
+    adapter.energy.fill_(-1.)
+    with pytest.raises(RuntimeError, match=key):
+        adapter(state, virial=key == "dE_dstrain")
+    assert model.calls == 2 and adapter.retries == 0
+    # Nothing from a malformed response reaches the output buffer.
+    assert adapter.energy.tolist() == [0.5, 6.5, -1., -1., -1., -1.]
+
+
 def test_force_only_retry_after_oom():
     """An out-of-memory error halves the microbatch and evaluates the same coordinates again."""
     clusters = [argon_cluster() for _ in range(4)]

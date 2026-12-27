@@ -54,16 +54,75 @@ def _np(t: torch.Tensor) -> np.ndarray:
     return t.detach().cpu().to(torch.float64).numpy()
 
 
+def _probe_rows(module, irreps_in, irreps_out, n_el=None):
+    """Return the probe row of each input coordinate, or None for the full identity.
+
+    An equivariant linear map, also one selected by a 0e input, preserves
+    (l, parity, m). Channels with those three labels need distinct rows,
+    including the channels of repeated input blocks. Different labels can
+    share rows as they never contribute to the same output coordinate.
+    Rotate the row numbering with m to check each copy of the m=0 map.
+    """
+    if not type(module).__module__.startswith("e3nn."):
+        return None
+    from e3nn import o3
+
+    cls = o3.Linear if n_el is None else o3.FullyConnectedTensorProduct
+    if type(module) is not cls or getattr(module.forward, "__func__", None) is not cls.forward:
+        return None
+    if n_el is not None and _irreps(module.irreps_in2) != [[n_el, 0, 1]]:
+        return None
+    inputs = module.irreps_in if n_el is None else module.irreps_in1
+    # A linear module can group adjacent copies of the same irrep that
+    # the preceding convolution records in separate blocks.
+    def layout(irreps):
+        return [(l, p) for mul, l, p in irreps for _ in range(mul)]
+
+    if (layout(_irreps(inputs)) != layout(irreps_in)
+            or layout(_irreps(module.irreps_out)) != layout(irreps_out)):
+        return None
+
+    counts = defaultdict(int)
+    rows = []
+    for mul, l, p in irreps_in:
+        first = counts[l, p]
+        counts[l, p] += mul
+        channels = first + np.arange(mul)[:, None]
+        rows.append((channels + np.arange(2 * l + 1)).ravel())
+    n = max(counts.values(), default=0)
+    if not n or n + 1 >= irreps_dim(irreps_in):
+        return None
+    return np.concatenate(rows) % n
+
+
+def _basis(D, rows):
+    if rows is None:
+        return torch.eye(D, dtype=torch.float64), None
+    # Two simultaneous unit inputs are indistinguishable to a malformed
+    # map that mixes their irreps. Check the recovered map on one more
+    # input, giving every coordinate a different, reproducible value.
+    mixed = np.random.default_rng(3).uniform(-1., 1., D) / np.sqrt(D)
+    basis = torch.zeros(int(rows.max()) + 2, D, dtype=torch.float64)
+    basis[rows, np.arange(D)] = 1.0
+    basis[-1] = torch.from_numpy(mixed)
+    return basis, (rows, mixed)
+
+
 def _dense_to_paths(
-    M: np.ndarray, irreps_in: Irreps, irreps_out: Irreps, tol: float = 1e-11
+    M: np.ndarray, irreps_in: Irreps, irreps_out: Irreps, tol: float = 1e-11, *, probes=None
 ) -> List[Tuple[int, int, np.ndarray]]:
     """Split a dense equivariant matrix (mul_ir layout) into per-block weights.
 
     Returns a list of (in_block, out_block, W[mul_in, mul_out]) and checks that
     the reconstruction reproduces ``M`` (i.e. that the map really is
     block-diagonal in irreps and acts as identity on the m index).
+    With simultaneous probes, check the corresponding rows of the response.
     """
     oi, oo = block_offsets(irreps_in), block_offsets(irreps_out)
+    if probes is None:
+        probe_rows = np.arange(irreps_dim(irreps_in))
+    else:
+        probe_rows, mixed = probes
     paths = []
     recon = np.zeros_like(M)
     for bi, (mi, li, pi) in enumerate(irreps_in):
@@ -73,15 +132,18 @@ def _dense_to_paths(
             d = 2 * li + 1
             rows = oi[bi] + np.arange(mi) * d
             cols = oo[bo] + np.arange(mo) * d
-            W = M[np.ix_(rows, cols)].copy()  # m = 0 component
+            W = M[np.ix_(probe_rows[rows], cols)].copy()  # m = 0 component
             if np.abs(W).max(initial=0.0) == 0.0:
                 continue
             paths.append((bi, bo, W))
             for m in range(d):
-                recon[np.ix_(rows + m, cols + m)] = W
+                recon[np.ix_(probe_rows[rows + m], cols + m)] = W
+                if probes is not None:
+                    recon[-1, cols + m] += np.einsum("i,ij->j", mixed[rows + m], W)
     err = np.abs(recon - M).max(initial=0.0)
-    scale = max(np.abs(M).max(initial=0.0), 1.0)
-    if err > tol * scale:
+    unit_response = M if probes is None else M[:-1]
+    scale = max(np.abs(unit_response).max(initial=0.0), 1.0)
+    if not np.isfinite(err) or err > tol * scale:
         raise RuntimeError(f"probed linear map is not irrep-block structured (err={err:.3e})")
     return paths
 
@@ -228,11 +290,12 @@ class Exporter:
     def probe_linear(self, fn, irreps_in: Irreps, irreps_out: Irreps):
         """Probe ``fn`` (a linear map, possibly with bias) on basis inputs."""
         D = irreps_dim(irreps_in)
+        basis, probes = _basis(D, _probe_rows(fn, irreps_in, irreps_out))
         with torch.no_grad():
             zero = fn(torch.zeros(1, D, dtype=torch.float64))
-            M = fn(torch.eye(D, dtype=torch.float64)) - zero
+            M = fn(basis) - zero
         bias = _np(zero[0])
-        paths = _dense_to_paths(_np(M), irreps_in, irreps_out)
+        paths = _dense_to_paths(_np(M), irreps_in, irreps_out, probes=probes)
         return paths, bias
 
     def emit_linear(self, x: str, out: str, fn, irreps_in, irreps_out, scale=1.0,
@@ -264,16 +327,17 @@ class Exporter:
                          n_el: int) -> str:
         """One-hot "selector" tensor product -> per-element linear map."""
         D = irreps_dim(irreps_in)
+        basis, probes = _basis(D, _probe_rows(fctp, irreps_in, irreps_out, n_el))
         per_el = []
         for e in range(n_el):
-            attrs = torch.zeros(D, n_el, dtype=torch.float64)
+            attrs = torch.zeros(len(basis), n_el, dtype=torch.float64)
             attrs[:, e] = 1.0
             with torch.no_grad():
-                M = fctp(torch.eye(D, dtype=torch.float64), attrs)
+                M = fctp(basis, attrs)
                 z = fctp(torch.zeros(1, D, dtype=torch.float64), attrs[:1])
             if np.abs(_np(z)).max() > 0:
                 raise RuntimeError("element linear map has a bias")
-            per_el.append(_dense_to_paths(_np(M), irreps_in, irreps_out))
+            per_el.append(_dense_to_paths(_np(M), irreps_in, irreps_out, probes=probes))
         keys = sorted({(bi, bo) for paths in per_el for bi, bo, _ in paths})
         attrs = {"irreps_in": irreps_in, "irreps_out": irreps_out, "paths": []}
         params = {}

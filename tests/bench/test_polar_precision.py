@@ -42,7 +42,7 @@ def test_scaled_contract():
 def test_polar_precision_report(tmp_path, monkeypatch, capsys):
     from support.synthetic_polar import make_synthetic_polar_program
     from turbomace_doctor import benchmarks
-    from turbomace import Program
+    from turbomace import Program, _isa
 
     model = tmp_path / "model.tmace"
     report = tmp_path / "report.json"
@@ -57,6 +57,9 @@ def test_polar_precision_report(tmp_path, monkeypatch, capsys):
     result = json.loads(report.read_text())
     assert result["passed"] and result["model_sha256"] == hashlib.sha256(model.read_bytes()).hexdigest()
     assert result["frames"]["base"]["stress"]["passed"]
+    assert result["cpu_isa"] == _isa.name
+    assert result["cpu_compile_features"] == list(_isa.cpu.cpu_compile_features)
+    assert result["cpu_extension_sha256"] == hashlib.sha256(Path(_isa.cpu.__file__).read_bytes()).hexdigest()
 
     assert result["precision"] == "fp32" and result["contract"] == "FP32_CONTRACT"
     assert result["radial_check"]["passed"]
