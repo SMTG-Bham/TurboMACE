@@ -257,8 +257,17 @@ vesin. Default absolute tolerances:
 | fp64 spline | 1e-6 | 1e-5 | 1e-6 |
 | fp32 | 2e-5 | 2e-4 | 2e-5 |
 
-For large cases with `"validate": "repeat"`, the worker requires both
-finite outputs and an identical repeat. This checks repeatability only.
+The worker checks for one energy per structure, a three-component
+force per atom when requested and a 3 × 3 stress or strain derivative
+per structure for `efs`. It checks the shapes of both predictions and
+reference data before selecting the fully periodic systems for stress
+accuracy. It keeps the raw strain derivatives for repeat checks.
+
+For large cases with `"validate": "repeat"`, the worker requires
+finite outputs and an identical repeat. The comparison includes field
+names, data types, shapes and bytes, including the signs of zeros. The
+worker snapshots outputs outside the measured interval so reusing the
+same result buffers cannot hide changes. This checks repeatability only.
 Use the full oracle on a smaller case to establish accuracy.
 
 An accuracy failure makes the case an error even when timing completed. Case statuses are `success`, `skipped`,
