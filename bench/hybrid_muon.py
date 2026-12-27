@@ -106,6 +106,9 @@ def main(argv=None):
     p.add_argument("--dtype", choices=["float32", "float64"], default="float32")
     p.add_argument("--arms", choices=["adam", "hybrid", "channels", "radial", "rms", "soap"],
                    nargs="+", default=["adam", "hybrid"])
+    p.add_argument("--seeds", type=int, nargs="+", default=SEEDS, help="independent training seeds")
+    p.add_argument("--checkpoints", type=int, nargs="+", default=CHECKPOINTS,
+                   help="increasing validation steps, ending at the update budget")
     p.add_argument("--rates", type=float, nargs="+", default=RATES)
     p.add_argument("--soap-rates", type=float, nargs="+", default=[1.e-5, 3.e-5, 1.e-4])
     p.add_argument("--frequency", type=int, default=10, help="SOAP basis refresh period")
@@ -114,7 +117,12 @@ def main(argv=None):
     p.add_argument("--warmup", type=int, help="linear warm-up steps followed by cosine decay, default constant")
     p.add_argument("--json")
     a = p.parse_args(argv)
-    if a.warmup is not None and not 0 < a.warmup < CHECKPOINTS[-1]:
+    if sorted(set(a.checkpoints)) != a.checkpoints or a.checkpoints[0] < 1:
+        p.error("checkpoints must be positive and strictly increasing")
+    if len(set(a.seeds)) != len(a.seeds) or any(not 0 <= s < 2 ** 64 for s in a.seeds):
+        p.error("seeds must be distinct unsigned 64-bit integers")
+    updates = a.checkpoints[-1]
+    if a.warmup is not None and not 0 < a.warmup < updates:
         p.error("warm-up must be positive and shorter than the fit")
     if (a.frequency < 1 or a.max_matrix_dim is not None and a.max_matrix_dim < 1
             or any(not 0 < lr < math.inf for lr in a.rates + a.soap_rates)):
@@ -147,7 +155,7 @@ def main(argv=None):
         out = {}
         for arm in a.arms:
             per_seed = []
-            for seed in SEEDS:
+            for seed in a.seeds:
                 best = None
                 times, curve = [], []
                 search_start = time.perf_counter()
@@ -157,7 +165,7 @@ def main(argv=None):
                                      a.max_matrix_dim, fused=cuda)
                     scales = _channel_scales(net) if a.channel_fan_in else []
                     rng = np.random.default_rng(seed)
-                    order = [rng.choice(len(trf), 8, replace=False) for _ in range(CHECKPOINTS[-1])]
+                    order = [rng.choice(len(trf), 8, replace=False) for _ in range(updates)]
                     elapsed = 0.0
                     for step, idx in enumerate(order, 1):
                         if cuda:
@@ -176,7 +184,7 @@ def main(argv=None):
                         if cuda:
                             torch.cuda.synchronize()
                         elapsed += time.perf_counter() - t0
-                        if step in CHECKPOINTS:
+                        if step in a.checkpoints:
                             pe, _ = _predict(net, train, 0.0, len(trf))
                             offset = float(np.mean(tre - pe.double().cpu().numpy()))
                             ve, vf = _predict(net, val, offset, len(vaf))
@@ -195,11 +203,13 @@ def main(argv=None):
                 per_seed.append(dict(seed=seed, rate=best[1], steps=best[2], curve=curve,
                                      energy_mae=float(np.abs(te.double().cpu().numpy() - tse).mean() * 1e3),
                                      force_mae=float(np.abs(tf.double().cpu().numpy() - tsF.reshape(-1, 3)).mean() * 1e3),
-                                     seconds_160=float(np.median(times))))
+                                     updates=updates, seconds=float(np.median(times))))
+                if updates == 160:  # retain the published protocol's JSON field
+                    per_seed[-1]["seconds_160"] = per_seed[-1]["seconds"]
             out[arm] = per_seed
             med = lambda k: float(np.median([s[k] for s in per_seed]))  # noqa: E731
-            print(f"{mol} {arm}: {med('energy_mae'):.2f} / {med('force_mae'):.2f}, 160 updates "
-                  f"{med('seconds_160'):.3f} s, chosen {[(s['rate'], s['steps']) for s in per_seed]}", flush=True)
+            print(f"{mol} {arm}: {med('energy_mae'):.2f} / {med('force_mae'):.2f}, {updates} updates "
+                  f"{med('seconds'):.3f} s, chosen {[(s['rate'], s['steps']) for s in per_seed]}", flush=True)
         rows.append(dict(molecule=mol, elements=elements, **out))
     if a.json:
         with open(a.json, "w") as fh:
