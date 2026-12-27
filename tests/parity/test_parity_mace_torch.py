@@ -332,7 +332,7 @@ if OMAT and os.path.exists(OMAT):
 
 @pytest.fixture(scope="module")
 def real():
-    """``get(name)``: (program, structures, mace reference) for a real checkpoint."""
+    """Cache the reference on the device selected by each trained-model comparison."""
     from functools import cache
 
     import torch
@@ -340,18 +340,18 @@ def real():
     from turbomace.export.mace_export import export_model
 
     @cache
-    def get(name):
+    def get(name, device):
         path = OMAT if name.startswith("MACE-OMAT") else os.path.join(OFF_DIR, f"{name}.model")
         model = torch.load(path, map_location="cpu", weights_only=False).double().eval()
         if name.startswith("MACE-OMAT"):
             atoms = _omat_structures()
         else:
             atoms = [water_box(), organic_molecules(True), organic_molecules(False)]
-        dev = "cuda" if torch.cuda.is_available() else "cpu"
-        ref = mace_reference(model, atoms, device=dev)
+        ref = mace_reference(model, atoms, device=device)
         prog = export_model(model.to("cpu"))
         del model
-        torch.cuda.empty_cache()
+        if device == "cuda":
+            torch.cuda.empty_cache()
         return prog, atoms, ref
 
     return get
@@ -397,9 +397,9 @@ def _real_tol(label, name):
 
 
 @pytest.mark.slow
-@pytest.mark.cuda
 @pytest.mark.skipif(not REAL, reason="set TM_MACE_OFF_DIR and/or TM_OMAT_MODEL to the mace-torch checkpoints")
-@pytest.mark.parametrize("label", list(REAL_PATHS))
+@pytest.mark.parametrize("label", [pytest.param(label, marks=pytest.mark.cuda) if path[0] == "cuda" else label
+                                   for label, path in REAL_PATHS.items()])
 @pytest.mark.parametrize("name", REAL or ["none"])
 def test_real_models(real, name, label):
     """MACE-OFF23 (water box, periodic organics, a molecular cluster: H C N O S F P Cl) and MACE-OMAT-0 medium
@@ -410,7 +410,7 @@ def test_real_models(real, name, label):
     device, precision, radial = REAL_PATHS[label]
     if device == "cuda":
         _need_cuda()
-    prog, atoms, ref = real(name)
+    prog, atoms, ref = real(name, device)
     tm = load(prog, device=device, precision=precision, radial=radial)
     got = _run(tm, atoms)
     if radial == "spline":
