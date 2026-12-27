@@ -48,6 +48,7 @@ def run(device, variant, precision, env, stages=STAGES, budgets=None):
                     "stages": stages, "budgets": budgets or [None] * len(stages)}
     env = dict(env, TM_TABLE_HASH="1", TM_PROFILE="1")
     if device == "cuda":
+        env["TM_TABLE_TRACE"] = "1"
         env.setdefault("TM_TABLE_DEVICE", "0")
         env.setdefault("TM_TABLE_DIRECT", "1")
         env.setdefault("TM_TABLE_PAR", "1")
@@ -55,8 +56,22 @@ def run(device, variant, precision, env, stages=STAGES, budgets=None):
     line = [ln for ln in p.stdout.splitlines() if ln.startswith("RESULT")][0]
     hashes = re.findall(r"TABLE_HASH (\w+) rows (\d+) tables (\d+) err (\S+)", p.stderr)
     reused = [int(m) for m in re.findall(r"\((\d+) reused,", p.stderr)]
-    if device == "cuda" and precision == "fp32" and env["TM_TABLE_DEVICE"] == "0":
-        direct = all(env.get(key) != "0" for key in ("TM_TABLE_PAR", "TM_TABLE_DIRECT"))
+    if device == "cuda" and env["TM_TABLE_DEVICE"] == "0":
+        from bench.cuda_spline_tables import parse_profile
+
+        profile = parse_profile(p.stderr)
+        direct = precision == "fp32" and all(env.get(k) != "0" for k in ("TM_TABLE_PAR", "TM_TABLE_DIRECT"))
+        tables = [t for t in profile["tables"] if t["radial"] != "exact"]
+        for trace, radial, (_, rows, *_) in zip(profile["host_tables"], tables, hashes, strict=True):
+            assert trace["radial"] == radial["radial"]
+            if "TM_CUDA_QUINTIC" in env:
+                assert trace["radial"] == ("quintic" if env["TM_CUDA_QUINTIC"] == "1" else "cubic")
+            assert trace["rows"] == int(rows) and trace["direct"] == direct
+            width = trace["columns"] * (6 if trace["radial"] == "quintic" else 4)
+            assert trace["bytes"] == radial["bytes"] == int(rows) * width * (4 if precision == "fp32" else 8)
+            assert trace["capacity"] >= trace["bytes"] > 0
+            if direct:
+                assert trace["capacity"] == trace["bytes"]
         assert ("direct fp32 upload" in p.stderr) == direct
         if env.get("TM_TABLE_DIRECT") == "0" and env.get("TM_TABLE_PAR") == "1":
             assert "spline tables: host layout " in p.stderr
@@ -97,6 +112,23 @@ def test_cuda_direct_host_fill(variant):
     new = run("cuda", variant, "fp32", {"TM_TABLE_PAR": "1"})
     assert len(new[1]) == len(STAGES) and any(new[2])
     assert new == parallel == old
+
+
+@pytest.mark.cuda
+@requires_cuda
+@pytest.mark.parametrize("order", ["0", "1"])
+def test_cuda_host_table_retry(order):
+    """A budget fallback drops the old rows. Restoring the budget must upload the same table again."""
+    def retry(direct):
+        return run("cuda", "nonlinear", "fp32",
+                   {"TM_TABLE_DIRECT": direct, "TM_CUDA_QUINTIC": order, "TM_CONV_ATOMIC": "0",
+                    "TM_DETERMINISTIC": "1"}, [STAGES[0]] + [STAGES[-1]] * 3, [None, None, 1, 8 << 30])
+
+    out, hashes, reuse = retry("1")
+    assert len(hashes) == 3 and hashes[1] == hashes[2]
+    assert float.fromhex(out[2]["serr"]) == 0 and float.fromhex(out[3]["serr"]) > 0
+    assert out[1] == out[3]
+    assert (out, hashes, reuse) == retry("0")
 
 
 @pytest.mark.cuda

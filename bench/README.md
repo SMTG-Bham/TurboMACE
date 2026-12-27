@@ -1152,16 +1152,27 @@ Use `--quintic` for six coefficients per column. Use `--budget` in bytes
 to accommodate larger sets.
 
 Each fresh build and each one-element extension has a separate pair of
-verification processes. They check logical coefficient hashes, stored
-errors and deterministic energies, forces and stresses. Hardware timings
-exclude those processes. A missing profile, unexpected exact fallback or
-disagreement stops the study with a nonzero status. The JSON stores
-`verification` separately from `cases`, which follow ABBA order for each
-repeat. Read `rss_after_first_mb` alongside `peak_rss_mb` for host memory
-in MiB. The `peak_vram_*` fields are samples and may miss short peaks.
-`conversion` separates the parallel interleave from upload. The direct
-path has only an `upload` time. Use the `host` study for a device-builder
-control and run the usual suite comparison separately.
+verification processes. They use `TM_PROFILE=1` to check the upload path,
+logical coefficient hashes, stored errors and deterministic energies,
+forces and stresses. In `verification`, `conversion` separates the parallel
+interleave from upload. Direct rows have only an `upload` time.
+
+The `cases` array contains ABBA blocks of fresh processes with profiling
+and table hashing off. A single `TM_TABLE_TRACE` line per upload records
+shape, logical bytes and device buffer capacity. Each worker checks the
+first and last results outside the timed calls. The study stops on a
+different path, allocation or output, an unexpected fallback, missing
+evidence or a change of GPU UUID, model, extension or runtime.
+
+Compare `rss_after_first_mb` and `rss_steady_mb` with `peak_rss_mb` for
+host memory in MiB. The `peak_vram_*` fields are samples and may miss
+short peaks. `summary` reports medians separately for fresh builds and
+extensions. For fp32, a first-call or steady-state median over 3% slower
+than A is a regression if the ranges are disjoint and inconclusive if
+they overlap. For the identical fp64 paths, a median change over 3% in
+either direction is inconclusive. Both outcomes return nonzero. Review
+the `noisy` flag and repeat variable timings. Use the `host` study for a
+device-builder control and run the usual suite comparison separately.
 
 ### Compare cubic-only and automatic CUDA spline selection
 

@@ -41,8 +41,10 @@ from uuid import UUID
 
 if __package__:
     from . import cuda_spline_growth as growth
+    from . import cuda_spline_layout as layout
 else:
     import cuda_spline_growth as growth
+    import cuda_spline_layout as layout
 
 # Fixed element sets. 8 is the perovskite set of default_spline_budget's docstring; the rest extend it.
 SETS = {
@@ -60,6 +62,7 @@ _PAIRS = re.compile(r"spline tables \(device\): (\d+) pairs \((\d+) reused, (\d+
 _SEARCH = re.compile(r"spline tables \(device\): (\d+) pair\(s\), (\d+) intervals, (\d+) columns: colmax ([\d.]+) ms, "
                      r"search ([\d.]+) ms, fill ([\d.]+) ms")
 _DEVICE = re.compile(r"DEVICE_TABLE (\w+) rows (\d+) bytes (\d+) pairs (\d+) reused (\d+) err (\S+)")
+_HOST_TABLE = re.compile(r"HOST_TABLE (\w+) rows (\d+) columns (\d+) bytes (\d+) capacity (\d+) direct ([01])")
 _HASH = re.compile(r"TABLE_HASH (\w+) rows (\d+) tables (\d+) err (\S+)")
 _LAYOUT = re.compile(r"spline tables: host layout ([\d.]+) ms, upload ([\d.]+) ms")
 _HOST = re.compile(r"spline tables: (\d+) pair\(s\) \((\d+) reused, (\d+) segments redone\), (\d+) intervals")
@@ -122,6 +125,9 @@ def parse_profile(err: str) -> dict:
         out["pairs"], out["reused"], out["segments_redone"], out["intervals"] = map(int, host[-1])
     if layouts := _LAYOUT.findall(err):
         out["conversion"] = [{"layout_ms": float(a), "upload_ms": float(b)} for a, b in layouts]
+    if uploads := _HOST_TABLE.findall(err):
+        out["host_tables"] = [{"radial": k, "rows": int(r), "columns": int(c), "bytes": int(b),
+                               "capacity": int(n), "direct": int(d)} for k, r, c, b, n, d in uploads]
     if hashes := _HASH.findall(err):
         out["table_hashes"] = [{"hash": h, "rows": int(r), "tables": int(t), "error": float(e)}
                                for h, r, t, e in hashes]
@@ -182,7 +188,8 @@ def child(spec: dict) -> dict:
     t_first = time.perf_counter() - t0
     stamps["first"] = time.time()
     rss_first, peak_rss = _rss_mb(), _peak_rss_mb()
-    signatures = _fingerprints(first) if spec.get("verify") or spec.get("growth_arm") else None
+    paired = spec.get("growth_arm") or spec.get("layout_arm")
+    signatures = _fingerprints(first) if spec.get("verify") or paired else None
     time.sleep(HOLD)
     times = []
     for i in range(spec["warmup"] + spec["calls"]):
@@ -198,13 +205,15 @@ def child(spec: dict) -> dict:
     stamps["end"] = time.time()
     med = statistics.median(times)
     extra = {}
-    if spec.get("growth_arm"):
+    if paired:
+        extra["rss_steady_mb"] = _rss_mb()
+        peak_rss = _peak_rss_mb()
+        if not spec.get("verify") and _fingerprints(r) != signatures:
+            raise ValueError("spline outputs changed between first and final timed calls")
+        # Hash in the worker, after both the time and memory observations.
         from turbomace import _core
         from bench.suite import _file_hash
 
-        # Take the identities in the process that actually loaded the model,
-        # outside both timing windows and the GPU memory sample.
-        peak_rss = _peak_rss_mb()
         extra["source"] = {"model_sha256": _file_hash(spec["model"]), "extension_sha256": _file_hash(_core.__file__),
                            "gpu_uuid": _gpu_uuid(torch.cuda.get_device_properties(0).uuid),
                            "torch": str(torch.__version__), "cuda": torch.version.cuda}
@@ -307,7 +316,7 @@ def run_case(spec: dict, env: dict, sampler: Sampler, base_mib: float) -> dict:
     for k in ("TM_CUDA_QUINTIC", "TM_TABLE_INCR", "TM_TABLE_DEVICE", "TM_TABLE_CACHE", "TM_DEBUG",
               "TM_TABLE_DIRECT", "TM_TABLE_PAR", "TM_TABLE_HASH", "TM_TABLE_TRACE"):
         e.pop(k, None)
-    if spec.get("structure") or spec.get("growth_arm"):
+    if spec.get("structure") or spec.get("growth_arm") or spec.get("layout_arm"):
         e.pop("TM_GRID_STEPS", None)
     e.update({k: str(v) for k, v in env.items()})
     e["TM_PROFILE"] = str(env.get("TM_PROFILE", 1))
@@ -375,10 +384,13 @@ def cases(study, sets, precisions, args):
                     for verify, order in ((True, (0, 1)), (False, (0, 1, 1, 0) * args.repeats)):
                         for direct in order:
                             env = {"TM_TABLE_DEVICE": 0, "TM_TABLE_PAR": 1, "TM_TABLE_DIRECT": direct,
+                                   "TM_TABLE_INCR": 1, "TM_TABLE_TRACE": 1, "TM_PROFILE": int(verify),
                                    "TM_TABLE_HASH": int(verify), "TM_DETERMINISTIC": 1, "TM_CONV_ATOMIC": 0}
                             if args.quintic:
                                 env["TM_CUDA_QUINTIC"] = 1
-                            run = {**spec, "verify": True, "calls": 1, "warmup": 0} if verify else spec
+                            run = dict(spec, layout_arm="B" if direct else "A")
+                            if verify:
+                                run.update(verify=True, calls=1, warmup=0)
                             yield f"{p} {size} direct={direct}", run, env
             elif study == "host":
                 for dev in (1, 0):
@@ -387,32 +399,6 @@ def cases(study, sets, precisions, args):
                     yield (f"{p} {n - 1}->{n} device={dev}",
                            {**common, "precision": p, "numbers": nums, "prepare": nums[:-1], "budget": args.budget},
                            {"TM_TABLE_DEVICE": dev})
-
-
-def _check_layout(result, spec, env, checks):
-    """Fail closed on an exact fallback, an older binary or different verification results."""
-    if "error" in result:
-        return
-    key = (spec["precision"], tuple(spec["numbers"]), tuple(spec.get("prepare", ())))
-    direct = bool(env["TM_TABLE_DIRECT"] and spec["precision"] == "fp32")
-    kind = "direct fp32 upload" if direct else "device layout + upload"
-    uploads = result.get("upload", [])
-    if result.get("device_build") or result.get("radial") not in ("cubic", "quintic"):
-        result["error"] = "missing host table or unexpected exact/device fallback"
-    elif not uploads or any(u["kind"] != kind for u in uploads) or (not direct and not result.get("conversion")):
-        result["error"] = f"expected {kind} from this build"
-    elif env.get("TM_CUDA_QUINTIC") and result["radial"] != "quintic":
-        result["error"] = "forced quintic was unavailable"
-    elif spec.get("verify"):
-        hashes = result.get("table_hashes")
-        if not hashes or len(hashes) != len(uploads) or not result.get("outputs"):
-            result["error"] = "missing logical coefficient hashes or output fingerprints"
-            return
-        actual = (hashes, result["outputs"], result["tables"])
-        if checks.setdefault(key, actual) != actual:
-            result["error"] = "layouts disagree on coefficients, stored errors, table bytes or deterministic outputs"
-    elif key not in checks or result["tables"] != checks[key][2]:
-        result["error"] = "timed table choice or size differs from verification"
 
 
 def main(argv=None):
@@ -455,8 +441,11 @@ def main(argv=None):
         args.no_grid_cache = True
     if args.quintic and args.study != "layout":
         ap.error("--quintic is specific to layout")
-    if args.study == "layout" and "mixed" in args.precision:
-        ap.error("layout compares fp32 with an unchanged fp64 control")
+    if args.study == "layout":
+        if "mixed" in args.precision:
+            ap.error("layout compares fp32 with an unchanged fp64 control")
+        if len(set(args.precision)) != len(args.precision) or len(set(args.sets)) != len(args.sets):
+            ap.error("layout needs distinct precisions and element sets")
     if args.add is not None:
         if args.study in ("select", "grid") or not 1 <= args.add <= 118:
             ap.error("--add needs a valid atomic number for grow, host or layout")
@@ -500,29 +489,30 @@ def _study(args, sampler):
     jobs = cases(args.study, args.sets, args.precision, args)
     validating = args.study == "layout" or args.verify_growth
     if validating:
-        out["verification"] = []
-    if args.verify_growth:
         from bench.suite import _file_hash
+
+        comparison = growth if args.verify_growth else layout
+        out["verification"] = []
 
         dirty = subprocess.run(["git", "status", "--porcelain", "--untracked-files=no"], cwd=root,
                                capture_output=True, text=True)
-        out.update(verify_growth=True, threshold_fraction=growth.THRESHOLD, status="incomplete",
+        out.update(verify_growth=args.verify_growth, threshold_fraction=growth.THRESHOLD, status="incomplete",
                    dirty=bool(dirty.stdout) if not dirty.returncode else None,
-                   runner_sha256=_file_hash(__file__), comparison_sha256=_file_hash(growth.__file__))
-        jobs = growth.plan(jobs, args.repeats)
+                   runner_sha256=_file_hash(__file__), comparison_sha256=_file_hash(comparison.__file__))
+        if args.verify_growth:
+            jobs = growth.plan(jobs, args.repeats)
+        else:
+            out["growth_sha256"] = _file_hash(growth.__file__)
     for label, spec, env in jobs:
         if args.no_grid_cache:
             env = {**env, "TM_TABLE_CACHE": 0}
         for rep in range(1 if validating or args.study == "grid" else args.repeats):
             r = run_case(spec, env, sampler, base)
             group = "verification" if spec.get("verify") else "cases"
-            if args.study == "layout":
-                _check_layout(r, spec, env, checks)
-            elif args.verify_growth:
-                growth.check(r, spec, sampler.uuid, checks)
+            if validating:
+                comparison.check(r, spec, sampler.uuid, checks)
                 if "error" in r:
                     out["status"] = "error"
-            if validating:
                 rep = seen.get((group, label), 0)
                 seen[group, label] = rep + 1
             r["label"], r["repeat"] = label, rep
@@ -541,12 +531,12 @@ def _study(args, sampler):
                   f"VRAM peak {r['peak_vram_total_mib'] or 0:7.0f} kept {r['retained_vram_steady_mib'] or 0:7.0f} MiB  "
                   f"RSS {r['peak_rss_mb']:6.0f} MB  pairs {r.get('reused', '-')}/{r.get('pairs', '-')} reused",
                   flush=True)
-    if args.verify_growth:
-        out["summary"] = growth.summarize(out["cases"])
+    if validating:
+        out["summary"] = comparison.summarize(out["cases"])
         verdicts = {c["status"] for s in out["summary"] for c in s["comparisons"].values()}
         out["status"] = ("regression" if "regression" in verdicts else
                          "inconclusive" if "inconclusive" in verdicts else "pass")
-        print(f"growth comparison {out['status']}")
+        print(f"{'growth' if args.verify_growth else 'layout'} comparison {out['status']}")
         save()
         return int(out["status"] != "pass")
     return int(any("error" in r for r in out["cases"]))
