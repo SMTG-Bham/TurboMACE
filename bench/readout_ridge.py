@@ -109,13 +109,16 @@ def main(argv=None):
         ts, se, sf, sid = _load(os.path.join(a.data, f"rmd17_{mol}_test_01.npz"), range(0, 96))
         assert not (set(tid) & set(vid) or set(tid) & set(sid) or set(vid) & set(sid)), "frames shared"
         if a.device.startswith("cuda"):
-            torch.cuda.reset_peak_memory_stats()
+            torch.cuda.synchronize(a.device)
+            torch.cuda.reset_peak_memory_stats(a.device)
         t0 = time.perf_counter()
         ftr = readout_features(program, tr, device=a.device, batch_size=a.batch_size)
         fva = readout_features(program, va, device=a.device, batch_size=a.batch_size)
         fts = readout_features(program, ts, device=a.device, batch_size=a.batch_size)
+        if a.device.startswith("cuda"):
+            torch.cuda.synchronize(a.device)
         t_feat = time.perf_counter() - t0
-        peak = torch.cuda.max_memory_allocated() / 2 ** 20 if a.device.startswith("cuda") else None
+        peak = torch.cuda.max_memory_allocated(a.device) / 2 ** 20 if a.device.startswith("cuda") else None
         # offset only
         off = float(np.mean(te_ - ftr.energy))
         off_e, off_f, _, _ = _mae(fts, None, se, sf, d=np.zeros(ftr.phi.shape[1]), offset=off)

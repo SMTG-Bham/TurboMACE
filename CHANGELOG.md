@@ -2056,6 +2056,10 @@
   against finite differences of its own energy and loss, not only against the reference contraction (#798).
 - `centred_energy_mse(..., weights=1 / p)` handles batches drawn with unequal probabilities: a self-normalised
   weighted variance, exactly offset-invariant per batch and consistent for the training set's variance (#805).
+- Report the wave vector, band and signed energies for the largest phonon discrepancies. Split the time spent
+  on displacements and on band evaluation. Compare direct and interpolated spectra on the same mesh (#783).
+- Use the requested CUDA device for indexed benchmark timings and memory readings. Report the Bloch process
+  peak in MiB on macOS as well as Linux (#1211).
 - `turbomace bench phonon-bloch` gains `--structures srtio3-triclinic` (SrTiO3 without symmetry) and `--mesh M`; the
   baseline shows supercell phonons converging to the Bloch result only at 8 × 8 × 8 on that cell (#783).
 - The thermodynamic isotope estimator `isotope_fep(..., method="td")` is checked against i-PI's `isotope_zetatd` on a

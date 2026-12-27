@@ -41,21 +41,22 @@ def water_cluster(n):
     return Atoms(numbers=nums, positions=pos)
 
 
-def time_calc(calc, atoms, repeat):
+def time_calc(calc, atoms, repeat, sync_device=None):
     atoms = atoms.copy()
     atoms.calc = calc
     times = []
     for i in range(repeat + 1):
         atoms.positions[0, 0] += 1e-4
-        if calc.__class__.__name__ != "TurboMACECalculator":
+        if sync_device is not None:
             import torch
 
-            if torch.cuda.is_available():
-                torch.cuda.synchronize()
+            torch.cuda.synchronize(sync_device)
         t0 = time.perf_counter()
         atoms.get_forces()
         if all(atoms.pbc):
             atoms.get_stress()
+        if sync_device is not None:
+            torch.cuda.synchronize(sync_device)
         times.append(time.perf_counter() - t0)
     return 1e3 * float(np.median(times[1:]))
 
@@ -82,17 +83,18 @@ def main():
     model = torch.load(a.model, map_location="cpu", weights_only=False)
     tm = TurboMACECalculator(load(export_model(model), device=a.device, precision=a.precision))
     mc = None
+    cuda = a.device if a.device.startswith("cuda") else None
     if not a.no_mace:
         from mace.calculators import MACECalculator
 
-        mc = MACECalculator(model_paths=a.model, device="cuda" if a.device.startswith("cuda") else "cpu",
+        mc = MACECalculator(model_paths=a.model, device=cuda or "cpu",
                             default_dtype="float64" if a.precision == "fp64" else "float32", model_type="PolarMACE")
     cases = [(f"nacl{8 * n ** 3}", nacl(n)) for n in a.sizes] + [(f"water{3 * n}", water_cluster(n)) for n in a.clusters]
     rows = []
     print(f"{'case':12s} {'atoms':>6s} {'TurboMACE ms':>13s} {'atom-steps/s':>13s} {'mace-torch ms':>14s} {'speed-up':>9s}")
     for name, at in cases:
         t = time_calc(tm, at, a.repeat)
-        m = time_calc(mc, at, max(2, a.repeat // 4)) if mc is not None else float("nan")
+        m = time_calc(mc, at, max(2, a.repeat // 4), sync_device=cuda) if mc is not None else float("nan")
         rows.append({"case": name, "atoms": len(at), "turbomace_ms": t, "mace_ms": m,
                      "device": a.device, "precision": a.precision})
         print(f"{name:12s} {len(at):6d} {t:13.2f} {len(at) / t * 1e3:13.0f} {m:14.2f} {m / t:9.1f}")

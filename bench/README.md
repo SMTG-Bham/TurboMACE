@@ -1646,6 +1646,30 @@ the time, the Bloch path's peak memory, and the largest difference in phonon ene
 q-points each supercell contains. See the [15 December baseline](baselines/phonon-bloch-2026-12-15.md). `--structures srtio3-triclinic` takes SrTiO3 without symmetry and `--mesh M` a Γ-centred
 mesh instead of the path. See the [16 December low-symmetry baseline](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/phonon-bloch-triclinic-2026-12-16-b200.md).
 
+Use `--probes-only --supercells 2 3 4 --commensurate --delta 0.005 --json result.json` to compare seven
+rational points with `CommensuratePhonons` and ordinary supercells. `--commensurate` also accepts `--mesh M`.
+`--coloring` asks `Phonons` to group displacements with disjoint force supports. Check `colored_columns` for
+actual use. `--symmetry` reduces displacements in both methods. `--max-atoms` sets the target number of atoms
+per force submission. `--max-batch` limits the number of structures in a `Phonons` batch.
+
+Each method uses exact radial fp64. Timings exclude loading the model and include the extra probes.
+The Bloch path warms up at one point before timing. Its peak is the selected PyTorch allocator on CUDA
+or the process high-water RSS on CPU, in MiB. The CUDA peak excludes the engine's own allocations.
+`displacement_seconds` includes force calls and real-space processing. `band_seconds` covers the band evaluation.
+The error analysis runs outside those times.
+
+For each N the historical `commensurate_error_mev` covers only Γ, (1/N, 0, 0) and (1/N, 1/N, 1/N).
+For the optional direct calculation it covers the union of the probes. `path_error_mev` covers the path,
+mesh or, with `--probes-only`, the union of the probes. In a `phonons` row, `worst.commensurate` and
+`worst.interpolated` split those samples by whether N times each component is integral to within 1e-10.
+Empty groups are null. `worst.above_5_mev` keeps bands with absolute Bloch energy above 5 meV.
+Indices and sorted band numbers start at zero. `difference_mev` is the measured signed energy minus Bloch.
+
+At Γ check `gamma_check.translation_weight` for the worst probe band. It is the squared projection of the
+mass-weighted eigenvector onto rigid translations and can depend on basis choice at exact degeneracy.
+`triangle_difference_mev` compares the two triangles over all Γ bands. See the
+[displacement sweep](baselines/phonon-gamma-2026-12-27.md) for an example.
+
 ## Muon on the channel matrices
 
 `turbomace bench materials-transfer MODEL.tmace CASE [CASE ...] --loo --json result.json`
