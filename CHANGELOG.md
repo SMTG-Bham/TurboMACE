@@ -220,6 +220,9 @@
   energy of the committed bias on restart (#735).
 
 - `AdaptiveQTB(group_by="element")` optionally pools spectra before adapting, separately for each system and atomic number (#532).
+  Match the energy and structure samples in the liquid QTB benchmark.
+  Compare both feedback options with shared PIMD references and report
+  changes in kinetic energy and hydrogen neighbours across saved frames.
 
 - `harmonic_replica_force` uses a reference Hessian to reduce single-bead force noise in coupled vibrational modes (#534).
 
