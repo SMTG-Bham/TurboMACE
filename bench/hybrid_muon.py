@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import itertools
 import json
 import math
 import os
@@ -88,6 +89,17 @@ def _predict(net, data, offset, n):
     return torch.cat(es), torch.cat(fs)
 
 
+def _backward(net, shift, args, e_ref, f_ref):
+    def objective(e, f):
+        r = e - e_ref
+        return ((r - r.mean()) ** 2).mean() + ((f - f_ref) ** 2).mean()
+
+    if shift is not None:
+        shift.backward(objective, *args)
+    else:
+        objective(*net.energy_forces(*args)).backward()
+
+
 def _lr_factor(step, steps, warmup):
     if warmup is None:
         return 1.
@@ -106,6 +118,9 @@ def main(argv=None):
     p.add_argument("--dtype", choices=["float32", "float64"], default="float32")
     p.add_argument("--arms", choices=["adam", "hybrid", "channels", "radial", "rms", "soap"],
                    nargs="+", default=["adam", "hybrid"])
+    p.add_argument("--gradients", nargs="+", choices=["exact", "one-shift"], default=["exact"],
+                   help="compare exact and estimated force gradients for each optimizer")
+    p.add_argument("--shift-step", type=float, default=.01, help="target OneShift displacement in Angstrom")
     p.add_argument("--seeds", type=int, nargs="+", default=SEEDS, help="independent training seeds")
     p.add_argument("--checkpoints", type=int, nargs="+", default=CHECKPOINTS,
                    help="increasing validation steps, ending at the update budget")
@@ -117,6 +132,8 @@ def main(argv=None):
     p.add_argument("--warmup", type=int, help="linear warm-up steps followed by cosine decay, default constant")
     p.add_argument("--json")
     a = p.parse_args(argv)
+    if not 0 < a.shift_step < math.inf or len(set(a.gradients)) != len(a.gradients):
+        p.error("provide a finite positive shift step and each gradient method only once")
     if sorted(set(a.checkpoints)) != a.checkpoints or a.checkpoints[0] < 1:
         p.error("checkpoints must be positive and strictly increasing")
     if len(set(a.seeds)) != len(a.seeds) or any(not 0 <= s < 2 ** 64 for s in a.seeds):
@@ -134,7 +151,7 @@ def main(argv=None):
     from turbomace import load
     from bench.materials_transfer import _channel_scales, _optimizer, _step, _storage
     from turbomace.program import Program
-    from turbomace.training import TrainableProgram
+    from turbomace.training import OneShift, TrainableProgram
 
     dtype = getattr(torch, a.dtype)
     cuda = a.device.startswith("cuda")
@@ -153,7 +170,8 @@ def main(argv=None):
         test = _Batches(model, tsf, tse, tsF, a.device, dtype)
         elements = sorted({int(z) for z in trf[0].numbers})
         out = {}
-        for arm in a.arms:
+        for arm, method in itertools.product(a.arms, a.gradients):
+            label = arm if method == "exact" else arm + "_one_shift"
             per_seed = []
             for seed in a.seeds:
                 best = None
@@ -164,6 +182,12 @@ def main(argv=None):
                     opt = _optimizer(net, "muon" if arm == "hybrid" else arm, rate, elements, a.frequency,
                                      a.max_matrix_dim, fused=cuda)
                     scales = _channel_scales(net) if a.channel_fan_in else []
+                    # Each rate starts a fresh estimator. Its signs cannot advance the
+                    # batch stream or change when we reorder the hyperparameter search.
+                    shift = None
+                    if method == "one-shift":
+                        signs = torch.Generator(device=a.device).manual_seed(seed)
+                        shift = OneShift(net, step=a.shift_step, generator=signs)
                     rng = np.random.default_rng(seed)
                     order = [rng.choice(len(trf), 8, replace=False) for _ in range(updates)]
                     elapsed = 0.0
@@ -172,11 +196,8 @@ def main(argv=None):
                             torch.cuda.synchronize()
                         t0 = time.perf_counter()
                         args, e_ref, f_ref = train.take(idx)
-                        e, f = net.energy_forces(*args)
-                        r = e - e_ref
-                        loss = ((r - r.mean()) ** 2).mean() + ((f - f_ref) ** 2).mean()
                         opt.zero_grad()
-                        loss.backward()
+                        _backward(net, shift, args, e_ref, f_ref)
                         if a.warmup is not None:
                             for group in opt.param_groups:
                                 group["lr"] = rate * _lr_factor(step, len(order), a.warmup)
@@ -191,24 +212,27 @@ def main(argv=None):
                             score = float(((ve.double().cpu().numpy() - vae) ** 2).mean()
                                           + ((vf.double().cpu().numpy() - vaF.reshape(-1, 3)) ** 2).mean())
                             if not math.isfinite(score):
-                                raise ValueError(f"non-finite validation score on {mol}, {arm}, step {step}")
+                                raise ValueError(f"non-finite validation score on {mol}, {label}, step {step}")
                             curve.append(dict(score=score, rate=rate, step=step, training_s=elapsed,
                                               search_s=time.perf_counter() - search_start,
                                               state_bytes=_storage(opt.state_dict())))
+                            if shift is not None:
+                                curve[-1]["limited"] = shift.limited
                             if best is None or score < best[0]:
                                 best = (score, rate, step, offset, copy.deepcopy(net.state_dict()))
                     times.append(elapsed)
                 net.load_state_dict(best[4])
                 te, tf = _predict(net, test, best[3], len(tsf))
                 per_seed.append(dict(seed=seed, rate=best[1], steps=best[2], curve=curve,
+                                     gradient=method, validation_score=best[0],
                                      energy_mae=float(np.abs(te.double().cpu().numpy() - tse).mean() * 1e3),
                                      force_mae=float(np.abs(tf.double().cpu().numpy() - tsF.reshape(-1, 3)).mean() * 1e3),
                                      updates=updates, seconds=float(np.median(times))))
                 if updates == 160:  # retain the published protocol's JSON field
                     per_seed[-1]["seconds_160"] = per_seed[-1]["seconds"]
-            out[arm] = per_seed
+            out[label] = per_seed
             med = lambda k: float(np.median([s[k] for s in per_seed]))  # noqa: E731
-            print(f"{mol} {arm}: {med('energy_mae'):.2f} / {med('force_mae'):.2f}, {updates} updates "
+            print(f"{mol} {label}: {med('energy_mae'):.2f} / {med('force_mae'):.2f}, {updates} updates "
                   f"{med('seconds'):.3f} s, chosen {[(s['rate'], s['steps']) for s in per_seed]}", flush=True)
         rows.append(dict(molecule=mol, elements=elements, **out))
     if a.json:
