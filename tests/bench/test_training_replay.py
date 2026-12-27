@@ -49,6 +49,7 @@ def test_padded_periodic_cases_match_training_changing():
 def test_eager_same_start_and_signs(tmp_path, monkeypatch):
     from support.model_cases import variant_export
     from turbomace import Program
+    from turbomace.training import OneShift
     from turbomace.training_graph import GraphedStep
 
     program = variant_export("residual")
@@ -56,12 +57,29 @@ def test_eager_same_start_and_signs(tmp_path, monkeypatch):
     monkeypatch.setattr(GraphedStep, "__init__", lambda *_: pytest.fail("CPU requested a CUDA graph"))
     path = tmp_path / "run.json"
     args = ["test", "--device", "cpu", "--cases", "ethanol", "--steps", "2", "--dtype", "float64",
-            "--json", str(path)]
+            "--seed", "1074", "--json", str(path)]
+
+    signs = []
+    draw = OneShift._signs
+    reference = OneShift(None, generator=torch.Generator().manual_seed(1074))
+    expected = [reference._signs(1, torch.empty((), dtype=torch.float64)).item() for _ in range(4)]
+
+    def record(self, n, like):
+        result = draw(self, n, like)
+        signs.append(result.item())
+        return result
+
+    monkeypatch.setattr(OneShift, "_signs", record)
 
     def one_run():
+        signs.clear()
         state = torch.random.get_rng_state()
-        replay.main(args)
+        # The scripted spherical harmonics can switch to an optimised backward
+        # graph between runs. Compare the same graph even on a cold worker (#1197).
+        with torch.jit.optimized_execution(False):
+            replay.main(args)
         assert torch.equal(state, torch.random.get_rng_state())
+        assert signs == expected
         exact, shifted = json.loads(path.read_text())["rows"][0]["runs"]
         for run in (exact, shifted):
             assert run["mode"] == "eager" and run["status"] == "ok"

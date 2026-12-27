@@ -6,42 +6,31 @@ potential energy at every log step, and its Langevin noise is hashed from atom i
 follow the same trajectory on any number of ranks, in any memory mode, up to summation order. Runs are grouped by
 atom count (one SrTiO3 supercell each); each run's energy at every step it shares with the reference (the 1-GPU run
 of that structure, else its smallest GPU count) may differ by at most ``--tol`` eV per atom. The expected
-difference is summation-order rounding, far below the tolerance; a halo or exchange error moves boundary atoms and
-shows as a far larger difference.
+difference is summation-order rounding. Small fp32 controls can exceed the limit before the first MD step.
+Check them at fixed coordinates in fp64 before attributing a discrepancy to a halo or exchange error.
 
 ``--require 1,3,6,9``: also fail unless some structure has passing runs on every one of those GPU counts.
 Exit status 1 when a check fails."""
 import argparse
-import json
 import math
 import sys
 from collections import defaultdict
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # the repository root, however this is started
-from bench.domain.collect import MARK, job_of, parse  # noqa: E402
+from bench.domain import collect  # noqa: E402
 
-DEFAULT_TOL = 1e-8  # eV/atom: well above the summation-order rounding difference
+DEFAULT_TOL = 1e-8  # eV/atom for the large SrTiO3 series
 
 
 def records(sources):
     """Yield each DD record with its source, including older runs without an energy trace."""
     for src in sources:
         path = Path(src)
-        lines = path.read_text(errors="replace").splitlines()
-        for line in lines:
-            if path.suffix == ".jsonl":
-                if not line.strip():
-                    continue
-                rec = json.loads(line)
-                if rec.get("kind") != "DD":
-                    continue
-                data, job, where = rec["data"], rec.get("job"), rec.get("log", path.name)
-            else:
-                m = MARK.search(line)
-                if not m or m.group(1) != "DD":
-                    continue
-                data, where, job = parse(m.group(2)), path.name, job_of(path)
+        for rec in collect.records(path):
+            if rec.get("kind") != "DD":
+                continue
+            data, job, where = rec["data"], rec.get("job"), rec.get("log", path.name)
             if not isinstance(data, dict) or "raw" in data:
                 raise ValueError(f"{where} contains an unreadable DD record")
             # Prefer the engine's job id to collect.py's filename guess.

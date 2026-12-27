@@ -66,6 +66,10 @@
 
 - Add opt-in HIP counts-only graphs and tile regeneration for resident inference and drivers. Include a stored-graph comparison and memory benchmark (#258).
 
+- Collect domain profiles on rank zero and flag missing or repeated ranks
+  with `turbomace bench domain --rank-summary`. Keep full precision when
+  logging small energy differences (#120).
+
 - Check all logged energies and summarise strong and weak GPU scaling
   with `turbomace bench domain --scaling`. Domain benchmarks now record
   the slowest rank, allocator peaks, process RSS, transport, model and
@@ -345,6 +349,9 @@
   CPU, CUDA and HIP alongside the existing Metal diagnostics. Isolate
   rounding of hydrogen and oxygen lookup rows in the fp64 CPU control.
 
+- Measure open-boundary rotation errors with `turbomace bench polar --open-limit`.
+  The CPU reference study compares both dipole displacements with their analytic
+  limits and leaves released model evaluation unchanged (#386).
 - Document the height dependence of polar slab energies and how to compare slabs at a common
   origin. The trained-model tests check the effect against mace-torch and the
   centred force convention in batches of different slab sizes (#1079).
@@ -424,7 +431,8 @@
 - Compare PILE and PIGLET timesteps within each thermostat fit using `python -m bench.pimd water`.
   Save completed cases and matched water-box observations, including a separate molecular motion check
   for heavier hydrogen sampling masses. The D3 benchmark can use a fixed contraction as its reference.
-  (#1066, #1067, #1068, #1069)
+  On resume, preserve the prepared structure’s constraints and model inputs.
+  (#1066, #1067, #1068, #1069, #1201)
 
 - `turbomace bench gle-harmonic` gives the timestep error of a PIGLET fit for either order of the step
   (`--splitting bcocb`) and either ring step (`--free-ring cayley`) as well (#1068).
@@ -436,7 +444,8 @@
 
 - `Contraction(full, beads=4, interval=4)` evaluates the difference between two potentials at every fourth PIMD step
   only, for a smooth correction such as D3 dispersion. The guide says how to choose the interval, and
-  `python -m bench.pimd contraction --cases 4/4` measures its cost and error (#1069).
+  `python -m bench.pimd contraction --cases 4/4` measures its cost and error.
+  Use `--resume` with `--output` to keep the starting box and completed cases across jobs (#1069).
 
 - `pimd` warns when a run with the exact ring step comes close to its resonance, at `beads × temperature × timestep`
   of about 12,000 K fs, where it becomes unstable. The PIMD guide explains how to choose a timestep: with
