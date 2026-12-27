@@ -31,10 +31,10 @@ import numpy as np
 
 # variant: (plugin and run variables, extra pair_style keywords, text appended to the run command, environment)
 VARIANTS = {
-    "plain": ("TM_LAMMPS_PLUGIN", "TM_LAMMPS_RUN", "gpu_aware yes", "", {"OMPI_MCA_pml": "ucx"}),
-    "staged": ("TM_LAMMPS_PLUGIN", "TM_LAMMPS_RUN", "", "", {}),
-    "kk": ("TM_LAMMPS_KK_PLUGIN", "TM_LAMMPS_KK_RUN", "", " gpu/aware on", {"OMPI_MCA_pml": "ucx"}),
-    "kk_staged": ("TM_LAMMPS_KK_PLUGIN", "TM_LAMMPS_KK_RUN", "", " gpu/aware off", {}),
+    "plain": ("TM_LAMMPS_PLUGIN", "TM_LAMMPS_RUN", "device cuda gpu_aware yes", "", {"OMPI_MCA_pml": "ucx"}),
+    "staged": ("TM_LAMMPS_PLUGIN", "TM_LAMMPS_RUN", "device cuda gpu_aware no", "", {}),
+    "kk": ("TM_LAMMPS_KK_PLUGIN", "TM_LAMMPS_KK_RUN", "device cuda", " gpu/aware on", {"OMPI_MCA_pml": "ucx"}),
+    "kk_staged": ("TM_LAMMPS_KK_PLUGIN", "TM_LAMMPS_KK_RUN", "device cuda", " gpu/aware off", {}),
     "cpu": ("TM_LAMMPS_PLUGIN", "TM_LAMMPS_RUN", "device cpu", "", {}),
     "metal": ("TM_LAMMPS_PLUGIN", "TM_LAMMPS_RUN", "device metal", "", {}),
     "hip": ("TM_LAMMPS_HIP_PLUGIN", "TM_LAMMPS_HIP_RUN", "device hip", "", {"TM_LAMMPS_PROFILE": "1"}),
@@ -91,6 +91,29 @@ def loop_summary(output, ranks, warmup, steps, atoms):
         raise ValueError("invalid LAMMPS rate")
     return {"mpi_grid": grid, "lammps_procs": procs, "lammps_threads": threads, "atoms": atoms, "steps": steps,
             "loop_s": times[1], "atom_steps_per_s": rate, "ms_per_step": ms, "warmup_loop_s": times[0]}
+
+
+def check_pair_style(output, variant, precision):
+    """Check the loaded backend, precision and Kokkos suffix against the plugin's own log."""
+    models = re.findall(r"TurboMACE: .* \((\w+)\), cutoff \S+ A, \d+ elements, (.*)", output)
+    if len(models) != 1:
+        raise ValueError("expected a single TurboMACE pair style report")
+    actual, backend = models[0]
+    if actual != precision:
+        raise ValueError(f"LAMMPS ran {actual}, expected {precision}")
+    expected = {
+        "cpu": r"on the CPU\b.*",
+        "metal": r"on the Metal GPU\b.*",
+        "plain": r"CUDA device \d+ on rank 0, GPU-aware MPI exchange",
+        "staged": r"CUDA device \d+ on rank 0, host-staged MPI exchange",
+        "kk": r"CUDA device \d+ on rank 0, KOKKOS gpu/aware exchange",
+        "kk_staged": r"CUDA device \d+ on rank 0, KOKKOS gpu/aware exchange",
+        "hip": r"HIP device \d+ on rank 0, host-staged MPI exchange",
+        "kk_hip": r"HIP device \d+ on rank 0, KOKKOS host-staged MPI exchange",
+    }
+    if not re.fullmatch(expected[variant], backend.strip()):
+        raise ValueError(f"LAMMPS pair style {backend!r} disagrees with variant {variant}")
+    return backend.strip()
 
 
 def hip_rank_profiles(stderr, ranks, precision):
@@ -158,12 +181,14 @@ def run_case(args, variant, ranks, workdir, atoms):
                          f"{(out.stdout + out.stderr)[-3000:]}")
     row = {"variant": variant, "ranks": ranks, "threads": args.threads}
     row.update(loop_summary(out.stdout, ranks, args.warmup, args.steps, atoms))
+    row["pair_style"] = check_pair_style(out.stdout, variant, args.precision)
     if variant in ("hip", "kk_hip"):
-        if ("KOKKOS host-staged MPI exchange" in out.stdout) != (variant == "kk_hip"):
-            raise ValueError("HIP LAMMPS did not run the requested pair style, check the Kokkos suffix")
         profiles = hip_rank_profiles(out.stderr, ranks, args.precision)
-        if sum(p["owned"] for p in profiles) != atoms or any(not p["calls"] for p in profiles):
-            raise ValueError("HIP LAMMPS ownership or call counts disagree with the timed run")
+        if sum(p["owned"] for p in profiles) != atoms:
+            raise ValueError("HIP LAMMPS ownership disagrees with the timed run")
+        if (len({p["calls"] for p in profiles}) != 1 or profiles[0]["calls"] < args.warmup + args.steps
+                or any(not 0 < p["builds"] <= p["calls"] for p in profiles)):
+            raise ValueError("HIP LAMMPS call or graph build counts disagree with the timed run")
         row["rank_profiles"] = profiles
     return row
 
