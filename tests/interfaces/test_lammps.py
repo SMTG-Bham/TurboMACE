@@ -25,10 +25,24 @@ import re
 import numpy as np
 import pytest
 
-from support.lammps_helpers import (ALL, check_single_point, lammps_structure, lammps_variant, model_exporter,
-                                   reference_device, run_lammps, thermo_row)
+from support.lammps_helpers import (ALL, VARIANTS, check_single_point, lammps_structure, lammps_variant,
+                                   model_exporter, reference_device, run_lammps, thermo_row)
 
-pytestmark = pytest.mark.cuda
+
+def _variants(names, cases, *, ids=None):
+    """Mark each plugin variant for its actual device. Keep CPU cases in the regular selection."""
+    params = []
+    for case in cases:
+        args = case if isinstance(case, tuple) else (case,)
+        device = VARIANTS[args[0]][3]
+        marks = () if device is None else getattr(pytest.mark, device)
+        params.append(pytest.param(*args, marks=marks))
+    return pytest.mark.parametrize(names, params, ids=ids)
+
+
+def _refusals(cases):
+    """Keep the original case IDs while making the selected variant explicit."""
+    return _variants("variant,case", [(variant, name) for name, variant in cases.items()], ids=list(cases))
 
 
 @pytest.fixture(scope="module")
@@ -42,7 +56,7 @@ def _check_single_point(tmp_path, variant, precision, model_path, kind="residual
     check_single_point(tmp_path, variant, precision, model_path(kind), ranks=ranks, more=more)
 
 
-@pytest.mark.parametrize("variant,precision", [(v, "fp64") for v in ALL] + [("plain", "fp32"), ("cpu", "fp32")])
+@_variants("variant,precision", [(v, "fp64") for v in ALL] + [("plain", "fp32"), ("cpu", "fp32")])
 def test_lammps_matches_turbomace(tmp_path, model_path, variant, precision):
     _check_single_point(tmp_path, variant, precision, model_path)
 
@@ -60,7 +74,7 @@ def test_lammps_selects_head(tmp_path):
                        reference_model=export_model(model, head="b"))
 
 
-@pytest.mark.parametrize("variant", ["staged", "cpu"])
+@_variants("variant", ["staged", "cpu"])
 def test_lammps_fourier_d3_keyword_matches_the_model_correction(tmp_path, model_path, variant):
     """`fourier_d3 S6 S8 A1 A2` adds the native FourierD3 of the whole box, gathered on rank 0: energies,
     per-atom energies, forces and pressure equal `load(..., dispersion=FourierD3(...))` on 1 and 2 ranks."""
@@ -72,14 +86,14 @@ def test_lammps_fourier_d3_keyword_matches_the_model_correction(tmp_path, model_
                        more="fourier_d3 1.0 0.7875 0.4289 4.4407 fd3_mesh 16 18 20", dispersion=fd3)
 
 
-@pytest.mark.parametrize("variant,ghbuf", [("staged", "no"), ("staged", "yes"), ("cpu", "yes")])
+@_variants("variant,ghbuf", [("staged", "no"), ("staged", "yes"), ("cpu", "yes")])
 def test_lammps_ghbuf_keyword(tmp_path, model_path, variant, ghbuf):
     """`ghbuf no|yes` turns the CUDA engine's per-edge dE/dH rows off or on: the same results either way
     (rounding); the CPU engines accept it and ignore it."""
     _check_single_point(tmp_path, variant, "fp64", model_path, more=f"ghbuf {ghbuf}")
 
 
-@pytest.mark.parametrize("variant", ["plain", "cpu"])
+@_variants("variant", ["plain", "cpu"])
 def test_lammps_runs_an_embedding_model_with_fixed_charge_and_spin(tmp_path, variant):
     """A joint-embedding model with its charge and spin fixed at export (turbomace.embedding.fix_features,
     turbomace-export --total-charge/--total-spin) has no per-atom input, so the pair style takes it."""
@@ -93,14 +107,14 @@ def test_lammps_runs_an_embedding_model_with_fixed_charge_and_spin(tmp_path, var
     check_single_point(tmp_path, variant, "fp64", path)
 
 
-@pytest.mark.parametrize("variant", ["plain", "kk", "cpu"])
+@_variants("variant", ["plain", "kk", "cpu"])
 def test_lammps_attention_model_matches_turbomace(tmp_path, model_path, variant):
     """An attention block reads its sender term (edge_mlp) as well as the conv features at ghosts: both are
     exchanged (two ranks: images on the device and MPI)."""
     _check_single_point(tmp_path, variant, "fp64", model_path, kind="att")
 
 
-@pytest.mark.parametrize("variant", ["plain", "staged", "cpu"])
+@_variants("variant", ["plain", "staged", "cpu"])
 def test_lammps_per_atom_virials_match_mace(tmp_path, variant):
     """compute stress/atom: each edge's symmetrised vec (x) dE/dvec half at its sender and half at its
     receiver, ghosts summed back to their owners, on one and two ranks. Against the engine's own per-atom virials
@@ -243,7 +257,7 @@ def _metal_polar_bounds(path, atoms, tm):
 _TOLS = {"fp64": (1e-10, 1e-9, 1e-6, 1e-9), "fp32": (1e-6, 1e-5, 2.0, 2e-6)}
 
 
-@pytest.mark.parametrize("variant", ["plain", "staged", "cpu", pytest.param("metal", marks=pytest.mark.metal)])
+@_variants("variant", ["plain", "staged", "cpu", "metal"])
 def test_lammps_polar_model_matches_turbomace(tmp_path, variant):
     """A polar model in pair_style turbomace, with the structure's total charge and spin as keywords: energy,
     per-atom energies, forces and pressure equal turbomace.compute on one and two ranks (CUDA), and one, two and four
@@ -334,7 +348,7 @@ _BOUNDARY = {"crystal": "p p p", "slab": "p p f", "molecule": "f f f"}
 
 @pytest.mark.parametrize("field", [None, (0.02, -0.01, 0.03)], ids=["nofield", "field"])
 @pytest.mark.parametrize("kind", ["crystal", "slab", "molecule"])
-@pytest.mark.parametrize("variant", ["plain", "cpu", pytest.param("metal", marks=pytest.mark.metal)])
+@_variants("variant", ["plain", "cpu", "metal"])
 def test_lammps_polar_boxes_and_field_match_turbomace(tmp_path, variant, kind, field):
     """A polar model in pair_style turbomace in a periodic, slab (p p f) and open (f f f) box, with and without
     an `efield` keyword (V/Angstrom), on the CUDA, the CPU and the Metal engine: total and per-atom energies and forces
@@ -397,11 +411,11 @@ run 0
             assert dp < max(tol_p, rel_p * np.abs(p_ref).max()), (n, dp, np.abs(p_ref).max())
 
 
-@pytest.mark.parametrize("case", ["cpu_slab_two_ranks", "slab_two_ranks", "field_two_ranks", "no_per_atom_virials"])
-def test_lammps_polar_refusals(tmp_path, case):
+@_refusals({"cpu_slab_two_ranks": "cpu", "slab_two_ranks": "staged", "field_two_ranks": "staged",
+            "no_per_atom_virials": "cpu"})
+def test_lammps_polar_refusals(tmp_path, variant, case):
     """What stays refused. An open or slab box and a field run on one rank, on the CPU and CUDA alike
     (their sums need every atom on the rank), and a polar model has no per-atom virials."""
-    variant = "cpu" if case in ("cpu_slab_two_ranks", "no_per_atom_virials") else "staged"
     PLUGIN, RUN, extra = lammps_variant(variant)
     kind = "slab" if case in ("slab_two_ranks", "cpu_slab_two_ranks") else "crystal"
     path, order, atoms = _polar_case(tmp_path, kind)
@@ -634,7 +648,7 @@ def _compare_switch(tmp_path, monkeypatch, switch, ranks, script, run, precision
 
 
 @pytest.mark.parametrize("case", ["box", "small_triclinic", "slab"])
-@pytest.mark.parametrize("variant,ranks", [("staged", 1), ("kk_staged", 1), ("staged", 2), ("kk_staged", 2)])
+@_variants("variant,ranks", [("staged", 1), ("kk_staged", 1), ("staged", 2), ("kk_staged", 2)])
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_lammps_cuda_fold_matches_halo_path(tmp_path, monkeypatch, model_path, precision, variant, ranks, case):
     """On one rank the CUDA pair styles fold every ghost onto its owner and run without a halo (TM_LAMMPS_FOLD, the
@@ -659,7 +673,7 @@ def test_lammps_cuda_fold_matches_halo_path(tmp_path, monkeypatch, model_path, p
 
 
 @pytest.mark.parametrize("case", ["box", "small_triclinic", "slab"])
-@pytest.mark.parametrize("variant,ranks", [("staged", 1), ("kk_staged", 1), ("staged", 2), ("kk_staged", 2)])
+@_variants("variant,ranks", [("staged", 1), ("kk_staged", 1), ("staged", 2), ("kk_staged", 2)])
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_lammps_cuda_search_matches_lammps_lists(tmp_path, monkeypatch, model_path, precision, variant, ranks, case):
     """The engine's own neighbour search (TM_LAMMPS_SEARCH=1, the default from 2^21 atoms per rank) against the LAMMPS
@@ -678,7 +692,7 @@ def test_lammps_cuda_search_matches_lammps_lists(tmp_path, monkeypatch, model_pa
     assert abs(edges["1"] - edges["0"]) <= 1e-3 * edges["0"], edges  # (the trajectories differ by rounding)
 
 
-@pytest.mark.parametrize("variant", ["staged", "kk_staged"])
+@_variants("variant", ["staged", "kk_staged"])
 def test_lammps_cuda_search_keeps_exclusions(tmp_path, monkeypatch, model_path, variant):
     """A LAMMPS list that leaves pairs out (neigh_modify exclude) is used even with TM_LAMMPS_SEARCH=1, and the next
     run without exclusions searches: each energy equals the one with TM_LAMMPS_SEARCH=0."""
@@ -710,7 +724,7 @@ run 0
     np.testing.assert_allclose(energies["1"], energies["0"], rtol=0, atol=1e-7)
 
 
-@pytest.mark.parametrize("variant", ["staged", "kk_staged"])
+@_variants("variant", ["staged", "kk_staged"])
 def test_lammps_cuda_ghosts_bring_an_element(tmp_path, monkeypatch, model_path, variant):
     """Two ranks that own different elements (H and C on one, O on the other): each sees an element only on its
     ghosts. Energy and forces equal turbomace.compute, on the default path (not TM_DETERMINISTIC=1)."""
@@ -806,7 +820,7 @@ write_dump all custom f.dump id fx fy fz modify sort id format float %.17g
     assert np.abs(forces["auto"] - forces["base"]).max() <= 1e-10 * max(1.0, np.abs(forces["base"]).max())
 
 
-@pytest.mark.parametrize("variant", ALL)
+@_variants("variant", ALL)
 def test_lammps_md_with_rebuilds_matches_turbomace(tmp_path, model_path, variant):
     """NVE with neighbour-list rebuilds every few steps on two ranks (atoms migrate, the ghosts and the exchanged
     rows, images of own rows and MPI peers, change): the final forces equal turbomace.compute on the final
@@ -889,7 +903,7 @@ def _model_zs(tmp_path, zs, name):
     return path
 
 
-@pytest.mark.parametrize("variant", ALL)
+@_variants("variant", ALL)
 def test_lammps_type_change_without_a_rebuild(tmp_path, model_path, variant):
     """Atom types set between two steps with no neighbour-list rebuild (what fix sgcmc does from post_force) change
     the energy at once: the species are compared on every call, not only at a rebuild. A shrink-wrapped box on one
@@ -940,7 +954,7 @@ run 1 pre no
         assert abs(e - ref) / len(atoms) < 1e-9 * max(1.0, abs(ref) / len(atoms)), (rows, expected)
 
 
-@pytest.mark.parametrize("variant", ["cpu", "staged", "kk_staged"])
+@_variants("variant", ["cpu", "staged", "kk_staged"])
 def test_lammps_requires_units_metal(tmp_path, model_path, variant):
     """Under another unit style the energies would be eV labelled as kcal/mol: the pair style refuses."""
     PLUGIN, RUN, extra = lammps_variant(variant)
@@ -974,7 +988,7 @@ run 0
     return _energy_rows(out)[0][1], _forces_dump(tmp_path, f"{tag}.dump")
 
 @pytest.mark.parametrize("ranks", [1, 2])
-@pytest.mark.parametrize("variant", ["cpu", "staged", "kk"])
+@_variants("variant", ["cpu", "staged", "kk"])
 def test_lammps_hybrid_with_null_types(tmp_path, model_path, variant, ranks):
     """pair_style hybrid: TurboMACE takes types 1 and 2 (H, C) with `pair_coeff * * turbomace H C NULL` and
     Lennard-Jones the O atoms and every pair with one. The O atoms are neither receivers nor senders of the model
@@ -1004,7 +1018,7 @@ pair_coeff * * turbomace H C NULL
     assert np.abs(f - (f_ref + f_lj)).max() < 1e-8 * sf, np.abs(f - (f_ref + f_lj)).max()
 
 
-@pytest.mark.parametrize("variant", ["cpu"])
+@_variants("variant", ["cpu"])
 def test_lammps_null_types_need_hybrid(tmp_path, model_path, variant):
     """Without pair_style hybrid every type needs a model element: LAMMPS refuses the NULL type."""
     PLUGIN, RUN, extra = lammps_variant(variant)
@@ -1052,7 +1066,7 @@ pair_coeff * * turbomace H C O
     assert np.abs(f - f_ref).max() < 1e-8 * max(1.0, np.abs(f_ref).max()), np.abs(f - f_ref).max()
 
 
-@pytest.mark.parametrize("variant", ["cpu", "staged"])
+@_variants("variant", ["cpu", "staged"])
 def test_lammps_model_load_failure_is_reported_by_every_rank(tmp_path, variant):
     """A model file that cannot be read fails alike on every rank: error->all, one `ERROR:` line and a normal exit.
     error->one would be `ERROR on proc N` and an MPI abort (fatal for the library interface, and the other ranks
@@ -1070,7 +1084,7 @@ pair_style turbomace {tmp_path / 'missing.tmace'} precision fp64 {extra}
     assert not any("ERROR on proc" in l for l in errors), errors
 
 
-@pytest.mark.parametrize("variant", ["cpu", "staged", "kk_staged"])
+@_variants("variant", ["cpu", "staged", "kk_staged"])
 def test_lammps_reissued_pair_style_follows_the_new_models_elements(tmp_path, model_path, variant):
     """pair_style again after pair_coeff reloads the model and keeps the coefficients: the species follow each type's
     element in the new model's order (O H C here, not H C O), and an element the new model lacks is an error."""
@@ -1113,7 +1127,7 @@ def _cluster_data(tmp_path, atoms):
     return box
 
 
-@pytest.mark.parametrize("variant,ranks", [("cpu", 4), ("cpu", 2), ("plain", 2), ("staged", 2), ("kk", 2)])
+@_variants("variant,ranks", [("cpu", 4), ("cpu", 2), ("plain", 2), ("staged", 2), ("kk", 2)])
 def test_lammps_ranks_without_atoms(tmp_path, model_path, variant, ranks):
     """Ranks that own no atoms: one with ghosts only (nlocal = 0), and with 4 ranks two with neither atoms nor ghosts
     (N = 0, no edges). The energy and forces equal turbomace.compute of the cluster."""
@@ -1145,7 +1159,7 @@ run 0
     assert np.abs(f - F).max() < 1e-7 * max(1.0, np.abs(F).max())
 
 
-@pytest.mark.parametrize("variant,ranks", [("cpu", 1), ("cpu", 2), ("staged", 1), ("staged", 2), ("kk", 1), ("kk", 2)])
+@_variants("variant,ranks", [("cpu", 1), ("cpu", 2), ("staged", 1), ("staged", 2), ("kk", 1), ("kk", 2)])
 def test_lammps_box_created_without_atoms(tmp_path, model_path, variant, ranks):
     """A first run of a box with no atoms (zero energy), then atoms created in it and a second run: the energy equals
     turbomace.compute."""
@@ -1276,7 +1290,7 @@ def _les_check(tmp_path, out, atoms, ref, what, periodic=True, dump="f.dump", pr
 
 
 @pytest.mark.parametrize("kind", ["crystal", "molecule"])
-@pytest.mark.parametrize("variant", ["plain", "staged", "cpu", pytest.param("metal", marks=pytest.mark.metal)])
+@_variants("variant", ["plain", "staged", "cpu", "metal"])
 def test_lammps_maceles_matches_turbomace(tmp_path, les_path, variant, kind):
     """A MACELES model in pair_style turbomace: total and per-atom energies, forces and the periodic pressure
     equal turbomace.compute in a periodic (p p p) and an open (f f f) box. The periodic box also runs on several ranks
@@ -1306,12 +1320,12 @@ def test_lammps_maceles_matches_turbomace(tmp_path, les_path, variant, kind):
         _les_check(tmp_path, out, scaled, tm.compute(scaled), (variant, "scaled"), True, dump="f2.dump", precision=prec)
 
 
-@pytest.mark.parametrize("case", ["kk", "charge", "slab", "cpu_open_two_ranks", "open_two_ranks", "no_per_atom_virials"])
-def test_lammps_maceles_refusals(tmp_path, les_path, case):
+@_refusals({"kk": "kk", "charge": "staged", "slab": "staged", "cpu_open_two_ranks": "cpu",
+            "open_two_ranks": "staged", "no_per_atom_virials": "cpu"})
+def test_lammps_maceles_refusals(tmp_path, les_path, variant, case):
     """What a MACELES model refuses in LAMMPS, by name: turbomace/kk (KOKKOS), the polar keywords (charge,
     spin, efield), slab boxes (as turbomace.compute), open boxes on more than one rank (CUDA and the CPU), and
     per-atom virials (the k-space strain terms belong to no atom)."""
-    variant = {"kk": "kk", "cpu_open_two_ranks": "cpu", "no_per_atom_virials": "cpu"}.get(case, "staged")
     PLUGIN, RUN, extra = lammps_variant(variant)
     kind = {"slab": "slab", "open_two_ranks": "molecule", "cpu_open_two_ranks": "molecule"}.get(case, "crystal")
     order, atoms = _les_case(tmp_path, kind)
@@ -1381,7 +1395,7 @@ run 40
 
 
 @pytest.mark.parametrize("ranks", [1, 2])
-@pytest.mark.parametrize("variant", ["cpu", "staged", "plain", "kk"])
+@_variants("variant", ["cpu", "staged", "plain", "kk"])
 def test_lammps_timing_compute(tmp_path, model_path, variant, ranks):
     """compute turbomace/timing reports the time per pair call by stage, the slowest rank's breakdown adding up
     to its total, the calls since the last evaluation, no exchange on one rank and some on two, no host-device copies
