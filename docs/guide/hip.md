@@ -51,7 +51,10 @@ system, eV/Å and eV/Å³ respectively. Each `scaled` error divides that
 absolute discrepancy by the larger of one and the largest absolute CPU
 component. All three must be at most 1e-9. `radial_bytes` gives each
 engine’s radial methods and storage. Grid sizes can differ even when
-both engines use double coefficients.
+both engines use double coefficients. Compare the `cpu_reference`
+module name and SHA-256 across runs. The validator checks that exact
+and spline used the same CPU binary. `compile_features` is null with
+older extensions that cannot report their vector features.
 
 For [the MI210 stress regression](https://github.com/SMTG-Bham/TurboMACE/issues/456),
 compare the `nonlinear` rows in `exact` and `spline`. Keep the whole

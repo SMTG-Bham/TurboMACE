@@ -467,11 +467,13 @@ def test_all_variants_against_cpu_and_oracle(hip_native, variant_cases, precisio
     # Imports stay after the HIP fixture so CPU-only discovery needs neither
     # mace-torch nor a numerical stand-in for the native AMD implementation.
     from support.helpers import assert_spline_tables_used, gpu_spline_table, load_spline_for_accuracy
-    from support.hip_accuracy import compare_fp64
+    from support.hip_accuracy import compare_fp64, cpu_reference
     from support.model_cases import VARIANTS, check, engine_on_oracle_graph
     from support.tolerances import FP32_CONTRACT
     from turbomace import load
 
+    if precision == "fp64":
+        record_testsuite_property(f"turbomace.hip.cpu_reference.{radial}", json.dumps(cpu_reference()))
     if precision == "fp64" and radial == "exact":
         expected = [(name, head) for name, spec in VARIANTS.items() for head in (spec.get("heads") or [None])]
         record_testsuite_property("turbomace.hip.fp64.cases", json.dumps(expected))

@@ -74,6 +74,8 @@ def write_test_results(path, last="passed", *, dispersion=False):
     cases = [("nonlinear", None), ("test", "a"), ("test", "b")]
     ET.SubElement(props, "property", name="turbomace.hip.fp64.cases", value=json.dumps(cases))
     for radial in ("exact", "spline"):
+        cpu = dict(isa="base", file="_core.so", sha256="7" * 64, compile_features=[])
+        ET.SubElement(props, "property", name=f"turbomace.hip.cpu_reference.{radial}", value=json.dumps(cpu))
         for variant, head in cases:
             tables = ({"cpu": {"radial 4 exact": 0}, "hip": {"radial 4 exact": 0}} if radial == "exact" else
                       {"cpu": {"radial 4 cubic": 128}, "hip": {"radial 4 cubic": 256}})
@@ -423,6 +425,8 @@ def test_fp64_comparisons_survive_junit_and_must_pass(tmp_path, change):
     assert result["exit_code"] == int(change != "pass")
     assert ("report_error" in result) == (change != "pass")
     if change == "pass":
+        assert result["cpu_reference"]["isa"] == "base"
+        assert result["cpu_reference"]["sha256"] == "7" * 64
         for rows in result["fp64_comparisons"].values():
             assert [row["head"] for row in rows] == [None, "a", "b"]
     if change == "stress":
@@ -453,3 +457,25 @@ def test_inconsistent_fp64_evidence_cannot_qualify(tmp_path, replacement):
     tree.write(path)
     result = qualification_results(path, 0)
     assert result["exit_code"] == 1 and "report_error" in result
+
+
+@pytest.mark.parametrize("change", ["missing", "different", "duplicate", "short_hash"])
+def test_same_cpu_reference_is_required_in_both_modes(tmp_path, change):
+    path = tmp_path / "report.xml"
+    write_test_results(path)
+    tree = ET.parse(path)
+    props = tree.getroot().find("properties")
+    exact, spline = [p for p in props if p.get("name").startswith("turbomace.hip.cpu_reference.")]
+    if change == "missing":
+        props.remove(exact)
+    elif change == "duplicate":
+        ET.SubElement(props, "property", **spline.attrib)
+    else:
+        for item in ([spline] if change == "different" else [exact, spline]):
+            value = json.loads(item.get("value"))
+            value["sha256"] = "e" * (64 if change == "different" else 8)
+            item.set("value", json.dumps(value))
+    tree.write(path)
+    result = qualification_results(path, 0)
+    assert result["exit_code"] == 1 and "CPU reference" in result["report_error"]
+    assert len(result["fp64_comparisons"]["spline"]) == 3

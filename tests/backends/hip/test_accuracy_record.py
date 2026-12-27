@@ -58,3 +58,17 @@ def test_broadcasting_cannot_hide_missing_force_rows():
     data["forces"] = data["forces"][:1]
     with pytest.raises(AssertionError, match="forces"):
         _compare(data, [])
+
+
+def test_cpu_provenance_matches_the_actual_module():
+    import hashlib
+    from pathlib import Path
+
+    from support.hip_accuracy import cpu_reference
+    from turbomace import _isa
+
+    image = Path(_isa.cpu.__file__)
+    reference = cpu_reference()
+    assert (reference["isa"], reference["file"]) == (_isa.name, image.name)
+    assert reference["sha256"] == hashlib.sha256(image.read_bytes()).hexdigest()
+    assert reference["compile_features"] == getattr(_isa.cpu, "cpu_compile_features", None)

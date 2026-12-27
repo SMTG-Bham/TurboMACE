@@ -1,11 +1,22 @@
 """Record the existing HIP versus CPU fp64 checks on a shared graph in pytest's JUnit output."""
 
+import hashlib
 import json
 import math
+from pathlib import Path
 
 import numpy as np
 
 LIMIT = 1e-9
+
+
+def cpu_reference():
+    """Describe the CPU code loaded by the pytest worker, including any ISA fallback."""
+    from turbomace import _isa
+
+    image = Path(_isa.cpu.__file__)
+    return dict(isa=_isa.name, file=image.name, sha256=hashlib.sha256(image.read_bytes()).hexdigest(),
+                compile_features=getattr(_isa.cpu, "cpu_compile_features", None))
 
 
 def compare_fp64(actual, reference, *, radial, variant, head, tables, record):

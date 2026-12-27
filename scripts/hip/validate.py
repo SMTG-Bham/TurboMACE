@@ -12,6 +12,7 @@ import math
 import os
 from pathlib import Path
 import platform
+import re
 import subprocess
 import sys
 from xml.etree import ElementTree
@@ -71,6 +72,23 @@ def suite_cases(suites):
     if "torchsim" in suites:
         include("torchsim", "torchsim_on_amd", precisions)
     return cases
+
+
+def cpu_reference(report):
+    """Both fp64 tests must have used the same CPU binary, including when a forced ISA fell back."""
+    references = []
+    for mode in ("exact", "spline"):
+        name = f"turbomace.hip.cpu_reference.{mode}"
+        entries = report.findall(f".//property[@name='{name}']")
+        if len(entries) != 1:
+            raise ValueError(f"expected one CPU reference for {mode}")
+        references.append(json.loads(entries[0].get("value", "")))
+    cpu, other = references
+    if cpu != other:
+        raise ValueError("different CPU references for exact and spline comparisons")
+    if (not cpu["file"] or not cpu["isa"] or not re.fullmatch("[0-9a-f]{64}", cpu["sha256"])):
+        raise ValueError("incomplete CPU reference")
+    return cpu
 
 
 def radial_ids(tables, mode):
@@ -181,6 +199,7 @@ def qualification_results(path: Path, pytest_status: int, *, polar=False, disper
     result = {"counts": counts, "required_cases": required, "skipped_cases": skips}
     try:
         result["fp64_comparisons"], comparisons_ok = fp64_results(report)
+        result["cpu_reference"] = cpu_reference(report)
         if not comparisons_ok:
             result["report_error"] = "Incomplete, inconsistent or out-of-tolerance fp64 comparisons"
     except (KeyError, TypeError, ValueError, OverflowError) as exc:
