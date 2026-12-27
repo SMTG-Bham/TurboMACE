@@ -21,7 +21,9 @@
 - L-BFGS line searches on CPU and distributed ranks skip the two loops
   when the entire batch keeps its current lines. Preconditioned L-BFGS
   also skips unused graph solves on probes and ordinary Armijo retries.
-  Each trial still evaluates energy and forces (#1249).
+  In a mixed batch only systems needing a new direction determine the
+  conjugate gradient iteration count. Each trial still evaluates energy
+  and forces (#1249, #1250).
 
 - Compare cubic-only and automatic interpolation at the default CUDA budget
   using the original alloy fixtures on the same device. Linux CUDA workers

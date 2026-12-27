@@ -255,6 +255,52 @@ def test_armijo_retries_reuse_the_direction(solver, monkeypatch):
     assert st["e0"].tolist() == [-1., 2.]
 
 
+@pytest.mark.parametrize("retry", [True, False])
+def test_discarded_direction_does_not_extend_batched_cg(retry, monkeypatch):
+    """The long system either backtracks or finishes. Only the vacancy needs a direction."""
+    import warnings
+
+    from turbomace import TurboMACEWarning
+    from turbomace.relax.precon import _CG_CHECK
+
+    class EagerArmijo(PreconLBFGS):
+        pass
+
+    ctx, lay = ctx_of([vacancy(), long_cell()])
+    x = ctx.positions
+    f = torch.randn(x.shape, generator=torch.Generator().manual_seed(19))
+    opt, ref = (cls(precon=Exp(solver="cg", mu=1.0), memory=3) for cls in (PreconLBFGS, EagerArmijo))
+    st, eager = (alg.new_state(len(x), 2, lay.max_rows, x) for alg in (opt, ref))
+    live = torch.ones(2, dtype=torch.bool)
+    dx = opt.step(st, lay, x, f, live, ctx=ctx)
+    torch.testing.assert_close(dx, ref.step(eager, lay, x, f, live, ctx=ctx), rtol=0, atol=0)
+    ctx.positions = x + dx
+    ctx.energy = x.new_tensor([-1e4, 1e4])
+    live[1] = retry
+    calls = []
+    lap = Exp._lap
+
+    def counted(pre, graph, u, stab):
+        if stab:  # exclude the common probe bookkeeping
+            calls.append(1)
+        return lap(pre, graph, u, stab)
+
+    monkeypatch.setattr(Exp, "_lap", counted)
+    args = (lay, ctx.positions, f - 2 * dx, live)
+    # The vacancy passes at the first check. A discarded system must not trigger a warning.
+    opt.precon.max_iter = _CG_CHECK
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", TurboMACEWarning)
+        got = opt.step(st, *args, ctx=ctx)
+    needed = len(calls)
+    calls.clear()
+    want = ref.step(eager, *args, ctx=ctx)
+    assert 0 < needed < len(calls)
+    torch.testing.assert_close(got, want, rtol=0, atol=0)
+    for key in opt.tags:
+        torch.testing.assert_close(st[key], eager[key], rtol=0, atol=0, equal_nan=True)
+
+
 def test_mu_probe_matches_eq14():
     """The first step is the test displacement of eq. 15; mu then follows eq. 14 (checked with ASE forces)."""
     a = vacancy((3, 2, 2), rattle=0.05)

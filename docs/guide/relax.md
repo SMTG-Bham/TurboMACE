@@ -133,6 +133,8 @@ Import optimisers from `turbomace.relax` and pass an instance as `optimizer`. Ea
 On CPU and distributed runs, `LBFGSLineSearch` skips the two loops when no system needs a new direction.
 On a single accelerator it keeps the batched calculation to avoid a host wait.
 `PreconLBFGS` with `Exp` skips the graph solve if every live system is probing or retrying its current line.
+In a mixed batch only the systems needing new directions determine the number of conjugate gradient iterations.
+The graph operations still cover the whole batch.
 Tiny steps can still trigger a fresh direction. Every trial evaluates energy and forces and counts towards the step limit.
 
 RFO and trust-region relaxation automatically store the Hessian in the update basis for large CUDA batches with float64 optimiser state. The rule uses the initial batch shape. With S systems and R padded rows per system (largest atom count plus three rows when relaxing the cell), it requires R of at least 512 and S × (3R)² × 8 of at least 144 MiB. For example, eight fixed-cell structures with 512 atoms each qualify. Refills and saved states preserve the existing representation unless dense fallback is needed. This rule concerns the optimiser tensors, independently of the model feature precision.

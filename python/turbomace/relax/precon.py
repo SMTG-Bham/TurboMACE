@@ -45,8 +45,9 @@ as a :class:`~turbomace.relax.optimizers.StepContext` (``uses_context = True``).
 Solvers: ``"direct"`` factorises ``P`` once per rebuild on the host (``scipy.sparse.linalg.splu``) and solves with
 it every step; ``"cg"`` runs Jacobi-preconditioned conjugate gradients on the device, batched over systems,
 with a host check every 25 iterations. ``"auto"`` picks ``"direct"`` on the CPU and ``"cg"`` on other devices.
-Host reads per step: the rebuild test (one value), and for :class:`PreconLBFGS` the descent test of the new
-direction (one value); a rebuild adds a few more (the unknown ``r_nn``, the graph cutoff). The direct solver also
+Host reads per step include the rebuild test (one value). Standard :class:`PreconLBFGS` with :class:`Exp` reads
+one value to decide whether any system needs a direction and one to check descent when it computes one.
+A rebuild adds a few more (the unknown ``r_nn``, the graph cutoff). The direct solver also
 copies its right-hand side to the host and back for every solve, and the CG solver reads one value every 25
 iterations. A CG solve that reaches ``max_iter`` before ``tol`` warns (:class:`~turbomace.TurboMACEWarning`) and
 returns its last iterate.
@@ -288,13 +289,13 @@ class Exp(Preconditioner):
             out = torch.cat([out, u[n:] * lay.rows(st["p_muc"])[n:]])
         return out
 
+    def _uses_cg(self, device):
+        return self.solver == "cg" or (self.solver == "auto" and device.type != "cpu")
+
     def solve(self, st, lay, ctx, q):
         """``P^-1 q`` on all rows."""
         g, n = st["_graph"], ctx.n_atoms
-        solver = self.solver
-        if solver == "auto":
-            solver = "direct" if q.device.type == "cpu" else "cg"
-        y = self._direct(g, q[:n], ctx.system) if solver == "direct" else self._cg(g, q[:n], ctx)
+        y = self._cg(g, q[:n], ctx) if self._uses_cg(q.device) else self._direct(g, q[:n], ctx.system)
         out = y / st["p_mu"][ctx.system].unsqueeze(-1)
         if q.shape[0] > n:
             out = torch.cat([out, q[n:] / lay.rows(st["p_muc"])[n:]])
@@ -547,7 +548,8 @@ class PreconLBFGS(_Precon):
         # Ordinary retries keep the line. The probe and graph bookkeeping in begin still run.
         at_x = act & (~started | ok | giveup)
         new_dir = at_x | reset
-        if type(self) is PreconLBFGS and type(self.precon) is Exp and not bool(new_dir.any()):
+        builtin = type(self) is PreconLBFGS and type(self.precon) is Exp
+        if builtin and not bool(new_dir.any()):
             st["alpha"] = torch.where(back, a_new, a)
             return self._trial(st, lay, x, act, probing, dr_probe)
         # the pair of an accepted step
@@ -569,6 +571,11 @@ class PreconLBFGS(_Precon):
         rx = lay.rows(at_x)
         xb, gb = torch.where(rx, x, st["x0"]), torch.where(rx, g, st["g0"])
         eb = torch.where(at_x, e, st["e0"])
+        rn = lay.rows(new_dir)
+        if builtin and lay.n_sys > 1 and self.precon._uses_cg(gb.device):
+            # A discarded direction must not keep the entire batch iterating. A zero gradient
+            # stays zero through the first loop and already meets the per-system CG tolerance.
+            gb = torch.where(rn, gb, 0.0)
         d = self._direction(st, lay, ctx, gb)
         slope = lay.sdot(gb, d)
         uphill = new_dir & ~(slope < 0)
@@ -578,7 +585,6 @@ class PreconLBFGS(_Precon):
             slope = lay.sdot(gb, d)
         longest = lay.smax(torch.linalg.vector_norm(lay._measure(d), dim=-1))
         a0 = torch.clamp(self.maxstep / longest.clamp_min(1e-300), max=1.0)
-        rn = lay.rows(new_dir)
         st["x0"] = torch.where(rn, xb, st["x0"])
         st["g0"] = torch.where(rn, gb, st["g0"])
         st["p"] = torch.where(rn, d, st["p"])
