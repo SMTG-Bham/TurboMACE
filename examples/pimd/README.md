@@ -77,4 +77,12 @@ Each invocation prepares the same relaxed starting well. Keep the model,
 device, seed and other ring settings fixed between jobs. The lengths
 above illustrate how to resume a run. Check convergence independently.
 
+For liquid examples that construct a water box, the initial oxygen sites are
+at least 2.6 Å apart at 1 g/cm³. If a partial placement leaves too little room,
+the generator retries with the same seeded random stream, up to 16 packings.
+A restart can change a rare starting geometry that previously took more than
+the allowed number of proposals. Save your prepared coordinates for exact
+comparisons. The generator reports an error if placement or equilibration
+fails.
+
 The umbrella example needs PLUMED 2.10.2 (`build_tools/install_plumed.sh`).

@@ -19,6 +19,13 @@
 
 namespace turbomace {
 
+// Same classification as _zero_projection._fp32_live. The tie at half
+// the minimum fp32 subnormal rounds to signed zero. A cast or comparison
+// in fp32 can instead flush the entire subnormal range on the host.
+constexpr bool nonzero_in_fp32(double x) {
+  return !(x >= -0x1p-150 && x <= 0x1p-150);
+}
+
 // Scans p for values subnormal in T. Returns true when some were found and TM_FLUSH_SUBNORMAL is on (the default):
 // q is then a copy of p with them set to zero, to be built instead of p. Otherwise returns false and `kept` is the
 // number of values that stay subnormal in T once cast (fp32: those the cast does not already make zero).

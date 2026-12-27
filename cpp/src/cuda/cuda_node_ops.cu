@@ -2436,7 +2436,7 @@ struct CLinear : COp {
       if (!p) continue;
       for (int j = 0; j < 128; ++j)
         for (int i = 0; i < 128 && !active[j]; ++i)
-          active[j] = fp(W_h[p][i * 128 + j]) != 0;
+          active[j] = nonzero_in_fp32(W_h[p][i * 128 + j]);
     }
     if (std::count(active, active + 128, true) > 40) return;
     for (bool keep : {true, false})
@@ -2452,7 +2452,7 @@ struct CLinear : COp {
       if (b)
         for (int row = 0; row < 128; ++row)
           for (int col = 40; col < 128; ++col)
-            if (fp(W_h[b][128 * row + col]) != 0) return false;
+            if (nonzero_in_fp32(W_h[b][128 * row + col])) return false;
     }
     return true;
   }

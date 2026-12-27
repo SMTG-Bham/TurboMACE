@@ -8,9 +8,11 @@
 namespace {
 std::map<hipStream_t, std::vector<std::function<void()>>> queued;
 std::vector<hipStream_t> synchronized;
+int fail_copy_in = 0;
 }
 hipError_t hipStreamSynchronize(hipStream_t stream) {
   assert(!stream || stream->device == hip_test::current_device);
+  if (auto result = hip_test::maybe_fail("hipStreamSynchronize"); result != hipSuccess) return result;
   synchronized.push_back(stream);
   auto work = std::move(queued[stream]);
   queued[stream].clear();
@@ -18,6 +20,10 @@ hipError_t hipStreamSynchronize(hipStream_t stream) {
   return hipSuccess;
 }
 hipError_t hipMemcpyAsync(void* dst, const void* src, size_t bytes, hipMemcpyKind, hipStream_t stream) {
+  if (fail_copy_in && !--fail_copy_in) {
+    hip_test::inject("hipStreamSynchronize");
+    return hipErrorOutOfMemory;
+  }
   queued[stream].push_back([=] { std::memcpy(dst, src, bytes); });
   return hipSuccess;
 }
@@ -51,13 +57,18 @@ struct ResidentNative {
     assert_drained();
     assert(owned == 2 && total == 4 && synchronized.back() == reinterpret_cast<hipStream_t>(user));
     exchange = std::move(cb);
-    if (reject_setup) throw std::runtime_error("halo setup");
+    if (reject_setup) {
+      queued[reinterpret_cast<hipStream_t>(user)].push_back([] {});
+      hip_test::inject("hipStreamSynchronize");
+      throw std::runtime_error("halo setup");
+    }
   }
   void clear_halo() { assert_drained(); exchange = {}; }
   std::map<std::string, int64_t> memory_report() const { return {}; }
   template <class... Args> void set_system_inputs(Args...) { assert(false); }
   int calls = 0, preparations = 0;
   int allocation_failures = 0;
+  bool fail_after_enqueue = false;
   int64_t version = -1;
   hipStream_t stream = nullptr;
   int64_t narrow = 0;
@@ -128,6 +139,11 @@ struct ResidentNative {
       if (virial) for (int64_t i = 0; i < 9 * S; ++i) reinterpret_cast<double*>(vi)[i] = 8;
       if (ne) for (int64_t i = 0; i < N; ++i) reinterpret_cast<double*>(ne)[i] = 9;
     });
+    if (fail_after_enqueue) {
+      fail_after_enqueue = false;
+      hip_test::inject("hipStreamSynchronize");
+      throw turbomace::hip_detail::OutOfMemory("failed after partial submission");
+    }
   }
 };
 
@@ -189,12 +205,17 @@ void test_halo() {
   received.p[0] = 1;
   invalid([&]{ install(); });  // a receive overwrites an owned row
   received.p[0] = 3;
+  // When the second download and then cleanup fail, the first download
+  // must finish before the stack-owned send index vector is destroyed.
+  fail_copy_in = 2;
+  try { install(); assert(false); } catch (const OutOfMemory&) {}
+  assert(queued[second.handle].empty() && !e.native->exchange && hipGetLastError() == hipSuccess);
   sent.p[1] = 2;
   invalid([&]{ install(); });  // a ghost cannot be an owner
   queued[second.handle].push_back([&]{ sent.p[1] = 0; });  // validated on the supplied stream
   e.native->reject_setup = true;
   try { install(); assert(false); } catch (const std::runtime_error&) {}
-  assert(!e.native->exchange);
+  assert(!e.native->exchange && !e.halo.active() && hipGetLastError() == hipSuccess);
   e.native->reject_setup = false;
   install();
   assert(e.memory_report().at("halo_buffer_bytes") == int64_t(4 * sizeof(Feature)));
@@ -403,6 +424,45 @@ int main() {
     }
     assert(queued[first.handle].empty() && queued[second.handle].empty());
     assert(hip_test::events.empty());
+    {
+      Engine e(5, 1, 1, 4.0, 0);
+      // Both the native call and the first attempt to drain its queued work fail.
+      // Synchronising only the event from the previous success would miss second.
+      call(e, first.handle);
+      e.native->fail_after_enqueue = true;
+      try { call(e, second.handle); assert(false); } catch (const RuntimeError&) {}
+      assert(!queued[second.handle].empty() && e.graph_kind == 0);
+      e.synchronize();
+      assert(queued[second.handle].empty() && synchronized.back() == second.handle);
+      assert(!e.resident.pending && hipGetLastError() == hipSuccess);
+    }
+    {
+      Engine e(5, 1, 1, 4.0, 0);
+      e.native->fail_after_enqueue = true;
+      try { call(e, nullptr); assert(false); } catch (const RuntimeError&) {}
+      assert(e.resident.unrecorded && !queued[nullptr].empty());
+      hip_test::inject("hipStreamSynchronize");
+      try { e.release_workspace(); assert(false); } catch (const RuntimeError&) {}
+      assert(e.resident.pending && !queued[nullptr].empty());
+      call(e, second.handle);  // wait must finish the unrecorded default-stream work first
+      assert(queued[nullptr].empty() && !e.resident.unrecorded);
+      assert(!queued[second.handle].empty());
+    }
+    {
+      Engine e(5, 1, 1, 4.0, 0);
+      call(e, second.handle);
+      hip_test::inject("hipStreamSynchronize");
+      hip_test::current_device = 1;  // even the error path must select the owner
+    }
+    assert(hip_test::current_device == 1);
+    assert(queued[second.handle].empty() && hip_test::events.empty());
+    hip_test::current_device = 0;
+    {
+      ResidentState state(0);
+      hip_test::inject("hipStreamSynchronize", hipErrorIllegalAddress);
+      try { state.drain_before_release(first.handle); assert(false); } catch (const ContextLost&) {}
+      assert(state.pending && state.unrecorded);  // never retry and mask context loss
+    }
     {
       Engine e(5, 1, 1, 4.0, 0);
       // Null stream is the owning device's default stream, not a null work queue.

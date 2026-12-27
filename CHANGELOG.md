@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Compare the current SM100 NVT schedule with explicit 0.64 Å and 1 Å
+  choices in `bench.md_schedule`. Record the actual skin and check both
+  trajectory pairs in every round (#1025).
+
 - Compare cubic-only and automatic interpolation at the default CUDA budget
   using the original alloy fixtures on the same device. Linux CUDA workers
   now record host load and pinning (#970).
@@ -25,6 +29,10 @@
   verify the requested path before comparing timings (#227, #241).
   Collect Linux host affinity and CPU load on HIP runs so the documented
   `--require-controlled` gate can evaluate the host conditions (#203).
+
+- Retain the latest HIP stream after a partial submission fails to drain.
+  Retry transient cleanup failures before releasing host arrays, halo rows
+  and completion events (#201).
 
 - Isolate HIP allocation-pressure qualification in a child process. Record
   aborted workers and uncertain cleanup. Require engine lifetime checks
@@ -214,6 +222,10 @@
 
 - `harmonic_replica_force` uses a reference Hessian to reduce single-bead force noise in coupled vibrational modes (#534).
 
+- Compare centroid and single-bead label noise over independent Trotter
+  snapshots with `turbomace bench conditional-force`. Use separate chains for
+  fitting and measuring, with an optional repeat at fixed targets (#534).
+
 - `pimd.coarse_graining.conditional_paths` samples paths at a fixed centroid or bead to measure mean-force noise on molecules (#534).
 
 - Allow `GraphedStep` and `GraphedSteps` to record both passes of `OneShift`, sharing the scale and outlier count across shapes (#1073).
@@ -304,6 +316,10 @@
   coordinates and uses one fitted cell for all rotations. This keeps the projector and its
   count of free coordinates consistent near the symmetry tolerance (#1078).
 
+- Align water sweep energies and TI estimates with saved trajectory frames.
+  Compare Eco sampling costs from independent starting boxes with paired
+  uncertainty, reference, drift and timing checks (#373).
+
 - With `reweight="ti"`, `PIMDResult.mean("energy")` now uses the same centroid-virial correction as
   `kinetic_cv`. The PIMD guide gives starting bead counts and a reweighting check (#1093).
 
@@ -364,6 +380,9 @@
   passes instead of a graph through the forces. On four CPU cores it was 1.0 to 1.4 times as fast and kept 32 to 46%
   less memory. Its random error averages out over the steps. `turbomace bench training-changing --ways projected
   one-shift` compares it with exact gradients on a GPU (#1073).
+
+- Bound the search for oxygen positions in the PIMD water examples.
+  Retry blocked configurations and report incomplete equilibration (#1173).
 
 - Compare PILE and PIGLET timesteps within each thermostat fit using `python -m bench.pimd water`.
   Save completed cases and matched water-box observations, including a separate molecular motion check
@@ -951,6 +970,10 @@
 
 - Pack eligible CUDA fp32 cubic spline tables after grid validation when
   MP-0 medium's active angular coefficients exceed L2 cache capacity.
+
+- Make CUDA fp32 and mixed projection pruning and channel selection
+  independent of host denormal flushing. Keep both signs of the smallest
+  representable fp32 weight in the eligibility check (#1024).
 
 - Skip unused trailing radial columns and their distance derivatives in
   CUDA fp32 exact mode after zero angular projections are removed. Existing

@@ -127,6 +127,11 @@ with `TM_CONV_BASIS_J=1`, including partial tiles, inactive edges and
 multiple species. Use `TM_CONV_ORDER=1` to disable automatic density
 location sharing when checking that optimisation.
 
+The [SM100 compiler comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/sm100-basis-registers-2026-12-26.md)
+reports different spills for single and grouped fp32 basis kernels
+across CUDA 13 releases. Check the exact compiler version, view and
+term count before attributing a performance change to the model.
+
 The B200 mixed 64-row linear tile retains the same 32-channel summation
 chunks. The ordered mixed forward kernel can use fp32 spline coefficients
 in place of compact rows. Check energies, forces and strain derivatives
@@ -136,9 +141,16 @@ structures with partial warps and inactive skin edges.
 
 ## CUDA projections with zero weights
 
-In eligible fp32 and mixed models, the Python loader checks angular weights
-after conversion to float32. A single nonzero value, including a surviving
-subnormal, keeps the full projection. The reduced convolution retains
+In eligible fp32 and mixed models, the Python loader checks which angular
+weights would round to zero in float32. The exact midpoint at `2^-150` in
+magnitude rounds to zero. The next larger float64 magnitude keeps the full
+projection. The test reads stored float32 bits and compares float64
+magnitudes directly so host denormal flushing cannot change the decision.
+The engine's `TM_FLUSH_SUBNORMAL` setting still governs parameter handling.
+This check makes no guarantee about arithmetic on subnormal values.
+
+See the [eight-export CPU screen](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/angular-projections-2026-12-26.md).
+The reduced convolution retains
 the original scalar paths and radial offsets. Different kernel choices
 can change the summation order, so compare forces, stress and energy per
 atom within tolerance. The fp64 loader uses the original weights.
@@ -165,8 +177,8 @@ uses exact arithmetic. Adding in fp32 before projection and changing
 the virial reduction order can affect rounding. Deterministic mode
 keeps the separate projections.
 
-With `TM_PACK_ANGULAR=1`, the eligibility test uses exact zeros after casting
-to float32. Reordering channels can change rounding. A 192-frame B200
+With `TM_PACK_ANGULAR=1`, the eligibility test uses the same rounding
+boundary. Reordering channels can change rounding. A 192-frame B200
 check including strain found a peak force-component difference of
 6.43 × 10⁻⁶ eV/Å from ordinary fp32. With the additional sparse contraction,
 a second check against full TurboMACE fp64 measured peak differences of

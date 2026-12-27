@@ -78,6 +78,35 @@ This leaves the target unchanged even with an approximate Hessian. Check the
 variance on independent paths, especially for molecules that rotate relative
 to a fixed reference.
 
+## Measure label noise across geometries
+
+Start from a multi-frame ASE file of independent, unconstrained structures
+at the temperature and density of interest. Check that the equilibration is
+long enough for the slow coordinates in your system.
+
+```bash
+turbomace bench conditional-force --model water.tmace --starts starts.xyz \
+  --beads 8 --temperature 600 --walkers 4 --fit-walkers 2 \
+  --equilibration 1024 --steps 600 --discard 200 \
+  --centroid-refresh 0.24 --bead-refresh 0.16 --output conditional.json
+```
+
+Each frame starts an independent Trotter trajectory. The command uses its
+last centroid and first bead as separate conditioning coordinates. Read
+`centroid` as the noise of the centroid force. For labels of bead zero,
+compare `bead`, `fitted` and `harmonic` with `average` on the same held-out
+paths. Fitting uses separate chains. The harmonic weights use a dense
+finite-difference Hessian at the fixed bead, once per target.
+
+Check `complete` and look at each chain's acceptance and number of moves.
+`pair_sem` uses disjoint walker pairs within one target. `target_sem` uses
+the spread across independent starting frames. Repeating the run with a
+different `--sampling-seed` and a new output file varies the conditional
+chains at the same targets. Count each target only once in that comparison.
+Increase the burn-in and chain lengths to test convergence. The
+[small water example](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/conditional-force-2026-12-26.md)
+includes a paired check of the mean forces.
+
 ## Fit and compare the spectrum
 
 Fit the force residual with mace-torch, export the resulting checkpoint and evaluate it with the original potential. This example uses a small model for elemental water.

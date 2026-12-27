@@ -157,7 +157,7 @@ the selector flags below.
 | `gaudi` | `gaudi/ef_steps.py` (Gaudi2 card) | `--ab`: `gaudi/ab.py`; `--kernels`: `gaudi/kernel_times.py`; `--timeline`: `gaudi/host_timeline.py`; `--bundles`: `gaudi/bundles.py` |
 | `cuda-sender` | `cuda_sender.py` | `--model MODEL.tmace --output OUT.json` on one CUDA device with NVML or `nvidia-smi` |
 | [`cuda-spline-tables`](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-spline-tables-970.md) | `cuda_spline_tables.py` | `select`, `grow`, `host`, `layout` or `grid`, then `MODEL.tmace --sets 8 12 30 --precision fp32 fp64 --output OUT.json`. One process per case, run twice (the first can compile kernels). Needs an unshared GPU. NVML or `nvidia-smi` samples CUDA device zero by GPU UUID. |
-| studies | `qtb-anharmonic`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`, `mean-force-variance`), `md-thermostat`, `plumed-metad-grid`, `plumed-walkers`, `plumed-md`, `surrogate-swap`, `readout-ridge`, `readout-stability`, `readout-sweeps`, `readout-stream`, `training-changing`, `centred-energy`, `training-graph-buckets`, `phonon-bloch`, `materials-transfer`, `hybrid-muon`, `native-sampling` (`--deposition`: `sampling_deposition.py`), `sampling-statistics`, `shared-walkers` | |
+| studies | `qtb-anharmonic`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`), `conditional-force`, `mean-force-variance`, `md-thermostat`, `plumed-metad-grid`, `plumed-walkers`, `plumed-md`, `surrogate-swap`, `readout-ridge`, `readout-stability`, `readout-sweeps`, `readout-stream`, `training-changing`, `centred-energy`, `training-graph-buckets`, `phonon-bloch`, `materials-transfer`, `hybrid-muon`, `native-sampling` (`--deposition`: `sampling_deposition.py`), `sampling-statistics`, `shared-walkers` | |
 | tools | `report` (`report.py`), `stats` (`repeat_stats.py`), `piglet-xml` (`piglet_xml.py`), `gaudi-fixtures` (`gaudi_fixtures.py`), `op-inventory` (`op_inventory.py`), `split-radial` (`split_radial.py`) | |
 
 Every name except `engine` needs this source checkout. The command runs the `bench/` of the checkout the installed
@@ -563,9 +563,42 @@ driver cache disabled; see [first MD](https://github.com/SMTG-Bham/TurboMACE/blo
 neighbour list with `skin=0` under larger random-walk and jitter steps; see
 [larger displacements](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-auto-list-displacement-1025.md).
 
-`turbomace bench md-schedule` forces the SM100 fixed-cell schedule for
-[other thermostats and timesteps](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-md-schedule-1025.md), NVE
-included, with one warmed driver per arm.
+### Fixed-cell MD scheduling on SM100
+
+The default `turbomace bench md-schedule` comparison opens the eligibility
+checks for [other thermostats and timesteps](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-md-schedule-1025.md),
+including NVE, against tuning disabled. The usual precision and packed-row
+rules still apply. In particular `forced` cannot establish that a small
+fp32 alloy ran with a 0.64 Å skin.
+
+For the [MPA-0 timing outliers](https://github.com/SMTG-Bham/TurboMACE/issues/1025#issuecomment-7886185076),
+use an idle B200 with the same trusted MPA-0 program for all runs.
+
+```bash
+alloy=(python -m bench.md_schedule "$MPA" --precision fp32 --systems hea500
+       --thermostats langevin bussi --timesteps 1 --rounds 3)
+"${alloy[@]}" --arms default narrow --output current.json
+"${alloy[@]}" --arms wide-control narrow --output widths.json
+"${alloy[@]}" --arms control default --output schedule.json
+"${alloy[@]}" --arms default narrow --log-stress --output stress.json
+```
+
+* `default` uses the shipped policy. For CrMnFeCoNi at 700 K the automatic
+  tuning choice of 1 Å in fp32 can become 2 Å after the packed-row minimum.
+* `narrow` requests 0.64 Å with sparse virials. `wide-control` fixes 1 Å with
+  tuning disabled. Both require 1 fs Langevin or Bussi. They isolate the
+  earlier choices on today's build. They do not reproduce a historical binary.
+* `control` disables tuning and keeps automatic skin selection. Compare it
+  with `default` to check scheduling when both widths agree.
+
+Each round runs ABBA with one warmed driver per arm. Keep every sample,
+including outliers. Compare both adjacent pairs and repeat with reversed
+`--arms` to swap the initial order. `saved` is one minus the ratio of
+the second median time per step to the first. Inspect `tuned_skin` (null
+when disabled), effective `skin`, rebuilds, replays and the maximum energy,
+stress, position and velocity differences across all pairs. Keep runs
+with stress logging separate. Failed trajectories, unmatched logs and
+identical schedules cannot produce a new comparison.
 
 ## Specialised benchmarks
 
@@ -674,7 +707,7 @@ Torch peaks and the engine's buffer snapshots are separate measurements.
 
 `pimd_ipi` compares i-PI with `turbomace-ipi` clients against native `turbomace.pimd`; `--target-sem-mev 1` projects
 the wall time to a 1 meV/atom standard error. `pimd_dispersion` gives the share of a step spent in D3 or D4. The
-studies (`qtb-anharmonic`, `pimd-adiabatic`, `mean-force-variance`, `gle-harmonic`) are described in the
+studies (`qtb-anharmonic`, `pimd-adiabatic`, `conditional-force`, `mean-force-variance`, `gle-harmonic`) are described in the
 [PIMD](https://turbomace.readthedocs.io/en/latest/guide/pimd.html),
 [quantum thermal bath](https://turbomace.readthedocs.io/en/latest/guide/quantum-thermal-bath.html) and
 [centroid potential](https://turbomace.readthedocs.io/en/latest/guide/pimd-coarse-graining.html) guides.

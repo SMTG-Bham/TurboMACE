@@ -101,6 +101,74 @@ _, log_weights = takahashi_imada(rows, "potential", 300)
 print(effective_sample_fraction(log_weights))
 ```
 
+### Compare Eco and Trotter water sweeps
+
+The [liquid water study](https://github.com/SMTG-Bham/TurboMACE/issues/373#issuecomment-7633986065)
+compared 32 Eco beads with 128 Trotter beads at 250 K. The 256-bead
+Trotter run checked the bias. The 32-bead Trotter run helped test
+convergence. The reported Eco times varied by 6.6%, above the 5% limit,
+so the study left the efficiency gain unresolved.
+
+With existing reports, run only the last command. To collect new data,
+use a clean build, one exclusive GPU, a trusted water model and a fresh
+directory for the reports. Run all four sweeps serially. This is a
+multi-hour calculation. Check the molecule count, step size, model and
+cutoff against the intended protocol before starting.
+
+```bash
+for seed in 18 19 20 21; do
+    python examples/pimd/eco_water.py --model "$WATER_TMACE" --device cuda \
+        --precision fp64 --temperature 250 --walkers 8 --independent-boxes \
+        --ps 15 --discard-ps 8 --reference 128 256 --beads 32 \
+        --seed-base "$seed" --out "sweep-$seed.json" || exit 1
+done
+python examples/pimd/eco_efficiency.py sweep-{18,19,20,21}.json > efficiency.json
+```
+
+The [analysis](https://github.com/SMTG-Bham/TurboMACE/blob/main/examples/pimd/eco_efficiency.py)
+uses NumPy and SciPy on the host. The sweeps store walker means, the
+difference between equal-length halves of each walker, a device and build
+record per case and the effective sample count through the timing metrics.
+All observables use the regular trajectory frames after the discard.
+A final diagnostic log row between frames is excluded. Use a fresh file
+if resuming an older run whose last step fell between frames.
+
+Read `not_assessed` first. An empty list means that the checks below
+permit a timing comparison. `useful_gain` is null when an input or check
+is missing, including for older files without drift or device metadata.
+The remaining estimates are then diagnostic only.
+
+- Pair runs by starting box. Use at least four sweeps with an even split
+  for the RDF noise estimate and at least 32 independent boxes in total.
+  Keep at least 8 ps for equilibration and 7 ps for production per box.
+  Flag drift above two standard errors across boxes.
+- Check the difference from 256 beads plus two standard errors against
+  5 meV per molecule for both potential and centroid-virial kinetic
+  energies. Compare 32 and 128 Trotter beads with 256 using a fit linear
+  in $1/P^2$. Require consistent kinetic slopes and a residual bound of
+  0.5 meV per molecule at 256. Between Eco and the timing control, require
+  the kinetic means within 1 meV per molecule and the potentials within
+  two paired standard errors.
+- Compare the hydrogen radius of gyration within 0.5%. For both O–H and
+  H–H divide the largest RDF difference by the reference peak. Allow the
+  larger of 0.02 and 1.5 times the difference between the two halves of
+  the reference sweeps in seed order.
+- Divide the range of wall times by their mean for each timing arm.
+  A spread above 5% or a resumed timing arm precludes a gain claim.
+  Setup through the first frame is included in wall time and listed
+  separately. The PyTorch peak excludes native engine allocations.
+  Process peak RSS includes earlier cases.
+- For each energy divide the control's variance of walker means times
+  mean wall time by the corresponding Eco product. Equal walker counts
+  and durations are required. The F interval assumes independent normal
+  samples. As an additional check the script resamples the same paired
+  boxes 4,096 times. Require a gain of at least two with both lower 95%
+  limits above one for each energy. These limits condition on the measured
+  times. They exclude between-device variability.
+
+These criteria apply to the liquid comparison above. Use separate
+convergence and timing studies for ice and other bead counts.
+
 ## Choose a timestep
 
 For static averages, such as energies, structures and free energies, change the order of the step and the way it moves the springs:
