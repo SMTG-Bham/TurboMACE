@@ -202,7 +202,10 @@ twelve device cases run. Four verify refusals for `gpu_aware yes` and
 forces and the six independent virial components with CPU results on
 the actual frames. Run both Kokkos layouts. Compare warmed loop seconds
 and atom-steps/s on the same idle devices with identical MPI placement.
-The benchmark sets `TM_LAMMPS_PROFILE=1` and requires a report per rank.
+The HIP motion tests and benchmark set `TM_LAMMPS_PROFILE=1` and
+require a report per rank. To require every test and keep the profiles,
+use the [allocation-specific checks](hip.md#require-allocation-specific-checks)
+with `--require lammps kokkos`.
 Profiles include the last owned, ghost and edge counts, cumulative staged
 MPI bytes, retained pinned capacity, Linux peak RSS and the process peak
 of TurboMACE device buffers on that ordinal. Library workspaces, Kokkos
