@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import shlex
 import subprocess
 import sys
 from xml.etree import ElementTree
@@ -434,12 +435,62 @@ def digest(path):
     return result.hexdigest()
 
 
+def allocation_inputs(suites, env):
+    """Resolve explicitly requested external inputs before the first test changes directory."""
+    files = {}
+    extra = {}
+
+    def require_file(key, *, executable=False):
+        path = Path(env.get(key, "")).absolute()
+        if not path.is_file() or (executable and not os.access(path, os.X_OK)):
+            kind = "executable" if executable else "file"
+            raise RuntimeError(f"set {key} to an existing {kind}")
+        env[key] = str(path)
+        files[key] = {"file": path.name, "sha256": digest(path)}
+
+    if "ipi" in suites:
+        require_file("TM_IPI", executable=True)
+        require_file("TM_PIMD_MODEL")
+    if "torchsim-water" in suites:
+        require_file("TM_TORCHSIM_QUAL_MODEL")
+    for suite, default in (("torchsim", 6), ("torchsim-water", 200)):
+        if suite in suites:
+            value = env.get("TM_TORCHSIM_QUAL_STEPS", str(default))
+            if not re.fullmatch(r"[0-9]+", value) or int(value) < 1:
+                raise RuntimeError("TM_TORCHSIM_QUAL_STEPS must be a positive integer")
+            extra.setdefault("torchsim_steps", {})[suite] = int(value)
+
+    for suite, mode in MPI_PLUGINS.items():
+        if suite not in suites:
+            continue
+        prefix = f"TM_LAMMPS_{mode}"
+        require_file(prefix + "_PLUGIN")
+        key = prefix + "_RUN"
+        launch = env.get(key, "")
+        try:
+            one, two = (shlex.split(launch.format(n=n)) for n in (1, 2))
+        except (ValueError, KeyError, IndexError, AttributeError) as exc:
+            raise RuntimeError(f"invalid {key} template") from exc
+        if not one or not two or one == two:
+            raise RuntimeError(f"set {key} to a launch template with {{n}} for the rank count")
+        # Launcher arguments can contain credentials. Only retain a digest for comparisons.
+        extra.setdefault("launcher_sha256", {})[key] = hashlib.sha256(launch.encode()).hexdigest()
+    if files:
+        extra["files"] = files
+    return extra
+
+
 def check_suites(suites, devices, hip, env, record):
     """Check prerequisites without enabling experimental paths implicitly."""
-    if "multi-gpu" in suites:
-        if len(devices) < 2:
-            raise RuntimeError("multi-gpu requires two visible AMD devices")
-        hip.check_device(1)
+    two_devices = {"multi-gpu", "domains", *MPI_PLUGINS}
+    count = 8 if "domains-8" in suites else 2 if two_devices.intersection(suites) else 1
+    if count > 1 and len(devices) < count:
+        needed = "eight" if count == 8 else "two"
+        raise RuntimeError(f"the requested suites require {needed} visible AMD devices on one host")
+    for device in range(1, count):
+        hip.check_device(device)
+    if inputs := allocation_inputs(suites, env):
+        record["allocation_inputs"] = inputs
     if "device-graph" in suites:
         keys = ("TM_HIP_DEVICE_GRAPH_EDGES", "TM_HIP_DEVICE_GRAPH_CHECK", "TM_GRAPH_SCRATCH", "TM_SORTED_OFFSETS")
         record["device_graph_settings"] = {key: env.get(key) for key in keys}
@@ -454,13 +505,16 @@ def check_suites(suites, devices, hip, env, record):
         record["hiprtc"] = {"file": str(provider), "sha256": digest(provider)}
     if "dispersion" in suites and not record["build"].get("has_experimental_dispersion", False):
         raise RuntimeError("dispersion requires a native HIP dispersion build")
-    tensor_suites = ("graphs", "resident", "simulation", "torchsim", "device-graph", "neighbors", "dispersion")
+    tensor_suites = ("graphs", "resident", "simulation", "torchsim", "device-graph", "neighbors", "dispersion",
+                     "domains", "domains-8", "torchsim-water")
     if set(suites).intersection(tensor_suites):
         torch = importlib.import_module("torch")
         if not torch.version.hip or not torch.cuda.is_available():
             raise RuntimeError("the requested suites need ROCm PyTorch with an AMD device")
         record["torch"] = {"version": str(torch.__version__), "hip": torch.version.hip}
-    if "torchsim" in suites:
+        if {"domains", "domains-8"}.intersection(suites) and torch.cuda.device_count() < count:
+            raise RuntimeError(f"the requested domains need {count} AMD devices visible to ROCm PyTorch")
+    if {"torchsim", "torchsim-water"}.intersection(suites):
         importlib.import_module("torch_sim")
 
 
@@ -528,6 +582,9 @@ def qualify(args, record, report, lock):
     record.update(qualification_results(junit, status, polar_sha256=record.get("polar_model", {}).get("sha256"),
                                         dispersion=dispersion, suites=args.require,
                                         require_scan=env.get("TM_SORTED_OFFSETS") == "0"))
+    for key, entry in record.get("allocation_inputs", {}).get("files", {}).items():
+        if digest(Path(env[key])) != entry["sha256"]:
+            raise ValueError(f"{key} changed during qualification")
     if "hiprtc" in record and digest(Path(record["hiprtc"]["file"])) != record["hiprtc"]["sha256"]:
         raise ValueError("HIPRTC library changed during qualification")
     if image is not None and digest(image) != record["extension"]["sha256"]:

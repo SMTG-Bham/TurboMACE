@@ -709,3 +709,107 @@ def test_external_allocations_require_explicit_selection():
             assert all(not node.startswith(path) for path in broad)
         others = [s for s in external if s != suite]
         assert not extra.intersection(select(others, dispersion=False, polar=False, only_required=False))
+
+
+@pytest.mark.parametrize("suite,required,missing", [
+    ("domains", 2, "two"), ("domains-8", 8, "eight"), ("lammps", 2, "two"), ("kokkos", 2, "two"),
+])
+def test_visible_devices_checked_before_launch(suite, required, missing):
+    def unavailable(index):
+        raise RuntimeError(f"missing image on {index}")
+
+    check = runner["check_suites"]
+    devices = [{}] * required
+    hip = SimpleNamespace(check_device=unavailable)
+    with pytest.raises(RuntimeError, match=missing + " visible"):
+        check([suite], devices[:-1], hip, {}, {})
+    with pytest.raises(RuntimeError, match="missing image on 1"):
+        check([suite], devices, hip, {}, {})
+
+
+def test_domain_allocation_checks_every_image_and_rocms_device_count(monkeypatch):
+    checked = []
+    hip = SimpleNamespace(check_device=checked.append)
+    torch = SimpleNamespace(__version__="2.7", version=SimpleNamespace(hip="6.3"),
+                            cuda=SimpleNamespace(is_available=lambda: True, device_count=lambda: 2))
+    monkeypatch.setattr(runner["importlib"], "import_module", lambda name: torch)
+    check = runner["check_suites"]
+    check(["domains"], [{}] * 8, hip, {}, {})
+    assert checked == [1]
+    checked.clear()
+    with pytest.raises(RuntimeError, match="8 AMD devices visible to ROCm PyTorch"):
+        check(["domains", "domains-8"], [{}] * 8, hip, {}, {})
+    assert checked == list(range(1, 8))
+
+
+def test_only_named_suites_inspect_external_inputs(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    inputs = runner["allocation_inputs"]
+    env = {"TM_IPI": "ipi", "TM_PIMD_MODEL": "trained", "TM_TORCHSIM_QUAL_MODEL": "trained",
+           "TM_LAMMPS_HIP_PLUGIN": "plugin", "TM_LAMMPS_KK_HIP_PLUGIN": "plugin-kk"}
+    assert not inputs([], env)
+    for suite, key in [("ipi", "TM_IPI"), ("torchsim-water", "TM_TORCHSIM_QUAL_MODEL"),
+                       ("lammps", "TM_LAMMPS_HIP_PLUGIN"), ("kokkos", "TM_LAMMPS_KK_HIP_PLUGIN")]:
+        with pytest.raises(RuntimeError, match=key):
+            inputs([suite], env)
+    for name in env.values():
+        Path(name).write_text(name)
+    with pytest.raises(RuntimeError, match="executable"):
+        inputs(["ipi"], env)
+    Path("ipi").chmod(0o700)
+    for invalid in ("", "0", "-3", "2.5", "nan"):
+        with pytest.raises(RuntimeError, match="positive integer"):
+            inputs(["torchsim-water"], dict(env, TM_TORCHSIM_QUAL_STEPS=invalid))
+    for cmd in ("", "mpirun -np 1 lmp", "mpirun -np {{n}} lmp", "run {count}", "'unclosed-{n}"):
+        with pytest.raises(RuntimeError, match="TM_LAMMPS_HIP_RUN"):
+            inputs(["lammps"], dict(env, TM_LAMMPS_HIP_RUN=cmd))
+    env.update(TM_LAMMPS_HIP_RUN="srun -n {n} lmp",
+               TM_LAMMPS_KK_HIP_RUN="srun -n {n} lmp-kk -k on g {n} -sf kk -pk kokkos")
+    settings = inputs(runner["SUITES"], env)
+    assert len(settings["files"]) == 5
+    for variable, item in settings["files"].items():
+        path = Path(env[variable])
+        assert path.is_absolute()
+        assert item == {"file": path.name, "sha256": runner["digest"](path)}
+    assert len(set(settings["launcher_sha256"].values())) == 2
+    assert "srun" not in json.dumps(settings)
+    assert settings["torchsim_steps"] == {"torchsim": 6, "torchsim-water": 200}
+    env["TM_TORCHSIM_QUAL_STEPS"] = "60"
+    assert inputs(["torchsim-water"], env)["torchsim_steps"] == {"torchsim-water": 60}
+
+
+@pytest.mark.parametrize("change", [None, "TM_IPI", "TM_PIMD_MODEL"])
+def test_ipi_qualification_keeps_executable_and_model_digests(tmp_path, monkeypatch, change):
+    for key in ("TM_IPI", "TM_PIMD_MODEL"):
+        path = tmp_path / key
+        path.write_text(key)
+        path.chmod(0o700)
+        monkeypatch.setenv(key, str(path))
+    hip = SimpleNamespace(device_count=lambda: 1, device_info=lambda i: {"index": i}, check_device=lambda i: None,
+                          runtime_version=lambda: 60342134, build_info=lambda: {})
+    monkeypatch.setitem(sys.modules, "turbomace._hip_backend", SimpleNamespace(load_backend=lambda: hip))
+    monkeypatch.setattr(runner["importlib"], "import_module", lambda name: None)
+    monkeypatch.setattr(runner["subprocess"], "check_output", lambda *a, **kw: "test")
+    monkeypatch.setattr(sys, "argv", [str(SCRIPT), "--output", str(tmp_path), "--require", "ipi", "--only-required"])
+
+    def start(command, *, env, **kwargs):
+        assert "tests/pimd/test_pimd_ipi.py::test_turbomace_ipi_client_serves_the_model_energy[hip:0]" in command
+        path = tmp_path / "pytest.xml"
+        write_test_results(path)
+        tree = ET.parse(path)
+        for name, module in runner["suite_cases"](["ipi"]).items():
+            ET.SubElement(tree.getroot(), "testcase", name=name, classname=module)
+        tree.write(path)
+        if change:
+            Path(env[change]).write_text("replaced")
+        return SimpleNamespace(stdout=(), wait=lambda: 0)
+
+    monkeypatch.setattr(runner["subprocess"], "Popen", start)
+    assert runner["main"]() == int(change is not None)
+    record = json.loads((tmp_path / "environment.json").read_text())
+    assert record["pytest_exit_code"] == 0
+    assert set(record["allocation_inputs"]["files"]) == {"TM_IPI", "TM_PIMD_MODEL"}
+    if change:
+        assert change + " changed during qualification" in record["report_error"]
+    else:
+        assert record["status"] == "passed"
