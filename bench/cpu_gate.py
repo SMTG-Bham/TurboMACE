@@ -51,16 +51,11 @@ def _round_problem(first, row):
         return "accuracy validation missing or failed"
     if accuracy.get("repeat_bitwise_equal", True) is not True:
         return "bitwise repeat failed"
-    timing = row.get("timing")
-    median = timing.get("median_seconds") if isinstance(timing, dict) else None
-    if not suite._positive_times([median]):
-        return "invalid median timing"
-    samples = timing.get("samples_seconds")
-    if not suite._positive_times(samples) or statistics.median(samples) != median:
-        return "invalid samples or inconsistent median"
+    if problem := suite._timing_problem({}, row):
+        return problem
     if problem := suite._provenance_problem(row):
         return problem
-    if not all(_binary(row)):
+    if not all(isinstance(digest, str) and digest for digest in _binary(row)):
         return "missing CPU binary identity"
     # The suite allows the extension to change between builds. Each build
     # must use its own round 1 binaries for the whole comparison.
@@ -171,9 +166,9 @@ def build_report(label, root, config_name, cases, per_case_rows, rounds, started
         if len(workers) != rounds:
             result = {"status": "error", "error": f"expected {rounds} rounds, received {len(workers)}"}
         else:
-            result = aggregate_rounds(workers)
+            result = aggregate_rounds([{**worker, "case": case} for worker in workers])
         row = {"case_id": identity, "case": case, **result}
-        if row["status"] == "success" and (problem := suite._round_timing_problem({"rounds": rounds}, row)):
+        if row["status"] == "success" and (problem := suite._timing_problem({"rounds": rounds}, row)):
             row = {"case_id": identity, "case": case, "status": "error", "error": problem}
         results.append(row)
     statuses = [row["status"] for row in results]
