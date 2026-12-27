@@ -622,7 +622,8 @@ def commensurate_supercell(qpoints, cell=None, *, max_denominator=64):
     Its determinant is the order of the group the points generate modulo reciprocal lattice vectors, so the cell is
     also commensurate with every integer multiple of each point, including ``-q``. For q = (1, 2, 1)/5 that is 5, not
     the 125 of a diagonal 5 x 5 x 5 cell. With ``cell`` (rows: the input cell's vectors in Angstrom), the result is
-    Minkowski-reduced: the same superlattice with the shortest vectors.
+    Minkowski-reduced: the same superlattice with the shortest vectors. The basis is constructed with exact
+    integers before any geometric reduction. A matrix outside the range of int64 raises ``ValueError``.
     """
     points = _rational_qpoints(qpoints, max_denominator)
     index, den, b = _commensurate_index(points)
@@ -788,7 +789,11 @@ class CommensuratePhonons:
         return np.array(rep)
 
     def plan(self, atoms, qpoints, *, modes=False):
-        """The supercells :meth:`run` would use, and for each requested point the point it is computed at."""
+        """The supercells :meth:`run` would use, and for each requested point the point it is computed at.
+
+        The sizes count input cells, without constructing the atoms. For mixed denominators, check the sizes
+        before running a diagonal plan, which takes the least common multiple along each axis.
+        """
         points = _rational_qpoints(qpoints, self.max_denominator)
         return self._plan(atoms, points, modes, self._operations(atoms))
 
