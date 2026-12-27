@@ -54,7 +54,7 @@ jobs:
             for arch in gfx90a gfx1100; do grep -Fxq "hipv4-amdgcn-amd-amdhsa--$arch" "build/$engine.targets"; done
           done
           # Inspect the final linked libraries too. A section may contain many bundles.
-          python build_tools/inspect_hip_wheel.py build/hip-wheel/*.whl --targets gfx90a gfx1100 \
+          python build_tools/inspect_hip_wheel.py build/hip-wheel/*.whl --system-libraries --targets gfx90a gfx1100 \
             --output build/hip-wheel/images.json
           # Capture the compiler and backend package versions from the builder.
           python -m pip install --no-deps build/hip-wheel/*.whl

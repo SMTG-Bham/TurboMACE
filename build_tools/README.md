@@ -272,7 +272,7 @@ builder="$dest/builder/bin/python"
 "$builder" -m pip wheel --no-deps --no-build-isolation . -w "$dest" -Cbuild-dir="$dest/cmake" \
     -Ccmake.define.CMAKE_HIP_COMPILER="$ROCM_PATH/llvm/bin/clang++" \
     -Ccmake.define.CMAKE_HIP_ARCHITECTURES='gfx90a;gfx1100' -Ccmake.define.TURBOMACE_ISA_VARIANTS=OFF
-"$builder" build_tools/inspect_hip_wheel.py "$dest"/*.whl --targets gfx90a gfx1100 --output "$dest/images.json"
+"$builder" build_tools/inspect_hip_wheel.py "$dest"/*.whl --system-libraries --targets gfx90a gfx1100 --output "$dest/images.json"
 "$builder" -m pip install --no-deps "$dest"/*.whl
 "$builder" build_tools/record_build.py --build-dir "$dest/cmake"
 (cd "$dest" && sha256sum *.whl images.json > SHA256SUMS && sha256sum --check SHA256SUMS)
@@ -287,8 +287,13 @@ Set `ROCM_PATH` to your installation and adjust all three target lists together.
 Before installation, `inspect_hip_wheel.py` uses the LLVM tools under
 `$ROCM_PATH/llvm/bin` to inspect the linked wheel. Keep `images.json` with the
 wheel and checksums. It records direct dependencies, required host symbol
-versions, and hashes of the libraries and GPU code objects. A linked HIP
-section contains multiple offload bundles. The audit requires every bundle
+versions, and hashes of the libraries and GPU code objects. For this build,
+`--system-libraries` checks all four shared libraries for embedded search paths
+and requires each dependency to be named without a directory. This keeps
+the builder's ROCm and BLAS directories out of the wheel. Omit the flag to
+inspect a site-specific build with its own search paths.
+
+A linked HIP section contains multiple offload bundles. The audit requires every bundle
 in both GPU libraries to contain each requested target exactly once and
 checks the architecture of the ELF inside each entry. A single listing of
 the whole section with `clang-offload-bundler` can miss later bundles.
@@ -313,7 +318,7 @@ numerical qualification including the selected device's kernel image.
 | Environment | HIP compiler and targets | Evidence |
 | --- | --- | --- |
 | Ubuntu 24.04 x86-64, Python 3.12, ROCm 6.3.4 | AMD Clang 18, gfx90a and gfx1100 | [Hosted wheel job](../.github/workflows/hip.yml). Compilation, metadata and isolated imports |
-| Debian 13 x86-64, Python 3.12, GCC 14, ROCm 6.3.4 | AMD Clang 18, gfx90a and gfx1100 | Source archive and clean wheel install, CPU inference and HIP loading without a GPU |
+| Debian 13 x86-64, Python 3.12, GCC 14, ROCm 6.3.4 | AMD Clang 18, gfx90a, gfx942 and gfx1100 | [739058e3](https://github.com/SMTG-Bham/TurboMACE/tree/739058e3) installed in a fresh environment. All 174 linked images checked. CPU inference and HIP loading without a GPU |
 | ARCHER2 Linux, GNU host compiler, ROCm 6.3.4 | AMD Clang, MI210 gfx90a | [Earlier on-device results and trained-model exceptions](https://github.com/SMTG-Bham/TurboMACE/issues/202). Repeat qualification for each new wheel |
 
 Radeon runtime testing remains open in [#199](https://github.com/SMTG-Bham/TurboMACE/issues/199).
@@ -324,11 +329,16 @@ Keep other architectures experimental until tested on those devices.
 The following small executables compile the production `check_device` code
 once per target. The build script reads each fat binary and requires exactly
 one GPU image matching its label. It needs the ROCm compiler and tools.
-Use a new output directory. On a host with a visible MI210, run both
+The executables use the destination host's HIP runtime. Load that runtime
+through the site module or set `LD_LIBRARY_PATH` as below. After downloading
+the workflow artifact, verify `SHA256SUMS` and restore execute permission on
+the probes if needed. To build them locally, use a new output directory.
+On a host with a visible MI210, run both
 controls against logical device zero in separate processes.
 
 ```bash
 export ROCM_PATH=/opt/rocm-6.3.4
+export LD_LIBRARY_PATH="$ROCM_PATH/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 bash build_tools/hip_image_probes.sh build/hip-images gfx90a gfx1100
 build/hip-images/probe-gfx90a gfx90a accept
 build/hip-images/probe-gfx1100 gfx90a reject

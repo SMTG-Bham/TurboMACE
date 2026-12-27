@@ -67,11 +67,12 @@ def test_multiple_linked_objects(tmp_path, fake_tools):
         z.writestr("turbomace/_hip.test.so", DUAL + bytes(25) + bundle(*TARGETS) + bytes(3))
         z.writestr("turbomace/libturbomace_lammps.so", b"cpu")
         z.writestr("turbomace/libturbomace_lammps_hip.so", DUAL)
-    args = [str(wheel), "--targets", *TARGETS, "--output", str(output)]
+    args = [str(wheel), "--targets", *TARGETS, "--system-libraries", "--output", str(output)]
     audit.main(args)
     report = json.loads(output.read_text())
     assert report["sha256"] == hashlib.sha256(wheel.read_bytes()).hexdigest()
     assert report["targets"] == sorted(TARGETS)
+    assert report["system_libraries_checked"] is True
     libs = report["libraries"]
     assert libs["turbomace/_core.test.so"]["required_versions"] == {"GLIBC": "2.38", "GLIBCXX": "3.4.32"}
     images = libs["turbomace/_hip.test.so"]["bundles"]
@@ -125,3 +126,21 @@ def test_missing_wheel_members_fail_before_inspection(tmp_path):
 def test_host_and_device_libraries_are_separate(listing, gpu):
     with pytest.raises(ValueError):
         audit.dependencies(listing, gpu)
+
+
+@pytest.mark.parametrize("listing,gpu", [(DEVICE, True), (HOST, False)])
+@pytest.mark.parametrize("tag", ["RPATH", "RUNPATH"])
+def test_system_library_check_rejects_embedded_paths(listing, gpu, tag):
+    path = f"({tag})      Library {tag.lower()}: [/build/rocm/lib]"
+    listing += "\n   " + path
+    assert audit.dependencies(listing, gpu)["runtime_paths"] == [path]
+    with pytest.raises(ValueError, match="embedded runtime search path.*rocm"):
+        audit.dependencies(listing, gpu, system_libraries=True)
+
+
+@pytest.mark.parametrize("name", ["/build/openblas/libopenblas.so.0", "../lib/libopenblas.so.0"])
+def test_system_library_check_rejects_paths_in_needed_entries(name):
+    listing = HOST + f"\n(NEEDED)  Shared library: [{name}]"
+    assert name in audit.dependencies(listing, False)["needed"]
+    with pytest.raises(ValueError, match="bare dependency names"):
+        audit.dependencies(listing, False, system_libraries=True)
