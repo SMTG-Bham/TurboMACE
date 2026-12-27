@@ -2,16 +2,26 @@
 
 Train a correction to a classical potential from ring-polymer trajectories. At each saved centroid geometry, the Te-PIGS force target is the bead-average physical force minus the baseline force at that centroid. The fitted correction then runs alongside the same baseline in classical MD. [Te-PIGS method](https://arxiv.org/abs/2208.06205)
 
-## Export training and validation trajectories
+## Export training, validation and test trajectories
 
 From the repository root, use independent seeds and the same model, isotope masses, density and sampling temperature. Splitting by trajectory keeps neighbouring frames together.
 
 ```bash
 python examples/pimd/tepigs_water.py --model water.tmace --seed 17 --labels train.xyz
 python examples/pimd/tepigs_water.py --model water.tmace --seed 81 --labels valid.xyz
+python examples/pimd/tepigs_water.py --model water.tmace --seed 117 --labels test.xyz
 ```
 
 For an existing run, use `export_centroid_forces(path, results, model, discard=...)` from `turbomace.pimd.coarse_graining`. See {py:func}`turbomace.pimd.coarse_graining.export_centroid_forces` for the accepted results and output fields. Set `trajectory_interval` when sampling and give `discard` in fs. The extended XYZ file stores the residual in `REF_forces` in eV/Å. Use unconstrained bead coordinates and full forces for this export. A centroid bias changes the distribution of sampled geometries.
+
+For either label route, pass the potential used for sampling, including the
+same dispersion settings. Keep the walker's input features on `result.atoms`.
+The functions check the saved program or custom model fingerprint, dispersion
+and per-walker inputs where the result records them. They allow re-evaluation
+on another device or with different numerical settings. For a legacy run or
+a custom model without `checkpoint_fingerprint()`, check any unrecorded
+settings yourself. Keep positions, steps, forces and any variable cells
+aligned when selecting frames. An export error leaves an existing file intact.
 
 ## Labels at one bead
 
@@ -78,6 +88,35 @@ This leaves the target unchanged even with an approximate Hessian. Check the
 variance on independent paths, especially for molecules that rotate relative
 to a fixed reference.
 
+## Measure label noise across geometries
+
+Start from a multi-frame ASE file of independent, unconstrained structures
+at the temperature and density of interest. Check that the equilibration is
+long enough for the slow coordinates in your system.
+
+```bash
+turbomace bench conditional-force --model water.tmace --starts starts.xyz \
+  --beads 8 --temperature 600 --walkers 4 --fit-walkers 2 \
+  --equilibration 1024 --steps 600 --discard 200 \
+  --centroid-refresh 0.24 --bead-refresh 0.16 --output conditional.json
+```
+
+Each frame starts an independent Trotter trajectory. The command uses its
+last centroid and first bead as separate conditioning coordinates. Read
+`centroid` as the noise of the centroid force. For labels of bead zero,
+compare `bead`, `fitted` and `harmonic` with `average` on the same held-out
+paths. Fitting uses separate chains. The harmonic weights use a dense
+finite-difference Hessian at the fixed bead, once per target.
+
+Check `complete` and look at each chain's acceptance and number of moves.
+`pair_sem` uses disjoint walker pairs within one target. `target_sem` uses
+the spread across independent starting frames. Repeating the run with a
+different `--sampling-seed` and a new output file varies the conditional
+chains at the same targets. Count each target only once in that comparison.
+Increase the burn-in and chain lengths to test convergence. The
+[small water example](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/conditional-force-2026-12-26.md)
+includes a paired check of the mean forces.
+
 ## Fit and compare the spectrum
 
 Fit the force residual with mace-torch, export the resulting checkpoint and evaluate it with the original potential. This example uses a small model for elemental water.
@@ -88,10 +127,23 @@ mace_run_train --name=water-correction --train_file=train.xyz --valid_file=valid
   --model=MACE --hidden_irreps='32x0e + 32x1o' --r_max=4.5
 turbomace-export water-correction.model -o water-correction.tmace
 python examples/pimd/tepigs_water.py --model water.tmace --correction water-correction.tmace \
+  --check-labels valid.xyz test.xyz
+python examples/pimd/tepigs_water.py --model water.tmace --correction water-correction.tmace \
   --compare-trpmd --beads 32 --trajectories 4 --spectrum water-comparison.txt
 ```
 
-The output contains hydrogen velocity power spectra on a common frequency grid. Use a dipole correlation for infrared intensities. Check the held-out force error, bead-count convergence and centroid distributions. A change of density, isotope mass or composition needs fresh validation. [Water example](https://github.com/SMTG-Bham/TurboMACE/blob/main/examples/pimd/tepigs_water.py)
+Reserve the test trajectories until the fit and all model choices are fixed.
+`--check-labels` reads each file separately. It reports the root mean
+square error per Cartesian component against the saved centroid forces
+for the physical model and the sum, overall and for H and O. It also
+checks how closely the original model evaluated on the saved coordinates
+reproduces `centroid_forces - REF_forces`. Expect some roundoff from the
+XYZ file. Investigate a large discrepancy before interpreting the errors.
+The [small CPU fit](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/conditional-force-2026-12-26.md#a-small-centroid-fit-and-held-out-force-check)
+shows why the overall error can hide a worse oxygen prediction.
+
+Use the maximum correlation lag to assess the resolution. Zero padding
+gives a finer grid without resolving closer peaks. The output contains hydrogen velocity power spectra on a common frequency grid. Use a dipole correlation for infrared intensities. Check the held-out force error, bead-count convergence and centroid distributions. A change of density, isotope mass or composition needs fresh validation. [Water example](https://github.com/SMTG-Bham/TurboMACE/blob/main/examples/pimd/tepigs_water.py)
 
 Time the fitted correction against on-the-fly bead forces on the same hardware from the repository root.
 

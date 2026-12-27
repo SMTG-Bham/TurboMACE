@@ -388,3 +388,67 @@ def test_water_sweep_rejects_bad_settings_before_loading(tmp_path, flags, monkey
     monkeypatch.setattr(sweep, "load_model", lambda args: pytest.fail("invalid settings loaded the model"))
     with pytest.raises(SystemExit):
         sweep.main(["--synthetic", "--output", str(tmp_path / "water.json"), *flags])
+
+
+def test_eco_single_walker_uncertainty_and_invalid_times(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "examples/pimd"))
+    from eco_water import assess_energies
+
+    row = dict(beads=8, scheme="trotter", potential=[1., .1], kinetic_cv=[2., .1],
+               potential_walker_sem=None, kinetic_cv_walker_sem=None, wall_s=1.)
+    report = dict(reference=row, reference_check=dict(row, beads=4), runs=[dict(row, scheme="eco", beads=2)])
+    unknown = assess_energies(report, 1., walker_sem=True)
+    assert unknown["fastest_measured"] is None
+    assert unknown["candidates"][0]["difference_meV_per_molecule"]["potential"]["sem"] is None
+    for bad in (0., -1., np.inf, np.nan):
+        report["runs"][0]["wall_s"] = bad
+        measured = assess_energies(report, 1.)
+        assert measured["fastest_measured"] is None
+        json.dumps(measured, allow_nan=False)
+
+
+def test_eco_observables_share_uniform_frames(tmp_path, monkeypatch):
+    """Step 11 is recorded in the log for diagnostics, with no corresponding trajectory frame."""
+    from dataclasses import replace
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "examples/pimd"))
+    import eco_water
+
+    path = tmp_path / "water.traj"
+    write(path, water())
+    out = tmp_path / "result.json"
+    monkeypatch.setattr(eco_water, "load_model", lambda args: HarmonicTrap(0.2))
+    argv = ["eco_water", "--synthetic", "--structure", str(path), "--walkers", "2", "--steps", "11",
+            "--beads", "4", "--reference", "8", "--suzuki-chin", "--out", str(out)]
+    monkeypatch.setattr(sys, "argv", argv)
+    original = eco_water.pimd
+    cases = []
+
+    def capture(*args, **kwargs):
+        runs = original(*args, **kwargs)
+        cases.append(runs)
+        return runs
+
+    monkeypatch.setattr(eco_water, "pimd", capture)
+    eco_water.main()
+    report = json.loads(out.read_text())
+    for row, runs in zip([report["reference"], *report["runs"]], cases, strict=True):
+        assert row["samples"] == 3
+        assert row["sample_interval"] == 2
+        for name in ("potential", "kinetic_cv"):
+            values = []
+            ti = []
+            for result in runs:
+                assert result.log["step"][-1] == 11
+                log = result.log[np.isin(result.log["step"], (6, 8, 10))]
+                values.append(log[name] * 1000 / report["molecules"])
+                if row["scheme"] == "trotter":
+                    ti.append(replace(result, log=log).mean(name, reweight="ti")[0] * 1000 / report["molecules"])
+            samples = np.asarray(values)
+            np.testing.assert_allclose(row[name + "_walker_means"], samples.mean(axis=1), rtol=1.e-13)
+            np.testing.assert_allclose(row[name + "_walker_drift"], samples[:, -1] - samples[:, 0])
+            if ti:
+                assert row[name + "_ti"][0] == pytest.approx(np.mean(ti))
+    monkeypatch.setattr(sys, "argv", argv + ["--discard-ps", "0.0024"])
+    with pytest.raises(SystemExit):
+        eco_water.main()

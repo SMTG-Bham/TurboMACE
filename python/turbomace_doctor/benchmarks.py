@@ -96,7 +96,7 @@ BENCHMARKS: Dict[str, Benchmark] = {
                             "one CPU process per socket (gloo) against one over the node; launch every rank with srun"),
     "collective-variables": Benchmark("bench.collective_variables", SPEED, "coordination sums and RMSD alongside resident forces and virials"),
     "domain-staggered": Benchmark("bench.domain_staggered", SPEED, "shared against staggered domain load balancing", needs="4 CUDA ranks"),
-    "md-schedule": Benchmark("bench.md_schedule", STUDY, "SM100 fixed-cell NVT and NVE scheduling forced for other thermostats and timesteps, against tuning off (#1025)", needs="CUDA"),
+    "md-schedule": Benchmark("bench.md_schedule", STUDY, "SM100 fixed-cell NVT and NVE schedules, effective skin widths and paired trajectory checks (#1025)", needs="CUDA"),
     "skin-stretch": Benchmark("bench.skin_stretch", SPEED, "translation and minimum-stretch skin bounds", needs="CUDA and nvcc"),
     "auto-list-displacement": Benchmark("bench.auto_list_displacement", STUDY, "the automatic compute(atoms) neighbour list against skin=0 under larger random-walk and jitter displacements (#1025)", needs="CUDA, MPA-0 or MP-0 medium"),
     "first-md": Benchmark("bench.first_md", STUDY, "first native NVE trajectory in fresh processes: per-process and per-instance costs, cold compilation and kernel-cache filesystem (#1025)", needs="CUDA"),
@@ -113,7 +113,8 @@ BENCHMARKS: Dict[str, Benchmark] = {
     "readout-ridge": Benchmark("bench.readout_ridge", STUDY, "ridge fits of the final readouts (turbomace.readout_fit) against Adam on the same weights, rMD17 molecules"),
     "readout-stream": Benchmark("bench.readout_stream", STUDY, "readout ridge fits streamed block by block (RidgeAccumulator) against ridge_path in memory: learning curve, time to a validation target, bytes kept (#804)"),
     "readout-stability": Benchmark("bench.readout_stability", STUDY, "readout ridge fits away from their data: penalty sweep, correction on stretched frames, NVT bond stability and NVE drift (#803)"),
-    "training-changing": Benchmark("bench.training_changing", STUDY, "optimiser-inclusive force-training step on a new SrTiO3 structure every step, reference against projected contraction, or against OneShift's two first-order passes, 40-8,640 atoms (#798, #1073)"),
+    "training-changing": Benchmark("bench.training_changing", STUDY, "optimiser-inclusive force-training step on a new SrTiO3 structure every step, reference against projected contraction, or against OneShift's two first-order passes, 40-8,640 atoms (#798, #1073)",
+                                   (("--paired", "bench.training_replay", "matched force gradients and CUDA graph replay on ethanol and SrTiO3"),)),
     "centred-energy": Benchmark("bench.centred_energy", STUDY, "force fine-tuning objectives on rMD17: total, centred, per-atom energy and forces only (#805)"),
     "training-graph-buckets": Benchmark("bench.training_graph_buckets", STUDY, "replayed training steps over batches of changing atom and edge counts (GraphedSteps' bounded cache) against eager steps: hit rate, recordings, pools, pass time (#802)"),
     "phonon-bloch": Benchmark("bench.phonon_bloch", STUDY, "exact force constants at any wave vector from the primitive cell (turbomace.bloch) against supercell phonons: time, memory, band error"),
@@ -124,6 +125,7 @@ BENCHMARKS: Dict[str, Benchmark] = {
     "gle-harmonic": Benchmark("bench.pimd_gle_harmonic", STUDY, "exact finite-timestep harmonic check of a GLE4MD/i-PI thermostat XML"),
     "pimd-adiabatic": Benchmark("bench.pimd_adiabatic_anharmonic", STUDY, "two-bead anharmonic centroid spectra against the adiabatic limit",
                                 (("--cost", "bench.pimd_adiabatic_cost", "harmonic timestep and force-count study for Te-PIGS"),)),
+    "conditional-force": Benchmark("bench.conditional_force", STUDY, "centroid and bead label noise on independent Trotter snapshots (#534)"),
     "mean-force-variance": Benchmark("bench.mean_force_variance", STUDY, "noise of single-replica mean-force labels against centroid_forces in a quartic trap (#534)"),
     "md-thermostat": Benchmark("bench.diagnose_md_thermostat", STUDY, "where a mean temperature away from the target comes from"),
     "plumed-metad-grid": Benchmark("bench.plumed_metad_grid", STUDY, "direct against gridded 1D PLUMED METAD: deposition, restart and evaluation cost and accuracy at fixed histories", needs="PLUMED (PLUMED_KERNEL and the plumed binding)"),
@@ -149,7 +151,7 @@ BENCHMARKS: Dict[str, Benchmark] = {
 LIBRARIES = frozenset({"bench", "bench.compare_common", "bench.device_pair", "bench.hip_rebuild",
                        "bench.cuda_spline_growth", "bench.ipi_batch", "bench.md_common", "bench.structures", "bench.plan",
                        "bench.plan.common", "bench.plan.records", "bench.plan.probe", "bench.plan.compete_report",
-                       "bench.domain.collect", "bench.hip_reductions", "bench.cuda_spline_policy"})
+                       "bench.domain.collect", "bench.hip_idle", "bench.hip_reductions", "bench.cuda_spline_policy"})
 SUITE_HIP = "bench.hip"
 
 

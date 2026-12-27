@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Compare the current SM100 NVT schedule with explicit 0.64 Å and 1 Å
+  choices in `bench.md_schedule`. Record the actual skin and check both
+  trajectory pairs in every round (#1025).
+
 - Compare cubic-only and automatic interpolation at the default CUDA budget
   using the original alloy fixtures on the same device. Linux CUDA workers
   now record host load and pinning (#970).
@@ -25,15 +29,26 @@
   verify the requested path before comparing timings (#227, #241).
   Collect Linux host affinity and CPU load on HIP runs so the documented
   `--require-controlled` gate can evaluate the host conditions (#203).
+  Add `--require-idle-samples` to check Linux amdgpu activity around
+  HIP timings and event profiles on the selected PCI device (#203).
+
+- Retain the latest HIP stream after a partial submission fails to drain.
+  Retry transient cleanup failures before releasing host arrays, halo rows
+  and completion events (#201).
 
 - Isolate HIP allocation-pressure qualification in a child process. Record
   aborted workers and uncertain cleanup. Require engine lifetime checks
   across wave boundaries and support `--expected-wave-size` in the device
   validator (#199, #201, #206).
+  Use `scripts/hip/validate.py --require` to reject missing or skipped cases
+  in requested suites. The MI210 job requires the resident and simulation
+  suites on ROCm PyTorch (#201, #209, #269).
 
 - Check the selected AMD device against a compiled HIP kernel before loading
   an engine or a GPU dispersion context. Verify CPU import isolation and both
   LAMMPS libraries from a fresh Linux wheel installation (#204).
+  Check each linked AMD image against its target and record the host symbol
+  versions in the HIP wheel artifact (#204, #205).
 
 - Add optional AMD small-row linear kernels and a benchmark comparing their timing and dispatch with hipBLAS. The separate HIP event profile now records GEMM shapes and bias launches (#212, #223).
 
@@ -153,6 +168,10 @@
   Reuse displacement, velocity and force downloads in MD and FIRE, fix Bussi rescaling for
   a one-structure list and preserve centre-of-mass handling on restart (#168).
 
+- Pass each walker's external field to MACEField in PIMD, record the
+  total dipole and check fields on restart and exchange (#1175).
+  Require tunnelling operations to preserve external fields and
+  per-atom model inputs (#1089).
 - Project both molecular partition functions onto J = 0 in `pimd_splitting(..., project_rotation=True)` and report per-walker acceptance (#1089).
 
 - Evaluate independent fixed-site chains together with
@@ -205,17 +224,43 @@
 - Compare PLUMED contexts, sparse output and checkpoint costs across MD and
   PIMD in the bench CLI, with optional separate profiles and traces (#851).
 
+- Preserve the spline table budget on contracted beads. Check it for
+  both potentials on PIMD restart. Include any custom model's
+  `checkpoint_fingerprint()` in the identity and verify available
+  endpoint values in older checkpoints (#1186).
+
+- Check the sampled model, dispersion, walker inputs and trajectory
+  arrays before exporting centroid forces or labelling individual
+  beads for force matching (#1191).
+
 - Check native MD and PIMD bias histories for repeated deposits and verify the
   energy of the committed bias on restart (#735).
 
 - `AdaptiveQTB(group_by="element")` optionally pools spectra before adapting, separately for each system and atomic number (#532).
+  Match the energy and structure samples in the liquid QTB benchmark.
+  Compare both feedback options with shared PIMD references and report
+  changes in kinetic energy and hydrogen neighbours across saved frames.
 
 - `harmonic_replica_force` uses a reference Hessian to reduce single-bead force noise in coupled vibrational modes (#534).
 
+- Check a fitted Te-PIGS correction on independent centroid trajectories.
+  Report per-element force errors and the resolution of the example
+  spectra (#534).
+
+- Compare centroid and single-bead label noise over independent Trotter
+  snapshots with `turbomace bench conditional-force`. Use separate chains for
+  fitting and measuring, with an optional repeat at fixed targets (#534).
+
 - `pimd.coarse_graining.conditional_paths` samples paths at a fixed centroid or bead to measure mean-force noise on molecules (#534).
 
+- Compare exact and OneShift gradients in held-out rMD17 fits, with
+  matched seeds, rates and update budgets (#806, #1073). Add a paired
+  force-only CUDA replay benchmark and a CPU check of its input sizes.
 - Allow `GraphedStep` and `GraphedSteps` to record both passes of `OneShift`, sharing the scale and outlier count across shapes (#1073).
 
+- Preserve reciprocal lattice periodicity when forming Bloch phases.
+  Accept shared rectangular directions when `nq == 3*n` and allow
+  derivative evaluation inside inference and no-grad contexts (#783).
 - Batch complex Bloch Hessian products on one primitive-cell force graph with `method="tangent"`. The three-copy reference now uses one product per complex direction (#783).
 
 - Fix incomplete Bloch force constants when the number of wave vectors equals three times the primitive cell atom count (#783).
@@ -260,6 +305,10 @@
 - WHAM uses counted MBAR Newton updates. `mbar` accepts fractional column counts and warns
   when the solver stops before convergence. WHAM now accounts for uneven bin widths (#1087).
 
+- Check independent PLUMED walker paths, PRINT clocks and METAD deposits
+  before timing. Report the MD and PIMD distance restraint conventions
+  and provide `plumed-walkers --check-only` (#851).
+
 - Coordinate PLUMED GREX setup failures before collective initialisation and test
   four-rank exchange restarts across an attempted swap (#856).
 
@@ -292,7 +341,8 @@
   compressed cells and document fp32 force and stress errors (#1119).
   Include fp64 controls and reject a spline check when the engine falls back
   to exact evaluation. Report each radial method and coefficient size on
-  CPU, CUDA and HIP alongside the existing Metal diagnostics.
+  CPU, CUDA and HIP alongside the existing Metal diagnostics. Isolate
+  rounding of hydrogen and oxygen lookup rows in the fp64 CPU control.
 
 - Document the height dependence of polar slab energies and how to compare slabs at a common
   origin. The trained-model tests check the effect against mace-torch and the
@@ -301,6 +351,10 @@
 - `FixSymmetry` checks that the operations form a group, matches unwrapped atoms in fractional
   coordinates and uses one fitted cell for all rotations. This keeps the projector and its
   count of free coordinates consistent near the symmetry tolerance (#1078).
+
+- Align water sweep energies and TI estimates with saved trajectory frames.
+  Compare Eco sampling costs from independent starting boxes with paired
+  uncertainty, reference, drift and timing checks (#373).
 
 - With `reweight="ti"`, `PIMDResult.mean("energy")` now uses the same centroid-virial correction as
   `kinetic_cv`. The PIMD guide gives starting bead counts and a reweighting check (#1093).

@@ -123,7 +123,7 @@ def test_species_indices(variant_cases, values, error):
 
 
 @pytest.mark.hip
-@pytest.mark.parametrize("precision,atol", [("fp64", 1e-9), ("fp32", 2e-5)])
+@pytest.mark.parametrize("precision,atol", [("fp64", 1e-9), ("fp32", 2e-5)], ids=["fp64", "fp32"])
 def test_torchsim_on_amd(variant_cases, monkeypatch, precision, atol):
     if not getattr(torch.version, "hip", None) or not torch.cuda.is_available():
         pytest.skip("requires ROCm PyTorch and an AMD GPU")

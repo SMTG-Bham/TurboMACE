@@ -42,7 +42,7 @@ def test_mapped_polar_walkers_use_their_sampled_charge_spin_and_field():
         right.atoms.info[key] = original
     # Version 1 saved polar inputs only as a digest of each whole input array.
     right.config["version"] = 1
-    del right.config["dispersion"], right.config["walker_inputs"]
+    del right.config["dispersion"], right.config["walker_inputs"], right.config["model"]["fingerprint_sha256"]
     with pytest.raises(ValueError, match="legacy batch record"):
         hma.analyze(right, tm)
 
@@ -53,7 +53,7 @@ def test_legacy_shared_polar_inputs_and_endpoint_energy():
     hma = HMA(ref)
     original = hma.analyze(left, tm)
     left.config["version"] = 1
-    del left.config["dispersion"], left.config["walker_inputs"]
+    del left.config["dispersion"], left.config["walker_inputs"], left.config["model"]["fingerprint_sha256"]
     np.testing.assert_array_equal(hma.analyze(left, tm).energy_hma, original.energy_hma)
     with pytest.raises(ValueError, match="sampled endpoint energy"):
         hma.analyze(left, PolarPair(offset=0.))

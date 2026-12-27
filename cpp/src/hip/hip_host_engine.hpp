@@ -114,7 +114,7 @@ class HostEngine {
       check_hip(hipStreamSynchronize(stream.handle), "hipStreamSynchronize node_output");
     } catch (...) {
       // The caller owns dst and can free it as soon as this call returns.
-      (void)hipStreamSynchronize(stream.handle);
+      resident.drain_before_release(stream.handle);
       throw;
     }
   }
@@ -337,14 +337,16 @@ class HostEngine {
     DeviceGuard guard(device);
     auto caller = resident.caller(user);
     resident.finish();
-    const auto checked = check_halo<Feature>(device, caller, owned_rows, owned_total, send_off, send_idx,
+    const auto checked = check_halo<Feature>(resident, caller, owned_rows, owned_total, send_off, send_idx,
                                              recv_off, recv_idx, sendbuf, recvbuf, capacity);
+    // Keep clear_halo() available if cleanup itself cannot finish.
+    halo = checked;
     try {
       native->set_halo(send_off, send_idx, recv_off, recv_idx, sendbuf, recvbuf, capacity, std::move(callback), user);
-      halo = checked;
     } catch (...) {
-      (void)hipStreamSynchronize(caller);
+      resident.drain_before_release(caller);
       native->clear_halo();
+      halo = {};
       throw;
     }
   }
@@ -482,8 +484,8 @@ class HostEngine {
       output_systems = S;
     } catch (...) {
       // No asynchronous access to NumPy memory may outlive this binding call.
-      (void)hipStreamSynchronize(stream.handle);
       graph_kind = 0;
+      resident.drain_before_release(stream.handle);
       throw;
     }
   }
@@ -590,8 +592,8 @@ class HostEngine {
       prepared_version = version;
       prepared_serial = cell_serial = graph_serial;
     } catch (...) {
-      (void)hipStreamSynchronize(stream);
       graph_kind = 0;
+      resident.drain_failed(stream);
       throw;
     }
   }
@@ -624,8 +626,8 @@ class HostEngine {
       prepared_version = version;
       prepared_serial = serial;
     } catch (...) {
-      (void)hipStreamSynchronize(stream);
       graph_kind = 0;
+      resident.drain_failed(stream);
       throw;
     }
   }
@@ -694,8 +696,8 @@ class HostEngine {
       output_systems = S;
     } catch (...) {
       native->set_image_cells(0);
-      (void)hipStreamSynchronize(stream);
       graph_kind = 0;
+      resident.drain_failed(stream);
       throw;
     }
   }
@@ -764,7 +766,7 @@ class HostEngine {
       work();
       resident.record(stream);
     } catch (...) {
-      (void)hipStreamSynchronize(stream);
+      resident.drain_failed(stream);
       throw;
     }
   }

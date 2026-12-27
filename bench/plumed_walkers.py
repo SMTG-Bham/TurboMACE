@@ -15,6 +15,10 @@ beads, all beads at the molecule's geometry. The variants:
 * ``metad``: ``managed`` plus a direct well-tempered METAD on the distance (PACE=10, with the HILLS it deposits
   over the measured steps).
 
+Before timing, a fresh context checks each walker's own moving centroid, forces, strain derivatives and
+output records against an independent formula. ``--check-only`` runs just these checks. Timings use a
+separate context and the static geometry. Library initialization may already be warm.
+
 Setup (``bias.setup``) is timed separately. The model is not run: the numbers are the bias's own cost per step,
 which a whole run adds to the model's. PLUMED runs on one thread (``PLUMED_NUM_THREADS=1``).
 
@@ -94,6 +98,86 @@ def _check_reference(outputs, state, walkers):
         reference.close()
 
 
+def _path_reference(distances, direction, hills):
+    """Closed-form restraint plus previously deposited stretched Gaussians."""
+    delta = distances - AT
+    energy = .5 * KAPPA * delta**2
+    derivative = KAPPA * delta
+    for center in hills:
+        sigma, height, tail = .02, .005, np.exp(-6.25)
+        x = distances - center
+        half = .5 * (x / sigma)**2
+        amplitude = np.where(half < 6.25, height / (1. - tail), 0.)
+        energy += amplitude * (np.exp(-half) - tail)
+        derivative -= amplitude * np.exp(-half) * x / sigma**2
+    pair = derivative[:, None] * direction
+    forces = np.zeros((len(delta) * 3, 3))
+    forces[::3], forces[1::3] = pair, -pair
+    strain = pair[:, :, None] * (distances[:, None] * direction)[:, None, :]
+    return energy, forces, strain
+
+
+def _check_files(root, variant, path, hills):
+    """Read each walker's own records after close, including the step-zero PRINT."""
+    for w in range(path.shape[1]):
+        directory = root / f"w{w}"
+        if variant == "metad":
+            rows = np.loadtxt(directory / "HILLS", ndmin=2)
+            np.testing.assert_array_equal(rows[:, 0], np.array([10, 20]) * DT)
+            # WT-METAD writes the free-energy height. The two centres are
+            # beyond each other's cutoff, so the second hill is untempered.
+            expected = [[center[w], .02, .005 * 8 / 7, 8.] for center in hills]
+            np.testing.assert_allclose(rows[:, 1:], expected, atol=1.e-12, rtol=0., equal_nan=False)
+        elif variant in ("print", "sparse"):
+            rows = np.loadtxt(directory / "COLVAR", ndmin=2)
+            steps = np.arange(0, len(path), 1 if variant == "print" else 100)
+            np.testing.assert_array_equal(rows[:, 0], steps * DT)
+            d = path[steps, w]
+            # The default PRINT format has six digits after the decimal point.
+            expected = np.column_stack([d, .5 * KAPPA * (d - AT)**2])
+            np.testing.assert_allclose(rows[:, 1:], expected, atol=5.01e-7, rtol=0., equal_nan=False)
+
+
+def check_path(variant, walkers, beads, device):
+    """Check independent, distinguishable walker paths in an untimed context."""
+    import torch
+
+    steps = 102 if variant == "sparse" else 22
+    angle = np.arange(steps)[:, None] * (np.pi / 10)
+    path = AT + .05 * np.cos(angle) + .014 * np.sin(angle) + .04 * ((np.arange(walkers) + .5) / walkers - .5)
+    direction = np.array([2., -1., 2.]) / 3
+    offsets = .012 * ((np.arange(beads) + .5) / beads - .5)
+    state = _state(walkers, beads, device)
+    peaks = dict(energy_eV=0., force_eV_A=0., strain_eV=0.)
+    hills = []
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        bias = _bias(variant, walkers, root)
+        bias.setup(state, DT)
+        try:
+            for step, distances in enumerate(path):
+                # Vary the beads while preserving the prescribed centroid.
+                vec = (distances[None, :] + offsets[:, None])[:, :, None] * direction
+                state.q[:, 1::3] = state.q[:, ::3] + torch.as_tensor(vec, device=state.device)
+                actual = bias.evaluate(step, state)
+                bias.commit(step)
+                expected = _path_reference(distances, direction, hills)
+                for field, value, target in zip(peaks, actual, expected, strict=True):
+                    values = value.detach().cpu().numpy()
+                    np.testing.assert_allclose(values, target, atol=1.e-10, rtol=1.e-10,
+                                               equal_nan=False, err_msg=f"{variant} {field} at step {step}")
+                    peaks[field] = max(peaks[field], float(np.max(np.abs(values - target))))
+                if variant == "metad" and step in (10, 20):
+                    hills.append(distances)
+            if variant != "device":
+                bias.describe()
+        finally:
+            bias.close()
+        _check_files(root, variant, path, hills)
+    return dict(steps=steps, hills_per_walker=len(hills), max_abs=peaks,
+                plumed=getattr(bias, "versions", None))
+
+
 def measure(variant, walkers, beads, device, steps, warmup, repeats):
     import torch
 
@@ -158,6 +242,7 @@ def main(argv=None):
     p.add_argument("--warmup", type=int, default=20)
     p.add_argument("--repeats", type=int, default=3)
     p.add_argument("--threads", type=int, default=1, help="PLUMED_NUM_THREADS")
+    p.add_argument("--check-only", action="store_true", help="verify fixed paths and files without timing")
     p.add_argument("--output")
     a = p.parse_args(argv)
     if min(*a.walkers, *a.beads, a.threads, a.repeats, a.steps) <= 0 or a.warmup < 0:
@@ -177,7 +262,13 @@ def main(argv=None):
                 for variant in a.variants:
                     if variant == "passthrough" and "policy" not in inspect.signature(PlumedBias).parameters:
                         continue  # PlumedBias without passthrough inputs (before #850)
+                    check = check_path(variant, walkers, beads, device)
+                    if a.check_only:
+                        rows.append(dict(device=device, walkers=walkers, beads=beads, variant=variant, fixed_path=check))
+                        print(f"{device} P={beads} W={walkers} {variant} fixed path passed", flush=True)
+                        continue
                     r = measure(variant, walkers, beads, device, a.steps, a.warmup, a.repeats)
+                    r["fixed_path"] = check
                     rows.append(r)
                     print(f"{device:4s} P={beads:3d} W={walkers:3d} {variant:11s} {r['step_us']:9.1f} us/step "
                           f"({r['per_walker_us']:6.1f} per walker, range {r['step_us_range'][0]:.1f}-"

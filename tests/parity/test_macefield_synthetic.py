@@ -130,3 +130,35 @@ def test_lammps_matches_turbomace(oracle, tmp_path, field, variant, ranks):
     case = dict(tm=load(oracle["b"], precision="fp64"), at=oracle["at"].repeat((2, 2, 2)))
     _lammps_single_point(case, tmp_path, field, ranks, variant, "fp64", dict(device=reference_device(variant)),
                          tol_e=1e-9, tol_f=1e-8, tol_p=(1e-6, 1e-8))
+
+
+@needs_oracle
+@pytest.mark.parametrize("budget", [None, 9])
+def test_ring_beads_match_the_field_and_head_of_each_walker(oracle, budget):
+    from support.pimd_helpers import state_from
+    from turbomace import load
+    from turbomace.pimd.forces import BeadForces, bead_inputs
+
+    model = load(oracle["all"], device="cpu", precision="fp64", radial="exact")
+    ref = oracle["ref"]
+    items = [_at(oracle["at"], "a", (0., 0., 0.)), _at(oracle["at"], "b", ref["field"])]
+    state = state_from(items, 3)
+    adapter = BeadForces(model, state, max_atoms=budget, **bead_inputs(model, items))
+    energy, forces, strain = adapter(state, virial=True)
+    for walker, key in enumerate(("a_zero", "b_field")):
+        row = slice(state.offsets[walker], state.offsets[walker + 1])
+        for bead in range(3):
+            result = dict(energy=energy[bead, walker], forces=forces[bead, row].numpy(),
+                          dipole=adapter.field_dipoles[bead, walker].numpy(),
+                          stress=strain[bead, walker].numpy() / items[walker].get_volume())
+            _check(result, ref, key, len(items[walker]))
+        np.testing.assert_allclose(adapter.centroid_dipole(state)[walker], ref[key + "_dipole"],
+                                   atol=1.e-9, rtol=1.e-9)
+
+    # Move one bead only. The dipole is a mean over configurations.
+    state.q[1, 0, 0] += .03
+    adapter(state, rebuild=True)
+    moved = items[0].copy()
+    moved.positions[0, 0] += .03
+    expected = model.compute([items[0], moved, items[0]])["dipole"]
+    np.testing.assert_allclose(adapter.centroid_dipole(state)[0], expected.mean(0), atol=1.e-9, rtol=1.e-9)

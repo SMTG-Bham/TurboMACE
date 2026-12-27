@@ -22,6 +22,7 @@ struct MemoryInfo {
 
 int device_count();
 DeviceInfo device_info(int index);
+std::string pci_bus_id(int index);
 // Require a loadable kernel image for this logical device. Discovery stays
 // available even for devices that cannot execute this particular build.
 void check_device(int index);

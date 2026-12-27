@@ -9,6 +9,7 @@ int main() {
   namespace runtime = turbomace::hip_backend;
   hip_test::current_device = 1;
   assert(runtime::device_count() == 2);
+  assert(runtime::pci_bus_id(0) == "0000:ca:00.0" && runtime::pci_bus_id(1) == "0000:61:00.0");
   const auto first = runtime::device_info(0);
   const auto second = runtime::device_info(1);
   assert(first.index == 0 && first.architecture == "gfx90a" && first.wave_size == 64);
@@ -54,6 +55,10 @@ int main() {
     catch (const std::logic_error&) { rejected = true; }
     assert(rejected);
     rejected = false;
+    try { (void)runtime::pci_bus_id(invalid); }
+    catch (const std::logic_error&) { rejected = true; }
+    assert(rejected);
+    rejected = false;
     try { (void)runtime::mem_get_info(invalid); }
     catch (const std::logic_error&) { rejected = true; }
     assert(rejected && hip_test::current_device == 1);
@@ -61,11 +66,12 @@ int main() {
   hip_test::inject("hipGetDeviceCount", hipErrorNoDevice);
   assert(runtime::device_count() == 0);
   assert(hip_test::last_error == hipSuccess);
-  for (const char* operation : {"hipGetDeviceCount", "hipGetDeviceProperties", "hipRuntimeGetVersion"}) {
+  for (const char* operation : {"hipGetDeviceCount", "hipGetDeviceProperties", "hipDeviceGetPCIBusId", "hipRuntimeGetVersion"}) {
     hip_test::inject(operation);
     bool reported = false;
     try {
       if (std::string(operation) == "hipRuntimeGetVersion") (void)runtime::runtime_version();
+      else if (std::string(operation) == "hipDeviceGetPCIBusId") (void)runtime::pci_bus_id(0);
       else (void)runtime::device_info(0);
     } catch (const turbomace::hip_detail::RuntimeError& error) {
       reported = std::string(error.what()).find(operation) != std::string::npos;
