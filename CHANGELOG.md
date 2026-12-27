@@ -216,6 +216,10 @@
 
 - `harmonic_replica_force` uses a reference Hessian to reduce single-bead force noise in coupled vibrational modes (#534).
 
+- Compare centroid and single-bead label noise over independent Trotter
+  snapshots with `turbomace bench conditional-force`. Use separate chains for
+  fitting and measuring, with an optional repeat at fixed targets (#534).
+
 - `pimd.coarse_graining.conditional_paths` samples paths at a fixed centroid or bead to measure mean-force noise on molecules (#534).
 
 - Allow `GraphedStep` and `GraphedSteps` to record both passes of `OneShift`, sharing the scale and outlier count across shapes (#1073).
