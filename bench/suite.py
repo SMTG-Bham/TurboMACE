@@ -433,13 +433,40 @@ def _structures(case, atomic_numbers):
     return atoms
 
 
+def _check_result(name, array, shape):
+    import numpy as np
+
+    if array is None:
+        raise ValueError(f"missing {name}, expected shape {shape}")
+    value = np.asarray(array)
+    if value.shape != shape or value.dtype.kind != "f":
+        raise ValueError(f"{name} needs a floating-point array of shape {shape}, got "
+                         f"{value.shape} with dtype {value.dtype}")
+
+
+def _check_outputs(result, atoms, outputs, source):
+    """Check every requested row before broadcasting, selecting periodic rows or comparing repeats."""
+    _check_result(f"{source} energy", result.get("energy"), (len(atoms),))
+    if outputs != "e":
+        _check_result(f"{source} forces", result.get("forces"), (sum(map(len, atoms)), 3))
+    if outputs == "efs":
+        _check_result(f"{source} stress", result.get("stress"), (len(atoms), 3, 3))
+
+
 def _result_arrays(result, cells, pbcs):
     import numpy as np
 
-    out = {key: value.detach().cpu().numpy() if hasattr(value, "detach") else np.asarray(value)
-           for key, value in result.items()}
+    # Snapshot host outputs too. An engine may reuse them on the next call.
+    out = {}
+    for key, value in result.items():
+        if hasattr(value, "detach"):
+            out[key] = value.detach().to("cpu", copy=True).numpy()
+        else:
+            out[key] = np.array(value, copy=True)
     if "dE_dstrain" in out:
-        virial = out.pop("dE_dstrain")
+        # Retain raw derivatives for repeat checks, including nonperiodic systems.
+        virial = out["dE_dstrain"]
+        _check_result("dE_dstrain", virial, (len(cells), 3, 3))
         stress = np.zeros_like(virial)
         for i, (cell, pbc) in enumerate(zip(cells, pbcs)):
             volume = abs(np.linalg.det(cell))
@@ -463,6 +490,8 @@ def _accuracy_limits(case):
 def _accuracy(actual, expected, atoms, case, oracle):
     import numpy as np
 
+    _check_outputs(actual, atoms, case["outputs"], "actual")
+    _check_outputs(expected, atoms, case["outputs"], "expected")
     tolerances = _accuracy_limits(case)
     counts = np.asarray([len(at) for at in atoms])
     errors = {"energy_per_atom": float(np.max(np.abs(actual["energy"] - expected["energy"]) / counts))}
@@ -478,11 +507,26 @@ def _accuracy(actual, expected, atoms, case, oracle):
             "units": {"energy_per_atom": "eV/atom", "forces": "eV/angstrom", "stress": "eV/angstrom^3"}}
 
 
+def _bitwise_equal(actual, repeated):
+    """Compare all returned fields, including dtype and signed zeros."""
+    import numpy as np
+
+    if "energy" not in actual or actual.keys() != repeated.keys():
+        return False
+    for key, a in actual.items():
+        b = repeated[key]
+        if a.dtype != b.dtype or a.shape != b.shape:
+            return False
+        if not np.array_equal(np.ascontiguousarray(a).view(np.uint8), np.ascontiguousarray(b).view(np.uint8)):
+            return False
+    return True
+
+
 def _repeat_validation(actual, repeated):
     """Large cases and later CPU rounds use repeatability as their only check."""
     import numpy as np
 
-    equal = all(np.array_equal(actual[key], repeated[key]) for key in actual)
+    equal = _bitwise_equal(actual, repeated)
     finite = all(bool(np.isfinite(value).all()) for value in actual.values())
     return {"passed": finite and equal, "repeat_bitwise_equal": equal,
             "oracle": "none (validate=repeat): finite outputs and a bitwise repeat only"}
@@ -1250,6 +1294,8 @@ def _worker(case, *, hip_events=0):
         # No oracle (the gate's later rounds, and sizes at which the oracle cannot run): finite outputs, bitwise repeat
         actual = _result_arrays(run(), cells, pbcs)
         repeated = _result_arrays(run(), cells, pbcs)
+        _check_outputs(actual, atoms, case["outputs"], "actual")
+        _check_outputs(repeated, atoms, case["outputs"], "repeat")
         accuracy = _repeat_validation(actual, repeated)
     else:
         actual = _result_arrays(run(), cells, pbcs)
@@ -1275,7 +1321,10 @@ def _worker(case, *, hip_events=0):
             oracle = "TurboMACE CPU exact radial (backend/radial parity, not independent model validation)"
         accuracy = _accuracy(actual, expected, atoms, case, oracle)
         repeated = _result_arrays(run(), cells, pbcs)
-        accuracy["repeat_bitwise_equal"] = all(np.array_equal(actual[key], repeated[key]) for key in actual)
+        _check_outputs(repeated, atoms, case["outputs"], "repeat")
+        if not all(np.isfinite(value).all() for value in repeated.values()):
+            raise ValueError("non-finite repeated benchmark output")
+        accuracy["repeat_bitwise_equal"] = _bitwise_equal(actual, repeated)
     memory["process_peak_rss_bytes"] = _peak_rss_bytes()
     memory["rss_scope"] = "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
     timing = timing_stats(samples, sum(map(len, atoms)), len(atoms))

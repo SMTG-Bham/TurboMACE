@@ -616,6 +616,57 @@ def test_repeat_validation_requires_finite_identical_values():
     assert not suite._repeat_validation(bad, bad)["passed"]
 
 
+def test_repeat_compares_bits_shapes_and_all_keys():
+    import numpy as np
+
+    left = {"energy": np.zeros(1)}
+    assert not suite._repeat_validation({}, {})["passed"]
+    for right in ({"energy": np.array([-0.])}, {"energy": np.zeros(1, dtype=np.float32)},
+                  {"energy": np.zeros((1, 1))}, dict(left, forces=np.zeros((3, 3))), {}):
+        result = suite._repeat_validation(left, right)
+        assert not result["repeat_bitwise_equal"] and not result["passed"]
+    a = np.arange(24.).reshape(4, 6)[:, ::2]
+    assert suite._bitwise_equal(dict(left, forces=a), dict(left, forces=a.copy()))
+
+
+@pytest.mark.parametrize("torch_tensor", [False, True])
+def test_benchmark_snapshots_outputs_before_reusing_buffers(torch_tensor):
+    import numpy as np
+
+    data = {"energy": np.zeros(1), "forces": np.zeros((2, 3)), "dE_dstrain": np.ones((1, 3, 3))}
+    if torch_tensor:
+        torch = pytest.importorskip("torch")
+        data = {k: torch.from_numpy(v) for k, v in data.items()}
+    cells, pbcs = [np.eye(3)], [np.zeros(3)]
+    first = suite._result_arrays(data, cells, pbcs)
+    data["dE_dstrain"][0, 0, 0] += 1.
+    second = suite._result_arrays(data, cells, pbcs)
+    # Neither derivative enters the periodic accuracy error. They still differ in a bitwise repeat.
+    np.testing.assert_array_equal(first["stress"], second["stress"])
+    assert not suite._repeat_validation(first, second)["passed"]
+    data["energy"][0] += 1.
+    data["forces"][1, 0] += 1.
+    assert first["energy"][0] == second["energy"][0] == 0.
+    assert first["forces"][1, 0] == second["forces"][1, 0] == 0.
+
+
+@pytest.mark.parametrize("outputs", ["e", "ef", "efs"])
+def test_required_fields_on_a_repeat(outputs):
+    import numpy as np
+
+    atoms = [range(2), range(3)]
+    valid = dict(energy=np.zeros(2), forces=np.zeros((5, 3)), stress=np.zeros((2, 3, 3)))
+    expected = dict(list(valid.items())[:len(outputs)])
+    suite._check_outputs(expected, atoms, outputs, "repeat")
+    for key in expected:
+        partial = expected.copy()
+        del partial[key]
+        for faulty in (partial, dict(expected, **{key: expected[key][:1]}),
+                       dict(expected, **{key: expected[key].astype(np.int32)})):
+            with pytest.raises(ValueError, match="repeat " + key):
+                suite._check_outputs(faulty, atoms, outputs, "repeat")
+
+
 def test_gate_requires_repeat_evidence_in_repeat_only_cases(successful_report):
     row, = successful_report["results"]
     row["case"]["validate"] = "repeat"
@@ -785,6 +836,50 @@ def test_mgo_trajectory_start(tmp_path, benchmark_config):
         np.testing.assert_array_equal(atoms.numbers, reference.numbers)
         np.testing.assert_array_equal(atoms.positions, reference.positions)
         np.testing.assert_array_equal(atoms.cell.array, reference.cell.array)
+
+
+@pytest.mark.parametrize("source", ["actual", "expected"])
+@pytest.mark.parametrize("key,shape", [
+    ("energy", (1,)), ("energy", (2, 1)), ("forces", (1, 3)), ("forces", (4, 1)),
+    ("stress", (2, 1, 3)), ("stress", (3, 3, 3)), ("stress", None),
+])
+def test_accuracy_refuses_incomplete_batches_before_broadcast_or_indexing(source, key, shape):
+    import numpy as np
+    from ase import Atoms
+
+    atoms = [Atoms("HH", pbc=True, cell=[8] * 3), Atoms("HH")]
+    full = dict(energy=np.zeros(2), forces=np.zeros((4, 3)), stress=np.zeros((2, 3, 3)))
+    partial = full.copy()
+    if shape is None:
+        del partial[key]
+    else:
+        partial[key] = np.zeros(shape)
+    left, right = (partial, full) if source == "actual" else (full, partial)
+    with pytest.raises(ValueError, match=source + " " + key):
+        suite._accuracy(left, right, atoms, suite.DEFAULTS, "test oracle")
+
+
+@pytest.mark.parametrize("shape", [(1, 3, 3), (2, 3, 1), (3, 3, 3)])
+def test_strain_conversion_requires_a_tensor_per_structure(shape):
+    import numpy as np
+
+    cells, pbc = [np.eye(3)] * 2, [np.ones(3), np.zeros(3)]
+    with pytest.raises(ValueError, match="dE_dstrain"):
+        suite._result_arrays(dict(dE_dstrain=np.zeros(shape)), cells, pbc)
+
+
+def test_complete_batches_keep_the_original_nonperiodic_stress_convention():
+    import numpy as np
+    from ase import Atoms
+
+    atoms = [Atoms("H", pbc=True, cell=[2] * 3), Atoms("HHH", cell=[4] * 3)]
+    full = dict(energy=np.zeros(2), forces=np.zeros((4, 3)), dE_dstrain=np.ones((2, 3, 3)))
+    actual = suite._result_arrays(full, [a.cell for a in atoms], [a.pbc for a in atoms])
+    np.testing.assert_allclose(actual["stress"][0], 1 / 8)
+    np.testing.assert_array_equal(actual["stress"][1], np.zeros((3, 3)))
+    ref = dict(actual, stress=actual["stress"].copy())
+    ref["stress"][1] = 12.
+    assert suite._accuracy(actual, ref, atoms, suite.DEFAULTS, "test oracle")["passed"]
 
 
 @pytest.mark.parametrize("error", [1e-3, math.nan])
