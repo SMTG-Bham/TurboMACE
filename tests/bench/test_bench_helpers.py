@@ -307,12 +307,21 @@ def test_bloch_probe_report_and_input_guards(tmp_path, monkeypatch):
             cli.main(args + extra)
         assert exc.value.code == 2
     assert hashlib.sha256(model.read_bytes()).hexdigest() == digest
-    cli.main(args + ["--json", str(output)])
+    for extra in (["--points", "8"], ["--mesh", "65"], ["--mesh", "2", "--max-atoms", "-1"]):
+        with pytest.raises(SystemExit) as exc:
+            cli.main(args[:-1] + ["--commensurate", *extra])
+        assert exc.value.code == 2
+    cli.main(args + ["--json", str(output), "--commensurate", "--coloring", "--symmetry", "--max-atoms", "80"])
     data = json.loads(output.read_text())
     assert data["model_sha256"] == digest and data["probes_only"]
+    assert data["symmetry"] and data["coloring"] and data["max_atoms"] == 80
     assert (data["precision"], data["radial"]) == ("fp64", "exact")
-    bloch, finite = data["rows"]
-    assert bloch["qpoints"] == finite["qpoints"] == finite["commensurate_samples"] == 3
+    bloch, direct, finite = data["rows"]
+    assert bloch["qpoints"] == direct["qpoints"] == finite["qpoints"] == finite["commensurate_samples"] == 3
+    assert direct["method"] == "commensurate" and direct["evaluations"] > 0
+    assert direct["atoms_evaluated"] > 0 and sum(direct["cells"]) <= 8
+    assert direct["worst"]["path"] == direct["worst"]["probes"]
+    assert finite["evaluations"] > 0 and finite["rebuilt"] > 0
     assert finite["delta"] == .005 and finite["max_batch"] == 2
     assert finite["seconds"] == pytest.approx(finite["displacement_seconds"] + finite["band_seconds"])
     assert finite["worst"]["commensurate"] == finite["worst"]["probes"]

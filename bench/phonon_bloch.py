@@ -122,6 +122,11 @@ def main(argv=None):
     p.add_argument("--points", type=int, default=60)
     p.add_argument("--delta", type=float, default=.01, help="finite displacement in Angstrom")
     p.add_argument("--max-batch", type=int, help="maximum displaced structures per Phonons batch")
+    p.add_argument("--max-atoms", type=int, help="target atoms per force submission in either displacement method")
+    p.add_argument("--commensurate", action="store_true",
+                   help="also run CommensuratePhonons on the same probes or mesh and probes")
+    p.add_argument("--coloring", action="store_true", help="group displacements with disjoint force support in Phonons")
+    p.add_argument("--symmetry", action="store_true", help="reduce displacements by symmetry in both methods")
     p.add_argument("--chunk", type=int, default=8, help="q-points per Bloch evaluation (memory grows with it)")
     p.add_argument("--method", choices=["copies", "tangent"], default="copies")
     p.add_argument("--batch-size", type=int, default=4, help="wave vector and direction pairs per tangent batch")
@@ -134,8 +139,12 @@ def main(argv=None):
     p.add_argument("--json")
     a = p.parse_args(argv)
     if min(a.points, a.chunk, a.batch_size, *a.supercells) < 1 or any(
-            x is not None and x < 1 for x in (a.mesh, a.max_batch)):
+            x is not None and x < 1 for x in (a.mesh, a.max_batch, a.max_atoms)):
         p.error("all counts must be positive")
+    if a.commensurate and not (a.probes_only or a.mesh):
+        p.error("--commensurate needs --probes-only or --mesh for rational wave vectors")
+    if a.commensurate and max(a.mesh or 1, *a.supercells) > 64:
+        p.error("--commensurate supports mesh and supercell denominators up to 64")
     if not np.isfinite(a.delta) or a.delta <= 0:
         p.error("--delta must be finite and positive")
     if a.json and Path(a.json).exists() and Path(a.json).samefile(a.model):
@@ -149,7 +158,7 @@ def main(argv=None):
     from turbomace import TurboMACE
     from turbomace.program import Program
     from turbomace.bloch import dynamical_matrices
-    from turbomace.phonons import Phonons
+    from turbomace.phonons import CommensuratePhonons, Phonons
 
     digest = _file_hash(a.model)
     program = Program.load(a.model)
@@ -187,10 +196,31 @@ def main(argv=None):
         memory = "unavailable" if peak is None else f"{peak:.0f} MiB"
         print(f"{name}: Bloch {len(q)} q-points {tb:.2f} s, peak {memory}, "
               f"lowest mode {rows[-1]['lowest_mev']:.2f} meV", flush=True)
+        if a.commensurate:
+            options = {} if a.max_atoms is None else dict(max_atoms=a.max_atoms)
+            t0 = time.perf_counter()
+            direct = CommensuratePhonons(model, delta=a.delta, symmetry=a.symmetry, **options).run(atoms, q)
+            if a.device.startswith("cuda"):
+                torch.cuda.synchronize(a.device)
+            elapsed = time.perf_counter() - t0
+            if direct.energies.shape != bloch.shape or not np.isfinite(direct.energies).all():
+                raise ValueError("invalid commensurate spectrum")
+            samples = np.arange(len(q)) < (npath or len(q))
+            worst = _worst(q, bloch, direct.energies, samples[:, None])
+            probes = _worst(q, bloch, direct.energies, (np.arange(len(q)) >= npath)[:, None])
+            rows.append(dict(structure=name, atoms=len(atoms), method="commensurate", supercell=None,
+                             qpoints=len(q), mesh=a.mesh, seconds=elapsed, delta=a.delta, peak_mib=None,
+                             evaluations=direct.evaluations, atoms_evaluated=direct.atoms_evaluated,
+                             cells=[c.size for c in direct.supercells], hermitian_error=direct.hermitian_error,
+                             path_error_mev=worst["error_mev"], commensurate_error_mev=probes["error_mev"],
+                             worst=dict(path=worst, probes=probes), lowest_mev=float(direct.energies.min() * 1e3)))
+            print(f"{name}: CommensuratePhonons {elapsed:.2f} s, {direct.atoms_evaluated} atoms evaluated, "
+                  f"max |dE| {worst['error_mev']:.3f} meV", flush=True)
         for k, n in enumerate(a.supercells):
             t0 = time.perf_counter()
-            res = Phonons(model, supercell=(n, n, n), delta=a.delta, max_batch=a.max_batch,
-                          use_mean_minimum_images=a.mean_images).run(atoms)
+            res, stats = Phonons(model, supercell=(n, n, n), delta=a.delta, max_batch=a.max_batch,
+                                 max_atoms=a.max_atoms, symmetry=a.symmetry, coloring=a.coloring,
+                                 use_mean_minimum_images=a.mean_images).run(atoms, return_stats=True)
             if a.device.startswith("cuda"):
                 torch.cuda.synchronize(a.device)
             t1 = time.perf_counter()
@@ -201,6 +231,8 @@ def main(argv=None):
             r = dict(structure=name, atoms=len(atoms), method="phonons", supercell=n, mean_images=a.mean_images,
                      qpoints=len(q), mesh=a.mesh, seconds=t2 - t0, displacement_seconds=t1 - t0, band_seconds=t2 - t1,
                      peak_mib=None, delta=a.delta, max_batch=a.max_batch,
+                     evaluations=stats.evaluations, batches=stats.batches, rebuilt=stats.rebuilt,
+                     colored_columns=stats.colored_columns, color_groups=stats.color_groups,
                      gamma_check=_gamma_check(res.get_force_constants(), atoms.get_masses()),
                      **_errors(q, bloch, e, npath, k, n))
             rows.append(r)
@@ -210,7 +242,8 @@ def main(argv=None):
                   f"three probes {r['commensurate_error_mev']:.3f} meV", flush=True)
     if a.json:
         data = dict(device=a.device, torch=torch.__version__, ase=ase.__version__, model_sha256=digest,
-                    precision="fp64", radial="exact", probes_only=a.probes_only, rows=rows)
+                    precision="fp64", radial="exact", probes_only=a.probes_only, symmetry=a.symmetry,
+                    coloring=a.coloring, max_atoms=a.max_atoms, rows=rows)
         Path(a.json).write_text(json.dumps(data, indent=1, allow_nan=False) + "\n")
 
 
