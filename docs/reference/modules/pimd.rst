@@ -131,6 +131,9 @@ Crystal thermodynamics
 ----------------------
 
 .. autoclass:: HarmonicCrystal
+   :members: site_distances
+
+.. autoclass:: turbomace.pimd.crystal.CrystalSiteDistances
 
 .. autofunction:: crystal_free_energy
 
