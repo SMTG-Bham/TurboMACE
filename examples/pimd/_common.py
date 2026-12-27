@@ -37,30 +37,73 @@ def load_model(args):
     return turbomace.load(args.model, device=device, precision=args.precision)
 
 
-def water_box(model, n, temperature=298.15, seed=0, equilibration=4000):
-    """``n`` randomly oriented water molecules at 1 g/cm^3 (O-O at least 2.6 A apart), relaxed by default with 2 ps of classical
-    Langevin MD with ``model``."""
+def _oxygen_site(rng, L, centres, draws):
+    """Take the first unoccupied draw and leave the next draw for the orientation."""
+    import numpy as np
+
+    if not len(centres):
+        return rng.uniform(0, L, 3)
+    # A nearly full box can require over a million proposals. Bound temporary
+    # storage by the number of pair distances and start with small batches.
+    chunk = 8
+    while draws > 0:
+        count = min(draws, chunk, max(1, 32768 // len(centres)))
+        before = rng.bit_generator.state
+        candidates = rng.uniform(0, L, (count, 3))
+        d = centres - candidates[:, None]
+        distance = np.linalg.norm(d - L * np.round(d / L), axis=2)
+        hits = np.flatnonzero(distance.min(axis=1) >= 2.6)
+        if len(hits):
+            # Consume no draws past the accepted site. This preserves seeded
+            # orientations and subsequent sites from the original scalar loop.
+            rng.bit_generator.state = before
+            return rng.uniform(0, L, (hits[0] + 1, 3))[-1]
+        draws -= count
+        chunk *= 2
+    return None
+
+
+def _place_water(n, seed, *, attempts=16):
+    """Restart if the accepted sites leave no room for the remaining waters."""
     import numpy as np
     from ase import Atoms
     from ase.build import molecule
 
-    from turbomace.md import MD, NVT, Langevin
-
+    if n < 1:
+        raise ValueError("need a positive number of waters")
     L = (n * 18.01528 / 6.02214076e23 * 1e24) ** (1 / 3)
     rng = np.random.default_rng(seed)
     w = molecule("H2O")
     w.positions -= w.positions[0]
-    centres, pos = [], []
-    while len(centres) < n:
-        c = rng.uniform(0, L, 3)
-        d = np.array(centres) - c if centres else np.zeros((0, 3))
-        if len(d) and np.linalg.norm(d - L * np.round(d / L), axis=1).min() < 2.6:
-            continue
-        centres.append(c)
-        pos.append(w.positions @ np.linalg.qr(rng.normal(size=(3, 3)))[0].T + c)
-    box = Atoms(numbers=np.tile(w.numbers, n), positions=np.concatenate(pos), cell=[L] * 3, pbc=True)
-    return MD(model, ensemble=NVT(Langevin(friction=0.02)), timestep=0.5, seed=seed).run(
-        [box], steps=equilibration, temperature=temperature)[0].atoms
+    centres = np.empty((n, 3))
+    for _ in range(attempts):
+        pos = []
+        for i in range(n):
+            # Allow at least 16k proposals and about four million pair checks
+            # for a difficult insertion (seed 0, n=3 takes 1,222,276 draws).
+            c = _oxygen_site(rng, L, centres[:i], max(16384, 2**22 // max(1, i)))
+            if c is None:
+                # The remaining space can be empty (e.g. three waters, seed 52).
+                # Start over, continuing the same random stream.
+                break
+            centres[i] = c
+            pos.append(w.positions @ np.linalg.qr(rng.normal(size=(3, 3)))[0].T + c)
+        else:
+            return Atoms(numbers=np.tile(w.numbers, n), positions=np.concatenate(pos), cell=[L] * 3, pbc=True)
+    raise RuntimeError(f"Could not place {n} waters 2.6 Å apart with seed {seed} (packing limit {attempts}). "
+                       "Try another seed or supply a prepared box.")
+
+
+def water_box(model, n, temperature=298.15, seed=0, equilibration=4000):
+    """Place waters at 1 g/cm^3 (initial O-O at least 2.6 Å), then run classical Langevin MD."""
+    from turbomace.md import MD, NVT, Langevin
+
+    box = _place_water(n, seed)
+    result = MD(model, ensemble=NVT(Langevin(friction=0.02)), timestep=0.5, seed=seed).run(
+        [box], steps=equilibration, temperature=temperature)[0]
+    if result.failed or result.steps != equilibration:
+        raise RuntimeError(f"Water equilibration stopped after {result.steps} of {equilibration} steps with seed {seed}")
+    return result.atoms
 
 
 def prepared_water(atoms):
