@@ -7,9 +7,9 @@ out. The variants:
 
 * ``none``: no bias, with the driver's default speculation (several steps per host sync on CUDA);
 * ``eager``: no bias, one host sync per step (``TM_MD_SYNC=1``): what a host bias forces, without the bias;
-* ``device``: :class:`turbomace.constraints.Hookean` on the first O-H distance (a restraint on the device; any
-  constraint also takes one sync per step);
-* ``native``: the same harmonic O-H restraint using the packed device CV with graph replay;
+* ``device``: :class:`turbomace.constraints.Hookean` on the first O-H pair, active above the target distance
+  only (any constraint also takes one sync per step);
+* ``native``: a two-sided harmonic O-H restraint matching PLUMED, using the packed device CV with graph replay;
 * ``plumed``: ``MD.run(bias=PlumedBias(...))`` with DISTANCE + RESTRAINT on the same O-H distance, no output;
 * ``plumed-cpp``: the same PLUMED input through the optional C++ host interface (opt-in);
 * ``print`` and ``sparse``: output the distance and the bias every step or every 100 steps.
@@ -76,6 +76,12 @@ def _validate(variant, steps, short, repeats, beads, checkpoint_interval):
         raise ValueError("checkpoint cost requires PIMD (--beads)")
     if variant == "energy" and beads > 1:
         raise ValueError("ENERGY needs classical MD or one bead")
+
+
+def _restraint(variant, beads):
+    if variant in ("none", "eager", "energy"):
+        return None
+    return "upper-only" if variant == "device" and not beads else "two-sided"
 
 
 def _bias(variant, n, root, beads):
@@ -202,6 +208,7 @@ def measure(tm, structures, variant, steps, short, repeats, ensemble="nvt", *, b
         atoms = sum(map(len, structures))
         row = dict(variant=variant, device=device, driver="pimd" if beads else "md", structures=len(structures),
                    atoms=atoms, beads=beads or 1, seconds_short_long=timings, wall_s=wall,
+                   distance_restraint=_restraint(variant, beads),
                    step_ms=1e3 * statistics.median(per_step), step_ms_range=[1e3 * min(per_step), 1e3 * max(per_step)],
                    setup_fit_ms=1e3 * statistics.median(t[0] - short * dt for t, dt in zip(timings, per_step)),
                    atom_steps_per_s=atoms * steps / wall, bead_atom_steps_per_s=atoms * (beads or 1) * steps / wall,
@@ -288,7 +295,8 @@ def main(argv=None):
                     lo, hi = r["step_ms_range"]
                     print(f"{device:4s} {r['driver']:4s} P={r['beads']:3d} S={n:3d} {r['variant']:11s} "
                           f"{r['step_ms']:8.3f} ms/step (range {lo:.3f}-{hi:.3f}) "
-                          f"{r['wall_s']:.3f} s total {r['bead_atom_steps_per_s']:.0f} bead-atom-steps/s", flush=True)
+                          f"{r['wall_s']:.3f} s total {r['bead_atom_steps_per_s']:.0f} bead-atom-steps/s"
+                          + (f" ({r['distance_restraint']} restraint)" if r['distance_restraint'] else ""), flush=True)
     if a.output:
         import turbomace._core as core
         from bench.suite import _runtime_metadata

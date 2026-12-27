@@ -28,6 +28,7 @@ hipError_t hipMemcpyAsync(void* dst, const void* src, size_t bytes, hipMemcpyKin
 }
 hipError_t hipStreamSynchronize(hipStream_t stream) {
   assert(stream && stream->device == hip_test::current_device);
+  if (auto error = hip_test::maybe_fail("hipStreamSynchronize"); error != hipSuccess) return error;
   for (auto& copy : pending) copy();
   pending.clear();
   return hipSuccess;
@@ -289,9 +290,14 @@ int main() {
         assert(false);
       } catch (const std::invalid_argument&) {}
       assert(cached() == 6);
-      engine.release_workspace(); fail_upload_in = 3;
-      try { cached(); assert(false); } catch (const OutOfMemory&) {}
-      assert(pending.empty() && cached() == 6);
+      for (bool fail_cleanup : {false, true}) {
+        engine.release_workspace();
+        fail_upload_in = 3;
+        if (fail_cleanup) hip_test::inject("hipStreamSynchronize");
+        try { cached(); assert(false); } catch (const OutOfMemory&) {}
+        // The first two uploads borrow caller memory, even after the third fails.
+        assert(pending.empty() && hipGetLastError() == hipSuccess && cached() == 6);
+      }
       try { engine.prepare_graph(-1, 0, 1, 0, 0, 0, 0, 0, 10, 0); assert(false); }
       catch (const std::invalid_argument&) {}
       assert(cached() == 6);

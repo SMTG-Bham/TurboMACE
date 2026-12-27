@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Compare the current SM100 NVT schedule with explicit 0.64 Å and 1 Å
+  choices in `bench.md_schedule`. Record the actual skin and check both
+  trajectory pairs in every round (#1025).
+
 - Compare cubic-only and automatic interpolation at the default CUDA budget
   using the original alloy fixtures on the same device. Linux CUDA workers
   now record host load and pinning (#970).
@@ -25,15 +29,26 @@
   verify the requested path before comparing timings (#227, #241).
   Collect Linux host affinity and CPU load on HIP runs so the documented
   `--require-controlled` gate can evaluate the host conditions (#203).
+  Add `--require-idle-samples` to check Linux amdgpu activity around
+  HIP timings and event profiles on the selected PCI device (#203).
+
+- Retain the latest HIP stream after a partial submission fails to drain.
+  Retry transient cleanup failures before releasing host arrays, halo rows
+  and completion events (#201).
 
 - Isolate HIP allocation-pressure qualification in a child process. Record
   aborted workers and uncertain cleanup. Require engine lifetime checks
   across wave boundaries and support `--expected-wave-size` in the device
   validator (#199, #201, #206).
+  Use `scripts/hip/validate.py --require` to reject missing or skipped cases
+  in requested suites. The MI210 job requires the resident and simulation
+  suites on ROCm PyTorch (#201, #209, #269).
 
 - Check the selected AMD device against a compiled HIP kernel before loading
   an engine or a GPU dispersion context. Verify CPU import isolation and both
   LAMMPS libraries from a fresh Linux wheel installation (#204).
+  Check each linked AMD image against its target and record the host symbol
+  versions in the HIP wheel artifact (#204, #205).
 
 - Add optional AMD small-row linear kernels and a benchmark comparing their timing and dispatch with hipBLAS. The separate HIP event profile now records GEMM shapes and bias launches (#212, #223).
 
@@ -193,6 +208,10 @@
   `turbomace bench liquid-mts`. Use `--assess` to check the saved NVE
   sweeps at shared sample times on every independent start (#1021).
 
+- Check harmonic force derivatives across diamond cell sizes on CPU.
+  Add experimental CUDA trials for other local potentials to
+  `bench.quartic_validation`. Keep the public `QuarticNVE` checks (#1021).
+
 - Check overlap, independent free-energy profiles and sampling rates for
   two molecular bonds with `turbomace bench umbrella-md --molecule` (#1026).
 
@@ -208,6 +227,10 @@
 - `AdaptiveQTB(group_by="element")` optionally pools spectra before adapting, separately for each system and atomic number (#532).
 
 - `harmonic_replica_force` uses a reference Hessian to reduce single-bead force noise in coupled vibrational modes (#534).
+
+- Compare centroid and single-bead label noise over independent Trotter
+  snapshots with `turbomace bench conditional-force`. Use separate chains for
+  fitting and measuring, with an optional repeat at fixed targets (#534).
 
 - `pimd.coarse_graining.conditional_paths` samples paths at a fixed centroid or bead to measure mean-force noise on molecules (#534).
 
@@ -257,6 +280,10 @@
 - WHAM uses counted MBAR Newton updates. `mbar` accepts fractional column counts and warns
   when the solver stops before convergence. WHAM now accounts for uneven bin widths (#1087).
 
+- Check independent PLUMED walker paths, PRINT clocks and METAD deposits
+  before timing. Report the MD and PIMD distance restraint conventions
+  and provide `plumed-walkers --check-only` (#851).
+
 - Coordinate PLUMED GREX setup failures before collective initialisation and test
   four-rank exchange restarts across an attempted swap (#856).
 
@@ -298,6 +325,10 @@
 - `FixSymmetry` checks that the operations form a group, matches unwrapped atoms in fractional
   coordinates and uses one fitted cell for all rotations. This keeps the projector and its
   count of free coordinates consistent near the symmetry tolerance (#1078).
+
+- Align water sweep energies and TI estimates with saved trajectory frames.
+  Compare Eco sampling costs from independent starting boxes with paired
+  uncertainty, reference, drift and timing checks (#373).
 
 - With `reweight="ti"`, `PIMDResult.mean("energy")` now uses the same centroid-virial correction as
   `kinetic_cv`. The PIMD guide gives starting bead counts and a reweighting check (#1093).

@@ -160,9 +160,11 @@ class Radial:
         return force, value * (RADIAL * .5)
 
 
-def harmonic(x, full, repeat):
+def harmonic(x, full, repeat, *, on_host=False):
+    # The validation benchmark can check the same FFT construction before allocating a GPU.
+    convert = torch.from_numpy if on_host else tensor
     shape = (repeat,) * 3 + (24,)
-    f0 = tensor(full(x)["forces"].copy())
+    f0 = convert(full(x)["forces"].copy())
     columns = []
     for i in range(24):
         d = np.zeros_like(x)
@@ -170,7 +172,7 @@ def harmonic(x, full, repeat):
         plus = full(x + d)["forces"].copy()
         minus = full(x - d)["forces"]
         columns.append((plus - minus) / 2.e-4)
-    matrix = tensor(np.stack(columns, -1)).view(*shape, 24)
+    matrix = convert(np.stack(columns, -1)).view(*shape, 24)
     k = torch.fft.rfftn(matrix, dim=AXES)
     k = ((k + k.mH) * .5).contiguous()
 
