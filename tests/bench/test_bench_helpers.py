@@ -280,6 +280,34 @@ def test_displacement_timing_rejects_a_single_failed_batch(fail, label):
     assert len(model.calls) == fail + 1
 
 
+@pytest.mark.parametrize("bad", ["energy", "constants", "coloring_error", "time"])
+def test_displacement_timing_checks_outputs_even_for_successful_calls(monkeypatch, bad):
+    from ase.build import bulk
+    from bench import phonon_displacements as bench
+    from support.vibration_helpers import HarmonicModel
+    from turbomace.phonons import Phonons
+
+    original = Phonons.run
+
+    def run(*args, **kwargs):
+        result, stats = original(*args, **kwargs)
+        assert not result.failed
+        if bad == "constants":
+            result.get_force_constants = lambda: [float("inf")]
+        elif bad != "time":
+            setattr(result, bad, float("nan"))
+        return result, stats
+
+    monkeypatch.setattr(Phonons, "run", run)
+    if bad == "time":
+        monkeypatch.setattr(bench, "time", types.SimpleNamespace(perf_counter=lambda: 1.))
+    args = types.SimpleNamespace(delta=.01, max_batch=256, symprec=1.e-5, raw=False, repeats=1, qpoints=3)
+    model = HarmonicModel()
+    with pytest.raises(RuntimeError, match="diamond, all, warm-up.*(nonfinite|invalid elapsed time)"):
+        bench.compare(model, "diamond", bulk("C", "diamond", a=3.57), 1, ["all"], args)
+    assert len(model.calls) == 1
+
+
 @pytest.mark.parametrize("sign", [-1., 1.])
 def test_displacement_internal_modes_distinguish_a_stretch_from_a_saddle(sign):
     import numpy as np
