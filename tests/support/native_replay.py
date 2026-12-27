@@ -28,8 +28,7 @@ from pathlib import Path
 import numpy as np
 from ase.units import GPa, kB
 
-from support.plumed_replay import FULL, driver_env, plumed_binary, read_hills, replay_workspace
-from turbomace.pimd.analysis import read_colvar
+from support.plumed_replay import FULL, driver_env, plumed_binary, read_hills, read_trace, replay_workspace
 
 PLUMED_KB = 0.0083144621  # kJ/mol/K, in PLUMED 2.10
 
@@ -87,13 +86,7 @@ def _rows(colvars):
         raise ValueError("give at least one COLVAR file")
     out = None
     for path in colvars:
-        part = read_colvar(path)
-        if not len(part) or "time" not in part.dtype.names:
-            raise ValueError(f"{path}: need COLVAR rows with a time field")
-        if not all(np.isfinite(part[k]).all() for k in part.dtype.names):
-            raise ValueError(f"{path}: non-finite COLVAR value")
-        if np.any(np.diff(part["time"]) <= 0):
-            raise ValueError(f"{path}: COLVAR times must increase strictly")
+        part = read_trace(path)
         if out is None:
             out = part
             continue
@@ -173,7 +166,7 @@ def replay_native(bias, colvars, history, timestep_fs, workdir, *, walkers=False
     run = subprocess.run(cmd, cwd=work, env=env, capture_output=True, text=True, timeout=300)
     if run.returncode:
         raise RuntimeError(f"plumed driver failed ({run.returncode}):\n{run.stdout[-2000:]}\n{run.stderr[-2000:]}")
-    reps = [read_colvar(work / f"COLVAR{end}") for end in suffix]
+    reps = [read_trace(work / f"COLVAR{end}") for end in suffix]
     traces = (np.stack([np.column_stack([c[f] for f in names]) for c in cs])
               for cs, names in ((cols, fields.values()), (reps, fields)))
     a, b = traces if walkers else (x[0] for x in traces)
