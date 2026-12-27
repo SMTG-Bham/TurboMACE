@@ -27,6 +27,9 @@ def add_arguments(parser):
     parser.add_argument("--memory", type=float, default=0.9)
     parser.add_argument("--smooth", action="store_true", help="use the smooth noise filter on both baths")
     parser.add_argument("--reference-beads", type=int, nargs="*", default=[])
+    parser.add_argument("--seeds", type=int, nargs="+", default=[13],
+                        help="distinct velocity and thermostat seeds. Each seed runs all methods")
+    parser.add_argument("--starts", type=Path, help="optional ASE file with one periodic water frame per seed")
     parser.add_argument("--output", type=Path, required=True)
 
 
@@ -105,25 +108,73 @@ def energy_summary(values):
                            "first_half_eV": first, "last_half_eV": last, "change_eV": last - first}
 
 
+def _starts(args):
+    import numpy as np
+    from ase import Atoms
+    from ase.io import read
+
+    from bench.pimd import water_box
+    from examples.pimd._common import prepared_water
+
+    if len(set(args.seeds)) != len(args.seeds) or min(args.seeds) < 0:
+        raise ValueError("need distinct nonnegative seeds")
+    if args.starts is None:
+        # Reproduce the original benchmark. Only the velocity and thermostat draws change.
+        box = water_box(args.molecules)
+        return [box.copy() for _ in args.seeds]
+    configs = read(args.starts, index=":")
+    if len(configs) != len(args.seeds):
+        raise ValueError("supply one start per seed")
+    boxes = []
+    for atoms in configs:
+        ordered = prepared_water(atoms)
+        if len(ordered) != 3 * args.molecules or not np.allclose(ordered.cell, configs[0].cell, atol=1e-10, rtol=0.):
+            raise ValueError("all starts need the same cell and the requested number of molecules")
+        # Start from the same coordinates for all methods. Draw velocities from the seed.
+        boxes.append(Atoms(ordered.numbers, positions=ordered.positions, cell=ordered.cell, pbc=True))
+    return boxes
+
+
+def _comparisons(samples, reference):
+    """Pair the same starting coordinates and seed. Each run contributes one sample per observable."""
+    import numpy as np
+
+    def estimate(differences):
+        x = np.asarray(differences, dtype=float)
+        se = x.std(axis=0, ddof=1) / np.sqrt(len(x)) if len(x) > 1 else None
+        return {"mean": x.mean(axis=0).tolist(), "sem": None if se is None else se.tolist()}
+
+    out = {}
+    for name in samples[0]:
+        if name == reference:
+            continue
+        pairs = [(runs[name], runs[reference]) for runs in samples]
+        row = {}
+        for key in ("potential_eV_per_molecule", "kinetic_eV_per_molecule"):
+            row[key] = estimate([a[key][0] - b[key][0] for a, b in pairs])
+        for key in ("rdf_OO", "rdf_OH", "rdf_HH"):
+            row[key] = estimate([np.subtract(a[key], b[key]) for a, b in pairs])
+        out[name] = row
+    return {"reference": reference, "pairs": len(samples), "differences": out}
+
+
 def run(args):
     import numpy as np
 
-    from bench.pimd import _sync, water_box
-    from examples.pimd._common import water_rdf
+    from bench.suite import _file_hash
+    from examples.pimd._common import water_rdf_radius
     from turbomace import load
-    from turbomace.md import AdaptiveQTB, Langevin, MD, NVT, QTB
-    from turbomace.pimd import PILE, pimd
+    from turbomace.md import Langevin, MD, NVT
 
     keep = observation_steps(args.steps, args.discard, args.stride)
     if any(p < 1 for p in args.reference_beads) or len(set(args.reference_beads)) != len(args.reference_beads):
         raise ValueError("need distinct positive reference bead counts")
     if args.molecules < 2:
         raise ValueError("the intermolecular RDF needs at least two waters")
+    boxes = _starts(args)
+    cell = boxes[0].cell.array
+    edges = np.linspace(0., water_rdf_radius(cell), 101)
     model = load(args.model, device=args.device, precision=args.precision)
-    box = water_box(args.molecules)
-    length = box.cell.lengths()[0]
-    o, h = np.flatnonzero(box.numbers == 8), np.flatnonzero(box.numbers == 1)
-    edges = np.linspace(0., length / 2, 101)
     out = {"model": str(args.model), "device": args.device, "precision": args.precision,
            "temperature_K": 300., "molecules": args.molecules, "timestep_fs": args.timestep,
            "steps": args.steps, "discard": args.discard, "stride": args.stride, "friction_per_fs": args.friction,
@@ -131,27 +182,49 @@ def run(args):
            "group_by": args.group_by, "rate": args.rate, "memory": args.memory,
            "observations": {"first": int(keep[0]), "last": int(keep[-1]), "count": len(keep)},
            "rdf_r_A": (0.5*(edges[:-1]+edges[1:])).tolist(),
-           "runs": {}}
+           "seeds": args.seeds, "cell_A": cell.tolist(), "model_sha256": _file_hash(args.model),
+           "starts_sha256": _file_hash(args.starts) if args.starts else None}
+    # The first call initialises spline tables and graph kernels.
+    MD(model, ensemble=NVT(Langevin(args.friction)), timestep=args.timestep).run(boxes[0].copy(), steps=2)
+    samples = [_sample(args, model, box, seed, edges, keep) for seed, box in zip(args.seeds, boxes, strict=True)]
+    if len(samples) == 1:
+        out["runs"] = samples[0]  # preserve the single-run report
+    else:
+        out["replicates"] = [{"seed": seed, "runs": runs} for seed, runs in zip(args.seeds, samples, strict=True)]
+    if args.reference_beads:
+        out["comparison"] = _comparisons(samples, f"PIMD_P{max(args.reference_beads)}")
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(json.dumps(out, indent=2, allow_nan=False) + "\n")
+
+
+def _sample(args, model, box, seed, edges, keep):
+    import numpy as np
+
+    from bench.pimd import _sync
+    from examples.pimd._common import water_rdf
+    from turbomace.md import AdaptiveQTB, Langevin, MD, NVT, QTB
+    from turbomace.pimd import PILE, pimd
+
+    runs = {}
+    o, h = np.flatnonzero(box.numbers == 8), np.flatnonzero(box.numbers == 1)
     # Reproduce the published water comparison with its original noise filter.
     baths = [Langevin(args.friction), QTB(args.friction, args.cutoff, args.segment, smooth=args.smooth),
              AdaptiveQTB(args.friction, args.cutoff, args.segment, smooth=args.smooth, group_by=args.group_by,
                          rate=args.rate, memory=args.memory)]
-    # The model initialises spline tables and graph kernels on its first call.
-    MD(model, ensemble=NVT(baths[0]), timestep=args.timestep).run(box, steps=2)
     for scheme in [type(b).__name__ for b in baths] + list(args.reference_beads):
         _sync(args.device)
         start = time.perf_counter()
         if isinstance(scheme, int):
-            result = pimd(box, model, temperature=300., beads=scheme, thermostat=PILE(tau=100.),
-                          timestep=args.timestep, steps=args.steps, seed=13, log_interval=args.stride,
+            result = pimd(box.copy(), model, temperature=300., beads=scheme, thermostat=PILE(tau=100.),
+                          timestep=args.timestep, steps=args.steps, seed=seed, log_interval=args.stride,
                           trajectory_interval=args.stride, beads_in_trajectory=True)
             fields = ("potential", "kinetic_cv")
             name = f"PIMD_P{scheme}"
         else:
             bath = next(b for b in baths if type(b).__name__ == scheme)
             result = MD(model, ensemble=NVT(bath), timestep=args.timestep, log_interval=args.stride,
-                        trajectory_interval=args.stride, seed=13, noise="hash", fix_com=False).run(
-                            box, temperature=300., steps=args.steps)
+                        trajectory_interval=args.stride, seed=seed, noise="hash", fix_com=False).run(
+                            box.copy(), temperature=300., steps=args.steps)
             fields = ("energy", "kinetic")
             name = scheme
         _sync(args.device)
@@ -161,23 +234,22 @@ def run(args):
         data = _select(result.log, result.log["step"], keep)
         frames = _select(result.trajectory, result.trajectory_steps, keep)
         row = {"wall_s": elapsed, "atom_steps_per_s": args.steps*len(box)/elapsed,
-               "rdf_OH": water_rdf(frames, o, h, length, edges).tolist(),
-               "rdf_OO": water_rdf(frames, o, o, length, edges).tolist(),
-               "rdf_HH": water_rdf(frames, h, h, length, edges).tolist()}
+               "rdf_OH": water_rdf(frames, o, h, box.cell.array, edges).tolist(),
+               "rdf_OO": water_rdf(frames, o, o, box.cell.array, edges).tolist(),
+               "rdf_HH": water_rdf(frames, h, h, box.cell.array, edges).tolist()}
         row["oxygen_contacts"] = oxygen_contacts(frames, keep, box.cell.array)
         row["drift_per_molecule"] = {}
         for label, field in zip(("potential", "kinetic"), fields):
             energy, stats = energy_summary(data[field] / args.molecules)
             row[label + "_eV_per_molecule"] = energy
             row["drift_per_molecule"][label] = stats
-        row["wall_vs_langevin"] = elapsed / out["runs"].get("Langevin", row)["wall_s"]
+        row["wall_vs_langevin"] = elapsed / runs.get("Langevin", row)["wall_s"]
         if "qtb_fdt" in data.dtype.names:
             val = float(data["qtb_fdt"][-1])
             row["final_fdt_rms"] = val if np.isfinite(val) else None
-        out["runs"][name] = row
-        print(f"{name}: {elapsed:.3f} s, {row['wall_vs_langevin']:.2f}x classical", flush=True)
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(json.dumps(out, indent=2, allow_nan=False) + "\n")
+        runs[name] = row
+        print(f"seed {seed} {name}  {elapsed:.3f} s, {row['wall_vs_langevin']:.2f}x classical", flush=True)
+    return runs
 
 
 if __name__ == "__main__":

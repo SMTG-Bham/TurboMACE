@@ -71,3 +71,68 @@ def test_half_means_exclude_middle_but_full_estimate_keeps_it():
     assert info["first_half_eV"] == 2 and info["last_half_eV"] == 8
     assert info["frames_per_half"] == 2 and info["change_eV"] == 6
     assert 0 < info["effective_samples"] <= 5
+
+
+def test_seeds_and_input_cells(tmp_path):
+    from ase.io import write
+    from bench.pimd import water_box
+
+    for seeds in (("3", "3"), ("-2",)):
+        with pytest.raises(ValueError, match="seeds"):
+            qtb.run(arguments(tmp_path, "--seeds", *seeds))
+    path = tmp_path / "boxes.xyz"
+    box = water_box(3)
+    write(path, box)
+    opts = arguments(tmp_path, "--seeds", "5", "7", "--starts", str(path))
+    with pytest.raises(ValueError, match="one start per seed"):
+        qtb.run(opts)
+    second = box.copy()
+    second.cell *= 1.001
+    write(path, [box, second])
+    with pytest.raises(ValueError, match="same cell"):
+        qtb.run(opts)
+    with pytest.raises(ValueError, match="two waters"):
+        qtb.run(arguments(tmp_path, "--molecules", "1"))
+
+
+def test_water_control_uses_paired_seed_errors(tmp_path, monkeypatch):
+    import hashlib
+    import json
+    from ase.io import write
+    from bench.pimd import water_box
+    from support.pimd_helpers import HarmonicTrap
+
+    # Zero spring constant keeps this a periodic free-particle test.
+    monkeypatch.setattr("turbomace.load", lambda *a, **kw: HarmonicTrap(0.))
+    args = arguments(tmp_path, "--reference-beads", "4", "2", "--segment", "256")
+    args.model.write_bytes(b"model")
+    qtb.run(args)
+    single = json.loads(args.output.read_text())
+    assert single["seeds"] == [13] and single["starts_sha256"] is None
+    assert single["observations"] == {"first": 8, "last": 32, "count": 4}
+    rows = single["runs"]
+    assert rows["AdaptiveQTB"]["final_fdt_rms"] is None  # no complete segment yet
+    assert rows["PIMD_P4"]["oxygen_contacts"]["slices"] == 16
+    assert rows["QTB"]["oxygen_contacts"]["slices"] == 4
+    assert single["comparison"]["differences"]["PIMD_P2"]["rdf_OO"]["sem"] is None
+
+    start = tmp_path / "boxes.xyz"
+    write(start, [water_box(3), water_box(3, seed=1)])
+    args = arguments(tmp_path, "--reference-beads", "4", "2", "--segment", "16",
+                     "--group-by", "element", "--seeds", "13", "15", "--starts", str(start))
+    qtb.run(args)
+    report = json.loads(args.output.read_text())
+    assert report["starts_sha256"] == hashlib.sha256(start.read_bytes()).hexdigest()
+    assert report["model_sha256"] == hashlib.sha256(args.model.read_bytes()).hexdigest()
+    assert [r["seed"] for r in report["replicates"]] == [13, 15]
+    comparisons = report["comparison"]
+    assert comparisons["reference"] == "PIMD_P4" and comparisons["pairs"] == 2
+    runs = [r["runs"] for r in report["replicates"]]
+    assert all(np.isfinite(r["AdaptiveQTB"]["final_fdt_rms"]) for r in runs)
+    for key in ("kinetic_eV_per_molecule", "rdf_OH"):
+        x = np.array([np.subtract(r["AdaptiveQTB"][key], r["PIMD_P4"][key]) for r in runs])
+        if key.startswith("kinetic"):
+            x = x[:, 0]
+        measured = comparisons["differences"]["AdaptiveQTB"][key]
+        np.testing.assert_allclose(measured["mean"], x.mean(axis=0))
+        np.testing.assert_allclose(measured["sem"], np.abs(x[0] - x[1]) / 2)
