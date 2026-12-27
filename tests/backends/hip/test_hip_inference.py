@@ -854,9 +854,16 @@ def test_hip_sender_chunks(hip_native, variant_cases, monkeypatch, precision, ra
     assert not e.memory_report()["sender_chunks"]
 
 
+def _record_device_graph(report, name, record):
+    fields = ("hip_device_graph_builds", "hip_device_graph_verified", "hip_device_graph_rejected",
+              "hip_host_graph_builds", "hip_sort_workspace_max_bytes", "hip_scan_workspace_max_bytes")
+    record(f"turbomace.hip.device_graph.{name}", json.dumps({key: report[key] for key in fields}))
+
+
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 @pytest.mark.parametrize("radial", ["exact", "spline"])
-def test_device_graph_sort_and_reuse(hip_native, variant_cases, precision, radial):
+def test_device_graph_sort_and_reuse(hip_native, variant_cases, precision, radial,
+                                     request, record_testsuite_property):
     """Require the native array oracle, independently of end-to-end E/F/stress parity."""
     if (os.environ.get("TM_HIP_DEVICE_GRAPH_EDGES"), os.environ.get("TM_HIP_DEVICE_GRAPH_CHECK")) != ("1", "1"):
         pytest.skip("enable HIP device graph construction and its host check in a fresh process")
@@ -880,6 +887,7 @@ def test_device_graph_sort_and_reuse(hip_native, variant_cases, precision, radia
                "unit_shifts": oracle["unit_shifts"][::-1].copy()}
     check(oracle, engine_on_oracle_graph(model, changed, version=12), *tolerance)
     report = model.engine.memory_report()
+    _record_device_graph(report, request.node.name, record_testsuite_property)
     assert report["hip_device_graph_builds"] == report["hip_device_graph_verified"] == 2
     assert report["hip_device_graph_rejected"] == report["hip_host_graph_builds"] == 0
     assert report["hip_sort_workspace_max_bytes"] > 0
@@ -888,7 +896,7 @@ def test_device_graph_sort_and_reuse(hip_native, variant_cases, precision, radia
 
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_device_graph_prepared_shift_widths(hip_native, variant_cases, precision):
+def test_device_graph_prepared_shift_widths(hip_native, variant_cases, precision, request, record_testsuite_property):
     if (os.environ.get("TM_HIP_DEVICE_GRAPH_EDGES"), os.environ.get("TM_HIP_DEVICE_GRAPH_CHECK")) != ("1", "1"):
         pytest.skip("enable HIP device graph construction and its host check in a fresh process")
     torch = pytest.importorskip("torch")
@@ -923,6 +931,7 @@ def test_device_graph_prepared_shift_widths(hip_native, variant_cases, precision
                 torch.testing.assert_close(got[key], expected, rtol=0, atol=0)
     stream.synchronize()
     report = model.engine.memory_report()
+    _record_device_graph(report, request.node.name, record_testsuite_property)
     assert report["hip_device_graph_builds"] == report["hip_device_graph_verified"] == 8
     assert report["hip_device_graph_rejected"] == report["hip_host_graph_builds"] == 0
 

@@ -167,6 +167,30 @@ def fp64_results(report):
     return rows, complete
 
 
+def device_graph_results(report, rows, require_scan):
+    """Require one native device build check per changed graph, including the prepared inputs."""
+    prefix = "turbomace.hip.device_graph."
+    for prop in report.iter("property"):
+        key = prop.get("name", "")
+        if key.startswith(prefix):
+            name = key.removeprefix(prefix)
+            if name in rows:
+                raise ValueError(f"duplicate device graph measurements for {name}")
+            rows[name] = json.loads(prop.get("value", ""))
+    if rows.keys() != suite_cases(["device-graph"]).keys():
+        raise ValueError("missing or unexpected device graph measurements")
+    for name, row in rows.items():
+        # A full build and a preparation at each of four widths, or two edge orders with one reuse.
+        prepared = name.startswith("test_device_graph_prepared_shift_widths[")
+        count = 8 if prepared else 2
+        if (not isinstance(row, dict) or any(type(v) is not int or v < 0 for v in row.values())
+                or row["hip_device_graph_builds"] != count or row["hip_device_graph_verified"] != count
+                or row["hip_device_graph_rejected"] or row["hip_host_graph_builds"]
+                or row["hip_sort_workspace_max_bytes"] < int(not prepared)
+                or row["hip_scan_workspace_max_bytes"] < int(require_scan and not prepared)):
+            raise ValueError(f"invalid device graph counters for {name}")
+
+
 def polar_results(report, rows, digest):
     """Check six full-output calls per model and precision. Preserve failed measurements for diagnosis."""
     # The two bulk cells have the same size and different charges. See support.polar_cases.
@@ -212,7 +236,8 @@ def polar_results(report, rows, digest):
                 raise ValueError(f"expected {len(groups)} POLAR comparisons for {name}")
 
 
-def qualification_results(path: Path, pytest_status: int, *, polar_sha256=None, dispersion=False, suites=()) -> dict:
+def qualification_results(path: Path, pytest_status: int, *, polar_sha256=None, dispersion=False,
+                          suites=(), require_scan=False) -> dict:
     """Read pytest's JUnit results. Every variant in both radial modes must pass in both precisions."""
     counts = dict(passed=0, skipped=0, failure=0, error=0)
     modules = suite_cases(suites)
@@ -266,6 +291,13 @@ def qualification_results(path: Path, pytest_status: int, *, polar_sha256=None, 
         except (KeyError, TypeError, ValueError, OverflowError) as exc:
             prior = result.get("report_error", "")
             result["report_error"] = f"{prior} Invalid POLAR comparisons: {exc}".strip()
+    if "device-graph" in suites:
+        result["device_graph"] = {}
+        try:
+            device_graph_results(report, result["device_graph"], require_scan)
+        except (KeyError, TypeError, ValueError) as exc:
+            prior = result.get("report_error", "")
+            result["report_error"] = f"{prior} Invalid device graph measurements: {exc}".strip()
     result["exit_code"] = pytest_status or int(not complete or "report_error" in result)
     return result
 
@@ -374,7 +406,8 @@ def qualify(args, record, report, lock):
         status = process.wait()
     record["pytest_exit_code"] = status
     record.update(qualification_results(junit, status, polar_sha256=record.get("polar_model", {}).get("sha256"),
-                                        dispersion=dispersion, suites=args.require))
+                                        dispersion=dispersion, suites=args.require,
+                                        require_scan=env.get("TM_SORTED_OFFSETS") == "0"))
     if "hiprtc" in record and digest(Path(record["hiprtc"]["file"])) != record["hiprtc"]["sha256"]:
         raise ValueError("HIPRTC library changed during qualification")
     if image is not None and digest(image) != record["extension"]["sha256"]:

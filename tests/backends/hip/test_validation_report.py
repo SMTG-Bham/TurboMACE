@@ -367,6 +367,63 @@ def test_advertised_dispersion_requires_completed_checks(tmp_path):
     assert skipped["required_cases"]["test_resident_stage_report[d4]"] == "skipped"
 
 
+def add_graph_records(root):
+    record = run_path(str(Path(__file__).with_name("test_hip_inference.py")))["_record_device_graph"]
+
+    def emit(label, value):
+        ET.SubElement(root.find("properties"), "property", name=label, value=value)
+
+    for name in runner["suite_cases"](["device-graph"]):
+        count = 8 if "prepared" in name else 2
+        data = dict(hip_device_graph_builds=count, hip_device_graph_verified=count,
+                    hip_device_graph_rejected=0, hip_host_graph_builds=0,
+                    hip_sort_workspace_max_bytes=96, hip_scan_workspace_max_bytes=48)
+        record(dict(data, unrelated=888), name, emit)
+
+
+@pytest.mark.parametrize("fault", ["missing", "duplicate", "extra", "fallback", "rejected", "unverified",
+                                   "too_few", "workspace", "negative", "wrong_type", "scan", "malformed"])
+def test_device_graph_requires_verified_builds_and_workspace(tmp_path, fault):
+    path = tmp_path / "report.xml"
+    write_test_results(path)
+    root = ET.parse(path).getroot()
+    for name, module in runner["suite_cases"](["device-graph"]).items():
+        ET.SubElement(root, "testcase", name=name, classname=module)
+    add_graph_records(root)
+    properties = root.find("properties")
+    entries = [item for item in properties if item.get("name").startswith("turbomace.hip.device_graph.")]
+    prop = entries[-1] if fault == "too_few" else entries[0]
+    row = json.loads(prop.get("value"))
+    if fault == "missing":
+        properties.remove(prop)
+    elif fault == "duplicate":
+        properties.append(prop)
+    elif fault == "extra":
+        ET.SubElement(properties, "property", name=prop.get("name") + "other", value=json.dumps(row))
+    elif fault == "fallback":
+        row["hip_host_graph_builds"] = 1
+    elif fault == "rejected":
+        row["hip_device_graph_rejected"] = 1
+    elif fault == "unverified":
+        row["hip_device_graph_verified"] -= 1
+    elif fault == "too_few":
+        row.update(hip_device_graph_builds=2, hip_device_graph_verified=2)
+    elif fault == "workspace":
+        row["hip_sort_workspace_max_bytes"] = 0
+    elif fault == "negative":
+        row["hip_scan_workspace_max_bytes"] = -1
+    elif fault == "wrong_type":
+        row["hip_device_graph_rejected"] = False
+    elif fault == "scan":
+        row["hip_scan_workspace_max_bytes"] = 0
+    prop.set("value", "{" if fault == "malformed" else json.dumps(row))
+    ET.ElementTree(root).write(path)
+    if fault == "scan":
+        assert qualification_results(path, 0, suites=["device-graph"])["exit_code"] == 0
+    result = qualification_results(path, 0, suites=["device-graph"], require_scan=True)
+    assert result["exit_code"] == 1 and "device graph" in result["report_error"]
+
+
 @pytest.mark.parametrize("suite, count, sample", [
     ("neighbors", 11, "test_regeneration_on_amd[8-fp32]"),
     ("device-graph", 6, "test_device_graph_sort_and_reuse[spline-fp32]"),
@@ -381,6 +438,8 @@ def test_requested_suite_cannot_be_skipped_or_replaced(tmp_path, suite, count, s
     path = tmp_path / "report.xml"
     write_test_results(path)
     tree = ET.parse(path)
+    if suite == "device-graph":
+        add_graph_records(tree.getroot())
     modules = runner["suite_cases"]([suite])
     assert len(modules) == count and sample in modules
     for name, module in modules.items():
@@ -458,6 +517,7 @@ def test_combined_suites_bind_the_compiler_and_test_both_devices(tmp_path, monke
         path = tmp_path / "pytest.xml"
         write_test_results(path)
         tree = ET.parse(path)
+        add_graph_records(tree.getroot())
         for name, module in runner["suite_cases"](runner["SUITES"]).items():
             ET.SubElement(tree.getroot(), "testcase", name=name, classname=module)
         tree.write(path)
@@ -472,6 +532,9 @@ def test_combined_suites_bind_the_compiler_and_test_both_devices(tmp_path, monke
     assert record["required_suites"] == sorted(runner["SUITES"])
     assert len(record["required_cases"]) == 103
     assert record["device_graph_settings"] == switches
+    assert len(record["device_graph"]) == 6
+    assert all(len(row) == 6 for row in record["device_graph"].values())
+    assert sum(row["hip_device_graph_verified"] for row in record["device_graph"].values()) == 24
     assert record["torch"] == {"version": "2.7", "hip": "6.3"}
     assert record["hiprtc"] == {"file": str(provider), "sha256": initial}
     if replace_provider:
