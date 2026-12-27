@@ -1099,6 +1099,10 @@ For an isolated molecule, `project_rotation=True` selects the
 [rotationally projected sampler](../guide/pimd.md#freely-rotating-molecules).
 Both paths default to 10 quadrature points, one replica per point,
 a 0.25 fs timestep, 10 fs maximum thermostat time and `free_ring="cayley"`.
+By default `run_dir=None` and `checkpoint_interval=0` leave no files.
+With a directory, zero saves at completion and a positive integer also
+saves every specified number of steps. Pass the total `steps` across jobs
+when [resuming the sampler](../guide/pimd.md#resume-a-splitting-calculation).
 
 ## Classical umbrella windows
 

@@ -202,3 +202,23 @@ def test_refuse_inconsistent_saved_shape(tmp_path):
     checkpoint.save(directory, 10, arrays, meta)
     with pytest.raises(ValueError, match="invalid q"):
         pimd_splitting(atoms, model, **opts)
+
+
+def test_ammonia_resume_only_runs_rings(tmp_path, monkeypatch, capsys):
+    from examples.pimd import ammonia_inversion as example
+
+    argv = ["--model", "test.tmace", "--rings-only", "--run-dir", str(tmp_path),
+            "--beads", "3", "--points", "2", "--replicas", "2", "--discard", "1", "--checkpoint-interval", "4"]
+    with pytest.raises(SystemExit, match="2"):
+        example.main(argv + ["--save-path", "unused.npy"])
+    with pytest.raises(SystemExit, match="2"):
+        example.main(["--model", "test.tmace", "--checkpoint-interval", "3"])
+    model = HarmonicTrap(.5)
+    monkeypatch.setattr(example.turbomace, "load", lambda *a, **k: model)
+    monkeypatch.setattr(example, "wells", lambda m: (molecule("NH3"), None))
+    monkeypatch.setattr(example, "instanton_splitting", lambda *a, **k: pytest.fail("unexpected instanton"))
+    example.main(argv + ["--steps", "8"])
+    assert model.calls == 9
+    example.main(argv + ["--steps", "15"])
+    assert model.calls == 16
+    assert capsys.readouterr().out.count("minimum acceptance") == 2

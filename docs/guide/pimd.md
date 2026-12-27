@@ -345,6 +345,43 @@ thermally accessible levels. For a semiclassical comparison use
 [ammonia example](https://github.com/SMTG-Bham/TurboMACE/blob/main/examples/pimd/ammonia_inversion.py)
 relaxes a minimum, reflects it and runs both methods with the same model.
 
+### Resume a splitting calculation
+
+For either sampler, add `run_dir` to keep the last completed step and
+`checkpoint_interval` to save during a run. The interval counts steps,
+including equilibration. For example, to stop at 10,000 steps and later
+continue to 40,000 with the fixed-frame example above, use the same
+options in both jobs.
+
+```python
+options = dict(beads=64, temperature=100, rotation=np.diag([-1., 1., 1.]),
+               points=10, replicas=4, timestep=0.5, discard=2000., seed=3,
+               run_dir="splitting-3", checkpoint_interval=500)
+first = pimd_splitting(left, model, steps=10000, **options)
+result = pimd_splitting(left, model, steps=40000, **options)
+```
+
+`steps` is the target total per walker. Reopening a completed run at the
+same step returns the estimates without another model evaluation.
+Increasing the target extends the same time series. Use only the later
+estimate for that series. To obtain an independent estimate, start with
+a new seed and directory.
+
+Keep the whole directory together. The checkpoint includes the mode
+coordinates, momenta, forces, random generator and neighbour-list
+reference. With rotational projection it also keeps the accepted states
+and post-discard acceptance counts. `integrand.bin`
+stores the post-discard observations for the error estimate. Allow
+eight bytes per observation per walker on disk and on the sampling
+device. A restart ignores any observations written after the last
+complete checkpoint.
+
+Use one writer and keep the same model, geometry, numerical libraries,
+device, microbatch size and sampling settings. The driver checks the
+TurboMACE program, model inputs and normal-mode basis on restart. For
+a custom potential it identifies the class and cutoff only. Use a new
+directory whenever that potential changes.
+
 ## Stop fitting a noisy spectrum
 
 For a classical Langevin velocity spectrum or a PILE-L centroid, the
