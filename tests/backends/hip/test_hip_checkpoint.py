@@ -187,10 +187,11 @@ def test_tile_replay_inputs(hip_native, variant_cases, precision, radial, varian
                     model._hx_cache = None  # never satisfy the new layout from the previous layout's cache
                     for f, want in zip(variants, expected):
                         same(want, model.compute_graph(g, features=f, node_energy=True))
-            rows.append(dict(version=version, atoms=len(g.positions), columns=cols, recompute=rec, keep=keep,
-                             **{key: report[key] for key in ("tile_rows_active", "tile_layer_count", "tile_keep_mask",
-                                                             "tile_replay_ops", "tile_input_replay_ops",
-                                                             "tile_kept_value_bytes", "node_arena_used", "node_values")}))
+            fields = ("tile_rows_active", "tile_layer_count", "tile_keep_mask", "tile_keep_fallbacks", "tile_arena",
+                      "tile_replay_ops", "tile_input_replay_ops", "tile_kept_value_bytes", "node_arena_used", "node_values")
+            assert not report["tile_keep_fallbacks"]
+            rows.append(dict(version=version, atoms=len(g.positions), edges=len(g.sender), columns=cols,
+                             recompute=rec, keep=keep, **{key: report[key] for key in fields}))
         e.release_workspace()
         same(expected[0], model.compute_graph(g, features=variants[0], node_energy=True))
     record_testsuite_property(f"turbomace.hip.tiling.{request.node.name}", json.dumps(rows, allow_nan=False))
@@ -287,7 +288,8 @@ def test_hip_tiled_system_virial_limit(hip_native, variant_cases, precision, sys
         np.testing.assert_allclose(stress, baseline, rtol=tol, atol=tol, equal_nan=False)
         rows.append(dict(mode=mode, lazy=lazy, per_system=rep["tile_virial_per_system"],
                          atoms=len(g.positions), systems=systems, tile_rows=rep["tile_rows_active"],
-                         capacity=rep["tile_virial_bytes"], stress_max=float(np.abs(stress - baseline).max())))
+                         capacity=rep["tile_virial_bytes"], stress_max=float(np.abs(stress - baseline).max()),
+                         stress_scaled=float((np.abs(stress - baseline) / (1. + np.abs(baseline))).max())))
         for key in ref:
             if key == "dE_dstrain":
                 np.testing.assert_allclose(out[key], ref[key], rtol=tol, atol=tol, equal_nan=False)

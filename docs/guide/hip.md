@@ -1087,6 +1087,12 @@ reports the last choice and `tile_virial_bytes` the allocated capacity,
 already included in `node_forces`. These modes await AMD hardware checks
 (#231 and #232).
 
+The `tiling` checks record both choices for 1, 64 and 65 systems in each
+precision. Compare `capacity_saved` with the first per-atom call. It can
+be negative after switching back because the engine may retain the system
+accumulator. `stress_scaled` is the largest absolute stress difference
+divided elementwise by one plus the absolute reference stress.
+
 For experimental automatic sizing, leave `tile_rows = 0` and set
 `auto_tile = True`. Set `reserve_external` in bytes for **future**
 allocations beside the engine. Device free memory already reflects existing
@@ -1143,5 +1149,23 @@ To compare with full replay, fix `tile_rows` and `keep_tiles = 0`, then try
 `memory_report()`, `tile_kept_value_bytes` counts logical retained data,
 `tile_replay_ops` counts operations per tile summed over layers, and
 `tile_input_replay_ops` counts graph-sized reconstructions.
+
+On an AMD device, collect both sweeps in the `tiling` field of
+`environment.json` with the validation script.
+
+```bash
+python scripts/hip/validate.py --only-required --require tiling --output build/hip-tiling
+```
+
+The six replay cases span two precisions and three models. Each checks two
+graphs with different edge counts and seven policies, including full retention
+and narrow retention with input reconstruction. The embedding case also
+changes features and switches input layouts. Compare `replay_ops_saved_per_tile`
+and `node_arena_delta_bytes` with the first full replay on **the same graph**.
+The latter uses live bytes. The `node_values` and `tile_arena` capacities can
+remain high after an earlier plan. The logical kept values already occupy
+part of the node allocation. These counters alone cannot establish peak
+device memory or speed. The run requires all twelve measurement groups,
+including the six virial cases, and rejects missing or skipped cases.
 
 Use `model.engine.auto_checkpoint = -1` to allow interaction-layer recomputation when the untiled estimate exceeds available memory. `release_workspace()` refreshes the estimate. Recovery requires a typed allocation failure. Extreme ROCm exhaustion can abort the process. See [Options and environment variables](../reference/configuration.md) for controls and [Test experimental HIP execution modes](hip-runtime-preparation.md) for experimental execution modes.

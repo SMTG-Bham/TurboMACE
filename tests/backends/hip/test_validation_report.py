@@ -416,6 +416,92 @@ def test_small_selection_keeps_core_and_all_requested_tests(suites, dispersion, 
     assert any("test_combined_model_on_amd" in path for path in paths) == dispersion
 
 
+def add_tiling_records(root):
+    """Complete but synthetic records for the two topology versions and five reduction settings."""
+    for name in runner["suite_cases"](["tiling"]):
+        rows = []
+        if name.startswith("test_tile_replay_inputs["):
+            for v, edges in ((7, 1226), (8, 1102)):
+                for cols, rec, keep in ((0, False, 0), (0, True, 0), (8, False, 0), (64, False, 0),
+                                        (64, True, 0), (1 << 20, False, 0), (0, False, 1)):
+                    wide = keep or cols == 1 << 20
+                    rows.append(dict(version=v, atoms=22, edges=edges, keep=keep, columns=cols, recompute=rec,
+                                     tile_rows_active=7, tile_layer_count=2, tile_keep_mask=0xffffffff if keep else 0,
+                                     tile_keep_fallbacks=0, tile_arena=1024, tile_input_replay_ops=2 if rec else 0,
+                                     tile_replay_ops=0 if wide else 4 if cols else 8,
+                                     tile_kept_value_bytes=2816 if wide else 1408 if cols else 0,
+                                     node_arena_used=4096 if rec else 4608, node_values=5120))
+        elif name.startswith("test_hip_tiled_system_virial_limit["):
+            systems = int(name.split("[")[1].split("-")[0])
+            atoms = {1: 16, 64: 204, 65: 208}[systems]
+            for mode, lazy in ((1, 0), (0, 0), (-1, 0), (-1, 1), (1, 1)):
+                summed = systems <= 64 and (mode == 0 or mode == -1 and lazy == 1)
+                rows.append(dict(mode=mode, lazy=lazy, per_system=int(summed), tile_rows=7, atoms=atoms,
+                                 systems=systems, stress_max=1.e-13, stress_scaled=5.e-14,
+                                 capacity=72 * (7 + systems if summed else atoms)))
+        if rows:
+            ET.SubElement(root.find("properties"), "property", name="turbomace.hip.tiling." + name,
+                          value=json.dumps(rows))
+
+
+@pytest.mark.parametrize("fault", [
+    "missing", "duplicate", "fewer", "same graph", "graph slots", "reused mask", "fallback", "untiled",
+    "no data", "alignment", "replay", "full", "node memory", "recompute", "no input ops", "negative", "layers",
+    "virial rows", "virial mode", "65 systems", "virial bytes", "no saving", "nan", "inaccurate", "type",
+])
+def test_tiling_measurements_reject_wrong_policies_and_missing_inputs(tmp_path, fault):
+    path = tmp_path / "report.xml"
+    write_test_results(path)
+    tree = ET.parse(path)
+    root = tree.getroot()
+    for name, module in runner["suite_cases"](["tiling"]).items():
+        ET.SubElement(root, "testcase", name=name, classname=module)
+    add_tiling_records(root)
+    tree.write(path)
+    result = qualification_results(path, 0, suites=["tiling"])
+    assert not result["exit_code"] and len(result["tiling"]) == 12
+    replay = result["tiling"]["test_tile_replay_inputs[three_layers-fp64-exact]"]
+    assert replay[1]["node_arena_delta_bytes"] == -512 and replay[2]["replay_ops_saved_per_tile"] == 4
+    assert result["tiling"]["test_hip_tiled_system_virial_limit[1-fp64]"][1]["capacity_saved"] == 576
+    props = root.find("properties")
+    by_name = {item.get("name").removeprefix("turbomace.hip.tiling."): item for item in props}
+    prop = by_name["test_tile_replay_inputs[three_layers-fp64-exact]"]
+    values = json.loads(prop.get("value"))
+    if fault == "missing":
+        props.remove(prop)
+    elif fault == "duplicate":
+        props.append(prop)
+    elif fault == "fewer":
+        values.pop()
+    elif fault == "same graph":
+        for r in values:
+            r["edges"] = values[0]["edges"]
+    elif fault in ("virial rows", "virial mode", "65 systems", "virial bytes", "no saving", "nan", "inaccurate", "type"):
+        n = 65 if fault == "65 systems" else 1
+        prop = by_name[f"test_hip_tiled_system_virial_limit[{n}-fp64]"]
+        values = json.loads(prop.get("value"))
+        if fault == "virial rows":
+            values.pop()
+        else:
+            values[1].update({"virial mode": dict(lazy=1), "65 systems": dict(per_system=1),
+                              "virial bytes": dict(capacity=1), "no saving": dict(capacity=72*16),
+                              "nan": dict(stress_max=float("nan")), "type": dict(stress_max=True),
+                              "inaccurate": dict(stress_max=1.e-9, stress_scaled=1.e-10)}[fault])
+    else:
+        i, change = {"graph slots": (0, dict(tile_input_replay_ops=2)), "reused mask": (6, dict(tile_keep_mask=0)),
+                     "fallback": (1, dict(tile_keep_fallbacks=1)), "untiled": (2, dict(tile_rows_active=0)),
+                     "no data": (6, dict(tile_kept_value_bytes=0)), "alignment": (1, dict(tile_kept_value_bytes=1)),
+                     "replay": (5, dict(tile_replay_ops=1)), "full": (5, dict(tile_kept_value_bytes=176)),
+                     "node memory": (4, dict(node_values=1)), "recompute": (1, dict(recompute=1)),
+                     "no input ops": (1, dict(tile_input_replay_ops=0)), "negative": (4, dict(tile_replay_ops=-1)),
+                     "layers": (1, dict(tile_layer_count=1))}[fault]
+        values[i].update(change)
+    prop.set("value", json.dumps(values))
+    tree.write(path)
+    result = qualification_results(path, 0, suites=["tiling"])
+    assert result["exit_code"] == 1 and "Invalid tiling measurements" in result["report_error"]
+
+
 def add_graph_records(root):
     record = run_path(str(Path(__file__).with_name("test_hip_inference.py")))["_record_device_graph"]
 
@@ -555,6 +641,8 @@ def test_requested_suite_cannot_be_skipped_or_replaced(tmp_path, suite, count, s
     tree = ET.parse(path)
     if suite == "device-graph":
         add_graph_records(tree.getroot())
+    if suite == "tiling":
+        add_tiling_records(tree.getroot())
     modules = runner["suite_cases"]([suite])
     if suite in ("lammps", "kokkos"):
         add_lammps_records(tree.getroot(), modules)
@@ -649,6 +737,7 @@ def test_combined_suites_bind_the_compiler_and_test_both_devices(tmp_path, monke
         write_test_results(path)
         tree = ET.parse(path)
         add_graph_records(tree.getroot())
+        add_tiling_records(tree.getroot())
         for name, module in runner["suite_cases"](runner["STANDARD_SUITES"]).items():
             ET.SubElement(tree.getroot(), "testcase", name=name, classname=module)
         tree.write(path)
