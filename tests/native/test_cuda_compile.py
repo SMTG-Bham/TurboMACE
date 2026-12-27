@@ -63,3 +63,8 @@ def test_cuda_device_and_selected_image(tmp_path, targets, ampere_only):
 def test_cuda_convolution_shared_memory_dispatch(tmp_path):
     run_native_test(tmp_path, "cuda_conv_launch_test.cpp", flags=("-Wall", "-Wextra", "-Werror"),
                     includes=("cpp/src/cuda",))
+
+
+def test_projection_weight_rounding(tmp_path):
+    run_native_test(tmp_path, "projection_precision_test.cpp", flags=("-Wall", "-Wextra", "-Werror"),
+                    includes=("cpp/include",))
