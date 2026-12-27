@@ -664,7 +664,7 @@ timestep and trajectory lengths of [#137](https://github.com/SMTG-Bham/TurboMACE
 
 ```bash
 python -m bench.pimd contraction --model model.tmace --device cuda --steps 8000 --walkers 8 \
-    --reference 4 --cases 4 4/2 4/4 4/8 --output water-intervals.json
+    --reference 4 --cases 4 4/2 4/4 4/8 --output water-intervals.json --resume
 python -m bench.pimd contraction --summarize water-intervals.json --reference 4
 ```
 
@@ -672,6 +672,17 @@ All cases use the same log and trajectory strides. The total step count
 must be divisible by every requested interval. The report includes
 paired walker differences in the two energy estimates and each RDF bin.
 Use `--molecules` for smaller workflow checks.
+
+With `--resume`, repeat the same command after an interruption. The first
+run saves the equilibrated box and replaces the JSON after each completed
+case. An interrupted case starts from the saved box. Completed cases keep
+their original timings and per-walker results. Keep the model, settings,
+device, software and load fixed when combining timings. A mismatched or
+edited report stops the run. Use a fresh output file for a new study.
+
+Without `--resume`, the command runs all cases again. Older reports can
+still be read with `--summarize`. They lack the starting box needed to
+resume. The separate `--fixed-paths` screen has no case checkpoints.
 
 For equal work across batches, compare `--beads 32 --walkers 1 --molecules 64`
 with `--beads 32 --walkers 64 --molecules 1`. The latter uses independent
