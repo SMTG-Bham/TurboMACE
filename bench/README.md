@@ -1579,6 +1579,28 @@ and the change in the heat capacity. `--strategies` adds `coloring=True`, alone 
 truncated supports (`hops3` and `hops2`, #1060). Those group the atoms of one large cell: pass it with
 `--structure FILE --supercells 1`.
 
+For one isolated, field-free molecule without constraints, use
+`--molecule FILE --nfree 4 --delta 0.003 --radial exact`. This runs
+`Vibrations` and compares the Hessians and the signed internal energies
+after projecting out the mass-weighted translations and rotations.
+The default molecular stencil is two-point. Four-point stencils support
+`all` and `symmetry`. Open-boundary PolarMACE cannot use this projection
+because its energy can depend on the orientation (#386).
+
+Compare `--symprec 1e-5` and `--symprec 1e-8` on rounded inputs. In a
+four-point CPU check with MACE-MP-0b2 small on ASE 3.30.0 ammonia, the
+largest internal energy difference from full batching fell from 0.035
+to 3 × 10⁻¹² meV in fp64 at 0.003 Å. With fp32 at 0.01 Å it fell from
+0.167 to 0.00024 meV. Both checks used exact radial weights. Tightening
+the tolerance raised the count from 17 to 33 out of 49 evaluations,
+including equilibrium. A smaller count alone cannot predict wall time.
+
+The warm-up uses symmetry if requested, otherwise the first strategy.
+A failed warm-up or repeat stops the comparison immediately. Each force
+constant check runs after its timer stops. Spectra use the final result
+of each strategy. The JSON includes all timed samples, the model hash and
+the input file hash for user-supplied geometries.
+
 The JSON gives heat capacity changes at 30, 100 and 300 K relative to the
 first strategy. Undefined ratios are `null`. The benchmark counts changes
 between stable and unstable frequencies at the same sorted mode index,

@@ -259,6 +259,143 @@ def test_phonon_displacements_reports_every_strategy_against_the_first(tmp_path,
     assert sum(" structures " in line for line in capsys.readouterr().out.splitlines()) == 2
 
 
+@pytest.mark.parametrize("fail,label", [
+    (0, "symmetry, warm-up"), (1, "all, repeat 1"), (2, "symmetry, repeat 1"),
+    (3, "symmetry, repeat 2"), (4, "all, repeat 2"),
+])
+def test_displacement_timing_rejects_a_single_failed_batch(fail, label):
+    from ase.build import bulk
+    from bench.phonon_displacements import compare
+    from support.vibration_helpers import HarmonicModel
+
+    class OneFailure(HarmonicModel):
+        def compute(self, *args, **kwargs):
+            self.nan_element = 6 if len(self.calls) == fail else None
+            return super().compute(*args, **kwargs)
+
+    model = OneFailure()
+    args = types.SimpleNamespace(delta=.01, max_batch=256, symprec=1.e-5, raw=False, repeats=2, qpoints=3)
+    with pytest.raises(RuntimeError, match=f"diamond, {label}.*nonfinite"):
+        compare(model, "diamond", bulk("C", "diamond", a=3.57), 1, ["all", "symmetry"], args)
+    assert len(model.calls) == fail + 1
+
+
+@pytest.mark.parametrize("bad", ["energy", "constants", "coloring_error", "time"])
+def test_displacement_timing_checks_outputs_even_for_successful_calls(monkeypatch, bad):
+    from ase.build import bulk
+    from bench import phonon_displacements as bench
+    from support.vibration_helpers import HarmonicModel
+    from turbomace.phonons import Phonons
+
+    original = Phonons.run
+
+    def run(*args, **kwargs):
+        result, stats = original(*args, **kwargs)
+        assert not result.failed
+        if bad == "constants":
+            result.get_force_constants = lambda: [float("inf")]
+        elif bad != "time":
+            setattr(result, bad, float("nan"))
+        return result, stats
+
+    monkeypatch.setattr(Phonons, "run", run)
+    if bad == "time":
+        monkeypatch.setattr(bench, "time", types.SimpleNamespace(perf_counter=lambda: 1.))
+    args = types.SimpleNamespace(delta=.01, max_batch=256, symprec=1.e-5, raw=False, repeats=1, qpoints=3)
+    model = HarmonicModel()
+    with pytest.raises(RuntimeError, match="diamond, all, warm-up.*(nonfinite|invalid elapsed time)"):
+        bench.compare(model, "diamond", bulk("C", "diamond", a=3.57), 1, ["all"], args)
+    assert len(model.calls) == 1
+
+
+@pytest.mark.parametrize("sign", [-1., 1.])
+def test_displacement_internal_modes_distinguish_a_stretch_from_a_saddle(sign):
+    import numpy as np
+    from ase import Atoms
+    from bench.phonon_displacements import _internal_basis, _internal_energies
+    from turbomace import units
+
+    # An unequal-mass diatomic needs just one mode at sqrt(k / reduced mass).
+    axis = np.array([1., 2., -2.]) / 3
+    atoms = Atoms("H2", positions=[[0., 0., 0.], axis], masses=[1., 2.])
+    atoms.translate([3., -4., 1.])
+    basis = _internal_basis(atoms)
+    assert basis.shape == (6, 1)
+    v = np.r_[axis, -axis]
+    k = 4. * sign
+    energy, = _internal_energies(k * np.outer(v, v), basis)
+    assert energy == pytest.approx(sign * units.hbar * np.sqrt(abs(k) * 1.5))
+
+
+@pytest.mark.parametrize("change", ["pbc", "single", "mass", "fixed", "field", "coincident"])
+def test_displacement_molecule_scope(change):
+    from ase.build import molecule
+    from ase.constraints import FixAtoms
+    from bench.phonon_displacements import _internal_basis
+
+    a = molecule("H2O")
+    if change == "pbc":
+        a.pbc[1] = True
+    elif change == "single":
+        a = a[:1]
+    elif change == "mass":
+        a.set_masses([0., 1., 2.])
+    elif change == "fixed":
+        a.set_constraint(FixAtoms([0]))
+    elif change == "field":
+        a.info["external_field"] = [0., .1, 0.]
+    else:
+        a.positions[:] = 0.
+    with pytest.raises(ValueError, match="molecule|rotation"):
+        _internal_basis(a)
+
+
+@pytest.mark.parametrize("flags", [
+    ["--nfree", "4"], ["--molecule", "m.xyz", "--supercells", "1"],
+    ["--molecule", "m.xyz", "--qpoints", "2"], ["--molecule", "m.xyz", "--raw"],
+    ["--molecule", "m.xyz", "--nfree", "4", "--strategies", "both"],
+    ["--molecule", "m.xyz", "--structure", "s.xyz"], ["--repeats", "0"],
+])
+def test_displacement_rejects_mixed_settings_before_loading_the_model(flags):
+    from bench.phonon_displacements import main
+
+    with pytest.raises(SystemExit) as invalid:
+        main(["unused.tmace", *flags])
+    assert invalid.value.code == 2
+
+
+def test_displacement_molecular_timing_with_both_stencils(tmp_path, variant_cases):
+    import hashlib
+    import json
+    from ase.build import molecule
+    from ase.io import write
+    from bench.phonon_displacements import main
+
+    model, geom, out = tmp_path / "p.tmace", tmp_path / "ch4.extxyz", tmp_path / "out.json"
+    variant_cases("residual")[0][0].save(str(model))
+    write(geom, molecule("CH4"))
+    args = [str(model), "--molecule", str(geom), "--repeats", "2", "--radial", "exact", "--delta", ".003"]
+    for source in (geom, model):
+        original = source.read_bytes()
+        with pytest.raises(SystemExit):
+            main([*args, "--json", str(source)])
+        assert original == source.read_bytes()
+    for points in (2, 4):
+        main([*args, "--json", str(out), "--nfree", str(points)])
+        data = json.loads(out.read_text())
+        assert data["qpoints"] is None and data["nfree"] == points and data["radial"] == "exact"
+        assert data["input_sha256"] == hashlib.sha256(geom.read_bytes()).hexdigest()
+        assert data["model_sha256"] == hashlib.sha256(model.read_bytes()).hexdigest()
+        full, reduced = data["rows"]
+        for row in (full, reduced):
+            assert row["supercell"] is None and len(row["internal_energies_mev"]) == 9
+            assert len(row["samples_s"]) == 2 and min(row["samples_s"]) > 0
+        assert full["evaluations"] == 1 + 15 * points
+        assert reduced["evaluations"] == 1 + 3 * points // 2
+        assert reduced["rebuilt"] + reduced["evaluations"] == full["evaluations"]
+        assert reduced["force_constant_error"] < 1.e-9 and reduced["energy_error_mev"] < 1.e-4
+
+
 def test_phonon_displacements_flag_missing_soft_modes_and_net_force():
     import numpy as np
 
