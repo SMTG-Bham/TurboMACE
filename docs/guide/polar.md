@@ -52,7 +52,11 @@ radial operator to exact evaluation during a spline check.
 On CPU the JSON also identifies the loaded module by its name, vector
 features and SHA-256. Compare these fields across builds. A local
 `-march=native` build and a portable build can both select `base` and
-accumulate the same sums in different orders.
+accumulate the same sums in different orders. In the
+[CPU target comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/polar-targets-2026-12-27.md)
+requesting the packed linear kernel on portable `base` brought the original
+L cell below the limit. Across the 25 frames, stress failures rose from
+five to eight.
 
 To isolate the first input lookup, add `--precision fp64 --round-embedding O`.
 This uses exact CPU evaluation and rounds only the oxygen row of `h0` to
