@@ -244,3 +244,51 @@ eV/Å in force and 9.32 × 10⁻¹⁶ eV/Å³ in stress. Use short runs on **bot
 integration stages to check for persistent changes of site, repeat with
 a shorter frame interval and inspect the structures before increasing
 length or comparing the phases.
+
+## Short trajectory checks in phase II
+
+At `57b806d6`, I checked three nearby volumes using the same 24-atom
+references and one CPU thread. For each cell, run
+
+```python
+result = crystal_free_energy(
+    ref, model, beads=2, temperature=295., points=2, mass_points=2,
+    replicas=1, steps=256, timestep=.5, discard=0., seed=4501703,
+    sample_interval=1, save_classical_trajectory=True,
+)
+for walker in [*result.classical_results, *result.quantum.results]:
+    sites = ref.site_distances(walker.trajectory)
+```
+
+Each path started at the reference centroid. The two classical coupling
+nodes and two mass integration nodes were 0.211325 and 0.788675. The
+same seed across volumes makes these **correlated** checks. Include all
+frames, even the initial transient, to test the diagnostics.
+
+The table lists the largest displacement of a labelled atom in each
+stage, after removing centre-of-mass motion. The final column gives the
+largest absolute projection of any centroid frame on the softest mode,
+in the thermal widths defined above. For a displacement `d` the signed
+projection is `B[:, 0] @ ref.hessian @ d.ravel() / kt`.
+
+| COD volume | Harmonic period (fs) | Classical (Å) | Quantum (Å) | Largest projection |
+| ---: | ---: | ---: | ---: | ---: |
+| 110.625% | 1560 | 0.724 | 0.718 | 0.234 |
+| 111.25% | 1825 | 0.732 | 0.725 | 0.199 |
+| 111.875% | 1386 | 0.738 | 0.732 | 0.255 |
+
+Repeat each volume in a fresh run directory with `sample_interval=4`
+and `checkpoint_interval=125`. Interrupt immediately after the first
+checkpoint of the classical stage, resume, then do the same in the
+quantum stage. Across 780 shared frames the largest coordinate
+difference from the uninterrupted runs was below 1.6 × 10⁻¹⁴ Å.
+Sampling every fourth step missed up to 0.00050 Å of a walker's peak
+displacement. No label changed in the 3,084 densely sampled frames
+or the 780 coarser frames. An independent search over lattice images
+and assignments of equal elements confirmed each match.
+
+Even at the shortest harmonic period, 128 fs covers less than a tenth
+of a cycle. These runs test trajectory output and recovery. Longer
+independent pilots must check equilibration and site changes before
+combining any free energies. The checks do not establish localisation,
+a transition rate or a phase ordering.
