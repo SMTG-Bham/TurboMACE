@@ -37,14 +37,15 @@ def test_staged_hip_measurement(tmp_path, monkeypatch, variant):
         assert cmd == ["mpirun", "-n", "2", "lmp", *suffix, "-in", "in.lmp"]
         assert env["TM_LAMMPS_PROFILE"] == "1" and env["OMP_NUM_THREADS"] == "1"
         assert "precision fp32 device hip" in (cwd / "in.lmp").read_text()
-        output = ("Loop time of 1 on 2 procs for 2 steps with 7 atoms\n"
+        output = ("1 by 2 by 1 MPI processor grid\n"
+                  f"Loop time of 1 on 2 procs for 2 steps with {atoms} atoms\n"
                   f"Loop time of 2 on 2 procs for 10 steps with {atoms} atoms\n")
         if actual:
             output += "KOKKOS host-staged MPI exchange\n"
         return SimpleNamespace(returncode=0, stdout=output, stderr=record(1) + record(0))
 
     monkeypatch.setattr(bench.subprocess, "run", run)
-    row = bench.run_case(args, variant, 2, tmp_path)
+    row = bench.run_case(args, variant, 2, tmp_path, atoms)
     assert row["atom_steps_per_s"] == 35
     assert [p["owned"] for p in row["rank_profiles"]] == [3, 4]
     p = row["rank_profiles"][0]
@@ -52,8 +53,76 @@ def test_staged_hip_measurement(tmp_path, monkeypatch, variant):
     assert p["mpi_staged_bytes"] == 200 and p["pinned_bytes"] == 32
     actual = not kk
     with pytest.raises(ValueError, match="pair style"):
-        bench.run_case(args, variant, 2, tmp_path)
+        bench.run_case(args, variant, 2, tmp_path, atoms)
     actual = kk
     atoms = 8
     with pytest.raises(ValueError, match="ownership"):
-        bench.run_case(args, variant, 2, tmp_path)
+        bench.run_case(args, variant, 2, tmp_path, atoms)
+
+
+def example(grid=(1, 1, 2), threads=2, warmup=1):
+    layout = " by ".join(map(str, grid)) + " MPI processor grid\n"
+    nprocs = 2 * (threads or 1)
+    cpu = f"99.0% CPU use with 2 MPI tasks x {threads or 'no'} OpenMP threads\n"
+    return (layout + f"Loop time of {0.1 * warmup} on {nprocs} procs for {warmup} steps with 5 atoms\n" + cpu
+            + f"Loop time of 1.5e-2 on {nprocs} procs for 3 steps with 5 atoms\n" + cpu)
+
+
+@pytest.mark.parametrize("threads", [None, 1, 2, 4])
+@pytest.mark.parametrize("warmup", [0, 1])
+def test_observed_layout(threads, warmup):
+    result = bench.loop_summary(example(threads=threads, warmup=warmup), 2, warmup, 3, 5)
+    assert result["mpi_grid"] == (1, 1, 2)
+    assert result["lammps_threads"] == (threads or 1)
+    assert result["lammps_procs"] == 2 * (threads or 1)
+    assert result["steps"] == 3 and result["atoms"] == 5
+    assert result["atom_steps_per_s"] == pytest.approx(1000.)
+    assert result["ms_per_step"] == pytest.approx(5.)
+    assert result["warmup_loop_s"] == 0.1 * warmup
+
+
+@pytest.mark.parametrize("old,new,reason", [
+    ("1 by 1 by 2", "1 by 1 by 1", "MPI"),
+    ("1 by 1 by 2", "1 by 0 by 2", "MPI"),
+    ("MPI processor grid", "", "MPI"),
+    ("MPI processor grid", "MPI processor grid\n1 by 1 by 2 MPI processor grid", "MPI"),
+    ("2 MPI tasks x 2", "1 MPI tasks x 4", "MPI"),
+    ("2 OpenMP threads", "4 OpenMP threads", "threads"),
+    ("1 steps", "2 steps", "steps"),
+    ("3 steps", "0 steps", "steps"),
+    ("1 steps with 5", "1 steps with 6", "atoms"),
+    ("3 steps with 5", "3 steps with 6", "atoms"),
+    ("4 procs", "2 procs", "procs"),
+    ("0.1 on", "0 on", "time"),
+    ("0.1 on", "-1 on", "time"),
+    ("1.5e-2 on", "0 on", "time"),
+    ("1.5e-2 on", "1e999 on", "time"),
+    ("1.5e-2 on", "1e-321 on", "rate"),
+    ("1.5e-2 on", "nan on", "time"),
+    ("1.5e-2 on", "1.2.3 on", "time"),
+    ("Loop time of", "Missing", "loop"),
+    ("Loop time of", "Loop time of bad\nLoop time of", "loop"),
+])
+def test_reject_inconsistent_loop(old, new, reason):
+    assert old in example()
+    with pytest.raises(ValueError, match=reason):
+        bench.loop_summary(example().replace(old, new, 1), 2, 1, 3, 5)
+
+
+def test_thread_count_cannot_substitute_for_rank_count():
+    # This run has two LAMMPS procs, but both are on the same MPI rank.
+    output = example(grid=(1, 1, 1), threads=1).replace("2 MPI tasks x 1", "1 MPI tasks x 2")
+    with pytest.raises(ValueError, match="MPI"):
+        bench.loop_summary(output, 2, 1, 3, 5)
+
+
+@pytest.mark.parametrize("option,value", [
+    ("--ranks", "1,0"), ("--ranks", "1,invalid"), ("--ranks", "-1"), ("--steps", "0"),
+    ("--cells", "0"), ("--warmup", "-1"), ("--threads", "0"), ("--timeout", "nan"),
+    ("--timeout", "inf"), ("--timeout", "-1"),
+])
+def test_invalid_arguments_before_first_case(option, value, monkeypatch):
+    monkeypatch.setattr(bench, "write_data", lambda *a: pytest.fail("started benchmark"))
+    with pytest.raises(SystemExit) as exc:
+        bench.main(["--model", "model.tmace", option, value])
+    assert exc.value.code == 2

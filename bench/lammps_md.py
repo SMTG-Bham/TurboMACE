@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import platform
 import re
@@ -40,7 +41,56 @@ VARIANTS = {
     "kk_hip": ("TM_LAMMPS_KK_HIP_PLUGIN", "TM_LAMMPS_KK_HIP_RUN", "device hip", " gpu/aware off",
                {"TM_LAMMPS_PROFILE": "1"}),
 }
-LOOP = re.compile(r"Loop time of ([0-9.eE+-]+) on (\d+) procs for (\d+) steps with (\d+) atoms")
+LOOP = re.compile(r"Loop time of (\S+) on (\d+) procs for (\d+) steps with (\d+) atoms\s*$")
+GRID = re.compile(r"(\d+) by (\d+) by (\d+) MPI processor grid")
+USAGE = re.compile(r"(\d+) MPI tasks x (\d+|no) OpenMP threads")
+
+
+def mpi_grid(output, ranks):
+    """A single read_data or create_box reports the actual MPI decomposition."""
+    grids = GRID.findall(output)
+    if len(grids) != 1:
+        raise ValueError("expected one LAMMPS MPI processor grid")
+    grid = tuple(map(int, grids[0]))
+    if min(grid) < 1 or math.prod(grid) != ranks:
+        raise ValueError(f"LAMMPS MPI processor grid {grid} disagrees with the requested {ranks} ranks")
+    return grid
+
+
+def loop_summary(output, ranks, warmup, steps, atoms):
+    """Check the structure and both runs before computing rates from the second run."""
+    grid = mpi_grid(output, ranks)
+    loops = [LOOP.search(line) for line in output.splitlines() if "Loop time of" in line]
+    if len(loops) != 2 or not all(loops):
+        raise ValueError("expected two complete LAMMPS loop records")
+    times = []
+    procs = int(loops[0][2])
+    for loop, expected in zip(loops, (warmup, steps)):
+        if int(loop[3]) != expected:
+            raise ValueError(f"LAMMPS ran {loop[3]} steps, expected {expected}")
+        if int(loop[4]) != atoms:
+            raise ValueError(f"LAMMPS reported {loop[4]} atoms, expected {atoms}")
+        if int(loop[2]) != procs or procs < ranks or procs % ranks:
+            raise ValueError("inconsistent LAMMPS procs across runs or MPI ranks")
+        try:
+            seconds = float(loop[1])
+        except ValueError as exc:
+            raise ValueError(f"invalid LAMMPS loop time {loop[1]}") from exc
+        if not math.isfinite(seconds) or seconds < 0 or (expected and seconds == 0):
+            raise ValueError(f"invalid LAMMPS loop time {seconds} for {expected} steps")
+        times.append(seconds)
+    # LAMMPS counts MPI ranks x its own OpenMP threads. A build without
+    # OpenMP can still load a threaded TurboMACE plugin.
+    threads = procs // ranks
+    for tasks, omp in USAGE.findall(output):
+        if int(tasks) != ranks or (1 if omp == "no" else int(omp)) != threads:
+            raise ValueError("LAMMPS MPI tasks or OpenMP threads disagree with the loop records")
+    rate = atoms * steps / times[1]
+    ms = 1e3 * times[1] / steps
+    if not (0 < rate < math.inf and 0 < ms < math.inf):
+        raise ValueError("invalid LAMMPS rate")
+    return {"mpi_grid": grid, "lammps_procs": procs, "lammps_threads": threads, "atoms": atoms, "steps": steps,
+            "loop_s": times[1], "atom_steps_per_s": rate, "ms_per_step": ms, "warmup_loop_s": times[0]}
 
 
 def hip_rank_profiles(stderr, ranks, precision):
@@ -91,7 +141,7 @@ run {steps}
 """
 
 
-def run_case(args, variant, ranks, workdir):
+def run_case(args, variant, ranks, workdir, atoms):
     plugin_var, run_var, extra, suffix, env_extra = VARIANTS[variant]
     plugin = args.plugin or os.environ.get(plugin_var, "")
     run = args.run or os.environ.get(run_var, "")
@@ -103,15 +153,11 @@ def run_case(args, variant, ranks, workdir):
     env = dict(os.environ, OMP_NUM_THREADS=str(args.threads), **env_extra)
     cmd = shlex.split((run + suffix).format(n=ranks)) + ["-in", "in.lmp"]
     out = subprocess.run(cmd, cwd=workdir, capture_output=True, text=True, timeout=args.timeout, env=env)
-    loops = LOOP.findall(out.stdout)
-    if out.returncode != 0 or len(loops) < 2:
+    if out.returncode != 0:
         raise SystemExit(f"LAMMPS failed ({variant}, {ranks} ranks, exit {out.returncode}):\n"
                          f"{(out.stdout + out.stderr)[-3000:]}")
-    seconds, procs, steps, atoms = loops[-1]  # LAMMPS's "procs" counts MPI ranks x OpenMP threads
-    seconds, steps, atoms = float(seconds), int(steps), int(atoms)
-    row = {"variant": variant, "ranks": ranks, "threads": args.threads, "lammps_procs": int(procs), "atoms": atoms,
-           "steps": steps, "loop_s": seconds, "atom_steps_per_s": atoms * steps / seconds,
-           "ms_per_step": 1e3 * seconds / steps, "warmup_loop_s": float(loops[-2][0])}
+    row = {"variant": variant, "ranks": ranks, "threads": args.threads}
+    row.update(loop_summary(out.stdout, ranks, args.warmup, args.steps, atoms))
     if variant in ("hip", "kk_hip"):
         if ("KOKKOS host-staged MPI exchange" in out.stdout) != (variant == "kk_hip"):
             raise ValueError("HIP LAMMPS did not run the requested pair style, check the Kokkos suffix")
@@ -131,7 +177,7 @@ def main(argv=None):
     ap.add_argument("--precision", default="fp32", choices=("fp32", "fp64"))
     ap.add_argument("--warmup", type=int, default=20)
     ap.add_argument("--steps", type=int, default=100)
-    ap.add_argument("--threads", type=int, default=int(os.environ.get("TM_LAMMPS_OMP_THREADS", "4")),
+    ap.add_argument("--threads", type=int, default=os.environ.get("TM_LAMMPS_OMP_THREADS", "4"),
                     help="OMP_NUM_THREADS per rank (default TM_LAMMPS_OMP_THREADS or 4)")
     ap.add_argument("--plugin", help="plugin .so (default from the variant's variable)")
     ap.add_argument("--run", help="run command template with {n} (default from the variant's variable)")
@@ -142,12 +188,20 @@ def main(argv=None):
     unknown = [v for v in variants if v not in VARIANTS]
     if unknown:
         ap.error(f"unknown variant(s) {unknown}; choose from {', '.join(VARIANTS)}")
+    try:
+        rank_counts = [int(r) for r in args.ranks.split(",")]
+    except ValueError:
+        ap.error("--ranks must be a comma-separated list of positive integers")
+    if min(rank_counts) < 1 or min(args.cells, args.steps, args.threads) < 1 or args.warmup < 0:
+        ap.error("--ranks, --cells, --steps and --threads must be positive and --warmup must be nonnegative")
+    if not 0 < args.timeout < math.inf:
+        ap.error("--timeout must be finite and positive")
     rows = []
     with tempfile.TemporaryDirectory() as workdir:
         natoms = write_data(os.path.join(workdir, "data.lmp"), args.cells)
         for variant in variants:
-            for ranks in (int(r) for r in args.ranks.split(",")):
-                row = run_case(args, variant, ranks, workdir)
+            for ranks in rank_counts:
+                row = run_case(args, variant, ranks, workdir, natoms)
                 rows.append(row)
                 print("LAMMPSBENCH", json.dumps(row), flush=True)
     print(f"SrTiO3 {natoms} atoms, {args.precision}, {args.steps} timed steps after {args.warmup}")
