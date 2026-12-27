@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check frozen PIMD bead forces and optionally run the resident ROCm sampler."""
+"""Check frozen PIMD bead forces and optionally run the shared sampler on CPU or ROCm."""
 from __future__ import annotations
 
 import argparse
@@ -40,16 +40,22 @@ def check_paths(results, structures, settings):
         np.testing.assert_equal(result.energy, result.log["potential"][-1])
 
 
-def check_error(maxima, name, actual, expected, limit):
+def measurement(maxima, name, actual, expected, limit):
     import numpy as np
 
     if np.shape(actual) != np.shape(expected):
         raise AssertionError(f"wrong shape for {name}")
     if not np.isfinite(actual).all() or not np.isfinite(expected).all():
         raise AssertionError(f"nonfinite {name}")
-    np.testing.assert_allclose(actual, expected, atol=limit, rtol=0, err_msg=name)
-    error = np.max(np.abs(np.asarray(actual) - expected))
-    maxima[name] = max(maxima.get(name, 0.), float(error))
+    a, b = np.asarray(actual, dtype=float), np.asarray(expected, dtype=float)
+    delta = np.abs(a - b)
+    index = tuple(map(int, np.unravel_index(delta.argmax(), delta.shape)))
+    error = float(delta[index])
+    if not np.isfinite(error):
+        raise AssertionError(f"nonfinite {name} discrepancy")
+    maxima[name] = max(maxima.get(name, 0.), error)
+    return dict(name=name, index=index, actual=float(a[index]), expected=float(b[index]),
+                absolute=error, limit=float(limit), passed=bool(error <= limit))
 
 
 def reference_frames(cpu):
@@ -100,17 +106,19 @@ def reference_frames(cpu):
     return frames, single, observables, settings, structures, results
 
 
-def check_batch(model, frames, reference, observables, settings, *, max_atoms, precision):
+def measure_batch(model, frames, reference, observables, settings, *, max_atoms, precision):
     import numpy as np
     from turbomace import units
 
     keys = list(frames)
     atoms = list(frames.values())
     limits = qualification.LIMITS[precision, "exact"]
-    maxima = {}
+    maxima, rows = {}, []
 
-    def check(name, actual, expected, limit):
-        check_error(maxima, name, actual, expected, limit)
+    def check(key, name, actual, expected, limit):
+        step, bead, walker = key
+        row = measurement(maxima, name, actual, expected, limit)
+        rows.append(dict(row, step=step, bead=bead, structure_id=settings["structure_ids"][walker]))
 
     value = model.compute(atoms, stress=False, max_atoms=max_atoms)
     counts = [len(at) for at in atoms]
@@ -120,34 +128,44 @@ def check_batch(model, frames, reference, observables, settings, *, max_atoms, p
     calculated = {}
     for idx, (key, n) in enumerate(zip(keys, counts)):
         energy, forces = value["energy"][idx], block_forces[idx]
-        check("energy_eV_per_atom", energy / n, reference[key]["energy"] / n, limits["E"])
-        check("forces_eV_per_angstrom", forces, reference[key]["forces"], limits["F"])
+        check(key, "energy_eV_per_atom", energy / n, reference[key]["energy"] / n, limits["E"])
+        check(key, "forces_eV_per_angstrom", forces, reference[key]["forces"], limits["F"])
         calculated[key] = energy, forces
     for (step, walker), (pot, centroid_force, kinetic) in observables.items():
-        path = [(step, bead, walker) for bead in range(settings["beads"])]
+        key = (step, None, walker)  # per-walker estimator
+        path = [(step, i, walker) for i in range(settings["beads"])]
         q = np.array([frames[key].positions for key in path])
         energy = np.array([calculated[key][0] for key in path])
         forces = np.array([calculated[key][1] for key in path])
         delta = q - q.mean(0)
         k = 1.5 * units.kB * settings["temperature"] - .5 * (delta * forces).sum(-1).mean(0)
         n = q.shape[1]
-        check("mean_potential_eV_per_atom", energy.mean() / n, pot / n, limits["E"])
-        check("centroid_force_eV_per_angstrom", forces.mean(0), centroid_force, limits["F"])
+        check(key, "mean_potential_eV_per_atom", energy.mean() / n, pot / n, limits["E"])
+        check(key, "centroid_force_eV_per_angstrom", forces.mean(0), centroid_force, limits["F"])
         # Propagate the per-component force tolerance through the centroid virial.
         k_limit = .5 * np.abs(delta).sum(-1).mean(0).max() * limits["F"] + 1e-14
-        check("centroid_virial_eV", k, kinetic, k_limit)
-    return maxima, value
+        check(key, "centroid_virial_eV", k, kinetic, k_limit)
+    return maxima, value, rows
 
 
-def qualify_mode(model, frames, reference, observables, settings, precision, repeats):
+def qualify_mode(model, frames, reference, observables, settings, precision, repeats, *, record=None):
     import numpy as np
 
     atoms = list(frames.values())
     total_atoms = sum(map(len, atoms))
-    full, first = check_batch(model, frames, reference, observables, settings, max_atoms=total_atoms,
-                              precision=precision)
-    reverse, _ = check_batch(model, dict(reversed(frames.items())), reference, observables, settings,
-                             max_atoms=max(map(len, atoms)), precision=precision)
+    full, first, packed = measure_batch(model, frames, reference, observables, settings,
+                                        max_atoms=total_atoms, precision=precision)
+    first = {k: first[k].copy() for k in ("energy", "forces")}
+    reverse, _, split = measure_batch(model, dict(reversed(frames.items())), reference, observables, settings,
+                                      max_atoms=max(map(len, atoms)), precision=precision)
+    if record is not None:
+        record.update(full_batch=packed, reversed_chunked=split)
+    required = 2 * len(frames) + 3 * len(observables)
+    if not packed or len(packed) != required or len(split) != required:
+        raise AssertionError("incomplete PIMD bead comparisons")
+    failures = [row for row in packed + split if not row["passed"]]
+    if failures:
+        raise AssertionError(f"{len(failures)} failed bead comparisons, first {failures[0]}")
     # Public compute returns host arrays, so wall time includes completed inference and transfer.
     seconds = 0.
     for _ in range(repeats):
@@ -172,7 +190,9 @@ def check_sampler(actual, reference, precision):
     maxima = {}
 
     def check(name, value, expected, atol):
-        check_error(maxima, name, value, expected, atol)
+        row = measurement(maxima, name, value, expected, atol)
+        if not row["passed"]:
+            raise AssertionError(f"walker {a.structure_id} failed {name} {row}")
 
     if not reference or len(actual) != len(reference):
         raise AssertionError("incomplete PIMD walkers")
@@ -214,6 +234,8 @@ def resident_mode(model, structures, reference, settings, precision, repeats):
         torch.cuda.set_device(device)
         torch.cuda.reset_peak_memory_stats(device)
     full, warmup = run()
+    if warmup.force_batches != 1:
+        raise AssertionError("the full batch did not fit")
     errors = dict(full=check_sampler(full, reference, precision))
     split, split_stats = run(max_atoms=1)
     if split_stats.force_batches != len(structures) * settings["beads"]:
@@ -233,6 +255,8 @@ def resident_mode(model, structures, reference, settings, precision, repeats):
         actual, stats = run()
         sync()
         elapsed.append(time.perf_counter() - start)
+        if stats.force_batches != 1:
+            raise AssertionError("a timed full batch split")
         counters.append(asdict(stats))
         # A repeat can be close to a marginal warmup but outside the CPU limit.
         timed_errors.append(check_sampler(actual, reference, precision))
@@ -252,12 +276,16 @@ def resident_mode(model, structures, reference, settings, precision, repeats):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", required=True, type=Path, help="local .tmace program supporting H and O")
-    parser.add_argument("--device", required=True, help="hip, hip:<index>, or cpu to qualify only the reference")
+    parser.add_argument("--device", required=True, help="hip, hip:<index>, or cpu for local controls")
     parser.add_argument("--output", type=Path, required=True, help="new report directory")
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--resident", action="store_true", help="also test the shared sampler and restart")
+    parser.add_argument("--check-precisions", action="store_true",
+                        help="with --device cpu, also check fp64 and fp32 against the reference before booking a GPU")
     args = parser.parse_args(argv)
-    if args.resident:
+    if args.check_precisions and args.device != "cpu":
+        parser.error("--check-precisions is only for --device cpu")
+    if args.resident and args.device != "cpu":
         os.environ["TM_HIP_PIMD"] = "1"
     if args.repeats < 1:
         parser.error("--repeats must be positive")
@@ -272,48 +300,68 @@ def main(argv=None):
                   scope="Host-batched evaluation of frozen CPU PIMD frames",
                   native_hip_pimd_qualified=False, modes=[], status="running")
     try:
-        from turbomace import load
+        from turbomace import Program, load
 
         cpu_only = args.device == "cpu"
         if cpu_only:
+            hip = index = None
             report["scope"] = "CPU PIMD reference and checkpoint continuation"
+            if args.check_precisions:
+                report["scope"] += " with CPU fp64/fp32 controls"
         else:
-            hip, index = qualification.preflight(args.device)
-            report.update(qualification.provenance(hip, index))
+            hip, index = qualification.preflight(args.device, needs_mace=False)
+            hip.check_device(index)
+        report.update(qualification.provenance(hip, index))
         report["model"] = dict(path=str(args.model.resolve()), sha256=qualification.sha256(args.model))
-        cpu = load(args.model, device="cpu", precision="fp64", radial="exact", elements=[1, 8])
+        program = Program.load(str(args.model))
+        cpu = load(program, device="cpu", precision="fp64", radial="exact", elements=[1, 8])
         frames, reference, observables, settings, structures, expected = reference_frames(cpu)
         if args.resident:
             report["scope"] += " plus the shared four-bead sampler"
-            if cpu_only:
+            if cpu_only and not args.check_precisions:
                 report["cpu_sampler"] = resident_mode(cpu, structures, expected, settings, "fp64", args.repeats)
         report["pimd"] = settings
         report["cpu_checkpoint"] = dict(split_step=2, final_step=4, identical=True)
-        report["frames"] = [qualification.geometry_record(f"step-{step}-bead-{bead}-walker-{walker}", at)
+        report["frames"] = [dict(qualification.geometry_record(f"step-{step}-bead-{bead}-walker-{walker}", at),
+                                 step=step, bead=bead, structure_id=settings["structure_ids"][walker])
                             for (step, bead, walker), at in frames.items()]
-        for precision in (() if cpu_only else ("fp64", "fp32")):
-            mode = dict(precision=precision, radial="exact", status="running")
-            report["modes"].append(mode)
+        modes = report["modes"]
+        if args.check_precisions:
+            modes = report["cpu_controls"] = []
+        for precision in (("fp64", "fp32") if not cpu_only or args.check_precisions else ()):
+            device = "cpu" if cpu_only else f"hip:{index}"
+            mode = dict(precision=precision, radial="exact", device=device, status="running")
+            modes.append(mode)
             qualification.write_report(path, report)
             model = None
             try:
-                hip.reset_peak_memory_stats(index)
-                model = load(args.model, device=args.device, precision=precision, radial="exact", elements=[1, 8])
-                engine = hip.HipEngine if precision == "fp64" else hip.HipEngineF32
-                if not model.is_hip or type(model.engine) is not engine:
-                    raise RuntimeError("qualification requires the requested native HIP engine")
-                mode.update(qualify_mode(model, frames, reference, observables, settings, precision, args.repeats))
-                mode["native_device_memory"] = hip.memory_stats(index)
-                if args.resident:
+                if not cpu_only:
                     hip.reset_peak_memory_stats(index)
+                model = load(program, device=args.device, precision=precision, radial="exact", elements=[1, 8])
+                if (model.device, model.precision, model.radial) != (device, precision, "exact"):
+                    raise RuntimeError("wrong device, precision or radial mode")
+                if not cpu_only:
+                    engine = hip.HipEngine if precision == "fp64" else hip.HipEngineF32
+                    if not model.is_hip or type(model.engine) is not engine:
+                        raise RuntimeError("qualification requires the requested native HIP engine")
+                mode.update(qualify_mode(model, frames, reference, observables, settings, precision,
+                                         args.repeats, record=mode))
+                if not cpu_only:
+                    mode["native_device_memory"] = hip.memory_stats(index)
+                if args.resident:
+                    if not cpu_only:
+                        hip.reset_peak_memory_stats(index)
                     mode["resident"] = resident_mode(model, structures, expected, settings, precision, args.repeats)
-                    mode["resident"]["memory"]["hip_owned"] = hip.memory_stats(index)
+                    if not cpu_only:
+                        mode["resident"]["memory"]["hip_owned"] = hip.memory_stats(index)
                 mode["status"] = "passed"
             except Exception as error:
                 mode.update(status="failed", error=f"{type(error).__name__}: {error}")
             finally:
                 del model
-        report["status"] = "passed" if all(mode["status"] == "passed" for mode in report["modes"]) else "failed"
+        if qualification.sha256(args.model) != report["model"]["sha256"]:
+            raise RuntimeError("model file changed during PIMD checks")
+        report["status"] = "passed" if all(mode["status"] == "passed" for mode in modes) else "failed"
     except Exception as error:
         report.update(status="failed", error=f"{type(error).__name__}: {error}")
     report["finished"] = datetime.now(timezone.utc).isoformat()
