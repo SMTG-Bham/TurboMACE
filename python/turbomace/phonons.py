@@ -789,7 +789,7 @@ class CommensuratePhonons:
         return self._plan(atoms, points, modes, self._operations(atoms))
 
     def _plan(self, atoms, points, modes, operations):
-        from math import lcm
+        from math import gcd, lcm, prod
 
         from ._displacement_symmetry import displacement_count
 
@@ -797,10 +797,18 @@ class CommensuratePhonons:
                       else np.arange(len(points)))
         needed = sorted(set(equivalent.tolist()))
         cell = np.asarray(atoms.cell.array, dtype=float)
-        diag = [lcm(*(d // np.gcd(int(n[k]), d) for n, d in (points[i] for i in needed))) for k in range(3)]
-        diagonal = [CommensurateSupercell(np.diag(diag).astype(np.int64), int(np.prod(diag)), needed)]
+        # Individual denominators can be small even when the volume of
+        # the common diagonal cell exceeds int64. Keep its cost exact.
+        diag = [lcm(*(d // gcd(n[k], d) for n, d in (points[i] for i in needed))) for k in range(3)]
+        volume = prod(diag)
+
+        def diagonal():
+            if max(diag) > np.iinfo(np.int64).max:
+                raise ValueError("diagonal supercell repeats exceed int64")
+            return [CommensurateSupercell(np.diag(diag).astype(np.int64), volume, needed)]
+
         if self.plan_kind == "diagonal":
-            return diagonal, equivalent
+            return diagonal(), equivalent
         # a point in the cyclic group of another shares its cell; then merge two groups while one cell for both is
         # no larger than the two cells (greedy, for up to 64 groups: beyond that the gain rarely pays for the search)
         groups, orbits = [], []
@@ -841,8 +849,14 @@ class CommensuratePhonons:
         def evaluated(cells):  # a small cell can have less symmetry and so more distinct displacements
             return sum(c.size * displacement_count(operations, c.matrix, len(atoms)) for c in cells)
 
-        if self.plan_kind == "auto" and evaluated(diagonal) <= evaluated(smallest):
-            return diagonal, equivalent
+        if self.plan_kind == "auto":
+            cost = evaluated(smallest)
+            # The diagonal needs at least one displacement. Skip building
+            # its matrix if even this lower bound loses to the small cells.
+            if volume <= cost:
+                candidate = diagonal()
+                if evaluated(candidate) <= cost:
+                    return candidate, equivalent
         return smallest, equivalent
 
     def run(self, atoms, qpoints, *, modes=False):
@@ -866,6 +880,8 @@ class CommensuratePhonons:
         every = [(b, axis, sign) for b in range(n) for axis in range(3) for sign in (1, -1)]
         jobs, layout = [], []
         for c, plan in enumerate(cells):
+            if plan.size * n * 3 * np.dtype(float).itemsize > np.iinfo(np.intp).max:
+                raise ValueError("supercell positions exceed the maximum array size")
             sc = make_supercell(atoms, plan.matrix.astype(float), order="cell-major", wrap=False)
             sc.info = _supercell_info(atoms.info, (plan.size,))
             # each supercell atom as (basis atom, integer translation in input cells)

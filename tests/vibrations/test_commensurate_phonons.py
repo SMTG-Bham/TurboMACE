@@ -51,6 +51,33 @@ def test_smallest_supercell_is_minimal_and_reduced():
         commensurate_supercell([[0.1234567, 0, 0]])
 
 
+def test_planning_mixed_denominators_does_not_overflow_unused_diagonal_cell():
+    from math import prod
+
+    atoms = skew_crystal()
+    model = MorsePairs(cutoff=SKEW_CUTOFF)
+    primes = [13, 17, 19, 23, 29, 31]
+    q = [[1. / d] * 3 for d in primes]
+    calc = CommensuratePhonons(model, symmetry=False)
+    cells, _ = calc.plan(atoms, q)
+    assert sorted(c.size for c in cells) == primes
+    diagonal = CommensuratePhonons(model, symmetry=False, plan="diagonal")
+    (cell,), _ = diagonal.plan(atoms, q)
+    assert cell.size == prod(primes) ** 3 > np.iinfo(np.int64).max
+    with pytest.raises(ValueError, match="maximum array size"):
+        diagonal.run(atoms, q)
+    # Even a single repeat of the unused diagonal can exceed int64.
+    primes += [37, 41, 43, 47, 53, 59, 61, 11]
+    q = [[1. / d] * 3 for d in primes]
+    assert prod(primes) > np.iinfo(np.int64).max
+    for plan in ("auto", "nondiagonal"):
+        cells, _ = CommensuratePhonons(model, symmetry=False, plan=plan).plan(atoms, q)
+        assert sorted(c.size for c in cells) == sorted(primes)
+    with pytest.raises(ValueError, match="int64"):
+        diagonal.plan(atoms, q)
+    assert model.evaluations == 0
+
+
 @pytest.mark.parametrize("q", [[0, 0, 0], [0.5, 0, 0], [0.2, 0.4, 0.2], [1 / 3, -1 / 3, 0.5], [0.25, 0.75, 1 / 6]])
 def test_skew_cell_matches_the_analytic_lattice_sum(q):
     atoms, model = skew_crystal(), MorsePairs(cutoff=SKEW_CUTOFF)
