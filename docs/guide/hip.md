@@ -77,26 +77,40 @@ libraries. Use device-specific race and leak checks separately.
 ### Require optional hardware tests
 
 Use `--require` to name the features being qualified on this allocation.
-The validator runs the same test selection. Every named case must appear
-once and pass, even when pytest would allow a skip with a reason. Missing
-prerequisites fail the run. The required suites, outcomes and reasons for
-other skips are in `environment.json`.
+Every named case must appear once and pass, even if pytest would allow
+a skip. The required suites, outcomes and reasons for other skips are
+in `environment.json`.
 
-| Suite | Extra required cases | What the tests exercise |
+By default pytest runs the whole HIP directory. Requesting `neighbors`,
+`dispersion` or `torchsim` also checks tests outside that directory.
+Use `--only-required` to run just the named cases and the mandatory tests.
+This retains the eight core checks, the nine checks on a dispersion build
+and the four POLAR cases when `--polar-model` is set. Check the recorded
+`command` and `required_cases` for the scope of a focused run.
+
+| Suite | Cases | What the tests exercise |
 | --- | ---: | --- |
-| `resident` | 19 | Gradients, caller streams, synthetic POLAR, halos and PIMD restarts |
+| `inference` | 36 | Device discovery, retries, gradients, input checks, linear and sender kernels, reductions, vibrations and phonons |
+| `tiling` | 26 | Checkpointing, tiled geometry and virials, reservation recovery, offload and stored inputs |
+| `dispersion` | 38 | All D3 and D4 checks including the nine required by the build, partial periodicity and streams |
+| `resident` | 20 | PyTorch runtime sharing, gradients, caller streams, synthetic POLAR, halos and PIMD restarts |
 | `simulation` | 19 | MD integration, chunk replay, rollback, constraints and relaxation |
+| `neighbors` | 15 | Cell lists, cutoff recovery, counts, regeneration and rebuild handoff on a caller stream |
+| `device-graph` | 6 | Device sorting, host index checks, reuse after a change of edge order, prepared image widths |
 | `graphs` | 8 | Experimental inference replay with staged and direct inputs |
 | `hiprtc` | 29 | Generated operations and their generic fallbacks |
 | `multi-gpu` | 1 | Host dispatch and recovery on logical devices zero and one |
-| `torchsim` | 2 | TorchSim in both precisions |
+| `torchsim` | 4 | Both precisions and changing cells in NPT and cell-filter FIRE |
 
-On a single AMD device with ROCm PyTorch, start with the following checks.
-The second command also needs a compatible TorchSim installation.
+Start with `--only-required` for a short accuracy run. Check for all eight
+core cases even if pytest returns zero. On one AMD device with ROCm PyTorch,
+the second command adds simulation, PIMD and neighbour tests. The third
+needs TorchSim. Use `--require dispersion` only with the corresponding build.
 
 ```bash
-python scripts/hip/validate.py --require resident simulation --output build/amd-resident
-python scripts/hip/validate.py --require torchsim --output build/amd-torchsim
+python scripts/hip/validate.py --only-required --output build/amd-core
+python scripts/hip/validate.py --only-required --require resident simulation neighbors --output build/amd-resident
+python scripts/hip/validate.py --only-required --require torchsim --output build/amd-torchsim
 ```
 
 For the experimental paths, enable each independently in a fresh process.
@@ -105,8 +119,8 @@ library for the installed ROCm version. The validator checks its digest
 again after the tests.
 
 ```bash
-TM_HIP_EXPERIMENTAL_GRAPH=1 python scripts/hip/validate.py --require graphs --output build/amd-replay
-TM_HIP_RTC_LIBRARY="$ROCM_PATH/lib/libhiprtc.so" python scripts/hip/validate.py --require hiprtc --output build/amd-rtc
+TM_HIP_EXPERIMENTAL_GRAPH=1 python scripts/hip/validate.py --only-required --require graphs --output build/amd-replay
+TM_HIP_RTC_LIBRARY="$ROCM_PATH/lib/libhiprtc.so" python scripts/hip/validate.py --only-required --require hiprtc --output build/amd-rtc
 ```
 
 Use `--require multi-gpu` only with two visible devices. The validator
@@ -910,19 +924,28 @@ per-system edge lists on demand. Empty graphs, domain layouts, spatial
 ordering and unsupported index widths keep their existing paths. Invalid
 indices go through host validation to report the offending input.
 
-For qualification, run the following on each target wave size.
+For qualification, use ROCm PyTorch on each target wave size. Use separate
+processes for the usual scratch buffers and for temporary storage with
+exclusive scans.
 
 ```bash
 TM_HIP_DEVICE_GRAPH_EDGES=1 TM_HIP_DEVICE_GRAPH_CHECK=1 \
-  python -m pytest -m hip tests/backends/hip/test_hip_inference.py
+  python scripts/hip/validate.py --require device-graph --only-required --output build/amd-sort
+TM_HIP_DEVICE_GRAPH_EDGES=1 TM_HIP_DEVICE_GRAPH_CHECK=1 TM_GRAPH_SCRATCH=0 TM_SORTED_OFFSETS=0 \
+  python scripts/hip/validate.py --require device-graph --only-required --output build/amd-scan
 ```
 
 The checker materializes the lazy lists, waits for completion and compares
-the device permutations, receiver and sender offsets, edge ids and per-system
+the device permutations, receiver and sender offsets, edge IDs and per-system
 lists against a fresh host build before publishing the graph version. This
 adds copies and synchronization. Leave the checker off for timing.
-Repeat with `TM_GRAPH_SCRATCH=0 TM_SORTED_OFFSETS=0` for temporary allocations
-and the scan path. Prepared image tests also require ROCm PyTorch.
+
+Check `device_graph_settings` and the six `device_graph` rows in
+`environment.json`. The four ordinary cases each build twice and reuse
+the unchanged version. The two prepared cases each build eight times
+across image magnitudes 1, 127, 128 and 1. All 24 builds must be verified.
+Reject a host fallback, a rejected graph or a missing workspace measurement.
+The ordinary cases must show positive scan workspace on the second run.
 
 `model.engine.memory_report()` gives cumulative counts in
 `hip_device_graph_builds`, `hip_host_graph_builds`, `hip_device_graph_verified`

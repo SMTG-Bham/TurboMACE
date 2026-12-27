@@ -54,6 +54,7 @@ def test_hip_device_discovery(hip_module):
             hip_module.mem_get_info(invalid)
 
 
+@pytest.mark.hip
 def test_backend_before_torch_shares_one_hip_runtime(hip_module):
     """Loading the backend and using the device before PyTorch initializes must leave PyTorch a GPU."""
     torch = pytest.importorskip("torch")

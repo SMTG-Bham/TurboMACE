@@ -367,18 +367,126 @@ def test_advertised_dispersion_requires_completed_checks(tmp_path):
     assert skipped["required_cases"]["test_resident_stage_report[d4]"] == "skipped"
 
 
+def test_all_required_hardware_ids_match_pytest_collection(tmp_path):
+    """Check the complete inventory without an AMD device. TorchSim is an optional test dependency."""
+    from support.process_helpers import ROOT, python_env, run_python
+
+    path = tmp_path / "collected.json"
+    run_python("""
+import importlib.util, json, pathlib, pytest, sys
+
+class Inventory:
+    def pytest_collection_finish(self, session):
+        ids = [item.nodeid for item in session.items]
+        data = dict(ids=ids, torchsim=importlib.util.find_spec("torch_sim") is not None)
+        pathlib.Path(sys.argv[1]).write_text(json.dumps(data))
+
+args = ["--collect-only", "-q", "-m", "hip", "-p", "no:cacheprovider", "tests/backends/hip",
+        "tests/dispersion/test_dispersion_cuda.py", "tests/bench/test_hip_dispersion_bench.py",
+        "tests/bench/test_hip_regen.py", "tests/bench/test_hip_rebuild.py"]
+if importlib.util.find_spec("torch_sim") is not None:
+    args.append("tests/qualification/test_torchsim_skin.py::test_autobatched_changing_cells_match_fresh_graphs")
+raise SystemExit(pytest.main(args, plugins=[Inventory()]))
+""", path, env=python_env(remove=("PYTEST_ADDOPTS",)), cwd=ROOT)
+    collected = json.loads(path.read_text())
+    suites = set(runner["SUITES"])
+    if not collected["torchsim"]:
+        suites.remove("torchsim")
+    required = runner["pytest_selection"](suites, dispersion=True, polar=True, only_required=True)
+    assert sorted(collected["ids"]) == sorted(required)
+
+
+@pytest.mark.parametrize("suites, dispersion, polar, count", [
+    ([], False, False, 8), ([], True, True, 21), (["resident", "simulation"], False, False, 47),
+    (["neighbors", "device-graph"], True, False, 38), (["torchsim", "torchsim"], False, True, 16),
+    (["dispersion"], True, False, 46), (["inference", "tiling"], True, False, 79),
+])
+def test_small_selection_keeps_core_and_all_requested_tests(suites, dispersion, polar, count):
+    paths = runner["pytest_selection"](suites, dispersion=dispersion, polar=polar, only_required=True)
+    assert len(set(paths)) == len(paths) == count
+    assert all("::test_" in path for path in paths)
+    assert "tests/backends/hip/test_hip_inference.py::test_all_variants_against_cpu_and_oracle[spline-fp64]" in paths
+    assert "tests/backends/hip/test_hip_runtime.py::test_subgroup_workspace_lifetime[exact-fp32]" in paths
+    assert any("test_hip_polar[trained-fp64]" in path for path in paths) == polar
+    assert any("test_combined_model_on_amd" in path for path in paths) == dispersion
+
+
+def add_graph_records(root):
+    record = run_path(str(Path(__file__).with_name("test_hip_inference.py")))["_record_device_graph"]
+
+    def emit(label, value):
+        ET.SubElement(root.find("properties"), "property", name=label, value=value)
+
+    for name in runner["suite_cases"](["device-graph"]):
+        count = 8 if "prepared" in name else 2
+        data = dict(hip_device_graph_builds=count, hip_device_graph_verified=count,
+                    hip_device_graph_rejected=0, hip_host_graph_builds=0,
+                    hip_sort_workspace_max_bytes=96, hip_scan_workspace_max_bytes=48)
+        record(dict(data, unrelated=888), name, emit)
+
+
+@pytest.mark.parametrize("fault", ["missing", "duplicate", "extra", "fallback", "rejected", "unverified",
+                                   "too_few", "workspace", "negative", "wrong_type", "scan", "malformed"])
+def test_device_graph_requires_verified_builds_and_workspace(tmp_path, fault):
+    path = tmp_path / "report.xml"
+    write_test_results(path)
+    root = ET.parse(path).getroot()
+    for name, module in runner["suite_cases"](["device-graph"]).items():
+        ET.SubElement(root, "testcase", name=name, classname=module)
+    add_graph_records(root)
+    properties = root.find("properties")
+    entries = [item for item in properties if item.get("name").startswith("turbomace.hip.device_graph.")]
+    prop = entries[-1] if fault == "too_few" else entries[0]
+    row = json.loads(prop.get("value"))
+    if fault == "missing":
+        properties.remove(prop)
+    elif fault == "duplicate":
+        properties.append(prop)
+    elif fault == "extra":
+        ET.SubElement(properties, "property", name=prop.get("name") + "other", value=json.dumps(row))
+    elif fault == "fallback":
+        row["hip_host_graph_builds"] = 1
+    elif fault == "rejected":
+        row["hip_device_graph_rejected"] = 1
+    elif fault == "unverified":
+        row["hip_device_graph_verified"] -= 1
+    elif fault == "too_few":
+        row.update(hip_device_graph_builds=2, hip_device_graph_verified=2)
+    elif fault == "workspace":
+        row["hip_sort_workspace_max_bytes"] = 0
+    elif fault == "negative":
+        row["hip_scan_workspace_max_bytes"] = -1
+    elif fault == "wrong_type":
+        row["hip_device_graph_rejected"] = False
+    elif fault == "scan":
+        row["hip_scan_workspace_max_bytes"] = 0
+    prop.set("value", "{" if fault == "malformed" else json.dumps(row))
+    ET.ElementTree(root).write(path)
+    if fault == "scan":
+        assert qualification_results(path, 0, suites=["device-graph"])["exit_code"] == 0
+    result = qualification_results(path, 0, suites=["device-graph"], require_scan=True)
+    assert result["exit_code"] == 1 and "device graph" in result["report_error"]
+
+
 @pytest.mark.parametrize("suite, count, sample", [
-    ("resident", 19, "test_restart_and_microbatches[hip-modes]"),
+    ("inference", 36, "test_hip_wave_sender[exact-fp32]"),
+    ("tiling", 26, "test_hip_reservation_exhaustion_and_recovery"),
+    ("dispersion", 38, "test_d4_resident_partial_periodicity_matches_the_host[hip]"),
+    ("neighbors", 15, "test_regeneration_on_amd[8-fp32]"),
+    ("device-graph", 6, "test_device_graph_sort_and_reuse[spline-fp32]"),
+    ("resident", 20, "test_restart_and_microbatches[hip-modes]"),
     ("graphs", 8, "test_direct_io_pointer_replacement_and_node_energy_fallback[spline-fp32]"),
     ("hiprtc", 29, "test_buffered_convolution_gradients[att-exact-fp64]"),
     ("multi-gpu", 1, "test_multi_gpu_host_inference[embedding-spline-fp32]"),
-    ("torchsim", 2, "test_torchsim_on_amd[fp64]"),
+    ("torchsim", 4, "test_torchsim_on_amd[fp64]"),
     ("simulation", 19, "test_native_step_dispatch[hip-torch-com]"),
 ])
 def test_requested_suite_cannot_be_skipped_or_replaced(tmp_path, suite, count, sample):
     path = tmp_path / "report.xml"
     write_test_results(path)
     tree = ET.parse(path)
+    if suite == "device-graph":
+        add_graph_records(tree.getroot())
     modules = runner["suite_cases"]([suite])
     assert len(modules) == count and sample in modules
     for name, module in modules.items():
@@ -415,36 +523,62 @@ def test_required_features_need_an_explicit_configuration(monkeypatch):
     for env in ({}, {"TM_HIP_RTC_LIBRARY": "relative.so"}):
         with pytest.raises(RuntimeError, match="TM_HIP_RTC_LIBRARY"):
             check(["hiprtc"], [], None, env, {})
+    for threshold, verify in ((None, None), ("0", "1"), ("2", "1"), ("1", "0"), ("1", None)):
+        env = {"TM_HIP_DEVICE_GRAPH_EDGES": threshold, "TM_HIP_DEVICE_GRAPH_CHECK": verify}
+        with pytest.raises(RuntimeError, match="TM_HIP_DEVICE_GRAPH_EDGES=1"):
+            check(["device-graph"], [], None, env, {})
+    with pytest.raises(RuntimeError, match="dispersion build"):
+        check(["dispersion"], [], None, {}, {"build": {}})
     cpu_torch = SimpleNamespace(version=SimpleNamespace(hip=None))
     monkeypatch.setattr(runner["importlib"], "import_module", lambda name: cpu_torch)
-    with pytest.raises(RuntimeError, match="ROCm PyTorch"):
-        check(["resident"], [], None, {}, {})
+    check(["inference", "tiling"], [], None, {}, {})
+    for name in ("resident", "neighbors", "device-graph", "dispersion"):
+        with pytest.raises(RuntimeError, match="ROCm PyTorch"):
+            check([name], [], None, {"TM_HIP_DEVICE_GRAPH_EDGES": "1", "TM_HIP_DEVICE_GRAPH_CHECK": "1"},
+                  {"build": {"has_experimental_dispersion": True}})
 
 
 @pytest.mark.parametrize("replace_provider", [False, True])
-def test_combined_suites_bind_the_compiler_and_test_both_devices(tmp_path, monkeypatch, replace_provider):
+@pytest.mark.parametrize("required_only", [False, True])
+def test_combined_suites_bind_the_compiler_and_test_both_devices(tmp_path, monkeypatch, replace_provider, required_only):
     provider = tmp_path / "compiler.so"
     provider.write_bytes(b"compiler")
     initial = runner["digest"](provider)
     checked = []
     hip = SimpleNamespace(device_count=lambda: 2, device_info=lambda i: {"index": i}, check_device=checked.append,
-                          build_info=lambda: {}, runtime_version=lambda: 60342134)
+                          build_info=lambda: {"has_experimental_dispersion": True}, runtime_version=lambda: 60342134)
     torch = SimpleNamespace(__version__="2.7", version=SimpleNamespace(hip="6.3"),
                             cuda=SimpleNamespace(is_available=lambda: True))
     monkeypatch.setitem(sys.modules, "turbomace._hip_backend", SimpleNamespace(load_backend=lambda: hip))
     monkeypatch.setattr(runner["importlib"], "import_module", lambda name: torch)
     monkeypatch.setattr(runner["subprocess"], "check_output", lambda *args, **kw: "test")
     monkeypatch.setattr(sys, "argv", [str(SCRIPT), "--output", str(tmp_path), "--require", "resident",
-                                      "--require", "hiprtc", "multi-gpu", "graphs", "torchsim", "simulation"])
+                                      "--require", "hiprtc", "multi-gpu", "graphs", "torchsim", "simulation",
+                                      "neighbors", "device-graph", "tiling", "inference", "dispersion"])
+    if required_only:
+        sys.argv.append("--only-required")
     monkeypatch.setenv("TM_HIP_RTC_LIBRARY", str(provider))
+    switches = dict(TM_HIP_DEVICE_GRAPH_EDGES="1", TM_HIP_DEVICE_GRAPH_CHECK="1",
+                    TM_GRAPH_SCRATCH="0", TM_SORTED_OFFSETS="0")
+    for key, value in switches.items():
+        monkeypatch.setenv(key, value)
     monkeypatch.setenv("TM_HIP_EXPERIMENTAL_GRAPH", "1")
     monkeypatch.delenv("TM_GRAPH", raising=False)
 
     def start(command, *, env, **kwargs):
         assert env["TM_HIP_RTC_LIBRARY"] == str(provider)
+        assert switches.items() <= env.items()
+        if required_only:
+            assert "tests/backends/hip" not in command
+            assert len([arg for arg in command if "::test_" in arg]) == 210
+            assert "tests/bench/test_hip_regen.py::test_regen_measurement_on_amd[counts]" in command
+        else:
+            assert "tests/bench/test_hip_regen.py" in command and "tests/bench/test_hip_rebuild.py" in command
+            assert "tests/qualification/test_torchsim_skin.py::test_autobatched_changing_cells_match_fresh_graphs" in command
         path = tmp_path / "pytest.xml"
         write_test_results(path)
         tree = ET.parse(path)
+        add_graph_records(tree.getroot())
         for name, module in runner["suite_cases"](runner["SUITES"]).items():
             ET.SubElement(tree.getroot(), "testcase", name=name, classname=module)
         tree.write(path)
@@ -457,7 +591,12 @@ def test_combined_suites_bind_the_compiler_and_test_both_devices(tmp_path, monke
     record = json.loads((tmp_path / "environment.json").read_text())
     assert checked == [0, 1]
     assert record["required_suites"] == sorted(runner["SUITES"])
-    assert len(record["required_cases"]) == 86
+    assert len(record["required_cases"]) == 210
+    assert record["only_required"] == required_only
+    assert record["device_graph_settings"] == switches
+    assert len(record["device_graph"]) == 6
+    assert all(len(row) == 6 for row in record["device_graph"].values())
+    assert sum(row["hip_device_graph_verified"] for row in record["device_graph"].values()) == 24
     assert record["torch"] == {"version": "2.7", "hip": "6.3"}
     assert record["hiprtc"] == {"file": str(provider), "sha256": initial}
     if replace_provider:
