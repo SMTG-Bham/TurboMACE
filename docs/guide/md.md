@@ -392,6 +392,13 @@ If the fixed neighbour list loses coverage or a numerical guard trips, the call 
 Discard the failed segment and restart with ordinary `MD` from the last accepted state.
 Use ordinary `MD` for other cells, models, defects, mixtures, liquids or constraints.
 
+To investigate a different diamond cell size or potential from a source
+checkout, start with `python -m bench.quartic_validation --cpu-response`.
+It checks two harmonic force derivatives. The separate `--experimental`
+CUDA trial keeps the public driver's energy and displacement checks.
+See the [CPU measurements and CUDA procedure](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/diamond-response-2026-12-27.md)
+for the models, cell sizes and pass criteria.
+
 ## Restrain a collective variable on the device
 
 Pass `NativeBias` to `MD.run` to add one or more named restraints or walls.
