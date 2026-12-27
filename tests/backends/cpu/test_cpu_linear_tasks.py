@@ -25,7 +25,7 @@ import numpy as np
 import pytest
 
 from support.process_helpers import python_env, run_python
-from support.isa_helpers import build_native, default_module, isa_params
+from support.isa_helpers import build_native, default_module, isa_params, x86_packed_default
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -175,7 +175,7 @@ def test_cpu_linear_kernel_default_per_isa_build(isa):
         build = json.loads(module.build_info_json)
         if build["isa_variants"] and not build["native"]:
             assert not features.intersection({"avx2", "avx512f", "fma"}), "the fallback must stay portable"
-        expected = _LINUX_ARM64 or ("fma" in features and bool(features & {"avx2", "avx512f"}))
+        expected = _LINUX_ARM64 or x86_packed_default(isa)
     else:
         assert {"fma", "avx512f" if isa == "v4" else "avx2"} <= features
         expected = True

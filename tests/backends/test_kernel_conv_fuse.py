@@ -16,7 +16,7 @@ import numpy as np
 import pytest
 
 from support.devices import skip_unless_cuda
-from support.isa_helpers import build_native, default_module, isa_params
+from support.isa_helpers import build_native, compiled_features, default_module, isa_params, x86_packed_default
 from support.process_helpers import ROOT, python_env, run_python
 
 from support.model_cases import VARIANTS
@@ -417,6 +417,7 @@ def test_cpu_conv_partial_fusion(tmp_path, part_programs, isa):
     ran on the sample structures (#740)."""
     env = {"TM_ISA": isa}
     run = lambda **kw: _only(_run_part(tmp_path, part_programs, dict(env, **kw))[0], PART_NAMES)  # noqa: E731
+    packed = x86_packed_default(isa)
     two_pass = run(OMP_NUM_THREADS="4", TM_CONV_FUSE="0")
     whole = run(OMP_NUM_THREADS="4", TM_CONV_FUSE_PART="0")
     got = {t: _run_part(tmp_path, part_programs, dict(env, OMP_NUM_THREADS=t))[0] for t in ("1", "4", "16")}
@@ -427,10 +428,10 @@ def test_cpu_conv_partial_fusion(tmp_path, part_programs, isa):
             name = k.split("/")[1]
             # not "att": main's attention path already depends on the thread count in the last bits (c6f5b6b,
             # fp64, relative 1e-17 to 1e-16 on forces and virial), with or without this change
-            # not exact_c12 in the base module: there main (c6f5b6b) already depends on the thread count, with the
+            # not exact_c12 in the portable module: there main (c6f5b6b) already depends on the thread count, with the
             # spline tables too and on the periodic list (its linear layers through OpenBLAS in row chunks per
             # thread; 12 channels only, the 8- and 16-channel models do not)
-            if name == "att" or (isa == "base" and name == "exact_c12"):
+            if name == "att" or (name == "exact_c12" and not packed):
                 continue
             assert same(got[t][k], got["4"][k]), (t, k)
     part = _only(got["4"], PART_NAMES)
@@ -478,7 +479,7 @@ def test_cpu_conv_backward_vector_width(tmp_path):
         assert got[k].tobytes() == threaded[k].tobytes(), k
         if k.endswith("energy") or k.split("/")[1] in ("tail", "small"):
             assert got[k].tobytes() == ref[k].tobytes(), k
-    if default_module() == "v4":
+    if "avx512f" in compiled_features():
         for p in BOTH:
             for name in ("wide", "exact", "att"):
                 key = f"{p}/{name}/sym/forces"
@@ -706,9 +707,9 @@ def tile_programs(tmp_path_factory):
 @pytest.mark.parametrize("isa", isa_params())
 def test_cpu_conv_tile_bit_identical(tmp_path, tile_programs, isa):
     """TM_CONV_TILE: the edge-tiled forward kernel with the per-edge path's sums (TM_CONV_TILE=1) gives energy,
-    forces, virial and per-atom energies byte for byte equal to the per-edge path (TM_CONV_TILE=0). The build's default
-    is that kernel in the base module and TM_CONV_TILE=2 in the v3 and v4 modules, byte for byte.
-    - Each ISA module this machine loads (=1 forces the kernel in base, whose fp64 default is off),
+    forces, virial and per-atom energies byte for byte equal to the per-edge path (TM_CONV_TILE=0). Check the
+    default against TM_CONV_TILE=2 for AVX2+FMA targets and the original sums elsewhere.
+    - Each ISA module this machine loads,
       both precisions, 1, 4 and 16 threads, on a domain halo, a periodic list, a thinned list and moved atoms.
     - Spline rows read by the kernel (fp64 packed table, fp32 table), materialised attention weights in place, blocked
       exact radial rows copied into scratch, l = 2 features (run-time pattern kernels), three layers, per-pair grids.
@@ -717,11 +718,13 @@ def test_cpu_conv_tile_bit_identical(tmp_path, tile_programs, isa):
       every edge evaluated (TM_CONV_SKIP=0), each against TM_CONV_TILE=0 under the same switch.
     - The cases that keep the per-edge path (l = 4 output blocks, channel counts that are not two whole vectors) say so
       under TM_DEBUG, and the tiled paths ran.
-    - v4 module: the kernel on 64-byte vectors (TM_CONV_TILE_ZMM=1) and on 32-byte vectors give the same bytes.
+    - AVX-512: the kernel on 64-byte vectors (TM_CONV_TILE_ZMM=1) and on 32-byte vectors give the same bytes.
     - TM_CONV_TILE=2 (one term at a time) agrees to rounding.
     - Also covers TM_CONV_TILE=1 against 0 at 16 threads for test_numa_split_with_tiled_forward_bit_identical (#740).
     Both precisions run in one process per setting; a setting is run once (the 4-thread TM_CONV_TILE=0 and =2
-    runs serve several checks), and TM_CONV_TILE_ZMM=0 runs only in the v4 module (elsewhere it is TM_CONV_TILE=1)."""
+    runs serve several checks). TM_CONV_TILE_ZMM=0 needs a separate check only on AVX-512."""
+    features = compiled_features(isa)
+
     def run(precisions=BOTH, **kw):
         return _run_part(tmp_path, tile_programs, dict(kw, TM_ISA=isa, TM_DEBUG="1"), precisions=precisions)
 
@@ -743,7 +746,7 @@ def test_cpu_conv_tile_bit_identical(tmp_path, tile_programs, isa):
                          "per-edge path: channels not a multiple of two vectors"):
                 assert path in log[p], (p, path, log[p])
         default, _ = run(OMP_NUM_THREADS=threads)
-        if isa == "base":
+        if not {"avx2", "fma"} <= features:
             check(default, ref, f"default t{threads}")
         else:  # one term at a time by default
             check(default, run(OMP_NUM_THREADS=threads, TM_CONV_TILE="2")[0], f"default t{threads}")
@@ -758,14 +761,15 @@ def test_cpu_conv_tile_bit_identical(tmp_path, tile_programs, isa):
             for p in precisions:
                 assert "tiled" in log[p], (extra, p, log[p])
     ref, _ = run(OMP_NUM_THREADS="4", TM_CONV_TILE="0")
-    if isa == default_module():  # 64-byte vectors in the v4 module (elsewhere the switch is ignored): the same bytes
-        for zmm in ("0", "1") if isa == "v4" else ("1",):
+    if isa == default_module():
+        zmm_built = "avx512f" in features
+        for zmm in ("0", "1") if zmm_built else ("1",):
             got, log = run(OMP_NUM_THREADS="4", TM_CONV_TILE="1", TM_CONV_TILE_ZMM=zmm)
             check(got, ref, f"TM_CONV_TILE_ZMM={zmm}")
             for p in BOTH:
                 assert "tiled, spline rows in the kernel" in log[p], (zmm, p, log[p])
-                # c32 (and in fp64 hidden_l2_c16) fill whole 64-byte chunks; a CPU without AVX-512 runs another module
-                assert ("(64-byte vectors)" in log[p]) == (zmm == "1" and isa == "v4"), (zmm, p, log[p])
+                # c32 (and in fp64 hidden_l2_c16) fill whole 64-byte chunks on AVX-512
+                assert ("(64-byte vectors)" in log[p]) == (zmm == "1" and zmm_built), (zmm, p, log[p])
     fused, log = run(OMP_NUM_THREADS="4", TM_CONV_TILE="2")
     for p in BOTH:
         assert "tiled, spline rows in the kernel" in log[p], (p, log[p])
