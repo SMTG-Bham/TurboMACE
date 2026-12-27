@@ -359,6 +359,9 @@
   less memory. Its random error averages out over the steps. `turbomace bench training-changing --ways projected
   one-shift` compares it with exact gradients on a GPU (#1073).
 
+- Bound the search for oxygen positions in the PIMD water examples.
+  Retry blocked configurations and report incomplete equilibration (#1173).
+
 - Compare PILE and PIGLET timesteps within each thermostat fit using `python -m bench.pimd water`.
   Save completed cases and matched water-box observations, including a separate molecular motion check
   for heavier hydrogen sampling masses. The D3 benchmark can use a fixed contraction as its reference.
