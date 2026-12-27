@@ -93,3 +93,68 @@ The original runs used identical starting bytes
 Check `complete` and equality of both target coordinate arrays between
 runs before combining results. A fresh preparation on a different build
 can give different final coordinates.
+
+## A small centroid fit and held-out force check
+
+The 27 December run used the [water example](https://github.com/SMTG-Bham/TurboMACE/blob/a0e50304/examples/pimd/tepigs_water.py)
+to test the rest of the workflow. This separate experiment **uses centroid
+labels** for the correction. The table above measures conditional noise.
+
+With MACE-OFF23 small, fp64 and one CPU thread, start three independent
+boxes of three waters at 600 K. Use the same exported file as above.
+Each path had four beads, 128 equilibration steps and 128 production
+steps at 0.25 fs after 512 classical box steps. The 33 saved frames
+include step 128. Use the complete trajectory at seed 17 for fitting,
+81 for checkpoint selection and 117 for a held-out check.
+
+```bash
+for seed in 17 81 117
+do
+    python examples/pimd/tepigs_water.py --model "$WATER_TMACE" --device cpu \
+        --seed "$seed" --labels "water-$seed.xyz" --molecules 3 --beads 4 \
+        --steps 128 --equilibration 128 --box-equilibration 512
+done
+mace_run_train --name=water-correction --train_file=water-17.xyz --valid_file=water-81.xyz \
+    --loss=forces_only --forces_key=REF_forces --E0s='{1:0.0,8:0.0}' \
+    --model=MACE --hidden_irreps='32x0e + 32x1o' --r_max=4.5 \
+    --device=cpu --num_workers=0 --max_num_epochs=4 --batch_size=11 --valid_batch_size=11 \
+    --plot=False --seed=534
+turbomace-export water-correction.model -o water-correction.tmace
+python examples/pimd/tepigs_water.py --model "$WATER_TMACE" --device cpu \
+    --correction water-correction.tmace --check-labels water-81.xyz water-117.xyz
+```
+
+The force-only fit used mace-torch 0.3.16 with Torch 2.8.0+cpu and ASE
+3.30.0. It selected epoch 2 (counting from zero) out of four epochs.
+Against the saved bead-average physical forces, the root mean square
+error per Cartesian component in meV/Å was
+
+| Trajectory | Physical | Physical + correction | H physical | H corrected | O physical | O corrected |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fit | 251.96 | 240.25 | 223.68 | 209.45 | 300.64 | 292.29 |
+| Validation | 276.30 | 256.34 | 243.21 | 221.00 | 332.76 | 315.35 |
+| Held out | 218.45 | 215.20 | 194.55 | 188.73 | 259.73 | 260.18 |
+
+Recomputing the baseline on the rounded XYZ coordinates reproduced the
+saved subtraction within 5.86 × 10⁻⁷ eV/Å. The exported correction's
+forces agreed with the original MACE checkpoint within 3.06 × 10⁻¹⁶
+eV/Å using exact radial evaluation and 2.20 × 10⁻⁸ eV/Å using splines
+across the 99 frames. The summed force matched the sum of the separate
+spline evaluations exactly.
+
+```bash
+python examples/pimd/tepigs_water.py --model "$WATER_TMACE" --correction water-correction.tmace \
+    --compare-trpmd --spectrum spectrum.txt --seed 119 --temperature 298.15 \
+    --steps 512 --beads 4 --molecules 3 --device cpu --equilibration 128 \
+    --box-equilibration 512 --trajectories 2
+```
+
+Both paths produced finite spectra and standard errors on the same
+1,025-point grid. Both maxima fell in the 3,518 cm⁻¹ bin. The maximum
+lag was only 63.75 fs, giving about 523 cm⁻¹ resolution despite the
+65 cm⁻¹ spacing after zero padding. This checks the pipeline. The
+short correlated trajectory cannot establish a training benefit, the
+held-out oxygen error increased slightly and these spectra cannot
+resolve a meaningful shift. Use multiple independent test paths and
+converge the bead count, time grid, spectra, kinetic estimators and
+radial distributions before using a correction.
