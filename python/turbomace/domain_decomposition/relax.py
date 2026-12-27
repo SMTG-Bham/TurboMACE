@@ -35,6 +35,7 @@ DOMAIN_OPTIMIZERS = (FIRE, FIRE2, LBFGS, BFGS, CellAwareBFGS, MDMin, LBFGSLineSe
 class DistLayout(Layout):
     """One system spread over the ranks: this rank's rows; sums and maxima over all ranks."""
 
+    _distributed = True
     comm: object = field(default=None, kw_only=True)  # keyword only: Layout has later optional positional fields
 
     def ssum(self, rowvals):

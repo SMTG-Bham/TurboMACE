@@ -18,6 +18,11 @@
   choices in `bench.md_schedule`. Record the actual skin and check both
   trajectory pairs in every round (#1025).
 
+- L-BFGS line searches on CPU and distributed ranks skip the two loops
+  when the entire batch keeps its current lines. Preconditioned L-BFGS
+  also skips unused graph solves on probes and ordinary Armijo retries.
+  Each trial still evaluates energy and forces (#1249).
+
 - Compare cubic-only and automatic interpolation at the default CUDA budget
   using the original alloy fixtures on the same device. Linux CUDA workers
   now record host load and pinning. Use `select --verify-selection` to check

@@ -18,14 +18,15 @@ point just evaluated. Each system is a small state machine: an evaluation is a t
 search; the optimiser decides whether the trial is accepted (then it updates ``H`` and returns the displacement to
 the first trial along the next direction) or not (then it returns the displacement from the trial to the next trial
 step length on the same line). Systems are independent: in one batch one system may be bracketing while another
-zooms or starts a new direction, and nothing synchronises with the host. ``RelaxResult.steps`` therefore counts
+zooms or starts a new direction. Single-device accelerator batches stay on device. ``RelaxResult.steps`` counts
 evaluations (force calls), which include the extra trials of the line searches. A system stopped by the step limit
 in the middle of a line search is moved back to the lowest point of that line it has evaluated
 (:meth:`LineSearchOptimizer.retreat`), so a rejected trial is never reported.
 
 The optimisers use only the layout's per-system sums and maxima, so they also run over the ranks of a domain
 decomposition (``relax(..., domains=)``): :class:`BFGSLineSearch` like :class:`~turbomace.relax.BFGS` with its rows
-gathered, :class:`LBFGSLineSearch` on each rank's rows.
+gathered, :class:`LBFGSLineSearch` on each rank's rows. Distributed L-BFGS reads the common line decision
+once per step to avoid the two-loop collectives during retries.
 
 Details not fixed by the book, chosen here:
 
@@ -133,6 +134,34 @@ class LineSearchOptimizer(Optimizer):
         st.update(self.hess_state(n_rows, n_sys, max_rows, like))
         return st
 
+    def _start_lines(self, st, lay, x, g, phi, start, accept, newdir):
+        """Update the inverse Hessian and choose directions for systems starting a line."""
+        w = torch.where
+        s, y = x - st["x0"], g - st["g0"]
+        sy = lay.sdot(s, y)
+        ok = accept & (sy > CURVATURE_EPS)
+        if type(self) is LBFGSLineSearch:
+            self._store_pair(st, lay, s, y, ok, sy)
+        else:
+            self.hess_update(st, lay, s, y, ok)
+        self.hess_reset(st, start & st["reset"])
+        p_new = -self.hess_apply(st, lay, g)
+        d_new = lay.sdot(g, p_new)
+        steep = newdir & ~(d_new < 0)
+        self.hess_reset(st, steep)
+        p_new = w(lay.rows(steep), -self.h0 * g, p_new)
+        d_new = w(steep, -self.h0 * lay.sdot(g, g), d_new)
+        self.direction_chosen(st, lay, g, newdir, steep)
+        longest = lay.smax(torch.linalg.vector_norm(lay._measure(p_new), dim=-1))
+        amax = self.maxstep / longest.clamp_min(1e-300)
+        rn = lay.rows(newdir)
+        st["x0"] = w(rn, x, st["x0"])
+        st["g0"] = w(rn, g, st["g0"])
+        st["p"] = w(rn, p_new, st["p"])
+        st["phi0"] = w(newdir, phi, st["phi0"])
+        st["dphi0"] = w(newdir, d_new, st["dphi0"])
+        st["amax"] = w(newdir, amax, st["amax"])
+
     def step(self, st, lay, x, f, live, energy=None):
         if energy is None:
             raise ValueError(f"{type(self).__name__} needs the energy of every system (needs_energy)")
@@ -190,37 +219,20 @@ class LineSearchOptimizer(Optimizer):
         start = live & (ph == IDLE)
         newdir = start | accept
 
-        # quasi-Newton update with the accepted step (Nocedal and Wright, eqs. 6.17 and 7.19)
-        s_vec, y_vec = x - st["x0"], g - st["g0"]
-        sy = lay.sdot(s_vec, y_vec)
-        self.hess_update(st, lay, s_vec, y_vec, accept & (sy > CURVATURE_EPS))
-        self.hess_reset(st, start & st["reset"])
-        p_new = -self.hess_apply(st, lay, g)
-        d_new = lay.sdot(g, p_new)
-        steep = newdir & ~(d_new < 0)
-        self.hess_reset(st, steep)
-        p_new = w(lay.rows(steep), -self.h0 * g, p_new)
-        d_new = w(steep, -self.h0 * lay.sdot(g, g), d_new)
-        self.direction_chosen(st, lay, g, newdir, steep)
-        longest = lay.smax(torch.linalg.vector_norm(lay._measure(p_new), dim=-1))
-        amax = self.maxstep / longest.clamp_min(1e-300)
-
-        rn = lay.rows(newdir)
-        st["x0"] = w(rn, x, st["x0"])
-        st["g0"] = w(rn, g, st["g0"])
-        st["p"] = w(rn, p_new, st["p"])
-        st["phi0"] = w(newdir, phi, phi0)
-        st["dphi0"] = w(newdir, d_new, dphi0)
-        st["amax"] = w(newdir, amax, st["amax"])
+        # All ranks have the same energy, reduced slope and bracket. Only the built-in L-BFGS has
+        # side-effect-free hooks on an empty update. Keep single-device accelerator batches branchless.
+        can_skip = type(self) is LBFGSLineSearch and (x.device.type == "cpu" or lay._distributed)
+        if not can_skip or bool(newdir.any()):
+            self._start_lines(st, lay, x, g, phi, start, accept, newdir)
         # bracketing state: the previous trial (0 at the start of a line, the current one on extrapolation)
         st["a_prev"] = w(newdir, torch.zeros_like(a), w(b_ext, a, st["a_prev"]))
         st["phi_prev"] = w(newdir, phi, w(b_ext, phi, st["phi_prev"]))
-        st["dphi_prev"] = w(newdir, d_new, w(b_ext, dphi, st["dphi_prev"]))
+        st["dphi_prev"] = w(newdir, st["dphi0"], w(b_ext, dphi, st["dphi_prev"]))
         for k, v in zip(("a_lo", "phi_lo", "dphi_lo"), lo_n):
             st[k] = w(zooming | z_fail, v, st[k])
         for k, v in zip(("a_hi", "phi_hi", "dphi_hi"), hi_n):
             st[k] = w(zooming | z_fail, v, st[k])
-        a_next = w(newdir, torch.clamp(amax, max=1.0), a)
+        a_next = w(newdir, torch.clamp(st["amax"], max=1.0), a)
         a_next = w(b_ext, torch.minimum(2 * a, st["amax"]), a_next)
         a_next = w(zooming, a_zoom, a_next)
         a_next = w(z_fail, a_lo, a_next)
@@ -283,6 +295,9 @@ class LBFGSLineSearch(LineSearchOptimizer):
                 "head": torch.zeros(n_sys, dtype=torch.int64, device=like.device)}
 
     def hess_update(self, st, lay, s, y, ok):
+        self._store_pair(st, lay, s, y, ok, lay.sdot(s, y))
+
+    def _store_pair(self, st, lay, s, y, ok, sy):
         # each system writes its own history slot (a system in mid line search keeps its pairs)
         k = st["head"]
         rows = torch.arange(s.shape[0], device=s.device)
@@ -290,7 +305,7 @@ class LBFGSLineSearch(LineSearchOptimizer):
         okr = lay.rows(ok)
         st["s"][kr, rows] = torch.where(okr, s, st["s"][kr, rows])
         st["y"][kr, rows] = torch.where(okr, y, st["y"][kr, rows])
-        sy, yy = lay.sdot(s, y), lay.sdot(y, y)
+        yy = lay.sdot(y, y)
         sysi = torch.arange(k.shape[0], device=k.device)
         st["rho"][k, sysi] = torch.where(ok, 1.0 / torch.where(ok, sy, torch.ones_like(sy)), st["rho"][k, sysi])
         st["gamma"][k, sysi] = torch.where(ok, sy / yy.clamp_min(1e-300), st["gamma"][k, sysi])

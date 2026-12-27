@@ -272,6 +272,46 @@ def test_line_search_base_is_extensible():
 
 # ---------------------------------------------------------------- the domain path's reductions (CPU stand-in)
 
+def test_retry_collectives_and_extension_hooks():
+    """Compare every field with the eager subclass path, including a failed zoom and the following reset."""
+    from turbomace.domain_decomposition.relax import _layout
+
+    class Recorder:
+        def allreduce(self, t, op="sum"):
+            assert t.numel() == 1
+            trace.append(op)
+
+    class EagerWolfe(LBFGSLineSearch):
+        def direction_chosen(self, st, lay, g, newdir, steep):
+            decisions.append(bool(newdir[0]))
+
+    x = torch.ones(2, 3)
+    live = torch.tensor([True])
+    opt, ref = (cls(maxstep=0.4, alpha=10, max_trials=3) for cls in (LBFGSLineSearch, EagerWolfe))
+    st, eager = (alg.new_state(2, 1, 2, x) for alg in (opt, ref))
+    lay = _layout(Recorder(), len(x), x.device)
+    local = Layout(lay.row_sys, 1, lay.row_local, 2)
+    decisions = []
+    # Start, extrapolate, enter zoom, exhaust the budget, restart, accept.
+    for i, (phi, grad, fresh) in enumerate([(4., 1., True), (3., 1., False), (5., 1., False),
+                                            (6., 1., False), (3., 1., True), (2., .3, True)]):
+        trace = []
+        e, f = x.new_tensor([phi]), x.new_full(x.shape, -grad)
+        dx = opt.step(st, lay, x, f, live, energy=e)
+        want = ref.step(eager, local, x, f, live, energy=e)
+        assert decisions[i] == fresh
+        assert trace == (["sum"] * (2 * opt.memory + 5) + ["max"] if fresh else ["sum"])
+        torch.testing.assert_close(dx, want, rtol=0, atol=0)
+        torch.testing.assert_close(st, eager, rtol=0, atol=0)
+        torch.testing.assert_close(opt.retreat(st, lay, x, live, energy=e),
+                                   ref.retreat(eager, local, x, live, energy=e), rtol=0, atol=0)
+        if i == 2:
+            assert st["phase"][0] == ZOOM
+        if i == 3:
+            assert st["reset"][0] and st["phase"][0] == IDLE
+        x = x + dx
+
+
 class _ThreadComm:
     """Two "ranks" as threads of one process: ``allreduce`` sums (or maxes) in place over both, as
     ``turbomace.domain_decomposition.Comm`` does over a ``torch.distributed`` job."""
@@ -291,8 +331,8 @@ class _ThreadComm:
         t.copy_(out)
 
 
-@pytest.mark.parametrize("cls", [LBFGSLineSearch, MDMin])
-def test_rows_split_over_ranks_take_the_same_steps(cls):
+@pytest.mark.parametrize("cls,cut", [(LBFGSLineSearch, 0), (LBFGSLineSearch, 2), (MDMin, 2)])
+def test_rows_split_over_ranks_take_the_same_steps(cls, cut):
     """``relax(..., domains=)`` runs LBFGSLineSearch and MDMin on each rank's rows with sums and maxima reduced over
     the ranks (``domain_decomposition.relax.DistLayout``) and the total energy: split over two ranks, the
     line-search decisions agree and the trajectory is the one-rank trajectory to rounding."""
@@ -314,7 +354,7 @@ def test_rows_split_over_ranks_take_the_same_steps(cls):
         return x
 
     one = run(x0.clone(), Layout(torch.zeros(5, dtype=torch.int64), 1, torch.arange(5), 5), lambda e: e)
-    shared = ({}, threading.Barrier(2))
+    shared = ({}, threading.Barrier(2, timeout=15))
     out, errors = {}, []
 
     def rank_main(rank, rows):
@@ -330,7 +370,8 @@ def test_rows_split_over_ranks_take_the_same_steps(cls):
             errors.append(exc)
             shared[1].abort()
 
-    threads = [threading.Thread(target=rank_main, args=(r, rows)) for r, rows in enumerate(([0, 1], [2, 3, 4]))]
+    parts = (list(range(cut)), list(range(cut, len(x0))))
+    threads = [threading.Thread(target=rank_main, args=(r, rows)) for r, rows in enumerate(parts)]
     for t in threads:
         t.start()
     for t in threads:
