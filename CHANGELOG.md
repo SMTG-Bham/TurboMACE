@@ -225,6 +225,10 @@
   `checkpoint_fingerprint()` in the identity and verify available
   endpoint values in older checkpoints (#1186).
 
+- Check the sampled model, dispersion, walker inputs and trajectory
+  arrays before exporting centroid forces or labelling individual
+  beads for force matching (#1191).
+
 - Check native MD and PIMD bias histories for repeated deposits and verify the
   energy of the committed bias on restart (#735).
 
@@ -235,14 +239,24 @@
 
 - `harmonic_replica_force` uses a reference Hessian to reduce single-bead force noise in coupled vibrational modes (#534).
 
+- Check a fitted Te-PIGS correction on independent centroid trajectories.
+  Report per-element force errors and the resolution of the example
+  spectra (#534).
+
 - Compare centroid and single-bead label noise over independent Trotter
   snapshots with `turbomace bench conditional-force`. Use separate chains for
   fitting and measuring, with an optional repeat at fixed targets (#534).
 
 - `pimd.coarse_graining.conditional_paths` samples paths at a fixed centroid or bead to measure mean-force noise on molecules (#534).
 
+- Compare exact and OneShift gradients in held-out rMD17 fits, with
+  matched seeds, rates and update budgets (#806, #1073). Add a paired
+  force-only CUDA replay benchmark and a CPU check of its input sizes.
 - Allow `GraphedStep` and `GraphedSteps` to record both passes of `OneShift`, sharing the scale and outlier count across shapes (#1073).
 
+- Preserve reciprocal lattice periodicity when forming Bloch phases.
+  Accept shared rectangular directions when `nq == 3*n` and allow
+  derivative evaluation inside inference and no-grad contexts (#783).
 - Batch complex Bloch Hessian products on one primitive-cell force graph with `method="tangent"`. The three-copy reference now uses one product per complex direction (#783).
 
 - Fix incomplete Bloch force constants when the number of wave vectors equals three times the primitive cell atom count (#783).

@@ -1428,6 +1428,33 @@ new rattled SrTiO₃ structure every step, from 40 to 8,640 atoms; see the
 [19 December baseline](baselines/training-changing-2026-12-19-b200.md). `--ways projected one-shift` compares exact
 gradients with those of `OneShift`, from two first-order passes (#1073).
 
+The separate `--paired` study uses a force-only loss. This avoids a raw
+total-energy residual dominating the gradient. Check the input shapes first.
+
+```bash
+turbomace bench training-changing --paired MODEL.tmace --plan-only --json sizes.json
+turbomace bench training-changing --paired MODEL.tmace --json replay.json
+```
+
+The default cases are ethanol and cubic SrTiO₃ repeats 2, 3, 4, 6, 8 and 10.
+Use `--cases ethanol 2 --steps 3 --device cpu` for a short eager-only check.
+Each of the two gradient estimators runs from fresh weights with the same
+rattles and Adam settings. Eager and recorded OneShift use the same seed.
+Host padding makes every step of one size fit one graph. Check `edges`,
+`padded_to` and `added_edges` to quantify extra work.
+
+On CUDA, compare the replay loss and final weights to the matching eager arm
+(`loss_max_abs` and `weight_max_abs`) and check `same_limited`. A successful
+allocation alone says nothing about accuracy. `record_s` includes warm-up and
+state restoration during graph construction. `median_ms` and `atoms_per_s`
+use the updates after two initial steps, excluding host graph construction
+and upload. The replay includes its copy into static input buffers.
+`setup_peak_*` covers construction, recording and the first two updates.
+`peak_*` covers the remaining steps. Both report PyTorch allocator peaks
+above the pre-model baseline in bytes, including the active model and
+optimizer. Run each large case separately to confirm capacity. `oom` rows
+carry no timings.
+
 `turbomace bench training-graph-buckets MODEL.tmace DATA_DIR` trains a pass over batches of eight rMD17 molecules
 drawn at random from ethanol, malonaldehyde and uracil, so atom and edge counts change from batch to batch, eagerly and
 with `GraphedSteps` for several edge buckets and cache sizes. It reports the pass time with recordings included,
@@ -1522,6 +1549,12 @@ in all arms. The default keeps the original constant learning rates. The per-see
 JSON curves give training time at each rate, total search time through validation
 and optimizer tensor storage. The chosen weights are evaluated on the test split
 once after the search.
+
+Add `--gradients exact one-shift` to run the held-out comparison for each
+optimizer. Use `--shift-step` to set the target displacement (default 0.01 Å).
+The sign generator restarts for each rate. `--checkpoints` sets the validation
+steps and ends at the training budget. `--seeds` selects independent batches.
+See [the CPU checks](baselines/one-shift-cpu-2026-12-27.md) for a short example.
 
 ## Metal spline memory and throughput
 
