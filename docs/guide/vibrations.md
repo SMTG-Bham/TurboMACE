@@ -50,6 +50,15 @@ For example, the following counts include the equilibrium geometry. The structur
 
 The coordinates in these examples have finite precision. At 1e-5 Å, the approximate threefold axis of ammonia shifted an internal mode by 0.035 meV against the full stencil. At 1e-8 Å the remaining mirror plane still saved 16 evaluations, with agreement within 1e-8 meV. This check used MACE-MP-0b2 small on CPU in fp64 with exact radial weights and `delta=0.003` Å. The comparison projects out rigid translations and rotations at the same geometry. Relax the molecule on your model before interpreting its spectrum.
 
+You can check a particular geometry against the full stencil from a source checkout.
+
+```bash
+turbomace bench phonon-displacements model.tmace --molecule water-relaxed.xyz \
+    --nfree 4 --delta 0.003 --radial exact --symprec 1e-8 --json vibration-check.json
+```
+
+Read `energy_error_mev` and `internal_energies_mev` in the JSON. The benchmark projects out translations and rotations for both strategies. It keeps 3N − 5 internal modes for a linear molecule and 3N − 6 otherwise, with negative energies for imaginary frequencies. The public `vib.get_energies()` still returns all modes. Check both the timing and the evaluation count, since many displacements can share a single batch.
+
 Each operation must map every atom within `symprec` of a site of the same species and model inputs. Subsets, constraints, partial periodicity, ambiguous matches, a nonzero external field or an open-boundary PolarMACE model keep the full plan. For a custom potential, check invariance to translations, rotations and reflections, including any auxiliary inputs. Compare with `symmetry=False` before using the reduced calculation for small frequency differences.
 
 ### All-atom vibrations of one crystal cell
