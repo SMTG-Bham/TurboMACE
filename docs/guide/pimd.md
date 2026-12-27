@@ -258,7 +258,10 @@ The example assumes that reflecting the mobile coordinates about $x=0$
 exchanges the wells and preserves the host. Use ASE `FixAtoms` to hold a
 host fixed. Supply `permutation` if identical atoms exchange labels under
 the reflection. The complete operation must also preserve masses, the
-periodic lattice, external fields and any model inputs.
+periodic lattice, external fields and any model inputs. The driver checks
+the rotation against the field and verifies that permuted atoms have the
+same per-atom features. For PolarMACE, any lattice shifts in `images` must
+also leave the electric potential at each site unchanged.
 
 ```python
 import numpy as np

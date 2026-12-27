@@ -73,3 +73,38 @@ def test_field_dipoles_and_input_identity_on_restart(tmp_path):
     assert rule.describe(model, model, [a]) != signature
     with pytest.raises(ValueError, match="model|walker_inputs"):
         pimd(a, model, steps=6, **options)
+
+
+def test_twisted_paths_require_invariant_external_inputs():
+    from turbomace.pimd import pimd_splitting
+
+    a = molecule("H2")
+    m = FieldModel()
+    opts = dict(beads=3, points=3, temperature=300., steps=4, rotation=np.diag([1., 1., -1.]))
+    a.info["external_field"] = [0., 0., 1.e-8]
+    with pytest.raises(ValueError, match="rotation.*external field"):
+        pimd_splitting(a, m, **opts)
+    assert m.calls == 0
+    a.info["external_field"] = [1.e-8, 0., 0.]
+    pimd_splitting(a, m, **opts)
+    assert m.calls > 0
+    with pytest.raises(ValueError, match="zero external field"):
+        pimd_splitting(a, m, **opts, project_rotation=True)
+
+
+def test_lattice_shifts_preserve_polar_field_potential():
+    from turbomace.pimd.twisted import _Symmetry
+
+    a = molecule("H2")
+    a.pbc = True
+    a.set_cell(6 * np.eye(3))
+    sym = _Symmetry(a, a.get_masses(), [1, 0], None, np.zeros(3), [[1, 0, 0], [-1, 0, 0]])
+    m = FieldModel()
+    a.info["external_field"] = [1., 0., 0.]
+    # MACEField takes the same vector at every site. MACE-POLAR also couples to q_i r_i.
+    sym.check_inputs(bead_inputs(m, [a]), m)
+    m.is_polar = True
+    with pytest.raises(ValueError, match="images.*external field"):
+        sym.check_inputs(bead_inputs(m, [a]), m)
+    a.info["external_field"] = [0., 1., 0.]
+    sym.check_inputs(bead_inputs(m, [a]), m)
