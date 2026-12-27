@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Distributed compact L-BFGS now sums its history products once per step.
+  Ranks with different local atom counts can safely cross the in-place
+  memory threshold independently, including when rank zero owns the cell
+  rows (#1246).
+
 - CUDA host spline layout comparisons now separate profiling from timing, check deterministic results and device allocations in each process, and report a 3% timing comparison with an unchanged fp64 control (#972).
 
 - Compare the current SM100 NVT schedule with explicit 0.64 Å and 1 Å

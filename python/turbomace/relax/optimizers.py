@@ -131,7 +131,11 @@ class Layout:
 
     def scols(self, colvals: torch.Tensor) -> torch.Tensor:
         """Per-system sums ``[k, S]`` of ``k`` per-row values ``[k, R]`` (deterministic on CUDA, as :meth:`ssum`)."""
-        return self.segments.sum_columns(colvals)
+        return self._reduce_columns(self.segments.sum_columns(colvals))
+
+    def _reduce_columns(self, local: torch.Tensor) -> torch.Tensor:
+        """Finish a table of local sums ``[..., S]``. Only a distributed layout needs to communicate."""
+        return local
 
     @property
     def segments(self) -> Segments:
@@ -644,13 +648,16 @@ def _lbfgs_compact(lay, state, x, f, live, p, inplace):
     hs[kr, rows] = s
     hy[kr, rows] = y
     del s, kr, rows
-    # [4, m, S]: s.y, y.y, s.g and y.g of every stored pair's s and y with this step's y and g
+    # [4, m, S]: s.y, y.y, s.g and y.g. The memory policy depends on the local row count, so some ranks
+    # stream while others batch. Finish the same table on every rank before the one collective.
+    local = lay.segments.sum_columns
     if inplace:
-        dots = torch.stack([lay.scols(torch.stack([(h[j] * v).sum(-1) for v in (y, g) for h in (hs, hy)]))
+        dots = torch.stack([local(torch.stack([(h[j] * v).sum(-1) for v in (y, g) for h in (hs, hy)]))
                             for j in range(m)], 1)
     else:
-        dots = lay.scols(torch.cat([(h * v).sum(-1) for v in (y, g) for h in (hs, hy)])).reshape(4, m, S)
+        dots = local(torch.cat([(h * v).sum(-1) for v in (y, g) for h in (hs, hy)])).reshape(4, m, S)
     del y
+    dots = lay._reduce_columns(dots)
     slot = torch.arange(m, device=x.device)[:, None]
     new = slot == head  # [m, S]
     d, y2 = (dots[:2] * new).sum(1)
