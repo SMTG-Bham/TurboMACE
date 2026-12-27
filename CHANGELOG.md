@@ -220,6 +220,11 @@
 - Compare PLUMED contexts, sparse output and checkpoint costs across MD and
   PIMD in the bench CLI, with optional separate profiles and traces (#851).
 
+- Preserve the spline table budget on contracted beads. Check it for
+  both potentials on PIMD restart. Include any custom model's
+  `checkpoint_fingerprint()` in the identity and verify available
+  endpoint values in older checkpoints (#1186).
+
 - Check native MD and PIMD bias histories for repeated deposits and verify the
   energy of the committed bias on restart (#735).
 
