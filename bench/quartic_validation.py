@@ -5,6 +5,8 @@ All timed paths start from the same full-force equilibration. The held-out
 velocity sample, sampling interval and limits are fixed across replicas.
 Use --cpu-response to compare two independent force derivatives with
 the harmonic approximation at a specified cell size before GPU work.
+Use --experimental for a CUDA trial on other sizes or local models.
+These trials do not extend the public integrator's qualification.
 """
 
 import argparse
@@ -18,9 +20,11 @@ import torch
 from ase import units
 from ase.build import bulk
 
-from bench.suite import _file_hash, _peak_rss_bytes, _runtime_metadata, _source_metadata
+from bench.polar_precision import _radial_path
+from bench.suite import _array_hash, _file_hash, _peak_rss_bytes, _runtime_metadata, _source_metadata
 from turbomace import _core, load
 from turbomace.md import MD, NVE, QuarticNVE
+from turbomace.md.quartic import _MPA0, _fingerprint
 from turbomace.neighbors import build_graph
 
 
@@ -167,9 +171,37 @@ def _compare(row, ref, spectrum, baseline):
     row["failed"] = [key for key, limit in _LIMITS.items() if not abs(row[key]) < limit]
 
 
+def _check_trial(model):
+    """Bound the benchmark to local two-layer potentials with the tested diamond shell cutoffs."""
+    meta = model.program.meta
+    if (not model.is_cuda or model.precision != "fp64" or model.r_max not in (5., 6.)
+            or model.radial != "spline" or model.spline_tol != 1.e-7 or model.dispersion is not None
+            or model.takes_system_inputs or meta.get("embedding") or len(meta.get("heads") or []) > 1
+            or meta.get("model_class") != "ScaleShiftMACE" or meta.get("num_interactions") != 2):
+        raise ValueError("experimental runs need a single-head, local two-layer ScaleShiftMACE model on CUDA "
+                         "in fp64 with a 5 or 6 Å cutoff and default splines")
+
+
+class _Trial(QuarticNVE):
+    """Use the public path's fit, propagation and safety checks on a benchmark-generated ideal crystal."""
+
+    def __init__(self, model, element, repeat):
+        _check_trial(model)
+        unit = bulk(element, "diamond", a=_LATTICE[element], cubic=True)
+        self._prepare(model, unit, unit * repeat, repeat)
+
+
 def compare(model, args):
-    reference = bulk(args.element, "diamond", a=_LATTICE[args.element], cubic=True) * 8
+    if args.experimental:
+        _check_trial(model)
+    elif _fingerprint(model.program) != _MPA0:
+        raise ValueError("the model differs from the qualified MPA-0 export; use --experimental for a separate trial")
+    reference = bulk(args.element, "diamond", a=_LATTICE[args.element], cubic=True) * args.repeat
     initial = _initial(model, reference, args.temperature, args.seed)
+    if not _radial_path(model, "spline")["passed"]:
+        raise ValueError("could not verify spline evaluation at the end of equilibration")
+    initial_sha = _array_hash(dict(numbers=initial.numbers, cell=initial.cell.array, positions=initial.positions,
+                                   velocities=initial.get_velocities(), masses=initial.get_masses()))
     duration = args.ps * 1000
     ref_dt = 1.
     rows, spectra = {}, {}
@@ -180,7 +212,7 @@ def compare(model, args):
         torch.cuda.reset_peak_memory_stats()
         start = perf_counter()
         if name == "quartic":
-            method = QuarticNVE(model, reference)
+            method = _Trial(model, args.element, args.repeat) if args.experimental else QuarticNVE(model, reference)
             dt = method.outer_fs
             sample = _Samples(reference, dt)
             inner_fs = method.inner_fs
@@ -204,7 +236,7 @@ def compare(model, args):
             row["final_energy_error"] = abs(float(check["energy"]) - final.get_potential_energy()) / len(final)
             row["final_force_error"] = float(np.max(np.abs(check["forces"] - final.get_forces())))
             row["final_stress_error"] = float(np.max(np.abs(check["stress"] - final.get_stress(voigt=False))))
-            if not max(row["final_energy_error"], row["final_force_error"], row["final_stress_error"]) < 1e-10:
+            if not all(row[f"final_{key}_error"] < 1e-10 for key in ("energy", "force", "stress")):
                 raise ValueError("final output differs from a fresh evaluation")
         rows[name] = row
         print(f"{name} took {elapsed:.3f} s", flush=True)
@@ -228,6 +260,8 @@ def compare(model, args):
     rows["native"] = dict(dt=dt, seconds=elapsed, atom_fs_s=duration * len(reference) / elapsed,
                           sampled_excursion=float(np.max(np.abs(energy - energy[0]))),
                           peak_alloc=torch.cuda.max_memory_allocated(), rss=_peak_rss_bytes())
+    for row in rows.values():
+        row["initial_sha256"] = initial_sha
     return rows
 
 
@@ -239,7 +273,9 @@ def main(argv=None):
     p.add_argument("--seed", type=int, required=True)
     p.add_argument("--ps", type=int, help="duration in ps for dynamics (default 48)")
     p.add_argument("--repeat", type=int, default=8, help="cubic ASE repeats along each axis (minimum 3)")
-    p.add_argument("--cpu-response", action="store_true", help="check only the harmonic force response on CPU")
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--cpu-response", action="store_true", help="check only the harmonic force response on CPU")
+    mode.add_argument("--experimental", action="store_true", help="test unqualified models and sizes on CUDA")
     p.add_argument("--output", type=Path, help="write the complete JSON report here as well as to stdout")
     args = p.parse_args(argv)
     if args.repeat < 3 or args.seed < 0:
@@ -251,7 +287,7 @@ def main(argv=None):
         args.ps = 48 if args.ps is None else args.ps
         if args.temperature is None or args.temperature <= 0 or args.ps < 1:
             p.error("temperature and ps must be positive")
-        if args.repeat != 8:
+        if args.repeat != 8 and not args.experimental:
             p.error("qualified QuarticNVE runs require --repeat 8")
 
     device = "cpu" if args.cpu_response else "cuda"
@@ -262,7 +298,8 @@ def main(argv=None):
     model = load(str(args.model), device=device, precision="fp64", radial=radial)
     report = dict(job=os.getenv("SLURM_JOB_ID"), element=args.element, repeat=args.repeat,
                   atoms=8 * args.repeat**3, temperature=args.temperature, seed=args.seed, ps=args.ps,
-                  model_sha256=digest, source=source, runtime=_runtime_metadata(torch, _core, device),
+                  model_sha256=digest, program_fingerprint=_fingerprint(model.program),
+                  source=source, runtime=_runtime_metadata(torch, _core, device),
                   device=device, precision=model.precision, radial=model.radial)
     if args.cpu_response:
         unit = bulk(args.element, "diamond", a=_LATTICE[args.element], cubic=True)
@@ -270,13 +307,26 @@ def main(argv=None):
         report.update(mode="cpu-response", results=rows)
         failed = rows["failed"]
     else:
-        rows = compare(model, args)
-        report.update(mode="qualified", results=rows, limits=_LIMITS)
+        report.update(mode="experimental" if args.experimental else "qualified",
+                      limits=_LIMITS, fit_repeat=4, fit_seed=10017, spectrum_seed=71)
+        try:
+            rows = compare(model, args)
+        except (ValueError, FloatingPointError) as error:
+            # Keep failed safety checks in the allocation record even when the trajectory stops early.
+            if args.output:
+                report.update(passed=False, error=str(error))
+                args.output.write_text(json.dumps(report, allow_nan=False) + "\n")
+            raise
+        report["results"] = rows
         failed = rows["quartic"]["failed"] or rows["reference"]["failed"]
+    report["radial_check"] = _radial_path(model, radial)
+    report["passed"] = not failed and report["radial_check"]["passed"]
     data = json.dumps(report, allow_nan=False)
     if args.output:
         args.output.write_text(data + "\n")
     print(data)
+    if not report["radial_check"]["passed"]:
+        raise SystemExit(f"could not verify {radial} radial evaluation")
     if failed:
         message = "force response failed" if args.cpu_response else "reference or quartic trajectory failed the NVE checks"
         raise SystemExit(message)
