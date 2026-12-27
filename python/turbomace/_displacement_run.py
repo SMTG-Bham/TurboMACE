@@ -15,7 +15,7 @@ from ._displacement_store import (
     ASEForceCache, atoms_identity, checkpoint_store, geometry_key, model_identity,
 )
 from ._displacement_symmetry import (
-    SymmetricForces, crystal_operations, displacement_name, displacement_symmetry, repeated_cell,
+    SymmetricForces, crystal_operations, displacement_name, displacement_symmetry, molecule_operations, repeated_cell,
 )
 
 
@@ -223,9 +223,10 @@ def run_displacements(config, structures, *, kind, indices=None, return_stats=Fa
         checks = [[] for _ in atoms_list]  # with truncated supports: the columns that are evaluated alone as well
         for i, (atoms, selected, bases) in enumerate(zip(atoms_list, selections, plans)):
             symmetries.append(None)
-            if (config.symmetry and atoms.pbc.all() and not atoms.constraints
+            if (config.symmetry and not atoms.constraints and (atoms.pbc.all() or not atoms.pbc.any())
                     and (selected is None or len(selected) == len(atoms))):
-                operations = crystal_operations(atoms, model=reference_model, symprec=config.symprec)
+                search = crystal_operations if atoms.pbc.all() else molecule_operations
+                operations = search(atoms, model=reference_model, symprec=config.symprec)
                 symmetries[i] = displacement_symmetry(operations, *repeated_cell(len(atoms), repeats))
             working = atoms.copy()
             working.info = deepcopy(atoms.info)

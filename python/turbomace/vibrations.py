@@ -114,11 +114,11 @@ class Vibrations(_SimulationConfig):
         all that the model can reach, four for its two layers, which is exact. 2 or 3 groups more atoms, but the
         force constants are then approximate: compare ``coloring_error`` of the result with your tolerance.
     symmetry : bool
-        For an unconstrained, fully periodic cell with all atoms active, use space-group
-        operations to reconstruct equivalent forces for either stencil. Other inputs use
-        the original displacement plan. Off by default.
+        Use point symmetry in an isolated molecule or space-group symmetry in a fully
+        periodic cell to reconstruct equivalent forces for either stencil. Requires all
+        atoms active and no constraints. Off by default.
     symprec : float
-        Crystal symmetry tolerance in Angstrom. Keep small compared to the displacement.
+        Site matching tolerance in Angstrom. Keep small compared to the displacement.
 
     Model calls sharing a native model must run sequentially. Requires ASE and
     PyTorch. Inputs are not relaxed automatically; check displacement convergence

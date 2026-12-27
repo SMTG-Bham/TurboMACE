@@ -291,6 +291,7 @@ def test_vibration_symmetry_fallback(case):
     indices = None
     if case == "cluster":
         atoms.pbc = False
+        atoms.positions += np.random.default_rng(22).normal(scale=.01, size=atoms.positions.shape)
     elif case == "slab":
         atoms.pbc[2] = False
     elif case == "fixed":

@@ -1,7 +1,7 @@
-"""Crystal symmetry of finite displacements: which ones to evaluate, and the raw forces of the others.
+"""Symmetry of finite displacements: which ones to evaluate, and the raw forces of the others.
 
-An operation ``x -> Q x + t`` that maps a crystal and its supercell lattice onto themselves turns one displaced
-supercell into another and carries its forces along: if atom ``k`` lands on atom ``p(k)``, then
+An operation ``x -> Q x + t`` that maps a molecule or a crystal (including its supercell lattice) onto itself
+turns one displaced structure into another and carries its forces along: if atom ``k`` lands on atom ``p(k)``, then
 ``F'[p(k)] = Q F[k]``. Only displacements that no operation relates need evaluating.
 """
 
@@ -45,9 +45,10 @@ def _atom_classes(atoms, model):
 
 @dataclass(frozen=True)
 class CrystalOperations:
-    """Operations that map a crystal onto itself: ``rotations`` (G, 3, 3) are Cartesian and ``integer`` the same in
+    """Operations that map a structure onto itself: ``rotations`` (G, 3, 3) are Cartesian and ``integer`` the same in
     fractional coordinates; ``perm[g, i]`` is the atom that ``g`` carries atom ``i`` onto, up to the lattice
-    translation ``offsets[g, i]``. Directions closer than ``near`` count as the same."""
+    translation ``offsets[g, i]``. For isolated molecules there are no lattice images to transform, so
+    ``integer`` is the identity and ``offsets`` zero. Directions closer than ``near`` count as the same."""
 
     rotations: np.ndarray
     integer: np.ndarray
@@ -99,6 +100,87 @@ def crystal_operations(atoms, *, model=None, symprec=1e-5):
     return CrystalOperations(rotations, integer, perm, offsets, near)
 
 
+def _molecular_rotations(x, classes, symprec):
+    """Candidate Cartesian isometries of a centred molecule.
+
+    Two non-collinear radii and their images determine an orthogonal map
+    up to the sign of the plane normal. Choose long, well-separated radii.
+    """
+    lengths = np.linalg.norm(x, axis=1)
+    a = lengths.argmax()
+    axis = x[a] / lengths[a]
+    heights = np.linalg.norm(np.cross(axis, x), axis=1)
+    b = heights.argmax()
+    if heights[b] <= symprec:
+        # A finite subset of the axial group suffices for a linear
+        # molecule. Quarter turns relate its two transverse directions.
+        axial = np.outer(axis, axis)
+        transverse = np.eye(3) - axial
+        turn = np.cross(axis, np.eye(3))
+        for along in (axial, -axial):
+            for across in (transverse, turn, -transverse, -turn):
+                yield along + across
+        return
+
+    def frame(i, j):
+        u = x[i] / lengths[i]
+        w = np.cross(u, x[j])
+        w /= np.linalg.norm(w)
+        return np.stack([u, np.cross(w, u), w])
+
+    def images(index):
+        return (classes == classes[index]) & (np.abs(lengths - lengths[index]) <= symprec)
+
+    source = frame(a, b)
+    second = images(b)
+    distance = np.linalg.norm(x[a] - x[b])
+    for i in np.flatnonzero(images(a)):
+        if lengths[i] <= symprec:
+            continue
+        separation = np.linalg.norm(x - x[i], axis=1)
+        for j in np.flatnonzero(second & (np.abs(separation - distance) <= 2 * symprec)):
+            if np.linalg.norm(np.cross(x[i] / lengths[i], x[j])) <= symprec:
+                continue
+            target = frame(i, j)
+            yield target.T @ source
+            target[2] *= -1
+            yield target.T @ source
+
+
+def molecule_operations(atoms, *, model=None, symprec=1e-5):
+    """Point operations for an isolated molecule. There are no lattice shifts.
+
+    Retain a map only if every site lands on a matching site. Refuse
+    ambiguous neighbours and the open polar convention of issue #386.
+    """
+    if atoms.pbc.any() or len(atoms) < 2 or getattr(model, "is_polar", False):
+        return None
+    classes = _atom_classes(atoms, model)
+    if classes is None:
+        return None
+    from scipy.spatial import cKDTree
+
+    x = atoms.positions - atoms.positions.mean(0)
+    tree = cKDTree(x)
+    # Disjoint tolerance balls make a nearest match unique. Since the
+    # transformation is orthogonal, no two sites can share a target.
+    if tree.query(x, k=2)[0][:, 1].min() <= 2 * symprec:
+        return None
+    rotations, perms = [np.eye(3)], [np.arange(len(x))]
+    for q in _molecular_rotations(x, classes, symprec):
+        if np.max(np.abs(q - np.eye(3))) < 1e-12:
+            continue
+        d, perm = tree.query(x @ q.T)
+        if d.max() <= symprec and np.array_equal(classes[perm], classes):
+            rotations.append(q)
+            perms.append(perm)
+    if len(rotations) == 1:
+        return None
+    integer = np.broadcast_to(np.eye(3, dtype=np.int64), (len(rotations), 3, 3))
+    offsets = np.broadcast_to(np.int64(0), (len(rotations), len(x), 3))
+    return CrystalOperations(np.asarray(rotations), integer, np.asarray(perms), offsets, near=1e-7)
+
+
 def _axes(site_rotations, near):
     """The Cartesian axes to displace an atom along so that its site rotations supply every other direction, with the
     fewest evaluations: one for an axis that a rotation reverses, two otherwise."""
@@ -117,7 +199,7 @@ def _axes(site_rotations, near):
 
 
 class DisplacementSymmetry:
-    """The distinct ``+-delta`` displacements of a crystal's atoms in one supercell.
+    """The distinct ``+-delta`` displacements of a molecule or a crystal in one supercell.
 
     ``computed`` lists the displacements ``(site, axis, sign)`` to evaluate, in the order of the full set of six per
     atom. :meth:`forces` gives the raw forces of any displacement from those. Where one operation maps an evaluated
