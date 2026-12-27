@@ -896,6 +896,10 @@
   managed run's continuation), and the errors give the same reasons. Nothing that ran before is refused, and
   nothing refused now runs; the refusal test also covers HMA and `domains=`.
 
+- Report the selected CPU module's compiled vector features in
+  `turbomace doctor` and check the linear kernel default on native builds
+  as well as portable builds (#1192).
+
 - Check the BLAS libraries used by the CPU engine on Linux AArch64 (#822). If either single- or double-precision
   GEMM resolves to Cray LibSci, engine creation stops with instructions for switching to OpenBLAS. This prevents
   crashes and incorrect results observed on NVIDIA Grace.
