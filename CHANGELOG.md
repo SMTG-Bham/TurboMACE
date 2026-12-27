@@ -50,7 +50,8 @@
   Check each linked AMD image against its target and record the host symbol
   versions in the HIP wheel artifact (#204, #205). Keep the builder's
   runtime search paths out of the image probes and check the shared
-  libraries with `inspect_hip_wheel.py --system-libraries`.
+  libraries with `inspect_hip_wheel.py --system-libraries`. Compare the
+  installed files with the selected wheel before testing (`check_hip_wheel.py --wheel`).
 
 - Add optional AMD small-row linear kernels and a benchmark comparing their timing and dispatch with hipBLAS. The separate HIP event profile now records GEMM shapes and bias launches (#212, #223).
 

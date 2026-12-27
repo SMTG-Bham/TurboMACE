@@ -280,7 +280,7 @@ python3.12 -m venv "$dest/runtime"
 runtime="$dest/runtime/bin/python"
 "$runtime" -m pip install "$dest"/*.whl
 "$runtime" -m pip check
-"$runtime" -I build_tools/check_hip_wheel.py --targets gfx90a gfx1100
+"$runtime" -I build_tools/check_hip_wheel.py --targets gfx90a gfx1100 --wheel "$dest"/*.whl
 ```
 
 Set `ROCM_PATH` to your installation and adjust all three target lists together.
@@ -310,7 +310,16 @@ dependencies. Keep the runtime's architecture-specific BLAS data installed.
 For the ROCm 6.3.4 build the direct GPU dependencies are
 `libamdhip64.so.6` and `libhipblas.so.2`. Inspect the resolved paths with
 `ldd` on the installed libraries. The CPU extension and CPU LAMMPS library
-must load independently of those dependencies. Run the last command with
+must load independently of those dependencies.
+
+Different development builds can use the same version number and target list.
+Pip can keep an older installation in an existing environment. Pass the
+verified wheel to `check_hip_wheel.py --wheel` to compare the installed
+`turbomace` and `turbomace_doctor` files byte for byte before import.
+An extra Python module or shared library also fails this check. If it
+fails, repeat the install in a fresh virtual environment.
+
+Run the last command with
 `--cpu-only` on a host without ROCm. Both checks work without PyTorch or
 GPU access. Use the [hardware runner](#archer2-mi210-validation) for
 numerical qualification including the selected device's kernel image.
