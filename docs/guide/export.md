@@ -16,6 +16,22 @@ print(program.meta["atomic_numbers"], program.meta["r_max"])
 program.save("model.tmace")
 ```
 
+## How linear weights are recovered
+
+Export evaluates linear layers on basis inputs using the model's own
+normalisation. For standard e3nn linear layers and tensor products selected
+by a scalar element label, one call can probe several input coordinates
+together. Coordinates with different angular momentum, parity or spherical
+component cannot contribute to the same output coordinate. Repeated copies
+of the same component still need separate probes.
+
+For example, a layer with 128 channels at each angular momentum from 0 to 3
+has 2,048 input coordinates. Export can use 128 basis rows and one independent
+check instead of a 2,048-row identity matrix for each element. It checks the
+reconstructed response for every component and the extra input. Other maps
+keep the full basis. This reduces CPU work during conversion. Existing
+`.tmace` files need no changes.
+
 ## Compact symmetric contractions
 
 Export automatically removes weight slices and monomials unused by the
