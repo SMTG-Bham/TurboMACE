@@ -81,5 +81,7 @@ def pytest_sessionfinish(session, exitstatus):
     for r in _ROWS:
         crit = "-" if r["criterion"] is None else f"{r['criterion']:.2e}"
         margin = "-" if not r["criterion"] else f"{r['criterion'] / max(r['achieved'], 1e-16):.1f}x"
-        lines.append(f"| {r['item']} | {r['case']} | {crit} | {r['achieved']:.2e} | {margin} | {r['unit']} |")
+        # Absolute values such as |drift| must stay inside the case column.
+        item, case, unit = (str(r[key]).replace("|", "&#124;") for key in ("item", "case", "unit"))
+        lines.append(f"| {item} | {case} | {crit} | {r['achieved']:.2e} | {margin} | {unit} |")
     (OUT / "results.md").write_text("\n".join(lines) + "\n")

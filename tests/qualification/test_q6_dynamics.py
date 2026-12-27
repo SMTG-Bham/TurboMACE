@@ -160,6 +160,7 @@ def test_langevin_independent_ensembles(program, qual):
                    abs(delta[:, i].mean()), 5 * sem[i] + floors[i], unit)
 
 
+@pytest.mark.cuda
 @pytest.mark.parametrize("barostat", ["isotropic", "anisotropic"])
 def test_md_npt_reuse_matches_fresh_lists(program, qual, barostat):
     """E20 for turbomace.md's own NpT (stochastic cell rescaling): the neighbour lists are reused under the

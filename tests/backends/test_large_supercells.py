@@ -6,7 +6,7 @@ import pytest
 from ase.build import bulk
 
 from support.helpers import make_model
-from support.devices import metal_available
+from support.devices import requires_metal
 from turbomace import load
 from turbomace.export.mace_export import export_model
 
@@ -22,19 +22,13 @@ def _crystal(model, n):
     return at
 
 
-def _configs():
-    out = [("cpu", "fp64", 1e-11, 1e-10), ("cpu", "fp32", 2e-6, 5e-5)]
-    try:
-        if metal_available():
-            out.append(("metal", "fp32", 2e-6, 5e-5))
-    except Exception:
-        pass
-    return out
-
-
 @pytest.mark.parametrize("sizes", [pytest.param((2, 4), id="64-512"),
                                    pytest.param((4, 12, 15), id="512-13824-27000", marks=pytest.mark.slow)])
-@pytest.mark.parametrize("device,precision,e_tol,f_tol", _configs())
+@pytest.mark.parametrize("device,precision,e_tol,f_tol", [
+    ("cpu", "fp64", 1e-11, 1e-10),
+    ("cpu", "fp32", 2e-6, 5e-5),
+    pytest.param("metal", "fp32", 2e-6, 5e-5, marks=[pytest.mark.metal, requires_metal]),
+])
 def test_energy_per_atom_is_size_independent(prog, device, precision, e_tol, f_tol, sizes):
     tm = load(prog, device=device, precision=precision)
     reference = None

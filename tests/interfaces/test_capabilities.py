@@ -20,6 +20,15 @@ BEGIN, END = "<!-- capability-matrix:begin -->", "<!-- capability-matrix:end -->
 LOCAL_BACKENDS = ("cpu", "metal")
 
 
+def _local_case(*values):
+    # Only runtime probes depend on the device. Static guards run on the host for every backend.
+    marks = (pytest.mark.metal,) if values[-1] == "metal" else ()
+    return pytest.param(*values, marks=marks, id="-".join(values))
+
+
+LOCAL_CASES = [_local_case(b) for b in LOCAL_BACKENDS]
+
+
 def _cells():
     for f in cap.FEATURES:
         for b in cap.BACKENDS:
@@ -36,14 +45,13 @@ def program():
     return export_model(make_model())
 
 
-@pytest.fixture(scope="module")
-def models(program):
+@pytest.fixture
+def models(program, backend):
     from turbomace import load
 
-    out = {"cpu": load(program, device="cpu", precision="fp32")}
-    if metal_available():
-        out["metal"] = load(program, device="metal", precision="fp32")
-    return out
+    if backend == "metal" and not metal_available():
+        pytest.skip("no metal backend on this machine")
+    return {backend: load(program, device=backend, precision="fp32")}
 
 
 @pytest.fixture(scope="module")
@@ -187,7 +195,7 @@ def _probe_cases():
             continue
         if key not in seen:
             seen.add(key)
-            yield pytest.param(*key, id=f"{key[0]}-{key[1]}")
+            yield _local_case(*key)
 
 
 # ---------------------------------------------------------------- tests
@@ -221,7 +229,7 @@ def test_probe_on_this_machine(name, backend, models, program, water):
     PROBES[name](models, backend, program, water)
 
 
-@pytest.mark.parametrize("backend", LOCAL_BACKENDS)
+@pytest.mark.parametrize("backend", LOCAL_CASES)
 def test_yes_cells_run_on_this_machine(backend, models, program, water):
     """fp32 and the exact radial MLP, marked yes on CPU and Metal: a tiny model computes."""
     import numpy as np
@@ -236,7 +244,7 @@ def test_yes_cells_run_on_this_machine(backend, models, program, water):
     assert np.isfinite(exact.compute(water)["energy"])
 
 
-@pytest.mark.parametrize("backend", LOCAL_BACKENDS)
+@pytest.mark.parametrize("backend", LOCAL_CASES)
 def test_memory_row_holds_on_this_machine(backend, models):
     """The memory row: the engine reports and releases its memory, and lacks host offload on CPU and Metal."""
     tm = _model(models, backend)
