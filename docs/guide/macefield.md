@@ -21,6 +21,25 @@ The default field is zero. The dipole is the negative energy derivative with res
 
 With ASE, `TurboMACECalculator` reads the same `external_field` key. See [Add a field contribution to an existing potential](polar.md#add-a-field-contribution-to-an-existing-potential) for using a separate zero-field potential.
 
+## Run path-integral dynamics at a fixed field
+
+Pass the same `atoms` and `model` to [PIMD](pimd.md). Every bead of a
+walker uses that walker's field. For ordinary PIMD each saved
+`centroid_dipole` is the mean of the bead dipoles in e Å. MACEField
+returns the total directly. No atomic charge reconstruction is needed.
+
+```python
+from turbomace.pimd import pimd
+
+run = pimd(atoms, model, temperature=300., beads=8, steps=100,
+           trajectory_interval=10, seed=42)
+print(run.centroid_dipole[-1])
+```
+
+Keep the field fixed across a restart. Independent walkers can use
+different fields, but walkers that exchange configurations must have
+identical model inputs.
+
 ## Device and model coverage
 
 CPU and single-device CUDA support fp32 and fp64, including higher angular orders. Metal supports fp32 with scalar-even and vector-odd hidden features. CUDA domain decomposition (`domains=`) runs MD and relaxation at the field in `atoms.info["external_field"]`, with energies, forces and stress; it reports no dipole or response. HIP is unavailable for MACEField. The LAMMPS plugin supports CPU, CUDA or Metal ranks with `efield EX EY EZ`; the KOKKOS style does not. See [Run a model in LAMMPS](lammps.md).
