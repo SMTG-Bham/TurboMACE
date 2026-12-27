@@ -600,7 +600,8 @@ def _hnf_rows(rows):
         for j in range(i):
             f = basis[j][i] // basis[i][i]
             basis[j] = [x - f * y for x, y in zip(basis[j], basis[i])]
-    return np.array(basis, dtype=np.int64)
+    # A shared denominator can exceed int64 even for a small final basis.
+    return np.array(basis, dtype=object)
 
 
 def _commensurate_index(points):
@@ -611,7 +612,7 @@ def _commensurate_index(points):
     gens = [[den if i == j else 0 for j in range(3)] for i in range(3)]
     gens += [[n * (den // d) for n in num] for num, d in points]
     b = _hnf_rows(gens)
-    return den**3 // int(round(abs(np.linalg.det(b)))), den, b
+    return den**3 // (b[0, 0] * b[1, 1] * b[2, 2]), den, b
 
 
 def commensurate_supercell(qpoints, cell=None, *, max_denominator=64):
@@ -625,26 +626,29 @@ def commensurate_supercell(qpoints, cell=None, *, max_denominator=64):
     """
     points = _rational_qpoints(qpoints, max_denominator)
     index, den, b = _commensurate_index(points)
-    # the supercell lattice is the dual of the lattice spanned by the points: M = den * inv(B)^T, B = den * that basis
-    adj = np.round(np.linalg.inv(b.astype(float)) * np.linalg.det(b.astype(float))).astype(np.int64)
-    detb = int(round(np.linalg.det(b.astype(float))))
-    m = den * adj.T
-    if np.any(m % detb):
-        raise RuntimeError("commensurate supercell: non-integral dual basis")
-    m //= detb
-    if np.linalg.det(m.astype(float)) < 0:
-        m[0] = -m[0]
+    # B is upper triangular with positive diagonal. Solve B M^T = den I
+    # in Python integers so even a very large common denominator is exact.
+    mt = den * np.eye(3, dtype=object)
+    for i in (2, 1, 0):
+        for j in range(i + 1, 3):
+            mt[i] -= b[i, j] * mt[j]
+        assert not np.any(mt[i] % b[i, i])
+        mt[i] //= b[i, i]
+    m = mt.T
+    assert m[0, 0] * m[1, 1] * m[2, 2] == index
     if cell is not None:
         from ase.geometry.minkowski_reduction import minkowski_reduce
 
-        _, op = minkowski_reduce(m @ np.asarray(cell, dtype=float))
-        m = np.asarray(op, dtype=np.int64) @ m
-        if np.linalg.det(m.astype(float)) < 0:
+        _, op = minkowski_reduce(m.astype(float) @ np.asarray(cell, dtype=float))
+        m = np.asarray(op, dtype=object) @ m
+        if np.linalg.det(op) < 0:
             m = -m
-    assert int(round(np.linalg.det(m.astype(float)))) == index
     for num, d in points:
-        assert not np.any((m @ np.array(num, dtype=np.int64)) % d)
-    return m
+        assert not np.any((m @ np.array(num, dtype=object)) % d)
+    try:
+        return m.astype(np.int64)
+    except OverflowError as exc:
+        raise ValueError("commensurate supercell matrix exceeds int64") from exc
 
 
 @dataclass

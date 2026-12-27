@@ -78,6 +78,22 @@ def test_planning_mixed_denominators_does_not_overflow_unused_diagonal_cell():
     assert model.evaluations == 0
 
 
+def test_exact_common_cell_for_coprime_wave_vectors():
+    from math import prod
+
+    primes = [13, 17, 19, 23, 29, 31]
+    m = commensurate_supercell([[1. / d] * 3 for d in primes])
+    assert m.dtype == np.int64
+    assert round(np.linalg.det(m)) == prod(primes)
+    assert all(not np.any(m.sum(axis=1) % d) for d in primes)
+    # All three final repeats fit in int64, though the common denominator does not.
+    primes += [37, 41, 43, 47, 53, 59, 61, 11]
+    q = [np.eye(3)[i % 3] / d for i, d in enumerate(primes)]
+    np.testing.assert_array_equal(commensurate_supercell(q), np.diag([prod(primes[i::3]) for i in range(3)]))
+    with pytest.raises(ValueError, match="int64"):
+        commensurate_supercell([[1. / d, 0., 0.] for d in primes])
+
+
 @pytest.mark.parametrize("q", [[0, 0, 0], [0.5, 0, 0], [0.2, 0.4, 0.2], [1 / 3, -1 / 3, 0.5], [0.25, 0.75, 1 / 6]])
 def test_skew_cell_matches_the_analytic_lattice_sum(q):
     atoms, model = skew_crystal(), MorsePairs(cutoff=SKEW_CUTOFF)
