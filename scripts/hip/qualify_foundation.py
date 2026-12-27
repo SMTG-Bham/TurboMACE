@@ -240,6 +240,47 @@ def record_radial_status(tm, mode):
         raise RuntimeError("spline qualification cannot pass with exact-radial fallback")
 
 
+def repeated_prediction(tm, atoms, periodic, mode):
+    """Check a single structure or a batch, including a cold workspace."""
+    import numpy as np
+
+    def compute():
+        return tm.compute(atoms, forces=True, stress=periodic, node_energy=True)
+
+    values = compute()
+    check_radial_path(tm, mode)
+    first = {key: np.asarray(value).copy() for key, value in values.items()}
+    repeats = [equal_outputs(first, compute(), periodic) for _ in range(2)]
+    tm.engine.release_workspace()
+    released = equal_outputs(first, compute(), periodic)
+    return first, repeats, released
+
+
+def isolated_elements(tm, cases, references, mode, backend):
+    """One nonperiodic system per element. Compare each alone and in one batch."""
+    import numpy as np
+
+    batch, repeats, released = repeated_prediction(tm, [a for _, a in cases], False, mode)
+    n = len(cases)
+    for key, shape in (("energy", (n,)), ("node_energy", (n,)), ("forces", (n, 3))):
+        if batch[key].shape != shape:
+            raise ValueError(f"isolated batch {key} shape {batch[key].shape}, expected {shape}")
+    rows = []
+    for i, (z, atoms) in enumerate(cases):
+        single, again, cold = repeated_prediction(tm, atoms, False, mode)
+        together = dict(energy=batch["energy"][i], forces=batch["forces"][i:i+1],
+                        node_energy=batch["node_energy"][i:i+1])
+        errors = {label: absolute_errors(references[z], value, 1, False, backend)
+                  for label, value in (("single", single), ("batch", together))}
+        passed = (all(v <= mode["limits"][k] for row in errors.values() for k, v in row.items())
+                  and all(all(r.values()) for r in [*again, cold]))
+        rows.append(dict(atomic_number=z, oracle_energy=float(references[z]["energy"][0]),
+                         single_energy=float(single["energy"]), batch_energy=float(together["energy"]),
+                         errors=errors, identical_repeats=again, identical_after_release=cold, passed=passed))
+    passed = bool(rows) and all(row["passed"] for row in rows) and all(all(r.values()) for r in [*repeats, released])
+    return dict(cases=rows, identical_repeats=repeats, identical_after_release=released, passed=passed)
+
+
 def settings(extra_tols):
     """Keep all four standard modes, including the default spline, for every run."""
     for precision in ("fp64", "fp32"):
@@ -334,21 +375,47 @@ def write_report(path, report):
     temporary.replace(path)
 
 
-def save_arrays(directory, stem, values):
-    """Keep lossless arrays and hash their contents independently of ZIP metadata."""
+def array_manifest(arrays):
+    """Bind each array's digest to its key, shape and dtype, independently of ZIP metadata."""
     import numpy as np
 
-    arrays, manifest = {}, {}
-    for key, value in values.items():
-        array = np.asarray(value)
+    manifest = {}
+    for key, array in arrays.items():
         if array.dtype.kind not in "fiu" or not np.isfinite(array).all():
-            raise ValueError(f"invalid array {key} in {stem}")
-        arrays[key] = array
+            raise ValueError(f"invalid array {key}")
         manifest[key] = dict(shape=list(array.shape), dtype=array.dtype.str,
                              sha256=hashlib.sha256(array.tobytes(order="C")).hexdigest())
+    return manifest
+
+
+def save_arrays(directory, stem, values):
+    import numpy as np
+
+    arrays = {key: np.asarray(value) for key, value in values.items()}
+    manifest = array_manifest(arrays)
     path = directory / f"{stem}.npz"
     np.savez(path, **arrays)
     return dict(file=path.name, file_sha256=sha256(path), arrays=manifest, sha256=json_hash(manifest))
+
+
+def load_arrays(directory, record):
+    """Read a local diagnostic archive only after matching it to the recorded digest."""
+    import numpy as np
+
+    name = record["file"]
+    path = directory / name
+    if Path(name).name != name or path.suffix != ".npz" or path.is_symlink() or not path.is_file():
+        raise ValueError(f"expected a local array archive, got {name!r}")
+    if sha256(path) != record["file_sha256"]:
+        raise ValueError(f"archive SHA256 mismatch for {name}")
+    with np.load(path, allow_pickle=False) as data:
+        if sorted(data.files) != sorted(record["arrays"]):
+            raise ValueError(f"array names differ in {name}")
+        arrays = dict(data)
+    manifest = array_manifest(arrays)
+    if manifest != record["arrays"] or json_hash(manifest) != record["sha256"]:
+        raise ValueError(f"array manifest mismatch for {name}")
+    return arrays
 
 
 def graph_cases(cases, values):
@@ -422,8 +489,6 @@ def float_oracle_control(model, cases, head, references, directory, stem):
 
 
 def run(args, report, report_path):
-    import numpy as np
-
     report["checkpoint"] = checkpoint_record(args.checkpoint, args.checkpoint_sha256)
     sidecar = args.provenance or Path(str(args.checkpoint)+".provenance.json")
     if sidecar.is_file():
@@ -455,6 +520,16 @@ def run(args, report, report_path):
                               elements=elements, model_elements=supported, untested_elements=sorted(set(supported)-set(elements)),
                               geometries=[geometry_record(name, atoms) for name, atoms in cases],
                               scope="Selected checkpoint and representative geometries only; not every model or element.")
+    if args.isolated_elements:
+        from ase import Atoms
+
+        if not supported or len(set(supported)) != len(supported):
+            raise ValueError("expected distinct model elements")
+        isolated = [(z, Atoms(numbers=[z])) for z in supported]
+        coverage = report["coverage"]
+        coverage.update(isolated_elements=supported, isolated_only_elements=coverage["untested_elements"],
+                        untested_elements=[], scope="All elements in isolation for exact radial only. "
+                        "Interacting and spline cases use the selected geometries and elements.")
     report["programs"], report["modes"] = [], []
     failures = []
     for head_index, head in enumerate(heads):
@@ -464,6 +539,8 @@ def run(args, report, report_path):
         program.save(str(program_path))
         report["programs"].append(dict(head=head, path=str(program_path), sha256=sha256(program_path), meta=program.meta))
         references = {name: oracle(model, atoms, head) for name, atoms in cases}
+        if args.isolated_elements:
+            isolated_ref = {z: oracle(model, atoms, head) for z, atoms in isolated}
         stem = f"head-{head_index}"
         if args.diagnostics:
             report["programs"][-1]["oracle"] = {
@@ -488,14 +565,8 @@ def run(args, report, report_path):
                 check_engine(tm, hip, precision)
                 for name, atoms in cases:
                     periodic = bool(atoms.pbc.all())
-                    values = tm.compute(atoms, forces=True, stress=periodic, node_energy=True)
-                    check_radial_path(tm, mode)
-                    first = {key: np.asarray(value).copy() for key, value in values.items()}
+                    first, repeats, released = repeated_prediction(tm, atoms, periodic, mode)
                     errors = absolute_errors(references[name], first, len(atoms), periodic, report["backend"])
-                    repeats = [equal_outputs(first, tm.compute(atoms, forces=True, stress=periodic, node_energy=True), periodic)
-                               for _ in range(2)]
-                    tm.engine.release_workspace()
-                    released = equal_outputs(first, tm.compute(atoms, forces=True, stress=periodic, node_energy=True), periodic)
                     passed = all(value <= mode["limits"][key] for key, value in errors.items())
                     passed = passed and all(all(row.values()) for row in [*repeats, released])
                     mode["cases"].append(dict(name=name, errors=errors, stress_applicable=periodic,
@@ -512,6 +583,10 @@ def run(args, report, report_path):
                         tm, cases, references, args.output, f"{stem}-fp32-exact", report["backend"])
                     if any(not all(row["identical_repeat"].values()) for row in mode["fixed_graphs"]):
                         failures.append(f"{label}/graph-repeat")
+                if args.isolated_elements and radial == "exact":
+                    mode["isolated_elements"] = isolated_elements(tm, isolated, isolated_ref, mode, report["backend"])
+                    if not mode["isolated_elements"]["passed"]:
+                        failures.append(f"{label}/isolated-elements")
                 check_radial_path(tm, mode)
                 mode["memory_report"] = tm.engine.memory_report()
                 if hip is not None:
@@ -552,6 +627,8 @@ def main(argv=None):
                         help="also evaluate a tighter fp64 spline setting, repeat for several tolerances")
     parser.add_argument("--diagnostics", action="store_true",
                         help="retain arrays, compare MACE fp32 and repeat individual, batched and shuffled fp32 exact graphs")
+    parser.add_argument("--isolated-elements", action="store_true",
+                        help="also require all isolated elements to pass exact fp64 and fp32 alone and as a batch")
     parser.add_argument("--profile", choices=("auto", "materials", "organic"), default="auto")
     parser.add_argument("--spline-mem-budget-mib", type=int)
     args = parser.parse_args(argv)

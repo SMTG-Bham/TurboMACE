@@ -44,6 +44,28 @@ wave size, build, runtime, extension hash and test outcomes in
 The validator lists skipped cases and rejects unexplained skips. Check the
 reasons against the hardware and optional features available in that run.
 
+The `fp64_comparisons` section records the CPU and HIP values at the largest
+absolute discrepancy in energy, force and stress for each synthetic model
+and head. Both engines evaluate the same graph. The units are eV per
+system, eV/Å and eV/Å³ respectively. Each `scaled` error divides that
+absolute discrepancy by the larger of one and the largest absolute CPU
+component. All three must be at most 1e-9. `radial_bytes` gives each
+engine’s radial methods and storage. Grid sizes can differ even when
+both engines use double coefficients. Compare the `cpu_reference`
+module name and SHA-256 across runs. The validator checks that exact
+and spline used the same CPU binary. `compile_features` is null with
+older extensions that cannot report their vector features.
+
+For [the MI210 stress regression](https://github.com/SMTG-Bham/TurboMACE/issues/456),
+compare the `nonlinear` rows in `exact` and `spline`. Keep the whole
+directory, including `pytest.xml`, when a test fails. A complete run
+currently records 27 comparisons in each mode. Run the validator
+without pytest-xdist so pytest writes its suite properties. The validator
+rejects missing or duplicate comparisons. It recomputes the error from
+each saved CPU and HIP value and checks the component indices and
+scales. In each comparison both engines must report the same radial
+output identifiers, with active tables only for the spline run.
+
 In addition to the model comparisons, all four combinations of fp32, fp64,
 exact and spline must pass the workspace tests. These alternate two engines
 using block and wave senders. They exercise empty rows, degrees 31–33 and
@@ -166,6 +188,22 @@ fallback fails a spline run. Inspect `radial_methods`, `spline_bytes`,
 `notices` and `stored_error_within_tol` separately. The sampled table
 error can exceed its target even when every prediction passes.
 
+Add `--isolated-elements` to both commands to check every element in
+each head without neighbours. This adds one float64 MACE reference per
+element. Each exact mode then evaluates the atoms as independent systems
+in one batch and one at a time. Each layout must meet the original
+absolute limits per system. Both must repeat exactly, including after
+workspace release. See `isolated_elements` in each exact mode for the
+individual energies, errors and repeat checks. Elements listed under
+`coverage.isolated_only_elements` have no interacting or spline check.
+
+These cases can identify discrepancies unrelated to neighbour order
+or radial interpolation. On one EPYC 9V74 CPU with MACE-MP-0 medium,
+30 of 89 isolated atoms exceeded the fp32 energy limit of 5 × 10⁻⁷ eV
+in a native build. On portable base, 25 missed alone and 23 in the batch.
+Vanadium and zirconium passed only in the batch. Record both layouts
+on the GPU before attributing any difference to the backend.
+
 With `--diagnostics`, compare program and geometry hashes, then match
 `fixed_graphs` by group, edge order and graph hash across runs.
 The fp32 exact controls evaluate each structure alone and the first
@@ -175,6 +213,59 @@ between orders and the separate float32 MACE comparison are diagnostics.
 The reports name the NumPy archives and give hashes of the files and
 individual arrays. The output directory also contains exported models.
 Check their licences before sharing any files.
+
+### Replay a saved graph on CPU
+
+To separate a host precision issue from a device difference, replay the
+**same** fp32 exact graphs with their original atom indices and periodic
+shifts. Copy the diagnostic JSON, its `.npz` files and `head-N.tmace` exports
+to a trusted host with a native CPU build. The replay checks the digests
+and uses the saved float64 MACE outputs. It needs neither a GPU nor the
+original pickle checkpoint.
+
+```bash
+OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 \
+    python scripts/hip/replay_foundation.py build/foundation-hip/qualification.json \
+    --output build/graph-replay.json
+```
+
+A CPU `cpu-control.json` works too. Use `--program-dir` when the matching
+exports are kept separately. Start with a new output filename.
+Each result contains three sets of absolute errors. Check `recorded_vs_oracle`
+and `cpu_vs_oracle` against the original limits, then `cpu_vs_recorded` for
+the direct difference. Stress is reported only for periodic structures.
+The counts include each occurrence of a structure in both edge orders
+and in any batch. They are diagnostic. Exit zero means that the evidence
+was consistent and the replay completed. The original qualification status
+is preserved in `source_status`.
+
+The CPU module matters for these comparisons. In a one-thread control
+on EPYC 9V74, the native and x86-64-v4 builds reproduced all 36 saved
+graphs from MP-0 medium, OMAT-0 medium and OFF23 small exactly.
+The portable base module changed MP-0's short triclinic stress error
+from 4.08 × 10⁻⁸ to 6.65 × 10⁻⁸ eV/Å³ for the original edge order,
+crossing the 5 × 10⁻⁸ limit. With the permuted edges both passed.
+Keep the module digest and compiler features with the comparison.
+
+Add `--weight-control` for two extra CPU models per head. Both run the
+exact radial method with fp64 arithmetic. The first uses the exported
+parameters. The second rounds each fp64 parameter tensor through fp32
+except the final energy operation's tensors, including the atomic offsets.
+The source program, operation attributes and saved arrays stay unchanged.
+This comparison needs enough host memory for the two additional models.
+
+Check `fp64_vs_oracle`, `rounded_vs_oracle` and `rounded_vs_fp64`.
+The first two use the same absolute fp32 limits as the original graph
+comparison. They measure how much of a discrepancy can arise from storing
+the parameters alone in lower precision. The last compares the two fp64
+calculations directly. This experiment omits fp32 intermediate values,
+reductions and any difference in native fp32 planning or dispatch.
+
+For example, on the native CPU build the rounded-parameter calculation
+passed all 48 structure comparisons across 36 saved graphs. Its maximum
+absolute stress error was 1.29 × 10⁻⁸ eV/Å³ on OMAT-0 medium. The ordinary
+fp32 calculation missed the stress limit for rutile in both orders and
+batch sizes. Keep the original fp32 results for device qualification.
 
 ## Check an experimental MACE-POLAR model
 
