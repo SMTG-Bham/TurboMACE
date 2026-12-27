@@ -14,6 +14,10 @@
 #include "update.h"
 #include "utils.h"
 
+#ifdef TM_LAMMPS_KOKKOS
+#include "kokkos.h"
+#endif
+
 #include "turbomace/lammps_api.h"
 
 #include <mpi.h>
@@ -516,11 +520,16 @@ void PairTurboMACE::load_model()
       utils::logmesg(lmp, "TurboMACE: {} ({}), cutoff {} A, {} elements, on the Metal GPU ({} ranks, host-staged MPI "
                           "exchange)\n",
                      model_path, precision, r_max, model_z.size(), comm->nprocs);
-    else
-      utils::logmesg(lmp, "TurboMACE: {} ({}), cutoff {} A, {} elements, {} device {} on rank 0, {} exchange\n",
+    else {
+      bool device_exchange = gpu_aware;
+#ifdef TM_LAMMPS_KOKKOS
+      // turbomace/kk follows the Kokkos package setting instead of the plain pair_style keyword.
+      if (kokkos_variant) device_exchange = !on_hip && lmp->kokkos->gpu_aware_flag;
+#endif
+      utils::logmesg(lmp, "TurboMACE: {} ({}), cutoff {} A, {} elements, {} device {} on rank 0, {}{} exchange\n",
                      model_path, precision, r_max, model_z.size(), on_hip ? "HIP" : "CUDA", device,
-                     on_hip ? (kokkos_variant ? "KOKKOS host-staged MPI" : "host-staged MPI")
-                            : kokkos_variant ? "KOKKOS gpu/aware" : gpu_aware ? "GPU-aware MPI" : "host-staged MPI");
+                     kokkos_variant ? "KOKKOS " : "", device_exchange ? "GPU-aware MPI" : "host-staged MPI");
+    }
   }
 }
 

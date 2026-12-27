@@ -9,7 +9,9 @@ KOKKOS one; the run command is a template with ``{n}`` for the rank count, e.g.
 and TM_LAMMPS_KK_HIP_RUN ending with ``-pk kokkos newton on neigh half``. The command adds ``gpu/aware off``.
 
 Each (variant, ranks) runs ``--warmup`` steps and then ``--steps`` timed steps in one LAMMPS process; the rate is
-from LAMMPS's own "Loop time" line of the timed run (setup, model load and first-call compiles are in the warm-up).
+from LAMMPS's own "Loop time" line of the timed run. Keep screen output on to check both loops, the MPI grid,
+precision and the pair style. The threads option sets OMP_NUM_THREADS. The JSON also records LAMMPS's own thread
+count and process total. CUDA Kokkos plugins must name the exchange mode in their startup message.
 
     TM_LAMMPS_PLUGIN=build/lammps/turbomaceplugin.so TM_LAMMPS_RUN="mpirun -np {n} lmp" \\
         python -m bench.lammps_md --model omat.tmace --variant cpu --ranks 1,2 --cells 4 --steps 100
@@ -106,8 +108,8 @@ def check_pair_style(output, variant, precision):
         "metal": r"on the Metal GPU\b.*",
         "plain": r"CUDA device \d+ on rank 0, GPU-aware MPI exchange",
         "staged": r"CUDA device \d+ on rank 0, host-staged MPI exchange",
-        "kk": r"CUDA device \d+ on rank 0, KOKKOS gpu/aware exchange",
-        "kk_staged": r"CUDA device \d+ on rank 0, KOKKOS gpu/aware exchange",
+        "kk": r"CUDA device \d+ on rank 0, KOKKOS GPU-aware MPI exchange",
+        "kk_staged": r"CUDA device \d+ on rank 0, KOKKOS host-staged MPI exchange",
         "hip": r"HIP device \d+ on rank 0, host-staged MPI exchange",
         "kk_hip": r"HIP device \d+ on rank 0, KOKKOS host-staged MPI exchange",
     }

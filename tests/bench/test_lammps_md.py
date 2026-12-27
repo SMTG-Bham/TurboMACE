@@ -141,8 +141,8 @@ def test_invalid_arguments_before_first_case(option, value, monkeypatch):
     ("metal", "on the Metal GPU (2 ranks, host-staged MPI exchange)"),
     ("plain", "CUDA device 1 on rank 0, GPU-aware MPI exchange"),
     ("staged", "CUDA device 0 on rank 0, host-staged MPI exchange"),
-    ("kk", "CUDA device 1 on rank 0, KOKKOS gpu/aware exchange"),
-    ("kk_staged", "CUDA device 1 on rank 0, KOKKOS gpu/aware exchange"),
+    ("kk", "CUDA device 1 on rank 0, KOKKOS GPU-aware MPI exchange"),
+    ("kk_staged", "CUDA device 1 on rank 0, KOKKOS host-staged MPI exchange"),
     ("hip", "HIP device 1 on rank 0, host-staged MPI exchange"),
     ("kk_hip", "HIP device 1 on rank 0, KOKKOS host-staged MPI exchange"),
 ])
@@ -176,3 +176,14 @@ def test_cuda_benchmark_rejects_cpu_fallback(tmp_path, monkeypatch, variant):
         bench.main(["--model", "test.tmace", "--variant", variant, "--ranks", "2", "--cells", "1", "--warmup", "1",
                     "--steps", "3", "--plugin", str(plugin), "--run", "mpirun -np {n} lmp", "--output", str(dest)])
     assert not dest.exists()
+
+
+@pytest.mark.parametrize("variant", ["plain", "staged", "kk", "kk_staged"])
+def test_cuda_exchange_path_must_match(variant):
+    prefix = "KOKKOS " if variant.startswith("kk") else ""
+    wrong = "GPU-aware" if "staged" in variant else "host-staged"
+    report = f"TurboMACE: m (fp64), cutoff 6 A, 89 elements, CUDA device 0 on rank 0, {prefix}{wrong} MPI exchange"
+    with pytest.raises(ValueError, match="pair style"):
+        bench.check_pair_style(report, variant, "fp64")
+    with pytest.raises(ValueError, match="pair style"):
+        bench.check_pair_style(report.replace(prefix + wrong + " MPI", "KOKKOS gpu/aware"), variant, "fp64")
