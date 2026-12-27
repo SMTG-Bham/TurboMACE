@@ -381,9 +381,12 @@ class Inventory:
         data = dict(ids=ids, torchsim=importlib.util.find_spec("torch_sim") is not None)
         pathlib.Path(sys.argv[1]).write_text(json.dumps(data))
 
-raise SystemExit(pytest.main(["--collect-only", "-q", "-m", "hip", "-p", "no:cacheprovider",
-                              "tests/backends/hip", "tests/dispersion/test_dispersion_cuda.py",
-                              "tests/bench/test_hip_dispersion_bench.py"], plugins=[Inventory()]))
+args = ["--collect-only", "-q", "-m", "hip", "-p", "no:cacheprovider", "tests/backends/hip",
+        "tests/dispersion/test_dispersion_cuda.py", "tests/bench/test_hip_dispersion_bench.py",
+        "tests/bench/test_hip_regen.py", "tests/bench/test_hip_rebuild.py"]
+if importlib.util.find_spec("torch_sim") is not None:
+    args.append("tests/qualification/test_torchsim_skin.py::test_autobatched_changing_cells_match_fresh_graphs")
+raise SystemExit(pytest.main(args, plugins=[Inventory()]))
 """, path, env=python_env(remove=("PYTEST_ADDOPTS",)), cwd=ROOT)
     collected = json.loads(path.read_text())
     suites = set(runner["SUITES"])
@@ -454,13 +457,13 @@ def test_device_graph_requires_verified_builds_and_workspace(tmp_path, fault):
     ("inference", 36, "test_hip_wave_sender[exact-fp32]"),
     ("tiling", 26, "test_hip_reservation_exhaustion_and_recovery"),
     ("dispersion", 38, "test_d4_resident_partial_periodicity_matches_the_host[hip]"),
-    ("neighbors", 11, "test_regeneration_on_amd[8-fp32]"),
+    ("neighbors", 15, "test_regeneration_on_amd[8-fp32]"),
     ("device-graph", 6, "test_device_graph_sort_and_reuse[spline-fp32]"),
-    ("resident", 19, "test_restart_and_microbatches[hip-modes]"),
+    ("resident", 20, "test_restart_and_microbatches[hip-modes]"),
     ("graphs", 8, "test_direct_io_pointer_replacement_and_node_energy_fallback[spline-fp32]"),
     ("hiprtc", 29, "test_buffered_convolution_gradients[att-exact-fp64]"),
     ("multi-gpu", 1, "test_multi_gpu_host_inference[embedding-spline-fp32]"),
-    ("torchsim", 2, "test_torchsim_on_amd[fp64]"),
+    ("torchsim", 4, "test_torchsim_on_amd[fp64]"),
     ("simulation", 19, "test_native_step_dispatch[hip-torch-com]"),
 ])
 def test_requested_suite_cannot_be_skipped_or_replaced(tmp_path, suite, count, sample):
@@ -547,6 +550,8 @@ def test_combined_suites_bind_the_compiler_and_test_both_devices(tmp_path, monke
     def start(command, *, env, **kwargs):
         assert env["TM_HIP_RTC_LIBRARY"] == str(provider)
         assert switches.items() <= env.items()
+        assert "tests/bench/test_hip_regen.py" in command and "tests/bench/test_hip_rebuild.py" in command
+        assert "tests/qualification/test_torchsim_skin.py::test_autobatched_changing_cells_match_fresh_graphs" in command
         path = tmp_path / "pytest.xml"
         write_test_results(path)
         tree = ET.parse(path)
@@ -563,7 +568,7 @@ def test_combined_suites_bind_the_compiler_and_test_both_devices(tmp_path, monke
     record = json.loads((tmp_path / "environment.json").read_text())
     assert checked == [0, 1]
     assert record["required_suites"] == sorted(runner["SUITES"])
-    assert len(record["required_cases"]) == 203
+    assert len(record["required_cases"]) == 210
     assert record["device_graph_settings"] == switches
     assert len(record["device_graph"]) == 6
     assert all(len(row) == 6 for row in record["device_graph"].values())

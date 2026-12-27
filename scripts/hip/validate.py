@@ -101,11 +101,14 @@ def suite_cases(suites):
         include("inference", "device_graph_sort_and_reuse", modes)
         include("inference", "device_graph_prepared_shift_widths", precisions)
     if "neighbors" in suites:
+        include("regen", "regen_measurement_on_amd", ("stored", "attached", "counts"))
+        include("rebuild", "handoff_on_real_caller_stream")
         include("neighbors", "mixed_systems_and_owned_buffers", ("0.4", "1.7", "3.7"))
         include("neighbors", "cutoff_and_invalid_geometry_recovery")
         include("neighbors", "measured_search_and_rebuild_counts", ("resident", "rebuild", "reuse"))
         include("counts", "regeneration_on_amd", [f"{rows}-{p}" for rows in (0, 8) for p in precisions])
     if "resident" in suites:
+        include("runtime", "backend_before_torch_shares_one_hip_runtime")
         include("autograd", "weighted_resident_vjp_finite_difference_and_stream_lifetime",
                 ("exact-fp64", "spline-fp32"))
         include("polar", "hip_polar_caller_stream", precisions)
@@ -142,6 +145,8 @@ def suite_cases(suites):
         include("multi_gpu", "multi_gpu_host_inference", ["embedding-spline-fp32"])
     if "torchsim" in suites:
         include("torchsim", "torchsim_on_amd", precisions)
+        for workflow in ("npt", "cell-filter"):
+            cases[f"test_autobatched_changing_cells_match_fresh_graphs[{workflow}-hip]"] = "test_torchsim_skin"
     return cases
 
 
@@ -456,6 +461,10 @@ def qualify(args, record, report, lock):
     dispersion = record["build"].get("has_experimental_dispersion", False)
     if dispersion:
         command.extend(["tests/dispersion/test_dispersion_cuda.py", "tests/bench/test_hip_dispersion_bench.py"])
+    if "neighbors" in args.require:
+        command.extend(["tests/bench/test_hip_regen.py", "tests/bench/test_hip_rebuild.py"])
+    if "torchsim" in args.require:
+        command.append("tests/qualification/test_torchsim_skin.py::test_autobatched_changing_cells_match_fresh_graphs")
     record["command"] = command
     write_record(report, record)
     log = args.output / "pytest.log"
