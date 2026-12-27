@@ -125,7 +125,8 @@ def test_mpi_shared_opes(tmp_path):
     model = root / "python/turbomace_doctor/data/doctor.tmace"
     folder = tmp_path / "shared"
     env = dict(os.environ, PLUMED_KERNEL=kernel, OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1")
-    subprocess.run([launcher, "-n", "2", sys.executable, "-m", "mpi4py", "-m", "bench.shared_opes",
+    subprocess.run([launcher, "-n", "2", sys.executable, "-m", "mpi4py", "-m", "turbomace_doctor",
+                    "bench", "shared-opes",
                     "--model", str(model), "--run-dir", str(folder), "--steps", "20", "--beads", "2",
                     "--checkpoint-interval", "10", "--repeats", "1"], env=env, cwd=root, check=True, timeout=90)
     report = json.loads((folder / "results.json").read_text())

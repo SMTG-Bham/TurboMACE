@@ -279,6 +279,10 @@
   before timing. Report the MD and PIMD distance restraint conventions
   and provide `plumed-walkers --check-only` (#851).
 
+- Compare shared PLUMED OPES histories across MPI restarts with the model
+  check enabled. Report paired checkpoint timings separately from time in
+  the individual agreement checks (#1026).
+
 - Coordinate PLUMED GREX setup failures before collective initialisation and test
   four-rank exchange restarts across an attempted swap (#856).
 
