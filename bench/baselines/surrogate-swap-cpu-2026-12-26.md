@@ -101,3 +101,42 @@ estimates than the serial controls for all three observables, with broad
 uncertainty and visible drift in the serial order statistics. No production
 choice follows from either short run. The 2634 s nominal break-even in the
 cold four-walker energy comparison illustrates the sensitivity to a near tie.
+
+## Regional correction checks (27 December, #1099 and #1059)
+
+On the same 108-site structure and model, a short test at 1200 K placed
+only one sphere per local block. The single-pair and fitted controls agreed
+between full model calls and stored sums on the numbers of proposals,
+acceptances and changed sites at each radius. The two serial chains had
+split R-hat 1.776 for energy, 1.783 for unlike bonds and 1.309 for the
+longest concentration wave. Every row failed at least one diagnostic
+and the screen withheld all rates. Timings on this shared host were
+only a test of the reporting code.
+
+```sh
+turbomace bench surrogate-swap MODEL.tmace --device cpu --precision fp64 \
+    --repeats 3 --temperature 1200 --k 4 --region-radii 3 4 --region-eval both \
+    --global-interval 5 --samples 8 --chains 2 --batch-chains --attempts 32 \
+    --blocks 40 --timing 10 --max-rhat 1.05 --output short.json
+```
+
+To exercise several separated spheres cheaply, repeat the conventional cell
+1 × 1 × 36 instead, for a thin periodic column of 144 sites. As above,
+assign half the sites to Ni by a NumPy permutation with seed 3 and rattle
+with seed 3. Use two random starts (`[c, 99]`, zero-based chain index `c`),
+seeds `1000 + c` for the trajectories and one shared frozen fit (eight pilot
+energies, seed 0). Each radius and proposal type used 80 blocks across the
+two starts, including 16 whole-cell blocks.
+
+| Radius (Å) | Spheres per local block | Changed sites, one pair | Changed sites, four fitted steps |
+| --: | --: | --: | --: |
+| 3 | 319 / 64 | 214 | 380 |
+| 4 | 269 / 64 | 188 | 358 |
+
+Both evaluation paths produced the same occupations after **every one of
+the 320 paired blocks** and the same acceptance counts. The largest
+difference in total energies was 2.28 × 10⁻¹³ eV or less. The changed-site
+columns sum accepted endpoints over all blocks. A site can contribute
+more than once. The thin column tests simultaneous corrections. A large
+three-dimensional alloy with independent starts is still needed to measure
+decorrelation and effective samples per second.

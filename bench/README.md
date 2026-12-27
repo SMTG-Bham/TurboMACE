@@ -1386,6 +1386,33 @@ the original fixed disordered occupation. A missing autocorrelation window
 or zero variance gives null in JSON. See the
 [matched-start CPU measurements](baselines/surrogate-swap-cpu-2026-12-26.md).
 
+To compare separated swaps (#1099, #1059), add e.g.
+`--region-radii 3 4 --region-eval both --global-interval 5 --timing 1000`
+on CPU. Use `--region-eval full` for a GPU. Each radius adds a zero-coupling
+control with one random pair per sphere (`region pairs`) and a frozen fit
+for each `--k` (`region fit`). They share the starting occupations and keep
+one observation per block including rejections, partial changes and returns.
+Every fifth block in this example uses the entire cell to mix distant sites.
+Regional chains run separately even with `--batch-chains`. Only the global
+comparisons include timing widths above one.
+
+`region_attempts` includes unchanged endpoints and counts a whole-cell block
+once. `regions_per_local_block` excludes whole-cell blocks. `region_acceptance`
+is conditional on a changed proposal, while `changed_per_block` counts sites
+after acceptance, averaged over all blocks. Measure both this activity and
+autocorrelation. A large number of accepted swaps can still leave the
+longest concentration wave nearly unchanged.
+
+Use `--max-rhat 1.05` to suppress all effective rates for a row unless at
+least two independently started chains give finite positive correlation
+times and split R-hat at most 1.05 for all three observables. Check
+`rate_exclusions` in the JSON. Failure of the one-walker serial comparison
+also suppresses all gains and break-even times. Inspect chain halves and
+uncertainties even for passing rows. When retiming, the saved limit applies
+unless overridden. Use the same model and precision, keep the timing starts
+and choose a multiple of each regional period. Files with a model digest
+are checked before loading the model.
+
 ## Readout ridge fits
 
 `turbomace bench readout-ridge MODEL.tmace DATA_DIR` reruns the held-out experiment of #803 on rMD17 molecules. It
