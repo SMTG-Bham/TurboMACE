@@ -147,7 +147,8 @@ BENCHMARKS: Dict[str, Benchmark] = {
 
 # bench modules that are shared code, not commands (the registry test classifies every bench/**/*.py)
 LIBRARIES = frozenset({"bench", "bench.compare_common", "bench.device_pair", "bench.hip_rebuild",
-                       "bench.cuda_spline_growth", "bench.ipi_batch", "bench.md_common", "bench.structures", "bench.plan",
+                       "bench.cuda_spline_growth", "bench.cuda_spline_layout",
+                       "bench.ipi_batch", "bench.md_common", "bench.structures", "bench.plan",
                        "bench.plan.common", "bench.plan.records", "bench.plan.probe", "bench.plan.compete_report",
                        "bench.domain.collect", "bench.hip_reductions", "bench.cuda_spline_policy"})
 SUITE_HIP = "bench.hip"
