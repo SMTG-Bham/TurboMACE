@@ -1372,7 +1372,10 @@ to time blocks on mixed-size structures, including the cost of choosing a
 direction. Repeat with `--seed-block 1` for the scalar baseline. On CUDA
 add `--capture` to record derivatives separately for each batch. The JSON
 report includes pilot estimates, recording times and the largest differences
-in force and stress derivatives.
+in force and stress derivatives. Each timed repeat is compared with the first
+weight sweep. `samples` keeps the timings, memory, direction counts and
+pilots from every repeat. The CUDA peak in each summary is the maximum
+over all timed repeats on the requested device.
 
 `turbomace bench readout-stability MODEL.tmace DATA_DIR` takes `readout-ridge`'s fits away from their data: the
 penalty sweep, the fitted correction on test frames stretched ×1.5 and ×2, and Langevin NVT at 500 and 1000 K (bonds
