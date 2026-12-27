@@ -89,6 +89,8 @@ def test_cuda_graphs_and_chunks_are_bit_identical(synthetic, monkeypatch, combin
         np.testing.assert_array_equal(a.log, b.log)
         np.testing.assert_array_equal(a.trajectory, b.trajectory)
     assert sk.chunks > 0 and sk.host_syncs < s1.host_syncs and sk.rebuilds == s1.rebuilds > 2
+    assert s1.step_graph_captures == s1.step_graph_replays == s1.step_graph_setup_s == 0
+    assert sk.step_graph_captures >= 2 and sk.step_graph_replays > 0 and sk.step_graph_setup_s > 0
 
 
 def test_cuda_plumed_matches_the_device_restraint(synthetic, tmp_path):

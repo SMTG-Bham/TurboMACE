@@ -21,6 +21,46 @@ def run(monkeypatch, sync, *args, **kw):
     return pimd(*args, return_stats=True, **kw)
 
 
+def test_step_graph_statistics_count_recordings_and_launches(monkeypatch):
+    from types import SimpleNamespace
+
+    from turbomace.pimd import driver
+
+    stats = driver.PIMDStats()
+    graphs = driver._StepGraphs(torch.device("cpu"), stats)
+    calls = []
+    clock = iter(range(8))
+    monkeypatch.setattr(driver, "time", SimpleNamespace(perf_counter=lambda: next(clock)))
+    monkeypatch.setattr(graphs, "_capture", lambda *args: SimpleNamespace(replay=lambda: calls.append("launch")))
+    tensors = (torch.zeros(3),)
+    extra = (torch.ones(3),)
+
+    def direct(t):
+        calls.append("direct")
+
+    graphs.run("pre", direct, tensors)
+    assert stats.step_graph_captures == stats.step_graph_replays == stats.step_graph_setup_s == 0
+    graphs.enabled = True  # test the cache with host pointers and a stand-in graph
+    graphs.run("pre", direct, tensors, extra)
+    graphs.run("pre", direct, tensors, extra)
+    graphs.run("post", direct, tensors, extra)
+    graphs.run("pre", direct, tensors, (extra[0].clone(),))
+    graphs.clear()
+    graphs.run("post", direct, tensors, extra)
+    assert calls == ["direct", "direct", "launch", "direct", "direct", "direct"]
+    assert stats.step_graph_captures == 4 and stats.step_graph_replays == 1
+    assert stats.step_graph_setup_s == 4 and stats.replays == 0
+
+    def failed_capture(*args):
+        raise RuntimeError("failed to record")
+
+    monkeypatch.setattr(graphs, "_capture", failed_capture)
+    monkeypatch.setattr(driver, "time", SimpleNamespace(perf_counter=lambda: 42))
+    with pytest.raises(RuntimeError, match="failed to record"):
+        graphs.run("pre", direct, tensors)
+    assert stats.step_graph_captures == 4 and stats.step_graph_setup_s == 4
+
+
 def same(a, b):
     for x, y in zip(a, b):
         np.testing.assert_array_equal(x.beads, y.beads)
