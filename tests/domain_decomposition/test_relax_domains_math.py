@@ -11,13 +11,16 @@ from turbomace.relax import ExpCell, FrechetCell
 from turbomace.relax.cell import MAX_LOG_STRAIN, VOLUME_RANGE, cell_gradient, expm
 
 
+def tensor(x):
+    return torch.tensor(x, dtype=torch.float64)
+
+
 @pytest.mark.parametrize("filt", [
     ExpCell(mask=[True, False, True, True, False, True]), ExpCell(constant_volume=True),
     FrechetCell(pressure=-0.01, cell_factor=0.75), FrechetCell(cell_factor=5.0, hydrostatic_strain=True),
 ])
 def test_distributed_filter_operations_preserve_single_system_equations(filt):
     rng = np.random.default_rng(19)
-    tensor = lambda x: torch.tensor(x, dtype=torch.float64)
     counts = tensor([12.0])
     scale = float(filt.row_scale(counts)[0])
     x = filt.project(tensor(rng.normal(scale=0.1, size=(3, 3)))) * scale
@@ -149,3 +152,110 @@ def test_distributed_volume_boundary_decision_is_unchanged(boundary, direction):
     ratio = math.exp(float(torch.diagonal(got / scale).sum()))
     assert ratio == old_ratio
     assert (VOLUME_RANGE[0] <= ratio <= VOLUME_RANGE[1]) == (VOLUME_RANGE[0] <= old_ratio <= VOLUME_RANGE[1])
+
+
+@pytest.mark.parametrize("cut", [0, 1, 2])
+@pytest.mark.parametrize("scale", [None, 2.0])
+def test_packed_fire_matches_the_direct_state_and_step(monkeypatch, cut, scale):
+    """Only rank zero holds the last three rows. The other rank can have no rows at all."""
+    from turbomace.domain_decomposition.relax import _layout, _packed_fire
+    from turbomace.relax.optimizers import FIRE, Layout
+
+    monkeypatch.setenv("TM_FIRE_PACKED", "1")
+    f = torch.arange(1, 16, dtype=torch.float64).reshape(5, 3) / 5
+    live = torch.tensor([True])
+    opts = dict(dt=0.5, maxstep=0.2, n_min=1)
+    alg = FIRE(**opts)
+    lay = Layout(torch.zeros(5, dtype=torch.long), 1, torch.arange(5), 5)
+    if scale is not None:
+        lay.step_scale = f.new_tensor([1, 1, scale, scale, scale])[:, None]
+    forces = [f, f, f, -f, -f, -f]
+    ref = []
+    st = alg.new_state(5, 1, 5, f)
+    for force in forces:
+        dx = alg.step(st, lay, f, force, live)
+        ref.append((dx, st.copy()))
+
+    def run(rank, comm):
+        rows = list(range(cut)) + [2, 3, 4] if rank == 0 else list(range(cut, 2))
+        opt = FIRE(**opts)
+        opt._packed = _packed_fire(comm, f.device)
+        assert opt._packed
+        local = _layout(comm, len(rows), f.device)
+        if rank == 0 and scale is not None:
+            local.step_scale = lay.step_scale[rows]
+        state = opt.new_state(len(rows), 1, max(len(rows), 1), f)
+        reduce = comm.allreduce
+        calls = []
+
+        def record(t, op="sum"):
+            assert t.is_contiguous()
+            calls.append((op, tuple(t.shape)))
+            return reduce(t, op)
+
+        comm.allreduce = record
+        for i, (force, (move, expected)) in enumerate(zip(forces, ref)):
+            if i == 2:  # restart with the stored velocity, even when the previous move was clipped
+                state = {key: value.clone() for key, value in state.items()}
+            calls.clear()
+            dx = opt.step(state, local, f[rows], force[rows], live)
+            assert calls == [("sum", (6, 1))]
+            torch.testing.assert_close(dx, move[rows], rtol=1e-13, atol=1e-15)
+            torch.testing.assert_close(state, dict(expected, v=expected["v"][rows]), rtol=1e-13, atol=1e-15)
+
+    run_ok(2, run)
+
+
+@pytest.mark.parametrize("v0,v1,expected_calls", [
+    (-1., 2., [6, 1]),  # positive raw power, negative measured cross term
+    (-1., 1., [6, 1, 1, 1, 1]),  # zero power
+    (-1., 1. + 1e-15, [6, 1, 1, 1, 1]),  # sign sensitive to reduction order
+    (float("nan"), 1., [6, 1, 1, 1, 1]),  # the scalar path resets the velocity
+])
+def test_packed_fire_ranks_agree_on_fallback(v0, v1, expected_calls):
+    from turbomace.domain_decomposition.relax import _layout
+    from turbomace.relax.optimizers import FIRE
+
+    def run(rank, comm):
+        f = tensor([[1., 0., 0.]])
+        lay = _layout(comm, 1, f.device)
+        if rank == 0:
+            lay.step_scale = f.new_tensor([[10.]])
+        opt = FIRE(dt=0.5)
+        state = opt.new_state(1, 1, 1, f)
+        state["fresh"].fill_(False)
+        state["v"][0, 0] = (v0, v1)[rank]
+        ref = {key: val.clone() for key, val in state.items()}
+        live = torch.tensor([True])
+        want = opt.step(ref, lay, f, f, live)
+        opt._packed = True
+        calls = []
+        reduce = comm.allreduce
+
+        def record(t, op="sum"):
+            calls.append(t.numel())
+            return reduce(t, op)
+
+        comm.allreduce = record
+        got = opt.step(state, lay, f, f, live)
+        assert calls == expected_calls
+        torch.testing.assert_close(state, ref, rtol=0, atol=0)
+        torch.testing.assert_close(got, want, rtol=0, atol=0)
+
+    run_ok(2, run)
+
+
+def test_packed_fire_strain_cap_and_inactive_mask():
+    from turbomace.relax.optimizers import FIRE, Layout
+
+    opt = FIRE(dt=0.5, maxstep=0.2)
+    opt._packed = True
+    lay = Layout(torch.arange(2), 2, torch.zeros(2, dtype=torch.long), 1)
+    f = tensor([[1., 0., 0.], [1., 0., 0.]])
+    lay.step_scale = f.new_tensor([[2.], [1.]])
+    st = opt.new_state(2, 2, 1, f)
+    st["v"][1] = f[1]
+    dx = opt.step(st, lay, f, f, torch.tensor([True, False]))
+    torch.testing.assert_close(dx, f.new_tensor([[0.1, 0., 0.], [0., 0., 0.]]))
+    torch.testing.assert_close(st["v"], f.new_tensor([[0.5, 0., 0.], [1., 0., 0.]]))
+    assert st["fresh"].tolist() == [False, True]

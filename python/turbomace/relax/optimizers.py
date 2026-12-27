@@ -293,6 +293,38 @@ class Optimizer:
         """Pad or crop dense per-system state to ``max_rows`` rows (BFGS only)."""
 
 
+def _fire_moments(lay, f, v):
+    """Pack raw and measured moments in one sum. Only rank zero may have a strain scale."""
+    def products(a, b):
+        # Match the local order of sdot without communicating or holding three row products at once.
+        return tuple(lay.segments.sum((x * y).sum(-1)) for x, y in ((a, b), (a, a), (b, b)))
+
+    raw = products(f, v)
+    measured = raw if lay.step_scale is None else products(lay._measure(f), lay._measure(v))
+    table = lay._reduce_columns(torch.stack(raw + measured))
+    power, ff, vv = table[:3]
+    # A different reduction tree could flip an almost-zero power. Replay the scalar path on all
+    # ranks when the sign is sensitive or a product is nonfinite, before changing any state.
+    near = (ff > 0) & (vv > 0) & (power.abs() <= 32 * torch.finfo(f.dtype).eps * ff.sqrt() * vv.sqrt())
+    if bool((near | ~torch.isfinite(table).all(0)).any()):
+        return None
+    return table
+
+
+def _fire_cap(lay, dr, maxstep, measured, dt, x, y):
+    """Measure dt * (x v + y f) with the moments of the scaled rows. Clip only the displacement."""
+    power, ff, vv = measured
+    cross = 2 * x * y * power
+    norm = dt * (x.square() * vv + cross + y.square() * ff).sqrt()
+    # The measured power can be negative even on a mixing step. Prefer the actual rows when
+    # terms cancel, at the cap boundary or outside the useful range of the squared norm.
+    fp = torch.finfo(norm.dtype)
+    suspect = (cross < 0) | ~torch.isfinite(norm) | (norm < fp.tiny ** 0.5)
+    if bool((suspect | ((norm - maxstep).abs() <= 32 * fp.eps * maxstep)).any()):
+        return cap_norm(lay, dr, maxstep)
+    return dr * lay.rows(torch.clamp(maxstep / norm.clamp_min(1e-300), max=1.0))
+
+
 class FIRE(Optimizer):
     """FIRE (Bitzek et al. 2006; Algorithm 1 of Guenole et al. 2020): ``dt`` initial time step, ``maxstep`` largest
     step norm per system (Angstrom), ``dtmax`` largest time step, ``n_min`` (``N_min``) downhill steps, this one
@@ -301,6 +333,7 @@ class FIRE(Optimizer):
     ASE's optimisers."""
 
     mps_state = True
+    _packed = False  # selected once by the domain driver on its own copy of this optimiser
     tags = {"v": "row", "dt": "sys", "a": "sys", "n": "sys", "fresh": "sys"}
     params = ("dt", "maxstep", "dtmax", "n_min", "finc", "fdec", "astart", "fa")
 
@@ -321,12 +354,17 @@ class FIRE(Optimizer):
 
     def step(self, st, lay, x, f, live):
         v = st["v"]
-        p = lay.sdot(f, v)
+        moments = _fire_moments(lay, f, v) if self._packed else None
+        if moments is None:
+            p, ff, vv = lay.sdot(f, v), lay.sdot(f, f), lay.sdot(v, v)
+        else:
+            p, ff, vv = moments[:3]
         up = live & ~st["fresh"] & (p > 0)
         down = live & ~st["fresh"] & ~(p > 0)
-        fn = lay.sdot(f, f).sqrt().clamp_min(1e-300)
-        vn = lay.sdot(v, v).sqrt()
-        mixed = (1 - lay.rows(st["a"])) * v + lay.rows(st["a"] * vn / fn) * f
+        fn, vn = ff.sqrt().clamp_min(1e-300), vv.sqrt()
+        a = st["a"]  # mixing uses the old value, the kick uses the new time step
+        mix = a * vn / fn
+        mixed = (1 - lay.rows(a)) * v + lay.rows(mix) * f
         v = torch.where(lay.rows(up), mixed, v)
         v = torch.where(lay.rows(down), torch.zeros_like(v), v)
         # Algorithm 1, lines 9-11: N(P>0) includes this step. PreconFIRE deliberately keeps ASE's timing (it grows
@@ -340,7 +378,14 @@ class FIRE(Optimizer):
         v = torch.where(lay.rows(live), v + lay.rows(st["dt"]) * f, v)
         st["v"] = v
         st["fresh"] = st["fresh"] & ~live
-        dr = cap_norm(lay, lay.rows(st["dt"]) * v, self.maxstep)
+        dt = st["dt"]
+        dr = lay.rows(dt) * v
+        if moments is None:
+            dr = cap_norm(lay, dr, self.maxstep)
+        else:
+            xv = torch.where(up, 1 - a, (~down).to(a))
+            yf = torch.where(up, mix, 0.0) + dt * live
+            dr = _fire_cap(lay, dr, self.maxstep, moments[3:], dt, xv, yf)
         return dr * lay.rows(live)
 
 

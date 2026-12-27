@@ -16,6 +16,7 @@ single-GPU order) and the step of rank 0 is used, within the single-GPU path's d
 from __future__ import annotations
 
 import math
+import os
 import time
 from dataclasses import dataclass, field
 
@@ -56,6 +57,14 @@ class DistLayout(Layout):
 def _layout(comm, n, dev):
     return DistLayout(torch.zeros(n, dtype=torch.int64, device=dev), 1, torch.arange(n, device=dev), max(n, 1),
                       comm=comm).plan_sorted()
+
+
+def _packed_fire(comm, dev):
+    """Agree on the reduction schedule once, even if an environment setting only reached rank zero."""
+    enabled = comm.rank == 0 and os.environ.get("TM_FIRE_PACKED", "").strip() == "1"
+    flag = torch.tensor([float(enabled)], device=dev, dtype=torch.float64)
+    comm.allreduce(flag)
+    return bool(flag.item())
 
 
 def split_rows(tags, st, n):
@@ -152,6 +161,8 @@ class _DomainRelaxRun:
             )
         vol = None
         self.opt = self.optimizer.fresh()
+        if type(self.opt) is FIRE:
+            self.opt._packed = _packed_fire(self.comm, self.dev)
         stats = RelaxStats(max_atoms=self.n_total, batch_atoms=[self.n_total])
         self.live = torch.ones(1, dtype=torch.bool, device=self.dev)
         # The filter owns the cell-row scaling.

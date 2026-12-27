@@ -19,6 +19,10 @@
   all four profiled choices against CPU fp64 exact, including forces and
   stress (#970).
 
+- Try `TM_FIRE_PACKED=1` for standard distributed FIRE. It combines power,
+  mixing and strain-scaled step limits in one sum in ordinary cases and
+  falls back to direct measurements for sensitive inputs (#1247).
+
 - Add a gated HIPRTC reverse-edge backward experiment for reciprocal host
   graphs. Compare `bench.hip --conv separate` and `--conv reverse` with
   matched partitions and verified dispatch. The default keeps a separate
