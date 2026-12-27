@@ -1274,6 +1274,30 @@ energy after removing translation. Compare each run against the
 small-step reference with the same masses. The 20 meV/atom abort limit
 only catches severe failures. Set accuracy tolerances before running.
 
+Use `--assess` ([source](liquid_mts_assess.py)) to check water or aluminium
+using the [short-run limits](baselines/liquid-mts-cpu-2026-12-26.md#nve-rejection-checks).
+Give the number of independent test trajectories and the requested duration
+per trial. Use a separate directory per model, fit, cell and mass choice.
+
+```bash
+turbomace bench liquid-mts --assess bench/results/liquid --starts 2 \
+    --duration-fs 480 --output liquid-check.json
+```
+
+Use at least two distinct starts. The report requires a direct ratio-one
+reference and the same set of ratios at each start. It checks masses,
+cell, atom order, initial conditions and sampling times. New files also
+carry the source hashes, fit parameters and requested ratios so missing
+or mixed trials are detectable even when an entire ratio is absent.
+Older files can only establish the observed grid.
+
+The JSON includes the measured errors and failed criteria on every
+trial. `passing_ratios` lists only ratios passing at every start.
+An invalid direct reference prevents acceptance. The command returns
+1 if no split passes, 2 for invalid input and 0 otherwise. Test transport,
+energy drift and amortised wall time on longer independent runs before
+using the results to choose production settings.
+
 ## Independent classical umbrella windows
 
 Run `python -m bench.umbrella_md --model mp0_medium.tmace --device cuda`

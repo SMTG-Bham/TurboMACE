@@ -340,6 +340,13 @@ residual kicks against full Verlet at the same masses.
 show the cost of generating the fit, and where energy drift or
 resonance rules out longer steps. This is an experimental benchmark.
 
+For water and aluminium, evaluate the [saved NVE trials](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/README.md#screen-a-liquid-force-split)
+with `turbomace bench liquid-mts --assess`. Use independent starts and a
+direct reference for each. The check compares the kinetic temperature
+and spectra at common sample times, plus the inner position changes
+between the outer force evaluations. A short run can reject an unstable
+split. Establish long-time transport and cost separately.
+
 ## Opt-in quartic NVE
 
 Use {py:class}`turbomace.md.QuarticNVE` for an equilibrated, fixed-cell diamond crystal.
@@ -391,6 +398,13 @@ temperature are unavailable. Keep observations provisional until the run succeed
 If the fixed neighbour list loses coverage or a numerical guard trips, the call raises.
 Discard the failed segment and restart with ordinary `MD` from the last accepted state.
 Use ordinary `MD` for other cells, models, defects, mixtures, liquids or constraints.
+
+To investigate a different diamond cell size or potential from a source
+checkout, start with `python -m bench.quartic_validation --cpu-response`.
+It checks two harmonic force derivatives. The separate `--experimental`
+CUDA trial keeps the public driver's energy and displacement checks.
+See the [CPU measurements and CUDA procedure](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/diamond-response-2026-12-27.md)
+for the models, cell sizes and pass criteria.
 
 ## Restrain a collective variable on the device
 
