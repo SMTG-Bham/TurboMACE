@@ -240,3 +240,19 @@ def test_frozen_report_routing_with_cpu_engines(runner, monkeypatch, tmp_path, w
         else:
             assert mode["status"] == "passed" and mode["native_device_memory"] == {"index": 2}
             assert len(mode["full_batch"]) == 66 and len(mode["reversed_chunked"]) == 66
+
+
+def test_cpu_split_exercises_one_public_call_per_bead(runner, monkeypatch):
+    cpu = load(CHECKPOINT, radial="exact")
+    frames, single, observables, settings, *_ = runner.reference_frames(cpu)
+    calls = []
+    original = cpu.compute
+
+    def compute(atoms, **kwargs):
+        calls.append(tuple(len(a) for a in atoms))
+        return original(atoms, **kwargs)
+
+    monkeypatch.setattr(cpu, "compute", compute)
+    runner.qualify_mode(cpu, frames, single, observables, settings, "fp64", repeats=1)
+    full = tuple(map(len, frames.values()))
+    assert calls == [full, *((n,) for n in reversed(full)), full]

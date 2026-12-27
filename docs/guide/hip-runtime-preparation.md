@@ -405,7 +405,9 @@ python scripts/hip/qualify_pimd.py --model MACE-OFF23_small.tmace --device cpu -
 
 In `qualification.json` check the two `cpu_controls` entries. Each compares 24 frozen
 bead systems against CPU fp64, both packed together and in reverse order with a
-one-system batch limit. Inspect the largest absolute error per output, including
+one-system batch limit. CPU `compute` ignores `max_atoms`, so the reverse CPU
+check makes one explicit call per system. HIP uses a single call with the batch
+limit to exercise the device's own partitioning. Inspect the largest absolute error per output, including
 the corresponding signed values, index, step, bead and structure ID. Per-walker
 averages have a null bead. In each order there are 48 energy and force comparisons
 and 18 comparisons of potential, centroid force and centroid-virial kinetic energy.

@@ -106,7 +106,7 @@ def reference_frames(cpu):
     return frames, single, observables, settings, structures, results
 
 
-def measure_batch(model, frames, reference, observables, settings, *, max_atoms, precision):
+def measure_batch(model, frames, reference, observables, settings, *, split, precision):
     import numpy as np
     from turbomace import units
 
@@ -120,10 +120,19 @@ def measure_batch(model, frames, reference, observables, settings, *, max_atoms,
         row = measurement(maxima, name, actual, expected, limit)
         rows.append(dict(row, step=step, bead=bead, structure_id=settings["structure_ids"][walker]))
 
-    value = model.compute(atoms, stress=False, max_atoms=max_atoms)
+    def compute(group, limit):
+        result = model.compute(group, stress=False, max_atoms=limit)
+        if result["energy"].shape != (len(group),) or result["forces"].shape != (sum(map(len, group)), 3):
+            raise AssertionError("invalid output shape for packed bead batch")
+        return result
+
     counts = [len(at) for at in atoms]
-    if value["energy"].shape != (len(keys),) or value["forces"].shape != (sum(counts), 3):
-        raise AssertionError("invalid output shape for packed bead batch")
+    if split and not model.is_hip:
+        # CPU compute ignores max_atoms. Exercise actual one-system engine calls.
+        parts = [compute([at], None) for at in atoms]
+        value = {k: np.concatenate([part[k] for part in parts]) for k in ("energy", "forces")}
+    else:
+        value = compute(atoms, max(counts) if split else sum(counts))
     block_forces = np.split(value["forces"], np.cumsum(counts)[:-1])
     calculated = {}
     for idx, (key, n) in enumerate(zip(keys, counts)):
@@ -154,10 +163,10 @@ def qualify_mode(model, frames, reference, observables, settings, precision, rep
     atoms = list(frames.values())
     total_atoms = sum(map(len, atoms))
     full, first, packed = measure_batch(model, frames, reference, observables, settings,
-                                        max_atoms=total_atoms, precision=precision)
+                                        split=False, precision=precision)
     first = {k: first[k].copy() for k in ("energy", "forces")}
     reverse, _, split = measure_batch(model, dict(reversed(frames.items())), reference, observables, settings,
-                                      max_atoms=max(map(len, atoms)), precision=precision)
+                                      split=True, precision=precision)
     if record is not None:
         record.update(full_batch=packed, reversed_chunked=split)
     required = 2 * len(frames) + 3 * len(observables)
