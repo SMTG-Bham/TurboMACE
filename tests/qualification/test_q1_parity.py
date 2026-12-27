@@ -11,25 +11,51 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from support.process_helpers import python_env, run_python
-
-from support.helpers import (assert_spline_tables_used, gpu_spline_table, load_spline_for_accuracy,
-                     make_model, mace_oracle, sample_structures)
-from support.model_cases import VARIANTS, engine_on_oracle_graph
 from support.devices import requires_cuda, requires_metal
+from support.helpers import (assert_spline_tables_used, gpu_spline_table, load_spline_for_accuracy,
+                             make_model, mace_oracle, sample_structures)
+from support.model_cases import VARIANTS, engine_on_oracle_graph
+from support.parity import energy_force_errors, output_pair, parity_errors
+from support.process_helpers import python_env, run_python
 from turbomace import load
 from turbomace.export.mace_export import export_model
 
 
+@pytest.mark.parametrize("key", ["energy", "forces", "stress"])
+def test_qualification_rejects_broadcasting(key):
+    from support.model_cases import check
 
-def _errors(o, r):
-    n_atoms = np.bincount(o["batch"])
-    de = np.abs((o["energy"] - r["energy"]) / n_atoms).max()
-    df = np.abs(o["forces"] - r["forces"]).max()
-    ds = np.abs(o["stress"][:2] - r["stress"][:2]).max()
-    scale = (max(1.0, np.abs(o["energy"] / n_atoms).max()), max(1.0, np.abs(o["forces"]).max()),
-             max(1.0, np.abs(o["stress"][:2]).max()))
-    return (de, df, ds), scale
+    ref = dict(energy=np.ones(3), forces=np.zeros((4, 3)), stress=np.zeros((3, 3, 3)),
+               batch=np.array([0, 1, 1, 2]), n_systems=3, periodic=np.ones(3, dtype=bool))
+    assert check(ref, ref, 1e-10, 1e-10, 1e-10) == (0, 0, 0)
+    short = dict(ref, **{key: ref[key][:1]})
+    for a, b in ((ref, short), (short, ref), (short, short)):
+        with pytest.raises(AssertionError, match=key):
+            parity_errors(a, b)
+        with pytest.raises(AssertionError, match=key):
+            check(a, b, 1e-10, 1e-10, 1e-10)
+
+
+def test_qualification_uses_the_periodic_rows(variant_cases):
+    (_, oracle), = variant_cases("one_layer")
+    np.testing.assert_array_equal(oracle["periodic"], [True, True, False])
+    order = [2, 0, 1]
+    ref = dict(oracle, periodic=oracle["periodic"][order], stress=oracle["stress"][order])
+    got = dict(ref, stress=ref["stress"].copy())
+    got["stress"][0] = np.nan
+    got["stress"][2, 0, 0] += 0.125
+    assert parity_errors(ref, got)[0][2] == pytest.approx(0.125)
+
+
+def test_qualification_checks_strain_before_dividing_by_volumes(variant_cases):
+    (_, oracle), = variant_cases("one_layer")
+
+    class ShortStrain:
+        def compute_graph(self, *args, **kwargs):
+            return dict(energy=oracle["energy"], forces=oracle["forces"], dE_dstrain=np.zeros((1, 3, 3)))
+
+    with pytest.raises(AssertionError, match="dE_dstrain"):
+        engine_on_oracle_graph(ShortStrain(), oracle)
 
 
 # spline mode differs from exact mode only in the radial op: the variants whose radial code differs (basis,
@@ -48,9 +74,9 @@ def test_cpu_against_mace(name, mode, tols, qual, variant_cases):
     unit-level parity test of the CPU engine."""
     # spline mode is gated at spline_tol=1e-10
     cases = variant_cases(name, reference_forces=True)
-    for head, (prog, o) in zip(VARIANTS[name].get("heads") or [None], cases):
+    for head, (prog, o) in zip(VARIANTS[name].get("heads") or [None], cases, strict=True):
         tm = load_spline_for_accuracy(prog) if mode == "spline" else load(prog, radial="exact")
-        (de, df, ds), scale = _errors(o, engine_on_oracle_graph(tm, o))
+        (de, df, ds), scale = parity_errors(o, engine_on_oracle_graph(tm, o))
         if mode == "spline":
             assert_spline_tables_used(tm)
             if name in SPLINE_ERROR_VARIANTS:
@@ -103,7 +129,7 @@ def test_cpu_spline_at_the_default_tolerance(name, qual, variant_cases):
     """Spline tables at the default ``spline_tol=1e-7`` against mace-torch."""
     (prog, o), = variant_cases(name)
     tm = load(prog, radial="spline")
-    (de, df, ds), scale = _errors(o, engine_on_oracle_graph(tm, o))
+    (de, df, ds), scale = parity_errors(o, engine_on_oracle_graph(tm, o))
     assert_spline_tables_used(tm)
     tols = DEFAULT_TOL[name]
     qual.check("1 spline default tol", name + " energy", de, tols[0] * scale[0], "eV/atom")
@@ -121,9 +147,10 @@ def test_cpu_fp32_against_mace(name, radial, qual, variant_cases):
     variants with spline tables (V1). The tolerances scale with the outputs (2e-5 eV/atom, 2e-4 eV/A, 2e-5
     eV/A^3 times max(1, |reference|)), as for CUDA fp32; chebyshev's forces and stress come from the
     finite-difference-checked reference executor (mace-torch's Chebyshev basis has no autograd)."""
-    for head, (prog, o) in zip(VARIANTS[name].get("heads") or [None], variant_cases(name, reference_forces=True)):
+    for head, (prog, o) in zip(VARIANTS[name].get("heads") or [None],
+                               variant_cases(name, reference_forces=True), strict=True):
         tm = load(prog, precision="fp32", radial=radial)
-        (de, df, ds), scale = _errors(o, engine_on_oracle_graph(tm, o))
+        (de, df, ds), scale = parity_errors(o, engine_on_oracle_graph(tm, o))
         tag = f"{name}{'/' + str(head) if head else ''} {radial}"
         qual.check("1 cpu fp32 parity", tag + " energy", de, 2e-5 * scale[0], "eV/atom")
         qual.check("1 cpu fp32 parity", tag + " forces", df, 2e-4 * scale[1], "eV/A")
@@ -145,7 +172,8 @@ def test_cpu_is_bitwise_deterministic(qual):
 @pytest.mark.parametrize("name", list(VARIANTS))
 def test_cuda_fp64_against_cpu_and_fp32_against_mace(name, qual, variant_cases):
     kw = VARIANTS[name]
-    for head, (prog, o) in zip(kw.get("heads") or [None], variant_cases(name, reference_forces=True)):
+    for head, (prog, o) in zip(kw.get("heads") or [None],
+                               variant_cases(name, reference_forces=True), strict=True):
         cpu = load_spline_for_accuracy(prog)
         gpu = load_spline_for_accuracy(prog, device="cuda")
         with gpu_spline_table():  # the CPU reads the GPU's double table, not its packed fp64 table
@@ -158,10 +186,11 @@ def test_cuda_fp64_against_cpu_and_fp32_against_mace(name, qual, variant_cases):
             # summation order differs between the CPU modules (FMA, AVX) and CUDA; the relative
             # error is about 2e-11 for ordinary models and up to 1e-9 for models whose outputs
             # reach 1e29 (chebyshev with random weights)
-            rel = np.abs(a[k] - b[k]).max() / max(1.0, np.abs(a[k]).max())
+            base, got = output_pair(a, b, k)
+            rel = np.abs(base - got).max() / max(1.0, np.abs(base).max())
             qual.check("1 cuda fp64 vs cpu", f"{tag} {k} (relative)", rel, 1e-9)
         f32 = load(prog, device="cuda", precision="fp32", spline_tol=1e-7)
-        (de, df, ds), scale = _errors(o, engine_on_oracle_graph(f32, o))
+        (de, df, ds), scale = parity_errors(o, engine_on_oracle_graph(f32, o))
         qual.check("1 cuda fp32 vs mace", tag + " energy", de, 2e-5 * scale[0], "eV/atom")
         qual.check("1 cuda fp32 vs mace", tag + " forces", df, 2e-4 * scale[1], "eV/A")
         qual.check("1 cuda fp32 vs mace", tag + " stress", ds, 2e-5 * scale[2], "eV/A^3")
@@ -220,8 +249,9 @@ def test_jit_against_generic_kernels(precision, qual):
     jit = _run_child(precision, TM_GRAPH="0")  # TM_JIT defaults to on
     generic = _run_child(precision, TM_JIT="0", TM_GRAPH="0")
     tol = 1e-9 if precision == "fp64" else 1e-3
-    for k in jit:
-        rel = np.abs(jit[k] - generic[k]).max() / max(1.0, np.abs(jit[k]).max())
+    for k in ("energy", "forces", "virial"):
+        a, b = output_pair(jit, generic, k)
+        rel = np.abs(a - b).max() / max(1.0, np.abs(a).max())
         qual.check("1 jit vs generic", f"{precision} {k} (relative)", rel, tol)
 
 
@@ -242,12 +272,13 @@ def test_graph_replay_matches_eager_bitwise(precision, qual):
 def test_metal_fp32_against_mace(name, qual, variant_cases):
     """The fp32 contract on the Apple GPU for every architecture variant."""
     kw = VARIANTS[name]
-    for head, (prog, o) in zip(kw.get("heads") or [None], variant_cases(name, reference_forces=True)):
+    for head, (prog, o) in zip(kw.get("heads") or [None],
+                               variant_cases(name, reference_forces=True), strict=True):
         tm = load(prog, device="metal", precision="fp32", spline_tol=1e-7)
         r = engine_on_oracle_graph(tm, o)
         assert_spline_tables_used(tm)
         tag = f"{name}{'/' + str(head) if head else ''}"
-        (de, df, ds), scale = _errors(o, r)
+        (de, df, ds), scale = parity_errors(o, r)
         qual.check("1 metal fp32 vs mace", tag + " energy", de, 2e-5 * scale[0], "eV/atom")
         qual.check("1 metal fp32 vs mace", tag + " forces", df, 2e-4 * scale[1], "eV/A")
         qual.check("1 metal fp32 vs mace", tag + " stress", ds, 2e-5 * scale[2], "eV/A^3")
@@ -293,9 +324,9 @@ def test_spline_on_a_foundation_model(qual, foundation_checkpoint):
     tm = load(program, radial="spline", spline_tol=1e-7)
     r = engine_on_oracle_graph(tm, o)
     assert_spline_tables_used(tm)
-    n = len(at)
-    qual.check(name, "spline energy", abs(o["energy"][0] - r["energy"][0]) / n, 1e-8, "eV/atom")
-    qual.check(name, "spline forces", np.abs(o["forces"] - r["forces"]).max(), 2e-6, "eV/A")
+    (de, df), _ = energy_force_errors(o, r)
+    qual.check(name, "spline energy", de, 1e-8, "eV/atom")
+    qual.check(name, "spline forces", df, 2e-6, "eV/A")
 
 
 @pytest.mark.slow
@@ -319,14 +350,15 @@ def test_cuda_on_a_foundation_model(qual, foundation_checkpoint):
     b = engine_on_oracle_graph(gpu, o)
     assert_spline_tables_used(cpu)
     assert_spline_tables_used(gpu)
-    n = len(at)
-    qual.check(name, "cuda fp64 spline energy", abs(o["energy"][0] - b["energy"][0]) / n, 1e-8, "eV/atom")
-    qual.check(name, "cuda fp64 spline forces", np.abs(o["forces"] - b["forces"]).max(), 2e-6, "eV/A")
+    (de, df), _ = energy_force_errors(o, b)
+    qual.check(name, "cuda fp64 spline energy", de, 1e-8, "eV/atom")
+    qual.check(name, "cuda fp64 spline forces", df, 2e-6, "eV/A")
     for k in ("energy", "forces", "stress"):
-        rel = np.abs(a[k] - b[k]).max() / max(1.0, np.abs(a[k]).max())
+        base, got = output_pair(a, b, k)
+        rel = np.abs(base - got).max() / max(1.0, np.abs(base).max())
         qual.check(name, f"cuda fp64 vs cpu {k} (relative)", rel, 1e-9)
     f32 = load(program, device="cuda", precision="fp32", spline_tol=1e-7)
-    (de, df, ds), scale = _errors(o, engine_on_oracle_graph(f32, o))
+    (de, df, ds), scale = parity_errors(o, engine_on_oracle_graph(f32, o))
     qual.check(name, "cuda fp32 energy", de, 2e-5 * scale[0], "eV/atom")
     qual.check(name, "cuda fp32 forces", df, 2e-4 * scale[1], "eV/A")
     qual.check(name, "cuda fp32 stress", ds, 2e-5 * scale[2], "eV/A^3")
@@ -348,7 +380,7 @@ def test_metal_on_a_foundation_model(qual, foundation_checkpoint):
     tm = load(program, device="metal", precision="fp32")
     r = engine_on_oracle_graph(tm, o)
     assert_spline_tables_used(tm)
-    (de, df, ds), scale = _errors(o, r)
+    (de, df, ds), scale = parity_errors(o, r)
     qual.check(name, "metal fp32 energy", de, 2e-5 * scale[0], "eV/atom")
     qual.check(name, "metal fp32 forces", df, 2e-4 * scale[1], "eV/A")
     qual.check(name, "metal fp32 stress", ds, 2e-5 * scale[2], "eV/A^3")
@@ -421,16 +453,12 @@ def test_foundation_model_bond_scan(qual, foundation_checkpoint, foundation_bond
         # above the fixed bounds that the other checkpoints meet. So fp32 must stay within 3x the CPU
         # engine's own fp32 error on this scan, or within the fixed bound when that is larger.
         floor = load(program, device="cpu", radial=radial, precision="fp32").compute(atoms, stress=False)
-        floor_de = np.abs(floor["energy"] - source["energy"]).max() / len(atoms[0])
-        floor_df = np.abs(floor["forces"] - source["forces"]).max()
-        # the floor itself must meet the fp32 contract (scaled as in test_metal_on_a_foundation_model), so a CPU
-        # fp32 regression fails here instead of widening the bound
-        e_scale = max(1.0, float(np.abs(source["energy"]).max()) / len(atoms[0]))
-        f_scale = max(1.0, float(np.abs(source["forces"]).max()))
+        (floor_de, floor_df), (e_scale, f_scale) = energy_force_errors(source, floor)
+        # The floor itself must meet the fp32 contract so a CPU regression fails instead of widening the bound.
         qual.check(item, "cpu spline fp32 energy per atom (floor)", floor_de, 2e-5 * e_scale, "eV/atom")
         qual.check(item, "cpu spline fp32 forces (floor)", floor_df, 2e-4 * f_scale, "eV/A")
         de, df = max(de, 3 * floor_de), max(df, 3 * floor_df)
-    qual.check(item, label + " energy per atom", np.abs(out["energy"] - source["energy"]).max() / len(atoms[0]),
-               de, "eV/atom")
-    qual.check(item, label + " forces", np.abs(out["forces"] - source["forces"]).max(), df, "eV/A")
+    (energy, force), _ = energy_force_errors(source, out)
+    qual.check(item, label + " energy per atom", energy, de, "eV/atom")
+    qual.check(item, label + " forces", force, df, "eV/A")
     _record_scan(qual, item, label, radii, left, right, out)

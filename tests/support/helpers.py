@@ -186,6 +186,7 @@ def mace_oracle(model, atoms_list, head=None, features=None):
         "batch": batch["batch"].numpy(),
         "positions": batch["positions"].detach().numpy(),
         "n_systems": len(atoms_list),
+        "periodic": np.array([a.pbc.all() for a in atoms_list]),
         "features": {k: np.asarray(v[: len(atoms_list)]) for k, v in (features or {}).items()},
     }
 

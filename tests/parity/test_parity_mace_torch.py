@@ -4,7 +4,7 @@ with it: the CUDA engine at the default spline tolerance, batched against one sy
 Each test evaluates the same structures with mace-torch (float64) and with TurboMACE and checks energy per atom,
 forces, stress and per-atom energies. The batched path is also compared with the engine's one-system path, so a path
 error cannot hide behind the spline error that both share. The measured errors, the tolerances and where each error
-comes from are tabulated in ``docs/workflow/accuracy.md``. The engine's execution paths (tiles, checkpointing, graph
+comes from are tabulated in ``docs/accuracy.md``. The engine's execution paths (tiles, checkpointing, graph
 builds, kernel switches) are compared with its default path in ``tests/backends/cuda``; parity of every architecture
 variant is ``tests/qualification/test_q1_parity.py``.
 
@@ -29,6 +29,7 @@ import pytest
 pytest.importorskip("mace", reason="needs mace-torch (the reference)")
 
 from support.devices import skip_unless_cuda  # noqa: E402
+from support.parity import output_pair  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 LOG = Path(os.environ.get("TM_PARITY_LOG", ROOT / "build" / "parity" / "errors.jsonl"))
@@ -38,7 +39,7 @@ OMAT = os.environ.get("TM_OMAT_MODEL", "")
 
 # Tolerances on error / max(1, largest reference magnitude), i.e. absolute for outputs of order one:
 # E in eV/atom, F in eV/A, S (stress) in eV/A^3, NE (per-atom energy) in eV. Each is 3-5 times the largest
-# error measured on an A100 over the models of that test (docs/workflow/accuracy.md explains every one).
+# error measured on an A100 over the models of that test (docs/accuracy.md explains every one).
 # "key|model" overrides a key for one model: the randomised synthetic Att model has outputs of order 1e5 eV
 # and cancellations that amplify float rounding about tenfold.
 # "path/..." tolerances compare a path with the same engine's default path, relative to the largest magnitude.
@@ -90,21 +91,20 @@ def _errors(ref, got):
     n, per = ref["n_atoms"], ref["periodic"]
     out = {}
 
-    def put(q, err, scale):
+    def put(q, key, shape, *, select=None, divisor=1.):
+        a, b = output_pair(ref, got, key, shape, select)
+        err = np.abs((a - b) / divisor).max()
+        scale = np.abs(a / divisor).max()
         out[q] = float(err)
         out[q + "_rel"] = float(err / max(scale, 1e-300))
         out[q + "_chk"] = float(err / max(scale, 1.0))
 
-    e_got = np.atleast_1d(np.asarray(got["energy"], dtype=np.float64))
-    put("E", (np.abs(e_got - ref["energy"]) / n).max(), np.abs(ref["energy"] / n).max())
-    if "forces" in got:
-        put("F", np.abs(np.asarray(got["forces"]) - ref["forces"]).max(), np.abs(ref["forces"]).max())
-    if "stress" in got and per.any():
-        s_got = np.asarray(got["stress"]).reshape(-1, 3, 3)
-        put("S", np.abs(s_got[per] - ref["stress"][per]).max(), np.abs(ref["stress"][per]).max())
-    if "node_energy" in got:
-        put("NE", np.abs(np.asarray(got["node_energy"]) - ref["node_energy"]).max(),
-            np.abs(ref["node_energy"]).max())
+    atoms = int(n.sum())
+    put("E", "energy", (len(n),), divisor=n)
+    put("F", "forces", (atoms, 3))
+    if per.any():
+        put("S", "stress", (len(n), 3, 3), select=per)
+    put("NE", "node_energy", (atoms,))
     return out
 
 
@@ -138,15 +138,49 @@ def check_path(feature, precision, model, base, got):
     rel = T(f"path/{precision}", model)
     err = {}
     for k in ("energy", "forces", "stress", "node_energy"):
-        if k in base and k in got:
-            a, b = np.asarray(base[k], dtype=np.float64), np.asarray(got[k], dtype=np.float64)
-            err[k] = float(np.abs(a - b).max() / max(np.abs(a).max(), 1e-300))
+        a, b = output_pair(base, got, k)
+        err[k] = float(np.abs(a - b).max() / max(np.abs(a).max(), 1e-300))
     _record(feature, precision, model, "default path", err, rel)
     if MEASURE:
         return err
     bad = {k: v for k, v in err.items() if not v <= rel}
     assert not bad, f"{feature} {precision} {model}: differs from the default path {bad} (tol {rel})"
     return err
+
+
+@pytest.mark.parametrize("key", ["energy", "forces", "stress", "node_energy"])
+@pytest.mark.parametrize("fault", ["missing", "short", "nonfinite"])
+def test_parity_requires_complete_batches(tmp_path, monkeypatch, key, fault):
+    # Equal systems make the missing row invisible to broadcast subtraction.
+    monkeypatch.setitem(globals(), "LOG", tmp_path / "errors.jsonl")
+    base = dict(energy=np.ones(2), forces=np.zeros((2, 3)), stress=np.zeros((2, 3, 3)), node_energy=np.ones(2))
+    ref = dict(base, n_atoms=np.array([1, 1]), periodic=np.ones(2, dtype=bool))
+    got = {k: a.copy() for k, a in base.items()}
+    if fault == "missing":
+        del got[key]
+    elif fault == "short":
+        got[key] = got[key][:1]
+    else:
+        got[key][1] = np.nan
+    with pytest.raises(AssertionError, match=key):
+        check_mace("test", "fp64", "fixture", ref, got, REAL_TOL["fp64"])
+    for a, b in ((base, got), (got, base)):
+        with pytest.raises(AssertionError, match=key):
+            check_path("test", "fp64", "fixture", a, b)
+    assert not LOG.exists()
+
+
+def test_parity_compares_stress_only_on_periodic_systems():
+    base = dict(energy=np.ones(2), forces=np.zeros((3, 3)), stress=np.zeros((2, 3, 3)), node_energy=np.ones(3))
+    ref = dict(base, n_atoms=np.array([2, 1]), periodic=np.array([True, False]))
+    got = {k: a.copy() for k, a in base.items()}
+    got["stress"][1] = np.nan
+    got["stress"][0, 1, 1] = 1.e-4
+    assert _errors(ref, got)["S"] == 1.e-4
+    for a in (ref, got):
+        a["forces"] = a["forces"][:1]
+    with pytest.raises(AssertionError, match="forces"):
+        _errors(ref, got)
 
 
 # ---------------------------------------------------------------------------------------------- fixtures
@@ -287,7 +321,7 @@ if OMAT and os.path.exists(OMAT):
 
 @pytest.fixture(scope="module")
 def real():
-    """``get(name)``: (program, structures, mace reference) for a real checkpoint."""
+    """Cache the reference on the device selected by each trained-model comparison."""
     from functools import cache
 
     import torch
@@ -295,18 +329,18 @@ def real():
     from turbomace.export.mace_export import export_model
 
     @cache
-    def get(name):
+    def get(name, device):
         path = OMAT if name.startswith("MACE-OMAT") else os.path.join(OFF_DIR, f"{name}.model")
         model = torch.load(path, map_location="cpu", weights_only=False).double().eval()
         if name.startswith("MACE-OMAT"):
             atoms = _omat_structures()
         else:
             atoms = [water_box(), organic_molecules(True), organic_molecules(False)]
-        dev = "cuda" if torch.cuda.is_available() else "cpu"
-        ref = mace_reference(model, atoms, device=dev)
+        ref = mace_reference(model, atoms, device=device)
         prog = export_model(model.to("cpu"))
         del model
-        torch.cuda.empty_cache()
+        if device == "cuda":
+            torch.cuda.empty_cache()
         return prog, atoms, ref
 
     return get
@@ -352,9 +386,9 @@ def _real_tol(label, name):
 
 
 @pytest.mark.slow
-@pytest.mark.cuda
 @pytest.mark.skipif(not REAL, reason="set TM_MACE_OFF_DIR and/or TM_OMAT_MODEL to the mace-torch checkpoints")
-@pytest.mark.parametrize("label", list(REAL_PATHS))
+@pytest.mark.parametrize("label", [pytest.param(label, marks=pytest.mark.cuda) if path[0] == "cuda" else label
+                                   for label, path in REAL_PATHS.items()])
 @pytest.mark.parametrize("name", REAL or ["none"])
 def test_real_models(real, name, label):
     """MACE-OFF23 (water box, periodic organics, a molecular cluster: H C N O S F P Cl) and MACE-OMAT-0 medium
@@ -365,7 +399,7 @@ def test_real_models(real, name, label):
     device, precision, radial = REAL_PATHS[label]
     if device == "cuda":
         _need_cuda()
-    prog, atoms, ref = real(name)
+    prog, atoms, ref = real(name, device)
     tm = load(prog, device=device, precision=precision, radial=radial)
     got = _run(tm, atoms)
     if radial == "spline":
