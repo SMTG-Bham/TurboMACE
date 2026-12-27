@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from bench.lammps_md import check_pair_style, mpi_grid
+from bench.lammps_md import check_pair_style, mpi_grids
 from support.hip_drivers import CHECKPOINT
 from support.lammps_helpers import BAR, lammps_structure, lammps_variant, run_lammps
 
@@ -23,7 +23,7 @@ pair_style turbomace {CHECKPOINT} {options}
 pair_coeff * * H
 run 0
 """, run, check=False)
-    mpi_grid(output, ranks)
+    mpi_grids(output, ranks)
     return code, output
 
 
@@ -73,7 +73,6 @@ dump d all custom 9 frame.* id type x y z fx fy fz c_per
 dump_modify d sort id format float %.16g
 run 9
 """, run)
-    mpi_grid(output, ranks)
     builds = [line for line in output.splitlines() if "Neighbor list builds" in line]
     assert builds and int(builds[-1].split("=")[1].split()[0]) >= 2
     ref = load(CHECKPOINT, device="cpu", precision=precision)

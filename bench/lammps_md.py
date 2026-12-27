@@ -48,20 +48,24 @@ GRID = re.compile(r"(\d+) by (\d+) by (\d+) MPI processor grid")
 USAGE = re.compile(r"(\d+) MPI tasks x (\d+|no) OpenMP threads")
 
 
-def mpi_grid(output, ranks):
-    """A single read_data or create_box reports the actual MPI decomposition."""
-    grids = GRID.findall(output)
-    if len(grids) != 1:
-        raise ValueError("expected one LAMMPS MPI processor grid")
-    grid = tuple(map(int, grids[0]))
-    if min(grid) < 1 or math.prod(grid) != ranks:
-        raise ValueError(f"LAMMPS MPI processor grid {grid} disagrees with the requested {ranks} ranks")
-    return grid
+def mpi_grids(output, ranks):
+    """Validate every grid. Some parity tests change the box after reading the input."""
+    grids = [tuple(map(int, dims)) for dims in GRID.findall(output)]
+    if not grids or len(grids) != output.count("MPI processor grid"):
+        raise ValueError("missing or malformed LAMMPS MPI processor grid")
+    for grid in grids:
+        if min(grid) < 1 or math.prod(grid) != ranks:
+            raise ValueError(f"LAMMPS MPI processor grid {grid} disagrees with the requested {ranks} ranks")
+    return grids
 
 
 def loop_summary(output, ranks, warmup, steps, atoms):
     """Check the structure and both runs before computing rates from the second run."""
-    grid = mpi_grid(output, ranks)
+    grids = mpi_grids(output, ranks)
+    if len(grids) != 1:
+        raise ValueError("expected one LAMMPS MPI processor grid")
+    if steps <= 0 or warmup < 0 or atoms <= 0:
+        raise ValueError("expected positive steps and atoms and nonnegative warmup")
     loops = [LOOP.search(line) for line in output.splitlines() if "Loop time of" in line]
     if len(loops) != 2 or not all(loops):
         raise ValueError("expected two complete LAMMPS loop records")
@@ -84,14 +88,17 @@ def loop_summary(output, ranks, warmup, steps, atoms):
     # LAMMPS counts MPI ranks x its own OpenMP threads. A build without
     # OpenMP can still load a threaded TurboMACE plugin.
     threads = procs // ranks
-    for tasks, omp in USAGE.findall(output):
+    usage = USAGE.findall(output)
+    if len(usage) != output.count("MPI tasks x") or len(usage) not in (0, 2):
+        raise ValueError("incomplete MPI task and thread reports")
+    for tasks, omp in usage:
         if int(tasks) != ranks or (1 if omp == "no" else int(omp)) != threads:
             raise ValueError("LAMMPS MPI tasks or OpenMP threads disagree with the loop records")
     rate = atoms * steps / times[1]
     ms = 1e3 * times[1] / steps
     if not (0 < rate < math.inf and 0 < ms < math.inf):
         raise ValueError("invalid LAMMPS rate")
-    return {"mpi_grid": grid, "lammps_procs": procs, "lammps_threads": threads, "atoms": atoms, "steps": steps,
+    return {"mpi_grid": grids[0], "lammps_procs": procs, "lammps_threads": threads, "atoms": atoms, "steps": steps,
             "loop_s": times[1], "atom_steps_per_s": rate, "ms_per_step": ms, "warmup_loop_s": times[0]}
 
 

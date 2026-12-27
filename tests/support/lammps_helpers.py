@@ -90,7 +90,10 @@ def run_lammps(case, n, script, run_cmd, stderr=False, check=True):
                          text=True, timeout=900, env=env)
     if not check:
         return run.returncode, run.stdout + run.stderr
+    from bench.lammps_md import mpi_grids
+
     assert run.returncode == 0, (run.stdout + run.stderr)[-3000:]
+    mpi_grids(run.stdout, n)
     return (run.stdout, run.stderr) if stderr else run.stdout
 
 

@@ -94,6 +94,8 @@ def test_observed_layout(threads, warmup):
     ("MPI processor grid", "", "MPI"),
     ("MPI processor grid", "MPI processor grid\n1 by 1 by 2 MPI processor grid", "MPI"),
     ("2 MPI tasks x 2", "1 MPI tasks x 4", "MPI"),
+    ("2 MPI tasks x 2", "2 MPI tasks x ?", "MPI"),
+    ("2 MPI tasks x 2", "removed", "MPI"),
     ("2 OpenMP threads", "4 OpenMP threads", "threads"),
     ("1 steps", "2 steps", "steps"),
     ("3 steps", "0 steps", "steps"),
@@ -187,3 +189,17 @@ def test_cuda_exchange_path_must_match(variant):
         bench.check_pair_style(report, variant, "fp64")
     with pytest.raises(ValueError, match="pair style"):
         bench.check_pair_style(report.replace(prefix + wrong + " MPI", "KOKKOS gpu/aware"), variant, "fp64")
+
+
+@pytest.mark.parametrize("n", [1, 2])
+def test_reference_launches_check_all_grids(tmp_path, monkeypatch, n):
+    from support import lammps_helpers as lmp
+
+    line = "1 by 2 by 1 MPI processor grid\n"
+    run = SimpleNamespace(returncode=0, stdout=example() + line, stderr="")
+    monkeypatch.setattr(lmp.subprocess, "run", lambda *args, **kw: run)
+    if n == 2:
+        assert lmp.run_lammps(tmp_path, n, "run 0", "lmp") == run.stdout
+        run.stdout += "1 by 1 by 1 MPI processor grid\n"
+    with pytest.raises(ValueError, match="MPI processor grid"):
+        lmp.run_lammps(tmp_path, n, "run 0", "lmp")
