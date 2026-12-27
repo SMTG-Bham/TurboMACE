@@ -27,6 +27,7 @@ selected modes, much slower than the engine.
 from __future__ import annotations
 
 import math
+import os
 from typing import Optional
 
 import numpy as np
@@ -67,7 +68,7 @@ class BlochHessian:
 
     Parameters
     ----------
-    program : Program, TurboMACE or str
+    program : Program, TurboMACE, str or os.PathLike
         A program (or a loaded model's, or a ``.tmace`` path) with local message passing only: no long-range,
         field, joint-embedding or multi-head inputs.
     atoms : ase.Atoms
@@ -92,6 +93,8 @@ class BlochHessian:
     radial MLP. The forward pass is shared by every q-point and every product.
     """
 
+    @torch.inference_mode(False)
+    @torch.enable_grad()
     def __init__(self, program, atoms, qpoints, *, dtype=torch.float64, device=None, method="copies", batch_size=4):
         from ._validation import count
         from .neighbors import build_graph
@@ -101,7 +104,7 @@ class BlochHessian:
         self.method = method
         self.batch_size = count("batch_size", batch_size)
         if not isinstance(program, Program):
-            program = Program.load(program) if isinstance(program, str) else program.program
+            program = Program.load(os.fspath(program)) if isinstance(program, (str, os.PathLike)) else program.program
         from .embedding import program_heads
 
         if program_heads(program):
@@ -159,15 +162,16 @@ class BlochHessian:
         self._gradient, = torch.autograd.grad(energy, self._positions, create_graph=True)
         self.energy = float(energy.detach()) / copies  # the cell's energy (eV)
 
+    @torch.inference_mode(False)
     def matvec(self, vectors) -> np.ndarray:
         """``Phi(q) v`` for every q-point: ``vectors`` ``(3n,)`` or ``(3n, k)`` (complex), one set for all q-points or
-        ``(nq, 3n[, k])`` per q-point (a 2-D array is read per q-point when ``nq`` equals ``3n``). Returns ``(nq, 3n,
+        ``(nq, 3n[, k])`` per q-point (a square ``(3n, 3n)`` array is read per q-point if ``nq == 3n``). Returns ``(nq, 3n,
         k)`` complex in eV/Angstrom^2 (``k`` = 1 for a vector)."""
         v = np.asarray(vectors)
         nq, m = len(self.qpoints), 3 * self.n_atoms
         if v.ndim == 1 and v.shape == (m,):
             v = v[None, :, None]
-        elif v.ndim == 2 and v.shape[0] == m and nq != m:
+        elif v.ndim == 2 and v.shape[0] == m and v.shape != (nq, m):
             v = v[None]
         elif v.ndim == 2:
             v = v[..., None]

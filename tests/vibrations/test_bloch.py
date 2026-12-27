@@ -285,3 +285,33 @@ def test_image_choice_changes_only_the_basis_phase(method):
     phase = np.repeat(np.exp(2j*np.pi * (q @ translations.T)), 3, axis=1)
     np.testing.assert_allclose(new, phase[:, :, None] * old * phase[:, None, :].conj(), atol=1.e-11)
     assert np.abs(new[1].imag).max() < 1.e-12
+
+
+
+@pytest.mark.parametrize("method", ["copies", "tangent"])
+def test_shared_rectangular_directions_when_wave_and_coordinate_counts_match(method):
+    a = Atoms("C", positions=[[0., 0., 0.]], cell=[2.6, 2.8, 3.2], pbc=True)
+    q = [[.12, 0., 0.], [.1, .22, -.3], [0., .25, .31]]
+    hessian = BlochHessian(variant_export("residual"), a, q, method=method)
+    phi = hessian.matrices()
+    for k in (1, 2, 5):
+        directions = np.arange(3*k).reshape(3, k) + .25j
+        np.testing.assert_allclose(hessian.matvec(directions), phi @ directions, atol=1.e-11)
+    # An actual square input keeps the existing per-q convention.
+    np.testing.assert_allclose(hessian.matvec(np.eye(3)), phi @ np.eye(3)[:, :, None], atol=1.e-11)
+
+
+@pytest.mark.parametrize("method", ["copies", "tangent"])
+def test_derivatives_inside_inference_and_no_grad(tmp_path, method):
+    program = variant_export("residual")
+    path = tmp_path / "local.tmace"
+    program.save(str(path))
+    v = np.arange(9) + .25j
+    args = (triclinic(), [[.5, .25, .125]])
+    expected = BlochHessian(program, *args, method=method).matvec(v)
+    for mode in (torch.no_grad, torch.inference_mode):
+        with mode():
+            hessian = BlochHessian(path, *args, method=method)
+            np.testing.assert_allclose(hessian.matvec(v), expected, atol=1.e-11)
+            assert not torch.is_grad_enabled()
+        np.testing.assert_allclose(hessian.matvec(v), expected, atol=1.e-11)
