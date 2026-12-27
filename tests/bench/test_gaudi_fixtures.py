@@ -53,7 +53,8 @@ def test_default_fixtures_are_self_contained(tmp_path, monkeypatch, alloy_progra
                 np.add.at(forces, z["receiver"], -grad)
                 np.testing.assert_allclose(forces, z["ref/cpu_fp64_exact/forces"], rtol=0, atol=1.e-9)
                 for i, cell in enumerate(z["cells"]):
-                    if z["pbcs"][i].all():
+                    # These models report virial / volume even for the molecule in a box.
+                    if abs(np.linalg.det(cell)) > 1.e-10:
                         mask = z["system"][z["sender"]] == i
                         strain = z["val/vec"][mask].T @ grad[mask]
                         stress = .5 * (strain + strain.T) / abs(np.linalg.det(cell))
