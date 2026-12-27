@@ -210,6 +210,9 @@
 
 - `pimd.coarse_graining.conditional_paths` samples paths at a fixed centroid or bead to measure mean-force noise on molecules (#534).
 
+- Compare exact and OneShift gradients in held-out rMD17 fits, with
+  matched seeds, rates and update budgets (#806, #1073). Add a paired
+  force-only CUDA replay benchmark and a CPU check of its input sizes.
 - Allow `GraphedStep` and `GraphedSteps` to record both passes of `OneShift`, sharing the scale and outlier count across shapes (#1073).
 
 - Batch complex Bloch Hessian products on one primitive-cell force graph with `method="tangent"`. The three-copy reference now uses one product per complex direction (#783).
