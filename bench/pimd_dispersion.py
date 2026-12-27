@@ -69,11 +69,11 @@ def time_pimd(model, atoms, beads, steps, warmup, repeat, device):
     walls = []
     for _ in range(repeat):
         if device.startswith("cuda"):
-            torch.cuda.synchronize()
+            torch.cuda.synchronize(device)
         t0 = time.perf_counter()
         res = pimd(atoms, model, steps=steps, **kw)
         if device.startswith("cuda"):
-            torch.cuda.synchronize()
+            torch.cuda.synchronize(device)
         walls.append(time.perf_counter() - t0)
         if res.failed:
             raise RuntimeError("a walker failed: the timing is not of a complete run")
@@ -101,7 +101,7 @@ def main(argv=None):
     import turbomace as tm
 
     meta = {"model": args.model, "device": args.device, "beads": args.beads, "steps": args.steps,
-            "repeat": args.repeat, "gpu": torch.cuda.get_device_name() if args.device.startswith("cuda") else None,
+            "repeat": args.repeat, "gpu": torch.cuda.get_device_name(args.device) if args.device.startswith("cuda") else None,
             "turbomace": tm.__version__, "torch": torch.__version__,
             "dispersion": "PBE parameters, default cutoffs; D3 without ATM, D4 with ATM (the defaults)",
             "disp_skin": args.disp_skin}
