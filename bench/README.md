@@ -257,6 +257,10 @@ vesin. Default absolute tolerances:
 | fp64 spline | 1e-6 | 1e-5 | 1e-6 |
 | fp32 | 2e-5 | 2e-4 | 2e-5 |
 
+For large cases with `"validate": "repeat"`, the worker requires both
+finite outputs and an identical repeat. This checks repeatability only.
+Use the full oracle on a smaller case to establish accuracy.
+
 An accuracy failure makes the case an error even when timing completed. Case statuses are `success`, `skipped`,
 `error` and `timeout`; use `--require-all` for a baseline, since otherwise a successful run can contain skips. Each
 case runs in a fresh process with thread limits set before numerical libraries load, and the report is saved after
@@ -287,6 +291,12 @@ and rerun noisy cases: the threshold is a policy, not a significance test. On a 
 `scripts/cluster/merged_gate.slurm` (stage `bench`) runs `bench/configs/cuda.json` on the candidate and on `BASE`
 (default `origin/main`) with one harness, then compares.
 
+The comparison checks that the sample count and median match the report.
+Where the worker recorded elapsed nanoseconds, it also checks each sample
+against the clock reading divided by the iteration count. A missing sample,
+stale median or changed warm-up count makes the comparison `incomparable`.
+Use the same harness to regenerate both reports after correcting the cause.
+
 To benchmark a trusted model of your own, pass `--model /absolute/path/to/model.model` (or a `.tmace`). PyTorch
 checkpoint loading can execute code, so only load files you trust, and choose fixtures with elements the model
 supports.
@@ -312,6 +322,22 @@ accuracy oracle and profile run in round 1 only. It sets `TM_BENCH_ENGINE_ROOT` 
 build are recorded) so one harness measures both builds, and `TM_BENCH_VALIDATE=repeat` for later rounds. Output in `OUT`: `base.json` and `cand.json` (suite reports with
 every round's median), `compare.json`, `table.txt`/`table.md`, `gate.json` (verdict and flagged cases), `runs.jsonl`
 and `environment.txt`. The exit status is 0 only when every case passes.
+
+Within each build the gate checks every worker against round 1. Keep the
+fixture, exported program, workload size, thread settings and both CPU
+modules fixed. The base module and the one selected for the instruction
+set can each change **between** builds. A failed repeat or a change within
+one build produces a case error. See `error` in `base.json` or `cand.json`
+for the round and cause.
+
+`timing.round_samples_seconds` retains the samples of every round. The
+comparison recomputes each round median and checks the median of those
+medians. `timing.samples_seconds` still describes one round, the lower
+middle round by elapsed time for an even number of rounds. For older
+reports with only the round medians, the comparison checks the reported
+overall median against them. Regenerate old reports if any round might
+have used a different model or binary. The stored median alone cannot
+establish which binary ran each round.
 
 | Config | Cases |
 |---|---|
@@ -685,6 +711,36 @@ must be divisible by every requested interval. The report includes
 paired walker differences in the two energy estimates and each RDF bin.
 Use `--molecules` for smaller workflow checks.
 
+For a paired OBABO comparison, use the same water model on an idle
+device. Measure a large periodic box and many independent small ones
+in separate processes. Both examples use 6,144 bead atoms.
+
+```bash
+turbomace bench pimd --schedule --model water.tmace --device cuda --molecules 64 --walkers 1 --beads 32 --output large-box.json
+turbomace bench pimd --schedule --model water.tmace --device cuda --molecules 1 --walkers 64 --beads 32 --output many-boxes.json
+```
+
+Each round (`--rounds`) runs all six orders of the three schedules after
+warm-up. The schedules use bead coordinates, persistent modes and
+persistent modes with joined local PILE steps. Compare `median_ms_per_step`,
+the median absolute deviation, bead-atom steps/s and the changes in each
+block. For `joined_vs_modes`, for example, each change is the joined
+time divided by the modes time minus one. A negative value means that
+the joined update ran faster. If the sign varies between blocks, repeat
+on an idle device. The timings include initialisation and graph recording. Each
+arm has a separate synchronised profile. Check `stage_ms_per_step.propagation`
+and the half-step capture and replay counts. Repeat with `TM_PIMD_GRAPH=0`
+for a direct control or `--log-interval 1` to observe every step. Keep
+`TM_PROFILE` off. Torch allocation peaks are per run, the engine reports
+its retained workspaces, and peak RSS covers the process.
+
+All runs start with the same seed. The report checks each walker, final
+states and log cadence and records the differences between repeats.
+Investigate changed fingerprints before interpreting the times. Only
+the first two schedules share noise. The joined updates use a different
+sequence with the same distribution. These short timings and repeated
+seeds cannot establish convergence of a physical observable.
+
 For equal work across batches, compare `--beads 32 --walkers 1 --molecules 64`
 with `--beads 32 --walkers 64 --molecules 1`. The latter uses independent
 small periodic boxes. Repeat each first with `--mode-state`, then with both
@@ -718,8 +774,11 @@ The report includes model and structure hashes, device order, the scheduled
 work for each device and each repeat's elapsed time. The first single-device
 run serves as a check for the other single-device runs. All pooled runs are
 compared with the fastest single-device run. The case shows the worst pooled
-errors in final beads, sampled potential and centroid-virial kinetic energy,
-and the relative difference of each walker's mean kinetic energy. Check the
+errors in final bead positions and momenta, sampled potential and centroid-virial
+kinetic energy, and the relative difference of each walker's mean kinetic energy.
+`max_bead_momentum_error` uses the units of `PIMDResult.bead_momenta`.
+Each repeat must contain every walker, a complete final state and the requested
+log rows, including the last step when it falls between samples. Check the
 exchange counts and per-repeat errors before interpreting the best times.
 Efficiency and GPU-hours charge all requested devices, including idle ones.
 The first device reuses its model after releasing the single-device workspace.
@@ -779,8 +838,13 @@ turbomace bench pimd-ipi --model "$TM_PIMD_MODEL" --precision fp32 \
   reported separately. Use a device monitor for total GPU memory.
 * `precision.projected_gpu_hours` extrapolates production at the measured
   variance and sampling efficiency, adding setup and discard once. The
-  timing and statistics come from the same run. The starting boxes and
-  short examples above are throughput controls. Use equilibrated runs
+  timing and statistics come from the same run. For native timings, the
+  zero-based `selected_repeat` points to that entry in `walls_s` and
+  `precision_by_repeat`. These timing repeats reuse noise streams.
+  Only regular samples enter the estimate. With 17 steps and interval 3,
+  native PIMD must also log step 17, but both estimates use steps 3 through
+  15 after discarding step zero. The starting boxes and short examples
+  above are throughput controls. Use equilibrated runs
   and check convergence before budgeting a production estimate.
 
 **Polar models.** `bench.polar` times a MACE-POLAR checkpoint against mace-torch through ASE on NaCl cells and water
@@ -1507,7 +1571,10 @@ to time blocks on mixed-size structures, including the cost of choosing a
 direction. Repeat with `--seed-block 1` for the scalar baseline. On CUDA
 add `--capture` to record derivatives separately for each batch. The JSON
 report includes pilot estimates, recording times and the largest differences
-in force and stress derivatives.
+in force and stress derivatives. Each timed repeat is compared with the first
+weight sweep. `samples` keeps the timings, memory, direction counts and
+pilots from every repeat. The CUDA peak in each summary is the maximum
+over all timed repeats on the requested device.
 
 `turbomace bench readout-stability MODEL.tmace DATA_DIR` takes `readout-ridge`'s fits away from their data: the
 penalty sweep, the fitted correction on test frames stretched ×1.5 and ×2, and Langevin NVT at 500 and 1000 K (bonds
@@ -1520,6 +1587,29 @@ checked with hysteresis) and NVE for the base model, the selected fit and two st
 learning curve, the time to come within 10% of the final validation score, and against `ridge_path` on the same rows
 in memory: the bytes kept, the solve times and the largest difference between the fits. See the
 [19 December baseline](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/readout-stream-2026-12-19-b200.md).
+
+For the memory measurement use `--stream-only`. It folds the training,
+validation and test designs in blocks of at most `--block` frames and
+releases each block before extracting the next. It omits the dense
+control. The NPZ loader still reads the source arrays. Keep the ordinary
+run for parity checks, then measure each candidate in a fresh process.
+
+```bash
+turbomace bench readout-stream MODEL.tmace DATA_DIR --molecules ethanol --device cuda \
+    --stream-only --orientation coordinates --seed-block 4 --target-score "$TARGET" --json coordinates.json
+```
+
+Choose `TARGET` once per molecule using a reference validation score.
+It is the sum of the squared energy RMSE in eV per structure and the
+squared force RMSE in eV/Å per component. Repeat with `--orientation weights`,
+`auto` or `timed`, keeping the split, dtype, block size and target fixed.
+Use `--capture` to include graph recording on CUDA. `time_to_target` is
+null when the threshold is never reached. `seconds` counts training
+extraction, folding and penalty selection. `wall_s` also includes held-out
+preparation, input reads during fitting and test scoring. Both exclude model
+loading, split validation and the optional dense comparison. The block
+byte counts cover only φ and its force Jacobian. The RSS peak covers the
+whole process and the Torch peak covers the selected CUDA allocator.
 
 ## Training steps on changing structures
 
@@ -1579,6 +1669,28 @@ and the change in the heat capacity. `--strategies` adds `coloring=True`, alone 
 truncated supports (`hops3` and `hops2`, #1060). Those group the atoms of one large cell: pass it with
 `--structure FILE --supercells 1`.
 
+For one isolated, field-free molecule without constraints, use
+`--molecule FILE --nfree 4 --delta 0.003 --radial exact`. This runs
+`Vibrations` and compares the Hessians and the signed internal energies
+after projecting out the mass-weighted translations and rotations.
+The default molecular stencil is two-point. Four-point stencils support
+`all` and `symmetry`. Open-boundary PolarMACE cannot use this projection
+because its energy can depend on the orientation (#386).
+
+Compare `--symprec 1e-5` and `--symprec 1e-8` on rounded inputs. In a
+four-point CPU check with MACE-MP-0b2 small on ASE 3.30.0 ammonia, the
+largest internal energy difference from full batching fell from 0.035
+to 3 × 10⁻¹² meV in fp64 at 0.003 Å. With fp32 at 0.01 Å it fell from
+0.167 to 0.00024 meV. Both checks used exact radial weights. Tightening
+the tolerance raised the count from 17 to 33 out of 49 evaluations,
+including equilibrium. A smaller count alone cannot predict wall time.
+
+The warm-up uses symmetry if requested, otherwise the first strategy.
+A failed warm-up or repeat stops the comparison immediately. Each force
+constant check runs after its timer stops. Spectra use the final result
+of each strategy. The JSON includes all timed samples, the model hash and
+the input file hash for user-supplied geometries.
+
 The JSON gives heat capacity changes at 30, 100 and 300 K relative to the
 first strategy. Undefined ratios are `null`. The benchmark counts changes
 between stable and unstable frequencies at the same sorted mode index,
@@ -1597,6 +1709,30 @@ band path of diamond Si and cubic SrTiO3, then runs `Phonons` with N × N × N s
 the time, the Bloch path's peak memory, and the largest difference in phonon energy along the path and at
 q-points each supercell contains. See the [15 December baseline](baselines/phonon-bloch-2026-12-15.md). `--structures srtio3-triclinic` takes SrTiO3 without symmetry and `--mesh M` a Γ-centred
 mesh instead of the path. See the [16 December low-symmetry baseline](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/phonon-bloch-triclinic-2026-12-16-b200.md).
+
+Use `--probes-only --supercells 2 3 4 --commensurate --delta 0.005 --json result.json` to compare seven
+rational points with `CommensuratePhonons` and ordinary supercells. `--commensurate` also accepts `--mesh M`.
+`--coloring` asks `Phonons` to group displacements with disjoint force supports. Check `colored_columns` for
+actual use. `--symmetry` reduces displacements in both methods. `--max-atoms` sets the target number of atoms
+per force submission. `--max-batch` limits the number of structures in a `Phonons` batch.
+
+Each method uses exact radial fp64. Timings exclude loading the model and include the extra probes.
+The Bloch path warms up at one point before timing. Its peak is the selected PyTorch allocator on CUDA
+or the process high-water RSS on CPU, in MiB. The CUDA peak excludes the engine's own allocations.
+`displacement_seconds` includes force calls and real-space processing. `band_seconds` covers the band evaluation.
+The error analysis runs outside those times.
+
+For each N the historical `commensurate_error_mev` covers only Γ, (1/N, 0, 0) and (1/N, 1/N, 1/N).
+For the optional direct calculation it covers the union of the probes. `path_error_mev` covers the path,
+mesh or, with `--probes-only`, the union of the probes. In a `phonons` row, `worst.commensurate` and
+`worst.interpolated` split those samples by whether N times each component is integral to within 1e-10.
+Empty groups are null. `worst.above_5_mev` keeps bands with absolute Bloch energy above 5 meV.
+Indices and sorted band numbers start at zero. `difference_mev` is the measured signed energy minus Bloch.
+
+At Γ check `gamma_check.translation_weight` for the worst probe band. It is the squared projection of the
+mass-weighted eigenvector onto rigid translations and can depend on basis choice at exact degeneracy.
+`triangle_difference_mev` compares the two triangles over all Γ bands. See the
+[displacement sweep](baselines/phonon-gamma-2026-12-27.md) for an example.
 
 ## Muon on the channel matrices
 

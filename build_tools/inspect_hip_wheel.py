@@ -87,11 +87,16 @@ def inspect_images(data, targets, llvm_bin):
     return records
 
 
-def dependencies(dynamic, gpu):
+def dependencies(dynamic, gpu, *, system_libraries=False):
     """Direct dependencies and highest required version in each standard host ABI family."""
     needed = sorted(re.findall(r"\(NEEDED\)\s+Shared library: \[([^\]]+)\]", dynamic))
     if not needed:
         raise ValueError("missing shared-library dependency list")
+    paths = [line.strip() for line in dynamic.splitlines() if "(RPATH)" in line or "(RUNPATH)" in line]
+    if system_libraries and paths:
+        raise ValueError(f"embedded runtime search path: {paths}")
+    if system_libraries and any("/" in name for name in needed):
+        raise ValueError(f"expected bare dependency names: {needed}")
     if gpu:
         for lib in ("libamdhip64.so.", "libhipblas.so."):
             if not any(name.startswith(lib) for name in needed):
@@ -107,10 +112,13 @@ def dependencies(dynamic, gpu):
     for family, version in re.findall(r"Name: (GLIBC|GLIBCXX|CXXABI|GOMP|OMP)_([0-9.]+)\b", dynamic):
         values = tuple(map(int, version.split(".")))
         versions[family] = max(values, versions.get(family, ()))
-    return dict(needed=needed, required_versions={k: ".".join(map(str, v)) for k, v in sorted(versions.items())})
+    result = dict(needed=needed, required_versions={k: ".".join(map(str, v)) for k, v in sorted(versions.items())})
+    if paths:
+        result["runtime_paths"] = paths
+    return result
 
 
-def inspect(wheel, targets, llvm_bin):
+def inspect(wheel, targets, llvm_bin, *, system_libraries=False):
     libraries = {}
     with zipfile.ZipFile(wheel) as archive:
         for pattern, gpu in ((r"_core\.[^/]+\.so", False), (r"_hip\.[^/]+\.so", True),
@@ -122,7 +130,7 @@ def inspect(wheel, targets, llvm_bin):
             data = archive.read(name)
             try:
                 dynamic = llvm(llvm_bin / "llvm-readelf", data, "-SW", "-d", "-V", "-").decode()
-                entry = dependencies(dynamic, gpu)
+                entry = dependencies(dynamic, gpu, system_libraries=system_libraries)
                 entry["sha256"] = hashlib.sha256(data).hexdigest()
                 if gpu:
                     section = llvm(llvm_bin / "llvm-objcopy", data, "--dump-section", ".hip_fatbin=-", "-", os.devnull)
@@ -131,13 +139,15 @@ def inspect(wheel, targets, llvm_bin):
                 raise ValueError(f"{name}: {error}") from error
             libraries[name] = entry
     return dict(wheel=wheel.name, sha256=hashlib.sha256(wheel.read_bytes()).hexdigest(),
-                targets=sorted(targets), libraries=libraries)
+                targets=sorted(targets), libraries=libraries, system_libraries_checked=system_libraries)
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path)
     parser.add_argument("--targets", nargs="+", required=True)
+    parser.add_argument("--system-libraries", action="store_true",
+                        help="require bare dependency names and no embedded runtime search paths")
     parser.add_argument("--output", type=Path, required=True, help="new JSON report")
     args = parser.parse_args(argv)
     concrete = all(re.fullmatch("gfx[0-9][0-9a-f]+", a) for a in args.targets)
@@ -147,7 +157,7 @@ def main(argv=None):
         parser.error("choose a new output file")
     tools = Path(os.environ.get("ROCM_PATH", "/opt/rocm")) / "llvm/bin"
     try:
-        report = inspect(args.wheel, args.targets, tools)
+        report = inspect(args.wheel, args.targets, tools, system_libraries=args.system_libraries)
     except (ValueError, OSError, zipfile.BadZipFile) as error:
         parser.error(str(error))
     with args.output.open("x") as stream:

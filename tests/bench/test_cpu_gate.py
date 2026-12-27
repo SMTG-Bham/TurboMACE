@@ -81,7 +81,65 @@ def test_two_rounds_are_not_enough_for_the_noise_rule():
     cand = report(CASE, [1.2, 1.2, 1.2])
     for r in (base, cand):
         del r["results"][0]["timing"]["round_medians_seconds"]
+        del r["results"][0]["timing"]["round_samples_seconds"]
     assert suite.compare_reports(base, cand)["status"] == "fail"
+
+
+@pytest.mark.parametrize("strict", [True, False])
+@pytest.mark.parametrize("change", [
+    "stale", "nonpositive", "nonfinite", "bool", "lost_round", "lost_sample", "changed_sample",
+    "case_count", "report_count", "missing_medians", "unequal_groups",
+])
+def test_compare_rejects_inconsistent_round_times(strict, change):
+    a, b = report(CASE, [1.] * 3), report(CASE, [1.04, 1.05, 1.06])
+    row = b["results"][0]
+    timing = row["timing"]
+    if change == "stale":
+        timing["median_seconds"] = 1.  # a regression would appear to pass
+    elif change in ("nonpositive", "nonfinite", "bool"):
+        timing["round_medians_seconds"][0] = {"nonpositive": 0., "nonfinite": float("inf"), "bool": True}[change]
+    elif change == "lost_round":
+        timing["round_medians_seconds"].pop()
+    elif change == "lost_sample":
+        row["case"] = a["results"][0]["case"] = {**CASE, "samples": 3}
+        timing["round_samples_seconds"][1].pop()
+    elif change == "changed_sample":
+        timing["round_samples_seconds"][2] = [1.] * 3
+    elif change == "case_count":
+        row["rounds"] = 4
+    elif change == "report_count":
+        b["rounds"] = 4
+    elif change == "missing_medians":
+        del timing["round_medians_seconds"]
+    else:
+        timing["round_samples_seconds"].append([1.06] * 3)
+    for base, cand in ((a, b), (b, a)):
+        assert suite.compare_reports(base, cand, strict=strict)["status"] == "incomparable"
+
+
+def test_gate_keeps_all_samples_and_the_lower_middle_round_for_an_even_count():
+    rows = [worker_row(m) for m in (1.2, .9, 1.3, 1.0)]
+    combined = cpu_gate.aggregate_rounds(rows)
+    t = combined["timing"]
+    assert t["median_seconds"] == 1.1 and t["samples_seconds"] == [1.] * 3
+    assert t["round_samples_seconds"] == [[m] * 3 for m in (1.2, .9, 1.3, 1.0)]
+    assert "round 4" in t["samples_note"]
+    rows[-1]["timing"]["samples_seconds"][0] = -1.
+    assert t["round_samples_seconds"][-1] == [1.] * 3
+    assert cpu_gate.aggregate_rounds(rows)["status"] == "error"
+
+
+def test_older_reports_with_round_medians_still_use_the_noise_rule():
+    a, b = report(CASE, [1., 1.05, 1.10]), report(CASE, [1.02, 1.09, 1.12])
+    for item in (a, b):
+        del item["results"][0]["timing"]["round_samples_seconds"]
+    assert suite.compare_reports(a, b)["status"] == "inconclusive"
+
+
+def test_driver_detects_an_incomplete_set_of_rounds(tmp_path):
+    builds = {"base": {suite.case_id(CASE): [worker_row(1.)] * 2}}
+    result = cpu_gate.build_report("base", tmp_path, "one", [CASE], builds, 3, "start")
+    assert result["status"] == "fail" and "expected 3 rounds" in result["results"][0]["error"]
 
 
 def test_uncontrolled_environment_is_reported_and_can_make_a_case_incomparable():
@@ -154,6 +212,85 @@ def test_aggregate_uses_the_median_round_and_keeps_the_first_rounds_accuracy():
     assert out["accuracy"]["oracle"] == "full"
     assert out["timing"]["round_spread_fraction"] == pytest.approx(0.6)
     assert "stdout_tail" not in out
+
+
+@pytest.mark.parametrize("field", [
+    "fixture_sha256", "program_sha256", "model_source", "cpu_extension_sha256", "extension_sha256",
+    "cpu_isa", "engine_threads", "atoms", "systems", "edges_at_cutoff",
+])
+@pytest.mark.parametrize("round_index", [0, 2])
+def test_gate_preserves_the_identity_of_every_worker(field, round_index):
+    rows = [worker_row(t) for t in (1., 1.001, 1.002)]
+    # The middle round supplies the timing. Neither the validated round
+    # nor the last one can use a different input or CPU kernel.
+    changed = rows[round_index]
+    if field in changed:
+        changed[field] += 1
+    elif field in changed["provenance"]:
+        changed["provenance"][field] = {"v": 2} if field == "model_source" else "other"
+    else:
+        runtime = changed["provenance"]["runtime"]
+        runtime[field] = {"cpu_isa": "v4", "engine_threads": 8}.get(field, "other")
+
+    out = cpu_gate.aggregate_rounds(rows)
+    assert out["status"] == "error" and "round" in out["error"]
+    base = report(CASE, [1.] * 3)
+    candidate = report(CASE, [1.] * 3)
+    candidate["results"][0].update(out)
+    assert suite.compare_reports(base, candidate, require_controlled=True)["status"] == "incomparable"
+
+
+@pytest.mark.parametrize("change", ["accuracy", "repeat", "missing", "median", "missing_module"])
+def test_gate_rejects_invalid_rounds_with_success_status(change):
+    rows = [worker_row(t) for t in (1., 1.001, 1.002)]
+    later = rows[-1]
+    if change == "accuracy":
+        later["accuracy"]["passed"] = False
+    elif change == "repeat":
+        later["accuracy"]["repeat_bitwise_equal"] = False
+    elif change == "missing":
+        del later["accuracy"]
+    elif change == "median":
+        later["timing"]["median_seconds"] = float("nan")
+    else:
+        del later["provenance"]["runtime"]["cpu_extension_sha256"]
+    out = cpu_gate.aggregate_rounds(rows)
+    assert out["status"] == "error" and "round 3" in out["error"]
+    json.dumps(out, allow_nan=False)
+
+
+def test_gate_accepts_different_core_numbers_and_retains_full_validation():
+    rows = [worker_row(t) for t in (1., 1.001, 1.002)]
+    for index, row in enumerate(rows):
+        row["provenance"]["runtime"]["cpu_affinity"] = list(range(index, index + 16))
+        row["accuracy"]["oracle"] = "full" if not index else "repeat"
+        row["accuracy"]["repeat_bitwise_equal"] = True
+    out = cpu_gate.aggregate_rounds(rows)
+    assert out["status"] == "success" and out["accuracy"] == rows[0]["accuracy"]
+    assert out["timing"]["median_seconds"] == 1.001
+    assert verdict([1.] * 3, [1.] * 3)["status"] == "pass"
+    assert suite.compare_reports(report(CASE, [1.] * 3, sha="original"),
+                                 report(CASE, [1.] * 3, sha="optimized"))["status"] == "pass"
+
+
+@pytest.mark.parametrize("field", ["extension_sha256", "cpu_extension_sha256"])
+def test_same_build_requires_the_active_binary_in_each_case(field):
+    base, other = report(CASE, [1.] * 3), report(CASE, [1.] * 3)
+    # Replacing only the dispatch target can keep the base module identical.
+    other["results"][0]["provenance"]["runtime"][field] = "changed"
+    comparison = suite.compare_reports(base, other)
+    assert comparison["status"] == "pass"
+    assert not cpu_gate.summarise(comparison, base, other, .03)["same_build"]
+
+
+def test_changed_round_is_an_error_in_the_report(tmp_path):
+    rows = [worker_row(t) for t in (1., 1.001, 1.002)]
+    rows[0]["provenance"]["fixture_sha256"] = "validated-on-another-fixture"
+    builds = {"cand": {suite.case_id(CASE): rows}}
+    result = cpu_gate.build_report("cand", tmp_path, "one", [CASE], builds, 3, "start")
+    failed, = result["results"]
+    assert result["status"] == "fail" and failed["status"] == "error"
+    assert "fixture" in failed["error"] and "timing" not in failed
 
 
 def test_aggregate_keeps_the_first_rounds_profile():
@@ -268,7 +405,7 @@ def test_perovskite_fixture_needs_sr_ti_o():
 
 def fake_gate(monkeypatch, tmp_path, slowdown, rounds=3, same_binary=True):
     """Run cpu_gate.main with a worker that returns synthetic timings: the candidate is `slowdown` times the base."""
-    config = {"schema_version": 1, "name": "fake", "defaults": {"device": "cpu", "threads": 2},
+    config = {"schema_version": 1, "name": "fake", "defaults": {"device": "cpu", "threads": 2, "samples": 3},
               "cases": [{"name": "one"}, {"name": "two", "precision": "fp32"}]}
     path = tmp_path / "fake.json"
     path.write_text(json.dumps(config))

@@ -62,7 +62,7 @@ def water_cost(model_path, correction_path, molecules, beads, steps, device="cpu
 
     def sync():
         if device.startswith("cuda"):
-            torch.cuda.synchronize()
+            torch.cuda.synchronize(device)
 
     baseline = load(model_path, device=device, precision=precision)
     corrected = SumModel(baseline, load(correction_path, device=device, precision=precision))

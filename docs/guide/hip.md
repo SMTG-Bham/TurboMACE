@@ -278,6 +278,40 @@ The reports name the NumPy archives and give hashes of the files and
 individual arrays. The output directory also contains exported models.
 Check their licences before sharing any files.
 
+### Move oracle preparation off the GPU node
+
+Run the CPU command above with `--diagnostics` first. On the trusted host
+record the SHA256 of the finished `cpu-control.json` as `CPU_REPORT_SHA256`.
+Keep this value and the independently checked `CHECKPOINT_SHA256` separate
+from the files you transfer. Copy the report directory with its `.tmace`
+and `.npz` files to the allocation. Use a separate output directory.
+
+```bash
+python scripts/hip/qualify_foundation.py \
+    --cpu-reference "$CONTROL_DIR/cpu-control.json" \
+    --cpu-reference-sha256 "$CPU_REPORT_SHA256" \
+    --checkpoint-sha256 "$CHECKPOINT_SHA256" \
+    --device hip:0 --diagnostics --extra-spline-tol 1e-8 \
+    --extra-spline-tol 1e-10 --spline-mem-budget-mib 6144 \
+    --output build/foundation-hip
+```
+
+The worker needs the normal HIP installation and ASE. It uses the exported
+program and saved MACE predictions without loading the pickle or importing
+mace-torch. Use the same `--profile` and `--isolated-elements` choice on both
+hosts. The latter needs a CPU report with `isolated_oracle` arrays for each
+head. Older reports without them still work for the standard geometries.
+Keep the files private if the model licence requires it.
+
+The reader checks the control and checkpoint digests, head and species lists,
+geometry, program bytes and saved array manifests. It uses the recorded
+coordinates to avoid small differences in the QR rotations between hosts.
+Every engine comparison, repeat and derivative test runs again. A completed
+CPU report can include failed accuracy checks. The new report retains its
+status under `cpu_reference` and scores the new engine independently. Use
+`--cpu-control` in place of `--device hip:0` to check the transfer on another
+CPU host. Always start from the original direct control.
+
 ### Replay a saved graph on CPU
 
 To separate a host precision issue from a device difference, replay the

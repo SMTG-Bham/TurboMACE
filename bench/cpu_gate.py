@@ -39,6 +39,34 @@ def _median_row_index(medians):
     return sorted(range(len(medians)), key=lambda i: medians[i])[(len(medians) - 1) // 2]
 
 
+def _binary(row):
+    """Identify both the base module and the module selected by the CPU dispatcher."""
+    runtime = row.get("provenance", {}).get("runtime", {})
+    return runtime.get("extension_sha256"), runtime.get("cpu_extension_sha256")
+
+
+def _round_problem(first, row):
+    if not suite._validated(row):
+        return "accuracy validation missing or failed"
+    if row["accuracy"].get("repeat_bitwise_equal", True) is not True:
+        return "bitwise repeat failed"
+    if problem := suite._timing_problem({}, row):
+        return problem
+    if problem := suite._provenance_problem(row):
+        return problem
+    if not all(isinstance(digest, str) and digest for digest in _binary(row)):
+        return "missing CPU binary identity"
+    # The suite allows the extension to change between builds. Each build
+    # must use its own round 1 binaries for the whole comparison.
+    if _binary(first) != _binary(row):
+        return "CPU binary changed since round 1"
+    if any(row.get(k) != first.get(k) for k in ("atoms", "systems", "edges_at_cutoff")):
+        return "workload size changed since round 1"
+    if suite._comparable_provenance(row) != suite._comparable_provenance(first):
+        return "model, fixture or runtime settings changed since round 1"
+    return None
+
+
 def aggregate_rounds(rows):
     """One bench.suite result row from the worker rows of the successive rounds of one case and build.
 
@@ -49,8 +77,12 @@ def aggregate_rounds(rows):
     for row in rows:
         if row.get("status") != "success":
             return {key: value for key, value in row.items() if key not in ("stdout_tail", "stderr_tail") or row.get("error")}
+    for number, row in enumerate(rows, 1):
+        if problem := _round_problem(rows[0], row):
+            return {"status": "error", "error": f"round {number}: {problem}"}
     medians = [row["timing"]["median_seconds"] for row in rows]
-    out = deepcopy(rows[_median_row_index(medians)])
+    selected = _median_row_index(medians)
+    out = deepcopy(rows[selected])
     out["accuracy"] = deepcopy(rows[0]["accuracy"])
     if "profile" in rows[0]:  # only round 1 runs the profile pass
         out["profile"] = deepcopy(rows[0]["profile"])
@@ -58,10 +90,11 @@ def aggregate_rounds(rows):
     median = statistics.median(medians)
     timing.pop("sample_elapsed_ns", None)
     timing.update(median_seconds=median, round_medians_seconds=medians,
+                  round_samples_seconds=[list(row["timing"]["samples_seconds"]) for row in rows],
                   mad_seconds=statistics.median(abs(v - median) for v in medians),
                   min_seconds=min(medians), round_spread_fraction=(max(medians) - min(medians)) / median,
                   atoms_per_second=out["atoms"] / median, systems_per_second=out["systems"] / median,
-                  samples_note="samples_seconds are those of the round whose median is the reported median")
+                  samples_note=f"samples_seconds are from round {selected + 1} (lower middle round for even counts)")
     out["rounds"] = len(rows)
     checks = [row["environment_check"] for row in rows if row.get("environment_check")]
     if checks:
@@ -128,7 +161,14 @@ def build_report(label, root, config_name, cases, per_case_rows, rounds, started
     results = []
     for case in cases:
         identity = suite.case_id(case)
-        row = {"case_id": identity, "case": case, **aggregate_rounds(per_case_rows[label][identity])}
+        workers = per_case_rows[label][identity]
+        if len(workers) != rounds:
+            result = {"status": "error", "error": f"expected {rounds} rounds, received {len(workers)}"}
+        else:
+            result = aggregate_rounds([{**worker, "case": case} for worker in workers])
+        row = {"case_id": identity, "case": case, **result}
+        if row["status"] == "success" and (problem := suite._timing_problem({"rounds": rounds}, row)):
+            row = {"case_id": identity, "case": case, "status": "error", "error": problem}
         results.append(row)
     statuses = [row["status"] for row in results]
     failed = any(s in {"error", "timeout"} for s in statuses) or "success" not in statuses
@@ -189,9 +229,11 @@ def format_table(rows, markdown=False):
 
 def summarise(comparison, base, cand, threshold):
     """gate.json: the verdict, the cases that cannot be gated on, and whether the two builds are the same binary."""
-    def hashes(report):
-        return sorted({row.get("provenance", {}).get("runtime", {}).get("extension_sha256") for row in report["results"]} - {None})
-    same_build = hashes(base) == hashes(cand) and bool(hashes(base))
+    def binaries(report):
+        return {row["case_id"]: _binary(row) for row in report["results"]}
+
+    modules = binaries(base)
+    same_build = bool(modules) and modules == binaries(cand) and all(all(pair) for pair in modules.values())
     spread = set(comparison.get("noisy_cases", []))
     # the same binary twice must agree within the threshold: a case that does not is too noisy to gate on. Between
     # different builds the evidence for that is the spread of the rounds.

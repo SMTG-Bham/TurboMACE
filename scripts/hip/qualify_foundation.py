@@ -5,6 +5,7 @@ Checkpoint loading executes Python pickle data: supply only a checkpoint you tru
 with an independently verified SHA256. No model is downloaded and no check skips.
 Run from the repository's Python environment inside an AMD GPU allocation.
 Use --cpu-control for a separate host comparison that cannot qualify HIP.
+Use --cpu-reference to reuse a trusted control's program and numerical oracles.
 """
 from __future__ import annotations
 
@@ -62,7 +63,7 @@ def checkpoint_record(path, expected):
     return dict(path=str(path), sha256=actual, bytes=path.stat().st_size)
 
 
-def preflight(device):
+def preflight(device, *, needs_mace=True):
     match = re.fullmatch(r"hip(?::([0-9]+))?", device)
     if not match:
         raise ValueError("qualification requires device hip or hip:<index>")
@@ -72,12 +73,17 @@ def preflight(device):
     index = int(match[1] or 0)
     if index >= hip.device_count():
         raise RuntimeError(f"AMD GPU {index} is unavailable; run inside a GPU allocation")
-    for module in ("torch", "mace.modules", "mace.data", "mace.tools", "e3nn", "ase"):
+    modules = ("torch", "ase")
+    if needs_mace:
+        modules += ("mace.modules", "mace.data", "mace.tools", "e3nn")
+    for module in modules:
         importlib.import_module(module)
     return hip, index
 
 
 def provenance(hip, index):
+    from turbomace import _isa
+
     files = {}
     for directory in ("cpp", "python/turbomace", "build_tools", "scripts/hip"):
         for path in sorted((ROOT / directory).rglob("*")):
@@ -96,6 +102,7 @@ def provenance(hip, index):
         if name.startswith("turbomace.") and filename and Path(filename).suffix in {".so", ".pyd", ".dylib"}:
             extensions[name] = dict(path=filename, sha256=sha256(filename))
     environment = {
+        "cpu_isa": _isa.name, "cpu_compile_features": getattr(_isa.cpu, "cpu_compile_features", None),
         "python": sys.version, "executable": sys.executable, "platform": platform.platform(),
         "packages": sorted((dist.metadata["Name"], dist.version) for dist in importlib.metadata.distributions()
                            if dist.metadata["Name"]),
@@ -104,9 +111,7 @@ def provenance(hip, index):
             "ROCR_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES", "TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"}},
     }
     if hip is None:
-        from turbomace import _isa
-
-        environment.update(device="cpu", cpu_isa=_isa.name)
+        environment["device"] = "cpu"
     else:
         environment.update(hip_build=hip.build_info(), hip_runtime=hip.runtime_version(), device=hip.device_info(index))
     return dict(source={"sha256": json_hash(files), "files": files}, git=git, extensions=extensions,
@@ -468,6 +473,15 @@ def fixed_graph_controls(tm, cases, references, directory, stem, backend):
     return rows
 
 
+def float_control_row(name, atoms, reference, values, directory, stem):
+    if set(values) != set(reference) or any(value.shape != reference[k].shape or value.dtype.kind != "f"
+                                            for k, value in values.items()):
+        raise ValueError(f"invalid fp32 diagnostic layout for {name}")
+    actual = {k: v[0] if k in ("energy", "stress") else v for k, v in values.items()}
+    errors = absolute_errors(reference, actual, len(atoms), bool(atoms.pbc.all()), "MACE fp32")
+    return dict(name=name, errors=errors, outputs=save_arrays(directory, f"{stem}-{name}", values))
+
+
 def float_oracle_control(model, cases, head, references, directory, stem):
     """Compare the public MACE fp32 forward API with the unchanged fp64 acceptance oracle."""
     from copy import deepcopy
@@ -480,15 +494,113 @@ def float_oracle_control(model, cases, head, references, directory, stem):
         diagnostic = deepcopy(model).float().eval()
         for name, atoms in cases:
             values = oracle(diagnostic, atoms, head)
-            actual = {k: v[0] if k in ("energy", "stress") else v for k, v in values.items()}
-            errors = absolute_errors(references[name], actual, len(atoms), bool(atoms.pbc.all()), "MACE fp32")
-            rows.append(dict(name=name, errors=errors, outputs=save_arrays(directory, f"{stem}-{name}", values)))
+            rows.append(float_control_row(name, atoms, references[name], values, directory, stem))
     finally:
         torch.set_default_dtype(dtype)
     return rows
 
 
-def run(args, report, report_path):
+def reference_report(path, expected, checkpoint_sha256):
+    """Bind this run to one independently trusted, completed CPU control."""
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != expected.lower():
+        raise ValueError("CPU reference SHA256 mismatch")
+    source = json.loads(data)
+    if (source.get("schema_version") != 1 or source.get("backend") != "CPU"
+            or source.get("purpose") != "cpu_control" or source.get("device") != "cpu"
+            or source.get("diagnostics") is not True or "cpu_reference" in source
+            or source.get("status") not in ("passed", "failed") or not source.get("finished")
+            or "error" in source or source.get("units") != UNITS):
+        raise ValueError("expected a completed, direct --cpu-control --diagnostics report")
+    if (not re.fullmatch(r"[0-9a-fA-F]{64}", checkpoint_sha256)
+            or source["checkpoint"]["sha256"] != checkpoint_sha256.lower()):
+        raise ValueError("CPU reference checkpoint SHA256 mismatch")
+    coverage = source["coverage"]
+    heads = coverage["heads"]
+    if not heads or heads != [p["head"] for p in source["programs"]] or len(set(heads)) != len(heads):
+        raise ValueError("CPU reference has missing or ambiguous heads")
+    if any("diagnostic_error" in p or not p.get("mace_fp32") or not p.get("oracle") for p in source["programs"]):
+        raise ValueError("incomplete CPU oracle diagnostics")
+    return source
+
+
+def reference_cases(cases, rows):
+    """Use the exact saved coordinates even across small BLAS differences in QR."""
+    import numpy as np
+    from ase import Atoms
+
+    result = []
+    for (name, expected), row in zip(cases, rows, strict=True):
+        if set(row["geometry"]) != {"numbers", "positions", "cell", "pbc"}:
+            raise ValueError(f"unexpected CPU geometry fields for {name}")
+        atoms = Atoms(**row["geometry"])
+        if (geometry_record(name, atoms) != row or not np.array_equal(atoms.numbers, expected.numbers)
+                or not np.array_equal(atoms.pbc, expected.pbc)
+                or not np.allclose(atoms.cell.array, expected.cell.array, atol=1e-12, rtol=0.)
+                or not np.allclose(atoms.positions, expected.positions, atol=1e-12, rtol=0.)):
+            raise ValueError(f"CPU reference geometry mismatch for {name}")
+        result.append((name, atoms))
+    return result
+
+
+def reference_oracle(directory, record, n, periodic, *, count=None):
+    """Check each float64 reference layout before starting the native evaluations."""
+    import numpy as np
+
+    expected = {"energy": (1,), "node_energy": (n,), "forces": (n, 3)}
+    if periodic:
+        expected["stress"] = (1, 3, 3)
+    if count is not None:
+        expected = {k: (count,) + shape for k, shape in expected.items()}
+    arrays = load_arrays(directory, record)
+    if (set(arrays) != set(expected)
+            or any(a.dtype != np.float64 or a.shape != expected[k] for k, a in arrays.items())):
+        raise ValueError("expected complete float64 oracle arrays with the original shapes")
+    return arrays
+
+
+def reference_head(directory, record, dest, coverage, cases, isolated):
+    """Keep a local copy of the verified export alongside the new device results."""
+    import shutil
+    from turbomace import Program
+
+    source = directory / dest.name
+    if source.is_symlink() or not source.is_file():
+        raise ValueError(f"expected a local CPU reference program {dest.name}")
+    shutil.copyfile(source, dest)
+    if sha256(dest) != record["sha256"]:
+        raise ValueError(f"CPU reference program SHA256 mismatch for {dest.name}")
+    program = Program.load(str(dest))
+    meta = program.meta
+    if (meta != record["meta"] or meta["head"] != record["head"] or meta["heads"] != coverage["heads"]
+            or meta["atomic_numbers"] != coverage["model_elements"]):
+        raise ValueError(f"CPU reference program metadata mismatch for {dest.name}")
+    if set(record["oracle"]) != {name for name, _ in cases}:
+        raise ValueError("CPU reference oracle cases differ from the qualification suite")
+    references = {name: reference_oracle(directory, record["oracle"][name], len(a), bool(a.pbc.all()))
+                  for name, a in cases}
+    isolated_ref = {}
+    if isolated:
+        if "isolated_oracle" not in record:
+            raise ValueError("repeat the CPU control to save the isolated oracle arrays")
+        arrays = reference_oracle(directory, record["isolated_oracle"], 1, False, count=len(isolated))
+        isolated_ref = {z: {k: value[i] for k, value in arrays.items()} for i, (z, _) in enumerate(isolated)}
+    return program, references, isolated_ref
+
+
+def reference_float_control(directory, rows, cases, references, output, stem):
+    """Recompute the fp32 MACE diagnostics from the saved forward outputs."""
+    result = []
+    for (name, atoms), row in zip(cases, rows, strict=True):
+        values = load_arrays(directory, row["outputs"])
+        observed = float_control_row(name, atoms, references[name], values, output, stem)
+        if row["name"] != name or row["errors"] != observed["errors"]:
+            raise ValueError(f"CPU reference fp32 diagnostic mismatch for {name}")
+        result.append(observed)
+    return result
+
+
+def record_checkpoint(args, report):
     report["checkpoint"] = checkpoint_record(args.checkpoint, args.checkpoint_sha256)
     sidecar = args.provenance or Path(str(args.checkpoint)+".provenance.json")
     if sidecar.is_file():
@@ -497,29 +609,50 @@ def run(args, report, report_path):
         declared = report["checkpoint"]["provenance"].get("sha256")
         if declared is not None and declared != report["checkpoint"]["sha256"]:
             raise ValueError("provenance sidecar SHA256 does not match the checkpoint")
+
+
+def run(args, report, report_path):
+    source = None
+    if args.cpu_reference:
+        source = reference_report(args.cpu_reference, args.cpu_reference_sha256, args.checkpoint_sha256)
+        report["checkpoint"] = source["checkpoint"]
+        report["cpu_reference"] = dict(path=str(args.cpu_reference), sha256=args.cpu_reference_sha256.lower(),
+                                       status=source["status"], source_sha256=source["source"]["sha256"],
+                                       environment_sha256=source["environment_sha256"])
+    else:
+        record_checkpoint(args, report)
     if args.cpu_control:
-        importlib.import_module("turbomace._isa")  # load the selected native module before taking provenance
         hip, device_index = None, None
+    elif source is not None:
+        hip, device_index = preflight(args.device, needs_mace=False)
     else:
         hip, device_index = preflight(args.device)
     report.update(provenance(hip, device_index))
     write_report(report_path, report)
-    import torch
     from turbomace import load
-    from turbomace.export import export_model
 
-    torch.set_default_dtype(torch.float64)
-    torch.set_num_threads(int(os.environ.get("OMP_NUM_THREADS", "1")))
-    model = torch.load(args.checkpoint, map_location="cpu", weights_only=False).double().eval()
-    heads = list(getattr(model, "heads", None) or ["Default"])
-    if not heads or len(set(heads)) != len(heads):
-        raise ValueError("checkpoint has an empty or ambiguous head list")
-    supported = [int(z) for z in model.atomic_numbers]
+    if source is None:
+        import torch
+        from turbomace.export import export_model
+
+        torch.set_default_dtype(torch.float64)
+        torch.set_num_threads(int(os.environ.get("OMP_NUM_THREADS", "1")))
+        model = torch.load(args.checkpoint, map_location="cpu", weights_only=False).double().eval()
+        heads = list(getattr(model, "heads", None) or ["Default"])
+        if not heads or len(set(heads)) != len(heads):
+            raise ValueError("checkpoint has an empty or ambiguous head list")
+        supported = [int(z) for z in model.atomic_numbers]
+    else:
+        heads = source["coverage"]["heads"]
+        supported = source["coverage"]["model_elements"]
     profile, cases, elements = structures(args.profile, supported)
+    if source is not None:
+        cases = reference_cases(cases, source["coverage"]["geometries"])
     report["coverage"] = dict(profile=profile, heads=heads, precisions=["fp64", "fp32"], radials=["exact", "spline"],
                               elements=elements, model_elements=supported, untested_elements=sorted(set(supported)-set(elements)),
                               geometries=[geometry_record(name, atoms) for name, atoms in cases],
                               scope="Selected checkpoint and representative geometries only; not every model or element.")
+    isolated = []
     if args.isolated_elements:
         from ase import Atoms
 
@@ -530,22 +663,43 @@ def run(args, report, report_path):
         coverage.update(isolated_elements=supported, isolated_only_elements=coverage["untested_elements"],
                         untested_elements=[], scope="All elements in isolation for exact radial only. "
                         "Interacting and spline cases use the selected geometries and elements.")
+    if source is not None:
+        # The prose in scope can change without changing a single input.
+        saved_coverage = {k: v for k, v in source["coverage"].items() if k != "scope"}
+        if saved_coverage != {k: v for k, v in report["coverage"].items() if k != "scope"}:
+            raise ValueError("CPU reference coverage mismatch, check --profile and --isolated-elements")
     report["programs"], report["modes"] = [], []
     failures = []
     for head_index, head in enumerate(heads):
-        print(f"Exporting head {head!r} and evaluating the CPU float64 MACE oracle", flush=True)
-        program = export_model(model, head=head)
-        program_path = args.output / f"head-{head_index}.tmace"
-        program.save(str(program_path))
-        report["programs"].append(dict(head=head, path=str(program_path), sha256=sha256(program_path), meta=program.meta))
-        references = {name: oracle(model, atoms, head) for name, atoms in cases}
-        if args.isolated_elements:
-            isolated_ref = {z: oracle(model, atoms, head) for z, atoms in isolated}
         stem = f"head-{head_index}"
+        program_path = args.output / f"{stem}.tmace"
+        if source is None:
+            print(f"Exporting head {head!r} and evaluating the CPU float64 MACE oracle", flush=True)
+            program = export_model(model, head=head)
+            program.save(str(program_path))
+            references = {name: oracle(model, atoms, head) for name, atoms in cases}
+            isolated_ref = {z: oracle(model, atoms, head) for z, atoms in isolated}
+        else:
+            print(f"Verifying CPU inputs for head {head!r}", flush=True)
+            saved = source["programs"][head_index]
+            program, references, isolated_ref = reference_head(
+                args.cpu_reference.parent, saved, program_path, report["coverage"], cases, isolated)
+        report["programs"].append(dict(head=head, path=str(program_path), sha256=sha256(program_path), meta=program.meta))
         if args.diagnostics:
             report["programs"][-1]["oracle"] = {
                 name: save_arrays(args.output, f"{stem}-oracle-{name}", value) for name, value in references.items()
             }
+            if source is not None:
+                report["programs"][-1]["mace_fp32"] = reference_float_control(
+                    args.cpu_reference.parent, saved["mace_fp32"], cases, references, args.output, f"{stem}-mace-fp32")
+            if args.isolated_elements:
+                import numpy as np
+
+                # One archive per head, ordered as coverage.isolated_elements.
+                # Keep the oracle's single-structure dimension on each slice.
+                stacked = {k: np.stack([isolated_ref[z][k] for z, _ in isolated])
+                           for k in ("energy", "node_energy", "forces")}
+                report["programs"][-1]["isolated_oracle"] = save_arrays(args.output, f"{stem}-isolated", stacked)
             write_report(report_path, report)
         for mode_index, (precision, radial, tol) in enumerate(settings(args.extra_spline_tol)):
             label = f"{head}/{precision}/{radial}"
@@ -601,7 +755,7 @@ def run(args, report, report_path):
                 del tm
                 gc.collect()
                 write_report(report_path, report)
-        if args.diagnostics:
+        if args.diagnostics and source is None:
             try:
                 report["programs"][-1]["mace_fp32"] = float_oracle_control(
                     model, cases, head, references, args.output, f"{stem}-mace-fp32")
@@ -616,7 +770,10 @@ def run(args, report, report_path):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--checkpoint", required=True, type=Path, help="explicitly trusted local pickle checkpoint")
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--checkpoint", type=Path, help="explicitly trusted local pickle checkpoint")
+    source.add_argument("--cpu-reference", type=Path, help="reuse a direct --cpu-control --diagnostics JSON and its files")
+    parser.add_argument("--cpu-reference-sha256", help="independently verified SHA256 of --cpu-reference")
     parser.add_argument("--checkpoint-sha256", required=True, help="independently verified checkpoint SHA256")
     parser.add_argument("--provenance", type=Path, help="optional download/license provenance JSON (default: checkpoint.provenance.json)")
     parser.add_argument("--output", required=True, type=Path, help="new report directory; existing reports are not overwritten")
@@ -640,7 +797,14 @@ def main(argv=None):
         parser.error("duplicate --extra-spline-tol")
     if args.cpu_control:
         args.device = "cpu"
-    args.checkpoint = args.checkpoint.resolve()
+    if args.cpu_reference is not None:
+        if not args.cpu_reference_sha256 or args.provenance is not None:
+            parser.error("--cpu-reference requires --cpu-reference-sha256 and takes provenance from the report")
+        args.cpu_reference = args.cpu_reference.resolve()
+    else:
+        if args.cpu_reference_sha256 is not None:
+            parser.error("--cpu-reference-sha256 requires --cpu-reference")
+        args.checkpoint = args.checkpoint.resolve()
     args.output = args.output.resolve()
     try:
         args.output.mkdir(parents=True, exist_ok=False)

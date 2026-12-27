@@ -311,9 +311,10 @@ def test_metal_mps_tensors_match_mace(name, variant_cases):
 
 
 def engine_on_mps_result(res, o):
-    vol = np.abs(np.linalg.det(o["cell"]))
+    from support.parity import graph_stress
+
     out = {k: v.cpu().double().numpy() for k, v in res.items()}
-    out["stress"] = out["dE_dstrain"] / vol[:, None, None]
+    out["stress"] = graph_stress(out, o)
     return out
 
 

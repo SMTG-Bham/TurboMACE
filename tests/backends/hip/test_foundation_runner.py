@@ -15,6 +15,21 @@ runner = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(runner)
 
 
+@pytest.mark.parametrize("device", ["cpu", "hip"])
+def test_provenance_records_the_cpu_module_used_for_reference(device):
+    from turbomace import _isa
+
+    hip = SimpleNamespace(build_info=lambda: {}, runtime_version=lambda: 60300,
+                          device_info=lambda i: {"index": i}) if device == "hip" else None
+    result = runner.provenance(hip, 2 if hip else None)
+    env = result["environment"]
+    assert env["device"] == ({"index": 2} if hip else "cpu")
+    assert env["cpu_isa"] == _isa.name
+    assert env["cpu_compile_features"] == getattr(_isa.cpu, "cpu_compile_features", None)
+    assert result["extensions"][_isa.cpu.__name__]["sha256"] == runner.sha256(_isa.cpu.__file__)
+    assert result["environment_sha256"] == runner.json_hash(env)
+
+
 def test_absolute_trained_gates_ignore_atomic_offsets():
     reference = dict(energy=np.array([-100000.]), forces=np.ones((2, 3)), node_energy=np.array([-50000., -50000.]),
                      stress=np.zeros((1, 3, 3)))
@@ -289,6 +304,14 @@ def test_cpu_control_is_separate_and_keeps_default_cases(tmp_path, monkeypatch, 
         assert coverage["untested_elements"] == []
         assert set(coverage["isolated_only_elements"]) == set(coverage["model_elements"]) - set(coverage["elements"])
     program = report["programs"][0]
+    assert ("isolated_oracle" in program) == include_isolated
+    if include_isolated:
+        saved = runner.load_arrays(output, program["isolated_oracle"])
+        rows = report["modes"][0]["isolated_elements"]["cases"]
+        assert [r["atomic_number"] for r in rows] == coverage["isolated_elements"]
+        np.testing.assert_array_equal(saved["energy"][:, 0], [r["oracle_energy"] for r in rows])
+        assert saved["node_energy"].shape == (len(rows), 1)
+        assert saved["forces"].shape == (len(rows), 1, 3)
     assert len(program["mace_fp32"]) == len(program["oracle"]) == 2
     for name in ("short_triclinic", "cluster"):
         assert runner.sha256(output / program["oracle"][name]["file"]) == program["oracle"][name]["file_sha256"]
@@ -310,6 +333,157 @@ def test_cpu_control_is_separate_and_keeps_default_cases(tmp_path, monkeypatch, 
     # A synthetic checkpoint may miss the trained-model gates. Never relabel those misses as passes.
     assert status == int(any(m["status"] != "passed" for m in report["modes"]))
     assert (report["status"] == "failed") == bool(status)
+
+    _check_transfer(checkpoint, output, report, status, include_isolated, monkeypatch)
+
+
+def _check_transfer(checkpoint, output, report, status, include_isolated, monkeypatch):
+    """Carry only the control folder to a worker without the checkpoint."""
+    import torch
+
+    tmp_path = output.parent
+    program = report["programs"][0]
+    source = output.rename(tmp_path / "transferred") / "cpu-control.json"
+    original = runner.sha256(source)
+    checkpoint.rename(tmp_path / "absent-on-worker")
+    monkeypatch.setattr(torch, "load", lambda *a, **kw: pytest.fail("loaded a pickle on the worker"))
+    monkeypatch.setattr(runner, "oracle", lambda *a: pytest.fail("reran MACE on the worker"))
+    shared = ["--cpu-reference", str(source), "--cpu-reference-sha256", original,
+              "--checkpoint-sha256", report["checkpoint"]["sha256"], "--cpu-control",
+              "--diagnostics", "--extra-spline-tol", "1e-8"]
+    same = shared + (["--isolated-elements"] if include_isolated else [])
+    result = tmp_path / "from-control"
+    assert runner.main([*same, "--output", str(result)]) == status
+    replayed = json.loads((result / "cpu-control.json").read_text())
+    assert replayed.get("error") is None
+    assert replayed["cpu_reference"]["sha256"] == runner.sha256(source) == original
+    for key in ("coverage", "checkpoint", "status", "failures"):
+        assert replayed[key] == report[key]
+    other = replayed["programs"][0]
+    for key in ("sha256", "oracle", "mace_fp32"):
+        assert other[key] == program[key]
+    if include_isolated:
+        assert other["isolated_oracle"] == program["isolated_oracle"]
+    for a, b in zip(report["modes"], replayed["modes"], strict=True):
+        for key in ("status", "cases", "derivatives", "fixed_graphs", "isolated_elements"):
+            assert a.get(key) == b.get(key)
+    mismatch = tmp_path / "changed-coverage"
+    changed = shared + ([] if include_isolated else ["--isolated-elements"])
+    assert runner.main([*changed, "--output", str(mismatch)]) == 1
+    assert "coverage mismatch" in json.loads((mismatch / "cpu-control.json").read_text())["error"]
+
+
+@pytest.mark.parametrize("options", [
+    ["--cpu-reference", "control.json"],
+    ["--checkpoint", "local.model", "--cpu-reference-sha256", "f"*64],
+    ["--cpu-reference", "control.json", "--cpu-reference-sha256", "a"*64, "--provenance", "other.json"],
+    ["--cpu-reference", "control.json", "--cpu-reference-sha256", "a"*64, "--checkpoint", "local.model"],
+])
+def test_only_one_trusted_source(options, tmp_path):
+    out = tmp_path / "out"
+    with pytest.raises(SystemExit):
+        runner.main([*options, "--checkpoint-sha256", "e"*64, "--output", str(out)])
+    assert not out.exists()
+
+
+def test_reference_requires_complete_direct_control_and_independent_hashes(tmp_path):
+    source = tmp_path / "control.json"
+    checkpoint = "a" * 64
+    control = dict(schema_version=1, backend="CPU", purpose="cpu_control", status="failed", device="cpu",
+                   diagnostics=True, finished="yesterday", units=runner.UNITS, checkpoint={"sha256": checkpoint},
+                   programs=[dict(head=h, mace_fp32=[{}], oracle={"case": {}}) for h in ("a", "b")],
+                   coverage={"heads": ["a", "b"]})
+    source.write_text(json.dumps(control))
+    original = runner.sha256(source)
+    assert runner.reference_report(source, original.upper(), checkpoint) == control
+    with pytest.raises(ValueError, match="checkpoint SHA256"):
+        runner.reference_report(source, original, "f"*64)
+    for fields in [dict(backend="HIP"), dict(finished=None), dict(status="running"), dict(diagnostics=False),
+                   dict(error="operator failed"), dict(cpu_reference={}), dict(units={}),
+                   dict(programs=control["programs"][:1]), dict(programs=control["programs"][::-1]),
+                   dict(programs=[{"head": "a", "diagnostic_error": "broken"}, {"head": "b"}])]:
+        source.write_text(json.dumps({**control, **fields}))
+        with pytest.raises(ValueError, match="reference SHA256"):
+            runner.reference_report(source, original, checkpoint)
+        with pytest.raises(ValueError, match="completed|heads|incomplete"):
+            runner.reference_report(source, runner.sha256(source), checkpoint)
+
+
+def test_worker_preflight_still_checks_the_hip_device_without_mace(monkeypatch):
+    fake = SimpleNamespace(device_count=lambda: 1)
+    monkeypatch.setitem(sys.modules, "turbomace._hip_backend", SimpleNamespace(load_backend=lambda: fake))
+    loaded = []
+    monkeypatch.setattr(runner.importlib, "import_module", loaded.append)
+    assert runner.preflight("hip:0", needs_mace=False) == (fake, 0)
+    assert loaded == ["torch", "ase"]
+    with pytest.raises(RuntimeError, match="unavailable"):
+        runner.preflight("hip:1", needs_mace=False)
+
+
+def test_worker_checks_the_local_program_and_the_head_before_inference(tmp_path):
+    from ase import Atoms
+    from turbomace import Program
+
+    output = tmp_path / "run"
+    output.mkdir()
+    src = tmp_path / "head-1.tmace"
+    dest = output / src.name
+    meta = dict(heads=["a", "b"], head="b", atomic_numbers=[1])
+    Program(meta=meta, ops=[], tensors={}).save(str(src))
+    coverage = dict(heads=meta["heads"], model_elements=[1])
+    values = dict(energy=np.ones(1), node_energy=np.ones(1), forces=np.ones((1, 3)))
+    record = dict(head="b", meta=meta, sha256=runner.sha256(src),
+                  oracle={"h": runner.save_arrays(tmp_path, "h", values)})
+    cases = [("h", Atoms("H"))]
+
+    def read(row, isolated=()):
+        return runner.reference_head(tmp_path, row, dest, coverage, cases, isolated)
+
+    program, refs, isolated = read(record)
+    assert program.meta == meta and not isolated
+    np.testing.assert_array_equal(refs["h"]["energy"], values["energy"])
+    with pytest.raises(ValueError, match="metadata"):
+        read(dict(record, head="a"))
+    with pytest.raises(ValueError, match="oracle cases"):
+        read(dict(record, oracle={}))
+    with pytest.raises(ValueError, match="isolated oracle"):
+        read(record, [(1, cases[0][1])])
+    with pytest.raises(ValueError, match="program SHA256"):
+        read(dict(record, sha256="0" * 64))
+    src.rename(tmp_path / "wrong.tmace")
+    with pytest.raises(ValueError, match="local CPU reference"):
+        read(record)
+
+
+def test_reference_preserves_saved_coordinates_and_rejects_case_changes():
+    from ase import Atoms
+
+    atoms = Atoms("OH", positions=[[0, 0, 0], [1., 0., 0.]])
+    cases = [("test", atoms)]
+    row = runner.geometry_record("test", atoms)
+    atoms.positions[1, 0] += 1.e-14
+    assert runner.reference_cases(cases, [row])[0][1].positions[1, 0] == 1.
+    for invalid in [dict(row, name="another"), dict(row, n_atoms=1), dict(row, sha256="0"*64),
+                    dict(row, geometry=dict(row["geometry"], masses=[1, 16]))]:
+        with pytest.raises(ValueError, match="geometry"):
+            runner.reference_cases(cases, [invalid])
+    atoms.positions[1, 0] += 1.e-6
+    with pytest.raises(ValueError, match="geometry"):
+        runner.reference_cases(cases, [row])
+
+
+def test_reference_oracle_requires_float64_and_complete_batches(tmp_path):
+    values = dict(energy=np.ones(1), node_energy=np.ones(2), forces=np.ones((2, 3)), stress=np.zeros((1, 3, 3)))
+    for field in [dict(energy=np.ones(1, dtype=np.float32)), dict(node_energy=np.ones(1)),
+                  dict(stress=np.zeros((3, 3))), dict(foo=np.ones(3))]:
+        record = runner.save_arrays(tmp_path, "control", {**values, **field})
+        with pytest.raises(ValueError, match="float64 oracle"):
+            runner.reference_oracle(tmp_path, record, 2, True)
+    record = runner.save_arrays(tmp_path, "control", values)
+    with pytest.raises(ValueError, match="float64 oracle"):
+        runner.reference_oracle(tmp_path, record, 2, True, count=2)
+    with pytest.raises(ValueError, match="fp32 diagnostic layout"):
+        runner.float_control_row("test", None, values, dict(values, energy=np.ones(2)), tmp_path, "fp32")
 
 
 def test_array_hash_includes_layout_and_rejects_corrupt_evidence(tmp_path):

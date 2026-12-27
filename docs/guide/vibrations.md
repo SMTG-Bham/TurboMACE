@@ -50,6 +50,15 @@ For example, the following counts include the equilibrium geometry. The structur
 
 The coordinates in these examples have finite precision. At 1e-5 Å, the approximate threefold axis of ammonia shifted an internal mode by 0.035 meV against the full stencil. At 1e-8 Å the remaining mirror plane still saved 16 evaluations, with agreement within 1e-8 meV. This check used MACE-MP-0b2 small on CPU in fp64 with exact radial weights and `delta=0.003` Å. The comparison projects out rigid translations and rotations at the same geometry. Relax the molecule on your model before interpreting its spectrum.
 
+You can check a particular geometry against the full stencil from a source checkout.
+
+```bash
+turbomace bench phonon-displacements model.tmace --molecule water-relaxed.xyz \
+    --nfree 4 --delta 0.003 --radial exact --symprec 1e-8 --json vibration-check.json
+```
+
+Read `energy_error_mev` and `internal_energies_mev` in the JSON. The benchmark projects out translations and rotations for both strategies. It keeps 3N − 5 internal modes for a linear molecule and 3N − 6 otherwise, with negative energies for imaginary frequencies. The public `vib.get_energies()` still returns all modes. Check both the timing and the evaluation count, since many displacements can share a single batch.
+
 Each operation must map every atom within `symprec` of a site of the same species and model inputs. Subsets, constraints, partial periodicity, ambiguous matches, a nonzero external field or an open-boundary PolarMACE model keep the full plan. For a custom potential, check invariance to translations, rotations and reflections, including any auxiliary inputs. Compare with `symmetry=False` before using the reduced calculation for small frequency differences.
 
 ### All-atom vibrations of one crystal cell
@@ -168,6 +177,7 @@ phi = BlochHessian("model.tmace", crystal, [[0.01, 0, 0]]).matrices()  # force c
 
   See the [baseline](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/phonon-bloch-2026-12-15.md) (`turbomace bench phonon-bloch`).
 - **Against finite displacements.** Central differences of the engine's forces approach the exact result with `delta²`. For a distorted SrTiO₃ cell in MACE-MPA-0 medium, the largest gap at Γ is 0.02 eV/Å² (of 15) at the default `delta=0.01`. Below 0.001 Å the engine's radial splines keep it near 4e-4 eV/Å². To go further, load the model with `spline_tol=1e-11`.
+- **Near-zero energies.** The signed square root that converts eigenvalues to energies amplifies small errors near zero. In the [triclinic displacement sweep](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/phonon-gamma-2026-12-27.md), halving the displacement halved the largest error on a translation at Γ and cut the errors at the two nonzero probes by a factor of four. Use `--probes-only --commensurate --json result.json` to compare the same rational points and inspect the worst mode’s translation weight.
 - **Polar insulators.** Without long-range interactions, `Φ(q)` is continuous at Γ and does not split longitudinal from transverse optical modes. `turbomace.bloch.gamma_limit("model.tmace", crystal, direction, becs=..., dielectric=...)` gives the phonon energies as q approaches Γ along a Cartesian direction, with the inputs and conventions of [`phonons.gamma_limit`](#periodic-phonons). No other wave vector is corrected.
 - **Cost.** Compare the two methods with `turbomace bench phonon-bloch MODEL.tmace --method tangent --batch-size 4` and `--method copies`. The three-copy reference usually costs more than converged supercell phonons, at about 50 ms per wave vector on a B200 for a 2–5-atom cell (0.2–2.8 s on 12 CPU threads). Memory grows with the number of wave vectors in one call (about 0.3 GB each for 2 atoms and 1.2 GB for 5), so evaluate a long path in pieces.
 - **Use it for:** long wavelengths, exact soft-mode wave vectors, and checking supercell convergence.

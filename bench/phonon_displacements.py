@@ -1,11 +1,15 @@
-"""Finite-displacement strategies of ``turbomace.phonons.Phonons`` on the same crystals: every displacement, only those
-that crystal symmetry does not relate (#1061), grouped ones, and grouped ones with truncated supports (#1060).
+"""Compare every displacement, symmetry reduction (#1061), grouping and truncated supports (#1060).
+
+Use Phonons for crystals and Vibrations for one field-free molecule. Molecular comparisons project
+translations and rotations out of the mass-weighted Hessian and retain signed internal mode energies.
 
 ``python -m bench.phonon_displacements MODEL.tmace [--device cuda] [--structures si mgo] [--supercells 2 4]``
 ``python -m bench.phonon_displacements MODEL.tmace --structure LARGE_CELL.extxyz --supercells 1 --strategies all hops2``
 
-For each crystal and N x N x N supercell, the strategies run in turn ``--repeats`` times after one warm-up, in an order
-that reverses every round. Reports the median and shortest wall time of ``Phonons.run`` (planning, forces and ASE's
+``python -m bench.phonon_displacements MODEL.tmace --molecule methane.xyz --nfree 4 --delta .003 --radial exact``
+
+For each molecule or crystal supercell, the strategies run in turn ``--repeats`` times after one warm-up, in an order
+that reverses every round. Reports the median and shortest wall time of the call (planning, forces and ASE's
 analysis), the structures evaluated and, against the first strategy, the largest differences in force constants and in
 phonon energies (at random wave vectors away from Gamma) and the change in the harmonic heat capacity. ``coloring``
 and ``hops`` group only the atoms of one large input cell. The peak memory of the process (``peak_rss_mib``) belongs to
@@ -17,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from pathlib import Path
 import statistics
 import time
 
@@ -76,40 +81,100 @@ def mode_errors(energies, exact):
                 heat_capacity_error=cv["300"], heat_capacity_errors=cv)
 
 
+def _internal_basis(atoms):
+    """Cartesian directions orthonormal in the mass metric, free of rigid motions."""
+    from turbomace.pimd.rigid_partition import external_modes
+
+    masses = atoms.get_masses()
+    field = atoms.info.get("external_field")
+    if (len(atoms) < 2 or atoms.pbc.any() or atoms.constraints or not np.isfinite(masses).all()
+            or np.any(masses <= 0) or (field is not None and np.any(np.asarray(field, dtype=float)))):
+        raise ValueError("expected a field-free isolated molecule with positive masses and no constraints")
+    rigid, _ = external_modes(atoms.positions[None], masses, [np.arange(len(atoms))], 1.)
+    if rigid.shape[1] not in (5, 6):
+        raise ValueError("could not resolve the molecular rotation axes")
+    complement = np.linalg.qr(rigid, mode="complete")[0][:, rigid.shape[1]:]
+    return complement / np.repeat(np.sqrt(masses), 3)[:, None]
+
+
+def _internal_energies(hessian, basis):
+    """Signed hbar omega in eV, including unstable internal modes."""
+    from turbomace import units
+
+    values = np.linalg.eigvalsh(basis.T @ hessian @ basis)
+    return units.hbar * np.sign(values) * np.sqrt(np.abs(values))
+
+
 def compare(model, name, atoms, supercell, strategies, args):
     """One row per strategy; the first is the reference of the errors."""
     from turbomace.phonons import Phonons
+    from turbomace.vibrations import Vibrations
 
-    options = dict(supercell=(supercell,) * 3, delta=args.delta, max_batch=args.max_batch, symprec=args.symprec)
-    if args.raw:
-        options.update(method="standard", symmetrize=0, acoustic=False)
-    Phonons(model, symmetry=True, **options).run(atoms)  # allocator, tables and threads
+    options = dict(delta=args.delta, max_batch=args.max_batch, symprec=args.symprec)
+    molecular = supercell is None
+    if molecular:
+        if getattr(model, "is_polar", False):
+            raise ValueError("the open polar model need not preserve molecular rotations")
+        basis = _internal_basis(atoms)
+        options["nfree"] = args.nfree
+        driver = Vibrations
+    else:
+        options["supercell"] = (supercell,) * 3
+        if args.raw:
+            options.update(method="standard", symmetrize=0, acoustic=False)
+        driver = Phonons
+
+    def constants(result):
+        if molecular:
+            return result.to_ase().get_hessian_2d()
+        return result.get_force_constants()
+
+    def sample(strategy, phase):
+        started = time.perf_counter()
+        result, stats = driver(model, **options, **STRATEGIES[strategy]).run(atoms, return_stats=True)
+        elapsed = time.perf_counter() - started
+        # A later repeat can succeed even after a failed batch. Never time
+        # validation or let a short failed run enter the median.
+        label = f"{name}, {strategy}, {phase}"
+        if result.failed or stats.failed:
+            raise RuntimeError(f"{label}: {result.error or 'failed displacement'}")
+        if (not np.isfinite(result.energy) or not np.isfinite(constants(result)).all()
+                or (result.coloring_error is not None and not np.isfinite(result.coloring_error))):
+            raise RuntimeError(f"{label}: nonfinite displacement result")
+        if not np.isfinite(elapsed) or elapsed <= 0:
+            raise RuntimeError(f"{label}: invalid elapsed time")
+        return elapsed, result, stats
+
+    sample("symmetry" if "symmetry" in strategies else strategies[0], "warm-up")
     seconds, last = {s: [] for s in strategies}, {}
     for r in range(args.repeats):
         for s in strategies if r % 2 == 0 else strategies[::-1]:
-            started = time.perf_counter()
-            last[s] = Phonons(model, **options, **STRATEGIES[s]).run(atoms, return_stats=True)
-            seconds[s].append(time.perf_counter() - started)
-    for s, (result, _) in last.items():
-        if result.failed:
-            raise RuntimeError(f"{name}, {s}: {result.error}")
-    q = np.random.default_rng(0).uniform(.1, .5, (args.qpoints, 3))
-    energies = {s: last[s][0].band_structure(q) for s in strategies}
-    reference = last[strategies[0]][0].get_force_constants()
-    exact = energies[strategies[0]]
+            elapsed, result, stats = sample(s, f"repeat {r + 1}")
+            seconds[s].append(elapsed)
+            if r == args.repeats - 1:
+                last[s] = result, stats
+            del result
+
+    if not molecular:
+        q = np.random.default_rng(0).uniform(.1, .5, (args.qpoints, 3))
     rows = []
     for s in strategies:
-        result, stats = last[s]
-        blocks = result.get_force_constants()
-        if not np.isfinite(energies[s]).all() or not np.isfinite(blocks).all():
-            raise RuntimeError(f"{name}, {s}: nonfinite force constants or energies")
+        result, stats = last.pop(s)
+        blocks = constants(result)
+        energies = _internal_energies(blocks, basis) if molecular else result.band_structure(q)
+        if not np.isfinite(energies).all():
+            raise RuntimeError(f"{name}, {s}: nonfinite mode energies")
+        if s == strategies[0]:
+            reference, exact = blocks, energies
         rows.append(dict(
             structure=name, atoms=len(atoms), supercell=supercell, strategy=s,
             seconds=statistics.median(seconds[s]), seconds_min=min(seconds[s]), evaluations=stats.evaluations,
             colored_columns=stats.colored_columns, color_groups=stats.color_groups, rebuilt=stats.rebuilt,
             samples_s=seconds[s], force_constant_error=float(np.abs(blocks - reference).max()),
             acoustic_error=acoustic_error(blocks), estimated_error=result.coloring_error,
-            **mode_errors(energies[s], exact)))
+            **mode_errors(energies, exact)))
+        if molecular:
+            rows[-1]["internal_energies_mev"] = (1.e3 * energies).tolist()
     return rows
 
 
@@ -118,37 +183,62 @@ def main(argv=None):
     p.add_argument("model")
     p.add_argument("--device", default="cpu")
     p.add_argument("--precision", choices=("fp32", "fp64"), default="fp64")
-    p.add_argument("--structures", nargs="+", choices=list(structures()), default=list(structures()))
-    p.add_argument("--structure", help="an ASE-readable crystal, instead of the built-in ones")
-    p.add_argument("--supercells", type=int, nargs="+", default=[2, 4], help="N of each N x N x N supercell")
+    p.add_argument("--radial", choices=("exact", "spline"), default="spline")
+    inputs = p.add_mutually_exclusive_group()
+    inputs.add_argument("--structures", nargs="+", choices=list(structures()), default=list(structures()))
+    inputs.add_argument("--structure", help="an ASE-readable crystal, instead of the built-in ones")
+    inputs.add_argument("--molecule", help="an ASE-readable isolated molecule for Vibrations")
+    p.add_argument("--nfree", type=int, choices=(2, 4), help="molecular stencil size (default 2)")
+    p.add_argument("--supercells", type=int, nargs="+", help="N of each N x N x N supercell (default 2 4)")
     p.add_argument("--strategies", nargs="+", choices=list(STRATEGIES), default=["all", "symmetry"])
     p.add_argument("--delta", type=float, default=.01, help="displacement in Angstrom")
     p.add_argument("--max-batch", type=int, help="displaced structures per compute call")
     p.add_argument("--repeats", type=int, default=5)
-    p.add_argument("--qpoints", type=int, default=20, help="wave vectors of the energy differences")
+    p.add_argument("--qpoints", type=int, help="wave vectors of the energy differences (default 20)")
     p.add_argument("--raw", action="store_true", help="disable Frederiksen, symmetrisation and acoustic corrections")
     p.add_argument("--rattle", type=float, default=0., help="displacement standard deviation in Angstrom (seed 1)")
     p.add_argument("--symprec", type=float, default=1e-5, help="symmetry tolerance in Angstrom")
     p.add_argument("--json")
     args = p.parse_args(argv)
-    if min(args.repeats, args.qpoints, *args.supercells) < 1:
-        p.error("repeats, qpoints and supercells must be positive")
+    if args.molecule:
+        if args.raw or args.qpoints is not None or args.supercells is not None:
+            p.error("--molecule cannot take --raw, --qpoints or --supercells")
+        args.nfree = args.nfree or 2
+        if args.nfree == 4 and any(STRATEGIES[s].get("coloring") for s in args.strategies):
+            p.error("four-point vibrations require the all or symmetry strategy")
+        args.supercells = [None]
+    else:
+        if args.nfree is not None:
+            p.error("--nfree requires --molecule")
+        args.qpoints = 20 if args.qpoints is None else args.qpoints
+        args.supercells = args.supercells or [2, 4]
+        if min(args.qpoints, *args.supercells) < 1:
+            p.error("qpoints and supercells must be positive")
+    if args.repeats < 1:
+        p.error("--repeats must be positive")
     if not np.isfinite(args.rattle) or args.rattle < 0 or not np.isfinite(args.symprec) or args.symprec <= 0:
         p.error("--rattle must be nonnegative and --symprec positive")
     if len(set(args.strategies)) != len(args.strategies):
         p.error("each strategy must occur only once")
     from turbomace import load
-    from bench.suite import _peak_rss_bytes
+    from bench.suite import _file_hash, _peak_rss_bytes
 
-    model = load(args.model, device=args.device, precision=args.precision)
-    if args.structure:
+    path = args.molecule or args.structure
+    if args.json:
+        target = Path(args.json)
+        if target.exists() and any(target.samefile(f) for f in (path, args.model) if f):
+            p.error("--json must differ from the model and input structure")
+        model_sha = _file_hash(args.model)
+        input_sha = _file_hash(path) if path else None
+    if path:
         from ase.io import read
 
-        crystals = {args.structure: read(args.structure)}
+        cases = {path: read(path)}
     else:
-        crystals = {name: structures()[name] for name in args.structures}
+        cases = {name: structures()[name] for name in args.structures}
+    model = load(args.model, device=args.device, precision=args.precision, radial=args.radial)
     rows = []
-    for name, atoms in crystals.items():
+    for name, atoms in cases.items():
         if args.rattle:
             atoms.rattle(args.rattle, seed=1)
         for n in args.supercells:
@@ -156,7 +246,9 @@ def main(argv=None):
                 rows.append(row)
                 cv = row["heat_capacity_error"]
                 label = "undefined" if cv is None else f"{100 * cv:+.2f}%"
-                print(f"{name:8s} {n}x{n}x{n} {row['atoms'] * n**3:5d} atoms  {row['strategy']:9s} "
+                cell = f"{n}x{n}x{n}" if n is not None else f"{args.nfree}-pt"
+                size = row["atoms"] * (n**3 if n is not None else 1)
+                print(f"{name:8s} {cell} {size:5d} atoms  {row['strategy']:9s} "
                       f"{row['evaluations']:4d} structures  {row['seconds']:8.3f} s (min {row['seconds_min']:.3f})  "
                       f"dC {row['force_constant_error']:.1e} eV/A^2  dE {row['energy_error_mev']:.1e} meV  "
                       f"Cv(300 K) {label}  ASR {row['acoustic_error']:.2g} eV/A^2  "
@@ -166,11 +258,12 @@ def main(argv=None):
     if peak_mib is not None:
         print(f"peak memory of this process: {peak_mib:.0f} MiB")
     if args.json:
-        with open(args.json, "w") as f:
-            json.dump(dict(model=args.model, device=args.device, precision=args.precision, delta=args.delta,
-                           repeats=args.repeats, qpoints=args.qpoints, max_batch=args.max_batch, raw=args.raw,
-                           rattle=args.rattle, symprec=args.symprec, reference=args.strategies[0],
-                           rows=rows, peak_rss_mib=peak_mib), f, indent=1, allow_nan=False)
+        report = dict(model=args.model, model_sha256=model_sha, input_sha256=input_sha,
+                      nfree=args.nfree, radial=args.radial, device=args.device, precision=args.precision,
+                      delta=args.delta, repeats=args.repeats, qpoints=args.qpoints, max_batch=args.max_batch,
+                      raw=args.raw, rattle=args.rattle, symprec=args.symprec, reference=args.strategies[0],
+                      rows=rows, peak_rss_mib=peak_mib)
+        target.write_text(json.dumps(report, indent=1, allow_nan=False) + "\n")
 
 
 if __name__ == "__main__":

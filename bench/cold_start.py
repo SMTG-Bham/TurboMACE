@@ -39,7 +39,7 @@ atoms.rattle(0.02, seed=0)
 def sync():
     if device.startswith("cuda"):
         import torch
-        torch.cuda.synchronize()
+        torch.cuda.synchronize(device)
 
 
 t0 = time.perf_counter()

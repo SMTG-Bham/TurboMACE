@@ -120,6 +120,34 @@ def test_peak_rss_is_bytes_on_linux_and_macos(monkeypatch, platform, maxrss, exp
     assert suite._peak_rss_bytes() == expected and type(suite._peak_rss_bytes()) is int
 
 
+def test_bloch_cpu_peak_uses_the_shared_rss_units(monkeypatch):
+    from bench import phonon_bloch as bloch
+
+    resource = pytest.importorskip("resource")
+    monkeypatch.setattr(suite, "sys", types.SimpleNamespace(platform="darwin"))
+    monkeypatch.setattr(resource, "getrusage", lambda who: types.SimpleNamespace(ru_maxrss=512 * 2**20))
+    assert bloch._peak("cpu") == 512
+    monkeypatch.setattr(suite, "_peak_rss_bytes", lambda: None)
+    assert bloch._peak("cpu") is None
+
+
+def test_bloch_peak_on_indexed_cuda_device(monkeypatch):
+    import torch
+    from bench import phonon_bloch as bloch
+
+    calls = []
+    for fn in ("synchronize", "reset_peak_memory_stats", "max_memory_allocated"):
+        def record(device, name=fn):
+            calls.append((name, device))
+            return 5 * 2**20
+        monkeypatch.setattr(torch.cuda, fn, record)
+    bloch._reset("cpu")
+    bloch._reset("cuda:1")
+    assert bloch._peak("cuda:1") == 5
+    assert calls == [("synchronize", "cuda:1"), ("reset_peak_memory_stats", "cuda:1"),
+                     ("max_memory_allocated", "cuda:1")]
+
+
 def test_dispersion_rss_keeps_its_mib_unit(monkeypatch):
     from bench import dispersion_cpu
 
@@ -205,6 +233,106 @@ def test_peak_footprint_is_reported_on_macos_only():
         assert peak is None
 
 
+def test_bloch_worst_band_separates_probes_mesh_and_interpolation():
+    import numpy as np
+    from bench.phonon_bloch import _errors
+
+    # At N = 8 all four mesh samples are commensurate. The three extra probes
+    # miss the largest discrepancy, a sign change near zero at (3, 5, 4) / 8.
+    q = np.array([[0., 0., 0.], [.375, .625, .5], [.5, .5, 0.], [0., .5, 0.],
+                  [0., 0., 0.], [.125, 0., 0.], [.125] * 3, [1/3, 0., 0.], [1/3] * 3])
+    ref = np.tile([-.000085, .006], (len(q), 1))
+    e = ref.copy()
+    e[1, 0] = .000340
+    e[[0, 4], 1] -= .000039
+    e[5, 1] += .000022
+    e[7, 1] += .001
+    result = _errors(q, ref, e[:, ::-1], 4, 0, 8)
+    assert result["commensurate_samples"] == 4
+    assert result["commensurate_error_mev"] == pytest.approx(.039)
+    assert result["path_error_mev"] == pytest.approx(.425)
+    worst = result["worst"]
+    assert worst["interpolated"] is None
+    assert worst["commensurate"] == worst["path"]
+    assert worst["path"]["q"] == q[1].tolist() and worst["path"]["band"] == 0
+    assert worst["path"]["bloch_mev"] < 0 < worst["path"]["measured_mev"]
+    assert worst["gamma"]["difference_mev"] == pytest.approx(-.039)
+    assert worst["nonzero_probes"]["index"] == 5
+    assert worst["above_5_mev"]["error_mev"] == pytest.approx(.039)
+    odd = _errors(q, ref, e, 4, 1, 3)
+    assert odd["commensurate_samples"] == 1
+    assert odd["worst"]["interpolated"]["index"] == 1
+    assert odd["commensurate_error_mev"] == pytest.approx(1.)
+    with pytest.raises(ValueError, match="counts"):
+        _errors(q, ref, e[:, :1], 4, 1, 3)
+    e[0, 0] = np.nan
+    with pytest.raises(ValueError, match="nonfinite"):
+        _errors(q, ref, e, 4, 0, 8)
+
+
+def test_bloch_gamma_check_distinguishes_row_sums_from_reciprocity():
+    import numpy as np
+    from bench.phonon_bloch import _gamma_check
+
+    g = np.kron([[1., -1.], [-1., 1.]], np.eye(3))
+    base = _gamma_check([g], [1., 2.], 0)
+    assert base["row_sum_ev_a2"] == base["antisymmetric_ev_a2"] == 0
+    assert base["triangle_difference_mev"] < 1.e-5
+    assert base["translation_weight"] == pytest.approx(1.)
+    # Invert the force constants. The genuine instability now sorts first.
+    assert _gamma_check([-g], [1., 2.], 0)["translation_weight"] < 1.e-12
+    assert _gamma_check([-g], [1., 2.], 4)["translation_weight"] == pytest.approx(1.)
+    g[0] *= 1.01
+    result = _gamma_check([g, np.zeros_like(g)], [1., 2.], 0)
+    assert result["row_sum_ev_a2"] == 0
+    assert result["antisymmetric_ev_a2"] == pytest.approx(.01)
+    assert result["triangle_difference_mev"] > 1
+    with pytest.raises(ValueError, match="finite"):
+        _gamma_check([g], [1.], 0)
+
+
+def test_bloch_probe_report_and_input_guards(tmp_path, monkeypatch):
+    import hashlib
+    import json
+
+    from ase.build import bulk
+    from bench import phonon_bloch as cli
+    from support.model_cases import variant_export
+
+    model, output = tmp_path / "test.tmace", tmp_path / "out.json"
+    variant_export("residual").save(str(model))
+    digest = hashlib.sha256(model.read_bytes()).hexdigest()
+    monkeypatch.setattr(cli, "_structures", lambda: {"diamond": bulk("C", "diamond", a=3.57)})
+    args = [str(model), "--structures", "diamond", "--supercells", "2", "--chunk", "2", "--max-batch", "2",
+            "--delta", ".005", "--probes-only"]
+    for extra in (["--mesh", "2"], ["--chunk", "0"], ["--delta", "nan"], ["--delta", "0"],
+                  ["--max-batch", "0"], ["--structures", "missing"], ["--json", str(model)]):
+        with pytest.raises(SystemExit) as exc:
+            cli.main(args + extra)
+        assert exc.value.code == 2
+    assert hashlib.sha256(model.read_bytes()).hexdigest() == digest
+    for extra in (["--points", "8"], ["--mesh", "65"], ["--mesh", "2", "--max-atoms", "-1"]):
+        with pytest.raises(SystemExit) as exc:
+            cli.main(args[:-1] + ["--commensurate", *extra])
+        assert exc.value.code == 2
+    cli.main(args + ["--json", str(output), "--commensurate", "--coloring", "--symmetry", "--max-atoms", "80"])
+    data = json.loads(output.read_text())
+    assert data["model_sha256"] == digest and data["probes_only"]
+    assert data["symmetry"] and data["coloring"] and data["max_atoms"] == 80
+    assert (data["precision"], data["radial"]) == ("fp64", "exact")
+    bloch, direct, finite = data["rows"]
+    assert bloch["qpoints"] == direct["qpoints"] == finite["qpoints"] == finite["commensurate_samples"] == 3
+    assert direct["method"] == "commensurate" and direct["evaluations"] > 0
+    assert direct["atoms_evaluated"] > 0 and sum(direct["cells"]) <= 8
+    assert direct["worst"]["path"] == direct["worst"]["probes"]
+    assert finite["evaluations"] > 0 and finite["rebuilt"] > 0
+    assert finite["delta"] == .005 and finite["max_batch"] == 2
+    assert finite["seconds"] == pytest.approx(finite["displacement_seconds"] + finite["band_seconds"])
+    assert finite["worst"]["commensurate"] == finite["worst"]["probes"]
+    assert finite["gamma_check"]["row_sum_ev_a2"] < 1.e-10
+    assert finite["worst"]["interpolated"] is None
+
+
 def test_phonon_frontends_alternate_processes_and_agree(tmp_path):
     import json
 
@@ -257,6 +385,143 @@ def test_phonon_displacements_reports_every_strategy_against_the_first(tmp_path,
     assert distinct["acoustic_error"] < 1e-10 and distinct["samples_s"] == [distinct["seconds"]]
     assert distinct["stabilized"] == distinct["destabilized"] == 0
     assert sum(" structures " in line for line in capsys.readouterr().out.splitlines()) == 2
+
+
+@pytest.mark.parametrize("fail,label", [
+    (0, "symmetry, warm-up"), (1, "all, repeat 1"), (2, "symmetry, repeat 1"),
+    (3, "symmetry, repeat 2"), (4, "all, repeat 2"),
+])
+def test_displacement_timing_rejects_a_single_failed_batch(fail, label):
+    from ase.build import bulk
+    from bench.phonon_displacements import compare
+    from support.vibration_helpers import HarmonicModel
+
+    class OneFailure(HarmonicModel):
+        def compute(self, *args, **kwargs):
+            self.nan_element = 6 if len(self.calls) == fail else None
+            return super().compute(*args, **kwargs)
+
+    model = OneFailure()
+    args = types.SimpleNamespace(delta=.01, max_batch=256, symprec=1.e-5, raw=False, repeats=2, qpoints=3)
+    with pytest.raises(RuntimeError, match=f"diamond, {label}.*nonfinite"):
+        compare(model, "diamond", bulk("C", "diamond", a=3.57), 1, ["all", "symmetry"], args)
+    assert len(model.calls) == fail + 1
+
+
+@pytest.mark.parametrize("bad", ["energy", "constants", "coloring_error", "time"])
+def test_displacement_timing_checks_outputs_even_for_successful_calls(monkeypatch, bad):
+    from ase.build import bulk
+    from bench import phonon_displacements as bench
+    from support.vibration_helpers import HarmonicModel
+    from turbomace.phonons import Phonons
+
+    original = Phonons.run
+
+    def run(*args, **kwargs):
+        result, stats = original(*args, **kwargs)
+        assert not result.failed
+        if bad == "constants":
+            result.get_force_constants = lambda: [float("inf")]
+        elif bad != "time":
+            setattr(result, bad, float("nan"))
+        return result, stats
+
+    monkeypatch.setattr(Phonons, "run", run)
+    if bad == "time":
+        monkeypatch.setattr(bench, "time", types.SimpleNamespace(perf_counter=lambda: 1.))
+    args = types.SimpleNamespace(delta=.01, max_batch=256, symprec=1.e-5, raw=False, repeats=1, qpoints=3)
+    model = HarmonicModel()
+    with pytest.raises(RuntimeError, match="diamond, all, warm-up.*(nonfinite|invalid elapsed time)"):
+        bench.compare(model, "diamond", bulk("C", "diamond", a=3.57), 1, ["all"], args)
+    assert len(model.calls) == 1
+
+
+@pytest.mark.parametrize("sign", [-1., 1.])
+def test_displacement_internal_modes_distinguish_a_stretch_from_a_saddle(sign):
+    import numpy as np
+    from ase import Atoms
+    from bench.phonon_displacements import _internal_basis, _internal_energies
+    from turbomace import units
+
+    # An unequal-mass diatomic needs just one mode at sqrt(k / reduced mass).
+    axis = np.array([1., 2., -2.]) / 3
+    atoms = Atoms("H2", positions=[[0., 0., 0.], axis], masses=[1., 2.])
+    atoms.translate([3., -4., 1.])
+    basis = _internal_basis(atoms)
+    assert basis.shape == (6, 1)
+    v = np.r_[axis, -axis]
+    k = 4. * sign
+    energy, = _internal_energies(k * np.outer(v, v), basis)
+    assert energy == pytest.approx(sign * units.hbar * np.sqrt(abs(k) * 1.5))
+
+
+@pytest.mark.parametrize("change", ["pbc", "single", "mass", "fixed", "field", "coincident"])
+def test_displacement_molecule_scope(change):
+    from ase.build import molecule
+    from ase.constraints import FixAtoms
+    from bench.phonon_displacements import _internal_basis
+
+    a = molecule("H2O")
+    if change == "pbc":
+        a.pbc[1] = True
+    elif change == "single":
+        a = a[:1]
+    elif change == "mass":
+        a.set_masses([0., 1., 2.])
+    elif change == "fixed":
+        a.set_constraint(FixAtoms([0]))
+    elif change == "field":
+        a.info["external_field"] = [0., .1, 0.]
+    else:
+        a.positions[:] = 0.
+    with pytest.raises(ValueError, match="molecule|rotation"):
+        _internal_basis(a)
+
+
+@pytest.mark.parametrize("flags", [
+    ["--nfree", "4"], ["--molecule", "m.xyz", "--supercells", "1"],
+    ["--molecule", "m.xyz", "--qpoints", "2"], ["--molecule", "m.xyz", "--raw"],
+    ["--molecule", "m.xyz", "--nfree", "4", "--strategies", "both"],
+    ["--molecule", "m.xyz", "--structure", "s.xyz"], ["--repeats", "0"],
+])
+def test_displacement_rejects_mixed_settings_before_loading_the_model(flags):
+    from bench.phonon_displacements import main
+
+    with pytest.raises(SystemExit) as invalid:
+        main(["unused.tmace", *flags])
+    assert invalid.value.code == 2
+
+
+def test_displacement_molecular_timing_with_both_stencils(tmp_path, variant_cases):
+    import hashlib
+    import json
+    from ase.build import molecule
+    from ase.io import write
+    from bench.phonon_displacements import main
+
+    model, geom, out = tmp_path / "p.tmace", tmp_path / "ch4.extxyz", tmp_path / "out.json"
+    variant_cases("residual")[0][0].save(str(model))
+    write(geom, molecule("CH4"))
+    args = [str(model), "--molecule", str(geom), "--repeats", "2", "--radial", "exact", "--delta", ".003"]
+    for source in (geom, model):
+        original = source.read_bytes()
+        with pytest.raises(SystemExit):
+            main([*args, "--json", str(source)])
+        assert original == source.read_bytes()
+    for points in (2, 4):
+        main([*args, "--json", str(out), "--nfree", str(points)])
+        data = json.loads(out.read_text())
+        assert data["qpoints"] is None and data["nfree"] == points and data["radial"] == "exact"
+        assert data["input_sha256"] == hashlib.sha256(geom.read_bytes()).hexdigest()
+        assert data["model_sha256"] == hashlib.sha256(model.read_bytes()).hexdigest()
+        full, reduced = data["rows"]
+        for row in (full, reduced):
+            assert row["supercell"] is None and len(row["internal_energies_mev"]) == 9
+            assert len(row["samples_s"]) == 2 and min(row["samples_s"]) > 0
+        assert full["evaluations"] == 1 + 15 * points
+        assert reduced["evaluations"] == 1 + 3 * points // 2
+        assert reduced["rebuilt"] + reduced["evaluations"] == full["evaluations"]
+        assert reduced["force_constant_error"] < 1.e-9 and reduced["energy_error_mev"] < 1.e-4
 
 
 def test_phonon_displacements_flag_missing_soft_modes_and_net_force():
@@ -425,6 +690,58 @@ def test_mode_products_check_both_directions_and_single_walkers(tmp_path):
             assert 0 <= row[field] <= 3 * row["atoms"] * 4 * 5
     with pytest.raises(SystemExit):
         main(["products", "--atoms", "0"])
+
+
+def test_pimd_uses_the_same_device_for_timing_and_memory(monkeypatch, tmp_path):
+    import json
+
+    import torch
+    import turbomace
+    from ase.build import molecule
+    from bench import pimd
+    from support.pimd_helpers import HarmonicTrap
+
+    calls = []
+    readings = iter([(900, 1000), (650, 1000)])
+
+    def probe(key, value=None):
+        def read(device):
+            calls.append((key, device))
+            return next(readings) if key == "mem_get_info" else value
+        monkeypatch.setattr(torch.cuda, key, read)
+
+    probe("mem_get_info")
+    probe("synchronize")
+    probe("reset_peak_memory_stats")
+    probe("max_memory_allocated", 42)
+    probe("get_device_name", "second GPU")
+    monkeypatch.setattr(turbomace, "load", lambda *args, **kwargs: HarmonicTrap(.4))
+    monkeypatch.setattr(pimd, "water_box", lambda n: molecule("H2O"))
+    monkeypatch.setenv("TM_PIMD_CENTROID", "0")
+    out = tmp_path / "pimd.json"
+    pimd.main(["--device", "cuda:1", "--model", "test", "--steps", "4", "--warmup", "2", "--repeat", "1",
+               "--molecules", "1", "--beads", "4", "--output", str(out)])
+    result = json.loads(out.read_text())
+    assert result["meta"]["gpu"] == "second GPU"
+    row, = result["rows"]
+    assert (row["device_used_since_start_bytes"], row["peak_torch_bytes"]) == (250, 42)
+    assert [key for key, _ in calls].count("synchronize") == 4  # both sides of PIMD and classical MD
+    assert ("reset_peak_memory_stats", "cuda:1") in calls
+    assert {device for _, device in calls} == {"cuda:1"}
+
+
+def test_polar_synchronizes_only_the_gpu_under_test(monkeypatch):
+    import torch
+    from ase.build import molecule
+    from ase.calculators.emt import EMT
+    from bench.polar import time_calc
+
+    calls = []
+    monkeypatch.setattr(torch.cuda, "synchronize", calls.append)
+    time_calc(EMT(), molecule("H2"), 1)
+    assert not calls
+    time_calc(EMT(), molecule("H2"), 2, sync_device="cuda:1")
+    assert calls == ["cuda:1"] * 6
 
 
 def test_pimd_timing_includes_all_walkers_and_equal_classical_work(monkeypatch):
