@@ -127,6 +127,11 @@ with `TM_CONV_BASIS_J=1`, including partial tiles, inactive edges and
 multiple species. Use `TM_CONV_ORDER=1` to disable automatic density
 location sharing when checking that optimisation.
 
+The [SM100 compiler comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/sm100-basis-registers-2026-12-26.md)
+reports different spills for single and grouped fp32 basis kernels
+across CUDA 13 releases. Check the exact compiler version, view and
+term count before attributing a performance change to the model.
+
 The B200 mixed 64-row linear tile retains the same 32-channel summation
 chunks. The ordered mixed forward kernel can use fp32 spline coefficients
 in place of compact rows. Check energies, forces and strain derivatives
