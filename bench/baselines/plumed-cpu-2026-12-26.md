@@ -75,6 +75,33 @@ upper limit. Plan the grid for the entire range the run can visit.
 | 10,000 | 3,000 | 21.2 / 13.2 | 43.8 / 34.6 | 444 / 373 | 2.09e-7 | 0.000886 |
 | 10,000 | 300, no spline | 24.1 / 6.8 | 34.7 / 16.5 | 282 / 250 | 0.0605 | 1.13 |
 
+## Independent walker paths
+
+With PLUMED 2.10.2 and the 2.10.0 binding, all 84 CPU cases in the
+following sweep passed. This part checks correctness only.
+
+```bash
+OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python -m bench.plumed_walkers \
+    --walkers 1 8 32 64 --beads 1 8 32 --device cpu --check-only \
+    --variants device managed plumed-cpp passthrough print sparse metad \
+    --output independent-paths.json
+```
+
+Each walker has a different distance offset. The beads have different
+displacements with a prescribed mean when the bead count exceeds one.
+The maximum absolute errors against the analytic bias were 3.20e-16 eV
+for energy, 4.56e-15 eV/Å for force and 3.00e-15 eV for the strain
+derivative (rounded up). PRINT uses six decimal places. Its values are
+checked to 5.01e-7 and the output times must match exactly.
+
+There were 630 hills across the METAD cases, one at step 10 and one
+at step 20 per walker. The first hill has zero support at the second
+centre, so both have the initial height. Evaluation precedes deposition.
+The paths check the stretched Gaussian force after each deposit. The
+long-history comparisons above cover overlapping hills separately.
+The output checks also distinguish the two sparse PRINT records at
+steps 0 and 100 from the every-step history.
+
 ## Reproduction
 
 Set `PLUMED_KERNEL` and build the optional C++ context. Use an exported

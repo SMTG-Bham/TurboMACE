@@ -268,6 +268,10 @@
 - WHAM uses counted MBAR Newton updates. `mbar` accepts fractional column counts and warns
   when the solver stops before convergence. WHAM now accounts for uneven bin widths (#1087).
 
+- Check independent PLUMED walker paths, PRINT clocks and METAD deposits
+  before timing. Report the MD and PIMD distance restraint conventions
+  and provide `plumed-walkers --check-only` (#851).
+
 - Coordinate PLUMED GREX setup failures before collective initialisation and test
   four-rank exchange restarts across an attempted swap (#856).
 

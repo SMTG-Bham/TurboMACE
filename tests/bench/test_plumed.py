@@ -1,9 +1,11 @@
 """Check PLUMED benchmark accounting and parity, including the dependency-free control."""
 
+import json
 import os
 
 import numpy as np
 import pytest
+from support.devices import requires_cuda
 
 from bench import plumed_walkers
 
@@ -41,6 +43,77 @@ def test_fixed_walker_path(variant, tmp_path):
             assert max(errors.values()) < 1.e-12
     finally:
         bias.close()
+
+
+@pytest.mark.parametrize("variant", ["device", "managed", "passthrough", "plumed-cpp", "print", "sparse", "metad"])
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=[pytest.mark.cuda, requires_cuda])])
+def test_distinct_centroids_and_hill_forces(variant, device):
+    if variant != "device" and not os.getenv("PLUMED_KERNEL"):
+        pytest.skip("requires PLUMED_KERNEL")
+    if variant == "plumed-cpp":
+        pytest.importorskip("turbomace._plumed_native")
+    row = plumed_walkers.check_path(variant, 3, 4, device)
+    if variant != "device":
+        assert row["plumed"]["kernel"]
+    assert row["steps"] == (102 if variant == "sparse" else 22)
+    assert row["hills_per_walker"] == (2 if variant == "metad" else 0)
+    assert max(row["max_abs"].values()) < 1.e-10
+
+
+def test_check_only_and_timed_path(tmp_path, monkeypatch):
+    monkeypatch.setenv("PLUMED_NUM_THREADS", "1")
+    output = tmp_path / "walkers.json"
+    args = ["--walkers", "2", "--beads", "1", "--variants", "device", "--output", str(output)]
+    plumed_walkers.main(args + ["--check-only"])
+    row, = json.loads(output.read_text())["rows"]
+    assert row["fixed_path"]["steps"] == 22 and "step_us" not in row
+    plumed_walkers.main(args + ["--warmup", "1", "--steps", "2", "--repeats", "1"])
+    timed, = json.loads(output.read_text())["rows"]
+    assert timed["step_us"] > 0 and timed["fixed_path"] == row["fixed_path"]
+
+
+@pytest.mark.parametrize("variant", ["print", "sparse", "metad"])
+def test_reject_swapped_walkers_and_shifted_clocks(tmp_path, variant):
+    path = np.linspace([.91, .94], [1.02, 1.05], 102)
+    hills = path[[10, 20]]
+    filename = "HILLS" if variant == "metad" else "COLVAR"
+    for w in range(2):
+        directory = tmp_path / f"w{w}"
+        directory.mkdir()
+        if variant == "metad":
+            rows = [[i * plumed_walkers.DT, path[i, w], .02, .005 * 8 / 7, 8.] for i in (10, 20)]
+        else:
+            steps = np.arange(0, len(path), 1 if variant == "print" else 100)
+            d = path[steps, w]
+            rows = np.column_stack([steps * plumed_walkers.DT, d, 10. * (d - plumed_walkers.AT)**2])
+        np.savetxt(directory / filename, rows)
+
+    def check():
+        plumed_walkers._check_files(tmp_path, variant, path, hills)
+
+    check()
+    first = tmp_path / "w0" / filename
+    original = np.loadtxt(first)
+    first.write_bytes((tmp_path / "w1" / filename).read_bytes())
+    with pytest.raises(AssertionError):
+        check()
+    for bad in (original[:-1], original.copy()):
+        bad = bad.copy()
+        if len(bad) == len(original):
+            bad[-1, 0] += plumed_walkers.DT
+        np.savetxt(first, bad)
+        with pytest.raises(AssertionError):
+            check()
+
+
+def test_restraint_conventions():
+    from bench.plumed_md import _restraint
+
+    assert _restraint("device", 0) == "upper-only"
+    assert _restraint("device", 1) == "two-sided"
+    for beads in (0, 4):
+        assert _restraint("native", beads) == _restraint("plumed", beads) == "two-sided"
+        assert not any(_restraint(v, beads) for v in ("none", "eager", "energy"))
 
 
 def test_measure_separates_warmup_and_profile(monkeypatch):
