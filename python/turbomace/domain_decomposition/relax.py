@@ -42,8 +42,8 @@ class DistLayout(Layout):
         self.comm.allreduce(out)
         return out
 
-    def scols(self, colvals):
-        out = super().scols(colvals).contiguous()
+    def _reduce_columns(self, local):
+        out = local.contiguous()
         self.comm.allreduce(out)
         return out
 
