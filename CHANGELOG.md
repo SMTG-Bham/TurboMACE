@@ -172,6 +172,8 @@
   total dipole and check fields on restart and exchange (#1175).
   Require tunnelling operations to preserve external fields and
   per-atom model inputs (#1089).
+- Resume `pimd_splitting` from `run_dir` for fixed-frame and rotationally projected rings.
+  `checkpoint_interval` saves intermediate states and the ammonia example accepts `--rings-only` (#1089).
 - Project both molecular partition functions onto J = 0 in `pimd_splitting(..., project_rotation=True)` and report per-walker acceptance (#1089).
 
 - Evaluate independent fixed-site chains together with

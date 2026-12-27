@@ -57,6 +57,22 @@ and check that the action and splitting have settled. For the rings, repeat
 with independent seeds, increase `--beads`, `--points` and `--replicas`, and
 check equilibration and sampling length. The short defaults show the workflow.
 
+For longer ring calculations, keep the sampler state and observations
+in a separate directory per seed and setting. Here the second job
+continues the same series to 20,000 total steps.
+
+```bash
+python examples/pimd/ammonia_inversion.py --model MODEL.tmace --steps 5000 \
+    --run-dir nh3-seed7 --checkpoint-interval 250
+python examples/pimd/ammonia_inversion.py --model MODEL.tmace --steps 20000 \
+    --run-dir nh3-seed7 --checkpoint-interval 250 --rings-only
+```
+
+`--rings-only` skips the instanton calculation and its path files.
+Each invocation prepares the same relaxed starting well. Keep the model,
+device, seed and other ring settings fixed between jobs. The lengths
+above illustrate how to resume a run. Check convergence independently.
+
 For liquid examples that construct a water box, the initial oxygen sites are
 at least 2.6 Å apart at 1 g/cm³. If a partial placement leaves too little room,
 the generator retries with the same seeded random stream, up to 16 packings.
