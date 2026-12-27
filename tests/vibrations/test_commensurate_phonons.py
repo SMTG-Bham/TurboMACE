@@ -111,6 +111,23 @@ def test_acoustic_correction_preserves_translations_after_hermitian_average(sign
     assert result.evaluations == raw.evaluations
 
 
+@pytest.mark.parametrize("acoustic", [False, True])
+def test_commensurate_phases_use_the_rational_points_of_the_plan(acoustic):
+    # The dyadic fractions are exact even after adding this reciprocal vector.
+    # Multiplying the large coordinates directly by 2 pi loses phase bits.
+    q = np.array([.25, .5, .25])
+    g = 2**36 * np.array([1., -1., 2.])
+    qs = np.array([q, q + g, q - g, -q, np.zeros(3), g])
+    model = MorsePairs(cutoff=SKEW_CUTOFF)
+    result = CommensuratePhonons(model, symmetry=False, acoustic=acoustic).run(skew_crystal(), qs, modes=True)
+    for i in (1, 2):
+        np.testing.assert_array_equal(result.dynamical_matrix(i), result.dynamical_matrix(0))
+        np.testing.assert_array_equal(result.energies[i], result.energies[0])
+    np.testing.assert_array_equal(result.dynamical_matrix(4), result.dynamical_matrix(5))
+    np.testing.assert_allclose(result.dynamical_matrix(3), result.dynamical_matrix(0).conj(), atol=1.e-14, rtol=0.)
+    np.testing.assert_array_equal(result.qpoints, qs)
+
+
 def test_gamma_soft_modes_degeneracies_and_modes():
     model = MorsePairs(cutoff=SKEW_CUTOFF)
     atoms = skew_crystal()

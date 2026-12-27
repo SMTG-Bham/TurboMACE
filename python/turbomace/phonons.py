@@ -905,8 +905,9 @@ class CommensuratePhonons:
             basis, trans, ref, _ = layout[c]
             onehot = np.zeros((len(basis), n))
             onehot[np.arange(len(basis)), basis] = 1.0
-            qs = q[plan.qpoints]
-            qs[gamma[plan.qpoints]] = 0.  # exact phase even for large reciprocal translations
+            # Use the same reduced fractions as the planner. Forming the
+            # phase from q + G loses precision for large reciprocal shifts.
+            qs = np.asarray([_qpoint_row(points[i]) for i in plan.qpoints])
             d = np.zeros((len(qs), n, 3, n, 3), dtype=complex)
             for b in range(n):
                 phase = np.exp(-2j * np.pi * (qs @ (trans - trans[ref[b]]).T))  # [q, supercell atom]
