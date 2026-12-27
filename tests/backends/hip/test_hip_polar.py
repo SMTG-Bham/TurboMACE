@@ -24,7 +24,8 @@ def _exercise(model, ref, record=None):
 
         def save(errors):
             if record is not None:
-                record(dict(atoms=counts.tolist(), pbc=[a.pbc.tolist() for a in group], errors=errors))
+                record(dict(atoms=counts.tolist(), pbc=[a.pbc.tolist() for a in group],
+                            total_charges=[a.info["total_charge"] for a in group], errors=errors))
 
         for derivatives in (True, False):
             kw = dict(forces=derivatives, stress=derivatives, node_energy=True, max_atoms=1000)

@@ -297,8 +297,9 @@ with exact radial evaluation) must pass. In `environment.json`, `polar_compariso
 the signed CPU and HIP values at the largest absolute error for each of nine outputs,
 including energy per atom, forces, stress and spin density. Each row also gives the
 index, reference scale, scaled error and limit. The runner rechecks the values and
-limits for five systems (bulk, molecule, slab, larger bulk and a small cell) and their
-batch. The tests also check energy-only calls and changes of field on a reused graph.
+limits for five systems and their batch. Two bulk cells have 16 atoms each and
+different total charges (+1 and +2). The other inputs are an open molecule, a slab
+and a two-atom cell. Tests also cover energy-only calls and changes of field on a reused graph.
 The two-stream test runs with ROCm PyTorch. Use `--require resident` to require it.
 
 ## Keep tensors on the device

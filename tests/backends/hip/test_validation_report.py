@@ -219,9 +219,9 @@ def write_polar_results(xml, status="passed"):
     import numpy as np
 
     from support.hip_accuracy import compare_polar, polar_shapes
-    from support.polar_cases import structures
+    from support.polar_cases import structures, with_inputs
 
-    atoms = structures()
+    atoms = with_inputs(structures())
     write_test_results(xml)
     suite = ET.parse(xml).getroot()
     for kind in ("synthetic", "trained"):
@@ -233,7 +233,8 @@ def write_polar_results(xml, status="passed"):
                 outputs = {k: np.zeros(shape) for k, shape in polar_shapes(counts, "stress").items()}
                 rows = []
                 compare_polar(outputs, outputs, counts, precision, "stress", rows.append)
-                row = dict(atoms=counts.tolist(), pbc=[a.pbc.tolist() for a in group], errors=rows[0], model=model)
+                row = dict(atoms=counts.tolist(), pbc=[a.pbc.tolist() for a in group], errors=rows[0], model=model,
+                           total_charges=[a.info["total_charge"] for a in group])
                 ET.SubElement(suite.find("properties"), "property", name=f"turbomace.hip.polar.{kind}-{precision}",
                               value=json.dumps(row))
             outcome = status if name == "test_hip_polar[trained-fp64]" else "passed"
@@ -260,6 +261,7 @@ def test_polar_checks_cannot_skip_a_precision_or_substitute_a_case(tmp_path, sta
 
 @pytest.mark.parametrize("problem", [
     "digest", "architecture", "missing", "duplicate", "pbc", "size", "index", "limit", "over", "nonfinite", "scaled",
+    "repeat-bulk",
 ])
 def test_recheck_polar_reports_with_passing_test_ids(tmp_path, problem):
     xml = tmp_path / "pytest.xml"
@@ -277,6 +279,9 @@ def test_recheck_polar_reports_with_passing_test_ids(tmp_path, problem):
         props.remove(slab)
     elif problem == "duplicate":
         props.append(slab)
+    elif problem == "repeat-bulk":
+        group = props.findall("property[@name='turbomace.hip.polar.trained-fp32']")
+        group[3].set("value", group[0].get("value"))
     elif problem == "pbc":
         data["pbc"][0][2] = True
     elif problem == "size":

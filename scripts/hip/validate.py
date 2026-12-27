@@ -161,11 +161,12 @@ def fp64_results(report):
 
 def polar_results(report, rows, digest):
     """Check six full-output calls per model and precision. Preserve failed measurements for diagnosis."""
-    # Rattled bulk, open molecule, slab, larger bulk, small cell. Keep in sync with support.polar_cases.
+    # The two bulk cells have the same size and different charges. See support.polar_cases.
     counts = [16, 4, 8, 16, 2]
     bulk = [True] * 3
     pbc = [bulk, [False] * 3, [True, True, False], bulk, bulk]
-    groups = [([n], [flags]) for n, flags in zip(counts, pbc)] + [(counts, pbc)]
+    charges = [1., -1., 0., 2., 0.]
+    groups = [([n], [flags], [q]) for n, flags, q in zip(counts, pbc, charges)] + [(counts, pbc, charges)]
     for kind in ("synthetic", "trained"):
         for precision in ("fp64", "fp32"):
             name = f"{kind}-{precision}"
@@ -177,8 +178,9 @@ def polar_results(report, rows, digest):
             name = f"{kind}-{precision}"
             e, f, q = (1e-10, 1e-9, 1e-10) if precision == "fp64" else (2e-5, 2e-4, 5e-5)
             spin = q if precision == "fp64" else 4 * q
-            for item, (atoms, flags) in zip(rows[name], groups):
+            for item, (atoms, flags, totals) in zip(rows[name], groups):
                 if (item["atoms"] != atoms or item["pbc"] != flags
+                        or item["total_charges"] != totals or any(type(q) is not float for q in item["total_charges"])
                         or any(type(n) is not int for n in item["atoms"])
                         or any(type(flag) is not bool for axes in item["pbc"] for flag in axes)):
                     raise ValueError(f"unexpected POLAR inputs for {name}")
