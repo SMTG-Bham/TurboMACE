@@ -387,6 +387,10 @@
 - `kinetic_isotope_effect` corrects the bootstrap errors for small replica counts. With one replica these
   errors are now `NaN`. The isotope ratios and free energies are unchanged (#1091).
 
+- Reduce CPU work and peak memory during export by probing independent
+  components of standard e3nn linear layers together. Existing `.tmace` files
+  and inference are unchanged (#202).
+
 - The `export` and `test` extras select PyTorch 2.3 through 2.15. The exporter explains how to convert a
   checkpoint if PyTorch lacks `torch.jit.load`. Loading a `.tmace` file is unchanged (#1088).
 
