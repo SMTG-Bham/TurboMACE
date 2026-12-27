@@ -18,7 +18,7 @@ import sys
 from xml.etree import ElementTree
 
 
-SUITES = ("resident", "simulation", "graphs", "hiprtc", "multi-gpu", "torchsim")
+SUITES = ("resident", "simulation", "graphs", "hiprtc", "multi-gpu", "torchsim", "device-graph", "neighbors")
 
 
 def suite_cases(suites):
@@ -34,6 +34,14 @@ def suite_cases(suites):
 
     precisions = ("fp64", "fp32")
     modes = [f"{r}-{p}" for r in ("exact", "spline") for p in precisions]
+    if "device-graph" in suites:  # Sorting and checking topology is separate from replaying commands.
+        include("inference", "device_graph_sort_and_reuse", modes)
+        include("inference", "device_graph_prepared_shift_widths", precisions)
+    if "neighbors" in suites:
+        include("neighbors", "mixed_systems_and_owned_buffers", ("0.4", "1.7", "3.7"))
+        include("neighbors", "cutoff_and_invalid_geometry_recovery")
+        include("neighbors", "measured_search_and_rebuild_counts", ("resident", "rebuild", "reuse"))
+        include("counts", "regeneration_on_amd", [f"{rows}-{p}" for rows in (0, 8) for p in precisions])
     if "resident" in suites:
         include("autograd", "weighted_resident_vjp_finite_difference_and_stream_lifetime",
                 ("exact-fp64", "spline-fp32"))
@@ -282,6 +290,11 @@ def check_suites(suites, devices, hip, env, record):
         if len(devices) < 2:
             raise RuntimeError("multi-gpu requires two visible AMD devices")
         hip.check_device(1)
+    if "device-graph" in suites:
+        keys = ("TM_HIP_DEVICE_GRAPH_EDGES", "TM_HIP_DEVICE_GRAPH_CHECK", "TM_GRAPH_SCRATCH", "TM_SORTED_OFFSETS")
+        record["device_graph_settings"] = {key: env.get(key) for key in keys}
+        if env.get("TM_HIP_DEVICE_GRAPH_EDGES") != "1" or env.get("TM_HIP_DEVICE_GRAPH_CHECK") != "1":
+            raise RuntimeError("device-graph requires TM_HIP_DEVICE_GRAPH_EDGES=1 and TM_HIP_DEVICE_GRAPH_CHECK=1")
     if "graphs" in suites and (env.get("TM_HIP_EXPERIMENTAL_GRAPH") != "1" or env.get("TM_GRAPH") == "0"):
         raise RuntimeError("graphs requires TM_HIP_EXPERIMENTAL_GRAPH=1 and TM_GRAPH enabled")
     if "hiprtc" in suites:
@@ -289,7 +302,7 @@ def check_suites(suites, devices, hip, env, record):
         if not provider.is_absolute() or not provider.is_file():
             raise RuntimeError("hiprtc requires an absolute TM_HIP_RTC_LIBRARY path to the compiler library")
         record["hiprtc"] = {"file": str(provider), "sha256": digest(provider)}
-    if set(suites).intersection(("graphs", "resident", "simulation", "torchsim")):
+    if set(suites).intersection(("graphs", "resident", "simulation", "torchsim", "device-graph", "neighbors")):
         torch = importlib.import_module("torch")
         if not torch.version.hip or not torch.cuda.is_available():
             raise RuntimeError("the requested suites need ROCm PyTorch with an AMD device")

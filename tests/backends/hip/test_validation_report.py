@@ -368,6 +368,8 @@ def test_advertised_dispersion_requires_completed_checks(tmp_path):
 
 
 @pytest.mark.parametrize("suite, count, sample", [
+    ("neighbors", 11, "test_regeneration_on_amd[8-fp32]"),
+    ("device-graph", 6, "test_device_graph_sort_and_reuse[spline-fp32]"),
     ("resident", 19, "test_restart_and_microbatches[hip-modes]"),
     ("graphs", 8, "test_direct_io_pointer_replacement_and_node_energy_fallback[spline-fp32]"),
     ("hiprtc", 29, "test_buffered_convolution_gradients[att-exact-fp64]"),
@@ -415,10 +417,15 @@ def test_required_features_need_an_explicit_configuration(monkeypatch):
     for env in ({}, {"TM_HIP_RTC_LIBRARY": "relative.so"}):
         with pytest.raises(RuntimeError, match="TM_HIP_RTC_LIBRARY"):
             check(["hiprtc"], [], None, env, {})
+    for threshold, verify in ((None, None), ("0", "1"), ("2", "1"), ("1", "0"), ("1", None)):
+        env = {"TM_HIP_DEVICE_GRAPH_EDGES": threshold, "TM_HIP_DEVICE_GRAPH_CHECK": verify}
+        with pytest.raises(RuntimeError, match="TM_HIP_DEVICE_GRAPH_EDGES=1"):
+            check(["device-graph"], [], None, env, {})
     cpu_torch = SimpleNamespace(version=SimpleNamespace(hip=None))
     monkeypatch.setattr(runner["importlib"], "import_module", lambda name: cpu_torch)
-    with pytest.raises(RuntimeError, match="ROCm PyTorch"):
-        check(["resident"], [], None, {}, {})
+    for name in ("resident", "neighbors", "device-graph"):
+        with pytest.raises(RuntimeError, match="ROCm PyTorch"):
+            check([name], [], None, {"TM_HIP_DEVICE_GRAPH_EDGES": "1", "TM_HIP_DEVICE_GRAPH_CHECK": "1"}, {})
 
 
 @pytest.mark.parametrize("replace_provider", [False, True])
@@ -435,13 +442,19 @@ def test_combined_suites_bind_the_compiler_and_test_both_devices(tmp_path, monke
     monkeypatch.setattr(runner["importlib"], "import_module", lambda name: torch)
     monkeypatch.setattr(runner["subprocess"], "check_output", lambda *args, **kw: "test")
     monkeypatch.setattr(sys, "argv", [str(SCRIPT), "--output", str(tmp_path), "--require", "resident",
-                                      "--require", "hiprtc", "multi-gpu", "graphs", "torchsim", "simulation"])
+                                      "--require", "hiprtc", "multi-gpu", "graphs", "torchsim", "simulation",
+                                      "neighbors", "device-graph"])
     monkeypatch.setenv("TM_HIP_RTC_LIBRARY", str(provider))
+    switches = dict(TM_HIP_DEVICE_GRAPH_EDGES="1", TM_HIP_DEVICE_GRAPH_CHECK="1",
+                    TM_GRAPH_SCRATCH="0", TM_SORTED_OFFSETS="0")
+    for key, value in switches.items():
+        monkeypatch.setenv(key, value)
     monkeypatch.setenv("TM_HIP_EXPERIMENTAL_GRAPH", "1")
     monkeypatch.delenv("TM_GRAPH", raising=False)
 
     def start(command, *, env, **kwargs):
         assert env["TM_HIP_RTC_LIBRARY"] == str(provider)
+        assert switches.items() <= env.items()
         path = tmp_path / "pytest.xml"
         write_test_results(path)
         tree = ET.parse(path)
@@ -457,7 +470,8 @@ def test_combined_suites_bind_the_compiler_and_test_both_devices(tmp_path, monke
     record = json.loads((tmp_path / "environment.json").read_text())
     assert checked == [0, 1]
     assert record["required_suites"] == sorted(runner["SUITES"])
-    assert len(record["required_cases"]) == 86
+    assert len(record["required_cases"]) == 103
+    assert record["device_graph_settings"] == switches
     assert record["torch"] == {"version": "2.7", "hip": "6.3"}
     assert record["hiprtc"] == {"file": str(provider), "sha256": initial}
     if replace_provider:
