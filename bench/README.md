@@ -635,11 +635,19 @@ use `--synthetic` in place of the model and add `--device cpu --molecules 4
 --sample-fs 6 --motion-steps 4` to the first command, with a new output file.
 
 The JSON stores the initial box and each finished case. Repeat the
-command to run any missing cases from that same box. If interrupted, the
-unfinished case starts over. Keep the software, hardware and settings
-fixed. Use a new file for a different comparison. Time grids must
-include the discard and end times. PILE needs a multiple of 6 fs between
-samples so all six timesteps land on each observation.
+command to run missing cases. A generated box is reused without another
+equilibration. With `--structure`, keep the original file. The benchmark
+checks its digest and rereads it on each start to preserve ASE constraints,
+fields and per-atom inputs. It checks the reordered positions, cell and
+masses against the report before continuing. If an older run resumed
+with these inputs, repeat it in a new file because some cases may have
+lost the inputs ([#1201](https://github.com/SMTG-Bham/TurboMACE/issues/1201)).
+PIGLET still requires an unconstrained system.
+
+After an interruption the unfinished case starts over. Keep the software,
+hardware and settings fixed. Use a new file for a different comparison.
+Time grids must include the discard and end times. PILE needs a multiple
+of 6 fs between samples so all six timesteps land on each observation.
 
 Each group contains per-walker energy estimates, 50-bin intermolecular
 RDFs and paired differences from the group's reference. Errors are
@@ -656,9 +664,20 @@ timestep and trajectory lengths of [#137](https://github.com/SMTG-Bham/TurboMACE
 
 ```bash
 python -m bench.pimd contraction --model model.tmace --device cuda --steps 8000 --walkers 8 \
-    --reference 4 --cases 4 4/2 4/4 4/8 --output water-intervals.json
+    --reference 4 --cases 4 4/2 4/4 4/8 --output water-intervals.json --resume
 python -m bench.pimd contraction --summarize water-intervals.json --reference 4
 ```
+
+With `--resume`, repeat the same command after an interruption. The first
+run saves the equilibrated box and replaces the JSON after each completed
+case. An interrupted case starts from the saved box. Completed cases keep
+their original timings and per-walker results. Keep the model, settings,
+device, software and load fixed when combining timings. A mismatched or
+edited report stops the run. Use a fresh output file for a new study.
+
+Without `--resume`, the command runs all cases again. Older reports can
+still be read with `--summarize`. They lack the starting box needed to
+resume. The separate `--fixed-paths` screen has no case checkpoints.
 
 All cases use the same log and trajectory strides. The total step count
 must be divisible by every requested interval. The report includes

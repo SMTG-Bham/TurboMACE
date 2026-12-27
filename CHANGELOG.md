@@ -426,7 +426,8 @@
 - Compare PILE and PIGLET timesteps within each thermostat fit using `python -m bench.pimd water`.
   Save completed cases and matched water-box observations, including a separate molecular motion check
   for heavier hydrogen sampling masses. The D3 benchmark can use a fixed contraction as its reference.
-  (#1066, #1067, #1068, #1069)
+  On resume, preserve the prepared structure’s constraints and model inputs.
+  (#1066, #1067, #1068, #1069, #1201)
 
 - `turbomace bench gle-harmonic` gives the timestep error of a PIGLET fit for either order of the step
   (`--splitting bcocb`) and either ring step (`--free-ring cayley`) as well (#1068).
@@ -438,7 +439,8 @@
 
 - `Contraction(full, beads=4, interval=4)` evaluates the difference between two potentials at every fourth PIMD step
   only, for a smooth correction such as D3 dispersion. The guide says how to choose the interval, and
-  `python -m bench.pimd contraction --cases 4/4` measures its cost and error (#1069).
+  `python -m bench.pimd contraction --cases 4/4` measures its cost and error.
+  Use `--resume` with `--output` to keep the starting box and completed cases across jobs (#1069).
 
 - `pimd` warns when a run with the exact ring step comes close to its resonance, at `beads × temperature × timestep`
   of about 12,000 K fs, where it becomes unstable. The PIMD guide explains how to choose a timestep: with
