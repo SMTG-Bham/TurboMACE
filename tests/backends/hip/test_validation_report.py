@@ -377,7 +377,7 @@ import importlib.util, json, pathlib, pytest, sys
 
 class Inventory:
     def pytest_collection_finish(self, session):
-        ids = [(item.name, item.path.stem) for item in session.items]
+        ids = [item.nodeid for item in session.items]
         data = dict(ids=ids, torchsim=importlib.util.find_spec("torch_sim") is not None)
         pathlib.Path(sys.argv[1]).write_text(json.dumps(data))
 
@@ -392,8 +392,23 @@ raise SystemExit(pytest.main(args, plugins=[Inventory()]))
     suites = set(runner["SUITES"])
     if not collected["torchsim"]:
         suites.remove("torchsim")
-    required = runner["required_cases"](suites, dispersion=True, polar=True)
-    assert sorted(collected["ids"]) == sorted([name, module] for name, module in required.items())
+    required = runner["pytest_selection"](suites, dispersion=True, polar=True, only_required=True)
+    assert sorted(collected["ids"]) == sorted(required)
+
+
+@pytest.mark.parametrize("suites, dispersion, polar, count", [
+    ([], False, False, 8), ([], True, True, 21), (["resident", "simulation"], False, False, 47),
+    (["neighbors", "device-graph"], True, False, 38), (["torchsim", "torchsim"], False, True, 16),
+    (["dispersion"], True, False, 46), (["inference", "tiling"], True, False, 79),
+])
+def test_small_selection_keeps_core_and_all_requested_tests(suites, dispersion, polar, count):
+    paths = runner["pytest_selection"](suites, dispersion=dispersion, polar=polar, only_required=True)
+    assert len(set(paths)) == len(paths) == count
+    assert all("::test_" in path for path in paths)
+    assert "tests/backends/hip/test_hip_inference.py::test_all_variants_against_cpu_and_oracle[spline-fp64]" in paths
+    assert "tests/backends/hip/test_hip_runtime.py::test_subgroup_workspace_lifetime[exact-fp32]" in paths
+    assert any("test_hip_polar[trained-fp64]" in path for path in paths) == polar
+    assert any("test_combined_model_on_amd" in path for path in paths) == dispersion
 
 
 def add_graph_records(root):
@@ -524,7 +539,8 @@ def test_required_features_need_an_explicit_configuration(monkeypatch):
 
 
 @pytest.mark.parametrize("replace_provider", [False, True])
-def test_combined_suites_bind_the_compiler_and_test_both_devices(tmp_path, monkeypatch, replace_provider):
+@pytest.mark.parametrize("required_only", [False, True])
+def test_combined_suites_bind_the_compiler_and_test_both_devices(tmp_path, monkeypatch, replace_provider, required_only):
     provider = tmp_path / "compiler.so"
     provider.write_bytes(b"compiler")
     initial = runner["digest"](provider)
@@ -539,6 +555,8 @@ def test_combined_suites_bind_the_compiler_and_test_both_devices(tmp_path, monke
     monkeypatch.setattr(sys, "argv", [str(SCRIPT), "--output", str(tmp_path), "--require", "resident",
                                       "--require", "hiprtc", "multi-gpu", "graphs", "torchsim", "simulation",
                                       "neighbors", "device-graph", "tiling", "inference", "dispersion"])
+    if required_only:
+        sys.argv.append("--only-required")
     monkeypatch.setenv("TM_HIP_RTC_LIBRARY", str(provider))
     switches = dict(TM_HIP_DEVICE_GRAPH_EDGES="1", TM_HIP_DEVICE_GRAPH_CHECK="1",
                     TM_GRAPH_SCRATCH="0", TM_SORTED_OFFSETS="0")
@@ -550,8 +568,13 @@ def test_combined_suites_bind_the_compiler_and_test_both_devices(tmp_path, monke
     def start(command, *, env, **kwargs):
         assert env["TM_HIP_RTC_LIBRARY"] == str(provider)
         assert switches.items() <= env.items()
-        assert "tests/bench/test_hip_regen.py" in command and "tests/bench/test_hip_rebuild.py" in command
-        assert "tests/qualification/test_torchsim_skin.py::test_autobatched_changing_cells_match_fresh_graphs" in command
+        if required_only:
+            assert "tests/backends/hip" not in command
+            assert len([arg for arg in command if "::test_" in arg]) == 210
+            assert "tests/bench/test_hip_regen.py::test_regen_measurement_on_amd[counts]" in command
+        else:
+            assert "tests/bench/test_hip_regen.py" in command and "tests/bench/test_hip_rebuild.py" in command
+            assert "tests/qualification/test_torchsim_skin.py::test_autobatched_changing_cells_match_fresh_graphs" in command
         path = tmp_path / "pytest.xml"
         write_test_results(path)
         tree = ET.parse(path)
@@ -569,6 +592,7 @@ def test_combined_suites_bind_the_compiler_and_test_both_devices(tmp_path, monke
     assert checked == [0, 1]
     assert record["required_suites"] == sorted(runner["SUITES"])
     assert len(record["required_cases"]) == 210
+    assert record["only_required"] == required_only
     assert record["device_graph_settings"] == switches
     assert len(record["device_graph"]) == 6
     assert all(len(row) == 6 for row in record["device_graph"].values())

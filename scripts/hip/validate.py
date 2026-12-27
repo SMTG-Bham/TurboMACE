@@ -319,6 +319,24 @@ def required_cases(suites, *, dispersion, polar):
     return modules
 
 
+def pytest_selection(suites, *, dispersion, polar, only_required):
+    """Use pytest node IDs to limit an allocation to its required checks, including the core."""
+    if only_required:
+        modules = required_cases(suites, dispersion=dispersion, polar=polar)
+        locations = {"test_dispersion_cuda": "dispersion", "test_hip_dispersion_bench": "bench",
+                     "test_hip_regen": "bench", "test_hip_rebuild": "bench", "test_torchsim_skin": "qualification"}
+        return sorted(f"tests/{locations.get(module, 'backends/hip')}/{module}.py::{name}"
+                      for name, module in modules.items())
+    paths = ["tests/backends/hip"]
+    if dispersion:
+        paths.extend(["tests/dispersion/test_dispersion_cuda.py", "tests/bench/test_hip_dispersion_bench.py"])
+    if "neighbors" in suites:
+        paths.extend(["tests/bench/test_hip_regen.py", "tests/bench/test_hip_rebuild.py"])
+    if "torchsim" in suites:
+        paths.append("tests/qualification/test_torchsim_skin.py::test_autobatched_changing_cells_match_fresh_graphs")
+    return paths
+
+
 def qualification_results(path: Path, pytest_status: int, *, polar_sha256=None, dispersion=False,
                           suites=(), require_scan=False) -> dict:
     """Read pytest's JUnit results. Every variant in both radial modes must pass in both precisions."""
@@ -456,15 +474,10 @@ def qualify(args, record, report, lock):
         record["polar_radial"] = "exact"
     print(json.dumps(record, indent=2), flush=True)
     junit = args.output / "pytest.xml"
-    command = [sys.executable, "-m", "pytest", "-q", "-ra", "tests/backends/hip", "-m", "hip",
-               f"--junitxml={junit}"]
     dispersion = record["build"].get("has_experimental_dispersion", False)
-    if dispersion:
-        command.extend(["tests/dispersion/test_dispersion_cuda.py", "tests/bench/test_hip_dispersion_bench.py"])
-    if "neighbors" in args.require:
-        command.extend(["tests/bench/test_hip_regen.py", "tests/bench/test_hip_rebuild.py"])
-    if "torchsim" in args.require:
-        command.append("tests/qualification/test_torchsim_skin.py::test_autobatched_changing_cells_match_fresh_graphs")
+    selection = pytest_selection(args.require, dispersion=dispersion, polar=args.polar_model is not None,
+                                 only_required=args.only_required)
+    command = [sys.executable, "-m", "pytest", "-q", "-ra", "-m", "hip", f"--junitxml={junit}", *selection]
     record["command"] = command
     write_record(report, record)
     log = args.output / "pytest.log"
@@ -500,6 +513,8 @@ def main() -> int:
                         help="require MACE-POLAR synthetic and trained cases with this .tmace file")
     parser.add_argument("--require", nargs="+", choices=SUITES, action="extend", default=[],
                         help="require every case of these additional suites to pass, including optional paths")
+    parser.add_argument("--only-required", action="store_true",
+                        help="run just the mandatory core, build-dependent checks and explicitly requested cases")
     args = parser.parse_args()
     if args.polar_model:
         args.polar_model = args.polar_model.absolute()
@@ -518,7 +533,7 @@ def main() -> int:
             return 1
         record = dict(status="running", started=datetime.now(timezone.utc).isoformat(), expected_gfx=args.expected_gfx,
                       expected_wave_size=args.expected_wave_size, required_suites=sorted(set(args.require)),
-                      python=sys.version, platform=platform.platform())
+                      only_required=args.only_required, python=sys.version, platform=platform.platform())
         write_record(report, record)
         try:
             for filename in ("pytest.xml", "pytest.log"):
