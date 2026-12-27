@@ -289,6 +289,14 @@ def test_cpu_control_is_separate_and_keeps_default_cases(tmp_path, monkeypatch, 
         assert coverage["untested_elements"] == []
         assert set(coverage["isolated_only_elements"]) == set(coverage["model_elements"]) - set(coverage["elements"])
     program = report["programs"][0]
+    assert ("isolated_oracle" in program) == include_isolated
+    if include_isolated:
+        saved = runner.load_arrays(output, program["isolated_oracle"])
+        rows = report["modes"][0]["isolated_elements"]["cases"]
+        assert [r["atomic_number"] for r in rows] == coverage["isolated_elements"]
+        np.testing.assert_array_equal(saved["energy"][:, 0], [r["oracle_energy"] for r in rows])
+        assert saved["node_energy"].shape == (len(rows), 1)
+        assert saved["forces"].shape == (len(rows), 1, 3)
     assert len(program["mace_fp32"]) == len(program["oracle"]) == 2
     for name in ("short_triclinic", "cluster"):
         assert runner.sha256(output / program["oracle"][name]["file"]) == program["oracle"][name]["file_sha256"]

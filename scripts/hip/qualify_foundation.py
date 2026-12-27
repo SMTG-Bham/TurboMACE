@@ -546,6 +546,14 @@ def run(args, report, report_path):
             report["programs"][-1]["oracle"] = {
                 name: save_arrays(args.output, f"{stem}-oracle-{name}", value) for name, value in references.items()
             }
+            if args.isolated_elements:
+                import numpy as np
+
+                # One archive per head, ordered as coverage.isolated_elements.
+                # Keep the oracle's single-structure dimension on each slice.
+                stacked = {k: np.stack([isolated_ref[z][k] for z, _ in isolated])
+                           for k in ("energy", "node_energy", "forces")}
+                report["programs"][-1]["isolated_oracle"] = save_arrays(args.output, f"{stem}-isolated", stacked)
             write_report(report_path, report)
         for mode_index, (precision, radial, tol) in enumerate(settings(args.extra_spline_tol)):
             label = f"{head}/{precision}/{radial}"
