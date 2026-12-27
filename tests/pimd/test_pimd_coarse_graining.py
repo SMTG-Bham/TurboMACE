@@ -18,6 +18,22 @@ class Trap(HarmonicTrap):
         return {"energy": 0.5 * self.k0 * (q * q).sum((1, 2)), "forces": -self.k0 * q.reshape(-1, 3)}
 
 
+def test_force_matching_checks_custom_fingerprint(tmp_path):
+    class IdentifiedTrap(Trap):
+        def checkpoint_fingerprint(self):
+            return {"spring": self.k0}
+
+    result = pimd(Atoms("H"), IdentifiedTrap(.7), beads=2, steps=1, trajectory_interval=1,
+                  beads_in_trajectory=True)
+    path = tmp_path / "labels.xyz"
+    assert export_centroid_forces(path, result, IdentifiedTrap(.7)) == 2
+    for model in (IdentifiedTrap(.2), Trap(.7)):
+        with pytest.raises(ValueError, match="sampled potential"):
+            export_centroid_forces(path, result, model)
+        with pytest.raises(ValueError, match="sampled potential"):
+            replica_force_series(result, model, np.ones(2))
+
+
 def test_export_rejects_broadcast_forces_and_preserves_previous_data(tmp_path):
     from types import SimpleNamespace
 
