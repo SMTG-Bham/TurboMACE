@@ -275,16 +275,20 @@ def test_bloch_gamma_check_distinguishes_row_sums_from_reciprocity():
     from bench.phonon_bloch import _gamma_check
 
     g = np.kron([[1., -1.], [-1., 1.]], np.eye(3))
-    base = _gamma_check([g], [1., 2.])
+    base = _gamma_check([g], [1., 2.], 0)
     assert base["row_sum_ev_a2"] == base["antisymmetric_ev_a2"] == 0
     assert base["triangle_difference_mev"] < 1.e-5
+    assert base["translation_weight"] == pytest.approx(1.)
+    # Invert the force constants. The genuine instability now sorts first.
+    assert _gamma_check([-g], [1., 2.], 0)["translation_weight"] < 1.e-12
+    assert _gamma_check([-g], [1., 2.], 4)["translation_weight"] == pytest.approx(1.)
     g[0] *= 1.01
-    result = _gamma_check([g, np.zeros_like(g)], [1., 2.])
+    result = _gamma_check([g, np.zeros_like(g)], [1., 2.], 0)
     assert result["row_sum_ev_a2"] == 0
     assert result["antisymmetric_ev_a2"] == pytest.approx(.01)
     assert result["triangle_difference_mev"] > 1
     with pytest.raises(ValueError, match="finite"):
-        _gamma_check([g], [1.])
+        _gamma_check([g], [1.], 0)
 
 
 def test_bloch_probe_report_and_input_guards(tmp_path, monkeypatch):

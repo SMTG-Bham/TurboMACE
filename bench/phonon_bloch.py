@@ -91,7 +91,7 @@ def _errors(q, reference, energies, npath, k, n):
                 lowest_mev=float(bands.min() * 1e3))
 
 
-def _gamma_check(blocks, masses):
+def _gamma_check(blocks, masses, probe_band):
     """Compare the two triangles at Gamma without changing the force constants or reported bands."""
     from ase import units
 
@@ -102,14 +102,19 @@ def _gamma_check(blocks, masses):
     d = g * w[:, None] * w[None, :]
     scale = units._hbar * 1e13 / np.sqrt(units._e * units._amu)
 
-    def energies(triangle):
-        eig = np.linalg.eigvalsh(d, UPLO=triangle)
+    def energies(eig):
         return np.sign(eig) * np.sqrt(np.abs(eig)) * scale
 
-    upper, lower = energies("U"), energies("L")
+    # ASE reads the upper triangle. Measure the mode's overlap with all
+    # three translations, even when an unstable mode sorts ahead of them.
+    eig, vectors = np.linalg.eigh(d, UPLO="U")
+    translations = np.kron(np.sqrt(np.asarray(masses) / np.sum(masses))[:, None], np.eye(3))
+    weight = np.sum(np.abs(translations.T @ vectors[:, probe_band]) ** 2)
+    upper, lower = energies(eig), energies(np.linalg.eigvalsh(d, UPLO="L"))
     i = int(np.argmax(np.abs(upper - lower)))
     return dict(row_sum_ev_a2=float(np.abs(g.reshape(len(w), -1, 3).sum(axis=1)).max()),
-                antisymmetric_ev_a2=float(np.abs(g - g.T).max()), band=i,
+                antisymmetric_ev_a2=float(np.abs(g - g.T).max()), probe_band=probe_band,
+                translation_weight=float(weight), triangle_band=i,
                 upper_mev=float(upper[i]), lower_mev=float(lower[i]),
                 triangle_difference_mev=float(abs(upper[i] - lower[i])))
 
@@ -233,8 +238,8 @@ def main(argv=None):
                      peak_mib=None, delta=a.delta, max_batch=a.max_batch,
                      evaluations=stats.evaluations, batches=stats.batches, rebuilt=stats.rebuilt,
                      colored_columns=stats.colored_columns, color_groups=stats.color_groups,
-                     gamma_check=_gamma_check(res.get_force_constants(), atoms.get_masses()),
                      **_errors(q, bloch, e, npath, k, n))
+            r["gamma_check"] = _gamma_check(res.get_force_constants(), atoms.get_masses(), r["worst"]["gamma"]["band"])
             rows.append(r)
             worst = r["worst"]["path"]
             print(f"{name}: Phonons {n}x{n}x{n} ({n ** 3 * len(atoms)} atoms) {t2 - t0:.2f} s, "
