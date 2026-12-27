@@ -148,15 +148,15 @@ def _peak_rss_mb() -> float:
     return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0
 
 
-def _fingerprints(outputs):
+def _fingerprints(outputs, atoms):
     """Compare deterministic results including signed zero without copying large force arrays to JSON."""
     import hashlib
     import numpy as np
 
     result = {}
-    for key in ("energy", "forces", "stress"):
-        a = np.ascontiguousarray(outputs[key])
-        if not a.size or not np.isfinite(a).all():
+    for key, shape in growth.output_shapes(atoms).items():
+        a = np.ascontiguousarray(outputs.get(key))
+        if list(a.shape) != shape or a.dtype.kind != "f" or not np.isfinite(a).all():
             raise ValueError(f"invalid {key} in spline verification")
         result[key] = [a.dtype.str, list(a.shape), hashlib.sha256(a.tobytes()).hexdigest()]
     return result
@@ -189,7 +189,7 @@ def child(spec: dict) -> dict:
     stamps["first"] = time.time()
     rss_first, peak_rss = _rss_mb(), _peak_rss_mb()
     paired = spec.get("growth_arm") or spec.get("layout_arm")
-    signatures = _fingerprints(first) if spec.get("verify") or paired else None
+    signatures = _fingerprints(first, len(at)) if spec.get("verify") or paired else None
     time.sleep(HOLD)
     times = []
     for i in range(spec["warmup"] + spec["calls"]):
@@ -198,7 +198,7 @@ def child(spec: dict) -> dict:
         np.asarray(r["forces"])
         if i >= spec["warmup"]:
             times.append(time.perf_counter() - t0)
-        if spec.get("verify") and _fingerprints(r) != signatures:
+        if spec.get("verify") and _fingerprints(r, len(at)) != signatures:
             raise ValueError("spline verification changed on a repeated call")
     stamps["steady"] = time.time()
     time.sleep(HOLD)
@@ -208,7 +208,7 @@ def child(spec: dict) -> dict:
     if paired:
         extra["rss_steady_mb"] = _rss_mb()
         peak_rss = _peak_rss_mb()
-        if not spec.get("verify") and _fingerprints(r) != signatures:
+        if not spec.get("verify") and _fingerprints(r, len(at)) != signatures:
             raise ValueError("spline outputs changed between first and final timed calls")
         # Hash in the worker, after both the time and memory observations.
         from turbomace import _core

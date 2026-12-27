@@ -134,6 +134,33 @@ def test_layout_checks_are_separate_from_abba_pairs():
             assert spec["calls"] == (1 if idx < 2 else 20)
 
 
+def _outputs(spec):
+    return {"energy": ["<f8", [1], "1" * 64], "forces": ["<f8", [spec["atoms"], 3], "2" * 64],
+            "stress": ["<f8", [3, 3], "3" * 64]}
+
+
+@pytest.mark.parametrize("damage", [
+    lambda row: row.update(atoms=32),
+    lambda row: row["outputs"]["forces"][1].pop(),
+    lambda row: row["outputs"]["stress"][1].append(1),
+    lambda row: row["outputs"].update(energy=["<f8", [1], "invalid"]),
+    lambda row: row["outputs"].update(forces=["<i8", [256, 3], "a" * 64]),
+    lambda row: row["outputs"].update(stress="incomplete"),
+])
+def test_every_fingerprint_must_cover_the_requested_structure(damage):
+    from bench import cuda_spline_growth as growth
+
+    spec = dict(atoms=256)
+    row = dict(atoms=256, outputs=_outputs(spec), load_s=.5, first_s=1., median_ms=1., atom_steps_per_s=256000.,
+               peak_rss_mb=100., peak_vram_total_mib=5., retained_vram_steady_mib=4.,
+               source=dict(model_sha256="1" * 64, extension_sha256="2" * 64, gpu_uuid="gpu"))
+    growth.check_observations(row, spec, "gpu", {})
+    assert "error" not in row
+    damage(row)
+    growth.check_observations(row, spec, "gpu", {})
+    assert "fingerprints" in row["error"]
+
+
 def _layout_case(spec, env, sampler, base):
     if not env:
         return {}
@@ -159,7 +186,7 @@ def _layout_case(spec, env, sampler, base):
                 lines.append("spline tables: device layout + upload 0.3 ms (0 MB)")
     return {**parse_profile("\n".join(lines)), "env": env, "spec": spec,
             "source": {"model_sha256": "1" * 64, "extension_sha256": "2" * 64, "gpu_uuid": sampler.uuid},
-            "outputs": {"energy": "1", "forces": "2", "stress": "3"},
+            "atoms": spec["atoms"], "outputs": _outputs(spec),
             "load_s": 0.5, "first_s": 0.9 if direct else 1., "median_ms": 1., "atom_steps_per_s": 256000.,
             "peak_vram_total_mib": 5., "retained_vram_steady_mib": 4., "peak_rss_mb": 100.,
             "rss_after_first_mb": 90., "rss_steady_mb": 70. if direct else 95.}
@@ -219,13 +246,19 @@ def test_layout_detects_changed_outputs_and_wrong_paths(verify, damage):
 def test_layout_fingerprints_cover_stress_and_reject_bad_values():
     from bench.cuda_spline_tables import _fingerprints
 
-    inputs = {"energy": 1., "forces": [[1., 2., 3.]], "stress": [0.] * 6}
-    ref = _fingerprints(inputs)
-    inputs["stress"][1] = -0.
-    assert ref["stress"] != _fingerprints(inputs)["stress"]
+    inputs = {"energy": 1., "forces": [[1., 2., 3.]], "stress": [[0.] * 3 for _ in range(3)]}
+    ref = _fingerprints(inputs, 1)
+    inputs["stress"][1][2] = -0.
+    assert ref["stress"] != _fingerprints(inputs, 1)["stress"]
+    with pytest.raises(ValueError, match="invalid forces"):
+        _fingerprints(inputs, 2)
+    with pytest.raises(ValueError, match="invalid stress"):
+        _fingerprints(dict(inputs, stress=[0.] * 6), 1)
+    with pytest.raises(ValueError, match="invalid energy"):
+        _fingerprints(dict(inputs, energy=None), 1)
     inputs["forces"][0][2] = float("nan")
     with pytest.raises(ValueError, match="invalid forces"):
-        _fingerprints(inputs)
+        _fingerprints(inputs, 1)
 
 
 @pytest.mark.parametrize("precision,trial,status", [
@@ -449,7 +482,7 @@ def _growth_case(spec, env, sampler, base):
             lines.append("CUDA radial: cubic, 4096 coefficient bytes")
     return {**study.parse_profile("\n".join(lines)), "spec": spec, "env": env,
             "source": {"model_sha256": "1" * 64, "extension_sha256": "2" * 64, "gpu_uuid": sampler.uuid},
-            "outputs": {"energy": "1", "forces": "2", "stress": "3"},
+            "atoms": spec["atoms"], "outputs": _outputs(spec),
             "load_s": 0.5, "first_s": 0.9 if arm == "incremental" else 1,
             "median_ms": 2., "atom_steps_per_s": 128000.,
             "peak_rss_mb": 800., "peak_vram_total_mib": 20., "retained_vram_steady_mib": 10.}
@@ -566,8 +599,8 @@ def test_comparison_child_fingerprints_outside_timed_loop(tmp_path, monkeypatch,
 
     def compute(*args, **kwargs):
         state["calls"] += 1
-        return {"energy": state["calls"] if state["different"] else 1.,
-                "forces": [[1., 2., 3.]], "stress": [0.] * 6}
+        return {"energy": float(state["calls"]) if state["different"] else 1.,
+                "forces": [[1., 2., 3.]] * 256, "stress": [[0.] * 3] * 3}
 
     def fake_load(model, **kw):
         assert model == str(path) and kw["elements"] == [14]
@@ -575,9 +608,9 @@ def test_comparison_child_fingerprints_outside_timed_loop(tmp_path, monkeypatch,
 
     fingerprint = study._fingerprints
 
-    def record(outputs):
+    def record(outputs, atoms):
         samples.append(state["calls"])
-        return fingerprint(outputs)
+        return fingerprint(outputs, atoms)
 
     monkeypatch.setattr(study, "_fingerprints", record)
     monkeypatch.setattr(study, "_rss_mb", lambda: 5.)

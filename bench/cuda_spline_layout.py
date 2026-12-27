@@ -18,7 +18,7 @@ def check(row, spec, uuid, checks):
     """Verify table contents separately, then require the same path and outputs in timed workers."""
     if "error" in row:
         return
-    growth.check_observations(row, uuid, checks)
+    growth.check_observations(row, spec, uuid, checks)
     if "error" in row:
         return
     if not all(0 < (row.get(k) or 0) < math.inf for k in ("rss_after_first_mb", "rss_steady_mb")):
