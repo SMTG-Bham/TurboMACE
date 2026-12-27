@@ -82,6 +82,8 @@ def preflight(device, *, needs_mace=True):
 
 
 def provenance(hip, index):
+    from turbomace import _isa
+
     files = {}
     for directory in ("cpp", "python/turbomace", "build_tools", "scripts/hip"):
         for path in sorted((ROOT / directory).rglob("*")):
@@ -100,6 +102,7 @@ def provenance(hip, index):
         if name.startswith("turbomace.") and filename and Path(filename).suffix in {".so", ".pyd", ".dylib"}:
             extensions[name] = dict(path=filename, sha256=sha256(filename))
     environment = {
+        "cpu_isa": _isa.name, "cpu_compile_features": getattr(_isa.cpu, "cpu_compile_features", None),
         "python": sys.version, "executable": sys.executable, "platform": platform.platform(),
         "packages": sorted((dist.metadata["Name"], dist.version) for dist in importlib.metadata.distributions()
                            if dist.metadata["Name"]),
@@ -108,9 +111,7 @@ def provenance(hip, index):
             "ROCR_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES", "TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"}},
     }
     if hip is None:
-        from turbomace import _isa
-
-        environment.update(device="cpu", cpu_isa=_isa.name)
+        environment["device"] = "cpu"
     else:
         environment.update(hip_build=hip.build_info(), hip_runtime=hip.runtime_version(), device=hip.device_info(index))
     return dict(source={"sha256": json_hash(files), "files": files}, git=git, extensions=extensions,
@@ -621,7 +622,6 @@ def run(args, report, report_path):
     else:
         record_checkpoint(args, report)
     if args.cpu_control:
-        importlib.import_module("turbomace._isa")  # load the selected native module before taking provenance
         hip, device_index = None, None
     elif source is not None:
         hip, device_index = preflight(args.device, needs_mace=False)
