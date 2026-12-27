@@ -115,7 +115,7 @@ def test_unsupported_shapes_stay_on_host_before_any_launch(rt, columns, channels
     assert not model.buf
 
 
-@pytest.mark.parametrize("dims", [(2, 1, 1), (2, 2, 1)])
+@pytest.mark.parametrize("dims", [(2, 1, 1), (2, 2, 1), (2, 2, 2)])
 def test_domain_system_routes_owner_rows_and_ghost_gradients(rt, monkeypatch, dims):
     """Actual DomainSystem graphs and kernels, with messages copied between CPU threads."""
     import threading

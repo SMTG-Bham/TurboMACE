@@ -135,16 +135,38 @@ def _halo_pairs(dom, comm, atoms, warmup, calls, threshold):
     finally:
         dom._hccl = transport
 
-    rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024  # Linux, KiB
+    rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / (2**20 if sys.platform == "darwin" else 1024)
     peak = float(comm.allreduce(torch.tensor([rss], dtype=torch.float64), "max")[0])
     ratio, lo, hi = ratio_interval(*times)
     med = np.median(times, axis=1)
+    decision = verdict(lo, hi, threshold)
+    if calls < 2 or lo <= 1 + threshold < hi:
+        decision = "inconclusive"
     return dict(atoms=atoms, ranks=comm.size, pairs=calls, hccl_exchanges_per_call=rounds,
                 host_ms=1.e3 * med[0], hccl_ms=1.e3 * med[1],
                 host_atom_steps_s=atoms / med[0], hccl_atom_steps_s=atoms / med[1], peak_rank_rss_mib=peak,
-                hccl_over_host=ratio, ci95=[lo, hi], verdict=verdict(lo, hi, threshold),
+                host_seconds=times[0], hccl_seconds=times[1], warmup=warmup, threshold=threshold,
+                hccl_over_host=ratio, ci95=[lo, hi], verdict=decision,
                 energy_diff_per_atom=worst[0], force_diff=worst[1], stress_diff=worst[2],
                 parity=bool(np.all(worst <= [1.e-6, 2.e-5, 2.e-6])))
+
+
+def _halo_ranks(dom, comm, local_size):
+    """Report the actual modules, rows and retained card buffers after the paired calls."""
+    import torch
+
+    memory = dom.tm.memory_report()
+    fields = ("module", "owned", "ghosts", "retained_bytes", "send_bytes", "receive_bytes")
+    data = torch.zeros(comm.size, len(fields), dtype=torch.int64)
+    data[comm.rank] = torch.tensor([dom.tm.rt.module, dom.n_own, dom.n_gh, memory["total"],
+                                    memory["buffers"].get("model/halo_send", 0),
+                                    memory["buffers"].get("model/halo_recv", 0)], dtype=torch.int64)
+    ranks = [dict(zip(fields, values)) for values in comm.allreduce(data).tolist()]
+    if (len({(i // local_size, r["module"]) for i, r in enumerate(ranks)}) != comm.size
+            or any(r["module"] < 0 or min(r["send_bytes"], r["receive_bytes"]) <= 0
+                   or r["send_bytes"] + r["receive_bytes"] > r["retained_bytes"] for r in ranks)):
+        raise RuntimeError("expected distinct Gaudi modules and live HCCL send and receive buffers")
+    return ranks
 
 
 def _halo_main(args, path):
@@ -156,6 +178,7 @@ def _halo_main(args, path):
     from ase.build import bulk
 
     from turbomace.domain_decomposition import Comm, DistributedAtoms, DomainSystem, Grid
+    from turbomace.domain_decomposition.driver import check_ids
     from turbomace.gaudi import GaudiModel
 
     dist.init_process_group("gloo")
@@ -171,10 +194,14 @@ def _halo_main(args, path):
             dom = DomainSystem(model, owned, comm, halo_buffer_mb=args.halo_buffer_mb, halo_transport="hccl")
             try:
                 dom.build()
+                check_ids(dom.atoms, comm)
                 row = _halo_pairs(dom, comm, len(atoms), args.warmup, args.calls, args.threshold)
+                row.update(rank_stats=_halo_ranks(dom, comm, int(os.environ["LOCAL_WORLD_SIZE"])),
+                           halo_buffer_mb=args.halo_buffer_mb,
+                           rattle=args.rattle, grid=list(map(int, grid.dims)))
                 if comm.rank == 0:
                     print(json.dumps(row, allow_nan=False), flush=True)
-                failed |= not row["parity"] or row["verdict"] == "slower"
+                failed |= not row["parity"] or row["verdict"] in ("slower", "inconclusive")
             finally:
                 dom.close()
         return int(failed)
@@ -205,12 +232,15 @@ def main(argv=None) -> int:
     if args.calls < 1 or args.warmup < 0:
         ap.error("need positive calls and nonnegative warmup")
     if args.halo_cells:
-        if min(args.halo_cells) < 1 or args.halo_buffer_mb < 0:
-            ap.error("need positive cell repeats and nonnegative halo buffer size")
+        if (min(args.halo_cells) < 1 or not all(np.isfinite(x) and x >= 0 for x in
+                                                (args.halo_buffer_mb, args.threshold, args.rattle))):
+            ap.error("need positive cell repeats and finite nonnegative halo buffer size, threshold and rattle")
         if args.a != "{}" or args.b != "{}" or args.b_env or args.b_slowdown:
             ap.error("--halo-cells compares transports on one model with the same settings")
         if "LOCAL_RANK" not in os.environ or "LOCAL_WORLD_SIZE" not in os.environ:
             ap.error("--halo-cells requires torchrun")
+        if int(os.environ.get("WORLD_SIZE", os.environ["LOCAL_WORLD_SIZE"])) < 2:
+            ap.error("--halo-cells requires at least two ranks")
         return _halo_main(args, path)
 
     from ase import Atoms
