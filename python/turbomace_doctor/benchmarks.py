@@ -58,7 +58,7 @@ BENCHMARKS: Dict[str, Benchmark] = {
     "cold-start": Benchmark("bench.cold_start", SPEED, "fresh-process cost before the first result: import, model load, first and second call"),
     "ase": Benchmark("bench.ase_overhead", SPEED, "per-call overhead on small cells: ASE calculator against compute() against the bare engine"),
     "export": Benchmark("bench.export_time", SPEED, "turbomace-export time and output size for mace-torch checkpoints, and loading the result", needs="mace-torch (the export extra)"),
-    "lammps": Benchmark("bench.lammps_md", SPEED, "LAMMPS pair_style turbomace NVE throughput in atom-steps/s (plain, staged, KOKKOS, cpu, metal variants)", needs="LAMMPS with the plugin (TM_LAMMPS_PLUGIN/TM_LAMMPS_RUN, as the LAMMPS tests)"),
+    "lammps": Benchmark("bench.lammps_md", SPEED, "LAMMPS pair_style turbomace NVE throughput in atom-steps/s (CPU, CUDA, Metal, HIP and KOKKOS)", needs="LAMMPS with the plugin (TM_LAMMPS_PLUGIN/TM_LAMMPS_RUN, as the LAMMPS tests)"),
     "dispersion": Benchmark("bench.bench_dispersion", SPEED, "MACE + D3/D4: host against resident composition",
                             (("--host", "bench.dispersion_cpu", "host D3/D4 timings beside the MACE CPU step"),)),
     "cg-reuse": Benchmark("bench.cg_reuse", SPEED, "matched CUDA convolution timings on diamond cells, with rotation, reflection and derivative checks (#773)",
