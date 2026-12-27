@@ -4,7 +4,7 @@ with it: the CUDA engine at the default spline tolerance, batched against one sy
 Each test evaluates the same structures with mace-torch (float64) and with TurboMACE and checks energy per atom,
 forces, stress and per-atom energies. The batched path is also compared with the engine's one-system path, so a path
 error cannot hide behind the spline error that both share. The measured errors, the tolerances and where each error
-comes from are tabulated in ``docs/workflow/accuracy.md``. The engine's execution paths (tiles, checkpointing, graph
+comes from are tabulated in ``docs/accuracy.md``. The engine's execution paths (tiles, checkpointing, graph
 builds, kernel switches) are compared with its default path in ``tests/backends/cuda``; parity of every architecture
 variant is ``tests/qualification/test_q1_parity.py``.
 
@@ -38,7 +38,7 @@ OMAT = os.environ.get("TM_OMAT_MODEL", "")
 
 # Tolerances on error / max(1, largest reference magnitude), i.e. absolute for outputs of order one:
 # E in eV/atom, F in eV/A, S (stress) in eV/A^3, NE (per-atom energy) in eV. Each is 3-5 times the largest
-# error measured on an A100 over the models of that test (docs/workflow/accuracy.md explains every one).
+# error measured on an A100 over the models of that test (docs/accuracy.md explains every one).
 # "key|model" overrides a key for one model: the randomised synthetic Att model has outputs of order 1e5 eV
 # and cancellations that amplify float rounding about tenfold.
 # "path/..." tolerances compare a path with the same engine's default path, relative to the largest magnitude.
