@@ -26,6 +26,22 @@ def plan(triples, repeats):
                 yield label, run, flags
 
 
+def check_observations(row, uuid, checks):
+    """Require comparable child processes, complete fingerprints and valid measurements."""
+    source = row.get("source", {})
+    if (not uuid or source.get("gpu_uuid") != uuid
+            or not all(re.fullmatch("[0-9a-f]{64}", source.get(k) or "") for k in ("model_sha256", "extension_sha256"))):
+        row["error"] = "missing model or extension identity, or child GPU differs from sampler"
+    elif checks.setdefault("source", source) != source:
+        row["error"] = "binary, model or runtime changed"
+    elif not all(row.get("outputs", {}).get(k) for k in ("energy", "forces", "stress")):
+        row["error"] = "missing output fingerprints"
+    elif not all(math.isfinite(row.get(k) or 0) and (row.get(k) or 0) > 0
+                 for k in ("load_s", "first_s", "median_ms", "atom_steps_per_s", "peak_rss_mb",
+                           "peak_vram_total_mib", "retained_vram_steady_mib")):
+        row["error"] = "invalid time, throughput or memory sample"
+
+
 def check(row, spec, uuid, checks):
     """Reject silent fallbacks, changed devices, differing results and timed runs on another path."""
     if "error" in row:
@@ -34,20 +50,11 @@ def check(row, spec, uuid, checks):
     arm = spec["growth_arm"]
     tables = row.get("device_tables", [])
     verifying = spec.get("verify")
-    source = row.get("source", {})
-    if source.get("gpu_uuid") != uuid or not all(source.get(k) for k in ("model_sha256", "extension_sha256")):
-        row["error"] = "missing model or extension identity, or child GPU differs from sampler"
-    elif checks.setdefault("source", source) != source:
-        row["error"] = "binary, model or runtime changed"
-    elif len(tables) != (2 if spec.get("prepare") else 1) or row.get("upload"):
-        row["error"] = "expected one device table per preparation, check exact or host fallback"
-    elif not all(row.get("outputs", {}).get(k) for k in ("energy", "forces", "stress")):
-        row["error"] = "missing output fingerprints"
-    elif not all(math.isfinite(row.get(k) or 0) and (row.get(k) or 0) > 0
-                 for k in ("load_s", "first_s", "median_ms", "atom_steps_per_s", "peak_rss_mb",
-                           "peak_vram_total_mib", "retained_vram_steady_mib")):
-        row["error"] = "invalid time, throughput or memory sample"
+    check_observations(row, uuid, checks)
     if "error" in row:
+        return
+    if len(tables) != (2 if spec.get("prepare") else 1) or row.get("upload") or row.get("host_tables"):
+        row["error"] = "expected one device table per preparation, check exact or host fallback"
         return
     for i, t in enumerate(tables):
         if (t["radial"] not in ("cubic", "quintic") or min(t["rows"], t["bytes"], t["pairs"]) <= 0
@@ -82,6 +89,16 @@ def check(row, spec, uuid, checks):
         row["error"] = "timed trial has profiling enabled or differs from verification"
 
 
+def compare_times(baseline, candidate):
+    """Compare independent processes. A slowdown with overlapping ranges needs another run."""
+    change = statistics.median(candidate) / statistics.median(baseline) - 1
+    status = "pass"
+    if change > THRESHOLD and not math.isclose(change, THRESHOLD, rel_tol=1e-12):
+        status = "regression" if min(candidate) > max(baseline) else "inconclusive"
+    return {"change_fraction": change, "status": status,
+            "noisy": any(max(v) - min(v) > THRESHOLD * statistics.median(v) for v in (baseline, candidate))}
+
+
 def summarize(cases):
     """Use medians of fresh processes. Keep zero-reuse additions as a separate result."""
     groups = {}
@@ -98,14 +115,7 @@ def summarize(cases):
         summary = {"precision": precision, "numbers": numbers, "radial": run["radial"],
                    "reused": run["reused"], "built": run["built"], "medians": medians, "comparisons": {}}
         for metric in ("first_s", "median_ms"):
-            old, new = (medians[k][metric] for k in ("rebuild", "incremental"))
-            change = new / old - 1
-            status = "pass"
-            values = [[r[metric] for r in arms[a]] for a in ("rebuild", "incremental")]
-            if change > THRESHOLD and not math.isclose(change, THRESHOLD, rel_tol=1e-12):
-                status = "regression" if min(values[1]) > max(values[0]) else "inconclusive"
-            summary["comparisons"][metric] = {
-                "change_fraction": change, "status": status,
-                "noisy": any(max(v) - min(v) > THRESHOLD * statistics.median(v) for v in values)}
+            summary["comparisons"][metric] = compare_times([r[metric] for r in arms["rebuild"]],
+                                                           [r[metric] for r in arms["incremental"]])
         result.append(summary)
     return result
