@@ -120,6 +120,34 @@ def test_peak_rss_is_bytes_on_linux_and_macos(monkeypatch, platform, maxrss, exp
     assert suite._peak_rss_bytes() == expected and type(suite._peak_rss_bytes()) is int
 
 
+def test_bloch_cpu_peak_uses_the_shared_rss_units(monkeypatch):
+    from bench import phonon_bloch as bloch
+
+    resource = pytest.importorskip("resource")
+    monkeypatch.setattr(suite, "sys", types.SimpleNamespace(platform="darwin"))
+    monkeypatch.setattr(resource, "getrusage", lambda who: types.SimpleNamespace(ru_maxrss=512 * 2**20))
+    assert bloch._peak("cpu") == 512
+    monkeypatch.setattr(suite, "_peak_rss_bytes", lambda: None)
+    assert bloch._peak("cpu") is None
+
+
+def test_bloch_peak_on_indexed_cuda_device(monkeypatch):
+    import torch
+    from bench import phonon_bloch as bloch
+
+    calls = []
+    for fn in ("synchronize", "reset_peak_memory_stats", "max_memory_allocated"):
+        def record(device, name=fn):
+            calls.append((name, device))
+            return 5 * 2**20
+        monkeypatch.setattr(torch.cuda, fn, record)
+    bloch._reset("cpu")
+    bloch._reset("cuda:1")
+    assert bloch._peak("cuda:1") == 5
+    assert calls == [("synchronize", "cuda:1"), ("reset_peak_memory_stats", "cuda:1"),
+                     ("max_memory_allocated", "cuda:1")]
+
+
 def test_dispersion_rss_keeps_its_mib_unit(monkeypatch):
     from bench import dispersion_cpu
 
