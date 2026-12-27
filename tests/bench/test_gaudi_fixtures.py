@@ -112,3 +112,71 @@ def test_transfer_hashes_before_loading_a_card(tmp_path, monkeypatch, damage, ca
             fixtures.main()
         assert exc.value.code == 2 and "invalid Gaudi fixtures" in capsys.readouterr().err
     assert not (tmp_path / "residual.tmace").exists()
+
+
+def _timing_input(tmp_path, n=4, omit=None):
+    data = dict(numbers=np.ones(n, int), positions=np.zeros((n, 3)), system=np.zeros(n, int),
+                cells=np.eye(3)[None], pbcs=np.ones((1, 3), bool))
+    for name in ("cpu_fp64_exact", "cpu_fp64_spline", "cpu_fp32_spline"):
+        if name != omit:
+            for key, shape in [("energy", (1,)), ("forces", (n, 3)), ("stress", (1, 3, 3))]:
+                data[f"ref/{name}/{key}"] = np.zeros(shape)
+    np.savez(tmp_path / "case.npz", **data)
+    return ["case", "--fixtures", str(tmp_path)]
+
+
+@pytest.mark.parametrize("change", [None, "round", "forces", "stress", "energy", "shape", "nan"])
+def test_step_errors_include_the_middle_call(tmp_path, monkeypatch, capsys, change):
+    from bench.gaudi import ef_steps
+    from turbomace import gaudi
+
+    class ReusedBuffer:
+        g, conv_list, count = {"E": 12, "E_real": 10}, [], 0
+        force = np.zeros((4, 3))
+
+        def compute(self, atoms):
+            self.count += 1
+            fault = change if self.count == 2 else None
+            self.force.fill({"forces": .001, "round": 1.e-12, "nan": np.nan}.get(fault, 0.))
+            return dict(energy=.001 if fault == "energy" else 0.,
+                        forces=self.force[:1] if fault == "shape" else self.force,
+                        stress=np.eye(3) * (.001 if fault == "stress" else 0.))
+
+    monkeypatch.setattr(gaudi, "GaudiModel", lambda *a, **kw: ReusedBuffer())
+    args = _timing_input(tmp_path)
+    if change in {"shape", "nan"}:
+        with pytest.raises(ValueError, match="forces"):
+            ef_steps.main(args)
+        return
+    assert ef_steps.main(args) == int(change is not None)
+    row = json.loads(capsys.readouterr().out)
+    assert len(row["step_s"]) == 4 and row["identical"] == (change is None)
+    assert row["parity"] == (change in (None, "round"))
+    assert row["live_edges"] == 10 and row["atom_steps_per_s"] > 0
+    if change in {"forces", "stress", "energy"}:
+        assert max(row["cpu_fp64_exact"].values()) == (.00025 if change == "energy" else .001)
+
+
+def test_exact_cpu_reference_required_up_to_twenty_thousand_atoms(tmp_path, monkeypatch, capsys):
+    from bench.gaudi import ef_steps
+    from turbomace import gaudi
+
+    class Zero:
+        g, conv_list = {"E": 1, "E_real": 1}, []
+
+        def compute(self, atoms):
+            return dict(energy=0., forces=np.zeros((len(atoms), 3)), stress=np.zeros((3, 3)))
+
+    monkeypatch.setattr(gaudi, "GaudiModel", lambda *a, **kw: Zero())
+    with pytest.raises(ValueError, match="cpu_fp64_exact"):
+        ef_steps.main(_timing_input(tmp_path, 20000, "cpu_fp64_exact"))
+    with pytest.raises(ValueError, match="cpu_fp32_spline"):
+        ef_steps.main(_timing_input(tmp_path, 20001, "cpu_fp32_spline"))
+    args = _timing_input(tmp_path, 20001, "cpu_fp64_exact")
+    assert ef_steps.main([*args, "--steps", "1"]) == 0
+    row = json.loads(capsys.readouterr().out)
+    assert row["atom_steps_per_s"] is None
+    assert row["parity"] and row["identical"] is None and "cpu_fp64_exact" not in row
+    with pytest.raises(SystemExit) as exc:
+        ef_steps.main(["--steps", "0"])
+    assert exc.value.code == 2
