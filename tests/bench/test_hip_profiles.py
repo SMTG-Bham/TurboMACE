@@ -37,7 +37,8 @@ def test_missing_truncated_or_modified_event_output_is_an_error(bad):
 
 
 @pytest.mark.parametrize("mismatch", [False, True])
-def test_bench_hip_profiles_only_after_timing(monkeypatch, tmp_path, mismatch):
+@pytest.mark.parametrize("idle", [False, True])
+def test_bench_hip_profiles_only_after_timing(monkeypatch, tmp_path, mismatch, idle):
     report = tmp_path / "hip.json"
     runs = []
 
@@ -51,6 +52,10 @@ def test_bench_hip_profiles_only_after_timing(monkeypatch, tmp_path, mismatch):
         assert env["TM_HIP_EXPERIMENTAL_GRAPH"] == "0" and env["TM_SYMCON_DFS"] == "1"
         p = {"runtime": {"hip_extension_sha256": "v1", "environment": {"TM_PROFILE": env.get("TM_PROFILE")}}}
         row = dict(status="success", provenance=p)
+        if idle:
+            assert env[suite.hip_idle.MARKER] == "1"
+            row["hip_idle_samples"] = dict(index=0, pci_bus_id="0000:aa:00.0", source="amdgpu/gpu_busy_percent",
+                                           interval_s=.25, before=[0]*4, after=[0]*4)
         if hip_events:
             if mismatch:
                 p["runtime"]["hip_extension_sha256"] = "other"
@@ -64,7 +69,8 @@ def test_bench_hip_profiles_only_after_timing(monkeypatch, tmp_path, mismatch):
     monkeypatch.setattr(suite, "_source_metadata", lambda: {})
     status = hip.main(["--precisions", "fp64", "--radials", "exact", "--repeats", "1", "--event-calls", "1",
                        "--sender", "wave", "--sender-chunk-rows", "7", "--symcon", "pair",
-                       "--conv", "both", "--linear-rows", "32", "--output", str(report)])
+                       "--conv", "both", "--linear-rows", "32", "--output", str(report)]
+                      + (["--require-idle-samples"] if idle else []))
     assert runs == [(0, None), (1, "1")]
     row, = json.loads(report.read_text())["results"]
     assert row["timing"]["median_seconds"] == .25
@@ -72,6 +78,8 @@ def test_bench_hip_profiles_only_after_timing(monkeypatch, tmp_path, mismatch):
         assert status == 1 and "provenance changed" in row["error"] and "hip_event_profile" not in row
     else:
         assert status == 0 and row["hip_event_profile"]["calls"] == 1
+        if idle:
+            assert row["hip_event_profile"]["hip_idle_samples"] == row["hip_idle_samples"]
         assert row["hip_event_profile"]["linear_shapes"] == [{"kind": "gemm", "calls": 4}]
         assert row["hip_event_profile"]["radial_layout"] == {"n_edges": 11, "radial 3 exact": 0}
 

@@ -78,13 +78,15 @@ class HMA:
             raise ValueError("HMA needs unbiased fixed-cell Trotter sampling with a canonical thermostat and full-bead forces")
 
     def _check_potential(self, tm, result, walker, max_atoms):
-        from .config import array_digest, dispersion_identity, model_identity
+        from .config import _legacy_model, array_digest, dispersion_identity, model_identity
         from .forces import bead_input_identity
 
         cfg = result.config
         sampled = cfg["model"].copy()
         polar_inputs = sampled.pop("polar_inputs", None)  # version 1 stored one digest per input for the whole batch
-        if model_identity(tm) != sampled:
+        candidate = model_identity(tm)
+        replay = _legacy_model(cfg.get("version", 1), sampled, candidate)
+        if candidate != sampled and not replay:
             raise ValueError("the model for HMA must match the sampled potential")
         if cfg.get("version", 1) >= 2:
             if dispersion_identity(tm) != cfg["dispersion"]:
@@ -92,17 +94,17 @@ class HMA:
             saved = cfg["walker_inputs"]
             if bead_input_identity(tm, result.atoms) != ({} if saved is None else saved[walker]):
                 raise ValueError(f"HMA model inputs differ from those sampled for walker {result.structure_id}")
-            return
+            if not replay:
+                return
 
-        if polar_inputs is not None:
+        if cfg.get("version", 1) < 2 and polar_inputs is not None:
             from ..polar import inputs_from_atoms
 
             # A single result can reconstruct a legacy aggregate only if every walker used the same polar inputs.
             repeated = inputs_from_atoms([result.atoms] * len(cfg["structure_ids"]))
             if {key: array_digest(value) for key, value in repeated.items()} != polar_inputs:
                 raise ValueError("cannot verify this walker's polar inputs against the legacy batch record")
-        # Dispersion and embedding values were absent from uncontracted version-1 records. Check the available
-        # endpoint energy, also when the candidate requests no correction and the sampled potential may have had one.
+        # Check endpoint energy for missing version-1 inputs or pre-version-3 model settings.
         from .instanton import _evaluate
 
         energy, _ = _evaluate(tm, result.atoms, result.beads, result.atoms.get_masses(), max_atoms)

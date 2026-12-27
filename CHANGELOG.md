@@ -29,6 +29,8 @@
   verify the requested path before comparing timings (#227, #241).
   Collect Linux host affinity and CPU load on HIP runs so the documented
   `--require-controlled` gate can evaluate the host conditions (#203).
+  Add `--require-idle-samples` to check Linux amdgpu activity around
+  HIP timings and event profiles on the selected PCI device (#203).
 
 - Retain the latest HIP stream after a partial submission fails to drain.
   Retry transient cleanup failures before releasing host arrays, halo rows
@@ -38,10 +40,15 @@
   aborted workers and uncertain cleanup. Require engine lifetime checks
   across wave boundaries and support `--expected-wave-size` in the device
   validator (#199, #201, #206).
+  Use `scripts/hip/validate.py --require` to reject missing or skipped cases
+  in requested suites. The MI210 job requires the resident and simulation
+  suites on ROCm PyTorch (#201, #209, #269).
 
 - Check the selected AMD device against a compiled HIP kernel before loading
   an engine or a GPU dispersion context. Verify CPU import isolation and both
   LAMMPS libraries from a fresh Linux wheel installation (#204).
+  Check each linked AMD image against its target and record the host symbol
+  versions in the HIP wheel artifact (#204, #205).
 
 - Add optional AMD small-row linear kernels and a benchmark comparing their timing and dispatch with hipBLAS. The separate HIP event profile now records GEMM shapes and bias launches (#212, #223).
 
@@ -215,10 +222,18 @@
 - Compare PLUMED contexts, sparse output and checkpoint costs across MD and
   PIMD in the bench CLI, with optional separate profiles and traces (#851).
 
+- Preserve the spline table budget on contracted beads. Check it for
+  both potentials on PIMD restart. Include any custom model's
+  `checkpoint_fingerprint()` in the identity and verify available
+  endpoint values in older checkpoints (#1186).
+
 - Check native MD and PIMD bias histories for repeated deposits and verify the
   energy of the committed bias on restart (#735).
 
 - `AdaptiveQTB(group_by="element")` optionally pools spectra before adapting, separately for each system and atomic number (#532).
+  Match the energy and structure samples in the liquid QTB benchmark.
+  Compare both feedback options with shared PIMD references and report
+  changes in kinetic energy and hydrogen neighbours across saved frames.
 
 - `harmonic_replica_force` uses a reference Hessian to reduce single-bead force noise in coupled vibrational modes (#534).
 
@@ -228,6 +243,9 @@
 
 - `pimd.coarse_graining.conditional_paths` samples paths at a fixed centroid or bead to measure mean-force noise on molecules (#534).
 
+- Compare exact and OneShift gradients in held-out rMD17 fits, with
+  matched seeds, rates and update budgets (#806, #1073). Add a paired
+  force-only CUDA replay benchmark and a CPU check of its input sizes.
 - Allow `GraphedStep` and `GraphedSteps` to record both passes of `OneShift`, sharing the scale and outlier count across shapes (#1073).
 
 - Batch complex Bloch Hessian products on one primitive-cell force graph with `method="tangent"`. The three-copy reference now uses one product per complex direction (#783).
@@ -274,6 +292,10 @@
 - WHAM uses counted MBAR Newton updates. `mbar` accepts fractional column counts and warns
   when the solver stops before convergence. WHAM now accounts for uneven bin widths (#1087).
 
+- Check independent PLUMED walker paths, PRINT clocks and METAD deposits
+  before timing. Report the MD and PIMD distance restraint conventions
+  and provide `plumed-walkers --check-only` (#851).
+
 - Coordinate PLUMED GREX setup failures before collective initialisation and test
   four-rank exchange restarts across an attempted swap (#856).
 
@@ -306,7 +328,8 @@
   compressed cells and document fp32 force and stress errors (#1119).
   Include fp64 controls and reject a spline check when the engine falls back
   to exact evaluation. Report each radial method and coefficient size on
-  CPU, CUDA and HIP alongside the existing Metal diagnostics.
+  CPU, CUDA and HIP alongside the existing Metal diagnostics. Isolate
+  rounding of hydrogen and oxygen lookup rows in the fp64 CPU control.
 
 - Document the height dependence of polar slab energies and how to compare slabs at a common
   origin. The trained-model tests check the effect against mace-torch and the
