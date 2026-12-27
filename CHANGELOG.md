@@ -290,6 +290,9 @@
   to exact evaluation. Report each radial method and coefficient size on
   CPU, CUDA and HIP alongside the existing Metal diagnostics.
 
+- Measure open-boundary rotation errors with `turbomace bench polar --open-limit`.
+  The CPU reference study compares both dipole displacements with their analytic
+  limits and leaves released model evaluation unchanged (#386).
 - Document the height dependence of polar slab energies and how to compare slabs at a common
   origin. The trained-model tests check the effect against mace-torch and the
   centred force convention in batches of different slab sizes (#1079).

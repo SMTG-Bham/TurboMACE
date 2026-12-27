@@ -66,6 +66,31 @@ In the model's automatic mode, an isolated molecule uses the real-space pair sum
 
 An export can instead specify a fixed electrostatic treatment. For a fully open structure evaluated under `pbc` or `slab`, the ASE calculator and `compute` use mace-torch's box around the molecule by default. Set `polar_open_cell="given"` to evaluate the supplied cell. This matters for charged systems. The torch-sim adapter defaults to the given cell.
 
+## Check the orientation of open molecules
+
+MACE-POLAR-1-M and L represent a dipole with charges displaced along fixed
+Cartesian axes in real space. Rotating an isolated molecule can therefore
+change its energy and the forces in the molecular frame, even in fp64. On
+three small molecules we measured a force component difference of up to
+0.012 eV/Å with M. Check more than one orientation if that is large on the
+scale of the signal you want to resolve. This effect comes from the
+[upstream approximation](https://github.com/ACEsuit/mace/issues/1719).
+
+From the checkout, compare both finite displacements with the analytic
+limit of the same kernel using a trusted fp64 export and PyTorch on CPU.
+
+```console
+turbomace bench polar --open-limit --model polar-M.tmace --output rotations.json
+```
+
+The report separates errors in the field features from those in the
+energy. It includes the native fp64 check, deviations from released
+predictions and the largest component difference after rotating forces
+into the same frame. Lower `--batch-atoms` to reduce reference memory.
+The comparison leaves the model unchanged. The limit changes predictions
+and has no accuracy guarantee against physical data. See the
+[rotation study](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/polar-open-rotation-2026-12-27.md).
+
 ## Compare polar slabs
 
 The slab dipole correction in graph_longrange 0.4.4 uses absolute height for
