@@ -670,7 +670,8 @@ def test_tiled_virials_use_local_storage_and_ordered_reduction(translator, tmp_p
     assert "E.vir_per_sys ? E.tile_w.p : E.w_node.p" in engine
     kernels = "".join(_function(engine, marker) for marker in (
         "__global__ void k_tile_recv_forces(", "template <int NV>\n__device__ void block_reduce(",
-        "__global__ void k_tile_sys_virial("))
+        "__global__ void k_tile_sys_virial(", "__global__ void k_sys_virial_sym("))
+    allocation = engine[engine.index("E.vir_per_sys = S <= "):engine.index("    }\n    if (E.tile_vec.p != v0)")]
     source = tmp_path / "tile_virial.cpp"
     exe = tmp_path / "tile_virial"
     source.write_text(r"""
@@ -680,6 +681,7 @@ def test_tiled_virials_use_local_storage_and_ordered_reduction(translator, tmp_p
 #include <cstdint>
 #include <thread>
 #include <vector>
+#include "hip_buffer.hpp"
 #define __global__
 #define __shared__
 #define __device__
@@ -691,7 +693,40 @@ std::barrier sync_point(lanes);
 void __syncthreads() { sync_point.arrive_and_wait(); }
 double sh[lanes * 9];
 """ + kernels + r"""
+template <class T> using DBuf = turbomace::hip_detail::DeviceBuffer<T>;
+struct State {
+  int64_t active_tile_rows = 7;
+  int node_virial = 1;
+  bool lazy_lists = false, vir_per_sys = false;
+  DBuf<double> w_node, tile_w, vir_acc;
+  size_t capacity() const { return w_node.bytes() + tile_w.bytes() + vir_acc.bytes(); }
+};
+void reserve(State& E, int64_t N, int64_t S) {
+""" + allocation + r"""
+}
 int main() {
+  // The test fixture has 16 sites in the first cell, then alternates two and four sites.
+  for (int systems : {1, 64, 65}) {
+    State e;
+    const int n = 16 + 6 * ((systems - 1) / 2) + 2 * ((systems - 1) % 2);
+    reserve(e, n, systems);
+    const size_t full = e.capacity();
+    assert(!e.vir_per_sys && full >= 72 * n);
+    for (int mode : {0, -1, 1})
+      for (bool lazy : {false, true}) {
+        e.node_virial = mode;
+        e.lazy_lists = lazy;
+        reserve(e, n, systems);
+        const bool per_sys = systems <= 64 && (mode == 0 || (mode == -1 && lazy));
+        assert(e.vir_per_sys == per_sys);
+        assert(bool(e.w_node.p) == !per_sys && bool(e.tile_w.p) == per_sys);
+        if (per_sys) {
+          assert(e.tile_w.bytes() == 72 * 7 && e.vir_acc.bytes() >= 72 * systems);
+          assert(e.capacity() < full);
+        } else assert(e.capacity() >= full);
+      }
+  }
+  assert(hip_test::allocations.empty());
   constexpr int n0 = 5, nt = 19, n = n0 + nt;
   double v[3 * nt], dv[3 * nt], f[3 * n] = {}, atoms[9 * n] = {}, tile[9 * n + 2] = {};
   int64_t ptr[n + 1], perm[n];
@@ -721,23 +756,41 @@ int main() {
   }
   assert(tile[0] == -1);
   for (int k = 9 * nt + 1; k < 9 * n + 2; ++k) assert(tile[k] == -1);
-  double out[27] = {}, want[27] = {};
-  for (int s = 0; s < 3; ++s) {
+  for (int S : {1, 3, 64}) {
+    // Include the last system, empty systems and multiple partial sums for the small batches.
+    for (int i = 0; i < n; ++i) sys[i] = S - 1 - (i % S);
+    double out[9 * 64] = {}, want[9 * 64] = {}, sym[9 * 64] = {};
     std::vector<std::thread> threads;
     for (int l = 0; l < lanes; ++l)
       threads.emplace_back([&, l] {
         threadIdx.x = l;
-        blockIdx.x = s;
-        k_tile_sys_virial(nt, n0, sys, tile + 1, out);
+        for (int s = 0; s < S; ++s) {
+          blockIdx.x = s;
+          k_tile_sys_virial(7, n0, sys, tile + 1, out);
+          __syncthreads();
+          k_tile_sys_virial(nt - 7, n0 + 7, sys, tile + 1 + 9 * 7, out);
+          __syncthreads();
+        }
       });
     for (auto& t : threads) t.join();
+    for (int i = 0; i < nt; ++i)
+      for (int k = 0; k < 9; ++k) want[9 * sys[i + n0] + k] += tile[1 + 9 * i + k];
+    for (int s = 0; s < S; ++s) {
+      threadIdx.x = s % lanes;
+      blockIdx.x = s / lanes;
+      k_sys_virial_sym(S, out, sym);
+      for (int a = 0; a < 3; ++a)
+        for (int b = 0; b < 3; ++b) {
+          const int k = 9 * s + 3 * a + b;
+          assert(out[k] == want[k]);
+          assert(sym[k] == .5 * (want[k] + want[9 * s + 3 * b + a]));
+        }
+    }
   }
-  for (int i = 0; i < nt; ++i)
-    for (int k = 0; k < 9; ++k) want[9 * sys[i + n0] + k] += tile[1 + 9 * i + k];
-  for (int k = 0; k < 27; ++k) assert(out[k] == want[k]);
 }
 """)
-    subprocess.run([compiler, "-std=c++20", "-pthread", str(source), "-o", str(exe)], check=True)
+    subprocess.run([compiler, "-std=c++20", "-pthread", f"-I{ROOT / 'tests/native/hip_stub'}",
+                    f"-I{ROOT / 'cpp/src/hip'}", str(source), "-o", str(exe)], check=True)
     subprocess.run([str(exe)], check=True, timeout=30)
 
 
