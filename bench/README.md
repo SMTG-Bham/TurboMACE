@@ -151,7 +151,7 @@ the selector flags below.
 | `phonons` | `phonon_frontends.py` | `--sweep`: `phonon_sweep.py` |
 | `phonon-displacements` | `phonon_displacements.py` | `--strategies`: `all`, `symmetry`, `coloring`, `both`, `hops3`, `hops2` |
 | `pimd` | `pimd.py` | `--multi-gpu`: `pimd_multi_gpu.py`; `--dispersion`: `pimd_dispersion.py` |
-| `domain` | `domain/dd.py` | `--capacity`: `domain/cap_dd.py`; `--check`: `domain/check_energies.py`; `--scaling`: `domain/scaling.py` |
+| `domain` | `domain/dd.py` | `--capacity`: `domain/cap_dd.py`; `--check`: `domain/check_energies.py`; `--scaling`: `domain/scaling.py`, `--rank-summary`: `domain/profiles.py` |
 | `liquid-mts` | `liquid_mts.py` | Fit a conservative split and check residuals and CPU costs on held-out liquid trajectories |
 | [`quartic-validation`](baselines/b200-quartic-nve-780.md) | `quartic_validation.py` | `--model PATH --element Si --temperature 450 --seed 13107 --ps 96` compares the public driver with full-force controls. Use the same equilibrated start in every arm. |
 | `gaudi` | `gaudi/ef_steps.py` (Gaudi2 card) | `--ab`: `gaudi/ab.py`; `--kernels`: `gaudi/kernel_times.py`; `--timeline`: `gaudi/host_timeline.py`; `--bundles`: `gaudi/bundles.py` |
@@ -818,6 +818,25 @@ host-staged transfers against the default NCCL. Keep profiling and timing
 in separate jobs. The report records the largest rank RSS and PyTorch
 allocator peak separately from the device-wide memory in use at the end.
 The device snapshot includes other processes and driver allocations.
+
+For a profile, choose a multiple of ten steps and a unique tag. Use one
+task per GPU. Rank zero writes one `DDPROF` record per rank after the timed
+interval, with the last graph's owned atoms, ghosts and edge counts.
+Run the following on one eight-GPU node, with `OMAT_TMACE` set to the export.
+
+```bash
+MASTER_ADDR=$(hostname) MASTER_PORT=29501 srun -n 8 --gres=gpu:8 turbomace bench domain 29 110 \
+    --prof --model "$OMAT_TMACE" --tag strong15-profile >strong15-profile.log
+turbomace bench domain --rank-summary strong15-profile.log --gpus 8 \
+    --tag strong15-profile --output profile.json
+```
+
+The summary checks for exactly one profile of each rank. With an archive
+from `bench.domain.collect` use the same command on the `.jsonl` file.
+`halo_wait` includes a synchronising collective, `halo_xfer` measures the
+transfer callback. Both occur inside `compute`. Avoid adding nested times
+or maxima from different ranks. The [profile checks](baselines/domain-scaling-2026-12.md#check-profile-coverage)
+show how to compare these counters.
 
 Collect the job logs and check strong scaling for a fixed cell with
 matching labels on each rank count. Quote the tag pattern to keep the
