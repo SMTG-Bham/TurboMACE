@@ -1172,7 +1172,7 @@ For timing, use a short-range H, C and O program, ROCm PyTorch and an
 exclusive device. Start small enough to hold every layer.
 
 ```bash
-python -m bench.hip_tiles --model model.tmace --precision fp64 --reps 4 --tile-rows 64 --columns 16 --samples 7 --output tiles.json
+turbomace bench hip-tiles --model model.tmace --precision fp64 --reps 4 --tile-rows 64 --columns 16 --samples 7 --output tiles.json
 ```
 
 Each of six fresh processes prepares the same stored graph with a 0.4 Å
