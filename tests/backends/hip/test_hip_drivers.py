@@ -58,7 +58,8 @@ def compare(results, expected, atol):
                 np.testing.assert_allclose(got.log[name], ref.log[name], atol=atol, rtol=1e-9)
 
 
-@pytest.mark.parametrize("ensemble", [NVE(), NVT(Langevin()), NVT(Bussi()), NPT(Langevin(), CRescale())])
+@pytest.mark.parametrize("ensemble", [NVE(), NVT(Langevin()), NVT(Bussi()), NPT(Langevin(), CRescale())],
+                         ids=["nve", "langevin", "bussi", "npt"])
 def test_motion_and_batch_invariance(driver, ensemble):
     model, observed = driver
     results, stats = dynamics(model, ensemble).run(structures(), steps=6, temperature=80., return_stats=True)
@@ -84,7 +85,8 @@ def test_continuation_and_constraints(driver):
     np.testing.assert_allclose(whole.atoms.get_velocities(), end.atoms.get_velocities(), atol=1e-10, rtol=0.)
 
 
-@pytest.mark.parametrize("opt,cell", [(FIRE(), NoCell()), (LBFGS(memory=3), ExpCell(pressure=.001))])
+@pytest.mark.parametrize("opt,cell", [(FIRE(), NoCell()), (LBFGS(memory=3), ExpCell(pressure=.001))],
+                         ids=["fire-fixed", "lbfgs-cell"])
 def test_relaxation(driver, opt, cell):
     model, _ = driver
     options = dict(optimizer=opt, cell=cell, batching="batched", skin=.5)

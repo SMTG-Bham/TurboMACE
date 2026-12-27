@@ -39,7 +39,8 @@ from .estimators import FIELDS, STRESS_LOG_FIELDS, estimators, kinetic_cv_atoms,
 from .barostat import CentroidBarostat
 from .bias import CentroidBias, DistanceRestraint
 from .exchange import ReplicaExchange
-from .forces import _bead_device, bead_input_identity, bead_inputs, path_forces, resolve_contraction
+from .forces import (_bead_device, _has_dipole, bead_input_identity, bead_inputs, path_forces,
+                     resolve_contraction)
 from .hma import HMA, HarmonicEstimates
 from .parallel import dispatch_pimd
 from .noise import (BAROSTAT, INIT_MOMENTA, INIT_POSITIONS, THERMOSTAT, counter_tag, hashed_keys, mode_keys,
@@ -124,7 +125,7 @@ class PIMDResult:
         frames, with ``kinetic_cv_tensors=True`` (``None`` otherwise): their traces are ``kinetic_cv_atoms``.
         :func:`~turbomace.pimd.estimators.bond_frame` turns them into a frame that moves with a bond.
     centroid_dipole : numpy.ndarray or None
-        For polar models, the bead-averaged total dipole at each frame, shape ``[frames, 3]`` in e Angstrom.
+        For PolarMACE and MACEField, the bead-averaged total dipole at each frame, shape ``[frames, 3]`` in e Angstrom.
         The charge-position term uses continuous bead positions, including across periodic image changes.
     trajectory_cells : numpy.ndarray or None
         With a barostat, the cell ``[frames, 3, 3]`` at the trajectory frames (``None`` otherwise); ``atoms`` then
@@ -937,7 +938,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         ex_plan = _exchange_plan(exchange, items, mlist, temps, ids, bias, (("base", tm), ("full", full_tm)),
                                  fixed_list, barostat, surfaces, slist)
     model_record = model_identity(tm)
-    if getattr(tm, "is_polar", False):
+    if _has_dipole(tm):
         from ..polar import inputs_from_atoms
 
         model_record["polar_inputs"] = {k: array_digest(v) for k, v in inputs_from_atoms(items).items()}
@@ -2547,7 +2548,7 @@ def read_trajectory(checkpoint_dir, structure_id, mmap: bool = False):
     ``[frames, P, n, 3]`` with ``beads_in_trajectory``), ``rgyr [frames, n]``, ``kinetic_cv_atoms [frames, n]``,
     ``centroid_momenta [frames, n, 3]`` and ``centroid_forces [frames, n, 3]``, and ``kinetic_cv_tensors
     [frames, n, 3, 3]`` if the run kept them, and ``cells [frames, 3, 3]`` for a run with a barostat.
-    For polar models ``centroid_dipole [frames, 3]`` is in e Angstrom.
+    For PolarMACE and MACEField ``centroid_dipole [frames, 3]`` is in e Angstrom.
     With ``mmap``, read-only memory maps instead, for trajectories
     larger than memory (each map holds a file descriptor)."""
     d = Path(checkpoint_dir) / f"walker_{int(structure_id)}" / _TRAJ_DIR

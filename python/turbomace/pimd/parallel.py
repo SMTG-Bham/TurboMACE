@@ -225,10 +225,13 @@ class _BeadShards:
             self.shards.append((slice(lo, hi), view, local))
             lo = hi
         self.polar = self.shards[0][2].polar
+        self.field_only = self.shards[0][2].field_only
         self.energy = state.q.new_empty((self.P, self.W))
         self.forces = torch.empty_like(state.q)
         self.strain = None
-        if self.polar:
+        if self.field_only:
+            self.field_dipoles = state.q.new_empty((self.P, self.W, 3))
+        elif self.polar:
             self.bead_charges = state.q.new_empty((self.P, self.A))
             self.bead_dipoles = torch.empty_like(state.q)
 
@@ -302,7 +305,9 @@ class _BeadShards:
             self.forces[span].copy_(f, non_blocking=True)
             if virial:
                 self.strain[span].copy_(strain, non_blocking=True)
-            if self.polar:
+            if self.field_only:
+                self.field_dipoles[span].copy_(local.field_dipoles, non_blocking=True)
+            elif self.polar:
                 self.bead_charges[span].copy_(local.bead_charges, non_blocking=True)
                 self.bead_dipoles[span].copy_(local.bead_dipoles, non_blocking=True)
         return self.energy, self.forces, self.strain if virial else None

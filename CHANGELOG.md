@@ -40,6 +40,9 @@
   aborted workers and uncertain cleanup. Require engine lifetime checks
   across wave boundaries and support `--expected-wave-size` in the device
   validator (#199, #201, #206).
+  Use `scripts/hip/validate.py --require` to reject missing or skipped cases
+  in requested suites. The MI210 job requires the resident and simulation
+  suites on ROCm PyTorch (#201, #209, #269).
 
 - Check the selected AMD device against a compiled HIP kernel before loading
   an engine or a GPU dispersion context. Verify CPU import isolation and both
@@ -161,6 +164,10 @@
   Reuse displacement, velocity and force downloads in MD and FIRE, fix Bussi rescaling for
   a one-structure list and preserve centre-of-mass handling on restart (#168).
 
+- Pass each walker's external field to MACEField in PIMD, record the
+  total dipole and check fields on restart and exchange (#1175).
+  Require tunnelling operations to preserve external fields and
+  per-atom model inputs (#1089).
 - Project both molecular partition functions onto J = 0 in `pimd_splitting(..., project_rotation=True)` and report per-walker acceptance (#1089).
 
 - Evaluate independent fixed-site chains together with
@@ -222,6 +229,9 @@
   energy of the committed bias on restart (#735).
 
 - `AdaptiveQTB(group_by="element")` optionally pools spectra before adapting, separately for each system and atomic number (#532).
+  Match the energy and structure samples in the liquid QTB benchmark.
+  Compare both feedback options with shared PIMD references and report
+  changes in kinetic energy and hydrogen neighbours across saved frames.
 
 - `harmonic_replica_force` uses a reference Hessian to reduce single-bead force noise in coupled vibrational modes (#534).
 
@@ -313,7 +323,8 @@
   compressed cells and document fp32 force and stress errors (#1119).
   Include fp64 controls and reject a spline check when the engine falls back
   to exact evaluation. Report each radial method and coefficient size on
-  CPU, CUDA and HIP alongside the existing Metal diagnostics.
+  CPU, CUDA and HIP alongside the existing Metal diagnostics. Isolate
+  rounding of hydrogen and oxygen lookup rows in the fp64 CPU control.
 
 - Document the height dependence of polar slab energies and how to compare slabs at a common
   origin. The trained-model tests check the effect against mace-torch and the

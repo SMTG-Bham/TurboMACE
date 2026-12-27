@@ -51,13 +51,17 @@ def _bead_device(tm):
     return torch.device(tm.device) if getattr(tm, "is_cuda", False) else torch.device("cpu")
 
 
+def _has_dipole(model):
+    return bool(getattr(model, "is_polar", False) or getattr(model, "is_field", False))
+
+
 def bead_inputs(model, structures):
     """Model inputs for a bead adapter, in walker order (including charge, spin, field and embeddings)."""
     from ..embedding import driver_features, select_features
     from ..polar import system_inputs
 
     kw = system_inputs(structures, dispersion=getattr(model, "dispersion", None),
-                       polar=getattr(model, "is_polar", False))
+                       polar=_has_dipole(model))
     return dict(charges=kw.get("total_charges"), spins=kw.get("total_spins"), fields=kw.get("external_fields"),
                 features=select_features(driver_features(model, structures), slice(None)))
 
@@ -90,7 +94,8 @@ class BeadForces:
     charges : sequence of float, optional
         Total charge of every walker for D4 or polar electrostatics.
     spins, fields : array_like, optional
-        Spin multiplicities and external fields for polar models, one row per walker. A call also fills
+        Spin multiplicities and external fields, one row per walker. MACEField returns one
+        total dipole per bead system (available as ``field_dipoles [P,W,3]``). PolarMACE fills
         ``bead_charges [P,A]`` and ``bead_dipoles [P,A,3]`` (atomic dipoles, e Angstrom).
     features : dict of str to array_like, optional
         Joint-embedding features (e.g. ``total_charge``, ``total_spin``) with one row per walker, or one row per
@@ -135,7 +140,10 @@ class BeadForces:
         self.pbc = torch.as_tensor(np.repeat(np.tile(state.pbc, P)[:, None], 3, axis=1), device=dev)
         self.walker_pbc = torch.as_tensor(state.pbc, device=dev)
         self.sys_rows = np.concatenate([[0], np.cumsum(np.tile(state.counts(), P))])
-        self.polar = bool(getattr(tm, "is_polar", False))
+        # The sampling driver records dipoles for either family. Only PolarMACE
+        # needs per-atom multipoles and the continuous-path term q_i r_i.
+        self.polar = _has_dipole(tm)
+        self.field_only = self.polar and not getattr(tm, "is_polar", False)
         # MACELES: every bead system's cell and periodic flags reach the latent Ewald op (charge, spin and
         # field are not inputs of the model)
         self.les = bool(getattr(tm, "is_les", False))
@@ -147,8 +155,11 @@ class BeadForces:
             self.system_inputs = dict(total_charges=np.tile(vals["total_charge"], P),
                                       total_spins=np.tile(vals["total_spin"], P),
                                       external_fields=np.tile(vals["external_field"], (P, 1)))
-            self.bead_charges = torch.empty_like(state.q[..., 0], memory_format=torch.contiguous_format)
-            self.bead_dipoles = torch.empty_like(state.q)
+            if self.field_only:
+                self.field_dipoles = state.q.new_empty((P, W, 3))
+            else:
+                self.bead_charges = torch.empty_like(state.q[..., 0], memory_format=torch.contiguous_format)
+                self.bead_dipoles = torch.empty_like(state.q)
         elif charges is not None:
             self.system_inputs["total_charges"] = np.tile(np.asarray(charges, dtype=np.float64), P)
         # system s = p W + w is bead p of walker w: tiling the walker rows over the beads gives each bead its walker's;
@@ -392,7 +403,9 @@ class BeadForces:
                     raise
                 continue
             (s0, s1), (r0, r1) = p["s"], p["r"]
-            if self.polar:
+            if self.field_only:
+                self.field_dipoles.view(-1, 3)[s0:s1] = res["dipole"]
+            elif self.polar:
                 self.bead_charges.view(-1)[r0:r1] = res["charges"]
                 self.bead_dipoles.view(-1, 3)[r0:r1] = res["dipoles"]
             energy[s0:s1] = res["energy"]
@@ -406,6 +419,8 @@ class BeadForces:
 
     def centroid_dipole(self, state, beads=slice(None)):
         """Mean of the selected bead total dipoles in e Angstrom on the continuous path's polarization branch."""
+        if self.field_only:
+            return self.field_dipoles[beads].mean(0)
         moments = (self.bead_dipoles[beads] + self.bead_charges[beads, :, None] * state.q[beads]).mean(0)
         # Separate reductions give the same ordering for a walker alone or beside other walkers.
         import torch
@@ -470,7 +485,7 @@ class Contraction:
             inputs = select_features(driver_features(model, structures), slice(None)) or {}
             if inputs:
                 record[role + "_features"] = {k: array_digest(v) for k, v in inputs.items()}
-            if getattr(model, "is_polar", False):
+            if _has_dipole(model):
                 from ..polar import inputs_from_atoms
 
                 record[role + "_polar"] = {k: array_digest(v) for k, v in inputs_from_atoms(structures).items()}
