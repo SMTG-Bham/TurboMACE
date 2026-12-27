@@ -132,7 +132,7 @@ def test_checkpoint_reduces_live_and_allocated_arena(hip_native, variant_cases, 
 
 @pytest.mark.parametrize("precision,radial", [("fp64", "exact"), ("fp32", "spline")])
 @pytest.mark.parametrize("variant", ["three_layers", "embedding_density", "att"])
-def test_tile_replay_inputs(hip_native, variant_cases, precision, radial, variant):
+def test_tile_replay_inputs(hip_native, variant_cases, precision, radial, variant, request, record_testsuite_property):
     """Retaining a narrow value or rebuilding an input must not change its bits."""
     from support.helpers import FEATURES, sample_structures
     from turbomace import load
@@ -147,25 +147,31 @@ def test_tile_replay_inputs(hip_native, variant_cases, precision, radial, varian
     e.tile_rows = 7
     e.keep_tiles = 0
     e.checkpointing = True
+    rows = []
     for version in (7, 8):
         g, _, _ = build_graph(sample_structures(seed=version), model.r_max, model.species_of)
         g.version = version
         variants = [None]
         if variant == "embedding_density":
             variants = [FEATURES, {key: list(reversed(values)) for key, values in FEATURES.items()}, FEATURES]
-        e.keep_narrow, e.recompute_inputs = 0, False
+            # Exercise both the engine's per-system gather and the expanded per-atom rows.
+            model._hx_per_system = True
+            model._hx_cache = None
+        e.keep_tiles, e.keep_narrow, e.recompute_inputs = 0, 0, False
         expected = [model.compute_graph(g, features=f, node_energy=True) for f in variants]
         baseline = e.memory_report()
         assert baseline["tile_layer_count"] > 0 and baseline["tile_input_replay_ops"] == 0
         if len(variants) > 1:
             assert not np.array_equal(expected[0]["energy"], expected[1]["energy"])
             same(expected[0], expected[2])
-        for cols, rec in ((0, True), (8, False), (64, True), (1 << 20, False)):
-            e.keep_narrow, e.recompute_inputs = cols, rec
-            assert (e.keep_narrow, e.recompute_inputs) == (cols, rec)
+        for cols, rec, keep in ((0, False, 0), (0, True, 0), (8, False, 0), (64, False, 0),
+                                (64, True, 0), (1 << 20, False, 0), (0, False, 1)):
+            e.keep_tiles, e.keep_narrow, e.recompute_inputs = keep, cols, rec
+            assert (e.keep_tiles, e.keep_narrow, e.recompute_inputs) == (keep, cols, rec)
             for f, want in zip(variants, expected):
                 same(want, model.compute_graph(g, features=f, node_energy=True))
             report = e.memory_report()
+            assert report["tile_rows_active"] == 7 and report["tile_layer_count"] == baseline["tile_layer_count"]
             assert report["tile_kept_value_bytes"] >= baseline["tile_kept_value_bytes"]
             assert report["tile_replay_ops"] <= baseline["tile_replay_ops"]
             if not rec:
@@ -173,10 +179,21 @@ def test_tile_replay_inputs(hip_native, variant_cases, precision, radial, varian
             if variant == "three_layers":
                 if rec:
                     assert report["tile_input_replay_ops"] > 0
-                if cols == 1 << 20:
+                if cols == 1 << 20 or keep:
                     assert report["tile_kept_value_bytes"] > 0 and report["tile_replay_ops"] == 0
+            if len(variants) > 1:
+                for per_system in (False, True):
+                    model._hx_per_system = per_system
+                    model._hx_cache = None  # never satisfy the new layout from the previous layout's cache
+                    for f, want in zip(variants, expected):
+                        same(want, model.compute_graph(g, features=f, node_energy=True))
+            rows.append(dict(version=version, atoms=len(g.positions), columns=cols, recompute=rec, keep=keep,
+                             **{key: report[key] for key in ("tile_rows_active", "tile_layer_count", "tile_keep_mask",
+                                                             "tile_replay_ops", "tile_input_replay_ops",
+                                                             "tile_kept_value_bytes", "node_arena_used", "node_values")}))
         e.release_workspace()
         same(expected[0], model.compute_graph(g, features=variants[0], node_energy=True))
+    record_testsuite_property(f"turbomace.hip.tiling.{request.node.name}", json.dumps(rows, allow_nan=False))
 
 
 @pytest.mark.parametrize("precision,radial", [("fp64", "spline"), ("fp32", "exact")])
