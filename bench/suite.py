@@ -1483,12 +1483,33 @@ def _completion_problem(report, rows):
     return None
 
 
-def _round_medians(timing):
-    """The per-round medians of a report written by bench/cpu_gate.py (at least three), else None."""
-    values = timing.get("round_medians_seconds") if isinstance(timing, dict) else None
-    if (isinstance(values, list) and len(values) >= 3
-            and all(isinstance(v, (int, float)) and math.isfinite(v) and v > 0 for v in values)):
-        return values
+def _positive_times(values):
+    return (isinstance(values, list) and bool(values)
+            and all(type(v) in (int, float) and math.isfinite(v) and v > 0 for v in values))
+
+
+def _round_timing_problem(report, row):
+    """Check interleaved CPU timing summaries before applying either noise rule."""
+    timing = row.get("timing")
+    if not isinstance(timing, dict):
+        return "missing timing"
+    if "round_medians_seconds" not in timing and "round_samples_seconds" not in timing:
+        return None  # single-process reports use the plain median rule
+    medians = timing.get("round_medians_seconds")
+    if (not _positive_times(medians) or len(medians) < 3
+            or any(r.get("rounds", len(medians)) != len(medians) for r in (row, report))):
+        return "invalid or incomplete timing rounds"
+    if timing.get("median_seconds") != statistics.median(medians):
+        return "median timing disagrees with round medians"
+    if "round_samples_seconds" in timing:
+        groups = timing["round_samples_seconds"]
+        if not isinstance(groups, list) or len(groups) != len(medians):
+            return "incomplete round samples"
+        expected = row.get("case", {}).get("samples")
+        for i, (samples, median) in enumerate(zip(groups, medians), 1):
+            if (not _positive_times(samples) or (expected is not None and len(samples) != expected)
+                    or statistics.median(samples) != median):
+                return f"invalid samples or inconsistent timing in round {i}"
     return None
 
 
@@ -1562,6 +1583,8 @@ def compare_reports(baseline, candidate, threshold=0.03, require_controlled=Fals
             reason = "case configuration changed"
         elif _provenance_problem(left) or _provenance_problem(right):
             reason = _provenance_problem(left) or _provenance_problem(right)
+        elif problem := _round_timing_problem(baseline, left) or _round_timing_problem(candidate, right):
+            reason = problem
         elif compare_cuda_quintic and (problem := cuda_spline_policy.problem(left, right, _accuracy_limits)):
             reason = problem
         elif compare_hip_sender and (not left.get("case", {}).get("device", "").startswith("hip") or
@@ -1639,7 +1662,7 @@ def compare_reports(baseline, candidate, threshold=0.03, require_controlled=Fals
                         "sender_chunk_bytes", 0)
             old = left.get("timing", {}).get("median_seconds", 0)
             new = right.get("timing", {}).get("median_seconds", 0)
-            if not isinstance(old, (int, float)) or not isinstance(new, (int, float)) or not math.isfinite(old) or not math.isfinite(new) or min(old, new) <= 0:
+            if not _positive_times([old, new]):
                 row.update(status="incomparable", reason="invalid median timing")
                 incomparable = True
             else:
@@ -1647,7 +1670,8 @@ def compare_reports(baseline, candidate, threshold=0.03, require_controlled=Fals
                 limit = old * (1 + threshold)
                 failed = new > limit and not math.isclose(new, limit, rel_tol=1e-12, abs_tol=0)
                 verdict = "regression" if failed else "pass"
-                old_rounds, new_rounds = _round_medians(left["timing"]), _round_medians(right["timing"])
+                old_rounds = left["timing"].get("round_medians_seconds")
+                new_rounds = right["timing"].get("round_medians_seconds")
                 if old_rounds and new_rounds and not strict:
                     spreads = [(max(r) - min(r)) / statistics.median(r) for r in (old_rounds, new_rounds)]
                     separated = min(new_rounds) > max(old_rounds)

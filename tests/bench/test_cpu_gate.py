@@ -81,7 +81,65 @@ def test_two_rounds_are_not_enough_for_the_noise_rule():
     cand = report(CASE, [1.2, 1.2, 1.2])
     for r in (base, cand):
         del r["results"][0]["timing"]["round_medians_seconds"]
+        del r["results"][0]["timing"]["round_samples_seconds"]
     assert suite.compare_reports(base, cand)["status"] == "fail"
+
+
+@pytest.mark.parametrize("strict", [True, False])
+@pytest.mark.parametrize("change", [
+    "stale", "nonpositive", "nonfinite", "bool", "lost_round", "lost_sample", "changed_sample",
+    "case_count", "report_count", "missing_medians", "unequal_groups",
+])
+def test_compare_rejects_inconsistent_round_times(strict, change):
+    a, b = report(CASE, [1.] * 3), report(CASE, [1.04, 1.05, 1.06])
+    row = b["results"][0]
+    timing = row["timing"]
+    if change == "stale":
+        timing["median_seconds"] = 1.  # a regression would appear to pass
+    elif change in ("nonpositive", "nonfinite", "bool"):
+        timing["round_medians_seconds"][0] = {"nonpositive": 0., "nonfinite": float("inf"), "bool": True}[change]
+    elif change == "lost_round":
+        timing["round_medians_seconds"].pop()
+    elif change == "lost_sample":
+        row["case"] = a["results"][0]["case"] = {**CASE, "samples": 3}
+        timing["round_samples_seconds"][1].pop()
+    elif change == "changed_sample":
+        timing["round_samples_seconds"][2] = [1.] * 3
+    elif change == "case_count":
+        row["rounds"] = 4
+    elif change == "report_count":
+        b["rounds"] = 4
+    elif change == "missing_medians":
+        del timing["round_medians_seconds"]
+    else:
+        timing["round_samples_seconds"].append([1.06] * 3)
+    for base, cand in ((a, b), (b, a)):
+        assert suite.compare_reports(base, cand, strict=strict)["status"] == "incomparable"
+
+
+def test_gate_keeps_all_samples_and_the_lower_middle_round_for_an_even_count():
+    rows = [worker_row(m) for m in (1.2, .9, 1.3, 1.0)]
+    combined = cpu_gate.aggregate_rounds(rows)
+    t = combined["timing"]
+    assert t["median_seconds"] == 1.1 and t["samples_seconds"] == [1.] * 3
+    assert t["round_samples_seconds"] == [[m] * 3 for m in (1.2, .9, 1.3, 1.0)]
+    assert "round 4" in t["samples_note"]
+    rows[-1]["timing"]["samples_seconds"][0] = -1.
+    assert t["round_samples_seconds"][-1] == [1.] * 3
+    assert cpu_gate.aggregate_rounds(rows)["status"] == "error"
+
+
+def test_older_reports_with_round_medians_still_use_the_noise_rule():
+    a, b = report(CASE, [1., 1.05, 1.10]), report(CASE, [1.02, 1.09, 1.12])
+    for item in (a, b):
+        del item["results"][0]["timing"]["round_samples_seconds"]
+    assert suite.compare_reports(a, b)["status"] == "inconclusive"
+
+
+def test_driver_detects_an_incomplete_set_of_rounds(tmp_path):
+    builds = {"base": {suite.case_id(CASE): [worker_row(1.)] * 2}}
+    result = cpu_gate.build_report("base", tmp_path, "one", [CASE], builds, 3, "start")
+    assert result["status"] == "fail" and "expected 3 rounds" in result["results"][0]["error"]
 
 
 def test_uncontrolled_environment_is_reported_and_can_make_a_case_incomparable():
@@ -347,7 +405,7 @@ def test_perovskite_fixture_needs_sr_ti_o():
 
 def fake_gate(monkeypatch, tmp_path, slowdown, rounds=3, same_binary=True):
     """Run cpu_gate.main with a worker that returns synthetic timings: the candidate is `slowdown` times the base."""
-    config = {"schema_version": 1, "name": "fake", "defaults": {"device": "cpu", "threads": 2},
+    config = {"schema_version": 1, "name": "fake", "defaults": {"device": "cpu", "threads": 2, "samples": 3},
               "cases": [{"name": "one"}, {"name": "two", "precision": "fp32"}]}
     path = tmp_path / "fake.json"
     path.write_text(json.dumps(config))

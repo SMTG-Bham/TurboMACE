@@ -19,7 +19,6 @@ from __future__ import annotations
 import argparse
 from copy import deepcopy
 import json
-import math
 from pathlib import Path
 import re
 import shlex
@@ -54,8 +53,11 @@ def _round_problem(first, row):
         return "bitwise repeat failed"
     timing = row.get("timing")
     median = timing.get("median_seconds") if isinstance(timing, dict) else None
-    if type(median) not in (int, float) or not math.isfinite(median) or median <= 0:
+    if not suite._positive_times([median]):
         return "invalid median timing"
+    samples = timing.get("samples_seconds")
+    if not suite._positive_times(samples) or statistics.median(samples) != median:
+        return "invalid samples or inconsistent median"
     if problem := suite._provenance_problem(row):
         return problem
     if not all(_binary(row)):
@@ -85,7 +87,8 @@ def aggregate_rounds(rows):
         if problem := _round_problem(rows[0], row):
             return {"status": "error", "error": f"round {number}: {problem}"}
     medians = [row["timing"]["median_seconds"] for row in rows]
-    out = deepcopy(rows[_median_row_index(medians)])
+    selected = _median_row_index(medians)
+    out = deepcopy(rows[selected])
     out["accuracy"] = deepcopy(rows[0]["accuracy"])
     if "profile" in rows[0]:  # only round 1 runs the profile pass
         out["profile"] = deepcopy(rows[0]["profile"])
@@ -93,10 +96,11 @@ def aggregate_rounds(rows):
     median = statistics.median(medians)
     timing.pop("sample_elapsed_ns", None)
     timing.update(median_seconds=median, round_medians_seconds=medians,
+                  round_samples_seconds=[list(row["timing"]["samples_seconds"]) for row in rows],
                   mad_seconds=statistics.median(abs(v - median) for v in medians),
                   min_seconds=min(medians), round_spread_fraction=(max(medians) - min(medians)) / median,
                   atoms_per_second=out["atoms"] / median, systems_per_second=out["systems"] / median,
-                  samples_note="samples_seconds are those of the round whose median is the reported median")
+                  samples_note=f"samples_seconds are from round {selected + 1} (lower middle round for even counts)")
     out["rounds"] = len(rows)
     checks = [row["environment_check"] for row in rows if row.get("environment_check")]
     if checks:
@@ -163,7 +167,14 @@ def build_report(label, root, config_name, cases, per_case_rows, rounds, started
     results = []
     for case in cases:
         identity = suite.case_id(case)
-        row = {"case_id": identity, "case": case, **aggregate_rounds(per_case_rows[label][identity])}
+        workers = per_case_rows[label][identity]
+        if len(workers) != rounds:
+            result = {"status": "error", "error": f"expected {rounds} rounds, received {len(workers)}"}
+        else:
+            result = aggregate_rounds(workers)
+        row = {"case_id": identity, "case": case, **result}
+        if row["status"] == "success" and (problem := suite._round_timing_problem({"rounds": rounds}, row)):
+            row = {"case_id": identity, "case": case, "status": "error", "error": problem}
         results.append(row)
     statuses = [row["status"] for row in results]
     failed = any(s in {"error", "timeout"} for s in statuses) or "success" not in statuses
