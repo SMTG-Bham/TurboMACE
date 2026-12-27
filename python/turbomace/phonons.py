@@ -783,14 +783,14 @@ class CommensuratePhonons:
 
     def plan(self, atoms, qpoints, *, modes=False):
         """The supercells :meth:`run` would use, and for each requested point the point it is computed at."""
-        return self._plan(atoms, qpoints, modes, self._operations(atoms))
+        points = _rational_qpoints(qpoints, self.max_denominator)
+        return self._plan(atoms, points, modes, self._operations(atoms))
 
-    def _plan(self, atoms, qpoints, modes, operations):
+    def _plan(self, atoms, points, modes, operations):
         from math import lcm
 
         from ._displacement_symmetry import displacement_count
 
-        points = _rational_qpoints(qpoints, self.max_denominator)
         equivalent = (self._classes(atoms, points, operations) if self.symmetry and not modes
                       else np.arange(len(points)))
         needed = sorted(set(equivalent.tolist()))
@@ -854,7 +854,9 @@ class CommensuratePhonons:
         (atoms,), _, _, _ = _inputs([atoms], "phonons", None)
         q = np.atleast_2d(np.asarray(qpoints, dtype=float))
         operations = self._operations(atoms)
-        cells, equivalent = self._plan(atoms, q, modes, operations)
+        points = _rational_qpoints(q, self.max_denominator)
+        cells, equivalent = self._plan(atoms, points, modes, operations)
+        gamma = np.array([self.acoustic and den == 1 for _, den in points])
         n = len(atoms)
         masses = atoms.get_masses()
         frac0 = atoms.get_scaled_positions(wrap=False)
@@ -904,6 +906,7 @@ class CommensuratePhonons:
             onehot = np.zeros((len(basis), n))
             onehot[np.arange(len(basis)), basis] = 1.0
             qs = q[plan.qpoints]
+            qs[gamma[plan.qpoints]] = 0.  # exact phase even for large reciprocal translations
             d = np.zeros((len(qs), n, 3, n, 3), dtype=complex)
             for b in range(n):
                 phase = np.exp(-2j * np.pi * (qs @ (trans - trans[ref[b]]).T))  # [q, supercell atom]
@@ -912,6 +915,13 @@ class CommensuratePhonons:
             for i, di in zip(plan.qpoints, d):
                 scale = max(np.abs(di).max(), 1e-300)
                 herm = max(herm, float(np.abs(di - di.conj().T).max() / scale))
+                if gamma[i]:
+                    # The real-space correction fixes row sums. The adjoint
+                    # can reintroduce translation components from column
+                    # sums at finite delta. Project both sides before averaging.
+                    t = np.kron(np.sqrt(masses / masses.sum())[:, None], np.eye(3))
+                    di = di - (di @ t) @ t.T
+                    di -= t @ (t.T @ di)
                 dyn[i] = (di + di.conj().T) / 2
         factor = units._hbar * 1e10 / np.sqrt(units._e * units._amu)
         energies = np.zeros((len(q), 3 * n))

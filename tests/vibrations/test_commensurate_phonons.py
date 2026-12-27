@@ -8,7 +8,7 @@ import pytest
 from ase import Atoms
 from ase.build import bulk
 
-from support.vibration_helpers import PHONON_ENERGY, MorsePairs
+from support.vibration_helpers import PHONON_ENERGY, BatchPotential, MorsePairs
 from turbomace.phonons import CommensuratePhonons, Phonons, commensurate_supercell
 
 
@@ -67,6 +67,48 @@ def test_finite_displacement_converges_quadratically():
     err = [np.abs(CommensuratePhonons(model, delta=h, acoustic=False, symmetry=False).run(atoms, q).energies[0]
                   - exact).max() for h in (0.02, 0.01)]
     assert 3.0 < err[0] / err[1] < 5.0
+
+
+@pytest.mark.parametrize("sign", [1., -1.])
+def test_acoustic_correction_preserves_translations_after_hermitian_average(sign):
+    """Finite differences of a coupled quartic have unequal row and column sums (#1212)."""
+    class Coupled(BatchPotential):
+        def evaluate(self, atoms):
+            # Independent triplets in cell-major order. The plus sign gives a
+            # minimum. The minus sign tests a genuine unstable internal mode.
+            x = atoms.positions.reshape(-1, 3, 3)
+            u, v = x[:, 1] - x[:, 0], x[:, 2] - x[:, 0]
+            s = (u**2 + v**2).sum(axis=1) - 2.
+            forces = 2. * sign * s[:, None, None] * np.stack([u + v, -u, -v], axis=1)
+            return sign * .5 * (s @ s), forces.reshape(-1, 3)
+
+    a = Atoms("HCO", positions=[[0, 0, 0], [1, 0, 0], [0, 1, 0]], cell=[8, 9, 10], pbc=True)
+    qs = [[.5, 0., 0.], [0., 0., 0.], [2**26, -2, 3]]
+    model = Coupled()
+    raw = CommensuratePhonons(model, symmetry=False, acoustic=False).run(a, qs, modes=True)
+    result = CommensuratePhonons(model, symmetry=False).run(a, qs, modes=True)
+    weight = np.repeat(np.sqrt(a.get_masses()), 3)
+    translations = weight[:, None] * np.tile(np.eye(3), (len(a), 1))
+    gram = translations.T @ translations
+    project = np.eye(9) - translations @ np.linalg.solve(gram, translations.T)
+    original = raw.dynamical_matrix(1)
+    assert abs(original @ translations).max() > 1.e-4
+    # The correction must leave the internal block alone and preserve a
+    # physical instability even if it sorts before the three translations.
+    for i in (1, 2):
+        d = result.dynamical_matrix(i)
+        np.testing.assert_allclose(d, d.conj().T, atol=1.e-14)
+        np.testing.assert_allclose(d @ translations, 0., atol=1.e-14)
+        np.testing.assert_allclose(d, project @ original @ project, atol=1.e-13, rtol=0.)
+        np.testing.assert_allclose(np.sort(abs(result.energies[i]))[:3], 0., atol=1.e-8)
+        modes = result.modes[i].reshape(9, 9) * weight
+        w2 = np.sign(result.energies[i]) * (result.energies[i] / PHONON_ENERGY)**2
+        np.testing.assert_allclose(d @ modes.T, modes.T * w2, atol=1.e-13)
+    if sign < 0:
+        assert result.energies[1, 0] < -.1
+    np.testing.assert_allclose(result.dynamical_matrix(0), raw.dynamical_matrix(0), atol=1.e-13, rtol=0.)
+    np.testing.assert_allclose(result.qpoints, qs, atol=0., rtol=0.)
+    assert result.evaluations == raw.evaluations
 
 
 def test_gamma_soft_modes_degeneracies_and_modes():
