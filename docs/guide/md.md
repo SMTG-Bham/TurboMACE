@@ -340,6 +340,13 @@ residual kicks against full Verlet at the same masses.
 show the cost of generating the fit, and where energy drift or
 resonance rules out longer steps. This is an experimental benchmark.
 
+For water and aluminium, evaluate the [saved NVE trials](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/README.md#screen-a-liquid-force-split)
+with `turbomace bench liquid-mts --assess`. Use independent starts and a
+direct reference for each. The check compares the kinetic temperature
+and spectra at common sample times, plus the inner position changes
+between the outer force evaluations. A short run can reject an unstable
+split. Establish long-time transport and cost separately.
+
 ## Opt-in quartic NVE
 
 Use {py:class}`turbomace.md.QuarticNVE` for an equilibrated, fixed-cell diamond crystal.
