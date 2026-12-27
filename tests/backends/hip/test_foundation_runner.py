@@ -263,3 +263,23 @@ def test_graph_result_checks_layout_before_splitting():
     np.testing.assert_allclose(result["stress"], np.ones((3, 3))/8)
     with pytest.raises(ValueError, match="graph dE_dstrain shape"):
         list(runner.graph_cases([("test", frame)], dict(values, dE_dstrain=np.ones((3, 3)))))
+
+
+def test_load_saved_arrays_checks_archive_layout_and_hashes(tmp_path):
+    values = np.arange(6, dtype=np.float64).reshape(2, 3)
+    record = runner.save_arrays(tmp_path, "test", {"forces": values})
+    np.testing.assert_equal(runner.load_arrays(tmp_path, record)["forces"], values)
+    for invalid in ("../test.npz", str(tmp_path / "test.npz"), "test.json"):
+        with pytest.raises(ValueError, match="local array"):
+            runner.load_arrays(tmp_path, dict(record, file=invalid))
+    with pytest.raises(ValueError, match="archive SHA256"):
+        runner.load_arrays(tmp_path, dict(record, file_sha256="0"*64))
+    with pytest.raises(ValueError, match="array manifest"):
+        runner.load_arrays(tmp_path, dict(record, sha256="0"*64))
+    for bad in (values.ravel(), values.view(np.int64), values + 1):
+        other = runner.save_arrays(tmp_path, "test", {"forces": bad})
+        with pytest.raises(ValueError, match="array manifest"):
+            runner.load_arrays(tmp_path, dict(record, file_sha256=other["file_sha256"]))
+    other = runner.save_arrays(tmp_path, "test", {"stress": values})
+    with pytest.raises(ValueError, match="array names"):
+        runner.load_arrays(tmp_path, dict(record, file_sha256=other["file_sha256"]))

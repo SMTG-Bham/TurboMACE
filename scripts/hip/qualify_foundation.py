@@ -334,21 +334,47 @@ def write_report(path, report):
     temporary.replace(path)
 
 
-def save_arrays(directory, stem, values):
-    """Keep lossless arrays and hash their contents independently of ZIP metadata."""
+def array_manifest(arrays):
+    """Bind each array's digest to its key, shape and dtype, independently of ZIP metadata."""
     import numpy as np
 
-    arrays, manifest = {}, {}
-    for key, value in values.items():
-        array = np.asarray(value)
+    manifest = {}
+    for key, array in arrays.items():
         if array.dtype.kind not in "fiu" or not np.isfinite(array).all():
-            raise ValueError(f"invalid array {key} in {stem}")
-        arrays[key] = array
+            raise ValueError(f"invalid array {key}")
         manifest[key] = dict(shape=list(array.shape), dtype=array.dtype.str,
                              sha256=hashlib.sha256(array.tobytes(order="C")).hexdigest())
+    return manifest
+
+
+def save_arrays(directory, stem, values):
+    import numpy as np
+
+    arrays = {key: np.asarray(value) for key, value in values.items()}
+    manifest = array_manifest(arrays)
     path = directory / f"{stem}.npz"
     np.savez(path, **arrays)
     return dict(file=path.name, file_sha256=sha256(path), arrays=manifest, sha256=json_hash(manifest))
+
+
+def load_arrays(directory, record):
+    """Read a local diagnostic archive only after matching it to the recorded digest."""
+    import numpy as np
+
+    name = record["file"]
+    path = directory / name
+    if Path(name).name != name or path.suffix != ".npz" or path.is_symlink() or not path.is_file():
+        raise ValueError(f"expected a local array archive, got {name!r}")
+    if sha256(path) != record["file_sha256"]:
+        raise ValueError(f"archive SHA256 mismatch for {name}")
+    with np.load(path, allow_pickle=False) as data:
+        if sorted(data.files) != sorted(record["arrays"]):
+            raise ValueError(f"array names differ in {name}")
+        arrays = dict(data)
+    manifest = array_manifest(arrays)
+    if manifest != record["arrays"] or json_hash(manifest) != record["sha256"]:
+        raise ValueError(f"array manifest mismatch for {name}")
+    return arrays
 
 
 def graph_cases(cases, values):
