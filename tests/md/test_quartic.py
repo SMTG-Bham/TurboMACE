@@ -49,6 +49,40 @@ def test_potential_contract_before_gpu_work():
             QuarticNVE(model, _ideal())
 
 
+def test_public_setup_recovers_a_harmonic_crystal_on_cpu(monkeypatch):
+    """Keep the full 8³ force construction and replace device work and fitting."""
+    import torch
+    from turbomace.md import _quartic as fit, quartic
+
+    ideal = _ideal()
+    program = SimpleNamespace(tensors={}, ops=[], meta={"atomic_numbers": [14]})
+    model = SimpleNamespace(is_cuda=True, device=-1, precision="fp64", r_max=6., dispersion=None,
+                            radial="spline", spline_tol=1.e-7, program=program,
+                            species_of=lambda z: np.zeros_like(z, dtype=np.int32),
+                            device_graph=lambda graph, **kw: SimpleNamespace(),
+                            compute_graph=lambda graph, **kw: {"forces": ideal.positions - graph.positions})
+    monkeypatch.setattr(quartic, "_MPA0", quartic._fingerprint(program))
+    monkeypatch.setattr(fit, "tensor", torch.from_numpy)
+
+    def zero_correction(received, unit):
+        assert received is model and unit * 8 == ideal
+        shells = len(fit.Radial(model, unit * 4).counts)
+        return {3: torch.zeros(144, 12, dtype=torch.double)}, torch.zeros(shells, fit.DEGREES, dtype=torch.double)
+
+    def capture(force, steps, x, mass, dt):
+        assert steps == 8 and dt == 1.
+        np.testing.assert_array_equal(x, ideal.positions)
+        np.testing.assert_array_equal(mass[:, 0], ideal.get_masses())
+        u = torch.from_numpy(np.random.default_rng(91).normal(0, .02, x.shape))
+        torch.testing.assert_close(force(u), -u, rtol=1e-10, atol=1e-12)
+        return force
+
+    monkeypatch.setattr(fit, "fit_correction", zero_correction)
+    monkeypatch.setattr(fit, "capture_interval", capture)
+    split = QuarticNVE(model, ideal)
+    assert split._ideal == ideal and callable(split._advance)
+
+
 def test_velocity_and_initial_coverage_guards():
     a = _ideal()
     with pytest.raises(ValueError, match="velocities"):
