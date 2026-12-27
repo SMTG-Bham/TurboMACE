@@ -896,6 +896,30 @@ def device_reports(hip_report):
     return hip_report, cuda_report
 
 
+@pytest.mark.parametrize("kind", ["device", "radial"])
+def test_device_comparisons_reject_stale_raw_clock_readings(kind, request):
+    from bench.device_pair import pair
+    from bench.hip_radial import summarize
+
+    if kind == "device":
+        analyze, reports = pair, request.getfixturevalue("device_reports")
+    else:
+        analyze, reports = summarize, (request.getfixturevalue("radial_pair"),)
+    for report in reports:
+        row = report["results"][0]
+        iters = row["case"]["iterations"]
+        t = row["timing"]
+        t.update(iterations_per_sample=iters,
+                 sample_elapsed_ns=[round(x * 1e9 * iters) for x in t["samples_seconds"]])
+    analyze(*reports)
+    for report in reports:
+        elapsed = report["results"][0]["timing"]["sample_elapsed_ns"]
+        elapsed[0] += 1
+        with pytest.raises(ValueError, match="nanoseconds"):
+            analyze(*reports)
+        elapsed[0] -= 1
+
+
 def test_match_torchsim_versions_in_device_reports(device_reports):
     from bench.device_pair import pair
 

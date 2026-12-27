@@ -78,7 +78,6 @@ def _measurement(row, backend):
     timing, case = row["timing"], row["case"]
     median, samples = timing["median_seconds"], timing["samples_seconds"]
     if (not all(_positive(timing[key]) for key in ("median_seconds", "first_call_seconds", "setup_seconds"))
-            or len(samples) != case["samples"] or not all(map(_positive, samples))
             or not math.isclose(median, statistics.median(samples))
             or timing["iterations_per_sample"] != case["iterations"] or timing["warmup_calls"] != case["warmup"]
             or not math.isclose(timing["atoms_per_second"], row["atoms"] / median)):
@@ -102,7 +101,7 @@ def _index(report, backend):
         if (row["status"] != "success" or row["case_id"] != suite.case_id(case)
                 or not re.fullmatch(backend + r"(?::[0-9]+)?", case["device"])):
             raise ValueError(f"expected successful {backend} cases with matching IDs")
-        problem = suite._provenance_problem(row)
+        problem = suite._provenance_problem(row) or suite._timing_problem(report, row)
         if problem:
             raise ValueError(problem)
         workload = _workload(row)
