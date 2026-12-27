@@ -13,6 +13,45 @@ import time
 import qualify_foundation as qualification
 
 
+def check_paths(results, structures, settings):
+    """Validate the requested walkers and frames independently of another run."""
+    import numpy as np
+
+    if len(results) != len(structures):
+        raise AssertionError("incomplete PIMD walkers")
+    steps = settings["steps"]
+    frames = np.arange(0, steps + 1, settings["trajectory_interval"])
+    logs = np.arange(0, steps + 1, settings["log_interval"])
+    for result, at, identity in zip(results, structures, settings["structure_ids"], strict=True):
+        if result.structure_id != identity or result.failed or result.stopped or result.steps != steps:
+            raise AssertionError("changed walker identity or incomplete PIMD run")
+        np.testing.assert_array_equal(result.trajectory_steps, frames)
+        np.testing.assert_array_equal(result.log["step"], logs)
+        n, b, f = len(at), settings["beads"], len(frames)
+        shapes = dict(energy=(), beads=(b, n, 3), bead_momenta=(b, n, 3), trajectory=(f, b, n, 3),
+                      centroid_forces=(f, n, 3), centroid_momenta=(f, n, 3), kinetic_cv_atoms=(f, n), rgyr=(f, n))
+        for key, shape in shapes.items():
+            a = getattr(result, key)
+            if np.shape(a) != shape or not np.isfinite(a).all():
+                raise AssertionError(f"invalid {key} shape or nonfinite values for walker {identity}")
+        if not np.isfinite(result.log["potential"]).all():
+            raise AssertionError("nonfinite potential")
+        np.testing.assert_array_equal(result.trajectory[-1], result.beads, err_msg="final bead order")
+        np.testing.assert_equal(result.energy, result.log["potential"][-1])
+
+
+def check_error(maxima, name, actual, expected, limit):
+    import numpy as np
+
+    if np.shape(actual) != np.shape(expected):
+        raise AssertionError(f"wrong shape for {name}")
+    if not np.isfinite(actual).all() or not np.isfinite(expected).all():
+        raise AssertionError(f"nonfinite {name}")
+    np.testing.assert_allclose(actual, expected, atol=limit, rtol=0, err_msg=name)
+    error = np.max(np.abs(np.asarray(actual) - expected))
+    maxima[name] = max(maxima.get(name, 0.), float(error))
+
+
 def reference_frames(cpu):
     """Trajectory frames in bead-major, walker-minor order, matching the shared driver."""
     import numpy as np
@@ -27,17 +66,20 @@ def reference_frames(cpu):
                     structure_ids=[11, 23], log_interval=2, trajectory_interval=2, beads_in_trajectory=True)
     results = pimd(structures, cpu, **settings)
     with tempfile.TemporaryDirectory() as directory:
-        pimd(structures, cpu, **dict(settings, steps=2), checkpoint_dir=directory)
+        half = dict(settings, steps=2)
+        partial = pimd(structures, cpu, **half, checkpoint_dir=directory)
+        check_paths(partial, structures, half)
         resumed, stats = pimd(structures, cpu, **settings, checkpoint_dir=directory, return_stats=True)
-    if stats.restarted_from != 2 or any(r.failed or r.steps != 4 for r in [*results, *resumed]):
+    check_paths(results, structures, settings)
+    check_paths(resumed, structures, settings)
+    if stats.restarted_from != 2:
         raise RuntimeError("CPU reference did not complete the checkpoint comparison")
     for direct, continued in zip(results, resumed, strict=True):
         for name in ("structure_id", "trajectory_steps", "trajectory", "beads", "bead_momenta",
-                     "centroid_forces", "kinetic_cv_atoms", "log"):
+                     "centroid_forces", "centroid_momenta", "kinetic_cv_atoms", "rgyr", "log"):
             np.testing.assert_array_equal(getattr(continued, name), getattr(direct, name), err_msg=name)
     frames = {}
     for walker, result in enumerate(results):
-        np.testing.assert_array_equal(result.trajectory_steps, [0, 2, 4])
         for frame, step in enumerate(result.trajectory_steps):
             for bead, positions in enumerate(result.trajectory[frame]):
                 at = structures[walker].copy()
@@ -51,8 +93,10 @@ def reference_frames(cpu):
             row, = result.log[result.log["step"] == step]
             observables[int(step), walker] = (row["potential"], result.centroid_forces[frame],
                                                result.kinetic_cv_atoms[frame])
-    if any(not np.isfinite(values["forces"]).all() for values in single.values()):
-        raise RuntimeError("nonfinite CPU reference")
+    for key, values in single.items():
+        for name, shape in (("energy", ()), ("forces", (len(frames[key]), 3))):
+            if np.shape(values[name]) != shape or not np.isfinite(values[name]).all():
+                raise RuntimeError(f"invalid CPU reference {name} for {key}")
     return frames, single, observables, settings, structures, results
 
 
@@ -66,9 +110,7 @@ def check_batch(model, frames, reference, observables, settings, *, max_atoms, p
     maxima = {}
 
     def check(name, actual, expected, limit):
-        np.testing.assert_allclose(actual, expected, atol=limit, rtol=0, equal_nan=False, err_msg=name)
-        error = np.max(np.abs(np.asarray(actual) - expected))
-        maxima[name] = max(maxima.get(name, 0.), float(error))
+        check_error(maxima, name, actual, expected, limit)
 
     value = model.compute(atoms, stress=False, max_atoms=max_atoms)
     counts = [len(at) for at in atoms]
@@ -130,17 +172,19 @@ def check_sampler(actual, reference, precision):
     maxima = {}
 
     def check(name, value, expected, atol):
-        if not np.isfinite(value).all() or not np.isfinite(expected).all():
-            raise AssertionError(f"nonfinite {name}")
-        np.testing.assert_allclose(value, expected, atol=atol, rtol=0, err_msg=name)
-        maxima[name] = max(maxima.get(name, 0.), float(np.abs(value - expected).max()))
+        check_error(maxima, name, value, expected, atol)
 
+    if not reference or len(actual) != len(reference):
+        raise AssertionError("incomplete PIMD walkers")
     for a, b in zip(actual, reference, strict=True):
-        if a.structure_id != b.structure_id or a.failed or a.steps != b.steps:
+        if a.structure_id != b.structure_id or a.failed or a.stopped or a.steps != b.steps:
             raise AssertionError("changed walker identity or incomplete PIMD run")
         np.testing.assert_array_equal(a.trajectory_steps, b.trajectory_steps)
         np.testing.assert_array_equal(a.log["step"], b.log["step"])
         n = b.beads.shape[1]
+        check("final_energy_eV_per_atom", a.energy / n, b.energy / n, limits["E"])
+        check("centroid_momenta_ase", a.centroid_momenta, b.centroid_momenta, state_limit)
+        check("rgyr_angstrom", a.rgyr, b.rgyr, state_limit)
         check("potential_eV_per_atom", a.log["potential"] / n, b.log["potential"] / n, limits["E"])
         check("trajectory_angstrom", a.trajectory, b.trajectory, state_limit)
         check("final_beads_angstrom", a.beads, b.beads, state_limit)
@@ -176,12 +220,13 @@ def resident_mode(model, structures, reference, settings, precision, repeats):
         raise AssertionError("expected one microbatch per bead and walker")
     errors["microbatches"] = check_sampler(split, reference, precision)
     with tempfile.TemporaryDirectory() as path:
-        run(steps=2, checkpoint_dir=path)
+        partial, _ = run(steps=2, checkpoint_dir=path)
+        check_paths(partial, structures, dict(settings, steps=2))
         resumed, stats = run(checkpoint_dir=path)
     if stats.restarted_from != 2:
         raise AssertionError("expected a restart from step two")
     errors["checkpoint"] = check_sampler(resumed, reference, precision)
-    elapsed, counters = [], []
+    elapsed, counters, timed_errors = [], [], []
     for _ in range(repeats):
         sync()
         start = time.perf_counter()
@@ -189,6 +234,8 @@ def resident_mode(model, structures, reference, settings, precision, repeats):
         sync()
         elapsed.append(time.perf_counter() - start)
         counters.append(asdict(stats))
+        # A repeat can be close to a marginal warmup but outside the CPU limit.
+        timed_errors.append(check_sampler(actual, reference, precision))
         check_sampler(actual, full, precision)
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     memory = dict(process_peak_rss_bytes=int(peak if sys.platform == "darwin" else peak * 1024))
@@ -196,7 +243,8 @@ def resident_mode(model, structures, reference, settings, precision, repeats):
         memory.update(torch_peak_allocated_bytes=torch.cuda.max_memory_allocated(device),
                       torch_peak_reserved_bytes=torch.cuda.max_memory_reserved(device))
     steps = settings["beads"] * sum(map(len, structures)) * settings["steps"]
-    return dict(max_absolute_errors=errors, wall_seconds=elapsed, warmup=asdict(warmup),
+    return dict(max_absolute_errors=errors, timed_max_absolute_errors=timed_errors,
+                wall_seconds=elapsed, warmup=asdict(warmup),
                 microbatches=asdict(split_stats), counters=counters, memory=memory,
                 bead_atom_steps_per_second=steps / statistics.median(elapsed))
 
