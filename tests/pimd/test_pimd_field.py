@@ -135,3 +135,16 @@ def test_exchange_rejects_different_fields():
         pimd([a, b], FieldModel(), **opts)
     with pytest.raises(ValueError, match="identical model inputs"):
         pimd([a, b], HarmonicTrap(0.), contraction=Contraction(FieldModel(), 1), **opts)
+
+
+def test_twisted_restart_rejects_new_invariant_field(tmp_path):
+    from turbomace.pimd import pimd_splitting
+
+    a = molecule("H2")
+    m = FieldModel()
+    opts = dict(beads=3, points=3, temperature=300., steps=4, rotation=np.diag([1., 1., -1.]), run_dir=tmp_path)
+    a.info["external_field"] = [1.e-8, 0., 0.]
+    pimd_splitting(a, m, **opts)
+    a.info["external_field"] = [2.e-8, 0., 0.]
+    with pytest.raises(ValueError, match="inputs"):
+        pimd_splitting(a, m, **opts)

@@ -79,18 +79,22 @@ class QuarticNVE:
     """
 
     def __init__(self, model, reference):
-        unit, self._ideal = _reference(reference)
+        unit, ideal = _reference(reference)
         if (not model.is_cuda or model.precision != "fp64" or model.r_max != 6.
                 or model.dispersion is not None or model.radial != "spline"
                 or model.spline_tol != 1e-7 or _fingerprint(model.program) != _MPA0):
             raise ValueError("QuarticNVE requires the qualified CUDA fp64 MPA-0 export with default splines")
+        self._prepare(model, unit, ideal, 8)
+
+    def _prepare(self, model, unit, ideal, repeat):
+        self._ideal = ideal
         self._device = model.device
         self._lock = threading.Lock()
         self._mass = self._ideal.get_masses()[:, None]
         x = self._ideal.positions
         with torch.cuda.device(self._device), torch.no_grad():
             self._full = fit.force_evaluator(model, self._ideal)
-            base = fit.harmonic(x, self._full, 8)
+            base = fit.harmonic(x, self._full, repeat)
             params = fit.fit_correction(model, unit)
             add = fit.correction(fit.Tetrahedra(model, self._ideal), fit.Radial(model, self._ideal), params)
             probe = x + np.random.default_rng(120).normal(0, .035, x.shape)

@@ -165,6 +165,14 @@ def main(argv=None):
     report = run(Program.load(str(args.model)), args.device, args.radial, args.precision,
                  args.spline_tol, args.spline_mem_budget, round_embedding=args.round_embedding)
     report["model_sha256"] = digest
+    if args.device == "cpu":
+        from turbomace import _isa
+
+        # A requested TM_ISA can fall back, and local native builds still call
+        # the selected module "base". Record the code used by this process.
+        report["cpu_isa"] = _isa.name
+        report["cpu_compile_features"] = getattr(_isa.cpu, "cpu_compile_features", None)
+        report["cpu_extension_sha256"] = _file_hash(_isa.cpu.__file__)
     if args.output:
         args.output.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     path = report["radial_check"]

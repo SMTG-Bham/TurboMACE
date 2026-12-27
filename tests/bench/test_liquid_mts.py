@@ -152,3 +152,45 @@ def test_repartitioned_start_has_no_translation_and_preserves_kinetic_energy():
     np.testing.assert_allclose(heavy.get_momenta().sum(axis=0), 0., atol=1.e-14)
     with pytest.raises(ValueError, match="velocities"):
         _start(batch, v[:1], None)
+
+
+
+def test_nve_records_fit_sources_and_expected_trials(dimer, tmp_path, monkeypatch, capsys):
+    import hashlib
+    from types import SimpleNamespace
+
+    import turbomace
+
+    def compute(atoms, **kwargs):
+        r = atoms.positions[1, 0] - atoms.positions[0, 0] + 8.
+        f = np.zeros((2, 3))
+        f[1, 0] = (3. - r)**3
+        f[0] = -f[1]
+        return {"energy": (3. - r)**4 / 4., "forces": f}
+
+    monkeypatch.setattr(turbomace, "load", lambda *a, **k: SimpleNamespace(compute=compute))
+    model = tmp_path / "test.tmace"
+    model.write_bytes(b"test model id")
+    train, test = [tmp_path / f"data-{i}.npz" for i in range(2)]
+    for i, path in enumerate((train, test)):
+        sl = slice(32*i, 32*(i+1))
+        np.savez(path, positions=dimer.positions[sl], forces=dimer.forces[sl], dt_fs=.5,
+                 numbers=dimer.atoms.numbers, cell=dimer.atoms.cell.array, velocities=np.zeros((2, 3)))
+    args = ["--model", str(model), "--train", str(train), "--test", str(test), "--output", str(tmp_path),
+            "--cutoff", "3", "--nve-fs", "8", "--inner-fs", ".25", "--full-ratios", "1", "2", "--ratios"]
+    with pytest.raises(SystemExit):
+        main([*args, "2", "2"])
+    with pytest.raises(SystemExit):
+        main([*args, "3"])
+    with pytest.raises(SystemExit):
+        main([*args, "2", "--model", str(tmp_path / "full-0-1.npz")])
+    main([*args, "2", "4"])
+    report = json.loads(capsys.readouterr().out)
+    with np.load(tmp_path / "split-0-4.npz") as data:
+        plan = str(data["study_json"])
+        assert hashlib.sha256(plan.encode()).hexdigest() == report["study_sha256"]
+        assert json.loads(plan)["model_sha256"] == hashlib.sha256(model.read_bytes()).hexdigest()
+        assert json.loads(plan)["full_ratios"] == [1, 2]
+        assert json.loads(plan)["ratios"] == [2, 4]
+        assert data["start"] == 0 and data["mode"] == "split" and data["ratio"] == 4
+        assert len(data["positions"]) == 33 and len(data["velocities"]) == 9

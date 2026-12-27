@@ -1,5 +1,5 @@
 """CPU linear layers: the packed-weight kernel (the default in the v3 and v4 builds, TM_LIN_KERNEL=1 forces it)
-and the OpenBLAS paths (the default in the base build, TM_LIN_KERNEL=0 forces them).
+and the OpenBLAS paths (the default on portable x86-64, TM_LIN_KERNEL=0 forces them).
 
 OpenBLAS: the task loop (TM_LIN_TASKS, default on with more than one thread) against the earlier loop
 (TM_LIN_TASKS=0): per-element row ranges, zero/bias tasks for output blocks without a path, the first-writer beta 0
@@ -25,7 +25,7 @@ import numpy as np
 import pytest
 
 from support.process_helpers import python_env, run_python
-from support.isa_helpers import build_native, default_module, isa_params
+from support.isa_helpers import build_native, default_module, isa_params, x86_packed_default
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -118,7 +118,7 @@ def test_cpu_linear_openblas_same_bits_at_any_thread_count():
     """TM_LIN_FIXED (default): the OpenBLAS path cuts its tasks from the row layout only and runs every GEMM call inside
     a parallel region, so a 216-atom cell gives the same bits at 1, 4 and 16 threads, fp64 and fp32 (with the
     per-thread split, TM_LIN_FIXED=0, the last bits changed with the thread count at this size). TM_LIN_KERNEL=0 forces
-    OpenBLAS in every ISA module (run the file under TM_ISA=base, its default there). Agrees with TM_LIN_FIXED=0 to
+    OpenBLAS in every ISA module (run the file under TM_ISA=base on a portable build). Agrees with TM_LIN_FIXED=0 to
     rounding."""
     by_threads = {t: _run({"TM_LIN_KERNEL": "0"}, threads=t) for t in ("1", "4", "16")}
     split = _run({"TM_LIN_KERNEL": "0", "TM_LIN_FIXED": "0"})
@@ -145,17 +145,18 @@ def test_cpu_linear_kernel_same_bits_at_any_thread_count():
 
 
 # Default of TM_LIN_KERNEL per ISA build (ops_basic.cpp, kKernelDefault): the kernel where it was measured to be faster
-# and as accurate as OpenBLAS, OpenBLAS in the base build (no FMA: fp32 agnesi_zbl stress against mace-torch 3.9e-7 ->
-# 1.05e-6 with the kernel, the parity limit 1e-6). Linux arm64 builds (one "base" module) default to the kernel; Apple
-# arm64 keeps Accelerate. Change it only with new measurements.
+# and as accurate as OpenBLAS. The portable x86-64 build keeps OpenBLAS. Without FMA the kernel raises the fp32
+# agnesi_zbl stress error against mace-torch from 3.9e-7 to 1.05e-6, over the parity limit of 1e-6. Linux arm64 builds
+# default to the kernel. Apple arm64 keeps Accelerate. Change it only with new measurements.
 _LINUX_ARM64 = sys.platform.startswith("linux") and platform.machine() in ("aarch64", "arm64")
-KERNEL_DEFAULT = {"base": _LINUX_ARM64, "v3": True, "v4": True}
 
 
 @pytest.mark.parametrize("isa", isa_params())
 def test_cpu_linear_kernel_default_per_isa_build(isa):
     """The unset switch gives the same bits as TM_LIN_KERNEL=1 where the kernel is the default and as =0 where
     OpenBLAS is, and the two paths differ on this case (so the comparison can tell them apart)."""
+    from turbomace import _isa
+
     # the default module without TM_ISA, so these runs are the ones the other tests make
     pick = {} if isa == default_module() and "TM_ISA" not in os.environ else {"TM_ISA": isa}
     default, on, off = (_run(dict(pick, **k)) for k in ({}, {"TM_LIN_KERNEL": "1"}, {"TM_LIN_KERNEL": "0"}))
@@ -165,7 +166,20 @@ def test_cpu_linear_kernel_default_per_isa_build(isa):
     same = lambda a, b: all(np.array_equal(np.asarray(a[p][k]), np.asarray(b[p][k])) for p in ("fp64", "fp32")
                             for k in a[p])
     assert not same(on, off), "the kernel and OpenBLAS gave the same bits: the test cannot tell the default"
-    assert same(default, on if KERNEL_DEFAULT[isa] else off), (isa, KERNEL_DEFAULT[isa])
+
+    # Only the compiler target determines which vector instructions are available in this module.
+    name, module = _isa.select(isa)
+    assert name == isa
+    features = set(module.cpu_compile_features)
+    if isa == "base":
+        build = json.loads(module.build_info_json)
+        if build["isa_variants"] and not build["native"]:
+            assert not features.intersection({"avx2", "avx512f", "fma"}), "the fallback must stay portable"
+        expected = _LINUX_ARM64 or x86_packed_default(isa)
+    else:
+        assert {"fma", "avx512f" if isa == "v4" else "avx2"} <= features
+        expected = True
+    assert same(default, on if expected else off), (isa, features, expected)
 
 
 @pytest.mark.parametrize("isa", isa_params(compiled=True))

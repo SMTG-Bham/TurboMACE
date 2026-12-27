@@ -969,7 +969,7 @@ transposed products and exclude tiling, halos, alchemy, repeated weights and che
 | `TM_SYMCON_TABLE=0` | Use the shared coefficient table layout for CPU symmetric contractions. |
 | `TM_SYMCON_TASKS=n` | Set the nodes-per-thread threshold for splitting contractions into channel tasks (default 8). |
 | `TM_TABLE_HASH=1` | Print hashes and achieved error after CPU and CUDA table builds. CUDA device builds hash the logical coefficient rows, element-pair map and grid before any repacking. This copies the rows to the host in batches for validation and affects timings. |
-| `TM_TABLE_TRACE=1` | Report the polynomial order, row count, allocated bytes, distinct pairs, reused pairs and sampled error for each successful CUDA device spline build. |
+| `TM_TABLE_TRACE=1` | Report the polynomial order, row count, allocated bytes, distinct pairs, reused pairs and sampled error for each successful CUDA device spline build. CUDA and HIP uploads of host-built tables report order, rows, columns, logical bytes, device buffer capacity in bytes and whether fp32 rows were filled directly in upload order. |
 | `TM_TABLE_REACH=1` | Opt in before model loading to CPU fp64 distance-limited spline tables (default off). Requires incremental per-pair grids with direct packed fill and multiple tables. Prepare a 0.30 Å margin rounded up plus one bin on both sides, check current distances every call and extend coverage as needed. Empty graphs, unsupported configurations and coverage of at least 87.5% use ordinary preparation. The usual budget fallbacks still apply. |
 | `TM_TABLE_INCR=0` | Rebuild all pair spline tables when a new element appears. CUDA normally searches the current grid and reuses device rows for pairs with unchanged segment counts. |
 | `TM_TABLE_PACK_FILL=0` | Build a double table before packing CPU fp64 spline rows. |
@@ -1109,6 +1109,10 @@ For an isolated molecule, `project_rotation=True` selects the
 [rotationally projected sampler](../guide/pimd.md#freely-rotating-molecules).
 Both paths default to 10 quadrature points, one replica per point,
 a 0.25 fs timestep, 10 fs maximum thermostat time and `free_ring="cayley"`.
+By default `run_dir=None` and `checkpoint_interval=0` leave no files.
+With a directory, zero saves at completion and a positive integer also
+saves every specified number of steps. Pass the total `steps` across jobs
+when [resuming the sampler](../guide/pimd.md#resume-a-splitting-calculation).
 
 ## Classical umbrella windows
 

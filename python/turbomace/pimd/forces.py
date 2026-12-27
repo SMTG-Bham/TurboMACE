@@ -77,6 +77,13 @@ def bead_input_identity(model, atoms):
     return record
 
 
+def _check_shape(result, name, expected):
+    """Check metadata before tensor assignment can broadcast an incomplete response."""
+    shape = getattr(result.get(name), "shape", None)
+    if shape != expected:
+        raise RuntimeError(f"BeadForces expected {name} of shape {expected}, got {shape}")
+
+
 class BeadForces:
     """Force adapter of a path-integral run.
 
@@ -372,10 +379,15 @@ class BeadForces:
             kw["features"] = {k: v[r0:r1] if k in self.per_atom else v[s0:s1] for k, v in self.features.items()}
         res = self.tm.compute_torch(x[r0:r1].contiguous(), p["species"], p["system32"], *edges, n,
                                     p["graph"]["version"], forces=True, virial=virial, **kw)
-        if "forces" not in res or tuple(res["forces"].shape) != (r1 - r0, 3):
-            raise RuntimeError("the model returned no forces of the expected shape")
-        if virial and "dE_dstrain" not in res:
-            raise RuntimeError("the model returned no strain derivative (dE_dstrain)")
+        _check_shape(res, "energy", (n,))
+        _check_shape(res, "forces", (r1 - r0, 3))
+        if virial:
+            _check_shape(res, "dE_dstrain", (n, 3, 3))
+        if self.field_only:
+            _check_shape(res, "dipole", (n, 3))
+        elif self.polar:
+            _check_shape(res, "charges", (r1 - r0,))
+            _check_shape(res, "dipoles", (r1 - r0, 3))
         return res
 
     def __call__(self, state, virial: bool = False, rebuild: bool = False):

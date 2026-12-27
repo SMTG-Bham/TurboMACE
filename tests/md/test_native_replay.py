@@ -104,6 +104,16 @@ def test_grid_run_replays_against_direct_sum(tmp_path):
         assert_native_replays(end, files, hills, DT, tmp_path / "mutant", grid_atol=0.01)
 
 
+def test_native_replay_preserves_finished_run(tmp_path):
+    bias = _metad(tmp_path)
+    assert not _run(bias, steps=9).failed
+    log, hills = tmp_path / "COLVAR", tmp_path / "HILLS"
+    before = log.read_bytes(), hills.read_bytes()
+    for _ in range(2):
+        assert_native_replays(bias, log, hills, DT, tmp_path)
+        assert before == (log.read_bytes(), hills.read_bytes())
+
+
 def test_native_metad_run_replays(tmp_path):
     bias = _metad(tmp_path)
     out = _run(bias)

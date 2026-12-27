@@ -154,7 +154,8 @@ def run_doctor(smoke: bool = True, timeout: float = 180.0, *, require_smoke: boo
         check("import", FAIL, ext["error"] + ("\n" + ext["trace"] if ext.get("trace") else ""))
         report.update(checks=checks, ok=False)
         return report
-    check("import", OK, f"turbomace {ext['version']}, CPU module {ext['cpu_module']} ({ext['cpu_isa']})")
+    target = ", ".join([ext["cpu_isa"], *ext.get("cpu_compile_features", ())])
+    check("import", OK, f"turbomace {ext['version']}, CPU module {ext['cpu_module']} ({target})")
     built = ext["cpu_modules_built"]
     cpu = report["cpu"]
     best = "v4" if cpu.get("x86_64_v4") else "v3" if cpu.get("x86_64_v3") else "base"

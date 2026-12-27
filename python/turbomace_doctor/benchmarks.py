@@ -107,7 +107,8 @@ BENCHMARKS: Dict[str, Benchmark] = {
     "umbrella-md": Benchmark("bench.umbrella_md", SPEED, "independent against batched umbrella windows"),
     # ---- physics studies (accuracy, not speed)
     "metal-splines": Benchmark("bench.metal_splines", STUDY, "Metal spline growth, peak memory and MD against the 512 MiB policy", needs="Apple GPU and MACE-MPA-0 medium .tmace"),
-    "liquid-mts": Benchmark("bench.liquid_mts", STUDY, "fit a short-range pair force and measure held-out liquid residuals and costs on CPU (#1021)"),
+    "liquid-mts": Benchmark("bench.liquid_mts", STUDY, "fit a short-range pair force and measure held-out liquid residuals and costs on CPU (#1021)",
+                            (("--assess", "bench.liquid_mts_assess", "check saved water or aluminium NVE sweeps"),)),
     "quartic-validation": Benchmark("bench.quartic_validation", STUDY,
                                     "validate opt-in quartic NVE on diamond Si or Ge", needs="CUDA and fp64 MPA-0"),
     "readout-sweeps": Benchmark("bench.readout_sweeps", STUDY, "readout force features by weight sweeps against coordinate sweeps seeded across a batch (#804)"),
@@ -131,6 +132,8 @@ BENCHMARKS: Dict[str, Benchmark] = {
     "md-thermostat": Benchmark("bench.diagnose_md_thermostat", STUDY, "where a mean temperature away from the target comes from"),
     "plumed-metad-grid": Benchmark("bench.plumed_metad_grid", STUDY, "direct against gridded 1D PLUMED METAD: deposition, restart and evaluation cost and accuracy at fixed histories", needs="PLUMED (PLUMED_KERNEL and the plumed binding)"),
     "surrogate-swap": Benchmark("bench.surrogate_swap", STUDY, "blocks of cheap surrogate swaps with one corrected model energy (#794): effective samples per second against serial, prefetched and local swap MC"),
+    "shared-opes": Benchmark("bench.shared_opes", STUDY, "shared OPES checkpoints and restarts across MPI walkers",
+                             needs="at least two MPI ranks, mpi4py and PLUMED with MPI and OPES"),
     "plumed-walkers": Benchmark("bench.plumed_walkers", STUDY, "PLUMED's per-step cost across walkers and beads against the device restraint, on CPU and CUDA", needs="PLUMED (PLUMED_KERNEL and the plumed binding)"),
     "native-sampling": Benchmark("bench.native_sampling", STUDY, "native OPES and metadynamics on MACE water: CUDA step-graph invariance and timings (#731)",
                                  (("--deposition", "bench.sampling_deposition", "CUDA event timings of one fp64 walker's update, model and CV excluded"),),
@@ -150,7 +153,8 @@ BENCHMARKS: Dict[str, Benchmark] = {
 
 # bench modules that are shared code, not commands (the registry test classifies every bench/**/*.py)
 LIBRARIES = frozenset({"bench", "bench.compare_common", "bench.device_pair", "bench.hip_rebuild",
-                       "bench.cuda_spline_growth", "bench.ipi_batch", "bench.md_common", "bench.structures", "bench.plan",
+                       "bench.cuda_spline_growth", "bench.cuda_spline_layout",
+                       "bench.ipi_batch", "bench.md_common", "bench.structures", "bench.plan",
                        "bench.plan.common", "bench.plan.records", "bench.plan.probe", "bench.plan.compete_report",
                        "bench.domain.collect", "bench.hip_idle", "bench.hip_reductions", "bench.cuda_spline_policy"})
 SUITE_HIP = "bench.hip"

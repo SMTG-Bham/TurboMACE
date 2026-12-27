@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- CUDA host spline layout comparisons now separate profiling from timing, check deterministic results and device allocations in each process, and report a 3% timing comparison with an unchanged fp64 control (#972).
+
 - Compare the current SM100 NVT schedule with explicit 0.64 Å and 1 Å
   choices in `bench.md_schedule`. Record the actual skin and check both
   trajectory pairs in every round (#1025).
@@ -18,6 +20,10 @@
 - Compare batched i-PI socket requests and native PIMD on a shared CUDA
   pool. Report batch sizes, end-to-end costs and projected GPU-hours for
   a target kinetic-energy standard error (#67).
+
+- PIMD checks the number of systems and atoms in every model response.
+  A single returned energy, strain matrix or dipole could otherwise be
+  copied to multiple beads or walkers (#1218).
 
 - Add an opt-in, byte-limited HIPRTC spline lookup cache shared by the
   convolution forward and receiver passes. Compare it with direct lookup
@@ -172,6 +178,8 @@
   total dipole and check fields on restart and exchange (#1175).
   Require tunnelling operations to preserve external fields and
   per-atom model inputs (#1089).
+- Resume `pimd_splitting` from `run_dir` for fixed-frame and rotationally projected rings.
+  `checkpoint_interval` saves intermediate states and the ammonia example accepts `--rings-only` (#1089).
 - Project both molecular partition functions onto J = 0 in `pimd_splitting(..., project_rotation=True)` and report per-walker acceptance (#1089).
 
 - Evaluate independent fixed-site chains together with
@@ -213,7 +221,12 @@
 
 - Fit a short-range conservative pair potential to saved liquid forces
   and their changes, and check residual spectra and CPU costs with
-  `turbomace bench liquid-mts` (#1021).
+  `turbomace bench liquid-mts`. Use `--assess` to check the saved NVE
+  sweeps at shared sample times on every independent start (#1021).
+
+- Check harmonic force derivatives across diamond cell sizes on CPU.
+  Add experimental CUDA trials for other local potentials to
+  `bench.quartic_validation`. Keep the public `QuarticNVE` checks (#1021).
 
 - Check overlap, independent free-energy profiles and sampling rates for
   two molecular bonds with `turbomace bench umbrella-md --molecule` (#1026).
@@ -310,6 +323,10 @@
 - Check independent PLUMED walker paths, PRINT clocks and METAD deposits
   before timing. Report the MD and PIMD distance restraint conventions
   and provide `plumed-walkers --check-only` (#851).
+
+- Compare shared PLUMED OPES histories across MPI restarts with the model
+  check enabled. Report paired checkpoint timings separately from time in
+  the individual agreement checks (#1026).
 
 - Coordinate PLUMED GREX setup failures before collective initialisation and test
   four-rank exchange restarts across an attempted swap (#856).
@@ -472,8 +489,12 @@
   charges, so inputs that read charges stopped at the first step.
 
 - Add a separate CPU control, extra fp64 spline tolerances and optional
-  fixed-graph diagnostics to the HIP foundation checker. Spline runs now
-  verify the native method and table bytes after preparation (#202).
+  fixed-graph diagnostics to the HIP foundation checker. Verify the native
+  spline method and table bytes after preparation. Replay the saved fp32
+  exact graphs on CPU with `scripts/hip/replay_foundation.py`. Use
+  `--weight-control` to isolate the effect of fp32 parameter storage (#202).
+  The qualification runner can check every element individually and in
+  a batch with `--isolated-elements` in both exact modes.
 
 - The CPU refines coarse segments of fp64 Bessel spline tables by the same rule as CUDA, so the default tables of both
   agree more closely. With MACE-MP-0 medium the RMS error against `radial="exact"` falls from 1.5 × 10⁻⁹ to
@@ -934,6 +955,10 @@
   managed run's continuation), and the errors give the same reasons. Nothing that ran before is refused, and
   nothing refused now runs; the refusal test also covers HMA and `domains=`.
 
+- Report the selected CPU module's compiled vector features in
+  `turbomace doctor` and check the linear kernel default on native builds
+  as well as portable builds (#1192).
+
 - Check the BLAS libraries used by the CPU engine on Linux AArch64 (#822). If either single- or double-precision
   GEMM resolves to Cray LibSci, engine creation stops with instructions for switching to OpenBLAS. This prevents
   crashes and incorrect results observed on NVIDIA Grace.
@@ -1328,6 +1353,13 @@
   constants on the device rather than copying them each call (#802).
 - `turbomace bench training-trace` shows what `loss.backward(inputs=trainable)` prunes from a force-training step
   on each PyTorch version, with a baseline for 2.3.1 to 2.9.1 (#800).
+- Use exact integer counts and bases for commensurate supercells. Large diagonal
+  repeats can no longer overflow and win the automatic plan by mistake (#1213).
+
+- Preserve the three translational zero modes at Γ when symmetrising commensurate
+  phonons with `acoustic=True`. Use the planner's reduced fractions for phases so
+  reciprocal lattice shifts give the same matrices (#1212, #783).
+
 - `turbomace.phonons.CommensuratePhonons` computes phonons at selected commensurate wave vectors, each in the smallest
   supercell that contains its phases (`commensurate_supercell`), grouped by shared cells and symmetry, with a
   diagonal cell when that is cheaper (#782). Each cell evaluates only its distinct displacements, and rotations that

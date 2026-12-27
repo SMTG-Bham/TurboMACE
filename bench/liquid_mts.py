@@ -305,9 +305,22 @@ def _sweep(args, initial, inner, model, k):
         steps = round(args.nve_fs / (q * dt))
         result, output = _integrate(initial, full, None if direct else inner,
                                     dt * q if direct else dt, 1 if direct else q, steps)
-        np.savez(args.output / f"{mode}-{k}-{q}.npz", **output)
+        np.savez(args.output / f"{mode}-{k}-{q}.npz", **output, study_json=args.study_json,
+                 start=k, mode=mode, ratio=q)
         runs[f"{mode}-{q}"] = result
-    return dict(duration_fs=args.nve_fs, inner_fs=dt, hydrogen_mass=args.hydrogen_mass, runs=runs)
+    return dict(duration_fs=args.nve_fs, inner_fs=dt, hydrogen_mass=args.hydrogen_mass,
+                study_sha256=hashlib.sha256(args.study_json.encode()).hexdigest(), runs=runs)
+
+
+def _study_json(args):
+    """Keep independent starts from the same fit together even if files move."""
+    from bench.suite import _file_hash
+
+    plan = dict(model_sha256=_file_hash(args.model), train_sha256=[_file_hash(p) for p in args.train],
+                test_sha256=[_file_hash(p) for p in args.test], cutoff=args.cutoff, intervals=args.intervals,
+                change_weight=args.change_weight, inner_fs=args.inner_fs, duration_fs=args.nve_fs,
+                hydrogen_mass=args.hydrogen_mass, full_ratios=args.full_ratios, ratios=args.ratios)
+    return json.dumps(plan, sort_keys=True, allow_nan=False)
 
 
 def main(argv=None):
@@ -327,22 +340,28 @@ def main(argv=None):
     parser.add_argument("--hydrogen-mass", type=float, help="repartition H masses in amu in every NVE arm")
     args = parser.parse_args(argv)
     inputs = {p.resolve() for p in args.train + args.test}
-    if any((args.output / f"residual-{i}.npz").resolve() in inputs for i in range(len(args.test))):
-        parser.error("output path would overwrite an input trajectory")
     if len(inputs) != len(args.train) + len(args.test):
         parser.error("use distinct trajectory files for training and testing")
+    if args.model:
+        inputs.add(Path(args.model).resolve())
+    if any((args.output / f"residual-{i}.npz").resolve() in inputs for i in range(len(args.test))):
+        parser.error("output path would overwrite an input")
     if min(args.calls, *args.ratios, *args.full_ratios) < 1:
         parser.error("calls and time step ratios must be positive")
     if args.nve_fs is not None:
         if not args.model or not args.inner_fs or not 0 < args.inner_fs <= args.nve_fs < np.inf:
             parser.error("NVE requires --model, --inner-fs and a finite positive duration")
+        # Ratios name files on disk. Repeating one silently replaces the earlier trial.
         for mode, ratios in (("full", args.full_ratios), ("split", args.ratios)):
+            if len(set(ratios)) != len(ratios):
+                parser.error(f"expected distinct {mode} ratios")
             for q in ratios:
                 steps = args.nve_fs / (args.inner_fs * q)
                 if steps < 1 or abs(round(steps) - steps) > 1.e-9:
                     parser.error("NVE duration must be divisible by every outer step")
                 if any((args.output / f"{mode}-{i}-{q}.npz").resolve() in inputs for i in range(len(args.test))):
-                    parser.error("NVE output path would overwrite an input trajectory")
+                    parser.error("NVE output path would overwrite an input")
+        args.study_json = _study_json(args)
     elif args.hydrogen_mass is not None or args.inner_fs is not None:
         parser.error("--hydrogen-mass and --inner-fs require --nve-fs")
     training = [Trajectory.read(path) for path in args.train]

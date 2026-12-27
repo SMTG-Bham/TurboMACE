@@ -527,7 +527,7 @@ def test_passthrough_gridded_metad_replays_through_the_plumed_driver(tmp_path):
         p = d / "plumed.dat"
         p.write_text(f"""UNITS LENGTH=A ENERGY=eV TIME=fs
 d: DISTANCE ATOMS=1,4 NOPBC
-m: METAD ARG=d SIGMA=0.05 HEIGHT=0.01 PACE=3 BIASFACTOR=8 GRID_MIN=0 GRID_MAX=8 GRID_BIN=800 FILE={d}/HILLS FMT=%24.17g
+m: METAD ARG=d SIGMA=0.05 HEIGHT=0.01 PACE=3 BIASFACTOR=8 GRID_MIN=0 GRID_MAX=8 GRID_BIN=800 GRID_WFILE={d}/grid GRID_WSTRIDE=3 FILE={d}/HILLS FMT=%24.17g
 PRINT ARG=d,m.bias STRIDE=1 FILE={d}/COLVAR FMT=%24.17g
 """)
         return p
@@ -542,7 +542,12 @@ PRINT ARG=d,m.bias STRIDE=1 FILE={d}/COLVAR FMT=%24.17g
     for w, p in enumerate(inputs):
         hills = np.loadtxt(tmp_path / f"w{w}" / "HILLS", comments="#")
         np.testing.assert_allclose(hills[:, 0], 0.5 * np.arange(3, 28, 3))  # one hill per PACE, none repeated
+        grid = p.parent / "grid"
+        saved = grid.read_bytes()
+        before = set(p.parent.iterdir())
         assert_replays(p, units.kB * kw["temperature"], kw["timestep"], tmp_path / f"replay{w}")
+        assert grid.read_bytes() == saved
+        assert set(p.parent.iterdir()) == before
 
 
 CELL = np.array([[6.0, 0.0, 0.0], [1.2, 6.5, 0.0], [-0.8, 0.9, 7.0]])  # A, triclinic

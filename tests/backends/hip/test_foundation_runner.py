@@ -189,7 +189,59 @@ def test_control_still_requires_native_engine_and_precision():
         runner.check_engine(cpu, hip, "fp32")
 
 
-def test_cpu_control_is_separate_and_keeps_default_cases(tmp_path, monkeypatch):
+@pytest.mark.parametrize("failure", ["none", "batch", "single", "shape", "release", "repeat"])
+def test_isolated_elements_check_each_system_and_repeat(failure, monkeypatch):
+    from ase import Atoms
+
+    cases = [(z, Atoms(numbers=[z])) for z in (8, 1)]
+    ref = {z: dict(energy=np.array([float(z)]), node_energy=np.array([float(z)]), forces=np.zeros((1, 3)))
+           for z, _ in cases}
+    mode = {"limits": runner.LIMITS["fp32", "exact"]}
+    monkeypatch.setattr(runner, "check_radial_path", lambda *args: None)
+
+    class Probe:
+        engine = SimpleNamespace(release_workspace=lambda: None)
+        calls = 0
+
+        def compute(self, atoms, *, forces, stress, node_energy):
+            assert forces and not stress and node_energy
+            self.calls += 1
+            if isinstance(atoms, list):
+                e = np.array([float(a.numbers[0]) for a in atoms])
+                if failure == "batch":
+                    e += np.array([1e-6, -1e-6])  # the total alone would pass
+                if failure == "release" and self.calls == 4:
+                    e[0] += 1.e-12  # within tolerance but not an exact repeat
+                if failure == "shape":
+                    e = e[:, None]
+                return dict(energy=e, node_energy=e.copy(), forces=np.zeros((len(e), 3)))
+            z = int(atoms.numbers[0])
+            e = float(z)
+            if failure == "single" and z == 1:
+                e += 1.e-6
+            if failure == "repeat" and self.calls == 7:
+                e += 1.e-12
+            return {**ref[z], "energy": e}
+
+    if failure == "shape":
+        with pytest.raises(ValueError, match="batch energy shape"):
+            runner.isolated_elements(Probe(), cases, ref, mode, "CPU")
+        return
+    result = runner.isolated_elements(Probe(), cases, ref, mode, "CPU")
+    assert result["passed"] == (failure == "none")
+    assert [row["atomic_number"] for row in result["cases"]] == [8, 1]
+    if failure == "batch":
+        assert all(row["errors"]["batch"]["E"] > mode["limits"]["E"] for row in result["cases"])
+    if failure == "single":
+        assert [row["passed"] for row in result["cases"]] == [True, False]
+    if failure == "release":
+        assert not result["identical_after_release"]["energy"]
+    if failure == "repeat":
+        assert not result["cases"][0]["identical_repeats"][1]["energy"]
+
+
+@pytest.mark.parametrize("include_isolated", [False, True])
+def test_cpu_control_is_separate_and_keeps_default_cases(tmp_path, monkeypatch, include_isolated):
     import torch
     from support.helpers import make_model, sample_structures
 
@@ -204,7 +256,8 @@ def test_cpu_control_is_separate_and_keeps_default_cases(tmp_path, monkeypatch):
     dtype, threads = torch.get_default_dtype(), torch.get_num_threads()
     try:
         status = runner.main(["--checkpoint", str(checkpoint), "--checkpoint-sha256", runner.sha256(checkpoint),
-                              "--output", str(output), "--cpu-control", "--diagnostics", "--extra-spline-tol", "1e-8"])
+                              "--output", str(output), "--cpu-control", "--diagnostics", "--extra-spline-tol", "1e-8",
+                              *(["--isolated-elements"] if include_isolated else [])])
     finally:
         torch.set_default_dtype(dtype)
         torch.set_num_threads(threads)
@@ -219,6 +272,22 @@ def test_cpu_control_is_separate_and_keeps_default_cases(tmp_path, monkeypatch):
         assert len(mode["cases"]) == 2 and "derivatives" in mode, mode.get("error")
         assert all(all(c["identical_after_release"].values()) for c in mode["cases"])
         assert bool(mode["spline_bytes"]) == (mode["radial"] == "spline")
+        expected = include_isolated and mode["radial"] == "exact"
+        assert ("isolated_elements" in mode) == expected
+        if expected:
+            check = mode["isolated_elements"]
+            assert [row["atomic_number"] for row in check["cases"]] == report["coverage"]["model_elements"]
+            assert all(check["identical_after_release"].values())
+            assert all(all(row["identical_after_release"].values()) for row in check["cases"])
+            label = f"{mode['head']}/{mode['precision']}/exact/isolated-elements"
+            assert (label in report["failures"]) == (not check["passed"])
+            if not check["passed"]:
+                assert mode["status"] == "failed"
+    assert ("isolated_elements" in report["coverage"]) == include_isolated
+    if include_isolated:
+        coverage = report["coverage"]
+        assert coverage["untested_elements"] == []
+        assert set(coverage["isolated_only_elements"]) == set(coverage["model_elements"]) - set(coverage["elements"])
     program = report["programs"][0]
     assert len(program["mace_fp32"]) == len(program["oracle"]) == 2
     for name in ("short_triclinic", "cluster"):
@@ -263,3 +332,23 @@ def test_graph_result_checks_layout_before_splitting():
     np.testing.assert_allclose(result["stress"], np.ones((3, 3))/8)
     with pytest.raises(ValueError, match="graph dE_dstrain shape"):
         list(runner.graph_cases([("test", frame)], dict(values, dE_dstrain=np.ones((3, 3)))))
+
+
+def test_load_saved_arrays_checks_archive_layout_and_hashes(tmp_path):
+    values = np.arange(6, dtype=np.float64).reshape(2, 3)
+    record = runner.save_arrays(tmp_path, "test", {"forces": values})
+    np.testing.assert_equal(runner.load_arrays(tmp_path, record)["forces"], values)
+    for invalid in ("../test.npz", str(tmp_path / "test.npz"), "test.json"):
+        with pytest.raises(ValueError, match="local array"):
+            runner.load_arrays(tmp_path, dict(record, file=invalid))
+    with pytest.raises(ValueError, match="archive SHA256"):
+        runner.load_arrays(tmp_path, dict(record, file_sha256="0"*64))
+    with pytest.raises(ValueError, match="array manifest"):
+        runner.load_arrays(tmp_path, dict(record, sha256="0"*64))
+    for bad in (values.ravel(), values.view(np.int64), values + 1):
+        other = runner.save_arrays(tmp_path, "test", {"forces": bad})
+        with pytest.raises(ValueError, match="array manifest"):
+            runner.load_arrays(tmp_path, dict(record, file_sha256=other["file_sha256"]))
+    other = runner.save_arrays(tmp_path, "test", {"stress": values})
+    with pytest.raises(ValueError, match="array names"):
+        runner.load_arrays(tmp_path, dict(record, file_sha256=other["file_sha256"]))

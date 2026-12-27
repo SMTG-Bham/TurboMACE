@@ -17,6 +17,7 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
+from tempfile import mkdtemp
 
 import numpy as np
 
@@ -49,18 +50,43 @@ def driver_env():
     return env
 
 
+def replay_workspace(parent):
+    """Keep generated inputs and driver outputs apart from the run, even if parent is the run directory."""
+    root = Path(parent).resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    return Path(mkdtemp(prefix="replay-", dir=root))
+
+
 def read_hills(path):
     """Rows of a HILLS file (``#!`` header and comment lines skipped) as a float array."""
     rows = [line.split() for line in Path(path).read_text().splitlines() if line.strip() and not line.startswith("#")]
     if not rows:
         return np.empty((0, 0))
-    return np.array([[float(x) for x in r] for r in rows])
+    data = np.array([[float(x) for x in r] for r in rows])
+    if not np.isfinite(data).all():
+        raise ValueError(f"{path}: non-finite deposition")
+    return data
+
+
+def read_trace(path):
+    """Require a usable clock and finite data on both sides of the replay comparison."""
+    part = read_colvar(path)
+    if not len(part) or "time" not in part.dtype.names:
+        raise ValueError(f"{path}: need COLVAR rows with a time field")
+    if not all(np.isfinite(part[k]).all() for k in part.dtype.names):
+        raise ValueError(f"{path}: non-finite COLVAR value")
+    if np.any(np.diff(part["time"]) <= 0):
+        raise ValueError(f"{path}: COLVAR times must increase strictly")
+    return part
 
 
 def _metad_and_print(text):
     actions = parse_input(text)
     units = [line for line in text.splitlines() if line.split("#", 1)[0].strip().upper().startswith("UNITS")]
     metads = [(label, keys) for name, label, keys, _, _ in actions if name == "METAD"]
+    for name, label, keys, flags, _ in actions:
+        if name == "METAD" and any(key.startswith("WALKERS_") for key in keys.keys() | flags):
+            raise ValueError(f"{label}: a shared walker history cannot be replayed from one COLVAR")
     if not metads:
         raise ValueError("the input has no METAD action to replay")
     need = {a for _, keys in metads for a in keys["ARG"].split(",")} | {f"{label}.bias" for label, _ in metads}
@@ -74,44 +100,55 @@ def replay_metad(input_path, kt_ev: float, timestep_fs: float, workdir):
     """Rebuild every METAD of the run input ``input_path`` from its COLVAR with ``plumed driver --noatoms``.
 
     ``kt_ev``: the kT (eV) the run gave PLUMED (``state.kt()``, the physical temperature's); ``timestep_fs``: the
-    MD timestep. Returns ``{label: {"run": hills, "replay": hills, "bias_run": ..., "bias_replay": ...,
+    MD timestep. Driver files stay in a fresh subdirectory of ``workdir`` for inspection.
+    Returns ``{label: {"run": hills, "replay": hills, "bias_run": ..., "bias_replay": ...,
     "time": ...}}`` with the HILLS rows of the run and of the replay and the bias at every COLVAR row."""
-    exe = plumed_binary()
-    if exe is None:
-        raise FileNotFoundError("no plumed executable (PLUMED_KERNEL's bin/plumed or PATH)")
+    if not np.isfinite(kt_ev) or kt_ev <= 0:
+        raise ValueError("kt_ev must be positive and finite")
+    if not np.isfinite(timestep_fs) or timestep_fs <= 0:
+        raise ValueError("timestep_fs must be positive and finite")
     text = Path(input_path).read_text()
     units, metads, pr = _metad_and_print(text)
     stride = int(pr.get("STRIDE", 1))
+    if stride <= 0:
+        raise ValueError("COLVAR STRIDE must be positive")
     for label, keys in metads:
+        if int(keys["PACE"]) <= 0:
+            raise ValueError(f"{label}: PACE must be positive")
         if int(keys["PACE"]) % stride:
             raise ValueError(f"{label}: PACE={keys['PACE']} is not a multiple of the COLVAR STRIDE={stride}")
-    col = read_colvar(pr["FILE"])
+    col = read_trace(pr["FILE"])
     t = col["time"]
     if len(t) > 1 and not np.allclose(np.diff(t), stride * timestep_fs, rtol=1e-9, atol=0):
         raise ValueError(f"{pr['FILE']}: rows are not every {stride} steps of {timestep_fs} fs after dropping the "
                          "restart bootstrap records")
-    if len(t) and abs(t[0]) > 1e-9 * max(1.0, timestep_fs):
+    if t[0] != 0:
         raise ValueError(f"{pr['FILE']} does not start at time 0 (the replay starts from an empty bias)")
-    work = Path(workdir)
-    work.mkdir(parents=True, exist_ok=True)
+    exe = plumed_binary()
+    if exe is None:
+        raise FileNotFoundError("no plumed executable (PLUMED_KERNEL's bin/plumed or PATH)")
+    work = replay_workspace(workdir)
     args = sorted({a for _, keys in metads for a in keys["ARG"].split(",")})
     with open(work / "CV", "w") as f:
         f.write("#! FIELDS time " + " ".join(args) + "\n")
         for i in range(len(t)):
             f.write(" ".join(repr(float(col[k][i])) for k in ["time"] + args) + "\n")
-    lines = units + [f"{a}: READ FILE={work}/CV VALUES={a} IGNORE_TIME IGNORE_FORCES" for a in args]
+    lines = units + [f"{a}: READ FILE=CV VALUES={a} IGNORE_TIME IGNORE_FORCES" for a in args]
+    # A passthrough input can also request snapshots of the bias grid.
+    # The replay needs its binning parameters, but must leave those snapshots alone.
+    outputs = {"FILE", "FMT", "LABEL", "GRID_WFILE", "GRID_WSTRIDE"}
     for label, keys in metads:
-        opts = " ".join(f"{k}={v}" for k, v in keys.items() if k not in ("FILE", "FMT", "LABEL"))
-        lines.append(f"{label}: METAD {opts} FILE={work}/HILLS.{label} FMT={FULL}")
-    lines.append(f"PRINT ARG={','.join(f'{label}.bias' for label, _ in metads)} FILE={work}/COLVAR FMT={FULL}")
+        opts = " ".join(f"{k}={v}" for k, v in keys.items() if k not in outputs)
+        lines.append(f"{label}: METAD {opts} FILE=HILLS.{label} FMT={FULL}")
+    lines.append(f"PRINT ARG={','.join(f'{label}.bias' for label, _ in metads)} FILE=COLVAR FMT={FULL}")
     (work / "plumed.dat").write_text("\n".join(lines) + "\n")
     env = driver_env()
-    cmd = [exe, "driver", "--noatoms", "--plumed", str(work / "plumed.dat"), "--timestep", repr(timestep_fs / 1000),
+    cmd = [exe, "driver", "--noatoms", "--plumed", "plumed.dat", "--timestep", repr(float(timestep_fs) / 1000),
            "--trajectory-stride", str(stride), "--kt", repr(float(kt_ev) * PLUMED_EV_KJMOL)]
-    out = subprocess.run(cmd, cwd=work, env=env, capture_output=True, text=True)
+    out = subprocess.run(cmd, cwd=work, env=env, capture_output=True, text=True, timeout=300)
     if out.returncode:
         raise RuntimeError(f"plumed driver failed ({out.returncode}):\n{out.stdout[-2000:]}\n{out.stderr[-2000:]}")
-    rep = read_colvar(work / "COLVAR")
+    rep = read_trace(work / "COLVAR")
     result = {}
     for label, keys in metads:
         result[label] = {"run": read_hills(keys["FILE"]), "replay": read_hills(work / f"HILLS.{label}"),

@@ -117,3 +117,37 @@ Process RSS includes both methods. Model loading, disk I/O, offline
 analysis and validation sweeps are outside the production comparison.
 The timing runs reproduced the original energy traces within
 1.2 × 10⁻¹³ eV. None reached the projected break-even length.
+
+
+## Recheck the saved trials
+
+The `--assess` command applies the thresholds above to each start and
+keeps a ratio only if every start passes. It uses the same endpoint times
+for temperature, velocity spectra, pair distances and mean squared
+displacement. For the split method, the spectrum of successive position
+increments also tests oscillations between the outer samples.
+
+```bash
+turbomace bench liquid-mts --assess bench/results/water --starts 2 --duration-fs 480 --output water.json
+```
+
+On 27 December I checked the 54 saved direct and split trials, using
+the original arrays in the current NPZ field layout. These earlier runs
+have no embedded study hash. The largest passing steps were unchanged.
+The values below are maxima over the two starts for each largest passing
+split. Spectrum columns give total variation. The last column compares
+minimum-image pair-distance distributions.
+
+| System | Outer step (fs) | Absolute drift (meV/atom/ps) | Relative temperature error | Endpoint spectrum | Inner spectrum | Distance CDF |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Water | 1 | 0.353 | 0.00301 | 0.00439 | 0.00510 | 0.00127 |
+| Water, H at 4.032 u | 2 | 0.284 | 0.00206 | 0.00178 | 0.00214 | 0.00102 |
+| Aluminium | 8 | 0.150 | 0.01751 | 0.00182 | 0.00167 | 0.00347 |
+
+On water, 1.5 fs with ordinary masses and 3 fs with repartitioning
+passed the first start and missed the drift limit on the second.
+On aluminium the 12 fs split missed drift on both. In a separate 60 fs
+water check with the same training files and starts, even the 1 fs
+split failed the slope test on both starts. The slope depends on the
+observation window. Keep the declared duration fixed when comparing
+methods and validate long runs independently.
