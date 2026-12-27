@@ -604,6 +604,29 @@ def test_summarised_time_needs_the_matching_samples_without_nanoseconds(successf
     assert suite.compare_reports(successful_report, candidate)["status"] == "incomparable"
 
 
+def test_repeat_validation_requires_finite_identical_values():
+    import numpy as np
+
+    actual = {"energy": np.array([1.])}
+    assert suite._repeat_validation(actual, actual)["passed"]
+    changed = {"energy": np.nextafter(actual["energy"], 2.)}
+    result = suite._repeat_validation(actual, changed)
+    assert not result["passed"] and not result["repeat_bitwise_equal"]
+    bad = {"energy": np.array([np.inf])}
+    assert not suite._repeat_validation(bad, bad)["passed"]
+
+
+def test_gate_requires_repeat_evidence_in_repeat_only_cases(successful_report):
+    row, = successful_report["results"]
+    row["case"]["validate"] = "repeat"
+    row["case_id"] = suite.case_id(row["case"])
+    successful_report["expected_case_ids"] = [row["case_id"]]
+    for flag, expected in [(None, "incomparable"), (False, "incomparable"), (True, "pass")]:
+        if flag is not None:
+            row["accuracy"]["repeat_bitwise_equal"] = flag
+        assert suite.compare_reports(successful_report, successful_report)["status"] == expected
+
+
 def test_invalid_comparison_threshold_is_rejected(successful_report):
     with pytest.raises(ValueError):
         suite.compare_reports(successful_report, successful_report, math.nan)

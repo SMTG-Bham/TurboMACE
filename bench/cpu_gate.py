@@ -46,10 +46,9 @@ def _binary(row):
 
 
 def _round_problem(first, row):
-    accuracy = row.get("accuracy")
-    if not isinstance(accuracy, dict) or accuracy.get("passed") is not True:
+    if not suite._validated(row):
         return "accuracy validation missing or failed"
-    if accuracy.get("repeat_bitwise_equal", True) is not True:
+    if row["accuracy"].get("repeat_bitwise_equal", True) is not True:
         return "bitwise repeat failed"
     if problem := suite._timing_problem({}, row):
         return problem

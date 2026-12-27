@@ -478,6 +478,26 @@ def _accuracy(actual, expected, atoms, case, oracle):
             "units": {"energy_per_atom": "eV/atom", "forces": "eV/angstrom", "stress": "eV/angstrom^3"}}
 
 
+def _repeat_validation(actual, repeated):
+    """Large cases and later CPU rounds use repeatability as their only check."""
+    import numpy as np
+
+    equal = all(np.array_equal(actual[key], repeated[key]) for key in actual)
+    finite = all(bool(np.isfinite(value).all()) for value in actual.values())
+    return {"passed": finite and equal, "repeat_bitwise_equal": equal,
+            "oracle": "none (validate=repeat): finite outputs and a bitwise repeat only"}
+
+
+def _validated(row):
+    accuracy = row.get("accuracy")
+    if not isinstance(accuracy, dict) or accuracy.get("passed") is not True:
+        return False
+    case = row.get("case", {})
+    if case.get("validate") == "repeat" and case.get("scope") != "neighbors":
+        return accuracy.get("repeat_bitwise_equal") is True
+    return True
+
+
 class UnsupportedCase(Exception):
     """Requested backend or optional integration is unavailable."""
 
@@ -1229,10 +1249,8 @@ def _worker(case, *, hip_events=0):
     elif case.get("validate") == "repeat" or os.environ.get("TM_BENCH_VALIDATE") == "repeat":
         # No oracle (the gate's later rounds, and sizes at which the oracle cannot run): finite outputs, bitwise repeat
         actual = _result_arrays(run(), cells, pbcs)
-        accuracy = {"passed": all(bool(np.isfinite(value).all()) for value in actual.values()),
-                    "oracle": "none (validate=repeat): finite outputs and a bitwise repeat only"}
         repeated = _result_arrays(run(), cells, pbcs)
-        accuracy["repeat_bitwise_equal"] = all(np.array_equal(actual[key], repeated[key]) for key in actual)
+        accuracy = _repeat_validation(actual, repeated)
     else:
         actual = _result_arrays(run(), cells, pbcs)
         if mace_model is not None:
@@ -1269,7 +1287,7 @@ def _worker(case, *, hip_events=0):
                             "perf_counter_ns; each Metal call waits for its command buffer" if metal else
                             "perf_counter_ns; each HIP host call waits for device completion" if hip else "perf_counter_ns"})
     return {"status": "success" if accuracy["passed"] else "error",
-            "error": None if accuracy["passed"] else "accuracy tolerance exceeded",
+            "error": None if accuracy["passed"] else "accuracy or repeat validation failed",
             "atoms": sum(map(len, atoms)), "systems": len(atoms), "edges_at_cutoff": len(graph.sender),
             "timing": timing, "accuracy": accuracy, "memory": memory, "provenance": provenance,
             "spline_error": model.spline_error, "environment_check": environment_check, "profile": profile}
@@ -1596,7 +1614,7 @@ def compare_reports(baseline, candidate, threshold=0.03, require_controlled=Fals
             reason = "case missing from baseline or candidate"
         elif left.get("status") != "success" or right.get("status") != "success":
             reason = "case did not succeed in both runs"
-        elif not left.get("accuracy", {}).get("passed") or not right.get("accuracy", {}).get("passed"):
+        elif not _validated(left) or not _validated(right):
             reason = "accuracy validation missing or failed"
         elif left.get("case") != right.get("case"):
             reason = "case configuration changed"
