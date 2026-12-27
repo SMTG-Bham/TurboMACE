@@ -332,7 +332,11 @@
 
 - `Vibrations(..., symmetry=True)` can now use crystal symmetry to compute a full Cartesian Hessian.
   A four-point stencil on the two benzene cells took 73 force evaluations each, down from 577 and 289.
-  Subsets, constrained structures and nonperiodic systems keep the usual plan (#1061, #535).
+  Subsets, constraints and partial periodicity keep the usual plan (#1061, #535).
+
+- `Vibrations(..., symmetry=True)` also recognises point symmetry in isolated molecules.
+  The four-point methane Hessian can use seven force evaluations including equilibrium.
+  An external field or the open-boundary PolarMACE model disables this reduction (#1061).
 
 - `Phonons(..., symmetry=True)` evaluates only the displacements that crystal symmetry does not relate and rebuilds
   the forces of the others: 1 of 12 for diamond silicon, 4 of 30 for cubic SrTiO3. On four CPU cores 4 × 4 × 4
