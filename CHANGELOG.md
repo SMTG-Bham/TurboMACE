@@ -44,6 +44,8 @@
 - Check the selected AMD device against a compiled HIP kernel before loading
   an engine or a GPU dispersion context. Verify CPU import isolation and both
   LAMMPS libraries from a fresh Linux wheel installation (#204).
+  Check each linked AMD image against its target and record the host symbol
+  versions in the HIP wheel artifact (#204, #205).
 
 - Add optional AMD small-row linear kernels and a benchmark comparing their timing and dispatch with hipBLAS. The separate HIP event profile now records GEMM shapes and bias launches (#212, #223).
 

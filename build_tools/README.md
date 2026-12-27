@@ -272,9 +272,10 @@ builder="$dest/builder/bin/python"
 "$builder" -m pip wheel --no-deps --no-build-isolation . -w "$dest" -Cbuild-dir="$dest/cmake" \
     -Ccmake.define.CMAKE_HIP_COMPILER="$ROCM_PATH/llvm/bin/clang++" \
     -Ccmake.define.CMAKE_HIP_ARCHITECTURES='gfx90a;gfx1100' -Ccmake.define.TURBOMACE_ISA_VARIANTS=OFF
+"$builder" build_tools/inspect_hip_wheel.py "$dest"/*.whl --targets gfx90a gfx1100 --output "$dest/images.json"
 "$builder" -m pip install --no-deps "$dest"/*.whl
 "$builder" build_tools/record_build.py --build-dir "$dest/cmake"
-(cd "$dest" && sha256sum *.whl > SHA256SUMS && sha256sum --check SHA256SUMS)
+(cd "$dest" && sha256sum *.whl images.json > SHA256SUMS && sha256sum --check SHA256SUMS)
 python3.12 -m venv "$dest/runtime"
 runtime="$dest/runtime/bin/python"
 "$runtime" -m pip install "$dest"/*.whl
@@ -282,7 +283,20 @@ runtime="$dest/runtime/bin/python"
 "$runtime" -I build_tools/check_hip_wheel.py --targets gfx90a gfx1100
 ```
 
-Set `ROCM_PATH` to your installation and adjust both target lists together.
+Set `ROCM_PATH` to your installation and adjust all three target lists together.
+Before installation, `inspect_hip_wheel.py` uses the LLVM tools under
+`$ROCM_PATH/llvm/bin` to inspect the linked wheel. Keep `images.json` with the
+wheel and checksums. It records direct dependencies, required host symbol
+versions, and hashes of the libraries and GPU code objects. A linked HIP
+section contains multiple offload bundles. The audit requires every bundle
+in both GPU libraries to contain each requested target exactly once and
+checks the architecture of the ELF inside each entry. A single listing of
+the whole section with `clang-offload-bundler` can miss later bundles.
+
+This check covers the CI profile with concrete targets such as `gfx90a`,
+uncompressed HIP v4 bundles and shared host libraries. Generic targets,
+feature suffixes and other bundle formats are outside its scope. Check
+runtime dependencies, loadability and hardware support separately.
 Keep the same Python ABI and compatible glibc, C++ runtime, OpenMP and
 BLAS libraries on the destination host. This Linux wheel uses system
 libraries. In particular, the AMD extension and the HIP LAMMPS library
