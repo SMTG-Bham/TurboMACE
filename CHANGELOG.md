@@ -168,7 +168,9 @@
   comparison checks ownership, outputs and exchange counts on each rank. It retains
   paired timings and buffer sizes and flags inconclusive comparisons (#433, #1229).
   The fixture command once again builds the synthetic residual case and stages the
-  supplied MP-0 program beside the reference files (#1230).
+  supplied MP-0 program beside the reference files. Check transferred files with
+  `turbomace bench gaudi-fixtures --verify`. Single-card benchmarks check all
+  requested outputs on every call and return nonzero on failure (#1230, #150).
 
 - Evaluate the final MD energy, forces and stress at the returned geometry after
   `CRescale` or `BerendsenBarostat` changes the cell. Keep the integration log
