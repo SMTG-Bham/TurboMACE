@@ -109,3 +109,79 @@ and the sensitivity to each setting in energy per molecule. Include
 appropriate basin multiplicities. For the two original cells use
 `molecules_a=4` and `molecules_b=2` and scale these counts if replicating.
 See the [crystal workflow](../../docs/guide/crystal-free-energy.md).
+
+## Fixed-shape volume grids (27 December)
+
+**A small tail does not guarantee a well-resolved integral.** At 295 K
+and a trial pressure of 0.50 GPa both endpoints of phase II were below
+0.01% of the peak density on the 2.5% grid. Halving the spacing still
+changed its quantum harmonic estimate by 0.717 meV per molecule.
+
+The following checks use MP-0b2 small with the pairwise PBE D3(BJ)
+correction above. Relax each measured cell as before. For every other
+volume, start afresh from that relaxed structure, multiply the lattice
+and positions by the cube root of the volume ratio and relax the sites
+again at fixed cell. All 98 structures kept their input groups at all
+three tolerances. Maximum forces were below 1e-5 eV/Å. All internal
+modes were positive in these cells.
+
+| Phase | Volume relative to input | Finest spacing | Cells | Lowest ℏω (meV) | Volume at lowest ℏω |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| I | 80–110% | 1.25% | 25 | 2.988 | 110% |
+| II | 85–130% | 0.625% | 73 | 1.935 | 123.125% |
+
+Use `Vibrations(model, delta=.003, nfree=4, max_batch=6, symmetry=True)`
+with the default `symprec=1e-5` Å and no constraints. Including equilibrium,
+the four-point stencil needed 73 force evaluations per volume instead of
+577 for I and 289 for II. At each measured volume, compare with the full
+stencil at the same relaxed positions. Maximum absolute Hessian differences
+were 7.45e-8 and 1.44e-10 eV/Å². After removing translations, maximum
+absolute differences in ℏω were 1.10e-10 and 2.70e-13 eV respectively.
+
+### Grid sensitivity at 295 K and 0.50 GPa
+
+For this diagnostic, replace the classical harmonic mode terms with
+quantum harmonic ones. Keep the free translation of the entire cell.
+For example, given `refs` in **increasing volume order** for one phase,
+compute a harmonic integral with the following function.
+
+```python
+from turbomace.pimd.crystal import compare_crystal_phases, integrate_gibbs
+
+def harmonic_grid(refs):
+    kt = units.kB * 295.
+    volumes, free = [], []
+    for ref in refs:
+        x = units.hbar * np.sqrt(ref.omega2[3:]) / kt
+        excess = kt * np.sum(0.5 * x + np.log(-np.expm1(-x)) - np.log(x))
+        volumes.append(ref.atoms.get_volume())
+        free.append(ref.classical_free_energy(295.) + excess)
+    return integrate_gibbs(volumes, free, np.zeros(len(free)), 295., 0.50)
+
+grid = compare_crystal_phases(harmonic_grid(refs_I), harmonic_grid(refs_II),
+                              molecules_a=4, molecules_b=2)
+print(grid.endpoint_density_ratios)
+print(np.multiply(grid.coarsening_shifts, 1000))  # meV per molecule
+```
+
+The zero errors here indicate deterministic inputs only. The density
+ratios divide the endpoint density by the highest sampled density.
+The shift is the result with every other point and both endpoints kept,
+minus the original result, per molecule. All rows use the full ranges
+above. Spacing is relative to the measured volume of the same phase.
+
+| Phase | Spacing | Low end | High end | Shift (meV per molecule) |
+| --- | ---: | ---: | ---: | ---: |
+| I | 2.5% | 9.45e-9 | 2.72e-5 | +0.192 |
+| I | 1.25% | 8.52e-9 | 2.45e-5 | +0.003 |
+| II | 2.5% | 8.65e-8 | 8.11e-5 | −1.478 |
+| II | 1.25% | 6.78e-8 | 6.36e-5 | +0.717 |
+| II | 0.625% | 6.78e-8 | 6.36e-5 | −0.082 |
+
+In II, watch the narrow peak near 111.25% volume, where the lowest
+mode drops to 2.266 meV. Check that the structure stays localised
+during sampling there. Repeat the tail check when changing pressure.
+At 0.15 GPa the upper endpoints on the finest grids still have 0.49%
+and 0.21% of the peak density. Neither the static checks nor the grid
+shifts bound the error from anharmonicity, supercell size or constraining
+the cell shape. The trial pressure serves only as a common control.

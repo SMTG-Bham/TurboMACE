@@ -27,6 +27,23 @@ For an adsorbate, pass `indices=[...]` to `run` to displace only those atoms and
 
 For infrared intensities, use `vib.get_ir_intensities(becs, units="km/mol")` with Born effective charges from the same model and geometry, in input atom order. See [field response](polar.md#measure-field-response) for its tensor convention.
 
+### All-atom vibrations of one crystal cell
+
+For the full Cartesian Hessian of a relaxed periodic cell, including a supercell you have built yourself, use `Vibrations` with every atom active. It samples the zone centre of the supplied cell. To obtain a dispersion curve, use [periodic phonons](#periodic-phonons).
+
+```python
+calc = Vibrations(model, delta=0.003, nfree=4, symmetry=True)
+vib, stats = calc.run(crystal, return_stats=True)
+if vib.failed:
+    raise RuntimeError(vib.error)
+print(stats.evaluations, stats.rebuilt)
+hessian = vib.to_ase().get_hessian_2d()
+```
+
+`symmetry=True` uses the same [crystal operations](#use-crystal-symmetry) as `Phonons`. It reconstructs forces at each displacement distance separately. Both stencils support symmetry. Only the two-point stencil supports grouping distant displacements. A subset of atoms, constraints or a cell without full periodicity keeps the original displacement plan. Symmetry is off by default.
+
+Keep `symprec` (default 1e-5 Å) small compared to `delta`. For a new system, compare the smallest internal modes against a run with `symmetry=False` at the same geometry. Directions built from several rotated forces can differ by the finite-difference error, even at exact symmetry.
+
 ## Periodic phonons
 
 For a complete example that builds its own crystal and saves the dispersion plot, follow [Plot the phonon bands of copper](../tutorials/copper-phonons.md).
