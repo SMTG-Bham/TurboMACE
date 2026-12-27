@@ -466,6 +466,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_REFILL_FAST=0` | Harvest completed relaxation structures immediately during refill. |
 | `TM_REFILL_RULE=timed` | Base automatic relaxation refills on observed wall times. The default uses deterministic modelled costs. |
 | `TM_RELAX_RESTRAINT_VIRIAL=0` | Exclude atom-pair restraint virials from variable-cell relaxation. The default includes them in the enthalpy gradient. |
+| `TM_FIRE_PACKED=1` | Try one optimiser sum per ordinary distributed FIRE step. Rank zero selects the mode at setup. Default off. Standard FIRE only. See [the strain limit and fallbacks](../guide/relax.md#distributed-fire). |
 | `TM_RELAX_LOCAL=0` | Disable automatic local evaluation for supported CUDA fp64 fixed-cell relaxations with a small mobile subset. |
 | `TM_RELAX_SUBSPACE=auto` | Default. Use compact RFO and trust-region Hessian storage for fresh CUDA batches with float64 optimiser state, at least 512 padded rows per system and at least 144 MiB of padded Hessians. Otherwise keep dense storage. See [relaxation](../guide/relax.md). |
 | `TM_RELAX_SUBSPACE=1` | Retain dense storage and use projected steps where eligible. |

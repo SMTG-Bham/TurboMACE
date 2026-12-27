@@ -139,6 +139,21 @@ RFO and trust-region relaxation automatically store the Hessian in the update ba
 
 Use `TM_RELAX_SUBSPACE=1` for the previous projected solver with dense storage, `0` for dense steps or `compact` to request compact storage even on smaller batches. The basis and projected matrix start with room for 16 directions and grow together. A system that exceeds half the padded coordinate count triggers dense reconstruction for the batch. Matrices below 48 coordinates use dense storage from the start. Refills keep the dense fallback budget, including the three cell rows of retained variable-cell systems. It covers padded Hessian matrices only. Factor in the model and temporary storage separately. Earlier dense optimiser states remain usable. Keep the same setting through a run, including restarts.
 
+### Distributed FIRE
+
+Set `TM_FIRE_PACKED=1` on rank zero to try one sum per ordinary FIRE step with
+`domains=`. The default keeps four sums. Ranks agree on the setting once at
+setup, then sum the power and squared force and velocity norms together with
+their strain-scaled counterparts. This lets the optimiser cap the displacement
+while storing the full velocity. Force evaluation and cell broadcasts are separate.
+
+The packed path changes rounding in the step length. It repeats scalar reductions
+for an uncertain power sign or nonfinite products, and checks the displacement
+directly for cancellation, very small or nonfinite lengths and steps near the cap.
+These decisions involve host waits. Compare total time to the same convergence
+threshold on the intended hardware before enabling it in production. Single-device
+FIRE, FIRE2, ABC-FIRE and preconditioned FIRE are unaffected.
+
 <a id="relax-batching"></a>
 
 ## Batching

@@ -174,6 +174,18 @@ def test_relaxation_over_domains_matches_one_device(one_rank, optimizer, cell):
     assert got.domain is one_rank[0]
 
 
+def test_domain_fire_pack_switch(one_rank, monkeypatch):
+    cell = ExpCell(max_strain=0.002)
+    opt = FIRE(dt=0.3)
+    launch = Relaxation(LJModel(), optimizer=opt, cell=cell, domains="auto", skin=SKIN)
+    monkeypatch.setenv("TM_FIRE_PACKED", "0")
+    direct = launch.run(_argon(), steps=30, fmax=1e-5)
+    monkeypatch.setenv("TM_FIRE_PACKED", "1")
+    packed = launch.run(_argon(), steps=30, fmax=1e-5)
+    _same_relaxation(packed, direct)
+    assert not opt._packed
+
+
 def test_relaxation_of_distributed_atoms(one_rank):
     """A ``DistributedAtoms`` input: the result is assembled from the gathered numbers and positions; ``balance``
     rebalances once before the first step; ``gather=False`` returns no structure."""
