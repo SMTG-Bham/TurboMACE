@@ -649,6 +649,8 @@ def test_rmd17_matrix_optimizer_search_and_held_out_evaluation(tmp_path, monkeyp
         case, = row[name]
         assert case["rate"] == (2.e-5 if name == "soap" else 3.e-5)
         assert case["steps"] == min(case["curve"], key=lambda r: r["score"])["step"]
+        assert case["updates"] == 2 and case["seconds"] > 0
+        assert "seconds_160" not in case
         first, last = case["curve"]
         assert first["state_bytes"] > 0 and last["search_s"] > first["search_s"] > 0
     assert bench._lr_factor(1, 160, None) == 1.
@@ -657,6 +659,19 @@ def test_rmd17_matrix_optimizer_search_and_held_out_evaluation(tmp_path, monkeyp
     assert 0. < bench._lr_factor(160, 160, 8) < .001
     with pytest.raises(SystemExit):
         bench.main(args + ["--warmup", "2"])
+    bench.main(args + ["--arms", "adam", "--checkpoints", "2", "3", "--seeds", "19", "21"])
+    cases = json.loads(output.read_text())["rows"][0]["adam"]
+    assert [r["seed"] for r in cases] == [19, 21]
+    assert all([q["step"] for q in r["curve"]] == [2, 3] and r["updates"] == 3 for r in cases)
+
+
+@pytest.mark.parametrize("flag", ["--seeds -1", "--seeds 1 1", "--seeds 18446744073709551616",
+                                  "--checkpoints 0", "--checkpoints 2 1", "--checkpoints 1 1"])
+def test_rmd17_refuses_bad_budgets(flag):
+    from bench import hybrid_muon
+
+    with pytest.raises(SystemExit):
+        hybrid_muon.main(["model", "data", *flag.split()])
 
 
 def test_swap_batch_statistics_and_setup_cost(capsys):

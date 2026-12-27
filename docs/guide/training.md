@@ -87,6 +87,32 @@ opt.step()
 - **Checkpoints.** Save `shift.state_dict()` with the optimiser's.
 - Pass the same estimator as `one_shift=shift` to `GraphedStep` or `GraphedSteps` below to record both passes.
 
+### Compare the gradient estimators on held-out frames
+
+Use the rMD17 split 01 NPZ files for ethanol, malonaldehyde and uracil.
+For each optimizer, both estimators start from the same weights and see
+the same batches. Each rate starts with a fresh `OneShift`. Its signs use
+their own generator, independent of the batch sampler.
+
+```bash
+turbomace bench hybrid-muon omat-0-medium.tmace DATA_DIR --device cuda \
+    --gradients exact one-shift --arms adam hybrid --json fits.json
+```
+
+The default search uses seeds 17, 29 and 51. It chooses the rate and
+checkpoint on validation loss and evaluates the selected model on the
+test frames once. Compare `adam` with `adam_one_shift` and `hybrid` with
+`hybrid_one_shift` by seed. Each `curve` includes the cumulative number
+of limited systems for the estimator. Use `--seeds 17 --rates 3e-5
+--checkpoints 1 4 --molecules ethanol` for a short check.
+[The three-seed CPU example](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/one-shift-cpu-2026-12-27.md)
+shows how to interpret a reduced update budget.
+
+Use `turbomace bench training-changing --paired omat-0-medium.tmace --plan-only`
+to inspect the padded input sizes on CPU. Omit `--plan-only` on an exclusive
+CUDA device for matched timing, allocator peaks and replay checks. Each
+force-only timing case has one shape and includes the optimizer step.
+
 ### One composition: leave the energy offset free
 
 When every training structure has the same composition (fine-tuning on one molecule's conformers, for example), and the references come from another electronic-structure method than the model's training data, the model's energies are typically off by a near-constant offset. The total-energy MSE above then spends its early updates on that offset. `centred_energy_mse` removes it: it is the residuals' variance (the energy MSE at the best constant offset), estimated without bias from a batch drawn uniformly from the `M` training structures:
