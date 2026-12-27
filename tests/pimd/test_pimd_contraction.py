@@ -446,3 +446,122 @@ def test_contraction_interval_summary(tmp_path, capsys):
                     ["--steps", "13", "--cases", "4/8"], ["--molecules", "1"]):
         with pytest.raises(SystemExit):
             main(options)
+
+
+
+def _contraction_example(monkeypatch):
+    import turbomace
+    from examples.pimd import dispersion_contraction as example
+    from examples.pimd._common import _place_water
+
+    base = HarmonicTrap(.1)
+    base.program = None
+    monkeypatch.setattr(example, "load_model", lambda _: base)
+    monkeypatch.setattr(turbomace, "load", lambda *a, **kw: HarmonicTrap(.12))
+    monkeypatch.setattr(example, "water_box", lambda base, n, *a, **kw: _place_water(n, 0))
+    return example
+
+
+def test_contraction_resume_preserves_preparation_samples_and_paired_results(tmp_path, monkeypatch, capsys):
+    import json
+    import turbomace.pimd as driver
+    from bench.pimd import main
+
+    example = _contraction_example(monkeypatch)
+    path = tmp_path / "subdir" / "sweep.json"
+    args = ["contraction", "--synthetic", "--molecules", "2", "--walkers", "2", "--walker-batch", "1",
+            "--steps", "8", "--reference", "4", "--cases", "4", "4/2", "4/8", "--output", str(path)]
+
+    def interrupt(*a, **kw):
+        if kw["contraction"].interval == 8:
+            raise InterruptedError
+        return pimd(*a, **kw)
+
+    monkeypatch.setattr(driver, "pimd", interrupt)
+    with pytest.raises(InterruptedError):
+        main(args)
+    first = json.loads(path.read_text())
+    assert list(first["runs"]) == ["four", "4/2"]
+    assert first["box"]["molecules"] == 2 and first["trajectory_interval"] == 8
+
+    def finish(boxes, *a, **kw):
+        assert kw["contraction"].interval == 8
+        for atoms in boxes:
+            np.testing.assert_array_equal(atoms.positions, first["box"]["positions_A"])
+        return pimd(boxes, *a, **kw)
+
+    monkeypatch.setattr(driver, "pimd", finish)
+    monkeypatch.setattr(example, "water_box", lambda *a, **kw: pytest.fail("repeated equilibration"))
+    main([*args, "--resume"])
+    saved = path.read_bytes()
+    after = json.loads(saved)
+    assert all(after["runs"][key] == run for key, run in first["runs"].items())
+    assert after["box"] == first["box"]
+    assert [s["walker"] for s in after["runs"]["4/8"]["samples"]] == [0, 1]
+    assert set(after["case_minus_four"]) == {"4/2", "4/8"}
+    assert after["case_minus_four"]["4/2"] == first["case_minus_four"]["4/2"]
+    monkeypatch.setattr(driver, "pimd", lambda *a, **kw: pytest.fail("repeated completed case"))
+    main([*args, "--resume"])
+    assert path.read_bytes() == saved
+    capsys.readouterr()
+    main(["contraction", "--summarize", str(path)])
+    assert json.loads(capsys.readouterr().out) == after["case_minus_four"]
+    for flags in (["--steps", "16"], ["--max-atoms", "96"], ["--reference", "4/2"], ["--cases", "4", "4/2"]):
+        with pytest.raises(SystemExit):
+            main([*args, "--resume", *flags])
+        assert "different settings" in capsys.readouterr().err
+        assert path.read_bytes() == saved
+
+    after["box"]["positions_A"][0][1] += .01
+    path.write_text(json.dumps(after))
+    with pytest.raises(SystemExit):
+        main([*args, "--resume"])
+    assert "edited" in capsys.readouterr().err
+    assert json.loads(path.read_text()) == after
+
+
+def test_contraction_resume_needs_equilibrium_output(tmp_path, capsys):
+    from examples.pimd.dispersion_contraction import main
+
+    out = str(tmp_path / "run.json")
+    for flags in ([], ["--fixed-paths", "--output", out], ["--summarize", out, "--output", out]):
+        with pytest.raises(SystemExit):
+            main(["--resume", *flags])
+        assert "--resume requires" in capsys.readouterr().err
+
+
+
+@pytest.mark.parametrize("fault, match", [("walker", "walkers"), ("log", "log entries"),
+                                          ("trajectory", "nonfinite"), ("energy", "nonfinite")])
+def test_contraction_keeps_start_when_first_case_fails(tmp_path, monkeypatch, fault, match):
+    import json
+    import turbomace.pimd as driver
+
+    example = _contraction_example(monkeypatch)
+    path = tmp_path / "start.json"
+    args = ["--resume", "--output", str(path), "--synthetic", "--molecules", "2",
+            "--cases", "4", "--walkers", "1", "--steps", "5"]
+
+    def fail(*a, **kw):
+        runs = pimd(*a, **kw)
+        if "structure_ids" in kw:
+            if fault == "walker":
+                return []
+            if fault == "log":
+                runs[0].log["step"][-1] = 0
+            if fault == "trajectory":
+                runs[0].trajectory[-1, 0, 0, 0] = np.nan
+            if fault == "energy":
+                runs[0].log["kinetic_cv"][-1] = np.nan
+        return runs
+
+    monkeypatch.setattr(driver, "pimd", fail)
+    with pytest.raises(RuntimeError, match=match):
+        example.main(args)
+    first = json.loads(path.read_text())
+    assert first["runs"] == {}
+    monkeypatch.setattr(example, "water_box", lambda *a, **kw: pytest.fail("repeated equilibration"))
+    monkeypatch.setattr(driver, "pimd", pimd)
+    example.main(args)
+    saved = json.loads(path.read_text())
+    assert saved["box"] == first["box"] and list(saved["runs"]) == ["four"]

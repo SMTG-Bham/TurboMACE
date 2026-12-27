@@ -85,6 +85,7 @@ def _measurement(row, backend):
         raise ValueError("invalid timings or throughput")
     return {"case_id": row["case_id"], "device": case["device"], "runtime": runtime,
             "timing": timing, "memory": memory, "accuracy": row["accuracy"],
+            **({"hip_idle_samples": row["hip_idle_samples"]} if "hip_idle_samples" in row else {}),
             "environment_check": row.get("environment_check"), "controlled": suite._environment_controlled(row)}
 
 

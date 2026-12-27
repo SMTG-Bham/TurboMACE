@@ -27,6 +27,8 @@ selected modes, much slower than the engine.
 from __future__ import annotations
 
 import math
+import os
+from functools import wraps
 from typing import Optional
 
 import numpy as np
@@ -43,6 +45,15 @@ _OPS = {"embed", "radial", "zbl", "linear", "elem_linear", "conv", "edge_sum", "
 _C = np.array([2.0, -1.0, -1.0]) / math.sqrt(6.0)
 _S = np.array([0.0, 1.0, -1.0]) / math.sqrt(2.0)
 _D = np.full((3, 3), 1.0 / 3.0)
+
+
+def _with_derivatives(method):
+    """Build and reuse the force graph even when the caller disables autograd."""
+    @wraps(method)
+    def differentiated(*args, **kwargs):
+        with torch.inference_mode(False), torch.enable_grad():
+            return method(*args, **kwargs)
+    return differentiated
 
 
 class _BlochExecutor(ReferenceExecutor):
@@ -67,7 +78,7 @@ class BlochHessian:
 
     Parameters
     ----------
-    program : Program, TurboMACE or str
+    program : Program, TurboMACE, str or os.PathLike
         A program (or a loaded model's, or a ``.tmace`` path) with local message passing only: no long-range,
         field, joint-embedding or multi-head inputs.
     atoms : ase.Atoms
@@ -92,6 +103,7 @@ class BlochHessian:
     radial MLP. The forward pass is shared by every q-point and every product.
     """
 
+    @_with_derivatives
     def __init__(self, program, atoms, qpoints, *, dtype=torch.float64, device=None, method="copies", batch_size=4):
         from ._validation import count
         from .neighbors import build_graph
@@ -101,7 +113,7 @@ class BlochHessian:
         self.method = method
         self.batch_size = count("batch_size", batch_size)
         if not isinstance(program, Program):
-            program = Program.load(program) if isinstance(program, str) else program.program
+            program = Program.load(os.fspath(program)) if isinstance(program, (str, os.PathLike)) else program.program
         from .embedding import program_heads
 
         if program_heads(program):
@@ -125,18 +137,25 @@ class BlochHessian:
         self.atoms, self.qpoints, self.n_atoms = atoms, q, n
         self.dtype, self.device = dtype, torch.device(device) if device is not None else torch.device("cpu")
         shifts = np.asarray(g.shifts, dtype=np.float64)
-        images = -shifts @ np.linalg.inv(cells[0])  # the sender's lattice translation R (integers up to rounding)
-        theta = 2.0 * math.pi * (q @ images.T)  # [nq, E]
+        # Both q and q + G describe the same mode for any reciprocal lattice
+        # vector G. Recover the integer translations before multiplying, and
+        # reduce in turns before casting anything to the working precision.
+        images = np.rint(-shifts @ np.linalg.inv(cells[0]))
+        turns = (q - np.rint(q)) @ images.T
+        turns -= np.rint(turns)
+        theta = 2.0 * math.pi * turns
+        cosine, sine = np.cos(theta), np.sin(theta)
+        sine[np.abs(turns) == .5] = 0.  # the phase is exactly real at a half turn
         t = lambda a, dt=dtype: torch.as_tensor(np.ascontiguousarray(a), dtype=dt, device=self.device)  # noqa: E731
         if method == "tangent":
             from ._bloch_tangent import TangentExecutor
 
             copies = 1
-            self._executor = TangentExecutor(program, t(theta), dtype=dtype, device=self.device)
+            self._executor = TangentExecutor(program, t(cosine), t(sine), dtype=dtype, device=self.device)
         else:
             copies = nq * 3
-            P = (_D[None, None] + np.cos(theta)[..., None, None] * (np.eye(3) - _D)[None, None]
-                 + np.sin(theta)[..., None, None] * (np.outer(_S, _C) - np.outer(_C, _S))[None, None])
+            P = (_D[None, None] + cosine[..., None, None] * (np.eye(3) - _D)[None, None]
+                 + sine[..., None, None] * (np.outer(_S, _C) - np.outer(_C, _S))[None, None])
             self._executor = _BlochExecutor(program, t(P), n, e, dtype=dtype, device=self.device)
             self._c, self._s = t(_C), t(_S)
         offsets = (np.arange(copies) * n)[:, None]
@@ -152,15 +171,16 @@ class BlochHessian:
         self._gradient, = torch.autograd.grad(energy, self._positions, create_graph=True)
         self.energy = float(energy.detach()) / copies  # the cell's energy (eV)
 
+    @_with_derivatives
     def matvec(self, vectors) -> np.ndarray:
         """``Phi(q) v`` for every q-point: ``vectors`` ``(3n,)`` or ``(3n, k)`` (complex), one set for all q-points or
-        ``(nq, 3n[, k])`` per q-point (a 2-D array is read per q-point when ``nq`` equals ``3n``). Returns ``(nq, 3n,
+        ``(nq, 3n[, k])`` per q-point (a square ``(3n, 3n)`` array is read per q-point if ``nq == 3n``). Returns ``(nq, 3n,
         k)`` complex in eV/Angstrom^2 (``k`` = 1 for a vector)."""
         v = np.asarray(vectors)
         nq, m = len(self.qpoints), 3 * self.n_atoms
         if v.ndim == 1 and v.shape == (m,):
             v = v[None, :, None]
-        elif v.ndim == 2 and v.shape[0] == m and nq != m:
+        elif v.ndim == 2 and v.shape[0] == m and v.shape != (nq, m):
             v = v[None]
         elif v.ndim == 2:
             v = v[..., None]

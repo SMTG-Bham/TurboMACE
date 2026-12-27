@@ -29,6 +29,8 @@
   verify the requested path before comparing timings (#227, #241).
   Collect Linux host affinity and CPU load on HIP runs so the documented
   `--require-controlled` gate can evaluate the host conditions (#203).
+  Add `--require-idle-samples` to check Linux amdgpu activity around
+  HIP timings and event profiles on the selected PCI device (#203).
 
 - Retain the latest HIP stream after a partial submission fails to drain.
   Retry transient cleanup failures before releasing host arrays, halo rows
@@ -38,10 +40,15 @@
   aborted workers and uncertain cleanup. Require engine lifetime checks
   across wave boundaries and support `--expected-wave-size` in the device
   validator (#199, #201, #206).
+  Use `scripts/hip/validate.py --require` to reject missing or skipped cases
+  in requested suites. The MI210 job requires the resident and simulation
+  suites on ROCm PyTorch (#201, #209, #269).
 
 - Check the selected AMD device against a compiled HIP kernel before loading
   an engine or a GPU dispersion context. Verify CPU import isolation and both
   LAMMPS libraries from a fresh Linux wheel installation (#204).
+  Check each linked AMD image against its target and record the host symbol
+  versions in the HIP wheel artifact (#204, #205).
 
 - Add optional AMD small-row linear kernels and a benchmark comparing their timing and dispatch with hipBLAS. The separate HIP event profile now records GEMM shapes and bias launches (#212, #223).
 
@@ -58,6 +65,10 @@
 - Add opt-in HIP D3(BJ), ATM and D4 inference for host arrays and resident ROCm tensors, with per-system caches and a separate charge solver profile (#259, #264).
 
 - Add opt-in HIP counts-only graphs and tile regeneration for resident inference and drivers. Include a stored-graph comparison and memory benchmark (#258).
+
+- Collect domain profiles on rank zero and flag missing or repeated ranks
+  with `turbomace bench domain --rank-summary`. Keep full precision when
+  logging small energy differences (#120).
 
 - Check all logged energies and summarise strong and weak GPU scaling
   with `turbomace bench domain --scaling`. Domain benchmarks now record
@@ -157,6 +168,10 @@
   Reuse displacement, velocity and force downloads in MD and FIRE, fix Bussi rescaling for
   a one-structure list and preserve centre-of-mass handling on restart (#168).
 
+- Pass each walker's external field to MACEField in PIMD, record the
+  total dipole and check fields on restart and exchange (#1175).
+  Require tunnelling operations to preserve external fields and
+  per-atom model inputs (#1089).
 - Project both molecular partition functions onto J = 0 in `pimd_splitting(..., project_rotation=True)` and report per-walker acceptance (#1089).
 
 - Evaluate independent fixed-site chains together with
@@ -209,12 +224,28 @@
 - Compare PLUMED contexts, sparse output and checkpoint costs across MD and
   PIMD in the bench CLI, with optional separate profiles and traces (#851).
 
+- Preserve the spline table budget on contracted beads. Check it for
+  both potentials on PIMD restart. Include any custom model's
+  `checkpoint_fingerprint()` in the identity and verify available
+  endpoint values in older checkpoints (#1186).
+
+- Check the sampled model, dispersion, walker inputs and trajectory
+  arrays before exporting centroid forces or labelling individual
+  beads for force matching (#1191).
+
 - Check native MD and PIMD bias histories for repeated deposits and verify the
   energy of the committed bias on restart (#735).
 
 - `AdaptiveQTB(group_by="element")` optionally pools spectra before adapting, separately for each system and atomic number (#532).
+  Match the energy and structure samples in the liquid QTB benchmark.
+  Compare both feedback options with shared PIMD references and report
+  changes in kinetic energy and hydrogen neighbours across saved frames.
 
 - `harmonic_replica_force` uses a reference Hessian to reduce single-bead force noise in coupled vibrational modes (#534).
+
+- Check a fitted Te-PIGS correction on independent centroid trajectories.
+  Report per-element force errors and the resolution of the example
+  spectra (#534).
 
 - Compare centroid and single-bead label noise over independent Trotter
   snapshots with `turbomace bench conditional-force`. Use separate chains for
@@ -222,8 +253,14 @@
 
 - `pimd.coarse_graining.conditional_paths` samples paths at a fixed centroid or bead to measure mean-force noise on molecules (#534).
 
+- Compare exact and OneShift gradients in held-out rMD17 fits, with
+  matched seeds, rates and update budgets (#806, #1073). Add a paired
+  force-only CUDA replay benchmark and a CPU check of its input sizes.
 - Allow `GraphedStep` and `GraphedSteps` to record both passes of `OneShift`, sharing the scale and outlier count across shapes (#1073).
 
+- Preserve reciprocal lattice periodicity when forming Bloch phases.
+  Accept shared rectangular directions when `nq == 3*n` and allow
+  derivative evaluation inside inference and no-grad contexts (#783).
 - Batch complex Bloch Hessian products on one primitive-cell force graph with `method="tangent"`. The three-copy reference now uses one product per complex direction (#783).
 
 - Fix incomplete Bloch force constants when the number of wave vectors equals three times the primitive cell atom count (#783).
@@ -233,6 +270,8 @@
 - Add `GrandCanonicalMonteCarlo` for rigid guests in fixed periodic hosts with optional corrected blocks of cheap trials (#1102).
 
 - `SurrogateSwapMonteCarlo.run(region_radius=...)` accepts independent regions in one evaluation, with optional CPU message updates and whole-cell mixing (#1099, #1059).
+  Compare one-pair and fitted regional blocks with `bench surrogate-swap --region-radii`.
+  Use `--max-rhat` to withhold rates when independent chains disagree (#794).
 
 - Add virial-guided Monte Carlo cell moves with `aimed=True`. Learn the
   stiffness during equilibration and reuse forces on accepted trials (#1100).
@@ -304,8 +343,12 @@
   compressed cells and document fp32 force and stress errors (#1119).
   Include fp64 controls and reject a spline check when the engine falls back
   to exact evaluation. Report each radial method and coefficient size on
-  CPU, CUDA and HIP alongside the existing Metal diagnostics.
+  CPU, CUDA and HIP alongside the existing Metal diagnostics. Isolate
+  rounding of hydrogen and oxygen lookup rows in the fp64 CPU control.
 
+- Measure open-boundary rotation errors with `turbomace bench polar --open-limit`.
+  The CPU reference study compares both dipole displacements with their analytic
+  limits and leaves released model evaluation unchanged (#386).
 - Document the height dependence of polar slab energies and how to compare slabs at a common
   origin. The trained-model tests check the effect against mace-torch and the
   centred force convention in batches of different slab sizes (#1079).
@@ -393,7 +436,8 @@
 - Compare PILE and PIGLET timesteps within each thermostat fit using `python -m bench.pimd water`.
   Save completed cases and matched water-box observations, including a separate molecular motion check
   for heavier hydrogen sampling masses. The D3 benchmark can use a fixed contraction as its reference.
-  (#1066, #1067, #1068, #1069)
+  On resume, preserve the prepared structure’s constraints and model inputs.
+  (#1066, #1067, #1068, #1069, #1201)
 
 - `turbomace bench gle-harmonic` gives the timestep error of a PIGLET fit for either order of the step
   (`--splitting bcocb`) and either ring step (`--free-ring cayley`) as well (#1068).
@@ -405,7 +449,8 @@
 
 - `Contraction(full, beads=4, interval=4)` evaluates the difference between two potentials at every fourth PIMD step
   only, for a smooth correction such as D3 dispersion. The guide says how to choose the interval, and
-  `python -m bench.pimd contraction --cases 4/4` measures its cost and error (#1069).
+  `python -m bench.pimd contraction --cases 4/4` measures its cost and error.
+  Use `--resume` with `--output` to keep the starting box and completed cases across jobs (#1069).
 
 - `pimd` warns when a run with the exact ring step comes close to its resonance, at `beads × temperature × timestep`
   of about 12,000 K fs, where it becomes unstable. The PIMD guide explains how to choose a timestep: with

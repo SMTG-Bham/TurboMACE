@@ -62,7 +62,8 @@ def compare(actual, expected):
 
 
 @pytest.mark.parametrize("ensemble,noise", [(NVE(), "hash"), (NVT(Bussi()), "hash"),
-                                            (NVT(Langevin()), "torch"), (NPT(Langevin(), CRescale()), "hash")])
+                                            (NVT(Langevin()), "torch"), (NPT(Langevin(), CRescale()), "hash")],
+                         ids=["nve", "bussi", "langevin-torch", "npt"])
 def test_chunks_replay_and_scalar_steps(backend, monkeypatch, ensemble, noise):
     model, _ = backend
     monkeypatch.setenv("TM_MD_SYNC", "1")
@@ -311,7 +312,7 @@ def host_fused(monkeypatch):
     (NVT(Langevin()), "torch", False, True, True),
     (NVT(Langevin()), "hash", True, False, True),
     (NVT(Bussi()), "hash", True, True, False),
-])
+], ids=["nve", "torch-com", "torch", "hash", "bussi"])
 def test_native_step_dispatch(backend, monkeypatch, ensemble, noise, com, pre, post):
     model, trace = backend
     monkeypatch.setenv("TM_MD_SYNC", "6")

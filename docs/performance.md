@@ -925,6 +925,9 @@ compare repeated SrTiO₃ runs within a single B200 node and across A100 nodes.
 On eight B200s, strong-scaling efficiency reached 89.38% at 172k atoms per
 GPU and 60.72% at 15k. Weak scaling at 1M atoms per GPU reached 86.92%.
 Use `turbomace bench domain --scaling` to check energy traces and reproduce the rates.
+For a separate `--prof` run, check `turbomace bench domain --rank-summary`
+before attributing time to imbalance or transfers. The [archived profiles](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/domain-scaling-2026-12.md#check-profile-coverage)
+include an eight-GPU case with measurements from only one rank.
 
 ## CPU engine
 

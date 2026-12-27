@@ -77,19 +77,13 @@ class _EckartSpring:
 
 def _check_molecule(atoms, mass, symmetry, inputs, model):
     """The free centre of mass factors out. A pure reorientation cannot exchange internal wells."""
-    from ..embedding import per_atom_names
-
     if np.any(atoms.pbc) or atoms.constraints:
         raise ValueError("project_rotation needs an isolated, unconstrained molecule")
     if inputs["fields"] is not None and np.any(inputs["fields"]):
         raise ValueError("project_rotation needs zero external field")
     if getattr(model, "is_polar", False):
         raise ValueError("project_rotation requires rotational invariance, unavailable for open polar models")
-    for name in per_atom_names(getattr(model, "program", None)):
-        if name in (inputs["features"] or {}):
-            rows = np.asarray(inputs["features"][name])[:len(atoms)]
-            if not np.array_equal(rows, rows[symmetry.perm]):
-                raise ValueError(f"permutation must preserve per-atom feature '{name}'")
+    symmetry.check_inputs(inputs, model)
     x = atoms.positions - np.average(atoms.positions, weights=mass, axis=0)
     image = x[symmetry.perm] @ symmetry.rotation.T
     u, _, vh = np.linalg.svd(image.T @ (mass[:, None] * x))

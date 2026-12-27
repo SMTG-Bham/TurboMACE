@@ -39,7 +39,8 @@ from .estimators import FIELDS, STRESS_LOG_FIELDS, estimators, kinetic_cv_atoms,
 from .barostat import CentroidBarostat
 from .bias import CentroidBias, DistanceRestraint
 from .exchange import ReplicaExchange
-from .forces import _bead_device, bead_input_identity, bead_inputs, path_forces, resolve_contraction
+from .forces import (_bead_device, _has_dipole, bead_input_identity, bead_inputs, path_forces,
+                     resolve_contraction)
 from .hma import HMA, HarmonicEstimates
 from .parallel import dispatch_pimd
 from .noise import (BAROSTAT, INIT_MOMENTA, INIT_POSITIONS, THERMOSTAT, counter_tag, hashed_keys, mode_keys,
@@ -124,7 +125,7 @@ class PIMDResult:
         frames, with ``kinetic_cv_tensors=True`` (``None`` otherwise): their traces are ``kinetic_cv_atoms``.
         :func:`~turbomace.pimd.estimators.bond_frame` turns them into a frame that moves with a bond.
     centroid_dipole : numpy.ndarray or None
-        For polar models, the bead-averaged total dipole at each frame, shape ``[frames, 3]`` in e Angstrom.
+        For PolarMACE and MACEField, the bead-averaged total dipole at each frame, shape ``[frames, 3]`` in e Angstrom.
         The charge-position term uses continuous bead positions, including across periodic image changes.
     trajectory_cells : numpy.ndarray or None
         With a barostat, the cell ``[frames, 3, 3]`` at the trajectory frames (``None`` otherwise); ``atoms`` then
@@ -937,7 +938,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         ex_plan = _exchange_plan(exchange, items, mlist, temps, ids, bias, (("base", tm), ("full", full_tm)),
                                  fixed_list, barostat, surfaces, slist)
     model_record = model_identity(tm)
-    if getattr(tm, "is_polar", False):
+    if _has_dipole(tm):
         from ..polar import inputs_from_atoms
 
         model_record["polar_inputs"] = {k: array_digest(v) for k, v in inputs_from_atoms(items).items()}
@@ -1750,11 +1751,7 @@ class _Run:
 
         arrays, meta = ckpt.load(path)
         saved = PIMDConfig.from_dict(meta["config"])
-        bad = saved.mismatches(self.config)
-        if saved.version < 2:
-            # Contracted runs already recorded both potentials and their inputs in "contraction".
-            # Other old records have only endpoint evaluations as evidence of these two fields.
-            bad = [field for field in bad if field not in ("dispersion", "walker_inputs")]
+        bad, replay = saved._restart_checks(self.config)
         if bad:
             why = (" (the half steps of earlier versions were unstable for stiff rings)" if bad == ["cayley_half_step"]
                    else "")
@@ -1787,16 +1784,21 @@ class _Run:
             ckpt.truncate_outputs({str(self.dir / k): v for k, v in meta.get("outputs", {}).items()})
             return
         self._setup()
-        if saved.version < 2 and saved.contraction is None:
+        if replay:
+            if st.step % self.every:
+                raise ValueError("cannot verify the legacy potential between contracted corrections; "
+                                 "use a checkpoint at a correction step or a new checkpoint_dir")
             self.forces.rebuild(st, wrap=False)
-            old = (arrays["energy"], arrays["forces"])
-            fresh = self.forces(st, virial=self.virial)
+            self._evaluate(rebuild=False, n=st.step)
+            fresh = {"energy": self.E, "forces": self.F}
+            if self.every > 1:
+                fresh["kick_forces"] = self.Fk
             if self.virial and "strain" in arrays:
-                old += (arrays["strain"],)
+                fresh["strain"] = self.Wv
             # Compare absolute differences: an arbitrary energy offset must not hide a changed correction.
             atol = 1e-5 if getattr(self.tm, "precision", "fp64") in ("fp32", "mixed") else 1e-9
-            if any(not np.allclose(got.detach().cpu().numpy(), expected, atol=atol, rtol=0)
-                   for expected, got in zip(old, fresh)):
+            if any(not np.allclose(got.detach().cpu().numpy(), arrays[key], atol=atol, rtol=0)
+                   for key, got in fresh.items()):
                 raise ValueError("legacy checkpoint model or walker inputs differ at the saved bead positions; "
                                  "use a new checkpoint_dir for a different run")
         if self.gle is not None:
@@ -2546,7 +2548,7 @@ def read_trajectory(checkpoint_dir, structure_id, mmap: bool = False):
     ``[frames, P, n, 3]`` with ``beads_in_trajectory``), ``rgyr [frames, n]``, ``kinetic_cv_atoms [frames, n]``,
     ``centroid_momenta [frames, n, 3]`` and ``centroid_forces [frames, n, 3]``, and ``kinetic_cv_tensors
     [frames, n, 3, 3]`` if the run kept them, and ``cells [frames, 3, 3]`` for a run with a barostat.
-    For polar models ``centroid_dipole [frames, 3]`` is in e Angstrom.
+    For PolarMACE and MACEField ``centroid_dipole [frames, 3]`` is in e Angstrom.
     With ``mmap``, read-only memory maps instead, for trajectories
     larger than memory (each map holds a file descriptor)."""
     d = Path(checkpoint_dir) / f"walker_{int(structure_id)}" / _TRAJ_DIR

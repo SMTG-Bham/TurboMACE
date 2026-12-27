@@ -701,16 +701,20 @@ def worker(case):
 
 # ------------------------------------------------------------------ driver
 def run_worker_process(command, timeout, env=None):
-    """Capture one worker process group, killing and draining the whole group on timeout."""
-    proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                            start_new_session=True, env=env)
-    try:
-        out, err = proc.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        os.killpg(proc.pid, signal.SIGKILL)
-        proc.communicate()
-        raise
-    return proc.returncode, out, err
+    """Capture one worker and kill its process group on timeout."""
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                          start_new_session=True, env=env) as proc:
+        try:
+            out, err = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            # Another session can still hold a write end. Close our pipes and
+            # reap the worker on context exit instead of waiting for EOF.
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass  # The process group already exited.
+            raise
+        return proc.returncode, out, err
 
 
 def run_case(case, timeout=900):

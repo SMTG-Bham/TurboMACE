@@ -660,6 +660,12 @@ parts of the cell at fixed composition. On a small cell only one sphere may fit.
 Monitor `sample.region_attempts`, `sample.region_proposals` (changed endpoints)
 and `sample.region_accepted`, and compare independent samples per second of
 chemical order and long-wavelength concentration as well as energy.
+Use `turbomace bench surrogate-swap MODEL.tmace --device cpu --region-radii 3 4
+--region-eval both --max-rhat 1.05` to compare a single pair per sphere with
+fitted proposals and to check both evaluation paths. The optional split R-hat
+screen withholds rates if any observable fails or the starts are shared.
+[Small CPU checks](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/surrogate-swap-cpu-2026-12-26.md)
+compare the occupations block by block in a long periodic cell.
 
 ## Adsorption in a fixed host
 

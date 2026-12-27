@@ -92,7 +92,12 @@ def _add_profile(row, case, env, timeout, calls):
         if (suite._comparable_provenance(row) != suite._comparable_provenance(prof) or
                 left["hip_extension_sha256"] != right["hip_extension_sha256"]):
             raise ValueError("profile worker provenance changed")
+        if env.get(suite.hip_idle.MARKER) == "1" and not suite.hip_idle.valid(
+                prof.get("hip_idle_samples"), case["device"]):
+            raise ValueError("missing or invalid profile idle samples")
         row["hip_event_profile"] = _event_table(prof["stderr_tail"], calls)
+        if "hip_idle_samples" in prof:
+            row["hip_event_profile"]["hip_idle_samples"] = prof["hip_idle_samples"]
         if "hip_radial_layout" in prof:
             row["hip_event_profile"]["radial_layout"] = prof["hip_radial_layout"]
         if prof.get("hip_linear_shapes") is not None:
@@ -134,6 +139,8 @@ def main(argv=None):
     parser.add_argument("--sender-chunk-rows", type=int, default=0, help="receivers per sender pass (zero for one pass)")
     parser.add_argument("--event-calls", type=int, default=0,
                         help="collect per-op HIP event times for this many warm calls in a separate process")
+    parser.add_argument("--require-idle-samples", action="store_true",
+                        help="require zero Linux amdgpu busy samples before and after each HIP worker")
     parser.add_argument("--require-controlled", action="store_true",
                         help="require observed Linux host pinning and node load for HIP. Check GPU use separately")
     parser.add_argument("--output")
@@ -165,6 +172,8 @@ def main(argv=None):
         parser.error("--symcon needs eager HIP execution")
     if args.replay and (cuda or args.scopes != ["resident"] or not args.cache or args.event_calls):
         parser.error("--replay needs cached HIP --scopes resident without --event-calls")
+    if args.require_idle_samples and cuda:
+        parser.error("--require-idle-samples requires HIP on Linux")
     if cuda and ("graph" in args.scopes or args.sender or args.sender_chunk_rows or args.event_calls):
         parser.error("CUDA comparisons require resident, torchsim, e2e or ASE scopes without HIP-specific options")
     if not (args.device.startswith("hip") or cuda):
@@ -207,7 +216,12 @@ def main(argv=None):
             if args.replay:
                 env["TM_HIP_EXPERIMENTAL_GRAPH"] = "1"
                 env["TM_BENCH_HIP_REPLAY"] = args.replay
+            if args.require_idle_samples:
+                env[suite.hip_idle.MARKER] = "1"
             row = suite.run_worker(case, env, timeout)
+            if args.require_idle_samples and row["status"] == "success":
+                if not suite.hip_idle.valid(row.get("hip_idle_samples"), case["device"]):
+                    row.update(status="error", error="missing or invalid HIP idle samples")
             if args.event_calls and row["status"] == "success":
                 _add_profile(row, case, env, timeout, args.event_calls)
             return row
