@@ -164,7 +164,9 @@
   electrostatic energies, charges, dipoles and derivatives. Gaudi2 validation is pending (#190).
 
 - Add experimental Gaudi2 HCCL feature exchange to `DomainSystem`. Both the build flag
-  and the per-system transport are opt-in. The default exchange still uses Gloo (#433).
+  and the per-system transport are opt-in. The default exchange still uses Gloo. The
+  comparison checks ownership, outputs and exchange counts on each rank. It retains
+  paired timings and buffer sizes and flags inconclusive comparisons (#433, #1229).
 
 - Evaluate the final MD energy, forces and stress at the returned geometry after
   `CRescale` or `BerendsenBarostat` changes the cell. Keep the integration log

@@ -208,7 +208,9 @@ Gaudi2 scripts in `bench/gaudi/` (fixtures from `python -m bench.gaudi_fixtures`
 - `ef_steps.py`: accuracy against the CPU references and step times on the G0 fixtures.
 - `ab.py`: in-process interleaved A/B of two `GaudiModel` configurations (`--a`/`--b` keyword arguments as JSON,
   `--b-env NAME=VALUE`), alternating call by call so the shared node's drift cancels; prints B/A with a bootstrap
-  95% interval and a verdict against the 3% gate (exit 1 if B is slower). Host timings on the shared Gaudi nodes
+  95% interval and a verdict against the 3% gate (exit 1 if B is slower). The separate `--halo-cells` mode
+  compares host and HCCL exchange, checks every rank and returns nonzero for inconclusive timing as well.
+  Host timings on the shared Gaudi nodes
   vary by about 10% between processes, so use this rather than two separate `bench.suite` runs for small changes.
 - `kernel_times.py`: per-kernel device times, one sync around each launch (plans off).
 - `host_timeline.py`: when each host phase of a step starts and returns, and the number of launches.

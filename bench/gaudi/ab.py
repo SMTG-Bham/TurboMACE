@@ -12,7 +12,9 @@ most of that drift. Both models load the same program; they differ only in the k
 The last form compares host and HCCL domain exchange on one prepared FCC Cu graph per size, with
 energy, forces and stress (#433). It requires an HCCL build. Times are the slowest rank per call.
 The errors are maxima over all pairs and ranks. The peak RSS is the largest per-rank high-water
-mark over both modes. Cases are repetitions of the four-atom conventional cell.
+mark over both modes. Cases are repetitions of the four-atom conventional cell. Halo comparisons
+return nonzero on a parity failure, a slowdown or an inconclusive result (fewer than two pairs
+or an interval crossing the slowdown limit).
 
 CASE defaults to mp0_ops_108 mp0_864 mp0_10976 (``build/gaudi/fixtures``). Each structure is rattled per
 call (fixed seeds, same for A and B) so geometry-keyed launch plans see new positions, as in MD. Prints one
