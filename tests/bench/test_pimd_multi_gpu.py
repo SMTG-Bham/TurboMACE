@@ -42,6 +42,7 @@ def test_pooled_repeats_use_fastest_control_and_report_a_bad_first_repeat(monkey
             results[0].beads += 0.5
         if len(calls) == 5:  # fastest pooled run, last repeat agrees
             results[1].beads += 0.125
+            results[2].bead_momenta[0] -= 0.25
             results[1].log["kinetic_cv"][:2] += [1., -1.]
             results[2].log["potential"] += 1.25
             results[0].exchanges = (2, 1)
@@ -80,6 +81,8 @@ def test_pooled_repeats_use_fastest_control_and_report_a_bad_first_repeat(monkey
     assert case["max_bead_error_angstrom"] == 0.125 and not case["exchange_counts_match"]
     assert case["kinetic_cv_max_rel_diff"] == 0 and case["max_logged_kinetic_cv_error_ev"] == 1.
     assert case["max_logged_potential_error_ev"] == 1.25
+    assert case["max_bead_momentum_error"] == .25
+    assert [s["max_bead_momentum_error"] for s in case["pool"]["samples"]] == [.25, 0.]
     assert case["pool"]["samples"][0]["exchanges"][0] == [2, 1]
     assert case["pool"]["samples"][1]["exchange_counts_match"]
 

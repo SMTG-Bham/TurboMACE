@@ -748,8 +748,11 @@ The report includes model and structure hashes, device order, the scheduled
 work for each device and each repeat's elapsed time. The first single-device
 run serves as a check for the other single-device runs. All pooled runs are
 compared with the fastest single-device run. The case shows the worst pooled
-errors in final beads, sampled potential and centroid-virial kinetic energy,
-and the relative difference of each walker's mean kinetic energy. Check the
+errors in final bead positions and momenta, sampled potential and centroid-virial
+kinetic energy, and the relative difference of each walker's mean kinetic energy.
+`max_bead_momentum_error` uses the units of `PIMDResult.bead_momenta`.
+Each repeat must contain every walker, a complete final state and the requested
+log rows, including the last step when it falls between samples. Check the
 exchange counts and per-repeat errors before interpreting the best times.
 Efficiency and GPU-hours charge all requested devices, including idle ones.
 The first device reuses its model after releasing the single-device workspace.
@@ -809,8 +812,13 @@ turbomace bench pimd-ipi --model "$TM_PIMD_MODEL" --precision fp32 \
   reported separately. Use a device monitor for total GPU memory.
 * `precision.projected_gpu_hours` extrapolates production at the measured
   variance and sampling efficiency, adding setup and discard once. The
-  timing and statistics come from the same run. The starting boxes and
-  short examples above are throughput controls. Use equilibrated runs
+  timing and statistics come from the same run. For native timings, the
+  zero-based `selected_repeat` points to that entry in `walls_s` and
+  `precision_by_repeat`. These timing repeats reuse noise streams.
+  Only regular samples enter the estimate. With 17 steps and interval 3,
+  native PIMD must also log step 17, but both estimates use steps 3 through
+  15 after discarding step zero. The starting boxes and short examples
+  above are throughput controls. Use equilibrated runs
   and check convergence before budgeting a production estimate.
 
 **Polar models.** `bench.polar` times a MACE-POLAR checkpoint against mace-torch through ASE on NaCl cells and water
