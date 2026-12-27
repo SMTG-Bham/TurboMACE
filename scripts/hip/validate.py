@@ -18,7 +18,38 @@ import sys
 from xml.etree import ElementTree
 
 
-SUITES = ("resident", "simulation", "graphs", "hiprtc", "multi-gpu", "torchsim", "device-graph", "neighbors")
+SUITES = ("resident", "simulation", "graphs", "hiprtc", "multi-gpu", "torchsim",
+          "device-graph", "neighbors", "inference", "tiling", "dispersion")
+
+
+def dispersion_cases(*, full):
+    """A build with dispersion always needs the nine core cases. Require the rest on request."""
+    cases = {}
+    for model, suffix in (("d3", "P1"), ("d4", "Q2")):
+        for precision in ("fp32", "fp64"):
+            cases[f"test_combined_model_on_amd[{precision}-{model}]"] = "test_hip_dispersion"
+        cases[f"test_resident_stage_report[{model}]"] = "test_hip_dispersion_bench"
+        name = f"test_native_and_resident_match_pinned_dispersion_oracles[hip-{model}-periodic-skewed_triclinic-{suffix}]"
+        cases[name] = "test_dispersion_cuda"
+    cases["test_d4_minres_charge_update_and_resident_parity[hip]"] = "test_dispersion_cuda"
+    if full:
+        for case in ("d3-molecules-water-P1", "d3-molecules-water_dimer-P2", "d3-trimers-cno_scalene-P6",
+                     "d3-partial_pbc-carbon_wire-P1", "d4-molecules-water-Q1", "d4-molecules-water_dimer-Q2",
+                     "d4-trimers-cno_scalene-Q6", "d4-ions-ammonium-Q2", "d4-periodic-skewed_triclinic_unwrapped-Q1",
+                     "d4-eeq_stress-hydrogen_cluster_indefinite-Q1"):
+            cases[f"test_native_and_resident_match_pinned_dispersion_oracles[hip-{case}]"] = "test_dispersion_cuda"
+        for model in ("d3", "d4"):
+            for test in ("explicit_neighbor_invalidation_preserves_skin_capacity_and_outputs",
+                         "changing_cell_cache_matches_forced_rebuild_and_survives_output_changes",
+                         "context_can_alternate_streams_with_pending_output_consumers",
+                         "index_gather_scatter_and_accumulation_preserve_other_systems",
+                         "nonfinite_device_geometry_rejected_without_poisoning_context",
+                         "host_metadata_validation_and_device_context_reuse", "resident_empty_system_has_zero_outputs"):
+                cases[f"test_{test}[hip-{model}]"] = "test_dispersion_cuda"
+            for flags in ("False-False-False", "True-True-True"):
+                cases[f"test_optional_device_outputs_and_nondefault_stream[hip-{flags}-{model}]"] = "test_dispersion_cuda"
+        cases["test_d4_resident_partial_periodicity_matches_the_host[hip]"] = "test_dispersion_cuda"
+    return cases
 
 
 def suite_cases(suites):
@@ -34,6 +65,38 @@ def suite_cases(suites):
 
     precisions = ("fp64", "fp32")
     modes = [f"{r}-{p}" for r in ("exact", "spline") for p in precisions]
+    core_modes = ("exact-fp64", "spline-fp32")
+    if "inference" in suites:
+        include("runtime", "hip_device_discovery")
+        include("inference", "host_batch_budget_preserves_native_results", [f"embedding-{m}" for m in core_modes])
+        include("inference", "grouped_retry_restores_native_outputs_and_features", ["embedding-spline-fp32"])
+        include("inference", "optional_outputs_and_host_apis", ("False-False-exact-fp64", "True-True-spline-fp32"))
+        include("inference", "forces_and_stress_are_energy_derivatives", ("exact", "spline"))
+        include("inference", "zero_edges_empty_graphs_and_rejected_rebuild_recovery", precisions)
+        include("inference", "owned_host_topology_live_geometry_features_and_recovery", ("spline-fp64", "spline-fp32"))
+        include("inference", "invalid_geometry_is_rejected_synchronously",
+                ("coincident", "nonfinite_position", "nonfinite_shift"))
+        include("inference", "native_binding_rejects_invalid_in_place_outputs", ["HipEngine"])
+        for method in ("hip_small_linear", "hip_wave_sender", "hip_reduction_shapes"):
+            include("inference", method, modes)
+        include("inference", "hip_sender_chunks",
+                [f"{kind}-{m}" for kind in ("block", "wave") for m in ("fp64-exact", "fp32-spline")])
+        include("displacements", "native_hip_vibrations_match_cpu_modes_and_rebatching", core_modes)
+        include("phonons", "native_hip_phonons_match_cpu_bands_dos_and_acoustic_rule", core_modes)
+    if "tiling" in suites:
+        include("checkpoint", "checkpoint_all_variants_outputs_repeats_and_release", core_modes)
+        include("checkpoint", "checkpoint_optional_outputs_and_controls",
+                ("False-False-True-exact-fp64", "True-True-True-spline-fp32"))
+        include("checkpoint", "checkpoint_reduces_live_and_allocated_arena", ["spline-fp32"])
+        include("checkpoint", "tile_replay_inputs", [f"{v}-{m}" for v in ("three_layers", "embedding_density", "att")
+                                                      for m in ("fp64-exact", "fp32-spline")])
+        include("checkpoint", "tiled_geometry_and_cutoff", ("fp64-spline", "fp32-exact"))
+        include("checkpoint", "hip_tiled_system_virial_limit", [f"{s}-{p}" for s in (1, 64, 65) for p in precisions])
+        include("checkpoint", "hip_reservation_exhaustion_and_recovery")
+        include("checkpoint", "mapped_host_offload", [f"{i}-{p}" for i in (0, 1) for p in precisions])
+        include("checkpoint", "host_keep_full_partial_replay_and_offload", precisions)
+    if "dispersion" in suites:
+        cases.update(dispersion_cases(full=True))
     if "device-graph" in suites:  # Sorting and checking topology is separate from replaying commands.
         include("inference", "device_graph_sort_and_reuse", modes)
         include("inference", "device_graph_prepared_shift_widths", precisions)
@@ -236,28 +299,26 @@ def polar_results(report, rows, digest):
                 raise ValueError(f"expected {len(groups)} POLAR comparisons for {name}")
 
 
-def qualification_results(path: Path, pytest_status: int, *, polar_sha256=None, dispersion=False,
-                          suites=(), require_scan=False) -> dict:
-    """Read pytest's JUnit results. Every variant in both radial modes must pass in both precisions."""
-    counts = dict(passed=0, skipped=0, failure=0, error=0)
+def required_cases(suites, *, dispersion, polar):
     modules = suite_cases(suites)
     for precision in ("fp64", "fp32"):
         for radial in ("exact", "spline"):
             modules[f"test_all_variants_against_cpu_and_oracle[{radial}-{precision}]"] = "test_hip_inference"
             modules[f"test_subgroup_workspace_lifetime[{radial}-{precision}]"] = "test_hip_runtime"
-    if dispersion:
-        for precision in ("fp32", "fp64"):
-            for model in ("d3", "d4"):
-                modules[f"test_combined_model_on_amd[{precision}-{model}]"] = "test_hip_dispersion"
-        for model, suffix in (("d3", "P1"), ("d4", "Q2")):
-            name = f"test_native_and_resident_match_pinned_dispersion_oracles[hip-{model}-periodic-skewed_triclinic-{suffix}]"
-            modules[name] = "test_dispersion_cuda"
-            modules[f"test_resident_stage_report[{model}]"] = "test_hip_dispersion_bench"
-        modules["test_d4_minres_charge_update_and_resident_parity[hip]"] = "test_dispersion_cuda"
-    if polar_sha256 is not None:
+    if dispersion and "dispersion" not in suites:
+        modules.update(dispersion_cases(full=False))
+    if polar:
         for kind in ("synthetic", "trained"):
             for precision in ("fp64", "fp32"):
                 modules[f"test_hip_polar[{kind}-{precision}]"] = "test_hip_polar"
+    return modules
+
+
+def qualification_results(path: Path, pytest_status: int, *, polar_sha256=None, dispersion=False,
+                          suites=(), require_scan=False) -> dict:
+    """Read pytest's JUnit results. Every variant in both radial modes must pass in both precisions."""
+    counts = dict(passed=0, skipped=0, failure=0, error=0)
+    modules = required_cases(suites, dispersion=dispersion, polar=polar_sha256 is not None)
     required = dict.fromkeys(modules, "missing")
     skips = []
     try:
@@ -334,7 +395,10 @@ def check_suites(suites, devices, hip, env, record):
         if not provider.is_absolute() or not provider.is_file():
             raise RuntimeError("hiprtc requires an absolute TM_HIP_RTC_LIBRARY path to the compiler library")
         record["hiprtc"] = {"file": str(provider), "sha256": digest(provider)}
-    if set(suites).intersection(("graphs", "resident", "simulation", "torchsim", "device-graph", "neighbors")):
+    if "dispersion" in suites and not record["build"].get("has_experimental_dispersion", False):
+        raise RuntimeError("dispersion requires a native HIP dispersion build")
+    tensor_suites = ("graphs", "resident", "simulation", "torchsim", "device-graph", "neighbors", "dispersion")
+    if set(suites).intersection(tensor_suites):
         torch = importlib.import_module("torch")
         if not torch.version.hip or not torch.cuda.is_available():
             raise RuntimeError("the requested suites need ROCm PyTorch with an AMD device")

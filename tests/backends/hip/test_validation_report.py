@@ -367,6 +367,32 @@ def test_advertised_dispersion_requires_completed_checks(tmp_path):
     assert skipped["required_cases"]["test_resident_stage_report[d4]"] == "skipped"
 
 
+def test_all_required_hardware_ids_match_pytest_collection(tmp_path):
+    """Check the complete inventory without an AMD device. TorchSim is an optional test dependency."""
+    from support.process_helpers import ROOT, python_env, run_python
+
+    path = tmp_path / "collected.json"
+    run_python("""
+import importlib.util, json, pathlib, pytest, sys
+
+class Inventory:
+    def pytest_collection_finish(self, session):
+        ids = [(item.name, item.path.stem) for item in session.items]
+        data = dict(ids=ids, torchsim=importlib.util.find_spec("torch_sim") is not None)
+        pathlib.Path(sys.argv[1]).write_text(json.dumps(data))
+
+raise SystemExit(pytest.main(["--collect-only", "-q", "-m", "hip", "-p", "no:cacheprovider",
+                              "tests/backends/hip", "tests/dispersion/test_dispersion_cuda.py",
+                              "tests/bench/test_hip_dispersion_bench.py"], plugins=[Inventory()]))
+""", path, env=python_env(remove=("PYTEST_ADDOPTS",)), cwd=ROOT)
+    collected = json.loads(path.read_text())
+    suites = set(runner["SUITES"])
+    if not collected["torchsim"]:
+        suites.remove("torchsim")
+    required = runner["required_cases"](suites, dispersion=True, polar=True)
+    assert sorted(collected["ids"]) == sorted([name, module] for name, module in required.items())
+
+
 def add_graph_records(root):
     record = run_path(str(Path(__file__).with_name("test_hip_inference.py")))["_record_device_graph"]
 
@@ -425,6 +451,9 @@ def test_device_graph_requires_verified_builds_and_workspace(tmp_path, fault):
 
 
 @pytest.mark.parametrize("suite, count, sample", [
+    ("inference", 36, "test_hip_wave_sender[exact-fp32]"),
+    ("tiling", 26, "test_hip_reservation_exhaustion_and_recovery"),
+    ("dispersion", 38, "test_d4_resident_partial_periodicity_matches_the_host[hip]"),
     ("neighbors", 11, "test_regeneration_on_amd[8-fp32]"),
     ("device-graph", 6, "test_device_graph_sort_and_reuse[spline-fp32]"),
     ("resident", 19, "test_restart_and_microbatches[hip-modes]"),
@@ -480,11 +509,15 @@ def test_required_features_need_an_explicit_configuration(monkeypatch):
         env = {"TM_HIP_DEVICE_GRAPH_EDGES": threshold, "TM_HIP_DEVICE_GRAPH_CHECK": verify}
         with pytest.raises(RuntimeError, match="TM_HIP_DEVICE_GRAPH_EDGES=1"):
             check(["device-graph"], [], None, env, {})
+    with pytest.raises(RuntimeError, match="dispersion build"):
+        check(["dispersion"], [], None, {}, {"build": {}})
     cpu_torch = SimpleNamespace(version=SimpleNamespace(hip=None))
     monkeypatch.setattr(runner["importlib"], "import_module", lambda name: cpu_torch)
-    for name in ("resident", "neighbors", "device-graph"):
+    check(["inference", "tiling"], [], None, {}, {})
+    for name in ("resident", "neighbors", "device-graph", "dispersion"):
         with pytest.raises(RuntimeError, match="ROCm PyTorch"):
-            check([name], [], None, {"TM_HIP_DEVICE_GRAPH_EDGES": "1", "TM_HIP_DEVICE_GRAPH_CHECK": "1"}, {})
+            check([name], [], None, {"TM_HIP_DEVICE_GRAPH_EDGES": "1", "TM_HIP_DEVICE_GRAPH_CHECK": "1"},
+                  {"build": {"has_experimental_dispersion": True}})
 
 
 @pytest.mark.parametrize("replace_provider", [False, True])
@@ -494,7 +527,7 @@ def test_combined_suites_bind_the_compiler_and_test_both_devices(tmp_path, monke
     initial = runner["digest"](provider)
     checked = []
     hip = SimpleNamespace(device_count=lambda: 2, device_info=lambda i: {"index": i}, check_device=checked.append,
-                          build_info=lambda: {}, runtime_version=lambda: 60342134)
+                          build_info=lambda: {"has_experimental_dispersion": True}, runtime_version=lambda: 60342134)
     torch = SimpleNamespace(__version__="2.7", version=SimpleNamespace(hip="6.3"),
                             cuda=SimpleNamespace(is_available=lambda: True))
     monkeypatch.setitem(sys.modules, "turbomace._hip_backend", SimpleNamespace(load_backend=lambda: hip))
@@ -502,7 +535,7 @@ def test_combined_suites_bind_the_compiler_and_test_both_devices(tmp_path, monke
     monkeypatch.setattr(runner["subprocess"], "check_output", lambda *args, **kw: "test")
     monkeypatch.setattr(sys, "argv", [str(SCRIPT), "--output", str(tmp_path), "--require", "resident",
                                       "--require", "hiprtc", "multi-gpu", "graphs", "torchsim", "simulation",
-                                      "neighbors", "device-graph"])
+                                      "neighbors", "device-graph", "tiling", "inference", "dispersion"])
     monkeypatch.setenv("TM_HIP_RTC_LIBRARY", str(provider))
     switches = dict(TM_HIP_DEVICE_GRAPH_EDGES="1", TM_HIP_DEVICE_GRAPH_CHECK="1",
                     TM_GRAPH_SCRATCH="0", TM_SORTED_OFFSETS="0")
@@ -530,7 +563,7 @@ def test_combined_suites_bind_the_compiler_and_test_both_devices(tmp_path, monke
     record = json.loads((tmp_path / "environment.json").read_text())
     assert checked == [0, 1]
     assert record["required_suites"] == sorted(runner["SUITES"])
-    assert len(record["required_cases"]) == 103
+    assert len(record["required_cases"]) == 203
     assert record["device_graph_settings"] == switches
     assert len(record["device_graph"]) == 6
     assert all(len(row) == 6 for row in record["device_graph"].values())
