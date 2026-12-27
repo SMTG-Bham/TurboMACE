@@ -514,7 +514,9 @@
   exact graphs on CPU with `scripts/hip/replay_foundation.py`. Use
   `--weight-control` to isolate the effect of fp32 parameter storage (#202).
   The qualification runner can check every element individually and in
-  a batch with `--isolated-elements` in both exact modes.
+  a batch with `--isolated-elements` in both exact modes. Reuse a trusted
+  CPU control with `--cpu-reference` to move checkpoint loading, export
+  and MACE prediction off the GPU node.
 
 - The CPU refines coarse segments of fp64 Bessel spline tables by the same rule as CUDA, so the default tables of both
   agree more closely. With MACE-MP-0 medium the RMS error against `radial="exact"` falls from 1.5 × 10⁻⁹ to
