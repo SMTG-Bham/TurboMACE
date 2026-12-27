@@ -678,7 +678,10 @@ Each round (`--rounds`) runs all six orders of the three schedules after
 warm-up. The schedules use bead coordinates, persistent modes and
 persistent modes with joined local PILE steps. Compare `median_ms_per_step`,
 the median absolute deviation, bead-atom steps/s and the changes in each
-block. The timings include initialisation and any graph recording. Each
+block. For `joined_vs_modes`, for example, each change is the joined
+time divided by the modes time minus one. A negative value means that
+the joined update ran faster. If the sign varies between blocks, repeat
+on an idle device. The timings include initialisation and graph recording. Each
 arm has a separate synchronised profile. Check `stage_ms_per_step.propagation`
 and the half-step capture and replay counts. Repeat with `TM_PIMD_GRAPH=0`
 for a direct control or `--log-interval 1` to observe every step. Keep
