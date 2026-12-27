@@ -1509,6 +1509,11 @@ and the change in the heat capacity. `--strategies` adds `coloring=True`, alone 
 truncated supports (`hops3` and `hops2`, #1060). Those group the atoms of one large cell: pass it with
 `--structure FILE --supercells 1`.
 
+The warm-up uses symmetry if requested, otherwise the first strategy.
+A failed warm-up or repeat stops the comparison immediately. Each force
+constant check runs after its timer stops. Spectra use the final result
+of each strategy.
+
 The JSON gives heat capacity changes at 30, 100 and 300 K relative to the
 first strategy. Undefined ratios are `null`. The benchmark counts changes
 between stable and unstable frequencies at the same sorted mode index,

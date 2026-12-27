@@ -259,6 +259,27 @@ def test_phonon_displacements_reports_every_strategy_against_the_first(tmp_path,
     assert sum(" structures " in line for line in capsys.readouterr().out.splitlines()) == 2
 
 
+@pytest.mark.parametrize("fail,label", [
+    (0, "symmetry, warm-up"), (1, "all, repeat 1"), (2, "symmetry, repeat 1"),
+    (3, "symmetry, repeat 2"), (4, "all, repeat 2"),
+])
+def test_displacement_timing_rejects_a_single_failed_batch(fail, label):
+    from ase.build import bulk
+    from bench.phonon_displacements import compare
+    from support.vibration_helpers import HarmonicModel
+
+    class OneFailure(HarmonicModel):
+        def compute(self, *args, **kwargs):
+            self.nan_element = 6 if len(self.calls) == fail else None
+            return super().compute(*args, **kwargs)
+
+    model = OneFailure()
+    args = types.SimpleNamespace(delta=.01, max_batch=256, symprec=1.e-5, raw=False, repeats=2, qpoints=3)
+    with pytest.raises(RuntimeError, match=f"diamond, {label}.*nonfinite"):
+        compare(model, "diamond", bulk("C", "diamond", a=3.57), 1, ["all", "symmetry"], args)
+    assert len(model.calls) == fail + 1
+
+
 def test_phonon_displacements_flag_missing_soft_modes_and_net_force():
     import numpy as np
 

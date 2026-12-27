@@ -83,16 +83,29 @@ def compare(model, name, atoms, supercell, strategies, args):
     options = dict(supercell=(supercell,) * 3, delta=args.delta, max_batch=args.max_batch, symprec=args.symprec)
     if args.raw:
         options.update(method="standard", symmetrize=0, acoustic=False)
-    Phonons(model, symmetry=True, **options).run(atoms)  # allocator, tables and threads
+
+    def sample(strategy, phase):
+        started = time.perf_counter()
+        result, stats = Phonons(model, **options, **STRATEGIES[strategy]).run(atoms, return_stats=True)
+        elapsed = time.perf_counter() - started
+        # A later repeat can succeed even after a failed batch. Never time
+        # validation or let a short failed run enter the median.
+        label = f"{name}, {strategy}, {phase}"
+        if result.failed or stats.failed:
+            raise RuntimeError(f"{label}: {result.error or 'failed displacement'}")
+        if (not np.isfinite(result.energy) or not np.isfinite(result.get_force_constants()).all()
+                or (result.coloring_error is not None and not np.isfinite(result.coloring_error))):
+            raise RuntimeError(f"{label}: nonfinite displacement result")
+        if not np.isfinite(elapsed) or elapsed <= 0:
+            raise RuntimeError(f"{label}: invalid elapsed time")
+        return elapsed, (result, stats)
+
+    sample("symmetry" if "symmetry" in strategies else strategies[0], "warm-up")
     seconds, last = {s: [] for s in strategies}, {}
     for r in range(args.repeats):
         for s in strategies if r % 2 == 0 else strategies[::-1]:
-            started = time.perf_counter()
-            last[s] = Phonons(model, **options, **STRATEGIES[s]).run(atoms, return_stats=True)
-            seconds[s].append(time.perf_counter() - started)
-    for s, (result, _) in last.items():
-        if result.failed:
-            raise RuntimeError(f"{name}, {s}: {result.error}")
+            elapsed, last[s] = sample(s, f"repeat {r+1}")
+            seconds[s].append(elapsed)
     q = np.random.default_rng(0).uniform(.1, .5, (args.qpoints, 3))
     energies = {s: last[s][0].band_structure(q) for s in strategies}
     reference = last[strategies[0]][0].get_force_constants()
