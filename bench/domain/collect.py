@@ -14,8 +14,10 @@ KINDS = ("DDPROF", "CAPSEARCH", "MEMREP", "HALO", "MODE", "CAP", "DD")
 MARK = re.compile(r"(?<![A-Za-z])(" + "|".join(KINDS) + r") (\{.*)$")
 
 
-def parse(text):
-    for extra in ("", "}", "}}"):  # job scripts cut the DD line before its "imbalance" field
+def parse(text, repair=True):
+    # Some job scripts cut the DD line before its "imbalance" field.
+    suffixes = ("", "}", "}}") if repair else ("",)
+    for extra in suffixes:
         try:
             return json.loads(text + extra)
         except json.JSONDecodeError:
@@ -48,7 +50,7 @@ def records(path):
             else:
                 m = MARK.search(line)
                 if m:
-                    yield dict(job=job, log=path.name, kind=m.group(1), data=parse(m.group(2)))
+                    yield dict(job=job, log=path.name, kind=m.group(1), data=parse(m.group(2), repair=m.group(1) == "DD"))
 
 
 def main(out, logs):
