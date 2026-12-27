@@ -292,6 +292,29 @@ def test_sampling_motion_uses_physical_masses_and_periodic_images():
     assert molecular_motion([before, after], box) == pytest.approx(.1 + .2 * m[1] / m[:3].sum())
 
 
+def test_water_report_survives_interrupted_publication(tmp_path, monkeypatch):
+    from examples.pimd._common import prepared_water, restore_generated_water, save_water_report, water_box_record
+
+    path = tmp_path / "trial" / "water.json"
+    record = water_box_record(prepared_water(water()))
+    save_water_report(path, record)
+
+    def interrupt(candidate, target):
+        assert json.loads(candidate.read_text()) == {"next": True}
+        assert target == path
+        raise OSError("interrupted")
+
+    monkeypatch.setattr(Path, "replace", interrupt)
+    with pytest.raises(OSError, match="interrupted"):
+        save_water_report(path, {"next": True})
+    assert list(path.parent.iterdir()) == [path]
+    assert json.loads(path.read_text()) == record
+    with pytest.raises(ValueError, match="molecule count"):
+        restore_generated_water(record, 3)
+    with pytest.raises(ValueError, match="invalid saved"):
+        restore_generated_water(dict(record, masses_u=[0.] * 6), 2)
+
+
 def test_water_timesteps_match_observation_times_and_resume_cases(tmp_path, monkeypatch):
     from bench import pimd as cli, pimd_water as sweep
     from examples.pimd._common import prepared_water

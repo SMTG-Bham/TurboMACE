@@ -9,14 +9,14 @@ import hashlib
 from io import BytesIO
 import json
 from pathlib import Path
-import tempfile
 import time
 from xml.etree.ElementTree import ParseError
 
 import numpy as np
 
-from examples.pimd._common import (load_model, paired_water_comparisons, prepared_water, water_box, water_rdf,
-                                   water_rdf_radius)
+from examples.pimd._common import (load_model, paired_water_comparisons, prepared_water, restore_generated_water,
+                                   water_box, water_box_record, water_rdf, water_rdf_radius)
+from examples.pimd._common import save_water_report as save
 from turbomace.pimd import PIGLET, PILE, pimd
 from turbomace.pimd.noise import stage_seed
 
@@ -145,15 +145,6 @@ def run_case(args, model, box, edges, beads, thermostat, case):
                 samples=samples)
 
 
-def save(path, report):
-    """Commit one complete case at a time, leaving a usable file after interruption."""
-    text = json.dumps(report, indent=1, allow_nan=False)
-    with tempfile.TemporaryDirectory(dir=path.parent) as directory:
-        candidate = Path(directory) / "report.json"
-        candidate.write_text(text + "\n")
-        candidate.replace(path)
-
-
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
@@ -212,7 +203,6 @@ def main(argv=None):
     else:
         metadata.update(molecules=args.molecules, box_equilibration=args.box_equilibration,
                         box_seed=0 if fits else args.seed)
-    args.output.parent.mkdir(parents=True, exist_ok=True)
     report = None
     if args.output.exists():
         report = json.loads(args.output.read_text())
@@ -225,18 +215,12 @@ def main(argv=None):
         # cell and masses alone lose constraints, fields and per-atom inputs.
         box = prepared_water(read(args.structure))
     elif report is not None:
-        from ase import Atoms
-
-        # A generated box has no user inputs. Reuse it without equilibrating again.
-        initial = report["box"]
-        box = Atoms(numbers=[8, 1, 1] * initial["molecules"], positions=initial["positions_A"],
-                    cell=initial["cell_A"], masses=initial["masses_u"], pbc=True)
+        box = restore_generated_water(report["box"], args.molecules)
     else:
         box = water_box(model, args.molecules, TEMPERATURE, seed=metadata["box_seed"],
                         equilibration=args.box_equilibration)
     box.set_momenta(None)
-    initial = dict(molecules=len(box) // 3, cell_A=box.cell.array.tolist(), positions_A=box.positions.tolist(),
-                   masses_u=box.get_masses().tolist())
+    initial = water_box_record(box)
     if report is None:
         report = dict(settings=metadata, box=initial, groups={},
                       rdf_edges_A=np.linspace(0, water_rdf_radius(box.cell.array), 51).tolist())

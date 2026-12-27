@@ -19,10 +19,10 @@ from pathlib import Path
 import numpy as np
 
 if __package__:
-    from ._common import load_model, parser, water_box, water_rdf
+    from ._common import load_model, parser, save_water_report, water_box, water_rdf
     from ._common import paired_water_comparisons as paired_comparisons
 else:
-    from _common import load_model, parser, water_box, water_rdf
+    from _common import load_model, parser, save_water_report, water_box, water_rdf
     from _common import paired_water_comparisons as paired_comparisons
 
 
@@ -162,11 +162,9 @@ def main(argv=None):
                 if r.failed or r.steps != args.steps:
                     raise RuntimeError(f"screen walker {r.structure_id} stopped at step {r.steps}")
                 report["samples"].append(screen_path(r, base, full, counts, args.molecules, args.max_atoms))
-        contents = json.dumps(report, indent=1, allow_nan=False)
         if args.output:
-            args.output.parent.mkdir(parents=True, exist_ok=True)
-            args.output.write_text(contents + "\n")
-        print(contents)
+            save_water_report(args.output, report)
+        print(json.dumps(report, indent=1, allow_nan=False))
         return
     length = box.cell.lengths()[0]
     edges = np.linspace(0, length / 2, 51)
@@ -212,8 +210,7 @@ def main(argv=None):
         print(f"{label} took {ms:.2f} ms/step for {args.walkers} walkers, "
               f"K_cv {kinetic:.3f} and potential {potential:.3f} meV/molecule", flush=True)
         if args.output:
-            args.output.parent.mkdir(parents=True, exist_ok=True)
-            args.output.write_text(json.dumps(report, indent=1, allow_nan=False) + "\n")
+            save_water_report(args.output, report)
 
 
 if __name__ == "__main__":
