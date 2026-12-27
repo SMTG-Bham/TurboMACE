@@ -144,7 +144,10 @@ def main(argv=None):
             def worst(way, metric):
                 return max(s[metric] for s in samples[way])
 
-            fw, fc = res["weights"][2], res["coordinates"][2]
+            def recording(way):
+                return float(np.median([s["record_s"] for s in samples[way]]))
+
+            fw = res["weights"][2]
             diff = worst("coordinates", "jac_max_abs")
             rel = worst("coordinates", "jac_rel_frobenius")
             auto = readout_features(program, structures[:kw["batch_size"]], dtype=dtype, device=a.device,
@@ -159,10 +162,10 @@ def main(argv=None):
             row.update(seed_block=a.seed_block, capture=a.capture, frames_per_batch=kw["batch_size"], samples=samples,
                        process_peak_rss_bytes=_peak_rss_bytes(),
                        stress_max_abs_diff=None if fw.sjac is None else worst("coordinates", "sjac_max_abs"),
-                       weights_record_s=fw.record_seconds, coordinates_record_s=fc.record_seconds)
+                       weights_record_s=recording("weights"), coordinates_record_s=recording("coordinates"))
             if a.timed:
                 seconds, peak, ft = res["timed"]
-                row.update(timed_s=seconds, timed_peak_mib=peak, timed_record_s=ft.record_seconds,
+                row.update(timed_s=seconds, timed_peak_mib=peak, timed_record_s=recording("timed"),
                            timed_pilots=ft.sweep_timings, timed_directions=ft.orientation,
                            timed_jac_max_abs_diff=worst("timed", "jac_max_abs"),
                            timed_stress_max_abs_diff=None if fw.sjac is None else worst("timed", "sjac_max_abs"))
@@ -173,7 +176,7 @@ def main(argv=None):
                   f"{row['coordinates_s']:.2f} s ({row['sweeps_coordinates']}), x{row['weights_s'] / row['coordinates_s']:.2f}"
                   f"{pk}, max diff {diff:.1e} (rel {rel:.1e}), auto {row['auto']}", flush=True)
             if a.timed:
-                print(f"timed {seconds:.3f} s, directions {ft.orientation}, recording {ft.record_seconds:.3f} s",
+                print(f"timed {seconds:.3f} s, directions {ft.orientation}, recording {recording('timed'):.3f} s",
                       flush=True)
     if not rows:
         p.error("no matching cases")

@@ -107,7 +107,7 @@ def _study(program, mol, args):
     def extract(atoms):
         nonlocal peak_block
         f = readout_features(program, atoms, **options)
-        if not all(np.isfinite(v).all() for v in (f.energy, f.forces, f.phi, f.jac)):
+        if not all(v is not None and np.isfinite(v).all() for v in (f.energy, f.forces, f.phi, f.jac)):
             raise RuntimeError(f"{mol}: non-finite readout features")
         peak_block = max(peak_block, f.phi.nbytes + f.jac.nbytes)
         return f
@@ -156,6 +156,8 @@ def _study(program, mol, args):
         if not args.stream_only:
             kept.append((f, e, forces))
         v, t = valid.errors(best), test.errors(best)
+        if not np.isfinite(_score(t)):
+            raise RuntimeError(f"{mol}: non-finite test score")
         curve.append(dict(frames=acc.structures, seconds=t_feat + t_fold + t_solve, features_s=t_feat,
                           wall_s=time.perf_counter() - start_wall, fold_s=t_fold, solve_s=t_solve,
                           record_s=f.record_seconds, directions=f.orientation, pilots=f.sweep_timings,
@@ -174,9 +176,10 @@ def _study(program, mol, args):
                max_block_feature_bytes=peak_block, in_memory_feature_bytes=design_bytes,
                retained_training_feature_bytes=design_bytes if kept else 0,
                torch_peak_bytes=torch.cuda.max_memory_allocated(args.device) if cuda else None,
-               process_peak_rss_bytes=_peak_rss_bytes(), train_sha256=_file_hash(train_file), test_sha256=_file_hash(test_file))
+               train_sha256=_file_hash(train_file), test_sha256=_file_hash(test_file))
     if kept:
         row.update(_direct(kept, fts, streamed))
+    row["process_peak_rss_bytes"] = _peak_rss_bytes()
     return row
 
 
@@ -208,6 +211,9 @@ def main(argv=None):
     from bench.suite import _file_hash, _source_metadata
     from turbomace.program import Program
 
+    metadata = {}
+    if args.json:
+        metadata = dict(model_sha256=_file_hash(args.model), source=_source_metadata(), stream_sha256=_file_hash(__file__))
     program = Program.load(args.model)
     rows = []
     for mol in args.molecules:
@@ -222,8 +228,7 @@ def main(argv=None):
     if args.json:
         settings = {k: v for k, v in vars(args).items() if k not in ("data", "json")}
         with open(args.json, "w") as fh:
-            json.dump(dict(**settings, model_sha256=_file_hash(args.model), torch=str(torch.__version__),
-                           source=_source_metadata(), stream_sha256=_file_hash(__file__), lambdas=LAMBDAS, rows=rows),
+            json.dump(dict(**settings, **metadata, torch=str(torch.__version__), lambdas=LAMBDAS, rows=rows),
                       fh, indent=1, allow_nan=False)
 
 

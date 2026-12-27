@@ -51,6 +51,7 @@ def test_sweeps_keep_the_largest_peak_and_all_derivative_trials(tmp_path, monkey
     row, = json.loads(path.read_text())["rows"]
     assert len(seen) == 28
     assert row["phi_peak_mib"] == 2 and row["weights_peak_mib"] == 16
+    assert row["timed_record_s"] == row["weights_record_s"] == row["coordinates_record_s"] == .505
     assert row["coordinates_peak_mib"] == 17 and row["timed_peak_mib"] == 12
     assert [s["peak_mib"] for s in row["samples"]["coordinates"]] == [17, 3]
     assert [s["record_s"] for s in row["samples"]["timed"]] == [1., .01]
