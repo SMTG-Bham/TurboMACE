@@ -239,6 +239,10 @@
 
 - `harmonic_replica_force` uses a reference Hessian to reduce single-bead force noise in coupled vibrational modes (#534).
 
+- Check a fitted Te-PIGS correction on independent centroid trajectories.
+  Report per-element force errors and the resolution of the example
+  spectra (#534).
+
 - Compare centroid and single-bead label noise over independent Trotter
   snapshots with `turbomace bench conditional-force`. Use separate chains for
   fitting and measuring, with an optional repeat at fixed targets (#534).
