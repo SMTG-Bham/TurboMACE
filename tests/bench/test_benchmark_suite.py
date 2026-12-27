@@ -391,6 +391,29 @@ def test_hip_radial_rejects_repeat_cases_and_views(radial_pair):
         hip_radial.summarize(radial_pair)
 
 
+def test_require_complete_idle_samples_and_same_pci_address(hip_report):
+    row = hip_report["results"][0]
+    row["provenance"]["runtime"]["hip_switches"] = {suite.hip_idle.MARKER: "1"}
+    record = dict(index=0, pci_bus_id="0000:cb:00.0", source="amdgpu/gpu_busy_percent",
+                  interval_s=.25, before=[0]*4, after=[0]*4)
+    row["hip_idle_samples"] = record
+    row["hip_event_profile"] = {"hip_idle_samples": deepcopy(record)}
+    assert suite.compare_reports(hip_report, deepcopy(hip_report))["status"] == "pass"
+
+    def reject(**changes):
+        candidate = deepcopy(hip_report)
+        candidate["results"][0].update(changes)
+        assert suite.compare_reports(hip_report, candidate)["status"] == "incomparable"
+
+    reject(hip_idle_samples=None)
+    reject(hip_idle_samples=dict(record, index=1))
+    reject(hip_idle_samples=dict(record, after=[0, 1, 0, 0]))
+    reject(hip_event_profile={})
+    displaced = dict(record, pci_bus_id="0000:cc:00.0")
+    reject(hip_event_profile={"hip_idle_samples": displaced})
+    reject(hip_idle_samples=displaced, hip_event_profile={"hip_idle_samples": displaced})
+
+
 def test_hip_comparison_allows_changed_extension_and_applies_gate(hip_report):
     candidate = deepcopy(hip_report)
     candidate["results"][0]["provenance"]["runtime"]["hip_extension_sha256"] = "hip-candidate"
@@ -810,6 +833,19 @@ def test_match_torchsim_versions_in_device_reports(device_reports):
     right["results"][0]["provenance"]["runtime"]["packages"]["torch-sim-atomistic"] = "0.8.0"
     with pytest.raises(ValueError):
         pair(left, right)
+
+
+def test_device_pair_preserves_hip_idle_samples(device_reports):
+    from bench.device_pair import pair
+
+    hip, cuda = device_reports
+    row = hip["results"][0]
+    row["provenance"]["runtime"]["hip_switches"] = {suite.hip_idle.MARKER: "1"}
+    row["hip_idle_samples"] = dict(index=0, pci_bus_id="0000:cb:00.0", source="amdgpu/gpu_busy_percent",
+                                   interval_s=.25, before=[0]*4, after=[0]*4)
+    result = pair(hip, cuda)
+    assert result["pairs"][0]["hip"]["hip_idle_samples"] == row["hip_idle_samples"]
+    assert "hip_idle_samples" not in result["pairs"][0]["cuda"]
 
 
 def test_device_pair_reports_observations_without_regression_gate(tmp_path, device_reports):

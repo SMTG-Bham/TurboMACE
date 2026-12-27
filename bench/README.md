@@ -157,7 +157,7 @@ the selector flags below.
 | `gaudi` | `gaudi/ef_steps.py` (Gaudi2 card) | `--ab`: `gaudi/ab.py`; `--kernels`: `gaudi/kernel_times.py`; `--timeline`: `gaudi/host_timeline.py`; `--bundles`: `gaudi/bundles.py` |
 | `cuda-sender` | `cuda_sender.py` | `--model MODEL.tmace --output OUT.json` on one CUDA device with NVML or `nvidia-smi` |
 | [`cuda-spline-tables`](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-spline-tables-970.md) | `cuda_spline_tables.py` | `select`, `grow`, `host`, `layout` or `grid`, then `MODEL.tmace --sets 8 12 30 --precision fp32 fp64 --output OUT.json`. One process per case, run twice (the first can compile kernels). Needs an unshared GPU. NVML or `nvidia-smi` samples CUDA device zero by GPU UUID. |
-| studies | `qtb-anharmonic`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`, `mean-force-variance`), `md-thermostat`, `plumed-metad-grid`, `plumed-walkers`, `plumed-md`, `surrogate-swap`, `readout-ridge`, `readout-stability`, `readout-sweeps`, `readout-stream`, `training-changing`, `centred-energy`, `training-graph-buckets`, `phonon-bloch`, `materials-transfer`, `hybrid-muon`, `native-sampling` (`--deposition`: `sampling_deposition.py`), `sampling-statistics`, `shared-walkers` | |
+| studies | `qtb-anharmonic`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`), `conditional-force`, `mean-force-variance`, `md-thermostat`, `plumed-metad-grid`, `plumed-walkers`, `plumed-md`, `surrogate-swap`, `readout-ridge`, `readout-stability`, `readout-sweeps`, `readout-stream`, `training-changing`, `centred-energy`, `training-graph-buckets`, `phonon-bloch`, `materials-transfer`, `hybrid-muon`, `native-sampling` (`--deposition`: `sampling_deposition.py`), `sampling-statistics`, `shared-walkers` | |
 | tools | `report` (`report.py`), `stats` (`repeat_stats.py`), `piglet-xml` (`piglet_xml.py`), `gaudi-fixtures` (`gaudi_fixtures.py`), `op-inventory` (`op_inventory.py`), `split-radial` (`split_radial.py`) | |
 
 Every name except `engine` needs this source checkout. The command runs the `bench/` of the checkout the installed
@@ -563,9 +563,42 @@ driver cache disabled; see [first MD](https://github.com/SMTG-Bham/TurboMACE/blo
 neighbour list with `skin=0` under larger random-walk and jitter steps; see
 [larger displacements](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-auto-list-displacement-1025.md).
 
-`turbomace bench md-schedule` forces the SM100 fixed-cell schedule for
-[other thermostats and timesteps](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-md-schedule-1025.md), NVE
-included, with one warmed driver per arm.
+### Fixed-cell MD scheduling on SM100
+
+The default `turbomace bench md-schedule` comparison opens the eligibility
+checks for [other thermostats and timesteps](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-md-schedule-1025.md),
+including NVE, against tuning disabled. The usual precision and packed-row
+rules still apply. In particular `forced` cannot establish that a small
+fp32 alloy ran with a 0.64 Å skin.
+
+For the [MPA-0 timing outliers](https://github.com/SMTG-Bham/TurboMACE/issues/1025#issuecomment-7886185076),
+use an idle B200 with the same trusted MPA-0 program for all runs.
+
+```bash
+alloy=(python -m bench.md_schedule "$MPA" --precision fp32 --systems hea500
+       --thermostats langevin bussi --timesteps 1 --rounds 3)
+"${alloy[@]}" --arms default narrow --output current.json
+"${alloy[@]}" --arms wide-control narrow --output widths.json
+"${alloy[@]}" --arms control default --output schedule.json
+"${alloy[@]}" --arms default narrow --log-stress --output stress.json
+```
+
+* `default` uses the shipped policy. For CrMnFeCoNi at 700 K the automatic
+  tuning choice of 1 Å in fp32 can become 2 Å after the packed-row minimum.
+* `narrow` requests 0.64 Å with sparse virials. `wide-control` fixes 1 Å with
+  tuning disabled. Both require 1 fs Langevin or Bussi. They isolate the
+  earlier choices on today's build. They do not reproduce a historical binary.
+* `control` disables tuning and keeps automatic skin selection. Compare it
+  with `default` to check scheduling when both widths agree.
+
+Each round runs ABBA with one warmed driver per arm. Keep every sample,
+including outliers. Compare both adjacent pairs and repeat with reversed
+`--arms` to swap the initial order. `saved` is one minus the ratio of
+the second median time per step to the first. Inspect `tuned_skin` (null
+when disabled), effective `skin`, rebuilds, replays and the maximum energy,
+stress, position and velocity differences across all pairs. Keep runs
+with stress logging separate. Failed trajectories, unmatched logs and
+identical schedules cannot produce a new comparison.
 
 ## Specialised benchmarks
 
@@ -674,7 +707,7 @@ Torch peaks and the engine's buffer snapshots are separate measurements.
 
 `pimd_ipi` compares i-PI with `turbomace-ipi` clients against native `turbomace.pimd`; `--target-sem-mev 1` projects
 the wall time to a 1 meV/atom standard error. `pimd_dispersion` gives the share of a step spent in D3 or D4. The
-studies (`qtb-anharmonic`, `pimd-adiabatic`, `mean-force-variance`, `gle-harmonic`) are described in the
+studies (`qtb-anharmonic`, `pimd-adiabatic`, `conditional-force`, `mean-force-variance`, `gle-harmonic`) are described in the
 [PIMD](https://turbomace.readthedocs.io/en/latest/guide/pimd.html),
 [quantum thermal bath](https://turbomace.readthedocs.io/en/latest/guide/quantum-thermal-bath.html) and
 [centroid potential](https://turbomace.readthedocs.io/en/latest/guide/pimd-coarse-graining.html) guides.
@@ -953,6 +986,35 @@ the GPU's idle state independently. A time ratio here compares exact and
 cubic evaluation. Testing final-layer fusion would require a separate
 comparison against the exact control.
 
+### Check GPU activity around HIP timings
+
+On Linux, add `--require-idle-samples` to `python -m bench.hip` to check
+the physical device behind the selected HIP ordinal. This resolves the
+PCI address with `hipDeviceGetPCIBusId` and reads `gpu_busy_percent` from
+`/sys/bus/pci/devices/<address>/` on an AMD device. For example, run one
+graph case and a separate event profile with host checks enabled.
+
+```bash
+python -m bench.hip --device hip:0 --scopes graph --repeats 2 \
+    --precisions fp64 --radials exact --variants residual \
+    --require-controlled --require-idle-samples --event-calls 3 \
+    --output bench/results/checked-hip.json
+```
+
+The worker waits 250 ms before each of four observations on each side of
+the benchmark, outside the setup and timing measurements. The separate
+event worker gets its own checks. A nonzero value before the run prevents
+that worker from starting the measurement. Any nonzero value afterwards
+fails the case. A missing mapping or unreadable counter also fails the
+check. Each successful worker records both lists in `hip_idle_samples`.
+When comparing HIP reports use the flag on both runs and the same PCI
+address. Existing reports without the flag have no device activity check.
+
+These snapshots can miss work between samples. Verify the node, GPU
+identity, exclusive allocation and competing processes separately. The
+PCI address alone cannot identify a physical card across hosts. The
+`controlled` field and `--require-controlled` cover host conditions only.
+
 For a sender-only comparison on one idle GPU use the same binary and fixtures.
 
 ```bash
@@ -1209,6 +1271,13 @@ centroids, every walker's evaluation and `update`, and the force on the device. 
 against the device `DistanceRestraint`, with passthrough inputs (where `PlumedBias` has them), PRINT at every step and
 a direct METAD. See the [15 December baseline](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/plumed-walkers-2026-12-15.md).
 
+Before timing, a separate context follows a different O–H path for each walker.
+It checks energy, force and strain on both sides of the restraint, every PRINT
+row and the first two METAD hills. It also checks the force after each deposit.
+`--check-only` runs the paths and writes their maximum errors without the timing
+loop. The [CPU checks](baselines/plumed-cpu-2026-12-26.md#independent-walker-paths)
+include the optional C++ context.
+
 `turbomace bench plumed-md --model MODEL.tmace` times a whole classical MD run with `MD.run(..., bias=PlumedBias(...))`
 against the same run unbiased, with one sync per step, and with a device `Hookean` restraint, for water boxes on CPU
 and CUDA (#853). See the [16 December baseline](baselines/plumed-md-2026-12-16.md).
@@ -1216,7 +1285,8 @@ and CUDA (#853). See the [16 December baseline](baselines/plumed-md-2026-12-16.m
 For PIMD supply `--beads 1 8 32`. The same box and first O–H pair are used throughout.
 Use `native` for the matching harmonic CV restraint in both drivers. The older
 `device` control uses a one-sided Hookean constraint in MD and a two-sided
-distance restraint in PIMD. Choose `plumed-cpp` for the compiled context.
+distance restraint in PIMD. Each row records the `distance_restraint` convention.
+Choose `plumed-cpp` for the compiled context.
 `print` writes every step, `sparse` every 100 steps. The `energy` input needs
 MD or a single bead. Compare checkpoint costs with the same PIMD command
 with and without `--checkpoint-interval 100`.
@@ -1323,6 +1393,33 @@ new rattled SrTiO₃ structure every step, from 40 to 8,640 atoms; see the
 [19 December baseline](baselines/training-changing-2026-12-19-b200.md). `--ways projected one-shift` compares exact
 gradients with those of `OneShift`, from two first-order passes (#1073).
 
+The separate `--paired` study uses a force-only loss. This avoids a raw
+total-energy residual dominating the gradient. Check the input shapes first.
+
+```bash
+turbomace bench training-changing --paired MODEL.tmace --plan-only --json sizes.json
+turbomace bench training-changing --paired MODEL.tmace --json replay.json
+```
+
+The default cases are ethanol and cubic SrTiO₃ repeats 2, 3, 4, 6, 8 and 10.
+Use `--cases ethanol 2 --steps 3 --device cpu` for a short eager-only check.
+Each of the two gradient estimators runs from fresh weights with the same
+rattles and Adam settings. Eager and recorded OneShift use the same seed.
+Host padding makes every step of one size fit one graph. Check `edges`,
+`padded_to` and `added_edges` to quantify extra work.
+
+On CUDA, compare the replay loss and final weights to the matching eager arm
+(`loss_max_abs` and `weight_max_abs`) and check `same_limited`. A successful
+allocation alone says nothing about accuracy. `record_s` includes warm-up and
+state restoration during graph construction. `median_ms` and `atoms_per_s`
+use the updates after two initial steps, excluding host graph construction
+and upload. The replay includes its copy into static input buffers.
+`setup_peak_*` covers construction, recording and the first two updates.
+`peak_*` covers the remaining steps. Both report PyTorch allocator peaks
+above the pre-model baseline in bytes, including the active model and
+optimizer. Run each large case separately to confirm capacity. `oom` rows
+carry no timings.
+
 `turbomace bench training-graph-buckets MODEL.tmace DATA_DIR` trains a pass over batches of eight rMD17 molecules
 drawn at random from ethanol, malonaldehyde and uracil, so atom and edge counts change from batch to batch, eagerly and
 with `GraphedSteps` for several edge buckets and cache sizes. It reports the pass time with recordings included,
@@ -1417,6 +1514,12 @@ in all arms. The default keeps the original constant learning rates. The per-see
 JSON curves give training time at each rate, total search time through validation
 and optimizer tensor storage. The chosen weights are evaluated on the test split
 once after the search.
+
+Add `--gradients exact one-shift` to run the held-out comparison for each
+optimizer. Use `--shift-step` to set the target displacement (default 0.01 Å).
+The sign generator restarts for each rate. `--checkpoints` sets the validation
+steps and ends at the training budget. `--seeds` selects independent batches.
+See [the CPU checks](baselines/one-shift-cpu-2026-12-27.md) for a short example.
 
 ## Metal spline memory and throughput
 

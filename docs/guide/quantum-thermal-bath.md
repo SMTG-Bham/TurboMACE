@@ -65,6 +65,41 @@ logarithmic change per segment and weight of earlier spectra. Repeat with
 cutoff unless you pass `--smooth`. Keep the filter and segment length the same
 in both runs.
 
+Use `--group-by both` to run both adaptive baths with one set of classical,
+QTB and PIMD controls. For example, supply an ASE file with four independent,
+equilibrated 32-water frames in the same cell. The comparison uses the positions
+and cell of each frame, assigns hydrogens to the closest oxygen initially and
+draws velocities with the corresponding seed.
+
+```bash
+python -m bench.suite qtb-water --model water.tmace --device cuda --precision fp32 \
+    --molecules 32 --starts starts.xyz --seeds 13 14 15 16 --group-by both \
+    --timestep 0.25 --steps 120000 --discard 20000 --stride 20 --segment 4096 \
+    --reference-beads 32 64 --output build/baths.json
+```
+
+This is a long run. First check the setup with fewer steps. Without `--starts`
+all seeds use the same generated box. A shared start can hide equilibration
+errors. The single-seed default keeps `runs` in the report. Multiple seeds
+give `replicates` with the results and seed for each start.
+
+- The energy means and radial distributions use the same positive multiples of
+  `--stride` at or after `--discard`, measured in steps. Check `observations`.
+  The initial state and an off-grid final log entry are excluded.
+- `comparison` reports each method minus the largest requested bead count.
+  Check the smaller bead counts against it too. `feedback_comparison` gives
+  element minus atom feedback. Each difference pairs a starting geometry and
+  seed. The standard error `sem` is across pairs and is absent (JSON `null`)
+  for a single seed. Kinetic energies use the centroid-virial estimate for PIMD.
+- `drift_per_molecule` compares equal first and last windows of each retained
+  trajectory, omitting a middle record for odd counts. Treat this as a check
+  for changes over time. The two windows can be correlated. Verify that energies,
+  the fluctuation–dissipation residual and the RDFs settle over longer runs.
+- `oxygen_contacts` counts hydrogens closer to another oxygen than to the
+  original one, separately for each saved configuration and bead. This flags
+  structures to inspect. A single proximity observation cannot establish
+  proton transfer. The RDFs keep the initial molecule assignments.
+
 ## Liquid water: check against path integrals
 
 In liquid water, neither bath reproduced path-integral MD at the settings tried. The comparison used 32 waters with MACE-OFF23 small (fp32) at 300 K with a 0.25 fs timestep. Runs were 30 ps with the first 5 ps discarded (the 4096-step run 50 ps), and the reference was 64-bead PIMD.

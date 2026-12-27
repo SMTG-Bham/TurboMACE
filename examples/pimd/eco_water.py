@@ -35,6 +35,7 @@ The walkers share one generated box and fixed seeds by default. ``--independent-
 """
 
 import hashlib
+from dataclasses import replace
 import json
 import platform
 from pathlib import Path
@@ -74,12 +75,16 @@ def assess_energies(report, tolerance, walker_sem=False):
                 if not ti:
                     error = run[name + "_walker_sem"]
             delta = estimate - target
-            sem = np.hypot(error, target_error)
+            sem = (np.hypot(error, target_error) if error is not None and target_error is not None
+                   and error >= 0 and target_error >= 0 else np.nan)
             known = np.isfinite([delta, sem]).all()
             differences[name] = dict(mean=float(delta) if np.isfinite(delta) else None,
                                      sem=float(sem) if np.isfinite(sem) else None)
             bounds.append(abs(delta) + 2 * sem if known else np.inf)
-        row = dict(scheme="trotter-ti" if ti else run["scheme"], beads=run["beads"], wall_s=run["wall_s"],
+        wall = run["wall_s"]
+        if wall is not None and (not np.isfinite(wall) or wall <= 0 or run.get("resumed_trajectory")):
+            wall = None
+        row = dict(scheme="trotter-ti" if ti else run["scheme"], beads=run["beads"], wall_s=wall,
                    difference_meV_per_molecule=differences, within_tolerance=bool(max(bounds) <= tolerance))
         if "fit" in run and not ti:
             row["fit"] = Path(run["fit"]["source"]).name
@@ -100,6 +105,17 @@ def assess_energies(report, tolerance, walker_sem=False):
                 sem="walker scatter" if walker_sem else "larger of within walkers and scatter",
                 reference_beads=reference["beads"], reference_check=check, candidates=candidates,
                 fastest_measured=fastest)
+
+
+def timing_identity(model):
+    """Keep per-case provenance when a sweep resumes or acquires more bead counts."""
+    from turbomace import _core
+
+    build = json.loads(_core.build_info_json)
+    device = torch.cuda.get_device_properties(model.device) if model.is_cuda else None
+    return dict(build={k: build.get(k) for k in ("version", "commit", "dirty", "cuda_toolkit", "compiler")},
+                device_uuid=str(getattr(device, "uuid", "") or ""), torch=str(torch.__version__),
+                driver_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
 
 
 def main():
@@ -195,6 +211,12 @@ def sweep(args, p):
         if not 0 <= discard < steps * dt:
             p.error("--discard-ps must be nonnegative and shorter than the run")
 
+    grid = np.arange(0, steps + 1, every)
+    keep = grid * dt >= discard
+    samples = int(keep.sum())
+    if samples < 2:
+        p.error("need at least two regular samples after the discard for an uncertainty")
+
     settings = dict(model=model_identity(model), temperature=T, steps=steps, timestep=dt,
                     hardware=torch.cuda.get_device_name(model.device) if model.is_cuda else platform.machine(),
                     reference=sorted(args.reference), walkers=args.walkers, suzuki_chin=args.suzuki_chin,
@@ -203,6 +225,8 @@ def sweep(args, p):
                     generated_molecules=None if args.structure else args.molecules,
                     equil_steps=0 if args.structure else args.equil_steps, checkpoint_interval=args.checkpoint_interval)
     # Recorded only when set, so sweeps saved before these options existed still resume.
+    if steps % every:  # do not append to old results that averaged the extra final log entry
+        settings["uniform_interval"] = every
     if args.seed_base != 11:
         settings["seed_base"] = args.seed_base
     if args.independent_boxes:
@@ -232,11 +256,15 @@ def sweep(args, p):
         box = water_box(model, args.molecules, T, equilibration=args.equil_steps)
     if not args.independent_boxes:
         starts = [box] * args.walkers
+    if len(starts) != args.walkers:
+        p.error("the saved sweep has a different number of generated boxes")
     for start in {id(start): start for start in starts}.values():
         start.set_momenta(None)
     O, H = np.flatnonzero(box.numbers == 8), np.flatnonzero(box.numbers == 1)
     edges = np.linspace(0.0, water_rdf_radius(box.cell), 201)
     nmol = len(O)
+
+    identity = timing_identity(model)
 
     def run(beads, scheme, role, fit=None):
         case_id = ("reference", "trotter", "eco", "suzuki-chin", "piglet").index(role)
@@ -271,13 +299,17 @@ def sweep(args, p):
         if model.is_cuda:
             torch.cuda.synchronize(model.device)
         wall = time.perf_counter() - t0
-        if any(r.failed or r.steps != steps for r in res):
+        if len(res) != len(starts) or any(r.failed or r.steps != steps for r in res):
             raise RuntimeError(f"{scheme} at P={beads} stopped before step {steps}")
-        rows = res[0].log["time"] >= discard
-        keep = res[0].trajectory_steps * dt >= discard
+        # The driver also logs the final step when it falls between frames.
+        # Keep every observable, including TI reweighting, on the trajectory grid.
+        if any(not np.array_equal(r.trajectory_steps, grid) or
+               not np.array_equal(r.log["step"][:len(grid)], grid) for r in res):
+            raise RuntimeError(f"{scheme} at P={beads} returned inconsistent sampling times")
+        logs = [r.log[:len(grid)][keep] for r in res]
         setup = None if resumed else setup_end - t0
         out = {"beads": beads, "scheme": scheme, "seed": seed, "wall_s": None if resumed else wall, "setup_s": setup,
-               "resumed_trajectory": resumed,
+               "resumed_trajectory": resumed, "samples": samples, "sample_interval": every, "timing_identity": identity,
                "propagation_s": None if resumed else wall - setup,
                "ms_per_step": None if resumed else 1000 * (wall - setup) / steps,
                "torch_peak_bytes": torch.cuda.max_memory_allocated(model.device) if model.is_cuda else None}
@@ -291,22 +323,28 @@ def sweep(args, p):
         if model.is_cuda:
             out["engine_memory"] = dict(model.engine.memory_report())
         for name in ("potential", "kinetic_cv"):
-            stats = [mean_and_error(1000 * r.log[name][rows] / nmol) for r in res]
+            values = np.stack([1000 * log[name] / nmol for log in logs])
+            if not np.isfinite(values).all():
+                raise RuntimeError(f"non-finite {name} for {scheme} at P={beads}")
+            stats = [mean_and_error(v) for v in values]
+            half = samples // 2  # omit the middle frame for equal-length halves
+            out[name + "_walker_drift"] = (values[:, -half:].mean(1) - values[:, :half].mean(1)).tolist()
             out[name] = pooled_mean(stats, name)  # meV per molecule
             means = [float(v[0]) for v in stats]
             out[name + "_walker_means"] = means
             out[name + "_walker_sem"] = float(np.std(means, ddof=1) / np.sqrt(len(means))) if len(means) > 1 else None
             # Equal-length, equally weighted independent walkers: effective count of the pooled mean.
             inefficiency = np.mean([v[2] for v in stats])
-            frames = np.count_nonzero(rows) * len(stats) / inefficiency
+            frames = samples * len(stats) / inefficiency
             out[name + "_effective_frames_per_s"] = None if resumed else frames / wall
             out[name + "_sem_squared_times_seconds"] = None if resumed else out[name][1]**2 * wall
             if args.suzuki_chin and scheme == "trotter":
-                estimate = pooled_mean([r.mean(name, discard=discard, reweight="ti") for r in res], name)
+                estimate = pooled_mean([replace(r, log=log).mean(name, reweight="ti")
+                                        for r, log in zip(res, logs, strict=True)], name)
                 out[name + "_ti"] = tuple(1000 * x / nmol for x in estimate)
         if args.suzuki_chin and scheme == "trotter":
             out["ti_effective_sample_fraction_by_walker"] = [
-                effective_sample_fraction(takahashi_imada(r.log[rows], "potential", T)[1]) for r in res]
+                effective_sample_fraction(takahashi_imada(log, "potential", T)[1]) for log in logs]
         for el, idx in (("H", H), ("O", O)):
             out[f"rgyr_{el}"] = pooled_mean([mean_and_error(r.rgyr[keep][:, idx].mean(1)) for r in res],
                                             f"radius of gyration of {el}")

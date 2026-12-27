@@ -13,7 +13,8 @@
 #include <utility>
 
 enum hipError_t { hipSuccess = 0, hipErrorInvalidValue = 1, hipErrorOutOfMemory = 2,
-                  hipErrorInvalidDeviceFunction = 98, hipErrorNoDevice = 100, hipErrorNoBinaryForGpu = 209 };
+                  hipErrorInvalidDeviceFunction = 98, hipErrorNoDevice = 100, hipErrorNoBinaryForGpu = 209,
+                  hipErrorIllegalAddress = 700 };
 enum hipMemcpyKind { hipMemcpyHostToDevice, hipMemcpyDeviceToHost, hipMemcpyDeviceToDevice };
 struct TestHipStream { int device; };
 using hipStream_t = TestHipStream*;
@@ -78,6 +79,12 @@ inline hipError_t hipGetDeviceProperties(hipDeviceProp_t* properties, int device
   std::snprintf(properties->gcnArchName, sizeof(properties->gcnArchName), "%s", device == 0 ? "gfx90a" : "gfx1100");
   properties->warpSize = device == 0 ? 64 : 32;
   properties->totalGlobalMem = size_t(16) << 30;
+  return hipSuccess;
+}
+inline hipError_t hipDeviceGetPCIBusId(char* id, int size, int device) {
+  if (const auto result = hip_test::maybe_fail("hipDeviceGetPCIBusId"); result != hipSuccess) return result;
+  assert(device >= 0 && device < hip_test::device_count);
+  std::snprintf(id, size, "0000:%02x:00.0", device == 0 ? 0xca : 0x61);
   return hipSuccess;
 }
 struct hipFuncAttributes {};
@@ -198,6 +205,7 @@ inline hipError_t hipStreamWaitEvent(hipStream_t, hipEvent_t event, unsigned) {
   return hipEventSynchronize(event);
 }
 inline hipError_t hipEventDestroy(hipEvent_t event) {
+  assert(event->device == hip_test::current_device);
   assert(hip_test::events.erase(event) == 1);
   delete event;
   return hipSuccess;
