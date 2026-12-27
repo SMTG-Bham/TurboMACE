@@ -147,11 +147,11 @@ the selector flags below.
 | `skin-stretch`, `skin-stretch-driver` | `skin_stretch.py`, `skin_stretch_driver.py` | CUDA kernel (needs `nvcc`) and full MD driver |
 | `dispersion` | `bench_dispersion.py` | `--host`: `dispersion_cpu.py` |
 | `cg-reuse` | `cg_reuse.py` | `--sass`: `cg_reuse_sass.py` (two `TM_KERNEL_CACHE` directories, cuobjdump) |
-| `polar` | `polar.py` | `--outputs`: `polar_outputs.py`; `--cpu`: `polar_cpu.py`; `--check-precision`: `polar_precision.py` |
+| `polar` | `polar.py` | `--outputs`: `polar_outputs.py`; `--cpu`: `polar_cpu.py`; `--check-precision`: `polar_precision.py`, [`--open-limit`](baselines/polar-open-rotation-2026-12-27.md): `polar_rotation.py` |
 | `phonons` | `phonon_frontends.py` | `--sweep`: `phonon_sweep.py` |
 | `phonon-displacements` | `phonon_displacements.py` | `--strategies`: `all`, `symmetry`, `coloring`, `both`, `hops3`, `hops2` |
 | `pimd` | `pimd.py` | `--multi-gpu`: `pimd_multi_gpu.py`; `--dispersion`: `pimd_dispersion.py` |
-| `domain` | `domain/dd.py` | `--capacity`: `domain/cap_dd.py`; `--check`: `domain/check_energies.py`; `--scaling`: `domain/scaling.py` |
+| `domain` | `domain/dd.py` | `--capacity`: `domain/cap_dd.py`; `--check`: `domain/check_energies.py`; `--scaling`: `domain/scaling.py`, `--rank-summary`: `domain/profiles.py` |
 | `liquid-mts` | `liquid_mts.py` | Fit a conservative split and check residuals and CPU costs on held-out liquid trajectories |
 | [`quartic-validation`](baselines/b200-quartic-nve-780.md) | `quartic_validation.py` | `--model PATH --element Si --temperature 450 --seed 13107 --ps 96` compares the public driver with full-force controls. Use the same equilibrated start in every arm. |
 | `gaudi` | `gaudi/ef_steps.py` (Gaudi2 card) | `--ab`: `gaudi/ab.py`; `--kernels`: `gaudi/kernel_times.py`; `--timeline`: `gaudi/host_timeline.py`; `--bundles`: `gaudi/bundles.py` |
@@ -635,11 +635,19 @@ use `--synthetic` in place of the model and add `--device cpu --molecules 4
 --sample-fs 6 --motion-steps 4` to the first command, with a new output file.
 
 The JSON stores the initial box and each finished case. Repeat the
-command to run any missing cases from that same box. If interrupted, the
-unfinished case starts over. Keep the software, hardware and settings
-fixed. Use a new file for a different comparison. Time grids must
-include the discard and end times. PILE needs a multiple of 6 fs between
-samples so all six timesteps land on each observation.
+command to run missing cases. A generated box is reused without another
+equilibration. With `--structure`, keep the original file. The benchmark
+checks its digest and rereads it on each start to preserve ASE constraints,
+fields and per-atom inputs. It checks the reordered positions, cell and
+masses against the report before continuing. If an older run resumed
+with these inputs, repeat it in a new file because some cases may have
+lost the inputs ([#1201](https://github.com/SMTG-Bham/TurboMACE/issues/1201)).
+PIGLET still requires an unconstrained system.
+
+After an interruption the unfinished case starts over. Keep the software,
+hardware and settings fixed. Use a new file for a different comparison.
+Time grids must include the discard and end times. PILE needs a multiple
+of 6 fs between samples so all six timesteps land on each observation.
 
 Each group contains per-walker energy estimates, 50-bin intermolecular
 RDFs and paired differences from the group's reference. Errors are
@@ -656,9 +664,20 @@ timestep and trajectory lengths of [#137](https://github.com/SMTG-Bham/TurboMACE
 
 ```bash
 python -m bench.pimd contraction --model model.tmace --device cuda --steps 8000 --walkers 8 \
-    --reference 4 --cases 4 4/2 4/4 4/8 --output water-intervals.json
+    --reference 4 --cases 4 4/2 4/4 4/8 --output water-intervals.json --resume
 python -m bench.pimd contraction --summarize water-intervals.json --reference 4
 ```
+
+With `--resume`, repeat the same command after an interruption. The first
+run saves the equilibrated box and replaces the JSON after each completed
+case. An interrupted case starts from the saved box. Completed cases keep
+their original timings and per-walker results. Keep the model, settings,
+device, software and load fixed when combining timings. A mismatched or
+edited report stops the run. Use a fresh output file for a new study.
+
+Without `--resume`, the command runs all cases again. Older reports can
+still be read with `--summarize`. They lack the starting box needed to
+resume. The separate `--fixed-paths` screen has no case checkpoints.
 
 All cases use the same log and trajectory strides. The total step count
 must be divisible by every requested interval. The report includes
@@ -818,6 +837,25 @@ host-staged transfers against the default NCCL. Keep profiling and timing
 in separate jobs. The report records the largest rank RSS and PyTorch
 allocator peak separately from the device-wide memory in use at the end.
 The device snapshot includes other processes and driver allocations.
+
+For a profile, choose a multiple of ten steps and a unique tag. Use one
+task per GPU. Rank zero writes one `DDPROF` record per rank after the timed
+interval, with the last graph's owned atoms, ghosts and edge counts.
+Run the following on one eight-GPU node, with `OMAT_TMACE` set to the export.
+
+```bash
+MASTER_ADDR=$(hostname) MASTER_PORT=29501 srun -n 8 --gres=gpu:8 turbomace bench domain 29 110 \
+    --prof --model "$OMAT_TMACE" --tag strong15-profile >strong15-profile.log
+turbomace bench domain --rank-summary strong15-profile.log --gpus 8 \
+    --tag strong15-profile --output profile.json
+```
+
+The summary checks for exactly one profile of each rank. With an archive
+from `bench.domain.collect` use the same command on the `.jsonl` file.
+`halo_wait` includes a synchronising collective, `halo_xfer` measures the
+transfer callback. Both occur inside `compute`. Avoid adding nested times
+or maxima from different ranks. The [profile checks](baselines/domain-scaling-2026-12.md#check-profile-coverage)
+show how to compare these counters.
 
 Collect the job logs and check strong scaling for a fixed cell with
 matching labels on each rank count. Quote the tag pattern to keep the

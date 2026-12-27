@@ -106,6 +106,41 @@ def water_box(model, n, temperature=298.15, seed=0, equilibration=4000):
     return result.atoms
 
 
+def save_water_report(path, report):
+    """Replace the last completed water report only after writing the entire update."""
+    import json
+    import tempfile
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(report, indent=1, allow_nan=False)
+    with tempfile.TemporaryDirectory(dir=path.parent) as directory:
+        candidate = Path(directory) / "report.json"
+        candidate.write_text(text + "\n")
+        candidate.replace(path)
+
+
+def water_box_record(box):
+    """Save the starting geometry in O,H,H order without momenta."""
+    return dict(molecules=len(box) // 3, cell_A=box.cell.array.tolist(), positions_A=box.positions.tolist(),
+                masses_u=box.get_masses().tolist())
+
+
+def restore_generated_water(initial, molecules):
+    """Restore a generated box. For a prepared structure reread its ASE inputs instead."""
+    import numpy as np
+    from ase import Atoms
+
+    if initial["molecules"] != molecules:
+        raise ValueError("saved water box has a different molecule count")
+    box = Atoms(numbers=[8, 1, 1] * molecules, positions=initial["positions_A"],
+                cell=initial["cell_A"], masses=initial["masses_u"], pbc=True)
+    masses = box.get_masses()
+    if not (np.isfinite(box.positions).all() and np.isfinite(box.cell.array).all() and box.cell.rank == 3
+            and box.get_volume() > 0 and np.isfinite(masses).all() and (masses > 0).all()):
+        raise ValueError("invalid saved water box")
+    return box
+
+
 def prepared_water(atoms):
     """Put the atoms of a periodic H2O structure in O,H,H order for intermolecular RDFs."""
     import numpy as np

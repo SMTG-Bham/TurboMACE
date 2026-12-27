@@ -99,3 +99,56 @@ and separate the halo wait from transfer time using `--prof`. Recheck
 the weak case on the same build. Record ghost rows, energy differences,
 host RSS and device memory in addition to throughput. Keep Gloo and
 NCCL in separate series.
+
+
+## Check profile coverage
+
+The B200 profile with 121,945 atoms on eight GPUs records only rank 0.
+It reports 2.029 ms per step waiting at the halo barrier and 0.766 ms
+in the transfer callback. A busy rank can reach the barrier late and
+report a shorter wait. Recover all eight ranks before deciding whether
+to change the partition or the transfer. The synchronisation also
+perturbs overlap. Use the unprofiled series above for performance claims.
+
+The rank check found **14 complete profiles in 17 launches** in the two
+archives. Besides that B200 profile, the two nine-GPU Sulis profiles
+lack ranks 0–5 (`prof-r18`) and 0, 2, 4 (`prof-r41`). The issue affects
+the rank breakdown. The separate `DD` timing and energy rows remain usable.
+
+```bash
+turbomace bench domain --rank-summary "$SULIS" --tag sp18-g3-prof --gpus 3
+turbomace bench domain --rank-summary "$SULIS" --tag sp41-g3-prof --gpus 3
+# This archived profile should fail with missing ranks 1 through 7.
+turbomace bench domain --rank-summary "$B200" --tag prof15 --gpus 8
+```
+
+Job 2292645 on Sulis has three ranks, each with 50 measured steps.
+All values are ms per step. Each range is the minimum to maximum over
+ranks of that rank's mean time. The three step times in each run agree
+to the printed 0.01 ms.
+
+| Total atoms | Step | Engine | Halo wait | Halo transfer |
+| ---: | ---: | ---: | ---: | ---: |
+| 29,160 | 34.71 | 21.265–21.568 | 0.210–0.484 | 8.955–8.966 |
+| 344,605 | 294.77 | 242.235–250.893 | 0.340–7.195 | 36.911–37.253 |
+
+On this allocation, inspect transport before tuning the load split.
+The transfer callback took longer than the barrier on every rank. In a
+separate 344,605-atom comparison (job 2289699), `probe-default` measured
+35.707–36.020 ms in that callback, compared with 48.120–48.176 ms for
+`probe-p2p_sys`. Repeat both without profiling to measure a speed change.
+
+### Interpreting the energy check on small hosts
+
+Keep the scaling limit of 1e-8 eV/atom. The same limit on a small fp32
+box can detect summation order alone. In a CPU Gloo control with
+MP-0b2 small and fp32 splines, a 4 × 4 × 4 SrTiO₃ box (320 atoms)
+already differed by 2.67e-8 eV/atom between one and two ranks at the
+same initial positions. A diagnostic replay ordered each receiver's
+neighbours by global sender id. On six fixed frames (steps 0, 1, 2, 5,
+10 and 20 from the one-rank run), this removed every per-atom energy
+difference. Force components still differed by up to 5.11e-7 eV/Å, so
+independent trajectories could diverge again. At fp64 with the regular
+order, the maximum differences were 1.43e-15 eV/atom in total energy
+and 1.73e-14 eV/Å in force. Check fixed coordinates and fp64 when
+diagnosing small host controls. This comparison does not test CUDA.
