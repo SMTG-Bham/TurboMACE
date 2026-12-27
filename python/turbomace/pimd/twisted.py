@@ -63,8 +63,10 @@ class _Symmetry:
         elif np.any(images):
             raise ValueError("images require a periodic cell")
 
+        self.shifts = images @ atoms.cell.array
+
         def apply(x):
-            return (x[perm] - origin) @ rotation.T + origin + images @ atoms.cell.array
+            return (x[perm] - origin) @ rotation.T + origin + self.shifts
 
         left = atoms.positions
         right = apply(left)
@@ -85,6 +87,25 @@ class _Symmetry:
         self.rotation = rotation
         self.perm = perm.astype(np.int64)
         self.mobile = ~fixed
+
+    def check_inputs(self, inputs, model):
+        """All walkers start with identical descriptors. Check one copy of each."""
+        from ..embedding import per_atom_names
+
+        for name in per_atom_names(getattr(model, "program", None)):
+            if name in (inputs["features"] or {}):
+                rows = np.asarray(inputs["features"][name])[:len(self.perm)]
+                if not np.array_equal(rows, rows[self.perm]):
+                    raise ValueError(f"permutation must preserve per-atom feature '{name}'")
+        if inputs["fields"] is not None:
+            field = np.asarray(inputs["fields"])[0]
+            scale = np.max(np.abs(field))
+            if not np.allclose(field @ self.rotation.T, field, rtol=0., atol=1.e-12 * scale):
+                raise ValueError("rotation must preserve the external field")
+            # A PolarMACE image shift along E changes the scalar potential at
+            # the atom. MACEField only sees the uniform vector.
+            if getattr(model, "is_polar", False) and np.any(np.abs(self.shifts @ field) > 1.e-9 * scale):
+                raise ValueError("lattice images must preserve the potential in the external field")
 
 
 class _Modes:
@@ -194,24 +215,30 @@ def _estimate(values, xi, weights, kT):
     return PIMDSplitting(splitting, uncertainty, log_r, log_err, xi, weights, mean, error)
 
 
-def _sample(state, forces, modes, dt, steps, skip, seed):
+def _sample(state, forces, modes, dt, steps, skip, seed, run=None):
     import torch
 
     generator = torch.Generator(device=state.device).manual_seed(seed)
     noise = torch.empty_like(state.q)
     n = modes.n
     q = modes.modes((state.q.view(-1, n, 3) - modes.centre) * modes.sqrt_m)
-    p = math.sqrt(modes.kT) * modes.project(noise.normal_(generator=generator))
     trace = state.q.new_empty((steps - skip, modes.points, modes.replicas))
 
     def kick(rebuild):
         _, f, _ = forces(state, rebuild=rebuild)
+        if run is not None:
+            run.record_graph(rebuild)
         if not bool(torch.isfinite(f).all()):
             raise ValueError("non-finite force in pimd_splitting")
         return (.5 * dt) * modes.modes(f.view(-1, n, 3) / modes.sqrt_m)
 
-    half = kick(True)
-    for i in range(steps):
+    start = run.start if run is not None else 0
+    if start:
+        q, p, half = run.restore(generator, trace, q=q, p=q, half=q)
+    else:
+        p = math.sqrt(modes.kT) * modes.project(noise.normal_(generator=generator))
+        half = kick(True)
+    for i in range(start, steps):
         q, p = modes.step(q, p + half, noise.normal_(generator=generator))
         derivative = modes.positions(q, state.q)
         if not bool(torch.isfinite(state.q).all()):
@@ -221,13 +248,15 @@ def _sample(state, forces, modes, dt, steps, skip, seed):
         p += half
         if i >= skip:
             trace[i - skip] = derivative
+        if run is not None and run.due(i + 1):
+            run.save(i + 1, generator, trace, q=q, p=p, half=half)
     return trace.permute(1, 2, 0).cpu().numpy()
 
 
 def pimd_splitting(left, model, beads, temperature, *, steps, permutation=None, rotation=None,
                    origin=(0., 0., 0.), images=None, points=10, replicas=1, timestep=.25, discard=0.,
                    tau=10., free_ring="cayley", masses=None, seed=0, skin=1., max_atoms=None,
-                   project_rotation=False):
+                   project_rotation=False, run_dir=None, checkpoint_interval=0):
     """Estimate a tunnelling splitting from ordinary and symmetry-twisted rings.
 
     Supply an involution exchanging two equivalent wells. For row coordinates
@@ -282,6 +311,14 @@ def pimd_splitting(left, model, beads, temperature, *, steps, permutation=None, 
         spring averages over proper rotations and the sampler uses a
         Metropolis correction per walker. Defaults to False.
 
+    run_dir : path-like, optional
+        Keep a checkpoint and the integrand history. Reuse this directory
+        with the same inputs to resume or increase the total number of steps.
+    checkpoint_interval : int, optional
+        Save every integer number of steps, including during equilibration.
+        Zero (default) saves only at the end with ``run_dir``. A positive
+        interval requires a directory.
+
     Returns
     -------
     PIMDSplitting
@@ -307,6 +344,11 @@ def pimd_splitting(left, model, beads, temperature, *, steps, permutation=None, 
         raise ValueError("seed must be nonnegative")
     if not isinstance(project_rotation, (bool, np.bool_)):
         raise ValueError("project_rotation must be a boolean")
+    if (isinstance(checkpoint_interval, (bool, np.bool_))
+            or not isinstance(checkpoint_interval, (int, np.integer)) or checkpoint_interval < 0):
+        raise ValueError("checkpoint_interval must be a nonnegative integer")
+    if checkpoint_interval and run_dir is None:
+        raise ValueError("checkpoint_interval requires run_dir")
     mass = resolve_masses(left, masses)
     symmetry = _Symmetry(left, mass, permutation, rotation, origin, images)
     tm = resolve_potential(model, "pimd_splitting", needs=(("compute_torch", "engine"),))
@@ -325,18 +367,27 @@ def pimd_splitting(left, model, beads, temperature, *, steps, permutation=None, 
         _check_molecule(left, mass, symmetry, inputs, tm)
         modes = _OpenModes(left, mass, symmetry, beads, xi, replicas, kT, dt, units.fs * tau, free_ring, device)
     else:
+        symmetry.check_inputs(inputs, tm)
         modes = _Modes(symmetry, mass, beads, xi, replicas, kT, dt, units.fs * tau, free_ring, device)
     forces = BeadForces(tm, state, skin=skin, max_atoms=max_atoms, **inputs)
+    run = None
+    if run_dir is not None:
+        from ._splitting_checkpoint import SplittingRun
+
+        run = SplittingRun(run_dir, int(checkpoint_interval), steps, skip, state, forces, modes, left, symmetry,
+                           masses=mass, project_rotation=bool(project_rotation), timestep=timestep,
+                           temperature=temperature, tau=tau, free_ring=free_ring, seed=seed, discard=discard,
+                           max_atoms=max_atoms)
     with torch.no_grad():
         if project_rotation:
-            values, acceptance = _sample_projected(state, forces, modes, dt, steps, skip, seed)
+            values, acceptance = _sample_projected(state, forces, modes, dt, steps, skip, seed, run)
             if np.any(acceptance == 0):
                 raise ValueError("a projected walker accepted no steps after discard. Reduce the timestep")
             if np.any(acceptance < .5):
                 warnings.warn("low acceptance in projected pimd_splitting. Reduce the timestep and check mixing",
                               TurboMACEWarning, stacklevel=2)
         else:
-            values = _sample(state, forces, modes, dt, steps, skip, seed)
+            values = _sample(state, forces, modes, dt, steps, skip, seed, run)
             acceptance = None
     result = _estimate(values, xi, weights, kT)
     result.acceptance = acceptance

@@ -70,6 +70,19 @@ def test_second_validation_cannot_replace_an_active_attempt(tmp_path, monkeypatc
 
 def write_test_results(path, last="passed", *, dispersion=False):
     suite = ET.Element("testsuite")
+    props = ET.SubElement(suite, "properties")
+    cases = [("nonlinear", None), ("test", "a"), ("test", "b")]
+    ET.SubElement(props, "property", name="turbomace.hip.fp64.cases", value=json.dumps(cases))
+    for radial in ("exact", "spline"):
+        cpu = dict(isa="base", file="_core.so", sha256="7" * 64, compile_features=[])
+        ET.SubElement(props, "property", name=f"turbomace.hip.cpu_reference.{radial}", value=json.dumps(cpu))
+        for variant, head in cases:
+            tables = ({"cpu": {"radial 4 exact": 0}, "hip": {"radial 4 exact": 0}} if radial == "exact" else
+                      {"cpu": {"radial 4 cubic": 128}, "hip": {"radial 4 cubic": 256}})
+            errors = {key: dict(index=[0] * ndim, hip=1e-10, cpu=0., absolute=1e-10, scale=1., scaled=1e-10)
+                      for ndim, key in enumerate(("energy", "forces", "stress"), 1)}
+            row = dict(variant=variant, head=head, limit=1e-9, errors=errors, radial_bytes=tables)
+            ET.SubElement(props, "property", name=f"turbomace.hip.fp64.{radial}", value=json.dumps(row))
     for mode in ("exact-fp32", "exact-fp64", "spline-fp32", "spline-fp64"):
         ET.SubElement(suite, "testcase", classname="tests.backends.hip.test_hip_runtime",
                       name=f"test_subgroup_workspace_lifetime[{mode}]")
@@ -287,3 +300,182 @@ def test_advertised_dispersion_requires_completed_checks(tmp_path):
     skipped = qualification_results(path, 0, dispersion=True)
     assert skipped["exit_code"] == 1
     assert skipped["required_cases"]["test_resident_stage_report[d4]"] == "skipped"
+
+
+@pytest.mark.parametrize("suite, count, sample", [
+    ("resident", 19, "test_restart_and_microbatches[hip-modes]"),
+    ("graphs", 8, "test_direct_io_pointer_replacement_and_node_energy_fallback[spline-fp32]"),
+    ("hiprtc", 29, "test_buffered_convolution_gradients[att-exact-fp64]"),
+    ("multi-gpu", 1, "test_multi_gpu_host_inference[embedding-spline-fp32]"),
+    ("torchsim", 2, "test_torchsim_on_amd[fp64]"),
+    ("simulation", 19, "test_native_step_dispatch[hip-torch-com]"),
+])
+def test_requested_suite_cannot_be_skipped_or_replaced(tmp_path, suite, count, sample):
+    path = tmp_path / "report.xml"
+    write_test_results(path)
+    tree = ET.parse(path)
+    modules = runner["suite_cases"]([suite])
+    assert len(modules) == count and sample in modules
+    for name, module in modules.items():
+        case = ET.SubElement(tree.getroot(), "testcase", name=name, classname="tests.backends.hip." + module)
+        if name == sample:
+            selected = case
+    tree.write(path)
+    assert qualification_results(path, 0, suites=[suite])["exit_code"] == 0
+    skip = ET.SubElement(selected, "skipped", message="optional dependency unavailable")
+    tree.write(path)
+    assert qualification_results(path, 0)["exit_code"] == 0
+    result = qualification_results(path, 0, suites=[suite])
+    assert result["exit_code"] == 1 and result["required_cases"][sample] == "skipped"
+    selected.remove(skip)
+    selected.set("classname", "wrong_module")
+    tree.write(path)
+    assert qualification_results(path, 0, suites=[suite])["required_cases"][sample] == "missing"
+    selected.set("classname", modules[sample])
+    ET.SubElement(tree.getroot(), "testcase", name=sample, classname=modules[sample])
+    tree.write(path)
+    result = qualification_results(path, 0, suites=[suite])
+    assert result["exit_code"] == 1 and result["required_cases"][sample] == "duplicate"
+
+
+def test_required_features_need_an_explicit_configuration(monkeypatch):
+    check = runner["check_suites"]
+    with pytest.raises(ValueError, match="unknown HIP suites"):
+        runner["suite_cases"](["typo"])
+    with pytest.raises(RuntimeError, match="two visible"):
+        check(["multi-gpu"], [{}], None, {}, {})
+    for env in ({}, {"TM_HIP_EXPERIMENTAL_GRAPH": "1", "TM_GRAPH": "0"}):
+        with pytest.raises(RuntimeError, match="TM_HIP_EXPERIMENTAL_GRAPH"):
+            check(["graphs"], [], None, env, {})
+    for env in ({}, {"TM_HIP_RTC_LIBRARY": "relative.so"}):
+        with pytest.raises(RuntimeError, match="TM_HIP_RTC_LIBRARY"):
+            check(["hiprtc"], [], None, env, {})
+    cpu_torch = SimpleNamespace(version=SimpleNamespace(hip=None))
+    monkeypatch.setattr(runner["importlib"], "import_module", lambda name: cpu_torch)
+    with pytest.raises(RuntimeError, match="ROCm PyTorch"):
+        check(["resident"], [], None, {}, {})
+
+
+@pytest.mark.parametrize("replace_provider", [False, True])
+def test_combined_suites_bind_the_compiler_and_test_both_devices(tmp_path, monkeypatch, replace_provider):
+    provider = tmp_path / "compiler.so"
+    provider.write_bytes(b"compiler")
+    initial = runner["digest"](provider)
+    checked = []
+    hip = SimpleNamespace(device_count=lambda: 2, device_info=lambda i: {"index": i}, check_device=checked.append,
+                          build_info=lambda: {}, runtime_version=lambda: 60342134)
+    torch = SimpleNamespace(__version__="2.7", version=SimpleNamespace(hip="6.3"),
+                            cuda=SimpleNamespace(is_available=lambda: True))
+    monkeypatch.setitem(sys.modules, "turbomace._hip_backend", SimpleNamespace(load_backend=lambda: hip))
+    monkeypatch.setattr(runner["importlib"], "import_module", lambda name: torch)
+    monkeypatch.setattr(runner["subprocess"], "check_output", lambda *args, **kw: "test")
+    monkeypatch.setattr(sys, "argv", [str(SCRIPT), "--output", str(tmp_path), "--require", "resident",
+                                      "--require", "hiprtc", "multi-gpu", "graphs", "torchsim", "simulation"])
+    monkeypatch.setenv("TM_HIP_RTC_LIBRARY", str(provider))
+    monkeypatch.setenv("TM_HIP_EXPERIMENTAL_GRAPH", "1")
+    monkeypatch.delenv("TM_GRAPH", raising=False)
+
+    def start(command, *, env, **kwargs):
+        assert env["TM_HIP_RTC_LIBRARY"] == str(provider)
+        path = tmp_path / "pytest.xml"
+        write_test_results(path)
+        tree = ET.parse(path)
+        for name, module in runner["suite_cases"](runner["SUITES"]).items():
+            ET.SubElement(tree.getroot(), "testcase", name=name, classname=module)
+        tree.write(path)
+        if replace_provider:
+            provider.write_bytes(b"replaced")
+        return SimpleNamespace(stdout=(), wait=lambda: 0)
+
+    monkeypatch.setattr(runner["subprocess"], "Popen", start)
+    assert runner["main"]() == int(replace_provider)
+    record = json.loads((tmp_path / "environment.json").read_text())
+    assert checked == [0, 1]
+    assert record["required_suites"] == sorted(runner["SUITES"])
+    assert len(record["required_cases"]) == 86
+    assert record["torch"] == {"version": "2.7", "hip": "6.3"}
+    assert record["hiprtc"] == {"file": str(provider), "sha256": initial}
+    if replace_provider:
+        assert record["status"] == "failed" and "HIPRTC library changed" in record["report_error"]
+    else:
+        assert record["status"] == "passed"
+
+
+@pytest.mark.parametrize("change", ["pass", "missing_head", "repeat", "stress", "no_list", "bad_json"])
+def test_fp64_comparisons_survive_junit_and_must_pass(tmp_path, change):
+    xml = tmp_path / "pytest.xml"
+    write_test_results(xml)
+    tree = ET.parse(xml)
+    props = tree.getroot().find("properties")
+    prop = props[-1]
+    if change == "missing_head":
+        props.remove(prop)
+    elif change == "repeat":
+        ET.SubElement(props, "property", **prop.attrib)
+    elif change == "stress":
+        row = json.loads(prop.get("value"))
+        row["errors"]["stress"].update(hip=-1.1e-9, absolute=1.1e-9, scaled=1.1e-9)
+        prop.set("value", json.dumps(row))
+    elif change == "no_list":
+        props.remove(props[0])
+    elif change == "bad_json":
+        prop.set("value", "{")
+    tree.write(xml)
+    result = qualification_results(xml, 0)
+    assert result["exit_code"] == int(change != "pass")
+    assert ("report_error" in result) == (change != "pass")
+    if change == "pass":
+        assert result["cpu_reference"]["isa"] == "base"
+        assert result["cpu_reference"]["sha256"] == "7" * 64
+        for rows in result["fp64_comparisons"].values():
+            assert [row["head"] for row in rows] == [None, "a", "b"]
+    if change == "stress":
+        assert result["fp64_comparisons"]["spline"][-1]["errors"]["stress"]["scaled"] == 1.1e-9
+
+
+@pytest.mark.parametrize("replacement", [
+    {"cpu": {}, "hip": {"radial 4 cubic": 128}},
+    {"cpu": {"radial 4 exact": 0}, "hip": {"radial 4 cubic": 128}},
+    {"cpu": {"radial 4 cubic": 128}, "hip": {"radial 5 cubic": 128}},
+    {"cpu": {"radial 4 cubic": 128}, "hip": {"radial 4 cubic": 0}},
+    {"cpu": {"radial 4 cubic": 128}, "hip": {"radial 4 cubic": 128, "radial 4 quintic": 64}},
+    dict(hip=-1.1040839063356821e-9), dict(cpu=None), dict(absolute=0.), dict(scale=0.5), dict(scaled=0.),
+    dict(index=[1, 1]), dict(index=[0, 1, 3]),
+])
+def test_inconsistent_fp64_evidence_cannot_qualify(tmp_path, replacement):
+    """Exercise the report reader even if the pytest summary and reported scaled error are green."""
+    path = tmp_path / "report.xml"
+    write_test_results(path)
+    tree = ET.parse(path)
+    prop = tree.getroot().find("properties")[-1]
+    row = json.loads(prop.get("value"))
+    if isinstance(replacement.get("hip"), dict):
+        row["radial_bytes"] = replacement
+    else:
+        row["errors"]["stress"].update(replacement)
+    prop.set("value", json.dumps(row))
+    tree.write(path)
+    result = qualification_results(path, 0)
+    assert result["exit_code"] == 1 and "report_error" in result
+
+
+@pytest.mark.parametrize("change", ["missing", "different", "duplicate", "short_hash"])
+def test_same_cpu_reference_is_required_in_both_modes(tmp_path, change):
+    path = tmp_path / "report.xml"
+    write_test_results(path)
+    tree = ET.parse(path)
+    props = tree.getroot().find("properties")
+    exact, spline = [p for p in props if p.get("name").startswith("turbomace.hip.cpu_reference.")]
+    if change == "missing":
+        props.remove(exact)
+    elif change == "duplicate":
+        ET.SubElement(props, "property", **spline.attrib)
+    else:
+        for item in ([spline] if change == "different" else [exact, spline]):
+            value = json.loads(item.get("value"))
+            value["sha256"] = "e" * (64 if change == "different" else 8)
+            item.set("value", json.dumps(value))
+    tree.write(path)
+    result = qualification_results(path, 0)
+    assert result["exit_code"] == 1 and "CPU reference" in result["report_error"]
+    assert len(result["fp64_comparisons"]["spline"]) == 3

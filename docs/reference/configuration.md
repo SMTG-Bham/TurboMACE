@@ -158,6 +158,16 @@ accept two scaling options.
 | `cell_factor` | `None` | Multiply the cell variable by the atom count N, by a given positive number or by 2√N with `"sqrt"`. Only `"sqrt"` rescales the stopping test back to the default per-atom units. |
 | `max_strain` | `None` | Positive dimensionless limit on a trial change in log strain or linear deformation, in the optimiser's norm. When omitted, `"sqrt"` uses 0.05 and other factors retain the optimiser's limit on scaled rows. |
 
+## Finite-displacement symmetry
+
+`Vibrations` and `Phonons` both default to `symmetry=False` and
+`symprec=1e-5` Å. `Vibrations` supports symmetry for both `nfree=2`
+(default) and `nfree=4` with unconstrained all-atom inputs. It uses
+[point operations](../guide/vibrations.md#use-molecular-symmetry)
+for isolated molecules and [space-group operations](../guide/vibrations.md#use-crystal-symmetry)
+for fully periodic cells. `Phonons` requires a fully periodic crystal.
+Check the tolerance against the coordinate precision and displacement.
+
 ## Umbrella analysis
 
 `free_energy_profile` and `umbrella_pmf` default to `n_bootstrap=None`
@@ -959,7 +969,7 @@ transposed products and exclude tiling, halos, alchemy, repeated weights and che
 | `TM_SYMCON_TABLE=0` | Use the shared coefficient table layout for CPU symmetric contractions. |
 | `TM_SYMCON_TASKS=n` | Set the nodes-per-thread threshold for splitting contractions into channel tasks (default 8). |
 | `TM_TABLE_HASH=1` | Print hashes and achieved error after CPU and CUDA table builds. CUDA device builds hash the logical coefficient rows, element-pair map and grid before any repacking. This copies the rows to the host in batches for validation and affects timings. |
-| `TM_TABLE_TRACE=1` | Report the polynomial order, row count, allocated bytes, distinct pairs, reused pairs and sampled error for each successful CUDA device spline build. |
+| `TM_TABLE_TRACE=1` | Report the polynomial order, row count, allocated bytes, distinct pairs, reused pairs and sampled error for each successful CUDA device spline build. CUDA and HIP uploads of host-built tables report order, rows, columns, logical bytes, device buffer capacity in bytes and whether fp32 rows were filled directly in upload order. |
 | `TM_TABLE_REACH=1` | Opt in before model loading to CPU fp64 distance-limited spline tables (default off). Requires incremental per-pair grids with direct packed fill and multiple tables. Prepare a 0.30 Å margin rounded up plus one bin on both sides, check current distances every call and extend coverage as needed. Empty graphs, unsupported configurations and coverage of at least 87.5% use ordinary preparation. The usual budget fallbacks still apply. |
 | `TM_TABLE_INCR=0` | Rebuild all pair spline tables when a new element appears. CUDA normally searches the current grid and reuses device rows for pairs with unchanged segment counts. |
 | `TM_TABLE_PACK_FILL=0` | Build a double table before packing CPU fp64 spline rows. |
@@ -1099,6 +1109,10 @@ For an isolated molecule, `project_rotation=True` selects the
 [rotationally projected sampler](../guide/pimd.md#freely-rotating-molecules).
 Both paths default to 10 quadrature points, one replica per point,
 a 0.25 fs timestep, 10 fs maximum thermostat time and `free_ring="cayley"`.
+By default `run_dir=None` and `checkpoint_interval=0` leave no files.
+With a directory, zero saves at completion and a positive integer also
+saves every specified number of steps. Pass the total `steps` across jobs
+when [resuming the sampler](../guide/pimd.md#resume-a-splitting-calculation).
 
 ## Classical umbrella windows
 

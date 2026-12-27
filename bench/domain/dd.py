@@ -3,7 +3,8 @@ MACE-OMAT-0 medium fp32, NVT Langevin (0.01/fs), 2 fs, skin 0.5 A, rattle 0.02 A
 
 The rate runs from the step-10 log to the last log (start-up and NVRTC compiles excluded, neighbour-list rebuilds
 included). Rank 0 prints one ``DD {json}`` line. With --prof every rank also wraps DomainSystem.compute /
-update_ghosts / build with synchronised timers (from step 10 on) and prints ``DDPROF {json}``; the syncs perturb the
+update_ghosts / build with synchronised timers (from step 10 on). Rank 0 prints every rank's
+``DDPROF {json}``; the syncs perturb the
 step slightly, so --prof runs are not used for the rates.
 The timed interval is the slowest rank's elapsed time. See bench/README.md for the scaling report."""
 import argparse
@@ -23,6 +24,7 @@ from turbomace.md import NVT, Langevin
 
 if not __package__:  # Also support python bench/domain/dd.py from a checkout.
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from bench.domain.profiles import HALO_KEYS, pack, rank_records
 from bench.domain.scaling import protocol
 from bench.suite import _peak_rss_bytes
 
@@ -42,6 +44,9 @@ ap.add_argument("--grid", default="",
 a = ap.parse_args()
 if a.reps <= 0 or a.steps < 20:
     ap.error("supply positive repeats and at least 20 steps including 10 warm-up steps")
+halo_time = os.environ.get("TM_HALO_TIME", "0") not in ("", "0")
+if (a.prof or halo_time) and a.steps % 10:
+    ap.error("profiling requires a multiple of 10 steps to match the timed log interval")
 if not a.model:
     ap.error("set TM_OMAT_TMACE or supply --model")
 
@@ -123,13 +128,13 @@ if a.prof:
         inner = system._exchange
         tok = torch.zeros(1, device=collective_device)
 
-        def exchange(kind, w):
+        def exchange(kind, w, *buffers):
             sync()
             t0 = time.perf_counter()
             torch.distributed.all_reduce(tok)
             sync()
             t1 = time.perf_counter()
-            inner(kind, w)
+            inner(kind, w, *buffers)
             t2 = time.perf_counter()
             system._wait += t1 - t0
             if on[0]:
@@ -145,7 +150,6 @@ if a.prof:
 marks = []
 
 
-HALO_KEYS = ("halo_gap_fwd_us", "halo_gap_bwd_us", "halo_cb_us", "halo_rounds", "halo_overlap_fwd", "halo_overlap_bwd")
 halo0 = {}
 
 
@@ -169,7 +173,7 @@ def cb(step, energy, ke, temp):
     if step == 10:
         on[0] = True
         system.reset_timing()
-        if os.environ.get("TM_HALO_TIME", "0") not in ("", "0"):
+        if halo_time:
             halo0.update(halo_report())
 
 
@@ -183,24 +187,11 @@ peak = torch.cuda.max_memory_allocated(device) / 2**30
 
 (s0, t0), (s1, t1) = [m for m in marks if m[0] >= 10][0], marks[-1]
 nsteps = s1 - s0
-if a.prof:
-    rec = {k: (round(1e3 * v / nsteps, 3) if isinstance(v, float) else v) for k, v in acc.items()}
-    rec.update(rank=rank, gpus=size, atoms=5 * a.reps ** 3, tag=a.tag, step_ms=round(1e3 * (t1 - t0) / nsteps, 2))
-    # halo_bytes: what this rank sent over the timed steps; halo_gbps: its rate while transferring (excl. the wait)
-    rec["halo_mb_per_step"] = round(acc["halo_bytes"] / nsteps / 2**20, 2)
-    rec["halo_gbps"] = round(acc["halo_bytes"] / acc["halo_xfer"] / 1e9, 2) if acc["halo_xfer"] > 0 else None
-    print("DDPROF " + json.dumps(rec), flush=True)
-if halo0:  # TM_HALO_TIME: per step from step 10, this rank (gap = the GPU's wait for the halo, cb = the transfer call)
-    h1 = halo_report()
-    d = {k: h1[k] - halo0.get(k, 0) for k in h1}
-    print("HALO " + json.dumps(dict(
-        tag=a.tag, rank=rank, step_ms=round(1e3 * (t1 - t0) / nsteps, 2),
-        gap_fwd_ms=round(d.get("halo_gap_fwd_us", 0) / 1e3 / nsteps, 2),
-        gap_bwd_ms=round(d.get("halo_gap_bwd_us", 0) / 1e3 / nsteps, 2),
-        gap_ms=round((d.get("halo_gap_fwd_us", 0) + d.get("halo_gap_bwd_us", 0)) / 1e3 / nsteps, 2),
-        cb_ms=round(d.get("halo_cb_us", 0) / 1e3 / nsteps, 2),
-        rounds_per_step=round(d.get("halo_rounds", 0) / nsteps, 2),
-        overlapped=[d.get("halo_overlap_fwd", 0), d.get("halo_overlap_bwd", 0)])), flush=True)
+# Send the profiles with the other final metrics. A launcher can retain
+# only rank zero's stdout, and concurrent writes can lose part of a row.
+halo = {}
+if halo0:
+    halo = {k: v - halo0.get(k, 0) for k, v in halo_report().items()}
 # what the engine did on the last call, every rank (-1: not reported by this build)
 MODE_KEYS = ("tile_rows_active", "host_offload_pinned", "regen_active", "graph_counts_only", "tile_host_keep_tiles")
 _rep = tm.engine.memory_report()
@@ -211,12 +202,20 @@ _mv = [float(_rep.get(k, -1)) for k in MODE_KEYS] + [float(bool(getattr(tm.engin
 # covers tensors. Keep its peak distinct from the device-wide snapshot.
 _free, _total = torch.cuda.mem_get_info(device)
 _metrics = [t1 - t0, t_total, peak, (_total - _free) / 2**30, _peak_rss_bytes() or -1, system.n_own, system.n_gh]
-_mt = torch.tensor(_mv + _metrics, dtype=torch.float64, device=collective_device)
+_suffix = pack(acc, halo, system.stats["edges"])
+_mt = torch.tensor(_mv + _metrics + _suffix, dtype=torch.float64, device=collective_device)
 _mo = [torch.zeros_like(_mt) for _ in range(size)]
 torch.distributed.all_gather(_mo, _mt)
 if rank == 0:
     _o = torch.stack(_mo).cpu().numpy()
-    seconds, wall, torch_peak, used, rss, max_owned, max_ghosts = _o[:, len(_mv):].max(axis=0)
+    start = len(_mv)
+    stop = start + len(_metrics)
+    seconds, wall, torch_peak, used, rss, max_owned, max_ghosts = _o[:, start:stop].max(axis=0)
+    for i, row in enumerate(_o):
+        for marker, data in rank_records(row[stop:], prof=a.prof, rank=i, gpus=size, atoms=5 * a.reps**3,
+                                         tag=a.tag, job=os.environ.get("SLURM_JOB_ID"), steps=nsteps,
+                                         step_ms=1e3 * row[start] / nsteps, owned=row[stop - 2], ghosts=row[stop - 1]):
+            print(marker + " " + json.dumps(data), flush=True)
     names = list(MODE_KEYS) + ["checkpoint_active", "keep_tiles", "host_offload_active"]
     _modeinfo = dict(mode=a.mode, counts_graph=bool(getattr(system, "counts_graph", False)),
                      **{nm: sorted({int(x) for x in _o[:, i]}) for i, nm in enumerate(names)})
@@ -231,7 +230,7 @@ if rank == 0:
         grid=list(grid.dims), steps=nsteps, ms_per_step=round(1e3 * seconds / nsteps, 2),
         atom_steps_per_s=round(n * nsteps / seconds), wall_s=round(wall, 1), peak_gib_rank0=round(peak, 2),
         engine=_modeinfo,
-        energy=[[st, round(e, 6), round(k, 6)] for st, e, k in energies],  # before imbalance: scale_ov.slurm's sed cuts the DD line from "imbalance" on
+        energy=energies,  # before imbalance: scale_ov.slurm's sed cuts the DD line from "imbalance" on
         imbalance=imb, stats={k: (round(v, 4) if isinstance(v, float) else v) for k, v in system.stats.items()},
         job=os.environ.get("SLURM_JOB_ID"), host=os.uname().nodename)), flush=True)
 torch.distributed.destroy_process_group()

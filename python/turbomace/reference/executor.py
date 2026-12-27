@@ -568,6 +568,28 @@ class ReferenceExecutor:
         K = torch.erf(0.5 * d / tau) / (d + 1e-6) * C / (4 * np.pi)
         return K * (owner_a[:, None] != owner_b[None, :])
 
+    def _rs_features(self, a, ps, q):
+        """Open-system field features for one spin channel, excluding self and applied fields."""
+        ld, lf, K = a["multipoles_l"], a["field_l"], len(a["widths"])
+        nf, C = (lf + 1) ** 2, a["field_constant"]
+        Q, P, own = self._rs_charges(q, ps, ld, a["rs_feat_offset"])
+        # receivers: the atoms, displaced too for l = 1 features
+        _, PR, ownR = self._rs_charges(torch.zeros(len(ps), 4, dtype=ps.dtype), ps, 1 if lf else 0,
+                                       a["rs_feat_offset"])
+        sc = []
+        for w in range(K):
+            Kmat = self._rs_kernel(PR, P, ownR, own, a["rs_tau"][w], C)
+            sc.append(Kmat @ Q)  # [n * (4 or 1)]
+        sc = torch.stack(sc, 1).reshape(len(ps), nf, K)
+        f = torch.zeros(len(ps), K * nf, dtype=ps.dtype)
+        l0 = torch.as_tensor(a["rs_l0"], dtype=ps.dtype, device=ps.device)
+        f[:, :K] = l0 * sc[:, 0]
+        if lf:
+            l1 = torch.as_tensor(a["rs_l1"], dtype=ps.dtype, device=ps.device)
+            for m, sub in enumerate((2, 3, 1)):  # y, z, x displaced receivers
+                f[:, K + m::3] = l1 * (sc[:, sub] - sc[:, 0])
+        return f
+
     def op_lr_feat(self, op, V, batch, n_systems, **kw):
         a = op.attrs
         ld, lf, K = a["multipoles_l"], a["field_l"], len(a["widths"])
@@ -590,22 +612,7 @@ class ReferenceExecutor:
             for c in range(2):
                 q = chans[c][idx]
                 if modes[s] == "rs":
-                    Q, P, own = self._rs_charges(q, ps, ld, a["rs_feat_offset"])
-                    # receivers: the atoms, displaced too for l = 1 features
-                    _, PR, ownR = self._rs_charges(torch.zeros(len(idx), 4, dtype=pos.dtype), ps, 1 if lf else 0,
-                                                   a["rs_feat_offset"])
-                    sc = []
-                    for w in range(K):
-                        Kmat = self._rs_kernel(PR, P, ownR, own, a["rs_tau"][w], C)
-                        sc.append(Kmat @ Q)  # [n * (4 or 1)]
-                    sc = torch.stack(sc, 1).reshape(len(idx), nf, K)
-                    f = torch.zeros(len(idx), K * nf, dtype=pos.dtype)
-                    l0 = torch.as_tensor(a["rs_l0"], dtype=pos.dtype, device=pos.device)
-                    f[:, :K] = l0 * sc[:, 0]
-                    if lf:
-                        l1 = torch.as_tensor(a["rs_l1"], dtype=pos.dtype, device=pos.device)
-                        for m, sub in enumerate((2, 3, 1)):  # y, z, x displaced receivers
-                            f[:, K + m::3] = l1 * (sc[:, sub] - sc[:, 0])
+                    f = self._rs_features(a, ps, q)
                     if a["field_si"]:
                         f = f + self._si_feat(a, q, K, lf, ld)
                 else:
@@ -655,6 +662,16 @@ class ReferenceExecutor:
                 f[:, o: o + 2 * l + 1] = a["si_feat"][l][w] * q[:, l * l:(l + 1) ** 2]
         return f
 
+    def _rs_energy(self, a, ps, q):
+        """Open-system pair contribution per site, excluding self and applied fields."""
+        ld, C = a["multipoles_l"], a["field_constant"]
+        Q, P, own = self._rs_charges(q, ps, ld, a["rs_energy_offset"])
+        Kmat = self._rs_kernel(P, P, own, own, a["density_width"], C)
+        phi = Kmat @ Q
+        e = 0.5 * Q * phi
+        e = torch.zeros(len(ps), dtype=ps.dtype).index_add(0, own, e)
+        return e
+
     def op_lr_energy(self, op, V, batch, n_systems, **kw):
         a = op.attrs
         ld = a["multipoles_l"]
@@ -673,11 +690,7 @@ class ReferenceExecutor:
                 continue
             ps, q = pos[idx], q_all[idx]
             if modes[s] == "rs":
-                Q, P, own = self._rs_charges(q, ps, ld, a["rs_energy_offset"])
-                Kmat = self._rs_kernel(P, P, own, own, a["density_width"], C)
-                phi = Kmat @ Q
-                e = 0.5 * Q * phi
-                e = torch.zeros(len(idx), dtype=pos.dtype).index_add(0, own, e)
+                e = self._rs_energy(a, ps, q)
                 if a["energy_si"]:
                     e = e + 0.5 * (si * q * q).sum(1)
             else:

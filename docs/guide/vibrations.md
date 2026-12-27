@@ -27,6 +27,48 @@ For an adsorbate, pass `indices=[...]` to `run` to displace only those atoms and
 
 For infrared intensities, use `vib.get_ir_intensities(becs, units="km/mol")` with Born effective charges from the same model and geometry, in input atom order. See [field response](polar.md#measure-field-response) for its tensor convention.
 
+### Use molecular symmetry
+
+For an isolated molecule, set `symmetry=True` to evaluate only the displacements that its rotations and reflections cannot supply. Both stencils support this option. The molecule can be translated or rotated arbitrarily. The orientation can change the number of Cartesian directions needed.
+
+```python
+calc = Vibrations(model, delta=0.003, nfree=4, symmetry=True, symprec=1.e-8)
+vib, stats = calc.run(water, return_stats=True)
+if vib.failed:
+    raise RuntimeError(vib.error)
+print(stats.evaluations, stats.rebuilt)
+```
+
+For example, the following counts include the equilibrium geometry. The structures come from `ase.build.molecule` in ASE 3.30.0, in the supplied orientation.
+
+| Molecule | Full four-point stencil | `symprec=1e-5` Å | `symprec=1e-8` Å |
+| --- | ---: | ---: | ---: |
+| H2O | 37 | 19 | 19 |
+| CH4 | 61 | 7 | 7 |
+| NH3 | 49 | 17 | 33 |
+| C6H6 | 145 | 17 | 37 |
+
+The coordinates in these examples have finite precision. At 1e-5 Å, the approximate threefold axis of ammonia shifted an internal mode by 0.035 meV against the full stencil. At 1e-8 Å the remaining mirror plane still saved 16 evaluations, with agreement within 1e-8 meV. This check used MACE-MP-0b2 small on CPU in fp64 with exact radial weights and `delta=0.003` Å. The comparison projects out rigid translations and rotations at the same geometry. Relax the molecule on your model before interpreting its spectrum.
+
+Each operation must map every atom within `symprec` of a site of the same species and model inputs. Subsets, constraints, partial periodicity, ambiguous matches, a nonzero external field or an open-boundary PolarMACE model keep the full plan. For a custom potential, check invariance to translations, rotations and reflections, including any auxiliary inputs. Compare with `symmetry=False` before using the reduced calculation for small frequency differences.
+
+### All-atom vibrations of one crystal cell
+
+For the full Cartesian Hessian of a relaxed periodic cell, including a supercell you have built yourself, use `Vibrations` with every atom active. It samples the zone centre of the supplied cell. To obtain a dispersion curve, use [periodic phonons](#periodic-phonons).
+
+```python
+calc = Vibrations(model, delta=0.003, nfree=4, symmetry=True)
+vib, stats = calc.run(crystal, return_stats=True)
+if vib.failed:
+    raise RuntimeError(vib.error)
+print(stats.evaluations, stats.rebuilt)
+hessian = vib.to_ase().get_hessian_2d()
+```
+
+`symmetry=True` uses the same [crystal operations](#use-crystal-symmetry) as `Phonons`. It reconstructs forces at each displacement distance separately. Both stencils support symmetry. Only the two-point stencil supports grouping distant displacements. A subset of atoms, constraints or partial periodicity keeps the original displacement plan. Symmetry is off by default.
+
+Keep `symprec` (default 1e-5 Å) small compared to `delta`. For a new system, compare the smallest internal modes against a run with `symmetry=False` at the same geometry. Directions built from several rotated forces can differ by the finite-difference error, even at exact symmetry.
+
 ## Periodic phonons
 
 For a complete example that builds its own crystal and saves the dispersion plot, follow [Plot the phonon bands of copper](../tutorials/copper-phonons.md).
@@ -114,6 +156,8 @@ phi = BlochHessian("model.tmace", crystal, [[0.01, 0, 0]]).matrices()  # force c
 
 - **Wave vectors** are fractional reciprocal coordinates, as in `band_structure`. `energies` are ascending, and an unstable mode is negative. `phi[k]` is `Σ_R Φ(a 0, b R) exp(2πi q·R)`, with rows and columns ordered `3 a + i`.
 - **How it works.** The primitive cell's graph carries the phase `exp(2πi q·R)` of each edge's lattice translation `R` in its message passing, so a wave vector costs no larger cell. All requested wave vectors share one forward pass. `BlochHessian.matvec(v)` applies `Φ(q)` to vectors, for example to follow a few soft modes, without building the whole matrix.
+- **Equivalent wave vectors.** Adding integers to a fractional wave vector leaves the product unchanged up to rounding. Both methods reduce these translations before evaluating the phase. Supply fractional coordinates with enough precision to retain the part after the decimal point.
+- **Direction shapes.** For `n` atoms, pass `(3*n, k)` for `k` shared directions or `(nq, 3*n)` for one direction per wave vector. When `nq == 3*n` a square array has the latter meaning. Use `(1, 3*n, k)` to make the shared interpretation explicit.
 - **Batch the derivatives.** Pass `method="tangent"` to `BlochHessian` or `dynamical_matrices` to build the primitive cell’s energy and force graph once. Each direction uses two real components, mixed at sender gathers by the forward phase and its conjugate. `batch_size=4` limits each derivative pass to four pairs of wave vectors and directions. Decrease it to reduce temporary memory. The default `method="copies"` uses three copies per wave vector and one pass per column for the entire set. Both methods apply to complex directions and use the exact radial MLP.
 - **Exactness.** The result is exact: at wave vectors that a supercell contains, it equals the Fourier sum of that supercell's Hessian to 1e-14 eV/Å². Supercell phonons converge to it as the supercell grows. On a 60-point path in MACE-OMAT-0 medium, the largest gap from the supercell result (with `use_mean_minimum_images=True`) is:
 

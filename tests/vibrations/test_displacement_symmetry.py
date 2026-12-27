@@ -1,6 +1,6 @@
 """Phonon displacements that crystal symmetry relates (#1061): which ones are evaluated, and the forces rebuilt from them.
 
-Every comparison is with the same calculation over all six displacements per atom.
+Compare with the same calculation using every displacement of the requested stencil.
 """
 
 from types import SimpleNamespace
@@ -16,6 +16,7 @@ from turbomace import _displacement_coloring as coloring
 from turbomace import load
 from turbomace._displacement_symmetry import crystal_operations, displacement_symmetry, repeated_cell
 from turbomace.phonons import CommensuratePhonons, Phonons
+from turbomace.vibrations import Vibrations
 
 
 def perovskite(symbols="SrTiO3", a=3.905):
@@ -231,3 +232,112 @@ def test_commensurate_cells_evaluate_only_the_distinct_displacements(name):
     for i in range(len(q)):
         a, b = out.dynamical_matrix(i), full.dynamical_matrix(i)
         np.testing.assert_allclose(a, b, atol=2e-4 * np.abs(b).max(), rtol=0)
+
+
+@pytest.mark.parametrize("nfree", [2, 4])
+@pytest.mark.parametrize("method", ["standard", "Frederiksen"])
+def test_symmetric_vibrations_keep_stencil_radii_separate(tmp_path, nfree, method):
+    atoms = perovskite()
+    model = MorsePairs(r0=2.1, cutoff=3.8)
+    options = dict(delta=.015, nfree=nfree, method=method, max_batch=4)
+    reduced, full = Vibrations(model, symmetry=True, **options), Vibrations(model, **options)
+    # Keep a nontrivial row order. Only the evaluated displacements belong in the checkpoint.
+    kwargs = dict(indices=[4, 3, 1, 2, 0], checkpoint_dir=tmp_path / "cache", return_stats=True)
+    first, a = reduced.run(atoms, **kwargs)
+    assert a.evaluations == 1 + 4 * (nfree // 2) and a.rebuilt == 26 * (nfree // 2)
+    all_sites, b = full.run(atoms, **kwargs)
+    assert b.cached == a.evaluations and b.evaluations == a.rebuilt
+    repeat, c = reduced.run(atoms, **kwargs)
+    assert c.evaluations == 0 and c.cached == a.evaluations
+    assert first.energy == all_sites.energy
+    h = first.to_ase().get_hessian_2d()
+    np.testing.assert_array_equal(h, repeat.to_ase().get_hessian_2d())
+    np.testing.assert_allclose(h, all_sites.to_ase().get_hessian_2d(), rtol=0, atol=1e-10)
+    # A change of stencil still requires a separate store.
+    with pytest.raises(ValueError, match="manifest"):
+        Vibrations(model, symmetry=True, **dict(options, nfree=6 - nfree)).run(atoms, **kwargs)
+
+
+@pytest.mark.parametrize("nfree", [2, 4])
+def test_periodic_vibrations_rebuild_rotated_directions(nfree):
+    atoms, model = TYPES["wurtzite"][0]("ZnO", 3.0), MorsePairs(r0=1.9, cutoff=3.4)
+    errors = []
+    for delta in (.04, .02):
+        reduced, stats = Vibrations(model, symmetry=True, nfree=nfree, delta=delta).run(atoms, return_stats=True)
+        full = Vibrations(model, nfree=nfree, delta=delta).run(atoms)
+        assert stats.rebuilt == 18 * (nfree // 2)
+        errors.append(np.abs(reduced.to_ase().get_hessian_2d() - full.to_ase().get_hessian_2d()).max())
+    # The symmetry construction preserves the order of the finite difference.
+    assert 0.8 * 2**nfree < errors[0] / errors[1] < 1.2 * 2**nfree
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_symmetric_vibrations_on_engine(variant_cases, precision):
+    program, _ = variant_cases("residual")[0]
+    model = load(program, device="cpu", precision=precision, radial="exact")
+    atoms = perovskite("CHO3", 3.8)
+    ref = Vibrations(model, nfree=4).run(atoms).to_ase().get_hessian_2d()
+    vib, stats = Vibrations(model, nfree=4, symmetry=True).run(atoms, return_stats=True)
+    assert stats.evaluations == 9 and stats.rebuilt == 52
+    tolerance = {"fp64": 1e-10, "fp32": 2e-4}[precision]
+    np.testing.assert_allclose(vib.to_ase().get_hessian_2d(), ref, rtol=0, atol=tolerance * np.abs(ref).max())
+
+
+@pytest.mark.parametrize("case", ["cluster", "slab", "fixed", "partial", "subset", "field"])
+def test_vibration_symmetry_fallback(case):
+    from ase.constraints import FixAtoms, FixCartesian
+
+    atoms, model = perovskite(), MorsePairs(r0=2.1, cutoff=3.8)
+    indices = None
+    if case == "cluster":
+        atoms.pbc = False
+        atoms.positions += np.random.default_rng(22).normal(scale=.01, size=atoms.positions.shape)
+    elif case == "slab":
+        atoms.pbc[2] = False
+    elif case == "fixed":
+        atoms.set_constraint(FixAtoms(indices=[2]))
+    elif case == "partial":
+        atoms.set_constraint(FixCartesian(2, mask=(True, False, False)))
+    elif case == "subset":
+        indices = [1, 3]
+    else:
+        atoms.info["external_field"] = [0., 0., 1.]
+    full, a = Vibrations(model).run(atoms, indices=indices, return_stats=True)
+    out, b = Vibrations(model, symmetry=True).run(atoms, indices=indices, return_stats=True)
+    assert not b.rebuilt and a.evaluations == b.evaluations
+    np.testing.assert_array_equal(full.to_ase().get_hessian_2d(), out.to_ase().get_hessian_2d())
+
+
+@pytest.mark.parametrize("kwargs", [{"symmetry": 1}, {"symprec": False}, {"symprec": 0}, {"symprec": np.nan}])
+def test_vibration_symmetry_input_checks(kwargs):
+    with pytest.raises(ValueError, match="sym"):
+        Vibrations(MorsePairs(), **kwargs)
+
+
+def test_symmetric_vibration_groups_only_distinct_columns(monkeypatch):
+    monkeypatch.setattr(coloring, "_radius", lambda model: 4)
+    model = MorsePairs(r0=1.5, cutoff=4.)
+    rng = np.random.default_rng(2)
+    half = np.column_stack((1.5 * np.arange(34) + .75, np.zeros((34, 2)))) + rng.uniform(-.08, .08, (34, 3))
+    atoms = Atoms("C68", positions=np.concatenate([half, -half]), cell=[102., 25., 25.], pbc=True)
+    ref = Vibrations(model).run(atoms)
+    grouped = Vibrations(model, coloring=True, symmetry=True)
+    out, stats = grouped.run(atoms, return_stats=True)
+    assert stats.rebuilt == 204 and stats.colored_columns == 102
+    assert 0 < stats.color_groups < stats.colored_columns
+    np.testing.assert_allclose(out.to_ase().get_hessian_2d(), ref.to_ase().get_hessian_2d(), atol=1e-10)
+
+
+def test_failed_outer_vibration_only_fails_its_own_cell():
+    atoms = perovskite()
+
+    class FailedOuterPair(MorsePairs):
+        def evaluate(self, image):
+            e, forces = super().evaluate(image)
+            if len(image) == len(atoms) and np.max(np.abs(image.positions - atoms.positions)) > .015:
+                e = np.nan
+            return e, forces
+
+    result = Vibrations(FailedOuterPair(), nfree=4, symmetry=True).run([atoms, bulk("Si", "diamond", a=5.4)])
+    assert result[0].failed and "displacement" in result[0].error
+    assert not result[1].failed

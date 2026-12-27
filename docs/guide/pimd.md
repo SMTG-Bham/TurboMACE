@@ -305,6 +305,27 @@ the device, so measure complete trajectories with diagnostics off.
 
 Pass `checkpoint_dir="water-run"` and `checkpoint_interval=500` to save bead positions, momenta, force and thermostat state, logs and frames. Repeat the call with the same settings to resume. Increase `steps` to extend the run to a new **total** length. A checkpoint written with a different model, ensemble or seed raises `ValueError`. Each independent calculation needs its own checkpoint directory. `read_log(checkpoint_dir, structure_id)` and `read_trajectory(checkpoint_dir, structure_id)` read a walker's files from disk.
 
+For `radial="spline"`, keep the same table memory budget on restart. A table
+that exceeds `spline_mem_budget` can switch to exact evaluation and change
+the saved forces. Version 3 of the PIMD configuration records the resolved
+byte limit for both the base model and any contracted correction. On Metal,
+it also distinguishes automatic limits from an explicit budget. With
+`radial="exact"` the budget is unused.
+
+Version 3 also records a digest when a custom model without a program
+implements `checkpoint_fingerprint()`. Return a stable value describing
+every force setting, including any fitted coefficients. Without this method,
+PIMD can only check the class name and cutoff of a custom model.
+
+Older records lack the spline budget and any custom fingerprint. When the
+current model supplies a missing setting, TurboMACE checks the saved
+endpoint before continuing an active run. It compares the energy, forces,
+any saved strain derivative and multiple-time-step kicks. This checks one
+configuration within numerical tolerance. Keep the original settings even
+if the check passes. For an older checkpoint between two contracted
+corrections, the full potential cannot be checked. Resume from a checkpoint
+at a correction step or use a new directory.
+
 ## Select a method
 
 | Goal | Entry point |
@@ -334,7 +355,10 @@ The example assumes that reflecting the mobile coordinates about $x=0$
 exchanges the wells and preserves the host. Use ASE `FixAtoms` to hold a
 host fixed. Supply `permutation` if identical atoms exchange labels under
 the reflection. The complete operation must also preserve masses, the
-periodic lattice, external fields and any model inputs.
+periodic lattice, external fields and any model inputs. The driver checks
+the rotation against the field and verifies that permuted atoms have the
+same per-atom features. For PolarMACE, any lattice shifts in `images` must
+also leave the electric potential at each site unchanged.
 
 ```python
 import numpy as np
@@ -417,6 +441,43 @@ thermally accessible levels. For a semiclassical comparison use
 `instanton_splitting(..., rigid_rotor=True)`. The
 [ammonia example](https://github.com/SMTG-Bham/TurboMACE/blob/main/examples/pimd/ammonia_inversion.py)
 relaxes a minimum, reflects it and runs both methods with the same model.
+
+### Resume a splitting calculation
+
+For either sampler, add `run_dir` to keep the last completed step and
+`checkpoint_interval` to save during a run. The interval counts steps,
+including equilibration. For example, to stop at 10,000 steps and later
+continue to 40,000 with the fixed-frame example above, use the same
+options in both jobs.
+
+```python
+options = dict(beads=64, temperature=100, rotation=np.diag([-1., 1., 1.]),
+               points=10, replicas=4, timestep=0.5, discard=2000., seed=3,
+               run_dir="splitting-3", checkpoint_interval=500)
+first = pimd_splitting(left, model, steps=10000, **options)
+result = pimd_splitting(left, model, steps=40000, **options)
+```
+
+`steps` is the target total per walker. Reopening a completed run at the
+same step returns the estimates without another model evaluation.
+Increasing the target extends the same time series. Use only the later
+estimate for that series. To obtain an independent estimate, start with
+a new seed and directory.
+
+Keep the whole directory together. The checkpoint includes the mode
+coordinates, momenta, forces, random generator and neighbour-list
+reference. With rotational projection it also keeps the accepted states
+and post-discard acceptance counts. `integrand.bin`
+stores the post-discard observations for the error estimate. Allow
+eight bytes per observation per walker on disk and on the sampling
+device. A restart ignores any observations written after the last
+complete checkpoint.
+
+Use one writer and keep the same model, geometry, numerical libraries,
+device, microbatch size and sampling settings. The driver checks the
+TurboMACE program, model inputs and normal-mode basis on restart. For
+a custom potential it identifies the class and cutoff only. Use a new
+directory whenever that potential changes.
 
 ## Stop fitting a noisy spectrum
 
@@ -634,8 +695,9 @@ result = group.run(atoms, model, beads=8, bias=bias, temperature=300,
   Starting positions and GPU indices can differ. The group rank separates the random streams.
   Before the first force call, ranks compare the checkpoint identities of the model,
   model inputs, dispersion and any contraction correction. For TurboMACE this includes
-  the program and weights. For a stand-in without a program, only its class name
-  and cutoff identify the model. Check any other stand-in parameters yourself.
+  the program, weights and any spline table budget. For a stand-in without a program,
+  ranks compare its class name, cutoff and any `checkpoint_fingerprint()`
+  [supplied by the model](#checkpoints-and-restarts).
 - In the example PLUMED writes one `KERNELS` or `HILLS` file and separate `COLVAR.0` and
   `COLVAR.1` files. TurboMACE appends `.rank0`, `.rank1`, etc. to the logs.
   For independent groups use `MPI.COMM_WORLD.Split` and a separate directory
@@ -656,6 +718,11 @@ before and at an exchange. Run it with
 `TM_PLUMED_MPI_KERNEL="$PLUMED_KERNEL" python -m pytest tests/pimd/test_plumed_replicas.py`.
 The worker launches four local ranks. It passed with PLUMED 2.10.2, Open MPI
 5.0.7 and mpi4py 4.1.2 on Linux.
+
+To compare restart and checkpoint costs, use the
+[shared OPES benchmark](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/README.md#shared-opes-histories-on-mpi-ranks).
+The [two- and four-rank CPU results](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/shared-opes-cpu-2026-12-27.md)
+check each walker and the shared kernels against an uninterrupted run.
 
 ### Resume a shared history
 

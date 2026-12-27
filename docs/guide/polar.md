@@ -49,6 +49,13 @@ radial methods, table sizes and preparation notices. The command exits with
 a nonzero status if a comparison fails or if the engine switches even one
 radial operator to exact evaluation during a spline check.
 
+To isolate the first input lookup, add `--precision fp64 --round-embedding O`.
+This uses exact CPU evaluation and rounds only the oxygen row of `h0` to
+fp32 in a copy. The reference keeps the original weights. Use `H` for
+hydrogen or `HO` for both. The
+[input sensitivity report](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/polar-inputs-2026-12-26.md)
+shows why the original and displaced cells can fail for different reasons.
+
 For example, on CPU both M and L passed all 25 frames with fp64 and the
 default spline tolerance of 1e-7. With `--spline-tol 1e-9` each model
 exceeded the default 4 GiB budget and fell back to exact evaluation.
@@ -65,6 +72,31 @@ that frame.
 In the model's automatic mode, an isolated molecule uses the real-space pair sum. Periodic systems use a reciprocal-space sum. An xy slab with periodic flags `(True, True, False)` receives the slab dipole correction. Stress is available for fully periodic structures.
 
 An export can instead specify a fixed electrostatic treatment. For a fully open structure evaluated under `pbc` or `slab`, the ASE calculator and `compute` use mace-torch's box around the molecule by default. Set `polar_open_cell="given"` to evaluate the supplied cell. This matters for charged systems. The torch-sim adapter defaults to the given cell.
+
+## Check the orientation of open molecules
+
+MACE-POLAR-1-M and L represent a dipole with charges displaced along fixed
+Cartesian axes in real space. Rotating an isolated molecule can therefore
+change its energy and the forces in the molecular frame, even in fp64. On
+three small molecules we measured a force component difference of up to
+0.012 eV/Å with M. Check more than one orientation if that is large on the
+scale of the signal you want to resolve. This effect comes from the
+[upstream approximation](https://github.com/ACEsuit/mace/issues/1719).
+
+From the checkout, compare both finite displacements with the analytic
+limit of the same kernel using a trusted fp64 export and PyTorch on CPU.
+
+```console
+turbomace bench polar --open-limit --model polar-M.tmace --output rotations.json
+```
+
+The report separates errors in the field features from those in the
+energy. It includes the native fp64 check, deviations from released
+predictions and the largest component difference after rotating forces
+into the same frame. Lower `--batch-atoms` to reduce reference memory.
+The comparison leaves the model unchanged. The limit changes predictions
+and has no accuracy guarantee against physical data. See the
+[rotation study](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/polar-open-rotation-2026-12-27.md).
 
 ## Compare polar slabs
 

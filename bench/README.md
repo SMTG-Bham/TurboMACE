@@ -147,16 +147,17 @@ the selector flags below.
 | `skin-stretch`, `skin-stretch-driver` | `skin_stretch.py`, `skin_stretch_driver.py` | CUDA kernel (needs `nvcc`) and full MD driver |
 | `dispersion` | `bench_dispersion.py` | `--host`: `dispersion_cpu.py` |
 | `cg-reuse` | `cg_reuse.py` | `--sass`: `cg_reuse_sass.py` (two `TM_KERNEL_CACHE` directories, cuobjdump) |
-| `polar` | `polar.py` | `--outputs`: `polar_outputs.py`; `--cpu`: `polar_cpu.py`; `--check-precision`: `polar_precision.py` |
+| `polar` | `polar.py` | `--outputs`: `polar_outputs.py`; `--cpu`: `polar_cpu.py`; `--check-precision`: `polar_precision.py`, [`--open-limit`](baselines/polar-open-rotation-2026-12-27.md): `polar_rotation.py` |
 | `phonons` | `phonon_frontends.py` | `--sweep`: `phonon_sweep.py` |
 | `phonon-displacements` | `phonon_displacements.py` | `--strategies`: `all`, `symmetry`, `coloring`, `both`, `hops3`, `hops2` |
 | `pimd` | `pimd.py` | `--multi-gpu`: `pimd_multi_gpu.py`; `--dispersion`: `pimd_dispersion.py` |
-| `domain` | `domain/dd.py` | `--capacity`: `domain/cap_dd.py`; `--check`: `domain/check_energies.py`; `--scaling`: `domain/scaling.py` |
+| `domain` | `domain/dd.py` | `--capacity`: `domain/cap_dd.py`; `--check`: `domain/check_energies.py`; `--scaling`: `domain/scaling.py`, `--rank-summary`: `domain/profiles.py` |
 | `liquid-mts` | `liquid_mts.py` | Fit a conservative split and check residuals and CPU costs on held-out liquid trajectories |
 | [`quartic-validation`](baselines/b200-quartic-nve-780.md) | `quartic_validation.py` | `--model PATH --element Si --temperature 450 --seed 13107 --ps 96` compares the public driver with full-force controls. Use the same equilibrated start in every arm. |
 | `gaudi` | `gaudi/ef_steps.py` (Gaudi2 card) | `--ab`: `gaudi/ab.py`; `--kernels`: `gaudi/kernel_times.py`; `--timeline`: `gaudi/host_timeline.py`; `--bundles`: `gaudi/bundles.py` |
 | `cuda-sender` | `cuda_sender.py` | `--model MODEL.tmace --output OUT.json` on one CUDA device with NVML or `nvidia-smi` |
 | [`cuda-spline-tables`](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-spline-tables-970.md) | `cuda_spline_tables.py` | `select`, `grow`, `host`, `layout` or `grid`, then `MODEL.tmace --sets 8 12 30 --precision fp32 fp64 --output OUT.json`. One process per case, run twice (the first can compile kernels). Needs an unshared GPU. NVML or `nvidia-smi` samples CUDA device zero by GPU UUID. |
+| [`shared-opes`](#shared-opes-histories-on-mpi-ranks) | `shared_opes.py` | One water walker per MPI rank with PLUMED built for shared OPES. |
 | studies | `qtb-anharmonic`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`), `conditional-force`, `mean-force-variance`, `md-thermostat`, `plumed-metad-grid`, `plumed-walkers`, `plumed-md`, `surrogate-swap`, `readout-ridge`, `readout-stability`, `readout-sweeps`, `readout-stream`, `training-changing`, `centred-energy`, `training-graph-buckets`, `phonon-bloch`, `materials-transfer`, `hybrid-muon`, `native-sampling` (`--deposition`: `sampling_deposition.py`), `sampling-statistics`, `shared-walkers` | |
 | tools | `report` (`report.py`), `stats` (`repeat_stats.py`), `piglet-xml` (`piglet_xml.py`), `gaudi-fixtures` (`gaudi_fixtures.py`), `op-inventory` (`op_inventory.py`), `split-radial` (`split_radial.py`) | |
 
@@ -635,11 +636,19 @@ use `--synthetic` in place of the model and add `--device cpu --molecules 4
 --sample-fs 6 --motion-steps 4` to the first command, with a new output file.
 
 The JSON stores the initial box and each finished case. Repeat the
-command to run any missing cases from that same box. If interrupted, the
-unfinished case starts over. Keep the software, hardware and settings
-fixed. Use a new file for a different comparison. Time grids must
-include the discard and end times. PILE needs a multiple of 6 fs between
-samples so all six timesteps land on each observation.
+command to run missing cases. A generated box is reused without another
+equilibration. With `--structure`, keep the original file. The benchmark
+checks its digest and rereads it on each start to preserve ASE constraints,
+fields and per-atom inputs. It checks the reordered positions, cell and
+masses against the report before continuing. If an older run resumed
+with these inputs, repeat it in a new file because some cases may have
+lost the inputs ([#1201](https://github.com/SMTG-Bham/TurboMACE/issues/1201)).
+PIGLET still requires an unconstrained system.
+
+After an interruption the unfinished case starts over. Keep the software,
+hardware and settings fixed. Use a new file for a different comparison.
+Time grids must include the discard and end times. PILE needs a multiple
+of 6 fs between samples so all six timesteps land on each observation.
 
 Each group contains per-walker energy estimates, 50-bin intermolecular
 RDFs and paired differences from the group's reference. Errors are
@@ -656,9 +665,20 @@ timestep and trajectory lengths of [#137](https://github.com/SMTG-Bham/TurboMACE
 
 ```bash
 python -m bench.pimd contraction --model model.tmace --device cuda --steps 8000 --walkers 8 \
-    --reference 4 --cases 4 4/2 4/4 4/8 --output water-intervals.json
+    --reference 4 --cases 4 4/2 4/4 4/8 --output water-intervals.json --resume
 python -m bench.pimd contraction --summarize water-intervals.json --reference 4
 ```
+
+With `--resume`, repeat the same command after an interruption. The first
+run saves the equilibrated box and replaces the JSON after each completed
+case. An interrupted case starts from the saved box. Completed cases keep
+their original timings and per-walker results. Keep the model, settings,
+device, software and load fixed when combining timings. A mismatched or
+edited report stops the run. Use a fresh output file for a new study.
+
+Without `--resume`, the command runs all cases again. Older reports can
+still be read with `--summarize`. They lack the starting box needed to
+resume. The separate `--fixed-paths` screen has no case checkpoints.
 
 All cases use the same log and trajectory strides. The total step count
 must be divisible by every requested interval. The report includes
@@ -848,6 +868,25 @@ host-staged transfers against the default NCCL. Keep profiling and timing
 in separate jobs. The report records the largest rank RSS and PyTorch
 allocator peak separately from the device-wide memory in use at the end.
 The device snapshot includes other processes and driver allocations.
+
+For a profile, choose a multiple of ten steps and a unique tag. Use one
+task per GPU. Rank zero writes one `DDPROF` record per rank after the timed
+interval, with the last graph's owned atoms, ghosts and edge counts.
+Run the following on one eight-GPU node, with `OMAT_TMACE` set to the export.
+
+```bash
+MASTER_ADDR=$(hostname) MASTER_PORT=29501 srun -n 8 --gres=gpu:8 turbomace bench domain 29 110 \
+    --prof --model "$OMAT_TMACE" --tag strong15-profile >strong15-profile.log
+turbomace bench domain --rank-summary strong15-profile.log --gpus 8 \
+    --tag strong15-profile --output profile.json
+```
+
+The summary checks for exactly one profile of each rank. With an archive
+from `bench.domain.collect` use the same command on the `.jsonl` file.
+`halo_wait` includes a synchronising collective, `halo_xfer` measures the
+transfer callback. Both occur inside `compute`. Avoid adding nested times
+or maxima from different ranks. The [profile checks](baselines/domain-scaling-2026-12.md#check-profile-coverage)
+show how to compare these counters.
 
 Collect the job logs and check strong scaling for a fixed cell with
 matching labels on each rank count. Quote the tag pattern to keep the
@@ -1143,16 +1182,27 @@ Use `--quintic` for six coefficients per column. Use `--budget` in bytes
 to accommodate larger sets.
 
 Each fresh build and each one-element extension has a separate pair of
-verification processes. They check logical coefficient hashes, stored
-errors and deterministic energies, forces and stresses. Hardware timings
-exclude those processes. A missing profile, unexpected exact fallback or
-disagreement stops the study with a nonzero status. The JSON stores
-`verification` separately from `cases`, which follow ABBA order for each
-repeat. Read `rss_after_first_mb` alongside `peak_rss_mb` for host memory
-in MiB. The `peak_vram_*` fields are samples and may miss short peaks.
-`conversion` separates the parallel interleave from upload. The direct
-path has only an `upload` time. Use the `host` study for a device-builder
-control and run the usual suite comparison separately.
+verification processes. They use `TM_PROFILE=1` to check the upload path,
+logical coefficient hashes, stored errors and deterministic energies,
+forces and stresses. In `verification`, `conversion` separates the parallel
+interleave from upload. Direct rows have only an `upload` time.
+
+The `cases` array contains ABBA blocks of fresh processes with profiling
+and table hashing off. A single `TM_TABLE_TRACE` line per upload records
+shape, logical bytes and device buffer capacity. Each worker checks the
+first and last results outside the timed calls. The study stops on a
+different path, allocation or output, an unexpected fallback, missing
+evidence or a change of GPU UUID, model, extension or runtime.
+
+Compare `rss_after_first_mb` and `rss_steady_mb` with `peak_rss_mb` for
+host memory in MiB. The `peak_vram_*` fields are samples and may miss
+short peaks. `summary` reports medians separately for fresh builds and
+extensions. For fp32, a first-call or steady-state median over 3% slower
+than A is a regression if the ranges are disjoint and inconclusive if
+they overlap. For the identical fp64 paths, a median change over 3% in
+either direction is inconclusive. Both outcomes return nonzero. Review
+the `noisy` flag and repeat variable timings. Use the `host` study for a
+device-builder control and run the usual suite comparison separately.
 
 ### Compare cubic-only and automatic CUDA spline selection
 
@@ -1266,6 +1316,30 @@ energy after removing translation. Compare each run against the
 small-step reference with the same masses. The 20 meV/atom abort limit
 only catches severe failures. Set accuracy tolerances before running.
 
+Use `--assess` ([source](liquid_mts_assess.py)) to check water or aluminium
+using the [short-run limits](baselines/liquid-mts-cpu-2026-12-26.md#nve-rejection-checks).
+Give the number of independent test trajectories and the requested duration
+per trial. Use a separate directory per model, fit, cell and mass choice.
+
+```bash
+turbomace bench liquid-mts --assess bench/results/liquid --starts 2 \
+    --duration-fs 480 --output liquid-check.json
+```
+
+Use at least two distinct starts. The report requires a direct ratio-one
+reference and the same set of ratios at each start. It checks masses,
+cell, atom order, initial conditions and sampling times. New files also
+carry the source hashes, fit parameters and requested ratios so missing
+or mixed trials are detectable even when an entire ratio is absent.
+Older files can only establish the observed grid.
+
+The JSON includes the measured errors and failed criteria on every
+trial. `passing_ratios` lists only ratios passing at every start.
+An invalid direct reference prevents acceptance. The command returns
+1 if no split passes, 2 for invalid input and 0 otherwise. Test transport,
+energy drift and amortised wall time on longer independent runs before
+using the results to choose production settings.
+
 ## Independent classical umbrella windows
 
 Run `python -m bench.umbrella_md --model mp0_medium.tmace --device cuda`
@@ -1288,13 +1362,47 @@ effective sample size of a reweighted free energy.
 Use `--steps 20000 --repeats 2` to reproduce the
 [molecular distance checks](baselines/umbrella-md-cpu-2026-12-26.md).
 
+## Shared OPES histories on MPI ranks
+
+With PLUMED built for MPI and OPES, point `PLUMED_KERNEL` at the kernel and
+use the same mpi4py and MPI implementation as PLUMED. Give the ranks a
+trusted H/O model and a new directory on a shared filesystem. Use a path
+without spaces or `#`.
+
+```bash
+mpiexec -n 2 python -m mpi4py -m bench.shared_opes --model water.tmace \
+    --beads 8 --steps 1000 --checkpoint-interval 100 --repeats 4 --run-dir opes-2
+```
+
+The same runner is registered as `turbomace bench shared-opes`. Under MPI
+replace `-m bench.shared_opes` with `-m turbomace_doctor bench shared-opes`.
+The [CPU comparison](baselines/shared-opes-cpu-2026-12-27.md) used two and
+four ranks. For CUDA add `--device cuda`. Give each local rank either its own
+visible GPU or the same ordered GPU list. The runner checks the selected
+devices by UUID. Repeat at fixed beads per walker with one water per rank.
+This measures throughput as walkers are added to one shared history.
+
+Each timing starts at `PlumedReplicas.run` after loading the model and a
+ten-step warm-up. It includes setup, the cross-rank model check, collective
+updates, output, cleanup and device synchronisation. Both arms write PLUMED
+state at the same interval. Only the checkpoint arm also saves per-rank
+TurboMACE checkpoints and verifies the shared state. Order alternates.
+`results.json` records each rank, the slowest rank per run and the paired
+fractional changes. Use at least two repeats to see both orders.
+
+The final run measures individual agreements and restarts from the
+penultimate checkpoint. It is excluded from the timing pairs. Agreement
+times include waiting for peers. The `deposition` check runs at every
+update, while actual deposits occur every five steps. The runner checks
+their count, clock and walker order. It requires exact replay for all
+uninterrupted runs and allows absolute differences up to 1e-10 after
+reading the text state back. Review the maximum errors for every quantity
+before using the timings. Keep rank count, placement, filesystem and the
+two write intervals with the results.
+
 ## PLUMED per step across walkers
 
-These measurements cover independent contexts. For shared OPES, time
-[`opes_walkers.py`](../examples/pimd/opes_walkers.py) across all ranks and
-report the rank count, beads per walker, MPI implementation and deposition interval.
-Record any OPES state writes and checkpoint intervals separately. State whether
-the timing includes startup and the collective model check.
+These measurements cover independent contexts.
 
 `turbomace bench plumed-walkers` times what `pimd` does per batch step with a PLUMED bias, without the model:
 centroids, every walker's evaluation and `update`, and the force on the device. It sweeps walkers, beads and devices
@@ -1378,6 +1486,33 @@ the original fixed disordered occupation. A missing autocorrelation window
 or zero variance gives null in JSON. See the
 [matched-start CPU measurements](baselines/surrogate-swap-cpu-2026-12-26.md).
 
+To compare separated swaps (#1099, #1059), add e.g.
+`--region-radii 3 4 --region-eval both --global-interval 5 --timing 1000`
+on CPU. Use `--region-eval full` for a GPU. Each radius adds a zero-coupling
+control with one random pair per sphere (`region pairs`) and a frozen fit
+for each `--k` (`region fit`). They share the starting occupations and keep
+one observation per block including rejections, partial changes and returns.
+Every fifth block in this example uses the entire cell to mix distant sites.
+Regional chains run separately even with `--batch-chains`. Only the global
+comparisons include timing widths above one.
+
+`region_attempts` includes unchanged endpoints and counts a whole-cell block
+once. `regions_per_local_block` excludes whole-cell blocks. `region_acceptance`
+is conditional on a changed proposal, while `changed_per_block` counts sites
+after acceptance, averaged over all blocks. Measure both this activity and
+autocorrelation. A large number of accepted swaps can still leave the
+longest concentration wave nearly unchanged.
+
+Use `--max-rhat 1.05` to suppress all effective rates for a row unless at
+least two independently started chains give finite positive correlation
+times and split R-hat at most 1.05 for all three observables. Check
+`rate_exclusions` in the JSON. Failure of the one-walker serial comparison
+also suppresses all gains and break-even times. Inspect chain halves and
+uncertainties even for passing rows. When retiming, the saved limit applies
+unless overridden. Use the same model and precision, keep the timing starts
+and choose a multiple of each regional period. Files with a model digest
+are checked before loading the model.
+
 ## Readout ridge fits
 
 `turbomace bench readout-ridge MODEL.tmace DATA_DIR` reruns the held-out experiment of #803 on rMD17 molecules. It
@@ -1422,6 +1557,33 @@ in memory: the bytes kept, the solve times and the largest difference between th
 new rattled SrTiO₃ structure every step, from 40 to 8,640 atoms; see the
 [19 December baseline](baselines/training-changing-2026-12-19-b200.md). `--ways projected one-shift` compares exact
 gradients with those of `OneShift`, from two first-order passes (#1073).
+
+The separate `--paired` study uses a force-only loss. This avoids a raw
+total-energy residual dominating the gradient. Check the input shapes first.
+
+```bash
+turbomace bench training-changing --paired MODEL.tmace --plan-only --json sizes.json
+turbomace bench training-changing --paired MODEL.tmace --json replay.json
+```
+
+The default cases are ethanol and cubic SrTiO₃ repeats 2, 3, 4, 6, 8 and 10.
+Use `--cases ethanol 2 --steps 3 --device cpu` for a short eager-only check.
+Each of the two gradient estimators runs from fresh weights with the same
+rattles and Adam settings. Eager and recorded OneShift use the same seed.
+Host padding makes every step of one size fit one graph. Check `edges`,
+`padded_to` and `added_edges` to quantify extra work.
+
+On CUDA, compare the replay loss and final weights to the matching eager arm
+(`loss_max_abs` and `weight_max_abs`) and check `same_limited`. A successful
+allocation alone says nothing about accuracy. `record_s` includes warm-up and
+state restoration during graph construction. `median_ms` and `atoms_per_s`
+use the updates after two initial steps, excluding host graph construction
+and upload. The replay includes its copy into static input buffers.
+`setup_peak_*` covers construction, recording and the first two updates.
+`peak_*` covers the remaining steps. Both report PyTorch allocator peaks
+above the pre-model baseline in bytes, including the active model and
+optimizer. Run each large case separately to confirm capacity. `oom` rows
+carry no timings.
 
 `turbomace bench training-graph-buckets MODEL.tmace DATA_DIR` trains a pass over batches of eight rMD17 molecules
 drawn at random from ethanol, malonaldehyde and uracil, so atom and edge counts change from batch to batch, eagerly and
@@ -1517,6 +1679,12 @@ in all arms. The default keeps the original constant learning rates. The per-see
 JSON curves give training time at each rate, total search time through validation
 and optimizer tensor storage. The chosen weights are evaluated on the test split
 once after the search.
+
+Add `--gradients exact one-shift` to run the held-out comparison for each
+optimizer. Use `--shift-step` to set the target displacement (default 0.01 Å).
+The sign generator restarts for each rate. `--checkpoints` sets the validation
+steps and ends at the training budget. `--seeds` selects independent batches.
+See [the CPU checks](baselines/one-shift-cpu-2026-12-27.md) for a short example.
 
 ## Metal spline memory and throughput
 

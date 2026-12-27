@@ -18,6 +18,67 @@ class Trap(HarmonicTrap):
         return {"energy": 0.5 * self.k0 * (q * q).sum((1, 2)), "forces": -self.k0 * q.reshape(-1, 3)}
 
 
+def test_force_matching_checks_custom_fingerprint(tmp_path):
+    class IdentifiedTrap(Trap):
+        def checkpoint_fingerprint(self):
+            return {"spring": self.k0}
+
+    result = pimd(Atoms("H"), IdentifiedTrap(.7), beads=2, steps=1, trajectory_interval=1,
+                  beads_in_trajectory=True)
+    path = tmp_path / "labels.xyz"
+    assert export_centroid_forces(path, result, IdentifiedTrap(.7)) == 2
+    for model in (IdentifiedTrap(.2), Trap(.7)):
+        with pytest.raises(ValueError, match="sampled potential"):
+            export_centroid_forces(path, result, model)
+        with pytest.raises(ValueError, match="sampled potential"):
+            replica_force_series(result, model, np.ones(2))
+
+
+def test_force_matching_rejects_misaligned_frames_before_writing(tmp_path):
+    from dataclasses import replace
+
+    model = Trap(.7)
+    atoms = Atoms("H2", positions=[[0., 0., 0.], [1., 0., 0.]])
+    result = pimd(atoms, model, beads=2, steps=2, trajectory_interval=1, beads_in_trajectory=True)
+    path = tmp_path / "labels.xyz"
+    result.atoms.info["centroid_forces"] = 123.
+    cells = np.array([np.eye(3) * x for x in (5., 6., 7.)])
+    result = replace(result, trajectory_cells=cells)
+    assert export_centroid_forces(path, result, model) == 3
+    for frame, cell in zip(read(path, index=":"), cells):
+        np.testing.assert_array_equal(frame.cell.array, cell)
+        assert "centroid_forces" not in frame.info
+    assert result.atoms.info["centroid_forces"] == 123.
+    original = path.read_bytes()
+    broken = result.trajectory.copy()
+    broken[-1, 1, 0, 0] = np.nan
+    for change, message in [
+        (dict(trajectory_steps=np.arange(2)), "steps"),
+        (dict(trajectory_steps=np.arange(3)[:, None]), "steps"),
+        (dict(trajectory_steps=np.array([0., 1., np.nan])), "steps"),
+        (dict(trajectory=result.trajectory[:, :1]), "trajectory.*shape"),
+        (dict(trajectory=result.trajectory[:, :, :1]), "trajectory.*shape"),
+        (dict(trajectory_cells=np.zeros((2, 3, 3))), "cells"),
+        (dict(trajectory=broken), "non-finite.*step 2"),
+        (dict(config=dict(result.config, barostat={}), trajectory_cells=None), "cells"),
+    ]:
+        damaged = replace(result, **change)
+        with pytest.raises(ValueError, match=message):
+            export_centroid_forces(path, damaged, model, chunk=1)
+        with pytest.raises(ValueError, match=message):
+            replica_force_series(damaged, model, np.ones(2))
+        assert path.read_bytes() == original
+
+
+def test_replica_force_series_checks_recomputed_forces():
+    model = Trap(.7)
+    result = pimd(Atoms("H"), model, beads=2, steps=1, trajectory_interval=1, beads_in_trajectory=True)
+    for forces, message in [(np.zeros((3, 2)), "shape"), (np.full((2, 3), np.inf), "non-finite")]:
+        model.compute = lambda *args, **kw: {"forces": forces}
+        with pytest.raises(ValueError, match=message):
+            replica_force_series(result, model, np.ones(2))
+
+
 def test_export_rejects_broadcast_forces_and_preserves_previous_data(tmp_path):
     from types import SimpleNamespace
 

@@ -8,18 +8,159 @@ from datetime import datetime, timezone
 import hashlib
 import importlib
 import json
+import math
 import os
 from pathlib import Path
 import platform
+import re
 import subprocess
 import sys
 from xml.etree import ElementTree
 
 
-def qualification_results(path: Path, pytest_status: int, *, polar=False, dispersion=False) -> dict:
+SUITES = ("resident", "simulation", "graphs", "hiprtc", "multi-gpu", "torchsim")
+
+
+def suite_cases(suites):
+    """Required pytest IDs by feature. A skip with a reason still fails a requested suite."""
+    if unknown := set(suites) - set(SUITES):
+        raise ValueError(f"unknown HIP suites: {sorted(unknown)}")
+    cases = {}
+
+    def include(module, test, params=()):
+        for param in params or [None]:
+            name = f"test_{test}" + (f"[{param}]" if param is not None else "")
+            cases[name] = f"test_hip_{module}"
+
+    precisions = ("fp64", "fp32")
+    modes = [f"{r}-{p}" for r in ("exact", "spline") for p in precisions]
+    if "resident" in suites:
+        include("autograd", "weighted_resident_vjp_finite_difference_and_stream_lifetime",
+                ("exact-fp64", "spline-fp32"))
+        include("polar", "hip_polar_caller_stream", precisions)
+        include("halo", "halo_setup_and_callback_recovery")
+        include("halo", "explicit_ghosts", [f"{rows}-{p}" for rows in (0, 32) for p in precisions])
+        include("halo", "spline_sender_halo_with_offload", precisions)
+        include("pimd", "energies_forces_and_strains",
+                [f"hip-{budget}-{centroid}" for budget in (None, 4) for centroid in (False, True)])
+        include("pimd", "restart_and_microbatches", ("hip-beads", "hip-modes", "hip-barostat", "hip-restraint"))
+    if "simulation" in suites:
+        include("drivers", "motion_and_batch_invariance", ("hip-nve", "hip-langevin", "hip-bussi", "hip-npt"))
+        include("drivers", "continuation_and_constraints", ["hip"])
+        include("drivers", "relaxation", ("hip-fire-fixed", "hip-lbfgs-cell"))
+        include("md_graph", "chunks_replay_and_scalar_steps", ("hip-nve", "hip-bussi", "hip-langevin-torch", "hip-npt"))
+        include("md_graph", "rebuild_rollback_and_batch_changes", ["hip"])
+        include("md_graph", "eager_steps_obey_hip_switches_and_constraints", ["hip"])
+        include("md_graph", "native_step_dispatch", ("hip-nve", "hip-torch-com", "hip-torch", "hip-hash", "hip-bussi"))
+        include("md_graph", "native_hip_nve_controls")
+    if "graphs" in suites:
+        include("experimental_graph", "experimental_graph_staging_replay_and_invalidation", modes)
+        include("experimental_graph", "direct_io_pointer_replacement_and_node_energy_fallback", modes)
+    if "hiprtc" in suites:
+        include("inference", "experimental_generated_add", precisions)
+        include("inference", "experimental_add_unavailable_provider_uses_generic")
+        include("inference", "experimental_generated_symcon", [f"{n}-{p}" for n in (1, 2) for p in precisions])
+        include("inference", "experimental_symcon_generic_fallback", ("provider", "limit"))
+        include("inference", "generated_convolution_fallback", ("missing_compiler", "part_limits"))
+        include("inference", "generated_convolution_modes", modes)
+        include("inference", "generated_convolution_locations", modes)
+        include("inference", "reverse_convolution_gradients", modes)
+        include("inference", "buffered_convolution_gradients",
+                [f"{v}-{p}" for v in ("residual-spline", "residual-exact", "att-exact") for p in precisions])
+    if "multi-gpu" in suites:
+        include("multi_gpu", "multi_gpu_host_inference", ["embedding-spline-fp32"])
+    if "torchsim" in suites:
+        include("torchsim", "torchsim_on_amd", precisions)
+    return cases
+
+
+def cpu_reference(report):
+    """Both fp64 tests must have used the same CPU binary, including when a forced ISA fell back."""
+    references = []
+    for mode in ("exact", "spline"):
+        name = f"turbomace.hip.cpu_reference.{mode}"
+        entries = report.findall(f".//property[@name='{name}']")
+        if len(entries) != 1:
+            raise ValueError(f"expected one CPU reference for {mode}")
+        references.append(json.loads(entries[0].get("value", "")))
+    cpu, other = references
+    if cpu != other:
+        raise ValueError("different CPU references for exact and spline comparisons")
+    if (not cpu["file"] or not cpu["isa"] or not re.fullmatch("[0-9a-f]{64}", cpu["sha256"])):
+        raise ValueError("incomplete CPU reference")
+    return cpu
+
+
+def radial_ids(tables, mode):
+    """The radial output slots must match. Table sizes may differ between CPU and HIP."""
+    slots = set()
+    if not isinstance(tables, dict) or not tables:
+        raise ValueError("missing radial memory report")
+    for label, size in tables.items():
+        prefix, slot, method = label.split()
+        valid = (size == 0 and method == "exact" if mode == "exact"
+                 else size > 0 and method in {"cubic", "quintic", "xtable"})
+        if prefix != "radial" or not slot.isdecimal() or int(slot) in slots or type(size) is not int or not valid:
+            raise ValueError(f"invalid {mode} radial entry {label!r} with {size} bytes")
+        slots.add(int(slot))
+    return slots
+
+
+def consistent_error(error, ndim):
+    """Recompute the signed pair's discrepancy after the round trip through JSON and JUnit."""
+    index = error["index"]
+    if not isinstance(index, list) or len(index) != ndim or any(type(i) is not int or i < 0 for i in index):
+        return False
+    if any(i >= 3 for i in index[1:]):  # Cartesian component(s) after the system or atom number
+        return False
+    values = [error[k] for k in ("cpu", "hip", "scale", "absolute", "scaled")]
+    if not all(type(v) in (float, int) and math.isfinite(v) for v in values):
+        return False
+    cpu, hip, scale, absolute, scaled = values
+    return (scale >= max(1., abs(cpu)) and absolute == abs(hip - cpu)
+            and scaled == absolute / scale and scaled <= 1e-9)
+
+
+def fp64_results(report):
+    """Collect CPU comparisons even when a hardware test failed part way through the model matrix."""
+    rows = {"exact": [], "spline": []}
+    cases = None
+    for prop in report.iter("property"):
+        key = prop.get("name", "")
+        if not key.startswith("turbomace.hip.fp64."):
+            continue
+        mode = key.removeprefix("turbomace.hip.fp64.")
+        data = json.loads(prop.get("value", ""))
+        if mode == "cases":
+            if cases is not None:
+                raise ValueError("duplicate fp64 model list")
+            cases = data
+        else:
+            rows[mode].append(data)
+    if not cases or ["nonlinear", None] not in cases:
+        raise ValueError("missing fp64 model list or nonlinear control")
+    expected = {tuple(case) for case in cases}
+    complete = len(expected) == len(cases)
+    for mode, values in rows.items():
+        seen = {(item["variant"], item["head"]) for item in values}
+        if len(values) != len(expected) or seen != expected:
+            complete = False
+        for item in values:
+            tables = item["radial_bytes"]
+            if radial_ids(tables["cpu"], mode) != radial_ids(tables["hip"], mode):
+                complete = False
+            if item["limit"] != 1e-9:
+                complete = False
+            for ndim, key in enumerate(("energy", "forces", "stress"), 1):
+                if not consistent_error(item["errors"][key], ndim):
+                    complete = False
+    return rows, complete
+
+
+def qualification_results(path: Path, pytest_status: int, *, polar=False, dispersion=False, suites=()) -> dict:
     """Read pytest's JUnit results. Every variant in both radial modes must pass in both precisions."""
     counts = dict(passed=0, skipped=0, failure=0, error=0)
-    modules = {}
+    modules = suite_cases(suites)
     for precision in ("fp64", "fp32"):
         for radial in ("exact", "spline"):
             modules[f"test_all_variants_against_cpu_and_oracle[{radial}-{precision}]"] = "test_hip_inference"
@@ -55,8 +196,16 @@ def qualification_results(path: Path, pytest_status: int, *, polar=False, disper
             required[name] = outcome if required[name] == "missing" else "duplicate"
     complete = (all(outcome == "passed" for outcome in required.values())
                 and not counts["failure"] and not counts["error"] and all(s["reason"] for s in skips))
-    return {"counts": counts, "required_cases": required, "skipped_cases": skips,
-            "exit_code": pytest_status or int(not complete)}
+    result = {"counts": counts, "required_cases": required, "skipped_cases": skips}
+    try:
+        result["fp64_comparisons"], comparisons_ok = fp64_results(report)
+        result["cpu_reference"] = cpu_reference(report)
+        if not comparisons_ok:
+            result["report_error"] = "Incomplete, inconsistent or out-of-tolerance fp64 comparisons"
+    except (KeyError, TypeError, ValueError, OverflowError) as exc:
+        result["report_error"] = f"Invalid fp64 comparisons: {exc}"
+    result["exit_code"] = pytest_status or int(not complete or "report_error" in result)
+    return result
 
 
 def write_record(path, record):
@@ -71,6 +220,28 @@ def digest(path):
         for block in iter(lambda: source.read(1 << 20), b""):
             result.update(block)
     return result.hexdigest()
+
+
+def check_suites(suites, devices, hip, env, record):
+    """Check prerequisites without enabling experimental paths implicitly."""
+    if "multi-gpu" in suites:
+        if len(devices) < 2:
+            raise RuntimeError("multi-gpu requires two visible AMD devices")
+        hip.check_device(1)
+    if "graphs" in suites and (env.get("TM_HIP_EXPERIMENTAL_GRAPH") != "1" or env.get("TM_GRAPH") == "0"):
+        raise RuntimeError("graphs requires TM_HIP_EXPERIMENTAL_GRAPH=1 and TM_GRAPH enabled")
+    if "hiprtc" in suites:
+        provider = Path(env.get("TM_HIP_RTC_LIBRARY", ""))
+        if not provider.is_absolute() or not provider.is_file():
+            raise RuntimeError("hiprtc requires an absolute TM_HIP_RTC_LIBRARY path to the compiler library")
+        record["hiprtc"] = {"file": str(provider), "sha256": digest(provider)}
+    if set(suites).intersection(("graphs", "resident", "simulation", "torchsim")):
+        torch = importlib.import_module("torch")
+        if not torch.version.hip or not torch.cuda.is_available():
+            raise RuntimeError("the requested suites need ROCm PyTorch with an AMD device")
+        record["torch"] = {"version": str(torch.__version__), "hip": torch.version.hip}
+    if "torchsim" in suites:
+        importlib.import_module("torch_sim")
 
 
 def qualify(args, record, report, lock):
@@ -109,6 +280,7 @@ def qualify(args, record, report, lock):
     for module in ("pytest", "torch", "mace.modules", "e3nn", "ase"):
         importlib.import_module(module)
     env = os.environ.copy()
+    check_suites(args.require, devices, hip, env, record)
     if args.polar_model:
         path = args.polar_model.resolve(strict=True)
         env["TM_HIP_POLAR_MODEL"] = str(path)
@@ -134,7 +306,10 @@ def qualify(args, record, report, lock):
             output.write(line)
         status = process.wait()
     record["pytest_exit_code"] = status
-    record.update(qualification_results(junit, status, polar=bool(args.polar_model), dispersion=dispersion))
+    record.update(qualification_results(junit, status, polar=bool(args.polar_model), dispersion=dispersion,
+                                        suites=args.require))
+    if "hiprtc" in record and digest(Path(record["hiprtc"]["file"])) != record["hiprtc"]["sha256"]:
+        raise ValueError("HIPRTC library changed during qualification")
     if image is not None and digest(image) != record["extension"]["sha256"]:
         raise ValueError("HIP extension changed during qualification")
     if args.polar_model and digest(path) != record["polar_model"]["sha256"]:
@@ -150,6 +325,8 @@ def main() -> int:
                         help="require this wave size on logical HIP device 0")
     parser.add_argument("--polar-model", type=Path, default=os.environ.get("TM_HIP_POLAR_MODEL"),
                         help="require MACE-POLAR synthetic and trained cases with this .tmace file")
+    parser.add_argument("--require", nargs="+", choices=SUITES, action="extend", default=[],
+                        help="require every case of these additional suites to pass, including optional paths")
     args = parser.parse_args()
     if args.polar_model:
         args.polar_model = args.polar_model.absolute()
@@ -167,7 +344,8 @@ def main() -> int:
             print(f"AMD qualification already running in {args.output}", file=sys.stderr)
             return 1
         record = dict(status="running", started=datetime.now(timezone.utc).isoformat(), expected_gfx=args.expected_gfx,
-                      expected_wave_size=args.expected_wave_size, python=sys.version, platform=platform.platform())
+                      expected_wave_size=args.expected_wave_size, required_suites=sorted(set(args.require)),
+                      python=sys.version, platform=platform.platform())
         write_record(report, record)
         try:
             for filename in ("pytest.xml", "pytest.log"):

@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from ._displacement_evaluation import DisplacementStats
-from ._displacement_run import run_displacements, validate_settings
+from ._displacement_run import _check_symprec, run_displacements, validate_settings
 from ._simulation import _SimulationConfig
 
 __all__ = ["Phonons", "PhononResult", "PhononStats", "CommensuratePhonons", "CommensuratePhononResult",
@@ -146,12 +146,6 @@ class PhononResult:
             n = len(self.atoms) * 3
             constants = constants.transpose(2, 0, 1, 3, 4).reshape(-1, n, n)
         return constants
-
-
-def _check_symprec(symprec):
-    if (isinstance(symprec, (bool, np.bool_)) or not isinstance(symprec, (int, float, np.integer, np.floating))
-            or not np.isfinite(symprec) or symprec <= 0):
-        raise ValueError("symprec must be positive and finite")
 
 
 class Phonons(_SimulationConfig):

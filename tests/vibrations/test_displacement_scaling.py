@@ -131,6 +131,21 @@ def test_ranks_split_phonons_and_a_failure_reaches_every_rank(symmetry):
     assert all(res.failed for res in results)
 
 
+def test_four_point_crystal_vibrations_share_only_the_distinct_displacements():
+    from ase.build import bulk
+    from support.vibration_helpers import MorsePairs
+
+    atoms = bulk("Si", "diamond", a=5.43)
+    reference = Vibrations(MorsePairs(), nfree=4).run(atoms)
+    models = [MorsePairs(), MorsePairs()]
+    results = _ranks(2, lambda comm: run_displacements(
+        Vibrations(models[comm.rank], nfree=4, symmetry=True), atoms.copy(), kind="vibrations", _comm=comm))
+    assert [m.evaluations for m in models] == [2, 1]  # equilibrium and two radii
+    for result in results:
+        np.testing.assert_allclose(result.to_ase().get_hessian_2d(), reference.to_ase().get_hessian_2d(),
+                                   rtol=0, atol=1e-10)
+
+
 def test_checkpoints_with_several_ranks_are_refused(tmp_path):
     with pytest.raises(NotImplementedError, match="several MPI ranks"):
         _ranks(2, lambda comm: run_displacements(Vibrations(HarmonicModel()), molecule(), kind="vibrations",

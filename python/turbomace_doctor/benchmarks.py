@@ -70,6 +70,7 @@ BENCHMARKS: Dict[str, Benchmark] = {
     "polar": Benchmark("bench.polar", SPEED, "MACE-POLAR: TurboMACE against mace-torch on NaCl cells and water clusters",
                        (("--outputs", "bench.polar_outputs", "cost of the charge/dipole/spin outputs and per-op times (CUDA)"),
                         ("--check-precision", "bench.polar_precision", "fp32 vs the fp64 reference on compressed periodic cells"),
+                        ("--open-limit", "bench.polar_rotation", "open-dipole rotation residuals and the zero-offset limit (CPU)"),
                         ("--cpu", "bench.polar_cpu", "one fresh-process MACE-POLAR-1-S CPU full call")), needs="mace-torch with polar support"),
     "phonons": Benchmark("bench.phonon_frontends", SPEED, "finite-displacement phonons: native batches against serial ASE",
                          (("--sweep", "bench.phonon_sweep", "fp32 error against an fp64 exact-radial reference over supercells"),)),
@@ -84,6 +85,7 @@ BENCHMARKS: Dict[str, Benchmark] = {
     "domain": Benchmark("bench.domain.dd", SPEED, "MD over domains (NCCL or Gloo, one rank per GPU), launch every rank with srun or torchrun",
                         (("--capacity", "bench.domain.cap_dd", "largest system per memory mode"),
                          ("--check", "bench.domain.check_energies", "energies of one structure agree on every GPU count"),
+                         ("--rank-summary", "bench.domain.profiles", "check all ranks in a synchronised domain profile"),
                          ("--scaling", "bench.domain.scaling", "check and summarise strong or weak scaling records")),
                         needs="several CUDA GPUs, NCCL"),
     "gaudi": Benchmark("bench.gaudi.ef_steps", SPEED, "Gaudi2: GaudiModel step times and accuracy against the CPU references on the G0 fixtures",
@@ -106,14 +108,16 @@ BENCHMARKS: Dict[str, Benchmark] = {
     "umbrella-md": Benchmark("bench.umbrella_md", SPEED, "independent against batched umbrella windows"),
     # ---- physics studies (accuracy, not speed)
     "metal-splines": Benchmark("bench.metal_splines", STUDY, "Metal spline growth, peak memory and MD against the 512 MiB policy", needs="Apple GPU and MACE-MPA-0 medium .tmace"),
-    "liquid-mts": Benchmark("bench.liquid_mts", STUDY, "fit a short-range pair force and measure held-out liquid residuals and costs on CPU (#1021)"),
+    "liquid-mts": Benchmark("bench.liquid_mts", STUDY, "fit a short-range pair force and measure held-out liquid residuals and costs on CPU (#1021)",
+                            (("--assess", "bench.liquid_mts_assess", "check saved water or aluminium NVE sweeps"),)),
     "quartic-validation": Benchmark("bench.quartic_validation", STUDY,
                                     "validate opt-in quartic NVE on diamond Si or Ge", needs="CUDA and fp64 MPA-0"),
     "readout-sweeps": Benchmark("bench.readout_sweeps", STUDY, "readout force features by weight sweeps against coordinate sweeps seeded across a batch (#804)"),
     "readout-ridge": Benchmark("bench.readout_ridge", STUDY, "ridge fits of the final readouts (turbomace.readout_fit) against Adam on the same weights, rMD17 molecules"),
     "readout-stream": Benchmark("bench.readout_stream", STUDY, "readout ridge fits streamed block by block (RidgeAccumulator) against ridge_path in memory: learning curve, time to a validation target, bytes kept (#804)"),
     "readout-stability": Benchmark("bench.readout_stability", STUDY, "readout ridge fits away from their data: penalty sweep, correction on stretched frames, NVT bond stability and NVE drift (#803)"),
-    "training-changing": Benchmark("bench.training_changing", STUDY, "optimiser-inclusive force-training step on a new SrTiO3 structure every step, reference against projected contraction, or against OneShift's two first-order passes, 40-8,640 atoms (#798, #1073)"),
+    "training-changing": Benchmark("bench.training_changing", STUDY, "optimiser-inclusive force-training step on a new SrTiO3 structure every step, reference against projected contraction, or against OneShift's two first-order passes, 40-8,640 atoms (#798, #1073)",
+                                   (("--paired", "bench.training_replay", "matched force gradients and CUDA graph replay on ethanol and SrTiO3"),)),
     "centred-energy": Benchmark("bench.centred_energy", STUDY, "force fine-tuning objectives on rMD17: total, centred, per-atom energy and forces only (#805)"),
     "training-graph-buckets": Benchmark("bench.training_graph_buckets", STUDY, "replayed training steps over batches of changing atom and edge counts (GraphedSteps' bounded cache) against eager steps: hit rate, recordings, pools, pass time (#802)"),
     "phonon-bloch": Benchmark("bench.phonon_bloch", STUDY, "exact force constants at any wave vector from the primitive cell (turbomace.bloch) against supercell phonons: time, memory, band error"),
@@ -129,6 +133,8 @@ BENCHMARKS: Dict[str, Benchmark] = {
     "md-thermostat": Benchmark("bench.diagnose_md_thermostat", STUDY, "where a mean temperature away from the target comes from"),
     "plumed-metad-grid": Benchmark("bench.plumed_metad_grid", STUDY, "direct against gridded 1D PLUMED METAD: deposition, restart and evaluation cost and accuracy at fixed histories", needs="PLUMED (PLUMED_KERNEL and the plumed binding)"),
     "surrogate-swap": Benchmark("bench.surrogate_swap", STUDY, "blocks of cheap surrogate swaps with one corrected model energy (#794): effective samples per second against serial, prefetched and local swap MC"),
+    "shared-opes": Benchmark("bench.shared_opes", STUDY, "shared OPES checkpoints and restarts across MPI walkers",
+                             needs="at least two MPI ranks, mpi4py and PLUMED with MPI and OPES"),
     "plumed-walkers": Benchmark("bench.plumed_walkers", STUDY, "PLUMED's per-step cost across walkers and beads against the device restraint, on CPU and CUDA", needs="PLUMED (PLUMED_KERNEL and the plumed binding)"),
     "native-sampling": Benchmark("bench.native_sampling", STUDY, "native OPES and metadynamics on MACE water: CUDA step-graph invariance and timings (#731)",
                                  (("--deposition", "bench.sampling_deposition", "CUDA event timings of one fp64 walker's update, model and CV excluded"),),
@@ -148,7 +154,8 @@ BENCHMARKS: Dict[str, Benchmark] = {
 
 # bench modules that are shared code, not commands (the registry test classifies every bench/**/*.py)
 LIBRARIES = frozenset({"bench", "bench.compare_common", "bench.device_pair", "bench.hip_rebuild",
-                       "bench.cuda_spline_growth", "bench.ipi_batch", "bench.md_common", "bench.structures", "bench.plan",
+                       "bench.cuda_spline_growth", "bench.cuda_spline_layout",
+                       "bench.ipi_batch", "bench.md_common", "bench.structures", "bench.plan",
                        "bench.plan.common", "bench.plan.records", "bench.plan.probe", "bench.plan.compete_report",
                        "bench.domain.collect", "bench.hip_idle", "bench.hip_reductions", "bench.cuda_spline_policy"})
 SUITE_HIP = "bench.hip"

@@ -77,19 +77,13 @@ class _EckartSpring:
 
 def _check_molecule(atoms, mass, symmetry, inputs, model):
     """The free centre of mass factors out. A pure reorientation cannot exchange internal wells."""
-    from ..embedding import per_atom_names
-
     if np.any(atoms.pbc) or atoms.constraints:
         raise ValueError("project_rotation needs an isolated, unconstrained molecule")
     if inputs["fields"] is not None and np.any(inputs["fields"]):
         raise ValueError("project_rotation needs zero external field")
     if getattr(model, "is_polar", False):
         raise ValueError("project_rotation requires rotational invariance, unavailable for open polar models")
-    for name in per_atom_names(getattr(model, "program", None)):
-        if name in (inputs["features"] or {}):
-            rows = np.asarray(inputs["features"][name])[:len(atoms)]
-            if not np.array_equal(rows, rows[symmetry.perm]):
-                raise ValueError(f"permutation must preserve per-atom feature '{name}'")
+    symmetry.check_inputs(inputs, model)
     x = atoms.positions - np.average(atoms.positions, weights=mass, axis=0)
     image = x[symmetry.perm] @ symmetry.rotation.T
     u, _, vh = np.linalg.svd(image.T @ (mass[:, None] * x))
@@ -177,7 +171,7 @@ class _OpenModes:
         return .5 * (p.square() + self.omega2 * q.square()).sum((0, 2, 3))
 
 
-def _sample_projected(state, forces, modes, dt, steps, skip, seed):
+def _sample_projected(state, forces, modes, dt, steps, skip, seed, run=None):
     """Generalised HMC. Keep the old position and reverse refreshed momentum on rejection."""
     import torch
 
@@ -185,7 +179,6 @@ def _sample_projected(state, forces, modes, dt, steps, skip, seed):
     shape = (state.P, state.W, -1, 3)
     q = modes.product(modes.C.T, modes.project((state.q.view(shape) - modes.centre) * modes.sqrt_m))
     noise = torch.empty_like(q)
-    p = modes.project(noise.normal_(generator=rng)) * np.sqrt(modes.kT)
     trace = state.q.new_empty((steps - skip, state.W))
     accepted = state.q.new_zeros(state.W)
 
@@ -194,15 +187,24 @@ def _sample_projected(state, forces, modes, dt, steps, skip, seed):
         if not bool(torch.isfinite(x).all()):
             raise ValueError("non-finite molecular positions in pimd_splitting")
         state.q.copy_(x.reshape_as(state.q))
-        energy, force, _ = forces(state, rebuild=initial or float(forces.skin_bound(state)) >= forces.skin)
+        rebuild = initial or float(forces.skin_bound(state)) >= forces.skin
+        energy, force, _ = forces(state, rebuild=rebuild)
+        if run is not None:
+            run.record_graph(rebuild)
         if not bool(torch.isfinite(energy).all() & torch.isfinite(force).all()):
             raise ValueError("non-finite model energy or force in pimd_splitting")
         f = modes.project(force.view(shape) / modes.sqrt_m)
         return energy.sum(0), modes.product(modes.C.T, f) * (.5 * dt)
 
-    energy, kick = model(q, initial=True)
-    link, f, derivative = modes.closure(q)
-    for step in range(steps):
+    start = run.start if run is not None else 0
+    if start:
+        q, p, energy, kick, link, f, derivative, accepted = run.restore(
+            rng, trace, q=q, p=q, energy=accepted, kick=q, link=accepted, f=q, derivative=accepted, accepted=accepted)
+    else:
+        p = modes.project(noise.normal_(generator=rng)) * np.sqrt(modes.kT)
+        energy, kick = model(q, initial=True)
+        link, f, derivative = modes.closure(q)
+    for step in range(start, steps):
         p = modes.damp * p + modes.sigma * modes.project(noise.normal_(generator=rng))
         new_q, new_p, new_link, new_f, new_derivative = modes.propagate(q, p + kick, f)
         new_energy, new_kick = model(new_q)
@@ -224,6 +226,9 @@ def _sample_projected(state, forces, modes, dt, steps, skip, seed):
         if step >= skip:
             trace[step - skip] = derivative
             accepted += take
+        if run is not None and run.due(step + 1):
+            run.save(step + 1, rng, trace, q=q, p=p, energy=energy, kick=kick, link=link,
+                     f=f, derivative=derivative, accepted=accepted)
     shape_out = modes.points, modes.replicas
     return (trace.T.reshape(*shape_out, -1).cpu().numpy(),
             (accepted / (steps - skip)).view(shape_out).cpu().numpy())

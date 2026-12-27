@@ -51,20 +51,29 @@ def main(argv=None):
     p.add_argument("--discard", type=float, default=80., help="initial time to discard in fs")
     p.add_argument("--seed", type=int, default=7)
     p.add_argument("--max-atoms", type=int, help="atoms per force microbatch")
+    p.add_argument("--run-dir", help="checkpoint and resume the ring sampler in this directory")
+    p.add_argument("--checkpoint-interval", type=int, default=0, help="ring steps between checkpoints")
+    p.add_argument("--rings-only", action="store_true", help="skip the instanton calculation")
     args = p.parse_args(argv)
+    if args.rings_only and (args.initial_path or args.save_path):
+        p.error("--rings-only cannot use --initial-path or --save-path")
+    if args.checkpoint_interval < 0 or (args.checkpoint_interval and args.run_dir is None):
+        p.error("--checkpoint-interval must be nonnegative and requires --run-dir when positive")
     model = turbomace.load(args.model, device=args.device, precision="fp64", radial="exact")
     left, right = wells(model)
-    initial = None if args.initial_path is None else np.load(args.initial_path, allow_pickle=False)
-    instanton = instanton_splitting(left, right, model, args.instanton_beads, args.temperature, initial_path=initial,
-                                   step=1.e-4, rigid_rotor=True, max_atoms=args.max_atoms,
-                                   tol=args.instanton_tol, max_iter=args.max_iter)
-    if args.save_path is not None:
-        np.save(args.save_path, instanton.path)
-    print(f"Instanton   {8065.544 * instanton.splitting:.4g} cm^-1   action {instanton.action:.4g}", flush=True)
+    if not args.rings_only:
+        initial = None if args.initial_path is None else np.load(args.initial_path, allow_pickle=False)
+        instanton = instanton_splitting(left, right, model, args.instanton_beads, args.temperature, initial_path=initial,
+                                       step=1.e-4, rigid_rotor=True, max_atoms=args.max_atoms,
+                                       tol=args.instanton_tol, max_iter=args.max_iter)
+        if args.save_path is not None:
+            np.save(args.save_path, instanton.path)
+        print(f"Instanton   {8065.544 * instanton.splitting:.4g} cm^-1   action {instanton.action:.4g}", flush=True)
     result = pimd_splitting(left, model, args.beads, args.temperature, steps=args.steps,
                             rotation=np.diag([1., 1., -1.]), project_rotation=True, points=args.points,
                             replicas=args.replicas, timestep=args.timestep, discard=args.discard,
-                            seed=args.seed, max_atoms=args.max_atoms)
+                            seed=args.seed, max_atoms=args.max_atoms, run_dir=args.run_dir,
+                            checkpoint_interval=args.checkpoint_interval)
     print("xi   derivative (eV)   error (eV)   minimum acceptance")
     for x, mean, error, rates in zip(result.xi, result.integrand, result.integrand_error, result.acceptance):
         print(f"{x:.6f}  {mean: .6f}  {error:.6f}  {rates.min():.4f}")

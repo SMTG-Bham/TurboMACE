@@ -2,6 +2,7 @@
 
 import json
 import os
+import signal
 from pathlib import Path
 import subprocess
 import sys
@@ -70,6 +71,37 @@ def test_worker_timeout_drains_descendants():
         common.run_worker_process([sys.executable, "-c", "import subprocess,sys,time; "
             "subprocess.Popen([sys.executable,'-c','import time; time.sleep(5)']); time.sleep(5)"], 0.1)
     assert time.monotonic() - start < 3
+
+
+@pytest.mark.skipif(os.name != "posix", reason="benchmark workers use POSIX process groups")
+@pytest.mark.parametrize("already_exited", [False, True])
+def test_worker_timeout_reaps_without_waiting_for_pipe_eof(monkeypatch, already_exited):
+    """A detached writer can keep either pipe open beyond the lifetime of the group."""
+    command = [sys.executable, "-c", "pass" if already_exited else "import time; time.sleep(5)"]
+    expired = subprocess.TimeoutExpired(command, 1, output=b"partial")
+    workers = []
+
+    def timed_out(proc, timeout=None):
+        if timeout is None:
+            pytest.fail("an inherited pipe need never reach EOF")
+        workers.append(proc)
+        if already_exited:
+            proc.wait()
+        raise expired
+
+    def gone(pid, sig):
+        assert pid == workers[0].pid
+        raise ProcessLookupError
+
+    monkeypatch.setattr(subprocess.Popen, "communicate", timed_out)
+    if already_exited:
+        monkeypatch.setattr(os, "killpg", gone)
+    with pytest.raises(subprocess.TimeoutExpired) as error:
+        common.run_worker_process(command, 1)
+    assert error.value is expired
+    worker, = workers
+    assert worker.returncode == (0 if already_exited else -signal.SIGKILL)
+    assert worker.stdout.closed and worker.stderr.closed
 
 
 def test_driver_keeps_the_last_record(monkeypatch):

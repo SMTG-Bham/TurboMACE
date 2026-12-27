@@ -27,6 +27,8 @@ print(result.free_energy, result.error)  # eV per supercell
 
 `radial="exact"` in fp64 gives the most accurate Hessian. The supercell must be fully periodic with at least two atoms. Its Hessian must have three translational zero modes and no unstable (imaginary) modes. The dense Hessian needs memory proportional to the square of the atom count.
 
+For a symmetric cell with every atom free, [`Vibrations(model, symmetry=True)`](vibrations.md#all-atom-vibrations-of-one-crystal-cell) can reduce the number of force evaluations for either finite-difference stencil. Check the softest modes against all displacements before reusing the setting across a volume grid.
+
 `beads` is the number of ring-polymer beads, the imaginary-time copies of each atom in the quantum stage. `points` and `mass_points` are the Gauss–Legendre quadrature orders of the two integrations. `replicas` sets the independent walkers at each quadrature point. Each walker runs 20000 steps of 0.5 fs by default, and the first 1000 fs are discarded (`steps`, `timestep` and `discard`, in fs). Temperature is in K.
 
 Both integrations use multiples of `sample_interval` steps at or after `discard`. A final step between samples appears in the classical log and is excluded from the estimate. Keep the default PILE-L thermostat or supply a canonical sampler. Both crystal drivers reject PIGLET before creating a checkpoint because the mass integration requires a canonical distribution.

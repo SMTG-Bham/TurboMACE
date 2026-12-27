@@ -13,6 +13,7 @@ spline tables (device): 28 pairs (21 reused, 7 built)
 spline tables (device): 28 pair(s), 1309 intervals, 1794 columns: colmax 3.2 ms, search 41.5 ms, fill 12.0 ms, 64 rows per batch
 CUDA radial: quintic, 503316480 coefficient bytes
 spline tables: direct fp32 upload 88.1 ms (480 MB)
+HOST_TABLE cubic rows 30720 columns 1024 bytes 503316480 capacity 503316480 direct 1
 """
 
 
@@ -33,6 +34,8 @@ def test_profile_lines_give_the_choice_bytes_reuse_and_timings():
     assert (p["pairs"], p["reused"], p["built"]) == (28, 21, 7)
     assert p["search_ms"] == [41.5] and p["fill_ms"] == [12.0] and p["colmax_ms"] == [3.2]
     assert p["intervals"] == 1309 and p["device_build"]
+    assert p["host_tables"] == [{"radial": "cubic", "rows": 30720, "columns": 1024,
+                                 "bytes": 503316480, "capacity": 503316480, "direct": 1}]
     assert p["upload"] == [{"kind": "direct fp32 upload", "ms": 88.1, "MB": 480}]
 
 
@@ -125,36 +128,92 @@ def test_layout_checks_are_separate_from_abba_pairs():
             assert env["TM_TABLE_DEVICE"] == 0 and env["TM_TABLE_PAR"] == env["TM_CUDA_QUINTIC"] == 1
             assert env["TM_DETERMINISTIC"] == 1 and env["TM_CONV_ATOMIC"] == 0
             assert bool(env["TM_TABLE_HASH"]) == bool(spec.get("verify")) == (idx < 2)
+            assert env["TM_PROFILE"] == int(idx < 2)
+            assert env["TM_TABLE_TRACE"] == env["TM_TABLE_INCR"] == 1
+            assert spec["layout_arm"] == ("B" if env["TM_TABLE_DIRECT"] else "A")
             assert spec["calls"] == (1 if idx < 2 else 20)
 
 
-@pytest.mark.parametrize("change", ["hash", "outputs", "bytes", "layout", "missing", "exact", "device", None])
-def test_layout_detects_changed_outputs_and_wrong_paths(change):
-    from bench.cuda_spline_tables import _check_layout
+def _layout_case(spec, env, sampler, base):
+    if not env:
+        return {}
+    verify = bool(spec.get("verify"))
+    assert env["TM_PROFILE"] == env["TM_TABLE_HASH"] == int(verify)
+    assert env["TM_TABLE_TRACE"] == env["TM_TABLE_INCR"] == 1
+    assert env["TM_TABLE_DIRECT"] == (spec["layout_arm"] == "B")
+    fp32 = spec["precision"] == "fp32"
+    direct = env["TM_TABLE_DIRECT"] and fp32
+    radial, width = ("quintic", 6) if env.get("TM_CUDA_QUINTIC") else ("cubic", 4)
+    lines = []
+    for rows in ([8, 16] if spec.get("prepare") else [16]):
+        size = rows * 256 * width * (4 if fp32 else 8)
+        capacity = size if direct else size + size // 4
+        lines.append(f"HOST_TABLE {radial} rows {rows} columns 256 bytes {size} capacity {capacity} direct {int(direct)}")
+        if verify:
+            lines.append(f"CUDA radial: {radial}, {size} coefficient bytes")
+            lines.append(f"TABLE_HASH {'a' * 16} rows {rows} tables 3 err 2.5e-8")
+            if direct:
+                lines.append("spline tables: direct fp32 upload 0.1 ms (0 MB)")
+            else:
+                lines.append("spline tables: host layout 0.2 ms, upload 0.1 ms")
+                lines.append("spline tables: device layout + upload 0.3 ms (0 MB)")
+    return {**parse_profile("\n".join(lines)), "env": env, "spec": spec,
+            "source": {"model_sha256": "1" * 64, "extension_sha256": "2" * 64, "gpu_uuid": sampler.uuid},
+            "outputs": {"energy": "1", "forces": "2", "stress": "3"},
+            "load_s": 0.5, "first_s": 0.9 if direct else 1., "median_ms": 1., "atom_steps_per_s": 256000.,
+            "peak_vram_total_mib": 5., "retained_vram_steady_mib": 4., "peak_rss_mb": 100.,
+            "rss_after_first_mb": 90., "rss_steady_mb": 70. if direct else 95.}
+
+
+@pytest.mark.parametrize("verify,damage", [
+    (True, lambda r: r["table_hashes"][0].update(hash="b" * 16)),
+    (True, lambda r: r["table_hashes"][1].update(error=2e-7)),
+    (True, lambda r: r["outputs"].update(forces="different")),
+    (True, lambda r: r["outputs"].pop("stress")),
+    (True, lambda r: r["tables"][0].update(bytes=20)),
+    (True, lambda r: r["upload"][1].update(kind="device layout + upload")),
+    (True, lambda r: r.pop("table_hashes")),
+    (True, lambda r: r["tables"][0].update(radial="exact")),
+    (True, lambda r: r.update(device_build=True)),
+    (True, lambda r: r.update(conversion=[{"layout_ms": 1}])),
+    (True, lambda r: r["host_tables"][0].update(radial="cubic")),
+    (True, lambda r: r["table_hashes"][1].update(rows=15)),
+    (True, lambda r: r["host_tables"][0].update(capacity=49153)),
+    (True, lambda r: r["host_tables"].pop()),
+    (True, lambda r: r.update(rss_after_first_mb=float("nan"))),
+    (True, lambda r: r.update(peak_rss_mb=0)),
+    (True, lambda r: r["source"].update(gpu_uuid="another device")),
+    (True, lambda r: r["source"].update(extension_sha256="3" * 64)),
+    (True, lambda r: r["upload"].pop()),
+    (True, lambda r: r.update(error="out of memory")),
+    (False, lambda r: r["outputs"].update(stress="different")),
+    (False, lambda r: r["host_tables"][1].update(capacity=98303)),
+    (False, lambda r: r.update(table_hashes=[{"hash": "a" * 16}])),
+    (False, lambda r: r.update(upload=[{"kind": "direct fp32 upload"}])),
+    (False, lambda r: r.update(conversion=[{"layout_ms": 0.1}])),
+    (False, lambda r: r["tables"].append({"radial": "quintic", "bytes": 98304})),
+    (False, lambda r: r["source"].update(model_sha256="bad")),
+])
+def test_layout_detects_changed_outputs_and_wrong_paths(verify, damage):
+    from types import SimpleNamespace
+    from bench import cuda_spline_layout as layout
 
     checks = {}
-    for direct in (0, 1):
-        out = {"radial": "cubic", "tables": [{"radial": "cubic", "bytes": 48}], "conversion": [{"layout_ms": 0.1}],
-               "upload": [{"kind": "direct fp32 upload" if direct else "device layout + upload"}],
-               "outputs": {"forces": "same"}, "table_hashes": [{"hash": "same"}]}
-        if direct:
-            if change == "hash":
-                out["table_hashes"][0]["hash"] = "different"
-            if change == "outputs":
-                out["outputs"]["forces"] = "different"
-            if change == "bytes":
-                out["tables"][0]["bytes"] = 20
-            if change == "layout":
-                out["upload"][0]["kind"] = "device layout + upload"
-            if change == "missing":
-                del out["table_hashes"]
-            if change == "exact":
-                out["radial"] = "exact"
-            if change == "device":
-                out["device_build"] = True
-        _check_layout(out, {"verify": True, "numbers": [14, 8], "precision": "fp32"},
-                      {"TM_TABLE_DIRECT": direct}, checks)
-        assert ("error" in out) == bool(direct and change)
+    sampler = SimpleNamespace(uuid="GPU-test")
+    # Prepare one element, then add the other. Changing either table invalidates the pair.
+    for _, spec, env in cases("layout", [2], ["fp32"], _args(repeats=1, quintic=True)):
+        if "prepare" not in spec:
+            continue
+        out = _layout_case(spec, env, sampler, 0)
+        inject = verify == bool(spec.get("verify")) and spec["layout_arm"] == "B"
+        if inject:
+            damage(out)
+        layout.check(out, spec, sampler.uuid, checks)
+        if inject:
+            assert out["error"]
+            return
+        assert "error" not in out
+    pytest.fail("did not exercise the requested arm")
 
 
 def test_layout_fingerprints_cover_stress_and_reject_bad_values():
@@ -169,59 +228,80 @@ def test_layout_fingerprints_cover_stress_and_reject_bad_values():
         _fingerprints(inputs)
 
 
-def test_layout_cli_keeps_hash_processes_out_of_timing(tmp_path, monkeypatch):
+@pytest.mark.parametrize("precision,trial,status", [
+    ("fp32", [1.03, 1.03], "pass"),
+    ("fp32", [1.04, 1.05], "regression"),
+    ("fp32", [0.99, 1.12], "inconclusive"),
+    ("fp64", [0.95, 0.95], "inconclusive"),
+    ("fp64", [1.04, 1.04], "inconclusive"),
+    ("fp64", [0.97, 0.97], "pass"),
+])
+def test_layout_comparison_gate(tmp_path, monkeypatch, precision, trial, status):
+    values = iter(trial * 2)
+
+    def change(spec, *args):
+        row = _layout_case(spec, *args)
+        if row and not spec.get("verify") and spec["layout_arm"] == "B":
+            row["median_ms"] = next(values)
+        return row
+
+    rc, out = _run_layout(tmp_path, monkeypatch, change, "--quintic", "--precision", precision)
+    assert rc == int(status != "pass") and out["status"] == status
+    for row in out["summary"]:
+        assert row["radial"] == "quintic"
+        assert row["comparisons"]["median_ms"]["status"] == status
+        assert row["comparisons"]["median_ms"]["noisy"] == (trial[1] - trial[0] > 0.03)
+
+
+@pytest.mark.parametrize("options", [["--sets", "2", "2"], ["--precision", "fp32", "fp32"], ["--precision", "mixed"]])
+def test_layout_rejects_ambiguous_cases(options):
+    from bench.cuda_spline_tables import main
+
+    with pytest.raises(SystemExit) as exc:
+        main(["layout", "m.tmace", *options])
+    assert exc.value.code == 2
+
+
+def _run_layout(tmp_path, monkeypatch, run, *options):
     import json
-    import torch
+    from types import SimpleNamespace
     from bench import cuda_spline_tables as study
 
-    class DummySampler:
-        samples = [(0, 20)]
-        method = "test"
-        uuid = "GPU-test"
-        name = "test"
-        stopped = False
-
-        def stop(self):
-            self.stopped = True
-
-    def run(spec, env, sampler, base):
-        if not env:  # unmeasured cache warmup
-            return {}
-        direct = env["TM_TABLE_DIRECT"] and spec["precision"] == "fp32"
-        r = {"radial": "cubic", "bytes": 1024, "tables": [{"radial": "cubic", "bytes": 1024}],
-             "first_s": 0.5, "median_ms": 1, "peak_vram_total_mib": 5, "retained_vram_steady_mib": 4,
-             "peak_rss_mb": 100, "env": env}
-        if direct:
-            r["upload"] = [{"kind": "direct fp32 upload"}]
-        else:
-            r.update(upload=[{"kind": "device layout + upload"}], conversion=[{"layout_ms": 0.5}])
-        if spec.get("verify"):
-            r.update(outputs={"stress": "0"}, table_hashes=[{"hash": "h"}])
-        return r
-
-    sampler = DummySampler()
+    sampler = SimpleNamespace(samples=[(0, 20)], uuid="GPU-test", name="test", method="test", stopped=False)
+    sampler.stop = lambda: setattr(sampler, "stopped", True)
     monkeypatch.setattr(study, "Sampler", lambda: sampler)
     monkeypatch.setattr(study.time, "sleep", lambda t: None)
     monkeypatch.setattr(study, "run_case", run)
-    monkeypatch.setattr(torch.cuda, "get_device_name", lambda i: "test")
     path = tmp_path / "study.json"
-    args = ["layout", "model.tmace", "--sets", "2", "--repeats", "1", "--output", str(path)]
-    assert study.main(args) == 0 and sampler.stopped
-    out = json.loads(path.read_text())
+    rc = study.main(["layout", "model.tmace", "--sets", "2", "--repeats", "1", "--output", str(path), *options])
+    assert sampler.stopped
+    return rc, json.loads(path.read_text())
+
+
+def test_layout_cli_keeps_hash_processes_out_of_timing(tmp_path, monkeypatch):
+    rc, out = _run_layout(tmp_path, monkeypatch, _layout_case)
+    assert rc == 0 and out["status"] == "pass" and out["threshold_fraction"] == 0.03
+    assert all(len(out[k]) == 64 for k in ("runner_sha256", "comparison_sha256", "growth_sha256"))
     assert len(out["cases"]) == 16 and len(out["verification"]) == 8
-    assert all("outputs" not in r and "table_hashes" not in r for r in out["cases"])
+    assert all(r["outputs"] and "table_hashes" not in r and "upload" not in r for r in out["cases"])
+    assert all(r["outputs"] and r["table_hashes"] and r["upload"] for r in out["verification"])
     assert [r["repeat"] for r in out["cases"][:4]] == [0, 0, 1, 1]
+    assert [row["prepare"] for row in out["summary"]] == [[], [14]] * 2
+    for row in out["summary"]:
+        fp32 = row["precision"] == "fp32"
+        assert row["capacity_bytes"]["B"] == (row["bytes"] if fp32 else row["capacity_bytes"]["A"])
+        assert row["medians"]["B"]["rss_steady_mb"] == (70 if fp32 else 95)
+        assert row["comparisons"]["first_s"]["change_fraction"] == pytest.approx(-0.1 if fp32 else 0)
 
     def changed(spec, *args):
-        r = run(spec, *args)
+        r = _layout_case(spec, *args)
         if r and not spec.get("verify"):
-            r["tables"][0]["bytes"] = 2048
+            r["host_tables"][0]["capacity"] += 1
         return r
 
-    monkeypatch.setattr(study, "run_case", changed)
-    sampler.stopped = False
-    assert study.main(args) == 1 and sampler.stopped
-    assert "differs" in json.loads(path.read_text())["cases"][-1]["error"]
+    rc, out = _run_layout(tmp_path, monkeypatch, changed)
+    assert rc == 1 and out["status"] == "error" and len(out["cases"]) == 1
+    assert "differs" in out["cases"][-1]["error"]
 
 
 @pytest.mark.parametrize("study", ["grow", "host", "layout"])
@@ -301,6 +381,12 @@ def test_grid_control_does_not_inherit_trial_settings(monkeypatch):
     spec = dict(model="m.tmace", structure="si64")
     assert tables.run_case(spec, {}, sampler, 12.)["retained_vram_steady_mib"] == 13.
     assert "TM_GRID_STEPS" not in seen[0] and "TM_TABLE_DEVICE" not in seen[0]
+    monkeypatch.setenv("TM_PROFILE", "1")
+    monkeypatch.setenv("TM_TABLE_HASH", "1")
+    _, trial, flags = list(cases("layout", [2], ["fp32"], _args(repeats=1, quintic=False)))[2]
+    assert "error" not in tables.run_case(trial, flags, sampler, 12.)
+    assert "TM_GRID_STEPS" not in seen[-1] and seen[-1]["TM_TABLE_TRACE"] == "1"
+    assert seen[-1]["TM_PROFILE"] == seen[-1]["TM_TABLE_HASH"] == seen[-1]["TM_TABLE_DEVICE"] == "0"
     sampler.samples = []
     assert "error" in tables.run_case(spec, {"TM_GRID_STEPS": 3}, sampler, 12.)
     assert seen[-1]["TM_GRID_STEPS"] == "3"
@@ -465,7 +551,8 @@ def test_growth_wall_gate(tmp_path, monkeypatch, times, status):
         assert summary["comparisons"]["median_ms"]["noisy"] == (status == "inconclusive")
 
 
-def test_growth_child_fingerprints_outside_timed_loop(tmp_path, monkeypatch):
+@pytest.mark.parametrize("arm", [{"growth_arm": "incremental"}, {"layout_arm": "B"}])
+def test_comparison_child_fingerprints_outside_timed_loop(tmp_path, monkeypatch, arm):
     from types import SimpleNamespace
     import torch
     import turbomace
@@ -499,12 +586,16 @@ def test_growth_child_fingerprints_outside_timed_loop(tmp_path, monkeypatch):
     monkeypatch.setattr(turbomace, "load", fake_load)
     monkeypatch.setattr(torch.cuda, "get_device_properties", lambda i: props)
     spec = dict(precision="fp64", model=str(path), prepare=[14], numbers=[14, 8], atoms=256,
-                warmup=1, calls=3, growth_arm="incremental")
+                warmup=1, calls=3, **arm)
     row = study.child(spec)
-    assert state["calls"] == 5 and samples == [1]
+    assert state["calls"] == 5 and samples == [1, 5]
+    assert row["rss_after_first_mb"] == row["rss_steady_mb"] == 5
     assert row["source"]["gpu_uuid"] == "GPU-" + props.uuid.lower()
     assert len(row["source"]["extension_sha256"]) == len(row["source"]["model_sha256"]) == 64
     state["different"] = True
     with pytest.raises(ValueError, match="changed on a repeated call"):
         study.child(dict(spec, verify=True, calls=1, warmup=0))
-    assert samples == [1, 6, 7]
+    assert samples == [1, 5, 6, 7]
+    with pytest.raises(ValueError, match="between first and final"):
+        study.child(spec)
+    assert samples[-2:] == [8, 12]
