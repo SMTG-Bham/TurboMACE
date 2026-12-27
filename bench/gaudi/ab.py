@@ -20,7 +20,9 @@ CASE defaults to mp0_ops_108 mp0_864 mp0_10976 (``build/gaudi/fixtures``). Each 
 call (fixed seeds, same for A and B) so geometry-keyed launch plans see new positions, as in MD. Prints one
 JSON line per case with the medians, B/A, a bootstrap 95% interval of B/A, and a verdict against
 ``--threshold`` (default 0.03, the 3% gate): "slower" if the whole interval is above 1 + threshold,
-"faster" if below 1 - threshold, else "same". The exit status is 1 if any case is "slower".
+"faster" if below 1 - threshold, "inconclusive" with fewer than two pairs or an interval crossing
+the slowdown limit, else "same". Return 1 if slower, inconclusive or outside the G2 limits for any
+requested output in any pair. Only ef_steps.py compares to CPU references at the original positions.
 ``--b-slowdown 0.05`` adds a deliberate 5% to B's calls, to check that the gate catches it.
 """
 
@@ -65,7 +67,9 @@ def ratio_interval(a, b, n_boot=2000, seed=0):
     return float(np.median(b) / np.median(a)), float(np.percentile(r, 2.5)), float(np.percentile(r, 97.5))
 
 
-def verdict(lo, hi, threshold):
+def verdict(lo, hi, threshold, calls):
+    if calls < 2 or lo <= 1 + threshold < hi:
+        return "inconclusive"
     if lo > 1 + threshold:
         return "slower"
     if hi < 1 - threshold:
@@ -141,9 +145,7 @@ def _halo_pairs(dom, comm, atoms, warmup, calls, threshold):
     peak = float(comm.allreduce(torch.tensor([rss], dtype=torch.float64), "max")[0])
     ratio, lo, hi = ratio_interval(*times)
     med = np.median(times, axis=1)
-    decision = verdict(lo, hi, threshold)
-    if calls < 2 or lo <= 1 + threshold < hi:
-        decision = "inconclusive"
+    decision = verdict(lo, hi, threshold, calls)
     return dict(atoms=atoms, ranks=comm.size, pairs=calls, hccl_exchanges_per_call=rounds,
                 host_ms=1.e3 * med[0], hccl_ms=1.e3 * med[1],
                 host_atom_steps_s=atoms / med[0], hccl_atom_steps_s=atoms / med[1], peak_rank_rss_mib=peak,
@@ -233,10 +235,12 @@ def main(argv=None) -> int:
     path = args.model or os.path.join(args.fixtures, "mp0_medium.tmace")
     if args.calls < 1 or args.warmup < 0:
         ap.error("need positive calls and nonnegative warmup")
+    if not all(np.isfinite(x) and x >= 0 for x in
+               (args.halo_buffer_mb, args.threshold, args.rattle, args.b_slowdown)):
+        ap.error("need finite nonnegative halo buffer size, threshold, rattle and slowdown")
     if args.halo_cells:
-        if (min(args.halo_cells) < 1 or not all(np.isfinite(x) and x >= 0 for x in
-                                                (args.halo_buffer_mb, args.threshold, args.rattle))):
-            ap.error("need positive cell repeats and finite nonnegative halo buffer size, threshold and rattle")
+        if min(args.halo_cells) < 1:
+            ap.error("need positive cell repeats")
         if args.a != "{}" or args.b != "{}" or args.b_env or args.b_slowdown:
             ap.error("--halo-cells compares transports on one model with the same settings")
         if "LOCAL_RANK" not in os.environ or "LOCAL_WORLD_SIZE" not in os.environ:
@@ -245,9 +249,12 @@ def main(argv=None) -> int:
             ap.error("--halo-cells requires at least two ranks")
         return _halo_main(args, path)
 
-    from ase import Atoms
-
     from turbomace.gaudi import GaudiModel
+
+    if __package__:
+        from . import ef_steps
+    else:  # python bench/gaudi/ab.py
+        import ef_steps
 
     env_b = dict(kv.split("=", 1) for kv in args.b_env)
     model_a = GaudiModel(path, **json.loads(args.a))
@@ -257,10 +264,10 @@ def main(argv=None) -> int:
              lambda at: model_b.compute(at, stress=args.stress))
     failed = False
     for case in args.cases:
-        z = np.load(os.path.join(args.fixtures, case + ".npz"))
-        base = Atoms(numbers=z["numbers"], positions=z["positions"], cell=z["cells"][0], pbc=z["pbcs"][0])
+        with np.load(os.path.join(args.fixtures, case + ".npz")) as z:
+            base = ef_steps.structure(z)
         times = ([], [])
-        dev = 0.0
+        worst = np.zeros(3 if args.stress else 2)
         for k in range(args.warmup + args.calls):
             at = base.copy()
             at.positions += np.random.default_rng(k).normal(0, args.rattle, at.positions.shape)
@@ -269,7 +276,7 @@ def main(argv=None) -> int:
             for j in order:
                 with _Env(env_b if j == 1 else {}):
                     t = time.perf_counter()
-                    res[j] = calls[j](at)
+                    result = calls[j](at)
                     if j == 1 and args.b_slowdown and times[0]:
                         stop = t + (time.perf_counter() - t) + args.b_slowdown * float(np.median(times[0]))
                         while time.perf_counter() < stop:
@@ -277,14 +284,22 @@ def main(argv=None) -> int:
                     dt = time.perf_counter() - t
                 if k >= args.warmup:
                     times[j].append(dt)
-            dev = max(dev, abs(res[0]["energy"] - res[1]["energy"]) / len(at))
+                values = ef_steps.outputs(result, len(base), args.stress)
+                # Snapshot the first result outside the timer before another call can reuse its storage.
+                res[j] = [v.copy() for v in values] if j == order[0] else values
+            worst = np.maximum(worst, ef_steps.errors(*res, len(base)))
         r, lo, hi = ratio_interval(times[0], times[1])
-        v = verdict(lo, hi, args.threshold)
-        failed |= v == "slower"
+        v = verdict(lo, hi, args.threshold, args.calls)
+        parity = bool(np.all(worst < ef_steps.LIMITS[:len(worst)]))
+        failed |= not parity or v in ("slower", "inconclusive")
         print(json.dumps({"case": case, "atoms": len(base), "a_ms": round(1e3 * float(np.median(times[0])), 3),
                           "b_ms": round(1e3 * float(np.median(times[1])), 3), "b_over_a": round(r, 4),
                           "ci95": [round(lo, 4), round(hi, 4)], "verdict": v,
-                          "energy_diff_per_atom": dev}), flush=True)
+                          "a_seconds": times[0], "b_seconds": times[1], "warmup": args.warmup,
+                          "threshold": args.threshold, "b_slowdown": args.b_slowdown,
+                          "energy_diff_per_atom": worst[0], "force_diff": worst[1],
+                          "stress_diff": worst[2] if args.stress else None,
+                          "parity": parity}, allow_nan=False), flush=True)
     return 1 if failed else 0
 
 

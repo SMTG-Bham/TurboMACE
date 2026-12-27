@@ -180,3 +180,65 @@ def test_exact_cpu_reference_required_up_to_twenty_thousand_atoms(tmp_path, monk
     with pytest.raises(SystemExit) as exc:
         ef_steps.main(["--steps", "0"])
     assert exc.value.code == 2
+
+
+@pytest.mark.parametrize("change", [None, "warmup", "reused", "stress", "nan", "shape", "missing", "uncertain"])
+def test_single_card_pair_compares_every_requested_output(tmp_path, monkeypatch, capsys, change):
+    from bench.gaudi import ab
+    from turbomace import gaudi
+
+    # Deliberately share a scratch array. A second call must not erase a previous difference.
+    scratch = np.zeros((4, 3))
+
+    class Config:
+        def __init__(self, path, candidate=False):
+            self.candidate = candidate
+            self.step = 0
+
+        def compute(self, atoms, stress):
+            self.step += 1
+            scratch.fill(0.)
+            out = dict(energy=0., forces=scratch)
+            if stress:
+                out["stress"] = np.eye(3)
+            if self.candidate and self.step == (1 if change == "warmup" else 2):
+                if change in ("warmup", "reused"):
+                    out["forces"][0, 1] = .001
+                elif change == "stress":
+                    out["stress"][0, 0] += .001
+                elif change == "nan":
+                    out["energy"] = np.nan
+                elif change == "shape":
+                    out["forces"] = out["forces"][:1]
+                elif change == "missing":
+                    del out["forces"]
+            return out
+
+    monkeypatch.setattr(gaudi, "GaudiModel", Config)
+    monkeypatch.setattr(ab, "ratio_interval", lambda a, b: (1., .99, 1.04 if change == "uncertain" else 1.01))
+    args = [*_timing_input(tmp_path), "--warmup", "1", "--calls", "3", "--b", '{"candidate": true}']
+    if change == "stress":
+        args.append("--stress")
+    if change in ("nan", "shape", "missing"):
+        with pytest.raises(ValueError, match="finite"):
+            ab.main(args)
+    else:
+        assert ab.main(args) == int(change is not None)
+        row = json.loads(capsys.readouterr().out)
+        assert row["parity"] == (change in (None, "uncertain"))
+        assert (row["verdict"] == "inconclusive") == (change == "uncertain")
+        assert len(row["a_seconds"]) == len(row["b_seconds"]) == 3
+        assert row["force_diff"] == (.001 if change in ("warmup", "reused") else 0.)
+        if change == "stress":
+            assert row["stress_diff"] == pytest.approx(.001)
+        else:
+            assert row["stress_diff"] is None
+
+
+@pytest.mark.parametrize("option", ["--b-slowdown", "--rattle", "--threshold"])
+def test_nonfinite_perturbations_cannot_start_a_timing_loop(option, capsys):
+    from bench.gaudi import ab
+
+    with pytest.raises(SystemExit) as exc:
+        ab.main([option, "inf"])
+    assert exc.value.code == 2 and "finite nonnegative" in capsys.readouterr().err
