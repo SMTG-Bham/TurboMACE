@@ -563,9 +563,42 @@ driver cache disabled; see [first MD](https://github.com/SMTG-Bham/TurboMACE/blo
 neighbour list with `skin=0` under larger random-walk and jitter steps; see
 [larger displacements](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-auto-list-displacement-1025.md).
 
-`turbomace bench md-schedule` forces the SM100 fixed-cell schedule for
-[other thermostats and timesteps](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-md-schedule-1025.md), NVE
-included, with one warmed driver per arm.
+### Fixed-cell MD scheduling on SM100
+
+The default `turbomace bench md-schedule` comparison opens the eligibility
+checks for [other thermostats and timesteps](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-md-schedule-1025.md),
+including NVE, against tuning disabled. The usual precision and packed-row
+rules still apply. In particular `forced` cannot establish that a small
+fp32 alloy ran with a 0.64 Å skin.
+
+For the [MPA-0 timing outliers](https://github.com/SMTG-Bham/TurboMACE/issues/1025#issuecomment-7886185076),
+use an idle B200 with the same trusted MPA-0 program for all runs.
+
+```bash
+alloy=(python -m bench.md_schedule "$MPA" --precision fp32 --systems hea500
+       --thermostats langevin bussi --timesteps 1 --rounds 3)
+"${alloy[@]}" --arms default narrow --output current.json
+"${alloy[@]}" --arms wide-control narrow --output widths.json
+"${alloy[@]}" --arms control default --output schedule.json
+"${alloy[@]}" --arms default narrow --log-stress --output stress.json
+```
+
+* `default` uses the shipped policy. For CrMnFeCoNi at 700 K the automatic
+  tuning choice of 1 Å in fp32 can become 2 Å after the packed-row minimum.
+* `narrow` requests 0.64 Å with sparse virials. `wide-control` fixes 1 Å with
+  tuning disabled. Both require 1 fs Langevin or Bussi. They isolate the
+  earlier choices on today's build. They do not reproduce a historical binary.
+* `control` disables tuning and keeps automatic skin selection. Compare it
+  with `default` to check scheduling when both widths agree.
+
+Each round runs ABBA with one warmed driver per arm. Keep every sample,
+including outliers. Compare both adjacent pairs and repeat with reversed
+`--arms` to swap the initial order. `saved` is one minus the ratio of
+the second median time per step to the first. Inspect `tuned_skin` (null
+when disabled), effective `skin`, rebuilds, replays and the maximum energy,
+stress, position and velocity differences across all pairs. Keep runs
+with stress logging separate. Failed trajectories, unmatched logs and
+identical schedules cannot produce a new comparison.
 
 ## Specialised benchmarks
 
