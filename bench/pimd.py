@@ -165,6 +165,8 @@ def run_case(model, n_mol, beads, steps, device, plumed, warmup, skin=0.5, repea
             "engine_device_bytes": engine_bytes, "device_used_since_start_bytes": used,
             "process_peak_rss_bytes": rss, "engine_profile": engine_profile,
             "rebuilds": stats.rebuilds, "force_batches": stats.force_batches,
+            "step_graph_captures": stats.step_graph_captures, "step_graph_replays": stats.step_graph_replays,
+            "step_graph_setup_s": stats.step_graph_setup_s,
             "host_syncs": getattr(stats, "host_syncs", None),
             "stage_ms_per_step": {k: 1e3 * v / max(1, stats.steps) for k, v in stats.times.items()}}
 
@@ -175,6 +177,10 @@ def main(argv=None):
         from bench.pimd_water import main as compare_water
 
         return compare_water(argv[1:])
+    if argv[:1] == ["schedule"]:
+        from bench.pimd_schedule import main as compare_schedule
+
+        return compare_schedule(argv[1:])
     if argv[:1] == ["products"]:
         from bench.pimd_products import main as products
 
@@ -184,7 +190,7 @@ def main(argv=None):
 
         return compare_contraction(argv[1:])
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0],
-                                epilog="Use 'water' for timesteps, 'products' for mode products or 'contraction' for D3.")
+                                epilog="Use 'water' for timesteps, 'products' for transforms, 'schedule' for OBABO or 'contraction' for D3.")
     p.add_argument("--model", required=True)
     p.add_argument("--device", default="cuda")
     p.add_argument("--precision", default="fp32", choices=["fp32", "fp64"])

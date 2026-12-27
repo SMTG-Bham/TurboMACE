@@ -665,6 +665,33 @@ must be divisible by every requested interval. The report includes
 paired walker differences in the two energy estimates and each RDF bin.
 Use `--molecules` for smaller workflow checks.
 
+For a paired OBABO comparison, use the same water model on an idle
+device. Measure a large periodic box and many independent small ones
+in separate processes. Both examples use 6,144 bead atoms.
+
+```bash
+turbomace bench pimd --schedule --model water.tmace --device cuda --molecules 64 --walkers 1 --beads 32 --output large-box.json
+turbomace bench pimd --schedule --model water.tmace --device cuda --molecules 1 --walkers 64 --beads 32 --output many-boxes.json
+```
+
+Each round (`--rounds`) runs all six orders of the three schedules after
+warm-up. The schedules use bead coordinates, persistent modes and
+persistent modes with joined local PILE steps. Compare `median_ms_per_step`,
+the median absolute deviation, bead-atom steps/s and the changes in each
+block. The timings include initialisation and any graph recording. Each
+arm has a separate synchronised profile. Check `stage_ms_per_step.propagation`
+and the half-step capture and replay counts. Repeat with `TM_PIMD_GRAPH=0`
+for a direct control or `--log-interval 1` to observe every step. Keep
+`TM_PROFILE` off. Torch allocation peaks are per run, the engine reports
+its retained workspaces, and peak RSS covers the process.
+
+All runs start with the same seed. The report checks each walker, final
+states and log cadence and records the differences between repeats.
+Investigate changed fingerprints before interpreting the times. Only
+the first two schedules share noise. The joined updates use a different
+sequence with the same distribution. These short timings and repeated
+seeds cannot establish convergence of a physical observable.
+
 For equal work across batches, compare `--beads 32 --walkers 1 --molecules 64`
 with `--beads 32 --walkers 64 --molecules 1`. The latter uses independent
 small periodic boxes. Repeat each first with `--mode-state`, then with both

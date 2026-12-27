@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Profile CUDA PIMD half-step recording and replay separately from speculative chunk retries. Compare bead coordinates, persistent modes and joined local PILE updates with `turbomace bench pimd --schedule` (#1071, #67).
+
 - Compare the current SM100 NVT schedule with explicit 0.64 Å and 1 Å
   choices in `bench.md_schedule`. Record the actual skin and check both
   trajectory pairs in every round (#1025).
