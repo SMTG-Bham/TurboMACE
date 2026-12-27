@@ -167,6 +167,8 @@
   and the per-system transport are opt-in. The default exchange still uses Gloo. The
   comparison checks ownership, outputs and exchange counts on each rank. It retains
   paired timings and buffer sizes and flags inconclusive comparisons (#433, #1229).
+  The fixture command once again builds the synthetic residual case and stages the
+  supplied MP-0 program beside the reference files (#1230).
 
 - Evaluate the final MD energy, forces and stress at the returned geometry after
   `CRescale` or `BerendsenBarostat` changes the cell. Keep the integration log

@@ -203,7 +203,23 @@ standard cases need no download.
 `torchsim.json` records its GPU cases as skipped, so keep only its three CPU cases for a `--require-all` run.
 Synthetic models exercise the supported architectures; their timings do not predict every trained model.
 
-Gaudi2 scripts in `bench/gaudi/` (fixtures from `python -m bench.gaudi_fixtures`):
+Prepare the Gaudi2 fixtures on a CPU host from a trusted MACE-MP-0 medium export. For the
+small resident and domain checks, run the following from the checkout.
+
+```bash
+python -m bench.gaudi_fixtures --program "$MP0_TMACE" --sizes 864
+```
+
+This writes `residual_ops`, `mp0_ops_108` and `mp0_864` in `build/gaudi/fixtures`.
+The default includes a synthetic program built from the test helpers and the reference
+executor's values and gradients. Omit `--sizes 864` to add the two larger benchmarks
+needed for a complete `ef_steps.py` run. Those cost considerably more CPU memory and time.
+The output directory includes the supplied program under the name `mp0_medium.tmace` used
+by the Gaudi tools. Select a fresh `--out` directory if a different program already exists.
+Transfer the directory intact and verify each program and NPZ file against its `sha256` in
+`manifest.json` before testing on the cards.
+
+Gaudi2 scripts in `bench/gaudi/` include the following tools.
 
 - `ef_steps.py`: accuracy against the CPU references and step times on the G0 fixtures.
 - `ab.py`: in-process interleaved A/B of two `GaudiModel` configurations (`--a`/`--b` keyword arguments as JSON,
