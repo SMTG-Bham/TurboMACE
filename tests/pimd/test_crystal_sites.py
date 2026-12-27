@@ -97,3 +97,26 @@ def test_sampled_classical_frames_resume_without_changing_either_integral(tmp_pa
         np.testing.assert_array_equal(left.trajectory, right.trajectory)
     with pytest.raises(ValueError, match="save_classical_trajectory"):
         crystal_free_energy(ref, model, run_dir=tmp_path, **settings)
+
+
+@pytest.mark.parametrize("calls", [9, 18 + 9], ids=["classical", "quantum"])
+def test_resume_between_samples_recovers_both_trajectories(tmp_path, calls):
+    """Write a frame at step eight, then lose the work after the checkpoint at step five."""
+    from support.pimd_helpers import Crash, crash_after
+
+    ref = crystal()
+    options = dict(beads=2, points=2, mass_points=2, steps=17, timestep=.5, discard=0., seed=42,
+                   save_classical_trajectory=True)
+    dense = crystal_free_energy(ref, PairCrystal(.5), sample_interval=1, **options)
+    options.update(sample_interval=4, run_dir=tmp_path, checkpoint_interval=5)
+    with pytest.raises(Crash):
+        crystal_free_energy(ref, crash_after(PairCrystal(.5), calls), **options)
+    resumed = crystal_free_energy(ref, PairCrystal(.5), **options)
+    for left, right in ((dense.classical_results, resumed.classical_results),
+                        (dense.quantum.results, resumed.quantum.results)):
+        assert len(left) == len(right) == 2
+        for expected, actual in zip(left, right):
+            np.testing.assert_array_equal(actual.trajectory_steps, [0, 4, 8, 12, 16])
+            np.testing.assert_array_equal(actual.trajectory, expected.trajectory[::4])
+            np.testing.assert_array_equal(ref.site_distances(actual.trajectory).sites,
+                                          ref.site_distances(expected.trajectory).sites[::4])
