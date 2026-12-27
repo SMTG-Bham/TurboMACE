@@ -148,13 +148,17 @@ def _chain_starts(at, chains, common):
 
 
 def chains_of(mc, at, k, surrogate, temperature, blocks, chains, counter, common=None, burn_fraction=0.25,
-              batched=False):
+              batched=False, region=None):
     """``chains`` chains, each from its own random occupation, or with ``common`` (an equilibrated configuration, or a
     list of one per chain) from that with their own seeds; the first ``burn_fraction`` of each is discarded."""
     energies, counts, waves, info = [], [], [], dict(calls=0, accepted=0, returns=0, blocks=0)
     starts = _chain_starts(at, chains, common)
     args = dict(temperature=temperature, blocks=blocks, steps=k, surrogate=surrogate, observe=counter)
     mc.seed = 1000
+    if region:
+        if batched:
+            raise ValueError("regional blocks use one structure per call")
+        args.update(region)
     if batched:
         results = mc.run_many(starts, **args)
     else:
@@ -185,7 +189,22 @@ def chains_of(mc, at, k, surrogate, temperature, blocks, chains, counter, common
             return within
         return max(within, float(x.mean(1).std(ddof=1) / np.sqrt(len(x))))
 
-    return dict(rhat_energy=split_rhat(energies), rhat_unlike=split_rhat(counts), rhat_wave=split_rhat(waves),
+    extra = {}
+    if region:
+        # The global block counts as one proposal region. Null proposals and
+        # mixed accept/reject outcomes all contribute just one observation.
+        global_blocks = chains * (blocks // region["global_interval"])
+        attempts = sum(r.region_attempts for r in results)
+        proposals = sum(r.region_proposals for r in results)
+        kept = sum(r.region_accepted for r in results)
+        changed = sum(r.changed_sites for r in results)
+        regional = blocks * chains - global_blocks
+        extra = dict(global_blocks=global_blocks, regional_blocks=regional, region_attempts=attempts,
+                     regions_per_local_block=(attempts - global_blocks) / regional if regional else None,
+                     region_proposals=proposals, region_accepted=kept, region_acceptance=kept / proposals if proposals else None,
+                     changed_sites=changed, changed_per_block=changed / info["blocks"],
+                     block_returns=info["returns"], block_accepted=info["accepted"])
+    return dict(**extra, rhat_energy=split_rhat(energies), rhat_unlike=split_rhat(counts), rhat_wave=split_rhat(waves),
                 tau_energy=te, tau_energy_error=te_err, tau_unlike=tc, tau_unlike_error=tc_err,
                 tau_wave=tw, tau_wave_error=tw_err,
                 call_fraction=info["calls"] / info["blocks"], acceptance=info["accepted"] / max(info["calls"], 1),
@@ -215,12 +234,16 @@ def _restore_starts(at, numbers):
     return result
 
 
-def seconds_per_block(mc, at, k, surrogate, temperature, blocks, walkers=1):
+def seconds_per_block(mc, at, k, surrogate, temperature, blocks, walkers=1, region=None):
     atoms = _timing_atoms(at, walkers)
     mc.seed = 7
 
     def run(count):
         args = dict(temperature=temperature, blocks=count, steps=k, surrogate=surrogate)
+        if region:
+            if walkers != 1:
+                raise ValueError("regional blocks use one structure per call")
+            args.update(region)
         if walkers == 1:
             return mc.run(atoms[0], **args)
         return mc.run_many(atoms, **args)
@@ -304,6 +327,32 @@ def time_cache(model, at, temperature, attempts, walkers, capacity):
 SERIAL = {"serial": dict(prefetch=1), "prefetch auto": dict(prefetch="auto"), "local": dict(local=True)}
 
 
+def _single_pair_control(at):
+    """A zero-energy frozen surrogate proposes a single random pair per region, including like pairs."""
+    from turbomace.md import ShellSurrogate
+
+    t0 = time.perf_counter()
+    shell = ShellSurrogate(at)
+    return shell, time.perf_counter() - t0
+
+
+def _regional_rows(args, base, mc, at, timing_at, common, counter, fit):
+    if not args.region_radii:
+        return
+    zero, overhead = _single_pair_control(at)
+    variants = [("region pairs", 1, zero, overhead, 0, None)]
+    variants.extend(("region fit", k, fit.surrogate, fit.seconds, fit.samples, fit.rmse) for k in args.k)
+    for radius in args.region_radii:
+        for local in ([False, True] if args.region_eval == "both" else [args.region_eval == "sums"]):
+            region = dict(region_radius=radius, global_interval=args.global_interval, local=local)
+            for method, k, surrogate, cost, samples, rmse in variants:
+                stats = chains_of(mc, at, k, surrogate, args.temperature, args.blocks, args.chains, counter,
+                                  common=common, burn_fraction=args.burn, region=region)
+                sec = seconds_per_block(mc, timing_at, k, surrogate, args.temperature, args.timing, region=region)
+                yield dict(base, method=method, k=k, seconds_per_block=sec, **stats, fit_seconds=cost,
+                           fit_rmse=rmse, fit_samples=samples, walkers=1, timing=args.timing, **region)
+
+
 def _finish(group, n):
     """Effective samples per second and the gains over the serial row of one system size; prints the rows."""
     for row in group:  # read missing estimates from strict JSON as floats for arithmetic and formatting
@@ -324,7 +373,11 @@ def _finish(group, n):
             row[f"gain_{obs}"] = gain
             # Total wall time at which the faster arm catches up to serial after paying its one-off pilot.
             row[f"break_even_s_{obs}"] = row["fit_seconds"] / (1 - 1 / gain) if gain > 1 else None
-        print(f"{n:5d} {row['method']:13s} walkers={row.get('walkers', 1)} k={row['k']:2d} {1e3 * row['seconds_per_block']:7.3f} ms/block "
+        name = row["method"]
+        if "region_radius" in row:
+            path = "sums" if row["local"] else "full"
+            name += f" {row['region_radius']:g} A {path}"
+        print(f"{n:5d} {name:13s} walkers={row.get('walkers', 1)} k={row['k']:2d} {1e3 * row['seconds_per_block']:7.3f} ms/block "
               f"calls/block {row['call_fraction']:.3f} acc {row['acceptance']:.3f} tau E {row['tau_energy']:8.1f}"
               f"±{row['tau_energy_error']:.1f} unlike {row['tau_unlike']:8.1f}±{row['tau_unlike_error']:.1f} "
               f"gain E {row['gain_energy']:5.2f} unlike {row['gain_unlike']:5.2f} | <E>/atom "
@@ -348,6 +401,12 @@ def main(argv=None):
     parser.add_argument("--chains", type=int, default=4)
     parser.add_argument("--batch-chains", action="store_true",
                         help="sample the chains together and time both single walkers and batches of --chains")
+    parser.add_argument("--region-radii", nargs="+", type=float,
+                        help="also compare a single pair per region with fitted regional blocks at these radii in A")
+    parser.add_argument("--region-eval", choices=("full", "sums", "both"), default="full",
+                        help="use full site energies, CPU stored message sums, or both")
+    parser.add_argument("--global-interval", type=int, default=10,
+                        help="use a whole-cell proposal every N regional blocks")
     parser.add_argument("--cache", type=int, default=0,
                         help="also time storing this many previously visited occupations at the same sites")
     parser.add_argument("--attempts", type=int, default=16000, help="serial attempts per chain")
@@ -372,6 +431,20 @@ def main(argv=None):
     if not args.retime and any(n - int(n * args.burn) < 4 for n in (args.attempts, args.blocks)):
         parser.error("keep at least four samples per chain for the split diagnostics")
 
+    if args.region_radii:
+        if args.retime:
+            parser.error("--retime reuses the saved regional settings")
+        if len(set(args.region_radii)) != len(args.region_radii) or not all(0 < r < np.inf for r in args.region_radii):
+            parser.error("region radii must be distinct, positive and finite")
+        if args.region_eval != "full" and args.device != "cpu":
+            parser.error("stored regional sums require --device cpu")
+        if not 2 <= args.global_interval <= args.blocks:
+            parser.error("include local and whole-cell proposals in the sampled blocks")
+        if args.timing % args.global_interval:
+            parser.error("use a whole number of regional periods in --timing")
+    elif args.region_eval != "full" or args.global_interval != 10:
+        parser.error("supply --region-radii for regional settings")
+
     import torch
     import turbomace
     from turbomace.md import SurrogateSwapMonteCarlo
@@ -383,6 +456,12 @@ def main(argv=None):
             saved = json.load(f)
             old = saved["rows"]
             timing_starts = saved.get("meta", {}).get("timing_starts", {})
+        for row in old:
+            if row.get("method") in ("region pairs", "region fit"):
+                if row["local"] and args.device != "cpu":
+                    parser.error("stored regional sums require --device cpu")
+                if args.timing % row["global_interval"]:
+                    parser.error("use a whole number of saved regional periods in --timing")
         args.repeats = sorted({round((r["atoms"] / 4) ** (1 / 3)) for r in old})
         args.k = sorted({r["k"] for r in old if r["method"] == "surrogate"})
     for repeat in args.repeats:
@@ -406,8 +485,15 @@ def main(argv=None):
                 widths = {r.get("walkers", 1) for r in group if r["method"] == "cached"}
                 group.extend(dict(r, method="cached") for r in list(group)
                              if r["method"] == "serial" and r.get("walkers", 1) not in widths)
+            pairs = _single_pair_control(at) if any(r["method"] == "region pairs" for r in group) else None
             for row in group:
-                if row["method"] == "cached":
+                if row["method"] in ("region pairs", "region fit"):
+                    region = {key: row[key] for key in ("region_radius", "global_interval", "local")}
+                    surrogate, cost = pairs if row["method"] == "region pairs" else (fit.surrogate, fit.seconds)
+                    row["seconds_per_block"] = seconds_per_block(mc, timing_at, row["k"], surrogate, row["temperature"],
+                                                                 args.timing, row["walkers"], region=region)
+                    row["fit_seconds"] = cost
+                elif row["method"] == "cached":
                     row.update(time_cache(model, timing_at, row["temperature"], args.timing, row.get("walkers", 1),
                                           args.cache or row["cache_capacity"]))
                 elif row["method"] == "surrogate":
@@ -466,6 +552,7 @@ def main(argv=None):
                 sec = seconds_per_block(mc, timing_at, k, fit.surrogate, args.temperature, args.timing, walkers)
                 group.append(dict(base, method="surrogate", k=k, seconds_per_block=sec, **stats, fit_seconds=fit.seconds,
                                   fit_rmse=fit.rmse, fit_samples=fit.samples, walkers=walkers, timing=args.timing))
+        group.extend(_regional_rows(args, base, mc, at, timing_at, common, counter, fit))
         rows += _finish(group, len(at))
     meta = dict(model=args.model, device=args.device, precision=args.precision, host=platform.node(),
                 timing=args.timing, retimed_from=args.retime, options=vars(args), timing_starts=timing_starts,
