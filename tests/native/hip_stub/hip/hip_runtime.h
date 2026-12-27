@@ -81,6 +81,12 @@ inline hipError_t hipGetDeviceProperties(hipDeviceProp_t* properties, int device
   properties->totalGlobalMem = size_t(16) << 30;
   return hipSuccess;
 }
+inline hipError_t hipDeviceGetPCIBusId(char* id, int size, int device) {
+  if (const auto result = hip_test::maybe_fail("hipDeviceGetPCIBusId"); result != hipSuccess) return result;
+  assert(device >= 0 && device < hip_test::device_count);
+  std::snprintf(id, size, "0000:%02x:00.0", device == 0 ? 0xca : 0x61);
+  return hipSuccess;
+}
 struct hipFuncAttributes {};
 inline hipError_t hipFuncGetAttributes(hipFuncAttributes* attr, const void* kernel) {
   assert(attr && kernel);

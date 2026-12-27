@@ -986,6 +986,35 @@ the GPU's idle state independently. A time ratio here compares exact and
 cubic evaluation. Testing final-layer fusion would require a separate
 comparison against the exact control.
 
+### Check GPU activity around HIP timings
+
+On Linux, add `--require-idle-samples` to `python -m bench.hip` to check
+the physical device behind the selected HIP ordinal. This resolves the
+PCI address with `hipDeviceGetPCIBusId` and reads `gpu_busy_percent` from
+`/sys/bus/pci/devices/<address>/` on an AMD device. For example, run one
+graph case and a separate event profile with host checks enabled.
+
+```bash
+python -m bench.hip --device hip:0 --scopes graph --repeats 2 \
+    --precisions fp64 --radials exact --variants residual \
+    --require-controlled --require-idle-samples --event-calls 3 \
+    --output bench/results/checked-hip.json
+```
+
+The worker waits 250 ms before each of four observations on each side of
+the benchmark, outside the setup and timing measurements. The separate
+event worker gets its own checks. A nonzero value before the run prevents
+that worker from starting the measurement. Any nonzero value afterwards
+fails the case. A missing mapping or unreadable counter also fails the
+check. Each successful worker records both lists in `hip_idle_samples`.
+When comparing HIP reports use the flag on both runs and the same PCI
+address. Existing reports without the flag have no device activity check.
+
+These snapshots can miss work between samples. Verify the node, GPU
+identity, exclusive allocation and competing processes separately. The
+PCI address alone cannot identify a physical card across hosts. The
+`controlled` field and `--require-controlled` cover host conditions only.
+
 For a sender-only comparison on one idle GPU use the same binary and fixtures.
 
 ```bash

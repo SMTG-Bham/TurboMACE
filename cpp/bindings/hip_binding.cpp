@@ -105,6 +105,7 @@ NB_MODULE(_hip, m) {
     return result;
   }, nb::arg("device") = 0);
   m.def("reset_peak_memory_stats", &turbomace::hip_detail::reset_peak_memory_stats, nb::arg("device") = 0);
+  m.def("pci_bus_id", &hip::pci_bus_id, nb::arg("index") = 0, nb::call_guard<nb::gil_scoped_release>());
   m.def("device_info", [](int index) {
     hip::DeviceInfo device;
     {

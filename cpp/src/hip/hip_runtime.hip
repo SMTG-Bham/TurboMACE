@@ -26,6 +26,14 @@ DeviceInfo device_info(int index) {
   return {index, properties.name, properties.gcnArchName, properties.warpSize, properties.totalGlobalMem};
 }
 
+std::string pci_bus_id(int index) {
+  if (index < 0) throw std::invalid_argument("HIP device index must be nonnegative");
+  if (index >= device_count()) throw std::out_of_range("HIP device index is out of range");
+  char id[32]{};
+  hip_detail::check_hip(hipDeviceGetPCIBusId(id, sizeof(id), index), "hipDeviceGetPCIBusId");
+  return id;
+}
+
 namespace {
 // The runtime resolves feature-qualified and generic gfx images for the
 // selected device. Query a kernel from the same CMake target as inference
