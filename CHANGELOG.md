@@ -30,6 +30,10 @@
   Collect Linux host affinity and CPU load on HIP runs so the documented
   `--require-controlled` gate can evaluate the host conditions (#203).
 
+- Retain the latest HIP stream after a partial submission fails to drain.
+  Retry transient cleanup failures before releasing host arrays, halo rows
+  and completion events (#201).
+
 - Isolate HIP allocation-pressure qualification in a child process. Record
   aborted workers and uncertain cleanup. Require engine lifetime checks
   across wave boundaries and support `--expected-wave-size` in the device
@@ -212,6 +216,10 @@
 
 - `harmonic_replica_force` uses a reference Hessian to reduce single-bead force noise in coupled vibrational modes (#534).
 
+- Compare centroid and single-bead label noise over independent Trotter
+  snapshots with `turbomace bench conditional-force`. Use separate chains for
+  fitting and measuring, with an optional repeat at fixed targets (#534).
+
 - `pimd.coarse_graining.conditional_paths` samples paths at a fixed centroid or bead to measure mean-force noise on molecules (#534).
 
 - Allow `GraphedStep` and `GraphedSteps` to record both passes of `OneShift`, sharing the scale and outlier count across shapes (#1073).
@@ -259,6 +267,10 @@
 
 - WHAM uses counted MBAR Newton updates. `mbar` accepts fractional column counts and warns
   when the solver stops before convergence. WHAM now accounts for uneven bin widths (#1087).
+
+- Check independent PLUMED walker paths, PRINT clocks and METAD deposits
+  before timing. Report the MD and PIMD distance restraint conventions
+  and provide `plumed-walkers --check-only` (#851).
 
 - Coordinate PLUMED GREX setup failures before collective initialisation and test
   four-rank exchange restarts across an attempted swap (#856).

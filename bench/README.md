@@ -157,7 +157,7 @@ the selector flags below.
 | `gaudi` | `gaudi/ef_steps.py` (Gaudi2 card) | `--ab`: `gaudi/ab.py`; `--kernels`: `gaudi/kernel_times.py`; `--timeline`: `gaudi/host_timeline.py`; `--bundles`: `gaudi/bundles.py` |
 | `cuda-sender` | `cuda_sender.py` | `--model MODEL.tmace --output OUT.json` on one CUDA device with NVML or `nvidia-smi` |
 | [`cuda-spline-tables`](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-spline-tables-970.md) | `cuda_spline_tables.py` | `select`, `grow`, `host`, `layout` or `grid`, then `MODEL.tmace --sets 8 12 30 --precision fp32 fp64 --output OUT.json`. One process per case, run twice (the first can compile kernels). Needs an unshared GPU. NVML or `nvidia-smi` samples CUDA device zero by GPU UUID. |
-| studies | `qtb-anharmonic`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`, `mean-force-variance`), `md-thermostat`, `plumed-metad-grid`, `plumed-walkers`, `plumed-md`, `surrogate-swap`, `readout-ridge`, `readout-stability`, `readout-sweeps`, `readout-stream`, `training-changing`, `centred-energy`, `training-graph-buckets`, `phonon-bloch`, `materials-transfer`, `hybrid-muon`, `native-sampling` (`--deposition`: `sampling_deposition.py`), `sampling-statistics`, `shared-walkers` | |
+| studies | `qtb-anharmonic`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`), `conditional-force`, `mean-force-variance`, `md-thermostat`, `plumed-metad-grid`, `plumed-walkers`, `plumed-md`, `surrogate-swap`, `readout-ridge`, `readout-stability`, `readout-sweeps`, `readout-stream`, `training-changing`, `centred-energy`, `training-graph-buckets`, `phonon-bloch`, `materials-transfer`, `hybrid-muon`, `native-sampling` (`--deposition`: `sampling_deposition.py`), `sampling-statistics`, `shared-walkers` | |
 | tools | `report` (`report.py`), `stats` (`repeat_stats.py`), `piglet-xml` (`piglet_xml.py`), `gaudi-fixtures` (`gaudi_fixtures.py`), `op-inventory` (`op_inventory.py`), `split-radial` (`split_radial.py`) | |
 
 Every name except `engine` needs this source checkout. The command runs the `bench/` of the checkout the installed
@@ -707,7 +707,7 @@ Torch peaks and the engine's buffer snapshots are separate measurements.
 
 `pimd_ipi` compares i-PI with `turbomace-ipi` clients against native `turbomace.pimd`; `--target-sem-mev 1` projects
 the wall time to a 1 meV/atom standard error. `pimd_dispersion` gives the share of a step spent in D3 or D4. The
-studies (`qtb-anharmonic`, `pimd-adiabatic`, `mean-force-variance`, `gle-harmonic`) are described in the
+studies (`qtb-anharmonic`, `pimd-adiabatic`, `conditional-force`, `mean-force-variance`, `gle-harmonic`) are described in the
 [PIMD](https://turbomace.readthedocs.io/en/latest/guide/pimd.html),
 [quantum thermal bath](https://turbomace.readthedocs.io/en/latest/guide/quantum-thermal-bath.html) and
 [centroid potential](https://turbomace.readthedocs.io/en/latest/guide/pimd-coarse-graining.html) guides.
@@ -1242,6 +1242,13 @@ centroids, every walker's evaluation and `update`, and the force on the device. 
 against the device `DistanceRestraint`, with passthrough inputs (where `PlumedBias` has them), PRINT at every step and
 a direct METAD. See the [15 December baseline](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/plumed-walkers-2026-12-15.md).
 
+Before timing, a separate context follows a different O–H path for each walker.
+It checks energy, force and strain on both sides of the restraint, every PRINT
+row and the first two METAD hills. It also checks the force after each deposit.
+`--check-only` runs the paths and writes their maximum errors without the timing
+loop. The [CPU checks](baselines/plumed-cpu-2026-12-26.md#independent-walker-paths)
+include the optional C++ context.
+
 `turbomace bench plumed-md --model MODEL.tmace` times a whole classical MD run with `MD.run(..., bias=PlumedBias(...))`
 against the same run unbiased, with one sync per step, and with a device `Hookean` restraint, for water boxes on CPU
 and CUDA (#853). See the [16 December baseline](baselines/plumed-md-2026-12-16.md).
@@ -1249,7 +1256,8 @@ and CUDA (#853). See the [16 December baseline](baselines/plumed-md-2026-12-16.m
 For PIMD supply `--beads 1 8 32`. The same box and first O–H pair are used throughout.
 Use `native` for the matching harmonic CV restraint in both drivers. The older
 `device` control uses a one-sided Hookean constraint in MD and a two-sided
-distance restraint in PIMD. Choose `plumed-cpp` for the compiled context.
+distance restraint in PIMD. Each row records the `distance_restraint` convention.
+Choose `plumed-cpp` for the compiled context.
 `print` writes every step, `sparse` every 100 steps. The `energy` input needs
 MD or a single bead. Compare checkpoint costs with the same PIMD command
 with and without `--checkpoint-interval 100`.

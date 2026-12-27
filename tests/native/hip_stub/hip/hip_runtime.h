@@ -13,7 +13,8 @@
 #include <utility>
 
 enum hipError_t { hipSuccess = 0, hipErrorInvalidValue = 1, hipErrorOutOfMemory = 2,
-                  hipErrorInvalidDeviceFunction = 98, hipErrorNoDevice = 100, hipErrorNoBinaryForGpu = 209 };
+                  hipErrorInvalidDeviceFunction = 98, hipErrorNoDevice = 100, hipErrorNoBinaryForGpu = 209,
+                  hipErrorIllegalAddress = 700 };
 enum hipMemcpyKind { hipMemcpyHostToDevice, hipMemcpyDeviceToHost, hipMemcpyDeviceToDevice };
 struct TestHipStream { int device; };
 using hipStream_t = TestHipStream*;
@@ -198,6 +199,7 @@ inline hipError_t hipStreamWaitEvent(hipStream_t, hipEvent_t event, unsigned) {
   return hipEventSynchronize(event);
 }
 inline hipError_t hipEventDestroy(hipEvent_t event) {
+  assert(event->device == hip_test::current_device);
   assert(hip_test::events.erase(event) == 1);
   delete event;
   return hipSuccess;
