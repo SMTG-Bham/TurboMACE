@@ -212,6 +212,9 @@
 
 - Allow `GraphedStep` and `GraphedSteps` to record both passes of `OneShift`, sharing the scale and outlier count across shapes (#1073).
 
+- Preserve reciprocal lattice periodicity when forming Bloch phases.
+  Accept shared rectangular directions when `nq == 3*n` and allow
+  derivative evaluation inside inference and no-grad contexts (#783).
 - Batch complex Bloch Hessian products on one primitive-cell force graph with `method="tangent"`. The three-copy reference now uses one product per complex direction (#783).
 
 - Fix incomplete Bloch force constants when the number of wave vectors equals three times the primitive cell atom count (#783).

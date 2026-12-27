@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import math
 import os
+from functools import wraps
 from typing import Optional
 
 import numpy as np
@@ -44,6 +45,15 @@ _OPS = {"embed", "radial", "zbl", "linear", "elem_linear", "conv", "edge_sum", "
 _C = np.array([2.0, -1.0, -1.0]) / math.sqrt(6.0)
 _S = np.array([0.0, 1.0, -1.0]) / math.sqrt(2.0)
 _D = np.full((3, 3), 1.0 / 3.0)
+
+
+def _with_derivatives(method):
+    """Build and reuse the force graph even when the caller disables autograd."""
+    @wraps(method)
+    def differentiated(*args, **kwargs):
+        with torch.inference_mode(False), torch.enable_grad():
+            return method(*args, **kwargs)
+    return differentiated
 
 
 class _BlochExecutor(ReferenceExecutor):
@@ -93,8 +103,7 @@ class BlochHessian:
     radial MLP. The forward pass is shared by every q-point and every product.
     """
 
-    @torch.inference_mode(False)
-    @torch.enable_grad()
+    @_with_derivatives
     def __init__(self, program, atoms, qpoints, *, dtype=torch.float64, device=None, method="copies", batch_size=4):
         from ._validation import count
         from .neighbors import build_graph
@@ -162,7 +171,7 @@ class BlochHessian:
         self._gradient, = torch.autograd.grad(energy, self._positions, create_graph=True)
         self.energy = float(energy.detach()) / copies  # the cell's energy (eV)
 
-    @torch.inference_mode(False)
+    @_with_derivatives
     def matvec(self, vectors) -> np.ndarray:
         """``Phi(q) v`` for every q-point: ``vectors`` ``(3n,)`` or ``(3n, k)`` (complex), one set for all q-points or
         ``(nq, 3n[, k])`` per q-point (a square ``(3n, 3n)`` array is read per q-point if ``nq == 3n``). Returns ``(nq, 3n,
