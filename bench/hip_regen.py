@@ -46,11 +46,13 @@ def _policy(mode, rows, construction, steady):
         raise RuntimeError("requested edge policy was not used, inspect tiling eligibility")
 
 
-def measure(args):
+def measure(args, *, configure=None, outputs=None):
     import torch
     from turbomace import _hip_backend, load
     from turbomace.neighbors import batched_neighbor_list
 
+    if not torch.version.hip or not torch.cuda.is_available():
+        raise RuntimeError("requires ROCm PyTorch and an AMD device")
     torch.cuda.init()
     backend = _hip_backend.load_backend()
     _hip_backend.check_tensor_runtime(backend, torch, args.device)
@@ -61,6 +63,8 @@ def measure(args):
     engine.tile_rows = args.tile_rows
     engine.tile_geometry = int(bool(args.tile_rows))
     engine.regen_edges = int(args.mode != "stored")
+    if configure is not None:
+        configure(engine)
     atoms = _cell(reps=args.reps)
     atoms.cell[0, 1] += 0.17
     n = len(atoms)
@@ -137,6 +141,8 @@ def measure(args):
     # Run the independent reference outside the device timing and peak windows.
     ref = load(args.model, device="cpu", precision=args.precision).compute(atoms, node_energy=True)
     errors = _errors(baseline, ref, atoms.get_volume(), args.precision)
+    if outputs is not None:
+        outputs.update(baseline)
     timing = suite.timing_stats(times, n, 1)
     timing["atom_steps_per_second"] = timing["atoms_per_second"]
     return dict(model=str(args.model), mode=args.mode, tile_rows=args.tile_rows, precision=args.precision,

@@ -1168,4 +1168,29 @@ part of the node allocation. These counters alone cannot establish peak
 device memory or speed. The run requires all twelve measurement groups,
 including the six virial cases, and rejects missing or skipped cases.
 
+For timing, use a short-range H, C and O program, ROCm PyTorch and an
+exclusive device. Start small enough to hold every layer.
+
+```bash
+python -m bench.hip_tiles --model model.tmace --precision fp64 --reps 4 --tile-rows 64 --columns 16 --samples 7 --output tiles.json
+```
+
+Each of six fresh processes prepares the same stored graph with a 0.4 Å
+skin. The baseline replays intermediates and stores per-atom virials. The
+other runs try per-system sums, narrow retention, graph input reconstruction,
+both retention and reconstruction, and full retention. Each compares its
+first output with CPU inference and verifies every repeated and rebuilt
+result. Across policies only the per-system virial may differ within the
+fp64 or fp32 tolerance of 1e-11 or 1e-6 respectively. The timed samples include synchronization and exclude
+output copies and graph construction.
+
+`vs_replay` gives the ratio of median call times, the change in peak
+TurboMACE-owned device bytes on repeated calls and the replay work saved
+per MiB of logical values retained. The operation count sums slots per tile
+across layers. It gives no weight to their relative cost. Zero
+`graph_input_ops` or zero `logical_kept_bytes` can indicate an ineligible
+policy for this model. Check the raw counters before interpreting a ratio.
+Use the separate Torch and engine peaks to diagnose pressure. Keep the raw
+samples and repeat the study before changing defaults.
+
 Use `model.engine.auto_checkpoint = -1` to allow interaction-layer recomputation when the untiled estimate exceeds available memory. `release_workspace()` refreshes the estimate. Recovery requires a typed allocation failure. Extreme ROCm exhaustion can abort the process. See [Options and environment variables](../reference/configuration.md) for controls and [Test experimental HIP execution modes](hip-runtime-preparation.md) for experimental execution modes.
