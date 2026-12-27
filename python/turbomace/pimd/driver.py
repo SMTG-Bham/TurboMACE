@@ -1750,11 +1750,7 @@ class _Run:
 
         arrays, meta = ckpt.load(path)
         saved = PIMDConfig.from_dict(meta["config"])
-        bad = saved.mismatches(self.config)
-        if saved.version < 2:
-            # Contracted runs already recorded both potentials and their inputs in "contraction".
-            # Other old records have only endpoint evaluations as evidence of these two fields.
-            bad = [field for field in bad if field not in ("dispersion", "walker_inputs")]
+        bad, replay = saved._restart_checks(self.config)
         if bad:
             why = (" (the half steps of earlier versions were unstable for stiff rings)" if bad == ["cayley_half_step"]
                    else "")
@@ -1787,16 +1783,21 @@ class _Run:
             ckpt.truncate_outputs({str(self.dir / k): v for k, v in meta.get("outputs", {}).items()})
             return
         self._setup()
-        if saved.version < 2 and saved.contraction is None:
+        if replay:
+            if st.step % self.every:
+                raise ValueError("cannot verify the legacy spline budget between contracted corrections; "
+                                 "use a checkpoint at a correction step or a new checkpoint_dir")
             self.forces.rebuild(st, wrap=False)
-            old = (arrays["energy"], arrays["forces"])
-            fresh = self.forces(st, virial=self.virial)
+            self._evaluate(rebuild=False, n=st.step)
+            fresh = {"energy": self.E, "forces": self.F}
+            if self.every > 1:
+                fresh["kick_forces"] = self.Fk
             if self.virial and "strain" in arrays:
-                old += (arrays["strain"],)
+                fresh["strain"] = self.Wv
             # Compare absolute differences: an arbitrary energy offset must not hide a changed correction.
             atol = 1e-5 if getattr(self.tm, "precision", "fp64") in ("fp32", "mixed") else 1e-9
-            if any(not np.allclose(got.detach().cpu().numpy(), expected, atol=atol, rtol=0)
-                   for expected, got in zip(old, fresh)):
+            if any(not np.allclose(got.detach().cpu().numpy(), arrays[key], atol=atol, rtol=0)
+                   for key, got in fresh.items()):
                 raise ValueError("legacy checkpoint model or walker inputs differ at the saved bead positions; "
                                  "use a new checkpoint_dir for a different run")
         if self.gle is not None:

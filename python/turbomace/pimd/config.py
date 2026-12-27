@@ -19,7 +19,7 @@ import numpy as np
 __all__ = ["CONFIG_SCHEMA", "CONFIG_VERSION", "PIMDConfig", "array_digest", "model_identity"]
 
 CONFIG_SCHEMA = "turbomace.pimd.config"
-CONFIG_VERSION = 2
+CONFIG_VERSION = 3
 
 # fields a restart must keep: they define the ensemble, the dynamics or the noise
 _FIXED = ("beads", "temperature", "timestep", "thermostat", "seed", "noise", "structure_ids", "numbers", "masses",
@@ -55,7 +55,8 @@ def array_digest(*arrays) -> str:
 
 def model_identity(tm) -> dict:
     """Identity of the model: class, device, precision, radial mode, cutoff, elements and a SHA-256 of the program
-    (metadata, ops and weights) for a :class:`turbomace.TurboMACE`; class and cutoff for a stand-in."""
+    (metadata, ops and weights) for a :class:`turbomace.TurboMACE`; class and cutoff for a stand-in.
+    A spline table can fall back to the exact radial function when it exceeds the memory budget."""
     out = {"class": type(tm).__name__, "r_max": float(tm.r_max)}
     program = getattr(tm, "program", None)
     if program is None:
@@ -71,7 +72,17 @@ def model_identity(tm) -> dict:
     out.update(device=str(tm.device), precision=getattr(tm, "precision", "fp64"), radial=getattr(tm, "radial", None),
                spline_tol=getattr(tm, "spline_tol", None), atomic_numbers=list(getattr(tm, "atomic_numbers", [])),
                program_sha256=h.hexdigest())
+    if out["radial"] == "spline":
+        out["spline_mem_budget"] = getattr(tm, "spline_mem_budget", None)
+        if getattr(tm, "_metal_auto_budget", False):
+            out["metal_auto_budget"] = True  # different cubic limit even for the same public byte count
     return out
+
+
+def _legacy_spline(version, sampled, candidate):
+    """True if only the spline policy is missing and an endpoint comparison can check the old record."""
+    return (version < 3 and "spline_mem_budget" in candidate
+            and sampled == {k: v for k, v in candidate.items() if k not in ("spline_mem_budget", "metal_auto_budget")})
 
 
 def dispersion_identity(tm):
@@ -152,14 +163,37 @@ class PIMDConfig:
     def from_dict(cls, d: dict) -> "PIMDConfig":
         if d.get("schema") != CONFIG_SCHEMA:
             raise ValueError(f"not a path-integral configuration (schema {d.get('schema')!r})")
-        if int(d.get("version", 0)) > CONFIG_VERSION:
+        version = int(d.get("version", 1))
+        if version > CONFIG_VERSION:
             raise ValueError(f"configuration version {d['version']} is newer than this TurboMACE reads "
                              f"({CONFIG_VERSION})")
-        if d.get("version") == 2 and not {"dispersion", "walker_inputs"}.issubset(d):
-            raise ValueError("version-2 PIMD configuration is missing dispersion or walker input provenance")
-        return cls(**{"version": 1, **d})
+        if version >= 2 and not {"dispersion", "walker_inputs"}.issubset(d):
+            raise ValueError(f"version-{version} PIMD configuration is missing dispersion or walker input provenance")
+        if version >= 3:
+            for model in (d["model"], (d.get("contraction") or {}).get("full", {})):
+                if model.get("radial") == "spline" and "spline_mem_budget" not in model:
+                    raise ValueError("version-3 PIMD configuration is missing the spline memory budget")
+        return cls(**{**d, "version": version})
 
     def mismatches(self, other: "PIMDConfig") -> list:
         """Names of the fields that differ and that a restart must keep."""
         a, b = self.to_dict(), other.to_dict()
         return [k for k in _FIXED if json.dumps(a[k], sort_keys=True) != json.dumps(b[k], sort_keys=True)]
+
+    def _restart_checks(self, other: "PIMDConfig"):
+        """Return incompatible fields and whether the saved endpoint must be checked before continuing."""
+        bad = self.mismatches(other)
+        # Version 1 recorded corrections and walker inputs in the contraction alone.
+        replay = self.version < 2 and self.contraction is None
+        if self.version < 2:
+            bad = [k for k in bad if k not in ("dispersion", "walker_inputs")]
+        if _legacy_spline(self.version, self.model, other.model):
+            bad.remove("model")
+            replay = True
+        if self.contraction and other.contraction:
+            old, new = self.contraction, other.contraction
+            if (_legacy_spline(self.version, old.get("full"), new["full"])
+                    and dict(old, full=new["full"]) == new):
+                bad.remove("contraction")
+                replay = True
+        return bad, replay
