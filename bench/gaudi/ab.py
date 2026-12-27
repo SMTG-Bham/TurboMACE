@@ -71,6 +71,26 @@ def verdict(lo, hi, threshold):
     return "same"
 
 
+def _halo_differences(pair, owned, atoms):
+    """Validate both local results before subtraction. None goes into the collective failure check."""
+    import torch
+
+    for result in pair:
+        if not isinstance(result, dict) or not isinstance(result.get("energy"), (float, np.floating)):
+            return None
+        for key, shape in (("forces", (owned, 3)), ("stress", (3, 3))):
+            value = result.get(key)
+            if (not isinstance(value, torch.Tensor) or value.shape != shape or value.device.type != "cpu"
+                    or value.layout != torch.strided or value.dtype not in (torch.float32, torch.float64)):
+                return None
+    a, b = pair
+    diff = [abs(float(a["energy"]) - float(b["energy"])) / atoms]
+    for key in ("forces", "stress"):
+        delta = (a[key] - b[key]).abs()
+        diff.append(float(delta.max()) if delta.numel() else 0.)
+    return diff if np.isfinite(diff).all() else None
+
+
 def _halo_pairs(dom, comm, atoms, warmup, calls, threshold):
     """Compare two transports on the exact same engine, prepared graph and communicator."""
     import resource
@@ -78,29 +98,36 @@ def _halo_pairs(dom, comm, atoms, warmup, calls, threshold):
     import torch
 
     transport = dom._hccl
+    if int(comm.allreduce(torch.tensor([dom.n_own], dtype=torch.int64))[0]) != atoms:
+        raise RuntimeError("total number of owned atoms differs from the requested structure")
+    rounds = None
     times = ([], [])
     worst = np.zeros(3)
     dt = [0., 0.]
     try:
         for k in range(warmup + calls):
             pair = [None, None]
-            count = transport.calls
+            exchanges = [0, 0]
             for j in ((0, 1) if k % 2 == 0 else (1, 0)):
                 dom._hccl = transport if j else None
                 comm.allreduce(torch.ones(1, dtype=torch.int64))  # barrier outside the timing
+                before = transport.calls
                 start = time.perf_counter()
                 pair[j] = dom.compute()
                 dt[j] = time.perf_counter() - start
-            a, b = pair
-            diff = [abs(a["energy"] - b["energy"]) / atoms]
-            for key in ("forces", "stress"):
-                delta = (a[key] - b[key]).abs()
-                diff.append(float(delta.max()) if delta.numel() else 0.)
-            # Fail on every rank if even one took the fallback for the entire call or had invalid output.
-            bad = int(transport.calls == count or not np.isfinite(diff).all())
-            result = comm.allreduce(torch.tensor([*dt, *diff, bad], dtype=torch.float64), "max").numpy()
-            if result[-1]:
-                raise RuntimeError("HCCL comparison needs active HCCL exchanges and finite results on every rank")
+                exchanges[j] = transport.calls - before
+            diff = _halo_differences(pair, dom.n_own, atoms)
+            # A local exception here would leave other ranks waiting in the reduction.
+            # A fixed graph must send the same number of chunks on every rank in every pair.
+            count = exchanges[1]
+            bad = (diff is None or exchanges[0] != 0 or count <= 0
+                   or not all(np.isfinite(t) and t > 0 for t in dt))
+            local = [*dt, *(diff or [0.] * 3), count, -count, int(bad)]
+            result = comm.allreduce(torch.tensor(local, dtype=torch.float64), "max").numpy()
+            if result[-1] or result[5] != -result[6] or (rounds is not None and rounds != result[5]):
+                raise RuntimeError("comparison needs consistent active HCCL exchanges, positive times and "
+                                   "complete finite results on every rank")
+            rounds = int(result[5])
             if k >= warmup:
                 for j in range(2):
                     times[j].append(float(result[j]))
@@ -112,7 +139,8 @@ def _halo_pairs(dom, comm, atoms, warmup, calls, threshold):
     peak = float(comm.allreduce(torch.tensor([rss], dtype=torch.float64), "max")[0])
     ratio, lo, hi = ratio_interval(*times)
     med = np.median(times, axis=1)
-    return dict(atoms=atoms, ranks=comm.size, pairs=calls, host_ms=1.e3 * med[0], hccl_ms=1.e3 * med[1],
+    return dict(atoms=atoms, ranks=comm.size, pairs=calls, hccl_exchanges_per_call=rounds,
+                host_ms=1.e3 * med[0], hccl_ms=1.e3 * med[1],
                 host_atom_steps_s=atoms / med[0], hccl_atom_steps_s=atoms / med[1], peak_rank_rss_mib=peak,
                 hccl_over_host=ratio, ci95=[lo, hi], verdict=verdict(lo, hi, threshold),
                 energy_diff_per_atom=worst[0], force_diff=worst[1], stress_diff=worst[2],
