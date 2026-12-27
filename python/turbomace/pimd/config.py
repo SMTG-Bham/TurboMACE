@@ -55,11 +55,16 @@ def array_digest(*arrays) -> str:
 
 def model_identity(tm) -> dict:
     """Identity of the model: class, device, precision, radial mode, cutoff, elements and a SHA-256 of the program
-    (metadata, ops and weights) for a :class:`turbomace.TurboMACE`; class and cutoff for a stand-in.
+    (metadata, ops and weights) for a :class:`turbomace.TurboMACE`. For a stand-in record class, cutoff
+    and any explicit checkpoint fingerprint.
     A spline table can fall back to the exact radial function when it exceeds the memory budget."""
     out = {"class": type(tm).__name__, "r_max": float(tm.r_max)}
     program = getattr(tm, "program", None)
     if program is None:
+        if getattr(tm, "checkpoint_fingerprint", None) is not None:
+            from .._displacement_store import model_identity as fingerprint
+
+            out["fingerprint_sha256"] = fingerprint(tm)
         return out
     h = hashlib.sha256()
     h.update(json.dumps({"meta": program.meta, "ops": [o.to_json() for o in program.ops]}, sort_keys=True,
@@ -79,10 +84,11 @@ def model_identity(tm) -> dict:
     return out
 
 
-def _legacy_spline(version, sampled, candidate):
-    """True if only the spline policy is missing and an endpoint comparison can check the old record."""
-    return (version < 3 and "spline_mem_budget" in candidate
-            and sampled == {k: v for k, v in candidate.items() if k not in ("spline_mem_budget", "metal_auto_budget")})
+def _legacy_model(version, sampled, candidate):
+    """Are the only differences settings that older records omitted? Check the endpoint in that case."""
+    added = ("spline_mem_budget", "metal_auto_budget", "fingerprint_sha256")
+    return (version < 3 and sampled != candidate
+            and sampled == {k: v for k, v in candidate.items() if k not in added})
 
 
 def dispersion_identity(tm):
@@ -187,12 +193,12 @@ class PIMDConfig:
         replay = self.version < 2 and self.contraction is None
         if self.version < 2:
             bad = [k for k in bad if k not in ("dispersion", "walker_inputs")]
-        if _legacy_spline(self.version, self.model, other.model):
+        if _legacy_model(self.version, self.model, other.model):
             bad.remove("model")
             replay = True
         if self.contraction and other.contraction:
             old, new = self.contraction, other.contraction
-            if (_legacy_spline(self.version, old.get("full"), new["full"])
+            if (_legacy_model(self.version, old.get("full"), new["full"])
                     and dict(old, full=new["full"]) == new):
                 bad.remove("contraction")
                 replay = True

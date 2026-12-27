@@ -1785,7 +1785,7 @@ class _Run:
         self._setup()
         if replay:
             if st.step % self.every:
-                raise ValueError("cannot verify the legacy spline budget between contracted corrections; "
+                raise ValueError("cannot verify the legacy potential between contracted corrections; "
                                  "use a checkpoint at a correction step or a new checkpoint_dir")
             self.forces.rebuild(st, wrap=False)
             self._evaluate(rebuild=False, n=st.step)

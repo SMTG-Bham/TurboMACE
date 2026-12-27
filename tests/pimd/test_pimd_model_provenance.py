@@ -237,3 +237,52 @@ def test_hma_checks_spline_policy_and_keeps_version_two_input_checks():
     sample.energy += 1.
     with pytest.raises(ValueError, match="sampled endpoint energy"):
         hma.analyze(sample, model)
+
+
+@pytest.mark.parametrize("version", [1, 2, 3])
+def test_stand_in_parameters_on_restart(tmp_path, version):
+    from support.crystal_helpers import PairCrystal, crystal
+
+    atoms = crystal().atoms.copy()
+    atoms.positions[1, 0] += .15
+    options = dict(beads=4, log_interval=1, seed=71, timestep=.25)
+    pimd(atoms, PairCrystal(), steps=5, checkpoint_dir=tmp_path, **options)
+    path = checkpoint.latest(tmp_path) / "meta.json"
+    meta = json.loads(path.read_text())
+    cfg = meta["config"]
+    if version < 3:
+        cfg["version"] = version
+        del cfg["model"]["fingerprint_sha256"]
+        if version == 1:
+            del cfg["dispersion"], cfg["walker_inputs"]
+        path.write_text(json.dumps(meta))
+    log = tmp_path / "walker_0/log.csv"
+    with log.open("a") as stream:
+        stream.write("partial output\n")
+    before = log.read_bytes()
+    msg = "different model" if version == 3 else "legacy checkpoint"
+    with pytest.raises(ValueError, match=msg):
+        pimd(atoms, PairCrystal(quartic=4.), steps=8, checkpoint_dir=tmp_path, **options)
+    assert log.read_bytes() == before
+    continued = pimd(atoms, PairCrystal(), steps=8, checkpoint_dir=tmp_path, **options)
+    direct = pimd(atoms, PairCrystal(), steps=8, **options)
+    np.testing.assert_array_equal(continued.beads, direct.beads)
+    np.testing.assert_array_equal(continued.bead_momenta, direct.bead_momenta)
+
+
+def test_split_checks_stand_in_fingerprints_before_using_devices():
+    from support.crystal_helpers import PairCrystal
+
+    from turbomace.multi_gpu import MultiGPU
+    from turbomace.pimd.parallel import _bead_models
+
+    a, b = PairCrystal(), PairCrystal()
+    a.device, b.device = "cuda:0", "cuda:1"
+    pool = MultiGPU([a, b])
+    assert _bead_models(pool, 4) == (a, b)
+    b.quartic = 4.
+    with pytest.raises(ValueError, match="same potential"):
+        _bead_models(pool, 4)
+    b.checkpoint_fingerprint = lambda: None
+    with pytest.raises(ValueError, match="stable model identity"):
+        _bead_models(pool, 4)

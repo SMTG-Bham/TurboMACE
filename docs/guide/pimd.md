@@ -304,8 +304,14 @@ byte limit for both the base model and any contracted correction. On Metal,
 it also distinguishes automatic limits from an explicit budget. With
 `radial="exact"` the budget is unused.
 
-Older spline checkpoints lack the budget. Before continuing an active run,
-TurboMACE compares the energy and forces at the saved positions, including
+Version 3 also records a digest when a custom model without a program
+implements `checkpoint_fingerprint()`. Return a stable value describing
+every force setting, including any fitted coefficients. Without this method,
+PIMD can only check the class name and cutoff of a custom model.
+
+Older records lack the spline budget and any custom fingerprint. When the
+current model supplies a missing setting, TurboMACE checks the saved
+endpoint before continuing an active run. It compares the energy, forces,
 any saved strain derivative and multiple-time-step kicks. This checks one
 configuration within numerical tolerance. Keep the original settings even
 if the check passes. For an older checkpoint between two contracted
@@ -641,8 +647,9 @@ result = group.run(atoms, model, beads=8, bias=bias, temperature=300,
   Starting positions and GPU indices can differ. The group rank separates the random streams.
   Before the first force call, ranks compare the checkpoint identities of the model,
   model inputs, dispersion and any contraction correction. For TurboMACE this includes
-  the program, weights and any spline table budget. For a stand-in without a program, only its class name
-  and cutoff identify the model. Check any other stand-in parameters yourself.
+  the program, weights and any spline table budget. For a stand-in without a program,
+  ranks compare its class name, cutoff and any `checkpoint_fingerprint()`
+  [supplied by the model](#checkpoints-and-restarts).
 - In the example PLUMED writes one `KERNELS` or `HILLS` file and separate `COLVAR.0` and
   `COLVAR.1` files. TurboMACE appends `.rank0`, `.rank1`, etc. to the logs.
   For independent groups use `MPI.COMM_WORLD.Split` and a separate directory
