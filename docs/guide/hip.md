@@ -6,6 +6,9 @@ The experimental Linux HIP backend supports fp64 and fp32 MACE inference with sp
 
 The [Linux build procedure](https://github.com/SMTG-Bham/TurboMACE/blob/main/build_tools/README.md#build-and-check-a-linux-hip-wheel)
 produces a wheel for the selected Python ABI, host libraries and GPU targets.
+Check the accompanying `images.json` against the host's library versions and
+the GPU's architecture before allocating a node. The build checks every
+linked device image in both GPU libraries without executing any kernels.
 The HIP runtime resolves the kernel image for the selected logical device
 when constructing a model or a standalone GPU dispersion context. Check
 that step before loading a large model.

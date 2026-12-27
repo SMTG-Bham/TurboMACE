@@ -53,6 +53,9 @@ jobs:
             "$ROCM_PATH/llvm/bin/clang-offload-bundler" --type=o --list --input="build/$engine.fatbin" > "build/$engine.targets"
             for arch in gfx90a gfx1100; do grep -Fxq "hipv4-amdgcn-amd-amdhsa--$arch" "build/$engine.targets"; done
           done
+          # Inspect the final linked libraries too. A section may contain many bundles.
+          python build_tools/inspect_hip_wheel.py build/hip-wheel/*.whl --targets gfx90a gfx1100 \
+            --output build/hip-wheel/images.json
           # Capture the compiler and backend package versions from the builder.
           python -m pip install --no-deps build/hip-wheel/*.whl
           python build_tools/record_build.py --build-dir build/hip-ci
@@ -64,7 +67,7 @@ jobs:
           build/hip-runtime/bin/python -I build_tools/check_hip_wheel.py --targets gfx90a gfx1100
           # Keep the expected failure out of the interpreter that runs inference.
           bash build_tools/hip_image_probes.sh build/hip-wheel gfx90a gfx1100
-          (cd build/hip-wheel && sha256sum *.whl probe-* > SHA256SUMS)
+          (cd build/hip-wheel && sha256sum *.whl images.json probe-* > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
           name: hip-wheel
