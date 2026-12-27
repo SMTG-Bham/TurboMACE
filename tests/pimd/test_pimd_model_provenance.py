@@ -24,6 +24,61 @@ def doctor():
     return build
 
 
+def test_force_matching_checks_sampled_potential_before_replacing_labels(tmp_path, doctor):
+    from turbomace.pimd.coarse_graining import export_centroid_forces, replica_force_series
+
+    corrected = doctor("d3")
+    result = pimd(molecule("H2O"), corrected, beads=1, steps=2, timestep=.25,
+                  trajectory_interval=1, beads_in_trajectory=True)
+    path = tmp_path / "labels.xyz"
+    assert export_centroid_forces(path, result, corrected) == 3
+    original = path.read_bytes()
+    np.testing.assert_allclose(replica_force_series(result, corrected, [1.]), result.centroid_forces, atol=1e-12)
+    for model in (doctor(), doctor("d3", cutoff={"disp2": 10.})):
+        with pytest.raises(ValueError, match="dispersion"):
+            export_centroid_forces(path, result, model)
+        with pytest.raises(ValueError, match="dispersion"):
+            replica_force_series(result, model, [1.])
+        assert path.read_bytes() == original
+
+
+def test_force_matching_checks_inputs_in_walker_order(tmp_path, doctor):
+    from turbomace.pimd.coarse_graining import export_centroid_forces, replica_force_series
+
+    tm = doctor("d4")
+    walkers = [molecule("H2O"), molecule("H2O")]
+    for atoms, charge in zip(walkers, [-1., 1.]):
+        atoms.info["total_charge"] = charge
+    results = pimd(walkers, tm, beads=2, steps=1, trajectory_interval=1, beads_in_trajectory=True,
+                   structure_ids=[8, 4])
+    path = tmp_path / "labels.xyz"
+    assert export_centroid_forces(path, reversed(results), tm) == 4
+    original = path.read_bytes()
+    results[1].atoms.info["total_charge"] = 0.
+    with pytest.raises(ValueError, match="inputs.*walker 4"):
+        export_centroid_forces(path, results, tm)
+    with pytest.raises(ValueError, match="inputs.*walker 4"):
+        replica_force_series(results[1], tm, np.ones(2))
+    assert path.read_bytes() == original
+
+
+def test_force_matching_allows_other_radial_settings_but_checks_program(tmp_path):
+    from turbomace.pimd.coarse_graining import export_centroid_forces, replica_force_series
+
+    program = files("turbomace_doctor").joinpath("data/doctor.tmace")
+    tm = load(program, device="cpu", radial="exact")
+    result = pimd(molecule("H2O"), tm, beads=2, steps=1, trajectory_interval=1, beads_in_trajectory=True)
+    spline = load(program, device="cpu", radial="spline")
+    path = tmp_path / "labels.xyz"
+    assert export_centroid_forces(path, result, spline) == 2
+    assert replica_force_series(result, spline, np.ones(2)).shape == (2, 3, 3)
+    result.config["model"]["program_sha256"] = "0" * 64
+    with pytest.raises(ValueError, match="sampled potential"):
+        export_centroid_forces(path, result, spline)
+    with pytest.raises(ValueError, match="sampled potential"):
+        replica_force_series(result, spline, np.ones(2))
+
+
 def _make_legacy(path):
     meta = json.loads(path.read_text())
     cfg = meta["config"]

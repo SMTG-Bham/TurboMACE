@@ -225,6 +225,10 @@
   `checkpoint_fingerprint()` in the identity and verify available
   endpoint values in older checkpoints (#1186).
 
+- Check the sampled model, dispersion, walker inputs and trajectory
+  arrays before exporting centroid forces or labelling individual
+  beads for force matching (#1191).
+
 - Check native MD and PIMD bias histories for repeated deposits and verify the
   energy of the committed bias on restart (#735).
 
@@ -234,6 +238,10 @@
   changes in kinetic energy and hydrogen neighbours across saved frames.
 
 - `harmonic_replica_force` uses a reference Hessian to reduce single-bead force noise in coupled vibrational modes (#534).
+
+- Check a fitted Te-PIGS correction on independent centroid trajectories.
+  Report per-element force errors and the resolution of the example
+  spectra (#534).
 
 - Compare centroid and single-bead label noise over independent Trotter
   snapshots with `turbomace bench conditional-force`. Use separate chains for

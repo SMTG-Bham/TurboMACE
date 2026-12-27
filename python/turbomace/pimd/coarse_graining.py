@@ -112,6 +112,67 @@ def fit_replica_weights(positions, forces, masses, temperature, replica=0):
     return np.concatenate([[1.0], np.linalg.lstsq(terms, -base, rcond=None)[0]])
 
 
+def _label_model(model, frontend):
+    from .config import model_identity
+
+    tm = resolve_potential(model, frontend, needs=("compute",))
+    # Hash the program once for the whole export, even when streaming many walkers.
+    return tm, model_identity(tm) if hasattr(tm, "r_max") else {}
+
+
+def _label_walker(result, tm, identity):
+    """Check the sampled physics. The evaluator may use a different device, precision or radial table."""
+    from .config import dispersion_identity
+    from .forces import bead_input_identity
+
+    cfg = result.config
+    walker = cfg["structure_ids"].index(result.structure_id)
+    sampled = cfg.get("model", {})
+    for key in ("program_sha256", "fingerprint_sha256"):
+        if key in sampled and sampled[key] != identity.get(key):
+            raise ValueError("the model for force matching must match the sampled potential")
+    if cfg.get("version", 1) >= 2:
+        if dispersion_identity(tm) != cfg["dispersion"]:
+            raise ValueError("the dispersion correction for force matching must match the sampled potential")
+        saved = cfg["walker_inputs"]
+        if bead_input_identity(tm, result.atoms) != ({} if saved is None else saved[walker]):
+            raise ValueError(f"model inputs differ from those sampled for walker {result.structure_id}")
+    return walker
+
+
+def _check_frames(result):
+    cfg = result.config
+    n, atoms = len(result.trajectory), len(result.atoms)
+    shape = result.trajectory.shape
+    if shape not in ((n, atoms, 3), (n, cfg["beads"], atoms, 3)):
+        raise ValueError(f"unexpected trajectory shape {shape} for {atoms} atoms and {cfg['beads']} beads")
+    steps = np.asarray(result.trajectory_steps)
+    if steps.shape != (n,) or steps.dtype.kind not in "iu" or np.any(steps < 0):
+        raise ValueError("trajectory steps must give one nonnegative integer per frame")
+    cells = result.trajectory_cells
+    if cells is None and cfg.get("barostat") is not None:
+        raise ValueError("a variable-cell trajectory needs saved cells")
+    if cells is not None and cells.shape != (n, 3, 3):
+        raise ValueError("trajectory cells must have shape (frames, 3, 3)")
+    return steps
+
+
+def _geometry(result, j):
+    q = result.trajectory[j]
+    cell = None if result.trajectory_cells is None else result.trajectory_cells[j]
+    if not np.isfinite(q).all() or (cell is not None and not np.isfinite(cell).all()):
+        raise ValueError(f"non-finite training geometry at step {result.trajectory_steps[j]}")
+    return q, cell
+
+
+def _baseline_forces(tm, frames, n_atoms):
+    forces = np.asarray(tm.compute(frames, forces=True, stress=False)["forces"])
+    expected = (len(frames) * n_atoms, 3)
+    if forces.shape != expected:
+        raise ValueError(f"baseline forces have shape {forces.shape}, expected {expected}")
+    return forces.reshape(len(frames), n_atoms, 3)
+
+
 def export_centroid_forces(path, results, model, *, discard=0.0, chunk=32):
     """Write a force-only MACE training set in extended XYZ and return the number of frames.
 
@@ -120,7 +181,8 @@ def export_centroid_forces(path, results, model, *, discard=0.0, chunk=32):
     The centroid_forces column retains the unsubtracted label. Include frames at time
     >= discard fs. Evaluate up to chunk frames of each walker together. A failed export
     preserves an existing file. Supply the original baseline, including any additive
-    correction sampled in the run. Select equilibrated, representative data.
+    correction sampled in the run. Recorded model fingerprints, dispersion and walker
+    inputs are checked when available. Select equilibrated, representative data.
     """
     from ase.io import write
 
@@ -130,7 +192,7 @@ def export_centroid_forces(path, results, model, *, discard=0.0, chunk=32):
         raise ValueError("discard must be finite and nonnegative (fs)")
     if isinstance(chunk, bool) or not isinstance(chunk, (int, np.integer)) or chunk < 1:
         raise ValueError("chunk must be a positive integer")
-    tm = resolve_potential(model, "export_centroid_forces", needs=("compute",))
+    tm, identity = _label_model(model, "export_centroid_forces")
     path = Path(path)
     count = 0
     with NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as stream:
@@ -147,29 +209,26 @@ def export_centroid_forces(path, results, model, *, discard=0.0, chunk=32):
                     raise ValueError("centroid force export requires mobile bead coordinates")
                 if cfg.get("contraction") is not None:
                     raise ValueError("centroid force export requires full bead forces without contraction")
-                index = cfg["structure_ids"].index(r.structure_id)
+                index = _label_walker(r, tm, identity)
                 temperature = cfg["temperature"][index]
                 n_atoms = len(r.atoms)
                 labels = np.asarray(r.centroid_forces)
                 expected = (len(r.trajectory), n_atoms, 3)
                 if labels.shape != expected:
                     raise ValueError(f"centroid forces have shape {labels.shape}, expected {expected}")
-                indices = np.flatnonzero(r.trajectory_steps * cfg["timestep"] >= discard)
+                indices = np.flatnonzero(_check_frames(r) * cfg["timestep"] >= discard)
                 for i in range(0, len(indices), chunk):
                     batch = indices[i:i + chunk]
                     frames = []
                     for j in batch:
                         frame = r.atoms.copy()  # keep features the baseline may read
-                        q = r.trajectory[j]
+                        q, cell = _geometry(r, j)
                         frame.positions = q.mean(axis=0) if q.ndim == 3 else q
-                        if r.trajectory_cells is not None:
-                            frame.set_cell(r.trajectory_cells[j])
+                        if cell is not None:
+                            frame.set_cell(cell)
                         frames.append(frame)
-                    baseline = np.asarray(tm.compute(frames, forces=True, stress=False)["forces"])
-                    expected = (len(frames) * n_atoms, 3)
-                    if baseline.shape != expected:
-                        raise ValueError(f"baseline forces have shape {baseline.shape}, expected {expected}")
-                    for j, frame, force in zip(batch, frames, baseline.reshape(len(frames), n_atoms, 3)):
+                    baseline = _baseline_forces(tm, frames, n_atoms)
+                    for j, frame, force in zip(batch, frames, baseline):
                         label = labels[j]
                         residual = label - force
                         if not np.isfinite(residual).all():
@@ -178,7 +237,8 @@ def export_centroid_forces(path, results, model, *, discard=0.0, chunk=32):
                         # conditions. Keep them on the training frame. Remove final-step momenta and
                         # pre-existing targets that do not describe this geometry or residual model.
                         for key in ("momenta", "forces", "energy", "energies", "free_energy", "stress",
-                                    "stresses", "REF_forces", "REF_energy", "REF_stress", "REF_virials"):
+                                    "stresses", "centroid_forces", "REF_forces", "REF_energy", "REF_stress",
+                                    "REF_virials"):
                             frame.info.pop(key, None)
                             frame.arrays.pop(key, None)
                         frame.set_constraint()
@@ -199,9 +259,10 @@ def export_centroid_forces(path, results, model, *, discard=0.0, chunk=32):
 def replica_force_series(result, model, weights, *, replica=0):
     """Return selected-bead force labels for a saved equilibrium Trotter trajectory.
 
-    Re-evaluates one frame's beads in a batch. Use result.trajectory[:, replica] as the
-    corresponding coordinates. Weights are in cyclic order starting at the selected
-    bead. A bias on the centroid changes the bead-conditional ensemble.
+    Re-evaluate each frame with the sampled model and inputs, one batch of beads
+    at a time. The corresponding coordinates are result.trajectory[:, replica].
+    Weights are in cyclic order starting at the selected bead. A bias on the
+    centroid changes the bead-conditional ensemble.
     """
     cfg = result.config
     if result.failed or result.trajectory is None or result.trajectory.ndim != 4:
@@ -211,18 +272,22 @@ def replica_force_series(result, model, weights, *, replica=0):
     if cfg.get("path_integral", "trotter") != "trotter" or any(cfg.get(k) is not None for k in (
             "bias", "fixed", "fix_com", "contraction", "freeze_centroid", "constrain_centroid")):
         raise ValueError("single-replica labels need unconstrained, unbiased, full-bead Trotter sampling")
-    tm = resolve_potential(model, "replica_force_series", needs=("compute",))
-    temperature = cfg["temperature"][cfg["structure_ids"].index(result.structure_id)]
+    tm, identity = _label_model(model, "replica_force_series")
+    temperature = cfg["temperature"][_label_walker(result, tm, identity)]
     masses = result.atoms.get_masses()
     frames = [result.atoms.copy() for _ in range(cfg["beads"])]
     labels = []
-    for j, path in enumerate(result.trajectory):
+    for j, step in enumerate(_check_frames(result)):
+        path, cell = _geometry(result, j)
         for frame, q in zip(frames, path):
             frame.positions = q
-            if result.trajectory_cells is not None:
-                frame.set_cell(result.trajectory_cells[j])
-        physical = tm.compute(frames, forces=True, stress=False)["forces"].reshape(path.shape)
-        labels.append(replica_mean_force(path, physical, masses, temperature, weights, replica=replica))
+            if cell is not None:
+                frame.set_cell(cell)
+        physical = _baseline_forces(tm, frames, len(masses))
+        label = replica_mean_force(path, physical, masses, temperature, weights, replica=replica)
+        if not np.isfinite(label).all():
+            raise ValueError(f"non-finite training force at step {step}")
+        labels.append(label)
     return np.stack(labels)
 
 

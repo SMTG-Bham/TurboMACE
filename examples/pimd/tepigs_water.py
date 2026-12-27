@@ -1,4 +1,4 @@
-"""Learn a Te-PIGS centroid correction for water or run it on top of the physical model.
+"""Generate, check or apply a Te-PIGS centroid correction for water.
 
 See docs/guide/pimd-coarse-graining.md for the force-only fit between these two stages.
 """
@@ -13,12 +13,55 @@ from turbomace.md import MD, NVE, NVT, Langevin
 from turbomace.pimd import pimd, rpmd, spectrum
 from turbomace.pimd.coarse_graining import export_centroid_forces
 from turbomace.pimd.noise import stage_seed
-from turbomace.pimd.rpmd import autocorrelation
+from turbomace.pimd.rpmd import C_CM_PER_FS, autocorrelation
+
+
+def force_errors(frames, model, correction, *, chunk=32):
+    """Component RMSE against the saved centroid force, with a check of the baseline subtraction."""
+    from itertools import islice
+
+    if chunk < 1:
+        raise ValueError("use a positive chunk size")
+    frames = iter(frames)
+    squared = {name: np.zeros(2) for name in ("all", "H", "O")}
+    counts = dict.fromkeys(squared, 0)
+    largest = count = 0
+    while batch := list(islice(frames, chunk)):
+        for frame in batch:
+            if not len(frame) or set(frame.numbers) != {1, 8}:
+                raise ValueError("expected water frames with hydrogen and oxygen")
+            for key in ("centroid_forces", "REF_forces"):
+                values = frame.arrays.get(key)
+                if values is None or values.shape != (len(frame), 3) or not np.isfinite(values).all():
+                    raise ValueError(f"need finite {key} with shape (atoms, 3)")
+        target = np.concatenate([a.arrays["centroid_forces"] for a in batch])
+        residual = np.concatenate([a.arrays["REF_forces"] for a in batch])
+        numbers = np.concatenate([a.numbers for a in batch])
+        base, delta = (np.asarray(m.compute(batch, forces=True, stress=False)["forces"], dtype=float)
+                       for m in (model, correction))
+        if any(f.shape != target.shape or not np.isfinite(f).all() for f in (base, delta)):
+            raise ValueError("need finite predictions for every atom")
+        # The extended XYZ file rounds the positions and labels. Report the
+        # baseline discrepancy independently of the two errors on those frames.
+        largest = max(largest, float(np.max(np.abs(target - residual - base))))
+        error = np.stack([base - target, base + delta - target])
+        for name, selected in (("all", slice(None)), ("H", numbers == 1), ("O", numbers == 8)):
+            diff = error[:, selected]
+            squared[name] += np.sum(diff**2, axis=(1, 2))
+            counts[name] += diff[0].size
+        count += len(batch)
+    if not count:
+        raise ValueError("no centroid frames")
+    return count, largest, {name: np.sqrt(total / counts[name]) for name, total in squared.items()}
+
+
+def _lag(steps, dt):
+    return min((steps - 1) // 2, int(1000 / dt))
 
 
 def hydrogen_spectrum(runs, hydrogen, steps, dt, temperature):
     """Mean H velocity power and its between-trajectory standard error on a common time grid."""
-    lag = min((steps - 1) // 2, int(1000 / dt))
+    lag = _lag(steps, dt)
     times = np.arange(lag + 1) * dt
     powers = []
     for run in runs:
@@ -36,7 +79,9 @@ def hydrogen_spectrum(runs, hydrogen, steps, dt, temperature):
 def main():
     p = parser(__doc__.splitlines()[0], steps=8000)
     p.add_argument("--labels", default="centroids.xyz", help="force-matching output (sampling stage)")
-    p.add_argument("--correction", help="fitted .tmace model (switches to the spectrum stage)")
+    p.add_argument("--correction", help="fitted .tmace model for the label check or spectrum")
+    p.add_argument("--check-labels", nargs="+", metavar="PATH",
+                   help="compare physical and corrected forces to each centroid file without running dynamics")
     p.add_argument("--spectrum", default="tepigs-spectrum.txt")
     p.add_argument("--compare-trpmd", action="store_true",
                    help="include a physical-model TRPMD spectrum at the same temperature, timestep and length")
@@ -55,6 +100,8 @@ def main():
         p.error("at least eight production steps and one equilibration step are needed")
     if args.trajectories < 1 or ((args.compare_trpmd or args.trajectories != 1) and args.correction is None):
         p.error("spectral comparisons and multiple trajectories require --correction and a positive trajectory count")
+    if args.check_labels and (not args.correction or args.compare_trpmd or args.trajectories != 1):
+        p.error("--check-labels needs --correction and runs separately from spectra")
     model = load_model(args)
     dt = 0.25
     if args.correction is None:
@@ -65,7 +112,19 @@ def main():
         count = export_centroid_forces(args.labels, runs, model, discard=dt * args.equilibration)
         print(f"Saved {count} frames at {args.elevated:g} K in {args.labels}")
         return
-    tm = SumModel(model, turbomace.load(args.correction, device=model.device, precision=args.precision))
+    correction = turbomace.load(args.correction, device=model.device, precision=args.precision)
+    if args.check_labels:
+        from ase.io import iread
+
+        for path in args.check_labels:
+            frames, discrepancy, rmse = force_errors(iread(path, index=":"), model, correction)
+            unit = "frame" if frames == 1 else "frames"
+            print(f"{path} ({frames} {unit})   max baseline discrepancy {discrepancy:.3g} eV/Å")
+            for name, (baseline, corrected) in rmse.items():
+                print(f"{name:>3} component RMSE (meV/Å)   physical {1000*baseline:.3f}"
+                      f"   corrected {1000*corrected:.3f}")
+        return
+    tm = SumModel(model, correction)
     box = water_box(model, args.molecules, args.temperature, seed=args.seed, equilibration=args.box_equilibration)
     starts = MD(tm, ensemble=NVT(Langevin(friction=0.02)), timestep=dt, seed=args.seed).run(
         [box.copy() for _ in range(args.trajectories)], steps=args.equilibration, temperature=args.temperature)
@@ -82,6 +141,8 @@ def main():
                          select=hydrogen, max_lag=0, init="classical", equilibration=args.equilibration,
                          seed=stage_seed(args.seed, 1))
         series["TRPMD"] = reference.runs
+    duration = dt * _lag(args.steps, dt)
+    print(f"Maximum correlation lag {duration:g} fs, approximate resolution {1/(duration*C_CM_PER_FS):.0f} cm^-1")
     columns = {}
     for name, trajectories in series.items():
         nu, power, sem = hydrogen_spectrum(trajectories, hydrogen, args.steps, dt, args.temperature)
