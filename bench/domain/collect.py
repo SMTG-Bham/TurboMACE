@@ -31,22 +31,37 @@ def job_of(path):
     return None
 
 
+def records(path):
+    """Stream a collected archive or an original job log, retaining the source of each row."""
+    path = Path(path)
+    job = job_of(path)
+    with path.open(errors="replace") as f:
+        for line in f:
+            if path.suffix == ".jsonl":
+                if line.strip():
+                    rec = json.loads(line)
+                    if not isinstance(rec, dict):
+                        raise ValueError(f"{path} needs a JSON object per line")
+                    yield rec
+            elif line.startswith("OPS "):
+                yield dict(job=job, log=path.name, kind="OPS", data={"raw": line[4:].rstrip("\r\n")})
+            else:
+                m = MARK.search(line)
+                if m:
+                    yield dict(job=job, log=path.name, kind=m.group(1), data=parse(m.group(2)))
+
+
 def main(out, logs):
+    inputs = sorted({Path(p) for p in logs})
+    if Path(out).exists() and any(log.samefile(out) for log in inputs):
+        raise ValueError("choose an output distinct from the source logs")
     n = 0
     with open(out, "w") as f:
-        for log in sorted({Path(p) for p in logs}):
-            job = job_of(log)
-            for line in log.read_text(errors="replace").splitlines():
-                if line.startswith("OPS "):
-                    rec = dict(job=job, log=log.name, kind="OPS", data={"raw": line[4:]})
-                else:
-                    m = MARK.search(line)
-                    if not m:
-                        continue
-                    rec = dict(job=job, log=log.name, kind=m.group(1), data=parse(m.group(2)))
+        for log in inputs:
+            for rec in records(log):
                 f.write(json.dumps(rec, sort_keys=True) + "\n")
                 n += 1
-    print(f"{n} records from {len(set(logs))} logs -> {out}")
+    print(f"{n} records from {len(inputs)} logs -> {out}")
 
 
 if __name__ == "__main__":
