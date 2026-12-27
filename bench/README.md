@@ -1312,12 +1312,30 @@ MLP ran. Repeat noisy pairs in reverse launch order and keep both sets of
 timings. Report first-call latency separately. Record atom-steps/s from
 `timing.atoms_per_second` and host RSS from before the oracle.
 
-The device memory figure is a device-wide snapshot after timing. Use
-`python -m bench.cuda_spline_tables select "$MPA" --sets 2 8 12 30 --precision fp32 fp64 --output select.json`
-separately for sampled peaks, preparation profiles and forced cubic, quintic
-and exact paths. That study temporarily allows up to 64 GiB for a forced
-table. Check capacity first. The archived 30-element forced fp64 cubic run
-peaked near 19,800 MiB. Sampling can miss brief allocations.
+The device memory figure is a device-wide snapshot after timing. For
+sampled peaks and preparation profiles, run all four choices separately.
+Check capacity first. The archived 30-element forced fp64 cubic run peaked
+near 19,800 MiB. Sampling can miss brief allocations.
+
+```bash
+python -m bench.cuda_spline_tables select "$MPA" --verify-selection \
+    --sets 2 8 12 30 --precision fp32 fp64 --output select.json
+```
+
+This command runs 64 cases with two fresh processes per choice, precision
+and cell. The automatic and exact runs use the device default budget. The
+forced cubic and quintic runs allow up to 64 GiB per table. Each worker
+compares the first and final outputs bitwise, then evaluates the same
+structure on CPU in fp64 with exact radial functions. The CPU evaluation
+starts after both the timed loop and the device memory sampling window.
+
+Require `status: verified` in the completed report. Check `cuda_radial` and
+`tables` for the observed modes and allocated bytes. Automatic selection
+can fall back to exact. A forced choice must match the requested path.
+The study stops on a changed GPU, binary, fixture, reference or repeat,
+or if energy per atom, forces or stress exceed the suite limits. The JSON
+keeps the failing row. Use the controlled comparison above for the 3%
+decision. The four-way study keeps profiling enabled.
 
 ## Publishing results
 

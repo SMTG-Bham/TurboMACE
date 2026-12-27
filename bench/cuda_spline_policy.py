@@ -1,7 +1,8 @@
-"""Verify the CUDA cubic-only and automatic policies at the same budget (#970)."""
+"""Verify CUDA spline selection with default and forced policies (#970)."""
 
 import math
 import os
+import re
 from uuid import UUID
 
 SWITCHES = ("TM_CUDA_QUINTIC", "TM_CUDA_QUINTIC_PAIRS", "TM_CUDA_QUINTIC_WIDE", "TM_CUDA_GRID_PRUNE",
@@ -25,15 +26,15 @@ def tables(model):
             "total_bytes": report.get("spline_tables"), "notices": list(model.notices)}
 
 
-def _table_matches(active, total, budget, automatic):
-    """One prepared radial. Both policies may fall back to the exact MLP."""
+def _table_matches(active, total, budget, automatic, override=None):
+    """Check the prepared radial at the default or explicitly requested budget."""
     ((label, size),) = active["operators"].items()
     prefix, output, kind = label.split()
     return (prefix == "radial" and output.isdecimal() and type(size) is int
             and type(active["total_bytes"]) is int and active["total_bytes"] == size
             and kind in {"cubic", "quintic", "exact"} and (automatic or kind != "quintic")
             and type(total) is int and total > 0 and type(budget) is int
-            and budget == min(4 << 30, max(512 << 20, total // 16))
+            and budget == (min(4 << 30, max(512 << 20, total // 16)) if override is None else override)
             and 0 <= size <= budget and (kind == "exact") == (size == 0))
 
 
@@ -88,3 +89,67 @@ def problem(before, after, accuracy_limits):
         except (KeyError, AttributeError, TypeError, ValueError) as exc:
             return f"incomplete CUDA spline evidence ({exc})"
     return None
+
+
+def selection_reference(model, atoms, result, device_bytes):
+    """Check the actual table path after both timing and memory sampling have ended."""
+    import numpy as np
+    from bench import suite
+    from turbomace import _isa, load
+
+    if model.device != "cuda:0":
+        raise ValueError("the spline study samples logical CUDA device zero")
+    active = tables(model)
+    (label,) = active["operators"]
+    radial = label.split()[-1]
+    case = {"outputs": "efs", "precision": model.precision, "radial": radial}
+    # The study passes a single Atoms. Restore the batch axes for the suite's comparison.
+    actual = {"energy": np.atleast_1d(result["energy"]), "forces": np.asarray(result["forces"]),
+              "stress": np.asarray(result["stress"])[None]}
+    control = load(model.program, device="cpu", precision="fp64", radial="exact", num_threads=1)
+    expected = control.compute([atoms], forces=True, stress=True)
+    accuracy = suite._accuracy(actual, expected, [atoms], case, "TurboMACE CPU fp64 exact")
+    return dict(accuracy=accuracy, cuda_radial=active, budget=model.spline_mem_budget,
+                device_bytes=device_bytes, precision=model.precision,
+                fixture_sha256=suite._array_hash(dict(positions=atoms.positions, numbers=atoms.numbers,
+                                                     cell=atoms.cell.array, pbc=atoms.pbc)),
+                cpu_outputs_sha256=suite._array_hash(expected), cpu_extension_sha256=suite._file_hash(_isa.cpu.__file__))
+
+
+def check(row, spec, uuid, checks):
+    """Verify one profiling row against its CPU control, requested arm and previous repeats."""
+    from bench import cuda_spline_growth as growth, suite
+
+    if "error" in row:
+        return
+    growth.check_observations(row, spec, uuid, checks)
+    if "error" in row:
+        return
+    try:
+        arm = spec["selection_arm"]
+        total, budget = row["device_bytes"], row["budget"]
+        active = row["cuda_radial"]
+        if (not _table_matches(active, total, budget, True, spec.get("budget"))
+                or row["precision"] != spec["precision"]):
+            raise ValueError("wrong device capacity, spline budget, active table or precision")
+        ((label, size),) = active["operators"].items()
+        mode = label.split()[-1]
+        if (arm != "auto" and arm != mode) or row["tables"] != [{"radial": mode, "bytes": size}]:
+            raise ValueError("requested path, profile or active coefficient bytes disagree")
+        case = dict(precision=spec["precision"], radial=mode)
+        accuracy = row["accuracy"]
+        if (accuracy["passed"] is not True or accuracy["oracle"] != "TurboMACE CPU fp64 exact"
+                or not _accurate(case, accuracy, suite._accuracy_limits(case))):
+            raise ValueError("missing or inaccurate energy, forces or stress")
+        fixture = (spec["atoms"], tuple(spec["numbers"]))
+        control = (row["fixture_sha256"], row["cpu_outputs_sha256"], row["cpu_extension_sha256"])
+        if (not all(isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value) for value in control)
+                or checks.setdefault("cpu", control[2]) != control[2]
+                or checks.setdefault("device_bytes", total) != total
+                or checks.setdefault(fixture, control) != control):
+            raise ValueError("changed CPU reference, structure or device capacity")
+        signature = (label, size, row["outputs"])
+        if checks.setdefault((fixture, spec["precision"], arm), signature) != signature:
+            raise ValueError("table or outputs changed between repeated workers")
+    except (KeyError, TypeError, ValueError, AttributeError) as exc:
+        row["error"] = f"invalid CUDA selection evidence ({exc})"

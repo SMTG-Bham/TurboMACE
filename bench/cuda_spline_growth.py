@@ -26,17 +26,35 @@ def plan(triples, repeats):
                 yield label, run, flags
 
 
-def check_observations(row, uuid, checks):
+def output_shapes(atoms):
+    # ascontiguousarray promotes the scalar energy to a one-element array.
+    return {"energy": [1], "forces": [atoms, 3], "stress": [3, 3]}
+
+
+def valid_outputs(outputs, atoms):
+    """A fingerprint for every complete floating-point result of one structure."""
+    if not isinstance(outputs, dict):
+        return False
+    for name, shape in output_shapes(atoms).items():
+        item = outputs.get(name)
+        if (not isinstance(item, list) or len(item) != 3 or item[0] not in ("<f4", "<f8", ">f4", ">f8")
+                or item[1] != shape or not isinstance(item[2], str) or not re.fullmatch("[0-9a-f]{64}", item[2])):
+            return False
+    return True
+
+
+def check_observations(row, spec, uuid, checks):
     """Require comparable child processes, complete fingerprints and valid measurements."""
     source = row.get("source", {})
-    if (not uuid or source.get("gpu_uuid") != uuid
-            or not all(re.fullmatch("[0-9a-f]{64}", source.get(k) or "") for k in ("model_sha256", "extension_sha256"))):
+    if (not uuid or not isinstance(source, dict) or source.get("gpu_uuid") != uuid
+            or not all(isinstance(source.get(k), str) and re.fullmatch("[0-9a-f]{64}", source[k])
+                       for k in ("model_sha256", "extension_sha256"))):
         row["error"] = "missing model or extension identity, or child GPU differs from sampler"
     elif checks.setdefault("source", source) != source:
         row["error"] = "binary, model or runtime changed"
-    elif not all(row.get("outputs", {}).get(k) for k in ("energy", "forces", "stress")):
-        row["error"] = "missing output fingerprints"
-    elif not all(math.isfinite(row.get(k) or 0) and (row.get(k) or 0) > 0
+    elif row.get("atoms") != spec["atoms"] or not valid_outputs(row.get("outputs"), spec["atoms"]):
+        row["error"] = "missing or incomplete output fingerprints"
+    elif not all(type(row.get(k)) in (float, int) and math.isfinite(row[k]) and row[k] > 0
                  for k in ("load_s", "first_s", "median_ms", "atom_steps_per_s", "peak_rss_mb",
                            "peak_vram_total_mib", "retained_vram_steady_mib")):
         row["error"] = "invalid time, throughput or memory sample"
@@ -50,7 +68,7 @@ def check(row, spec, uuid, checks):
     arm = spec["growth_arm"]
     tables = row.get("device_tables", [])
     verifying = spec.get("verify")
-    check_observations(row, uuid, checks)
+    check_observations(row, spec, uuid, checks)
     if "error" in row:
         return
     if len(tables) != (2 if spec.get("prepare") else 1) or row.get("upload") or row.get("host_tables"):

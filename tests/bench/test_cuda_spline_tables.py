@@ -25,7 +25,7 @@ def test_script_help_without_project_on_pythonpath(tmp_path):
     script = Path(__file__).resolve().parents[2] / "bench" / "cuda_spline_tables.py"
     run = subprocess.run([sys.executable, "-E", str(script), "--help"], cwd=tmp_path,
                          check=True, text=True, capture_output=True)
-    assert "--verify-growth" in run.stdout
+    assert "--verify-growth" in run.stdout and "--verify-selection" in run.stdout
 
 
 def test_profile_lines_give_the_choice_bytes_reuse_and_timings():
@@ -134,6 +134,33 @@ def test_layout_checks_are_separate_from_abba_pairs():
             assert spec["calls"] == (1 if idx < 2 else 20)
 
 
+def _outputs(spec):
+    return {"energy": ["<f8", [1], "1" * 64], "forces": ["<f8", [spec["atoms"], 3], "2" * 64],
+            "stress": ["<f8", [3, 3], "3" * 64]}
+
+
+@pytest.mark.parametrize("damage", [
+    lambda row: row.update(atoms=32),
+    lambda row: row["outputs"]["forces"][1].pop(),
+    lambda row: row["outputs"]["stress"][1].append(1),
+    lambda row: row["outputs"].update(energy=["<f8", [1], "invalid"]),
+    lambda row: row["outputs"].update(forces=["<i8", [256, 3], "a" * 64]),
+    lambda row: row["outputs"].update(stress="incomplete"),
+])
+def test_every_fingerprint_must_cover_the_requested_structure(damage):
+    from bench import cuda_spline_growth as growth
+
+    spec = dict(atoms=256)
+    row = dict(atoms=256, outputs=_outputs(spec), load_s=.5, first_s=1., median_ms=1., atom_steps_per_s=256000.,
+               peak_rss_mb=100., peak_vram_total_mib=5., retained_vram_steady_mib=4.,
+               source=dict(model_sha256="1" * 64, extension_sha256="2" * 64, gpu_uuid="gpu"))
+    growth.check_observations(row, spec, "gpu", {})
+    assert "error" not in row
+    damage(row)
+    growth.check_observations(row, spec, "gpu", {})
+    assert "fingerprints" in row["error"]
+
+
 def _layout_case(spec, env, sampler, base):
     if not env:
         return {}
@@ -159,7 +186,7 @@ def _layout_case(spec, env, sampler, base):
                 lines.append("spline tables: device layout + upload 0.3 ms (0 MB)")
     return {**parse_profile("\n".join(lines)), "env": env, "spec": spec,
             "source": {"model_sha256": "1" * 64, "extension_sha256": "2" * 64, "gpu_uuid": sampler.uuid},
-            "outputs": {"energy": "1", "forces": "2", "stress": "3"},
+            "atoms": spec["atoms"], "outputs": _outputs(spec),
             "load_s": 0.5, "first_s": 0.9 if direct else 1., "median_ms": 1., "atom_steps_per_s": 256000.,
             "peak_vram_total_mib": 5., "retained_vram_steady_mib": 4., "peak_rss_mb": 100.,
             "rss_after_first_mb": 90., "rss_steady_mb": 70. if direct else 95.}
@@ -219,13 +246,19 @@ def test_layout_detects_changed_outputs_and_wrong_paths(verify, damage):
 def test_layout_fingerprints_cover_stress_and_reject_bad_values():
     from bench.cuda_spline_tables import _fingerprints
 
-    inputs = {"energy": 1., "forces": [[1., 2., 3.]], "stress": [0.] * 6}
-    ref = _fingerprints(inputs)
-    inputs["stress"][1] = -0.
-    assert ref["stress"] != _fingerprints(inputs)["stress"]
+    inputs = {"energy": 1., "forces": [[1., 2., 3.]], "stress": [[0.] * 3 for _ in range(3)]}
+    ref = _fingerprints(inputs, 1)
+    inputs["stress"][1][2] = -0.
+    assert ref["stress"] != _fingerprints(inputs, 1)["stress"]
+    with pytest.raises(ValueError, match="invalid forces"):
+        _fingerprints(inputs, 2)
+    with pytest.raises(ValueError, match="invalid stress"):
+        _fingerprints(dict(inputs, stress=[0.] * 6), 1)
+    with pytest.raises(ValueError, match="invalid energy"):
+        _fingerprints(dict(inputs, energy=None), 1)
     inputs["forces"][0][2] = float("nan")
     with pytest.raises(ValueError, match="invalid forces"):
-        _fingerprints(inputs)
+        _fingerprints(inputs, 1)
 
 
 @pytest.mark.parametrize("precision,trial,status", [
@@ -387,6 +420,12 @@ def test_grid_control_does_not_inherit_trial_settings(monkeypatch):
     assert "error" not in tables.run_case(trial, flags, sampler, 12.)
     assert "TM_GRID_STEPS" not in seen[-1] and seen[-1]["TM_TABLE_TRACE"] == "1"
     assert seen[-1]["TM_PROFILE"] == seen[-1]["TM_TABLE_HASH"] == seen[-1]["TM_TABLE_DEVICE"] == "0"
+    for key in tables.policy.SWITCHES:
+        monkeypatch.setenv(key, "unexpected")
+    flags = {"TM_CUDA_QUINTIC": 1, "TM_DETERMINISTIC": 1, "TM_CONV_ATOMIC": 0}
+    for options in (dict(selection_arm="quintic"), dict(selection_warmup=True)):
+        assert "error" not in tables.run_case(options, flags, sampler, 12.)
+        assert {k: seen[-1][k] for k in tables.policy.SWITCHES if k in seen[-1]} == {k: str(v) for k, v in flags.items()}
     sampler.samples = []
     assert "error" in tables.run_case(spec, {"TM_GRID_STEPS": 3}, sampler, 12.)
     assert seen[-1]["TM_GRID_STEPS"] == "3"
@@ -449,13 +488,13 @@ def _growth_case(spec, env, sampler, base):
             lines.append("CUDA radial: cubic, 4096 coefficient bytes")
     return {**study.parse_profile("\n".join(lines)), "spec": spec, "env": env,
             "source": {"model_sha256": "1" * 64, "extension_sha256": "2" * 64, "gpu_uuid": sampler.uuid},
-            "outputs": {"energy": "1", "forces": "2", "stress": "3"},
+            "atoms": spec["atoms"], "outputs": _outputs(spec),
             "load_s": 0.5, "first_s": 0.9 if arm == "incremental" else 1,
             "median_ms": 2., "atom_steps_per_s": 128000.,
             "peak_rss_mb": 800., "peak_vram_total_mib": 20., "retained_vram_steady_mib": 10.}
 
 
-def _run_growth(tmp_path, monkeypatch, run=_growth_case):
+def _run_study(tmp_path, monkeypatch, run, args):
     import json
     from types import SimpleNamespace
     from bench import cuda_spline_tables as study
@@ -465,10 +504,14 @@ def _run_growth(tmp_path, monkeypatch, run=_growth_case):
     monkeypatch.setattr(study, "Sampler", lambda: sampler)
     monkeypatch.setattr(study.time, "sleep", lambda t: None)
     monkeypatch.setattr(study, "run_case", run)
-    path = tmp_path / "growth.json"
-    rc = study.main(["grow", "m.tmace", "--verify-growth", "--sets", "8", "12", "--output", str(path)])
+    path = tmp_path / "study.json"
+    rc = study.main([*args, "--output", str(path)])
     assert sampler.stopped
     return rc, json.loads(path.read_text())
+
+
+def _run_growth(tmp_path, monkeypatch, run=_growth_case):
+    return _run_study(tmp_path, monkeypatch, run, ["grow", "m.tmace", "--verify-growth", "--sets", "8", "12"])
 
 
 def test_growth_verifies_then_alternates_in_fresh_processes(tmp_path, monkeypatch):
@@ -566,8 +609,8 @@ def test_comparison_child_fingerprints_outside_timed_loop(tmp_path, monkeypatch,
 
     def compute(*args, **kwargs):
         state["calls"] += 1
-        return {"energy": state["calls"] if state["different"] else 1.,
-                "forces": [[1., 2., 3.]], "stress": [0.] * 6}
+        return {"energy": float(state["calls"]) if state["different"] else 1.,
+                "forces": [[1., 2., 3.]] * 256, "stress": [[0.] * 3] * 3}
 
     def fake_load(model, **kw):
         assert model == str(path) and kw["elements"] == [14]
@@ -575,9 +618,9 @@ def test_comparison_child_fingerprints_outside_timed_loop(tmp_path, monkeypatch,
 
     fingerprint = study._fingerprints
 
-    def record(outputs):
+    def record(outputs, atoms):
         samples.append(state["calls"])
-        return fingerprint(outputs)
+        return fingerprint(outputs, atoms)
 
     monkeypatch.setattr(study, "_fingerprints", record)
     monkeypatch.setattr(study, "_rss_mb", lambda: 5.)
@@ -599,3 +642,142 @@ def test_comparison_child_fingerprints_outside_timed_loop(tmp_path, monkeypatch,
     with pytest.raises(ValueError, match="between first and final"):
         study.child(spec)
     assert samples[-2:] == [8, 12]
+
+
+@pytest.mark.parametrize("flags", [
+    "grow m --verify-selection", "select m --verify-selection --precision mixed",
+    "select m --verify-selection --precision fp32 fp32", "select m --verify-selection --sets 2 2",
+    "select m --verify-selection --repeats 1", "select m --verify-selection --repeats 0",
+    "select m --verify-selection --budget 4", "select m --verify-selection --verify-growth",
+])
+def test_selection_rejects_incompatible_options_before_device_lookup(flags):
+    from bench import cuda_spline_tables as study
+
+    with pytest.raises(SystemExit) as error:
+        study.main(flags.split())
+    assert error.value.code == 2
+
+
+def _selection_case(spec, env, sampler, base):
+    from bench import suite
+
+    if spec.get("selection_warmup"):
+        return {}
+    assert env["TM_DETERMINISTIC"] == env["TM_PROFILE"] == 1 and env["TM_CONV_ATOMIC"] == 0
+    arm = spec["selection_arm"]
+    assert env.get("TM_CUDA_QUINTIC") == {"cubic": 0, "quintic": 1}.get(arm)
+    mode = "exact" if arm == "auto" else arm  # an automatic fallback is allowed
+    size = 0 if mode == "exact" else 4096
+    case = dict(precision=spec["precision"], radial=mode)
+    accuracy = dict(oracle="TurboMACE CPU fp64 exact", passed=True, repeat_bitwise_equal=True,
+                    max_absolute_error=dict(energy_per_atom=0., forces=0., stress=0.),
+                    absolute_tolerances=suite._accuracy_limits(case))
+    return {**parse_profile(f"CUDA radial: {mode}, {size} coefficient bytes"), "accuracy": accuracy,
+            "spec": spec, "env": env, "precision": spec["precision"], "atoms": spec["atoms"], "outputs": _outputs(spec),
+            "device_bytes": 80 << 30, "budget": spec.get("budget", 4 << 30),
+            "cuda_radial": {"operators": {f"radial 2 {mode}": size}, "total_bytes": size},
+            "source": {"model_sha256": "1" * 64, "extension_sha256": "2" * 64, "gpu_uuid": sampler.uuid},
+            "fixture_sha256": "3" * 64, "cpu_extension_sha256": "4" * 64, "cpu_outputs_sha256": "5" * 64,
+            "load_s": .5, "first_s": .1, "median_ms": 1., "atom_steps_per_s": 1.e6,
+            "peak_rss_mb": 100., "peak_vram_total_mib": 10., "retained_vram_steady_mib": 5.}
+
+
+def test_selection_checks_all_policies_and_accepts_automatic_fallback(tmp_path, monkeypatch):
+    rc, out = _run_study(tmp_path, monkeypatch, _selection_case, ["select", "m", "--sets", "2", "--verify-selection"])
+    assert rc == 0 and out["verify_selection"] and out["status"] == "verified"
+    assert "threshold_fraction" not in out and len(out["suite_sha256"]) == 64
+    assert [r["spec"]["selection_arm"] for r in out["cases"]] == [
+        "auto", "auto", "cubic", "cubic", "quintic", "quintic", "exact", "exact"] * 2
+    assert [r["repeat"] for r in out["cases"]] == [0, 1] * 8
+    assert [r["budget"] for r in out["cases"]] == ([4 << 30] * 2 + [BIG] * 4 + [4 << 30] * 2) * 2
+
+
+@pytest.mark.parametrize("damage", [
+    lambda r: r["tables"].clear(),
+    lambda r: r.update(cuda_radial={"operators": {"radial 2 exact": 0}, "total_bytes": 0},
+                       tables=[{"radial": "exact", "bytes": 0}]),
+    lambda r: r["cuda_radial"].update(total_bytes=0),
+    lambda r: r.update(budget=4 << 30),
+    lambda r: r.update(precision="fp64"),
+    lambda r: r.update(device_bytes=40 << 30),
+    lambda r: r.update(cpu_outputs_sha256="b" * 64),
+    lambda r: r.update(fixture_sha256="a" * 64),
+    lambda r: r.update(cpu_extension_sha256="0" * 64),
+    lambda r: r["outputs"].pop("forces"),
+    lambda r: r["outputs"].update(stress=["<f8", [3, 3], "6" * 64]),
+    lambda r: r["accuracy"].update(passed=False),
+    lambda r: r["accuracy"].update(oracle="unverified"),
+    lambda r: r["accuracy"].update(repeat_bitwise_equal=False),
+    lambda r: r["accuracy"]["absolute_tolerances"].update(forces=1.),
+    lambda r: r["accuracy"]["max_absolute_error"].update(forces=1.),
+    lambda r: r["accuracy"]["max_absolute_error"].pop("energy_per_atom"),
+    lambda r: r["accuracy"]["max_absolute_error"].update(stress=float("inf")),
+    lambda r: r["source"].update(gpu_uuid="another device"),
+    lambda r: r.update(source=None),
+    lambda r: r["source"].update(model_sha256=1),
+    lambda r: r.update(first_s="invalid"),
+    lambda r: r.update(error="out of memory"),
+])
+def test_selection_keeps_failure_and_stops_on_bad_evidence(tmp_path, monkeypatch, damage):
+    calls = 0
+
+    def change(spec, *args):
+        nonlocal calls
+        row = _selection_case(spec, *args)
+        if spec.get("selection_arm") == "cubic":
+            calls += 1
+            if calls == 2:
+                damage(row)
+        return row
+
+    rc, out = _run_study(tmp_path, monkeypatch, change, ["select", "m", "--sets", "2", "--verify-selection"])
+    assert rc == 1 and out["status"] == "error"
+    assert len(out["cases"]) == 4 and out["cases"][-1]["error"]
+
+
+def test_selection_oracle_runs_after_measurement_on_identical_atoms(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import numpy as np
+    import torch
+    import turbomace
+    from bench import cuda_spline_tables as study
+    from bench import suite
+
+    source = tmp_path / "m.tmace"
+    source.write_bytes(b"model")
+    props = SimpleNamespace(uuid="BADF00D0-0011-4826-abbc-7BE76F097122", total_memory=80 << 30)
+    jobs = []
+    program = object()
+    reference = dict(energy=np.array([2.]), forces=np.zeros((256, 3)), stress=np.zeros((1, 3, 3)))
+
+    def compute(at, forces, stress):
+        assert forces and stress
+        jobs.append(at)
+        return dict(energy=2., forces=np.zeros((256, 3)), stress=np.eye(3) * 1.e-6)
+
+    def cpu(atoms, forces, stress):
+        assert forces and stress and atoms == [jobs[-1]]
+        jobs.append("oracle")
+        return reference
+
+    def load(model, **kwargs):
+        if model is program:
+            assert kwargs == dict(device="cpu", precision="fp64", radial="exact", num_threads=1)
+            return SimpleNamespace(compute=cpu)
+        assert model == str(source) and kwargs == dict(device="cuda", precision="fp32")
+        engine = SimpleNamespace(memory_report=lambda: {"radial 2 cubic": 4096, "spline_tables": 4096})
+        return SimpleNamespace(compute=compute, device="cuda:0", precision="fp32", program=program, engine=engine,
+                               notices=[], spline_mem_budget=4 << 30)
+
+    monkeypatch.setattr(study, "_rss_mb", lambda: 5.)
+    monkeypatch.setattr(study, "_peak_rss_mb", lambda: 10.)
+    monkeypatch.setattr(study.time, "sleep", lambda _: None)
+    monkeypatch.setattr(turbomace, "load", load)
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda i: props)
+    row = study.child(dict(precision="fp32", model=str(source), numbers=SETS[2], atoms=256,
+                           warmup=1, calls=2, selection_arm="auto"))
+    assert len(jobs) == 5 and jobs[-1] == "oracle" and all(a is jobs[0] for a in jobs[:-1])
+    assert row["accuracy"]["repeat_bitwise_equal"] and row["accuracy"]["passed"]
+    assert row["accuracy"]["max_absolute_error"] == dict(energy_per_atom=0., forces=0., stress=1.e-6)
+    assert row["cpu_outputs_sha256"] == suite._array_hash(reference)
+    assert row["cuda_radial"]["total_bytes"] == 4096

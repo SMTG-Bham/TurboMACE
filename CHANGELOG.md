@@ -10,7 +10,9 @@
 
 - Compare cubic-only and automatic interpolation at the default CUDA budget
   using the original alloy fixtures on the same device. Linux CUDA workers
-  now record host load and pinning (#970).
+  now record host load and pinning. Use `select --verify-selection` to check
+  all four profiled choices against CPU fp64 exact, including forces and
+  stress (#970).
 
 - Add a gated HIPRTC reverse-edge backward experiment for reciprocal host
   graphs. Compare `bench.hip --conv separate` and `--conv reverse` with
