@@ -29,6 +29,7 @@ import pytest
 pytest.importorskip("mace", reason="needs mace-torch (the reference)")
 
 from support.devices import skip_unless_cuda  # noqa: E402
+from support.parity import output_pair  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 LOG = Path(os.environ.get("TM_PARITY_LOG", ROOT / "build" / "parity" / "errors.jsonl"))
@@ -83,18 +84,6 @@ def mace_reference(model, atoms_list, device="cpu", head=None):
     }
 
 
-def _pair(base, got, key, shape=None, select=None):
-    """Require the requested output on both sides before subtraction can broadcast a missing row."""
-    assert key in base and key in got, f"missing {key}"
-    a, b = np.asarray(base[key], dtype=np.float64), np.asarray(got[key], dtype=np.float64)
-    expected = a.shape if shape is None else shape
-    assert a.shape == b.shape == expected, f"{key} shapes {a.shape} and {b.shape}, expected {expected}"
-    if select is not None:
-        a, b = a[select], b[select]
-    assert np.isfinite(a).all() and np.isfinite(b).all(), f"nonfinite {key}"
-    return a, b
-
-
 def _errors(ref, got):
     """Per quantity: the max abs error ``X``, relative to the largest reference magnitude ``X_rel``, and the
     checked value ``X_chk`` = abs error / max(1, largest magnitude) (absolute for outputs of order one, relative
@@ -103,7 +92,7 @@ def _errors(ref, got):
     out = {}
 
     def put(q, key, shape, *, select=None, divisor=1.):
-        a, b = _pair(ref, got, key, shape, select)
+        a, b = output_pair(ref, got, key, shape, select)
         err = np.abs((a - b) / divisor).max()
         scale = np.abs(a / divisor).max()
         out[q] = float(err)
@@ -149,7 +138,7 @@ def check_path(feature, precision, model, base, got):
     rel = T(f"path/{precision}", model)
     err = {}
     for k in ("energy", "forces", "stress", "node_energy"):
-        a, b = _pair(base, got, k)
+        a, b = output_pair(base, got, k)
         err[k] = float(np.abs(a - b).max() / max(np.abs(a).max(), 1e-300))
     _record(feature, precision, model, "default path", err, rel)
     if MEASURE:

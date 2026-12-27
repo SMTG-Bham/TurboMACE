@@ -115,7 +115,7 @@ def test_metal_exact_fallback_and_restore(variant_cases, monkeypatch):
         return engine_on_oracle_graph(tm, oracle, version=version)
 
     ref = engine_on_oracle_graph(load(prog, device="cpu", precision="fp64", radial="exact"), oracle)
-    ref["batch"] = oracle["batch"]
+    ref.update({k: oracle[k] for k in ("batch", "n_systems", "periodic")})
     spline = call()
     check(ref, spline, *FP32_CONTRACT)
     initial = tm.engine.memory_report()

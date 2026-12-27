@@ -7,6 +7,7 @@ import numpy as np
 import torch
 
 from support.helpers import FEATURES, make_model, mace_oracle, sample_structures
+from support.parity import graph_stress, parity_errors
 from turbomace import Graph
 from turbomace.export.mace_export import export_model
 from turbomace.reference.executor import compute as ref_compute
@@ -125,19 +126,11 @@ def engine_on_oracle_graph(tm, o, version=-1):
               receiver=rcv.astype(np.int32), shifts=shifts, n_systems=o["n_systems"],
               version=version)
     res = tm.compute_graph(g, features=o.get("features"))
-    vol = np.abs(np.linalg.det(cell))
-    res["stress"] = res["dE_dstrain"] / vol[:, None, None]
+    res["stress"] = graph_stress(res, o)
     return res
 
 
 def check(o, r, tol_e, tol_f, tol_s):
-    n_atoms = np.bincount(o["batch"])
-    # absolute tolerances, scaled up only for models with huge outputs
-    tol_e *= max(1.0, np.abs(o["energy"] / n_atoms).max())
-    tol_f *= max(1.0, np.abs(o["forces"]).max())
-    tol_s *= max(1.0, np.abs(o["stress"][:2]).max())
-    de = np.abs((o["energy"] - r["energy"]) / n_atoms).max()
-    df = np.abs(o["forces"] - r["forces"]).max()
-    ds = np.abs(o["stress"][:2] - r["stress"][:2]).max()
-    assert de < tol_e and df < tol_f and ds < tol_s, (de, df, ds)
-    return de, df, ds
+    errors, scales = parity_errors(o, r)
+    assert all(err < tol * scale for err, tol, scale in zip(errors, (tol_e, tol_f, tol_s), scales, strict=True)), errors
+    return errors
