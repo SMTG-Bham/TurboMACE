@@ -18,10 +18,17 @@ for target in "$@"; do
     fi
     file="$out/probe-$target"
     # One translation unit per executable. Keep its device symbol names independent of the output directory.
-    "$tools/clang++" -std=c++17 -O2 "-cuid=tm_probe_$target" --rocm-path="$rocm" --hip-path="$rocm" \
+    # The probes travel with the wheel. Resolve the site HIP runtime at execution, never via a builder path.
+    "$tools/clang++" -std=c++17 -O2 -fno-rtlib-add-rpath "-cuid=tm_probe_$target" \
+        --rocm-path="$rocm" --hip-path="$rocm" \
         --hip-device-lib-path="$rocm/amdgcn/bitcode" --offload-arch="$target" \
         -I"$root/cpp/include" -I"$root/cpp/src/hip" "-DTM_HIP_TARGETS=\"$target\"" \
         "$root/tests/native/hip_image_probe.hip" -o "$file"
+    dynamic=$("$tools/llvm-readelf" -d "$file")
+    if [[ "$dynamic" == *"(RPATH)"* || "$dynamic" == *"(RUNPATH)"* ]]; then
+        echo "unexpected runtime search path in $file" >&2
+        exit 1
+    fi
     "$tools/llvm-objcopy" --dump-section ".hip_fatbin=$file.fatbin" "$file" /dev/null
     "$tools/clang-offload-bundler" --type=o --list --input="$file.fatbin" > "$file.targets"
     images=$(grep '^hip' "$file.targets")
