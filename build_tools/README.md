@@ -423,4 +423,7 @@ generated source manifest, CMake cache, build log and wheel checksum.
 To enable hardware checks, register an x64 Linux runner labelled `mi210` with an AMD driver and Docker access to
 `/dev/kfd` and `/dev/dri`, then set the repository Actions variable `TURBOMACE_MI210_CI=true`. A push or manual run
 on `main` then installs the checked wheel in the pinned ROCm container, verifies a gfx90a device and runs the
-numerical matrix, uploading `hip-mi210-results`. Pull requests use the hosted compile job only.
+numerical matrix, uploading `hip-mi210-results`. The MI210 job requires the
+resident and simulation suites on ROCm PyTorch. See the
+[additional hardware suites](../docs/guide/hip.md#require-optional-hardware-tests)
+for graph, HIPRTC, multi-device and TorchSim checks. Pull requests use the hosted compile job only.
