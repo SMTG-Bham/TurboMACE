@@ -166,6 +166,22 @@ fallback fails a spline run. Inspect `radial_methods`, `spline_bytes`,
 `notices` and `stored_error_within_tol` separately. The sampled table
 error can exceed its target even when every prediction passes.
 
+Add `--isolated-elements` to both commands to check every element in
+each head without neighbours. This adds one float64 MACE reference per
+element. Each exact mode then evaluates the atoms as independent systems
+in one batch and one at a time. Each layout must meet the original
+absolute limits per system. Both must repeat exactly, including after
+workspace release. See `isolated_elements` in each exact mode for the
+individual energies, errors and repeat checks. Elements listed under
+`coverage.isolated_only_elements` have no interacting or spline check.
+
+These cases can identify discrepancies unrelated to neighbour order
+or radial interpolation. On one EPYC 9V74 CPU with MACE-MP-0 medium,
+30 of 89 isolated atoms exceeded the fp32 energy limit of 5 × 10⁻⁷ eV
+in a native build. On portable base, 25 missed alone and 23 in the batch.
+Vanadium and zirconium passed only in the batch. Record both layouts
+on the GPU before attributing any difference to the backend.
+
 With `--diagnostics`, compare program and geometry hashes, then match
 `fixed_graphs` by group, edge order and graph hash across runs.
 The fp32 exact controls evaluate each structure alone and the first
