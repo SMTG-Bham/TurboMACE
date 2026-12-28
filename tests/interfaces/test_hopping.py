@@ -19,6 +19,9 @@ class Wells(StubModel):
         super().__init__()
         self.batches = []
 
+    def checkpoint_fingerprint(self):
+        return "analytic-wells-v1"
+
     def compute_torch(self, positions, species, system, sender, receiver, shifts, n_systems, version=-1, **options):
         self.batches.append(n_systems)
         x = positions[:, 0]
@@ -234,7 +237,7 @@ def test_coincident_trial_retires_only_that_proposal():
     np.testing.assert_array_equal(r.current.positions, pair.positions)
 
 
-def test_cpu_stream_matches_trajectory_at_strict_turns():
+def test_cpu_stream_matches_trajectory_at_strict_turns(tmp_path):
     from support.helpers import make_model, sample_structures
     from turbomace import load
     from turbomace.export.mace_export import export_model
@@ -252,6 +255,13 @@ def test_cpu_stream_matches_trajectory_at_strict_turns():
         search = MinimaHopping(model, skin=skin, **opts)
         assert search.escape_backend == "stream"
         results = search.run([a, b, c], steps=1, fmax=1.e6)
+        path = tmp_path / "stream.json.gz"
+        search.save_checkpoint(path, results)
+        original = search.resume(results, steps=1, fmax=1.e6)
+        loaded = search.resume(search.load_checkpoint(path), steps=1, fmax=1.e6)
+        assert [w.history for w in loaded] == [w.history for w in original]
+        for x, y in zip(original, loaded, strict=True):
+            np.testing.assert_array_equal(x.current.positions, y.current.positions)
         for r, baseline in zip(results, ref):
             x, y = r.history[0], baseline.history[0]
             assert x.outcome == y.outcome and x.turn_step == y.turn_step
@@ -286,3 +296,50 @@ def test_proposal_metadata_is_private_and_seed_preserves_all_bits():
     for bad in (True, np.bool_(False), 3.5, -7):
         with pytest.raises(ValueError, match="seed"):
             BasinHopping(Wells(), seed=bad)
+
+
+@pytest.mark.parametrize("method", ["basin", "minima"])
+def test_disk_resume_reuses_physical_state_and_accepted_history(tmp_path, method):
+    path = tmp_path / "search.json.gz"
+    driver = escape() if method == "minima" else BasinHopping(Wells(), adapt_interval=2, seed=2**100 + 1)
+    a = point(-1.)
+    a.info["values"] = {"array": np.array([.25, .75])}
+    b = point(-1.)
+    b.set_constraint(FixCartesian(0, mask=(False, True, True)))
+    results = driver.run([a, b], steps=2, fmax=1.e-5, structure_ids=[3, 7])
+    before = list(driver.model.batches)
+    driver.save_checkpoint(path, results)
+    other = escape() if method == "minima" else BasinHopping(Wells(), adapt_interval=2, seed=2**100 + 1)
+    loaded = other.load_checkpoint(path)
+    assert driver.model.batches == before and other.model.batches == []
+    np.testing.assert_array_equal(loaded[0].current.info["values"]["array"], [.25, .75])
+    assert isinstance(loaded[1].current.constraints[0], FixCartesian)
+    for original, copy in zip(results, loaded, strict=True):
+        assert original.history == copy.history and original.minima_count == copy.minima_count
+        assert original.current == copy.current and original.atoms == copy.atoms
+        np.testing.assert_array_equal(original.current.get_forces(), copy.current.get_forces())
+    for x, y in zip(driver.resume(results, steps=1, fmax=1.e-5),
+                    other.resume(loaded, steps=1, fmax=1.e-5), strict=True):
+        assert x.history == y.history and x.current == y.current and x.minima_count == y.minima_count
+    driver.save_checkpoint(path, results[0])
+    assert other.load_checkpoint(path).history == results[0].history
+    with pytest.raises(ValueError, match="same model"):
+        BasinHopping(Wells(), seed=11).load_checkpoint(path)
+    other.model.checkpoint_fingerprint = lambda: "different"
+    with pytest.raises(ValueError, match="same model"):
+        other.load_checkpoint(path)
+    path.write_bytes(path.read_bytes()[:-3])
+    with pytest.raises(ValueError, match="truncated"):
+        driver.load_checkpoint(path)
+
+
+def test_checkpoint_keeps_previous_file_on_unsupported_proposal(tmp_path):
+    path = tmp_path / "walker.json.gz"
+    driver = BasinHopping(Wells())
+    result = driver.run(point(), steps=0)
+    driver.save_checkpoint(path, result)
+    first = path.read_bytes()
+    driver = BasinHopping(Wells(), proposal=flip)
+    with pytest.raises(ValueError, match="checkpoint_fingerprint"):
+        driver.save_checkpoint(path, driver.run(point(), steps=1))
+    assert path.read_bytes() == first

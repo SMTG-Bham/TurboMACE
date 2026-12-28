@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- [Hopping checkpoints](docs/guide/hopping.md#continue-in-a-new-process)
+  persist each walker's random stream position, minima and last quench
+  forces, checking model and driver settings before reuse.
+
 - [Elastic constants](docs/guide/scans.md#stress-response) can use
   `symmetry=True` to identify equivalent signed strains. Cubic cells
   aligned with the Cartesian axes can use three stress evaluations.

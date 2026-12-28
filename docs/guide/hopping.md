@@ -141,4 +141,25 @@ results. No initial relaxation is repeated. Hardware rounding or changing
 the batch size can still affect decisions near a threshold. Neither
 search guarantees that the lowest sampled minimum is the global one.
 
+### Continue in a new process
+
+Save a single walker or the whole batch between hops. This includes
+accepted minima, physical forces, temperature, proposal count and history.
+The saved force starts the next CPU escape without a new quench.
+
+```python
+search.save_checkpoint("walks.json.gz", first)
+# Recreate the model and search with the same settings in the next process.
+walks = search.load_checkpoint("walks.json.gz")
+continued = search.resume(walks, steps=5)
+```
+
+The driver checks the model, execution settings and search configuration.
+Keep the same run-time `fmax` and `relax_steps`. Metadata must survive an
+ASE JSON round trip. A custom potential or proposal must implement
+`checkpoint_fingerprint()` returning a stable identity for all its settings.
+Proposal randomness must come from the supplied generator.
+Save trusted files in an existing directory. A completed write replaces
+the old file atomically. To limit I/O, checkpoint after several hops.
+
 See the [global optimisation API](../reference/modules/hopping.rst).

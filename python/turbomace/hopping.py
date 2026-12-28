@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 
 import numpy as np
 from ase import Atoms, units
@@ -220,6 +220,10 @@ class _Hopping:
         HoppingResult or list of HoppingResult
             Extended histories in the supplied order.
         """
+        items, single = self._resume_items(results)
+        return self._run(deepcopy(items), single, *_options(steps, fmax, relax_steps, callback, target_energy))
+
+    def _resume_items(self, results):
         single = isinstance(results, HoppingResult)
         items = [results] if single else list(results)
         if (not items or any(not isinstance(r, HoppingResult) or r.seed != self.seed for r in items)
@@ -230,7 +234,66 @@ class _Hopping:
                 raise ValueError("resume needs results from the same type of search")
             if r.current.get_potential_energy() != r.current_energy or r.atoms.get_potential_energy() != r.energy:
                 raise ValueError("resume needs unmodified walker states")
-        return self._run(deepcopy(items), single, *_options(steps, fmax, relax_steps, callback, target_energy))
+        return items, single
+
+    def _checkpoint_settings(self):
+        from ._displacement_store import model_identity
+
+        settings = {"search": type(self).__name__, "seed": self.seed, "temperature": self.temperature,
+                    "optimizer": self.relax.optimizer.to_dict(), "skin": self.relax.skin,
+                    "max_atoms": self.relax.max_atoms, "max_systems": self.relax.max_systems}
+        if self.window is None:
+            settings.update(displacement=self.displacement, adapt_interval=self.adapt_interval,
+                            proposal=None if self.proposal is None else model_identity(self.proposal))
+        else:
+            settings.update(window=self.window, mdmin=self.mdmin, max_md_steps=self.max_md_steps,
+                            chunk_size=self.chunk_size, temperature_factor=self.temperature_factor,
+                            window_factor=self.window_factor, max_temperature=self.max_temperature,
+                            energy_tolerance=self.energy_tolerance, distance_tolerance=self.distance_tolerance,
+                            timestep=self.md.timestep, escape_backend=self.escape_backend)
+        return settings
+
+    def save_checkpoint(self, path, results):
+        """Atomically save one walker or a batch of this search's completed states.
+
+        Parameters
+        ----------
+        path : path-like
+            File in an existing directory. The format is gzip-compressed ASE JSON.
+        results : HoppingResult or iterable of HoppingResult
+            Unmodified results from this driver. Custom potentials and proposal
+            functions must expose ``checkpoint_fingerprint()``. The model and
+            settings must remain unchanged from the start of the simulation.
+        """
+        from ._search_checkpoint import snapshot, write
+
+        items, single = self._resume_items(results)
+        records = [{**vars(r), "atoms": snapshot(r.atoms), "current": snapshot(r.current),
+                    "history": [asdict(h) for h in r.history]} for r in items]
+        write(path, self.model, self._checkpoint_settings(), {"single": single, "walkers": records})
+
+    def load_checkpoint(self, path):
+        """Load a trusted checkpoint from :meth:`save_checkpoint`, ready for :meth:`resume`.
+
+        The model identity and driver settings must match. Use the same
+        run-time quench tolerance and step budget when resuming a search.
+        Returns one HoppingResult or a list, matching the original input.
+        """
+        from ._search_checkpoint import read, restore
+
+        state = read(path, self.model, self._checkpoint_settings())
+        items = []
+        for entry in state["walkers"]:
+            data = {**entry, "atoms": restore(entry["atoms"]), "current": restore(entry["current"]),
+                    "history": [Hop(**h) for h in entry["history"]],
+                    "_minima": [(float(e), np.asarray(x, dtype=float)) for e, x in entry["_minima"]]}
+            w = HoppingResult(**data)
+            if any(x.shape != w.atoms.positions.shape or not np.isfinite(x).all() or not math.isfinite(e)
+                   for e, x in w._minima):
+                raise ValueError("invalid minimum in checkpoint")
+            items.append(w)
+        self._resume_items(items)
+        return items[0] if state["single"] else items
 
     def _run(self, walkers, single, steps, fmax, relax_steps, callback, target):
         def quench(frames):
