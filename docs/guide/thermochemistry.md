@@ -41,7 +41,11 @@ For a positive mode energy ε, the zero-point term is ε/2 and the thermal
 part of the Helmholtz energy is kBT log(1 − exp(−ε/kBT)). At 0 K the
 thermal part, entropy and heat capacity vanish. The implementation
 reuses the decaying exponential across properties and splits dense
-temperature and mode grids into bounded arrays.
+temperature and mode grids into bounded arrays. Large sweeps with
+repeated temperatures share each distinct sum. For example, broadcasting
+the temperatures over several pressures need not multiply the work
+of summing the vibrational spectrum. Equal mode energies can also share
+a sum. Neither operation rounds the inputs.
 
 ## From a saddle to a hopping rate
 

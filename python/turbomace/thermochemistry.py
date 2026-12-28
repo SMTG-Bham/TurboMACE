@@ -10,7 +10,8 @@ from . import units
 from ._validation import count, number
 
 # Bound the floating-point work arrays for a large phonon mesh or temperature sweep.
-_BLOCK = 131072
+_BLOCK = 49152
+_LOG_TWO = np.log(2.)
 _Value = float | np.ndarray
 
 
@@ -74,6 +75,17 @@ def _spectrum(energies, weights, imaginary, zero_cutoff, raise_to):
 
 def _sum_modes(eps, weights, temperatures, *, free_only=False):
     """Sum thermal U, log partition term and Cv in units of kBT, kBT and kB."""
+    # A broadcast temperature and pressure grid may repeat each thermal
+    # sum many times. Gather equal temperatures without quantisation.
+    if temperatures.size >= 16 and len(eps) * temperatures.size > _BLOCK:
+        distinct, inverse = np.unique(temperatures, return_inverse=True)
+        if distinct.size < temperatures.size:
+            sums = _mode_blocks(eps, weights, distinct, free_only)
+            return sums[:, inverse.ravel()]
+    return _mode_blocks(eps, weights, temperatures, free_only)
+
+
+def _mode_blocks(eps, weights, temperatures, free_only):
     result = np.zeros((3, temperatures.size))
     positive = np.flatnonzero(temperatures > 0)
     if not len(eps) or not len(positive):
@@ -88,21 +100,31 @@ def _sum_modes(eps, weights, temperatures, *, free_only=False):
             # exp(-x) vanishes beyond 746 in double precision. Avoid
             # forming exp(+x) and the indeterminate product infinity * 0.
             with np.errstate(over="ignore", under="ignore", divide="ignore"):
-                x = np.minimum(modes / kt, 750.)
-                q = np.exp(-x)
-                den = -np.expm1(-x)
+                x = modes / kt
+                np.minimum(x, 750., out=x)
+                q = -x
+                den = np.expm1(q)
+                np.negative(den, out=den)
+                np.exp(q, out=q)
                 # q can round to 1 for soft modes. For frozen modes
                 # den can round to 1 instead. Keep the small argument.
-                logden = np.where(x < np.log(2.), np.log(den), np.log1p(-q))
-                if (x == 0).any():
-                    logden = np.where(x == 0, np.log(modes) - np.log(kt), logden)
+                large = x >= _LOG_TWO
+                logden = -q
+                np.log1p(logden, out=logden, where=large)
+                np.log(den, out=logden, where=~large)
+                if x.min() == 0.:
+                    zero = x == 0.
+                    np.copyto(logden, np.log(modes) - np.log(kt), where=zero)
+                    x[zero] = den[zero] = 1.  # x / (1 - exp(-x)) tends to one
                 result[1, rows] += np.einsum("ij,j->i", logden, w)
+                del logden, large
                 if free_only:
                     continue
-                b = np.divide(x, den, out=np.ones_like(x), where=den > 0)
-                u = b * q
+                b = np.divide(x, den, out=x)
+                u = np.multiply(b, q, out=q)
                 result[0, rows] += np.einsum("ij,j->i", u, w)
                 result[2, rows] += np.einsum("ij,ij,j->i", u, b, w)
+                del b, u  # Release the aliases before allocating the next block.
     return result
 
 

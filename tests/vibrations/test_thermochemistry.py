@@ -40,6 +40,37 @@ def test_limits_and_heat_capacity_from_derivative():
     assert (a.helmholtz_energy[0] - a.helmholtz_energy[2]) / (2 * h) == pytest.approx(a.entropy[1], rel=2.e-9)
 
 
+@pytest.mark.parametrize("free_only", [False, True])
+def test_repeated_temperatures_keep_order_and_tiny_ratios(monkeypatch, free_only):
+    from turbomace import thermochemistry as thermal
+
+    # The smallest positive double divided by a large kBT rounds to zero.
+    # Its logarithm and classical heat capacity are still finite.
+    tiny = np.nextafter(0., 1.)
+    eps = np.array([tiny, 1.e-17, .01, .9, 3.])
+    weights = np.array([.25, 1., .5, 2., .125])
+    t = np.tile([1.e7, 0., 1.e-7, 300.], (13, 1)).ravel()
+    expected = thermal._sum_modes(eps, weights, t[:4], free_only=free_only)
+    assert np.isfinite(expected).all()
+    high = thermal._sum_modes(eps[:1], np.ones(1), t[:1])
+    assert high[1, 0] == pytest.approx(np.log(tiny) - np.log(units.kB * t[0]))
+    assert high[0, 0] == high[2, 0] == 1.
+    seen = []
+    evaluate = thermal._mode_blocks
+
+    def record(eps, weights, temperatures, free_only):
+        seen.append(temperatures.copy())
+        return evaluate(eps, weights, temperatures, free_only)
+
+    monkeypatch.setattr(thermal, "_mode_blocks", record)
+    monkeypatch.setattr(thermal, "_BLOCK", 3)
+    actual = thermal._sum_modes(eps, weights, t, free_only=free_only)
+    assert len(seen) == 1
+    np.testing.assert_array_equal(seen[0], np.unique(t))
+    np.testing.assert_allclose(actual, np.tile(expected, (1, 13)), atol=1.e-14)
+    np.testing.assert_array_equal(t[:4], [1.e7, 0., 1.e-7, 300.])
+
+
 def test_mode_policy_never_hides_an_instability():
     x = np.array([0., 2.e-8j, -.004, .011j, .001, .2])
     saved = x.copy()
