@@ -459,6 +459,60 @@ def test_vector_band_trajectory(model, tmp_path):
     assert not np.array_equal(points[2].get_forces(), original)
 
 
+@pytest.mark.parametrize("climb", [False, True])
+def test_spring_step(model, monkeypatch, climb):
+    """Compare the prefix sums with a dense fixed-end spring solve."""
+    from ase import Atoms
+
+    calls = []
+
+    def hill(batch, **kwargs):
+        x, y, _ = np.stack([a.positions[0] for a in batch], axis=1)
+        calls.append(len(x))
+        f = np.column_stack((2 * (x - .47), np.ones_like(y), np.zeros_like(y)))
+        return {"energy": -(x - .47) ** 2 - y, "forces": f}
+
+    monkeypatch.setattr(model, "compute", hill)
+    x = np.array([0., .04, .11, .38, .44, .6, .68, .7, 1.])
+    k = np.array([.3, .04, .1, .5, .15, .12, .7, .23])
+    images = [Atoms("H", positions=[[r, 0., 0.]]) for r in x]
+    band = TurboNEB(images, model, climb=climb, k=k.tolist())
+    force = band.get_forces()
+    assert band.imax == 4
+    active = np.ones(len(force), bool)
+    if climb:
+        active[band.imax - 1] = False
+    difference = np.diff(np.eye(len(x)), axis=0)[:, 1:-1][:, active]
+    matrix = difference.T @ np.diag(k) @ difference
+    shift = np.linalg.solve(matrix, force[active, 0])
+    expected = .03 * force
+    expected[active, 0] = .65 * shift
+    start = band.get_positions()
+    with Anderson(band, scale=.03, spring_step=.65, maxstep=1.) as solver:
+        solver.step()
+    np.testing.assert_allclose(band.get_positions() - start, expected, atol=1e-14)
+    assert calls == [len(x)]
+
+
+def test_spring_balance(model, monkeypatch):
+    """On a straight path all ordinary images reach equal tension in one step."""
+    from ase import Atoms
+
+    def ramp(batch, **kwargs):
+        return {"energy": np.array([a.positions[0, 0] for a in batch]),
+                "forces": np.tile([-1., 0., 0.], (len(batch), 1))}
+
+    monkeypatch.setattr(model, "compute", ramp)
+    images = [Atoms("H", positions=[[x, 0., 0.]]) for x in (0., .07, .35, .59, .93, 1.)]
+    band = TurboNEB(images, model, k=[1., .2, .5, .25, 1.])
+    with Anderson(band, maxstep=1., spring_step=1.) as solver:
+        assert solver.run(fmax=1.e-10, steps=1)
+        assert solver.nsteps == 1
+    positions = [a.positions[0, 0] for a in images]
+    np.testing.assert_allclose(np.diff(positions) * band.k, 1 / 13, atol=1.e-15)
+    assert np.max(np.abs(band.get_forces())) < 1.e-14
+
+
 def test_anderson_least_squares():
     """Compare with the augmented rectangular problem, including a dependent row."""
     rng = np.random.default_rng(42)

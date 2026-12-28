@@ -536,6 +536,41 @@ class DyNEB(NEB):
                 top = int(energies[1:-1].argsort()[-1])
 
 
+def _spring_force(band, force, factor):
+    """Replace the spring part of the mixing residual by a spacing correction.
+
+    On a straight block with fixed ends, equal tension means segment lengths
+    proportional to 1/k. The displacement of vertex i is the sum of the
+    desired length changes to its left. This inverts the scalar spring
+    operator in linear time. Use the actual unit tangents on a curved band.
+    """
+    if band._projection is None:
+        raise ValueError("spring_step needs the TurboMACE improved tangent projection")
+    lengths, tangent = band._projection
+    f = force.reshape(tangent.shape)
+    anchors = np.all(tangent == 0., axis=(1, 2))
+    if band.climb:
+        anchors[band.imax - 1] = True
+    if isinstance(band, DyNEB):
+        anchors |= np.all(f == 0., axis=(1, 2))
+
+    # Divide by k relative to the softest spring to avoid huge reciprocals.
+    k = np.asarray(band.k, dtype=float)
+    along = np.einsum("ijk,ijk->i", f, tangent)
+    change = np.zeros_like(along)
+    left = 0
+    for right in [*np.flatnonzero(anchors), len(anchors)]:
+        if left < right:
+            stiffness = k[left:right + 1]
+            weight = stiffness.min() / stiffness
+            actual = lengths[left:right + 1]
+            target = (actual.sum() / weight.sum()) * weight
+            shift = np.cumsum(target - actual)[:-1]
+            change[left:right] = factor * shift - along[left:right]
+        left = right + 1
+    return (f + change[:, None, None] * tangent).reshape(force.shape)
+
+
 def _mix(history, force, scale):
     """Regularised type-II Anderson mixing of the whole flattened band."""
     dx, df = zip(*history)
@@ -562,6 +597,13 @@ class Anderson(_Optimizer):
     atom in Å. ``memory`` is the number of displacement and force differences
     to keep. Start a new optimiser after changing the band or its settings.
 
+    For a TurboMACE band with improved tangents and positive springs,
+    set ``spring_step`` to a fraction in (0, 1] to precondition the spring
+    forces. Try 0.5 for an uneven path. This is the fraction of the spacing
+    error to remove on a straight block at the initial scale, before mixing
+    or clipping. The default 0 leaves the forces unchanged. The solver
+    always tests convergence with the original band forces.
+
     The force need not be conservative. A small fitted residual cannot
     guarantee a small actual force, especially when the climbing image or
     active images change. Check convergence and the resulting path.
@@ -570,7 +612,7 @@ class Anderson(_Optimizer):
     Anal. 49, 1715 (2011).
     """
 
-    def __init__(self, band, *, scale=0.05, maxstep=0.15, memory=8,
+    def __init__(self, band, *, scale=0.05, maxstep=0.15, memory=8, spring_step=0.,
                  logfile=None, trajectory=None, append_trajectory=False):
         if not isinstance(band, (ASENEB, _ASEDyNEB)):
             raise TypeError("Anderson requires an NEB or DyNEB band")
@@ -579,6 +621,15 @@ class Anderson(_Optimizer):
         for key, value in (("scale", scale), ("maxstep", maxstep)):
             if isinstance(value, bool) or not isinstance(value, Real) or not np.isfinite(value) or value <= 0:
                 raise ValueError(f"{key} must be a positive finite number")
+        if isinstance(spring_step, bool) or not isinstance(spring_step, Real) or not 0 <= spring_step <= 1:
+            raise ValueError("spring_step must be a number between 0 and 1")
+        if spring_step:
+            if not isinstance(band, NEB) or band.method != "improvedtangent":
+                raise ValueError("spring_step requires TurboMACE NEB or DyNEB with improved tangents")
+            k = np.asarray(band.k, dtype=float)
+            if not np.all(np.isfinite(k) & (k > 0)):
+                raise ValueError("spring_step needs finite positive spring constants")
+        self.spring_step = float(spring_step)
         self.scale, self.maxstep = float(scale), float(maxstep)
         self._history = deque(maxlen=int(memory))
         self._previous = None
@@ -588,6 +639,8 @@ class Anderson(_Optimizer):
         """Take one capped step. Record actual displacements after constraints."""
         band = self.atoms
         f = np.asarray(band.get_forces(), dtype=float).flatten()
+        if self.spring_step:
+            f = _spring_force(band, f, self.spring_step / self.scale)
         x = band.get_positions().flatten()
         peak = band.imax if band.climb else None
         ff = f @ f
