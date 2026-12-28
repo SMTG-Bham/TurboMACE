@@ -216,8 +216,8 @@ def attach_calculators(images, model, *, batch_size=None, skin=0., **load_option
         image.calc = calc
 
 
-def _direct_radius(cell, pbc):
-    """Strictly inside half the minimum periodic height, including for a skew slab.
+def _image_window(cell, pbc):
+    """Radius and reciprocal vectors for short displacements, including in a skew slab.
 
     For a nonzero translation z @ a choose the largest absolute integer z[j]. Its
     recovered value (z @ a) @ g[:, j] is off by at most abs(z[j]) * error[j].
@@ -226,17 +226,17 @@ def _direct_radius(cell, pbc):
     """
     a = cell[pbc]
     if not len(a):
-        return np.inf
+        return np.inf, None
     try:
         g = np.linalg.pinv(a)
     except np.linalg.LinAlgError:
-        return 0.
+        return 0., None
     error = np.abs(a @ g - np.eye(len(a))).sum(axis=0)
     error += 64 * np.finfo(float).eps * (1 + (np.abs(a) @ np.abs(g)).sum(axis=0))
     lengths = np.linalg.norm(g, axis=0)
     if not ((error < 1).all() and (lengths > 0).all()):
-        return 0.
-    return 0.5 * float(np.min((1 - error) / lengths))
+        return 0., None
+    return 0.5 * float(np.min((1 - error) / lengths)), g
 
 
 def _project(segments, energies, forces, k, climb):
@@ -321,11 +321,24 @@ class NEB(ASENEB):
             return segments
         key = cell.tobytes(), pbc.tobytes()
         if self._window is None or self._window[0] != key:
-            self._window = key, _direct_radius(cell, pbc)
+            self._window = key, *_image_window(cell, pbc)
+        _, radius, reciprocal = self._window
         max_sq = np.einsum("ijk,ijk->ij", segments, segments).max(axis=1)
-        # Half-cell ties and longer displacements retain ASE's minimum-image convention.
-        for i in np.flatnonzero(max_sq >= self._window[1] ** 2):
-            segments[i] = find_mic(segments[i], cell, pbc)[0]
+        for i in np.flatnonzero(max_sq >= radius ** 2):
+            d = segments[i]
+            if reciprocal is not None:
+                # Rounding alone can be wrong in skew cells. Accept the trial
+                # translation only if the remainder passes the same strict bound.
+                a = cell[pbc]
+                z = np.rint(d @ reciprocal)
+                trial = d - z @ a
+                scale = np.abs(d).max() + (np.abs(z) @ np.abs(a)).max() + radius
+                limit = radius - 64 * np.finfo(float).eps * scale
+                if limit > 0 and np.einsum("ij,ij->i", trial, trial).max() < limit ** 2:
+                    segments[i] = trial
+                    continue
+            # Keep ASE's convention for half-cell ties and uncertain shifts.
+            segments[i] = find_mic(d, cell, pbc)[0]
         return segments
 
     def _segments(self, cell, pbc):

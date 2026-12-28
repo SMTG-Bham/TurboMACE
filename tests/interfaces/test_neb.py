@@ -13,7 +13,7 @@ from turbomace.ase import TurboMACECalculator
 from turbomace.export.mace_export import export_model
 from turbomace.neb import DyNEB as TurboDyNEB
 from turbomace.neb import NEB as TurboNEB
-from turbomace.neb import _direct_radius, _project, _within_skin, attach_calculators
+from turbomace.neb import _image_window, _project, _within_skin, attach_calculators
 
 
 @pytest.fixture(scope="module")
@@ -309,18 +309,28 @@ def test_direct_and_wrapped_segments(model, monkeypatch):
 
     monkeypatch.setattr(tm_neb, "find_mic", trace)
     segments = band._segments(cell, pbc)
-    assert len(calls) == 2  # the half-cell tie and the wrapped segment
+    assert len(calls) == 1 and calls[0][2, 0] == 3.  # only the half-cell tie
     for i, segment in enumerate(segments):
         expected = mic(images[i + 1].positions - images[i].positions, cell, pbc)[0]
         np.testing.assert_allclose(segment, expected, atol=1e-12)
     old_radius = band._window[1]
     band._segments(3 * cell, pbc)
-    assert len(calls) == 2 and band._window[1] == pytest.approx(3 * old_radius)
-    assert np.isinf(_direct_radius(cell, np.zeros(3, dtype=bool)))
-    assert _direct_radius(np.zeros_like(cell), pbc) == 0.
+    assert len(calls) == 1 and band._window[1] == pytest.approx(3 * old_radius)
+    assert np.isinf(_image_window(cell, np.zeros(3, dtype=bool))[0])
+    assert _image_window(np.zeros_like(cell), pbc)[0] == 0.
     # A skew slab with one short lattice combination.
     skew = np.array([[5., 0, 0], [4.99, .1, 0], [0., 0, 0]])
-    assert 0 < _direct_radius(skew, np.array([True, True, False])) < .051
+    slab = np.array([True, True, False])
+    assert 0 < _image_window(skew, slab)[0] < .051
+    short = np.array([.01, .02, -.01])
+    wrapped = short + 7 * skew[0] - 3 * skew[1]
+    np.testing.assert_allclose(band._mic(wrapped[None, None], skew, slab)[0, 0], short, atol=1e-14)
+    assert len(calls) == 1
+    # Fractional rounding gives (0, 0), but subtracting a lattice vector is far better.
+    d = .48 * (skew[0] + skew[1])
+    result = band._mic(d[None, None].copy(), skew, slab)[0, 0]
+    assert len(calls) == 2 and np.linalg.norm(result) < .3
+    np.testing.assert_allclose(result, mic(d, skew, slab)[0], atol=1e-13)
 
 
 def test_projection_extrema_and_flat_segments():
