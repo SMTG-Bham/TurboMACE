@@ -676,11 +676,11 @@ def test_tiled_virials_use_local_storage_and_ordered_reduction(translator, tmp_p
     exe = tmp_path / "tile_virial"
     source.write_text(r"""
 #include <array>
-#include <barrier>
 #include <cassert>
 #include <cstdint>
 #include <thread>
 #include <vector>
+#include "hip_block_barrier.hpp"
 #include "hip_buffer.hpp"
 #define __global__
 #define __shared__
@@ -689,7 +689,7 @@ struct Id { int x; };
 thread_local Id threadIdx, blockIdx;
 constexpr int lanes = 8;
 constexpr Id blockDim{lanes};
-std::barrier sync_point(lanes);
+HipHostBarrier sync_point(lanes);
 void __syncthreads() { sync_point.arrive_and_wait(); }
 double sh[lanes * 9];
 """ + kernels + r"""
@@ -789,7 +789,7 @@ int main() {
   }
 }
 """)
-    subprocess.run([compiler, "-std=c++20", "-pthread", f"-I{ROOT / 'tests/native/hip_stub'}",
+    subprocess.run([compiler, "-std=c++20", "-pthread", f"-I{ROOT / 'tests/native'}", f"-I{ROOT / 'tests/native/hip_stub'}",
                     f"-I{ROOT / 'cpp/src/hip'}", str(source), "-o", str(exe)], check=True)
     subprocess.run([str(exe)], check=True, timeout=30)
 
