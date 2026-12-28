@@ -168,6 +168,11 @@ shears. The separate `symmetry=True` option on elastic, adsorption and
 fault scans identifies equivalent probes, with `symprec=1e-8` Å.
 It is off by default. Both surface grids default to 8 × 8 shifts.
 
+Cell probes hold fractional coordinates fixed by default. Pass
+[`relax=IonicRelaxation()`](../guide/scans.md#relax-internal-coordinates)
+for independent full-cell L-BFGS relaxations with `fmax=0.0001` eV/Å and
+`steps=300`. Set `optimizer` on `IonicRelaxation` to change the optimiser.
+
 ## Adaptive bands
 
 [`AutoNEB`](../guide/neb.md#grow-a-path-with-autoneb) defaults to nine images

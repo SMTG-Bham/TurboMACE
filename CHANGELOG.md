@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- [Relaxed-ion scans](docs/guide/scans.md#relax-internal-coordinates)
+  batch fixed-cell relaxations before fitting volumes or differentiating
+  stress. The equilibrated volume series can feed a phonon calculation.
+
 - [Adaptive bands](docs/guide/neb.md#grow-a-path-with-autoneb) share a
   minimum-image distance bound across insertions. Tilting a nonperiodic
   cell vector no longer affects slab or wire interpolation. Resume from

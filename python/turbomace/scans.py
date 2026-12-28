@@ -188,13 +188,68 @@ def evaluate_frames(model, frames, *, forces=False, stress=False, batch_size=Non
                      apply_constraint=apply_constraint, snapshot=not isinstance(frames, (list, tuple)), skin=skin)
 
 
+@dataclass(frozen=True)
+class IonicRelaxation:
+    """Relax internal positions at each imposed cell or surface shift.
+
+    Parameters
+    ----------
+    fmax : float
+        Maximum free-atom force in eV/Angstrom. Defaults to 0.0001.
+    steps : int
+        Step limit per structure. Any failed or unconverged sample
+        stops the scan before a fit or finite difference is returned.
+    optimizer : optional
+        A native relaxation optimiser, by default L-BFGS. A fresh
+        optimiser history is used for each sample.
+
+    Notes
+    -----
+    Requires a potential supported by :class:`turbomace.relax.Relaxation`.
+    The fixed-cell solver batches independent samples and uses the scan's
+    batch limits. Each branch starts at its imposed geometry. Internal
+    relaxation always uses the full cell so it can break translation
+    symmetry. Cell scans support FixAtoms and FixCartesian.
+    """
+
+    fmax: float = 1.e-4
+    steps: int = 300
+    optimizer: object = None
+
+    def __post_init__(self):
+        number("fmax", self.fmax)
+        count("steps", self.steps)
+
+
+def _relax(model, frames, settings, batch_size, max_atoms):
+    from ase.constraints import FixAtoms, FixCartesian
+
+    from .relax import LBFGS, NoCell, Relaxation
+
+    if not isinstance(settings, IonicRelaxation):
+        raise TypeError("relax must be an IonicRelaxation or None")
+    optimizer = settings.optimizer if settings.optimizer is not None else LBFGS()
+    driver = Relaxation(model, cell=NoCell(), optimizer=optimizer, max_systems=batch_size, max_atoms=max_atoms)
+    samples = list(frames)
+    for a in samples:
+        if any(type(c) not in (FixAtoms, FixCartesian) for c in a.constraints):
+            raise ValueError("relaxed cell scans support only FixAtoms or FixCartesian")
+    results = driver.run(samples, fmax=settings.fmax, steps=settings.steps)
+    for i, r in enumerate(results):
+        if r.failed or not r.converged or not np.isfinite(r.energy):
+            raise RuntimeError(f"ionic relaxation did not converge at sample {i} after {r.steps} steps")
+    return results
+
+
 @dataclass
 class EquationOfState:
     """Fitted equation of state for one cell.
 
     ``volumes`` and ``energies`` are the input samples. ``v0``, ``e0`` and
     ``bulk_modulus`` use Angstrom³, eV and eV/Angstrom³. ``bulk_derivative``
-    is the dimensionless pressure derivative at the minimum.
+    is the dimensionless pressure derivative at the minimum. For a
+    relaxed-ion scan, ``relaxed`` contains the converged ASE structures
+    in sample order, ready for vibrational calculations.
     """
 
     volumes: np.ndarray
@@ -208,6 +263,7 @@ class EquationOfState:
     _centre: float = field(repr=False)
     _scale: float = field(repr=False)
     _power: float = field(repr=False)
+    relaxed: tuple[Atoms, ...] | None = field(default=None, repr=False)
 
     def _coordinate(self, volume):
         v = np.asarray(volume, dtype=float)
@@ -441,8 +497,8 @@ def _scan_basis(model, atoms, reduce_repeats, *, surface=False, moving=None):
 
 
 def equation_of_state(model, atoms, *, npoints=11, eps=0.04, eos="sj", batch_size=None, max_atoms=None,
-                      reduce_repeats=True):
-    """Scan a fixed composition at constant fractional coordinates and fit its equation of state.
+                      reduce_repeats=True, relax=None):
+    """Scan a fixed composition at imposed volumes and fit its equation of state.
 
     Parameters
     ----------
@@ -462,6 +518,10 @@ def equation_of_state(model, atoms, *, npoints=11, eps=0.04, eos="sj", batch_siz
         For supported local FP64 CPU models, evaluate an exactly verified
         periodic repeat on its basis. Volumes and energies always describe
         the full input cell. False forces full-cell evaluation.
+    relax : IonicRelaxation or None
+        At each volume keep fractional positions fixed (default) or relax
+        the internal coordinates with the cell held fixed. Reuse each
+        converged energy directly for the fit.
 
     Returns
     -------
@@ -476,7 +536,7 @@ def equation_of_state(model, atoms, *, npoints=11, eps=0.04, eos="sj", batch_siz
         raise ValueError("eos must be 'sj' or 'birchmurnaghan'")
     _check_scan_cell(atoms)
     model = resolve_potential(model, "equation_of_state", needs=("compute",))
-    atoms, copies = _scan_basis(model, atoms, reduce_repeats)
+    atoms, copies = _scan_basis(model, atoms, reduce_repeats and relax is None)
     cell = atoms.cell.array
     volumes = []
 
@@ -486,6 +546,11 @@ def equation_of_state(model, atoms, *, npoints=11, eps=0.04, eos="sj", batch_siz
             volumes.append(copies * a.get_volume())
             yield a
 
+    if relax is not None:
+        results = _relax(model, frames(), relax, batch_size, max_atoms)
+        fit = fit_eos(volumes, [r.energy for r in results], eos=eos)
+        fit.relaxed = tuple(r.atoms for r in results)
+        return fit
     samples = _evaluate(model, frames(), batch_size=batch_size, max_atoms=max_atoms)
     return fit_eos(volumes, copies * samples.energies, eos=eos)
 
@@ -555,15 +620,16 @@ def _strain_orbits(model, atoms, probes, symprec):
 
 
 def elastic_tensor(model, atoms, *, h=0.001, symmetric=False, batch_size=None, max_atoms=None, skin=0.,
-                   reduce_repeats=True, symmetry=False, symprec=1.e-8):
-    """Differentiate the Cauchy stress at fixed fractional coordinates.
+                   reduce_repeats=True, symmetry=False, symprec=1.e-8, relax=None):
+    """Differentiate the Cauchy stress with clamped or relaxed internal positions.
 
     Parameters
     ----------
     model : TurboMACE, path-like or potential
         As in :func:`evaluate_frames`.
     atoms : ase.Atoms
-        Nonempty reference cell. No internal relaxation is performed.
+        Nonempty reference cell. For relaxed-ion response, start at a
+        structure with equilibrated internal coordinates.
     h : float
         Positive strain amplitude below one.
     symmetric : bool
@@ -584,6 +650,10 @@ def elastic_tensor(model, atoms, *, h=0.001, symmetric=False, batch_size=None, m
         stress under rotations, reflections and translations. Default false.
     symprec : float
         Distance tolerance in Angstrom for the crystal symmetry search.
+    relax : IonicRelaxation or None
+        At each strain keep fractional positions fixed (default) or relax
+        the ions before evaluating stress. With relaxation every signed
+        probe is solved independently, even when symmetry is requested.
 
     Returns
     -------
@@ -596,16 +666,19 @@ def elastic_tensor(model, atoms, *, h=0.001, symmetric=False, batch_size=None, m
     symprec = number("symprec", symprec)
     _check_scan_cell(atoms)
     model = resolve_potential(model, "elastic_tensor", needs=("compute",))
-    atoms, _ = _scan_basis(model, atoms, reduce_repeats)
+    atoms, _ = _scan_basis(model, atoms, reduce_repeats and relax is None)
     cell = atoms.cell.array
     pairs = [(i, j) for i, j in np.ndindex(3, 3) if not symmetric or i <= j]
     positive = np.eye(9).reshape(9, 3, 3)[[3 * i + j for i, j in pairs]]
     if symmetric:
         positive = (positive + positive.transpose(0, 2, 1)) * .5
     probes = np.stack((positive, -positive), axis=1).reshape(-1, 3, 3)
-    plan = _strain_orbits(model, atoms, probes, symprec) if symmetry else None
+    plan = _strain_orbits(model, atoms, probes, symprec) if symmetry and relax is None else None
     chosen = probes if plan is None else probes[plan[0]]
     frames = (_deformed(atoms, c) for c in cell @ (np.eye(3) + h * chosen))
+    if relax is not None:
+        results = _relax(model, frames, relax, batch_size, max_atoms)
+        frames = [r.atoms for r in results]
     stress = _evaluate(model, frames, stress=True, batch_size=batch_size, max_atoms=max_atoms, skin=skin).stresses
     if plan is not None:
         _, source, q = plan

@@ -2,7 +2,7 @@
 
 Use one loaded model for a series of independent structures. The scans retain the
 input geometry, evaluate the physical model and apply any ASE constraint
-corrections to the requested properties. They perform no internal relaxation.
+corrections to the requested properties. By default all probes are static.
 
 ## Volume and pressure
 
@@ -43,9 +43,39 @@ The energy and volume include all copies. The stress is already per unit
 volume. Use `reduce_repeats=False` to check numerical roundoff against the
 full cell. Defects and unrecognised layouts take the full path automatically.
 
-For a relaxed-ion curve, first [relax](relax.md) the internal positions at each
-volume. Pass the volumes and corresponding energies to `fit_eos`. For dispersion
-with a particle mesh, [keep the grid fixed](dispersion.md) over the scan.
+For fixed-volume energies you already have, pass volumes and corresponding
+energies to `fit_eos`. For dispersion with a particle mesh,
+[keep the grid fixed](dispersion.md) over the scan.
+
+### Relax internal coordinates
+
+Use `IonicRelaxation` for a relaxed-ion volume curve or elastic tensor.
+Each imposed cell starts with the reference fractional coordinates. The
+[relaxation driver](relax.md) solves the internal coordinates in batches.
+The volume fit uses the converged energies directly. `fit.relaxed` then
+contains the equilibrated structures, in volume order, for a subsequent
+[quasiharmonic calculation](thermochemistry.md#thermal-expansion-from-a-volume-series).
+
+```python
+from turbomace.scans import IonicRelaxation
+
+ions = IonicRelaxation(fmax=1.e-5, steps=300)
+fit = equation_of_state(model, cu, relax=ions, batch_size=6)
+print(fit.v0, [a.get_volume() for a in fit.relaxed])
+C = elastic_tensor(model, cu, relax=ions, h=0.001)
+```
+
+For the tensor, relax the reference structure at the desired cell first.
+The driver evaluates stress at the end of each independent fixed-cell
+relaxation. At internal stationarity a small motion of the free coordinates
+does no work to first order. Tighten the force tolerance as you decrease
+the strain. Compare several steps and check for changes of local minimum
+or crystal phase. One failed or unconverged probe stops the calculation.
+
+Relaxed scans use the full cell and all requested probes. A smaller basis
+can suppress a distortion, and independently minimised structures can land
+in distinct basins. `FixAtoms` and `FixCartesian` apply to the positions
+after imposing each cell deformation.
 
 ## Stress response
 

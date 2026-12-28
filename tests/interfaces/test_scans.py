@@ -522,3 +522,86 @@ def test_pressure_round_trip_at_both_stable_measured_boundaries(eos, power):
             assert fit.volume_at_pressure(fit.pressure(volumes[i]) / GPa) == pytest.approx(volumes[i], rel=3.e-15)
             with pytest.raises(ValueError, match="no stable"):
                 fit.volume_at_pressure(pressures[i] * 1.0001)
+
+
+def _ionic_model():
+    from support.stub_model import StubModel
+
+    class SoftIon(StubModel):
+        """One position sets the strain energy, another can fully relax."""
+
+        r_max = .1
+
+        def __init__(self):
+            super().__init__()
+            self.batches = []
+            self.stress_frames = []
+
+        def compute_torch(self, positions, species, system, sender, receiver, shifts, n_systems, version=-1, **kw):
+            self.batches.append(n_systems)
+            target = positions.new_tensor([[1., 0., 0.], [0., 2., 1.]])
+            d = positions - target[(species == 1).long()]
+            x = positions[:, 0]
+            # A cubic-in-inverse-length volume law for the constrained atom.
+            anchor = species == 6
+            d[anchor, 0] = 1. - 1. / x[anchor]
+            energies = .5 * (d**2).sum(1)
+            d[anchor, 0] /= x[anchor]**2
+            return {"energy": positions.new_zeros(n_systems).index_add_(0, system.long(), energies),
+                    "forces": -d, "dE_dstrain": positions.new_zeros((n_systems, 3, 3))}
+
+        def compute(self, group, **options):
+            # Fixed-cell quenches have no stress. Only the elastic fit
+            # should request a final stress pass.
+            assert options["stress"]
+            self.stress_frames.extend(group)
+            stress = []
+            for a in group:
+                x = a.positions
+                g = x - [[1., 0., 0.], [0., 2., 1.]]
+                g[0, 0] = (1. - 1. / x[0, 0]) / x[0, 0]**2
+                stress.append(x.T @ g / a.get_volume())
+            return {"energy": np.zeros(len(group)), "stress": np.array(stress)}
+
+    return SoftIon()
+
+
+def test_relaxed_volume_scan_batches_all_probes_and_keeps_converged_energies():
+    from turbomace.scans import IonicRelaxation
+
+    model = _ionic_model()
+    ref = Atoms("CH", positions=[[1., 0., 0.], [.5, 1., .5]], cell=[4.] * 3, pbc=True, constraint=FixAtoms([0]))
+    target = IonicRelaxation(fmax=1.e-8, steps=80)
+    fit = equation_of_state(model, ref, relax=target, batch_size=4)
+    assert max(model.batches) == 4 and not model.stress_frames
+    assert fit.v0 == pytest.approx(64., abs=1.e-9)
+    assert fit.e0 == pytest.approx(0., abs=1.e-11)
+    assert fit.bulk_modulus == pytest.approx(1. / 576, abs=1.e-11)
+    assert not np.shares_memory(ref.positions, fit.relaxed[0].positions)
+    for a, v, e in zip(fit.relaxed, fit.volumes, fit.energies, strict=True):
+        assert a.get_volume() == pytest.approx(v)
+        assert a.get_potential_energy() == e
+        np.testing.assert_allclose(a.positions[1], [0., 2., 1.], atol=1.e-8, rtol=0)
+        np.testing.assert_allclose(a.positions[0], [(v / 64)**(1/3), 0., 0.])
+    assert ref.positions[1, 0] == .5
+    with pytest.raises(RuntimeError, match="sample 0"):
+        equation_of_state(model, ref, relax=IonicRelaxation(steps=1))
+    with pytest.raises(TypeError, match="IonicRelaxation"):
+        equation_of_state(model, ref, relax=True)
+    with pytest.raises(ValueError, match="fmax"):
+        IonicRelaxation(fmax=0.)
+
+
+def test_relaxed_stress_uses_internal_stationarity_and_all_signed_probes():
+    from turbomace.scans import IonicRelaxation
+
+    model = _ionic_model()
+    ref = Atoms("CH", positions=[[1., 0., 0.], [0., 2., 1.]], cell=[4.] * 3, pbc=True, constraint=FixAtoms([0]))
+    clamped = elastic_tensor(model, ref)
+    model.stress_frames.clear()
+    relaxed = elastic_tensor(model, ref, relax=IonicRelaxation(fmax=1.e-10), symmetry=True, batch_size=6)
+    assert len(model.stress_frames) == 18 and max(model.batches) == 6
+    assert clamped[1, 1, 1, 1] == pytest.approx(4. / 64.)
+    assert abs(relaxed[1, 1, 1, 1]) < 1.e-10
+    assert relaxed[0, 0, 0, 0] == pytest.approx(1. / 64., rel=1.e-5)
+    assert relaxed[0, 0, 0, 0] == clamped[0, 0, 0, 0]
