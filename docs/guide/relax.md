@@ -2,6 +2,8 @@
 
 Use `Relaxation` to move atoms, and optionally the cell, to the nearest energy minimum. It relaxes one structure or many structures in batched calls on the same model.
 
+To find a path between two fixed-cell minima, use a [nudged elastic band](neb.md).
+
 ## Run a relaxation
 
 This example relaxes a rattled copper crystal, with both the atoms and the cell free to move. The model must contain copper.

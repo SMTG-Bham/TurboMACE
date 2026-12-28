@@ -15,7 +15,8 @@ Choose an integration for ASE, torch-sim, PyTorch or i-PI.
 (run-a-simulation-or-analysis)=
 ## [Simulation and analysis](simulations/index.md)
 
-Common entry points include {py:meth}`turbomace.relax.Relaxation.run`, {py:meth}`turbomace.md.MD.run` and {py:func}`turbomace.pimd.pimd`.
+Common entry points include {py:meth}`turbomace.relax.Relaxation.run`, {py:class}`turbomace.neb.NEB`,
+{py:meth}`turbomace.md.MD.run` and {py:func}`turbomace.pimd.pimd`.
 
 (extend-or-distribute-an-evaluation)=
 ## [Model extensions and parallel evaluation](extensions/index.md)

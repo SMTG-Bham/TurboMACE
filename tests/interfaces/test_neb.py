@@ -1,0 +1,763 @@
+"""Elastic band evaluation against independent ASE calculators."""
+
+import copy
+
+import numpy as np
+import pytest
+from ase.constraints import FixAtoms
+from ase.mep import NEB
+
+from support.devices import requires_cuda
+from support.helpers import make_model, sample_structures
+from turbomace import load
+from turbomace.ase import TurboMACECalculator
+from turbomace.export.mace_export import export_model
+from turbomace.neb import DyNEB as TurboDyNEB
+from turbomace.neb import NEB as TurboNEB
+from turbomace.neb import _image_window, _project, _within_skin, attach_calculators
+
+
+@pytest.fixture(scope="module")
+def program():
+    return export_model(make_model(embedding=True))
+
+
+@pytest.fixture(scope="module")
+def model(program):
+    return load(program, radial="exact")
+
+
+def _images(n=7):
+    base = sample_structures()[0]
+    base.set_constraint(FixAtoms(indices=[0, 3]))
+    images = [base.copy() for _ in range(n)]
+    for i, image in enumerate(images):
+        image.rattle(0.012, seed=18 + i)
+        image.positions[2] += [i * 0.06, 0.01 * i ** 2, 0]
+        image.info["total_spin"] = np.array([1. + 0.1 * i])
+    return images
+
+
+def _reference(images, model, method="improvedtangent", climb=True):
+    points = [image.copy() for image in images]
+    for point in points:
+        point.calc = TurboMACECalculator(model, skin=0.)
+    return NEB(points, method=method, climb=climb)
+
+
+def _track(monkeypatch, model, images):
+    calls = []
+    compute = model.compute
+    indices = {id(image): i for i, image in enumerate(images)}
+
+    def trace(batch, **kwargs):
+        assert kwargs["forces"] and not kwargs["stress"]
+        calls.append([indices[id(image)] for image in batch])
+        return compute(batch, **kwargs)
+
+    monkeypatch.setattr(model, "compute", trace)
+    return calls
+
+
+@pytest.mark.parametrize("method,climb", [("aseneb", False), ("improvedtangent", True), ("eb", False)])
+def test_band_ase(model, monkeypatch, method, climb):
+    images = _images()
+    band = NEB(images, method=method, climb=climb)
+    attach_calculators(images, model)
+    assert len({id(image.calc) for image in images}) == len(images)
+    calls = _track(monkeypatch, model, images)
+
+    def evaluate():
+        expected = _reference(images, model, method, climb)
+        actual = band.get_forces()
+        np.testing.assert_allclose(actual, expected.get_forces(), atol=1e-10, rtol=1e-10)
+        assert band.get_potential_energy() == pytest.approx(expected.get_potential_energy(), abs=1e-10)
+        assert band.imax == expected.imax
+        return actual
+
+    initial = evaluate()
+    np.testing.assert_array_equal(evaluate(), initial)
+    assert calls == [list(range(7))]
+    images[1].positions[2, 0] += 0.024
+    images[4].positions[2, 1] -= 0.019
+    newer = evaluate()
+    assert calls[-1] == [1, 4] and len(calls) == 2
+    # Image 3 has not moved but an adjacent spring or tangent has.
+    n = len(images[0])
+    assert not np.array_equal(newer[2 * n:3 * n], initial[2 * n:3 * n])
+    images[-1].info["total_spin"][0] += 0.3
+    images[2].info["total_spin"][0] += 0.1
+    evaluate()
+    assert calls[-1] == [2, 6] and len(calls) == 3
+
+
+def test_band_snapshots_and_chunks(model, monkeypatch):
+    images = _images()
+    attach_calculators(iter(images), model, batch_size=np.int64(3))
+    calls = _track(monkeypatch, model, images)
+    images[3].get_forces()
+    assert calls == [[0, 1, 2], [3, 4, 5], [6]]
+    for image in images:
+        a = image.copy()
+        a.calc = TurboMACECalculator(model)
+        assert not image.calc.check_state(image)
+        assert not image.calc.calculation_required(image, ["energy", "forces"])
+        assert image.get_potential_energy(force_consistent=True) == pytest.approx(a.get_potential_energy())
+        np.testing.assert_allclose(image.get_forces(), a.get_forces(), atol=1e-10)
+        np.testing.assert_allclose(image.get_forces(apply_constraint=False),
+                                   a.get_forces(apply_constraint=False), atol=1e-10)
+        np.testing.assert_allclose(image.get_stress(), a.get_stress(), atol=1e-10)
+    moving = images[3]
+    assert "stress" in moving.calc.results
+    moving.positions[1, 0] += 0.05
+    moving.get_forces()
+    assert calls[3:] == [[3]] and "stress" not in moving.calc.results
+    assert all(not image.calc.check_state(image) for image in images)
+    clone = moving.copy()
+    clone.calc = copy.copy(moving.calc)
+    clone.positions[2, 0] += 0.1
+    clone.get_forces()
+    assert not moving.calc.check_state(moving) and len(calls) == 4
+
+
+def test_band_error_recovery(model, monkeypatch):
+    images = _images(4)
+    attach_calculators(images, model)
+    images[1].get_forces()
+    images[1].positions[2, 0] += 0.03
+    images[2].positions[2, 0] -= 0.07
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("model failed")
+
+    with monkeypatch.context() as m:
+        m.setattr(model, "compute", fail)
+        with pytest.raises(RuntimeError, match="model failed"):
+            images[1].get_forces()
+    assert all(not images[i].calc.results for i in [1, 2])
+    calls = _track(monkeypatch, model, images)
+    images[2].get_forces()
+    assert calls == [[1, 2]]
+
+
+def test_concurrent_image_requests(model, monkeypatch):
+    """Several readers of one shared engine see the same complete batch."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    images = _images()
+    attach_calculators(images, model, batch_size=len(images))
+    control = model.compute(images, forces=True, stress=False)
+    calls = _track(monkeypatch, model, images)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        energies = list(pool.map(lambda a: a.get_potential_energy(), images))
+        np.testing.assert_allclose(energies, control["energy"], rtol=0., atol=1e-10)
+        for i in [2, 5]:
+            images[i].positions[1] += .02
+        forces = list(pool.map(lambda a: a.get_forces(apply_constraint=False), images))
+    assert calls == [list(range(7)), [2, 5]]
+    expected = model.compute(images, forces=True, stress=False)
+    np.testing.assert_allclose(np.concatenate(forces), expected["forces"], rtol=0., atol=1e-10)
+
+
+def test_band_reattach(program, monkeypatch):
+    images = _images()
+    attach_calculators(images, program, radial="exact")
+    model = images[0].calc.model
+    calls = _track(monkeypatch, model, images)
+    assert all(image.calc.model is model for image in images)
+    attach_calculators(images[1:4], model)
+    images[5].calc = None
+    images[2].get_forces()
+    images[4].get_potential_energy()
+    assert calls == [[1, 2, 3], [0, 4, 6]]
+
+
+def test_band_releases_discarded_images(model, monkeypatch):
+    """A surviving endpoint's calculator must not keep the entire band alive."""
+    import gc
+    import weakref
+
+    images = _images(4)
+    attach_calculators(images, model)
+    calls = _track(monkeypatch, model, images)
+    removed = weakref.ref(images[1])
+    del images[1]
+    gc.collect()
+    assert removed() is None
+    images[0].get_forces()
+    assert calls == [[0, 2, 3]]
+    _check_fresh(images, model)
+
+
+def test_band_validation(model, monkeypatch):
+    a, b = _images(2)
+    for batch in (False, 0, 1.5, -2):
+        with pytest.raises(ValueError, match="batch_size"):
+            attach_calculators([a, b], model, batch_size=batch)
+    for skin in (-0.2, True, np.inf, np.nan, "auto", None):
+        with pytest.raises(ValueError, match="skin"):
+            attach_calculators([a, b], model, skin=skin)
+    with pytest.raises(ValueError, match="distinct"):
+        attach_calculators([a, b, a], model)
+    with pytest.raises(ValueError, match="nonempty"):
+        attach_calculators([], model)
+    with pytest.raises(TypeError, match="attach_calculators"):
+        attach_calculators([a, b], object())
+    # Check device validation before any calculation or replacement of calculators.
+    monkeypatch.setattr(model, "device", "cuda")
+    with pytest.raises(ValueError, match="CPU"):
+        attach_calculators([a, b], model, skin=.1)
+    assert a.calc is None and b.calc is None
+
+
+def _check_fresh(images, model):
+    expected = model.compute(images, forces=True, stress=False)
+    np.testing.assert_allclose([a.get_potential_energy() for a in images], expected["energy"], rtol=0, atol=1e-10)
+    raw = np.concatenate([a.get_forces(apply_constraint=False) for a in images])
+    np.testing.assert_allclose(raw, expected["forces"], rtol=0, atol=1e-10)
+
+
+def test_band_skin_boundary():
+    motion = np.array([[.25, 0., 0.], [0., -.125, 0.], [.25, 0., 0.], [0., 0., 0.]])
+    assert _within_skin(motion, .4, 2)
+    assert not _within_skin(motion, .375, 2)  # exact tie
+    assert not _within_skin(motion, .4, 1)
+
+
+def test_band_thread_default(model, monkeypatch):
+    images = [a.repeat((1, 1, 2)) for a in _images(4)]
+    calls = _track(monkeypatch, model, images)
+    monkeypatch.setattr(model, "num_threads", 1)
+    attach_calculators(images, model)
+    images[0].get_forces()
+    assert calls == [[0], [1], [2], [3]]
+    calls.clear()
+    attach_calculators(images, model, batch_size=3)
+    images[0].get_forces()
+    assert calls == [[0, 1, 2], [3]]
+    calls.clear()
+    monkeypatch.setattr(model, "num_threads", 2)
+    attach_calculators(images, model)
+    images[0].get_forces()
+    assert calls == [[0, 1, 2, 3]]
+
+
+def test_band_skin_crossing(model):
+    """Two distinct atoms can close a gap. Motions on different images cannot."""
+    from ase import Atoms
+
+    images = [Atoms("HCO", positions=[[0., 0., 0.], [model.r_max + gap, 0., 0.], [0., 1., 0.]])
+              for gap in (.09, .21)]
+    attach_calculators(images, model, skin=.2)
+    _check_fresh(images, model)
+    group = images[0].calc._images
+    initial = group.lists[0].graph.version
+    for a in images:
+        a.positions[0, 0] += .12  # crosses the cutoff of the retained first pair
+    _check_fresh(images, model)
+    assert group.lists[0].graph.version == initial >= 0
+    for a in images:
+        a.positions[1, 0] -= .1  # cumulative motion .22 now includes a previously absent pair
+    _check_fresh(images, model)
+    assert group.lists[0].graph.version != initial
+
+
+def test_band_skin_invalidation(model):
+    images = _images(4)
+    attach_calculators(images, model, skin=.25, batch_size=2)
+    group = images[0].calc._images
+
+    def versions():
+        _check_fresh(images, model)
+        return [r.graph.version for r in group.lists.values()]
+
+    initial = versions()
+    assert len(set(initial)) == 2
+    for a in images:
+        a.info["total_spin"][0] += .25
+        a.positions[1, 0] += .02
+    assert versions() == initial
+    for a in images:
+        a.cell[0, 0] += .01
+    cells = versions()
+    assert set(initial).isdisjoint(cells)
+    for a in images:
+        a.pbc[2] = False
+    slab = versions()
+    assert set(cells).isdisjoint(slab)
+    for a in images:
+        a.numbers[0] = 8 if a.numbers[0] != 8 else 1
+    assert set(slab).isdisjoint(versions())
+
+
+def test_band_skin_self_and_ragged(model):
+    images = [a[:1] for a in _images(3)]
+    attach_calculators(images, model, skin=.15)
+    _check_fresh(images, model)
+    group = images[0].calc._images
+    version = group.lists[0].graph.version
+    for a in images:
+        a.positions[0] += a.cell[0]
+    _check_fresh(images, model)
+    assert group.lists[0].graph.version == version
+    images = sample_structures()
+    attach_calculators(images, model, skin=.15)
+    _check_fresh(images, model)
+    for a in images:
+        a.positions[0, 0] -= .01
+    _check_fresh(images, model)
+
+
+@pytest.mark.parametrize("pbc,wrap", [(False, False), (True, False), (True, True), ([1, 0, 1], True)])
+@pytest.mark.parametrize("climb", [False, True])
+def test_vector_band(model, pbc, wrap, climb):
+    images = _images()
+    for image in images:
+        image.pbc = pbc
+    if wrap:
+        images[2].positions[2] += images[2].cell[0] - images[2].cell[2]
+    springs = np.linspace(.05, .3, len(images) - 1).tolist()
+    band = TurboNEB(images, model, climb=climb, k=springs)
+    control = _reference(images, model, climb=climb)
+    control.k = springs
+    for i in range(3):
+        x = band.get_positions()
+        x[2, 0] += .017 * i
+        band.set_positions(x.copy())
+        control.set_positions(x.copy())
+        np.testing.assert_allclose(band.get_forces(), control.get_forces(), atol=1e-10, rtol=1e-10)
+        assert band.get_residual() == pytest.approx(control.get_residual(), abs=1e-10)
+        assert band.get_potential_energy() == pytest.approx(control.get_potential_energy(), abs=1e-10)
+        assert band.imax == control.imax
+        np.testing.assert_allclose(band.energies, control.energies, atol=1e-10)
+        band.climb = control.climb = not band.climb
+
+
+def test_uncertain_cell_disables_reuse(model, monkeypatch):
+    """A failed matrix factorisation must leave both cell shortcuts disabled."""
+    images = _images(4)
+    attach_calculators(images, model, skin=.25)
+    group = images[0].calc._images
+    cell, pbc = images[0].cell.array, images[0].pbc
+
+    def failed(*args, **kwargs):
+        raise np.linalg.LinAlgError("SVD did not converge")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(np.linalg, "pinv", failed)
+        assert _image_window(cell, pbc) == (0., None)
+    with monkeypatch.context() as patch:
+        patch.setattr(np.linalg, "cond", failed)
+        images[0].get_forces()
+    original = group.lists[0].graph.version
+    for image in images:
+        image.positions[2, 0] += .001
+    _check_fresh(images, model)
+    assert group.lists[0].graph.version != original
+
+
+def test_direct_and_wrapped_segments(model, monkeypatch):
+    import turbomace.neb as tm_neb
+
+    images = _images(5)
+    for i, image in enumerate(images):
+        image.set_cell([6., 6., 6.])
+        image.positions[:] = images[0].positions
+        image.positions[2, 0] = [0., .2, 3.2, 4., 10.1][i]
+    band = TurboNEB(images, model)
+    cell, pbc = images[0].cell.array, images[0].pbc
+    mic = tm_neb.find_mic
+    calls = []
+
+    def trace(vector, *args):
+        calls.append(vector.copy())
+        return mic(vector, *args)
+
+    monkeypatch.setattr(tm_neb, "find_mic", trace)
+    segments = band._segments(cell, pbc)
+    assert len(calls) == 1 and calls[0][2, 0] == 3.  # only the half-cell tie
+    for i, segment in enumerate(segments):
+        expected = mic(images[i + 1].positions - images[i].positions, cell, pbc)[0]
+        np.testing.assert_allclose(segment, expected, atol=1e-12)
+    old_radius = band._window[1]
+    band._segments(3 * cell, pbc)
+    assert len(calls) == 1 and band._window[1] == pytest.approx(3 * old_radius)
+    assert np.isinf(_image_window(cell, np.zeros(3, dtype=bool))[0])
+    assert _image_window(np.zeros_like(cell), pbc)[0] == 0.
+    # A skew slab with one short lattice combination.
+    skew = np.array([[5., 0, 0], [4.99, .1, 0], [0., 0, 0]])
+    slab = np.array([True, True, False])
+    assert 0 < _image_window(skew, slab)[0] < .051
+    short = np.array([.01, .02, -.01])
+    wrapped = short + 7 * skew[0] - 3 * skew[1]
+    np.testing.assert_allclose(band._mic(wrapped[None, None], skew, slab)[0, 0], short, atol=1e-14)
+    assert len(calls) == 1
+    # Fractional rounding gives (0, 0), but subtracting a lattice vector is far better.
+    d = .48 * (skew[0] + skew[1])
+    result = band._mic(d[None, None].copy(), skew, slab)[0, 0]
+    assert len(calls) == 2 and np.linalg.norm(result) < .3
+    np.testing.assert_allclose(result, mic(d, skew, slab)[0], atol=1e-13)
+
+
+def test_projection_extrema_and_flat_segments():
+    from ase import Atoms
+    from ase.calculators.singlepoint import SinglePointCalculator
+
+    rng = np.random.default_rng(16)
+    energy = np.array([0., 2., 1., 1., 1., 0., 1., 3., 1., -1.])
+    k = np.linspace(.05, .6, len(energy) - 1)
+    pos = rng.normal(size=(len(energy), 3, 3))
+    forces = rng.normal(size=pos.shape)
+    images = []
+    for x, e, f in zip(pos, energy, forces):
+        a = Atoms("H3", positions=x)
+        a.calc = SinglePointCalculator(a, energy=e, forces=f)
+        images.append(a)
+    for climb in [False, True]:
+        band = NEB(images, k=k.tolist(), method="improvedtangent", climb=climb)
+        actual = _project(np.diff(pos, axis=0), energy, forces[1:-1], k, 6 if climb else None)
+        np.testing.assert_array_equal(actual[2], forces[3])
+        usual = band.get_forces().reshape(actual.shape)
+        # Older ASE releases do not guard a zero tangent.
+        keep = np.arange(len(actual)) != 2
+        np.testing.assert_allclose(actual[keep], usual[keep], atol=2e-14)
+        back = _project(-np.diff(pos, axis=0)[::-1], energy[::-1], forces[-2:0:-1], k[::-1],
+                        1 if climb else None)
+        np.testing.assert_allclose(back[::-1], actual, atol=2e-14)
+
+
+def test_vector_band_trajectory(model, tmp_path):
+    from ase.io import read
+    from ase.optimize import FIRE
+
+    points = _images(6)
+    control = _reference(points, model)
+    band = TurboNEB(points, model, climb=True)
+    trajectory = tmp_path / "band.traj"
+    for trial, target in [(control, None), (band, str(trajectory))]:
+        with FIRE(trial, trajectory=target, logfile=None) as opt:
+            opt.run(fmax=1.e-10, steps=4)
+    np.testing.assert_allclose(band.get_positions(), control.get_positions(), atol=1e-10)
+    np.testing.assert_allclose(band.real_forces,
+                               [a.get_forces(apply_constraint=False) for a in points], atol=1e-12)
+    saved = read(trajectory, index=":")
+    assert len(saved) == 5 * len(points)
+    for current, restored in zip(points, saved[-len(points):]):
+        np.testing.assert_array_equal(current.positions, restored.positions)
+        assert restored.get_potential_energy() == current.get_potential_energy()
+        np.testing.assert_allclose(restored.get_forces(apply_constraint=False),
+                                   current.get_forces(apply_constraint=False), atol=1e-12)
+    snapshot = list(band.iterimages())[2]
+    original = snapshot.get_forces()
+    points[2].positions[2, 0] += .2
+    band.get_forces()
+    np.testing.assert_array_equal(snapshot.get_forces(), original)
+    assert not np.array_equal(points[2].get_forces(), original)
+
+
+def test_fixed_snapshot(model, monkeypatch):
+    """Keep the geometry buffer but take an independent copy of the current constraint."""
+    monkeypatch.setenv("TM_ASE_SNAPSHOT", "1")
+    points = _images(4)
+    band = TurboNEB(points, model)
+    band.get_forces()
+    a = points[1]
+    saved = a.calc.atoms
+    a.set_constraint(FixAtoms(indices=[0, 5]))
+    a.positions[2, 0] += .04
+    band.get_forces()
+    assert saved is a.calc.atoms
+    np.testing.assert_array_equal(saved.positions, a.positions)
+    np.testing.assert_array_equal(saved.constraints[0].index, [0, 5])
+    a.constraints[0].index[1] = 4
+    np.testing.assert_array_equal(saved.constraints[0].index, [0, 5])
+    np.testing.assert_allclose(band.get_forces(), _reference(points, model, climb=False).get_forces(), atol=1e-10)
+
+
+def test_joint_physical_read(model, monkeypatch):
+    """One state check per image. Keep the saved force through constraint edits."""
+    from ase.constraints import Hookean
+
+    points = _images(6)
+    band = TurboNEB(points, model, climb=True)
+    band.get_forces()
+    raw = points[2].get_forces(apply_constraint=False)
+    cls = type(points[0].calc)
+    original = cls.check_state
+    reads = []
+
+    def trace(self, atoms, **kwargs):
+        reads.append(id(atoms))
+        return original(self, atoms, **kwargs)
+
+    monkeypatch.setattr(cls, "check_state", trace)
+    points[2].set_constraint(FixAtoms(indices=[1, 5]))
+    points[4].info["total_spin"][0] += .2
+    result = band.get_forces()
+    assert reads == [id(a) for a in points]
+    np.testing.assert_array_equal(points[2].get_forces(apply_constraint=False), raw)
+    np.testing.assert_allclose(result, _reference(points, model).get_forces(), atol=1e-10)
+    # This constraint affects both energy and force. Delegate to Atoms.
+    points[2].set_constraint(Hookean(0, 3, k=.8, rt=.1))
+    control = _reference(points, model)
+    np.testing.assert_allclose(band.get_forces(), control.get_forces(), atol=1e-10)
+    np.testing.assert_allclose(band.energies, control.energies, atol=1e-10)
+
+
+def test_single_climber(model):
+    """With a single climber the list of ordinary image residuals would be empty."""
+    points = _images(3)
+    band = TurboNEB(points, model, climb=True)
+    forces = band.get_forces()
+    np.testing.assert_allclose(forces, _reference(points, model).get_forces(), atol=1e-10)
+    assert band.get_residual() == band.precon.get_residual(1, forces)
+
+
+def test_vector_band_fallback(model):
+    with pytest.raises(ValueError, match="internal image"):
+        TurboNEB(_images(2), model)
+    with pytest.raises(ValueError, match="spring constant"):
+        TurboNEB(_images(5), model, k=[.1, .2])
+    points = _images(6)
+    for method in ["aseneb", "improvedtangent"]:
+        band = TurboNEB(points, model, method=method)
+        if method == "improvedtangent":
+            points[2].calc = TurboMACECalculator(model)
+        expected = _reference(points, model, method=method, climb=False)
+        np.testing.assert_allclose(band.get_forces(), expected.get_forces(), atol=1e-10)
+        if method == "aseneb" and isinstance(getattr(NEB, "real_forces", None), property):
+            # ASE 3.30 can lack endpoint forces in the band, even for cached calculators.
+            raw = [a.get_forces(apply_constraint=False) for a in expected.images]
+        else:
+            raw = expected.real_forces
+        np.testing.assert_allclose(band.real_forces, raw, atol=1e-10)
+        saved = list(band.iterimages())
+        assert len(saved) == len(points)
+        for a, b in zip(saved, expected.iterimages()):
+            np.testing.assert_allclose(a.positions, b.positions, atol=1e-12)
+            np.testing.assert_allclose(a.get_forces(apply_constraint=False),
+                                       b.get_forces(apply_constraint=False), atol=1e-10)
+
+
+def test_legacy_force_storage(model, monkeypatch):
+    """Older ASE assigns real_forces before a projection and may reuse that buffer."""
+    monkeypatch.setattr(NEB, "real_forces", None, raising=False)
+    points = _images(5)
+    band = TurboNEB(points, model)
+    saved = np.zeros((len(points), len(points[0]), 3))
+    band.real_forces = saved
+    assert band.real_forces is saved
+    band.get_forces()
+    raw = [a.get_forces(apply_constraint=False) for a in points]
+    np.testing.assert_array_equal(band.real_forces, raw)
+    assert not saved.any()
+
+
+@pytest.mark.parametrize("scale,climb", [(0., False), (0., True), (1.25, True)])
+@pytest.mark.parametrize("prefetch,skin", [(False, 0.), (True, 0.), (True, .22)])
+def test_dynamic_sweep(model, scale, climb, prefetch, skin):
+    """Compare every ordered acceptance and force mask, with fixed atoms and a wrapped step."""
+    from ase.mep import DyNEB
+
+    kw = dict(method="improvedtangent", climb=climb, fmax=.48, scale_fmax=scale)
+    points = _images(8)
+    points[2].positions[2] += points[2].cell[1]
+    control = DyNEB(_reference(points, model).images, **kw)
+    band = TurboDyNEB(points, model, batch_size=3, prefetch=prefetch, skin=skin, **kw)
+    rms = np.random.default_rng(863)
+    for i in range(6):
+        np.testing.assert_allclose(band.get_forces(), control.get_forces(), atol=1e-10, rtol=1e-10)
+        assert band.imax == control.imax
+        x = control.get_positions()
+        proposed = x + rms.normal(0., .05, x.shape)
+        if i % 2:
+            proposed[:len(points[0])] = x[:len(points[0])]
+        control.set_positions(proposed.copy())
+        band.set_positions(proposed.copy())
+        np.testing.assert_allclose(band.get_positions(), control.get_positions(), rtol=0, atol=1e-14)
+
+
+@pytest.mark.parametrize("start,trial,expected", [
+    # The first move wakes the next image, which in turn wakes the third.
+    ([1., 2., 3.], [1.25, 2.25, 3.25], [1.25, 2.25, 3.25]),
+    # Restoring the first spring to its ideal length freezes the second image.
+    ([1.25, 2., 3.], [1., 2.25, 3.25], [1., 2., 3.]),
+    # A bad proposal is immaterial if the actual decision discards it.
+    ([1.25, 2., 3.], [1., 100., 3.25], [1., 2., 3.]),
+])
+def test_dynamic_prediction_misses(model, monkeypatch, start, trial, expected):
+    from ase import Atoms
+
+    calls = []
+
+    def line(batch, **kwargs):
+        x = [a.positions[0, 0] for a in batch]
+        calls.append(x)
+        if 100. in x:
+            raise ValueError("invalid trial")
+        # A transverse force on the first image gets its move started.
+        return {"energy": np.array(x), "forces": np.array([[0., .2 if 0 < q < 2 else 0., 0.] for q in x])}
+
+    monkeypatch.setattr(model, "compute", line)
+    points = [Atoms("H", positions=[[x, 0., 0.]]) for x in [0., *start, 4.]]
+    band = TurboDyNEB(points, model, k=1., fmax=.1)
+    x = band.get_positions()
+    x[:, 0] = trial
+    band.set_positions(x)
+    np.testing.assert_array_equal(band.get_positions()[:, 0], expected)
+    band.get_forces()
+    np.testing.assert_array_equal(band.energies[1:-1], expected)
+    assert calls[0] == [0., *start, 4.]
+    assert calls[1] == (trial[:1] if start[0] == 1. else trial[:2])
+
+
+@pytest.mark.parametrize("old,new,third", [(1., 8., 3.), (8., 1., 3.2)])
+def test_dynamic_peak_changes_after_a_distant_move(model, monkeypatch, old, new, third):
+    """Image 1 takes or loses the peak. The resulting role change at 3 reverses its decision."""
+    from ase import Atoms
+    from ase.mep import DyNEB
+
+    def line(batch, **kwargs):
+        x = [a.positions[0, 0] for a in batch]
+        height = {0.: 0., 1.: old, 1.2: new, 2.: 2., 2.02: 2., 3.: 4., 3.2: 4., 4.: 3., 4.1: 3., 5.: 0.}
+        forces = [[.25, 0., 0.] if 3 <= u < 4 else [0., .2, 0.] for u in x]
+        return {"energy": np.array([height[u] for u in x]), "forces": np.array(forces)}
+
+    monkeypatch.setattr(model, "compute", line)
+    points = [Atoms("H", positions=[[i, 0., 0.]]) for i in range(6)]
+    control = [a.copy() for a in points]
+    attach_calculators(control, model)
+    opts = dict(k=1., fmax=.1, climb=True, method="improvedtangent")
+    reference = DyNEB(control, **opts)
+    band = TurboDyNEB(points, model, **opts)
+    trial = band.get_positions()
+    trial[:, 0] = [1.2, 2.02, 3.2, 4.1]
+    reference.set_positions(trial.copy())
+    band.set_positions(trial.copy())
+    assert band.get_positions()[2, 0] == third
+    np.testing.assert_array_equal(band.get_positions(), reference.get_positions())
+    np.testing.assert_allclose(band.get_forces(), reference.get_forces(), atol=1e-12)
+    assert band.imax == reference.imax
+
+
+def test_dynamic_validation(model):
+    for opts in (dict(fmax=np.nan), dict(fmax=0.), dict(scale_fmax=-.1), dict(scale_fmax=np.inf)):
+        with pytest.raises(ValueError, match="fmax"):
+            TurboDyNEB(_images(), model, **opts)
+
+
+def test_dynamic_other_constraints(model):
+    """Positions with more general constraints use ASE's per-image setters only on acceptance."""
+    from ase.constraints import FixCartesian
+    from ase.mep import DyNEB
+
+    kw = dict(method="improvedtangent", climb=True, fmax=.4)
+    points = _images(5)
+    for image in points:
+        image.set_constraint(FixCartesian(0, mask=[True, False, True]))
+    control = DyNEB(_reference(points, model).images, **kw)
+    band = TurboDyNEB(points, model, **kw)
+    proposed = band.get_positions() + .03
+    band.set_positions(proposed.copy())
+    control.set_positions(proposed.copy())
+    np.testing.assert_array_equal(band.get_positions(), control.get_positions())
+    np.testing.assert_allclose(band.get_forces(), control.get_forces(), atol=1e-10)
+
+
+def test_band_model_path_and_heads(tmp_path):
+    path = tmp_path / "heads.tmace"
+    export_model(make_model(heads=["a", "b"])).save(path)
+    images = _images(5)
+    band = TurboNEB(images, path, radial="exact", climb=True)
+    model = images[0].calc.model
+    for head in ("a", "b"):
+        images[2].info["head"] = head
+        expected = _reference(images, model)
+        np.testing.assert_allclose(band.get_forces(), expected.get_forces(), atol=1e-10)
+        np.testing.assert_allclose(band.energies, expected.energies, atol=1e-10)
+        assert not images[2].calc.check_state(images[2])
+
+
+def test_band_dispersion_charge(program):
+    from turbomace import Dispersion, _core
+
+    if not getattr(_core, "has_host_dispersion", False):
+        pytest.skip("needs CPU dispersion")
+    dispersion = Dispersion(model="d4", method="pbe", cutoff={"cn": 6, "disp2": 8, "disp3": 6})
+    model = load(program, radial="exact", dispersion=dispersion)
+    points = _images(5)
+    band = TurboNEB(points, model, climb=True, batch_size=2, skin=.12)
+    old = band.get_forces()
+    for i, a in enumerate(points):
+        a.info["total_charge"] = float(1 - 2 * (i % 2))
+        assert "dispersion_charge" in a.calc.check_state(a)
+    fresh = _reference(points, model)
+    current = band.get_forces()
+    assert not np.array_equal(old, current)
+    np.testing.assert_allclose(current, fresh.get_forces(), atol=1e-9, rtol=1e-9)
+    np.testing.assert_allclose(band.energies, fresh.energies, atol=1e-9, rtol=1e-9)
+    assert all(not a.calc.check_state(a) for a in points)
+
+
+def test_band_polar_inputs():
+    from support.polar_cases import oracle_skip, with_inputs
+    from turbomace._testing import make_polar_model
+
+    reason = oracle_skip()
+    if reason:
+        pytest.skip(reason)
+    model = load(export_model(make_polar_model()), radial="exact")
+    points = with_inputs(_images(5))
+    band = TurboNEB(points, model, climb=True, skin=.12)
+    band.get_forces()
+    points[2].info["external_field"][0] += .2
+    points[4].info["total_charge"] -= .5
+    assert "polar_inputs" in points[2].calc.check_state(points[2])
+    assert "polar_inputs" in points[4].calc.check_state(points[4])
+    expected = _reference(points, model)
+    np.testing.assert_allclose(band.get_forces(), expected.get_forces(), atol=1e-9, rtol=1e-9)
+    np.testing.assert_allclose(band.energies, expected.energies, atol=1e-9, rtol=1e-9)
+    np.testing.assert_allclose(points[2].get_charges(), expected.images[2].get_charges(), atol=1e-9)
+    assert not points[2].calc.check_state(points[2])
+
+
+def test_interpolate_reinstates_calculators(model):
+    images = _images(5)
+    band = TurboNEB(images, model, climb=True)
+    calculators = [a.calc for a in images]
+    band.interpolate(method="idpp", mic=True, apply_constraint=True)
+    assert [a.calc for a in images] == calculators
+    np.testing.assert_allclose(band.get_forces(), _reference(images, model).get_forces(), atol=1e-10)
+
+
+@pytest.mark.parametrize("device,precision", [
+    ("cpu", "fp32"),
+    pytest.param("cuda", "fp64", marks=[pytest.mark.cuda, requires_cuda]),
+    pytest.param("hip", "fp64", marks=pytest.mark.hip),
+])
+def test_band_backend(device, precision):
+    """Compare a chunked band and an ordered sweep with single-image calls on the same backend."""
+    from ase.mep import DyNEB
+
+    if device == "hip":
+        import torch
+
+        if not torch.version.hip or not torch.cuda.is_available():
+            pytest.skip("needs ROCm PyTorch and an AMD GPU")
+    model = load(export_model(make_model()), device=device, precision=precision, radial="exact")
+    tol = 2e-5 if precision == "fp32" else 1e-9
+    points = _images(7)
+    if device != "cpu":
+        with pytest.raises(ValueError, match="CPU"):
+            attach_calculators(points, model, skin=.1)
+    opts = dict(method="improvedtangent", climb=True, fmax=.1)
+    band = TurboDyNEB(points, model, batch_size=3, **opts)
+    reference = DyNEB(_reference(points, model).images, **opts)
+    for step in range(3):
+        np.testing.assert_allclose(band.get_forces(), reference.get_forces(), atol=tol, rtol=tol)
+        np.testing.assert_allclose(band.energies, reference.energies, atol=tol, rtol=tol)
+        assert band.imax == reference.imax
+        trial = band.get_positions() + np.random.default_rng(step).normal(0., .02, band.get_positions().shape)
+        band.set_positions(trial.copy())
+        reference.set_positions(trial.copy())
+        np.testing.assert_array_equal(band.get_positions(), reference.get_positions())

@@ -20,6 +20,9 @@ A path accepts the loading options in [Options and environment variables](../ref
 
 `copy.copy(calc)` gives a calculator that shares the loaded model but has its own cached atoms, results and neighbour list, as ASE's NEB expects when each image gets its own copy. Evaluating one copy leaves the others' cached results valid, so `ase.io.write` still stores them.
 
+For a [nudged elastic band](neb.md), `turbomace.neb.attach_calculators` batches changed images on a shared model.
+Use `turbomace.neb.NEB` or `DyNEB` to also share the calculation of tangents and springs.
+
 ## Tune a CUDA calculator
 
 For a long run, calibrate once on a representative structure with the GPU idle.

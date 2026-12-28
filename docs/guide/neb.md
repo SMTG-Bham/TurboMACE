@@ -1,0 +1,156 @@
+# Nudged elastic bands
+
+Use a nudged elastic band (NEB) to find a path between two local minima.
+TurboMACE batches energy and force calls for the moving images. ASE supplies
+the optimiser, interpolation, constraints and trajectory format. You can also
+[keep ASE's band implementation](#use-an-existing-ase-band).
+
+## A copper vacancy hop
+
+Choose a model that supports copper. Make a vacancy and move a nearest neighbour
+into it. Relax the two endpoints independently in the same fixed cell.
+Keep the same atom ordering in every image.
+
+```python
+import numpy as np
+from ase.build import bulk
+from ase.optimize import BFGS, FIRE
+from turbomace import load
+from turbomace.ase import TurboMACECalculator
+from turbomace.neb import NEB
+
+model = load("model.tmace", device="cpu", num_threads=4)
+start = bulk("Cu", "fcc", a=3.62, cubic=True) * (2, 2, 2)
+vacancy = start.positions[0].copy()
+del start[0]
+end = start.copy()
+end.positions[0] = vacancy
+for atoms in (start, end):
+    atoms.calc = TurboMACECalculator(model)
+    if not BFGS(atoms, logfile=None).run(fmax=0.002, steps=250):
+        raise RuntimeError("The endpoint needs more relaxation")
+
+
+def path():
+    # Two endpoints and seven internal images. Each image is a distinct Atoms.
+    return [start.copy() for _ in range(8)] + [end.copy()]
+
+
+images = path()
+band = NEB(images, model, climb=True, k=0.1)
+band.interpolate(mic=True, apply_constraint=True)
+with FIRE(band, trajectory="hop.traj", logfile=None) as opt:
+    if not opt.run(fmax=0.025, steps=250):
+        raise RuntimeError("Inspect the unconverged band before using its barrier")
+
+force = band.get_forces()
+energies = band.energies
+print("Peak image", band.imax)
+print("Forward barrier (eV)", energies[band.imax] - energies[0])
+print("Reverse barrier (eV)", energies[band.imax] - energies[-1])
+print("Largest band force (eV/Å)", np.linalg.norm(force, axis=1).max())
+```
+
+The two barriers are relative to the endpoints. This small cell is an example.
+Check convergence with respect to the supercell, number of images, starting path
+and force tolerance before using a migration barrier. A saddle can connect a
+different pair of minima. Relax downhill from both sides to check connectivity.
+
+## Choose a path and read its forces
+
+- The default method is `"improvedtangent"`. Each displacement and spring length
+  is shared by the images on either side. The spring constant `k` in eV/Å² can
+  be a scalar or one value per segment. Other ASE methods use ASE's projection.
+- `mic=True` selects minimum-image interpolation. Check that the chosen periodic
+  crossing is the intended hop. The force calculation tests direct and wrapped
+  displacements against a strict bound from the periodic cell vectors. Ties
+  and uncertain displacements go to ASE's minimum-image search.
+- For a difficult path, try `band.interpolate(method="idpp", mic=True,
+  apply_constraint=True)`. Inspect the initial images for collisions. You can
+  start with `climb=False`, relax the path, set `band.climb = True` and start a
+  fresh FIRE optimiser. A vanishing tangent leaves the physical force unchanged.
+- The highest internal image climbs by reversing the parallel component of
+  the physical force and dropping the spring. `band.get_forces()` returns the
+  coupled forces for internal images as a flattened array of three-vectors.
+  `band.get_residual()` follows the installed ASE convention and can exclude
+  the climber. Use the optimiser's convergence result.
+- `atoms.get_forces(apply_constraint=False)` on an individual image gives its
+  physical force. The trajectory contains these unprojected forces and energies,
+  including the endpoints. Read the final band with
+  `ase.io.read("hop.traj", index="-9:")` for this nine-image example.
+
+## Dynamic relaxation
+
+`DyNEB` holds converged images still while their neighbours continue to move.
+The spring or climbing role of a stationary image can change. Every ordered
+decision includes all earlier accepted moves. Use the same `fmax` for the
+band and its optimiser.
+
+```python
+from turbomace.neb import DyNEB
+
+target = 0.025
+dynamic = DyNEB(path(), model, climb=True, fmax=target, scale_fmax=0.0)
+dynamic.interpolate(mic=True, apply_constraint=True)
+with FIRE(dynamic, logfile=None) as opt:
+    converged = opt.run(fmax=target, steps=250)
+```
+
+With `scale_fmax=0`, all images have the same tolerance. A positive value
+allows a larger force away from the peak. The threshold is `fmax * (1 +
+scale_fmax * distance)`, where distance is the Euclidean separation from
+the current peak in configuration space. The peak retains its full band force.
+
+For unconstrained images and `FixAtoms`, TurboMACE can evaluate likely moves
+together. It prepares the two possible incoming segments and checks each actual
+decision in order. Discarded proposals never overwrite the image's physical
+results. A newly active image can require another model call. Use `prefetch=False`
+to evaluate accepted trials on demand. General position constraints always use
+the per-image decision path.
+
+## Use an existing ASE band
+
+To retain ASE's own force projection, give each image its own calculator with
+a shared model. Leave image parallelism off so that a single engine sees
+the batch. This also works for ASE's own `DyNEB`.
+
+```python
+from ase.mep import NEB as ASEBand
+from turbomace.neb import attach_calculators
+
+images = path()
+attach_calculators(images, model, batch_size=4)
+ase_band = ASEBand(images, method="improvedtangent", climb=True)
+ase_band.interpolate(mic=True, apply_constraint=True)
+```
+
+Both interfaces replace existing calculators. Pass a loaded model, a program or
+a file path. A path is loaded once. The initial evaluation includes the endpoints.
+After that, only changes to physical inputs such as coordinates, species, cell,
+periodicity, head, charge or spin require new model results. The band still
+recomputes its coupled forces. If you change the number of images, construct a
+new band or attach calculators again.
+
+## Tune the batch and neighbour list
+
+- Set `batch_size` to cap the number of images submitted together. Packing
+  amortises call overhead but increases peak workspace. By default all changed
+  images go together, except on a single CPU thread with at least 24 atoms
+  per image, where the default is one. An explicit size overrides this choice.
+- On CPU, try `skin=0.12` (Å) for small moves in a fixed cell. The list includes
+  a shell beyond the model cutoff. Reuse requires the sum of the two largest
+  displacements of distinct atoms within each image to stay below the skin,
+  measured from the list build. Changing the species, cell or periodicity
+  invalidates the list. Extra neighbours cost time, so the default is zero.
+- Compare complete paths to the same convergence criterion. Record wall time,
+  memory, accepted steps, peak image, forces and barriers. Near a tie, small
+  differences in floating-point sums can change the trajectory. The best
+  batch size and skin depend on the model, device and path. See the
+  [CPU time and memory comparison](../performance.md#choosing-an-neb-batch-size)
+  for the copper example in a larger cell.
+
+The force rules follow Henkelman and Jónsson's
+[improved tangent](https://doi.org/10.1063/1.1323224), Henkelman, Uberuaga
+and Jónsson's [climbing image](https://doi.org/10.1063/1.1329672) and the
+dynamic relaxation of Lindgren, Kastlunger and Peterson, JCTC 15, 5787 (2019).
+See the [Python API](../reference/modules/neb.rst) for the call signatures.
