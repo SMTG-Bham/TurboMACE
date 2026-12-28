@@ -439,3 +439,24 @@ def test_rigid_symmetry_rejects_broken_periods_and_distinct_inputs(model):
         adsorption_grid(model, slab, **base)
     with pytest.raises(ValueError, match="symprec"):
         adsorption_grid(model, slab, symprec=-1.e-6, **base)
+
+
+@pytest.mark.parametrize("eos", ["sj", "birchmurnaghan"])
+def test_pressure_is_exact_on_a_wide_scan(eos):
+    from ase.units import GPa
+
+    v = np.linspace(12., 18., 11)
+    fit = fit_eos(v, .035 * (v - 15.)**2, eos=eos)
+    p = np.array([[-1., 0., .5], [1.5, 2.5, 3.]])
+    volumes = fit.volume_at_pressure(p)
+    np.testing.assert_allclose(fit.pressure(volumes) / GPa, p, atol=1.e-11, rtol=0)
+    np.testing.assert_allclose(fit.volume_at_pressure(np.zeros_like(p)), np.full_like(p, fit.v0), atol=1.e-12)
+    assert fit.volume_at_pressure(0.) == pytest.approx(fit.v0)
+    assert fit.modulus(fit.v0) == pytest.approx(fit.bulk_modulus)
+    dv = volumes * 1.e-5
+    slope = (fit.pressure(volumes + dv) - fit.pressure(volumes - dv)) / (2 * dv)
+    np.testing.assert_allclose(-volumes * slope, fit.modulus(volumes), rtol=1.e-8)
+    with pytest.raises(ValueError, match="flat index 2"):
+        fit.volume_at_pressure([0., 2., 300.])
+    with pytest.raises(ValueError, match="finite"):
+        fit.volume_at_pressure([np.nan])

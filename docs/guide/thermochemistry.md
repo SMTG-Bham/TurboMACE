@@ -216,8 +216,10 @@ before fitting. A stable fit at one temperature does not guarantee a
 minimum inside the same range at all temperatures and pressures.
 
 The [volume fit](scans.md) uses a common cubic basis in inverse length
-or inverse length squared for all temperatures. An external pressure in
-GPa, positive for compression, adds PV to the sampled Helmholtz energy.
+or inverse length squared for all temperatures. After fitting Helmholtz
+energy, the solver adds the exact PV term at the requested pressure in
+GPa, positive for compression. It brackets each stable branch separately
+and selects the solution with the lowest Gibbs energy inside the scan.
 The isothermal bulk modulus B comes from the curvature at the minimum.
 The volume derivative of entropy divided by B gives the volumetric
 thermal expansion α in K⁻¹. The constant-pressure heat capacity is

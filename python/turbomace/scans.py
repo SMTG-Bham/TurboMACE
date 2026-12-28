@@ -5,7 +5,7 @@ from __future__ import annotations
 import numbers
 from dataclasses import dataclass, field
 from functools import lru_cache
-from itertools import permutations, product
+from itertools import pairwise, permutations, product
 
 import numpy as np
 from ase import Atoms
@@ -222,6 +222,28 @@ class EquationOfState:
         v, x = self._coordinate(volume)
         return self._power * x * self._fit.deriv()(x) / v
 
+    def modulus(self, volume):
+        """Return the fitted isothermal bulk modulus in eV/Angstrom³ at volumes in Angstrom³."""
+        v, x = self._coordinate(volume)
+        p = self._power
+        return p * x * ((p + 1) * self._fit.deriv()(x) + p * x * self._fit.deriv(2)(x)) / v
+
+    def volume_at_pressure(self, pressure_gpa):
+        """Return stable volumes in Angstrom³ at one or more external pressures in GPa.
+
+        Positive pressure compresses the cell. The equilibrium must lie in
+        the sampled interval. When two stable roots exist, select the one
+        with lower energy plus pressure times volume.
+        """
+        from .units import GPa
+
+        p = np.asarray(pressure_gpa, dtype=float)
+        if not p.size or not np.isfinite(p).all():
+            raise ValueError("pressure_gpa must contain finite pressures")
+        lo, hi = self._fit.domain
+        _, _, v, _ = _pressure_minimum(self._fit.coef, (lo + hi) / 2, (hi - lo) / 2, self._power, p * GPa)
+        return float(v) if v.ndim == 0 else v
+
 
 def fit_eos(volumes, energies, *, eos="sj"):
     """Fit a cubic in inverse length or its square by linear least squares.
@@ -291,6 +313,69 @@ def _volume_minimum(coeff, centre, scale, power):
     volume = u ** (-1 / power)
     bulk = curvature * (power * u / scale) ** 2 / volume
     return z, u, volume, bulk, curvature
+
+
+def _pressure_minimum(coeff, centre, scale, power, pressure):
+    """Minimise a transformed cubic plus the exact PV term, in pressure units of eV/Angstrom³."""
+    if not np.any(pressure):
+        result = _volume_minimum(coeff, centre, scale, power)
+        return np.broadcast_arrays(*result[:4], pressure)[:4]
+    a, b, c, p = np.broadcast_arrays(3 * coeff[3], 2 * coeff[2], coeff[1], pressure)
+    # z = (u - centre)/scale, u = V^(-power). The fitted internal
+    # pressure is power/scale * u^(1+1/power) * (a z² + b z + c).
+    k = 1 + 1 / power
+
+    def curve(z):
+        u = centre + scale * z
+        factor = power * u**k / scale
+        slope = (a * z + b) * z + c
+        return factor * slope, factor * (2 * a * z + b + k * scale / u * slope)
+
+    # The sign of dP/dz is a quadratic. Split at its real roots so
+    # each rising interval brackets at most one stable equilibrium.
+    A = (2 + k) * scale * a
+    B = 2 * centre * a + (1 + k) * scale * b
+    C = centre * b + k * scale * c
+    with np.errstate(divide="ignore", invalid="ignore"):
+        q = -.5 * (B + np.copysign(np.sqrt(B**2 - 4 * A * C), B))
+        r, s = q / A, C / q
+    r, s = (np.where(np.isfinite(x), np.clip(x, -1, 1), 1.) for x in (r, s))
+    cuts = (-np.ones_like(p), np.minimum(r, s), np.maximum(r, s), np.ones_like(p))
+    best = np.full_like(p, np.inf)
+    optimum = np.zeros_like(p)
+    for lo, hi in pairwise(cuts):
+        if not np.any(lo < hi):
+            continue
+        lower, upper = curve(lo)[0], curve(hi)[0]
+        active = (lower <= p) & (p <= upper) & (lower < upper)
+        if not active.any():
+            continue
+        # Safeguarded Newton, with bisection if the step leaves the
+        # stable branch. Keep all temperatures and pressures in one pass.
+        z = (lo + hi) * .5
+        for _ in range(64):
+            value, derivative = curve(z)
+            lo = np.where(value < p, z, lo)
+            hi = np.where(value > p, z, hi)
+            with np.errstate(divide="ignore", invalid="ignore"):
+                trial = z - (value - p) / derivative
+            nxt = np.where((lo <= trial) & (trial <= hi), trial, .5 * (lo + hi))
+            done = (~active) | (value == p) | (np.abs(nxt - z) < 8 * np.finfo(float).eps)
+            z = np.where(done, z, nxt)
+            if done.all():
+                break
+        u = centre + scale * z
+        g = ((a / 3 * z + b / 2) * z + c) * z + p * u ** (-1 / power)
+        update = active & (curve(z)[1] > 0) & (g < best)
+        optimum = np.where(update, z, optimum)
+        best = np.where(update, g, best)
+    if not np.isfinite(best).all():
+        first = int(np.flatnonzero(~np.isfinite(best))[0])
+        raise ValueError(f"no stable minimum within the volume scan at flat index {first}, "
+                         "widen or recenter the range")
+    u = centre + scale * optimum
+    bulk = power * u / scale * curve(optimum)[1]
+    return optimum, u, u ** (-1 / power), bulk
 
 
 def _check_scan_cell(atoms):

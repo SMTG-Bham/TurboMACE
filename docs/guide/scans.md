@@ -17,6 +17,8 @@ cu = bulk("Cu", "fcc", a=3.62, cubic=True)
 fit = equation_of_state(model, cu, npoints=11, eps=0.04)
 print(fit.v0, fit.e0, fit.bulk_modulus / GPa, fit.bulk_derivative)
 print(fit.volumes, fit.energies, fit.pressure(fit.volumes) / GPa)
+volumes = fit.volume_at_pressure([0., 1., 2.])  # GPa
+print(volumes, fit.modulus(volumes) / GPa)
 ```
 
 The independent variable is volume per input cell. Here the 11 volumes range from
@@ -25,6 +27,12 @@ The independent variable is volume per input cell. Here the 11 volumes range fro
 fits a cubic in inverse length squared. Both use a scaled, linear least-squares
 fit and select a stationary point of positive curvature within the scan.
 Expand or recenter the volume range if the scan misses the minimum.
+
+Positive external pressure compresses the cell. At each pressure the
+solver looks for stable volumes inside the sampled interval and chooses
+the one with the lowest enthalpy, E + PV. Only E is fitted. Both the
+pressure and the volume-dependent bulk modulus follow from derivatives
+of the same fit. Neither sweep needs more model evaluations.
 
 For a periodic repeat such as `cu * (3, 3, 3)`, both the volume and elastic
 scans can verify the repeat once, then deform just the basis. Each position,

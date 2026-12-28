@@ -295,6 +295,7 @@ def test_native_mesh_skew_cell_under_sampling_and_opposite_points(repeats, monke
 
 @pytest.mark.parametrize("eos", ["sj", "birchmurnaghan"])
 def test_quasiharmonic_shared_fit_and_temperature_derivatives(eos):
+    from scipy.optimize import brentq
     from turbomace.scans import fit_eos
     from turbomace.thermochemistry import fit_quasiharmonic
 
@@ -310,16 +311,26 @@ def test_quasiharmonic_shared_fit_and_temperature_derivatives(eos):
     assert (fit.thermal_expansion[0] == 0.).all() and (fit.cp[0] == 0.).all()
     for i, j in np.ndindex(fit.volume.shape):
         e = np.array([r.helmholtz_energy[i, 0] for r in curves])
-        ref = fit_eos(v, e + p[j] * units.GPa * v, eos=eos)
-        assert fit.volume[i, j] == pytest.approx(ref.v0, abs=1.e-12)
-        assert fit.gibbs_energy[i, j] == pytest.approx(ref.e0, abs=1.e-13)
-        assert fit.bulk_modulus[i, j] == pytest.approx(ref.bulk_modulus, abs=1.e-12)
+        ref = fit_eos(v, e, eos=eos)
+        pressure = p[j] * units.GPa
+        x = brentq(lambda x, ref=ref, pressure=pressure: ref.pressure(x) - pressure, v.min(), v.max())
+        assert fit.volume[i, j] == pytest.approx(x, abs=1.e-12)
+        assert fit.gibbs_energy[i, j] == pytest.approx(ref.energy(x) + pressure * x, abs=1.e-13)
+        assert fit.bulk_modulus[i, j] == pytest.approx(ref.modulus(x), abs=1.e-12)
     np.testing.assert_allclose((fit.volume[3] - fit.volume[1]) / (2 * dt * fit.volume[2]),
                                fit.thermal_expansion[2], rtol=2.e-7)
     np.testing.assert_allclose((fit.enthalpy[3] - fit.enthalpy[1]) / (2 * dt), fit.cp[2], rtol=2.e-7)
     np.testing.assert_allclose((fit.gibbs_energy[1] - fit.gibbs_energy[3]) / (2 * dt), fit.entropy[2], rtol=2.e-7)
     assert np.all(fit.cp[2] > fit.cv[2])
     np.testing.assert_allclose(fit.gibbs_energy, fit.helmholtz_energy + units.GPa * p * fit.volume)
+    # Along an equilibrium isotherm, dG/dP = V and -V dP/dV = B.
+    step = 1.e-4
+    left = fit_quasiharmonic(v, curves, pressure_gpa=p - step, eos=eos)
+    right = fit_quasiharmonic(v, curves, pressure_gpa=p + step, eos=eos)
+    np.testing.assert_allclose((right.gibbs_energy - left.gibbs_energy) / (2 * step * units.GPa),
+                               fit.volume, rtol=2.e-9)
+    np.testing.assert_allclose(-2 * step * units.GPa * fit.volume / (right.volume - left.volume),
+                               fit.bulk_modulus, rtol=2.e-8)
 
 
 def test_quasiharmonic_phonon_results_and_checks():
@@ -432,3 +443,23 @@ def test_transition_state_counts_and_invalid_modes():
         harmonic_tst([.1], [-.12], 75., barrier=.1, multiplicity=0)
     with pytest.raises(ValueError, match="imaginary"):
         harmonic_thermo(np.array([np.iinfo(np.int64).min]), 300.)
+
+
+def test_pressure_solver_selects_lower_of_two_stable_branches():
+    from scipy.optimize import brentq
+    from turbomace.thermochemistry import fit_quasiharmonic
+
+    z = np.linspace(-1., 1., 13)
+    v = (1 + z / 2)**-3
+    curves = [harmonic_thermo([], 0., potentialenergy=x**3 - x**2 + .5 * x) for x in z]
+    pressures = np.array([.3, .46])
+    result = fit_quasiharmonic(v, curves, pressure_gpa=pressures / units.GPa, eos="sj")
+    for i, p in enumerate(pressures):
+        def slope(x, p=p):
+            return 3 * x**2 - 2 * x + .5 - 1.5 * p / (1 + x / 2)**4
+
+        roots = np.array([brentq(slope, -1., -.4), brentq(slope, .3, 1.)])
+        g = roots**3 - roots**2 + .5 * roots + p / (1 + roots / 2)**3
+        assert result.gibbs_energy[i] == pytest.approx(g.min(), abs=1.e-13)
+        assert g.argmin() == i
+        assert result.bulk_modulus[i] > 0

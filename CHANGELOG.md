@@ -32,7 +32,8 @@
 
 - [Quasiharmonic volume fits](docs/guide/thermochemistry.md#thermal-expansion-from-a-volume-series)
   share a single volume fit across a temperature and pressure grid and
-  return thermal expansion and both heat capacities.
+  return thermal expansion and both heat capacities. Static and thermal
+  pressure sweeps minimise with the exact PV term.
 
 - [Projected phonon DOS](docs/guide/vibrations.md#project-the-density-of-states)
   shares each eigensolve across atom groups and opposite wave vectors,

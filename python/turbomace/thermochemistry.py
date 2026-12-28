@@ -403,8 +403,8 @@ def fit_quasiharmonic(volumes, curves, *, pressure_gpa=0., eos="birchmurnaghan")
         External pressure in GPa, positive in compression. Broadcasts
         against the temperature grid.
     eos : {"sj", "birchmurnaghan"}
-        As for :func:`turbomace.scans.fit_eos`. The fitted quantity is
-        F(V,T) + PV. A minimum outside the sampled interval raises an
+        As for :func:`turbomace.scans.fit_eos`. Fit F(V,T) once, then
+        minimise with the exact PV term. A minimum outside the interval raises an
         error identifying the first failing flat grid index.
 
     Returns
@@ -413,7 +413,7 @@ def fit_quasiharmonic(volumes, curves, *, pressure_gpa=0., eos="birchmurnaghan")
         Equilibrium thermal properties. The entropy slope gives the
         expansion coefficient analytically at each grid point.
     """
-    from .scans import _volume_fit, _volume_minimum
+    from .scans import _pressure_minimum, _volume_fit
 
     v = _array("volumes", volumes)
     curves = list(curves)
@@ -427,20 +427,17 @@ def fit_quasiharmonic(volumes, curves, *, pressure_gpa=0., eos="birchmurnaghan")
     if not pressure.size:
         raise ValueError("empty pressure grid")
     temp, p = np.broadcast_arrays(t.copy(), pressure.copy())
-    # Fit F, S, Cv and V itself with the same matrix. Linearity lets a
-    # pressure grid reuse the fit by adding P times the volume coefficients.
+    # Fit F, S and Cv with one volume matrix, independent of pressure.
     data = np.stack([[c.helmholtz_energy, c.entropy, c.cv] for c in curves]).reshape(len(v), -1)
-    coeff, centre, scale, power = _volume_fit(v, np.column_stack((data, v)), eos)
-    f, s, cv = coeff[:, :-1].reshape((4, 3, *t.shape)).swapaxes(0, 1)
-    g = f.reshape((4,) + (1,) * (temp.ndim - t.ndim) + t.shape)
-    g = g + coeff[:, -1].reshape((4,) + (1,) * temp.ndim) * (p * units.GPa)
-    z, u, volume, bulk, _ = _volume_minimum(g, centre, scale, power)
+    coeff, centre, scale, power = _volume_fit(v, data, eos)
+    f, s, cv = coeff.reshape((4, 3, *t.shape)).swapaxes(0, 1)
+    z, u, volume, bulk = _pressure_minimum(f, centre, scale, power, p * units.GPa)
 
     def evaluate(a):
         return ((a[3] * z + a[2]) * z + a[1]) * z + a[0]
 
-    gibbs, entropy, heat = evaluate(g), evaluate(s), evaluate(cv)
-    helmholtz = gibbs - p * units.GPa * volume
+    helmholtz, entropy, heat = evaluate(f), evaluate(s), evaluate(cv)
+    gibbs = helmholtz + p * units.GPa * volume
     ds_dz = (3 * s[3] * z + 2 * s[2]) * z + s[1]
     # Differentiating the stationarity condition gives B alpha = dS/dV.
     expansion = -ds_dz * power * u / (volume * scale * bulk)
