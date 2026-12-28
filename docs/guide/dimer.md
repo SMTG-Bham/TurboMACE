@@ -108,6 +108,13 @@ own direction, history and force test. A positive CPU `skin` enables
 neighbour reuse. Check elapsed time with and without reuse, as the active
 probes can change between batches.
 
+Use `stats.evaluations` to count individual structures and `stats.calls`
+to count model submissions. For a TurboMACE model on one CPU thread,
+the automatic limit is one structure per call if any start has at least
+24 atoms. To measure
+the cost of grouping on your system, compare `batch_size=1` with an
+explicit larger value. Check the call counts and final forces in both runs.
+
 The default `rotation_interval=1` rotates every step. A larger value
 allows a resolved negative mode to carry over to nearby steps if the
 magnitude of the estimated negative curvature exceeds four times the mode

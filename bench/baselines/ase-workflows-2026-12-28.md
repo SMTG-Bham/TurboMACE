@@ -195,13 +195,16 @@ on four threads, ten rounds.
 | ASE MinModeTranslate, central forces | 298 | 298 | 0.709 | 1.00× |
 | Dimer, refresh at every step | 267 | 40 | 0.454 | 1.56× |
 | Dimer, interval 3, one probe per call | 225 | 225 | 0.488 | 1.45× |
-| Dimer, interval 3, grouped | 225 | 38 | 0.430 | 1.65× |
+| Dimer, interval 3, automatic grouping | 225 | 38 | 0.430 | 1.65× |
 | MinimumModeFollowing, interval 3 | 357 | 40 | 0.655 | 1.08× |
 
-The two interval-three dimer rows isolate grouping, which saved about
-12% of the time. The Krylov method beat ASE in six rounds out of ten.
-On one thread in an eight-round run, grouping actually cost about 3%
-(1.060 vs 1.029 s). The interval is an opt-in trade-off. Recheck mode
+On four threads grouping saved about 12% of the time in the interval-three
+dimer comparison. The Krylov method beat ASE in six rounds out of ten.
+On one thread the automatic policy used one probe per call because
+the batch included a 31-atom cell. Both the automatic and explicit
+single-probe runs made 225 calls. Their eight-round medians (1.060 and
+1.029 s) measure timing variation at the same effective batch size.
+The interval is an opt-in trade-off. Recheck mode
 rotation for a new reaction. Barrier differences from ASE were below
 0.023 meV. In separate checks, displacing each result by ±0.15 Å
 along its final mode and relaxing with FIRE recovered both expected
