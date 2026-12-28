@@ -8,6 +8,7 @@ from threading import RLock
 from weakref import ref
 
 import numpy as np
+from ase import Atoms
 from ase.calculators.calculator import all_changes
 from ase.calculators.singlepoint import SinglePointCalculator
 from ase.constraints import FixAtoms
@@ -337,14 +338,34 @@ class NEB(ASENEB):
             and np.array_equal(a.pbc, pbc) and np.array_equal(a.cell.array, cell)
             for a in self.images)
 
+    def _physical(self):
+        """Check each calculator once for a joint energy and force request."""
+        group = self.images[0].calc._images
+        if group is not None and all(
+                type(a) is Atoms and type(a.calc) is _ImageCalculator
+                and a.calc._images is group and a.calc.model is group.model
+                and all(type(c) is FixAtoms for c in a.constraints) for a in self.images):
+            with group.lock:
+                group.evaluate(None)
+                energies = np.array([a.calc.results["energy"] for a in self.images])
+                inner = self.images[1:-1]
+                forces = np.array([a.calc.results["forces"] for a in inner])
+            # Only touch the fresh copy. The calculator always reports raw atomic forces.
+            for a, force in zip(inner, forces):
+                for constraint in a.constraints:
+                    constraint.adjust_forces(a, force)
+            return energies, forces
+        # Preserve custom Atoms and constraint callbacks, including energy corrections.
+        return (np.array([a.get_potential_energy() for a in self.images]),
+                np.array([a.get_forces() for a in self.images[1:-1]]))
+
     def get_forces(self):
         """Return coupled forces in ASE's flattened internal image order."""
         self._projected = False
         if not self._can_project():
             return super().get_forces()
         cell, pbc = self.images[0].cell.array, self.images[0].pbc
-        energies = np.array([a.get_potential_energy() for a in self.images])
-        forces = np.array([a.get_forces() for a in self.images[1:-1]])
+        energies, forces = self._physical()
         # Match ASE's choice among equal interior energies.
         top = int(energies[1:-1].argsort()[-1])
         climb = top if self.climb else None
@@ -434,8 +455,7 @@ class DyNEB(NEB):
         # are still those at the start of the sweep.
         cell, pbc = inner[0].cell.array, inner[0].pbc
         x = self.get_positions().reshape(proposed.shape)
-        energies = np.array([a.get_potential_energy() for a in self.images])
-        forces = np.array([a.get_forces() for a in inner])
+        energies, forces = self._physical()
         segments = self._segments(cell, pbc)
         top = int(energies[1:-1].argsort()[-1])
         projected = _project(segments, energies, forces, self.k, top if self.climb else None)

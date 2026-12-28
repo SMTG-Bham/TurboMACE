@@ -379,6 +379,36 @@ def test_vector_band_trajectory(model, tmp_path):
     assert not np.array_equal(points[2].get_forces(), original)
 
 
+def test_joint_physical_read(model, monkeypatch):
+    """One state check per image. Keep the saved force through constraint edits."""
+    from ase.constraints import Hookean
+
+    points = _images(6)
+    band = TurboNEB(points, model, climb=True)
+    band.get_forces()
+    raw = points[2].get_forces(apply_constraint=False)
+    cls = type(points[0].calc)
+    original = cls.check_state
+    reads = []
+
+    def trace(self, atoms, **kwargs):
+        reads.append(id(atoms))
+        return original(self, atoms, **kwargs)
+
+    monkeypatch.setattr(cls, "check_state", trace)
+    points[2].set_constraint(FixAtoms(indices=[1, 5]))
+    points[4].info["total_spin"][0] += .2
+    result = band.get_forces()
+    assert reads == [id(a) for a in points]
+    np.testing.assert_array_equal(points[2].get_forces(apply_constraint=False), raw)
+    np.testing.assert_allclose(result, _reference(points, model).get_forces(), atol=1e-10)
+    # This constraint affects both energy and force. Delegate to Atoms.
+    points[2].set_constraint(Hookean(0, 3, k=.8, rt=.1))
+    control = _reference(points, model)
+    np.testing.assert_allclose(band.get_forces(), control.get_forces(), atol=1e-10)
+    np.testing.assert_allclose(band.energies, control.energies, atol=1e-10)
+
+
 def test_single_climber(model):
     """With a single climber the list of ordinary image residuals would be empty."""
     points = _images(3)
