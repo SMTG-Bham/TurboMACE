@@ -140,6 +140,25 @@ def test_band_error_recovery(model, monkeypatch):
     assert calls == [[1, 2]]
 
 
+def test_concurrent_image_requests(model, monkeypatch):
+    """Several readers of one shared engine see the same complete batch."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    images = _images()
+    attach_calculators(images, model, batch_size=len(images))
+    control = model.compute(images, forces=True, stress=False)
+    calls = _track(monkeypatch, model, images)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        energies = list(pool.map(lambda a: a.get_potential_energy(), images))
+        np.testing.assert_allclose(energies, control["energy"], rtol=0., atol=1e-10)
+        for i in [2, 5]:
+            images[i].positions[1] += .02
+        forces = list(pool.map(lambda a: a.get_forces(apply_constraint=False), images))
+    assert calls == [list(range(7)), [2, 5]]
+    expected = model.compute(images, forces=True, stress=False)
+    np.testing.assert_allclose(np.concatenate(forces), expected["forces"], rtol=0., atol=1e-10)
+
+
 def test_band_reattach(program, monkeypatch):
     images = _images()
     attach_calculators(images, program, radial="exact")
@@ -587,6 +606,27 @@ def test_band_model_path_and_heads(tmp_path):
         np.testing.assert_allclose(band.get_forces(), expected.get_forces(), atol=1e-10)
         np.testing.assert_allclose(band.energies, expected.energies, atol=1e-10)
         assert not images[2].calc.check_state(images[2])
+
+
+def test_band_dispersion_charge(program):
+    from turbomace import Dispersion, _core
+
+    if not getattr(_core, "has_host_dispersion", False):
+        pytest.skip("needs CPU dispersion")
+    dispersion = Dispersion(model="d4", method="pbe", cutoff={"cn": 6, "disp2": 8, "disp3": 6})
+    model = load(program, radial="exact", dispersion=dispersion)
+    points = _images(5)
+    band = TurboNEB(points, model, climb=True, batch_size=2, skin=.12)
+    old = band.get_forces()
+    for i, a in enumerate(points):
+        a.info["total_charge"] = float(1 - 2 * (i % 2))
+        assert "dispersion_charge" in a.calc.check_state(a)
+    fresh = _reference(points, model)
+    current = band.get_forces()
+    assert not np.array_equal(old, current)
+    np.testing.assert_allclose(current, fresh.get_forces(), atol=1e-9, rtol=1e-9)
+    np.testing.assert_allclose(band.energies, fresh.energies, atol=1e-9, rtol=1e-9)
+    assert all(not a.calc.check_state(a) for a in points)
 
 
 def test_band_polar_inputs():
