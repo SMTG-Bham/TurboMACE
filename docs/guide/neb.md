@@ -123,6 +123,7 @@ climber still takes its full climbing force. The optimiser tests the
 original band force against `fmax`. On a curved path the tangent changes
 and mixing can change the step. Check that the images remain in order.
 Short paths and stiff molecules can take more steps with this option.
+See the [comparison at two tolerances](../performance.md#balancing-the-springs).
 
 If a band stalls, plot the path and inspect neighbouring displacements.
 Two successive segments pointing almost exactly against each other can
