@@ -339,6 +339,54 @@ difference of 7.5 × 10⁻¹⁴ in the dimensionless sums. For the complete
 gave 11.49 ms for ASE and 3.49 ms for the final driver, a 3.30× ratio.
 The largest Helmholtz energy difference was below 5 × 10⁻¹⁶ eV.
 
+## Repeatability and numerical checks
+
+Repeat the sweep on the same allocation, in fresh processes with the
+same input generation, thread counts and stopping rules. The first
+pass measured the drivers in stages. The second used the completed
+drivers. For thermochemistry compare the final API measurements in
+both passes. The ratios below use the median of each arm in each pass.
+
+| Workload | Threads | Reference | First | Repeat |
+| --- | ---: | --- | ---: | ---: |
+| Cu 108 volumes, verified basis | 4 | ASE | 31.21× | 35.03× |
+| Cu 108 strains, verified basis | 4 | ASE | 20.88× | 20.51× |
+| Cu 32 strains, distorted full cell | 1 | ASE | 0.92× | 1.00× |
+| Cu vacancy trajectory | 1 | ASE | 0.98× | 0.99× |
+| Al adsorption, relaxed heights | 4 | Serial quench | 3.51× | 3.85× |
+| Al fault, relaxed heights | 4 | Serial quench | 3.91× | 3.70× |
+| Adaptive Cu band | 4 | ASE linked Anderson | 2.08× | 2.14× |
+| Adaptive Al band | 4 | ASE linked Anderson | 2.89× | 2.81× |
+| Dimer at interval three | 4 | ASE MinModeTranslate | 1.65× | 1.47× |
+| Centred minimum-mode following | 4 | ASE MinModeTranslate | 1.08× | 0.94× |
+| Basin hopping, cluster | 4 | Serial walkers | 2.85× | 3.62× |
+| Minima hopping, surface | 4 | Serial walkers | 1.62× | 1.54× |
+| Primitive Cu, 24³ mesh | 1 | ASE analysis | 124.84× | 121.23× |
+| Four projected densities, 12³ mesh | 1 | ASE grouped | 18.29× | 17.17× |
+| Crystal DOS, final thermal driver | 1 | ASE | 3.30× | 3.41× |
+
+The nine four-thread full-cell scan ratios stayed above one. The two
+one-thread full-cell rows above gave no consistent improvement. The
+centred minimum-mode comparison changed order. Both passes used the
+same host and inputs. Within each pass the two single-ended saddle
+comparisons share one set of ASE timings.
+
+The two passes reproduced the recorded relaxed-ion arrays, band
+barriers and force maxima, saddle barriers and walker decisions. For the
+vacancy and surface hops, all three displacement settings gave
+zero unstable modes at both minima and one at the saddle. On Cu,
+exclude the three translations below 0.0001 eV. The fixed layers on
+the Al slab remove these translations.
+
+Check the volume dependence separately on primitive Cu and Al. Fit nine
+volumes from 95% to 110% of the static equilibrium value. Use third-order
+Birch–Murnaghan fits, 0.005 Å displacements and temperatures of 100, 300,
+500 and 700 K. On a 24³ mesh, changing the supercell from 11³ to 13³
+changed the equilibrium volume by at most 0.000102 Å³ per atom for Cu
+and 0.000000057 Å³ for Al. At a 13³ supercell, changing the mesh from
+16³ to 24³ changed the volume by less than 0.000019 Å³ for either metal.
+These are sensitivities to two numerical settings on these cells.
+
 ## Scope
 
 Test the actual chemical system before choosing a shortcut. Repeated
