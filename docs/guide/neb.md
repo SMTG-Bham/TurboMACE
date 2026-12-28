@@ -98,6 +98,9 @@ their barriers. Check the peak geometry as well as the energy.
   stiff molecules. FIRE and L-BFGS without a line search also work. Compare
   complete runs and report any that reach the step limit.
 
+See the [comparison of four optimisers](../performance.md#choosing-an-neb-optimiser)
+for step counts, timings and barrier differences on copper and aluminium.
+
 ## Choose a path and read its forces
 
 - The default method is `"improvedtangent"`. Each displacement and spring length

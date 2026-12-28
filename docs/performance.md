@@ -287,6 +287,44 @@ the times were within 1% of ASE. Repeat the comparison on your own cell and
 thread layout. See the [timing and accuracy checks](https://github.com/SMTG-Bham/TurboMACE/pull/1258)
 for more paths and a comparison with identical model outputs.
 
+## Choosing an NEB optimiser
+
+Batching saves calls within a step. Changing the optimiser can reduce the
+number of steps. For example, on the 107-atom copper vacancy above, FIRE
+evaluated 331 images to reach 0.005 eV/Å. [Anderson](guide/neb.md#choose-an-optimiser)
+evaluated 79, including the endpoints. Both selected image 4.
+
+These are median times for complete paths with the batched TurboMACE band.
+We used MP-0b2 small in fp64 with seven moving images, climbing enabled and
+the four CPU threads above. The force target was **0.005 eV/Å** for all
+four optimisers. For DyNEB we rattled the interpolated images by 0.012 Å
+(seeds 551 through 557) and used the same target on every image. The aluminium
+paths are hollow-site hops on three-layer Al(100), with the bottom two
+layers fixed. The copper paths are vacancy hops.
+
+| Path and atoms | Band | FIRE (s) | MDMin (s) | L-BFGS (s) | Anderson (s) | Steps with FIRE → Anderson | Barrier shift (meV) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Al(100) 13 | NEB | 0.480 | 0.152 | 0.266 | 0.088 | 64 → 10 | 0.0129 |
+| Cu 31 | NEB | 1.157 | 0.431 | 0.602 | 0.254 | 57 → 12 | 0.0109 |
+| Al(100) 28 | NEB | 0.816 | 0.293 | 0.401 | 0.141 | 56 → 9 | 0.0010 |
+| Cu 107 | NEB | 3.100 | 1.407 | 2.199 | 0.740 | 46 → 10 | 0.0815 |
+| Al(100) 13 | DyNEB | 0.530 | 0.152 | 0.309 | 0.092 | 65 → 11 | 0.0278 |
+| Cu 31 | DyNEB | 1.102 | 0.427 | 0.609 | 0.257 | 59 → 14 | 0.0114 |
+| Al(100) 28 | DyNEB | 0.810 | 0.275 | 0.467 | 0.156 | 58 → 10 | 0.0205 |
+| Cu 107 | DyNEB | 4.324 | 2.416 | 3.276 | 1.176 | 84 → 27 | 0.0591 |
+
+Each row uses identical starting coordinates across optimisers. We combined
+four optimisers with two calculator choices and rotated the starting
+combination each round. The table shows the batched runs from eight rounds
+after warm-up, with the default OpenMP waiting policy. The timer excludes
+model loading, endpoint relaxation, initial interpolation and validation.
+
+The last column is the larger absolute change in the forward or reverse
+barrier when switching from FIRE to Anderson. The largest shift was
+0.082 meV. At the looser 0.025 eV/Å target it was 4.892 meV. Compare
+the final path and peak geometry, then repeat at a tighter target to check
+the energy. A faster solver can also find a different saddle.
+
 ## Single-call timing on A100
 
 The [combined A100 results](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/a100-combined-2026-12-15.md)
