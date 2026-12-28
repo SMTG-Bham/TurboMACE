@@ -207,39 +207,58 @@ def fit_eos(volumes, energies, *, eos="sj"):
     EquationOfState
         The stable minimum within the scan. A missing minimum raises ValueError.
     """
+    v, e = np.array(volumes, dtype=float), np.array(energies, dtype=float)
+    if v.shape != e.shape:
+        raise ValueError("need one energy per volume")
+    coeff, centre, scale, power = _volume_fit(v, e, eos)
+    z, u, v0, bulk, curvature = _volume_minimum(coeff, centre, scale, power)
+    poly = np.polynomial.Polynomial(coeff, domain=[centre - scale, centre + scale])
+    e0 = np.polynomial.polynomial.polyval(z, coeff)
+    derivative = 2 + 3 * power + power * u * 6 * coeff[3] / (scale * curvature)
+    return EquationOfState(v, e, float(v0), float(e0), float(bulk), float(derivative), eos, poly, power)
+
+
+def _volume_fit(v, values, eos):
+    """One scaled volume design matrix, shared by all trailing columns."""
     if eos not in ("sj", "birchmurnaghan"):
         raise ValueError("eos must be 'sj' or 'birchmurnaghan'")
-    v, e = np.array(volumes, dtype=float), np.array(energies, dtype=float)
-    if (v.ndim != 1 or e.shape != v.shape or not np.isfinite(v).all() or not np.isfinite(e).all()
+    if (v.ndim != 1 or not np.isfinite(v).all() or not np.isfinite(values).all()
             or not (v > 0).all() or np.unique(v).size < 4):
         raise ValueError("need finite paired energies and at least four distinct positive volumes")
     power = (1 if eos == "sj" else 2) / 3
     x = v ** -power
-    # Rescale the abscissae to [-1, 1] and remove the large atomic energy
-    # offset. Differentiate in this basis to avoid subtracting large terms.
-    ref = e.min()
-    poly, diagnostic = np.polynomial.Polynomial.fit(x, e - ref, 3, full=True)
+    centre, scale = (x.max() + x.min()) * .5, np.ptp(x) * .5
+    if not scale > 0:
+        raise ValueError("rank-deficient volume scan")
+    # Subtract a separate reference for each property to avoid fitting
+    # a small variation on top of a large static energy.
+    y = values.reshape(len(v), -1)
+    ref = y.min(axis=0)
+    coeff, diagnostic = np.polynomial.polynomial.polyfit((x - centre) / scale, y - ref, 3, full=True)
     if diagnostic[1] != 4:
         raise ValueError("rank-deficient volume scan")
-    # In the scaled coordinate solve a z² + b z + c = 0 for the root
-    # with *positive* curvature. The rationalised form also works when
-    # the cubic coefficient vanishes. A companion matrix loses accuracy
-    # here because the unwanted second root can be arbitrarily far away.
-    c, b, a = poly.deriv().coef
+    coeff[0] += ref
+    return coeff.reshape((4, *values.shape[1:])), centre, scale, power
+
+
+def _volume_minimum(coeff, centre, scale, power):
+    """Stable stationary point of each column in the scaled coordinate."""
+    c, b, a = coeff[1], 2 * coeff[2], 3 * coeff[3]
     disc = b * b - 4 * a * c
-    if disc > 0 and (b >= 0 or a != 0):
-        root = np.sqrt(disc)
-        z = -2 * c / (b + root) if b >= 0 else (root - b) / (2 * a)
-        if abs(z) <= 1:
-            lo, hi = poly.domain
-            scale = (hi - lo) * 0.5
-            u = (lo + hi) * 0.5 + z * scale
-            volume = u ** (-1 / power)
-            bulk = root * (power * u) ** 2 / (scale * volume)
-            derivative = 2 + 3 * power + power * u * 2 * a / (scale * root)
-            return EquationOfState(v, e, float(volume), float(poly(u) + ref), float(bulk),
-                                   float(derivative), eos, poly + ref, power)
-    raise ValueError("no stable minimum within the volume scan, widen or recenter the range")
+    # Solve for the root with positive curvature. Rationalising when b
+    # is positive also handles a vanishing cubic coefficient.
+    with np.errstate(divide="ignore", invalid="ignore"):
+        curvature = np.sqrt(disc)
+        z = np.where(b >= 0, -2 * c / (b + curvature), (curvature - b) / (2 * a))
+    valid = (disc > 0) & (np.abs(z) <= 1)
+    if not np.all(valid):
+        first = int(np.flatnonzero(~valid)[0])
+        raise ValueError(f"no stable minimum within the volume scan at flat index {first}, "
+                         "widen or recenter the range")
+    u = centre + z * scale
+    volume = u ** (-1 / power)
+    bulk = curvature * (power * u / scale) ** 2 / volume
+    return z, u, volume, bulk, curvature
 
 
 def _cell(atoms):

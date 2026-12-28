@@ -270,3 +270,65 @@ def test_native_mesh_skew_cell_under_sampling_and_opposite_points(repeats, monke
     for bad in ((1, -1, 1), (2, 2), (False, 1, 1)):
         with pytest.raises(ValueError, match="kpts"):
             ph.mesh_energies(bad)
+
+
+@pytest.mark.parametrize("eos", ["sj", "birchmurnaghan"])
+def test_quasiharmonic_shared_fit_and_temperature_derivatives(eos):
+    from turbomace.scans import fit_eos
+    from turbomace.thermochemistry import fit_quasiharmonic
+
+    v = np.linspace(13., 17., 11)
+    dt = .01
+    ts = np.array([0., 300. - dt, 300., 300. + dt])[:, None]
+    p = np.array([-.5, 0., 1.5])
+    curves = [harmonic_thermo(np.array([.021, .034, .069]) * (15 / x)**1.4, ts,
+                              potentialenergy=-4. + .035 * (x - 15)**2) for x in v]
+    fit = fit_quasiharmonic(v, curves, pressure_gpa=p, eos=eos)
+    assert fit.volume.shape == (4, 3)
+    assert (np.diff(fit.volume, axis=1) < 0.).all()
+    assert (fit.thermal_expansion[0] == 0.).all() and (fit.cp[0] == 0.).all()
+    for i, j in np.ndindex(fit.volume.shape):
+        e = np.array([r.helmholtz_energy[i, 0] for r in curves])
+        ref = fit_eos(v, e + p[j] * units.GPa * v, eos=eos)
+        assert fit.volume[i, j] == pytest.approx(ref.v0, abs=1.e-12)
+        assert fit.gibbs_energy[i, j] == pytest.approx(ref.e0, abs=1.e-13)
+        assert fit.bulk_modulus[i, j] == pytest.approx(ref.bulk_modulus, abs=1.e-12)
+    np.testing.assert_allclose((fit.volume[3] - fit.volume[1]) / (2 * dt * fit.volume[2]),
+                               fit.thermal_expansion[2], rtol=2.e-7)
+    np.testing.assert_allclose((fit.enthalpy[3] - fit.enthalpy[1]) / (2 * dt), fit.cp[2], rtol=2.e-7)
+    np.testing.assert_allclose((fit.gibbs_energy[1] - fit.gibbs_energy[3]) / (2 * dt), fit.entropy[2], rtol=2.e-7)
+    assert np.all(fit.cp[2] > fit.cv[2])
+    np.testing.assert_allclose(fit.gibbs_energy, fit.helmholtz_energy + units.GPa * p * fit.volume)
+
+
+def test_quasiharmonic_phonon_results_and_checks():
+    from dataclasses import replace
+
+    from support.vibration_helpers import SpringLatticeModel, lattice_cell
+    from turbomace.phonons import Phonons
+    from turbomace.thermochemistry import fit_quasiharmonic, quasiharmonic_thermo
+
+    results = []
+    for v in np.linspace(24., 30., 7):
+        m = SpringLatticeModel(lattice=np.eye(3) * v**(1 / 3), stiffness=50 / v)
+        r = Phonons(m, supercell=(3, 3, 3)).run(lattice_cell(m))
+        # Add a known static well independently of the volume-dependent springs.
+        results.append(replace(r, energy=r.energy + .04 * (v - 27.)**2))
+    fit = quasiharmonic_thermo(results, 300., kpts=(4, 4, 4))
+    assert 27. < fit.volume < 28. and fit.thermal_expansion > 0.
+    half = quasiharmonic_thermo(results, 300., kpts=(4, 4, 4), formula_units=2)
+    assert 2 * half.volume == pytest.approx(fit.volume)
+    assert 2 * half.gibbs_energy == pytest.approx(fit.gibbs_energy)
+    assert half.bulk_modulus == pytest.approx(fit.bulk_modulus)
+    assert half.thermal_expansion == pytest.approx(fit.thermal_expansion)
+    with pytest.raises(ValueError, match="flat index 1"):
+        quasiharmonic_thermo(results, 300., kpts=(4, 4, 4), pressure_gpa=[0., 200.])
+    with pytest.raises(ValueError, match="phonon result 0 at volume"):
+        quasiharmonic_thermo(results, 300., kpts=(4, 0, 4))
+    results[-1].atoms.set_masses([42.])
+    with pytest.raises(ValueError, match="species and masses"):
+        quasiharmonic_thermo(results, 300.)
+    with pytest.raises(ValueError, match="four"):
+        quasiharmonic_thermo(results[:2], 300.)
+    with pytest.raises(ValueError, match="same temperature"):
+        fit_quasiharmonic([1., 2., 3., 4.], [harmonic_thermo([.1], t) for t in (1., 2., 1., 1.)])

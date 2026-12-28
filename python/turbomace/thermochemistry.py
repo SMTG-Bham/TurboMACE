@@ -357,3 +357,133 @@ def crystal_thermo(energies, temperature, *, weights=None, dos=None, potentialen
         w = _weights(weights, len(e))
     return _harmonic(e.ravel(), w / units_per_cell, temperature, energy / units_per_cell,
                      imaginary, cutoff, 0.)
+
+
+@dataclass(frozen=True)
+class QuasiHarmonicResult:
+    """Equilibrium properties from a sequence of fixed-volume spectra.
+
+    Units are K, GPa for input pressure, Angstrom³ for volume, eV for
+    energies, eV/K for entropy and heat capacities, eV/Angstrom³ for the
+    isothermal bulk modulus and inverse K for volumetric expansion. Each
+    property has the broadcast shape of temperature and pressure.
+    """
+
+    temperature: _Value
+    pressure_gpa: _Value
+    volume: _Value
+    bulk_modulus: _Value
+    thermal_expansion: _Value
+    gibbs_energy: _Value
+    helmholtz_energy: _Value
+    internal_energy: _Value
+    enthalpy: _Value
+    entropy: _Value
+    cv: _Value
+    cp: _Value
+
+
+def fit_quasiharmonic(volumes, curves, *, pressure_gpa=0., eos="birchmurnaghan"):
+    """Fit a common volume series across a temperature and pressure grid.
+
+    Parameters
+    ----------
+    volumes : array-like
+        At least four distinct positive cell volumes in Angstrom³. For
+        energies per formula unit, supply volumes per formula unit too.
+    curves : iterable of ThermoResult
+        One harmonic result per volume on the same temperature grid,
+        including static energies. Use the same stable phase, composition,
+        mesh and mode policy for each volume.
+    pressure_gpa : float or array-like
+        External pressure in GPa, positive in compression. Broadcasts
+        against the temperature grid.
+    eos : {"sj", "birchmurnaghan"}
+        As for :func:`turbomace.scans.fit_eos`. The fitted quantity is
+        F(V,T) + PV. A minimum outside the sampled interval raises an
+        error identifying the first failing flat grid index.
+
+    Returns
+    -------
+    QuasiHarmonicResult
+        Equilibrium thermal properties. The entropy slope gives the
+        expansion coefficient analytically at each grid point.
+    """
+    from .scans import _volume_fit, _volume_minimum
+
+    v = _array("volumes", volumes)
+    curves = list(curves)
+    if (v.shape != (len(curves),) or not curves
+            or not all(isinstance(c, ThermoResult) and not isinstance(c, IdealGasResult) for c in curves)):
+        raise ValueError("supply one fixed-volume harmonic result per volume")
+    t = _array("temperature", curves[0].temperature)
+    if any(not np.array_equal(t, c.temperature) for c in curves):
+        raise ValueError("every volume must use the same temperature grid")
+    pressure = _array("pressure_gpa", pressure_gpa)
+    if not pressure.size:
+        raise ValueError("empty pressure grid")
+    temp, p = np.broadcast_arrays(t.copy(), pressure.copy())
+    # Fit F, S, Cv and V itself with the same matrix. Linearity lets a
+    # pressure grid reuse the fit by adding P times the volume coefficients.
+    data = np.stack([[c.helmholtz_energy, c.entropy, c.cv] for c in curves]).reshape(len(v), -1)
+    coeff, centre, scale, power = _volume_fit(v, np.column_stack((data, v)), eos)
+    f, s, cv = coeff[:, :-1].reshape((4, 3, *t.shape)).swapaxes(0, 1)
+    g = f.reshape((4,) + (1,) * (temp.ndim - t.ndim) + t.shape)
+    g = g + coeff[:, -1].reshape((4,) + (1,) * temp.ndim) * (p * units.GPa)
+    z, u, volume, bulk, _ = _volume_minimum(g, centre, scale, power)
+
+    def evaluate(a):
+        return ((a[3] * z + a[2]) * z + a[1]) * z + a[0]
+
+    gibbs, entropy, heat = evaluate(g), evaluate(s), evaluate(cv)
+    helmholtz = gibbs - p * units.GPa * volume
+    ds_dz = (3 * s[3] * z + 2 * s[2]) * z + s[1]
+    # Differentiating the stationarity condition gives B alpha = dS/dV.
+    expansion = -ds_dz * power * u / (volume * scale * bulk)
+    cp = heat + temp * volume * bulk * expansion**2
+    return QuasiHarmonicResult(*map(_value, (temp, p, volume, bulk, expansion, gibbs, helmholtz,
+                                            helmholtz + temp * entropy, gibbs + temp * entropy,
+                                            entropy, heat, cp)))
+
+
+def quasiharmonic_thermo(phonons, temperature, *, kpts=(10, 10, 10), pressure_gpa=0., formula_units=1,
+                         eos="birchmurnaghan", zero_cutoff=1.e-7, method="auto"):
+    """Fit equilibrium properties from complete phonon results at different volumes.
+
+    Parameters
+    ----------
+    phonons : iterable of PhononResult
+        One result per volume of the same crystal with the same species
+        and masses. Each static input-cell energy is included once.
+    temperature : float or array-like
+        Nonnegative temperatures in K.
+    kpts, formula_units, zero_cutoff, method
+        Mesh, extensive units and mode options as for
+        :meth:`turbomace.phonons.PhononResult.thermochemistry`.
+    pressure_gpa, eos
+        Pressure grid and equation of state as for :func:`fit_quasiharmonic`.
+
+    Returns
+    -------
+    QuasiHarmonicResult
+        Equilibrium properties per formula unit or per cell with the default divisor.
+    """
+    results = list(phonons)
+    if len(results) < 4:
+        raise ValueError("at least four phonon results are required")
+    n = number("formula_units", formula_units, integer=True)
+    ref = results[0].atoms
+    for r in results:
+        if (not np.array_equal(r.atoms.numbers, ref.numbers)
+                or not np.array_equal(r.atoms.get_masses(), ref.get_masses())):
+            raise ValueError("quasiharmonic cells must have matching species and masses")
+    volumes = np.array([r.atoms.get_volume() for r in results]) / n
+    curves = []
+    for i, r in enumerate(results):
+        try:
+            curves.append(r.thermochemistry(temperature, kpts=kpts, formula_units=n,
+                                            zero_cutoff=zero_cutoff, method=method))
+        except ValueError as exc:
+            msg = f"phonon result {i} at volume {volumes[i]:.8g} Angstrom³ per formula unit"
+            raise ValueError(f"{msg}: {exc}") from exc
+    return fit_quasiharmonic(volumes, curves, pressure_gpa=pressure_gpa, eos=eos)

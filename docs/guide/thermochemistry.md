@@ -139,6 +139,53 @@ The standalone function accepts three representations.
 These results describe harmonic motion at fixed volume. For anharmonic
 effects see [crystal free energies](crystal-free-energy.md).
 
+## Thermal expansion from a volume series
+
+The quasiharmonic approximation uses a new spectrum at each volume.
+Supply at least four volumes of the same phase. Relax the internal
+coordinates at each imposed volume. For a monatomic cubic solid there
+are no internal coordinates to relax.
+
+```python
+from ase.build import bulk
+from turbomace.scans import equation_of_state
+from turbomace.thermochemistry import quasiharmonic_thermo
+
+reference = bulk("Al", "fcc", a=4.04)
+static = equation_of_state(model, reference, npoints=9, eps=0.08, eos="birchmurnaghan")
+cells = []
+for volume in static.v0 * np.linspace(0.95, 1.10, 9):
+    a = reference.copy()
+    factor = (volume / a.get_volume()) ** (1 / 3)
+    a.set_cell(a.cell * factor, scale_atoms=True)
+    cells.append(a)
+
+spectra = Phonons(model, supercell=(11, 11, 11), delta=0.005, symmetry=True).run(cells)
+series = quasiharmonic_thermo(spectra, temperatures[:, None],
+                             pressure_gpa=[0., 1.], kpts=(8, 8, 8))
+print(series.volume, series.thermal_expansion, series.cp)
+```
+
+Choose the supercell, range of volumes and q-point mesh by convergence
+tests on the quantity of interest. A denser mesh can reveal instabilities
+between previously sampled points. Investigate the affected volumes
+before fitting. A stable fit at one temperature does not guarantee a
+minimum inside the same range at all temperatures and pressures.
+
+The [volume fit](scans.md) uses a common cubic basis in inverse length
+or inverse length squared for all temperatures. An external pressure in
+GPa, positive for compression, adds PV to the sampled Helmholtz energy.
+The isothermal bulk modulus B comes from the curvature at the minimum.
+The volume derivative of entropy divided by B gives the volumetric
+thermal expansion α in K⁻¹. The constant-pressure heat capacity is
+Cv + TVBα². Neither derivative needs a second temperature calculation.
+
+If you already have a series of harmonic results, use
+`fit_quasiharmonic(volumes, curves, pressure_gpa=...)`. Use volumes per
+formula unit with curves per formula unit. The static energy must be
+included exactly once. This model assumes one phase with no explicit
+temperature dependence in its mode frequencies at fixed volume.
+
 ## Check soft and unstable modes
 
 Inspect `vib.get_energies()` before interpreting a free energy. Both

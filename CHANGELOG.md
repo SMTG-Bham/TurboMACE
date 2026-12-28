@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- [Quasiharmonic volume fits](docs/guide/thermochemistry.md#thermal-expansion-from-a-volume-series)
+  share a single volume fit across a temperature and pressure grid and
+  return thermal expansion and both heat capacities.
+
 - [Projected phonon DOS](docs/guide/vibrations.md#project-the-density-of-states)
   shares each eigensolve across atom groups, including on ASE 3.23.
   Total densities use the regular mesh method by default.

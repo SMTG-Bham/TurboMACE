@@ -218,6 +218,12 @@ averaged minimum images use the full band calculation.
 Commensurate results use the requested q-points with equal weights and
 give the vibrational contribution unless a static energy is supplied.
 
+[`quasiharmonic_thermo`](../guide/thermochemistry.md#thermal-expansion-from-a-volume-series)
+uses third-order Birch–Murnaghan and zero external pressure. Its
+`pressure_gpa` parameter takes GPa, positive in compression. The
+isothermal bulk modulus is in eV/Å³ and the expansion coefficient is
+volumetric, in K⁻¹.
+
 ## Variable-cell relaxation
 
 [`ExpCell`, `FrechetCell`, `UnitCell` and `StrainCell`](../guide/relax.md#scale-the-cell-for-supercells)
