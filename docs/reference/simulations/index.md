@@ -3,6 +3,7 @@
 Choose a driver to relax structures, run dynamics or calculate vibrational properties.
 
 - [Relaxation](../modules/relax.rst)
+- [Static scans](../modules/scans.rst)
 - [Nudged elastic bands](../modules/neb.rst)
 - [Molecular dynamics](../modules/md.rst)
 - [Path-integral MD and units](../modules/pimd.rst)

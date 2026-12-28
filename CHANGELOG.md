@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- [Static scans](docs/guide/scans.md) evaluate trajectories, fit equations
+  of state and measure elastic tensors in bounded batches.
+
 - `TurboMACECalculator(model, energy_only=True)` skips derivatives in ASE
   energy scans. Forces and stress remain available on request.
 
