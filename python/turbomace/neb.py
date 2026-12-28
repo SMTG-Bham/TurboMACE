@@ -9,6 +9,7 @@ from weakref import ref
 import numpy as np
 from ase.calculators.calculator import all_changes
 from ase.calculators.singlepoint import SinglePointCalculator
+from ase.constraints import FixAtoms
 from ase.geometry import find_mic
 from ase.mep import NEB as ASENEB
 from ase.optimize.precon import PreconImages
@@ -45,22 +46,31 @@ class _Images:
         # Invalidate first. Even a failed call must not leave a new snapshot with an old force.
         for _, calc in pending:
             calc.results = {}
-        for start in range(0, len(pending), self.batch_size):
-            group = pending[start:start + self.batch_size]
-            data = self.model.compute([image for image, _ in group], forces=True, stress=False)
+        outputs = self.compute([image for image, _ in pending])
+        for (image, calc), (energy, forces) in zip(pending, outputs):
+            calc.store(image, energy, forces)
+
+    def compute(self, images):
+        for start in range(0, len(images), self.batch_size):
+            group = images[start:start + self.batch_size]
+            data = self.model.compute(group, forces=True, stress=False)
             offset = 0
-            for i, (image, calc) in enumerate(group):
+            for i, image in enumerate(group):
                 energy = float(data["energy"][i])
                 forces = data["forces"][offset:offset + len(image)].copy()
                 offset += len(image)
-                calc._snapshot(image)
-                calc._remember_inputs(features_from_atoms(self.model.program, [image]))
-                calc.results = {"energy": energy, "free_energy": energy, "forces": forces}
+                yield energy, forces
 
 
 class _ImageCalculator(TurboMACECalculator):
     _images = None
     _image = None
+
+    def store(self, image, energy, forces):
+        self.results = {}
+        self._snapshot(image)
+        self._remember_inputs(features_from_atoms(self.model.program, [image]))
+        self.results = {"energy": energy, "free_energy": energy, "forces": forces}
 
     def __copy__(self):
         # A detached calculator must not submit or overwrite another band's images.
@@ -214,8 +224,7 @@ class NEB(ASENEB):
         # Older ASE releases assign this array both at construction and during evaluation.
         self._legacy_forces = value
 
-    def _segments(self, cell, pbc):
-        segments = np.diff([a.positions for a in self.images], axis=0)
+    def _mic(self, segments, cell, pbc):
         if not pbc.any():
             return segments
         key = cell.tobytes(), pbc.tobytes()
@@ -227,17 +236,22 @@ class NEB(ASENEB):
             segments[i] = find_mic(segments[i], cell, pbc)[0]
         return segments
 
+    def _segments(self, cell, pbc):
+        return self._mic(np.diff([a.positions for a in self.images], axis=0), cell, pbc)
+
+    def _can_project(self):
+        cell, pbc = self.images[0].cell.array, self.images[0].pbc
+        return self.method == "improvedtangent" and all(
+            isinstance(a.calc, _ImageCalculator) and a.calc._image is not None and a.calc._image() is a
+            and np.array_equal(a.pbc, pbc) and np.array_equal(a.cell.array, cell)
+            for a in self.images)
+
     def get_forces(self):
         """Return coupled forces in ASE's flattened internal image order."""
         self._projected = False
-        if self.method != "improvedtangent" or any(
-                not isinstance(a.calc, _ImageCalculator) or a.calc._image is None or a.calc._image() is not a
-                for a in self.images):
+        if not self._can_project():
             return super().get_forces()
         cell, pbc = self.images[0].cell.array, self.images[0].pbc
-        if any(not np.array_equal(a.pbc, pbc) or not np.array_equal(a.cell.array, cell)
-               for a in self.images[1:]):
-            return super().get_forces()
         energies = np.array([a.get_potential_energy() for a in self.images])
         forces = np.array([a.get_forces() for a in self.images[1:-1]])
         # Match ASE's choice among equal interior energies.
@@ -253,3 +267,101 @@ class NEB(ASENEB):
                           if i != climb or len(projected) == 1]
         self._projected = True
         return projected.reshape(-1, 3)
+
+
+class DyNEB(NEB):
+    """Dynamic NEB with batched trial evaluations and ordered image updates.
+
+    The force tolerance ``fmax`` (eV/Å) must match the ASE optimiser's. With
+    ``scale_fmax`` above zero, the allowed residual away from the peak increases
+    with distance from it (Lindgren, Kastlunger and Peterson, JCTC 15, 5787, 2019).
+    This changes the accuracy requested away from the peak.
+
+    With ``prefetch=True``, evaluate likely moves together before deciding which to
+    accept. A prediction can be wasted or a new image can become active. Each
+    decision sees the latest accepted positions, energies and climbing index.
+    Setting ``prefetch=False`` evaluates only accepted moves, one at a time.
+    """
+
+    def __init__(self, images, model, *, fmax=0.05, scale_fmax=0., prefetch=True, **kwargs):
+        if not np.isfinite(fmax) or fmax <= 0 or not np.isfinite(scale_fmax) or scale_fmax < 0:
+            raise ValueError("DyNEB needs a positive finite fmax and a nonnegative finite scale_fmax")
+        super().__init__(images, model, **kwargs)
+        self.fmax, self.scale_fmax, self.prefetch = float(fmax), float(scale_fmax), bool(prefetch)
+
+    def _limits(self, x, peak):
+        distance = np.linalg.norm(x - x[peak], axis=(1, 2)) if self.scale_fmax else 0.
+        return self.fmax * (1 + self.scale_fmax * distance)
+
+    def get_forces(self):
+        """Mask converged images, retaining the full force at the highest image."""
+        f = super().get_forces().reshape(len(self.images) - 2, -1, 3)
+        top = self.imax - 1
+        limits = self._limits(self.get_positions().reshape(f.shape), top) if self.scale_fmax else self.fmax
+        frozen = np.linalg.norm(f, axis=2).max(axis=1) < limits
+        frozen[top] = False
+        f[frozen] = 0.
+        return f.reshape(-1, 3)
+
+    def _predict(self, x, proposed, projected, top):
+        # Only stage ordinary coordinates and FixAtoms. Arbitrary constraint
+        # callbacks must be called on the real image and only on acceptance.
+        group = self.images[0].calc._images
+        if not self.prefetch or any(
+                a.calc._images is not group or a.calc.model is not group.model for a in self.images):
+            return {}
+        active = np.linalg.norm(projected, axis=2).max(axis=1) >= self._limits(x, top)
+        trials = {}
+        for i in np.flatnonzero(active):
+            trial = self.images[i + 1].copy()
+            trial.set_positions(proposed[i])
+            if not np.array_equal(trial.positions, x[i]) and np.isfinite(trial.positions).all():
+                trials[i] = trial
+        try:
+            with group.lock:
+                outputs = group.compute(list(trials.values()))
+                return {i: (trial.positions, result) for (i, trial), result in zip(trials.items(), outputs)}
+        except (ValueError, RuntimeError, FloatingPointError):
+            # A predicted but unused geometry may be invalid. Retry accepted moves
+            # through the ordinary calculator, which reports any actual error.
+            return {}
+
+    def set_positions(self, positions, adjust_positions=True):
+        """Decide moves from left to right, as in ASE's dynamic relaxation."""
+        inner = self.images[1:-1]
+        proposed = np.asarray(positions).reshape(len(inner), len(inner[0]), 3)
+        if not self._can_project() or any(
+                any(type(c) is not FixAtoms for c in a.constraints) for a in inner):
+            for i, a in enumerate(inner):
+                f = self.get_forces().reshape(proposed.shape)[i]
+                if np.linalg.norm(f, axis=1).max() >= self.fmax:
+                    a.set_positions(proposed[i])
+            return
+
+        # A previous move changes the incoming segment of the next image and
+        # may change the peak anywhere. Its outgoing segment and physical force
+        # are still those at the start of the sweep.
+        cell, pbc = inner[0].cell.array, inner[0].pbc
+        x = self.get_positions().reshape(proposed.shape)
+        energies = np.array([a.get_potential_energy() for a in self.images])
+        forces = np.array([a.get_forces() for a in inner])
+        segments = self._segments(cell, pbc)
+        top = int(energies[1:-1].argsort()[-1])
+        projected = _project(segments, energies, forces, self.k, top if self.climb else None)
+        predictions = self._predict(x, proposed, projected, top)
+        for i, a in enumerate(inner):
+            if np.array_equal(x[i], proposed[i]):
+                continue
+            f = _project(segments[i:i + 2], energies[i:i + 3], forces[i:i + 1], self.k[i:i + 2],
+                         0 if self.climb and i == top else None)
+            distance = np.linalg.norm(x[i] - x[top]) if self.scale_fmax else 0.
+            if np.linalg.norm(f[0], axis=1).max() < self.fmax * (1 + self.scale_fmax * distance):
+                continue
+            a.set_positions(proposed[i])
+            x[i] = a.positions
+            if i in predictions and np.array_equal(predictions[i][0], x[i]):
+                a.calc.store(a, *predictions[i][1])
+            if i + 1 < len(inner):
+                energies[i + 1] = a.get_potential_energy()
+                top = int(energies[1:-1].argsort()[-1])
+                segments[i + 1] = self._mic((x[i + 1] - x[i])[None], cell, pbc)[0]

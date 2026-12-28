@@ -11,6 +11,7 @@ from support.helpers import make_model, sample_structures
 from turbomace import load
 from turbomace.ase import TurboMACECalculator
 from turbomace.export.mace_export import export_model
+from turbomace.neb import DyNEB as TurboDyNEB
 from turbomace.neb import NEB as TurboNEB
 from turbomace.neb import _direct_radius, _project, attach_calculators
 
@@ -298,3 +299,85 @@ def test_vector_band_fallback(model):
             points[2].calc = TurboMACECalculator(model)
         expected = _reference(points, model, method=method, climb=False)
         np.testing.assert_allclose(band.get_forces(), expected.get_forces(), atol=1e-10)
+
+
+@pytest.mark.parametrize("scale,climb", [(0., False), (0., True), (1.25, True)])
+@pytest.mark.parametrize("prefetch", [False, True])
+def test_dynamic_sweep(model, scale, climb, prefetch):
+    """Compare every ordered acceptance and force mask, with fixed atoms and a wrapped step."""
+    from ase.mep import DyNEB
+
+    kw = dict(method="improvedtangent", climb=climb, fmax=.48, scale_fmax=scale)
+    points = _images(8)
+    points[2].positions[2] += points[2].cell[1]
+    control = DyNEB(_reference(points, model).images, **kw)
+    band = TurboDyNEB(points, model, batch_size=3, prefetch=prefetch, **kw)
+    rms = np.random.default_rng(863)
+    for i in range(6):
+        np.testing.assert_allclose(band.get_forces(), control.get_forces(), atol=1e-10, rtol=1e-10)
+        assert band.imax == control.imax
+        x = control.get_positions()
+        proposed = x + rms.normal(0., .05, x.shape)
+        if i % 2:
+            proposed[:len(points[0])] = x[:len(points[0])]
+        control.set_positions(proposed.copy())
+        band.set_positions(proposed.copy())
+        np.testing.assert_allclose(band.get_positions(), control.get_positions(), rtol=0, atol=1e-14)
+
+
+@pytest.mark.parametrize("start,trial,expected", [
+    # The first move wakes the next image, which in turn wakes the third.
+    ([1., 2., 3.], [1.25, 2.25, 3.25], [1.25, 2.25, 3.25]),
+    # Restoring the first spring to its ideal length freezes the second image.
+    ([1.25, 2., 3.], [1., 2.25, 3.25], [1., 2., 3.]),
+    # A bad proposal is immaterial if the actual decision discards it.
+    ([1.25, 2., 3.], [1., 100., 3.25], [1., 2., 3.]),
+])
+def test_dynamic_prediction_misses(model, monkeypatch, start, trial, expected):
+    from ase import Atoms
+
+    calls = []
+
+    def line(batch, **kwargs):
+        x = [a.positions[0, 0] for a in batch]
+        calls.append(x)
+        if 100. in x:
+            raise ValueError("invalid trial")
+        # A transverse force on the first image gets its move started.
+        return {"energy": np.array(x), "forces": np.array([[0., .2 if 0 < q < 2 else 0., 0.] for q in x])}
+
+    monkeypatch.setattr(model, "compute", line)
+    points = [Atoms("H", positions=[[x, 0., 0.]]) for x in [0., *start, 4.]]
+    band = TurboDyNEB(points, model, k=1., fmax=.1)
+    x = band.get_positions()
+    x[:, 0] = trial
+    band.set_positions(x)
+    np.testing.assert_array_equal(band.get_positions()[:, 0], expected)
+    band.get_forces()
+    np.testing.assert_array_equal(band.energies[1:-1], expected)
+    assert calls[0] == [0., *start, 4.]
+    assert calls[1] == (trial[:1] if start[0] == 1. else trial[:2])
+
+
+def test_dynamic_validation(model):
+    for opts in (dict(fmax=np.nan), dict(fmax=0.), dict(scale_fmax=-.1), dict(scale_fmax=np.inf)):
+        with pytest.raises(ValueError, match="fmax"):
+            TurboDyNEB(_images(), model, **opts)
+
+
+def test_dynamic_other_constraints(model):
+    """Positions with more general constraints use ASE's per-image setters only on acceptance."""
+    from ase.constraints import FixCartesian
+    from ase.mep import DyNEB
+
+    kw = dict(method="improvedtangent", climb=True, fmax=.4)
+    points = _images(5)
+    for image in points:
+        image.set_constraint(FixCartesian(0, mask=[True, False, True]))
+    control = DyNEB(_reference(points, model).images, **kw)
+    band = TurboDyNEB(points, model, **kw)
+    proposed = band.get_positions() + .03
+    band.set_positions(proposed.copy())
+    control.set_positions(proposed.copy())
+    np.testing.assert_array_equal(band.get_positions(), control.get_positions())
+    np.testing.assert_allclose(band.get_forces(), control.get_forces(), atol=1e-10)
