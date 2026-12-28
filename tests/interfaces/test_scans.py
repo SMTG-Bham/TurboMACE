@@ -385,3 +385,57 @@ def test_symmetry_tracks_site_labels_and_large_bases():
     tensor = elastic_tensor(model, large, symmetry=True)
     assert model.calls == [(3, False, True)]
     np.testing.assert_allclose(tensor, elastic_tensor(model, large), atol=1.e-11)
+
+
+@pytest.mark.parametrize("surface", ["square", "triangular"])
+def test_grid_equivalence_on_periodic_surfaces(model, surface):
+    from ase.build import add_adsorbate, fcc100, fcc111
+    from turbomace.scans import adsorption_grid, stacking_fault_grid
+
+    build = fcc100 if surface == "square" else fcc111
+    slab = build("C", size=(2, 2, 3), a=4.05, vacuum=6.)
+    slab.set_constraint(FixAtoms(mask=slab.get_tags() == 3))
+    original = slab.copy()
+    guest = slab.copy()
+    add_adsorbate(guest, "H", 2., "hollow" if surface == "square" else "ontop")
+    for fn, a, moving in [(adsorption_grid, guest, -1), (stacking_fault_grid, slab, slab.get_tags() == 1)]:
+        for shape, vectors in [((6, 6), None), ((5, 3), slab.cell.array[:2] / 2)]:
+            options = {"shape": shape, "vectors": vectors, "batch_size": 7}
+            full = fn(model, a, moving, **options)
+            reduced = fn(model, a, moving, symmetry=True, **options)
+            assert full.evaluations == np.prod(shape)
+            assert 1 < reduced.evaluations < full.evaluations
+            np.testing.assert_allclose(reduced.energies, full.energies, atol=3.e-10, rtol=1.e-11)
+            np.testing.assert_allclose(reduced.values, full.values, atol=3.e-10, rtol=1.e-11)
+            np.testing.assert_array_equal(reduced.shifts, full.shifts)
+            if surface == "square" and shape == (6, 6):
+                assert reduced.evaluations == 3
+    assert slab == original
+
+
+def test_rigid_symmetry_rejects_broken_periods_and_distinct_inputs(model):
+    from ase.build import add_adsorbate, fcc100
+    from turbomace.scans import adsorption_grid
+
+    slab = fcc100("C", size=(2, 2, 2), a=4.05, vacuum=6.)
+    add_adsorbate(slab, "H", 1.8, "hollow")
+    base = {"moving": -1, "shape": (4, 4), "symmetry": True}
+    assert adsorption_grid(model, slab, **base).evaluations == 3
+    for reason in ("field", "partial", "rattle", "labels"):
+        a = slab.copy()
+        if reason == "field":
+            a.info["external_field"] = [0., 0., 1.]
+        elif reason == "partial":
+            a.pbc[1] = False
+        elif reason == "rattle":
+            a.rattle(.0001, seed=61)
+        else:
+            a.set_array("label", np.arange(len(a)))
+        potential = Solid(a) if reason == "labels" else model
+        sampled = adsorption_grid(potential, a, **base)
+        assert sampled.evaluations == 16
+    slab.set_constraint(FixAtoms([len(slab) - 1]))
+    with pytest.raises(ValueError, match="constraint"):
+        adsorption_grid(model, slab, **base)
+    with pytest.raises(ValueError, match="symprec"):
+        adsorption_grid(model, slab, symprec=-1.e-6, **base)

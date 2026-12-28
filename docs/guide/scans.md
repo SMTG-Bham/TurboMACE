@@ -104,6 +104,22 @@ vectors to span the desired primitive surface or slip period. An axis with
 one point gives a line scan. A positional constraint that changes the imposed
 displacement raises an error.
 
+Set `symmetry=True` on either grid to evaluate representatives only.
+For example, `adsorption_grid(model, slab, -1, shape=(9, 9), symmetry=True)`
+can exploit both the shorter period of the clean surface and rotations
+about the first moving atom. `grid.evaluations` counts sampled structures.
+The returned energies and Cartesian shifts always have the full grid shape.
+
+The search checks that every site maps onto an equivalent site with the
+same model inputs. A relative translation may preserve the host or the
+moving block. A rotation or reflection must preserve both, along with
+the periodic lattice. A shifted sample must land on the requested grid.
+The default site tolerance is `symprec=1e-8` Å. The search is conservative
+and can miss an operation. It needs both in-plane directions periodic and
+supports `FixAtoms` on the stationary block. A nonzero external field or
+other constraints select the full grid. Check against `symmetry=False`
+when using a custom potential or an approximate crystal symmetry.
+
 - Fault values are relative to zero shift. The divisor uses the **full**
   cell area times the number of slip planes. The default assumes two for
   normal periodicity, one for an open surface. Use `faults=1` for a periodic

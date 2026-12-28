@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- [Adsorption and fault grids](docs/guide/scans.md#surface-energies-and-translations)
+  can share energies across verified surface symmetries and shorter
+  translation periods with `symmetry=True`.
+
 - [Harmonic transition-state rates](docs/guide/thermochemistry.md#from-a-saddle-to-a-hopping-rate)
   use one minimum and one saddle spectrum. They report classical and
   quantised-oscillator estimates in log space and check the unstable mode count.

@@ -160,6 +160,13 @@ An explicit `batch_size` overrides this policy. Set `max_atoms` for an
 independent atom budget. A positive `skin` on frame or stress scans selects
 one structure per call with neighbour reuse. It defaults to zero.
 
+Volume and elastic scans use `reduce_repeats=True` for exactly verified
+repeats on supported local FP64 CPU models. Elastic scans use `h=0.001`
+and 18 ordered probes. `symmetric=True` selects 12 probes with symmetric
+shears. The separate `symmetry=True` option on elastic, adsorption and
+fault scans identifies equivalent probes, with `symprec=1e-8` Å.
+It is off by default. Both surface grids default to 8 × 8 shifts.
+
 ## Adaptive bands
 
 [`AutoNEB`](../guide/neb.md#grow-a-path-with-autoneb) defaults to nine images

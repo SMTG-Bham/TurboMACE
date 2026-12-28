@@ -591,12 +591,14 @@ class EnergyGrid:
 
     The first two dimensions are the grid axes. ``reference`` is the reference
     energy in eV. ``values`` are in eV for adsorption, eV/Angstrom² for faults.
+    ``evaluations`` counts the structures submitted to the model.
     """
 
     energies: np.ndarray
     values: np.ndarray
     shifts: np.ndarray
     reference: float
+    evaluations: int
 
     @property
     def minimum(self):
@@ -604,7 +606,8 @@ class EnergyGrid:
         return np.unravel_index(self.values.argmin(), self.values.shape)
 
 
-def _rigid_grid(model, atoms, moving, shape, axes, vectors, batch_size, max_atoms, reference, faults):
+def _rigid_grid(model, atoms, moving, shape, axes, vectors, batch_size, max_atoms, reference, faults,
+                symmetry, symprec):
     if not isinstance(atoms, Atoms) or not len(atoms):
         raise ValueError("need a nonempty structure")
     ids = np.atleast_1d(np.asarray(moving))
@@ -634,9 +637,19 @@ def _rigid_grid(model, atoms, moving, shape, axes, vectors, batch_size, max_atom
     x = np.arange(shape[0]) / shape[0]
     y = np.arange(shape[1]) / shape[1]
     shifts = x[:, None, None] * plane[0] + y[None, :, None] * plane[1]
+    symprec = number("symprec", symprec)
+    model = resolve_potential(model, "rigid scan", needs=("compute",))
+    selected = shifts.reshape(-1, 3)
+    plan = None
+    if symmetry:
+        from ._grid_symmetry import representatives
+
+        plan = representatives(model, atoms, ids, shape, axes, plane, normal, symprec)
+        if plan is not None:
+            selected = selected[plan[0]]
 
     def frames():
-        for shift in shifts.reshape(-1, 3):
+        for shift in selected:
             a = atoms.copy()
             if a.constraints:
                 target = atoms.positions.copy()
@@ -648,16 +661,15 @@ def _rigid_grid(model, atoms, moving, shape, axes, vectors, batch_size, max_atom
                 a.positions[ids] += shift
             yield a
 
-    samples = _evaluate(resolve_potential(model, "rigid scan", needs=("compute",)), frames(),
-                        batch_size=batch_size, max_atoms=max_atoms)
-    energies = samples.energies.reshape(shape)
+    samples = _evaluate(model, frames(), batch_size=batch_size, max_atoms=max_atoms)
+    energies = (samples.energies if plan is None else samples.energies[plan[1]]).reshape(shape)
     if reference is None:
         reference = float(energies[0, 0])
-    return EnergyGrid(energies, (energies - reference) / scale, shifts, reference)
+    return EnergyGrid(energies, (energies - reference) / scale, shifts, reference, len(selected))
 
 
 def adsorption_grid(model, atoms, moving, *, shape=(8, 8), vectors=None, axes=(0, 1),
-                    reference=None, batch_size=None, max_atoms=None):
+                    reference=None, batch_size=None, max_atoms=None, symmetry=False, symprec=1.e-8):
     """Translate an adsorbate rigidly across a surface at fixed height.
 
     Parameters
@@ -680,17 +692,24 @@ def adsorption_grid(model, atoms, moving, *, shape=(8, 8), vectors=None, axes=(0
         the grid is relative to the first site, with no binding-energy claim.
     batch_size, max_atoms : int or None
         Per-call limits as in :func:`evaluate_frames`.
+    symmetry : bool
+        Share energies across verified in-plane symmetries and translations
+        of either block. Requires a potential invariant to those operations.
+        Default false.
+    symprec : float
+        Site matching tolerance in Angstrom.
 
     Returns
     -------
     EnergyGrid
         Absolute and relative energies in eV.
     """
-    return _rigid_grid(model, atoms, moving, shape, axes, vectors, batch_size, max_atoms, reference, None)
+    return _rigid_grid(model, atoms, moving, shape, axes, vectors, batch_size, max_atoms, reference, None,
+                       symmetry, symprec)
 
 
 def stacking_fault_grid(model, atoms, moving, *, shape=(8, 8), vectors=None, axes=(0, 1),
-                        faults="auto", batch_size=None, max_atoms=None):
+                        faults="auto", batch_size=None, max_atoms=None, symmetry=False, symprec=1.e-8):
     """Measure unrelaxed stacking-fault energy per fault area.
 
     Parameters
@@ -709,6 +728,9 @@ def stacking_fault_grid(model, atoms, moving, *, shape=(8, 8), vectors=None, axe
         remaining cell axis, one otherwise. Specify one for a vacuum gap.
     batch_size, max_atoms : int or None
         Per-call limits as in :func:`evaluate_frames`.
+    symmetry, symprec : optional
+        As in :func:`adsorption_grid`. A translated block can have a
+        shorter period than the full cell.
 
     Returns
     -------
@@ -717,4 +739,5 @@ def stacking_fault_grid(model, atoms, moving, *, shape=(8, 8), vectors=None, axe
     """
     if faults is None:
         raise ValueError("faults must be a positive integer or 'auto'")
-    return _rigid_grid(model, atoms, moving, shape, axes, vectors, batch_size, max_atoms, None, faults)
+    return _rigid_grid(model, atoms, moving, shape, axes, vectors, batch_size, max_atoms, None, faults,
+                       symmetry, symprec)
