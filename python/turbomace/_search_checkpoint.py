@@ -12,36 +12,57 @@ from ase.io.jsonio import decode, encode
 from ._displacement_store import _atomic_write, _json, geometry_key, model_identity
 
 
-def snapshot(atoms):
-    """Encode only geometry and physical results. Keep arbitrary calculators out of the file."""
-    if not isinstance(atoms.calc, SinglePointCalculator):
-        raise TypeError("checkpoint needs an unmodified single-point snapshot")
+def geometry(atoms):
+    """Save a geometry before its first evaluation at a new position."""
     data = encode(atoms)
     key = geometry_key(atoms)
     if geometry_key(decode(data, always_array=False)) != key:
         raise ValueError("structure metadata cannot round-trip through ASE JSON")
-    return {"atoms": data, "geometry": key, "energy": atoms.get_potential_energy(apply_constraint=False),
+    return {"atoms": data, "geometry": key}
+
+
+def restore_geometry(record):
+    atoms = decode(record["atoms"], always_array=False)
+    if (not isinstance(atoms, Atoms) or geometry_key(atoms) != record["geometry"]
+            or not np.isfinite(atoms.positions).all()):
+        raise ValueError("checkpoint geometry does not match its saved inputs")
+    return atoms
+
+
+def snapshot(atoms):
+    """Encode only geometry and physical results. Keep arbitrary calculators out of the file."""
+    if not isinstance(atoms.calc, SinglePointCalculator):
+        raise TypeError("checkpoint needs an unmodified single-point snapshot")
+    return {**geometry(atoms), "energy": atoms.get_potential_energy(apply_constraint=False),
             "forces": atoms.get_forces(apply_constraint=False)}
 
 
 def restore(record):
-    atoms = decode(record["atoms"], always_array=False)
-    if not isinstance(atoms, Atoms) or geometry_key(atoms) != record["geometry"]:
-        raise ValueError("checkpoint geometry does not match its saved inputs")
+    atoms = restore_geometry(record)
     energy = float(record["energy"])
     forces = np.asarray(record["forces"], dtype=float)
-    if (not np.isfinite(energy) or forces.shape != atoms.positions.shape
-            or not np.isfinite(forces).all() or not np.isfinite(atoms.positions).all()):
+    if not np.isfinite(energy) or forces.shape != atoms.positions.shape or not np.isfinite(forces).all():
         raise ValueError("invalid geometry or forces in checkpoint")
     atoms.calc = SinglePointCalculator(atoms, energy=energy, forces=forces)
     return atoms
 
 
+def writer(path, model, settings):
+    """Fingerprint the fixed model once per run, regardless of the save interval."""
+    header = {"version": 1, "model": model_identity(model), "settings": _json(settings)}
+    target = Path(path)
+
+    def save(state):
+        data = encode({**header, "state": state})
+        payload = gzip.compress(data.encode(), compresslevel=1, mtime=0)
+        _atomic_write(target, lambda f: f.write(payload))
+
+    return save
+
+
 def write(path, model, settings, state):
     """Complete the record before replacing the previous checkpoint."""
-    data = encode({"version": 1, "model": model_identity(model), "settings": _json(settings), "state": state})
-    payload = gzip.compress(data.encode(), compresslevel=1, mtime=0)
-    _atomic_write(Path(path), lambda f: f.write(payload))
+    writer(path, model, settings)(state)
 
 
 def read(path, model, settings):
