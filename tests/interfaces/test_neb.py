@@ -525,6 +525,18 @@ def test_vector_band_fallback(model):
             points[2].calc = TurboMACECalculator(model)
         expected = _reference(points, model, method=method, climb=False)
         np.testing.assert_allclose(band.get_forces(), expected.get_forces(), atol=1e-10)
+        if method == "aseneb" and isinstance(getattr(NEB, "real_forces", None), property):
+            # ASE 3.30 can lack endpoint forces in the band, even for cached calculators.
+            raw = [a.get_forces(apply_constraint=False) for a in expected.images]
+        else:
+            raw = expected.real_forces
+        np.testing.assert_allclose(band.real_forces, raw, atol=1e-10)
+        saved = list(band.iterimages())
+        assert len(saved) == len(points)
+        for a, b in zip(saved, expected.iterimages()):
+            np.testing.assert_allclose(a.positions, b.positions, atol=1e-12)
+            np.testing.assert_allclose(a.get_forces(apply_constraint=False),
+                                       b.get_forces(apply_constraint=False), atol=1e-10)
 
 
 def test_legacy_force_storage(model, monkeypatch):

@@ -309,12 +309,15 @@ class NEB(ASENEB):
 
     @property
     def real_forces(self):
-        """Unconstrained physical forces for ASE clients using the older band API."""
-        if getattr(self, "_projected", False):
-            return np.array([a.get_forces(apply_constraint=False) for a in self.images])
-        if isinstance(getattr(ASENEB, "real_forces", None), property):
-            return super().real_forces
-        return self._legacy_forces
+        """Unconstrained physical forces for ASE clients of the band."""
+        if not getattr(self, "_projected", False):
+            if not isinstance(getattr(ASENEB, "real_forces", None), property):
+                return self._legacy_forces
+            if self.method != "aseneb":
+                return super().real_forces
+        # ASE's aseneb method can omit the endpoint entries from its band
+        # results. Their physical forces are available on the image calculators.
+        return np.array([a.get_forces(apply_constraint=False) for a in self.images])
 
     @real_forces.setter
     def real_forces(self, value):
