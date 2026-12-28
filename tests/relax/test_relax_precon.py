@@ -189,6 +189,37 @@ def test_metric_matches_definition_and_solves(solver):
     assert torch.allclose(z, u, atol=1e-8)
 
 
+def _device_model(monkeypatch, atoms, batch_atoms):
+    """Let ``solver="auto"`` choose as it does with a device model, with these limits for a solve on the host."""
+    from turbomace.relax import precon
+
+    monkeypatch.setattr(precon, "_DIRECT_ATOMS", atoms)
+    monkeypatch.setattr(precon, "_DIRECT_BATCH_ATOMS", batch_atoms)
+    monkeypatch.setattr(Exp, "_uses_cg", lambda self, device: self.solver != "direct")
+
+
+@pytest.mark.parametrize("solver, sizes, host", [
+    ("auto", (31,), True), ("auto", (31, 31), True), ("auto", (31, 31, 31), False), ("auto", (47,), False),
+    ("auto", (31, 47), False), ("cg", (31,), False), ("direct", (47, 47, 47), True),
+])
+def test_auto_solves_small_batches_on_the_host(monkeypatch, solver, sizes, host):
+    """At most 40 atoms per structure and 80 in the batch here."""
+    _device_model(monkeypatch, 40, 80)
+    atoms = [vacancy() if n == 31 else vacancy((3, 2, 2), rattle=0.1, seed=4) for n in sizes]
+    assert tuple(map(len, atoms)) == sizes
+    ctx, lay = ctx_of(atoms)
+    pre = Exp(solver=solver, mu=1.0, tol=1e-12)
+    st = pre.new_state(ctx.n_atoms, len(atoms), ctx.positions)
+    pre._build(st, ctx)
+    used = []
+    for name in ("_cg", "_direct"):
+        solve = getattr(Exp, name)
+        monkeypatch.setattr(Exp, name, lambda *args, name=name, solve=solve: used.append(name) or solve(*args))
+    u = torch.randn(ctx.n_atoms, 3, generator=torch.Generator().manual_seed(0))
+    torch.testing.assert_close(pre.solve(st, lay, ctx, pre.apply(st, lay, ctx, u)), u, rtol=0, atol=1e-8)
+    assert used == ["_direct" if host else "_cg"]
+
+
 def test_cg_cap_warns():
     """A CG solve stopped by max_iter above tol warns (the preconditioner is then approximate); one that converges
     does not."""
@@ -407,6 +438,26 @@ def test_batch_and_refill_invariance(opt, variable):
             assert abs(x.energy - y.energy) < 1e-10
             assert np.abs(x.atoms.positions - y.atoms.positions).max() < 1e-7
             assert np.abs(x.atoms.cell.array - y.atoms.cell.array).max() < 1e-7
+
+
+def test_refills_that_change_the_solver_keep_the_result(monkeypatch):
+    """The first two structures are solved on the host. The larger third one, refilled later, needs CG."""
+    _device_model(monkeypatch, 40, 70)
+    structs = [vacancy((2, 2, 2), rattle=0.04, seed=1), vacancy((2, 2, 2), a=5.4, rattle=0.05, seed=3),
+               vacancy((3, 2, 2), rattle=0.06, seed=2)]
+    options = dict(optimizer=PreconLBFGS(), cell=ExpCell(), fmax=1e-4, steps=500)
+    alone = [Relaxation._run_with_options([a], LJModel(), **options)[0] for a in structs]
+    used = []
+    for name in ("_cg", "_direct"):
+        solve = getattr(Exp, name)
+        monkeypatch.setattr(Exp, name, lambda *args, name=name, solve=solve: used.append(name) or solve(*args))
+    together = Relaxation._run_with_options(structs, LJModel(), max_systems=2, refill="eager", **options)
+    assert used[0] == "_direct" and "_cg" in used
+    for want, got in zip(alone, together):
+        assert want.converged and got.converged and got.steps == want.steps
+        assert abs(got.energy - want.energy) < 1e-10
+        assert np.abs(got.atoms.positions - want.atoms.positions).max() < 1e-7
+        assert np.abs(got.atoms.cell.array - want.atoms.cell.array).max() < 1e-7
 
 
 @pytest.mark.parametrize("cell", [ExpCell(hydrostatic_strain=True), ExpCell(constant_volume=True),
