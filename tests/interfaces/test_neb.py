@@ -389,6 +389,25 @@ def test_vector_band_trajectory(model, tmp_path):
     assert not np.array_equal(points[2].get_forces(), original)
 
 
+def test_fixed_snapshot(model, monkeypatch):
+    """Keep the geometry buffer but take an independent copy of the current constraint."""
+    monkeypatch.setenv("TM_ASE_SNAPSHOT", "1")
+    points = _images(4)
+    band = TurboNEB(points, model)
+    band.get_forces()
+    a = points[1]
+    saved = a.calc.atoms
+    a.set_constraint(FixAtoms(indices=[0, 5]))
+    a.positions[2, 0] += .04
+    band.get_forces()
+    assert saved is a.calc.atoms
+    np.testing.assert_array_equal(saved.positions, a.positions)
+    np.testing.assert_array_equal(saved.constraints[0].index, [0, 5])
+    a.constraints[0].index[1] = 4
+    np.testing.assert_array_equal(saved.constraints[0].index, [0, 5])
+    np.testing.assert_allclose(band.get_forces(), _reference(points, model, climb=False).get_forces(), atol=1e-10)
+
+
 def test_joint_physical_read(model, monkeypatch):
     """One state check per image. Keep the saved force through constraint edits."""
     from ase.constraints import Hookean

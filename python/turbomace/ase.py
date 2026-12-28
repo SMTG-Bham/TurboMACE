@@ -31,12 +31,17 @@ def _refresh_atoms(target, atoms) -> bool:
     """Make ``target`` (an earlier ``Atoms.copy()``) equal to ``atoms.copy()`` in place; ``False`` if it cannot be.
 
     ``Atoms.copy`` builds a new object on every call (about 50 us at any size, mostly the constructor), which is 5% of
-    a 135-atom GPU step. Structures of one layout (same arrays, shapes and types, no constraints) only need their
-    values copied. Everything ``Atoms.copy`` carries is written: every array, the cell, the periodic flags, the cell
-    displacement and a shallow copy of ``info``."""
-    if (type(target) is not type(atoms) or atoms.constraints or target.constraints
-            or target.arrays.keys() != atoms.arrays.keys()):
+    a 135-atom GPU step. Structures of one layout (same arrays, shapes and types, no constraints or fixed
+    atoms) only need their values copied. Also refresh the cell, periodic flags, cell displacement, info
+    and any fixed-atom constraints. Keep the general path for other constraint callbacks."""
+    if type(target) is not type(atoms) or target.arrays.keys() != atoms.arrays.keys():
         return False
+    if atoms.constraints or target.constraints:
+        from ase.constraints import FixAtoms
+
+        if (len(atoms.constraints) != len(target.constraints)
+                or any(type(c) is not FixAtoms for a in (atoms, target) for c in a.constraints)):
+            return False
     for name, a in atoms.arrays.items():
         t = target.arrays[name]
         if t.shape != a.shape or t.dtype != a.dtype:
@@ -47,6 +52,8 @@ def _refresh_atoms(target, atoms) -> bool:
     target.pbc = atoms.pbc
     target.set_celldisp(atoms.get_celldisp())
     target.info = dict(atoms.info)
+    if atoms.constraints:
+        target.set_constraint(copy.deepcopy(atoms.constraints))
     return True
 
 
