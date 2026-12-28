@@ -596,6 +596,9 @@ class TurboMACECalculator(Calculator):
             r = compute_with_response(self.model, [self.atoms], True, forces=False, stress=False)
             self.results["becs"] = r["becs"]
             self.results["polarizability"] = r["polarizability"]
+        self._remember_inputs(features)
+
+    def _remember_inputs(self, features):
         # ASE's atom comparison omits atoms.info, whose values can also be
         # mutated in place. Keep independent copies of the effective inputs.
         self._feature_state = {k: v.copy() for k, v in features.items()}
