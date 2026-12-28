@@ -415,14 +415,18 @@ def test_projection_extrema_and_flat_segments():
         images.append(a)
     for climb in [False, True]:
         band = NEB(images, k=k.tolist(), method="improvedtangent", climb=climb)
-        actual = _project(np.diff(pos, axis=0), energy, forces[1:-1], k, 6 if climb else None)
+        actual, (lengths, tangent) = _project(np.diff(pos, axis=0), energy, forces[1:-1], k, 6 if climb else None)
+        np.testing.assert_allclose(lengths, [np.linalg.norm(b - a) for a, b in zip(pos, pos[1:])])
+        np.testing.assert_array_equal(tangent[2], 0.)
+        np.testing.assert_allclose(np.linalg.norm(np.delete(tangent, 2, axis=0), axis=(1, 2)), 1.)
         np.testing.assert_array_equal(actual[2], forces[3])
         usual = band.get_forces().reshape(actual.shape)
         # Older ASE releases do not guard a zero tangent.
         keep = np.arange(len(actual)) != 2
         np.testing.assert_allclose(actual[keep], usual[keep], atol=2e-14)
-        back = _project(-np.diff(pos, axis=0)[::-1], energy[::-1], forces[-2:0:-1], k[::-1],
-                        1 if climb else None)
+        back, (_, reversed_tangent) = _project(-np.diff(pos, axis=0)[::-1], energy[::-1],
+                                               forces[-2:0:-1], k[::-1], 1 if climb else None)
+        np.testing.assert_allclose(reversed_tangent[::-1], -tangent, atol=2e-14)
         np.testing.assert_allclose(back[::-1], actual, atol=2e-14)
 
 
