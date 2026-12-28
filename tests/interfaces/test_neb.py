@@ -1123,7 +1123,6 @@ def test_adaptive_restart_and_full_residual(model):
 
 def test_adaptive_periodic_and_external_solver(model):
     from ase.optimize import FIRE
-
     from turbomace.neb import AutoNEB, _gap
 
     a, b = _adaptive_pair()
@@ -1185,3 +1184,34 @@ def test_adaptive_validation(model):
     b.cell[0, 0] += .1
     with pytest.raises(ValueError, match="cell"):
         driver.run([a, b])
+
+
+def test_adaptive_disk_restart_reproduces_insertions_and_final_path(model, tmp_path):
+    from turbomace.neb import AutoNEB
+
+    driver = AutoNEB(model, n_simul=2, n_max=7)
+    saved = tmp_path / "window.json.gz"
+    original = _adaptive_pair()
+
+    def checkpoint(stage, images):
+        if stage.size == 5:
+            driver.save_checkpoint(saved, stage, images)
+
+    complete = driver.run(original, steps=2, fmax=1.e-9, callback=checkpoint)
+    restart = AutoNEB(model, n_simul=2, n_max=7)
+    stage, images = restart.load_checkpoint(saved)
+    assert stage == complete.stages[1]
+    assert type(stage.springs) is tuple
+    assert len(images) == 5
+    for a in images:
+        np.testing.assert_array_equal(a.info["total_spin"], original[0].info["total_spin"])
+    assert images[0].get_potential_energy() == complete.energies[0]
+    continued = restart.run(images, steps=2, fmax=1.e-9, resume=stage)
+    np.testing.assert_array_equal(continued.energies, complete.energies)
+    np.testing.assert_array_equal([a.positions for a in continued.images], [a.positions for a in complete.images])
+    assert complete.stages[2:] == continued.stages
+    with pytest.raises(ValueError, match="same model"):
+        AutoNEB(model, n_simul=2, n_max=7, k=.2).load_checkpoint(saved)
+    with pytest.raises(ValueError, match="matching"):
+        restart.save_checkpoint(saved, stage, images[:-1])
+    assert restart.load_checkpoint(saved)[0] == stage

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import copy
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from numbers import Real
 from threading import RLock
 from weakref import ref
@@ -912,6 +912,55 @@ class AutoNEB:
             solver.run(fmax=target, steps=steps)
             return solver.nsteps, float(np.linalg.norm(band.get_forces(), axis=1).max())
 
+    def _checkpoint_settings(self):
+        settings = {name: getattr(self, name) for name in ("n_max", "n_simul", "k", "climb", "ratio",
+                                                           "interpolate", "mic", "batch_size", "skin")}
+        settings["search"] = "AutoNEB"
+        settings["optimizer"] = f"{self.optimizer.__module__}.{self.optimizer.__qualname__}"
+        settings["options"] = {k: v for k, v in self.kwargs.items() if k not in ("logfile", "trajectory")}
+        return settings
+
+    def _restart_springs(self, resume, size):
+        if (not isinstance(resume, BandStage) or resume.size != size
+                or not min(self.n_max, self.n_simul + 2) <= size <= self.n_max
+                or len(resume.springs) != size - 1 or resume.final != (size == self.n_max)):
+            raise ValueError("resume needs a matching BandStage and path")
+        return [number("restart spring", k) for k in resume.springs]
+
+    def save_checkpoint(self, path, stage, images):
+        """Atomically save a completed stage and its ordered images.
+
+        Parameters
+        ----------
+        path : path-like
+            Destination in an existing directory, in gzip-compressed ASE JSON.
+        stage, images
+            A matching pair from the callback to :meth:`run`. Use the same
+            model and settings throughout, including on restart.
+        """
+        from ._search_checkpoint import snapshot, write
+
+        self._restart_springs(stage, len(images))
+        _check_path(images, self.model)
+        state = {"stage": asdict(stage), "images": [snapshot(a) for a in images]}
+        write(path, self.model, self._checkpoint_settings(), state)
+
+    def load_checkpoint(self, path):
+        """Load a trusted checkpoint as ``(stage, images)`` for ``run(images, resume=stage)``.
+
+        Checks the model and driver settings. Physical results in the file
+        are available for inspection. The first solve recomputes them.
+        """
+        from ._search_checkpoint import read, restore
+
+        state = read(path, self.model, self._checkpoint_settings())
+        record = state["stage"]
+        stage = BandStage(**{**record, "springs": tuple(record["springs"])})
+        images = [restore(record) for record in state["images"]]
+        self._restart_springs(stage, len(images))
+        _check_path(images, self.model)
+        return stage, images
+
     def run(self, images, *, fmax=0.05, steps=200, insertion_fmax=None, callback=None, resume=None):
         """Run or resume from an ordered sequence of images, including both endpoints.
 
@@ -951,10 +1000,7 @@ class AutoNEB:
         path = [_copy_image(a) for a in images]
         initial = min(self.n_max, self.n_simul + 2)
         if resume is not None:
-            if (not isinstance(resume, BandStage) or resume.size != len(path) or resume.size < initial
-                    or len(resume.springs) != len(path) - 1 or resume.final != (len(path) == self.n_max)):
-                raise ValueError("resume needs a matching BandStage and path")
-            springs = [number("restart spring", k) for k in resume.springs]
+            springs = self._restart_springs(resume, len(path))
         else:
             springs = [self.k] * (max(initial, len(path)) - 1)
         if len(path) == 2:

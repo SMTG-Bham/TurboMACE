@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- [AutoNEB checkpoints](docs/guide/neb.md#continue-after-a-completed-window)
+  save a band's ordered images, constraints and spring constants together.
+  Restarts validate the model and settings before continuing.
+
 - [Hopping checkpoints](docs/guide/hopping.md#continue-in-a-new-process)
   persist each walker's random stream position, minima and last quench
   forces, checking model and driver settings before reuse.

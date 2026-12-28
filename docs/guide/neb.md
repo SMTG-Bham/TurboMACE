@@ -120,12 +120,28 @@ continued = driver.run(latest["images"], resume=latest["stage"],
                        fmax=0.005, steps=250)
 ```
 
-To restart in another process, save `dataclasses.asdict(stage)` as JSON and
-the matching images in a trajectory. Reconstruct `BandStage(**record)`.
-Use the same search settings and retain every model input in the saved
-structures. The driver checks the image count, recomputes physical results
-and restores the spring constants. A checkpoint from the final solve starts
-a fresh full-band solve. Counts in the returned result cover the current run.
+To continue in another process, write the matching stage and snapshots
+together. Checkpointing is optional. This example keeps the last completed
+window before climbing.
+
+```python
+def save_window(stage, images):
+    if not stage.final:
+        driver.save_checkpoint("window.json.gz", stage, images)
+
+driver.run([start, end], fmax=0.005, steps=250, callback=save_window)
+# Recreate the model and driver with the same settings before loading.
+stage, images = driver.load_checkpoint("window.json.gz")
+continued = driver.run(images, resume=stage, fmax=0.005, steps=250)
+```
+
+The driver checks the model, search settings and image count. It saves
+the spring constants and requires each structure, including its model
+inputs, to survive a round trip through ASE JSON. A completed write
+atomically replaces the old file. Only load trusted files. Keep the
+same run-time tolerances on restart. The driver recomputes physical
+results before advancing. A final-stage checkpoint starts a fresh
+full-band solve. Counts in the returned result cover the current run.
 
 The insertion rule follows the geometric and energy criteria of
 [Kolsbjerg, Groves and Hammer (2016)](https://doi.org/10.1063/1.4961868).
