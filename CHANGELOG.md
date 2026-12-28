@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- [AutoNEB](docs/guide/neb.md#grow-a-path-with-autoneb) grows a path in memory,
+  reuses unchanged image results and tests convergence on the final full band.
+  A callback can save the path and spring constants between windows.
+
 - [Static scans](docs/guide/scans.md) evaluate trajectories, fit equations
   of state, measure elastic tensors and scan surface energies, adsorption
   sites and stacking faults in bounded batches.

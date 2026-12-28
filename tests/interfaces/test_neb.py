@@ -1042,3 +1042,146 @@ def test_band_backend(device, precision):
         band.set_positions(trial.copy())
         reference.set_positions(trial.copy())
         np.testing.assert_array_equal(band.get_positions(), reference.get_positions())
+
+
+def _adaptive_pair():
+    first, last = _images(2)
+    last.info = copy.deepcopy(first.info)
+    return first, last
+
+
+def test_adaptive_cache_and_order(model, monkeypatch):
+    from turbomace.neb import AutoNEB
+
+    first, last = _adaptive_pair()
+    saved = [a.copy() for a in (first, last)]
+    actual = []
+    submit = model.compute
+
+    def track(batch, **kw):
+        actual.append([a.positions.copy() for a in batch])
+        return submit(batch, **kw)
+
+    monkeypatch.setattr(model, "compute", track)
+    stages = []
+    result = AutoNEB(model, batch_size=2, n_max=9, n_simul=3, space_energy_ratio=0.).run(
+        [first, last], steps=0, fmax=1.e-12, callback=lambda s, path: stages.append((s, path)))
+    assert not result.converged
+    assert [s.size for s, _ in stages] == [5, 6, 7, 8, 9]
+    assert all(s.last - s.first == 2 for s, _ in stages[:-1])
+    assert result.stages[-1].final and result.stages[-1].last == 7
+    assert result.calls == len(actual) == 7
+    # Every old physical frame is still valid. Each new image costs one evaluation.
+    assert result.evaluations == sum(map(len, actual)) == 9
+    assert [len(group) for group in actual] == [2, 2, 1, 1, 1, 1, 1]
+    for start, end in zip(saved, (first, last)):
+        assert start == end and end.calc is None
+    np.testing.assert_allclose([a.positions for a in result.images],
+                               np.linspace(first.positions, last.positions, 9), atol=1.e-11)
+    assert result.stages[-1].springs == (0.1,) * 8
+    assert stages[1][0].springs.count(.2) == 2
+    final = _reference(result.images, model)
+    force = final.get_forces()
+    assert result.stages[-1].fmax == pytest.approx(np.linalg.norm(force, axis=1).max())
+    np.testing.assert_allclose(result.energies, final.energies, rtol=0, atol=1.e-11)
+    assert result.barrier == pytest.approx(final.emax - final.energies[0])
+    assert result.reverse_barrier == pytest.approx(final.emax - final.energies[-1])
+    assert result.peak == final.imax
+    assert stages[-1][1][0] is not result.images[0]
+
+
+def test_adaptive_restart_and_full_residual(model):
+    from turbomace.neb import AutoNEB
+
+    driver = AutoNEB(model, n_simul=2, n_max=8, optimizer_kwargs={"maxstep": .01})
+    saved = []
+
+    def save(stage, images):
+        saved.append((stage, images))
+        if len(images) == 6:
+            # A callback must not alias the ongoing run, even in mutable metadata.
+            images[1].positions[:] = -2.
+            images[0].info["total_spin"][0] = 7.
+
+    path = _adaptive_pair()
+    result = driver.run(path, steps=2, fmax=1.e-9, callback=save)
+    stage, images = saved[1]
+    assert not result.converged
+    assert len(images) == 5 and stage.springs.count(.2) == 2
+    # Do not assume that an external single-point cache came from this model.
+    images[0].calc.results["energy"] += 1.e3
+    resumed = driver.run(images, resume=stage, steps=2, fmax=1.e-9)
+    assert resumed.stages == result.stages[2:]
+    np.testing.assert_array_equal(resumed.energies, result.energies)
+    np.testing.assert_array_equal([a.positions for a in resumed.images], [a.positions for a in result.images])
+    with pytest.raises(ValueError, match="resume"):
+        driver.run(path, resume=stage)
+    again = driver.run(result.images, resume=result.stages[-1], steps=0)
+    assert len(again.stages) == 1 and again.stages[0].final
+    np.testing.assert_allclose(again.energies, result.energies, atol=1.e-11)
+
+
+def test_adaptive_periodic_and_external_solver(model):
+    from ase.optimize import FIRE
+
+    from turbomace.neb import AutoNEB, _gap
+
+    a, b = _adaptive_pair()
+    b.positions[2] += a.cell[0]
+    band = AutoNEB(model, optimizer=FIRE, n_max=3, n_simul=4, climb=False).run([a, b], steps=0)
+    np.testing.assert_allclose(band.images[1].positions[2],
+                               (a.positions[2] + b.positions[2] - a.cell[0]) / 2, atol=1.e-11)
+    assert len(band.stages) == 1 and band.evaluations == 3
+    dist, energy = np.array([1., 2., 1.]), np.array([0., 1., .9, .85])
+    assert _gap(dist, energy, 0.) == 1
+    assert _gap(dist, energy, 2.) == 0
+    assert _gap(dist, np.ones(4), 2.) == 1
+    # Start from a partly sampled path with more knots than the first window.
+    points = list(AutoNEB(model, n_max=5, n_simul=3).run([a, b], steps=0).images)
+    partial = AutoNEB(model, n_max=6, n_simul=1, skin=.2).run(points, steps=0)
+    assert partial.evaluations == 6
+
+
+@pytest.mark.parametrize("sign", [-1., 1.])
+def test_adaptive_half_cell_direction(model, sign):
+    from turbomace.neb import AutoNEB
+
+    a = sample_structures()[0]
+    a.set_cell(np.diag([6., 7., 9.]))
+    b = a.copy()
+    b.positions[2, 0] += sign * 3.
+    d = AutoNEB(model, n_max=5, n_simul=3)
+    path = d.run([a, b], steps=0).images
+    np.testing.assert_allclose(np.diff([image.positions[2, 0] for image in path]), sign * .75, atol=1.e-13)
+    b.positions[2, 0] += sign * 1.e-5
+    path = d.run([a, b], steps=0).images
+    np.testing.assert_allclose([image.positions[2, 0] - a.positions[2, 0] for image in path[1:-1]],
+                               -sign * np.arange(1, 4) * (3. - 1.e-5) / 4, atol=1.e-13)
+
+
+def test_adaptive_validation(model):
+    from turbomace.neb import AutoNEB
+
+    for kwargs in ({"n_max": 2}, {"n_simul": 0}, {"k": -1}, {"space_energy_ratio": np.nan},
+                   {"interpolate": "bad"}, {"batch_size": True}):
+        with pytest.raises(ValueError):
+            AutoNEB(model, **kwargs)
+    driver = AutoNEB(model)
+    with pytest.raises(ValueError, match="inputs"):
+        driver.run(_images(2))
+    a, b = _adaptive_pair()
+    with pytest.raises(ValueError, match="length"):
+        driver.run([a, a.copy()])
+    with pytest.raises(ValueError, match="n_max"):
+        driver.run([a])
+    with pytest.raises(ValueError, match="steps"):
+        driver.run([a, b], steps=-1)
+    b.positions[0] += .1
+    with pytest.raises(ValueError, match="constrained"):
+        driver.run([a, b])
+    b.set_constraint()
+    with pytest.raises(ValueError, match="constraints"):
+        driver.run([a, b])
+    b.cell[0, 0] += .1
+    with pytest.raises(ValueError, match="cell"):
+        driver.run([a, b])

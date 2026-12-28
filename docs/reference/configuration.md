@@ -160,6 +160,15 @@ An explicit `batch_size` overrides this policy. Set `max_atoms` for an
 independent atom budget. A positive `skin` on frame or stress scans selects
 one structure per call with neighbour reuse. It defaults to zero.
 
+## Adaptive bands
+
+[`AutoNEB`](../guide/neb.md#grow-a-path-with-autoneb) defaults to nine images
+including the endpoints, three moving images per insertion window, linear
+minimum-image interpolation, `space_energy_ratio=0.5`, final spring stiffness
+0.1 eV/Å² and a climbing image. By default Anderson gets 200 steps per stage
+with a final tolerance of 0.05 eV/Å. The default insertion tolerance is
+twice that value.
+
 ## Variable-cell relaxation
 
 [`ExpCell`, `FrechetCell`, `UnitCell` and `StrainCell`](../guide/relax.md#scale-the-cell-for-supercells)
