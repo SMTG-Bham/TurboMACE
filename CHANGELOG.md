@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- [Minima hopping](docs/guide/hopping.md#minima-hopping) groups NVE escapes
+  and quenches. It tracks distinct minima and adjusts the launch temperature
+  and energy window for each walker.
+
 - [Basin hopping](docs/guide/hopping.md) batches local relaxations across
   independent walkers. Keep each best structure and resume individual walks
   with their own random streams and optional adaptive displacements.

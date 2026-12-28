@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 from ase import Atoms, units
@@ -23,6 +23,9 @@ class Hop:
     describe the proposal before adaptation. ``energy`` is None when
     there was no converged quench. ``current_energy`` and ``best_energy``
     describe the walk after the decision.
+    For minima hopping, ``window`` is the acceptance threshold (eV),
+    ``md_steps`` counts work including the unused end of a chunk and
+    ``turn_step`` identifies the selected geometry, if any.
     """
 
     step: int
@@ -34,6 +37,9 @@ class Hop:
     relax_steps: int
     temperature: float
     displacement: float
+    window: float | None
+    md_steps: int
+    turn_step: int | None
 
 
 @dataclass
@@ -46,6 +52,7 @@ class HoppingResult:
     counts the initial relaxation. ``history`` records every attempted
     transition. ``temperature`` (K) and ``displacement`` (Angstrom) apply
     to the next proposal. ``structure_id`` selects the random stream.
+    ``window`` is the next acceptance threshold in eV for minima hopping.
     """
 
     atoms: Atoms
@@ -58,11 +65,18 @@ class HoppingResult:
     displacement: float
     structure_id: int
     seed: int
+    window: float | None = None
+    _minima: list = field(default_factory=list, repr=False)
 
     @property
     def accepted(self):
         """Number of accepted proposals, excluding the initial minimum."""
         return sum(h.accepted for h in self.history)
+
+    @property
+    def minima_count(self):
+        """Number of distinct accepted minima tracked by minima hopping."""
+        return len(self._minima)
 
 
 def _nat(name, value):
@@ -109,6 +123,8 @@ def _options(steps, fmax, relax_steps, callback, target):
 
 
 class _Hopping:
+    window = None
+
     def __init__(self, model, *, temperature, seed, optimizer, max_atoms, max_systems, skin, **load_options):
         from .relax import LBFGS, NoCell, Relaxation
 
@@ -197,6 +213,8 @@ class _Hopping:
                 or len({r.structure_id for r in items}) != len(items)):
             raise ValueError("resume needs distinct walkers with the same seed as this search")
         for r in items:
+            if (r.window is None) != (self.window is None):
+                raise ValueError("resume needs results from the same type of search")
             if r.current.get_potential_energy() != r.current_energy or r.atoms.get_potential_energy() != r.energy:
                 raise ValueError("resume needs unmodified walker states")
         return self._run(deepcopy(items), single, *_options(steps, fmax, relax_steps, callback, target_energy))
@@ -207,18 +225,20 @@ class _Hopping:
             if not active:
                 break
             trials = self._propose(active)
-            quenches = self.relax.run([t.atoms for t in trials], fmax=fmax, steps=relax_steps)
+            candidates = [t.atoms for t in trials if t.atoms is not None]
+            quenches = iter(self.relax.run(candidates, fmax=fmax, steps=relax_steps) if candidates else ())
             remaining = []
-            for w, t, q in zip(active, trials, quenches):
-                temp, distance = w.temperature, w.displacement
-                valid = _valid(q)
-                accepted, outcome = self._decide(w, t, q) if valid else (False, "quench_failed")
+            for w, t in zip(active, trials):
+                q = next(quenches) if t.atoms is not None else None
+                valid = q is not None and _valid(q)
+                accepted, outcome = self._decide(w, t, q) if valid else (False, t.failure or "quench_failed")
                 if valid and q.energy < w.energy:
                     w.atoms, w.energy = deepcopy(q.atoms), q.energy
                 if accepted:
                     w.current, w.current_energy = q.atoms, q.energy
                 w.history.append(Hop(len(w.history) + 1, q.energy if valid else None, w.current_energy,
-                                     w.energy, accepted, outcome, q.steps, temp, distance))
+                                     w.energy, accepted, outcome, q.steps if q else 0, w.temperature,
+                                     w.displacement, w.window, t.md_steps, t.turn_step))
                 self._adapt(w)
                 if callback is not None and callback(deepcopy(w)) is False:
                     continue
@@ -230,8 +250,13 @@ class _Hopping:
 
 @dataclass
 class _Trial:
-    atoms: Atoms
-    draw: float
+    atoms: Atoms | None
+    draw: float = 0.
+    md_steps: int = 0
+    turn_step: int | None = None
+    past: tuple[float, float] | None = None
+    dips: int = 0
+    failure: str | None = None
 
 
 class BasinHopping(_Hopping):
@@ -300,3 +325,186 @@ class BasinHopping(_Hopping):
             if 2 * accepts != n:
                 factor = 1.1 if 2 * accepts > n else 1 / 1.1
                 w.displacement = min(10., max(.001, w.displacement * factor))
+
+
+def _observe(t, result, mdmin):
+    """Resolve strict dips up to and including the join with the previous chunk."""
+    start = t.md_steps
+    t.md_steps += result.steps
+    if result.failed:
+        t.failure, t.atoms = "md_failed", None
+        return
+    # Log and frames are sampled at every step. The log also includes
+    # step zero. Do not count the starting minimum as a new escape.
+    e = result.log["energy"]
+    prev = t.past if t.past is not None else (-math.inf, e[0])
+    energies = np.concatenate((prev, e[1:]))
+    mid = energies[1:-1]
+    dips = np.flatnonzero((mid < energies[:-2]) & (mid < energies[2:]))
+    if t.dips + len(dips) >= mdmin:
+        i = int(dips[mdmin - t.dips - 1])
+        a = _geometry(t.atoms)
+        if i:
+            a.positions[:] = result.trajectory[i - 1]
+        t.turn_step, t.atoms = start + i, a
+    else:
+        t.dips += len(dips)
+        t.past = tuple(energies[-2:])
+        t.atoms = result.atoms
+
+
+def _signature(atoms, positions):
+    """Pair distances sorted within species pairs, at fixed composition."""
+    from ase.geometry import find_mic
+
+    i, j = np.triu_indices(len(atoms), 1)
+    delta = positions[i] - positions[j]
+    if len(delta) and atoms.pbc.any():
+        d = find_mic(delta, atoms.cell, atoms.pbc)[1]
+    else:
+        d = np.linalg.norm(delta, axis=1)
+    if len(np.unique(atoms.numbers)) == 1:
+        return np.sort(d)
+    a, b = atoms.numbers[i], atoms.numbers[j]
+    return d[np.lexsort((d, np.maximum(a, b), np.minimum(a, b)))]
+
+
+class MinimaHopping(_Hopping):
+    """Explore distinct minima by batched microcanonical escapes and quenches.
+
+    Parameters
+    ----------
+    model : TurboMACE, program, path-like or potential
+        A model suitable for both relaxation and molecular dynamics.
+    temperature : float
+        Initial Maxwell-Boltzmann temperature in K.
+    window : float
+        Initial upper bound on the acceptable energy increase in eV.
+    mdmin : int
+        Quench the geometry at this strict local minimum of the MD
+        potential energy, excluding the initial point.
+    timestep : float
+        Velocity Verlet step in femtoseconds.
+    max_md_steps : int
+        Limit per escape, including the sample after the minimum.
+    chunk_size : int
+        Number of steps to integrate at once before retiring walkers
+        that have found their selected minimum.
+    energy_tolerance : float
+        Maximum energy difference in eV for equivalent minima.
+    distance_tolerance : float or None
+        Maximum mismatch in sorted, species-resolved pair distances in
+        Angstrom. None checks only energy. See the guide for limitations.
+    temperature_factor : float
+        Multiply the launch temperature on a revisit or an unresolved
+        escape, divide it for a distinct candidate. Must exceed one.
+    window_factor : float
+        Divide the energy threshold after acceptance and multiply it
+        after rejecting a new minimum. Must exceed one.
+    max_temperature : float
+        Upper limit on the launch temperature in K.
+    seed : int
+        Nonnegative entropy for the independent launch streams.
+    optimizer : optional
+        Local optimiser from :mod:`turbomace.relax`. Default L-BFGS.
+    max_atoms, max_systems, skin
+        Batch and neighbour settings for both native drivers.
+    **load_options
+        Options for loading the model.
+    """
+
+    displacement = 0.
+
+    def __init__(self, model, *, temperature=1000., window=.5, mdmin=2, timestep=1., max_md_steps=320,
+                 chunk_size=32, energy_tolerance=.005, distance_tolerance=.05, temperature_factor=1.1,
+                 window_factor=1.02, max_temperature=10000., seed=0, optimizer=None, max_atoms=None,
+                 max_systems=None, skin="auto", **load_options):
+        from .md import MD, NVE
+
+        self.window = number("window", window)
+        self.mdmin = count("mdmin", mdmin)
+        self.chunk_size = count("chunk_size", chunk_size)
+        self.max_md_steps = count("max_md_steps", max_md_steps)
+        if self.max_md_steps < 2 * self.mdmin:
+            raise ValueError("max_md_steps must allow at least two steps per requested minimum")
+        self.energy_tolerance = number("energy_tolerance", energy_tolerance, positive=False, minimum=0.)
+        self.distance_tolerance = (None if distance_tolerance is None else
+                                   number("distance_tolerance", distance_tolerance, positive=False, minimum=0.))
+        self.temperature_factor = number("temperature_factor", temperature_factor)
+        self.window_factor = number("window_factor", window_factor)
+        if min(self.temperature_factor, self.window_factor) <= 1:
+            raise ValueError("temperature_factor and window_factor must exceed one")
+        self.max_temperature = number("max_temperature", max_temperature)
+        temperature = number("temperature", temperature, maximum=self.max_temperature)
+        super().__init__(model, temperature=temperature, seed=seed, optimizer=optimizer, max_atoms=max_atoms,
+                         max_systems=max_systems, skin=skin, **load_options)
+        self.md = MD(self.model, ensemble=NVE(), timestep=number("timestep", timestep), fix_com=False,
+                     log_interval=1, trajectory_interval=1, max_atoms=max_atoms, max_systems=max_systems, skin=skin)
+
+    def _start(self, result, index):
+        w = super()._start(result, index)
+        w.window = self.window
+        w._minima.append((result.energy, result.atoms.positions.copy()))
+        return w
+
+    def _propose(self, walkers):
+        from .md.integrators import maxwell_boltzmann
+
+        trials = []
+        for w in walkers:
+            a = _geometry(w.current)
+            masses = a.get_masses()
+            if not np.isfinite(masses).all() or np.any(masses <= 0):
+                raise ValueError("minima hopping requires positive finite masses")
+            vel = maxwell_boltzmann(masses, units.kB * w.temperature, _rng(w),
+                                    fix_com=len(a) > 1 and not a.constraints)
+            a.set_velocities(vel)
+            trials.append(_Trial(a))
+        pending = trials
+        for start in range(0, self.max_md_steps, self.chunk_size):
+            n = min(self.chunk_size, self.max_md_steps - start)
+            segments = self.md.run([t.atoms for t in pending], steps=n)
+            for t, segment in zip(pending, segments):
+                _observe(t, segment, self.mdmin)
+            pending = [t for t in pending if t.atoms is not None and t.turn_step is None]
+            if not pending:
+                break
+        for t in pending:
+            t.failure, t.atoms = "md_limit", None
+        return trials
+
+    def _decide(self, w, trial, q):
+        # The latest accepted minimum is always the current one. Compare
+        # energies first so distinct energies require no pair-distance work.
+        key = None
+        for i, (e, positions) in enumerate(reversed(w._minima)):
+            if abs(q.energy - e) > self.energy_tolerance:
+                continue
+            if self.distance_tolerance is not None:
+                # Pair lengths change by at most twice the largest
+                # displacement after subtracting a common translation.
+                shift = q.atoms.positions - positions
+                if 2 * np.linalg.norm(shift - shift.mean(axis=0), axis=1).max() > self.distance_tolerance:
+                    if key is None:
+                        key = _signature(q.atoms, q.atoms.positions)
+                    other = _signature(q.atoms, positions)
+                    if np.max(np.abs(key - other), initial=0.) > self.distance_tolerance:
+                        continue
+            return False, "same" if i == 0 else "revisit"
+        if q.energy - w.current_energy >= w.window:
+            return False, "rejected"
+        w._minima.append((q.energy, q.atoms.positions.copy()))
+        return True, "accepted"
+
+    def _adapt(self, w):
+        outcome = w.history[-1].outcome
+        if outcome in ("same", "revisit", "md_limit"):
+            w.temperature = min(self.max_temperature, w.temperature * self.temperature_factor)
+        else:
+            # A failed trajectory or failed quench is not evidence that
+            # the basin was too deep. Retry at a lower temperature.
+            w.temperature = max(np.finfo(float).tiny, w.temperature / self.temperature_factor)
+        if outcome == "accepted":
+            w.window = max(np.finfo(float).tiny, w.window / self.window_factor)
+        elif outcome == "rejected":
+            w.window = min(np.finfo(float).max, w.window * self.window_factor)

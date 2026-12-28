@@ -59,6 +59,57 @@ same factor for a minority. A tie leaves the distance unchanged. The
 adapted value stays between 0.001 and 10 Å. These walks search for low
 energies. They do not sample a physical equilibrium distribution.
 
+## Minima hopping
+
+[Minima hopping](https://doi.org/10.1063/1.1724816) starts each escape
+at the last accepted minimum with fresh Maxwell-Boltzmann velocities.
+The fixed-cell NVE trajectory stops after a chosen number of local minima
+in the potential energy. The next sample must be strictly higher to
+confirm the dip. The quench starts at the dip itself.
+
+```python
+from turbomace.hopping import MinimaHopping
+
+search = MinimaHopping(model, temperature=1250, timestep=2, mdmin=1,
+                       max_md_steps=128, window=0.5, seed=17)
+results = search.run(starts, steps=5, fmax=0.012)
+for r in results:
+    print(r.minima_count, r.energy, r.temperature, r.window)
+    print([(h.turn_step, h.md_steps, h.outcome) for h in r.history])
+```
+
+Choose a timestep for your lightest atoms and shortest vibrational period.
+For unconstrained systems with multiple atoms the initial centre-of-mass
+motion is removed. Input momenta are discarded. Each walker tracks its
+own accepted minima and adapts two parameters.
+
+| Outcome | Effect on the next launch |
+| --- | --- |
+| `same`, `revisit` | Keep the current minimum and multiply the temperature by 1.1. |
+| `accepted` | Move to the new minimum. Divide temperature by 1.1 and the window by 1.02. |
+| `rejected` | The new minimum costs at least the window above the current energy. Divide temperature by 1.1 and multiply the window by 1.02. |
+| `md_limit` | No confirmed turn within the step budget. Skip this quench and raise the temperature. |
+| `md_failed`, `quench_failed` | Keep the current minimum and reduce the temperature. |
+
+The launch temperature has an upper limit. The acceptance window is in
+eV per structure. The lowest-energy record includes all converged
+quenches, even a slightly lower return to the same basin.
+
+Minima match when both the energy difference and the largest mismatch
+of sorted pair distances are within tolerance. The distances use minimum
+images and are sorted separately for each species pair. They ignore
+translations, permutations of identical atoms and cluster rotations.
+Distinct structures can share this fingerprint, including mirror images.
+Consider tighter tolerances or a separate structural analysis if these
+cases matter. Pair comparisons can take quadratic space. Most same-basin
+returns need only a displacement check. `distance_tolerance=None` uses
+only the energy and can merge degenerate minima.
+
+The MD driver evaluates up to `chunk_size` steps per batch and carries
+the two latest energies between batches. `turn_step` records the selected
+geometry. `md_steps` includes any extra work through the end of the batch.
+Smaller chunks reduce spare steps while increasing driver launches.
+
 ## Stop and resume walkers
 
 ```python

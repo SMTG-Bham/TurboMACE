@@ -123,3 +123,101 @@ def test_invalid_inputs():
         BasinHopping(m, proposal=lambda a, r, d: np.zeros(3)).run(point(), steps=1)
     with pytest.raises(ValueError, match="same seed"):
         b.resume(BasinHopping(m, seed=123).run(point(), steps=0))
+
+
+def escape(**options):
+    from turbomace.hopping import MinimaHopping
+
+    kw = {"temperature": 4300., "timestep": .6, "mdmin": 1, "max_md_steps": 128, "chunk_size": 16, "seed": 0}
+    return MinimaHopping(Wells(), **(kw | options))
+
+
+def test_escaped_geometry_is_the_actual_minimum_across_chunk_boundary():
+    from types import SimpleNamespace
+
+    from turbomace.hopping import _observe, _Trial
+
+    def segment(positions, energies):
+        return SimpleNamespace(failed=False, steps=len(positions), log={"energy": energies},
+                               atoms=point(positions[-1]), trajectory=np.array(positions)[:, None, None] * [[[1., 0, 0]]])
+
+    first = segment([1, 2, 3, 4], [0., 3., 1., 4., .75])
+    second = segment([5, 6, 7], [.75, 2., 1., 1.])
+    t = _Trial(point(0.))
+    _observe(t, first, 2)
+    assert t.dips == 1 and t.turn_step is None
+    _observe(t, second, 2)
+    assert t.turn_step == 4 and t.md_steps == 7
+    assert t.atoms.positions[0, 0] == 4.
+    t = _Trial(point(0.))
+    _observe(t, first, 1)
+    assert t.turn_step == 2 and t.atoms.positions[0, 0] == 2.
+    t = _Trial(point(0.))
+    _observe(t, segment([1, 2, 3, 4], [0., 3., 1., 1., 3.]), 1)
+    assert t.turn_step is None  # no strict minimum in a plateau
+    _observe(t, SimpleNamespace(failed=True, steps=3), 1)
+    assert t.failure == "md_failed" and t.atoms is None
+
+
+def test_minima_hopping_batched_vs_serial_resumed_and_chunk_boundaries():
+    starts, ids = [point(-1.), point(-1.)], [3, 7]
+    opts = {"fmax": 1.e-5, "structure_ids": ids}
+    driver = escape()
+    r, s = driver.run(starts, steps=2, **opts)
+    assert [h.outcome for h in r.history] == ["same", "accepted"]
+    assert r.minima_count == 2 and r.current_energy == pytest.approx(.1)
+    assert r.energy == 0 and r.window == pytest.approx(.5 / 1.02)
+    assert r.temperature == pytest.approx(4300.)
+    assert s.minima_count == 1 and s.temperature == pytest.approx(4300. * 1.1**2)
+    short = driver.run(starts[0], steps=1, fmax=1.e-5, structure_ids=[3])
+    resumed = driver.resume(short, steps=1, fmax=1.e-5)
+    assert r.history == resumed.history
+    assert short.minima_count == 1 and resumed.minima_count == 2
+    for chunk in (31, 128):
+        # For walker 3 the second escape turns exactly at step 31.
+        run = escape(chunk_size=chunk).run(starts[0], steps=2, fmax=1.e-5, structure_ids=[3])
+        assert [h.turn_step for h in run.history] == [38, 31]
+        assert [h.outcome for h in run.history] == ["same", "accepted"]
+        np.testing.assert_allclose(run.current.positions, r.current.positions, atol=2.e-12)
+        assert not run.current.has("momenta")
+
+
+def test_unresolved_escapes_and_window_rejection():
+    low = escape(window=.01).run(point(-1.), steps=2, fmax=1.e-5, structure_ids=[3])
+    assert [h.outcome for h in low.history] == ["same", "rejected"]
+    assert low.minima_count == 1 and low.current_energy == 0
+    assert low.window == pytest.approx(.0102) and low.temperature == pytest.approx(4300.)
+    limit = escape(max_md_steps=2, max_temperature=4550.).run(point(), steps=1)
+    assert limit.history[0].outcome == "md_limit" and limit.history[0].relax_steps == 0
+    assert limit.history[0].energy is None and limit.history[0].turn_step is None
+    assert limit.temperature == 4550. and limit.accepted == 0
+    with pytest.raises(ValueError, match="same type"):
+        BasinHopping(Wells()).resume(limit)
+
+
+def test_minima_identity_respects_species_and_periodic_images():
+    from types import SimpleNamespace
+
+    from turbomace.hopping import _signature
+
+    a = Atoms("AlCuCu", positions=[[0., 2., .5], [1., 2., 1.], [2., 2., .5]], cell=[6, 6, 6], pbc=True)
+    key = _signature(a, a.positions)
+    b = a[[0, 2, 1]]
+    b.positions[2] += b.cell[0]
+    b.positions += [0., 0., 2.]
+    np.testing.assert_allclose(key, _signature(b, b.positions))
+    c = a[[1, 0, 2]]
+    assert not np.allclose(key, _signature(a, c.positions))
+    driver = escape()
+    state = driver._start(SimpleNamespace(atoms=a, steps=0, energy=0.), 0)
+    trial = SimpleNamespace(atoms=a.copy(), energy=0.)
+    trial.atoms.positions[:] = c.positions
+    assert driver._decide(state, None, trial) == (True, "accepted")
+    assert driver._decide(state, None, SimpleNamespace(atoms=b, energy=0.)) == (False, "revisit")
+
+
+def test_minima_validation():
+    for options in ({"mdmin": 0}, {"mdmin": 3, "max_md_steps": 5}, {"temperature": 0.},
+                    {"window_factor": .9}, {"chunk_size": 0}, {"distance_tolerance": -.2}):
+        with pytest.raises(ValueError):
+            escape(**options)
