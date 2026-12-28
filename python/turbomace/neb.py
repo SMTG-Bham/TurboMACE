@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+from numbers import Real
 from threading import RLock
 from weakref import ref
 
@@ -14,20 +15,77 @@ from ase.geometry import find_mic
 from ase.mep import NEB as ASENEB
 from ase.optimize.precon import PreconImages
 
+from ._graph_version import next_graph_version
+from ._threads import omp_threads
 from .ase import TurboMACECalculator
 from .embedding import features_from_atoms
 from .model import as_model
+from .neighbors import build_graph
 
 _BAND_PROPERTIES = frozenset(("energy", "free_energy", "forces"))
+
+
+def _within_skin(displacement, width, nsystems):
+    """Bound distinct-atom relative motion separately in each fixed cell."""
+    move = displacement.reshape(nsystems, -1, 3)
+    sq = np.einsum("ijk,ijk->ij", move, move)
+    largest = sq.max()
+    if 4 * largest < width * width:
+        return True
+    # A periodic self-edge cannot change length. For any other edge, the
+    # two endpoint motions sum to at most the two largest in its system.
+    if sq.shape[1] == 1:
+        return np.isfinite(largest)
+    pair = np.partition(sq, -2, axis=1)[:, -2:]
+    return np.sqrt(pair).sum(axis=1).max() < width
+
+
+class _BandList:
+    """A CPU Verlet list for one batch. Keep the search centre across reuses."""
+
+    def __init__(self, images, signature, model, skin):
+        self.signature = signature
+        with omp_threads(model):
+            g, cells, pbcs = build_graph(images, model.r_max + skin, model.species_of, images=True)
+        g.version = next_graph_version()
+        self.graph = g
+        self.centre = g.positions.copy()
+        # Some search backends return views of Atoms. Later batches may have
+        # different members with the same species, cell and periodicity.
+        self.cells = np.array(cells)
+        self.pbcs = np.array(pbcs)
+        # Ragged batches can use one conservative bound across all systems.
+        self.nsystems = len(images) if all(len(a) == len(images[0]) for a in images) else 1
+        # Leave room for roundoff as in SkinGraphBuilder's fixed-cell check.
+        condition = 1.
+        try:
+            for cell, pbc in zip(self.cells, self.pbcs):
+                if pbc.any():
+                    condition = max(condition, np.linalg.cond(cell[pbc]))
+        except np.linalg.LinAlgError:
+            condition = np.inf
+        scale = np.abs(self.centre).max() + model.r_max + 2 * skin
+        self.limit = skin - 64 * np.finfo(float).eps * condition * scale
+
+    def update(self, images, signature):
+        if self.signature != signature or not self.limit > 0:
+            return False
+        pos = np.concatenate([a.positions for a in images], dtype=float)
+        if not _within_skin(pos - self.centre, self.limit, self.nsystems):
+            return False
+        self.graph.positions = pos
+        return True
 
 
 class _Images:
     """One inference engine. Each image keeps its own ASE snapshot and physical results."""
 
-    def __init__(self, images, model, batch_size):
+    def __init__(self, images, model, batch_size, skin):
         self.images = [ref(image) for image in images]
         self.model = model
         self.batch_size = batch_size
+        self.skin = skin
+        self.lists = {}
         self.lock = RLock()
 
     def evaluate(self, requester):
@@ -53,7 +111,18 @@ class _Images:
     def compute(self, images):
         for start in range(0, len(images), self.batch_size):
             group = images[start:start + self.batch_size]
-            data = self.model.compute(group, forces=True, stress=False)
+            if self.skin:
+                # Bound the cache size by the number of chunks even if the
+                # active subset or the order of trial images changes each step.
+                signature = tuple((len(a), a.numbers.tobytes(), a.cell.array.tobytes(), a.pbc.tobytes())
+                                  for a in group)
+                record = self.lists.get(start)
+                if record is None or not record.update(group, signature):
+                    record = self.lists[start] = _BandList(group, signature, self.model, self.skin)
+                data = self.model._compute_built(group, record.graph, record.cells, record.pbcs,
+                                                 forces=True, stress=False, node_energy=False, single=False)
+            else:
+                data = self.model.compute(group, forces=True, stress=False)
             offset = 0
             for i, image in enumerate(group):
                 energy = float(data["energy"][i])
@@ -94,7 +163,7 @@ class _ImageCalculator(TurboMACECalculator):
             self._images.evaluate(self)
 
 
-def attach_calculators(images, model, *, batch_size=None, **load_options):
+def attach_calculators(images, model, *, batch_size=None, skin=0., **load_options):
     """Attach independent ASE calculators that batch changed images of a nudged elastic band.
 
     Call this once on a sequence of distinct ASE Atoms objects before using ASE's NEB or
@@ -106,6 +175,9 @@ def attach_calculators(images, model, *, batch_size=None, **load_options):
     ``batch_size`` images (default all). Forces in the cache are unconstrained. ASE applies
     constraints and recomputes the coupled NEB forces. A stress or other property request
     uses the ordinary single-image calculator. Attach again if adding or replacing images.
+
+    On CPU, a positive ``skin`` (Å) reuses the batched neighbour list across small moves.
+    This trades extra neighbours for fewer searches. The default is zero.
     """
     images = list(images)
     if not images or any(not len(image) for image in images):
@@ -116,8 +188,12 @@ def attach_calculators(images, model, *, batch_size=None, **load_options):
         batch_size = len(images)
     if isinstance(batch_size, bool) or not isinstance(batch_size, (int, np.integer)) or batch_size <= 0:
         raise ValueError("batch_size must be a positive number of images")
+    if isinstance(skin, bool) or not isinstance(skin, Real) or not np.isfinite(skin) or skin < 0:
+        raise ValueError("skin must be a finite nonnegative number")
     model = as_model(model, **load_options)
-    group = _Images(images, model, int(batch_size))
+    if skin and model.device != "cpu":
+        raise ValueError("a positive band skin requires a CPU model")
+    group = _Images(images, model, int(batch_size), float(skin))
     prototype = _ImageCalculator(model)
     for image, image_ref in zip(images, group.images):
         calc = copy.copy(prototype)
@@ -182,19 +258,20 @@ class NEB(ASENEB):
     to reverse the highest internal image's parallel force and remove its spring.
     The improved tangent is the default. Other methods use ASE's band forces.
 
-    ``batch_size`` limits the number of images in each model call. Extra keyword
+    ``batch_size`` limits the number of images in each model call. On CPU a positive
+    ``skin`` (Å) enables neighbour list reuse across small moves. Extra keyword
     arguments configure a model loaded from a path, as in :func:`attach_calculators`.
     """
 
     def __init__(self, images, model, *, k=0.1, climb=False, method="improvedtangent",
-                 batch_size=None, **load_options):
+                 batch_size=None, skin=0., **load_options):
         images = list(images)
         if len(images) < 3:
             raise ValueError("NEB needs two endpoints and at least one internal image")
         super().__init__(images, k=k, climb=climb, method=method)
         if np.shape(self.k) != (len(images) - 1,):
             raise ValueError("give one spring constant or one per segment")
-        attach_calculators(images, model, batch_size=batch_size, **load_options)
+        attach_calculators(images, model, batch_size=batch_size, skin=skin, **load_options)
         self._window = None
         self._projected = False
 

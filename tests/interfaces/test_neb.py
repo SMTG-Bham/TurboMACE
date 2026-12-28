@@ -13,7 +13,7 @@ from turbomace.ase import TurboMACECalculator
 from turbomace.export.mace_export import export_model
 from turbomace.neb import DyNEB as TurboDyNEB
 from turbomace.neb import NEB as TurboNEB
-from turbomace.neb import _direct_radius, _project, attach_calculators
+from turbomace.neb import _direct_radius, _project, _within_skin, attach_calculators
 
 
 @pytest.fixture(scope="module")
@@ -157,11 +157,94 @@ def test_band_validation(model):
     for batch in (False, 0, 1.5, -2):
         with pytest.raises(ValueError, match="batch_size"):
             attach_calculators([a, b], model, batch_size=batch)
+    for skin in (-0.2, True, np.inf, np.nan, "auto", None):
+        with pytest.raises(ValueError, match="skin"):
+            attach_calculators([a, b], model, skin=skin)
     with pytest.raises(ValueError, match="distinct"):
         attach_calculators([a, b, a], model)
     with pytest.raises(ValueError, match="nonempty"):
         attach_calculators([], model)
     assert a.calc is None and b.calc is None
+
+
+def _check_fresh(images, model):
+    expected = model.compute(images, forces=True, stress=False)
+    np.testing.assert_allclose([a.get_potential_energy() for a in images], expected["energy"], rtol=0, atol=1e-10)
+    raw = np.concatenate([a.get_forces(apply_constraint=False) for a in images])
+    np.testing.assert_allclose(raw, expected["forces"], rtol=0, atol=1e-10)
+
+
+def test_band_skin_boundary():
+    motion = np.array([[.25, 0., 0.], [0., -.125, 0.], [.25, 0., 0.], [0., 0., 0.]])
+    assert _within_skin(motion, .4, 2)
+    assert not _within_skin(motion, .375, 2)  # exact tie
+    assert not _within_skin(motion, .4, 1)
+
+
+def test_band_skin_crossing(model):
+    """Two distinct atoms can close a gap. Motions on different images cannot."""
+    from ase import Atoms
+
+    images = [Atoms("HCO", positions=[[0., 0., 0.], [model.r_max + gap, 0., 0.], [0., 1., 0.]])
+              for gap in (.09, .21)]
+    attach_calculators(images, model, skin=.2)
+    _check_fresh(images, model)
+    group = images[0].calc._images
+    initial = group.lists[0].graph.version
+    for a in images:
+        a.positions[0, 0] += .12  # crosses the cutoff of the retained first pair
+    _check_fresh(images, model)
+    assert group.lists[0].graph.version == initial >= 0
+    for a in images:
+        a.positions[1, 0] -= .1  # cumulative motion .22 now includes a previously absent pair
+    _check_fresh(images, model)
+    assert group.lists[0].graph.version != initial
+
+
+def test_band_skin_invalidation(model):
+    images = _images(4)
+    attach_calculators(images, model, skin=.25, batch_size=2)
+    group = images[0].calc._images
+
+    def versions():
+        _check_fresh(images, model)
+        return [r.graph.version for r in group.lists.values()]
+
+    initial = versions()
+    assert len(set(initial)) == 2
+    for a in images:
+        a.info["total_spin"][0] += .25
+        a.positions[1, 0] += .02
+    assert versions() == initial
+    for a in images:
+        a.cell[0, 0] += .01
+    cells = versions()
+    assert set(initial).isdisjoint(cells)
+    for a in images:
+        a.pbc[2] = False
+    slab = versions()
+    assert set(cells).isdisjoint(slab)
+    for a in images:
+        a.numbers[0] = 8 if a.numbers[0] != 8 else 1
+    assert set(slab).isdisjoint(versions())
+
+
+def test_band_skin_self_and_ragged(model):
+    images = [a[:1] for a in _images(3)]
+    attach_calculators(images, model, skin=.15)
+    _check_fresh(images, model)
+    group = images[0].calc._images
+    version = group.lists[0].graph.version
+    for a in images:
+        a.positions[0] += a.cell[0]
+    _check_fresh(images, model)
+    assert group.lists[0].graph.version == version
+    images = sample_structures()
+    attach_calculators(images, model, skin=.15)
+    _check_fresh(images, model)
+    for a in images:
+        a.positions[0, 0] -= .01
+    _check_fresh(images, model)
 
 
 @pytest.mark.parametrize("pbc,wrap", [(False, False), (True, False), (True, True), ([1, 0, 1], True)])
@@ -302,8 +385,8 @@ def test_vector_band_fallback(model):
 
 
 @pytest.mark.parametrize("scale,climb", [(0., False), (0., True), (1.25, True)])
-@pytest.mark.parametrize("prefetch", [False, True])
-def test_dynamic_sweep(model, scale, climb, prefetch):
+@pytest.mark.parametrize("prefetch,skin", [(False, 0.), (True, 0.), (True, .22)])
+def test_dynamic_sweep(model, scale, climb, prefetch, skin):
     """Compare every ordered acceptance and force mask, with fixed atoms and a wrapped step."""
     from ase.mep import DyNEB
 
@@ -311,7 +394,7 @@ def test_dynamic_sweep(model, scale, climb, prefetch):
     points = _images(8)
     points[2].positions[2] += points[2].cell[1]
     control = DyNEB(_reference(points, model).images, **kw)
-    band = TurboDyNEB(points, model, batch_size=3, prefetch=prefetch, **kw)
+    band = TurboDyNEB(points, model, batch_size=3, prefetch=prefetch, skin=skin, **kw)
     rms = np.random.default_rng(863)
     for i in range(6):
         np.testing.assert_allclose(band.get_forces(), control.get_forces(), atol=1e-10, rtol=1e-10)
