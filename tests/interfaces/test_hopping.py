@@ -262,3 +262,27 @@ def test_cpu_stream_matches_trajectory_at_strict_turns():
         assert results[1].current.positions[0, 1] == b.positions[0, 1]
     with pytest.raises(ValueError, match="escape_backend"):
         escape(escape_backend="stream")
+
+
+def test_proposal_metadata_is_private_and_seed_preserves_all_bits():
+    a = point()
+    a.info["embedded"] = {"values": np.array([.3, .4])}
+    draws = []
+
+    def mutate(trial, rng, distance):
+        trial.info["embedded"]["values"][0] = 99.
+        draws.append(rng.random())
+        return np.zeros_like(trial.positions)
+
+    for seed in (2**100, 2**100 + 1, np.uint64(2**64 - 1)):
+        result = BasinHopping(Wells(), seed=seed, proposal=mutate).run(a, steps=1)
+        assert result.seed == int(seed)
+        expected = np.random.default_rng(np.random.SeedSequence(int(seed), spawn_key=(0, 0)))
+        assert draws[-1] == expected.random()
+        assert a.info["embedded"]["values"][0] == .3
+        assert result.current.info["embedded"]["values"][0] == .3
+        assert result.atoms.info["embedded"]["values"][0] == .3
+    assert len(set(draws)) == 3
+    for bad in (True, np.bool_(False), 3.5, -7):
+        with pytest.raises(ValueError, match="seed"):
+            BasinHopping(Wells(), seed=bad)

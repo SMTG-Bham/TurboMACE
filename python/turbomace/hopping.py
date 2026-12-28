@@ -11,7 +11,7 @@ from ase import Atoms, units
 from ase.constraints import FixAtoms, FixCartesian
 
 from ._batching import _structure_list
-from ._validation import count, number
+from ._validation import count, number, random_seed
 from .model import TurboMACE, resolve_potential
 
 
@@ -141,7 +141,7 @@ class _Hopping:
     def __init__(self, model, *, temperature, seed, optimizer, max_atoms, max_systems, skin, **load_options):
         from .relax import LBFGS, NoCell, Relaxation
 
-        self.seed = _nat("seed", seed)
+        self.seed = random_seed(seed)
         self.temperature = number("temperature", temperature, positive=False, minimum=0.)
         self.model = resolve_potential(model, type(self).__name__, needs=("compute_torch", "_batched_evaluator"),
                                        **load_options)
@@ -321,7 +321,11 @@ class BasinHopping(_Hopping):
             if self.proposal is None:
                 move = rng.uniform(-d, d, size=a.positions.shape)
             else:
-                move = np.asarray(self.proposal(a.copy(), rng, d), dtype=float)
+                # Atoms.copy() preserves references to nested info fields.
+                # A proposal must not be able to change the accepted state.
+                trial = a.copy()
+                trial.info = deepcopy(a.info)
+                move = np.asarray(self.proposal(trial, rng, d), dtype=float)
                 if move.shape != a.positions.shape or not np.isfinite(move).all():
                     raise ValueError("proposal must return finite Cartesian moves of shape (atoms, 3)")
             a.set_positions(a.positions + move)

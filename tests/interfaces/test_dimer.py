@@ -205,3 +205,11 @@ def test_mode_following_full_quadratic_plane_and_ragged_searches():
     starts, directions = zip(well(-.6), well(.4, 3))
     for result in MinimumModeFollowing(Wells(), two_sided=False, rotation_interval=3).run(starts, directions):
         assert result.converged and result.curvature < -3.99
+
+
+def test_minimum_mode_preserves_seed_bits():
+    from turbomace.dimer import MinimumModeFollowing
+
+    assert MinimumModeFollowing(Wells(), seed=2**110 + 1).seed == 2**110 + 1
+    with pytest.raises(ValueError, match="seed"):
+        MinimumModeFollowing(Wells(), seed=False)

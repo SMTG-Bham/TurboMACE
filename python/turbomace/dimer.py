@@ -11,7 +11,7 @@ from ase.calculators.singlepoint import SinglePointCalculator
 from ase.constraints import FixAtoms, FixCartesian
 
 from ._batching import _structure_list
-from ._validation import count, number
+from ._validation import count, number, random_seed
 from .model import TurboMACE, resolve_potential
 from .neb import _batch_size, _copy_image, _Images, _mix
 
@@ -433,7 +433,7 @@ class MinimumModeFollowing(Dimer):
         self.subspace = count("subspace", subspace)
         if self.subspace < 2 or "max_rotations" in options:
             raise ValueError("choose subspace >= 2 instead of max_rotations")
-        self.seed = None if seed is None else number("seed", seed, positive=False, integer=True, minimum=0)
+        self.seed = None if seed is None else random_seed(seed)
         super().__init__(model, max_rotations=subspace - 1, two_sided=two_sided, **options)
 
     def _orient(self, axis, product, apply, space):
