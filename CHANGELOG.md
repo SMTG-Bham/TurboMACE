@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- [Basin hopping](docs/guide/hopping.md) batches local relaxations across
+  independent walkers. Keep each best structure and resume individual walks
+  with their own random streams and optional adaptive displacements.
+
 - [Minimum-mode following](docs/guide/dimer.md#search-a-larger-subspace)
   explores a short Krylov basis with optional seeded recovery from a
   positive mode perpendicular to an instability.

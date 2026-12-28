@@ -180,6 +180,14 @@ is 0.05 Å²/eV with a 0.15 Å per-atom limit and eight secant pairs.
 ends at every probe and a local seed of zero for the extra direction
 when a positive mode has a small residual.
 
+## Global optimisation
+
+[`BasinHopping`](../guide/hopping.md) defaults to 300 K, a displacement
+of 0.5 Å per component, seed zero and no adaptation. The default run
+tries 20 proposals after an initial fixed-cell L-BFGS quench. Each
+quench has 300 steps and a tolerance of 0.01 eV/Å. The batch limits and
+neighbour skin follow the relaxation driver.
+
 ## Variable-cell relaxation
 
 [`ExpCell`, `FrechetCell`, `UnitCell` and `StrainCell`](../guide/relax.md#scale-the-cell-for-supercells)
