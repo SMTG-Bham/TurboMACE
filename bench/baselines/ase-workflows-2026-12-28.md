@@ -405,6 +405,21 @@ zero unstable modes at both minima and one at the saddle. On Cu,
 exclude the three translations below 0.0001 eV. The fixed layers on
 the Al slab remove these translations.
 
+### Choosing a batch size for full-cell scans
+
+Retest the 32-atom strain and 31-atom vacancy trajectory against ASE
+using the automatic limits, groups of four and 16, and single-frame
+calls with skins of 0.1 or 0.5 Å. Rotate the order across 12 rounds,
+then repeat for 24 rounds in a fresh process. On one thread the
+automatic policy evaluated one frame at a time. Forcing groups of 16
+was slower in all four median comparisons against that policy.
+With a 0.5 Å skin the vacancy trajectory beat ASE in 8 of 12 and 13 of
+24 rounds. On four threads the automatic trajectory evaluation beat
+ASE in 10 of 12 and 23 of 24 rounds. Its median ratios were 1.06× and
+1.07×. The forces matched exactly in every setting.
+
+### Sensitivity to the phonon supercell and mesh
+
 Check the volume dependence separately on primitive Cu and Al. Fit nine
 volumes from 95% to 110% of the static equilibrium value. Use third-order
 Birch–Murnaghan fits, 0.005 Å displacements and temperatures of 100, 300,

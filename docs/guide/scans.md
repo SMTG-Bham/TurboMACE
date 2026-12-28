@@ -226,6 +226,13 @@ optional `batch_size` and `max_atoms` limit the amount of work in one call.
 The returned arrays cover all frames. An oversized structure runs alone.
 An iterator can reuse an Atoms object between frames.
 
+The default limits are 32 structures and 4,096 atoms. On a single CPU
+thread, frames with at least 24 atoms use one structure per call by
+default. To try a larger group, pass `batch_size` explicitly. Set
+`max_atoms` too if you want an atom limit with that batch size.
+Compare the elapsed time for the same requested properties. A smaller
+call count can come with a larger working set.
+
 To bound **output** memory as well, consume one batch at a time. This
 example finds the maximum force over a trajectory without saving all the
 force arrays.
