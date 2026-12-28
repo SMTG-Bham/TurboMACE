@@ -20,8 +20,10 @@ The two approaches can use the same model and ASE structures.
 | Calculate thermodynamic quantities | [Thermochemistry](guide/thermochemistry.md) | Modes and volume fits across temperatures and pressures |
 
 Check each driver's constraints, units and stopping rules. For example,
-the static grids hold positions rigid, and the hopping drivers quench at
-fixed cell. An adaptive band requires a final check of all internal images.
+the grids keep the in-plane shift fixed while allowing optional
+[height relaxation](guide/scans.md#relax-the-height-at-each-site).
+The hopping drivers quench at fixed cell. An adaptive band requires a
+final check of all internal images.
 A negative dimer curvature alone does not establish an index-one saddle.
 
 ## Why did autotune return auto?
