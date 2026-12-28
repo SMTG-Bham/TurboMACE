@@ -245,7 +245,7 @@ class Dimer:
         minus = probes[1][1] if len(probes) == 2 else centre
         return space.project(minus - probes[0][1]) / (len(probes) * self.separation)
 
-    def _orient(self, axis, product, apply):
+    def _orient(self, axis, product, apply, space):
         for _ in range(self.max_rotations):
             a, r, norm = _rayleigh(axis, product)
             if norm <= self.rotation_tol:
@@ -291,7 +291,7 @@ class Dimer:
             if product is None:
                 hold -= 1
             else:
-                axis, product = yield from self._orient(axis, product, apply)
+                axis, product = yield from self._orient(axis, product, apply, space)
                 curvature, _, residual = _rayleigh(axis, product)
                 if axis @ before < 0:
                     axis = -axis
@@ -394,3 +394,82 @@ class Dimer:
         if return_stats:
             return answer, SearchStats(engine.evaluations, engine.calls)
         return answer
+
+
+class MinimumModeFollowing(Dimer):
+    """Follow a low Hessian mode using a short, fully reorthogonalised Krylov basis.
+
+    The basis starts from the previous direction. Project the Hessian onto
+    this space, choose the lowest Ritz pair and expand along its residual.
+    Only directional force differences and a small symmetric eigensolve
+    are needed. The final measurement is independent of the projected fit.
+
+    Parameters
+    ----------
+    model : TurboMACE, program, path-like or potential
+        As in :class:`Dimer`.
+    subspace : int
+        Maximum number of vectors per update, at least two. Memory is
+        linear in system size for a fixed subspace.
+    seed : int or None
+        If the starting subspace is stable and the residual has already
+        vanished, try one independent free direction. This allows escape
+        from a positive mode orthogonal to an instability. None disables
+        the extra direction. The default seed is zero, local to each solve.
+    two_sided : bool
+        Use both ends when building each product (default true). False
+        uses a cheaper one-sided difference during search.
+    **options
+        Translation, convergence and inference settings of :class:`Dimer`.
+        Use ``subspace`` in place of ``max_rotations``.
+
+    Notes
+    -----
+    The method follows the minimum mode in the explored subspace. Convergence
+    does not certify a global minimum eigenvalue or an index-one saddle.
+    """
+
+    def __init__(self, model, *, subspace=5, seed=0, two_sided=True, **options):
+        self.subspace = count("subspace", subspace)
+        if self.subspace < 2 or "max_rotations" in options:
+            raise ValueError("choose subspace >= 2 instead of max_rotations")
+        self.seed = None if seed is None else number("seed", seed, positive=False, integer=True, minimum=0)
+        super().__init__(model, max_rotations=subspace - 1, two_sided=two_sided, **options)
+
+    def _orient(self, axis, product, apply, space):
+        size = min(self.subspace, axis.size)
+        vectors = np.empty((size, axis.size))
+        products = np.empty_like(vectors)
+        vectors[0], products[0] = axis, product
+        explored = False
+        for i in range(1, size):
+            value, residual, norm = _rayleigh(axis, product)
+            if norm <= self.rotation_tol:
+                if value < 0 or self.seed is None:
+                    break
+                if explored:
+                    # The locked eigenpair can remain the lowest Ritz
+                    # pair after the new direction. Continue the second
+                    # Krylov chain until it improves the fit or closes.
+                    residual = products[i - 1].copy()
+                else:
+                    rng = np.random.default_rng(self.seed)
+                    residual = space.project(rng.standard_normal(space.free.shape))
+                    explored = True
+            # Reorthogonalise, including against all earlier trial vectors.
+            # The previous residual may be in the span for a noisy finite difference.
+            basis = vectors[:i]
+            for _ in range(2):
+                residual -= (basis @ residual) @ basis
+            length = np.linalg.norm(residual)
+            if length <= 1.e-12:
+                break
+            vectors[i] = residual / length
+            products[i] = yield from apply(vectors[i])
+            basis = vectors[:i + 1]
+            hv = products[:i + 1]
+            small = basis @ hv.T
+            _, rotation = np.linalg.eigh(.5 * (small + small.T))
+            axis = rotation[:, 0] @ basis
+            product = rotation[:, 0] @ hv
+        return axis, product

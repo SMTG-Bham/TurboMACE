@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- [Minimum-mode following](docs/guide/dimer.md#search-a-larger-subspace)
+  explores a short Krylov basis with optional seeded recovery from a
+  positive mode perpendicular to an instability.
+
 - [Dimer searches](docs/guide/dimer.md) start from one minimum, batch
   independent probes and measure the final negative mode with both ends.
 

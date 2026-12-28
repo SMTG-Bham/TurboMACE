@@ -166,3 +166,42 @@ def test_engine_final_central_curvature_and_skin():
     np.testing.assert_allclose(r.atoms.get_forces(apply_constraint=False), centre, atol=1.e-10)
     assert r.energy == pytest.approx(expected["energy"][1], abs=1.e-11)
     assert r.curvature == pytest.approx(np.vdot(r.mode, lo - hi) / (2 * d.separation), abs=2.e-9)
+
+
+def test_mode_following_recovers_hidden_instability():
+    from turbomace.dimer import MinimumModeFollowing
+
+    # At the origin the initial y direction is an exact positive eigenvector.
+    # The unstable x direction is orthogonal to it.
+    point = Atoms("H")
+    start = np.array([[0., 1., 0.]])
+    locked = MinimumModeFollowing(Wells(), seed=None).run(point, start, steps=0)
+    assert not locked.converged and locked.curvature == pytest.approx(2.)
+    solver = MinimumModeFollowing(Wells(), subspace=3, rotation_tol=1.e-5, seed=14)
+    found = solver.run(point, start, steps=0)
+    assert found.converged
+    assert found.curvature == pytest.approx(-4., abs=1.e-5)
+    np.testing.assert_allclose(np.abs(found.mode), [[1., 0., 0.]], atol=1.e-6)
+    with pytest.raises(ValueError, match="subspace"):
+        MinimumModeFollowing(Wells(), subspace=1)
+
+
+def test_mode_following_full_quadratic_plane_and_ragged_searches():
+    from turbomace.dimer import MinimumModeFollowing
+
+    rng = np.random.default_rng(33)
+    q, _ = np.linalg.qr(rng.normal(size=(6, 6)))
+    h = q @ np.diag([-1., .02, .45, 1., 2., 10.]) @ q.T
+
+    class Quadratic:
+        def compute(self, frames, **options):
+            x = np.array([a.positions.ravel() for a in frames])
+            return {"energy": .5 * np.sum(x * (x @ h), axis=1), "forces": -(x @ h).reshape(-1, 3)}
+
+    mode = MinimumModeFollowing(Quadratic(), subspace=6, remove_translation=False, rotation_tol=1.e-9)
+    r = mode.run(Atoms("HH"), np.ones((2, 3)), steps=0)
+    assert r.converged and r.curvature == pytest.approx(-1.)
+    assert abs(np.vdot(r.mode.ravel(), q[:, 0])) == pytest.approx(1.)
+    starts, directions = zip(well(-.6), well(.4, 3))
+    for result in MinimumModeFollowing(Wells(), two_sided=False, rotation_interval=3).run(starts, directions):
+        assert result.converged and result.curvature < -3.99

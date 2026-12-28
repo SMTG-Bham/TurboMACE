@@ -114,4 +114,31 @@ magnitude of the estimated negative curvature exceeds four times the mode
 residual. This is a heuristic. It can change the selected saddle. Every
 candidate for convergence still receives a fresh curvature test.
 
+## Search a larger subspace
+
+A dimer can stall when the trial direction is an exact positive mode.
+For instance, a displacement perpendicular to the reaction at a saddle
+can have positive curvature and zero rotational force. Try a second
+direction and a short Krylov basis in the same search.
+
+```python
+from turbomace.dimer import MinimumModeFollowing
+
+solver = MinimumModeFollowing(model, subspace=5, seed=0)
+result = solver.run(start.atoms, mode, displacement=0.5, fmax=0.005)
+print(result.converged, result.curvature, result.mode_residual)
+```
+
+Each update starts from the previous mode, projects the measured Hessian
+products onto the basis and solves the small symmetric eigenproblem.
+The residual of the lowest pair supplies the next direction. If a stable
+mode has a small residual, one seeded independent direction starts a second
+chain in the remaining space. Set `seed=None` to disable this exploration.
+The storage cost grows linearly with atom count at fixed `subspace`.
+
+The default uses centred differences throughout. Use `two_sided=False`
+to reduce the cost of intermediate products. As with `Dimer`, the final
+test measures both ends. A short basis can miss instabilities. Inspect
+the spectrum and relax both sides to verify the saddle and endpoints.
+
 See the [saddle search API](../reference/modules/dimer.rst).

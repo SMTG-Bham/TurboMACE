@@ -176,6 +176,9 @@ target of 0.02 eV/Å² and up to two rotations per iteration. The default
 uses the centre and one displaced end during search, both ends for final
 verification, and refreshes every iteration. The default translation scale
 is 0.05 Å²/eV with a 0.15 Å per-atom limit and eight secant pairs.
+`MinimumModeFollowing` uses up to five basis vectors per iteration, both
+ends at every probe and a local seed of zero for the extra direction
+when a positive mode has a small residual.
 
 ## Variable-cell relaxation
 
