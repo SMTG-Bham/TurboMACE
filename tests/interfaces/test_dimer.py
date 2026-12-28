@@ -220,6 +220,59 @@ class SavedWells(Wells):
         return {"potential": "double-well", "version": 1}
 
 
+@pytest.mark.parametrize("two_sided", [False, True])
+def test_refine_fixed_saddle_without_repeating_centre(tmp_path, two_sided):
+    class CountCentres(SavedWells):
+        centres = 0
+
+        def compute(self, structures, **kw):
+            self.centres += sum(not a.positions.any() for a in structures)
+            return super().compute(structures, **kw)
+
+    # The origin is stationary. One rotation cannot resolve this mixture
+    # of three distinct modes. Only displaced probes need fresh forces.
+    model = CountCentres()
+    driver = Dimer(model, rotation_tol=1.e-6, separation=.05, max_rotations=1, two_sided=two_sided)
+    path = tmp_path / "refine.json.gz"
+    r = driver.run(Atoms("H"), [[1., .7, -.4]], steps=20, checkpoint=path, checkpoint_interval=1)
+    assert r.converged and r.steps > 1 and r.mode_residual < 1.e-6
+    assert r.curvature == pytest.approx(-4. + 4 * driver.separation**2, abs=1.e-10)
+    assert model.centres == 1
+    assert not r.atoms.positions.any()
+    saved, stats = driver.resume(path, return_stats=True)
+    assert stats.calls == 0 and saved.evaluations == r.evaluations
+
+
+def test_invalid_saved_translation_never_reaches_the_model(tmp_path):
+    from copy import deepcopy
+
+    from turbomace import _search_checkpoint as storage
+
+    path = tmp_path / "progress.gz"
+
+    class Interrupt(SavedWells):
+        def compute(self, *args, **kw):
+            if path.exists():
+                raise InterruptedError
+            return super().compute(*args, **kw)
+
+    model = Interrupt()
+    driver = Dimer(model, rotation_interval=3)
+    with pytest.raises(InterruptedError):
+        driver.run(*well(-.8), checkpoint=path, checkpoint_interval=1)
+    settings = driver._checkpoint_settings()
+    data = storage.read(path, model, settings)
+    record = data["searches"][0]
+    assert record["pending"]
+    for edit in ({"last": np.zeros((2, 2))}, {"hold": 1, "curvature": 2.},
+                 {"axis": 2 * record["axis"]}, {"geometry": {**record["geometry"], "geometry": "changed"}}):
+        corrupted = deepcopy(data)
+        corrupted["searches"][0].update(edit)
+        storage.write(path, model, settings, corrupted)
+        with pytest.raises(ValueError, match="saddle checkpoint"):
+            driver.resume(path)
+
+
 @pytest.mark.parametrize("krylov", [False, True])
 @pytest.mark.parametrize("memory", [0, 5])
 def test_interrupted_batch_resumes_after_translation(tmp_path, krylov, memory):
