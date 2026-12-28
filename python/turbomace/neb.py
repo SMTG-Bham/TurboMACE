@@ -163,6 +163,17 @@ class _ImageCalculator(TurboMACECalculator):
             self._images.evaluate(self)
 
 
+def _batch_size(images, model):
+    # Packing amortises thread start-up on CPU and launches on accelerators.
+    # On a single CPU thread, keep larger image workspaces local to the cache.
+    if model.device == "cpu" and max(map(len, images)) >= 24:
+        from . import _core
+
+        if (model.num_threads or _core.num_threads()) == 1:
+            return 1
+    return len(images)
+
+
 def attach_calculators(images, model, *, batch_size=None, skin=0., **load_options):
     """Attach independent ASE calculators that batch changed images of a nudged elastic band.
 
@@ -172,7 +183,9 @@ def attach_calculators(images, model, *, batch_size=None, skin=0., **load_option
 
     The first request for energy or forces evaluates all uncached images, including the
     endpoints. Subsequent requests submit only changed images, in groups of at most
-    ``batch_size`` images (default all). Forces in the cache are unconstrained. ASE applies
+    ``batch_size`` images. The default groups all images except on a single CPU thread
+    with 24 or more atoms per image, where it uses one image at a time.
+    Forces in the cache are unconstrained. ASE applies
     constraints and recomputes the coupled NEB forces. A stress or other property request
     uses the ordinary single-image calculator. Attach again if adding or replacing images.
 
@@ -184,13 +197,14 @@ def attach_calculators(images, model, *, batch_size=None, skin=0., **load_option
         raise ValueError("attach_calculators needs nonempty images")
     if len(set(map(id, images))) != len(images):
         raise ValueError("use a distinct Atoms object for each image")
-    if batch_size is None:
-        batch_size = len(images)
-    if isinstance(batch_size, bool) or not isinstance(batch_size, (int, np.integer)) or batch_size <= 0:
+    if batch_size is not None and (
+            isinstance(batch_size, bool) or not isinstance(batch_size, (int, np.integer)) or batch_size <= 0):
         raise ValueError("batch_size must be a positive number of images")
     if isinstance(skin, bool) or not isinstance(skin, Real) or not np.isfinite(skin) or skin < 0:
         raise ValueError("skin must be a finite nonnegative number")
     model = as_model(model, **load_options)
+    if batch_size is None:
+        batch_size = _batch_size(images, model)
     if skin and model.device != "cpu":
         raise ValueError("a positive band skin requires a CPU model")
     group = _Images(images, model, int(batch_size), float(skin))
@@ -384,7 +398,7 @@ class DyNEB(NEB):
         # Only stage ordinary coordinates and FixAtoms. Arbitrary constraint
         # callbacks must be called on the real image and only on acceptance.
         group = self.images[0].calc._images
-        if not self.prefetch or any(
+        if not self.prefetch or group.batch_size == 1 or any(
                 a.calc._images is not group or a.calc.model is not group.model for a in self.images):
             return {}
         active = np.linalg.norm(projected, axis=2).max(axis=1) >= self._limits(x, top)

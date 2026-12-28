@@ -181,6 +181,24 @@ def test_band_skin_boundary():
     assert not _within_skin(motion, .4, 1)
 
 
+def test_band_thread_default(model, monkeypatch):
+    images = [a.repeat((1, 1, 2)) for a in _images(4)]
+    calls = _track(monkeypatch, model, images)
+    monkeypatch.setattr(model, "num_threads", 1)
+    attach_calculators(images, model)
+    images[0].get_forces()
+    assert calls == [[0], [1], [2], [3]]
+    calls.clear()
+    attach_calculators(images, model, batch_size=3)
+    images[0].get_forces()
+    assert calls == [[0, 1, 2], [3]]
+    calls.clear()
+    monkeypatch.setattr(model, "num_threads", 2)
+    attach_calculators(images, model)
+    images[0].get_forces()
+    assert calls == [[0, 1, 2, 3]]
+
+
 def test_band_skin_crossing(model):
     """Two distinct atoms can close a gap. Motions on different images cannot."""
     from ase import Atoms
