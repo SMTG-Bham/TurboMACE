@@ -101,6 +101,29 @@ their barriers. Check the peak geometry as well as the energy.
 See the [comparison of four optimisers](../performance.md#choosing-an-neb-optimiser)
 for step counts, timings and barrier differences on copper and aluminium.
 
+### When image spacing is slow to relax
+
+A long band can have several images crowded together even when the spring
+forces between neighbours are small. For a tight force target or an uneven
+start, try `Anderson(trial, spring_step=0.5)` on a fresh band. The default
+`spring_step=0` keeps the ordinary coupled forces for mixing. The option
+requires TurboMACE NEB or DyNEB, improved tangents and positive springs.
+
+On a straight path with fixed ends, equal tension means lengths proportional
+to the reciprocal spring constants. A cumulative sum of the desired length
+changes gives the displacement of each image along the path. At the initial
+scale, before mixing and clipping, `spring_step=0.5` corrects half the
+spacing error. A value of 1 would balance the whole straight path in one
+step under those assumptions.
+
+The correction uses the lengths and tangents from the last projection. It
+needs no extra model evaluation. The climber, frozen images in DyNEB and
+images with a zero tangent split the path into separate intervals. The
+climber still takes its full climbing force. The optimiser tests the
+original band force against `fmax`. On a curved path the tangent changes
+and mixing can change the step. Check that the images remain in order.
+Short paths and stiff molecules can take more steps with this option.
+
 ## Choose a path and read its forces
 
 - The default method is `"improvedtangent"`. Each displacement and spring length
