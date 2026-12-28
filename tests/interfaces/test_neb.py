@@ -172,7 +172,24 @@ def test_band_reattach(program, monkeypatch):
     assert calls == [[1, 2, 3], [0, 4, 6]]
 
 
-def test_band_validation(model):
+def test_band_releases_discarded_images(model, monkeypatch):
+    """A surviving endpoint's calculator must not keep the entire band alive."""
+    import gc
+    import weakref
+
+    images = _images(4)
+    attach_calculators(images, model)
+    calls = _track(monkeypatch, model, images)
+    removed = weakref.ref(images[1])
+    del images[1]
+    gc.collect()
+    assert removed() is None
+    images[0].get_forces()
+    assert calls == [[0, 2, 3]]
+    _check_fresh(images, model)
+
+
+def test_band_validation(model, monkeypatch):
     a, b = _images(2)
     for batch in (False, 0, 1.5, -2):
         with pytest.raises(ValueError, match="batch_size"):
@@ -186,6 +203,10 @@ def test_band_validation(model):
         attach_calculators([], model)
     with pytest.raises(TypeError, match="attach_calculators"):
         attach_calculators([a, b], object())
+    # Check device validation before any calculation or replacement of calculators.
+    monkeypatch.setattr(model, "device", "cuda")
+    with pytest.raises(ValueError, match="CPU"):
+        attach_calculators([a, b], model, skin=.1)
     assert a.calc is None and b.calc is None
 
 
@@ -310,6 +331,29 @@ def test_vector_band(model, pbc, wrap, climb):
         assert band.imax == control.imax
         np.testing.assert_allclose(band.energies, control.energies, atol=1e-10)
         band.climb = control.climb = not band.climb
+
+
+def test_uncertain_cell_disables_reuse(model, monkeypatch):
+    """A failed matrix factorisation must leave both cell shortcuts disabled."""
+    images = _images(4)
+    attach_calculators(images, model, skin=.25)
+    group = images[0].calc._images
+    cell, pbc = images[0].cell.array, images[0].pbc
+
+    def failed(*args, **kwargs):
+        raise np.linalg.LinAlgError("SVD did not converge")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(np.linalg, "pinv", failed)
+        assert _image_window(cell, pbc) == (0., None)
+    with monkeypatch.context() as patch:
+        patch.setattr(np.linalg, "cond", failed)
+        images[0].get_forces()
+    original = group.lists[0].graph.version
+    for image in images:
+        image.positions[2, 0] += .001
+    _check_fresh(images, model)
+    assert group.lists[0].graph.version != original
 
 
 def test_direct_and_wrapped_segments(model, monkeypatch):
@@ -481,6 +525,20 @@ def test_vector_band_fallback(model):
             points[2].calc = TurboMACECalculator(model)
         expected = _reference(points, model, method=method, climb=False)
         np.testing.assert_allclose(band.get_forces(), expected.get_forces(), atol=1e-10)
+
+
+def test_legacy_force_storage(model, monkeypatch):
+    """Older ASE assigns real_forces before a projection and may reuse that buffer."""
+    monkeypatch.setattr(NEB, "real_forces", None, raising=False)
+    points = _images(5)
+    band = TurboNEB(points, model)
+    saved = np.zeros((len(points), len(points[0]), 3))
+    band.real_forces = saved
+    assert band.real_forces is saved
+    band.get_forces()
+    raw = [a.get_forces(apply_constraint=False) for a in points]
+    np.testing.assert_array_equal(band.real_forces, raw)
+    assert not saved.any()
 
 
 @pytest.mark.parametrize("scale,climb", [(0., False), (0., True), (1.25, True)])
