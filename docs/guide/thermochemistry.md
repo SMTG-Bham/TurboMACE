@@ -105,6 +105,22 @@ An even mesh avoids sampling the acoustic zeros at Γ. If a mesh includes
 those zeros, omitting them changes the retained weight. No other weights
 are rescaled to make up the loss.
 
+To inspect the mesh itself, use `phonons.mesh_energies(kpts=(12, 12, 12))`.
+The rows follow ASE Monkhorst-Pack order. With real force constants,
+opposite wave vectors have conjugate dynamical matrices and equal
+frequencies. The default computes one eigenspectrum per pair. A phase
+shift on the real-space blocks accounts for the offset of an even mesh
+before the FFT. If the estimated FFT workspace exceeds 64 MiB, the
+driver sums lattice phases on smaller panels. Both methods read the
+upper triangle of the dynamical matrix.
+
+Select `method="ase"` to compare the full mesh against the conventional
+band calculation. This path is also automatic for polar corrections and
+averaged minimum images. `method="direct"` forces panels and
+`method="fft"` forces the full transform regardless of workspace size.
+Small numerical differences in squared frequencies are most visible
+near acoustic zeros.
+
 For a commensurate phonon result use
 `result.thermochemistry(temperatures, weights=weights, potentialenergy=energy)`.
 The weights are relative q-point multiplicities and `energy` is the static

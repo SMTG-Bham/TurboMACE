@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- [Phonon meshes](docs/guide/thermochemistry.md#crystal-thermodynamics)
+  share spectra between opposite wave vectors and use shifted FFTs or
+  bounded lattice sums for uncorrected crystal thermodynamics.
+
 - [Crystal thermochemistry](docs/guide/thermochemistry.md#crystal-thermodynamics)
   integrates raw phonon modes, weighted q-point meshes or a sampled DOS.
   It reports extensive results per input cell or per formula unit.

@@ -137,19 +137,44 @@ class PhononResult:
         """Return corrected real-space blocks, shape (cells, 3N, 3N), in eV/Angstrom^2."""
         return self._force_constant_blocks().copy()
 
+    def mesh_energies(self, kpts=(10, 10, 10), *, method="auto", becs=None, dielectric=None):
+        """Return signed phonon energies (eV) in Monkhorst-Pack order.
+
+        Parameters
+        ----------
+        kpts : tuple of three int
+            Positive mesh dimensions.
+        method : {"auto", "fft", "direct", "ase"}
+            Auto uses a shifted FFT when the work arrays are small and
+            direct sums in panels for larger meshes. Both share opposite
+            wave vectors. The ASE method uses :meth:`band_structure` on the
+            full mesh. Auto selects it for a non-analytic correction or
+            averaged minimum images.
+        becs, dielectric
+            Optional polar response as for :meth:`band_structure`.
+
+        Returns
+        -------
+        numpy.ndarray
+            Shape (number of q-points, 3 times the atoms per input cell).
+        """
+        from ._phonon_mesh import mesh_energies
+
+        return mesh_energies(self, kpts, method, becs, dielectric)
+
     def thermochemistry(self, temperature, *, kpts=(10, 10, 10), formula_units=1, imaginary="raise",
-                        zero_cutoff=1.e-7, becs=None, dielectric=None):
+                        zero_cutoff=1.e-7, becs=None, dielectric=None, method="auto"):
         """Sum the total raw DOS and static cell energy at temperatures in K.
 
-        The mesh and optional polar correction have the meaning of
-        :meth:`get_dos`. The remaining options and return value follow
+        The mesh, method and optional polar correction have the meaning of
+        :meth:`mesh_energies`. The remaining options and return value follow
         :func:`turbomace.thermochemistry.crystal_thermo`. No broadening
         or additional force evaluation is needed.
         """
         from .thermochemistry import crystal_thermo
 
-        raw = self.get_dos(kpts=kpts, becs=becs, dielectric=dielectric)
-        return crystal_thermo(raw.get_energies(), temperature, weights=raw.get_weights(),
+        energies = self.mesh_energies(kpts, method=method, becs=becs, dielectric=dielectric)
+        return crystal_thermo(energies, temperature,
                               potentialenergy=self.energy, formula_units=formula_units,
                               imaginary=imaginary, zero_cutoff=zero_cutoff)
 

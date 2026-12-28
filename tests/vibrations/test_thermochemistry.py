@@ -236,3 +236,37 @@ def test_crystal_rejects_ambiguous_or_invalid_weights():
             crystal_thermo(bad, 300., dos=[1., 1.])
     with pytest.raises(ValueError, match="nonempty"):
         crystal_thermo([], 100.)
+
+
+@pytest.mark.parametrize("repeats", [(3, 2, 2), (3, 3, 3)])
+def test_native_mesh_skew_cell_under_sampling_and_opposite_points(repeats, monkeypatch):
+    from ase import Atoms
+    from ase.dft.kpoints import monkhorst_pack
+    from support.vibration_helpers import MorsePairs
+    from turbomace import _phonon_mesh
+    from turbomace.phonons import Phonons
+
+    atoms = Atoms("ArKr", scaled_positions=[[.03, .04, .12], [.47, .52, .55]], masses=[20., 33.],
+                  cell=[[2.5, 0., 0.], [.7, 2.625, 0.], [.4, -.5, 2.75]], pbc=True)
+    model = MorsePairs(cutoff=4.245)
+    ph = Phonons(model, supercell=repeats).run(atoms)
+    count = model.evaluations
+    for k in ((1, 1, 1), (1, 2, 3), (3, 3, 3), (4, 5, 6), (7, 3, 1)):
+        expected = ph.band_structure(monkhorst_pack(k))
+        for method in ("direct", "fft", "auto", "ase"):
+            mesh = ph.mesh_energies(k, method=method)
+            # At Gamma a near-zero squared frequency loses half its significant digits.
+            np.testing.assert_allclose(mesh, expected, atol=5.e-9, rtol=1.e-12)
+            mask = np.abs(expected) > 1.e-6
+            np.testing.assert_allclose(mesh[mask], expected[mask], atol=3.e-13, rtol=1.e-11)
+        if k == (4, 5, 6):
+            with monkeypatch.context() as ctx:
+                ctx.setattr(_phonon_mesh, "_WORK_BYTES", 128)
+                blocked = ph.mesh_energies(k)
+                np.testing.assert_allclose(blocked, expected, atol=3.e-13, rtol=1.e-11)
+    assert model.evaluations == count
+    with pytest.raises(ValueError, match="mesh method"):
+        ph.mesh_energies(method="fake")
+    for bad in ((1, -1, 1), (2, 2), (False, 1, 1)):
+        with pytest.raises(ValueError, match="kpts"):
+            ph.mesh_energies(bad)

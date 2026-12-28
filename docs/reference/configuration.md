@@ -212,6 +212,9 @@ Temperatures and pressures must be positive.
 [`crystal_thermo`](../guide/thermochemistry.md#crystal-thermodynamics)
 uses one formula unit per input cell and a 1e-7 eV zero-mode tolerance.
 Phonon results use a 10 × 10 × 10 mesh and include the static energy.
+The default mesh method shares opposite wave vectors and switches to
+panels above 64 MiB of estimated FFT storage. Polar corrections and
+averaged minimum images use the full band calculation.
 Commensurate results use the requested q-points with equal weights and
 give the vibrational contribution unless a static energy is supplied.
 
