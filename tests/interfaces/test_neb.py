@@ -519,6 +519,35 @@ def test_dynamic_prediction_misses(model, monkeypatch, start, trial, expected):
     assert calls[1] == (trial[:1] if start[0] == 1. else trial[:2])
 
 
+@pytest.mark.parametrize("old,new,third", [(1., 8., 3.), (8., 1., 3.2)])
+def test_dynamic_peak_changes_after_a_distant_move(model, monkeypatch, old, new, third):
+    """Image 1 takes or loses the peak. The resulting role change at 3 reverses its decision."""
+    from ase import Atoms
+    from ase.mep import DyNEB
+
+    def line(batch, **kwargs):
+        x = [a.positions[0, 0] for a in batch]
+        height = {0.: 0., 1.: old, 1.2: new, 2.: 2., 2.02: 2., 3.: 4., 3.2: 4., 4.: 3., 4.1: 3., 5.: 0.}
+        forces = [[.25, 0., 0.] if 3 <= u < 4 else [0., .2, 0.] for u in x]
+        return {"energy": np.array([height[u] for u in x]), "forces": np.array(forces)}
+
+    monkeypatch.setattr(model, "compute", line)
+    points = [Atoms("H", positions=[[i, 0., 0.]]) for i in range(6)]
+    control = [a.copy() for a in points]
+    attach_calculators(control, model)
+    opts = dict(k=1., fmax=.1, climb=True, method="improvedtangent")
+    reference = DyNEB(control, **opts)
+    band = TurboDyNEB(points, model, **opts)
+    trial = band.get_positions()
+    trial[:, 0] = [1.2, 2.02, 3.2, 4.1]
+    reference.set_positions(trial.copy())
+    band.set_positions(trial.copy())
+    assert band.get_positions()[2, 0] == third
+    np.testing.assert_array_equal(band.get_positions(), reference.get_positions())
+    np.testing.assert_allclose(band.get_forces(), reference.get_forces(), atol=1e-12)
+    assert band.imax == reference.imax
+
+
 def test_dynamic_validation(model):
     for opts in (dict(fmax=np.nan), dict(fmax=0.), dict(scale_fmax=-.1), dict(scale_fmax=np.inf)):
         with pytest.raises(ValueError, match="fmax"):

@@ -240,24 +240,29 @@ def _image_window(cell, pbc):
 
 
 def _project(segments, energies, forces, k, climb):
+    """Share each segment, tension and energy rise between its two neighbours."""
+    rises = np.diff(energies)
+    tension = k * np.linalg.norm(segments, axis=(1, 2))
+    return _local_forces(segments[:-1], segments[1:], rises[:-1], rises[1:], forces, np.diff(tension), climb)
+
+
+def _local_forces(before, after, a, b, forces, spring, climb):
     """Improved tangent of Henkelman and Jónsson, JCP 113, 9978 (2000).
 
     Each displacement points towards the final image. Share it and its length
     between both neighbours. At a turn the positive energy rise multiplies the
     forward segment, the negative rise in magnitude multiplies the backward one.
     """
-    rises = np.diff(energies)
-    hi = np.maximum(rises[:-1], rises[1:])
-    lo = np.minimum(rises[:-1], rises[1:])
+    hi = np.maximum(a, b)
+    lo = np.minimum(a, b)
     forward = np.where(lo > 0, 1., np.maximum(hi, 0.))
     backward = np.where(hi < 0, 1., np.maximum(-lo, 0.))
-    tangent = forward[:, None, None] * segments[1:] + backward[:, None, None] * segments[:-1]
+    tangent = forward[:, None, None] * after + backward[:, None, None] * before
     length = np.linalg.norm(tangent, axis=(1, 2), keepdims=True)
     # A flat triple or exactly opposite weighted segments can give a zero tangent.
     np.divide(tangent, length, out=tangent, where=length != 0.)
     along = np.einsum("ijk,ijk->i", forces, tangent)
-    tension = k * np.linalg.norm(segments, axis=(1, 2))
-    correction = np.diff(tension) - along
+    correction = spring - along
     if climb is not None:
         correction[climb] = -2 * along[climb]
     return forces + correction[:, None, None] * tangent
@@ -428,14 +433,14 @@ class DyNEB(NEB):
         f[frozen] = 0.
         return f.reshape(-1, 3)
 
-    def _predict(self, x, proposed, projected, top):
+    def _predict(self, x, proposed, residuals, top):
         # Only stage ordinary coordinates and FixAtoms. Arbitrary constraint
         # callbacks must be called on the real image and only on acceptance.
         group = self.images[0].calc._images
         if not self.prefetch or group.batch_size == 1 or any(
                 a.calc._images is not group or a.calc.model is not group.model for a in self.images):
             return {}
-        active = np.linalg.norm(projected, axis=2).max(axis=1) >= self._limits(x, top)
+        active = residuals >= self._limits(x, top)
         trials = {}
         for i in np.flatnonzero(active):
             trial = self.images[i + 1].copy()
@@ -451,12 +456,35 @@ class DyNEB(NEB):
             # through the ordinary calculator, which reports any actual error.
             return {}
 
+    def _after_moves(self, x, segments, energies, forces, top, trials):
+        """Prepare local residuals assuming the preceding trial was accepted.
+
+        For image i only its incoming segment can have changed. The trial for
+        image i-1 supplies that segment and the energy at its left end. Use
+        the original climbing role here and recompute if the role changes.
+        """
+        left = [j for j in trials if j + 1 < len(x)]
+        if len(left) < 2:
+            return {}
+        i = np.array(left) + 1
+        pos = np.array([trials[j][0] for j in left])
+        energy = np.array([trials[j][1][0] for j in left])
+        a = self.images[0]
+        before = self._mic(x[i] - pos, a.cell.array, a.pbc)
+        after = segments[i + 1]
+        k = np.asarray(self.k)
+        spring = (k[i + 1] * np.linalg.norm(after, axis=(1, 2))
+                  - k[i] * np.linalg.norm(before, axis=(1, 2)))
+        f = _local_forces(before, after, energies[i + 1] - energy, energies[i + 2] - energies[i + 1],
+                          forces[i], spring, i == top if self.climb else None)
+        return dict(zip(i, np.linalg.norm(f, axis=2).max(axis=1)))
+
     def set_positions(self, positions, adjust_positions=True):
         """Decide moves from left to right, as in ASE's dynamic relaxation."""
         inner = self.images[1:-1]
         proposed = np.asarray(positions).reshape(len(inner), len(inner[0]), 3)
         if not self._can_project() or any(
-                any(type(c) is not FixAtoms for c in a.constraints) for a in inner):
+                type(a) is not Atoms or any(type(c) is not FixAtoms for c in a.constraints) for a in inner):
             for i, a in enumerate(inner):
                 f = self.get_forces().reshape(proposed.shape)[i]
                 if np.linalg.norm(f, axis=1).max() >= self.fmax:
@@ -470,22 +498,31 @@ class DyNEB(NEB):
         x = self.get_positions().reshape(proposed.shape)
         energies, forces = self._physical()
         segments = self._segments(cell, pbc)
-        top = int(energies[1:-1].argsort()[-1])
+        initial = top = int(energies[1:-1].argsort()[-1])
         projected = _project(segments, energies, forces, self.k, top if self.climb else None)
-        predictions = self._predict(x, proposed, projected, top)
+        residuals = np.linalg.norm(projected, axis=2).max(axis=1)
+        predictions = self._predict(x, proposed, residuals, top)
+        moved = self._after_moves(x, segments, energies, forces, top, predictions)
+        remaining = residuals.tolist()
         for i, a in enumerate(inner):
             if np.array_equal(x[i], proposed[i]):
                 continue
-            f = _project(segments[i:i + 2], energies[i:i + 3], forces[i:i + 1], self.k[i:i + 2],
-                         0 if self.climb and i == top else None)
+            strength = remaining[i]
+            if strength is None or (self.climb and (i == top) != (i == initial)):
+                # Missed activation or a new climbing role. Read the actual prefix.
+                segments[i] = self._mic((x[i] - x[i - 1])[None], cell, pbc)[0]
+                f = _project(segments[i:i + 2], energies[i:i + 3], forces[i:i + 1], self.k[i:i + 2],
+                             0 if self.climb and i == top else None)
+                strength = np.linalg.norm(f[0], axis=1).max()
             distance = np.linalg.norm(x[i] - x[top]) if self.scale_fmax else 0.
-            if np.linalg.norm(f[0], axis=1).max() < self.fmax * (1 + self.scale_fmax * distance):
+            if strength < self.fmax * (1 + self.scale_fmax * distance):
                 continue
             a.set_positions(proposed[i])
             x[i] = a.positions
-            if i in predictions and np.array_equal(predictions[i][0], x[i]):
+            hit = i in predictions and np.array_equal(predictions[i][0], x[i])
+            if hit:
                 a.calc.store(a, *predictions[i][1])
             if i + 1 < len(inner):
-                energies[i + 1] = a.get_potential_energy()
+                remaining[i + 1] = moved.get(i + 1) if hit else None
+                energies[i + 1] = predictions[i][1][0] if hit else a.get_potential_energy()
                 top = int(energies[1:-1].argsort()[-1])
-                segments[i + 1] = self._mic((x[i + 1] - x[i])[None], cell, pbc)[0]
