@@ -23,8 +23,9 @@
   Total densities use the regular mesh method by default.
 
 - [Phonon meshes](docs/guide/thermochemistry.md#crystal-thermodynamics)
-  share spectra between opposite wave vectors and use shifted FFTs or
-  bounded lattice sums for uncorrected crystal thermodynamics.
+  share spectra between opposite wave vectors. Shifted FFTs accumulate
+  repeated sites in batches. Direct sums reuse phase factors on each
+  axis and evaluate matrix products in bounded panels.
 
 - [Crystal thermochemistry](docs/guide/thermochemistry.md#crystal-thermodynamics)
   integrates raw phonon modes, weighted q-point meshes or a sampled DOS.

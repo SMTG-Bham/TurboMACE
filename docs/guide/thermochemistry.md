@@ -110,9 +110,11 @@ The rows follow ASE Monkhorst-Pack order. With real force constants,
 opposite wave vectors have conjugate dynamical matrices and equal
 frequencies. The default computes one eigenspectrum per pair. A phase
 shift on the real-space blocks accounts for the offset of an even mesh
-before the FFT. If the estimated FFT workspace exceeds 64 MiB, the
-driver sums lattice phases on smaller panels. Both methods read the
-upper triangle of the dynamical matrix.
+before the FFT. Several lattice sites can contribute to a single grid
+point. If the estimated FFT workspace exceeds 64 MiB, the driver sums
+lattice phases on smaller panels. It reuses one-dimensional phase
+tables when they fit and computes all branches in each panel by matrix
+multiplication. Both methods read the upper triangle of the dynamical matrix.
 
 Select `method="ase"` to compare the full mesh against the conventional
 band calculation. This path is also automatic for polar corrections and

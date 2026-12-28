@@ -264,6 +264,13 @@ def test_native_mesh_skew_cell_under_sampling_and_opposite_points(repeats, monke
                 ctx.setattr(_phonon_mesh, "_WORK_BYTES", 128)
                 blocked = ph.mesh_energies(k)
                 np.testing.assert_allclose(blocked, expected, atol=3.e-13, rtol=1.e-11)
+        if k == (1, 2, 3):
+            # Several lattice sites alias the same FFT index. Accumulate
+            # their shifted coefficients even across panel boundaries.
+            with monkeypatch.context() as ctx:
+                ctx.setattr(_phonon_mesh, "_WORK_BYTES", 128)
+                blocked = ph.mesh_energies(k, method="fft")
+                np.testing.assert_allclose(blocked, expected, atol=3.e-13, rtol=1.e-11)
     assert model.evaluations == count
     with pytest.raises(ValueError, match="mesh method"):
         ph.mesh_energies(method="fake")
