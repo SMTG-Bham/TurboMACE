@@ -14,7 +14,7 @@ from turbomace.ase import TurboMACECalculator
 from turbomace.export.mace_export import export_model
 from turbomace.neb import DyNEB as TurboDyNEB
 from turbomace.neb import NEB as TurboNEB
-from turbomace.neb import _image_window, _project, _within_skin, attach_calculators
+from turbomace.neb import Anderson, _image_window, _mix, _project, _within_skin, attach_calculators
 
 
 @pytest.fixture(scope="module")
@@ -453,6 +453,85 @@ def test_vector_band_trajectory(model, tmp_path):
     band.get_forces()
     np.testing.assert_array_equal(snapshot.get_forces(), original)
     assert not np.array_equal(points[2].get_forces(), original)
+
+
+def test_anderson_least_squares():
+    """Compare with the augmented rectangular problem, including a dependent row."""
+    rng = np.random.default_rng(42)
+    s = rng.normal(size=(5, 36))
+    y = rng.normal(size=s.shape)
+    y[3] = y[1]
+    f = rng.normal(size=y.shape[1])
+    ridge = 1.e-4 * np.sum(y ** 2) / len(y)
+    matrix = np.vstack((y.T, np.sqrt(ridge) * np.eye(len(y))))
+    c, *_ = np.linalg.lstsq(matrix, np.r_[-f, np.zeros(len(y))], rcond=None)
+    reference = c @ s + .04 * (f + c @ y)
+    np.testing.assert_allclose(_mix(list(zip(s, y)), f, .04), reference, atol=1e-10, rtol=0.)
+    assert np.linalg.norm(f + c @ y) <= np.linalg.norm(f)
+
+
+@pytest.mark.parametrize("dynamic", [False, True])
+def test_anderson_single_mode(model, monkeypatch, dynamic):
+    """One secant determines the inverse stiffness of a climbing parabola."""
+    from ase import Atoms
+
+    calls = []
+
+    def parabola(batch, **kwargs):
+        x = np.array([a.positions[0, 0] for a in batch])
+        calls.append(x)
+        f = np.zeros((len(x), 3))
+        f[:, 0] = 8. * x
+        return {"energy": -4. * x ** 2, "forces": f}
+
+    monkeypatch.setattr(model, "compute", parabola)
+    path = [Atoms("H", positions=[[x, 0., 0.]]) for x in (-1., .1, 1.)]
+    goal = 1.e-10
+    band = (TurboDyNEB(path, model, climb=True, fmax=goal) if dynamic
+            else TurboNEB(path, model, climb=True))
+    with Anderson(band) as solver:
+        assert solver.run(fmax=goal, steps=3)
+        assert solver.nsteps == 2
+    assert [len(x) for x in calls] == [3, 1, 1]
+    np.testing.assert_allclose(np.concatenate(calls), [-1., .1, 1., .06, 0.], atol=1e-14)
+    assert band.imax == 1
+    assert band.emax - band.energies[0] == pytest.approx(4.)
+
+
+@pytest.mark.parametrize("dynamic", [False, True])
+def test_anderson_path(model, tmp_path, dynamic):
+    """Use the same optimiser with independent calculators and with batched forces."""
+    from ase.io import read
+    from ase.mep import DyNEB
+
+    points = _images()
+    goal = .12
+    control = _reference(points, model)
+    if dynamic:
+        control = DyNEB(control.images, climb=True, fmax=goal, method="improvedtangent")
+        band = TurboDyNEB(points, model, climb=True, fmax=goal, batch_size=3)
+    else:
+        band = TurboNEB(points, model, climb=True, batch_size=3)
+    frames = []
+    trajectory = str(tmp_path / "mix.traj")
+    for path, dest in [(control, None), (band, trajectory)]:
+        positions = []
+        with Anderson(path, maxstep=.018, memory=3, trajectory=dest) as solver:
+            solver.attach(lambda: positions.append(path.get_positions()))
+            solver.run(fmax=goal, steps=7)
+            assert len(solver._history) <= 3
+        frames.append(np.array(positions))
+    assert len(frames[1]) == 8
+    np.testing.assert_allclose(*frames, atol=2.e-10, rtol=0.)
+    moves = np.diff(frames[1], axis=0)
+    assert np.linalg.norm(moves, axis=2).max() == pytest.approx(.018)
+    np.testing.assert_array_equal(moves.reshape(7, -1, len(points[0]), 3)[:, :, [0, 3]], 0.)
+    saved = read(trajectory, index=":")
+    assert len(saved) == 8 * len(points)
+    for restored, current in zip(saved[-len(points):], points):
+        np.testing.assert_array_equal(restored.positions, current.positions)
+        np.testing.assert_allclose(restored.get_forces(apply_constraint=False),
+                                   current.get_forces(apply_constraint=False), atol=1.e-12)
 
 
 def test_fixed_snapshot(model, monkeypatch):

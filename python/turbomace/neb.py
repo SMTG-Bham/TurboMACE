@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+from collections import deque
 from numbers import Real
 from threading import RLock
 from weakref import ref
@@ -13,7 +14,9 @@ from ase.calculators.calculator import all_changes
 from ase.calculators.singlepoint import SinglePointCalculator
 from ase.constraints import FixAtoms
 from ase.geometry import find_mic
+from ase.mep import DyNEB as _ASEDyNEB
 from ase.mep import NEB as ASENEB
+from ase.optimize.optimize import Optimizer as _Optimizer
 from ase.optimize.precon import PreconImages
 
 from ._graph_version import next_graph_version
@@ -529,3 +532,95 @@ class DyNEB(NEB):
                 remaining[i + 1] = moved.get(i + 1) if hit else None
                 energies[i + 1] = predictions[i][1][0] if hit else a.get_potential_energy()
                 top = int(energies[1:-1].argsort()[-1])
+
+
+def _mix(history, force, scale):
+    """Regularised type-II Anderson mixing of the whole flattened band."""
+    dx, df = zip(*history)
+    s, y = np.stack(dx), np.stack(df)
+    gram = y @ y.T
+    # Penalise large extrapolation coefficients relative to the mean squared
+    # force change. Repeated or dependent history rows then cause no singularity.
+    gram.flat[::len(history) + 1] += 1.e-4 * np.trace(gram) / len(history)
+    c = np.linalg.solve(gram, -(y @ force))
+    return c @ s + scale * (force + c @ y)
+
+
+class Anderson(_Optimizer):
+    """Fit the coupled NEB forces towards zero using recent steps.
+
+    An ASE optimiser for fixed-cell NEB and DyNEB. Use it like ASE's FIRE.
+    A small least-squares problem estimates how to combine the recent steps
+    and their changes in band force. The optimiser then takes a short step
+    along the predicted remaining force. No energy line search is used.
+
+    ``scale`` is the initial displacement per unit force in Å²/eV. The last
+    observed inverse stiffness can adjust it to between 0.01 and 2.5 times
+    this value. ``maxstep`` limits the proposed displacement of any one
+    atom in Å. ``memory`` is the number of displacement and force differences
+    to keep. Start a new optimiser after changing the band or its settings.
+
+    The force need not be conservative. A small fitted residual cannot
+    guarantee a small actual force, especially when the climbing image or
+    active images change. Check convergence and the resulting path.
+
+    See Anderson, JACM 12, 547 (1965) and Walker and Ni, SIAM J. Numer.
+    Anal. 49, 1715 (2011).
+    """
+
+    def __init__(self, band, *, scale=0.05, maxstep=0.15, memory=8,
+                 logfile=None, trajectory=None, append_trajectory=False):
+        if not isinstance(band, (ASENEB, _ASEDyNEB)):
+            raise TypeError("Anderson requires an NEB or DyNEB band")
+        if isinstance(memory, bool) or not isinstance(memory, (int, np.integer)) or memory < 1:
+            raise ValueError("memory must be a positive integer")
+        for key, value in (("scale", scale), ("maxstep", maxstep)):
+            if isinstance(value, bool) or not isinstance(value, Real) or not np.isfinite(value) or value <= 0:
+                raise ValueError(f"{key} must be a positive finite number")
+        self.scale, self.maxstep = float(scale), float(maxstep)
+        self._history = deque(maxlen=int(memory))
+        self._previous = None
+        super().__init__(band, logfile=logfile, trajectory=trajectory, append_trajectory=append_trajectory)
+
+    def step(self):
+        """Take one capped step. Record actual displacements after constraints."""
+        band = self.atoms
+        f = np.asarray(band.get_forces(), dtype=float).flatten()
+        x = band.get_positions().flatten()
+        peak = band.imax if band.climb else None
+        ff = f @ f
+        if not np.isfinite(ff):
+            raise FloatingPointError("Nonfinite NEB force norm")
+        scale = self.scale
+        if self._previous is not None:
+            x0, f0, ff0, peak0 = self._previous
+            s, y = x - x0, f - f0
+            yy, sy = y @ y, s @ y
+            if yy > 0 and sy < 0:
+                # Best scalar fit to s + scale * y = 0 for this pair.
+                scale = np.clip(-sy / yy, 0.01 * scale, 2.5 * scale)
+            # Discard the fit across a new climbing role, a doubling of the
+            # force norm or an unresolved change (<~ 1e-13 in eV/Å or Å).
+            if peak != peak0 or ff > 4 * ff0 or yy <= 1.e-26 or s @ s <= 1.e-26:
+                self._history.clear()
+            else:
+                self._history.append((s, y))
+        if self._history:
+            try:
+                d = _mix(self._history, f, scale)
+            except np.linalg.LinAlgError:
+                self._history.clear()
+            else:
+                # Extrapolation may point against the current band force.
+                power = d @ f
+                if not np.isfinite(power) or power <= 0:
+                    self._history.clear()
+        if not self._history:
+            d = scale * f
+        longest = np.linalg.norm(d.reshape(-1, 3), axis=1).max()
+        if not np.isfinite(longest):
+            raise FloatingPointError("Nonfinite NEB step")
+        if longest > self.maxstep:
+            d *= self.maxstep / longest
+        band.set_positions((x + d).reshape(-1, 3))
+        self._previous = x, f, ff, peak
