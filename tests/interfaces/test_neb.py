@@ -471,7 +471,8 @@ def test_anderson_least_squares():
 
 
 @pytest.mark.parametrize("dynamic", [False, True])
-def test_anderson_single_mode(model, monkeypatch, dynamic):
+@pytest.mark.parametrize("k,second", [(8., .06), (80., -.05)])
+def test_anderson_single_mode(model, monkeypatch, dynamic, k, second):
     """One secant determines the inverse stiffness of a climbing parabola."""
     from ase import Atoms
 
@@ -481,8 +482,8 @@ def test_anderson_single_mode(model, monkeypatch, dynamic):
         x = np.array([a.positions[0, 0] for a in batch])
         calls.append(x)
         f = np.zeros((len(x), 3))
-        f[:, 0] = 8. * x
-        return {"energy": -4. * x ** 2, "forces": f}
+        f[:, 0] = k * x
+        return {"energy": -.5 * k * x ** 2, "forces": f}
 
     monkeypatch.setattr(model, "compute", parabola)
     path = [Atoms("H", positions=[[x, 0., 0.]]) for x in (-1., .1, 1.)]
@@ -493,9 +494,9 @@ def test_anderson_single_mode(model, monkeypatch, dynamic):
         assert solver.run(fmax=goal, steps=3)
         assert solver.nsteps == 2
     assert [len(x) for x in calls] == [3, 1, 1]
-    np.testing.assert_allclose(np.concatenate(calls), [-1., .1, 1., .06, 0.], atol=1e-14)
+    np.testing.assert_allclose(np.concatenate(calls), [-1., .1, 1., second, 0.], atol=1e-14)
     assert band.imax == 1
-    assert band.emax - band.energies[0] == pytest.approx(4.)
+    assert band.emax - band.energies[0] == pytest.approx(.5 * k)
 
 
 @pytest.mark.parametrize("dynamic", [False, True])
@@ -565,7 +566,7 @@ def test_anderson_reset(model, monkeypatch, event):
         raise np.linalg.LinAlgError("simulated failure")
 
     monkeypatch.setattr(band, "get_forces", force)
-    with Anderson(band, memory=np.int64(2), maxstep=.4) as solver:
+    with Anderson(band, memory=np.int64(1), maxstep=.4) as solver:
         solver.step()
         f[0, 0] = .5
         solver.step()
@@ -575,10 +576,8 @@ def test_anderson_reset(model, monkeypatch, event):
             band.imax = 2
         elif event == "solve":
             monkeypatch.setattr(np.linalg, "solve", fail)
-        elif event == "reverse":
-            # With one pair left, two forces of increasing magnitude predict
-            # a root behind the current position. Restart along the force.
-            solver._history.clear()
+        # With one pair, two forces increasing in magnitude predict a root
+        # behind the current position. The "reverse" case restarts along f.
         f[0, 0] = {"peak": .25, "growth": 1.5, "reverse": .75, "stale": .5, "solve": .25}[event]
         solver.step()
         assert not solver._history
