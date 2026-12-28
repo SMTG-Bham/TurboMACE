@@ -394,21 +394,29 @@ def _deformed(atoms, cell):
     return a
 
 
-def _scan_basis(model, atoms, reduce_repeats):
-    """Verify the undeformed reference once. All probes keep fractional coordinates."""
+def _scan_basis(model, atoms, reduce_repeats, *, surface=False, moving=None):
+    """Verify once. Probes deform the lattice or translate equivalent copies together."""
+    from ase.constraints import FixAtoms
+
     from ._crystal import _local_program, _motif
     from .model import TurboMACE
 
-    if (reduce_repeats and len(atoms) >= 8 and atoms.pbc.all() and not atoms.constraints
-            and type(model) is TurboMACE and model.device == "cpu" and model.precision == "fp64"
-            and _local_program(model)):
-        matched = _motif(atoms, None)
-        if matched is not None:
-            _, size, reference = matched
-            basis = atoms[:size]
-            basis.set_cell(reference[4], scale_atoms=False)
-            return basis, len(atoms) // size
-    return atoms, 1
+    if (not reduce_repeats or len(atoms) < 8 or not (atoms.pbc.any() if surface else atoms.pbc.all())
+            or type(model) is not TurboMACE or model.device != "cpu" or model.precision != "fp64"
+            or not _local_program(model)):
+        return atoms, 1
+    for c in atoms.constraints:
+        if not surface or type(c) is not FixAtoms or (moving is not None and moving[c.index].any()):
+            return atoms, 1
+    matched = _motif(atoms, None, scan=True)
+    if matched is None:
+        return atoms, 1
+    _, size, reference = matched
+    if moving is not None and not np.all(moving.reshape(-1, size) == moving[:size]):
+        return atoms, 1
+    basis = atoms[:size]
+    basis.set_cell(reference[4], scale_atoms=False)
+    return basis, len(atoms) // size
 
 
 def equation_of_state(model, atoms, *, npoints=11, eps=0.04, eos="sj", batch_size=None, max_atoms=None,
@@ -614,7 +622,7 @@ class SurfaceEnergies:
 
 
 def surface_energies(model, slabs, *, bulk=None, chemical_potentials=None, faces=2, axes=(0, 1),
-                     batch_size=None, max_atoms=None):
+                     batch_size=None, max_atoms=None, reduce_repeats=True):
     """Measure surface energies of a slab series, sharing a single reference.
 
     Parameters
@@ -625,6 +633,10 @@ def surface_energies(model, slabs, *, bulk=None, chemical_potentials=None, faces
         One or more slabs with the same choice of in-plane axes.
     bulk : ase.Atoms, optional
         One bulk reference. Every slab must match its stoichiometry.
+    reduce_repeats : bool
+        Evaluate exact periodic repeats of each input on its verified
+        basis on supported local FP64 CPU models. Areas and energies
+        always refer to the original cells.
     chemical_potentials : mapping, optional
         Element symbols to energies in eV per atom, instead of a bulk structure.
     faces : int
@@ -647,6 +659,12 @@ def surface_energies(model, slabs, *, bulk=None, chemical_potentials=None, faces
     if not slabs or not all(len(s) for s in slabs):
         raise ValueError("need at least one nonempty slab")
     areas = np.array([_plane(s, axes)[2] for s in slabs])
+
+    def totals(cells):
+        potential = resolve_potential(model, "surface_energies", needs=("compute",))
+        samples, counts = zip(*(_scan_basis(potential, a, reduce_repeats, surface=True) for a in cells))
+        return _evaluate(potential, samples, batch_size=batch_size, max_atoms=max_atoms).energies * counts
+
     if bulk is not None:
         if not isinstance(bulk, Atoms) or not len(bulk):
             raise ValueError("bulk must be a nonempty structure")
@@ -654,9 +672,9 @@ def surface_energies(model, slabs, *, bulk=None, chemical_potentials=None, faces
         for s in slabs:
             if not np.array_equal(np.bincount(s.numbers, minlength=119) * len(bulk), counts * len(s)):
                 raise ValueError("slab stoichiometry differs from bulk, supply chemical_potentials")
-        samples = evaluate_frames(model, [bulk, *slabs], batch_size=batch_size, max_atoms=max_atoms)
-        energies = samples.energies[1:]
-        refs = np.array([len(s) / len(bulk) for s in slabs]) * samples.energies[0]
+        samples = totals([bulk, *slabs])
+        energies = samples[1:]
+        refs = np.array([len(s) / len(bulk) for s in slabs]) * samples[0]
     else:
         from math import fsum
 
@@ -666,7 +684,7 @@ def surface_energies(model, slabs, *, bulk=None, chemical_potentials=None, faces
             raise ValueError(f"missing chemical potential for {exc.args[0]}") from None
         if not np.isfinite(refs).all():
             raise ValueError("chemical potentials must be finite")
-        energies = evaluate_frames(model, slabs, batch_size=batch_size, max_atoms=max_atoms).energies
+        energies = totals(slabs)
     return SurfaceEnergies(energies, refs, areas, (energies - refs) / (areas * faces))
 
 
@@ -692,7 +710,7 @@ class EnergyGrid:
 
 
 def _rigid_grid(model, atoms, moving, shape, axes, vectors, batch_size, max_atoms, reference, faults,
-                symmetry, symprec):
+                symmetry, symprec, reduce_repeats):
     if not isinstance(atoms, Atoms) or not len(atoms):
         raise ValueError("need a nonempty structure")
     ids = np.atleast_1d(np.asarray(moving))
@@ -724,6 +742,11 @@ def _rigid_grid(model, atoms, moving, shape, axes, vectors, batch_size, max_atom
     shifts = x[:, None, None] * plane[0] + y[None, :, None] * plane[1]
     symprec = number("symprec", symprec)
     model = resolve_potential(model, "rigid scan", needs=("compute",))
+    mask = np.zeros(len(atoms), dtype=bool)
+    mask[ids] = True
+    atoms, copies = _scan_basis(model, atoms, reduce_repeats, surface=True, moving=mask)
+    if copies > 1:
+        ids = np.flatnonzero(mask[:len(atoms)])
     selected = shifts.reshape(-1, 3)
     plan = None
     if symmetry:
@@ -747,14 +770,15 @@ def _rigid_grid(model, atoms, moving, shape, axes, vectors, batch_size, max_atom
             yield a
 
     samples = _evaluate(model, frames(), batch_size=batch_size, max_atoms=max_atoms)
-    energies = (samples.energies if plan is None else samples.energies[plan[1]]).reshape(shape)
+    energies = copies * (samples.energies if plan is None else samples.energies[plan[1]]).reshape(shape)
     if reference is None:
         reference = float(energies[0, 0])
     return EnergyGrid(energies, (energies - reference) / scale, shifts, reference, len(selected))
 
 
 def adsorption_grid(model, atoms, moving, *, shape=(8, 8), vectors=None, axes=(0, 1),
-                    reference=None, batch_size=None, max_atoms=None, symmetry=False, symprec=1.e-8):
+                    reference=None, batch_size=None, max_atoms=None, symmetry=False, symprec=1.e-8,
+                    reduce_repeats=True):
     """Translate an adsorbate rigidly across a surface at fixed height.
 
     Parameters
@@ -775,6 +799,10 @@ def adsorption_grid(model, atoms, moving, *, shape=(8, 8), vectors=None, axes=(0
     reference : float, optional
         Combined clean host and isolated adsorbate energy in eV. If omitted
         the grid is relative to the first site, with no binding-energy claim.
+    reduce_repeats : bool
+        Use a verified basis as in :func:`surface_energies` when the
+        moving selection repeats exactly. Displacements and energies
+        still refer to the full input cell.
     batch_size, max_atoms : int or None
         Per-call limits as in :func:`evaluate_frames`.
     symmetry : bool
@@ -790,11 +818,12 @@ def adsorption_grid(model, atoms, moving, *, shape=(8, 8), vectors=None, axes=(0
         Absolute and relative energies in eV.
     """
     return _rigid_grid(model, atoms, moving, shape, axes, vectors, batch_size, max_atoms, reference, None,
-                       symmetry, symprec)
+                       symmetry, symprec, reduce_repeats)
 
 
 def stacking_fault_grid(model, atoms, moving, *, shape=(8, 8), vectors=None, axes=(0, 1),
-                        faults="auto", batch_size=None, max_atoms=None, symmetry=False, symprec=1.e-8):
+                        faults="auto", batch_size=None, max_atoms=None, symmetry=False, symprec=1.e-8,
+                        reduce_repeats=True):
     """Measure unrelaxed stacking-fault energy per fault area.
 
     Parameters
@@ -813,7 +842,7 @@ def stacking_fault_grid(model, atoms, moving, *, shape=(8, 8), vectors=None, axe
         remaining cell axis, one otherwise. Specify one for a vacuum gap.
     batch_size, max_atoms : int or None
         Per-call limits as in :func:`evaluate_frames`.
-    symmetry, symprec : optional
+    symmetry, symprec, reduce_repeats : optional
         As in :func:`adsorption_grid`. A translated block can have a
         shorter period than the full cell.
 
@@ -825,4 +854,4 @@ def stacking_fault_grid(model, atoms, moving, *, shape=(8, 8), vectors=None, axe
     if faults is None:
         raise ValueError("faults must be a positive integer or 'auto'")
     return _rigid_grid(model, atoms, moving, shape, axes, vectors, batch_size, max_atoms, None, faults,
-                       symmetry, symprec)
+                       symmetry, symprec, reduce_repeats)

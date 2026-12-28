@@ -105,6 +105,15 @@ Choose the same strain and reference state for bulk and slab. To compare
 non-stoichiometric surfaces supply per-element `chemical_potentials` in eV
 instead of a bulk structure.
 
+The same repeat check as in a volume scan can reduce the cost per
+structure for a slab built with `base.repeat((3, 2, 1))`. Only periodic
+directions can be reduced. On a rigid grid the moving indices must repeat
+with the basis. This works for translating every copy of a top layer.
+Selecting one adsorbate from a repeated overlayer instead keeps the full
+cell. The surface drivers allow `FixAtoms` on stationary atoms. They
+retain the original area, displacements and total energies. Compare with
+`reduce_repeats=False` for a full-cell check.
+
 Both grids keep the cell fixed. Moving atoms are chosen by index or boolean
 mask. A grid with shape (n, m) takes shifts i/n and j/m along the two
 vectors, starting at zero and omitting the repeated endpoint. Choose the

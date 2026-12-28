@@ -460,3 +460,48 @@ def test_pressure_is_exact_on_a_wide_scan(eos):
         fit.volume_at_pressure([0., 2., 300.])
     with pytest.raises(ValueError, match="finite"):
         fit.volume_at_pressure([np.nan])
+
+
+def test_surface_scans_verify_the_moving_subset_before_reducing(model, monkeypatch):
+    from ase.build import bulk, fcc100
+    from turbomace.scans import adsorption_grid, stacking_fault_grid, surface_energies
+
+    base = fcc100("C", size=(1, 1, 3), a=4.05, vacuum=7.)
+    slab = base * (3, 2, 1)
+    bulk_cell = bulk("C", "fcc", a=4.05, cubic=True) * (2, 2, 1)
+    slab.set_constraint(FixAtoms(mask=slab.get_tags() == 3))
+    calls = []
+    compute = model.compute
+
+    def record(group, **kw):
+        calls.extend(map(len, group))
+        return compute(group, **kw)
+
+    monkeypatch.setattr(model, "compute", record)
+    reduced = surface_energies(model, slab, bulk=bulk_cell)
+    assert calls == [4, 3]
+    full = surface_energies(model, slab, bulk=bulk_cell, reduce_repeats=False)
+    assert calls[-2:] == [16, 18]
+    for k in ("energies", "references", "areas", "excess"):
+        np.testing.assert_allclose(getattr(reduced, k), getattr(full, k), atol=1.e-11, rtol=0)
+    top = slab.get_tags() == 1
+    for fn in (adsorption_grid, stacking_fault_grid):
+        for symmetry in (False, True):
+            calls.clear()
+            grid = fn(model, slab, top, shape=(6, 4), symmetry=symmetry)
+            assert calls == [3] * grid.evaluations
+            assert grid.evaluations < 24 if symmetry else grid.evaluations == 24
+            whole = fn(model, slab, top, shape=(6, 4), reduce_repeats=False)
+            assert calls[-24:] == [18] * 24
+            np.testing.assert_array_equal(grid.shifts, whole.shifts)
+            np.testing.assert_allclose(grid.energies, whole.energies, atol=1.e-10, rtol=0)
+            np.testing.assert_allclose(grid.values, whole.values, atol=1.e-10, rtol=0)
+    calls.clear()
+    adsorption_grid(model, slab, np.flatnonzero(top)[0], shape=(2, 2), vectors=base.cell.array[:2])
+    assert calls == [18] * 4
+    with pytest.raises(ValueError, match="constraint"):
+        adsorption_grid(model, slab, ~top, shape=(2, 2))
+    slab.positions[-1, 2] += 1.e-12
+    calls.clear()
+    stacking_fault_grid(model, slab, top, shape=(2, 2))
+    assert calls == [18] * 4

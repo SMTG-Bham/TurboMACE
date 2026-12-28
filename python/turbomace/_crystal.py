@@ -40,7 +40,7 @@ def _divisors(n):
     return [(r, n // r) for r in range(88, 1, -1) if n % r == 0]
 
 
-def _layouts(x, cell, pbc):
+def _layouts(x, cell, pbc, *, scan=False):
     """Find possible complete ASE repeats. Only full verification can accept one."""
     n = len(x)
     if pbc.all():
@@ -61,13 +61,14 @@ def _layouts(x, cell, pbc):
                     yield r, b
         yield 1, count
 
-    # Keep the existing small-cell preference. Larger cells still reduce
-    # each layer by at least eight times and obey the same geometry guards.
+    # A static scan shares this verification across all its probes.
+    # Single-frame device calls retain the higher reuse threshold.
+    min_copies, max_basis = (2, 1024) if scan else (32, 128)
     extended = []
     for i, ni in choices(0, n):
         for j, nj in choices(1, ni):
             for k, b in choices(2, nj):
-                if b <= 128 and i * j * k >= 32 and not (i == j == k and b <= 32):
+                if b <= max_basis and i * j * k >= min_copies and not (i == j == k and b <= 32):
                     yield (i, j, k), b
                 elif 128 < b <= 1024 and i * j * k >= 8:
                     extended.append(((i, j, k), b))
@@ -153,14 +154,14 @@ def _current_unit(reference, cell):
     return reference[4] if np.array_equal(cell, reference[3]) else cell / _scale(reference[0])
 
 
-def _motif(atoms, reference, model=None, tested=None):
+def _motif(atoms, reference, model=None, tested=None, *, scan=False):
     """Return (repeats per axis, basis size, reference), or None on any mismatch.
 
     ``tested`` (a list) records whether a full affine or translation test ran, the expensive part of a rejection."""
     x, cell, z = atoms.positions, atoms.cell.array, atoms.numbers
     if z.dtype.kind not in "iu" or x.dtype != np.float64 or cell.dtype != np.float64:
         return None
-    for r, b in _layouts(x, cell, atoms.pbc):
+    for r, b in _layouts(x, cell, atoms.pbc, scan=scan):
         # A broken repeat often fails at the same site in later frames.
         # Store only its index. A probe can reject but never accept a frame.
         site = getattr(model, "_crystal_mismatch", None)

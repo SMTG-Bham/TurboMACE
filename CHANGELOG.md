@@ -36,9 +36,10 @@
   can stream a batch at a time with `iter_frame_batches` to bound memory
   for both input structures and predicted forces.
 
-- [Volume and elasticity scans](docs/guide/scans.md) recognise exact
-  periodic repeats on local FP64 CPU models, evaluate the basis and
-  return results for the original cell.
+- [Volume, elasticity and surface scans](docs/guide/scans.md) recognise
+  exact periodic repeats on local FP64 CPU models, evaluate the basis
+  and return results for the original cell. Rigid grids verify that the
+  moving selection repeats with the basis.
 
 - [Quasiharmonic volume fits](docs/guide/thermochemistry.md#thermal-expansion-from-a-volume-series)
   share a single volume fit across a temperature and pressure grid and
