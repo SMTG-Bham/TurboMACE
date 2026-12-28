@@ -112,7 +112,14 @@ def _harmonic(energies, weights, temperature, potentialenergy, imaginary, zero_c
         raise ValueError("temperature must contain nonnegative values in K")
     e0 = number("potentialenergy", potentialenergy, positive=False)
     eps, weights, zero, unstable, raised = _spectrum(energies, weights, imaginary, zero_cutoff, raise_to)
-    zpe = float(.5 * np.dot(eps, weights))
+    if t.size >= 8 and len(eps) >= 128:
+        # Repeated q-points and symmetry-related branches can give
+        # exactly equal frequencies. Never round a soft mode to group it.
+        unique, inverse = np.unique(eps, return_inverse=True)
+        if len(unique) < len(eps):
+            weights = np.bincount(inverse.ravel(), weights=weights)
+            eps = unique
+    zpe = float(.5 * np.einsum("i,i->", eps, weights))
     u, f, cv = _sum_modes(eps, weights, t.ravel()).reshape((3,) + t.shape)
     kt = units.kB * t
     return ThermoResult(_value(t.copy()), _value(e0 + zpe + kt * u), _value(units.kB * (u - f)),
@@ -271,3 +278,82 @@ def ideal_gas_thermo(atoms, energies, temperature, *, pressure=1.e5, geometry="a
     return IdealGasResult(grid(temp), grid(u), grid(entropy), grid(g - kt), grid(cv),
                           vib.zero_point_energy, vib.mode_weight, vib.zero_modes, vib.imaginary_modes,
                           vib.raised_modes, grid(pres), kind, grid(h), grid(g), grid(cv + units.kB))
+
+
+def _weights(weights, n):
+    w = np.ones(n) if weights is None else _array("weights", weights)
+    if w.shape != (n,) or np.any(w < 0) or not np.any(w > 0):
+        raise ValueError(f"expected {n} nonnegative weights with positive total weight")
+    return w
+
+
+def _trapezoid(energies, dos, cutoff):
+    x, y = _array("energies", energies), _array("dos", dos)
+    if (x.ndim != 1 or y.shape != x.shape or np.any(x < 0) or np.any(np.diff(x) <= 0)
+            or np.any(y < 0)):
+        raise ValueError("a sampled DOS needs increasing nonnegative energies and nonnegative densities")
+    # The acoustic origin is singular for the oscillator entropy. As for
+    # ASE CrystalThermo, integrate from the first retained positive sample.
+    start = int(np.searchsorted(x, cutoff, side="right"))
+    if len(x) - start < 2:
+        raise ValueError("the sampled DOS must retain at least two positive energy samples")
+    dx = .5 * np.diff(x[start:])
+    widths = np.zeros_like(x)
+    widths[start:-1] = dx
+    widths[start + 1:] += dx
+    return _weights(y * widths, len(x))
+
+
+def crystal_thermo(energies, temperature, *, weights=None, dos=None, potentialenergy=0., formula_units=1,
+                   imaginary="raise", zero_cutoff=1.e-7):
+    """Harmonic crystal properties from a weighted mesh, raw modes or sampled DOS.
+
+    Parameters
+    ----------
+    energies : array-like
+        Signed phonon energies in eV. For a two-dimensional array each row
+        is one q-point, with one column per branch. A one-dimensional array
+        contains individual modes or the energy grid of a sampled DOS.
+    temperature : float or array-like
+        Temperature in K, including zero.
+    weights : array-like, optional
+        For a mesh, relative weights of the q-points (normalised here).
+        For a flat spectrum, absolute weights per mode, such as the weights
+        of a raw DOS. Defaults to equal q-point weights or unit mode weights.
+    dos : array-like, optional
+        Density of states in modes per eV per cell at strictly increasing
+        nonnegative energies. Trapezoidal integration starts at the first
+        retained energy. Omit weights when supplying a density.
+    potentialenergy : float
+        Static energy of the input cell in eV.
+    formula_units : int
+        Formula units per input cell. All extensive values are divided
+        by this number, including static energy and mode weight.
+    imaginary : {"raise", "ignore"}
+        Reject or omit unstable modes. Remaining weights are unchanged.
+    zero_cutoff : float
+        Omit energies of magnitude at most this tolerance in eV.
+
+    Returns
+    -------
+    ThermoResult
+        Harmonic results per formula unit, or per cell with the default divisor.
+    """
+    e = np.asarray(energies)
+    if e.ndim not in (1, 2) or not e.size:
+        raise ValueError("expected a nonempty flat spectrum or (q-points, branches) array")
+    units_per_cell = number("formula_units", formula_units, integer=True)
+    energy = number("potentialenergy", potentialenergy, positive=False)
+    cutoff = number("zero_cutoff", zero_cutoff, positive=False, minimum=0.)
+    if dos is not None:
+        if weights is not None:
+            raise ValueError("supply either weights or a sampled dos")
+        w = _trapezoid(e, dos, cutoff)
+    elif e.ndim == 2:
+        w = _weights(weights, len(e))
+        w = w / w.max()
+        w = np.repeat(w / w.sum(), e.shape[1])
+    else:
+        w = _weights(weights, len(e))
+    return _harmonic(e.ravel(), w / units_per_cell, temperature, energy / units_per_cell,
+                     imaginary, cutoff, 0.)

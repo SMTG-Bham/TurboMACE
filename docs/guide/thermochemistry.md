@@ -82,6 +82,47 @@ distinct in the rotor. Update the masses and symmetry number accordingly.
 The rigid-rotor approximation assumes thermally populated rotational
 states. It can be poor at low temperatures or for light rotors.
 
+## Crystal thermodynamics
+
+For a [phonon calculation](vibrations.md#periodic-phonons), sum the raw
+mode weights on a Brillouin-zone mesh. This avoids choosing a broadening
+width and preserves the low-energy part of the spectrum.
+
+```python
+from turbomace.phonons import Phonons
+
+crystal = read("relaxed-crystal.extxyz")
+phonons = Phonons(model, supercell=(3, 3, 3)).run(crystal)
+solid = phonons.thermochemistry(temperatures, kpts=(12, 12, 12))
+print(solid.helmholtz_energy, solid.cv, solid.mode_weight)
+```
+
+The energy reference is the input cell. To work per formula unit, set
+`formula_units` to the number of formula units in that cell. This divides
+the static and vibrational terms together. The default is one. Check
+convergence in the supercell size and the integration mesh independently.
+An even mesh avoids sampling the acoustic zeros at Γ. If a mesh includes
+those zeros, omitting them changes the retained weight. No other weights
+are rescaled to make up the loss.
+
+For a commensurate phonon result use
+`result.thermochemistry(temperatures, weights=weights, potentialenergy=energy)`.
+The weights are relative q-point multiplicities and `energy` is the static
+energy per input cell in eV. Its default of zero gives only the vibrational
+contribution. A line through the band structure generally gives a biased
+estimate of the Brillouin-zone integral.
+
+The standalone function accepts three representations.
+
+| Input to `crystal_thermo(energies, temperatures, ...)` | Weights |
+| --- | --- |
+| One row per q-point, one column per branch | Equal q-point weights by default. Supply relative `weights` for a reduced mesh. |
+| Flat array of discrete energies | Absolute `weights` per mode. Raw total DOS weights should sum to 3N for N atoms. |
+| Strictly increasing nonnegative energy grid | `dos` in modes per eV per cell. Trapezoidal integration starts at the first retained positive sample. |
+
+These results describe harmonic motion at fixed volume. For anharmonic
+effects see [crystal free energies](crystal-free-energy.md).
+
 ## Check soft and unstable modes
 
 Inspect `vib.get_energies()` before interpreting a free energy. Both

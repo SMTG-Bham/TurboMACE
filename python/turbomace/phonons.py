@@ -137,6 +137,22 @@ class PhononResult:
         """Return corrected real-space blocks, shape (cells, 3N, 3N), in eV/Angstrom^2."""
         return self._force_constant_blocks().copy()
 
+    def thermochemistry(self, temperature, *, kpts=(10, 10, 10), formula_units=1, imaginary="raise",
+                        zero_cutoff=1.e-7, becs=None, dielectric=None):
+        """Sum the total raw DOS and static cell energy at temperatures in K.
+
+        The mesh and optional polar correction have the meaning of
+        :meth:`get_dos`. The remaining options and return value follow
+        :func:`turbomace.thermochemistry.crystal_thermo`. No broadening
+        or additional force evaluation is needed.
+        """
+        from .thermochemistry import crystal_thermo
+
+        raw = self.get_dos(kpts=kpts, becs=becs, dielectric=dielectric)
+        return crystal_thermo(raw.get_energies(), temperature, weights=raw.get_weights(),
+                              potentialenergy=self.energy, formula_units=formula_units,
+                              imaginary=imaginary, zero_cutoff=zero_cutoff)
+
     def _force_constant_blocks(self):
         analysis = self._require_analysis()
         getter = getattr(analysis, "get_force_constants", None)
@@ -684,6 +700,22 @@ class CommensuratePhononResult:
     modes: np.ndarray | None = None
     equivalent: np.ndarray | None = field(default=None, repr=False)
     _dynamical: dict = field(default_factory=dict, repr=False)
+
+    def thermochemistry(self, temperature, *, weights=None, potentialenergy=0., formula_units=1,
+                        imaginary="raise", zero_cutoff=1.e-7):
+        """Sum a quadrature mesh of commensurate q-points at temperatures in K.
+
+        Supply relative q-point weights for a reduced mesh. The default
+        gives every requested point equal weight. Use a Brillouin-zone
+        quadrature mesh, as a band path generally samples a different
+        distribution. The default gives the vibrational contribution.
+        Pass the static input cell energy in eV to include it. See
+        :func:`turbomace.thermochemistry.crystal_thermo`.
+        """
+        from .thermochemistry import crystal_thermo
+
+        return crystal_thermo(self.energies, temperature, weights=weights, potentialenergy=potentialenergy,
+                              formula_units=formula_units, imaginary=imaginary, zero_cutoff=zero_cutoff)
 
     def dynamical_matrix(self, index):
         """The mass-weighted dynamical matrix (eV / Angstrom^2 / amu) of requested point ``index`` (computed

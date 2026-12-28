@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- [Crystal thermochemistry](docs/guide/thermochemistry.md#crystal-thermodynamics)
+  integrates raw phonon modes, weighted q-point meshes or a sampled DOS.
+  It reports extensive results per input cell or per formula unit.
+
 - [Ideal-gas thermochemistry](docs/guide/thermochemistry.md#an-isolated-molecule)
   projects free molecular motion from the Hessian and computes Gibbs
   energies on temperature and pressure grids.

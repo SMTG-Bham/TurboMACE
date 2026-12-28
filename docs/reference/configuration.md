@@ -209,6 +209,12 @@ determines the geometry from the independent rotation axes and uses
 100000 Pa, rotational symmetry number 1 and electronic spin 0 by default.
 Temperatures and pressures must be positive.
 
+[`crystal_thermo`](../guide/thermochemistry.md#crystal-thermodynamics)
+uses one formula unit per input cell and a 1e-7 eV zero-mode tolerance.
+Phonon results use a 10 × 10 × 10 mesh and include the static energy.
+Commensurate results use the requested q-points with equal weights and
+give the vibrational contribution unless a static energy is supplied.
+
 ## Variable-cell relaxation
 
 [`ExpCell`, `FrechetCell`, `UnitCell` and `StrainCell`](../guide/relax.md#scale-the-cell-for-supercells)

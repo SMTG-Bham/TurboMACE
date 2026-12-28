@@ -160,3 +160,79 @@ def test_ideal_gas_refuses_wrong_geometry_and_partial_data():
         ideal_gas_thermo(Atoms("He", cell=np.eye(3), pbc=True), [], 300.)
     with pytest.raises(ValueError, match="field-free"):
         ideal_gas_thermo(Atoms("He", info={"external_field": [1., 0., 0.]}), [], 300.)
+
+
+@pytest.mark.parametrize("origin", [0., .0002])
+def test_crystal_sampled_nonuniform_dos_and_formula_units(origin):
+    from ase.thermochemistry import CrystalThermo
+    from turbomace.thermochemistry import crystal_thermo
+
+    eps = np.geomspace(.001, .24, 223)
+    eps[0] = origin
+    dos = 3.e4 * eps**2 * np.exp(-11 * eps)
+    temperatures = np.array([75., 298., 1500.])
+    actual = crystal_thermo(eps, temperatures, dos=dos, formula_units=3, potentialenergy=-15.)
+    ref = CrystalThermo(dos, eps, formula_units=3, potentialenergy=-15.)
+    for i, t in enumerate(temperatures):
+        assert actual.internal_energy[i] == pytest.approx(ref.get_internal_energy(t, verbose=False), abs=2.e-12)
+        assert actual.entropy[i] == pytest.approx(ref.get_entropy(t, verbose=False), abs=2.e-14)
+        assert actual.helmholtz_energy[i] == pytest.approx(ref.get_helmholtz_energy(t, verbose=False), abs=2.e-12)
+
+
+def test_mesh_weights_multiplicities_and_signed_modes():
+    from turbomace.thermochemistry import crystal_thermo
+
+    x = np.array([[0., 1.e-8, .08], [-.01, .03, .07]])
+    with pytest.raises(ValueError, match="imaginary"):
+        crystal_thermo(x, 300.)
+    ts = np.linspace(0., 1200., 81)
+    r = crystal_thermo(x, ts, weights=[3., 2.], imaginary="ignore", potentialenergy=-7., formula_units=2)
+    s = crystal_thermo(np.repeat(x, [150, 100], axis=0), ts, imaginary="ignore", potentialenergy=-7., formula_units=2)
+    a = harmonic_thermo([.08], ts, potentialenergy=-7.)
+    b = harmonic_thermo([.03, .07], ts, potentialenergy=-7.)
+    assert (r.zero_modes, r.imaginary_modes, r.mode_weight) == (2, 1, .7)
+    assert s.imaginary_modes == 100 and s.zero_modes == 300
+    for prop in ("internal_energy", "helmholtz_energy", "cv", "entropy", "zero_point_energy"):
+        expected = (.6 * getattr(a, prop) + .4 * getattr(b, prop)) / 2
+        np.testing.assert_allclose(getattr(r, prop), expected, atol=1.e-14)
+        np.testing.assert_allclose(getattr(s, prop), expected, atol=1.e-14)
+    assert crystal_thermo(x, 300., weights=[1., 0.]).imaginary_modes == 0
+
+
+def test_crystal_result_matches_direct_mesh_without_new_forces():
+    from ase.dft.kpoints import monkhorst_pack
+    from support.vibration_helpers import SpringLatticeModel, lattice_cell
+    from turbomace.phonons import CommensuratePhonons, Phonons
+    from turbomace.thermochemistry import crystal_thermo
+
+    model = SpringLatticeModel()
+    a = lattice_cell(model)
+    r = Phonons(model, supercell=(3, 3, 3)).run(a)
+    before = model.evaluations
+    ts = np.array([0., 200., 400., 800.])
+    k = (4, 4, 4)
+    direct = crystal_thermo(r.band_structure(monkhorst_pack(k)), ts, potentialenergy=r.energy)
+    props = r.thermochemistry(ts, kpts=k)
+    assert model.evaluations == before and props.mode_weight == pytest.approx(3.)
+    np.testing.assert_allclose(props.helmholtz_energy, direct.helmholtz_energy, atol=1.e-12)
+    modes = CommensuratePhonons(model, symmetry=False).run(a, [[0., 0., 0.], [.5, 0., 0.]])
+    count = model.evaluations
+    sub = modes.thermochemistry(ts, weights=[1., 3.], potentialenergy=r.energy)
+    assert model.evaluations == count
+    expected = crystal_thermo(modes.energies[1], ts, potentialenergy=r.energy, weights=[.75] * 3)
+    assert sub.zero_modes == 3
+    np.testing.assert_allclose(sub.internal_energy, expected.internal_energy, atol=1.e-12)
+
+
+def test_crystal_rejects_ambiguous_or_invalid_weights():
+    from turbomace.thermochemistry import crystal_thermo
+
+    for kwargs in ({"weights": [1.]}, {"weights": [-1., 2.]}, {"weights": [0., 0.]},
+                   {"dos": [1., -2.]}, {"dos": [1., 2.], "weights": [1., 2.]}, {"formula_units": 0}):
+        with pytest.raises(ValueError):
+            crystal_thermo([.01, .02], 200., **kwargs)
+    for bad in ([.02, .01], [.02, .02], [0., .01], [-.02, .04]):
+        with pytest.raises(ValueError):
+            crystal_thermo(bad, 300., dos=[1., 1.])
+    with pytest.raises(ValueError, match="nonempty"):
+        crystal_thermo([], 100.)
