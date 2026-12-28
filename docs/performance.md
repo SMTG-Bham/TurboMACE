@@ -251,6 +251,42 @@ soon after call 128. For 64 to 1,023 atoms on B200, compare
 For 4,096 to 65,536 atoms on CUDA, use `skin=0.5` and at least 30 warm-ups. Also test moving frames that leave the
 [shorter list](guide/compute.md#ase-calculator-lists).
 
+## Choosing an NEB batch size
+
+Time a full optimisation with the same initial path and force tolerance. A
+larger batch saves calls but needs room for more neighbours and intermediate
+results. Check the peak image, both barriers and the number of steps before
+comparing times. For dynamic relaxation also count frozen images and any
+trial evaluations that were discarded.
+
+For example, use the [copper vacancy hop](guide/neb.md) with a 3 × 3 × 3
+supercell, seven internal images, no trajectory output and MP-0b2 small in
+fp64. On four pinned AMD EPYC 9V74 CPU threads with ASE 3.30.0, all the
+settings below gave 34 FIRE steps to 0.025 eV/Å, peak image 4 and a forward
+barrier of 0.64083 eV. Each path evaluated 247 images including the endpoints.
+
+| 107-atom Cu band | Model calls | Default OpenMP wait (s) | Passive wait (s) | Peak RSS (MiB) |
+| --- | ---: | ---: | ---: | ---: |
+| ASE, independent calculators | 247 | 2.698 | 3.117 | 345.4 |
+| TurboMACE NEB, default | 35 | 2.632 | 2.662 | 414.5 |
+| `batch_size=2` | 141 | 2.576 | 2.814 | 345.7 |
+| `batch_size=3` | 105 | 2.612 | 2.755 | 345.8 |
+
+These are median wall times after warm-up, rotating the first variant.
+There were 12 rounds with `OMP_WAIT_POLICY` unset and eight with
+`OMP_WAIT_POLICY=passive`. The timer included calculator and band setup,
+neighbour search, model calls and FIRE. Model loading, endpoint relaxation,
+interpolation and verification were outside the timer. The ordinary ASE
+calculator also cached stress. The band requested energy and forces only.
+Each peak resident set size came from a fresh process with passive waiting.
+
+Here a two-image cap saved about 69 MiB against the default. It was 2% faster
+with the runtime's waiting policy and 6% slower with passive waiting.
+On a single CPU thread the default already submitted one image per call for this band and
+the times were within 1% of ASE. Repeat the comparison on your own cell and
+thread layout. See the [timing and accuracy checks](https://github.com/SMTG-Bham/TurboMACE/pull/1258)
+for more paths and a comparison with identical model outputs.
+
 ## Single-call timing on A100
 
 The [combined A100 results](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/a100-combined-2026-12-15.md)

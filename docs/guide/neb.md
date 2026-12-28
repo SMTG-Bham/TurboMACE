@@ -145,7 +145,9 @@ new band or attach calculators again.
 - Compare complete paths to the same convergence criterion. Record wall time,
   memory, accepted steps, peak image, forces and barriers. Near a tie, small
   differences in floating-point sums can change the trajectory. The best
-  batch size and skin depend on the model, device and path.
+  batch size and skin depend on the model, device and path. See the
+  [CPU time and memory comparison](../performance.md#choosing-an-neb-batch-size)
+  for the copper example in a larger cell.
 
 The force rules follow Henkelman and Jónsson's
 [improved tangent](https://doi.org/10.1063/1.1323224), Henkelman, Uberuaga
