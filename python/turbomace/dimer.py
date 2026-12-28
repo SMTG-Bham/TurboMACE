@@ -60,10 +60,26 @@ class SaddleResult:
 
 @dataclass(frozen=True)
 class SearchStats:
-    """Numbers of structures evaluated and native batch submissions across all searches."""
+    """Counts of structures and model submissions during this call, excluding saved work."""
 
     evaluations: int
     calls: int
+
+
+@dataclass
+class _Pending:
+    """State after a translation, before evaluating the new position."""
+
+    atoms: Atoms
+    axis: np.ndarray
+    seed: np.ndarray
+    space: _Space
+    iteration: int = 0
+    evaluations: int = 0
+    hold: int = 0
+    curvature: float = 0.
+    history: tuple = ()
+    last: tuple | None = None
 
 
 def _dispatch(jobs, engine):
@@ -123,6 +139,18 @@ def _shift(atoms, d):
     a = atoms.copy()
     a.positions[:] += d.reshape(-1, 3)
     return a
+
+
+def _pack(state):
+    from ._search_checkpoint import geometry, snapshot
+
+    if isinstance(state, _Pending):
+        return {"pending": True, "geometry": geometry(state.atoms), "iteration": state.iteration,
+                "axis": state.axis, "seed": state.seed, "hold": state.hold, "curvature": state.curvature,
+                "history": state.history, "last": state.last, "evaluations": state.evaluations}
+    return {"pending": False, "geometry": snapshot(state.atoms), "iteration": state.steps,
+            "axis": state.mode.ravel(), "curvature": state.curvature, "evaluations": state.evaluations,
+            "mode_residual": state.mode_residual}
 
 
 def _rayleigh(axis, product):
@@ -259,13 +287,14 @@ class Dimer:
             product = co * product + si * hv
         return axis / np.linalg.norm(axis), product
 
-    def _search(self, atoms, axis, space, target, steps):
-        history, last = deque(maxlen=self.memory), None
-        evaluations = hold = 0
-        seed = axis
+    def _search(self, state, target, steps, interval):
+        atoms, axis, seed = state.atoms, state.axis, state.seed
+        space = state.space
+        history, last = deque(state.history, maxlen=self.memory), state.last
+        evaluations, hold, curvature = state.evaluations, state.hold, state.curvature
         refine = False
-        curvature = residual = 0.
-        for iteration in range(steps + 1):
+        stop = state.iteration + interval
+        for iteration in range(state.iteration, steps + 1):
             both = self.two_sided or refine or iteration == steps
             if not refine:
                 probes = [] if hold and iteration < steps else self._probes(atoms, axis, both)
@@ -341,8 +370,14 @@ class Dimer:
             if longest > self.maxstep:
                 step *= self.maxstep / longest
             atoms.positions[:] += step
+            # Only a translation retires the centre and both probes. A
+            # refinement at a stationary point can still use them.
+            if iteration + 1 >= stop:
+                return _Pending(atoms, axis, seed, space, iteration + 1, evaluations, hold, curvature,
+                                tuple(history), last)
 
-    def run(self, structures, directions, *, displacement=0., fmax=0.01, steps=150, return_stats=False):
+    def run(self, structures, directions, *, displacement=0., fmax=0.01, steps=150, return_stats=False,
+            checkpoint=None, checkpoint_interval=10):
         """Follow a trial mode from each starting point, in input order.
 
         Parameters
@@ -360,6 +395,13 @@ class Dimer:
             Translation iteration limit. Zero measures the starting geometry.
         return_stats : bool
             Return the result and a :class:`SearchStats` instance together.
+        checkpoint : path-like or None
+            If supplied, atomically replace this file after each block of
+            iterations and on completion. Custom potentials must implement
+            ``checkpoint_fingerprint()``. Use :meth:`resume` after interruption.
+        checkpoint_interval : int
+            Iterations per block (default ten). A refinement at fixed
+            position continues until the next translation or final result.
 
         Returns
         -------
@@ -374,7 +416,7 @@ class Dimer:
         shift = number("displacement", displacement, positive=False)
         target = number("fmax", fmax)
         steps = number("steps", steps, integer=True, positive=False, minimum=0)
-        jobs = []
+        states = []
         for start, direction in zip(starts, modes):
             if not isinstance(start, Atoms) or not len(start) or not np.isfinite(start.positions).all():
                 raise ValueError("a search needs a nonempty structure with finite positions")
@@ -382,18 +424,122 @@ class Dimer:
             space = _Space(a, self.remove_translation)
             axis = space.unit(direction)
             a.positions[:] += shift * axis.reshape(-1, 3)
-            jobs.append(self._search(a, axis, space, target, steps))
+            states.append(_Pending(a, axis, axis, space))
+        return self._run(states, single, target, steps, return_stats, checkpoint, checkpoint_interval)
+
+    def _run(self, states, single, target, steps, return_stats, checkpoint, checkpoint_interval):
+        interval = count("checkpoint_interval", checkpoint_interval)
+        if checkpoint is None:
+            interval = steps + 1
+        else:
+            from ._search_checkpoint import writer
+
+            save = writer(checkpoint, self.model, self._checkpoint_settings())
         size = self.batch_size
         if size is None:
+            starts = [s.atoms for s in states]
             size = _batch_size(starts, self.model, samples=3) if isinstance(
-                self.model, TurboMACE) else 3 * len(jobs)
+                self.model, TurboMACE) else 3 * len(states)
             size = min(size, 64)
         engine = _Images([], self.model, size, self.skin)
-        results = _dispatch(jobs, engine)
-        answer = results[0] if single else results
+        active = [i for i, s in enumerate(states) if isinstance(s, _Pending)]
+        while active:
+            jobs = [self._search(states[i], target, steps, interval) for i in active]
+            for i, result in zip(active, _dispatch(jobs, engine), strict=True):
+                states[i] = result
+            if checkpoint is not None:
+                save({"single": single, "target": target, "steps": steps,
+                      "searches": [_pack(s) for s in states]})
+            active = [i for i in active if isinstance(states[i], _Pending)]
+        answer = states[0] if single else states
         if return_stats:
             return answer, SearchStats(engine.evaluations, engine.calls)
         return answer
+
+    def _checkpoint_settings(self):
+        keys = ("separation", "rotation_tol", "max_rotations", "rotation_interval", "maxstep",
+                "scale", "memory", "two_sided", "escape", "remove_translation", "batch_size", "skin")
+        return {"search": type(self).__name__, "seed": getattr(self, "seed", None),
+                **{key: getattr(self, key) for key in keys}}
+
+    def _unpack(self, record, target, steps):
+        from ._search_checkpoint import restore, restore_geometry
+
+        pending = record["pending"]
+        atoms = (restore_geometry if pending else restore)(record["geometry"])
+        space = _Space(atoms, self.remove_translation)
+        iteration = number("iteration", record["iteration"], positive=False, integer=True, minimum=0, maximum=steps)
+        evaluations = count("evaluations", record["evaluations"])
+        curvature = number("curvature", record["curvature"], positive=False)
+
+        def direction(key):
+            v = np.asarray(record[key], dtype=float)
+            if (v.shape != (3 * len(atoms),)
+                    or not np.allclose(space.unit(v.reshape(-1, 3)), v, atol=1.e-9, rtol=0.)):
+                raise ValueError("invalid mode in saddle checkpoint")
+            return v
+
+        axis = direction("axis")
+        if not pending:
+            residual = number("mode_residual", record["mode_residual"], positive=False, minimum=0.)
+            raw = atoms.get_forces(apply_constraint=False)
+            norm = float(np.linalg.norm(space.free * raw, axis=1).max())
+            ok = norm < target and curvature < 0 and residual <= self.rotation_tol
+            if not ok and iteration < steps:
+                raise ValueError("incomplete saddle result in checkpoint")
+            return SaddleResult(atoms, atoms.get_potential_energy(), axis.reshape(-1, 3), curvature,
+                                residual, norm, ok, iteration, evaluations)
+
+        def pair(data):
+            array = np.asarray(data, dtype=float)
+            if array.shape != (2, axis.size) or not np.isfinite(array).all():
+                raise ValueError("invalid translation history in saddle checkpoint")
+            return tuple(array)
+
+        hold = number("hold", record["hold"], positive=False, integer=True, minimum=0,
+                      maximum=self.rotation_interval - 1)
+        last = None if record["last"] is None else pair(record["last"])
+        history = tuple(map(pair, record["history"]))
+        if len(history) > self.memory or (history and last is None) or (hold and curvature >= 0):
+            raise ValueError("inconsistent saddle checkpoint")
+        return _Pending(atoms, axis, direction("seed"), space, iteration, evaluations, hold, curvature,
+                        history, last)
+
+    def resume(self, path, *, return_stats=False, checkpoint=None, checkpoint_interval=10):
+        """Continue a trusted file saved by :meth:`run`, skipping finished searches.
+
+        Parameters
+        ----------
+        path : path-like
+            File from the same solver, settings and model. The original
+            target force, step budget and input order are retained.
+        return_stats : bool
+            Report the work done by this call separately. Each result's
+            evaluation count includes work saved before the restart.
+        checkpoint : path-like or None
+            Optional file for further progress. May be the same as ``path``.
+            By default the original file remains untouched.
+        checkpoint_interval : int
+            Iterations between saves, as in :meth:`run`.
+
+        Returns
+        -------
+        SaddleResult or list of SaddleResult
+            As in :meth:`run`. A completed run needs no model evaluations.
+        """
+        from ._search_checkpoint import read
+
+        data = read(path, self.model, self._checkpoint_settings())
+        try:
+            single = data["single"]
+            target = number("fmax", data["target"])
+            steps = number("steps", data["steps"], integer=True, positive=False, minimum=0)
+            states = [self._unpack(record, target, steps) for record in data["searches"]]
+        except (KeyError, IndexError, TypeError, ValueError) as exc:
+            raise ValueError("invalid saddle checkpoint") from exc
+        if not isinstance(single, bool) or not states or (single and len(states) != 1):
+            raise ValueError("invalid saddle batch in checkpoint")
+        return self._run(states, single, target, steps, return_stats, checkpoint, checkpoint_interval)
 
 
 class MinimumModeFollowing(Dimer):

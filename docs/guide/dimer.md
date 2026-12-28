@@ -114,6 +114,36 @@ magnitude of the estimated negative curvature exceeds four times the mode
 residual. This is a heuristic. It can change the selected saddle. Every
 candidate for convergence still receives a fresh curvature test.
 
+## Resume an interrupted batch
+
+On a time-limited allocation, save a batch between translations.
+Both solvers support the same options.
+
+```python
+results = driver.run(starts, [mode] * len(starts), fmax=0.005,
+                     checkpoint="saddles.json.gz", checkpoint_interval=5)
+
+# After an interruption, recreate the same model and driver first.
+results, work = driver.resume("saddles.json.gz", checkpoint="saddles.json.gz",
+                              checkpoint_interval=5, return_stats=True)
+print(work.evaluations, [r.evaluations for r in results])
+```
+
+Each save replaces the previous file atomically. Active searches reach
+the block boundary after translating the centre, before requesting any
+forces there. A refinement at a fixed centre finishes first. The file
+retains the initial and current direction, translation history, rotation
+schedule, target force and original step limit. It includes completed
+results in input order. Resuming a completed file takes no model calls.
+`work` counts only new evaluations. Each result counts its entire search.
+
+Only open trusted checkpoints. Keep the model and solver settings fixed
+and use a separate path for each running job. A custom potential needs
+a stable `checkpoint_fingerprint()` covering all force-model inputs.
+Choose an interval that balances lost work against the cost of writing
+the file and waiting for the slowest active search in each block. Grouping
+and numerical roundoff can change when saving is enabled.
+
 ## Search a larger subspace
 
 A dimer can stall when the trial direction is an exact positive mode.

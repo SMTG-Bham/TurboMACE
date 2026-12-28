@@ -89,6 +89,8 @@
 
 - [Dimer searches](docs/guide/dimer.md) start from one minimum, batch
   independent probes and measure the final negative mode with both ends.
+  Both saddle solvers can restart from disk with their translation history
+  and skip completed searches.
 
 - [AutoNEB](docs/guide/neb.md#grow-a-path-with-autoneb) grows a path in memory,
   reuses unchanged image results and tests convergence on the final full band.

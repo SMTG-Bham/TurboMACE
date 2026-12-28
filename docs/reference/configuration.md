@@ -196,7 +196,10 @@ verification, and refreshes every iteration. The default translation scale
 is 0.05 Å²/eV with a 0.15 Å per-atom limit and eight secant pairs.
 `MinimumModeFollowing` uses up to five basis vectors per iteration, both
 ends at every probe and a local seed of zero for the extra direction
-when a positive mode has a small residual.
+when a positive mode has a small residual. Both solvers save nothing by
+default. Pass `checkpoint` to save after each block of `checkpoint_interval`
+iterations (ten by default) and at completion. [Resuming a batch](../guide/dimer.md#resume-an-interrupted-batch)
+retains the force target and iteration limit.
 
 ## Global optimisation
 

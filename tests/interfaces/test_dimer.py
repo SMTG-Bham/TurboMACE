@@ -213,3 +213,86 @@ def test_minimum_mode_preserves_seed_bits():
     assert MinimumModeFollowing(Wells(), seed=2**110 + 1).seed == 2**110 + 1
     with pytest.raises(ValueError, match="seed"):
         MinimumModeFollowing(Wells(), seed=False)
+
+
+class SavedWells(Wells):
+    def checkpoint_fingerprint(self):
+        return {"potential": "double-well", "version": 1}
+
+
+@pytest.mark.parametrize("krylov", [False, True])
+@pytest.mark.parametrize("memory", [0, 5])
+def test_interrupted_batch_resumes_after_translation(tmp_path, krylov, memory):
+    from turbomace.dimer import MinimumModeFollowing
+
+    source = tmp_path / "partial.json.gz"
+    dest = tmp_path / "finished.json.gz"
+    point = Atoms("H")
+    starts, modes = zip((point, [[1., 0., 0.]]), well(-.85, 3), well(.34))
+    starts[1].info["fragment"] = np.array([0, 1, 2])
+    kind = MinimumModeFollowing if krylov else Dimer
+    options = {"memory": memory, "rotation_interval": 3, "rotation_tol": .003}
+
+    class Model(SavedWells):
+        def compute(self, *args, **kw):
+            if source.exists() and not getattr(self, "restart", False):
+                raise InterruptedError("allocation ended")
+            return super().compute(*args, **kw)
+
+    expected = kind(SavedWells(), **options).run(starts, modes, fmax=1.e-5)
+    before = Model()
+    with pytest.raises(InterruptedError):
+        kind(before, **options).run(starts, modes, checkpoint=source, checkpoint_interval=6, fmax=1.e-5)
+    saved = source.read_bytes()
+    after = Model()
+    after.restart = True
+    driver = kind(after, **options)
+    found, stats = driver.resume(source, checkpoint=dest, checkpoint_interval=2, return_stats=True)
+    assert saved == source.read_bytes()
+    assert stats.calls == len(after.batches)
+    assert 0 < stats.evaluations == sum(after.batches)
+    assert sum(before.batches) + stats.evaluations == sum(x.evaluations for x in expected)
+    complete, none = driver.resume(dest, return_stats=True)
+    assert none.evaluations == none.calls == 0
+    assert len(found) == len(complete) == 3
+    assert complete[0].steps == 0
+    np.testing.assert_array_equal(complete[1].atoms.info["fragment"], starts[1].info["fragment"])
+    for results in (found, complete):
+        for r, ref in zip(results, expected, strict=True):
+            assert r.converged == ref.converged
+            assert r.energy == ref.energy and r.mode_residual == ref.mode_residual
+            assert r.steps == ref.steps and r.evaluations == ref.evaluations
+            assert r.curvature == ref.curvature and r.fmax == ref.fmax
+            np.testing.assert_array_equal(r.mode, ref.mode)
+            np.testing.assert_array_equal(r.atoms.positions, ref.atoms.positions)
+            np.testing.assert_array_equal(r.atoms.get_forces(), ref.atoms.get_forces())
+
+
+def test_saddle_checkpoint_rejects_incompatible_data(tmp_path):
+    from turbomace import _search_checkpoint as storage
+    from turbomace.dimer import MinimumModeFollowing
+
+    a, mode = well(-.85, 2)
+    path = tmp_path / "single.gz"
+    with pytest.raises(ValueError, match="checkpoint_interval"):
+        Dimer(SavedWells()).run(a, mode, checkpoint_interval=0)
+    with pytest.raises(ValueError, match="checkpoint_fingerprint"):
+        Dimer(Wells()).run(a, mode, checkpoint=path)
+    model = SavedWells()
+    d = Dimer(model)
+    r = d.run(a, mode, steps=1, checkpoint=path, checkpoint_interval=1)
+    assert not r.converged and r.steps == 1
+    once = d.resume(path)
+    assert not once.converged and once.evaluations == r.evaluations
+    with pytest.raises(ValueError, match="same model"):
+        Dimer(model, scale=.3).resume(path)
+    with pytest.raises(ValueError, match="same model"):
+        MinimumModeFollowing(model).resume(path)
+    data = storage.read(path, model, d._checkpoint_settings())
+    data["searches"][0]["axis"][:] = 0.
+    storage.write(path, model, d._checkpoint_settings(), data)
+    with pytest.raises(ValueError, match="saddle checkpoint"):
+        d.resume(path)
+    path.write_bytes(path.read_bytes()[:4])
+    with pytest.raises(ValueError, match="truncated"):
+        d.resume(path)

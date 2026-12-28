@@ -208,6 +208,16 @@ along its final mode and relaxing with FIRE recovered both expected
 minima. Always verify the Hessian index independently when assigning
 a saddle.
 
+For a restart check, run the six searches with a rotation interval of
+three, one CPU thread and a batch limit of 24. Interrupt after the first
+seven iterations and reopen the file in a new process. All six searches
+were still active in each solver. Dimer reused the progress of 105
+evaluations and needed 120 more. Minimum-mode following reused 220
+and needed 137 more. Both files took less than 50 kB. Saving every three
+iterations on restart gave exactly the uninterrupted positions, forces,
+energies, modes, curvatures and step counts. Reading either completed
+batch took zero evaluations. The timing table excludes checkpoint I/O.
+
 ## Global optimisation
 
 Use eight walkers with stable identifiers 0 through 7. Start Al₆ near
