@@ -513,6 +513,54 @@ def test_spring_balance(model, monkeypatch):
     assert np.max(np.abs(band.get_forces())) < 1.e-14
 
 
+@pytest.mark.parametrize("dynamic", [False, True])
+def test_spring_anchors(model, monkeypatch, dynamic):
+    """Split at a vanishing tangent or a masked row, leaving its force intact."""
+    from ase import Atoms
+
+    def law(batch, **kwargs):
+        x = np.array([a.positions[0, 0] for a in batch])
+        energy = x.copy()
+        f = np.zeros((len(x), 3))
+        if not dynamic:
+            energy[(x >= .1) & (x <= .7)] = .4
+            f[x == .4, 1] = .2
+        return {"energy": energy, "forces": f}
+
+    monkeypatch.setattr(model, "compute", law)
+    points = [Atoms("H", positions=[[x, 0., 0.]]) for x in (0., .1, .4, .7, .8, 1.)]
+    band = (TurboDyNEB(points, model, k=1., fmax=.05) if dynamic
+            else TurboNEB(points, model, k=1.))
+    with Anderson(band, scale=.05, spring_step=1., maxstep=1.) as solver:
+        solver.step()
+    expected = np.zeros((4, 3))
+    expected[:, 0] = [.2, .4, .6, .8]
+    if not dynamic:
+        expected[1, 1] = .01
+    np.testing.assert_allclose(band.get_positions(), expected, atol=1e-14)
+
+
+def test_spring_validation(model):
+    from turbomace.ase import TurboMACECalculator
+
+    band = TurboNEB(_images(), model)
+    for bad in (True, "1", np.nan, np.inf, -.1, 1.01):
+        with pytest.raises(ValueError, match="spring_step"):
+            Anderson(band, spring_step=bad)
+    for bad in (_reference(_images(), model), TurboNEB(_images(), model, method="aseneb")):
+        with pytest.raises(ValueError, match="improved tangents"):
+            Anderson(bad, spring_step=.5)
+    for bad in (0., -.1, np.inf, np.nan):
+        band.k = [.1] * (len(band.images) - 2) + [bad]
+        with pytest.raises(ValueError, match="positive spring"):
+            Anderson(band, spring_step=1.)
+    # A replaced calculator causes a fallback to ASE projection.
+    band = TurboNEB(_images(), model)
+    band.images[1].calc = TurboMACECalculator(model)
+    with Anderson(band, spring_step=.5) as solver, pytest.raises(ValueError, match="projection"):
+        solver.step()
+
+
 def test_anderson_least_squares():
     """Compare with the augmented rectangular problem, including a dependent row."""
     rng = np.random.default_rng(42)
@@ -558,7 +606,8 @@ def test_anderson_single_mode(model, monkeypatch, dynamic, k, second):
 
 
 @pytest.mark.parametrize("dynamic", [False, True])
-def test_anderson_climbing_double_well(model, monkeypatch, dynamic):
+@pytest.mark.parametrize("spring_step", [0., .5])
+def test_anderson_climbing_double_well(model, monkeypatch, dynamic, spring_step):
     """The transverse perturbation puts the initial climber away from the saddle."""
     from ase import Atoms
 
@@ -577,7 +626,7 @@ def test_anderson_climbing_double_well(model, monkeypatch, dynamic):
             else TurboNEB(points, model, k=1.5, climb=True))
     band.get_forces()
     assert band.imax == 3
-    with Anderson(band) as solver:
+    with Anderson(band, spring_step=spring_step) as solver:
         assert solver.run(fmax=goal, steps=60)
     assert np.linalg.norm(band.get_forces(), axis=1).max() < goal
     assert band.imax == 4
