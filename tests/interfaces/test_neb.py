@@ -14,7 +14,7 @@ from turbomace.ase import TurboMACECalculator
 from turbomace.export.mace_export import export_model
 from turbomace.neb import DyNEB as TurboDyNEB
 from turbomace.neb import NEB as TurboNEB
-from turbomace.neb import _image_window, _project, _within_skin, attach_calculators
+from turbomace.neb import Anderson, _image_window, _mix, _project, _within_skin, attach_calculators
 
 
 @pytest.fixture(scope="module")
@@ -453,6 +453,180 @@ def test_vector_band_trajectory(model, tmp_path):
     band.get_forces()
     np.testing.assert_array_equal(snapshot.get_forces(), original)
     assert not np.array_equal(points[2].get_forces(), original)
+
+
+def test_anderson_least_squares():
+    """Compare with the augmented rectangular problem, including a dependent row."""
+    rng = np.random.default_rng(42)
+    s = rng.normal(size=(5, 36))
+    y = rng.normal(size=s.shape)
+    y[3] = y[1]
+    f = rng.normal(size=y.shape[1])
+    ridge = 1.e-4 * np.sum(y ** 2) / len(y)
+    matrix = np.vstack((y.T, np.sqrt(ridge) * np.eye(len(y))))
+    c, *_ = np.linalg.lstsq(matrix, np.r_[-f, np.zeros(len(y))], rcond=None)
+    reference = c @ s + .04 * (f + c @ y)
+    np.testing.assert_allclose(_mix(list(zip(s, y)), f, .04), reference, atol=1e-10, rtol=0.)
+    assert np.linalg.norm(f + c @ y) <= np.linalg.norm(f)
+
+
+@pytest.mark.parametrize("dynamic", [False, True])
+@pytest.mark.parametrize("k,second", [(8., .06), (80., -.05)])
+def test_anderson_single_mode(model, monkeypatch, dynamic, k, second):
+    """One secant determines the inverse stiffness of a climbing parabola."""
+    from ase import Atoms
+
+    calls = []
+
+    def parabola(batch, **kwargs):
+        x = np.array([a.positions[0, 0] for a in batch])
+        calls.append(x)
+        f = np.zeros((len(x), 3))
+        f[:, 0] = k * x
+        return {"energy": -.5 * k * x ** 2, "forces": f}
+
+    monkeypatch.setattr(model, "compute", parabola)
+    path = [Atoms("H", positions=[[x, 0., 0.]]) for x in (-1., .1, 1.)]
+    goal = 1.e-10
+    band = (TurboDyNEB(path, model, climb=True, fmax=goal) if dynamic
+            else TurboNEB(path, model, climb=True))
+    with Anderson(band) as solver:
+        assert solver.run(fmax=goal, steps=3)
+        assert solver.nsteps == 2
+    assert [len(x) for x in calls] == [3, 1, 1]
+    np.testing.assert_allclose(np.concatenate(calls), [-1., .1, 1., second, 0.], atol=1e-14)
+    assert band.imax == 1
+    assert band.emax - band.energies[0] == pytest.approx(.5 * k)
+
+
+@pytest.mark.parametrize("dynamic", [False, True])
+def test_anderson_climbing_double_well(model, monkeypatch, dynamic):
+    """The transverse perturbation puts the initial climber away from the saddle."""
+    from ase import Atoms
+
+    def well(batch, **kwargs):
+        x, y, z = np.stack([a.positions[0] for a in batch], axis=1)
+        energy = (1 - x * x) ** 2 + 8 * y * y + 2.5 * z * z
+        forces = np.stack([4 * x * (1 - x * x), -16 * y, -5 * z], axis=1)
+        return {"energy": energy, "forces": forces}
+
+    monkeypatch.setattr(model, "compute", well)
+    points = [Atoms("H", positions=[[x, 0., 0.]]) for x in np.linspace(-1., 1., 9)]
+    points[3].positions[0, 1] = .17
+    points[4].positions[0, 2] = .025
+    goal = .005
+    band = (TurboDyNEB(points, model, k=1.5, climb=True, fmax=goal) if dynamic
+            else TurboNEB(points, model, k=1.5, climb=True))
+    band.get_forces()
+    assert band.imax == 3
+    with Anderson(band) as solver:
+        assert solver.run(fmax=goal, steps=60)
+    assert np.linalg.norm(band.get_forces(), axis=1).max() < goal
+    assert band.imax == 4
+    assert np.linalg.norm(points[4].positions) < .002
+    assert np.linalg.norm(points[4].get_forces()) < goal
+    assert band.emax == pytest.approx(1., abs=1.e-5)
+
+
+@pytest.mark.parametrize("dynamic", [False, True])
+def test_anderson_path(model, tmp_path, dynamic):
+    """Use the same optimiser with independent calculators and with batched forces."""
+    from ase.io import read
+    from ase.mep import DyNEB
+
+    points = _images()
+    goal = .12
+    control = _reference(points, model)
+    if dynamic:
+        control = DyNEB(control.images, climb=True, fmax=goal, method="improvedtangent")
+        band = TurboDyNEB(points, model, climb=True, fmax=goal, batch_size=3)
+    else:
+        band = TurboNEB(points, model, climb=True, batch_size=3)
+    frames = []
+    trajectory = str(tmp_path / "mix.traj")
+    for path, dest in [(control, None), (band, trajectory)]:
+        positions = []
+        with Anderson(path, maxstep=.018, memory=3, trajectory=dest) as solver:
+            solver.attach(lambda: positions.append(path.get_positions()))
+            solver.run(fmax=goal, steps=7)
+            assert len(solver._history) <= 3
+        frames.append(np.array(positions))
+    assert len(frames[1]) == 8
+    np.testing.assert_allclose(*frames, atol=2.e-10, rtol=0.)
+    moves = np.diff(frames[1], axis=0)
+    assert np.linalg.norm(moves, axis=2).max() == pytest.approx(.018)
+    np.testing.assert_array_equal(moves.reshape(7, -1, len(points[0]), 3)[:, :, [0, 3]], 0.)
+    saved = read(trajectory, index=":")
+    assert len(saved) == 8 * len(points)
+    for restored, current in zip(saved[-len(points):], points):
+        np.testing.assert_array_equal(restored.positions, current.positions)
+        np.testing.assert_allclose(restored.get_forces(apply_constraint=False),
+                                   current.get_forces(apply_constraint=False), atol=1.e-12)
+
+
+def test_anderson_validation(model):
+    with pytest.raises(TypeError, match="band"):
+        Anderson(_images()[0])
+    band = TurboNEB(_images(), model)
+    for key in ("scale", "maxstep", "memory"):
+        for value in (0, -1, True, np.inf, np.nan, "2"):
+            with pytest.raises(ValueError, match=key):
+                Anderson(band, **{key: value})
+    with pytest.raises(ValueError, match="memory"):
+        Anderson(band, memory=1.5)
+
+
+@pytest.mark.parametrize("event", ["growth", "peak", "reverse", "stale", "solve"])
+def test_anderson_reset(model, monkeypatch, event):
+    """Unusable histories must revert to a force step without an extra evaluation."""
+    from ase import Atoms
+
+    band = TurboNEB([Atoms("H", positions=[[i, 0., 0.]]) for i in range(4)], model, climb=True)
+    band.imax = 1
+    f = np.zeros((2, 3))
+    f[0, 0] = 1.
+    calls = []
+
+    def force():
+        calls.append(band.imax)
+        return f
+
+    def fail(*args):
+        raise np.linalg.LinAlgError("simulated failure")
+
+    monkeypatch.setattr(band, "get_forces", force)
+    with Anderson(band, memory=np.int64(1), maxstep=.4) as solver:
+        solver.step()
+        f[0, 0] = .5
+        solver.step()
+        assert len(solver._history) == 1
+        start = band.get_positions()
+        if event == "peak":
+            band.imax = 2
+        elif event == "solve":
+            monkeypatch.setattr(np.linalg, "solve", fail)
+        # With one pair, two forces increasing in magnitude predict a root
+        # behind the current position. The "reverse" case restarts along f.
+        f[0, 0] = {"peak": .25, "growth": 1.5, "reverse": .75, "stale": .5, "solve": .25}[event]
+        solver.step()
+        assert not solver._history
+        assert len(calls) == 3
+        scale = .125 if event in ("peak", "solve") else .05
+        np.testing.assert_allclose(band.get_positions(), start + scale * f, atol=1e-14)
+
+
+def test_anderson_nonfinite(model, monkeypatch):
+    band = TurboNEB(_images(4), model)
+    start = band.get_positions()
+    f = np.ones_like(start)
+    monkeypatch.setattr(band, "get_forces", lambda: f)
+    with Anderson(band, scale=1.e170) as solver, np.errstate(over="ignore"):
+        with pytest.raises(FloatingPointError, match="step"):
+            solver.step()
+        f[0, 0] = np.nan
+        with pytest.raises(FloatingPointError, match="force"):
+            solver.step()
+    np.testing.assert_array_equal(start, band.get_positions())
 
 
 def test_fixed_snapshot(model, monkeypatch):

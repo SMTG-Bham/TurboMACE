@@ -56,6 +56,51 @@ Check convergence with respect to the supercell, number of images, starting path
 and force tolerance before using a migration barrier. A saddle can connect a
 different pair of minima. Relax downhill from both sides to check connectivity.
 
+## Choose an optimiser
+
+Batching saves model calls without changing the requested optimiser. To cut
+the number of steps as well, try `Anderson` on a fresh copy of the path. It
+fits the **coupled forces** of the whole band towards zero. The force on a
+climbing image points uphill along the path, so a line search that requires
+the highest energy to decrease can reject a useful move.
+
+```python
+from turbomace.neb import Anderson
+
+trial = NEB(path(), model, climb=True, k=0.1)
+trial.interpolate(mic=True, apply_constraint=True)
+with Anderson(trial, logfile=None) as opt:
+    if not opt.run(fmax=0.005, steps=250):
+        raise RuntimeError("The band needs more work")
+    print("Steps", opt.nsteps)
+trial.get_forces()
+print("Peak image", trial.imax)
+print("Forward barrier (eV)", trial.emax - trial.energies[0])
+print("Reverse barrier (eV)", trial.emax - trial.energies[-1])
+```
+
+Changing the optimiser changes the trajectory. Compare the same starting
+images **at the same force tolerance**. The second example uses a tighter
+target than the first. Repeat both at the tighter target before comparing
+their barriers. Check the peak geometry as well as the energy.
+
+- `Anderson` uses up to `memory=8` recent steps and force differences. The
+  initial `scale=0.05` Å²/eV sets the displacement per unit force. The
+  last step gives an estimate of the inverse stiffness. The largest proposed
+  displacement per atom is capped at `maxstep=0.15` Å. For a stiff system
+  or a poor initial path try a smaller scale and cap.
+- The fit is regularised to handle dependent steps. The optimiser discards
+  it if the climbing role changes, the force norm more than doubles, or
+  the prediction points against the force. Convergence always uses evaluated
+  forces. Start a fresh optimiser if you change the spring constants,
+  constraints or climbing option.
+- ASE's `MDMin` is a low-memory option. Its time step can need adjustment for
+  stiff molecules. FIRE and L-BFGS without a line search also work. Compare
+  complete runs and report any that reach the step limit.
+
+See the [comparison of four optimisers](../performance.md#choosing-an-neb-optimiser)
+for step counts, timings and barrier differences on copper and aluminium.
+
 ## Choose a path and read its forces
 
 - The default method is `"improvedtangent"`. Each displacement and spring length
@@ -84,7 +129,7 @@ different pair of minima. Relax downhill from both sides to check connectivity.
 `DyNEB` holds converged images still while their neighbours continue to move.
 The spring or climbing role of a stationary image can change. Every ordered
 decision includes all earlier accepted moves. Use the same `fmax` for the
-band and its optimiser.
+band and its optimiser, including when using `Anderson`.
 
 ```python
 from turbomace.neb import DyNEB

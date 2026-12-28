@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `turbomace.neb.Anderson` uses recent changes in coupled forces to reduce
+  the number of model evaluations on NEB and DyNEB paths. See
+  [choosing an optimiser](docs/guide/neb.md#choose-an-optimiser).
+
 - `turbomace.neb` batches changed images for ASE elastic bands.
   `NEB` shares periodic segments and improved tangents. `DyNEB` can
   evaluate proposed moves together while preserving ordered decisions.
