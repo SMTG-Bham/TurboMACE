@@ -191,7 +191,9 @@ neighbour skin follow the relaxation driver.
 [`MinimaHopping`](../guide/hopping.md#minima-hopping) starts at 1000 K
 with a maximum of 10000 K, a 0.5 eV window, temperature factor 1.1 and
 window factor 1.02. It looks for the second strict potential-energy
-minimum within 320 steps of 1 fs, in chunks of 32. The energy and
+minimum within 320 steps of 1 fs. CPU TurboMACE stops each escape
+immediately after a confirmed minimum. The general MD path computes
+chunks of 32 steps. The energy and
 pair-distance tolerances are 0.005 eV and 0.05 Å. Quench defaults match
 basin hopping.
 

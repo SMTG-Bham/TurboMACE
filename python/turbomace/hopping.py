@@ -12,7 +12,7 @@ from ase.constraints import FixAtoms, FixCartesian
 
 from ._batching import _structure_list
 from ._validation import count, number
-from .model import resolve_potential
+from .model import TurboMACE, resolve_potential
 
 
 @dataclass(frozen=True)
@@ -107,6 +107,19 @@ def _check(atoms):
 
 def _valid(result):
     return result.converged and not result.failed and math.isfinite(result.energy)
+
+
+def _evaluate(action, frames):
+    """Keep a coincident trial from aborting all the other walks."""
+    try:
+        return list(action(frames))
+    except RuntimeError as exc:
+        if "coincident atoms" not in str(exc):
+            raise
+        if len(frames) == 1:
+            return [None]
+        mid = len(frames) // 2
+        return _evaluate(action, frames[:mid]) + _evaluate(action, frames[mid:])
 
 
 def _rng(walker):
@@ -220,13 +233,16 @@ class _Hopping:
         return self._run(deepcopy(items), single, *_options(steps, fmax, relax_steps, callback, target_energy))
 
     def _run(self, walkers, single, steps, fmax, relax_steps, callback, target):
+        def quench(frames):
+            return self.relax.run(frames, fmax=fmax, steps=relax_steps)
+
         active = [w for w in walkers if w.energy > target]
         for _ in range(steps):
             if not active:
                 break
             trials = self._propose(active)
             candidates = [t.atoms for t in trials if t.atoms is not None]
-            quenches = iter(self.relax.run(candidates, fmax=fmax, steps=relax_steps) if candidates else ())
+            quenches = iter(_evaluate(quench, candidates) if candidates else ())
             remaining = []
             for w, t in zip(active, trials):
                 q = next(quenches) if t.atoms is not None else None
@@ -369,6 +385,71 @@ def _signature(atoms, positions):
     return d[np.lexsort((d, np.maximum(a, b), np.minimum(a, b)))]
 
 
+def _stream(trials, walkers, cfg):
+    """Velocity Verlet in half-step form for fixed Cartesian constraints.
+
+    Reuse the initial force from the quench. Only one previous geometry
+    is needed to roll back the sample confirming a turn.
+    """
+    from .neb import _Images
+    from .neighbors import resolve_skin
+
+    md = cfg.md
+    dt = md.timestep * units.fs
+    largest = max(len(t.atoms) for t in trials)
+    size = min(int(md.max_systems or len(trials)), max(1, int(md.max_atoms or 4096) // largest))
+    engine = _Images([], cfg.model, size, resolve_skin(md.skin, largest * size, False))
+    factors, moves, previous = [], [], []
+    for t, w in zip(trials, walkers):
+        a = t.atoms
+        free = np.ones_like(a.positions)
+        for c in a.constraints:
+            c.adjust_forces(a, free)
+        factor = dt**2 * free / a.get_masses()[:, None]
+        factors.append(factor)
+        moves.append(dt * a.get_velocities() + .5 * factor * w.current.get_forces(apply_constraint=False))
+        a.arrays.pop("momenta", None)
+        previous.append(np.empty_like(a.positions))
+        t.past = -math.inf, w.current_energy
+
+    active = list(range(len(trials)))
+    for step in range(1, cfg.max_md_steps + 1):
+        ready = []
+        for i in active:
+            t, dx = trials[i], moves[i]
+            x = t.atoms.positions
+            previous[i][:] = x
+            x += dx
+            if not np.isfinite(x).all() or np.max(np.abs(x)) > 1.e7 or np.max(np.sum(dx * dx, axis=1)) > 100.:
+                t.failure, t.atoms = "md_failed", None
+            else:
+                ready.append(i)
+        if not ready:
+            break
+        predictions = _evaluate(engine.compute, [trials[i].atoms for i in ready])
+        active = []
+        for i, prediction in zip(ready, predictions):
+            t = trials[i]
+            if prediction is None or not math.isfinite(prediction[0]) or not np.isfinite(prediction[1]).all():
+                t.failure, t.atoms = "md_failed", None
+                continue
+            energy, force = prediction
+            t.md_steps = step
+            before, last = t.past
+            if last < before and last < energy:
+                t.dips += 1
+                if t.dips == cfg.mdmin:
+                    t.turn_step = step - 1
+                    t.atoms.positions[:] = previous[i]
+                    continue
+            if step == cfg.max_md_steps:
+                t.failure, t.atoms = "md_limit", None
+                continue
+            t.past = last, energy
+            moves[i] += factors[i] * force
+            active.append(i)
+
+
 class MinimaHopping(_Hopping):
     """Explore distinct minima by batched microcanonical escapes and quenches.
 
@@ -389,7 +470,11 @@ class MinimaHopping(_Hopping):
         Limit per escape, including the sample after the minimum.
     chunk_size : int
         Number of steps to integrate at once before retiring walkers
-        that have found their selected minimum.
+        that have found their selected minimum in the MD driver.
+    escape_backend : {"auto", "stream", "md"}
+        On CPU TurboMACE, auto uses a streaming Verlet loop with
+        immediate retirement and no trajectory. Other models use the
+        batched MD driver. Select "md" to force the latter on CPU.
     energy_tolerance : float
         Maximum energy difference in eV for equivalent minima.
     distance_tolerance : float or None
@@ -416,7 +501,8 @@ class MinimaHopping(_Hopping):
     displacement = 0.
 
     def __init__(self, model, *, temperature=1000., window=.5, mdmin=2, timestep=1., max_md_steps=320,
-                 chunk_size=32, energy_tolerance=.005, distance_tolerance=.05, temperature_factor=1.1,
+                 chunk_size=32, escape_backend="auto", energy_tolerance=.005, distance_tolerance=.05,
+                 temperature_factor=1.1,
                  window_factor=1.02, max_temperature=10000., seed=0, optimizer=None, max_atoms=None,
                  max_systems=None, skin="auto", **load_options):
         from .md import MD, NVE
@@ -438,6 +524,12 @@ class MinimaHopping(_Hopping):
         temperature = number("temperature", temperature, maximum=self.max_temperature)
         super().__init__(model, temperature=temperature, seed=seed, optimizer=optimizer, max_atoms=max_atoms,
                          max_systems=max_systems, skin=skin, **load_options)
+        cpu = isinstance(self.model, TurboMACE) and self.model.device == "cpu"
+        if escape_backend == "auto":
+            escape_backend = "stream" if cpu else "md"
+        if escape_backend not in ("stream", "md") or (escape_backend == "stream" and not cpu):
+            raise ValueError("escape_backend must be 'auto', 'md' or 'stream' (CPU TurboMACE only)")
+        self.escape_backend = escape_backend
         self.md = MD(self.model, ensemble=NVE(), timestep=number("timestep", timestep), fix_com=False,
                      log_interval=1, trajectory_interval=1, max_atoms=max_atoms, max_systems=max_systems, skin=skin)
 
@@ -460,6 +552,9 @@ class MinimaHopping(_Hopping):
                                     fix_com=len(a) > 1 and not a.constraints)
             a.set_velocities(vel)
             trials.append(_Trial(a))
+        if self.escape_backend == "stream":
+            _stream(trials, walkers, self)
+            return trials
         pending = trials
         for start in range(0, self.max_md_steps, self.chunk_size):
             n = min(self.chunk_size, self.max_md_steps - start)

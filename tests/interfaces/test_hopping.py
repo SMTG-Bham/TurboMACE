@@ -221,3 +221,44 @@ def test_minima_validation():
                     {"window_factor": .9}, {"chunk_size": 0}, {"distance_tolerance": -.2}):
         with pytest.raises(ValueError):
             escape(**options)
+
+
+def test_coincident_trial_retires_only_that_proposal():
+    def clash(a, rng, d):
+        return np.zeros_like(a.positions) if len(a) == 1 else -a.positions
+
+    pair = Atoms("HH", positions=[[-1., 0., 0.], [1., 0., 0.]])
+    r, s = BasinHopping(Wells(), proposal=clash).run([pair, point()], steps=1)
+    assert r.history[0].outcome == "quench_failed" and r.accepted == 0
+    assert s.history[0].accepted
+    np.testing.assert_array_equal(r.current.positions, pair.positions)
+
+
+def test_cpu_stream_matches_trajectory_at_strict_turns():
+    from support.helpers import make_model, sample_structures
+    from turbomace import load
+    from turbomace.export.mace_export import export_model
+    from turbomace.hopping import MinimaHopping
+
+    model = load(export_model(make_model()), radial="exact")
+    a, b, c = sample_structures()
+    a.set_constraint([FixAtoms([0, 2]), FixCartesian(3, mask=[True, False, True])])
+    b.set_constraint(FixCartesian(0, mask=[False, True, True]))
+    opts = {"temperature": 500., "mdmin": 1, "timestep": .65, "max_md_steps": 48, "max_atoms": 19}
+    # A loose quench threshold leaves the turning geometry intact.
+    ref = MinimaHopping(model, escape_backend="md", chunk_size=11, **opts).run([a, b, c], steps=1, fmax=1.e6)
+    assert any(x.history[0].turn_step is not None for x in ref)
+    for skin in (0., .35):
+        search = MinimaHopping(model, skin=skin, **opts)
+        assert search.escape_backend == "stream"
+        results = search.run([a, b, c], steps=1, fmax=1.e6)
+        for r, baseline in zip(results, ref):
+            x, y = r.history[0], baseline.history[0]
+            assert x.outcome == y.outcome and x.turn_step == y.turn_step
+            if x.turn_step is not None:
+                assert x.md_steps == x.turn_step + 1 <= y.md_steps
+                assert x.energy == pytest.approx(y.energy, abs=1.e-10)
+            np.testing.assert_allclose(r.current.positions, baseline.current.positions, atol=2.e-10)
+        assert results[1].current.positions[0, 1] == b.positions[0, 1]
+    with pytest.raises(ValueError, match="escape_backend"):
+        escape(escape_backend="stream")

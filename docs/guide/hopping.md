@@ -105,7 +105,14 @@ cases matter. Pair comparisons can take quadratic space. Most same-basin
 returns need only a displacement check. `distance_tolerance=None` uses
 only the energy and can merge degenerate minima.
 
-The MD driver evaluates up to `chunk_size` steps per batch and carries
+On a CPU TurboMACE model the default `escape_backend="auto"` reuses the
+force from the last quench. It advances the velocities at half steps and
+retains one preceding geometry. Each walker leaves the batch immediately
+after the confirming sample. The memory for its trajectory is independent
+of the escape length. Set `skin=0` to rebuild the neighbour list each step.
+
+Other models use the [MD driver](md.md). Choose `escape_backend="md"` for
+the same path on CPU. It evaluates up to `chunk_size` steps per batch and carries
 the two latest energies between batches. `turn_step` records the selected
 geometry. `md_steps` includes any extra work through the end of the batch.
 Smaller chunks reduce spare steps while increasing driver launches.
