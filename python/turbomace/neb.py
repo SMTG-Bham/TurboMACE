@@ -20,7 +20,7 @@ from ._graph_version import next_graph_version
 from ._threads import omp_threads
 from .ase import TurboMACECalculator
 from .embedding import features_from_atoms
-from .model import as_model
+from .model import resolve_potential
 from .neighbors import build_graph
 
 _BAND_PROPERTIES = frozenset(("energy", "free_energy", "forces"))
@@ -203,7 +203,7 @@ def attach_calculators(images, model, *, batch_size=None, skin=0., **load_option
         raise ValueError("batch_size must be a positive number of images")
     if isinstance(skin, bool) or not isinstance(skin, Real) or not np.isfinite(skin) or skin < 0:
         raise ValueError("skin must be a finite nonnegative number")
-    model = as_model(model, **load_options)
+    model = resolve_potential(model, "attach_calculators", **load_options)
     if batch_size is None:
         batch_size = _batch_size(images, model)
     if skin and model.device != "cpu":

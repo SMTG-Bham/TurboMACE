@@ -7,6 +7,7 @@ import pytest
 from ase.constraints import FixAtoms
 from ase.mep import NEB
 
+from support.devices import requires_cuda
 from support.helpers import make_model, sample_structures
 from turbomace import load
 from turbomace.ase import TurboMACECalculator
@@ -164,6 +165,8 @@ def test_band_validation(model):
         attach_calculators([a, b, a], model)
     with pytest.raises(ValueError, match="nonempty"):
         attach_calculators([], model)
+    with pytest.raises(TypeError, match="attach_calculators"):
+        attach_calculators([a, b], object())
     assert a.calc is None and b.calc is None
 
 
@@ -570,3 +573,81 @@ def test_dynamic_other_constraints(model):
     control.set_positions(proposed.copy())
     np.testing.assert_array_equal(band.get_positions(), control.get_positions())
     np.testing.assert_allclose(band.get_forces(), control.get_forces(), atol=1e-10)
+
+
+def test_band_model_path_and_heads(tmp_path):
+    path = tmp_path / "heads.tmace"
+    export_model(make_model(heads=["a", "b"])).save(path)
+    images = _images(5)
+    band = TurboNEB(images, path, radial="exact", climb=True)
+    model = images[0].calc.model
+    for head in ("a", "b"):
+        images[2].info["head"] = head
+        expected = _reference(images, model)
+        np.testing.assert_allclose(band.get_forces(), expected.get_forces(), atol=1e-10)
+        np.testing.assert_allclose(band.energies, expected.energies, atol=1e-10)
+        assert not images[2].calc.check_state(images[2])
+
+
+def test_band_polar_inputs():
+    from support.polar_cases import oracle_skip, with_inputs
+    from turbomace._testing import make_polar_model
+
+    reason = oracle_skip()
+    if reason:
+        pytest.skip(reason)
+    model = load(export_model(make_polar_model()), radial="exact")
+    points = with_inputs(_images(5))
+    band = TurboNEB(points, model, climb=True, skin=.12)
+    band.get_forces()
+    points[2].info["external_field"][0] += .2
+    points[4].info["total_charge"] -= .5
+    assert "polar_inputs" in points[2].calc.check_state(points[2])
+    assert "polar_inputs" in points[4].calc.check_state(points[4])
+    expected = _reference(points, model)
+    np.testing.assert_allclose(band.get_forces(), expected.get_forces(), atol=1e-9, rtol=1e-9)
+    np.testing.assert_allclose(band.energies, expected.energies, atol=1e-9, rtol=1e-9)
+    np.testing.assert_allclose(points[2].get_charges(), expected.images[2].get_charges(), atol=1e-9)
+    assert not points[2].calc.check_state(points[2])
+
+
+def test_interpolate_reinstates_calculators(model):
+    images = _images(5)
+    band = TurboNEB(images, model, climb=True)
+    calculators = [a.calc for a in images]
+    band.interpolate(method="idpp", mic=True, apply_constraint=True)
+    assert [a.calc for a in images] == calculators
+    np.testing.assert_allclose(band.get_forces(), _reference(images, model).get_forces(), atol=1e-10)
+
+
+@pytest.mark.parametrize("device,precision", [
+    ("cpu", "fp32"),
+    pytest.param("cuda", "fp64", marks=[pytest.mark.cuda, requires_cuda]),
+    pytest.param("hip", "fp64", marks=pytest.mark.hip),
+])
+def test_band_backend(device, precision):
+    """Compare a chunked band and an ordered sweep with single-image calls on the same backend."""
+    from ase.mep import DyNEB
+
+    if device == "hip":
+        import torch
+
+        if not torch.version.hip or not torch.cuda.is_available():
+            pytest.skip("needs ROCm PyTorch and an AMD GPU")
+    model = load(export_model(make_model()), device=device, precision=precision, radial="exact")
+    tol = 2e-5 if precision == "fp32" else 1e-9
+    points = _images(7)
+    if device != "cpu":
+        with pytest.raises(ValueError, match="CPU"):
+            attach_calculators(points, model, skin=.1)
+    opts = dict(method="improvedtangent", climb=True, fmax=.1)
+    band = TurboDyNEB(points, model, batch_size=3, **opts)
+    reference = DyNEB(_reference(points, model).images, **opts)
+    for step in range(3):
+        np.testing.assert_allclose(band.get_forces(), reference.get_forces(), atol=tol, rtol=tol)
+        np.testing.assert_allclose(band.energies, reference.energies, atol=tol, rtol=tol)
+        assert band.imax == reference.imax
+        trial = band.get_positions() + np.random.default_rng(step).normal(0., .02, band.get_positions().shape)
+        band.set_positions(trial.copy())
+        reference.set_positions(trial.copy())
+        np.testing.assert_array_equal(band.get_positions(), reference.get_positions())
