@@ -221,6 +221,33 @@ iterations on restart gave exactly the uninterrupted positions, forces,
 energies, modes, curvatures and step counts. Reading either completed
 batch took zero evaluations. The timing table excludes checkpoint I/O.
 
+#### Explicit batch limits and directional products
+
+Repeat the same six starts at rotation interval three. Set dimer
+`batch_size` explicitly to 1 or 18. For minimum-mode following retain
+the automatic batch policy and vary `two_sided`. Run ten timed rounds
+in each of two fresh processes per thread count. The table gives the
+ratio of median times for the named alternatives.
+
+| Comparison | 1 thread | 1 thread repeat | 4 threads | 4 threads repeat |
+| --- | ---: | ---: | ---: | ---: |
+| Dimer, limit 1 / limit 18 | 0.90× | 0.98× | 1.05× | 1.11× |
+| Minimum-mode following, centred / one-sided | 1.54× | 1.55× | 1.61× | 1.61× |
+| ASE MinModeTranslate / one-sided minimum-mode following | 1.45× | 1.38× | 1.58× | 1.54× |
+
+The explicit dimer limits changed the model call count from 225 to
+38 at both thread counts. All six step counts were unchanged and the
+barriers agreed within 10⁻¹⁰ eV. Grouping helped on four threads.
+On one thread keep the automatic limit for this workload.
+
+One-sided intermediate products reduced the number of evaluated
+structures from 357 to 223. The four-thread solver used 40 model calls
+in either case. It retained a centred final test at the accepted mode.
+The maximum independently evaluated force in the one-sided runs was
+0.004965 eV/Å or less, just under the target. Barrier differences from
+ASE were below 0.015 meV. Check sensitivity to the separation and the
+orientation tolerance on a new system before choosing this option.
+
 ## Global optimisation
 
 Use eight walkers with stable identifiers 0 through 7. Start Al₆ near

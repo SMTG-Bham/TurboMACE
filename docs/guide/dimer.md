@@ -111,9 +111,9 @@ probes can change between batches.
 Use `stats.evaluations` to count individual structures and `stats.calls`
 to count model submissions. For a TurboMACE model on one CPU thread,
 the automatic limit is one structure per call if any start has at least
-24 atoms. To measure
-the cost of grouping on your system, compare `batch_size=1` with an
-explicit larger value. Check the call counts and final forces in both runs.
+24 atoms. To measure the cost of grouping on your system, compare
+`batch_size=1` with an explicit larger value. Check the call counts
+and final forces in both runs.
 
 The default `rotation_interval=1` rotates every step. A larger value
 allows a resolved negative mode to carry over to nearby steps if the
@@ -177,6 +177,14 @@ The default uses centred differences throughout. Use `two_sided=False`
 to reduce the cost of intermediate products. As with `Dimer`, the final
 test measures both ends. A short basis can miss instabilities. Inspect
 the spectrum and relax both sides to verify the saddle and endpoints.
+
+On the six Cu vacancy and Al surface starts in the
+[CPU measurements](../performance.md#repeated-calls-through-ase),
+`rotation_interval=3` with one-sided intermediate products needed
+223 structure evaluations, compared with 357 for centred products.
+Both schedules took 40 model calls on four threads. Compare the final
+barriers, mode residuals and downhill minima when testing this shortcut
+on a different system.
 
 Use the minimum and saddle modes to [estimate hopping rates](thermochemistry.md#from-a-saddle-to-a-hopping-rate).
 See the [saddle search API](../reference/modules/dimer.rst).
