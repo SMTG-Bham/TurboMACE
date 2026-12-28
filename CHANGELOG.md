@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- [Minima hopping](docs/guide/hopping.md#minima-hopping) computes pair
+  distances in tiles for periodic structures. Only periodic lattice
+  vectors affect the comparison between minima.
+
 - [Adsorption and fault grids](docs/guide/scans.md#surface-energies-and-translations)
   can share energies across verified surface symmetries and shorter
   translation periods with `symmetry=True`.

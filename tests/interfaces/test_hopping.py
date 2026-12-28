@@ -343,3 +343,42 @@ def test_checkpoint_keeps_previous_file_on_unsupported_proposal(tmp_path):
     with pytest.raises(ValueError, match="checkpoint_fingerprint"):
         driver.save_checkpoint(path, driver.run(point(), steps=1))
     assert path.read_bytes() == first
+
+
+@pytest.mark.parametrize("n, cell, pbc", [
+    (1, [4, 5, 6], False),
+    (320, [4, 5, 6], False),
+    (526, [[0, -4, 0], [6, 0, 0], [0, 0, 7]], True),
+    (522, [[4, 0, 0], [0, 5, 0], [5, 2, 3]], [True, True, False]),
+    (149, [[4, 0, 0], [1.4, 5, 0], [.5, 2, 6]], True),
+    (149, [[4, 0, 0], [.4, 5, 0], [0, 0, 0]], [True, True, False]),
+])
+def test_fingerprint_matches_species_sorted_minimum_images(n, cell, pbc):
+    from ase.geometry import find_mic
+    from turbomace.hopping import _signature
+
+    rng = np.random.default_rng(16)
+    atoms = Atoms(numbers=np.resize([29, 13], n), positions=rng.normal(size=(n, 3)) * 5,
+                  cell=cell, pbc=pbc)
+    # Compare against a single all-pairs calculation, including pairs
+    # across tile boundaries and several images away from the home cell.
+    i, j = np.triu_indices(n, 1)
+    d = atoms.positions[i] - atoms.positions[j]
+    basis = atoms.cell.uncomplete(atoms.pbc)
+    dist = find_mic(d, basis, atoms.pbc)[1] if atoms.pbc.any() else np.linalg.norm(d, axis=1)
+    a, b = atoms.numbers[i], atoms.numbers[j]
+    order = np.lexsort((dist, np.maximum(a, b), np.minimum(a, b)))
+    np.testing.assert_allclose(_signature(atoms, atoms.positions), dist[order], rtol=0, atol=3.e-14)
+
+
+def test_minima_distances_ignore_vacuum_vector_and_match_brute_force():
+    from turbomace.hopping import _signature
+
+    atoms = Atoms("Cu3", positions=[[0, 0, 0], [.1, .2, 10.3], [6, 7, 14.3]],
+                  cell=[[4, 0, 0], [1.5, 5, 0], [5, 2, 3]], pbc=[True, True, False])
+    shifts = np.array([(i, j) for i in range(-4, 5) for j in range(-4, 5)]) @ atoms.cell.array[:2]
+    d = np.diff(atoms.positions[np.array([[0, 1], [0, 2], [1, 2]])], axis=1)
+    expected = np.sort(np.linalg.norm(d + shifts, axis=2).min(axis=1))
+    for vector in ([5, 2, 3], [0, 0, 28], [0, 0, 0]):
+        atoms.cell[2] = vector
+        np.testing.assert_allclose(_signature(atoms, atoms.positions), expected, atol=1.e-14, rtol=0)

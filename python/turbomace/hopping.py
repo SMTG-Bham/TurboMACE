@@ -436,20 +436,66 @@ def _observe(t, result, mdmin):
         t.atoms = result.atoms
 
 
-def _signature(atoms, positions):
-    """Pair distances sorted within species pairs, at fixed composition."""
+def _periodic_distances(x, y, cell, pbc, out):
+    """Fill one species pair in tiles. Distances on the diagonal occur only once."""
     from ase.geometry import find_mic
 
-    i, j = np.triu_indices(len(atoms), 1)
-    delta = positions[i] - positions[j]
-    if len(delta) and atoms.pbc.any():
-        d = find_mic(delta, atoms.cell, atoms.pbc)[1]
+    vectors = np.abs(cell.array[pbc])
+    lengths = vectors.max(axis=0)
+    axes = np.flatnonzero(lengths)
+    cartesian = len(axes) == len(vectors) and (np.count_nonzero(vectors, axis=1) == 1).all()
+    # A general skew-cell MIC can consider many images per displacement.
+    width = 256 if cartesian else 64
+    offset = 0
+    for i in range(0, len(x), width):
+        a = x[i:i + width]
+        for j in range(i if x is y else 0, len(y), width):
+            if x is y and i == j:
+                r, s = np.triu_indices(len(a), 1)
+                delta = a[r] - a[s]
+                if not len(delta):
+                    continue
+            else:
+                delta = (a[:, None] - y[None, j:j + width]).reshape(-1, 3)
+            target = out[offset:offset + len(delta)]
+            if cartesian:
+                for k in axes:
+                    d = delta[:, k]
+                    d -= lengths[k] * np.rint(d / lengths[k])
+                np.sqrt(np.einsum("ij,ij->i", delta, delta), out=target)
+            else:
+                target[:] = find_mic(delta, cell, pbc)[1]
+            offset += len(delta)
+
+
+def _signature(atoms, positions):
+    """Sort pair distances in place, one contiguous block per species pair."""
+    periodic = atoms.pbc.any()
+    if periodic:
+        # A tilted vacuum vector cannot affect the nearest image. Keep
+        # open directions out of the basis for fractional wrapping.
+        cell = atoms.cell.uncomplete(atoms.pbc)
     else:
-        d = np.linalg.norm(delta, axis=1)
-    if len(np.unique(atoms.numbers)) == 1:
-        return np.sort(d)
-    a, b = atoms.numbers[i], atoms.numbers[j]
-    return d[np.lexsort((d, np.maximum(a, b), np.minimum(a, b)))]
+        from scipy.spatial.distance import cdist, pdist
+
+    groups = [positions[atoms.numbers == z] for z in np.unique(atoms.numbers)]
+    out = np.empty(len(atoms) * (len(atoms) - 1) // 2)
+    offset = 0
+    for i, x in enumerate(groups):
+        for y in groups[i:]:
+            n = len(x) * (len(x) - 1) // 2 if x is y else len(x) * len(y)
+            if not n:
+                continue
+            block = out[offset:offset + n]
+            if periodic:
+                _periodic_distances(x, y, cell, atoms.pbc, block)
+            elif x is y:
+                pdist(x, out=block)
+            else:
+                cdist(x, y, out=block.reshape(len(x), len(y)))
+            block.sort()
+            offset += n
+    return out
 
 
 def _stream(trials, walkers, cfg):
@@ -650,7 +696,8 @@ class MinimaHopping(_Hopping):
                     if key is None:
                         key = _signature(q.atoms, q.atoms.positions)
                     other = _signature(q.atoms, positions)
-                    if np.max(np.abs(key - other), initial=0.) > self.distance_tolerance:
+                    np.subtract(key, other, out=other)
+                    if np.max(np.abs(other, out=other), initial=0.) > self.distance_tolerance:
                         continue
             return False, "same" if i == 0 else "revisit"
         if q.energy - w.current_energy >= w.window:

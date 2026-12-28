@@ -101,9 +101,13 @@ images and are sorted separately for each species pair. They ignore
 translations, permutations of identical atoms and cluster rotations.
 Distinct structures can share this fingerprint, including mirror images.
 Consider tighter tolerances or a separate structural analysis if these
-cases matter. Pair comparisons can take quadratic space. Most same-basin
-returns need only a displacement check. `distance_tolerance=None` uses
-only the energy and can merge degenerate minima.
+cases matter. Most same-basin returns need only a displacement check.
+Otherwise the driver sorts the distances within each species pair in
+place. It computes periodic distances in tiles and excludes any vacuum
+vector from the image search. Comparing two complete distance lists
+still needs about `8 * N * (N - 1)` bytes for N atoms, plus temporary
+space for a tile. `distance_tolerance=None` uses only the energy and can
+merge degenerate minima.
 
 On a CPU TurboMACE model the default `escape_backend="auto"` reuses the
 force from the last quench. It advances the velocities at half steps and
