@@ -34,9 +34,12 @@ def _batches(model, frames, batch_size, max_atoms, snapshot):
         if batch and (len(batch) >= limit or (max_atoms is not None and total + len(atoms) > max_atoms)):
             yield batch
             batch, total = [], 0
-        batch.append(atoms.copy() if snapshot else atoms)
         total += len(atoms)
-        if len(batch) >= limit or (max_atoms is not None and total >= max_atoms):
+        full = len(batch) + 1 >= limit or (max_atoms is not None and total >= max_atoms)
+        # The final frame of a full batch reaches the model before the
+        # iterator advances. This also covers single-frame skin reuse.
+        batch.append(atoms.copy() if snapshot and not full else atoms)
+        if full:
             yield batch
             batch, total = [], 0
     if batch:
@@ -58,16 +61,14 @@ class FrameResults:
     calls: int
 
 
-def _evaluate(model, frames, *, forces=False, stress=False, batch_size=None, max_atoms=None,
-              apply_constraint=True, snapshot=False, skin=0.):
+def _iter_results(model, frames, *, forces=False, stress=False, batch_size=None, max_atoms=None,
+                  apply_constraint=True, snapshot=False, skin=0.):
     options = {"forces": forces, "stress": stress}
     if number("skin", skin, positive=False, minimum=0):
         if batch_size is not None and count("batch_size", batch_size) != 1:
             raise ValueError("positive skin requires batch_size=1 or None")
         batch_size = 1
         options["skin"] = float(skin)
-    energies, gradients, stresses = [], [], []
-    calls = 0
     for group in _batches(model, frames, batch_size, max_atoms, snapshot):
         if stress:
             from ._stress import stress_volume
@@ -75,7 +76,6 @@ def _evaluate(model, frames, *, forces=False, stress=False, batch_size=None, max
             if any(not stress_volume(a.cell.array, a.pbc, getattr(model, "is_polar", False)) > 0 for a in group):
                 raise ValueError("stress requires a cell of positive volume and full periodicity for polar models")
         result = model.compute(group, **options)
-        calls += 1
         e = np.asarray(result["energy"], dtype=float).copy()
         if e.shape != (len(group),):
             raise ValueError("model must return one energy per frame")
@@ -89,6 +89,7 @@ def _evaluate(model, frames, *, forces=False, stress=False, batch_size=None, max
             f = np.asarray(result["forces"], dtype=float).copy()
             if f.shape != (sum(map(len, group)), 3):
                 raise ValueError("model must return a force vector per atom")
+        gradients = []
         offset = 0
         for i, a in enumerate(group):
             if forces:
@@ -109,15 +110,44 @@ def _evaluate(model, frames, *, forces=False, stress=False, batch_size=None, max
                     s[i] = at.get_stress(voigt=False)
             if forces:
                 gradients.append(fi)
-        energies.append(e)
-        if stress:
-            stresses.append(s)
-    energy = np.concatenate(energies) if energies else np.empty(0)
-    sigma = (np.concatenate(stresses) if stresses else np.empty((0, 3, 3))) if stress else None
-    if not (np.isfinite(energy).all() and (sigma is None or np.isfinite(sigma).all())
-            and all(np.isfinite(x).all() for x in gradients)):
-        raise ValueError("non-finite model or constraint result")
-    return FrameResults(energy, tuple(gradients) if forces else None, sigma, calls)
+        if not (np.isfinite(e).all() and (not stress or np.isfinite(s).all())
+                and all(np.isfinite(x).all() for x in gradients)):
+            raise ValueError("non-finite model or constraint result")
+        yield FrameResults(e, tuple(gradients) if forces else None, s if stress else None, 1)
+
+
+def _evaluate(model, frames, *, forces=False, stress=False, **options):
+    chunks = list(_iter_results(model, frames, forces=forces, stress=stress, **options))
+    if not chunks:
+        return FrameResults(np.empty(0), () if forces else None, np.empty((0, 3, 3)) if stress else None, 0)
+    if len(chunks) == 1:
+        return chunks[0]
+    energies = np.concatenate([c.energies for c in chunks])
+    gradients = tuple(f for c in chunks for f in c.forces) if forces else None
+    stresses = np.concatenate([c.stresses for c in chunks]) if stress else None
+    return FrameResults(energies, gradients, stresses, len(chunks))
+
+
+def iter_frame_batches(model, frames, *, forces=False, stress=False, batch_size=None, max_atoms=None,
+                       apply_constraint=True, skin=0.):
+    """Stream predictions in input order, retaining only the current batch.
+
+    Arguments are those of :func:`evaluate_frames`. Consume each result
+    before fetching the next to limit memory. A partially filled batch can
+    require one frame of lookahead to check the atom budget. Each batch is
+    checked before it is returned. An empty input produces no results.
+
+    Yields
+    ------
+    FrameResults
+        One independent result per model call.
+    """
+    model = resolve_potential(model, "iter_frame_batches", needs=("compute",))
+    if isinstance(frames, Atoms):
+        frames = [frames]
+    yield from _iter_results(model, frames, forces=forces, stress=stress, batch_size=batch_size, max_atoms=max_atoms,
+                             apply_constraint=apply_constraint, snapshot=not isinstance(frames, (list, tuple)),
+                             skin=skin)
 
 
 def evaluate_frames(model, frames, *, forces=False, stress=False, batch_size=None, max_atoms=None,

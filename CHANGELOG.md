@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- [Trajectory evaluation](docs/guide/scans.md#re-evaluate-a-trajectory)
+  can stream a batch at a time with `iter_frame_batches` to bound memory
+  for both input structures and predicted forces.
+
 - [Volume and elasticity scans](docs/guide/scans.md) recognise exact
   periodic repeats on local FP64 CPU models, evaluate the basis and
   return results for the original cell.

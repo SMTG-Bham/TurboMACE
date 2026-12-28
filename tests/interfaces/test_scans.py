@@ -275,3 +275,52 @@ def test_no_basis_for_altered_repeats_or_system_inputs(model, monkeypatch):
         with monkeypatch.context() as m:
             m.setattr(model, field, value)
             assert _scan_basis(model, a, True)[0] is a
+
+
+def test_stream_is_lazy_and_yields_independent_checked_batches(model):
+    from turbomace.scans import iter_frame_batches
+
+    a = sample_structures()[0]
+    a.set_constraint(FixAtoms([1]))
+    reads = []
+
+    def stream():
+        for i in range(5):
+            reads.append(i)
+            a.positions[0, 0] = .05 * i
+            yield a
+        raise RuntimeError("end of data")
+
+    gen = iter_frame_batches(model, stream(), batch_size=2, forces=True, stress=True)
+    assert not reads
+    first = next(gen)
+    assert reads == [0, 1] and first.calls == 1
+    snapshots = first.energies.copy(), first.forces[0].copy(), first.stresses.copy()
+    second = next(gen)
+    assert reads == [0, 1, 2, 3] and second.calls == 1
+    with pytest.raises(RuntimeError, match="end of data"):
+        next(gen)
+    for stored, now in zip(snapshots, (first.energies, first.forces[0], first.stresses), strict=True):
+        np.testing.assert_array_equal(stored, now)
+    frames = []
+    for i in range(4):
+        a.positions[0, 0] = .05 * i
+        frames.append(a.copy())
+    reference = evaluate_frames(model, frames, forces=True, stress=True, batch_size=1)
+    np.testing.assert_allclose(np.r_[first.energies, second.energies], reference.energies, atol=1.e-11)
+    np.testing.assert_allclose(first.forces + second.forces, reference.forces, atol=1.e-10)
+    np.testing.assert_allclose(np.r_[first.stresses, second.stresses], reference.stresses, atol=1.e-10)
+    assert list(iter_frame_batches(model, [])) == []
+    single, = iter_frame_batches(model, a)
+    assert single.energies.shape == (1,) and single.forces is single.stresses is None
+
+
+def test_stream_rejects_invalid_values_before_yielding():
+    from turbomace.scans import iter_frame_batches
+
+    class Broken:
+        def compute(self, group, **options):
+            return {"energy": np.full(len(group), np.nan)}
+
+    with pytest.raises(ValueError, match="non-finite"):
+        next(iter_frame_batches(Broken(), sample_structures(), batch_size=1))

@@ -113,6 +113,20 @@ optional `batch_size` and `max_atoms` limit the amount of work in one call.
 The returned arrays cover all frames. An oversized structure runs alone.
 An iterator can reuse an Atoms object between frames.
 
+To bound **output** memory as well, consume one batch at a time. This
+example finds the maximum force over a trajectory without saving all the
+force arrays.
+
+```python
+import numpy as np
+from turbomace.scans import iter_frame_batches
+
+peak = 0.0
+for batch in iter_frame_batches(model, iread("run.traj", index=":"), forces=True):
+    peak = max(peak, max(np.linalg.norm(f, axis=1).max() for f in batch.forces))
+print(peak)
+```
+
 For consecutive frames with small displacements on a CPU or CUDA model,
 try `skin=0.5` in Angstrom to keep a neighbour list. This selects one frame
 per model call. The same option works for `elastic_tensor` across small
