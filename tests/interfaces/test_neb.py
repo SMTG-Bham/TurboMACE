@@ -1215,3 +1215,53 @@ def test_adaptive_disk_restart_reproduces_insertions_and_final_path(model, tmp_p
     with pytest.raises(ValueError, match="matching"):
         restart.save_checkpoint(saved, stage, images[:-1])
     assert restart.load_checkpoint(saved)[0] == stage
+
+
+def test_adaptive_slab_nearest_image_ignores_vacuum_vector(model):
+    from turbomace.neb import AutoNEB, _lengths
+
+    a = sample_structures()[0]
+    a.pbc = [True, True, False]
+    a.cell = [[4., 0., 0.], [1.5, 5., 0.], [5., 2., 3.]]
+    b = a.copy()
+    displacement = np.array([6., 7., 14.3])
+    b.positions[2] += displacement
+    trial = np.array([(i, j) for i in range(-4, 5) for j in range(-4, 5)]) @ a.cell.array[:2]
+    vectors = displacement - trial
+    answer = vectors[np.linalg.norm(vectors, axis=1).argmin()]
+    segment = AutoNEB(model)._insert(a, b, 1)[0]
+    np.testing.assert_allclose(segment.positions[2] - a.positions[2], .5 * answer, atol=1.e-13)
+    np.testing.assert_allclose(_lengths([a, b]), [np.linalg.norm(answer)], atol=1.e-13)
+    band = TurboNEB([a, segment, b], model)
+    np.testing.assert_allclose(band._segments(a.cell.array, a.pbc)[:, 2],
+                               np.repeat(.5 * answer[None, :], 2, axis=0), atol=1.e-13)
+
+
+def test_adaptive_short_gap_needs_no_general_image_search(model, monkeypatch):
+    import turbomace.neb as neb
+
+    a, b = _adaptive_pair()
+    a.cell = b.cell = np.diag([7., 8., 9.])
+    a.pbc = b.pbc = True
+    calls = []
+    mic = neb.find_mic
+
+    def record(x, *args):
+        calls.append(len(x))
+        return mic(x, *args)
+
+    monkeypatch.setattr(neb, "find_mic", record)
+    driver = neb.AutoNEB(model)
+    initial = driver._insert(a, b, 3)
+    lengths = neb._lengths([a, *initial, b])
+    assert not calls
+    b.positions[2] += a.cell[0]
+    again = driver._insert(a, b, 3)
+    np.testing.assert_allclose(neb._lengths([a, *again, b]), lengths, atol=1.e-13)
+    assert calls == [1, 1]
+    # IDPP uses a private copy of the periodic lattice for the interpolation.
+    a.pbc[2] = b.pbc[2] = False
+    a.cell[2] = b.cell[2] = [5., 2., 3.]
+    for p in neb.AutoNEB(model, interpolate="idpp")._insert(a, b, 2):
+        np.testing.assert_array_equal(p.cell, a.cell)
+        assert np.isfinite(p.positions).all()

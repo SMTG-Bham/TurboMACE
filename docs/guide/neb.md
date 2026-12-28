@@ -78,7 +78,9 @@ The input calculators are ignored. The driver starts with up to three
 moving images by default, then inserts one image at a time. Linear
 interpolation uses minimum images by default and preserves the supplied
 direction on half-cell ties. Use `mic=False` for a deliberately longer
-initial displacement. Inspect the path for the
+initial displacement. For a slab or wire only the periodic lattice
+vectors enter the minimum-image search. Length and insertion checks
+share a short-distance bound, so nearby atoms need no search. Inspect the path for the
 intended periodic hop and for coincident atoms. Try `interpolate="idpp"` for
 difficult initial paths.
 

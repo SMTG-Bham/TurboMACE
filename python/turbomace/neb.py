@@ -356,7 +356,7 @@ class NEB(ASENEB):
                     segments[i] = trial
                     continue
             # Keep ASE's convention for half-cell ties and uncertain shifts.
-            segments[i] = find_mic(d, cell, pbc)[0]
+            segments[i] = find_mic(d, np.where(pbc[:, None], cell, 0.), pbc)[0]
         return segments
 
     def _segments(self, cell, pbc):
@@ -765,11 +765,19 @@ def _check_path(images, model):
             raise ValueError("images disagree on constrained positions")
 
 
-def _lengths(images):
+def _lengths(images, window=None):
     lengths = np.diff([a.positions for a in images], axis=0)
     first = images[0]
     if first.pbc.any():
-        lengths = find_mic(lengths.reshape(-1, 3), first.cell, first.pbc)[0]
+        # Only individual displacements outside the certified short
+        # interval can require an image change. Exclude any vacuum vector
+        # when wrapping a slab or wire, however it happens to be tilted.
+        radius, _ = _image_window(first.cell.array, first.pbc) if window is None else window
+        flat = lengths.reshape(-1, 3)
+        long = np.einsum("ij,ij->i", flat, flat) >= radius**2
+        if long.any():
+            cell = first.cell.uncomplete(first.pbc)
+            flat[long] = find_mic(flat[long], cell, first.pbc)[0]
     return np.linalg.norm(lengths.reshape(len(images) - 1, -1), axis=1)
 
 
@@ -867,25 +875,35 @@ class AutoNEB:
         self.skin = number("skin", skin, positive=False, minimum=0)
         self.model = resolve_potential(model, "AutoNEB", **load_options)
 
-    def _insert(self, start, end, n):
+    def _insert(self, start, end, n, window=None):
         points = [_copy_image(start) for _ in range(n)]
         if self.interpolate == "linear":
             delta = end.positions - start.positions
             if self.mic and start.pbc.any():
-                nearest, lengths = find_mic(delta, start.cell, start.pbc)
+                cell = start.cell.uncomplete(start.pbc)
+                radius, _ = _image_window(cell.array, start.pbc) if window is None else window
+                direct = np.linalg.norm(delta, axis=1)
+                long = direct >= radius
                 # A jump by half a cell admits two equally short paths. Keep
                 # the supplied direction when the difference is just roundoff.
-                direct = np.linalg.norm(delta, axis=1)
-                tol = 64 * np.finfo(float).eps * np.maximum(direct, np.linalg.norm(start.cell))
-                shorter = lengths + tol < direct
-                delta[shorter] = nearest[shorter]
+                if long.any():
+                    nearest, lengths = find_mic(delta[long], cell, start.pbc)
+                    tol = 64 * np.finfo(float).eps * np.maximum(direct[long], np.linalg.norm(cell))
+                    shorter = lengths + tol < direct[long]
+                    delta[np.flatnonzero(long)[shorter]] = nearest[shorter]
             for i, point in enumerate(points, start=1):
                 point.set_positions(start.positions + (i / (n + 1)) * delta)
             return points
         # Interpolation may install temporary calculators. Keep it isolated
         # from all physical results on the two anchors.
-        segment = ASENEB([_copy_image(start), *points, _copy_image(end)], method="improvedtangent")
+        images = [_copy_image(start), *points, _copy_image(end)]
+        if self.mic and not start.pbc.all():
+            for a in images:
+                a.cell = start.cell.uncomplete(start.pbc)
+        segment = ASENEB(images, method="improvedtangent")
         segment.interpolate(method=self.interpolate, mic=self.mic, apply_constraint=True)
+        for a in points:
+            a.cell = start.cell
         return points
 
     def _window(self, images, springs, final):
@@ -998,17 +1016,18 @@ class AutoNEB:
         steps = number("steps", steps, integer=True, positive=False, minimum=0)
         _check_path(images, self.model)
         path = [_copy_image(a) for a in images]
+        window = _image_window(path[0].cell.array, path[0].pbc)
         initial = min(self.n_max, self.n_simul + 2)
         if resume is not None:
             springs = self._restart_springs(resume, len(path))
         else:
             springs = [self.k] * (max(initial, len(path)) - 1)
         if len(path) == 2:
-            path[1:1] = self._insert(path[0], path[1], initial - 2)
+            path[1:1] = self._insert(path[0], path[1], initial - 2, window)
         while len(path) < initial:
-            j = int(_lengths(path).argmax())
-            path[j + 1:j + 1] = self._insert(path[j], path[j + 1], 1)
-        if not _lengths(path).max() > 0:
+            j = int(_lengths(path, window).argmax())
+            path[j + 1:j + 1] = self._insert(path[j], path[j + 1], 1, window)
+        if not _lengths(path, window).max() > 0:
             raise ValueError("path must have nonzero length")
         stages = []
         calls = evaluations = 0
@@ -1042,8 +1061,8 @@ class AutoNEB:
                 energy = np.array([a.get_potential_energy() for a in path])
                 if not np.isfinite(energy).all():
                     raise FloatingPointError("non-finite adaptive image energy")
-                j = _gap(_lengths(path), energy, self.ratio)
-                path[j + 1:j + 1] = self._insert(path[j], path[j + 1], 1)
+                j = _gap(_lengths(path, window), energy, self.ratio)
+                path[j + 1:j + 1] = self._insert(path[j], path[j + 1], 1, window)
                 # The old tension is k*d. Each half segment now has stiffness
                 # 2*k to preserve that tension on a straight interval.
                 springs[j:j + 1] = [2 * springs[j]] * 2
