@@ -93,6 +93,10 @@ full signatures.
 | `check_geometry=True` | Synchronise the CUDA or resident HIP tensor call to check geometry. The default trusts the supplied geometry. |
 | `host_cells` | Supply a matching float64 host copy of tensor cells to avoid a readback for polar or dispersion calculations. |
 
+The ASE calculator accepts [`energy_only=True`](../guide/interfaces.md#scan-energies-without-derivatives)
+for scans. The default (`False`) caches forces and, where defined, stress with
+the energy. The option leaves derivative requests available on demand.
+
 The CUDA ASE calculator uses `skin="auto"` by default. On SM80 and SM100 this is
 up to 2 Å [where MD uses that width](../guide/compute.md#ase-calculator-lists). On a dense fixed cell it
 can try a [shorter list](../guide/compute.md#ase-calculator-lists) after repeated

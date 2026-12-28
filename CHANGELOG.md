@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `TurboMACECalculator(model, energy_only=True)` skips derivatives in ASE
+  energy scans. Forces and stress remain available on request.
+
 - `turbomace.neb.Anderson` uses recent changes in coupled forces to reduce
   the number of model evaluations on NEB and DyNEB paths. The optional
   `spring_step` preconditions the tangent forces for unevenly spaced images.

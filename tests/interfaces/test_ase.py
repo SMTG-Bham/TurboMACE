@@ -74,6 +74,59 @@ def embedded_tm():
     return load(export_model(make_model(embedding=True)), radial="exact")
 
 
+@pytest.mark.parametrize("scan", [False, True])
+def test_ase_energy_scan_and_late_derivatives(embedded_tm, monkeypatch, scan):
+    from copy import copy
+
+    from ase.constraints import Hookean
+
+    a = sample_structures()[0]
+    a.info["total_spin"] = np.array([1.])
+    a.set_constraint(Hookean(0, 1, k=0.5, rt=0.1))
+    a.calc = TurboMACECalculator(embedded_tm, energy_only=scan)
+    requests = []
+    compute = embedded_tm._compute_built
+
+    def record(atoms, g, cells, pbcs, forces, stress, *args, **kwargs):
+        requests.append((forces, stress))
+        return compute(atoms, g, cells, pbcs, forces, stress, *args, **kwargs)
+
+    monkeypatch.setattr(embedded_tm, "_compute_built", record)
+    energy = a.get_potential_energy()
+    assert a.get_potential_energy(force_consistent=True) == energy
+    assert requests == [(not scan, not scan)]
+    assert ("forces" in a.calc.results) == (not scan)
+    assert ("stress" in a.calc.results) == (not scan)
+    force = a.get_forces()
+    stress = a.get_stress()
+    assert requests == [(not scan, not scan)] + [(True, True)] * scan
+    other = a.copy()
+    other.calc = copy(a.calc)
+    other.positions[0, 0] += 0.01
+    other.get_potential_energies()
+    assert requests[-1] == (not scan, not scan)
+    assert ("forces" in other.calc.results) == (not scan)
+    assert a.get_potential_energy() == energy
+    # Compare against the normal route, including ASE's constraint contribution.
+    reference = a.copy()
+    reference.calc = TurboMACECalculator(embedded_tm)
+    np.testing.assert_allclose(energy, reference.get_potential_energy(), atol=1e-11, rtol=0)
+    np.testing.assert_allclose(force, reference.get_forces(), atol=1e-11, rtol=0)
+    np.testing.assert_allclose(stress, reference.get_stress(), atol=1e-11, rtol=0)
+    a.info["total_spin"][0] = 2.
+    changed = a.get_potential_energy()
+    assert abs(changed - energy) > 1.e-8
+    assert requests[-1] == (not scan, not scan)
+    a.calc.calculate(a, ("forces", "energy"))
+    assert requests[-1] == (True, True)
+    np.testing.assert_allclose(a.get_potential_energy(), changed, atol=1e-11, rtol=0)
+
+
+def test_ase_energy_only_flag(embedded_tm):
+    with pytest.raises(TypeError, match="energy_only"):
+        TurboMACECalculator(embedded_tm, energy_only="False")
+
+
 @pytest.mark.parametrize("feature,initial,updated", [("charge", 1.0, -2.0), ("total_spin", 1.0, 3.0)])
 def test_ase_recalculates_changed_features(embedded_tm, feature, initial, updated):
     atoms = sample_structures()[2]
