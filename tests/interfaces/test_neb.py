@@ -500,6 +500,35 @@ def test_anderson_single_mode(model, monkeypatch, dynamic, k, second):
 
 
 @pytest.mark.parametrize("dynamic", [False, True])
+def test_anderson_climbing_double_well(model, monkeypatch, dynamic):
+    """The transverse perturbation puts the initial climber away from the saddle."""
+    from ase import Atoms
+
+    def well(batch, **kwargs):
+        x, y, z = np.stack([a.positions[0] for a in batch], axis=1)
+        energy = (1 - x * x) ** 2 + 8 * y * y + 2.5 * z * z
+        forces = np.stack([4 * x * (1 - x * x), -16 * y, -5 * z], axis=1)
+        return {"energy": energy, "forces": forces}
+
+    monkeypatch.setattr(model, "compute", well)
+    points = [Atoms("H", positions=[[x, 0., 0.]]) for x in np.linspace(-1., 1., 9)]
+    points[3].positions[0, 1] = .17
+    points[4].positions[0, 2] = .025
+    goal = .005
+    band = (TurboDyNEB(points, model, k=1.5, climb=True, fmax=goal) if dynamic
+            else TurboNEB(points, model, k=1.5, climb=True))
+    band.get_forces()
+    assert band.imax == 3
+    with Anderson(band) as solver:
+        assert solver.run(fmax=goal, steps=60)
+    assert np.linalg.norm(band.get_forces(), axis=1).max() < goal
+    assert band.imax == 4
+    assert np.linalg.norm(points[4].positions) < .002
+    assert np.linalg.norm(points[4].get_forces()) < goal
+    assert band.emax == pytest.approx(1., abs=1.e-5)
+
+
+@pytest.mark.parametrize("dynamic", [False, True])
 def test_anderson_path(model, tmp_path, dynamic):
     """Use the same optimiser with independent calculators and with batched forces."""
     from ase.io import read
