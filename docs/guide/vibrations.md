@@ -105,6 +105,28 @@ In a polar insulator, long-range dipole interactions split longitudinal and tran
 
 The dipole correction uses an Ewald sum in the dielectric metric. On a given result, bands and DOS share the real-space image blocks and supercell correction when the geometry and response tensors match. The cache holds one response. If the image blocks alone would exceed 64 MiB, the sum evaluates them a pair at a time for each wavevector.
 
+### Project the density of states
+
+Compute several selections together to diagonalise each wave vector
+once. The weights measure the share of the squared Cartesian mode
+amplitudes on the selected atoms. Indices refer to the input cell.
+
+```python
+elements = sorted(set(crystal.get_chemical_symbols()))
+groups = [[i for i, atom in enumerate(crystal) if atom.symbol == symbol]
+          for symbol in elements]
+projected = phonons.get_projected_dos(groups, kpts=(12, 12, 12))
+for symbol, raw in zip(elements, projected):
+    print(symbol, raw.get_weights().sum())
+```
+
+The group weights add up to the total when every atom appears once.
+For degenerate modes, compare the sum over the degenerate subspace.
+Projected spectra use panels of Cartesian modes, including on ASE 3.23.
+For a single projection use `get_dos(indices=[...])`. The total DOS uses
+the same [mesh calculation](thermochemistry.md#crystal-thermodynamics)
+as thermochemistry. Set `verbose=True` for the full band calculation.
+
 ### Use crystal symmetry
 
 In a symmetric crystal, most displaced cells are rotated or mirrored copies of a few others. With `symmetry=True` only those few are evaluated, and their forces give the rest:

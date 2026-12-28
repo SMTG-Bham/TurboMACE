@@ -34,8 +34,6 @@ class PhononResult:
     error: str | None = None
     coloring_error: float | None = None
     _analysis: object = field(default=None, repr=False)
-    _dos_scales: dict = field(default_factory=dict, repr=False)
-    _projected_dos_supported: bool | None = field(default=None, repr=False)
     _nac_cache: tuple | None = field(default=None, init=False, repr=False, compare=False)
 
     def _require_analysis(self):
@@ -96,42 +94,46 @@ class PhononResult:
     def get_dos(self, kpts=(10, 10, 10), indices=None, verbose=False, *, becs=None, dielectric=None):
         """Return ASE RawDOSData in eV, optionally projected onto selected atoms.
 
-        ``becs`` and ``dielectric`` add the non-analytic correction of :meth:`band_structure` (the Gamma point of an
-        odd mesh keeps its analytic modes).
-
-        Projection requires an ASE implementation that honors ``indices``; older
-        releases accepting but ignoring it raise NotImplementedError here.
+        For the total DOS use :meth:`mesh_energies`. Projected weights use
+        the Cartesian mode amplitudes on the selected atoms. Use
+        :meth:`get_projected_dos` to share the eigenvectors among several
+        selections. The total weight is 3N for N atoms in the input cell.
+        With a polar correction the Gamma point of an odd mesh keeps
+        its analytic modes. Verbose output uses the full band calculation.
         """
-        import inspect
         from ase.spectrum.dosdata import RawDOSData
 
-        analysis = self._nac(becs, dielectric)
-        options = dict(kpts=kpts, indices=indices)
-        # ASE 3.23 has the same DOS data API but no verbosity keyword.
-        if "verbose" in inspect.signature(analysis.get_dos).parameters:
-            options["verbose"] = verbose
         if indices is not None:
-            if self._projected_dos_supported is None:
-                # A public behavioral check avoids coupling this adapter to ASE
-                # release numbers: an empty projection must carry zero weight.
-                probe = analysis.get_dos(**dict(options, kpts=(1, 1, 1), indices=[]))
-                self._projected_dos_supported = bool(np.all(probe.get_weights() == 0))
-            if not self._projected_dos_supported:
-                raise NotImplementedError("this ASE version does not implement projected DOS; "
-                                          "omit indices for total DOS or upgrade ASE")
-        raw = analysis.get_dos(**options)
-        mesh = tuple(kpts)
-        if indices is None or mesh not in self._dos_scales:
-            # Older ASE releases sum q-point weights rather than averaging them.
-            # Derive the global scale from the TOTAL spectrum: independently
-            # normalizing projected weights would change their physical meaning.
-            total = raw if indices is None else analysis.get_dos(**dict(options, indices=None))
-            weight = float(total.get_weights().sum())
-            if not np.isfinite(weight) or weight <= 0:
-                raise RuntimeError("ASE returned an invalid total DOS normalization")
-            self._dos_scales[mesh] = 3 * len(analysis.atoms) / weight
-        return RawDOSData(raw.get_energies(), raw.get_weights() * self._dos_scales[mesh],
-                          info=dict(raw.info))
+            return self.get_projected_dos([indices], kpts=kpts, verbose=verbose, becs=becs, dielectric=dielectric)[0]
+        if verbose:
+            from ase.dft.kpoints import monkhorst_pack
+
+            e = self.band_structure(monkhorst_pack(kpts), verbose=True, becs=becs, dielectric=dielectric)
+        else:
+            e = self.mesh_energies(kpts, becs=becs, dielectric=dielectric)
+        return RawDOSData(e.ravel(), np.full(e.size, 1. / len(e)))
+
+    def get_projected_dos(self, groups, kpts=(10, 10, 10), verbose=False, *, becs=None, dielectric=None):
+        """Compute several projected densities from a common set of modes.
+
+        Parameters
+        ----------
+        groups : iterable of index lists or boolean masks
+            Each group selects atoms of the input cell. Groups may overlap.
+        kpts, verbose, becs, dielectric
+            Mesh and response options of :meth:`get_dos`.
+
+        Returns
+        -------
+        list of ase.spectrum.dosdata.RawDOSData
+            One raw spectrum in eV per group, in the same order. Groups
+            partitioning all atoms give the total when their weights are
+            summed. Individual weights inside a degenerate eigenspace
+            depend on the eigenvectors chosen by the diagonalisation.
+        """
+        from ._phonon_mesh import projected_dos
+
+        return projected_dos(self, groups, kpts, becs, dielectric, verbose)
 
     def get_force_constants(self):
         """Return corrected real-space blocks, shape (cells, 3N, 3N), in eV/Angstrom^2."""

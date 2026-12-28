@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- [Projected phonon DOS](docs/guide/vibrations.md#project-the-density-of-states)
+  shares each eigensolve across atom groups, including on ASE 3.23.
+  Total densities use the regular mesh method by default.
+
 - [Phonon meshes](docs/guide/thermochemistry.md#crystal-thermodynamics)
   share spectra between opposite wave vectors and use shifted FFTs or
   bounded lattice sums for uncorrected crystal thermodynamics.

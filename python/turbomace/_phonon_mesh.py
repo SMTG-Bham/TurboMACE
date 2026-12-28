@@ -83,3 +83,50 @@ def mesh_energies(result, kpts, method, becs, dielectric):
     evaluate = _fft if method == "fft" else _direct
     first = evaluate(d, r.astype(np.int64), mesh, stop)
     return np.concatenate((first, first[:n // 2][::-1]))
+
+
+def _selection(indices, n):
+    a = np.asarray(indices)
+    if a.ndim != 1:
+        raise ValueError("provide one list of atom indices per projection")
+    if a.dtype.kind == "b" and a.shape == (n,):
+        return np.flatnonzero(a)
+    if not len(a):
+        return np.empty(0, dtype=int)
+    if a.dtype.kind not in "iu" or np.any(a < -n) or np.any(a >= n):
+        raise ValueError("projected DOS needs valid atom indices")
+    a = a.astype(np.intp) % n
+    if len(np.unique(a)) != len(a):
+        raise ValueError("atom indices must be distinct within a projection")
+    return a
+
+
+def projected_dos(result, groups, kpts, becs, dielectric, verbose):
+    """Project all requested groups from one set of Cartesian modes per panel."""
+    from ase.dft.kpoints import monkhorst_pack
+    from ase.spectrum.dosdata import RawDOSData
+
+    n = len(result.atoms)
+    selected = [_selection(g, n) for g in groups]
+    if not selected:
+        raise ValueError("provide at least one projection")
+    qpoints = monkhorst_pack(_mesh(kpts))
+    analysis = result._nac(becs, dielectric)
+    nq, branches = len(qpoints), 3 * n
+    batch = max(1, _WORK_BYTES // (48 * branches**2))
+    energies = np.empty((nq, branches))
+    weights = np.empty((len(selected), nq, branches))
+    for i in range(0, nq, batch):
+        span = slice(i, i + batch)
+        e, u = analysis.band_structure(qpoints[span], modes=True, verbose=verbose)
+        energies[span] = e
+        # Cartesian displacements, including the inverse square root
+        # of the masses, need normalisation separately for each mode.
+        size = np.sum(np.abs(u)**2, axis=-1)
+        denominator = size.sum(axis=-1) * nq
+        if not np.isfinite(denominator).all() or np.any(denominator <= 0):
+            raise ValueError("invalid phonon displacement norm")
+        for j, group in enumerate(selected):
+            part = size[..., group[0]] if len(group) == 1 else size[..., group].sum(axis=-1)
+            weights[j, span] = part / denominator
+    return [RawDOSData(energies.ravel(), w.ravel()) for w in weights]
