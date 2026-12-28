@@ -221,8 +221,8 @@ class IonicRelaxation:
         count("steps", self.steps)
 
 
-def _relax(model, frames, settings, batch_size, max_atoms):
-    from ase.constraints import FixAtoms, FixCartesian
+def _relax(model, frames, settings, batch_size, max_atoms, *, normal=None, offset=0):
+    from ase.constraints import FixAtoms, FixCartesian, FixedLine
 
     from .relax import LBFGS, NoCell, Relaxation
 
@@ -232,10 +232,21 @@ def _relax(model, frames, settings, batch_size, max_atoms):
     driver = Relaxation(model, cell=NoCell(), optimizer=optimizer, max_systems=batch_size, max_atoms=max_atoms)
     samples = list(frames)
     for a in samples:
-        if any(type(c) not in (FixAtoms, FixCartesian) for c in a.constraints):
+        if normal is not None:
+            free = np.ones(len(a), dtype=bool)
+            for c in a.constraints:
+                if type(c) is not FixAtoms:
+                    raise ValueError("normal relaxation supports only FixAtoms on stationary atoms")
+                free[c.index] = False
+            if not free.any():
+                raise ValueError("normal relaxation needs at least one free atom")
+            # The grid generator owns these copies. Preserve in-plane
+            # coordinates even when the slab is tilted in Cartesian space.
+            a.set_constraint([*a.constraints, FixedLine(np.flatnonzero(free), normal)])
+        elif any(type(c) not in (FixAtoms, FixCartesian) for c in a.constraints):
             raise ValueError("relaxed cell scans support only FixAtoms or FixCartesian")
     results = driver.run(samples, fmax=settings.fmax, steps=settings.steps)
-    for i, r in enumerate(results):
+    for i, r in enumerate(results, start=offset):
         if r.failed or not r.converged or not np.isfinite(r.energy):
             raise RuntimeError(f"ionic relaxation did not converge at sample {i} after {r.steps} steps")
     return results
@@ -713,10 +724,11 @@ class SurfaceEnergies:
     references: np.ndarray
     areas: np.ndarray
     excess: np.ndarray
+    relaxed: tuple[Atoms, ...] | None = field(default=None, repr=False)
 
 
 def surface_energies(model, slabs, *, bulk=None, chemical_potentials=None, faces=2, axes=(0, 1),
-                     batch_size=None, max_atoms=None, reduce_repeats=True):
+                     batch_size=None, max_atoms=None, reduce_repeats=True, relax=None):
     """Measure surface energies of a slab series, sharing a single reference.
 
     Parameters
@@ -733,6 +745,9 @@ def surface_energies(model, slabs, *, bulk=None, chemical_potentials=None, faces
         always refer to the original cells.
     chemical_potentials : mapping, optional
         Element symbols to energies in eV per atom, instead of a bulk structure.
+    relax : IonicRelaxation or None
+        Relax each slab and any bulk reference at its own fixed cell before
+        comparison. The default keeps all atoms at their input positions.
     faces : int
         Number of exposed surfaces per cell. Two gives the mean for a pair
         of inequivalent faces.
@@ -744,7 +759,8 @@ def surface_energies(model, slabs, *, bulk=None, chemical_potentials=None, faces
     Returns
     -------
     SurfaceEnergies
-        One entry per slab, in input order.
+        One entry per slab, in input order. With relaxation, ``relaxed``
+        contains the final slabs, excluding any bulk reference.
     """
     faces = count("faces", faces)
     if (bulk is None) == (chemical_potentials is None):
@@ -756,8 +772,11 @@ def surface_energies(model, slabs, *, bulk=None, chemical_potentials=None, faces
 
     def totals(cells):
         potential = resolve_potential(model, "surface_energies", needs=("compute",))
+        if relax is not None:
+            results = _relax(potential, cells, relax, batch_size, max_atoms)
+            return np.array([r.energy for r in results]), tuple(r.atoms for r in results[-len(slabs):])
         samples, counts = zip(*(_scan_basis(potential, a, reduce_repeats, surface=True) for a in cells))
-        return _evaluate(potential, samples, batch_size=batch_size, max_atoms=max_atoms).energies * counts
+        return _evaluate(potential, samples, batch_size=batch_size, max_atoms=max_atoms).energies * counts, None
 
     if bulk is not None:
         if not isinstance(bulk, Atoms) or not len(bulk):
@@ -766,7 +785,7 @@ def surface_energies(model, slabs, *, bulk=None, chemical_potentials=None, faces
         for s in slabs:
             if not np.array_equal(np.bincount(s.numbers, minlength=119) * len(bulk), counts * len(s)):
                 raise ValueError("slab stoichiometry differs from bulk, supply chemical_potentials")
-        samples = totals([bulk, *slabs])
+        samples, relaxed = totals([bulk, *slabs])
         energies = samples[1:]
         refs = np.array([len(s) / len(bulk) for s in slabs]) * samples[0]
     else:
@@ -778,8 +797,8 @@ def surface_energies(model, slabs, *, bulk=None, chemical_potentials=None, faces
             raise ValueError(f"missing chemical potential for {exc.args[0]}") from None
         if not np.isfinite(refs).all():
             raise ValueError("chemical potentials must be finite")
-        energies = totals(slabs)
-    return SurfaceEnergies(energies, refs, areas, (energies - refs) / (areas * faces))
+        energies, relaxed = totals(slabs)
+    return SurfaceEnergies(energies, refs, areas, (energies - refs) / (areas * faces), relaxed)
 
 
 @dataclass
@@ -788,7 +807,10 @@ class EnergyGrid:
 
     The first two dimensions are the grid axes. ``reference`` is the reference
     energy in eV. ``values`` are in eV for adsorption, eV/Angstrom² for faults.
-    ``evaluations`` counts the structures submitted to the model.
+    ``evaluations`` counts independent grid points, excluding internal
+    relaxation steps. With normal relaxation ``relaxation_steps`` holds
+    the step count per site and ``relaxed_minimum`` the converged structure
+    at the first lowest-energy site, including the normal constraints.
     """
 
     energies: np.ndarray
@@ -796,6 +818,8 @@ class EnergyGrid:
     shifts: np.ndarray
     reference: float
     evaluations: int
+    relaxed_minimum: Atoms | None = field(default=None, repr=False)
+    relaxation_steps: np.ndarray | None = field(default=None, repr=False)
 
     @property
     def minimum(self):
@@ -804,7 +828,7 @@ class EnergyGrid:
 
 
 def _rigid_grid(model, atoms, moving, shape, axes, vectors, batch_size, max_atoms, reference, faults,
-                symmetry, symprec, reduce_repeats):
+                symmetry, symprec, reduce_repeats, relax_normal):
     if not isinstance(atoms, Atoms) or not len(atoms):
         raise ValueError("need a nonempty structure")
     ids = np.atleast_1d(np.asarray(moving))
@@ -838,12 +862,17 @@ def _rigid_grid(model, atoms, moving, shape, axes, vectors, batch_size, max_atom
     model = resolve_potential(model, "rigid scan", needs=("compute",))
     mask = np.zeros(len(atoms), dtype=bool)
     mask[ids] = True
-    atoms, copies = _scan_basis(model, atoms, reduce_repeats, surface=True, moving=mask)
+    if relax_normal is not None:
+        from ase.constraints import FixAtoms
+
+        if any(type(c) is not FixAtoms or mask[c.index].any() for c in atoms.constraints):
+            raise ValueError("normal relaxation supports only FixAtoms on stationary atoms")
+    atoms, copies = _scan_basis(model, atoms, reduce_repeats and relax_normal is None, surface=True, moving=mask)
     if copies > 1:
         ids = np.flatnonzero(mask[:len(atoms)])
     selected = shifts.reshape(-1, 3)
     plan = None
-    if symmetry:
+    if symmetry and relax_normal is None:
         from ._grid_symmetry import representatives
 
         plan = representatives(model, atoms, ids, shape, axes, plane, normal, symprec)
@@ -863,17 +892,35 @@ def _rigid_grid(model, atoms, moving, shape, axes, vectors, batch_size, max_atom
                 a.positions[ids] += shift
             yield a
 
-    samples = _evaluate(model, frames(), batch_size=batch_size, max_atoms=max_atoms)
-    energies = copies * (samples.energies if plan is None else samples.energies[plan[1]]).reshape(shape)
+    minimum = steps = None
+    if relax_normal is None:
+        samples = _evaluate(model, frames(), batch_size=batch_size, max_atoms=max_atoms)
+        energies = copies * (samples.energies if plan is None else samples.energies[plan[1]]).reshape(shape)
+    else:
+        # Keep only the best structure. A dense grid should need space
+        # for one batch of relaxed geometries, plus its scalar outputs.
+        energies = np.empty(shape)
+        steps = np.empty(shape, dtype=int)
+        best = np.inf
+        offset = 0
+        cap = 32 if batch_size is None else batch_size
+        budget = 4096 if max_atoms is None and batch_size is None else max_atoms
+        for group in _batches(model, frames(), cap, budget, False):
+            results = _relax(model, group, relax_normal, batch_size, max_atoms, normal=normal, offset=offset)
+            for r in results:
+                energies.flat[offset], steps.flat[offset] = r.energy, r.steps
+                if r.energy < best:
+                    best, minimum = r.energy, r.atoms
+                offset += 1
     if reference is None:
         reference = float(energies[0, 0])
-    return EnergyGrid(energies, (energies - reference) / scale, shifts, reference, len(selected))
+    return EnergyGrid(energies, (energies - reference) / scale, shifts, reference, len(selected), minimum, steps)
 
 
 def adsorption_grid(model, atoms, moving, *, shape=(8, 8), vectors=None, axes=(0, 1),
                     reference=None, batch_size=None, max_atoms=None, symmetry=False, symprec=1.e-8,
-                    reduce_repeats=True):
-    """Translate an adsorbate rigidly across a surface at fixed height.
+                    reduce_repeats=True, relax_normal=None):
+    """Translate an adsorbate over a surface at fixed or relaxed height.
 
     Parameters
     ----------
@@ -897,6 +944,10 @@ def adsorption_grid(model, atoms, moving, *, shape=(8, 8), vectors=None, axes=(0
         Use a verified basis as in :func:`surface_energies` when the
         moving selection repeats exactly. Displacements and energies
         still refer to the full input cell.
+    relax_normal : IonicRelaxation or None
+        Relax all unfixed atoms along the surface normal at each site.
+        Only FixAtoms on stationary sites is supported. This disables
+        symmetry and repeat shortcuts. Defaults to a rigid translation.
     batch_size, max_atoms : int or None
         Per-call limits as in :func:`evaluate_frames`.
     symmetry : bool
@@ -912,13 +963,13 @@ def adsorption_grid(model, atoms, moving, *, shape=(8, 8), vectors=None, axes=(0
         Absolute and relative energies in eV.
     """
     return _rigid_grid(model, atoms, moving, shape, axes, vectors, batch_size, max_atoms, reference, None,
-                       symmetry, symprec, reduce_repeats)
+                       symmetry, symprec, reduce_repeats, relax_normal)
 
 
 def stacking_fault_grid(model, atoms, moving, *, shape=(8, 8), vectors=None, axes=(0, 1),
                         faults="auto", batch_size=None, max_atoms=None, symmetry=False, symprec=1.e-8,
-                        reduce_repeats=True):
-    """Measure unrelaxed stacking-fault energy per fault area.
+                        reduce_repeats=True, relax_normal=None):
+    """Measure stacking-fault energy per fault area at fixed in-plane displacements.
 
     Parameters
     ----------
@@ -939,6 +990,9 @@ def stacking_fault_grid(model, atoms, moving, *, shape=(8, 8), vectors=None, axe
     symmetry, symprec, reduce_repeats : optional
         As in :func:`adsorption_grid`. A translated block can have a
         shorter period than the full cell.
+    relax_normal : IonicRelaxation or None
+        As in :func:`adsorption_grid`. The zero-shift reference is relaxed
+        under the same normal constraints as every other sample.
 
     Returns
     -------
@@ -948,4 +1002,4 @@ def stacking_fault_grid(model, atoms, moving, *, shape=(8, 8), vectors=None, axe
     if faults is None:
         raise ValueError("faults must be a positive integer or 'auto'")
     return _rigid_grid(model, atoms, moving, shape, axes, vectors, batch_size, max_atoms, None, faults,
-                       symmetry, symprec, reduce_repeats)
+                       symmetry, symprec, reduce_repeats, relax_normal)

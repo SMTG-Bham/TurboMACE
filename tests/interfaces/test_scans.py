@@ -605,3 +605,53 @@ def test_relaxed_stress_uses_internal_stationarity_and_all_signed_probes():
     assert abs(relaxed[1, 1, 1, 1]) < 1.e-10
     assert relaxed[0, 0, 0, 0] == pytest.approx(1. / 64., rel=1.e-5)
     assert relaxed[0, 0, 0, 0] == clamped[0, 0, 0, 0]
+
+
+def test_relax_surface_excess_and_save_only_final_slabs():
+    from turbomace.scans import IonicRelaxation, surface_energies
+
+    model = _ionic_model()
+    base = Atoms("CH", positions=[[1., 0., 0.], [.4, 1., .6]], cell=[4.] * 3, pbc=True, constraint=FixAtoms([0]))
+    slab = base.copy()
+    slab.pbc[2] = False
+    slab.cell[2, 2] = 16.
+    result = surface_energies(model, [slab, slab], bulk=base, relax=IonicRelaxation(fmax=1.e-8))
+    assert max(model.batches) == 3 and len(result.relaxed) == 2
+    np.testing.assert_allclose(result.excess, 0., atol=1.e-12)
+    np.testing.assert_allclose(result.relaxed[0].positions[1], [0., 2., 1.], atol=1.e-8, rtol=0)
+    assert result.relaxed[0].cell[2, 2] == 16. and slab.positions[1, 0] == .4
+
+
+@pytest.mark.parametrize("angle", [0., 31.])
+def test_relax_normal_preserves_the_in_plane_grid_and_reference(angle):
+    from turbomace.scans import IonicRelaxation, adsorption_grid, stacking_fault_grid
+
+    a = Atoms("CH", positions=[[1., 0., 0.], [.1, 1.8, .25]], cell=[4., 4., 8.], pbc=[True, True, False],
+              constraint=FixAtoms([0]))
+    a.rotate(angle, "x", rotate_cell=True)
+    orig = a.copy()
+    normal = np.cross(*a.cell.array[:2]) / 16.
+    options = {"shape": (3, 4), "vectors": a.cell.array[:2] / 4, "relax_normal": IonicRelaxation(fmax=1.e-8),
+               "symmetry": True, "batch_size": 5}
+    for fn in (adsorption_grid, stacking_fault_grid):
+        model = _ionic_model()
+        grid = fn(model, a, -1, **options)
+        assert max(model.batches) == 5 and grid.evaluations == 12
+        assert grid.relaxation_steps.shape == grid.energies.shape == (3, 4)
+        x = a.positions[1] + grid.shifts
+        d = x - [0., 2., 1.]
+        dz = (d @ normal)[..., None] * normal
+        expected = .5 * ((d - dz)**2).sum(axis=-1)
+        np.testing.assert_allclose(grid.energies, expected, atol=1.e-11, rtol=0)
+        divisor = 16. if fn is stacking_fault_grid else 1.
+        np.testing.assert_allclose(grid.values, (expected - expected[0, 0]) / divisor, atol=1.e-11, rtol=0)
+        best = grid.relaxed_minimum
+        assert best.get_potential_energy() == grid.energies[grid.minimum]
+        np.testing.assert_allclose(best.positions[1], (x - dz)[grid.minimum], rtol=0, atol=1.e-8)
+        np.testing.assert_array_equal(best.positions[0], a.positions[0])
+        assert a == orig and len(a.constraints) == 1
+    with pytest.raises(ValueError, match="stationary"):
+        adsorption_grid(model, a, 0, **options)
+    a.set_constraint(Hookean(1, 0, 1., rt=1.))
+    with pytest.raises(ValueError, match="FixAtoms"):
+        stacking_fault_grid(model, a, 1, **options)

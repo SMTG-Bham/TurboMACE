@@ -5,6 +5,8 @@
 - [Relaxed-ion scans](docs/guide/scans.md#relax-internal-coordinates)
   batch fixed-cell relaxations before fitting volumes or differentiating
   stress. The equilibrated volume series can feed a phonon calculation.
+  [Surface grids](docs/guide/scans.md#relax-the-height-at-each-site)
+  can relax heights while holding the in-plane sampling points fixed.
 
 - [Adaptive bands](docs/guide/neb.md#grow-a-path-with-autoneb) share a
   minimum-image distance bound across insertions. Tilting a nonperiodic

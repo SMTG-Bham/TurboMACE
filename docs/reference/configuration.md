@@ -172,6 +172,9 @@ Cell probes hold fractional coordinates fixed by default. Pass
 [`relax=IonicRelaxation()`](../guide/scans.md#relax-internal-coordinates)
 for independent full-cell L-BFGS relaxations with `fmax=0.0001` eV/Å and
 `steps=300`. Set `optimizer` on `IonicRelaxation` to change the optimiser.
+The same `relax` option applies to surface energies. For adsorption and
+stacking faults set `relax_normal=IonicRelaxation()` to allow only
+normal displacements after imposing each shift.
 
 ## Adaptive bands
 

@@ -175,6 +175,41 @@ when using a custom potential or an approximate crystal symmetry.
   `reference=clean_slab_energy + isolated_adsorbate_energy`. Negative
   values then indicate binding with respect to that reference.
 
+### Relax the height at each site
+
+For surface energies, `surface_energies(model, slab, bulk=al, relax=ions)`
+relaxes all free coordinates in each slab and the bulk reference at
+their respective fixed cells. The result's `relaxed` tuple contains the
+final slabs in input order.
+
+On a translation grid it matters which directions can move. A free
+lateral relaxation can leave the sampled site or remove an imposed slip.
+Pass `relax_normal=ions` to relax each unfixed atom independently along
+the surface normal while keeping its in-plane coordinates fixed.
+
+```python
+from ase.constraints import FixAtoms
+
+# The final atom of the slab above is the adsorbate.
+fixed = slab.copy()
+fixed.set_constraint(FixAtoms(indices=range(len(fixed) - 1)))
+heights = adsorption_grid(model, fixed, -1, shape=(5, 5), vectors=primitive,
+                          relax_normal=ions, batch_size=8)
+print(heights.minimum, heights.relaxed_minimum.positions[-1])
+print(heights.relaxation_steps)
+```
+
+Only `FixAtoms` on the stationary block is supported. To include slab
+relaxation, fix just the bottom layers. With several atoms in a moving
+group, each has its own height degree of freedom. The normal comes from
+the two selected cell rows, including for a tilted surface. A relaxed
+fault grid uses the relaxed zero-shift energy for its reference.
+
+These calculations solve every site independently, with no reduction
+by symmetry or repeats. `evaluations` counts sites. The driver retains
+the step counts and one relaxed geometry at the minimum, with the normal
+constraints attached. The other geometries are released between batches.
+
 ## Re-evaluate a trajectory
 
 ```python
