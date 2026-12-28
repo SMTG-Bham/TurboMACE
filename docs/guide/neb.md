@@ -101,6 +101,35 @@ their barriers. Check the peak geometry as well as the energy.
 See the [comparison of four optimisers](../performance.md#choosing-an-neb-optimiser)
 for step counts, timings and barrier differences on copper and aluminium.
 
+### When image spacing is slow to relax
+
+A long band can have several images crowded together even when the spring
+forces between neighbours are small. For a tight force target or an uneven
+start, try `Anderson(trial, spring_step=0.5)` on a fresh band. The default
+`spring_step=0` keeps the ordinary coupled forces for mixing. The option
+requires TurboMACE NEB or DyNEB, improved tangents and positive springs.
+
+On a straight path with fixed ends, equal tension means lengths proportional
+to the reciprocal spring constants. A cumulative sum of the desired length
+changes gives the displacement of each image along the path. At the initial
+scale, before mixing and clipping, `spring_step=0.5` corrects half the
+spacing error. A value of 1 would balance the whole straight path in one
+step under those assumptions.
+
+The correction uses the lengths and tangents from the last projection. It
+needs no extra model evaluation. The climber, frozen images in DyNEB and
+images with a zero tangent split the path into separate intervals. The
+climber still takes its full climbing force. The optimiser tests the
+original band force against `fmax`. On a curved path the tangent changes
+and mixing can change the step. Check that the images remain in order.
+Short paths and stiff molecules can take more steps with this option.
+See the [comparison at two tolerances](../performance.md#balancing-the-springs).
+
+If a band stalls, plot the path and inspect neighbouring displacements.
+Two successive segments pointing almost exactly against each other can
+indicate that images have passed one another. Start again from an ordered
+path. A stable peak energy alone does not establish convergence.
+
 ## Choose a path and read its forces
 
 - The default method is `"improvedtangent"`. Each displacement and spring length
@@ -193,6 +222,11 @@ new band or attach calculators again.
   batch size and skin depend on the model, device and path. See the
   [CPU time and memory comparison](../performance.md#choosing-an-neb-batch-size)
   for the copper example in a larger cell.
+- Use the same prepared elements for both runs. When one CPU model sees
+  different compositions in sequence, its radial spline tables can change.
+  For example, pass `elements=[13, 29]` to `load` before comparing aluminium
+  and copper paths. To diagnose spline sensitivity at fixed coordinates,
+  repeat with `radial="exact"`.
 
 The force rules follow Henkelman and Jónsson's
 [improved tangent](https://doi.org/10.1063/1.1323224), Henkelman, Uberuaga

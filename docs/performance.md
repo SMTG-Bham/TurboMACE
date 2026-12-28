@@ -325,6 +325,45 @@ barrier when switching from FIRE to Anderson. The largest shift was
 the final path and peak geometry, then repeat at a tighter target to check
 the energy. A faster solver can also find a different saddle.
 
+### Balancing the springs
+
+Try [spring preconditioning](guide/neb.md#when-image-spacing-is-slow-to-relax)
+when the spacing of the images is slow to settle. This changes Anderson's
+mixing residual. Both runs test convergence using the original band force.
+
+The following paths start with 15 moving images bunched near the middle.
+Replace the usual fraction `s` along the minimum-image line with
+`s + 0.095 sin(2πs)`. The default uses Anderson with its original settings.
+The half step uses `spring_step=0.5`. The target is 0.001 eV/Å.
+
+| Path | Band | Steps | Default (s) | Half step (s) | Speed ratio | Δ barrier (meV) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Al(100) | NEB | 57 → 14 | 0.999 | 0.262 | 3.81× | 0.00051 |
+| Al(100) | DyNEB | 118 → 14 | 1.601 | 0.256 | 6.25× | 0.00023 |
+| Cu vacancy | NEB | 115 → 21 | 4.839 | 0.991 | 4.88× | 0.00001 |
+| Cu vacancy | DyNEB | 240 → 23 | 7.710 | 0.915 | 8.42× | 0.00134 |
+
+Both runs use MP-0b2 small fp64 with `elements=[13, 29]`, climbing,
+0.1 eV/Å² springs and endpoints relaxed to 0.0002 eV/Å. The systems
+are the 13-atom aluminium slab and 31-atom copper vacancy above. Times
+include setup and optimisation on four pinned EPYC 9V74 CPU threads,
+with default OpenMP waiting and one BLAS thread. The two settings
+alternate over six timed rounds after warm-up. The speed ratio divides
+the default median by the half-step median. The last column gives the
+larger absolute change in forward or reverse barrier.
+
+We also tested equally spaced images and paths perturbed by 0.012 Å
+with seeds 551–565. At 0.001 eV/Å the half step had a lower median on
+all 12 paths and won 69 of 72 timed pairs. Each peak index agreed and the
+largest barrier shift was 0.00134 meV. At 0.005 eV/Å the half step had a
+lower median on only three paths, one by less than 0.1%. The largest
+barrier shift was 0.0218 meV.
+
+For a hydrogen peroxide torsion with OFF23 small, nine moving images
+and a 0.01 eV/Å target, the half step was slower in all four comparisons
+on one CPU thread (speed ratios 0.66–0.88×). Try the default first
+for this kind of path.
+
 ## Single-call timing on A100
 
 The [combined A100 results](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/a100-combined-2026-12-15.md)
