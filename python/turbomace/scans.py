@@ -261,7 +261,7 @@ def _volume_minimum(coeff, centre, scale, power):
     return z, u, volume, bulk, curvature
 
 
-def _cell(atoms):
+def _check_scan_cell(atoms):
     if not isinstance(atoms, Atoms) or not len(atoms) or atoms.cell.rank != 3:
         raise ValueError("need a nonempty structure with a full cell")
     cell = atoms.cell.array
@@ -269,7 +269,6 @@ def _cell(atoms):
         raise ValueError("cell must have positive volume")
     if any(hasattr(c, "adjust_cell") for c in atoms.constraints):
         raise ValueError("cell-changing constraints are incompatible with an imposed deformation")
-    return cell
 
 
 def _deformed(atoms, cell):
@@ -278,7 +277,25 @@ def _deformed(atoms, cell):
     return a
 
 
-def equation_of_state(model, atoms, *, npoints=11, eps=0.04, eos="sj", batch_size=None, max_atoms=None):
+def _scan_basis(model, atoms, reduce_repeats):
+    """Verify the undeformed reference once. All probes keep fractional coordinates."""
+    from ._crystal import _local_program, _motif
+    from .model import TurboMACE
+
+    if (reduce_repeats and len(atoms) >= 8 and atoms.pbc.all() and not atoms.constraints
+            and type(model) is TurboMACE and model.device == "cpu" and model.precision == "fp64"
+            and _local_program(model)):
+        matched = _motif(atoms, None)
+        if matched is not None:
+            _, size, reference = matched
+            basis = atoms[:size]
+            basis.set_cell(reference[4], scale_atoms=False)
+            return basis, len(atoms) // size
+    return atoms, 1
+
+
+def equation_of_state(model, atoms, *, npoints=11, eps=0.04, eos="sj", batch_size=None, max_atoms=None,
+                      reduce_repeats=True):
     """Scan a fixed composition at constant fractional coordinates and fit its equation of state.
 
     Parameters
@@ -295,6 +312,10 @@ def equation_of_state(model, atoms, *, npoints=11, eps=0.04, eos="sj", batch_siz
         Fit used by :func:`fit_eos`.
     batch_size, max_atoms : int or None
         Per-call limits as in :func:`evaluate_frames`.
+    reduce_repeats : bool
+        For supported local FP64 CPU models, evaluate an exactly verified
+        periodic repeat on its basis. Volumes and energies always describe
+        the full input cell. False forces full-cell evaluation.
 
     Returns
     -------
@@ -307,21 +328,24 @@ def equation_of_state(model, atoms, *, npoints=11, eps=0.04, eos="sj", batch_siz
     eps = number("eps", eps, maximum=1, open_max=True)
     if eos not in ("sj", "birchmurnaghan"):
         raise ValueError("eos must be 'sj' or 'birchmurnaghan'")
-    cell = _cell(atoms)
+    _check_scan_cell(atoms)
     model = resolve_potential(model, "equation_of_state", needs=("compute",))
+    atoms, copies = _scan_basis(model, atoms, reduce_repeats)
+    cell = atoms.cell.array
     volumes = []
 
     def frames():
         for factor in np.linspace(1 - eps, 1 + eps, npoints):
             a = _deformed(atoms, cell * factor ** (1 / 3))
-            volumes.append(a.get_volume())
+            volumes.append(copies * a.get_volume())
             yield a
 
     samples = _evaluate(model, frames(), batch_size=batch_size, max_atoms=max_atoms)
-    return fit_eos(volumes, samples.energies, eos=eos)
+    return fit_eos(volumes, copies * samples.energies, eos=eos)
 
 
-def elastic_tensor(model, atoms, *, h=0.001, symmetric=False, batch_size=None, max_atoms=None, skin=0.):
+def elastic_tensor(model, atoms, *, h=0.001, symmetric=False, batch_size=None, max_atoms=None, skin=0.,
+                   reduce_repeats=True):
     """Differentiate the Cauchy stress at fixed fractional coordinates.
 
     Parameters
@@ -341,6 +365,9 @@ def elastic_tensor(model, atoms, *, h=0.001, symmetric=False, batch_size=None, m
     skin : float
         As in :func:`evaluate_frames`. Positive padding trades batching for
         reuse across deformations.
+    reduce_repeats : bool
+        Use the same verified basis as :func:`equation_of_state`. Stress
+        and its strain derivative are intensive.
 
     Returns
     -------
@@ -350,8 +377,10 @@ def elastic_tensor(model, atoms, *, h=0.001, symmetric=False, batch_size=None, m
         the row cell. No major symmetry is imposed.
     """
     h = number("h", h, maximum=1, open_max=True)
-    cell = _cell(atoms)
+    _check_scan_cell(atoms)
     model = resolve_potential(model, "elastic_tensor", needs=("compute",))
+    atoms, _ = _scan_basis(model, atoms, reduce_repeats)
+    cell = atoms.cell.array
     pairs = [(i, j) for i, j in np.ndindex(3, 3) if not symmetric or i <= j]
 
     def frames():

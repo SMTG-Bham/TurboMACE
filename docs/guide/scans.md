@@ -26,6 +26,15 @@ fits a cubic in inverse length squared. Both use a scaled, linear least-squares
 fit and select a stationary point of positive curvature within the scan.
 Expand or recenter the volume range if the scan misses the minimum.
 
+For a periodic repeat such as `cu * (3, 3, 3)`, both the volume and elastic
+scans can verify the repeat once, then deform just the basis. Each position,
+element and cell vector must reconstruct exactly. This shortcut applies to
+unconstrained, fully periodic cells and supported local MP and MPA programs
+on the FP64 CPU path without dispersion, extra features or a head selection.
+The energy and volume include all copies. The stress is already per unit
+volume. Use `reduce_repeats=False` to check numerical roundoff against the
+full cell. Defects and unrecognised layouts take the full path automatically.
+
 For a relaxed-ion curve, first [relax](relax.md) the internal positions at each
 volume. Pass the volumes and corresponding energies to `fit_eos`. For dispersion
 with a particle mesh, [keep the grid fixed](dispersion.md) over the scan.

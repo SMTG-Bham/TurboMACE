@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- [Volume and elasticity scans](docs/guide/scans.md) recognise exact
+  periodic repeats on local FP64 CPU models, evaluate the basis and
+  return results for the original cell.
+
 - [Quasiharmonic volume fits](docs/guide/thermochemistry.md#thermal-expansion-from-a-volume-series)
   share a single volume fit across a temperature and pressure grid and
   return thermal expansion and both heat capacities.

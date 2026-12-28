@@ -221,3 +221,57 @@ def test_invalid_shifts_and_planes(model):
     a.set_constraint(FixAtoms(indices=[0]))
     with pytest.raises(ValueError, match="constraint"):
         adsorption_grid(model, a, 0, shape=(2, 1))
+
+
+def test_exact_repeat_scan_preserves_full_cell_units(model, monkeypatch):
+    from ase.build import bulk
+
+    a = bulk("C", "diamond", a=4.57, cubic=True) * (2, 2, 2)
+    original = a.copy()
+    actual_compute = model.compute
+    sizes = []
+
+    def record(group, **kw):
+        sizes.extend(map(len, group))
+        return actual_compute(group, **kw)
+
+    monkeypatch.setattr(model, "compute", record)
+    full = equation_of_state(model, a, eps=.10, reduce_repeats=False)
+    tensor = elastic_tensor(model, a, reduce_repeats=False)
+    assert sizes == [64] * (11 + 18)
+    sizes.clear()
+    reduced = equation_of_state(model, a, eps=.10)
+    stress = elastic_tensor(model, a)
+    assert sizes == [8] * (11 + 18)
+    np.testing.assert_allclose(reduced.volumes, full.volumes, rtol=2.e-15)
+    np.testing.assert_allclose(reduced.energies, full.energies, rtol=1.e-12)
+    np.testing.assert_allclose([reduced.v0, reduced.e0, reduced.bulk_modulus, reduced.bulk_derivative],
+                               [full.v0, full.e0, full.bulk_modulus, full.bulk_derivative], rtol=2.e-10)
+    np.testing.assert_allclose(stress, tensor, rtol=1.e-9, atol=1.e-10)
+    assert a == original
+
+
+def test_no_basis_for_altered_repeats_or_system_inputs(model, monkeypatch):
+    from ase.build import bulk
+    from turbomace.scans import _scan_basis
+
+    a = bulk("C", "diamond", a=4.57, cubic=True) * (2, 2, 2)
+    assert _scan_basis(model, a, True)[1] == 8
+    assert _scan_basis(Solid(a), a, True)[0] is a
+    bad = a.copy()
+    bad.positions[-1, 0] = np.nextafter(bad.positions[-1, 0], np.inf)
+    assert _scan_basis(model, bad, True)[0] is bad
+    bad = a.copy()
+    bad.numbers[-1] = 8
+    assert _scan_basis(model, bad, True)[0] is bad
+    bad = a.copy()
+    bad.pbc[1] = False
+    assert _scan_basis(model, bad, True)[0] is bad
+    bad = a.copy()
+    bad.set_constraint(FixAtoms([1]))
+    assert _scan_basis(model, bad, True)[0] is bad
+    for field, value in [("takes_system_inputs", True), ("dispersion", object()),
+                         ("_hx_id", 0), ("_head_id", 0), ("precision", "fp32")]:
+        with monkeypatch.context() as m:
+            m.setattr(model, field, value)
+            assert _scan_basis(model, a, True)[0] is a

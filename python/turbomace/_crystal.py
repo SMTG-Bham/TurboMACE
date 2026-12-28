@@ -3,6 +3,19 @@ from functools import lru_cache
 
 import numpy as np
 
+# These local programs have extensive energy and no global reduction
+# feeding back into the site energies. Keep this test independent of torch.
+_MP = "embed radial elem_linear linear conv linear symcon linear add elem_linear " \
+      "linear conv linear symcon linear add linear linear act linear energy"
+_MPA = "embed radial zbl linear conv linear edge_sum node_div elem_linear symcon linear " \
+       "elem_linear linear conv linear edge_sum node_div symcon linear add linear linear act linear energy"
+
+
+def _local_program(model):
+    return (model.dispersion is None and not model.takes_system_inputs
+            and model._hx_id is None and model._head_id is None
+            and " ".join(op.op for op in model.program.ops) in (_MP, _MPA))
+
 
 @lru_cache(maxsize=128)
 def _candidates(n):
@@ -218,14 +231,8 @@ def _supported(model, atoms):
     except ImportError:  # compute also supports duck-typed structures
         return False
 
-    from ._repeated import _MP, _MPA
-
-    if (not isinstance(atoms, Atoms) or not model.engine._repeated_allowed
-            or model.dispersion is not None or model.takes_system_inputs
-            or model._hx_id is not None or model._head_id is not None
-            or model.r_max != 6. or " ".join(op.op for op in model.program.ops) not in (_MP, _MPA)):
-        return False
-    return True
+    return (isinstance(atoms, Atoms) and model.engine._repeated_allowed
+            and model.r_max == 6. and _local_program(model))
 
 
 def _expand(out, r, forces, virial, node_energy):

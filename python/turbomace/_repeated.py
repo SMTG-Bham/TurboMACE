@@ -13,12 +13,8 @@ import numpy as np
 import torch
 
 from . import _core, _cuda_io
+from ._crystal import _MP, _MPA
 from ._graph_version import next_graph_version
-
-_MP = "embed radial elem_linear linear conv linear symcon linear add elem_linear " \
-      "linear conv linear symcon linear add linear linear act linear energy"
-_MPA = "embed radial zbl linear conv linear edge_sum node_div elem_linear symcon linear " \
-       "elem_linear linear conv linear edge_sum node_div symcon linear add linear linear act linear energy"
 
 
 @dataclass
