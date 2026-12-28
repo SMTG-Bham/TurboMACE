@@ -8,7 +8,6 @@ from __future__ import annotations
 import copy
 import os
 from functools import partial
-from typing import Optional
 
 import numpy as np
 from ase.calculators.calculator import Calculator, all_changes, equal
@@ -201,10 +200,10 @@ class TurboMACECalculator(Calculator):
 
     implemented_properties = ["energy", "free_energy", "forces", "stress", "energies", "stresses"]
 
-    def __init__(self, model, radial: Optional[str] = None, spline_tol: Optional[float] = None,
-                 skin="auto", neighbor_backend: Optional[str] = None,
-                 dispersion=None, device: Optional[str] = None, precision: Optional[str] = None, elements=None,
-                 spline_mem_budget: Optional[int] = None, num_threads: Optional[int] = None, head=None,
+    def __init__(self, model, radial: str | None = None, spline_tol: float | None = None,
+                 skin="auto", neighbor_backend: str | None = None,
+                 dispersion=None, device: str | None = None, precision: str | None = None, elements=None,
+                 spline_mem_budget: int | None = None, num_threads: int | None = None, head=None,
                  *, energy_only: bool = False, **kwargs):
         if not isinstance(energy_only, (bool, np.bool_)):
             raise TypeError("energy_only must be a boolean")

@@ -1252,7 +1252,7 @@ def test_adaptive_slab_nearest_image_ignores_vacuum_vector(model):
 
 
 def test_adaptive_short_gap_needs_no_general_image_search(model, monkeypatch):
-    import turbomace.neb as neb
+    from turbomace import neb
 
     a, b = _adaptive_pair()
     a.cell = b.cell = np.diag([7., 8., 9.])
