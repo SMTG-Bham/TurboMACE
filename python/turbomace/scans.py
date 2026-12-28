@@ -2,34 +2,24 @@
 
 from __future__ import annotations
 
-import operator
+import numbers
 from dataclasses import dataclass, field
 
 import numpy as np
 from ase import Atoms
 from ase.stress import full_3x3_to_voigt_6_stress
 
-from ._validation import number
+from ._validation import count, number
 from .model import resolve_potential
-
-
-def _count(name, value, minimum=1):
-    try:
-        n = -1 if isinstance(value, (bool, np.bool_)) else operator.index(value)
-    except TypeError:
-        n = -1
-    if n < minimum:
-        raise ValueError(f"{name} must be an integer of at least {minimum}")
-    return n
 
 
 def _batches(model, frames, batch_size, max_atoms, snapshot):
     # Consume at most one extra frame to check the atom budget. A trajectory
     # iterator may yield the same mutable Atoms object at every step.
     if batch_size is not None:
-        batch_size = _count("batch_size", batch_size)
+        batch_size = count("batch_size", batch_size)
     if max_atoms is not None:
-        max_atoms = _count("max_atoms", max_atoms)
+        max_atoms = count("max_atoms", max_atoms)
     elif batch_size is None:
         max_atoms = 4096
     single_thread = False
@@ -69,7 +59,13 @@ class FrameResults:
 
 
 def _evaluate(model, frames, *, forces=False, stress=False, batch_size=None, max_atoms=None,
-              apply_constraint=True, snapshot=False):
+              apply_constraint=True, snapshot=False, skin=0.):
+    options = {"forces": forces, "stress": stress}
+    if number("skin", skin, positive=False, minimum=0):
+        if batch_size is not None and count("batch_size", batch_size) != 1:
+            raise ValueError("positive skin requires batch_size=1 or None")
+        batch_size = 1
+        options["skin"] = float(skin)
     energies, gradients, stresses = [], [], []
     calls = 0
     for group in _batches(model, frames, batch_size, max_atoms, snapshot):
@@ -78,7 +74,7 @@ def _evaluate(model, frames, *, forces=False, stress=False, batch_size=None, max
 
             if any(not stress_volume(a.cell.array, a.pbc, getattr(model, "is_polar", False)) > 0 for a in group):
                 raise ValueError("stress requires a cell of positive volume and full periodicity for polar models")
-        result = model.compute(group, forces=forces, stress=stress)
+        result = model.compute(group, **options)
         calls += 1
         e = np.asarray(result["energy"], dtype=float).copy()
         if e.shape != (len(group),):
@@ -125,7 +121,7 @@ def _evaluate(model, frames, *, forces=False, stress=False, batch_size=None, max
 
 
 def evaluate_frames(model, frames, *, forces=False, stress=False, batch_size=None, max_atoms=None,
-                    apply_constraint=True):
+                    apply_constraint=True, skin=0.):
     """Re-evaluate independent frames in bounded batches, requesting only the outputs in use.
 
     Parameters
@@ -144,6 +140,9 @@ def evaluate_frames(model, frames, *, forces=False, stress=False, batch_size=Non
     apply_constraint : bool
         Apply ASE postprocessing to the requested properties (default true).
         Constraints must be evaluable from those properties alone.
+    skin : float
+        Positive neighbour-list padding in Angstrom to reuse a CPU or CUDA
+        list between successive frames. Selects single-frame calls. Default zero.
 
     Returns
     -------
@@ -154,7 +153,7 @@ def evaluate_frames(model, frames, *, forces=False, stress=False, batch_size=Non
     if isinstance(frames, Atoms):
         frames = [frames]
     return _evaluate(model, frames, forces=forces, stress=stress, batch_size=batch_size, max_atoms=max_atoms,
-                     apply_constraint=apply_constraint, snapshot=not isinstance(frames, (list, tuple)))
+                     apply_constraint=apply_constraint, snapshot=not isinstance(frames, (list, tuple)), skin=skin)
 
 
 @dataclass
@@ -283,7 +282,9 @@ def equation_of_state(model, atoms, *, npoints=11, eps=0.04, eos="sj", batch_siz
     EquationOfState
         Measured samples, equilibrium values and fit.
     """
-    npoints = _count("npoints", npoints, 4)
+    npoints = count("npoints", npoints)
+    if npoints < 4:
+        raise ValueError("npoints must be at least four")
     eps = number("eps", eps, maximum=1, open_max=True)
     if eos not in ("sj", "birchmurnaghan"):
         raise ValueError("eos must be 'sj' or 'birchmurnaghan'")
@@ -301,7 +302,7 @@ def equation_of_state(model, atoms, *, npoints=11, eps=0.04, eos="sj", batch_siz
     return fit_eos(volumes, samples.energies, eos=eos)
 
 
-def elastic_tensor(model, atoms, *, h=0.001, symmetric=False, batch_size=None, max_atoms=None):
+def elastic_tensor(model, atoms, *, h=0.001, symmetric=False, batch_size=None, max_atoms=None, skin=0.):
     """Differentiate the Cauchy stress at fixed fractional coordinates.
 
     Parameters
@@ -318,6 +319,9 @@ def elastic_tensor(model, atoms, *, h=0.001, symmetric=False, batch_size=None, m
         entries. This removes rotations and can change the result under prestress.
     batch_size, max_atoms : int or None
         Per-call limits as in :func:`evaluate_frames`.
+    skin : float
+        As in :func:`evaluate_frames`. Positive padding trades batching for
+        reuse across deformations.
 
     Returns
     -------
@@ -340,10 +344,226 @@ def elastic_tensor(model, atoms, *, h=0.001, symmetric=False, batch_size=None, m
             for sign in (1, -1):
                 yield _deformed(atoms, cell @ (np.eye(3) + sign * delta))
 
-    stress = _evaluate(model, frames(), stress=True, batch_size=batch_size, max_atoms=max_atoms).stresses
+    stress = _evaluate(model, frames(), stress=True, batch_size=batch_size, max_atoms=max_atoms, skin=skin).stresses
     out = np.empty((3, 3, 3, 3))
     for (i, j), derivative in zip(pairs, (stress[::2] - stress[1::2]) / (2 * h), strict=True):
         out[i, j] = derivative
         if symmetric:
             out[j, i] = derivative
     return out
+
+
+def _plane(atoms, axes):
+    if (len(axes) != 2 or any(isinstance(k, bool) or not isinstance(k, numbers.Integral)
+                              or k not in (0, 1, 2) for k in axes) or axes[0] == axes[1]):
+        raise ValueError("axes must select two different cell rows in 0, 1, 2")
+    plane = atoms.cell.array[list(axes)]
+    normal = np.cross(*plane)
+    area = np.linalg.norm(normal)
+    if not np.isfinite(area) or area <= 0:
+        raise ValueError("the selected cell rows must span a finite, positive surface area")
+    return plane, normal / area, area, 3 - sum(axes)
+
+
+@dataclass
+class SurfaceEnergies:
+    """Slab energies and bulk references in eV, single-face areas in Angstrom²
+    and excess energies per exposed area in eV/Angstrom².
+    """
+
+    energies: np.ndarray
+    references: np.ndarray
+    areas: np.ndarray
+    excess: np.ndarray
+
+
+def surface_energies(model, slabs, *, bulk=None, chemical_potentials=None, faces=2, axes=(0, 1),
+                     batch_size=None, max_atoms=None):
+    """Measure surface energies of a slab series, sharing a single reference.
+
+    Parameters
+    ----------
+    model : TurboMACE, path-like or potential
+        As in :func:`evaluate_frames`.
+    slabs : ase.Atoms or iterable of ase.Atoms
+        One or more slabs with the same choice of in-plane axes.
+    bulk : ase.Atoms, optional
+        One bulk reference. Every slab must match its stoichiometry.
+    chemical_potentials : mapping, optional
+        Element symbols to energies in eV per atom, instead of a bulk structure.
+    faces : int
+        Number of exposed surfaces per cell. Two gives the mean for a pair
+        of inequivalent faces.
+    axes : pair of int
+        In-plane cell row indices. The cross product sets the area.
+    batch_size, max_atoms : int or None
+        Per-call limits as in :func:`evaluate_frames`.
+
+    Returns
+    -------
+    SurfaceEnergies
+        One entry per slab, in input order.
+    """
+    faces = count("faces", faces)
+    if (bulk is None) == (chemical_potentials is None):
+        raise ValueError("supply exactly one of bulk and chemical_potentials")
+    slabs = [slabs] if isinstance(slabs, Atoms) else [a.copy() for a in slabs]
+    if not slabs or not all(len(s) for s in slabs):
+        raise ValueError("need at least one nonempty slab")
+    areas = np.array([_plane(s, axes)[2] for s in slabs])
+    if bulk is not None:
+        if not isinstance(bulk, Atoms) or not len(bulk):
+            raise ValueError("bulk must be a nonempty structure")
+        counts = np.bincount(bulk.numbers, minlength=119)
+        for s in slabs:
+            if not np.array_equal(np.bincount(s.numbers, minlength=119) * len(bulk), counts * len(s)):
+                raise ValueError("slab stoichiometry differs from bulk, supply chemical_potentials")
+        samples = evaluate_frames(model, [bulk, *slabs], batch_size=batch_size, max_atoms=max_atoms)
+        energies = samples.energies[1:]
+        refs = np.array([len(s) / len(bulk) for s in slabs]) * samples.energies[0]
+    else:
+        from math import fsum
+
+        try:
+            refs = np.array([fsum(chemical_potentials[z] for z in s.get_chemical_symbols()) for s in slabs])
+        except KeyError as exc:
+            raise ValueError(f"missing chemical potential for {exc.args[0]}") from None
+        if not np.isfinite(refs).all():
+            raise ValueError("chemical potentials must be finite")
+        energies = evaluate_frames(model, slabs, batch_size=batch_size, max_atoms=max_atoms).energies
+    return SurfaceEnergies(energies, refs, areas, (energies - refs) / (areas * faces))
+
+
+@dataclass
+class EnergyGrid:
+    """Total ``energies`` (eV), reference-subtracted ``values`` and Cartesian ``shifts`` (Angstrom).
+
+    The first two dimensions are the grid axes. ``reference`` is the reference
+    energy in eV. ``values`` are in eV for adsorption, eV/Angstrom² for faults.
+    """
+
+    energies: np.ndarray
+    values: np.ndarray
+    shifts: np.ndarray
+    reference: float
+
+    @property
+    def minimum(self):
+        """Index pair of the first lowest-energy sample in row-major order."""
+        return np.unravel_index(self.values.argmin(), self.values.shape)
+
+
+def _rigid_grid(model, atoms, moving, shape, axes, vectors, batch_size, max_atoms, reference, faults):
+    if not isinstance(atoms, Atoms) or not len(atoms):
+        raise ValueError("need a nonempty structure")
+    ids = np.atleast_1d(np.asarray(moving))
+    if ids.dtype == bool and ids.shape == (len(atoms),):
+        ids = np.flatnonzero(ids)
+    if (ids.ndim != 1 or ids.dtype.kind not in "iu" or not 0 < len(ids) < len(atoms)
+            or (ids >= len(atoms)).any() or (ids < -len(atoms)).any()):
+        raise ValueError("moving must select a nonempty proper subset of atom indices")
+    ids = ids.astype(np.intp) % len(atoms)
+    if len(np.unique(ids)) != len(ids):
+        raise ValueError("moving contains duplicate indices")
+    shape = tuple(count("grid size", n) for n in shape)
+    if len(shape) != 2:
+        raise ValueError("shape must contain two grid sizes")
+    plane, normal, area, other = _plane(atoms, axes)
+    if vectors is not None:
+        plane = np.asarray(vectors, dtype=float)
+        if (plane.shape != (2, 3) or not np.isfinite(plane).all()
+                or np.linalg.matrix_rank(plane) != 2 or np.max(abs(plane @ normal)) > 1.e-10):
+            raise ValueError("vectors must be two independent in-plane Cartesian vectors")
+    scale = 1.
+    if faults is not None:
+        multiplicity = (2 if atoms.pbc[other] else 1) if faults == "auto" else count("faults", faults)
+        scale = area * multiplicity
+    if reference is not None:
+        reference = number("reference", reference, positive=False)
+    x = np.arange(shape[0]) / shape[0]
+    y = np.arange(shape[1]) / shape[1]
+    shifts = x[:, None, None] * plane[0] + y[None, :, None] * plane[1]
+
+    def frames():
+        for shift in shifts.reshape(-1, 3):
+            a = atoms.copy()
+            if a.constraints:
+                target = atoms.positions.copy()
+                target[ids] += shift
+                a.set_positions(target.copy())
+                if not np.allclose(a.positions, target, atol=1.e-12, rtol=0):
+                    raise ValueError("a constraint changes the requested rigid displacement")
+            else:
+                a.positions[ids] += shift
+            yield a
+
+    samples = _evaluate(resolve_potential(model, "rigid scan", needs=("compute",)), frames(),
+                        batch_size=batch_size, max_atoms=max_atoms)
+    energies = samples.energies.reshape(shape)
+    if reference is None:
+        reference = float(energies[0, 0])
+    return EnergyGrid(energies, (energies - reference) / scale, shifts, reference)
+
+
+def adsorption_grid(model, atoms, moving, *, shape=(8, 8), vectors=None, axes=(0, 1),
+                    reference=None, batch_size=None, max_atoms=None):
+    """Translate an adsorbate rigidly across a surface at fixed height.
+
+    Parameters
+    ----------
+    model : TurboMACE, path-like or potential
+        As in :func:`evaluate_frames`.
+    atoms : ase.Atoms
+        Host and adsorbate together at the starting site.
+    moving : int or sequence
+        Adsorbate indices (negative indices allowed) or a boolean atom mask.
+    shape : pair of int
+        Sample counts along each translation vector, excluding the far edge.
+        One sample along an axis gives a line scan.
+    vectors : array-like, optional
+        Two in-plane Cartesian translations in Angstrom, by default the two cell rows.
+    axes : pair of int
+        Indices of the in-plane cell rows.
+    reference : float, optional
+        Combined clean host and isolated adsorbate energy in eV. If omitted
+        the grid is relative to the first site, with no binding-energy claim.
+    batch_size, max_atoms : int or None
+        Per-call limits as in :func:`evaluate_frames`.
+
+    Returns
+    -------
+    EnergyGrid
+        Absolute and relative energies in eV.
+    """
+    return _rigid_grid(model, atoms, moving, shape, axes, vectors, batch_size, max_atoms, reference, None)
+
+
+def stacking_fault_grid(model, atoms, moving, *, shape=(8, 8), vectors=None, axes=(0, 1),
+                        faults="auto", batch_size=None, max_atoms=None):
+    """Measure unrelaxed stacking-fault energy per fault area.
+
+    Parameters
+    ----------
+    model : TurboMACE, path-like or potential
+        As in :func:`evaluate_frames`.
+    atoms : ase.Atoms
+        Unshifted cell. Its energy is evaluated once at the grid origin.
+    moving : sequence
+        Upper block of atoms as indices or a boolean mask.
+    shape, vectors, axes : optional
+        Grid sample counts, translation vectors and in-plane cell rows, as
+        in :func:`adsorption_grid`. The full cell area sets the normalisation.
+    faults : int or "auto"
+        Faults created per cell. Auto assumes two with periodicity along the
+        remaining cell axis, one otherwise. Specify one for a vacuum gap.
+    batch_size, max_atoms : int or None
+        Per-call limits as in :func:`evaluate_frames`.
+
+    Returns
+    -------
+    EnergyGrid
+        Total energies in eV and excess per fault area in eV/Angstrom².
+    """
+    if faults is None:
+        raise ValueError("faults must be a positive integer or 'auto'")
+    return _rigid_grid(model, atoms, moving, shape, axes, vectors, batch_size, max_atoms, None, faults)

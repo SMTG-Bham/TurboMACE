@@ -46,6 +46,48 @@ The symmetric probe excludes a rotation, which can change the response of
 a prestressed structure. Check convergence with strain amplitude and model
 precision. Neither option imposes crystal symmetry.
 
+## Surface energies and translations
+
+```python
+from ase.build import add_adsorbate, fcc100
+from turbomace.scans import adsorption_grid, stacking_fault_grid, surface_energies
+
+slab = fcc100("Al", size=(3, 3, 4), a=4.05, vacuum=8.)
+al = bulk("Al", "fcc", a=4.05)
+surface = surface_energies(model, slab, bulk=al)
+print(surface.excess)  # eV per square Angstrom
+
+primitive = slab.cell.array[:2] / 3
+fault = stacking_fault_grid(model, slab, slab.get_tags() <= 2,
+                            vectors=primitive, shape=(9, 9), faults=1)
+print(fault.values.max())  # highest sampled excess per area, unrelaxed
+
+add_adsorbate(slab, "Al", 2., "hollow")
+sites = adsorption_grid(model, slab, -1, vectors=primitive, shape=(9, 9))
+print(sites.shifts[sites.minimum], sites.values[sites.minimum])
+```
+
+For slab energy the default divisor is twice the area of the parallelogram
+spanned by the in-plane cell rows. This gives the mean of two exposed faces.
+Choose the same strain and reference state for bulk and slab. To compare
+non-stoichiometric surfaces supply per-element `chemical_potentials` in eV
+instead of a bulk structure.
+
+Both grids keep the cell fixed. Moving atoms are chosen by index or boolean
+mask. A grid with shape (n, m) takes shifts i/n and j/m along the two
+vectors, starting at zero and omitting the repeated endpoint. Choose the
+vectors to span the desired primitive surface or slip period. An axis with
+one point gives a line scan. A positional constraint that changes the imposed
+displacement raises an error.
+
+- Fault values are relative to zero shift. The divisor uses the **full**
+  cell area times the number of slip planes. The default assumes two for
+  normal periodicity, one for an open surface. Use `faults=1` for a periodic
+  slab separated from its images by vacuum.
+- Adsorption values are relative to the first site unless you give
+  `reference=clean_slab_energy + isolated_adsorbate_energy`. Negative
+  values then indicate binding with respect to that reference.
+
 ## Re-evaluate a trajectory
 
 ```python
@@ -61,6 +103,11 @@ force arrays. `stress=True` returns one 3 by 3 matrix per structure. The
 optional `batch_size` and `max_atoms` limit the amount of work in one call.
 The returned arrays cover all frames. An oversized structure runs alone.
 An iterator can reuse an Atoms object between frames.
+
+For consecutive frames with small displacements on a CPU or CUDA model,
+try `skin=0.5` in Angstrom to keep a neighbour list. This selects one frame
+per model call. The same option works for `elastic_tensor` across small
+deformations. Compare with ordinary batching on the target system.
 
 Existing calculators do not contribute to these results. ASE constraint
 callbacks must be able to run using only the requested properties. For raw

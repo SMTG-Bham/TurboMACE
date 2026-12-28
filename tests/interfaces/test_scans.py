@@ -90,6 +90,9 @@ def test_elastic_off_diagonal_and_fractional_geometry(model):
     a.calc = calc = TurboMACECalculator(model)
     tensor = elastic_tensor(model, a, batch_size=4)
     np.testing.assert_allclose(tensor, reference, atol=2.e-10, rtol=1.e-10)
+    reused = elastic_tensor(model, a, skin=0.25)
+    np.testing.assert_allclose(reused, reference, atol=2.e-10, rtol=1.e-10)
+    assert model._skin_nl.n_builds < 18
     assert a == orig and a.calc is calc
     solid = Solid(a)
     full = elastic_tensor(solid, a)
@@ -140,5 +143,81 @@ def test_iterator_snapshots_and_limits(model):
             evaluate_frames(model, [a], batch_size=bad)
     with pytest.raises(ValueError, match="frame"):
         evaluate_frames(model, [Atoms()])
+    with pytest.raises(ValueError, match="batch_size"):
+        evaluate_frames(model, [a], skin=0.3, batch_size=2)
+    with pytest.raises(ValueError, match="skin"):
+        evaluate_frames(model, [a], skin=-0.1)
     with pytest.raises(ValueError, match="stress"):
         evaluate_frames(model, Atoms("H"), stress=True)
+
+
+def test_surface_references_and_unequal_faces(model):
+    from turbomace.scans import surface_energies
+
+    a = sample_structures()[1]
+    b = a.repeat((2, 1, 1))
+    b.positions[-1] += .2
+    bulk = a.copy()
+    bulk.positions[1] -= .2
+    res = surface_energies(model, [a, b], bulk=bulk, batch_size=2)
+    e = model.compute([a, b, bulk])["energy"]
+    area = np.linalg.norm(np.cross(a.cell[0], a.cell[1]))
+    np.testing.assert_allclose(res.areas, [area, 2 * area])
+    np.testing.assert_allclose(res.excess, (e[:2] - e[2] * np.array([1, 2])) / (2 * res.areas), atol=1.e-12)
+    b.numbers[0] = 6
+    with pytest.raises(ValueError, match="stoichiometry"):
+        surface_energies(model, b, bulk=bulk)
+    with pytest.raises(ValueError, match="chemical potential"):
+        surface_energies(model, b, chemical_potentials={"H": 0., "O": 0.})
+    mu = {"H": -1., "O": -2., "C": -3.}
+    single = surface_energies(model, b, chemical_potentials=mu, faces=1)
+    np.testing.assert_allclose(single.references, [sum(mu[z] for z in b.get_chemical_symbols())])
+    np.testing.assert_allclose(single.excess, (single.energies - single.references) / (2 * area))
+
+
+def test_rigid_adsorbate_and_fault(model):
+    from turbomace.scans import adsorption_grid, stacking_fault_grid
+
+    a = sample_structures()[0]
+    orig = a.copy()
+    a.set_constraint(FixAtoms([0]))
+    ids = [-2, -1]
+    v = a.cell.array[[1, 2]] / 3
+    points = []
+    for i, j in np.ndindex(3, 4):
+        p = a.copy()
+        p.positions[ids] += v[0] * i / 3 + v[1] * j / 4
+        points.append(p)
+    expected = model.compute(points)["energy"].reshape(3, 4)
+    kwargs = {"shape": (3, 4), "vectors": v, "axes": (1, 2), "batch_size": 5}
+    grid = adsorption_grid(model, a, ids, reference=-1., **kwargs)
+    np.testing.assert_allclose(grid.energies, expected, rtol=0, atol=2.e-10)
+    np.testing.assert_allclose(grid.values, expected + 1., rtol=0, atol=2.e-10)
+    np.testing.assert_allclose(grid.shifts[2, 3], v[0] * 2 / 3 + v[1] * 3 / 4)
+    assert expected[grid.minimum] == pytest.approx(expected.min())
+    mask = np.arange(len(a)) >= len(a) - 2
+    twin = stacking_fault_grid(model, a, mask, **kwargs)
+    single = stacking_fault_grid(model, a, ids, faults=1, **kwargs)
+    area = np.linalg.norm(np.cross(a.cell[1], a.cell[2]))
+    np.testing.assert_allclose(single.values, (expected - expected[0, 0]) / area, atol=1.e-11)
+    np.testing.assert_array_equal(single.values, 2 * twin.values)
+    assert a == orig and a.calc is None
+    a.pbc[0] = False
+    slit = stacking_fault_grid(model, a, ids, shape=(3, 1), axes=(1, 2))
+    np.testing.assert_allclose(slit.values * area, slit.energies - slit.energies[0, 0])
+
+
+def test_invalid_shifts_and_planes(model):
+    from turbomace.scans import adsorption_grid, stacking_fault_grid
+
+    a = sample_structures()[0]
+    for ids in ([], [3, 3], [0, -len(a)], [False], [1.5], [-30], np.arange(len(a))):
+        with pytest.raises(ValueError, match="moving"):
+            adsorption_grid(model, a, ids)
+    for kwargs in ({"axes": (0, 0)}, {"shape": (0, 2)}, {"vectors": np.eye(3)},
+                   {"vectors": [a.cell[0], a.cell[2]]}, {"faults": 0}, {"faults": None}):
+        with pytest.raises(ValueError):
+            stacking_fault_grid(model, a, [0], **kwargs)
+    a.set_constraint(FixAtoms(indices=[0]))
+    with pytest.raises(ValueError, match="constraint"):
+        adsorption_grid(model, a, 0, shape=(2, 1))

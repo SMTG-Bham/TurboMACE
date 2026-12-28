@@ -152,6 +152,14 @@ program without dispersion or extra inputs. Supply a real host array of
 shape `(len(mobile), 3)` to the [prepared evaluator](../guide/compute.md#fixed-background-updates).
 It uses a fixed cell and ignores subsequent changes to the original atoms.
 
+## Static scans
+
+[Scans](../guide/scans.md) default to at most 32 frames and 4096 atoms per
+call. A single CPU thread takes frames of at least 24 atoms individually.
+An explicit `batch_size` overrides this policy. Set `max_atoms` for an
+independent atom budget. A positive `skin` on frame or stress scans selects
+one structure per call with neighbour reuse. It defaults to zero.
+
 ## Variable-cell relaxation
 
 [`ExpCell`, `FrechetCell`, `UnitCell` and `StrainCell`](../guide/relax.md#scale-the-cell-for-supercells)
