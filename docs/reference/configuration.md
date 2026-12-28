@@ -204,6 +204,11 @@ static energy for explicit spectra and the equilibrium energy for a
 vibration result. It omits exact zeros, rejects imaginary modes and
 applies no frequency floor. All energy tolerances are in eV.
 
+[`harmonic_tst`](../guide/thermochemistry.md#from-a-saddle-to-a-hopping-rate)
+uses one equivalent path and a zero-mode cutoff of zero eV. It requires
+positive temperatures, a stable minimum and exactly one unstable saddle
+mode above the cutoff. Both rate estimates use inverse seconds.
+
 [`ideal_gas_thermo`](../guide/thermochemistry.md#an-isolated-molecule)
 determines the geometry from the independent rotation axes and uses
 100000 Pa, rotational symmetry number 1 and electronic spin 0 by default.

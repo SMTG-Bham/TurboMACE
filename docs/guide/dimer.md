@@ -141,4 +141,5 @@ to reduce the cost of intermediate products. As with `Dimer`, the final
 test measures both ends. A short basis can miss instabilities. Inspect
 the spectrum and relax both sides to verify the saddle and endpoints.
 
+Use the minimum and saddle modes to [estimate hopping rates](thermochemistry.md#from-a-saddle-to-a-hopping-rate).
 See the [saddle search API](../reference/modules/dimer.rst).

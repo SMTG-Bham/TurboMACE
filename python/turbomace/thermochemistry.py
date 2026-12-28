@@ -7,7 +7,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from . import units
-from ._validation import number
+from ._validation import count, number
 
 # Bound the floating-point work arrays for a large phonon mesh or temperature sweep.
 _BLOCK = 131072
@@ -53,6 +53,8 @@ def _spectrum(energies, weights, imaginary, zero_cutoff, raise_to):
     values = np.asarray(energies)
     if values.ndim != 1 or values.dtype.kind not in "iufc" or not np.isfinite(values).all():
         raise ValueError("energies must be a finite one-dimensional array in eV")
+    if values.dtype.kind in "iu":
+        values = values.astype(float)
     weights = np.ones(len(values)) if weights is None else _array("weights", weights)
     if values.shape != weights.shape or (weights < 0).any():
         raise ValueError("provide one nonnegative weight per mode")
@@ -70,7 +72,7 @@ def _spectrum(energies, weights, imaginary, zero_cutoff, raise_to):
     return eps, weights[keep], int(zero.sum()), n_unstable, raised
 
 
-def _sum_modes(eps, weights, temperatures):
+def _sum_modes(eps, weights, temperatures, *, free_only=False):
     """Sum thermal U, log partition term and Cv in units of kBT, kBT and kB."""
     result = np.zeros((3, temperatures.size))
     positive = np.flatnonzero(temperatures > 0)
@@ -92,12 +94,14 @@ def _sum_modes(eps, weights, temperatures):
                 # q can round to 1 for soft modes. For frozen modes
                 # den can round to 1 instead. Keep the small argument.
                 logden = np.where(x < np.log(2.), np.log(den), np.log1p(-q))
-                b = np.divide(x, den, out=np.ones_like(x), where=den > 0)
                 if (x == 0).any():
                     logden = np.where(x == 0, np.log(modes) - np.log(kt), logden)
+                result[1, rows] += np.einsum("ij,j->i", logden, w)
+                if free_only:
+                    continue
+                b = np.divide(x, den, out=np.ones_like(x), where=den > 0)
                 u = b * q
                 result[0, rows] += np.einsum("ij,j->i", u, w)
-                result[1, rows] += np.einsum("ij,j->i", logden, w)
                 result[2, rows] += np.einsum("ij,ij,j->i", u, b, w)
     return result
 
@@ -487,3 +491,95 @@ def quasiharmonic_thermo(phonons, temperature, *, kpts=(10, 10, 10), pressure_gp
             msg = f"phonon result {i} at volume {volumes[i]:.8g} Angstrom³ per formula unit"
             raise ValueError(f"{msg}: {exc}") from exc
     return fit_quasiharmonic(volumes, curves, pressure_gpa=pressure_gpa, eos=eos)
+
+
+@dataclass(frozen=True)
+class HarmonicRateResult:
+    """Harmonic transition-state rates for a fixed set of vibrational coordinates.
+
+    The static, zero-point corrected and free-energy barriers are in eV.
+    ``rate`` includes quantised stable oscillators. ``classical_rate`` is
+    the Vineyard rate with the temperature-independent ``prefactor``.
+    Both rates and the prefactor include the path multiplicity and use
+    inverse seconds. The logarithms refer to the same units and remain
+    useful for rare events when exponentiation underflows. ``zero_modes``
+    counts the modes omitted at each of the two stationary points.
+    """
+
+    temperature: _Value
+    barrier: float
+    zero_point_barrier: float
+    free_energy_barrier: _Value
+    prefactor: float
+    classical_rate: _Value
+    rate: _Value
+    log_classical_rate: _Value
+    log_rate: _Value
+    zero_modes: int
+
+
+def harmonic_tst(minimum_modes, saddle_modes, temperature, *, barrier, zero_cutoff=0., multiplicity=1):
+    """Compute classical and quantised harmonic transition-state rates in log space.
+
+    Parameters
+    ----------
+    minimum_modes, saddle_modes : array-like
+        Mode energies (eV) on the same fixed degrees of freedom. Include the
+        single unstable mode of the saddle as a negative or imaginary energy.
+        The minimum must have no instability. These spectra may come from
+        :meth:`turbomace.vibrations.VibrationResult.get_energies`.
+    temperature : float or array-like
+        Positive temperature in K.
+    barrier : float
+        Saddle energy minus minimum energy in eV, before zero-point corrections.
+    zero_cutoff : float
+        Omit modes up to this absolute energy in eV at both structures. The
+        same number must be omitted. Default zero. Check the eigenvectors to
+        ensure the omitted modes represent the same motions.
+    multiplicity : int
+        Number of equivalent escape paths from the minimum. Default one.
+
+    Returns
+    -------
+    HarmonicRateResult
+        Rates assuming unit transmission without tunnelling or recrossing.
+        The active coordinates should be bound. No free-molecule rotation,
+        translation, electronic degeneracy or gas standard-state factors
+        are included.
+    """
+    t = _array("temperature", temperature)
+    kt = units.kB * t
+    if not t.size or not np.all(kt > 0):
+        raise ValueError("temperature must contain positive values in K")
+    barrier = number("barrier", barrier, positive=False, minimum=0.)
+    paths = count("multiplicity", multiplicity)
+    reactant, _, zeros, unstable, _ = _spectrum(minimum_modes, None, "ignore", zero_cutoff, 0.)
+    saddle, _, ts_zeros, ts_unstable, _ = _spectrum(saddle_modes, None, "ignore", zero_cutoff, 0.)
+    if unstable:
+        raise ValueError("minimum has an imaginary mode above zero_cutoff")
+    if ts_unstable != 1:
+        raise ValueError("saddle must have exactly one imaginary mode above zero_cutoff")
+    if zeros != ts_zeros or len(reactant) != len(saddle) + 1:
+        raise ValueError("minimum and saddle need matching mode counts and zero modes")
+
+    # One signed spectrum cancels common modes before summation. The
+    # remaining multiplicities sum to -1, leaving one frequency in the
+    # prefactor. No product of many small mode energies is formed.
+    eps, inverse = np.unique(np.concatenate((reactant, saddle)), return_inverse=True)
+    indices = inverse.ravel()
+    diff = (np.bincount(indices[len(reactant):], minlength=len(eps))
+            - np.bincount(indices[:len(reactant)], minlength=len(eps)))
+    keep = diff != 0
+    eps, diff = eps[keep], diff[keep].astype(float)
+    corrected = barrier + .5 * (diff @ eps)
+    thermal = _sum_modes(eps, diff, t.ravel(), free_only=True)[1].reshape(t.shape)
+    free = corrected + kt * thermal
+    h = 2 * np.pi * units.hbar / units.second
+    scale = np.log(paths) - np.log(h)
+    log_prefactor = scale - diff @ np.log(eps)
+    log_classical = log_prefactor - barrier / kt
+    log_rate = scale + np.log(kt) - free / kt
+    with np.errstate(under="ignore", over="ignore"):
+        return HarmonicRateResult(_value(t.copy()), barrier, float(corrected), _value(free),
+                                  float(np.exp(log_prefactor)), _value(np.exp(log_classical)),
+                                  _value(np.exp(log_rate)), _value(log_classical), _value(log_rate), zeros)

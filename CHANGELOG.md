@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- [Harmonic transition-state rates](docs/guide/thermochemistry.md#from-a-saddle-to-a-hopping-rate)
+  use one minimum and one saddle spectrum. They report classical and
+  quantised-oscillator estimates in log space and check the unstable mode count.
+
 - [AutoNEB checkpoints](docs/guide/neb.md#continue-after-a-completed-window)
   save a band's ordered images, constraints and spring constants together.
   Restarts validate the model and settings before continuing.

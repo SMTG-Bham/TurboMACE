@@ -43,6 +43,47 @@ thermal part, entropy and heat capacity vanish. The implementation
 reuses the decaying exponential across properties and splits dense
 temperature and mode grids into bounded arrays.
 
+## From a saddle to a hopping rate
+
+For a hop between two bound configurations, compute the modes of the
+minimum and the [saddle](dimer.md) in one run. Use the same model, atom
+order, masses, cell and free coordinates. Check both downhill paths first.
+For example, for an adsorbate on a slab with the bottom layers fixed,
+`minimum` and `transition` below are the stationary ASE structures.
+
+```python
+from turbomace.vibrations import Vibrations
+
+vib = Vibrations(model, nfree=4, delta=0.004)
+initial, peak = vib.run([minimum, transition])
+rates = initial.harmonic_tst(peak, [100, 300, 600, 900])
+print(rates.barrier, rates.zero_point_barrier, rates.free_energy_barrier)
+print(rates.prefactor, rates.classical_rate, rates.rate, rates.log_rate)
+```
+
+The minimum must be stable. The saddle must have exactly one unstable
+mode, which is removed from the dividing surface. Use `zero_cutoff` in
+eV only after inspecting the near-zero modes. For an unconstrained
+periodic system the three rigid translations should be excluded on
+both sides. The number of excluded modes must match. A free molecule
+also needs rotational and translational partition functions, which
+this bound-coordinate rate omits.
+
+The [Vineyard prefactor](https://doi.org/10.1016/0022-3697(57)90059-8)
+is the product of ordinary frequencies at the minimum divided by the
+product of stable frequencies at the saddle. `classical_rate` multiplies
+this by exp(−ΔE / kBT). The harmonic transition-state `rate` uses quantised
+stable oscillators and the free-energy barrier ΔF, giving
+(kBT / h) exp(−ΔF / kBT). Both rates and the prefactor are in s⁻¹ and
+include `multiplicity` equivalent paths, one by default. Both assume unit
+transmission. Neither accounts for tunnelling or recrossing.
+
+For existing spectra, call `harmonic_tst(minimum_modes, saddle_modes,
+temperature, barrier=...)` with mode energies and a static barrier in eV.
+Equal energies cancel before summation. Logarithmic rates stay usable
+when the rate itself rounds to zero. Check convergence in both the
+stationary-point tolerance and the displacement step.
+
 ## An isolated molecule
 
 For an ideal gas, include translation, rotation, vibrational motion and

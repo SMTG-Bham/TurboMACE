@@ -353,3 +353,82 @@ def test_quasiharmonic_phonon_results_and_checks():
         quasiharmonic_thermo(results[:2], 300.)
     with pytest.raises(ValueError, match="same temperature"):
         fit_quasiharmonic([1., 2., 3., 4.], [harmonic_thermo([.1], t) for t in (1., 2., 1., 1.)])
+
+
+@pytest.mark.parametrize("partial", [False, True])
+def test_double_well_transition_rate_uses_only_the_positive_modes(partial):
+    from ase import Atoms
+    from ase.constraints import FixCartesian
+    from support.vibration_helpers import PHONON_ENERGY
+
+    model = HarmonicModel(stiffness=(-4., 2., 4.), quartic=4.)
+    a = Atoms("H", positions=[[-1., 0., 0.]], masses=[1.])
+    if partial:
+        a.set_constraint(FixCartesian(0, mask=(False, True, True)))
+    transition = a.copy()
+    transition.positions[:] = 0.
+    minimum, saddle = Vibrations(model, nfree=4).run([a, transition])
+    count = model.evaluations
+    t = np.array([[10., 150.], [300., 1000.]])
+    rate = minimum.harmonic_tst(saddle, t)
+    energy = np.sqrt(8.) * PHONON_ENERGY
+    planck = units._hplanck / units._e
+    assert rate.barrier == pytest.approx(1.)
+    assert rate.zero_point_barrier == pytest.approx(1. - .5 * energy)
+    assert rate.prefactor == pytest.approx(energy / planck)
+    assert rate.rate[0, 0] == rate.classical_rate[0, 0] == 0.
+    assert np.isfinite(rate.log_rate).all() and np.isfinite(rate.log_classical_rate).all()
+    kt = units.kB * t
+    expected = 1. - (.5 * energy + kt * np.log(-np.expm1(-energy / kt)))
+    np.testing.assert_allclose(rate.free_energy_barrier, expected, rtol=2.e-13)
+    np.testing.assert_allclose(rate.log_rate, np.log(kt / planck) - expected / kt, atol=1.e-11)
+    np.testing.assert_allclose(rate.log_classical_rate, np.log(energy / planck) - 1. / kt, atol=1.e-11)
+    assert model.evaluations == count
+    if partial:
+        transition.set_constraint(FixCartesian(0, mask=(True, False, True)))
+    else:
+        transition.set_masses([2.])
+    other = Vibrations(model).run(transition)
+    with pytest.raises(ValueError, match="matching"):
+        minimum.harmonic_tst(other, 300.)
+
+
+def test_transition_balance_and_cancellation_without_products():
+    from turbomace.thermochemistry import harmonic_tst
+
+    a, b, s = [.11, .035, .028], [.07, .014, .036], [0.03j, .06, .015]
+    t = np.array([75., 300., 1000.])
+    fwd = harmonic_tst(a, s, t, barrier=.5)
+    rev = harmonic_tst(b, s, t, barrier=.35)
+    fa = harmonic_thermo(a, t).helmholtz_energy
+    fb = harmonic_thermo(b, t, potentialenergy=.15).helmholtz_energy
+    fs = harmonic_thermo(s, t, potentialenergy=.5, imaginary="ignore").helmholtz_energy
+    np.testing.assert_allclose(fwd.free_energy_barrier, fs - fa, atol=2.e-14)
+    np.testing.assert_allclose(fwd.log_rate - rev.log_rate, (fa - fb) / (units.kB * t), atol=1.e-12)
+    extra = np.r_[0., 1.e-10, np.linspace(.01, .1, 2048)]
+    shared = harmonic_tst(np.r_[extra, a], np.r_[extra, s], t, barrier=.5, multiplicity=3, zero_cutoff=1.e-8)
+    assert shared.zero_modes == 2
+    np.testing.assert_array_equal(shared.free_energy_barrier, fwd.free_energy_barrier)
+    np.testing.assert_allclose(shared.rate, 3 * fwd.rate, rtol=2.e-13)
+    assert shared.prefactor == pytest.approx(3 * fwd.prefactor)
+    assert harmonic_tst(a, [-.03, .06, .015], 300., barrier=.5).rate == pytest.approx(fwd.rate[1])
+    hot = harmonic_tst(a, s, 1.e8, barrier=.5)
+    assert hot.rate == pytest.approx(hot.classical_rate, rel=1.e-9)
+
+
+def test_transition_state_counts_and_invalid_modes():
+    from turbomace.thermochemistry import harmonic_tst
+
+    for a, b, error in [([-.1], [-.1], "minimum"), ([.1], [.1], "exactly one"),
+                        ([.1, .1], [-.1, -.2], "exactly one"), ([.1, .2], [-.1], "matching"),
+                        ([.1, 0.], [-.1, .2], "matching"), ([np.nan], [-.1], "finite")]:
+        with pytest.raises(ValueError, match=error):
+            harmonic_tst(a, b, 300., barrier=.5)
+    with pytest.raises(ValueError, match="temperature"):
+        harmonic_tst([.1], [-.12], 0., barrier=.1)
+    with pytest.raises(ValueError, match="barrier"):
+        harmonic_tst([.1], [-.12], 75., barrier=-.1)
+    with pytest.raises(ValueError, match="multiplicity"):
+        harmonic_tst([.1], [-.12], 75., barrier=.1, multiplicity=0)
+    with pytest.raises(ValueError, match="imaginary"):
+        harmonic_thermo(np.array([np.iinfo(np.int64).min]), 300.)
