@@ -174,7 +174,9 @@ including the endpoints, three moving images per insertion window, linear
 minimum-image interpolation, `space_energy_ratio=0.5`, final spring stiffness
 0.1 eV/Å² and a climbing image. By default Anderson gets 200 steps per stage
 with a final tolerance of 0.05 eV/Å. The default insertion tolerance is
-twice that value.
+twice that value. `run(resume=path)` accepts a trusted checkpoint and
+restores physical forces and energies. Passing `images` and a `BandStage`
+re-evaluates the supplied geometry.
 
 ## Dimer searches
 

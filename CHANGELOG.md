@@ -4,7 +4,9 @@
 
 - [Adaptive bands](docs/guide/neb.md#grow-a-path-with-autoneb) share a
   minimum-image distance bound across insertions. Tilting a nonperiodic
-  cell vector no longer affects slab or wire interpolation.
+  cell vector no longer affects slab or wire interpolation. Resume from
+  a trusted file with `run(resume=path)` to reuse the saved physical forces
+  and energies.
 
 - [Minima hopping](docs/guide/hopping.md#minima-hopping) computes pair
   distances in tiles for periodic structures. Only periodic lattice

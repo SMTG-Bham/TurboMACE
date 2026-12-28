@@ -1210,11 +1210,25 @@ def test_adaptive_disk_restart_reproduces_insertions_and_final_path(model, tmp_p
     np.testing.assert_array_equal(continued.energies, complete.energies)
     np.testing.assert_array_equal([a.positions for a in continued.images], [a.positions for a in complete.images])
     assert complete.stages[2:] == continued.stages
+    warm = restart.run(resume=saved, steps=2, fmax=1.e-9)
+    assert warm.evaluations == continued.evaluations - len(images)
+    assert warm.calls < continued.calls and warm.stages == continued.stages
+    np.testing.assert_array_equal(warm.energies, complete.energies)
+    np.testing.assert_array_equal([a.positions for a in warm.images], [a.positions for a in complete.images])
+    with pytest.raises(ValueError, match="omit images"):
+        restart.run(images, resume=saved)
+    with pytest.raises(ValueError, match="provide images"):
+        restart.run()
     with pytest.raises(ValueError, match="same model"):
         AutoNEB(model, n_simul=2, n_max=7, k=.2).load_checkpoint(saved)
     with pytest.raises(ValueError, match="matching"):
         restart.save_checkpoint(saved, stage, images[:-1])
     assert restart.load_checkpoint(saved)[0] == stage
+    restart.save_checkpoint(saved, complete.stages[-1], complete.images)
+    final = restart.run(resume=str(saved), steps=0, fmax=1.e-9)
+    assert final.evaluations == 0 and final.calls == 0
+    np.testing.assert_array_equal(final.energies, complete.energies)
+    assert final.stages[0].fmax == complete.stages[-1].fmax
 
 
 def test_adaptive_slab_nearest_image_ignores_vacuum_vector(model):

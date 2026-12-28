@@ -6,6 +6,7 @@ import copy
 from collections import deque
 from dataclasses import asdict, dataclass
 from numbers import Real
+from os import PathLike
 from threading import RLock
 from weakref import ref
 
@@ -966,8 +967,9 @@ class AutoNEB:
     def load_checkpoint(self, path):
         """Load a trusted checkpoint as ``(stage, images)`` for ``run(images, resume=stage)``.
 
-        Checks the model and driver settings. Physical results in the file
-        are available for inspection. The first solve recomputes them.
+        Checks the model and driver settings. Use this method to inspect
+        or modify images before a fresh evaluation. To reuse saved forces
+        pass the path directly to ``run(resume=path)``.
         """
         from ._search_checkpoint import read, restore
 
@@ -979,15 +981,15 @@ class AutoNEB:
         _check_path(images, self.model)
         return stage, images
 
-    def run(self, images, *, fmax=0.05, steps=200, insertion_fmax=None, callback=None, resume=None):
+    def run(self, images=None, *, fmax=0.05, steps=200, insertion_fmax=None, callback=None, resume=None):
         """Run or resume from an ordered sequence of images, including both endpoints.
 
         Parameters
         ----------
-        images : sequence of ase.Atoms
+        images : sequence of ase.Atoms, optional
             Two to ``n_max`` images with common cell, periodicity, atom ordering,
             constraints and model inputs. The caller's calculators and coordinates
-            are left untouched. A resumed path starts with fresh model results.
+            are left untouched. Omit when resuming directly from a file.
         fmax : float
             Final maximum per-atom band force in eV/Angstrom.
         steps : int
@@ -997,29 +999,47 @@ class AutoNEB:
         callback : callable or None
             Called with the stage and independent single-point snapshots of
             the full path after each solve. Save these to resume an interrupted run.
-        resume : BandStage or None
+        resume : BandStage, path-like or None
             With the corresponding images, restore the intermediate spring
             constants and proceed directly to the next insertion. Keep the
             model and search settings fixed. A final stage restarts the
-            full-band solve with a fresh history.
+            full-band solve with a fresh history. Supplying a path to a
+            trusted checkpoint from :meth:`save_checkpoint` restores the
+            physical energies and forces too. Explicitly supplied images
+            always start with fresh model evaluations.
 
         Returns
         -------
         AutoNEBResult
             Final path, barriers, convergence flag and per-stage diagnostics.
         """
+        from_file = isinstance(resume, (str, PathLike))
+        if from_file:
+            if images is not None:
+                raise ValueError("omit images when resuming directly from a checkpoint")
+            resume, images = self.load_checkpoint(resume)
+        elif images is None:
+            raise ValueError("provide images or a checkpoint path")
         images = list(images)
         if not 2 <= len(images) <= self.n_max:
             raise ValueError("provide between two and n_max images")
         target = number("fmax", fmax)
         coarse = 2 * target if insertion_fmax is None else number("insertion_fmax", insertion_fmax)
         steps = number("steps", steps, integer=True, positive=False, minimum=0)
-        _check_path(images, self.model)
+        if not from_file:
+            _check_path(images, self.model)
         path = [_copy_image(a) for a in images]
         window = _image_window(path[0].cell.array, path[0].pbc)
         initial = min(self.n_max, self.n_simul + 2)
         if resume is not None:
             springs = self._restart_springs(resume, len(path))
+            if from_file:
+                # Only snapshots read and validated here may seed the
+                # cache. A caller's calculators can belong to another model.
+                attach_calculators(path, self.model, batch_size=self.batch_size, skin=self.skin)
+                for a, saved in zip(path, images, strict=True):
+                    a.calc.store(a, saved.get_potential_energy(apply_constraint=False),
+                                 saved.get_forces(apply_constraint=False))
         else:
             springs = [self.k] * (max(initial, len(path)) - 1)
         if len(path) == 2:
@@ -1051,7 +1071,7 @@ class AutoNEB:
         if len(path) < self.n_max:
             if len(path) == initial and resume is None:
                 solve(1, len(path) - 2)
-            else:
+            elif not from_file:
                 # A restart or a supplied path that already spans several windows.
                 attach_calculators(path, self.model, batch_size=self.batch_size, skin=self.skin)
                 group = path[0].calc._images

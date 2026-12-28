@@ -133,17 +133,20 @@ def save_window(stage, images):
 
 driver.run([start, end], fmax=0.005, steps=250, callback=save_window)
 # Recreate the model and driver with the same settings before loading.
-stage, images = driver.load_checkpoint("window.json.gz")
-continued = driver.run(images, resume=stage, fmax=0.005, steps=250)
+continued = driver.run(resume="window.json.gz", fmax=0.005, steps=250)
 ```
 
 The driver checks the model, search settings and image count. It saves
 the spring constants and requires each structure, including its model
 inputs, to survive a round trip through ASE JSON. A completed write
 atomically replaces the old file. Only load trusted files. Keep the
-same run-time tolerances on restart. The driver recomputes physical
-results before advancing. A final-stage checkpoint starts a fresh
-full-band solve. Counts in the returned result cover the current run.
+same run-time tolerances on restart. Passing the path directly restores
+raw energies and forces. A new insertion needs only the new image and
+any that move. `stage, images = driver.load_checkpoint(path)`
+lets you inspect the band before calling `driver.run(images, resume=stage)`.
+Supplying images explicitly recomputes their physical results. A final-stage
+checkpoint starts a fresh full-band solve. Counts in the returned result
+cover the current run.
 
 The insertion rule follows the geometric and energy criteria of
 [Kolsbjerg, Groves and Hammer (2016)](https://doi.org/10.1063/1.4961868).
