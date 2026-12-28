@@ -1,0 +1,117 @@
+# Find a saddle from one minimum
+
+A [nudged elastic band](neb.md) uses endpoints in two basins. A dimer
+search needs a starting geometry and an initial direction. It estimates
+the local curvature from forces at nearby positions and tries to reach a
+stationary point with a negative mode.
+
+## A trial hop
+
+Here the atom adjacent to a copper vacancy moves partway towards the
+empty site. Only the initial minimum is relaxed before the search.
+
+```python
+import numpy as np
+from ase.build import bulk
+import turbomace as tm
+from turbomace.dimer import Dimer
+from turbomace.relax import NoCell, Relaxation
+
+model = tm.load("model.tmace", precision="fp64")
+atoms = bulk("Cu", "fcc", a=3.62, cubic=True) * (2, 2, 2)
+vacancy = atoms.positions[0].copy()
+del atoms[0]
+mode = np.zeros_like(atoms.positions)
+mode[0] = vacancy - atoms.positions[0]
+relax = Relaxation(model, cell=NoCell())
+start = relax.run(atoms, fmax=0.0002, steps=300)
+if not start.converged:
+    raise RuntimeError("Initial minimum did not converge")
+
+driver = Dimer(model, rotation_interval=3)
+peak = driver.run(start.atoms, mode, displacement=0.33 * np.linalg.norm(mode),
+                  fmax=0.005, steps=130)
+if not peak.converged:
+    raise RuntimeError("Inspect the force and curvature before continuing")
+print(peak.energy - start.energy, peak.fmax, peak.curvature, peak.mode_residual)
+```
+
+The trial direction is a Cartesian array with the same shape as the
+positions. The search projects out fixed Cartesian components and, for
+unconstrained multi-atom systems, translation of the whole structure. It
+normalises the remaining direction before applying `displacement` in Å.
+`FixAtoms` and `FixCartesian` are supported. For a potential that depends
+on the absolute origin, set `remove_translation=False`.
+
+### Verify a saddle
+
+```python
+from turbomace.relax import FIRE
+
+downhill = Relaxation(model, cell=NoCell(), optimizer=FIRE())
+left, right = downhill.run(peak.sides(displacement=0.15), fmax=0.0002, steps=500)
+if not (left.converged and right.converged):
+    raise RuntimeError("Downhill relaxation did not converge")
+print(peak.energy - left.energy, peak.energy - right.energy)
+```
+
+Check the identity of the two minima, including periodic images, against
+the intended reaction. A negative mode alone cannot identify which sites
+are connected. To verify a first-order saddle, inspect the spectrum with
+[vibrations](vibrations.md) on the free degrees of freedom. Look for one
+unstable mode after accounting for translations, rotations and numerical
+noise. Repeat with a smaller force target or a different separation if
+the barrier or curvature is sensitive.
+
+## Rotate and translate
+
+Each rotation minimises a quadratic form in the plane of the current
+direction and its residual. The search reuses two directional products
+to estimate the rotated product. It uses the physical centre force and
+one displaced end by default. Try `two_sided=True` for a centred difference
+at every step. The final curvature and residual always use both ends at
+the actual final orientation. Use fp64 for small separations.
+
+At positive curvature, a soft spectator vibration can take the search
+away from the intended path. The default advances along the supplied
+direction until a negative mode appears. Try `escape="mode"` to follow
+the instantaneous soft mode instead. At negative curvature the driver
+reverses the component of force along the mode and uses a bounded
+Anderson step. A new direction or a large force increase can discard the
+fit. This method uses the ideas of [Henkelman and Jónsson
+(1999)](https://doi.org/10.1063/1.480097).
+
+For a unit vector u, the measured product is the difference between the
+minus and plus forces divided by twice the separation. The curvature is
+the component along u. The mode residual is the norm of the remaining
+component. Convergence requires a negative curvature, a mode residual no
+greater than `rotation_tol` and the maximum physical force norm on free
+components below `fmax`. A poor starting direction can miss an unstable
+mode or reach a different saddle. Try several starts.
+
+## Independent searches in one batch
+
+```python
+starts = []
+for fraction in (0.25, 0.33, 0.40):
+    a = start.atoms.copy()
+    a.positions += fraction * mode
+    starts.append(a)
+
+results, stats = driver.run(starts, [mode] * len(starts), fmax=0.005, return_stats=True)
+print(stats.calls, stats.evaluations, [r.converged for r in results])
+```
+
+Independent searches submit their next probes together, without a worker
+thread per search. A completed search leaves the batch. Each keeps its
+own direction, history and force test. A positive CPU `skin` enables
+neighbour reuse. Check elapsed time with and without reuse, as the active
+probes can change between batches.
+
+The default `rotation_interval=1` rotates every step. A larger value
+allows a resolved negative mode to carry over to nearby steps if the
+magnitude of the estimated negative curvature exceeds four times the mode
+residual. This is a heuristic. It can change the selected saddle. Every
+candidate for convergence still receives a fresh curvature test.
+
+See the [saddle search API](../reference/modules/dimer.rst).

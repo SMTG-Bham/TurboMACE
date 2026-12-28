@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- [Dimer searches](docs/guide/dimer.md) start from one minimum, batch
+  independent probes and measure the final negative mode with both ends.
+
 - [AutoNEB](docs/guide/neb.md#grow-a-path-with-autoneb) grows a path in memory,
   reuses unchanged image results and tests convergence on the final full band.
   A callback can save the path and spring constants between windows.

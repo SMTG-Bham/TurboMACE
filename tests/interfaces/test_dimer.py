@@ -1,0 +1,168 @@
+"""Known saddles, ragged batches and independent finite-difference checks."""
+
+import numpy as np
+import pytest
+from ase import Atoms
+from ase.constraints import FixAtoms, FixBondLength, FixCartesian
+from turbomace.dimer import Dimer
+
+
+class Wells:
+    """A separable double well along the last atom's x coordinate."""
+
+    def __init__(self):
+        self.batches = []
+
+    def compute(self, structures, *, forces, stress):
+        assert forces and not stress
+        self.batches.append(len(structures))
+        energies, rows = [], []
+        for a in structures:
+            x, y, z = a.positions[-1]
+            energies.append((1 - x * x) ** 2 + y * y + 2 * z * z)
+            f = np.ones_like(a.positions)  # forces on fixed atoms must not affect the residual
+            f[-1] = [4 * x * (1 - x * x), -2 * y, -4 * z]
+            rows.append(f)
+        return {"energy": np.array(energies), "forces": np.concatenate(rows)}
+
+
+def well(x, n=1):
+    a = Atoms("H" * n)
+    a.positions[-1] = (x, .09, -.03)
+    if n > 1:
+        a.set_constraint(FixAtoms(indices=np.arange(n - 1)))
+    axis = np.zeros_like(a.positions)
+    axis[-1] = [1., .13, -.04]
+    return a, axis
+
+
+@pytest.mark.parametrize("interval", [1, 3])
+@pytest.mark.parametrize("two_sided", [False, True])
+def test_saddle_and_both_sides(two_sided, interval):
+    a, n = well(-.76, n=2)
+    a.info["x"] = np.arange(2)
+    initial = a.copy()
+    engine = Wells()
+    driver = Dimer(engine, two_sided=two_sided, rotation_interval=interval, rotation_tol=.001)
+    r, stats = driver.run(a, n, fmax=1.e-6, return_stats=True)
+    assert r.converged and r.fmax < 1.e-6
+    assert a == initial and a.calc is None
+    assert stats.evaluations == r.evaluations == sum(engine.batches)
+    assert stats.calls == len(engine.batches)
+    assert r.energy == pytest.approx(1., abs=1.e-10)
+    assert r.atoms.get_potential_energy() == r.energy
+    assert r.curvature == pytest.approx(-4., abs=2.e-5)
+    assert r.mode_residual < .001
+    assert np.linalg.norm(r.mode) == pytest.approx(1.)
+    np.testing.assert_allclose(r.atoms.positions, np.zeros((2, 3)), atol=5.e-7)
+    np.testing.assert_array_equal(r.atoms.get_forces(apply_constraint=False)[0], np.ones(3))
+    assert np.linalg.norm(r.atoms.get_forces(), axis=1).max() == pytest.approx(r.fmax)
+    p, q = r.sides(.2)
+    assert p.positions[-1, 0] < 0 < q.positions[-1, 0]
+    np.testing.assert_allclose(q.positions - p.positions, .4 * r.mode)
+    assert p.calc is q.calc is None
+    p.info["x"][0] = 10
+    assert r.atoms.info["x"][0] == a.info["x"][0] == 0
+
+
+def test_batch_independent_of_grouping():
+    starts, modes = zip(well(-.65), well(.23, 2), well(-.39, 3))
+    potential = Wells()
+    results, stats = Dimer(potential, batch_size=4).run(starts, modes, return_stats=True)
+    assert stats.calls < stats.evaluations and max(potential.batches) == 4
+    assert stats.evaluations == sum(r.evaluations for r in results)
+    for r, a, mode in zip(results, starts, modes):
+        solo = Dimer(potential, batch_size=1).run(a, mode)
+        assert r.converged and solo.converged
+        assert (r.steps, r.energy, r.curvature) == (solo.steps, solo.energy, solo.curvature)
+        np.testing.assert_array_equal(r.atoms.positions, solo.atoms.positions)
+        np.testing.assert_array_equal(r.mode, solo.mode)
+
+
+def test_positive_mode_is_not_convergence():
+    a = Atoms("H", positions=[[-1., 0, 0]])
+    axis = [[1., 0, 0]]
+    d = Dimer(Wells(), separation=.01)
+    r = d.run(a, axis, steps=0)
+    assert r.fmax == 0 and not r.converged
+    assert r.curvature == pytest.approx(8.0004)  # fresh symmetric derivative
+    assert d.run(a, axis, fmax=1.e-5).converged
+    r = d.run(a, axis, steps=0, displacement=.8)
+    assert r.curvature < 0 and not r.converged and r.fmax > .1
+    np.testing.assert_allclose(r.atoms.positions[0], [-.2, 0, 0])
+
+
+def test_final_measurement_uses_actual_rotated_axis():
+    a, axis = well(-.24, 2)
+    a.set_constraint([FixAtoms([0]), FixCartesian(1, mask=[False, False, True])])
+    r = Dimer(Wells(), separation=.08, rotation_tol=.0001).run(a, axis, steps=0)
+    assert r.mode[1, 2] == 0 and np.all(r.mode[0] == 0)
+    # The x quartic makes an interpolated force at the final orientation inexact.
+    left, right = r.sides(.08)
+    minus, plus = Wells().compute([left, right], forces=True, stress=False)["forces"].reshape(2, 2, 3)
+    product = (minus - plus) / .16
+    expected = np.vdot(r.mode, product)
+    assert r.curvature == pytest.approx(expected, abs=1.e-12)
+    assert r.mode_residual == pytest.approx(np.linalg.norm(product - expected * r.mode), abs=1.e-12)
+
+
+def test_saddle_inputs_and_failures():
+    a, axis = well(-.5)
+    for bad in ({"separation": 0.}, {"memory": -1}, {"rotation_interval": 0},
+                {"max_rotations": False}, {"skin": 0.1}, {"batch_size": .1}):
+        with pytest.raises(ValueError):
+            Dimer(Wells(), **bad)
+    d = Dimer(Wells())
+    for mode in (np.zeros((1, 3)), np.ones((2, 3)), [[np.nan, 1, 1]]):
+        with pytest.raises(ValueError, match="direction"):
+            d.run(a, mode)
+    with pytest.raises(ValueError, match="direction"):
+        d.run([a, a], [axis])
+    b = Atoms("HH")
+    with pytest.raises(ValueError, match="free"):
+        d.run(b, np.ones((2, 3)))
+    b.set_constraint(FixBondLength(0, 1))
+    with pytest.raises(ValueError, match="FixAtoms"):
+        d.run(b, np.ones((2, 3)))
+    with pytest.raises(ValueError, match="steps"):
+        d.run(a, axis, steps=1.5)
+
+    class Bad(Wells):
+        def compute(self, *args, **kw):
+            result = super().compute(*args, **kw)
+            result["energy"][0] = np.nan
+            return result
+
+    with pytest.raises(FloatingPointError):
+        Dimer(Bad()).run(a, axis)
+    assert a.calc is None
+
+
+def test_spectator_is_the_softest_direction_only_in_the_initial_well():
+    atoms, axis = well(-.76)
+    # Orthogonal harmonic motion is softer than the desired escape at the
+    # start. With the initial direction guide, the x mode becomes unstable.
+    assert Dimer(Wells()).run(atoms, axis, steps=40).converged
+    r = Dimer(Wells(), escape="mode").run(atoms, axis, steps=6)
+    assert not r.converged and r.curvature > 0
+
+
+def test_engine_final_central_curvature_and_skin():
+    from support.helpers import make_model, sample_structures
+    from turbomace import load
+    from turbomace.export.mace_export import export_model
+
+    engine = load(export_model(make_model()), radial="exact")
+    a = sample_structures()[0]
+    a.set_constraint(FixAtoms([0, 3]))
+    mode = np.random.default_rng(31).normal(size=(len(a), 3))
+    d = Dimer(engine, batch_size=1, skin=.3)
+    r, stats = d.run(a, mode, steps=1, return_stats=True)
+    assert stats.calls == stats.evaluations == r.evaluations
+    assert np.all(r.mode[[0, 3]] == 0)
+    left, right = r.sides(d.separation)
+    expected = engine.compute([left, r.atoms, right])
+    lo, centre, hi = expected["forces"].reshape(3, len(a), 3)
+    np.testing.assert_allclose(r.atoms.get_forces(apply_constraint=False), centre, atol=1.e-10)
+    assert r.energy == pytest.approx(expected["energy"][1], abs=1.e-11)
+    assert r.curvature == pytest.approx(np.vdot(r.mode, lo - hi) / (2 * d.separation), abs=2.e-9)

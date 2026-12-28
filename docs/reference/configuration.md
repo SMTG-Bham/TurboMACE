@@ -169,6 +169,14 @@ minimum-image interpolation, `space_energy_ratio=0.5`, final spring stiffness
 with a final tolerance of 0.05 eV/Å. The default insertion tolerance is
 twice that value.
 
+## Dimer searches
+
+[`Dimer`](../guide/dimer.md) uses a 0.001 Å separation, a mode residual
+target of 0.02 eV/Å² and up to two rotations per iteration. The default
+uses the centre and one displaced end during search, both ends for final
+verification, and refreshes every iteration. The default translation scale
+is 0.05 Å²/eV with a 0.15 Å per-atom limit and eight secant pairs.
+
 ## Variable-cell relaxation
 
 [`ExpCell`, `FrechetCell`, `UnitCell` and `StrainCell`](../guide/relax.md#scale-the-cell-for-supercells)

@@ -172,7 +172,7 @@ class _ImageCalculator(TurboMACECalculator):
             self._images.evaluate(self)
 
 
-def _batch_size(images, model):
+def _batch_size(images, model, samples=1):
     # Packing amortises thread start-up on CPU and launches on accelerators.
     # On a single CPU thread, keep larger image workspaces local to the cache.
     if model.device == "cpu" and max(map(len, images)) >= 24:
@@ -180,7 +180,7 @@ def _batch_size(images, model):
 
         if (model.num_threads or _core.num_threads()) == 1:
             return 1
-    return len(images)
+    return len(images) * samples
 
 
 def attach_calculators(images, model, *, batch_size=None, skin=0., **load_options):
