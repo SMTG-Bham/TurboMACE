@@ -204,29 +204,37 @@ class EquationOfState:
     bulk_modulus: float
     bulk_derivative: float
     eos: str
-    _fit: np.polynomial.Polynomial = field(repr=False)
+    _coeff: np.ndarray = field(repr=False)
+    _centre: float = field(repr=False)
+    _scale: float = field(repr=False)
     _power: float = field(repr=False)
 
     def _coordinate(self, volume):
         v = np.asarray(volume, dtype=float)
         if not (np.isfinite(v).all() and (v > 0).all()):
             raise ValueError("volume must be positive and finite")
-        return v, v ** (-self._power)
+        x = v ** (-self._power)
+        return v, x, (x - self._centre) / self._scale
 
     def energy(self, volume):
         """Return the fitted energy in eV at one or many volumes in Angstrom³."""
-        return self._fit(self._coordinate(volume)[1])
+        _, _, z = self._coordinate(volume)
+        a, b, c, d = self._coeff
+        return ((d * z + c) * z + b) * z + a
 
     def pressure(self, volume):
         """Return minus the fitted energy derivative in eV/Angstrom³ at volumes in Angstrom³."""
-        v, x = self._coordinate(volume)
-        return self._power * x * self._fit.deriv()(x) / v
+        v, x, z = self._coordinate(volume)
+        _, b, c, d = self._coeff
+        return self._power * x * ((3 * d * z + 2 * c) * z + b) / (self._scale * v)
 
     def modulus(self, volume):
         """Return the fitted isothermal bulk modulus in eV/Angstrom³ at volumes in Angstrom³."""
-        v, x = self._coordinate(volume)
-        p = self._power
-        return p * x * ((p + 1) * self._fit.deriv()(x) + p * x * self._fit.deriv(2)(x)) / v
+        v, x, z = self._coordinate(volume)
+        _, b, c, d = self._coeff
+        slope = (3 * d * z + 2 * c) * z + b
+        factor = self._power * x / self._scale
+        return factor * ((self._power + 1) * slope + factor * (6 * d * z + 2 * c)) / v
 
     def volume_at_pressure(self, pressure_gpa):
         """Return stable volumes in Angstrom³ at one or more external pressures in GPa.
@@ -240,8 +248,7 @@ class EquationOfState:
         p = np.asarray(pressure_gpa, dtype=float)
         if not p.size or not np.isfinite(p).all():
             raise ValueError("pressure_gpa must contain finite pressures")
-        lo, hi = self._fit.domain
-        _, _, v, _ = _pressure_minimum(self._fit.coef, (lo + hi) / 2, (hi - lo) / 2, self._power, p * GPa)
+        _, _, v, _ = _pressure_minimum(self._coeff, self._centre, self._scale, self._power, p * GPa)
         return float(v) if v.ndim == 0 else v
 
 
@@ -266,10 +273,10 @@ def fit_eos(volumes, energies, *, eos="sj"):
         raise ValueError("need one energy per volume")
     coeff, centre, scale, power = _volume_fit(v, e, eos)
     z, u, v0, bulk, curvature = _volume_minimum(coeff, centre, scale, power)
-    poly = np.polynomial.Polynomial(coeff, domain=[centre - scale, centre + scale])
     e0 = np.polynomial.polynomial.polyval(z, coeff)
     derivative = 2 + 3 * power + power * u * 6 * coeff[3] / (scale * curvature)
-    return EquationOfState(v, e, float(v0), float(e0), float(bulk), float(derivative), eos, poly, power)
+    return EquationOfState(v, e, float(v0), float(e0), float(bulk), float(derivative), eos,
+                           coeff, centre, scale, power)
 
 
 def _volume_fit(v, values, eos):
@@ -304,7 +311,8 @@ def _volume_minimum(coeff, centre, scale, power):
     with np.errstate(divide="ignore", invalid="ignore"):
         curvature = np.sqrt(disc)
         z = np.where(b >= 0, -2 * c / (b + curvature), (curvature - b) / (2 * a))
-    valid = (disc > 0) & (np.abs(z) <= 1)
+    valid = (disc > 0) & (np.abs(z) <= 1 + _endpoint_tol(centre, scale))
+    z = np.clip(z, -1., 1.)
     if not np.all(valid):
         first = int(np.flatnonzero(~valid)[0])
         raise ValueError(f"no stable minimum within the volume scan at flat index {first}, "
@@ -313,6 +321,11 @@ def _volume_minimum(coeff, centre, scale, power):
     volume = u ** (-1 / power)
     bulk = curvature * (power * u / scale) ** 2 / volume
     return z, u, volume, bulk, curvature
+
+
+def _endpoint_tol(centre, scale):
+    """Allow roundoff in the scaled coordinate at the measured endpoints."""
+    return min(1.e-8, 8 * np.finfo(float).eps * (1 + centre / scale))
 
 
 def _pressure_minimum(coeff, centre, scale, power, pressure):
@@ -346,21 +359,29 @@ def _pressure_minimum(coeff, centre, scale, power, pressure):
     for lo, hi in pairwise(cuts):
         if not np.any(lo < hi):
             continue
-        lower, upper = curve(lo)[0], curve(hi)[0]
-        active = (lower <= p) & (p <= upper) & (lower < upper)
+        lower, dl = curve(lo)
+        upper, dh = curve(hi)
+        # Computing the inverse power of a measured volume and scaling it
+        # to ±1 can lose several ulps. Admit that much error at the outer
+        # endpoints only, never extend an internal stability interval.
+        tol = _endpoint_tol(centre, scale)
+        lower_pad = np.where(lo == -1, tol * np.abs(dl) + 8 * np.spacing(abs(lower)), 0.)
+        upper_pad = np.where(hi == 1, tol * np.abs(dh) + 8 * np.spacing(abs(upper)), 0.)
+        active = (lower - lower_pad <= p) & (p <= upper + upper_pad) & (lower < upper)
         if not active.any():
             continue
         # Safeguarded Newton, with bisection if the step leaves the
         # stable branch. Keep all temperatures and pressures in one pass.
-        z = (lo + hi) * .5
+        target = np.clip(p, lower, upper)
+        z = np.where(target == lower, lo, np.where(target == upper, hi, (lo + hi) * .5))
         for _ in range(64):
             value, derivative = curve(z)
-            lo = np.where(value < p, z, lo)
-            hi = np.where(value > p, z, hi)
+            lo = np.where(value < target, z, lo)
+            hi = np.where(value > target, z, hi)
             with np.errstate(divide="ignore", invalid="ignore"):
-                trial = z - (value - p) / derivative
+                trial = z - (value - target) / derivative
             nxt = np.where((lo <= trial) & (trial <= hi), trial, .5 * (lo + hi))
-            done = (~active) | (value == p) | (np.abs(nxt - z) < 8 * np.finfo(float).eps)
+            done = (~active) | (value == target) | (np.abs(nxt - z) < 8 * np.finfo(float).eps)
             z = np.where(done, z, nxt)
             if done.all():
                 break

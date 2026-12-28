@@ -505,3 +505,20 @@ def test_surface_scans_verify_the_moving_subset_before_reducing(model, monkeypat
     calls.clear()
     stacking_fault_grid(model, slab, top, shape=(2, 2))
     assert calls == [18] * 4
+
+
+@pytest.mark.parametrize("eos, power", [("sj", 1 / 3), ("birchmurnaghan", 2 / 3)])
+def test_pressure_round_trip_at_both_stable_measured_boundaries(eos, power):
+    from turbomace.units import GPa
+
+    for v0, step in [(10., .2), (100., 1.), (12.5, .5), (20., 1.e-4)]:
+        volumes = np.linspace(v0 - step, v0 + step, 11)
+        x = volumes**-power
+        fit = fit_eos(volumes, 1.e4 * (x - x[5])**2, eos=eos)
+        assert np.all(fit.modulus(volumes) > 0)
+        pressures = fit.pressure(volumes) / GPa
+        np.testing.assert_allclose(fit.volume_at_pressure(pressures), volumes, rtol=3.e-15)
+        for i in (0, -1):
+            assert fit.volume_at_pressure(fit.pressure(volumes[i]) / GPa) == pytest.approx(volumes[i], rel=3.e-15)
+            with pytest.raises(ValueError, match="no stable"):
+                fit.volume_at_pressure(pressures[i] * 1.0001)
