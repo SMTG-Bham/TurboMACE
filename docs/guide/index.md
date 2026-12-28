@@ -27,6 +27,7 @@ Choose the calculation you want to run. The examples assume an exported model th
 - [Apply constraints](constraints.md)
 - [Add dispersion](dispersion.md)
 - [Calculate vibrations and phonons](vibrations.md)
+- [Thermochemistry from vibrational modes](thermochemistry.md)
 
 ## Nuclear quantum methods
 

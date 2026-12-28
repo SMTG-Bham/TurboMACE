@@ -197,6 +197,13 @@ chunks of 32 steps. The energy and
 pair-distance tolerances are 0.005 eV and 0.05 Å. Quench defaults match
 basin hopping.
 
+## Thermochemistry
+
+[Harmonic thermochemistry](../guide/thermochemistry.md) defaults to zero
+static energy for explicit spectra and the equilibrium energy for a
+vibration result. It omits exact zeros, rejects imaginary modes and
+applies no frequency floor. All energy tolerances are in eV.
+
 ## Variable-cell relaxation
 
 [`ExpCell`, `FrechetCell`, `UnitCell` and `StrainCell`](../guide/relax.md#scale-the-cell-for-supercells)

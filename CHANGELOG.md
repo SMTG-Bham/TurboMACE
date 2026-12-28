@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- [Harmonic thermochemistry](docs/guide/thermochemistry.md) computes
+  zero-point, internal and Helmholtz energies, entropy and heat capacity
+  from one spectrum over a grid of temperatures, including 0 K.
+
 - [Minima hopping](docs/guide/hopping.md#minima-hopping) groups NVE escapes
   and quenches. It tracks distinct minima and adjusts the launch temperature
   and energy window for each walker. CPU TurboMACE reuses the last quench

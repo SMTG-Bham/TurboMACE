@@ -273,6 +273,9 @@ Recheck sensitive modes with the full displacements.
 
 ## ASE thermochemistry
 
+For a direct temperature sweep from the calculated spectrum, see
+[Thermochemistry from vibrational modes](thermochemistry.md).
+
 For the relaxed nonlinear water molecule above, ASE combines the normal modes with translation and rotation to obtain the ideal-gas Gibbs energy in eV.
 
 ```python

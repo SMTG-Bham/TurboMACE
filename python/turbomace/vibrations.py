@@ -43,6 +43,17 @@ class VibrationResult:
         """Return harmonic mode energies in eV, retaining imaginary modes."""
         return self._require_data().get_energies().copy()
 
+    def harmonic_thermo(self, temperature, **options):
+        """Return harmonic properties for the calculated modes at one or more temperatures (K).
+
+        Uses this result's equilibrium energy in eV. For mode policies
+        see :func:`turbomace.thermochemistry.harmonic_thermo`. No rigid
+        translations or rotations are projected from the spectrum.
+        """
+        from .thermochemistry import harmonic_thermo
+
+        return harmonic_thermo(self.get_energies(), temperature, potentialenergy=self.energy, **options)
+
     def get_frequencies(self):
         """Return mode frequencies in cm^-1, retaining imaginary modes."""
         return self._require_data().get_frequencies().copy()
