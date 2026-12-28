@@ -309,6 +309,33 @@ displacement from 0.002 to 0.004 Å changed the rates by less than
 0.03% on these examples. Neither convergence check tests the accuracy
 of the potential itself.
 
+### Reducing temporary allocations in thermal sums
+
+The thermal timings above preceded a further change to the oscillator
+sums. The final version evaluates one of two stable logarithms per
+mode, reuses the temporary arrays for internal energy and heat capacity,
+and gathers identical temperatures on large grids.
+
+Compare the two native summation routines on one thread over 16
+alternating pairs after warm-up. Use 201 temperatures from 50 to 1,000 K,
+evenly spaced energies from 0.0001 to 0.2 eV and squared-sine weights
+normalised to sum to one. Measure peak allocations separately with
+`tracemalloc`. Each timing covers the thermal sums for the whole grid.
+
+| Oscillators | Original (ms) | Final (ms) | Original / final | Peak allocations, before / after (MB) |
+| --- | ---: | ---: | ---: | ---: |
+| 48 modes | 0.131 | 0.113 | 1.16× | 0.48 / 0.34 |
+| 1,201 modes | 5.445 | 2.476 | 2.20× | 8.57 / 1.67 |
+| 24,000 modes | 69.89 | 48.53 | 1.44× | 8.77 / 1.65 |
+| 1,201 modes, each temperature repeated six times | 24.53 | 2.65 | 9.26× | 9.60 / 1.67 |
+
+These examples gave identical sums. A separate check of 100 random
+spectra including very soft and frozen modes gave a largest absolute
+difference of 7.5 × 10⁻¹⁴ in the dimensionless sums. For the complete
+1,201-point crystal DOS example, repeating the original ASE comparison
+gave 11.49 ms for ASE and 3.49 ms for the final driver, a 3.30× ratio.
+The largest Helmholtz energy difference was below 5 × 10⁻¹⁶ eV.
+
 ## Scope
 
 Test the actual chemical system before choosing a shortcut. Repeated
