@@ -58,6 +58,29 @@ class VibrationResult:
         """Return mode frequencies in cm^-1, retaining imaginary modes."""
         return self._require_data().get_frequencies().copy()
 
+    def get_internal_energies(self):
+        """Return signed internal mode energies (eV) for a free molecule.
+
+        Project rigid translations and rotations from the mass-weighted
+        Hessian. Requires a field-free isolated molecule with every atom
+        displaced. Negative values identify imaginary internal modes.
+        """
+        from .thermochemistry import _internal_energies
+
+        return _internal_energies(self.atoms, self._require_data())
+
+    def ideal_gas_thermo(self, temperature, **options):
+        """Return ideal-gas properties after projecting out rigid motion.
+
+        Uses this result's equilibrium energy in eV. Temperatures are
+        in K and pressures in Pa. Set the molecule's symmetry number and
+        spin as in :func:`turbomace.thermochemistry.ideal_gas_thermo`.
+        """
+        from .thermochemistry import ideal_gas_thermo
+
+        return ideal_gas_thermo(self.atoms, self.get_internal_energies(), temperature,
+                                potentialenergy=self.energy, **options)
+
     def get_modes(self, all_atoms=False):
         """Return Cartesian modes; optionally include zero rows for frozen atoms."""
         return self._require_data().get_energies_and_modes(all_atoms=all_atoms)[1].copy()

@@ -72,3 +72,91 @@ def test_small_work_blocks_match_whole_spectrum(monkeypatch):
         small = harmonic_thermo(eps, ts)
         for attr in ("internal_energy", "helmholtz_energy", "cv", "entropy"):
             np.testing.assert_allclose(getattr(small, attr), getattr(expected, attr), rtol=2.e-14)
+
+
+@pytest.mark.parametrize("symbol,kind,eps,sigma,spin", [
+    ("He", "monatomic", [], 1, 0.),
+    ("O2", "linear", [.195], 2, 1.),
+    ("CO2", "linear", [.09, .09, .17, .32], 2, .5),
+    ("H2O", "nonlinear", [.075, .251, .282], 2, 0.),
+    ("CH4", "nonlinear", [.08, .09, .1, .16, .17, .17, .35, .35, .36], 12, 0.),
+])
+def test_ideal_gas_pressure_grid_against_ase(symbol, kind, eps, sigma, spin):
+    from ase import Atoms
+    from ase.build import molecule as gas
+    from ase.thermochemistry import IdealGasThermo
+    from turbomace.thermochemistry import ideal_gas_thermo
+
+    a = Atoms("He") if kind == "monatomic" else gas(symbol)
+    if symbol == "H2O":
+        a.set_masses([15.99, 2., 1.])
+    temp = np.array([218., 298.15, 900.])[:, None]
+    press = np.array([1.e4, 101325., 1.e6, 1.e7])
+    opts = {"symmetrynumber": sigma, "spin": spin, "potentialenergy": -1.8}
+    r = ideal_gas_thermo(a, eps, temp, pressure=press, **opts)
+    ref = IdealGasThermo(eps, kind, atoms=a, **opts)
+    assert r.geometry == kind and r.pressure.shape == (3, 4)
+    for (i, j), g in np.ndenumerate(r.gibbs_energy):
+        t, p = temp[i, 0], press[j]
+        assert g == pytest.approx(ref.get_gibbs_energy(t, p, verbose=False), abs=1.e-12)
+        assert r.enthalpy[i, j] == pytest.approx(ref.get_enthalpy(t, verbose=False), abs=1.e-12)
+        assert r.entropy[i, j] == pytest.approx(ref.get_entropy(t, p, verbose=False), abs=1.e-14)
+    np.testing.assert_allclose(r.gibbs_energy, r.enthalpy - temp * r.entropy, atol=1.e-14)
+    np.testing.assert_allclose(r.helmholtz_energy, r.internal_energy - temp * r.entropy, atol=1.e-14)
+    np.testing.assert_allclose(r.cp - r.cv, units.kB, atol=1.e-16)
+    np.testing.assert_allclose(r.gibbs_energy[:, 2] - r.gibbs_energy[:, 0],
+                               units.kB * temp.ravel() * np.log(100.), atol=1.e-15)
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+def test_projected_internal_spectrum_preserves_unstable_stretch(sign):
+    from support.vibration_helpers import PHONON_ENERGY, BatchPotential
+
+    class Spring(BatchPotential):
+        def evaluate(self, atoms):
+            vec = atoms.positions[1] - atoms.positions[0]
+            r = np.linalg.norm(vec)
+            f = sign * 4. * (r - 1.) * vec / r
+            return -2. + sign * 2. * (r - 1.)**2, np.array([f, -f])
+
+    a = molecule()
+    a.positions[:] = [[0., 0., 0.], [1., 0., 0.]]
+    a.rotate(47., [1., 2., 3.])
+    a.translate([5., -1., .5])
+    model = Spring()
+    vib = Vibrations(model, delta=.001, nfree=4).run(a, indices=[1, 0])
+    calls = model.evaluations
+    expected = sign * PHONON_ENERGY * np.sqrt(4 * (1 / 2. + 1 / 5.))
+    np.testing.assert_allclose(vib.get_internal_energies(), [expected], rtol=1.e-9)
+    if sign < 0:
+        with pytest.raises(ValueError, match="imaginary"):
+            vib.ideal_gas_thermo(300.)
+    else:
+        r = vib.ideal_gas_thermo(300.)
+        assert r.geometry == "linear" and r.mode_weight == 1.
+        assert r.zero_point_energy == pytest.approx(.5 * expected)
+    assert calls == model.evaluations
+
+
+def test_ideal_gas_refuses_wrong_geometry_and_partial_data():
+    from ase import Atoms
+    from ase.constraints import FixAtoms
+    from turbomace.thermochemistry import ideal_gas_thermo
+
+    a = molecule()
+    for kw in ({"pressure": 0}, {"spin": .1}, {"symmetrynumber": 0}, {"geometry": "nonlinear"}):
+        with pytest.raises(ValueError):
+            ideal_gas_thermo(a, [.2], 300., **kw)
+    with pytest.raises(ValueError, match="internal mode"):
+        ideal_gas_thermo(a, [.1, .2], 300.)
+    with pytest.raises(ValueError, match="positive temperature"):
+        ideal_gas_thermo(a, [.2], 0.)
+    with pytest.raises(ValueError, match="all atoms"):
+        Vibrations(HarmonicModel()).run(a, indices=[0]).get_internal_energies()
+    a.set_constraint(FixAtoms([0]))
+    with pytest.raises(ValueError, match="unconstrained"):
+        Vibrations(HarmonicModel()).run(a).ideal_gas_thermo(300.)
+    with pytest.raises(ValueError, match="isolated"):
+        ideal_gas_thermo(Atoms("He", cell=np.eye(3), pbc=True), [], 300.)
+    with pytest.raises(ValueError, match="field-free"):
+        ideal_gas_thermo(Atoms("He", info={"external_field": [1., 0., 0.]}), [], 300.)

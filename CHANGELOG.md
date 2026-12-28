@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- [Ideal-gas thermochemistry](docs/guide/thermochemistry.md#an-isolated-molecule)
+  projects free molecular motion from the Hessian and computes Gibbs
+  energies on temperature and pressure grids.
+
 - [Harmonic thermochemistry](docs/guide/thermochemistry.md) computes
   zero-point, internal and Helmholtz energies, entropy and heat capacity
   from one spectrum over a grid of temperatures, including 0 K.

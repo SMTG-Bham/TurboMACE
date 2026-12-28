@@ -149,3 +149,125 @@ def harmonic_thermo(energies, temperature, *, potentialenergy=0., imaginary="rai
         Internal and Helmholtz energies, entropy, heat capacity and mode counts.
     """
     return _harmonic(energies, None, temperature, potentialenergy, imaginary, zero_cutoff, raise_to)
+
+
+@dataclass(frozen=True)
+class IdealGasResult(ThermoResult):
+    """Ideal-gas properties per molecule with translation, rotation and spin.
+
+    ``pressure`` is in Pa. Enthalpy and Gibbs energy are in eV and the
+    heat capacity at constant pressure ``cp`` is in eV/K. The inherited
+    quantities include all contributions. Mode counts refer to vibrations
+    after rigid motions have been removed.
+    """
+
+    pressure: _Value
+    geometry: str
+    enthalpy: _Value
+    gibbs_energy: _Value
+    cp: _Value
+
+
+def _external(atoms):
+    from ._rigid import external_modes
+
+    masses = atoms.get_masses()
+    field = atoms.info.get("external_field")
+    if (not len(atoms) or atoms.pbc.any() or atoms.constraints or not np.isfinite(atoms.positions).all()
+            or not np.isfinite(masses).all() or np.any(masses <= 0)
+            or (field is not None and np.any(np.asarray(field)))):
+        raise ValueError("ideal gas needs an isolated, field-free, unconstrained molecule with positive masses")
+    # At kBT = 1 eV this gives the temperature-independent part of
+    # log(q_trans / volume * q_rot) in Angstrom and eV, for labelled atoms.
+    positions = atoms.positions - atoms.positions[0]
+    rigid, log_z = external_modes(positions[None], masses, [np.arange(len(atoms))], 1.)
+    rank = rigid.shape[1] - 3
+    if rank == 0 and len(atoms) > 1:
+        raise ValueError("cannot resolve molecular rotation axes")
+    return rigid, log_z, {0: "monatomic", 2: "linear", 3: "nonlinear"}[rank]
+
+
+def _internal_energies(atoms, data):
+    """Project the mass-weighted Hessian before diagonalising it."""
+    if atoms.constraints:
+        raise ValueError("internal modes require an unconstrained molecule")
+    indices = data.get_indices()
+    if len(indices) != len(atoms) or not np.array_equal(np.sort(indices), np.arange(len(atoms))):
+        raise ValueError("internal modes require displacements of all atoms")
+    ordered = atoms[indices]
+    rigid, _, _ = _external(ordered)
+    hessian = data.get_hessian_2d()
+    masses = np.repeat(np.sqrt(ordered.get_masses()), 3)
+    basis = np.linalg.qr(rigid, mode="complete")[0][:, rigid.shape[1]:] / masses[:, None]
+    eigenvalues = np.linalg.eigvalsh(basis.T @ hessian @ basis)
+    return units.hbar * np.sign(eigenvalues) * np.sqrt(np.abs(eigenvalues))
+
+
+def ideal_gas_thermo(atoms, energies, temperature, *, pressure=1.e5, geometry="auto", symmetrynumber=1, spin=0.,
+                     potentialenergy=0., imaginary="raise", zero_cutoff=0., raise_to=0.):
+    """Ideal-gas thermochemistry using the rigid rotor and harmonic oscillator model.
+
+    Parameters
+    ----------
+    atoms : ase.Atoms
+        Isolated unconstrained molecule. Isotope masses enter both translation
+        and rotation. No electronic excitations or nuclear spin statistics.
+    energies : array-like
+        Internal vibrational mode energies in eV. Supply exactly 3N - 6 for
+        a nonlinear molecule, 3N - 5 for a linear one or none for an atom.
+        A vibration result can project these from the full Hessian.
+    temperature, pressure : float or array-like
+        Positive temperatures in K and pressures in Pa. Inputs broadcast
+        together. The pressure default is 1 bar.
+    geometry : {"auto", "monatomic", "linear", "nonlinear"}
+        Check against the rank of the mass-weighted rotation generators.
+        The default determines the geometry from the molecule.
+    symmetrynumber : int
+        Positive rotational symmetry number. Default one.
+    spin : float
+        Electronic spin S, giving multiplicity 2S + 1. Default zero.
+    potentialenergy, imaginary, zero_cutoff, raise_to
+        As in :func:`harmonic_thermo`.
+
+    Returns
+    -------
+    IdealGasResult
+        Energies, entropy and heat capacities on the broadcast grid.
+    """
+    rigid, log_z, kind = _external(atoms)
+    if geometry not in ("auto", kind):
+        raise ValueError(f"geometry must match the {kind} structure")
+    n = 3 * len(atoms) - rigid.shape[1]
+    if np.shape(energies) != (n,):
+        raise ValueError(f"expected {n} internal mode energies for this {kind} structure")
+    sigma = number("symmetrynumber", symmetrynumber, integer=True)
+    if kind == "monatomic" and sigma != 1:
+        raise ValueError("a monatomic gas has symmetrynumber=1")
+    s = number("spin", spin, positive=False, minimum=0.)
+    if not (2 * s).is_integer():
+        raise ValueError("spin must be integral or half-integral")
+    t = _array("temperature", temperature)
+    p = _array("pressure", pressure)
+    if not p.size or not t.size or np.any(t <= 0) or np.any(p <= 0):
+        raise ValueError("ideal gas needs positive temperature (K) and pressure (Pa)")
+    temp, pres = np.broadcast_arrays(t.copy(), p.copy())
+    # Pressure changes only the translation term. Sum vibrations on
+    # the original temperature grid, without broadcasting over pressure.
+    vib = _harmonic(energies, None, t, potentialenergy, imaginary, zero_cutoff, raise_to)
+    external = .5 * rigid.shape[1]
+    kt = units.kB * t
+    standard = (log_z + np.log((2 * s + 1) / sigma) + (external + 1) * (np.log(units.kB) + np.log(t))
+                - np.log(units.GPa * 1.e-9))
+    log_q = standard - np.log(p)
+    entropy = vib.entropy + units.kB * (log_q + external + 1)
+    u = vib.internal_energy + external * kt
+    h = u + kt
+    cv = vib.cv + external * units.kB
+    g = vib.helmholtz_energy - kt * log_q
+
+    def grid(a):
+        return _value(np.broadcast_to(a, temp.shape))
+
+    return IdealGasResult(grid(temp), grid(u), grid(entropy), grid(g - kt), grid(cv),
+                          vib.zero_point_energy, vib.mode_weight, vib.zero_modes, vib.imaginary_modes,
+                          vib.raised_modes, grid(pres), kind, grid(h), grid(g), grid(cv + units.kB))

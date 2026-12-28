@@ -43,6 +43,45 @@ thermal part, entropy and heat capacity vanish. The implementation
 reuses the decaying exponential across properties and splits dense
 temperature and mode grids into bounded arrays.
 
+## An isolated molecule
+
+For an ideal gas, include translation, rotation, vibrational motion and
+electronic spin. Start with the unconstrained, relaxed, isolated molecule.
+
+```python
+water = read("relaxed-water.xyz")
+vib = Vibrations(model, nfree=4, delta=0.003).run(water)
+print(vib.get_internal_energies())
+
+gas = vib.ideal_gas_thermo(
+    np.array([298.15, 400., 600.])[:, None],
+    pressure=np.array([10000., 100000., 101325.]),
+    symmetrynumber=2, spin=0,
+)
+print(gas.gibbs_energy, gas.enthalpy, gas.cp)
+```
+
+The rows give temperatures in K and the columns give pressures in Pa.
+For a pressure sweep the driver sums the vibrational contributions once
+per input temperature. Changing pressure from p to q adds kBT log(q/p)
+to the Gibbs energy at fixed temperature.
+
+The vibration method projects mass-weighted translations and rotations
+out of the Hessian before diagonalising it. An imaginary internal mode
+survives this projection and has a negative signed energy. A nonlinear
+molecule retains 3N − 6 internal modes, a linear one 3N − 5 and an atom
+none. Supply these internal energies directly to
+`ideal_gas_thermo(atoms, energies, temperature, ...)` if they are already
+available. A partial Hessian or an external field does not describe a
+free molecule.
+
+Check the inferred `gas.geometry` and supply the rotational symmetry
+number and electronic spin S of the species. The defaults are 1 and 0.
+For example, replacing one hydrogen by deuterium makes the two sites
+distinct in the rotor. Update the masses and symmetry number accordingly.
+The rigid-rotor approximation assumes thermally populated rotational
+states. It can be poor at low temperatures or for light rotors.
+
 ## Check soft and unstable modes
 
 Inspect `vib.get_energies()` before interpreting a free energy. Both

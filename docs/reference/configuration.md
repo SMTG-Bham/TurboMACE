@@ -204,6 +204,11 @@ static energy for explicit spectra and the equilibrium energy for a
 vibration result. It omits exact zeros, rejects imaginary modes and
 applies no frequency floor. All energy tolerances are in eV.
 
+[`ideal_gas_thermo`](../guide/thermochemistry.md#an-isolated-molecule)
+determines the geometry from the independent rotation axes and uses
+100000 Pa, rotational symmetry number 1 and electronic spin 0 by default.
+Temperatures and pressures must be positive.
+
 ## Variable-cell relaxation
 
 [`ExpCell`, `FrechetCell`, `UnitCell` and `StrainCell`](../guide/relax.md#scale-the-cell-for-supercells)
