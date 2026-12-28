@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import numbers
 from dataclasses import dataclass, field
+from functools import lru_cache
+from itertools import permutations, product
 
 import numpy as np
 from ase import Atoms
@@ -374,8 +376,72 @@ def equation_of_state(model, atoms, *, npoints=11, eps=0.04, eos="sj", batch_siz
     return fit_eos(volumes, copies * samples.energies, eos=eos)
 
 
+@lru_cache(maxsize=1)
+def _signed_axes():
+    signs = np.asarray(list(product((1., -1.), repeat=3)))
+    axes = np.eye(3)[list(permutations(range(3)))]
+    return (axes[:, None] * signs[None, :, :, None]).reshape(-1, 3, 3)
+
+
+def _strain_rotations(model, atoms, symprec):
+    from ._displacement_symmetry import _atom_classes, crystal_operations
+
+    if len(atoms) > 24:
+        ops = crystal_operations(atoms, model=model, symprec=symprec)
+        return None if ops is None else np.unique(ops.rotations, axis=0)
+    # A signed permutation takes Cartesian probes to Cartesian probes.
+    # Test just the subgroup fixing one site (chosen as the origin).
+    # Checking all 48 at once is cheaper than a full space-group search
+    # for the small bases that dominate strain scans.
+    classes = _atom_classes(atoms, model)
+    if classes is None:
+        return None
+    q = _signed_axes()
+    cell = atoms.cell.array
+    inverse = np.linalg.inv(cell)
+    rotated = cell @ q.transpose(0, 2, 1)
+    integer = np.rint(rotated @ inverse)
+    residual = rotated - integer @ cell
+    lattice = ((np.abs(np.linalg.det(integer)).round() == 1)
+               & (np.linalg.norm(residual, axis=2).max(axis=1) <= min(symprec, 1.e-10)))
+    q = q[lattice]
+    if len(atoms) == 1 or not len(q):
+        return q
+    x = atoms.positions - atoms.positions[0]
+    delta = (x @ q.transpose(0, 2, 1))[:, :, None, :] - x
+    delta -= np.rint(delta @ inverse) @ cell
+    match = (np.einsum("...i,...i->...", delta, delta) <= symprec**2) & (classes[:, None] == classes)
+    return q[(match.sum(axis=1) == 1).all(axis=1) & (match.sum(axis=2) == 1).all(axis=1)]
+
+
+def _strain_orbits(model, atoms, probes, symprec):
+    """Map each signed deformation to one representative and a stress rotation."""
+    if atoms.constraints or not atoms.pbc.all():
+        return None
+    rotations = _strain_rotations(model, atoms, symprec)
+    if rotations is None or len(rotations) <= 1:
+        return None
+    # A symmetry x -> Q x + t carries a row-cell deformation D to
+    # Q D Q.T. Only use rotations actually carrying one requested probe
+    # onto another. No interpolation between linearised strains.
+    reps = []
+    source = np.full(len(probes), -1)
+    transfer = np.broadcast_to(np.eye(3), probes.shape).copy()
+    for i, probe in enumerate(probes):
+        if source[i] >= 0:
+            continue
+        source[i] = len(reps)
+        reps.append(i)
+        images = rotations @ probe @ rotations.transpose(0, 2, 1)
+        error = np.max(np.abs(images[:, None] - probes), axis=(-2, -1))
+        targets = np.flatnonzero((error.min(axis=0) < 1.e-10) & (source < 0))
+        source[targets] = source[i]
+        transfer[targets] = rotations[error[:, targets].argmin(axis=0)]
+    return (reps, source, transfer) if len(reps) < len(probes) else None
+
+
 def elastic_tensor(model, atoms, *, h=0.001, symmetric=False, batch_size=None, max_atoms=None, skin=0.,
-                   reduce_repeats=True):
+                   reduce_repeats=True, symmetry=False, symprec=1.e-8):
     """Differentiate the Cauchy stress at fixed fractional coordinates.
 
     Parameters
@@ -398,6 +464,12 @@ def elastic_tensor(model, atoms, *, h=0.001, symmetric=False, batch_size=None, m
     reduce_repeats : bool
         Use the same verified basis as :func:`equation_of_state`. Stress
         and its strain derivative are intensive.
+    symmetry : bool
+        For periodic, unconstrained crystals, rotate stresses between
+        equivalent signed probes. Requires a potential with covariant
+        stress under rotations, reflections and translations. Default false.
+    symprec : float
+        Distance tolerance in Angstrom for the crystal symmetry search.
 
     Returns
     -------
@@ -407,22 +479,23 @@ def elastic_tensor(model, atoms, *, h=0.001, symmetric=False, batch_size=None, m
         the row cell. No major symmetry is imposed.
     """
     h = number("h", h, maximum=1, open_max=True)
+    symprec = number("symprec", symprec)
     _check_scan_cell(atoms)
     model = resolve_potential(model, "elastic_tensor", needs=("compute",))
     atoms, _ = _scan_basis(model, atoms, reduce_repeats)
     cell = atoms.cell.array
     pairs = [(i, j) for i, j in np.ndindex(3, 3) if not symmetric or i <= j]
-
-    def frames():
-        for i, j in pairs:
-            delta = np.zeros((3, 3))
-            delta[i, j] = h
-            if symmetric and i != j:
-                delta[i, j] = delta[j, i] = 0.5 * h
-            for sign in (1, -1):
-                yield _deformed(atoms, cell @ (np.eye(3) + sign * delta))
-
-    stress = _evaluate(model, frames(), stress=True, batch_size=batch_size, max_atoms=max_atoms, skin=skin).stresses
+    positive = np.eye(9).reshape(9, 3, 3)[[3 * i + j for i, j in pairs]]
+    if symmetric:
+        positive = (positive + positive.transpose(0, 2, 1)) * .5
+    probes = np.stack((positive, -positive), axis=1).reshape(-1, 3, 3)
+    plan = _strain_orbits(model, atoms, probes, symprec) if symmetry else None
+    chosen = probes if plan is None else probes[plan[0]]
+    frames = (_deformed(atoms, c) for c in cell @ (np.eye(3) + h * chosen))
+    stress = _evaluate(model, frames, stress=True, batch_size=batch_size, max_atoms=max_atoms, skin=skin).stresses
+    if plan is not None:
+        _, source, q = plan
+        stress = q @ stress[source] @ q.transpose(0, 2, 1)
     out = np.empty((3, 3, 3, 3))
     for (i, j), derivative in zip(pairs, (stress[::2] - stress[1::2]) / (2 * h), strict=True):
         out[i, j] = derivative

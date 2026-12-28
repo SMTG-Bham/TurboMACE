@@ -324,3 +324,64 @@ def test_stream_rejects_invalid_values_before_yielding():
 
     with pytest.raises(ValueError, match="non-finite"):
         next(iter_frame_batches(Broken(), sample_structures(), batch_size=1))
+
+
+@pytest.mark.parametrize("symmetric", [False, True])
+def test_signed_strain_orbits_match_full_ordered_and_symmetric_probes(model, monkeypatch, symmetric):
+    from ase.build import bulk
+
+    actual_compute = model.compute
+    sizes = []
+
+    def record(group, **kw):
+        sizes.extend(map(len, group))
+        return actual_compute(group, **kw)
+
+    monkeypatch.setattr(model, "compute", record)
+    for a, expected in [(bulk("C", "diamond", cubic=True), 3),
+                        (bulk("C", "fcc", a=4., cubic=True), 3),
+                        (bulk("C", "hcp", a=2.8, c=4.1), None)]:
+        full = elastic_tensor(model, a, symmetric=symmetric)
+        sizes.clear()
+        reduced = elastic_tensor(model, a, symmetric=symmetric, symmetry=True, batch_size=2)
+        np.testing.assert_allclose(reduced, full, rtol=1.e-9, atol=1.e-10)
+        assert len(sizes) < (12 if symmetric else 18)
+        if expected is not None:
+            assert len(sizes) == expected
+
+
+def test_strain_symmetry_fallback():
+    from ase.build import bulk
+
+    ref = bulk("C", "diamond", cubic=True)
+    for reason in ["field", "defect", "constraint", "partial"]:
+        a = ref.copy()
+        if reason == "field":
+            a.info["external_field"] = [0., 0., .01]
+        elif reason == "defect":
+            a.rattle(.01, seed=45)
+        elif reason == "constraint":
+            a.set_constraint(FixAtoms([0]))
+        else:
+            a.pbc[0] = False
+        model = Solid(a)
+        elastic_tensor(model, a, symmetry=True)
+        assert model.calls == [(18, False, True)]
+    with pytest.raises(ValueError, match="symprec"):
+        elastic_tensor(model, a, symmetry=True, symprec=0.)
+
+
+def test_symmetry_tracks_site_labels_and_large_bases():
+    from ase.build import bulk
+
+    cell = bulk("C", "fcc", a=4., cubic=True)
+    cell.set_array("site_label", np.arange(len(cell)))
+    distinct = Solid(cell)
+    elastic_tensor(distinct, cell, symmetry=True)
+    # Reflections preserve each face centre. Axis exchanges swap labels.
+    assert distinct.calls == [(12, False, True)]
+    large = bulk("C", "fcc", a=4., cubic=True) * (2, 2, 2)
+    model = Solid(large)
+    tensor = elastic_tensor(model, large, symmetry=True)
+    assert model.calls == [(3, False, True)]
+    np.testing.assert_allclose(tensor, elastic_tensor(model, large), atol=1.e-11)

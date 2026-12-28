@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- [Elastic constants](docs/guide/scans.md#stress-response) can use
+  `symmetry=True` to identify equivalent signed strains. Cubic cells
+  aligned with the Cartesian axes can use three stress evaluations.
+
 - [Trajectory evaluation](docs/guide/scans.md#re-evaluate-a-trajectory)
   can stream a batch at a time with `iter_frame_batches` to bound memory
   for both input structures and predicted forces.

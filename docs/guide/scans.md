@@ -55,6 +55,21 @@ The symmetric probe excludes a rotation, which can change the response of
 a prestressed structure. Check convergence with strain amplitude and model
 precision. Neither option imposes crystal symmetry.
 
+For an unstrained periodic crystal try `elastic_tensor(model, cu, symmetry=True)`.
+This separate switch looks for operations that relate the actual signed probes.
+For example, an axis-aligned cubic cell may need just three evaluations,
+one expansion, one compression and one shear. If an operation with Cartesian
+matrix `Q` maps a strain `D` onto `Q @ D @ Q.T`, the second stress is
+`Q @ stress @ Q.T`. This works with ordered and symmetric strains.
+
+Symmetry detection uses `symprec=1e-8` Å by default. Keep it small as the
+finite difference divides stress errors by `2*h`. Compare against
+`symmetry=False` for a new system, especially one near a distortion.
+Constraints, partial periodicity or a nonzero external field disable the
+search. A custom potential must respect translations, reflections, rotations
+and permutations of equivalent atoms. The search checks per-atom inputs.
+For very small models its cost can outweigh the saved probes.
+
 ## Surface energies and translations
 
 ```python
