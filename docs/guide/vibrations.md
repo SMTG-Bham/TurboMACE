@@ -123,9 +123,13 @@ for symbol, raw in zip(elements, projected):
 The group weights add up to the total when every atom appears once.
 For degenerate modes, compare the sum over the degenerate subspace.
 Projected spectra use panels of Cartesian modes, including on ASE 3.23.
-For a single projection use `get_dos(indices=[...])`. The total DOS uses
-the same [mesh calculation](thermochemistry.md#crystal-thermodynamics)
-as thermochemistry. Set `verbose=True` for the full band calculation.
+For a single projection use `get_dos(indices=[...])`. Total and projected
+densities use the same [mesh calculation](thermochemistry.md#crystal-thermodynamics)
+as thermochemistry. Conjugate modes at opposite wave vectors have the
+same squared amplitudes, so each pair needs one diagonalisation.
+Set `method="ase"` to recover the conventional band calculation and its
+choice of basis for degenerate modes. Verbose output, polar corrections
+and averaged minimum images automatically select that path.
 
 ### Use crystal symmetry
 

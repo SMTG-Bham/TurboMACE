@@ -545,8 +545,8 @@ def test_projected_dos_shares_panels_and_checks_selections(basis_phonons, monkey
         return band(qpoints, **kw)
 
     monkeypatch.setattr(result._analysis, "band_structure", record)
-    monkeypatch.setattr(_phonon_mesh, "_WORK_BYTES", 48 * 6**2 * 3)
-    a, b, both = result.get_projected_dos([[0], [-1], [0, 1]], kpts=(2, 2, 2))
+    monkeypatch.setattr(_phonon_mesh, "_WORK_BYTES", 96 * 6**2 * 3)
+    a, b, both = result.get_projected_dos([[0], [-1], [0, 1]], kpts=(2, 2, 2), method="ase")
     assert meshes == [3, 3, 2]
     np.testing.assert_allclose(a.get_weights() + b.get_weights(), both.get_weights(), atol=1.e-14)
     for bad in ([], [[-1, 1]], [[2]], [[0.1]], [[True]], [[[1]]]):

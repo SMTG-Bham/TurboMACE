@@ -91,7 +91,7 @@ class PhononResult:
         non-analytic correction of :meth:`band_structure`)."""
         return self._nac(becs, dielectric).get_band_structure(path, modes=modes, verbose=verbose)
 
-    def get_dos(self, kpts=(10, 10, 10), indices=None, verbose=False, *, becs=None, dielectric=None):
+    def get_dos(self, kpts=(10, 10, 10), indices=None, verbose=False, *, becs=None, dielectric=None, method="auto"):
         """Return ASE RawDOSData in eV, optionally projected onto selected atoms.
 
         For the total DOS use :meth:`mesh_energies`. Projected weights use
@@ -99,28 +99,34 @@ class PhononResult:
         :meth:`get_projected_dos` to share the eigenvectors among several
         selections. The total weight is 3N for N atoms in the input cell.
         With a polar correction the Gamma point of an odd mesh keeps
-        its analytic modes. Verbose output uses the full band calculation.
+        its analytic modes. The method choices match :meth:`mesh_energies`.
+        Verbose output uses the full band calculation. For degenerate
+        modes compare the whole subspace or set ``method="ase"`` to use
+        the ASE choice of eigenvectors.
         """
         from ase.spectrum.dosdata import RawDOSData
 
         if indices is not None:
-            return self.get_projected_dos([indices], kpts=kpts, verbose=verbose, becs=becs, dielectric=dielectric)[0]
+            return self.get_projected_dos([indices], kpts=kpts, verbose=verbose, becs=becs,
+                                          dielectric=dielectric, method=method)[0]
         if verbose:
+            if method not in ("ase", "auto"):
+                raise ValueError("verbose requires mesh method 'auto' or 'ase'")
             from ase.dft.kpoints import monkhorst_pack
 
             e = self.band_structure(monkhorst_pack(kpts), verbose=True, becs=becs, dielectric=dielectric)
         else:
-            e = self.mesh_energies(kpts, becs=becs, dielectric=dielectric)
+            e = self.mesh_energies(kpts, becs=becs, dielectric=dielectric, method=method)
         return RawDOSData(e.ravel(), np.full(e.size, 1. / len(e)))
 
-    def get_projected_dos(self, groups, kpts=(10, 10, 10), verbose=False, *, becs=None, dielectric=None):
+    def get_projected_dos(self, groups, kpts=(10, 10, 10), verbose=False, *, becs=None, dielectric=None, method="auto"):
         """Compute several projected densities from a common set of modes.
 
         Parameters
         ----------
         groups : iterable of index lists or boolean masks
             Each group selects atoms of the input cell. Groups may overlap.
-        kpts, verbose, becs, dielectric
+        kpts, verbose, becs, dielectric, method
             Mesh and response options of :meth:`get_dos`.
 
         Returns
@@ -133,7 +139,7 @@ class PhononResult:
         """
         from ._phonon_mesh import projected_dos
 
-        return projected_dos(self, groups, kpts, becs, dielectric, verbose)
+        return projected_dos(self, groups, kpts, becs, dielectric, verbose, method)
 
     def get_force_constants(self):
         """Return corrected real-space blocks, shape (cells, 3N, 3N), in eV/Angstrom^2."""

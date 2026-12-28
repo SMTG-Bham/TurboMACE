@@ -260,10 +260,20 @@ def test_native_mesh_skew_cell_under_sampling_and_opposite_points(repeats, monke
             mask = np.abs(expected) > 1.e-6
             np.testing.assert_allclose(mesh[mask], expected[mask], atol=3.e-13, rtol=1.e-11)
         if k == (4, 5, 6):
+            groups = [[0], [1], [0, 1]]
+            reference = ph.get_projected_dos(groups, kpts=k, method="ase")
+            for method in ("fft", "direct", "auto"):
+                a, b, total = ph.get_projected_dos(groups, kpts=k, method=method)
+                for got, ref in zip((a, b, total), reference, strict=True):
+                    np.testing.assert_allclose(got.get_energies(), ref.get_energies(), atol=3.e-13, rtol=1.e-11)
+                    np.testing.assert_allclose(got.get_weights(), ref.get_weights(), atol=2.e-12, rtol=1.e-9)
+                np.testing.assert_allclose(a.get_weights() + b.get_weights(), 1 / np.prod(k), atol=2.e-14)
             with monkeypatch.context() as ctx:
                 ctx.setattr(_phonon_mesh, "_WORK_BYTES", 128)
                 blocked = ph.mesh_energies(k)
                 np.testing.assert_allclose(blocked, expected, atol=3.e-13, rtol=1.e-11)
+                blocked = ph.get_dos(k, indices=[0])
+                np.testing.assert_allclose(blocked.get_weights(), reference[0].get_weights(), atol=2.e-12, rtol=1.e-9)
         if k == (1, 2, 3):
             # Several lattice sites alias the same FFT index. Accumulate
             # their shifted coefficients even across panel boundaries.
@@ -271,6 +281,10 @@ def test_native_mesh_skew_cell_under_sampling_and_opposite_points(repeats, monke
                 ctx.setattr(_phonon_mesh, "_WORK_BYTES", 128)
                 blocked = ph.mesh_energies(k, method="fft")
                 np.testing.assert_allclose(blocked, expected, atol=3.e-13, rtol=1.e-11)
+        if k in ((1, 1, 1), (3, 3, 3)):
+            a, b = ph.get_projected_dos([[0], [1]], kpts=k)
+            np.testing.assert_allclose(a.get_weights() + b.get_weights(), 1 / np.prod(k), atol=2.e-14)
+            np.testing.assert_allclose(a.get_energies(), expected.ravel(), atol=5.e-9, rtol=1.e-12)
     assert model.evaluations == count
     with pytest.raises(ValueError, match="mesh method"):
         ph.mesh_energies(method="fake")

@@ -17,10 +17,7 @@ def _mesh(kpts):
     return mesh
 
 
-def _frequencies(d):
-    # The upper triangle defines the Hermitian matrix, also when an
-    # even repeat has an unpaired lattice image off its commensurate grid.
-    w2 = np.linalg.eigvalsh(d, UPLO="U")
+def _frequencies(w2):
     return units.hbar * np.sign(w2) * np.sqrt(np.abs(w2))
 
 
@@ -44,7 +41,8 @@ def _fft(d, lattice, mesh, stop):
             np.add.at(grid, sites[span], terms)
     del terms
     full = np.fft.fftn(grid.reshape(*mesh, *d.shape[1:]), axes=(0, 1, 2))
-    return _frequencies(full.reshape(-1, *d.shape[1:])[:stop])
+    del grid
+    yield 0, full.reshape(-1, *d.shape[1:])[:stop]
 
 
 def _direct(d, lattice, mesh, stop):
@@ -62,7 +60,6 @@ def _direct(d, lattice, mesh, stop):
     blocks = d.reshape(len(d), -1)
     if d.nbytes <= _WORK_BYTES // 16:
         blocks = blocks.astype(complex)
-    out = np.empty((stop, ndof))
     for lo in range(0, stop, batch):
         hi = min(lo + batch, stop)
         ijk = np.unravel_index(np.arange(lo, hi), mesh)
@@ -79,24 +76,21 @@ def _direct(d, lattice, mesh, stop):
             values = np.empty((hi - lo, ndof**2), dtype=complex)
             values.real = np.ascontiguousarray(phase.real) @ blocks
             values.imag = np.ascontiguousarray(phase.imag) @ blocks
-        out[lo:hi] = _frequencies(values.reshape(-1, ndof, ndof))
-    return out
+        yield lo, values.reshape(-1, ndof, ndof)
 
 
-def mesh_energies(result, kpts, method, becs, dielectric):
-    mesh = _mesh(kpts)
+def _panels(result, mesh, method, becs, dielectric, verbose=False):
+    """Return a matrix iterator, or None to delegate the full mesh to ASE."""
     n = prod(mesh)
     analysis = result._require_analysis()
     if method not in ("auto", "fft", "direct", "ase"):
         raise ValueError("mesh method must be 'auto', 'fft', 'direct' or 'ase'")
-    special = (becs is not None or dielectric is not None or getattr(analysis, "use_mean_minimum_images", False)
+    special = (verbose or becs is not None or dielectric is not None or getattr(analysis, "use_mean_minimum_images", False)
                or getattr(analysis, "_use_mean_minimum_images", False))
     if method == "ase" or (special and method == "auto"):
-        from ase.dft.kpoints import monkhorst_pack
-
-        return result.band_structure(monkhorst_pack(mesh), becs=becs, dielectric=dielectric)
+        return None
     if special:
-        raise ValueError("polar or averaged minimum images require mesh method 'auto' or 'ase'")
+        raise ValueError("polar, verbose or averaged minimum images require mesh method 'auto' or 'ase'")
     r = (analysis.get_lattice_vectors() if hasattr(analysis, "get_lattice_vectors")
          else analysis.compute_lattice_vectors().T)
     r = np.asarray(r)
@@ -114,8 +108,24 @@ def mesh_energies(result, kpts, method, becs, dielectric):
     # occur at reversed flat indices, with Gamma unpaired for odd n.
     stop = (n + 1) // 2
     evaluate = _fft if method == "fft" else _direct
-    first = evaluate(d, r.astype(np.int64), mesh, stop)
-    return np.concatenate((first, first[:n // 2][::-1]))
+    return evaluate(d, r.astype(np.int64), mesh, stop)
+
+
+def mesh_energies(result, kpts, method, becs, dielectric):
+    mesh = _mesh(kpts)
+    panels = _panels(result, mesh, method, becs, dielectric)
+    if panels is None:
+        from ase.dft.kpoints import monkhorst_pack
+
+        return result.band_structure(monkhorst_pack(mesh), becs=becs, dielectric=dielectric)
+    n = prod(mesh)
+    out = np.empty((n, 3 * len(result.atoms)))
+    for lo, matrices in panels:
+        # The upper triangle defines the Hermitian matrix, also when an
+        # even repeat has an unpaired lattice image off its commensurate grid.
+        out[lo:lo + len(matrices)] = _frequencies(np.linalg.eigvalsh(matrices, UPLO="U"))
+    out[(n + 1) // 2:] = out[:n // 2][::-1]
+    return out
 
 
 def _selection(indices, n):
@@ -134,32 +144,54 @@ def _selection(indices, n):
     return a
 
 
-def projected_dos(result, groups, kpts, becs, dielectric, verbose):
+def _mode_sizes(result, mesh, panels, becs, dielectric, verbose):
+    """Yield signed energies and squared Cartesian amplitudes by atom."""
+    n = len(result.atoms)
+    batch = max(1, _WORK_BYTES // (96 * (3 * n)**2))
+    if panels is None:
+        from ase.dft.kpoints import monkhorst_pack
+
+        qpoints = monkhorst_pack(mesh)
+        analysis = result._nac(becs, dielectric)
+        for i in range(0, len(qpoints), batch):
+            e, u = analysis.band_structure(qpoints[i:i + batch], modes=True, verbose=verbose)
+            yield i, e, np.sum(np.abs(u)**2, axis=-1)
+    else:
+        masses = result.atoms.get_masses()
+        for lo, matrices in panels:
+            for i in range(0, len(matrices), batch):
+                w2, v = np.linalg.eigh(matrices[i:i + batch], UPLO="U")
+                # Eigenvectors are the columns in mass-weighted coordinates.
+                u = v.swapaxes(1, 2).reshape(len(v), 3 * n, n, 3)
+                yield lo + i, _frequencies(w2), np.sum(np.abs(u)**2, axis=-1) / masses
+
+
+def projected_dos(result, groups, kpts, becs, dielectric, verbose, method):
     """Project all requested groups from one set of Cartesian modes per panel."""
-    from ase.dft.kpoints import monkhorst_pack
     from ase.spectrum.dosdata import RawDOSData
 
     n = len(result.atoms)
     selected = [_selection(g, n) for g in groups]
     if not selected:
         raise ValueError("provide at least one projection")
-    qpoints = monkhorst_pack(_mesh(kpts))
-    analysis = result._nac(becs, dielectric)
-    nq, branches = len(qpoints), 3 * n
-    batch = max(1, _WORK_BYTES // (48 * branches**2))
+    mesh = _mesh(kpts)
+    panels = _panels(result, mesh, method, becs, dielectric, verbose)
+    nq, branches = prod(mesh), 3 * n
     energies = np.empty((nq, branches))
     weights = np.empty((len(selected), nq, branches))
-    for i in range(0, nq, batch):
-        span = slice(i, i + batch)
-        e, u = analysis.band_structure(qpoints[span], modes=True, verbose=verbose)
+    for i, e, size in _mode_sizes(result, mesh, panels, becs, dielectric, verbose):
+        span = slice(i, i + len(e))
         energies[span] = e
         # Cartesian displacements, including the inverse square root
         # of the masses, need normalisation separately for each mode.
-        size = np.sum(np.abs(u)**2, axis=-1)
         denominator = size.sum(axis=-1) * nq
         if not np.isfinite(denominator).all() or np.any(denominator <= 0):
             raise ValueError("invalid phonon displacement norm")
         for j, group in enumerate(selected):
             part = size[..., group[0]] if len(group) == 1 else size[..., group].sum(axis=-1)
             weights[j, span] = part / denominator
+    if panels is not None:
+        # Conjugation preserves the squared Cartesian amplitudes too.
+        energies[(nq + 1) // 2:] = energies[:nq // 2][::-1]
+        weights[:, (nq + 1) // 2:] = weights[:, :nq // 2][:, ::-1]
     return [RawDOSData(energies.ravel(), w.ravel()) for w in weights]

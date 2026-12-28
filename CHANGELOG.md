@@ -19,8 +19,9 @@
   return thermal expansion and both heat capacities.
 
 - [Projected phonon DOS](docs/guide/vibrations.md#project-the-density-of-states)
-  shares each eigensolve across atom groups, including on ASE 3.23.
-  Total densities use the regular mesh method by default.
+  shares each eigensolve across atom groups and opposite wave vectors,
+  including on ASE 3.23. Total and projected densities use the regular
+  mesh method by default. Use `method="ase"` for ASE's eigenvectors.
 
 - [Phonon meshes](docs/guide/thermochemistry.md#crystal-thermodynamics)
   share spectra between opposite wave vectors. Shifted FFTs accumulate
