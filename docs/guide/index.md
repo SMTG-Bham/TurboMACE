@@ -16,6 +16,7 @@ Choose the calculation you want to run. The examples assume an exported model th
 ## Simulation and analysis
 
 - [Relax structures](relax.md)
+- [Find a migration barrier with NEB](neb.md)
 - [Run molecular dynamics](md.md)
 - [Run native enhanced sampling](native-sampling.md)
 - [Use grid metadynamics](hill-grid.md)

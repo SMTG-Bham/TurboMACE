@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `turbomace.neb` batches changed images for ASE elastic bands.
+  `NEB` shares periodic segments and improved tangents. `DyNEB` can
+  evaluate proposed moves together while preserving ordered decisions.
+  A positive CPU `skin` enables batched neighbour list reuse. See the
+  [copper vacancy example](docs/guide/neb.md).
+
 - Distributed compact L-BFGS now sums its history products once per step.
   Ranks with different local atom counts can safely cross the in-place
   memory threshold independently, including when rank zero owns the cell
