@@ -534,6 +534,73 @@ def test_anderson_path(model, tmp_path, dynamic):
                                    current.get_forces(apply_constraint=False), atol=1.e-12)
 
 
+def test_anderson_validation(model):
+    with pytest.raises(TypeError, match="band"):
+        Anderson(_images()[0])
+    band = TurboNEB(_images(), model)
+    for key in ("scale", "maxstep", "memory"):
+        for value in (0, -1, True, np.inf, np.nan, "2"):
+            with pytest.raises(ValueError, match=key):
+                Anderson(band, **{key: value})
+    with pytest.raises(ValueError, match="memory"):
+        Anderson(band, memory=1.5)
+
+
+@pytest.mark.parametrize("event", ["growth", "peak", "reverse", "stale", "solve"])
+def test_anderson_reset(model, monkeypatch, event):
+    """Unusable histories must revert to a force step without an extra evaluation."""
+    from ase import Atoms
+
+    band = TurboNEB([Atoms("H", positions=[[i, 0., 0.]]) for i in range(4)], model, climb=True)
+    band.imax = 1
+    f = np.zeros((2, 3))
+    f[0, 0] = 1.
+    calls = []
+
+    def force():
+        calls.append(band.imax)
+        return f
+
+    def fail(*args):
+        raise np.linalg.LinAlgError("simulated failure")
+
+    monkeypatch.setattr(band, "get_forces", force)
+    with Anderson(band, memory=np.int64(2), maxstep=.4) as solver:
+        solver.step()
+        f[0, 0] = .5
+        solver.step()
+        assert len(solver._history) == 1
+        start = band.get_positions()
+        if event == "peak":
+            band.imax = 2
+        elif event == "solve":
+            monkeypatch.setattr(np.linalg, "solve", fail)
+        elif event == "reverse":
+            # With one pair left, two forces of increasing magnitude predict
+            # a root behind the current position. Restart along the force.
+            solver._history.clear()
+        f[0, 0] = {"peak": .25, "growth": 1.5, "reverse": .75, "stale": .5, "solve": .25}[event]
+        solver.step()
+        assert not solver._history
+        assert len(calls) == 3
+        scale = .125 if event in ("peak", "solve") else .05
+        np.testing.assert_allclose(band.get_positions(), start + scale * f, atol=1e-14)
+
+
+def test_anderson_nonfinite(model, monkeypatch):
+    band = TurboNEB(_images(4), model)
+    start = band.get_positions()
+    f = np.ones_like(start)
+    monkeypatch.setattr(band, "get_forces", lambda: f)
+    with Anderson(band, scale=1.e170) as solver, np.errstate(over="ignore"):
+        with pytest.raises(FloatingPointError, match="step"):
+            solver.step()
+        f[0, 0] = np.nan
+        with pytest.raises(FloatingPointError, match="force"):
+            solver.step()
+    np.testing.assert_array_equal(start, band.get_positions())
+
+
 def test_fixed_snapshot(model, monkeypatch):
     """Keep the geometry buffer but take an independent copy of the current constraint."""
     monkeypatch.setenv("TM_ASE_SNAPSHOT", "1")
