@@ -57,8 +57,16 @@ class _WaterTerms:
         self.lengths = lengths
         self.exponents = np.array([(i, j, k) for i in range(order + 1) for j in range(0, order + 1, 2)
                                    for k in range(order + 1) if 1 <= i + j + k <= order])
-        self.coeff = None
         self.deriv = np.maximum(0, self.exponents[None] - np.eye(3, dtype=int)[:, None])
+        self.basis, self.columns = np.unique(np.vstack((self.exponents, *self.deriv)), axis=0, return_inverse=True)
+        self.columns = self.columns.reshape(4, -1)
+
+    def set_coefficients(self, coeff):
+        # Evaluate each distinct monomial once. Rows carry energy and the three derivatives.
+        self.maps = np.zeros((4, len(self.basis)))
+        self.maps[0, self.columns[0]] = coeff
+        for i, exponent in enumerate(self.exponents.T, 1):
+            np.add.at(self.maps[i], self.columns[i], 10 * exponent * coeff)
 
     def features(self, x):
         triples = x.reshape(-1, 3, 3)
@@ -73,9 +81,8 @@ class _WaterTerms:
         coords = np.array([r + s - 1.94, r - s, t - 1.52]) * 10
         square = coords * coords
         powers = np.stack([np.ones_like(coords), coords, square, coords * square, square * square])
-        terms = np.prod(powers[self.exponents, np.arange(3)], axis=1)
-        gradient = np.prod(powers[self.deriv, np.arange(3)], axis=2) * self.exponents.T[:, :, None] * 10
-        return terms.sum(1), gradient, unit
+        i, j, k = self.basis.T
+        return powers[i, 0] * powers[j, 1] * powers[k, 2], unit
 
     @staticmethod
     def forces(gradient, unit):
@@ -87,13 +94,14 @@ class _WaterTerms:
         return np.stack((ga + gb, gc - ga, -gb - gc), axis=-2)
 
     def design(self, x):
-        _, grad, unit = self.features(x)
+        terms, unit = self.features(x)
+        grad = terms[self.columns[1:]] * self.exponents.T[:, :, None] * 10
         return self.forces(grad, unit).reshape(len(self.exponents), -1).T
 
     def evaluate(self, x):
-        energy, grad, unit = self.features(x)
-        forces = self.forces(np.einsum("aij,i->aj", grad, self.coeff), unit)
-        return float(energy @ self.coeff), forces.reshape(x.shape)
+        terms, unit = self.features(x)
+        values = self.maps @ terms
+        return float(values[0].sum()), self.forces(values[1:], unit).reshape(x.shape)
 
 
 class PairPotential:
@@ -127,6 +135,9 @@ class PairPotential:
             # The polynomial already handles all three edges of each molecule.
             self.groups = [(a[a // 3 != b // 3], b[a // 3 != b // 3]) for a, b in self.groups]
         self.splines = None
+        self.left = self.knots[3:-4]
+        self.first, self.second = (np.concatenate(indices) for indices in zip(*self.groups))
+        self.kind = np.repeat(np.arange(len(self.groups)), [len(a) for a, _ in self.groups])
 
     def _pairs(self, x):
         x = np.asarray(x, dtype=float)
@@ -182,12 +193,17 @@ class PairPotential:
             raise ValueError("no training frames")
         coeff = np.linalg.solve(normal, rhs)
         if self.water is not None:
-            self.water.coeff = coeff[pairs:]
-        self.splines = []
+            self.water.set_coefficients(coeff[pairs:])
+        pieces = []
         for row in coeff[:pairs].reshape(-1, self.intervals):
             force = BSpline(self.knots, np.pad(row, (0, 3)), 3)
             primitive = force.antiderivative()
-            self.splines.append((force, primitive, float(primitive(self.cutoff))))
+            # On an interval the force is exactly cubic. Use its integral for the energy
+            # so all species share one distance pass and one lookup per pair.
+            shift = primitive(self.cutoff) - primitive(self.left)
+            pieces.append(np.column_stack((shift, force(self.left), force(self.left, nu=1),
+                                           force(self.left, nu=2) / 2, force(self.left, nu=3) / 6)))
+        self.splines = np.stack(pieces)
         return self
 
     def check(self, atoms):
@@ -198,14 +214,27 @@ class PairPotential:
     def __call__(self, positions):
         if self.splines is None:
             raise ValueError("fit the inner potential first")
-        energy, forces = 0., np.zeros_like(positions, dtype=float)
-        for (i, j, r, unit), (f, primitive, shift) in zip(self._pairs(positions), self.splines, strict=True):
-            value = f(r)[:, None] * unit
-            np.add.at(forces, i, value)
-            np.add.at(forces, j, -value)
-            energy += np.sum(shift - primitive(r))
+        positions = np.asarray(positions, dtype=float)
+        if positions.shape != (len(self.numbers), 3):
+            raise ValueError("expected one position per atom")
+        d = positions[self.first] - positions[self.second]
+        d -= np.rint(d / self.lengths) * self.lengths
+        distance = np.linalg.norm(d, axis=1)
+        if not np.all((distance >= 1.e-10) & np.isfinite(distance)):
+            raise ValueError("coincident atoms or nonfinite distance")
+        keep = distance < self.cutoff
+        r = distance[keep]
+        interval = np.searchsorted(self.left, r, side="right") - 1
+        x = r - self.left[interval]
+        shift, a, b, c, e = self.splines[self.kind[keep], interval].T
+        f = a + x * (b + x * (c + x * e))
+        energy = np.sum(shift - x * (a + x * (b / 2 + x * (c / 3 + x * (e / 4)))))
+        value = (f / r)[:, None] * d[keep]
+        forces = np.zeros_like(positions)
+        np.add.at(forces, self.first[keep], value)
+        np.add.at(forces, self.second[keep], -value)
         if self.water is not None:
-            intra, correction = self.water.evaluate(np.asarray(positions, dtype=float))
+            intra, correction = self.water.evaluate(positions)
             energy += intra
             forces += correction
         return float(energy), forces

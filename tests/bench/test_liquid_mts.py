@@ -167,6 +167,28 @@ def test_water_option_uses_intact_molecules_in_the_measurement(tmp_path, capsys)
     assert np.isfinite(result["residual_rms"])
 
 
+def test_direct_spline_polynomials_match_force_design_and_integrated_energy(dimer):
+    fit = PairPotential(dimer.atoms, 3., 12).fit([dimer], ridge=1.e-12)
+    # Probe both sides of every interior knot, the cutoff and a wrapped image.
+    for r in np.r_[np.arange(1, 13) * .25, np.arange(1, 13) * .25 - 1.e-10, 3.2]:
+        x = np.array([[7.9, 0., 0.], [r - .1, 0., 0.]])
+        energy, f = fit(x)
+        assert energy == pytest.approx(max(3. - r, 0.)**4 / 4., abs=1.e-8)
+        assert f[1, 0] == pytest.approx(max(3. - r, 0.)**3, abs=1.e-8)
+    with pytest.raises(ValueError, match="one position"):
+        fit(np.zeros((3, 3)))
+
+
+def test_one_water_needs_no_intermolecular_pairs():
+    series = water_pair()
+    at = series.atoms[:3]
+    data = Trajectory(at, .5, series.positions[:, :3], series.forces[:, :3])
+    fit = PairPotential(at, 3., water=True).fit([data])
+    energy, force = fit(data.positions[0])
+    assert np.isfinite(energy)
+    np.testing.assert_allclose(force.sum(axis=0), 0., atol=1e-12)
+
+
 def test_symmetric_kicks_recover_verlet_and_reverse(dimer):
     from bench.liquid_mts import _integrate
 
