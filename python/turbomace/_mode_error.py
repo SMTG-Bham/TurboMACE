@@ -121,15 +121,21 @@ def phonon_bound(result, reference, *, iterations):
     left, right = result._require_analysis(), reference._require_analysis()
     masses = _same_atoms(result.atoms, reference.atoms)
 
+    def averaged(analysis):
+        return (getattr(analysis, "use_mean_minimum_images", False)
+                or getattr(analysis, "_use_mean_minimum_images", False))
+
     def lattice(analysis):
         _same_atoms(result.atoms, analysis.atoms)
         if not np.array_equal(analysis.indices, np.arange(len(masses))):
             raise ValueError("mode comparison needs the full cell in atom order")
-        if getattr(analysis, "use_mean_minimum_images", False) or getattr(analysis, "_use_mean_minimum_images", False):
-            raise NotImplementedError("mode comparison does not support averaged minimum images")
         return (analysis.get_lattice_vectors() if hasattr(analysis, "get_lattice_vectors")
                 else analysis.compute_lattice_vectors().T)
 
+    # A mean of unit phases has modulus at most one. For the difference
+    # of the blocks to factor out, both sides must use the same phases.
+    if averaged(left) != averaged(right):
+        raise ValueError("mode comparison needs the same image convention")
     if not np.array_equal(lattice(left), lattice(right)):
         raise ValueError("mode comparison needs matching lattice images")
     return _bound(result._force_constant_blocks(), reference._force_constant_blocks(),

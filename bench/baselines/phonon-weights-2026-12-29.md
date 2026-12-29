@@ -49,6 +49,27 @@ to both calculations, finite precision and polar corrections. These
 unrelaxed structures test the method. Their modes do not establish
 equilibrium stability.
 
+## Matching image conventions
+
+The average of equivalent shortest-image phases has magnitude at most
+one, so the same proof applies with `use_mean_minimum_images=True` on
+**both** sides. In this separate test, compare 0.01 and 0.02 Å
+displacements with averaging enabled. Use MP-0b2 small, ASE 3.30.0,
+all displacements, 2 × 2 × 2 supercells and batches of four. Include
+Γ and 127 points from `np.random.default_rng(42).uniform(-.5, .5, (127, 3))`.
+
+| Input cell | Modes | Largest error (meV²) | Bound (meV²) | Switching images at 0.01 Å (meV) |
+| --- | ---: | ---: | ---: | ---: |
+| SrTiO₃, five atoms | 1,920 | 10.29 | 13.71 | 29.36 |
+| Cubic Si, eight atoms | 3,072 | 2.45 | 4.17 | 7.23 |
+| Rattled primitive Si, two atoms | 768 | 3.20 | 4.95 | 4.60 |
+
+Use the benchmark's SrTiO₃ and Si cells. For primitive Si rattle by
+0.002 Å with seed 1. For cubic Si use `bulk("Si", "diamond", a=5.46, cubic=True)`.
+The final column compares signed energies with and without averaging at
+the **same** displacement. All real-space blocks were identical in these
+pairs. Mixing the two conventions would give a false zero bound.
+
 ## Reproduce
 
 One AMD EPYC 9V74 thread, ASE 3.30.0 and NumPy 2.3.5. Use fp64 with

@@ -149,8 +149,9 @@ class PhononResult:
         """Bound differences of signed squared mode energies at every common q (eV²).
 
         Compare the full corrected force constants with another PhononResult
-        on the same cell and lattice images. Excludes polar corrections and
-        averaged minimum images. Use the returned bound's ``intervals`` and
+        on the same cell and lattice images. Both results must use the
+        same setting of ``use_mean_minimum_images``. Excludes polar corrections.
+        Use the returned bound's ``intervals`` and
         ``uncertain`` on the signed energies from either calculation.
         Use up to ``iterations`` positive weight updates to tighten the bound.
         Set ``iterations=0`` to use the largest unweighted row sum.

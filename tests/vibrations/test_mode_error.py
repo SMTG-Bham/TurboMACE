@@ -1,5 +1,7 @@
 """Soft-mode diagnostics need the full corrected matrix on both sides."""
 
+import inspect
+
 import numpy as np
 import pytest
 from ase import Atoms
@@ -111,6 +113,39 @@ def test_all_wave_vectors_mass_weighting_and_incompatible_images():
         ref.mode_error_bound(PhononResult(a, 0., failed=True))
     with pytest.raises(TypeError, match="PhononResult"):
         out.mode_error_bound(None)
+
+
+def test_mean_image_bounds_require_matching_phases_even_for_identical_blocks():
+    from ase.phonons import Phonons as ASEPhonons
+
+    if "use_mean_minimum_images" not in inspect.signature(ASEPhonons.__init__).parameters:
+        pytest.skip("ASE does not support mean-minimum-image phases")
+    lattice = np.array([[3., 0., 0.], [.4, 3., 0.], [.1, .3, 3.]])
+    cell = lattice.copy()
+    cell[0] *= 2
+    atoms = Atoms("CO", positions=[[0, 0, 0], [3, 0, 0]], cell=cell, masses=[3., 19.], pbc=True)
+
+    def result(k, mean):
+        return Phonons(SpringLatticeModel(lattice=lattice, stiffness=k), supercell=(1, 2, 2),
+                       use_mean_minimum_images=mean).run(atoms)
+
+    ref, other, plain = result(1.25, True), result(1., True), result(1.25, False)
+    q = np.random.default_rng(42).uniform(-.5, .5, (67, 3))
+    # The two carbon-oxygen images tie. The phases differ off the
+    # commensurate mesh even with exactly equal force constants.
+    np.testing.assert_array_equal(ref.get_force_constants(), plain.get_force_constants())
+    assert np.abs(ref.band_structure(q) - plain.band_structure(q)).max() > 1.e-3
+    for left, right in ((ref, plain), (plain, ref)):
+        with pytest.raises(ValueError, match="image convention"):
+            left.mode_error_bound(right)
+
+    bound = ref.mode_error_bound(other)
+    assert bound == other.mode_error_bound(ref)
+    assert ref.mode_error_bound(ref).squared_energy == 0.
+    for x, y in ((ref.band_structure(q), other.band_structure(q)),
+                 (ref.mesh_energies((3, 4, 4)), other.mesh_energies((3, 4, 4)))):
+        error = np.max(np.abs(x * np.abs(x) - y * np.abs(y)))
+        assert 0 < error <= bound.squared_energy + 1.e-16
 
 
 def test_molecular_bound_before_and_after_internal_projection():

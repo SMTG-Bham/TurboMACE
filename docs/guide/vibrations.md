@@ -318,8 +318,12 @@ for the original row sum. Both methods use the same force calculations.
 
 An interval including zero leaves the sign undecided. The bound can be
 loose, especially for soft modes. It compares the two finite matrices in
-exact arithmetic and excludes roundoff, common model errors, polar
-corrections and averaged minimum images. For `VibrationResult`, use the
+exact arithmetic and excludes roundoff, common model errors and polar
+corrections. Both results must use the same `use_mean_minimum_images`
+setting. Averages of equivalent unit phases also have magnitude at most
+one, so the bound holds with averaging on both sides. Mixing conventions
+can change a spectrum even when the real-space blocks agree exactly.
+For `VibrationResult`, use the
 same method with identical active directions and pass `get_energies()` or
 `get_internal_energies()` from either result. The common projection onto
 internal motions cannot increase the operator norm.

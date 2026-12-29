@@ -60,6 +60,8 @@
   or vibration results and flag modes whose intervals include zero.
   Up to eight positive weight updates tighten the bound. Use
   `mode_error_bound(reference, iterations=0)` for the original row sum.
+  Comparisons also cover averaged minimum images when both calculations
+  use them.
   CPU grouping now also covers MP-0b2-small and OFF23-small (#1269).
 - [Projected phonon DOS](docs/guide/vibrations.md#project-the-density-of-states)
   shares each eigensolve across atom groups and opposite wave vectors,
