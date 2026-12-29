@@ -43,6 +43,7 @@ __all__ = ["FourierD3", "fourier_potential"]
 _BOHR = 0.5291772105638411
 _HARTREE = 27.211386024367243
 _MESH_BY_ATOMS = ((200, 16), (2000, 32), (20000, 64))  # the paper's Table 1; larger systems 128
+_MESH_SPACING = 0.8  # Angstrom: the table fits compact cells, a longer axis gets more points (fd3_setup.cpp too)
 
 
 # ---------------------------------------------------------------------------------------------- Fourier transform
@@ -141,6 +142,19 @@ def _euler_moduli(mesh, order, dtype, device):
     return out
 
 
+def _fft_size(points):
+    """The smallest even size of at least ``points`` with no prime factor above 5."""
+    size = points + points % 2
+    while True:
+        rest = size
+        for p in (2, 3, 5):
+            while rest % p == 0:
+                rest //= p
+        if rest == 1:
+            return size
+        size += 2
+
+
 class FourierD3:
     """Reciprocal-space D3(BJ) of fully periodic cells (the method of arXiv:2607.15103, see the module docstring).
 
@@ -163,7 +177,9 @@ class FourierD3:
         Smooth particle mesh Ewald (default) or the explicit sum over the reciprocal vectors up to ``k_cut``.
     mesh : int or sequence of int, optional
         Mesh points per axis (an integer for all three). With neither mesh option, use the paper's Table 1 by atom count
-        (16, 32, 64, 128 for up to 200, 2000, 20000 and more atoms).
+        (16, 32, 64, 128 for up to 200, 2000, 20000 and more atoms), and more points along a lattice vector where
+        that would space them by more than 0.8 Angstrom: the next even size with no prime factor above 5. The mesh
+        can then change with the cell. Set ``mesh`` to keep it fixed.
     mesh_spacing : float, optional
         Maximum spacing in Angstrom along each lattice vector. Mesh summation uses at least four points per axis
         and rounds up each vector length divided by the spacing. Mutually exclusive with an explicit ``mesh``.
@@ -263,10 +279,8 @@ class FourierD3:
             return self.mesh
         if self.mesh_spacing is not None:
             return tuple(max(4, math.ceil(length / self.mesh_spacing)) for length in np.linalg.norm(cell, axis=1))
-        for limit, size in _MESH_BY_ATOMS:
-            if n_atoms <= limit:
-                return (size,) * 3
-        return (128,) * 3
+        size = next((size for limit, size in _MESH_BY_ATOMS if n_atoms <= limit), 128)
+        return tuple(_fft_size(max(size, math.ceil(length / _MESH_SPACING))) for length in np.linalg.norm(cell, axis=1))
 
     # ------------------------------------------------------------------------------------------ native
     def _native_options(self):
