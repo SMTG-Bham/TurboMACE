@@ -144,10 +144,12 @@ def _study(program, mol, args):
         acc.add(f, e, forces)
         t2 = time.perf_counter()
         fits = acc.path(LAMBDAS)
-        scores = [_score(valid.errors(fit)) for fit in fits]
+        validation = valid.path_errors(fits)
+        scores = _score(validation)
         if not np.isfinite(scores).all():
             raise RuntimeError(f"{mol}: non-finite validation score")
-        best = fits[int(np.argmin(scores))]
+        index = int(np.argmin(scores))
+        best = fits[index]
         t3 = time.perf_counter()
         t_feat += t1 - t0
         t_fold += t2 - t1
@@ -155,7 +157,7 @@ def _study(program, mol, args):
         design_bytes += f.phi.nbytes + f.jac.nbytes
         if not args.stream_only:
             kept.append((f, e, forces))
-        v, t = valid.errors(best), test.errors(best)
+        v, t = {name: float(values[index]) for name, values in validation.items()}, test.errors(best)
         if not np.isfinite(_score(t)):
             raise RuntimeError(f"{mol}: non-finite test score")
         curve.append(dict(frames=acc.structures, seconds=t_feat + t_fold + t_solve, features_s=t_feat,

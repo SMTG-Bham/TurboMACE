@@ -215,10 +215,16 @@ an element or a composition direction, its energy offset cannot be predicted and
   for chunk, energies, forces in valid_chunks:
       valid.add(readout_features(program, chunk, device="cuda"), energies, forces)
   fits = train.path(lambdas=[10.0 ** k for k in range(-10, 2)])
-  best = min(fits, key=lambda fit: sum(v ** 2 for v in valid.errors(fit).values()))  # energy and force MSE
+  before = valid.errors()  # original model
+  scores = valid.path_errors(fits)
+  best = fits[(scores["energy"] ** 2 + scores["forces"] ** 2).argmin()]
+  fitted = apply_fit(program, best, train)
   ```
 
-  `apply_fit(program, best, features)` needs the features of any one block, for the readouts' names and shapes.
+  The accumulator remembers the readouts' names and shapes for `apply_fit`.
+  You can release every feature block as soon as you add it.
+  `path_errors` returns the validation RMSE for each penalty in input order.
+  An entry of `None` in the list of fits scores the original model.
 - **Readouts are found from the data flow.** `readout_weights(program)` lists the weights of the `linear` maps whose output only the energy sum reads; it excludes any map feeding an activation, another layer or a shared path. A multi-head program takes `head=`, and the fit changes only that head's readouts and offsets.
 - **Objective.** The fit minimises energy and force-component mean-squared errors, each divided by its own count, plus `lambda |d|^2`. It also fits one unpenalised energy offset per element. Only the combinations of offsets that the training compositions determine are fitted: a single stoichiometry fixes only their composition-weighted sum. `fit.null_directions` lists the undetermined directions. `apply_fit` writes the minimum-norm offsets into `e0`.
 - **Exactness.** Predictions from the cached features equal the exported program on the engine to rounding (2e-12 eV in fp64).

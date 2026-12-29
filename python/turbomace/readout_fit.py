@@ -520,11 +520,17 @@ def _solve(comp, phi, t_e, n_energy, energy_weight, groups, lambdas, elements, r
     """The ridge path from the energy rows ``[comp | phi | t_e]`` (``n_energy`` structures) and the other row groups
     ``(weight, rows, J, t)``. Any matrices with the same Gram matrix as the data give the same fits: the data's rows
     themselves (:func:`ridge_path`) or a QR factor of them (:class:`RidgeAccumulator`)."""
+    if not np.isfinite(rcond) or rcond < 0:
+        raise ValueError("the relative rank cutoff rcond must be nonnegative and finite")
     # Keep a full right basis for the null space without forming a square matrix of structures.
     u, sv, vt = np.linalg.svd(comp, full_matrices=comp.shape[0] < comp.shape[1])
     rank = int(np.sum(sv > rcond * sv[0]))
     q = u[:, :rank]
     null = vt[rank:]
+    # Reuse the composition SVD for the minimum-norm element offsets.
+    # Even on rank-deficient compositions the projection and recovery
+    # then use precisely the same retained directions.
+    recover = vt[:rank].T / sv[:rank]
     project = lambda x: x - q @ (q.T @ x)  # noqa: E731
     blocks = [energy_weight * project(phi) / np.sqrt(n_energy)]
     targets = [energy_weight * project(t_e) / np.sqrt(n_energy)]
@@ -555,7 +561,7 @@ def _solve(comp, phi, t_e, n_energy, energy_weight, groups, lambdas, elements, r
             scale = np.where(keep, sig / (sig ** 2 + lam), 0.0)
         d = Vt.T @ (scale * ub)
         d[unseen] = 0.0
-        offsets = np.linalg.lstsq(comp, t_e - phi @ d, rcond=rcond)[0]
+        offsets = recover @ (q.T @ (t_e - phi @ d))
         fits.append(RidgeFit(float(lam), d, list(elements), offsets, null, condition,
                              dict(rank=rank, singular_values=sig)))
         if held_out is not None:
@@ -652,39 +658,59 @@ class RidgeAccumulator:
         return _solve(self._e[:, :k], self._e[:, k:k + P], self._e[:, k + P], self.structures, energy_weight, groups,
                       lambdas, self.elements, rcond)
 
-    def errors(self, fit: RidgeFit) -> dict:
+    def errors(self, fit: Optional[RidgeFit] = None) -> dict:
         """Root-mean-square errors of a fit on the structures added: ``"energy"`` (eV per structure), ``"forces"``
         (eV/Angstrom per component) and ``"stress"`` (eV/Angstrom^3 per Voigt component), the last two when added.
-        Exact: the compressed rows have the data's Gram matrix, so ``|A x|`` is the data's residual norm."""
+        With no argument report the original model. The compressed rows have the data's Gram matrix,
+        so ``|A x|`` is the data's residual norm."""
+        return {key: float(values[0]) for key, values in self.path_errors([fit]).items()}
+
+    def path_errors(self, fits: Sequence[Optional[RidgeFit]]) -> dict:
+        """Score all candidates at once against the same compressed rows.
+
+        Return one array per available target in the units of :meth:`errors`, in input order.
+        A ``None`` entry denotes the original model. All fits must use the same readout columns
+        as the accumulator. The validation set can contain a subset of the training elements.
+        """
         if self._e is None:
             raise ValueError("no structures added")
         k, P = len(self.elements), self.n_weights
-        if fit.d.shape != (P,):
-            raise ValueError("the fit was made on other readout weights")
-        c = np.zeros(k)
-        for i, z in enumerate(self.elements):
-            if z not in fit.elements:
-                raise ValueError(f"the fit has no offset for element {z}")
-            c[i] = fit.offsets[fit.elements.index(z)]
-        rms = lambda m, x, rows: float(np.linalg.norm(m @ x) / np.sqrt(rows))  # noqa: E731
-        out = dict(energy=rms(self._e, np.concatenate([c, fit.d, [-1.0]]), self.structures))
+        params = np.zeros((len(fits), k + P + 1))
+        params[:, -1] = -1.
+        for row, fit in zip(params, fits):
+            if fit is None:
+                continue
+            if fit.d.shape != (P,):
+                raise ValueError("the fit was made on other readout weights")
+            for i, z in enumerate(self.elements):
+                if z not in fit.elements:
+                    raise ValueError(f"the fit has no offset for element {z}")
+                row[i] = fit.offsets[fit.elements.index(z)]
+            row[k:-1] = fit.d
+
+        def rms(m, x, rows):
+            return np.linalg.norm(m @ x.T, axis=0) / np.sqrt(rows)
+
+        out = dict(energy=rms(self._e, params, self.structures))
         if self._f is not None:
-            out["forces"] = rms(self._f, np.append(fit.d, -1.0), self.force_rows)
+            out["forces"] = rms(self._f, params[:, k:], self.force_rows)
         if self._s is not None:
-            out["stress"] = rms(self._s, np.append(fit.d, -1.0), self.stress_rows)
+            out["stress"] = rms(self._s, params[:, k:], self.stress_rows)
         return out
 
 
-def apply_fit(program, fit: RidgeFit, features: ReadoutFeatures, *, head: Optional[str] = None) -> Program:
+def apply_fit(program, fit: RidgeFit, features: ReadoutFeatures | RidgeAccumulator, *,
+              head: Optional[str] = None) -> Program:
     """A copy of the program with the fitted readout weights and the offsets added to ``e0`` (the per-element
-    reference energies; for a multi-head program, ``head``'s row). Every backend evaluates it as a model."""
+    reference energies; for a multi-head program, ``head``'s row). Pass either features or the accumulator
+    they were added to. Every backend evaluates the result as a model."""
     from copy import deepcopy
 
     from .embedding import program_heads
 
     if not isinstance(program, Program):
         program = program.program
-    if fit.d.shape != (sum(int(np.prod(s)) for s in features.shapes),):
+    if features.shapes is None or fit.d.shape != (sum(int(np.prod(s)) for s in features.shapes),):
         raise ValueError("the fit was made on other features")
     out = Program(deepcopy(program.meta), deepcopy(program.ops), dict(program.tensors))
     out._counter = program._counter
