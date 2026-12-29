@@ -39,7 +39,7 @@ from .estimators import FIELDS, STRESS_LOG_FIELDS, estimators, kinetic_cv_atoms,
 from .barostat import CentroidBarostat
 from .bias import CentroidBias, DistanceRestraint
 from .exchange import ReplicaExchange
-from .forces import (_bead_device, _has_dipole, bead_input_identity, bead_inputs, path_forces,
+from .forces import (Contraction, _bead_device, _has_dipole, bead_input_identity, bead_inputs, path_forces,
                      resolve_contraction)
 from .hma import HMA, HarmonicEstimates
 from .parallel import dispatch_pimd
@@ -622,6 +622,8 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
     contraction : Contraction, optional
         Evaluate the difference between the full model and the supplied model on fewer beads, and with its
         ``interval`` at every few steps only (see :class:`~turbomace.pimd.forces.Contraction`).
+        With PIGLET the difference must act on every bead of a multibead ring. A longer force interval
+        can bias the fitted static averages. Compare with interval one at the same timestep.
     path_integral : str
         The ring-polymer springs: ``"trotter"`` (default; ``omega_k = 2 omega_P sin(pi k/P)``) or ``"eco"``, the
         economised path integral of Zeng and Manolopoulos (2026): internal-mode frequencies fitted to the exact
@@ -839,8 +841,10 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
             raise ValueError("PIGLET fit must match the number of beads and physical temperature of every walker")
         if (path_integral != "trotter" or fixed_list is not None or com_list is not None or freeze_centroid is not None
                 or constrain_centroid is not None or barostat is not None or exchange is not None or bias is not None
-                or hma is not None or contraction is not None):
+                or hma is not None):
             raise ValueError("PIGLET fits apply to unconstrained, unbiased fixed-cell Trotter static sampling")
+        if isinstance(contraction, Contraction) and (beads < 2 or contraction.beads != beads):
+            raise ValueError("PIGLET needs the correction on every bead of a multibead ring")
     ids = np.arange(W) if structure_ids is None else np.asarray(structure_ids, dtype=np.int64)
     pbc = [resolve_pbc(at, f"structure {i}") for i, at in enumerate(items)]
     mlist = [resolve_masses(at, m) for at, m in zip(items, _per_structure_masses(masses, items, single))]
@@ -936,6 +940,14 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
                 and type(bias).evaluate_with_model is not CentroidBias.evaluate_with_model):
             raise ValueError("a contraction interval above 1 is not supported for one bead with a bias that can read "
                              "the potential energy at every step (a PLUMED bias)")
+        if isinstance(thermostat, PIGLET):
+            import warnings
+
+            from .._warn import TurboMACEWarning
+
+            warnings.warn(f"PIGLET with a force correction every {every} steps can bias the fitted averages "
+                          "even when stable. Compare with interval=1 at the same timestep and fit.",
+                          TurboMACEWarning, stacklevel=2)
     ex_plan = None
     if isinstance(bias, _WindowBias):  # the other walkers are on other ranks
         ex_plan = bias.plan(exchange)

@@ -526,6 +526,8 @@ class ContractedForces:
     (a second state of ``P2`` beads that follows the run's positions), their energy and force differences mapped
     back with :func:`~turbomace.pimd.normal_modes.expand_forces`. Each bead's energy gets the mean contracted
     difference, so the bead sum is the contracted potential. Neighbour lists of all three are rebuilt together.
+    On the full ring there is no transform. Both levels read the same positions and return the full model's
+    own bead observables at a correction step.
 
     With ``interval`` above 1 a call that names its ``step`` evaluates the difference at multiples of it only, and
     ``kicks`` holds the forces of the integrator: those of ``model`` plus ``interval`` times the difference, or plus
@@ -542,11 +544,13 @@ class ContractedForces:
         options = dict(skin=skin, max_atoms=max_atoms)
         self.main = BeadForces(model, state, **options, **(base_inputs or {}))
         self.P, self.P2 = state.P, int(beads)
-        self.T = torch.as_tensor(contraction(self.P, self.P2), dtype=torch.float64, device=state.device)
         self.blocks = list(zip(state.offsets[:-1], state.offsets[1:]))
-        q2 = contract(self.T, state.q, self.blocks)
-        self.st2 = dataclasses.replace(state, q=q2, p=torch.zeros_like(q2), extra={},
-                                       image=None if state.image is None else state.image.clone())
+        self.T, self.st2 = None, state
+        if self.P2 != self.P:
+            self.T = torch.as_tensor(contraction(self.P, self.P2), dtype=torch.float64, device=state.device)
+            q2 = contract(self.T, state.q, self.blocks)
+            self.st2 = dataclasses.replace(state, q=q2, p=torch.zeros_like(q2), extra={},
+                                           image=None if state.image is None else state.image.clone())
         self.full = BeadForces(full, self.st2, **options, **(full_inputs or {}))
         # On all beads the difference is to the values of ``main`` itself.
         self.fast = self.main if self.P2 == self.P else BeadForces(_twin(self.main.tm), self.st2, **options,
@@ -575,7 +579,10 @@ class ContractedForces:
         return dipole + self.full.centroid_dipole(self.st2) if self.full.polar else dipole
 
     def _follow(self, state):
-        self.st2.q.copy_(contract(self.T, state.q, self.blocks))
+        if self.T is None:
+            self.st2 = state
+        else:
+            self.st2.q.copy_(contract(self.T, state.q, self.blocks))
 
     def skin_bound(self, state):
         import torch
@@ -606,8 +613,16 @@ class ContractedForces:
                 return energy, forces, strain
         self._follow(state)
         e_full, f_full, w_full = self.full(self.st2, virial=virial)
-        e_fast, f_fast, w_fast = (energy, forces, strain) if self.fast is self.main else \
-            self.fast(self.st2, virial=virial)
+        if self.T is None:
+            # Only the integrator needs the scaled difference. Avoid cancellation in the observables.
+            if kicks is not None:
+                kicks.add_((f_full - forces) * self.interval)
+            energy.copy_(e_full)
+            forces.copy_(f_full)
+            if virial:
+                strain.copy_(w_full)
+            return energy, forces, strain
+        e_fast, f_fast, w_fast = self.fast(self.st2, virial=virial)
         change = expand_forces(self.T, f_full - f_fast, self.blocks)
         if kicks is not None:
             kicks.add_(change * self.interval)

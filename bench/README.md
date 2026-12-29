@@ -688,6 +688,12 @@ python -m bench.pimd water --model model.tmace --device cuda \
     --output water-piglet.json
 ```
 
+Supplying `--inner-model small.tmace` runs the full-ring interval comparison
+at 0.5 fs. Add `--intervals 1 4 --beads 32 --eco-beads 16` and the PIGLET XML
+files for a matched ordinary, Eco and PIGLET study. Use a separate output.
+The [guide](../docs/guide/piglet.md#delay-a-correction-on-every-bead)
+explains the harmonic check, the two references and the paired observations.
+
 For the PIGLET settings of [#135](https://github.com/SMTG-Bham/TurboMACE/issues/135)
 use a licensed MACE-OFF23 small export and the corresponding GLE4MD fits.
 The generated box and per-bead-count seeds follow `examples/pimd/eco_water.py`.

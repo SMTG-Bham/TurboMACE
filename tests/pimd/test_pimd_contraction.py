@@ -202,6 +202,39 @@ def test_one_contracted_bead_puts_the_centroid_difference_force_on_every_bead():
     torch.testing.assert_close(e[:, 0], e_exp, rtol=0, atol=1e-12)
 
 
+@pytest.mark.parametrize("interval", [1, 4])
+def test_all_bead_correction_keeps_exact_full_observables_without_a_transform(monkeypatch, interval):
+    from turbomace.pimd import forces
+    from turbomace.pimd.state import RingPolymerState
+
+    def unexpected(*args):
+        pytest.fail("the all-bead map is the identity")
+
+    for name in ("contraction", "contract", "expand_forces"):
+        monkeypatch.setattr(forces, name, unexpected)
+    p = 7
+    at = _hydrogens(1, 2)[0]
+    state = RingPolymerState.build([at.positions], [at.numbers], [at.get_masses()], np.array([at.cell.array]), [False],
+                                   np.array([0]), np.array([300.0]), p, torch.device("cpu"))
+    state.q.add_(torch.as_tensor(np.random.default_rng(42).normal(scale=.05, size=(p, 2, 3))))
+    model = forces.ContractedForces(HarmonicTrap(K1), HarmonicTrap(K1 + K2), state, p, interval=interval)
+    ref = forces.BeadForces(HarmonicTrap(K1 + K2), state)
+    actual = model(state, rebuild=True, virial=True, step=0)
+    expected = ref(state, rebuild=True, virial=True)
+    for got, want in zip(actual, expected):
+        torch.testing.assert_close(got, want, rtol=0, atol=0)
+    torch.testing.assert_close(model.kicks.view_as(state.q), -(K1 + interval * K2) * state.q)
+    state.q.add_(.01)
+    assert model.skin_bound(state) > 0
+    if interval > 1:
+        _, fast, _ = model(state, step=1)
+        torch.testing.assert_close(fast, -K1 * state.q)
+        saved = model.kicks.clone()
+        _, full, _ = model(state)
+        torch.testing.assert_close(full, ref(state)[1], rtol=0, atol=0)
+        torch.testing.assert_close(model.kicks, saved, rtol=0, atol=0)
+
+
 def test_contraction_arguments_are_checked():
     with pytest.raises(ValueError, match="positive integer"):
         Contraction(HarmonicTrap(K1), beads=0)
