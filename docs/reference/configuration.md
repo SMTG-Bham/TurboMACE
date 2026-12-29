@@ -93,6 +93,10 @@ full signatures.
 | `check_geometry=True` | Synchronise the CUDA or resident HIP tensor call to check geometry. The default trusts the supplied geometry. |
 | `host_cells` | Supply a matching float64 host copy of tensor cells to avoid a readback for polar or dispersion calculations. |
 
+The ASE calculator accepts [`energy_only=True`](../guide/interfaces.md#scan-energies-without-derivatives)
+for scans. The default (`False`) caches forces and, where defined, stress with
+the energy. The option leaves derivative requests available on demand.
+
 The CUDA ASE calculator uses `skin="auto"` by default. On SM80 and SM100 this is
 up to 2 Å [where MD uses that width](../guide/compute.md#ase-calculator-lists). On a dense fixed cell it
 can try a [shorter list](../guide/compute.md#ase-calculator-lists) after repeated
@@ -147,6 +151,104 @@ unique, zero-based integer indices and a positive bound in Å up to the
 program without dispersion or extra inputs. Supply a real host array of
 shape `(len(mobile), 3)` to the [prepared evaluator](../guide/compute.md#fixed-background-updates).
 It uses a fixed cell and ignores subsequent changes to the original atoms.
+
+## Static scans
+
+[Scans](../guide/scans.md) default to at most 32 frames and 4096 atoms per
+call. A single CPU thread takes frames of at least 24 atoms individually.
+An explicit `batch_size` overrides this policy. Set `max_atoms` for an
+independent atom budget. A positive `skin` on frame or stress scans selects
+one structure per call with neighbour reuse. It defaults to zero.
+
+Volume, elastic and surface scans use `reduce_repeats=True` for exactly
+verified repeats on supported local FP64 CPU models. A rigid grid also
+requires the moving selection to repeat. Elastic scans use `h=0.001`
+and 18 ordered probes. `symmetric=True` selects 12 probes with symmetric
+shears. The separate `symmetry=True` option on elastic, adsorption and
+fault scans identifies equivalent probes, with `symprec=1e-8` Å.
+It is off by default. Both surface grids default to 8 × 8 shifts.
+
+Cell probes hold fractional coordinates fixed by default. Pass
+[`relax=IonicRelaxation()`](../guide/scans.md#relax-internal-coordinates)
+for independent full-cell L-BFGS relaxations with `fmax=0.0001` eV/Å and
+`steps=300`. Set `optimizer` on `IonicRelaxation` to change the optimiser.
+The same `relax` option applies to surface energies. For adsorption and
+stacking faults set `relax_normal=IonicRelaxation()` to allow only
+normal displacements after imposing each shift.
+
+## Adaptive bands
+
+[`AutoNEB`](../guide/neb.md#grow-a-path-with-autoneb) defaults to nine images
+including the endpoints, three moving images per insertion window, linear
+minimum-image interpolation, `space_energy_ratio=0.5`, final spring stiffness
+0.1 eV/Å² and a climbing image. By default Anderson gets 200 steps per stage
+with a final tolerance of 0.05 eV/Å. The default insertion tolerance is
+twice that value. `run(resume=path)` accepts a trusted checkpoint and
+restores physical forces and energies. Passing `images` and a `BandStage`
+re-evaluates the supplied geometry.
+
+## Dimer searches
+
+[`Dimer`](../guide/dimer.md) uses a 0.001 Å separation, a mode residual
+target of 0.02 eV/Å² and up to two rotations per iteration. The default
+uses the centre and one displaced end during search, both ends for final
+verification, and refreshes every iteration. The default translation scale
+is 0.05 Å²/eV with a 0.15 Å per-atom limit and eight secant pairs.
+`MinimumModeFollowing` uses up to five basis vectors per iteration, both
+ends at every probe and a local seed of zero for the extra direction
+when a positive mode has a small residual. Both solvers save nothing by
+default. Pass `checkpoint` to save after each block of `checkpoint_interval`
+iterations (ten by default) and at completion. [Resuming a batch](../guide/dimer.md#resume-an-interrupted-batch)
+retains the force target and iteration limit.
+
+## Global optimisation
+
+[`BasinHopping`](../guide/hopping.md) defaults to 300 K, a displacement
+of 0.5 Å per component, seed zero and no adaptation. The default run
+tries 20 proposals after an initial fixed-cell L-BFGS quench. Each
+quench has 300 steps and a tolerance of 0.01 eV/Å. The batch limits and
+neighbour skin follow the relaxation driver.
+
+[`MinimaHopping`](../guide/hopping.md#minima-hopping) starts at 1000 K
+with a maximum of 10000 K, a 0.5 eV window, temperature factor 1.1 and
+window factor 1.02. It looks for the second strict potential-energy
+minimum within 320 steps of 1 fs. CPU TurboMACE stops each escape
+immediately after a confirmed minimum. The general MD path computes
+chunks of 32 steps. The energy and
+pair-distance tolerances are 0.005 eV and 0.05 Å. Quench defaults match
+basin hopping.
+
+## Thermochemistry
+
+[Harmonic thermochemistry](../guide/thermochemistry.md) defaults to zero
+static energy for explicit spectra and the equilibrium energy for a
+vibration result. It omits exact zeros, rejects imaginary modes and
+applies no frequency floor. All energy tolerances are in eV.
+
+[`harmonic_tst`](../guide/thermochemistry.md#from-a-saddle-to-a-hopping-rate)
+uses one equivalent path and a zero-mode cutoff of zero eV. It requires
+positive temperatures, a stable minimum and exactly one unstable saddle
+mode above the cutoff. Both rate estimates use inverse seconds.
+
+[`ideal_gas_thermo`](../guide/thermochemistry.md#an-isolated-molecule)
+determines the geometry from the independent rotation axes and uses
+100000 Pa, rotational symmetry number 1 and electronic spin 0 by default.
+Temperatures and pressures must be positive.
+
+[`crystal_thermo`](../guide/thermochemistry.md#crystal-thermodynamics)
+uses one formula unit per input cell and a 1e-7 eV zero-mode tolerance.
+Phonon results use a 10 × 10 × 10 mesh and include the static energy.
+The default mesh method shares opposite wave vectors and switches to
+panels above 64 MiB of estimated FFT storage. Polar corrections and
+averaged minimum images use the full band calculation.
+Commensurate results use the requested q-points with equal weights and
+give the vibrational contribution unless a static energy is supplied.
+
+[`quasiharmonic_thermo`](../guide/thermochemistry.md#thermal-expansion-from-a-volume-series)
+uses third-order Birch–Murnaghan and zero external pressure. Its
+`pressure_gpa` parameter takes GPa, positive in compression. The
+isothermal bulk modulus is in eV/Å³ and the expansion coefficient is
+volumetric, in K⁻¹.
 
 ## Variable-cell relaxation
 

@@ -63,6 +63,13 @@ def number(name, value, positive=True, integer=False, minimum=None, maximum=None
     return v
 
 
+def random_seed(value):
+    """Keep every entropy bit when passing an integer to NumPy's SeedSequence."""
+    if isinstance(value, bool) or not isinstance(value, numbers.Integral) or value < 0:
+        raise ValueError(f"seed must be a nonnegative integer, got {value!r}")
+    return int(value)
+
+
 def count(name, value, allowed=None, types=numbers.Integral):
     """``value`` as an int, or ``ValueError`` unless it is a positive integer (in ``allowed`` when given).
 

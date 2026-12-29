@@ -195,19 +195,25 @@ def test_partial_phonon_dos_partitions_total_with_the_same_mesh_normalization(ba
         expected_total = reference.get_dos(kpts=mesh)
         np.testing.assert_allclose(total.get_weights(), 1 / np.prod(mesh), atol=2e-12)
         assert total.get_weights().sum() == pytest.approx(3 * len(atoms))
-        if not supports_projection:
-            with pytest.raises(NotImplementedError, match="projected DOS|ASE version"):
-                result.get_dos(kpts=mesh, indices=[0])
-            np.testing.assert_array_equal(result.get_dos(kpts=mesh).get_weights(), total.get_weights())
-            continue
+        together = result.get_projected_dos([[0], [1], [], [True, True]], kpts=mesh)
+        np.testing.assert_array_equal(together[2].get_weights(), 0.)
+        np.testing.assert_allclose(together[3].get_weights(), total.get_weights(), atol=2.e-12)
         scale = (3 * len(atoms)) / expected_total.get_weights().sum()
         projections = []
         for index in (0, 1):
             partial = result.get_dos(kpts=mesh, indices=[index])
-            expected_partial = reference.get_dos(kpts=mesh, indices=[index])
             np.testing.assert_allclose(partial.get_energies(), total.get_energies(), atol=2e-12)
-            np.testing.assert_allclose(partial.get_weights(), expected_partial.get_weights() * scale,
-                                       atol=2e-12)
+            np.testing.assert_allclose(together[index].get_weights(), partial.get_weights(), atol=2.e-12)
+            if supports_projection:
+                expected_partial = reference.get_dos(kpts=mesh, indices=[index])
+                expected = expected_partial.get_weights() * scale
+            else:
+                from ase.dft.kpoints import monkhorst_pack
+
+                _, displacements = reference.band_structure(monkhorst_pack(mesh), modes=True, verbose=False)
+                squared = np.linalg.norm(displacements, axis=-1)**2
+                expected = (squared[..., index] / squared.sum(axis=-1)).ravel() / np.prod(mesh)
+            np.testing.assert_allclose(partial.get_weights(), expected, atol=2.e-12)
             projections.append(partial.get_weights())
         np.testing.assert_allclose(sum(projections), total.get_weights(), atol=2e-12)
 
@@ -525,3 +531,24 @@ def test_root_exports_are_the_calculation_classes():
     from turbomace import Phonons as PublicPhonons, Vibrations as PublicVibrations
 
     assert PublicPhonons is Phonons and PublicVibrations is Vibrations
+
+
+def test_projected_dos_shares_panels_and_checks_selections(basis_phonons, monkeypatch):
+    from turbomace import _phonon_mesh
+
+    _, _, result, _ = basis_phonons
+    meshes = []
+    band = result._analysis.band_structure
+
+    def record(qpoints, **kw):
+        meshes.append(len(qpoints))
+        return band(qpoints, **kw)
+
+    monkeypatch.setattr(result._analysis, "band_structure", record)
+    monkeypatch.setattr(_phonon_mesh, "_WORK_BYTES", 96 * 6**2 * 3)
+    a, b, both = result.get_projected_dos([[0], [-1], [0, 1]], kpts=(2, 2, 2), method="ase")
+    assert meshes == [3, 3, 2]
+    np.testing.assert_allclose(a.get_weights() + b.get_weights(), both.get_weights(), atol=1.e-14)
+    for bad in ([], [[-1, 1]], [[2]], [[0.1]], [[True]], [[[1]]]):
+        with pytest.raises(ValueError):
+            result.get_projected_dos(bad, kpts=(1, 1, 1))

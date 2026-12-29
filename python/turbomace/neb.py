@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import copy
 from collections import deque
+from dataclasses import asdict, dataclass
 from numbers import Real
+from os import PathLike
 from threading import RLock
 from weakref import ref
 
@@ -14,13 +16,14 @@ from ase.calculators.calculator import all_changes
 from ase.calculators.singlepoint import SinglePointCalculator
 from ase.constraints import FixAtoms
 from ase.geometry import find_mic
-from ase.mep import DyNEB as _ASEDyNEB
 from ase.mep import NEB as ASENEB
+from ase.mep import DyNEB as _ASEDyNEB
 from ase.optimize.optimize import Optimizer as _Optimizer
 from ase.optimize.precon import PreconImages
 
 from ._graph_version import next_graph_version
 from ._threads import omp_threads
+from ._validation import count, number
 from .ase import TurboMACECalculator
 from .embedding import features_from_atoms
 from .model import resolve_potential
@@ -90,6 +93,7 @@ class _Images:
         self.batch_size = batch_size
         self.skin = skin
         self.lists = {}
+        self.calls = self.evaluations = 0
         self.lock = RLock()
 
     def evaluate(self, requester):
@@ -127,6 +131,8 @@ class _Images:
                                                  forces=True, stress=False, node_energy=False, single=False)
             else:
                 data = self.model.compute(group, forces=True, stress=False)
+            self.calls += 1
+            self.evaluations += len(group)
             offset = 0
             for i, image in enumerate(group):
                 energy = float(data["energy"][i])
@@ -167,7 +173,7 @@ class _ImageCalculator(TurboMACECalculator):
             self._images.evaluate(self)
 
 
-def _batch_size(images, model):
+def _batch_size(images, model, samples=1):
     # Packing amortises thread start-up on CPU and launches on accelerators.
     # On a single CPU thread, keep larger image workspaces local to the cache.
     if model.device == "cpu" and max(map(len, images)) >= 24:
@@ -175,7 +181,7 @@ def _batch_size(images, model):
 
         if (model.num_threads or _core.num_threads()) == 1:
             return 1
-    return len(images)
+    return len(images) * samples
 
 
 def attach_calculators(images, model, *, batch_size=None, skin=0., **load_options):
@@ -351,7 +357,7 @@ class NEB(ASENEB):
                     segments[i] = trial
                     continue
             # Keep ASE's convention for half-cell ties and uncertain shifts.
-            segments[i] = find_mic(d, cell, pbc)[0]
+            segments[i] = find_mic(d, np.where(pbc[:, None], cell, 0.), pbc)[0]
         return segments
 
     def _segments(self, cell, pbc):
@@ -637,8 +643,13 @@ class Anderson(_Optimizer):
 
     def step(self):
         """Take one capped step. Record actual displacements after constraints."""
+        self._advance(self.atoms.get_forces())
+
+    def _advance(self, force):
+        # The adaptive driver has just evaluated this residual for its force
+        # test. Reuse the projection as well as the physical image results.
         band = self.atoms
-        f = np.asarray(band.get_forces(), dtype=float).flatten()
+        f = np.asarray(force, dtype=float).flatten()
         if self.spring_step:
             f = _spring_force(band, f, self.spring_step / self.scale)
         x = band.get_positions().flatten()
@@ -679,3 +690,405 @@ class Anderson(_Optimizer):
             d *= self.maxstep / longest
         band.set_positions((x + d).reshape(-1, 3))
         self._previous = x, f, ff, peak
+
+
+@dataclass(frozen=True)
+class BandStage:
+    """One adaptive solve. Indices refer to the band at this stage.
+
+    ``first`` and ``last`` are inclusive moving indices. ``fmax`` is the
+    largest coupled force norm in eV/Angstrom in that window at exit.
+    Only the final stage tests the whole band with its final spring constants.
+    ``springs`` records every segment's stiffness, for restarting between stages.
+    """
+
+    size: int
+    first: int
+    last: int
+    steps: int
+    fmax: float
+    final: bool
+    springs: tuple[float, ...]
+
+
+@dataclass
+class AutoNEBResult:
+    """Adaptive path with physical energies in eV and single-point ASE snapshots.
+
+    ``peak`` is the highest internal image index. ``converged`` tests the
+    final full-band residual. ``evaluations`` counts structures submitted to
+    the model, ``calls`` counts batches including the endpoints.
+    """
+
+    images: list
+    energies: np.ndarray
+    peak: int
+    converged: bool
+    stages: tuple[BandStage, ...]
+    evaluations: int
+    calls: int
+
+    @property
+    def barrier(self):
+        """Energy of the highest internal image above the first endpoint in eV."""
+        return float(self.energies[self.peak] - self.energies[0])
+
+    @property
+    def reverse_barrier(self):
+        """Energy of the highest internal image above the last endpoint in eV."""
+        return float(self.energies[self.peak] - self.energies[-1])
+
+
+def _check_path(images, model):
+    from ase.io.jsonio import encode
+
+    first = images[0]
+    if any(not isinstance(a, Atoms) or not len(a) for a in images):
+        raise ValueError("each path image must be a nonempty ase.Atoms")
+    # Compare the same effective physical inputs as the calculator, including
+    # model-dependent metadata. Coordinates alone may vary along a band.
+    calc = TurboMACECalculator(model)
+    calc._snapshot(first)
+    calc._remember_inputs(features_from_atoms(model.program, [first]))
+    constraints = encode([c.todict() for c in first.constraints])
+    for a in images:
+        if (not np.array_equal(a.numbers, first.numbers) or not np.array_equal(a.pbc, first.pbc)
+                or not np.array_equal(a.cell.array, first.cell.array) or not np.isfinite(a.positions).all()):
+            raise ValueError("AutoNEB needs finite positions, common species order, cell and periodicity")
+        if encode([c.todict() for c in a.constraints]) != constraints:
+            raise ValueError("AutoNEB needs the same constraints at every image")
+        trial = a.copy()
+        trial.positions[:] = first.positions
+        if calc.check_state(trial):
+            raise ValueError("all non-geometric model inputs must agree along an adaptive path")
+        trial.set_positions(a.positions.copy())
+        if not np.allclose(trial.positions, a.positions, atol=1.e-10, rtol=0.):
+            raise ValueError("images disagree on constrained positions")
+
+
+def _lengths(images, window=None):
+    lengths = np.diff([a.positions for a in images], axis=0)
+    first = images[0]
+    if first.pbc.any():
+        # Only individual displacements outside the certified short
+        # interval can require an image change. Exclude any vacuum vector
+        # when wrapping a slab or wire, however it happens to be tilted.
+        radius, _ = _image_window(first.cell.array, first.pbc) if window is None else window
+        flat = lengths.reshape(-1, 3)
+        long = np.einsum("ij,ij->i", flat, flat) >= radius**2
+        if long.any():
+            cell = first.cell.uncomplete(first.pbc)
+            flat[long] = find_mic(flat[long], cell, first.pbc)[0]
+    return np.linalg.norm(lengths.reshape(len(images) - 1, -1), axis=1)
+
+
+def _gap(lengths, energies, space_energy_ratio):
+    """Select a segment using geometric extent and a barrier-weighted energy change."""
+    longest = int(lengths.argmax())
+    if not lengths[longest] > 0:
+        raise ValueError("cannot subdivide a path of zero length")
+    span = np.ptp(energies)
+    if span > 0:
+        height = (energies - energies.min()) / span
+        weight = abs(np.diff(height ** 2)) / 2
+        weight[lengths == 0] = 0
+        steepest = int(weight.argmax())
+        if lengths[longest] / lengths.sum() < space_energy_ratio * weight[steepest]:
+            return steepest
+    return longest
+
+
+def _copy_image(image):
+    out = image.copy()
+    out.info = copy.deepcopy(image.info)
+    return out
+
+
+def _snapshots(images):
+    snapshots = []
+    for a in images:
+        b = _copy_image(a)
+        b.calc = SinglePointCalculator(b, energy=a.get_potential_energy(apply_constraint=False),
+                                       forces=a.get_forces(apply_constraint=False))
+        snapshots.append(b)
+    return snapshots
+
+
+class AutoNEB:
+    """Grow a fixed-cell path, relaxing local windows before a full-band solve.
+
+    Inspired by Kolsbjerg, Groves and Hammer, JCP 145, 094107 (2016).
+    The driver keeps the path in memory and shares unprojected forces across
+    insertions. It uses a fresh optimiser for each window. The last solve always
+    includes every internal image and uses uniform springs.
+
+    Parameters
+    ----------
+    model : TurboMACE, program or path-like
+        Model used throughout the path.
+    n_max : int
+        Target image count, including both endpoints. At least three.
+    n_simul : int
+        Maximum moving images in an insertion window. The final solve uses
+        the entire band. Use ``batch_size`` to bound inference memory.
+    k : float
+        Positive final spring stiffness in eV/Angstrom².
+    climb : bool
+        Enable climbing for the final solve.
+    space_energy_ratio : float
+        Insert on the steepest energy-weighted interval when its normalised
+        score times this value exceeds the largest normalised gap in space.
+        Zero always splits the longest interval.
+    interpolate : {"linear", "idpp"}
+        Interpolation between existing images.
+    mic : bool
+        Use minimum-image interpolation (default true). Band springs
+        always use minimum images in periodic directions. Linear
+        interpolation keeps the supplied displacement on ties.
+    optimizer : type
+        Optimiser class, by default :class:`Anderson`. Accepts ASE FIRE.
+    optimizer_kwargs : dict or None
+        Extra constructor arguments for each fresh optimiser.
+    batch_size, skin : optional
+        As for :class:`NEB`. A positive neighbour skin requires a CPU model.
+    **load_options
+        Model loading options as in :func:`attach_calculators`.
+    """
+
+    def __init__(self, model, *, n_max=9, n_simul=3, k=0.1, climb=True, space_energy_ratio=0.5,
+                 interpolate="linear", mic=True, optimizer=Anderson, optimizer_kwargs=None,
+                 batch_size=None, skin=0., **load_options):
+        self.n_max = count("n_max", n_max)
+        self.n_simul = count("n_simul", n_simul)
+        if self.n_max < 3:
+            raise ValueError("n_max must include at least one internal image")
+        self.k = number("k", k)
+        self.ratio = number("space_energy_ratio", space_energy_ratio, positive=False, minimum=0)
+        if interpolate not in ("linear", "idpp"):
+            raise ValueError("interpolate must be 'linear' or 'idpp'")
+        if not all(isinstance(flag, (bool, np.bool_)) for flag in (mic, climb)):
+            raise TypeError("mic and climb must be booleans")
+        self.interpolate, self.mic, self.climb = interpolate, mic, climb
+        self.optimizer = optimizer
+        self.kwargs = dict(optimizer_kwargs or {})
+        self.kwargs.setdefault("logfile", None)
+        self.batch_size = None if batch_size is None else count("batch_size", batch_size)
+        self.skin = number("skin", skin, positive=False, minimum=0)
+        self.model = resolve_potential(model, "AutoNEB", **load_options)
+
+    def _insert(self, start, end, n, window=None):
+        points = [_copy_image(start) for _ in range(n)]
+        if self.interpolate == "linear":
+            delta = end.positions - start.positions
+            if self.mic and start.pbc.any():
+                cell = start.cell.uncomplete(start.pbc)
+                radius, _ = _image_window(cell.array, start.pbc) if window is None else window
+                direct = np.linalg.norm(delta, axis=1)
+                long = direct >= radius
+                # A jump by half a cell admits two equally short paths. Keep
+                # the supplied direction when the difference is just roundoff.
+                if long.any():
+                    nearest, lengths = find_mic(delta[long], cell, start.pbc)
+                    tol = 64 * np.finfo(float).eps * np.maximum(direct[long], np.linalg.norm(cell))
+                    shorter = lengths + tol < direct[long]
+                    delta[np.flatnonzero(long)[shorter]] = nearest[shorter]
+            for i, point in enumerate(points, start=1):
+                point.set_positions(start.positions + (i / (n + 1)) * delta)
+            return points
+        # Interpolation may install temporary calculators. Keep it isolated
+        # from all physical results on the two anchors.
+        images = [_copy_image(start), *points, _copy_image(end)]
+        if self.mic and not start.pbc.all():
+            for a in images:
+                a.cell = start.cell.uncomplete(start.pbc)
+        segment = ASENEB(images, method="improvedtangent")
+        segment.interpolate(method=self.interpolate, mic=self.mic, apply_constraint=True)
+        for a in points:
+            a.cell = start.cell
+        return points
+
+    def _window(self, images, springs, final):
+        previous = [a.calc for a in images]
+        band = NEB(images, self.model, k=springs, climb=self.climb and final,
+                   batch_size=self.batch_size, skin=self.skin)
+        for a, old in zip(images, previous):
+            # Only internally owned calculators can provide reusable raw
+            # outputs. Projection, springs and climbing role are never copied.
+            if (isinstance(old, _ImageCalculator) and old.model is self.model
+                    and _BAND_PROPERTIES.issubset(old.results) and not old.check_state(a)):
+                a.calc.store(a, old.results["energy"], old.results["forces"])
+        return band
+
+    def _solve(self, band, target, steps):
+        with self.optimizer(band, **self.kwargs) as solver:
+            if type(solver) is Anderson and self.kwargs["logfile"] is None and not self.kwargs.get("trajectory"):
+                for i in range(steps + 1):
+                    f = band.get_forces()
+                    residual = float(np.linalg.norm(f, axis=1).max())
+                    if residual < target or i == steps:
+                        return i, residual
+                    solver._advance(f)
+            solver.run(fmax=target, steps=steps)
+            return solver.nsteps, float(np.linalg.norm(band.get_forces(), axis=1).max())
+
+    def _checkpoint_settings(self):
+        settings = {name: getattr(self, name) for name in ("n_max", "n_simul", "k", "climb", "ratio",
+                                                           "interpolate", "mic", "batch_size", "skin")}
+        settings["search"] = "AutoNEB"
+        settings["optimizer"] = f"{self.optimizer.__module__}.{self.optimizer.__qualname__}"
+        settings["options"] = {k: v for k, v in self.kwargs.items() if k not in ("logfile", "trajectory")}
+        return settings
+
+    def _restart_springs(self, resume, size):
+        if (not isinstance(resume, BandStage) or resume.size != size
+                or not min(self.n_max, self.n_simul + 2) <= size <= self.n_max
+                or len(resume.springs) != size - 1 or resume.final != (size == self.n_max)):
+            raise ValueError("resume needs a matching BandStage and path")
+        return [number("restart spring", k) for k in resume.springs]
+
+    def save_checkpoint(self, path, stage, images):
+        """Atomically save a completed stage and its ordered images.
+
+        Parameters
+        ----------
+        path : path-like
+            Destination in an existing directory, in gzip-compressed ASE JSON.
+        stage, images
+            A matching pair from the callback to :meth:`run`. Use the same
+            model and settings throughout, including on restart.
+        """
+        from ._search_checkpoint import snapshot, write
+
+        self._restart_springs(stage, len(images))
+        _check_path(images, self.model)
+        state = {"stage": asdict(stage), "images": [snapshot(a) for a in images]}
+        write(path, self.model, self._checkpoint_settings(), state)
+
+    def load_checkpoint(self, path):
+        """Load a trusted checkpoint as ``(stage, images)`` for ``run(images, resume=stage)``.
+
+        Checks the model and driver settings. Use this method to inspect
+        or modify images before a fresh evaluation. To reuse saved forces
+        pass the path directly to ``run(resume=path)``.
+        """
+        from ._search_checkpoint import read, restore
+
+        state = read(path, self.model, self._checkpoint_settings())
+        record = state["stage"]
+        stage = BandStage(**{**record, "springs": tuple(record["springs"])})
+        images = [restore(record) for record in state["images"]]
+        self._restart_springs(stage, len(images))
+        _check_path(images, self.model)
+        return stage, images
+
+    def run(self, images=None, *, fmax=0.05, steps=200, insertion_fmax=None, callback=None, resume=None):
+        """Run or resume from an ordered sequence of images, including both endpoints.
+
+        Parameters
+        ----------
+        images : sequence of ase.Atoms, optional
+            Two to ``n_max`` images with common cell, periodicity, atom ordering,
+            constraints and model inputs. The caller's calculators and coordinates
+            are left untouched. Omit when resuming directly from a file.
+        fmax : float
+            Final maximum per-atom band force in eV/Angstrom.
+        steps : int
+            Step limit per stage. Zero evaluates and inserts without relaxing.
+        insertion_fmax : float or None
+            Window tolerance in eV/Angstrom. Defaults to twice ``fmax``.
+        callback : callable or None
+            Called with the stage and independent single-point snapshots of
+            the full path after each solve. Save these to resume an interrupted run.
+        resume : BandStage, path-like or None
+            With the corresponding images, restore the intermediate spring
+            constants and proceed directly to the next insertion. Keep the
+            model and search settings fixed. A final stage restarts the
+            full-band solve with a fresh history. Supplying a path to a
+            trusted checkpoint from :meth:`save_checkpoint` restores the
+            physical energies and forces too. Explicitly supplied images
+            always start with fresh model evaluations.
+
+        Returns
+        -------
+        AutoNEBResult
+            Final path, barriers, convergence flag and per-stage diagnostics.
+        """
+        from_file = isinstance(resume, (str, PathLike))
+        if from_file:
+            if images is not None:
+                raise ValueError("omit images when resuming directly from a checkpoint")
+            resume, images = self.load_checkpoint(resume)
+        elif images is None:
+            raise ValueError("provide images or a checkpoint path")
+        images = list(images)
+        if not 2 <= len(images) <= self.n_max:
+            raise ValueError("provide between two and n_max images")
+        target = number("fmax", fmax)
+        coarse = 2 * target if insertion_fmax is None else number("insertion_fmax", insertion_fmax)
+        steps = number("steps", steps, integer=True, positive=False, minimum=0)
+        if not from_file:
+            _check_path(images, self.model)
+        path = [_copy_image(a) for a in images]
+        window = _image_window(path[0].cell.array, path[0].pbc)
+        initial = min(self.n_max, self.n_simul + 2)
+        if resume is not None:
+            springs = self._restart_springs(resume, len(path))
+            if from_file:
+                # Only snapshots read and validated here may seed the
+                # cache. A caller's calculators can belong to another model.
+                attach_calculators(path, self.model, batch_size=self.batch_size, skin=self.skin)
+                for a, saved in zip(path, images, strict=True):
+                    a.calc.store(a, saved.get_potential_energy(apply_constraint=False),
+                                 saved.get_forces(apply_constraint=False))
+        else:
+            springs = [self.k] * (max(initial, len(path)) - 1)
+        if len(path) == 2:
+            path[1:1] = self._insert(path[0], path[1], initial - 2, window)
+        while len(path) < initial:
+            j = int(_lengths(path, window).argmax())
+            path[j + 1:j + 1] = self._insert(path[j], path[j + 1], 1, window)
+        if not _lengths(path, window).max() > 0:
+            raise ValueError("path must have nonzero length")
+        stages = []
+        calls = evaluations = 0
+
+        def solve(first, last, final=False):
+            nonlocal calls, evaluations
+            ks = self.k if final else springs[first - 1:last + 1]
+            band = self._window(path[first - 1:last + 2], ks, final)
+            n, force = self._solve(band, target if final else coarse, steps)
+            if not np.isfinite(force) or not np.isfinite(band.energies).all():
+                raise FloatingPointError("non-finite adaptive band energy or force")
+            group = band.images[0].calc._images
+            calls += group.calls
+            evaluations += group.evaluations
+            constants = (self.k,) * (len(path) - 1) if final else tuple(springs)
+            stages.append(BandStage(len(path), first, last, n, force, final, constants))
+            if callback is not None:
+                callback(stages[-1], _snapshots(path))
+            return band
+
+        if len(path) < self.n_max:
+            if len(path) == initial and resume is None:
+                solve(1, len(path) - 2)
+            elif not from_file:
+                # A restart or a supplied path that already spans several windows.
+                attach_calculators(path, self.model, batch_size=self.batch_size, skin=self.skin)
+                group = path[0].calc._images
+                group.evaluate(None)
+                calls, evaluations = group.calls, group.evaluations
+            while len(path) < self.n_max:
+                energy = np.array([a.get_potential_energy() for a in path])
+                if not np.isfinite(energy).all():
+                    raise FloatingPointError("non-finite adaptive image energy")
+                j = _gap(_lengths(path, window), energy, self.ratio)
+                path[j + 1:j + 1] = self._insert(path[j], path[j + 1], 1, window)
+                # The old tension is k*d. Each half segment now has stiffness
+                # 2*k to preserve that tension on a straight interval.
+                springs[j:j + 1] = [2 * springs[j]] * 2
+                if len(path) < self.n_max:
+                    first = max(1, min(j + 1 - self.n_simul // 2, len(path) - 1 - self.n_simul))
+                    solve(first, first + self.n_simul - 1)
+        final = solve(1, len(path) - 2, final=True)
+        return AutoNEBResult(_snapshots(path), final.energies.copy(), int(final.imax),
+                             stages[-1].fmax < target, tuple(stages), evaluations, calls)

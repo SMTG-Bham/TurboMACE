@@ -56,6 +56,106 @@ Check convergence with respect to the supercell, number of images, starting path
 and force tolerance before using a migration barrier. A saddle can connect a
 different pair of minima. Relax downhill from both sides to check connectivity.
 
+## Grow a path with AutoNEB
+
+When several initial images would be guesses, supply just the endpoints or
+a few intermediate images in path order. `AutoNEB` grows the path in memory.
+With the relaxed `start` and `end` above, try
+
+```python
+from turbomace.neb import AutoNEB
+
+driver = AutoNEB(model, n_max=9, n_simul=3, climb=True)
+result = driver.run([start, end], fmax=0.005, steps=250)
+if not result.converged:
+    raise RuntimeError("The final band did not reach the force target")
+print(result.barrier, result.reverse_barrier, result.peak)
+print(result.stages[-1].fmax, result.calls, result.evaluations)
+```
+
+The atom order, cell, periodicity, constraints and model inputs must agree.
+The input calculators are ignored. The driver starts with up to three
+moving images by default, then inserts one image at a time. Linear
+interpolation uses minimum images by default and preserves the supplied
+direction on half-cell ties. Use `mic=False` for a deliberately longer
+initial displacement. For a slab or wire only the periodic lattice
+vectors enter the minimum-image search. Length and insertion checks
+share a short-distance bound, so nearby atoms need no search. Inspect the path for the
+intended periodic hop and for coincident atoms. Try `interpolate="idpp"` for
+difficult initial paths.
+
+The driver compares the longest gap as a fraction of the path length with
+an energy score. Scale the sampled energies to [0, 1] from minimum to
+maximum. The score is half the absolute change of the squared scaled energy
+across a segment. When the highest score times `space_energy_ratio`
+(default 0.5) exceeds the length fraction, the corresponding steep segment
+is chosen. Otherwise the longest segment is split. With zero energy range
+or `space_energy_ratio=0`, only length matters. On a straight segment,
+doubling the stiffness of the two half springs preserves their tension.
+
+Each local solve has its own optimiser and step limit. The initial tolerance
+is twice the final target unless you set `insertion_fmax`. The default
+optimiser is Anderson. You can supply `optimizer=FIRE` or tune the default
+with `optimizer_kwargs={"spring_step": 0.5}`. Only raw physical forces and
+energies of unchanged structures carry over between windows. After the last
+insertion, every internal image moves in a single solve with uniform springs
+and the requested climbing rule. The final residual is the maximum per-atom
+force norm across this whole band. Use `batch_size` to bound inference
+memory even for this last solve. Review the intermediate stage records
+and check that a displaced saddle relaxes to the intended endpoints.
+
+### Continue after a completed window
+
+The optional callback receives a `BandStage` and independent ASE snapshots
+with unprojected forces. For example, keep the most recent window in memory.
+
+```python
+latest = {}
+
+
+def checkpoint(stage, images):
+    latest.update(stage=stage, images=images)
+
+
+driver.run([start, end], fmax=0.005, steps=250, callback=checkpoint)
+continued = driver.run(latest["images"], resume=latest["stage"],
+                       fmax=0.005, steps=250)
+```
+
+To continue in another process, write the matching stage and snapshots
+together. Checkpointing is optional. This example keeps the last completed
+window before climbing.
+
+```python
+def save_window(stage, images):
+    if not stage.final:
+        driver.save_checkpoint("window.json.gz", stage, images)
+
+driver.run([start, end], fmax=0.005, steps=250, callback=save_window)
+# Recreate the model and driver with the same settings before loading.
+continued = driver.run(resume="window.json.gz", fmax=0.005, steps=250)
+```
+
+The driver checks the model, search settings and image count. It saves
+the spring constants and requires each structure, including its model
+inputs, to survive a round trip through ASE JSON. A completed write
+atomically replaces the old file. Only load trusted files. Keep the
+same run-time tolerances on restart. Passing the path directly restores
+raw energies and forces. A new insertion needs only the new image and
+any that move. `stage, images = driver.load_checkpoint(path)`
+lets you inspect the band before calling `driver.run(images, resume=stage)`.
+Supplying images explicitly recomputes their physical results together.
+Regrouping images can change the last few digits of energies and forces.
+A final-stage checkpoint starts a fresh full-band solve. Counts in the
+returned result cover the current run.
+
+The insertion rule follows the geometric and energy criteria of
+[Kolsbjerg, Groves and Hammer (2016)](https://doi.org/10.1063/1.4961868).
+The window schedule and final uniform solve can give a different path
+from ASE AutoNEB. To keep ASE's file-based schedule, pass a callback
+that calls `attach_calculators(images, model)`, select `parallel=False`
+and use `optimizer=Anderson`.
+
 ## Choose an optimiser
 
 Batching saves model calls without changing the requested optimiser. To cut

@@ -220,6 +220,12 @@ the shared OPES state to verify its digest at every checkpoint.
 
 ## Repeated calls through ASE
 
+The [CPU workflow comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/ase-workflows-2026-12-28.md)
+times whole scans, relaxed surface grids, adaptive bands, saddle searches
+and independent walkers. It also measures post-processing of existing
+phonons separately from generating their force constants. Check both
+one- and four-thread results for the intended batch size.
+
 For the [moving-frame comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-portable-929.md)
 time the ASE calculator and native resident graph separately. The ASE
 calculator checks the host coordinates and can reuse pinned input and

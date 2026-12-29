@@ -23,6 +23,23 @@ A path accepts the loading options in [Options and environment variables](../ref
 For a [nudged elastic band](neb.md), `turbomace.neb.attach_calculators` batches changed images on a shared model.
 Use `turbomace.neb.NEB` or `DyNEB` to also share the calculation of tangents and springs.
 
+### Scan energies without derivatives
+
+For energy-only scans, set `energy_only=True` to avoid the backward pass.
+The flag also covers force-consistent energy and atomic energies.
+
+```python
+from ase.eos import calculate_eos
+
+atoms.calc = TurboMACECalculator("model.tmace", energy_only=True)
+scan = calculate_eos(atoms, npoints=11, eps=0.04)
+volume, energy, bulk_modulus = scan.fit()
+```
+
+ASE continues to apply constraints. Calling `get_forces()` or `get_stress()`
+after the energy now costs a second evaluation. Leave the flag off for
+optimisation or dynamics when both quantities are needed at the same step.
+
 ## Tune a CUDA calculator
 
 For a long run, calibrate once on a representative structure with the GPU idle.

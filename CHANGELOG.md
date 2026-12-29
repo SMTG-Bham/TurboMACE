@@ -2,6 +2,109 @@
 
 ## Unreleased
 
+- [Relaxed-ion scans](docs/guide/scans.md#relax-internal-coordinates)
+  batch fixed-cell relaxations before fitting volumes or differentiating
+  stress. The equilibrated volume series can feed a phonon calculation.
+  [Surface grids](docs/guide/scans.md#relax-the-height-at-each-site)
+  can relax heights while holding the in-plane sampling points fixed.
+
+- [Adaptive bands](docs/guide/neb.md#grow-a-path-with-autoneb) share a
+  minimum-image distance bound across insertions. Tilting a nonperiodic
+  cell vector no longer affects slab or wire interpolation. Resume from
+  a trusted file with `run(resume=path)` to reuse the saved physical forces
+  and energies.
+
+- [Minima hopping](docs/guide/hopping.md#minima-hopping) computes pair
+  distances in tiles for periodic structures. Only periodic lattice
+  vectors affect the comparison between minima.
+
+- [Adsorption and fault grids](docs/guide/scans.md#surface-energies-and-translations)
+  can share energies across verified surface symmetries and shorter
+  translation periods with `symmetry=True`.
+
+- [Harmonic transition-state rates](docs/guide/thermochemistry.md#from-a-saddle-to-a-hopping-rate)
+  use one minimum and one saddle spectrum. They report classical and
+  quantised-oscillator estimates in log space and check the unstable mode count.
+
+- [AutoNEB checkpoints](docs/guide/neb.md#continue-after-a-completed-window)
+  save a band's ordered images, constraints and spring constants together.
+  Restarts validate the model and settings before continuing.
+
+- [Hopping checkpoints](docs/guide/hopping.md#continue-in-a-new-process)
+  persist each walker's random stream position, minima and last quench
+  forces, checking model and driver settings before reuse.
+
+- [Elastic constants](docs/guide/scans.md#stress-response) can use
+  `symmetry=True` to identify equivalent signed strains. Cubic cells
+  aligned with the Cartesian axes can use three stress evaluations.
+
+- [Trajectory evaluation](docs/guide/scans.md#re-evaluate-a-trajectory)
+  can stream a batch at a time with `iter_frame_batches` to bound memory
+  for both input structures and predicted forces.
+
+- [Volume, elasticity and surface scans](docs/guide/scans.md) recognise
+  exact periodic repeats on local FP64 CPU models, evaluate the basis
+  and return results for the original cell. Rigid grids verify that the
+  moving selection repeats with the basis.
+
+- [Quasiharmonic volume fits](docs/guide/thermochemistry.md#thermal-expansion-from-a-volume-series)
+  share a single volume fit across a temperature and pressure grid and
+  return thermal expansion and both heat capacities. Static and thermal
+  pressure sweeps minimise with the exact PV term.
+
+- [Projected phonon DOS](docs/guide/vibrations.md#project-the-density-of-states)
+  shares each eigensolve across atom groups and opposite wave vectors,
+  including on ASE 3.23. Total and projected densities use the regular
+  mesh method by default. Use `method="ase"` for ASE's eigenvectors.
+
+- [Phonon meshes](docs/guide/thermochemistry.md#crystal-thermodynamics)
+  share spectra between opposite wave vectors. Shifted FFTs accumulate
+  repeated sites in batches. Direct sums reuse phase factors on each
+  axis and evaluate matrix products in bounded panels.
+
+- [Crystal thermochemistry](docs/guide/thermochemistry.md#crystal-thermodynamics)
+  integrates raw phonon modes, weighted q-point meshes or a sampled DOS.
+  It reports extensive results per input cell or per formula unit.
+
+- [Ideal-gas thermochemistry](docs/guide/thermochemistry.md#an-isolated-molecule)
+  projects free molecular motion from the Hessian and computes Gibbs
+  energies on temperature and pressure grids.
+
+- [Harmonic thermochemistry](docs/guide/thermochemistry.md) computes
+  zero-point, internal and Helmholtz energies, entropy and heat capacity
+  from one spectrum over a grid of temperatures, including 0 K.
+  Dense sweeps reuse storage for oscillator terms and evaluate repeated
+  temperatures once.
+
+- [Minima hopping](docs/guide/hopping.md#minima-hopping) groups NVE escapes
+  and quenches. It tracks distinct minima and adjusts the launch temperature
+  and energy window for each walker. CPU TurboMACE reuses the last quench
+  force and ends each escape at the first confirming sample.
+
+- [Basin hopping](docs/guide/hopping.md) batches local relaxations across
+  independent walkers. Keep each best structure and resume individual walks
+  with their own random streams and optional adaptive displacements.
+
+- [Minimum-mode following](docs/guide/dimer.md#search-a-larger-subspace)
+  explores a short Krylov basis with optional seeded recovery from a
+  positive mode perpendicular to an instability.
+
+- [Dimer searches](docs/guide/dimer.md) start from one minimum, batch
+  independent probes and measure the final negative mode with both ends.
+  Both saddle solvers can restart from disk with their translation history
+  and skip completed searches.
+
+- [AutoNEB](docs/guide/neb.md#grow-a-path-with-autoneb) grows a path in memory,
+  reuses unchanged image results and tests convergence on the final full band.
+  A callback can save the path and spring constants between windows.
+
+- [Static scans](docs/guide/scans.md) evaluate trajectories, fit equations
+  of state, measure elastic tensors and scan surface energies, adsorption
+  sites and stacking faults in bounded batches.
+
+- `TurboMACECalculator(model, energy_only=True)` skips derivatives in ASE
+  energy scans. Forces and stress remain available on request.
+
 - Preconditioned relaxation on accelerators solves small batches with a
   sparse LU on the CPU: up to 2,048 atoms, with no structure above 1,024.
   On a B200, copper cells relaxed 1.4 to 5.3 times faster. Larger batches

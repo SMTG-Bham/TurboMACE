@@ -34,8 +34,6 @@ class PhononResult:
     error: str | None = None
     coloring_error: float | None = None
     _analysis: object = field(default=None, repr=False)
-    _dos_scales: dict = field(default_factory=dict, repr=False)
-    _projected_dos_supported: bool | None = field(default=None, repr=False)
     _nac_cache: tuple | None = field(default=None, init=False, repr=False, compare=False)
 
     def _require_analysis(self):
@@ -93,49 +91,100 @@ class PhononResult:
         non-analytic correction of :meth:`band_structure`)."""
         return self._nac(becs, dielectric).get_band_structure(path, modes=modes, verbose=verbose)
 
-    def get_dos(self, kpts=(10, 10, 10), indices=None, verbose=False, *, becs=None, dielectric=None):
+    def get_dos(self, kpts=(10, 10, 10), indices=None, verbose=False, *, becs=None, dielectric=None, method="auto"):
         """Return ASE RawDOSData in eV, optionally projected onto selected atoms.
 
-        ``becs`` and ``dielectric`` add the non-analytic correction of :meth:`band_structure` (the Gamma point of an
-        odd mesh keeps its analytic modes).
-
-        Projection requires an ASE implementation that honors ``indices``; older
-        releases accepting but ignoring it raise NotImplementedError here.
+        For the total DOS use :meth:`mesh_energies`. Projected weights use
+        the Cartesian mode amplitudes on the selected atoms. Use
+        :meth:`get_projected_dos` to share the eigenvectors among several
+        selections. The total weight is 3N for N atoms in the input cell.
+        With a polar correction the Gamma point of an odd mesh keeps
+        its analytic modes. The method choices match :meth:`mesh_energies`.
+        Verbose output uses the full band calculation. For degenerate
+        modes compare the whole subspace or set ``method="ase"`` to use
+        the ASE choice of eigenvectors.
         """
-        import inspect
         from ase.spectrum.dosdata import RawDOSData
 
-        analysis = self._nac(becs, dielectric)
-        options = dict(kpts=kpts, indices=indices)
-        # ASE 3.23 has the same DOS data API but no verbosity keyword.
-        if "verbose" in inspect.signature(analysis.get_dos).parameters:
-            options["verbose"] = verbose
         if indices is not None:
-            if self._projected_dos_supported is None:
-                # A public behavioral check avoids coupling this adapter to ASE
-                # release numbers: an empty projection must carry zero weight.
-                probe = analysis.get_dos(**dict(options, kpts=(1, 1, 1), indices=[]))
-                self._projected_dos_supported = bool(np.all(probe.get_weights() == 0))
-            if not self._projected_dos_supported:
-                raise NotImplementedError("this ASE version does not implement projected DOS; "
-                                          "omit indices for total DOS or upgrade ASE")
-        raw = analysis.get_dos(**options)
-        mesh = tuple(kpts)
-        if indices is None or mesh not in self._dos_scales:
-            # Older ASE releases sum q-point weights rather than averaging them.
-            # Derive the global scale from the TOTAL spectrum: independently
-            # normalizing projected weights would change their physical meaning.
-            total = raw if indices is None else analysis.get_dos(**dict(options, indices=None))
-            weight = float(total.get_weights().sum())
-            if not np.isfinite(weight) or weight <= 0:
-                raise RuntimeError("ASE returned an invalid total DOS normalization")
-            self._dos_scales[mesh] = 3 * len(analysis.atoms) / weight
-        return RawDOSData(raw.get_energies(), raw.get_weights() * self._dos_scales[mesh],
-                          info=dict(raw.info))
+            return self.get_projected_dos([indices], kpts=kpts, verbose=verbose, becs=becs,
+                                          dielectric=dielectric, method=method)[0]
+        if verbose:
+            if method not in ("ase", "auto"):
+                raise ValueError("verbose requires mesh method 'auto' or 'ase'")
+            from ase.dft.kpoints import monkhorst_pack
+
+            e = self.band_structure(monkhorst_pack(kpts), verbose=True, becs=becs, dielectric=dielectric)
+        else:
+            e = self.mesh_energies(kpts, becs=becs, dielectric=dielectric, method=method)
+        return RawDOSData(e.ravel(), np.full(e.size, 1. / len(e)))
+
+    def get_projected_dos(self, groups, kpts=(10, 10, 10), verbose=False, *, becs=None, dielectric=None, method="auto"):
+        """Compute several projected densities from a common set of modes.
+
+        Parameters
+        ----------
+        groups : iterable of index lists or boolean masks
+            Each group selects atoms of the input cell. Groups may overlap.
+        kpts, verbose, becs, dielectric, method
+            Mesh and response options of :meth:`get_dos`.
+
+        Returns
+        -------
+        list of ase.spectrum.dosdata.RawDOSData
+            One raw spectrum in eV per group, in the same order. Groups
+            partitioning all atoms give the total when their weights are
+            summed. Individual weights inside a degenerate eigenspace
+            depend on the eigenvectors chosen by the diagonalisation.
+        """
+        from ._phonon_mesh import projected_dos
+
+        return projected_dos(self, groups, kpts, becs, dielectric, verbose, method)
 
     def get_force_constants(self):
         """Return corrected real-space blocks, shape (cells, 3N, 3N), in eV/Angstrom^2."""
         return self._force_constant_blocks().copy()
+
+    def mesh_energies(self, kpts=(10, 10, 10), *, method="auto", becs=None, dielectric=None):
+        """Return signed phonon energies (eV) in Monkhorst-Pack order.
+
+        Parameters
+        ----------
+        kpts : tuple of three int
+            Positive mesh dimensions.
+        method : {"auto", "fft", "direct", "ase"}
+            Auto uses a shifted FFT when the work arrays are small and
+            direct sums in panels for larger meshes. Both share opposite
+            wave vectors. The ASE method uses :meth:`band_structure` on the
+            full mesh. Auto selects it for a non-analytic correction or
+            averaged minimum images.
+        becs, dielectric
+            Optional polar response as for :meth:`band_structure`.
+
+        Returns
+        -------
+        numpy.ndarray
+            Shape (number of q-points, 3 times the atoms per input cell).
+        """
+        from ._phonon_mesh import mesh_energies
+
+        return mesh_energies(self, kpts, method, becs, dielectric)
+
+    def thermochemistry(self, temperature, *, kpts=(10, 10, 10), formula_units=1, imaginary="raise",
+                        zero_cutoff=1.e-7, becs=None, dielectric=None, method="auto"):
+        """Sum the total raw DOS and static cell energy at temperatures in K.
+
+        The mesh, method and optional polar correction have the meaning of
+        :meth:`mesh_energies`. The remaining options and return value follow
+        :func:`turbomace.thermochemistry.crystal_thermo`. No broadening
+        or additional force evaluation is needed.
+        """
+        from .thermochemistry import crystal_thermo
+
+        energies = self.mesh_energies(kpts, method=method, becs=becs, dielectric=dielectric)
+        return crystal_thermo(energies, temperature,
+                              potentialenergy=self.energy, formula_units=formula_units,
+                              imaginary=imaginary, zero_cutoff=zero_cutoff)
 
     def _force_constant_blocks(self):
         analysis = self._require_analysis()
@@ -684,6 +733,22 @@ class CommensuratePhononResult:
     modes: np.ndarray | None = None
     equivalent: np.ndarray | None = field(default=None, repr=False)
     _dynamical: dict = field(default_factory=dict, repr=False)
+
+    def thermochemistry(self, temperature, *, weights=None, potentialenergy=0., formula_units=1,
+                        imaginary="raise", zero_cutoff=1.e-7):
+        """Sum a quadrature mesh of commensurate q-points at temperatures in K.
+
+        Supply relative q-point weights for a reduced mesh. The default
+        gives every requested point equal weight. Use a Brillouin-zone
+        quadrature mesh, as a band path generally samples a different
+        distribution. The default gives the vibrational contribution.
+        Pass the static input cell energy in eV to include it. See
+        :func:`turbomace.thermochemistry.crystal_thermo`.
+        """
+        from .thermochemistry import crystal_thermo
+
+        return crystal_thermo(self.energies, temperature, weights=weights, potentialenergy=potentialenergy,
+                              formula_units=formula_units, imaginary=imaginary, zero_cutoff=zero_cutoff)
 
     def dynamical_matrix(self, index):
         """The mass-weighted dynamical matrix (eV / Angstrom^2 / amu) of requested point ``index`` (computed

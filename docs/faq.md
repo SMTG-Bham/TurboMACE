@@ -1,5 +1,31 @@
 # Troubleshooting
 
+## Which ASE workflows have a TurboMACE driver?
+
+Use a driver when it can share work between structures or reuse results.
+If your application needs a particular ASE algorithm, trajectory format or
+observer, keep that driver and attach the [ASE calculator](guide/interfaces.md).
+The two approaches can use the same model and ASE structures.
+
+| Task | TurboMACE entry point | What it can reuse |
+| --- | --- | --- |
+| Evaluate an existing trajectory | [`iter_frame_batches`](guide/scans.md#re-evaluate-a-trajectory) | Batches or a neighbour list for small displacements |
+| Fit volumes and elastic constants | [`equation_of_state` and `elastic_tensor`](guide/scans.md) | Exact periodic repeats, and equivalent strains on request |
+| Compare surfaces and slip planes | [`surface_energies`, `adsorption_grid` and `stacking_fault_grid`](guide/scans.md#surface-energies-and-translations) | A common reference or equivalent sites on a rigid grid |
+| Relax structures or run trajectories | [`Relaxation`](guide/relax.md) and [`MD`](guide/md.md) | Parallel batches, neighbour lists and device state |
+| Connect two minima | [NEB, DyNEB and `AutoNEB`](guide/neb.md) | Energies and forces of unchanged images |
+| Search for a saddle from one end | [`Dimer` and `MinimumModeFollowing`](guide/dimer.md) | Independent probes in the same batch |
+| Explore low-energy structures | [`BasinHopping` and `MinimaHopping`](guide/hopping.md) | Independent quenches, accepted states and restart data |
+| Find normal modes and phonon spectra | [`Vibrations` and `Phonons`](guide/vibrations.md) | Displacement forces, Fourier phases and eigenvectors |
+| Calculate thermodynamic quantities | [Thermochemistry](guide/thermochemistry.md) | Modes and volume fits across temperatures and pressures |
+
+Check each driver's constraints, units and stopping rules. For example,
+the grids keep the in-plane shift fixed while allowing optional
+[height relaxation](guide/scans.md#relax-the-height-at-each-site).
+The hopping drivers quench at fixed cell. An adaptive band requires a
+final check of all internal images.
+A negative dimer curvature alone does not establish an index-one saddle.
+
 ## Why did autotune return auto?
 
 The usual kernel can already be fastest. Calibration also keeps it when

@@ -130,6 +130,10 @@ def test_band_path_and_dos(spring):
     bs = spring.get_band_structure(path, **_nac(spring))
     np.testing.assert_allclose(bs.energies[0], spring.band_structure(path.kpts, **_nac(spring)), atol=1e-12)
     dos = spring.get_dos(kpts=(3, 3, 3), **_nac(spring))
+    mesh = spring.mesh_energies((3, 3, 3), **_nac(spring))
+    np.testing.assert_allclose(mesh.ravel(), dos.get_energies(), atol=1.e-12)
+    with pytest.raises(ValueError, match="polar"):
+        spring.mesh_energies((3, 3, 3), method="fft", **_nac(spring))
     assert dos.get_weights().sum() == pytest.approx(6.0)
     parts = [spring.get_dos(kpts=(3, 3, 3), indices=[i], **_nac(spring)).get_weights().sum() for i in (0, 1)]
     assert sum(parts) == pytest.approx(6.0) and min(parts) > 0  # projections onto the two atoms add up

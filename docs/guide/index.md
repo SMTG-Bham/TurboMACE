@@ -16,7 +16,10 @@ Choose the calculation you want to run. The examples assume an exported model th
 ## Simulation and analysis
 
 - [Relax structures](relax.md)
+- [Static scans and elastic constants](scans.md)
 - [Find a migration barrier with NEB](neb.md)
+- [Find a saddle from one minimum](dimer.md)
+- [Search for low-energy structures](hopping.md)
 - [Run molecular dynamics](md.md)
 - [Run native enhanced sampling](native-sampling.md)
 - [Use grid metadynamics](hill-grid.md)
@@ -24,6 +27,7 @@ Choose the calculation you want to run. The examples assume an exported model th
 - [Apply constraints](constraints.md)
 - [Add dispersion](dispersion.md)
 - [Calculate vibrations and phonons](vibrations.md)
+- [Thermochemistry from vibrational modes](thermochemistry.md)
 
 ## Nuclear quantum methods
 

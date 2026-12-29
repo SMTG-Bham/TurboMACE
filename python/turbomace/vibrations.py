@@ -43,9 +43,72 @@ class VibrationResult:
         """Return harmonic mode energies in eV, retaining imaginary modes."""
         return self._require_data().get_energies().copy()
 
+    def harmonic_thermo(self, temperature, **options):
+        """Return harmonic properties for the calculated modes at one or more temperatures (K).
+
+        Uses this result's equilibrium energy in eV. For mode policies
+        see :func:`turbomace.thermochemistry.harmonic_thermo`. No rigid
+        translations or rotations are projected from the spectrum.
+        """
+        from .thermochemistry import harmonic_thermo
+
+        return harmonic_thermo(self.get_energies(), temperature, potentialenergy=self.energy, **options)
+
+    def harmonic_tst(self, saddle, temperature, **options):
+        """Rate from this minimum to a saddle with the same active coordinates.
+
+        Both results must use the same model, settings and atom order.
+        The static barrier is computed from their energies. See
+        :func:`turbomace.thermochemistry.harmonic_tst` for the remaining
+        options and the treatment of rigid and imaginary modes.
+        """
+        from ._constrained_vibrations import ConstrainedVibrationsData, free_bases
+        from .thermochemistry import harmonic_tst
+
+        def active(result):
+            data = result._require_data()
+            ix = data.indices if isinstance(data, ConstrainedVibrationsData) else data.get_indices()
+            bases = free_bases(result.atoms)
+            return np.sort(ix), np.asarray([bases[i] @ bases[i].T for i in sorted(ix)])
+
+        if not isinstance(saddle, VibrationResult):
+            raise TypeError("saddle must be a VibrationResult")
+        i, left = active(self)
+        j, right = active(saddle)
+        a, b = self.atoms, saddle.atoms
+        if (not np.array_equal(a.numbers, b.numbers) or not np.array_equal(a.get_masses(), b.get_masses())
+                or not np.array_equal(a.pbc, b.pbc) or not np.array_equal(a.cell.array, b.cell.array)
+                or not np.array_equal(i, j) or not np.allclose(left, right, atol=1.e-12, rtol=0)):
+            raise ValueError("minimum and saddle need matching species, masses, cell and active coordinates")
+        return harmonic_tst(self.get_energies(), saddle.get_energies(), temperature,
+                            barrier=saddle.energy - self.energy, **options)
+
     def get_frequencies(self):
         """Return mode frequencies in cm^-1, retaining imaginary modes."""
         return self._require_data().get_frequencies().copy()
+
+    def get_internal_energies(self):
+        """Return signed internal mode energies (eV) for a free molecule.
+
+        Project rigid translations and rotations from the mass-weighted
+        Hessian. Requires a field-free isolated molecule with every atom
+        displaced. Negative values identify imaginary internal modes.
+        """
+        from .thermochemistry import _internal_energies
+
+        return _internal_energies(self.atoms, self._require_data())
+
+    def ideal_gas_thermo(self, temperature, **options):
+        """Return ideal-gas properties after projecting out rigid motion.
+
+        Uses this result's equilibrium energy in eV. Temperatures are
+        in K and pressures in Pa. Set the molecule's symmetry number and
+        spin as in :func:`turbomace.thermochemistry.ideal_gas_thermo`.
+        """
+        from .thermochemistry import ideal_gas_thermo
+
+        return ideal_gas_thermo(self.atoms, self.get_internal_energies(), temperature,
+                                potentialenergy=self.energy, **options)
 
     def get_modes(self, all_atoms=False):
         """Return Cartesian modes; optionally include zero rows for frozen atoms."""

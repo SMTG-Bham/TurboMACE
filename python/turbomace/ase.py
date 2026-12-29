@@ -8,7 +8,6 @@ from __future__ import annotations
 import copy
 import os
 from functools import partial
-from typing import Optional
 
 import numpy as np
 from ase.calculators.calculator import Calculator, all_changes, equal
@@ -25,6 +24,7 @@ from .neighbors import (ASE_INNER_DELAY, AUTO_SKIN_ATOMS, AUTO_SKIN_SMALL, SkinG
 
 #: The keywords of ASE's ``Calculator.__init__`` the calculator passes on; any other raises ``TypeError``.
 _ASE_KEYWORDS = frozenset(("restart", "ignore_bad_restart_file", "label", "atoms", "directory"))
+_ENERGIES = frozenset(("energy", "free_energy", "energies"))
 
 
 def _refresh_atoms(target, atoms) -> bool:
@@ -153,6 +153,11 @@ class TurboMACECalculator(Calculator):
         ``"native"`` (C++ on the CPU), ``"vesin"``, ``"cuda"`` (NVIDIA) or ``"hip"`` (experimental
         AMD device search with ROCm PyTorch). The default is ``"cuda"`` on NVIDIA and
         ``"native"`` otherwise. See :func:`~turbomace.neighbors.build_graph`.
+    energy_only : bool, optional
+        If true, skip forces and stress on requests for energy, free energy or
+        per-atom energies alone. A later force or stress request evaluates the
+        derivatives and caches them together. The default is false so that a
+        typical MD or optimisation step needs only one model evaluation.
     **kwargs
         Passed to :class:`ase.calculators.calculator.Calculator`: ``restart``,
         ``ignore_bad_restart_file``, ``label``, ``atoms`` and ``directory``. Any other keyword
@@ -164,7 +169,7 @@ class TurboMACECalculator(Calculator):
         The model used for the evaluation.
     results : dict
         ASE results after a calculation. ``"energy"`` and ``"free_energy"`` are floats in eV,
-        ``"forces"`` has shape ``(N, 3)`` in eV/Angstrom, ``"energies"`` (per-atom energies, shape
+        ``"forces"`` (when evaluated) has shape ``(N, 3)`` in eV/Angstrom, ``"energies"`` (per-atom energies, shape
         ``(N,)``, eV) is stored only when requested, and ``"stress"`` (Voigt, shape ``(6,)``,
         eV/Angstrom^3) is cached with forces when the cell spans a positive volume (also slabs,
         wires and molecules in a box; polar models only when periodic in all three directions). ``"stresses"`` (per-atom stresses, Voigt, shape ``(N, 6)``, eV/Angstrom^3) is stored only when
@@ -195,10 +200,14 @@ class TurboMACECalculator(Calculator):
 
     implemented_properties = ["energy", "free_energy", "forces", "stress", "energies", "stresses"]
 
-    def __init__(self, model, radial: Optional[str] = None, spline_tol: Optional[float] = None,
-                 skin="auto", neighbor_backend: Optional[str] = None,
-                 dispersion=None, device: Optional[str] = None, precision: Optional[str] = None, elements=None,
-                 spline_mem_budget: Optional[int] = None, num_threads: Optional[int] = None, head=None, **kwargs):
+    def __init__(self, model, radial: str | None = None, spline_tol: float | None = None,
+                 skin="auto", neighbor_backend: str | None = None,
+                 dispersion=None, device: str | None = None, precision: str | None = None, elements=None,
+                 spline_mem_budget: int | None = None, num_threads: int | None = None, head=None,
+                 *, energy_only: bool = False, **kwargs):
+        if not isinstance(energy_only, (bool, np.bool_)):
+            raise TypeError("energy_only must be a boolean")
+        self.energy_only = bool(energy_only)
         unknown = sorted(set(kwargs) - _ASE_KEYWORDS)
         if unknown:
             raise TypeError(f"TurboMACECalculator got unexpected keyword argument(s) {', '.join(map(repr, unknown))} "
@@ -476,7 +485,7 @@ class TurboMACECalculator(Calculator):
         return True
 
     def calculate(self, atoms=None, properties=("energy",), system_changes=all_changes):
-        """Evaluate energy and forces, and stress or per-atom energies if requested.
+        """Evaluate the requested properties, caching derivatives together when computed.
 
         Parameters
         ----------
@@ -525,7 +534,9 @@ class TurboMACECalculator(Calculator):
             raise
 
     def _calculate(self, atoms, src, properties):
-        if (atoms is not None and self.model.is_cuda and 64 <= len(atoms) < AUTO_SKIN_ATOMS
+        derivatives = not (self.energy_only and _ENERGIES.issuperset(properties))
+        # Both packed CUDA launch paths include the backward pass.
+        if (derivatives and atoms is not None and self.model.is_cuda and 64 <= len(atoms) < AUTO_SKIN_ATOMS
                 and env_get("TM_ASE_SHORT_IO") != "0" and self._short_ase(atoms, properties)):
             return
         # the stress volume (a 3x3 determinant) changes only with the cell, the periodic flags or the model: kept
@@ -537,7 +548,7 @@ class TurboMACECalculator(Calculator):
         else:
             volume = stress_volume(cell_array, pbc, self.model.is_polar)
             self._volume_held = (key, volume)
-        want_stress = volume > 0
+        want_stress = derivatives and volume > 0
         want_energies = "energies" in properties
         want_stresses = want_stress and "stresses" in properties  # per-atom stresses
         # the features are read from atoms.info once per calculation: for the engine and as the state compared by
@@ -547,7 +558,7 @@ class TurboMACECalculator(Calculator):
         # Decide before topology() allocates the full edge list. A large compute
         # builds the cell list once and can regenerate edges tile by tile.
         large = self.model.is_cuda and len(src) > _REGEN_CHECK_ATOMS and self._large_cuda_search(len(src))
-        if not large and self.model.is_cuda and self.neighbors.skin > 0 and not want_stresses:
+        if derivatives and not large and self.model.is_cuda and self.neighbors.skin > 0 and not want_stresses:
             search = (self.neighbors._ase_topology if not want_energies and 64 <= len(src) <= 65536
                       else self.neighbors.topology)
             ref, cell, pbc, pos = search(src)
@@ -573,15 +584,16 @@ class TurboMACECalculator(Calculator):
         elif atoms is not None:
             self._snapshot(atoms)
         if large:
-            res = self.model.compute(self.atoms, forces=True, stress=want_stress,
+            res = self.model.compute(self.atoms, forces=derivatives, stress=want_stress,
                                      node_energy=want_energies, atom_virial=want_stresses)
         if res is None:
             with omp_threads(self.model):  # the model's num_threads
                 g, cells, pbcs = self.neighbors(self.atoms)
-            res = self.model._compute_built([self.atoms], g, cells, pbcs, True, want_stress, want_energies, True,
+            res = self.model._compute_built([self.atoms], g, cells, pbcs, derivatives, want_stress, want_energies, True,
                                             features=features, **({"atom_virial": True} if want_stresses else {}))
         self.results["energy"] = self.results["free_energy"] = float(res["energy"])
-        self.results["forces"] = res["forces"]
+        if derivatives:
+            self.results["forces"] = res["forces"]
         if want_energies:
             self.results["energies"] = res["node_energy"]
         if want_stress:

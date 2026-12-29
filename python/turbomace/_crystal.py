@@ -3,6 +3,19 @@ from functools import lru_cache
 
 import numpy as np
 
+# These local programs have extensive energy and no global reduction
+# feeding back into the site energies. Keep this test independent of torch.
+_MP = "embed radial elem_linear linear conv linear symcon linear add elem_linear " \
+      "linear conv linear symcon linear add linear linear act linear energy"
+_MPA = "embed radial zbl linear conv linear edge_sum node_div elem_linear symcon linear " \
+       "elem_linear linear conv linear edge_sum node_div symcon linear add linear linear act linear energy"
+
+
+def _local_program(model):
+    return (model.dispersion is None and not model.takes_system_inputs
+            and model._hx_id is None and model._head_id is None
+            and " ".join(op.op for op in model.program.ops) in (_MP, _MPA))
+
 
 @lru_cache(maxsize=128)
 def _candidates(n):
@@ -27,7 +40,7 @@ def _divisors(n):
     return [(r, n // r) for r in range(88, 1, -1) if n % r == 0]
 
 
-def _layouts(x, cell, pbc):
+def _layouts(x, cell, pbc, *, scan=False):
     """Find possible complete ASE repeats. Only full verification can accept one."""
     n = len(x)
     if pbc.all():
@@ -48,13 +61,14 @@ def _layouts(x, cell, pbc):
                     yield r, b
         yield 1, count
 
-    # Keep the existing small-cell preference. Larger cells still reduce
-    # each layer by at least eight times and obey the same geometry guards.
+    # A static scan shares this verification across all its probes.
+    # Single-frame device calls retain the higher reuse threshold.
+    min_copies, max_basis = (2, 1024) if scan else (32, 128)
     extended = []
     for i, ni in choices(0, n):
         for j, nj in choices(1, ni):
             for k, b in choices(2, nj):
-                if b <= 128 and i * j * k >= 32 and not (i == j == k and b <= 32):
+                if b <= max_basis and i * j * k >= min_copies and not (i == j == k and b <= 32):
                     yield (i, j, k), b
                 elif 128 < b <= 1024 and i * j * k >= 8:
                     extended.append(((i, j, k), b))
@@ -140,14 +154,14 @@ def _current_unit(reference, cell):
     return reference[4] if np.array_equal(cell, reference[3]) else cell / _scale(reference[0])
 
 
-def _motif(atoms, reference, model=None, tested=None):
+def _motif(atoms, reference, model=None, tested=None, *, scan=False):
     """Return (repeats per axis, basis size, reference), or None on any mismatch.
 
     ``tested`` (a list) records whether a full affine or translation test ran, the expensive part of a rejection."""
     x, cell, z = atoms.positions, atoms.cell.array, atoms.numbers
     if z.dtype.kind not in "iu" or x.dtype != np.float64 or cell.dtype != np.float64:
         return None
-    for r, b in _layouts(x, cell, atoms.pbc):
+    for r, b in _layouts(x, cell, atoms.pbc, scan=scan):
         # A broken repeat often fails at the same site in later frames.
         # Store only its index. A probe can reject but never accept a frame.
         site = getattr(model, "_crystal_mismatch", None)
@@ -218,14 +232,8 @@ def _supported(model, atoms):
     except ImportError:  # compute also supports duck-typed structures
         return False
 
-    from ._repeated import _MP, _MPA
-
-    if (not isinstance(atoms, Atoms) or not model.engine._repeated_allowed
-            or model.dispersion is not None or model.takes_system_inputs
-            or model._hx_id is not None or model._head_id is not None
-            or model.r_max != 6. or " ".join(op.op for op in model.program.ops) not in (_MP, _MPA)):
-        return False
-    return True
+    return (isinstance(atoms, Atoms) and model.engine._repeated_allowed
+            and model.r_max == 6. and _local_program(model))
 
 
 def _expand(out, r, forces, virial, node_energy):
