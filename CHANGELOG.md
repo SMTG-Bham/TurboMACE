@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Preconditioned relaxation on accelerators solves small batches with a
+  sparse LU on the CPU: up to 2,048 atoms, with no structure above 1,024.
+  On a B200, copper cells relaxed 1.4 to 5.3 times faster. Larger batches
+  keep conjugate gradients, and `Exp(solver="cg")` restores them for all
+  (#1250).
+
 - `turbomace.neb.Anderson` uses recent changes in coupled forces to reduce
   the number of model evaluations on NEB and DyNEB paths. The optional
   `spring_step` preconditions the tangent forces for unevenly spaced images.

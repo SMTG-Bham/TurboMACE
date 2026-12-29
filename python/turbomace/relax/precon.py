@@ -44,7 +44,9 @@ as a :class:`~turbomace.relax.optimizers.StepContext` (``uses_context = True``).
 
 Solvers: ``"direct"`` factorises ``P`` once per rebuild on the host (``scipy.sparse.linalg.splu``) and solves with
 it every step; ``"cg"`` runs Jacobi-preconditioned conjugate gradients on the device, batched over systems,
-with a host check every 25 iterations. ``"auto"`` picks ``"direct"`` on the CPU and ``"cg"`` on other devices.
+with a host check every 25 iterations. ``"auto"`` picks ``"direct"`` on the CPU. On other devices it picks
+``"direct"`` for small batches, where a host solve takes less time than the launches of the CG iterations, and
+``"cg"`` otherwise (see ``_DIRECT_ATOMS``). The two solutions differ by the CG tolerance.
 Host reads per step include the rebuild test (one value). Standard :class:`PreconLBFGS` with :class:`Exp` reads
 one value to decide whether any system needs a direction and one to check descent when it computes one.
 A rebuild adds a few more (the unknown ``r_nn``, the graph cutoff). The direct solver also
@@ -73,6 +75,10 @@ _REGISTRY: dict = {}
 _SOLVERS = ("auto", "cg", "direct")
 _NN_START, _NN_MAX = 3.0, 12.0   # Angstrom: first search radius for r_nn, and the largest (isolated atoms)
 _CG_CHECK = 25                    # CG iterations between host convergence checks
+# With a device model "auto" solves on the host if no structure is larger than the first number of atoms and the batch
+# is not larger than the second. The LU of a compact cell grows faster than its size, and the structures are solved one
+# after another, while the time of a CG iteration hardly depends on either (#1250).
+_DIRECT_ATOMS, _DIRECT_BATCH_ATOMS = 1024, 2048
 _ALPHA_MIN = 1e-10                # line-search step below which the history is reset (our threshold; Appendix A
                                   # resets on a failed search but gives no value)
 
@@ -151,7 +157,9 @@ class Exp(Preconditioner):
         Floor of the estimated ``mu`` (eV/Angstrom^2) and of ``mu_c / r_nn^2``, used when the probe finds a
         non-positive curvature (default 1e-4).
     solver : str
-        ``"auto"`` (default), ``"direct"`` (sparse LU on the host) or ``"cg"`` (conjugate gradients on the device).
+        ``"direct"`` (sparse LU on the host), ``"cg"`` (conjugate gradients on the device) or ``"auto"`` (default):
+        ``"direct"`` on the CPU and, on other devices, for batches of up to 2048 atoms without a structure of more
+        than 1024 atoms.
     tol : float
         Relative residual of the CG solve per structure (default 1e-8).
     max_iter : int
@@ -249,7 +257,8 @@ class Exp(Preconditioner):
         n = ctx.positions.shape[0]
         seg = Segments(rcv, n)  # edge sums into receivers, deterministic on CUDA
         deg = seg.sum(c)
-        st["_graph"] = {"snd": snd, "rcv": rcv, "c": c, "deg": deg, "fac": None, "n": n, "seg": seg}
+        st["_graph"] = {"snd": snd, "rcv": rcv, "c": c, "deg": deg, "fac": None, "n": n, "seg": seg,
+                        "cg": self._uses_cg(dev) and not self._small(ctx)}
 
     def _ensure(self, st, ctx):
         """Build the graph if missing (first step, after a refill) or when a system needs it (one host read).
@@ -290,12 +299,18 @@ class Exp(Preconditioner):
         return out
 
     def _uses_cg(self, device):
+        """Whether batches on ``device`` can use CG."""
         return self.solver == "cg" or (self.solver == "auto" and device.type != "cpu")
+
+    def _small(self, ctx):
+        """Whether ``solver="auto"`` solves this batch on the host although the model is on a device."""
+        return (self.solver == "auto" and ctx.n_atoms <= _DIRECT_BATCH_ATOMS
+                and int(torch.bincount(ctx.system).max()) <= _DIRECT_ATOMS)
 
     def solve(self, st, lay, ctx, q):
         """``P^-1 q`` on all rows."""
         g, n = st["_graph"], ctx.n_atoms
-        y = self._cg(g, q[:n], ctx) if self._uses_cg(q.device) else self._direct(g, q[:n], ctx.system)
+        y = self._cg(g, q[:n], ctx) if g["cg"] else self._direct(g, q[:n], ctx.system)
         out = y / st["p_mu"][ctx.system].unsqueeze(-1)
         if q.shape[0] > n:
             out = torch.cat([out, q[n:] / lay.rows(st["p_muc"])[n:]])
