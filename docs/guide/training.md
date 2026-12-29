@@ -216,6 +216,7 @@ an element or a composition direction, its energy offset cannot be predicted and
       valid.add(readout_features(program, chunk, device="cuda"), energies, forces)
   fits = train.path(lambdas=[10.0 ** k for k in range(-10, 2)])
   before = valid.errors()  # original model
+  calibrated = valid.errors(train.fit_offsets())  # training offsets alone
   scores = valid.path_errors(fits)
   best = fits[(scores["energy"] ** 2 + scores["forces"] ** 2).argmin()]
   fitted = apply_fit(program, best, train)
@@ -225,6 +226,13 @@ an element or a composition direction, its energy offset cannot be predicted and
   You can release every feature block as soon as you add it.
   `path_errors` returns the validation RMSE for each penalty in input order.
   An entry of `None` in the list of fits scores the original model.
+  When energy zeros differ between datasets, compare with `calibrated` too.
+  This control uses only the training compositions and energy residuals.
+  It keeps the original readout weights, forces and stresses. Use
+  `train.fit_offsets(rcond=...)` with the same rank cutoff as `train.path`.
+  For a single formula only its combination of element offsets is determined.
+  The control uses the minimum-norm solution and exposes the remaining
+  directions through `null_directions`. See the [small periodic comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/materials-offsets-2026-12-29.md).
 - **Readouts are found from the data flow.** `readout_weights(program)` lists the weights of the `linear` maps whose output only the energy sum reads; it excludes any map feeding an activation, another layer or a shared path. A multi-head program takes `head=`, and the fit changes only that head's readouts and offsets.
 - **Objective.** The fit minimises energy and force-component mean-squared errors, each divided by its own count, plus `lambda |d|^2`. It also fits one unpenalised energy offset per element. Only the combinations of offsets that the training compositions determine are fitted: a single stoichiometry fixes only their composition-weighted sum. `fit.null_directions` lists the undetermined directions. `apply_fit` writes the minimum-norm offsets into `e0`.
 - **Exactness.** Predictions from the cached features equal the exported program on the engine to rounding (2e-12 eV in fp64).
