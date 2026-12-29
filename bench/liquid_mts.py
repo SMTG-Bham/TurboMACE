@@ -436,6 +436,39 @@ def _study_json(args):
     return json.dumps(plan, sort_keys=True, allow_nan=False)
 
 
+def _fit_checked(args, parser, *, device="cpu"):
+    """Share held-out split and full-force label checks between the two studies."""
+    training = [Trajectory.read(path) for path in args.train]
+
+    def identity(series):
+        return hashlib.sha256(np.ascontiguousarray(series.positions)).digest()
+
+    seen = {identity(series) for series in training}
+    if len(seen) != len(training):
+        parser.error("duplicate training trajectory")
+    inner = PairPotential(training[0].atoms, args.cutoff, args.intervals, water=args.water)
+    start = perf_counter()
+    inner.fit(training, change_weight=args.change_weight)
+    fit_s = perf_counter() - start
+    # Screen all splits before accepting any measurements.
+    held_out = [Trajectory.read(path) for path in args.test]
+    for holdout in held_out:
+        key = identity(holdout)
+        if key in seen:
+            parser.error("trajectory positions repeated in another file")
+        seen.add(key)
+    model = None
+    if args.model:
+        from turbomace import load
+        model = load(args.model, device=device, precision="fp64", num_threads=1)
+        for frames in training + held_out:
+            evaluate = _outer(model, frames.atoms)
+            for i in (0, len(frames.positions) // 2, -1):
+                np.testing.assert_allclose(evaluate(frames.positions[i])[1], frames.forces[i],
+                                           rtol=1.e-8, atol=1.e-8, err_msg="check outer model and saved labels")
+    return inner, fit_s, held_out, model
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--train", required=True, type=Path, nargs="+")
@@ -479,34 +512,8 @@ def main(argv=None):
         args.study_json = _study_json(args)
     elif args.hydrogen_mass is not None or args.inner_fs is not None:
         parser.error("--hydrogen-mass and --inner-fs require --nve-fs")
-    training = [Trajectory.read(path) for path in args.train]
-
-    def identity(series):
-        return hashlib.sha256(np.ascontiguousarray(series.positions)).digest()
-
-    seen = {identity(series) for series in training}
-    if len(seen) != len(training):
-        parser.error("duplicate training trajectory")
-    inner = PairPotential(training[0].atoms, args.cutoff, args.intervals, water=args.water)
-    start = perf_counter()
-    inner.fit(training, change_weight=args.change_weight)
-    fit_s = perf_counter() - start
+    inner, fit_s, held_out, model = _fit_checked(args, parser)
     args.output.mkdir(exist_ok=True, parents=True)
-    # Screen all splits before accepting any measurements.
-    held_out = [Trajectory.read(path) for path in args.test]
-    for holdout in held_out:
-        key = identity(holdout)
-        if key in seen:
-            parser.error("trajectory positions repeated in another file")
-        seen.add(key)
-    if args.model:
-        from turbomace import load
-        model = load(args.model, device="cpu", precision="fp64", num_threads=1)
-        for frames in training + held_out:
-            evaluate = _outer(model, frames.atoms)
-            for i in (0, len(frames.positions) // 2, -1):
-                np.testing.assert_allclose(evaluate(frames.positions[i])[1], frames.forces[i],
-                                           rtol=1.e-8, atol=1.e-8, err_msg="check outer model and saved labels")
     for k, (path, holdout) in enumerate(zip(args.test, held_out, strict=True)):
         report, arrays = diagnostic(inner, holdout, args.ratios)
         if args.model:

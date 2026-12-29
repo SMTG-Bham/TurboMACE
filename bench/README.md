@@ -1452,6 +1452,31 @@ An invalid direct reference prevents acceptance. The command returns
 energy drift and amortised wall time on longer independent runs before
 using the results to choose production settings.
 
+## Estimate batches of consecutive Langevin steps
+
+`--windows` ([source](liquid_windows.py)) uses the same fit and held-out
+files as `liquid-mts`, including final velocities. It generates an ABOBA
+trajectory with the full model, saves the independent Gaussian draws in
+memory and measures how often each proposed step could match. It tests
+three predictors on the same path. One uses the fitted force alone. The
+others hold or extrapolate the last known force error through a whole
+window. Only the full force determines the trajectory.
+
+```bash
+turbomace bench liquid-mts --windows --water --cutoff 3 --model OFF23-small.tmace \
+    --train train-320.npz train-400.npz --test start-280.npz start-365.npz \
+    --temperature 300 --friction 10 --dt-fs 1 --widths 2 4 8 16 --output windows.json
+```
+
+Give friction in inverse ps. Each step needs independent noise in all
+velocity components. The formula excludes constraints and momentum
+projection during the run. The report charges a whole batch even on an
+early mismatch or a short final window. `force_only_ratio` compares the
+predicted force cost with single calls at the **same** time step. A value
+above one favours batching before integration and checking costs. Compare
+the longest accurate steps and independent walkers before drawing performance
+conclusions. See the [water and copper experiment](baselines/langevin-windows-2026-12-29.md).
+
 ## Independent classical umbrella windows
 
 Run `python -m bench.umbrella_md --model mp0_medium.tmace --device cuda`
