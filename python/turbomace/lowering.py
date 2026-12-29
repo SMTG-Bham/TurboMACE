@@ -149,9 +149,10 @@ def fuse_nl_gate(calls, ids):
 
     Returns
     -------
-    calls, ids
-        The rewritten calls and the value ids, renumbered without the removed values (reserved ids
-        unchanged).
+    calls : list of tuple
+        Rewritten operations with the fused gates.
+    ids : dict of str to int
+        Value IDs renumbered after removing intermediates. Reserved IDs stay unchanged.
     """
     packed = [(kind, list(inputs), output, {name: _i64(value) for name, value in ints.items()},
                {name: _f64(value) for name, value in reals.items()})
