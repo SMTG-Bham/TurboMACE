@@ -347,6 +347,13 @@ this allowed a full call every 2 fs at ordinary masses. With repartitioned
 hydrogen the simpler pair fit passed at the same spacing as the coupled
 fit and ran faster. Include the label and fit costs when comparing runs.
 
+The option `--water-sites .12 .15` also fits forces between shifted sites
+on different molecules. Use `--all-images` when the cutoff exceeds half
+the shortest side, up to one shortest side. On [two further starts](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/water-sites-2026-12-29.md)
+a 4 Å cutoff with these sites halved the force error relative to pairs.
+The extra work per inner step left both methods close in CPU time at
+ordinary masses. Recheck the step and the cost on your system.
+
 For water and aluminium, evaluate the [saved NVE trials](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/README.md#screen-a-liquid-force-split)
 with `turbomace bench liquid-mts --assess`. Use independent starts and a
 direct reference for each. The check compares the kinetic temperature

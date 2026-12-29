@@ -1383,8 +1383,10 @@ The fit uses one cubic force spline per element pair. It minimises the
 squared error in force components plus `--change-weight` (default 4)
 times that in their changes between consecutive frames, with a ridge
 penalty of 0.0001. Use a weight of zero for the control. Integrating
-the spline gives its potential. The cutoff must fit inside half the
-shortest box side. This all-pairs implementation is for small cells.
+the spline gives its potential. By default the cutoff must fit inside
+half the shortest box side. Use `--all-images` to count every image of
+each included pair in range, up to a cutoff of one shortest side.
+This all-pairs implementation is for small cells.
 
 For intact water in consecutive O,H,H triples add `--water`. The fit
 uses the pair splines between molecules and a symmetric quartic in the
@@ -1395,6 +1397,14 @@ identifies the first invalid inner step, counted from one. The assessment
 keeps that failure alongside the completed trials. See the [OFF23 small
 measurements](baselines/water-split-2026-12-29.md) for ordinary masses and
 repartitioned hydrogen.
+
+With `--water-sites A B` the same intramolecular terms act on the atoms.
+The intermolecular splines instead act on three sites per molecule.
+Shift O by A times the sum of its two O–H vectors, and each H by B times
+its own O–H vector. The fit and the dynamics both distribute site forces
+back to the atoms. The option implies `--water`. Both options work with
+`--windows`. The [virtual site measurements](baselines/water-sites-2026-12-29.md)
+compare the extra cost with the benefit of longer steps and more matches.
 
 Each `residual-K.npz` contains the held-out force difference, one-sided
 Hann-windowed power of the full force and residual, and linear normalised
