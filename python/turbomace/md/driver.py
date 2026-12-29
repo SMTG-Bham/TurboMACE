@@ -1017,7 +1017,7 @@ class MD(_SimulationConfig):
             hash_noise=noise == "hash",
             log_stress=self.log_stress,
             hma=self.hma,
-            force_dev=_is_committee(tm),  #
+            force_dev=_is_committee(tm if self.fast_model is None else tm.models[1]),
             split=self.fast_model is not None,
         )
         stats = MDStats()
@@ -1104,6 +1104,8 @@ def _packed_skin(cfg, items, dev, model):
     if cfg["skin"] != "auto" or len(items) != 1 or dev.type != "cuda":
         return 0.0
     item = items[0]
+    if isinstance(model, _multistep.SplitModel):  # rebuilds cost two searches: as wide as the full model's own runs
+        model = model.models[1]
     return packed_skin(model, item.n, item.cell, item.pbc, dev)
 
 

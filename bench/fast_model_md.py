@@ -1,19 +1,19 @@
 """Fit a fast model, then time and check MD that calls the full model every few steps (#1021).
 
 ``prepare`` equilibrates a small cell with ordinary MD, samples it, fits the fast model and equilibrates the
-production cell. ``speed`` times ordinary and split Langevin runs of that cell. ``check`` compares split NVE runs with
-an ordinary run at the reference step from the same starts, using the limits that ``liquid_mts_assess`` fixed for
-#1021 before any of these runs. Every stage updates one JSON report in the output directory.
+production cell. ``speed`` times ordinary and split Langevin runs of that cell. ``check`` compares NVE runs of every
+setting with an ordinary run at the reference step from the same starts, using the limits that ``liquid_mts_assess``
+fixed for #1021 before any of these runs. ``summary`` sets the fastest split against the fastest ordinary run among
+those that pass, so give ordinary steps up to one that fails. Every stage updates one JSON report in the output
+directory.
 """
 
 import argparse
 import json
-import math
 import time
 from pathlib import Path
 
 import numpy as np
-from ase import units
 from ase.io import read, write
 
 from bench.compare_common import environment
@@ -41,9 +41,16 @@ def structure(name, seed=0):
     raise ValueError(f"unknown system {name}: give a structure file, srtio3, copper or water")
 
 
+def _settings(args):
+    """``(inner step, full_every)`` of the ordinary runs and of the splits."""
+    splits = [(float(a), int(b)) for a, b in (s.split("x") for s in args.splits)]
+    return [(dt, 1) for dt in args.full_fs] + splits
+
+
 def _md(args, timestep, every=1, fast=None, **kw):
     from turbomace.md import MD, NVE, NVT, Langevin
 
+    kw.setdefault("skin", args.skin)
     kw.setdefault("ensemble", NVT(Langevin(friction=args.friction)))
     if kw["ensemble"] == "nve":
         kw["ensemble"] = NVE()
@@ -98,7 +105,7 @@ def speed(args, out):
 
     at = read(out / "starts.traj", index=0)
     fast = turbomace.load(out / "fast.tmace", device=args.device, precision=args.precision)
-    settings = [(dt, 1) for dt in args.full_fs] + [(args.inner_fs, k) for k in args.ratios]
+    settings = _settings(args)
     runs = {s: [] for s in settings}
     for repeat in range(args.timing_repeats + 1):  # the first round compiles and is dropped
         for dt, k in settings if repeat % 2 else settings[::-1]:
@@ -106,26 +113,33 @@ def speed(args, out):
             _, st = _md(args, dt, k, fast, log_interval=20 * k, seed=repeat).run(
                 at, temperature=args.temperature, steps=n, return_stats=True)
             if repeat:
-                runs[dt, k].append((st.wall / n, st.rebuilds, st.graph_fallbacks))
+                runs[dt, k].append((st.wall / n, st.rebuilds, st.graph_fallbacks, st.skin))
     rows = []
     for (dt, k), r in runs.items():
-        step = float(np.median([w for w, _, _ in r]))
+        step = float(np.median([x[0] for x in r]))
         rows.append(dict(inner_fs=dt, full_every=k, outer_fs=dt * k, ms_per_step=step * 1e3,
                          ns_per_day=dt * 1e-6 / step * 86400, atom_steps_per_s=len(at) / step,
-                         spread=float(np.ptp([w for w, _, _ in r]) / step), rebuilds=r[-1][1],
-                         graph_fallbacks=r[-1][2]))
-    inner = _seconds(args, fast, at)
-    return dict(rows=rows, fast_ms=inner * 1e3, device_bytes_used=_used_bytes())
+                         spread=float(np.ptp([x[0] for x in r]) / step), rebuilds=r[-1][1],
+                         graph_fallbacks=r[-1][2], skin=r[-1][3]))
+    skin = rows[-1]["skin"]
+    inner = _seconds(args, fast, at, settings[-1][0], skin)
+    return dict(rows=rows, fast_ms=inner * 1e3, fast_skin=skin, device_bytes_used=_used_bytes())
 
 
-def _seconds(args, model, at):
+def _seconds(args, model, at, timestep, skin):
     """Seconds per step of ordinary MD with ``model`` alone, integrator included."""
     from turbomace.md import MD, NVT, Langevin
 
-    md = MD(model, ensemble=NVT(Langevin(friction=args.friction)), timestep=args.inner_fs, log_interval=100)
+    md = MD(model, ensemble=NVT(Langevin(friction=args.friction)), timestep=timestep, log_interval=100, skin=skin)
     for _ in range(2):
         _, st = md.run(at, temperature=args.temperature, steps=4 * args.timing_steps, return_stats=True)
     return st.wall / st.steps
+
+
+def _power(path, mass, timestep):
+    """Velocity power by frequency. Differences of positions damp high frequencies, by more at longer steps."""
+    v = np.diff(path, axis=0) / timestep * mass ** 0.5
+    return _spectrum(v, timestep, 0.0025, lambda f: np.sinc(f * timestep) ** -2)
 
 
 def _distances(x, cell, rng_atoms, cutoff, bins=400):
@@ -142,7 +156,7 @@ def _distances(x, cell, rng_atoms, cutoff, bins=400):
 
 
 def check(args, out):
-    """NVE runs of ``--check-ps`` from every start: the ordinary run at ``--inner-fs`` against the others."""
+    """NVE runs of ``--check-ps`` from every start: the ordinary run at ``--reference-fs`` against the others."""
     import turbomace
 
     starts = read(out / "starts.traj", index=":")
@@ -153,13 +167,10 @@ def check(args, out):
     cutoff = min(10.0, 0.5 * heights.min())
     picked = np.random.default_rng(0).choice(n_atoms, min(n_atoms, 256), replace=False)
     heavy = starts[0].numbers != 1
-    dt, reference, rows = args.inner_fs, None, []
-    settings = [(dt, 1)] + [(f, 1) for f in args.full_fs if f != dt] + [(dt, k) for k in args.ratios]
-    # every run covers the same time: whole outer steps of all settings (counted in units of 0.05 fs)
-    common = 0.05 * math.lcm(*(round(step * k / 0.05) for step, k in settings))
-    duration = max(1, round(args.check_ps * 1000 / common)) * common
+    dt, reference, rows = args.reference_fs, None, []
+    settings = [(dt, 1)] + [s for s in _settings(args) if s != (dt, 1)]
     for step, k in settings:
-        n = round(duration / step)
+        n = round(args.check_ps * 1000 / (step * k)) * k
         results = _md(args, step, k, fast, ensemble="nve", log_interval=k, trajectory_interval=1).run(starts, steps=n)
         for i, r in enumerate(results):
             row = dict(inner_fs=step, full_every=k, outer_fs=step * k, start=i, failed=bool(r.failed))
@@ -179,31 +190,44 @@ def check(args, out):
                 row["fast_error"] = float(r.log["fast_error"].mean())
             quarter = x[len(x) * 3 // 4:] - starts[i].positions
             obs = dict(cdf=_distances(x, cell, picked, cutoff), msd=float((quarter[:, heavy] ** 2).sum(-1).mean()),
-                       t=row["temperature"], power=None)
-            if step == dt:
-                # sqrt(mass) turns the velocity power into the kinetic spectrum
-                v = np.diff(path[:, picked], axis=0) / (step * units.fs)
-                obs["power"] = _spectrum(v * mass[picked] ** 0.5, step, 0.0025)
+                       t=row["temperature"], power=_power(path[:, picked], mass[picked], step))
             if (step, k) == (dt, 1):
                 reference = {**(reference or {}), i: obs}
             ref = reference[i]
             row.update(msd_A2=obs["msd"], temperature_relative=abs(obs["t"] / ref["t"] - 1),
                        distance_ks=float(np.abs(obs["cdf"] - ref["cdf"]).max()))
-            if obs["power"] is not None:
-                m = max(len(obs["power"]), len(ref["power"]))
-                a, b = (np.pad(o["power"], (0, m - len(o["power"]))) for o in (obs, ref))
-                row["spectrum_tv"] = float(0.5 * np.abs(a - b).sum())
+            m = max(len(obs["power"]), len(ref["power"]))
+            a, b = (np.pad(o["power"], (0, m - len(o["power"]))) for o in (obs, ref))
+            row["spectrum_tv"] = float(0.5 * np.abs(a - b).sum())
             failures = [name for name, bad in dict(
                 excursion=row["excursion_mev_atom"] > EXCURSION,
                 drift=abs(row["drift_mev_atom_ps"]) > LIMITS["drift_mev_atom_ps"],
                 temperature=row["temperature_relative"] > LIMITS["temperature_relative"],
-                spectrum=row.get("spectrum_tv", 0) > LIMITS["spectrum_tv"],
+                spectrum=row["spectrum_tv"] > LIMITS["spectrum_tv"],
                 distances=row["distance_ks"] > LIMITS["distance_ks"],
                 msd=abs(obs["msd"] - ref["msd"]) > max(LIMITS["msd_A2"], LIMITS["msd_relative"] * ref["msd"]),
             ).items() if bad]
             rows.append(dict(row, passed=not failures, failures=failures))
         print(json.dumps(rows[-len(results):]), flush=True)
-    return dict(limits=dict(LIMITS, excursion_mev_atom=EXCURSION), ps=duration / 1000, rows=rows)
+    return dict(limits=dict(LIMITS, excursion_mev_atom=EXCURSION), ps=args.check_ps, rows=rows)
+
+
+def summary(data):
+    """The fastest passing split against the fastest passing ordinary run."""
+    passed = {}
+    for row in data["check"]["rows"]:
+        key = row["inner_fs"], row["full_every"]
+        passed[key] = passed.get(key, True) and row["passed"]
+    best = {}
+    for row in data["speed"]["rows"]:
+        key = row["inner_fs"], row["full_every"]
+        kind = "split" if key[1] > 1 else "ordinary"
+        if passed.get(key) and row["ns_per_day"] > best.get(kind, {"ns_per_day": 0})["ns_per_day"]:
+            best[kind] = {k: row[k] for k in ("inner_fs", "full_every", "ms_per_step", "ns_per_day")}
+    steps = [dt for dt, k in passed if k == 1]
+    # without a failing step the ordinary run might do better still
+    return dict(best, gain=best["split"]["ns_per_day"] / best["ordinary"]["ns_per_day"] if len(best) == 2 else None,
+                longest_ordinary_step_found=not passed[max(steps), 1])
 
 
 def main(argv=None):
@@ -213,10 +237,10 @@ def main(argv=None):
     ap.add_argument("--repeat", type=int, nargs=3, default=(1, 1, 1), help="production cell as a repeat of it")
     ap.add_argument("--temperature", type=float, default=300.0)
     ap.add_argument("--hydrogen-mass", type=float, help="repartition masses (amu)")
-    ap.add_argument("--reference-fs", type=float, default=1.0, help="step of the equilibration and sampling")
-    ap.add_argument("--inner-fs", type=float, default=1.0, help="inner step of the split and step of the reference")
-    ap.add_argument("--full-fs", type=float, nargs="+", default=[1.0, 2.0], help="steps of the ordinary runs")
-    ap.add_argument("--ratios", type=int, nargs="+", default=[2, 3, 4, 6])
+    ap.add_argument("--reference-fs", type=float, default=1.0, help="step of the equilibration, sampling and reference")
+    ap.add_argument("--full-fs", type=float, nargs="+", default=[1.0, 2.0, 3.0, 4.0], help="steps of the ordinary runs")
+    ap.add_argument("--splits", nargs="+", default=["1x4", "2x2", "2x3"], help="INNERxK: inner step in fs, full_every")
+    ap.add_argument("--skin", type=lambda x: x if x == "auto" else float(x), default="auto")
     ap.add_argument("--friction", type=float, default=0.01, help="Langevin friction (1/fs)")
     ap.add_argument("--equilibrate-ps", type=float, default=2.0)
     ap.add_argument("--check-ps", type=float, default=5.0)
@@ -242,6 +266,10 @@ def main(argv=None):
         data[stage] = dict(prepare=prepare, speed=speed, check=check)[stage](args, args.output)
         report.write_text(json.dumps(data, indent=2) + "\n")
         print(stage, json.dumps(data[stage])[:4000], flush=True)
+    if "speed" in data and "check" in data:
+        data["summary"] = summary(data)
+        report.write_text(json.dumps(data, indent=2) + "\n")
+        print("summary", json.dumps(data["summary"]), flush=True)
 
 
 if __name__ == "__main__":

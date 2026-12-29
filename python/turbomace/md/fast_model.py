@@ -50,7 +50,7 @@ def sample_frames(model, atoms, *, temperature=300.0, timestep=1.0, pairs=20, sp
     gap : int, optional
         Steps between the two frames of a pair. Default: about 4 fs.
     ensemble : turbomace.md.Ensemble, optional
-        Default: ``NVT(Langevin(friction=0.01))``.
+        Default: ``NVT(Langevin(friction=0.01))``. The cell must be fixed.
     seed : int, optional
         Seed of the velocities and the thermostat.
 
@@ -61,17 +61,21 @@ def sample_frames(model, atoms, *, temperature=300.0, timestep=1.0, pairs=20, sp
     """
     from .driver import DEFAULT_ENSEMBLE, MD
 
+    ensemble = DEFAULT_ENSEMBLE if ensemble is None else ensemble
+    if ensemble.varies_cell:
+        raise ValueError("sample_frames needs a fixed cell: equilibrate the cell first, then sample with NVT")
     gap = max(1, round(4.0 / timestep)) if gap is None else int(gap)
+    pairs, spacing = int(pairs), int(spacing)
     if pairs < 4 or gap < 1 or spacing <= gap:
         raise ValueError("sample_frames needs pairs >= 4 and spacing > gap >= 1")
-    every = math.gcd(int(spacing), gap)
-    run = MD(model, ensemble=DEFAULT_ENSEMBLE if ensemble is None else ensemble, timestep=timestep, seed=seed,
-             trajectory_interval=every, log_interval=int(spacing))
-    res = run.run(atoms, steps=int(pairs) * int(spacing), temperature=temperature)
+    every = math.gcd(spacing, gap)
+    run = MD(model, ensemble=ensemble, timestep=timestep, seed=seed,
+             trajectory_interval=every, log_interval=spacing)
+    res = run.run(atoms, steps=pairs * spacing, temperature=temperature)
     if res.failed:
         raise RuntimeError("the ordinary run failed: use a shorter timestep or an equilibrated structure")
     frames = []
-    for k in range(1, int(pairs) + 1):
+    for k in range(1, pairs + 1):
         for step in (k * spacing - gap, k * spacing):
             frame = atoms.copy()
             frame.set_constraint()

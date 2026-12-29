@@ -176,8 +176,47 @@ def test_unsupported_runs_are_refused():
     with pytest.raises(NotImplementedError, match="bias"):
         md.run(argon(), steps=2, bias=object())
     model = LJModel()
-    with pytest.raises(ValueError, match="another model"):
+    with pytest.raises(ValueError, match="load it a second time"):
         MD(model, fast_model=model, full_every=2).run(argon(), steps=2)
+
+
+def test_members_of_the_full_model_cannot_be_the_fast_model():
+    a, b = LJModel(), SoftLJ()
+    with pytest.raises(ValueError, match="load it a second time"):
+        MD(turbomace.SumModel(a, b), fast_model=b, full_every=2).run(argon(), steps=2)
+    # a second copy may be
+    r = MD(turbomace.SumModel(a, b), fast_model=SoftLJ(), full_every=2).run(argon(), steps=2)
+    assert not r.failed
+
+
+def test_committee_logs_its_deviation_and_is_called_at_its_steps_only(monkeypatch):
+    rng = np.random.default_rng(6)
+    basis = _Basis([11, 17], 3, 5.0, "cpu")
+    members, fast, at = [_member(basis, rng) for _ in range(2)], _member(basis, rng), _salt(rng, 0.05)
+    full, calls = turbomace.Committee(members), []
+    evaluate = type(members[0]).compute_torch
+    monkeypatch.setattr(type(members[0]), "compute_torch", lambda m, *a, **k: calls.append(m) or evaluate(m, *a, **k))
+    kw = dict(ensemble=NVE(), timestep=2.0, log_interval=4)
+    r, stats = MD(full, fast_model=fast, full_every=4, skin=0.02, **kw).run(at, steps=24, temperature=300,
+                                                                            return_stats=True)
+    assert [sum(c is m for c in calls) for m in members] == [7, 7] and stats.full_evaluations == 7
+    assert stats.rebuilds > 3 * 7  # each of the three has its own list
+    first = MD(full, **kw).run(at, steps=0)
+    assert r.log["force_dev"][0] == pytest.approx(first.log["force_dev"][0], rel=1e-12)
+    assert (r.log["force_dev"] > 0).all()
+
+
+def test_fast_error_of_an_atom_without_forces_is_zero():
+    lone = Atoms("Ar", cell=[20.0] * 3, pbc=True)
+    r = MD(LJModel(), fast_model=SoftLJ(), full_every=2, ensemble=NVE()).run(lone, steps=2, temperature=10)
+    assert (r.log["fast_error"] == 0).all()
+
+
+def test_sampling_needs_a_fixed_cell():
+    ensemble = NPT(Bussi(100.0), CRescale(pressure=0.0))
+    with pytest.raises(ValueError, match="fixed cell"):
+        sample_frames(LJModel(), argon(), ensemble=ensemble)
+    assert len(sample_frames(LJModel(), argon(), pairs=4, spacing=10.0, gap=2)) == 8
 
 
 # ---------------------------------------------------------------- the fit

@@ -53,12 +53,18 @@ def split_model(model, fast, every):
                                                **options), every)
 
 
+def _engines(model):
+    """The loaded models inside a sum or a committee."""
+    return [m for part in model.models for m in _engines(part)] if hasattr(model, "models") else [model]
+
+
 class SplitModel(SumModel):
     """The potential of a multiple-time-step run. Only the MD driver can evaluate it (``batch.force_step``)."""
 
     def __init__(self, model, fast, every):
-        if fast is model:
-            raise ValueError("fast_model must be another model than the one it stands in for")
+        # one engine holds one prepared graph, so no engine may serve both
+        if {id(m) for m in _engines(model)} & {id(m) for m in _engines(fast)}:
+            raise ValueError("fast_model must not be the model itself or one of its members: load it a second time")
         super().__init__(fast, model)
         self.models = fast, model  # a composite model stays one term
         self.every = int(every)
@@ -83,25 +89,24 @@ class _SplitEvaluator(_SumEvaluator):
         rebuild = rebuild or batch.nl is None
         full_step = batch.force_step % self.every == 0
         fast, full = (evaluator for _, _, evaluator in self.terms)
-        result = fast.evaluate(slots[0], positions, cell, rebuild=rebuild, virial=False,
-                               out=None if out is None or full_step else out)
+        # always the same buffers: the engine captures its CUDA graph again when they change
+        result = fast.evaluate(slots[0], positions, cell, rebuild=rebuild, virial=False, out=out)
         if full_step:
             model = full.evaluate(slots[1], positions, cell, rebuild=rebuild, virial=virial)
             self.stats.full_evaluations += 1
+            fast_forces = result["forces"] if out is None else result["forces"].clone()
             # what the log and the result report, instead of the kick
-            batch.split_forces = model["forces"], result["forces"]
-            kick = result["forces"] + self.every * (model["forces"] - result["forces"])
-            result = dict(model, forces=kick)
+            batch.split_forces = model["forces"], fast_forces
+            if hasattr(slots[1], "force_dev"):  # a Committee
+                batch.force_dev = slots[1].force_dev
+            result = dict(model, forces=fast_forces + self.every * (model["forces"] - fast_forces))
             if out is not None:
                 for key, dest in zip(("energy", "forces", "dE_dstrain"), out):
                     if key in result and dest is not None:
                         result[key] = dest.copy_(result[key])
         else:
             if rebuild:  # both lists start from the positions the skin is measured from
-                if hasattr(full, "build"):
-                    full.build(slots[1], positions, cell)
-                else:  # a composite model builds its lists while it evaluates
-                    full.evaluate(slots[1], positions, cell, rebuild=True, virial=False, forces=False)
+                full.build(slots[1], positions, cell)
             if virial:  # nothing reads it at these steps
                 strain = out[2] if out is not None else positions.new_zeros(len(batch.counts), 3, 3)
                 result = dict(result, dE_dstrain=strain)
@@ -111,10 +116,11 @@ class _SplitEvaluator(_SumEvaluator):
 
 
 def fast_error(b):
-    """Per system ``|F_model - F_fast| / |F_model|`` at the last model evaluation, mass weighted."""
+    """Per system ``|F_model - F_fast| / |F_model|`` at the last model evaluation, mass weighted (0 without forces)."""
     model, fast = b.split_forces
     w = b.inv_mass[:, None]
-    return (b.sum(((model - fast) ** 2 * w).sum(1)) / b.sum((model ** 2 * w).sum(1))).sqrt()
+    size = b.sum((model ** 2 * w).sum(1))
+    return (b.sum(((model - fast) ** 2 * w).sum(1)) / size.where(size > 0, size.new_ones(()))).sqrt()
 
 
 def model_forces(b):
