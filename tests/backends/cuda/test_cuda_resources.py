@@ -272,7 +272,7 @@ os._exit(0)  # the context is lost: skip teardown
 def test_cuda_engine_failed_set_halo(tmp_path):
     """set_halo failing part way (cudaMalloc out of memory for the halo's index buffers) leaves no halo: the next
     evaluation is refused with an error naming set_halo instead of running with a mixed halo or none; set_halo again
-    repairs it and the results equal a fresh engine's bit for bit."""
+    repairs it and after preparing the graph again the results equal a fresh engine's bit for bit."""
 
     skip_unless_cuda()
     library = _interposer(tmp_path, 2)
@@ -287,7 +287,9 @@ def halo_run(tm, g, arm=False):
     system = torch.zeros(N, dtype=torch.int32, device=dev)
     snd, rcv = t(g["sender"], torch.int32), t(g["receiver"], torch.int32)
     tm.engine.set_owned_rows(g["n_own"], N)
-    tm.prepare_graph(species, system, snd, rcv, torch.zeros((len(g["sender"]), 3), dtype=torch.int32, device=dev), 1, 7)
+    images = torch.zeros((len(g["sender"]), 3), dtype=torch.int32, device=dev)
+    version = 7
+    tm.prepare_graph(species, system, snd, rcv, images, 1, version)
     cells = torch.eye(3, dtype=torch.float64, device=dev)[None].contiguous()
     width = int(tm.engine.halo_width)
     rows = max(int(g["off"][-1]), 1)
@@ -305,7 +307,7 @@ def halo_run(tm, g, arm=False):
         tm.engine.set_halo(list(g["off"]), send_idx.data_ptr(), list(g["off"]), recv_idx.data_ptr(),
                            sendbuf.data_ptr(), recvbuf.data_ptr(), int(sendbuf.numel()), exchange)
 
-    compute = lambda: tm.compute_torch(pos, species, system, None, None, None, 1, 7, forces=True, virial=True,
+    compute = lambda: tm.compute_torch(pos, species, system, None, None, None, 1, version, forces=True, virial=True,
                                        node_energy=True, cells=cells)
     if arm:
         torch.cuda.synchronize()
@@ -323,6 +325,10 @@ def halo_run(tm, g, arm=False):
             assert "set_halo" in str(e), str(e)
         else:
             raise AssertionError("an engine whose set_halo failed must refuse to evaluate")
+        # A failed dispatch invalidates the owned graph. Rebuild before
+        # repairing the halo and retrying with null edge arrays.
+        version += 1
+        tm.prepare_graph(species, system, snd, rcv, images, 1, version)
     set_halo()
     res = compute()
     torch.cuda.synchronize()

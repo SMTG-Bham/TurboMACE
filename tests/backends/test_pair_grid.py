@@ -90,6 +90,10 @@ def test_pair_grids_are_smaller_and_accurate(program, device, monkeypatch, capfd
 @pytest.mark.parametrize("device", DEVICES)
 def test_pair_grids_fit_a_budget_the_shared_grid_does_not(agnesi, device, monkeypatch, capfd):
     _need(device)
+    if device == "cuda":
+        # Compare the same cubic representation at both budgets. Automatic
+        # CUDA tables can retry a smaller quintic grid before the exact MLP.
+        monkeypatch.setenv("TM_CUDA_QUINTIC", "0")
     _run(agnesi, device, monkeypatch, {"TM_PAIR_GRID": "0"}, budget=1 << 34)
     mb_shared = _table_mb(capfd.readouterr().err)
     _run(agnesi, device, monkeypatch, {}, budget=1 << 34)
