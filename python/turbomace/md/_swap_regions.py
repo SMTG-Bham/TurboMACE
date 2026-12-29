@@ -19,7 +19,8 @@ class _Regions:
 
         self.graph, self.layers, self.shell = graph, layers, shell
         self.spacing = None if gap is None else 2 * radius + gap
-        self.positions, self.cell, self.pbc = atoms.positions, atoms.cell, atoms.pbc
+        if gap is not None:
+            self.positions, self.cell, self.pbc = atoms.get_positions(), atoms.get_cell(), atoms.get_pbc()
         self.all = np.arange(len(atoms))
         src, dst = neighbor_list("ij", atoms, radius, self_interaction=True)
         ptr = np.searchsorted(src, np.arange(len(atoms) + 1))
@@ -28,28 +29,29 @@ class _Regions:
         if not len(self.centers):
             raise ValueError("region_radius must include at least two distinct sites in a region")
 
-    def _nearby(self, center, candidates):
-        """Too close to the chosen centre, without a cell-wide pair list at the much longer spacing."""
+    def _spaced(self, center, candidates):
+        """Keep only sufficiently distant centres, without building a pair list at the longer spacing."""
+        if not len(candidates):
+            return candidates
         offsets = self.positions[candidates] - self.positions[center]
         if self.pbc.any():
-            if self.cell.orthorhombic:
-                box = self.cell.diagonal()[self.pbc]
-                offsets[:, self.pbc] -= box * np.rint(offsets[:, self.pbc] / box)
+            if self.cell.orthorhombic and self.pbc.all():
+                box = self.cell.diagonal()
+                offsets -= box * np.rint(offsets / box)
             else:
                 from ase.geometry import find_mic
 
                 _, d = find_mic(offsets, self.cell, self.pbc)
-                return candidates[d < self.spacing]
-        return candidates[np.linalg.norm(offsets, axis=1) < self.spacing]
+                return candidates[d >= self.spacing]
+        return candidates[np.linalg.norm(offsets, axis=1) >= self.spacing]
 
     def choose(self, rng):
         """Yield sites and, for the separated schedule, the energies that can depend on them."""
         forbidden = np.zeros(self.graph.n, dtype=bool)
-        crowded = np.zeros_like(forbidden)
         shell = self.shell
-        for center in rng.permutation(self.centers):
-            if forbidden[center] or crowded[center]:
-                continue
+        remaining = rng.permutation(self.centers)
+        while len(remaining):
+            center, remaining = remaining[0], remaining[1:]
             sites = self.spheres[center]
             if forbidden[sites].any():
                 continue
@@ -59,13 +61,15 @@ class _Regions:
                 forbidden |= distance >= 0
                 targets = np.flatnonzero((distance >= 0) & (distance <= self.layers))
             else:
-                free = self.centers[~(crowded | forbidden)[self.centers]]
-                crowded[self._nearby(center, free)] = True
                 forbidden[sites] = True
                 targets = None  # find the reach of just the changed sites after the cheap moves
             # Even a long shell absent from the model graph cannot span regions.
             edges = ranges(shell.ptr[sites], shell.ptr[sites + 1])
             forbidden[shell.dst[edges]] = True
+            # Keep the shuffled order and skip whole sets of blocked centres at a time.
+            remaining = remaining[~forbidden[remaining]]
+            if self.spacing is not None:
+                remaining = self._spaced(center, remaining)
             yield sites, targets
 
 

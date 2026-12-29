@@ -381,14 +381,15 @@ def test_endpoint_dependent_groups_obey_detailed_balance(monkeypatch):
     np.testing.assert_allclose(run.energies, [energy[x] for x in run.observations], rtol=0, atol=1e-14)
 
 
-@pytest.mark.parametrize("tilt", [0., 2.5])
-def test_region_gap_uses_shortest_distance_across_cell_faces(tilt):
+@pytest.mark.parametrize("tilt,full", [(0., True), (0., False), (2.5, True), (2.5, False)])
+def test_region_gap_uses_shortest_distance_across_cell_faces(tilt, full):
     from turbomace.md import _swap_regions
 
     at = _two_regions()
     at.cell = [[12, 0, 0], [tilt, 9, 0], [0, 0, 8]]
-    at.pbc = [True, True, False]
+    at.pbc = [True, True, full]
     at.positions[3:] += at.cell[1]
+    at.positions[0, 0] = -1.e-17
     shell = ShellSurrogate(at, shells=1, cutoff=1.1)
     graph = _swap_regions.SiteGraph(_ShortRange(), at)
     for gap, expected in [(0., 2), (4.1, 1)]:
