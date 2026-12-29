@@ -118,9 +118,12 @@
   keep conjugate gradients, and `Exp(solver="cg")` restores them for all
   (#1250).
 
-- [`NEB.run_fire`](docs/guide/neb.md#run-fire-without-observers) shares a
-  band projection across repeated ASE FIRE reads until positions change.
-  The same optimisation applies to unobserved FIRE windows in AutoNEB.
+- [`NEB.run_fire`](docs/guide/neb.md#run-fire-without-observers) and
+  [`NEB.run_anderson`](docs/guide/neb.md#choose-an-optimiser) share one
+  projection across repeated force reads until positions change. On
+  [DyNEB](docs/guide/neb.md#dynamic-relaxation) they also reuse the start
+  of the ordered sweep and avoid rescanning the band for each accepted
+  move. Unobserved FIRE windows in AutoNEB share projections too.
 
 - `turbomace.neb.Anderson` uses recent changes in coupled forces to reduce
   the number of model evaluations on NEB and DyNEB paths. The optional
