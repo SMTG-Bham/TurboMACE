@@ -496,6 +496,73 @@ def test_water_sweep_rejects_bad_settings_before_loading(tmp_path, flags, monkey
         sweep.main(["--synthetic", "--output", str(tmp_path / "water.json"), *flags])
 
 
+def test_water_intervals_compare_every_method_on_one_grid_and_resume(tmp_path, monkeypatch):
+    from bench import pimd_water as sweep
+    from turbomace import TurboMACEWarning
+
+    box = tmp_path / "box.traj"
+    write(box, water())
+    full, inner, fit, out = [tmp_path / name for name in ("full", "inner", "fit.xml", "results.json")]
+    full.write_bytes(b"full")
+    inner.write_bytes(b"inner")
+    _water_fit(fit, 2)
+    args = ["--model", str(full), "--inner-model", str(inner), "--structure", str(box), "--beads", "6",
+            "--intervals", "4", "--eco-beads", "4", "--piglet-xml", str(fit), "--walkers", "2",
+            "--walker-batch", "1", "--duration-fs", "4", "--discard-fs", "2", "--sample-fs", "2",
+            "--output", str(out)]
+    monkeypatch.setattr(sweep, "load_model", lambda a: HarmonicTrap(.1 if a.model == str(full) else .08))
+    original = sweep.run_case
+
+    def interrupt(*a, **kw):
+        if a[-1][0] == "every-4" and a[-3] == 2:
+            raise RuntimeError("interrupted comparison")
+        return original(*a, **kw)
+
+    monkeypatch.setattr(sweep, "run_case", interrupt)
+    with pytest.raises(RuntimeError, match="interrupted comparison"):
+        sweep.main(args)
+    saved = json.loads(out.read_text())["groups"]["pile-6"]
+    monkeypatch.setattr(sweep, "run_case", original)
+    with pytest.warns(TurboMACEWarning, match="PIGLET"):
+        report = sweep.main(args)
+    groups = report["groups"]
+    assert report["settings"]["intervals"] == [1, 4]
+    assert report["settings"]["motion_steps"] == 0
+    assert groups["pile-6"] == saved
+    assert len(groups) == 4 and len(report["case_minus_trotter"]) == 7
+    assert groups["eco-4"]["runs"]["every-4"]["eco_cm"] == 4000
+    assert groups["pile-2"]["runs"]["every-4"]["eco_cm"] is None
+    for group in groups.values():
+        reference, split = (group["runs"][f"every-{n}"] for n in (1, 4))
+        assert reference["seed"] == split["seed"]
+        assert reference["outer_fs"] == .5 and split["outer_fs"] == 2.
+        assert [s["frames"] for s in split["samples"]] == [2, 2]
+        for s in split["samples"]:
+            assert 2 * s[sweep.SPECIES[0]] + s[sweep.SPECIES[1]] == pytest.approx(s["kinetic_cv_meV_per_molecule"])
+        delta = group["case_minus_reference"]["every-4"]
+        assert all(delta[key]["sem"] >= 0 for key in sweep.SPECIES)
+    assert report == sweep.main(args)
+    inner.write_bytes(b"changed")
+    with pytest.raises(SystemExit):
+        sweep.main(args)
+    assert json.loads(out.read_text()) == report
+
+
+@pytest.mark.parametrize("extra", [
+    ["--intervals", "3"], ["--intervals", "4", "0"], ["--intervals", "1"], ["--omega-max", "4000"],
+    ["--eco-beads", "1"], ["--eco-beads", "2", "--omega-max", "nan"],
+])
+def test_water_interval_alignment_is_checked_before_loading(tmp_path, extra, monkeypatch):
+    from bench import pimd_water as sweep
+
+    inner = tmp_path / "inner"
+    inner.write_bytes(b"inner")
+    monkeypatch.setattr(sweep, "load_model", lambda a: pytest.fail("invalid options loaded a model"))
+    args = ["--model", "full", "--inner-model", str(inner), "--output", str(tmp_path / "out"), "--sample-fs", "2"]
+    with pytest.raises(SystemExit):
+        sweep.main([*args, *extra])
+
+
 def test_eco_single_walker_uncertainty_and_invalid_times(monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "examples/pimd"))
     from eco_water import assess_energies
