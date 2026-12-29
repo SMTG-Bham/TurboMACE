@@ -1609,6 +1609,7 @@ between sphere surfaces. One changed site switches species. Larger changes
 exchange equal numbers of both species within `--radius` Å of each anchor.
 Each row reports nearest-site errors and the actual interaction in meV.
 These are sample statistics and cannot certify a screening tolerance.
+See the [hot CuNi example and grouped correction checks](baselines/swap-overlap-2026-12-29.md).
 
 `region_attempts` includes unchanged endpoints and counts a whole-cell block
 once. `regions_per_local_block` excludes whole-cell blocks. `region_acceptance`
