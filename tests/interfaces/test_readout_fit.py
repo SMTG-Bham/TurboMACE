@@ -355,6 +355,12 @@ def test_held_out_errors_are_exact_and_refusals():
     starts = np.cumsum([0] + [len(a) for a in held])
     for i in range(3):
         val.add(readout_features(program, held[i:i + 1]), e_h[i:i + 1], f_h[starts[i]:starts[i + 1]])
+    restored = apply_fit(program, true, acc)
+    pe, pf = _engine(restored, held)
+    np.testing.assert_allclose(pe, true.predict(fh)[0], rtol=1e-10, atol=1e-11)
+    np.testing.assert_allclose(pf, f_h, rtol=1e-10, atol=1e-11)
+    with pytest.raises(ValueError, match="other features"):
+        apply_fit(program, true, RidgeAccumulator())
     for fit in acc.path([1e-10, 1e-4, 1.0]):
         pe, pf = fit.predict(fh)
         got = val.errors(fit)
@@ -421,6 +427,27 @@ def _random_features(nweights=6):
     return ReadoutFeatures(["readout"], [(nweights,)], random(size=n), random(size=(m, 3)),
                            random(size=(n, nweights)), random(size=(3 * m, nweights)), numbers,
                            stress=random(size=(n, 6)), sjac=random(size=(6 * n, nweights)))
+
+
+def test_score_a_path_with_stresses_and_unchanged_model_against_raw_residuals():
+    a = _random_features()
+    rng = np.random.default_rng(132)
+    e, f, s = [rng.normal(size=x.shape) for x in (a.energy, a.forces, a.stress)]
+    held = RidgeAccumulator().add(a, e, f, s)
+    fits = [_random_fit(a, seed=i) for i in range(6)]
+    path = [fits[3], None, *fits]
+    errors = held.path_errors(path)
+    for k, fit in enumerate(path):
+        pe, pf = (a.energy, a.forces) if fit is None else fit.predict(a)
+        ps = a.stress if fit is None else fit.predict_stress(a)
+        for key, residual in (("energy", pe - e), ("forces", pf - f), ("stress", ps - s)):
+            expected = np.sqrt(np.mean(residual**2))
+            assert errors[key][k] == pytest.approx(expected, abs=1.e-13)
+            if fit is None:
+                assert held.errors()[key] == pytest.approx(expected, abs=1.e-13)
+    assert all(v.shape == (0,) for v in held.path_errors([]).values())
+    with pytest.raises(ValueError, match="no structures"):
+        RidgeAccumulator().path_errors(fits)
 
 
 @pytest.mark.parametrize("cut", [1.e-10, .35, 1.0])
