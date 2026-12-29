@@ -858,6 +858,7 @@ def test_dynamic_sweep(model, scale, climb, prefetch, skin):
         np.testing.assert_allclose(band.get_positions(), control.get_positions(), rtol=0, atol=1e-14)
 
 
+@pytest.mark.parametrize("managed", [False, True])
 @pytest.mark.parametrize("start,trial,expected", [
     # The first move wakes the next image, which in turn wakes the third.
     ([1., 2., 3.], [1.25, 2.25, 3.25], [1.25, 2.25, 3.25]),
@@ -866,7 +867,7 @@ def test_dynamic_sweep(model, scale, climb, prefetch, skin):
     # A bad proposal is immaterial if the actual decision discards it.
     ([1.25, 2., 3.], [1., 100., 3.25], [1., 2., 3.]),
 ])
-def test_dynamic_prediction_misses(model, monkeypatch, start, trial, expected):
+def test_dynamic_prediction_misses(model, monkeypatch, start, trial, expected, managed):
     from ase import Atoms
 
     calls = []
@@ -884,7 +885,11 @@ def test_dynamic_prediction_misses(model, monkeypatch, start, trial, expected):
     band = TurboDyNEB(points, model, k=1., fmax=.1)
     x = band.get_positions()
     x[:, 0] = trial
-    band.set_positions(x)
+    if managed:
+        monkeypatch.setattr(Anderson, "_advance", lambda self, force: self.atoms.set_positions(x.copy()))
+        assert band.run_anderson(steps=1).steps == 1
+    else:
+        band.set_positions(x)
     np.testing.assert_array_equal(band.get_positions()[:, 0], expected)
     band.get_forces()
     np.testing.assert_array_equal(band.energies[1:-1], expected)
@@ -892,8 +897,9 @@ def test_dynamic_prediction_misses(model, monkeypatch, start, trial, expected):
     assert calls[1] == (trial[:1] if start[0] == 1. else trial[:2])
 
 
+@pytest.mark.parametrize("managed", [False, True])
 @pytest.mark.parametrize("old,new,third", [(1., 8., 3.), (8., 1., 3.2)])
-def test_dynamic_peak_changes_after_a_distant_move(model, monkeypatch, old, new, third):
+def test_dynamic_peak_changes_after_a_distant_move(model, monkeypatch, old, new, third, managed):
     """Image 1 takes or loses the peak. The resulting role change at 3 reverses its decision."""
     from ase import Atoms
     from ase.mep import DyNEB
@@ -914,7 +920,11 @@ def test_dynamic_peak_changes_after_a_distant_move(model, monkeypatch, old, new,
     trial = band.get_positions()
     trial[:, 0] = [1.2, 2.02, 3.2, 4.1]
     reference.set_positions(trial.copy())
-    band.set_positions(trial.copy())
+    if managed:
+        monkeypatch.setattr(Anderson, "_advance", lambda self, force: self.atoms.set_positions(trial.copy()))
+        assert band.run_anderson(steps=1).steps == 1
+    else:
+        band.set_positions(trial.copy())
     assert band.get_positions()[2, 0] == third
     np.testing.assert_array_equal(band.get_positions(), reference.get_positions())
     np.testing.assert_allclose(band.get_forces(), reference.get_forces(), atol=1e-12)
@@ -1104,7 +1114,7 @@ def test_managed_fire_cleanup_and_validation(model, monkeypatch):
         with pytest.raises(RuntimeError, match="interrupted"):
             band.run_fire(steps=1, fmax=1.e-9)
     band.images[1].positions[2, 0] += .03
-    assert not band._running_fire and band._fire_forces is None
+    assert not band._managed and band._saved_read is None
     fresh = TurboNEB([a.copy() for a in band.images], model, batch_size=1)
     np.testing.assert_array_equal(band.get_forces(), fresh.get_forces())
     assert band.run_fire(steps=1, fmax=1.e-9).steps == 1
@@ -1383,3 +1393,198 @@ def test_adaptive_short_gap_needs_no_general_image_search(model, monkeypatch):
     for p in neb.AutoNEB(model, interpolate="idpp")._insert(a, b, 2):
         np.testing.assert_array_equal(p.cell, a.cell)
         assert np.isfinite(p.positions).all()
+
+
+@pytest.mark.parametrize("dynamic,prefetch,scale,climb", [
+    (True, True, 0., False), (True, True, 1., True), (True, False, .4, True), (False, None, None, True)])
+@pytest.mark.parametrize("method", ["fire", "anderson", "springs"])
+def test_managed_ordered_sweep(model, dynamic, prefetch, scale, climb, method):
+    """Match the entire ASE trace, including changed peak roles and the images accepted in order."""
+    from ase.optimize import FIRE
+
+    def trace(managed):
+        points = _images(8)
+        points[2].positions[2] += points[2].cell[1]
+        opts = dict(climb=climb, batch_size=3, skin=.25 if prefetch else 0.)
+        target = .48 if dynamic else 1.e-10
+        if dynamic:
+            band = TurboDyNEB(points, model, scale_fmax=scale, fmax=target, prefetch=prefetch, **opts)
+        else:
+            band = TurboNEB(points, model, **opts)
+        group = points[0].calc._images
+        reads, moves = [], []
+        physical, write = band._physical, band.set_positions
+
+        def observe():
+            reads.append(band.get_positions().copy())
+            return physical()
+
+        def move(x, *args, **kwargs):
+            moves.append((band.imax, band.energies.copy(), x.copy()))
+            write(x, *args, **kwargs)
+            moves[-1] += (band.get_positions().copy(),)
+
+        band._physical, band.set_positions = observe, move
+        if method == "fire":
+            cls, settings = FIRE, dict(dt=.08, maxstep=.06)
+        else:
+            cls, settings = Anderson, dict(memory=3, maxstep=.06, spring_step=.5 if method == "springs" else 0.)
+        if managed:
+            run = band.run_fire if cls is FIRE else band.run_anderson
+            result = run(steps=5, fmax=target, **settings)
+            done, steps, fmax = result.converged, result.steps, result.fmax
+        else:
+            with cls(band, logfile=None, **settings) as solver:
+                done = solver.run(fmax=target, steps=5)
+                steps = solver.nsteps
+                fmax = float(np.linalg.norm(band.get_forces(), axis=1).max())
+        assert len(moves) == steps > 0
+        assert not managed or len(reads) == steps + 1
+        counts = group.calls, group.evaluations
+        return band, moves, (done, steps, fmax), counts
+
+    ref, before, expected, calls = trace(False)
+    band, moves, got, used = trace(True)
+    assert got == expected and used == calls
+    for control, trial in zip(before, moves, strict=True):
+        for a, b in zip(control, trial, strict=True):
+            np.testing.assert_array_equal(a, b)
+    np.testing.assert_array_equal(band.get_positions(), ref.get_positions())
+    np.testing.assert_array_equal(band.energies, ref.energies)
+    for current in (ref, band):
+        current.images[2].positions[2, 0] += .02
+        current.k[2] *= 1.5
+    np.testing.assert_array_equal(band.get_forces(), ref.get_forces())
+
+
+@pytest.mark.parametrize("method", ["run_fire", "run_anderson"])
+def test_managed_sweep_cleanup(model, monkeypatch, method):
+    """The masked read can be discarded. Even a failed write consumes the unmasked sweep."""
+    band = TurboDyNEB(_images(6), model, fmax=1.e-10, batch_size=1, climb=True)
+    run = getattr(band, method)
+    for bad in [dict(steps=-1), dict(steps=True), dict(fmax=np.inf), dict(maxstep=-.2)]:
+        with pytest.raises(ValueError):
+            run(**bad)
+
+    def interrupt(*args):
+        assert band._saved_read is None
+        raise RuntimeError("interrupted during prediction")
+
+    update = band.set_positions
+
+    def write(*args, **kwargs):
+        original = band.get_forces().copy()
+        band.get_forces()[:] = np.nan
+        np.testing.assert_array_equal(band.get_forces(), original)
+        with pytest.raises(RuntimeError, match="already running"):
+            band.run_anderson(steps=1)
+        update(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(band, "_predict", interrupt)
+        patch.setattr(band, "set_positions", write)
+        with pytest.raises(RuntimeError, match="interrupted during prediction"):
+            run(steps=1)
+    assert not band._managed and band._saved_read is None
+    band.images[2].positions[2, 0] += .04
+    ref = TurboDyNEB([a.copy() for a in band.images], model, fmax=band.fmax, batch_size=1, climb=True)
+    np.testing.assert_array_equal(band.get_forces(), ref.get_forces())
+    assert run(steps=1).steps == 1
+    assert not band._managed and band._saved_read is None
+
+
+def test_managed_preserves_external_residual_callbacks(model):
+    def trace(managed):
+        band = TurboNEB(_images(5), model)
+        band.get_forces()
+        identity = band.precon
+        calls = []
+
+        class RecordingPrecon:
+            def get_residual(self, i, f):
+                calls.append(i)
+                return identity.get_residual(i, f)
+
+        band.precon = RecordingPrecon()
+        if managed:
+            band.run_anderson(steps=2, fmax=1.e-10)
+        else:
+            with Anderson(band, logfile=None) as opt:
+                opt.run(steps=2, fmax=1.e-10)
+                band.get_forces()
+        return calls, band.get_positions()
+
+    before, ref = trace(False)
+    after, got = trace(True)
+    assert before and before == after
+    np.testing.assert_array_equal(ref, got)
+
+
+@pytest.mark.parametrize("batch_size,prefetch,skin", [(1, True, 0.), (3, False, .25)])
+def test_managed_sweep_checks_one_accepted_image(model, monkeypatch, batch_size, prefetch, skin):
+    """An on-demand energy needs one state check, even on a long band."""
+    def trace(managed):
+        points = _images(10)
+        band = TurboDyNEB(points, model, batch_size=batch_size, skin=skin, climb=True,
+                          prefetch=prefetch, fmax=1.e-10)
+        group = points[0].calc._images
+        checks, moves = [], []
+        write, changes = band.set_positions, TurboMACECalculator._geometry_changes
+
+        def watch(calc, atoms, tol):
+            checks.append(id(atoms))
+            return changes(calc, atoms, tol)
+
+        def move(x, *args, **kwargs):
+            with monkeypatch.context() as patch:
+                patch.setattr(TurboMACECalculator, "_geometry_changes", watch)
+                write(x, *args, **kwargs)
+            moves.append(band.get_positions().copy())
+
+        band.set_positions = move
+        if managed:
+            result = band.run_anderson(steps=3)
+            assert result.steps == 3
+        else:
+            with Anderson(band, logfile=None) as opt:
+                opt.run(fmax=band.fmax, steps=3)
+                band.get_forces()
+        endpoints = {id(points[0]), id(points[-1])}
+        return moves, band.energies, (group.calls, group.evaluations), len(checks), endpoints.intersection(checks)
+
+    before, energies, calls, visits, _ = trace(False)
+    after, actual, used, checks, endpoints = trace(True)
+    assert calls == used
+    np.testing.assert_array_equal(before, after)
+    np.testing.assert_array_equal(energies, actual)
+    assert 0 < checks <= 3 * 7 < visits  # only the seven images with another decision to follow
+    assert not endpoints
+
+
+def test_managed_sweep_failed_accepted_move(model, monkeypatch):
+    """Retry a failed singleton from the partially updated band without stale results."""
+    points = _images(6)
+    band = TurboDyNEB(points, model, batch_size=1, climb=True, fmax=1.e-10)
+    band.get_forces()
+    compute = model.compute
+    rejected = []
+
+    def fail(batch, **kwargs):
+        if batch[0] is points[2]:
+            rejected.append(points[2].positions.copy())
+            raise RuntimeError("failed on second move")
+        return compute(batch, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(model, "compute", fail)
+        with pytest.raises(RuntimeError, match="failed on second move"):
+            band.run_anderson(steps=1)
+    assert len(rejected) == 1 and not points[2].calc.results
+    np.testing.assert_array_equal(points[2].positions, rejected[0])
+    calls = _track(monkeypatch, model, points)
+    forces = band.get_forces()
+    assert calls == [[2]]
+    monkeypatch.setattr(model, "compute", compute)
+    reference = TurboDyNEB([a.copy() for a in points], model, batch_size=1, climb=True, fmax=band.fmax)
+    np.testing.assert_array_equal(forces, reference.get_forces())
+    np.testing.assert_array_equal(band.energies, reference.energies)

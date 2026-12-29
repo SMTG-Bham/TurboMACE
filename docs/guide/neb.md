@@ -205,6 +205,21 @@ print("Forward barrier (eV)", trial.emax - trial.energies[0])
 print("Reverse barrier (eV)", trial.emax - trial.energies[-1])
 ```
 
+For the final path alone, replace the `with Anderson(...)` block and
+the following `trial.get_forces()` with
+
+```python
+result = trial.run_anderson(fmax=0.005, steps=250)
+if not result.converged:
+    raise RuntimeError("The band needs more work")
+print("Steps", result.steps, "Final maximum force (eV/Å)", result.fmax)
+```
+
+This shares the projection across reads under the
+[same conditions as FIRE](#run-fire-without-observers). It accepts
+`scale`, `maxstep`, `memory` and `spring_step`. Use the optimiser
+directly to record a trajectory or attach observers.
+
 Changing the optimiser changes the trajectory. Compare the same starting
 images **at the same force tolerance**. The second example uses a tighter
 target than the first. Repeat both at the tighter target before comparing
@@ -292,9 +307,19 @@ from turbomace.neb import DyNEB
 target = 0.025
 dynamic = DyNEB(path(), model, climb=True, fmax=target, scale_fmax=0.0)
 dynamic.interpolate(mic=True, apply_constraint=True)
-with FIRE(dynamic, logfile=None) as opt:
-    converged = opt.run(fmax=target, steps=250)
+result = dynamic.run_fire(steps=250)
+if not result.converged:
+    raise RuntimeError("Inspect the unconverged dynamic band")
 ```
+
+Both `dynamic.run_fire()` and `dynamic.run_anderson()` default to the
+band's own force target. On a private band with improved tangents and
+standard images, the ordered sweep starts from the last **unmasked**
+forces. A move can reactivate a neighbour or change the climbing image.
+The sweep updates those decisions as it goes. When evaluating moves
+one at a time, only the moved image needs a new check before the next
+decision. An ordinary call to `get_forces()` after the run checks the
+whole band again.
 
 With `scale_fmax=0`, all images have the same tolerance. A positive value
 allows a larger force away from the peak. The threshold is `fmax * (1 +

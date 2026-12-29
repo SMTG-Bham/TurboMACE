@@ -370,6 +370,39 @@ and a 0.01 eV/Å target, the half step was slower in all four comparisons
 on one CPU thread (speed ratios 0.66–0.88×). Try the default first
 for this kind of path.
 
+### Repeated reads in DyNEB
+
+For a [dynamic band](guide/neb.md#dynamic-relaxation) without observers,
+`run_fire` and `run_anderson` reuse the projection at a fixed state. They
+also avoid checking every other image when a single accepted move needs
+an energy. The number of model calls stays the same.
+
+We repeated the bunched 31-atom Cu vacancy above with ASE 3.30.0 and one
+pinned CPU thread. Here the default batch size is one. Each row compares
+the optimiser used directly with the corresponding band method at the
+same settings. All proposed moves, accepted positions, peak indices,
+energies and returned forces agreed exactly.
+
+| Optimiser | Target (eV/Å) | Steps | Calls | Geometry checks | Driver (ms) | Whole solve (s) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Anderson, half step | 0.001 | 23 | 283 | 5,746 → 635 | 143 → 68 | 2.390 → 2.124 |
+| Anderson, default | 0.005 | 13 | 159 | 3,111 → 350 | 78 → 31 | 1.187 → 1.055 |
+| FIRE | 0.025 | 37 | 548 | 10,965 → 1,124 | 222 → 92 | 4.523 → 5.155 |
+
+We timed the optimisation through the final residual check, starting
+after interpolation. Driver times replay the recorded model outputs,
+after checking every input against the original calls. They include
+the ordered decisions, calculator bookkeeping and optimiser. Wall times
+include inference. The table gives medians of 12 replay pairs and six
+full pairs after warm-up, alternating the order. The driver took less
+time in every replay pair. Inference dominated the full solves on this
+shared CPU and FIRE had a higher median with reuse.
+
+With `batch_size=17`, the half step used just 25 calls for 283 images
+in both cases. Reuse reduced full band reads from 95 to 24 and geometry
+checks from 1,615 to 392. Measure on your own band and backend before
+choosing a batch size.
+
 ## Single-call timing on A100
 
 The [combined A100 results](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/a100-combined-2026-12-15.md)

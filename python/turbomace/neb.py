@@ -108,7 +108,17 @@ class _Images:
                 continue  # replaced, copied or temporarily detached during interpolation
             if calc is requester or not _BAND_PROPERTIES.issubset(calc.results) or calc.check_state(image):
                 pending.append((image, calc))
+        self._fill(pending)
 
+    def ordered_energy(self, image):
+        """Only this image can be dirty after one move in a private DyNEB sweep."""
+        with self.lock:
+            calc = image.calc
+            if not _BAND_PROPERTIES.issubset(calc.results) or calc.check_state(image):
+                self._fill([(image, calc)])
+            return calc.results["energy"]
+
+    def _fill(self, pending):
         # Invalidate first. Even a failed call must not leave a new snapshot with an old force.
         for _, calc in pending:
             calc.results = {}
@@ -280,12 +290,25 @@ def _local_forces(before, after, a, b, forces, spring, climb):
 
 
 @dataclass(frozen=True)
-class FIREResult:
+class BandResult:
     """ASE's convergence decision, number of steps and final maximum band force in eV/Å."""
 
     converged: bool
     steps: int
     fmax: float
+
+
+@dataclass(frozen=True)
+class FIREResult(BandResult):
+    """Band result for :meth:`NEB.run_fire`."""
+
+
+@dataclass(frozen=True)
+class _BandRead:
+    # Keep the projection before DyNEB masks it. A stationary image can
+    # move after a neighbour changes or another image becomes the peak.
+    projected: np.ndarray
+    sweep: tuple | None
 
 
 class NEB(ASENEB):
@@ -314,41 +337,56 @@ class NEB(ASENEB):
         attach_calculators(images, model, batch_size=batch_size, skin=skin, **load_options)
         self._window = None
         self._projection = None
-        self._running_fire = False
-        self._fire_forces = None
+        self._managed = False
+        self._saved_read = None
+        self._identity_precon = None
 
-    def run_fire(self, *, fmax=0.05, steps=200, dt=0.1, maxstep=0.2):
+    def run_fire(self, *, fmax=None, steps=200, dt=0.1, maxstep=0.2):
         """Run ASE FIRE with no observers, trajectory or log, returning a :class:`FIREResult`.
 
         For improved tangents on standard images with at most FixAtoms constraints,
         repeated reads share the entire projection until the next position write.
         Keep the band and model private to the run. Use ASE's FIRE directly to
-        install callbacks or inspect intermediate images.
+        install callbacks or inspect intermediate images. The default target
+        is 0.05 eV/Å for NEB or the band's own target for DyNEB.
         """
         from ase.optimize import FIRE
 
+        with FIRE(self, logfile=None, dt=number("dt", dt), maxstep=number("maxstep", maxstep)) as solver:
+            return self._run_solver(solver, fmax, steps, FIREResult)
+
+    def run_anderson(self, *, fmax=None, steps=200, scale=0.05, maxstep=0.15, memory=8, spring_step=0.):
+        """Run :class:`Anderson` without observers and return a :class:`BandResult`.
+
+        Keep the band and model private during the call. The same projection
+        reuse rules and force targets apply as for :meth:`run_fire`. For
+        trajectories, logging or observers use :class:`Anderson` directly.
+        """
+        with Anderson(self, scale=scale, maxstep=maxstep, memory=memory, spring_step=spring_step) as solver:
+            return self._run_solver(solver, fmax, steps, BandResult)
+
+    def _run_solver(self, solver, fmax, steps, result_type):
+        if self._managed:
+            raise RuntimeError("an optimiser is already running on this band")
+        if fmax is None:
+            fmax = self.fmax if isinstance(self, DyNEB) else .05
         target = number("fmax", fmax)
         limit = number("steps", steps, integer=True, positive=False, minimum=0)
-        with FIRE(self, logfile=None, dt=number("dt", dt), maxstep=number("maxstep", maxstep)) as solver:
-            return self._run_fire(solver, target, limit)
-
-    def _run_fire(self, solver, target, steps):
-        if self._running_fire:
-            raise RuntimeError("FIRE is already running on this band")
-        if type(self) is NEB and self._can_project():
+        if (type(self) in (NEB, DyNEB) and self._can_project()
+                and (self.precon is None or self.precon is self._identity_precon)):
             group = self._plain_group()
-            self._running_fire = group is not None and type(group.model) is TurboMACE
+            self._managed = group is not None and type(group.model) is TurboMACE
         try:
-            converged = solver.run(fmax=target, steps=steps)
+            converged = solver.run(fmax=target, steps=limit)
             residual = float(np.linalg.norm(self.get_forces(), axis=1).max())
-            return FIREResult(bool(converged), solver.nsteps, residual)
+            return result_type(bool(converged), solver.nsteps, residual)
         finally:
-            self._running_fire = False
-            self._fire_forces = None
+            self._managed = False
+            self._saved_read = None
 
     def set_positions(self, positions, *args, **kwargs):
         """Invalidate the entire projection before any attempted position change."""
-        self._fire_forces = None
+        self._saved_read = None
         return super().set_positions(positions, *args, **kwargs)
 
     def iterimages(self):
@@ -444,8 +482,8 @@ class NEB(ASENEB):
 
     def get_forces(self):
         """Return coupled forces in ASE's flattened internal image order."""
-        if self._fire_forces is not None:
-            return self._fire_forces.copy()
+        if self._saved_read is not None:
+            return self._saved_read.projected.reshape(-1, 3).copy()
         self._projection = None
         if not self._can_project():
             return super().get_forces()
@@ -454,17 +492,19 @@ class NEB(ASENEB):
         # Match ASE's choice among equal interior energies.
         top = int(energies[1:-1].argsort()[-1])
         climb = top if self.climb else None
-        projected, geometry = _project(self._segments(cell, pbc), energies, forces, self.k, climb)
+        segments = self._segments(cell, pbc)
+        projected, geometry = _project(segments, energies, forces, self.k, climb)
         self.energies, self.imax, self.emax = energies, top + 1, energies[top + 1]
         # The public identity preconditioner supplies the residual convention of the
         # installed ASE. Releases differ on component vs per-atom maxima.
         if self.precon is None:
-            self.precon = PreconImages(None, self.images)
+            self.precon = self._identity_precon = PreconImages(None, self.images)
         self.residuals = [self.precon.get_residual(i + 1, f) for i, f in enumerate(projected)
                           if i != climb or len(projected) == 1]
         self._projection = geometry
-        if self._running_fire:
-            self._fire_forces = projected.reshape(-1, 3).copy()
+        if self._managed:
+            sweep = (energies.copy(), forces, segments) if type(self) is DyNEB else None
+            self._saved_read = _BandRead(projected.copy(), sweep)
         return projected.reshape(-1, 3)
 
 
@@ -550,6 +590,7 @@ class DyNEB(NEB):
 
     def set_positions(self, positions, adjust_positions=True):
         """Decide moves from left to right, as in ASE's dynamic relaxation."""
+        saved, self._saved_read = self._saved_read, None
         inner = self.images[1:-1]
         proposed = np.asarray(positions).reshape(len(inner), len(inner[0]), 3)
         if not self._can_project() or any(
@@ -565,10 +606,17 @@ class DyNEB(NEB):
         # are still those at the start of the sweep.
         cell, pbc = inner[0].cell.array, inner[0].pbc
         x = self.get_positions().reshape(proposed.shape)
-        energies, forces = self._physical()
-        segments = self._segments(cell, pbc)
-        initial = top = int(energies[1:-1].argsort()[-1])
-        projected, _ = _project(segments, energies, forces, self.k, top if self.climb else None)
+        if saved is not None:
+            # Consume only the start of this sweep. The loop below still
+            # updates the incoming segment, energies and peak in move order.
+            energies, forces, segments = saved.sweep
+            projected = saved.projected
+            initial = top = self.imax - 1
+        else:
+            energies, forces = self._physical()
+            segments = self._segments(cell, pbc)
+            initial = top = int(energies[1:-1].argsort()[-1])
+            projected, _ = _project(segments, energies, forces, self.k, top if self.climb else None)
         residuals = np.linalg.norm(projected, axis=2).max(axis=1)
         predictions = self._predict(x, proposed, residuals, top)
         moved = self._after_moves(x, segments, energies, forces, top, predictions)
@@ -593,7 +641,14 @@ class DyNEB(NEB):
                 a.calc.store(a, *predictions[i][1])
             if i + 1 < len(inner):
                 remaining[i + 1] = moved.get(i + 1) if hit else None
-                energies[i + 1] = predictions[i][1][0] if hit else a.get_potential_energy()
+                if hit:
+                    energies[i + 1] = predictions[i][1][0]
+                elif saved is not None:
+                    # The initial read covered every image. Each earlier
+                    # accepted move already refreshed its own calculator.
+                    energies[i + 1] = a.calc._images.ordered_energy(a)
+                else:
+                    energies[i + 1] = a.get_potential_energy()
                 top = int(energies[1:-1].argsort()[-1])
 
 
@@ -980,7 +1035,7 @@ class AutoNEB:
         with self.optimizer(band, **self.kwargs) as solver:
             if (self.optimizer is FIRE and self.kwargs["logfile"] is None
                     and self.kwargs.keys() <= {"logfile", "dt", "maxstep"}):
-                result = band._run_fire(solver, target, steps)
+                result = band._run_solver(solver, target, steps, FIREResult)
                 return result.steps, result.fmax
             if type(solver) is Anderson and self.kwargs["logfile"] is None and not self.kwargs.get("trajectory"):
                 for i in range(steps + 1):
