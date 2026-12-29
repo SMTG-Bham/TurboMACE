@@ -4,6 +4,7 @@ checks and geometry helpers the constraint classes share.
 
 from __future__ import annotations
 
+from itertools import product
 from typing import Dict
 
 import numpy as np
@@ -75,23 +76,47 @@ def _check_range(cls, idx, n):
         raise ValueError(f"{cls}: atom index {bad[0]} out of range for a structure of {n} atoms")
 
 
-def _mic_image(atoms, a, b):
-    """Integer image ``k`` (3,) such that ``x_a - x_b + k @ cell`` is the minimum-image vector (periodic axes only)."""
+def _mic_images(atoms, a, b):
+    """Integer images ``k`` (n, 3) such that ``x_a - x_b + k @ cell`` are the minimum-image vectors of the atom pairs
+    ``a[i], b[i]`` (periodic axes only)."""
     cell = np.asarray(atoms.cell.array, dtype=np.float64)
     pbc = np.asarray(atoms.pbc, dtype=bool).reshape(3)
-    if not pbc.any():
-        return np.zeros(3, dtype=np.int64)
     r = np.asarray(atoms.positions[a] - atoms.positions[b], dtype=np.float64)
-    frac = np.linalg.lstsq(cell.T, r, rcond=None)[0]
-    k = np.where(pbc, -np.round(frac), 0.0)
-    # the rounded fraction is the minimum image for reasonable cells; check the 27 neighbours for skewed ones
-    best, best_d = k, np.inf
-    for d in np.array(np.meshgrid([-1, 0, 1], [-1, 0, 1], [-1, 0, 1], indexing="ij")).reshape(3, -1).T:
-        kk = k + np.where(pbc, d, 0)
-        dist = np.linalg.norm(r + kk @ cell)
-        if dist < best_d - 1e-12:
-            best, best_d = kk, dist
-    return best.astype(np.int64)
+    if not pbc.any():
+        return np.zeros((len(r), 3), dtype=np.int64)
+    basis = np.eye(3)[pbc]  # the periodic lattice vectors, in units of the cell vectors
+    inverse = np.linalg.pinv(basis @ cell)
+    image = -np.round(r @ inverse) @ basis
+    # No other image is as short as one within half the smallest distance between opposite faces of the cell
+    half = 0.5 / np.linalg.norm(inverse, axis=0).max()
+    far = np.flatnonzero(np.linalg.norm(r + image @ cell, axis=1) >= half)
+    if len(far):
+        image[far] = _search_images(r[far], cell, pbc, basis)
+    return image.astype(np.int64)
+
+
+def _search_images(r, cell, pbc, basis):
+    """The shortest of the 27 images around the rounded one, which is the minimum image if adding or subtracting one
+    periodic vector shortens no other. A more skewed cell gets a Minkowski-reduced basis first."""
+    metric = basis @ cell @ cell.T @ basis.T
+    square = np.diag(metric)
+    if np.any(2 * np.abs(metric - np.diag(square)) > (1 + 1e-9) * np.minimum.outer(square, square)):
+        from ase.geometry import complete_cell, minkowski_reduce
+
+        full = complete_cell(np.where(pbc[:, None], cell, 0.0))
+        if abs(np.linalg.det(full)) > 0:
+            basis = minkowski_reduce(full, pbc)[1][pbc].astype(np.float64)
+    lattice = basis @ cell
+    steps = np.array(list(product((-1.0, 0.0, 1.0), repeat=len(basis))))
+    k = steps - np.round(r @ np.linalg.pinv(lattice))[:, None]
+    d = np.linalg.norm(r[:, None] + k @ lattice, axis=2)
+    first = (d <= d.min(1, keepdims=True) + 1e-12).argmax(1)  # of equal images always the same one
+    return np.round(k[np.arange(len(r)), first] @ basis)
+
+
+def _mic_image(atoms, a, b):
+    """The image ``k`` (3,) of one atom pair, as in :func:`_mic_images`."""
+    return _mic_images(atoms, [a], [b])[0]
 
 
 # ---------------------------------------------------------------- base class
