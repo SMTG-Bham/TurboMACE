@@ -1629,8 +1629,8 @@ class _BatchedMDRun:
                 and getattr(self.cfg["ensemble"].barostat, "refresh_final", False)):
             # A post-step cell rescaling deliberately retains the kick forces for
             # integration. The returned ASE calculator belongs to the new geometry.
-            # Preserve the committed log, component history and number of steps.
-            self.flush(b)
+            # Leave queued rows and frames for to_items. Even the final log
+            # copy can still be in flight here after a single eager step.
             previous_bad = _bad_of(b) if b.bad is None else b.bad
             try:
                 rebuild = self.cfg["skin"] <= 0
@@ -1953,9 +1953,11 @@ class _BatchedMDRun:
 
     def to_items(self, b, pos, vel, cell=None, comp_state=None):
         """Host items of the batch at ``pos``/``vel``/``cell`` (its state after ``b.step`` steps)."""
-        self.flush(b)
         lo = None if b.pos_lo is None else (_lo_of(b) if pos is b.pos else b.x0_lo if pos is b.x0 else None)
         pos, vel = np.asarray(pos.cpu().numpy(), dtype=np.float64), np.asarray(vel.cpu().numpy(), dtype=np.float64)
+        # These blocking transfers complete earlier asynchronous log and
+        # trajectory copies on the same stream, including on an OOM retry.
+        self.flush(b)
         if lo is not None:  # float32 state: the positions are pos + pos_lo
             pos = pos + lo.cpu().numpy()
         cells = np.asarray((b.cell if cell is None else cell).cpu().numpy(), dtype=np.float64)
