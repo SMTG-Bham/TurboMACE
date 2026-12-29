@@ -1090,6 +1090,19 @@ def test_adaptive_cache_and_order(model, monkeypatch):
     assert stages[-1][1][0] is not result.images[0]
 
 
+def _check_recomputed_restart(resumed, complete, start):
+    # Explicit images are evaluated together instead of in their original
+    # windows. Different batch shapes can change fp64 reduction order.
+    from dataclasses import replace
+
+    for got, expected in zip(resumed.stages, complete.stages[start:], strict=True):
+        assert replace(got, fmax=expected.fmax) == expected
+        assert got.fmax == pytest.approx(expected.fmax, abs=1.e-11, rel=0.)
+    np.testing.assert_allclose(resumed.energies, complete.energies, rtol=0., atol=1.e-11)
+    np.testing.assert_allclose([a.positions for a in resumed.images], [a.positions for a in complete.images],
+                               rtol=0., atol=1.e-11)
+
+
 def test_adaptive_restart_and_full_residual(model):
     from turbomace.neb import AutoNEB
 
@@ -1111,9 +1124,7 @@ def test_adaptive_restart_and_full_residual(model):
     # Do not assume that an external single-point cache came from this model.
     images[0].calc.results["energy"] += 1.e3
     resumed = driver.run(images, resume=stage, steps=2, fmax=1.e-9)
-    assert resumed.stages == result.stages[2:]
-    np.testing.assert_array_equal(resumed.energies, result.energies)
-    np.testing.assert_array_equal([a.positions for a in resumed.images], [a.positions for a in result.images])
+    _check_recomputed_restart(resumed, result, 2)
     with pytest.raises(ValueError, match="resume"):
         driver.run(path, resume=stage)
     again = driver.run(result.images, resume=result.stages[-1], steps=0)
@@ -1207,12 +1218,10 @@ def test_adaptive_disk_restart_reproduces_insertions_and_final_path(model, tmp_p
         np.testing.assert_array_equal(a.info["total_spin"], original[0].info["total_spin"])
     assert images[0].get_potential_energy() == complete.energies[0]
     continued = restart.run(images, steps=2, fmax=1.e-9, resume=stage)
-    np.testing.assert_array_equal(continued.energies, complete.energies)
-    np.testing.assert_array_equal([a.positions for a in continued.images], [a.positions for a in complete.images])
-    assert complete.stages[2:] == continued.stages
+    _check_recomputed_restart(continued, complete, 2)
     warm = restart.run(resume=saved, steps=2, fmax=1.e-9)
     assert warm.evaluations == continued.evaluations - len(images)
-    assert warm.calls < continued.calls and warm.stages == continued.stages
+    assert warm.calls < continued.calls and warm.stages == complete.stages[2:]
     np.testing.assert_array_equal(warm.energies, complete.energies)
     np.testing.assert_array_equal([a.positions for a in warm.images], [a.positions for a in complete.images])
     with pytest.raises(ValueError, match="omit images"):
