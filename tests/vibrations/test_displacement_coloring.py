@@ -368,6 +368,36 @@ def test_model_guard_is_closed_for_extra_dependencies():
         assert coloring._radius(model) is None
 
 
+@pytest.mark.parametrize("cutoff, options", [
+    (4.5, dict(first_block="RealAgnosticInteractionBlock")),
+    (5., dict(block="RealAgnosticDensityResidualInteractionBlock",
+              first_block="RealAgnosticDensityInteractionBlock", pair_repulsion=True)),
+])
+def test_shorter_cpu_cutoffs_group_only_verified_programs(cutoff, options):
+    from support.helpers import make_model
+    from turbomace import load
+    from turbomace.export.mace_export import export_model
+
+    program = export_model(make_model(r_max=cutoff, **options))
+    model = load(program, device="cpu", precision="fp64", radial="exact")
+    assert coloring._radius(model) == 4
+    # Every third neighbour lies on the cutoff in the unperturbed chain.
+    a = chain(n=34, periodic=False)
+    a.positions[:, 0] *= cutoff / 4.5
+    a.positions[:, 2] += .005 * (-1.)**np.arange(len(a))
+    full = Vibrations(model, max_batch=5).run(a)
+    grouped, stats = Vibrations(model, coloring=True, max_batch=7).run(a, return_stats=True)
+    assert 0 < stats.color_groups and stats.evaluations < 1 + 6 * len(a)
+    np.testing.assert_allclose(grouped.to_ase().get_hessian_2d(), full.to_ase().get_hessian_2d(),
+                               rtol=1.e-10, atol=1.e-10)
+    model.r_max = 4.5 if cutoff == 5. else 5.
+    assert coloring._radius(model) is None
+    model.r_max = cutoff
+    model.is_cuda = True
+    model.engine = SimpleNamespace(_repeated_allowed=True)
+    assert coloring._radius(model) is None
+
+
 def test_plan_complete_before_unbatched_equilibrium(local, monkeypatch):
     completed = []
     original = coloring._colors

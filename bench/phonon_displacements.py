@@ -255,8 +255,11 @@ def main(argv=None):
                 label = "undefined" if cv is None else f"{100 * cv:+.2f}%"
                 cell = f"{n}x{n}x{n}" if n is not None else f"{args.nfree}-pt"
                 size = row["atoms"] * (n**3 if n is not None else 1)
+                groups = ""
+                if STRATEGIES[row["strategy"]].get("coloring"):
+                    groups = f"{row['color_groups']} groups  " if row["color_groups"] else "ungrouped  "
                 print(f"{name:8s} {cell} {size:5d} atoms  {row['strategy']:9s} "
-                      f"{row['evaluations']:4d} structures  {row['seconds']:8.3f} s (min {row['seconds_min']:.3f})  "
+                      f"{row['evaluations']:4d} structures  {groups}{row['seconds']:8.3f} s (min {row['seconds_min']:.3f})  "
                       f"dC {row['force_constant_error']:.1e} eV/A^2  dE {row['energy_error_mev']:.1e} meV  "
                       f"d(E|E|) bound {row['squared_energy_bound_mev2']:.2g} meV^2  "
                       f"uncertain signs {row['uncertain_signs']}/{row['sampled_modes']}  "

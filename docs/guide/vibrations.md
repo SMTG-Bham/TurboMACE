@@ -233,8 +233,9 @@ number of groups in repeated cells. It checks the same disjoint force
 rows for every ordering. If several plans tie, it keeps the first.
 
 The optimization accepts the local two-interaction MP-0 and MPA-0 operator
-sequences at a 6 Å cutoff, fp64 on a single CPU or CUDA model, and
-unconstrained two-point displacements up to 0.1 Å. It requires at least
+sequences at a 6 Å cutoff in fp64 on a single CPU or CUDA model. CPU also
+supports the MP-0b2-small sequence at 5 Å and OFF23-small at 4.5 Å.
+It uses unconstrained two-point displacements up to 0.1 Å and requires at least
 32 selected sites. The planner limits the simulation cell to 8192 atoms
 and the union graph to 1,048,576 directed edges. Ordinary batching
 handles other cases, including dispersion, additional model inputs,
@@ -282,7 +283,9 @@ These runs used MACE-MPA-0 medium in fp64 at `delta=0.01`. The largest force con
 
 Use `turbomace bench phonon-displacements MODEL.tmace --structure CELL.extxyz
 --supercells 1 --strategies all coloring hops3 hops2`. The first strategy
-provides the reference. Add `--raw` to check the sum rule before corrections.
+provides the reference. Check for the group count in each grouping row.
+`ungrouped` means the planner used ordinary displacements for that run.
+Add `--raw` to check the sum rule before corrections.
 For separate process memory peaks run one strategy per process.
 
 To check the sign of a soft mode, compare **all corrected blocks** with a
