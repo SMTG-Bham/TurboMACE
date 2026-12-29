@@ -37,20 +37,29 @@ from turbomace.export.mace_export import export_model
 from turbomace.neighbors import build_graph
 
 out = {}
+probe = sys.argv[2:] == ["probe"]
 big = bulk("C", "diamond", a=3.57, cubic=True) * (10, 10, 10)  # 8000 atoms
 big.set_atomic_numbers(np.random.default_rng(0).choice((1, 6, 8), size=len(big)))
 big.rattle(0.1, seed=1)
 cases = {"l3": VARIANTS["residual"], "l2": VARIANTS["corr2_lmax2"], "l1": dict(max_ell=1, hidden="8x0e+8x1o"),
          "mlp24": dict(mlp="24x0e"), "zbl": VARIANTS["agnesi_zbl"], "density": VARIANTS["density"]}
 for name, kw in cases.items():
+    if probe and name != "l3":
+        continue
     prog = export_model(make_model(**kw))
     for precision in ("fp64", "fp32"):
+        if probe and precision != "fp64":
+            continue
         tm = load(prog, device="cuda", precision=precision)
         for gname, structs, skin in (("small", sample_structures(), 0.0), ("big", [big], 1.0)):
+            if probe and gname != "small":
+                continue
             g, gc, gp = build_graph(structs, tm.r_max + skin, tm.species_of)
             for rep in range(2):
                 for k, v in tm.compute_graph(g, node_energy=True, cells=gc, pbc=gp).items():
                     out[f"{name}/{precision}/{gname}/r{rep}/{k}"] = np.asarray(v)
+        if probe:
+            continue
         tm.engine.tile_rows = 7  # per-tile geometry and harmonics
         g, gc, gp = build_graph(sample_structures(), tm.r_max, tm.species_of)
         for k, v in tm.compute_graph(g, node_energy=True, cells=gc, pbc=gp).items():
@@ -77,3 +86,29 @@ def test_cuda_elem_switches_bit_identical(tmp_path):
         if "/r0/" in key:
             assert np.array_equal(new[key], new[key.replace("/r0/", "/r1/")]), key
         assert np.array_equal(new[key], old[key]), key
+
+
+@pytest.mark.slow
+def test_cuda_elem_switches_individually(tmp_path):
+    """Isolate a small fp64 difference with one switch disabled per process."""
+    skip_unless_cuda()
+    reference = None
+    differences = []
+    for switch in (None, *SWITCHES):
+        env = python_env({"TM_DETERMINISTIC": "1"}, remove=SWITCHES)
+        if switch:
+            env[switch] = "0"
+        path = tmp_path / f"{switch}.npz"
+        run_python(SCRIPT, path, "probe", cwd=ROOT, env=env)
+        with np.load(path) as arrays:
+            got = dict(arrays)
+        if reference is None:
+            assert "l3/fp64/small/r0/forces" in got
+            reference = got
+            continue
+        assert got.keys() == reference.keys()
+        for key, value in got.items():
+            if not np.array_equal(value, reference[key]):
+                delta = np.abs(value - reference[key])
+                differences.append((switch, key, int(np.count_nonzero(delta)), float(delta.max())))
+    assert not differences, f"(disabled switch, output, changed elements, max absolute error) {differences}"
