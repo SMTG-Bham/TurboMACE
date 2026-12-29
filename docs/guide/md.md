@@ -659,13 +659,31 @@ sample = sampler.run(alloy, temperature=600, blocks=5000, steps=4, surrogate=fit
 ```
 
 The sampler shuffles the candidate sphere centres independently of the elements.
-For a model with $L$ message-passing layers, sites from different spheres must be
+By default, for a model with $L$ message-passing layers, sites from different spheres must be
 more than $2L$ graph edges apart, including across periodic boundaries.
 The sampler also excludes any pair edge of the surrogate between spheres.
 Each site energy can then change in response to at most one sphere. The correction
 uses each sphere's own sum of site energy changes, so one rejection leaves the
 other decisions intact. By default the model evaluates all site energies together.
 On the CPU, `local=True` instead updates the stored message sums of the affected sites.
+
+To pack more spheres into a cell, set `region_gap` to a nonnegative minimum gap
+between sphere surfaces in Å. The centre spacing is then at least twice the
+radius plus the gap. Spheres still share no sites or surrogate edges. After the
+cheap proposals, trace $L$ graph edges from each **changed** site. If two
+regions can affect the same site energy, join them. Each connected group gets
+one correction using its total model change minus its total surrogate change.
+This keeps every acceptance exact even at zero gap. Reversing any accepted
+groups preserves the changed sites and hence the groups. The
+[finite-state proof](https://github.com/osoulas/mace-lean/blob/2a99516080dbbac65526465bf2edda9fbde7517b/MaceLean/OverlapMoves.lean)
+gives the conditions on the proposal and the site energies.
+
+Small gaps can turn most proposals into a single decision and reduce acceptance.
+Compare `sample.correction_groups` with `sample.region_proposals` and check
+`sample.max_group_size`. The benchmark option `--region-gaps 0 14 17` adds these
+gaps alongside the separated baseline for each radius.
+In [small CPU comparisons](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/swap-overlap-2026-12-29.md),
+packing in more proposals at zero gap changed fewer sites per block.
 
 Each sphere gets exactly `steps` random site pairs. Like pairs, repeated sites and
 rejections count. Every tenth block by default uses the whole cell as one region

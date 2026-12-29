@@ -29,6 +29,7 @@ production planning. Between-chain scatter contributes a floor to the standard e
 ``--region-radii`` adds one-pair and fitted blocks in separated spheres, timed one chain at a time. Each sampled
 block counts once, even if only some regions changed. Every ``--global-interval`` blocks the whole cell is one
 region. Use ``--region-eval both`` on CPU for full evaluations and stored message sums.
+With ``--region-gaps``, also try closer spheres, correcting overlapping model reaches in groups.
 
 Speed: the seconds per block (per attempt for serial) come from separate runs without observations: the surrogate
 sampler's own run, and ``SwapMonteCarlo.run`` with ``prefetch=1``, ``prefetch="auto"`` and ``local=True`` for the serial
@@ -48,6 +49,7 @@ from __future__ import annotations
 
 import argparse
 from collections import OrderedDict
+from itertools import product
 import json
 from pathlib import Path
 import platform
@@ -203,11 +205,14 @@ def chains_of(mc, at, k, surrogate, temperature, blocks, chains, counter, common
         attempts = sum(r.region_attempts for r in results)
         proposals = sum(r.region_proposals for r in results)
         kept = sum(r.region_accepted for r in results)
+        corrections = sum(r.correction_groups for r in results)
         changed = sum(r.changed_sites for r in results)
         regional = blocks * chains - global_blocks
         extra = dict(global_blocks=global_blocks, regional_blocks=regional, region_attempts=attempts,
                      regions_per_local_block=(attempts - global_blocks) / regional if regional else None,
                      region_proposals=proposals, region_accepted=kept, region_acceptance=kept / proposals if proposals else None,
+                     correction_groups=corrections, max_group_size=max(r.max_group_size for r in results),
+                     regions_per_correction=proposals / corrections if corrections else None,
                      changed_sites=changed, changed_per_block=changed / info["blocks"],
                      block_returns=info["returns"], block_accepted=info["accepted"])
     return dict(**extra, rhat_energy=split_rhat(energies), rhat_unlike=split_rhat(counts), rhat_wave=split_rhat(waves),
@@ -348,9 +353,9 @@ def _regional_rows(args, base, mc, at, timing_at, common, counter, fit):
     zero, overhead = _single_pair_control(at)
     variants = [("region pairs", 1, zero, overhead, 0, None)]
     variants.extend(("region fit", k, fit.surrogate, fit.seconds, fit.samples, fit.rmse) for k in args.k)
-    for radius in args.region_radii:
+    for radius, gap in product(args.region_radii, [None, *args.region_gaps]):
         for local in ([False, True] if args.region_eval == "both" else [args.region_eval == "sums"]):
-            region = dict(region_radius=radius, global_interval=args.global_interval, local=local)
+            region = dict(region_radius=radius, region_gap=gap, global_interval=args.global_interval, local=local)
             for method, k, surrogate, cost, samples, rmse in variants:
                 stats = chains_of(mc, at, k, surrogate, args.temperature, args.blocks, args.chains, counter,
                                   common=common, burn_fraction=args.burn, region=region)
@@ -402,6 +407,8 @@ def _finish(group, n, max_rhat=None):
         if "region_radius" in row:
             path = "sums" if row["local"] else "full"
             name += f" {row['region_radius']:g} A {path}"
+            if row.get("region_gap") is not None:
+                name += f" gap {row['region_gap']:g} A"
         if reasons:
             print(f"{n:5d} {name} k={row['k']} rate withheld ({', '.join(reasons)})", flush=True)
         print(f"{n:5d} {name:13s} walkers={row.get('walkers', 1)} k={row['k']:2d} {1e3 * row['seconds_per_block']:7.3f} ms/block "
@@ -432,6 +439,8 @@ def main(argv=None):
                         help="withhold rates if any split R-hat exceeds this bound or any diagnostic is missing")
     parser.add_argument("--region-radii", nargs="+", type=float,
                         help="also compare a single pair per region with fitted regional blocks at these radii in A")
+    parser.add_argument("--region-gaps", nargs="+", type=float, default=[],
+                        help="also try these minimum gaps between sphere surfaces in A, grouping overlapping reaches")
     parser.add_argument("--region-eval", choices=("full", "sums", "both"), default="full",
                         help="use full site energies, CPU stored message sums, or both")
     parser.add_argument("--global-interval", type=int, default=10,
@@ -465,13 +474,15 @@ def main(argv=None):
             parser.error("--retime reuses the saved regional settings")
         if len(set(args.region_radii)) != len(args.region_radii) or not all(0 < r < np.inf for r in args.region_radii):
             parser.error("region radii must be distinct, positive and finite")
+        if len(set(args.region_gaps)) != len(args.region_gaps) or not all(0 <= g < np.inf for g in args.region_gaps):
+            parser.error("region gaps must be distinct, nonnegative and finite")
         if args.region_eval != "full" and args.device != "cpu":
             parser.error("stored regional sums require --device cpu")
         if not 2 <= args.global_interval <= args.blocks:
             parser.error("include local and whole-cell proposals in the sampled blocks")
         if args.timing % args.global_interval:
             parser.error("use a whole number of regional periods in --timing")
-    elif args.region_eval != "full" or args.global_interval != 10:
+    elif args.region_eval != "full" or args.global_interval != 10 or args.region_gaps:
         parser.error("supply --region-radii for regional settings")
 
     import torch
@@ -542,6 +553,7 @@ def main(argv=None):
             for row in group:
                 if row["method"] in ("region pairs", "region fit"):
                     region = {key: row[key] for key in ("region_radius", "global_interval", "local")}
+                    region["region_gap"] = row.get("region_gap")
                     surrogate, cost = pairs if row["method"] == "region pairs" else (fit.surrogate, fit.seconds)
                     row["seconds_per_block"] = seconds_per_block(mc, timing_at, row["k"], surrogate, row["temperature"],
                                                                  args.timing, row["walkers"], region=region)

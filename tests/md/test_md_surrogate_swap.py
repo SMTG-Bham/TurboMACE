@@ -308,7 +308,107 @@ def test_regional_swaps_sample_every_occupation_with_one_call_per_block(monkeypa
     np.testing.assert_array_equal(at.numbers, [1, 2]*3)
 
 
-def test_long_surrogate_edges_exclude_otherwise_independent_regions(monkeypatch):
+def test_endpoint_dependent_groups_obey_detailed_balance(monkeypatch):
+    """Enumerate every joint endpoint and every correction outcome on all twenty occupations."""
+    from turbomace.md import _swap_regions
+
+    class Coupled(_ShortRange):
+        r_max = 1.75
+
+        @staticmethod
+        def sites(numbers):
+            # Site 2 reads both 1 and 3. A move at 3 may have to share a correction with
+            # one at 1 even if neither changed site is within one edge of the other.
+            x = np.asarray(numbers) - 1
+            nodes = _ShortRange.sites(numbers)
+            nodes[2] += .023 * x[1] * x[3] - .011 * x[2] * x[3]
+            return nodes
+
+    at = _two_regions()
+    at.positions[3:, 0] -= 3.5
+    shell = ShellSurrogate(at, shells=1, cutoff=1.1)
+    shell.J[0, 0, 1] = shell.J[0, 1, 0] = -.007
+    model = Coupled()
+    graph = _swap_regions.SiteGraph(model, at)
+    states = states_of(at.numbers)
+    labels = {s: i for i, s in enumerate(states)}
+    energy = {s: model.sites(s).sum() for s in states}
+    cheap = {s: shell.energy(s) for s in states}
+    beta = 1 / (kB * 320.)
+    regions = [np.arange(3), np.arange(3, 6)]
+    left, right = [block_kernel(states, cheap, shell.energy, beta, 2, sites=r) for r in regions]
+    proposal = left @ right
+    kernel = np.zeros_like(proposal)
+    outcomes = set()
+    for i, j in zip(*np.nonzero(proposal)):
+        x, y = np.array(states[i]), np.array(states[j])
+        changes, reaches = [], []
+        for r in regions:
+            sites = r[x[r] != y[r]]
+            if len(sites):
+                alone = x.copy()
+                alone[sites] = y[sites]
+                changes.append(shell.energy(alone) - cheap[states[i]])
+                reaches.append(np.flatnonzero(graph.hops(sites, 1) >= 0))
+        if not changes:
+            kernel[i, i] += proposal[i, j]
+            continue
+        owner = np.full(len(at), -1)
+        groups = _swap_regions._partition(owner, reaches)
+        rows = owner >= 0
+        delta = np.bincount(owner[rows], weights=(model.sites(y) - model.sites(x))[rows])
+        costs = np.bincount(groups, weights=changes)
+        accept = np.array([_correction_acceptance(d, h, beta) for d, h in zip(delta, costs)])
+        outcomes.add((len(changes), len(costs)))
+        for take in itertools.product([False, True], repeat=len(costs)):
+            mask = rows & np.array(take)[owner]
+            result = tuple(np.where(mask, y, x))
+            prob = np.prod(np.where(take, accept, 1 - accept))
+            kernel[i, labels[result]] += proposal[i, j] * prob
+            assert np.isclose(energy[result] - energy[states[i]], delta[list(take)].sum(), rtol=0, atol=1e-14)
+    assert outcomes == {(1, 1), (2, 1), (2, 2)}
+    p = boltzmann(states, energy, beta)
+    flow = p[:, None] * kernel
+    np.testing.assert_allclose(kernel.sum(axis=1), 1., atol=1e-14, rtol=0)
+    np.testing.assert_allclose(flow, flow.T, atol=1e-14, rtol=0)
+
+    monkeypatch.setattr(_swap_regions, "_local_layers", lambda _: 1)
+    run = SurrogateSwapMonteCarlo(model, seed=2).run(
+        at, temperature=320., blocks=150, steps=3, surrogate=shell, region_radius=1.1, region_gap=0.,
+        global_interval=5, observe=tuple)
+    assert run.max_group_size == 2 and run.correction_groups < run.region_proposals
+    assert run.region_accepted > run.accepted
+    np.testing.assert_allclose(run.energies, [energy[x] for x in run.observations], rtol=0, atol=1e-14)
+
+
+@pytest.mark.parametrize("tilt,full", [(0., True), (0., False), (2.5, True), (2.5, False)])
+def test_region_gap_uses_shortest_distance_across_cell_faces(tilt, full):
+    from turbomace.md import _swap_regions
+
+    at = _two_regions()
+    at.cell = [[12, 0, 0], [tilt, 9, 0], [0, 0, 8]]
+    at.pbc = [True, True, full]
+    at.positions[3:] += at.cell[1]
+    at.positions[0, 0] = -1.e-17
+    shell = ShellSurrogate(at, shells=1, cutoff=1.1)
+    graph = _swap_regions.SiteGraph(_ShortRange(), at)
+    for gap, expected in [(0., 2), (4.1, 1)]:
+        layout = _swap_regions._Regions(at, graph, 1, shell, 1.1, gap)
+        for seed in range(5):
+            assert len(list(layout.choose(np.random.default_rng(seed)))) == expected
+
+
+def test_shared_rows_join_regions_transitively_and_leave_other_decisions_independent():
+    from turbomace.md._swap_regions import _partition
+
+    labels = np.full(10, -1)
+    reaches = [[0, 1], [6, 8], [2, 3], [4, 5], [1, 4], [3, 5], [7, 8]]
+    np.testing.assert_array_equal(_partition(labels, reaches), [0, 1, 0, 0, 0, 0, 1])
+    np.testing.assert_array_equal(labels, [0, 0, 0, 0, 0, 0, 1, 1, 1, -1])
+
+
+@pytest.mark.parametrize("gap", [None, 0.])
+def test_long_surrogate_edges_exclude_otherwise_independent_regions(monkeypatch, gap):
     from turbomace.md import _swap_regions
 
     monkeypatch.setattr(_swap_regions, "_local_layers", lambda model: 1)
@@ -316,11 +416,12 @@ def test_long_surrogate_edges_exclude_otherwise_independent_regions(monkeypatch)
     # The third shell includes the edge from site 2 to site 3.
     shell = ShellSurrogate(at, shells=3, cutoff=5.2)
     run = SurrogateSwapMonteCarlo(_ShortRange()).run(
-        at, temperature=330., blocks=20, surrogate=shell, region_radius=2.1, global_interval=None)
+        at, temperature=330., blocks=20, surrogate=shell, region_radius=2.1, region_gap=gap, global_interval=None)
     assert run.region_attempts == 20
 
 
-def test_regional_blocks_with_several_swaps_agree_with_stored_sums():
+@pytest.mark.parametrize("gap", [None, 0., 8.])
+def test_regional_blocks_with_several_swaps_agree_with_stored_sums(gap):
     from support.model_cases import variant_export
     from turbomace import load
     from md.test_md_swap import chain
@@ -330,15 +431,21 @@ def test_regional_blocks_with_several_swaps_agree_with_stored_sums():
     shell = ShellSurrogate(at, shells=1, cutoff=2.1)
     shell.J[0, 0, 1] = shell.J[0, 1, 0] = .01
     opts = dict(temperature=3000., blocks=30, steps=5, surrogate=shell, region_radius=2.4,
-                global_interval=7, observe=lambda x: tuple(x))
+                global_interval=7, region_gap=gap, observe=lambda x: tuple(x))
     driver = SurrogateSwapMonteCarlo(model, seed=34)
     full = driver.run(at, **opts)
     local = driver.run(at, **opts, local=True)
     assert full.region_attempts > full.blocks and full.region_accepted > 0
+    assert 0 < full.correction_groups <= full.region_proposals
+    assert full.correction_groups == local.correction_groups and full.max_group_size == local.max_group_size
+    if gap is None:
+        assert full.max_group_size == 1 and full.correction_groups == full.region_proposals
+    else:
+        assert full.max_group_size > 1 and full.correction_groups < full.region_proposals
     assert full.region_accepted == local.region_accepted
     assert full.observations == local.observations
     np.testing.assert_allclose(full.energies, local.energies, rtol=0, atol=1.e-9)
-    for b in range(0, full.blocks, 4):
+    for b in range(full.blocks):
         trial = at.copy()
         trial.numbers = full.observations[b]
         assert full.energies[b] == pytest.approx(model.compute(trial, forces=False, stress=False)["energy"], abs=1.e-9)
@@ -355,6 +462,11 @@ def test_regions_require_known_locality_for_both_energies():
         driver.run(at, region_radius=2., surrogate=shell, **kw)
     with pytest.raises(ValueError, match="region_radius"):
         driver.run(at, local=True, surrogate=shell, **kw)
+    with pytest.raises(ValueError, match="region_radius"):
+        driver.run(at, region_gap=0., surrogate=shell, **kw)
+    for gap in (-1, True, np.inf, np.nan):
+        with pytest.raises(ValueError, match="region_gap"):
+            driver.run(at, region_radius=2., region_gap=gap, surrogate=shell, **kw)
     with pytest.raises(ValueError, match="global_interval"):
         driver.run(at, region_radius=2., global_interval=0, surrogate=shell, **kw)
     shell.J[0, 0, 1] = .3

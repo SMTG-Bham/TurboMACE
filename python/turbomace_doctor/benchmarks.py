@@ -134,6 +134,7 @@ BENCHMARKS: Dict[str, Benchmark] = {
     "md-thermostat": Benchmark("bench.diagnose_md_thermostat", STUDY, "where a mean temperature away from the target comes from"),
     "plumed-metad-grid": Benchmark("bench.plumed_metad_grid", STUDY, "direct against gridded 1D PLUMED METAD: deposition, restart and evaluation cost and accuracy at fixed histories", needs="PLUMED (PLUMED_KERNEL and the plumed binding)"),
     "surrogate-swap": Benchmark("bench.surrogate_swap", STUDY, "blocks of cheap surrogate swaps with one corrected model energy (#794): effective samples per second against serial, prefetched and local swap MC"),
+    "swap-overlap": Benchmark("bench.swap_overlap", STUDY, "nearest-site energy errors for overlapping alloy moves on both possible backgrounds"),
     "shared-opes": Benchmark("bench.shared_opes", STUDY, "shared OPES checkpoints and restarts across MPI walkers",
                              needs="at least two MPI ranks, mpi4py and PLUMED with MPI and OPES"),
     "plumed-walkers": Benchmark("bench.plumed_walkers", STUDY, "PLUMED's per-step cost across walkers and beads against the device restraint, on CPU and CUDA", needs="PLUMED (PLUMED_KERNEL and the plumed binding)"),

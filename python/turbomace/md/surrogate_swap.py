@@ -180,7 +180,9 @@ class SurrogateSwapResult:
     with no proposed changes. ``region_attempts`` counts regions including null moves and
     whole-cell regions, ``region_proposals`` their nontrivial endpoints, ``region_accepted``
     their accepted changes and ``changed_sites`` the total accepted site changes between
-    endpoints. ``model_calls`` counts the initial evaluation and joint endpoint evaluations.
+    endpoints. ``correction_groups`` counts independent decisions and ``max_group_size`` the
+    largest number of nontrivial regions sharing one. ``model_calls`` counts the initial
+    evaluation and joint endpoint evaluations.
     """
 
     atoms: object
@@ -198,6 +200,8 @@ class SurrogateSwapResult:
     region_proposals: int = 0
     region_accepted: int = 0
     changed_sites: int = 0
+    correction_groups: int = 0
+    max_group_size: int = 0
 
 
 @dataclass
@@ -365,13 +369,16 @@ class SurrogateSwapMonteCarlo:
         return SurrogateFit(surrogate, len(occupations), rmse, time.perf_counter() - t0)
 
     def run(self, structure, *, temperature, blocks, steps=4, surrogate, observe=None, region_radius=None,
-            global_interval=10, local=False):
+            global_interval=10, local=False, region_gap=None):
         """Run ``blocks`` blocks of ``steps`` surrogate swaps each, with ``temperature`` in K.
         ``observe(numbers)`` is called after every block with the occupation (atomic numbers by site).
 
         Give ``region_radius`` in Å to propose ``steps`` random site pairs in each of several
         separated spheres. Rejections and like pairs count. All proposals share a single
-        model evaluation and have independent acceptance tests. Requires a local TurboMACE
+        model evaluation. By default their model reaches are disjoint. With a nonnegative
+        ``region_gap`` in Å between sphere surfaces, reaches may overlap. All regions whose
+        changes can affect a common site energy share one joint correction, transitively.
+        No surrogate edge may join two spheres in either schedule. Requires a local TurboMACE
         potential and a frozen :class:`ShellSurrogate`. With ``local=True``, the CPU updates
         stored message sums for the affected sites. Every ``global_interval`` blocks, use
         the entire cell as one region to mix distant sites. Passing None disables global
@@ -384,9 +391,9 @@ class SurrogateSwapMonteCarlo:
             from ._swap_regions import run_regions
 
             return run_regions(self, structure, float(beta[0]), blocks, steps, surrogate, observe, region_radius,
-                               global_interval, local)
-        if local or global_interval != 10:
-            raise ValueError("local and global_interval require region_radius")
+                               global_interval, local, region_gap)
+        if local or global_interval != 10 or region_gap is not None:
+            raise ValueError("local, global_interval and region_gap require region_radius")
         return self._run_batch([structure], beta, blocks, steps, [surrogate], observe, [self.seed])[0]
 
     def run_many(self, structures, *, temperature, blocks, steps=4, surrogate, observe=None, seeds=None):

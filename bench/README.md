@@ -158,7 +158,7 @@ the selector flags below.
 | `cuda-sender` | `cuda_sender.py` | `--model MODEL.tmace --output OUT.json` on one CUDA device with NVML or `nvidia-smi` |
 | [`cuda-spline-tables`](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-spline-tables-970.md) | `cuda_spline_tables.py` | `select`, `grow`, `host`, `layout` or `grid`, then `MODEL.tmace --sets 8 12 30 --precision fp32 fp64 --output OUT.json`. One process per case, run twice (the first can compile kernels). Needs an unshared GPU. NVML or `nvidia-smi` samples CUDA device zero by GPU UUID. |
 | [`shared-opes`](#shared-opes-histories-on-mpi-ranks) | `shared_opes.py` | One water walker per MPI rank with PLUMED built for shared OPES. |
-| studies | `qtb-anharmonic`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`), `conditional-force`, `mean-force-variance`, `md-thermostat`, `plumed-metad-grid`, `plumed-walkers`, `plumed-md`, `surrogate-swap`, `readout-ridge`, `readout-stability`, `readout-sweeps`, `readout-stream`, `training-changing`, `centred-energy`, `training-graph-buckets`, `phonon-bloch`, `materials-transfer`, `hybrid-muon`, `native-sampling` (`--deposition`: `sampling_deposition.py`), `sampling-statistics`, `shared-walkers` | |
+| studies | `qtb-anharmonic`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`), `conditional-force`, `mean-force-variance`, `md-thermostat`, `plumed-metad-grid`, `plumed-walkers`, `plumed-md`, `surrogate-swap`, `swap-overlap`, `readout-ridge`, `readout-stability`, `readout-sweeps`, `readout-stream`, `training-changing`, `centred-energy`, `training-graph-buckets`, `phonon-bloch`, `materials-transfer`, `hybrid-muon`, `native-sampling` (`--deposition`: `sampling_deposition.py`), `sampling-statistics`, `shared-walkers` | |
 | tools | `report` (`report.py`), `stats` (`repeat_stats.py`), `piglet-xml` (`piglet_xml.py`), `gaudi-fixtures` (`gaudi_fixtures.py`), `op-inventory` (`op_inventory.py`), `split-radial` (`split_radial.py`) | |
 
 Every name except `engine` needs this source checkout. The command runs the `bench/` of the checkout the installed
@@ -1591,6 +1591,25 @@ one observation per block including rejections, partial changes and returns.
 Every fifth block in this example uses the entire cell to mix distant sites.
 Regional chains run separately even with `--batch-chains`. Only the global
 comparisons include timing widths above one.
+
+Add `--region-gaps 0 14 17` to retain the separated baseline and also try each
+minimum gap in Å between the surfaces at every radius. A zero gap still keeps
+surrogate edges inside at most one region or connecting to a fixed site.
+The model correction joins any regions reaching a common site energy.
+Check `correction_groups`, `regions_per_correction` and `max_group_size` to see
+when closer packing couples most changes into a single decision.
+
+To diagnose the effect of overlap without sampling from an approximate
+energy, use `turbomace bench swap-overlap MODEL.tmace alloy.extxyz --pairs 16
+--gaps 24 20 17 14 12 10 --sizes 1 12 --threads 3 --output errors.json`.
+This needs a periodic orthorhombic binary alloy and a local CPU model.
+Here a gap is the minimum distance between **changed sites** in a pair of
+moves, binned upwards over `--width` Å. It can exceed the schedule's minimum
+between sphere surfaces. One changed site switches species. Larger changes
+exchange equal numbers of both species within `--radius` Å of each anchor.
+Each row reports nearest-site errors and the actual interaction in meV.
+These are sample statistics and cannot certify a screening tolerance.
+See the [hot CuNi example and grouped correction checks](baselines/swap-overlap-2026-12-29.md).
 
 `region_attempts` includes unchanged endpoints and counts a whole-cell block
 once. `regions_per_local_block` excludes whole-cell blocks. `region_acceptance`
