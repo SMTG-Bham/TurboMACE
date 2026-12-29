@@ -79,8 +79,9 @@ class _WaterTerms:
         for i, exponent in enumerate(self.exponents.T, 1):
             np.add.at(self.maps[i], self.columns[i], 10 * exponent * coeff)
 
-    def features(self, x):
-        arms = _arms(x, self.lengths)
+    def features(self, x, arms=None):
+        if arms is None:
+            arms = _arms(x, self.lengths)
         d = np.concatenate((arms, arms[:, 1:] - arms[:, :1]), axis=1)
         lengths = np.linalg.norm(d, axis=2)
         r, s, t = lengths.T
@@ -102,13 +103,13 @@ class _WaterTerms:
         gc = dhh[..., None] * c
         return np.stack((ga + gb, gc - ga, -gb - gc), axis=-2)
 
-    def design(self, x):
-        terms, unit = self.features(x)
+    def design(self, x, *, arms=None):
+        terms, unit = self.features(x, arms)
         grad = terms[self.columns[1:]] * self.exponents.T[:, :, None] * 10
         return self.forces(grad, unit).reshape(len(self.exponents), -1).T
 
-    def evaluate(self, x):
-        terms, unit = self.features(x)
+    def evaluate(self, x, *, arms=None):
+        terms, unit = self.features(x, arms)
         values = self.maps @ terms
         return float(values[0].sum()), self.forces(values[1:], unit).reshape(x.shape)
 
@@ -123,9 +124,9 @@ class _WaterSites:
         o, h = offsets
         self.weights = np.array([[1 - 2*o, o, o], [-h, 1 + h, 0.], [-h, 0., 1 + h]])
 
-    def positions(self, x, lengths):
+    def positions(self, x, arms):
         # Both O-H arms start at the same periodic copy of the oxygen.
-        sites = x[::3, None] + self.weights[:, 1:] @ _arms(x, lengths)
+        sites = x[::3, None] + self.weights[:, 1:] @ arms
         return sites.reshape(x.shape)
 
     def forces(self, values):
@@ -193,30 +194,40 @@ class PairPotential:
         return (pair[keep] if self.shifts is not None else keep), d[keep], r[keep]
 
     def _pairs(self, x):
-        x = np.asarray(x, dtype=float)
+        """One distance pass for all species, in the order of the fitted splines."""
         if x.shape != (len(self.numbers), 3):
             raise ValueError("expected one position per atom")
-        for i, j in self.groups:
-            keep, d, r = self._distances(x[i] - x[j])
-            yield i[keep], j[keep], r, d / r[:, None]
+        arms = None
+        if self.sites is not None:
+            arms = _arms(x, self.lengths)
+            x = self.sites.positions(x, arms)
+        keep, d, r = self._distances(x[self.first] - x[self.second])
+        return self.first[keep], self.second[keep], self.kind[keep], d, r, arms
 
     def _design(self, positions):
-        n = self.intervals
-        matrix = np.zeros((*positions.shape, n * len(self.groups)))
-        x = self.sites.positions(positions, self.lengths) if self.sites is not None else positions
-        for k, (i, j, r, unit) in enumerate(self._pairs(x)):
-            if not len(i):
-                continue
-            weights = BSpline.design_matrix(r, self.knots, 3).toarray()[:, :n]
-            part = matrix[:, :, k*n:(k+1)*n]
-            values = unit[:, :, None] * weights[:, None, :]
-            np.add.at(part, i, values)
-            np.add.at(part, j, -values)
+        positions = np.asarray(positions, dtype=float)
+        i, j, kind, d, r, arms = self._pairs(positions)
+        n, columns = self.intervals, self.intervals * len(self.groups)
+        matrix = np.zeros((*positions.shape, columns))
+        if len(r):
+            # A cubic spline touches at most four columns. Drop the fixed zeros
+            # at the cutoff before expanding the weights to Cartesian forces.
+            weights = BSpline.design_matrix(r, self.knots, 3)
+            active = weights.indices < n
+            pair = np.repeat(np.arange(len(r)), np.diff(weights.indptr))[active]
+            column = n * kind[pair] + weights.indices[active]
+            values = (d / r[:, None])[pair] * weights.data[active, None]
+            # Accumulate all first endpoints before all second endpoints,
+            # including repeated images, just as in the dense per-species fit.
+            index = np.concatenate((i[pair] * columns + column, j[pair] * columns + column))
+            for axis, value in enumerate(np.concatenate((values, -values)).T):
+                totals = np.bincount(index, value, minlength=len(positions) * columns)
+                matrix[:, axis] = totals.reshape(-1, columns)
         if self.sites is not None:
             matrix = self.sites.forces(matrix)
         matrix = matrix.reshape(-1, matrix.shape[-1])
         if self.water is not None:
-            matrix = np.concatenate((matrix, self.water.design(positions)), axis=1)
+            matrix = np.concatenate((matrix, self.water.design(positions, arms=arms)), axis=1)
         return matrix
 
     def fit(self, trajectories, *, change_weight=4., ridge=1.e-4):
@@ -263,29 +274,35 @@ class PairPotential:
             raise ValueError("need the same ordered atoms and periodic cell")
 
     def __call__(self, positions):
+        return self._evaluate(positions, with_energy=True)
+
+    def forces(self, positions):
+        """Only the gradient is needed for inner kicks and force diagnostics."""
+        return self._evaluate(positions, with_energy=False)
+
+    def _evaluate(self, positions, *, with_energy):
         if self.splines is None:
             raise ValueError("fit the inner potential first")
         positions = np.asarray(positions, dtype=float)
-        if positions.shape != (len(self.numbers), 3):
-            raise ValueError("expected one position per atom")
-        sites = self.sites.positions(positions, self.lengths) if self.sites is not None else positions
-        keep, d, r = self._distances(sites[self.first] - sites[self.second])
+        i, j, kind, d, r, arms = self._pairs(positions)
         interval = np.searchsorted(self.left, r, side="right") - 1
         x = r - self.left[interval]
-        shift, a, b, c, e = self.splines[self.kind[keep], interval].T
+        shift, a, b, c, e = self.splines[kind, interval].T
         f = a + x * (b + x * (c + x * e))
-        energy = np.sum(shift - x * (a + x * (b / 2 + x * (c / 3 + x * (e / 4)))))
+        if with_energy:
+            energy = np.sum(shift - x * (a + x * (b / 2 + x * (c / 3 + x * (e / 4)))))
         value = (f / r)[:, None] * d
         forces = np.zeros_like(positions)
-        np.add.at(forces, self.first[keep], value)
-        np.add.at(forces, self.second[keep], -value)
+        np.add.at(forces, i, value)
+        np.add.at(forces, j, -value)
         if self.sites is not None:
             forces = self.sites.forces(forces)
         if self.water is not None:
-            intra, correction = self.water.evaluate(positions)
-            energy += intra
+            intra, correction = self.water.evaluate(positions, arms=arms)
+            if with_energy:
+                energy += intra
             forces += correction
-        return float(energy), forces
+        return (float(energy), forces) if with_energy else forces
 
 
 def _component_spectrum(series):
@@ -305,9 +322,17 @@ def _component_spectrum(series):
     return power, acf
 
 
+def _inner_forces(inner):
+    """Keep energy-and-force callables usable as reference potentials."""
+    if isinstance(inner, PairPotential):
+        return inner.forces
+    return lambda x: inner(x)[1]
+
+
 def diagnostic(inner, frames, ratios=(2, 3, 4, 6, 8)):
     inner.check(frames.atoms)
-    prediction = np.array([inner(x)[1] for x in frames.positions])
+    evaluate = _inner_forces(inner)
+    prediction = np.array([evaluate(x) for x in frames.positions])
     residual = frames.forces - prediction
     power, acf = _component_spectrum(residual)
     full, _ = _component_spectrum(frames.forces)
@@ -361,7 +386,7 @@ def force_cost(inner, frames, model, ratios, samples):
     full = _outer(model, frames.atoms)
     positions = frames.positions[:samples]
     outer_s = _measure(full, positions)
-    inner_s = _measure(inner, positions)
+    inner_s = _measure(_inner_forces(inner), positions)
     return dict(outer_us=1.e6 * outer_s, inner_us=1.e6 * inner_s,
                 upper_speedup={str(m): outer_s / (inner_s + outer_s / m) for m in ratios})
 
@@ -401,7 +426,8 @@ def _integrate(atoms, full, inner, dt_fs, m, steps):
     positions, velocities = [x.copy()], [v.copy()]
     energy, f = full(x)
     total = [energy + .5 * np.sum(mass * v**2)]
-    fast = inner(x)[1] if inner else f
+    cheap = _inner_forces(inner) if inner else None
+    fast = cheap(x) if inner else f
     unsafe = None
     for _ in range(steps):
         if inner:
@@ -411,7 +437,7 @@ def _integrate(atoms, full, inner, dt_fs, m, steps):
             x += h * v
             if inner:
                 try:
-                    fast = inner(x)[1]
+                    fast = cheap(x)
                 except _BrokenMolecule:
                     unsafe = len(positions)  # first unsafe inner step, counted from one
                     del positions[1 + m * (len(total) - 1):]

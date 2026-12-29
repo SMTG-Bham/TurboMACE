@@ -120,7 +120,7 @@ def test_pair_images_through_the_shortest_side():
     fit = PairPotential(atoms, 4., intervals=6, all_images=True).fit([batch], ridge=1.e-12)
     cases = np.zeros((4, 2, 3))
     cases[:, 1] = [side / 2, [.8, 2.2, 1.1], [1.1, 0., 0.], [3.8, .2, .5]]
-    assert len(next(fit._pairs(cases[0]))[0]) == 8
+    assert len(fit._pairs(cases[0])[0]) == 8
     for y in [*cases, *x[::13]]:
         energy, forces = reference(y)
         for shift in (0, side * [4, -3, 2]):
@@ -133,6 +133,38 @@ def test_pair_images_through_the_shortest_side():
         PairPotential(atoms, 4.01, all_images=True)
     with pytest.raises(ValueError, match="coincident"):
         fit(np.zeros((2, 3)))
+
+
+@pytest.mark.parametrize("cutoff, intervals", [(2., 2), (2., 32), (4., 7), (4., 64)])
+def test_sparse_columns_match_the_dense_per_species_fit(cutoff, intervals, monkeypatch):
+    """Keep the per-column addition order, even with repeated atom indices from periodic images."""
+    from scipy.interpolate import BSpline
+
+    atoms = Atoms("OHCOHCH", cell=[4., 4.4, 4.7], pbc=True)
+    fit = PairPotential(atoms, cutoff, intervals, all_images=True)
+    dense = BSpline(fit.knots, np.eye(intervals + 3, intervals), 3)
+    real = BSpline.design_matrix
+    calls = []
+
+    def single(r, *args):
+        calls.append(len(r))
+        return real(r, *args)
+
+    monkeypatch.setattr(BSpline, "design_matrix", single)
+    for x in np.random.default_rng(1021).random((12, len(atoms), 3)) * fit.lengths:
+        expected = np.zeros((len(atoms), 3, len(fit.groups), intervals))
+        pairs = 0
+        for k, (i, j) in enumerate(fit.groups):
+            keep, d, r = fit._distances(x[i] - x[j])
+            pairs += len(r)
+            values = (d / r[:, None])[:, :, None] * dense(r)[:, None, :]
+            np.add.at(expected[:, :, k], i[keep], values)
+            np.add.at(expected[:, :, k], j[keep], -values)
+        calls.clear()
+        np.testing.assert_array_equal(fit._design(x), expected.reshape(len(atoms) * 3, -1))
+        assert calls == ([pairs] if pairs else [])
+    short = x.astype(np.float32)
+    np.testing.assert_array_equal(fit._design(short), fit._design(short.astype(float)))
 
 
 def test_extra_images_leave_a_short_cutoff_unchanged(dimer):
@@ -150,6 +182,59 @@ def water_pair():
     rng = np.random.default_rng(108)
     x = at.positions + rng.normal(0., .03, (64, 6, 3))
     return Trajectory(at, 0.5, x, rng.normal(size=x.shape))
+
+
+@pytest.mark.parametrize("cutoff, opts", [(3., {}), (3., {"water": True}),
+                                           (5., {"water_sites": (.12, .15), "all_images": True})])
+def test_inner_kicks_skip_energy_and_reuse_water_arms(monkeypatch, cutoff, opts):
+    from bench import liquid_mts as liquid
+    from bench.liquid_windows import full_path
+
+    frames = water_pair()
+    fit = PairPotential(frames.atoms, cutoff, 12, **opts)
+    with pytest.raises(ValueError, match="fit"):
+        fit.forces(frames.positions[0])
+    arms, calls = liquid._arms, []
+
+    def counted(x, lengths):
+        calls.append(len(x))
+        return arms(x, lengths)
+
+    monkeypatch.setattr(liquid, "_arms", counted)
+    fit.fit([frames])
+    per_frame = int(fit.water is not None)
+    assert len(calls) == per_frame * len(frames.positions)
+    for x in frames.positions[::5]:
+        calls.clear()
+        np.testing.assert_array_equal(fit.forces(x), fit(x)[1])
+        assert len(calls) == 2 * per_frame
+    with pytest.raises(ValueError, match="position"):
+        fit.forces(frames.positions[0, :-1])
+
+    # Every use of the inner fit in these paths needs only forces.
+    def no_energy(*args):
+        pytest.fail("unnecessary inner energy")
+
+    monkeypatch.setattr(PairPotential, "__call__", no_energy)
+    diagnostic(fit, frames)
+    atoms = frames.atoms.copy()
+    atoms.set_velocities(np.zeros_like(atoms.positions))
+
+    def full(x):
+        return 0., np.zeros_like(x)
+
+    _, saved = liquid._integrate(atoms, full, fit, .01, 2, 4)
+    assert len(saved["positions"]) == 9
+    full_path(atoms, full, fit, .01, 300., 2., 4, 385)
+
+
+def test_force_only_rejects_a_broken_water_molecule():
+    frames = water_pair()
+    fit = PairPotential(frames.atoms, 4., water_sites=(.12, .15)).fit([frames])
+    x = frames.positions[0].copy()
+    x[1] = x[0] + [1.55, .1, 0.]
+    with pytest.raises(ValueError, match="intact"):
+        fit.forces(x)
 
 
 @pytest.mark.parametrize("cutoff,sites", [(3.2, None), (3.2, (.12, .15)), (5.9, (.12, .15))])
