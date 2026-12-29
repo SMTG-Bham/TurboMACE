@@ -20,6 +20,11 @@ from ._displacement_store import geometry_key
 from ._displacement_symmetry import displacement_name
 from .neighbors import _single_nl
 
+# OFF23 small has a non-residual first interaction. Moving the site-local
+# element map and omitting the first skip leave the same two neighbour reads.
+_OFF_SMALL = "embed radial linear conv linear elem_linear symcon linear elem_linear " \
+             "linear conv linear symcon linear add linear linear act linear energy"
+
 
 def _radius(model):
     """Fail closed for custom compute methods, extra inputs and nonlocal terms."""
@@ -28,15 +33,17 @@ def _radius(model):
     if (type(model) is not TurboMACE or "compute" in vars(model) or model.precision != "fp64"
             or model.is_hip or model.is_metal or model.dispersion is not None
             or model.takes_system_inputs or model._hx_id is not None or model._head_id is not None
-            or model.r_max != 6.0 or getattr(model.engine, "alchemical", False)
+            or getattr(model.engine, "alchemical", False)
             or (model.is_cuda and not getattr(model.engine, "_repeated_allowed", False))):
         return None
-    from ._repeated import _MP, _MPA
+    from ._crystal import _MP, _MPA
 
-    ops = [op.op for op in model.program.ops]
-    if ops != _MP.split() and ops != _MPA.split():
-        return None
-    return 2 * ops.count("conv")
+    ops = " ".join(op.op for op in model.program.ops)
+    if model.r_max == 6. and ops in (_MP, _MPA):
+        return 4
+    if not model.is_cuda and (model.r_max, ops) in ((5., _MPA), (4.5, _OFF_SMALL)):
+        return 4
+    return None
 
 
 def _supports(atoms, cutoff, delta, radius):

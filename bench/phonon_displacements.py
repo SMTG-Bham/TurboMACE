@@ -11,7 +11,9 @@ translations and rotations out of the mass-weighted Hessian and retain signed in
 For each molecule or crystal supercell, the strategies run in turn ``--repeats`` times after one warm-up, in an order
 that reverses every round. Reports the median and shortest wall time of the call (planning, forces and ASE's
 analysis), the structures evaluated and, against the first strategy, the largest differences in force constants and in
-phonon energies (at random wave vectors away from Gamma) and the change in the harmonic heat capacity. ``coloring``
+phonon energies (at random wave vectors away from Gamma) and the change in the harmonic heat capacity.
+The signed squared energy bound uses all corrected force constants. The sign counts refer to the sampled spectrum.
+``coloring``
 and ``hops`` group only the atoms of one large input cell. The peak memory of the process (``peak_rss_mib``) belongs to
 a strategy when it runs alone. Use --raw for the acoustic sum rule before any corrections and --rattle to check
 the sensitivity to the symmetry tolerance. Writes JSON with --json.
@@ -165,13 +167,18 @@ def compare(model, name, atoms, supercell, strategies, args):
         if not np.isfinite(energies).all():
             raise RuntimeError(f"{name}, {s}: nonfinite mode energies")
         if s == strategies[0]:
-            reference, exact = blocks, energies
+            reference, exact, reference_result = blocks, energies, result
+        bound = result.mode_error_bound(reference_result)
+        squared_error = np.max(np.abs(energies * np.abs(energies) - exact * np.abs(exact)))
         rows.append(dict(
             structure=name, atoms=len(atoms), supercell=supercell, strategy=s,
             seconds=statistics.median(seconds[s]), seconds_min=min(seconds[s]), evaluations=stats.evaluations,
             colored_columns=stats.colored_columns, color_groups=stats.color_groups, rebuilt=stats.rebuilt,
             samples_s=seconds[s], force_constant_error=float(np.abs(blocks - reference).max()),
             acoustic_error=acoustic_error(blocks), estimated_error=result.coloring_error,
+            squared_energy_error_mev2=float(1.e6 * squared_error),
+            squared_energy_bound_mev2=1.e6 * bound.squared_energy,
+            uncertain_signs=int(bound.uncertain(energies).sum()), sampled_modes=int(energies.size),
             **mode_errors(energies, exact)))
         if molecular:
             rows[-1]["internal_energies_mev"] = (1.e3 * energies).tolist()
@@ -248,9 +255,14 @@ def main(argv=None):
                 label = "undefined" if cv is None else f"{100 * cv:+.2f}%"
                 cell = f"{n}x{n}x{n}" if n is not None else f"{args.nfree}-pt"
                 size = row["atoms"] * (n**3 if n is not None else 1)
+                groups = ""
+                if STRATEGIES[row["strategy"]].get("coloring"):
+                    groups = f"{row['color_groups']} groups  " if row["color_groups"] else "ungrouped  "
                 print(f"{name:8s} {cell} {size:5d} atoms  {row['strategy']:9s} "
-                      f"{row['evaluations']:4d} structures  {row['seconds']:8.3f} s (min {row['seconds_min']:.3f})  "
+                      f"{row['evaluations']:4d} structures  {groups}{row['seconds']:8.3f} s (min {row['seconds_min']:.3f})  "
                       f"dC {row['force_constant_error']:.1e} eV/A^2  dE {row['energy_error_mev']:.1e} meV  "
+                      f"d(E|E|) bound {row['squared_energy_bound_mev2']:.2g} meV^2  "
+                      f"uncertain signs {row['uncertain_signs']}/{row['sampled_modes']}  "
                       f"Cv(300 K) {label}  ASR {row['acoustic_error']:.2g} eV/A^2  "
                       f"stable to unstable {row['destabilized']}, reverse {row['stabilized']}", flush=True)
     peak = _peak_rss_bytes()

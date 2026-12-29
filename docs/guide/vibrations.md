@@ -233,8 +233,9 @@ number of groups in repeated cells. It checks the same disjoint force
 rows for every ordering. If several plans tie, it keeps the first.
 
 The optimization accepts the local two-interaction MP-0 and MPA-0 operator
-sequences at a 6 Å cutoff, fp64 on a single CPU or CUDA model, and
-unconstrained two-point displacements up to 0.1 Å. It requires at least
+sequences at a 6 Å cutoff in fp64 on a single CPU or CUDA model. CPU also
+supports the MP-0b2-small sequence at 5 Å and OFF23-small at 4.5 Å.
+It uses unconstrained two-point displacements up to 0.1 Å and requires at least
 32 selected sites. The planner limits the simulation cell to 8192 atoms
 and the union graph to 1,048,576 directed edges. Ordinary batching
 handles other cases, including dispersion, additional model inputs,
@@ -282,8 +283,45 @@ These runs used MACE-MPA-0 medium in fp64 at `delta=0.01`. The largest force con
 
 Use `turbomace bench phonon-displacements MODEL.tmace --structure CELL.extxyz
 --supercells 1 --strategies all coloring hops3 hops2`. The first strategy
-provides the reference. Add `--raw` to check the sum rule before corrections.
+provides the reference. Check for the group count in each grouping row.
+`ungrouped` means the planner used ordinary displacements for that run.
+Add `--raw` to check the sum rule before corrections.
 For separate process memory peaks run one strategy per process.
+
+To check the sign of a soft mode, compare **all corrected blocks** with a
+reference on the same structure, masses and lattice images. This takes a
+second calculation. You can reuse its result for several choices of grouping.
+
+```python
+reference = Phonons(model, supercell=(1, 1, 1)).run(crystal)
+bound = result.mode_error_bound(reference)
+energies = result.band_structure([[0.5, 0.5, 0.5]])
+lower, upper = bound.intervals(energies)  # signed eV, same shape as energies
+print(bound.squared_energy, bound.uncertain(energies))  # eV² and a mask
+```
+
+For each coordinate pair, add up the absolute block differences over all
+lattice images and divide by the square root of the two masses' product.
+Use the larger of each entry and its transpose to cover either Hermitian
+triangle off the commensurate grid. Every Fourier phase has magnitude one,
+so the largest row sum times ℏ² bounds the change in each **ordered** value
+of `E * abs(E)` at any common wave vector. This compares the same rank,
+even when modes cross. The [Lean proof](https://github.com/osoulas/mace-lean/blob/8738bbe/MaceLean/PhononError.lean)
+states the common min–max hypothesis explicitly.
+
+An interval including zero leaves the sign undecided. The bound can be
+loose, especially for soft modes. It compares the two finite matrices in
+exact arithmetic and excludes roundoff, common model errors, polar
+corrections and averaged minimum images. For `VibrationResult`, use the
+same method with identical active directions and pass `get_energies()` or
+`get_internal_energies()` from either result. The common projection onto
+internal motions cannot increase the operator norm.
+
+In the benchmark JSON, compare `squared_energy_error_mev2` at the sampled
+points with `squared_energy_bound_mev2` for the whole spectrum.
+`uncertain_signs` counts intervals around the measured strategy's
+`sampled_modes` that include zero. Actual sign changes above 0.05 meV
+are reported separately.
 
 For example, in a strained, disordered 96-atom Si–Ge cell the shorter
 supports both used 144 groups and 301 structures, including checks. Exact

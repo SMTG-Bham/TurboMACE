@@ -1,0 +1,131 @@
+"""Bounds on the change of an ordered spectrum between two displacement calculations."""
+
+from dataclasses import dataclass
+
+import numpy as np
+
+from . import units
+from ._validation import number
+
+
+def _signed_square(energies):
+    e = np.asarray(energies)
+    if np.iscomplexobj(e):
+        if np.any((e.real != 0) & (e.imag != 0)) or np.any(e.imag < 0):
+            raise ValueError("expected real or positive imaginary mode energies")
+        e = e.real - e.imag
+    e = np.asarray(e, dtype=float)
+    with np.errstate(over="ignore"):
+        squared = e * np.abs(e)
+    if not np.isfinite(squared).all():
+        raise ValueError("expected finite squared mode energies")
+    return squared
+
+
+@dataclass(frozen=True)
+class ModeErrorBound:
+    """Uniform bound on absolute differences of ordered, signed squared energies in eV².
+
+    Compare the same wave vector or the same molecular subspace on both sides.
+    The bound concerns the assembled matrices in exact arithmetic. It excludes
+    roundoff, model error and errors common to both calculations.
+    """
+
+    squared_energy: float
+
+    def __post_init__(self):
+        object.__setattr__(self, "squared_energy", number("squared_energy", self.squared_energy,
+                                                          positive=False, minimum=0))
+
+    def intervals(self, energies):
+        """Lower and upper signed energies (eV) on the other side of the comparison.
+
+        Pass either result's signed energies or ASE's complex vibration energies.
+        Negative endpoints indicate imaginary modes. A zero endpoint leaves the
+        sign undecided.
+        """
+        x = _signed_square(energies)
+
+        def root(y):
+            if not np.isfinite(y).all():
+                raise ValueError("mode interval overflow")
+            return np.sign(y) * np.sqrt(np.abs(y))
+
+        with np.errstate(over="ignore"):
+            return root(x - self.squared_energy), root(x + self.squared_energy)
+
+    def uncertain(self, energies):
+        """Mask of modes whose intervals include zero, including exact zero modes."""
+        return np.abs(_signed_square(energies)) <= self.squared_energy
+
+
+def _same_atoms(a, b):
+    masses = a.get_masses()
+    if (not np.array_equal(a.numbers, b.numbers) or not np.array_equal(a.positions, b.positions)
+            or not np.array_equal(a.pbc, b.pbc) or not np.array_equal(a.cell.array, b.cell.array)
+            or not np.array_equal(masses, b.get_masses())):
+        raise ValueError("mode comparison needs identical atoms, order, positions, cell, PBC and masses")
+    if not np.isfinite(masses).all() or np.any(masses <= 0):
+        raise ValueError("mode comparison needs finite positive masses")
+    return masses
+
+
+def _bound(a, b, masses):
+    """Sum absolute differences before the Fourier phases, then enclose either Hermitian triangle."""
+    n = len(masses)
+    if (not n or a.ndim != 3 or not len(a) or a.shape[1:] != (n, n) or a.shape != b.shape
+            or not np.isrealobj(a) or not np.isrealobj(b)):
+        raise ValueError("expected matching real force-constant matrices")
+    envelope = np.zeros((n, n))
+    inv = masses**-.5
+    with np.errstate(over="ignore", invalid="ignore"):
+        for left, right in zip(a, b):
+            envelope += np.abs(np.subtract(left, right, dtype=float))
+        # Off-grid, unpaired lattice images can make the Fourier sum
+        # non-Hermitian. Either triangle can define the Hermitian matrix.
+        envelope = np.maximum(envelope, envelope.T)
+        envelope *= inv[:, None]
+        envelope *= inv[None, :]
+        limit = envelope.sum(axis=1).max() * units.hbar**2
+    if not np.isfinite(limit):
+        raise ValueError("expected finite mass-weighted force-constant differences")
+    return ModeErrorBound(float(limit))
+
+
+def phonon_bound(result, reference):
+    left, right = result._require_analysis(), reference._require_analysis()
+    masses = _same_atoms(result.atoms, reference.atoms)
+
+    def lattice(analysis):
+        _same_atoms(result.atoms, analysis.atoms)
+        if not np.array_equal(analysis.indices, np.arange(len(masses))):
+            raise ValueError("mode comparison needs the full cell in atom order")
+        if getattr(analysis, "use_mean_minimum_images", False) or getattr(analysis, "_use_mean_minimum_images", False):
+            raise NotImplementedError("mode comparison does not support averaged minimum images")
+        return (analysis.get_lattice_vectors() if hasattr(analysis, "get_lattice_vectors")
+                else analysis.compute_lattice_vectors().T)
+
+    if not np.array_equal(lattice(left), lattice(right)):
+        raise ValueError("mode comparison needs matching lattice images")
+    return _bound(result._force_constant_blocks(), reference._force_constant_blocks(), np.repeat(masses, 3))
+
+
+def vibration_bound(result, reference):
+    from ._constrained_vibrations import ConstrainedVibrationsData
+
+    left, right = result._require_data(), reference._require_data()
+    masses = _same_atoms(result.atoms, reference.atoms)
+
+    def coordinates(data):
+        if isinstance(data, ConstrainedVibrationsData):
+            _same_atoms(result.atoms, data._atoms)
+            return np.array([a for a, _ in data.dofs]), np.array([v for _, v in data.dofs])
+        _same_atoms(result.atoms, data.get_atoms())
+        indices = data.get_indices()
+        return np.repeat(indices, 3), np.tile(np.eye(3), (len(indices), 1))
+
+    i, u = coordinates(left)
+    j, v = coordinates(right)
+    if not np.array_equal(i, j) or not np.array_equal(u, v):
+        raise ValueError("mode comparison needs identical ordered displacement directions")
+    return _bound(left.get_hessian_2d()[None], right.get_hessian_2d()[None], masses[i])

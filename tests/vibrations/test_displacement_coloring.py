@@ -77,7 +77,8 @@ RAW = dict(supercell=(1, 1, 1), method="standard", symmetrize=0, acoustic=False)
 
 
 def test_truncated_supports_report_the_error_they_make(reach):
-    ref = Phonons(reach, **RAW).run(chain()).get_force_constants()
+    full = Phonons(reach, **RAW).run(chain())
+    ref = full.get_force_constants()
     exact = Phonons(reach, coloring=True, **RAW).run(chain())
     np.testing.assert_allclose(exact.get_force_constants(), ref, atol=1e-10, rtol=0)
     assert exact.coloring_error is None
@@ -86,6 +87,13 @@ def test_truncated_supports_report_the_error_they_make(reach):
         out, stats = Phonons(reach, coloring=True, coloring_hops=hops, **RAW).run(chain(), return_stats=True)
         assert np.abs(out.get_force_constants() - ref).max() == pytest.approx(error, rel=1e-6)
         assert out.coloring_error == pytest.approx(error, rel=1e-6)
+        limit = out.mode_error_bound(full)
+        q = [[0., 0., 0.], [.2101, .309, .08]]
+        x, y = out.band_structure(q), full.band_structure(q)
+        error2 = np.max(np.abs(x * np.abs(x) - y * np.abs(y)))
+        assert 0 < error2 <= limit.squared_energy + 1.e-16
+        out.coloring_error = 0.  # a spot check cannot replace the complete comparison
+        assert limit == out.mode_error_bound(full)
         assert stats.colored_columns == 198 and stats.color_groups == 3 * groups
         assert stats.evaluations == 1 + 2 * stats.color_groups + 6  # and one carbon alone along x, y and z
 
@@ -358,6 +366,36 @@ def test_model_guard_is_closed_for_extra_dependencies():
             setattr(model, key, old)
         model.program.ops.insert(-1, SimpleNamespace(op="lr_les"))
         assert coloring._radius(model) is None
+
+
+@pytest.mark.parametrize("cutoff, options", [
+    (4.5, dict(first_block="RealAgnosticInteractionBlock")),
+    (5., dict(block="RealAgnosticDensityResidualInteractionBlock",
+              first_block="RealAgnosticDensityInteractionBlock", pair_repulsion=True)),
+])
+def test_shorter_cpu_cutoffs_group_only_verified_programs(cutoff, options):
+    from support.helpers import make_model
+    from turbomace import load
+    from turbomace.export.mace_export import export_model
+
+    program = export_model(make_model(r_max=cutoff, **options))
+    model = load(program, device="cpu", precision="fp64", radial="exact")
+    assert coloring._radius(model) == 4
+    # Every third neighbour lies on the cutoff in the unperturbed chain.
+    a = chain(n=34, periodic=False)
+    a.positions[:, 0] *= cutoff / 4.5
+    a.positions[:, 2] += .005 * (-1.)**np.arange(len(a))
+    full = Vibrations(model, max_batch=5).run(a)
+    grouped, stats = Vibrations(model, coloring=True, max_batch=7).run(a, return_stats=True)
+    assert 0 < stats.color_groups and stats.evaluations < 1 + 6 * len(a)
+    np.testing.assert_allclose(grouped.to_ase().get_hessian_2d(), full.to_ase().get_hessian_2d(),
+                               rtol=1.e-10, atol=1.e-10)
+    model.r_max = 4.5 if cutoff == 5. else 5.
+    assert coloring._radius(model) is None
+    model.r_max = cutoff
+    model.is_cuda = True
+    model.engine = SimpleNamespace(_repeated_allowed=True)
+    assert coloring._radius(model) is None
 
 
 def test_plan_complete_before_unbatched_equilibrium(local, monkeypatch):
