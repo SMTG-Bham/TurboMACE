@@ -560,9 +560,9 @@ __device__ __forceinline__ bool dvec_edge(int64_t e, const double* __restrict__ 
       // part shares the compact row. Other radial terms still live in gr.
       const fp* row = gY + 4 * e;
       cuda_detail::sph_dvec_g<1, double>(u[0], u[1], u[2], 1.0 / r[e], row, double(gr[e]) + double(row[0]), out);
-    } else if (LF == 3 && nY == 16 && gY && !yzx && (reinterpret_cast<uintptr_t>(gY) & 15) == 0) {
-      // Differentiate the degree-three polynomial sum before projecting onto
-      // the sphere. A complete row fits four float4 or eight double2 loads.
+    } else if ((LF < 0 ? L : LF) == 3 && nY == 16 && gY && !yzx && (reinterpret_cast<uintptr_t>(gY) & 15) == 0) {
+      // TM_SPH_FIXL controls specialization only. Project the polynomial sum
+      // once in both kernels. Projecting each harmonic rounds differently.
       fp g[16];
       if constexpr (sizeof(fp) == 4) {
 #pragma unroll
