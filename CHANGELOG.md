@@ -446,6 +446,8 @@
 
 - `SurrogateSwapMonteCarlo.run(region_radius=...)` accepts independent regions in one evaluation, with optional CPU message updates and whole-cell mixing (#1099, #1059).
   Compare one-pair and fitted regional blocks with `bench surrogate-swap --region-radii`.
+  The optional `region_gap` allows closer proposals by joining overlapping model reaches for one correction.
+  Add `--region-gaps 0 14 17` to compare them with separated regions.
   Use `--max-rhat` to withhold rates when independent chains disagree (#794).
 
 - Add virial-guided Monte Carlo cell moves with `aimed=True`. Learn the

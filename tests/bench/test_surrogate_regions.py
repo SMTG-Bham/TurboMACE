@@ -30,6 +30,7 @@ def test_regional_rows_and_retiming(tmp_path, monkeypatch):
     model, path, result = _small_run(tmp_path, monkeypatch, ["--max-rhat", "1.05"])
     regions = [r for r in result["rows"] if "region_radius" in r]
     assert len(regions) == 4
+    assert all(r["region_gap"] is None and r["correction_groups"] == r["region_proposals"] for r in regions)
     for a, b in zip(regions[:2], regions[2:]):
         assert not a["local"] and b["local"]
         assert a["walkers"] == b["walkers"] == 1
@@ -74,7 +75,32 @@ def test_regional_rows_and_retiming(tmp_path, monkeypatch):
             bench.main([*args, "--timing", "8"])
 
 
+def test_grouped_regions_retime_with_saved_gaps(tmp_path, monkeypatch):
+    model, path, result = _small_run(tmp_path, monkeypatch, ["--region-gaps", "0", "7"])
+    regions = [r for r in result["rows"] if "region_radius" in r]
+    assert [r["region_gap"] for r in regions] == [None] * 4 + [0.] * 4 + [7.] * 4
+    assert any(r["max_group_size"] > 1 and r["regions_per_correction"] > 1 for r in regions)
+    for group in (regions[4:8], regions[8:]):
+        for full, sums in zip(group[:2], group[2:]):
+            assert full["mean_energy"] == pytest.approx(sums["mean_energy"], abs=1.e-9)
+            for key in ("correction_groups", "changed_sites", "mean_unlike", "region_accepted"):
+                assert full[key] == sums[key]
+    gaps = []
+    measure = bench.seconds_per_block
+
+    def record(*args, **kwargs):
+        if kwargs.get("region"):
+            gaps.append(kwargs["region"]["region_gap"])
+        return measure(*args, **kwargs)
+
+    monkeypatch.setattr(bench, "seconds_per_block", record)
+    bench.main([str(model), "--device", "cpu", "--retime", str(path), "--timing", "4"])
+    assert gaps == [r["region_gap"] for r in regions]
+
+
 @pytest.mark.parametrize("flags", [
+    ["--region-gaps", "5"], ["--region-radii", "3", "--region-gaps", "-1"],
+    ["--region-radii", "3", "--region-gaps", "inf"], ["--region-radii", "3", "--region-gaps", "0", "0"],
     ["--region-radii", "-1"], ["--region-radii", "inf"], ["--region-radii", "3", "3"],
     ["--global-interval", "3"], ["--region-eval", "sums"], ["--region-radii", "4", "--global-interval", "1"],
     ["--region-radii", "4", "--region-eval", "both"], ["--region-radii", "4", "--retime", "data.json"],

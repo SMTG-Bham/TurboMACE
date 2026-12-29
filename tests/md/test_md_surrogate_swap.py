@@ -308,6 +308,95 @@ def test_regional_swaps_sample_every_occupation_with_one_call_per_block(monkeypa
     np.testing.assert_array_equal(at.numbers, [1, 2]*3)
 
 
+def test_endpoint_dependent_groups_obey_detailed_balance(monkeypatch):
+    """Enumerate every joint endpoint and every correction outcome on all twenty occupations."""
+    from turbomace.md import _swap_regions
+
+    class Coupled(_ShortRange):
+        r_max = 1.75
+
+        @staticmethod
+        def sites(numbers):
+            # Site 2 reads both 1 and 3. A move at 3 may have to share a correction with
+            # one at 1 even if neither changed site is within one edge of the other.
+            x = np.asarray(numbers) - 1
+            nodes = _ShortRange.sites(numbers)
+            nodes[2] += .023 * x[1] * x[3] - .011 * x[2] * x[3]
+            return nodes
+
+    at = _two_regions()
+    at.positions[3:, 0] -= 3.5
+    shell = ShellSurrogate(at, shells=1, cutoff=1.1)
+    shell.J[0, 0, 1] = shell.J[0, 1, 0] = -.007
+    model = Coupled()
+    graph = _swap_regions.SiteGraph(model, at)
+    states = states_of(at.numbers)
+    labels = {s: i for i, s in enumerate(states)}
+    energy = {s: model.sites(s).sum() for s in states}
+    cheap = {s: shell.energy(s) for s in states}
+    beta = 1 / (kB * 320.)
+    regions = [np.arange(3), np.arange(3, 6)]
+    left, right = [block_kernel(states, cheap, shell.energy, beta, 2, sites=r) for r in regions]
+    proposal = left @ right
+    kernel = np.zeros_like(proposal)
+    outcomes = set()
+    for i, j in zip(*np.nonzero(proposal)):
+        x, y = np.array(states[i]), np.array(states[j])
+        changes, reaches = [], []
+        for r in regions:
+            sites = r[x[r] != y[r]]
+            if len(sites):
+                alone = x.copy()
+                alone[sites] = y[sites]
+                changes.append(shell.energy(alone) - cheap[states[i]])
+                reaches.append(np.flatnonzero(graph.hops(sites, 1) >= 0))
+        if not changes:
+            kernel[i, i] += proposal[i, j]
+            continue
+        owner = np.full(len(at), -1)
+        groups = _swap_regions._partition(owner, reaches)
+        rows = owner >= 0
+        delta = np.bincount(owner[rows], weights=(model.sites(y) - model.sites(x))[rows])
+        costs = np.bincount(groups, weights=changes)
+        accept = np.array([_correction_acceptance(d, h, beta) for d, h in zip(delta, costs)])
+        outcomes.add((len(changes), len(costs)))
+        for take in itertools.product([False, True], repeat=len(costs)):
+            mask = rows & np.array(take)[owner]
+            result = tuple(np.where(mask, y, x))
+            prob = np.prod(np.where(take, accept, 1 - accept))
+            kernel[i, labels[result]] += proposal[i, j] * prob
+            assert np.isclose(energy[result] - energy[states[i]], delta[list(take)].sum(), rtol=0, atol=1e-14)
+    assert outcomes == {(1, 1), (2, 1), (2, 2)}
+    p = boltzmann(states, energy, beta)
+    flow = p[:, None] * kernel
+    np.testing.assert_allclose(kernel.sum(axis=1), 1., atol=1e-14, rtol=0)
+    np.testing.assert_allclose(flow, flow.T, atol=1e-14, rtol=0)
+
+    monkeypatch.setattr(_swap_regions, "_local_layers", lambda _: 1)
+    run = SurrogateSwapMonteCarlo(model, seed=2).run(
+        at, temperature=320., blocks=150, steps=3, surrogate=shell, region_radius=1.1, region_gap=0.,
+        global_interval=5, observe=tuple)
+    assert run.max_group_size == 2 and run.correction_groups < run.region_proposals
+    assert run.region_accepted > run.accepted
+    np.testing.assert_allclose(run.energies, [energy[x] for x in run.observations], rtol=0, atol=1e-14)
+
+
+@pytest.mark.parametrize("tilt", [0., 2.5])
+def test_region_gap_uses_shortest_distance_across_cell_faces(tilt):
+    from turbomace.md import _swap_regions
+
+    at = _two_regions()
+    at.cell = [[12, 0, 0], [tilt, 9, 0], [0, 0, 8]]
+    at.pbc = [True, True, False]
+    at.positions[3:] += at.cell[1]
+    shell = ShellSurrogate(at, shells=1, cutoff=1.1)
+    graph = _swap_regions.SiteGraph(_ShortRange(), at)
+    for gap, expected in [(0., 2), (4.1, 1)]:
+        layout = _swap_regions._Regions(at, graph, 1, shell, 1.1, gap)
+        for seed in range(5):
+            assert len(list(layout.choose(np.random.default_rng(seed)))) == expected
+
+
 def test_shared_rows_join_regions_transitively_and_leave_other_decisions_independent():
     from turbomace.md._swap_regions import _partition
 

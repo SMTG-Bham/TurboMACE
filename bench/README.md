@@ -1592,6 +1592,13 @@ Every fifth block in this example uses the entire cell to mix distant sites.
 Regional chains run separately even with `--batch-chains`. Only the global
 comparisons include timing widths above one.
 
+Add `--region-gaps 0 14 17` to retain the separated baseline and also try each
+minimum gap in Å between the surfaces at every radius. A zero gap still keeps
+surrogate edges inside at most one region or connecting to a fixed site.
+The model correction joins any regions reaching a common site energy.
+Check `correction_groups`, `regions_per_correction` and `max_group_size` to see
+when closer packing couples most changes into a single decision.
+
 `region_attempts` includes unchanged endpoints and counts a whole-cell block
 once. `regions_per_local_block` excludes whole-cell blocks. `region_acceptance`
 is conditional on a changed proposal, while `changed_per_block` counts sites
