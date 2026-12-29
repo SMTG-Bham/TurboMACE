@@ -120,7 +120,7 @@ def test_pair_images_through_the_shortest_side():
     fit = PairPotential(atoms, 4., intervals=6, all_images=True).fit([batch], ridge=1.e-12)
     cases = np.zeros((4, 2, 3))
     cases[:, 1] = [side / 2, [.8, 2.2, 1.1], [1.1, 0., 0.], [3.8, .2, .5]]
-    assert len(next(fit._pairs(cases[0]))[0]) == 8
+    assert len(fit._pairs(cases[0])[0]) == 8
     for y in [*cases, *x[::13]]:
         energy, forces = reference(y)
         for shift in (0, side * [4, -3, 2]):
@@ -133,6 +133,38 @@ def test_pair_images_through_the_shortest_side():
         PairPotential(atoms, 4.01, all_images=True)
     with pytest.raises(ValueError, match="coincident"):
         fit(np.zeros((2, 3)))
+
+
+@pytest.mark.parametrize("cutoff, intervals", [(2., 2), (2., 32), (4., 7), (4., 64)])
+def test_sparse_columns_match_the_dense_per_species_fit(cutoff, intervals, monkeypatch):
+    """Keep the per-column addition order, even with repeated atom indices from periodic images."""
+    from scipy.interpolate import BSpline
+
+    atoms = Atoms("OHCOHCH", cell=[4., 4.4, 4.7], pbc=True)
+    fit = PairPotential(atoms, cutoff, intervals, all_images=True)
+    dense = BSpline(fit.knots, np.eye(intervals + 3, intervals), 3)
+    real = BSpline.design_matrix
+    calls = []
+
+    def single(r, *args):
+        calls.append(len(r))
+        return real(r, *args)
+
+    monkeypatch.setattr(BSpline, "design_matrix", single)
+    for x in np.random.default_rng(1021).random((12, len(atoms), 3)) * fit.lengths:
+        expected = np.zeros((len(atoms), 3, len(fit.groups), intervals))
+        pairs = 0
+        for k, (i, j) in enumerate(fit.groups):
+            keep, d, r = fit._distances(x[i] - x[j])
+            pairs += len(r)
+            values = (d / r[:, None])[:, :, None] * dense(r)[:, None, :]
+            np.add.at(expected[:, :, k], i[keep], values)
+            np.add.at(expected[:, :, k], j[keep], -values)
+        calls.clear()
+        np.testing.assert_array_equal(fit._design(x), expected.reshape(len(atoms) * 3, -1))
+        assert calls == ([pairs] if pairs else [])
+    short = x.astype(np.float32)
+    np.testing.assert_array_equal(fit._design(short), fit._design(short.astype(float)))
 
 
 def test_extra_images_leave_a_short_cutoff_unchanged(dimer):

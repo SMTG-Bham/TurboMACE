@@ -193,25 +193,33 @@ class PairPotential:
         return (pair[keep] if self.shifts is not None else keep), d[keep], r[keep]
 
     def _pairs(self, x):
-        x = np.asarray(x, dtype=float)
+        """One distance pass for all species, in the order of the fitted splines."""
         if x.shape != (len(self.numbers), 3):
             raise ValueError("expected one position per atom")
-        for i, j in self.groups:
-            keep, d, r = self._distances(x[i] - x[j])
-            yield i[keep], j[keep], r, d / r[:, None]
+        if self.sites is not None:
+            x = self.sites.positions(x, self.lengths)
+        keep, d, r = self._distances(x[self.first] - x[self.second])
+        return self.first[keep], self.second[keep], self.kind[keep], d, r
 
     def _design(self, positions):
-        n = self.intervals
-        matrix = np.zeros((*positions.shape, n * len(self.groups)))
-        x = self.sites.positions(positions, self.lengths) if self.sites is not None else positions
-        for k, (i, j, r, unit) in enumerate(self._pairs(x)):
-            if not len(i):
-                continue
-            weights = BSpline.design_matrix(r, self.knots, 3).toarray()[:, :n]
-            part = matrix[:, :, k*n:(k+1)*n]
-            values = unit[:, :, None] * weights[:, None, :]
-            np.add.at(part, i, values)
-            np.add.at(part, j, -values)
+        positions = np.asarray(positions, dtype=float)
+        i, j, kind, d, r = self._pairs(positions)
+        n, columns = self.intervals, self.intervals * len(self.groups)
+        matrix = np.zeros((*positions.shape, columns))
+        if len(r):
+            # A cubic spline touches at most four columns. Drop the fixed zeros
+            # at the cutoff before expanding the weights to Cartesian forces.
+            weights = BSpline.design_matrix(r, self.knots, 3)
+            active = weights.indices < n
+            pair = np.repeat(np.arange(len(r)), np.diff(weights.indptr))[active]
+            column = n * kind[pair] + weights.indices[active]
+            values = (d / r[:, None])[pair] * weights.data[active, None]
+            # Accumulate all first endpoints before all second endpoints,
+            # including repeated images, just as in the dense per-species fit.
+            index = np.concatenate((i[pair] * columns + column, j[pair] * columns + column))
+            for axis, value in enumerate(np.concatenate((values, -values)).T):
+                totals = np.bincount(index, value, minlength=len(positions) * columns)
+                matrix[:, axis] = totals.reshape(-1, columns)
         if self.sites is not None:
             matrix = self.sites.forces(matrix)
         matrix = matrix.reshape(-1, matrix.shape[-1])
@@ -266,19 +274,16 @@ class PairPotential:
         if self.splines is None:
             raise ValueError("fit the inner potential first")
         positions = np.asarray(positions, dtype=float)
-        if positions.shape != (len(self.numbers), 3):
-            raise ValueError("expected one position per atom")
-        sites = self.sites.positions(positions, self.lengths) if self.sites is not None else positions
-        keep, d, r = self._distances(sites[self.first] - sites[self.second])
+        i, j, kind, d, r = self._pairs(positions)
         interval = np.searchsorted(self.left, r, side="right") - 1
         x = r - self.left[interval]
-        shift, a, b, c, e = self.splines[self.kind[keep], interval].T
+        shift, a, b, c, e = self.splines[kind, interval].T
         f = a + x * (b + x * (c + x * e))
         energy = np.sum(shift - x * (a + x * (b / 2 + x * (c / 3 + x * (e / 4)))))
         value = (f / r)[:, None] * d
         forces = np.zeros_like(positions)
-        np.add.at(forces, self.first[keep], value)
-        np.add.at(forces, self.second[keep], -value)
+        np.add.at(forces, i, value)
+        np.add.at(forces, j, -value)
         if self.sites is not None:
             forces = self.sites.forces(forces)
         if self.water is not None:
