@@ -108,7 +108,17 @@ class _Images:
                 continue  # replaced, copied or temporarily detached during interpolation
             if calc is requester or not _BAND_PROPERTIES.issubset(calc.results) or calc.check_state(image):
                 pending.append((image, calc))
+        self._fill(pending)
 
+    def ordered_energy(self, image):
+        """Only this image can be dirty after one move in a private DyNEB sweep."""
+        with self.lock:
+            calc = image.calc
+            if not _BAND_PROPERTIES.issubset(calc.results) or calc.check_state(image):
+                self._fill([(image, calc)])
+            return calc.results["energy"]
+
+    def _fill(self, pending):
         # Invalidate first. Even a failed call must not leave a new snapshot with an old force.
         for _, calc in pending:
             calc.results = {}
@@ -631,7 +641,14 @@ class DyNEB(NEB):
                 a.calc.store(a, *predictions[i][1])
             if i + 1 < len(inner):
                 remaining[i + 1] = moved.get(i + 1) if hit else None
-                energies[i + 1] = predictions[i][1][0] if hit else a.get_potential_energy()
+                if hit:
+                    energies[i + 1] = predictions[i][1][0]
+                elif saved is not None:
+                    # The initial read covered every image. Each earlier
+                    # accepted move already refreshed its own calculator.
+                    energies[i + 1] = a.calc._images.ordered_energy(a)
+                else:
+                    energies[i + 1] = a.get_potential_energy()
                 top = int(energies[1:-1].argsort()[-1])
 
 

@@ -1518,3 +1518,44 @@ def test_managed_preserves_external_residual_callbacks(model):
     after, got = trace(True)
     assert before and before == after
     np.testing.assert_array_equal(ref, got)
+
+
+@pytest.mark.parametrize("batch_size,prefetch,skin", [(1, True, 0.), (3, False, .25)])
+def test_managed_sweep_checks_one_accepted_image(model, monkeypatch, batch_size, prefetch, skin):
+    """An on-demand energy needs one state check, even on a long band."""
+    def trace(managed):
+        points = _images(10)
+        band = TurboDyNEB(points, model, batch_size=batch_size, skin=skin, climb=True,
+                          prefetch=prefetch, fmax=1.e-10)
+        group = points[0].calc._images
+        checks, moves = [], []
+        write, changes = band.set_positions, TurboMACECalculator._geometry_changes
+
+        def watch(calc, atoms, tol):
+            checks.append(id(atoms))
+            return changes(calc, atoms, tol)
+
+        def move(x, *args, **kwargs):
+            with monkeypatch.context() as patch:
+                patch.setattr(TurboMACECalculator, "_geometry_changes", watch)
+                write(x, *args, **kwargs)
+            moves.append(band.get_positions().copy())
+
+        band.set_positions = move
+        if managed:
+            result = band.run_anderson(steps=3)
+            assert result.steps == 3
+        else:
+            with Anderson(band, logfile=None) as opt:
+                opt.run(fmax=band.fmax, steps=3)
+                band.get_forces()
+        endpoints = {id(points[0]), id(points[-1])}
+        return moves, band.energies, (group.calls, group.evaluations), len(checks), endpoints.intersection(checks)
+
+    before, energies, calls, visits, _ = trace(False)
+    after, actual, used, checks, endpoints = trace(True)
+    assert calls == used
+    np.testing.assert_array_equal(before, after)
+    np.testing.assert_array_equal(energies, actual)
+    assert 0 < checks <= 3 * 7 < visits  # only the seven images with another decision to follow
+    assert not endpoints
