@@ -1559,3 +1559,32 @@ def test_managed_sweep_checks_one_accepted_image(model, monkeypatch, batch_size,
     np.testing.assert_array_equal(energies, actual)
     assert 0 < checks <= 3 * 7 < visits  # only the seven images with another decision to follow
     assert not endpoints
+
+
+def test_managed_sweep_failed_accepted_move(model, monkeypatch):
+    """Retry a failed singleton from the partially updated band without stale results."""
+    points = _images(6)
+    band = TurboDyNEB(points, model, batch_size=1, climb=True, fmax=1.e-10)
+    band.get_forces()
+    compute = model.compute
+    rejected = []
+
+    def fail(batch, **kwargs):
+        if batch[0] is points[2]:
+            rejected.append(points[2].positions.copy())
+            raise RuntimeError("failed on second move")
+        return compute(batch, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(model, "compute", fail)
+        with pytest.raises(RuntimeError, match="failed on second move"):
+            band.run_anderson(steps=1)
+    assert len(rejected) == 1 and not points[2].calc.results
+    np.testing.assert_array_equal(points[2].positions, rejected[0])
+    calls = _track(monkeypatch, model, points)
+    forces = band.get_forces()
+    assert calls == [[2]]
+    monkeypatch.setattr(model, "compute", compute)
+    reference = TurboDyNEB([a.copy() for a in points], model, batch_size=1, climb=True, fmax=band.fmax)
+    np.testing.assert_array_equal(forces, reference.get_forces())
+    np.testing.assert_array_equal(band.energies, reference.energies)
