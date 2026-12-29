@@ -112,6 +112,7 @@ BENCHMARKS: Dict[str, Benchmark] = {
     "liquid-mts": Benchmark("bench.liquid_mts", STUDY, "fit a short-range pair force and measure held-out liquid residuals and costs on CPU (#1021)",
                             (("--assess", "bench.liquid_mts_assess", "check saved water or aluminium NVE sweeps"),
                              ("--windows", "bench.liquid_windows", "predict Langevin batch costs from full steps"))),
+    "fast-model-md": Benchmark("bench.fast_model_md", STUDY, "fit a fast model, then time and check MD that calls the full model every few steps (#1021)"),
     "quartic-validation": Benchmark("bench.quartic_validation", STUDY,
                                     "validate opt-in quartic NVE on diamond Si or Ge", needs="CUDA and fp64 MPA-0"),
     "readout-sweeps": Benchmark("bench.readout_sweeps", STUDY, "readout force features by weight sweeps against coordinate sweeps seeded across a batch (#804)"),

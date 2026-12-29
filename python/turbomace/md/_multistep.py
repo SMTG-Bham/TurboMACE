@@ -1,0 +1,126 @@
+"""Forces of ``MD(model, fast_model=..., full_every=K)``: the impulse (r-RESPA) split inside ordinary velocity Verlet.
+
+With ``F = F_fast + (F_model - F_fast)`` the impulse method kicks the velocities by ``K dt / 2 (F_model - F_fast)``
+before and after every ``K`` inner steps of ``F_fast`` (Tuckerman, Berne and Martyna, J. Chem. Phys. 97, 1990 (1992)).
+A velocity-Verlet step of the driver kicks by ``dt / 2`` times the force of the step before it and of its own, so the
+same trajectory follows from the ordinary driver with the force
+
+``F_fast + K (F_model - F_fast)`` at steps that are multiples of ``K``, and ``F_fast`` at the others.
+
+Thermostats, constraints, batches, replays and step graphs therefore need no second code path. The force depends on
+the number of the step alone, which the driver leaves on the batch (``batch.force_step``), so a step taken again or a
+batch split and started again gets the same one.
+"""
+
+import os
+
+import numpy as np
+
+from .._evaluation import make_evaluator
+from ..composition import SumModel, _SumEvaluator
+
+
+def check_ensemble(ensemble):
+    """Refuse components that use the force for anything but the kick, or that move the cell."""
+    from .thermostats import Andersen, Berendsen, Bussi, Langevin, NoseHooverChain
+
+    allowed = (Langevin, Bussi, Berendsen, Andersen, NoseHooverChain)
+    bad = [type(c).__name__ for c in ensemble.components if type(c) not in allowed]
+    if bad or ensemble.varies_cell:
+        raise NotImplementedError(f"fast_model supports NVE and NVT with {', '.join(c.__name__ for c in allowed)} at a "
+                                  f"fixed cell, not {', '.join(bad) or type(ensemble).__name__}")
+
+
+def check_steps(every, **counts):
+    """``counts`` (steps, first_step, log_interval) end or log at steps with a model evaluation."""
+    for name, n in counts.items():
+        if n % every:
+            raise ValueError(f"{name} must be a multiple of full_every ({every}): energies and forces of the model "
+                             "exist at those steps only")
+
+
+def split_model(model, fast, every):
+    """The potential of the run; a path or program is loaded on the device and in the precision of ``model``."""
+    from ..model import resolve_potential
+    from ..program import Program
+
+    options = {}
+    if isinstance(fast, (Program, str, os.PathLike)):
+        options = dict(device=str(model.device), precision=getattr(model, "precision", "fp64"))
+        if options["device"] == "cpu":
+            options["num_threads"] = getattr(model, "num_threads", None)
+    return SplitModel(model, resolve_potential(fast, "fast_model", needs=("compute_torch", "_batched_evaluator"),
+                                               **options), every)
+
+
+class SplitModel(SumModel):
+    """The potential of a multiple-time-step run. Only the MD driver can evaluate it (``batch.force_step``)."""
+
+    def __init__(self, model, fast, every):
+        if fast is model:
+            raise ValueError("fast_model must be another model than the one it stands in for")
+        super().__init__(fast, model)
+        self.models = fast, model  # a composite model stays one term
+        self.every = int(every)
+
+    def compute(self, *args, **kwargs):
+        raise TypeError("a multiple-time-step potential has no energy of its own")
+
+    def _batched_evaluator(self, structures, r_list, stats, *, fixed_cell=False):
+        skin = r_list - self.r_max
+        fast, full = (make_evaluator(m, structures, m.r_max + skin, stats, fixed_cell=fixed_cell) for m in self.models)
+        return _SplitEvaluator([(self.models[0], 1, fast), (self.models[1], 1, full)], self.every, stats)
+
+
+class _SplitEvaluator(_SumEvaluator):
+    def __init__(self, terms, every, stats):
+        super().__init__(terms)
+        self.every, self.stats = every, stats
+
+    def evaluate(self, batch, positions, cell, *, rebuild, virial, forces=True, node_energy=False,
+                 out=None, cache=None, reserve=None, reserve_bytes=0):
+        slots = self._slots(batch, positions, rebuild)
+        rebuild = rebuild or batch.nl is None
+        full_step = batch.force_step % self.every == 0
+        fast, full = (evaluator for _, _, evaluator in self.terms)
+        result = fast.evaluate(slots[0], positions, cell, rebuild=rebuild, virial=False,
+                               out=None if out is None or full_step else out)
+        if full_step:
+            model = full.evaluate(slots[1], positions, cell, rebuild=rebuild, virial=virial)
+            self.stats.full_evaluations += 1
+            # what the log and the result report, instead of the kick
+            batch.split_forces = model["forces"], result["forces"]
+            kick = result["forces"] + self.every * (model["forces"] - result["forces"])
+            result = dict(model, forces=kick)
+            if out is not None:
+                for key, dest in zip(("energy", "forces", "dE_dstrain"), out):
+                    if key in result and dest is not None:
+                        result[key] = dest.copy_(result[key])
+        else:
+            if rebuild:  # both lists start from the positions the skin is measured from
+                if hasattr(full, "build"):
+                    full.build(slots[1], positions, cell)
+                else:  # a composite model builds its lists while it evaluates
+                    full.evaluate(slots[1], positions, cell, rebuild=True, virial=False, forces=False)
+            if virial:  # nothing reads it at these steps
+                strain = out[2] if out is not None else positions.new_zeros(len(batch.counts), 3, 3)
+                result = dict(result, dE_dstrain=strain)
+        if rebuild:
+            batch.nl = dict(ref=slots[0].nl["ref"], version=slots[0].nl["version"], components=slots)
+        return result
+
+
+def fast_error(b):
+    """Per system ``|F_model - F_fast| / |F_model|`` at the last model evaluation, mass weighted."""
+    model, fast = b.split_forces
+    w = b.inv_mass[:, None]
+    return (b.sum(((model - fast) ** 2 * w).sum(1)) / b.sum((model ** 2 * w).sum(1))).sqrt()
+
+
+def model_forces(b):
+    """The model's forces on the host at the last step (constraints projected, as in an ordinary run)."""
+    forces = b.split_forces[0]
+    if b.constraints is not None:
+        forces = forces.clone()
+        b.constraints.forces(b, b.pos, forces, b.energy.clone())
+    return np.asarray(forces.cpu().numpy(), dtype=np.float64)
