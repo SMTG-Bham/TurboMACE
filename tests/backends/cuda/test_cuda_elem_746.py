@@ -48,8 +48,6 @@ for name, kw in cases.items():
         continue
     prog = export_model(make_model(**kw))
     for precision in ("fp64", "fp32"):
-        if probe and precision != "fp64":
-            continue
         tm = load(prog, device="cuda", precision=precision)
         for gname, structs, skin in (("small", sample_structures(), 0.0), ("big", [big], 1.0)):
             if probe and gname != "small":
@@ -90,12 +88,15 @@ def test_cuda_elem_switches_bit_identical(tmp_path):
 
 @pytest.mark.slow
 def test_cuda_elem_switches_individually(tmp_path):
-    """Isolate a small fp64 difference with one switch disabled per process."""
+    """Keep the same projection order with full degree-three gradient rows (#1264)."""
     skip_unless_cuda()
     reference = None
     differences = []
     for switch in (None, *SWITCHES):
-        env = python_env({"TM_DETERMINISTIC": "1"}, remove=SWITCHES)
+        # Neither the fused backward nor the four-value compact row goes
+        # through dvec_edge's contraction of all 16 gradient components.
+        env = python_env({"TM_DETERMINISTIC": "1", "TM_CONV_BWD_FUSE": "0", "TM_RECV_COMPACT_GY": "0"},
+                         remove=SWITCHES)
         if switch:
             env[switch] = "0"
         path = tmp_path / f"{switch}.npz"
@@ -104,6 +105,7 @@ def test_cuda_elem_switches_individually(tmp_path):
             got = dict(arrays)
         if reference is None:
             assert "l3/fp64/small/r0/forces" in got
+            assert "l3/fp32/small/r0/forces" in got
             reference = got
             continue
         assert got.keys() == reference.keys()
