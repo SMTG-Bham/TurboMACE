@@ -6,8 +6,15 @@ trajectory is used for observables. See MaceLean.DraftSteps.
 """
 from __future__ import annotations
 
+import argparse
+import json
+from pathlib import Path
+from time import perf_counter
+
 import numpy as np
 from ase import units
+
+from bench.liquid_mts import _fit_checked, _measure, _outer, _start
 
 
 def coefficients(masses, dt_fs, temperature, friction):
@@ -100,3 +107,123 @@ def screen(errors, innovations, warmup, windows, predictor):
         count = expected_batches(p[:, :w-1])
         rows.append(dict(width=w, batches=count, steps_per_batch=n / count))
     return dict(first_match=float(p[:, 0].mean()), windows=rows)
+
+
+def full_path(atoms, full, inner, dt_fs, temperature, friction, count, seed):
+    """Record the true ABOBA midpoint, mean errors and innovations before each drift.
+
+    A half drift on either side of the kick and independent Langevin noise on
+    each component leave both laws on the same support. No COM projection,
+    constraints, clipping, or cheap forces in the actual updates.
+    """
+    if atoms.constraints or not atoms.has("momenta") or count < 1:
+        raise ValueError("need unconstrained initial velocities and at least one step")
+    inner.check(atoms)
+    decay, kick, noise = coefficients(atoms.get_masses(), dt_fs, temperature, friction)
+    h = dt_fs * units.fs
+    v = atoms.get_velocities()
+    x = atoms.positions + .5 * h * v
+    positions, forces, errors = np.empty((3, count, *x.shape))
+    innovations = np.random.default_rng(seed).standard_normal(positions.shape)
+    for i, z in enumerate(innovations):
+        positions[i] = x
+        forces[i] = full(x)[1]
+        errors[i] = (forces[i] - inner(x)[1]) * kick / noise
+        v = decay * v + kick * forces[i] + noise * z
+        x = x + h * v
+        if not (np.isfinite(x).all() and np.isfinite(v).all() and np.isfinite(errors[i]).all()):
+            raise ValueError(f"nonfinite trajectory at step {i}")
+    return positions, forces, errors, innovations
+
+
+def force_times(model, inner, atoms, positions, forces, widths, calls):
+    """Warm host-facing force calls in rotating order on actual path segments."""
+    frames = [atoms.copy() for _ in range(max(widths))]
+    sizes = [1, *widths]
+    times = {size: [] for size in sizes}
+    for repeat in range(calls + 1):
+        for size in sizes:
+            start = repeat * 13 % (len(positions) - size + 1)
+            inputs = frames[:size]
+            for i, frame in enumerate(inputs):
+                frame.positions[:] = positions[start+i]
+            before = perf_counter()
+            result = model.compute(inputs, forces=True, stress=False)
+            elapsed = perf_counter() - before
+            got = np.asarray(result["forces"]).reshape(size, len(atoms), 3)
+            np.testing.assert_allclose(got, forces[start:start+size], rtol=1.e-8, atol=1.e-8,
+                                       err_msg="batch differs from full reference forces")
+            if repeat:
+                times[size].append(elapsed)
+        sizes.append(sizes.pop(0))
+    return {size: float(np.median(t)) for size, t in times.items()}, _measure(inner, positions[:calls])
+
+
+def study(args, model, inner, atoms, seed):
+    positions, forces, errors, noise = full_path(
+        atoms, _outer(model, atoms), inner, args.dt_fs, args.temperature, args.friction,
+        args.steps + args.warmup, seed)
+    full, cheap = force_times(model, inner, atoms, positions[args.warmup:], forces[args.warmup:],
+                              args.widths, args.calls)
+    predictors = {}
+    for method in ("none", "last", "linear"):
+        report = screen(errors, noise, args.warmup, args.widths, method)
+        for row in report["windows"]:
+            w = row["width"]
+            # Always charge W proposals and a full batch, including the final partial window.
+            emitted = row["steps_per_batch"]
+            row["force_only_ratio"] = emitted * full[1] / (full[w] + w * cheap)
+            row["batch_budget_for_2x_us"] = 1.e6 * (emitted * full[1] / 2 - w * cheap)
+        predictors[method] = report
+    return dict(seed=seed, atoms=len(atoms), full_us={k: 1.e6 * v for k, v in full.items()},
+                cheap_us=1.e6 * cheap, predictors=predictors)
+
+
+def main(argv=None):
+    from bench.suite import _file_hash
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--model", type=Path, required=True)
+    parser.add_argument("--train", required=True, type=Path, nargs="+")
+    parser.add_argument("--test", required=True, type=Path, nargs="+", help="held-out starts with final velocities")
+    parser.add_argument("--device", default="cpu", choices=("cpu", "cuda", "hip"))
+    parser.add_argument("--cutoff", required=True, type=float, help="fitted pair cutoff in Angstrom")
+    parser.add_argument("--intervals", type=int, default=32)
+    parser.add_argument("--change-weight", type=float, default=4.)
+    parser.add_argument("--water", action="store_true", help="use the intramolecular O,H,H polynomial")
+    parser.add_argument("--dt-fs", required=True, type=float)
+    parser.add_argument("--temperature", type=float, default=300., help="kelvin")
+    parser.add_argument("--friction", type=float, default=10., help="inverse picoseconds")
+    parser.add_argument("--warmup", type=int, default=64)
+    parser.add_argument("--steps", type=int, default=320)
+    parser.add_argument("--seed", type=int, default=1279, help="incremented for each held-out start")
+    parser.add_argument("--widths", type=int, nargs="+", default=[2, 4, 8, 16])
+    parser.add_argument("--calls", type=int, default=9, help="timed repetitions per batch size")
+    parser.add_argument("--output", required=True, type=Path)
+    args = parser.parse_args(argv)
+    if args.warmup < 2 or not 1 <= args.calls <= args.steps or args.seed < 0:
+        parser.error("need at least two warmup steps, 1..steps timing calls and a nonnegative seed")
+    if len(set(args.widths)) < len(args.widths) or not all(2 <= w <= args.steps for w in args.widths):
+        parser.error("widths must be distinct integers from 2 through steps")
+    if not all(0 < x < np.inf for x in (args.dt_fs, args.temperature, args.friction)):
+        parser.error("time step, temperature and friction must be positive and finite")
+    if args.output.resolve() in {p.resolve() for p in (args.model, *args.train, *args.test)}:
+        parser.error("output path would overwrite an input")
+
+    inner, fit_s, held_out, model = _fit_checked(args, parser, device=args.device)
+    starts = []
+    for path, frames in zip(args.test, held_out, strict=True):
+        with np.load(path, allow_pickle=False) as data:
+            if "velocities" not in data:
+                parser.error("need final velocities in every held-out file")
+            starts.append(_start(frames, data["velocities"], None))
+    results = [study(args, model, inner, atoms, args.seed + i) for i, atoms in enumerate(starts)]
+    report = dict(settings={k: v for k, v in vars(args).items() if k not in ("model", "train", "test", "output")},
+                  model_sha256=_file_hash(args.model), train_sha256=[_file_hash(p) for p in args.train],
+                  test_sha256=[_file_hash(p) for p in args.test], fit_s=fit_s, results=results)
+    args.output.parent.mkdir(exist_ok=True, parents=True)
+    args.output.write_text(json.dumps(report, allow_nan=False, indent=2) + "\n", encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()

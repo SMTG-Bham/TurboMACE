@@ -379,3 +379,94 @@ def test_window_checks_inputs_before_reporting_cost():
     z[1, 0, 0] = np.nan
     with pytest.raises(ValueError):
         screen(z, z, 2, [5], "last")
+
+
+def test_saved_midpoints_follow_full_symmetric_steps(dimer):
+    from ase import units
+    from bench.liquid_windows import full_path
+
+    atoms = dimer.atoms.copy()
+    atoms.positions[:] = dimer.positions[3]
+    atoms.set_velocities([[.2, -.1, 0.], [0., .1, -.3]])
+    inner = PairPotential(atoms, 3., 12).fit([dimer])
+
+    def full(x):
+        return 0., -2 * x
+
+    x, f, err, z = full_path(atoms, full, inner, .7, 330., 9., 7, 42)
+    pos, vel = atoms.positions.copy(), atoms.get_velocities()
+    h, c, mass = .7 * units.fs, np.exp(-.7 * 9. / 1000), atoms.get_masses()[:, None]
+    scale = np.sqrt((1 - c**2) * units.kB * 330. / mass)
+    for i, noise in enumerate(z):
+        pos += .5 * h * vel
+        np.testing.assert_allclose(pos, x[i], atol=1.e-14)
+        force = full(pos)[1]
+        np.testing.assert_allclose(force, f[i], atol=1.e-14)
+        cheap = inner(pos)[1]
+        v_guess = c * (vel + .5 * h * cheap / mass) + scale * noise + .5 * h * cheap / mass
+        vel += .5 * h * force / mass
+        vel = c * vel + scale * noise
+        vel += .5 * h * force / mass
+        np.testing.assert_allclose((vel - v_guess) / scale, err[i], atol=1.e-12)
+        pos += .5 * h * vel
+    with pytest.raises(ValueError, match="nonfinite"):
+        full_path(atoms, lambda x: (0., np.full_like(x, np.nan)), inner, .7, 330., 9., 7, 42)
+
+
+def test_langevin_window_driver(dimer, tmp_path, monkeypatch):
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    import turbomace
+    from bench.liquid_windows import main as windows
+    from turbomace_doctor import benchmarks
+
+    root = Path(__file__).resolve().parents[2]
+    assert benchmarks.resolve("liquid-mts", ["--windows", "--help"], root) == ("bench.liquid_windows", ["--help"])
+
+    def compute(atoms, **kwargs):
+        if isinstance(atoms, list):
+            batch = np.concatenate([compute(item)["forces"] for item in atoms])
+            return {"forces": batch + float(bad_batch and len(atoms) > 1)}
+        r = atoms.positions[1, 0] - atoms.positions[0, 0] + 8.
+        f = np.zeros((2, 3))
+        f[1, 0] = (3. - r)**3
+        f[0] = -f[1]
+        return {"energy": 0., "forces": f}
+
+    bad_batch = False
+    monkeypatch.setattr(turbomace, "load", lambda *a, **k: SimpleNamespace(compute=compute))
+    model = tmp_path / "test.tmace"
+    model.write_bytes(b"test model id")
+    train, test = [tmp_path / f"data-{i}.npz" for i in range(2)]
+    for i, path in enumerate((train, test)):
+        sl = slice(32*i, 32*(i+1))
+        np.savez(path, positions=dimer.positions[sl], forces=dimer.forces[sl], dt_fs=.5,
+                 numbers=dimer.atoms.numbers, cell=dimer.atoms.cell.array, velocities=np.zeros((2, 3)))
+    output = tmp_path / "report.json"
+    args = ["--model", str(model), "--train", str(train), "--test", str(test), "--cutoff", "3",
+            "--dt-fs", ".5", "--warmup", "2", "--steps", "11", "--calls", "2", "--widths", "2", "4", "--output"]
+    for invalid in [[str(train)], [str(output), "--widths", "2", "2"], [str(output), "--friction", "0"]]:
+        with pytest.raises(SystemExit):
+            windows([*args, *invalid])
+    bad_batch = True
+    with pytest.raises(AssertionError, match="batch differs"):
+        windows([*args, str(output)])
+    assert not output.exists()
+    bad_batch = False
+    windows([*args, str(output)])
+    report = json.loads(output.read_text())
+    assert report["settings"]["steps"] == 11 and report["train_sha256"] != report["test_sha256"]
+    result, = report["results"]
+    assert result["seed"] == 1279 and list(result["full_us"]) == ["1", "2", "4"]
+    assert set(result["predictors"]) == {"none", "last", "linear"}
+    for record in result["predictors"].values():
+        assert 0 <= record["first_match"] <= 1
+        for row in record["windows"]:
+            size = row["width"]
+            assert (11 + size - 1) // size <= row["batches"] <= 11
+            assert row["steps_per_batch"] == pytest.approx(11 / row["batches"])
+            units = row["steps_per_batch"] * result["full_us"]["1"]
+            cost = result["full_us"][str(size)] + size * result["cheap_us"]
+            assert row["force_only_ratio"] == pytest.approx(units / cost)
+            assert row["batch_budget_for_2x_us"] == pytest.approx(.5 * units - size * result["cheap_us"])
