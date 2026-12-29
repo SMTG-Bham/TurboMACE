@@ -304,6 +304,22 @@ def test_coordination_cutoff_must_exceed_scaled_oxygen_pair_radius():
         torch.testing.assert_close(grad, torch.zeros_like(grad), rtol=0, atol=1e-12)
 
 
+@pytest.mark.parametrize("backend", ["torch", "native"])
+def test_damping_radii_must_be_positive(backend):
+    """The transform assumes ``a1 sqrt(3 Q_X Q_Y) + a2 > 0``. With a2 = -5 the energy of diamond was -4e26 eV."""
+    diamond = Atoms("C2", scaled_positions=[[0, 0, 0], [0.25, 0.25, 0.25]],
+                    cell=1.785 * (1 - np.eye(3)), pbc=True)
+    for a1, a2 in ((0.0, -5.0), (0.0, 0.0), (-1.0, 1.0)):
+        with pytest.raises(ValueError, match="positive damping radii.* elements 6 and 6"):
+            FourierD3(parameters=dict(PBE, a1=a1, a2=a2), backend=backend).compute(diamond)
+    # one positive term can outweigh a negative one, and only the elements of the structure count
+    mixed = FourierD3(parameters=dict(PBE, a1=1.0, a2=-3.5), backend=backend)
+    assert np.isfinite(mixed.compute(diamond)["energy"])
+    hydride = Atoms("CH", positions=[[0, 0, 0], [1.1, 0, 0]], cell=[6.0, 6.0, 6.0], pbc=True)
+    with pytest.raises(ValueError, match="positive damping radii.* elements 1 and 1"):
+        mixed.compute(hydride)
+
+
 def test_refusals_options_and_diagnostics():
     atoms = _atoms()
     model = FourierD3(method="pbe", mesh=16)
