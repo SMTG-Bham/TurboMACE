@@ -340,6 +340,13 @@ residual kicks against full Verlet at the same masses.
 show the cost of generating the fit, and where energy drift or
 resonance rules out longer steps. This is an experimental benchmark.
 
+For intact water ordered as O,H,H triples, `--water` fits coupled stretches
+and bending within each molecule. On a
+[24-atom CPU check](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/water-split-2026-12-29.md)
+this allowed a full call every 2 fs at ordinary masses. With repartitioned
+hydrogen the simpler pair fit passed at the same spacing as the coupled
+fit and ran faster. Include the label and fit costs when comparing runs.
+
 For water and aluminium, evaluate the [saved NVE trials](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/README.md#screen-a-liquid-force-split)
 with `turbomace bench liquid-mts --assess`. Use independent starts and a
 direct reference for each. The check compares the kinetic temperature

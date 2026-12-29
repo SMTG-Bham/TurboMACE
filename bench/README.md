@@ -1386,6 +1386,16 @@ penalty of 0.0001. Use a weight of zero for the control. Integrating
 the spline gives its potential. The cutoff must fit inside half the
 shortest box side. This all-pairs implementation is for small cells.
 
+For intact water in consecutive O,H,H triples add `--water`. The fit
+uses the pair splines between molecules and a symmetric quartic in the
+three internal distances within each molecule. It rejects O–H lengths
+outside (0.6, 1.4) Å and H–H lengths below or equal to 0.5 Å. During
+the sweep a lost molecule aborts that trial. The saved `unsafe_water_step`
+identifies the first invalid inner step, counted from one. The assessment
+keeps that failure alongside the completed trials. See the [OFF23 small
+measurements](baselines/water-split-2026-12-29.md) for ordinary masses and
+repartitioned hydrogen.
+
 Each `residual-K.npz` contains the held-out force difference, one-sided
 Hann-windowed power of the full force and residual, and linear normalised
 autocorrelation of the residual for each atom and axis. The JSON lines
