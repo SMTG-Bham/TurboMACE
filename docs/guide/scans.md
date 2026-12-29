@@ -105,7 +105,9 @@ finite difference divides stress errors by `2*h`. Compare against
 `symmetry=False` for a new system, especially one near a distortion.
 Constraints, partial periodicity or a nonzero external field disable the
 search. A custom potential must respect translations, reflections, rotations
-and permutations of equivalent atoms. The search checks per-atom inputs.
+and permutations of equivalent atoms. The search checks per-atom inputs. It
+is disabled for a custom potential if the atoms carry vectors, such as
+magnetic moments.
 For very small models its cost can outweigh the saved probes.
 
 ## Surface energies and translations
@@ -163,8 +165,9 @@ moving block. A rotation or reflection must preserve both, along with
 the periodic lattice. A shifted sample must land on the requested grid.
 The default site tolerance is `symprec=1e-8` Å. The search is conservative
 and can miss an operation. It needs both in-plane directions periodic and
-supports `FixAtoms` on the stationary block. A nonzero external field or
-other constraints select the full grid. Check against `symmetry=False`
+supports `FixAtoms` on the stationary block. A nonzero external field,
+other constraints or, for a custom potential, vectors on the atoms select
+the full grid. Check against `symmetry=False`
 when using a custom potential or an approximate crystal symmetry.
 
 - Fault values are relative to zero shift. The divisor uses the **full**

@@ -256,7 +256,9 @@ class Phonons(_SimulationConfig):
         ``delta**2`` error as the finite difference. All displacements are still
         evaluated without symmetry, in an external field, and for atoms that
         differ in a per-atom model input. A potential of your own must be
-        invariant under rotations, reflections and translations.
+        invariant under rotations, reflections and translations. All
+        displacements are evaluated for it if the atoms carry vectors, such as
+        magnetic moments.
     symprec : float
         Largest distance in Angstrom between an atom and the image that an
         operation maps onto it (default 1e-5).
