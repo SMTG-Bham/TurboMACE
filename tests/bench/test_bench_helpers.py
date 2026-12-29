@@ -386,7 +386,8 @@ def test_phonon_displacements_reports_every_strategy_against_the_first(tmp_path,
     assert distinct["stabilized"] == distinct["destabilized"] == 0
     assert every["squared_energy_error_mev2"] == every["squared_energy_bound_mev2"] == 0
     assert distinct["squared_energy_error_mev2"] <= distinct["squared_energy_bound_mev2"] + 1.e-9
-    assert 0 <= distinct["uncertain_signs"] <= distinct["sampled_modes"] == 20 * 6
+    assert distinct["squared_energy_bound_mev2"] <= distinct["row_sum_bound_mev2"]
+    assert 0 <= distinct["uncertain_signs"] <= distinct["row_sum_uncertain_signs"] <= distinct["sampled_modes"] == 20 * 6
     assert sum(" structures " in line for line in capsys.readouterr().out.splitlines()) == 2
 
 
@@ -521,7 +522,8 @@ def test_displacement_molecular_timing_with_both_stencils(tmp_path, variant_case
         for row in (full, reduced):
             assert row["supercell"] is None and len(row["internal_energies_mev"]) == 9
             assert row["squared_energy_error_mev2"] <= row["squared_energy_bound_mev2"] + 1.e-9
-            assert 0 <= row["uncertain_signs"] <= row["sampled_modes"] == 9
+            assert row["squared_energy_bound_mev2"] <= row["row_sum_bound_mev2"]
+            assert 0 <= row["uncertain_signs"] <= row["row_sum_uncertain_signs"] <= row["sampled_modes"] == 9
             assert len(row["samples_s"]) == 2 and min(row["samples_s"]) > 0
         assert full["evaluations"] == 1 + 15 * points
         assert reduced["evaluations"] == 1 + 3 * points // 2

@@ -169,6 +169,7 @@ def compare(model, name, atoms, supercell, strategies, args):
         if s == strategies[0]:
             reference, exact, reference_result = blocks, energies, result
         bound = result.mode_error_bound(reference_result)
+        plain = result.mode_error_bound(reference_result, iterations=0)
         squared_error = np.max(np.abs(energies * np.abs(energies) - exact * np.abs(exact)))
         rows.append(dict(
             structure=name, atoms=len(atoms), supercell=supercell, strategy=s,
@@ -178,6 +179,8 @@ def compare(model, name, atoms, supercell, strategies, args):
             acoustic_error=acoustic_error(blocks), estimated_error=result.coloring_error,
             squared_energy_error_mev2=float(1.e6 * squared_error),
             squared_energy_bound_mev2=1.e6 * bound.squared_energy,
+            row_sum_bound_mev2=1.e6 * plain.squared_energy,
+            row_sum_uncertain_signs=int(plain.uncertain(energies).sum()),
             uncertain_signs=int(bound.uncertain(energies).sum()), sampled_modes=int(energies.size),
             **mode_errors(energies, exact)))
         if molecular:

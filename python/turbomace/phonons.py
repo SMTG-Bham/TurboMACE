@@ -145,19 +145,22 @@ class PhononResult:
         """Return corrected real-space blocks, shape (cells, 3N, 3N), in eV/Angstrom^2."""
         return self._force_constant_blocks().copy()
 
-    def mode_error_bound(self, reference):
+    def mode_error_bound(self, reference, *, iterations=8):
         """Bound differences of signed squared mode energies at every common q (eV²).
 
         Compare the full corrected force constants with another PhononResult
-        on the same cell and lattice images. Excludes polar corrections and
-        averaged minimum images. Use the returned bound's ``intervals`` and
+        on the same cell and lattice images. Both results must use the
+        same setting of ``use_mean_minimum_images``. Excludes polar corrections.
+        Use the returned bound's ``intervals`` and
         ``uncertain`` on the signed energies from either calculation.
+        Use up to ``iterations`` positive weight updates to tighten the bound.
+        Set ``iterations=0`` to use the largest unweighted row sum.
         """
         from ._mode_error import phonon_bound
 
         if not isinstance(reference, PhononResult):
             raise TypeError("reference must be a PhononResult")
-        return phonon_bound(self, reference)
+        return phonon_bound(self, reference, iterations=iterations)
 
     def mesh_energies(self, kpts=(10, 10, 10), *, method="auto", becs=None, dielectric=None):
         """Return signed phonon energies (eV) in Monkhorst-Pack order.

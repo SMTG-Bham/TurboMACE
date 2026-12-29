@@ -43,19 +43,21 @@ class VibrationResult:
         """Return harmonic mode energies in eV, retaining imaginary modes."""
         return self._require_data().get_energies().copy()
 
-    def mode_error_bound(self, reference):
+    def mode_error_bound(self, reference, *, iterations=8):
         """Bound differences of ordered signed squared mode energies (eV²).
 
         Compare with another VibrationResult at identical geometry, masses
         and active directions. The bound also holds after a common orthogonal
         projection in mass-weighted coordinates, as in get_internal_energies.
         Use its ``intervals`` and ``uncertain`` on either result's energies.
+        Use up to ``iterations`` positive weight updates to tighten the bound.
+        Set ``iterations=0`` to use the largest unweighted row sum.
         """
         from ._mode_error import vibration_bound
 
         if not isinstance(reference, VibrationResult):
             raise TypeError("reference must be a VibrationResult")
-        return vibration_bound(self, reference)
+        return vibration_bound(self, reference, iterations=iterations)
 
     def harmonic_thermo(self, temperature, **options):
         """Return harmonic properties for the calculated modes at one or more temperatures (K).

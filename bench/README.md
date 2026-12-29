@@ -1831,6 +1831,9 @@ first strategy. Undefined ratios are `null`. The benchmark counts changes
 between stable and unstable frequencies at the same sorted mode index,
 excluding energies within 0.05 meV of zero on either side. This counts
 sign changes without tracking individual eigenvectors across degeneracies.
+The [weighted bound comparison](baselines/phonon-weights-2026-12-29.md)
+counts the signs left undecided by each error bound. The JSON reports
+the default weighted result and the unweighted row sum on the same modes.
 Use `--raw` to measure the acoustic sum-rule error in eV/Å² before
 Frederiksen, symmetrisation and acoustic corrections. Compare physical
 spectra in a separate run with the default corrections. For nearly symmetric

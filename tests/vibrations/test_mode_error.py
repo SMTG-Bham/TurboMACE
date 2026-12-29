@@ -1,5 +1,7 @@
 """Soft-mode diagnostics need the full corrected matrix on both sides."""
 
+import inspect
+
 import numpy as np
 import pytest
 from ase import Atoms
@@ -33,7 +35,9 @@ def test_opposite_triangles_asymmetric_leakage_and_finite_values():
     blocks = np.array([[[0., 0., 1.], [0., 0., 1.], [0., 0., 0.]]])
     zero = np.zeros_like(blocks)
     bound = _bound(blocks, zero, np.ones(3))
-    assert bound.squared_energy == pytest.approx(2 * units.hbar**2)
+    plain = _bound(blocks, zero, np.ones(3), iterations=0)
+    assert plain.squared_energy == pytest.approx(2 * units.hbar**2)
+    assert np.sqrt(2) * units.hbar**2 <= bound.squared_energy < plain.squared_energy
     assert bound == _bound(zero, blocks.transpose(0, 2, 1), np.ones(3))
     # Cancellation at Gamma must not mask a large error elsewhere.
     opposite = np.concatenate((blocks, -blocks))
@@ -43,11 +47,57 @@ def test_opposite_triangles_asymmetric_leakage_and_finite_values():
             _bound(bad, zero, np.ones(3))
 
 
+def test_positive_weight_iterations_improve_a_star_and_keep_empty_rows_safe():
+    # One centre, 16 leaves, two isolated coordinates. The largest
+    # eigenvalue is four while the largest unweighted row sum is 16.
+    star = np.zeros((1, 19, 19))
+    star[0, 0, 1:17] = star[0, 1:17, 0] = 1.
+    zero = np.zeros_like(star)
+    limits = [_bound(star, zero, np.ones(19), iterations=k).squared_energy / units.hbar**2
+              for k in range(10)]
+    assert limits[0] == 16.
+    assert np.all(np.diff(limits) <= 0)
+    assert 4. - 1.e-14 <= limits[-1] < 4.01
+    assert _bound(zero, zero, np.ones(19)).squared_energy == 0
+    # A disconnected diagonal mode still takes precedence.
+    star[0, -1, -1] = 6.
+    assert _bound(star, zero, np.ones(19)).squared_energy >= 6. * units.hbar**2
+
+
+def test_unchanged_first_row_limit_can_improve_as_weights_reach_the_middle():
+    # At first the end rows change but the middle row still has two
+    # neighbours of weight one. Its ratio improves on the second step.
+    path = np.diag(np.ones(4), 1)
+    blocks = (path + path.T)[None]
+    zero = np.zeros_like(blocks)
+    limits = [_bound(blocks, zero, np.ones(5), iterations=k).squared_energy for k in (0, 1, 2, 8)]
+    assert limits[0] == limits[1] > limits[2] > limits[3]
+    assert limits[3] >= np.sqrt(3) * units.hbar**2
+
+
+def test_weighted_bounds_cover_both_complex_triangles_and_off_grid_phases():
+    rng = np.random.default_rng(601)
+    masses = np.geomspace(.9, 183., 12)
+    blocks = rng.normal(size=(5, 12, 12))
+    a = rng.normal(size=(12, 12))
+    ref = a + a.T
+    bound = _bound(blocks, np.zeros_like(blocks), masses)
+    for phase in np.exp(2j * np.pi * rng.random((15, 5))):
+        diff = np.einsum("r,rij->ij", phase, blocks) / np.sqrt(np.outer(masses, masses))
+        for uplo in ("U", "L"):
+            error = np.linalg.eigvalsh(ref + diff, UPLO=uplo) - np.linalg.eigvalsh(ref)
+            assert np.abs(error).max() * units.hbar**2 <= bound.squared_energy
+
+
 def test_all_wave_vectors_mass_weighting_and_incompatible_images():
     a = Atoms("CO", positions=[[0, 0, 0], [3, 0, 0]], cell=[6, 3, 3], masses=[3., 19.], pbc=True)
     ref, out = (Phonons(SpringLatticeModel(stiffness=k), supercell=(2, 3, 1)).run(a) for k in (1.25, 1.))
     bound = out.mode_error_bound(ref)
     assert ref.mode_error_bound(out) == bound
+    assert bound.squared_energy <= out.mode_error_bound(ref, iterations=0).squared_energy
+    for bad in (-1, .5, True, np.inf):
+        with pytest.raises(ValueError, match="iterations"):
+            out.mode_error_bound(ref, iterations=bad)
     assert ref.mode_error_bound(ref).squared_energy == 0
     q = np.vstack(([0., 0., 0.], np.random.default_rng(42).uniform(-.5, .5, (36, 3))))
     for x, y in ((ref.band_structure(q), out.band_structure(q)),
@@ -65,11 +115,47 @@ def test_all_wave_vectors_mass_weighting_and_incompatible_images():
         out.mode_error_bound(None)
 
 
+def test_mean_image_bounds_require_matching_phases_even_for_identical_blocks():
+    from ase.phonons import Phonons as ASEPhonons
+
+    if "use_mean_minimum_images" not in inspect.signature(ASEPhonons.__init__).parameters:
+        pytest.skip("ASE does not support mean-minimum-image phases")
+    lattice = np.array([[3., 0., 0.], [.4, 3., 0.], [.1, .3, 3.]])
+    cell = lattice.copy()
+    cell[0] *= 2
+    atoms = Atoms("CO", positions=[[0, 0, 0], [3, 0, 0]], cell=cell, masses=[3., 19.], pbc=True)
+
+    def result(k, mean):
+        return Phonons(SpringLatticeModel(lattice=lattice, stiffness=k), supercell=(1, 2, 2),
+                       use_mean_minimum_images=mean).run(atoms)
+
+    ref, other, plain = result(1.25, True), result(1., True), result(1.25, False)
+    q = np.random.default_rng(42).uniform(-.5, .5, (67, 3))
+    # The two carbon-oxygen images tie. The phases differ off the
+    # commensurate mesh even with exactly equal force constants.
+    np.testing.assert_array_equal(ref.get_force_constants(), plain.get_force_constants())
+    assert np.abs(ref.band_structure(q) - plain.band_structure(q)).max() > 1.e-3
+    for left, right in ((ref, plain), (plain, ref)):
+        with pytest.raises(ValueError, match="image convention"):
+            left.mode_error_bound(right)
+
+    bound = ref.mode_error_bound(other)
+    assert bound == other.mode_error_bound(ref)
+    assert ref.mode_error_bound(ref).squared_energy == 0.
+    for x, y in ((ref.band_structure(q), other.band_structure(q)),
+                 (ref.mesh_energies((3, 4, 4)), other.mesh_energies((3, 4, 4)))):
+        error = np.max(np.abs(x * np.abs(x) - y * np.abs(y)))
+        assert 0 < error <= bound.squared_energy + 1.e-16
+
+
 def test_molecular_bound_before_and_after_internal_projection():
     a = Atoms("CH", positions=[[0, 0, 0], [1.25, 0, 0]], masses=[12., 1.])
     ref, out = (Vibrations(HarmonicModel(stiffness=(k, 2., 3.))).run(a) for k in (1., -.5))
     bound = out.mode_error_bound(ref)
     assert bound.squared_energy == pytest.approx(1.5 * units.hbar**2)
+    assert out.mode_error_bound(ref, iterations=0) == bound
+    with pytest.raises(ValueError, match="iterations"):
+        out.mode_error_bound(ref, iterations=-1)
     for x, y in ((out.get_energies(), ref.get_energies()),
                  (out.get_internal_energies(), ref.get_internal_energies())):
         lo, hi = bound.intervals(x)
