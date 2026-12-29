@@ -14,6 +14,7 @@ import numpy as np
 
 # Scaled as in tests/support/polar_cases.check(rel=True), checked against FP32_CONTRACT.
 LIMITS = {"energy_per_atom": 2e-5, "forces": 2e-4, "stress": 2e-5}
+WEIGHT_MODES = ("fp32", "tensor-int8", "ulp-int8")
 
 
 def compressed_cells():
@@ -32,6 +33,26 @@ def compressed_cells():
         atoms = base.copy()
         atoms.set_cell(base.cell * scale, scale_atoms=True)
         yield f"scale-{scale}", atoms
+
+
+def nearby_cells():
+    """Twelve more displacements around the sensitive frame in the original panel."""
+    origin = dict(compressed_cells())["rattle-0.02-seed-2"]
+    for sigma in (0.0001, 0.001, 0.01):
+        for seed in range(31, 35):
+            atoms = origin.copy()
+            atoms.rattle(stdev=sigma, seed=seed)
+            yield f"nearby-{sigma}-seed-{seed}", atoms
+
+
+def holdout_cells():
+    """A separate set for testing a chosen storage policy on new displacements."""
+    origins = dict(compressed_cells())
+    for label, sigma in (("base", .01), ("rattle-0.02-seed-2", .001)):
+        for seed in range(101, 133):
+            atoms = origins[label].copy()
+            atoms.rattle(stdev=sigma, seed=seed)
+            yield f"{label}-{seed}", atoms
 
 
 def compare(actual, reference, n):
@@ -116,7 +137,57 @@ def _round_embedding(program, elements):
     return replace(program, tensors={**program.tensors, name: rounded}), info
 
 
-def run(program, device, radial, precision="fp32", spline_tol=1e-7, spline_mem_budget=None, *, round_embedding=None):
+def _round_weights(program, mode):
+    """Emulate reduced weight storage while retaining fp64 arithmetic and the original reference."""
+    if mode not in WEIGHT_MODES:
+        raise ValueError(f"unknown weight control {mode}")
+    tensors = {}
+    payload = corrected = converted = 0
+    for key, value in program.tensors.items():
+        if value.dtype != np.float64:
+            tensors[key] = value
+            payload += value.nbytes
+            continue
+        converted += 1
+        with np.errstate(over="ignore"):
+            high = value.astype(np.float32)
+        if not np.isfinite(high).all():
+            raise ValueError(f"{key} cannot be represented as finite fp32")
+        payload += high.nbytes
+        restored = high.astype(np.float64)
+        if mode != "fp32":
+            residual = value - restored
+            peak = np.max(np.abs(residual), initial=0.)
+            if peak:
+                if mode == "tensor-int8":
+                    scale = peak / 127
+                    if scale < np.finfo(np.float64).tiny:
+                        raise ValueError(f"{key} has an unrepresentable residual scale")
+                    payload += 8
+                else:
+                    # The error of rounding to fp32 is at most half a unit
+                    # in the last place. Infer this scale from the stored
+                    # exponent, with spacing 2**-149 for subnormals and zero.
+                    exponent = np.where(restored == 0, -125, np.frexp(restored)[1])
+                    scale = np.ldexp(1., np.maximum(-125, exponent) - 25) / 127
+                code = np.rint(residual / scale)
+                if np.any(np.abs(code) > 127):
+                    raise ValueError(f"{key} has an out-of-range weight residual")
+                code = code.astype(np.int8)
+                restored += code * scale
+                payload += code.nbytes
+                corrected += 1
+        tensors[key] = restored
+    if not converted:
+        raise ValueError("expected an export with fp64 tensors")
+    return replace(program, tensors=tensors), {
+        "mode": mode, "converted": converted, "corrected": corrected,
+        "original_tensor_bytes": sum(t.nbytes for t in program.tensors.values()), "payload_bytes": payload,
+    }
+
+
+def run(program, device, radial, precision="fp32", spline_tol=1e-7, spline_mem_budget=None, *,
+        round_embedding=None, round_weights=None, nearby=False, holdout=False):
     from turbomace import load
     from turbomace.reference.executor import compute_atoms
 
@@ -126,20 +197,33 @@ def run(program, device, radial, precision="fp32", spline_tol=1e-7, spline_mem_b
         raise ValueError("spline_tol must be finite and positive")
     probe = program
     cast = None
-    if round_embedding is not None:
+    storage = None
+    if round_weights is not None:
+        if round_embedding is not None:
+            raise ValueError("choose either --round-embedding or --round-weights")
+        if (device, precision, radial) != ("cpu", "fp64", "exact"):
+            raise ValueError("--round-weights requires --device cpu --precision fp64 --radial exact")
+        probe, storage = _round_weights(program, round_weights)
+    elif round_embedding is not None:
         if (device, precision, radial) != ("cpu", "fp64", "exact"):
             raise ValueError("--round-embedding requires --device cpu --precision fp64 --radial exact")
         probe, cast = _round_embedding(program, round_embedding)
     model = load(probe, device=device, precision=precision, radial=radial,
                  spline_tol=spline_tol, spline_mem_budget=spline_mem_budget)
     rows = {}
-    for label, atoms in compressed_cells():
+    if nearby and holdout:
+        raise ValueError("choose either --nearby or --holdout")
+    cases = list(holdout_cells() if holdout else compressed_cells())
+    if nearby:
+        cases.extend(nearby_cells())
+    for label, atoms in cases:
         ref = compute_atoms(program, [atoms])
         rows[label] = compare(model.compute([atoms]), ref, len(atoms))
     failures = {k: sum(not row[k]["passed"] for row in rows.values()) for k in LIMITS}
     path = _radial_path(model, radial)
     return {"device": device, "precision": precision, "radial": radial, "oracle": "reference-fp64",
-            "embedding_cast": cast, "radial_check": path, "contract": "FP32_CONTRACT",
+            "panel": "holdout" if holdout else "nearby" if nearby else "standard",
+            "embedding_cast": cast, "weight_storage": storage, "radial_check": path, "contract": "FP32_CONTRACT",
             "limits": LIMITS, "frames": rows,
             "failures": failures, "passed": path["passed"] and not any(failures.values())}
 
@@ -151,8 +235,14 @@ def main(argv=None):
     parser.add_argument("--precision", choices=("fp32", "fp64"), default="fp32",
                         help="native precision. Both runs check the same fp32 limits")
     parser.add_argument("--radial", choices=("exact", "spline"), default="exact")
-    parser.add_argument("--round-embedding", choices=("H", "O", "HO"),
-                        help="CPU fp64 exact only. Round these h0 rows to fp32 in a copy and keep the reference intact")
+    control = parser.add_mutually_exclusive_group()
+    control.add_argument("--round-embedding", choices=("H", "O", "HO"),
+                         help="CPU fp64 exact only. Round these h0 rows to fp32 in a copy and keep the reference intact")
+    control.add_argument("--round-weights", choices=WEIGHT_MODES,
+                         help="CPU fp64 exact only. Round all fp64 tensors with an optional scaled integer residual")
+    frames = parser.add_mutually_exclusive_group()
+    frames.add_argument("--nearby", action="store_true", help="include 12 displacements around rattle-0.02-seed-2")
+    frames.add_argument("--holdout", action="store_true", help="evaluate only the 64 separate validation frames")
     parser.add_argument("--spline-tol", type=float, default=1e-7)
     parser.add_argument("--spline-mem-budget", type=int, help="coefficient limit in bytes per radial operator")
     parser.add_argument("--output", type=Path, help="write all frame errors as JSON")
@@ -163,7 +253,8 @@ def main(argv=None):
 
     digest = _file_hash(args.model)
     report = run(Program.load(str(args.model)), args.device, args.radial, args.precision,
-                 args.spline_tol, args.spline_mem_budget, round_embedding=args.round_embedding)
+                 args.spline_tol, args.spline_mem_budget, round_embedding=args.round_embedding,
+                 round_weights=args.round_weights, nearby=args.nearby, holdout=args.holdout)
     report["model_sha256"] = digest
     if args.device == "cpu":
         from turbomace import _isa
@@ -180,6 +271,10 @@ def main(argv=None):
     if report["embedding_cast"] is not None:
         print(f"rounded h0 rows for {args.round_embedding} to fp32, "
               f"largest coefficient change {report['embedding_cast']['peak_cast_shift']:.6g}")
+    if report["weight_storage"] is not None:
+        info = report["weight_storage"]
+        print(f"weight control {info['mode']}  {info['payload_bytes']} payload bytes "
+              f"from {info['original_tensor_bytes']} original tensor bytes")
     if path["spline_table_bytes"] is not None:
         print(f"spline coefficients {path['spline_table_bytes']} bytes  {path['operators']}")
     if not path["passed"]:
