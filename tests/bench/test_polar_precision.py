@@ -24,6 +24,88 @@ def test_compressed_cells_are_independent():
     np.testing.assert_allclose(cells["scale-1.2"].cell, base.cell * 1.2)
 
 
+def test_nearby_cells_are_independent():
+    cases = dict(check.nearby_cells())
+    original = dict(check.compressed_cells())["rattle-0.02-seed-2"]
+    assert len(cases) == 12
+    expected = original.copy()
+    expected.rattle(.001, seed=32)
+    np.testing.assert_array_equal(cases["nearby-0.001-seed-32"].positions, expected.positions)
+    assert len({a.positions.tobytes() for a in cases.values()}) == 12
+
+
+@pytest.mark.parametrize("mode", check.WEIGHT_MODES)
+def test_weight_control_payload_and_error_bound(mode):
+    from turbomace import Program
+
+    values = np.array([0., 2.**-150, -2.**-149, 2.**-126, 1 + 2.**-24,
+                       -1 + 2.**-25, -np.pi, np.e, 5.e16])
+    exact = np.array([1., 2.])
+    indices = np.array([3], dtype=np.int32)
+    p = Program({}, [], {"a": values.copy(), "b": exact, "c": indices})
+    probe, info = check._round_weights(p, mode)
+    high = values.astype(np.float32).astype(np.float64)
+    got = probe.tensors["a"]
+    assert got.dtype == np.float64 and info["converted"] == 2
+    np.testing.assert_array_equal(p.tensors["a"], values)
+    np.testing.assert_array_equal(probe.tensors["b"], exact)
+    assert probe.tensors["c"] is indices
+    assert info["original_tensor_bytes"] == values.nbytes + exact.nbytes + indices.nbytes
+    raw = 4 * (values.size + exact.size) + indices.nbytes
+    if mode == "fp32":
+        np.testing.assert_array_equal(got, high)
+        assert info["corrected"] == 0 and info["payload_bytes"] == raw
+    else:
+        bound = np.max(abs(values - high)) / 254
+        if mode == "ulp-int8":
+            bound = np.abs(np.spacing(high.astype(np.float32))).astype(np.float64) / (4 * 127)
+            assert got[1] == 2.**-150  # midway between zero and the least fp32 subnormal
+        assert np.all(abs(values - got) <= bound + abs(np.spacing(values)))
+        assert info["corrected"] == 1
+        assert info["payload_bytes"] == raw + values.size + (8 if mode == "tensor-int8" else 0)
+
+
+def test_weight_control_requires_finite_fp32_and_fp64_source():
+    from turbomace import Program
+
+    for bad in (np.nan, np.inf, 1.e80):
+        with pytest.raises(ValueError, match="finite fp32"):
+            check._round_weights(Program({}, [], {"a": np.array([bad])}), "ulp-int8")
+    with pytest.raises(ValueError, match="fp64 tensors"):
+        check._round_weights(Program({}, [], {"a": np.zeros(2, dtype=np.float32)}), "fp32")
+
+
+def test_weight_control_keeps_original_reference(tmp_path, monkeypatch):
+    from support.synthetic_polar import make_synthetic_polar_program
+    from turbomace import load
+    from turbomace.reference.executor import compute_atoms
+
+    p = make_synthetic_polar_program()
+    key = next(op for op in p.ops if op.output == "h0").params["table"]
+    p.tensors[key] += 1.23456789123e-8
+    path, report = tmp_path / "input.tmace", tmp_path / "report.json"
+    p.save(str(path))
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    case = next(check.compressed_cells())
+    extra = next(check.nearby_cells())
+    monkeypatch.setattr(check, "compressed_cells", lambda: [case])
+    monkeypatch.setattr(check, "nearby_cells", lambda: [extra])
+    for mode in check.WEIGHT_MODES:
+        args = ["--model", str(path), "--round-weights", mode, "--nearby", "--output", str(report)]
+        with pytest.raises(ValueError, match="requires"):
+            check.main(args)
+        status = check.main([*args, "--precision", "fp64"])
+        data = json.loads(report.read_text())
+        assert status == int(not data["passed"])
+        assert data["model_sha256"] == digest == hashlib.sha256(path.read_bytes()).hexdigest()
+        probe, storage = check._round_weights(p, mode)
+        assert data["weight_storage"] == storage and data["embedding_cast"] is None
+        model = load(probe, device="cpu", precision="fp64", radial="exact")
+        for label, atoms in (case, extra):
+            expected = check.compare(model.compute([atoms]), compute_atoms(p, [atoms]), len(atoms))
+            assert data["frames"][label] == expected
+
+
 def test_scaled_contract():
     assert tuple(check.LIMITS.values()) == FP32_CONTRACT
     ref = dict(energy=[-100.0], forces=np.full((2, 3), 20.0), stress=np.zeros((1, 3, 3)))
