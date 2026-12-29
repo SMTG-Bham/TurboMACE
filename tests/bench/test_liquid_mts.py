@@ -245,6 +245,38 @@ def test_water_option_uses_intact_molecules_in_the_measurement(tmp_path, capsys,
     assert np.isfinite(result["residual_rms"])
 
 
+def test_virtual_water_options_are_recorded_in_both_studies(tmp_path, monkeypatch, capsys):
+    from types import SimpleNamespace
+
+    import turbomace
+    from bench.liquid_windows import main as windows
+
+    def compute(atoms, **kwargs):
+        size = sum(map(len, atoms)) if isinstance(atoms, list) else len(atoms)
+        return {"energy": 0., "forces": np.zeros((size, 3))}
+
+    monkeypatch.setattr(turbomace, "load", lambda *a, **k: SimpleNamespace(compute=compute))
+    model = tmp_path / "model.tmace"
+    model.write_bytes(b"free water")
+    series = water_pair()
+    paths = [tmp_path / f"part-{i}.npz" for i in [0, 1]]
+    for path, x in zip(paths, np.split(series.positions, 2)):
+        np.savez(path, positions=x, forces=np.zeros_like(x), dt_fs=.5,
+                 cell=series.atoms.cell.array, numbers=series.atoms.numbers, velocities=np.zeros_like(x[0]))
+    args = ["--model", str(model), "--train", str(paths[0]), "--test", str(paths[1]), "--cutoff", "5",
+            "--all-images", "--water-sites", ".12", ".15", "--intervals", "8", "--calls", "2"]
+    main([*args, "--nve-fs", "1", "--inner-fs", ".25", "--full-ratios", "1", "--ratios", "2",
+          "--output", str(tmp_path)])
+    report = json.loads(capsys.readouterr().out)
+    with np.load(tmp_path / "split-0-2.npz") as data:
+        plan = json.loads(str(data["study_json"]))
+    path = tmp_path / "windows.json"
+    windows([*args, "--dt-fs", ".25", "--warmup", "2", "--steps", "4", "--widths", "2", "--output", str(path)])
+    for record in (plan, report, json.loads(path.read_text())["settings"]):
+        assert record["water"] is True and record["all_images"] is True
+        assert record["water_sites"] == [.12, .15]
+
+
 def test_direct_spline_polynomials_match_force_design_and_integrated_energy(dimer):
     fit = PairPotential(dimer.atoms, 3., 12).fit([dimer], ridge=1.e-12)
     # Probe both sides of every interior knot, the cutoff and a wrapped image.

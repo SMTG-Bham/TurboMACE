@@ -567,10 +567,12 @@ def main(argv=None):
                     parser.error("NVE duration must be divisible by every outer step")
                 if any((args.output / f"{mode}-{i}-{q}.npz").resolve() in inputs for i in range(len(args.test))):
                     parser.error("NVE output path would overwrite an input")
-        args.study_json = _study_json(args)
     elif args.hydrogen_mass is not None or args.inner_fs is not None:
         parser.error("--hydrogen-mass and --inner-fs require --nve-fs")
     inner, fit_s, held_out, model = _fit_checked(args, parser)
+    if args.nve_fs is not None:
+        # Record the effective fit, including the quartic implied by --water-sites.
+        args.study_json = _study_json(args)
     args.output.mkdir(exist_ok=True, parents=True)
     for k, (path, holdout) in enumerate(zip(args.test, held_out, strict=True)):
         report, arrays = diagnostic(inner, holdout, args.ratios)
