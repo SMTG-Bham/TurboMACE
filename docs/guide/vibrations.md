@@ -306,8 +306,15 @@ Use the larger of each entry and its transpose to cover either Hermitian
 triangle off the commensurate grid. Every Fourier phase has magnitude one,
 so the largest row sum times ℏ² bounds the change in each **ordered** value
 of `E * abs(E)` at any common wave vector. This compares the same rank,
-even when modes cross. The [Lean proof](https://github.com/osoulas/mace-lean/blob/8738bbe/MaceLean/PhononError.lean)
-states the common min–max hypothesis explicitly.
+even when modes cross.
+
+The default tightens this bound using up to eight weight updates.
+For the matrix B above and any strictly positive vector w, the largest
+ratio (Bw)ᵢ / wᵢ can replace the largest row sum. Start with all weights
+equal to one. The [Lean proof](https://github.com/osoulas/mace-lean/blob/3828ed2/MaceLean/PhononError.lean)
+shows why the damped update preserves the bound and states the common
+min–max hypothesis. Use `result.mode_error_bound(reference, iterations=0)`
+for the original row sum. Both methods use the same force calculations.
 
 An interval including zero leaves the sign undecided. The bound can be
 loose, especially for soft modes. It compares the two finite matrices in
@@ -321,7 +328,9 @@ In the benchmark JSON, compare `squared_energy_error_mev2` at the sampled
 points with `squared_energy_bound_mev2` for the whole spectrum.
 `uncertain_signs` counts intervals around the measured strategy's
 `sampled_modes` that include zero. Actual sign changes above 0.05 meV
-are reported separately.
+are reported separately. Compare the unweighted `row_sum_bound_mev2` and
+`row_sum_uncertain_signs` on those same modes. See the [vacancy, chain
+and SrTiO₃ results](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/phonon-weights-2026-12-29.md).
 
 For example, in a strained, disordered 96-atom Si–Ge cell the shorter
 supports both used 144 groups and 301 structures, including checks. Exact
