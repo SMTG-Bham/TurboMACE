@@ -77,7 +77,8 @@ RAW = dict(supercell=(1, 1, 1), method="standard", symmetrize=0, acoustic=False)
 
 
 def test_truncated_supports_report_the_error_they_make(reach):
-    ref = Phonons(reach, **RAW).run(chain()).get_force_constants()
+    full = Phonons(reach, **RAW).run(chain())
+    ref = full.get_force_constants()
     exact = Phonons(reach, coloring=True, **RAW).run(chain())
     np.testing.assert_allclose(exact.get_force_constants(), ref, atol=1e-10, rtol=0)
     assert exact.coloring_error is None
@@ -86,6 +87,13 @@ def test_truncated_supports_report_the_error_they_make(reach):
         out, stats = Phonons(reach, coloring=True, coloring_hops=hops, **RAW).run(chain(), return_stats=True)
         assert np.abs(out.get_force_constants() - ref).max() == pytest.approx(error, rel=1e-6)
         assert out.coloring_error == pytest.approx(error, rel=1e-6)
+        limit = out.mode_error_bound(full)
+        q = [[0., 0., 0.], [.2101, .309, .08]]
+        x, y = out.band_structure(q), full.band_structure(q)
+        error2 = np.max(np.abs(x * np.abs(x) - y * np.abs(y)))
+        assert 0 < error2 <= limit.squared_energy + 1.e-16
+        out.coloring_error = 0.  # a spot check cannot replace the complete comparison
+        assert limit == out.mode_error_bound(full)
         assert stats.colored_columns == 198 and stats.color_groups == 3 * groups
         assert stats.evaluations == 1 + 2 * stats.color_groups + 6  # and one carbon alone along x, y and z
 
