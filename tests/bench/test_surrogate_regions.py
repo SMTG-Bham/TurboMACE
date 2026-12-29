@@ -144,6 +144,63 @@ def test_stationarity_screen_withholds_all_three_rates_and_invalid_baselines():
     assert no_reference[0]["rate_exclusions"] == ["need independent starts"]
 
 
+def test_overlap_attribution_distinguishes_the_background_and_periodic_ties():
+    from ase import Atoms
+
+    from bench import swap_overlap as overlap
+
+    at = Atoms(numbers=[1, 2, 2, 1], positions=[[i, 0, 0] for i in range(4)], cell=[4, 8, 8], pbc=True)
+    moves = {(0,): [1., 0., 0., 0.], (2,): [0., 0., .3, 0.], (0, 2): [.5, .2, .4, .4]}
+    first, after, cross = overlap.attribution(at, lambda sites: np.array(moves[tuple(sites)]), [0], [2])
+    # Sites 1 and 3 are equidistant, including the tie across the periodic face.
+    np.testing.assert_allclose(first, [-.2, .4], atol=1e-14)
+    np.testing.assert_allclose(after, [-.4, .2], atol=1e-14)
+    assert cross == pytest.approx(.2)
+
+
+def test_overlap_diagnostic_agrees_with_fresh_site_energies(tmp_path):
+    from ase.io import write
+    from support.model_cases import variant_export
+    from turbomace import load
+
+    from bench import swap_overlap as overlap
+
+    at = bench.structure(3)
+    at.numbers -= 27
+    at.numbers[at.numbers == 2] = 6
+    potential = tmp_path / "model.tmace"
+    variant_export("density").save(str(potential))
+    model = load(str(potential), precision="fp64", radial="exact", num_threads=1)
+    score = overlap._scorer(model, at)
+
+    def fresh(atoms):
+        return model.compute([atoms], node_energy=True, forces=False, stress=False)["node_energy"].copy()
+
+    left, right = overlap.draw_pair(at, 4, 3.2, 3., 1., np.random.default_rng(42))
+    assert 3. <= overlap._distances(at, left)[right].min() < 4.
+    for sites in (left, right, np.sort(np.r_[left, right])):
+        trial = at.copy()
+        trial.numbers[sites] = 7 - trial.numbers[sites]
+        np.testing.assert_array_equal(np.sort(trial.numbers), np.sort(at.numbers))
+        np.testing.assert_allclose(score(sites), fresh(trial) - fresh(at), rtol=0, atol=1e-10)
+    path, out = tmp_path / "at.extxyz", tmp_path / "out.json"
+    write(path, at)
+    args = [str(potential), str(path), "--gaps", "3", "--sizes", "1", "4", "--pairs", "2"]
+    overlap.main([*args, "--output", str(out)])
+    report = json.loads(out.read_text(), parse_constant=pytest.fail)
+    assert [r["size"] for r in report["rows"]] == [1, 4]
+    assert all(r["pairs"] == 2 and r["either_max_mev"] >= r["initial_max_mev"] for r in report["rows"])
+    assert report["meta"]["atoms"] == len(at)
+    for args2 in (["--sizes", "3"], ["--gaps", "0"], ["--width", "inf"], ["--output", str(path)]):
+        with pytest.raises(SystemExit):
+            overlap.main([*args, *args2])
+    with pytest.raises(ValueError, match="could not fit"):
+        overlap.draw_pair(at, 4, 3., 100., .1, np.random.default_rng(1))
+    at.pbc = False
+    with pytest.raises(ValueError, match="periodic"):
+        overlap._scorer(model, at)
+
+
 def test_retiming_needs_original_model_and_precision(tmp_path):
     f = tmp_path / "model.tmace"
     f.write_bytes(b"test")
