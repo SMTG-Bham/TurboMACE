@@ -11,6 +11,7 @@ from support.pimd_helpers import HarmonicTrap
 from support.tolerances import assert_batch_equal
 from turbomace import units
 from turbomace.pimd import PILE, pimd
+from turbomace.pimd.forces import Contraction
 from turbomace.pimd.gle import PIGLET
 from turbomace.pimd.normal_modes import frequencies
 from turbomace.pimd.thermostats import thermostat_from_dict
@@ -141,6 +142,134 @@ def test_harmonic_benchmark_gives_the_timestep_error_of_the_driver(splitting, fr
         white = PIGLET(np.full((32, 1, 1), 0.1), np.full((32, 1, 1), 32 * T), T)
         exact = trap_potential(32, 1.0, w * w, T) / quantum
         np.testing.assert_allclose(harmonic(white, wavenumber, 1.0, splitting, free_ring), exact, rtol=1e-9)
+
+
+def test_harmonic_check_matches_fully_refreshed_split_centroid():
+    """With a full refresh each step the exact width is SplitSampling.slow_only."""
+    from bench.pimd_gle_harmonic import harmonic
+    from turbomace.pimd.rpmd import C_CM_PER_FS
+
+    T, wn, dt, interval = 300., 3700., .5, 4
+    bath = PIGLET([[[2000.]]], [[[T]]], T)
+    w = 2 * np.pi * C_CM_PER_FS * wn
+    x = units.hbar * w / (2 * units.fs * units.kB * T)
+    a = (dt * w / 2)**2
+    q2, _ = harmonic(bath, wn, dt, "bcocb", interval=interval, correction=1.)
+    assert q2 == pytest.approx((np.tanh(x) / x) * (1 - a) / (1 - interval * a), rel=1e-12)
+
+
+@pytest.mark.parametrize("splitting", ["obabo", "bcocb"])
+@pytest.mark.parametrize("scheme", ["exact", "cayley"])
+def test_harmonic_period_without_a_delayed_force_is_the_unsplit_step(splitting, scheme):
+    from bench.pimd_gle_harmonic import harmonic
+
+    args = (bath(6, 300.), 3700., .5, splitting, scheme)
+    ref = harmonic(*args)
+    assert harmonic(*args, interval=1, correction=.7) == ref
+    np.testing.assert_allclose(harmonic(*args, interval=4), ref, rtol=2e-11)
+    assert abs(harmonic(*args, interval=4, correction=.1)[0] - ref[0]) > .001
+
+
+def test_harmonic_comparison_includes_pile_and_eco(capsys):
+    from bench.pimd_gle_harmonic import harmonic, main
+    from turbomace.pimd.eco import eco_fit, reduced_cutoff
+
+    x = reduced_cutoff(3700., 300.)
+    for cutoff in (None, 4000):
+        ratios = frequencies(16) if cutoff is None else eco_fit(16, reduced_cutoff(cutoff, 300.)).ratios
+        exact = np.sum(x**2 / (x**2 + (16 * ratios)**2)) * (2 * np.tanh(x / 2) / x)
+        got = harmonic(None, 3700, .5, "bcocb", "cayley", beads=16, temperature=300., eco=cutoff)
+        np.testing.assert_allclose(got, [exact, exact], rtol=2e-10)
+    main(["--beads", "16", "--temperature", "300", "--eco", "4000", "--free-ring", "cayley",
+          "--splitting", "bcocb", "--frequencies", "3700", "--timestep", "0.5"])
+    assert capsys.readouterr().out.splitlines()[-1] == f"3700 {exact:.6f} {exact:.6f}"
+    with pytest.raises(SystemExit):
+        main(["fit.xml", "--eco", "4000"])
+    with pytest.raises(SystemExit):
+        main(["--beads", "6"])
+
+
+def test_harmonic_rejects_bad_periods_and_unstable_kicks():
+    from bench.pimd_gle_harmonic import harmonic
+
+    fit = bath(6, 300)
+    for kwargs in (dict(interval=0), dict(interval=1.5), dict(interval=True), dict(correction=np.nan),
+                   dict(free_ring="full"), dict(splitting="none"), dict(eco=4000)):
+        with pytest.raises(ValueError):
+            harmonic(fit, 3700., .5, **kwargs)
+    with pytest.raises(ValueError, match="no stable stationary covariance"):
+        harmonic(fit, 3700., .5, "bcocb", interval=8, correction=1.)
+    with pytest.raises(ValueError, match="positive"):
+        harmonic(None, 0., .5, beads=4, temperature=300.)
+
+
+@pytest.mark.parametrize("splitting", ["obabo", "bcocb"])
+def test_gle_all_bead_correction_at_every_step(splitting):
+    """With a full correction at every call, the cheap model drops out."""
+    atom = Atoms("H", positions=[[.2, 0., 0.]])
+    kw = dict(beads=4, temperature=300., timestep=.5, thermostat=bath(4, 300.), splitting=splitting,
+              steps=20, init="free", log_interval=4)
+    full, = pimd([atom], HarmonicTrap(3.), **kw)
+    split, = pimd([atom], HarmonicTrap(2.), contraction=Contraction(HarmonicTrap(3.), beads=4), **kw)
+    for name in ("beads", "bead_momenta"):
+        np.testing.assert_allclose(getattr(split, name), getattr(full, name), rtol=0, atol=1e-12)
+    for name in ("kinetic_cv", "potential"):
+        np.testing.assert_allclose(split.log[name], full.log[name], rtol=0, atol=1e-12)
+    with pytest.raises(ValueError, match="every bead"):
+        pimd([atom], HarmonicTrap(2.), contraction=Contraction(HarmonicTrap(3.), beads=2), **kw)
+    with pytest.raises(ValueError, match="every bead"):
+        pimd([atom], HarmonicTrap(2.), contraction=Contraction(HarmonicTrap(3.), beads=1),
+             **dict(kw, beads=1, thermostat=bath(1, 300.)))
+
+
+@pytest.mark.parametrize("modes", [False, True])
+@pytest.mark.parametrize("splitting", ["obabo", "bcocb"])
+def test_gle_resumes_between_full_force_calls(tmp_path, modes, splitting):
+    from support.pimd_helpers import Crash, crash_after
+    from turbomace import TurboMACEWarning
+    from turbomace.pimd.checkpoint import latest, read_meta
+
+    atom = Atoms("H", positions=[[.2, 0., 0.]])
+    slow = HarmonicTrap(3.)
+    kw = dict(beads=4, temperature=300., timestep=.5, thermostat=bath(4, 300.), splitting=splitting,
+              steps=16, seed=2, init="free", log_interval=4, mode_state=modes,
+              contraction=Contraction(slow, beads=4, interval=4))
+    with pytest.warns(TurboMACEWarning, match="PIGLET"):
+        ref, = pimd([atom], HarmonicTrap(2.), **kw)
+    assert slow.calls == 5
+    kw.update(checkpoint_dir=tmp_path, checkpoint_interval=2)
+    with pytest.warns(TurboMACEWarning, match="PIGLET"), pytest.raises(Crash):
+        pimd([atom], crash_after(HarmonicTrap(2.), 7), **kw)
+    assert read_meta(latest(tmp_path))["step"] == 6
+    with pytest.warns(TurboMACEWarning, match="PIGLET"):
+        resumed, = pimd([atom], HarmonicTrap(2.), **kw)
+    for name in ("beads", "bead_momenta", "log"):
+        np.testing.assert_array_equal(getattr(ref, name), getattr(resumed, name))
+    with pytest.raises(ValueError, match="multiple of"):
+        pimd([atom], HarmonicTrap(2.), **dict(kw, log_interval=2))
+
+
+@pytest.mark.parametrize("splitting", ["obabo", "bcocb"])
+def test_gle_delayed_force_agrees_with_period_covariance(splitting):
+    """Four walkers of 64 independent 3D oscillators, 151 frames each. The largest relative discrepancy
+    in either energy over seeds 4, 8, 12, 16, 20 and 24 was 2.04% or less. Allow 3.5% for sampling."""
+    from bench.pimd_gle_harmonic import harmonic
+    from turbomace import TurboMACEWarning
+    from turbomace.pimd.rpmd import C_CM_PER_FS
+
+    P, T, wn, dt, delay, fraction = 4, 300., 3700., .5, 4, .25
+    fit = bath(P, T)
+    w = 2 * np.pi * C_CM_PER_FS * wn / units.fs
+    expected = harmonic(fit, wn, dt, splitting, interval=delay, correction=fraction)
+    atoms = Atoms("H" * 64, positions=np.zeros((64, 3)), masses=np.ones(64))
+    with pytest.warns(TurboMACEWarning, match="PIGLET"):
+        result = pimd([atoms] * 4, HarmonicTrap((1 - fraction) * w**2), beads=P, temperature=T, timestep=dt,
+                      steps=800, thermostat=fit, init="free", seed=4, log_interval=delay, splitting=splitting,
+                      contraction=Contraction(HarmonicTrap(w**2), beads=P, interval=delay))
+    quantum = .25 * units.hbar * w / np.tanh(units.hbar * w / (2 * units.kB * T))
+    observed = [np.mean([r.mean(name, 100.)[0] for r in result]) / (3 * len(atoms) * quantum)
+                for name in ("potential", "kinetic_cv")]
+    np.testing.assert_allclose(observed, expected, rtol=.035)
 
 
 def test_md_single_bead_gle_white_noise_limit_and_heat():
