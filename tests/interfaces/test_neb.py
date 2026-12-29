@@ -1455,3 +1455,66 @@ def test_managed_ordered_sweep(model, dynamic, prefetch, scale, climb, method):
         current.images[2].positions[2, 0] += .02
         current.k[2] *= 1.5
     np.testing.assert_array_equal(band.get_forces(), ref.get_forces())
+
+
+@pytest.mark.parametrize("method", ["run_fire", "run_anderson"])
+def test_managed_sweep_cleanup(model, monkeypatch, method):
+    """The masked read can be discarded. Even a failed write consumes the unmasked sweep."""
+    band = TurboDyNEB(_images(6), model, fmax=1.e-10, batch_size=1, climb=True)
+    run = getattr(band, method)
+    for bad in [dict(steps=-1), dict(steps=True), dict(fmax=np.inf), dict(maxstep=-.2)]:
+        with pytest.raises(ValueError):
+            run(**bad)
+
+    def interrupt(*args):
+        assert band._saved_read is None
+        raise RuntimeError("interrupted during prediction")
+
+    update = band.set_positions
+
+    def write(*args, **kwargs):
+        original = band.get_forces().copy()
+        band.get_forces()[:] = np.nan
+        np.testing.assert_array_equal(band.get_forces(), original)
+        with pytest.raises(RuntimeError, match="already running"):
+            band.run_anderson(steps=1)
+        update(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(band, "_predict", interrupt)
+        patch.setattr(band, "set_positions", write)
+        with pytest.raises(RuntimeError, match="interrupted during prediction"):
+            run(steps=1)
+    assert not band._managed and band._saved_read is None
+    band.images[2].positions[2, 0] += .04
+    ref = TurboDyNEB([a.copy() for a in band.images], model, fmax=band.fmax, batch_size=1, climb=True)
+    np.testing.assert_array_equal(band.get_forces(), ref.get_forces())
+    assert run(steps=1).steps == 1
+    assert not band._managed and band._saved_read is None
+
+
+def test_managed_preserves_external_residual_callbacks(model):
+    def trace(managed):
+        band = TurboNEB(_images(5), model)
+        band.get_forces()
+        identity = band.precon
+        calls = []
+
+        class RecordingPrecon:
+            def get_residual(self, i, f):
+                calls.append(i)
+                return identity.get_residual(i, f)
+
+        band.precon = RecordingPrecon()
+        if managed:
+            band.run_anderson(steps=2, fmax=1.e-10)
+        else:
+            with Anderson(band, logfile=None) as opt:
+                opt.run(steps=2, fmax=1.e-10)
+                band.get_forces()
+        return calls, band.get_positions()
+
+    before, ref = trace(False)
+    after, got = trace(True)
+    assert before and before == after
+    np.testing.assert_array_equal(ref, got)
