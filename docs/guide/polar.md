@@ -65,6 +65,13 @@ hydrogen or `HO` for both. The
 [input sensitivity report](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/polar-inputs-2026-12-26.md)
 shows why the original and displaced cells can fail for different reasons.
 
+To separate weight precision from arithmetic, use
+`--precision fp64 --round-weights fp32`. Add `--nearby` to include 12 more displacements, or
+`--holdout` for a separate set of 64. The
+[weight storage study](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/polar-storage-2026-12-29.md)
+also tests restoring each rounded coefficient with a signed byte before
+running the CPU model. All three controls leave the model file unchanged.
+
 For example, on CPU both M and L passed all 25 frames with fp64 and the
 default spline tolerance of 1e-7. With `--spline-tol 1e-9` each model
 exceeded the default 4 GiB budget and fell back to exact evaluation.
