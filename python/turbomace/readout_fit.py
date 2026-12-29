@@ -520,11 +520,17 @@ def _solve(comp, phi, t_e, n_energy, energy_weight, groups, lambdas, elements, r
     """The ridge path from the energy rows ``[comp | phi | t_e]`` (``n_energy`` structures) and the other row groups
     ``(weight, rows, J, t)``. Any matrices with the same Gram matrix as the data give the same fits: the data's rows
     themselves (:func:`ridge_path`) or a QR factor of them (:class:`RidgeAccumulator`)."""
+    if not np.isfinite(rcond) or rcond < 0:
+        raise ValueError("the relative rank cutoff rcond must be nonnegative and finite")
     # Keep a full right basis for the null space without forming a square matrix of structures.
     u, sv, vt = np.linalg.svd(comp, full_matrices=comp.shape[0] < comp.shape[1])
     rank = int(np.sum(sv > rcond * sv[0]))
     q = u[:, :rank]
     null = vt[rank:]
+    # Reuse the composition SVD for the minimum-norm element offsets.
+    # Even on rank-deficient compositions the projection and recovery
+    # then use precisely the same retained directions.
+    recover = vt[:rank].T / sv[:rank]
     project = lambda x: x - q @ (q.T @ x)  # noqa: E731
     blocks = [energy_weight * project(phi) / np.sqrt(n_energy)]
     targets = [energy_weight * project(t_e) / np.sqrt(n_energy)]
@@ -555,7 +561,7 @@ def _solve(comp, phi, t_e, n_energy, energy_weight, groups, lambdas, elements, r
             scale = np.where(keep, sig / (sig ** 2 + lam), 0.0)
         d = Vt.T @ (scale * ub)
         d[unseen] = 0.0
-        offsets = np.linalg.lstsq(comp, t_e - phi @ d, rcond=rcond)[0]
+        offsets = recover @ (q.T @ (t_e - phi @ d))
         fits.append(RidgeFit(float(lam), d, list(elements), offsets, null, condition,
                              dict(rank=rank, singular_values=sig)))
         if held_out is not None:

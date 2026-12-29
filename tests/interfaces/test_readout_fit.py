@@ -423,6 +423,26 @@ def _random_features(nweights=6):
                            stress=random(size=(n, 6)), sjac=random(size=(6 * n, nweights)))
 
 
+@pytest.mark.parametrize("cut", [1.e-10, .35, 1.0])
+def test_composition_projection_and_offset_recovery_share_one_rank(cut, monkeypatch):
+    a = _random_features()
+    comp = a.composition([1, 8])
+    target = np.arange(len(a.numbers)) / 20
+    # The minimum-norm solution is in the span used in projecting the target.
+    u, s, vt = np.linalg.svd(comp, full_matrices=False)
+    keep = s > s[0] * cut
+    monkeypatch.setattr(np.linalg, "lstsq", lambda *a, **k: pytest.fail("unnecessary second factorisation"))
+    acc = RidgeAccumulator().add(a, a.energy + target, a.forces)
+    for fit in acc.path(lambdas=[.01, .1, 1.], rcond=cut):
+        y = target - a.phi @ fit.d
+        expected = vt[keep].T @ ((u[:, keep].T @ y) / s[keep])
+        np.testing.assert_allclose(fit.offsets, expected, atol=1e-13)
+        np.testing.assert_allclose(fit.null_directions @ fit.offsets, 0, atol=1e-13)
+    for bad in (-1., np.nan):
+        with pytest.raises(ValueError, match="rcond"):
+            acc.path(rcond=bad)
+
+
 @pytest.mark.parametrize("force,stress,grouped", [(False, False, False), (False, True, True), (True, False, False),
                                                  (True, True, True)])
 def test_leave_out_reproduces_explicit_refits(force, stress, grouped):
