@@ -40,6 +40,62 @@ class Trajectory:
         return cls(Atoms(numbers=numbers, cell=cell, pbc=True, positions=x[0]), dt, x, f)
 
 
+class _WaterTerms:
+    """Symmetric intramolecular stretch and bend energy on intact O,H,H triples.
+
+    Coordinates are the sum and difference of the O-H distances and the H-H
+    distance. Interchanging the hydrogens negates just the second coordinate.
+    Use powers through degree four, even in that coordinate, without a constant.
+    """
+
+    def __init__(self, numbers, lengths):
+        order = 4
+        if not len(numbers) or list(numbers) != [8, 1, 1] * (len(numbers) // 3):
+            raise ValueError("the water fit requires ordered O,H,H triples")
+        if np.min(lengths) <= 2.8:
+            raise ValueError("the cell must be wider than two 1.4 Å O-H bonds")
+        self.lengths = lengths
+        self.exponents = np.array([(i, j, k) for i in range(order + 1) for j in range(0, order + 1, 2)
+                                   for k in range(order + 1) if 1 <= i + j + k <= order])
+        self.coeff = None
+        self.deriv = np.maximum(0, self.exponents[None] - np.eye(3, dtype=int)[:, None])
+
+    def features(self, x):
+        triples = x.reshape(-1, 3, 3)
+        arms = triples[:, 1:] - triples[:, :1]
+        arms -= self.lengths * np.rint(arms / self.lengths)
+        d = np.concatenate((arms, arms[:, 1:] - arms[:, :1]), axis=1)
+        lengths = np.linalg.norm(d, axis=2)
+        r, s, t = lengths.T
+        if not (np.all((lengths[:, :2] > .6) & (lengths[:, :2] < 1.4)) and np.all(t > .5)):
+            raise ValueError("water fit outside its intact O,H,H geometry")
+        unit = d / lengths[:, :, None]
+        coords = np.array([r + s - 1.94, r - s, t - 1.52]) * 10
+        square = coords * coords
+        powers = np.stack([np.ones_like(coords), coords, square, coords * square, square * square])
+        terms = np.prod(powers[self.exponents, np.arange(3)], axis=1)
+        gradient = np.prod(powers[self.deriv, np.arange(3)], axis=2) * self.exponents.T[:, :, None] * 10
+        return terms.sum(1), gradient, unit
+
+    @staticmethod
+    def forces(gradient, unit):
+        dsum, ddiff, dhh = gradient
+        a, b, c = unit.transpose(1, 0, 2)
+        ga = (dsum + ddiff)[..., None] * a
+        gb = (dsum - ddiff)[..., None] * b
+        gc = dhh[..., None] * c
+        return np.stack((ga + gb, gc - ga, -gb - gc), axis=-2)
+
+    def design(self, x):
+        _, grad, unit = self.features(x)
+        return self.forces(grad, unit).reshape(len(self.exponents), -1).T
+
+    def evaluate(self, x):
+        energy, grad, unit = self.features(x)
+        forces = self.forces(np.einsum("aij,i->aj", grad, self.coeff), unit)
+        return float(energy @ self.coeff), forces.reshape(x.shape)
+
+
 class PairPotential:
     """One cubic radial force spline per unordered element pair, integrated to get its energy.
 
@@ -48,7 +104,7 @@ class PairPotential:
     forces. No energy offsets or labels are used.
     """
 
-    def __init__(self, atoms, cutoff, intervals=32):
+    def __init__(self, atoms, cutoff, intervals=32, *, water=False):
         self.lengths = np.diag(atoms.cell.array)
         if not np.array_equal(atoms.cell.array, np.diag(self.lengths)) or not atoms.pbc.all():
             raise ValueError("need a periodic axis-aligned orthorhombic cell")
@@ -66,6 +122,10 @@ class PairPotential:
         pairs, ids = np.unique(keys, axis=0, return_inverse=True)
         ids = ids.ravel()
         self.groups = [(i[ids == k], j[ids == k]) for k in range(len(pairs))]
+        self.water = _WaterTerms(self.numbers, self.lengths) if water else None
+        if self.water is not None:
+            # The polynomial already handles all three edges of each molecule.
+            self.groups = [(a[a // 3 != b // 3], b[a // 3 != b // 3]) for a, b in self.groups]
         self.splines = None
 
     def _pairs(self, x):
@@ -92,13 +152,17 @@ class PairPotential:
             values = unit[:, :, None] * weights[:, None, :]
             np.add.at(part, i, values)
             np.add.at(part, j, -values)
-        return matrix.reshape(-1, matrix.shape[-1])
+        matrix = matrix.reshape(-1, matrix.shape[-1])
+        if self.water is not None:
+            matrix = np.concatenate((matrix, self.water.design(positions)), axis=1)
+        return matrix
 
     def fit(self, trajectories, *, change_weight=4., ridge=1.e-4):
         """Solve a small regularised least squares problem, streaming frames in time order."""
         if not (0 <= change_weight < np.inf and 0 < ridge < np.inf):
             raise ValueError("need nonnegative change_weight and positive ridge")
-        size = self.intervals * len(self.groups)
+        pairs = self.intervals * len(self.groups)
+        size = pairs + (len(self.water.exponents) if self.water is not None else 0)
         normal, rhs = np.eye(size) * ridge, np.zeros(size)
         frames = 0
         for batch in trajectories:
@@ -116,9 +180,11 @@ class PairPotential:
                 frames += 1
         if not frames:
             raise ValueError("no training frames")
-        coeff = np.linalg.solve(normal, rhs).reshape(-1, self.intervals)
+        coeff = np.linalg.solve(normal, rhs)
+        if self.water is not None:
+            self.water.coeff = coeff[pairs:]
         self.splines = []
-        for row in coeff:
+        for row in coeff[:pairs].reshape(-1, self.intervals):
             force = BSpline(self.knots, np.pad(row, (0, 3)), 3)
             primitive = force.antiderivative()
             self.splines.append((force, primitive, float(primitive(self.cutoff))))
@@ -138,6 +204,10 @@ class PairPotential:
             np.add.at(forces, i, value)
             np.add.at(forces, j, -value)
             energy += np.sum(shift - primitive(r))
+        if self.water is not None:
+            intra, correction = self.water.evaluate(np.asarray(positions, dtype=float))
+            energy += intra
+            forces += correction
         return float(energy), forces
 
 
@@ -318,7 +388,7 @@ def _study_json(args):
 
     plan = dict(model_sha256=_file_hash(args.model), train_sha256=[_file_hash(p) for p in args.train],
                 test_sha256=[_file_hash(p) for p in args.test], cutoff=args.cutoff, intervals=args.intervals,
-                change_weight=args.change_weight, inner_fs=args.inner_fs, duration_fs=args.nve_fs,
+                water=args.water, change_weight=args.change_weight, inner_fs=args.inner_fs, duration_fs=args.nve_fs,
                 hydrogen_mass=args.hydrogen_mass, full_ratios=args.full_ratios, ratios=args.ratios)
     return json.dumps(plan, sort_keys=True, allow_nan=False)
 
@@ -332,6 +402,8 @@ def main(argv=None):
     parser.add_argument("--output", required=True, type=Path, help="directory for per-component .npz files")
     parser.add_argument("--change-weight", type=float, default=4.)
     parser.add_argument("--intervals", type=int, default=32)
+    parser.add_argument("--water", action="store_true",
+                        help="replace intramolecular splines by a symmetric quartic on intact O,H,H triples")
     parser.add_argument("--ratios", nargs="+", type=int, default=[2, 3, 4, 6, 8])
     parser.add_argument("--calls", type=int, default=64)
     parser.add_argument("--nve-fs", type=float, help="also run NVE from the final held-out state for this time")
@@ -372,7 +444,7 @@ def main(argv=None):
     seen = {identity(series) for series in training}
     if len(seen) != len(training):
         parser.error("duplicate training trajectory")
-    inner = PairPotential(training[0].atoms, args.cutoff, args.intervals)
+    inner = PairPotential(training[0].atoms, args.cutoff, args.intervals, water=args.water)
     start = perf_counter()
     inner.fit(training, change_weight=args.change_weight)
     fit_s = perf_counter() - start
@@ -405,6 +477,7 @@ def main(argv=None):
         np.savez(args.output / f"residual-{k}.npz", **arrays)
         print(json.dumps(dict(test=str(path), fit_s=fit_s, train=list(map(str, args.train)),
                               intervals=args.intervals, cutoff=args.cutoff, change_weight=args.change_weight,
+                              water=args.water,
                               **report), allow_nan=False), flush=True)
 
 

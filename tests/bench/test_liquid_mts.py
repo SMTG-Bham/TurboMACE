@@ -102,6 +102,71 @@ def test_minimum_image_and_topology_guards(dimer):
         PairPotential(tilted, 3.)
 
 
+def water_pair():
+    at = Atoms("OHHOHH", positions=[[7.90, 0., 0.], [.66, .59, 0.], [7.14, .59, 0.],
+                                    [2.78, 0., .1], [3.53, .58, .1], [2., .55, .1]],
+               cell=[8., 8., 8.], pbc=True)
+    rng = np.random.default_rng(108)
+    x = at.positions + rng.normal(0., .03, (64, 6, 3))
+    return Trajectory(at, 0.5, x, rng.normal(size=x.shape))
+
+
+def test_water_terms_are_conservative_and_exchange_symmetric_at_periodic_seams():
+    series = water_pair()
+    fit = PairPotential(series.atoms, 3.2, intervals=12, water=True).fit([series])
+    x = series.positions[12].copy()
+    energy, force = fit(x)
+    np.testing.assert_allclose(force.sum(axis=0), 0., atol=1e-12)
+    indices = [0, 2, 1, 3, 5, 4]
+    e, f = fit(x[indices])
+    assert e == pytest.approx(energy, abs=1.e-11, rel=0.)
+    np.testing.assert_allclose(f, force[indices], atol=1.e-11, rtol=0.)
+    wrapped = x.copy()
+    wrapped[1] += [8., -8., 0.]
+    e, f = fit(wrapped)
+    assert e == pytest.approx(energy, abs=1.e-11, rel=0.)
+    np.testing.assert_allclose(f, force, atol=1.e-11, rtol=0.)
+    for direction in np.eye(x.size).reshape(-1, *x.shape):
+        h = 2.e-6
+        difference = (fit(x - h * direction)[0] - fit(x + h * direction)[0]) / (2 * h)
+        assert difference == pytest.approx((force * direction).sum(), abs=3.e-8, rel=1.e-7)
+
+
+def test_water_fit_recovers_coupled_bonds_and_excludes_all_intramolecular_splines():
+    series = water_pair()
+    fit = PairPotential(series.atoms, 3., intervals=8, water=True)
+    assert all((a // 3 != b // 3).all() for a, b in fit.groups)
+    terms = fit.water
+    coeff = np.random.default_rng(8).normal(size=len(terms.exponents))
+    exact = [(terms.design(x) @ coeff).reshape(-1, 3) for x in series.positions]
+    fit.fit([Trajectory(series.atoms, .5, series.positions, np.array(exact))], ridge=1.e-11)
+    for x, expected in zip(series.positions[::7], exact[::7]):
+        np.testing.assert_allclose(fit(x)[1], expected, atol=1e-7, rtol=1e-7)
+    bad = series.positions[0].copy()
+    bad[1, 2] += 2.
+    with pytest.raises(ValueError, match="intact"):
+        fit(bad)
+    with pytest.raises(ValueError, match="O,H,H"):
+        PairPotential(series.atoms[::-1], 3., water=True)
+    small = series.atoms.copy()
+    small.cell = [2.7] * 3
+    with pytest.raises(ValueError, match="wider"):
+        PairPotential(small, 1., water=True)
+
+
+def test_water_option_uses_intact_molecules_in_the_measurement(tmp_path, capsys):
+    series = water_pair()
+    paths = [tmp_path / f"part-{i}.npz" for i in [0, 1]]
+    for path, frame in zip(paths, [slice(0, 48), slice(48, 64)]):
+        np.savez(path, positions=series.positions[frame], forces=series.forces[frame],
+                 dt_fs=.5, cell=series.atoms.cell.array, numbers=series.atoms.numbers)
+    main(["--train", str(paths[0]), "--test", str(paths[1]), "--water", "--cutoff", "3",
+          "--intervals", "8", "--output", str(tmp_path / "out")])
+    result = json.loads(capsys.readouterr().out)
+    assert result["water"] and result["frames"] == 16
+    assert np.isfinite(result["residual_rms"])
+
+
 def test_symmetric_kicks_recover_verlet_and_reverse(dimer):
     from bench.liquid_mts import _integrate
 
