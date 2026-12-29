@@ -2589,7 +2589,7 @@ struct CConv : COp {
     static const bool automatic = auto_scalar_split() && !std::getenv("TM_CONV_BASIS_ZMAX") &&
         !std::getenv("TM_CONV_BASIS_KIND") && !std::getenv("TM_CONV_BASIS_FOLD") &&
         !std::getenv("TM_CONV_BASIS_ELEM") && !std::getenv("TM_CONV_BASIS_J") && basis_seg_env() < 0 &&
-        !std::getenv("TM_MX_BFWD") && !std::getenv("TM_MX_BBWD") && !std::getenv("TM_LIN_TC");
+        !std::getenv("TM_MX_BFWD") && !std::getenv("TM_MX_BBWD") && !linear_tc_override();
     return automatic && host.C == 128 && host.ins.size() == 4 && bs.hidden && bs.nY == 16 &&
            bs.K == 64 && bs.ncol == 512 && bs.lin && bs.lf.per_elem && bs.fpairs.size() == 4 &&
            bs.lf.ir_out->dim == 2048 && !bs.lf.taken();
@@ -3259,7 +3259,7 @@ struct CConv : COp {
   bool projected_forward(CudaEngineImpl& E, bool hx) {
 #ifdef TM_BASIS_LOC_CUDA
     static const bool on = conv_atomic_env() && !env_flag("TM_DETERMINISTIC") && !std::getenv("TM_CONV_BWD_FUSE") &&
-      !std::getenv("TM_CONV_L0_RLB") && !std::getenv("TM_LIN_TC") && !std::getenv("TM_CONV_BASIS_FOLD") &&
+      !std::getenv("TM_CONV_L0_RLB") && !linear_tc_override() && !std::getenv("TM_CONV_BASIS_FOLD") &&
       !std::getenv("TM_CONV_ATOMIC") && !std::getenv("TM_CONV_BASIS") && !std::getenv("TM_CONV_BASIS_MIN") &&
       !std::getenv("TM_MX_BASIS_MIN") && !std::getenv("TM_CONV_BASIS_ZMAX") && !std::getenv("TM_MX_H16") &&
       !std::getenv("TM_CONV_L0") && !std::getenv("TM_LIN_SMALL") && !std::getenv("TM_RECV_Y00") &&

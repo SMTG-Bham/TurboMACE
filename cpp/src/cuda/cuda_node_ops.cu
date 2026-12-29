@@ -2245,6 +2245,7 @@ static bool mx_full(const lsm::Args& a, int nterm) {
 // Keep explicit linear, mixed and basis tuning on the general SM80 kernel.
 static bool auto_mx_basis() {
   static const bool automatic = [] {
+    if (linear_tc_override()) return false;
     for (const char* key : {
              "TM_MX_BASIS_MIN", "TM_MX_BBWD", "TM_MX_BFWD", "TM_MX_BN", "TM_MX_E64",
              "TM_MX_FIX", "TM_MX_H16", "TM_MX_K32", "TM_MX_LIN", "TM_CONV_BASIS",
@@ -2253,7 +2254,7 @@ static bool auto_mx_basis() {
              "TM_CONV_BASIS_ZMAX", "TM_LIN_BIG", "TM_LIN_BIG_BN", "TM_LIN_BIG_N", "TM_LIN_BIG_SUM",
              "TM_LIN_COMPOSE", "TM_LIN_COMPOSE_DIV", "TM_LIN_DIV", "TM_LIN_EMBED", "TM_LIN_NARROW",
              "TM_LIN_SMALL", "TM_LIN_SMALL_CTA", "TM_LIN_SMALL_DB", "TM_LIN_SMALL_KCD", "TM_LIN_SMALL_N",
-             "TM_LIN_SMALL_RM", "TM_LIN_SMALL_SK", "TM_LIN_TC", "TM_LIN_TC2", "TM_LIN_TC2_N",
+             "TM_LIN_SMALL_RM", "TM_LIN_SMALL_SK", "TM_LIN_TC2", "TM_LIN_TC2_N",
              "TM_LIN_TC_CHAIN", "TM_LIN_WT"})
       if (std::getenv(key)) return false;
     return true;
@@ -2592,7 +2593,7 @@ struct CLinear : COp {
     const bool sm80_auto = sizeof(fp) == 4 && auto_linear && conv_atomic_on() &&
                  !std::getenv("TM_CONV_ATOMIC") && !std::getenv("TM_LIN_SMALL") &&
                  !std::getenv("TM_LIN_SMALL_DB") && !std::getenv("TM_LIN_NARROW") &&
-                 !std::getenv("TM_LIN_WT") && !std::getenv("TM_LIN_TC") && !std::getenv("TM_LIN_TC_CHAIN") &&
+                 !std::getenv("TM_LIN_WT") && !linear_tc_override() && !std::getenv("TM_LIN_TC_CHAIN") &&
                  !std::getenv("TM_LIN_TC2") && !std::getenv("TM_LIN_TC2_N") && !std::getenv("TM_LIN_BIG") &&
                  !std::getenv("TM_LIN_BIG_BN") && !std::getenv("TM_LIN_BIG_N") && !std::getenv("TM_LIN_BIG_SUM") &&
                  !std::getenv("TM_MX_BN") && !std::getenv("TM_MX_FIX") && !std::getenv("TM_MX_K32") &&

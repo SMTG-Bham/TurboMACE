@@ -66,6 +66,14 @@ namespace cub = CUB_NS_QUALIFIER;
 #endif
 
 namespace turbomace {
+// Mode 3 only opts into split fp32 products on eligible SM100 linears.
+// Other dispatch decisions, particularly mixed-precision compensation,
+// must see the same tuning overrides as when TM_LIN_TC is unset.
+inline bool linear_tc_override() {
+  const char* mode = std::getenv("TM_LIN_TC");
+  return mode && std::atoi(mode) != 3;
+}
+
 // Shares of the room near the capacity limit that the tile growth may use: estimated on the first call
 // (TM_TILE_GROW_SHARE), measured at the end of a call on the next (TM_TILE_REGROW_SHARE). 0.9 each: a smaller share
 // runs smaller tiles near the limit, which is slower, and does not raise the capacity.
