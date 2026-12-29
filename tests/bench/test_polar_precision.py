@@ -32,6 +32,10 @@ def test_nearby_cells_are_independent():
     expected.rattle(.001, seed=32)
     np.testing.assert_array_equal(cases["nearby-0.001-seed-32"].positions, expected.positions)
     assert len({a.positions.tobytes() for a in cases.values()}) == 12
+    holdout = {a.positions.tobytes() for _, a in check.holdout_cells()}
+    assert len(holdout) == 64
+    assert holdout.isdisjoint(a.positions.tobytes() for _, a in check.compressed_cells())
+    assert holdout.isdisjoint(a.positions.tobytes() for a in cases.values())
 
 
 @pytest.mark.parametrize("mode", check.WEIGHT_MODES)
@@ -86,10 +90,12 @@ def test_weight_control_keeps_original_reference(tmp_path, monkeypatch):
     path, report = tmp_path / "input.tmace", tmp_path / "report.json"
     p.save(str(path))
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    validation = next(check.holdout_cells())
     case = next(check.compressed_cells())
     extra = next(check.nearby_cells())
     monkeypatch.setattr(check, "compressed_cells", lambda: [case])
     monkeypatch.setattr(check, "nearby_cells", lambda: [extra])
+    monkeypatch.setattr(check, "holdout_cells", lambda: [validation])
     for mode in check.WEIGHT_MODES:
         args = ["--model", str(path), "--round-weights", mode, "--nearby", "--output", str(report)]
         with pytest.raises(ValueError, match="requires"):
@@ -104,6 +110,9 @@ def test_weight_control_keeps_original_reference(tmp_path, monkeypatch):
         for label, atoms in (case, extra):
             expected = check.compare(model.compute([atoms]), compute_atoms(p, [atoms]), len(atoms))
             assert data["frames"][label] == expected
+    assert check.main(["--model", str(path), "--holdout", "--precision", "fp64", "--output", str(report)]) == 0
+    separate = json.loads(report.read_text())
+    assert separate["panel"] == "holdout" and list(separate["frames"]) == [validation[0]]
 
 
 def test_scaled_contract():

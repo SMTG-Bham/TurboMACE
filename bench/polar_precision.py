@@ -45,6 +45,16 @@ def nearby_cells():
             yield f"nearby-{sigma}-seed-{seed}", atoms
 
 
+def holdout_cells():
+    """A separate set for testing a chosen storage policy on new displacements."""
+    origins = dict(compressed_cells())
+    for label, sigma in (("base", .01), ("rattle-0.02-seed-2", .001)):
+        for seed in range(101, 133):
+            atoms = origins[label].copy()
+            atoms.rattle(stdev=sigma, seed=seed)
+            yield f"{label}-{seed}", atoms
+
+
 def compare(actual, reference, n):
     """Require one system. A vector or tensor shares a single reference scale."""
     result = {}
@@ -177,7 +187,7 @@ def _round_weights(program, mode):
 
 
 def run(program, device, radial, precision="fp32", spline_tol=1e-7, spline_mem_budget=None, *,
-        round_embedding=None, round_weights=None, nearby=False):
+        round_embedding=None, round_weights=None, nearby=False, holdout=False):
     from turbomace import load
     from turbomace.reference.executor import compute_atoms
 
@@ -201,7 +211,9 @@ def run(program, device, radial, precision="fp32", spline_tol=1e-7, spline_mem_b
     model = load(probe, device=device, precision=precision, radial=radial,
                  spline_tol=spline_tol, spline_mem_budget=spline_mem_budget)
     rows = {}
-    cases = list(compressed_cells())
+    if nearby and holdout:
+        raise ValueError("choose either --nearby or --holdout")
+    cases = list(holdout_cells() if holdout else compressed_cells())
     if nearby:
         cases.extend(nearby_cells())
     for label, atoms in cases:
@@ -210,6 +222,7 @@ def run(program, device, radial, precision="fp32", spline_tol=1e-7, spline_mem_b
     failures = {k: sum(not row[k]["passed"] for row in rows.values()) for k in LIMITS}
     path = _radial_path(model, radial)
     return {"device": device, "precision": precision, "radial": radial, "oracle": "reference-fp64",
+            "panel": "holdout" if holdout else "nearby" if nearby else "standard",
             "embedding_cast": cast, "weight_storage": storage, "radial_check": path, "contract": "FP32_CONTRACT",
             "limits": LIMITS, "frames": rows,
             "failures": failures, "passed": path["passed"] and not any(failures.values())}
@@ -227,7 +240,9 @@ def main(argv=None):
                          help="CPU fp64 exact only. Round these h0 rows to fp32 in a copy and keep the reference intact")
     control.add_argument("--round-weights", choices=WEIGHT_MODES,
                          help="CPU fp64 exact only. Round all fp64 tensors with an optional scaled integer residual")
-    parser.add_argument("--nearby", action="store_true", help="include 12 displacements around rattle-0.02-seed-2")
+    frames = parser.add_mutually_exclusive_group()
+    frames.add_argument("--nearby", action="store_true", help="include 12 displacements around rattle-0.02-seed-2")
+    frames.add_argument("--holdout", action="store_true", help="evaluate only the 64 separate validation frames")
     parser.add_argument("--spline-tol", type=float, default=1e-7)
     parser.add_argument("--spline-mem-budget", type=int, help="coefficient limit in bytes per radial operator")
     parser.add_argument("--output", type=Path, help="write all frame errors as JSON")
@@ -239,7 +254,7 @@ def main(argv=None):
     digest = _file_hash(args.model)
     report = run(Program.load(str(args.model)), args.device, args.radial, args.precision,
                  args.spline_tol, args.spline_mem_budget, round_embedding=args.round_embedding,
-                 round_weights=args.round_weights, nearby=args.nearby)
+                 round_weights=args.round_weights, nearby=args.nearby, holdout=args.holdout)
     report["model_sha256"] = digest
     if args.device == "cpu":
         from turbomace import _isa
