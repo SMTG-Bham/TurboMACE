@@ -102,6 +102,47 @@ def test_minimum_image_and_topology_guards(dimer):
         PairPotential(tilted, 3.)
 
 
+def test_pair_images_through_the_shortest_side():
+    """All eight corner images can contribute. Check against a full 3 by 3 by 3 shell."""
+    side = np.array([4., 4.4, 4.7])
+    atoms = Atoms("H2", cell=side, pbc=True)
+    offsets = (np.indices((3, 3, 3)).reshape(3, -1).T - 1) * side
+
+    def reference(x):
+        d = x[0] - x[1] + offsets
+        r = np.linalg.norm(d, axis=1)
+        w = np.maximum(4. - r, 0.)
+        f = (w**3 / r) @ d
+        return (w**4).sum() / 4., np.array([f, -f])
+
+    x = np.random.default_rng(1282).random((256, 2, 3)) * side
+    batch = Trajectory(atoms, .5, x, np.array([reference(y)[1] for y in x]))
+    fit = PairPotential(atoms, 4., intervals=6, all_images=True).fit([batch], ridge=1.e-12)
+    cases = np.zeros((4, 2, 3))
+    cases[:, 1] = [side / 2, [.8, 2.2, 1.1], [1.1, 0., 0.], [3.8, .2, .5]]
+    assert len(next(fit._pairs(cases[0]))[0]) == 8
+    for y in [*cases, *x[::13]]:
+        energy, forces = reference(y)
+        for shift in (0, side * [4, -3, 2]):
+            trial = y.copy()
+            trial[1] += shift
+            actual, result = fit(trial)
+            np.testing.assert_allclose(actual, energy, rtol=0., atol=2.e-8)
+            np.testing.assert_allclose(result, forces, rtol=0., atol=2.e-8)
+    with pytest.raises(ValueError, match="shortest"):
+        PairPotential(atoms, 4.01, all_images=True)
+    with pytest.raises(ValueError, match="coincident"):
+        fit(np.zeros((2, 3)))
+
+
+def test_extra_images_leave_a_short_cutoff_unchanged(dimer):
+    usual = PairPotential(dimer.atoms, 3.).fit([dimer])
+    extra = PairPotential(dimer.atoms, 3., all_images=True).fit([dimer])
+    for y in dimer.positions[::5]:
+        np.testing.assert_array_equal(usual(y)[1], extra(y)[1])
+        assert usual(y)[0] == extra(y)[0]
+
+
 def water_pair():
     at = Atoms("OHHOHH", positions=[[7.90, 0., 0.], [.66, .59, 0.], [7.14, .59, 0.],
                                     [2.78, 0., .1], [3.53, .58, .1], [2., .55, .1]],
@@ -285,7 +326,7 @@ def test_nve_records_fit_sources_and_expected_trials(dimer, tmp_path, monkeypatc
         main([*args, "3"])
     with pytest.raises(SystemExit):
         main([*args, "2", "--model", str(tmp_path / "full-0-1.npz")])
-    main([*args, "2", "4"])
+    main([*args, "2", "4", "--all-images"])
     report = json.loads(capsys.readouterr().out)
     with np.load(tmp_path / "split-0-4.npz") as data:
         plan = str(data["study_json"])
@@ -293,6 +334,7 @@ def test_nve_records_fit_sources_and_expected_trials(dimer, tmp_path, monkeypatc
         assert json.loads(plan)["model_sha256"] == hashlib.sha256(model.read_bytes()).hexdigest()
         assert json.loads(plan)["full_ratios"] == [1, 2]
         assert json.loads(plan)["ratios"] == [2, 4]
+        assert json.loads(plan)["all_images"] is report["all_images"] is True
         assert data["start"] == 0 and data["mode"] == "split" and data["ratio"] == 4
         assert len(data["positions"]) == 33 and len(data["velocities"]) == 9
 

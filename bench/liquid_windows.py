@@ -14,7 +14,7 @@ from time import perf_counter
 import numpy as np
 from ase import units
 
-from bench.liquid_mts import _fit_checked, _measure, _outer, _start
+from bench.liquid_mts import _fit_checked, _fit_options, _measure, _outer, _start
 
 
 def coefficients(masses, dt_fs, temperature, friction):
@@ -187,10 +187,7 @@ def main(argv=None):
     parser.add_argument("--train", required=True, type=Path, nargs="+")
     parser.add_argument("--test", required=True, type=Path, nargs="+", help="held-out starts with final velocities")
     parser.add_argument("--device", default="cpu", choices=("cpu", "cuda", "hip"))
-    parser.add_argument("--cutoff", required=True, type=float, help="fitted pair cutoff in Angstrom")
-    parser.add_argument("--intervals", type=int, default=32)
-    parser.add_argument("--change-weight", type=float, default=4.)
-    parser.add_argument("--water", action="store_true", help="use the intramolecular O,H,H polynomial")
+    _fit_options(parser)
     parser.add_argument("--dt-fs", required=True, type=float)
     parser.add_argument("--temperature", type=float, default=300., help="kelvin")
     parser.add_argument("--friction", type=float, default=10., help="inverse picoseconds")
