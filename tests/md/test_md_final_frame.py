@@ -36,6 +36,40 @@ def check_calculator(model, item):
     np.testing.assert_allclose(a.get_stress(voigt=False), ref["stress"][0], atol=1e-12, rtol=0.)
 
 
+def test_final_log_waits_for_pending_host_copy(monkeypatch):
+    """Make asynchronous log copies visible only at the next blocking transfer."""
+    import torch
+
+    model = load(PROGRAM, radial="exact")
+    md = config(model, CRescale(), skin=0.)
+    monkeypatch.setenv("TM_MD_SYNC", "1")
+    to, cpu = torch.Tensor.to, torch.Tensor.cpu
+    pending = []
+    queued = []
+
+    def transfer(tensor, *args, **kwargs):
+        if args == ("cpu",) and kwargs.get("non_blocking") and tensor.shape == (2, 7):
+            host = torch.full_like(tensor, float("nan"))
+            pending.append((host, tensor.clone()))
+            queued.append(host)
+            return host
+        return to(tensor, *args, **kwargs)
+
+    def blocking(tensor, *args, **kwargs):
+        for host, row in pending:
+            host.copy_(row)
+        pending.clear()
+        return cpu(tensor, *args, **kwargs)
+
+    monkeypatch.setattr(torch.Tensor, "to", transfer)
+    monkeypatch.setattr(torch.Tensor, "cpu", blocking)
+    results = md.run(frames(), steps=3, temperature=200.)
+    assert len(queued) == 4 and not pending
+    for j, out in enumerate(results):
+        np.testing.assert_array_equal(out.log["volume"], [row[j, 4].item() for row in queued])
+        assert out.log["volume"][-1] == pytest.approx(out.atoms.get_volume(), rel=1e-12)
+
+
 @pytest.mark.parametrize("barostat", [CRescale(), CRescale(anisotropic=True), BerendsenBarostat(),
                                       BerendsenBarostat(mode="orthorhombic"), BerendsenBarostat(mode="anisotropic")])
 @pytest.mark.parametrize("skin,sync", [(0., 1), (.5, 4)])

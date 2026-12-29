@@ -81,6 +81,16 @@ def test_graphed_step_refuses_cpu_weights():
         GraphedStep(net, torch.optim.Adam(net.parameters(), capturable=True), lambda e, f, s: e.sum(), b)
 
 
+def test_one_shift_matches_an_unindexed_generator_only_to_the_current_cuda_device(monkeypatch):
+    matches = training_graph._generator_matches_device
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 1)
+    assert matches(torch.device("cuda"), torch.device("cuda:1"))
+    assert not matches(torch.device("cuda"), torch.device("cuda:0"))
+    assert matches(torch.device("cuda:0"), torch.device("cuda:0"))
+    assert not matches(torch.device("cuda:0"), torch.device("cuda:1"))
+    assert not matches(torch.device("cpu"), torch.device("cuda:1"))
+
+
 class _Recording:
     """Stands in for a GraphedStep (which needs a CUDA device): notes what it was made from and what it replays."""
 
@@ -144,12 +154,40 @@ def test_pool_bookkeeping_is_bounded_across_evictions(recordings, monkeypatch, s
         return next(samples)
 
     monkeypatch.setattr(torch.cuda, "memory_reserved", reserved)
+    handles = []
+
+    def new_pool():
+        handles.append(object())
+        return handles[-1]
+
+    monkeypatch.setattr(torch.cuda, "graph_pool_handle", new_pool)
     for i in range(64):
         steps(_sized(3 + i % (slots + 1), 4))
         refs.append(weakref.ref(steps.last))
         assert len(steps._pool) <= (1 if shared else slots)
+        assert steps.last.pool is (handles[-1] if shared else None)
+    assert len(handles) == (0 if not shared else 64 if slots == 1 else 1)
     assert steps.stats["recordings"] == 64 and steps.stats["evictions"] == 64 - slots
     assert steps.stats["pool_bytes"] == 1024 * (64 if shared and slots > 1 else slots)
+
+
+def test_failed_capture_does_not_leave_a_retired_pool_handle(recordings, monkeypatch):
+    handles = iter(["initial", "failed", "replacement"])
+    monkeypatch.setattr(torch.cuda, "graph_pool_handle", lambda: next(handles))
+    steps = GraphedSteps(None, None, None, edge_bucket=None, max_graphs=1)
+    loss = steps(_sized(3, 4))
+
+    def fail(*args, pool, **kwargs):
+        assert pool == "failed"
+        raise RuntimeError("capture failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(training_graph, "GraphedStep", fail)
+        with pytest.raises(RuntimeError, match="capture failed"):
+            steps(_sized(4, 4))
+    assert steps.last is None and steps.stats["graphs"] == steps.stats["pool_bytes"] == 0
+    steps(_sized(4, 4))
+    assert loss == 1.0 and steps.last.pool == "replacement"
 
 
 @pytest.mark.parametrize("bucket,slots", [(8, 2), (None, 4), (2, 1)])

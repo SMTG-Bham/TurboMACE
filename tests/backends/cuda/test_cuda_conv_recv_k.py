@@ -40,7 +40,13 @@ for name, radial, path in NAMES:
     tm = load(path, device="cuda", precision=precision, **kw)
     if tile:
         tm.engine.tile_rows = tile
-    g, _, _ = build_graph(sample_structures(), tm.r_max, tm.species_of)
+    structures = sample_structures()
+    if name == "att" and sys.argv[4] == "bounded":
+        # The dense attention cell has per-edge contributions above the
+        # fp32 fixed-point limit. Keep all three structures and reduce its density.
+        a = structures[0]
+        a.set_cell(1.2 * a.cell, scale_atoms=True)
+    g, _, _ = build_graph(structures, tm.r_max, tm.species_of)
     runs = [tm.compute_graph(g, node_energy=True) for _ in range(3)]  # direct, captured, replayed
     rep = tm.engine.memory_report()
     print(f"MEMREP {name}{radial} {int(rep['conv_gh_edge'])} {int(rep.get('conv_gx', -1))}", file=sys.stderr)
@@ -75,18 +81,18 @@ def _env(env_extra):
 
 
 @functools.cache
-def _child(precision, env_items, tile, again):
-    path = os.path.join(_workdir(), f"recv_k_{_digest([precision, env_items, tile, again])}.npz")
+def _child(precision, env_items, tile, again, cell):
+    path = os.path.join(_workdir(), f"recv_k_{_digest([precision, env_items, tile, again, cell])}.npz")
     names = [(name, radial, model_file(name)) for name, radial in NAMES]
-    result = run_python(SCRIPT.replace("NAMES", repr(names)), path, precision, str(tile), cwd=ROOT,
+    result = run_python(SCRIPT.replace("NAMES", repr(names)), path, precision, str(tile), cell, cwd=ROOT,
                         env=_env(dict(env_items)), timeout=1800)
     return dict(np.load(path)), result.stderr
 
 
-def _run(precision, env_extra, tile=0, again=False):
+def _run(precision, env_extra, tile=0, again=False, *, cell="dense"):
     """Every model under ``env_extra`` at ``precision``: (arrays, the engine's stderr). ``again``: a second fresh
     process."""
-    return _child(precision, tuple(sorted(env_extra.items())), tile, again)
+    return _child(precision, tuple(sorted(env_extra.items())), tile, again, cell)
 
 
 def _close(a, b, rtol):
@@ -253,32 +259,48 @@ def test_recv_k_fp32_fixed_point():
     """#1062. One int64 per component for the opt-in path. Check the allocation
     and the direct, captured and replayed results in two fresh processes."""
     _cuda()
+    run = functools.partial(_run, cell="bounded")
     options = {**DET, "TM_CONV_FIXED": "1", "TM_RECV_SPILL_OK": "1"}
-    got, err = _run("fp32", options)
+    got, err = run("fp32", options)
     assert FIXED in err and "planned but not taken" not in err and OVER not in err, err[-2000:]
     _check_sender(err, "fixed")
-    rows, row_log = _run("fp32", DET)
+    rows, row_log = run("fp32", DET)
     _check_sender(row_log, "rows")
     assert FIXED not in row_log and all(gh and not gx for gh, gx in _mem(row_log).values())
     _close(got, rows, 2e-5)
-    again, _ = _run("fp32", options, again=True)
+    again, _ = run("fp32", options, again=True)
     for k, value in got.items():
         assert np.array_equal(value, again[k]), k
         if "/run" in k:
             assert np.array_equal(value, got[k.rsplit("/run", 1)[0]]), k
 
-    _, log64 = _run("fp64", {**DET, "TM_RECV_SPILL_OK": "1"})
+    _, log64 = run("fp64", {**DET, "TM_RECV_SPILL_OK": "1"})
     mem, mem64 = _mem(err), _mem(log64)
     assert len(mem) == len(NAMES) and mem.keys() == mem64.keys()
     for k, (gh, gx) in mem.items():
         assert gh == 0 and gx > 0 and gx * 2 == mem64[k][1], (k, gh, gx, mem64[k])
 
-    tiled, tile_log = _run("fp32", options, 7)
+    tiled, tile_log = run("fp32", options, 7)
     assert FIXED not in tile_log and all(gh and not gx for gh, gx in _mem(tile_log).values())
     _close(got, tiled, 2e-5)
-    _, atomic = _run("fp32", {**options, "TM_CONV_ATOMIC": "1"})
+    _, atomic = run("fp32", {**options, "TM_CONV_ATOMIC": "1"})
     assert FIXED not in atomic
     _check_sender(atomic, "atomic")
+
+
+def test_recv_k_fp32_dense_attention_retries_on_overflow():
+    """Keep the original dense workload. Only attention needs the safe row fallback."""
+    _cuda()
+    got, log = _run("fp32", {**DET, "TM_CONV_FIXED": "1", "TM_RECV_SPILL_OK": "1"})
+    reports = {w[1]: list(map(int, w[2:])) for w in (line.split() for line in log.splitlines())
+               if w[:1] == ["SENDREP"]}
+    assert OVER in log and reports["att"][2] > 0, log[-2000:]
+    assert {name for name, counts in reports.items() if counts[-1]} == {"att"}, reports
+    rows, _ = _run("fp32", {**DET, "TM_CONV_FIXED": "0"})
+    _close(got, rows, 2e-5)
+    for k, value in got.items():
+        if k.startswith("att/") and "/run" in k:
+            np.testing.assert_array_equal(value, got[k.rsplit("/run", 1)[0]], err_msg=k)
 
 
 def test_recv_k_fp64_fixed_point_plans_no_rows():
