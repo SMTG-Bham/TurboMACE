@@ -903,6 +903,9 @@ periodic H/O cells in [#1119](https://github.com/SMTG-Bham/TurboMACE/issues/1119
 `.tmace` model with H and O. Each structure runs alone. The command reports every failure in the JSON
 file and exits with status 1 if any frame exceeds the scaled energy, force or stress limit. The model
 checksum identifies the export. Use `--radial spline` for a separate spline check.
+Use `--nearby` to include 12 more displacements, or `--holdout` for an independent set of 64.
+The [weight precision comparison](baselines/polar-storage-2026-12-29.md) tests reduced storage with
+fp64 arithmetic and gives the model checksums and commands.
 
 ```bash
 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python -m bench.polar_precision --model polar-L.tmace \
