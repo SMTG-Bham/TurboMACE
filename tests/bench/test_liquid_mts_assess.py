@@ -82,6 +82,22 @@ def test_energy_guard_and_control_failure(tmp_path):
     assert "excursion" in result["rows"][4]["failures"]
 
 
+def test_rejected_water_geometry_preserves_the_trial_grid(tmp_path):
+    plan = json.loads(_write_grid(tmp_path))
+    for path in tmp_path.glob("*.npz"):
+        _change(path, study_json=json.dumps(dict(plan, water=True)))
+    path = tmp_path / "split-0-4.npz"
+    _change(path, positions=lambda x: x[:1], velocities=lambda v: v[:1],
+            total_ev=lambda e: e[:1], unsafe_water_step=3)
+    result = screen.assess(tmp_path, 2, 80.)
+    failed = next(r for r in result["rows"] if not r["passed"])
+    assert failed["failures"] == ["water geometry"] and failed["unsafe_water_step"] == 3
+    assert result["passing_ratios"]["split"] == [2]
+    _change(path, unsafe_water_step=5)
+    with pytest.raises(ValueError, match="water guard"):
+        screen.assess(tmp_path, 2, 80.)
+
+
 def test_inner_spectrum_can_reject_matching_outer_samples(tmp_path):
     _write_grid(tmp_path)
     path = tmp_path / "split-0-2.npz"

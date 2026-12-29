@@ -54,6 +54,7 @@ def _load(path, mode, k, q, duration):
                                        ("positions", "velocities", "total_ev", "mass", "numbers", "cell"))
         dt, m = data["inner_fs"].item(), data["m"].item()
         plan = data["study_json"].item() if "study_json" in data else None
+        unsafe = data["unsafe_water_step"].item() if "unsafe_water_step" in data else None
         if plan is not None and not isinstance(plan, str):
             raise ValueError(f"{path} has an invalid study record")
         if plan is not None and (data["mode"].item(), data["start"].item(), data["ratio"].item()) != (mode, k, q):
@@ -70,14 +71,20 @@ def _load(path, mode, k, q, duration):
             or not np.array_equal(cell, np.diag(np.diag(cell)))):
         raise ValueError(f"{path} needs valid atoms, masses and a diagonal cell")
     n = len(numbers)
-    if (e.ndim != 1 or not 2 <= len(e) <= round(expected) + 1 or x.shape != (1 + m * (len(e) - 1), n, 3)
+    if (e.ndim != 1 or not (1 if unsafe is not None else 2) <= len(e) <= round(expected) + 1
+            or x.shape != (1 + m * (len(e) - 1), n, 3)
             or v.shape != (len(e), n, 3)):
         raise ValueError(f"{path} has inconsistent endpoint or inner samples")
+    if unsafe is not None and (mode != "split" or type(unsafe) is not int or plan is None
+                               or json.loads(plan).get("water") is not True
+                               or list(numbers) != [8, 1, 1] * (len(numbers) // 3)
+                               or not len(x) <= unsafe < len(x) + m or unsafe > round(expected) * m):
+        raise ValueError(f"{path} has an inconsistent water guard step")
     if not all(a.dtype.kind in "iuf" and np.isfinite(a).all() for a in (x, v, e, mass, cell)):
         raise ValueError(f"{path} needs finite real trajectories")
     return dict(x=x.astype(float, copy=False), v=v.astype(float, copy=False), energy=e.astype(float, copy=False),
                 numbers=numbers, mass=mass, cell=cell, dt=dt, m=m, plan=plan,
-                complete=len(e) == round(expected) + 1)
+                unsafe=unsafe, complete=len(e) == round(expected) + 1)
 
 
 def _compare(ref, run, mode, q, limits):
@@ -91,6 +98,8 @@ def _compare(ref, run, mode, q, limits):
     n = len(ref["numbers"])
     delta = (run["energy"] - run["energy"][0]) * 1000 / n
     result = dict(outer_fs=dt, outer_steps=len(delta) - 1, excursion_mev_atom=float(np.max(np.abs(delta))))
+    if run["unsafe"] is not None:
+        return dict(**result, unsafe_water_step=run["unsafe"], failures=["water geometry"], passed=False)
     if not run["complete"] or result["excursion_mev_atom"] >= 20.:
         return dict(**result, failures=["aborted"], passed=False)
 
