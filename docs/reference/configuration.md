@@ -293,6 +293,14 @@ on both the piston and `GJF`.
 (default 256). [Choose the block length and cutoff](../guide/quantum-thermal-bath.md#choose-the-noise-filter)
 for the temperature and timestep. Use `smooth=False` for trajectories saved before this option.
 
+## Full model every few steps
+
+`MD(model, fast_model=fast, full_every=K)` evaluates `model` at every `K`-th step
+and `fast` at every step. [Fit and test the fast model](../guide/md.md#call-the-model-every-few-steps)
+first. The default `fast_model=None` leaves ordinary MD unchanged. `fit_fast_model`
+takes `cutoff=6.0` (Å), `radial` (functions per element, at most 11),
+`difference_weight=1.0`, `ridge=1e-7` and `contacts=8`.
+
 ## Quartic NVE
 
 Construct {py:class}`turbomace.md.QuarticNVE` explicitly to enable the
