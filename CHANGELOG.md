@@ -398,7 +398,9 @@
 - Fit a short-range conservative pair potential to saved liquid forces
   and their changes, and check residual spectra and CPU costs with
   `turbomace bench liquid-mts`. Use `--assess` to check the saved NVE
-  sweeps at shared sample times on every independent start (#1021).
+  sweeps at shared sample times on every independent start. Accumulate
+  only active spline weights during fitting and skip spline integrals
+  for inner kicks and force timings (#1021).
 
 - Check harmonic force derivatives across diamond cell sizes on CPU.
   Add experimental CUDA trials for other local potentials to

@@ -40,7 +40,9 @@ The linear map from actual atoms to sites has row sums of one. Apply
 its transpose to site forces, including every column of the linear fit.
 This preserves the total force and differentiates the fitted energy
 where the molecule stays intact. The masses, intramolecular terms and
-full model always use the physical atoms.
+full model always use the physical atoms. The [site identities in Lean](https://github.com/osoulas/mace-lean/blob/f60511053a75e5190756f321c7a3968c141baf82/MaceLean/WaterSplit.lean)
+cover hydrogen exchange, total force and work with the periodic images
+held fixed.
 
 Screen A in 0.08, 0.12, 0.16, 0.20 and B in 0.05, 0.10, 0.15, 0.20,
 0.25 using every fifth frame, a change weight of 0.5 and 32 intervals.
@@ -180,6 +182,43 @@ for seed, T in [(2060, 290), (2071, 375)]:
         keep.append(row)
     print(T, np.mean(keep, axis=0).reshape(3, 3))
 ```
+
+## Fitting and inner forces
+
+The measurements above predate two changes. A cubic spline has at most
+four active weights per distance. Accumulate these directly into the
+Cartesian columns of the fit, retaining the order of the two ends of
+each pair. During a kick skip the integral of the spline. For shifted
+sites share the wrapped O–H vectors with the intramolecular terms.
+
+Compare `e6a67384` with `ab06dfaf` using the four fits and files above.
+All 4,096 training matrices, all fitted coefficients and all 4,096
+held-out energies and force arrays agreed exactly. The force-only calls
+also matched every held-out force array.
+
+| Fit | Fit before / after, s | Inner before / after, µs |
+| --- | ---: | ---: |
+| 3 Å pairs | 0.754 / 0.373 | 92 / 86 |
+| 3 Å coupled | 0.793 / 0.440 | 197 / 182 |
+| 4 Å coupled | 1.663 / 0.637 | 253 / 241 |
+| 4 Å shifted sites | 1.834 / 0.680 | 248 / 221 |
+
+Use one thread pinned to one logical CPU on the same shared host.
+For each fit construct both `PairPotential` objects and compare
+`_design` on all training positions. Time `fit` on the two training
+files together four times, alternating order, and report the median.
+For the inner column use every fourth test position in file order.
+Rotate the order of the old and new energy-and-force calls and the new
+`forces` call over 36 passes. Compare the median time per frame for the
+old call with the new force-only call. Compare timings **within** a row.
+
+At 4 Å with shifted sites repeat the 0.48 ps NVE runs on both starts at
+0.5 fs × 5 and 1 fs × 3 with ordinary and heavier H respectively.
+All saved positions, velocities and total energies matched exactly.
+At both inner steps `full_path` also matched for 96 Langevin steps
+at 330 K, 10/ps, seed 45, including the innovations and scaled errors.
+The short NVE timings varied too much to resolve the change in overall
+throughput.
 
 ## Reproduce the sweeps
 

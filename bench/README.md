@@ -1418,7 +1418,10 @@ autocorrelation of the residual for each atom and axis. The JSON lines
 give RMS, tail, lag-one correlation, and residual power divided by full
 power above the Nyquist frequency of each proposed outer step.
 With `--model`, the command checks three frames of labels per file and
-times both force calls. For ratio m the speed bound uses the full cost
+times both force calls. The inner time measures the kicks, which skip
+the spline integrals. See the [fit and force timings](baselines/water-sites-2026-12-29.md#fitting-and-inner-forces)
+for the cost of fitting with only the active cubic spline weights.
+For ratio m the speed bound uses the full cost
 divided by (inner cost + full cost / m), relative to full dynamics at
 the **inner** step. Divide that bound by the timestep gain of the best
 valid full-force baseline, and include time for generating labels and
