@@ -14,7 +14,7 @@ from time import perf_counter
 import numpy as np
 from ase import units
 
-from bench.liquid_mts import _fit_checked, _fit_options, _measure, _outer, _start
+from bench.liquid_mts import _fit_checked, _fit_options, _inner_forces, _measure, _outer, _start
 
 
 def coefficients(masses, dt_fs, temperature, friction):
@@ -119,6 +119,7 @@ def full_path(atoms, full, inner, dt_fs, temperature, friction, count, seed):
     if atoms.constraints or not atoms.has("momenta") or count < 1:
         raise ValueError("need unconstrained initial velocities and at least one step")
     inner.check(atoms)
+    cheap = _inner_forces(inner)
     decay, kick, noise = coefficients(atoms.get_masses(), dt_fs, temperature, friction)
     h = dt_fs * units.fs
     v = atoms.get_velocities()
@@ -128,7 +129,7 @@ def full_path(atoms, full, inner, dt_fs, temperature, friction, count, seed):
     for i, z in enumerate(innovations):
         positions[i] = x
         forces[i] = full(x)[1]
-        errors[i] = (forces[i] - inner(x)[1]) * kick / noise
+        errors[i] = (forces[i] - cheap(x)) * kick / noise
         v = decay * v + kick * forces[i] + noise * z
         x = x + h * v
         if not (np.isfinite(x).all() and np.isfinite(v).all() and np.isfinite(errors[i]).all()):
@@ -156,7 +157,7 @@ def force_times(model, inner, atoms, positions, forces, widths, calls):
             if repeat:
                 times[size].append(elapsed)
         sizes.append(sizes.pop(0))
-    return {size: float(np.median(t)) for size, t in times.items()}, _measure(inner, positions[:calls])
+    return {size: float(np.median(t)) for size, t in times.items()}, _measure(_inner_forces(inner), positions[:calls])
 
 
 def study(args, model, inner, atoms, seed):

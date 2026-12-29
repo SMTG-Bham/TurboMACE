@@ -184,6 +184,59 @@ def water_pair():
     return Trajectory(at, 0.5, x, rng.normal(size=x.shape))
 
 
+@pytest.mark.parametrize("cutoff, opts", [(3., {}), (3., {"water": True}),
+                                           (5., {"water_sites": (.12, .15), "all_images": True})])
+def test_inner_kicks_skip_energy_and_reuse_water_arms(monkeypatch, cutoff, opts):
+    from bench import liquid_mts as liquid
+    from bench.liquid_windows import full_path
+
+    frames = water_pair()
+    fit = PairPotential(frames.atoms, cutoff, 12, **opts)
+    with pytest.raises(ValueError, match="fit"):
+        fit.forces(frames.positions[0])
+    arms, calls = liquid._arms, []
+
+    def counted(x, lengths):
+        calls.append(len(x))
+        return arms(x, lengths)
+
+    monkeypatch.setattr(liquid, "_arms", counted)
+    fit.fit([frames])
+    per_frame = int(fit.water is not None)
+    assert len(calls) == per_frame * len(frames.positions)
+    for x in frames.positions[::5]:
+        calls.clear()
+        np.testing.assert_array_equal(fit.forces(x), fit(x)[1])
+        assert len(calls) == 2 * per_frame
+    with pytest.raises(ValueError, match="position"):
+        fit.forces(frames.positions[0, :-1])
+
+    # Every use of the inner fit in these paths needs only forces.
+    def no_energy(*args):
+        pytest.fail("unnecessary inner energy")
+
+    monkeypatch.setattr(PairPotential, "__call__", no_energy)
+    diagnostic(fit, frames)
+    atoms = frames.atoms.copy()
+    atoms.set_velocities(np.zeros_like(atoms.positions))
+
+    def full(x):
+        return 0., np.zeros_like(x)
+
+    _, saved = liquid._integrate(atoms, full, fit, .01, 2, 4)
+    assert len(saved["positions"]) == 9
+    full_path(atoms, full, fit, .01, 300., 2., 4, 385)
+
+
+def test_force_only_rejects_a_broken_water_molecule():
+    frames = water_pair()
+    fit = PairPotential(frames.atoms, 4., water_sites=(.12, .15)).fit([frames])
+    x = frames.positions[0].copy()
+    x[1] = x[0] + [1.55, .1, 0.]
+    with pytest.raises(ValueError, match="intact"):
+        fit.forces(x)
+
+
 @pytest.mark.parametrize("cutoff,sites", [(3.2, None), (3.2, (.12, .15)), (5.9, (.12, .15))])
 def test_water_terms_are_conservative_and_exchange_symmetric_at_periodic_seams(cutoff, sites):
     series = water_pair()
