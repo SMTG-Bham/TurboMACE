@@ -308,7 +308,17 @@ def test_regional_swaps_sample_every_occupation_with_one_call_per_block(monkeypa
     np.testing.assert_array_equal(at.numbers, [1, 2]*3)
 
 
-def test_long_surrogate_edges_exclude_otherwise_independent_regions(monkeypatch):
+def test_shared_rows_join_regions_transitively_and_leave_other_decisions_independent():
+    from turbomace.md._swap_regions import _partition
+
+    labels = np.full(10, -1)
+    reaches = [[0, 1], [6, 8], [2, 3], [4, 5], [1, 4], [3, 5], [7, 8]]
+    np.testing.assert_array_equal(_partition(labels, reaches), [0, 1, 0, 0, 0, 0, 1])
+    np.testing.assert_array_equal(labels, [0, 0, 0, 0, 0, 0, 1, 1, 1, -1])
+
+
+@pytest.mark.parametrize("gap", [None, 0.])
+def test_long_surrogate_edges_exclude_otherwise_independent_regions(monkeypatch, gap):
     from turbomace.md import _swap_regions
 
     monkeypatch.setattr(_swap_regions, "_local_layers", lambda model: 1)
@@ -316,11 +326,12 @@ def test_long_surrogate_edges_exclude_otherwise_independent_regions(monkeypatch)
     # The third shell includes the edge from site 2 to site 3.
     shell = ShellSurrogate(at, shells=3, cutoff=5.2)
     run = SurrogateSwapMonteCarlo(_ShortRange()).run(
-        at, temperature=330., blocks=20, surrogate=shell, region_radius=2.1, global_interval=None)
+        at, temperature=330., blocks=20, surrogate=shell, region_radius=2.1, region_gap=gap, global_interval=None)
     assert run.region_attempts == 20
 
 
-def test_regional_blocks_with_several_swaps_agree_with_stored_sums():
+@pytest.mark.parametrize("gap", [None, 0., 8.])
+def test_regional_blocks_with_several_swaps_agree_with_stored_sums(gap):
     from support.model_cases import variant_export
     from turbomace import load
     from md.test_md_swap import chain
@@ -330,15 +341,21 @@ def test_regional_blocks_with_several_swaps_agree_with_stored_sums():
     shell = ShellSurrogate(at, shells=1, cutoff=2.1)
     shell.J[0, 0, 1] = shell.J[0, 1, 0] = .01
     opts = dict(temperature=3000., blocks=30, steps=5, surrogate=shell, region_radius=2.4,
-                global_interval=7, observe=lambda x: tuple(x))
+                global_interval=7, region_gap=gap, observe=lambda x: tuple(x))
     driver = SurrogateSwapMonteCarlo(model, seed=34)
     full = driver.run(at, **opts)
     local = driver.run(at, **opts, local=True)
     assert full.region_attempts > full.blocks and full.region_accepted > 0
+    assert 0 < full.correction_groups <= full.region_proposals
+    assert full.correction_groups == local.correction_groups and full.max_group_size == local.max_group_size
+    if gap is None:
+        assert full.max_group_size == 1 and full.correction_groups == full.region_proposals
+    else:
+        assert full.max_group_size > 1 and full.correction_groups < full.region_proposals
     assert full.region_accepted == local.region_accepted
     assert full.observations == local.observations
     np.testing.assert_allclose(full.energies, local.energies, rtol=0, atol=1.e-9)
-    for b in range(0, full.blocks, 4):
+    for b in range(full.blocks):
         trial = at.copy()
         trial.numbers = full.observations[b]
         assert full.energies[b] == pytest.approx(model.compute(trial, forces=False, stress=False)["energy"], abs=1.e-9)
@@ -355,6 +372,11 @@ def test_regions_require_known_locality_for_both_energies():
         driver.run(at, region_radius=2., surrogate=shell, **kw)
     with pytest.raises(ValueError, match="region_radius"):
         driver.run(at, local=True, surrogate=shell, **kw)
+    with pytest.raises(ValueError, match="region_radius"):
+        driver.run(at, region_gap=0., surrogate=shell, **kw)
+    for gap in (-1, True, np.inf, np.nan):
+        with pytest.raises(ValueError, match="region_gap"):
+            driver.run(at, region_radius=2., region_gap=gap, surrogate=shell, **kw)
     with pytest.raises(ValueError, match="global_interval"):
         driver.run(at, region_radius=2., global_interval=0, surrogate=shell, **kw)
     shell.J[0, 0, 1] = .3

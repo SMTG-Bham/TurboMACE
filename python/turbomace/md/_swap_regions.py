@@ -1,4 +1,4 @@
-"""Independent regional acceptances at fixed sites (#1099)."""
+"""Independent and grouped regional acceptances at fixed sites (#1099)."""
 
 import time
 
@@ -12,12 +12,14 @@ from .swap import _local_layers
 
 
 class _Regions:
-    """Pick disjoint influence sets using positions and edges only, before looking at the occupation."""
+    """Pick regions using only geometry. A specified gap allows the model reaches to overlap."""
 
-    def __init__(self, atoms, graph, layers, shell, radius):
+    def __init__(self, atoms, graph, layers, shell, radius, gap=None):
         from ase.neighborlist import neighbor_list
 
         self.graph, self.layers, self.shell = graph, layers, shell
+        self.spacing = None if gap is None else 2 * radius + gap
+        self.positions, self.cell, self.pbc = atoms.positions, atoms.cell, atoms.pbc
         self.all = np.arange(len(atoms))
         src, dst = neighbor_list("ij", atoms, radius, self_interaction=True)
         ptr = np.searchsorted(src, np.arange(len(atoms) + 1))
@@ -26,24 +28,72 @@ class _Regions:
         if not len(self.centers):
             raise ValueError("region_radius must include at least two distinct sites in a region")
 
+    def _nearby(self, center, candidates):
+        """Too close to the chosen centre, without a cell-wide pair list at the much longer spacing."""
+        offsets = self.positions[candidates] - self.positions[center]
+        if self.pbc.any():
+            if self.cell.orthorhombic:
+                box = self.cell.diagonal()[self.pbc]
+                offsets[:, self.pbc] -= box * np.rint(offsets[:, self.pbc] / box)
+            else:
+                from ase.geometry import find_mic
+
+                _, d = find_mic(offsets, self.cell, self.pbc)
+                return candidates[d < self.spacing]
+        return candidates[np.linalg.norm(offsets, axis=1) < self.spacing]
+
     def choose(self, rng):
-        """Yield sites and every model energy that can depend on them."""
+        """Yield sites and, for the separated schedule, the energies that can depend on them."""
         forbidden = np.zeros(self.graph.n, dtype=bool)
+        crowded = np.zeros_like(forbidden)
         shell = self.shell
         for center in rng.permutation(self.centers):
-            if forbidden[center]:
+            if forbidden[center] or crowded[center]:
                 continue
             sites = self.spheres[center]
             if forbidden[sites].any():
                 continue
-            # A site energy reaches L edges. The next region must have no site
-            # within 2L edges, including across faces of a periodically repeated cell.
-            distance = self.graph.hops(sites, 2 * self.layers)
-            forbidden |= distance >= 0
+            if self.spacing is None:
+                # The next region must have no site within 2L model edges of any of these sites.
+                distance = self.graph.hops(sites, 2 * self.layers)
+                forbidden |= distance >= 0
+                targets = np.flatnonzero((distance >= 0) & (distance <= self.layers))
+            else:
+                free = self.centers[~(crowded | forbidden)[self.centers]]
+                crowded[self._nearby(center, free)] = True
+                forbidden[sites] = True
+                targets = None  # find the reach of just the changed sites after the cheap moves
             # Even a long shell absent from the model graph cannot span regions.
             edges = ranges(shell.ptr[sites], shell.ptr[sites + 1])
             forbidden[shell.dst[edges]] = True
-            yield sites, np.flatnonzero((distance >= 0) & (distance <= self.layers))
+            yield sites, targets
+
+
+def _partition(labels, reaches):
+    """Label each affected site by component, returning the component of each nontrivial proposal.
+
+    Two regions reaching the same site must share a decision, even via a chain of overlaps. Only
+    the sets of changed sites enter this rule. Exchanging the endpoints of accepted regions and
+    leaving rejected ones alone therefore gives the same partition on the reverse path.
+    """
+    parent = list(range(len(reaches)))
+
+    def root(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for i, sites in enumerate(reaches):
+        old = labels[sites]
+        for j in np.unique(old[old >= 0]):
+            left, right = root(i), root(int(j))
+            parent[max(left, right)] = min(left, right)
+        labels[sites] = i
+    _, groups = np.unique([root(i) for i in range(len(reaches))], return_inverse=True)
+    touched = labels >= 0
+    labels[touched] = groups[labels[touched]]
+    return groups
 
 
 def _propose(numbers, sites, steps, surrogate, beta, rng):
@@ -70,10 +120,12 @@ def _node_energies(driver, atoms):
     return nodes.copy()
 
 
-def run_regions(driver, structure, beta, blocks, steps, surrogate, observe, radius, global_interval, local):
-    """One joint endpoint evaluation, then independent decisions over its affected site rows."""
+def run_regions(driver, structure, beta, blocks, steps, surrogate, observe, radius, global_interval, local, gap):
+    """One joint endpoint evaluation, then one decision per disjoint set of affected rows."""
     start = time.perf_counter()
     radius = number("region_radius", radius)
+    if gap is not None:
+        gap = number("region_gap", gap, positive=False, minimum=0)
     if global_interval is not None:
         global_interval = count("global_interval", global_interval)
     if not isinstance(local, bool):
@@ -87,7 +139,7 @@ def run_regions(driver, structure, beta, blocks, steps, surrogate, observe, radi
     if local and model.is_cuda:
         raise ValueError("regional swaps with local=True need a CPU model")
     graph = StoredSums(Stages(model), structure) if local else SiteGraph(model, structure)
-    layout = _Regions(structure, graph, layers, surrogate, radius)
+    layout = _Regions(structure, graph, layers, surrogate, radius, gap)
     nodes = graph.site_energy if local else _node_energies(driver, structure)
     trial = structure.copy()
     numbers = structure.numbers.copy()
@@ -97,23 +149,35 @@ def run_regions(driver, structure, beta, blocks, steps, surrogate, observe, radi
     calls = 1
     accepted = returns = cheap = 0
     attempts = proposed = kept = changed = 0
+    corrections = largest = 0
     for b in range(blocks):
         whole = global_interval is not None and (b + 1) % global_interval == 0
         groups = [(layout.all, layout.all)] if whole else layout.choose(geometry)
         trial.numbers[:] = numbers
         labels = np.full(len(numbers), -1, dtype=np.int64)
-        changes = []
+        changes, reaches = [], []
         for sites, targets in groups:
             attempts += 1
             moved, change = _propose(trial.numbers, sites, steps, surrogate, beta, rng)
             cheap += moved
-            if np.any(trial.numbers[sites] != numbers[sites]):
-                labels[targets] = len(changes)
+            different = trial.numbers[sites] != numbers[sites]
+            if different.any():
+                if targets is None:
+                    reaches.append(np.flatnonzero(graph.hops(sites[different], layers) >= 0))
+                else:
+                    labels[targets] = len(changes)
                 changes.append(change)
         if not changes:
             returns += 1
         else:
             proposed += len(changes)
+            sizes = None
+            if reaches:
+                components = _partition(labels, reaches)
+                sizes = np.bincount(components)
+                changes = np.bincount(components, weights=changes)
+            corrections += len(changes)
+            largest = max(largest, int(sizes.max()) if sizes is not None else 1)
             calls += 1
             if local:
                 seeds = np.flatnonzero(trial.numbers != numbers)
@@ -137,7 +201,7 @@ def run_regions(driver, structure, beta, blocks, steps, surrogate, observe, radi
             changed += int(np.count_nonzero(take & (trial.numbers != numbers)))
             numbers[take] = trial.numbers[take]
             accepted += int(decisions.any())
-            kept += int(decisions.sum())
+            kept += int(decisions.sum() if sizes is None else sizes[decisions].sum())
         trace[b] = nodes.sum(dtype=np.float64)
         if observe is not None:
             observations.append(observe(numbers.copy()))
@@ -146,4 +210,5 @@ def run_regions(driver, structure, beta, blocks, steps, surrogate, observe, radi
     energy = float(nodes.sum(dtype=np.float64))
     final.calc = SinglePointCalculator(final, energy=energy)
     return SurrogateSwapResult(final, energy, blocks, steps, calls, accepted, returns, cheap, trace,
-                               observations, time.perf_counter() - start, attempts, proposed, kept, changed)
+                               observations, time.perf_counter() - start, attempts, proposed, kept, changed,
+                               corrections, largest)

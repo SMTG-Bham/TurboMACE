@@ -395,8 +395,8 @@ class StoredSums(SiteGraph):
     def accept_sites(self, mask):
         """Install a union of independent proposals, including all their affected rows.
 
-        The caller separates their influence regions *before* proposing any changes.
-        Dropping rejected rows at every layer leaves the stored sums at those sites intact.
+        The mask must take or drop each changed site's entire influence set. Proposals with
+        intersecting sets must share a decision. Dropped rows retain the sums at every layer.
         """
         pending, self.stages.pending = self.stages.pending, None
         if pending is None or pending[0] is not self or pending[1] is not None:
