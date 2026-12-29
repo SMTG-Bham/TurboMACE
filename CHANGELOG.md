@@ -50,6 +50,8 @@
 - [Readout fits](docs/guide/training.md#fit-the-readouts-in-one-solve)
   reuse the composition decomposition across penalties. Score a whole path
   on compressed validation rows and export directly from the accumulator.
+  Use `RidgeAccumulator.fit_offsets()` for a training-only energy calibration
+  with frozen readouts (#804).
 - [Quasiharmonic volume fits](docs/guide/thermochemistry.md#thermal-expansion-from-a-volume-series)
   share a single volume fit across a temperature and pressure grid and
   return thermal expansion and both heat capacities. Static and thermal
