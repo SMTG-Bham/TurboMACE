@@ -56,6 +56,32 @@ Check convergence with respect to the supercell, number of images, starting path
 and force tolerance before using a migration barrier. A saddle can connect a
 different pair of minima. Relax downhill from both sides to check connectivity.
 
+### Run FIRE without observers
+
+For a run that needs only the final path, use the same interpolated band
+and replace the optimiser block above with
+
+```python
+result = band.run_fire(fmax=0.025, steps=250)
+print(result.steps, result.fmax)
+if not result.converged:
+    raise RuntimeError("Inspect the unconverged band before using its barrier")
+```
+
+ASE FIRE can ask for forces several times before moving an atom. This
+driver reuses the coupled forces for these reads. Each position write
+invalidates the entire projection, including the forces on stationary
+neighbours. Reuse ends when the call returns or raises. The inference
+batch size, number of model calls and FIRE step rule stay the same.
+
+Keep the model and images private during the call. Reuse applies to
+improved tangents on standard ASE images with TurboMACE calculators and
+either no constraints or `FixAtoms`. Other bands use ordinary force
+requests. For logging, trajectories, observers or other FIRE controls,
+use ASE's optimiser directly. `AutoNEB(optimizer=FIRE)` also uses this
+optimisation for unobserved solves with the default settings or just
+`dt` and `maxstep` overrides.
+
 ## Grow a path with AutoNEB
 
 When several initial images would be guesses, supply just the endpoints or

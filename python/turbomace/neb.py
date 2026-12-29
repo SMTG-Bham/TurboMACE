@@ -26,7 +26,7 @@ from ._threads import omp_threads
 from ._validation import count, number
 from .ase import TurboMACECalculator
 from .embedding import features_from_atoms
-from .model import resolve_potential
+from .model import TurboMACE, resolve_potential
 from .neighbors import build_graph
 
 _BAND_PROPERTIES = frozenset(("energy", "free_energy", "forces"))
@@ -279,6 +279,15 @@ def _local_forces(before, after, a, b, forces, spring, climb):
     return forces + correction[:, None, None] * tangent, tangent
 
 
+@dataclass(frozen=True)
+class FIREResult:
+    """ASE's convergence decision, number of steps and final maximum band force in eV/Å."""
+
+    converged: bool
+    steps: int
+    fmax: float
+
+
 class NEB(ASENEB):
     """An ASE elastic band with batched TurboMACE forces and vectorised improved tangents.
 
@@ -305,6 +314,42 @@ class NEB(ASENEB):
         attach_calculators(images, model, batch_size=batch_size, skin=skin, **load_options)
         self._window = None
         self._projection = None
+        self._running_fire = False
+        self._fire_forces = None
+
+    def run_fire(self, *, fmax=0.05, steps=200, dt=0.1, maxstep=0.2):
+        """Run ASE FIRE with no observers, trajectory or log, returning a :class:`FIREResult`.
+
+        For improved tangents on standard images with at most FixAtoms constraints,
+        repeated reads share the entire projection until the next position write.
+        Keep the band and model private to the run. Use ASE's FIRE directly to
+        install callbacks or inspect intermediate images.
+        """
+        from ase.optimize import FIRE
+
+        target = number("fmax", fmax)
+        limit = number("steps", steps, integer=True, positive=False, minimum=0)
+        with FIRE(self, logfile=None, dt=number("dt", dt), maxstep=number("maxstep", maxstep)) as solver:
+            return self._run_fire(solver, target, limit)
+
+    def _run_fire(self, solver, target, steps):
+        if self._running_fire:
+            raise RuntimeError("FIRE is already running on this band")
+        if type(self) is NEB and self._can_project():
+            group = self._plain_group()
+            self._running_fire = group is not None and type(group.model) is TurboMACE
+        try:
+            converged = solver.run(fmax=target, steps=steps)
+            residual = float(np.linalg.norm(self.get_forces(), axis=1).max())
+            return FIREResult(bool(converged), solver.nsteps, residual)
+        finally:
+            self._running_fire = False
+            self._fire_forces = None
+
+    def set_positions(self, positions, *args, **kwargs):
+        """Invalidate the entire projection before any attempted position change."""
+        self._fire_forces = None
+        return super().set_positions(positions, *args, **kwargs)
 
     def iterimages(self):
         """Yield independent snapshots with unprojected energies and atomic forces."""
@@ -370,13 +415,19 @@ class NEB(ASENEB):
             and np.array_equal(a.pbc, pbc) and np.array_equal(a.cell.array, cell)
             for a in self.images)
 
-    def _physical(self):
-        """Check each calculator once for a joint energy and force request."""
+    def _plain_group(self):
         group = self.images[0].calc._images
         if group is not None and all(
                 type(a) is Atoms and type(a.calc) is _ImageCalculator
                 and a.calc._images is group and a.calc.model is group.model
                 and all(type(c) is FixAtoms for c in a.constraints) for a in self.images):
+            return group
+        return None
+
+    def _physical(self):
+        """Check each calculator once for a joint energy and force request."""
+        group = self._plain_group()
+        if group is not None:
             with group.lock:
                 group.evaluate(None)
                 energies = np.array([a.calc.results["energy"] for a in self.images])
@@ -393,6 +444,8 @@ class NEB(ASENEB):
 
     def get_forces(self):
         """Return coupled forces in ASE's flattened internal image order."""
+        if self._fire_forces is not None:
+            return self._fire_forces.copy()
         self._projection = None
         if not self._can_project():
             return super().get_forces()
@@ -410,6 +463,8 @@ class NEB(ASENEB):
         self.residuals = [self.precon.get_residual(i + 1, f) for i, f in enumerate(projected)
                           if i != climb or len(projected) == 1]
         self._projection = geometry
+        if self._running_fire:
+            self._fire_forces = projected.reshape(-1, 3).copy()
         return projected.reshape(-1, 3)
 
 
@@ -920,7 +975,13 @@ class AutoNEB:
         return band
 
     def _solve(self, band, target, steps):
+        from ase.optimize import FIRE
+
         with self.optimizer(band, **self.kwargs) as solver:
+            if (self.optimizer is FIRE and self.kwargs["logfile"] is None
+                    and self.kwargs.keys() <= {"logfile", "dt", "maxstep"}):
+                result = band._run_fire(solver, target, steps)
+                return result.steps, result.fmax
             if type(solver) is Anderson and self.kwargs["logfile"] is None and not self.kwargs.get("trajectory"):
                 for i in range(steps + 1):
                     f = band.get_forces()
