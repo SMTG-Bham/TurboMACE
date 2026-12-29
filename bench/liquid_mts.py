@@ -40,6 +40,10 @@ class Trajectory:
         return cls(Atoms(numbers=numbers, cell=cell, pbc=True, positions=x[0]), dt, x, f)
 
 
+class _BrokenMolecule(ValueError):
+    """The projected step moved outside the fitted water topology."""
+
+
 class _WaterTerms:
     """Symmetric intramolecular stretch and bend energy on intact O,H,H triples.
 
@@ -76,7 +80,7 @@ class _WaterTerms:
         lengths = np.linalg.norm(d, axis=2)
         r, s, t = lengths.T
         if not (np.all((lengths[:, :2] > .6) & (lengths[:, :2] < 1.4)) and np.all(t > .5)):
-            raise ValueError("water fit outside its intact O,H,H geometry")
+            raise _BrokenMolecule("water fit outside its intact O,H,H geometry")
         unit = d / lengths[:, :, None]
         coords = np.array([r + s - 1.94, r - s, t - 1.52]) * 10
         square = coords * coords
@@ -354,18 +358,26 @@ def _integrate(atoms, full, inner, dt_fs, m, steps):
     energy, f = full(x)
     total = [energy + .5 * np.sum(mass * v**2)]
     fast = inner(x)[1] if inner else f
+    unsafe = None
     for _ in range(steps):
         if inner:
             v += .5 * m * h * (f - fast) / mass
         for _ in range(m):
             v += .5 * h * fast / mass
             x += h * v
-            positions.append(x.copy())
             if inner:
-                fast = inner(x)[1]
+                try:
+                    fast = inner(x)[1]
+                except _BrokenMolecule:
+                    unsafe = len(positions)  # first unsafe inner step, counted from one
+                    del positions[1 + m * (len(total) - 1):]
+                    break
             else:
                 energy, fast = full(x)
+            positions.append(x.copy())
             v += .5 * h * fast / mass
+        if unsafe is not None:
+            break
         if inner:
             energy, f = full(x)
             v += .5 * m * h * (f - fast) / mass
@@ -376,13 +388,15 @@ def _integrate(atoms, full, inner, dt_fs, m, steps):
             break
     elapsed = perf_counter() - start
     delta = (np.asarray(total) - total[0]) * 1000 / len(atoms)
-    passed = np.isfinite(delta).all() and np.max(np.abs(delta)) < 20.
+    passed = unsafe is None and np.isfinite(delta).all() and np.max(np.abs(delta)) < 20.
     output = dict(positions=np.array(positions), velocities=np.array(velocities), total_ev=np.array(total),
                   mass=mass[:, 0], cell=atoms.cell.array, numbers=atoms.numbers, inner_fs=dt_fs, m=m)
     drift = np.polyfit(np.arange(len(delta)) * dt_fs * m * .001, delta, 1)[0] if passed else None
     summary = dict(seconds=elapsed, outer_steps=len(delta) - 1, completed=bool(passed),
                    drift_mev_atom_ps=float(drift) if passed else None,
                    excursion_mev_atom=float(np.max(np.abs(delta))) if np.isfinite(delta).all() else None)
+    if unsafe is not None:
+        summary["unsafe_water_step"] = output["unsafe_water_step"] = unsafe
     return summary, output
 
 

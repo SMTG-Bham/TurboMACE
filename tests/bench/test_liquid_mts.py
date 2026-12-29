@@ -189,6 +189,20 @@ def test_one_water_needs_no_intermolecular_pairs():
     np.testing.assert_allclose(force.sum(axis=0), 0., atol=1e-12)
 
 
+def test_water_excursion_stops_just_the_failed_trial():
+    from bench.liquid_mts import _integrate
+
+    frames = water_pair()
+    inner = PairPotential(frames.atoms, 3.2, water=True).fit([frames])
+    atoms = frames.atoms.copy()
+    atoms.set_velocities([[0., 0., 0.], [0., 0., 35.]] + [[0., 0., 0.]] * 4)
+    stats, trial = _integrate(atoms, inner, inner, .5, 3, 10)
+    assert not stats["completed"] and stats["unsafe_water_step"] == 1
+    assert trial["unsafe_water_step"] == 1
+    assert trial["positions"].shape == trial["velocities"].shape == (1, 6, 3)
+    assert trial["total_ev"].shape == (1,)
+
+
 def test_symmetric_kicks_recover_verlet_and_reverse(dimer):
     from bench.liquid_mts import _integrate
 
