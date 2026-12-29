@@ -39,6 +39,14 @@ __all__ = ["GraphedStep", "GraphedSteps", "pad_edges"]
 _GRAPH = ("positions", "species", "system", "sender", "receiver", "shifts")
 
 
+def _generator_matches_device(generator_device: torch.device, device: torch.device) -> bool:
+    # A generator constructed with device="cuda" may report an unindexed device.
+    # Tensor devices always have an index on CUDA.
+    if generator_device.type == "cuda" and generator_device.index is None:
+        generator_device = torch.device("cuda", torch.cuda.current_device())
+    return generator_device == device
+
+
 def pad_edges(batch: dict, n_edges: int, r_max: float) -> dict:
     """``batch`` with ``n_edges`` edges: the extra edges join atom 0 to itself with a shift of ``2 r_max`` along x.
 
@@ -216,8 +224,9 @@ class GraphedStep:
             if not backward_inputs:
                 raise ValueError("one_shift accumulates gradients only on the parameters, use backward_inputs=True")
             if one_shift.generator is not None:
-                if one_shift.generator.device != weight.device:
-                    raise ValueError("the OneShift random generator must be on the weights' CUDA device")
+                if not _generator_matches_device(one_shift.generator.device, weight.device):
+                    raise ValueError(f"the OneShift random generator must be on the weights' CUDA device "
+                                     f"({weight.device}, got {one_shift.generator.device})")
                 if not hasattr(torch.cuda.CUDAGraph, "register_generator_state"):
                     raise ValueError("this PyTorch version needs the default generator for recorded OneShift")
         if n_systems is None:
@@ -705,20 +714,27 @@ class GraphedSteps:
                     self._pool.pop(old, None)
                 elif not self._held:  # the last recording using the shared pool just went away
                     self._pool.clear()
+                    # The allocator can retire this pool even if a caller still holds
+                    # the last loss tensor. A replacement needs a fresh handle.
+                    self._pool_handle = None
                 self.stats["evictions"] += 1
+                self.stats["graphs"] = len(self._held)
+                self.stats["pool_bytes"] = sum(self._pool.values())
             device = batch["positions"].device
             torch.cuda.synchronize(device)
             torch.cuda.empty_cache()
             reserved = torch.cuda.memory_reserved(device)
             t0 = time.perf_counter()
-            if self.share_pool and self._pool_handle is None:
-                self._pool_handle = torch.cuda.graph_pool_handle()
+            pool = self._pool_handle
+            if self.share_pool and pool is None:
+                pool = torch.cuda.graph_pool_handle()
             step = GraphedStep(self.net, self.optimizer, self.loss_fn, batch, n_systems=n, train_warmup=False,
-                               pool=self._pool_handle, **self.kwargs)
+                               pool=pool, **self.kwargs)
             self.stats["record_seconds"] += time.perf_counter() - t0
             torch.cuda.empty_cache()
             growth = max(0, torch.cuda.memory_reserved(device) - reserved)
             if self.share_pool:
+                self._pool_handle = pool  # publish a new handle only after a successful recording
                 # One running total for the shared pool. A per-miss entry would grow without
                 # bound and make each later call sum the entire history of evictions.
                 self._pool[None] = self._pool.get(None, 0) + growth
