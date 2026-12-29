@@ -143,6 +143,65 @@ def test_harmonic_benchmark_gives_the_timestep_error_of_the_driver(splitting, fr
         np.testing.assert_allclose(harmonic(white, wavenumber, 1.0, splitting, free_ring), exact, rtol=1e-9)
 
 
+def test_harmonic_check_matches_fully_refreshed_split_centroid():
+    """With a full refresh each step the exact width is SplitSampling.slow_only."""
+    from bench.pimd_gle_harmonic import harmonic
+    from turbomace.pimd.rpmd import C_CM_PER_FS
+
+    T, wn, dt, interval = 300., 3700., .5, 4
+    bath = PIGLET([[[2000.]]], [[[T]]], T)
+    w = 2 * np.pi * C_CM_PER_FS * wn
+    x = units.hbar * w / (2 * units.fs * units.kB * T)
+    a = (dt * w / 2)**2
+    q2, _ = harmonic(bath, wn, dt, "bcocb", interval=interval, correction=1.)
+    assert q2 == pytest.approx((np.tanh(x) / x) * (1 - a) / (1 - interval * a), rel=1e-12)
+
+
+@pytest.mark.parametrize("splitting", ["obabo", "bcocb"])
+@pytest.mark.parametrize("scheme", ["exact", "cayley"])
+def test_harmonic_period_without_a_delayed_force_is_the_unsplit_step(splitting, scheme):
+    from bench.pimd_gle_harmonic import harmonic
+
+    args = (bath(6, 300.), 3700., .5, splitting, scheme)
+    ref = harmonic(*args)
+    assert harmonic(*args, interval=1, correction=.7) == ref
+    np.testing.assert_allclose(harmonic(*args, interval=4), ref, rtol=2e-11)
+    assert abs(harmonic(*args, interval=4, correction=.1)[0] - ref[0]) > .001
+
+
+def test_harmonic_comparison_includes_pile_and_eco(capsys):
+    from bench.pimd_gle_harmonic import harmonic, main
+    from turbomace.pimd.eco import eco_fit, reduced_cutoff
+
+    x = reduced_cutoff(3700., 300.)
+    for cutoff in (None, 4000):
+        ratios = frequencies(16) if cutoff is None else eco_fit(16, reduced_cutoff(cutoff, 300.)).ratios
+        exact = np.sum(x**2 / (x**2 + (16 * ratios)**2)) * (2 * np.tanh(x / 2) / x)
+        got = harmonic(None, 3700, .5, "bcocb", "cayley", beads=16, temperature=300., eco=cutoff)
+        np.testing.assert_allclose(got, [exact, exact], rtol=2e-10)
+    main(["--beads", "16", "--temperature", "300", "--eco", "4000", "--free-ring", "cayley",
+          "--splitting", "bcocb", "--frequencies", "3700", "--timestep", "0.5"])
+    assert capsys.readouterr().out.splitlines()[-1] == f"3700 {exact:.6f} {exact:.6f}"
+    with pytest.raises(SystemExit):
+        main(["fit.xml", "--eco", "4000"])
+    with pytest.raises(SystemExit):
+        main(["--beads", "6"])
+
+
+def test_harmonic_rejects_bad_periods_and_unstable_kicks():
+    from bench.pimd_gle_harmonic import harmonic
+
+    fit = bath(6, 300)
+    for kwargs in (dict(interval=0), dict(interval=1.5), dict(interval=True), dict(correction=np.nan),
+                   dict(free_ring="full"), dict(splitting="none"), dict(eco=4000)):
+        with pytest.raises(ValueError):
+            harmonic(fit, 3700., .5, **kwargs)
+    with pytest.raises(ValueError, match="no stable stationary covariance"):
+        harmonic(fit, 3700., .5, "bcocb", interval=8, correction=1.)
+    with pytest.raises(ValueError, match="positive"):
+        harmonic(None, 0., .5, beads=4, temperature=300.)
+
+
 def test_md_single_bead_gle_white_noise_limit_and_heat():
     from turbomace.md import Langevin, MD, NVT
     from turbomace.md.gle import GLE
