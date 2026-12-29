@@ -516,21 +516,22 @@ def _targets(features: ReadoutFeatures, energies, forces=None, stresses=None):
     return e - features.energy, t_f, t_s
 
 
-def _solve(comp, phi, t_e, n_energy, energy_weight, groups, lambdas, elements, rcond, held_out=None):
-    """The ridge path from the energy rows ``[comp | phi | t_e]`` (``n_energy`` structures) and the other row groups
-    ``(weight, rows, J, t)``. Any matrices with the same Gram matrix as the data give the same fits: the data's rows
-    themselves (:func:`ridge_path`) or a QR factor of them (:class:`RidgeAccumulator`)."""
+def _composition_factors(comp, rcond):
+    """Use one rank cutoff for projection, minimum-norm recovery and the null space."""
     if not np.isfinite(rcond) or rcond < 0:
         raise ValueError("the relative rank cutoff rcond must be nonnegative and finite")
     # Keep a full right basis for the null space without forming a square matrix of structures.
     u, sv, vt = np.linalg.svd(comp, full_matrices=comp.shape[0] < comp.shape[1])
     rank = int(np.sum(sv > rcond * sv[0]))
-    q = u[:, :rank]
-    null = vt[rank:]
-    # Reuse the composition SVD for the minimum-norm element offsets.
-    # Even on rank-deficient compositions the projection and recovery
-    # then use precisely the same retained directions.
-    recover = vt[:rank].T / sv[:rank]
+    return u[:, :rank], vt[:rank].T / sv[:rank], vt[rank:], sv
+
+
+def _solve(comp, phi, t_e, n_energy, energy_weight, groups, lambdas, elements, rcond, held_out=None):
+    """The ridge path from the energy rows ``[comp | phi | t_e]`` (``n_energy`` structures) and the other row groups
+    ``(weight, rows, J, t)``. Any matrices with the same Gram matrix as the data give the same fits: the data's rows
+    themselves (:func:`ridge_path`) or a QR factor of them (:class:`RidgeAccumulator`)."""
+    q, recover, null, _ = _composition_factors(comp, rcond)
+    rank = q.shape[1]
     project = lambda x: x - q @ (q.T @ x)  # noqa: E731
     blocks = [energy_weight * project(phi) / np.sqrt(n_energy)]
     targets = [energy_weight * project(t_e) / np.sqrt(n_energy)]
@@ -641,6 +642,31 @@ class RidgeAccumulator:
             self._s = _fold(self._s, np.hstack([features.sjac, t_s[:, None]]))
             self.stress_rows += len(t_s)
         return self
+
+    def fit_offsets(self, *, rcond: float = 1e-10) -> RidgeFit:
+        """Calibrate element energies on the accumulated training rows, freezing the readouts.
+
+        Parameters
+        ----------
+        rcond : float
+            Relative rank cutoff for the composition matrix, as in :meth:`path`.
+
+        Returns
+        -------
+        RidgeFit
+            The minimum-norm element offsets (eV) with zero readout change and
+            zero penalty. Rank and conditioning describe the composition matrix.
+            Force and stress rows do not enter this fit. Use :meth:`errors` on
+            a separate accumulator to score it against the original and refitted models.
+        """
+        if self._e is None:
+            raise ValueError("no structures added")
+        q, recover, null, sv = _composition_factors(self._e[:, :len(self.elements)], rcond)
+        offsets = recover @ (q.T @ self._e[:, -1])
+        rank = q.shape[1]
+        condition = float(sv[0] / sv[rank - 1]) if rank else float("inf")
+        return RidgeFit(0., np.zeros(self.n_weights), list(self.elements), offsets, null, condition,
+                        dict(rank=rank, singular_values=sv))
 
     def path(self, lambdas=(1e-8, 1e-6, 1e-4, 1e-2, 1.0), *, energy_weight: float = 1.0, force_weight: float = 1.0,
              stress_weight: float = 1.0, forces: bool = True, stress: bool = True, rcond: float = 1e-10) -> list:

@@ -429,6 +429,62 @@ def _random_features(nweights=6):
                            stress=random(size=(n, 6)), sjac=random(size=(6 * n, nweights)))
 
 
+def test_frozen_readout_offsets_use_training_rows_and_leave_forces_and_stress_unchanged(monkeypatch):
+    a = _random_features()
+    rng = np.random.default_rng(515)
+    e, f, s = [rng.normal(size=x.shape) for x in (a.energy, a.forces, a.stress)]
+    train = RidgeAccumulator().add(a, e, f, s)
+    valid = RidgeAccumulator().add(a, e + .1, -f, -s)
+    expected = np.linalg.lstsq(a.composition([1, 8]), e - a.energy, rcond=1e-10)[0]
+    sizes = []
+    svd = np.linalg.svd
+
+    def record(matrix, **options):
+        sizes.append(matrix.shape)
+        return svd(matrix, **options)
+
+    monkeypatch.setattr(np.linalg, "svd", record)
+    control = train.fit_offsets()
+    assert sizes == [(train.n_weights + 3, 2)]  # compressed energy rows, just the two elements
+    assert control.info["rank"] == 2 and control.norm == 0.
+    np.testing.assert_allclose(control.offsets, expected, rtol=0, atol=1e-14)
+    errors = valid.errors(control)
+    original = valid.errors()
+    assert errors["energy"] == pytest.approx(np.sqrt(np.mean((control.predict(a)[0] - e - .1) ** 2)))
+    assert errors["forces"] == original["forces"]
+    assert errors["stress"] == original["stress"]
+    with pytest.raises(ValueError, match="no structures"):
+        RidgeAccumulator().fit_offsets()
+    for bad in (-1., np.nan):
+        with pytest.raises(ValueError, match="rcond"):
+            train.fit_offsets(rcond=bad)
+
+
+def test_offset_control_uses_minimum_norm_for_one_formula_then_accepts_a_new_element():
+    program = variant_export("residual")
+    material = _molecules()[::4]
+    # One CH4, fewer training structures than elements.
+    a = readout_features(program, material[:1], forces=False)
+    train = RidgeAccumulator().add(a, a.energy + 1.)
+    control = train.fit_offsets()
+    assert control.elements == [1, 6]
+    assert control.info["rank"] == 1 and control.null_directions.shape == (1, 2)
+    np.testing.assert_allclose(control.offsets, np.array([4., 1.]) / 17., atol=1e-14)
+    assert np.isinf(train.fit_offsets(rcond=1.).condition)
+    assert train.fit_offsets(rcond=1.).info["rank"] == 0
+    # New atomic numbers can arrive after an intermediate fit.
+    b = readout_features(program, material, forces=False)
+    comp = b.composition([1, 6, 8])
+    train.add(b, b.energy + comp @ np.array([.2, .2, -.3]))
+    current = train.fit_offsets()
+    assert current.elements == [1, 6, 8] and control.elements == [1, 6]
+    assert current.info["rank"] == 3
+    adjusted = apply_fit(program, current, train)
+    energy, forces = _engine(adjusted, material)
+    np.testing.assert_allclose(energy, b.energy + comp @ np.array([.2, .2, -.3]), atol=1e-12, rtol=0)
+    np.testing.assert_array_equal(forces, _engine(program, material)[1])
+
+
 def test_score_a_path_with_stresses_and_unchanged_model_against_raw_residuals():
     a = _random_features()
     rng = np.random.default_rng(132)
