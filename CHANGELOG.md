@@ -52,6 +52,9 @@
   return thermal expansion and both heat capacities. Static and thermal
   pressure sweeps minimise with the exact PV term.
 
+- [Grouped displacement checks](docs/guide/vibrations.md#check-the-grouping-on-a-new-crystal)
+  bound the change in signed squared mode energies between two phonon
+  or vibration results and flag modes whose intervals include zero.
 - [Projected phonon DOS](docs/guide/vibrations.md#project-the-density-of-states)
   shares each eigensolve across atom groups and opposite wave vectors,
   including on ASE 3.23. Total and projected densities use the regular

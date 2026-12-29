@@ -285,6 +285,41 @@ Use `turbomace bench phonon-displacements MODEL.tmace --structure CELL.extxyz
 provides the reference. Add `--raw` to check the sum rule before corrections.
 For separate process memory peaks run one strategy per process.
 
+To check the sign of a soft mode, compare **all corrected blocks** with a
+reference on the same structure, masses and lattice images. This takes a
+second calculation. You can reuse its result for several choices of grouping.
+
+```python
+reference = Phonons(model, supercell=(1, 1, 1)).run(crystal)
+bound = result.mode_error_bound(reference)
+energies = result.band_structure([[0.5, 0.5, 0.5]])
+lower, upper = bound.intervals(energies)  # signed eV, same shape as energies
+print(bound.squared_energy, bound.uncertain(energies))  # eV² and a mask
+```
+
+For each coordinate pair, add up the absolute block differences over all
+lattice images and divide by the square root of the two masses' product.
+Use the larger of each entry and its transpose to cover either Hermitian
+triangle off the commensurate grid. Every Fourier phase has magnitude one,
+so the largest row sum times ℏ² bounds the change in each **ordered** value
+of `E * abs(E)` at any common wave vector. This compares the same rank,
+even when modes cross. The [Lean proof](https://github.com/osoulas/mace-lean/blob/8738bbe/MaceLean/PhononError.lean)
+states the common min–max hypothesis explicitly.
+
+An interval including zero leaves the sign undecided. The bound can be
+loose, especially for soft modes. It compares the two finite matrices in
+exact arithmetic and excludes roundoff, common model errors, polar
+corrections and averaged minimum images. For `VibrationResult`, use the
+same method with identical active directions and pass `get_energies()` or
+`get_internal_energies()` from either result. The common projection onto
+internal motions cannot increase the operator norm.
+
+In the benchmark JSON, compare `squared_energy_error_mev2` at the sampled
+points with `squared_energy_bound_mev2` for the whole spectrum.
+`uncertain_signs` counts intervals around the measured strategy's
+`sampled_modes` that include zero. Actual sign changes above 0.05 meV
+are reported separately.
+
 For example, in a strained, disordered 96-atom Si–Ge cell the shorter
 supports both used 144 groups and 301 structures, including checks. Exact
 grouping fell back to all 577 structures. On one CPU thread the full and
