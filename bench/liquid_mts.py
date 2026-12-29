@@ -44,6 +44,13 @@ class _BrokenMolecule(ValueError):
     """The projected step moved outside the fitted water topology."""
 
 
+def _arms(x, lengths):
+    triples = x.reshape(-1, 3, 3)
+    arms = triples[:, 1:] - triples[:, :1]
+    arms -= lengths * np.rint(arms / lengths)
+    return arms
+
+
 class _WaterTerms:
     """Symmetric intramolecular stretch and bend energy on intact O,H,H triples.
 
@@ -73,9 +80,7 @@ class _WaterTerms:
             np.add.at(self.maps[i], self.columns[i], 10 * exponent * coeff)
 
     def features(self, x):
-        triples = x.reshape(-1, 3, 3)
-        arms = triples[:, 1:] - triples[:, :1]
-        arms -= self.lengths * np.rint(arms / self.lengths)
+        arms = _arms(x, self.lengths)
         d = np.concatenate((arms, arms[:, 1:] - arms[:, :1]), axis=1)
         lengths = np.linalg.norm(d, axis=2)
         r, s, t = lengths.T
@@ -108,6 +113,26 @@ class _WaterTerms:
         return float(values[0].sum()), self.forces(values[1:], unit).reshape(x.shape)
 
 
+class _WaterSites:
+    """Linear intermolecular sites, with the transpose for Cartesian forces."""
+
+    def __init__(self, offsets):
+        offsets = np.asarray(offsets, dtype=float)
+        if offsets.shape != (2,) or not np.isfinite(offsets).all():
+            raise ValueError("use two finite water site offsets")
+        o, h = offsets
+        self.weights = np.array([[1 - 2*o, o, o], [-h, 1 + h, 0.], [-h, 0., 1 + h]])
+
+    def positions(self, x, lengths):
+        # Both O-H arms start at the same periodic copy of the oxygen.
+        sites = x[::3, None] + self.weights[:, 1:] @ _arms(x, lengths)
+        return sites.reshape(x.shape)
+
+    def forces(self, values):
+        # Also transform every column of the linear fit before training.
+        return (self.weights.T @ values.reshape(len(values) // 3, 3, -1)).reshape(values.shape)
+
+
 class PairPotential:
     """One cubic radial force spline per unordered element pair, integrated to get its energy.
 
@@ -116,12 +141,19 @@ class PairPotential:
     forces. No energy offsets or labels are used.
     """
 
-    def __init__(self, atoms, cutoff, intervals=32, *, water=False):
+    def __init__(self, atoms, cutoff, intervals=32, *, water=False, all_images=False, water_sites=None):
         self.lengths = np.diag(atoms.cell.array)
         if not np.array_equal(atoms.cell.array, np.diag(self.lengths)) or not atoms.pbc.all():
             raise ValueError("need a periodic axis-aligned orthorhombic cell")
-        if not np.isfinite(self.lengths).all() or not 0 < cutoff <= self.lengths.min() / 2:
-            raise ValueError("cutoff must be positive and at most half the shortest side")
+        limit = self.lengths.min() if all_images else self.lengths.min() / 2
+        if not np.isfinite(self.lengths).all() or not 0 < cutoff <= limit:
+            bound = "the shortest side" if all_images else "half the shortest side"
+            raise ValueError(f"cutoff must be positive and at most {bound}")
+        self.shifts = None
+        if cutoff > self.lengths.min() / 2:
+            self.masks = np.arange(8)
+            self.bits = 1 << np.arange(3)
+            self.shifts = ((self.masks[:, None] & self.bits) != 0) * self.lengths
         if len(atoms) < 2 or intervals < 2:
             raise ValueError("need two or more atoms and intervals")
         self.numbers = atoms.numbers.copy()
@@ -134,7 +166,8 @@ class PairPotential:
         pairs, ids = np.unique(keys, axis=0, return_inverse=True)
         ids = ids.ravel()
         self.groups = [(i[ids == k], j[ids == k]) for k in range(len(pairs))]
-        self.water = _WaterTerms(self.numbers, self.lengths) if water else None
+        self.sites = _WaterSites(water_sites) if water_sites is not None else None
+        self.water = _WaterTerms(self.numbers, self.lengths) if water or self.sites is not None else None
         if self.water is not None:
             # The polynomial already handles all three edges of each molecule.
             self.groups = [(a[a // 3 != b // 3], b[a // 3 != b // 3]) for a, b in self.groups]
@@ -143,23 +176,35 @@ class PairPotential:
         self.first, self.second = (np.concatenate(indices) for indices in zip(*self.groups))
         self.kind = np.repeat(np.arange(len(self.groups)), [len(a) for a, _ in self.groups])
 
+    def _distances(self, d):
+        """Return pair indices, translated vectors and lengths, once per image in range."""
+        d -= np.rint(d / self.lengths) * self.lengths
+        if self.shifts is not None:
+            # At most one other image per axis is strictly closer than a
+            # box side. From the nearest copy it lies across the origin.
+            eligible = (self.lengths - np.abs(d) < self.cutoff) @ self.bits
+            pair, mask = np.nonzero((eligible[:, None] & self.masks) == self.masks)
+            d = d[pair]
+            d -= np.copysign(self.shifts[mask], d)
+        r = np.linalg.norm(d, axis=1)
+        if not np.all((r >= 1.e-10) & np.isfinite(r)):
+            raise ValueError("coincident atoms or nonfinite distance")
+        keep = r < self.cutoff
+        return (pair[keep] if self.shifts is not None else keep), d[keep], r[keep]
+
     def _pairs(self, x):
         x = np.asarray(x, dtype=float)
         if x.shape != (len(self.numbers), 3):
             raise ValueError("expected one position per atom")
         for i, j in self.groups:
-            d = x[i] - x[j]
-            d -= np.rint(d / self.lengths) * self.lengths
-            r = np.linalg.norm(d, axis=1)
-            if np.any(r < 1.e-10) or not np.isfinite(r).all():
-                raise ValueError("coincident atoms or nonfinite distance")
-            keep = r < self.cutoff
-            yield i[keep], j[keep], r[keep], d[keep] / r[keep, None]
+            keep, d, r = self._distances(x[i] - x[j])
+            yield i[keep], j[keep], r, d / r[:, None]
 
     def _design(self, positions):
         n = self.intervals
         matrix = np.zeros((*positions.shape, n * len(self.groups)))
-        for k, (i, j, r, unit) in enumerate(self._pairs(positions)):
+        x = self.sites.positions(positions, self.lengths) if self.sites is not None else positions
+        for k, (i, j, r, unit) in enumerate(self._pairs(x)):
             if not len(i):
                 continue
             weights = BSpline.design_matrix(r, self.knots, 3).toarray()[:, :n]
@@ -167,6 +212,8 @@ class PairPotential:
             values = unit[:, :, None] * weights[:, None, :]
             np.add.at(part, i, values)
             np.add.at(part, j, -values)
+        if self.sites is not None:
+            matrix = self.sites.forces(matrix)
         matrix = matrix.reshape(-1, matrix.shape[-1])
         if self.water is not None:
             matrix = np.concatenate((matrix, self.water.design(positions)), axis=1)
@@ -221,22 +268,19 @@ class PairPotential:
         positions = np.asarray(positions, dtype=float)
         if positions.shape != (len(self.numbers), 3):
             raise ValueError("expected one position per atom")
-        d = positions[self.first] - positions[self.second]
-        d -= np.rint(d / self.lengths) * self.lengths
-        distance = np.linalg.norm(d, axis=1)
-        if not np.all((distance >= 1.e-10) & np.isfinite(distance)):
-            raise ValueError("coincident atoms or nonfinite distance")
-        keep = distance < self.cutoff
-        r = distance[keep]
+        sites = self.sites.positions(positions, self.lengths) if self.sites is not None else positions
+        keep, d, r = self._distances(sites[self.first] - sites[self.second])
         interval = np.searchsorted(self.left, r, side="right") - 1
         x = r - self.left[interval]
         shift, a, b, c, e = self.splines[self.kind[keep], interval].T
         f = a + x * (b + x * (c + x * e))
         energy = np.sum(shift - x * (a + x * (b / 2 + x * (c / 3 + x * (e / 4)))))
-        value = (f / r)[:, None] * d[keep]
+        value = (f / r)[:, None] * d
         forces = np.zeros_like(positions)
         np.add.at(forces, self.first[keep], value)
         np.add.at(forces, self.second[keep], -value)
+        if self.sites is not None:
+            forces = self.sites.forces(forces)
         if self.water is not None:
             intra, correction = self.water.evaluate(positions)
             energy += intra
@@ -431,9 +475,24 @@ def _study_json(args):
 
     plan = dict(model_sha256=_file_hash(args.model), train_sha256=[_file_hash(p) for p in args.train],
                 test_sha256=[_file_hash(p) for p in args.test], cutoff=args.cutoff, intervals=args.intervals,
-                water=args.water, change_weight=args.change_weight, inner_fs=args.inner_fs, duration_fs=args.nve_fs,
+                water=args.water, water_sites=args.water_sites, all_images=args.all_images,
+                change_weight=args.change_weight,
+                inner_fs=args.inner_fs, duration_fs=args.nve_fs,
                 hydrogen_mass=args.hydrogen_mass, full_ratios=args.full_ratios, ratios=args.ratios)
     return json.dumps(plan, sort_keys=True, allow_nan=False)
+
+
+def _fit_options(parser):
+    parser.add_argument("--cutoff", required=True, type=float, help="fitted pair cutoff in Angstrom")
+    parser.add_argument("--intervals", type=int, default=32)
+    parser.add_argument("--change-weight", type=float, default=4.)
+    parser.add_argument("--all-images", action="store_true",
+                        help="include all pair images for cutoffs up to the shortest box side instead of half")
+    parser.add_argument("--water", action="store_true",
+                        help="replace intramolecular splines by a symmetric quartic on intact O,H,H triples")
+    parser.add_argument("--water-sites", type=float, nargs=2, metavar=("A", "B"),
+                        help="shift O by A times the sum of its O-H vectors and each H by B times its own "
+                             "(implies --water)")
 
 
 def _fit_checked(args, parser, *, device="cpu"):
@@ -446,7 +505,10 @@ def _fit_checked(args, parser, *, device="cpu"):
     seen = {identity(series) for series in training}
     if len(seen) != len(training):
         parser.error("duplicate training trajectory")
-    inner = PairPotential(training[0].atoms, args.cutoff, args.intervals, water=args.water)
+    if args.water_sites is not None:
+        args.water = True
+    inner = PairPotential(training[0].atoms, args.cutoff, args.intervals, water=args.water,
+                          all_images=args.all_images, water_sites=args.water_sites)
     start = perf_counter()
     inner.fit(training, change_weight=args.change_weight)
     fit_s = perf_counter() - start
@@ -473,13 +535,9 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--train", required=True, type=Path, nargs="+")
     parser.add_argument("--test", required=True, type=Path, nargs="+")
-    parser.add_argument("--cutoff", required=True, type=float, help="Angstrom, at most half a box side")
+    _fit_options(parser)
     parser.add_argument("--model", help="fp64 outer model for timing and label checks")
     parser.add_argument("--output", required=True, type=Path, help="directory for per-component .npz files")
-    parser.add_argument("--change-weight", type=float, default=4.)
-    parser.add_argument("--intervals", type=int, default=32)
-    parser.add_argument("--water", action="store_true",
-                        help="replace intramolecular splines by a symmetric quartic on intact O,H,H triples")
     parser.add_argument("--ratios", nargs="+", type=int, default=[2, 3, 4, 6, 8])
     parser.add_argument("--calls", type=int, default=64)
     parser.add_argument("--nve-fs", type=float, help="also run NVE from the final held-out state for this time")
@@ -509,10 +567,12 @@ def main(argv=None):
                     parser.error("NVE duration must be divisible by every outer step")
                 if any((args.output / f"{mode}-{i}-{q}.npz").resolve() in inputs for i in range(len(args.test))):
                     parser.error("NVE output path would overwrite an input")
-        args.study_json = _study_json(args)
     elif args.hydrogen_mass is not None or args.inner_fs is not None:
         parser.error("--hydrogen-mass and --inner-fs require --nve-fs")
     inner, fit_s, held_out, model = _fit_checked(args, parser)
+    if args.nve_fs is not None:
+        # Record the effective fit, including the quartic implied by --water-sites.
+        args.study_json = _study_json(args)
     args.output.mkdir(exist_ok=True, parents=True)
     for k, (path, holdout) in enumerate(zip(args.test, held_out, strict=True)):
         report, arrays = diagnostic(inner, holdout, args.ratios)
@@ -527,7 +587,7 @@ def main(argv=None):
         np.savez(args.output / f"residual-{k}.npz", **arrays)
         print(json.dumps(dict(test=str(path), fit_s=fit_s, train=list(map(str, args.train)),
                               intervals=args.intervals, cutoff=args.cutoff, change_weight=args.change_weight,
-                              water=args.water,
+                              water=args.water, water_sites=args.water_sites, all_images=args.all_images,
                               **report), allow_nan=False), flush=True)
 
 

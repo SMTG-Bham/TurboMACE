@@ -102,6 +102,47 @@ def test_minimum_image_and_topology_guards(dimer):
         PairPotential(tilted, 3.)
 
 
+def test_pair_images_through_the_shortest_side():
+    """All eight corner images can contribute. Check against a full 3 by 3 by 3 shell."""
+    side = np.array([4., 4.4, 4.7])
+    atoms = Atoms("H2", cell=side, pbc=True)
+    offsets = (np.indices((3, 3, 3)).reshape(3, -1).T - 1) * side
+
+    def reference(x):
+        d = x[0] - x[1] + offsets
+        r = np.linalg.norm(d, axis=1)
+        w = np.maximum(4. - r, 0.)
+        f = (w**3 / r) @ d
+        return (w**4).sum() / 4., np.array([f, -f])
+
+    x = np.random.default_rng(1282).random((256, 2, 3)) * side
+    batch = Trajectory(atoms, .5, x, np.array([reference(y)[1] for y in x]))
+    fit = PairPotential(atoms, 4., intervals=6, all_images=True).fit([batch], ridge=1.e-12)
+    cases = np.zeros((4, 2, 3))
+    cases[:, 1] = [side / 2, [.8, 2.2, 1.1], [1.1, 0., 0.], [3.8, .2, .5]]
+    assert len(next(fit._pairs(cases[0]))[0]) == 8
+    for y in [*cases, *x[::13]]:
+        energy, forces = reference(y)
+        for shift in (0, side * [4, -3, 2]):
+            trial = y.copy()
+            trial[1] += shift
+            actual, result = fit(trial)
+            np.testing.assert_allclose(actual, energy, rtol=0., atol=2.e-8)
+            np.testing.assert_allclose(result, forces, rtol=0., atol=2.e-8)
+    with pytest.raises(ValueError, match="shortest"):
+        PairPotential(atoms, 4.01, all_images=True)
+    with pytest.raises(ValueError, match="coincident"):
+        fit(np.zeros((2, 3)))
+
+
+def test_extra_images_leave_a_short_cutoff_unchanged(dimer):
+    usual = PairPotential(dimer.atoms, 3.).fit([dimer])
+    extra = PairPotential(dimer.atoms, 3., all_images=True).fit([dimer])
+    for y in dimer.positions[::5]:
+        np.testing.assert_array_equal(usual(y)[1], extra(y)[1])
+        assert usual(y)[0] == extra(y)[0]
+
+
 def water_pair():
     at = Atoms("OHHOHH", positions=[[7.90, 0., 0.], [.66, .59, 0.], [7.14, .59, 0.],
                                     [2.78, 0., .1], [3.53, .58, .1], [2., .55, .1]],
@@ -111,9 +152,11 @@ def water_pair():
     return Trajectory(at, 0.5, x, rng.normal(size=x.shape))
 
 
-def test_water_terms_are_conservative_and_exchange_symmetric_at_periodic_seams():
+@pytest.mark.parametrize("cutoff,sites", [(3.2, None), (3.2, (.12, .15)), (5.9, (.12, .15))])
+def test_water_terms_are_conservative_and_exchange_symmetric_at_periodic_seams(cutoff, sites):
     series = water_pair()
-    fit = PairPotential(series.atoms, 3.2, intervals=12, water=True).fit([series])
+    fit = PairPotential(series.atoms, cutoff, intervals=12, water=True, all_images=cutoff > 4.,
+                        water_sites=sites).fit([series])
     x = series.positions[12].copy()
     energy, force = fit(x)
     np.testing.assert_allclose(force.sum(axis=0), 0., atol=1e-12)
@@ -154,17 +197,84 @@ def test_water_fit_recovers_coupled_bonds_and_excludes_all_intramolecular_spline
         PairPotential(small, 1., water=True)
 
 
-def test_water_option_uses_intact_molecules_in_the_measurement(tmp_path, capsys):
+def test_virtual_water_sites_fit_in_atomic_coordinates():
+    series = water_pair()
+    sites = (.12, .15)
+    fit = PairPotential(series.atoms, 5., 8, water_sites=sites, all_images=True)
+    assert fit.water is not None
+    with pytest.raises(ValueError, match="O,H,H"):
+        PairPotential(series.atoms[::-1], 3., water_sites=sites)
+    for bad in [(0.,), (0., np.inf), (np.nan, 0.), (0., 0., 0.)]:
+        with pytest.raises(ValueError, match="site"):
+            PairPotential(series.atoms, 3., water_sites=bad)
+
+    # Construct data using an independently transformed force design.
+    physical = PairPotential(series.atoms, 5., 8, water=True, all_images=True)
+    coeff = np.random.default_rng(1282).normal(size=len(fit.groups) * 8)
+    targets = []
+    for x in series.positions:
+        u = x.reshape(2, 3, 3).copy()
+        u[0, 1, 0] += 8.
+        mapped = u.copy()
+        arms = u[:, 1:] - u[:, :1]
+        mapped[:, 0] += sites[0] * arms.sum(axis=1)
+        mapped[:, 1:] += sites[1] * arms
+        mat = physical._design(mapped.reshape(x.shape))[:, :len(coeff)]
+        f = (mat @ coeff).reshape(2, 3, 3)
+        contribution = sites[0] * f[:, :1] + sites[1] * f[:, 1:]
+        f[:, 0] -= contribution.sum(axis=1)
+        f[:, 1:] += contribution
+        targets.append(f.reshape(x.shape))
+    fit.fit([Trajectory(series.atoms, .5, series.positions, np.array(targets))], ridge=1.e-12)
+    for x, target in zip(series.positions[::5], targets[::5]):
+        np.testing.assert_allclose(fit(x)[1], target, atol=1.e-6, rtol=0.)
+
+
+@pytest.mark.parametrize("options,sites", [(["--water"], None), (["--water-sites", ".12", ".15"], [.12, .15])])
+def test_water_option_uses_intact_molecules_in_the_measurement(tmp_path, capsys, options, sites):
     series = water_pair()
     paths = [tmp_path / f"part-{i}.npz" for i in [0, 1]]
     for path, frame in zip(paths, [slice(0, 48), slice(48, 64)]):
         np.savez(path, positions=series.positions[frame], forces=series.forces[frame],
                  dt_fs=.5, cell=series.atoms.cell.array, numbers=series.atoms.numbers)
-    main(["--train", str(paths[0]), "--test", str(paths[1]), "--water", "--cutoff", "3",
+    main(["--train", str(paths[0]), "--test", str(paths[1]), *options, "--cutoff", "3",
           "--intervals", "8", "--output", str(tmp_path / "out")])
     result = json.loads(capsys.readouterr().out)
     assert result["water"] and result["frames"] == 16
+    assert result["water_sites"] == sites
     assert np.isfinite(result["residual_rms"])
+
+
+def test_virtual_water_options_are_recorded_in_both_studies(tmp_path, monkeypatch, capsys):
+    from types import SimpleNamespace
+
+    import turbomace
+    from bench.liquid_windows import main as windows
+
+    def compute(atoms, **kwargs):
+        size = sum(map(len, atoms)) if isinstance(atoms, list) else len(atoms)
+        return {"energy": 0., "forces": np.zeros((size, 3))}
+
+    monkeypatch.setattr(turbomace, "load", lambda *a, **k: SimpleNamespace(compute=compute))
+    model = tmp_path / "model.tmace"
+    model.write_bytes(b"free water")
+    series = water_pair()
+    paths = [tmp_path / f"part-{i}.npz" for i in [0, 1]]
+    for path, x in zip(paths, np.split(series.positions, 2)):
+        np.savez(path, positions=x, forces=np.zeros_like(x), dt_fs=.5,
+                 cell=series.atoms.cell.array, numbers=series.atoms.numbers, velocities=np.zeros_like(x[0]))
+    args = ["--model", str(model), "--train", str(paths[0]), "--test", str(paths[1]), "--cutoff", "5",
+            "--all-images", "--water-sites", ".12", ".15", "--intervals", "8", "--calls", "2"]
+    main([*args, "--nve-fs", "1", "--inner-fs", ".25", "--full-ratios", "1", "--ratios", "2",
+          "--output", str(tmp_path)])
+    report = json.loads(capsys.readouterr().out)
+    with np.load(tmp_path / "split-0-2.npz") as data:
+        plan = json.loads(str(data["study_json"]))
+    path = tmp_path / "windows.json"
+    windows([*args, "--dt-fs", ".25", "--warmup", "2", "--steps", "4", "--widths", "2", "--output", str(path)])
+    for record in (plan, report, json.loads(path.read_text())["settings"]):
+        assert record["water"] is True and record["all_images"] is True
+        assert record["water_sites"] == [.12, .15]
 
 
 def test_direct_spline_polynomials_match_force_design_and_integrated_energy(dimer):
@@ -285,7 +395,7 @@ def test_nve_records_fit_sources_and_expected_trials(dimer, tmp_path, monkeypatc
         main([*args, "3"])
     with pytest.raises(SystemExit):
         main([*args, "2", "--model", str(tmp_path / "full-0-1.npz")])
-    main([*args, "2", "4"])
+    main([*args, "2", "4", "--all-images"])
     report = json.loads(capsys.readouterr().out)
     with np.load(tmp_path / "split-0-4.npz") as data:
         plan = str(data["study_json"])
@@ -293,6 +403,7 @@ def test_nve_records_fit_sources_and_expected_trials(dimer, tmp_path, monkeypatc
         assert json.loads(plan)["model_sha256"] == hashlib.sha256(model.read_bytes()).hexdigest()
         assert json.loads(plan)["full_ratios"] == [1, 2]
         assert json.loads(plan)["ratios"] == [2, 4]
+        assert json.loads(plan)["all_images"] is report["all_images"] is True
         assert data["start"] == 0 and data["mode"] == "split" and data["ratio"] == 4
         assert len(data["positions"]) == 33 and len(data["velocities"]) == 9
 
