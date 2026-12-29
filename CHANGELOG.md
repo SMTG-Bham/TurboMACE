@@ -115,6 +115,10 @@
   of state, measure elastic tensors and scan surface energies, adsorption
   sites and stacking faults in bounded batches.
 
+- `FourierD3.compute` with the default `backend="torch"` no longer corrupts
+  memory on the CPU for some mesh sizes, such as 13 × 13 × 201. Models use
+  the native backend and were not affected.
+
 - `TurboMACECalculator(model, energy_only=True)` skips derivatives in ASE
   energy scans. Forces and stress remain available on request.
 
