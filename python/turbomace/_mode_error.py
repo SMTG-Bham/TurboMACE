@@ -70,8 +70,33 @@ def _same_atoms(a, b):
     return masses
 
 
-def _bound(a, b, masses):
+def _row_limit(envelope, iterations):
+    """Bound the form by max_i (B w)_i / w_i for a positive vector w."""
+    rows = envelope.sum(axis=1)
+    limit = rows.max()
+    if not iterations or not 0 < limit < np.inf:
+        return limit
+    weights = np.ones_like(rows)
+    for _ in range(iterations):
+        # A half step avoids oscillating between the two sides of a
+        # bipartite graph and keeps isolated coordinates strictly positive.
+        updated = .5 * (weights + rows / limit)
+        if updated.min() <= 0 or np.array_equal(updated, weights):
+            break
+        weights = updated
+        rows = np.einsum("ij,j->i", envelope, weights)
+        candidate = np.max(rows / weights)
+        # A tie can improve later as the new weights reach other rows.
+        # Never enlarge the bound due to roundoff.
+        if not 0 < candidate <= limit:
+            break
+        limit = candidate
+    return limit
+
+
+def _bound(a, b, masses, *, iterations=8):
     """Sum absolute differences before the Fourier phases, then enclose either Hermitian triangle."""
+    iterations = number("iterations", iterations, positive=False, integer=True, minimum=0)
     n = len(masses)
     if (not n or a.ndim != 3 or not len(a) or a.shape[1:] != (n, n) or a.shape != b.shape
             or not np.isrealobj(a) or not np.isrealobj(b)):
@@ -86,13 +111,13 @@ def _bound(a, b, masses):
         envelope = np.maximum(envelope, envelope.T)
         envelope *= inv[:, None]
         envelope *= inv[None, :]
-        limit = envelope.sum(axis=1).max() * units.hbar**2
+        limit = _row_limit(envelope, iterations) * units.hbar**2
     if not np.isfinite(limit):
         raise ValueError("expected finite mass-weighted force-constant differences")
     return ModeErrorBound(float(limit))
 
 
-def phonon_bound(result, reference):
+def phonon_bound(result, reference, *, iterations):
     left, right = result._require_analysis(), reference._require_analysis()
     masses = _same_atoms(result.atoms, reference.atoms)
 
@@ -107,10 +132,11 @@ def phonon_bound(result, reference):
 
     if not np.array_equal(lattice(left), lattice(right)):
         raise ValueError("mode comparison needs matching lattice images")
-    return _bound(result._force_constant_blocks(), reference._force_constant_blocks(), np.repeat(masses, 3))
+    return _bound(result._force_constant_blocks(), reference._force_constant_blocks(),
+                  np.repeat(masses, 3), iterations=iterations)
 
 
-def vibration_bound(result, reference):
+def vibration_bound(result, reference, *, iterations):
     from ._constrained_vibrations import ConstrainedVibrationsData
 
     left, right = result._require_data(), reference._require_data()
@@ -128,4 +154,4 @@ def vibration_bound(result, reference):
     j, v = coordinates(right)
     if not np.array_equal(i, j) or not np.array_equal(u, v):
         raise ValueError("mode comparison needs identical ordered displacement directions")
-    return _bound(left.get_hessian_2d()[None], right.get_hessian_2d()[None], masses[i])
+    return _bound(left.get_hessian_2d()[None], right.get_hessian_2d()[None], masses[i], iterations=iterations)
