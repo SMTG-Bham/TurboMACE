@@ -1086,7 +1086,9 @@ def test_managed_fire_projects_once_per_state(model, steps, climb, skin):
 
 
 def test_managed_fire_cleanup_and_validation(model, monkeypatch):
-    band = TurboNEB(_images(5), model)
+    # Keep identical batch shapes for the exact comparison below. The interrupted band
+    # has cached endpoints, while the independent band must evaluate every image.
+    band = TurboNEB(_images(5), model, batch_size=1)
     for kw in (dict(fmax=np.nan), dict(steps=True), dict(steps=-1), dict(dt=0.), dict(maxstep=-1.)):
         with pytest.raises(ValueError):
             band.run_fire(**kw)
@@ -1102,7 +1104,8 @@ def test_managed_fire_cleanup_and_validation(model, monkeypatch):
         with pytest.raises(RuntimeError, match="interrupted"):
             band.run_fire(steps=1, fmax=1.e-9)
     band.images[1].positions[2, 0] += .03
-    fresh = TurboNEB([a.copy() for a in band.images], model)
+    assert not band._running_fire and band._fire_forces is None
+    fresh = TurboNEB([a.copy() for a in band.images], model, batch_size=1)
     np.testing.assert_array_equal(band.get_forces(), fresh.get_forces())
     assert band.run_fire(steps=1, fmax=1.e-9).steps == 1
 
