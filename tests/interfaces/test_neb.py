@@ -1044,6 +1044,98 @@ def test_band_backend(device, precision):
         np.testing.assert_array_equal(band.get_positions(), reference.get_positions())
 
 
+@pytest.mark.parametrize("steps,climb,skin", [(0, False, 0.), (4, True, 0.), (3, False, .3)])
+def test_managed_fire_projects_once_per_state(model, steps, climb, skin):
+    from ase.optimize import FIRE
+
+    def run(managed):
+        band = TurboNEB(_images(5), model, k=[.1, .2, .15, .12], climb=climb, batch_size=3, skin=skin)
+        states = []
+        evaluate = band._physical
+
+        def capture():
+            states.append(band.get_positions().copy())
+            return evaluate()
+
+        band._physical = capture
+        if managed:
+            result = band.run_fire(steps=steps, fmax=1.e-10, dt=.07, maxstep=.04)
+            info = result.converged, result.steps, result.fmax
+        else:
+            with FIRE(band, logfile=None, dt=.07, maxstep=.04) as opt:
+                done = opt.run(steps=steps, fmax=1.e-10)
+                info = done, opt.nsteps, np.linalg.norm(band.get_forces(), axis=1).max()
+        group = band.images[0].calc._images
+        return band, states, info, (group.calls, group.evaluations)
+
+    control, reads, expected, calls = run(False)
+    fast, states, actual, used = run(True)
+    assert actual == expected and used == calls
+    assert actual[1] == steps and len(states) == steps + 1
+    distinct = [r for i, r in enumerate(reads) if i == 0 or not np.array_equal(r, reads[i - 1])]
+    np.testing.assert_array_equal(states, distinct)
+    np.testing.assert_array_equal(fast.energies, control.energies)
+    np.testing.assert_array_equal(fast.get_forces(), control.get_forces())
+    assert len(states) == steps + 2  # an ordinary call always checks external changes
+    fast.k[0] *= 2.
+    control.k[0] *= 2.
+    fast.images[2].positions[2, 0] += .04
+    control.images[2].positions[2, 0] += .04
+    np.testing.assert_array_equal(fast.get_forces(), control.get_forces())
+    assert fast.run_fire(fmax=1.e6).converged
+
+
+def test_managed_fire_cleanup_and_validation(model, monkeypatch):
+    band = TurboNEB(_images(5), model)
+    for kw in (dict(fmax=np.nan), dict(steps=True), dict(steps=-1), dict(dt=0.), dict(maxstep=-1.)):
+        with pytest.raises(ValueError):
+            band.run_fire(**kw)
+
+    update = band.set_positions
+
+    def interrupt(positions, *args, **kwargs):
+        update(positions, *args, **kwargs)
+        raise RuntimeError("interrupted during FIRE")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(band, "set_positions", interrupt)
+        with pytest.raises(RuntimeError, match="interrupted"):
+            band.run_fire(steps=1, fmax=1.e-9)
+    band.images[1].positions[2, 0] += .03
+    fresh = TurboNEB([a.copy() for a in band.images], model)
+    np.testing.assert_array_equal(band.get_forces(), fresh.get_forces())
+    assert band.run_fire(steps=1, fmax=1.e-9).steps == 1
+
+
+def test_managed_fire_preserves_constraint_callbacks(model):
+    from ase.optimize import FIRE
+
+    class CountingFix(FixAtoms):
+        calls = 0
+
+        def adjust_forces(self, atoms, forces):
+            self.calls += 1
+            super().adjust_forces(atoms, forces)
+
+    def run(managed):
+        images = _images(5)
+        fix = CountingFix(indices=[0, 3])
+        images[1].set_constraint(fix)
+        band = TurboNEB(images, model)
+        if managed:
+            band.run_fire(steps=2, fmax=1.e-9)
+        else:
+            with FIRE(band, logfile=None) as opt:
+                opt.run(steps=2, fmax=1.e-9)
+                band.get_forces()
+        return fix.calls, band.get_positions()
+
+    expected, ref = run(False)
+    actual, got = run(True)
+    assert actual == expected and expected > 0
+    np.testing.assert_array_equal(got, ref)
+
+
 def _adaptive_pair():
     first, last = _images(2)
     last.info = copy.deepcopy(first.info)
