@@ -383,6 +383,11 @@ def test_phonon_displacements_reports_every_strategy_against_the_first(tmp_path,
     for row in (every, distinct):
         assert len(row["energies_mev"]) == 20 and all(len(bands) == 6 for bands in row["energies_mev"])
         gamma = row["gamma"]
+        assert len(row["reference_instability_range"]) == 20
+        for pair, bands in zip(row["reference_instability_range"], every["energies_mev"], strict=True):
+            assert pair[0] <= sum(e < -.05 for e in bands) <= pair[1]
+        lo, hi = gamma["reference_instability_range"]
+        assert lo <= every["gamma"]["unstable_modes"] <= hi
         assert len(gamma["energies_mev"]) == gamma["sampled_modes"] == 6
         assert gamma["bound_excess_mev2"] < 1.e-9 and row["bound_excess_mev2"] < 1.e-9
         assert len(gamma["uncertain_indices"]) == gamma["uncertain_signs"]
@@ -569,6 +574,8 @@ def test_displacement_molecular_timing_with_both_stencils(tmp_path, variant_case
         full, reduced = data["rows"]
         for row in (full, reduced):
             assert row["supercell"] is None and len(row["internal_energies_mev"]) == 9
+            lo, hi = row["reference_instability_range"]
+            assert lo <= full["unstable_modes"] <= hi
             assert "gamma" not in row and "scaled_qpoints" not in row
             assert len(row["submissions"]) == 2
             assert all(sum(s["batch_sizes"]) == row["evaluations"] for s in row["submissions"])

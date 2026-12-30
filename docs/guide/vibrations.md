@@ -285,7 +285,8 @@ Use `turbomace bench phonon-displacements MODEL.tmace --structure CELL.extxyz
 --supercells 1 --strategies all coloring hops3 hops2`. The first strategy
 provides the reference. Check for the group count in each grouping row.
 `ungrouped` means the planner used ordinary displacements for that run.
-With `--supercells 1`, every wave vector gives the same folded Γ spectrum.
+With `--supercells 1`, every wave vector gives the same folded Γ spectrum
+up to roundoff.
 The JSON flags this with `single_cell`. Use e.g. `--supercell-shape 2 1 1`
 to include inter-cell blocks along the first lattice vector. Increase the
 repetitions along each direction to check convergence.
@@ -384,6 +385,9 @@ capacity. Γ and molecular `internal_energies_mev` have just the mode index.
 The instability lists track crossings of −0.05 meV, including movement
 into or out of the near-zero band. The `stabilized` and `destabilized`
 counts require both magnitudes to exceed 0.05 meV and opposite signs.
+Check the full calculation against `reference_instability_range`, a pair
+of lower and upper counts per wave vector or a single pair for Γ or a
+molecule. The range uses the same threshold.
 
 For example, in a strained, disordered 96-atom Si–Ge cell the shorter
 supports both used 144 groups and 301 structures, including checks. Exact

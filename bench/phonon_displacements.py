@@ -32,6 +32,7 @@ import time
 
 import numpy as np
 
+THRESHOLD = 5.e-5  # eV, exclude nearly zero translations
 STRATEGIES = {"all": {}, "symmetry": dict(symmetry=True), "coloring": dict(coloring=True),
               "both": dict(symmetry=True, coloring=True), "hops3": dict(coloring=True, coloring_hops=3),
               "hops2": dict(coloring=True, coloring_hops=2)}
@@ -58,7 +59,7 @@ def heat_capacity(energies, temperature=300.):
     """Harmonic heat capacity per mode in k_B, over the real modes above 0.05 meV (``energies`` in eV)."""
     from ase.units import kB
 
-    x = energies[energies > 5e-5] / (kB * temperature)
+    x = energies[energies > THRESHOLD] / (kB * temperature)
     # The large-x tail vanishes even where sinh would overflow.
     return float(np.sum((x * np.exp(-x / 2) / -np.expm1(-x))**2)) / energies.size
 
@@ -71,7 +72,7 @@ def acoustic_error(blocks):
 
 def mode_errors(energies, exact):
     """Check stability separately from heat capacity, which omits imaginary modes."""
-    threshold = 5e-5  # eV, exclude nearly zero translations
+    threshold = THRESHOLD
     lost = (exact < -threshold) & (energies > threshold)
     gained = (exact > threshold) & (energies < -threshold)
     cv = {}
@@ -93,8 +94,10 @@ def _spectrum(energies, exact, bound, plain):
     square = energies * np.abs(energies)
     error = float(np.abs(square - exact * np.abs(exact)).max())
     uncertain = bound.uncertain(energies)
+    counts = bound.instability_counts(energies, THRESHOLD)
     return dict(squared_energy_error_mev2=1.e6 * error,
                 bound_excess_mev2=1.e6 * max(0., error - bound.squared_energy),
+                reference_instability_range=np.stack(counts, axis=-1).tolist(),
                 row_sum_uncertain_signs=int(plain.uncertain(energies).sum()),
                 uncertain_signs=int(uncertain.sum()), uncertain_indices=np.argwhere(uncertain).tolist(),
                 sampled_modes=int(energies.size), **mode_errors(energies, exact))
@@ -365,7 +368,7 @@ def main(argv=None):
             atoms.rattle(args.rattle, seed=1)
         for n in args.supercells:
             if n is not None and _shape(n) == (1, 1, 1):
-                print("One cell has no inter-cell blocks. All sampled wave vectors reproduce Gamma.")
+                print("One cell has no inter-cell blocks. All sampled wave vectors reproduce Gamma up to roundoff.")
             for row in compare(model, name, atoms, n, args.strategies, args):
                 rows.append(row)
                 cv = row["heat_capacity_error"]
@@ -396,7 +399,7 @@ def main(argv=None):
                       delta=args.delta, repeats=args.repeats, qpoints=args.qpoints, max_batch=args.max_batch,
                       raw=args.raw, acoustic=None if args.molecule else not (args.raw or args.no_acoustic),
                       audit_columns=args.audit_columns, rattle=args.rattle, symprec=args.symprec,
-                      reference=args.strategies[0],
+                      reference=args.strategies[0], instability_threshold_mev=1.e3 * THRESHOLD,
                       rows=rows, peak_rss_mib=peak_mib)
         target.write_text(json.dumps(report, indent=1, allow_nan=False) + "\n")
 
