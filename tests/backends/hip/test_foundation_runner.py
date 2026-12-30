@@ -2,6 +2,7 @@
 import importlib.util
 import json
 from pathlib import Path
+import re
 import sys
 from types import SimpleNamespace
 
@@ -148,6 +149,16 @@ def test_profiles_are_reproducible_and_reject_unsupported_elements(profile, elem
     assert len(first[-1][1]) == 1 and not first[-1][1].pbc.any()
     with pytest.raises(ValueError, match="unsupported elements"):
         runner.structures(profile, [8])
+
+
+def test_qualified_tables_match_the_capability_matrix():
+    from turbomace import _capabilities
+
+    cells = _capabilities.feature("radial_spline")["cells"]
+    for backend, methods in runner.TABLES.items():
+        note = cells[backend.lower()]["note"]
+        advertised = set(re.findall(r"`([^`]+)`", note))
+        assert advertised == set(methods)
 
 
 def _radial_model(engine, *slots):

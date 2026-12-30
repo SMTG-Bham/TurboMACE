@@ -65,7 +65,10 @@ FEATURES = (
         hip=_c("no", "`ValueError`", _src(_M, "runs on CUDA only")),
         metal=_c("no", "`ValueError`", _src(_M, "runs on CUDA only")))),
     dict(id="radial_spline", group="model", label="Splined radial functions", cells=dict(
-        cpu=_c("yes"), cuda=_c("yes"), hip=_c("yes"), metal=_c("yes"))),
+        cpu=_c("yes", "`bspline` by default, also `cubic` and `xtable` for eligible distance transforms"),
+        cuda=_c("yes", "`cubic` by default, then `bspline` and `quintic` if over budget"),
+        hip=_c("yes", "host-built `cubic` tables only"),
+        metal=_c("yes", "`cubic` or `quintic`"))),
     dict(id="radial_exact", group="model", label="Exact radial MLP", cells=dict(
         cpu=_c("yes"), cuda=_c("yes"), hip=_c("yes"),
         metal=_c("yes", "also the fallback, with a warning, when the spline tables exceed `spline_mem_budget`"))),
