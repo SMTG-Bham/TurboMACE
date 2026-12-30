@@ -257,8 +257,15 @@ class Exp(Preconditioner):
         c = torch.exp(-self.A * (d / rnn[esys] - 1.0))
         n = ctx.positions.shape[0]
         seg = Segments(rcv, n)  # edge sums into receivers, deterministic on CUDA
-        deg = seg.sum(c)
         cg = self._uses_cg(dev) and not self._small(ctx)
+        if cg and seg.perm is not None:
+            # Keep the plan's stable receiver order for the lifetime of the graph. Otherwise each
+            # iteration gathers the same three-component edge array a second time before summing it.
+            snd = snd.index_select(0, seg.perm)
+            rcv = rcv.index_select(0, seg.perm)
+            c = c.index_select(0, seg.perm)
+            seg = Segments(rcv, n, sorted=True, offsets=seg.offsets)
+        deg = seg.sum(c)
         # Both plans and the Jacobi diagonal belong to this metric, including after a refill.
         st["_graph"] = {"snd": snd, "rcv": rcv, "off": -c, "deg": deg, "fac": None, "n": n, "seg": seg,
                         "atoms": Segments(ctx.system, S, sorted=True), "cg": cg}

@@ -470,6 +470,38 @@ def test_cg_reuses_the_system_plan_and_skips_converged_rhs(monkeypatch):
     assert len(plans) == 2
 
 
+def test_cg_keeps_the_stable_edge_order(monkeypatch):
+    """Supply the deterministic device plan on a CPU. A rebuild should consume its permutation once."""
+    from turbomace.relax import precon
+
+    ctx, lay = ctx_of([vacancy(), long_cell()])
+    pre = Exp(solver="cg", mu=1.0)
+    st = pre.new_state(ctx.n_atoms, 2, ctx.positions)
+    q = torch.randn(ctx.positions.shape, generator=torch.Generator().manual_seed(7))
+    pre._build(st, ctx)
+    ref = st["_graph"]
+    expected = pre.solve(st, lay, ctx, q)
+    segments = precon.Segments
+    order = torch.argsort(ref["rcv"], stable=True)
+    bounds = torch.searchsorted(ref["rcv"][order], torch.arange(ctx.n_atoms + 1))
+
+    def plan(index, size, *, sorted=False, offsets=None):
+        seg = segments(index, size, sorted=sorted)
+        if not sorted:
+            seg.perm, seg.offsets = order, bounds
+        elif size == ctx.n_atoms:
+            assert offsets is bounds
+        return seg
+
+    monkeypatch.setattr(precon, "Segments", plan)
+    pre._build(st, ctx)
+    graph = st["_graph"]
+    assert graph["seg"].perm is None
+    for key in ("snd", "rcv", "off"):
+        assert torch.equal(graph[key], ref[key][order])
+    assert torch.equal(pre.solve(st, lay, ctx, q), expected)
+
+
 def test_mu_probe_matches_eq14():
     """The first step is the test displacement of eq. 15; mu then follows eq. 14 (checked with ASE forces)."""
     a = vacancy((3, 2, 2), rattle=0.05)
