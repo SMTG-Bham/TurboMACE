@@ -191,7 +191,7 @@ nsteps = s1 - s0
 # only rank zero's stdout, and concurrent writes can lose part of a row.
 halo = {}
 if halo0:
-    halo = {k: v - halo0.get(k, 0) for k, v in halo_report().items()}
+    halo = {k: v - halo0[k] for k, v in halo_report().items() if k in halo0}
 # what the engine did on the last call, every rank (-1: not reported by this build)
 MODE_KEYS = ("tile_rows_active", "host_offload_pinned", "regen_active", "graph_counts_only", "tile_host_keep_tiles")
 _rep = tm.engine.memory_report()
