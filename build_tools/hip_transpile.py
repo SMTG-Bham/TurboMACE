@@ -742,9 +742,9 @@ template <class Impl> void CudaEngineT<Impl>::set_host_offload(int mode) {""")
       throw hip_detail::OutOfMemory("HIP automatic tiling: no plan fits with the reserved memory and 15% margin");
     chosen_fallback = regrow_tiles && chosen < (int64_t(1) << 15) && chosen < N;
 """)
-        source = once(source, "    return arena_used;\n  static const bool enabled",
+        source = once(source, "    return arena_used;\n  reorder_ops(",
                       "    return arena_used;\n  if (!dry) hip_graph_invalidate(false);  // drain before replan releases storage\n"
-                      "  static const bool enabled")
+                      "  reorder_ops(")
     # Preserve logical groups of 32 on wave32 and wave64. Never replace a
     # subgroup barrier by a block barrier: divergent edge loops would deadlock.
     for intrinsic, helper in (("__shfl_down_sync", "shuffle_down32"),
