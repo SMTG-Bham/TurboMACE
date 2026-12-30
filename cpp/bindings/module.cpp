@@ -16,6 +16,7 @@
 #include "turbomace/md_host.hpp"
 #include "turbomace/pimd_ring.hpp"
 #include "turbomace/bonds.hpp"
+#include "turbomace/md_couple.hpp"
 #ifdef TURBOMACE_CUDA
 #include "turbomace/cuda_engine.hpp"
 #include "turbomace/cuda_preload.hpp"
@@ -697,6 +698,48 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
     m.def("pimd_ring_com", [](const Ring& a, uintptr_t out) { pimd_ring::com(a, reinterpret_cast<double*>(out)); },
           nb::call_guard<nb::gil_scoped_release>());
   }
+  // thermostats and barostats of whole systems (turbomace.md._couple): the arrays as addresses, on the CPU or CUDA
+  nb::class_<md_couple::Args>(m, "MdCoupleArgs")
+      .def("__init__", [](md_couple::Args* p) { new (p) md_couple::Args{}; })
+      .def("set_sub_steps", [](md_couple::Args& a, const std::vector<double>& d) {
+        if (d.empty() || d.size() > size_t(md_chain::kMaxWeights)) throw std::invalid_argument("invalid chain sub-steps");
+        a.n_sub = int64_t(d.size());
+        std::copy(d.begin(), d.end(), a.sub);
+      })
+      .def_rw("kind", &md_couple::Args::kind)
+      .def_rw("dims", &md_couple::Args::dims)
+      .def_rw("n_systems", &md_couple::Args::n_systems)
+      .def_rw("dt", &md_couple::Args::dt)
+      .def_rw("pressure", &md_couple::Args::pressure)
+      .def_rw("c", &md_couple::Args::c)
+      .def_rw("compressibility", &md_couple::Args::compressibility)
+      .def_rw("tau", &md_couple::Args::tau)
+      .def_rw("chain_length", &md_couple::Args::chain_length)
+      .def_rw("chain_steps", &md_couple::Args::chain_steps)
+      .def_rw("chain_dof", &md_couple::Args::chain_dof)
+      .def_rw("offsets", &md_couple::Args::offsets)
+      .def_rw("mass", &md_couple::Args::mass)
+      .def_rw("pos", &md_couple::Args::pos)
+      .def_rw("vel", &md_couple::Args::vel)
+      .def_rw("forces", &md_couple::Args::forces)
+      .def_rw("normals", &md_couple::Args::normals)
+      .def_rw("chi", &md_couple::Args::chi)
+      .def_rw("kt", &md_couple::Args::kt)
+      .def_rw("dof", &md_couple::Args::dof)
+      .def_rw("virial", &md_couple::Args::virial)
+      .def_rw("cell", &md_couple::Args::cell)
+      .def_rw("volume", &md_couple::Args::volume)
+      .def_rw("cell_ref", &md_couple::Args::cell_ref)
+      .def_rw("noise", &md_couple::Args::noise)
+      .def_rw("kinetic", &md_couple::Args::kinetic)
+      .def_rw("factor", &md_couple::Args::factor)
+      .def_rw("momentum", &md_couple::Args::momentum)
+      .def_rw("bath_mass", &md_couple::Args::bath_mass)
+      .def_rw("xi", &md_couple::Args::xi)
+      .def_rw("p_xi", &md_couple::Args::p_xi)
+      .def_rw("q", &md_couple::Args::q)
+      .def_rw("heat", &md_couple::Args::heat);
+  m.def("_md_couple", &md_couple::apply);
   m.def("_cv_images", [](CvVectors d, CvCells cell, CvRanks rank, CvOutput out) {
     if (d.shape(0) != cell.shape(0) || rank.shape(0) != cell.shape(0) ||
         out.shape(0) != d.shape(0) || out.shape(1) != d.shape(1)) throw std::invalid_argument("incompatible CV batches");
@@ -1188,6 +1231,8 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
   m.def("_md_stretch", &cuda_md_stretch);
   m.def("md_begin", &cuda_md_begin);
   m.def("_cuda_md_cell", &cuda_md_cell);
+  m.def("_cuda_md_couple", &md_couple::cuda_apply);
+  m.def("_cuda_md_reference", &md_couple::cuda_reference);
   m.def("_cuda_md_chain", [](int64_t n_systems, int length, uintptr_t xi, uintptr_t p, uintptr_t q, uintptr_t ke2,
                              uintptr_t ndof, uintptr_t kt, int steps, const std::vector<double>& d, uintptr_t scale,
                              uintptr_t stream) {

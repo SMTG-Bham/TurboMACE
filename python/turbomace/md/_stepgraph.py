@@ -24,6 +24,7 @@ import os
 import torch
 
 from .. import _graphed  # capture(); the step graphs' switch is TM_MD_GRAPH (md.driver._step_graph_on)
+from ..neighbors import carried_reference
 
 _F64 = torch.float64
 
@@ -229,10 +230,8 @@ class StepGraph:
         """``anchor`` and ``extra`` of the bound at the current cell (a moving cell): the affine reference positions
         and the strain term, the values :func:`turbomace.neighbors.skin_bound` computes (the same kernels, so the same
         bound bit for bit)."""
-        b = self.b
-        self.anchor.copy_(torch.einsum("ni,nij->nj", self.frac, b.cell[self.ref_sys]))
-        eps = torch.linalg.matrix_norm(torch.matmul(self.cinv, b.cell - self.cell0)).amax()
-        self.extra.copy_(eps * self.r_list)
+        carried_reference(self.frac, self.ref_sys, self.cinv, self.cell0, self.b.cell, self.r_list,
+                          out=(self.anchor, self.extra))
 
     # ------------------------------------------------------------------ the bodies
     def _pre(self):

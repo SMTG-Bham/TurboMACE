@@ -56,6 +56,12 @@
   one kernel, as fixed cells already do. Results can change in the last
   digits. Set `TM_RELAX_FUSED=0` to compare.
 
+- `Bussi`, `NoseHooverChain`, `CRescale`, `IsotropicMTK`, `MTK` and
+  `LangevinPiston` take one loop on the CPU or one CUDA kernel each time they
+  act on a step, and so do the force kicks, the drifts and the list check of a
+  moving cell on CUDA. Constant-pressure steps run 40 to 100 small tensor
+  operations fewer. The noise is the same; results change by rounding.
+
 - Nose-Hoover chains, of `NoseHooverChain` and of the MTK barostats, take one
   loop on the CPU or one CUDA kernel per half step instead of some 200 tensor
   operations.

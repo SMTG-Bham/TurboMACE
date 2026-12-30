@@ -25,7 +25,7 @@ import math
 import torch
 from ase import units
 
-from . import _mat3
+from . import _couple, _mat3
 from . import integrators as integ
 from .component import Barostat, Stage, finite, positive
 
@@ -92,14 +92,15 @@ class CRescale(Barostat):
         p0, beta, tau_p = self.pressure * units.GPa, self.compressibility / units.GPa, self.tau * units.fs
         dt, f64 = st.dt, st.vel.dtype
         if self.anisotropic:
-            k_tensor = self._kinetic_tensor(st)
             if st.hash_noise:
                 r = integ.barostat_normals_aniso(st.sys_keys, st.nstep, st.seed)
             else:
                 r = torch.randn((st.S, 3, 3), dtype=f64, device=st.vel.device, generator=st.gen)
             if st.constraints is not None and st.constraints.has_cell:  # FixSymmetry: noise within the group
                 r = st.constraints.cell(st, r)
-            mu = integ.crescale_mu_aniso(k_tensor, st.W, st.volume, st.kt, p0, beta, tau_p, dt, r)
+            if not self.molecular and _couple.rescale_cell(st, p0, beta, tau_p, r):
+                return
+            mu = integ.crescale_mu_aniso(self._kinetic_tensor(st), st.W, st.volume, st.kt, p0, beta, tau_p, dt, r)
             st.pos.copy_(self._move(st, mu))
             self._scale_velocity(st, _mat3.inverse(mu))
             cell = st.cell @ mu
@@ -109,12 +110,14 @@ class CRescale(Barostat):
                 x.copy_(torch.einsum("ni,nij->nj", x, q[st.system]))
             st.set_cell(cell, _mat3.det(cell).abs())
         else:
-            k = self._kinetic(st)
-            tr_w = st.W.diagonal(dim1=1, dim2=2).sum(1)
             if st.hash_noise:
                 xi = integ.hashed_normals(st.sys_keys, st.nstep, integ.barostat_stream(st.seed))[:, 0]
             else:
                 xi = torch.randn((st.S,), dtype=f64, device=st.vel.device, generator=st.gen)
+            if not self.molecular and _couple.rescale_cell(st, p0, beta, tau_p, xi):
+                return
+            k = self._kinetic(st)
+            tr_w = st.W.diagonal(dim1=1, dim2=2).sum(1)
             deps = integ.crescale_deps(k, tr_w, st.volume, st.kt, p0, beta, tau_p, dt, xi)
             mu = torch.exp(deps / 3)
             if self.molecular:
@@ -352,7 +355,10 @@ class LangevinPiston(Barostat):
     def apply(self, st, stage):
         cs, dt = st.cstate, st.dt
         q = cs["mass"]
+        p0 = self.pressure * units.GPa
         if stage is Stage.POST_STEP:  # second half kick of the piston with the force at the new cell
+            if not self.molecular and _couple.piston(st, _couple.PISTON_KICK, p0, cs["vel"], q):
+                return
             cs["vel"] = cs["vel"] + (0.5 * dt) * self._force(st) / q
             return
         gdt = self.friction * st.timestep
@@ -364,6 +370,8 @@ class LangevinPiston(Barostat):
             xi = integ.hashed_normals(st.sys_keys, st.nstep, integ.barostat_stream(st.seed))[:, :k]
         else:
             xi = torch.randn(q.shape, dtype=q.dtype, device=st.vel.device, generator=st.gen)
+        if not self.molecular and _couple.piston(st, _couple.PISTON_MOVE, p0, cs["vel"], q, gdt, xi, cs.get("heat")):
+            return
         noise = torch.sqrt(2 * gdt * st.kt[:, None] / q) * xi  # beta~/Q
         x = self._coords(st.cell, st.volume)
         yh = cs["vel"] + (0.5 * dt) * self._force(st) / q  # eqs. 13-14 split at the half step

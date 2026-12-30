@@ -43,7 +43,7 @@ void cuda_md_com(int64_t n_systems, uintptr_t offsets, uintptr_t mass, uintptr_t
 // The same bits for one system, with a block per 256 atoms (sums: double[3] per block).
 void cuda_md_com_split(int64_t n_atoms, uintptr_t mass, uintptr_t total_mass, uintptr_t vel, uintptr_t sums,
                        uintptr_t stream);
-// v += half f / m on every atom and the step counter (int64[1]) += 1
+// v += half f / m on every atom (inv_mass 0: half f) and the step counter (int64[1], or 0 for none) += 1
 void cuda_md_post(int64_t n_atoms, double half, uintptr_t vel, uintptr_t forces, uintptr_t inv_mass,
                   uintptr_t nstep, uintptr_t stream);
 

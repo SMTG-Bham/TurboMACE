@@ -79,6 +79,21 @@ def on_host(t):
     return t.device.type == "cpu" and t.dtype == torch.float64 and t.is_contiguous()
 
 
+def _add_scaled(x, y, h, w=None):
+    """``x += h y`` on float64 ``(N, 3)`` in place, ``y`` times the rows' factors ``w`` first, as one CUDA kernel with
+    the bits of the tensor operations (three kernels and two temporaries); ``False`` elsewhere."""
+    if not x.is_cuda or torch.version.hip is not None:
+        return False
+    tensors = [t for t in (x, y, w) if t is not None]
+    if not hasattr(_core, "_cuda_md_couple") or not all(t.dtype == torch.float64 and t.is_contiguous()
+                                                        for t in tensors):
+        return False
+    with torch.cuda.device(x.device):
+        _core.md_post(x.shape[0], h, x.data_ptr(), y.data_ptr(), 0 if w is None else w.data_ptr(), 0,
+                      torch.cuda.current_stream().cuda_stream)
+    return True
+
+
 def half_kick(vel, forces, inv_mass, h):
     """``v += h f / m`` in place (``h`` is half a time step)."""
     if on_host(vel) and on_host(forces):
@@ -86,7 +101,17 @@ def half_kick(vel, forces, inv_mass, h):
         return
     # Plain multiply then add, not torch's fused add_(alpha=)/addcmul_/lerp: on arm64 those round differently in
     # their vector loop and scalar tail, so an atom's bits would depend on the batch it runs in.
-    vel.add_(forces * inv_mass[:, None] * h)
+    if not _add_scaled(vel, forces, h, inv_mass):
+        vel.add_(forces * inv_mass[:, None] * h)
+
+
+def drift(pos, vel, h):
+    """``x += h v`` in place."""
+    if on_host(pos) and on_host(vel):
+        _core._md_drift(pos.numpy(), vel.numpy(), h)
+        return
+    if not _add_scaled(pos, vel, h):
+        pos.add_(vel * h)
 
 
 def langevin_o(vel, c1, sigma, generator):
@@ -99,27 +124,9 @@ def langevin_o(vel, c1, sigma, generator):
     vel.mul_(c1).add_(noise * sigma)
 
 
-def bussi_rescale(vel, mass, system, n_systems, dof, kt, c, chi_mask, generator):
-    """Stochastic velocity rescaling of every system in place (Bussi et al. 2007, eq. A7).
-
-    ``dof`` and ``kt`` are per system; ``chi_mask`` ``(N, 3)`` selects ``dof - 1`` velocity
-    components of each system, whose squared normals give the chi-square variate. Systems with no
-    degrees of freedom or no kinetic energy are left unchanged. Return the initial energies and scale factors.
-    """
-    seg = system if isinstance(system, Segments) else Segments(system, n_systems)
-    k = kinetic_energy(vel, mass, seg, n_systems)
-    shape = vel.shape
-    normals = torch.randn(shape, dtype=vel.dtype, device=vel.device, generator=generator)
-    chi = system_sum((normals * normals * chi_mask).sum(1), seg, n_systems)
-    r1 = torch.randn((n_systems,), dtype=vel.dtype, device=vel.device, generator=generator)
-    alpha = bussi_alpha(k, dof, kt, c, chi, r1)
-    vel.mul_(alpha[seg.index][:, None])
-    return k, alpha
-
-
 def chi_square_mask(counts, dof):
     """``(N, 3)`` float mask that keeps ``dof - 1`` velocity components of every system (the last
-    ones of its block), for the chi-square variate of :func:`bussi_rescale`."""
+    ones of its block), whose squared normals give the chi-square variate of :func:`bussi_alpha`."""
     parts = []
     for n, f in zip(counts, dof):
         keep = max(int(f) - 1, 0)
@@ -177,8 +184,9 @@ def langevin_o_hash(vel, c1, sigma, keys, step, seed):
 
 
 def bussi_alpha(k, dof, kt, c, chi, r1):
-    """The Bussi rescaling factor of systems with kinetic energy ``k``, chi-square variate ``chi`` (``dof - 1``
-    squared normals) and normal ``r1`` (all per system); see :func:`bussi_rescale`."""
+    """The factor of stochastic velocity rescaling (Bussi et al. 2007, eq. A7) of systems with kinetic energy ``k``,
+    chi-square variate ``chi`` (``dof - 1`` squared normals) and normal ``r1`` (all per system); 1 without degrees of
+    freedom or kinetic energy."""
     ok = (dof > 0) & (k > 0)
     k_safe = torch.where(ok, k, torch.ones_like(k))
     nf = torch.where(ok, dof, torch.ones_like(dof))
