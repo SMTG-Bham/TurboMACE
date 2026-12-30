@@ -418,6 +418,11 @@ def _check_transfer(checkpoint, output, report, status, include_isolated, monkey
               "--checkpoint-sha256", report["checkpoint"]["sha256"], "--cpu-control",
               "--diagnostics", "--extra-spline-tol", "1e-8"]
     same = shared + (["--isolated-elements"] if include_isolated else [])
+    if include_isolated:
+        # Pin the method observed on the control machine for this comparison.
+        table, = {label.split()[-1] for mode in report["modes"] if mode["radial"] == "spline"
+                  for label in mode["radial_methods"]}
+        same.extend(["--require-table", table])
     result = tmp_path / "from-control"
     assert runner.main([*same, "--output", str(result)]) == status
     replayed = json.loads((result / "cpu-control.json").read_text())
@@ -431,6 +436,7 @@ def _check_transfer(checkpoint, output, report, status, include_isolated, monkey
     if include_isolated:
         assert other["isolated_oracle"] == program["isolated_oracle"]
     for a, b in zip(report["modes"], replayed["modes"], strict=True):
+        assert b["required_table"] == (table if include_isolated and b["radial"] == "spline" else None)
         for key in ("status", "cases", "derivatives", "fixed_graphs", "isolated_elements"):
             assert a.get(key) == b.get(key)
     mismatch = tmp_path / "changed-coverage"

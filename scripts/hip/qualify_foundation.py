@@ -38,6 +38,7 @@ LIMITS = {
 }
 UNITS = dict(E="eV/atom", F="eV/Angstrom", S="eV/Angstrom^3", NE="eV")
 DEFAULT_TOL = 1e-7
+TABLES = ("cubic", "bspline", "xtable", "quintic")
 FD_STEPS = (1e-2, 1e-3, 1e-4, 1e-5, 1e-6)
 
 
@@ -250,14 +251,23 @@ def repeated_prediction(tm, atoms, periodic, mode):
     import numpy as np
 
     def compute():
-        return tm.compute(atoms, forces=True, stress=periodic, node_energy=True)
+        values = tm.compute(atoms, forces=True, stress=periodic, node_energy=True)
+        check_radial_path(tm, mode)
+        return values
 
     values = compute()
-    check_radial_path(tm, mode)
     first = {key: np.asarray(value).copy() for key, value in values.items()}
-    repeats = [equal_outputs(first, compute(), periodic) for _ in range(2)]
+    methods = mode.get("radial_methods", {})
+
+    def repeat():
+        again = compute()
+        if methods.keys() != mode.get("radial_methods", {}).keys():
+            raise RuntimeError(f"radial methods changed on repeat from {methods} to {mode['radial_methods']}")
+        return equal_outputs(first, again, periodic)
+
+    repeats = [repeat() for _ in range(2)]
     tm.engine.release_workspace()
-    released = equal_outputs(first, compute(), periodic)
+    released = repeat()
     return first, repeats, released
 
 
@@ -312,15 +322,26 @@ def check_radial_path(tm, mode):
     """A small prediction error cannot certify that the requested table was used."""
     report = tm.engine.memory_report()
     methods = {k: v for k, v in report.items() if k.startswith("radial ")}
-    size = report["spline_tables"]
-    mode.update(radial_methods=methods, spline_bytes=size)
+    size = report.get("spline_tables")
+    outputs = [tm.value_ids[op.output] for op in tm.program.ops if op.op == "radial"]
+    mode.update(radial_methods=methods, spline_bytes=size, radial_output_ids=sorted(outputs),
+                radial_checks=mode.get("radial_checks", 0) + 1)
     record_radial_status(tm, mode)
     spline = mode["radial"] == "spline"
-    allowed = {"cubic", "bspline", "xtable", "quintic"} if spline else {"exact"}
-    valid = all(key.split()[-1] in allowed and (value > 0 if spline else value == 0)
-                for key, value in methods.items())
-    if not methods or not valid or sum(methods.values()) != size:
-        raise RuntimeError(f"expected {mode['radial']} on every radial operation, got {methods} ({size} table bytes)")
+    required = mode.get("required_table")
+    allowed = ((required,) if required else TABLES) if spline else ("exact",)
+    pending = {str(slot) for slot in outputs}
+    valid = bool(outputs) and len(outputs) == len(pending) and type(size) is int
+    for label, value in methods.items():
+        fields = label.split()
+        if (len(fields) != 3 or fields[1] not in pending or fields[2] not in allowed
+                or type(value) is not int or (value <= 0 if spline else value != 0)):
+            valid = False
+            break
+        pending.remove(fields[1])
+    if not valid or pending or sum(methods.values()) != size:
+        raise RuntimeError(f"expected {required or mode['radial']} on every radial operation {sorted(outputs)}, "
+                           f"got {methods} ({size} table bytes)")
     # This sample is diagnostic. Absolute oracle, repeatability and derivative gates are unchanged.
     if spline:
         mode["stored_error_within_tol"] = mode["spline_error"] <= mode["spline_tol"]
@@ -706,7 +727,8 @@ def run(args, report, report_path):
             if radial == "spline":
                 label += f"/{tol}"
             mode = dict(head=head, precision=precision, radial=radial, limits=LIMITS[precision, radial],
-                        spline_tol=tol, cases=[], status="running")
+                        spline_tol=tol, required_table=args.require_table if radial == "spline" else None,
+                        cases=[], status="running")
             report["modes"].append(mode)
             write_report(report_path, report)
             print(f"Checking {label}", flush=True)
@@ -782,6 +804,8 @@ def main(argv=None):
     device.add_argument("--cpu-control", action="store_true", help="write cpu-control.json for a native CPU comparison")
     parser.add_argument("--extra-spline-tol", action="append", type=float, default=[], metavar="TOL",
                         help="also evaluate a tighter fp64 spline setting, repeat for several tolerances")
+    parser.add_argument("--require-table", choices=TABLES,
+                        help="fail a spline mode unless every radial operation uses this table")
     parser.add_argument("--diagnostics", action="store_true",
                         help="retain arrays, compare MACE fp32 and repeat individual, batched and shuffled fp32 exact graphs")
     parser.add_argument("--isolated-elements", action="store_true",
