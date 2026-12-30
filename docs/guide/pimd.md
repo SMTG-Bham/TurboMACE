@@ -302,6 +302,11 @@ and the next step's noise. Sparse output saves work. Writing every
 step can be slower. The same seed now gives a different trajectory,
 but changing the output interval or restarting preserves that path.
 
+The ring polymers move in one native loop on the CPU and one CUDA
+kernel per half-step. Global and coloured-noise thermostats, a constrained
+collective variable and more than 256 beads on CUDA take tensor operations
+instead, which CUDA graphs replay.
+
 Use `return_stats=True` for a separate diagnostic run. On CUDA,
 `step_graph_captures` counts recorded half-steps and `step_graph_replays`
 counts launches of those recordings, including speculative work.

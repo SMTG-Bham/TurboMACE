@@ -178,6 +178,10 @@ class CudaEngineT {
   // The radius (cutoff plus skin) of the caller's edge list with this graph version. Optional: a list too thin for
   // TM_SKIN_ROWS then keeps its order without a count of the edges inside the cutoff.
   void set_list_cutoff(int64_t nl_version, double radius);
+  // Whether untiled calls of N atoms can leave out the edges beyond the cutoff (TM_SKIN_ROWS), so that a wide skin
+  // costs them little. Prepares for `elements` first, the model's indices of the elements in those calls, with the ones
+  // it has met (prepare). False without any element.
+  bool packs_rows(int64_t N, const std::vector<int32_t>& elements);
   // Build the internal graph of this neighbour list without evaluating, keeping the int32 image indices
   // [E,3] (0: none) in internal order. Until the next graph version the engine reads none of the caller's
   // edge arrays (pass the same N, E, S and version; set_image_cells must name the cells).

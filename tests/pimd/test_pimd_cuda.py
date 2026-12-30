@@ -66,12 +66,45 @@ def test_cuda_fp32_runs_and_stays_close(synthetic):
         np.testing.assert_allclose(b.beads, a.beads, rtol=0, atol=1e-4)
 
 
-@pytest.mark.parametrize("schedule", ["beads", "modes", "joined"])
-def test_cuda_graphs_and_chunks_are_bit_identical(synthetic, monkeypatch, schedule):
-    """CUDA-graph replay of the half steps and speculative chunks (the defaults on CUDA) give the trajectory of
-    single, directly launched steps bit for bit, with neighbour-list rebuilds and a device restraint."""
+@pytest.mark.parametrize("beads,options", [
+    (8, dict(bias=DistanceRestraint(0, 1, 1.5, 2.0))), (8, dict(splitting="bcocb")), (5, dict(thermostat=None)),
+    (8, dict(mode_state=True)), (8, dict(mode_state=True, combine_thermostat=True)), (1, dict()), (96, dict()),
+    (160, dict(splitting="bcocb", free_ring="cayley", mode_state=True)), (8, dict(constraint="atoms")),
+    (8, dict(constraint="com")), (8, dict(constraint="com", splitting="bcocb"))],
+    ids=["bias", "bcocb", "nve", "modes", "joined", "classical", "96", "160", "fixed", "com", "bcocb-com"])
+def test_cuda_ring_kernel_follows_the_tensor_operations(synthetic, monkeypatch, beads, options):
+    """The half steps as one kernel each (TM_PIMD_FUSED, the default) and as tensor operations: one trajectory to
+    rounding, for blocks of several atoms and of one."""
+    from ase.constraints import FixAtoms, FixCom
+
     from turbomace import load
 
+    model, walkers, options = load(synthetic, device="cuda"), _walkers(), dict(options)
+    if "constraint" in options:
+        walkers[1].set_constraint(FixCom() if options.pop("constraint") == "com" else FixAtoms([0, 3]))
+    kw = dict(beads=beads, temperature=[300.0, 200.0], timestep=0.1, steps=20, seed=4, log_interval=5, init="free",
+              thermostat=PILE(tau=50.0))
+    kw.update(options)
+    out = {}
+    for fused in ("0", "1"):
+        monkeypatch.setenv("TM_PIMD_FUSED", fused)
+        out[fused], stats = pimd(walkers, model, return_stats=True, **kw)
+        assert (stats.step_graph_captures > 0) == (fused == "0")
+    for a, b in zip(out["0"], out["1"]):
+        np.testing.assert_allclose(b.beads, a.beads, rtol=0, atol=1e-9)
+        np.testing.assert_allclose(b.bead_momenta, a.bead_momenta, rtol=0, atol=1e-8)
+        for name in a.log.dtype.names:
+            np.testing.assert_allclose(b.log[name], a.log[name], rtol=1e-9, atol=1e-7, err_msg=name)
+
+
+@pytest.mark.parametrize("fused", ["0", "1"])
+@pytest.mark.parametrize("schedule", ["beads", "modes", "joined"])
+def test_cuda_graphs_and_chunks_are_bit_identical(synthetic, monkeypatch, schedule, fused):
+    """Speculative chunks (the default on CUDA), with kernels or CUDA-graph replay of the half steps, give the
+    trajectory of single, directly launched steps bit for bit, with neighbour-list rebuilds and a device restraint."""
+    from turbomace import load
+
+    monkeypatch.setenv("TM_PIMD_FUSED", fused)
     model = load(synthetic, device="cuda")
     kw = dict(beads=4, temperature=300.0, timestep=0.5, steps=60, seed=4, log_interval=5, trajectory_interval=10,
               init="free", skin=0.2, thermostat=PILE(tau=50.0), bias=DistanceRestraint(0, 1, 1.5, 2.0))
@@ -90,6 +123,9 @@ def test_cuda_graphs_and_chunks_are_bit_identical(synthetic, monkeypatch, schedu
         np.testing.assert_array_equal(a.trajectory, b.trajectory)
     assert sk.chunks > 0 and sk.host_syncs < s1.host_syncs and sk.rebuilds == s1.rebuilds > 2
     assert s1.step_graph_captures == s1.step_graph_replays == s1.step_graph_setup_s == 0
+    if fused == "1":
+        assert sk.step_graph_captures == sk.step_graph_replays == 0
+        return
     assert sk.step_graph_captures >= 2 and sk.step_graph_replays > 0 and sk.step_graph_setup_s > 0
     assert sk.step_graph_captures + sk.step_graph_replays >= 2 * sk.steps
 
@@ -414,7 +450,8 @@ class _FailsWalker:
         return out
 
 
-def test_cuda_dropped_walker_recaptures_the_step_graphs(synthetic, monkeypatch):
+@pytest.mark.parametrize("fused", ["0", "1"])
+def test_cuda_dropped_walker_recaptures_the_step_graphs(synthetic, monkeypatch, fused):
     """A walker that fails after the half-step graphs were captured is dropped and the others continue in new
     graphs: the rebind destroys every graph, so the next capture needs a fresh memory pool (torch asserts
     ``use_count > 0`` on the old one). The survivors follow the run without the failing walker, which stops at the
@@ -424,6 +461,7 @@ def test_cuda_dropped_walker_recaptures_the_step_graphs(synthetic, monkeypatch):
     from turbomace import load
     from turbomace._testing import bulk_structures
 
+    monkeypatch.setenv("TM_PIMD_FUSED", fused)
     walkers = [bulk_structures(8, 1, (1, 6, 8), seed=5)[0], molecule("CH3OH"),
                bulk_structures(64, 1, (1, 6, 8), seed=6)[0]]
     assert len({len(w) for w in walkers}) == 3

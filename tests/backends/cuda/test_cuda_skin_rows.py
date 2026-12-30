@@ -96,6 +96,8 @@ def test_identical_run_mode_keeps_the_list_order(precision, monkeypatch):
 def test_matches_the_list_order(name, precision, monkeypatch):
     m = load(variant_export(name), device="cuda", precision=precision)
     atoms, skin = crystal(), 2.0
+    assert not m.engine.packs_rows(len(atoms))  # no element yet: nothing to prepare for
+    assert m.engine.packs_rows(len(atoms), m.species_of(np.unique(atoms.numbers)).tolist())  # before the first call
     steps = frames(atoms, skin)
     inside = [a.get_all_distances(mic=True) < m.r_max for a in steps]
     for before, now in zip(inside, inside[1:]):  # pairs enter and leave the cutoff between calls
@@ -177,20 +179,20 @@ def test_other_calls_keep_the_list_order(monkeypatch):
     prog = variant_export("residual")
     m = load(prog, device="cuda", precision="fp32")
     a = crystal()
-    m.compute([a, a])  # a batch
-    assert not packed(m)
     m.compute(a)  # no skin: nothing to move
     assert not packed(m)
     m.compute(a, skin=1.0)
     assert packed(m)
     monkeypatch.setenv("TM_SKIN_ROWS", "0")
     m.compute(a, skin=1.0)
-    assert not packed(m)
+    assert not packed(m) and not m.engine.packs_rows(len(a))
     monkeypatch.setenv("TM_SKIN_ROWS", "1")
     att = load(variant_export("att"), device="cuda", precision="fp32")  # an edge MLP evaluates every stored edge
+    assert not att.engine.packs_rows(len(a), att.species_of(np.unique(a.numbers)).tolist())
     att.compute(a, skin=1.0)
     assert not packed(att)
     exact = load(prog, device="cuda", precision="fp32", radial="exact")
+    assert not exact.engine.packs_rows(len(a))
     exact.compute(a, skin=1.0)
     assert not packed(exact)
 
@@ -300,17 +302,148 @@ def test_md_follows_the_list_order(precision, atol, monkeypatch):
     np.testing.assert_allclose(r.log["energy"], ref.log["energy"], rtol=0, atol=atol * len(atoms))
 
 
+def batch():
+    """Structures of different sizes, one of them open, one a dimer in a wide box and one a single atom."""
+    a, b, c = crystal((2, 2, 2)), crystal((3, 2, 2), seed=4), crystal((2, 2, 2), seed=9)
+    c.pbc = False
+    pair = Atoms("OH", positions=[[0, 0, 0], [0, 0, 1.1]], cell=np.eye(3) * 12, pbc=True)
+    return [a, pair, b, Atoms("O", cell=np.eye(3) * 9, pbc=True), c]
+
+
 @default_path
-def test_md_widens_the_automatic_skin(monkeypatch):
+@pytest.mark.parametrize("precision", ["fp64", "fp32", "mixed"])
+@pytest.mark.parametrize("name", ["residual", "density", "agnesi_zbl", "corr2_lmax2", "three_layers"])
+def test_batch_matches_single_structures(name, precision, monkeypatch):
+    """A batch packs the rows of all its structures. Their energies, forces and virials are those of separate calls while
+    pairs cross the cutoff in both directions."""
+    import torch
+    from turbomace._driver_graph import build_graph, graph_inputs
+
+    m, alone = (load(variant_export(name), device="cuda", precision=precision) for _ in range(2))
+    skin, atoms = 2.0, batch()
+    steps = list(zip(*(frames(a, skin, 4, seed=20 + k) for k, a in enumerate(atoms))))
+    dev = lambda x, dt=torch.float64: torch.as_tensor(np.asarray(x), dtype=dt, device="cuda")  # noqa: E731
+    counts = [len(a) for a in atoms]
+    system = dev(np.repeat(np.arange(len(atoms)), counts), torch.int64)
+    species = dev(m.species_of(np.concatenate([a.numbers for a in atoms])), torch.int32)
+    cell, pbc = dev([a.cell.array for a in atoms]), dev([a.pbc for a in atoms], torch.bool)
+    graph = None
+    for k, now in enumerate(steps):
+        x = dev(np.concatenate([a.positions for a in now]))
+        if graph is None:
+            graph = build_graph(m, x, cell, pbc, system, len(atoms), m.r_max + skin, fixed_cell=True)
+        edges, extra = graph_inputs(m, graph, species, system.int(), cell, len(atoms), positions=x)
+        out = {}
+        for on in ("0", "1"):
+            monkeypatch.setenv("TM_SKIN_ROWS", on)
+            r = m.compute_torch(x, species, system.int(), *edges, len(atoms), graph["version"], forces=True, virial=True,
+                                **extra)
+            out[on] = {key: r[key].cpu().numpy().copy() for key in ("energy", "forces", "dE_dstrain")}
+            assert packed(m) == (on == "1")
+        single = [alone.compute(a, stress=bool(a.pbc.all())) for a in now]  # (m keeps the batch's prepared graph)
+        for key in ("forces", "dE_dstrain"):
+            close(out["1"][key], out["0"][key], precision, f"frame {k}: {key}")
+        close(out["1"]["energy"] / counts, out["0"]["energy"] / counts, precision, f"frame {k}: energy")
+        close(out["1"]["energy"] / counts, [s["energy"] / n for s, n in zip(single, counts)], precision, "energy")
+        close(out["1"]["forces"], np.concatenate([s["forces"] for s in single]), precision, f"frame {k}: single forces")
+        for a, s, w in zip(now, single, out["1"]["dE_dstrain"]):
+            if a.pbc.all():
+                close(w, s["stress"] * a.get_volume(), precision, f"frame {k}: single virial")
+
+
+@default_path
+@pytest.mark.parametrize("precision,atol", [("fp64", 1e-10), ("fp32", 1e-4)])
+def test_batched_md_follows_the_list_order(precision, atol, monkeypatch):
+    """The same constant-energy trajectories of a batch over several list rebuilds."""
+    from turbomace.md import MD, NVE
+
+    m = load(variant_export("residual"), device="cuda", precision=precision)
+    atoms = [a for a in batch() if len(a) > 2]
+    for k, a in enumerate(atoms):
+        v = np.random.default_rng(k).normal(size=(len(a), 3)) * np.sqrt(units.kB * 1000 / a.get_masses())[:, None]
+        a.set_velocities(v - v.mean(0))
+    out = {}
+    for on in ("0", "1"):
+        monkeypatch.setenv("TM_SKIN_ROWS", on)
+        out[on] = MD(m, ensemble=NVE(), timestep=0.25, log_interval=10, skin=0.5).run(atoms, steps=200,
+                                                                                    return_stats=True)
+        assert packed(m) == (on == "1")
+    (got, st), (ref, _) = out["1"], out["0"]
+    assert st.rebuilds > 2 and st.batches == 1
+    for r, q in zip(got, ref):
+        assert not r.failed
+        np.testing.assert_allclose(r.atoms.positions, q.atoms.positions, rtol=0, atol=atol)
+        np.testing.assert_allclose(r.log["energy"], q.log["energy"], rtol=0, atol=atol * len(r.atoms))
+
+
+@default_path
+def test_path_integral_widens_the_automatic_skin():
+    """A ring polymer's automatic list is as wide as an MD run's and leaves its trajectory as it was."""
+    from turbomace.pimd import pimd
+
+    m = load(variant_export("residual"), device="cuda")
+    kw = dict(beads=4, temperature=300.0, timestep=0.25, steps=100, seed=1, log_interval=10, init="free",
+              return_stats=True)
+    (wide, few), (usual, many) = (pimd(crystal((2, 2, 2), a=4.6), m, skin=skin, **kw) for skin in ("auto", 0.3))
+    assert wide.config["skin"] == 2.0 and packed(m)
+    assert many.rebuilds > few.rebuilds
+    np.testing.assert_allclose(wide.beads, usual.beads, rtol=0, atol=1e-9)
+    np.testing.assert_allclose(wide.log["potential"], usual.log["potential"], rtol=0, atol=1e-8)
+
+
+@default_path
+@pytest.mark.parametrize("name,wide", [("residual", 2.0), ("three_layers", 2.0), ("att", 1.0)])
+def test_md_widens_the_automatic_skin(name, wide, monkeypatch):
     """``skin="auto"`` takes the wide skin where the engine leaves the skin out, and only there."""
     from turbomace.md import MD, NVT, Langevin
 
-    m = load(variant_export("residual"), device="cuda", precision="fp32")
+    m = load(variant_export(name), device="cuda", precision="fp32")
+    for on, width in (("0", 1.0), ("1", wide)):
+        monkeypatch.setenv("TM_SKIN_ROWS", on)
+        # (a short step: the forces of the random attention model are large)
+        md = MD(m, ensemble=NVT(Langevin()), timestep=0.025, seed=1)
+        for atoms in ([crystal()], [crystal(), crystal((2, 2, 2))]):
+            r, st = md.run(atoms, temperature=300, steps=40, return_stats=True)
+            assert not any(x.failed for x in r) and st.skin == width and packed(m) == (width == 2.0)
+
+
+@default_path
+def test_torchsim_widens_the_automatic_skin(monkeypatch):
+    """The same for a torch-sim batch, whose results match the usual list."""
+    ts = pytest.importorskip("torch_sim")
+    import torch
+
+    from turbomace.torchsim import TorchSimModel
+
+    m = load(variant_export("residual"), device="cuda", precision="fp64")
+    state = ts.io.atoms_to_state([crystal(), crystal((2, 2, 2))], device=torch.device("cuda"), dtype=torch.float64)
+    out = []
     for on, width in (("0", 1.0), ("1", 2.0)):
         monkeypatch.setenv("TM_SKIN_ROWS", on)
-        md = MD(m, ensemble=NVT(Langevin()), timestep=0.25, seed=1)
-        r, st = md.run(crystal(), temperature=300, steps=40, return_stats=True)
-        assert not r.failed and st.skin == width and packed(m) == (on == "1")
+        model = TorchSimModel(m)
+        out.append(model(state))
+        assert model.skin == width and packed(m) == (on == "1")
+    for key in ("energy", "forces", "stress"):
+        close(out[1][key].cpu().numpy(), out[0][key].cpu().numpy(), "fp64", key)
+
+
+@default_path
+@pytest.mark.parametrize("name,wide", [("residual", 2.0), ("att", 1.0)])
+def test_relaxations_widen_the_automatic_skin(name, wide, monkeypatch):
+    """Relaxations take the same width as MD. Their steps are those of a 1.0 A list."""
+    from turbomace.relax import NoCell, Relaxation
+
+    m = load(variant_export(name), device="cuda", precision="fp64")
+    for atoms in ([crystal()], [crystal(), crystal((2, 2, 2))]):
+        out = {}
+        for skin in ("auto", 1.0):
+            r, st = Relaxation(m, cell=NoCell(), skin=skin).run(atoms, fmax=1e-9, steps=12, return_stats=True)
+            assert st.skin == (wide if skin == "auto" else skin)
+            out[skin] = r
+        for x, y in zip(out["auto"], out[1.0]):
+            np.testing.assert_allclose(x.atoms.positions, y.atoms.positions, rtol=0, atol=1e-8)
+    monkeypatch.setenv("TM_SKIN_ROWS", "0")
+    assert Relaxation(m).run([crystal()], steps=2, return_stats=True)[1].skin == 1.0
 
 
 @default_path

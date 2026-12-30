@@ -1006,7 +1006,7 @@ def test_generated_md_on_host(tmp_path, translator):
     assert "hipcub::DeviceSegmentedReduce::Reduce(" in source
     kernels = source[source.index("__global__ void k_md_begin"):source.index("// A failed launch")]
     (tmp_path / "generated-md.hpp").write_text(kernels)
-    run_native_test(tmp_path, "hip_md_host.cpp", includes=(tmp_path,),
+    run_native_test(tmp_path, "hip_md_host.cpp", includes=(tmp_path, ROOT / "cpp/include"),
                     flags=("-O2", "-pthread", "-ffp-contract=off"))
 
 

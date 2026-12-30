@@ -127,8 +127,8 @@ class TurboMACECalculator(Calculator):
         ``atoms.info`` and invalidates cached results when it changes.
     skin : float or "auto", optional
         Verlet skin in Angstrom. The default ``"auto"`` is up to 2.0 where the engine reads only the
-        edges inside the cutoff (:func:`~turbomace.neighbors.packed_skin`: one fully periodic structure
-        of 8 to 65536 atoms and an MP-0 or MPA-0 type spline model on SM80 or SM100). Elsewhere it
+        edges inside the cutoff (:func:`~turbomace.neighbors.packed_skin`: fully periodic structures
+        of 8 to 65536 atoms with most spline models on SM80 or SM100). Elsewhere it
         is 1.0 for a structure of under 1024 atoms on a CUDA model and 0.5 otherwise (larger
         structures, other devices): a small GPU evaluation is limited by its launches, not by its
         pairs, so the wider skin costs little there and saves most of the list rebuilds. The

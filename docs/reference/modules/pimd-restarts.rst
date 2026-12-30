@@ -70,7 +70,7 @@ turbomace.pimd.driver
 
 .. py:data:: PIMD_AUTO_SKIN
 
-   Default automatic PIMD neighbour-list skin in angstroms.
+   Automatic PIMD neighbour-list skin in angstroms, for runs whose calls read the whole list.
 
 .. py:data:: PATH_INTEGRALS
 

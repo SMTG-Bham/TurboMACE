@@ -89,31 +89,18 @@ def system(case, reps):
 def solver(mode):
     """Keep the historical sweep control out of the installed MD interface."""
     from turbomace.constraints import bonds
-    from turbomace.md import driver
 
-    select = driver._small_bond_groups
-
-    def checked(*args):
-        groups = select(*args)
-        if bool(groups) != (mode in ("explicit", "graph")):
-            raise RuntimeError(f"the requested {mode} solver is unavailable for this batch")
-        return groups
-
-    flags = dict(TM_MD_GRAPH_BONDS=str(int(mode in ("explicit", "graph"))),
-                 TM_MD_GRAPH=str(int(mode == "graph")), TM_MD_GRAPH_SINGLE="1")
+    flags = dict(TM_BONDS_FUSED=str(int(mode in ("eager", "default"))), TM_MD_GRAPH=str(int(mode == "default")))
     limit = 0 if mode == "sweep" else bonds._DIRECT_LIMIT
-    with (patch.dict(os.environ, flags), patch.object(bonds, "_DIRECT_LIMIT", limit),
-          patch.object(driver, "_small_bond_groups", checked)):
+    with patch.dict(os.environ, flags), patch.object(bonds, "_DIRECT_LIMIT", limit):
         yield
 
 
-def _validate(result, stats, steps, mode):
+def _validate(result, stats, steps, replayed):
     if result.failed or result.steps != steps:
         raise RuntimeError(f"MD failed after {result.steps} of {steps} steps")
-    launches = steps if mode == "graph" else 0
-    if (stats.graph_steps != launches or stats.graph_post_steps != launches or stats.graph_undone_steps
-            or stats.graph_fallbacks or stats.oom_retries):
-        raise RuntimeError(f"unexpected replay or fallback for {mode} mode: {stats}")
+    if bool(stats.graph_steps) != replayed or stats.graph_fallbacks or stats.oom_retries:
+        raise RuntimeError(f"unexpected replay or fallback: {stats}")
 
 
 def measure(model, args):
@@ -134,7 +121,7 @@ def measure(model, args):
         result, stats = md.run(start, steps=steps, temperature=300., return_stats=True)
         _sync(args.device)
         elapsed = time.perf_counter() - t0
-        _validate(result, stats, steps, args.mode)
+        _validate(result, stats, steps, cuda and args.mode == "default")
         return result.atoms, dict(wall_s=elapsed, graph_setup_s=stats.graph_setup_seconds,
                                   graph_captures=stats.graph_captures, graph_steps=stats.graph_steps,
                                   driver_host_syncs=stats.host_syncs, rebuilds=stats.rebuilds)
@@ -182,7 +169,9 @@ def main(argv=None):
     p.add_argument("--precision", choices=("fp32", "fp64"), default="fp64")
     p.add_argument("--case", choices=("water", "solute", "solution"), default="water",
                    help="rigid water, acetamide with flexible water, or acetamide with rigid water")
-    p.add_argument("--mode", choices=("sweep", "default", "explicit", "graph"), required=True)
+    p.add_argument("--mode", choices=("sweep", "tensor", "eager", "default"), required=True,
+                   help="iterative sweeps, direct solves as tensor operations or in one kernel, or that kernel in "
+                        "replayed steps, which is what MD does")
     p.add_argument("--reps", type=int, default=6, help="water sites per edge")
     p.add_argument("--steps", type=int, default=50)
     p.add_argument("--warmup", type=int, default=5)
@@ -193,8 +182,6 @@ def main(argv=None):
     args = p.parse_args(argv)
     if min(args.steps, args.warmup, args.repeat, args.reps) < 1 or (args.case != "water" and args.reps < 3):
         p.error("counts must be positive and acetamide needs at least three sites per edge")
-    if args.mode in ("graph", "explicit") and args.device != "cuda":
-        p.error("graph and explicit modes need CUDA")
     if args.device == "cuda" and (torch.version.hip or not torch.cuda.is_available()):
         p.error("CUDA is unavailable")
     digest = _file_hash(args.model)
