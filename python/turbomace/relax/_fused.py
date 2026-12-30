@@ -22,13 +22,20 @@ from .optimizers import CURVATURE_EPS, LBFGS, Layout, _lbfgs_lean
 # The most atoms per system: one block handles a system, so a larger one uses too little of the GPU.
 MAX_ATOMS = 8192
 
+_STEPS = {LBFGS: LBFGS.step}  # the methods that the kernel stands in for
+
+
+def _own_step(opt):
+    """Whether ``opt`` takes its class's original ``step``: one replaced on the class or the object has to be called."""
+    return getattr(opt.step, "__func__", None) is _STEPS.get(type(opt), opt)
+
 
 def fused_step(b, opt, fmax, max_steps, list_cutoff):
     """A :class:`FusedStep` for the batch ``b``, or ``None`` when its steps need the torch kernels."""
     from .. import _core
 
     seg = b.layout.segments
-    if (type(opt) is not LBFGS or "rinv" not in b.opt_state or b.cons is not None or b.node_e is not None
+    if (not _own_step(opt) or "rinv" not in b.opt_state or b.cons is not None or b.node_e is not None
             or not b.s.is_cuda or b.s.dtype != torch.float64 or torch.version.hip is not None
             or not hasattr(_core, "relax_lbfgs") or opt.m > 32 or not 0 < min(b.counts) or max(b.counts) > MAX_ATOMS
             or type(b.layout) is not Layout or seg.offsets is None or _lbfgs_lean(b.n_atoms)
