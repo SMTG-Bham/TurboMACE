@@ -39,7 +39,8 @@ import torch
 
 from .._graphed import SYS_STEPS, bucket, graphed, pad0, padding_on
 from .._validation import as_float, plain
-from .cell import MAX_LOG_STRAIN, VOLUME_RANGE, cell_gradient, det33, expm, inv33
+from . import _host
+from .cell import MAX_LOG_STRAIN, VOLUME_RANGE, cell_gradient, deform_rows, det33, expm, inv33
 
 __all__ = ["CellFilter", "ExpCell", "FrechetCell", "NoCell", "StrainCell", "UnitCell", "as_cell_filter"]
 
@@ -157,8 +158,7 @@ class _VariableCell(CellFilter):
         """Cartesian positions and cells from the reference-frame positions ``s`` and ``x_cell``."""
         f_def = self.deformation(x_cell, cf)
         cell = ref_cell @ f_def.transpose(-1, -2)
-        pos = torch.einsum("nj,nij->ni", s, f_def[system])
-        return pos, cell
+        return deform_rows(s, f_def, system), cell
 
     def _options(self, pressure, mask, hydrostatic_strain, constant_volume, cell_factor=None, max_strain=None):
         self.pressure = as_float("pressure", pressure)
@@ -316,9 +316,13 @@ class ExpCell(_VariableCell):
                                              pad0(cell, Sb, eye))
             cell_f, f_def, vol = cell_f[:S], f_def[:S], vol[:S]
             return cell_f, torch.einsum("ni,nij->nj", forces, f_def[system]), vol
-        vol = det33(cell).abs()
-        cell_f, f_def = self._cell_forces(x_cell, cf, dE_dstrain, vol)
-        return cell_f, torch.einsum("ni,nij->nj", forces, f_def[system]), vol
+        if _host.on_host(x_cell, cf, cell, dE_dstrain):
+            cell_f, f_def, vol = _host.exp_cell_forces(self.pressure, x_cell, self.row_scale(cf), dE_dstrain, cell)
+            cell_f = self.project(cell_f)
+        else:
+            vol = det33(cell).abs()
+            cell_f, f_def = self._cell_forces(x_cell, cf, dE_dstrain, vol)
+        return cell_f, deform_rows(forces, f_def, system, transpose=True), vol
 
     def _project_step(self, x_cell, dx, c):
         """Apply strain constraints and the component clamp, with broadcast cell-row scale ``c``."""
@@ -330,6 +334,8 @@ class ExpCell(_VariableCell):
         """``(new x_cell, runaway)``: the step, clamped to ``|L_ij| <= MAX_LOG_STRAIN``; ``runaway`` marks live
         systems whose volume would leave ``VOLUME_RANGE`` of its start or is not finite (they keep ``x_cell``)."""
         c = self.row_scale(cf).view(-1, 1, 1)
+        if not self._constrained and _host.on_host(x_cell, dx, cf):
+            return _host.exp_cell_advance(x_cell, dx, c, live, MAX_LOG_STRAIN, VOLUME_RANGE)
         x_new = self._project_step(x_cell, dx, c)
         # det(expm(L)) = exp(tr L): the volume relative to the start
         ratio = torch.exp(torch.diagonal(x_new / c, dim1=-2, dim2=-1).sum(-1))
@@ -427,7 +433,7 @@ class _LinearCell(_VariableCell):
         d_f = w @ inv33(f_def).transpose(-1, -2)  # dH/dF
         cell_f = self.project(-d_f / c, f_def)
         if self.relax_positions:
-            f_atoms = torch.einsum("ni,nij->nj", forces, f_def[system])
+            f_atoms = deform_rows(forces, f_def, system, transpose=True)
         else:
             f_atoms = torch.zeros_like(forces)
         return cell_f, f_atoms, vol

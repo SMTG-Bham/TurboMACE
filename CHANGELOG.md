@@ -68,6 +68,12 @@
   trajectories bit for bit. Molecules of 9 to 36 atoms gain 15 to 35 %
   in step time.
 
+- [Relaxations](docs/guide/relax.md) on the CPU spend little time outside
+  the model: L-BFGS, FIRE, the exponential cell and the convergence checks
+  run as native loops that give the same structures to rounding. An L-BFGS
+  step takes a fifth of its former time for ethanol and a third for 24
+  atoms of water.
+
 - [MD can call the model every few steps](docs/guide/md.md#call-the-model-every-few-steps)
   with `MD(model, fast_model=fast, full_every=K)`. `fit_fast_model` fits the
   inexpensive model that is integrated in between to a short ordinary run.
