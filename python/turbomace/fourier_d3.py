@@ -454,7 +454,8 @@ class FourierD3:
             grid = coefficient.new_zeros((math.prod(mesh) * s, rank))
             grid.index_add_(0, sites.flatten(), (wt[:, :, None] * coefficient[:, None, :]).flatten(0, 1))
             grid = grid.reshape(*mesh, s, rank).permute(3, 4, 0, 1, 2)  # [S, R, K0, K1, K2]
-            f = torch.fft.fftn(grid, dim=(-3, -2, -1))
+            # PyTorch's CPU transform of the permuted layout corrupts the heap for some meshes, such as 13 x 13 x 201
+            f = torch.fft.fftn(grid.contiguous(), dim=(-3, -2, -1))
             axes = [torch.fft.fftfreq(n, d=1.0 / n, device=dev, dtype=dtype) for n in mesh]
             hvec = torch.stack(torch.meshgrid(*axes, indexing="ij"), -1)
             knorm = torch.linalg.vector_norm(2 * math.pi * (hvec @ inv_cell.T), dim=-1)

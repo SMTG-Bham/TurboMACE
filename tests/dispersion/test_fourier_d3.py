@@ -201,6 +201,21 @@ def test_mesh_spreading_keeps_at_most_one_rank_vector_per_atom_and_site():
     assert max(saved_sizes, default=0) <= spread_rows * model.info["rank"]
 
 
+def test_fft_input_is_contiguous(monkeypatch):
+    """A permuted grid corrupted the heap in PyTorch's CPU FFT (2.8.0 and 2.15.0, mesh 13 x 13 x 201). Whether that
+    aborts the process depends on the run, so check the layout."""
+    layouts = []
+    fftn = torch.fft.fftn
+
+    def record(grid, **kwargs):
+        layouts.append(grid.is_contiguous())
+        return fftn(grid, **kwargs)
+
+    monkeypatch.setattr(torch.fft, "fftn", record)
+    FourierD3(parameters=PBE, mesh=(8, 9, 10)).compute(_atoms())
+    assert layouts == [True]
+
+
 # ------------------------------------------------------------------------------------- finite differences
 @pytest.mark.parametrize("kwargs", [dict(summation="direct", k_cut=K_REF), dict(mesh=24, order=6)],
                          ids=["direct", "mesh"])
