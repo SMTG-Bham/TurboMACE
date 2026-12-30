@@ -62,6 +62,34 @@ def test_auto_skin_is_the_default_and_follows_the_call_size(models, monkeypatch)
         torch.testing.assert_close(out[name], expected[name], atol=1e-10, rtol=0)
 
 
+def test_auto_skin_asks_for_the_wide_list_of_a_batch(models, monkeypatch):
+    """Each search of an engine-owned list takes the wider of the usual skin and the packed one of this batch."""
+    import turbomace.torchsim as ts
+
+    _, tm = models
+    atoms = [a for a in sample_structures(zs=(1, 6, 8)) if a.pbc.all()]
+    atoms = (atoms * 8)[:8]
+    state = torch_sim.io.atoms_to_state(atoms, device=torch.device("cpu"), dtype=torch.float64)
+    asked = []
+
+    def packed(model, n, cells, pbc, atoms, numbers):
+        asked.append((model, n, cells, pbc, atoms, numbers))
+        return 1.5
+
+    monkeypatch.setattr(ts, "packed_skin", packed)
+    model = TorchSimModel(tm)
+    model(state)
+    assert not asked and model.skin == 0.5  # (the CPU engine reads the caller's list)
+    system, cell = state.system_idx.to(torch.int64), state.row_vector_cell
+    model._engine_list = True
+    assert model._packed_skin(cell, state.pbc, system, state.atomic_numbers) == 1.5
+    got, n, cells, pbc, counts, numbers = asked[0]
+    assert got is tm and n == sum(map(len, atoms)) and np.all(pbc) and pbc.size in (3, 24)
+    np.testing.assert_array_equal(cells, [a.cell.array for a in atoms])
+    np.testing.assert_array_equal(counts, [len(a) for a in atoms])
+    np.testing.assert_array_equal(numbers, np.concatenate([a.numbers for a in atoms]))
+
+
 @pytest.mark.parametrize("backend", ["native", "vesin"])
 def test_neighbor_backend_matches_torchsim_list(models, backend):
     """``neighbor_backend`` selects the list by the ASE calculator's names, with the same results."""
@@ -145,6 +173,21 @@ def test_pbc_changes_rebuild_neighbors_and_refresh_stress(models):
         assert cached._cache["periodic"] == all(flags)
         assert not cached._cache["shifts_idx"][:, ~pbc].any()
         expected = TorchSimModel(tm, skin=0)(state)
+        for name in ("energy", "forces", "stress"):
+            torch.testing.assert_close(actual[name], expected[name], atol=1e-10, rtol=0)
+
+
+def test_a_model_shared_with_another_caller_keeps_its_results(models):
+    """The engine holds one list. A call of another adapter or of ``compute`` replaces it between two calls that reuse
+    the first adapter's."""
+    _, tm = models
+    states = [torch_sim.io.atoms_to_state([a], device=torch.device("cpu"), dtype=torch.float64)
+              for a in sample_structures()[:2]]
+    first, second = TorchSimModel(tm, skin=0.5), TorchSimModel(tm, skin=0.5)
+    expected = first(states[0])
+    for other in (lambda: second(states[1]), lambda: tm.compute(sample_structures()[1])):
+        other()
+        actual = first(states[0])
         for name in ("energy", "forces", "stress"):
             torch.testing.assert_close(actual[name], expected[name], atol=1e-10, rtol=0)
 
@@ -423,7 +466,7 @@ def test_polar_outputs_are_passed_through_without_the_oracle(models, monkeypatch
         tm.is_polar = False  # the stand-in has no polar ops: evaluate it as an ordinary model
         try:
             res = real(*args, **{k: v for k, v in kwargs.items()
-                                 if k not in ("cells", "pbc", "total_charges", "total_spins", "external_fields")})
+                                 if k not in ("pbc", "total_charges", "total_spins", "external_fields")})
         finally:
             tm.is_polar = True
         n, s = res["forces"].shape[0], res["energy"].shape[0]
@@ -458,7 +501,7 @@ def test_polar_branch_forwards_state_external_field_without_the_oracle(models):
         tm.is_polar = False  # the stub model has no polar ops: evaluate it as an ordinary model
         try:
             return real(*args, **{k: v for k, v in kwargs.items()
-                                  if k not in ("cells", "pbc", "total_charges", "total_spins", "external_fields")})
+                                  if k not in ("pbc", "total_charges", "total_spins", "external_fields")})
         finally:
             tm.is_polar = True
 

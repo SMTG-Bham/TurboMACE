@@ -244,6 +244,42 @@ def test_torch_sim_adapter_with_the_gpu_list_matches_the_default():
     assert TorchSimModel(tm, neighbor_list_fn=len).nl_fn is len
 
 
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_torchsim_engine_list_follows_the_state(precision):
+    """The engine keeps the adapter's list: calls that reuse it follow positions and cells, and a call of another user
+    of the model makes the adapter build its own again."""
+    ts = pytest.importorskip("torch_sim")
+    from turbomace.torchsim import TorchSimModel
+
+    tm = load(export_model(make_model(zs=(1, 6, 8, 12, 14, 26))), device="cuda", precision=precision)
+    atoms = [a for a in sample_structures() if a.pbc.all()]
+    state = ts.io.atoms_to_state(atoms, device=DEV, dtype=torch.float64)
+    other = load(tm.program, device="cuda", precision=precision)
+    e_tol, f_tol = (1e-9, 1e-8) if precision == "fp64" else (1e-4, 1e-4)
+    model, rng, versions = TorchSimModel(tm, skin=0.6), np.random.default_rng(0), []
+    for step in range(5):
+        if step == 3:
+            tm.compute(atoms[0])  # the engine now holds this list
+        out = model(state)
+        versions.append(model._cache["version"])
+        assert "sender" not in model._cache and tm._prepared[0] == versions[-1]
+        now, start = [], 0
+        for a, cell in zip(atoms, state.row_vector_cell.cpu().numpy()):
+            now.append(a.copy())
+            now[-1].set_cell(cell)
+            now[-1].positions[:] = state.positions[start:start + len(a)].cpu().numpy()
+            start += len(a)
+        fresh = [other.compute(a) for a in now]
+        np.testing.assert_allclose(out["energy"].cpu().numpy(), [r["energy"] for r in fresh], rtol=0, atol=e_tol)
+        np.testing.assert_allclose(out["forces"].cpu().numpy(), np.concatenate([r["forces"] for r in fresh]), rtol=0,
+                                   atol=f_tol)
+        np.testing.assert_allclose(out["stress"].cpu().numpy() * 100, [r["stress"] * 100 for r in fresh], rtol=0,
+                                   atol=f_tol)
+        state.positions.add_(torch.as_tensor(rng.uniform(-0.02, 0.02, tuple(state.positions.shape)), device=DEV))
+        state.cell.mul_(1.001)
+    assert versions[0] == versions[2] != versions[3] == versions[4]
+
+
 def test_ase_cuda_backend_matches_the_native_one():
     prog = export_model(make_model())
     model = load(prog, device="cuda")

@@ -393,6 +393,26 @@ def test_md_widens_the_automatic_skin(name, wide, monkeypatch):
 
 
 @default_path
+def test_torchsim_widens_the_automatic_skin(monkeypatch):
+    """The same for a torch-sim batch, whose results match the usual list."""
+    ts = pytest.importorskip("torch_sim")
+    import torch
+
+    from turbomace.torchsim import TorchSimModel
+
+    m = load(variant_export("residual"), device="cuda", precision="fp64")
+    state = ts.io.atoms_to_state([crystal(), crystal((2, 2, 2))], device=torch.device("cuda"), dtype=torch.float64)
+    out = []
+    for on, width in (("0", 1.0), ("1", 2.0)):
+        monkeypatch.setenv("TM_SKIN_ROWS", on)
+        model = TorchSimModel(m)
+        out.append(model(state))
+        assert model.skin == width and packed(m) == (on == "1")
+    for key in ("energy", "forces", "stress"):
+        close(out[1][key].cpu().numpy(), out[0][key].cpu().numpy(), "fp64", key)
+
+
+@default_path
 @pytest.mark.parametrize("precision", ["fp64", "fp32", "mixed"])
 def test_calculator_widens_the_automatic_skin(precision, monkeypatch):
     """One 2 A list of the ASE calculator matches fresh searches while pairs cross the cutoff and the cell changes."""

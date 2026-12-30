@@ -16,13 +16,15 @@ from __future__ import annotations
 
 from typing import Optional
 
+import numpy as np
 import torch
 
 from ._graph_version import next_graph_version
 from ._hip_backend import canonical_device
 from .embedding import system_value
 from .model import TurboMACE, resolve_potential
-from .neighbors import check_skin, resolve_skin, skin_bound, skin_reference, torchsim_neighbor_list
+from .neighbors import (batched_neighbor_list, check_skin, cuda_neighbor_list, packed_skin, resolve_skin, skin_bound,
+                        skin_reference, torchsim_neighbor_list)
 from .polar import KEYS as POLAR_KEYS
 from .polar import OPEN_CELLS, open_cell, open_cell_applies
 
@@ -84,7 +86,9 @@ class TorchSimModel(ModelInterface):
         Verlet skin in Angstrom added to ``r_max`` when building the neighbour list. ``0`` disables
         reuse. The default ``"auto"`` takes the skin from the atoms of each call, as the ASE
         calculator and the drivers do (:func:`~turbomace.neighbors.resolve_skin`: 1.0 on a CUDA model
-        under 1024 atoms, else 0.5); a call whose skin differs from the last one rebuilds the list.
+        under 1024 atoms, else 0.5); a call whose skin differs from the last one rebuilds the list. Periodic
+        batches use up to 2.0 where the engine reads only the edges inside the cutoff
+        (:func:`~turbomace.neighbors.packed_skin`).
     radial, spline_tol, precision, dispersion, elements, spline_mem_budget, num_threads, head : optional
         The other options of :func:`turbomace.load` (``head``: one head of a multi-head file), by the rule of
         :func:`~turbomace.model.as_model`: they configure a model loaded from a path, and for
@@ -208,7 +212,7 @@ class TorchSimModel(ModelInterface):
         self._memory_scales_with = "n_atoms_x_density"
         check_skin(skin)
         self._auto_skin = isinstance(skin, str)  # "auto": resolved from the atoms of each call
-        self.skin = resolve_skin(skin, 0, self._device.type == "cuda")
+        self.skin = self._usual_skin = resolve_skin(skin, 0, self._device.type == "cuda")
         self.r_max = self.tm.r_max
         if self._hip:
             neighbor_backend = "hip"
@@ -223,6 +227,8 @@ class TorchSimModel(ModelInterface):
         if neighbor_list_fn is None:  # the ASE calculator's default backend
             neighbor_list_fn = torchsim_neighbor_list("cuda" if self._device.type == "cuda" else "native")
         self.nl_fn = neighbor_list_fn
+        # A CUDA engine keeps the list and its integer images, as in the MD driver, so no call passes edge arrays.
+        self._engine_list = self._device.type == "cuda" and not self._hip
         self._cache = None
 
     # ------------------------------------------------------------ properties
@@ -250,6 +256,8 @@ class TorchSimModel(ModelInterface):
         if (c is None or self.skin <= 0 or c["n"] != pos.shape[0]
                 or c["S"] != cell.shape[0] or pbc.shape != c["pbc"].shape):
             return True
+        if self._engine_list and (self.tm._prepared is None or self.tm._prepared[0] != c["version"]):
+            return True  # another user of the model gave the engine its own list
         if (numbers.device != c["numbers"].device or system.device != c["system"].device
                 or pbc.device != c["pbc"].device):
             return True
@@ -296,11 +304,22 @@ class TorchSimModel(ModelInterface):
                 "direction a non-zero cell vector independent of the periodic ones, or pass a neighbor_list_fn "
                 "that handles such cells")
 
+    def _packed_skin(self, cell, pbc, system, numbers):
+        """The wide automatic skin of this batch (:func:`~turbomace.neighbors.packed_skin`), or zero."""
+        n, S = system.shape[0], cell.shape[0]
+        if not self._engine_list or not 8 <= n <= 65536:
+            return 0.0
+        host = torch.cat([cell.reshape(-1), pbc.to(cell).reshape(-1),
+                          torch.bincount(system, minlength=S).to(cell.dtype)]).cpu().numpy()
+        return packed_skin(self.tm, n, host[:9 * S].reshape(S, 3, 3), host[9 * S:-S],
+                           atoms=np.maximum(host[-S:], 1), numbers=numbers.cpu().numpy())
+
     def _rebuild(self, pos, cell, pbc, numbers, system):
+        if self._auto_skin:
+            self.skin = max(self._usual_skin, self._packed_skin(cell, pbc, system, numbers))
         cutoff = torch.tensor(self.r_max + self.skin, dtype=pos.dtype)
         if self._hip:
             from ._hip_sim import species_indices
-            from .neighbors import batched_neighbor_list
 
             # Validate system membership in the search before indexing the reference cells.
             i, j, sys_map, shifts_idx = batched_neighbor_list(
@@ -312,10 +331,15 @@ class TorchSimModel(ModelInterface):
             ref = skin_reference(pos, cell, pbc, system.clone())
             if ref["mode"] == "cell_must_match" and self.nl_fn is torchsim_nl:
                 self._refuse_open_singular(cell, pbc)
-            mapping, sys_map, shifts_idx = self.nl_fn(pos, cell, pbc, cutoff, system)
+            if self.nl_fn is cuda_neighbor_list:  # the same search, without widening its int32 arrays
+                i, j, sys_map, shifts_idx = batched_neighbor_list(
+                    pos, cell, pbc, cutoff, system, cell.shape[0], compact=True, with_system=False)
+                mapping = i, j
+            else:
+                mapping, sys_map, shifts_idx = self.nl_fn(pos, cell, pbc, cutoff, system)
             species = torch.from_numpy(self.tm.species_of(numbers.cpu().numpy())).to(pos.device)
         # torch-sim: dr = pos[m1] - pos[m0] + shift  ->  receiver = m1, sender = m0
-        self._cache = {
+        c = {
             "n": pos.shape[0], "S": cell.shape[0], "numbers": numbers.clone(),
             "system": ref["system"], "pos": ref["pos"], "cell": ref["cell"],
             "pbc": pbc.clone(), "mode": ref["mode"], "ref": ref,
@@ -325,12 +349,16 @@ class TorchSimModel(ModelInterface):
             "periodic_rows": torch.as_tensor(pbc).reshape(-1, 3).all(-1).to(cell.device),
             "sender": mapping[0].to(torch.int32).contiguous(),
             "receiver": mapping[1].to(torch.int32).contiguous(),
-            "sys_map": sys_map, "shifts_idx": shifts_idx if self._hip else shifts_idx.to(pos.dtype),
+            "sys_map": sys_map, "shifts_idx": shifts_idx.to(pos.dtype if self._device.type == "mps" else torch.int32),
             "species": species,
             "version": next_graph_version(),
         }
+        if self._engine_list:
+            self.tm.prepare_graph(species, c["system32"], c.pop("sender"), c.pop("receiver"),
+                                  c.pop("shifts_idx").contiguous(), c["S"], c["version"], positions=pos)
+            del c["sys_map"]
+        self._cache = c
         if self._device.type == "mps":  # the engine reads these in place; the list itself is built on the host
-            c = self._cache
             for k in ("species", "system32", "sender", "receiver"):
                 c["dev_" + k] = c[k].to(self._device)
 
@@ -445,19 +473,20 @@ class TorchSimModel(ModelInterface):
             cell = cell.contiguous()
         if self._auto_skin:  # the skin for this call's size; a different one drops the stored list
             skin = resolve_skin("auto", pos.shape[0], self._device.type == "cuda")
-            if skin != self.skin:
-                self.skin, self._cache = skin, None
+            if skin != self._usual_skin:
+                self.skin = self._usual_skin = skin
+                self._cache = None
         if self._needs_rebuild(pos, cell, pbc, numbers, system):
             self._rebuild(pos, cell, pbc, numbers, system)
         c = self._cache
-        if self._hip:
-            # Keep lattice images compact across cell changes. The engine forms
-            # current Cartesian shifts without allocating an E x 3 double tensor.
-            shifts = c["shifts_idx"]
-            dispersion_inputs = {"cells": cell}
-        else:
+        if mps:
             shifts = compute_cell_shifts(cell, c["shifts_idx"], c["sys_map"]).contiguous()
             dispersion_inputs = {}
+        else:
+            # Keep lattice images compact across cell changes. The engine forms
+            # current Cartesian shifts without allocating an E x 3 double tensor.
+            shifts, cell = c.get("shifts_idx"), cell.contiguous()
+            dispersion_inputs = {"cells": cell}
         charge = system_value(state, POLAR_KEYS["total_charge"])  # total_charge, else charge
         if self.tm.dispersion is not None:
             dispersion_inputs = {"cells": cell, "pbc": pbc}
@@ -495,7 +524,7 @@ class TorchSimModel(ModelInterface):
             cell = cell.to(device=self._device, dtype=torch.float32)
         else:
             res = self.tm.compute_torch(pos, c["species"], c["system32"],
-                                        c["sender"], c["receiver"], shifts,
+                                        c.get("sender"), c.get("receiver"), shifts,
                                         int(cell.shape[0]), c["version"],
                                         forces=self._compute_forces, virial=self._compute_stress,
                                         features=self._features(state), node_energy=self.per_atom_energies,

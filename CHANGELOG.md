@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `TorchSimModel` leaves its neighbour list to the CUDA engine, as the MD
+  driver does, and no longer forms a Cartesian shift per edge in every
+  call. With `skin="auto"`, periodic batches use the wide list too.
+
 - CUDA batches on SM80 and SM100 leave the neighbours in the skin out of
   the convolutions, as calls with one structure do. Set `TM_SKIN_ROWS=0`
   to read every stored edge.
