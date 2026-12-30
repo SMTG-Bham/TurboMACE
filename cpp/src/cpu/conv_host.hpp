@@ -10,6 +10,7 @@
 // compile-time constant for the common widths) then run over pairs, grouped by output component
 // so that each output row is read and written once per edge and instruction.
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -1032,13 +1033,14 @@ constexpr bool kConvBwdRows = sizeof(real) == 4;
 #else
 constexpr bool kConvBwdRows = false;
 #endif
-inline bool conv_bwd_rows() {
-  static const bool v = env_int("TM_CONV_BWD_ROWS", kConvBwdRows ? 1 : 0) != 0;
-  return v;
+inline bool conv_bwd_rows(int layout) {
+  static const int mode = env_int("TM_CONV_BWD_ROWS", kConvBwdRows ? 1 : 0);
+  return layout == 4 ? mode == 2 : mode != 0 && layout >= 1 && layout <= 3;
 }
 struct RowArgs {
   const void* row;  // the edge's table row
   real t[6], slope[6];  // cubic offset in t[0], or B-spline value and derivative coefficients
+  bool bspline;
   bool plain;  // a row of four arrays of n_out reals, else the default layout of the precision
   int64_t n_out, woff;  // columns of a row; the slot of the instruction's first weight
   alignas(64) real gr[64 / sizeof(real)];  // dE/dr in lanes (a kernel's vector)
@@ -1068,12 +1070,44 @@ __attribute__((always_inline)) inline void row_wd(const RowArgs& a, typename VT:
   w = simd::vmadd(tv, simd::vmadd(tv, simd::vmadd(tv, D, C), B), A);
   dw = simd::vmadd(tv, simd::vmadd(two, C, t3 * D), B);
 }
+
+// Evaluate the value and radial derivative together. Load each row once and use the summation order
+// of RadialOp::bspline_eval. In fp32 only the value needs the centre coefficient in addition to the differences.
+template <class V>
+__attribute__((always_inline)) inline void row_bspline(const RowArgs& a, int64_t o, typename V::v& w, typename V::v& dw) {
+  constexpr bool fp64 = std::is_same_v<real, double>;
+  constexpr int first = fp64 ? 2 : 4;
+  const int64_t st = a.n_out;
+  const real* r = static_cast<const real*>(a.row) + a.woff + o;
+  const real* p = fp64 ? r : r + st / 2;
+  const auto x = V::load(p + first * st);
+  w = V::bcast(a.t[first]) * x;
+  dw = V::bcast(a.slope[first]) * x;
+  auto add = [&](int k) {
+    const auto y = V::load(p + k * st);
+    w = simd::vmadd(V::bcast(a.t[k]), y, w);
+    dw = simd::vmadd(V::bcast(a.slope[k]), y, dw);
+  };
+  if constexpr (fp64) {
+    add(3);
+    add(1);
+    add(4);
+    add(0);
+    add(5);
+  } else {
+    add(0);
+    add(3);
+    add(1);
+    add(2);
+    w = V::load(r + 2 * st) + w;
+  }
+}
 #if defined(__GNUC__) && !defined(__clang__) && !defined(__CUDACC__)
 #define TM_ROW_UNROLL _Pragma("GCC unroll 16")
 #else
 #define TM_ROW_UNROLL
 #endif
-template <int NH, int NP, bool SEND, class V>
+template <int NH, int NP, bool SEND, class V, bool BS>
 void row_block(const real* xb, const real* yb, const int32_t* hub, const int32_t* part, const int32_t* pid,
                const real* T, RowArgs& a, real* gt, real* ghb, int64_t Cn) {
   typedef typename V::v vec;
@@ -1102,7 +1136,8 @@ void row_block(const real* xb, const real* yb, const int32_t* hub, const int32_t
     for (int c = 0; c < NC; ++c) {
       const int64_t o = u + c * W;
       vec w, dw;
-      row_wd<V>(a, tv, t3, two, o, w, dw);
+      if constexpr (BS) row_bspline<V>(a, o, w, dw);
+      else row_wd<V>(a, tv, t3, two, o, w, dw);
       vec gw;
       TM_ROW_UNROLL
       for (int h = 0; h < NH; ++h) {
@@ -1138,11 +1173,11 @@ void row_block(const real* xb, const real* yb, const int32_t* hub, const int32_t
 #undef TM_ROW_UNROLL
 using RowFn = void (*)(const real*, const real*, const int32_t*, const int32_t*, const int32_t*, const real*,
                        RowArgs&, real*, real*, int64_t);
-template <bool SEND, class V>
+template <bool SEND, class V, bool BS = false>
 inline RowFn row_block_fn(int nh, int np) {
   switch (nh * 16 + np) {
 #define TM_ROW_SHAPE(H, P) \
-  case H * 16 + P: return &row_block<H, P, SEND, V>;
+  case H * 16 + P: return &row_block<H, P, SEND, V, BS>;
     TM_ROW_SHAPE(1, 1) TM_ROW_SHAPE(2, 1) TM_ROW_SHAPE(3, 1) TM_ROW_SHAPE(4, 1) TM_ROW_SHAPE(5, 1)
     TM_ROW_SHAPE(6, 1) TM_ROW_SHAPE(7, 1) TM_ROW_SHAPE(8, 1) TM_ROW_SHAPE(9, 1) TM_ROW_SHAPE(10, 1)
     TM_ROW_SHAPE(1, 2) TM_ROW_SHAPE(2, 2) TM_ROW_SHAPE(3, 2) TM_ROW_SHAPE(4, 2) TM_ROW_SHAPE(5, 2)
@@ -1153,6 +1188,11 @@ inline RowFn row_block_fn(int nh, int np) {
 #undef TM_ROW_SHAPE
     default: return nullptr;
   }
+}
+
+template <bool SEND, class V>
+inline std::array<RowFn, 2> row_kernels(int nh, int np) {
+  return {row_block_fn<SEND, V>(nh, np), row_block_fn<SEND, V, true>(nh, np)};
 }
 
 // One instruction over one tile: D1 input and D2 output components; MASK bit M * D1 + m1 set for each pair (M, m1),
@@ -1641,7 +1681,7 @@ struct ConvOp : Op {
   // Blocks of the instruction-level receiver kernel (recv_block; CPU schedule, built once per op).
   struct RecvBlock {
     RecvFn fn;
-    RowFn row_fn;               // the same block on the spline rows (row_block)
+    std::array<RowFn, 2> row_fn;  // cubic and B-spline versions of the same block
     int32_t hub_off, pair_off;  // into rb_hub; into rb_part and rb_pid
     bool by_m1;                 // hubs are input components (partners: output components), else the reverse
   };
@@ -1720,12 +1760,12 @@ struct ConvOp : Op {
 #ifdef TM_CONV_TILE_ZMM_BUILD
           if (conv_bwd_zmm(C)) {
             B.fn = recv_store && first ? recv_block_fn<true, TileZ>(nh, np) : recv_block_fn<false, TileZ>(nh, np);
-            B.row_fn = row_block_fn<false, TileZ>(nh, np);
+            B.row_fn = row_kernels<false, TileZ>(nh, np);
           } else
 #endif
           {
             B.fn = recv_store && first ? recv_block_fn<true, TileY>(nh, np) : recv_block_fn<false, TileY>(nh, np);
-            B.row_fn = row_block_fn<false, TileY>(nh, np);
+            B.row_fn = row_kernels<false, TileY>(nh, np);
           }
           first = false;
           B.hub_off = int32_t(rb_hub.size());
@@ -1748,7 +1788,7 @@ struct ConvOp : Op {
   // Blocks of the one-pass kernel (op_block): as plan_recv with the hubs always the input components m1
   struct OpBlock {
     OpFn fn;
-    RowFn row_fn;  // the same block on the spline rows (row_block)
+    std::array<RowFn, 2> row_fn;  // cubic and B-spline versions of the same block
     int32_t hub_off, pair_off;
   };
   std::vector<OpBlock> oblk;
@@ -1799,12 +1839,12 @@ struct ConvOp : Op {
 #ifdef TM_CONV_TILE_ZMM_BUILD
           if (conv_bwd_zmm(C)) {
             B.fn = recv_store && first ? op_block_fn<true, TileZ>(nh, np) : op_block_fn<false, TileZ>(nh, np);
-            B.row_fn = row_block_fn<true, TileZ>(nh, np);
+            B.row_fn = row_kernels<true, TileZ>(nh, np);
           } else
 #endif
           {
             B.fn = recv_store && first ? op_block_fn<true, TileY>(nh, np) : op_block_fn<false, TileY>(nh, np);
-            B.row_fn = row_block_fn<true, TileY>(nh, np);
+            B.row_fn = row_kernels<true, TileY>(nh, np);
           }
           first = false;
           B.hub_off = int32_t(ob_hub.size());
@@ -2542,14 +2582,14 @@ struct ConvOp : Op {
       if constexpr (SEND) {
         for (int32_t bi = ob_ptr[ii]; bi < ob_ptr[ii + 1]; ++bi) {
           const OpBlock& B = oblk[size_t(bi)];
-          B.row_fn(hb, gob, ob_hub.data() + B.hub_off, ob_part.data() + B.pair_off, ob_pid.data() + B.pair_off, T, a, gt,
-                   gacc + Bi.off, Cn);
+          B.row_fn[a.bspline](hb, gob, ob_hub.data() + B.hub_off, ob_part.data() + B.pair_off,
+                              ob_pid.data() + B.pair_off, T, a, gt, gacc + Bi.off, Cn);
         }
       } else {
         for (int32_t bi = rb_ptr[ii]; bi < rb_ptr[ii + 1]; ++bi) {
           const RecvBlock& B = rblk[size_t(bi)];
-          B.row_fn(B.by_m1 ? hb : gob, B.by_m1 ? gob : hb, rb_hub.data() + B.hub_off, rb_part.data() + B.pair_off,
-                   rb_pid.data() + B.pair_off, T, a, gt, nullptr, Cn);
+          B.row_fn[a.bspline](B.by_m1 ? hb : gob, B.by_m1 ? gob : hb, rb_hub.data() + B.hub_off,
+                              rb_part.data() + B.pair_off, rb_pid.data() + B.pair_off, T, a, gt, nullptr, Cn);
         }
       }
       if (pm_direct) continue;
@@ -2611,8 +2651,8 @@ struct ConvOp : Op {
     // The cubic kernel consumes only t[0].
     int64_t n_out = 0;
     const int layout = R.R ? R.R->spline_layout(&n_out) : 0;
-    const bool in_rows = conv_bwd_rows() && recv_ins && (onepass || !fuse) && Cn % (2 * TileY::W) == 0 &&
-                         layout >= 1 && layout <= 3 && R.rcut <= R.R->cutoff() &&
+    const bool in_rows = conv_bwd_rows(layout) && recv_ins && (onepass || !fuse) && Cn % (2 * TileY::W) == 0 &&
+                         R.rcut <= R.R->cutoff() &&
                          (layout != 3 || ilv_aligned(*R.R));
     auto rows_send = &ConvOp::rows_edge<true, TileY>, rows_recv = &ConvOp::rows_edge<false, TileY>;
 #ifdef TM_CONV_TILE_ZMM_BUILD
@@ -2645,6 +2685,7 @@ struct ConvOp : Op {
         const bool fuse_e = fuse && (!resid || rv[size_t(e)] >= 0);  // this edge has a reverse edge
         if (in_rows) {
           RowArgs a;
+          a.bspline = layout == 4;
           a.plain = layout == 2;
           a.n_out = n_out;
           real inv_h;

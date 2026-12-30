@@ -74,9 +74,9 @@ static int check_shape(int nh, int np, bool st, int64_t C, std::mt19937& rng) {
 }
 
 // The reference of row_block from its table row: w and dw/dt per channel, then the sums of the block
-template <class V>
+template <class V, bool BS = false>
 static int check_row_shape(int nh, int np, bool send, bool plain, int64_t C, std::mt19937& rng) {
-  const RowFn fn = send ? row_block_fn<true, V>(nh, np) : row_block_fn<false, V>(nh, np);
+  const RowFn fn = send ? row_block_fn<true, V, BS>(nh, np) : row_block_fn<false, V, BS>(nh, np);
   if (!fn) {
     std::printf("no row kernel for %d hubs x %d partners\n", nh, np);
     return 1;
@@ -95,14 +95,16 @@ static int check_row_shape(int nh, int np, bool send, bool plain, int64_t C, std
   fill(T);
   const std::vector<real> gh0 = gh;
   // the row in its layout (plain, or the default one of the precision), and its coefficients per column
-  std::vector<unsigned char> row(size_t(n_out + 16) * 4 * sizeof(real));
-  std::vector<long double> coef(size_t(4 * n_out));
-  for (int64_t c = 0; c < n_out; ++c)
-    for (int k = 0; k < 4; ++k) {
+  const int64_t stride = BS && sizeof(real) == 4 ? 2 * n_out : n_out;
+  const int count = BS ? 6 : 4;
+  std::vector<unsigned char> row(size_t(stride + 16) * count * sizeof(real));
+  std::vector<long double> coef(size_t(count * stride));
+  for (int64_t c = 0; c < stride; ++c)
+    for (int k = 0; k < count; ++k) {
       const float f = float(uni(rng));
-      coef[size_t(k * n_out + c)] = f;
-      if (plain) {
-        reinterpret_cast<real*>(row.data())[k * n_out + c] = f;
+      coef[size_t(k * stride + c)] = f;
+      if (plain || BS) {
+        reinterpret_cast<real*>(row.data())[k * stride + c] = f;
       } else if (sizeof(real) == 4) {
         reinterpret_cast<float*>(row.data())[(c / 16 * 4 + k) * 16 + c % 16] = f;
       } else if (k < 2) {
@@ -119,8 +121,14 @@ static int check_row_shape(int nh, int np, bool send, bool plain, int64_t C, std
   RowArgs a;
   a.row = row.data();
   a.t[0] = real(0.375);
+  a.bspline = BS;
+  if constexpr (BS)
+    for (int k = 0; k < 6; ++k) {
+      a.t[k] = real(uni(rng));
+      a.slope[k] = real(uni(rng));
+    }
   a.plain = plain;
-  a.n_out = n_out;
+  a.n_out = stride;
   a.woff = woff;
   V::store(a.gr, V::bcast(real(0.5)));  // added to
   fn(xb.data(), yb.data(), hub.data(), part.data(), pid.data(), T.data(), a, gt.data(), send ? gh.data() : nullptr, C);
@@ -130,10 +138,20 @@ static int check_row_shape(int nh, int np, bool send, bool plain, int64_t C, std
       rgh(gh0.begin(), gh0.end());
   long double rgr = 0.5L * V::W;
   for (int64_t u = 0; u < C; ++u) {
-    const long double A = coef[size_t(woff + u)], B = coef[size_t(n_out + woff + u)], Cc = coef[size_t(2 * n_out + woff + u)],
-                      D = coef[size_t(3 * n_out + woff + u)];
-    w[size_t(u)] = A + t * (B + t * (Cc + t * D));
-    dw[size_t(u)] = B + t * (2 * Cc + 3 * t * D);
+    if constexpr (BS) {
+      const bool diffs = sizeof(real) == 4;
+      if (diffs) w[size_t(u)] = coef[size_t(2 * stride + woff + u)];
+      for (int k = 0; k < (diffs ? 5 : 6); ++k) {
+        const long double x = coef[size_t(k * stride + (diffs ? n_out : 0) + woff + u)];
+        w[size_t(u)] += a.t[k] * x;
+        dw[size_t(u)] += a.slope[k] * x;
+      }
+    } else {
+      const long double A = coef[size_t(woff + u)], B = coef[size_t(n_out + woff + u)], Cc = coef[size_t(2 * n_out + woff + u)],
+                        D = coef[size_t(3 * n_out + woff + u)];
+      w[size_t(u)] = A + t * (B + t * (Cc + t * D));
+      dw[size_t(u)] = B + t * (2 * Cc + 3 * t * D);
+    }
     for (int k = 0; k < nk; ++k) {
       const size_t h = size_t(hub[size_t(k / np)] + u);
       const long double x = xb[h], y = yb[size_t(part[size_t(k)] + u)], tk = T[size_t(pid[size_t(k)])];
@@ -149,8 +167,8 @@ static int check_row_shape(int nh, int np, bool send, bool plain, int64_t C, std
   for (size_t i = 0; i < gh.size(); ++i) bad += wrong(gh[i], rgh[i]);
   for (int k = nk; k < npair; ++k) bad += gt[size_t(pid[size_t(k)])] != real(-77);
   if (bad)
-    std::printf("row kernel, %d hubs x %d partners, sender %d, plain rows %d, %lld channels: %d wrong values\n", nh, np,
-                int(send), int(plain), (long long)C, bad);
+    std::printf("row kernel, %d hubs x %d partners, sender %d, plain %d, B-spline %d, %lld channels: %d wrong values\n", nh,
+                np, int(send), int(plain), int(BS), (long long)C, bad);
   return bad;
 }
 
@@ -190,7 +208,9 @@ static int run() {
         for (int64_t C : {64, 96, 128}) bad += check_shape<TileZ>(nh, np, st != 0, C, rng);
         for (int64_t C : {64, 96, 128})
           for (bool plain : {false, true}) bad += check_row_shape<TileZ>(nh, np, st != 0, plain, C, rng);
+        bad += check_row_shape<TileZ, true>(nh, np, st != 0, false, 64, rng);
 #endif
+        bad += check_row_shape<TileY, true>(nh, np, st != 0, false, 64, rng);
         for (int64_t C : {16, 32, 48, 128})
           for (bool plain : {false, true}) bad += check_row_shape<TileY>(nh, np, st != 0, plain, C, rng);
       }
