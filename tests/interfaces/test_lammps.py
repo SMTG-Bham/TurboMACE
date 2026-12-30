@@ -160,6 +160,15 @@ def test_lammps_fp64_contraction_scales(tmp_path, monkeypatch):
     _check_restored(tmp_path, monkeypatch, rescaled_contraction_export("residual", 55))
 
 
+def test_lammps_fp64_attention_scales(tmp_path, monkeypatch):
+    """Successive edge matrices restore a tiny coefficient of the second contraction."""
+    lammps_variant("cpu")
+    from support.model_cases import cubic_radial_pair
+
+    _, scaled = cubic_radial_pair("edge")
+    _check_restored(tmp_path, monkeypatch, scaled)
+
+
 def _check_restored(tmp_path, monkeypatch, program):
     path = str(tmp_path / "restored.tmace")
     program.save(path)
