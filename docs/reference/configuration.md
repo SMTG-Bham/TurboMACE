@@ -469,6 +469,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | Setting | Effect |
 | --- | --- |
 | `OMP_NUM_THREADS` | Use this many OpenMP threads unless a model sets its own count. |
+| `TM_BATCH_SCHEDULES=0` | On SM100, use the CUDA schedules below that need a single system only for calls with one structure. By default, batches with as many atoms in total use them too. They change results by rounding only. |
 | `TM_CG_REUSE=1` | Experimental CUDA convolution shortcut for vector inputs. Reuse lower angular projections for L = 1 and 2 when the harmonic convention and all coefficients match. Off by default. |
 | `TM_CONV_BASIS_ZMAX=n` | Maximum number of active elements in the graph for the CUDA first-layer basis (default 8). The cache retains products for up to three previous element sets. |
 | `TM_CONV_BASIS=0` | Turn off the CUDA first-layer basis path (including checked rank reduction), which sums the radial MLP's hidden layer over each atom's edges and finishes with dense products. Eligible fp64 graphs have no size floor. The fp32 floor is 200 atoms, or 64 for automatically tuned dense binary 128-channel single systems with 80–128 stored edges per atom. An explicit `TM_CONV_BASIS_MIN` sets the floor and disables the exception. Results can differ by rounding. |
