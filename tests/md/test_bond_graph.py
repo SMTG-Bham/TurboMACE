@@ -10,7 +10,7 @@ from support.devices import requires_cuda
 from support.hip_drivers import CHECKPOINT, structures
 from torch.utils._python_dispatch import TorchDispatchMode
 
-from turbomace import load
+from turbomace import _graphed, load
 from turbomace.constraints import FixBondLengths
 from turbomace.md import MD, NVE, NVT, Bussi, Langevin, driver
 from turbomace.md._stepgraph import StepGraph
@@ -44,7 +44,7 @@ def host(monkeypatch):
     select, enabled = driver._small_bond_groups, driver._step_graph_on
     monkeypatch.setattr(driver, "_small_bond_groups", lambda kind, b, cfg: select("cuda", b, cfg))
     monkeypatch.setattr(driver, "_step_graph_on", lambda kind: enabled("cuda"))
-    monkeypatch.setattr(torch.cuda, "graph_pool_handle", lambda: None)
+    monkeypatch.setattr(_graphed, "run_pool", lambda owner, dev: SimpleNamespace(side=torch.cuda.Stream(dev)))
     monkeypatch.setattr(torch.cuda, "Stream", lambda dev: SimpleNamespace(wait_stream=lambda other: None))
     monkeypatch.setattr(torch.cuda, "current_stream", lambda dev: torch.cuda.Stream(dev))
     monkeypatch.setattr(torch.cuda, "stream", lambda stream: nullcontext())

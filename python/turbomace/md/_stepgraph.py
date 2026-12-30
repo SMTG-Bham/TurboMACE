@@ -112,7 +112,7 @@ class StepGraph:
         self.nstep, self.slot = z(dt=torch.int64), z(1, dt=torch.int64)
         self.nl_version = None
         self.pre_g = self.post_g = self.idle_post_g = None
-        self.pool = torch.cuda.graph_pool_handle()
+        self.pool = _graphed.run_pool(self, b.pos.device)
         self.core = b.md_backend
         self._init_fused(b, stepper)
         self._previous_event = None
@@ -357,7 +357,7 @@ class StepGraph:
         b = self.b
         # the batch's generator is registered: replays draw torch.randn noise as the eager step does. A replay first
         # sets its state with a kernel of its own, so a half that draws nothing (noise=False) goes without.
-        return _graphed.capture(body, torch.cuda.Stream(b.pos.device), self.pool, generator=b.gen if noise else None)
+        return self.pool.capture(body, generator=b.gen if noise else None)
 
     def _begin_chunk(self, step):
         if self.fused_pre or getattr(self.b, "md_core", None) is not None:  # (the build has the kernels)
@@ -376,7 +376,7 @@ class StepGraph:
         others = {kn: self.state_v[kn].clone() for kn in self.other_keys}
         gst = b.gen.get_state() if b.gen is not None else None
         self._begin_chunk(1)
-        side = torch.cuda.Stream(b.pos.device)
+        side = self.pool.side
         current = torch.cuda.current_stream(b.pos.device)
         side.wait_stream(current)
         try:

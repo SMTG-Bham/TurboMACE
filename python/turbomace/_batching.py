@@ -79,6 +79,9 @@ def _release_device_workspace(kind, model, workspace=True):
     if kind == "cuda":
         import torch
 
+        from . import _graphed
+
+        _graphed._POOLS.clear()
         torch.cuda.empty_cache()
 
 

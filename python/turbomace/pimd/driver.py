@@ -1056,14 +1056,10 @@ class _StepGraphs:
                         and not os.environ.get("TM_PIMD_GRAPH", "").strip().startswith("0"))
         self.entries = {}
         self.warm = set()
-        self.side = self.pool = None
+        self.pool = None
 
     def clear(self):
-        # Destroying every graph leaves the pool with no users, and torch refuses a new capture into a pool whose
-        # last graph is gone while its blocks are still cached (``use_count > 0`` assert). Capture the next graphs
-        # into a fresh pool, as the MD step graphs do on a rebuild.
         self.entries = {}
-        self.pool = None
 
     def run(self, name, fn, tensors, extra=()):
         if not self.enabled:
@@ -1085,14 +1081,10 @@ class _StepGraphs:
             self.stats.step_graph_captures += 1
 
     def _capture(self, name, fn, tensors, extra=()):
-        import torch
+        from .._graphed import run_pool
 
-        from .._graphed import capture
-
-        if self.side is None:
-            self.side = torch.cuda.Stream(tensors[0].device)
         if self.pool is None:
-            self.pool = torch.cuda.graph_pool_handle()
+            self.pool = run_pool(self, tensors[0].device)
         warm = None
         if name not in self.warm:  # lazy per-stream state (cuBLAS workspaces) on copies, not the run's tensors
             def warm():
@@ -1101,7 +1093,7 @@ class _StepGraphs:
                 for t, k in zip(extra, kept):
                     t.copy_(k)
                 self.warm.add(name)
-        return capture(lambda: fn(*tensors), self.side, self.pool, warm=warm)
+        return self.pool.capture(lambda: fn(*tensors), warm=warm)
 
 
 # A bead force (eV/A) beyond any physical one: the walker has run away (for example a bead on top of another atom)

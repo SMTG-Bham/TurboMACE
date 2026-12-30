@@ -181,6 +181,28 @@ def test_nve_checks_and_log():
         t.zero_()
 
 
+def test_runs_share_the_memory_of_their_graphs(monkeypatch):
+    """Runs whose step graphs hold torch's operations: the later ones allocate nothing, and all are the same run."""
+    from support.helpers import make_model, sample_structures
+
+    from turbomace import load
+    from turbomace.export.mace_export import export_model
+    from turbomace.md import MD, NPT, CRescale, Langevin
+
+    monkeypatch.setenv("TM_MD_GRAPH", "1")
+    tm = load(export_model(make_model(seed=3, zs=(1, 6, 8), r_max=4.5, num_interactions=2)), device="cuda")
+    atoms = [s for s in sample_structures() if s.pbc.all()][0]
+    md = MD(tm, ensemble=NPT(Langevin(), CRescale()), timestep=0.2, seed=7, log_interval=10)
+    held, runs = [], []
+    for _ in range(5):
+        out, stats = md.run([atoms], steps=40, temperature=300., return_stats=True)
+        assert not out[0].failed and stats.graph_captures and stats.graph_steps
+        runs.append(out[0].atoms.positions)
+        held.append(torch.cuda.memory_reserved())
+    assert held[1] == held[-1], held
+    assert all(np.array_equal(runs[0], x) for x in runs)
+
+
 def test_single_nve_native_sum_and_counters():
     """The compact path must preserve single-system reduction order and step numbering."""
     if torch.version.hip is not None or torch.cuda.get_device_capability() != (10, 0):

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- CUDA MD and path-integral runs reuse the memory of earlier runs' step
+  graphs. Before, each constant-pressure run left another 70 to 100 MiB in
+  PyTorch's cache.
+
 - [MD can call the model every few steps](docs/guide/md.md#call-the-model-every-few-steps)
   with `MD(model, fast_model=fast, full_every=K)`. `fit_fast_model` fits the
   inexpensive model that is integrated in between to a short ordinary run.
