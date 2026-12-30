@@ -66,6 +66,8 @@ struct DeviceSpline {
   // locate finds them as for the cubic tables. Generated programs fix the kind of table with TM_BSPLINE_ROWS.
 #if defined(TM_BSPLINE_ROWS)
   __host__ __device__ static constexpr bool bspline() { return TM_BSPLINE_ROWS; }
+#elif defined(__HIPCC__)
+  __host__ __device__ static constexpr bool bspline() { return false; }
 #else
   __host__ __device__ bool bspline() const { return cstride == 1; }
 #endif

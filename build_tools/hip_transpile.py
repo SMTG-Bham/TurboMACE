@@ -554,14 +554,17 @@ template <class Impl> void CudaEngineT<Impl>::set_host_offload(int mode) {""")
         # linear region removed from cuda_node_ops.cu: the exact radial MLP's
         # GEMMs take hipBLAS, the path TM_REX_TC=0 selects on CUDA.
         source = once(source, "    if (!tc_gemm(E, m, n, k, A, B, C, ldc)) E.gemm(", "    E.gemm(")
-        # The GPU table build (cuda_table_device.cuh) is CUDA only (cuBLAS DGEMMs and device kernels): HIP
-        # always builds the tables on the host.
-        source = once(source, '#include "cuda_table_device.cuh"\n\n', "")
+        # The GPU table builds (cuda_table_device.cuh, cuda_bspline_table.cuh) are CUDA only (cuBLAS DGEMMs and
+        # device kernels): HIP always builds the tables on the host, and takes no B-spline tables.
+        source = once(source, '#include "cuda_table_device.cuh"\n#include "cuda_bspline_table.cuh"\n\n', "")
         source = region(source, "    // The tables are built on the GPU by default",
                         "    // incremental", "    const bool dev = false;  // the GPU table build is CUDA only\n")
-        # HIP retains its host-only search. CUDA's automatic quintic fallback
-        # and the local pruning decision are both removed by the region above.
-        source = once(source, "prepare_host(E, use_five, prune && !use_five);", "prepare_host(E, use_five);")
+        # HIP retains its host-only search. CUDA's automatic fallbacks and the
+        # local pruning decision are both removed by the region above.
+        source = region(source, "    // incremental: preserve the previous host rows", "    quintic = use_five &&",
+                        "    prepare_host(E, use_five);\n")
+        source = region(source, "  // Quintic B-spline tables (common/bspline_grid.hpp) for the kernels",
+                        "  int bs_prefix = 0;\n", "")
     if name == "cuda_engine_impl.cuh":
         # No HIP definition exists; without the declaration a remaining call fails to compile.
         source = once(source, "bool ampere_linear_image();\n", "")
@@ -792,6 +795,9 @@ def convolution_types(math: str) -> str:
     types = region(types, "#if !defined(__HIPCC__)", "  __device__ __forceinline__ bool locate_q", "")
     types = region(types, "#if !defined(TM_FULL_CD) && !defined(__HIPCC__)",
                    "      const double2 v0 = *reinterpret_cast", "")
+    # Nor are the B-spline rows.
+    types = region(types, "#if defined(TM_BSPLINE_ROWS)", "  // the rows' factors at t",
+                   "  __host__ __device__ static constexpr bool bspline() { return false; }\n")
     types = re.sub(r"//[^\n]*", "", types)
     if "#" in types or ')TM_MATH"' in types:
         raise ValueError("review new conditional or delimiter in HIPRTC math types")

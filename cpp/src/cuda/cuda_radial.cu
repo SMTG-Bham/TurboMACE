@@ -1312,9 +1312,6 @@ struct CRadial : COp {
   // False, with nothing kept, when they exceed the budget too.
   // old: the rows of the B-spline build `before`, if the operation held one
   bool prepare_bspline(CudaEngineImpl& E, turbomace::bspline::Build& before, DBuf<fp>& old) {
-#ifdef __HIPCC__
-    return false;
-#else
     const int64_t line = 128 / int64_t(sizeof(fp)), pre = R.host.n_out == 1794 ? line - 1 : 0;
     R.table = DBuf<fp>();
     R.host.bs_build = std::move(before);
@@ -1343,7 +1340,6 @@ struct CRadial : COp {
     R.table.upload(rows.get(), t.size() + size_t(pre));
     decltype(R.host.table)().swap(R.host.table);
     return true;
-#endif
   }
   int bs_prefix = 0;
   void prepare(CudaEngineImpl& E) override {
