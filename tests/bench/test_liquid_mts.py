@@ -556,6 +556,45 @@ def test_window_predictor_uses_only_preceding_completed_steps():
     assert plain["first_match"] == pytest.approx(np.exp(-.5 * np.arange(2, 11)**2).mean())
 
 
+def test_window_variance_and_unused_slots_include_corrections_and_the_last_call():
+    from bench.liquid_windows import batch_moments, screen
+
+    # Branch probabilities change with the next start. Enumerate complete
+    # paths so a recurrence assuming identical independent batches fails.
+    rng = np.random.default_rng(1280)
+    for steps, width in [(9, 4), (7, 7), (8, 2), (6, 1)]:
+        probs = rng.uniform(size=(steps, width - 1))
+
+        def paths(i, count, weight):
+            if i == steps:
+                yield count, weight
+                return
+            end = min(i + width, steps)
+            for k in range(i, end - 1):
+                p = probs[i, k - i]
+                yield from paths(k + 1, count + 1, weight * (1 - p))
+                weight *= p
+            yield from paths(end, count + 1, weight)
+
+        outcomes = list(paths(0, 0, 1.))
+        assert sum(p for k, p in outcomes) == pytest.approx(1.)
+        mean = sum(k*p for k, p in outcomes)
+        variance = sum((k - mean)**2*p for k, p in outcomes)
+        assert batch_moments(probs) == pytest.approx((mean, variance))
+        assert batch_moments(np.zeros_like(probs)) == (steps, 0.)
+        assert batch_moments(np.ones_like(probs)) == ((steps + width - 1) // width, 0.)
+
+    # Always match. Only the last call has unused lanes.
+    ideal = np.zeros((11, 2, 3))
+    row, = screen(ideal, ideal, 2, [4], "last")["windows"]
+    assert row["batches"] == 3 and row["batch_sd"] == 0
+    assert row["unused_slots"] == 3 and row["utilization"] == .75
+    # Always correct the first step, which still counts towards progress.
+    row, = screen(np.full_like(ideal, 50.), ideal, 2, [4], "none")["windows"]
+    assert row["batches"] == 9 and row["batch_sd"] == 0
+    assert row["unused_slots"] == 27 and row["utilization"] == .25
+
+
 def test_window_checks_inputs_before_reporting_cost():
     from bench.liquid_windows import coefficients, expected_batches, match_probability, screen
 
