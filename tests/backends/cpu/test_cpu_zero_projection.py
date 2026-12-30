@@ -50,6 +50,7 @@ def test_same_bits(name, precision, monkeypatch):
     ({"h0": 163, "up0": -163, "sc0": -163}, "1"),  # both maps undo a change in the embedding
     ({"up1": 163, "msg1": -163}, "0"),  # pruning alone, without flushing any other channels
     ({"h0": 82, "sc0": -82, "up0": 81, "msg0": -163}, "1"),  # split the scale across two maps
+    ({"e0": -163, "e1": -163, "E": 163}, "1"),  # the energy scale can also undo a small map
 ])
 def test_fp64_rescaled_weights(powers, flush, monkeypatch):
     """A weight that rounds to zero in float32 can undo the scale of its input in float64."""
@@ -60,7 +61,9 @@ def test_fp64_rescaled_weights(powers, flush, monkeypatch):
             for key, name in op.params.items():
                 if key == "table" or key.startswith("w"):
                     tensors[name] = np.ldexp(p.tensors[name].astype(np.float64), powers[op.output])
-    q = replace(p, tensors=tensors)
+    ops = [replace(op, attrs={**op.attrs, "scale": op.attrs["scale"] * 2.0**powers[op.output]})
+           if op.op == "energy" and op.output in powers else op for op in p.ops]
+    q = replace(p, tensors=tensors, ops=ops)
     monkeypatch.setenv("TM_FLUSH_SUBNORMAL", flush)
     monkeypatch.setenv("TM_ZERO_PROJECTION", "0")
     original = load(p, precision="fp64")
