@@ -130,6 +130,9 @@ def test_wide_skin_scope(monkeypatch, ops):
         assert _packed_skin(cfg, [item()], dev, model) == width
     assert _packed_skin(cfg, [item(), item(64)], dev, model) == 2.  # a batch, by its densest structure
     assert _packed_skin(cfg, [item(), item(density=.1)], dev, model) == _packed_skin(cfg, [item(density=.1)], dev, model)
+    assert _packed_skin(cfg, [item(), item(density=.3)], dev, model) == 0.
+    with np.errstate(divide="raise", invalid="raise"):
+        assert _packed_skin(cfg, [item(), item(0)], dev, model) == 0.
     assert _packed_skin(cfg, [item(), item(pbc=(False,) * 3)], dev, model) == 0
     assert _packed_skin(cfg, [item(4)] * 2, dev, model) == 2. and _packed_skin(cfg, [item(4)] * 2, dev, model, 4) == 0
     assert _packed_skin(cfg, [item(40000)] * 2, dev, model) == 0
