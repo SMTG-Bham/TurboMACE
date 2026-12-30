@@ -330,6 +330,73 @@ continued = simulation.run(
 
 Reuse the same `MD` object, or one with the same seed, timestep, ensemble and `structure_ids`. With `noise="hash"`, the stateless thermostats (`Langevin`, `Bussi`, `Berendsen`, `Andersen` and `GJF`) reproduce one unbroken run to rounding (bit for bit on CUDA only with `TM_DETERMINISTIC=1`; see [Accuracy](../accuracy.md)). With `noise="torch"`, the random stream restarts on each call and repeats the first call's noise. Nosé–Hoover chains, barostat momenta and Monte Carlo step sizes restart with each call. `first_step` is unavailable with replica exchange and with `domains`; a `domains` run continues from its checkpoints instead (see [Simulate very large systems](large-systems.md)).
 
+## Call the model every few steps
+
+`MD` can integrate an inexpensive fitted model at every step and evaluate the
+full model only every `full_every` steps. The difference between the two enters
+as an impulse at those steps (multiple time stepping, also known as r-RESPA).
+Fit the fast model once per system and temperature, on a few hundred atoms:
+
+```python
+import turbomace as tm
+from turbomace.md import MD, NVT, Langevin, fit_fast_model, sample_frames
+
+model = tm.load("model.tmace", device="cuda")
+# 3,000 ordinary steps of an equilibrated cell, then 48 more evaluations and a linear fit
+frames = sample_frames(model, small_cell, temperature=300, timestep=1.0)
+fast = fit_fast_model(model, frames)
+print(fast.program.meta["fast_fit"])  # force_error, change_error on held-out frames
+fast.program.save("fast.tmace")
+
+md = MD(model, fast_model=fast, full_every=6, timestep=1.0, log_interval=60,
+        ensemble=NVT(Langevin(friction=0.01)))
+result = md.run(large_cell, temperature=300, steps=60_000)
+print(result.log["fast_error"].max())
+```
+
+`fast_model` also accepts a path or any other loaded TurboMACE model on the same
+device, but not a member of the model itself. The fitted form is a one-layer MACE
+model with products of two and a 6 Å cutoff. `cutoff=5.0` makes its steps about
+a third cheaper. In metals and water the fit stays as good, in ionic crystals it
+gets worse. It holds no list of bonds, so atoms may diffuse and react as far as
+the frames cover it.
+
+Lengthen the ordinary time step first. It needs no fit, and this option gains
+only against the longest ordinary step that is accurate enough for you.
+
+The full model still decides which step is allowed. Its difference from the fast
+model must change little over `full_every * timestep`, and an impulse whose period
+is a half or a third of a vibration can feed energy into it. Treat
+`full_every * timestep` as a new time step and test it:
+
+1. Run `NVE()` from an equilibrated state and compare the drift and scatter of
+   `conserved` with an ordinary run.
+2. Increase `full_every` until they degrade, then step back.
+3. Compare the observables you need with an ordinary run.
+
+A thermostat hides such heating. Do not skip the first step for `NVT` production.
+
+On a B200 the option was
+[compared with the longest ordinary step](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/fast-model-md-2026-12-29.md)
+that kept the energy, temperature and structure within fixed limits. It was 1.1
+to 1.4 times faster for water with MACE-MPA-0, about as fast for copper, slower
+for SrTiO₃, and unsafe for water with MACE-OFF23 small.
+
+`result.log["fast_error"]` is the size of the difference relative to the full
+forces, mass weighted. If it rises above the fitted `force_error`, the run has
+left the conditions of the frames. Sample there and fit again.
+
+Energies, forces, stress and pressure in the log and the result are those of the
+full model. They exist at its steps only, so `steps`, `first_step` and
+`log_interval` must be multiples of `full_every`. Trajectory frames can fall on
+any step. The option runs `NVE` and `NVT` with `Langevin`, `Bussi`, `Berendsen`,
+`Andersen` or `NoseHooverChain` at a fixed cell, in batches and with constraints,
+on the CPU and on CUDA. Barostats, `hma`, `bias`, `exchange`, `domains` and
+`MultiGPU` are refused.
+
+To repeat the fit, the timing and the comparison with ordinary runs on your own
+system, use `turbomace bench fast-model-md`.
+
 ## Check a force split for liquids
 
 The CPU benchmark `turbomace bench liquid-mts` fits a short-range pair

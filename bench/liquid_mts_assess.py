@@ -23,8 +23,8 @@ def _protocol(numbers):
     raise ValueError("these thresholds cover only water and aluminium")
 
 
-def _spectrum(v, dt, width):
-    """One-sided, Hann-windowed velocity power grouped into fixed frequency bins."""
+def _spectrum(v, dt, width, weight=None):
+    """One-sided, Hann-windowed velocity power grouped into fixed frequency bins, with ``weight(frequency)``."""
     n = len(v)
     centered = v - v.mean(axis=0)
     z = np.fft.rfft(centered * np.hanning(n)[:, None, None], axis=0)
@@ -32,6 +32,8 @@ def _spectrum(v, dt, width):
     power[1:] *= 2.
     if n % 2 == 0:
         power[-1] *= .5
+    if weight is not None:
+        power *= weight(np.fft.rfftfreq(n, dt))
     # Empty high-frequency bins cancel at matched sample times.
     bins = np.floor(np.fft.rfftfreq(n, dt) / width + 1.e-10)
     grouped = np.bincount(np.unique(bins, return_inverse=True)[1].ravel(), weights=power)

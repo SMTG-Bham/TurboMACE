@@ -37,7 +37,7 @@ def test_every_bench_module_is_a_benchmark_or_shared_code():
     "hip-tiles",
     "hip-dispersion",
     "collective-variables", "cuda-history", "cuda-simulation", "cuda-workloads", "cuda-sender",
-    "bond-md", "domain-staggered", "skin-stretch", "skin-stretch-driver", "umbrella-md", "liquid-mts", "materials-transfer",
+    "bond-md", "domain-staggered", "skin-stretch", "skin-stretch-driver", "umbrella-md", "liquid-mts", "fast-model-md", "materials-transfer",
 ])
 def test_simulation_and_committee_commands_dispatch_to_drivers(name):
     assert benchmarks.resolve(name, ["--help"], ROOT) == ("bench." + name.replace("-", "_"), ["--help"])

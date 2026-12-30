@@ -64,25 +64,29 @@ class BatchedEvaluator:
             host = graph["host_geometry"] = (np.ascontiguousarray(pbc, dtype=bool), cells)
         return host
 
+    def build(self, batch, positions, cell, cache=None):
+        """Replace the batch's neighbour graph without evaluating the model."""
+        batch.nl = None
+        batch.nl = build_graph(
+            self.model,
+            positions,
+            cell,
+            batch.pbc,
+            batch.system,
+            len(batch.counts),
+            self.r_list,
+            fixed_cell=self.fixed_cell,
+            cache=cache,
+            ws=self.nl_ws,
+        )
+        self.stats.rebuilds += 1
+
     def evaluate(self, batch, positions, cell, *, rebuild, virial, cache=None, out=None,
                  reserve=None, reserve_bytes=0, forces=True, node_energy=False):
         tm = self.model
         rebuilt = rebuild or batch.nl is None
         if rebuilt:
-            batch.nl = None
-            batch.nl = build_graph(
-                tm,
-                positions,
-                cell,
-                batch.pbc,
-                batch.system,
-                len(batch.counts),
-                self.r_list,
-                fixed_cell=self.fixed_cell,
-                cache=cache,
-                ws=self.nl_ws,
-            )
-            self.stats.rebuilds += 1
+            self.build(batch, positions, cell, cache)
         graph = batch.nl
         kw = self.model_inputs(batch, cell)
         edges, extra = graph_inputs(tm, graph, batch.species, batch.system32, cell, len(batch.counts),

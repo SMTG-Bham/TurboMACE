@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- [MD can call the model every few steps](docs/guide/md.md#call-the-model-every-few-steps)
+  with `MD(model, fast_model=fast, full_every=K)`. `fit_fast_model` fits the
+  inexpensive model that is integrated in between to a short ordinary run.
+  NVE and NVT at a fixed cell on the CPU and CUDA (#1021).
+
 - [Relaxed-ion scans](docs/guide/scans.md#relax-internal-coordinates)
   batch fixed-cell relaxations before fitting volumes or differentiating
   stress. The equilibrated volume series can feed a phonon calculation.
