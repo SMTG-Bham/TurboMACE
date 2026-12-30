@@ -814,6 +814,21 @@ def test_cuda_relax_counts_only_graph_matches_stored_edges(monkeypatch, precisio
         assert x.energy == y.energy
 
 
+def test_replaced_optimizer_steps_are_not_fused(monkeypatch):
+    """The fused CUDA step stands in for the optimiser's own ``step`` only: one replaced on the object or on the class, or
+    of a subclass, is called."""
+    from turbomace.relax._fused import _own_step
+
+    class Mine(LBFGS):
+        pass
+
+    hooked = LBFGS()
+    hooked.step = lambda *args: None
+    assert _own_step(LBFGS(memory=5)) and not _own_step(hooked) and not _own_step(Mine())
+    monkeypatch.setattr(LBFGS, "step", lambda self, *args: None)
+    assert not _own_step(LBFGS())
+
+
 def test_optimizer_step_out_of_memory_releases_the_engine_and_repeats_the_step(monkeypatch):
     """The optimiser step runs out of memory beside a large engine's workspace (2.1M atoms: the L-BFGS graph capture): the driver gives the workspace back once and takes the same (pure) step again."""
     import turbomace.relax.driver as drv
