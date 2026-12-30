@@ -8,11 +8,14 @@ import pytest
 import torch
 from support.devices import requires_cuda
 from support.hip_drivers import CHECKPOINT, structures
+from support.md_helpers import argon
+from support.relax_helpers import LJModel
 from torch.utils._python_dispatch import TorchDispatchMode
 
 from turbomace import load
 from turbomace.constraints import FixAtoms, FixBondLengths, FixCartesian, FixedPlane
-from turbomace.md import (MD, NPT, NVE, NVT, Bussi, CRescale, Langevin, LangevinPiston, MonteCarloBarostat,
+from turbomace.md import (MD, MTK, NPT, NVE, NVT, BerendsenBarostat, Bussi, CRescale, IsotropicMTK, Langevin,
+                          LangevinPiston, MaskedMTK, Melchionna, MelchionnaThermostat, MonteCarloBarostat,
                           NoseHooverChain, driver)
 from turbomace.md._stepgraph import StepGraph
 
@@ -141,6 +144,27 @@ def test_replayed_cells(host, monkeypatch, barostat, constraints):
     if (barostat, constraints) == ("monte-carlo", "both"):
         pytest.skip("a volume move does not take bonds with fixed atoms")
     verify(host, monkeypatch, CELLS[barostat](), "torch", constraints)
+
+
+@pytest.mark.parametrize("ensemble", [
+    NPT(Langevin(), CRescale(tau=20.)), NPT(Langevin(), BerendsenBarostat(tau=20.)),
+    NPT(Langevin(), LangevinPiston(tau=20.)), NPT(Langevin(), MonteCarloBarostat(interval=3, max_dv=.001)),
+    NPT(NoseHooverChain(), IsotropicMTK()), NPT(NoseHooverChain(), MTK()), NPT(NoseHooverChain(), MaskedMTK()),
+    NPT(MelchionnaThermostat(), Melchionna())], ids=lambda e: type(e.barostat).__name__)
+def test_barostats_tell_when_they_move_the_cell(ensemble, monkeypatch):
+    """The constraints follow the cell only at the stages that ``moves_cell`` names."""
+    kind, moved = type(ensemble.barostat), []
+    apply = kind.apply
+
+    def spy(self, st, stage):
+        told, cell = self.moves_cell(st, stage), st.cell.clone()
+        apply(self, st, stage)
+        moved.append(not torch.equal(cell, st.cell))
+        assert told or not moved[-1], stage
+
+    monkeypatch.setattr(kind, "apply", spy)
+    MD(LJModel(), ensemble=ensemble, timestep=4.).run([argon()], temperature=60, steps=9)
+    assert any(moved)
 
 
 @pytest.mark.cuda
