@@ -35,6 +35,24 @@ With 30 elements a step takes 25 to 37% less time and the peak is 41 to 63% lowe
 The first call takes 0.09 to 0.18 s longer, which 110 to 170 steps save again.
 Tables that were cubic stay cubic, and their steps take the same time within 0.3%.
 
+### With smaller node arrays
+
+The same cells at `eb98f818`, which places the arrays per atom better and builds
+the tables with less temporary memory.
+
+| Precision | Elements | Table | Step, ms | Peak GPU, MiB |
+| --- | ---: | --- | ---: | ---: |
+| fp32 | 2 | cubic → cubic | 0.91 → 0.91 | 1,390 → 1,086 |
+| fp32 | 8 | cubic → cubic | 1.20 → 1.19 | 2,074 → 1,772 |
+| fp32 | 12 | cubic → cubic | 1.15 → 1.15 | 3,120 → 2,788 |
+| fp32 | 30 | quintic → B-spline | 2.26 → 1.47 | 3,774 → 1,834 |
+| fp64 | 2 | cubic → cubic | 1.30 → 1.30 | 1,626 → 1,364 |
+| fp64 | 8 | cubic → cubic | 1.60 → 1.60 | 2,998 → 2,916 |
+| fp64 | 12 | cubic → cubic | 1.92 → 1.92 | 4,992 → 4,756 |
+| fp64 | 30 | quintic → B-spline | 3.51 → 2.21 | 6,816 → 2,210 |
+
+The first call with 30 elements takes 0.42 → 0.55 s in fp32 and 0.34 → 0.57 s in fp64.
+
 ## B200, each table by itself
 
 The same cells at `e24604a7`, with the table forced. Cubic tables have a budget
