@@ -96,3 +96,34 @@ def test_cuda_model_adds_native_fourier_d3():
                                    ref["forces"], rtol=0, atol=1e-8)
         np.testing.assert_allclose(with_fd3["stress"][s] - without["stress"][s], ref["stress"], rtol=0, atol=1e-9)
         offset += n
+
+
+@native_cuda
+@pytest.mark.parametrize("in_run", [False, True], ids=["single", "run"])
+def test_native_cuda_follows_a_changing_cell(in_run):
+    """One context whose cell grows past the next mesh size and back. Single calculations change the mesh and its FFT
+    plans between calls. A run keeps the mesh of its first cell. Both equal the host context at every cell."""
+    start = bulk("NaCl", "rocksalt", a=5.64, cubic=True) * (2, 2, 4)  # 22.56 Angstrom: 30 points at most 0.8 apart
+    start.rattle(0.05, seed=3)
+    model = FourierD3(parameters=PBE, backend="native", device="cuda")
+    gpu, cpu = model.create_context(start.numbers, 0), model.create_context(start.numbers, "cpu")
+    for context in (gpu, cpu):
+        context.set_start_cell(np.ascontiguousarray(start.cell.array) if in_run else None)
+    n, meshes = len(start), []
+    for scale in (1.0, 1.1, 1.0, 1.4, 1.1):
+        atoms = start.copy()
+        atoms.set_cell(scale * start.cell.array, scale_atoms=True)
+        cell, host = np.ascontiguousarray(atoms.cell.array), np.zeros(1 + 3 * n + 9)
+        x, p = np.ascontiguousarray(atoms.positions), host.ctypes.data
+        cpu.compute_ptr(x.ctypes.data, cell, [True] * 3, p, p + 8, p + 8 * (1 + 3 * n), 0, 0, 0, False)
+        pos, out = torch.as_tensor(x, device="cuda"), torch.zeros(1 + 3 * n + 9, dtype=torch.float64, device="cuda")
+        q = out.data_ptr()
+        gpu.compute_ptr(pos.data_ptr(), cell, [True] * 3, q, q + 8, q + 8 * (1 + 3 * n), 0, 0,
+                        torch.cuda.current_stream().cuda_stream, False)
+        got = out.cpu().numpy()
+        assert abs(got[0] - host[0]) / n < E_TOL
+        np.testing.assert_allclose(got[1:1 + 3 * n], host[1:1 + 3 * n], rtol=0, atol=F_TOL)
+        np.testing.assert_allclose(got[1 + 3 * n:], host[1 + 3 * n:], rtol=0, atol=S_TOL * atoms.get_volume())
+        meshes.append(int(gpu.info["mesh2"]))
+        assert meshes[-1] == int(cpu.info["mesh2"])
+    assert meshes == ([30, 30, 30, 40, 30] if in_run else [30, 32, 30, 40, 32])

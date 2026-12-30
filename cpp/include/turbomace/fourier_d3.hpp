@@ -45,7 +45,21 @@ FourierD3Setup fourier_d3_setup(const std::vector<std::int32_t>& elements, doubl
 
 // The mesh FourierD3 uses for n_atoms in the cell (rows are lattice vectors, Angstrom). Default: the paper's Table 1 by
 // atom count, with more points along a vector where that spaces them by more than 0.8 Angstrom.
-std::array<int, 3> fourier_d3_mesh(const FourierD3Options& options, std::size_t n_atoms, const double* cell_A);
+// start_cell_A (optional): the cell a run started from. The default mesh is then that cell's, so the energy has no
+// steps as the cell changes. A vector that grows until its points are more than 1 Angstrom apart gets a quarter more.
+std::array<int, 3> fourier_d3_mesh(const FourierD3Options& options, std::size_t n_atoms, const double* cell_A,
+                                   const double* start_cell_A = nullptr);
+
+// The cell a run started from, for fourier_d3_mesh: unset for single evaluations.
+class FourierD3StartCell {
+ public:
+  void set(const double* cell_A);  // null: unset
+  const double* get() const noexcept { return set_ ? cell_.data() : nullptr; }
+
+ private:
+  std::array<double, 9> cell_{};
+  bool set_ = false;
+};
 
 // Validates options (throws std::invalid_argument).
 void fourier_d3_check_options(const FourierD3Options& options);
@@ -65,6 +79,8 @@ class HostFourierD3Context {
   // periodic and nonsingular, or a coordination cutoff at or below the largest scaled pair radius.
   void compute(const double* positions_A, const double* cell_A, const bool* pbc, double* energy_eV,
                double* forces_eVA, double* virial_eV, double* node_energy_eV, bool accumulate);
+  // The start cell of the run that the next calls belong to (fourier_d3_mesh), or null.
+  void set_start_cell(const double* cell_A);
 
   // Replace the decomposition (lam [rank], v [species][7][rank]): testing hook for parity with another eigensolver.
   void set_decomposition(const std::vector<double>& lam, const std::vector<double>& v);
@@ -91,6 +107,7 @@ class CudaFourierD3Context {
   void compute_ptr(std::uintptr_t positions_A, const double* cell_A, const bool* pbc, std::uintptr_t energy_eV,
                    std::uintptr_t forces_eVA, std::uintptr_t virial_eV, std::uintptr_t node_energy_eV,
                    std::uintptr_t stream, bool accumulate);
+  void set_start_cell(const double* cell_A);  // as HostFourierD3Context
   void set_decomposition(const std::vector<double>& lam, const std::vector<double>& v);
   std::map<std::string, double> info() const;  // synchronises the context's last stream for cn_edges
   std::size_t size() const noexcept;

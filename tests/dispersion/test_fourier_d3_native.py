@@ -3,6 +3,7 @@
 
 import numpy as np
 import pytest
+import torch
 from ase import Atoms
 from ase.build import bulk
 
@@ -182,3 +183,83 @@ def test_relax_and_md_take_the_native_correction(program):
     VelocityVerlet(ref, timestep=0.5 * units.fs).run(5)
     np.testing.assert_allclose(result.atoms.positions, ref.positions, rtol=0, atol=1e-8)
     np.testing.assert_allclose(result.energy, ref.get_potential_energy(), rtol=0, atol=1e-8)
+
+
+@pytest.mark.parametrize("driver", ["montecarlo", "barostat", "relaxation"])
+def test_a_run_keeps_its_default_mesh_as_the_cell_changes(program, driver):
+    """The default mesh of a run is that of its first cell, so the energy has no jumps: a run whose cell grows past the
+    next mesh size equals one with that mesh set explicitly. A single calculation of the final cell takes its own."""
+    from turbomace.md import MD, NPT, CRescale, Langevin, MonteCarloBarostat
+    from turbomace.relax import ExpCell, Relaxation
+
+    atoms = bulk("C", "diamond", a=3.58, cubic=True) * (1, 1, 4)
+    atoms.set_atomic_numbers(np.random.default_rng(1).choice((1, 6, 8), size=len(atoms)))
+    atoms.rattle(0.02, seed=1)
+    results = []
+    for options in (dict(), dict(mesh=(16, 16, 18))):
+        fd3 = FourierD3(parameters=PBE, **options)
+        tm = load(program, device="cpu", dispersion=fd3)
+        assert fd3._mesh_for(len(atoms), atoms.cell.array) == (16, 16, 18)
+        if driver == "relaxation":
+            final = Relaxation(tm, cell=ExpCell(pressure=-1.0)).run([atoms], fmax=1e-3, steps=8)[0]
+            trace = [final.energy]
+        else:
+            barostat = (MonteCarloBarostat(pressure=-200.0, interval=1, max_dv=0.02, adapt=False)
+                        if driver == "montecarlo" else CRescale(pressure=-200.0, tau=2000.0))
+            final = MD(tm, ensemble=NPT(Langevin(0.01), barostat), timestep=0.5, seed=1, log_interval=1).run(
+                [atoms], steps=20, temperature=300.0)[0]
+            trace = final.log["energy"]
+        results.append((np.asarray(trace), final.atoms.positions, final.atoms.cell.array))
+        mesh = tm._dispersion_state.contexts[0].info
+        assert [mesh[f"mesh{a}"] for a in range(3)] == [16, 16, 18]
+    for got, expected in zip(*results):
+        np.testing.assert_array_equal(got, expected)
+    tm = load(program, device="cpu", dispersion=FourierD3(parameters=PBE))
+    assert FourierD3(parameters=PBE)._mesh_for(len(atoms), final.atoms.cell.array)[2] > 18  # the cell grew that far
+    tm.compute(final.atoms)
+    assert tm._dispersion_state.contexts[0].info["mesh2"] > 18
+
+
+def test_a_run_refines_a_mesh_that_becomes_too_coarse(program):
+    """The start cell's mesh holds up to 1 Angstrom between points. Then the axis gets a quarter more. An explicit
+    ``mesh`` or ``mesh_spacing`` does not read the start cell, and neither does the next single calculation."""
+    mesh = _host_module()._fourier_d3_mesh
+    default = FourierD3(parameters=PBE)._native_options()
+    start = np.diag([12.0, 12.8, 25.6])
+    for scale, expected in ((0.7, (16, 16, 32)), (1.0, (16, 16, 32)), (1.24, (16, 16, 32)), (1.26, (16, 20, 40)),
+                            (1.6, (20, 30, 50))):
+        assert tuple(mesh(default, 100, scale * start, start)) == expected
+    spacing = FourierD3(parameters=PBE, mesh_spacing=0.5)._native_options()
+    assert mesh(spacing, 100, 1.1 * start, start) == mesh(spacing, 100, 1.1 * start)
+    at = _crystal(0)
+    tm = load(program, device="cpu", dispersion=FourierD3(parameters=PBE))
+    first = tm.compute(at)
+    context = tm._dispersion_state.contexts[0]
+    context.set_start_cell(4.0 * at.cell.array)
+    np.testing.assert_array_equal(tm.compute(at)["forces"], first["forces"])
+    with pytest.raises(ValueError, match="cell must be"):
+        context.set_start_cell(np.zeros((2, 3)))
+
+
+def test_compute_torch_takes_the_start_cell_of_each_structure(program):
+    """``start_cells`` fixes the mesh of each structure of a batch by its own first cell; other shapes are refused."""
+    from turbomace.neighbors import build_graph
+
+    atoms = _crystal(0)
+    tm = load(program, device="cpu", dispersion=FourierD3(parameters=PBE))
+    g, cells, pbc = build_graph([atoms, atoms], tm.r_max, tm.species_of)
+    args = [torch.as_tensor(np.ascontiguousarray(a)) for a in
+            (g.positions, g.species, g.system, g.sender, g.receiver, g.shifts)]
+
+    def run(start_cells):
+        return tm.compute_torch(*args, 2, cells=np.stack(cells), pbc=np.stack(pbc), start_cells=start_cells)["energy"]
+
+    first = atoms.cell.array.copy()
+    first[2] *= 20.0 / np.linalg.norm(first[2])
+    energy = run(np.stack([atoms.cell.array, first]))
+    meshes = [[int(c.info[f"mesh{a}"]) for a in range(3)] for c in tm._dispersion_state.contexts]
+    assert meshes == [[16, 16, 16], [16, 16, 30]]
+    assert energy[0] != energy[1]
+    for bad in (atoms.cell.array, np.full((2, 3, 3), np.nan)):
+        with pytest.raises(ValueError, match="start_cells must be finite with shape"):
+            run(bad)

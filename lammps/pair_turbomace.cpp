@@ -578,6 +578,8 @@ void PairTurboMACE::init_style()
                       "them wrongly)", update->unit_style);
   if (force->newton_pair == 0) error->all(FLERR, "pair_style turbomace requires newton pair on");
   if (atom->tag_enable == 0) error->all(FLERR, "pair_style turbomace requires atom IDs");
+  if (fd3) api->fd3_destroy(fd3);  // each run chooses its default FourierD3 mesh from its first box
+  fd3 = nullptr;
   // Large CUDA runs: the engine finds the neighbours itself at every rebuild, so LAMMPS builds no list. Its list has
   // the same pairs unless it leaves some out (exclusions, bonded neighbours, NULL types, hybrid).
   engine_search = false;

@@ -1304,6 +1304,7 @@ struct Fd3 {
 #endif
 #endif
   int64_t n = 0;
+  bool started = false;  // the default mesh is that of the first cell
 };
 
 void* tm_fd3_create(const int32_t* numbers, int64_t n, const double* real_params, const int32_t* int_params, int device,
@@ -1367,6 +1368,13 @@ int tm_fd3_compute(void* p, const double* x, const double* cell, double* energy,
       throw std::invalid_argument("fd3_compute needs x, cell, energy, forces and virial");
     static const bool periodic[3] = {true, true, true};
 #ifdef TURBOMACE_LAMMPS_FD3
+    if (!f.started) {
+      if (f.host) f.host->set_start_cell(cell);
+#ifdef TURBOMACE_FOURIER_D3_CUDA
+      if (f.cuda) f.cuda->set_start_cell(cell);
+#endif
+      f.started = true;
+    }
     if (f.host) {
       f.host->compute(x, cell, periodic, energy, forces, virial, node_energy, false);
       return 0;

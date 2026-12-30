@@ -354,7 +354,7 @@ class _DispersionState:
         self._charges = None
 
     def prepare(self, species, system, n_systems, version, cells, pbc,
-                atomic_numbers=None, total_charges=None):
+                atomic_numbers=None, total_charges=None, start_cells=None):
         """Validate geometry and reuse contexts while system membership and species match."""
         if cells is None or pbc is None:
             raise ValueError("dispersion requires cells and pbc; a short-range graph is insufficient")
@@ -411,6 +411,13 @@ class _DispersionState:
             for s, context in enumerate(self.contexts):
                 if previous is None or s >= len(previous) or charges[s] != previous[s]:
                     context.set_charge(float(charges[s]))
+        elif self.config.model == "fourier_d3":  # set on every call: a context outlives a run
+            if start_cells is not None:
+                start_cells = np.ascontiguousarray(start_cells, dtype=np.float64)
+                if start_cells.shape != (n_systems, 3, 3) or not np.isfinite(start_cells).all():
+                    raise ValueError("start_cells must be finite with shape (n_systems, 3, 3)")
+            for s, context in enumerate(self.contexts):
+                context.set_start_cell(None if start_cells is None else start_cells[s])
         self._charges = charges.copy()
         return self.contexts, np.ascontiguousarray(cell), np.ascontiguousarray(periodic)
 

@@ -29,6 +29,10 @@ class BatchedEvaluator:
         # the cell cannot change while a graph lives, so the dispersion may read it from a host copy taken once per
         # graph; a fixed-cell relaxation sets it without fixed_cell, which also selects build_graph's caching
         self.host_fixed_cell = fixed_cell
+        # FourierD3 keeps the mesh of each structure's first cell as the cell changes: no energy jumps
+        self.start_cells = None
+        if getattr(getattr(model, "dispersion", None), "model", None) == "fourier_d3":
+            self.start_cells = [np.array(at.cell.array, dtype=np.float64) for at in structures]
         self.nl_ws = {}  # receives the search's bin table at each rebuild (build_graph round 2)
         self.charges = _dispersion_charges(model, structures)
         self.polar = _polar_inputs(model, structures)  # charge, spin and field of polar models
@@ -43,6 +47,8 @@ class BatchedEvaluator:
         kw = _dispersion_inputs(self.model, self.charges, cell, pbc, batch.items, self.polar)
         if kw and host_cells is not None:
             kw["host_cells"] = host_cells
+        elif kw and self.start_cells is not None:  # a cell that can change
+            kw["start_cells"] = np.stack([self.start_cells[it.index] for it in batch.items])
         feats = select_features(self.features, [it.index for it in batch.items])
         if feats is not None:
             kw["features"] = feats

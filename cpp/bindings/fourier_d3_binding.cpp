@@ -68,6 +68,14 @@ std::array<bool, 3> geometry(FdF64 cell, const std::vector<bool>& pbc) {
   return {pbc[0], pbc[1], pbc[2]};
 }
 
+// A [3, 3] cell, or null for None.
+const double* optional_cell(const nb::object& value, FdF64& cell) {
+  if (value.is_none()) return nullptr;
+  cell = nb::cast<FdF64>(value);
+  if (cell.ndim() != 2 || cell.shape(0) != 3 || cell.shape(1) != 3) throw nb::value_error("cell must be [3, 3]");
+  return cell.data();
+}
+
 template <class F>
 void translate(F&& f) {  // invalid input -> ValueError
   try {
@@ -97,6 +105,13 @@ void bind_host_fourier_d3(nb::module_& m) {
       .def_prop_ro("max_index", &HostFourierD3Context::max_index)
       .def("set_decomposition", &HostFourierD3Context::set_decomposition, nb::arg("lam"), nb::arg("v"))
       .def(
+          "set_start_cell",
+          [](HostFourierD3Context& ctx, nb::object value) {
+            FdF64 cell;
+            ctx.set_start_cell(optional_cell(value, cell));
+          },
+          nb::arg("cell").none())
+      .def(
           "compute_ptr",
           [](HostFourierD3Context& ctx, uintptr_t pos, FdF64 cell, std::vector<bool> periodic, uintptr_t energy,
              uintptr_t forces, uintptr_t virial, uintptr_t node_energy, uintptr_t /*charges*/,
@@ -122,11 +137,12 @@ void bind_host_fourier_d3(nb::module_& m) {
     out["rank_error"] = s.rank_error;
     return out;
   });
-  m.def("_fourier_d3_mesh", [](nb::dict options, size_t n_atoms, FdF64 cell) {
+  m.def("_fourier_d3_mesh", [](nb::dict options, size_t n_atoms, FdF64 cell, nb::object start_cell) {
     auto o = options_from(options);
-    auto mesh = turbomace::fourier_d3_mesh(o, n_atoms, cell.data());
+    FdF64 start;
+    auto mesh = turbomace::fourier_d3_mesh(o, n_atoms, cell.data(), optional_cell(start_cell, start));
     return std::vector<int>(mesh.begin(), mesh.end());
-  });
+  }, nb::arg("options"), nb::arg("n_atoms"), nb::arg("cell"), nb::arg("start_cell") = nb::none());
   // FFT testing hooks: real [n0, n1, n2] -> interleaved complex half spectrum, and back
   m.def("_fourier_d3_rfft3", [](FdF64 x) {
     if (x.ndim() != 3) throw nb::value_error("rfft3 needs a 3D array");
@@ -163,6 +179,13 @@ void bind_cuda_fourier_d3(nb::module_& m) {
       .def_prop_ro("size", &CudaFourierD3Context::size)
       .def_prop_ro("max_index", &CudaFourierD3Context::max_index)
       .def("set_decomposition", &CudaFourierD3Context::set_decomposition, nb::arg("lam"), nb::arg("v"))
+      .def(
+          "set_start_cell",
+          [](CudaFourierD3Context& ctx, nb::object value) {
+            FdF64 cell;
+            ctx.set_start_cell(optional_cell(value, cell));
+          },
+          nb::arg("cell").none())
       .def(
           "compute_ptr",
           [](CudaFourierD3Context& ctx, uintptr_t pos, FdF64 cell, std::vector<bool> periodic, uintptr_t energy,
