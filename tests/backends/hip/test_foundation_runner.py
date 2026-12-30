@@ -150,6 +150,12 @@ def test_profiles_are_reproducible_and_reject_unsupported_elements(profile, elem
         runner.structures(profile, [8])
 
 
+def _radial_model(engine, *slots):
+    ops = [SimpleNamespace(op="radial", output=f"R{i}") for i in range(len(slots))]
+    return SimpleNamespace(engine=engine, notices=[], spline_error=0., program=SimpleNamespace(ops=ops),
+                           value_ids={op.output: slot for op, slot in zip(ops, slots)})
+
+
 @pytest.mark.parametrize("path,size,requested", [
     ({}, 0, "spline"),
     ({"radial 3 exact": 0}, 0, "spline"),
@@ -158,19 +164,77 @@ def test_profiles_are_reproducible_and_reject_unsupported_elements(profile, elem
     ({"radial 3 cubic": 0}, 0, "spline"),
     ({"radial 3 quintic": 8}, 8, "exact"),
     ({"radial 3 unknown": 8}, 8, "spline"),
+    ({"radial 4 cubic": 8}, 8, "spline"),
+    ({"radial 3 cubic": 8, "radial 3 bspline": 8}, 16, "spline"),
+    ({"radial 3 mislabelled exact": 0}, 0, "exact"),
+    ({"radial 3 exact": 0, "radial 7 exact": 0}, 0, "exact"),
+    ({"radial 3 cubic": True}, 1, "spline"),
+    ({"radial 3 cubic": 8}, 8.0, "spline"),
 ])
 def test_radial_report_must_confirm_every_operation(path, size, requested):
     engine = SimpleNamespace(memory_report=lambda: dict(path, spline_tables=size))
-    tm = SimpleNamespace(engine=engine, notices=[], spline_error=0.)
-    mode = dict(radial=requested)
+    tm = _radial_model(engine, 3)
+    mode = dict(radial=requested, spline_tol=1e-7)
     with pytest.raises(RuntimeError, match="every radial operation"):
         runner.check_radial_path(tm, mode)
     assert mode["radial_methods"] == path and mode["spline_bytes"] == size
 
 
+def test_radial_report_matches_the_program_and_requested_table():
+    path = {"radial 3 bspline": 16}
+    tm = _radial_model(SimpleNamespace(memory_report=lambda: dict(path, spline_tables=sum(path.values()))), 3, 5)
+    mode = dict(radial="spline", spline_tol=1e-7, required_table="bspline")
+    with pytest.raises(RuntimeError, match="every radial operation"):
+        runner.check_radial_path(tm, mode)
+    path["radial 5 cubic"] = 8
+    with pytest.raises(RuntimeError, match="bspline"):
+        runner.check_radial_path(tm, mode)
+    assert mode["radial_methods"] == path
+    del mode["required_table"]
+    runner.check_radial_path(tm, mode)
+    assert mode["radial_output_ids"] == [3, 5]
+
+
+@pytest.mark.parametrize("change", [2, 3, 4])
+def test_check_radial_on_every_repeat_and_after_release(change):
+    calls = []
+
+    def report():
+        slot = 6 if len(calls) == change else 3
+        return {f"radial {slot} exact": 0, "spline_tables": 0}
+
+    def compute(*args, **kwargs):
+        calls.append(True)
+        return dict(energy=0., forces=np.zeros((1, 3)), node_energy=np.zeros(1))
+
+    tm = _radial_model(SimpleNamespace(memory_report=report, release_workspace=lambda: None), 3)
+    tm.compute = compute
+    mode = dict(radial="exact")
+    with pytest.raises(RuntimeError, match="every radial operation"):
+        runner.repeated_prediction(tm, None, False, mode)
+    assert len(calls) == change and mode["radial_methods"] == {"radial 6 exact": 0}
+
+
+def test_spline_method_must_survive_workspace_release():
+    path = {"radial 3 bspline": 16}
+
+    def release():
+        path.clear()
+        path["radial 3 cubic"] = 16
+
+    engine = SimpleNamespace(memory_report=lambda: dict(path, spline_tables=16), release_workspace=release)
+    tm = _radial_model(engine, 3)
+    tm.compute = lambda *a, **k: dict(energy=0., forces=np.zeros((1, 3)), node_energy=np.zeros(1))
+    mode = dict(radial="spline", spline_tol=1e-7)
+    with pytest.raises(RuntimeError, match="changed"):
+        runner.repeated_prediction(tm, None, False, mode)
+    assert mode["radial_methods"] == {"radial 3 cubic": 16}
+
+
 def test_table_target_and_oracle_limits_are_independent():
     engine = SimpleNamespace(memory_report=lambda: {"radial 4 cubic": 80, "spline_tables": 80})
-    tm = SimpleNamespace(engine=engine, notices=["interval cap"], spline_error=2e-10)
+    tm = _radial_model(engine, 4)
+    tm.notices, tm.spline_error = ["interval cap"], 2e-10
     mode = dict(radial="spline", spline_tol=1e-10)
     runner.check_radial_path(tm, mode)
     assert mode["stored_error_within_tol"] is False
@@ -182,6 +246,7 @@ def test_table_target_and_oracle_limits_are_independent():
 
 @pytest.mark.parametrize("args", [
     ["--extra-spline-tol", "0"], ["--extra-spline-tol", "1e-7"], ["--extra-spline-tol", "nan"],
+    ["--require-table", "spline"],
     ["--extra-spline-tol", "1e-8", "--extra-spline-tol", "1.0e-8"], ["--cpu-control", "--device", "hip"],
 ])
 def test_invalid_controls_rejected_before_starting(args, tmp_path):
@@ -285,6 +350,7 @@ def test_cpu_control_is_separate_and_keeps_default_cases(tmp_path, monkeypatch, 
         ("fp32", "exact", 1e-7), ("fp32", "spline", 1e-7), ("fp64", "spline", 1e-8)]
     for mode in report["modes"]:
         assert len(mode["cases"]) == 2 and "derivatives" in mode, mode.get("error")
+        assert mode["radial_output_ids"] and mode["radial_checks"] >= 4 * len(mode["cases"]) + 1
         assert all(all(c["identical_after_release"].values()) for c in mode["cases"])
         assert bool(mode["spline_bytes"]) == (mode["radial"] == "spline")
         expected = include_isolated and mode["radial"] == "exact"
