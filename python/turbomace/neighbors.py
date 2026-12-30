@@ -1600,7 +1600,9 @@ def packed_skin(model, n: int, cell, pbc, device=None) -> float:
     if not env_set("TM_SKIN_ROWS") and torch.cuda.get_device_capability(device) not in PACKED_SKIN_GPUS:
         return 0.0
     sphere = PACKED_SKIN_NEIGHBOURS * abs(np.linalg.det(cell)) / n
-    return min(PACKED_SKIN, (sphere * 0.75 / np.pi) ** (1 / 3) - model.r_max)
+    # A compressed cell may already exceed the row budget at the cutoff.
+    # Zero leaves the choice of ordinary padding to the caller.
+    return max(0.0, min(PACKED_SKIN, (sphere * 0.75 / np.pi) ** (1 / 3) - model.r_max))
 
 
 def call_atoms(sizes, budget: int, max_systems=None) -> int:
