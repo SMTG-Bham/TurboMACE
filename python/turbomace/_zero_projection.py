@@ -34,6 +34,30 @@ def _activation_scales(attrs):
                 yield spec["cst"]
 
 
+def _radial_scale(op, peaks):
+    """Multiply successive scales and take the maximum at sums and parallel branches."""
+    if op.op == "edge_mlp":
+        product = 1.0
+        for j, act in enumerate(op.attrs["acts"]):
+            product *= peaks.get("w_r" if j == 0 else f"w{j}", 1.0)
+            if act is not None:
+                product *= max(1.0, abs(float(act["cst"])))
+        return product
+
+    largest = 1.0
+    for i, group in enumerate(op.attrs["groups"]):
+        prefix = f"g{i}_"
+        # Source and target tables are concatenated with the basis.
+        product = max(peaks.get(prefix + "src", 1.0), peaks.get(prefix + "tgt", 1.0))
+        for j, act in enumerate(group["acts"]):
+            product = max(product * peaks.get(prefix + f"w{j}", 1.0), peaks.get(prefix + f"b{j}", 1.0))
+            product = max(product * peaks.get(prefix + f"lng{j}", 1.0), peaks.get(prefix + f"lnb{j}", 1.0))
+            if act is not None:
+                product *= max(1.0, abs(float(act["cst"])))
+        largest = max(largest, product)
+    return largest
+
+
 def rescaled(program):
     """Screen fp64 programs with large factors before discarding tiny ones.
 
@@ -71,16 +95,8 @@ def rescaled(program):
             if not gain < 2.0**97:
                 return True
 
-        # Successive factors in one radial network multiply. Parallel
-        # output groups share an op, so take the largest group product.
-        groups = op.attrs.get("groups", ()) if op.op in ("radial", "edge_mlp") else ()
-        for i, group in enumerate(groups):
-            product = 1.0
-            for j, act in enumerate(group["acts"]):
-                product *= peaks.get(f"g{i}_w{j}", 1.0)
-                if act is not None:
-                    product *= max(1.0, abs(float(act["cst"])))
-            largest = max(largest, product)
+        if op.op in ("radial", "edge_mlp"):
+            largest = max(largest, _radial_scale(op, peaks))
 
         # A sum selects the larger input scale. A convolution multiplies
         # its inputs. The padded monomial width bounds the polynomial degree.
