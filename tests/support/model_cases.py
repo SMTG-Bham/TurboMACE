@@ -99,6 +99,26 @@ def rescaled_radial_export(split):
     return p
 
 
+def rescaled_contraction_export(name, power):
+    """Multiply the first messages by 2**power and undo it separately at each polynomial degree."""
+    p = variant_export(name)
+    up = next(op for op in p.ops if op.output == "up0")
+    assert set(up.params) == {"w0"}
+    key = up.params["w0"]
+    p.tensors[key] = np.ldexp(p.tensors[key].astype(np.float64), power)
+    op = next(op for op in p.ops if op.output == "pc0")
+    for j in range(len(op.attrs["blocks"])):
+        key = op.params[f"w{j}"]
+        w = p.tensors[key].astype(np.float64)
+        _, mono, path = p.tensors[op.params[f"uidx{j}"]].T
+        degrees = (p.tensors[op.params[f"mono{j}"]] >= 0).sum(axis=1)[mono]
+        degree = np.zeros(w.shape[1], dtype=int)
+        degree[path] = degrees
+        np.testing.assert_array_equal(degree[path], degrees)
+        p.tensors[key] = np.ldexp(w, -power * degree[None, :, None])
+    return p
+
+
 def make_variant_cases(name):
     """Export every head and evaluate its MACE oracle once for this architecture."""
     kw = VARIANTS[name]

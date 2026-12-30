@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from support.helpers import sample_structures
-from support.model_cases import rescaled_radial_export, variant_export
+from support.model_cases import rescaled_contraction_export, rescaled_radial_export, variant_export
 from turbomace import load
 from turbomace import _zero_projection as zp
 from turbomace.neighbors import build_graph
@@ -94,8 +94,16 @@ def test_live_weights_stay():
 @pytest.mark.parametrize("split", [False, True])
 @pytest.mark.parametrize("flush", ["0", "1"])
 def test_fp64_radial_scales(monkeypatch, split, flush):
-    p = variant_export("residual")
-    q = rescaled_radial_export(split)
+    _check_fp64_scaling(monkeypatch, variant_export("residual"), rescaled_radial_export(split), flush)
+
+
+@pytest.mark.parametrize("name,power", [("corr2_lmax2", 83), ("residual", 55), ("corr4", 42)])
+def test_fp64_contraction_scales(monkeypatch, name, power):
+    """A power below 97 can undo a tiny weight when a monomial repeats the input."""
+    _check_fp64_scaling(monkeypatch, variant_export(name), rescaled_contraction_export(name, power), "1")
+
+
+def _check_fp64_scaling(monkeypatch, p, q, flush):
     monkeypatch.setenv("TM_ZERO_PROJECTION", "0")
     monkeypatch.setenv("TM_FLUSH_SUBNORMAL", flush)
     original = load(p, precision="fp64", radial="exact")
