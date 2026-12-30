@@ -253,8 +253,17 @@ some of these weights too. In fp64 they lead to subnormal numbers, which a
 CPU computes very slowly, so the loader sets weights of at most 2⁻¹⁵⁰ to zero
 for the fp64 CPU engine. See [TinyWeights.lean](https://github.com/SMTG-Bham/TurboMACE/blob/main/proofs/TinyWeights.lean)
 for the bounds. Energies, forces and stresses kept all their bits in every
-comparison with the full calculation. Set `TM_ZERO_PROJECTION=0` before
-loading to keep all weights.
+comparison with the full MP-0 calculation.
+
+Large factors elsewhere in a model can make a tiny weight significant.
+Before dropping any fp64 weights the loader multiplies the largest
+absolute value in each floating-point parameter tensor and the explicit
+energy and activation scales, counting factors below one as one. It
+keeps the original parameters if the product reaches 2⁹⁷. Such a factor
+could bring 2⁻¹⁵⁰ up to half an ulp at one. This screens for rescaled
+weights. It does not bound the activations, the number of neighbours
+or cancellation in a particular calculation. Set `TM_ZERO_PROJECTION=0`
+before loading to compare against the original projections.
 
 With `precision="fp32"` and `radial="exact"`, the loader also checks which
 radial columns the remaining convolutions read. If they all use a prefix
