@@ -56,7 +56,7 @@ It runs on CPU, CUDA and Metal models, not HIP. Structures that are not fully pe
 
 By default the mesh has at least 16, 32, 64 or 128 points per axis for up to 200, 2,000, 20,000 and more atoms, and at most 0.8 Å between points along each lattice vector. PBE energies are then within about 0.1 meV/atom of a converged mesh, and forces within about 0.5 meV/Å. Functionals with a smaller damping radius, such as revPBE and BLYP, have errors a few times larger. For tighter results set `mesh_spacing=0.6`. Vacuum adds mesh points too, so for a molecule in a large box use `Dispersion`.
 
-`MD`, `Relaxation` and each LAMMPS `run` choose the default mesh from their first cell and keep it as the cell changes, so the energy has no jumps. If a cell vector grows until its points are more than 1 Å apart, it gets a quarter more points. The errors just before that are 2 to 4 times those at 0.8 Å.
+`MD`, `Relaxation` and each LAMMPS `run` choose the default mesh from their first cell and keep it as the cell changes, so the energy has no jumps. If a cell vector grows until its points are more than 1 Å apart, for example when a compressed cell expands, it gets a quarter more points. The errors just before that are 2 to 4 times those at 0.8 Å, and the energy steps once by up to that error. To avoid both, set `mesh` for the largest cell you expect.
 
 Separate calculations each choose a mesh from their own cell. Set `mesh` to use one mesh for an equation of state, for elastic constants, or when ASE or another program changes the cell. `mesh_spacing` always follows the current cell.
 
