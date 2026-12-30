@@ -37,7 +37,10 @@ def test_cuda_readout_matches_cpu(name):
     _close(load(prog, device="cuda", precision="fp32").compute(structs), cpu, 2e-4, (name, "fp32"))
 
 
-@pytest.mark.parametrize("direction,block", [("weights", 1), ("coordinates", 1), ("timed", 3)])
+@pytest.mark.parametrize("direction,block", [
+    ("weights", 1), ("coordinates", 1), ("timed", 1),
+    ("weights", 3), ("coordinates", 3), ("timed", 3),
+])
 def test_captured_feature_rows_outlive_replays_and_changing_structures(direction, block):
     import torch
 
@@ -54,9 +57,20 @@ def test_captured_feature_rows_outlive_replays_and_changing_structures(direction
     kw = dict(device="cuda", batch_size=2, stress=True, dtype=torch.float64)
     reference = readout_features(model, structures, orientation="weights", **kw)
     actual = readout_features(model, structures, orientation=direction, seed_block=block, capture=True, **kw)
-    assert actual.record_seconds > 0
+    # A winning second probe supplies a recording for its own batch only.
+    # All other batches must still record a fresh derivative graph.
+    reused = sum(plan["reused"] for plan in actual.sweep_timings)
+    if direction == "timed":
+        assert actual.sweep_timings
+        for plan in actual.sweep_timings:
+            assert all(cost["record_seconds"] > 0 for cost in plan["costs"].values()), plan
+    if reused == 3:
+        assert actual.record_seconds == 0
+    else:
+        assert actual.record_seconds > 0
     assert sum(actual.orientation.values()) == 3
     # A subsequent call may have reused the allocator's storage and the original stream.
     readout_features(model, changed, orientation="coordinates", capture=True, **kw)
     for key in ("energy", "forces", "phi", "jac", "stress", "sjac"):
-        np.testing.assert_allclose(getattr(actual, key), getattr(reference, key), atol=1.e-10, rtol=1.e-10)
+        np.testing.assert_allclose(getattr(actual, key), getattr(reference, key), atol=1.e-10, rtol=1.e-10,
+                                   err_msg=f"{key}, {direction=}, {block=}, timings={actual.sweep_timings}")
