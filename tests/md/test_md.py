@@ -473,8 +473,9 @@ def test_cuda_step_graph_is_bit_identical(synthetic, monkeypatch, name, noise):
     """TM_MD_GRAPH (round 6): the integrator half of the steps of a speculative chunk replayed as CUDA graphs (static
     buffers, a device step counter, the batch's generator registered with the graphs) gives the eager chunk's
     trajectory bit for bit, with rebuilds, undone chunks, logs and frames inside the chunks. Langevin runs the
-    fused kernels (and the torch kernels with TM_MD_FUSED=0), Bussi with hash noise the torch kernels; the integrator
-    state is float64 whatever the engine's precision."""
+    fused kernels (and the torch kernels with TM_MD_FUSED=0). Bussi and Andersen act at the end of a step, so its first
+    half is fused with them too, while the others change it and keep the torch kernels. The integrator state is float64
+    whatever the engine's precision."""
     from support.helpers import sample_structures
     from turbomace import load
     from turbomace.md import GJF, GLE, Andersen, MelchionnaThermostat, VECLangevin
@@ -508,7 +509,7 @@ def test_cuda_step_graph_is_bit_identical(synthetic, monkeypatch, name, noise):
             monkeypatch.setenv(k_, v_)
         runs[name_] = MD._run_with_options(structures, tm, **kw)
     (a, sa) = runs["0"]
-    assert sa.graph_chunks == 0 and any(fused) == (name == "langevin")
+    assert sa.graph_chunks == 0 and any(fused) == (name in ("langevin", "bussi", "andersen"))
     for key in ("1", "nosingle", "nocache", "nostatic", "nofused", "nooverlap"):
         b, sb = runs[key]
         assert sb.graph_chunks > 0 and sb.replays > 0 and 1 < sa.rebuilds == sb.rebuilds
