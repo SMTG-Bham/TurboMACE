@@ -89,6 +89,39 @@ def tangent (m d : Nat → Rat) : List Nat → Rat
   | [] => 0
   | i :: l => d i * prod m l + m i * tangent m d l
 
+/-- A common scale on the message occurs once for every factor of the monomial.
+    Each repeated index contributes again. -/
+theorem prod_scaled (s : Rat) (m : Nat → Rat) (l : List Nat) :
+    prod (fun i => s * m i) l = s ^ l.length * prod m l := by
+  induction l with
+  | nil => simp [prod]
+  | cons i l ih =>
+    simp only [prod, ih, List.length_cons, Rat.pow_succ]
+    grind
+
+/-- A constant scale multiplies the message and its derivative alike. -/
+theorem tangent_scaled (s : Rat) (m d : Nat → Rat) (l : List Nat) :
+    tangent (fun i => s * m i) (fun i => s * d i) l = s ^ l.length * tangent m d l := by
+  induction l with
+  | nil => simp [tangent]
+  | cons i l ih =>
+    simp only [tangent, prod_scaled, ih, List.length_cons, Rat.pow_succ]
+    grind
+
+/-- Compensating a scale in the coefficient for each degree preserves both the value
+    and the directional derivative of that term, even if the new coefficient is tiny. -/
+theorem compensate (m d : Nat → Rat) (l : List Nat) {s w c : Rat} (h : c * s ^ l.length = w) :
+    c * prod (fun i => s * m i) l = w * prod m l ∧
+    c * tangent (fun i => s * m i) (fun i => s * d i) l = w * tangent m d l := by
+  rw [prod_scaled, tangent_scaled, ← Rat.mul_assoc, ← Rat.mul_assoc, h]
+  exact ⟨rfl, rfl⟩
+
+/-- The cubic regression. The coefficient is below the fp32 half-step. Counting
+    the input scale just once would leave it below the fp64 screen at one. -/
+example : (1 / 2 ^ 165 : Rat) ≤ 1 / 2 ^ 150 ∧
+    (1 / 2 ^ 165 : Rat) * 2 ^ 55 < 1 / 2 ^ 53 ∧
+    (1 / 2 ^ 165 : Rat) * (2 ^ 55) ^ 3 = 1 := by decide +kernel
+
 /-- How much smaller a component is because of its weights. -/
 def small (e : Rat) (dead : Nat → Bool) (i : Nat) : Rat := if dead i then e else 1
 
@@ -243,6 +276,7 @@ example : (1 / 2 ^ 150 : Rat) * (1 / 2 ^ 150) < 1 / 10 ^ 90 := by decide +kernel
 
 #print axioms dot_within
 #print axioms flushed_within
+#print axioms compensate
 #print axioms energy
 #print axioms forces
 
