@@ -85,6 +85,27 @@ def test_cpu_noise_follows_the_keys_in_another_default_device_context():
     assert actual.device == keys.device and torch.equal(actual, expected)
 
 
+def test_noise_checks_the_vector_and_output_before_dispatch():
+    keys = torch.arange(5)
+    with pytest.raises(ValueError, match="one-dimensional"):
+        hashed_normals(keys[:, None], 21, 17)
+    for bad in (torch.empty((5, 1)), torch.empty((1, 5, 3)), torch.empty((5, 3), device="meta")):
+        with pytest.raises(ValueError, match="out"):
+            hashed_normals(keys, 21, 17, out=bad)
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=[pytest.mark.cuda, requires_cuda])])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_noise_writes_only_the_requested_view(device, dtype):
+    keys = torch.arange(9, device=device)
+    whole = torch.full((len(keys), 3, 2), 5., device=device, dtype=dtype)
+    for out in (whole[:, :, 0], whole[:, :, 0].contiguous()):
+        want = hashed_normals(keys, 21, 17).to(dtype)
+        assert hashed_normals(keys, 21, 17, out=out) is out
+        torch.testing.assert_close(out, want, rtol=1.e-14, atol=1.e-15)
+        assert (whole[:, :, 1] == 5.).all()
+
+
 @pytest.mark.parametrize("dim", [1, 3])
 @pytest.mark.parametrize("step", [None, 0, 17, STEP_MUL - 1, 5 * STEP_MUL + 3, 10**12, -5])
 def test_cpu_loop_matches_the_tensor_operations_bit_for_bit(dim, step, monkeypatch):

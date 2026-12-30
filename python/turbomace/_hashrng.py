@@ -61,10 +61,13 @@ def _cuda_normals(keys, step, offset, out):
 
     device_step = isinstance(step, torch.Tensor)
     if (torch.version.hip is not None or not hasattr(_core, "_cuda_hash_normals")
-            or (device_step and (step.dim() or step.dtype != torch.int64 or not step.is_cuda))):
+            or (device_step and (step.dim() or step.dtype != torch.int64 or step.device != keys.device))):
         return None
     if out is None:
         out = torch.empty((len(keys), 3), dtype=torch.float64, device=keys.device)
+    elif out.dtype != torch.float64 or not out.is_contiguous() or out.requires_grad or out.is_neg():
+        # The kernel writes three adjacent doubles per key. Let copy_ handle conversions and views.
+        return None
     keys = keys.contiguous()
     with torch.cuda.device(keys.device):
         _core._cuda_hash_normals(len(keys), keys.data_ptr(), step is not None,
@@ -98,9 +101,13 @@ def _native(keys, stream, dim, step, out):
 def normals(keys, stream: int, dim: int = 3, step=None, out=None):
     """Standard normals ``(len(keys), dim)`` for the int64 ``keys`` in ``stream``, or with ``step`` the keys' numbers at
     that step: an int, a 0-d int64 tensor (the captured step graphs count on the device) or one step per key.
-    ``out``: a contiguous float64 tensor for them."""
+    ``out``: a tensor of this shape on the same device. CUDA writes directly to contiguous float64 buffers."""
     import torch
 
+    if keys.ndim != 1:
+        raise ValueError("noise keys must be one-dimensional")
+    if out is not None and (out.shape != (len(keys), dim) or out.device != keys.device):
+        raise ValueError(f"noise out must have shape ({len(keys)}, {dim}) on {keys.device}")
     z = _native(keys, stream, dim, step, out)
     if z is not None:
         return z
