@@ -133,6 +133,7 @@ exclude_also = [
     "def _cuda_nl_search\\(",
     "def _cuda_nl_numpy\\(",
     "def capture\\(fn, side, pool",  # _graphed.py: CUDA-graph capture (CPU tensors run the function directly)
+    "class RunPool:",  # _graphed.py: the stream and memory pool of those captures
     "def _capture\\(self, key, args, device\\)",
     "class _StepGraphs\\b",  # pimd/driver.py: CUDA-graph replay of the PIMD step
     "if k == 1 and sg_on and graph_single",  # md/driver.py: steps on the captured step graphs
