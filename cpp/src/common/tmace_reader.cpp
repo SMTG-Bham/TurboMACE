@@ -1001,15 +1001,19 @@ bool prune_chain(OpCall& c, OpCall& l, OpCall& s, bool fp64) {
 
 // Whether large factors could undo a tiny weight in float64 (turbomace._zero_projection.rescaled): the product of the
 // largest magnitude in each tensor and each activation factor reaches 2^97, which brings 2^-150 up to half an ulp
-// at 1. Magnitudes below 1 count as 1. Values that are not finite count as large.
+// at 1. Also follow the largest factor per op through the graph, accounting for an input repeated in a monomial.
+// Magnitudes below 1 count as 1. Values that are not finite count as large.
 bool rescaled(const Lowered& L) {
   double gain = 1.0;
-  for (const auto& op : L.ops)
+  std::map<int, double> paths;
+  for (const auto& op : L.ops) {
+    double largest = 1.0;
     for (const auto& [key, v] : op.params.F) {
       // Lowering packs the constants of successive layers in one array. Each can amplify its input.
       if (key == "csts" || key == "mlp_csts") {
         for (double x : v) {
           if (!(std::abs(x) < 0x1p97)) return true;
+          largest = std::max(largest, std::abs(x));
           gain *= std::max(1.0, std::abs(x));
           if (gain >= 0x1p97) return true;
         }
@@ -1020,9 +1024,32 @@ bool rescaled(const Lowered& L) {
         if (!(std::abs(x) < 0x1p97)) return true;
         top = std::max(top, std::abs(x));
       }
+      largest = std::max(largest, top);
       gain *= top;
       if (gain >= 0x1p97) return true;
     }
+    double upstream = 1.0;
+    for (int id : op.in) {
+      auto it = paths.find(id);
+      if (it == paths.end()) continue;
+      if (op.kind == "conv")
+        largest *= it->second;
+      else
+        upstream = std::max(upstream, it->second);
+    }
+    largest *= upstream;
+    if (op.kind == "symcon" && upstream > 1.0) {
+      int64_t width = 1;
+      for (const auto& [key, shape] : op.params.shape)
+        if (key.rfind("mono", 0) == 0 && shape.size() == 2) width = std::max(width, shape[1]);
+      for (int64_t j = 1; j < width; ++j) {
+        largest *= upstream;
+        if (largest >= 0x1p97) return true;
+      }
+    }
+    if (largest >= 0x1p97) return true;
+    paths[op.out] = largest;
+  }
   return false;
 }
 }  // namespace
