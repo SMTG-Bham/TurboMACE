@@ -129,7 +129,8 @@ def test_device_tables_over_budget_fall_back_like_the_host(precision, variant_ca
 def test_budget_transitions(smaller, device_tables, precision, monkeypatch, capfd):
     """Check inclusive byte thresholds, replay and switching back to the original cubic table.
 
-    B-spline tables replace cubic ones over the budget, and quintic tables with TM_BSPLINE=0."""
+    B-spline tables replace cubic ones over the budget, and quintic tables with TM_BSPLINE=0. B-splines finer than
+    spline_tol give way to those of spline_tol first."""
     from support.helpers import make_model
     from support.model_cases import VARIANTS
     from turbomace.export.mace_export import export_model
@@ -165,6 +166,11 @@ def test_budget_transitions(smaller, device_tables, precision, monkeypatch, capf
     # Reuse the control model to compare both builds at inclusive thresholds.
     monkeypatch.delenv("TM_CUDA_GRID_PRUNE")
     again, _ = run(n, smaller)
+    if smaller == "bspline":
+        coarser, loose = run(n - 1, smaller)
+        assert 0 < loose < n
+        n = loose
+        np.testing.assert_array_equal(run(n, smaller)[0]["forces"], coarser["forces"])
     with pytest.warns(TurboMACEWarning, match="exact radial MLP"):
         exact, _ = run(n - 1, "exact")
     restored, _ = run(nc, "cubic")

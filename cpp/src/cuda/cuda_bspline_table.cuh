@@ -129,7 +129,9 @@ bool build_bspline_device(CudaEngineImpl& E, RadialOp& h, double tol, double& la
   const int64_t pitch = (no + line - 1) / line * line, stride = sizeof(T) == 4 ? 2 * pitch : pitch;
 
   TbMlp mlp(h);
-  const int64_t cap = mlp.cap;
+  // A pair keeps its rows when another element is added, so they must not depend on the pairs built with it.
+  mlp.rowwise = env_on("TM_TABLE_FIXED");
+  const int64_t cap = mlp.cap = std::min<int64_t>(mlp.cap, 1 << 18);
   mlp.reserve(cap);
   DBuf<double> dcolmax, spare, terr;
   // the coefficients replace the last activations of the MLP

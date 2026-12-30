@@ -496,20 +496,23 @@ __global__ void k_tb_input_product(int m, int n, const double* __restrict__ a,
   c[row * ldc + col] = t;
 }
 
-// The 64-wide product uses a 16 by 32 tile. Each warp writes four rows.
-__global__ void k_tb_product(int m, int n, const double* __restrict__ a,
+// The product uses a 16 by 32 tile. Each warp writes four rows. K: the inner width, 0 for any k. The numbers of a row
+// do not depend on the other rows, which a library product does not promise.
+template <int K>
+__global__ void k_tb_product(int m, int n, int k, const double* __restrict__ a,
                              const double* __restrict__ b, double* __restrict__ c, int ldc) {
+  const int w = K ? K : k;
   const int x = threadIdx.x, y = threadIdx.y;
   const int col = blockIdx.x * 32 + x, row = blockIdx.y * 16 + y;
   __shared__ double sa[16][9];
   __shared__ double sb[8][32];
   double r0 = 0, r1 = 0, r2 = 0, r3 = 0;
   #pragma unroll 1
-  for (int p = 0; p < 64; p += 8) {
+  for (int p = 0; p < w; p += 8) {
     const int i = y * 4 + x / 8, ai = blockIdx.y * 16 + i;
-    sa[i][x % 8] = ai < m ? a[ai * 64 + p + x % 8] : 0.;
-    sb[y][x] = col < n ? b[(p + y) * n + col] : 0.;
-    sb[y + 4][x] = col < n ? b[(p + y + 4) * n + col] : 0.;
+    sa[i][x % 8] = ai < m && (K || p + x % 8 < w) ? a[ai * w + p + x % 8] : 0.;
+    sb[y][x] = col < n && (K || p + y < w) ? b[(p + y) * n + col] : 0.;
+    sb[y + 4][x] = col < n && (K || p + y + 4 < w) ? b[(p + y + 4) * n + col] : 0.;
     __syncthreads();
     #pragma unroll
     for (int j = 0; j < 8; ++j) {
@@ -549,6 +552,7 @@ struct TbMlp {
   int64_t n_out = 0, nb = 0, mw = 1, cap = 0;
   double r_cut = 0;
   int apply_cutoff = 0;
+  bool rowwise = false;  // the values of a row do not depend on the batch it comes in (up to 2^18 rows per batch)
   DBuf<double> X, Z, cut, dcut, Y, D, r;
   DBuf<int32_t> s, t;
   explicit TbMlp(const RadialOp& h) {
@@ -617,9 +621,16 @@ struct TbMlp {
     s.ensure_exact(size_t(rows));
     t.ensure_exact(size_t(rows));
   }
-  static void gemm(CudaEngineImpl& E, int64_t m, int64_t n, int64_t k, const double* A, const double* Bm, double* C,
-                   int64_t ldc) {  // row-major C[m, n] = A[m, k] B[k, n]
+  void gemm(CudaEngineImpl& E, int64_t m, int64_t n, int64_t k, const double* A, const double* Bm, double* C,
+            int64_t ldc) const {  // row-major C[m, n] = A[m, k] B[k, n]
     if (m == 0 || n == 0) return;
+    if (rowwise) {
+      const dim3 blocks(unsigned((n + 31) / 32), unsigned((m + 15) / 16)), threads(32, 4);
+      if (k == 64) k_tb_product<64><<<blocks, threads, 0, E.stream>>>(int(m), int(n), 64, A, Bm, C, int(ldc));
+      else k_tb_product<0><<<blocks, threads, 0, E.stream>>>(int(m), int(n), int(k), A, Bm, C, int(ldc));
+      CK(cudaGetLastError());
+      return;
+    }
     const bool input = k == 10 && (n == 1 || n == 64);
     const bool hidden = k == 64 && (n == 64 || n == 512 || n == 1280);
     if (E.sm100 && (input || hidden) && m <= 32768 && ldc <= 8192 && env_on("TM_TABLE_FIXED")) {
@@ -627,7 +638,7 @@ struct TbMlp {
         k_tb_input_product<<<nblocks(m * n, 256), 256, 0, E.stream>>>(int(m), int(n), A, Bm, C, int(ldc));
       } else {
         const dim3 blocks(unsigned(n / 32), unsigned((m + 15) / 16)), threads(32, 4);
-        k_tb_product<<<blocks, threads, 0, E.stream>>>(int(m), int(n), A, Bm, C, int(ldc));
+        k_tb_product<64><<<blocks, threads, 0, E.stream>>>(int(m), int(n), 64, A, Bm, C, int(ldc));
       }
       CK(cudaGetLastError());
       return;

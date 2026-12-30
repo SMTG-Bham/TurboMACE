@@ -277,7 +277,9 @@ np.savez(sys.argv[1], **result)
     pytest.param({"TM_CONV_ORDER": "0"}, id="unordered"),
     pytest.param({"TM_CONV_LOC": "0"}, id="no-locations"),
     pytest.param({"TM_FWD_STAGE": "1"}, id="forced-staging"),
-    pytest.param({"TM_BSPLINE": "1"}, id="bspline"),
+    # (B-spline tables leave the first layer to the general convolution, whose number of partial sums per atom follows
+    # TM_FWD_CPT)
+    pytest.param({"TM_BSPLINE": "1", "TM_FWD_J": "1"}, id="bspline"),
 ])
 def test_mixed_large_graph_dispatch(tmp_path, options):
     """Exercise mixed receiver windows and large forward dispatch across graph recapture."""
