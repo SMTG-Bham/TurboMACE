@@ -388,19 +388,28 @@ def test_stored_sums_follow_the_model_flush_setting(flush, monkeypatch):
     assert np.any(program.tensors[key])
 
 
-def test_stored_sums_keep_rescaled_weights(monkeypatch):
-    """Two large activation scales undo tiny weights in fp64. Preserve them in every swap layer."""
-    from support.model_cases import rescaled_radial_export
+@pytest.mark.parametrize("source", ["activations", "contraction"])
+def test_stored_sums_keep_rescaled_weights(monkeypatch, source):
+    """Successive activations or repeated inputs undo tiny weights. Preserve them in every swap layer."""
+    from support.model_cases import rescaled_contraction_export, rescaled_radial_export, variant_export
     from turbomace import load
     from turbomace.md._swap_sums import Stages, StoredSums
 
     monkeypatch.setenv("TM_ZERO_PROJECTION", "1")
     monkeypatch.setenv("TM_FLUSH_SUBNORMAL", "1")
-    model = load(rescaled_radial_export(split=True), precision="fp64")
+    program = (rescaled_radial_export(split=True) if source == "activations"
+               else rescaled_contraction_export("residual", 55))
+    model = load(program, precision="fp64")
     at = chain(6)
     sites = StoredSums(Stages(model), at)
     assert sites.values["msg1"].shape == (len(at), 256)
     i, j = unlike_pairs(at, 1, 21)[0]
+    if source == "contraction":
+        # Compare with the unscaled program in case both the full model
+        # and its separately lowered stages made the same wrong decision.
+        original = StoredSums(Stages(load(variant_export("residual"), precision="fp64")), at)
+        np.testing.assert_array_equal(sites.site_energy, original.site_energy)
+        assert sites.change(i, j) == original.change(i, j)
     before, after = SwapMonteCarlo(model)._energies([at, SwapMonteCarlo._swapped(at, i, j)])
     assert sites.change(i, j) == pytest.approx(after - before, abs=1e-9, rel=0)
 
