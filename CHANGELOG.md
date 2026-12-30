@@ -42,7 +42,8 @@
   does in fp32, and node arrays take up to 41% less memory. In fp64 it also sets other weights of at most 2⁻¹⁵⁰ to zero,
   whose products were subnormal. The tested MACE-MP-0 energies, forces and stresses kept all their bits.
   Models with large compensating scales can need even tiny weights. The fp64 loader screens for large
-  factors. Set `TM_ZERO_PROJECTION=0` to retain the full calculation.
+  factors along the graph, including successive edge and radial layers
+  and repeated inputs to a contraction. Set `TM_ZERO_PROJECTION=0` to retain the full calculation.
 
 - CUDA `Relaxation` of long lists of small structures builds the result
   objects while the GPU computes, and refills its batches by the step times

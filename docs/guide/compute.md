@@ -265,7 +265,11 @@ which could bring 2⁻¹⁵⁰ up to half an ulp at one.
 
 A second check follows the largest factor of each operation along the
 graph. It multiplies successive weights and activation scales in the same
-radial network and takes the largest product across parallel groups.
+radial or edge network. For example, four edge matrices scaled by 2¹²
+and an activation scaled by 2⁶ give 2⁵⁴ before the next contraction.
+This check includes per-element input tables, biases and the affine
+coefficients of layer normalisation. Parallel groups contribute their
+largest scale.
 It takes the larger input scale at a sum, multiplies input scales at a
 convolution and counts a contraction's input once per factor of its
 longest monomial. For example, an input scaled by 2⁵⁵ can undo a factor
@@ -274,7 +278,8 @@ the actual weights that round to zero. It keeps the original parameters
 if this scale could bring one of them up to 2⁻⁵³.
 
 These checks screen for rescaled weights. They do not bound all products
-of parameters, the activations, the number of neighbours
+of parameters, the activations, division by a small standard deviation,
+the number of neighbours
 or cancellation in a particular calculation. Set `TM_ZERO_PROJECTION=0`
 before loading to compare against the original projections. The LAMMPS
 pair style makes the same checks on the CPU, but not yet with CUDA.
