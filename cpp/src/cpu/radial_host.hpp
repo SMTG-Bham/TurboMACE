@@ -1256,6 +1256,13 @@ struct RadialOp : Op, RadialFn {
       double w[6];
       bspline_row_weights(ts, w);
       for (int k = 0; k < 6; ++k) t[k] = real(w[k]);
+      if (inv_h) {
+        w[5] = 0;
+        if constexpr (std::is_same_v<real, double>) bspline::derivative_weights(ts, w);
+        else bspline::slope_weights(ts, w);
+        for (int k = 0; k < 6; ++k) t[6 + k] = real(w[k] * ih);
+        *inv_h = 1;
+      }
       return table_rd() + size_t(row) * size_t(bs_stride);
     }
     *t = real(ts);
