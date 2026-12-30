@@ -54,12 +54,15 @@ disabled when the skin could conceal such a jump.
 On the host, the pair term and coordination numbers of D3 with rational damping
 use no neighbour list in a periodic cell (`src/host/host_image_sums.hpp`). The C6
 coefficient of an atom pair is the same for all its images, so the geometry
-enters through a few sums over the lattice translations per pair. With `b` the
-pair's displacement folded into the cell, a translation `T` can matter only if
-`|T| <= c + |b|`, so a table of translations ordered by length serves every pair
-as a prefix. The table (`src/core/image_table.hpp`) is kept while the cell
-deforms, with the strain bound above. Molecules, cells with few images within the
-cutoff and systems whose tables would exceed 256 MiB use the lists.
+enters through a few sums over the lattice translations per pair. The pair's
+displacement `b` is folded into the cell, and the cell is divided into bins of
+about 3.5 Å. With `m` the centre of the bin of `b`, a translation `T` can matter
+only if `|m + T| <= c + |b - m|`, so each bin has a list of translations ordered
+by `|m + T|` that serves its pairs as a prefix. The lists
+(`src/core/image_table.hpp`) are kept while the cell deforms, with the strain
+bound above. Only one vector per pair is stored, for the forces through the
+coordination numbers. Molecules, cells with few images within the cutoff and
+systems whose vectors would exceed 256 MiB use the neighbour lists.
 
 The table generators and their shared standard-library helper are retained in
 `tools/`. With Python 3.11 or newer, run these commands from the repository root
