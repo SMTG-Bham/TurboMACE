@@ -981,6 +981,23 @@ transfer callback. Both occur inside `compute`. Avoid adding nested times
 or maxima from different ranks. The [profile checks](baselines/domain-scaling-2026-12.md#check-profile-coverage)
 show how to compare these counters.
 
+Use CUDA events to measure the gap that remains during overlap. Leave
+`--prof` off so that the profiling barriers do not interrupt it.
+
+```bash
+TM_HALO_TIME=1 MASTER_ADDR=$(hostname) MASTER_PORT=29502 srun -n 8 --gres=gpu:8 \
+    turbomace bench domain 29 110 --model "$OMAT_TMACE" --tag strong15-events >strong15-events.log
+turbomace bench domain --rank-summary strong15-events.log --events --gpus 8 \
+    --tag strong15-events --output events.json
+```
+
+With a collected archive, `--job` selects one launch when tags repeat across jobs.
+Use `gap_ms` for the exposed forward and reverse time on the same rank.
+The callback can overlap device work. The
+[Sulis comparison](baselines/domain-scaling-2026-12.md#exposed-halo-time)
+shows how the remaining wait changes with the number of nodes. For throughput,
+repeat with both event collection and profiling off.
+
 Collect the job logs and check strong scaling for a fixed cell with
 matching labels on each rank count. Quote the tag pattern to keep the
 shell from expanding it.
