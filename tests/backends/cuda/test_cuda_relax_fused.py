@@ -337,11 +337,12 @@ def test_fused_relaxations_with_dispersion(program, monkeypatch):
 
 
 def test_fused_step_leaves_other_relaxations_alone(program, monkeypatch):
-    """Another cell filter, other constraints than fixed atoms, another optimiser and systems over the limit keep the torch kernels."""
+    """Another cell filter, other constraints than fixed atoms, another optimiser, a replaced step and systems over the
+    limit keep the torch kernels."""
     from ase.constraints import FixAtoms, FixedPlane
 
     from turbomace import load
-    from turbomace.relax import BFGS, FIRE2, LBFGS, NoCell, Relaxation, UnitCell, _fused
+    from turbomace.relax import BFGS, FIRE2, LBFGS, ExpCell, NoCell, Relaxation, UnitCell, _fused
 
     def fail(*a, **k):
         raise AssertionError("fused")
@@ -355,5 +356,22 @@ def test_fused_step_leaves_other_relaxations_alone(program, monkeypatch):
     for optimizer in (BFGS(), FIRE2(abc=True)):
         Relaxation(tm, optimizer=optimizer, cell=NoCell()).run(a, steps=3)
     Relaxation(tm, optimizer=LBFGS(), cell=NoCell()).run(fixed, steps=3)
+    calls = []
+    for cls, cell in ((LBFGS, NoCell()), (LBFGS, ExpCell()), (FIRE2, NoCell())):
+        hooked, real = cls(), cls.step
+
+        def step(self, *args, real=real):
+            calls.append(1)
+            return real(self, *args)
+
+        hooked.step = step.__get__(hooked)  # a step replaced on the object, then on the class
+        Relaxation(tm, optimizer=hooked, cell=cell).run(a, steps=3)
+        assert calls
+        calls.clear()
+        with monkeypatch.context() as m:
+            m.setattr(cls, "step", step)
+            Relaxation(tm, optimizer=cls(), cell=cell).run(a, steps=3)
+        assert calls
+        calls.clear()
     monkeypatch.setattr(_fused, "MAX_ATOMS", len(a) - 1)
     Relaxation(tm, optimizer=LBFGS(), cell=NoCell()).run(a, steps=3)

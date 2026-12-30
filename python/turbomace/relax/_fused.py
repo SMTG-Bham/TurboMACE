@@ -22,6 +22,13 @@ from .optimizers import CURVATURE_EPS, FIRE, FIRE2, LBFGS, Layout, _lbfgs_lean
 # The most atoms per system: one block handles a system, so a larger one uses too little of the GPU.
 MAX_ATOMS = 8192
 
+_STEPS = {cls: cls.step for cls in (LBFGS, FIRE, FIRE2)}  # the methods that the kernels stand in for
+
+
+def _own_step(opt):
+    """Whether ``opt`` takes its class's original ``step``: one replaced on the class or the object has to be called."""
+    return getattr(opt.step, "__func__", None) is _STEPS.get(type(opt), opt)
+
 
 def fused_step(b, opt, fmax, max_steps, list_cutoff):
     """A :class:`FusedStep` for the batch ``b``, or ``None`` when its steps need the torch kernels."""
@@ -42,9 +49,11 @@ def fused_step(b, opt, fmax, max_steps, list_cutoff):
 
 def _supported(opt, b):
     """Whether the kernels take the steps of the optimiser ``opt``."""
+    if not _own_step(opt):
+        return False
     if type(opt) is LBFGS:
         return "rinv" in b.opt_state and opt.m <= 32 and not _lbfgs_lean(b.n_atoms)
-    return (type(opt) is FIRE and not opt._packed) or (type(opt) is FIRE2 and not opt.abc)
+    return not (opt._packed if type(opt) is FIRE else opt.abc)
 
 
 class FusedStep:
