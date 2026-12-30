@@ -19,7 +19,7 @@ from ase.optimize.fire2 import FIRE2 as ASE_FIRE2
 from support.devices import requires_cuda
 from support.relax_helpers import LJCalculator, LJModel, RC, argon_cluster as cluster, strained_argon as argon
 from turbomace.neighbors import batched_neighbor_list, skin_bound, skin_reference
-from turbomace.relax import BFGS, FIRE, FIRE2, LBFGS, ExpCell, NoCell, Relaxation
+from turbomace.relax import BFGS, FIRE, FIRE2, LBFGS, ExpCell, LBFGSLineSearch, NoCell, Relaxation, UnitCell
 from turbomace.relax.cell import cell_gradient, det33, expm, frechet_basis, inv33
 
 torch.set_default_dtype(torch.float64)
@@ -202,6 +202,61 @@ def test_lbfgs_compact_relaxes_batches_like_the_two_loop(monkeypatch, cell):
     for a, b in zip(out["0"], out["1"]):
         assert a.converged and b.converged and a.steps == b.steps
         assert abs(a.energy - b.energy) < 1e-9 and np.allclose(a.atoms.positions, b.atoms.positions, atol=1e-7)
+
+
+@pytest.mark.parametrize("cell", [NoCell(), ExpCell(pressure=0.01), ExpCell(mask=[1, 1, 0, 0, 0, 1]),
+                                  UnitCell(max_strain=0.02)], ids=["fixed", "cell", "mask", "unit"])
+@pytest.mark.parametrize("opt", [FIRE(), LBFGS(memory=4), LBFGSLineSearch(memory=4)], ids=["fire", "lbfgs", "lbfgs_ls"])
+def test_native_cpu_step_gives_the_pytorch_relaxation(monkeypatch, opt, cell):
+    """The native loops of the CPU step (cpp/src/cpu/relax_host.cpp) against the PyTorch operations they replace."""
+    from turbomace.relax import _host
+
+    systems = argon(5, seed=3)
+
+    def run():
+        return Relaxation(LJModel(), optimizer=opt, cell=cell, max_systems=3, refill="eager").run(
+            systems, fmax=1e-3, steps=60)
+
+    native = run()
+    asked = []
+    monkeypatch.setattr(_host, "on_host", lambda *t: asked.append(t))
+    plain = run()
+    assert asked
+    # the last bits of PyTorch's kernels where they fuse (its row norms) or not (its small matrix products)
+    fused = torch.backends.cpu.get_cpu_capability() in ("AVX2", "AVX512")
+    for a, b in zip(native, plain):
+        assert (a.steps, a.converged, a.failed) == (b.steps, b.converged, b.failed)
+        for x, y in ((a.atoms.positions, b.atoms.positions), (a.atoms.cell.array, b.atoms.cell.array),
+                     (a.atoms.get_forces(), b.atoms.get_forces()), (a.energy, b.energy)):
+            assert np.array_equal(x, y) if fused else np.allclose(x, y, rtol=1e-9, atol=1e-9)
+
+
+def test_native_cpu_step_refuses_arrays_it_cannot_write():
+    from turbomace import _core
+    from turbomace.relax import _host
+    from turbomace.relax.optimizers import Layout
+
+    def step(row_sys=(0, 0, 1), rows=3, view=lambda t: t, head=0):
+        opt, sysi, x = LBFGS(memory=2), torch.tensor(row_sys), torch.zeros(rows, 3)
+        st = opt.new_state(3, 2, 2, x)
+        st["head"] += head
+        return _host.lbfgs_step(opt, st, Layout(sysi, 2, sysi, 2), view(x), x, torch.ones(2, dtype=torch.bool), 1e-12)
+
+    assert step().shape == (3, 3)
+    with pytest.raises(IndexError):
+        step(row_sys=(0, 0, 2))
+    with pytest.raises(IndexError):
+        step(head=2)
+    with pytest.raises(ValueError):
+        step(rows=4)
+    with pytest.raises(TypeError):  # never a converted copy
+        step(view=lambda t: t.to(torch.float32))
+    with pytest.raises(ValueError):
+        _core._relax_expm(np.zeros((2, 4, 4)), np.zeros((2, 4, 4)))
+    assert _host.on_host(torch.zeros(3)) and not _host.on_host(torch.zeros(3, 3).t(), torch.zeros(3))
+    assert not _host.on_host(torch.zeros(3, requires_grad=True))
+    a = torch.eye(3)[None].requires_grad_()
+    assert torch.autograd.grad(expm(a).sum(), a)[0].abs().sum() > 0  # autograd keeps the tensor operations
 
 
 def test_frechet_basis_matches_finite_difference():

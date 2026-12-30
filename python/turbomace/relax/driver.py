@@ -61,6 +61,7 @@ from .._segsum import Segments
 from .._simulation import BatchGeometry, _SimulationConfig, driver_kind, state_device
 from .._stress import voigt6
 from ..neighbors import AUTO_SKIN_ATOMS, call_atoms, check_skin, resolve_skin, skin_bound
+from . import _host
 from ._fused import fused_step
 from .cell import inv33
 from .filters import ExpCell, _LinearCell, as_cell_filter
@@ -1225,9 +1226,45 @@ def _advance(b: _Batch, res, pos, cell, opt, lay, fmax, max_steps, on_oom=None, 
     return _advance_once(b, res, pos, cell, opt, lay, fmax, max_steps, model, restraint_virial)
 
 
+def _bookkeep(b: _Batch, res, energy, forces, fc, x_rows, opt, lay, fmax, max_steps, kw):
+    """Which systems converged, failed or reached the step limit at this evaluation, and its energies and forces for
+    those that were not done: ``(dx_back, back, live)`` with the displacement of the systems ``back`` that a line search
+    sends to a better point (``None`` without any) and the systems ``live`` that take a step. ``fc``: the largest cell
+    force per system (``None``: a fixed cell)."""
+    fa = forces.new_zeros(len(b.counts)).scatter_reduce(0, b.system, torch.linalg.vector_norm(forces, dim=-1),
+                                                        "amax", include_self=True)
+    if fc is None:
+        fc = torch.zeros_like(fa)
+    elif not b.cellf.relax_positions:  # the atoms follow the cell: only the cell forces converge
+        fa = torch.where(torch.isfinite(fa), torch.zeros_like(fa), fa)
+    conv = (fa < fmax) & (fc < fmax)
+    bad = ~torch.isfinite(energy) | ~torch.isfinite(fa) | ~torch.isfinite(fc)
+    live = ~b.done
+    newly = live & (conv | bad | (b.steps >= max_steps))
+    b.converged = b.converged | (newly & conv & ~bad)
+    b.failed = b.failed | (newly & bad)
+    # a system stopped by the step limit at a point its optimiser did not accept goes back to a better point it
+    # has evaluated (Optimizer.retreat) and stops after one more evaluation, which is not counted as a step
+    limit = newly & ~conv & ~bad & ~b.retreated
+    back = opt.retreat(b.opt_state, lay, x_rows, limit, **kw)
+    dx_back = None
+    if back is not None:
+        dx_back, back = back
+        b.retreated = b.retreated | back
+        newly = newly & ~back
+    b.done = b.done | newly
+    b.energy = torch.where(live, energy, b.energy)
+    b.forces = torch.where(live[b.system].unsqueeze(-1), forces, b.forces)
+    if b.node_e is not None:
+        b.node_e = torch.where(live[b.system], res["node_energy"], b.node_e)
+    live = ~b.done
+    if dx_back is not None:
+        live = live & ~back
+    return dx_back, back, live
+
+
 def _advance_once(b: _Batch, res, pos, cell, opt, lay, fmax, max_steps, model=None, restraint_virial=False):
     """One attempt of :func:`_advance`."""
-    S = len(b.counts)
     energy, forces = res["energy"], res["forces"]
     cons = b.cons
     w_strain = res["dE_dstrain"] if b.relax_cell else None
@@ -1242,8 +1279,6 @@ def _advance_once(b: _Batch, res, pos, cell, opt, lay, fmax, max_steps, model=No
         else:  # as ASE's cell filters: the forces at the current cell; no constraint or restraint term in the
             # cell force
             cons.forces(b, pos, forces, energy, cell=cell)
-    fa = forces.new_zeros(S).scatter_reduce(0, b.system, torch.linalg.vector_norm(forces, dim=-1),
-                                            "amax", include_self=True)
     relax_cell = b.relax_cell
     if relax_cell:
         cell_f, f_atoms, vol = b.cellf.gradients(b.x_cell, b.cf, cell, forces, w_strain, b.system)
@@ -1254,44 +1289,28 @@ def _advance_once(b: _Batch, res, pos, cell, opt, lay, fmax, max_steps, model=No
             else:
                 cell_f = b.cellf.project(cell_f)
         fc = b.cellf._convergence(cell_f, b.cf)
-        if not b.cellf.relax_positions:  # the atoms follow the cell: only the cell forces converge
-            fa = torch.where(torch.isfinite(fa), torch.zeros_like(fa), fa)
         f_rows = torch.cat([f_atoms, cell_f.reshape(-1, 3)])
         x_rows = torch.cat([b.s, b.x_cell.reshape(-1, 3)])
         stress = w_strain / vol.view(-1, 1, 1)
     else:
-        fc = torch.zeros_like(fa)
+        fc = None
         f_rows, x_rows = forces, b.s
         stress = None
-    conv = (fa < fmax) & (fc < fmax)
-    bad = ~torch.isfinite(energy) | ~torch.isfinite(fa) | ~torch.isfinite(fc)
-    live = ~b.done
-    newly = live & (conv | bad | (b.steps >= max_steps))
-    b.converged = b.converged | (newly & conv & ~bad)
-    b.failed = b.failed | (newly & bad)
-    # a system stopped by the step limit at a point its optimiser did not accept goes back to a better point it
-    # has evaluated (Optimizer.retreat) and stops after one more evaluation, which is not counted as a step
     kw = {}
     if opt.needs_energy:  # the objective whose gradient f_rows is: E, or the enthalpy E + pV of a variable cell
         kw["energy"] = b.cellf.objective(energy, vol if relax_cell else None)
-    limit = newly & ~conv & ~bad & ~b.retreated
-    back = opt.retreat(b.opt_state, lay, x_rows, limit, **kw)
+    live = ~b.done
     dx_back = None
-    if back is not None:
-        dx_back, back = back
-        b.retreated = b.retreated | back
-        newly = newly & ~back
-    b.done = b.done | newly
-    b.energy = torch.where(live, energy, b.energy)
-    b.forces = torch.where(live[b.system].unsqueeze(-1), forces, b.forces)
-    if b.node_e is not None:
-        b.node_e = torch.where(live[b.system], res["node_energy"], b.node_e)
     if stress is not None:
         b.stress = torch.where(live.view(-1, 1, 1), stress, b.stress)
-    live = ~b.done
-    f_rows = torch.where(torch.isfinite(f_rows), f_rows, torch.zeros_like(f_rows))
-    if dx_back is not None:
-        live = live & ~back
+    if _host.on_host(energy, forces, f_rows) and type(opt).retreat is Optimizer.retreat and b.node_e is None:
+        live = _host.bookkeep(b, energy, forces, fc, fmax, max_steps)
+        finite = _host.all_finite(f_rows)
+    else:
+        dx_back, back, live = _bookkeep(b, res, energy, forces, fc, x_rows, opt, lay, fmax, max_steps, kw)
+        finite = False
+    if not finite:
+        f_rows = torch.where(torch.isfinite(f_rows), f_rows, torch.zeros_like(f_rows))
     if opt.uses_context:  # geometry and objective (the same E or E + pV the line searches get as energy=)
         objective = b.cellf.objective(energy, vol if relax_cell else None)
         kw["ctx"] = StepContext(pos, cell, b.pbc, b.system, b.n_atoms, objective, model)
@@ -1316,9 +1335,10 @@ def _advance_once(b: _Batch, res, pos, cell, opt, lay, fmax, max_steps, model=No
         b.x_cell, runaway = b.cellf.advance(b.x_cell, dxc, b.cf, live)
         if cartesian:
             s_new = _constrain_cartesian(b, cons, s_old, s_new)
-        s_new = torch.where(runaway[b.system].unsqueeze(-1), s_old, s_new)
-        b.failed = b.failed | runaway
-        b.done = b.done | runaway
+        if runaway.device.type != "cpu" or bool(runaway.any()):  # (nothing waits for a CPU tensor)
+            s_new = torch.where(runaway[b.system].unsqueeze(-1), s_old, s_new)
+            b.failed = b.failed | runaway
+            b.done = b.done | runaway
     b.s = s_new
 
 

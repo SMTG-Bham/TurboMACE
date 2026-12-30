@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "turbomace/neighbors.hpp"
+#include "turbomace/relax_host.hpp"
 #include "turbomace/cv_geometry.hpp"
 #ifdef TURBOMACE_CUDA
 #include "turbomace/cuda_engine.hpp"
@@ -232,6 +233,131 @@ void bind_cuda_engine(nb::module_& m, const char* name) {
 }
 #endif
 
+// The CPU relaxation step's loops (turbomace/relax_host.hpp) on NumPy views of the state.
+static void bind_relax_host(nb::module_& m) {
+  using Any = nb::ndarray<double, nb::c_contig, nb::device::cpu>;
+  using CAny = nb::ndarray<const double, nb::c_contig, nb::device::cpu>;
+  using CIndex = nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+  using Index = nb::ndarray<int64_t, nb::c_contig, nb::device::cpu>;
+  using CAnyIndex = nb::ndarray<const int64_t, nb::c_contig, nb::device::cpu>;
+  using Flags = nb::ndarray<bool, nb::c_contig, nb::device::cpu>;
+  using CFlags = nb::ndarray<const bool, nb::c_contig, nb::device::cpu>;
+  auto size = [](const auto& a, int64_t n) {
+    if (int64_t(a.size()) != n) throw nb::value_error("array of unexpected size");
+  };
+  auto rows_of = [=](const CIndex& system, int64_t n_systems, const CAny& step_scale) {
+    relax_host::Rows rows;
+    rows.n = int64_t(system.shape(0));
+    rows.n_systems = n_systems;
+    rows.system = system.data();
+    if (step_scale.is_valid()) {
+      size(step_scale, rows.n);
+      rows.step_scale = step_scale.data();
+    }
+    for (int64_t r = 0; r < rows.n; ++r)
+      if (rows.system[r] < 0 || rows.system[r] >= n_systems) throw nb::index_error("system index out of range");
+    return rows;
+  };
+  auto ring_of = [=](const relax_host::Rows& rows, Any& s, Any& y, Any& rho, Any& gamma, Flags& valid, Index& head) {
+    relax_host::Ring ring;
+    if (s.ndim() != 3 || s.shape(0) < 1) throw nb::value_error("the history has the shape (memory, rows, 3)");
+    ring.m = int64_t(s.shape(0));
+    for (Any* a : {&s, &y}) size(*a, 3 * ring.m * rows.n);
+    for (Any* a : {&rho, &gamma}) size(*a, ring.m * rows.n_systems);
+    size(valid, ring.m * rows.n_systems);
+    size(head, rows.n_systems);
+    ring.s = s.data(), ring.y = y.data(), ring.rho = rho.data(), ring.gamma = gamma.data();
+    ring.valid = valid.data(), ring.head = head.data();
+    for (int64_t i = 0; i < rows.n_systems; ++i)
+      if (ring.head[i] < 0 || ring.head[i] >= ring.m) throw nb::index_error("history slot out of range");
+    return ring;
+  };
+  const auto keep = nb::arg().noconvert();
+  m.def("_relax_lbfgs", [=](CIndex system, CAny step_scale, CAny x, CAny f, CFlags live, Any s, Any y, Any rho,
+                            Any gamma, Flags valid, Index head, Any prev_x, Any prev_g, Flags has_prev, Any dr,
+                            double h0, double maxstep, double curvature_eps) {
+    const auto rows = rows_of(system, int64_t(live.size()), step_scale);
+    auto ring = ring_of(rows, s, y, rho, gamma, valid, head);
+    for (const CAny* a : {&x, &f}) size(*a, 3 * rows.n);
+    for (Any* a : {&prev_x, &prev_g, &dr}) size(*a, 3 * rows.n);
+    size(has_prev, rows.n_systems);
+    relax_host::lbfgs(rows, ring, x.data(), f.data(), live.data(), prev_x.data(), prev_g.data(), has_prev.data(), h0,
+                      maxstep, curvature_eps, dr.data());
+  }, keep, nb::arg().noconvert().none(), keep, keep, keep, keep, keep, keep, keep, keep, keep, keep, keep, keep, keep,
+        nb::arg("h0"), nb::arg("maxstep"), nb::arg("curvature_eps"));
+  m.def("_relax_two_loop", [=](CIndex system, CAny g, Any s, Any y, Any rho, Any gamma, Flags valid, Index head,
+                               Any r, double h0) {
+    const auto rows = rows_of(system, int64_t(head.size()), CAny());
+    auto ring = ring_of(rows, s, y, rho, gamma, valid, head);
+    size(g, 3 * rows.n);
+    size(r, 3 * rows.n);
+    relax_host::two_loop(rows, ring, g.data(), h0, r.data());
+  }, keep, keep, keep, keep, keep, keep, keep, keep, keep, nb::arg("h0"));
+  m.def("_relax_fire", [=](CIndex system, CAny step_scale, CAny f, CFlags live, Any v, Any dt, Any a, Index n,
+                           Flags fresh, Any dr, double maxstep, double dtmax, int64_t n_min, double finc, double fdec,
+                           double astart, double fa) {
+    const auto rows = rows_of(system, int64_t(live.size()), step_scale);
+    size(f, 3 * rows.n);
+    for (Any* b : {&v, &dr}) size(*b, 3 * rows.n);
+    for (Any* b : {&dt, &a}) size(*b, rows.n_systems);
+    size(n, rows.n_systems);
+    size(fresh, rows.n_systems);
+    relax_host::fire(rows, f.data(), live.data(), v.data(), dt.data(), a.data(), n.data(), fresh.data(),
+                     {maxstep, dtmax, finc, fdec, astart, fa, n_min}, dr.data());
+  }, keep, nb::arg().noconvert().none(), keep, keep, keep, keep, keep, keep, keep, keep, nb::arg("maxstep"),
+        nb::arg("dtmax"), nb::arg("n_min"), nb::arg("finc"), nb::arg("fdec"), nb::arg("astart"), nb::arg("fa"));
+  m.def("_relax_expm", [=](CAny a, Any out) {
+    const int64_t n = a.ndim() ? int64_t(a.shape(a.ndim() - 1)) : 0;
+    if (a.ndim() < 2 || int64_t(a.shape(a.ndim() - 2)) != n || (n != 3 && n != 6))
+      throw nb::value_error("expected 3 x 3 or 6 x 6 matrices");
+    size(out, int64_t(a.size()));
+    relax_host::expm(int64_t(a.size()) / (n * n), n, a.data(), out.data());
+  }, keep, keep);
+  m.def("_relax_exp_cell_forces", [=](double pressure, CAny x_cell, CAny c, CAny dE_dstrain, CAny cell, Any out,
+                                      Any f_def, Any volume) {
+    const int64_t S = int64_t(c.size());
+    for (const CAny* a : {&x_cell, &dE_dstrain, &cell}) size(*a, 9 * S);
+    for (Any* a : {&out, &f_def}) size(*a, 9 * S);
+    size(volume, S);
+    relax_host::exp_cell_forces(S, pressure, x_cell.data(), c.data(), dE_dstrain.data(), cell.data(), out.data(),
+                                f_def.data(), volume.data());
+  }, nb::arg("pressure"), keep, keep, keep, keep, keep, keep, keep);
+  m.def("_relax_deform_rows", [=](CIndex system, CAny s, CAny f_def, bool transpose, Any pos) {
+    if (f_def.size() % 9) throw nb::value_error("expected 3 x 3 matrices");
+    const auto rows = rows_of(system, int64_t(f_def.size() / 9), CAny());
+    size(s, 3 * rows.n);
+    size(pos, 3 * rows.n);
+    relax_host::deform_rows(rows, s.data(), f_def.data(), transpose, pos.data());
+  }, keep, keep, keep, nb::arg("transpose"), keep);
+  m.def("_relax_bookkeep", [=](CIndex system, CAny energy, CAny forces, CAny cell_force, bool relax_positions,
+                               double fmax, int64_t max_steps, CAnyIndex steps, Flags done, Flags converged,
+                               Flags failed, Any last_energy, Any last_forces, Flags live) {
+    const auto atoms = rows_of(system, int64_t(energy.size()), CAny());
+    size(forces, 3 * atoms.n);
+    size(last_forces, 3 * atoms.n);
+    if (cell_force.is_valid()) size(cell_force, atoms.n_systems);
+    size(steps, atoms.n_systems);
+    size(last_energy, atoms.n_systems);
+    for (Flags* a : {&done, &converged, &failed, &live}) size(*a, atoms.n_systems);
+    relax_host::Progress p{done.data(), converged.data(), failed.data(), last_energy.data(),
+                           last_forces.data()};
+    relax_host::bookkeep(atoms, energy.data(), forces.data(), cell_force.is_valid() ? cell_force.data() : nullptr,
+                         relax_positions, fmax, steps.data(), max_steps, p, live.data());
+  }, keep, keep, keep, nb::arg().noconvert().none(), nb::arg("relax_positions"), nb::arg("fmax"), nb::arg("max_steps"),
+        keep, keep, keep, keep, keep, keep, keep);
+  m.def("_relax_exp_cell_advance", [=](CAny x_cell, CAny dx, CAny c, CFlags live, double max_log_strain, double low,
+                                       double high, Any out, Flags runaway) {
+    const int64_t S = int64_t(c.size());
+    for (const CAny* a : {&x_cell, &dx}) size(*a, 9 * S);
+    size(out, 9 * S);
+    size(live, S);
+    size(runaway, S);
+    relax_host::exp_cell_advance(S, x_cell.data(), dx.data(), c.data(), live.data(), max_log_strain, low, high,
+                                 out.data(), runaway.data());
+  }, keep, keep, keep, keep, nb::arg("max_log_strain"), nb::arg("low"), nb::arg("high"), keep, keep);
+  m.def("_relax_all_finite", [](CAny a) { return relax_host::all_finite(int64_t(a.size()), a.data()); }, keep);
+}
+
 // Each ISA variant is its own extension module (see CMakeLists.txt): the module name is a macro.
 #ifndef TM_MODULE_NAME
 #define TM_MODULE_NAME _core
@@ -239,6 +365,7 @@ void bind_cuda_engine(nb::module_& m, const char* name) {
 #define TM_NB_MODULE(name, var) NB_MODULE(name, var)
 TM_NB_MODULE(TM_MODULE_NAME, m) {
   m.doc() = "TurboMACE engine (CPU backend)";
+  bind_relax_host(m);
   m.def("_lower_program", [](const std::string& json, nb::dict sources, bool fuse, bool fold) {
     const auto np = nb::module_::import_("numpy");
     const auto contiguous = np.attr("ascontiguousarray");
