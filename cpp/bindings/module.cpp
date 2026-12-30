@@ -340,6 +340,15 @@ static void bind_relax_host(nb::module_& m) {
                       maxstep, curvature_eps, dr.data());
   }, keep, nb::arg().noconvert().none(), keep, keep, keep, keep, keep, keep, keep, keep, keep, keep, keep, keep, keep,
         nb::arg("h0"), nb::arg("maxstep"), nb::arg("curvature_eps"));
+  m.def("_relax_laplacian", [=](CIndex snd, CIndex rcv, CAny off, CAny diag, CAny u, Any out) {
+    const int64_t n = int64_t(diag.size()), edges = int64_t(snd.size());
+    size(rcv, edges);
+    size(off, edges);
+    size(u, 3 * n);
+    size(out, 3 * n);
+    if (!relax_host::laplacian(n, edges, snd.data(), rcv.data(), off.data(), diag.data(), u.data(), out.data()))
+      throw nb::index_error("preconditioner atom index out of range");
+  }, keep, keep, keep, keep, keep, keep);
   m.def("_relax_two_loop", [=](CIndex system, CAny g, Any s, Any y, Any rho, Any gamma, Flags valid, Index head,
                                Any r, double h0) {
     const auto rows = rows_of(system, int64_t(head.size()), CAny());

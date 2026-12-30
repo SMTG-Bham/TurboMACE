@@ -67,6 +67,7 @@ import torch
 
 from .._segsum import Segments
 from .._threads import omp_threads
+from . import _host
 from .optimizers import CURVATURE_EPS, Optimizer, _fraction, _positive, _two_loop, cap_norm
 
 __all__ = ["Exp", "PreconFIRE", "PreconLBFGS", "Preconditioner"]
@@ -297,6 +298,8 @@ class Exp(Preconditioner):
     def _lap(self, g, u, stab):
         """``(L + stab I) u`` on the atom rows (unit mu)."""
         diag = g["diag"] if g["cg"] and stab == self.c_stab else (g["deg"] + stab).unsqueeze(-1)
+        if u.shape == (g["n"], 3) and _host.on_host(u, diag, g["off"]):
+            return _host.laplacian(g, diag, u)
         out = diag * u
         # index_select owns its storage. Scale it in place when the product needs no promotion.
         near = u.index_select(0, g["snd"])

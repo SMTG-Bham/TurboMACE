@@ -189,6 +189,68 @@ def test_metric_matches_definition_and_solves(solver):
     assert torch.allclose(z, u, atol=1e-8)
 
 
+@pytest.mark.parametrize("solver", ["cg", "direct"])
+def test_native_laplacian_matches_tensor_edge_order(solver, monkeypatch):
+    from turbomace.relax import _host
+
+    ctx, lay = ctx_of([vacancy(), long_cell()])
+    pre = Exp(solver=solver, mu=1.0)
+    st = pre.new_state(ctx.n_atoms, 2, ctx.positions)
+    pre._build(st, ctx)
+    graph = st["_graph"]
+    q = torch.randn(ctx.positions.shape, generator=torch.Generator().manual_seed(7))
+    before = q.clone()
+    calls = []
+    lap = _host.laplacian
+
+    def counted(*args):
+        calls.append(1)
+        return lap(*args)
+
+    monkeypatch.setattr(_host, "laplacian", counted)
+    probe = pre._lap(graph, q, 0.0)
+    y = pre.solve(st, lay, ctx, q)
+    applied = pre.apply(st, lay, ctx, q)
+    assert len(calls) >= 2 and (len(calls) > 2) == (solver == "cg")
+    assert torch.equal(q, before)
+    promoted = pre._lap(graph, q.float().double(), 0.0)
+    calls.clear()
+    for other in (q.t().contiguous().t(), q.float(), q.clone().requires_grad_()):
+        got = pre._lap(graph, other, 0.0)
+        assert got.dtype == probe.dtype
+        assert got.requires_grad == other.requires_grad
+        assert torch.equal(got, promoted if other.dtype == torch.float32 else probe)
+    assert not calls
+    monkeypatch.setattr(_host, "on_host", lambda *t: False)
+    assert torch.equal(pre._lap(graph, q, 0.0), probe)
+    assert torch.equal(pre.apply(st, lay, ctx, q), applied)
+    assert torch.equal(pre.solve(st, lay, ctx, q), y)
+
+
+def test_native_laplacian_bounds_and_empty_rows():
+    from turbomace import _core
+
+    lap = _core._relax_laplacian
+    u = np.arange(6, dtype=np.float64).reshape(2, 3)
+    out = np.empty_like(u)
+    diag = np.array([3.0, 4.0])
+    ids = np.array([1, 0], dtype=np.int64)
+    off = np.array([-1.0, -2.0])
+    lap(ids[:0], ids[:0], off[:0], diag, u, out)
+    np.testing.assert_array_equal(out, u * diag[:, None])
+    for bad in (ids - 1, ids + 1):
+        with pytest.raises(IndexError):
+            lap(ids, bad, off, diag, u, out)
+        with pytest.raises(IndexError):
+            lap(bad, ids, off, diag, u, out)
+    with pytest.raises(ValueError):
+        lap(ids, ids[:-1], off, diag, u, out)
+    with pytest.raises(ValueError):
+        lap(ids, ids, off, diag, u, out[:1])
+    with pytest.raises(TypeError):
+        lap(ids, ids, off, diag, u, out.astype(np.float32))
+
+
 def _device_model(monkeypatch, atoms, batch_atoms):
     """Let ``solver="auto"`` choose as it does with a device model, with these limits for a solve on the host."""
     from turbomace.relax import precon
