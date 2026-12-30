@@ -90,6 +90,7 @@ class MelchionnaThermostat(Thermostat):
 
     stages = (Stage.PRE_STEP, Stage.POST_STEP)
     params = ("tau",)
+    graph_safe = True
     state_tags = {"zeta": "sys", "xi": "sys"}
 
     def __init__(self, tau: float = 25.0):

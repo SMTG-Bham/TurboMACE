@@ -9,7 +9,8 @@ from support.hip_drivers import CHECKPOINT, host_policy, structures
 
 from turbomace import load
 from turbomace.constraints import FixAtoms
-from turbomace.md import MD, NPT, NVE, NVT, Bussi, CRescale, Langevin
+from turbomace.md import (GJF, GLE, MD, NPT, NVE, NVT, Andersen, Bussi, CRescale, Langevin, MelchionnaThermostat,
+                          VECLangevin)
 from turbomace.md import driver
 from turbomace.md._stepgraph import StepGraph
 
@@ -62,8 +63,11 @@ def compare(actual, expected):
 
 
 @pytest.mark.parametrize("ensemble,noise", [(NVE(), "hash"), (NVT(Bussi()), "hash"),
-                                            (NVT(Langevin()), "torch"), (NPT(Langevin(), CRescale()), "hash")],
-                         ids=["nve", "bussi", "langevin-torch", "npt"])
+                                            (NVT(Langevin()), "torch"), (NPT(Langevin(), CRescale()), "hash"),
+                                            (NVT(Andersen(.05)), "torch"), (NVT(GJF(track_heat=True)), "torch"),
+                                            (NVT(VECLangevin()), "hash"), (NVT(MelchionnaThermostat()), "hash"),
+                                            (NVT(GLE([[.01, .02], [-.02, .01]], np.eye(2) * 250., 250.)), "torch")],
+                         ids=["nve", "bussi", "langevin-torch", "npt", "andersen", "gjf", "vec", "melchionna", "gle"])
 def test_chunks_replay_and_scalar_steps(backend, monkeypatch, ensemble, noise):
     model, _ = backend
     monkeypatch.setenv("TM_MD_SYNC", "1")

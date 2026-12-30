@@ -386,7 +386,9 @@ def test_foundation_model_conserves_energy():
 
 @pytest.mark.cuda
 @requires_cuda
-@pytest.mark.parametrize("name,noise", [("langevin", "torch"), ("bussi", "hash")])
+@pytest.mark.parametrize("name,noise", [("langevin", "torch"), ("bussi", "hash"), ("andersen", "torch"),
+                                        ("andersen", "hash"), ("gjf", "torch"), ("vec", "torch"), ("vec", "hash"),
+                                        ("gle", "torch"), ("melchionna", "hash")])
 def test_cuda_step_graph_is_bit_identical(synthetic, monkeypatch, name, noise):
     """TM_MD_GRAPH (round 6): the integrator half of the steps of a speculative chunk replayed as CUDA graphs (static
     buffers, a device step counter, the batch's generator registered with the graphs) gives the eager chunk's
@@ -395,6 +397,7 @@ def test_cuda_step_graph_is_bit_identical(synthetic, monkeypatch, name, noise):
     kernels; the integrator state is float64 whatever the engine's precision."""
     from support.helpers import sample_structures
     from turbomace import load
+    from turbomace.md import GJF, GLE, Andersen, MelchionnaThermostat, VECLangevin
 
     structures = [a for a in sample_structures() if a.pbc.all()]
     import turbomace.md.driver as drv
@@ -402,7 +405,9 @@ def test_cuda_step_graph_is_bit_identical(synthetic, monkeypatch, name, noise):
     tm = load(synthetic, device="cuda", precision="fp64")
     monkeypatch.setattr(drv, "_plan_chunk", lambda last, step, bound, vmax, cfg:
                         ((step, bound, step if bound == 0.0 else last[2]), 1 << 20))
-    ens = {"langevin": NVT(Langevin(0.05)), "bussi": NVT(Bussi(50.0))}[name]
+    ens = NVT({"langevin": lambda: Langevin(0.05), "bussi": lambda: Bussi(50.0), "andersen": lambda: Andersen(0.05),
+               "gjf": lambda: GJF(0.05), "vec": lambda: VECLangevin(0.05), "melchionna": lambda: MelchionnaThermostat(50.0),
+               "gle": lambda: GLE([[0.05, 0.1], [-0.1, 0.05]], np.eye(2) * 600.0, 600.0)}[name]())
     kw = dict(ensemble=ens, timestep=1.0, steps=80, temperature=600, skin=0.3, log_interval=6,
               trajectory_interval=10, seed=4, noise=noise, return_stats=True)
     runs = {}

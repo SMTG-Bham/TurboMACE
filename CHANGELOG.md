@@ -11,6 +11,10 @@
   isotropic barostats. Their 3x3 matrix functions are kernels that no longer
   wait for a solver's status on the host.
 
+- CUDA MD replays its steps with the thermostats `Andersen`, `GJF`,
+  `VECLangevin`, `GLE` and `MelchionnaThermostat` too. Trajectories keep
+  their bits.
+
 - [MD can call the model every few steps](docs/guide/md.md#call-the-model-every-few-steps)
   with `MD(model, fast_model=fast, full_every=K)`. `fit_fast_model` fits the
   inexpensive model that is integrated in between to a short ordinary run.
