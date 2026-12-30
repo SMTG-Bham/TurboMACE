@@ -4043,7 +4043,7 @@ struct CConv : COp {
     const bool packed64 = sm100 && ga && wa && !wm && !dv && kmode == 1 && host.C == 128 &&
                           std::is_same_v<fp, double> && NY == 16 && recv_stage(wm) == 128 && recv_rb(wm) == 8 &&
                           recv_threads(wm) == 128;
-    const bool grouped64 = packed64 && paired_planes() && host.ins.size() == 10 && !bspl_jit;
+    const bool grouped64 = packed64 && paired_planes() && host.ins.size() == 10;
     o << ") {\n";
     if (packed || packed64) o << "#if __CUDA_ARCH__ == 1000\n  C = 128;\n#endif\n";
     o << R"SRC(  extern __shared__ __align__(16) char smraw[];
@@ -4644,6 +4644,11 @@ struct CConv : COp {
       if (grouped64 && path % 3 == 0) {
         for (size_t k = path; k < std::min(path + 3, sel.size()); ++k) {
           const auto& col = host.ins[size_t(sel[k])].w_off;
+          if (bspl_jit) {
+            o << "      fp weight_" << k << ", dweight_" << k << ";\n      sp.bspline_both(row, bw_, bd_, " << col
+              << "LL + uc, weight_" << k << ", dweight_" << k << ");\n";
+            continue;
+          }
           o << "      const long long col" << k << " = " << col << "LL + uc;\n"
             << "      const double2 a" << k << " = sp.pair_ab(row, col" << k << ");\n"
             << "      const double2 c" << k << " = sp.pair_cd(row, col" << k << ");\n"
@@ -6689,7 +6694,8 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
   int l0_bounds(bool recv) const {
     static const int f = int(env_int("TM_CONV_L0_LB", fwd_min_blocks()));
     static const int r = int(env_int("TM_CONV_L0_RLB", std::is_same_v<fp, float> ? 5 : 0));
-    return l0_bounds_off ? 0 : recv ? r : f;
+    // (the six rows of a B-spline table spill under five blocks)
+    return l0_bounds_off ? 0 : recv ? (bspl_jit ? std::min(r, 4) : r) : f;
   }
   std::string gen_fwd_l0(int NY) const {
     std::ostringstream o;
