@@ -99,6 +99,11 @@ class Component(Params):
         """Act on ``state`` (in place) at ``stage``."""
         raise NotImplementedError
 
+    def moves_cell(self, state, stage: Stage) -> bool:
+        """Whether :meth:`apply` moves the cell at ``stage`` of this step, for the constraints that follow the cell.
+        ``False`` saves them a comparison of the cells, which waits for the device."""
+        return self.varies_cell
+
     def energy(self, state):
         """Energy of the component's extended variables (eV, a tensor ``(S,)``, one per system), or ``None``.
 

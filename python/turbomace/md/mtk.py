@@ -130,6 +130,9 @@ class _MTKBase(Barostat):
             3, dtype=vg.dtype, device=vg.device)
         self._scale_velocity(st, _mat3.sym_expm(-a * h))
 
+    def moves_cell(self, st, stage):
+        return stage is Stage.MID
+
     def apply(self, st, stage):
         cs = st.cstate
         wb, nb, q = self._masses(st)

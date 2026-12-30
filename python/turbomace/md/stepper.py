@@ -14,6 +14,7 @@ import torch
 
 from .. import _core
 from .._segsum import Segments
+from ..relax.cell import inv33
 from . import integrators as integ
 from .component import Stage
 
@@ -173,12 +174,11 @@ class MDStepper:
         # a barostat that scales the bonded clusters as rigid bodies (molecular=True): the pressure is the
         # molecular one (virial without the constraint forces', kinetic term of the centres of mass)
         self.molecular = any(getattr(c, "molecular", False) for c in ensemble.components)
-        # stages at which a barostat acts: with constraints the cell move is followed by _constrain_cell
-        self.cell_stages = {stage: any(getattr(c, "varies_cell", False) for _, c in self.at[stage]) for stage in Stage}
 
     def _stage(self, st, stage):
         cons = st.constraints
-        moves_cell = cons is not None and self.cell_stages.get(stage, False)
+        # with constraints a move of the cell is followed by _constrain_cell
+        moves_cell = cons is not None and any(c.moves_cell(st, stage) for _, c in self.at[stage])
         if moves_cell:
             x0, cell0 = st.pos.clone(), st.cell.clone()
         for k, c in self.at[stage]:
@@ -200,9 +200,9 @@ class MDStepper:
         coordinate scaling, as GROMACS constrains after pressure coupling)."""
         cons = st.constraints
         cell = st.cell
-        if torch.equal(cell, cell0):  # a stage that moved no cell (MTK's and the piston's momentum half steps)
+        if not torch.is_tensor(st.nstep) and torch.equal(cell, cell0):  # (step graphs hold no rejected volume move)
             return
-        f = torch.linalg.solve(cell0, cell)  # cell0 F = cell
+        f = inv33(cell0) @ cell  # cell0 F = cell
         if cons.has_cell:
             f_sym = cons.cell(st, f)  # FixSymmetry's systems only; the others' F is returned as it is
             changed = (f_sym != f).any(-1).any(-1)

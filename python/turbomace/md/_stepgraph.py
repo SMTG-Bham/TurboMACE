@@ -103,9 +103,10 @@ class StepGraph:
         self._bind_state(b)
         self.ring = z(K, self.blob.numel())
         self.chk = z(K, 2)
-        self.bond_groups = getattr(b, "bond_groups", ())
-        self.bond_failure = z(dt=torch.bool) if self.bond_groups else None
         self.anchor, self.extra = z(N, 3), z()
+        # the virial that the drift's bond constraints add to the engine's, from the pre half to the post half
+        bonds = self.var_cell and b.constraints is not None and b.constraints.has_bonds and not stepper.molecular
+        self.shake = z(S, 3, 3) if bonds else None
         if self.var_cell:  # the strain form of the skin bound (neighbors.skin_bound): the reference of the list
             self.frac, self.cinv, self.cell0 = z(N, 3), z(S, 3, 3), z(S, 3, 3)
             self.ref_sys = b.system
@@ -123,13 +124,17 @@ class StepGraph:
     def _init_fused(self, b, stepper):
         """TM_MD_FUSED: the halves as the fused kernels of ``cuda_md.cu`` when the ensemble is plain velocity Verlet
         (optionally with Langevin noise from the batch generator and centre-of-mass removal) on a batch without
-        constraints. A larger single system is split across blocks (Langevin: :func:`split_blocks`, NVE: SM100 or opt-in HIP). The
+        constraints other than fixed atoms, which get no force and no noise and so stay at rest. A larger single
+        system is split across blocks (Langevin: :func:`split_blocks`, NVE: SM100 or opt-in HIP). The
         ordinary pre-step handles at most :func:`fused_max_atoms` per system. Halves with additional components use
         torch kernels."""
         self.fused_pre = self.fused_post = False
         self.args = None
-        if self.core is None or not _fused_on() or b.constraints is not None or b.kt_schedule is not None:
+        if self.core is None or not _fused_on() or b.kt_schedule is not None:
             return  # (a moving target temperature: the torch kernels recompute the noise scale each step)
+        fixed = None if b.constraints is None else b.constraints.only_fixed()
+        if b.constraints is not None and fixed is None:
+            return
         try:
             from .thermostats import Langevin
             from .component import Stage
@@ -139,7 +144,8 @@ class StepGraph:
             at = stepper.at
             mid = at[Stage.MID]
             # With projection disabled a zero COM mask has no effect on the dynamics.
-            uniform = b.com_mask is None or (torch.version.hip is not None and not b.fix_com)
+            still = not any(it.com for it in b.items)
+            uniform = b.com_mask is None or still or (torch.version.hip is not None and not b.fix_com)
             pre_ok = not at[Stage.PRE_STEP] and not at[Stage.AFTER_KICK] and uniform
             lang = None
             if mid:
@@ -164,7 +170,7 @@ class StepGraph:
             a = self.core.MdPreArgs()
             a.n_atoms, a.n_systems, a.blob_numel = N, S, self.blob.numel()
             a.has_w = int(self.Ws is not None)
-            a.langevin, a.fix_com = int(lang is not None), int(bool(b.fix_com))
+            a.langevin, a.fix_com = int(lang is not None), int(bool(b.fix_com) and not still)
             a.half, a.dt = 0.5 * b.dt, b.dt
             self.noise = torch.zeros((N, 3), dtype=_F64, device=b.pos.device)
             self.scratch = torch.zeros(max(2 * S, 5 * self.blocks), dtype=_F64, device=b.pos.device)
@@ -172,6 +178,8 @@ class StepGraph:
             sigma = None
             if lang is not None:
                 a.c1, sigma = lang.scales(b)
+                if fixed is not None:
+                    sigma = sigma.index_fill(0, fixed, 0.0)
                 a.sigma = sigma.data_ptr()
                 a.noise = self.noise.data_ptr()
             a.offsets = offs.data_ptr()
@@ -227,22 +235,6 @@ class StepGraph:
         self.extra.copy_(eps * self.r_list)
 
     # ------------------------------------------------------------------ the bodies
-    def _bond_half(self, pre):
-        """Record a flag for the whole step, then restore ordinary eager fallback even on capture failure."""
-        for group in self.bond_groups:
-            group.failure = self.bond_failure
-        try:
-            if pre:
-                self.bond_failure.zero_()
-                self.stepper.before_forces(self.b)
-            else:
-                # The engine has written raw forces into Fs since the pre half.
-                self.stepper.constrain_forces(self.b)
-                self.stepper.after_forces(self.b)
-        finally:
-            for group in self.bond_groups:
-                group.failure = None
-
     def _pre(self):
         if self.fused_pre:
             b = self.b
@@ -265,13 +257,9 @@ class StepGraph:
             self.other_rings[kn].index_copy_(0, i, self.state_v[kn][None])
         probe = self.Es.sum() + self.Fs.sum()
         b.nstep = self.nstep
-        if self.bond_groups:
-            self._bond_half(True)
-            # Reuse the normal pre-step check to roll back a failed drift
-            # before evaluating any forces at the tentative positions.
-            probe.masked_fill_(self.bond_failure, float("nan"))
-        else:
-            self.stepper.before_forces(b)
+        self.stepper.before_forces(b)
+        if self.shake is not None:
+            self.shake.copy_(b.w_shake)
         self._settle_state(b)
         if self.var_cell:  # a pre-step barostat may have moved the cell
             self._cell_ref()
@@ -284,15 +272,20 @@ class StepGraph:
         b.nstep = self.nstep
         if b.native_bias is not None:
             b.native_bias.apply(b, self.nstep, self.Es, self.Fs, self.Ws)
+        if b.constraints is not None:  # the engine has written unconstrained forces
+            b.w_shake = self.shake
+            if self.shake is not None:  # also where this step has no virial: a later one that is logged has
+                b.W = self.Ws
+            self.stepper.constrain_forces(b)
+            if self.shake is not None:
+                self.Ws.copy_(b.W)
+                b.W = self.Ws
         if self.fused_post:
             self.core.md_post(self.pos_v.shape[0], 0.5 * b.dt, self.vel_v.data_ptr(), self.Fs.data_ptr(),
                               b.inv_mass.data_ptr(), self.nstep.data_ptr(),
                               torch.cuda.current_stream(b.pos.device).cuda_stream)
             return
-        if self.bond_groups:
-            self._bond_half(False)
-        else:
-            self.stepper.after_forces(b)
+        self.stepper.after_forces(b)
         self._settle_state(b)
         if self.var_cell and self.fused_pre:  # the fused pre reads anchor and extra: those of the moved cell
             self._cell_ref()
@@ -431,6 +424,7 @@ class StepGraph:
             if self.Ws is not None and b.W is not None:
                 b.W = self.Ws
         self._bind_state(b)
+        b.w_shake = self.shake  # for an evaluation at the end of the run
         self._start = b.step
         if b.nl is not None and b.nl["version"] != self.nl_version:
             self._set_ref(b)

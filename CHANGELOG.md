@@ -78,6 +78,11 @@
   native loop on the CPU or one CUDA kernel per half step, instead of some
   150 tensor operations per step.
 
+- CUDA MD replays its steps with constraints too, at constant volume and at
+  constant pressure: fixed atoms, components, lines and planes, and [fixed bonds](docs/guide/constraints.md#rigid-water-in-md)
+  in groups of up to eight. This replaces the option `TM_MD_GRAPH_BONDS=1`.
+  Trajectories keep their bits.
+
 - [Fixed bond lengths](docs/guide/constraints.md#rigid-water-in-md) are
   solved in one native loop on the CPU and one kernel on CUDA instead of some
   1,500 tensor operations per MD step. A step of ethanol with rigid X-H bonds
@@ -599,9 +604,7 @@
 
 - Solve small connected sets of fixed bonds together for SHAKE and RATTLE.
   Long chains and unsuccessful solves keep the iterative sweep path (#1085).
-  Try single-step CUDA replay with `TM_MD_GRAPH_BONDS=1` for groups of up to
-  three bonds. Compare against the eager and sweep paths with
-  `turbomace bench bond-md`.
+  Compare the solvers with `turbomace bench bond-md`.
 
 - Add `turbomace.md.stiffness_masses` for classical sampling of solids. Report the
   estimated harmonic Verlet limits before and after redistributing mass by

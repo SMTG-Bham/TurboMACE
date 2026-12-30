@@ -45,24 +45,6 @@ result = MD("water.tmace", constraints=[bonds], timestep=1.0).run(
 )
 ```
 
-### Try CUDA replay for small groups
-
-On one CUDA device, set `TM_MD_GRAPH_BONDS=1` to try fixed-size solves with
-one to three connected bonds. Every constraint in the batch must be a
-`FixBondLengths`. Use a positive skin and fixed-cell NVE or NVT with Langevin
-or Bussi, without heat tracking, a temperature schedule, a bias or PLUMED.
-Other batches keep the usual solver. This option is experimental.
-
-The integrator checks each drift before computing forces. One additional
-host check verifies the force and velocity projections before accepting the
-step. If a solve fails, the driver restores the whole step, including the
-random stream, and retries eagerly with the ordinary sweep fallback available.
-It keeps subsequent steps eager for that batch. There are no speculative
-chunks. Use `return_stats=True` and check `graph_steps`, `graph_post_steps`,
-`graph_undone_steps` and `graph_fallbacks`. For the same small solves without
-replay, also set `TM_MD_GRAPH=0`. The checkout command
-`turbomace bench bond-md --help` lists the timing and final-frame controls.
-
 ## With a variable cell
 
 Position constraints act on the displacement after the atoms move with the cell. Thus a fixed atom follows the cell deformation. Pair restraints contribute to the virial. A spring to a fixed point cannot be used with a barostat. `StrainCell` excludes bond and internal-coordinate constraints. In a variable-cell relaxation across domains, supported constraints are `FixAtoms`, `FixCom` and `FixSymmetry`.

@@ -54,6 +54,7 @@ class FixAtoms(Constraint):
 
 
 class _PackedFixAtoms(_Packed):
+    graph_safe = True
     zero_drift = True  # an atom at rest
 
     def __init__(self, idx):
@@ -110,6 +111,8 @@ class FixCartesian(Constraint):
 
 
 class _PackedComponents(_Packed):
+    graph_safe = True
+
     def __init__(self, idx, keep):
         self.idx, self.keep = idx, keep
 
@@ -155,6 +158,8 @@ class FixedLine(Constraint):
 
 
 class _PackedLine(_Packed):
+    graph_safe = True
+
     def __init__(self, idx, d):
         self.idx, self.d = idx, d
 
@@ -200,6 +205,8 @@ class FixedPlane(Constraint):
 
 
 class _PackedPlane(_Packed):
+    graph_safe = True
+
     def __init__(self, idx, n):
         self.idx, self.n = idx, n
 

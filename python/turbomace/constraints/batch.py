@@ -49,6 +49,7 @@ class BatchConstraints:
             self.proj.reverse()
             self.one_pass = True
         self.zero_drift = self.one_pass and all(p.zero_drift for p in self.proj)
+        self.graph_safe = self.one_pass and all(p.graph_safe for p in self.packed)
         # a variable-cell relaxation moves the atoms with the cell and then applies these in Cartesian coordinates
         # (ASE's cell filters); without them the reference-frame step gives the same result
         self.cartesian_steps = any(p.projects and cls.cell_frame == "cartesian" for (cls, _), p in zip(ordered,

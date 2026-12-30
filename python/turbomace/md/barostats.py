@@ -346,6 +346,9 @@ class LangevinPiston(Barostat):
         tr_w = st.W.diagonal(dim1=1, dim2=2).sum(1)[:, None]
         return (nkt - tr_w / 3.0) / st.volume[:, None] - p0
 
+    def moves_cell(self, st, stage):
+        return stage is Stage.AFTER_KICK
+
     def apply(self, st, stage):
         cs, dt = st.cstate, st.dt
         q = cs["mass"]

@@ -234,6 +234,9 @@ class Melchionna(Barostat):
         r = st.cstate["frame"]
         return r @ st.cstate["eta"] @ r.transpose(1, 2)
 
+    def moves_cell(self, st, stage):
+        return stage is Stage.MID
+
     def apply(self, st, stage):
         s, dt = st.cstate, st.dt
         if stage is Stage.MID:
