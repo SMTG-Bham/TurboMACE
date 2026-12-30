@@ -239,7 +239,6 @@ void build_graph_serial(Graph& g, std::vector<int64_t>& node_perm, std::vector<i
   }
   g.vec.resize(3 * E);
   g.r.resize(E);
-  g.unit.resize(3 * E);
 }
 
 // The same arrays as build_graph_serial, with the O(N) and O(E) passes on all threads. Validation is a
@@ -335,7 +334,6 @@ void build_graph_parallel(Graph& g, std::vector<int64_t>& node_perm, std::vector
                                min_parallel);
   g.vec.resize(3 * E);
   g.r.resize(E);
-  g.unit.resize(3 * E);
 }
 
 }  // namespace

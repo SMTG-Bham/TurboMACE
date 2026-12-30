@@ -123,7 +123,7 @@ void same(const Built& a, const Built& r, const std::string& what) {
   check(g.receiver == h.receiver, what + " receiver");
   check(g.send_ptr == h.send_ptr, what + " send_ptr");
   check(g.send_edges == h.send_edges, what + " send_edges");
-  check(g.vec.size() == size_t(3 * g.E) && g.r.size() == size_t(g.E) && g.unit.size() == size_t(3 * g.E),
+  check(g.vec.size() == size_t(3 * g.E) && g.r.size() == size_t(g.E),
         what + " geometry sizes");
 }
 
