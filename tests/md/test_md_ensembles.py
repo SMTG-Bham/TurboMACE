@@ -15,6 +15,7 @@ from ase.build import bulk
 
 from support.devices import requires_cuda
 from support.relax_helpers import LJModel, thermal_argon as argon
+from turbomace._segsum import Segments
 from turbomace.md import _couple, integrators
 from turbomace.md import (MD, MTK, NPT, NVE, NVT, Berendsen, Bussi, CRescale, Ensemble, IsotropicMTK, Langevin,
                           LangevinPiston, NoseHooverChain, Stage, Thermostat, ensemble_from_dict)
@@ -142,6 +143,7 @@ class _Gas(MDState):
         for k, v in {**arrays, **systems}.items():
             setattr(self, k, torch.as_tensor(np.array(v), device=device))
         self.S = len(self.kt)
+        self._segments = Segments(self.system, self.S, sorted=True)  # (as the driver's)
         self.hash_noise, self.gen = noise == "hash", torch.Generator(device).manual_seed(5)
 
     def set_cell(self, cell, volume):
