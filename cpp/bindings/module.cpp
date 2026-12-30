@@ -10,6 +10,7 @@
 
 #include "turbomace/neighbors.hpp"
 #include "turbomace/cv_geometry.hpp"
+#include "turbomace/pimd_ring.hpp"
 #ifdef TURBOMACE_CUDA
 #include "turbomace/cuda_engine.hpp"
 #include "turbomace/cuda_preload.hpp"
@@ -448,6 +449,30 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
   using CvCells = nb::ndarray<const double, nb::shape<-1, 3, 3>, nb::numpy, nb::device::cpu, nb::c_contig>;
   using CvRanks = nb::ndarray<const int32_t, nb::ndim<1>, nb::numpy, nb::device::cpu, nb::c_contig>;
   using CvOutput = nb::ndarray<double, nb::shape<-1, -1, 3>, nb::numpy, nb::device::cpu, nb::c_contig>;
+  // The propagation of a ring polymer (turbomace/pimd/_ring.py), which keeps the arrays it hands over as addresses.
+  {
+    using Ring = pimd_ring::Args;
+    nb::class_<Ring> ring(m, "PimdRingArgs");
+    ring.def("__init__", [](Ring* a) { new (a) Ring{}; })
+        .def_rw("beads", &Ring::beads).def_rw("atoms", &Ring::atoms).def_rw("parts", &Ring::parts)
+        .def_rw("half_dt", &Ring::half_dt).def_rw("seed", &Ring::seed).def_rw("counter", &Ring::counter);
+    auto address = [&]<class T>(const char* name, T* Ring::* field) {
+      ring.def_prop_rw(name, [field](const Ring& a) { return reinterpret_cast<uintptr_t>(a.*field); },
+                       [field](Ring& a, uintptr_t x) { a.*field = reinterpret_cast<T*>(x); });
+    };
+    address("transform", &Ring::transform), address("q", &Ring::q), address("p", &Ring::p);
+    address("force", &Ring::force), address("bias", &Ring::bias);
+    address("a", &Ring::a), address("b", &Ring::b), address("c", &Ring::c);
+    address("damp", &Ring::damp), address("kick", &Ring::kick), address("keys", &Ring::keys);
+    address("heat", &Ring::heat), address("half_inv_mass", &Ring::half_inv_mass);
+    address("mq", &Ring::mq), address("mp", &Ring::mp), address("mf", &Ring::mf);
+    address("free", &Ring::free), address("hold", &Ring::hold), address("frozen", &Ring::frozen);
+    address("along", &Ring::along), address("ratio", &Ring::ratio), address("com", &Ring::com);
+    address("walker", &Ring::walker);
+    m.def("pimd_ring", &pimd_ring::step, nb::call_guard<nb::gil_scoped_release>());
+    m.def("pimd_ring_com", [](const Ring& a, uintptr_t out) { pimd_ring::com(a, reinterpret_cast<double*>(out)); },
+          nb::call_guard<nb::gil_scoped_release>());
+  }
   m.def("_cv_images", [](CvVectors d, CvCells cell, CvRanks rank, CvOutput out) {
     if (d.shape(0) != cell.shape(0) || rank.shape(0) != cell.shape(0) ||
         out.shape(0) != d.shape(0) || out.shape(1) != d.shape(1)) throw std::invalid_argument("incompatible CV batches");
@@ -982,6 +1007,8 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
       .def_rw("scratch", &RelaxLbfgsArgs::scratch)
       .def_rw("ticket", &RelaxLbfgsArgs::ticket);
   m.def("relax_lbfgs", [](const RelaxLbfgsArgs& a, uintptr_t stream) { cuda_relax_lbfgs(a, stream); });
+  m.def("cuda_pimd_ring", &pimd_ring::cuda_step);
+  m.def("cuda_pimd_ring_com", &pimd_ring::cuda_com);
 
   m.def("_cuda_preload", [](int device, bool single) {
     if (single) f32::preload_modules(device);

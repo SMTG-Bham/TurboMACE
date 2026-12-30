@@ -42,6 +42,7 @@ from .exchange import ReplicaExchange
 from .forces import (Contraction, _bead_device, _has_dipole, bead_input_identity, bead_inputs, path_forces,
                      resolve_contraction)
 from .hma import HMA, HarmonicEstimates
+from ._ring import native_ring
 from .parallel import dispatch_pimd
 from .noise import (BAROSTAT, INIT_MOMENTA, INIT_POSITIONS, THERMOSTAT, counter_tag, hashed_keys, mode_keys,
                     normals, normals_tagged, seed_tag)
@@ -1328,6 +1329,7 @@ class _Run:
         self.Wv = torch.zeros((self.P, st.W, 3, 3), dtype=torch.float64, device=st.device) if self.virial else None
         self.wkeys = None if self.baro is None else hashed_keys(
             torch.as_tensor(st.walker_ids, dtype=torch.int64, device=st.device) << 40)  # one barostat key per walker
+        self.ring = native_ring(self)
         self.graphs.clear()
         self.snap = None
 
@@ -1626,12 +1628,22 @@ class _Run:
 
     def _pre(self):
         t0 = self._tick()
-        self.graphs.run("pre", self._pre_fn, self._tensors(), self._written())
+        if self.ring is None:
+            self.graphs.run("pre", self._pre_fn, self._tensors(), self._written())
+        else:
+            if self.baro is not None:
+                self.n_t.fill_(self.state.step + 1)
+                self.graphs.run("cells", self._rescale_cells, (self.state.q, self.n_t), self._written())
+            self.ring.pre(self.state.step + 1, self.heat_atom)
+        self._step_n = self.state.step + 1
         self._tock("propagation", t0)
 
     def _post(self):
         t0 = self._tick()
-        self.graphs.run("post", self._post_fn, self._tensors(), self._written())
+        if self.ring is None:
+            self.graphs.run("post", self._post_fn, self._tensors(), self._written())
+        else:
+            self.ring.post(self._step_n, self.heat_atom)
         self._tock("propagation", t0)
 
     @property
@@ -1915,6 +1927,7 @@ class _Run:
             if self.joined is None:
                 self.state.p.copy_(self.modes.momenta())
             else:
+                self.n_t.fill_(n)
                 mid = self.joined.midpoint(self.modes.p, self.keys, self.seedtag, self.n_t)
                 self.state.p.copy_(from_modes(self.C, mid, self.blocks))
         if log:

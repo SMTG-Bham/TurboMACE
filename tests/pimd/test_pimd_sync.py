@@ -242,6 +242,7 @@ def test_joined_pile_matches_two_separate_ou_steps(monkeypatch, beads, tau):
     kw = dict(beads=beads, steps=40, log_interval=1, trajectory_interval=1, mode_state=True, init="free",
               temperature=[275., 360.], seed=221, thermostat=PILE(tau=tau), sampling_masses={"H": 3.})
     joined, _ = run(monkeypatch, 1, atoms, HarmonicTrap(.7), combine_thermostat=True, **kw)
+    monkeypatch.setenv("TM_PIMD_FUSED", "0")  # the tensor operations, which call _o_modes
     monkeypatch.setattr(_Run, "_o_modes", two_halves)
     separate, _ = run(monkeypatch, 1, atoms, HarmonicTrap(.7), **kw)
     for ref, actual in zip(separate, joined, strict=True):
