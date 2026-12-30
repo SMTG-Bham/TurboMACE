@@ -14,6 +14,9 @@
 - The CPU needs 48 bytes less per edge: the edge gradients are written into the memory of the node arrays, which are
   no longer needed then, and the unit vectors are formed where they are read. For SrTiO3 with a cutoff of 6 Å that is
   3.5 KB per atom, about 6% of the engine's memory for MACE-MPA-0 in fp32. Results are unchanged.
+- CUDA needs less memory for each atom without tiles. The first layer's basis products, 4 KB per atom and element in
+  fp32, share the memory of the node arrays, and the edge gradient of the harmonics holds only the columns that are
+  written, 48 bytes less per edge where compact gradients apply. Results are unchanged.
 - Element pairs whose covalent radii have the same sum to 2⁻⁴⁰ Å share a radial table. Sums that differed by
   rounding had separate tables. The CPU's search for cubic tables starts from the neighbouring segment and takes
   about half the time (`TM_GRID_NEIGHBOUR=0` for the previous search).

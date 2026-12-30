@@ -200,6 +200,9 @@ bool nvrtc_load(const std::string& src, const char* name, int device, cuda_detai
 }
 
 struct CSymcon : COp {
+  void fwd_reads(std::vector<int>& v) const override {
+    if (nd_op && ndf_gen && nd_op->div_fold()) v.push_back(nd_op->div_fold()->rho);
+  }
   void bwd_reads(std::vector<int>& v) const override {
     v.push_back(in[0]);
     if (nd_op) v.push_back(nd_op->div_fold()->rho);  // (TM_SYMCON_DIV)
