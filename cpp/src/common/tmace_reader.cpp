@@ -1004,9 +1004,11 @@ bool prune_chain(OpCall& c, OpCall& l, OpCall& s, bool fp64) {
 // at 1. Also follow the largest factor per op through the graph, accounting for an input repeated in a monomial.
 // Magnitudes below 1 count as 1. Values that are not finite count as large.
 bool rescaled(const Lowered& L) {
-  double gain = 1.0;
+  double gain = 1.0, peak = 1.0;
   std::map<int, double> paths;
   for (const auto& op : L.ops) {
+    const bool radial = op.kind == "radial" || op.kind == "edge_mlp";
+    std::map<std::string, double> peaks;
     double largest = 1.0;
     for (const auto& [key, v] : op.params.F) {
       // Lowering packs the constants of successive layers in one array. Each can amplify its input.
@@ -1024,9 +1026,32 @@ bool rescaled(const Lowered& L) {
         if (!(std::abs(x) < 0x1p97)) return true;
         top = std::max(top, std::abs(x));
       }
-      largest = std::max(largest, top);
       gain *= top;
       if (gain >= 0x1p97) return true;
+      if (radial) {
+        // The native parameter arrays also include the cutoff radius and basis
+        // frequencies. They are not network weights on the repeated path.
+        const bool group = key.size() > 1 && key[0] == 'g' && key[1] >= '0' && key[1] <= '9';
+        if (!group && key.rfind("w", 0) != 0) continue;
+        peaks[key] = top;
+      }
+      largest = std::max(largest, top);
+    }
+    if (radial) {
+      // Each group is a separate network. Its successive matrices and
+      // activation constants multiply, but the groups run in parallel.
+      const auto& groups = op.params.ints("groups");
+      const auto& csts = op.params.reals("csts");
+      size_t a = 0;
+      for (size_t g = 0; g < groups.size(); g += 5) {
+        const auto prefix = "g" + std::to_string(g / 5) + "_w";
+        double product = 1.0;
+        for (int64_t j = 0; j < groups[g]; ++j) {
+          product *= peaks.at(prefix + std::to_string(j));
+          product *= std::max(1.0, std::abs(csts.at(a++)));
+        }
+        largest = std::max(largest, product);
+      }
     }
     double upstream = 1.0;
     for (int id : op.in) {
@@ -1044,12 +1069,21 @@ bool rescaled(const Lowered& L) {
         if (key.rfind("mono", 0) == 0 && shape.size() == 2) width = std::max(width, shape[1]);
       for (int64_t j = 1; j < width; ++j) {
         largest *= upstream;
-        if (largest >= 0x1p97) return true;
+        if (!std::isfinite(largest)) return true;
       }
     }
-    if (largest >= 0x1p97) return true;
+    if (!std::isfinite(largest)) return true;
+    peak = std::max(peak, largest);
     paths[op.out] = largest;
   }
+  // Only a deep or rescaled path needs a second pass over the candidate weights.
+  if (peak >= 0x1p97)
+    for (const auto& op : L.ops)
+      if (op.kind == "linear" || op.kind == "elem_linear" || op.kind == "symcon")
+        for (const auto& [key, v] : op.params.F)
+          if (key.rfind("w", 0) == 0)
+            for (double x : v)
+              if (std::abs(x) <= 0x1p-150 && peak * std::abs(x) >= 0x1p-53) return true;
   return false;
 }
 }  // namespace
