@@ -937,6 +937,7 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
   m.def("md_log", &cuda_md_log);
   m.def("md_sum", &cuda_md_sum);
   m.def("_md_stretch", &cuda_md_stretch);
+  m.def("_cuda_hash_normals", &cuda_hash_normals);
   m.def("md_begin", &cuda_md_begin);
   m.def("md_com", &cuda_md_com);
   m.def("md_com_split", &cuda_md_com_split);

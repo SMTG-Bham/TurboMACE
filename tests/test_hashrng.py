@@ -1,5 +1,5 @@
-"""Pins of the counter-based hash generators (F03): MD and DD normals (``_hash_normal``), PIMD normals
-(``_normals6``) and the replica-exchange uniforms (``hash_uniform``).
+"""Pins of the counter-based hash generators (F03): MD, DD and PIMD normals (``normals``) and the replica-exchange
+uniforms (``hash_uniform``).
 
 Checkpoints and restarts replay these counters, so their bits must not change. The normals are compared with a
 frozen copy of the generator (log and cos may differ in the last bit between platforms, so no float goldens); the
@@ -11,11 +11,12 @@ import numpy as np
 import pytest
 import torch
 
-from turbomace._hashrng import STEP_MUL, fold_step
+from support.devices import requires_cuda
+from turbomace._hashrng import STEP_MUL, fold_step, normals
 from turbomace.domain_decomposition.system import _hash_normal
 from turbomace.md.exchange import hash_uniform
 from turbomace.md.integrators import hashed_normals
-from turbomace.pimd.noise import _normals6, counter_tag, hashed_keys, seed_tag, stage_seed
+from turbomace.pimd.noise import counter_tag, hashed_keys, seed_tag, stage_seed
 
 
 def _frozen_hash_normal(ids, seed, dim=3):
@@ -46,9 +47,10 @@ KEYS = [0, 1, 2, 7, 12345, -3, (1 << 40) + 5, (1 << 62) - 1]
 
 @pytest.mark.parametrize("stream", [0, 1, 5, (1 << 22), (1 << 22) + 2, 123456])
 def test_pimd_normals_equal_the_dd_generator_bit_for_bit(stream):
-    ids = _ids()
-    assert torch.equal(_normals6(ids, stream), _hash_normal(ids, stream, dim=3))
-    assert torch.equal(_normals6(ids, stream), _frozen_hash_normal(ids, stream, dim=3))
+    ids, out = _ids(), torch.empty((4102, 3), dtype=torch.float64)
+    assert torch.equal(normals(ids, stream), _hash_normal(ids, stream, dim=3))
+    assert torch.equal(normals(ids, stream, out=out), _frozen_hash_normal(ids, stream, dim=3))
+    assert torch.equal(out, normals(ids, stream))
 
 
 @pytest.mark.parametrize("dim", [1, 2, 3])
@@ -73,6 +75,28 @@ def test_hashed_normals_take_a_device_step_counter():
     for step in (0, 1, 999):
         assert torch.equal(hashed_normals(keys, torch.tensor(step), 41), hashed_normals(keys, step, 41))
         assert torch.equal(hashed_normals(keys, step, 41), _frozen_hash_normal(keys * 1_000_003 + step, 41))
+
+
+@pytest.mark.cuda
+@requires_cuda
+@pytest.mark.parametrize("step", [None, 0, 17, STEP_MUL - 1, 5 * STEP_MUL + 3, 10**12, -5])
+def test_cuda_kernel_matches_the_tensor_operations(step, monkeypatch):
+    """The kernel's integers are those of the tensor operations; its log and cos may round the last bit differently."""
+    from turbomace import _core, _hashrng
+
+    ids, stream = _ids("cuda"), (1 << 22) + 2
+    steps = [step] if step is None else [step, torch.tensor(step, device="cuda")]
+    calls = []
+    kernel = _core._cuda_hash_normals
+    monkeypatch.setattr(_core, "_cuda_hash_normals", lambda *a: calls.append(1) or kernel(*a))
+    out = torch.empty((len(ids), 3), dtype=torch.float64, device="cuda")
+    drawn = [normals(ids, stream, step=s) for s in steps] + [normals(ids, stream, step=steps[-1], out=out)]
+    # (every second key is not contiguous)
+    assert drawn[-1] is out and torch.equal(normals(ids[::2], stream, step=step), out[::2]) and len(calls) == len(steps) + 2
+    monkeypatch.setattr(_hashrng, "_cuda_normals", lambda *a: None)
+    want = normals(ids, stream, step=step)
+    for z in drawn:
+        torch.testing.assert_close(z, want, rtol=1e-14, atol=1e-15)
 
 
 def test_noise_does_not_come_back_on_the_next_atom():

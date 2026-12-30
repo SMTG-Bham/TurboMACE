@@ -4,10 +4,9 @@ A counter ``x`` (an int64 tensor, or a Python int for the host-side mixing) goes
 63 bits; its top 52 bits give a uniform in ``(0, 1)``, and pairs of uniforms a standard normal (Box-Muller). The
 callers keep their own key and stream arithmetic, which checkpoints and restarts replay:
 
-* :func:`turbomace.domain_decomposition.system._hash_normal` (MD with ``noise="hash"``, DD velocities and rattles),
-  one column per uniform;
-* :func:`turbomace.pimd.noise._normals6`, the same counters as ``_hash_normal(ids, stream, dim=3)`` computed as one
-  ``[n, 6]`` tensor, and the PIMD key and tag mixing (two rounds);
+* :func:`normals`: MD with ``noise="hash"`` (:func:`turbomace.md.integrators.hashed_normals`), DD velocities and
+  rattles (:func:`turbomace.domain_decomposition.system._hash_normal`) and PIMD (:mod:`turbomace.pimd.noise`, which
+  mixes its keys and tags with two rounds first). One kernel on CUDA (``cpp/src/cuda/cuda_noise.cu``);
 * :func:`turbomace.md.exchange.hash_uniform`, one uniform per key and step.
 
 Pinned by ``tests/test_hashrng.py``.
@@ -51,3 +50,43 @@ def box_muller(u, dim: int):
     """Standard normals ``(n, dim)`` from uniforms ``u`` ``(n, 2 dim)``: radii from the first ``dim`` columns,
     angles from the last ``dim``."""
     return (-2.0 * u[:, :dim].log()).sqrt() * ((2.0 * math.pi) * u[:, dim:]).cos()
+
+
+def _cuda_normals(keys, stream, step, out):
+    """:func:`normals` with ``dim=3`` from the CUDA kernel into ``out``, or ``None`` where it does not apply."""
+    import torch
+
+    from . import _core
+
+    offset = stream * 6 * STREAM_MUL + OFFSET
+    tensor = isinstance(step, torch.Tensor)
+    if (torch.version.hip is not None or not hasattr(_core, "_cuda_hash_normals") or abs(offset) > MASK // 2
+            or keys.dtype != torch.int64 or (tensor and (step.dim() or step.dtype != torch.int64 or not step.is_cuda))):
+        return None
+    if out is None:
+        out = torch.empty((len(keys), 3), dtype=torch.float64, device=keys.device)
+    keys = keys.contiguous()
+    with torch.cuda.device(keys.device):
+        _core._cuda_hash_normals(len(keys), keys.data_ptr(), step is not None, 0 if tensor or step is None else fold_step(step),
+                                 step.data_ptr() if tensor else 0, offset, out.data_ptr(),
+                                 torch.cuda.current_stream().cuda_stream)
+    return out
+
+
+def normals(keys, stream: int, dim: int = 3, step=None, out=None):
+    """Standard normals ``(len(keys), dim)`` for the int64 ``keys`` in ``stream``, or with ``step`` the keys' numbers at
+    that step: an int, a 0-d int64 tensor (the captured step graphs count on the device) or one step per key.
+    ``out``: a contiguous float64 tensor for them."""
+    import torch
+
+    if keys.is_cuda and dim == 3:
+        z = _cuda_normals(keys, stream, step, out)
+        if z is not None:
+            return z
+    x = keys.to(torch.int64)
+    if step is not None:
+        x = x * STEP_MUL + fold_step(step)
+    k = torch.arange(2 * dim, dtype=torch.int64, device=keys.device)
+    x = rounds(x[:, None] * KEY_MUL + (k * STREAM_MUL + (stream * 2 * dim * STREAM_MUL + OFFSET)))
+    z = box_muller(unit(x, torch.float32 if keys.device.type == "mps" else torch.float64), dim)  # (MPS has no float64)
+    return z if out is None else out.copy_(z)

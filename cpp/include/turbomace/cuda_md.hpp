@@ -59,6 +59,10 @@ bool cuda_md_sum(uintptr_t values, uintptr_t offsets, uintptr_t total, uintptr_t
 // contiguous (N,3) doubles. System indices are packed int64.
 void cuda_md_stretch(int n, int systems, double radius, uintptr_t pos, uintptr_t anchor, uintptr_t system,
                      uintptr_t inv, uintptr_t ref, uintptr_t cell, uintptr_t result, uintptr_t stream);
+// Standard normals double[n, 3] of the counter-based generator in python/turbomace/_hashrng.py, for int64 keys. With
+// steps they are those at a step: add is its fold_step, or step points to it (int64). offset: the stream's.
+void cuda_hash_normals(int64_t n, uintptr_t keys, bool steps, int64_t add, uintptr_t step, int64_t offset, uintptr_t out,
+                       uintptr_t stream);
 void cuda_md_begin(uintptr_t slot, uintptr_t nstep, int64_t step, uintptr_t stream);
 void cuda_md_twice_ke(int n, uintptr_t vel, uintptr_t mass, uintptr_t terms, uintptr_t stream);
 void cuda_md_log(uintptr_t twice_ke, uintptr_t energy, uintptr_t virial, uintptr_t volume, double dof,
