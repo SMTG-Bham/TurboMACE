@@ -38,6 +38,9 @@
   too. On a B200 batches of water relax up to 1.2 times faster at a fixed
   cell and 1.07 times when the cell relaxes.
 
+- CUDA `Relaxation` with `LBFGS` also takes each step in one kernel when
+  atoms are fixed with `FixAtoms`, as in slabs.
+
 - CUDA `Relaxation` with `LBFGS` and a variable cell (`ExpCell`, the default,
   or `FrechetCell`) and at most 8,192 atoms per structure takes each step in
   one kernel, as fixed cells already do. Results can change in the last
