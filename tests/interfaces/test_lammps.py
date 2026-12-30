@@ -144,6 +144,24 @@ def test_lammps_leaves_out_dead_weights(tmp_path, monkeypatch, variant, precisio
         assert dumps["0", 1] == dumps["1", 1] and dumps["0", 2] == dumps["1", 2]
 
 
+def test_lammps_fp64_nested_activation_scales(tmp_path, monkeypatch):
+    """Successive radial activations restore a projection which looks dead in fp32."""
+    lammps_variant("cpu")
+    from support.model_cases import rescaled_radial_export
+
+    path = str(tmp_path / "restored.tmace")
+    rescaled_radial_export(split=True).save(path)
+    monkeypatch.setenv("TM_FLUSH_SUBNORMAL", "1")
+    dumps = {}
+    for on in "01":
+        monkeypatch.setenv("TM_ZERO_PROJECTION", on)
+        for n in (1, 2):
+            output = check_single_point(tmp_path, "cpu", "fp64", path, ranks=(n,))
+            dumps[on, n] = thermo_row(output, "Step"), (tmp_path / "f.dump").read_text()
+    for n in (1, 2):
+        assert dumps["0", n] == dumps["1", n]
+
+
 @_variants("variant,ghbuf", [("staged", "no"), ("staged", "yes"), ("cpu", "yes")])
 def test_lammps_ghbuf_keyword(tmp_path, model_path, variant, ghbuf):
     """`ghbuf no|yes` turns the CUDA engine's per-edge dE/dH rows off or on: the same results either way

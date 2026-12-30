@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from support.helpers import sample_structures
-from support.model_cases import variant_export
+from support.model_cases import rescaled_radial_export, variant_export
 from turbomace import load
 from turbomace import _zero_projection as zp
 from turbomace.neighbors import build_graph
@@ -89,6 +89,24 @@ def test_live_weights_stay():
     assert zp.prune_zero_projection(p, double=True) is p
     p = variant_export("residual")
     assert zp.prune_zero_projection(p) is p
+
+
+@pytest.mark.parametrize("split", [False, True])
+@pytest.mark.parametrize("flush", ["0", "1"])
+def test_fp64_radial_scales(monkeypatch, split, flush):
+    p = variant_export("residual")
+    q = rescaled_radial_export(split)
+    monkeypatch.setenv("TM_ZERO_PROJECTION", "0")
+    monkeypatch.setenv("TM_FLUSH_SUBNORMAL", flush)
+    original = load(p, precision="fp64", radial="exact")
+    g, *_ = build_graph(sample_structures(), original.r_max, original.species_of)
+    ref = original.compute_graph(g, node_energy=True)
+    for enabled in ("0", "1"):
+        monkeypatch.setenv("TM_ZERO_PROJECTION", enabled)
+        got = load(q, precision="fp64", radial="exact").compute_graph(g, node_energy=True)
+        for key in ref:
+            assert np.isfinite(ref[key]).all()
+            assert ref[key].tobytes() == got[key].tobytes(), (key, enabled)
 
 
 def test_two_factors_in_fp64():
