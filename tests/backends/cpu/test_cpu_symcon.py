@@ -104,7 +104,8 @@ MODELS = dict(CASES, c128=C128)
 
 def test_cpu_symcon_chunk_width_is_bit_identical():
     """The walk's chunk width (TM_SYMCON_CHUNK=8/16/32/64) only changes how many channels one task carries:
-    every channel's products and sums are lane-wise and in the same order, so all widths give the same bits."""
+    every channel's products and sums are lane-wise and in the same order, so all widths give the same bits. In
+    AVX-512 builds this also compares the walk's 64-byte vectors with the 32-byte ones of 8 channels in fp32."""
     ref = _run("c128", {"TM_SYMCON_CHUNK": "32"})
     for w in ("8", "16", "64"):
         out = _run("c128", {"TM_SYMCON_CHUNK": w})
