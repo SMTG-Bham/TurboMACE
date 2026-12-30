@@ -38,6 +38,12 @@
   too. On a B200 batches of water relax up to 1.2 times faster at a fixed
   cell and 1.07 times when the cell relaxes.
 
+- CUDA `Relaxation` takes each step in one kernel also with `FixSymmetry`,
+  `FixCartesian`, `FixedPlane`, `FixedLine`, `FixCom`, `Hookean` or
+  `ExternalForce`, for structures of at most 8,192 atoms. `FixInternals`,
+  fixed bond lengths and atoms with two kinds of constraints keep the tensor
+  operations. Results can change in the last digits.
+
 - CUDA `Relaxation` with `FIRE` or `FIRE2` takes each step in one kernel for
   structures of at most 8,192 atoms, as `LBFGS` already does. Results can
   change in the last digits. Set `TM_RELAX_FUSED=0` to compare.

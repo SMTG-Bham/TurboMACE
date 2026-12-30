@@ -1049,7 +1049,7 @@ class _BatchedRelaxRun:
                         continue
             try:
                 if fuse:
-                    fused, fuse = fused_step(b, opt, self.fmax, self.max_steps, r_list), False
+                    fused, fuse = fused_step(b, opt, self.fmax, self.max_steps, r_list, restraint_virial), False
                     pos, cell = (pos, cell) if fused is None else (fused.pos, fused.cell)
                 rows = b.n_atoms + (3 * len(b.counts) if self.relax_cell else 0)
                 res = batch_evaluator.evaluate(
@@ -1283,16 +1283,7 @@ def _advance_once(b: _Batch, res, pos, cell, opt, lay, fmax, max_steps, model=No
     cons = b.cons
     w_strain = res["dE_dstrain"] if b.relax_cell else None
     if cons is not None:  # restraint forces and energies, then the forces projected onto the constraints
-        energy, forces = energy.clone(), forces.clone()
-        if not b.relax_cell:
-            cons.forces(b, pos, forces, energy)
-        elif restraint_virial and cons.has_restraint_virial:
-            # the atom-pair restraints' virial joins the engine's (TM_RELAX_RESTRAINT_VIRIAL=0 leaves it out)
-            w_strain = w_strain.clone()
-            cons.forces(b, pos, forces, energy, virial=w_strain, cell=cell, bond_virial=False)
-        else:  # as ASE's cell filters: the forces at the current cell; no constraint or restraint term in the
-            # cell force
-            cons.forces(b, pos, forces, energy, cell=cell)
+        energy, forces, w_strain = cons.relax_forces(b, pos, cell, energy, forces, w_strain, restraint_virial)
     relax_cell = b.relax_cell
     if relax_cell:
         cell_f, f_atoms, vol = b.cellf.gradients(b.x_cell, b.cf, cell, forces, w_strain, b.system)

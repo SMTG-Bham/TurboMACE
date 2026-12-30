@@ -1,5 +1,7 @@
 """The L-BFGS step of a batch of small systems as one CUDA kernel (``cpp/src/cuda/cuda_relax.cu``), with a fixed cell or
-a variable one (:class:`~turbomace.relax.ExpCell`), and with fixed atoms.
+a variable one (:class:`~turbomace.relax.ExpCell`). Constraints that are linear projections (fixed atoms, planes and
+symmetry, not bond lengths) act on the forces before the kernel: its steps are combinations of them and stay in the same
+subspace.
 
 A step is bound by the host at a few hundred atoms: the convergence bookkeeping, the optimiser's update with its graph
 copies, the cell algebra, the skin bound and the live-atom count are 100 tiny launches or more. :class:`FusedStep` keeps
@@ -30,13 +32,13 @@ def _own_step(opt):
     return getattr(opt.step, "__func__", None) is _STEPS.get(type(opt), opt)
 
 
-def fused_step(b, opt, fmax, max_steps, list_cutoff):
+def fused_step(b, opt, fmax, max_steps, list_cutoff, restraint_virial=False):
     """A :class:`FusedStep` for the batch ``b``, or ``None`` when its steps need the torch kernels."""
     from .. import _core
 
     seg = b.layout.segments
     if (not _supported(opt, b) or b.node_e is not None
-            or (b.cons is not None and b.cons.only_fixed() is None)
+            or (b.cons is not None and not _forces_suffice(b))
             or not b.s.is_cuda or b.s.dtype != torch.float64 or torch.version.hip is not None
             or not hasattr(_core, "relax_step") or not 0 < min(b.counts) or max(b.counts) > MAX_ATOMS
             or type(b.layout) is not Layout or seg.offsets is None
@@ -44,7 +46,13 @@ def fused_step(b, opt, fmax, max_steps, list_cutoff):
         return None
     if type(b.cellf) not in (ExpCell, FrechetCell) if b.relax_cell else seg.perm is not None:
         return None
-    return FusedStep(b, opt, fmax, max_steps, list_cutoff)
+    return FusedStep(b, opt, fmax, max_steps, list_cutoff, restraint_virial)
+
+
+def _forces_suffice(b):
+    """Whether the constraints of ``b`` can act before the kernels, on the forces and the virial. (A masked cell
+    gradient is averaged over the symmetry operations and masked again, which is not one projection.)"""
+    return b.cons.linear_steps(b.relax_cell) and not (b.relax_cell and b.cons.has_cell and b.cellf.mask is not None)
 
 
 def _supported(opt, b):
@@ -59,7 +67,7 @@ def _supported(opt, b):
 class FusedStep:
     """The buffers and kernel arguments of one batch (a refill makes a new batch, and a new object)."""
 
-    def __init__(self, b, opt, fmax, max_steps, list_cutoff):
+    def __init__(self, b, opt, fmax, max_steps, list_cutoff, restraint_virial=False):
         from .. import _core
 
         N, S, dev = b.n_atoms, len(b.counts), b.s.device
@@ -71,7 +79,8 @@ class FusedStep:
         for k, t in b.opt_state.items():
             b.opt_state[k] = t.contiguous()
         self.b, self.version = b, None
-        self.fixed = None if b.cons is None else b.cons.only_fixed()  # no force, so L-BFGS never moves them
+        self.fixed = None if b.cons is None else b.cons.only_fixed()  # (their force is zero: one operation)
+        self.restraint_virial = restraint_virial
         self.out = (z(S), z(N, 3), z(S, 3, 3) if b.relax_cell else None)  # the engine writes its results here
         self.anchor, self.work, self.status = None if b.relax_cell else z(N, 3), z(R, 3), z(2)
         self.scratch, self.ticket = z(3 * S), z(1, dt=torch.int32)
@@ -148,12 +157,18 @@ class FusedStep:
             self._new_list(b.nl["ref"])
             self.version = b.nl["version"]
         energy, forces = (t.to(torch.float64).contiguous() for t in (res["energy"], res["forces"]))
+        virial = res["dE_dstrain"].to(torch.float64).contiguous() if b.relax_cell else None
         if self.fixed is not None:
             forces = forces.index_fill(0, self.fixed, 0.0)
+        elif b.cons is not None:
+            energy, forces, virial = b.cons.relax_forces(b, self.pos, self.cell, energy, forces, virial,
+                                                         self.restraint_virial)
         self.args.energy, self.args.forces = energy.data_ptr(), forces.data_ptr()
         if b.relax_cell:
-            virial = res["dE_dstrain"].to(torch.float64).contiguous()
-            self.args.cell.virial = virial.data_ptr()
+            self.args.cell.stress_virial = virial.data_ptr()
+            # the group average of the cell's gradient, taken here because it commutes with a symmetric deformation
+            symmetric = virial if b.cons is None else b.cons.cell(b, virial).contiguous()
+            self.args.cell.virial = symmetric.data_ptr()
         with torch.cuda.device(b.s.device):
             self._run(self.args, torch.cuda.current_stream().cuda_stream)
 

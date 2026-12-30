@@ -429,6 +429,8 @@ class FixSymmetry(Constraint):
 
 
 class _PackedSymmetry(_Packed):
+    linear = True
+
     def __init__(self, rot, dst, src, opi, wgt, osys, ow, cover, pos_atoms, cell_sys):
         self.rot, self.dst, self.src, self.opi, self.wgt = rot, dst, src, opi, wgt
         self.osys, self.ow, self.cover, self.pos_atoms, self.cell_sys = osys, ow, cover, pos_atoms, cell_sys

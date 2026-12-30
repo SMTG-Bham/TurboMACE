@@ -75,6 +75,7 @@ class BatchConstraints:
                                                                                                          self.packed))
         self.has_cell = FixSymmetry in groups
         self.has_restraint_virial = any(p.restraint_virial for p in self.packed)
+        self._every_cell = all(c.adjust_cell for c, *_ in groups.get(FixSymmetry, []))
         self._bound, self._offsets = bound, offsets
         self.internal = [p for p in self.proj if p.internal]
         self._bond_tree = _bond_tree(bound, offsets, device)
@@ -170,6 +171,30 @@ class BatchConstraints:
                 [3.0 * (e - s) - removed_dof(cons, m[s:e]) for cons, s, e in zip(self._bound, starts, ends)],
                 dtype=torch.float64, device=self.device)
         return self._cfg_dof
+
+    def relax_forces(self, batch, pos, cell, energy, forces, virial, restraint_virial):
+        """``(energy, forces, virial)`` that a relaxation minimises with, from the engine's (``virial`` ``None`` at a
+        fixed cell): with the restraints, and the forces projected onto the constraints. The inputs stay as they are."""
+        energy, forces = energy.clone(), forces.clone()
+        if virial is None:
+            self.forces(batch, pos, forces, energy)
+        elif restraint_virial and self.has_restraint_virial:
+            # the atom-pair restraints' virial joins the engine's (TM_RELAX_RESTRAINT_VIRIAL=0 leaves it out)
+            virial = virial.clone()
+            self.forces(batch, pos, forces, energy, virial=virial, cell=cell, bond_virial=False)
+        else:  # as ASE's cell filters: the forces at the current cell; no constraint or restraint term in the
+            # cell force
+            self.forces(batch, pos, forces, energy, cell=cell)
+        return energy, forces, virial
+
+    def linear_steps(self, variable_cell):
+        """Whether a relaxation's steps stay on the constraints without a projection of their own when they are built
+        from projected forces, with one factor per system: linear projections in the frame of the steps that do not
+        disturb each other. With a variable cell the group average of :class:`FixSymmetry` must cover the cell of every
+        system that has it."""
+        if not self.one_pass or not all(p.linear for p in self.proj):
+            return False
+        return not variable_cell or (not self.cartesian_steps and self._every_cell)
 
     def only_fixed(self):
         """The atoms that :class:`FixAtoms` holds, or ``None`` if the batch has any other constraint."""

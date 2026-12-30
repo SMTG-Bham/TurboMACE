@@ -234,6 +234,8 @@ class _Packed:
 
     projects = True  # False for restraints, which only add forces
     internal = False  # True for bond-type constraints, whose forces enter a barostat's virial
+    linear = False  # True for a projection that is the same at every position: a step built from forces it has
+    # projected needs no projection of its own
     restraint_virial = False  # True for restraints that add their virial ``dE/dstrain`` to ``virial`` in add_forces
     graph_safe = False  # True where the methods are device work only, which CUDA step graphs can replay
     zero_drift = False  # True where projected velocities drift onto the constraint once adjust_velocities changed them

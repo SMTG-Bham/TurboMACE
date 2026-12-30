@@ -16,7 +16,8 @@ struct RelaxCellArgs {
   int64_t hydrostatic = 0, constant_volume = 0;
   double pressure = 0, max_log_strain = 0, volume_low = 0, volume_high = 0;
   double list_cutoff = 0;       // the strain's factor in the skin bound
-  uintptr_t virial = 0;         // dE/dstrain of this evaluation, double[S, 3, 3]
+  uintptr_t virial = 0;         // dE/dstrain of this evaluation, double[S, 3, 3], as the cell's force takes it
+  uintptr_t stress_virial = 0;  // and as the reported stress takes it
   uintptr_t ref_cell = 0;       // the cells at the start, double[S, 3, 3]
   uintptr_t mask = 0;           // the strain components that relax, double[3, 3], or 0 (all)
   // the row scale c, the factor of the cell forces in the convergence test and the weight of the cell rows in the step

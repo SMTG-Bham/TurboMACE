@@ -1210,6 +1210,7 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
       .def_rw("volume_high", &RelaxCellArgs::volume_high)
       .def_rw("list_cutoff", &RelaxCellArgs::list_cutoff)
       .def_rw("virial", &RelaxCellArgs::virial)
+      .def_rw("stress_virial", &RelaxCellArgs::stress_virial)
       .def_rw("ref_cell", &RelaxCellArgs::ref_cell)
       .def_rw("mask", &RelaxCellArgs::mask)
       .def_rw("scale", &RelaxCellArgs::scale)

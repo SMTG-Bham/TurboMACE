@@ -302,6 +302,51 @@ def test_fused_relaxations_with_fixed_atoms(program, monkeypatch, precision):
                                rtol=0, atol=1e-12)
 
 
+def _symmetric():
+    """Crystals with free internal and cell parameters, out of equilibrium."""
+    from ase.build import bulk
+    from ase.spacegroup import crystal
+
+    rutile = crystal(["C", "O"], [(0, 0, 0), (0.29, 0.29, 0)], spacegroup=136, cellpar=[4.1, 4.1, 2.8, 90, 90, 90])
+    wurtzite = bulk("CO", "wurtzite", a=2.7, c=4.6, u=0.4)
+    return [rutile, wurtzite, wurtzite * (2, 2, 1)]
+
+
+@pytest.mark.parametrize("kind", ["symmetry", "symmetry-cell", "symmetry-hydrostatic", "plane", "line", "component",
+                                  "com", "com-cell", "apart", "restraints", "restraints-cell"])
+def test_fused_relaxations_with_linear_constraints(program, monkeypatch, kind):
+    """Constraints that are linear projections, and restraints, act on the forces before the kernel. Structures without
+    them share the batch."""
+    from turbomace import load
+    from turbomace.constraints import (ExternalForce, FixAtoms, FixCartesian, FixCom, FixedLine, FixedPlane,
+                                       FixSymmetry, Hookean)
+    from turbomace.relax import ExpCell, NoCell
+
+    name, _, cell = kind.partition("-")
+    cons = {"symmetry": [FixSymmetry()], "plane": [FixedPlane([0, 1], (1, 2, 0))], "line": [FixedLine([1], (1, 1, 1))],
+            "component": [FixCartesian([0, 2], (True, False, True))], "com": [FixCom()],
+            "apart": [FixAtoms([0, 3]), FixedLine([1], (1, 1, 1)), FixedPlane([2], (0, 0, 1))],
+            "restraints": [Hookean(0, 1, 2.0, 1.0), Hookean(1, (0.0, 0.0, 0.0), 1.0), ExternalForce(0, 2, 0.3)]}[name]
+    tm = load(program, device="cuda", precision="fp64")
+    atoms = _symmetric() if name == "symmetry" else [a for a in _structures() if len(a) > 2 and a.pbc.all()]
+    per = [cons] * (len(atoms) - 1) + [[]]
+    cell = {"": NoCell(), "cell": ExpCell(pressure=0.02), "hydrostatic": ExpCell(hydrostatic_strain=True)}[cell]
+    for optimizer in ("LBFGS", "FIRE"):
+        want, got = (_run(tm, atoms, monkeypatch, on, cell=cell, optimizer=optimizer, constraints=per) for on in "01")
+        assert not all(x.failed for x in want)
+        for a, x, y in zip(atoms, want, got):
+            assert (x.converged, x.failed, x.steps) == (y.converged, y.failed, y.steps) and x.steps > 3
+            if x.failed:  # (atoms of the test model can collapse in a hydrostatic cell)
+                continue
+            assert x.symmetry_kept == y.symmetry_kept
+            assert y.energy == pytest.approx(x.energy, abs=1e-6 * len(a))
+            assert np.allclose(x.atoms.get_positions(), y.atoms.get_positions(), atol=1e-5)
+            assert np.allclose(x.atoms.get_forces(apply_constraint=False), y.atoms.get_forces(apply_constraint=False), atol=1e-4)
+            assert np.allclose(x.atoms.cell.array, y.atoms.cell.array, atol=1e-5)
+            if kind.partition("-")[2]:
+                assert np.allclose(x.atoms.get_stress(), y.atoms.get_stress(), atol=1e-6)
+
+
 @pytest.mark.parametrize("precision", ["fp32", "fp64"])
 @pytest.mark.parametrize("optimizer", ["FIRE", "FIRE2"])
 def test_fused_fire_relaxations_match_torch(program, monkeypatch, precision, optimizer):
@@ -337,11 +382,13 @@ def test_fused_relaxations_with_dispersion(program, monkeypatch):
 
 
 def test_fused_step_leaves_other_relaxations_alone(program, monkeypatch):
-    """Another cell filter, other constraints than fixed atoms, another optimiser, a replaced step and systems over the
-    limit keep the torch kernels."""
-    from ase.constraints import FixAtoms, FixedPlane
+    """Another cell filter, bond lengths and several constraints of an atom, another optimiser, a replaced step and systems
+    over the limit keep the torch kernels."""
+    from ase.constraints import FixAtoms
+    from ase.constraints import FixedPlane as AsePlane
 
     from turbomace import load
+    from turbomace.constraints import FixBondLengths, FixedPlane, FixSymmetry
     from turbomace.relax import BFGS, FIRE2, LBFGS, ExpCell, NoCell, Relaxation, UnitCell, _fused
 
     def fail(*a, **k):
@@ -351,11 +398,14 @@ def test_fused_step_leaves_other_relaxations_alone(program, monkeypatch):
     tm = load(program, device="cuda", precision="fp64")
     a = [s for s in _structures() if s.pbc.all()][1]
     fixed = a.copy()
-    fixed.set_constraint([FixAtoms([0]), FixedPlane([1], (0, 0, 1))])
+    fixed.set_constraint([FixAtoms([0, 1]), AsePlane([1], (0, 0, 1))])
     Relaxation(tm, optimizer=LBFGS(), cell=UnitCell()).run(a, steps=3)
     for optimizer in (BFGS(), FIRE2(abc=True)):
         Relaxation(tm, optimizer=optimizer, cell=NoCell()).run(a, steps=3)
     Relaxation(tm, optimizer=LBFGS(), cell=NoCell()).run(fixed, steps=3)
+    for cons, cell in ((FixBondLengths([(0, 1)]), NoCell()), (FixedPlane([1], (0, 0, 1)), ExpCell()),
+                       (FixSymmetry(adjust_cell=False), ExpCell()), (FixSymmetry(), ExpCell(mask=[1, 1, 0, 0, 0, 1]))):
+        Relaxation(tm, optimizer=LBFGS(), cell=cell, constraints=[cons]).run(a, steps=3)
     calls = []
     for cls, cell in ((LBFGS, NoCell()), (LBFGS, ExpCell()), (FIRE2, NoCell())):
         hooked, real = cls(), cls.step
