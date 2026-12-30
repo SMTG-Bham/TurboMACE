@@ -1533,6 +1533,11 @@ Generating the reference paths is outside the timers.
   exclude the integrator, fitting, match decisions and correction work.
   They do not measure independent samples per second.
 
+The [matched CPU timings](baselines/langevin-walkers-2026-12-30.md)
+include both controls, discarded slots and all three predictors. A
+window of eight gave about 89% of the aggregate walker rate for copper
+and 37% for water with linear extrapolation at 10/ps.
+
 ## Independent classical umbrella windows
 
 Run `python -m bench.umbrella_md --model mp0_medium.tmace --device cuda`
