@@ -1244,9 +1244,9 @@ struct RadialOp : Op, RadialFn {
   int64_t spline_slot(int64_t col) const override { return ilv_stride ? ilv_slot[size_t(col)] : col; }
   const void* spline_row(const Graph& g, int64_t e, real* t) const override {
     real inv_h;
-    return spline_row_d(g, e, t, &inv_h);
+    return spline_row_d(g, e, t, &inv_h, nullptr);
   }
-  const void* spline_row_d(const Graph& g, int64_t e, real* t, real* inv_h) const override {
+  const void* spline_row_d(const Graph& g, int64_t e, real* t, real* inv_h, real* slope) const override {
     const double r = g.r[e];
     if (!use_spline || xtab || r >= cut_rmax) return nullptr;
     const int s = g.species[g.sender[e]], u = g.species[g.receiver[e]];
@@ -1258,6 +1258,12 @@ struct RadialOp : Op, RadialFn {
       double w[6];
       bspline_row_weights(ts, w);
       for (int k = 0; k < 6; ++k) t[k] = real(w[k]);
+      if (slope) {
+        if constexpr (std::is_same_v<real, double>) bspline::derivative_weights(ts, w);
+        else bspline::slope_weights(ts, w);
+        for (int k = 0; k < 6; ++k) slope[k] = real(w[k] * ih);
+        *inv_h = real(1);  // already dR/dr, as in bspline_eval
+      }
       return table_rd() + size_t(row) * size_t(bs_stride);
     }
     *t = real(ts);

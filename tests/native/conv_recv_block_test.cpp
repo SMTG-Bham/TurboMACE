@@ -118,14 +118,14 @@ static int check_row_shape(int nh, int np, bool send, bool plain, int64_t C, std
   std::shuffle(pid.begin(), pid.end(), rng);
   RowArgs a;
   a.row = row.data();
-  a.t = real(0.375);
+  a.t[0] = real(0.375);
   a.plain = plain;
   a.n_out = n_out;
   a.woff = woff;
   V::store(a.gr, V::bcast(real(0.5)));  // added to
   fn(xb.data(), yb.data(), hub.data(), part.data(), pid.data(), T.data(), a, gt.data(), send ? gh.data() : nullptr, C);
 
-  const long double tol = sizeof(real) == 4 ? 2e-5L : 1e-13L, t = a.t;
+  const long double tol = sizeof(real) == 4 ? 2e-5L : 1e-13L, t = a.t[0];
   std::vector<long double> w(static_cast<size_t>(C)), dw(static_cast<size_t>(C)), rt(static_cast<size_t>(nk)),
       rgh(gh0.begin(), gh0.end());
   long double rgr = 0.5L * V::W;

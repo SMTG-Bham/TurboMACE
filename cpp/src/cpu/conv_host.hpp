@@ -1038,7 +1038,7 @@ inline bool conv_bwd_rows() {
 }
 struct RowArgs {
   const void* row;  // the edge's table row
-  real t;
+  real t[6], slope[6];  // cubic offset in t[0], or B-spline value and derivative coefficients
   bool plain;  // a row of four arrays of n_out reals, else the default layout of the precision
   int64_t n_out, woff;  // columns of a row; the slot of the instruction's first weight
   alignas(64) real gr[64 / sizeof(real)];  // dE/dr in lanes (a kernel's vector)
@@ -1096,7 +1096,7 @@ void row_block(const real* xb, const real* yb, const int32_t* hub, const int32_t
   }
   TM_ROW_UNROLL
   for (int c = 0; c < NC; ++c) gr[c] = V::zero();
-  const vec tv = V::bcast(a.t), t3 = V::bcast(3 * a.t), two = V::bcast(real(2));
+  const vec tv = V::bcast(a.t[0]), t3 = V::bcast(3 * a.t[0]), two = V::bcast(real(2));
   for (int64_t u = 0; u < Cn; u += NC * W) {  // whole pairs of vectors
     TM_ROW_UNROLL
     for (int c = 0; c < NC; ++c) {
@@ -2608,8 +2608,7 @@ struct ConvOp : Op {
     // another adjoint) go. Unpaired edges (senders that are another rank's ghosts) keep the receiver kernel here
     // and the residual sender pass below.
     const bool onepass = conv_onepass() && fuse && recv_ins && op_ok;
-    // The backward kernel takes a cubic and one scalar t. Layout 4
-    // returns six B-spline weights to the tiled forward instead.
+    // The cubic kernel consumes only t[0].
     int64_t n_out = 0;
     const int layout = R.R ? R.R->spline_layout(&n_out) : 0;
     const bool in_rows = conv_bwd_rows() && recv_ins && (onepass || !fuse) && Cn % (2 * TileY::W) == 0 &&
@@ -2649,7 +2648,7 @@ struct ConvOp : Op {
           a.plain = layout == 2;
           a.n_out = n_out;
           real inv_h;
-          a.row = R.R->spline_row_d(g, e, &a.t, &inv_h);
+          a.row = R.R->spline_row_d(g, e, a.t, &inv_h, a.slope);
           const int64_t s = g.sender[e];
           if (fuse_e)  // e' = (s <- n), as onepass_edge below
             (this->*rows_send)(a, inv_h, N, n, s, rv[size_t(e)], H, GO, Yv.data.data(), Yv.grad.data(), nY,
