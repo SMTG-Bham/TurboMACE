@@ -1636,6 +1636,10 @@ class _Run:
             return (self.gle.aux,)
         return () if self.baro is None else (self.state.cells, self.forces.cells)
 
+    def _force_modes(self):
+        if self.ring is not None:
+            self.ring.force_modes()
+
     def _pre(self):
         t0 = self._tick()
         if self.ring is None:
@@ -1784,6 +1788,7 @@ class _Run:
         self._evaluate(True, 0)
         if self.modes is not None:
             self.modes.reset(st, self.Fk)
+            self._force_modes()
         if self.bias is not None:  # startup: one evaluation and one update at step 0
             self.bias.setup(st, self.config.timestep, restart=False)
             self._bias_eval(0, checkpoint=False)
@@ -1859,6 +1864,7 @@ class _Run:
             self.Fk.copy_(torch.as_tensor(arrays["kick_forces"], device=dev))
         if self.modes is not None:
             self.modes.restore(arrays, self.Fk)
+            self._force_modes()
         if self.sc is not None:
             self.sc.odd_force.copy_(torch.as_tensor(arrays["sc_odd_force"], device=dev))
         if self.virial and "strain" in arrays:
@@ -2183,6 +2189,7 @@ class _Run:
             self._exchange(n)
             if self.modes is not None:
                 self.modes.reset(self.state, self.Fk)
+                self._force_modes()
         self._bias_commit(n)
         records = self._record(n)
         if self._stop_requests_after(n, records):

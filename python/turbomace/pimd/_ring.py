@@ -14,7 +14,7 @@ import torch
 
 from .._env import env_off
 
-KICK1, DRIFT1, THERMOSTAT, KICK2, DRIFT2 = 1, 2, 4, 8, 16  # pimd_ring::Part
+KICK1, DRIFT1, THERMOSTAT, KICK2, DRIFT2, FORCES = 1, 2, 4, 8, 16, 32  # pimd_ring::Part
 MAX_BEADS = 256  # pimd_ring::kMaxBeads, on CUDA
 
 
@@ -90,6 +90,11 @@ class NativeRing:
                 fn(*args, torch.cuda.current_stream().cuda_stream)
         else:
             fn(*args)
+
+    def force_modes(self):
+        """The modes of the current forces with the rounding of the steps, for a run that takes up its state again."""
+        self.args.parts, self.args.counter = FORCES, 0
+        self._call(self._run, self.args)
 
     def pre(self, step, heat):
         """``O(dt/2) B(dt/2) A(dt)`` of ``step`` (BCOCB: ``B(dt/2) C O(dt) C``)."""

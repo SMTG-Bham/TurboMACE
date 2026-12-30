@@ -100,6 +100,10 @@ struct Block {
   }
 
   void run(int64_t tag) {
+    if (g.parts == kForces) {
+      force_modes();
+      return store(f, g.mf);
+    }
     const bool modes = g.mp, drifts = g.parts & (kDrift1 | kDrift2);
     if (modes) {
       load(g.mp, p);
