@@ -181,7 +181,8 @@ def test_md_with_one_evaluator_matches_a_context_per_structure(program, ensemble
 @pytest.mark.parametrize("ensemble", ["nvt", "npt"])
 def test_md_hands_dispersion_host_cells_and_pbc(program, ensemble, monkeypatch):
     """MD reads the periodic flags, and a fixed cell, from host copies taken once per neighbour list instead
-    of copying them from the device at every step (one host sync each); a moving cell is still copied per call.
+    of copying them from the device at every step (one host sync each); a moving cell is still copied per call, and
+    the engine's kernels are queued before the host waits for it.
     The trajectory is the one with the per-call copies, bit for bit (D3 without ATM is reproducible on CUDA)."""
     import torch
     import turbomace.dispersion as dispersion
@@ -196,14 +197,19 @@ def test_md_hands_dispersion_host_cells_and_pbc(program, ensemble, monkeypatch):
     monkeypatch.setattr(dispersion, "_host",
                         lambda v: (device_copies.append(tuple(v.shape)) if isinstance(v, torch.Tensor) and v.is_cuda
                                    else None, host(v))[1])
+    ahead = []
+    read_ahead = dispersion._DispersionState.read_ahead
+    monkeypatch.setattr(dispersion._DispersionState, "read_ahead",
+                        lambda self, *a: ahead.append(read_ahead(self, *a)) or ahead[-1])
     results = run()
     assert all(not r.failed and r.steps == 40 for r in results)
+    ahead = sum(copy is not None for copy in ahead)
     cells = device_copies.count((2, 3, 3))
     assert device_copies.count((2, 3)) == 0  # the flags (species and system indices are copied at rebuilds)
     if ensemble == "nvt":
-        assert cells == 0
+        assert cells == ahead == 0
     else:  # the cell moves: one copy of the cells per call
-        assert cells >= 40
+        assert cells + ahead >= 40 and ahead > 20
 
     from turbomace import _evaluation
 
