@@ -106,7 +106,13 @@ def rescaled_contraction_export(name, power):
     assert set(up.params) == {"w0"}
     key = up.params["w0"]
     p.tensors[key] = np.ldexp(p.tensors[key].astype(np.float64), power)
-    op = next(op for op in p.ops if op.output == "pc0")
+    for key, w, degree in _contraction_paths(p, "pc0"):
+        p.tensors[key] = np.ldexp(w, -power * degree[None, :, None])
+    return p
+
+
+def _contraction_paths(p, output):
+    op = next(op for op in p.ops if op.output == output)
     for j in range(len(op.attrs["blocks"])):
         key = op.params[f"w{j}"]
         w = p.tensors[key].astype(np.float64)
@@ -115,8 +121,34 @@ def rescaled_contraction_export(name, power):
         degree = np.zeros(w.shape[1], dtype=int)
         degree[path] = degrees
         np.testing.assert_array_equal(degree[path], degrees)
-        p.tensors[key] = np.ldexp(w, -power * degree[None, :, None])
-    return p
+        yield key, w, degree
+
+
+def cubic_radial_pair():
+    """Three 2**6 factors, used three times in each of two successive contractions."""
+    p = variant_export("residual")
+    for key in next(op for op in p.ops if op.output == "sc0").params.values():
+        p.tensors[key].fill(0)
+    for key, w, degree in _contraction_paths(p, "pc0"):
+        w[:, degree != 3] = 0
+        p.tensors[key] = w
+    scaled = copy.deepcopy(p)
+    radial = next(op for op in scaled.ops if op.op == "radial")
+    acts = radial.attrs["groups"][0]["acts"]
+    assert acts[-1] is None
+    acts[-2]["cst"] *= 2.0**6
+    acts[-1] = {"fn": "identity", "cst": 2.0**6}
+    key = radial.params[f"g0_w{len(acts) - 1}"]
+    scaled.tensors[key] = np.ldexp(p.tensors[key].astype(np.float64), 6)
+    # The first contraction is homogeneous of degree three. Its output
+    # now carries 54 extra bits to the readout, skip and next interaction.
+    for op in p.ops:
+        if op.output in ("e0", "sc1"):
+            for key in op.params.values():
+                scaled.tensors[key] = np.ldexp(p.tensors[key].astype(np.float64), -54)
+    for key, w, degree in _contraction_paths(p, "pc1"):
+        scaled.tensors[key] = np.ldexp(w, -54 * degree[None, :, None])
+    return p, scaled
 
 
 def make_variant_cases(name):
