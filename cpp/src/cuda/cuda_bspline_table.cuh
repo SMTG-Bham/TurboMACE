@@ -309,6 +309,9 @@ bool build_bspline_device(CudaEngineImpl& E, RadialOp& h, double tol, double& la
             (long long)(P - reused), (long long)runs.size(), (long long)rows_all, (long long)no, t_search,
             (long long)rows_searched, ms_since(t_fill));
   }
+  if (env_flag("TM_TABLE_TRACE"))
+    fprintf(stderr, "DEVICE_TABLE bspline rows %lld bytes %lld pairs %lld reused %lld err %.17g\n", (long long)rows_all,
+            (long long)(table.n * sizeof(T)), (long long)P, (long long)reused, stored_err);
   if (env_flag("TM_TABLE_HASH")) {  // as try_build_tables_device: the rows without their padding
     cuda_detail::kernel_cache::Sha256 digest;
     digest.field("turbomace.cuda.bspline-table.v1");

@@ -1329,7 +1329,9 @@ struct CRadial : COp {
         if (env_flag("TM_DEBUG")) fprintf(stderr, "radial: device table build out of memory, building on the host\n");
       }
     }
-    if (!R.host.prepare_bspline(E.n_elements, E.opt, E.present, E.spline_err, sizeof(fp) == 4, line)) {
+    Options opt = E.opt;
+    opt.spline_mem_budget = std::max<int64_t>(0, opt.spline_mem_budget - pre * int64_t(sizeof(fp)));
+    if (!R.host.prepare_bspline(E.n_elements, opt, E.present, E.spline_err, sizeof(fp) == 4, line)) {
       R.host.bspl = false;
       return false;
     }
