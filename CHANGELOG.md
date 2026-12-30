@@ -4,7 +4,7 @@
 
 - [Relaxations](docs/guide/relax.md) on the CPU spend little time outside
   the model: L-BFGS, FIRE, the exponential cell and the convergence checks
-  run as native loops that give the same structures bit for bit. An L-BFGS
+  run as native loops that give the same structures to rounding. An L-BFGS
   step takes a fifth of its former time for ethanol and a third for 24
   atoms of water.
 

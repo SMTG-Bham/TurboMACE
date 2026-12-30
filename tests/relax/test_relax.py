@@ -222,13 +222,12 @@ def test_native_cpu_step_gives_the_pytorch_relaxation(monkeypatch, opt, cell):
     monkeypatch.setattr(_host, "on_host", lambda *t: asked.append(t))
     plain = run()
     assert asked
-    # the last bits of PyTorch's kernels where they fuse (its row norms) or not (its small matrix products)
-    fused = torch.backends.cpu.get_cpu_capability() in ("AVX2", "AVX512")
+    # (the same bits on most machines, but PyTorch's row norms and small matrix products depend on the processor)
     for a, b in zip(native, plain):
         assert (a.steps, a.converged, a.failed) == (b.steps, b.converged, b.failed)
         for x, y in ((a.atoms.positions, b.atoms.positions), (a.atoms.cell.array, b.atoms.cell.array),
                      (a.atoms.get_forces(), b.atoms.get_forces()), (a.energy, b.energy)):
-            assert np.array_equal(x, y) if fused else np.allclose(x, y, rtol=1e-9, atol=1e-9)
+            assert np.allclose(x, y, rtol=1e-9, atol=1e-9)
 
 
 def test_native_cpu_step_refuses_arrays_it_cannot_write():

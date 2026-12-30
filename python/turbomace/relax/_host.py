@@ -2,7 +2,7 @@
 
 One PyTorch operation costs a few microseconds whatever its size, and a step of :class:`~turbomace.relax.LBFGS` with a
 variable cell takes several hundred of them, several times the model's own time for a small structure. The loops here
-give the same bits as the PyTorch operations they stand for, which every other device keeps.
+round as the PyTorch operations they stand for, which every other device keeps.
 """
 
 from __future__ import annotations
