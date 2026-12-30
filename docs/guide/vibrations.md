@@ -399,7 +399,10 @@ structures per batch. At two hops the largest phonon energy difference
 was 0.0124 meV. In an 80-atom SrTiO₃ cell it was 4.64 meV even though the
 300 K heat capacity changed by only 0.31%. The largest raw sum rule
 violation there was 0.63 eV/Å². A sampled column error is an estimate.
-Recheck sensitive modes with the full displacements.
+Recheck sensitive modes with the full displacements. In a separate
+[2×1×1 test on SrTiO₃](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/phonon-columns-2026-12-30.md),
+two hops preserved the count of unstable modes at Γ but lost four away
+from it. Exact grouping preserved all modes with 272 instead of 482 evaluations.
 
 ## ASE thermochemistry
 
