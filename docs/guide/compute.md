@@ -258,8 +258,9 @@ comparison with the full MP-0 calculation.
 Large factors elsewhere in a model can make a tiny weight significant.
 Before dropping any fp64 weights the loader multiplies the largest
 absolute value in each floating-point parameter tensor and the explicit
-energy and activation scales, counting factors below one as one. It
-keeps the original parameters if the product reaches 2⁹⁷. Such a factor
+energy and activation scales, counting factors below one as one. Each
+layer's activation counts separately, including inside the radial network.
+The loader keeps the original parameters if the product reaches 2⁹⁷. Such a factor
 could bring 2⁻¹⁵⁰ up to half an ulp at one. This screens for rescaled
 weights. It does not bound the activations, the number of neighbours
 or cancellation in a particular calculation. Set `TM_ZERO_PROJECTION=0`

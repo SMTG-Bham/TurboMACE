@@ -19,6 +19,17 @@ def _fp32_live(w):
     return ~(np.abs(w.astype(np.float64, copy=False)) <= 2.0**-150)
 
 
+def _activation_scales(attrs):
+    # Each activation is a separate factor, even when an MLP stores them in one list.
+    for spec in (attrs.get("act_scalars"), attrs.get("act_gates")):
+        if spec is not None:
+            yield spec["cst"]
+    for block in (attrs, *attrs.get("groups", ())):
+        for spec in block.get("acts", ()):
+            if spec is not None:
+                yield spec["cst"]
+
+
 def rescaled(program):
     """Screen fp64 programs with large factors before discarding tiny ones.
 
@@ -42,6 +53,10 @@ def rescaled(program):
                 gain *= max(float(np.max(np.abs(op.attrs[key]), initial=0.0)), 1.0)
                 if not gain < 2.0**97:
                     return True
+        for scale in _activation_scales(op.attrs):
+            gain *= max(abs(float(scale)), 1.0)
+            if not gain < 2.0**97:
+                return True
     return False
 
 
