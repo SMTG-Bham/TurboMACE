@@ -310,6 +310,17 @@ For fp64 on the CPU the loader also sets all other weights of at most `e` to zer
 `flushed_within` proves that a component changes by at most `e` times what weights of
 one could give, whatever the size of the other weights.
 These bounds are in exact arithmetic and depend on the size of the other factors.
+
+`prod_scaled` and `tangent_scaled` show why the scale of a message counts
+once per factor, including repeated indices. In a degree-`k` monomial,
+scaling every message and its derivative by a constant `s` multiplies the
+value and its directional derivative by `s^k`. By `compensate`, changing
+the coefficient from `w` to any `c` with `c * s^k = w` preserves both.
+For example, a coefficient of 2⁻¹⁶⁵ rounds to zero in fp32. Multiplying
+it by 2⁵⁵ once gives less than 2⁻⁵³, but in a cubic term the same factor
+occurs three times and the product is one. The example in the proof
+checks these inequalities in Lean's kernel.
+
 The [CPU tests](../tests/backends/cpu/test_cpu_zero_projection.py) check bitwise
 agreement on examples, including models that must fall back to the full calculation.
 The fp64 loader's scale check cannot bound every intermediate value or exclude
