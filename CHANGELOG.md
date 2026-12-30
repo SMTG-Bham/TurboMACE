@@ -124,6 +124,18 @@
   and made the host wait for the GPU in every step. Set `TM_D3_IMAGES=0` for
   the previous code.
 
+- The CPU stores its radial tables as [quintic B-splines](docs/accuracy.md#b-spline-tables), 7 to 14 times smaller
+  than cubic tables: 306 to 21 MB for MACE-MP-0 medium and 2,962 to 360 MB for MACE-MPA-0 with twelve elements in fp64.
+  The fp64 tables are built to a tenth of `spline_tol`, so energies are 2 to 10 times and pressures 6 to 34 times
+  closer to the exact network. Time per call is unchanged or slightly shorter. CUDA uses B-splines, built on the GPU,
+  in place of cubic tables over `spline_mem_budget`. Set `TM_BSPLINE=0` for cubic tables or `TM_BSPLINE=1` for
+  B-splines at any size.
+- Atoms need less memory: node arrays take 38.7 instead of 46.7 KB per atom for MACE-MPA-0 on CUDA in fp32 without
+  tiles, and 45.8 instead of 51.9 KB for MACE-MP-0 medium on the CPU. CUDA builds its radial tables with a quarter of
+  the temporary memory, which set the peak of small systems. Results are unchanged.
+- Element pairs whose covalent radii have the same sum to 2⁻⁴⁰ Å share a radial table. Sums that differed by
+  rounding had separate tables. The CPU's search for cubic tables starts from the neighbouring segment and takes
+  about half the time (`TM_GRID_NEIGHBOUR=0` for the previous search).
 - [MD can call the model every few steps](docs/guide/md.md#call-the-model-every-few-steps)
   with `MD(model, fast_model=fast, full_every=K)`. `fit_fast_model` fits the
   inexpensive model that is integrated in between to a short ordinary run.

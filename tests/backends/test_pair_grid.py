@@ -6,8 +6,11 @@ move each pair's rough short-range part to its own r0), so the tables are smalle
 and the results stay within the spline tolerance of the exact radial MLP. The ZBL early return leaves the
 results bit-identical.
 
-Models with apply_cutoff=False and no element-pair inputs get one CPU table in the transformed distance instead
-(TM_XTABLE): it serves every pair, is far smaller, and meets the same tolerance against the exact MLP.
+The CPU stores the per-pair grids as quintic B-splines (TM_BSPLINE), several times smaller again. TM_BSPLINE=0 keeps
+the cubic tables, which the tests of the switches above compare.
+
+Models with apply_cutoff=False and no element-pair inputs can get one CPU table in the transformed distance instead
+(TM_XTABLE): it serves every pair, is far smaller than cubic tables, and meets the same tolerance against the exact MLP.
 """
 
 import re
@@ -62,7 +65,7 @@ def _close(x, ref, tol):
 
 def _table_mb(text):
     # the host build prints "radial:...", the CUDA device build (the CUDA default) "radial (device build):..."
-    found = re.findall(r"radial(?: \(device build\))?: \d+ pair tables x .* ([0-9.]+) MB", text)
+    found = re.findall(r"radial(?: \(device build\))?: \d+ (?:pair|quintic B-spline) tables x .* ([0-9.]+) MB", text)
     assert found, text[-2000:]
     return float(found[-1])
 
@@ -70,6 +73,7 @@ def _table_mb(text):
 @pytest.mark.parametrize("device", DEVICES)
 def test_pair_grids_are_smaller_and_accurate(program, device, monkeypatch, capfd):
     _need(device)
+    monkeypatch.setenv("TM_BSPLINE", "0")
     _, shared = _run(program, device, monkeypatch, {"TM_PAIR_GRID": "0"})
     mb_shared = _table_mb(capfd.readouterr().err)
     _, pair = _run(program, device, monkeypatch, {})
@@ -87,9 +91,42 @@ def test_pair_grids_are_smaller_and_accurate(program, device, monkeypatch, capfd
         _close(np.concatenate(pair["forces"]), np.concatenate(ref["forces"]), tol_f)
 
 
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+@pytest.mark.parametrize("device", DEVICES)
+def test_bspline_tables_are_smaller_and_accurate(program, device, precision, monkeypatch, capfd):
+    """TM_BSPLINE=1 (the CPU's default) against the cubic tables and the exact MLP; fp64 tables are built to a tenth of
+    spline_tol, and a budget they exceed gives the table of spline_tol itself."""
+    _need(device)
+    n = np.array([len(a) for a in sample_structures()])
+    out, mb, model = {}, {}, {}
+    for key, env, radial in (("cubic", "0", "spline"), ("bspline", "1", "spline"), ("exact", "1", "exact")):
+        monkeypatch.setenv("TM_BSPLINE", env)
+        m = model[key] = load(program, device=device, radial=radial, precision=precision, spline_mem_budget=1 << 33)
+        out[key] = m.compute(sample_structures(), forces=True, stress=True)
+        rows = {k.split()[-1]: v for k, v in m.engine.memory_report().items() if k.startswith("radial ")}
+        assert set(rows) == {key}
+        mb[key] = sum(rows.values())
+    monkeypatch.setenv("TM_BSPLINE", "1")
+    assert 0 < mb["bspline"] < 0.4 * mb["cubic"], mb
+    spline_error = model["bspline"].spline_error
+    assert spline_error <= (1e-8 if precision == "fp64" else 1e-7) and not model["bspline"].notices
+    tol_e, tol_f = (2e-7, 2e-6) if precision == "fp64" else (2e-5, 2e-4)
+    _close(out["bspline"]["energy"] / n, out["exact"]["energy"] / n, tol_e)
+    _close(np.concatenate(out["bspline"]["forces"]), np.concatenate(out["exact"]["forces"]), tol_f)
+    if device == "cpu":
+        monkeypatch.delenv("TM_BSPLINE")
+        again = load(program, precision=precision).compute(sample_structures(), forces=True, stress=True)
+        assert np.array_equal(again["energy"], out["bspline"]["energy"])
+    if precision == "fp64":
+        m = load(program, device=device, spline_mem_budget=int(mb["bspline"]) - 1)
+        m.compute(sample_structures(), forces=True, stress=True)
+        assert 1e-8 < m.spline_error <= 1e-7 and not m.notices
+
+
 @pytest.mark.parametrize("device", DEVICES)
 def test_pair_grids_fit_a_budget_the_shared_grid_does_not(agnesi, device, monkeypatch, capfd):
     _need(device)
+    monkeypatch.setenv("TM_BSPLINE", "0")
     if device == "cuda":
         # Compare the same cubic representation at both budgets. Automatic
         # CUDA tables can retry a smaller quintic grid before the exact MLP.
@@ -170,7 +207,7 @@ def test_pairs_with_equal_radii_share_a_table(device, env, bitwise, tmp_path):
     path = tmp_path / "dedup.npz"
     err = run_python(_DEDUP_SCRIPT, path, device, cwd=ROOT, timeout=900,
                      env=python_env({"TM_DEBUG": "1", **env}, remove=("TM_PAIR_DEDUP",))).stderr
-    counts = [int(c) for c in re.findall(r"radial(?: \(device build\))?: (\d+) pair tables", err)]
+    counts = [int(c) for c in re.findall(r"radial(?: \(device build\))?: (\d+) (?:pair|quintic B-spline) tables", err)]
     assert counts == [6, 3], counts
     out = dict(np.load(path))
     for k in ("energy", "forces", "stress"):
@@ -179,6 +216,22 @@ def test_pairs_with_equal_radii_share_a_table(device, env, bitwise, tmp_path):
             assert np.array_equal(x, y), k
         else:  # fp64; the measured differences are below 1e-15 of the largest component
             np.testing.assert_allclose(y, x, rtol=0, atol=1e-12 * np.abs(x).max(), err_msg=k)
+
+
+def test_radius_sums_that_differ_by_rounding_share_a_table(monkeypatch, capfd):
+    """Fe-O (1.32 + 0.66 A) and Zn-C (1.22 + 0.76 A) have the sum 1.98 A up to its last bit: 9 tables for 10 pairs."""
+    zs = (6, 8, 26, 30)
+    prog = export_model(make_model(zs=zs, distance_transform="Agnesi", pair_repulsion=True))
+    monkeypatch.setenv("TM_DEBUG", "1")
+    out, counts = [], []
+    for dedup in ("0", "1"):
+        monkeypatch.setenv("TM_PAIR_DEDUP", dedup)
+        out.append(load(prog).compute(_xstructs(zs), forces=True, stress=True))
+        counts += re.findall(r"radial: (\d+) quintic B-spline tables", capfd.readouterr().err)
+    assert counts == ["10", "9"]
+    for k in ("energy", "forces", "stress"):
+        x, y = _flat(out[0], k), _flat(out[1], k)
+        np.testing.assert_allclose(y, x, rtol=0, atol=1e-11 * np.abs(x).max(), err_msg=k)
 
 
 # ---------------------------------------------------------------- one table in the transformed distance
@@ -207,6 +260,7 @@ def _xrun(program, monkeypatch, env, precision="fp64", radial="spline", structur
           budget=None):
     for k in ("TM_XTABLE", "TM_PAIR_GRID", "TM_TABLE_HASH"):
         monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("TM_BSPLINE", "0")  # the per-pair tables compared with are cubic
     for k, v in env.items():
         monkeypatch.setenv(k, v)
     monkeypatch.setenv("TM_DEBUG", "1")
@@ -294,6 +348,23 @@ def test_transformed_distance_table_replaces_the_exact_fallback(monkeypatch, cap
     assert any("falling back to the exact radial MLP" in s for s in m.notices), m.notices
     m, _ = _xrun(prog, monkeypatch, {}, budget=int(0.5 * mb_x * 1048576))  # the x-table over the budget too
     assert any("falling back to the exact radial MLP" in s for s in m.notices), m.notices
+
+
+def test_transformed_distance_table_follows_bspline_tables(monkeypatch, capfd):
+    """With the default tables the x-table comes after B-splines over the budget, and TM_XTABLE=1 before them."""
+    prog = export_model(make_model(zs=XZ, distance_transform="Agnesi", apply_cutoff=False))
+
+    def kind(env, budget=None):
+        m, _ = _xrun(prog, monkeypatch, {"TM_BSPLINE": "", **env}, budget=budget)
+        rows = [(k.split()[-1], v) for k, v in m.engine.memory_report().items() if k.startswith("radial ")]
+        return rows[0][0], sum(v for _, v in rows), m.notices
+
+    name, size, notices = kind({})
+    assert name == "bspline" and not notices
+    assert kind({"TM_XTABLE": "1"})[0] == "xtable"
+    monkeypatch.setenv("TM_PAIR_DEDUP", "0")
+    name, _, notices = kind({}, budget=int(0.2 * size))
+    assert name in ("xtable", "exact") and any("above the spline memory budget" in s for s in notices), (name, notices)
 
 
 def test_transformed_distance_table_rebuilds_for_new_elements(monkeypatch):

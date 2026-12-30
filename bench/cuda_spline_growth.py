@@ -75,7 +75,7 @@ def check(row, spec, uuid, checks):
         row["error"] = "expected one device table per preparation, check exact or host fallback"
         return
     for i, t in enumerate(tables):
-        if (t["radial"] not in ("cubic", "quintic") or min(t["rows"], t["bytes"], t["pairs"]) <= 0
+        if (t["radial"] not in ("cubic", "bspline", "quintic") or min(t["rows"], t["bytes"], t["pairs"]) <= 0
                 or not 0 <= t["reused"] <= t["pairs"] or not 0 <= t["error"] < math.inf
                 or (t["reused"] and (i == 0 or arm != "incremental"))):
             row["error"] = "invalid device table or reuse counters"

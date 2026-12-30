@@ -70,7 +70,9 @@ For short runs or frequent changes in size, the default can be cheaper overall.
 Set `TM_TABLE_DEVICE=0` and time the first call and each extension of the element set. The fp32 host builder retains one upload-ready coefficient array for reuse. Measure host RSS and peak VRAM separately.
 
 Time the first call with the element set you will use. CUDA stops a cubic search that cannot
-fit the table budget and tries quintic tables ([search measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-quintic-search.md)).
+fit the table budget and tries [B-spline tables](accuracy.md#b-spline-tables)
+([measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/bspline-tables-2026-12-30.md)), then
+quintic tables ([search measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-quintic-search.md)).
 A100 and B200 validate the hidden basis on the GPU ([A100 measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-sm80-splines.md)).
 With quintic tables, time energy-only calls separately. Passing `forces=False, stress=False`
 skips the derivatives ([evaluation measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-quintic-evaluation.md)).
@@ -142,6 +144,8 @@ compares the automatic limits with a fixed 512 MiB budget on the same Mac.
 Time the first evaluation after loading a fresh engine separately from warm calls.
 Compare full tables, `TM_TABLE_REACH=1` and `radial="exact"` over the intended
 number of steps. Include changes of cell and species in the timed sequence.
+`TM_PROFILE=1` reports the search and fill times of a table build, and how many
+pairs kept their rows. Set `TM_BSPLINE=0` to compare with cubic tables.
 `TM_DEBUG=1` reports the initial coverage and subsequent misses for partial grids.
 Measure process peak memory separately from coefficient storage. During growth
 old and new buffers can coexist.

@@ -46,6 +46,18 @@ def pytest_collection_modifyitems(config, items):
     items[:] = [item for item, keep in zip(items, mine) if keep]
 
 
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_protocol(item):
+    """The CPU engines in CUDA and HIP tests read cubic radial tables (TM_BSPLINE=0), as those backends do. The errors
+    of the two kinds of table differ by up to 5e-8 in the forces of the synthetic models, more than these tests allow
+    between a CPU and a GPU. Around the whole test, for the references that module fixtures compute. Tests of B-spline
+    tables set the switch themselves."""
+    with pytest.MonkeyPatch.context() as patch:
+        if "TM_BSPLINE" not in os.environ and any(item.get_closest_marker(m) for m in ("cuda", "hip")):
+            patch.setenv("TM_BSPLINE", "0")
+        return (yield)
+
+
 class _FileSeconds:
     def __init__(self, path):
         self.path, self.seconds = path, {}
