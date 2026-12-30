@@ -260,7 +260,8 @@ def test_radial_methods_by_device(device, method):
     expected = method in re.findall(r"`([^`]+)`", note)
     model = _single_radial(device, method)
     for required in (None, method):
-        assert check._radial_path(model, "spline", required)["passed"] is expected
+        path = check._radial_path(model, "spline", required)
+        assert path["device"] == device and path["passed"] is expected
     assert check._radial_path(_single_radial(device, "exact", 0, 0), "exact")["passed"]
 
 
@@ -281,6 +282,25 @@ def test_impossible_table_request_precedes_model_load(monkeypatch, device, metho
     monkeypatch.setattr(turbomace, "load", lambda *a, **k: pytest.fail("tried to load an unsupported backend"))
     with pytest.raises(ValueError, match="--require-table"):
         check.run(SimpleNamespace(meta={"polar": {}}), device, "spline", require_table=method)
+
+
+def test_torch_rocm_uses_hip_table_options(monkeypatch):
+    import sys
+
+    import turbomace
+
+    torch = SimpleNamespace(version=SimpleNamespace(hip="6.3"))
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    monkeypatch.setattr(turbomace, "load", lambda *a, **k: pytest.fail("tried to load CUDA on ROCm"))
+    with pytest.raises(ValueError, match="--require-table.*hip"):
+        check.run(SimpleNamespace(meta={"polar": {}}), "cuda:2", "spline", require_table="bspline")
+
+
+def test_repeated_radial_slot_cannot_certify_two_operators():
+    model = _single_radial("hip:0", "cubic")
+    model.program.ops.append(SimpleNamespace(op="radial", output="r2"))
+    model.value_ids["r2"] = 2
+    assert not check._radial_path(model, "spline")["passed"]
 
 
 def test_earlier_table_fallback_is_not_hidden(monkeypatch):
