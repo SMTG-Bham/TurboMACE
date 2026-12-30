@@ -269,7 +269,7 @@ struct CSymcon : COp {
       return false;
     // Only the joint readout can consume unscaled rows in both passes.
     if (ro_ok(E, false))
-      return jit_joint_div && E.grads_now && E.g.S == 1 && E.g.N >= 64 && E.g.N <= 768 &&
+      return jit_joint_div && E.grads_now && E.single_schedules() && E.g.N >= 64 && E.g.N <= 768 &&
              !E.gv.n0 && !E.g.counts_only && !E.geo_tiled && !E.y_tiled && joint_ok(E);
     return !E.grads_now || (E.val(in[0]).needs_grad && nd_now(E));
   }
@@ -382,7 +382,7 @@ struct CSymcon : COp {
   // ndf_ok and both readout passes must agree on who scales the input.
   bool short_joint(const CudaEngineImpl& E) const {
     return E.sm80 && E.n_sm == 108 && (!E.mixed || sm80_tree) && jit_joint && joint_fb() && !std::getenv("TM_RO_FB") &&
-           E.g.N <= 768 && E.g.S == 1 && E.gv.N == E.g.N && !E.gv.n0 && E.last_grads &&
+           E.g.N <= 768 && E.single_schedules() && E.gv.N == E.g.N && !E.gv.n0 && E.last_grads &&
            !E.checkpoint && !E.energy_tiled && !E.halo.on && !E.lr && !E.alch && !E.repeated_weights &&
            !E.active_tile_rows && E.out_values.empty() && E.grad_out_values.empty();
   }

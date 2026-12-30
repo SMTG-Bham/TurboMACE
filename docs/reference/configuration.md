@@ -469,6 +469,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | Setting | Effect |
 | --- | --- |
 | `OMP_NUM_THREADS` | Use this many OpenMP threads unless a model sets its own count. |
+| `TM_BATCH_SCHEDULES=0` | On SM100, use the CUDA schedules below that need a single system only for calls with one structure. By default, batches with as many atoms in total use them too. They change results by rounding only. |
 | `TM_BSPLINE=0` / `=1` | Radial tables as [quintic B-splines](../accuracy.md#b-spline-tables). The CPU uses them by default and `0` returns to cubic tables. On CUDA they replace cubic tables that exceed `spline_mem_budget`, `1` uses them at any size and `0` never. Read at every table build. HIP and Metal have none. |
 | `TM_CG_REUSE=1` | Experimental CUDA convolution shortcut for vector inputs. Reuse lower angular projections for L = 1 and 2 when the harmonic convention and all coefficients match. Off by default. |
 | `TM_CONV_BASIS_ZMAX=n` | Maximum number of active elements in the graph for the CUDA first-layer basis (default 8). The cache retains products for up to three previous element sets. |
@@ -525,7 +526,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_NL_TABLE=0` | Build CUDA neighbour-search bin tables using NumPy. |
 | `TM_NL_TRUSTED=0` | Revalidate CUDA system indices on driver-generated neighbour lists. |
 | `TM_GEOM_VEC=0/1` | Use scalar (0) or vector (1) stores for aligned degree-three harmonic rows in the staged geometry kernel, in fp32 and mixed precision. Vector stores are automatic on SM100 and optional on SM80. Inactive edge slots are skipped in both paths. |
-| `TM_SKIN_ROWS=0/1` | On a CUDA neighbour list with a skin, read every stored edge (0) or only those inside the cutoff (1). With 1, each call's geometry kernel moves every atom's edges inside the cutoff to the front of its row. The other kernels stop there, and the automatic schedules count only those edges, also where a limit on these pages includes the skin. By default this is on for SM80 and SM100 from 8 atoms, for lists that store at least 1.15 times the edges inside the cutoff (1.5 times below 200 atoms). It applies to one system with spline radial functions, model-specialised kernels and the default atomic reductions, without tiling, halo, alchemy, long-range terms, edge MLPs, checkpointing or repeated weights. Other calls and `TM_DETERMINISTIC=1` read every stored edge. It needs about 12 bytes per stored edge, and a list without room for them keeps its order. Rounding differs between the two. |
+| `TM_SKIN_ROWS=0/1` | On a CUDA neighbour list with a skin, read every stored edge (0) or only those inside the cutoff (1). With 1, each call's geometry kernel moves every atom's edges inside the cutoff to the front of its row. The other kernels stop there, and the automatic schedules count only those edges, also where a limit on these pages includes the skin. By default this is on for SM80 and SM100 from 8 atoms, for lists that store at least 1.15 times the edges inside the cutoff (1.5 times for one system below 200 atoms). It applies to one system or a batch with spline radial functions, model-specialised kernels and the default atomic reductions, without tiling, halo, alchemy, long-range terms, edge MLPs, checkpointing or repeated weights. Other calls and `TM_DETERMINISTIC=1` read every stored edge. It needs about 12 bytes per stored edge, and a list without room for them keeps its order. Rounding differs between the two. |
 | `TM_DVEC_DEFER=0` | Finish the virial in the final edge block. With forces and a virial requested, eligible single-system calls finish all six components during the force launch. This applies on SM100 above 1,280 atoms and on SM80 in fp32 or mixed precision from 4,096 atoms with 32–128 stored edges per atom on average. Both paths preserve the order of additions. |
 | `TM_TAIL_FUSE=0` / `=1` | Use separate CUDA force and virial kernels or force the ticket-based fused kernel where eligible. By default, short single-system degree-three graphs can evaluate force rows independently during the virial reduction. This requires 16–128 atoms, at most 4,096 edges and 96 edges per atom on average, and enough spare GPU blocks. |
 | `TM_CG_LEAN=0` | Use staged CUDA transfers instead of the direct pinned-buffer call for eligible ASE calculations. The direct path queries the current stream on each call. |
@@ -556,7 +557,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_IPI=path`, `TM_PIMD_MODEL=path` | Choose the reference i-PI executable and model for path-integral comparison tests. |
 | `TM_MD_FUSED=0` | Use tensor operations for captured MD half steps. On SM100 this also disables direct initial mass and index uploads, native CUB reductions, joint step counter reset, fused status checks and standard logging for eligible single-system NVE runs up to 32,768 atoms. |
 | `TM_MD_STRETCH=0` | Disable the automatic check for [collective motion](../guide/md.md#collective-motion) after frequent CUDA MD rebuilds or rollbacks. Deterministic mode also disables it. |
-| `TM_MD_GRAPH_BONDS=1` | Try [small bond solves and single-step CUDA replay](../guide/constraints.md#try-cuda-replay-for-small-groups) in fixed-cell MD. |
+| `TM_BONDS_FUSED=0` | Solve [fixed bond lengths](../guide/constraints.md#rigid-water-in-md) with tensor operations on the CPU and CUDA. |
 | `TM_MD_GRAPH_NPT=0` | Run CUDA NPT barostat steps eagerly. |
 | `TM_MD_GRAPH_SINGLE=0` | Run isolated MD steps eagerly between speculative CUDA chunks. |
 | `TM_MD_GRAPH_STATE=0` | Run stateful CUDA MD components eagerly. |
@@ -570,11 +571,12 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_MD_SYNC=n` | Maximum MD steps between host skin and finite-value checks (default 16 on CUDA and Metal, 1 on CPU). |
 | `TM_PIMD_CENTROID=1` | Enable centroid-based candidate-pair lists for path-integral MD on CPU or CUDA. |
 | `TM_PIMD_BIAS_OVERLAP=0` | On CUDA, compute a PLUMED bias after the model's results reach the host instead of while the device computes them. |
+| `TM_PIMD_FUSED=0` | Take the ring-polymer half steps with tensor operations instead of one native loop on the CPU or one CUDA kernel. Read when a run starts. The trajectories agree to rounding. |
 | `TM_PIMD_GRAPH=0` | Execute CUDA path-integral integrator steps eagerly. |
 | `TM_PIMD_SYNC=n` | Maximum path-integral steps between host skin and finite-value checks (default 16 on CUDA, 1 on CPU). |
 | `TM_PY_GRAPH_PAD=0` | Capture exact batch shapes for CUDA relaxation graphs. |
 | `TM_PY_GRAPH=0` | Disable CUDA replay for the L-BFGS step and eligible cell filters. |
-| `TM_REFILL_COST=r,b` | Set modelled relaxation refill and neighbour rebuild costs in milliseconds (defaults 4 and 4 on CUDA, 3 and 3 on the CPU). |
+| `TM_REFILL_COST=r,b` | Set modelled relaxation refill and neighbour rebuild costs in milliseconds (defaults 2 and 2 on CUDA, 3 and 3 on the CPU). |
 | `TM_REFILL_FAST=0` | Harvest completed relaxation structures immediately during refill. |
 | `TM_REFILL_RULE=timed` | Base automatic relaxation refills on observed wall times. The default uses deterministic modelled costs. |
 | `TM_RELAX_RESTRAINT_VIRIAL=0` | Exclude atom-pair restraint virials from variable-cell relaxation. The default includes them in the enthalpy gradient. |
@@ -610,7 +612,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_HK_SYNC=0` | Prepare large pinned host-keep buffers in the background. |
 | `TM_HOST_RANKS=n` | Set the number of local ranks sharing host memory for CUDA halo offload. The default comes from the launcher. |
 | `TM_KEEP_REGEN=0` | Prioritise keeping extra layers over retaining regenerated edges. |
-| `TM_RELAX_FUSED=0` | Take fixed-cell L-BFGS steps of small CUDA systems with tensor operations instead of one kernel. |
+| `TM_RELAX_FUSED=0` | Take L-BFGS, FIRE and FIRE2 steps of small CUDA systems, with a fixed cell or `ExpCell`, with tensor operations instead of one kernel. Runs with fixed bond lengths or internal coordinates always do. |
 | `TM_LBFGS_COMPACT=0` / `=1` | Compute L-BFGS steps from the two-loop recursion, or from the compact form at every precision and on every device. The compact form is the default for fp64 on CUDA. |
 | `TM_LBFGS_LEAN=0` / `=1` | Select the in-place L-BFGS history update. Its automatic threshold is 2²⁰ rows. |
 | `TM_MD_EMPTY_CACHE=0` | Keep torch's cached neighbour-search blocks after large CUDA driver rebuilds. |
@@ -770,6 +772,8 @@ sides, with one matching path per block. The graph must contain one
 structure with multiple species. Small graphs, tiles, halos, repeated
 weights, alchemical evaluation and checkpointing keep their existing paths.
 Set the switch before loading. Explicit `TM_MX_LIN` settings take precedence.
+Setting `TM_MX_BN` also disables the automatic projection, even if the
+requested tile width matches the one the engine would have selected.
 
 On SM80 (A100), the default mixed linear schedule can use the large-graph path from
 256 atoms, including the corresponding readout choice. Above 64 directed edges per
@@ -1130,6 +1134,7 @@ can also increase fp32 errors.
 | --- | --- |
 | `TM_ATM_SIMD=0` / `=1` | Select scalar (0) or first-generation vector (1) CPU three-body dispersion kernels. The default uses the newer vector kernel (2). |
 | `TM_C6_CACHE_MB=n` | Set the CPU three-body dispersion C6 cache in MiB (default 256). |
+| `TM_D3_IMAGES=0` | Evaluate D3(BJ) and D3M(BJ) with neighbour lists on the CPU and CUDA. By default, periodic systems of up to about 4,700 atoms on the CPU, and models on CUDA whose structures have at most 2,048 atoms, sum over atom pairs and their periodic images without a list. |
 | `TM_EEQ_MAX_BYTES=n` | Limit the CPU D4 charge-model matrix in bytes (default half of physical memory). |
 | `TM_EEQ_MINRES=n` | Use packed MINRES for CPU D4 charges from n atoms (default 1024). Use 0 to force dense LU. |
 | `TM_FD3_PROFILE=1` | Time CUDA FourierD3 stages and publish them in the context's info dictionary. |

@@ -18,6 +18,7 @@ from __future__ import annotations
 import functools
 import os
 import threading
+import weakref
 from collections import OrderedDict
 
 import torch
@@ -32,8 +33,8 @@ def capture(fn, side, pool, warm=None, generator=None):
     given, runs on ``side`` just before the capture (lazy per-stream state such as cuBLAS workspaces); ``generator``
     is a CUDA generator whose state the graph advances on replay (``torch.randn`` inside ``fn``). The capture is
     ``thread_local`` (``MultiGPU`` captures from several threads). Shared by :func:`graphed`, the MD step graphs
-    (:mod:`turbomace.md._stepgraph`) and the path-integral step graphs (:mod:`turbomace.pimd.driver`); each keeps
-    its own keying and replay."""
+    (:mod:`turbomace.md._stepgraph`) and the path-integral step graphs (:mod:`turbomace.pimd.driver`), both through
+    :class:`RunPool`; each keeps its own keying and replay."""
     cur = torch.cuda.current_stream(side.device)
     side.wait_stream(cur)
     graph = torch.cuda.CUDAGraph()
@@ -49,6 +50,42 @@ def capture(fn, side, pool, warm=None, generator=None):
             graph.capture_end()
     cur.wait_stream(side)
     return graph
+
+
+class RunPool:
+    """The stream and the memory pool that the graphs of one run are captured with (:func:`run_pool`)."""
+
+    def __init__(self, device):
+        self.side, self.handle, self.bytes = torch.cuda.Stream(device), torch.cuda.graph_pool_handle(), 0
+        # torch refuses a capture into a pool whose graphs are all gone and keeps the pool's blocks: a graph that is
+        # never replayed keeps it open.
+        self.keeper = self.capture(lambda: torch.zeros(1, device=device))
+
+    def capture(self, fn, **kw):
+        """:func:`capture` with this stream and pool."""
+        before = torch.cuda.memory_reserved(self.side.device)
+        graph = capture(fn, self.side, self.handle, **kw)
+        self.bytes += max(torch.cuda.memory_reserved(self.side.device) - before, 0)
+        return graph
+
+
+_POOLS = {}  # (device, the stream that launches the graphs): the pools that no run holds
+_KEEP_BYTES = 128 << 20  # torch.cuda.empty_cache() cannot return the memory of an open pool, so a larger one is let go
+
+
+def run_pool(owner, device):
+    """A :class:`RunPool` that no other run holds, until ``owner`` is deleted.
+
+    With a pool and streams of its own, each run would leave its blocks (some 70 MiB, whatever the number of atoms) in
+    torch's cache and allocate new ones. The graphs of the next run take the place of the last one's. A pool goes only to
+    runs that launch on the same stream, so that the graphs that share its memory never run at the same time."""
+    spare = _POOLS.setdefault((device, torch.cuda.current_stream(device)), [])
+    try:
+        pool = spare.pop()
+    except IndexError:
+        pool = RunPool(device)
+    weakref.finalize(owner, lambda: pool.bytes <= _KEEP_BYTES and spare.append(pool))
+    return pool
 
 
 def _clone(out):

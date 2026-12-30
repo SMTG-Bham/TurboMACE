@@ -32,7 +32,7 @@ from .. import units
 from .._batching import _structure_list
 from .._env import env_off
 from .._simulation import sync_interval
-from ..neighbors import check_skin
+from ..neighbors import call_atoms, check_skin, packed_skin
 from . import checkpoint as ckpt
 from .config import PIMDConfig, array_digest, dispersion_identity, model_identity
 from .estimators import FIELDS, STRESS_LOG_FIELDS, estimators, kinetic_cv_atoms, kinetic_cv_tensors, radius_of_gyration
@@ -42,6 +42,7 @@ from .exchange import ReplicaExchange
 from .forces import (Contraction, _bead_device, _has_dipole, bead_input_identity, bead_inputs, path_forces,
                      resolve_contraction)
 from .hma import HMA, HarmonicEstimates
+from ._ring import native_ring
 from .parallel import dispatch_pimd
 from .noise import (BAROSTAT, INIT_MOMENTA, INIT_POSITIONS, THERMOSTAT, counter_tag, hashed_keys, mode_keys,
                     normals, normals_tagged, seed_tag)
@@ -65,8 +66,8 @@ LOG_SC_DTYPE = np.dtype(LOG_DTYPE.descr + [("potential_td", "f8"), ("kinetic_op"
 #: The log of a run with a barostat: :data:`LOG_STRESS_DTYPE` and the volume (A^3).
 LOG_NPT_DTYPE = np.dtype(LOG_STRESS_DTYPE.descr + [("volume", "f8")])
 _DEFAULT_THERMOSTAT = PILE(tau=100.0)
-#: The skin ``skin="auto"`` (and the default) gives a path-integral run: twice the MD skin of large calls, since
-#: beads move about ``sqrt(P)`` times faster than atoms.
+#: The skin that ``skin="auto"`` (the default) gives a path-integral run unless its calls can leave the skin out: twice
+#: the MD skin of large calls, since beads move about ``sqrt(P)`` times faster than atoms.
 PIMD_AUTO_SKIN = 1.0
 # half circles the fastest ring mode may turn per exact step: a 3700 cm^-1 vibration makes the step unstable from 0.99
 # at 0.5 fs and from 0.95 at 1 fs, for both splittings and any friction
@@ -554,9 +555,19 @@ def _place_on_surface(state, cons, masses):
     state.q.copy_(torch.as_tensor(q, device=state.device))
 
 
+def _packed_skin(tm, items, pbc, beads, max_atoms, dev):
+    """The skin of a CUDA run whose calls can leave the skin's edges out, or 0 for :data:`PIMD_AUTO_SKIN`."""
+    if dev.type != "cuda":
+        return 0.0
+    sizes = [len(at) for at in items]
+    n = call_atoms(sizes * beads, sum(sizes) * beads if max_atoms is None else int(max_atoms))
+    return packed_skin(tm, n, np.array([at.cell.array for at in items]), np.array(pbc), dev, np.array(sizes),
+                       np.concatenate([at.numbers for at in items]))
+
+
 @dispatch_pimd
 def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5, steps: int = 1000,
-         thermostat=_DEFAULT_THERMOSTAT, masses=None, seed: int = 0, init: str = "classical", skin: float = 1.0,
+         thermostat=_DEFAULT_THERMOSTAT, masses=None, seed: int = 0, init: str = "classical", skin="auto",
          free_ring: str = "exact",
          max_atoms=None, log_interval: int = 10, trajectory_interval: int = 0, beads_in_trajectory: bool = False,
          checkpoint_dir=None, checkpoint_interval: int = 0, keep: int = 1, structure_ids=None, bias=None,
@@ -616,9 +627,10 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         turns half a circle per step, at ``beads * temperature * timestep`` of about 12,000 K fs, and warns from 95%
         of that.
     skin : float or "auto"
-        Verlet skin (Angstrom). The default, also what ``"auto"`` gives, is 1.0, twice :class:`turbomace.md.MD`'s
-        large-call skin: bead momenta have variance ``m P kB T``, so beads move about ``sqrt(P)`` times faster than
-        atoms and a 0.5 A skin is used up in a few steps.
+        Verlet skin (Angstrom). The default ``"auto"`` is 1.0, twice :class:`turbomace.md.MD`'s large-call skin: bead
+        momenta have variance ``m P kB T``, so beads move about ``sqrt(P)`` times faster than atoms and a 0.5 A skin
+        is used up in a few steps. Runs whose CUDA calls can leave the skin out take up to 2.0, as MD does
+        (:func:`~turbomace.neighbors.packed_skin`), except with a ``contraction``.
     contraction : Contraction, optional
         Evaluate the difference between the full model and the supplied model on fewer beads, and with its
         ``interval`` at every few steps only (see :class:`~turbomace.pimd.forces.Contraction`).
@@ -829,7 +841,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         raise ValueError("combine_thermostat requires mode_state=True, OBABO and local PILE without exchanges")
     if bias is not None and not isinstance(bias, CentroidBias):
         raise TypeError(f"bias must be a turbomace.pimd CentroidBias, got {bias!r}")
-    skin = PIMD_AUTO_SKIN if isinstance(check_skin(skin), str) else skin
+    check_skin(skin)
     tm = resolve_potential(model, "pimd", needs=(("compute_torch", "engine"),), device=device, precision=precision,
                            radial=radial, spline_tol=spline_tol, dispersion=dispersion, elements=elements, spline_mem_budget=spline_mem_budget,
                            num_threads=num_threads, head=head)
@@ -847,6 +859,11 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
             raise ValueError("PIGLET needs the correction on every bead of a multibead ring")
     ids = np.arange(W) if structure_ids is None else np.asarray(structure_ids, dtype=np.int64)
     pbc = [resolve_pbc(at, f"structure {i}") for i, at in enumerate(items)]
+    if isinstance(skin, str):
+        skin = PIMD_AUTO_SKIN
+        if contraction is None:  # (the lists of a contraction serve a second model)
+            local = -(-int(beads) // (1 if shared is None else len(shared)))  # beads per GPU
+            skin = max(skin, _packed_skin(tm, items, pbc, local, max_atoms, dev))
     mlist = [resolve_masses(at, m) for at, m in zip(items, _per_structure_masses(masses, items, single))]
     state = RingPolymerState.build([at.positions for at in items], [at.numbers for at in items], mlist,
                                    np.array([at.cell.array for at in items]), pbc, ids, temps, int(beads), dev)
@@ -1056,14 +1073,10 @@ class _StepGraphs:
                         and not os.environ.get("TM_PIMD_GRAPH", "").strip().startswith("0"))
         self.entries = {}
         self.warm = set()
-        self.side = self.pool = None
+        self.pool = None
 
     def clear(self):
-        # Destroying every graph leaves the pool with no users, and torch refuses a new capture into a pool whose
-        # last graph is gone while its blocks are still cached (``use_count > 0`` assert). Capture the next graphs
-        # into a fresh pool, as the MD step graphs do on a rebuild.
         self.entries = {}
-        self.pool = None
 
     def run(self, name, fn, tensors, extra=()):
         if not self.enabled:
@@ -1085,14 +1098,10 @@ class _StepGraphs:
             self.stats.step_graph_captures += 1
 
     def _capture(self, name, fn, tensors, extra=()):
-        import torch
+        from .._graphed import run_pool
 
-        from .._graphed import capture
-
-        if self.side is None:
-            self.side = torch.cuda.Stream(tensors[0].device)
         if self.pool is None:
-            self.pool = torch.cuda.graph_pool_handle()
+            self.pool = run_pool(self, tensors[0].device)
         warm = None
         if name not in self.warm:  # lazy per-stream state (cuBLAS workspaces) on copies, not the run's tensors
             def warm():
@@ -1101,7 +1110,7 @@ class _StepGraphs:
                 for t, k in zip(extra, kept):
                     t.copy_(k)
                 self.warm.add(name)
-        return capture(lambda: fn(*tensors), self.side, self.pool, warm=warm)
+        return self.pool.capture(lambda: fn(*tensors), warm=warm)
 
 
 # A bead force (eV/A) beyond any physical one: the walker has run away (for example a bead on top of another atom)
@@ -1328,6 +1337,7 @@ class _Run:
         self.Wv = torch.zeros((self.P, st.W, 3, 3), dtype=torch.float64, device=st.device) if self.virial else None
         self.wkeys = None if self.baro is None else hashed_keys(
             torch.as_tensor(st.walker_ids, dtype=torch.int64, device=st.device) << 40)  # one barostat key per walker
+        self.ring = native_ring(self)
         self.graphs.clear()
         self.snap = None
 
@@ -1382,7 +1392,9 @@ class _Run:
         widx = torch.as_tensor(keep, dtype=torch.int64, device=st.device)
         aidx = torch.as_tensor(np.concatenate([np.arange(st.offsets[w], st.offsets[w + 1]) for w in keep])
                                if keep else np.zeros(0, dtype=np.int64), dtype=torch.int64, device=st.device)
-        heat, E, F, Fb, B = self.heat[widx], self.E[:, widx], self.F[:, aidx], self.Fb[aidx], self.B[widx]
+        # both parts of the heat, as adding them up here would round the logs of the others in another way
+        heat = self.heat_atom_base[widx], self.heat_atom[aidx]
+        E, F, Fb, B = self.E[:, widx], self.F[:, aidx], self.Fb[aidx], self.B[widx]
         Fk = self.Fk[:, aidx]
         Wv = None if self.Wv is None else self.Wv[:, widx]
         Sb = None if self.Sb is None else self.Sb[widx]
@@ -1392,7 +1404,7 @@ class _Run:
         if self.bias is not None:
             self.bias.drop(walkers)
         self.state = st.select(keep)
-        self.heat = heat
+        self.heat_atom_base, self.heat_atom = heat
         if not keep and self.gle is not None:
             self.gle.aux = aux
         if keep:
@@ -1624,14 +1636,28 @@ class _Run:
             return (self.gle.aux,)
         return () if self.baro is None else (self.state.cells, self.forces.cells)
 
+    def _force_modes(self):
+        if self.ring is not None:
+            self.ring.force_modes()
+
     def _pre(self):
         t0 = self._tick()
-        self.graphs.run("pre", self._pre_fn, self._tensors(), self._written())
+        if self.ring is None:
+            self.graphs.run("pre", self._pre_fn, self._tensors(), self._written())
+        else:
+            if self.baro is not None:
+                self.n_t.fill_(self.state.step + 1)
+                self.graphs.run("cells", self._rescale_cells, (self.state.q, self.n_t), self._written())
+            self.ring.pre(self.state.step + 1, self.heat_atom)
+        self._step_n = self.state.step + 1
         self._tock("propagation", t0)
 
     def _post(self):
         t0 = self._tick()
-        self.graphs.run("post", self._post_fn, self._tensors(), self._written())
+        if self.ring is None:
+            self.graphs.run("post", self._post_fn, self._tensors(), self._written())
+        else:
+            self.ring.post(self._step_n, self.heat_atom)
         self._tock("propagation", t0)
 
     @property
@@ -1762,6 +1788,7 @@ class _Run:
         self._evaluate(True, 0)
         if self.modes is not None:
             self.modes.reset(st, self.Fk)
+            self._force_modes()
         if self.bias is not None:  # startup: one evaluation and one update at step 0
             self.bias.setup(st, self.config.timestep, restart=False)
             self._bias_eval(0, checkpoint=False)
@@ -1837,6 +1864,7 @@ class _Run:
             self.Fk.copy_(torch.as_tensor(arrays["kick_forces"], device=dev))
         if self.modes is not None:
             self.modes.restore(arrays, self.Fk)
+            self._force_modes()
         if self.sc is not None:
             self.sc.odd_force.copy_(torch.as_tensor(arrays["sc_odd_force"], device=dev))
         if self.virial and "strain" in arrays:
@@ -1915,6 +1943,7 @@ class _Run:
             if self.joined is None:
                 self.state.p.copy_(self.modes.momenta())
             else:
+                self.n_t.fill_(n)
                 mid = self.joined.midpoint(self.modes.p, self.keys, self.seedtag, self.n_t)
                 self.state.p.copy_(from_modes(self.C, mid, self.blocks))
         if log:
@@ -2160,6 +2189,7 @@ class _Run:
             self._exchange(n)
             if self.modes is not None:
                 self.modes.reset(self.state, self.Fk)
+                self._force_modes()
         self._bias_commit(n)
         records = self._record(n)
         if self._stop_requests_after(n, records):

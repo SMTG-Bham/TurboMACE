@@ -38,7 +38,7 @@ Real-space terms use images along each periodic axis. D4's charge equilibration 
 
 ## Devices and graph inputs
 
-CUDA evaluates the correction on the GPU. CPU and Metal use the host. HIP uses the host by default for host arrays and CPU tensors. Set `TM_HIP_DISPERSION=1` before loading a HIP model to use [experimental AMD kernels](hip.md#try-amd-dispersion) with host arrays or resident ROCm tensors. The correction uses float64 for both model precisions. Per-atom virials (`atom_virial=True`) are unavailable with a dispersion correction. See the [capabilities](../reference/capabilities.md) for details.
+CUDA evaluates the correction on the GPU. A model there takes D3 with Becke-Johnson damping of a whole batch in one set of kernels when no structure has more than 2,048 atoms and the three-body term is off. It sums over atom pairs and their periodic images and needs no neighbour list. The other forms keep a neighbour list and kernels per structure. CPU and Metal use the host. HIP uses the host by default for host arrays and CPU tensors. Set `TM_HIP_DISPERSION=1` before loading a HIP model to use [experimental AMD kernels](hip.md#try-amd-dispersion) with host arrays or resident ROCm tensors. The correction uses float64 for both model precisions. Per-atom virials (`atom_virial=True`) are unavailable with a dispersion correction. See the [capabilities](../reference/capabilities.md) for details.
 
 On an Intel Gaudi2 card (`device="hpu"`, in development), D3(BJ) without the three-body term runs on the card in float32 (about 1e-7 eV/atom and 2e-7 eV/Å from the float64 host code); D4 and the three-body term run on the host on a thread during the card's step. `TM_GAUDI_D3=host` keeps D3 on the host. See the [Gaudi2 guide](gaudi.md).
 
@@ -77,7 +77,9 @@ result = total.compute(atoms)
 
 ## CPU performance
 
-The table gives warm-call timings for the correction and the underlying model.
+D3 with Becke-Johnson damping (also the modified one) needs no neighbour list for the pair term and the coordination numbers of a periodic system of up to about 4,700 atoms. The geometry enters them through sums over the periodic images of each atom pair, so two passes over the pairs give the energy, forces and stress. Molecules, cells larger than about the cutoff, larger systems and the three-body term use lists. `TM_D3_IMAGES=0` uses them throughout.
+
+The table gives warm-call timings for the correction and the underlying model, measured with neighbour lists.
 
 <details>
 <summary>Ice Lake timings</summary>

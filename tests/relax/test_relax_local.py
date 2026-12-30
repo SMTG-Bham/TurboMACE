@@ -11,7 +11,27 @@ from ase.constraints import FixAtoms
 from support.devices import requires_cuda
 from turbomace import load
 from turbomace.relax import LBFGS, LBFGSLineSearch, NoCell, Relaxation
+from turbomace.relax import driver
 from turbomace.relax._local import _extract
+
+
+def test_local_graphs_keep_the_usual_list(monkeypatch):
+    """The graph of a few mobile atoms grows with the list, so those runs do not take the wide automatic skin."""
+    from types import SimpleNamespace
+
+    asked = []
+    monkeypatch.setattr(driver, "packed_skin", lambda model, n, cells, pbc, dev, atoms, numbers: asked.append(
+        (n, len(cells), pbc.shape, atoms.tolist(), len(numbers))) or 2.0)
+
+    def item(n, cons=()):
+        return SimpleNamespace(n=n, cell=np.eye(3), pbc=np.ones(3, bool), numbers=np.ones(n, int), cons=cons)
+
+    gpu = torch.device("cuda")
+    assert driver._packed_skin("auto", [item(4096), item(8, ["fixed"])], gpu, None, 4104) == 2.0
+    assert asked == [(4104, 2, (2, 3), [4096, 8], 4104)]
+    assert driver._packed_skin("auto", [item(4096, ["fixed"]), item(8)], gpu, None, 4104) == 0
+    assert driver._packed_skin(1.0, [item(8)], gpu, None, 8) == 0
+    assert driver._packed_skin("auto", [item(8)], torch.device("cpu"), None, 8) == 0
 
 
 def test_dependency_rows_and_periodic_images():

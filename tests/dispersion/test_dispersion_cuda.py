@@ -10,6 +10,7 @@ from support.dispersion_helpers import (BOHR, HARTREE, FIXTURES, fixture_config 
                                        fixture_geometry as _geometry)
 
 from turbomace import Dispersion, _core
+from turbomace.dispersion import _DispersionState
 
 
 @pytest.fixture(params=[pytest.param("cuda", marks=pytest.mark.cuda), pytest.param("hip", marks=pytest.mark.hip)])
@@ -291,3 +292,140 @@ def test_resident_empty_system_has_zero_outputs(model, gpu):
     np.testing.assert_array_equal(actual["virial"], np.zeros((3, 3)))
     assert actual["forces"].shape == (0, 3)
     assert actual["node_energy"].shape == (0,)
+
+
+# --------------------------------------------------------------------------- D3 of a whole batch in one set of kernels
+
+
+@pytest.fixture
+def cuda():
+    if (torch.version.hip or not getattr(_core, "has_dispersion", False) or not torch.cuda.is_available()
+            or not getattr(_core, "has_host_dispersion", False)):
+        pytest.skip("needs native CUDA and host dispersion builds and a device")
+    return torch.cuda.current_device()
+
+
+def _structures():
+    """Cells of every kind, some equal ones in a row, molecules and an empty system: (numbers, positions, cell, pbc)."""
+    from ase import Atoms
+    from ase.build import bulk, molecule
+
+    cu, salt = bulk("Cu", cubic=True), bulk("NaCl", "rocksalt", a=5.6, cubic=True) * (2, 1, 1)
+    cu.rattle(0.05, seed=1)
+    salt.rattle(0.1, seed=2)
+    water = molecule("H2O")
+    water.positions += 100
+    slab = Atoms("COHAu", [[0, 0, 0], [1.2, 0, 0], [2, 1.5, 0.5], [0, 3, 2.5]], cell=[[6, 0, 0], [2, 5, 0], [0, 0, 0]],
+                 pbc=(True, True, False))
+    wire = Atoms("CHC", [[0, 0, 0], [1.1, 0, 0], [0, 1.4, 3]], cell=[20, 20, 4], pbc=(False, False, True))
+    return [(a.numbers.astype(np.int32), a.positions.copy(), np.array(a.cell.array), np.array(a.pbc)) for a in
+            (cu, cu, salt, bulk("Ti"), water, slab, Atoms(), wire, molecule("C60"))]
+
+
+def _batch_call(batch, positions, forces=True, virial=True, node_energy=True, stream=None, initial=0.25):
+    """The outputs of one call, which adds to ``initial``."""
+    stream = torch.cuda.current_stream() if stream is None else stream
+    shapes = {"energy": (batch["n"],), "forces": positions.shape if forces else None,
+              "virial": (batch["n"], 3, 3) if virial else None, "node_energy": (len(positions),) if node_energy else None}
+    with torch.cuda.stream(stream):
+        x = torch.tensor(positions, dtype=torch.float64, device="cuda")
+        out = {k: torch.full(shape, initial, dtype=torch.float64, device="cuda") for k, shape in shapes.items() if shape}
+        batch["native"].compute_ptr(x.data_ptr(), *(out[k].data_ptr() if k in out else 0 for k in shapes),
+                                    stream.cuda_stream)
+        copies = {k: v.clone() for k, v in out.items()}
+    stream.synchronize()
+    return {k: v.cpu().numpy() - initial for k, v in copies.items()}
+
+
+def _new_batch(config, structures, order, device):
+    numbers = np.concatenate([s[0] for s in structures])[order]
+    system = np.repeat(np.arange(len(structures)), [len(s[0]) for s in structures])[order].astype(np.int32)
+    native = _core.DispersionBatch(np.ascontiguousarray(numbers), np.ascontiguousarray(system), len(structures),
+                                   config.resolved_parameters, device)
+    return {"native": native, "n": len(structures)}
+
+
+def test_batch_of_d3_matches_the_host_lists(cuda, monkeypatch):
+    """Interleaved atoms, moving cells (within and beyond the margin of the tables of images) and every set of outputs."""
+    monkeypatch.setenv("TM_D3_IMAGES", "0")  # the host evaluates neighbour lists
+    config = Dispersion(method="pbe", cutoff={"cn": 9, "disp2": 14, "disp3": 6})
+    structures, rng = _structures(), np.random.default_rng(5)
+    sizes = [len(s[0]) for s in structures]
+    order = rng.permutation(sum(sizes))
+    batch = _new_batch(config, structures, order, cuda)
+    hosts = [config.create_context(s[0], device="cpu") for s in structures]
+    pbc = np.array([s[3] for s in structures])
+    streams = [None, torch.cuda.Stream()]
+    for step, strain in enumerate((0.0, 0.0, 0.002, 0.05)):
+        positions, cells, expected = [], [], []
+        for (_, x, cell, axes), host in zip(structures, hosts):
+            deformation = np.eye(3) + strain * rng.normal(size=(3, 3))
+            positions.append((x + 0.02 * step * rng.normal(size=x.shape)) @ deformation)
+            cells.append(cell @ deformation)
+            expected.append(host.evaluate(np.ascontiguousarray(positions[-1]), cells[-1], axes.tolist(), True, True, True))
+        reference = {"energy": np.array([e["energy"] for e in expected]),
+                     "forces": np.concatenate([e["forces"] for e in expected])[order],
+                     "virial": np.array([e["virial"] for e in expected]),
+                     "node_energy": np.concatenate([e["node_energy"] for e in expected])[order]}
+        assert batch["native"].set_cells(np.ascontiguousarray(cells), pbc)
+        x = np.concatenate(positions)[order]
+        for wanted in ((True, True, True), (True, False, False), (False, True, False), (False, False, True)):
+            actual = _batch_call(batch, x, *wanted, stream=streams[step % 2])
+            _assert_outputs(actual, reference, keys=actual.keys())
+        batch["native"].check()
+    stats = batch["native"].stats
+    assert stats["evaluations"] == 16 and 2 <= stats["rebuilds"] <= 3  # none for the unchanged and the small strain
+
+
+def test_batch_of_d3_with_many_pairs(cuda, monkeypatch):
+    """Systems that need the pair sums in parts, with a thread per pair instead of a warp."""
+    from ase.build import bulk
+
+    monkeypatch.setenv("TM_D3_IMAGES", "0")
+    config = Dispersion(method="pbe", cutoff={"cn": 9, "disp2": 14, "disp3": 6})
+    structures = []
+    for seed, repeat in enumerate(((8, 8, 7), (3, 3, 3), (8, 8, 7))):  # 1,792 atoms make 1.6 million pairs
+        a = bulk("Cu", cubic=True) * repeat
+        a.rattle(0.05, seed=seed)
+        structures.append((a.numbers.astype(np.int32), a.positions, np.array(a.cell.array), np.array(a.pbc)))
+    batch = _new_batch(config, structures, np.arange(sum(len(s[0]) for s in structures)), cuda)
+    assert batch["native"].set_cells(np.array([s[2] for s in structures]), np.array([s[3] for s in structures]))
+    actual = _batch_call(batch, np.concatenate([s[1] for s in structures]))
+    expected = [config.create_context(s[0], device="cpu").evaluate(s[1], s[2], [True] * 3, True, True, True)
+                for s in structures]
+    np.testing.assert_allclose(actual["energy"], [e["energy"] for e in expected], rtol=1e-12)
+    np.testing.assert_allclose(actual["virial"], [e["virial"] for e in expected], rtol=1e-9, atol=1e-8)
+    for key in ("forces", "node_energy"):
+        np.testing.assert_allclose(actual[key], np.concatenate([e[key] for e in expected]), rtol=0, atol=1e-10)
+
+
+def test_batch_of_d3_reports_coincident_and_nonfinite_sites(cuda):
+    config = Dispersion(method="pbe", cutoff={"cn": 6, "disp2": 8, "disp3": 6})
+    x = np.array([[0.0, 0, 0], [1.5, 0, 0]])
+    structure = (np.array([29, 29], dtype=np.int32), x, np.eye(3) * 3, np.ones(3, dtype=bool))
+    batch = _new_batch(config, [structure], np.arange(2), cuda)
+    assert batch["native"].set_cells(np.eye(3)[None] * 3, np.ones((1, 3), dtype=bool))
+    good = _batch_call(batch, x)
+    for broken in ([3.0, 0, 0], [np.nan, 0, 0]):
+        _batch_call(batch, np.array([[0.0, 0, 0], broken]))
+        with pytest.raises((ValueError, RuntimeError), match="coincid|closer than|not finite"):
+            batch["native"].check()
+        batch["native"].check()  # reported once
+        _assert_outputs(_batch_call(batch, x), good, atol=0)
+
+
+def test_state_takes_one_evaluator_for_a_batch_of_d3(cuda, monkeypatch):
+    """The model's state: one evaluator while the atoms are the same, contexts for the forms it does not take."""
+    species, system = np.array([0, 1, 1, 0]), np.array([1, 0, 1, 0])
+    args = (species, system, 2, 5, np.eye(3)[None].repeat(2, axis=0) * 9, [True] * 3)
+    state = _DispersionState(Dispersion(method="pbe"), [1, 8], cuda)
+    assert state.prepare(*args)[0] == [] and state.batch is not None
+    batch = state.batch
+    state.prepare(*args[:3], 6, *args[4:])
+    assert state.batch is batch and len(state.stats) == 1
+    for config in (Dispersion(method="pbe", atm=True), Dispersion(method="pbe", damping="zero")):
+        state = _DispersionState(config, [1, 8], cuda)
+        assert len(state.prepare(*args)[0]) == 2 and state.batch is None
+    monkeypatch.setenv("TM_D3_IMAGES", "0")
+    state = _DispersionState(Dispersion(method="pbe"), [1, 8], cuda)
+    assert len(state.prepare(*args)[0]) == 2 and state.batch is None

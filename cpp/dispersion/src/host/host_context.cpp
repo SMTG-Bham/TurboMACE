@@ -55,6 +55,7 @@
 #include "../core/lattice.hpp"
 #include "../core/neighbor_reuse.hpp"
 #include "../core/pair_constants.hpp"
+#include "host_image_sums.hpp"
 #include "host_simd.hpp"
 #include "vanderfast/error.hpp"
 
@@ -418,6 +419,11 @@ double build_graph(const Lattice& lattice, const double* x, std::size_t n,
   return *std::min_element(min_r2.begin(), min_r2.end());
 }
 
+[[noreturn]] void reject_coincident() {
+  fail(ErrorCode::CoincidentSites,
+       "two distinct lattice sites are closer than 1e-6 bohr; the input geometry is unphysical");
+}
+
 // The CUDA NeighborCache reuse rule (core/neighbor_reuse.hpp): rebuild unless 2u + eps R < skin, with u
 // measured from the affinely deformed reference positions.
 class NeighborCache {
@@ -431,10 +437,7 @@ class NeighborCache {
     valid = false;
     const double min_r2 = build_graph(lattice, geometry.positions, geometry.n_atoms, radius, graph, &builder_);
     stats.rebuilds += 1;
-    if (min_r2 < math::kCnExclusionR2) {
-      fail(ErrorCode::CoincidentSites,
-           "two distinct lattice sites are closer than 1e-6 bohr; the input geometry is unphysical");
-    }
+    if (min_r2 < math::kCnExclusionR2) reject_coincident();
     positions_.assign(geometry.positions, geometry.positions + 3 * geometry.n_atoms);
     pbc_ = geometry.pbc;
     radius_ = radius;
@@ -444,6 +447,11 @@ class NeighborCache {
     info.builder = builder_;
   }
   void invalidate() noexcept { valid = false; }
+  void release() {  // an evaluation without lists
+    if (graph.edges.capacity() == 0) return;
+    graph = {};
+    valid = false;
+  }
   std::size_t capacity() const noexcept { return graph.edges.capacity(); }
 
   Graph graph;
@@ -2257,13 +2265,20 @@ struct D3HostContext::Impl {
       if (result.has_gradient) result.gradient.clear();
       return result;
     }
+    StageTimer timer("d3", n);
+    // The pair term and the coordination numbers over atom pairs and images (HostImageSums), or over the lists.
+    const bool by_image = host.image_sums && m.damping == 0 && parameters.pair_active() &&
+                          images.prepare(lattice, n, parameters.cutoffs.cn, parameters.cutoffs.disp2);
     const std::array<double, kViews> radius{
         // DFT-D2 has no coordination numbers: an empty first view
-        parameters.damping == D3Parameters::kD2 ? 0.0 : parameters.cutoffs.cn + skin,
-        parameters.pair_active() ? parameters.cutoffs.disp2 + skin : 0.0,
+        by_image || parameters.damping == D3Parameters::kD2 ? 0.0 : parameters.cutoffs.cn + skin,
+        !by_image && parameters.pair_active() ? parameters.cutoffs.disp2 + skin : 0.0,
         parameters.atm_active() ? parameters.cutoffs.disp3 + skin : 0.0};
-    StageTimer timer("d3", n);
-    neighbors.ensure(geometry, lattice, radius, skin, result.info, stats);
+    if (!by_image || parameters.atm_active()) {
+      neighbors.ensure(geometry, lattice, radius, skin, result.info, stats);
+    } else {
+      neighbors.release();
+    }
     timer.mark("neighbors");
     const Graph& graph = neighbors.graph;
     result.info.cn_edges = graph.view_edges(0);
@@ -2275,8 +2290,11 @@ struct D3HostContext::Impl {
 
     // Coordination numbers and reference weights.
     std::vector<double> cn(n);
+    const ImageSumParameters pairs{m.pair.data(), m.S, m.s6, m.s8, m.cn_cutoff2, m.disp2_cutoff2};
+    std::array<double, 6> tensor{};  // the virial of the sums over images
+    if (by_image && images.count(x, species, pairs, derivatives, result.has_virial, cn.data())) reject_coincident();
 #pragma omp parallel for schedule(dynamic, 16)
-    for (std::int64_t ii = 0; ii < static_cast<std::int64_t>(n); ++ii) {
+    for (std::int64_t ii = 0; ii < static_cast<std::int64_t>(by_image ? 0 : n); ++ii) {
       const std::size_t i = static_cast<std::size_t>(ii);
       const Vec3 xi = load(x, ii);
       double sum = 0.0;
@@ -2327,7 +2345,12 @@ struct D3HostContext::Impl {
     else du.clear();
     timer.mark("cn_weights");
 
-    if (parameters.pair_active()) pair_term(m, graph, x, cell, species, w, u, du, {}, derivatives, acc);
+    if (by_image) {
+      images.add_pair_term(species, pairs, {w.data(), u.data(), du.data(), m.nref.data(), kPad}, derivatives,
+                           result.has_virial, acc.e_pair.data(), acc.g.data(), acc.grad.data(), tensor.data());
+    } else if (parameters.pair_active()) {
+      pair_term(m, graph, x, cell, species, w, u, du, {}, derivatives, acc);
+    }
     timer.mark("pair");
     path = {};
     if (parameters.atm_active()) {
@@ -2337,9 +2360,15 @@ struct D3HostContext::Impl {
       result.info.atm_accepted = counts.accepted;
       result.info.atm_c6_skipped = counts.c6_skipped;
     }
+    path.images = by_image ? images.images() : 0;
     timer.mark("atm");
     // CN-mediated derivatives (owner rows).
-    if (derivatives) {
+    if (derivatives && by_image) {
+      images.add_counting_term(n, acc.g.data(), result.has_virial, acc.grad.data(), tensor.data());
+      if (result.has_virial) {
+        for (std::size_t c = 0; c < 6; ++c) acc.vir[c * n] += tensor[c];
+      }
+    } else if (derivatives) {
 #pragma omp parallel for schedule(dynamic, 16)
       for (std::int64_t ii = 0; ii < static_cast<std::int64_t>(n); ++ii) {
         const std::size_t i = static_cast<std::size_t>(ii);
@@ -2380,6 +2409,7 @@ struct D3HostContext::Impl {
   std::vector<int> unique, species;
   Model m;
   NeighborCache neighbors;
+  HostImageSums images;
   Accum acc;
   std::vector<double> w, dw, u, du;
   HostOptions host;

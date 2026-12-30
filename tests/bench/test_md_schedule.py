@@ -32,6 +32,7 @@ def device(monkeypatch, tmp_path):
     monkeypatch.setenv("TM_MD_NVE_TUNE", "keep")
     monkeypatch.setattr(torch.version, "hip", None)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *args: (10, 0))
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda *args: (32 << 30, 32 << 30))
     monkeypatch.setattr(torch.cuda, "get_device_name", lambda: "mock")
     monkeypatch.setattr(torch.cuda, "synchronize", lambda: None)
     monkeypatch.setattr(turbomace, "load", lambda *args, **kwargs: model)
@@ -42,8 +43,8 @@ def device(monkeypatch, tmp_path):
         assert return_stats and self.trajectory_interval == 0
         cfg = dict(self._options, steps=steps, dt=self.timestep * .098, traj_interval=0, callback=None,
                    force_dev=False)
-        item = SimpleNamespace(n=len(atom), pbc=atom.pbc, cell=atom.cell.array, velocities=atom.get_velocities(),
-                               cons=[], steps_done=0, schedule=None)
+        item = SimpleNamespace(n=len(atom), numbers=atom.numbers, pbc=atom.pbc, cell=atom.cell.array,
+                               velocities=atom.get_velocities(), cons=[], steps_done=0, schedule=None)
         dev = torch.device("cuda")
         decision = driver._fixed_cell_tuning(cfg, [item], dev, model)
         width = decision if decision is not None else driver.resolve_skin(self.skin, len(atom), True)

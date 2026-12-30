@@ -162,6 +162,80 @@ def test_batch_contexts_preserve_interleaved_systems_and_update_charge(monkeypat
     assert refreshed[1] is reused[1]
 
 
+def test_cuda_state_prefers_one_evaluator_for_the_batch(monkeypatch):
+    """D3 without the three-body term takes one native evaluator, kept while the atoms are the same; a cell it refuses,
+    another form of the correction or TM_D3_IMAGES=0 take a context per system."""
+    class Batch:
+        max_atoms, refuse = 2, False
+        supports = staticmethod(lambda parameters: parameters["s9"] == 0.0)
+
+        def __init__(self, numbers, system, n_systems, parameters, device):
+            self.numbers, self.system, self.checks = numbers.tolist(), system.tolist(), 0
+            self.stats = {"systems": n_systems}
+
+        def set_cells(self, cells, pbc):
+            return not self.refuse and cells.shape == (self.stats["systems"], 3, 3) and pbc.shape == cells.shape[:2]
+
+        def check(self):
+            self.checks += 1
+
+    monkeypatch.setattr(_core, "DispersionBatch", Batch, raising=False)
+    monkeypatch.setattr(Dispersion, "create_context", lambda self, numbers, device, **kw: numbers.tolist())
+    monkeypatch.delenv("TM_D3_IMAGES", raising=False)
+    species, system, cells = np.array([0, 1, 1, 0]), np.array([1, 0, 1, 0]), np.eye(3)[None].repeat(2, axis=0)
+    state = _DispersionState(Dispersion(method="pbe"), [1, 8], 0)
+    contexts, _, _ = state.prepare(species, system, 2, 1, cells, [True] * 3)
+    batch = state.batch
+    assert contexts == [] and batch.numbers == [1, 8, 8, 1] and batch.system == [1, 0, 1, 0]
+    assert state.stats == [{"systems": 2}]
+    state.check()
+    assert batch.checks == 1
+    state.prepare(species, system, 2, 2, cells, [True] * 3)
+    assert state.batch is batch
+    monkeypatch.setattr(Batch, "refuse", True)
+    contexts, _, _ = state.prepare(species, system, 2, 2, cells, [True] * 3)
+    assert state.batch is None and contexts == [[8, 1], [1, 8]]
+    state.check()  # contexts raise when they evaluate
+    monkeypatch.setattr(Batch, "refuse", False)
+    assert state.prepare(species, system, 2, 2, cells, [True] * 3)[0] == [] and state.batch is batch
+    state.prepare(species[[0, 1, 1, 0]], system, 3, 3, np.eye(3)[None].repeat(3, axis=0), [True] * 3)
+    assert state.batch is not batch and state.stats == [{"systems": 3}]
+    state.prepare(np.zeros(3, dtype=int), np.zeros(3, dtype=int), 1, 4, np.eye(3), [True] * 3)
+    assert state.batch is None  # a system larger than max_atoms
+    for config, value in ((Dispersion(method="pbe", atm=True), "1"), (Dispersion(method="pbe"), "0")):
+        monkeypatch.setenv("TM_D3_IMAGES", value)
+        state = _DispersionState(config, [1, 8], 0)
+        assert len(state.prepare(species, system, 2, 1, cells, [True] * 3)[0]) == 2 and state.batch is None
+
+
+def test_cuda_batch_replacement_releases_previous_evaluator_first(monkeypatch):
+    """Only one batch fits. A new graph with the same atoms should still reuse it."""
+    import weakref
+
+    live = weakref.WeakSet()
+    built = []
+
+    class Batch:
+        max_atoms = 8
+        supports = staticmethod(lambda parameters: True)
+
+        def __init__(self, numbers, system, n_systems, parameters, device):
+            assert not live, "the previous batch still holds its device buffers"
+            live.add(self)
+            built.append(numbers.tolist())
+
+        def set_cells(self, cells, pbc):
+            return True
+
+    monkeypatch.setattr(_core, "DispersionBatch", Batch, raising=False)
+    monkeypatch.delenv("TM_D3_IMAGES", raising=False)
+    state = _DispersionState(Dispersion(method="pbe"), [1, 8], 0)
+    for version, species in enumerate(([0, 1], [0, 1], [1, 0])):
+        state.prepare(np.array(species), np.array([0, 0]), 1, version, np.eye(3), [True] * 3)
+        assert state.batch in live
+    assert built == [[1, 8], [8, 1]]
+
+
 def test_partial_charge_update_reapplies_previous_batch(monkeypatch):
     from types import SimpleNamespace
 

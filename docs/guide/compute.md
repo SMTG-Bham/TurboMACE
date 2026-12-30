@@ -96,7 +96,7 @@ For repeated `compute_graph` calls with a fixed CUDA device graph and host posit
 ## ASE calculator lists
 
 On A100 and B200, `TurboMACECalculator(model, skin="auto")` uses a skin of up
-to 2 Å for MP-0 and MPA-0 type models with spline evaluation, under the
+to 2 Å for models whose calls can leave the skin out, under the
 [same rule as MD](md.md#neighbour-list-skin). It covers fully periodic
 structures of 8 to 65,536 atoms. The calculator applies the rule at each neighbour
 search, and `calc.neighbors.skin` holds the width. `TM_SKIN_ROWS=0` restores

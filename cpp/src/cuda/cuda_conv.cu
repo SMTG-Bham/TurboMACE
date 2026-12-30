@@ -2574,7 +2574,7 @@ struct CConv : COp {
     const bool blackwell = E.sm100 && E.n_sm == 148 && E.mixed && n >= 208 && n <= 2LL * E.n_sm;
     if (!short_conv || (!ampere && !blackwell) || sizeof(fp) != 4 || !auto_joint || host.C != 128 ||
         (E.mixed && (!h16_jit || mx16_nout != 1794)) || !auto_scalar_split() ||
-        E.g.S != 1 || E.gv.N != n || E.gv.NH != n || E.gv.n0 || E.live() < 32 * n || E.live() > 96 * n ||
+        !E.single_schedules() || E.gv.N != n || E.gv.NH != n || E.gv.n0 || E.live() < 32 * n || E.live() > 96 * n ||
         E.halo.on || E.alch || E.geo_tiled || E.y_tiled || E.repeated_weights || E.active_tile_rows ||
         E.energy_tiled || E.checkpoint || E.lr || E.field_model || E.g.counts_only || E.regen_active ||
         !E.tsegs.empty() || !E.out_values.empty() || !E.grad_out_values.empty() || !E.inputs.empty() ||
@@ -2601,7 +2601,7 @@ struct CConv : COp {
   // Keep the normal floor for other layouts and explicit tuning.
   bool short_sm80_basis(const CudaEngineImpl& E) const {
     if (!E.sm80 || E.n_sm != 108 || sizeof(fp) != 4 || !auto_joint || mx16_nout != 1794 ||
-        E.g.N < 192 || E.g.N > 288 || E.g.S != 1 || E.live() < 32 * E.g.N || E.live() > 96 * E.g.N ||
+        E.g.N < 192 || E.g.N > 288 || !E.single_schedules() || E.live() < 32 * E.g.N || E.live() > 96 * E.g.N ||
         E.repeated_weights || E.active_tile_rows || E.energy_tiled || E.checkpoint || E.lr || E.field_model ||
         !E.out_values.empty() || !E.grad_out_values.empty() || !E.inputs.empty()) return false;
     return short_basis_layout();
@@ -2684,7 +2684,7 @@ struct CConv : COp {
 #else
       // Dense binary graphs amortise the species projection earlier.
       // Count edges (live()) just as in dense_binary.
-      if (sizeof(fp) != 4 || E.mixed || !auto_joint || host.C != 128 || E.g.S != 1 ||
+      if (sizeof(fp) != 4 || E.mixed || !auto_joint || host.C != 128 || !E.single_schedules() ||
           E.gv.N < 64 || E.live() < 80 * E.g.N || E.live() > 128 * E.g.N || E.present.size() != 2 ||
           E.repeated_weights || E.checkpoint || !conv_order_env() || !conv_loc_env() ||
           env_flag("TM_DETERMINISTIC") || std::getenv("TM_CONV_BASIS_MIN") ||
@@ -2723,7 +2723,7 @@ struct CConv : COp {
   // more independent walks at this size to cover device latency.
   static bool short_ternary(const CudaEngineImpl& E) {
     return sizeof(fp) == 4 && E.sm100 && E.g.N >= 2LL * E.n_sm && E.g.N < 3LL * E.n_sm &&
-           E.g.S == 1 && E.live() >= 32 * E.g.N && E.live() <= row_limit(E) * E.g.N && E.present.size() == 3;
+           E.single_schedules() && E.live() >= 32 * E.g.N && E.live() <= row_limit(E) * E.g.N && E.present.size() == 3;
   }
   // The longest average row of the SM100 schedules for moderate rows. In list order it includes the skin: a neighbour
   // list for MD holds up to 1.6 times the edges inside the cutoff, and only those cost arithmetic.
@@ -2740,7 +2740,7 @@ struct CConv : COp {
     const bool ampere = E.sm80 && sizeof(fp) == 4 && bs.Z == 3 && E.g.N >= 4LL * E.n_sm;
     return automatic && (blackwell || ampere) && conv_atomic_env() && host.C == 128 && bs.nY == 16 && bs.Kp == 64 &&
            E.g.N < 2000 && E.gv.N == E.g.N &&
-           E.g.S == 1 && E.live() >= 32 * E.g.N && E.live() <= 128 * E.g.N && !E.active_tile_rows &&
+           E.single_schedules() && E.live() >= 32 * E.g.N && E.live() <= 128 * E.g.N && !E.active_tile_rows &&
            !E.halo.on && !E.geo_tiled && !E.repeated_weights && !E.alch && !E.checkpoint && !E.lr;
   }
   // TM_CONV_BASIS_SEG (#746; 0 off, 1 on; unset: multiple elements from 2000 atoms, or medium_basis): the edge kernels
@@ -2856,7 +2856,7 @@ struct CConv : COp {
       // benefits as soon as the edge groups exist. In the medium
       // window the same grouping cuts redundant scans on the reverse.
       const bool medium_reverse = grad && sizeof(fp) == 4 && E.gv.N <= 48LL * E.n_sm &&
-                                  E.gv.N == E.g.N && E.g.S == 1 && E.live() >= 32 * E.g.N &&
+                                  E.gv.N == E.g.N && E.single_schedules() && E.live() >= 32 * E.g.N &&
                                   E.live() <= 128 * E.g.N && !jenv && basis_seg_env() < 0 && conv_atomic_env() &&
                                   !E.halo.on && !E.geo_tiled && !E.repeated_weights && !E.alch &&
                                   !E.active_tile_rows && !E.checkpoint && !E.lr;
@@ -2991,7 +2991,7 @@ struct CConv : COp {
       if (cached && E.sm80 && E.n_sm == 108 && !E.mixed && !perm && !jenv && (bs.Z == 1 || bs.Z == 3) &&
           grad && !E.dv_pair && dv && !dv_f64() && bs.Kp == 64 && E.g.N >= 192 && E.g.N <= 431 &&
           E.live() >= 32 * E.g.N && E.live() <= 96 * E.g.N && !E.energy_tiled && !E.field_model &&
-          E.gv.N == E.g.N && E.gv.NH == E.g.N && !E.gv.n0 && E.g.S == 1 &&
+          E.gv.N == E.g.N && E.gv.NH == E.g.N && !E.gv.n0 && E.single_schedules() &&
           !E.halo.on && !E.alch && !E.active_tile_rows && !E.geo_tiled && !E.y_tiled &&
           !E.repeated_weights && !E.checkpoint && !E.lr && E.tsegs.empty() && !E.regen_active &&
           ep.size() == size_t(E.n_elements + 1) && ep.front() == 0 && ep.back() == E.g.N &&
@@ -3788,7 +3788,8 @@ struct CConv : COp {
   bool short_mixed(const CudaEngineImpl& E) const {
     return sm80_short && E.sm80 && sizeof(fp) == 4 && E.mixed && h16_jit && mx16_nout == 1794 &&
            host.C == 128 && host.ins.size() == 10 && E.g.N >= 128 && E.g.N < 4LL * E.n_sm &&
-           E.live() >= 32 * E.g.N && E.live() <= 96 * E.g.N && E.g.S == 1 && E.gv.n0 == 0 && E.gv.N == E.g.N &&
+           E.live() >= 32 * E.g.N && E.live() <= 96 * E.g.N && E.single_schedules() &&
+           E.gv.n0 == 0 && E.gv.N == E.g.N &&
            !E.halo.on && !E.alch && !E.checkpoint && !E.geo_tiled && !E.active_tile_rows && !E.repeated_weights;
   }
   static bool auto_scalar_split() {
@@ -3806,7 +3807,7 @@ struct CConv : COp {
     static const bool automatic = auto_scalar_split() && !std::getenv("TM_CONV_L0_CPT") &&
                                   !std::getenv("TM_CONV_LOC") && !std::getenv("TM_RECV_COMPACT_GY") &&
                                   !std::getenv("TM_RECV_RADIAL");
-    return automatic && E.g.N >= 176 && E.g.N <= 2LL * E.n_sm && E.g.S == 1 && E.present.size() == 1 &&
+    return automatic && E.g.N >= 176 && E.g.N <= 2LL * E.n_sm && E.single_schedules() && E.present.size() == 1 &&
            E.live() >= 32 * E.g.N && E.live() <= 64 * E.g.N && E.gv.N == E.g.N && E.gv.n0 == 0 &&
            !E.halo.on && !E.alch && !E.repeated_weights && !E.active_tile_rows && !E.geo_tiled &&
            !E.y_tiled && !E.checkpoint && !E.lr && !E.field_model;
@@ -7561,7 +7562,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
   // window covers complete binary fp32 spline graphs with automatic tuning.
   bool dense_binary(const CudaEngineImpl& E) const {
     return sizeof(fp) == 4 && auto_joint && !E.mixed && host.C == 128 && host.ins.size() == 10 &&
-           host.ir_out.dim == 40 * host.C && E.g.S == 1 && E.present.size() == 2 &&
+           host.ir_out.dim == 40 * host.C && E.single_schedules() && E.present.size() == 2 &&
            E.live() >= 80 * E.g.N && E.live() <= 128 * E.g.N && E.gv.N == E.g.N &&
            !E.halo.on && !E.alch && !E.repeated_weights && !E.active_tile_rows && !E.geo_tiled &&
            !E.checkpoint && conv_order_env() && conv_loc_env() && !std::getenv("TM_FWD_CPT") &&
@@ -7578,7 +7579,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     if (!auto_double_pair) return false;
     const bool padded = E.g.N > 4LL * E.n_sm && E.g.N <= 8LL * E.n_sm && E.live() <= 128 * E.g.N;
     return E.g.N >= 3LL * E.n_sm && E.g.N < 24LL * E.n_sm &&
-           E.g.S == 1 && E.live() >= 32 * E.g.N && (E.live() <= 96 * E.g.N || padded) &&
+           E.single_schedules() && E.live() >= 32 * E.g.N && (E.live() <= 96 * E.g.N || padded) &&
            E.gv.N == E.g.N && !E.gv.n0 && !E.halo.on && !E.alch && !E.geo_tiled &&
            !E.active_tile_rows && !E.repeated_weights && !E.checkpoint;
   }
@@ -7986,11 +7987,11 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
   }
   // no pass of this conv gathers over the senders' lists: H needs no gradient or the receiver pass adds it
   // (backward()'s test for an untiled call), and the weights come from the spline tables
-  bool rows_only(CudaEngineImpl& E) {
+  bool rows_only(CudaEngineImpl& E, int64_t N) {
     if (!spline_w(E) || cg_fallback(E) || conv_fuse_env() == 1) return false;
     if constexpr (sizeof(fp) == 8)
       if (paired_planes() && !spl(E).paired_layout() && !spl(E).bspline()) return false;
-    return !E.val(in[0]).needs_grad || (k_recv_ga(E) && k_recv(E) && !split_on(E, 'r', E.g.N));
+    return !E.val(in[0]).needs_grad || (k_recv_ga(E) && k_recv(E) && !split_on(E, 'r', N));
   }
   void forward(CudaEngineImpl& E) override {
     const WholeView whole(E);
@@ -8046,7 +8047,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       const bool padded = E.g.N > 4LL * E.n_sm && E.g.N < 1024 && E.live() <= 128 * E.g.N;
       const bool ordered_view = auto_ordered && a_lp && !l0 && spline_w(E) && !E.halo.on && !E.alch &&
                                 !E.geo_tiled && !E.active_tile_rows && !E.repeated_weights && !E.checkpoint &&
-                                E.gv.N == E.g.N && E.g.S == 1 && E.g.N < 24LL * E.n_sm &&
+                                E.gv.N == E.g.N && E.single_schedules() && E.g.N < 24LL * E.n_sm &&
                                 E.live() >= 32 * E.g.N && (E.live() <= row_limit(E) * E.g.N || padded) && !split_on(E, 'f');
       const bool ordered_tile = ordered_view && jit_fwd_tile &&
                                 ((E.g.N > 2LL * E.n_sm && E.g.N <= 4LL * E.n_sm) ||
@@ -8121,7 +8122,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       // very short rows and split views on the original reduction.
       // Recheck at launch when a model changes size or density.
       const bool slices = jit_fwd_short && sm80_scaled && !l0 && !paired && !four && !tiny &&
-                          a_lp && a_lq && a_lt && spline_w(E) && sp.table && E.g.S == 1 &&
+                          a_lp && a_lq && a_lt && spline_w(E) && sp.table && E.single_schedules() &&
                           E.gv.n0 == 0 && E.gv.N == E.g.N && E.live() >= 32 * Nn && E.live() <= 96 * Nn &&
                           !E.halo.on && !E.alch && !E.checkpoint && !E.active_tile_rows && !E.geo_tiled &&
                           !E.y_tiled && !E.repeated_weights && !E.fwd_schedule.enabled() && !split_on(E, 'f');
@@ -8134,7 +8135,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       }
       const bool short_scaled = jit_fwd_scaled && short_mixed(E);
       if (jit_fwd_scaled && !l0 && !paired && !four && !tiny && spline_w(E) &&
-          E.g.S == 1 && E.gv.n0 == 0 && E.gv.N == E.g.N && (short_scaled || E.g.N >= 4LL * E.n_sm) &&
+          E.single_schedules() && E.gv.n0 == 0 && E.gv.N == E.g.N && (short_scaled || E.g.N >= 4LL * E.n_sm) &&
           E.live() >= 32 * E.g.N && E.live() <= 128 * E.g.N && !E.halo.on && !E.alch && !E.checkpoint &&
           !E.active_tile_rows && !E.geo_tiled && !E.repeated_weights && !split_on(E, 'f')) {
         kf = jit_fwd_scaled;
@@ -8180,7 +8181,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         if (env_flag("TM_DEBUG")) fprintf(stderr, "conv: SM80 split forward, N=%lld, J=%d\n", Nn, Ji);
       }
       if (jit_fwd_md && kf == jit_fwd_trim && sm80_scaled && !l0 && !paired && !four && !tiny &&
-          Ji == 1 && cpt == 1 && E.sm80 && !E.mixed && !h16_jit && a_lp && a_lq && a_lt && E.g.S == 1 &&
+          Ji == 1 && cpt == 1 && E.sm80 && !E.mixed && !h16_jit && a_lp && a_lq && a_lt && E.single_schedules() &&
           E.gv.n0 == 0 && E.gv.N == E.g.N && Nn >= 4096 && Nn <= 65536 && E.live() >= 32 * Nn &&
           E.live() <= 128 * Nn && !E.halo.on && !E.alch && !E.checkpoint && !E.active_tile_rows &&
           !E.geo_tiled && !E.y_tiled && !E.repeated_weights && !E.fwd_schedule.enabled() && !split_on(E, 'f')) {
@@ -8369,7 +8370,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     const bool small_joint = (ordinary_short || compact_short || short_adjoint(E)) &&
                              E.live() >= 32 * E.g.N &&
                              !E.active_tile_rows && !E.checkpoint;
-    if (kga && jit_recv_adjoint && E.g.S == 1 &&
+    if (kga && jit_recv_adjoint && E.single_schedules() &&
         (sizeof(fp) == 8 ? double_joint : (E.g.N >= 2048 || small_joint)) &&
         !E.halo.on && !E.alch && !E.repeated_weights && !gen_y00 && spline_w(E))
       kga = jit_recv_adjoint;
@@ -8554,7 +8555,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         // On dense B200 scalar rows, fewer splits avoid repeating output-gradient loads.
         // Aim for 14 warps/SM rounded to an even split. Keep only the measured middle band.
         if (sm100 && E.sm100 && E.n_sm == 148 && auto_joint && auto_scalar_split() && !l0_bounds_off && loc.first && loc.second &&
-            Nn > 0 && Nn < (E.mixed ? 300 : 200) && E.g.S == 1 && Nn == E.g.N && NHn == Nn &&
+            Nn > 0 && Nn < (E.mixed ? 300 : 200) && E.single_schedules() && Nn == E.g.N && NHn == Nn &&
             E.live() >= 32 * Nn && E.live() <= 144 * Nn && !E.halo.on && !E.alch && !E.repeated_weights &&
             !E.active_tile_rows && !E.geo_tiled && !E.y_tiled && !E.checkpoint &&
             l0_tile(nY) && host.ir_in.dim == Ci && host.ir_out.dim == 16 * Ci) {
@@ -8982,10 +8983,10 @@ bool conv_fixed_all(CudaEngineImpl& E) {
   return any;
 }
 
-bool conv_rows_only(CudaEngineImpl& E) {
+bool conv_rows_only(CudaEngineImpl& E, int64_t N) {
   if (!conv_atomic_on()) return false;
   for (const auto& op : E.ops)
-    if (auto* cv = dynamic_cast<CConv*>(op.get()); cv && !cv->rows_only(E)) return false;
+    if (auto* cv = dynamic_cast<CConv*>(op.get()); cv && !cv->rows_only(E, N)) return false;
   return true;
 }
 

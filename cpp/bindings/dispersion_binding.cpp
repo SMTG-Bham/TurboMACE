@@ -3,6 +3,8 @@
 #include "turbomace/hip_dispersion.hpp"
 #include "turbomace/hip_runtime.hpp"
 #include "../src/hip/hip_resident.hpp"
+#else
+#include "turbomace/dispersion_batch.hpp"
 #endif
 
 #include <array>
@@ -123,6 +125,40 @@ void bind_dispersion(nb::module_& m) {
           &evaluate_context<DispersionContext>,
           nb::arg("positions"), nb::arg("cell"), nb::arg("pbc"), nb::arg("forces") = true,
           nb::arg("virial") = false, nb::arg("node_energy") = false);
+
+#ifndef TURBOMACE_HIP_DISPERSION
+  // D3 of a whole batch in one set of kernels. Like the contexts, a trusted raw-buffer interface.
+  using turbomace::DispersionBatch;
+  nb::class_<DispersionBatch>(m, "DispersionBatch")
+      .def(
+          "__init__",
+          [](DispersionBatch* self, DispersionI32 numbers, DispersionI32 system, int64_t n_systems,
+             std::map<std::string, double> parameters, int device) {
+            if (numbers.ndim() != 1 || system.ndim() != 1 || numbers.size() != system.size())
+              throw nb::value_error("numbers and system must have one entry per atom");
+            std::vector<int32_t> z(numbers.data(), numbers.data() + numbers.size());
+            std::vector<int32_t> s(system.data(), system.data() + system.size());
+            nb::gil_scoped_release release;
+            new (self) DispersionBatch(z, s, n_systems, parameters, device);
+          },
+          nb::arg("numbers"), nb::arg("system"), nb::arg("n_systems"), nb::arg("parameters"), nb::arg("device") = 0)
+      .def_static("supports", &DispersionBatch::supports, nb::arg("parameters"))
+      .def_ro_static("max_atoms", &DispersionBatch::kMaxAtoms)
+      .def_prop_ro("stats", &DispersionBatch::stats)
+      .def(
+          "set_cells",
+          [](DispersionBatch& batch, DispersionF64 cells, DispersionBools pbc) {
+            const auto S = static_cast<size_t>(batch.systems());
+            turbomace::require_shape(cells, {S, 3, 3}, "cells", "[S, 3, 3]");
+            turbomace::require_shape(pbc, {S, 3}, "pbc", "[S, 3]");
+            nb::gil_scoped_release release;
+            return batch.set_cells(cells.data(), pbc.data());
+          },
+          nb::arg("cells"), nb::arg("pbc"))
+      .def("compute_ptr", &DispersionBatch::compute_ptr, nb::arg("positions"), nb::arg("energy"), nb::arg("forces"),
+           nb::arg("virial"), nb::arg("node_energy"), nb::arg("stream"), nb::call_guard<nb::gil_scoped_release>())
+      .def("check", &DispersionBatch::check, nb::call_guard<nb::gil_scoped_release>());
+#endif
 }
 #endif  // GPU dispersion
 

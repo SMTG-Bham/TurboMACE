@@ -14,6 +14,135 @@
 - Element pairs whose covalent radii have the same sum to 2⁻⁴⁰ Å share a radial table. Sums that differed by
   rounding had separate tables. The CPU's search for cubic tables starts from the neighbouring segment and takes
   about half the time (`TM_GRID_NEIGHBOUR=0` for the previous search).
+
+- CUDA `Relaxation` of long lists of small structures builds the result
+  objects while the GPU computes, and refills its batches by the step times
+  of current GPUs, so it refills more rarely. Structures can share their
+  batches with others than before, which can change results in the last
+  digits.
+
+- CUDA MD and path-integral runs reuse the memory of earlier runs' step
+  graphs. Before, each constant-pressure run left another 70 to 100 MiB in
+  PyTorch's cache.
+
+- Runs with `FixSymmetry`, and `find_symmetry`, `symmetrize` and the
+  symmetric displacements of phonons, find the operations 5 to 70 times
+  faster (17 to 2 ms for 48 atoms of rutile). The atom maps are made in a
+  native loop. The operations are unchanged.
+
+- `compute` with a list of structures spends less time per structure on the
+  host. The volumes for the stresses, the element indices and the choice of
+  the neighbour list are taken for the whole list at once. Results are
+  unchanged.
+
+- `TorchSimModel` leaves its neighbour list to the CUDA engine, as the MD
+  driver does, and no longer forms a Cartesian shift per edge in every
+  call. With `skin="auto"`, periodic batches use the wide list too.
+
+- CUDA batches on SM80 and SM100 leave the neighbours in the skin out of
+  the convolutions, as calls with one structure do. Set `TM_SKIN_ROWS=0`
+  to read every stored edge.
+
+- CUDA batches on B200 take the kernel schedules that until now only calls
+  with one structure did, chosen by the atoms of the whole batch. Set
+  `TM_BATCH_SCHEDULES=0` for the previous choice.
+
+- [`skin="auto"`](docs/guide/md.md#neighbour-list-skin) uses the wide
+  neighbour list of up to 2 Å for periodic batches in MD, and for every
+  model whose calls can leave the skin out. Until now only single
+  structures with MP-0 and MPA-0 type models did. MACE-OFF23 is one of the
+  models that gain. Runs that leave little GPU memory free keep the usual
+  width.
+
+- [Path-integral MD](docs/guide/pimd.md) uses the wide neighbour list of up
+  to 2 Å too, where its calls can leave the skin out (`skin="auto"`, the
+  default). Other runs keep 1 Å.
+
+- [Relaxations](docs/guide/md.md#neighbour-list-skin) use this wide list
+  too. On a B200 batches of water relax up to 1.2 times faster at a fixed
+  cell and 1.07 times when the cell relaxes.
+
+- CUDA `Relaxation` takes each step in one kernel also with `FixSymmetry`,
+  `FixCartesian`, `FixedPlane`, `FixedLine`, `FixCom`, `Hookean` or
+  `ExternalForce`, for structures of at most 8,192 atoms. `FixInternals`,
+  fixed bond lengths and atoms with two kinds of constraints keep the tensor
+  operations. Results can change in the last digits.
+
+- CUDA `Relaxation` with `FIRE` or `FIRE2` takes each step in one kernel for
+  structures of at most 8,192 atoms, as `LBFGS` already does. Results can
+  change in the last digits. Set `TM_RELAX_FUSED=0` to compare.
+
+- CUDA `Relaxation` with `LBFGS` also takes each step in one kernel when
+  atoms are fixed with `FixAtoms`, as in slabs.
+
+- CUDA `Relaxation` with `LBFGS` and a variable cell (`ExpCell`, the default,
+  or `FrechetCell`) and at most 8,192 atoms per structure takes each step in
+  one kernel, as fixed cells already do. Results can change in the last
+  digits. Set `TM_RELAX_FUSED=0` to compare.
+
+- `Bussi`, `NoseHooverChain`, `CRescale`, `IsotropicMTK`, `MTK` and
+  `LangevinPiston` take one loop on the CPU or one CUDA kernel each time they
+  act on a step, and so do the force kicks, the drifts and the list check of a
+  moving cell on CUDA. Constant-pressure steps run 40 to 100 small tensor
+  operations fewer. The noise is the same; results change by rounding.
+
+- Nose-Hoover chains, of `NoseHooverChain` and of the MTK barostats, take one
+  loop on the CPU or one CUDA kernel per half step instead of some 200 tensor
+  operations.
+
+- The MTK barostats, and `CRescale`, `BerendsenBarostat` and `LangevinPiston`
+  with a cell that changes its shape, run in the CUDA step graphs like the
+  isotropic barostats. Their 3x3 matrix functions are kernels that no longer
+  wait for a solver's status on the host.
+
+- CUDA MD replays its steps with the thermostats `Andersen`, `GJF`,
+  `VECLangevin`, `GLE` and `MelchionnaThermostat` too. Trajectories keep
+  their bits.
+
+- MD on the CPU spends less time outside the model: the kicks, drifts,
+  thermostat noise and per-step checks run as native loops with the same
+  trajectories bit for bit. Molecules of 9 to 36 atoms gain 15 to 35 %
+  in step time.
+
+- [Relaxations](docs/guide/relax.md) on the CPU spend little time outside
+  the model: L-BFGS, FIRE, the exponential cell and the convergence checks
+  run as native loops that give the same structures to rounding. An L-BFGS
+  step takes a fifth of its former time for ethanol and a third for 24
+  atoms of water.
+
+- [Path-integral MD](docs/guide/pimd.md) moves its ring polymers in one
+  native loop on the CPU or one CUDA kernel per half step, instead of some
+  150 tensor operations per step.
+
+- CUDA MD replays its steps with constraints too, at constant volume and at
+  constant pressure: fixed atoms, components, lines and planes, and [fixed bonds](docs/guide/constraints.md#rigid-water-in-md)
+  in groups of up to eight. This replaces the option `TM_MD_GRAPH_BONDS=1`.
+  Trajectories keep their bits. Constraints of several kinds in one batch are
+  replayed when no atom has two of them, and need one pass per projection
+  instead of repeated ones.
+
+- `FixSymmetry` averages forces, steps and cells in one native loop on the CPU
+  and one kernel on CUDA, where every step sorted the images of all atoms
+  before. CUDA MD replays its steps too. `FixCom`, `FixInternals`, `Hookean` and
+  `ExternalForce` no longer sort their atoms in every step.
+
+- [Fixed bond lengths](docs/guide/constraints.md#rigid-water-in-md) are
+  solved in one native loop on the CPU and one kernel on CUDA instead of some
+  1,500 tensor operations per MD step. A step of ethanol with rigid X-H bonds
+  takes 0.6 ms on the CPU instead of 3.5. Results can change in the last
+  digits. Set `TM_BONDS_FUSED=0` to compare.
+
+- [D3 dispersion on the CPU](docs/guide/dispersion.md#cpu-performance) no longer
+  builds neighbour lists for periodic systems of up to about 4,700 atoms with
+  Becke-Johnson damping. It sums over atom pairs and their periodic images
+  instead. Energies and forces agree with the lists to rounding.
+
+- CUDA models evaluate D3 dispersion with Becke-Johnson damping for a whole
+  batch in one set of kernels, without neighbour lists, when no structure has
+  more than 2,048 atoms. Before, each structure had its own list and kernels
+  and made the host wait for the GPU in every step. Set `TM_D3_IMAGES=0` for
+  the previous code.
+
 - [MD can call the model every few steps](docs/guide/md.md#call-the-model-every-few-steps)
   with `MD(model, fast_model=fast, full_every=K)`. `fit_fast_model` fits the
   inexpensive model that is integrated in between to a short ordinary run.
@@ -529,9 +658,7 @@
 
 - Solve small connected sets of fixed bonds together for SHAKE and RATTLE.
   Long chains and unsuccessful solves keep the iterative sweep path (#1085).
-  Try single-step CUDA replay with `TM_MD_GRAPH_BONDS=1` for groups of up to
-  three bonds. Compare against the eager and sweep paths with
-  `turbomace bench bond-md`.
+  Compare the solvers with `turbomace bench bond-md`.
 
 - Add `turbomace.md.stiffness_masses` for classical sampling of solids. Report the
   estimated harmonic Verlet limits before and after redistributing mass by

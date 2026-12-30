@@ -9,8 +9,9 @@ diagnostics of the last call (``<case>_info``: the ATM path and triangle count, 
 solver and its matrix) and the process's peak resident memory so far (``maxrss_mb``).
 
 A/B of the host paths, one process per setting: ``TM_ATM_SIMD=0`` (scalar triangle loop),
-``TM_C6_CACHE_MB=0`` (no per-atom-pair C6 table), ``TM_EEQ_MINRES=0`` (dense LU for every size) or
-``TM_EEQ_MINRES=1`` (MINRES for every size). ``TM_PROFILE=1`` adds the stage times of every call.
+``TM_C6_CACHE_MB=0`` (no per-atom-pair C6 table), ``TM_D3_IMAGES=0`` (neighbour lists for the D3 pair term),
+``TM_EEQ_MINRES=0`` (dense LU for every size) or ``TM_EEQ_MINRES=1`` (MINRES for every size).
+``TM_PROFILE=1`` adds the stage times of every call.
 """
 
 import argparse
@@ -42,7 +43,7 @@ def _median_ms(fn, repeat):
 
 
 CPU_TIME = False
-INFO_KEYS = ("atm_simd", "atm_accepted", "c6_cache_bytes", "eeq_minres", "eeq_iterations",
+INFO_KEYS = ("images", "atm_simd", "atm_accepted", "c6_cache_bytes", "eeq_minres", "eeq_iterations",
              "eeq_adjoint_iterations", "eeq_restarts", "eeq_backward_error", "eeq_matrix_bytes")
 
 

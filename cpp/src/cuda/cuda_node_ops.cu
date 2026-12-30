@@ -1580,7 +1580,7 @@ static auto simt_kernel(const lsm::Args& a, int sc, const CudaEngineImpl& E, boo
   // Use the existing fixed channels and row masks for large single-system
   // SM80 launches too. Keep the crossover with cuBLAS and explicit tuning.
   static const bool large = env_on("TM_SM80_LARGE_LINEAR");
-  const bool bulk = large && E.g.S == 1 && E.g.N >= 4096 && E.g.N <= 65536;
+  const bool bulk = large && E.single_schedules() && E.g.N >= 4096 && E.g.N <= 65536;
   const bool ampere = E.sm80 && ((E.g.N >= 1024 && E.g.N <= 2048) || bulk) && !E.active_tile_rows &&
                       !E.halo.on && !E.alch && !E.repeated_weights && !E.checkpoint &&
                       !E.tf32 && auto_mx_basis();
@@ -2113,7 +2113,7 @@ bool lin_gemms(CudaEngineImpl& E, const std::vector<LinGemm>& g, const LinScale*
       // every contributing term before specialising either direction.
       static const bool staged = env_on("TM_SM80_SHORT_LINEAR") && !std::getenv("TM_BASIS_SMALL") &&
                                  !env_flag("TM_DETERMINISTIC") && auto_mx_basis();
-      if (staged && E.sm80 && !E.mixed && !sc && ks == 1 && E.g.S == 1 && E.g.N >= 192 &&
+      if (staged && E.sm80 && !E.mixed && !sc && ks == 1 && E.single_schedules() && E.g.N >= 192 &&
           !E.halo.on && !E.alch && !E.active_tile_rows && !E.geo_tiled && !E.checkpoint &&
           !E.repeated_weights && !E.gv.n0 && E.g.N == E.gv.N) {
         const int k = a.t[0].K, n = a.s[0].cols;
@@ -2276,7 +2276,8 @@ static bool sm80_short_products(const CudaEngineImpl& E, int first = 128, int la
                                 !std::getenv("TM_SM80_SHORT_LINEAR") && !env_flag("TM_DETERMINISTIC") &&
                                 conv_atomic_on() && auto_mx_basis();
   return automatic && sizeof(fp) == 4 && E.sm80 && E.n_sm == 108 && E.mixed && !E.tf32 && E.opt.spline &&
-         E.g.N >= first && E.g.N <= last && E.g.S == 1 && !E.gv.n0 && E.gv.N == E.g.N && E.present.size() == 1 &&
+         E.g.N >= first && E.g.N <= last && E.single_schedules() &&
+         !E.gv.n0 && E.gv.N == E.g.N && E.present.size() == 1 &&
          E.live() >= 32 * E.g.N && E.live() <= 64 * E.g.N && !E.halo.on && !E.repeated_weights && !E.active_tile_rows &&
          !E.geo_tiled && !E.y_tiled && !E.energy_tiled && !E.checkpoint && !E.alch && !E.lr && !E.field_model &&
          !E.g.counts_only && !E.regen_active && E.tsegs.empty() && E.inputs.empty() && E.out_values.empty() &&
@@ -2792,7 +2793,7 @@ struct CLinear : COp {
   bool short_linear(const CudaEngineImpl& E) const {
     static const bool enabled = env_on("TM_SM80_SHORT_LINEAR");
     if (!enabled || !sm80_mixed || !E.mixed || !ls_ok || fp32_exact || mx_kind != 1 ||
-        E.g.N < 64 || E.g.N >= 256 || E.g.S != 1 || E.gv.N != E.g.N || E.gv.n0 ||
+        E.g.N < 64 || E.g.N >= 256 || !E.single_schedules() || E.gv.N != E.g.N || E.gv.n0 ||
         E.halo.on || E.alch || E.repeated_weights || E.active_tile_rows || E.geo_tiled || E.checkpoint ||
         E.live() < 32 * E.g.N || E.live() > 128 * E.g.N || !auto_mx_basis()) return false;
     for (const Irreps* ir : {&ir_in, &ir_out})
@@ -2813,7 +2814,7 @@ struct CLinear : COp {
   // Recheck graph properties on each call, including transitions to a
   // tiled schedule. The same choice determines both the grid and kernel.
   bool big(const CudaEngineImpl& E) const {
-    if (sm80_density_tc && E.g.N >= 4096 && E.g.N <= 65536 && E.g.S == 1 &&
+    if (sm80_density_tc && E.g.N >= 4096 && E.g.N <= 65536 && E.single_schedules() &&
         E.present.size() == 1 && E.live() >= 32 * E.g.N && E.live() <= 64 * E.g.N && split_rows(E))
       return false;
     return sizeof(fp) == 8 || tc_mode == 0;
@@ -2831,7 +2832,7 @@ struct CLinear : COp {
   // products need separate sums on compressed systems.
   bool medium_mixed_rows(const CudaEngineImpl& E) const {
     return mid_linear && (E.g.N >= 512 ||
-           (E.g.N >= 2LL * E.n_sm && E.g.S == 1 && E.present.size() == 3 &&
+           (E.g.N >= 2LL * E.n_sm && E.single_schedules() && E.present.size() == 3 &&
             E.live() > 64 * E.g.N && E.live() <= 80 * E.g.N));
   }
   bool padded_mixed(const CudaEngineImpl& E, bool bwd) const {
@@ -2910,7 +2911,7 @@ struct CLinear : COp {
     // Check the live graph, not the padded edge count or the layer index.
     // split_rows excludes small graphs (through 1024), halos and tiles.
     const bool compensate = sm100_projection && tc && mx_kind == 1 && E.mixed &&
-        E.g.S == 1 && E.gv.N == E.g.N && !E.gv.n0 && !E.geo_tiled && split_rows(E) &&
+        E.single_schedules() && E.gv.N == E.g.N && !E.gv.n0 && !E.geo_tiled && split_rows(E) &&
         std::any_of(ep.begin(), ep.end(), [N](int64_t offset) { return offset > 0 && offset < N; });
     const int mk = compensate ? 2 : (tc && mx_kind && (E.mixed || split_rows(E)) ? mx_kind : 0);
     const bool mx = mk == 1;                  // k_lin_mx
@@ -3125,7 +3126,7 @@ struct CLinear : COp {
           // Keep the selected tile height and K partition on both passes.
           static const bool short_rows = env_on("TM_SM80_SHORT_LINEAR");
           const bool masked_fp32 = short_rows && sm80_full && E.g.N >= 64 && E.g.N <= 768 &&
-                                   E.g.S == 1 && !E.gv.n0 && E.gv.N == E.g.N && !E.halo.on && !E.alch &&
+                                   E.single_schedules() && !E.gv.n0 && E.gv.N == E.g.N && !E.halo.on && !E.alch &&
                                    !E.repeated_weights && !E.active_tile_rows && !E.geo_tiled && !E.checkpoint;
           const bool masked = rm == 4 && !extra && (masked_fp32 || short_linear(E));
           if ((masked || ampere || (mid_linear && (fp64_tile || fp32_tile))) && (!A.trans || A.wt)) {
@@ -3340,7 +3341,7 @@ struct CLinear : COp {
     if (E.blas_linears) return nullptr;
     if constexpr (sizeof(fp) != 4) return nullptr;
     if (in.size() != 1 || ir_in.dim != 512 || (ir_out.dim != 20 && ir_out.dim != 512) ||
-        E.gv.N < 1 || E.gv.N > 768 || E.gv.N != E.g.N || E.gv.n0 || E.g.S != 1 ||
+        E.gv.N < 1 || E.gv.N > 768 || E.gv.N != E.g.N || E.gv.n0 || !E.single_schedules() ||
         !conv_atomic_on() || E.checkpoint || E.replaying || E.active_tile_rows ||
         E.halo.on || E.alch || E.repeated_weights || E.regen_active || !E.tsegs.empty() ||
         E.g.counts_only || !E.last_grads || E.lr || E.energy_tiled) return nullptr;

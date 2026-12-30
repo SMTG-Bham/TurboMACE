@@ -45,7 +45,7 @@ def test_a_wider_rule_applies_at_each_search(search):
     """``wider`` is asked when a list is built. A cell change alone keeps the list and its width."""
     a, builder = make_case()
     asked, width = [], [2.]
-    builder.wider = lambda n, cell, pbc: asked.append((n, cell[0, 0], pbc.all())) or width[0]
+    builder.wider = lambda n, cell, pbc, numbers: asked.append((n, cell[0, 0], pbc.all())) or width[0]
     first = builder._ase_topology(a)[0]
     assert builder.skin == 2. and search[-1][0] == 8. and asked == [(len(a), a.cell[0, 0], True)]
     assert first["radius"] == 8. and "try_wider" not in first

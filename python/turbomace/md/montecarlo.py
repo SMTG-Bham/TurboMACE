@@ -199,6 +199,9 @@ class MonteCarloBarostat(Barostat):
         """The first step from ``nstep`` on that makes a volume move."""
         return -(-nstep // self.interval) * self.interval
 
+    def moves_cell(self, st, stage):
+        return not torch.is_tensor(st.nstep) and self.moves_at(int(st.nstep))
+
     def apply(self, st, stage):
         if torch.is_tensor(st.nstep):  # a captured step graph: the driver never puts a move step in one
             return
