@@ -1062,7 +1062,7 @@ can also increase fp32 errors.
 | `TM_CONV_REVT=0` | Build reverse-edge maps and recompute reverse-edge coefficients per CPU convolution. |
 | `TM_CONV_SENDN=0` | Use scratch-row accumulation for wide CPU sender reductions. |
 | `TM_CONV_SIMD=0` | Use the baseline CPU convolution backward loops. |
-| `TM_CONV_TILE_ZMM=0/1` | Select 32-byte (0) or 64-byte (1) vectors for eligible AVX-512 tiled forward convolutions. The default is 1 in fp64 and 0 in fp32. |
+| `TM_CONV_TILE_ZMM=0/1` | Select 32-byte (0) or 64-byte (1) vectors for eligible AVX-512 tiled forward convolutions. The default is 1 in fp64. In fp32 it is 1 on processors with AVX512-FP16 (Intel from Sapphire Rapids on) and 0 on others. |
 | `TM_CONV_TILE=0/1/2` | Select per-edge (0), order-preserving tiled (1) or reordered tiled (2) CPU convolution. Default 2 on v3/v4, 1 on base/arm64 for eligible layers. `TM_CONV_TILE_EDGES` sets edges per tile (1–64). |
 | `TM_FLUSH_SUBNORMAL=0` | Preserve subnormal operation parameters during export and load. The default flushes them to zero in engine precision. |
 | `TM_LIN_FIXED=0` | Use thread-count-dependent tasks for CPU BLAS linears. |

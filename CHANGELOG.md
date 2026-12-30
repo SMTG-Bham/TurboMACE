@@ -6,6 +6,11 @@
   and their derivatives inside the backward convolution kernels. On one core
   with AVX-512 a call takes 14 to 26% less time for MACE-OFF23 small and
   MACE-MPA-0. Set `TM_CONV_BWD_ROWS=0` for the previous kernels.
+- On AVX-512 processors the CPU many-body products use 64-byte vectors, and
+  linear layers whose last block of columns is at most half full (96 channels
+  in fp32) no longer compute the empty half. On processors with AVX512-FP16
+  the tiled forward convolutions use 64-byte vectors in fp32 as well. Results
+  are the same bits. MACE-OFF23 small takes about 13% less time in fp32.
 
 - [MD can call the model every few steps](docs/guide/md.md#call-the-model-every-few-steps)
   with `MD(model, fast_model=fast, full_every=K)`. `fit_fast_model` fits the
