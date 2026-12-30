@@ -214,7 +214,8 @@ struct RadialFn {
   // Spline-table rows for a consumer that evaluates the cubic itself (the conv's edge-tiled forward kernel).
   // spline_layout: 0 when eval does not read a spline table (exact MLP); 1 packed fp64 rows (double A, B, then float
   // C, D: 24 bytes per column, RadialOp::build_packed); 2 rows of four real arrays A, B, C, D; 3 interleaved fp32 rows
-  // (chunks of 16 columns, each [A, B, C, D][16], RadialOp::build_ilv). *n_out: columns per row.
+  // (chunks of 16 columns, each [A, B, C, D][16], RadialOp::build_ilv). *n_out: columns per row. 4: quintic B-spline
+  // rows (RadialOp::bspl), *n_out reals apart: an interval reads its row and the five after it.
   virtual int spline_layout(int64_t* n_out) const {
     (void)n_out;
     return 0;
@@ -222,7 +223,8 @@ struct RadialFn {
   // The position of weight column col in a spline row (layout 3 may place groups apart; else col)
   virtual int64_t spline_slot(int64_t col) const { return col; }
   // Edge e's table row and the t of its interval, such that eval gives A + t (B + t (C + t D)) column by column with
-  // t in real precision. Null for an edge past the cutoff (zero weights) or without a table.
+  // t in real precision. Layout 4: t receives the interval's six row weights instead (fp64: of c in rows 0 to 5; fp32:
+  // of D in rows 0 to 4, added to c in row 2). Null for an edge past the cutoff (zero weights) or without a table.
   virtual const void* spline_row(const Graph& g, int64_t e, real* t) const {
     (void)g, (void)e, (void)t;
     return nullptr;

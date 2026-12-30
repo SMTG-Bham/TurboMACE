@@ -15,6 +15,7 @@
 #include <type_traits>
 #include <unistd.h>
 
+#include "../common/bspline_grid.hpp"
 #include "ops_common.hpp"
 #include "turbomace/env.hpp"
 
@@ -265,7 +266,7 @@ struct RadialOp : Op, RadialFn {
       bytes = ext_bytes;
     else
       active_rows(&bytes);
-    return xtab ? "xtable" : "cubic";
+    return bspl ? "bspline" : xtab ? "xtable" : "cubic";
   }
   size_t table_rows(const void** p) const override {
     if (!use_spline || xtab) return 0;
@@ -358,6 +359,21 @@ struct RadialOp : Op, RadialFn {
   }
   bool xtable_eligible() const {
     return !pair_dependent && transform != TRANSFORM_NONE && !apply_cutoff && !groups.empty();
+  }
+  // Quintic B-spline tables (../common/bspline_grid.hpp): `table` holds the coefficients c of every row, one number
+  // per column in fp64, and in fp32 also the differences D of successive rows, [c][D] with bs_pitch columns each. The
+  // polynomial of an interval reads six rows from its own on. The per-pair fields (per_pair, nsp, pseg_*) locate a
+  // distance as for the cubic tables. 8 (fp32) to 12 (packed fp64) times smaller than the cubic tables at the same
+  // tolerance, with 24 and 48 instead of 16 and 24 bytes read per column.
+  bool bspl = false;
+  int64_t bs_pitch = 0, bs_stride = 0;  // columns of c with padding; reals per row
+  std::string bspl_notice;              // the B-spline tables replaced cubic tables over the budget
+  // TM_BSPLINE: unset = when the cubic tables exceed the memory budget, 1 = always, 0 = never. Read at every table
+  // build, so a test can compare both kinds of table in one process.
+  static int bspline_mode() {
+    const char* v = std::getenv("TM_BSPLINE");
+    if (!v || !*v) return -1;
+    return std::string(v) == "0" ? 0 : 1;
   }
   // What the last per-pair table build left behind (CPU): one entry per table with its grid, errors, column
   // maxima and rows. A later build for a larger element set reuses the entries of the pairs it already has when
@@ -827,6 +843,7 @@ struct RadialOp : Op, RadialFn {
     // (TM_TABLE_PACK_FILL=0, TM_SPLINE_PACK=0) a rebuild reuses the rows of the double table
     const bool pack_rows = pack && pack_fill_enabled();
     share_restore();
+    if (bspl) drop_bspline();
     if (!pack_rows) unpack_table();
     unpack_ilv();
     pack_notice.clear();
@@ -835,11 +852,23 @@ struct RadialOp : Op, RadialFn {
     // one table in the transformed distance where it serves every pair: forced by TM_XTABLE=1, else in place
     // of the exact MLP when the per-pair tables exceed the memory budget
     const int xmode = eng.opt.spline && xtable_eligible() ? xtable_mode() : 0;
-    const bool forced = xmode == 1 && prepare_xtable(eng.n_elements, eng.opt, eng.present, eng.last_spline_error,
-                                                     std::is_same_v<real, float>, pack);
+    const int bmode = eng.opt.spline ? bspline_mode() : 0;
+    bspl_notice.clear();
+    const bool forced = (bmode == 1 && prepare_bspline(eng.n_elements, eng.opt, eng.present, eng.last_spline_error,
+                                                       std::is_same_v<real, float>)) ||
+                        (xmode == 1 && prepare_xtable(eng.n_elements, eng.opt, eng.present, eng.last_spline_error,
+                                                      std::is_same_v<real, float>, pack));
     if (!forced) {
       prepare_tables(eng.n_elements, eng.opt, eng.present, eng.last_spline_error, std::is_same_v<real, float>,
                      pair_grid_enabled(), true, pack, pack_rows, eng.reachable_tables ? &g : nullptr);
+      if (bmode == -1 && !use_spline && !fallback_notice.empty()) {  // over the budget
+        const std::string over = fallback_notice;
+        if (prepare_bspline(eng.n_elements, eng.opt, eng.present, eng.last_spline_error, std::is_same_v<real, float>))
+          bspl_notice = over.substr(0, over.find(": falling back")) + ": using quintic B-spline tables instead (" +
+                        std::to_string(table.size() * sizeof(real) / 1048576) + " MB, the same tolerance).";
+        else
+          fallback_notice = over;
+      }
       if (xmode == -1 && !use_spline && !fallback_notice.empty()) {  // over the budget
         const std::string over = fallback_notice;
         if (prepare_xtable(eng.n_elements, eng.opt, eng.present, eng.last_spline_error, std::is_same_v<real, float>,
@@ -854,10 +883,13 @@ struct RadialOp : Op, RadialFn {
         }
       }
     }
-    if (pack && hi_float_used && !packed_stride) build_packed();  // not packed during the fill
-    if (spline_ilv_enabled()) build_ilv();
+    if (!bspl) {
+      if (pack && hi_float_used && !packed_stride) build_packed();  // not packed during the fill
+      if (spline_ilv_enabled()) build_ilv();
+    }
     if (!fallback_notice.empty()) eng.notify(fallback_notice);
     if (!xtab_notice.empty()) eng.notify(xtab_notice);
+    if (!bspl_notice.empty()) eng.notify(bspl_notice);
     if (!pack_notice.empty()) eng.notify(pack_notice);
     if (!accuracy_notice.empty()) eng.notify(accuracy_notice);
     if (!storage_notice.empty()) eng.notify(storage_notice);
@@ -921,6 +953,21 @@ struct RadialOp : Op, RadialFn {
   // check in r exceeds 1.5x the tolerance: the caller then keeps (or builds) the per-pair tables or the exact fallback.
   bool prepare_xtable(int n_elements, const Options& opt, const std::vector<int32_t>& present, double& last_err,
                       bool store_float, bool hi_float);
+  // The quintic B-spline tables of the present pairs (bspl). False, with nothing kept, when they would exceed the
+  // memory budget or a segment would need more than bspline::kMaxPerSeg intervals.
+  bool prepare_bspline(int n_elements, const Options& opt, const std::vector<int32_t>& present, double& last_err,
+                       bool store_float);
+  void drop_bspline() {
+    bspl = false;
+    bs_pitch = bs_stride = 0;
+    use_spline = false;
+    table_cache.valid = false;
+    std::decay_t<decltype(table)>().swap(table);
+  }
+  // The element pairs that need a table of their own, in order, and pair_table; keys: the identity of each table, for
+  // the reuse of an earlier build. Returns whether pairs with equal radius sums share one.
+  bool assign_pairs(const std::vector<int32_t>& pres, std::vector<std::pair<int, int>>& pairs,
+                    std::vector<std::pair<int64_t, int64_t>>& keys);
   // G(x) and dG/dx of every column at n transformed distances (rows of out/dout, stride n_out): exact_rows without
   // the transform, the cutoff and the zero past r_max, for models without element-pair inputs
   void xg_rows(int64_t n, const double* xs, double* out, double* dout, RexBuf<double>& buf) const;
@@ -1074,10 +1121,71 @@ struct RadialOp : Op, RadialFn {
       for (int64_t c = 0; c < ncol; ++c) dout[c] = (B[c] + t * (2 * C[c] + 3 * t * D[c])) * ih;
   }
 
+  // R and dR/dr from the B-spline rows. fp32: c of the third row plus the differences, smallest terms first
+  template <class O>
+  __attribute__((noinline)) void bspline_eval(int tab, double r, int64_t col0, int64_t ncol, O* out, O* dout) const {
+    if (r >= cut_rmax) {
+      std::fill(out, out + ncol, O(0));
+      if (dout) std::fill(dout, dout + ncol, O(0));
+      return;
+    }
+    int64_t row;
+    double ts, inv_h;
+    spline_locate(tab, r, row, ts, inv_h);
+    using CT = std::common_type_t<real, O>;
+    const real* T = table_rd() + size_t(row) * size_t(bs_stride) + col0;
+    const int64_t st = bs_stride;
+    if constexpr (std::is_same_v<real, double>) {
+      double w[6];
+      bspline::weights(ts, w);
+      const CT w0 = w[0], w1 = w[1], w2 = w[2], w3 = w[3], w4 = w[4], w5 = w[5];
+      for (int64_t c = 0; c < ncol; ++c)
+        out[c] = O(simd::madd<CT>(
+            w5, T[c + 5 * st],
+            simd::madd<CT>(w0, T[c],
+                           simd::madd<CT>(w4, T[c + 4 * st],
+                                          simd::madd<CT>(w1, T[c + st],
+                                                         simd::madd<CT>(w3, T[c + 3 * st], w2 * T[c + 2 * st]))))));
+      if (!dout) return;
+      bspline::derivative_weights(ts, w);
+      for (double& x : w) x *= inv_h;
+      const CT d0 = w[0], d1 = w[1], d2 = w[2], d3 = w[3], d4 = w[4], d5 = w[5];
+      for (int64_t c = 0; c < ncol; ++c)
+        dout[c] = O(simd::madd<CT>(
+            d5, T[c + 5 * st],
+            simd::madd<CT>(d0, T[c],
+                           simd::madd<CT>(d4, T[c + 4 * st],
+                                          simd::madd<CT>(d1, T[c + st],
+                                                         simd::madd<CT>(d3, T[c + 3 * st], d2 * T[c + 2 * st]))))));
+    } else {
+      double w[5];
+      bspline::value_weights(ts, w);
+      const real* Cv = T + 2 * st;
+      const real* D = T + bs_pitch;
+      const CT w0 = CT(w[0]), w1 = CT(w[1]), w2 = CT(w[2]), w3 = CT(w[3]), w4 = CT(w[4]);
+      for (int64_t c = 0; c < ncol; ++c)
+        out[c] = O(CT(Cv[c]) +
+                   simd::madd<CT>(w2, D[c + 2 * st],
+                                  simd::madd<CT>(w1, D[c + st],
+                                                 simd::madd<CT>(w3, D[c + 3 * st],
+                                                                simd::madd<CT>(w0, D[c], w4 * CT(D[c + 4 * st]))))));
+      if (!dout) return;
+      bspline::slope_weights(ts, w);
+      for (double& x : w) x *= inv_h;
+      const CT q0 = CT(w[0]), q1 = CT(w[1]), q2 = CT(w[2]), q3 = CT(w[3]), q4 = CT(w[4]);
+      for (int64_t c = 0; c < ncol; ++c)
+        dout[c] = O(simd::madd<CT>(q2, D[c + 2 * st],
+                                   simd::madd<CT>(q1, D[c + st],
+                                                  simd::madd<CT>(q3, D[c + 3 * st],
+                                                                 simd::madd<CT>(q0, D[c], q4 * CT(D[c + 4 * st]))))));
+    }
+  }
+
   void eval(const Graph& g, int64_t e, int64_t col0, int64_t ncol, real* out,
             real* dout) const override {
     const int s = g.species[g.sender[e]], t = g.species[g.receiver[e]];
     if (use_spline) {
+      if (bspl) return bspline_eval(pair_table[s * n_el + t], g.r[e], col0, ncol, out, dout);
       if (xtab) return xspline_eval(s, t, g.r[e], col0, ncol, out, dout);
       spline_eval(pair_table[s * n_el + t], g.r[e], col0, ncol, out, dout);
       return;
@@ -1088,6 +1196,7 @@ struct RadialOp : Op, RadialFn {
   // (none for the transformed-distance table, whose rows hold G, not R: the conv then evaluates through eval)
   int spline_layout(int64_t* n) const override {
     if (!use_spline || xtab) return 0;
+    if (bspl) return *n = bs_stride, 4;
     *n = n_out;
     if constexpr (std::is_same_v<real, double>)
       if (packed_stride) return 1;
@@ -1102,11 +1211,22 @@ struct RadialOp : Op, RadialFn {
     int64_t row;
     double ts, inv_h;
     spline_locate(pair_table[s * n_el + u], r, row, ts, inv_h);
+    if (bspl) {  // the six weights instead of t (see bspline_tile_weights)
+      bspline_tile_weights(ts, t);
+      return table_rd() + size_t(row) * size_t(bs_stride);
+    }
     *t = real(ts);
     if constexpr (std::is_same_v<real, double>)
       if (packed_stride) return packed_rd() + size_t(row) * size_t(packed_stride);
     if (ilv_stride) return ilv_rd() + size_t(row) * size_t(ilv_stride);
     return table_rd() + size_t(row) * 4 * size_t(n_out);
+  }
+  // the row weights of layout 4: fp64 the six of c, fp32 the five of D
+  static void bspline_tile_weights(double t, real* w) {
+    double b[6] = {};
+    if constexpr (std::is_same_v<real, double>) bspline::weights(t, b);
+    else bspline::value_weights(t, b);
+    for (int k = 0; k < 6; ++k) w[k] = real(b[k]);
   }
   // exact mode, out of line so that eval's spline path stays as small as before
   __attribute__((noinline)) void eval_exact(const Graph& g, int64_t e, int s, int t, int64_t col0, int64_t ncol,

@@ -1,0 +1,309 @@
+#pragma once
+// Radial tables as quintic B-splines: the grid search and the coefficients, shared by the host and the CUDA builder.
+//
+// The cubic tables store four power-basis coefficients per interval and column, and the quintic tables six, although
+// neighbouring intervals describe one smooth function. On a uniform grid the same function is a combination of
+// B-splines, and an interval's polynomial is fixed by the six coefficients c[i..i+5] around it, five of which the next
+// interval uses too. So a table keeps one number per interval and column in fp64, and reads six. In fp32 the
+// derivative needs the differences D[i] = c[i+1] - c[i], formed in fp64: two numbers per interval and column.
+//
+// Grids: every segment of the per-pair grids (nsp segments of length SL) gets its own number of intervals m, as for
+// the cubic tables, but one spline needs one spacing. The segments of a table are therefore grouped into runs of
+// equal m. A run of M intervals is a complete spline of its own, M + 5 coefficients, that takes the function's exact
+// values at its knots and the exact derivative at both ends: across runs the table is C1, as the cubic tables are at
+// every knot, and inside a run C4. A segment's rows are found with the same record {1 / h, first row, m} as before.
+//
+// The coefficients of a run are a fixed linear map (it depends on M alone) of the M + 5 data
+//   f(x_0) ... f(x_M), f at the middle of the first interval, f at the middle of the last, h f'(x_0), h f'(x_M)
+// (M = 1: f and h f' at the one middle), see solve_map. Both builders apply it as a matrix product.
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <map>
+#include <stdexcept>
+#include <utility>
+#include <vector>
+
+namespace turbomace::bspline {
+
+constexpr int kDegree = 5;
+constexpr int kOrder = 6;             // coefficients of an interval
+constexpr int64_t kMaxRun = 256;      // intervals of a run (a longer stretch of equal segments is split)
+constexpr int32_t kMaxPerSeg = 1024;  // intervals of a segment
+
+// The six B-splines at t in [0, 1] of an interval, and their t derivatives
+inline void weights(double t, double b[6]) {
+  const double u = 1 - t, t2 = t * t, u2 = u * u;
+  b[0] = u2 * u2 * u / 120;
+  b[1] = (26 + t * (-50 + t * (20 + t * (20 + t * (-20 + t * 5))))) / 120;
+  b[2] = (66 + t2 * (-60 + t2 * (30 - 10 * t))) / 120;
+  b[3] = (26 + t * (50 + t * (20 + t * (-20 + t * (-20 + t * 10))))) / 120;
+  b[4] = (1 + t * (5 + t * (10 + t * (10 + t * (5 - t * 5))))) / 120;
+  b[5] = t2 * t2 * t / 120;
+}
+// The derivative as a combination of the differences D[0..4]: the quartic B-splines
+inline void slope_weights(double t, double q[5]) {
+  const double u = 1 - t, t2 = t * t, u2 = u * u;
+  q[0] = u2 * u2 / 24;
+  q[1] = (11 + t * (-12 + t * (-6 + t * (12 - 4 * t)))) / 24;
+  q[2] = (11 + t * (12 + t * (-6 + t * (-12 + 6 * t)))) / 24;
+  q[3] = (1 + t * (4 + t * (6 + t * (4 - 4 * t)))) / 24;
+  q[4] = t2 * t2 / 24;
+}
+inline void derivative_weights(double t, double b[6]) {
+  double q[5];
+  slope_weights(t, q);
+  b[0] = -q[0];
+  for (int k = 1; k < 5; ++k) b[k] = q[k - 1] - q[k];
+  b[5] = q[4];
+}
+// The value as c[2] + sum_k w[k] D[k]
+inline void value_weights(double t, double w[5]) {
+  double b[6];
+  weights(t, b);
+  w[0] = -b[0];
+  w[1] = -(b[0] + b[1]);
+  w[2] = b[3] + b[4] + b[5];
+  w[3] = b[4] + b[5];
+  w[4] = b[5];
+}
+
+// A run of a table: segments [s0, s1) of pair pi, m intervals each. rows() coefficients.
+struct Run {
+  int64_t pi = 0;
+  int s0 = 0, s1 = 0;
+  int32_t m = 1;
+  int64_t row0 = 0;  // the run's first row in the table (final grids only)
+  int64_t intervals() const { return int64_t(s1 - s0) * m; }
+  int64_t rows() const { return intervals() + kDegree; }
+};
+
+// The map from a run's data to its coefficients, [M + 5][M + 5] row-major: the inverse of the interpolation conditions
+inline std::vector<double> solve_map(int64_t M) {
+  const int64_t n = M + kDegree;
+  std::vector<double> A(size_t(n * n), 0.0), X(size_t(n * n), 0.0);
+  auto a = [&](int64_t i, int64_t j) -> double& { return A[size_t(i * n + j)]; };
+  double b[6];
+  for (int64_t k = 0; k < M; ++k) {
+    weights(0, b);
+    for (int j = 0; j < 6; ++j) a(k, k + j) = b[j];
+  }
+  weights(1, b);
+  for (int j = 0; j < 6; ++j) a(M, M - 1 + j) = b[j];
+  weights(0.5, b);
+  for (int j = 0; j < 6; ++j) a(M + 1, j) = b[j];
+  if (M == 1) derivative_weights(0.5, b);
+  for (int j = 0; j < 6; ++j) a(M + 2, M - 1 + j) = b[j];
+  derivative_weights(0, b);
+  for (int j = 0; j < 6; ++j) a(M + 3, j) = b[j];
+  derivative_weights(1, b);
+  for (int j = 0; j < 6; ++j) a(M + 4, M - 1 + j) = b[j];
+  for (int64_t i = 0; i < n; ++i) X[size_t(i * n + i)] = 1;
+  for (int64_t c = 0; c < n; ++c) {  // Gauss-Jordan with partial pivoting; the conditions are nonsingular
+    int64_t p = c;
+    for (int64_t i = c + 1; i < n; ++i)
+      if (std::abs(a(i, c)) > std::abs(a(p, c))) p = i;
+    if (p != c) {
+      std::swap_ranges(&A[size_t(c * n)], &A[size_t(c * n)] + n, &A[size_t(p * n)]);
+      std::swap_ranges(&X[size_t(c * n)], &X[size_t(c * n)] + n, &X[size_t(p * n)]);
+    }
+    const double inv = 1 / a(c, c);
+    if (!std::isfinite(inv)) throw std::logic_error("radial B-spline: singular interpolation conditions");
+    for (int64_t j = c; j < n; ++j) A[size_t(c * n + j)] *= inv;
+    for (int64_t j = 0; j < n; ++j) X[size_t(c * n + j)] *= inv;
+    for (int64_t i = 0; i < n; ++i) {
+      if (i == c) continue;
+      const double f = a(i, c);
+      if (f == 0) continue;
+      const double *Ac = &A[size_t(c * n)], *Xc = &X[size_t(c * n)];
+      double *Ai = &A[size_t(i * n)], *Xi = &X[size_t(i * n)];
+      for (int64_t j = c; j < n; ++j) Ai[j] -= f * Ac[j];
+      for (int64_t j = 0; j < n; ++j) Xi[j] -= f * Xc[j];
+    }
+  }
+  return X;
+}
+
+// Where a run's data are taken: distances relative to its start in units of h, values first, then the two derivatives
+inline std::vector<double> data_points(int64_t M) {
+  std::vector<double> x;
+  for (int64_t k = 0; k <= M; ++k) x.push_back(double(k));
+  x.push_back(0.5);
+  x.push_back(double(M) - 0.5);
+  x.push_back(0);
+  x.push_back(double(M));
+  return x;
+}
+// data row k is a derivative (times h), not a value
+inline bool data_is_slope(int64_t M, int64_t k) { return k >= M + 3 || (M == 1 && k == M + 2); }
+
+// Test points of a segment with m intervals: (interval, t). The errors of the spline and of its derivative follow the
+// Bernoulli polynomials B_6(t) - B_6 and B_5(t), largest at t = 1/2 and near 0.24 and 0.76.
+inline std::vector<std::pair<int32_t, double>> test_points(int32_t m) {
+  std::vector<std::pair<int32_t, double>> p;
+  constexpr int32_t kSample = 32;
+  const int32_t stride = std::max<int32_t>(1, m / kSample);
+  for (int32_t k = 0; k < m; k = k == m - 1 ? m : std::min(k + stride, m - 1)) {
+    if (m <= 2) p.push_back({k, 0.09});
+    p.push_back({k, 0.24});
+    p.push_back({k, 0.5});
+    p.push_back({k, 0.76});
+    if (m <= 2) p.push_back({k, 0.91});
+  }
+  return p;
+}
+
+// The interval counts tried for a segment
+inline int32_t next_count(int32_t m) {
+  if (m < 8) return m + 1;
+  int32_t p = 8;
+  while (p * 2 <= m) p *= 2;
+  return m + p / 4;
+}
+
+// Group one pair's segments into runs: every segment gets at least the intervals it needs, a run costs kDegree extra
+// rows, and the total is the smallest possible. need[s] = 0: segment s is not stored (it ends a run).
+inline void group_runs(int64_t pi, const int32_t* need, int NS, std::vector<Run>& out) {
+  constexpr int64_t kInf = int64_t(1) << 60;
+  std::vector<int64_t> best(size_t(NS + 1), kInf);
+  std::vector<std::pair<int, int32_t>> from(size_t(NS + 1), {-1, 0});
+  best[0] = 0;
+  for (int i = 0; i < NS; ++i) {
+    if (best[size_t(i)] >= kInf) continue;
+    if (!need[i]) {
+      if (best[size_t(i)] < best[size_t(i + 1)]) {
+        best[size_t(i + 1)] = best[size_t(i)];
+        from[size_t(i + 1)] = {i, 0};
+      }
+      continue;
+    }
+    int32_t m = 0;
+    for (int j = i + 1; j <= NS && need[j - 1]; ++j) {
+      m = std::max(m, need[j - 1]);
+      const int64_t M = int64_t(j - i) * m;
+      if (M > kMaxRun && j > i + 1) break;
+      const int64_t v = best[size_t(i)] + M + kDegree;
+      if (v < best[size_t(j)]) {
+        best[size_t(j)] = v;
+        from[size_t(j)] = {i, m};
+      }
+    }
+  }
+  const size_t first = out.size();
+  for (int j = NS; j > 0;) {
+    const auto [i, m] = from[size_t(j)];
+    if (m) {
+      Run r;
+      r.pi = pi;
+      r.s0 = i;
+      r.s1 = j;
+      r.m = m;
+      out.push_back(r);
+    }
+    j = i;
+  }
+  std::reverse(out.begin() + int64_t(first), out.end());
+}
+
+// The grids of P pairs on NS segments. err(runs, e): the largest error of each segment of each run relative to the
+// tolerance's scale, e[k] for the k-th segment in the order of the runs. used[P * NS]: segments to store (empty: all);
+// checked(s): the accuracy of segment s matters (its distances reach spline_rmin). Returns the final runs with their
+// rows assigned, or none when a segment would need more than kMaxPerSeg intervals; worst: the largest final error.
+template <class Err, class Checked>
+std::vector<Run> choose_grids(int64_t P, int NS, double tol, const std::vector<uint8_t>& used, Checked&& checked,
+                              Err&& err, double& worst) {
+  std::vector<int32_t> need(size_t(P * NS), 0);
+  std::vector<uint8_t> open(size_t(P * NS), 0);
+  for (int64_t gs = 0; gs < P * NS; ++gs) {
+    if (!used.empty() && !used[size_t(gs)]) continue;
+    need[size_t(gs)] = 1;
+    open[size_t(gs)] = checked(int(gs % NS));
+  }
+  std::vector<double> e;
+  std::vector<Run> runs;
+  // one spacing after another on the segments that still miss the tolerance, each stretch of them as one spline
+  for (int32_t m = 1; m <= kMaxPerSeg; m = next_count(m)) {
+    runs.clear();
+    for (int64_t pi = 0; pi < P; ++pi)
+      for (int s = 0; s < NS;) {
+        if (!open[size_t(pi * NS + s)]) {
+          ++s;
+          continue;
+        }
+        const int most = int(std::max<int64_t>(1, kMaxRun / m));
+        int j = s + 1;
+        while (j < NS && j - s < most && open[size_t(pi * NS + j)]) ++j;
+        Run r;
+        r.pi = pi;
+        r.s0 = s;
+        r.s1 = j;
+        r.m = m;
+        runs.push_back(r);
+        s = j;
+      }
+    if (runs.empty()) break;
+    err(runs, e);
+    size_t k = 0;
+    for (const Run& r : runs)
+      for (int s = r.s0; s < r.s1; ++s, ++k) {
+        const size_t gs = size_t(r.pi * NS + s);
+        need[gs] = m;
+        if (e[k] <= tol) open[gs] = 0;
+        else if (!std::isfinite(e[k])) throw std::runtime_error("radial B-spline: nonfinite radial function");
+      }
+  }
+  if (std::any_of(open.begin(), open.end(), [](uint8_t o) { return o != 0; })) return {};
+  // the runs of the tables; a segment that misses the tolerance in its final run gets more intervals
+  std::vector<uint8_t> stale(size_t(P), 1);
+  std::vector<std::vector<Run>> of(static_cast<size_t>(P));
+  std::vector<double> pair_err(size_t(P), 0.0);
+  for (int round = 0;; ++round) {
+    runs.clear();
+    for (int64_t pi = 0; pi < P; ++pi) {
+      if (!stale[size_t(pi)]) continue;
+      of[size_t(pi)].clear();
+      group_runs(pi, &need[size_t(pi * NS)], NS, of[size_t(pi)]);
+      runs.insert(runs.end(), of[size_t(pi)].begin(), of[size_t(pi)].end());
+      pair_err[size_t(pi)] = 0;
+    }
+    if (runs.empty()) break;
+    err(runs, e);
+    std::fill(stale.begin(), stale.end(), uint8_t(0));
+    size_t k = 0;
+    for (const Run& r : runs)
+      for (int s = r.s0; s < r.s1; ++s, ++k) {
+        if (!checked(s)) continue;
+        pair_err[size_t(r.pi)] = std::max(pair_err[size_t(r.pi)], e[k]);
+        if (e[k] <= tol) continue;
+        int32_t& n = need[size_t(r.pi * NS + s)];
+        n = next_count(std::max(n, r.m));
+        if (n > kMaxPerSeg) return {};
+        stale[size_t(r.pi)] = 1;
+      }
+    if (round == 15 && std::any_of(stale.begin(), stale.end(), [](uint8_t o) { return o != 0; })) return {};
+  }
+  runs.clear();
+  int64_t row = 0;
+  worst = 0;
+  for (int64_t pi = 0; pi < P; ++pi) {
+    worst = std::max(worst, pair_err[size_t(pi)]);
+    for (Run r : of[size_t(pi)]) {
+      r.row0 = row;
+      row += r.rows();
+      runs.push_back(r);
+    }
+  }
+  return runs;
+}
+
+// solve_map by interval count, computed once per count
+struct Maps {
+  std::map<int64_t, std::vector<double>> of;
+  const std::vector<double>& get(int64_t M) {
+    auto it = of.find(M);
+    if (it == of.end()) it = of.emplace(M, solve_map(M)).first;
+    return it->second;
+  }
+};
+
+}  // namespace turbomace::bspline
