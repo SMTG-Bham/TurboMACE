@@ -21,7 +21,8 @@ def displacement_name(site, axis, sign, step=1):
 
 def _atom_classes(atoms, model):
     """One integer per atom, equal for atoms that an operation may exchange: same species and same per-atom inputs of
-    ``model``. ``None`` if an external field picks out a direction, or an array cannot be compared."""
+    ``model``. ``None`` if an external field or a vector on the atoms picks out a direction, or an array cannot be
+    compared."""
     field = atoms.info.get("external_field")
     if field is not None and np.any(np.asarray(field, dtype=float)):
         return None
@@ -37,6 +38,10 @@ def _atom_classes(atoms, model):
     for values in inputs:
         values = np.asarray(values).reshape(len(atoms), -1)
         if values.dtype.hasobject:
+            return None
+        if program is None and values.shape[1] > 1 and values.dtype.kind in "biufc" and values.any():
+            # Perhaps a vector or a tensor, such as a magnetic moment. An operation has to turn it with the crystal,
+            # so equal values on two atoms do not make them equivalent.
             return None
         inverse = np.unique(values, axis=0, return_inverse=True)[1].reshape(-1)
         classes = np.unique(np.stack([classes, inverse], 1), axis=0, return_inverse=True)[1].reshape(-1)

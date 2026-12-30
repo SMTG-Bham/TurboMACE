@@ -70,6 +70,11 @@
   including on ASE 3.23. Total and projected densities use the regular
   mesh method by default. Use `method="ase"` for ASE's eigenvectors.
 
+- `symmetry=True` evaluates everything for a custom potential if the atoms
+  carry vectors, such as magnetic moments. Elastic constants, grid scans,
+  phonons and vibrations ignored their direction. TurboMACE models read no
+  vectors on the atoms and were not affected.
+
 - [Phonon meshes](docs/guide/thermochemistry.md#crystal-thermodynamics)
   share spectra between opposite wave vectors. Shifted FFTs accumulate
   repeated sites in batches. Direct sums reuse phase factors on each
