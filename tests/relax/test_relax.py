@@ -835,6 +835,47 @@ def test_results_are_built_beside_the_steps(monkeypatch):
     assert np.array_equal(results[1].atoms.get_forces(), np.ones((counts[1], 3)))
 
 
+def test_copies_of_atoms_equal_ase():
+    """``_copy_atoms`` gives what ``Atoms.copy`` gives, and shares nothing with the original."""
+    from ase import Atoms
+    from ase.calculators.singlepoint import SinglePointCalculator
+    from ase.constraints import FixAtoms
+
+    from turbomace._batching import _copy_atoms
+
+    class Mine(Atoms):
+        pass
+
+    plain = argon(1, seed=3)[0]
+    plain.info = {"id": 3, "nested": {"a": [1, 2]}}
+    plain.set_array("site", np.arange(len(plain)))
+    plain.set_celldisp([0.1, 0.0, 0.2])
+    plain.pbc = [True, False, True]
+    plain.calc = SinglePointCalculator(plain, energy=1.0)
+    fixed = plain.copy()
+    fixed.set_constraint(FixAtoms([0]))
+    marked = plain.copy()
+    marked.note = "mine"
+    mine = plain.copy()
+    mine.__class__ = Mine
+    for atoms in (plain, fixed, marked, mine):
+        new, ref = _copy_atoms(atoms), atoms.copy()
+        assert type(new) is type(ref) and vars(new).keys() == vars(ref).keys() and new == ref
+        assert new.info == ref.info and new.calc is None and len(new.constraints) == len(ref.constraints)
+        assert new.arrays.keys() == ref.arrays.keys() and np.array_equal(new.get_celldisp(), ref.get_celldisp())
+        assert all(a.dtype == ref.arrays[k].dtype and np.array_equal(a, ref.arrays[k]) for k, a in new.arrays.items())
+        before = [a.copy() for a in (atoms.positions, atoms.cell.array, atoms.pbc, atoms.get_celldisp())]
+        new.positions += 1.0
+        new.cell[0, 0] += 1.0
+        new.pbc = False
+        new.set_celldisp([3.0, 3.0, 3.0])
+        new.arrays["site"][0] = 9
+        new.info["nested"]["a"].append(3)
+        after = (atoms.positions, atoms.cell.array, atoms.pbc, atoms.get_celldisp())
+        assert all(np.array_equal(x, y) for x, y in zip(before, after))
+        assert atoms.info["nested"] == {"a": [1, 2]} and atoms.arrays["site"][0] == 0
+
+
 def test_auto_refill_does_not_read_the_clock(monkeypatch):
     """``refill="auto"`` decides from modelled costs: the same batches whatever the (here wildly jumping) step
     times are, so repeated runs agree. ``TM_REFILL_RULE=timed`` is the earlier rule that measures them."""
