@@ -67,6 +67,11 @@
   one kernel, as fixed cells already do. Results can change in the last
   digits. Set `TM_RELAX_FUSED=0` to compare.
 
+- The `Melchionna` barostat runs in the CUDA step graphs, and it, its
+  thermostat and `MaskedMTK` take one loop on the CPU or one CUDA kernel each
+  time they act on a step. The matrix exponentials of `Melchionna` no longer
+  make the host wait for the GPU. Results change by rounding.
+
 - `Bussi`, `NoseHooverChain`, `CRescale`, `IsotropicMTK`, `MTK` and
   `LangevinPiston` take one loop on the CPU or one CUDA kernel each time they
   act on a step, and so do the force kicks, the drifts and the list check of a

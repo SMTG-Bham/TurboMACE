@@ -77,20 +77,22 @@ def test_matrix_functions_match_torch_linalg(device, monkeypatch):
     ref = f64(rng.normal(size=(S, 3, 3)) + 6 * np.eye(3))
     ref[::2] *= -1
     eye = torch.eye(3, dtype=torch.float64, device=device)
-    calls = {"expm small": lambda: _mat3.sym_expm(small), "expm": lambda: _mat3.sym_expm(large),
+    calls = {"sym expm small": lambda: _mat3.sym_expm(small), "sym expm": lambda: _mat3.sym_expm(large),
+             "expm small": lambda: _mat3.expm(small), "expm": lambda: _mat3.expm(large),
              "inverse": lambda: _mat3.inverse(ref), "det": lambda: _mat3.det(ref),
              "unrotate small": lambda: _mat3.unrotate(ref @ (eye + small), ref),
              "unrotate": lambda: _mat3.unrotate(ref @ (eye + large / 6), ref)}
     assert _mat3._native(_mat3._DET, ref) is not None and _mat3._native(_mat3._DET, ref.float()) is None
     native = {name: call() for name, call in calls.items()}
     nan = f64(np.where(np.arange(9).reshape(3, 3) == 4, np.nan, np.eye(3)))[None]
-    for out in (_mat3.sym_expm(nan), _mat3.inverse(nan), _mat3.det(nan), _mat3.unrotate(nan, ref[:1])):
+    for out in (_mat3.sym_expm(nan), _mat3.expm(nan), _mat3.inverse(nan), _mat3.det(nan), _mat3.unrotate(nan, ref[:1])):
         assert not out.isfinite().all()
     monkeypatch.setattr(_mat3, "_native", lambda *args: None)
     for name, call in calls.items():
         want = call()
         scale = want.abs().amax(dim=tuple(range(1, want.dim())), keepdim=True) if want.dim() > 1 else want.abs()
         assert ((native[name] - want).abs() <= 1e-13 * scale).all(), name
+    assert not _mat3.expm(large.triu()).tril(-1).any()
     q = native["unrotate"]
     assert ((q @ q.transpose(1, 2) - eye).abs() < 1e-14).all()
     turned = torch.linalg.solve(ref, ref @ (eye + large / 6) @ q)

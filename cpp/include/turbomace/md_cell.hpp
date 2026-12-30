@@ -12,7 +12,7 @@ namespace turbomace::md_cell {
 #define TM_CELL_INLINE inline
 #endif
 
-enum Op : int { kSymExpm = 0, kInverse = 1, kUnrotate = 2, kDet = 3 };
+enum Op : int { kSymExpm = 0, kInverse = 1, kUnrotate = 2, kDet = 3, kExpm = 4, kOps = 5 };
 
 TM_CELL_INLINE void mul(const double* a, const double* b, double* out) {
   for (int i = 0; i < 3; ++i)
@@ -41,23 +41,20 @@ TM_CELL_INLINE void inverse(const double* a, double* out) {
     for (int j = 0; j < 3; ++j) out[3 * i + j] = c[3 * j + i] / d;
 }
 
-// exp of the symmetric part of m: the Taylor series of m / 2^k, whose norm is at most 1/4, squared k times. The first
-// term left out is below 1e-17.
-TM_CELL_INLINE void sym_expm(const double* m, double* out) {
-  double a[9], norm = 0.0;
+// y = exp(a) - I: the Taylor series of a / 2^k, whose norm is at most 1/4, squared k times. The first term left out is
+// below 1e-17. Overwrites a. A triangular a gives a triangular y.
+TM_CELL_INLINE void expm_minus_one(double* a, double* y) {
+  double norm = 0.0;
   for (int i = 0; i < 3; ++i) {
     double row = 0.0;
-    for (int j = 0; j < 3; ++j) {
-      a[3 * i + j] = 0.5 * (m[3 * i + j] + m[3 * j + i]);
-      row += fabs(a[3 * i + j]);
-    }
+    for (int j = 0; j < 3; ++j) row += fabs(a[3 * i + j]);
     norm = norm > row ? norm : row;
   }
   int k = 0;
   for (; norm > 0.25 && k < 64; ++k) norm *= 0.5;
   for (int e = 0; e < 9; ++e) a[e] = ldexp(a[e], -k);
-  // y = exp(a) - I by Horner's rule: small terms are summed first and squaring keeps them
-  double y[9], t[9];
+  // By Horner's rule: small terms are summed first and squaring keeps them
+  double t[9];
   for (int e = 0; e < 9; ++e) y[e] = a[e] / 13;
   for (int n = 12; n > 0; --n) {
     mul(a, y, t);
@@ -67,8 +64,24 @@ TM_CELL_INLINE void sym_expm(const double* m, double* out) {
     mul(y, y, t);
     for (int e = 0; e < 9; ++e) y[e] = 2 * y[e] + t[e];
   }
+}
+
+// exp of the symmetric part of m
+TM_CELL_INLINE void sym_expm(const double* m, double* out) {
+  double a[9], y[9];
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j) a[3 * i + j] = 0.5 * (m[3 * i + j] + m[3 * j + i]);
+  expm_minus_one(a, y);
   for (int i = 0; i < 3; ++i)
     for (int j = 0; j < 3; ++j) out[3 * i + j] = (i == j) + 0.5 * (y[3 * i + j] + y[3 * j + i]);
+}
+
+// exp of any m
+TM_CELL_INLINE void expm(const double* m, double* out) {
+  double a[9], y[9];
+  for (int e = 0; e < 9; ++e) a[e] = m[e];
+  expm_minus_one(a, y);
+  for (int e = 0; e < 9; ++e) out[e] = (e % 4 == 0) + y[e];
 }
 
 // The rotation Q with ref^-1 (cell Q) symmetric: the transpose of the orthogonal polar factor of g = ref^-1 cell, by
@@ -103,6 +116,7 @@ TM_CELL_INLINE void apply(int op, const double* a, const double* b, double* out)
   if (op == kSymExpm) sym_expm(a, out);
   else if (op == kInverse) inverse(a, out);
   else if (op == kUnrotate) unrotate(a, b, out);
+  else if (op == kExpm) expm(a, out);
   else *out = det(a);
 }
 

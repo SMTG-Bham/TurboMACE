@@ -683,7 +683,7 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
       nb::arg("scale").noconvert());
   m.def("_md_cell", [](int op, CvCells a, nb::object b, nb::ndarray<double, nb::numpy, nb::device::cpu, nb::c_contig> out) {
     const size_t S = a.shape(0);
-    if (op < 0 || op > md_cell::kDet || (op == md_cell::kUnrotate) == b.is_none() ||
+    if (op < 0 || op >= md_cell::kOps || (op == md_cell::kUnrotate) == b.is_none() ||
         out.size() != S * (op == md_cell::kDet ? 1 : 9))
       throw std::invalid_argument("incompatible 3x3 matrix function arguments");
     const double* other = nullptr;
@@ -750,6 +750,7 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
       .def_rw("cell", &md_couple::Args::cell)
       .def_rw("volume", &md_couple::Args::volume)
       .def_rw("cell_ref", &md_couple::Args::cell_ref)
+      .def_rw("mask", &md_couple::Args::mask)
       .def_rw("noise", &md_couple::Args::noise)
       .def_rw("kinetic", &md_couple::Args::kinetic)
       .def_rw("factor", &md_couple::Args::factor)

@@ -67,6 +67,7 @@ import numpy as np
 import torch
 from ase import units
 
+from . import _couple, _mat3
 from .component import Barostat, Stage, Thermostat, finite, positive
 
 __all__ = ["Melchionna", "MelchionnaThermostat"]
@@ -110,6 +111,8 @@ class MelchionnaThermostat(Thermostat):
 
     def apply(self, st, stage):
         q, s, quarter = self._mass(st), st.cstate, 0.25 * st.dt
+        if _couple.hoover(st, s["zeta"], s["xi"], q):
+            return
         s["zeta"] += quarter * self._force(st, q)
         st.vel.mul_(torch.exp(-0.5 * st.dt * s["zeta"])[st.system][:, None])
         s["xi"] += 0.5 * st.dt * s["zeta"]
@@ -189,6 +192,12 @@ class Melchionna(Barostat):
     params = ("pressure", "compressibility", "tau", "mask")
     state_tags = {"eta": "sys", "wmass": "sys", "frame": "sys"}
 
+    @property
+    def graph_safe(self):
+        """Its matrix functions are CUDA kernels (:mod:`turbomace.md._mat3`) and its state is in the step graphs'
+        ring."""
+        return _mat3.graph_safe()
+
     def __init__(self, pressure: float = 0.0, compressibility: float = 0.01, tau: float = 75.0, mask=None,
                  molecular: bool = False):
         if molecular:  # the other barostats take molecular=True; this one scales every atom
@@ -239,17 +248,19 @@ class Melchionna(Barostat):
 
     def apply(self, st, stage):
         s, dt = st.cstate, st.dt
+        if _couple.melchionna(st, stage is Stage.MID, self.pressure * units.GPa, s["eta"], s["wmass"], s["frame"],
+                              self._allowed(st)):
+            return
         if stage is Stage.MID:
             # (S,3,3), row convention: x <- x e. About the origin, not the centre of mass (module docstring): the
             # same dynamics up to a uniform translation, and fractional coordinates stay fixed for the skin rule.
-            e = torch.linalg.matrix_exp(self._lab(st) * dt)
-            st.pos.copy_(torch.einsum("ni,nij->nj", st.pos, e[st.system]))
+            e = _mat3.expm(self._lab(st) * dt)
+            st.pos.copy_(self._move(st, e))
             cell = st.cell @ e
-            st.set_cell(cell, st.volume * torch.linalg.det(e))
+            st.set_cell(cell, st.volume * _mat3.det(e))
             return
         s["eta"] += (0.25 * dt) * self._force(st)
-        scale = torch.linalg.matrix_exp(-0.5 * dt * self._lab(st))
-        st.vel.copy_(torch.einsum("ni,nij->nj", st.vel, scale[st.system]))
+        self._scale_velocity(st, _mat3.expm(-0.5 * dt * self._lab(st)))
         s["eta"] += (0.25 * dt) * self._force(st)
 
     def energy(self, st):

@@ -550,7 +550,8 @@ def test_cuda_split_langevin_is_bit_identical(synthetic, monkeypatch, reps):
 @pytest.mark.cuda
 @requires_cuda
 @pytest.mark.parametrize("name", ["crescale", "crescale_hash", "berendsen", "piston", "nhc", "nhc_crescale", "mc",
-                                  "crescale_aniso", "berendsen_aniso", "piston_aniso", "mtk_iso", "mtk", "mtk_masked"])
+                                  "crescale_aniso", "berendsen_aniso", "piston_aniso", "mtk_iso", "mtk", "mtk_masked",
+                                  "melchionna"])
 def test_cuda_step_graph_npt_and_state_bit_identical(synthetic, monkeypatch, name):
     """Step graphs with the cell, volume and components' state as static buffers (snapshotted in the chunk's
     ring) give the eager trajectory bit for bit: NpT with CRescale (fused pre half, the batch generator's noise, and
@@ -560,8 +561,8 @@ def test_cuda_step_graph_npt_and_state_bit_identical(synthetic, monkeypatch, nam
     TM_MD_GRAPH_NPT=0 / TM_MD_GRAPH_STATE=0 / TM_MD_MC_CHUNKS=0 keep the eager steps (the reference)."""
     from support.helpers import sample_structures
     from turbomace import load
-    from turbomace.md import (MTK, BerendsenBarostat, IsotropicMTK, LangevinPiston, MaskedMTK, MonteCarloBarostat,
-                              NoseHooverChain)
+    from turbomace.md import (MTK, BerendsenBarostat, IsotropicMTK, LangevinPiston, MaskedMTK, Melchionna,
+                              MelchionnaThermostat, MonteCarloBarostat, NoseHooverChain)
 
     structures = [a for a in sample_structures() if a.pbc.all()]
     if name == "mtk_masked":  # its axis is orthogonal to the others
@@ -586,6 +587,7 @@ def test_cuda_step_graph_npt_and_state_bit_identical(synthetic, monkeypatch, nam
            "mtk_iso": NPT(NoseHooverChain(tau=30), IsotropicMTK(pressure=0.1, tau=100)),
            "mtk": NPT(NoseHooverChain(tau=30), MTK(pressure=0.1, tau=100)),
            "mtk_masked": NPT(Langevin(0.05), MaskedMTK(pressure=0.1, tau=100)),
+           "melchionna": NPT(MelchionnaThermostat(30.0), Melchionna(pressure=0.1, compressibility=0.1, tau=100)),
            "mc": NPT(Langevin(0.05), MonteCarloBarostat(pressure=0.1, interval=7))}[name]
     kw = dict(ensemble=ens, timestep=1.0, steps=60, temperature=600, skin=0.3, log_interval=6,
               trajectory_interval=10, seed=4, noise="hash" if name.endswith("hash") else "torch", return_stats=True)
