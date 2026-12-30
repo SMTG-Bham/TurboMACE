@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import torch
 
+from .. import _core
 from .._segsum import Segments
 from . import integrators as integ
 from .component import Stage
@@ -221,6 +222,9 @@ class MDStepper:
         if c is None:
             if st.pos_lo is not None:
                 compensated_drift(st, h)
+                return
+            if integ.on_host(st.pos):
+                _core._md_drift(st.pos.numpy(), st.vel.numpy(), h)
                 return
             st.pos.add_(st.vel * h)
             return

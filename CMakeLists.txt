@@ -66,6 +66,8 @@ file(GLOB TM_CPU_SOURCES CONFIGURE_DEPENDS cpp/src/common/*.cpp cpp/src/cpu/*.cp
 # The Nose-Hoover chains and the barostats' matrix functions round alike in every ISA variant.
 set_source_files_properties(cpp/src/cpu/md_chain.cpp cpp/src/cpu/md_cell.cpp PROPERTIES COMPILE_OPTIONS
                             -ffp-contract=off)
+# The MD step's arithmetic gives the same bits in every ISA variant, and those of the PyTorch operations it replaces.
+set_source_files_properties(cpp/src/cpu/md_host.cpp PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
 # TURBOMACE_CUDA_MODULE (the PyPI wheels): the CUDA engine goes into _core_cuda, the same baseline module plus CUDA,
 # and _core stays CPU-only, so the package imports on machines without the NVIDIA driver or libraries.
 # turbomace/_core_loader.py loads _core_cuda as turbomace._core when it can. TM_CUDA_CORE names the module that

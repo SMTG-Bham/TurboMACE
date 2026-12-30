@@ -12,6 +12,7 @@
 #include "turbomace/cv_geometry.hpp"
 #include "turbomace/md_cell.hpp"
 #include "turbomace/md_chain.hpp"
+#include "turbomace/md_host.hpp"
 #ifdef TURBOMACE_CUDA
 #include "turbomace/cuda_engine.hpp"
 #include "turbomace/cuda_preload.hpp"
@@ -236,6 +237,51 @@ void bind_cuda_engine(nb::module_& m, const char* name) {
 }
 #endif
 
+// The CPU MD step's arithmetic (md_host.hpp) on NumPy views of the state: float64 and contiguous, never converted, so
+// that in-place writes reach the state.
+static void bind_md_host(nb::module_& m) {
+  using Rows = nb::ndarray<double, nb::shape<-1, 3>, nb::c_contig, nb::device::cpu>;
+  using CRows = nb::ndarray<const double, nb::shape<-1, 3>, nb::c_contig, nb::device::cpu>;
+  using CVec = nb::ndarray<const double, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+  using CIndex = nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+  using CAny = nb::ndarray<const double, nb::c_contig, nb::device::cpu>;
+  auto same = [](size_t a, size_t b) {
+    if (a != b) throw nb::value_error("arrays of different lengths");
+  };
+  m.def("_md_kick", [=](Rows v, CRows f, CVec inv_mass, double h) {
+    same(f.shape(0), v.shape(0));
+    same(inv_mass.shape(0), v.shape(0));
+    md_host::kick(int64_t(v.shape(0)), v.data(), f.data(), inv_mass.data(), h);
+  }, nb::arg("vel").noconvert(), nb::arg("forces").noconvert(), nb::arg("inv_mass").noconvert(), nb::arg("h"));
+  m.def("_md_drift", [=](Rows x, CRows v, double h) {
+    same(v.shape(0), x.shape(0));
+    md_host::drift(int64_t(x.shape(0)), x.data(), v.data(), h);
+  }, nb::arg("pos").noconvert(), nb::arg("vel").noconvert(), nb::arg("h"));
+  m.def("_md_ou", [=](Rows v, double c1, CAny sigma, CRows xi) {
+    same(sigma.size(), v.shape(0));
+    same(xi.shape(0), v.shape(0));
+    md_host::ou(int64_t(v.shape(0)), v.data(), c1, sigma.data(), xi.data());
+  }, nb::arg("vel").noconvert(), nb::arg("c1"), nb::arg("sigma").noconvert(), nb::arg("xi").noconvert());
+  m.def("_md_remove_com", [=](Rows v, CVec mass, CIndex system, CVec total_mass, CVec mask) {
+    const size_t S = total_mass.shape(0);
+    same(mass.shape(0), v.shape(0));
+    same(system.shape(0), v.shape(0));
+    if (mask.is_valid()) same(mask.shape(0), S);
+    for (size_t i = 0; i < system.shape(0); ++i)
+      if (system.data()[i] < 0 || size_t(system.data()[i]) >= S) throw nb::index_error("system index out of range");
+    std::vector<double> p(3 * S);
+    md_host::remove_com(int64_t(v.shape(0)), v.data(), mass.data(), system.data(), int64_t(S), total_mass.data(),
+                        mask.is_valid() ? mask.data() : nullptr, p.data());
+  }, nb::arg("vel").noconvert(), nb::arg("mass").noconvert(), nb::arg("system").noconvert(),
+        nb::arg("total_mass").noconvert(), nb::arg("mask").noconvert().none());
+  m.def("_md_max_norm", [=](CRows a, CRows b) {
+    if (b.is_valid()) same(b.shape(0), a.shape(0));
+    return md_host::max_norm(int64_t(a.shape(0)), a.data(), b.is_valid() ? b.data() : nullptr);
+  }, nb::arg("a").noconvert(), nb::arg("b").noconvert().none() = nb::none());
+  m.def("_md_all_finite", [](CAny a) { return md_host::all_finite(int64_t(a.size()), a.data()); },
+        nb::arg("a").noconvert());
+}
+
 // Each ISA variant is its own extension module (see CMakeLists.txt): the module name is a macro.
 #ifndef TM_MODULE_NAME
 #define TM_MODULE_NAME _core
@@ -243,6 +289,7 @@ void bind_cuda_engine(nb::module_& m, const char* name) {
 #define TM_NB_MODULE(name, var) NB_MODULE(name, var)
 TM_NB_MODULE(TM_MODULE_NAME, m) {
   m.doc() = "TurboMACE engine (CPU backend)";
+  bind_md_host(m);
   m.def("_lower_program", [](const std::string& json, nb::dict sources, bool fuse, bool fold) {
     const auto np = nb::module_::import_("numpy");
     const auto contiguous = np.attr("ascontiguousarray");

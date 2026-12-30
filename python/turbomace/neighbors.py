@@ -1202,6 +1202,23 @@ def skin_bound(pos, cell, ref, list_cutoff: float, fixed_cell: bool = False):
     return bound
 
 
+def skin_bound_host(pos, cell, ref, list_cutoff: float, fixed_cell: bool = False) -> float:
+    """:func:`skin_bound` as a Python float (the same value), for a caller that decides on the host. On the CPU the
+    cases of most MD steps (a fixed cell after its first check, or no periodic direction) skip PyTorch, whose fixed
+    cost per operation counts for small structures."""
+    import torch
+
+    if pos.device.type == "cpu" and pos.dtype == torch.float64 and pos.is_contiguous():
+        from . import _core
+
+        fixed = ref.get("fixed") if ref["mode"] == "strain" and fixed_cell else None
+        if fixed is not None and fixed[2] == list_cutoff:
+            return 2.0 * _core._md_max_norm(pos.numpy(), fixed[0].numpy()) + float(fixed[1])
+        if ref["mode"] == "free":
+            return 2.0 * _core._md_max_norm(pos.numpy(), ref["pos"].numpy())
+    return float(skin_bound(pos, cell, ref, list_cutoff, fixed_cell=fixed_cell))
+
+
 def image_shifts(shifts_idx, cell, esys, chunk: int = 1 << 22):
     """Cartesian image shifts ``shifts_idx[e] @ cell[esys[e]]`` of every edge, float64 ``(E, 3)``.
 
