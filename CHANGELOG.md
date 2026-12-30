@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- CUDA `Relaxation` of long lists of small structures builds the result
+  objects while the GPU computes, and refills its batches by the step times
+  of current GPUs, so it refills more rarely. Structures can share their
+  batches with others than before, which can change results in the last
+  digits.
+
 - CUDA `Relaxation` takes each step in one kernel also with `FixSymmetry`,
   `FixCartesian`, `FixedPlane`, `FixedLine`, `FixCom`, `Hookean` or
   `ExternalForce`, for structures of at most 8,192 atoms. `FixInternals`,

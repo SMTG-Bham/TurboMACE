@@ -134,10 +134,11 @@ def _element_groups(tm, dev, items):
     """
     if not items:
         return []
+    species = np.asarray(tm.species_of(np.concatenate([it.numbers for it in items])), dtype=np.int64)
+    system, species = np.divmod(np.unique(128 * np.repeat(np.arange(len(items)), [it.n for it in items]) + species), 128)
     sets: dict = {}
-    for it in items:
-        key = tuple(sorted({int(v) for v in tm.species_of(np.unique(it.numbers))}))
-        sets.setdefault(key, []).append(it)
+    for it, key in zip(items, np.split(species, np.flatnonzero(np.diff(system)) + 1)):
+        sets.setdefault(tuple(key.tolist()), []).append(it)
     union = sorted({e for k in sets for e in k})
     if len(sets) == 1 or _tables_fit(tm, dev, union):
         return [(union, items)]

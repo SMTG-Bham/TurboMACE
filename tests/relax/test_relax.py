@@ -736,6 +736,44 @@ def test_fast_refill_equals_the_previous_path(monkeypatch):
     _results_equal(old, new)
 
 
+def test_results_are_built_beside_the_steps(monkeypatch):
+    """On CUDA the results of finished structures are built while the device computes: only those whose copies have
+    arrived, and none once the queued step is done. The end of the run builds the rest."""
+    from types import SimpleNamespace
+
+    from turbomace.relax.driver import _Finished
+
+    class Event:
+        def __init__(self, answers=()):
+            self.answers, self.waited = list(answers), False
+
+        def query(self):
+            return self.answers.pop(0) if self.answers else True
+
+        def synchronize(self):
+            self.waited = True
+
+    structures = argon(3, seed=4)
+    counts = [len(s) for s in structures]
+    rows = {"pos": torch.zeros(sum(counts), 3), "cell": torch.eye(3).repeat(3, 1, 1), "e": torch.arange(3.0),
+            "conv": torch.tensor([True, True, False]), "fail": torch.tensor([False, False, True]),
+            "steps": torch.tensor([4, 5, 6]), "f": torch.ones(sum(counts), 3), "st": torch.zeros(3, 3, 3)}
+    results = [None] * 3
+    copied, step = Event([False, True, True]), Event([False, True])
+    events = [copied, Event(), step]
+    finished = _Finished(structures, results, True, SimpleNamespace(type="cuda"))
+    monkeypatch.setattr(finished, "_event", lambda: events.pop(0))
+    finished.add([0, 1, 2], counts, rows)
+    finished.beside()  # the copies are not there yet
+    assert results == [None] * 3
+    finished.beside()  # time for one
+    assert results[0].energy == 0.0 and results[0].steps == 4 and results[1:] == [None] * 2
+    finished.finish()
+    assert copied.waited and [r.converged for r in results] == [True, True, False] and results[2].failed
+    assert [len(r.atoms) for r in results] == counts and np.isnan(results[2].energy)
+    assert np.array_equal(results[1].atoms.get_forces(), np.ones((counts[1], 3)))
+
+
 def test_auto_refill_does_not_read_the_clock(monkeypatch):
     """``refill="auto"`` decides from modelled costs: the same batches whatever the (here wildly jumping) step
     times are, so repeated runs agree. ``TM_REFILL_RULE=timed`` is the earlier rule that measures them."""
