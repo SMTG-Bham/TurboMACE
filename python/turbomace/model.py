@@ -29,7 +29,7 @@ from ._env import env_get, env_is, env_set, env_str
 from ._graph_version import next_graph_version
 from ._memory import _is_oom
 from ._threads import omp_threads
-from ._stress import stress_volume
+from ._stress import stress_volume, stress_volumes
 from ._hip_backend import serialized as _hip_serialized
 from .lowering import _f64, _lin_fold_enabled, lower
 from .program import Program
@@ -61,6 +61,8 @@ def _cuda_gpu_list(atoms_list) -> bool:
     n_atoms = sum(len(a) for a in atoms_list)
     if n_atoms < _CUDA_NL_MIN_ATOMS:
         return False
+    if n_atoms >= _CUDA_NL_OPEN_FACTOR * _CUDA_NL_MIN_ATOMS:  # whatever is periodic
+        return True
     n_open = sum(len(a) for a in atoms_list if not np.all(a.pbc))
     return n_atoms - n_open + n_open / _CUDA_NL_OPEN_FACTOR >= _CUDA_NL_MIN_ATOMS
 # a polar model's total multipoles per atom are [q, p_y, p_z, p_x] (l = 1 in the order of the harmonics of (y, z, x),
@@ -3107,13 +3109,10 @@ class TurboMACE:
         if forces:
             out["forces"] = res["forces"]
         if stress:
-            st = np.zeros((len(cells), 3, 3))
-            for s, (cell, pbc) in enumerate(zip(cells, pbcs)):
-                # any cell with a positive volume
-                vol = stress_volume(cell, pbc, self.is_polar) if volumes is None else volumes[s]
-                if vol:
-                    st[s] = res["dE_dstrain"][s] / vol
-            out["stress"] = st
+            # any cell with a positive volume
+            vol = stress_volumes(cells, pbcs, self.is_polar) if volumes is None else np.asarray(volumes)
+            virial, vol = np.asarray(res["dE_dstrain"]), vol.reshape(-1, 1, 1)
+            out["stress"] = np.divide(virial, vol.astype(virial.dtype), out=np.zeros((len(cells), 3, 3)), where=vol != 0)
         for k in ("charges", "dipoles", "dipole", "spins", "spin_charge_density", "atom_virial",  # polar;
                   "latent_charges", "les_energy", "les_node_energy"):  # MACELES
             if k in res:

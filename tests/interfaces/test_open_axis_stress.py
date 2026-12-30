@@ -5,6 +5,7 @@ import pytest
 from ase.build import fcc111, molecule
 
 from turbomace import load
+from turbomace._stress import stress_volume, stress_volumes
 from turbomace._testing import make_model
 from turbomace.ase import TurboMACECalculator
 from turbomace.export.mace_export import export_model
@@ -65,6 +66,26 @@ def test_singular_cell_has_zero_stress(tm):
     atoms = _box()
     atoms.cell = np.zeros((3, 3))
     assert not tm.compute(atoms)["stress"].any()
+
+
+def test_stresses_of_a_batch_are_those_of_its_structures(tm):
+    """A batch takes the volumes of all structures at once: the same numbers, zero where the cell has no volume."""
+    flat = _box()
+    flat.cell = np.zeros((3, 3))
+    crystal = _slab()
+    crystal.pbc = True
+    atoms = [_slab(), flat, _box(), crystal]
+    batch = tm.compute(atoms)["stress"]
+    assert not batch[1].any()
+    for a, s in zip(atoms, batch):
+        np.testing.assert_allclose(s, tm.compute(a)["stress"], rtol=0, atol=1e-12)
+    rng = np.random.default_rng(0)
+    cells = rng.normal(size=(200, 3, 3)) * 10.0 ** rng.integers(-5, 3, size=(200, 1, 1))
+    cells[3], cells[7, 0, 0] = 0.0, np.nan
+    pbcs = rng.random((200, 3)) < 0.7
+    for polar in (False, True):
+        one = [stress_volume(c, p, polar) for c, p in zip(cells, pbcs)]
+        np.testing.assert_array_equal(stress_volumes(cells, pbcs, polar), one)
 
 
 def test_ase_calculator_returns_the_open_axis_stress(tm):
