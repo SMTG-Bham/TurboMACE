@@ -141,6 +141,12 @@ class BatchConstraints:
                 dtype=torch.float64, device=self.device)
         return self._cfg_dof
 
+    def only_fixed(self):
+        """The atoms that :class:`FixAtoms` holds, or ``None`` if the batch has any other constraint."""
+        if all(type(c) is FixAtoms for cons in self._bound for c, _ in cons):
+            return self.packed[0].idx
+        return None
+
     def shake_virial(self, batch, x_old, x_free, h, dt):
         """Virial of the bond-type constraints' position corrections in a drift of ``h`` within a step ``dt``:
         the SHAKE correction ``dx`` of a velocity-Verlet drift is the displacement of a constraint force

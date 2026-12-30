@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- CUDA `Relaxation` with `LBFGS` also takes each step in one kernel when
+  atoms are fixed with `FixAtoms`, as in slabs.
+
 - CUDA `Relaxation` with `LBFGS` and a variable cell (`ExpCell`, the default,
   or `FrechetCell`) and at most 8,192 atoms per structure takes each step in
   one kernel, as fixed cells already do. Results can change in the last

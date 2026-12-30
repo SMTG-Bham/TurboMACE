@@ -254,6 +254,31 @@ def test_fused_cell_relaxations_match_torch(program, monkeypatch, precision):
             assert np.array_equal(y.atoms.get_stress(), z.atoms.get_stress())
 
 
+@pytest.mark.parametrize("precision", ["fp32", "fp64"])
+def test_fused_relaxations_with_fixed_atoms(program, monkeypatch, precision):
+    """Some structures of the batch have fixed atoms: with a variable cell these keep their fractional coordinates."""
+    from ase.constraints import FixAtoms
+
+    from turbomace import load
+    from turbomace.relax import ExpCell, NoCell
+
+    tm = load(program, device="cuda", precision=precision)
+    atoms = [a for a in _structures() if a.pbc.all()]
+    for a, fixed in zip(atoms, ([0], range(3, 11), [])):
+        a.set_constraint(FixAtoms(fixed))
+    tol = 1e-6 if precision == "fp64" else 2e-3
+    for cell, kw in ((NoCell(), {}), (NoCell(), {"max_systems": 2, "refill": "eager"}), (ExpCell(), {})):
+        want, got = (_run(tm, atoms, monkeypatch, on, cell=cell, **kw) for on in "01")
+        for a, x, y in zip(atoms, want, got):
+            assert (x.converged, x.failed) == (y.converged, y.failed)
+            assert abs(x.steps - y.steps) <= (0 if precision == "fp64" else 3) and y.steps > 0
+            assert y.energy == pytest.approx(x.energy, abs=tol * len(a))
+            i = a.constraints[0].index if a.constraints else []
+            assert not y.atoms.get_forces(apply_constraint=False)[i].any()
+            assert np.allclose(y.atoms.positions[i], a.positions[i] @ np.linalg.solve(a.cell.array, y.atoms.cell.array),
+                               rtol=0, atol=1e-12)
+
+
 def test_fused_relaxations_with_dispersion(program, monkeypatch):
     """The engine adds D3 to the results in the fused step's buffers."""
     from turbomace import Dispersion, load
@@ -268,8 +293,8 @@ def test_fused_relaxations_with_dispersion(program, monkeypatch):
 
 
 def test_fused_step_leaves_other_relaxations_alone(program, monkeypatch):
-    """Another cell filter, constraints, another optimiser and systems over the limit keep the torch kernels."""
-    from ase.constraints import FixAtoms
+    """Another cell filter, other constraints than fixed atoms, another optimiser and systems over the limit keep the torch kernels."""
+    from ase.constraints import FixAtoms, FixedPlane
 
     from turbomace import load
     from turbomace.relax import FIRE, LBFGS, NoCell, Relaxation, UnitCell, _fused
@@ -281,7 +306,7 @@ def test_fused_step_leaves_other_relaxations_alone(program, monkeypatch):
     tm = load(program, device="cuda", precision="fp64")
     a = [s for s in _structures() if s.pbc.all()][1]
     fixed = a.copy()
-    fixed.set_constraint(FixAtoms([0]))
+    fixed.set_constraint([FixAtoms([0]), FixedPlane([1], (0, 0, 1))])
     Relaxation(tm, optimizer=LBFGS(), cell=UnitCell()).run(a, steps=3)
     Relaxation(tm, optimizer=FIRE(), cell=NoCell()).run(a, steps=3)
     Relaxation(tm, optimizer=LBFGS(), cell=NoCell()).run(fixed, steps=3)
