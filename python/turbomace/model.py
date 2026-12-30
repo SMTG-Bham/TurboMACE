@@ -1499,13 +1499,23 @@ class TurboMACE:
             run = None
             static = out is not None and os.environ.get("TM_STATIC_IO", "").strip() != "0"
             if self.dispersion is not None:
+                def engine():
+                    self.engine.set_static_io(static)  # the batch evaluator adds to its outputs in place
+                    self.engine.compute_ptr(*args)
+                    self.engine.set_static_io(False)
+
                 def run():
-                    contexts, host_cells, host_pbc = self._dispersion_state.prepare(
-                        species, system, S, int(version), hcells, pbc, atomic_numbers, total_charges, start_cells)
-                    batch = self._dispersion_state.batch
+                    state = self._dispersion_state
+                    copied = state.read_ahead(int(version), N, S, hcells, pbc)
+                    if copied is not None:  # cells that move: the engine computes while the host waits for them
+                        engine()
+                    contexts, host_cells, host_pbc = state.prepare(
+                        species, system, S, int(version), hcells if copied is None else copied(), pbc, atomic_numbers,
+                        total_charges, start_cells)
+                    batch = state.batch
                     if batch is not None:  # the engine, then all systems in one set of kernels on the same stream
-                        self.engine.set_static_io(static)  # they add to the engine's outputs in place
-                        self.engine.compute_ptr(*args)
+                        if copied is None:
+                            engine()
                         batch.compute_ptr(ptr(positions), ptr(energy), ptr(F), ptr(W), ptr(NE), stream)
                     elif self.dispersion.model == "fourier_d3":  # the engine, then each system on the same stream
                         self.engine.compute_ptr(*args)
