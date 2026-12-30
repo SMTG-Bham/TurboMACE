@@ -309,5 +309,8 @@ cell. The loader allows `e = 2⁻¹⁵⁰`, whose square is below 1e-90, and che
 For fp64 on the CPU the loader also sets all other weights of at most `e` to zero.
 `flushed_within` proves that a component changes by at most `e` times what weights of
 one could give, whatever the size of the other weights.
-The proof uses exact arithmetic. That results keep all their bits is
-[tested](../tests/backends/cpu/test_cpu_zero_projection.py).
+These bounds are in exact arithmetic and depend on the size of the other factors.
+The [CPU tests](../tests/backends/cpu/test_cpu_zero_projection.py) check bitwise
+agreement on examples, including models that must fall back to the full calculation.
+The fp64 loader's scale check cannot bound every intermediate value or exclude
+cancellation. Use `TM_ZERO_PROJECTION=0` for an unmodified reference.
