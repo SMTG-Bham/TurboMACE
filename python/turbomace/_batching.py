@@ -36,8 +36,10 @@ def _copy_atoms(atoms):
     from ase import Atoms
     from ase.cell import Cell
 
+    if type(atoms) is not Atoms:
+        return atoms.copy()
     old = vars(atoms)
-    if type(atoms) is not Atoms or old.keys() != _ATOMS_FIELDS or old["_constraints"]:
+    if old.keys() != _ATOMS_FIELDS or old["_constraints"]:
         return atoms.copy()
     new = Atoms.__new__(Atoms)
     vars(new).update(_cellobj=Cell(old["_cellobj"].array.copy()), _pbc=old["_pbc"].copy(),

@@ -387,14 +387,26 @@ class _Finished:
         if not self.waiting:
             return
         queued = self._event()
-        while queued is not None and self.waiting and self.waiting[0][0].query() and not queued.query():
-            self._build()
+        if queued is not None:
+            self._drain(queued)
 
     def finish(self):
         """Build the results that are left."""
+        self._drain(None)
+
+    def _drain(self, queued):
+        """Check each group's copy once, but check for the end of the step before every result."""
+        ready = None
         while self.waiting:
-            if self.waiting[0][0] is not None:
-                self.waiting[0][0].synchronize()
+            copied = self.waiting[0][0]
+            if copied is not ready:
+                if queued is None:
+                    copied.synchronize()
+                elif not copied.query():
+                    return
+                ready = copied
+            if queued is not None and queued.query():
+                return
             self._build()
 
 

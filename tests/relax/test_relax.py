@@ -844,13 +844,14 @@ def test_results_are_built_beside_the_steps(monkeypatch):
 
     class Event:
         def __init__(self, answers=()):
-            self.answers, self.waited = list(answers), False
+            self.answers, self.queries, self.waits = list(answers), 0, 0
 
         def query(self):
+            self.queries += 1
             return self.answers.pop(0) if self.answers else True
 
         def synchronize(self):
-            self.waited = True
+            self.waits += 1
 
     structures = argon(3, seed=4)
     counts = [len(s) for s in structures]
@@ -868,9 +869,36 @@ def test_results_are_built_beside_the_steps(monkeypatch):
     finished.beside()  # time for one
     assert results[0].energy == 0.0 and results[0].steps == 4 and results[1:] == [None] * 2
     finished.finish()
-    assert copied.waited and [r.converged for r in results] == [True, True, False] and results[2].failed
+    assert copied.queries == 2 and copied.waits == 1 and step.queries == 2
+    assert [r.converged for r in results] == [True, True, False] and results[2].failed
     assert [len(r.atoms) for r in results] == counts and np.isnan(results[2].energy)
     assert np.array_equal(results[1].atoms.get_forces(), np.ones((counts[1], 3)))
+
+    # A ready group does not make the next group's copies ready.
+    results[:] = [None] * 3
+    first, second, step = Event(), Event([False]), Event([False, False, False])
+    events.extend([first, second, step])
+    split = {k: sum(counts[:2]) if k in ("pos", "f") else 2 for k in rows}
+    finished.add([0, 1], counts[:2], {k: v[:split[k]] for k, v in rows.items()})
+    finished.add([2], counts[2:], {k: v[split[k]:] for k, v in rows.items()})
+    finished.beside()
+    assert first.queries == 1 and second.queries == 1 and step.queries == 2
+    assert results[0] and results[1] and results[2] is None
+    finished.finish()
+    assert second.waits == 1 and results[2].failed
+
+
+def test_copy_delegates_to_objects_without_a_dict():
+    from turbomace._batching import _copy_atoms
+
+    class Wrapper:
+        __slots__ = ()
+
+        def copy(self):
+            return plain.copy()
+
+    plain = argon(1, seed=3)[0]
+    assert _copy_atoms(Wrapper()) == plain
 
 
 def test_copies_of_atoms_equal_ase():
