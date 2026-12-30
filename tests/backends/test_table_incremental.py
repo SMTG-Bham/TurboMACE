@@ -1,6 +1,7 @@
 """Spline tables of a growing element set: the build that reuses the tables of earlier calls (TM_TABLE_INCR)
 against the full rebuild (TM_TABLE_INCR=0), on the CPU and on CUDA. The tables themselves (TM_TABLE_HASH: a hash of
 the table bytes, the pair index and the grids, with the stored-table error) and every result must be bit-identical.
+The CPU builds its B-spline tables by default and cubic tables with TM_BSPLINE=0.
 
 On CUDA this is the host build (TM_TABLE_DEVICE=0), which reuses the rows of the pairs it has, as on the CPU. The GPU
 build has a separate comparison against a fresh device build below.
@@ -40,9 +41,6 @@ print("RESULT" + json.dumps(out))
 
 STAGES = [(1, 6), (1, 6, 8), (1, 6, 7, 8), (1, 6, 7, 8, 9)]
 
-DEVICES = ["cpu", pytest.param("cuda", marks=[pytest.mark.cuda, requires_cuda])]
-
-
 def run(device, variant, precision, env, stages=STAGES, budgets=None):
     code = CHILD % {"tests": str(ROOT / "tests"), "device": device, "variant": variant, "precision": precision,
                     "stages": stages, "budgets": budgets or [None] * len(stages)}
@@ -79,15 +77,17 @@ def run(device, variant, precision, env, stages=STAGES, budgets=None):
 
 
 @pytest.mark.parametrize("variant,precision", [("agnesi_zbl", "fp64"), ("nonlinear", "fp64"), ("agnesi_zbl", "fp32")])
-@pytest.mark.parametrize("device", DEVICES)
-def test_incremental_tables_bit_identical(device, variant, precision):
-    ref, ref_hashes, ref_reused = run(device, variant, precision, {"TM_TABLE_INCR": "0"})
-    new, new_hashes, new_reused = run(device, variant, precision, {})
+@pytest.mark.parametrize("device,tables", [("cpu", "bspline"), ("cpu", "cubic"),
+                                           pytest.param("cuda", "cubic", marks=[pytest.mark.cuda, requires_cuda])])
+def test_incremental_tables_bit_identical(device, tables, variant, precision):
+    env = {"TM_BSPLINE": "1" if tables == "bspline" else "0"}
+    ref, ref_hashes, ref_reused = run(device, variant, precision, dict(env, TM_TABLE_INCR="0"))
+    new, new_hashes, new_reused = run(device, variant, precision, env)
     assert len(new_hashes) == len(STAGES) and new_hashes == ref_hashes
     assert new == ref
     assert not any(ref_reused)
     assert any(new_reused)  # the reuse path ran (without it the comparison would be a rebuild against a rebuild)
-    print(device, variant, precision, "reused per build:", new_reused)
+    print(device, tables, variant, precision, "reused per build:", new_reused)
 
 
 @pytest.mark.parametrize("variant", ["agnesi_zbl", "nonlinear"])
@@ -95,8 +95,8 @@ def test_packed_fill_bit_identical(variant):
     """The fp64 build writes the packed rows during its fill and a larger element set copies the packed rows it
     keeps; TM_TABLE_PACK_FILL=0 fills the double table, packs it after and unpacks it before the next build. The
     hash covers the rows as the double table holds them, so both must give the same hashes and results."""
-    ref, ref_hashes, ref_reused = run("cpu", variant, "fp64", {"TM_TABLE_PACK_FILL": "0"})
-    new, new_hashes, new_reused = run("cpu", variant, "fp64", {})
+    ref, ref_hashes, ref_reused = run("cpu", variant, "fp64", {"TM_BSPLINE": "0", "TM_TABLE_PACK_FILL": "0"})
+    new, new_hashes, new_reused = run("cpu", variant, "fp64", {"TM_BSPLINE": "0"})
     assert len(new_hashes) == len(STAGES) and new_hashes == ref_hashes
     assert new == ref
     assert new_reused == ref_reused and any(new_reused)
@@ -134,14 +134,15 @@ def test_cuda_host_table_retry(order):
 @pytest.mark.cuda
 @requires_cuda
 @pytest.mark.parametrize("precision", ["fp32", "fp64"])
-def test_cuda_device_reuse(precision):
+@pytest.mark.parametrize("bspline", ["0", "1"])
+def test_cuda_device_reuse(bspline, precision):
     """Device reuse follows the full grid search and must retain the measured error."""
     import numpy as np
 
     def prepared(incr, stages=STAGES, budgets=None):
         return run("cuda", "nonlinear", precision,
                    {"TM_TABLE_DEVICE": "1", "TM_TABLE_INCR": incr, "TM_TABLE_CACHE": "0",
-                    "TM_CONV_ATOMIC": "0", "TM_DETERMINISTIC": "1"}, stages, budgets)
+                    "TM_BSPLINE": bspline, "TM_CONV_ATOMIC": "0", "TM_DETERMINISTIC": "1"}, stages, budgets)
 
     ref, old_hashes, old_counts = prepared("0")
     out, hashes, counts = prepared("1")

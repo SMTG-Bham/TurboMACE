@@ -302,11 +302,45 @@ on a miss. Native lookup rejects a missing segment. When a smaller table fits
 `spline_mem_budget` and a full table would exceed it, the two settings can use
 different radial methods and produce different round-off and interpolation errors.
 
+## B-spline tables
+
+The CPU stores a radial function as quintic B-splines: one coefficient per
+interval and column in fp64, and that coefficient with its difference to the
+next one in fp32. An evaluation reads six neighbouring intervals. Cubic tables
+store four coefficients per interval and need several times more intervals for
+the same tolerance.
+
+Within a stretch of equally spaced intervals the table has four continuous
+derivatives. Between stretches the value and the slope are continuous. The
+sampled error of value and slope is held to `spline_tol` relative to each
+column's maximum, as for cubic tables. When it fits `spline_mem_budget`, the
+grid is built to a tenth of `spline_tol` in fp64, for about 1.5 times the memory,
+and to half of it in fp32, where the rounding of the stored numbers comes on top.
+
+The table lists RMS errors against `radial="exact"` on the CPU over eight
+crystals, from 0.94 to 1.08 times the lattice constant (61 volumes each, 21 for
+MACE-MPA-0), at the default tolerance.
+
+| Model | Tables | Size (MB) | Energy (eV/atom) | Pressure (eV/Å³) |
+| --- | --- | ---: | ---: | ---: |
+| MACE-MP-0 small, fp64 | cubic | 76.7 | 2.2 × 10⁻⁹ | 4.3 × 10⁻⁸ |
+| | B-spline | 5.9 | 2.8 × 10⁻¹⁰ | 1.8 × 10⁻⁹ |
+| MACE-MP-0 medium, fp64 | cubic | 306 | 2.7 × 10⁻¹⁰ | 8.6 × 10⁻⁹ |
+| | B-spline | 21.0 | 1.4 × 10⁻¹⁰ | 1.4 × 10⁻⁹ |
+| MACE-MPA-0 medium, fp64 | cubic | 2,962 | 4.2 × 10⁻¹⁰ | 1.3 × 10⁻⁸ |
+| | B-spline | 360 | 4.0 × 10⁻¹¹ | 3.8 × 10⁻¹⁰ |
+| MACE-MPA-0 medium, fp32 | cubic | 2,006 | 6.4 × 10⁻⁷ | 1.2 × 10⁻⁷ |
+| | B-spline | 286 | 6.1 × 10⁻⁷ | 1.2 × 10⁻⁷ |
+
+On CUDA, B-spline tables replace cubic tables that exceed the budget. Set
+`TM_BSPLINE=0` for cubic tables on the CPU or `TM_BSPLINE=1` for B-splines at
+any size on CUDA.
+
 ## Bessel tables
 
 An interpolation error near the cutoff can accumulate when many neighbours
-have similar distances. At `spline_tol=1e-7` the fp64 table builders of
-the CPU and the GPUs recheck coarse active segments of a single shared,
+have similar distances. At `spline_tol=1e-7` the fp64 builders of cubic tables
+on the CPU and the GPUs recheck coarse active segments of a single shared,
 untransformed Bessel table with a cutoff. They propose 16 intervals for
 segments with fewer than 16. The full proposal must fit
 `spline_mem_budget` and add at most 1% to the interval count. Only
@@ -316,7 +350,7 @@ In mixed precision, CUDA can refine the outer eighth of the range to
 This requires ordinary species and the default non-deterministic mode.
 Plain fp32 and pair-dependent tables keep their original grids.
 
-The table lists RMS errors against `radial="exact"` on the CPU, over
+The table lists RMS errors of cubic tables against `radial="exact"` on the CPU, over
 eight crystals at 61 volumes each, from 0.94 to 1.08 times the lattice
 constant. MACE-MP-0 small would need 2.4% more intervals, so its grid
 does not change.

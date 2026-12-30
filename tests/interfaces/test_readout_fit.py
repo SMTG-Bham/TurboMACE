@@ -660,6 +660,8 @@ def test_timed_orientation_keeps_only_timings_across_changing_batches():
 @pytest.mark.parametrize("direction", ["coordinates", "weights"])
 def test_recorded_rows_are_copied_before_the_next_replay(direction):
     """Exercise a single overwritten output buffer without needing a CUDA runtime."""
+    import time
+
     from turbomace._readout_sweeps import Sweep
 
     x = torch.arange(15, dtype=torch.float64).reshape(5, 3).requires_grad_(True)
@@ -675,6 +677,62 @@ def test_recorded_rows_are_copied_before_the_next_replay(direction):
             sweep.value.copy_(sweep.apply(sweep.static))
 
     sweep.graph = Replay()
+    sweep.estimate(time.perf_counter())
+    # Clobber the replay buffer after sampling. Only copied rows may survive.
+    sweep.value.fill_(float("nan"))
     observed, _ = sweep.run()
     sweep.value.fill_(float("nan"))
     torch.testing.assert_close(observed, reference, rtol=0, atol=0)
+    assert sweep.sampled is None
+    torch.testing.assert_close(sweep.run()[0], reference, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("winner", ["first", "last"])
+def test_timed_reuse_only_on_the_probed_batch(monkeypatch, winner):
+    """Keep the live probe if it wins. A second batch with the same layout needs its own graph."""
+    import weakref
+
+    from turbomace._readout_sweeps import Sweep
+
+    program = variant_export("residual")
+    first = sample_structures()[:2]
+    changed = [a.copy() for a in first]
+    for a in changed:
+        # An affine rescaling preserves neighbours here but changes the derivatives.
+        a.set_cell(a.cell * 1.000001, scale_atoms=True)
+    options = dict(batch_size=2, seed_block=3, stress=True)
+    expected = readout_features(program, first + changed, orientation="weights", **options)
+    prepare, estimate, write = Sweep.__init__, Sweep.estimate, Sweep._write
+    built, calls, probes = [], [], []
+
+    def count(self, *args):
+        assert all(previous() is None for previous in built)
+        prepare(self, *args)
+        built.append(weakref.ref(self))
+        calls.append([])
+
+    def track(self, result, start):
+        calls[-1].append(start)
+        write(self, result, start)
+
+    def time_probe(self, started):
+        cost = estimate(self, started)
+        select = ("first" if not probes else "last") == winner
+        cost["estimate_seconds"] = 1. if select else 2.
+        probes.append(len(calls[-1]))
+        return cost
+
+    monkeypatch.setattr(Sweep, "__init__", count)
+    monkeypatch.setattr(Sweep, "_write", track)
+    monkeypatch.setattr(Sweep, "estimate", time_probe)
+    got = readout_features(program, first + changed, orientation="timed", **options)
+    assert len(got.sweep_timings) == 1 and len(probes) == 2
+    assert got.sweep_timings[0]["reused"] is (winner == "last")
+    assert all(previous() is None for previous in built)
+    assert len(calls) == (3 if winner == "last" else 4)
+    if winner == "last":
+        measured, rest = calls[1][:probes[1]], calls[1][probes[1]:]
+        assert not set(measured).intersection(rest)
+        assert sorted(set(measured) | set(rest)) == calls[-1]
+    for name in ("energy", "forces", "phi", "jac", "stress", "sjac"):
+        np.testing.assert_allclose(getattr(got, name), getattr(expected, name), atol=1e-11, rtol=1e-11)
