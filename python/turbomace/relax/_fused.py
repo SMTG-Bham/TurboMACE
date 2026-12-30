@@ -1,12 +1,12 @@
 """The L-BFGS step of a batch of small systems as one CUDA kernel (``cpp/src/cuda/cuda_relax.cu``), with a fixed cell or
 a variable one (:class:`~turbomace.relax.ExpCell`), and with fixed atoms.
 
-A step is bound by the host at a few hundred atoms: the convergence bookkeeping, the L-BFGS update with its graph
+A step is bound by the host at a few hundred atoms: the convergence bookkeeping, the optimiser's update with its graph
 copies, the cell algebra, the skin bound and the live-atom count are 100 tiny launches or more. :class:`FusedStep` keeps
 the batch and the optimiser's state in fixed buffers that one kernel, with one block per system, updates in place. It
-takes the steps of :func:`~turbomace.relax.driver._advance_once`, of
-:func:`~turbomace.relax.optimizers._lbfgs_compact` and of the cell filter up to rounding, with the state in the same
-layout, so refills merge batches as before.
+takes the steps of :func:`~turbomace.relax.driver._advance_once`, of the optimiser
+(:func:`~turbomace.relax.optimizers._lbfgs_compact`, :class:`~turbomace.relax.FIRE` or :class:`~turbomace.relax.FIRE2`)
+and of the cell filter up to rounding, with the state in the same layout, so refills merge batches as before.
 ``TM_RELAX_FUSED=0``: the torch kernels (A/B).
 """
 
@@ -17,12 +17,12 @@ import torch
 from .._env import env_off
 from .cell import MAX_LOG_STRAIN, VOLUME_RANGE
 from .filters import ExpCell, FrechetCell
-from .optimizers import CURVATURE_EPS, LBFGS, Layout, _lbfgs_lean
+from .optimizers import CURVATURE_EPS, FIRE, FIRE2, LBFGS, Layout, _lbfgs_lean
 
 # The most atoms per system: one block handles a system, so a larger one uses too little of the GPU.
 MAX_ATOMS = 8192
 
-_STEPS = {LBFGS: LBFGS.step}  # the methods that the kernel stands in for
+_STEPS = {cls: cls.step for cls in (LBFGS, FIRE, FIRE2)}  # the methods that the kernels stand in for
 
 
 def _own_step(opt):
@@ -35,16 +35,25 @@ def fused_step(b, opt, fmax, max_steps, list_cutoff):
     from .. import _core
 
     seg = b.layout.segments
-    if (not _own_step(opt) or "rinv" not in b.opt_state or b.node_e is not None
+    if (not _supported(opt, b) or b.node_e is not None
             or (b.cons is not None and b.cons.only_fixed() is None)
             or not b.s.is_cuda or b.s.dtype != torch.float64 or torch.version.hip is not None
-            or not hasattr(_core, "relax_lbfgs") or opt.m > 32 or not 0 < min(b.counts) or max(b.counts) > MAX_ATOMS
-            or type(b.layout) is not Layout or seg.offsets is None or _lbfgs_lean(b.n_atoms)
+            or not hasattr(_core, "relax_step") or not 0 < min(b.counts) or max(b.counts) > MAX_ATOMS
+            or type(b.layout) is not Layout or seg.offsets is None
             or env_off("TM_RELAX_FUSED")):
         return None
     if type(b.cellf) not in (ExpCell, FrechetCell) if b.relax_cell else seg.perm is not None:
         return None
     return FusedStep(b, opt, fmax, max_steps, list_cutoff)
+
+
+def _supported(opt, b):
+    """Whether the kernels take the steps of the optimiser ``opt``."""
+    if not _own_step(opt):
+        return False
+    if type(opt) is LBFGS:
+        return "rinv" in b.opt_state and opt.m <= 32 and not _lbfgs_lean(b.n_atoms)
+    return not (opt._packed if type(opt) is FIRE else opt.abc)
 
 
 class FusedStep:
@@ -66,16 +75,27 @@ class FusedStep:
         self.out = (z(S), z(N, 3), z(S, 3, 3) if b.relax_cell else None)  # the engine writes its results here
         self.anchor, self.work, self.status = None if b.relax_cell else z(N, 3), z(R, 3), z(2)
         self.scratch, self.ticket = z(3 * S), z(1, dt=torch.int32)
-        a = self.args = _core.RelaxLbfgsArgs()
-        a.n_atoms, a.n_systems, a.n_rows, a.pairs, a.max_steps = N, S, R, opt.m, int(max_steps)
-        a.fmax, a.h0, a.maxstep, a.curvature_eps = float(fmax), opt.h0, float(opt.maxstep), CURVATURE_EPS
+        a = self.args = _core.RelaxStepArgs()
+        a.n_atoms, a.n_systems, a.n_rows, a.max_steps = N, S, R, int(max_steps)
+        a.fmax, a.maxstep = float(fmax), float(opt.maxstep)
+        if type(opt) is LBFGS:
+            a.pairs, a.h0, a.curvature_eps = opt.m, opt.h0, CURVATURE_EPS
+            state = a
+        else:
+            state = a.fire
+            state.kind = 1 if type(opt) is FIRE else 2
+            for name in ("n_min", "dtmax", "finc", "fdec", "astart", "fa", "dtmin", "initial_delay", "reevaluate"):
+                if hasattr(opt, name):
+                    setattr(state, name, type(getattr(state, name))(getattr(opt, name)))
+        for name, t in b.opt_state.items():
+            setattr(state, name, t.data_ptr())
         offsets = b.layout.segments.offsets.to(torch.int64)
         if b.relax_cell:  # (the plan's rows of a system: its atoms and three of the cell)
             offsets = offsets - 3 * torch.arange(S + 1, device=dev)
         self._offsets = offsets.contiguous()
         a.offsets = self._offsets.data_ptr()
         for name, t in (("x", b.s), ("last_energy", b.energy), ("last_forces", b.forces), ("steps", b.steps),
-                        ("done", b.done), ("converged", b.converged), ("failed", b.failed), *b.opt_state.items(),
+                        ("done", b.done), ("converged", b.converged), ("failed", b.failed),
                         ("work", self.work), ("status", self.status), ("scratch", self.scratch),
                         ("ticket", self.ticket)):
             setattr(a, name, t.data_ptr())
@@ -85,7 +105,7 @@ class FusedStep:
             self._variable_cell(b, opt, float(list_cutoff))
         else:
             a.anchor = self.anchor.data_ptr()
-        self._run = _core.relax_lbfgs
+        self._run = _core.relax_step
 
     def _variable_cell(self, b, opt, list_cutoff):
         f, c = b.cellf, self.args.cell

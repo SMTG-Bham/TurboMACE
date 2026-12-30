@@ -824,7 +824,7 @@ def test_replaced_optimizer_steps_are_not_fused(monkeypatch):
 
     hooked = LBFGS()
     hooked.step = lambda *args: None
-    assert _own_step(LBFGS(memory=5)) and not _own_step(hooked) and not _own_step(Mine())
+    assert all(map(_own_step, (LBFGS(memory=5), FIRE(), FIRE2()))) and not _own_step(hooked) and not _own_step(Mine())
     monkeypatch.setattr(LBFGS, "step", lambda self, *args: None)
     assert not _own_step(LBFGS())
 
