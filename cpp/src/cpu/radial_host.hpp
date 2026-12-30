@@ -1243,12 +1243,17 @@ struct RadialOp : Op, RadialFn {
   }
   int64_t spline_slot(int64_t col) const override { return ilv_stride ? ilv_slot[size_t(col)] : col; }
   const void* spline_row(const Graph& g, int64_t e, real* t) const override {
+    real inv_h;
+    return spline_row_d(g, e, t, &inv_h);
+  }
+  const void* spline_row_d(const Graph& g, int64_t e, real* t, real* inv_h) const override {
     const double r = g.r[e];
     if (!use_spline || xtab || r >= cut_rmax) return nullptr;
     const int s = g.species[g.sender[e]], u = g.species[g.receiver[e]];
     int64_t row;
-    double ts, inv_h;
-    spline_locate(pair_table[s * n_el + u], r, row, ts, inv_h);
+    double ts, ih;
+    spline_locate(pair_table[s * n_el + u], r, row, ts, ih);
+    *inv_h = real(ih);
     if (bspl) {  // the row weights instead of t
       double w[6];
       bspline_row_weights(ts, w);

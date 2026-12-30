@@ -1014,6 +1014,147 @@ __attribute__((always_inline)) inline void tile_w(const TileArgs& a, int j, int6
   }
 }
 
+// ---------------------------------------------------------------- backward kernel on the spline rows
+// One block of an instruction's backward with the weights and their derivatives evaluated from the edge's table row
+// in registers. TM_CONV_BWD_ROWS=0: both are first written to scratch rows, recv_block or op_block writes dE/dweights
+// to a third, and a last pass multiplies it by dR/dr (the results differ in rounding only). The block is that of
+// recv_block, or of op_block when SEND (the hubs are input components and their dE/dH goes to ghb).
+//   a.gr += gw * (B + t (2 C + 3 t D))   lane by lane: the block's part of dE/dr, without the interval's 1 / h
+// Default: on for x86 with FMA, and in fp32 for the x86 base build. In fp64 the base build has too few registers: the
+// weights of an instruction of several blocks are evaluated in each, which cost more than the scratch rows saved.
+// Other CPUs keep the scratch rows (not measured there).
+#if defined(__x86_64__) || defined(_M_X64)
+#if defined(__FMA__)
+constexpr bool kConvBwdRows = true;
+#else
+constexpr bool kConvBwdRows = sizeof(real) == 4;
+#endif
+#else
+constexpr bool kConvBwdRows = false;
+#endif
+inline bool conv_bwd_rows() {
+  static const bool v = env_int("TM_CONV_BWD_ROWS", kConvBwdRows ? 1 : 0) != 0;
+  return v;
+}
+struct RowArgs {
+  const void* row;  // the edge's table row
+  real t;
+  bool plain;  // a row of four arrays of n_out reals, else the default layout of the precision
+  int64_t n_out, woff;  // columns of a row; the slot of the instruction's first weight
+  alignas(64) real gr[64 / sizeof(real)];  // dE/dr in lanes (a kernel's vector)
+};
+// value and derivative (in t) of the cubic at channels [o, o + W)
+template <class VT>
+__attribute__((always_inline)) inline void row_wd(const RowArgs& a, typename VT::v tv, typename VT::v t3,
+                                                  typename VT::v two, int64_t o, typename VT::v& w,
+                                                  typename VT::v& dw) {
+  constexpr bool fp64 = std::is_same_v<real, double>;
+  constexpr uint64_t Q = 16;  // interleaved fp32 row: chunks of 16 columns, each [A, B, C, D][16]
+  const uint64_t c = uint64_t(a.woff + o);
+  const int64_t step = a.plain || fp64 ? a.n_out : int64_t(Q);  // from a column's A to its B
+  const real* p = static_cast<const real*>(a.row) + (a.plain || fp64 ? c : c / Q * 4 * Q + c % Q);
+  const typename VT::v A = VT::load(p), B = VT::load(p + step);
+  typename VT::v C, D;
+  if (fp64 && !a.plain) {  // packed fp64 row: double A, B; float C, D
+    if constexpr (fp64) {
+      const float* q = reinterpret_cast<const float*>(static_cast<const real*>(a.row) + 2 * a.n_out) + c;
+      C = VT::f2d(q);
+      D = VT::f2d(q + a.n_out);
+    }
+  } else {
+    C = VT::load(p + 2 * step);
+    D = VT::load(p + 3 * step);
+  }
+  w = simd::vmadd(tv, simd::vmadd(tv, simd::vmadd(tv, D, C), B), A);
+  dw = simd::vmadd(tv, simd::vmadd(two, C, t3 * D), B);
+}
+#if defined(__GNUC__) && !defined(__clang__) && !defined(__CUDACC__)
+#define TM_ROW_UNROLL _Pragma("GCC unroll 16")
+#else
+#define TM_ROW_UNROLL
+#endif
+template <int NH, int NP, bool SEND, class V>
+void row_block(const real* xb, const real* yb, const int32_t* hub, const int32_t* part, const int32_t* pid,
+               const real* T, RowArgs& a, real* gt, real* ghb, int64_t Cn) {
+  typedef typename V::v vec;
+  constexpr int W = V::W, NK = NH * NP, NC = NK <= 3 ? 2 : 1;
+  const real* x[NH];
+  real* gh[NH];
+  const real* y[NK];
+  vec tk[NK], d[NK][NC], gr[NC];
+  TM_ROW_UNROLL
+  for (int h = 0; h < NH; ++h) {
+    x[h] = xb + hub[h];
+    if constexpr (SEND) gh[h] = ghb + hub[h];
+  }
+  TM_ROW_UNROLL
+  for (int k = 0; k < NK; ++k) {
+    y[k] = yb + part[k];
+    tk[k] = V::bcast(T[pid[k]]);
+    TM_ROW_UNROLL
+    for (int c = 0; c < NC; ++c) d[k][c] = V::zero();
+  }
+  TM_ROW_UNROLL
+  for (int c = 0; c < NC; ++c) gr[c] = V::zero();
+  const vec tv = V::bcast(a.t), t3 = V::bcast(3 * a.t), two = V::bcast(real(2));
+  for (int64_t u = 0; u < Cn; u += NC * W) {  // whole pairs of vectors
+    TM_ROW_UNROLL
+    for (int c = 0; c < NC; ++c) {
+      const int64_t o = u + c * W;
+      vec w, dw;
+      row_wd<V>(a, tv, t3, two, o, w, dw);
+      vec gw;
+      TM_ROW_UNROLL
+      for (int h = 0; h < NH; ++h) {
+        const vec xv = simd::in_reg(V::load(x[h] + o));
+        const vec wx = w * xv;
+        vec yv = simd::in_reg(V::load(y[h * NP] + o));
+        vec s = tk[h * NP] * yv;
+        d[h * NP][c] = simd::vmadd(wx, yv, d[h * NP][c]);
+        TM_ROW_UNROLL
+        for (int i = 1; i < NP; ++i) {
+          const int k = h * NP + i;
+          yv = simd::in_reg(V::load(y[k] + o));
+          s = simd::vmadd(tk[k], yv, s);
+          d[k][c] = simd::vmadd(wx, yv, d[k][c]);
+        }
+        gw = h == 0 ? xv * s : simd::vmadd(xv, s, gw);
+        if constexpr (SEND) V::store(gh[h] + o, simd::vmadd(w, s, V::load(gh[h] + o)));
+      }
+      gr[c] = simd::vmadd(gw, dw, gr[c]);
+    }
+  }
+  TM_ROW_UNROLL
+  for (int k = 0; k < NK; ++k) {
+    vec dk = d[k][0];
+    TM_ROW_UNROLL
+    for (int c = 1; c < NC; ++c) dk += d[k][c];
+    gt[pid[k]] = simd::hsum_inl<real>(dk);
+  }
+  TM_ROW_UNROLL
+  for (int c = 1; c < NC; ++c) gr[0] += gr[c];
+  V::store(a.gr, V::load(a.gr) + gr[0]);
+}
+#undef TM_ROW_UNROLL
+using RowFn = void (*)(const real*, const real*, const int32_t*, const int32_t*, const int32_t*, const real*,
+                       RowArgs&, real*, real*, int64_t);
+template <bool SEND, class V>
+inline RowFn row_block_fn(int nh, int np) {
+  switch (nh * 16 + np) {
+#define TM_ROW_SHAPE(H, P) \
+  case H * 16 + P: return &row_block<H, P, SEND, V>;
+    TM_ROW_SHAPE(1, 1) TM_ROW_SHAPE(2, 1) TM_ROW_SHAPE(3, 1) TM_ROW_SHAPE(4, 1) TM_ROW_SHAPE(5, 1)
+    TM_ROW_SHAPE(6, 1) TM_ROW_SHAPE(7, 1) TM_ROW_SHAPE(8, 1) TM_ROW_SHAPE(9, 1) TM_ROW_SHAPE(10, 1)
+    TM_ROW_SHAPE(1, 2) TM_ROW_SHAPE(2, 2) TM_ROW_SHAPE(3, 2) TM_ROW_SHAPE(4, 2) TM_ROW_SHAPE(5, 2)
+    TM_ROW_SHAPE(1, 3) TM_ROW_SHAPE(2, 3) TM_ROW_SHAPE(3, 3)
+    TM_ROW_SHAPE(1, 4) TM_ROW_SHAPE(2, 4)
+    TM_ROW_SHAPE(1, 5) TM_ROW_SHAPE(2, 5)
+    TM_ROW_SHAPE(1, 6) TM_ROW_SHAPE(1, 7) TM_ROW_SHAPE(1, 8)
+#undef TM_ROW_SHAPE
+    default: return nullptr;
+  }
+}
+
 // One instruction over one tile: D1 input and D2 output components; MASK bit M * D1 + m1 set for each pair (M, m1),
 // or 0 for a pattern given at run time (a.rows); NV vectors (of type VT) per channel chunk; ORD: the per-edge path's
 // sums (2-3 pairs of a row summed first). Per chunk the D2 accumulator rows stay in registers; per edge
@@ -1494,11 +1635,13 @@ struct ConvOp : Op {
     plan_fwd();
     plan_tile();
     plan_parity();
+    plan_pairs();
   }
 
   // Blocks of the instruction-level receiver kernel (recv_block; CPU schedule, built once per op).
   struct RecvBlock {
     RecvFn fn;
+    RowFn row_fn;               // the same block on the spline rows (row_block)
     int32_t hub_off, pair_off;  // into rb_hub; into rb_part and rb_pid
     bool by_m1;                 // hubs are input components (partners: output components), else the reverse
   };
@@ -1575,11 +1718,15 @@ struct ConvOp : Op {
           const int nh = int(h1 - h0);
           RecvBlock B;
 #ifdef TM_CONV_TILE_ZMM_BUILD
-          if (conv_bwd_zmm(C))
+          if (conv_bwd_zmm(C)) {
             B.fn = recv_store && first ? recv_block_fn<true, TileZ>(nh, np) : recv_block_fn<false, TileZ>(nh, np);
-          else
+            B.row_fn = row_block_fn<false, TileZ>(nh, np);
+          } else
 #endif
+          {
             B.fn = recv_store && first ? recv_block_fn<true, TileY>(nh, np) : recv_block_fn<false, TileY>(nh, np);
+            B.row_fn = row_block_fn<false, TileY>(nh, np);
+          }
           first = false;
           B.hub_off = int32_t(rb_hub.size());
           B.pair_off = int32_t(rb_part.size());
@@ -1601,6 +1748,7 @@ struct ConvOp : Op {
   // Blocks of the one-pass kernel (op_block): as plan_recv with the hubs always the input components m1
   struct OpBlock {
     OpFn fn;
+    RowFn row_fn;  // the same block on the spline rows (row_block)
     int32_t hub_off, pair_off;
   };
   std::vector<OpBlock> oblk;
@@ -1649,11 +1797,15 @@ struct ConvOp : Op {
           OpBlock B;
           const int nh = int(h1 - h0);
 #ifdef TM_CONV_TILE_ZMM_BUILD
-          if (conv_bwd_zmm(C))
+          if (conv_bwd_zmm(C)) {
             B.fn = recv_store && first ? op_block_fn<true, TileZ>(nh, np) : op_block_fn<false, TileZ>(nh, np);
-          else
+            B.row_fn = row_block_fn<true, TileZ>(nh, np);
+          } else
 #endif
+          {
             B.fn = recv_store && first ? op_block_fn<true, TileY>(nh, np) : op_block_fn<false, TileY>(nh, np);
+            B.row_fn = row_block_fn<true, TileY>(nh, np);
+          }
           first = false;
           B.hub_off = int32_t(ob_hub.size());
           B.pair_off = int32_t(ob_part.size());
@@ -2303,6 +2455,113 @@ struct ConvOp : Op {
     R.add_grad(e2, gw, dwp, gr, gw_set);
   }
 
+  // The pair coefficients T and their adjoint for rows_edge as dense products: T[p] = sum_m cg[p][m] Y[m] over the
+  // 2 l + 1 harmonics of an instruction. Its matrix is stored once per direction, padded to whole vectors.
+  struct PairMat {
+    int32_t t_off, y_off;  // into pm_cg: [nm][np padded], [np][nm padded]
+    int32_t np, nm, tp, yp;
+  };
+  std::vector<PairMat> pm;
+  std::vector<real, AlignedAlloc<real>> pm_cg;
+  bool pm_direct = false;  // every T is the harmonic of the same position
+  static constexpr int kPmW = 64 / int(sizeof(real));
+  void plan_pairs() {
+    pm.clear();
+    pm_cg.clear();
+    pm_direct = true;
+    for (size_t ii = 0; ii < ins.size(); ++ii) {
+      const Instr& I = ins[ii];
+      pm_direct = pm_direct && I.direct_y && I.sh_off == t_off[ii];
+      PairMat q;
+      q.np = int32_t(I.pM.size());
+      q.nm = 0;
+      for (int32_t m : I.tm2) q.nm = std::max(q.nm, m + 1);
+      q.tp = (q.np + kPmW - 1) / kPmW * kPmW;
+      q.yp = (q.nm + kPmW - 1) / kPmW * kPmW;
+      q.t_off = int32_t(pm_cg.size());
+      q.y_off = q.t_off + q.nm * q.tp;
+      pm_cg.resize(size_t(q.y_off + q.np * q.yp), real(0));
+      for (int p = 0; p < q.np; ++p)
+        for (int k = I.pair_k[p]; k < I.pair_k[p + 1]; ++k) {
+          pm_cg[size_t(q.t_off + I.tm2[k] * q.tp + p)] += I.tcg[k];
+          pm_cg[size_t(q.y_off + p * q.yp + I.tm2[k])] += I.tcg[k];
+        }
+      pm.push_back(q);
+    }
+  }
+  template <class V>
+  static inline void pair_mat_T(const PairMat& q, const real* cg, const real* Y, real* T) {
+    const real* c = cg + q.t_off;
+    for (int o = 0; o < q.np; o += V::W) {  // writes whole vectors: T has room past its last pair
+      typename V::v a = V::zero();
+      for (int m = 0; m < q.nm; ++m) a = simd::vmadd(V::bcast(Y[m]), V::load(c + m * q.tp + o), a);
+      V::store(T + o, a);
+    }
+  }
+  template <class V>
+  static inline void pair_mat_Y(const PairMat& q, const real* cg, const real* gt, real* gY) {
+    const real* c = cg + q.y_off;
+    for (int o = 0; o < q.nm; o += V::W) {
+      typename V::v a = V::zero(), b = V::zero();
+      int p = 0;
+      for (; p + 1 < q.np; p += 2) {
+        a = simd::vmadd(V::bcast(gt[p]), V::load(c + p * q.yp + o), a);
+        b = simd::vmadd(V::bcast(gt[p + 1]), V::load(c + (p + 1) * q.yp + o), b);
+      }
+      if (p < q.np) a = simd::vmadd(V::bcast(gt[p]), V::load(c + p * q.yp + o), a);
+      real t[V::W];
+      V::store(t, a + b);
+      const int n = std::min(int(V::W), q.nm - o);
+      for (int m = 0; m < n; ++m) gY[o + m] += t[m];
+    }
+  }
+
+  // The backward of one edge on its spline row (row_block): dE/dY and dE/dr of edge e and, when SEND, its sender
+  // term dE/dH into gacc. hn and gn: the nodes whose H and dE/dout rows it reads (e's sender and receiver).
+  template <bool SEND, class V>
+  __attribute__((noinline)) void rows_edge(RowArgs& a, real inv_h, int64_t N, int64_t hn, int64_t gn, int64_t e,
+                                           const real* H, const real* GO, const real* Yd, real* Yg, int64_t nY,
+                                           const int64_t* woff, real* Tb, real* gT, real* gacc, real* gr) const {
+    const int64_t Cn = C;
+    const real* Y = Yd + e * nY;
+    real* gY = Yg + e * nY;
+    V::store(a.gr, V::zero());
+    for (size_t ii = 0; ii < ins.size(); ++ii) {
+      const Instr& I = ins[ii];
+      const auto& Bi = ir_in.b[I.in_block];
+      const auto& Bo = ir_out.b[I.out_block];
+      const real* hb = H + N * Bi.off + hn * I.d1 * Cn;
+      const real* gob = GO + N * Bo.off + gn * I.d2 * Cn;
+      a.woff = woff[ii];
+      real* gt = gT + t_off[ii];
+      const real* T = Y + I.sh_off;
+      if (!I.direct_y) {
+        pair_mat_T<V>(pm[ii], pm_cg.data(), T, Tb + t_off[ii]);
+        T = Tb + t_off[ii];
+      }
+      if constexpr (SEND) {
+        for (int32_t bi = ob_ptr[ii]; bi < ob_ptr[ii + 1]; ++bi) {
+          const OpBlock& B = oblk[size_t(bi)];
+          B.row_fn(hb, gob, ob_hub.data() + B.hub_off, ob_part.data() + B.pair_off, ob_pid.data() + B.pair_off, T, a, gt,
+                   gacc + Bi.off, Cn);
+        }
+      } else {
+        for (int32_t bi = rb_ptr[ii]; bi < rb_ptr[ii + 1]; ++bi) {
+          const RecvBlock& B = rblk[size_t(bi)];
+          B.row_fn(B.by_m1 ? hb : gob, B.by_m1 ? gob : hb, rb_hub.data() + B.hub_off, rb_part.data() + B.pair_off,
+                   rb_pid.data() + B.pair_off, T, a, gt, nullptr, Cn);
+        }
+      }
+      if (pm_direct) continue;
+      if (I.direct_y)
+        for (int p = 0; p < pm[ii].np; ++p) gY[I.sh_off + p] += gt[p];
+      else
+        pair_mat_Y<V>(pm[ii], pm_cg.data(), gt, gY + I.sh_off);
+    }
+    if (pm_direct)
+      for (int64_t p = 0; p < n_pairs_total; ++p) gY[p] += gT[p];
+    gr[e] += simd::hsum_inl<real>(V::load(a.gr)) * inv_h;
+  }
   template <int CC>
   void backward_impl(Engine& eng, const Graph& g) {
     const int64_t N = g.N;
@@ -2349,6 +2608,20 @@ struct ConvOp : Op {
     // another adjoint) go. Unpaired edges (senders that are another rank's ghosts) keep the receiver kernel here
     // and the residual sender pass below.
     const bool onepass = conv_onepass() && fuse && recv_ins && op_ok;
+    // The backward kernel takes a cubic and one scalar t. Layout 4
+    // returns six B-spline weights to the tiled forward instead.
+    int64_t n_out = 0;
+    const int layout = R.R ? R.R->spline_layout(&n_out) : 0;
+    const bool in_rows = conv_bwd_rows() && recv_ins && (onepass || !fuse) && Cn % (2 * TileY::W) == 0 &&
+                         layout >= 1 && layout <= 3 && R.rcut <= R.R->cutoff() &&
+                         (layout != 3 || ilv_aligned(*R.R));
+    auto rows_send = &ConvOp::rows_edge<true, TileY>, rows_recv = &ConvOp::rows_edge<false, TileY>;
+#ifdef TM_CONV_TILE_ZMM_BUILD
+    if (conv_bwd_zmm(C)) rows_send = &ConvOp::rows_edge<true, TileZ>, rows_recv = &ConvOp::rows_edge<false, TileZ>;
+#endif
+    std::vector<int64_t> woff;
+    if (in_rows)
+      for (const Instr& I : ins) woff.push_back(R.R->spline_slot(I.w_off));
 
     // receiver pass: dE/dY and dE/dr per edge (and, fused, dE/dH of node n through the reverse edges)
     [[maybe_unused]] const int chunk = conv_chunk(N);
@@ -2370,10 +2643,26 @@ struct ConvOp : Op {
       for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
         if (!R.active(g, e)) continue;
         TM_PC(Recv);
+        const bool fuse_e = fuse && (!resid || rv[size_t(e)] >= 0);  // this edge has a reverse edge
+        if (in_rows) {
+          RowArgs a;
+          a.plain = layout == 2;
+          a.n_out = n_out;
+          real inv_h;
+          a.row = R.R->spline_row_d(g, e, &a.t, &inv_h);
+          const int64_t s = g.sender[e];
+          if (fuse_e)  // e' = (s <- n), as onepass_edge below
+            (this->*rows_send)(a, inv_h, N, n, s, rv[size_t(e)], H, GO, Yv.data.data(), Yv.grad.data(), nY,
+                               woff.data(), Tb.p, gT.p, gacc.p, gr);
+          else
+            (this->*rows_recv)(a, inv_h, N, s, n, e, H, GO, Yv.data.data(), Yv.grad.data(), nY, woff.data(), Tb.p,
+                               gT.p, nullptr, gr);
+          TM_PC(Recv);
+          continue;
+        }
         const real* dwp = nullptr;
         const real* const wp = R.row_d(g, e, w.p, dw.p, &dwp);
         if (gw_zero) gw.zero(size_t(wncol));
-        const bool fuse_e = fuse && (!resid || rv[size_t(e)] >= 0);  // this edge has a reverse edge
         TM_PC(Spline);
         if (onepass && fuse_e) {  // e' = (s <- n): its dE/dY, dE/dr and its sender term dE/dH[n], from GO[s]
           onepass_edge(R, g, n, g.sender[e], rv[size_t(e)], H, GO, Yv.data.data(), Yv.grad.data(), nY, wp, dwp, gw.p,

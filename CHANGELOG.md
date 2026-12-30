@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- CPU force and stress calls with cubic spline tables evaluate the radial
+  weights and their derivatives inside the backward convolution kernels.
+  On one core with AVX-512 a call with cubic tables takes 14 to 26% less
+  time for MACE-OFF23 small and MACE-MPA-0. Set `TM_CONV_BWD_ROWS=0` for
+  the previous kernels.
+
 - The CPU stores its radial tables as [quintic B-splines](docs/accuracy.md#b-spline-tables), 7 to 14 times smaller
   than cubic tables: 306 to 21 MB for MACE-MP-0 medium and 2,962 to 360 MB for MACE-MPA-0 with twelve elements in fp64.
   The fp64 tables are built to a tenth of `spline_tol`, so energies are 2 to 10 times and pressures 6 to 34 times
