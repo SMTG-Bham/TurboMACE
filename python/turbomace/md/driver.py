@@ -257,6 +257,8 @@ class _Item:
 class _Batch(MDState):
     """Packed state of a batch on the device; atoms grouped by system, in system order."""
 
+    native_com = False  # whether remove_com_velocity runs the native CPU loop
+
     def __init__(self, items, dev, species_of, cfg):
         fix_com = cfg["fix_com"]
         real = self.real = cfg.get("real", torch.float64)  # float32 on mps (Metal)
@@ -287,6 +289,7 @@ class _Batch(MDState):
             self.pos_lo = t(host - self.pos.cpu().numpy().astype(np.float64))
             self.pos_ver = self.pos._version
         self.vel = t(cat([it.velocities for it in items]))
+        self.native_com = integ.on_host(self.vel)
         mass = cat([it.masses for it in items])
         self.mass = t(mass)
         if host_setup:
@@ -384,11 +387,11 @@ class _Batch(MDState):
 
     def remove_com_velocity(self):
         """Use the fused step's summation order for eligible eager projections, and the native loop on the CPU."""
-        if integ.on_host(self.vel):
+        core = self.md_backend
+        if core is None and self.native_com:
             _core._md_remove_com(self.vel.numpy(), self.mass.numpy(), self.system.numpy(), self.total_mass.numpy(),
                                  None if self.com_mask is None else self.com_mask.numpy())
             return
-        core = self.md_backend
         offs = self.segments.offsets
         if (self.com_mask is not None or offs is None or self.segments.perm is not None
                 or self.real != torch.float64 or not hasattr(core, "md_com")):
