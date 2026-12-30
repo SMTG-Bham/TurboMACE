@@ -154,18 +154,35 @@ int fft_size(int n) {
   }
 }
 
+double length(const double* v) { return std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]); }
+
+constexpr double kSpacing = 0.8;     // Angstrom, of the default mesh (_MESH_SPACING in fourier_d3.py)
+constexpr double kRunSpacing = 1.0;  // Angstrom: a run keeps its default mesh up to this spacing
+
 }  // namespace
 
-std::array<int, 3> fourier_d3_mesh(const FourierD3Options& o, std::size_t n_atoms, const double* cell) {
+void FourierD3StartCell::set(const double* cell) {
+  set_ = cell != nullptr;
+  if (set_) std::copy(cell, cell + 9, cell_.begin());
+}
+
+std::array<int, 3> fourier_d3_mesh(const FourierD3Options& o, std::size_t n_atoms, const double* cell,
+                                   const double* start_cell) {
   if (o.mesh[0] || o.mesh[1] || o.mesh[2]) return o.mesh;
+  if (start_cell && !(o.mesh_spacing > 0)) {
+    fourier_d3_mesh(o, n_atoms, cell);  // rejects a cell that is too long
+    auto mesh = fourier_d3_mesh(o, n_atoms, start_cell);
+    // From the two cells only, so the earlier evaluations of a run do not matter
+    for (int a = 0; a < 3; ++a)
+      while (length(cell + 3 * a) > kRunSpacing * mesh[a]) mesh[a] = fft_size(mesh[a] + mesh[a] / 4);
+    return mesh;
+  }
   // The paper's Table 1 is by atom count, for compact cells. A longer axis gets more points.
   const int table = n_atoms <= 200 ? 16 : n_atoms <= 2000 ? 32 : n_atoms <= 20000 ? 64 : 128;
-  const double spacing = o.mesh_spacing > 0 ? o.mesh_spacing : 0.8;  // Angstrom (_MESH_SPACING in fourier_d3.py)
+  const double spacing = o.mesh_spacing > 0 ? o.mesh_spacing : kSpacing;
   std::array<int, 3> out{};
   for (int a = 0; a < 3; ++a) {
-    const double* v = cell + 3 * a;
-    const double length = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
-    const double points = std::ceil(length / spacing);
+    const double points = std::ceil(length(cell + 3 * a) / spacing);
     if (!(points < 1 << 20)) throw std::invalid_argument("the FourierD3 mesh needs more than 2^20 points on an axis");
     out[a] = o.mesh_spacing > 0 ? std::max(4, static_cast<int>(points))
                                 : fft_size(std::max(table, static_cast<int>(points)));

@@ -1191,7 +1191,8 @@ class TurboMACE:
                       version: int = -1, forces: bool = True, virial: bool = True,
                       features=None, node_energy: bool = False, *, check_geometry: bool = False,
                       cells=None, pbc=None, atomic_numbers=None, total_charges=None, total_spins=None,
-                      external_fields=None, out=None, atom_virial: bool = False, host_cells=None):
+                      external_fields=None, out=None, atom_virial: bool = False, host_cells=None,
+                      start_cells=None):
         """Evaluate the model on torch tensors without copying (CPU or CUDA, the model's device).
 
         Index tensors must be int32, float tensors float64 and contiguous; outputs
@@ -1275,6 +1276,11 @@ class TurboMACE:
             A float64 host copy of ``cells``, shape ``(S, 3, 3)``, with the same values. The dispersion correction
             and the inputs of a polar model then read it instead of copying ``cells`` from the device on every call
             (a host sync on CUDA). The caller keeps the two equal; the MD driver passes it while the cell is fixed.
+        start_cells : numpy.ndarray, keyword-only, optional
+            For ``dispersion=FourierD3(...)`` with its default mesh: the float64 host cells ``(S, 3, 3)`` that a
+            run started from. The mesh is chosen for these, so that the energy has no jumps as ``cells`` changes
+            (see :class:`turbomace.FourierD3`). Without it, the mesh follows ``cells`` on every call. The MD and
+            relaxation drivers pass it when the cell can change. Other corrections ignore it.
 
 
         Returns
@@ -1340,7 +1346,8 @@ class TurboMACE:
                                            forces, True, features, node_energy, check_geometry=check_geometry,
                                            cells=cells, pbc=pbc, atomic_numbers=atomic_numbers,
                                            total_charges=total_charges, total_spins=total_spins,
-                                           external_fields=external_fields, host_cells=host_cells),
+                                           external_fields=external_fields, host_cells=host_cells,
+                                           start_cells=start_cells),
                 positions.shape[0] if positions.ndim == 2 else 0, virial,
                 on_mps=self.is_metal and positions.device.type == "mps")
         if self.is_cuda and getattr(torch.version, "hip", None):
@@ -1471,7 +1478,8 @@ class TurboMACE:
                 disp = (np.zeros(S), np.zeros((N, 3)) if forces else None,
                         np.zeros((S, 3, 3)) if virial else None, np.zeros(N) if node_energy else None)
                 self._add_host_dispersion(positions.detach().cpu().numpy().astype(np.float64), species, system, S,
-                                          int(version), hcells, pbc, atomic_numbers, total_charges, *disp)
+                                          int(version), hcells, pbc, atomic_numbers, total_charges, *disp,
+                                          start_cells=start_cells)
             ref = lambda t: (0, 0) if t is None else (t.untyped_storage().data_ptr(),  # noqa: E731
                                                     t.storage_offset() * t.element_size())
             self.engine.compute_device(N, E, S, ref(positions), ref(species), ref(system), ref(sender),
@@ -1491,7 +1499,7 @@ class TurboMACE:
             if self.dispersion is not None:
                 def run():
                     contexts, host_cells, host_pbc = self._dispersion_state.prepare(
-                        species, system, S, int(version), hcells, pbc, atomic_numbers, total_charges)
+                        species, system, S, int(version), hcells, pbc, atomic_numbers, total_charges, start_cells)
                     if self.dispersion.model == "fourier_d3":  # the engine, then each system on the same stream
                         self.engine.compute_ptr(*args)
                         for s, context in enumerate(contexts):
@@ -1523,7 +1531,7 @@ class TurboMACE:
                 self._add_host_dispersion(positions.numpy(), species, system, S, int(version), hcells, pbc,
                                           atomic_numbers, total_charges, energy.numpy(),
                                           None if F is None else F.numpy(), None if W is None else W.numpy(),
-                                          None if NE is None else NE.numpy())
+                                          None if NE is None else NE.numpy(), start_cells=start_cells)
         self._flush_notices()
         out = {"energy": energy}
         if forces:
@@ -2436,11 +2444,11 @@ class TurboMACE:
         return {names[k]: v for k, v in res.items()}
 
     def _add_host_dispersion(self, positions, species, system, S, version, cells, pbc, atomic_numbers,
-                             total_charges, energy, F, W, NE):
+                             total_charges, energy, F, W, NE, start_cells=None):
         """CPU/HIP/Metal host-array models: add each system's correction to NumPy outputs in place."""
         state = self._dispersion_state
         contexts, host_cells, host_pbc = state.prepare(species, system, S, version, cells, pbc,
-                                                       atomic_numbers, total_charges)
+                                                       atomic_numbers, total_charges, start_cells)
         with omp_threads(self):  # the model's num_threads
             state.add_host(contexts, host_cells, host_pbc, np.ascontiguousarray(positions, dtype=np.float64),
                            energy, F, W, NE)

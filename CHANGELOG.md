@@ -132,7 +132,8 @@
   mesh points along cell vectors that the default mesh left more than 0.8 Å
   between points. This changes default energies, forces and stresses in long
   cells, such as slabs with vacuum and stacked layers. Compact cells keep
-  their mesh.
+  their mesh. `MD`, `Relaxation` and LAMMPS runs keep the mesh of their first
+  cell as the cell changes, so the energy has no jumps.
 
 - [Static scans](docs/guide/scans.md) evaluate trajectories, fit equations
   of state, measure elastic tensors and scan surface energies, adsorption
