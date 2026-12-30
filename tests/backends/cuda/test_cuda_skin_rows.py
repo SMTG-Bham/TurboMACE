@@ -393,6 +393,25 @@ def test_md_widens_the_automatic_skin(name, wide, monkeypatch):
 
 
 @default_path
+@pytest.mark.parametrize("name,wide", [("residual", 2.0), ("att", 1.0)])
+def test_relaxations_widen_the_automatic_skin(name, wide, monkeypatch):
+    """Relaxations take the same width as MD. Their steps are those of a 1.0 A list."""
+    from turbomace.relax import NoCell, Relaxation
+
+    m = load(variant_export(name), device="cuda", precision="fp64")
+    for atoms in ([crystal()], [crystal(), crystal((2, 2, 2))]):
+        out = {}
+        for skin in ("auto", 1.0):
+            r, st = Relaxation(m, cell=NoCell(), skin=skin).run(atoms, fmax=1e-9, steps=12, return_stats=True)
+            assert st.skin == (wide if skin == "auto" else skin)
+            out[skin] = r
+        for x, y in zip(out["auto"], out[1.0]):
+            np.testing.assert_allclose(x.atoms.positions, y.atoms.positions, rtol=0, atol=1e-8)
+    monkeypatch.setenv("TM_SKIN_ROWS", "0")
+    assert Relaxation(m).run([crystal()], steps=2, return_stats=True)[1].skin == 1.0
+
+
+@default_path
 @pytest.mark.parametrize("precision", ["fp64", "fp32", "mixed"])
 def test_calculator_widens_the_automatic_skin(precision, monkeypatch):
     """One 2 A list of the ASE calculator matches fresh searches while pairs cross the cutoff and the cell changes."""

@@ -13,6 +13,10 @@
   models that gain. Runs that leave little GPU memory free keep the usual
   width.
 
+- [Relaxations](docs/guide/md.md#neighbour-list-skin) use this wide list
+  too. On a B200 batches of water relax up to 1.2 times faster at a fixed
+  cell and 1.07 times when the cell relaxes.
+
 - [MD can call the model every few steps](docs/guide/md.md#call-the-model-every-few-steps)
   with `MD(model, fast_model=fast, full_every=K)`. `fit_fast_model` fits the
   inexpensive model that is integrated in between to a short ordinary run.
