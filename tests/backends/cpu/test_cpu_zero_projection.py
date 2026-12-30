@@ -95,3 +95,5 @@ def test_tiny_weights(name, monkeypatch):
         out.append(tm.compute_graph(g, node_energy=True))
     for key, value in out[0].items():
         np.testing.assert_array_equal(out[1][key], value, err_msg=key)
+    monkeypatch.setenv("TM_FLUSH_SUBNORMAL", "0")  # keeps all weights as stored
+    assert zp.flush_tiny_weights(p) is p

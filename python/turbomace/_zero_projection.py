@@ -4,6 +4,8 @@ from dataclasses import replace
 
 import numpy as np
 
+from ._env import env_str
+
 
 def _fp32_live(w):
     """Test round-to-nearest-even without flushing representable subnormals."""
@@ -22,8 +24,11 @@ def flush_tiny_weights(program):
 
     Weight decay leaves weights of 1e-90 to 1e-130 behind channels that training did not use. Products of three
     of them are subnormal, which a CPU computes 10 to 100 times slower. Each weight of at most 2**-150 is 30 orders
-    of magnitude below the rounding of a sum with weights of one (proofs/TinyWeights.lean).
+    of magnitude below the rounding of a sum with weights of one (proofs/TinyWeights.lean). TM_FLUSH_SUBNORMAL=0
+    keeps them, like the subnormal weights that an engine sets to zero itself.
     """
+    if env_str("TM_FLUSH_SUBNORMAL").startswith("0"):
+        return program
     tensors = program.tensors.copy()
     for op in program.ops:
         if op.op not in ("linear", "elem_linear", "symcon"):
