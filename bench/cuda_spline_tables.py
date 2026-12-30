@@ -63,7 +63,8 @@ BIG = 64 << 30  # a budget every table fits in (forced cubic, B-spline and quint
 HOLD = 0.3      # seconds the child waits after each phase, longer than the sampling interval
 
 _RADIAL = re.compile(r"CUDA radial: (\w+), (\d+) coefficient bytes")
-_PAIRS = re.compile(r"spline tables \(device\): (\d+) pairs \((\d+) reused, (\d+) built\)")
+_PAIRS = re.compile(r"spline tables \(device\): (\d+) pair(?:s|\(s\)) \((\d+) reused, (\d+) built\)")
+_BSPLINE = re.compile(r"B-spline tables \(device\): .*search ([\d.]+) ms \(\d+ MLP rows\), fill ([\d.]+) ms")
 _SEARCH = re.compile(r"spline tables \(device\): (\d+) pair\(s\), (\d+) intervals, (\d+) columns: colmax ([\d.]+) ms, "
                      r"search ([\d.]+) ms, fill ([\d.]+) ms")
 _DEVICE = re.compile(r"DEVICE_TABLE (\w+) rows (\d+) bytes (\d+) pairs (\d+) reused (\d+) err (\S+)")
@@ -123,6 +124,9 @@ def parse_profile(err: str) -> dict:
         out["fill_ms"] = [float(s[5]) for s in searches]
         out["colmax_ms"] = [float(s[3]) for s in searches]
         out["intervals"] = int(searches[-1][1])
+    for search, fill in _BSPLINE.findall(err):
+        out.setdefault("search_ms", []).append(float(search))
+        out.setdefault("fill_ms", []).append(float(fill))
     ups = [m.groups() for m in _UPLOAD.finditer(err)]
     if ups:
         out["upload"] = [{"kind": u[0], "ms": float(u[1]), "MB": int(u[2])} for u in ups]

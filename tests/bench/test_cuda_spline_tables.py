@@ -39,6 +39,13 @@ def test_profile_lines_give_the_choice_bytes_reuse_and_timings():
     assert p["upload"] == [{"kind": "direct fp32 upload", "ms": 88.1, "MB": 480}]
 
 
+def test_profile_lines_of_bspline_tables():
+    p = parse_profile("B-spline tables (device): 28 pair(s) (21 reused, 7 built), 90 runs, 3000 rows, 1794 columns: "
+                      "search 41.5 ms (5000 MLP rows), fill 12.0 ms\nCUDA radial: bspline, 100 coefficient bytes\n")
+    assert (p["radial"], p["pairs"], p["reused"], p["built"]) == ("bspline", 28, 21, 7)
+    assert p["search_ms"] == [41.5] and p["fill_ms"] == [12.0] and p["device_build"]
+
+
 def test_the_last_preparation_wins_and_every_one_is_kept():
     p = parse_profile("CUDA radial: cubic, 100 coefficient bytes\nCUDA radial: exact, 0 coefficient bytes\n")
     assert p["radial"] == "exact" and [t["radial"] for t in p["tables"]] == ["cubic", "exact"]
