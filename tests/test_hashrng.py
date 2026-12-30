@@ -77,6 +77,82 @@ def test_hashed_normals_take_a_device_step_counter():
         assert torch.equal(hashed_normals(keys, step, 41), _frozen_hash_normal(keys * 1_000_003 + step, 41))
 
 
+def test_cpu_noise_follows_the_keys_in_another_default_device_context():
+    keys = torch.arange(5, device="cpu")
+    expected = _frozen_hash_normal(keys * STEP_MUL + 21, 17)
+    with torch.device("meta"):
+        actual = hashed_normals(keys, 21, 17)
+    assert actual.device == keys.device and torch.equal(actual, expected)
+
+
+def test_noise_checks_the_vector_and_output_before_dispatch():
+    keys = torch.arange(5)
+    with pytest.raises(ValueError, match="one-dimensional"):
+        hashed_normals(keys[:, None], 21, 17)
+    for bad in (torch.empty((5, 1)), torch.empty((1, 5, 3)), torch.empty((5, 3), device="meta")):
+        with pytest.raises(ValueError, match="out"):
+            hashed_normals(keys, 21, 17, out=bad)
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=[pytest.mark.cuda, requires_cuda])])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_noise_writes_only_the_requested_view(device, dtype):
+    keys = torch.arange(9, device=device)
+    whole = torch.full((len(keys), 3, 2), 5., device=device, dtype=dtype)
+    for out in (whole[:, :, 0], whole[:, :, 0].contiguous()):
+        want = hashed_normals(keys, 21, 17).to(dtype)
+        assert hashed_normals(keys, 21, 17, out=out) is out
+        torch.testing.assert_close(out, want, rtol=1.e-14, atol=1.e-15)
+        assert (whole[:, :, 1] == 5.).all()
+
+
+def test_noise_keeps_a_vector_of_steps_one_per_key():
+    keys = torch.arange(6)
+    out = torch.full((len(keys), 3), 5., dtype=torch.float64)
+    for bad in (keys[:, None], keys[None, :], keys[:-1]):
+        with pytest.raises(ValueError, match="step"):
+            hashed_normals(keys, bad, 17)
+        with pytest.raises(ValueError, match="step"):
+            hashed_normals(keys, bad, 17, out=out)
+    with pytest.raises(TypeError, match="integer"):
+        hashed_normals(keys, keys.double(), 17, out=out)
+    assert (out == 5.).all()
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=[pytest.mark.cuda, requires_cuda])])
+def test_narrow_step_is_promoted_before_the_block_offset(device):
+    """The first block fits in int32, the first offset above it does not."""
+    keys = torch.arange(5, device=device)
+    steps = torch.tensor([-1, 0, STEP_MUL - 1, STEP_MUL, 5 * STEP_MUL + 3], device=device, dtype=torch.int32)
+    for step in (steps, steps[3], steps[3:4]):
+        assert torch.equal(hashed_normals(keys, step, 17), hashed_normals(keys, step.long(), 17))
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=[pytest.mark.cuda, requires_cuda])])
+def test_noise_reads_shared_storage_before_writing(device):
+    """Both keys and the tensor-valued clock can be views of an output workspace."""
+    from turbomace import _core
+
+    for overlap in ("keys", "step"):
+        buf = torch.full((1026, 3), 5., dtype=torch.float64, device=device)
+        out = buf[1:-1]
+        keys = torch.arange(len(out), device=device)
+        want = hashed_normals(keys, STEP_MUL, 17)
+        if overlap == "keys":
+            keys = out.view(torch.int64).flatten()[:len(out)].copy_(keys)
+            step = STEP_MUL
+        else:
+            step = out.view(torch.int64)[0, 0].fill_(STEP_MUL)
+        if device == "cuda" and hasattr(_core, "_cuda_hash_normals"):
+            # A direct write could race another thread's read of these inputs.
+            from turbomace._hashrng import _native
+
+            assert _native(keys, 17, 3, step, out) is None
+        assert hashed_normals(keys, step, 17, out=out) is out
+        torch.testing.assert_close(out, want, rtol=1e-14, atol=1e-15)
+        assert (buf[[0, -1]] == 5.).all()
+
+
 @pytest.mark.parametrize("dim", [1, 3])
 @pytest.mark.parametrize("step", [None, 0, 17, STEP_MUL - 1, 5 * STEP_MUL + 3, 10**12, -5])
 def test_cpu_loop_matches_the_tensor_operations_bit_for_bit(dim, step, monkeypatch):
