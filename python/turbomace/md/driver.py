@@ -30,6 +30,7 @@ from typing import List, Optional
 import numpy as np
 import torch
 
+from .. import _core
 from .._batching import (_atom_budget, _element_groups, _halved_budget,
                          _is_device_oom, _set_present_elements, _structure_list, _validate_batch_limits)
 from .._driver_graph import EngineReserve
@@ -40,6 +41,7 @@ from .._threads import omp_threads
 from .._simulation import BatchGeometry, _SimulationConfig, driver_kind, has_constraints, state_device, sync_interval
 from .._stress import voigt6
 from ..neighbors import AUTO_SKIN_ATOMS, _mp_program, call_atoms, check_skin, packed_skin, resolve_skin, skin_bound
+from ..neighbors import skin_bound_host
 from . import integrators as integ
 from .ensembles import NVE, NVT, as_ensemble
 from . import _multistep
@@ -333,6 +335,7 @@ class _Batch(MDState):
         self.forces = torch.zeros_like(self.pos)
         self.W = None
         self.bad = torch.zeros(S, dtype=torch.bool, device=dev)
+        self.none_bad = self.bad  # the answer of _bad_of for finite results on the CPU: never written in place
         self.x0, self.v0 = torch.empty_like(self.pos), torch.empty_like(self.vel)
         self.x0_lo = None if self.pos_lo is None else torch.zeros_like(self.pos_lo)
         self.nl = None
@@ -380,7 +383,11 @@ class _Batch(MDState):
             self.kt_schedule = _ExchangeTargets(cfg["exchange_index"])
 
     def remove_com_velocity(self):
-        """Use the fused step's summation order for eligible eager projections."""
+        """Use the fused step's summation order for eligible eager projections, and the native loop on the CPU."""
+        if integ.on_host(self.vel):
+            _core._md_remove_com(self.vel.numpy(), self.mass.numpy(), self.system.numpy(), self.total_mass.numpy(),
+                                 None if self.com_mask is None else self.com_mask.numpy())
+            return
         core = self.md_backend
         offs = self.segments.offsets
         if (self.com_mask is not None or offs is None or self.segments.perm is not None
@@ -1471,18 +1478,23 @@ class _BatchedMDRun:
                 except _Runaway:  # a component failed on structures that blew up: drop them, the rest from before
                     outcome = "bad"
                     break
-                if self.cfg["skin"] > 0:
-                    bound = self.bound_of(b)
-                    flag = ~(bound < self.cfg["skin"])
-                else:
-                    flag = torch.ones((), dtype=torch.bool, device=self.dev)
                 if b.bad is None:
                     b.bad = _bad_of(b)
-                parts = [flag.to(b.real), b.bad.sum().to(b.real)]
-                if speculate:
-                    parts.append(bound)
-                parts.append(_vmax(b))
-                status = torch.stack(parts).cpu()  # the one sync per step
+                if integ.on_host(b.pos):  # CPU: the same four numbers without tensors
+                    bound = self.bound_of(b, host=True) if self.cfg["skin"] > 0 else math.inf
+                    status = (not bound < self.cfg["skin"], 0 if b.bad is b.none_bad else int(b.bad.sum()), bound,
+                              _core._md_max_norm(b.vel.numpy()))
+                else:
+                    if self.cfg["skin"] > 0:
+                        bound = self.bound_of(b)
+                        flag = ~(bound < self.cfg["skin"])
+                    else:
+                        flag = torch.ones((), dtype=torch.bool, device=self.dev)
+                    parts = [flag.to(b.real), b.bad.sum().to(b.real)]
+                    if speculate:
+                        parts.append(bound)
+                    parts.append(_vmax(b))
+                    status = torch.stack(parts).cpu()  # the one sync per step
                 self.stats.host_syncs += 1
                 self.settle(b)
                 if status[1] > 0:  # the last evaluation was not finite: drop those structures, go on
@@ -1876,9 +1888,12 @@ class _BatchedMDRun:
         for it in reversed(keep):
             self.queue.appendleft(it)
 
-    def bound_of(self, b):
-        """The skin rule's bound at the current positions (0-d tensor, no sync); infinite (a rebuild) when the last
-        rebuild failed on runaway structures and left no list."""
+    def bound_of(self, b, host=False):
+        """The skin rule's bound at the current positions (0-d tensor, no sync; ``host``: a float); infinite (a
+        rebuild) when the last rebuild failed on runaway structures and left no list."""
+        if host:
+            return math.inf if b.nl is None else skin_bound_host(b.pos, b.cell, b.nl["ref"], self.r_list,
+                                                                 fixed_cell=not self.varies_cell)
         if b.nl is None:
             return torch.full((), float("inf"), dtype=b.pos.dtype, device=b.pos.device)
         return skin_bound(b.pos, b.cell, b.nl["ref"], self.r_list, fixed_cell=not self.varies_cell)
@@ -2522,6 +2537,9 @@ def _bad_of(b):
     """Per system: the last evaluation gave a non-finite energy or force."""
     if getattr(b, "md_core", None) is not None:
         return _nve_flags(b)
+    if (integ.on_host(b.energy) and integ.on_host(b.forces) and _core._md_all_finite(b.energy.numpy())
+            and _core._md_all_finite(b.forces.numpy())):
+        return b.none_bad
     bad_atom = (~torch.isfinite(b.forces)).any(1).to(b.forces.dtype)
     return ~torch.isfinite(b.energy) | (integ.system_sum(bad_atom, b.segments, b.S) > 0)
 

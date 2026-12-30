@@ -964,7 +964,7 @@ class TurboMACE:
                 raise ValueError(f"{name} must be a contiguous int32 tensor of shape {shape} on {dev}")
         if int(version) < 0:
             raise ValueError("prepare_graph needs a non-negative graph version")
-        if S < 0 or (N and S == 0) or S > np.iinfo(np.int32).max:
+        if S < 0 or (N and S == 0) or S > _INT32_MAX:
             raise ValueError("n_systems must be positive for nonempty positions and fit int32")
         if dev.type == "mps":
             torch.mps.synchronize()  # the engine reads the buffers in place
@@ -1180,7 +1180,7 @@ class TurboMACE:
             pass
 
         def no_room(n_edges):
-            if n_edges > np.iinfo(np.int32).max:  # stored graphs use int32 edge ids
+            if n_edges > _INT32_MAX:  # stored graphs use int32 edge ids
                 return True
             return _free_bytes(dev) < _STORED_GRAPH_BYTES_PER_EDGE * n_edges + (2 << 30)
 
@@ -1369,7 +1369,8 @@ class TurboMACE:
             S = operator.index(n_systems)
         except TypeError:
             raise TypeError("n_systems must be an integer") from None
-        if isinstance(n_systems, (bool, np.bool_)) or S < 0 or S > np.iinfo(np.int32).max:
+        big = _INT32_MAX
+        if isinstance(n_systems, (bool, np.bool_)) or S < 0 or S > big:
             raise ValueError("n_systems must be a nonnegative int32-sized integer")
         on_mps = (self.is_metal and isinstance(positions, torch.Tensor)
                   and positions.device.type == "mps")
@@ -1413,16 +1414,15 @@ class TurboMACE:
         if not owned:
             self._prepared = None  # these edge arrays replace the graph the engine owned
             self._prepared_counts = False
-        big = np.iinfo(np.int32).max
         if N > big or (E > big and not (owned and getattr(self, "_prepared_counts", False))):
             raise ValueError("atom and edge counts must fit int32 indices (more edges: an engine-owned counts-only graph, "
                              "as large compute() and md/relax batches build)")
         if N and S == 0:
             raise ValueError("n_systems must be positive for nonempty positions")
-        for name, tensor, shape in (("species", species, (N,)), ("system", system, (N,)),
-                                    ("receiver", receiver, (E,)), ("shifts", shifts, (E, 3))):
-            if tensor is None and owned:
-                continue
+        shapes = (("species", species, (N,)), ("system", system, (N,)))
+        if not owned:
+            shapes += (("receiver", receiver, (E,)), ("shifts", shifts, (E, 3)))
+        for name, tensor, shape in shapes:
             if tensor.shape != shape:
                 raise ValueError(f"{name} must have shape {shape}, got {tuple(tensor.shape)}")
         if image_shifts and self.is_metal:  # owned graph: the engine forms the shifts from the cells
