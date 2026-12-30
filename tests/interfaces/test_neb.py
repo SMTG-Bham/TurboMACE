@@ -262,6 +262,33 @@ def test_band_skin_crossing(model):
     assert group.lists[0].graph.version != initial
 
 
+@pytest.mark.parametrize("pbc", [True, [True, False, True], False])
+def test_band_skin_moves_with_each_image(model, pbc):
+    """Rigid drift can differ by image. Only the relative motion can close an omitted gap."""
+    from ase import Atoms
+
+    images = [Atoms("HCO", positions=[[0., 0., 0.], [model.r_max + gap, 0., 0.], [0., 1., 0.]],
+                    cell=[[18., 0., 0.], [1., 16., 0.], [0., 1., 15.]], pbc=pbc)
+              for gap in (.09, .21)]
+    attach_calculators(images, model, batch_size=2, skin=.2)
+    _check_fresh(images, model)
+    group = images[0].calc._images
+    original = group.lists[0]
+    centre = original.centre.copy()
+    for _ in range(3):
+        for i, a in enumerate(images):
+            a.positions += (-1)**i * np.array([.31, .12, -.18])
+            a.positions[0, 0] += .04
+        _check_fresh(images, model)
+        assert group.lists[0] is original
+        np.testing.assert_array_equal(original.centre, centre)
+    # The second H-C pair began outside the shell. Its gap now closes by .22 Å.
+    for a in images:
+        a.positions[1, 0] -= .1
+    _check_fresh(images, model)
+    assert group.lists[0] is not original
+
+
 def test_band_skin_invalidation(model):
     images = _images(4)
     attach_calculators(images, model, skin=.25, batch_size=2)
