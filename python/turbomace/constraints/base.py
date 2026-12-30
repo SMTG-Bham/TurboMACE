@@ -10,6 +10,7 @@ from typing import Dict
 import numpy as np
 import torch
 
+from .._segsum import Segments
 from .._validation import number, plain
 
 _REGISTRY: Dict[str, type] = {}
@@ -237,6 +238,16 @@ class _Packed:
     restraint_virial = False  # True for restraints that add their virial ``dE/dstrain`` to ``virial`` in add_forces
     graph_safe = False  # True where the methods are device work only, which CUDA step graphs can replay
     zero_drift = False  # True where projected velocities drift onto the constraint once adjust_velocities changed them
+
+    def _add(self, name, out, index, values):
+        """``out[index] += values`` in place, in a fixed order on CUDA. There the plan of a sum costs a sort, so it is kept
+        under ``name`` while ``index`` stays the same tensor."""
+        plans = self.__dict__.setdefault("_plans", {})
+        plan = plans.get(name)
+        if plan is None or plan.index is not index or plan.n != out.shape[0]:
+            plan = plans[name] = Segments(index, out.shape[0])
+        plan.add_(out, values)
+        return out
 
     def add_forces(self, ctx, pos, forces, energy, virial=None):
         pass

@@ -7,7 +7,6 @@ from __future__ import annotations
 import numpy as np
 import torch
 
-from .._segsum import index_add_
 from .base import Constraint, _Packed, _cat, _check_range, _index, _indices, _mic_image, _number, _vector
 
 
@@ -244,8 +243,8 @@ class _PackedCom(_Packed):
     def project(self, ctx, u, pos):
         # the w-orthogonal projection onto sum_i m_i u_i = 0: u_i -= w_i m_i lambda, lambda = sum m u / sum m^2 w
         m, w = ctx.mass, ctx.w
-        num = index_add_(torch.zeros((ctx.S, 3), dtype=u.dtype, device=u.device), ctx.system, m[:, None] * u)
-        den = index_add_(torch.zeros(ctx.S, dtype=u.dtype, device=u.device), ctx.system, m * m * w)
+        num = self._add("system", torch.zeros((ctx.S, 3), dtype=u.dtype, device=u.device), ctx.system, m[:, None] * u)
+        den = self._add("system", torch.zeros(ctx.S, dtype=u.dtype, device=u.device), ctx.system, m * m * w)
         lam = num * (self.mask / den.clamp_min(1e-300))[:, None]
         u.sub_((w * m)[:, None] * lam[ctx.system])
 
@@ -332,7 +331,7 @@ class _PackedHookean(_Packed):
     projects = False
 
     def __init__(self, pair, image, k, rt, psys, patom, point, pk, prt, ptsys):
-        self.pair, self.image, self.k, self.rt, self.psys = pair, image, k, rt, psys
+        self.i, self.j, self.image, self.k, self.rt, self.psys = pair[:, 0], pair[:, 1], image, k, rt, psys
         self.patom, self.point, self.pk, self.prt, self.ptsys = patom, point, pk, prt, ptsys
 
     @staticmethod
@@ -346,27 +345,27 @@ class _PackedHookean(_Packed):
     restraint_virial = True  # for the atom pairs (a spring to a point has no virial: see Hookean.to_point)
 
     def add_forces(self, ctx, pos, forces, energy, virial=None):
-        if len(self.pair):
-            i, j = self.pair[:, 0], self.pair[:, 1]
+        if len(self.i):
+            i, j = self.i, self.j
             r = pos[i] - pos[j] + torch.einsum("pk,pkl->pl", self.image, ctx.cell[self.psys])
             e, f = self._spring(r, self.k, self.rt)
-            index_add_(forces, i, f)
-            index_add_(forces, j, -f)
-            index_add_(energy, self.psys, e)
+            self._add("i", forces, i, f)
+            self._add("j", forces, j, -f)
+            self._add("psys", energy, self.psys, e)
             if virial is not None:  # dE/d eps_ab = -f_a r_b for a pair energy of r (r -> (1 + eps) r)
                 virial.index_add_(0, self.psys, -f[:, :, None] * r[:, None, :])
         if len(self.patom):
             e, f = self._spring(pos[self.patom] - self.point, self.pk, self.prt)
-            index_add_(forces, self.patom, f)
-            index_add_(energy, self.ptsys, e)
+            self._add("patom", forces, self.patom, f)
+            self._add("ptsys", energy, self.ptsys, e)
 
     def restraint_energy(self, ctx, pos, energy):
-        if len(self.pair):
-            i, j = self.pair[:, 0], self.pair[:, 1]
+        if len(self.i):
+            i, j = self.i, self.j
             r = pos[i] - pos[j] + torch.einsum("pk,pkl->pl", self.image, ctx.cell[self.psys])
-            index_add_(energy, self.psys, self._spring(r, self.k, self.rt)[0])
+            self._add("psys", energy, self.psys, self._spring(r, self.k, self.rt)[0])
         if len(self.patom):
-            index_add_(energy, self.ptsys, self._spring(pos[self.patom] - self.point, self.pk, self.prt)[0])
+            self._add("ptsys", energy, self.ptsys, self._spring(pos[self.patom] - self.point, self.pk, self.prt)[0])
 
 
 class ExternalForce(Constraint):
@@ -404,22 +403,22 @@ class _PackedExternal(_Packed):
     projects = False
 
     def __init__(self, pair, image, f, sys):
-        self.pair, self.image, self.f, self.sys = pair, image, f, sys
+        self.i, self.j, self.image, self.f, self.sys = pair[:, 0], pair[:, 1], image, f, sys
 
     restraint_virial = True
 
     def add_forces(self, ctx, pos, forces, energy, virial=None):
-        i, j = self.pair[:, 0], self.pair[:, 1]
+        i, j = self.i, self.j
         r = pos[j] - pos[i] + torch.einsum("pk,pkl->pl", self.image, ctx.cell[self.sys])  # from a1 to a2
         d = torch.linalg.vector_norm(r, dim=-1)
         u = r / d.clamp_min(1e-300)[:, None]
-        index_add_(forces, i, -self.f[:, None] * u)
-        index_add_(forces, j, self.f[:, None] * u)
-        index_add_(energy, self.sys, -self.f * d)
+        self._add("i", forces, i, -self.f[:, None] * u)
+        self._add("j", forces, j, self.f[:, None] * u)
+        self._add("sys", energy, self.sys, -self.f * d)
         if virial is not None:  # dE/dstrain = -f_ext d u (x) u (the energy -f_ext |r|, r -> (1 + eps) r)
             virial.index_add_(0, self.sys, (-self.f * d)[:, None, None] * u[:, :, None] * u[:, None, :])
 
     def restraint_energy(self, ctx, pos, energy):
-        i, j = self.pair[:, 0], self.pair[:, 1]
+        i, j = self.i, self.j
         r = pos[j] - pos[i] + torch.einsum("pk,pkl->pl", self.image, ctx.cell[self.sys])
-        index_add_(energy, self.sys, -self.f * torch.linalg.vector_norm(r, dim=-1))
+        self._add("sys", energy, self.sys, -self.f * torch.linalg.vector_norm(r, dim=-1))

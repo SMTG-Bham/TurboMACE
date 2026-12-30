@@ -13,7 +13,7 @@ from __future__ import annotations
 import torch
 
 from .._segsum import Segments
-from ..relax.cell import inv33
+from ..relax.cell import det33, inv33
 from . import integrators as integ
 from .component import Stage
 
@@ -205,14 +205,12 @@ class MDStepper:
         if cons.has_cell:
             f_sym = cons.cell(st, f)  # FixSymmetry's systems only; the others' F is returned as it is
             changed = (f_sym != f).any(-1).any(-1)
-            if bool(changed.any()):
-                fix = torch.linalg.solve(f, f_sym)  # F^-1 F_sym
-                moved = changed[st.system]
-                st.pos.copy_(torch.where(moved[:, None], torch.einsum("ni,nij->nj", st.pos, fix[st.system]),
-                                         st.pos))
-                cell = torch.where(changed[:, None, None], cell0 @ f_sym, cell)
-                st.set_cell(cell, torch.linalg.det(cell).abs())
-                f = torch.where(changed[:, None, None], f_sym, f)
+            fix = inv33(f) @ f_sym
+            st.pos.copy_(torch.where(changed[st.system][:, None],
+                                     torch.einsum("ni,nij->nj", st.pos, fix[st.system]), st.pos))
+            cell = torch.where(changed[:, None, None], cell0 @ f_sym, cell)
+            st.set_cell(cell, torch.where(changed, det33(cell).abs(), st.volume))
+            f = torch.where(changed[:, None, None], f_sym, f)
         ref = torch.einsum("ni,nij->nj", x0, f[st.system])
         cons.adjust_positions(st, ref, st.pos)
 
