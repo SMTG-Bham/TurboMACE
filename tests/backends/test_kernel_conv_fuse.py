@@ -273,7 +273,7 @@ def test_cpu_conv_reverse_t_parity_bit_identical(tmp_path, revt_programs):
 
 
 PART_SCRIPT = r'''
-import json, sys
+import json, os, sys
 import numpy as np
 from support.halo_helpers import _cell, _graphs
 from turbomace import load
@@ -308,6 +308,10 @@ for precision, name, program, load_kw in [(p, *c) for p in spec["precisions"] fo
     # with one edge twice (unpaired edges whose senders do receive edges), and the thinned list with moved atoms.
     eng.set_halo(dom["off"], dom["send_rows"], dom["off"], dom["recv_rows"], 0, exchange)
     run(eng, dom, dom["pos"], 1, f"{name}/halo")
+    if "TM_BSPLINE" in os.environ and load_kw.get("radial") != "exact":
+        wanted = "bspline" if os.environ["TM_BSPLINE"] == "1" else "cubic"
+        used = {k.split()[-1] for k, v in eng.memory_report().items() if k.startswith("radial ") and v}
+        assert used == {wanted}, (name, precision, used, wanted)
     moved = dom["pos"].copy()
     moved[:n] += shake
     moved[n:] += shake[dom["owner"]]
@@ -512,7 +516,7 @@ def test_cpu_conv_backward_on_spline_rows(tmp_path, isa):
         ("c10", dict(hidden="10x0e+10x1o"), {}),  # not whole pairs of vectors at any width: 2 doubles on arm64
     ])
     run = lambda threads="4", names=None, **kw: _run_part(  # noqa: E731
-        tmp_path, cases, dict(TM_ISA=isa, OMP_NUM_THREADS=threads, **kw), names=names)[0]
+        tmp_path, cases, dict(TM_ISA=isa, OMP_NUM_THREADS=threads, TM_XTABLE="0", **kw), names=names)[0]
     for bspline in "10":
         env = dict(TM_BSPLINE=bspline)
         ref, got = run(TM_CONV_BWD_ROWS="0", **env), run(TM_CONV_BWD_ROWS="1", **env)
@@ -528,10 +532,12 @@ def test_cpu_conv_backward_on_spline_rows(tmp_path, isa):
                 assert not np.array_equal(got[k], ref[k]), k
     name = ("residual",)
     plain = [run(names=name, TM_CONV_BWD_ROWS=on, TM_BSPLINE="0", TM_SPLINE_ILV="0", TM_SPLINE_PACK="0") for on in "01"]
-    noskip = [run(names=name, TM_CONV_BWD_ROWS=on, TM_CONV_SKIP="0") for on in "01"]
+    for bspline in "01":
+        noskip = [run(names=name, TM_CONV_BWD_ROWS=on, TM_BSPLINE=bspline, TM_CONV_SKIP="0") for on in "01"]
+        for k in noskip[1]:
+            assert noskip[0][k].tobytes() == noskip[1][k].tobytes(), k
     _close(plain[1], plain[0])
     for k in plain[1]:
-        assert noskip[0][k].tobytes() == noskip[1][k].tobytes(), k
         if k.startswith("fp32"):
             assert plain[1][k].tobytes() == got[k].tobytes(), k
         if k.endswith("forces"):
