@@ -21,3 +21,12 @@ def stress_volume(cell, pbc, polar=False):
     if vol <= 1e-10 or (polar and not np.asarray(pbc, dtype=bool).all()):
         return 0.0
     return vol
+
+
+def stress_volumes(cells, pbcs, polar=False):
+    """:func:`stress_volume` of every structure, ``(S,)`` from cells ``(S, 3, 3)`` and periodicities ``(S, 3)``."""
+    vol = np.abs(np.linalg.det(np.asarray(cells, dtype=np.float64).reshape(-1, 3, 3)))
+    none = vol <= 1e-10
+    if polar:
+        none |= ~np.asarray(pbcs, dtype=bool).reshape(-1, 3).all(axis=1)
+    return np.where(none, 0.0, vol)

@@ -929,6 +929,13 @@ struct CudaEngineImpl {
   int64_t rows_no_room = -1;  // the graph whose arrays did not fit in memory: its calls keep the list order
   int64_t live() const { return skin_rows && active_epoch == graph_epoch ? active_count : g.E; }
   int64_t edge_slots() const { return g.E + (skin_rows ? 1 : 0); }  // with the slot inactive edges read
+  // Whether a graph of S structures takes the schedules tuned on single ones. They need the whole graph in one view and
+  // read no system index, so on SM100 batches with as many atoms take them too (TM_BATCH_SCHEDULES=0: they do not).
+  bool single_schedules(int64_t S) const {
+    static const bool batches = env_int("TM_BATCH_SCHEDULES", 1) != 0;
+    return S == 1 || (S > 1 && sm100 && batches);
+  }
+  bool single_schedules() const { return single_schedules(g.S); }
   int64_t given_version = -1;  // set_list_cutoff: the radius of the list with this graph version
   double given_cutoff = 0;
   DBuf<unsigned long long> active_total;
@@ -1637,8 +1644,8 @@ int64_t conv_loc_bytes(const CudaEngineImpl& E, int64_t edges);
 // cuda_conv.cu, fixed-point dE/dH (#766): every conv that needs dE/dH takes the fixed-point receiver pass on an
 // untiled call (so no per-edge rows); the bytes of its sums for N rows (0 where not); size them for this call
 bool conv_fixed_all(CudaEngineImpl& E);
-// this call's convolutions, and its other ops, read edges only through GView::rows (TM_SKIN_ROWS)
-bool conv_rows_only(CudaEngineImpl& E);
+// the convolutions of an untiled call of N atoms, and its other ops, read edges only through GView::rows (TM_SKIN_ROWS)
+bool conv_rows_only(CudaEngineImpl& E, int64_t N);
 bool radial_rows_only(const CudaEngineImpl& E);
 int64_t conv_gx_bytes(CudaEngineImpl& E, int64_t N);
 void conv_gx_prepare(CudaEngineImpl& E, int64_t N);

@@ -29,7 +29,7 @@ from ._env import env_get, env_is, env_set, env_str
 from ._graph_version import next_graph_version
 from ._memory import _is_oom
 from ._threads import omp_threads
-from ._stress import stress_volume
+from ._stress import stress_volume, stress_volumes
 from ._hip_backend import serialized as _hip_serialized
 from .lowering import _f64, _lin_fold_enabled, lower
 from .program import Program
@@ -61,6 +61,8 @@ def _cuda_gpu_list(atoms_list) -> bool:
     n_atoms = sum(len(a) for a in atoms_list)
     if n_atoms < _CUDA_NL_MIN_ATOMS:
         return False
+    if n_atoms >= _CUDA_NL_OPEN_FACTOR * _CUDA_NL_MIN_ATOMS:  # whatever is periodic
+        return True
     n_open = sum(len(a) for a in atoms_list if not np.all(a.pbc))
     return n_atoms - n_open + n_open / _CUDA_NL_OPEN_FACTOR >= _CUDA_NL_MIN_ATOMS
 # a polar model's total multipoles per atom are [q, p_y, p_z, p_x] (l = 1 in the order of the harmonics of (y, z, x),
@@ -754,7 +756,8 @@ class TurboMACE:
 
     @property
     def dispersion_stats(self):
-        """Per-system native dispersion cache/allocation statistics, or an empty list."""
+        """Native dispersion cache/allocation statistics, one entry per system or one for a batch evaluated as a
+        whole, or an empty list."""
         state = getattr(self, "_dispersion_state", None)
         return [] if state is None else state.stats
 
@@ -964,7 +967,7 @@ class TurboMACE:
                 raise ValueError(f"{name} must be a contiguous int32 tensor of shape {shape} on {dev}")
         if int(version) < 0:
             raise ValueError("prepare_graph needs a non-negative graph version")
-        if S < 0 or (N and S == 0) or S > np.iinfo(np.int32).max:
+        if S < 0 or (N and S == 0) or S > _INT32_MAX:
             raise ValueError("n_systems must be positive for nonempty positions and fit int32")
         if dev.type == "mps":
             torch.mps.synchronize()  # the engine reads the buffers in place
@@ -1180,7 +1183,7 @@ class TurboMACE:
             pass
 
         def no_room(n_edges):
-            if n_edges > np.iinfo(np.int32).max:  # stored graphs use int32 edge ids
+            if n_edges > _INT32_MAX:  # stored graphs use int32 edge ids
                 return True
             return _free_bytes(dev) < _STORED_GRAPH_BYTES_PER_EDGE * n_edges + (2 << 30)
 
@@ -1376,7 +1379,8 @@ class TurboMACE:
             S = operator.index(n_systems)
         except TypeError:
             raise TypeError("n_systems must be an integer") from None
-        if isinstance(n_systems, (bool, np.bool_)) or S < 0 or S > np.iinfo(np.int32).max:
+        big = _INT32_MAX
+        if isinstance(n_systems, (bool, np.bool_)) or S < 0 or S > big:
             raise ValueError("n_systems must be a nonnegative int32-sized integer")
         on_mps = (self.is_metal and isinstance(positions, torch.Tensor)
                   and positions.device.type == "mps")
@@ -1420,16 +1424,15 @@ class TurboMACE:
         if not owned:
             self._prepared = None  # these edge arrays replace the graph the engine owned
             self._prepared_counts = False
-        big = np.iinfo(np.int32).max
         if N > big or (E > big and not (owned and getattr(self, "_prepared_counts", False))):
             raise ValueError("atom and edge counts must fit int32 indices (more edges: an engine-owned counts-only graph, "
                              "as large compute() and md/relax batches build)")
         if N and S == 0:
             raise ValueError("n_systems must be positive for nonempty positions")
-        for name, tensor, shape in (("species", species, (N,)), ("system", system, (N,)),
-                                    ("receiver", receiver, (E,)), ("shifts", shifts, (E, 3))):
-            if tensor is None and owned:
-                continue
+        shapes = (("species", species, (N,)), ("system", system, (N,)))
+        if not owned:
+            shapes += (("receiver", receiver, (E,)), ("shifts", shifts, (E, 3)))
+        for name, tensor, shape in shapes:
             if tensor.shape != shape:
                 raise ValueError(f"{name} must have shape {shape}, got {tuple(tensor.shape)}")
         if image_shifts and self.is_metal:  # owned graph: the engine forms the shifts from the cells
@@ -1489,18 +1492,24 @@ class TurboMACE:
                 for t, d in zip((energy, F, W, NE), disp):
                     if t is not None:
                         t.add_(torch.from_numpy(d).to(device=dev, dtype=real))
-        elif self.is_cuda:
+        elif self.is_cuda:  # the engine on the GPU, and its dispersion
             ptr = lambda t: 0 if t is None else t.data_ptr()  # noqa: E731
             stream = torch.cuda.current_stream(dev).cuda_stream
             args = (N, E, S, ptr(positions), ptr(species), ptr(system), ptr(sender),
                     ptr(receiver), ptr(shifts), int(version), forces, virial,
                     ptr(energy), ptr(F), ptr(W), ptr(NE), stream)
             run = None
+            static = out is not None and os.environ.get("TM_STATIC_IO", "").strip() != "0"
             if self.dispersion is not None:
                 def run():
                     contexts, host_cells, host_pbc = self._dispersion_state.prepare(
                         species, system, S, int(version), hcells, pbc, atomic_numbers, total_charges, start_cells)
-                    if self.dispersion.model == "fourier_d3":  # the engine, then each system on the same stream
+                    batch = self._dispersion_state.batch
+                    if batch is not None:  # the engine, then all systems in one set of kernels on the same stream
+                        self.engine.set_static_io(static)  # they add to the engine's outputs in place
+                        self.engine.compute_ptr(*args)
+                        batch.compute_ptr(ptr(positions), ptr(energy), ptr(F), ptr(W), ptr(NE), stream)
+                    elif self.dispersion.model == "fourier_d3":  # the engine, then each system on the same stream
                         self.engine.compute_ptr(*args)
                         for s, context in enumerate(contexts):
                             context.compute_ptr(ptr(positions), host_cells[s], [bool(v) for v in host_pbc[s]],
@@ -1509,10 +1518,11 @@ class TurboMACE:
                     else:
                         self.engine.compute_dispersion_ptr(*args, contexts, host_cells, host_pbc)
             self._cuda_launch(args, cells.data_ptr() if image_shifts else 0,
-                              out is not None and self.dispersion is None
-                              and os.environ.get("TM_STATIC_IO", "").strip() != "0", run)
+                              static and self.dispersion is None, run)
             if check_geometry:
                 self.engine.check_geometry()
+                if self._dispersion_state is not None:
+                    self._dispersion_state.check()
         else:
             np_ = lambda t: None if t is None else t.numpy()  # noqa: E731
             if self.is_metal and owned:  # the engine-owned graph: no edge arrays
@@ -1894,6 +1904,8 @@ class TurboMACE:
             external_fields=external_fields)
         out = {k: v.cpu().numpy() for k, v in res.items()}
         self.engine.check_geometry()
+        if self._dispersion_state is not None:
+            self._dispersion_state.check()
         return out
 
     def _compute_device_graph(self, g, forces, virial, features):
@@ -3107,13 +3119,10 @@ class TurboMACE:
         if forces:
             out["forces"] = res["forces"]
         if stress:
-            st = np.zeros((len(cells), 3, 3))
-            for s, (cell, pbc) in enumerate(zip(cells, pbcs)):
-                # any cell with a positive volume
-                vol = stress_volume(cell, pbc, self.is_polar) if volumes is None else volumes[s]
-                if vol:
-                    st[s] = res["dE_dstrain"][s] / vol
-            out["stress"] = st
+            # any cell with a positive volume
+            vol = stress_volumes(cells, pbcs, self.is_polar) if volumes is None else np.asarray(volumes)
+            virial, vol = np.asarray(res["dE_dstrain"]), vol.reshape(-1, 1, 1)
+            out["stress"] = np.divide(virial, vol.astype(virial.dtype), out=np.zeros((len(cells), 3, 3)), where=vol != 0)
         for k in ("charges", "dipoles", "dipole", "spins", "spin_charge_density", "atom_virial",  # polar;
                   "latent_charges", "les_energy", "les_node_energy"):  # MACELES
             if k in res:

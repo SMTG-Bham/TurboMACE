@@ -40,20 +40,13 @@ from __future__ import annotations
 import torch
 from ase import units
 
-from . import _chain
-from . import integrators as integ
+from . import _chain, _couple, _mat3
 from .component import Barostat, Stage, finite, positive
 from .schedule import check_positive
 
 __all__ = ["IsotropicMTK", "MTK", "MaskedMTK"]
 
 _ORTHO_TOL = 1e-8  # |cos| between an active cell axis and the other axes (MaskedMTK)
-
-
-def _sym_expm(m):
-    """``exp(m)`` of symmetric ``(S, 3, 3)`` matrices (eigendecomposition)."""
-    w, q = torch.linalg.eigh(0.5 * (m + m.transpose(1, 2)))
-    return (q * torch.exp(w)[:, None, :]) @ q.transpose(1, 2)
 
 
 def _row_apply(x, mat, system):
@@ -67,7 +60,14 @@ class _MTKBase(Barostat):
     stages = (Stage.PRE_STEP, Stage.MID, Stage.POST_STEP)
     inner = True
     state_tags = {"p": "sys", "xi": "sys", "pxi": "sys"}
+    native = True  # its parts have a native step (turbomace.md._couple)
     _divisor = 3.0  # W_g = (N_f + 3) kT tau^2 / 3; isotropic: 1
+
+    @property
+    def graph_safe(self):
+        """Its matrix functions are CUDA kernels (:mod:`turbomace.md._mat3`) and its state is in the step graphs'
+        ring; molecular scaling indexes the clusters."""
+        return not self.molecular and _mat3.graph_safe()
 
     def _init(self, pressure, tau, chain_tau, chain_length, chain_steps, molecular=False):
         self._set_molecular(molecular)
@@ -129,13 +129,21 @@ class _MTKBase(Barostat):
     def _scale_velocities(self, st, vg, h):
         a = vg + (vg.diagonal(dim1=1, dim2=2).sum(1) / self._dof(st))[:, None, None] * torch.eye(
             3, dtype=vg.dtype, device=vg.device)
-        self._scale_velocity(st, _sym_expm(-a * h))
+        self._scale_velocity(st, _mat3.sym_expm(-a * h))
+
+    def moves_cell(self, st, stage):
+        return stage is Stage.MID
 
     def apply(self, st, stage):
         cs = st.cstate
         wb, nb, q = self._masses(st)
         half = 0.5 * st.dt
         p0 = self.pressure * units.GPa
+        if self.native and not self.molecular and _couple.mtk(
+                st, {Stage.PRE_STEP: _couple.MTK_BEFORE, Stage.MID: _couple.MTK_MOVE}.get(stage, _couple.MTK_AFTER), p0,
+                cs["p"], wb, self._n_baro(), cs["xi"], cs["pxi"], q, _chain.sub_steps(half, self.chain_steps, 3),
+                self.chain_steps):
+            return
         if stage is Stage.PRE_STEP:
             self._chain_half(st, cs, wb, nb, q)
             cs["p"].add_(self._force(st, p0) * half)  # no fused add: batch-independent bits
@@ -152,7 +160,7 @@ class _MTKBase(Barostat):
             self._chain_half(st, cs, wb, nb, q)
 
     def _expm_cell(self, st, p, wb, vg):
-        return _sym_expm(vg * st.dt)
+        return _mat3.sym_expm(vg * st.dt)
 
     def _orient(self, st, cs, cell):
         """The new cell (variants whose steps do not commute rotate the whole system back here)."""
@@ -276,7 +284,7 @@ class MTK(_MTKBase):
         # products of exponentials of non-commuting symmetric v_g turn the box slowly; rotate the whole system
         # (cell, positions, velocities, the cell momentum p_g -> Q^T p_g Q) back to the input cell's orientation.
         # A rigid rotation changes neither the energy nor the conserved quantity.
-        q = integ.unrotate(cell, st.cell_ref)
+        q = _mat3.unrotate(cell, st.cell_ref)
         for x in (st.pos, st.vel):  # a rigid rotation of everything (molecules stay rigid)
             x.copy_(_row_apply(x, q, st.system))
         cs["p"].copy_(q.transpose(1, 2) @ cs["p"] @ q)
@@ -305,6 +313,7 @@ class MaskedMTK(_MTKBase):
         The cell axes (rows) whose length fluctuates (default ``(False, False, True)``).
 """ + _DOC_PARAMS.format(mass="``W_g = (N_f + 3) kT tau^2 / 3``").split("Parameters\n    ----------\n", 1)[1]
 
+    native = False
     params = ("mask", "pressure", "tau", "chain_tau", "chain_length", "chain_steps")
 
     def __init__(self, mask=(False, False, True), pressure: float = 0.0, tau: float = 1000.0, chain_tau=None,

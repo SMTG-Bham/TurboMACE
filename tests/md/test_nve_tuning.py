@@ -109,12 +109,16 @@ def test_wide_skin_scope(monkeypatch, ops):
     gpu = [(10, 0)]
     monkeypatch.setattr(torch.version, "hip", None)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device: gpu[0])
+    free = [160 << 30]
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device: (free[0], 180 << 30))
+    for name in ("memory_reserved", "memory_allocated"):  # what earlier tests left in PyTorch's cache is free too
+        monkeypatch.setattr(torch.cuda, name, lambda device: 0)
     monkeypatch.delenv("TM_DETERMINISTIC", raising=False)
     monkeypatch.delenv("TM_SKIN_ROWS", raising=False)
     dev, cfg = torch.device("cuda"), dict(skin="auto")
 
     def item(n=512, density=.085, pbc=(True, True, True)):
-        return SimpleNamespace(n=n, cell=np.eye(3) * (n / density) ** (1 / 3), pbc=np.array(pbc))
+        return SimpleNamespace(n=n, cell=np.eye(3) * (n / density) ** (1 / 3), pbc=np.array(pbc), numbers=np.arange(1, 3))
 
     for n in (8, 512, 4096, 65536):
         assert _packed_skin(cfg, [item(n)], dev, model) == 2.
@@ -124,13 +128,33 @@ def test_wide_skin_scope(monkeypatch, ops):
         assert _packed_skin(cfg, [one], dev, model) == 0
     for gpu[0], width in (((8, 6), 0.), ((8, 0), 2.), ((10, 0), 2.)):
         assert _packed_skin(cfg, [item()], dev, model) == width
-    assert _packed_skin(cfg, [item(), item()], dev, model) == 0
+    assert _packed_skin(cfg, [item(), item(64)], dev, model) == 2.  # a batch, by its densest structure
+    assert _packed_skin(cfg, [item(), item(density=.1)], dev, model) == _packed_skin(cfg, [item(density=.1)], dev, model)
+    assert _packed_skin(cfg, [item(), item(density=.3)], dev, model) == 0.
+    assert _packed_skin(cfg, [item(), item(pbc=(False,) * 3)], dev, model) == 0
+    assert _packed_skin(cfg, [item(4)] * 2, dev, model) == 2. and _packed_skin(cfg, [item(4)] * 2, dev, model, 4) == 0
+    assert _packed_skin(cfg, [item(40000)] * 2, dev, model) == 0
+    assert _packed_skin(cfg, [item(40000)] * 2, dev, model, 40000) == 2.  # one structure per call
     assert _packed_skin(dict(skin=1.), [item()], dev, model) == 0
     assert _packed_skin(cfg, [item()], torch.device("cpu"), model) == 0
     for attr, value in [("radial", "exact"), ("dispersion", object()), ("program", SimpleNamespace(ops=[]))]:
         with monkeypatch.context() as patch:
             patch.setattr(model, attr, value)
             assert _packed_skin(cfg, [item()], dev, model) == 0
+    with monkeypatch.context() as patch:  # another model: the engine tells
+        patch.setattr(model, "program", SimpleNamespace(ops=[]))
+        patch.setattr(model, "species_of", lambda numbers: np.asarray(numbers) + 3, raising=False)
+        for packs in (True, False):
+            asked = []
+            patch.setattr(model, "engine", SimpleNamespace(packs_rows=lambda *a: asked.append(a) or packs), raising=False)
+            assert _packed_skin(cfg, [item(), item(64)], dev, model) == 2. * packs and asked == [(576, [4, 5])]
+    model._wide_room.clear()
+    free[0] = 10 << 30  # room for 6,710 atoms in fp64 and 26,843 in fp32
+    for precision, n in (("fp64", 6710), ("fp32", 26843)):
+        model.precision = precision
+        assert [_packed_skin(cfg, [item(k)], dev, model) for k in (n + 1, n)] == [0., 2.]
+    free[0] = 1 << 30  # the engine holds the memory of a size that ran
+    assert [_packed_skin(cfg, [item(k)], dev, model) for k in (n + 1, n)] == [0., 2.]
     for name in ("TM_JIT", "TM_CONV_ATOMIC"):  # their kernels read every stored edge
         with monkeypatch.context() as patch:
             patch.setenv(name, "0")

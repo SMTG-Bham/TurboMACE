@@ -9,7 +9,16 @@
 #include <vector>
 
 #include "turbomace/neighbors.hpp"
+#include "turbomace/relax_host.hpp"
 #include "turbomace/cv_geometry.hpp"
+#include "turbomace/md_cell.hpp"
+#include "turbomace/md_chain.hpp"
+#include "turbomace/md_host.hpp"
+#include "turbomace/pimd_ring.hpp"
+#include "turbomace/bonds.hpp"
+#include "turbomace/md_couple.hpp"
+#include "turbomace/symmetry.hpp"
+#include "turbomace/symmetry_average.hpp"
 #ifdef TURBOMACE_CUDA
 #include "turbomace/cuda_engine.hpp"
 #include "turbomace/cuda_preload.hpp"
@@ -135,6 +144,8 @@ void bind_cuda_engine(nb::module_& m, const char* name) {
       .def("set_image_cells", &Engine::set_image_cells)
       .def("set_order_positions", &Engine::set_order_positions)
       .def("set_list_cutoff", &Engine::set_list_cutoff)
+      .def("packs_rows", &Engine::packs_rows, nb::arg("n_atoms"), nb::arg("elements") = std::vector<int32_t>(),
+           nb::call_guard<nb::gil_scoped_release>())
       .def(
           "set_system_inputs",
           [](Engine& e, int64_t S, F64 cells, F64 pbc, F64 charge, F64 spin, F64 field) {
@@ -232,6 +243,176 @@ void bind_cuda_engine(nb::module_& m, const char* name) {
 }
 #endif
 
+// The CPU MD step's arithmetic (md_host.hpp) on NumPy views of the state: float64 and contiguous, never converted, so
+// that in-place writes reach the state.
+static void bind_md_host(nb::module_& m) {
+  using Rows = nb::ndarray<double, nb::shape<-1, 3>, nb::c_contig, nb::device::cpu>;
+  using CRows = nb::ndarray<const double, nb::shape<-1, 3>, nb::c_contig, nb::device::cpu>;
+  using CVec = nb::ndarray<const double, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+  using CIndex = nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+  using CAny = nb::ndarray<const double, nb::c_contig, nb::device::cpu>;
+  auto same = [](size_t a, size_t b) {
+    if (a != b) throw nb::value_error("arrays of different lengths");
+  };
+  m.def("_md_kick", [=](Rows v, CRows f, CVec inv_mass, double h) {
+    same(f.shape(0), v.shape(0));
+    same(inv_mass.shape(0), v.shape(0));
+    md_host::kick(int64_t(v.shape(0)), v.data(), f.data(), inv_mass.data(), h);
+  }, nb::arg("vel").noconvert(), nb::arg("forces").noconvert(), nb::arg("inv_mass").noconvert(), nb::arg("h"));
+  m.def("_md_drift", [=](Rows x, CRows v, double h) {
+    same(v.shape(0), x.shape(0));
+    md_host::drift(int64_t(x.shape(0)), x.data(), v.data(), h);
+  }, nb::arg("pos").noconvert(), nb::arg("vel").noconvert(), nb::arg("h"));
+  m.def("_md_ou", [=](Rows v, double c1, CAny sigma, CRows xi) {
+    same(sigma.size(), v.shape(0));
+    same(xi.shape(0), v.shape(0));
+    md_host::ou(int64_t(v.shape(0)), v.data(), c1, sigma.data(), xi.data());
+  }, nb::arg("vel").noconvert(), nb::arg("c1"), nb::arg("sigma").noconvert(), nb::arg("xi").noconvert());
+  m.def("_md_remove_com", [=](Rows v, CVec mass, CIndex system, CVec total_mass, CVec mask) {
+    const size_t S = total_mass.shape(0);
+    same(mass.shape(0), v.shape(0));
+    same(system.shape(0), v.shape(0));
+    if (mask.is_valid()) same(mask.shape(0), S);
+    for (size_t i = 0; i < system.shape(0); ++i)
+      if (system.data()[i] < 0 || size_t(system.data()[i]) >= S) throw nb::index_error("system index out of range");
+    std::vector<double> p(3 * S);
+    md_host::remove_com(int64_t(v.shape(0)), v.data(), mass.data(), system.data(), int64_t(S), total_mass.data(),
+                        mask.is_valid() ? mask.data() : nullptr, p.data());
+  }, nb::arg("vel").noconvert(), nb::arg("mass").noconvert(), nb::arg("system").noconvert(),
+        nb::arg("total_mass").noconvert(), nb::arg("mask").noconvert().none());
+  m.def("_md_max_norm", [=](CRows a, CRows b) {
+    if (b.is_valid()) same(b.shape(0), a.shape(0));
+    return md_host::max_norm(int64_t(a.shape(0)), a.data(), b.is_valid() ? b.data() : nullptr);
+  }, nb::arg("a").noconvert(), nb::arg("b").noconvert().none() = nb::none());
+  m.def("_md_all_finite", [](CAny a) { return md_host::all_finite(int64_t(a.size()), a.data()); },
+        nb::arg("a").noconvert());
+}
+
+// The CPU relaxation step's loops (turbomace/relax_host.hpp) on NumPy views of the state.
+static void bind_relax_host(nb::module_& m) {
+  using Any = nb::ndarray<double, nb::c_contig, nb::device::cpu>;
+  using CAny = nb::ndarray<const double, nb::c_contig, nb::device::cpu>;
+  using CIndex = nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+  using Index = nb::ndarray<int64_t, nb::c_contig, nb::device::cpu>;
+  using CAnyIndex = nb::ndarray<const int64_t, nb::c_contig, nb::device::cpu>;
+  using Flags = nb::ndarray<bool, nb::c_contig, nb::device::cpu>;
+  using CFlags = nb::ndarray<const bool, nb::c_contig, nb::device::cpu>;
+  auto size = [](const auto& a, int64_t n) {
+    if (int64_t(a.size()) != n) throw nb::value_error("array of unexpected size");
+  };
+  auto rows_of = [=](const CIndex& system, int64_t n_systems, const CAny& step_scale) {
+    relax_host::Rows rows;
+    rows.n = int64_t(system.shape(0));
+    rows.n_systems = n_systems;
+    rows.system = system.data();
+    if (step_scale.is_valid()) {
+      size(step_scale, rows.n);
+      rows.step_scale = step_scale.data();
+    }
+    for (int64_t r = 0; r < rows.n; ++r)
+      if (rows.system[r] < 0 || rows.system[r] >= n_systems) throw nb::index_error("system index out of range");
+    return rows;
+  };
+  auto ring_of = [=](const relax_host::Rows& rows, Any& s, Any& y, Any& rho, Any& gamma, Flags& valid, Index& head) {
+    relax_host::Ring ring;
+    if (s.ndim() != 3 || s.shape(0) < 1) throw nb::value_error("the history has the shape (memory, rows, 3)");
+    ring.m = int64_t(s.shape(0));
+    for (Any* a : {&s, &y}) size(*a, 3 * ring.m * rows.n);
+    for (Any* a : {&rho, &gamma}) size(*a, ring.m * rows.n_systems);
+    size(valid, ring.m * rows.n_systems);
+    size(head, rows.n_systems);
+    ring.s = s.data(), ring.y = y.data(), ring.rho = rho.data(), ring.gamma = gamma.data();
+    ring.valid = valid.data(), ring.head = head.data();
+    for (int64_t i = 0; i < rows.n_systems; ++i)
+      if (ring.head[i] < 0 || ring.head[i] >= ring.m) throw nb::index_error("history slot out of range");
+    return ring;
+  };
+  const auto keep = nb::arg().noconvert();
+  m.def("_relax_lbfgs", [=](CIndex system, CAny step_scale, CAny x, CAny f, CFlags live, Any s, Any y, Any rho,
+                            Any gamma, Flags valid, Index head, Any prev_x, Any prev_g, Flags has_prev, Any dr,
+                            double h0, double maxstep, double curvature_eps) {
+    const auto rows = rows_of(system, int64_t(live.size()), step_scale);
+    auto ring = ring_of(rows, s, y, rho, gamma, valid, head);
+    for (const CAny* a : {&x, &f}) size(*a, 3 * rows.n);
+    for (Any* a : {&prev_x, &prev_g, &dr}) size(*a, 3 * rows.n);
+    size(has_prev, rows.n_systems);
+    relax_host::lbfgs(rows, ring, x.data(), f.data(), live.data(), prev_x.data(), prev_g.data(), has_prev.data(), h0,
+                      maxstep, curvature_eps, dr.data());
+  }, keep, nb::arg().noconvert().none(), keep, keep, keep, keep, keep, keep, keep, keep, keep, keep, keep, keep, keep,
+        nb::arg("h0"), nb::arg("maxstep"), nb::arg("curvature_eps"));
+  m.def("_relax_two_loop", [=](CIndex system, CAny g, Any s, Any y, Any rho, Any gamma, Flags valid, Index head,
+                               Any r, double h0) {
+    const auto rows = rows_of(system, int64_t(head.size()), CAny());
+    auto ring = ring_of(rows, s, y, rho, gamma, valid, head);
+    size(g, 3 * rows.n);
+    size(r, 3 * rows.n);
+    relax_host::two_loop(rows, ring, g.data(), h0, r.data());
+  }, keep, keep, keep, keep, keep, keep, keep, keep, keep, nb::arg("h0"));
+  m.def("_relax_fire", [=](CIndex system, CAny step_scale, CAny f, CFlags live, Any v, Any dt, Any a, Index n,
+                           Flags fresh, Any dr, double maxstep, double dtmax, int64_t n_min, double finc, double fdec,
+                           double astart, double fa) {
+    const auto rows = rows_of(system, int64_t(live.size()), step_scale);
+    size(f, 3 * rows.n);
+    for (Any* b : {&v, &dr}) size(*b, 3 * rows.n);
+    for (Any* b : {&dt, &a}) size(*b, rows.n_systems);
+    size(n, rows.n_systems);
+    size(fresh, rows.n_systems);
+    relax_host::fire(rows, f.data(), live.data(), v.data(), dt.data(), a.data(), n.data(), fresh.data(),
+                     {maxstep, dtmax, finc, fdec, astart, fa, n_min}, dr.data());
+  }, keep, nb::arg().noconvert().none(), keep, keep, keep, keep, keep, keep, keep, keep, nb::arg("maxstep"),
+        nb::arg("dtmax"), nb::arg("n_min"), nb::arg("finc"), nb::arg("fdec"), nb::arg("astart"), nb::arg("fa"));
+  m.def("_relax_expm", [=](CAny a, Any out) {
+    const int64_t n = a.ndim() ? int64_t(a.shape(a.ndim() - 1)) : 0;
+    if (a.ndim() < 2 || int64_t(a.shape(a.ndim() - 2)) != n || (n != 3 && n != 6))
+      throw nb::value_error("expected 3 x 3 or 6 x 6 matrices");
+    size(out, int64_t(a.size()));
+    relax_host::expm(int64_t(a.size()) / (n * n), n, a.data(), out.data());
+  }, keep, keep);
+  m.def("_relax_exp_cell_forces", [=](double pressure, CAny x_cell, CAny c, CAny dE_dstrain, CAny cell, Any out,
+                                      Any f_def, Any volume) {
+    const int64_t S = int64_t(c.size());
+    for (const CAny* a : {&x_cell, &dE_dstrain, &cell}) size(*a, 9 * S);
+    for (Any* a : {&out, &f_def}) size(*a, 9 * S);
+    size(volume, S);
+    relax_host::exp_cell_forces(S, pressure, x_cell.data(), c.data(), dE_dstrain.data(), cell.data(), out.data(),
+                                f_def.data(), volume.data());
+  }, nb::arg("pressure"), keep, keep, keep, keep, keep, keep, keep);
+  m.def("_relax_deform_rows", [=](CIndex system, CAny s, CAny f_def, bool transpose, Any pos) {
+    if (f_def.size() % 9) throw nb::value_error("expected 3 x 3 matrices");
+    const auto rows = rows_of(system, int64_t(f_def.size() / 9), CAny());
+    size(s, 3 * rows.n);
+    size(pos, 3 * rows.n);
+    relax_host::deform_rows(rows, s.data(), f_def.data(), transpose, pos.data());
+  }, keep, keep, keep, nb::arg("transpose"), keep);
+  m.def("_relax_bookkeep", [=](CIndex system, CAny energy, CAny forces, CAny cell_force, bool relax_positions,
+                               double fmax, int64_t max_steps, CAnyIndex steps, Flags done, Flags converged,
+                               Flags failed, Any last_energy, Any last_forces, Flags live) {
+    const auto atoms = rows_of(system, int64_t(energy.size()), CAny());
+    size(forces, 3 * atoms.n);
+    size(last_forces, 3 * atoms.n);
+    if (cell_force.is_valid()) size(cell_force, atoms.n_systems);
+    size(steps, atoms.n_systems);
+    size(last_energy, atoms.n_systems);
+    for (Flags* a : {&done, &converged, &failed, &live}) size(*a, atoms.n_systems);
+    relax_host::Progress p{done.data(), converged.data(), failed.data(), last_energy.data(),
+                           last_forces.data()};
+    relax_host::bookkeep(atoms, energy.data(), forces.data(), cell_force.is_valid() ? cell_force.data() : nullptr,
+                         relax_positions, fmax, steps.data(), max_steps, p, live.data());
+  }, keep, keep, keep, nb::arg().noconvert().none(), nb::arg("relax_positions"), nb::arg("fmax"), nb::arg("max_steps"),
+        keep, keep, keep, keep, keep, keep, keep);
+  m.def("_relax_exp_cell_advance", [=](CAny x_cell, CAny dx, CAny c, CFlags live, double max_log_strain, double low,
+                                       double high, Any out, Flags runaway) {
+    const int64_t S = int64_t(c.size());
+    for (const CAny* a : {&x_cell, &dx}) size(*a, 9 * S);
+    size(out, 9 * S);
+    size(live, S);
+    size(runaway, S);
+    relax_host::exp_cell_advance(S, x_cell.data(), dx.data(), c.data(), live.data(), max_log_strain, low, high,
+                                 out.data(), runaway.data());
+  }, keep, keep, keep, keep, nb::arg("max_log_strain"), nb::arg("low"), nb::arg("high"), keep, keep);
+  m.def("_relax_all_finite", [](CAny a) { return relax_host::all_finite(int64_t(a.size()), a.data()); }, keep);
+}
+
 // Each ISA variant is its own extension module (see CMakeLists.txt): the module name is a macro.
 #ifndef TM_MODULE_NAME
 #define TM_MODULE_NAME _core
@@ -239,6 +420,43 @@ void bind_cuda_engine(nb::module_& m, const char* name) {
 #define TM_NB_MODULE(name, var) NB_MODULE(name, var)
 TM_NB_MODULE(TM_MODULE_NAME, m) {
   m.doc() = "TurboMACE engine (CPU backend)";
+  bind_md_host(m);
+  bind_relax_host(m);
+  // fixed bond lengths (turbomace.constraints.bonds, TM_BONDS_FUSED); the addresses are those of float64 and int64 tensors
+  nb::class_<BondArgs>(m, "BondArgs")
+      .def(nb::init<>())
+      .def_rw("n_groups", &BondArgs::n_groups)
+      .def_rw("maxiter", &BondArgs::maxiter)
+      .def_rw("tolerance", &BondArgs::tolerance)
+      .def_rw("first", &BondArgs::first)
+      .def_rw("pair", &BondArgs::pair)
+      .def_rw("image", &BondArgs::image)
+      .def_rw("d2", &BondArgs::d2)
+      .def_rw("system", &BondArgs::system)
+      .def_rw("weight", &BondArgs::weight)
+      .def_rw("cell", &BondArgs::cell)
+      .def_rw("missed", &BondArgs::missed);
+  m.def("_bonds_host", [](const BondArgs& a, int field, uintptr_t x, uintptr_t u, double h) {
+    return bonds_host(a, BondField(field), x, u, h);
+  });
+  // averages over symmetry operations (turbomace.constraints.symmetry); addresses as above
+  nb::class_<SymmetryArgs>(m, "SymmetryArgs")
+      .def(nb::init<>())
+      .def_rw("n_atoms", &SymmetryArgs::n_atoms)
+      .def_rw("n_systems", &SymmetryArgs::n_systems)
+      .def_rw("atom", &SymmetryArgs::atom)
+      .def_rw("first", &SymmetryArgs::first)
+      .def_rw("image", &SymmetryArgs::image)
+      .def_rw("op", &SymmetryArgs::op)
+      .def_rw("rotation", &SymmetryArgs::rotation)
+      .def_rw("moves", &SymmetryArgs::moves)
+      .def_rw("weight", &SymmetryArgs::weight)
+      .def_rw("system", &SymmetryArgs::system)
+      .def_rw("ops", &SymmetryArgs::ops);
+  m.def("_symmetry_mean_host", [](const SymmetryArgs& a, int field, uintptr_t x, uintptr_t u, uintptr_t mean) {
+    symmetry_mean_host(a, SymmetryField(field), x, u, mean);
+  });
+  m.def("_symmetry_cells_host", &symmetry_cells_host);
   m.def("_lower_program", [](const std::string& json, nb::dict sources, bool fuse, bool fold) {
     const auto np = nb::module_::import_("numpy");
     const auto contiguous = np.attr("ascontiguousarray");
@@ -448,6 +666,100 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
   using CvCells = nb::ndarray<const double, nb::shape<-1, 3, 3>, nb::numpy, nb::device::cpu, nb::c_contig>;
   using CvRanks = nb::ndarray<const int32_t, nb::ndim<1>, nb::numpy, nb::device::cpu, nb::c_contig>;
   using CvOutput = nb::ndarray<double, nb::shape<-1, -1, 3>, nb::numpy, nb::device::cpu, nb::c_contig>;
+  using ChainState = nb::ndarray<double, nb::ndim<2>, nb::numpy, nb::device::cpu, nb::c_contig>;
+  using ChainMasses = nb::ndarray<const double, nb::ndim<2>, nb::numpy, nb::device::cpu, nb::c_contig>;
+  using ChainValues = nb::ndarray<const double, nb::ndim<1>, nb::numpy, nb::device::cpu, nb::c_contig>;
+  using ChainScale = nb::ndarray<double, nb::ndim<1>, nb::numpy, nb::device::cpu, nb::c_contig>;
+  m.def("_md_chain", [](ChainState xi, ChainState p, ChainMasses q, ChainValues ke2, ChainValues ndof, ChainValues kt,
+                        int steps, const std::vector<double>& d, ChainScale scale) {
+    const size_t S = xi.shape(0), M = xi.shape(1);
+    if (M < 1 || d.empty() || p.shape(0) != S || p.shape(1) != M || q.shape(0) != S || q.shape(1) != M ||
+        ke2.shape(0) != S || ndof.shape(0) != S || kt.shape(0) != S || scale.shape(0) != S)
+      throw std::invalid_argument("incompatible Nose-Hoover chain arrays");
+    md_chain::half_steps(int64_t(S), int(M), xi.data(), p.data(), q.data(), ke2.data(), ndof.data(), kt.data(), steps,
+                         int(d.size()), d.data(), scale.data());
+  }, nb::arg("xi").noconvert(), nb::arg("p").noconvert(), nb::arg("q").noconvert(), nb::arg("ke2").noconvert(),
+      nb::arg("ndof").noconvert(), nb::arg("kt").noconvert(), nb::arg("steps"), nb::arg("d"),
+      nb::arg("scale").noconvert());
+  m.def("_md_cell", [](int op, CvCells a, nb::object b, nb::ndarray<double, nb::numpy, nb::device::cpu, nb::c_contig> out) {
+    const size_t S = a.shape(0);
+    if (op < 0 || op > md_cell::kDet || (op == md_cell::kUnrotate) == b.is_none() ||
+        out.size() != S * (op == md_cell::kDet ? 1 : 9))
+      throw std::invalid_argument("incompatible 3x3 matrix function arguments");
+    const double* other = nullptr;
+    if (!b.is_none()) {
+      const auto cells = nb::cast<CvCells>(b, false);
+      if (cells.shape(0) != S) throw std::invalid_argument("incompatible 3x3 matrix function arguments");
+      other = cells.data();
+    }
+    md_cell::apply_all(int64_t(S), op, a.data(), other, out.data());
+  }, nb::arg("op"), nb::arg("a").noconvert(), nb::arg("b").none(), nb::arg("out").noconvert());
+  // The propagation of a ring polymer (turbomace/pimd/_ring.py), which keeps the arrays it hands over as addresses.
+  {
+    using Ring = pimd_ring::Args;
+    nb::class_<Ring> ring(m, "PimdRingArgs");
+    ring.def("__init__", [](Ring* a) { new (a) Ring{}; })
+        .def_rw("beads", &Ring::beads).def_rw("atoms", &Ring::atoms).def_rw("parts", &Ring::parts)
+        .def_rw("half_dt", &Ring::half_dt).def_rw("seed", &Ring::seed).def_rw("counter", &Ring::counter);
+    auto address = [&]<class T>(const char* name, T* Ring::* field) {
+      ring.def_prop_rw(name, [field](const Ring& a) { return reinterpret_cast<uintptr_t>(a.*field); },
+                       [field](Ring& a, uintptr_t x) { a.*field = reinterpret_cast<T*>(x); });
+    };
+    address("transform", &Ring::transform), address("q", &Ring::q), address("p", &Ring::p);
+    address("force", &Ring::force), address("bias", &Ring::bias);
+    address("a", &Ring::a), address("b", &Ring::b), address("c", &Ring::c);
+    address("damp", &Ring::damp), address("kick", &Ring::kick), address("keys", &Ring::keys);
+    address("heat", &Ring::heat), address("half_inv_mass", &Ring::half_inv_mass);
+    address("mq", &Ring::mq), address("mp", &Ring::mp), address("mf", &Ring::mf);
+    address("free", &Ring::free), address("hold", &Ring::hold), address("frozen", &Ring::frozen);
+    address("along", &Ring::along), address("ratio", &Ring::ratio), address("com", &Ring::com);
+    address("walker", &Ring::walker);
+    m.def("pimd_ring", &pimd_ring::step, nb::call_guard<nb::gil_scoped_release>());
+    m.def("pimd_ring_com", [](const Ring& a, uintptr_t out) { pimd_ring::com(a, reinterpret_cast<double*>(out)); },
+          nb::call_guard<nb::gil_scoped_release>());
+  }
+  // thermostats and barostats of whole systems (turbomace.md._couple): the arrays as addresses, on the CPU or CUDA
+  nb::class_<md_couple::Args>(m, "MdCoupleArgs")
+      .def("__init__", [](md_couple::Args* p) { new (p) md_couple::Args{}; })
+      .def("set_sub_steps", [](md_couple::Args& a, const std::vector<double>& d) {
+        if (d.empty() || d.size() > size_t(md_chain::kMaxWeights)) throw std::invalid_argument("invalid chain sub-steps");
+        a.n_sub = int64_t(d.size());
+        std::copy(d.begin(), d.end(), a.sub);
+      })
+      .def_rw("kind", &md_couple::Args::kind)
+      .def_rw("dims", &md_couple::Args::dims)
+      .def_rw("n_systems", &md_couple::Args::n_systems)
+      .def_rw("dt", &md_couple::Args::dt)
+      .def_rw("pressure", &md_couple::Args::pressure)
+      .def_rw("c", &md_couple::Args::c)
+      .def_rw("compressibility", &md_couple::Args::compressibility)
+      .def_rw("tau", &md_couple::Args::tau)
+      .def_rw("chain_length", &md_couple::Args::chain_length)
+      .def_rw("chain_steps", &md_couple::Args::chain_steps)
+      .def_rw("chain_dof", &md_couple::Args::chain_dof)
+      .def_rw("offsets", &md_couple::Args::offsets)
+      .def_rw("mass", &md_couple::Args::mass)
+      .def_rw("pos", &md_couple::Args::pos)
+      .def_rw("vel", &md_couple::Args::vel)
+      .def_rw("forces", &md_couple::Args::forces)
+      .def_rw("normals", &md_couple::Args::normals)
+      .def_rw("chi", &md_couple::Args::chi)
+      .def_rw("kt", &md_couple::Args::kt)
+      .def_rw("dof", &md_couple::Args::dof)
+      .def_rw("virial", &md_couple::Args::virial)
+      .def_rw("cell", &md_couple::Args::cell)
+      .def_rw("volume", &md_couple::Args::volume)
+      .def_rw("cell_ref", &md_couple::Args::cell_ref)
+      .def_rw("noise", &md_couple::Args::noise)
+      .def_rw("kinetic", &md_couple::Args::kinetic)
+      .def_rw("factor", &md_couple::Args::factor)
+      .def_rw("momentum", &md_couple::Args::momentum)
+      .def_rw("bath_mass", &md_couple::Args::bath_mass)
+      .def_rw("xi", &md_couple::Args::xi)
+      .def_rw("p_xi", &md_couple::Args::p_xi)
+      .def_rw("q", &md_couple::Args::q)
+      .def_rw("heat", &md_couple::Args::heat);
+  m.def("_md_couple", &md_couple::apply);
   m.def("_cv_images", [](CvVectors d, CvCells cell, CvRanks rank, CvOutput out) {
     if (d.shape(0) != cell.shape(0) || rank.shape(0) != cell.shape(0) ||
         out.shape(0) != d.shape(0) || out.shape(1) != d.shape(1)) throw std::invalid_argument("incompatible CV batches");
@@ -459,6 +771,39 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
       }
     }
   }, nb::arg("vectors").noconvert(), nb::arg("cell").noconvert(), nb::arg("rank").noconvert(), nb::arg("output").noconvert());
+  // The atoms' images under space-group operations (turbomace.constraints.symmetry)
+  using SymFrac = nb::ndarray<const double, nb::shape<-1, 3>, nb::numpy, nb::device::cpu, nb::c_contig>;
+  using SymCell = nb::ndarray<const double, nb::shape<3, 3>, nb::numpy, nb::device::cpu, nb::c_contig>;
+  using SymInts = nb::ndarray<const int64_t, nb::ndim<1>, nb::numpy, nb::device::cpu, nb::c_contig>;
+  using SymRotations = nb::ndarray<const int64_t, nb::shape<-1, 3, 3>, nb::numpy, nb::device::cpu, nb::c_contig>;
+  using SymErrors = nb::ndarray<const double, nb::ndim<1>, nb::numpy, nb::device::cpu, nb::c_contig>;
+  m.def("_symmetry_search", [](SymFrac x, SymInts z, SymCell cell, int64_t anchor, double limit, SymRotations w,
+                               SymErrors errors) {
+    const int64_t n = int64_t(x.shape(0));
+    if (int64_t(z.shape(0)) != n || anchor < 0 || anchor >= n || w.shape(0) != errors.shape(0))
+      throw std::invalid_argument("incompatible symmetry search arrays");
+    symmetry::Found f;
+    {
+      nb::gil_scoped_release nogil;
+      f = symmetry::search(n, x.data(), z.data(), cell.data(), anchor, limit, int64_t(w.shape(0)), w.data(),
+                           errors.data());
+    }
+    return nb::make_tuple(own_array(std::move(f.rotation), {0}), own_array(std::move(f.translation), {0, 3}),
+                          own_array(std::move(f.perm), {0, size_t(n)}), own_array(std::move(f.error), {0}));
+  });
+  // The atom that each operation y = images[g] carries atom i onto, within tol, or the first operation without a map
+  m.def("_symmetry_maps", [](SymFrac x, SymInts z, SymCell cell, CvVectors images, double tol,
+                             nb::ndarray<int64_t, nb::ndim<2>, nb::numpy, nb::device::cpu, nb::c_contig> perm) {
+    const int64_t n = int64_t(x.shape(0)), g = int64_t(images.shape(0));
+    if (int64_t(z.shape(0)) != n || int64_t(images.shape(1)) != n || int64_t(perm.shape(0)) != g ||
+        int64_t(perm.shape(1)) != n)
+      throw std::invalid_argument("incompatible symmetry map arrays");
+    symmetry::Sites sites(n, x.data(), z.data(), cell.data(), tol);
+    std::vector<double> d(size_t(3 * n));
+    for (int64_t k = 0; k < g; ++k)
+      if (!sites.map(images.data() + 3 * n * k, perm.data() + n * k, d.data())) return k;
+    return int64_t(-1);
+  });
   m.def("_cv_rotation", [](CvCells cov, CvOutput out) {
     if (out.shape(0) != cov.shape(0) || out.shape(1) != 3) throw std::invalid_argument("incompatible RMSD batches");
     for (size_t s = 0; s < cov.shape(0); ++s) cv_rotation(cov.data()+9*s, out.data()+9*s);
@@ -938,50 +1283,116 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
   m.def("md_sum", &cuda_md_sum);
   m.def("_md_stretch", &cuda_md_stretch);
   m.def("md_begin", &cuda_md_begin);
+  m.def("_cuda_md_cell", &cuda_md_cell);
+  m.def("_cuda_md_couple", &md_couple::cuda_apply);
+  m.def("_cuda_md_reference", &md_couple::cuda_reference);
+  m.def("_cuda_md_chain", [](int64_t n_systems, int length, uintptr_t xi, uintptr_t p, uintptr_t q, uintptr_t ke2,
+                             uintptr_t ndof, uintptr_t kt, int steps, const std::vector<double>& d, uintptr_t scale,
+                             uintptr_t stream) {
+    cuda_md_chain(n_systems, length, xi, p, q, ke2, ndof, kt, steps, int(d.size()), d.data(), scale, stream);
+  });
   m.def("md_com", &cuda_md_com);
   m.def("md_com_split", &cuda_md_com_split);
   m.def("md_pre", [](const MdPreArgs& a, uintptr_t stream) { cuda_md_pre(a, stream); });
   m.def("md_post", [](int64_t n, double half, uintptr_t vel, uintptr_t forces, uintptr_t inv_mass, uintptr_t nstep,
                       uintptr_t stream) { cuda_md_post(n, half, vel, forces, inv_mass, nstep, stream); });
 
-  // the fused L-BFGS step of fixed-cell relaxations (turbomace.relax._fused, TM_RELAX_FUSED)
-  nb::class_<RelaxLbfgsArgs>(m, "RelaxLbfgsArgs")
-      .def("__init__", [](RelaxLbfgsArgs* p) { new (p) RelaxLbfgsArgs{}; })
-      .def_rw("n_atoms", &RelaxLbfgsArgs::n_atoms)
-      .def_rw("n_systems", &RelaxLbfgsArgs::n_systems)
-      .def_rw("pairs", &RelaxLbfgsArgs::pairs)
-      .def_rw("max_steps", &RelaxLbfgsArgs::max_steps)
-      .def_rw("fmax", &RelaxLbfgsArgs::fmax)
-      .def_rw("h0", &RelaxLbfgsArgs::h0)
-      .def_rw("maxstep", &RelaxLbfgsArgs::maxstep)
-      .def_rw("curvature_eps", &RelaxLbfgsArgs::curvature_eps)
-      .def_rw("offsets", &RelaxLbfgsArgs::offsets)
-      .def_rw("energy", &RelaxLbfgsArgs::energy)
-      .def_rw("forces", &RelaxLbfgsArgs::forces)
-      .def_rw("x", &RelaxLbfgsArgs::x)
-      .def_rw("last_energy", &RelaxLbfgsArgs::last_energy)
-      .def_rw("last_forces", &RelaxLbfgsArgs::last_forces)
-      .def_rw("steps", &RelaxLbfgsArgs::steps)
-      .def_rw("done", &RelaxLbfgsArgs::done)
-      .def_rw("converged", &RelaxLbfgsArgs::converged)
-      .def_rw("failed", &RelaxLbfgsArgs::failed)
-      .def_rw("s", &RelaxLbfgsArgs::s)
-      .def_rw("y", &RelaxLbfgsArgs::y)
-      .def_rw("sy", &RelaxLbfgsArgs::sy)
-      .def_rw("gamma", &RelaxLbfgsArgs::gamma)
-      .def_rw("valid", &RelaxLbfgsArgs::valid)
-      .def_rw("rinv", &RelaxLbfgsArgs::rinv)
-      .def_rw("yy", &RelaxLbfgsArgs::yy)
-      .def_rw("head", &RelaxLbfgsArgs::head)
-      .def_rw("prev_x", &RelaxLbfgsArgs::prev_x)
-      .def_rw("prev_g", &RelaxLbfgsArgs::prev_g)
-      .def_rw("has_prev", &RelaxLbfgsArgs::has_prev)
-      .def_rw("anchor", &RelaxLbfgsArgs::anchor)
-      .def_rw("work", &RelaxLbfgsArgs::work)
-      .def_rw("status", &RelaxLbfgsArgs::status)
-      .def_rw("scratch", &RelaxLbfgsArgs::scratch)
-      .def_rw("ticket", &RelaxLbfgsArgs::ticket);
-  m.def("relax_lbfgs", [](const RelaxLbfgsArgs& a, uintptr_t stream) { cuda_relax_lbfgs(a, stream); });
+  // the fused optimiser step of relaxations (turbomace.relax._fused, TM_RELAX_FUSED)
+  nb::class_<RelaxCellArgs>(m, "RelaxCellArgs")
+      .def_rw("on", &RelaxCellArgs::on)
+      .def_rw("hydrostatic", &RelaxCellArgs::hydrostatic)
+      .def_rw("constant_volume", &RelaxCellArgs::constant_volume)
+      .def_rw("pressure", &RelaxCellArgs::pressure)
+      .def_rw("max_log_strain", &RelaxCellArgs::max_log_strain)
+      .def_rw("volume_low", &RelaxCellArgs::volume_low)
+      .def_rw("volume_high", &RelaxCellArgs::volume_high)
+      .def_rw("list_cutoff", &RelaxCellArgs::list_cutoff)
+      .def_rw("virial", &RelaxCellArgs::virial)
+      .def_rw("stress_virial", &RelaxCellArgs::stress_virial)
+      .def_rw("ref_cell", &RelaxCellArgs::ref_cell)
+      .def_rw("mask", &RelaxCellArgs::mask)
+      .def_rw("scale", &RelaxCellArgs::scale)
+      .def_rw("conv_scale", &RelaxCellArgs::conv_scale)
+      .def_rw("step_scale", &RelaxCellArgs::step_scale)
+      .def_rw("x_cell", &RelaxCellArgs::x_cell)
+      .def_rw("stress", &RelaxCellArgs::stress)
+      .def_rw("f_def", &RelaxCellArgs::f_def)
+      .def_rw("cell", &RelaxCellArgs::cell)
+      .def_rw("pos", &RelaxCellArgs::pos)
+      .def_rw("rows", &RelaxCellArgs::rows)
+      .def_rw("frac", &RelaxCellArgs::frac)
+      .def_rw("list_cinv", &RelaxCellArgs::list_cinv)
+      .def_rw("list_cell", &RelaxCellArgs::list_cell);
+  nb::class_<RelaxFireArgs>(m, "RelaxFireArgs")
+      .def_rw("kind", &RelaxFireArgs::kind)
+      .def_rw("n_min", &RelaxFireArgs::n_min)
+      .def_rw("initial_delay", &RelaxFireArgs::initial_delay)
+      .def_rw("reevaluate", &RelaxFireArgs::reevaluate)
+      .def_rw("dtmax", &RelaxFireArgs::dtmax)
+      .def_rw("dtmin", &RelaxFireArgs::dtmin)
+      .def_rw("finc", &RelaxFireArgs::finc)
+      .def_rw("fdec", &RelaxFireArgs::fdec)
+      .def_rw("astart", &RelaxFireArgs::astart)
+      .def_rw("fa", &RelaxFireArgs::fa)
+      .def_rw("v", &RelaxFireArgs::v)
+      .def_rw("last", &RelaxFireArgs::last)
+      .def_rw("dt", &RelaxFireArgs::dt)
+      .def_rw("a", &RelaxFireArgs::a)
+      .def_rw("n", &RelaxFireArgs::n)
+      .def_rw("i", &RelaxFireArgs::i)
+      .def_rw("fresh", &RelaxFireArgs::fresh)
+      .def_rw("pend", &RelaxFireArgs::pend);
+  nb::class_<RelaxStepArgs>(m, "RelaxStepArgs")
+      .def("__init__", [](RelaxStepArgs* p) { new (p) RelaxStepArgs{}; })
+      .def_rw("n_atoms", &RelaxStepArgs::n_atoms)
+      .def_rw("n_systems", &RelaxStepArgs::n_systems)
+      .def_rw("n_rows", &RelaxStepArgs::n_rows)
+      .def_rw("pairs", &RelaxStepArgs::pairs)
+      .def_rw("max_steps", &RelaxStepArgs::max_steps)
+      .def_rw("fmax", &RelaxStepArgs::fmax)
+      .def_rw("h0", &RelaxStepArgs::h0)
+      .def_rw("maxstep", &RelaxStepArgs::maxstep)
+      .def_rw("curvature_eps", &RelaxStepArgs::curvature_eps)
+      .def_rw("offsets", &RelaxStepArgs::offsets)
+      .def_rw("energy", &RelaxStepArgs::energy)
+      .def_rw("forces", &RelaxStepArgs::forces)
+      .def_rw("x", &RelaxStepArgs::x)
+      .def_rw("last_energy", &RelaxStepArgs::last_energy)
+      .def_rw("last_forces", &RelaxStepArgs::last_forces)
+      .def_rw("steps", &RelaxStepArgs::steps)
+      .def_rw("done", &RelaxStepArgs::done)
+      .def_rw("converged", &RelaxStepArgs::converged)
+      .def_rw("failed", &RelaxStepArgs::failed)
+      .def_rw("s", &RelaxStepArgs::s)
+      .def_rw("y", &RelaxStepArgs::y)
+      .def_rw("sy", &RelaxStepArgs::sy)
+      .def_rw("gamma", &RelaxStepArgs::gamma)
+      .def_rw("valid", &RelaxStepArgs::valid)
+      .def_rw("rinv", &RelaxStepArgs::rinv)
+      .def_rw("yy", &RelaxStepArgs::yy)
+      .def_rw("head", &RelaxStepArgs::head)
+      .def_rw("prev_x", &RelaxStepArgs::prev_x)
+      .def_rw("prev_g", &RelaxStepArgs::prev_g)
+      .def_rw("has_prev", &RelaxStepArgs::has_prev)
+      .def_rw("anchor", &RelaxStepArgs::anchor)
+      .def_rw("work", &RelaxStepArgs::work)
+      .def_rw("status", &RelaxStepArgs::status)
+      .def_rw("scratch", &RelaxStepArgs::scratch)
+      .def_rw("ticket", &RelaxStepArgs::ticket)
+      .def_rw("cell", &RelaxStepArgs::cell)
+      .def_rw("fire", &RelaxStepArgs::fire);
+  m.def("relax_step", [](const RelaxStepArgs& a, uintptr_t stream) { cuda_relax_step(a, stream); });
+  m.def("_bonds_cuda", [](const BondArgs& a, int field, uintptr_t x, uintptr_t u, double h, uintptr_t stream) {
+    bonds_cuda(a, BondField(field), x, u, h, stream);
+  });
+  m.def("_symmetry_mean_cuda", [](const SymmetryArgs& a, int field, uintptr_t x, uintptr_t u, uintptr_t mean,
+                                  uintptr_t stream) {
+    symmetry_mean_cuda(a, SymmetryField(field), x, u, mean, stream);
+  });
+  m.def("_symmetry_cells_cuda", &symmetry_cells_cuda);
+
+  m.def("cuda_pimd_ring", &pimd_ring::cuda_step);
+  m.def("cuda_pimd_ring_com", &pimd_ring::cuda_com);
 
   m.def("_cuda_preload", [](int device, bool single) {
     if (single) f32::preload_modules(device);

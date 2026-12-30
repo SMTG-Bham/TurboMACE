@@ -399,12 +399,12 @@ raise SystemExit(pytest.main(args, plugins=[Inventory()]))
 
 
 @pytest.mark.parametrize("suites, dispersion, polar, count", [
-    ([], False, False, 8), ([], True, True, 21), (["resident", "simulation"], False, False, 47),
+    ([], False, False, 8), ([], True, True, 21), (["resident", "simulation"], False, False, 52),
     (["neighbors", "device-graph"], True, False, 38), (["torchsim", "torchsim"], False, True, 16),
     (["dispersion"], True, False, 46), (["inference", "tiling"], True, False, 79),
     (["domains"], False, False, 10), (["domains-8"], False, False, 9),
     (["ipi", "lammps", "kokkos", "torchsim-water"], False, False, 23),
-    (runner["SUITES"], True, True, 232),
+    (runner["SUITES"], True, True, 237),
 ])
 def test_small_selection_keeps_core_and_all_requested_tests(suites, dispersion, polar, count):
     paths = runner["pytest_selection"](suites, dispersion=dispersion, polar=polar, only_required=True)
@@ -627,7 +627,7 @@ def test_both_plugin_reports_must_cover_all_ranks(tmp_path, fault):
     ("hiprtc", 29, "test_buffered_convolution_gradients[att-exact-fp64]"),
     ("multi-gpu", 1, "test_multi_gpu_host_inference[embedding-spline-fp32]"),
     ("torchsim", 4, "test_torchsim_on_amd[fp64]"),
-    ("simulation", 19, "test_native_step_dispatch[hip-torch-com]"),
+    ("simulation", 24, "test_native_step_dispatch[hip-torch-com]"),
     ("domains", 2, "test_hip_domain_runs[True]"),
     ("domains-8", 1, "test_hip_domains_on_rocm[8]"),
     ("lammps", 6, "test_hip_lammps[HIP-2-fp64]"),
@@ -728,7 +728,7 @@ def test_combined_suites_bind_the_compiler_and_test_both_devices(tmp_path, monke
         assert switches.items() <= env.items()
         if required_only:
             assert "tests/backends/hip" not in command
-            assert len([arg for arg in command if "::test_" in arg]) == 210
+            assert len([arg for arg in command if "::test_" in arg]) == 215
             assert "tests/bench/test_hip_regen.py::test_regen_measurement_on_amd[counts]" in command
         else:
             assert "tests/bench/test_hip_regen.py" in command and "tests/bench/test_hip_rebuild.py" in command
@@ -750,7 +750,7 @@ def test_combined_suites_bind_the_compiler_and_test_both_devices(tmp_path, monke
     record = json.loads((tmp_path / "environment.json").read_text())
     assert checked == [0, 1]
     assert record["required_suites"] == sorted(runner["STANDARD_SUITES"])
-    assert len(record["required_cases"]) == 210
+    assert len(record["required_cases"]) == 215
     assert record["only_required"] == required_only
     assert record["device_graph_settings"] == switches
     assert len(record["device_graph"]) == 6
