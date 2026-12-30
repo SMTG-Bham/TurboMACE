@@ -120,6 +120,60 @@ run 0
     assert np.abs(start - end).min() > 1e-6  # the two meshes differ at every step
 
 
+@_variants("variant,precision", [("cpu", "fp32"), ("cpu", "fp64")])
+def test_lammps_leaves_out_dead_weights(tmp_path, monkeypatch, variant, precision):
+    """With angular weights of 1e-97 in the last layer, as in MACE-MP-0, the pair style leaves these channels out:
+    the numbers of the full calculation (TM_ZERO_PROJECTION=0) and of turbomace.compute, on one and two ranks. On the
+    CPU every digit is the same."""
+    lammps_variant(variant)
+    from support.model_cases import variant_export
+
+    program = variant_export("residual")
+    last = [op for op in program.ops if op.op == "linear" and len(op.attrs["irreps_out"]) > 1][-1]
+    for j, (_, out) in enumerate(last.attrs["paths"]):
+        if out:
+            program.tensors[last.params[f"w{j}"]] = program.tensors[last.params[f"w{j}"]] * 1e-97
+    path, dumps = str(tmp_path / "dead.tmace"), {}
+    program.save(path)
+    for on in "01":
+        monkeypatch.setenv("TM_ZERO_PROJECTION", on)
+        for n in (1, 2):
+            row = thermo_row(check_single_point(tmp_path, variant, precision, path, ranks=(n,)), "Step")
+            dumps[on, n] = row, (tmp_path / "f.dump").read_text()
+    if variant == "cpu":
+        assert dumps["0", 1] == dumps["1", 1] and dumps["0", 2] == dumps["1", 2]
+
+
+def test_lammps_fp64_nested_activation_scales(tmp_path, monkeypatch):
+    """Successive radial activations restore a projection which looks dead in fp32."""
+    lammps_variant("cpu")
+    from support.model_cases import rescaled_radial_export
+
+    _check_restored(tmp_path, monkeypatch, rescaled_radial_export(split=True))
+
+
+def test_lammps_fp64_contraction_scales(tmp_path, monkeypatch):
+    """A cubic contraction restores an apparently tiny weight on each rank."""
+    lammps_variant("cpu")
+    from support.model_cases import rescaled_contraction_export
+
+    _check_restored(tmp_path, monkeypatch, rescaled_contraction_export("residual", 55))
+
+
+def _check_restored(tmp_path, monkeypatch, program):
+    path = str(tmp_path / "restored.tmace")
+    program.save(path)
+    monkeypatch.setenv("TM_FLUSH_SUBNORMAL", "1")
+    dumps = {}
+    for on in "01":
+        monkeypatch.setenv("TM_ZERO_PROJECTION", on)
+        for n in (1, 2):
+            output = check_single_point(tmp_path, "cpu", "fp64", path, ranks=(n,))
+            dumps[on, n] = thermo_row(output, "Step"), (tmp_path / "f.dump").read_text()
+    for n in (1, 2):
+        assert dumps["0", n] == dumps["1", n]
+
+
 @_variants("variant,ghbuf", [("staged", "no"), ("staged", "yes"), ("cpu", "yes")])
 def test_lammps_ghbuf_keyword(tmp_path, model_path, variant, ghbuf):
     """`ghbuf no|yes` turns the CUDA engine's per-edge dE/dH rows off or on: the same results either way

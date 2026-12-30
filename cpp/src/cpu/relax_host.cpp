@@ -38,6 +38,19 @@ double scaled(const Rows& rows, int64_t r, double v) { return rows.step_scale ? 
 
 }  // namespace
 
+bool laplacian(int64_t n, int64_t edges, const int64_t* snd, const int64_t* rcv, const double* off,
+               const double* diag, const double* u, double* out) {
+  for (int64_t i = 0; i < n; ++i)
+    for (int k = 0; k < 3; ++k) out[3 * i + k] = diag[i] * u[3 * i + k];
+  // Match index_add_ on the CPU, including repeated receivers. No temporary array per edge and no contraction.
+  for (int64_t e = 0; e < edges; ++e) {
+    const int64_t s = snd[e], r = rcv[e];
+    if (s < 0 || s >= n || r < 0 || r >= n) return false;
+    for (int k = 0; k < 3; ++k) out[3 * r + k] += off[e] * u[3 * s + k];
+  }
+  return true;
+}
+
 void two_loop(const Rows& rows, const Ring& ring, const double* g, double h0, double* r) {
   const int64_t n = rows.n, S = rows.n_systems, m = ring.m;
   std::vector<double> dots(S), alpha(m * S), scale(S, h0);

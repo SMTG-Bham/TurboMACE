@@ -189,6 +189,85 @@ def test_metric_matches_definition_and_solves(solver):
     assert torch.allclose(z, u, atol=1e-8)
 
 
+@pytest.mark.parametrize("solver", ["cg", "direct"])
+def test_native_laplacian_matches_tensor_edge_order(solver, monkeypatch):
+    from turbomace.relax import _host
+
+    ctx, lay = ctx_of([vacancy(), long_cell()])
+    pre = Exp(solver=solver, mu=1.0)
+    st = pre.new_state(ctx.n_atoms, 2, ctx.positions)
+    pre._build(st, ctx)
+    graph = st["_graph"]
+    q = torch.randn(ctx.positions.shape, generator=torch.Generator().manual_seed(7))
+    before = q.clone()
+    calls = []
+    lap = _host.laplacian
+
+    def counted(*args):
+        calls.append(1)
+        return lap(*args)
+
+    monkeypatch.setattr(_host, "laplacian", counted)
+    probe = pre._lap(graph, q, 0.0)
+    y = pre.solve(st, lay, ctx, q)
+    applied = pre.apply(st, lay, ctx, q)
+    assert len(calls) >= 2 and (len(calls) > 2) == (solver == "cg")
+    assert torch.equal(q, before)
+    promoted = pre._lap(graph, q.float().double(), 0.0)
+    calls.clear()
+    for other in (q.t().contiguous().t(), q.float(), q.clone().requires_grad_()):
+        got = pre._lap(graph, other, 0.0)
+        assert got.dtype == probe.dtype
+        assert got.requires_grad == other.requires_grad
+        assert torch.equal(got, promoted if other.dtype == torch.float32 else probe)
+    assert not calls
+    monkeypatch.setattr(_host, "on_host", lambda *t: False)
+    assert torch.equal(pre._lap(graph, q, 0.0), probe)
+    assert torch.equal(pre.apply(st, lay, ctx, q), applied)
+    assert torch.equal(pre.solve(st, lay, ctx, q), y)
+
+
+@pytest.mark.parametrize("solver", ["cg", "direct"])
+def test_stabilisation_change_refreshes_the_inverse(solver):
+    ctx, lay = ctx_of([vacancy(), long_cell()])
+    pre = Exp(solver=solver, mu=1.0)
+    st = pre.new_state(ctx.n_atoms, 2, ctx.positions)
+    pre._build(st, ctx)
+    q = torch.randn(ctx.positions.shape, generator=torch.Generator().manual_seed(7))
+    for stab in (0.1, 0.4, 0.1):
+        pre.c_stab = stab
+        applied = pre.apply(st, lay, ctx, q)
+        solved = pre.solve(st, lay, ctx, q)
+        fresh = pre.new_state(ctx.n_atoms, 2, ctx.positions)
+        pre._build(fresh, ctx)
+        assert torch.equal(applied, pre.apply(fresh, lay, ctx, q))
+        assert torch.equal(solved, pre.solve(fresh, lay, ctx, q))
+
+
+def test_native_laplacian_bounds_and_empty_rows():
+    from turbomace import _core
+
+    lap = _core._relax_laplacian
+    u = np.arange(6, dtype=np.float64).reshape(2, 3)
+    out = np.empty_like(u)
+    diag = np.array([3.0, 4.0])
+    ids = np.array([1, 0], dtype=np.int64)
+    off = np.array([-1.0, -2.0])
+    lap(ids[:0], ids[:0], off[:0], diag, u, out)
+    np.testing.assert_array_equal(out, u * diag[:, None])
+    for bad in (ids - 1, ids + 1):
+        with pytest.raises(IndexError):
+            lap(ids, bad, off, diag, u, out)
+        with pytest.raises(IndexError):
+            lap(bad, ids, off, diag, u, out)
+    with pytest.raises(ValueError):
+        lap(ids, ids[:-1], off, diag, u, out)
+    with pytest.raises(ValueError):
+        lap(ids, ids, off, diag, u, out[:1])
+    with pytest.raises(TypeError):
+        lap(ids, ids, off, diag, u, out.astype(np.float32))
+
+
 def _device_model(monkeypatch, atoms, batch_atoms):
     """Let ``solver="auto"`` choose as it does with a device model, with these limits for a solve on the host."""
     from turbomace.relax import precon
@@ -330,6 +409,114 @@ def test_discarded_direction_does_not_extend_batched_cg(retry, monkeypatch):
     torch.testing.assert_close(got, want, rtol=0, atol=0)
     for key in opt.tags:
         torch.testing.assert_close(st[key], eager[key], rtol=0, atol=0, equal_nan=True)
+
+
+def test_finished_probes_skip_the_metric_but_still_rebuild(monkeypatch):
+    """A system can start its probe after another has finished. Once both are done only the graph can change."""
+    ctx, lay = ctx_of([vacancy(), long_cell()])
+    pre = Exp(solver="cg")
+    x = ctx.positions
+    st = pre.new_state(len(x), 2, x)
+    live = torch.tensor([True, False])
+
+    def begin():
+        return pre.begin(st, lay, ctx, ctx.positions, 2 * ctx.positions, live)
+
+    first, dr = begin()
+    assert first.tolist() == [True, False]
+    ctx.positions = x + dr
+    live[1] = True
+    second, dr = begin()
+    assert second.tolist() == [False, True]
+    ctx.positions = ctx.positions + dr
+    begin()
+    assert st["p_phase"].tolist() == [2, 2]
+    mu = st["p_mu"].clone()
+    assert torch.isfinite(mu).all()
+
+    def unexpected(*args):
+        pytest.fail("repeated the completed probe")
+
+    monkeypatch.setattr(pre, "_lap", unexpected)
+    monkeypatch.setattr(pre, "_probe", unexpected)
+    before = st["_graph"]
+    for rebuild in (False, True):
+        if rebuild:
+            ctx.positions = ctx.positions.clone()
+            ctx.positions[0, 0] += st["p_rnn"][0]
+        start, dr = begin()
+        assert not start.any() and not dr.any()
+        assert (st["_graph"] is not before) == rebuild
+        assert torch.equal(st["p_mu"], mu)
+
+
+def test_cg_reuses_the_system_plan_and_skips_converged_rhs(monkeypatch):
+    from turbomace.relax import precon
+
+    ctx, lay = ctx_of([vacancy(), long_cell()])
+    pre = Exp(solver="cg", mu=1.0)
+    x = ctx.positions
+    st = pre.new_state(len(x), 2, x)
+    plans, calls = [], []
+    segments, lap = precon.Segments, pre._lap
+
+    def plan(index, *args, **kwargs):
+        if index is ctx.system:
+            plans.append(index)
+        return segments(index, *args, **kwargs)
+
+    def counted(*args):
+        calls.append(1)
+        return lap(*args)
+
+    monkeypatch.setattr(precon, "Segments", plan)
+    monkeypatch.setattr(pre, "_lap", counted)
+    pre._build(st, ctx)
+    q = torch.zeros_like(x)
+    assert torch.equal(pre.solve(st, lay, ctx, q), q)
+    assert len(calls) <= 1  # already converged at the initial residual
+    q = torch.randn(x.shape, generator=torch.Generator().manual_seed(7))
+    q[ctx.system == 1] = 0.0
+    before = q.clone()
+    y = pre.solve(st, lay, ctx, q)
+    assert torch.equal(pre.solve(st, lay, ctx, q), y)
+    assert torch.equal(q, before) and not y[ctx.system == 1].any()
+    assert len(plans) == 1
+    pre._build(st, ctx)
+    assert torch.equal(pre.solve(st, lay, ctx, q), y)
+    assert len(plans) == 2
+
+
+def test_cg_keeps_the_stable_edge_order(monkeypatch):
+    """Supply the deterministic device plan on a CPU. A rebuild should consume its permutation once."""
+    from turbomace.relax import precon
+
+    ctx, lay = ctx_of([vacancy(), long_cell()])
+    pre = Exp(solver="cg", mu=1.0)
+    st = pre.new_state(ctx.n_atoms, 2, ctx.positions)
+    q = torch.randn(ctx.positions.shape, generator=torch.Generator().manual_seed(7))
+    pre._build(st, ctx)
+    ref = st["_graph"]
+    expected = pre.solve(st, lay, ctx, q)
+    segments = precon.Segments
+    order = torch.argsort(ref["rcv"], stable=True)
+    bounds = torch.searchsorted(ref["rcv"][order], torch.arange(ctx.n_atoms + 1))
+
+    def plan(index, size, *, sorted=False, offsets=None):
+        seg = segments(index, size, sorted=sorted)
+        if not sorted:
+            seg.perm, seg.offsets = order, bounds
+        elif size == ctx.n_atoms:
+            assert offsets is bounds
+        return seg
+
+    monkeypatch.setattr(precon, "Segments", plan)
+    pre._build(st, ctx)
+    graph = st["_graph"]
+    assert graph["seg"].perm is None
+    for key in ("snd", "rcv", "off"):
+        assert torch.equal(graph[key], ref[key][order])
+    assert torch.equal(pre.solve(st, lay, ctx, q), expected)
 
 
 def test_mu_probe_matches_eq14():

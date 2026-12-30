@@ -340,6 +340,15 @@ static void bind_relax_host(nb::module_& m) {
                       maxstep, curvature_eps, dr.data());
   }, keep, nb::arg().noconvert().none(), keep, keep, keep, keep, keep, keep, keep, keep, keep, keep, keep, keep, keep,
         nb::arg("h0"), nb::arg("maxstep"), nb::arg("curvature_eps"));
+  m.def("_relax_laplacian", [=](CIndex snd, CIndex rcv, CAny off, CAny diag, CAny u, Any out) {
+    const int64_t n = int64_t(diag.size()), edges = int64_t(snd.size());
+    size(rcv, edges);
+    size(off, edges);
+    size(u, 3 * n);
+    size(out, 3 * n);
+    if (!relax_host::laplacian(n, edges, snd.data(), rcv.data(), off.data(), diag.data(), u.data(), out.data()))
+      throw nb::index_error("preconditioner atom index out of range");
+  }, keep, keep, keep, keep, keep, keep);
   m.def("_relax_two_loop", [=](CIndex system, CAny g, Any s, Any y, Any rho, Any gamma, Flags valid, Index head,
                                Any r, double h0) {
     const auto rows = rows_of(system, int64_t(head.size()), CAny());
@@ -526,9 +535,10 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
   });
   // The native .tmace reader (used by the LAMMPS library): its lowering, for tests against
   // turbomace.lowering.lower. Returns (meta, ops), ops = [(kind, inputs, output, ints, reals)] with
-  // {name: (values, shape)}.
-  m.def("_read_tmace", [](const std::string& path, nb::object head) {
-    const tmace::Lowered L = head.is_none() ? tmace::read(path) : tmace::read(path, nb::cast<std::string>(head).c_str());
+  // {name: (values, shape)}. With drop "fp32" or "fp64": after drop_dead_weights for that precision.
+  m.def("_read_tmace", [](const std::string& path, nb::object head, const std::string& drop) {
+    tmace::Lowered L = head.is_none() ? tmace::read(path) : tmace::read(path, nb::cast<std::string>(head).c_str());
+    if (!drop.empty()) tmace::drop_dead_weights(L, drop == "fp64");
     nb::dict meta;
     meta["n_values"] = L.n_values;
     meta["n_elements"] = L.n_elements;
@@ -563,7 +573,7 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
       ops.append(nb::make_tuple(op.kind, in, op.out, ints, reals));
     }
     return nb::make_tuple(meta, ops);
-  }, nb::arg("path"), nb::arg("head").none() = nb::none());
+  }, nb::arg("path"), nb::arg("head").none() = nb::none(), nb::arg("drop") = "");
 #ifdef TURBOMACE_HOST_DISPERSION
   m.attr("has_host_dispersion") = true;
   bind_host_dispersion(m);

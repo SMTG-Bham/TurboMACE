@@ -103,7 +103,8 @@ static int run() {
   ms.push_back(50);
   for (int64_t m : ms)
     for (int64_t n : {int64_t(1), int64_t(3), int64_t(lin::kW), int64_t(lin::kPW - 1), int64_t(lin::kPW),
-                      int64_t(lin::kPW + 1), int64_t(2 * lin::kPW + 3), int64_t(128)})
+                      int64_t(lin::kPW + 1), int64_t(lin::kPW * 3 / 2 - 1), int64_t(lin::kPW * 3 / 2),
+                      int64_t(lin::kPW * 3 / 2 + 1), int64_t(2 * lin::kPW + 3), int64_t(128)})
       for (int ns = 0; ns <= 3; ++ns)
         for (int bf = 0; bf < 4; ++bf) {
           ++shapes;

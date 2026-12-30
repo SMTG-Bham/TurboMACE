@@ -951,6 +951,7 @@ void* tm_load_program(const char* path, const char* head, int fp32, int device, 
     }
     if (device < 0) {  // CPU (turbomace.model.default_spline_budget: 4 GiB; over it the exact radial MLP)
       if (budget <= 0) budget = 4096 * MiB;
+      turbomace::tmace::drop_dead_weights(L, !fp32);
       if (turbomace::tmace::default_lin_fold()) turbomace::tmace::fold_linears(L);  // (#771; the CUDA engine composes its own)
       s->kind = fp32 ? kCpu32 : kCpu64;
       s->engine = fp32 ? tm_cpu().build_32(L, tol, budget) : tm_cpu().build_64(L, tol, budget);

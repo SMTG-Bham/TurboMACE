@@ -273,7 +273,7 @@ def test_cpu_conv_reverse_t_parity_bit_identical(tmp_path, revt_programs):
 
 
 PART_SCRIPT = r'''
-import json, sys
+import json, os, sys
 import numpy as np
 from support.halo_helpers import _cell, _graphs
 from turbomace import load
@@ -308,6 +308,10 @@ for precision, name, program, load_kw in [(p, *c) for p in spec["precisions"] fo
     # with one edge twice (unpaired edges whose senders do receive edges), and the thinned list with moved atoms.
     eng.set_halo(dom["off"], dom["send_rows"], dom["off"], dom["recv_rows"], 0, exchange)
     run(eng, dom, dom["pos"], 1, f"{name}/halo")
+    if "TM_BSPLINE" in os.environ and load_kw.get("radial") != "exact":
+        wanted = "bspline" if os.environ["TM_BSPLINE"] == "1" else "cubic"
+        used = {k.split()[-1] for k, v in eng.memory_report().items() if k.startswith("radial ") and v}
+        assert used == {wanted}, (name, precision, used, wanted)
     moved = dom["pos"].copy()
     moved[:n] += shake
     moved[n:] += shake[dom["owner"]]
@@ -348,9 +352,9 @@ PART_NAMES = [c[0] for c in PART_CASES]
 XPART_NAMES = [c[0] for c in XPART_CASES]
 XPART_SWITCHES = ("TM_REX_BLOCK", "TM_REX_KERNEL", "TM_REX_ROWS", "TM_CONV_INPLACE", "TM_CONV_CC", "TM_CONV_SENDN")
 TILE_SWITCHES = ("TM_CONV_TILE", "TM_CONV_TILE_EDGES", "TM_CONV_FWD", "TM_CONV_SIMD", "TM_SPLINE_PACK", "TM_REX_BLOCK",
-                 "TM_CONV_SKIP", "TM_DEBUG", "TM_CONV_TILE_ZMM")
-PART_SWITCHES = ("TM_CONV_REVT", "TM_CONV_FUSE", "TM_CONV_FUSE_PART", "TM_CONV_ONEPASS", "TM_CONV_BWD_ZMM", "TM_SKIP_GHOSTS",
-                 "TM_OVERWRITE") + \
+                 "TM_CONV_SKIP", "TM_DEBUG", "TM_CONV_TILE_ZMM", "TM_SPLINE_ILV", "TM_BSPLINE")
+PART_SWITCHES = ("TM_CONV_REVT", "TM_CONV_FUSE", "TM_CONV_FUSE_PART", "TM_CONV_ONEPASS", "TM_CONV_BWD_ZMM",
+                 "TM_CONV_BWD_ROWS", "TM_SKIP_GHOSTS", "TM_OVERWRITE") + \
     XPART_SWITCHES + TILE_SWITCHES  # unset in every PART_SCRIPT run, then the run's own settings
 
 
@@ -486,6 +490,60 @@ def test_cpu_conv_backward_vector_width(tmp_path):
                 assert not np.array_equal(got[key], ref[key]), key
 
 
+@pytest.mark.parametrize("isa", isa_params())
+def test_cpu_conv_backward_on_spline_rows(tmp_path, isa):
+    """TM_CONV_BWD_ROWS (default on for x86, but not in fp64 without AVX2): the backward kernels evaluate the weights
+    and their derivatives from the table row in registers, in place of scratch rows and a last pass for dE/dr.
+    - Against TM_CONV_BWD_ROWS=0 the sums are factorised differently, so results agree to rounding. The forces differ
+      on a periodic list, a domain halo and a thinned list, which shows that the kernels ran in the paired edges' pass
+      and in the receiver pass.
+    - Energies come from the forward and are byte-identical. So is everything where the kernels do not apply: exact
+      radials, a channel count that is not whole pairs of vectors, and calls without the cutoff's skip
+      (TM_CONV_SKIP=0). In "att" they run in the first convolution only; the second has a row of weights per edge.
+    - The same holds for cubic tables (TM_BSPLINE=0). Those in the plain layout (TM_SPLINE_ILV=0, TM_SPLINE_PACK=0)
+      give the same bytes in fp32, where they hold the same numbers, and agree with TM_CONV_BWD_ROWS=0 in both
+      precisions.
+    - The bytes do not depend on the thread count."""
+    applies = ("residual", "wide", "l2", "lmax4", "agnesi_zbl", "att")
+    cases = _export_cases(tmp_path, [
+        ("residual", {}, {}),
+        ("wide", dict(hidden="64x0e+64x1o"), {}),
+        ("l2", dict(hidden="16x0e+16x1o+16x2e", max_ell=2), {}),
+        ("lmax4", dict(hidden="16x0e+16x1o", max_ell=4, correlation=2), {}),
+        ("agnesi_zbl", dict(VARIANTS["agnesi_zbl"]), {}),
+        ("att", dict(VARIANTS["att"]), {}),
+        ("exact", {}, dict(radial="exact")),
+        ("c10", dict(hidden="10x0e+10x1o"), {}),  # not whole pairs of vectors at any width: 2 doubles on arm64
+    ])
+    run = lambda threads="4", names=None, **kw: _run_part(  # noqa: E731
+        tmp_path, cases, dict(TM_ISA=isa, OMP_NUM_THREADS=threads, TM_XTABLE="0", **kw), names=names)[0]
+    for bspline in "10":
+        env = dict(TM_BSPLINE=bspline)
+        ref, got = run(TM_CONV_BWD_ROWS="0", **env), run(TM_CONV_BWD_ROWS="1", **env)
+        one = run("1", TM_CONV_BWD_ROWS="1", **env)
+        _close(got, ref)
+        for k in got:
+            precision, name, graph, output = k.split("/")
+            if name != "att" and (name != "c10" or x86_packed_default(isa)):  # as in test_cpu_conv_partial_fusion
+                assert got[k].tobytes() == one[k].tobytes(), k
+            if name not in applies or output in ("energy", "node_energy"):
+                assert got[k].tobytes() == ref[k].tobytes(), k
+            elif output == "forces":
+                assert not np.array_equal(got[k], ref[k]), k
+    name = ("residual",)
+    plain = [run(names=name, TM_CONV_BWD_ROWS=on, TM_BSPLINE="0", TM_SPLINE_ILV="0", TM_SPLINE_PACK="0") for on in "01"]
+    for bspline in "01":
+        noskip = [run(names=name, TM_CONV_BWD_ROWS=on, TM_BSPLINE=bspline, TM_CONV_SKIP="0") for on in "01"]
+        for k in noskip[1]:
+            assert noskip[0][k].tobytes() == noskip[1][k].tobytes(), k
+    _close(plain[1], plain[0])
+    for k in plain[1]:
+        if k.startswith("fp32"):
+            assert plain[1][k].tobytes() == got[k].tobytes(), k
+        if k.endswith("forces"):
+            assert not np.array_equal(plain[1][k], plain[0][k]), k
+
+
 def test_cpu_conv_onepass(tmp_path, part_programs):
     """TM_CONV_ONEPASS (default on): each paired edge's reverse edge is done whole in its sender's task, from one
     sum per hub against its receiver's adjoint, in place of the receiver kernel and the sender term per edge.
@@ -559,7 +617,8 @@ def test_cpu_exact_radial_partial_fusion(tmp_path, part_programs, isa):
 def test_cpu_conv_recv_block_kernels_native(tmp_path, precision, isa):
     """Every recv_block shape (1-10 hubs, 1-8 partners, at most 10 pairs; with and without the first-writer
     store) against a long-double reference, for channel counts with whole vectors, an odd vector and a scalar
-    tail: the model tests above reach only the shapes of their own instructions. Compiled with the flags of each
+    tail, and every row_block shape with and without the sender term: the model tests above reach only the shapes
+    of their own instructions. Compiled with the flags of each
     ISA build; a build this CPU or compiler does not support is skipped."""
     exe = build_native(tmp_path, "conv_recv_block_test.cpp", isa,
                        [*(["-DTM_CPU_F32"] if precision == "fp32" else []), f"-I{ROOT / 'cpp/src/cpu'}"])

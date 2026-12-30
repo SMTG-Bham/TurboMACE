@@ -473,7 +473,7 @@ def test_invalid_growth_controls_fail_before_device_lookup(args):
 def _growth_case(spec, env, sampler, base):
     from bench import cuda_spline_tables as study
 
-    if not env:
+    if "growth_arm" not in spec:
         return {}
     verify = bool(spec.get("verify"))
     assert env["TM_TABLE_CACHE"] == 0 and env["TM_TABLE_DEVICE"] == env["TM_TABLE_TRACE"] == 1
@@ -488,12 +488,17 @@ def _growth_case(spec, env, sampler, base):
     for size in ([n - 1, n] if spec.get("prepare") else [n]):
         reused = int(size == n and arm == "incremental" and n != 8)
         tables = size * 2
-        lines.append(f"DEVICE_TABLE cubic rows 19 bytes 4096 pairs {tables} reused {reused} err 2.5e-8")
+        kind = "bspline" if env.get("TM_BSPLINE") == 1 else "cubic"
+        lines.append(f"DEVICE_TABLE {kind} rows 19 bytes 4096 pairs {tables} reused {reused} err 2.5e-8")
         if verify:
-            lines.append(f"spline tables (device): {tables} pair(s), 19 intervals, 4 columns: "
-                         "colmax 1.1 ms, search 3.1 ms, fill 13.4 ms")
+            if kind == "bspline":
+                lines.append(f"B-spline tables (device): {tables} pair(s) ({reused} reused, {tables - reused} built), "
+                             "5 runs, 19 rows, 4 columns: search 3.1 ms (500 MLP rows), fill 13.4 ms")
+            else:
+                lines.append(f"spline tables (device): {tables} pair(s), 19 intervals, 4 columns: "
+                             "colmax 1.1 ms, search 3.1 ms, fill 13.4 ms")
             lines.append(f"TABLE_HASH {'a' * 64} rows 19 tables {tables} err 2.5e-8")
-            lines.append("CUDA radial: cubic, 4096 coefficient bytes")
+            lines.append(f"CUDA radial: {kind}, 4096 coefficient bytes")
     return {**study.parse_profile("\n".join(lines)), "spec": spec, "env": env,
             "source": {"model_sha256": "1" * 64, "extension_sha256": "2" * 64, "gpu_uuid": sampler.uuid},
             "atoms": spec["atoms"], "outputs": _outputs(spec),
@@ -535,6 +540,37 @@ def test_growth_verifies_then_alternates_in_fresh_processes(tmp_path, monkeypatc
         assert row["comparisons"]["first_s"]["change_fraction"] == pytest.approx(-0.1)
         assert row["medians"]["fresh"]["atom_steps_per_s"] == 128000.
         assert row["comparisons"]["median_ms"]["status"] == "pass"
+
+
+@pytest.mark.parametrize("failure", [None, "start", "end", "fresh", "bytes", "timed"])
+def test_required_bspline_growth(tmp_path, monkeypatch, failure):
+    def run(spec, env, *args):
+        assert env["TM_BSPLINE"] == 1
+        row = _growth_case(spec, env, *args)
+        if not row:
+            return row
+        assert spec["required_radial"] == "bspline"
+        if failure == "timed" and not spec.get("verify"):
+            row["device_tables"][-1]["radial"] = "quintic"
+        if spec.get("verify"):
+            if failure == "bytes":
+                row["tables"][0]["bytes"] -= 1
+            elif failure in ("start", "end") or (failure == "fresh" and spec["growth_arm"] == "fresh"):
+                index = 0 if failure == "start" else -1
+                row["device_tables"][index]["radial"] = row["tables"][index]["radial"] = "cubic"
+        return row
+
+    rc, out = _run_study(tmp_path, monkeypatch, run,
+                         ["grow", "m", "--verify-growth", "--bspline", "--sets", "12", "--add", "3"])
+    if failure:
+        assert rc == 1 and out["status"] == "error"
+        rows = out["cases"] if failure == "timed" else out["verification"]
+        expected = "profile" if failure == "bytes" else "expected bspline"
+        assert expected in rows[-1]["error"]
+    else:
+        assert rc == 0 and out["status"] == "pass"
+        assert all(r["radial"] == "bspline" and r["reused"] == 1 for r in out["summary"])
+        assert len(out["verification"]) == 6 and len(out["cases"]) == 12
 
 
 @pytest.mark.parametrize("failure", ["no trace", "stale hash", "old extension", "unexpected reuse", "host",
@@ -655,6 +691,8 @@ def test_comparison_child_fingerprints_outside_timed_loop(tmp_path, monkeypatch,
 @pytest.mark.parametrize("flags", [
     "grow m --verify-selection", "select m --verify-selection --precision mixed",
     "select m --verify-selection --precision fp32 fp32", "select m --verify-selection --sets 2 2",
+    "select m --verify-selection --arms bspline bspline",
+    "select m --verify-selection --bspline", "grow m --bspline",
     "select m --verify-selection --repeats 1", "select m --verify-selection --repeats 0",
     "select m --verify-selection --budget 4", "select m --verify-selection --verify-growth",
 ])
@@ -670,7 +708,13 @@ def _selection_case(spec, env, sampler, base):
     from bench import suite
 
     if spec.get("selection_warmup"):
-        return {}
+        assert spec["warmup"] == 0 and spec["calls"] == 1
+        assert env["TM_DETERMINISTIC"] == env["TM_PROFILE"] == 1 and env["TM_CONV_ATOMIC"] == 0
+        if spec.get("exact"):
+            return {"radial": "exact"}
+        if env.get("TM_BSPLINE"):
+            return {"radial": "bspline"}
+        return {"radial": "quintic" if env["TM_CUDA_QUINTIC"] else "cubic"}
     assert env["TM_DETERMINISTIC"] == env["TM_PROFILE"] == 1 and env["TM_CONV_ATOMIC"] == 0
     arm = spec["selection_arm"]
     assert env.get("TM_CUDA_QUINTIC") == {"cubic": 0, "quintic": 1}.get(arm)
@@ -699,6 +743,42 @@ def test_selection_checks_all_policies_and_accepts_automatic_fallback(tmp_path, 
         arm for arm in ARMS for _ in range(2)] * 2
     assert [r["repeat"] for r in out["cases"]] == [0, 1] * 10
     assert [r["budget"] for r in out["cases"]] == ([4 << 30] * 2 + [BIG] * 6 + [4 << 30] * 2) * 2
+
+
+@pytest.mark.parametrize("arm", ["auto", "bspline", "cubic"])
+def test_selection_warms_each_possible_receiver_before_timing(tmp_path, monkeypatch, arm):
+    seen = []
+
+    def run(spec, env, *args):
+        seen.append((spec.get("selection_warmup"), spec["precision"], spec["numbers"],
+                     env.get("TM_CUDA_QUINTIC"), env.get("TM_BSPLINE"), spec.get("exact", False)))
+        return _selection_case(spec, env, *args)
+
+    rc, out = _run_study(tmp_path, monkeypatch, run,
+                         ["select", "m", "--sets", "8", "--arms", arm, "--verify-selection"])
+    assert rc == 0 and len(out["cases"]) == 4
+    expected = {"cubic": (0, None, False), "bspline": (None, 1, False),
+                "quintic": (1, None, False), "exact": (None, None, True)}
+    modes = list(expected.values()) if arm == "auto" else [expected[arm]]
+    assert seen[:-4] == [(True, p, SETS[2], *mode) for p in ("fp32", "fp64") for mode in modes]
+    assert all(not warm and numbers == SETS[8] for warm, _, numbers, *_ in seen[-4:])
+
+
+def test_selection_rejects_a_warmup_on_the_wrong_receiver(monkeypatch, capsys):
+    from types import SimpleNamespace
+    from bench import cuda_spline_tables as study
+
+    sampler = SimpleNamespace(samples=[(0, 20)], uuid="GPU-test", method="test", stop=lambda: None)
+    monkeypatch.setattr(study, "Sampler", lambda: sampler)
+    monkeypatch.setattr(study.time, "sleep", lambda t: None)
+
+    def fallback(spec, env, *args):
+        assert spec["selection_warmup"] and env["TM_BSPLINE"] == 1
+        return {"radial": "cubic"}
+
+    monkeypatch.setattr(study, "run_case", fallback)
+    assert study.main(["select", "m", "--arms", "bspline", "--verify-selection"]) == 1
+    assert "warm-up for fp32 2 bspline used cubic" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("damage", [

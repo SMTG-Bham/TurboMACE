@@ -417,6 +417,7 @@ void adopt_host_graph(MetalEngineImpl& E, int64_t N, int64_t Ne, int64_t S, cons
     build_graph_host(hg, E.node_perm, E.node_inv, E.edge_perm, E.n_elements, N, Ne, S, species, system, sender,
                      receiver);
   }
+  hg.unit.resize(size_t(3 * Ne));
   g.owned = false;
   g.host_edges = true;
   g.device_built = false;
