@@ -1482,6 +1482,25 @@ def test_cuda_quintic_gate_rejects_missing_or_unmatched_evidence(cuda_spline_rep
     assert suite.compare_reports(left, right, compare_cuda_quintic=True)["status"] == "incomparable"
 
 
+@pytest.mark.parametrize("override", ["0", "1"])
+def test_cuda_quintic_gate_requires_automatic_bspline_policy(cuda_spline_reports, override):
+    """The quintic flag masks this switch for the baseline, but the candidate reads it."""
+    for report in cuda_spline_reports:
+        row = report["results"][0]
+        row["provenance"]["runtime"]["cuda_spline"]["switches"]["TM_BSPLINE"] = override
+    result = suite.compare_reports(*cuda_spline_reports, compare_cuda_quintic=True)
+    assert result["status"] == "incomparable"
+
+
+def test_cuda_quintic_gate_accepts_automatic_bspline(cuda_spline_reports):
+    left, right = cuda_spline_reports
+    radial = right["results"][0]["memory"]["cuda_radial"]
+    radial.update(operators={"radial 4 bspline": 256}, total_bytes=256)
+    result = suite.compare_reports(left, right, compare_cuda_quintic=True)
+    assert result["status"] == "pass"
+    assert result["comparisons"][0]["candidate_radial"] == radial
+
+
 @pytest.mark.parametrize("kind,size", [("cubic", 240), ("exact", 0)])
 def test_cuda_quintic_cli_preserves_unchanged_controls(cuda_spline_reports, kind, size, tmp_path):
     paths = []

@@ -73,6 +73,10 @@ def problem(before, after, accuracy_limits):
                     or not isinstance(runtime["extension_sha256"], str) or not runtime["extension_sha256"]):
                 return "missing CUDA device or extension identity"
             switches = policy["switches"]
+            # TM_CUDA_QUINTIC masks TM_BSPLINE only in the cubic control.
+            # Even matching overrides would force or disable it in the candidate.
+            if switches.get("TM_BSPLINE") is not None:
+                return "unset TM_BSPLINE to compare cubic-only and automatic CUDA tables"
             if (set(switches) != set(SWITCHES) or switches["TM_CUDA_QUINTIC"] != (None if automatic else "0")
                     or switches["TM_TABLE_HASH"] is not None or switches["TM_TABLE_TRACE"] is not None):
                 return "expected cubic-only then automatic CUDA tables without tracing or hashing"
