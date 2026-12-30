@@ -30,6 +30,7 @@ from typing import List, Optional
 import numpy as np
 import torch
 
+from .. import _core
 from .._batching import (_atom_budget, _element_groups, _halved_budget,
                          _is_device_oom, _set_present_elements, _structure_list, _validate_batch_limits)
 from .._driver_graph import EngineReserve
@@ -40,6 +41,7 @@ from .._threads import omp_threads
 from .._simulation import BatchGeometry, _SimulationConfig, driver_kind, has_constraints, state_device, sync_interval
 from .._stress import voigt6
 from ..neighbors import AUTO_SKIN_ATOMS, _mp_program, call_atoms, check_skin, packed_skin, resolve_skin, skin_bound
+from ..neighbors import skin_bound_host
 from . import integrators as integ
 from .ensembles import NVE, NVT, as_ensemble
 from . import _multistep
@@ -255,6 +257,8 @@ class _Item:
 class _Batch(MDState):
     """Packed state of a batch on the device; atoms grouped by system, in system order."""
 
+    native_com = False  # whether remove_com_velocity runs the native CPU loop
+
     def __init__(self, items, dev, species_of, cfg):
         fix_com = cfg["fix_com"]
         real = self.real = cfg.get("real", torch.float64)  # float32 on mps (Metal)
@@ -285,6 +289,7 @@ class _Batch(MDState):
             self.pos_lo = t(host - self.pos.cpu().numpy().astype(np.float64))
             self.pos_ver = self.pos._version
         self.vel = t(cat([it.velocities for it in items]))
+        self.native_com = integ.on_host(self.vel)
         mass = cat([it.masses for it in items])
         self.mass = t(mass)
         if host_setup:
@@ -333,6 +338,7 @@ class _Batch(MDState):
         self.forces = torch.zeros_like(self.pos)
         self.W = None
         self.bad = torch.zeros(S, dtype=torch.bool, device=dev)
+        self.none_bad = self.bad  # the answer of _bad_of for finite results on the CPU: never written in place
         self.x0, self.v0 = torch.empty_like(self.pos), torch.empty_like(self.vel)
         self.x0_lo = None if self.pos_lo is None else torch.zeros_like(self.pos_lo)
         self.nl = None
@@ -380,8 +386,12 @@ class _Batch(MDState):
             self.kt_schedule = _ExchangeTargets(cfg["exchange_index"])
 
     def remove_com_velocity(self):
-        """Use the fused step's summation order for eligible eager projections."""
+        """Use the fused step's summation order for eligible eager projections, and the native loop on the CPU."""
         core = self.md_backend
+        if core is None and self.native_com:
+            _core._md_remove_com(self.vel.numpy(), self.mass.numpy(), self.system.numpy(), self.total_mass.numpy(),
+                                 None if self.com_mask is None else self.com_mask.numpy())
+            return
         offs = self.segments.offsets
         if (self.com_mask is not None or offs is None or self.segments.perm is not None
                 or self.real != torch.float64 or not hasattr(core, "md_com")):
@@ -467,8 +477,8 @@ class MD(_SimulationConfig):
         has moved half of it. The default ``"auto"`` is 1.0 on a CUDA model when an engine call of the run
         has under 1024 atoms, and 0.5 otherwise (larger batches, other devices, ``domains``). Eligible
         sparse-output NVE runs on SM100 can select 0.64 for slower systems of 256 to 1023 atoms.
-        MP-0 and MPA-0 type models use up to 2.0 for one structure on SM80 and SM100, where the skin
-        costs little (see the MD guide). The returned ``stats.skin`` reports the value used.
+        Periodic runs of most spline models use up to 2.0 on SM80 and SM100, where the skin costs little
+        (see the MD guide). The returned ``stats.skin`` reports the value used.
     max_atoms : int, optional
         Atom budget of a batch. Default: from free device memory on CUDA (halved and retried after
         an out-of-memory error), 4096 on the CPU.
@@ -1099,14 +1109,17 @@ def _admit(queue, budget, max_systems, units=None):
     return taken
 
 
-def _packed_skin(cfg, items, dev, model):
-    """The automatic skin of a run whose lists have the active edges first, or 0 for the usual width."""
-    if cfg["skin"] != "auto" or len(items) != 1 or dev.type != "cuda":
+def _packed_skin(cfg, items, dev, model, n_call=None):
+    """The automatic skin of a run whose lists have the active edges first, or 0 for the usual width. ``n_call``: the
+    most atoms of an engine call (default: all of them)."""
+    if cfg["skin"] != "auto" or dev.type != "cuda":
         return 0.0
-    item = items[0]
     if isinstance(model, _multistep.SplitModel):  # rebuilds cost two searches: as wide as the full model's own runs
         model = model.models[1]
-    return packed_skin(model, item.n, item.cell, item.pbc, dev)
+    atoms = np.array([item.n for item in items])
+    return packed_skin(model, int(atoms.sum()) if n_call is None else n_call, np.array([item.cell for item in items]),
+                       np.array([item.pbc for item in items]), dev, atoms,
+                       np.concatenate([item.numbers for item in items]))
 
 
 def _fixed_cell_tuning(cfg, items, dev, model):
@@ -1181,7 +1194,7 @@ class _BatchedMDRun:
         tuned = _fixed_cell_tuning(self.cfg, self.items, self.dev, self.tm) if len(self.structures) == 1 else None
         self.tuned_fixed_cell = tuned is not None
         width = tuned if self.tuned_fixed_cell else resolve_skin(self.cfg["skin"], n_call, self.kind in ("cuda", "hip"))
-        width = max(width, _packed_skin(self.cfg, self.items, self.dev, self.tm))
+        width = max(width, _packed_skin(self.cfg, self.items, self.dev, self.tm, n_call))
         self.cfg = dict(self.cfg, skin=width)
         self.stats.skin = self.cfg["skin"]
         self.r_list = self.tm.r_max + self.cfg["skin"]
@@ -1250,9 +1263,6 @@ class _BatchedMDRun:
         # A separate frame releases the batch, step graphs and snapshots before the next batch is allocated.
         b = _Batch(items, self.dev, self.tm.species_of, self.cfg)
         b.md_core = _nve_core(b, self.cfg, self.tm)
-        b.bond_groups = _small_bond_groups(self.kind, b, self.cfg)
-        for group in b.bond_groups:
-            group.explicit = True  # same solver for captured and eager comparisons
         b._trial = self.trial  # state.trial_energy for components that evaluate trial geometries
         self.stats.batches += 1
         self.stats.batch_atoms.append(b.n_atoms)
@@ -1329,7 +1339,8 @@ class _BatchedMDRun:
         # rebuild or met a non-finite value, the state before step j comes back and step j is taken again as a single
         # step (the rebuild or the drop of a non-finite structure happens there), so trajectories are those of one
         # sync per step bit for bit. k is planned from the margin left to the skin (_plan_chunk).
-        speculate = (sync_max > 1 and self.cfg["skin"] > 0 and b.constraints is None and plumed is None
+        speculate = (sync_max > 1 and self.cfg["skin"] > 0 and plumed is None
+                     and (b.constraints is None or _replays_constraints(self.kind, b))
                      and (not self.evaluates or self.movers is not None))
         single = True   # the next step syncs on its own (the first step, and a step that undid a chunk)
         plan_k = 1      # chunk length planned at the last sync
@@ -1346,10 +1357,6 @@ class _BatchedMDRun:
                            and (not self.stateful or not env_off("TM_MD_GRAPH_STATE"))
                            and all(c.graph_safe for c in self.cfg["ensemble"].components))
         sg_on = sg_on and kcap > 1 and (self.kind != "hip" or b.native_bias is None)
-        # Check each constrained step before committing it. Keep the existing
-        # single-slot rollback ring and never speculate across a failed solve.
-        if b.bond_groups:
-            sg_on = graph_single and self.cfg["skin"] > 0 and _step_graph_on(self.kind)
         # an atom faster than _RUNAWAY_STEP per step, read with the skin check at each sync (vmax). A chunk whose
         # last step shows one goes back to its start and takes single steps to its end, so the failing step is found
         # as with one sync per step.
@@ -1429,19 +1436,6 @@ class _BatchedMDRun:
                     sg.post()
                     self.stats.graph_post_steps += 1
                     self.stats.fused_post_steps += int(sg.fused_post)
-                    if b.bond_groups:
-                        self.stats.host_syncs += 1
-                        if bool(sg.bond_failure):
-                            # Failed force or velocity projection. No log, trajectory
-                            # or callback has seen the step. Recompute it eagerly,
-                            # including its noise and a fresh neighbour list.
-                            sg.restore(b, 0)
-                            b.gen.set_state(gst0)
-                            b.bad = b.nl = None
-                            self.stats.graph_undone_steps += 1
-                            self.stats.graph_fallbacks += 1
-                            sg_on, sg = False, None
-                            continue
                     self.finish_step(b, nxt, log_now)
                     last_sync, plan_k = _plan_chunk(last_sync, nxt, 0.0 if rebuild else float(status[0]),
                                                     float(status[2]), self.cfg)
@@ -1453,9 +1447,6 @@ class _BatchedMDRun:
                 if gst0 is not None:
                     b.gen.set_state(gst0)
                 b.bad = None
-                if b.bond_groups:
-                    self.stats.graph_fallbacks += 1
-                    sg_on, sg = False, None
             if k == 1:  # one step, one sync
                 rng_before_step = b.gen.get_state()
                 eval_before_step = (b.energy, b.forces, b.W, b.volume.clone()) if self.varies_cell else None
@@ -1471,18 +1462,23 @@ class _BatchedMDRun:
                 except _Runaway:  # a component failed on structures that blew up: drop them, the rest from before
                     outcome = "bad"
                     break
-                if self.cfg["skin"] > 0:
-                    bound = self.bound_of(b)
-                    flag = ~(bound < self.cfg["skin"])
-                else:
-                    flag = torch.ones((), dtype=torch.bool, device=self.dev)
                 if b.bad is None:
                     b.bad = _bad_of(b)
-                parts = [flag.to(b.real), b.bad.sum().to(b.real)]
-                if speculate:
-                    parts.append(bound)
-                parts.append(_vmax(b))
-                status = torch.stack(parts).cpu()  # the one sync per step
+                if integ.on_host(b.pos):  # CPU: the same four numbers without tensors
+                    bound = self.bound_of(b, host=True) if self.cfg["skin"] > 0 else math.inf
+                    status = (not bound < self.cfg["skin"], 0 if b.bad is b.none_bad else int(b.bad.sum()), bound,
+                              _core._md_max_norm(b.vel.numpy()))
+                else:
+                    if self.cfg["skin"] > 0:
+                        bound = self.bound_of(b)
+                        flag = ~(bound < self.cfg["skin"])
+                    else:
+                        flag = torch.ones((), dtype=torch.bool, device=self.dev)
+                    parts = [flag.to(b.real), b.bad.sum().to(b.real)]
+                    if speculate:
+                        parts.append(bound)
+                    parts.append(_vmax(b))
+                    status = torch.stack(parts).cpu()  # the one sync per step
                 self.stats.host_syncs += 1
                 self.settle(b)
                 if status[1] > 0:  # the last evaluation was not finite: drop those structures, go on
@@ -1572,7 +1568,7 @@ class _BatchedMDRun:
                         if log_now:
                             self.record(b)
                         if self.traj_every and nxt % self.traj_every == 0:
-                            b.frames.append((nxt, b.pos.to("cpu", non_blocking=True)))
+                            b.frames.append((nxt, b.pos.to("cpu", non_blocking=True, copy=True)))
                     if pending is not None:
                         status = pending()
                         fail, fast = _failed_step(status, k, self.cfg["skin"], dt)
@@ -1667,6 +1663,8 @@ class _BatchedMDRun:
                 single = True
                 continue
             last_sync, plan_k = _plan_chunk(last_sync, b.step, float(status[2 * k - 2]), float(status[2 * k]), self.cfg)
+        if b.constraints is not None:
+            b.constraints.check()
         if (steps and outcome in ("done", "stopped") and not items[0].final_only
                 and getattr(self.cfg["ensemble"].barostat, "refresh_final", False)):
             # A post-step cell rescaling deliberately retains the kick forces for
@@ -1876,9 +1874,12 @@ class _BatchedMDRun:
         for it in reversed(keep):
             self.queue.appendleft(it)
 
-    def bound_of(self, b):
-        """The skin rule's bound at the current positions (0-d tensor, no sync); infinite (a rebuild) when the last
-        rebuild failed on runaway structures and left no list."""
+    def bound_of(self, b, host=False):
+        """The skin rule's bound at the current positions (0-d tensor, no sync; ``host``: a float); infinite (a
+        rebuild) when the last rebuild failed on runaway structures and left no list."""
+        if host:
+            return math.inf if b.nl is None else skin_bound_host(b.pos, b.cell, b.nl["ref"], self.r_list,
+                                                                 fixed_cell=not self.varies_cell)
         if b.nl is None:
             return torch.full((), float("inf"), dtype=b.pos.dtype, device=b.pos.device)
         return skin_bound(b.pos, b.cell, b.nl["ref"], self.r_list, fixed_cell=not self.varies_cell)
@@ -2522,6 +2523,9 @@ def _bad_of(b):
     """Per system: the last evaluation gave a non-finite energy or force."""
     if getattr(b, "md_core", None) is not None:
         return _nve_flags(b)
+    if (integ.on_host(b.energy) and integ.on_host(b.forces) and _core._md_all_finite(b.energy.numpy())
+            and _core._md_all_finite(b.forces.numpy())):
+        return b.none_bad
     bad_atom = (~torch.isfinite(b.forces)).any(1).to(b.forces.dtype)
     return ~torch.isfinite(b.energy) | (integ.system_sum(bad_atom, b.segments, b.S) > 0)
 
@@ -2600,24 +2604,9 @@ def _rebuild_cache_on():
     return not os.environ.get("TM_MD_REBUILD_CACHE", "").strip().startswith("0")
 
 
-def _small_bond_groups(kind, b, cfg):
-    """Opt in to fixed-cell CUDA NVE or stateless Langevin and Bussi with only bond constraints."""
-    if kind != "cuda" or b.constraints is None or os.environ.get("TM_MD_GRAPH_BONDS") != "1":
-        return ()
-    from ..constraints.bonds import _PackedBonds
-
-    ensemble = cfg["ensemble"]
-    if type(ensemble) is not NVE and not (
-        type(ensemble) is NVT and type(ensemble.thermostat) in (Langevin, Bussi)
-        and not ensemble.thermostat.track_heat
-    ):
-        return ()
-    if b.kt_schedule is not None or b.native_bias is not None or cfg.get("plumed") is not None:
-        return ()
-    packed = b.constraints.packed
-    if len(packed) != 1 or not isinstance(packed[0], _PackedBonds):
-        return ()
-    return packed[0].small_groups()
+def _replays_constraints(kind, b):
+    """Whether steps with the batch's constraints need no host."""
+    return kind == "cuda" and b.constraints.graph_safe
 
 
 def _graph_single_on():

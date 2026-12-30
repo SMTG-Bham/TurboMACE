@@ -67,9 +67,9 @@ turbomace.md.integrators
 
 .. autofunction:: half_kick
 
-.. autofunction:: langevin_o
+.. autofunction:: drift
 
-.. autofunction:: bussi_rescale
+.. autofunction:: langevin_o
 
 .. autofunction:: chi_square_mask
 

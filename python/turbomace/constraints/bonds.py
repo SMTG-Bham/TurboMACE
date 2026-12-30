@@ -8,6 +8,8 @@ from typing import Dict, List
 import numpy as np
 import torch
 
+from .. import _core
+from .._env import env_off
 from .._validation import count
 from .base import Constraint, _Packed, _cat, _check_range, _mic_images, _number
 
@@ -103,12 +105,21 @@ class FixBondLengths(Constraint):
         image = _cat([d["image"] for _, d, _, _ in entries], f64, dev, (0, 3))
         d2 = _cat([d["d2"] for _, d, _, _ in entries], f64, dev)
         psys = torch.as_tensor(psys, dtype=i64, device=dev)
-        parts = []
+        fused = _fused_on(dev)
+        parts, rows_of_groups, sizes = [], [], []
         for (size, _), (rows, atoms) in _components(pairs).items():
             idx = np.asarray(rows).ravel()
             p = pairs[idx]
+            colours = _colour(p)
+            if size and fused:  # a group's bonds in the order of a sweep
+                colour = np.empty(len(p), dtype=np.int64)
+                for k, members in enumerate(colours):
+                    colour[members] = k
+                rows_of_groups.append(idx[np.lexsort((colour, np.arange(len(p)) // size))])
+                sizes.append(np.full(len(p) // size, size))
+                continue
             take = torch.as_tensor(idx, dtype=i64, device=dev)
-            colours = [torch.as_tensor(c, dtype=i64, device=dev) for c in _colour(p)]
+            colours = [torch.as_tensor(c, dtype=i64, device=dev) for c in colours]
             sweep = _Sweeps(torch.as_tensor(p, dtype=i64, device=dev), image[take], d2[take], psys[take],
                             colours, tol, maxiter)
             if size:
@@ -116,10 +127,26 @@ class FixBondLengths(Constraint):
                 parts.append(_CoupledBonds(sweep, size, nodes, ctx.w_bonds))
             else:
                 parts.append(sweep)
-        return _PackedBonds(parts)
+        groups = None
+        if sizes:
+            order = np.concatenate(rows_of_groups)
+            take = torch.as_tensor(order, dtype=i64, device=dev)
+            groups = _FusedGroups(np.concatenate(sizes), torch.as_tensor(pairs[order], dtype=i64, device=dev),
+                                  image[take], d2[take], psys[take], ctx.w_bonds, tol, maxiter)
+        return _PackedBonds(parts, groups)
 
 
-_DIRECT_LIMIT = 8
+_DIRECT_LIMIT = 8  # at most kMaxBonds of cpp/include/turbomace/math/bond_group.hpp
+
+
+def _fused_on(device):
+    """``TM_BONDS_FUSED``: the groups of up to eight bonds in one native loop or CUDA kernel per correction (default on;
+    ``0`` for the tensor operations, which HIP uses)."""
+    if env_off("TM_BONDS_FUSED"):
+        return False
+    if device.type == "cuda":
+        return torch.version.hip is None and hasattr(_core, "_bonds_cuda")
+    return device.type == "cpu"
 
 
 def _components(pairs):
@@ -175,55 +202,88 @@ def _colour(pairs):
 class _PackedBonds(_Packed):
     internal = True  # internal constraint forces (sum and torque zero per bond): in a barostat's virial
 
-    def __init__(self, parts):
-        self.parts = parts
-
-    def small_groups(self):
-        """Fixed-shape solves only. A single long component keeps the batch eager."""
-        if all(isinstance(p, _CoupledBonds) and p.i.shape[1] <= 3 for p in self.parts):
-            return tuple(self.parts)
-        return ()
+    def __init__(self, parts, groups=None):
+        self.parts, self.groups = parts, groups
+        self.zero_drift = self.graph_safe = groups is not None and not parts
 
     def adjust_positions(self, ctx, x_old, x_new):
+        if self.groups is not None:
+            self.groups.correct(self.groups.POSITIONS, ctx, x_old, x_new)
         for part in self.parts:
             part.adjust_positions(ctx, x_old, x_new)
 
+    def adjust_velocities(self, ctx, x, v, h):
+        self.groups.correct(self.groups.DRIFT, ctx, x, v, h)
+
     def project(self, ctx, u, pos):
+        if self.groups is not None:
+            self.groups.correct(self.groups.VELOCITIES, ctx, pos, u)
         for part in self.parts:
             part.project(ctx, u, pos)
 
+    def project_forces(self, ctx, forces, pos):
+        if self.parts:
+            super().project_forces(ctx, forces, pos)
+        else:
+            self.groups.correct(self.groups.FORCES, ctx, pos, forces)
 
-def _small_solve(matrix, rhs):
-    """Adjugate solve for two or three bonds, including nonsymmetric SHAKE systems.
+    def check(self):
+        if self.groups is not None:
+            self.groups.check()
 
-    Return a device mask in place of the solver info array. Test the determinant
-    against the scale of its expansion. The original residual checks still decide
-    whether a correction can be used. Do not divide by a rejected determinant.
-    """
-    if matrix.shape[-1] == 2:
-        (a, b), (c, d) = (row.unbind(-1) for row in matrix.unbind(-2))
-        x, y = rhs.unbind(-1)
-        det = a * d - b * c
-        product = torch.stack((d * x - b * y, a * y - c * x), -1)
-    else:
-        a, b, c = matrix.unbind(-2)
-        bc = torch.linalg.cross(b, c)
-        det = (a * bc).sum(-1)
-        product = (bc * rhs[..., :1] + torch.linalg.cross(c, a) * rhs[..., 1:2]
-                   + torch.linalg.cross(a, b) * rhs[..., 2:3])
-    scale = matrix.abs().amax(-1).prod(-1)
-    valid = torch.isfinite(det) & (det.abs() > 32 * torch.finfo(det.dtype).eps * scale)
-    solution = product / torch.where(valid, det, 1.)[..., None]
-    return solution.unsqueeze(-1), ~valid
+
+class _FusedGroups:
+    """The groups of up to eight bonds of a batch, each solved on its own by ``math/bond_group.hpp``: in one loop on the
+    CPU, in one kernel on CUDA. A group whose direct solve fails takes the sweeps there and then, so no correction waits
+    for the host. ``sizes``: the bonds of each group, whose rows follow one another."""
+
+    POSITIONS, DRIFT, VELOCITIES, FORCES = range(4)  # BondField of turbomace/bonds.hpp
+
+    def __init__(self, sizes, pairs, image, d2, psys, weights, tol, maxiter):
+        first = torch.as_tensor(np.concatenate([[0], np.cumsum(sizes)]), dtype=torch.int64, device=pairs.device)
+        self.missed = torch.zeros(1, dtype=torch.float64, device=pairs.device)
+        self.warned = False
+        self._keep = (first, pairs, image, d2, psys, weights.contiguous())  # the addresses stay valid
+        a = self.args = _core.BondArgs()
+        a.n_groups, a.maxiter, a.tolerance = len(sizes), maxiter, tol
+        a.first, a.pair, a.image, a.d2, a.system, a.weight = (t.data_ptr() for t in self._keep)
+        a.missed = self.missed.data_ptr()
+
+    def correct(self, field, ctx, x, u, h=0.0):
+        """Correct ``u`` in place at the positions ``x`` (see ``BondField``)."""
+        x, cell, out = x.contiguous(), ctx.cell.contiguous(), u.contiguous()
+        self.args.cell = cell.data_ptr()
+        if u.device.type == "cpu":
+            missed = _core._bonds_host(self.args, field, x.data_ptr(), out.data_ptr(), h)
+            if missed != 0.0:
+                self._warn("SHAKE" if field in (self.POSITIONS, self.DRIFT) else "RATTLE", missed)
+        else:
+            with torch.cuda.device(u.device):
+                _core._bonds_cuda(self.args, field, x.data_ptr(), out.data_ptr(), h,
+                                  torch.cuda.current_stream().cuda_stream)
+        if out is not u:
+            u.copy_(out)
+
+    def check(self):
+        """Warn if a correction on CUDA has missed the tolerance (the drivers call this where they read results)."""
+        if self.missed.is_cuda and not self.warned:
+            missed = float(self.missed)
+            if missed != 0.0:
+                self._warn("SHAKE or RATTLE", missed)
+
+    def _warn(self, what, err):
+        if not self.warned:
+            _warn_unconverged(what, self.args.maxiter, err)
+            self.warned = True
+
+
+def _warn_unconverged(what, maxiter, err):
+    warnings.warn(f"FixBondLengths: {what} did not converge in {maxiter} sweeps (residual {err:.2e}); "
+                  "the time step may be too large", RuntimeWarning, stacklevel=5)
 
 
 class _CoupledBonds:
     """Solve one small constraint system per molecule, grouped into equal-sized batches."""
-
-    # Enabled only on the opt-in fixed-cell MD path. Capture records a single
-    # failure bit shared by all size groups, never a Python decision per solve.
-    explicit = False
-    failure = None
 
     def __init__(self, sweep, size, atoms, weights):
         self.sweep, self.atoms = sweep, atoms
@@ -244,8 +304,6 @@ class _CoupledBonds:
         system = self.W * (s @ r.mT) + self.fixed
         if self.i.shape[1] == 1:
             return (rhs / system[..., 0]).unsqueeze(-1), None
-        if self.explicit:
-            return _small_solve(system, rhs)
         return torch.linalg.solve_ex(system, rhs.unsqueeze(-1), check_errors=False)
 
     def _apply(self, x, correction):
@@ -270,10 +328,7 @@ class _CoupledBonds:
             s = s + self.W @ step
         err = ((self.d2 - (s * s).sum(-1)).abs() / (2 * self.d2)).amax()
         passed = (err <= self.sweep.tol) & ~failed
-        if self.failure is not None:
-            self.failure.logical_or_(~passed)
-            self._apply(x_new, torch.where(passed, correction, 0.))
-        elif passed:
+        if passed:
             self._apply(x_new, correction)
         else:
             # Neither input field has been touched. A dependent constraint, a bad
@@ -291,10 +346,7 @@ class _CoupledBonds:
         passed = (residual <= self.sweep.tol * r.norm(dim=-1) * scale).all()
         if info is not None:
             passed = passed & (info == 0).all()
-        if self.failure is not None:
-            self.failure.logical_or_(~passed)
-            self._apply(u, torch.where(passed, correction, 0.))
-        elif passed:
+        if passed:
             self._apply(u, correction)
         else:
             self.sweep.project(ctx, u, pos)
@@ -314,8 +366,7 @@ class _Sweeps:
 
     def _warn(self, what, err):
         if not self.warned:
-            warnings.warn(f"FixBondLengths: {what} did not converge in {self.maxiter} sweeps (residual {err:.2e}); "
-                          "the time step may be too large", RuntimeWarning, stacklevel=4)
+            _warn_unconverged(what, self.maxiter, err)
             self.warned = True
 
     def adjust_positions(self, ctx, x_old, x_new):

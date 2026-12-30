@@ -43,7 +43,7 @@ void cuda_md_com(int64_t n_systems, uintptr_t offsets, uintptr_t mass, uintptr_t
 // The same bits for one system, with a block per 256 atoms (sums: double[3] per block).
 void cuda_md_com_split(int64_t n_atoms, uintptr_t mass, uintptr_t total_mass, uintptr_t vel, uintptr_t sums,
                        uintptr_t stream);
-// v += half f / m on every atom and the step counter (int64[1]) += 1
+// v += half f / m on every atom (inv_mass 0: half f) and the step counter (int64[1], or 0 for none) += 1
 void cuda_md_post(int64_t n_atoms, double half, uintptr_t vel, uintptr_t forces, uintptr_t inv_mass,
                   uintptr_t nstep, uintptr_t stream);
 
@@ -59,6 +59,13 @@ bool cuda_md_sum(uintptr_t values, uintptr_t offsets, uintptr_t total, uintptr_t
 // contiguous (N,3) doubles. System indices are packed int64.
 void cuda_md_stretch(int n, int systems, double radius, uintptr_t pos, uintptr_t anchor, uintptr_t system,
                      uintptr_t inv, uintptr_t ref, uintptr_t cell, uintptr_t result, uintptr_t stream);
+// Half steps of the Nose-Hoover chains (turbomace/md_chain.hpp) of n_systems systems with m thermostats each. d holds
+// the n sub-step lengths (host memory). scale receives a double per system.
+void cuda_md_chain(int64_t n_systems, int m, uintptr_t xi, uintptr_t p, uintptr_t q, uintptr_t ke2, uintptr_t ndof,
+                   uintptr_t kt, int steps, int n, const double* d, uintptr_t scale, uintptr_t stream);
+// A 3x3 matrix function (turbomace/md_cell.hpp, Op) of every system: a and, for kUnrotate, b hold 9 doubles per
+// system, out 9 (kDet: 1).
+void cuda_md_cell(int64_t n_systems, int op, uintptr_t a, uintptr_t b, uintptr_t out, uintptr_t stream);
 void cuda_md_begin(uintptr_t slot, uintptr_t nstep, int64_t step, uintptr_t stream);
 void cuda_md_twice_ke(int n, uintptr_t vel, uintptr_t mass, uintptr_t terms, uintptr_t stream);
 void cuda_md_log(uintptr_t twice_ke, uintptr_t energy, uintptr_t virial, uintptr_t volume, double dof,

@@ -17,6 +17,8 @@ class DomainConstraints:
     The methods take the same arguments as :class:`BatchConstraints`'; the first (``batch``) only gives the cell.
     """
 
+    zero_drift = False
+
     class _Full:
         __slots__ = ("system", "S", "cell")
 
@@ -112,6 +114,9 @@ class DomainConstraints:
 
     def cell(self, batch, g):
         return self.full.cell(self._batch(batch), g)
+
+    def check(self):
+        self.full.check()
 
     def axes_invariant(self, e, mask):
         return self.full.axes_invariant(e, mask)

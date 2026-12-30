@@ -19,7 +19,7 @@ from ase.optimize.fire2 import FIRE2 as ASE_FIRE2
 from support.devices import requires_cuda
 from support.relax_helpers import LJCalculator, LJModel, RC, argon_cluster as cluster, strained_argon as argon
 from turbomace.neighbors import batched_neighbor_list, skin_bound, skin_reference
-from turbomace.relax import BFGS, FIRE, FIRE2, LBFGS, ExpCell, NoCell, Relaxation
+from turbomace.relax import BFGS, FIRE, FIRE2, LBFGS, ExpCell, LBFGSLineSearch, NoCell, Relaxation, UnitCell
 from turbomace.relax.cell import cell_gradient, det33, expm, frechet_basis, inv33
 
 torch.set_default_dtype(torch.float64)
@@ -116,15 +116,22 @@ def _lbfgs_shifted(lay, state, x, f, live, p):
             dr)
 
 
-@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=[pytest.mark.cuda, pytest.mark.skipif(
+@pytest.mark.parametrize("device", ["cpu", "native", pytest.param("cuda", marks=[pytest.mark.cuda, pytest.mark.skipif(
     not torch.cuda.is_available(), reason="needs a CUDA device")])])
 @pytest.mark.parametrize("lean", ["0", "1"])
 def test_lbfgs_ring_matches_shifted_history(monkeypatch, device, lean):
     """The ring-buffer L-BFGS step (graphed, or in place with TM_LBFGS_LEAN=1) gives the same steps bit for bit
     as the shifted history it replaced, through wrap-around, systems that stop and a merged batch whose systems'
-    rings start at different slots."""
+    rings start at different slots. The native CPU step gives them to rounding, as PyTorch's row norms depend on the
+    processor."""
+    from turbomace.relax import _host
     from turbomace.relax.optimizers import LBFGS, Layout
 
+    same = torch.equal
+    if device == "native":
+        device, same = "cpu", lambda a, b: torch.allclose(a, b, rtol=1e-12, atol=1e-14)
+    else:
+        monkeypatch.setattr(_host, "on_host", lambda *tensors: False)
     monkeypatch.setenv("TM_LBFGS_LEAN", lean)
     monkeypatch.setenv("TM_LBFGS_COMPACT", "0")
     dev = torch.device(device)
@@ -145,8 +152,8 @@ def test_lbfgs_ring_matches_shifted_history(monkeypatch, device, lean):
         live = torch.tensor([True, i < 6, i % 3 != 1], device=dev)
         dr = opt.step(st, lay, x, f, live)
         *ref, dr_ref = _lbfgs_shifted(lay, tuple(ref), x, f, live, (opt.h0, opt.maxstep))
-        assert torch.equal(dr, dr_ref), i
-        assert torch.equal(st["prev_x"], ref[5]) and torch.equal(st["prev_g"], ref[6])
+        assert same(dr, dr_ref), i
+        assert same(st["prev_x"], ref[5]) and same(st["prev_g"], ref[6])
         x = x + dr
 
 
@@ -202,6 +209,60 @@ def test_lbfgs_compact_relaxes_batches_like_the_two_loop(monkeypatch, cell):
     for a, b in zip(out["0"], out["1"]):
         assert a.converged and b.converged and a.steps == b.steps
         assert abs(a.energy - b.energy) < 1e-9 and np.allclose(a.atoms.positions, b.atoms.positions, atol=1e-7)
+
+
+@pytest.mark.parametrize("cell", [NoCell(), ExpCell(pressure=0.01), ExpCell(mask=[1, 1, 0, 0, 0, 1]),
+                                  UnitCell(max_strain=0.02)], ids=["fixed", "cell", "mask", "unit"])
+@pytest.mark.parametrize("opt", [FIRE(), LBFGS(memory=4), LBFGSLineSearch(memory=4)], ids=["fire", "lbfgs", "lbfgs_ls"])
+def test_native_cpu_step_gives_the_pytorch_relaxation(monkeypatch, opt, cell):
+    """The native loops of the CPU step (cpp/src/cpu/relax_host.cpp) against the PyTorch operations they replace."""
+    from turbomace.relax import _host
+
+    systems = argon(5, seed=3)
+
+    def run():
+        return Relaxation(LJModel(), optimizer=opt, cell=cell, max_systems=3, refill="eager").run(
+            systems, fmax=1e-3, steps=60)
+
+    native = run()
+    asked = []
+    monkeypatch.setattr(_host, "on_host", lambda *t: asked.append(t))
+    plain = run()
+    assert asked
+    # (the same bits on most machines, but PyTorch's row norms and small matrix products depend on the processor)
+    for a, b in zip(native, plain):
+        assert (a.steps, a.converged, a.failed) == (b.steps, b.converged, b.failed)
+        for x, y in ((a.atoms.positions, b.atoms.positions), (a.atoms.cell.array, b.atoms.cell.array),
+                     (a.atoms.get_forces(), b.atoms.get_forces()), (a.energy, b.energy)):
+            assert np.allclose(x, y, rtol=1e-9, atol=1e-9)
+
+
+def test_native_cpu_step_refuses_arrays_it_cannot_write():
+    from turbomace import _core
+    from turbomace.relax import _host
+    from turbomace.relax.optimizers import Layout
+
+    def step(row_sys=(0, 0, 1), rows=3, view=lambda t: t, head=0):
+        opt, sysi, x = LBFGS(memory=2), torch.tensor(row_sys), torch.zeros(rows, 3)
+        st = opt.new_state(3, 2, 2, x)
+        st["head"] += head
+        return _host.lbfgs_step(opt, st, Layout(sysi, 2, sysi, 2), view(x), x, torch.ones(2, dtype=torch.bool), 1e-12)
+
+    assert step().shape == (3, 3)
+    with pytest.raises(IndexError):
+        step(row_sys=(0, 0, 2))
+    with pytest.raises(IndexError):
+        step(head=2)
+    with pytest.raises(ValueError):
+        step(rows=4)
+    with pytest.raises(TypeError):  # never a converted copy
+        step(view=lambda t: t.to(torch.float32))
+    with pytest.raises(ValueError):
+        _core._relax_expm(np.zeros((2, 4, 4)), np.zeros((2, 4, 4)))
+    assert _host.on_host(torch.zeros(3)) and not _host.on_host(torch.zeros(3, 3).t(), torch.zeros(3))
+    assert not _host.on_host(torch.zeros(3, requires_grad=True))
+    a = torch.eye(3)[None].requires_grad_()
+    assert torch.autograd.grad(expm(a).sum(), a)[0].abs().sum() > 0  # autograd keeps the tensor operations
 
 
 def test_frechet_basis_matches_finite_difference():
@@ -736,6 +797,85 @@ def test_fast_refill_equals_the_previous_path(monkeypatch):
     _results_equal(old, new)
 
 
+def test_results_are_built_beside_the_steps(monkeypatch):
+    """On CUDA the results of finished structures are built while the device computes: only those whose copies have
+    arrived, and none once the queued step is done. The end of the run builds the rest."""
+    from types import SimpleNamespace
+
+    from turbomace.relax.driver import _Finished
+
+    class Event:
+        def __init__(self, answers=()):
+            self.answers, self.waited = list(answers), False
+
+        def query(self):
+            return self.answers.pop(0) if self.answers else True
+
+        def synchronize(self):
+            self.waited = True
+
+    structures = argon(3, seed=4)
+    counts = [len(s) for s in structures]
+    rows = {"pos": torch.zeros(sum(counts), 3), "cell": torch.eye(3).repeat(3, 1, 1), "e": torch.arange(3.0),
+            "conv": torch.tensor([True, True, False]), "fail": torch.tensor([False, False, True]),
+            "steps": torch.tensor([4, 5, 6]), "f": torch.ones(sum(counts), 3), "st": torch.zeros(3, 3, 3)}
+    results = [None] * 3
+    copied, step = Event([False, True, True]), Event([False, True])
+    events = [copied, Event(), step]
+    finished = _Finished(structures, results, True, SimpleNamespace(type="cuda"))
+    monkeypatch.setattr(finished, "_event", lambda: events.pop(0))
+    finished.add([0, 1, 2], counts, rows)
+    finished.beside()  # the copies are not there yet
+    assert results == [None] * 3
+    finished.beside()  # time for one
+    assert results[0].energy == 0.0 and results[0].steps == 4 and results[1:] == [None] * 2
+    finished.finish()
+    assert copied.waited and [r.converged for r in results] == [True, True, False] and results[2].failed
+    assert [len(r.atoms) for r in results] == counts and np.isnan(results[2].energy)
+    assert np.array_equal(results[1].atoms.get_forces(), np.ones((counts[1], 3)))
+
+
+def test_copies_of_atoms_equal_ase():
+    """``_copy_atoms`` gives what ``Atoms.copy`` gives, and shares nothing with the original."""
+    from ase import Atoms
+    from ase.calculators.singlepoint import SinglePointCalculator
+    from ase.constraints import FixAtoms
+
+    from turbomace._batching import _copy_atoms
+
+    class Mine(Atoms):
+        pass
+
+    plain = argon(1, seed=3)[0]
+    plain.info = {"id": 3, "nested": {"a": [1, 2]}}
+    plain.set_array("site", np.arange(len(plain)))
+    plain.set_celldisp([0.1, 0.0, 0.2])
+    plain.pbc = [True, False, True]
+    plain.calc = SinglePointCalculator(plain, energy=1.0)
+    fixed = plain.copy()
+    fixed.set_constraint(FixAtoms([0]))
+    marked = plain.copy()
+    marked.note = "mine"
+    mine = plain.copy()
+    mine.__class__ = Mine
+    for atoms in (plain, fixed, marked, mine):
+        new, ref = _copy_atoms(atoms), atoms.copy()
+        assert type(new) is type(ref) and vars(new).keys() == vars(ref).keys() and new == ref
+        assert new.info == ref.info and new.calc is None and len(new.constraints) == len(ref.constraints)
+        assert new.arrays.keys() == ref.arrays.keys() and np.array_equal(new.get_celldisp(), ref.get_celldisp())
+        assert all(a.dtype == ref.arrays[k].dtype and np.array_equal(a, ref.arrays[k]) for k, a in new.arrays.items())
+        before = [a.copy() for a in (atoms.positions, atoms.cell.array, atoms.pbc, atoms.get_celldisp())]
+        new.positions += 1.0
+        new.cell[0, 0] += 1.0
+        new.pbc = False
+        new.set_celldisp([3.0, 3.0, 3.0])
+        new.arrays["site"][0] = 9
+        new.info["nested"]["a"].append(3)
+        after = (atoms.positions, atoms.cell.array, atoms.pbc, atoms.get_celldisp())
+        assert all(np.array_equal(x, y) for x, y in zip(before, after))
+        assert atoms.info["nested"] == {"a": [1, 2]} and atoms.arrays["site"][0] == 0
+
+
 def test_auto_refill_does_not_read_the_clock(monkeypatch):
     """``refill="auto"`` decides from modelled costs: the same batches whatever the (here wildly jumping) step
     times are, so repeated runs agree. ``TM_REFILL_RULE=timed`` is the earlier rule that measures them."""
@@ -812,6 +952,21 @@ def test_cuda_relax_counts_only_graph_matches_stored_edges(monkeypatch, precisio
         assert not x.failed and not y.failed
         assert np.array_equal(x.atoms.positions, y.atoms.positions) and np.array_equal(x.atoms.cell.array, y.atoms.cell.array)
         assert x.energy == y.energy
+
+
+def test_replaced_optimizer_steps_are_not_fused(monkeypatch):
+    """The fused CUDA step stands in for the optimiser's own ``step`` only: one replaced on the object or on the class, or
+    of a subclass, is called."""
+    from turbomace.relax._fused import _own_step
+
+    class Mine(LBFGS):
+        pass
+
+    hooked = LBFGS()
+    hooked.step = lambda *args: None
+    assert all(map(_own_step, (LBFGS(memory=5), FIRE(), FIRE2()))) and not _own_step(hooked) and not _own_step(Mine())
+    monkeypatch.setattr(LBFGS, "step", lambda self, *args: None)
+    assert not _own_step(LBFGS())
 
 
 def test_optimizer_step_out_of_memory_releases_the_engine_and_repeats_the_step(monkeypatch):

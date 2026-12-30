@@ -87,3 +87,53 @@ def test_large_graph_dispatch_and_replay(tmp_path, precision, channels, options)
             scale = max(1.0, np.abs(ref[key]).max())
             tolerance = 2e-5 if precision == "fp32" else 1e-11
             assert np.abs(got[key] - ref[key]).max() <= tolerance * scale, key
+
+
+_BATCHES = """
+import sys
+import numpy as np
+import torch
+from ase.build import bulk
+from support.helpers import make_model
+from turbomace import load
+from turbomace.export.mace_export import export_model
+from turbomace.neighbors import build_graph
+
+torch.set_default_dtype(torch.float64)
+program = export_model(make_model(seed=9, hidden="128x0e+128x1o", zs=(6, 14), r_max=6.0, radial_MLP=(64, 64, 64)))
+model = load(program, device="cuda", precision=sys.argv[2])
+outputs = {}
+for count, repeat in ((4, (2, 1, 1)), (2, (2, 2, 2)), (3, (3, 3, 2)), (2, (4, 4, 4))):
+    batch = []
+    for s in range(count):  # the structures differ in cell, positions and elements
+        atoms = bulk("Si", "diamond", a=5.35 + 0.05 * s, cubic=True) * repeat
+        atoms.numbers[s::3 + s] = 6
+        atoms.rattle(0.05, seed=s)
+        batch.append(atoms)
+    for name, structures in [("batch", batch)] + [(str(s), [atoms]) for s, atoms in enumerate(batch)]:
+        graph, _, _ = build_graph(structures, model.r_max + 0.3, model.species_of)
+        dg = model.device_graph(graph)
+        for call in range(3):  # (the third call can replay a CUDA graph)
+            out = model.compute_graph(dg, forces=True, virial=True)
+        for key in ("energy", "forces", "dE_dstrain"):
+            outputs[f"{count}x{len(batch[0])}/{name}/{key}"] = out[key]
+np.savez(sys.argv[1], **outputs)
+"""
+
+
+@pytest.mark.parametrize("precision", ["fp32", "mixed", "fp64"])
+def test_batches_take_the_schedules_of_single_systems(tmp_path, precision):
+    """A batch gives the results of its structures alone, with and without the schedules tuned on single ones."""
+    tolerance = 1e-11 if precision == "fp64" else 3e-5
+    runs = {}
+    for setting in ("0", "1"):
+        env = python_env({"TM_BATCH_SCHEDULES": setting}, remove=("TM_JIT", "TM_GRAPH", "TM_DETERMINISTIC"))
+        run_python(_BATCHES, tmp_path / f"{setting}.npz", precision, cwd=ROOT, env=env)
+        with np.load(tmp_path / f"{setting}.npz") as f:
+            runs[setting] = {key: f[key] for key in f.files}
+    for setting, run in runs.items():
+        for key in [key for key in run if "/batch/" in key]:
+            alone = [run[key.replace("batch", str(s))] for s in range(int(key.split("x")[0]))]
+            for want in (np.concatenate(alone), runs["0"][key]):
+                scale = max(1.0, np.abs(want).max())
+                assert np.abs(run[key] - want).max() <= tolerance * scale, (setting, key)

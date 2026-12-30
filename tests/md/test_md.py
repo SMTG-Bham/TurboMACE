@@ -52,6 +52,86 @@ def test_nve_matches_ase_velocity_verlet(make):
     assert np.allclose(r.atoms.get_forces(), ref.get_forces(), atol=1e-10)
 
 
+@pytest.mark.parametrize("ensemble", [NVE(), NVT(Langevin(0.02)), NVT(Bussi(50.0)), NPT(Langevin(0.02), CRescale())],
+                         ids=["nve", "langevin", "bussi", "npt"])
+def test_native_cpu_step_gives_the_pytorch_trajectory(monkeypatch, ensemble):
+    """The native loops of the CPU step (cpp/src/cpu/md_host.cpp) against the PyTorch operations they replace."""
+    from turbomace.md import integrators
+
+    systems = [argon((2, 2, 2), seed=1), argon((2, 2, 1), seed=2)]
+    if not isinstance(ensemble, NPT):
+        systems.append(cluster())
+    kw = {} if isinstance(ensemble, NVE) else {"temperature": 60.0}
+
+    def run():
+        out, stats = MD(LJModel(), ensemble=ensemble, timestep=4.0, log_interval=5, seed=3).run(
+            systems, steps=60, return_stats=True, **kw)
+        assert not any(r.failed for r in out)
+        return out, stats
+
+    native, native_stats = run()
+    calls = []
+    monkeypatch.setattr(integrators, "on_host", lambda t: calls.append(t))
+    plain, plain_stats = run()
+    assert calls and native_stats.rebuilds == plain_stats.rebuilds
+    for x, y in zip(native, plain):
+        assert np.array_equal(x.atoms.positions, y.atoms.positions)
+        assert np.array_equal(x.atoms.get_velocities(), y.atoms.get_velocities())
+        assert x.log.tobytes() == y.log.tobytes()
+
+
+def test_native_cpu_step_functions_match_pytorch():
+    from turbomace import _core
+    from turbomace.neighbors import skin_bound, skin_bound_host, skin_reference
+
+    rng = torch.Generator().manual_seed(0)
+    randn = lambda *n: torch.randn(n, generator=rng)  # noqa: E731
+    for n in (0, 1, 7, 64):
+        v, f, x, xi = (randn(n, 3) for _ in range(4))
+        im, sigma, mass = randn(n).abs() + 0.1, randn(n, 1).abs(), randn(n).abs() + 0.5
+        want = v + f * im[:, None] * 0.3
+        _core._md_kick(v.numpy(), f.numpy(), im.numpy(), 0.3)
+        assert torch.equal(v, want)
+        want = x + v * 0.7
+        _core._md_drift(x.numpy(), v.numpy(), 0.7)
+        assert torch.equal(x, want)
+        want = v * 0.9 + xi * sigma
+        _core._md_ou(v.numpy(), 0.9, sigma.numpy(), xi.numpy())
+        assert torch.equal(v, want)
+        system = torch.sort(torch.randint(0, 3, (n,), generator=rng)).values
+        total = torch.zeros(3).index_add_(0, system, mass).clamp_min(1.0)
+        for mask in (None, torch.tensor([1.0, 0.0, 1.0])):
+            p = torch.zeros(3, 3).index_add_(0, system, mass[:, None] * v)
+            p = p if mask is None else p * mask[:, None]
+            want = v - (p / total[:, None])[system]
+            _core._md_remove_com(v.numpy(), mass.numpy(), system.numpy(), total.numpy(),
+                                 None if mask is None else mask.numpy())
+            assert torch.equal(v, want)
+        top = torch.linalg.vector_norm(x - v, dim=1).amax().item() if n else 0.0
+        assert _core._md_max_norm(x.numpy(), v.numpy()) == pytest.approx(top, rel=4e-16, abs=0)
+        assert _core._md_all_finite(x.numpy())
+    for bad in (float("nan"), float("inf"), -float("inf")):
+        x = randn(9, 3)
+        x[4, 1] = bad
+        assert not _core._md_all_finite(x.numpy())
+        assert np.isnan(_core._md_max_norm(x.numpy())) if np.isnan(bad) else _core._md_max_norm(x.numpy()) == np.inf
+    with pytest.raises(TypeError):  # never a converted copy of an array written in place
+        _core._md_drift(randn(6, 3)[::2].numpy(), randn(3, 3).numpy(), 1.0)
+    with pytest.raises(ValueError):
+        _core._md_drift(randn(6, 3).numpy(), randn(3, 3).numpy(), 1.0)
+    with pytest.raises(IndexError):
+        _core._md_remove_com(randn(2, 3).numpy(), np.ones(2), np.array([0, 5]), np.ones(1), None)
+
+    for at, fixed in ((argon((2, 2, 2)), True), (argon((2, 2, 2)), False), (cluster(), True)):
+        pos, cell = torch.as_tensor(at.positions), torch.as_tensor(np.array(at.cell))[None]
+        pbc, system = torch.as_tensor(at.pbc)[None], torch.zeros(len(at), dtype=torch.int64)
+        ref = skin_reference(pos, cell, pbc, system)
+        for _ in range(3):
+            pos = pos + 0.01 * randn(len(at), 3)
+            assert skin_bound_host(pos, cell, ref, 6.0, fixed) == pytest.approx(
+                float(skin_bound(pos, cell, ref, 6.0, fixed)), rel=1e-15, abs=0)
+
+
 def test_nve_conserves_energy_and_error_scales_with_dt_squared():
     at = argon((3, 3, 3), temperature=60)
     fluct = {}
@@ -386,7 +466,9 @@ def test_foundation_model_conserves_energy():
 
 @pytest.mark.cuda
 @requires_cuda
-@pytest.mark.parametrize("name,noise", [("langevin", "torch"), ("bussi", "hash")])
+@pytest.mark.parametrize("name,noise", [("langevin", "torch"), ("bussi", "hash"), ("andersen", "torch"),
+                                        ("andersen", "hash"), ("gjf", "torch"), ("vec", "torch"), ("vec", "hash"),
+                                        ("gle", "torch"), ("melchionna", "hash")])
 def test_cuda_step_graph_is_bit_identical(synthetic, monkeypatch, name, noise):
     """TM_MD_GRAPH (round 6): the integrator half of the steps of a speculative chunk replayed as CUDA graphs (static
     buffers, a device step counter, the batch's generator registered with the graphs) gives the eager chunk's
@@ -395,6 +477,7 @@ def test_cuda_step_graph_is_bit_identical(synthetic, monkeypatch, name, noise):
     kernels; the integrator state is float64 whatever the engine's precision."""
     from support.helpers import sample_structures
     from turbomace import load
+    from turbomace.md import GJF, GLE, Andersen, MelchionnaThermostat, VECLangevin
 
     structures = [a for a in sample_structures() if a.pbc.all()]
     import turbomace.md.driver as drv
@@ -402,7 +485,9 @@ def test_cuda_step_graph_is_bit_identical(synthetic, monkeypatch, name, noise):
     tm = load(synthetic, device="cuda", precision="fp64")
     monkeypatch.setattr(drv, "_plan_chunk", lambda last, step, bound, vmax, cfg:
                         ((step, bound, step if bound == 0.0 else last[2]), 1 << 20))
-    ens = {"langevin": NVT(Langevin(0.05)), "bussi": NVT(Bussi(50.0))}[name]
+    ens = NVT({"langevin": lambda: Langevin(0.05), "bussi": lambda: Bussi(50.0), "andersen": lambda: Andersen(0.05),
+               "gjf": lambda: GJF(0.05), "vec": lambda: VECLangevin(0.05), "melchionna": lambda: MelchionnaThermostat(50.0),
+               "gle": lambda: GLE([[0.05, 0.1], [-0.1, 0.05]], np.eye(2) * 600.0, 600.0)}[name]())
     kw = dict(ensemble=ens, timestep=1.0, steps=80, temperature=600, skin=0.3, log_interval=6,
               trajectory_interval=10, seed=4, noise=noise, return_stats=True)
     runs = {}
@@ -464,18 +549,24 @@ def test_cuda_split_langevin_is_bit_identical(synthetic, monkeypatch, reps):
 
 @pytest.mark.cuda
 @requires_cuda
-@pytest.mark.parametrize("name", ["crescale", "crescale_hash", "berendsen", "piston", "nhc", "nhc_crescale", "mc"])
+@pytest.mark.parametrize("name", ["crescale", "crescale_hash", "berendsen", "piston", "nhc", "nhc_crescale", "mc",
+                                  "crescale_aniso", "berendsen_aniso", "piston_aniso", "mtk_iso", "mtk", "mtk_masked"])
 def test_cuda_step_graph_npt_and_state_bit_identical(synthetic, monkeypatch, name):
     """Step graphs with the cell, volume and components' state as static buffers (snapshotted in the chunk's
     ring) give the eager trajectory bit for bit: NpT with CRescale (fused pre half, the batch generator's noise, and
     hash noise on the torch kernels), the Berendsen barostat, the Langevin piston (state, a pre-step cell move),
-    Nose-Hoover chains (state at two stages), and Monte-Carlo volume moves, whose chunks end before every move step.
+    Nose-Hoover chains (state at two stages), the barostats that change the cell's shape, the MTK barostats (state and
+    cell moves at three stages), and Monte-Carlo volume moves, whose chunks end before every move step.
     TM_MD_GRAPH_NPT=0 / TM_MD_GRAPH_STATE=0 / TM_MD_MC_CHUNKS=0 keep the eager steps (the reference)."""
     from support.helpers import sample_structures
     from turbomace import load
-    from turbomace.md import BerendsenBarostat, LangevinPiston, MonteCarloBarostat, NoseHooverChain
+    from turbomace.md import (MTK, BerendsenBarostat, IsotropicMTK, LangevinPiston, MaskedMTK, MonteCarloBarostat,
+                              NoseHooverChain)
 
     structures = [a for a in sample_structures() if a.pbc.all()]
+    if name == "mtk_masked":  # its axis is orthogonal to the others
+        for a in structures:
+            a.set_cell(a.cell.lengths(), scale_atoms=True)
     import turbomace.md.driver as drv
 
     tm = load(synthetic, device="cuda", precision="fp64")
@@ -487,6 +578,14 @@ def test_cuda_step_graph_npt_and_state_bit_identical(synthetic, monkeypatch, nam
            "piston": NPT(Langevin(0.05), LangevinPiston(pressure=0.1, compressibility=0.3, tau=100)),
            "nhc": NVT(NoseHooverChain(tau=30)),
            "nhc_crescale": NPT(NoseHooverChain(tau=30), CRescale(pressure=0.1, compressibility=0.3, tau=50)),
+           "crescale_aniso": NPT(Langevin(0.05), CRescale(pressure=0.1, compressibility=0.3, tau=50, anisotropic=True)),
+           "berendsen_aniso": NPT(Bussi(50.0), BerendsenBarostat(pressure=0.1, compressibility=0.3, tau=50,
+                                                                mode="anisotropic")),
+           "piston_aniso": NPT(Langevin(0.05), LangevinPiston(pressure=0.1, compressibility=0.3, tau=100,
+                                                              anisotropic=True)),
+           "mtk_iso": NPT(NoseHooverChain(tau=30), IsotropicMTK(pressure=0.1, tau=100)),
+           "mtk": NPT(NoseHooverChain(tau=30), MTK(pressure=0.1, tau=100)),
+           "mtk_masked": NPT(Langevin(0.05), MaskedMTK(pressure=0.1, tau=100)),
            "mc": NPT(Langevin(0.05), MonteCarloBarostat(pressure=0.1, interval=7))}[name]
     kw = dict(ensemble=ens, timestep=1.0, steps=60, temperature=600, skin=0.3, log_interval=6,
               trajectory_interval=10, seed=4, noise="hash" if name.endswith("hash") else "torch", return_stats=True)

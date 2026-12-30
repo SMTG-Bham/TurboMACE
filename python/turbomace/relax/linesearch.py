@@ -48,7 +48,8 @@ from __future__ import annotations
 
 import torch
 
-from .optimizers import BFGS, CURVATURE_EPS, Optimizer, _bfgs_update, _fraction, _positive, _two_loop
+from . import _host
+from .optimizers import BFGS, CURVATURE_EPS, Layout, Optimizer, _bfgs_update, _fraction, _positive, _two_loop
 
 __all__ = ["BFGSLineSearch", "ConjugateGradient", "LBFGSLineSearch", "LineSearchOptimizer"]
 
@@ -317,6 +318,8 @@ class LBFGSLineSearch(LineSearchOptimizer):
         st["head"] = torch.where(mask, torch.zeros_like(st["head"]), st["head"])
 
     def hess_apply(self, st, lay, g):
+        if type(lay) is Layout and _host.on_host(g):
+            return _host.two_loop(st, lay, g, self.h0)
         m = self.memory
         sysi = torch.arange(st["head"].shape[0], device=g.device)
         # H0 = gamma I (eq. 7.20) from the newest valid pair: scan the slots oldest to newest

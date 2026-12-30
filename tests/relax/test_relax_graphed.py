@@ -9,6 +9,7 @@ that share a bucket); the per-system cell algebra agrees to rounding, as for any
 import pytest
 import torch
 
+from turbomace import _graphed
 from turbomace._graphed import bucket, pad0
 from turbomace.relax import ExpCell
 
@@ -35,6 +36,37 @@ def test_pad0():
     assert torch.equal(pad0(t, 3, torch.ones(())), torch.cat([t, torch.ones(1, 3)]))
     assert torch.equal(pad0(t, 5, dim=1), torch.cat([t, torch.zeros(2, 2)], 1))
     assert pad0(torch.ones(2, dtype=torch.bool), 4).tolist() == [True, True, False, False]
+
+
+def test_run_pools_go_from_run_to_run(monkeypatch):
+    """A run's pool serves the next run on the same stream, never two runs at once. Large ones are let go."""
+    class Run:
+        pass
+
+    class Pool:
+        bytes = 0
+
+    monkeypatch.setattr(_graphed, "_POOLS", {})
+    monkeypatch.setattr(_graphed, "RunPool", lambda device: Pool())
+    monkeypatch.setattr(torch.cuda, "current_stream", lambda device: stream)
+    stream = 1
+    a, b = Run(), Run()
+    first, second = (_graphed.run_pool(run, "cuda:0") for run in (a, b))
+    assert first is not second
+    del a
+    a = Run()
+    assert _graphed.run_pool(a, "cuda:0") is first
+    del a, b
+    stream, c = 2, Run()
+    assert _graphed.run_pool(c, "cuda:0") not in (first, second)
+    stream, d, e, f = 1, Run(), Run(), Run()
+    first.bytes = _graphed._KEEP_BYTES + 1
+    got = [_graphed.run_pool(run, "cuda:0") for run in (d, e)]
+    assert first in got and second in got
+    del d, e
+    assert _graphed.run_pool(f, "cuda:0") is second
+    g = Run()
+    assert _graphed.run_pool(g, "cuda:0") not in (first, second)
 
 
 @pytest.mark.cuda

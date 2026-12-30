@@ -81,9 +81,9 @@ The GPU can overlap force rows with the virial reduction when all the virial par
 
 ## Do skin neighbours count towards the schedule limits?
 
-They do when the convolutions read the whole neighbour list. With one structure on
-A100 or B200, a call can instead move the neighbours inside the cutoff to the
-front of each atom's list. The convolution schedules then count only those. See
+They do when the convolutions read the whole neighbour list. On A100 or B200, a
+call can instead move the neighbours inside the cutoff to the front of each
+atom's list. The convolution schedules then count only those. See
 [`TM_SKIN_ROWS`](reference/configuration.md).
 
 ## Why does reusing a CUDA model affect single-element timings?
@@ -152,7 +152,7 @@ evaluation still uses the supplied positions on every step.
 
 ## Why did my NVT skin stay the same?
 
-Single structures often start from a [wide automatic skin](guide/md.md#neighbour-list-skin),
+Runs often start from a [wide automatic skin](guide/md.md#neighbour-list-skin),
 which this tuning leaves alone.
 For at least 1,024 atoms the [SM100 schedule](guide/md.md#fixed-cell-nvt)
 can skip unused virials without changing the skin. A numeric skin and
