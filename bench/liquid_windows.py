@@ -51,8 +51,8 @@ def match_probability(shift, innovation):
         return np.exp(np.minimum(log_ratio, 0.))
 
 
-def expected_batches(chances):
-    """Average over all possible first failures, conditional on one full path.
+def batch_moments(chances):
+    """Mean and variance of the number of batches conditional on one full path.
 
     Row i holds conditional match probabilities for the window starting
     at i. The final step is emitted in either case. The cost of the empty
@@ -64,13 +64,25 @@ def expected_batches(chances):
         raise ValueError("need a matrix of probabilities")
     steps, checks = p.shape
     cost = np.zeros(steps + 1)
+    variance = np.zeros_like(cost)
     for i in range(steps - 1, -1, -1):
         end = min(i + checks + 1, steps)
-        rest = cost[end]
+        rest, spread = cost[end], variance[end]
         for j in range(end - 1, i, -1):
-            rest = cost[j] + p[i, j - i - 1] * (rest - cost[j])
+            # Mix the two suffixes before adding this one call. The
+            # between-branch term avoids subtracting large raw moments.
+            prob = p[i, j - i - 1]
+            diff = rest - cost[j]
+            spread = (1 - prob)*variance[j] + prob*spread + prob*(1 - prob)*diff**2
+            rest = cost[j] + prob*diff
         cost[i] = 1 + rest
-    return float(cost[0])
+        variance[i] = spread
+    return float(cost[0]), float(variance[0])
+
+
+def expected_batches(chances):
+    """Average over all possible first failures, including the corrected step."""
+    return batch_moments(chances)[0]
 
 
 def screen(errors, innovations, warmup, windows, predictor):
@@ -104,8 +116,9 @@ def screen(errors, innovations, warmup, windows, predictor):
         p[:n-j, j] = match_probability(shift, z[warmup+j:])
     rows = []
     for w in windows:
-        count = expected_batches(p[:, :w-1])
-        rows.append(dict(width=w, batches=count, steps_per_batch=n / count))
+        count, variance = batch_moments(p[:, :w-1])
+        rows.append(dict(width=w, batches=count, batch_sd=variance**.5, steps_per_batch=n / count,
+                         unused_slots=w * count - n, utilization=n / (w * count)))
     return dict(first_match=float(p[:, 0].mean()), windows=rows)
 
 
