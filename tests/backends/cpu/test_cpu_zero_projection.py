@@ -46,6 +46,35 @@ def test_same_bits(name, precision, monkeypatch):
         np.testing.assert_array_equal(out["1"][0][key], value, err_msg=key)
 
 
+@pytest.mark.parametrize("powers,flush", [
+    ({"h0": 163, "up0": -163, "sc0": -163}, "1"),  # both maps undo a change in the embedding
+    ({"up1": 163, "msg1": -163}, "0"),  # pruning alone, without flushing any other channels
+    ({"h0": 82, "sc0": -82, "up0": 81, "msg0": -163}, "1"),  # split the scale across two maps
+])
+def test_fp64_rescaled_weights(powers, flush, monkeypatch):
+    """A weight that rounds to zero in float32 can undo the scale of its input in float64."""
+    p = variant_export("residual")
+    tensors = p.tensors.copy()
+    for op in p.ops:
+        if op.output in powers:
+            for key, name in op.params.items():
+                if key == "table" or key.startswith("w"):
+                    tensors[name] = np.ldexp(p.tensors[name].astype(np.float64), powers[op.output])
+    q = replace(p, tensors=tensors)
+    monkeypatch.setenv("TM_FLUSH_SUBNORMAL", flush)
+    monkeypatch.setenv("TM_ZERO_PROJECTION", "0")
+    original = load(p, precision="fp64")
+    graph, *_ = build_graph(sample_structures(), original.r_max, original.species_of)
+    reference = original.compute_graph(graph, node_energy=True)
+    for enabled in (False, True):
+        if enabled:
+            monkeypatch.delenv("TM_ZERO_PROJECTION")
+        got = load(q, precision="fp64").compute_graph(graph, node_energy=True)
+        for key, value in reference.items():
+            assert np.isfinite(value).all()
+            assert value.tobytes() == got[key].tobytes(), (key, enabled)
+
+
 def test_live_weights_stay():
     """Nothing is left out when one angular weight does not round to zero in fp32."""
     p = _dead(variant_export("residual"))
