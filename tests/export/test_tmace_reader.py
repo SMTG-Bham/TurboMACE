@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from support.lowering_cases import Recorder as _Recorder
-from support.model_cases import VARIANTS, rescaled_contraction_export, rescaled_radial_export
+from support.model_cases import VARIANTS, cubic_radial_pair, rescaled_contraction_export, rescaled_radial_export
 from turbomace import _core
 from turbomace import _zero_projection as zp
 from turbomace.lowering import lower
@@ -147,7 +147,7 @@ def test_dead_weights_are_left_out_as_in_python(tmp_path, monkeypatch, name, dro
     ({"h0": 163, "up0": -163, "sc0": -163}, True),
     ({"h0": 82, "sc0": -82, "up0": 81, "msg0": -163}, True),
     ({"e0": -163, "e1": -163, "E": 163}, True),
-    ({"h0": 60, "up0": -60, "sc0": -60}, True),  # the cubic reuses h0, without credit for cancellation
+    ({"h0": 60, "up0": -60, "sc0": -60}, False),  # no tiny weight for the cubic to restore
     ({"h0": 3, "up0": -3, "sc0": -3}, False),
 ])
 def test_rescaled_weights_as_in_python(tmp_path, variant_cases, powers, guarded):
@@ -177,6 +177,17 @@ def test_fp64_contraction_scales(tmp_path, monkeypatch, name, power):
     assert zp.rescaled(scaled)
     assert zp.flush_tiny_weights(scaled) is not scaled
     path = str(tmp_path / "contraction.tmace")
+    scaled.save(path)
+    _compare(path, drop="fp64")
+
+
+def test_fp64_radial_group_before_contractions(tmp_path, monkeypatch):
+    """Successive factors from one radial group can be raised to a ninth power."""
+    monkeypatch.setenv("TM_ZERO_PROJECTION", "1")
+    monkeypatch.setenv("TM_FLUSH_SUBNORMAL", "1")
+    _, scaled = cubic_radial_pair()
+    assert zp.rescaled(scaled)
+    path = str(tmp_path / "cubic.tmace")
     scaled.save(path)
     _compare(path, drop="fp64")
 
