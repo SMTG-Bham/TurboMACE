@@ -2,6 +2,7 @@
 // Keep OpenMP out of HIP translation units when the host compiler uses a different runtime.
 #include "radial_host.hpp"
 
+#include <array>
 #include <atomic>
 #include <map>
 #include <string>
@@ -1294,7 +1295,7 @@ bool RadialOp::prepare_bspline(int n_elements, const Options& opt, const std::ve
   bspline::Maps maps;
   struct Scratch {
     RexBuf<double> buf;
-    std::vector<double> rr, Y, D, X, C, S;
+    std::vector<double> rr, Y, D, X, C, worst;
     std::vector<std::pair<int64_t, double>> at;  // test points: (interval of the run, t)
   };
   // A run's coefficients in fp64, C [M + 5][n_out], and the exact rows of its test points, Y and D from row M + 5 on
@@ -1324,37 +1325,44 @@ bool RadialOp::prepare_bspline(int n_elements, const Options& opt, const std::ve
     }
     blas::gemm(false, false, n, n_out, n, 1.0, map.data(), n, sc.X.data(), n_out, 0.0, sc.C.data(), n_out);
   };
-  // The largest error at test point q of a run, relative to the column scale: rows get(k) are the interval's six
-  // coefficient rows (fp64), or with diff the five difference rows and the third coefficient row
-  auto point_error = [&](const bspline::Run& r, const Scratch& sc, size_t q, bool diff, auto&& get) {
-    const double t = sc.at[q].second, ih = double(r.m) / SL;
-    double w[6] = {}, d[6] = {};
-    if (diff) {
-      bspline::value_weights(t, w);
-      bspline::slope_weights(t, d);
-      w[5] = 1;
-    } else {
-      bspline::weights(t, w);
-      bspline::derivative_weights(t, d);
-    }
-    const real* z[6];
-    const double* y[6];
-    const bool stored = get(q, z, y);
-    const double* ye = sc.Y.data() + (size_t(r.rows()) + q) * size_t(n_out);
-    const double* de = sc.D.data() + (size_t(r.rows()) + q) * size_t(n_out);
-    double err = 0;
-    for (int64_t c = 0; c < n_out; ++c) {
-      double v = 0, dv = 0;
-      for (int k = 0; k < 6; ++k) {
-        const double u = stored ? double(z[k][c]) : y[k][c];
-        v += w[k] * u;
-        dv += d[k] * u;
+  // The errors of a run at its test points from spline_rmin on, the largest of each segment relative to the column scale
+  // into out[segment]. rows(k, z) gives the six rows an interval k of the run reads: coefficients, or with diff five
+  // rows of differences and the third row of coefficients.
+  auto run_error = [&](const bspline::Run& r, Scratch& sc, bool diff, auto&& rows, double* out) {
+    const double ih = double(r.m) / SL;
+    std::vector<double>& worst = sc.worst;
+    worst.assign(size_t(n_out), 0.0);
+    for (size_t q = 0; q < sc.at.size(); ++q) {
+      const int64_t seg = sc.at[q].first / r.m;
+      const size_t row = size_t(r.rows()) + q;
+      if (!(sc.rr[row] < rmin)) {
+        const double t = sc.at[q].second;
+        double w[6] = {}, d[6] = {};
+        if (diff) {
+          bspline::value_weights(t, w);
+          bspline::slope_weights(t, d);
+          w[5] = 1;
+        } else {
+          bspline::weights(t, w);
+          bspline::derivative_weights(t, d);
+        }
+        for (double& v : d) v *= ih;
+        const auto z = rows(sc.at[q].first);
+        const auto *z0 = z[0], *z1 = z[1], *z2 = z[2], *z3 = z[3], *z4 = z[4], *z5 = z[5];
+        const bool finite = add_errors(n_out, sc.Y.data() + row * size_t(n_out), sc.D.data() + row * size_t(n_out),
+                                       worst.data(), [=](int64_t c, double& v, double& dv) {
+          v = w[0] * z0[c] + w[1] * z1[c] + w[2] * z2[c] + w[3] * z3[c] + w[4] * z4[c] + w[5] * z5[c];
+          dv = d[0] * z0[c] + d[1] * z1[c] + d[2] * z2[c] + d[3] * z3[c] + d[4] * z4[c] + d[5] * z5[c];
+        });
+        if (!finite) worst[0] = std::numeric_limits<double>::infinity();
       }
-      const double e = std::max(std::abs(v - ye[c]), 0.1 * std::abs(dv * ih - de[c]));
-      if (!std::isfinite(e)) return std::numeric_limits<double>::infinity();
-      err = std::max(err, e / colmax[size_t(c)]);
+      if (q + 1 == sc.at.size() || sc.at[q + 1].first / r.m != seg) {
+        double err = 0;
+        for (int64_t c = 0; c < n_out; ++c) err = std::max(err, worst[size_t(c)] / colmax[size_t(c)]);
+        out[seg] = err;
+        std::fill(worst.begin(), worst.end(), 0.0);
+      }
     }
-    return err;
   };
   auto checked = [&](int s) { return (s + 1) * SL > rmin; };
   std::atomic<int64_t> rows_searched{0};
@@ -1378,15 +1386,11 @@ bool RadialOp::prepare_bspline(int n_elements, const Options& opt, const std::ve
         const bspline::Run& r = runs[size_t(k)];
         solve_run(r, *map[size_t(k)], sc);
         if (prof) rows_searched += int64_t(sc.rr.size());
-        auto rows = [&](size_t q, const real**, const double** y) {
-          for (int j = 0; j < 6; ++j) y[j] = sc.C.data() + (sc.at[q].first + j) * n_out;
-          return false;
-        };
-        for (size_t q = 0; q < sc.at.size(); ++q) {
-          if (sc.rr[size_t(r.rows()) + q] < rmin) continue;
-          double& worst = e[at[size_t(k)] + size_t(sc.at[q].first / r.m)];
-          worst = std::max(worst, point_error(r, sc, q, false, rows));
-        }
+        run_error(r, sc, false, [&](int64_t q) {
+          std::array<const double*, 6> z;
+          for (int j = 0; j < 6; ++j) z[size_t(j)] = sc.C.data() + (q + j) * n_out;
+          return z;
+        }, &e[at[size_t(k)]]);
       }
     }
   };
@@ -1414,6 +1418,7 @@ bool RadialOp::prepare_bspline(int n_elements, const Options& opt, const std::ve
 #endif
   {
     Scratch sc;
+    std::vector<double> err;
 #if defined(TURBOMACE_OPENMP) || defined(TM_RADIAL_TABLE_OPENMP)
 #pragma omp for schedule(dynamic, 1)
 #endif
@@ -1430,14 +1435,15 @@ bool RadialOp::prepare_bspline(int n_elements, const Options& opt, const std::ve
         if (store_float && q + 1 < n)
           for (int64_t c = 0; c < n_out; ++c) dst[pitch + c] = real(float(c0[n_out + c] - c0[c]));
       }
-      auto stored = [&](size_t q, const real** z, const double**) {
-        const real* p = rows + sc.at[q].first * stride;
-        for (int j = 0; j < (store_float ? 5 : 6); ++j) z[j] = p + j * stride + (store_float ? pitch : 0);
+      err.resize(size_t(r.s1 - r.s0));
+      run_error(r, sc, store_float, [&](int64_t q) {
+        std::array<const real*, 6> z;
+        const real* p = rows + q * stride;
+        for (int j = 0; j < (store_float ? 5 : 6); ++j) z[size_t(j)] = p + j * stride + (store_float ? pitch : 0);
         if (store_float) z[5] = p + 2 * stride;
-        return true;
-      };
-      for (size_t q = 0; q < sc.at.size(); ++q)
-        if (sc.rr[size_t(n) + q] >= rmin) stored_err = std::max(stored_err, point_error(r, sc, q, store_float, stored));
+        return z;
+      }, err.data());
+      for (double v : err) stored_err = std::max(stored_err, v);
     }
   }
   if (!std::isfinite(stored_err))
