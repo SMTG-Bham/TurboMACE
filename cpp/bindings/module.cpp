@@ -283,6 +283,8 @@ static void bind_md_host(nb::module_& m) {
   }, nb::arg("a").noconvert(), nb::arg("b").noconvert().none() = nb::none());
   m.def("_md_all_finite", [](CAny a) { return md_host::all_finite(int64_t(a.size()), a.data()); },
         nb::arg("a").noconvert());
+}
+
 // The CPU relaxation step's loops (turbomace/relax_host.hpp) on NumPy views of the state.
 static void bind_relax_host(nb::module_& m) {
   using Any = nb::ndarray<double, nb::c_contig, nb::device::cpu>;
