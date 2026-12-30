@@ -66,6 +66,10 @@ void cuda_md_chain(int64_t n_systems, int m, uintptr_t xi, uintptr_t p, uintptr_
 // A 3x3 matrix function (turbomace/md_cell.hpp, Op) of every system: a and, for kUnrotate, b hold 9 doubles per
 // system, out 9 (kDet: 1).
 void cuda_md_cell(int64_t n_systems, int op, uintptr_t a, uintptr_t b, uintptr_t out, uintptr_t stream);
+// Standard normals double[n, 3] of the counter-based generator in python/turbomace/_hashrng.py, for int64 keys. With
+// steps they are those at a step: add is its fold_step, or step points to it (int64). offset: the stream's.
+void cuda_hash_normals(int64_t n, uintptr_t keys, bool steps, int64_t add, uintptr_t step, int64_t offset, uintptr_t out,
+                       uintptr_t stream);
 void cuda_md_begin(uintptr_t slot, uintptr_t nstep, int64_t step, uintptr_t stream);
 void cuda_md_twice_ke(int n, uintptr_t vel, uintptr_t mass, uintptr_t terms, uintptr_t stream);
 void cuda_md_log(uintptr_t twice_ke, uintptr_t energy, uintptr_t virial, uintptr_t volume, double dof,

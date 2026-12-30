@@ -19,6 +19,7 @@
 #include "turbomace/md_couple.hpp"
 #include "turbomace/symmetry.hpp"
 #include "turbomace/symmetry_average.hpp"
+#include "turbomace/hash_noise.hpp"
 #ifdef TURBOMACE_CUDA
 #include "turbomace/cuda_engine.hpp"
 #include "turbomace/cuda_preload.hpp"
@@ -805,6 +806,17 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
       if (!sites.map(images.data() + 3 * n * k, perm.data() + n * k, d.data())) return k;
     return int64_t(-1);
   });
+  // Uniforms of the counter-based noise (turbomace/hash_noise.hpp): a row per key
+  m.def("_hash_uniforms", [](nb::ndarray<const int64_t, nb::ndim<1>, nb::numpy, nb::device::cpu> keys, bool steps, int64_t add,
+                             int64_t offset, nb::ndarray<double, nb::ndim<2>, nb::numpy, nb::device::cpu, nb::c_contig> out) {
+    if (out.shape(0) != keys.shape(0)) throw std::invalid_argument("noise needs a row per key");
+    const size_t width = out.shape(1);
+    double* row = out.data();
+    for (size_t i = 0; i < keys.shape(0); ++i, row += width) {
+      const uint64_t c = hash_noise::counter(keys(i), steps ? hash_noise::kStepMul : 1, uint64_t(add), uint64_t(offset));
+      for (size_t k = 0; k < width; ++k) row[k] = hash_noise::uniform(c + k * hash_noise::kStreamMul);
+    }
+  });
   m.def("_cv_rotation", [](CvCells cov, CvOutput out) {
     if (out.shape(0) != cov.shape(0) || out.shape(1) != 3) throw std::invalid_argument("incompatible RMSD batches");
     for (size_t s = 0; s < cov.shape(0); ++s) cv_rotation(cov.data()+9*s, out.data()+9*s);
@@ -1283,6 +1295,7 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
   m.def("md_log", &cuda_md_log);
   m.def("md_sum", &cuda_md_sum);
   m.def("_md_stretch", &cuda_md_stretch);
+  m.def("_cuda_hash_normals", &cuda_hash_normals);
   m.def("md_begin", &cuda_md_begin);
   m.def("_cuda_md_cell", &cuda_md_cell);
   m.def("_cuda_md_couple", &md_couple::cuda_apply);

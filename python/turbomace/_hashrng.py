@@ -4,10 +4,10 @@ A counter ``x`` (an int64 tensor, or a Python int for the host-side mixing) goes
 63 bits; its top 52 bits give a uniform in ``(0, 1)``, and pairs of uniforms a standard normal (Box-Muller). The
 callers keep their own key and stream arithmetic, which checkpoints and restarts replay:
 
-* :func:`turbomace.domain_decomposition.system._hash_normal` (MD with ``noise="hash"``, DD velocities and rattles),
-  one column per uniform;
-* :func:`turbomace.pimd.noise._normals6`, the same counters as ``_hash_normal(ids, stream, dim=3)`` computed as one
-  ``[n, 6]`` tensor, and the PIMD key and tag mixing (two rounds);
+* :func:`normals`: MD with ``noise="hash"`` (:func:`turbomace.md.integrators.hashed_normals`), DD velocities and
+  rattles (:func:`turbomace.domain_decomposition.system._hash_normal`) and PIMD (:mod:`turbomace.pimd.noise`, which
+  mixes its keys and tags with two rounds first). One kernel on CUDA and one loop on the CPU
+  (``cpp/include/turbomace/hash_noise.hpp``);
 * :func:`turbomace.md.exchange.hash_uniform`, one uniform per key and step.
 
 Pinned by ``tests/test_hashrng.py``.
@@ -51,3 +51,70 @@ def box_muller(u, dim: int):
     """Standard normals ``(n, dim)`` from uniforms ``u`` ``(n, 2 dim)``: radii from the first ``dim`` columns,
     angles from the last ``dim``."""
     return (-2.0 * u[:, :dim].log()).sqrt() * ((2.0 * math.pi) * u[:, dim:]).cos()
+
+
+def _cuda_normals(keys, step, offset, out):
+    """:func:`normals` with ``dim=3`` from one kernel, or ``None`` where it does not apply."""
+    import torch
+
+    from . import _core
+
+    device_step = isinstance(step, torch.Tensor)
+    if (torch.version.hip is not None or not hasattr(_core, "_cuda_hash_normals")
+            or (device_step and (step.dim() or step.dtype != torch.int64 or step.device != keys.device))):
+        return None
+    if out is None:
+        out = torch.empty((len(keys), 3), dtype=torch.float64, device=keys.device)
+    elif out.dtype != torch.float64 or not out.is_contiguous() or out.requires_grad or out.is_neg():
+        # The kernel writes three adjacent doubles per key. Let copy_ handle conversions and views.
+        return None
+    keys = keys.contiguous()
+    with torch.cuda.device(keys.device):
+        _core._cuda_hash_normals(len(keys), keys.data_ptr(), step is not None,
+                                 0 if device_step or step is None else fold_step(step),
+                                 step.data_ptr() if device_step else 0, offset, out.data_ptr(),
+                                 torch.cuda.current_stream().cuda_stream)
+    return out
+
+
+def _native(keys, stream, dim, step, out):
+    """:func:`normals` with the engine module: one kernel on CUDA, a loop for the uniforms on the CPU. ``None`` where
+    it does not apply."""
+    import torch
+
+    from . import _core
+
+    offset = stream * 2 * dim * STREAM_MUL + OFFSET
+    if keys.dtype != torch.int64 or abs(offset) > MASK // 2:
+        return None
+    if keys.is_cuda and dim == 3:
+        return _cuda_normals(keys, step, offset, out)
+    # A tensor step belongs to the replayed calculation, even in a CPU replay of a step graph.
+    # Keep it in tensor operations. Converting a scalar step to int would read it on the host.
+    if keys.device.type != "cpu" or isinstance(step, torch.Tensor):
+        return None
+    u = torch.empty((len(keys), 2 * dim), dtype=torch.float64, device=keys.device)
+    _core._hash_uniforms(keys.numpy(), step is not None, 0 if step is None else fold_step(step), offset, u.numpy())
+    return box_muller(u, dim) if out is None else out.copy_(box_muller(u, dim))
+
+
+def normals(keys, stream: int, dim: int = 3, step=None, out=None):
+    """Standard normals ``(len(keys), dim)`` for the int64 ``keys`` in ``stream``, or with ``step`` the keys' numbers at
+    that step: an int, a 0-d int64 tensor (the captured step graphs count on the device) or one step per key.
+    ``out``: a tensor of this shape on the same device. CUDA writes directly to contiguous float64 buffers."""
+    import torch
+
+    if keys.ndim != 1:
+        raise ValueError("noise keys must be one-dimensional")
+    if out is not None and (out.shape != (len(keys), dim) or out.device != keys.device):
+        raise ValueError(f"noise out must have shape ({len(keys)}, {dim}) on {keys.device}")
+    z = _native(keys, stream, dim, step, out)
+    if z is not None:
+        return z
+    x = keys.to(torch.int64)
+    if step is not None:
+        x = x * STEP_MUL + fold_step(step)
+    k = torch.arange(2 * dim, dtype=torch.int64, device=keys.device)
+    x = rounds(x[:, None] * KEY_MUL + (k * STREAM_MUL + (stream * 2 * dim * STREAM_MUL + OFFSET)))
+    z = box_muller(unit(x, torch.float32 if keys.device.type == "mps" else torch.float64), dim)  # (MPS has no float64)
+    return z if out is None else out.copy_(z)

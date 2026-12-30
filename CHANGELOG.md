@@ -135,6 +135,12 @@
   and made the host wait for the GPU in every step. Set `TM_D3_IMAGES=0` for
   the previous code.
 
+- Noise from counters (`MD(..., noise="hash")`, `domains=`, `GLE`, `QTB` and
+  path integrals) takes one kernel on CUDA and one loop on the CPU instead of
+  20 to 150 tensor operations per draw, and `Langevin` steps with it run in
+  the fused CUDA kernels. The random numbers are the same, on CUDA to
+  rounding, so continued runs keep their noise.
+
 - [MD can call the model every few steps](docs/guide/md.md#call-the-model-every-few-steps)
   with `MD(model, fast_model=fast, full_every=K)`. `fit_fast_model` fits the
   inexpensive model that is integrated in between to a short ordinary run.

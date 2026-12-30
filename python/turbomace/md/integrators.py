@@ -33,7 +33,7 @@ import numpy as np
 import torch
 
 from .. import _core
-from .._hashrng import STEP_MUL, fold_step
+from .._hashrng import STEP_MUL as _STEP_MUL, fold_step, normals  # noqa: F401 (the Gaudi noise reads the first two)
 from .._segsum import Segments
 
 
@@ -150,9 +150,7 @@ def maxwell_boltzmann(masses, kt, rng, fix_com=True):
 # ---------------------------------------------------------------- counter-based noise
 # With ``noise="hash"`` the random numbers depend only on (seed, atom key, step), not on how atoms are batched or
 # distributed: a run of one structure on one GPU and over many GPUs (``domains=``) draws the same numbers. An
-# atom's key is ``(structure id << 32) + atom index``; the normals come from
-# turbomace.domain_decomposition.system._hash_normal.
-_STEP_MUL = STEP_MUL  # turbomace._hashrng.STEP_MUL
+# atom's key is ``(structure id << 32) + atom index``; the normals come from turbomace._hashrng.
 
 
 def atom_keys(structure_id: int, index):
@@ -160,13 +158,9 @@ def atom_keys(structure_id: int, index):
     return (int(structure_id) << 32) + index.to(torch.int64)
 
 
-def hashed_normals(keys, step: int, stream: int):
-    """Standard normals ``(len(keys), 3)`` for ``keys`` at ``step`` in ``stream``."""
-    from ..domain_decomposition.system import _hash_normal
-
-    # ``step`` may be a 0-d int64 device tensor (the captured MD step graphs count steps on the device)
-    step = step if isinstance(step, torch.Tensor) else int(step)
-    return _hash_normal(keys * _STEP_MUL + fold_step(step), int(stream))
+def hashed_normals(keys, step: int, stream: int, out=None):
+    """Standard normals ``(len(keys), 3)`` for ``keys`` at ``step`` in ``stream`` (:func:`turbomace._hashrng.normals`)."""
+    return normals(keys, int(stream), step=step if isinstance(step, torch.Tensor) else int(step), out=out)
 
 
 def langevin_stream(seed: int) -> int:
