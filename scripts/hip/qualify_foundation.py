@@ -316,7 +316,7 @@ def check_radial_path(tm, mode):
     mode.update(radial_methods=methods, spline_bytes=size)
     record_radial_status(tm, mode)
     spline = mode["radial"] == "spline"
-    allowed = {"cubic", "xtable", "quintic"} if spline else {"exact"}
+    allowed = {"cubic", "bspline", "xtable", "quintic"} if spline else {"exact"}
     valid = all(key.split()[-1] in allowed and (value > 0 if spline else value == 0)
                 for key, value in methods.items())
     if not methods or not valid or sum(methods.values()) != size:

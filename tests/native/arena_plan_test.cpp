@@ -58,4 +58,43 @@ int main() {
       assert(turbomace::detail::place_lifetimes(actual, alignment) == top);
       for (std::size_t j = 0; j < actual.size(); ++j) assert(actual[j].off == expected[j].off);
     }
+  // place_lifetimes_best: valid placements between the most in use at one time and first fit by size
+  auto extent = [](int64_t n, int64_t a) { return (n + a - 1) / a * a; };
+  for (int alignment : {1, 8})
+    for (int trial = 0; trial < 200; ++trial) {
+      std::vector<Buffer> by_size;
+      for (int j = 0; j < 20; ++j) {
+        const int64_t lo = int64_t(random() % 12);
+        by_size.push_back({int64_t(random() % 14), lo, lo + int64_t(random() % 6)});
+      }
+      auto best = by_size;
+      const int64_t top = turbomace::detail::place_lifetimes(by_size, alignment);
+      const int64_t total = turbomace::detail::place_lifetimes_best(best, nullptr, alignment);
+      int64_t peak = 0, end = 0;
+      for (int t = 0; t < 18; ++t) {
+        int64_t live = 0;
+        for (const auto& b : best) live += b.lo <= t && t <= b.hi ? extent(b.size, alignment) : 0;
+        peak = std::max(peak, live);
+      }
+      for (std::size_t i = 0; i < best.size(); ++i) {
+        const Buffer& a = best[i];
+        assert(a.off >= 0 && a.off % alignment == 0);
+        end = std::max(end, a.off + extent(a.size, alignment));
+        for (std::size_t j = 0; j < i; ++j) {
+          const Buffer& b = best[j];
+          assert(a.hi < b.lo || b.hi < a.lo || a.off + extent(a.size, alignment) <= b.off ||
+                 b.off + extent(b.size, alignment) <= a.off || !a.size || !b.size);
+        }
+      }
+      assert(end == total && peak <= total && total <= top);
+    }
+  // The large arrays of MACE-OFF23 small on the CPU: harmonics and their gradient, then two layers' messages. First fit
+  // by size leaves a quarter unused.
+  std::vector<Buffer> layers{{676, -1, 29}, {676, 24, 32}, {96, 0, 29}, {1536, 2, 3}, {1536, 28, 29}, {1536, 3, 27},
+                             {1536, 27, 28}, {96, 4, 12}, {96, 19, 27}, {96, 6, 24}, {96, 24, 25}, {1536, 7, 8},
+                             {1536, 23, 24}, {1536, 8, 22}, {1536, 22, 23}};
+  auto by_size = layers;
+  const int64_t full = 676 + 3 * 96 + 3 * 1536;  // in use at time 22
+  assert(turbomace::detail::place_lifetimes(by_size) > full * 6 / 5);
+  assert(turbomace::detail::place_lifetimes_best(layers) == full);
 }

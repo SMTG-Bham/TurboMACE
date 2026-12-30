@@ -2,6 +2,7 @@
 // Keep OpenMP out of HIP translation units when the host compiler uses a different runtime.
 #include "radial_host.hpp"
 
+#include <array>
 #include <atomic>
 #include <map>
 #include <string>
@@ -41,6 +42,64 @@ std::mutex libsci_table_mutex;
 
 TM_PREC_BEGIN
 
+namespace {
+// worst[c] = max(worst[c], |v - y[c]|, 0.1 |dv - d[c]|) over the columns, where (v, dv) = poly(c) is a cubic's value and
+// derivative. The derivative counts over a length of 0.1 A. False when a difference is not finite: the sum of its
+// products with zero is then NaN, which a maximum would lose.
+template <class Poly>
+inline bool add_errors(int64_t n, const double* __restrict y, const double* __restrict d, double* __restrict worst,
+                       const Poly poly) {
+  double odd = 0;
+#if defined(TURBOMACE_OPENMP) || defined(TM_RADIAL_TABLE_OPENMP)
+#pragma omp simd reduction(+ : odd)
+#endif
+  for (int64_t c = 0; c < n; ++c) {
+    double v, dv;
+    poly(c, v, dv);
+    const double e1 = std::abs(v - y[c]), e2 = std::abs(0.1 * (dv - d[c]));
+    odd += 0 * (e1 + e2);
+    const double e = e1 > e2 ? e1 : e2;
+    worst[c] = worst[c] > e ? worst[c] : e;
+  }
+  return odd == 0;
+}
+}  // namespace
+
+void RadialOp::assign_pairs(const std::vector<int32_t>& pres, std::vector<std::pair<int, int>>& pairs,
+                            std::vector<std::pair<int64_t, int64_t>>& keys) {
+  pairs.clear();
+  keys.clear();
+  pair_table.assign(size_t(n_el) * n_el, -1);
+  if (pair_dependent) {  // ordered (sender, receiver) pairs
+    for (size_t i = 0; i < pres.size(); ++i)
+      for (size_t j = 0; j < pres.size(); ++j) {
+        pair_table[pres[i] * n_el + pres[j]] = int32_t(pairs.size());
+        pairs.push_back({pres[i], pres[j]});
+        keys.push_back({pres[i], pres[j]});
+      }
+  } else if (transform == TRANSFORM_NONE) {
+    pairs.push_back({pres.empty() ? 0 : pres[0], pres.empty() ? 0 : pres[0]});
+    keys.push_back({0, -2});
+    std::fill(pair_table.begin(), pair_table.end(), 0);
+  } else {
+    const std::vector<int32_t> source = pair_source(n_el);
+    for (size_t i = 0; i < pres.size(); ++i)
+      for (size_t j = i; j < pres.size(); ++j) {
+        const int32_t from = source[size_t(pres[i]) * n_el + pres[j]];
+        const int a = from / n_el, b = from % n_el;
+        int32_t id = pair_table[size_t(from)];
+        if (id < 0) {
+          id = int32_t(pairs.size());
+          pairs.push_back({a, b});
+          keys.push_back({a, b});
+          pair_table[size_t(from)] = pair_table[size_t(b) * n_el + a] = id;
+        }
+        pair_table[pres[i] * n_el + pres[j]] = id;
+        pair_table[pres[j] * n_el + pres[i]] = id;  // symmetric transform
+      }
+  }
+}
+
 void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vector<int32_t>& present,
                              double& last_err, bool store_float, bool pair_grid, bool incremental, bool hi_float,
                              bool pack_rows, const Graph* reach, bool quintic, bool stop_over_budget) {
@@ -68,46 +127,7 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
   }
   std::vector<std::pair<int, int>> pairs;
   std::vector<std::pair<int64_t, int64_t>> keys;  // identity of each table, for the reuse of an earlier build
-  pair_table.assign(size_t(n_el) * n_el, -1);
-  const auto& pres = eng.present;
-  bool dedup_used = false;
-  if (pair_dependent) {  // ordered (sender, receiver) pairs
-    for (size_t i = 0; i < pres.size(); ++i)
-      for (size_t j = 0; j < pres.size(); ++j) {
-        pair_table[pres[i] * n_el + pres[j]] = int32_t(pairs.size());
-        pairs.push_back({pres[i], pres[j]});
-        keys.push_back({pres[i], pres[j]});
-      }
-  } else if (transform == TRANSFORM_NONE) {
-    pairs.push_back({pres.empty() ? 0 : pres[0], pres.empty() ? 0 : pres[0]});
-    keys.push_back({0, -2});
-    std::fill(pair_table.begin(), pair_table.end(), 0);
-  } else {
-    // The MLP sees the pair only through the transform, which depends on radii[s] + radii[t]: pairs
-    // with the same sum (e.g. Zr and Hf, both 1.75 A) get bit-identical tables, so they share one
-    // (TM_PAIR_DEDUP=0: one table per unordered pair, for A/B).
-    const bool dedup = env_on("TM_PAIR_DEDUP");
-    dedup_used = dedup;
-    std::vector<double> sums;
-    for (size_t i = 0; i < pres.size(); ++i)
-      for (size_t j = i; j < pres.size(); ++j) {
-        const double sum = radii[pres[i]] + radii[pres[j]];
-        int id = -1;
-        if (dedup)
-          for (size_t k = 0; k < sums.size(); ++k)
-            if (sums[k] == sum) { id = int(k); break; }
-        if (id < 0) {
-          id = int(pairs.size());
-          pairs.push_back({pres[i], pres[j]});
-          sums.push_back(sum);
-          int64_t bits;
-          std::memcpy(&bits, &sum, sizeof bits);
-          keys.push_back(dedup ? std::make_pair(bits, int64_t(-1)) : std::make_pair(int64_t(pres[i]), int64_t(pres[j])));
-        }
-        pair_table[pres[i] * n_el + pres[j]] = id;
-        pair_table[pres[j] * n_el + pres[i]] = id;  // symmetric transform
-      }
-  }
+  assign_pairs(eng.present, pairs, keys);
   const int64_t P = int64_t(pairs.size());
   // the quintic needs few intervals, so a single table also gains from the finer per-pair segments
   per_pair = pair_grid && (P > 1 || quintic);
@@ -163,7 +183,7 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
   if (want_incr && table_cache.valid && table_cache.store_float == store_float && table_cache.hi_float == hi_float &&
       table_cache.tol == eng.opt.spline_tol && table_cache.rmin == rmin && table_cache.NS == NS &&
       table_cache.fine_steps == fine_steps && table_cache.quintic == quintic &&
-      table_cache.dedup == dedup_used && table_cache.n_out == n_out && rows_held) {
+      table_cache.n_out == n_out && rows_held) {
     std::map<std::pair<int64_t, int64_t>, int64_t> have;
     for (size_t e = 0; e < table_cache.entries.size(); ++e)
       have[{table_cache.entries[e].a, table_cache.entries[e].b}] = int64_t(e);
@@ -412,7 +432,172 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
     drop_packed();
   };
   blas_serial();
-  if (by_level) {
+  // Search by neighbours (TM_GRID_NEIGHBOUR=0: by level, below), where each grid serves one pair. The interval counts
+  // that a segment can take rise in small steps, and its error falls with each, so its grid is the first count that
+  // meets the tolerance: it is found when one count passes and the count before it fails. Neighbouring segments need
+  // about the same count. A segment therefore starts from its neighbour's and tests it together with the count before
+  // it, which usually ends its search. A count that fails predicts the next from its error, which falls as the third
+  // power of the spacing or faster. The rows of a trial share the knots of its adjacent intervals, and all of a
+  // segment's trials go through the network in one batch.
+  static const bool by_neighbour = env_on("TM_GRID_NEIGHBOUR");
+  const bool neighbours = by_neighbour && !quintic && (per_pair || P == 1);
+  if (neighbours) {
+    std::vector<int32_t> counts;  // the counts a segment can take: powers of two, and with fine_steps 5/8, 3/4 and 7/8
+    for (int32_t n = n_start; n <= 4096; n *= 2) {
+      if (fine_steps && n >= 8 && n > n_start)
+        for (const int32_t m : {5 * n / 8, 3 * n / 4, 7 * n / 8}) counts.push_back(m);
+      counts.push_back(n);
+    }
+    const int last = int(counts.size()) - 1;
+    const auto count_from = [&](double n) {  // the first of the counts that is at least n
+      return std::min(last, int(std::lower_bound(counts.begin(), counts.end(), n) - counts.begin()));
+    };
+    struct Trial {
+      int at = 0;          // the index of its count
+      bool whole = false;  // the whole sample, else only its first and last interval: enough to fail, not to pass
+      double err = 0;
+      std::vector<int> ks;       // the sampled intervals
+      std::vector<int64_t> row;  // of each: its left knot (the right one follows it), then its first test point
+    };
+    struct Scratch {
+      RexBuf<double> buf;
+      std::vector<double> rr, Y, D, worst;
+      Trial trials[2];
+    };
+    const auto set_trial = [&](Trial& t, int sgi, int at, bool whole) {
+      const double a = sgi * SL;
+      const int32_t n = counts[size_t(at)];
+      const double hh = SL / n;
+      const int stride = std::max(1, n / 64);
+      t.at = at;
+      t.ks.clear();
+      for (int k = 0; k < n; k = k == n - 1 ? n : std::min(k + stride, n - 1))
+        if (a + k * hh + hh >= rmin) t.ks.push_back(k);
+      t.whole = whole || t.ks.size() <= 2;
+      if (!t.whole) t.ks = {t.ks.front(), t.ks.back()};
+    };
+    // the largest sampled error of each trial, as sampled_err
+    const auto run_trials = [&](Scratch& sc, int nt_, int sgi, const std::pair<int, int>& pr) {
+      const double a = sgi * SL;
+      sc.rr.clear();
+      for (int i = 0; i < nt_; ++i) {
+        Trial& t = sc.trials[i];
+        const double hh = SL / counts[size_t(t.at)];
+        t.row.clear();
+        for (size_t q = 0; q < t.ks.size(); ++q) {
+          const int k = t.ks[q];
+          if (!q || t.ks[q - 1] + 1 != k) sc.rr.push_back(knot_r(a + k * hh));
+          t.row.push_back(int64_t(sc.rr.size()) - 1);
+          sc.rr.push_back(knot_r(a + (k + 1) * hh));
+        }
+        for (size_t q = 0; q < t.ks.size(); ++q) {
+          t.row.push_back(int64_t(sc.rr.size()));
+          for (int j = 0; j < 3; ++j) sc.rr.push_back(a + t.ks[q] * hh + kTs3[j] * hh);
+        }
+      }
+      const int64_t rows = int64_t(sc.rr.size());
+      if (prof) rows_searched += rows;
+      if (int64_t(sc.Y.size()) < rows * n_out) {
+        sc.Y.resize(size_t(rows * n_out));
+        sc.D.resize(size_t(rows * n_out));
+      }
+      eval_rows(rows, sc.rr.data(), pr.first, pr.second, sc.Y.data(), sc.D.data(), sc.buf);
+      for (int i = 0; i < nt_; ++i) {
+        Trial& t = sc.trials[i];
+        const double hh = SL / counts[size_t(t.at)], ih = 1 / hh;
+        sc.worst.assign(size_t(n_out), 0.0);  // per column: the largest difference, infinite when not finite
+        const size_t m = t.ks.size();
+        for (size_t q = 0; q < m; ++q)
+          for (int j = 0; j < 3; ++j) {
+            const double x = kTs3[j];
+            if (a + t.ks[q] * hh + x * hh < rmin) continue;
+            const double* const y0 = &sc.Y[size_t(t.row[q] * n_out)];
+            const double* const d0 = &sc.D[size_t(t.row[q] * n_out)];
+            const double* const ye = &sc.Y[size_t((t.row[m + q] + j) * n_out)];
+            const double* const de = &sc.D[size_t((t.row[m + q] + j) * n_out)];
+            const int64_t nc = n_out;
+            const auto measure = [&](auto packed_cd) {  // the packed table's float C, D, or double ones
+              return add_errors(nc, ye, de, sc.worst.data(), [=](int64_t c, double& v, double& dv) {
+                const double A = y0[c], y1 = y0[nc + c], B = hh * d0[c], m1 = hh * d0[nc + c];
+                double C = 3 * (y1 - A) - 2 * B - m1, Dd = 2 * (A - y1) + B + m1;
+                if constexpr (decltype(packed_cd)::value) {
+                  C = double(float(C));
+                  Dd = double(float(Dd));
+                }
+                v = A + x * (B + x * (C + x * Dd));
+                dv = (B + x * (2 * C + 3 * x * Dd)) * ih;
+              });
+            };
+            if (!(hi_float ? measure(std::true_type{}) : measure(std::false_type{})))
+              sc.worst[0] = std::numeric_limits<double>::infinity();
+          }
+        t.err = 0;
+        for (int64_t c = 0; c < n_out; ++c) t.err = std::max(t.err, scaled_error(sc.worst[size_t(c)], colmax[size_t(c)]));
+      }
+    };
+    constexpr int kRun = 16;  // segments per task: their first starts without a neighbour
+    const int64_t n_runs = NG * ((NS + kRun - 1) / kRun);
+    const double tol = eng.opt.spline_tol;
+#if defined(TURBOMACE_OPENMP) || defined(TM_RADIAL_TABLE_OPENMP)
+#pragma omp parallel if (n_runs > 1)
+#endif
+    {
+      Scratch sc;
+#if defined(TURBOMACE_OPENMP) || defined(TM_RADIAL_TABLE_OPENMP)
+#pragma omp for schedule(dynamic, 1)
+#endif
+      for (int64_t run = 0; run < n_runs; ++run) {
+        const int64_t gi = run / ((NS + kRun - 1) / kRun);
+        const int first = int(run % ((NS + kRun - 1) / kRun)) * kRun;
+        int start = count_from(std::max(n_start, 4));
+        for (int sgi = first; sgi < std::min(NS, first + kRun); ++sgi) {
+          const int64_t gs = gi * NS + sgi;
+          if (sgi * SL + SL <= rmin || !is_new(gs)) continue;
+          int failed = -1, passed = last + 1;  // counts up to `failed` fail, `passed` meets the tolerance
+          double err = 0;
+          Trial* const t = sc.trials;
+          set_trial(t[0], sgi, start, true);
+          while (true) {
+            int nt_ = 1;
+            if (t[0].at - 1 > failed) set_trial(t[nt_++], sgi, t[0].at - 1, false);
+            run_trials(sc, nt_, sgi, pairs[size_t(gi)]);
+            const int at = t[0].at;
+            const double e = t[0].err;
+            const bool below = nt_ > 1 && t[1].err > (t[1].whole ? 1 : 1.02) * tol;  // the count before fails
+            if (below) {
+              failed = std::max(failed, t[1].at);
+              fail_min[size_t(gs)] = std::min(fail_min[size_t(gs)], t[1].err);
+            }
+            if (e <= tol || !std::isfinite(e)) {
+              passed = at;
+              err = e;
+              if (nt_ > 1 && !below && t[1].whole && std::isfinite(t[1].err)) {  // it passes too
+                passed = t[1].at;
+                err = t[1].err;
+              }
+              if (!std::isfinite(e) || passed - 1 <= failed) break;
+              set_trial(t[0], sgi, passed - 1, true);
+              continue;
+            }
+            failed = std::max(failed, at);
+            fail_min[size_t(gs)] = std::min(fail_min[size_t(gs)], e);
+            if (at == last || passed - 1 <= failed) {
+              if (at == last) err = e;
+              break;
+            }
+            // (a count that failed below one that passed: only the counts between them remain)
+            const int next = count_from(std::min(4096.0, counts[size_t(at)] * std::cbrt(e / tol)));
+            set_trial(t[0], sgi, std::min(std::max(next, at + 1), passed - 1), true);
+          }
+          const int at = std::min(passed, last);
+          nseg[size_t(gs)] = counts[size_t(at)];
+          capped[size_t(gs)] = passed > last;
+          gerr[size_t(gs)] = err;
+          start = at;
+        }
+      }
+    }
+  } else if (by_level) {
     std::vector<int32_t> cur(size_t(NG * NS), n_start);
     std::vector<int64_t> active;
     for (int64_t gs = 0; gs < NG * NS; ++gs)
@@ -491,7 +676,7 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
   }
   // per-pair grids (TM_GRID_STEPS=0 disables): try 5/8, 3/4 and 7/8 of the power of two that met the
   // tolerance (the cubic Hermite error falls as h^4, so the first power of two often overshoots)
-  if (fine_steps) {
+  if (fine_steps && !neighbours) {
 #if defined(TURBOMACE_OPENMP) || defined(TM_RADIAL_TABLE_OPENMP)
 #pragma omp parallel for schedule(dynamic, 1)
 #endif
@@ -599,16 +784,7 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
   if (bytes > eng.opt.spline_mem_budget) {
     drop_tables();
     if (stop_over_budget) return;
-    char buf[512];
-    snprintf(buf, sizeof buf,
-             "the %lld spline table(s) need %.0f MB, above the spline memory budget of %.0f MB: "
-             "falling back to the exact radial MLP, which is slower (%s; it keeps the input of the network's "
-             "last layer and its r derivative for every edge, %.1f KB per edge for this radial function). Use "
-             "fewer distinct elements, raise spline_tol, or raise the budget "
-             "with model.engine.set_options(True, spline_tol, budget_in_bytes).",
-             (long long)P, bytes / 1048576.0, eng.opt.spline_mem_budget / 1048576.0, kExactCostCpu,
-             2.0 * double(rex_stored_width()) * double(store_float ? sizeof(float) : sizeof(real)) / 1024.0);
-    fallback_notice = buf;
+    fallback_notice = over_budget(P, bytes, eng.opt.spline_mem_budget, store_float);
     return;
   }
   const auto t_fill0 = clk::now();
@@ -733,12 +909,6 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
     decltype(packed)().swap(old_packed);
   }
   double t_mlp = 0;
-  // TM_TABLE_SIMD=0 (A/B): the stored-table error measured column by column through scaled_error. Default: one
-  // vectorised pass per sample point when every column scale is positive and finite (same values).
-  static const bool simd_env = env_on("TM_TABLE_SIMD");
-  const bool simd_measure = simd_env && std::all_of(colmax.begin(), colmax.end(), [](double v) {
-    return v > 0 && v <= std::numeric_limits<double>::max();
-  });
   // table pi's segment layout: first row and interval count of segment sgi
   auto seg_row0 = [&](int64_t pi, int sgi) { return per_pair ? pseg_start[pi * (NS + 1) + sgi] : pi * n_int + seg_start[sgi]; };
   auto seg_cnt = [&](int64_t pi, int sgi) -> int64_t { return per_pair ? pseg_n[pi * NS + sgi] : seg_n[sgi]; };
@@ -758,26 +928,28 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
     }
   const int64_t n_tasks = int64_t(tasks.size());
 #if defined(TURBOMACE_OPENMP) || defined(TM_RADIAL_TABLE_OPENMP)
-#pragma omp parallel for schedule(dynamic, 1) reduction(+ : t_mlp)
+#pragma omp parallel reduction(+ : t_mlp)
+#endif
+  {
+  RexBuf<double> buf;
+  std::vector<double> sc, rr, Y, D, te;
+  std::vector<int64_t> tl;
+  // fill_packed, fill_floats: the row before it is packed or interleaved
+  std::vector<real> rowbuf(fill_packed || fill_floats ? size_t(nk * n_out) : 0);
+#if defined(TURBOMACE_OPENMP) || defined(TM_RADIAL_TABLE_OPENMP)
+#pragma omp for schedule(dynamic, 1)
 #endif
   for (int64_t task = 0; task < n_tasks; ++task) {
-    std::vector<double> sc(size_t(n_out), 0.0);  // this task's per-column maxima of the measured differences
+    sc.assign(size_t(n_out), 0.0);  // this task's per-column maxima of the measured differences
     const int64_t pi = tasks[size_t(task)].pi, l0 = tasks[size_t(task)].l0;
     const int sgi = tasks[size_t(task)].sgi;
     const int s = pairs[size_t(pi)].first, t = pairs[size_t(pi)].second;
     const int64_t ns = seg_cnt(pi, sgi);
     const double hh = SL / ns;
-    RexBuf<double> buf;
-    std::vector<double> rr, Y, D, te, Ye, De;
-    std::vector<int64_t> tl;
-    // fill_packed, fill_floats: the row before it is packed or interleaved
-    std::vector<real> rowbuf(fill_packed || fill_floats ? size_t(nk * n_out) : 0);
     {
       const int64_t nl = std::min(kFill, ns - l0);
       const int64_t nrow = nl + 1 + (quintic ? nl : 0);  // the knots, then the quintic's midpoints
       rr.resize(size_t(nrow));
-      Y.resize(size_t(nrow * n_out));
-      D.resize(size_t(nrow * n_out));
       for (int64_t k = 0; k <= nl; ++k) {
         const int64_t local = l0 + k;
         // as before: an interval's left end is r0, its right end r0 + hh
@@ -785,8 +957,6 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
         rr[size_t(k)] = knot_r(local < ns ? r0 : r0 + hh);
       }
       for (int64_t k = nl + 1; k < nrow; ++k) rr[size_t(k)] = knot_r(sgi * SL + (l0 + (k - nl - 1) + 0.5) * hh);
-      const auto t_m0 = clk::now();
-      eval_rows(nrow, rr.data(), s, t, Y.data(), D.data(), buf);
       // sampled test points of this block
       tl.clear();
       te.clear();
@@ -803,9 +973,15 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
           }
         }
       }
-      Ye.resize(te.size() * size_t(n_out));
-      De.resize(te.size() * size_t(n_out));
-      eval_rows(int64_t(te.size()), te.data(), s, t, Ye.data(), De.data(), buf);
+      // the test points in one batch with the knots: a product with few rows spends most of its time on the weights
+      const auto t_m0 = clk::now();
+      rr.insert(rr.end(), te.begin(), te.end());
+      if (Y.size() < rr.size() * size_t(n_out)) {
+        Y.resize(rr.size() * size_t(n_out));
+        D.resize(rr.size() * size_t(n_out));
+      }
+      eval_rows(int64_t(rr.size()), rr.data(), s, t, Y.data(), D.data(), buf);
+      const double *const Ye = Y.data() + nrow * n_out, *const De = D.data() + nrow * n_out;
       if (prof) t_mlp += ms_since(t_m0);
       size_t ti = 0;
       for (int64_t k = 0; k < nl; ++k) {
@@ -825,11 +1001,16 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
             for (int q = 0; q < 6; ++q) dst[q * n_out + c] = store_float ? real(float(cf[q])) : real(cf[q]);
           }
         }
+        real *const __restrict c0 = dst, *const __restrict c1 = dst + n_out;
+        real *const __restrict c2 = dst + 2 * n_out, *const __restrict c3 = dst + 3 * n_out;
+        const bool short_cd = store_float || hi_float;
         for (int64_t c = 0; c < (quintic ? 0 : n_out); ++c) {
           const double A = y0[c], m0 = hh * d0[c], B = y1[c], m1 = hh * d1[c];
-          const double cf[4] = {A, m0, 3 * (B - A) - 2 * m0 - m1, 2 * (A - B) + m0 + m1};
-          for (int q = 0; q < 4; ++q)
-            dst[q * n_out + c] = store_float || (hi_float && q >= 2) ? real(float(cf[q])) : real(cf[q]);
+          const double C = 3 * (B - A) - 2 * m0 - m1, Dd = 2 * (A - B) + m0 + m1;
+          c0[c] = store_float ? real(float(A)) : real(A);
+          c1[c] = store_float ? real(float(m0)) : real(m0);
+          c2[c] = short_cd ? real(float(C)) : real(C);
+          c3[c] = short_cd ? real(float(Dd)) : real(Dd);
         }
         // Measure the stored polynomial in double arithmetic, independently of
         // backend evaluation roundoff. Check both sides of every physical knot,
@@ -838,35 +1019,21 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
         auto measure = [&](double tq, const double* y, const double* d) {
           const double r = r0 + tq * hh;
           if (r < rmin || r >= cut_rmax) return;
-          // per column: the largest |difference| of the value and of the derivative (over 0.1 A), infinite when not
-          // finite; plain selects, so the loop vectorises
-          constexpr double kInf = std::numeric_limits<double>::infinity();
-          constexpr double kMax = std::numeric_limits<double>::max();
-          double* __restrict s = sc.data();
-          const real* __restrict cf = dst;
+          const real* const cf = dst;
           const int64_t nc = n_out;
-          auto record = [&](int64_t c, double v, double dv) {
-            const double a1 = std::abs(v - y[c]), a2 = std::abs(0.1 * (dv - d[c]));
-            const double m1 = a1 <= kMax ? a1 : kInf, m2 = a2 <= kMax ? a2 : kInf;
-            const double m = m1 > m2 ? m1 : m2;
-            s[c] = s[c] > m ? s[c] : m;
-          };
-          if (quintic) {
-            for (int64_t c = 0; c < nc; ++c) record(c, quintic_val(cf + c, nc, tq), quintic_der(cf + c, nc, tq) / hh);
-            return;
-          }
-          auto column = [&](int64_t c) {
-            const double A = cf[c], B = cf[nc + c], C = cf[2 * nc + c], Dd = cf[3 * nc + c];
-            record(c, A + tq * (B + tq * (C + tq * Dd)), (B + tq * (2 * C + 3 * tq * Dd)) / hh);
-          };
-          if (simd_measure) {
-#if defined(TURBOMACE_OPENMP) || defined(TM_RADIAL_TABLE_OPENMP)
-#pragma omp simd
-#endif
-            for (int64_t c = 0; c < nc; ++c) column(c);
-          } else {
-            for (int64_t c = 0; c < nc; ++c) column(c);
-          }
+          const double ih = 1 / hh;
+          const bool finite =
+              quintic ? add_errors(nc, y, d, sc.data(),
+                                   [=](int64_t c, double& v, double& dv) {
+                                     v = quintic_val(cf + c, nc, tq);
+                                     dv = quintic_der(cf + c, nc, tq) * ih;
+                                   })
+                      : add_errors(nc, y, d, sc.data(), [=](int64_t c, double& v, double& dv) {
+                          const double A = cf[c], B = cf[nc + c], C = cf[2 * nc + c], Dd = cf[3 * nc + c];
+                          v = A + tq * (B + tq * (C + tq * Dd));
+                          dv = (B + tq * (2 * C + 3 * tq * Dd)) * ih;
+                        });
+          if (!finite) sc[0] = std::numeric_limits<double>::infinity();
         };
         measure(0, y0, d0);
         measure(1, y1, d1);
@@ -885,6 +1052,7 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
 #pragma omp critical(tm_table_sc)
 #endif
     for (int64_t c = 0; c < n_out; ++c) slot[c] = std::max(slot[c], sc[size_t(c)]);
+  }
   }
   // the stored-table error: the largest column maximum over its scale (as scaled_error)
   double stored_err = 0;
@@ -926,7 +1094,6 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
     nc.hi_float = hi_float;
     nc.fine_steps = fine_steps;
     nc.quintic = quintic;
-    nc.dedup = dedup_used;
     nc.tol = eng.opt.spline_tol;
     nc.rmin = rmin;
     nc.NS = NS;
@@ -969,16 +1136,7 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
              eng.opt.spline_tol, capped_count, err_all, stored_err);
     accuracy_notice = buf;
   }
-  if (stored_err > eng.opt.spline_tol) {
-    char buf[512];
-    snprintf(buf, sizeof buf,
-             "radial spline stored-table sampled error %.3g exceeds spline_tol %.3g with %s "
-             "coefficients. The tables remain in use; coefficient rounding is included in this "
-             "diagnostic but does not drive grid refinement. Use exact radial mode on CPU%s.",
-             stored_err, eng.opt.spline_tol, store_float ? "float32" : "float64",
-             store_float ? " or FP64 coefficients for a lower rounding floor" : "");
-    storage_notice = buf;
-  }
+  if (stored_err > eng.opt.spline_tol) storage_notice = storage_error(stored_err, eng.opt.spline_tol, store_float);
   if (env_flag("TM_TABLE_HASH")) {  // FNV-1a of the table and its index arrays, for bit-for-bit A/B of two builds
     uint64_t h = 1469598103934665603ull;
     auto mix = [&h](const void* p, size_t n) {
@@ -1016,6 +1174,359 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
   if (env_flag("TM_DEBUG"))
     fprintf(stderr, "radial: table base %p (mod 64 = %d), row stride %lld bytes%s\n", (void*)rows_base,
             int(reinterpret_cast<uintptr_t>(rows_base) % 64), (long long)row_bytes, fill_packed ? " (packed)" : "");
+}
+
+// TM_TABLE_HASH for B-spline tables: FNV-1a of the table and its index arrays, as prepare_tables prints for cubic ones
+void RadialOp::print_table_hash(double stored_err, int64_t rows, int64_t tables) const {
+  uint64_t h = 1469598103934665603ull;
+  auto mix = [&h](const void* p, size_t n) {
+    const unsigned char* b = static_cast<const unsigned char*>(p);
+    for (size_t i = 0; i < n; ++i) h = (h ^ b[i]) * 1099511628211ull;
+  };
+  mix(table.data(), table.size() * sizeof(real));
+  mix(pair_table.data(), pair_table.size() * sizeof(int32_t));
+  mix(pseg_start.data(), pseg_start.size() * sizeof(int64_t));
+  mix(pseg_n.data(), pseg_n.size() * sizeof(int32_t));
+  mix(&stored_err, sizeof stored_err);
+  fprintf(stderr, "TABLE_HASH %016llx rows %lld tables %lld err %.17g\n", (unsigned long long)h, (long long)rows,
+          (long long)tables, stored_err);
+}
+
+std::string RadialOp::over_budget(int64_t tables, int64_t bytes, int64_t budget, bool store_float) const {
+  char buf[512];
+  snprintf(buf, sizeof buf,
+           "the %lld spline table(s) need %.0f MB, above the spline memory budget of %.0f MB: "
+           "falling back to the exact radial MLP, which is slower (%s; it keeps the input of the network's "
+           "last layer and its r derivative for every edge, %.1f KB per edge for this radial function). Use "
+           "fewer distinct elements, raise spline_tol, or raise the budget "
+           "with model.engine.set_options(True, spline_tol, budget_in_bytes).",
+           (long long)tables, bytes / 1048576.0, budget / 1048576.0, kExactCostCpu,
+           2.0 * double(rex_stored_width()) * double(store_float ? sizeof(float) : sizeof(real)) / 1024.0);
+  return buf;
+}
+
+std::string RadialOp::storage_error(double err, double tol, bool store_float) {
+  char buf[512];
+  snprintf(buf, sizeof buf,
+           "radial spline stored-table sampled error %.3g exceeds spline_tol %.3g with %s "
+           "coefficients. The tables remain in use; coefficient rounding is included in this "
+           "diagnostic but does not drive grid refinement. Use exact radial mode on CPU%s.",
+           err, tol, store_float ? "float32" : "float64",
+           store_float ? " or FP64 coefficients for a lower rounding floor" : "");
+  return buf;
+}
+
+void RadialOp::set_bspline_grid(const std::vector<bspline::Run>& runs, int64_t P, int NS, int64_t pitch,
+                                int64_t stride) {
+  const double SL = cut_rmax / NS;
+  const int64_t rows_all = runs.back().row0 + runs.back().rows();
+  use_spline = bspl = true;
+  bs_pitch = pitch;
+  bs_stride = stride;
+  partial_grid = false;
+  fallback_notice.clear();
+  accuracy_notice.clear();
+  storage_notice.clear();
+  table_cache.valid = false;
+  hi_float_used = false;
+  per_pair = true;
+  nsp = NS;
+  pseg_len = SL;
+  inv_pseg_len = 1 / SL;
+  seg_len = cut_rmax / kSeg;
+  inv_seg_len = 1 / seg_len;
+  std::fill(seg_start, seg_start + kSeg + 1, int64_t(0));
+  std::fill(seg_n, seg_n + kSeg, int32_t(0));
+  std::fill(seg_inv_h, seg_inv_h + kSeg, 0.0);
+  n_int = rows_all;
+  pseg_start.assign(size_t(P * (NS + 1)), rows_all);
+  pseg_n.assign(size_t(P * NS), 0);
+  pseg_inv_h.assign(size_t(P * NS), 0);
+  for (const bspline::Run& r : runs)
+    for (int s = r.s0; s < r.s1; ++s) {
+      pseg_start[size_t(r.pi * (NS + 1) + s)] = r.row0 + int64_t(s - r.s0) * r.m;
+      pseg_n[size_t(r.pi * NS + s)] = r.m;
+      pseg_inv_h[size_t(r.pi * NS + s)] = double(r.m) / SL;
+    }
+  pseg_rec.assign(size_t(n_el) * n_el * NS, PairSeg{0.0, 0, 1});
+  for (int64_t st = 0; st < int64_t(n_el) * n_el; ++st) {
+    const int32_t tab = pair_table[size_t(st)];
+    if (tab < 0) continue;
+    for (int s = 0; s < NS; ++s)
+      pseg_rec[size_t(st * NS + s)] = PairSeg{pseg_inv_h[size_t(tab * NS + s)],
+                                              int32_t(pseg_start[size_t(tab * (NS + 1) + s)]), pseg_n[size_t(tab * NS + s)]};
+  }
+}
+
+// The quintic B-spline tables (RadialOp::bspl): the same pairs, column scale and error measure as prepare_tables, the
+// grids and coefficients of ../common/bspline_grid.hpp.
+bool RadialOp::prepare_bspline(int n_elements, const Options& opt, const std::vector<int32_t>& present,
+                               double& last_err, bool store_float, int64_t align) {
+  for (double tol : bspline::targets(opt.spline_tol, store_float))
+    if (build_bspline(n_elements, opt, tol, present, last_err, store_float, align)) return true;
+  return false;
+}
+
+bool RadialOp::build_bspline(int n_elements, const Options& opt, double tol, const std::vector<int32_t>& present,
+                             double& last_err, bool store_float, int64_t align) {
+  const bspline::Build before = std::move(bs_build);
+  std::decay_t<decltype(table)> old;
+  if (bspl) old.swap(table);
+  drop_bspline();
+  if (!opt.spline || present.empty() || n_out <= 0) return false;
+  const bool prof = turbomace::env_flag("TM_PROFILE");
+  using clk = std::chrono::steady_clock;
+  const auto t_start = clk::now();
+  auto ms_since = [](clk::time_point a) { return std::chrono::duration<double, std::milli>(clk::now() - a).count(); };
+  if (prof) turbomace::prof_mark("B-spline tables begin");
+  n_el = n_elements;
+  std::vector<std::pair<int, int>> pairs;
+  std::vector<std::pair<int64_t, int64_t>> keys;
+  assign_pairs(present, pairs, keys);
+  const int64_t P = int64_t(pairs.size());
+  const int NS = pair_segments();
+  const double SL = cut_rmax / NS, rmin = opt.spline_rmin;
+  // layout: 64-byte aligned rows
+  if (align <= 0) align = store_float ? 16 : 8;
+  const int64_t pitch = (n_out + align - 1) / align * align, stride = store_float ? 2 * pitch : pitch;
+  blas_serial();
+  auto eval_rows = [&](int64_t n, const double* rr, int64_t pi, double* Y, double* D, RexBuf<double>& buf) {
+#ifdef TM_HIP_HOST_TABLES
+    std::unique_lock<std::mutex> lock(libsci_table_mutex, std::defer_lock);
+    if (libsci_host_tables()) lock.lock();
+#endif
+    const int32_t ps = pairs[size_t(pi)].first, pt = pairs[size_t(pi)].second;
+    exact_rows<double>(n, rr, &ps, &pt, 0, Y, n_out, D, n_out, buf);
+  };
+  auto knot_r = [&](double r) { return std::min<double>(std::max<double>(r, 1e-4), cut_rmax * (1 - 1e-12)); };
+  // column maxima over 600 radii, as prepare_tables
+  auto columns = [&](const std::vector<int64_t>& list, std::vector<bspline::PairTable>& tables) {
+#if defined(TURBOMACE_OPENMP) || defined(TM_RADIAL_TABLE_OPENMP)
+#pragma omp parallel if (list.size() > 1)
+#endif
+    {
+      std::vector<double> rr(600), Y(size_t(600 * n_out));
+      RexBuf<double> buf;
+      for (int k = 0; k < 600; ++k) rr[size_t(k)] = rmin + (cut_rmax - rmin) * (k + 0.5) / 600;
+#if defined(TURBOMACE_OPENMP) || defined(TM_RADIAL_TABLE_OPENMP)
+#pragma omp for schedule(dynamic, 1)
+#endif
+      for (int64_t q = 0; q < int64_t(list.size()); ++q) {
+        const int64_t pi = list[size_t(q)];
+        std::vector<double>& cm = tables[size_t(pi)].columns;
+        cm.assign(size_t(n_out), 0.0);
+        eval_rows(600, rr.data(), pi, Y.data(), nullptr, buf);
+        for (int k = 0; k < 600; ++k)
+          for (int64_t c = 0; c < n_out; ++c)
+            cm[size_t(c)] = std::max(cm[size_t(c)], std::abs(Y[size_t(k * n_out + c)]));
+      }
+    }
+  };
+  bspline::Maps maps;
+  struct Scratch {
+    RexBuf<double> buf;
+    std::vector<double> rr, Y, D, X, C, worst;
+    std::vector<std::pair<int64_t, double>> at;  // test points: (interval of the run, t)
+  };
+  // A run's coefficients in fp64, C [M + 5][n_out], and the exact rows of its test points, Y and D from row M + 5 on
+  auto solve_run = [&](const bspline::Run& r, const std::vector<double>& map, Scratch& sc) {
+    const int64_t M = r.intervals(), n = r.rows();
+    const double a = r.s0 * SL, h = SL / r.m;
+    sc.at.clear();
+    const auto points = bspline::test_points(r.m);
+    for (int s = r.s0; s < r.s1; ++s)
+      for (const auto& [k, t] : points) sc.at.push_back({int64_t(s - r.s0) * r.m + k, t});
+    const std::vector<double> x = bspline::data_points(M);
+    const int64_t rows = n + int64_t(sc.at.size());
+    sc.rr.resize(size_t(rows));
+    sc.Y.resize(size_t(rows * n_out));
+    sc.D.resize(size_t(rows * n_out));
+    sc.X.resize(size_t(n * n_out));
+    sc.C.resize(size_t(n * n_out));
+    for (int64_t k = 0; k < n; ++k) sc.rr[size_t(k)] = knot_r(a + x[size_t(k)] * h);
+    for (size_t q = 0; q < sc.at.size(); ++q) sc.rr[size_t(n) + q] = a + (double(sc.at[q].first) + sc.at[q].second) * h;
+    eval_rows(rows, sc.rr.data(), r.pi, sc.Y.data(), sc.D.data(), sc.buf);
+    for (int64_t k = 0; k < n; ++k) {
+      const bool slope = bspline::data_is_slope(M, k);
+      const double* from = (slope ? sc.D.data() : sc.Y.data()) + k * n_out;
+      double* to = sc.X.data() + k * n_out;
+      const double f = slope ? h : 1;
+      for (int64_t c = 0; c < n_out; ++c) to[c] = f * from[c];
+    }
+    blas::gemm(false, false, n, n_out, n, 1.0, map.data(), n, sc.X.data(), n_out, 0.0, sc.C.data(), n_out);
+  };
+  // The errors of a run at its test points from spline_rmin on, the largest of each column in sc.worst: segment(s) is
+  // called after the points of each segment s. rows(k) gives the six rows an interval k of the run reads: coefficients,
+  // or with diff five rows of differences and the third row of coefficients.
+  auto run_error = [&](const bspline::Run& r, Scratch& sc, bool diff, auto&& rows, auto&& segment) {
+    const double ih = double(r.m) / SL;
+    sc.worst.assign(size_t(n_out), 0.0);
+    for (size_t q = 0; q < sc.at.size(); ++q) {
+      const int64_t s = sc.at[q].first / r.m;
+      const size_t row = size_t(r.rows()) + q;
+      if (!(sc.rr[row] < rmin)) {
+        const double t = sc.at[q].second;
+        double w[6] = {}, d[6] = {};
+        if (diff) {
+          bspline::value_weights(t, w);
+          bspline::slope_weights(t, d);
+          w[5] = 1;
+        } else {
+          bspline::weights(t, w);
+          bspline::derivative_weights(t, d);
+        }
+        for (double& v : d) v *= ih;
+        const auto z = rows(sc.at[q].first);
+        const auto *z0 = z[0], *z1 = z[1], *z2 = z[2], *z3 = z[3], *z4 = z[4], *z5 = z[5];
+        const bool finite = add_errors(n_out, sc.Y.data() + row * size_t(n_out), sc.D.data() + row * size_t(n_out),
+                                       sc.worst.data(), [=](int64_t c, double& v, double& dv) {
+          v = w[0] * z0[c] + w[1] * z1[c] + w[2] * z2[c] + w[3] * z3[c] + w[4] * z4[c] + w[5] * z5[c];
+          dv = d[0] * z0[c] + d[1] * z1[c] + d[2] * z2[c] + d[3] * z3[c] + d[4] * z4[c] + d[5] * z5[c];
+        });
+        if (!finite) sc.worst[0] = std::numeric_limits<double>::infinity();
+      }
+      if (q + 1 == sc.at.size() || sc.at[q + 1].first / r.m != s) segment(s);
+    }
+  };
+  auto checked = [&](int s) { return (s + 1) * SL > rmin; };
+  std::atomic<int64_t> rows_searched{0};
+  auto run_errors = [&](const std::vector<bspline::Run>& runs, const std::vector<double>& scale,
+                        std::vector<bspline::SegmentError>& e) {
+    std::vector<size_t> at(runs.size() + 1, 0);
+    std::vector<const std::vector<double>*> map(runs.size());
+    for (size_t k = 0; k < runs.size(); ++k) {
+      at[k + 1] = at[k] + size_t(runs[k].s1 - runs[k].s0);
+      map[k] = &maps.get(runs[k].intervals());
+    }
+    e.assign(at.back(), {});
+#if defined(TURBOMACE_OPENMP) || defined(TM_RADIAL_TABLE_OPENMP)
+#pragma omp parallel if (runs.size() > 1)
+#endif
+    {
+      Scratch sc;
+#if defined(TURBOMACE_OPENMP) || defined(TM_RADIAL_TABLE_OPENMP)
+#pragma omp for schedule(dynamic, 1)
+#endif
+      for (int64_t k = 0; k < int64_t(runs.size()); ++k) {
+        const bspline::Run& r = runs[size_t(k)];
+        solve_run(r, *map[size_t(k)], sc);
+        if (prof) rows_searched += int64_t(sc.rr.size());
+        run_error(r, sc, false, [&](int64_t q) {
+          std::array<const double*, 6> z;
+          for (int j = 0; j < 6; ++j) z[size_t(j)] = sc.C.data() + (q + j) * n_out;
+          return z;
+        }, [&](int64_t s) {
+          bspline::SegmentError& err = e[at[size_t(k)] + size_t(s)];
+          for (int64_t c = 0; c < n_out; ++c) {
+            const double v = sc.worst[size_t(c)] / scale[size_t(c)];
+            if (v > err.e) err = {v, sc.worst[size_t(c)], int32_t(c)};
+          }
+          std::fill(sc.worst.begin(), sc.worst.end(), 0.0);
+        });
+      }
+    }
+  };
+  bspline::Build now;
+  now.tol = tol;
+  now.rmin = rmin;
+  now.NS = NS;
+  now.n_out = n_out;
+  now.pitch = pitch;
+  now.stride = stride;
+  std::vector<double> scale;
+  if (!bspline::plan(now, !old.empty() && env_on("TM_TABLE_INCR") ? before : bspline::Build{}, keys, columns, checked,
+                     run_errors, scale))
+    return false;
+  const double t_search = ms_since(t_start);
+  std::vector<bspline::Run> runs;
+  std::vector<int64_t> fresh;  // runs to fill
+  int64_t reused = 0;
+  for (const bspline::PairTable& t : now.pairs) {
+    reused += t.from >= 0;
+    for (const bspline::Run& r : t.runs) {
+      if (t.from < 0) fresh.push_back(int64_t(runs.size()));
+      runs.push_back(r);
+    }
+  }
+  const int64_t rows_all = runs.back().row0 + runs.back().rows();
+  if (rows_all >= (int64_t(1) << 31)) return false;
+  if (const int64_t bytes = rows_all * stride * int64_t(store_float ? sizeof(float) : sizeof(real));
+      bytes > opt.spline_mem_budget) {
+    fallback_notice = over_budget(P, bytes, opt.spline_mem_budget, store_float);
+    return false;
+  }
+  const auto t_fill0 = clk::now();
+  set_bspline_grid(runs, P, NS, pitch, stride);
+  table.resize(size_t(rows_all * stride));
+  for (const bspline::PairTable& t : now.pairs)
+    if (t.from >= 0)
+      std::copy_n(old.data() + size_t(before.pairs[size_t(t.from)].row0() * stride), size_t(t.rows() * stride),
+                  table.data() + size_t(t.row0() * stride));
+  std::decay_t<decltype(old)>().swap(old);
+  // The coefficients again, stored, and the sampled error of the stored numbers (their rounding included)
+#if defined(TURBOMACE_OPENMP) || defined(TM_RADIAL_TABLE_OPENMP)
+#pragma omp parallel
+#endif
+  {
+    Scratch sc;
+#if defined(TURBOMACE_OPENMP) || defined(TM_RADIAL_TABLE_OPENMP)
+#pragma omp for schedule(dynamic, 1)
+#endif
+    for (int64_t k = 0; k < int64_t(fresh.size()); ++k) {
+      const bspline::Run& r = runs[size_t(fresh[size_t(k)])];
+      solve_run(r, maps.of.at(r.intervals()), sc);
+      const int64_t n = r.rows();
+      real* const rows = table.data() + size_t(r.row0) * size_t(stride);
+      for (int64_t q = 0; q < n; ++q) {
+        real* dst = rows + q * stride;
+        const double* c0 = sc.C.data() + q * n_out;
+        std::fill(dst, dst + stride, real(0));
+        for (int64_t c = 0; c < n_out; ++c) dst[c] = store_float ? real(float(c0[c])) : real(c0[c]);
+        if (store_float && q + 1 < n)
+          for (int64_t c = 0; c < n_out; ++c) dst[pitch + c] = real(float(c0[n_out + c] - c0[c]));
+      }
+      run_error(r, sc, store_float, [&](int64_t q) {
+        std::array<const real*, 6> z;
+        const real* p = rows + q * stride;
+        for (int j = 0; j < (store_float ? 5 : 6); ++j) z[size_t(j)] = p + j * stride + (store_float ? pitch : 0);
+        if (store_float) z[5] = p + 2 * stride;
+        return z;
+      }, [](int64_t) {});
+#if defined(TURBOMACE_OPENMP) || defined(TM_RADIAL_TABLE_OPENMP)
+#pragma omp critical(tm_bspline_stored)
+#endif
+      {
+        std::vector<double>& worst = now.pairs[size_t(r.pi)].stored;
+        worst.resize(size_t(n_out), 0.0);
+        for (int64_t c = 0; c < n_out; ++c) worst[size_t(c)] = std::max(worst[size_t(c)], sc.worst[size_t(c)]);
+      }
+    }
+  }
+  const double stored_err = bspline::stored_error(now, scale);
+  if (!std::isfinite(stored_err))
+    throw std::runtime_error("radial spline storage produced nonfinite values or derivatives");
+  last_err = std::max(last_err, stored_err);
+  if (stored_err > opt.spline_tol) storage_notice = storage_error(stored_err, opt.spline_tol, store_float);
+  bs_build = std::move(now);
+  if (prof) {
+    turbomace::prof_mark("B-spline tables end");
+    fprintf(stderr, "B-spline tables: %lld pair(s) (%lld reused, %lld built), %lld runs, %lld rows, %lld columns: "
+            "search %.1f ms (%lld MLP rows), fill %.1f ms\n", (long long)P, (long long)reused, (long long)(P - reused),
+            (long long)runs.size(), (long long)rows_all, (long long)n_out, t_search, (long long)rows_searched.load(),
+            ms_since(t_fill0));
+  }
+  if (env_flag("TM_TABLE_HASH")) print_table_hash(stored_err, rows_all, P);
+  if (env_flag("TM_DEBUG")) {
+    for (int64_t pi = 0; pi < P; ++pi) {
+      fprintf(stderr, "radial B-spline grid %d-%d:", pairs[size_t(pi)].first, pairs[size_t(pi)].second);
+      for (const bspline::Run& r : bs_build.pairs[size_t(pi)].runs) fprintf(stderr, " %dx%d", r.s1 - r.s0, r.m);
+      fprintf(stderr, "\n");
+    }
+    fprintf(stderr, "radial: %lld quintic B-spline tables x %.0f rows (mean) x %lld cols, err %.2e, %.1f MB\n",
+            (long long)P, double(rows_all) / double(P), (long long)n_out, stored_err,
+            double(table.size() * (store_float ? sizeof(float) : sizeof(real))) / 1048576.0);
+  }
+  return true;
 }
 
 void RadialOp::xg_rows(int64_t n, const double* xs, double* out, double* dout, RexBuf<double>& buf) const {
@@ -1431,16 +1942,8 @@ bool RadialOp::prepare_xtable(int n_elements, const Options& opt, const std::vec
               "tables\n", stored_r, tol, stored_err);
     return give_up();
   }
-  if (stored_err > tol) {  // float32 coefficients (the rounding floor): kept, with the per-pair tables' notice
-    char buf[512];
-    snprintf(buf, sizeof buf,
-             "radial spline stored-table sampled error %.3g exceeds spline_tol %.3g with %s "
-             "coefficients. The tables remain in use; coefficient rounding is included in this "
-             "diagnostic but does not drive grid refinement. Use exact radial mode on CPU%s.",
-             stored_err, tol, store_float ? "float32" : "float64",
-             store_float ? " or FP64 coefficients for a lower rounding floor" : "");
-    storage_notice = buf;
-  }
+  // float32 coefficients (the rounding floor): kept, with the per-pair tables' notice
+  if (stored_err > tol) storage_notice = storage_error(stored_err, tol, store_float);
   xtab = true;
   hi_float_used = hi_float;
   last_err = std::max(last_err, stored_err);

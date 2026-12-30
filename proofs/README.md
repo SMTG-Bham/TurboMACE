@@ -290,3 +290,24 @@ For fp64 on the CPU the loader also sets all other weights of at most `e` to zer
 one could give, whatever the size of the other weights.
 The proof uses exact arithmetic. That results keep all their bits is
 [tested](../tests/backends/cpu/test_cpu_zero_projection.py).
+
+## B-spline radial tables
+
+Run `lean proofs/BSpline.lean` with Lean 4.24.0. `value_split` and `slope_direct`
+prove that the fp32 rows (one coefficient and five differences) and the fp64 rows
+(six coefficients) give the same value and slope. `slope_cell` shows that this
+slope is the derivative of the value, and `knot` that neighbouring intervals agree
+in the value and four derivatives for any coefficients. `stored` applies this to a
+column of the table. The definitions use the kernels' polynomials in exact
+arithmetic. Rounding, the fit of the coefficients and the choice of the grid are
+measured, see [accuracy](../docs/accuracy.md#b-spline-tables).
+
+## Placing node arrays
+
+Run `lean proofs/ArenaPlacement.lean` with Lean 4.24.0. `place_valid` proves that
+first fit (`place_in_order` in [arena_plan.hpp](../cpp/src/arena_plan.hpp)) never lets
+two arrays overlap that are alive at the same time, whichever order it places them
+in. So the planner can try several orders and keep the smallest. `peak_le` proves
+that no valid placement is smaller than the arrays alive at one time, which is where
+the search stops. Sizes include their padding. The proof assumes correct lifetimes,
+which the [memory tests](../tests/backends/cuda/test_cuda_memory.py) check.

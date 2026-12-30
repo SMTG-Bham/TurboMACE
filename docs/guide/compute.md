@@ -1061,7 +1061,8 @@ print(report["spline_tables"])  # total active coefficient bytes
 print({k: v for k, v in report.items() if k.startswith("radial ")})
 ```
 
-Each key gives the radial output index and method (`cubic`, `quintic`,
+Each key gives the radial output index and method (`bspline`, the CPU's
+default, `cubic`, `quintic`,
 `xtable` for a CPU transformed-distance spline, or `exact`). Exact evaluation
 has zero coefficient bytes. Shared tables count in each engine using them.
 These figures exclude metadata, temporary buffers and per-edge weights.
@@ -1072,4 +1073,4 @@ CUDA normally prepares radial spline tables on the GPU. If the build needs more 
 
 When an element appears, the CUDA device builder searches the updated grids before reusing unchanged pair tables. If keeping the previous buffer causes an allocation failure, it retries without retaining it.
 
-CUDA uses cubic tables when they fit `spline_mem_budget`. Otherwise it tries six-coefficient quintic tables at the same tolerance before falling back to the exact network. Quintic mode produces weights and derivatives for the active graph or tile, so total GPU memory also depends on the edge count.
+CUDA uses cubic tables when they fit `spline_mem_budget`. Otherwise it tries the smaller [B-spline tables](../accuracy.md#b-spline-tables) and then six-coefficient quintic tables at the same tolerance before falling back to the exact network. Quintic mode produces weights and derivatives for the active graph or tile, so total GPU memory also depends on the edge count.

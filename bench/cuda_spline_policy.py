@@ -5,8 +5,8 @@ import os
 import re
 from uuid import UUID
 
-SWITCHES = ("TM_CUDA_QUINTIC", "TM_CUDA_QUINTIC_PAIRS", "TM_CUDA_QUINTIC_WIDE", "TM_CUDA_GRID_PRUNE",
-            "TM_PAIR_GRID", "TM_GRID_STEPS", "TM_TABLE_DEVICE", "TM_TABLE_INCR", "TM_TABLE_CACHE",
+SWITCHES = ("TM_BSPLINE", "TM_CUDA_QUINTIC", "TM_CUDA_QUINTIC_PAIRS", "TM_CUDA_QUINTIC_WIDE",
+            "TM_CUDA_GRID_PRUNE", "TM_PAIR_GRID", "TM_GRID_STEPS", "TM_TABLE_DEVICE", "TM_TABLE_INCR", "TM_TABLE_CACHE",
             "TM_TABLE_DIRECT", "TM_TABLE_PAR", "TM_TABLE_HASH", "TM_TABLE_TRACE", "TM_CONV_ATOMIC",
             "TM_DETERMINISTIC", "TM_AUTO_CKPT", "TM_CUDA_ALLOCATOR")
 
@@ -32,7 +32,7 @@ def _table_matches(active, total, budget, automatic, override=None):
     prefix, output, kind = label.split()
     return (prefix == "radial" and output.isdecimal() and type(size) is int
             and type(active["total_bytes"]) is int and active["total_bytes"] == size
-            and kind in {"cubic", "quintic", "exact"} and (automatic or kind != "quintic")
+            and kind in {"cubic", "bspline", "quintic", "exact"} and (automatic or kind in {"cubic", "exact"})
             and type(total) is int and total > 0 and type(budget) is int
             and budget == (min(4 << 30, max(512 << 20, total // 16)) if override is None else override)
             and 0 <= size <= budget and (kind == "exact") == (size == 0))
