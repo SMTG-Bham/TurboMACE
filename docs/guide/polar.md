@@ -66,6 +66,13 @@ requesting the packed linear kernel on portable `base` brought the original
 L cell below the limit. Across the 25 frames, stress failures rose from
 five to eight.
 
+Use `--split-stress` with CPU fp32 and exact radial weights to compare
+the contribution of each energy term in both precisions. The
+[stress decomposition](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/polar-channels-2026-12-30.md)
+found that the local-electron term alone exceeded the same scale on 104
+of 105 failed M and L cells. Keep checking the full stress. Separate
+backward calls can round differently.
+
 To isolate the first input lookup, add `--precision fp64 --round-embedding O`.
 This uses exact CPU evaluation and rounds only the oxygen row of `h0` to
 fp32 in a copy. The reference keeps the original weights. Use `H` for
