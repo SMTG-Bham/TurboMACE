@@ -116,15 +116,22 @@ def _lbfgs_shifted(lay, state, x, f, live, p):
             dr)
 
 
-@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=[pytest.mark.cuda, pytest.mark.skipif(
+@pytest.mark.parametrize("device", ["cpu", "native", pytest.param("cuda", marks=[pytest.mark.cuda, pytest.mark.skipif(
     not torch.cuda.is_available(), reason="needs a CUDA device")])])
 @pytest.mark.parametrize("lean", ["0", "1"])
 def test_lbfgs_ring_matches_shifted_history(monkeypatch, device, lean):
     """The ring-buffer L-BFGS step (graphed, or in place with TM_LBFGS_LEAN=1) gives the same steps bit for bit
     as the shifted history it replaced, through wrap-around, systems that stop and a merged batch whose systems'
-    rings start at different slots."""
+    rings start at different slots. The native CPU step gives them to rounding, as PyTorch's row norms depend on the
+    processor."""
+    from turbomace.relax import _host
     from turbomace.relax.optimizers import LBFGS, Layout
 
+    same = torch.equal
+    if device == "native":
+        device, same = "cpu", lambda a, b: torch.allclose(a, b, rtol=1e-12, atol=1e-14)
+    else:
+        monkeypatch.setattr(_host, "on_host", lambda *tensors: False)
     monkeypatch.setenv("TM_LBFGS_LEAN", lean)
     monkeypatch.setenv("TM_LBFGS_COMPACT", "0")
     dev = torch.device(device)
@@ -145,8 +152,8 @@ def test_lbfgs_ring_matches_shifted_history(monkeypatch, device, lean):
         live = torch.tensor([True, i < 6, i % 3 != 1], device=dev)
         dr = opt.step(st, lay, x, f, live)
         *ref, dr_ref = _lbfgs_shifted(lay, tuple(ref), x, f, live, (opt.h0, opt.maxstep))
-        assert torch.equal(dr, dr_ref), i
-        assert torch.equal(st["prev_x"], ref[5]) and torch.equal(st["prev_g"], ref[6])
+        assert same(dr, dr_ref), i
+        assert same(st["prev_x"], ref[5]) and same(st["prev_g"], ref[6])
         x = x + dr
 
 
