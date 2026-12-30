@@ -14,6 +14,7 @@
 #include "turbomace/md_cell.hpp"
 #include "turbomace/md_chain.hpp"
 #include "turbomace/md_host.hpp"
+#include "turbomace/pimd_ring.hpp"
 #ifdef TURBOMACE_CUDA
 #include "turbomace/cuda_engine.hpp"
 #include "turbomace/cuda_preload.hpp"
@@ -652,6 +653,30 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
     }
     md_cell::apply_all(int64_t(S), op, a.data(), other, out.data());
   }, nb::arg("op"), nb::arg("a").noconvert(), nb::arg("b").none(), nb::arg("out").noconvert());
+  // The propagation of a ring polymer (turbomace/pimd/_ring.py), which keeps the arrays it hands over as addresses.
+  {
+    using Ring = pimd_ring::Args;
+    nb::class_<Ring> ring(m, "PimdRingArgs");
+    ring.def("__init__", [](Ring* a) { new (a) Ring{}; })
+        .def_rw("beads", &Ring::beads).def_rw("atoms", &Ring::atoms).def_rw("parts", &Ring::parts)
+        .def_rw("half_dt", &Ring::half_dt).def_rw("seed", &Ring::seed).def_rw("counter", &Ring::counter);
+    auto address = [&]<class T>(const char* name, T* Ring::* field) {
+      ring.def_prop_rw(name, [field](const Ring& a) { return reinterpret_cast<uintptr_t>(a.*field); },
+                       [field](Ring& a, uintptr_t x) { a.*field = reinterpret_cast<T*>(x); });
+    };
+    address("transform", &Ring::transform), address("q", &Ring::q), address("p", &Ring::p);
+    address("force", &Ring::force), address("bias", &Ring::bias);
+    address("a", &Ring::a), address("b", &Ring::b), address("c", &Ring::c);
+    address("damp", &Ring::damp), address("kick", &Ring::kick), address("keys", &Ring::keys);
+    address("heat", &Ring::heat), address("half_inv_mass", &Ring::half_inv_mass);
+    address("mq", &Ring::mq), address("mp", &Ring::mp), address("mf", &Ring::mf);
+    address("free", &Ring::free), address("hold", &Ring::hold), address("frozen", &Ring::frozen);
+    address("along", &Ring::along), address("ratio", &Ring::ratio), address("com", &Ring::com);
+    address("walker", &Ring::walker);
+    m.def("pimd_ring", &pimd_ring::step, nb::call_guard<nb::gil_scoped_release>());
+    m.def("pimd_ring_com", [](const Ring& a, uintptr_t out) { pimd_ring::com(a, reinterpret_cast<double*>(out)); },
+          nb::call_guard<nb::gil_scoped_release>());
+  }
   m.def("_cv_images", [](CvVectors d, CvCells cell, CvRanks rank, CvOutput out) {
     if (d.shape(0) != cell.shape(0) || rank.shape(0) != cell.shape(0) ||
         out.shape(0) != d.shape(0) || out.shape(1) != d.shape(1)) throw std::invalid_argument("incompatible CV batches");
@@ -1238,6 +1263,46 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
       .def_rw("cell", &RelaxStepArgs::cell)
       .def_rw("fire", &RelaxStepArgs::fire);
   m.def("relax_step", [](const RelaxStepArgs& a, uintptr_t stream) { cuda_relax_step(a, stream); });
+  // the fused L-BFGS step of fixed-cell relaxations (turbomace.relax._fused, TM_RELAX_FUSED)
+  nb::class_<RelaxLbfgsArgs>(m, "RelaxLbfgsArgs")
+      .def("__init__", [](RelaxLbfgsArgs* p) { new (p) RelaxLbfgsArgs{}; })
+      .def_rw("n_atoms", &RelaxLbfgsArgs::n_atoms)
+      .def_rw("n_systems", &RelaxLbfgsArgs::n_systems)
+      .def_rw("pairs", &RelaxLbfgsArgs::pairs)
+      .def_rw("max_steps", &RelaxLbfgsArgs::max_steps)
+      .def_rw("fmax", &RelaxLbfgsArgs::fmax)
+      .def_rw("h0", &RelaxLbfgsArgs::h0)
+      .def_rw("maxstep", &RelaxLbfgsArgs::maxstep)
+      .def_rw("curvature_eps", &RelaxLbfgsArgs::curvature_eps)
+      .def_rw("offsets", &RelaxLbfgsArgs::offsets)
+      .def_rw("energy", &RelaxLbfgsArgs::energy)
+      .def_rw("forces", &RelaxLbfgsArgs::forces)
+      .def_rw("x", &RelaxLbfgsArgs::x)
+      .def_rw("last_energy", &RelaxLbfgsArgs::last_energy)
+      .def_rw("last_forces", &RelaxLbfgsArgs::last_forces)
+      .def_rw("steps", &RelaxLbfgsArgs::steps)
+      .def_rw("done", &RelaxLbfgsArgs::done)
+      .def_rw("converged", &RelaxLbfgsArgs::converged)
+      .def_rw("failed", &RelaxLbfgsArgs::failed)
+      .def_rw("s", &RelaxLbfgsArgs::s)
+      .def_rw("y", &RelaxLbfgsArgs::y)
+      .def_rw("sy", &RelaxLbfgsArgs::sy)
+      .def_rw("gamma", &RelaxLbfgsArgs::gamma)
+      .def_rw("valid", &RelaxLbfgsArgs::valid)
+      .def_rw("rinv", &RelaxLbfgsArgs::rinv)
+      .def_rw("yy", &RelaxLbfgsArgs::yy)
+      .def_rw("head", &RelaxLbfgsArgs::head)
+      .def_rw("prev_x", &RelaxLbfgsArgs::prev_x)
+      .def_rw("prev_g", &RelaxLbfgsArgs::prev_g)
+      .def_rw("has_prev", &RelaxLbfgsArgs::has_prev)
+      .def_rw("anchor", &RelaxLbfgsArgs::anchor)
+      .def_rw("work", &RelaxLbfgsArgs::work)
+      .def_rw("status", &RelaxLbfgsArgs::status)
+      .def_rw("scratch", &RelaxLbfgsArgs::scratch)
+      .def_rw("ticket", &RelaxLbfgsArgs::ticket);
+  m.def("relax_lbfgs", [](const RelaxLbfgsArgs& a, uintptr_t stream) { cuda_relax_lbfgs(a, stream); });
+  m.def("cuda_pimd_ring", &pimd_ring::cuda_step);
+  m.def("cuda_pimd_ring_com", &pimd_ring::cuda_com);
 
   m.def("_cuda_preload", [](int device, bool single) {
     if (single) f32::preload_modules(device);

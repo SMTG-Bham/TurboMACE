@@ -74,6 +74,10 @@
   step takes a fifth of its former time for ethanol and a third for 24
   atoms of water.
 
+- [Path-integral MD](docs/guide/pimd.md) moves its ring polymers in one
+  native loop on the CPU or one CUDA kernel per half step, instead of some
+  150 tensor operations per step.
+
 - [MD can call the model every few steps](docs/guide/md.md#call-the-model-every-few-steps)
   with `MD(model, fast_model=fast, full_every=K)`. `fit_fast_model` fits the
   inexpensive model that is integrated in between to a short ordinary run.

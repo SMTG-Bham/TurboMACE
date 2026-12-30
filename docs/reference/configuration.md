@@ -569,6 +569,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_MD_SYNC=n` | Maximum MD steps between host skin and finite-value checks (default 16 on CUDA and Metal, 1 on CPU). |
 | `TM_PIMD_CENTROID=1` | Enable centroid-based candidate-pair lists for path-integral MD on CPU or CUDA. |
 | `TM_PIMD_BIAS_OVERLAP=0` | On CUDA, compute a PLUMED bias after the model's results reach the host instead of while the device computes them. |
+| `TM_PIMD_FUSED=0` | Take the ring-polymer half steps with tensor operations instead of one native loop on the CPU or one CUDA kernel. Read when a run starts. The trajectories agree to rounding. |
 | `TM_PIMD_GRAPH=0` | Execute CUDA path-integral integrator steps eagerly. |
 | `TM_PIMD_SYNC=n` | Maximum path-integral steps between host skin and finite-value checks (default 16 on CUDA, 1 on CPU). |
 | `TM_PY_GRAPH_PAD=0` | Capture exact batch shapes for CUDA relaxation graphs. |
