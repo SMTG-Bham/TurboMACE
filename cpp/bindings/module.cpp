@@ -10,6 +10,7 @@
 
 #include "turbomace/neighbors.hpp"
 #include "turbomace/cv_geometry.hpp"
+#include "turbomace/md_chain.hpp"
 #ifdef TURBOMACE_CUDA
 #include "turbomace/cuda_engine.hpp"
 #include "turbomace/cuda_preload.hpp"
@@ -448,6 +449,21 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
   using CvCells = nb::ndarray<const double, nb::shape<-1, 3, 3>, nb::numpy, nb::device::cpu, nb::c_contig>;
   using CvRanks = nb::ndarray<const int32_t, nb::ndim<1>, nb::numpy, nb::device::cpu, nb::c_contig>;
   using CvOutput = nb::ndarray<double, nb::shape<-1, -1, 3>, nb::numpy, nb::device::cpu, nb::c_contig>;
+  using ChainState = nb::ndarray<double, nb::ndim<2>, nb::numpy, nb::device::cpu, nb::c_contig>;
+  using ChainMasses = nb::ndarray<const double, nb::ndim<2>, nb::numpy, nb::device::cpu, nb::c_contig>;
+  using ChainValues = nb::ndarray<const double, nb::ndim<1>, nb::numpy, nb::device::cpu, nb::c_contig>;
+  using ChainScale = nb::ndarray<double, nb::ndim<1>, nb::numpy, nb::device::cpu, nb::c_contig>;
+  m.def("_md_chain", [](ChainState xi, ChainState p, ChainMasses q, ChainValues ke2, ChainValues ndof, ChainValues kt,
+                        int steps, const std::vector<double>& d, ChainScale scale) {
+    const size_t S = xi.shape(0), M = xi.shape(1);
+    if (M < 1 || d.empty() || p.shape(0) != S || p.shape(1) != M || q.shape(0) != S || q.shape(1) != M ||
+        ke2.shape(0) != S || ndof.shape(0) != S || kt.shape(0) != S || scale.shape(0) != S)
+      throw std::invalid_argument("incompatible Nose-Hoover chain arrays");
+    md_chain::half_steps(int64_t(S), int(M), xi.data(), p.data(), q.data(), ke2.data(), ndof.data(), kt.data(), steps,
+                         int(d.size()), d.data(), scale.data());
+  }, nb::arg("xi").noconvert(), nb::arg("p").noconvert(), nb::arg("q").noconvert(), nb::arg("ke2").noconvert(),
+      nb::arg("ndof").noconvert(), nb::arg("kt").noconvert(), nb::arg("steps"), nb::arg("d"),
+      nb::arg("scale").noconvert());
   m.def("_cv_images", [](CvVectors d, CvCells cell, CvRanks rank, CvOutput out) {
     if (d.shape(0) != cell.shape(0) || rank.shape(0) != cell.shape(0) ||
         out.shape(0) != d.shape(0) || out.shape(1) != d.shape(1)) throw std::invalid_argument("incompatible CV batches");
@@ -938,6 +954,11 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
   m.def("md_sum", &cuda_md_sum);
   m.def("_md_stretch", &cuda_md_stretch);
   m.def("md_begin", &cuda_md_begin);
+  m.def("_cuda_md_chain", [](int64_t n_systems, int length, uintptr_t xi, uintptr_t p, uintptr_t q, uintptr_t ke2,
+                             uintptr_t ndof, uintptr_t kt, int steps, const std::vector<double>& d, uintptr_t scale,
+                             uintptr_t stream) {
+    cuda_md_chain(n_systems, length, xi, p, q, ke2, ndof, kt, steps, int(d.size()), d.data(), scale, stream);
+  });
   m.def("md_com", &cuda_md_com);
   m.def("md_com_split", &cuda_md_com_split);
   m.def("md_pre", [](const MdPreArgs& a, uintptr_t stream) { cuda_md_pre(a, stream); });

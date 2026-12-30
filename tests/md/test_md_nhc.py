@@ -15,9 +15,10 @@ import pytest
 import torch
 from ase import units
 
+from support.devices import requires_cuda
 from support.relax_helpers import EPS, SIGMA, LJModel, thermal_argon
 from turbomace.md import NVT, NoseHooverChain, Stage, Thermostat, ensemble_from_dict, MD
-from turbomace.md import thermostats
+from turbomace.md import _chain, thermostats
 from turbomace.md.stepper import MDState, MDStepper
 
 torch.set_default_dtype(torch.float64)
@@ -57,6 +58,38 @@ def test_suzuki_yoshida_weights(n):
         assert abs((w ** 3).sum()) < 1e-12
     if n == 7:
         assert abs((w ** 5).sum()) < 1e-12
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=[pytest.mark.cuda, requires_cuda])])
+@pytest.mark.parametrize("length,steps,order", [(1, 1, 1), (3, 1, 3), (4, 2, 7)])
+def test_native_half_step_matches_the_tensor_operations(device, length, steps, order, monkeypatch):
+    """The CPU loop and the CUDA kernel give the values of the PyTorch operations to rounding, for every system of a
+    batch and over many steps, and a system's values do not depend on the batch."""
+    S = 70  # (more than one block of the kernel)
+    rng = np.random.default_rng(0)
+    f64 = lambda x: torch.as_tensor(x, dtype=torch.float64, device=device)  # noqa: E731
+    kt = f64(units.kB * rng.uniform(50, 900, S))
+    ndof = f64(rng.integers(3, 300, S))
+    q = _chain.masses(ndof, kt, 40.0 * units.fs, length)
+    start = [f64(rng.normal(size=(S, length))), f64(rng.normal(size=(S, length))) * q.sqrt() * kt.sqrt()[:, None]]
+    ke2 = ndof * kt * f64(rng.uniform(0.5, 1.5, S))
+
+    def run(rows=slice(None)):
+        xi, p = (x[rows].clone() for x in start)
+        k, scales = ke2[rows].clone(), []
+        for _ in range(20):
+            scales.append(_chain.half_step(xi, p, q[rows], k, ndof[rows], kt[rows], 0.5 * units.fs, steps, order))
+            k = k * scales[-1] ** 2
+        return xi, p, torch.stack(scales)
+
+    assert _chain._native_half_step(*start, q, ke2, ndof, kt, 1, [0.0]) is not None
+    native, alone = run(), run(slice(66, 67))
+    monkeypatch.setattr(_chain, "_native_half_step", lambda *a: None)
+    tensor = run()
+    assert (native[2] != 1).all()
+    for a, b, c in zip(native, tensor, alone):
+        torch.testing.assert_close(a, b, rtol=1e-12, atol=1e-13)
+        assert torch.equal((a[:, 66:67] if a is native[2] else a[66:67]), c)
 
 
 # ---------------------------------------------------------------- conserved quantity and reversibility

@@ -13,6 +13,7 @@ namespace cub = CUB_NS_QUALIFIER;
 
 #include "turbomace/cuda_md.hpp"
 #include "turbomace/cv_geometry.hpp"
+#include "turbomace/md_chain.hpp"
 #include "cuda_buffer.hpp"
 #include "cuda_md_stretch.cuh"
 
@@ -456,6 +457,16 @@ __global__ void k_md_log(const double* twice_ke, const double* energy, const dou
   row[6] = __dmul_rn(kt, __ddiv_rn(1., kb));
 }
 
+struct ChainSteps {
+  double d[md_chain::kMaxWeights];
+};
+
+__global__ void k_md_chain(int64_t n_systems, int m, double* xi, double* p, const double* q, const double* ke2,
+                           const double* ndof, const double* kt, int steps, int n, ChainSteps h, double* scale) {
+  for (int64_t s = int64_t(blockIdx.x) * blockDim.x + threadIdx.x; s < n_systems; s += int64_t(gridDim.x) * blockDim.x)
+    scale[s] = md_chain::half_step(m, xi + s * m, p + s * m, q + s * m, ke2[s], ndof[s], kt[s], steps, n, h.d);
+}
+
 // A failed launch: cuda_detail::OutOfMemory for an allocation failure (so callers can back off), else
 // cuda_detail::RuntimeError; both are std::runtime_error with the same message as before.
 inline void check_launch(const char* what) {
@@ -489,6 +500,19 @@ void cuda_md_stretch(int n, int systems, double radius, uintptr_t pos, uintptr_t
       P<const double>(pos), P<const double>(anchor), P<const int64_t>(system), P<const double>(inv),
       P<const double>(ref), P<const double>(cell), P<double>(result), n, radius, true);
   check_launch("stretch");
+}
+
+void cuda_md_chain(int64_t n_systems, int m, uintptr_t xi, uintptr_t p, uintptr_t q, uintptr_t ke2, uintptr_t ndof,
+                   uintptr_t kt, int steps, int n, const double* d, uintptr_t scale, uintptr_t stream) {
+  if (n_systems <= 0) return;
+  if (m < 1 || n < 1 || n > md_chain::kMaxWeights) throw std::invalid_argument("invalid Nose-Hoover chain");
+  ChainSteps h{};
+  std::copy(d, d + n, h.d);
+  const unsigned blocks = unsigned(std::min<int64_t>((n_systems + 31) / 32, 65535));
+  k_md_chain<<<blocks, 32, 0, reinterpret_cast<cudaStream_t>(stream)>>>(
+      n_systems, m, P<double>(xi), P<double>(p), P<const double>(q), P<const double>(ke2), P<const double>(ndof),
+      P<const double>(kt), steps, n, h, P<double>(scale));
+  check_launch("chain");
 }
 
 void cuda_md_begin(uintptr_t slot, uintptr_t nstep, int64_t step, uintptr_t stream) {

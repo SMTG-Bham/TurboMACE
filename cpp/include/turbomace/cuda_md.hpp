@@ -59,6 +59,10 @@ bool cuda_md_sum(uintptr_t values, uintptr_t offsets, uintptr_t total, uintptr_t
 // contiguous (N,3) doubles. System indices are packed int64.
 void cuda_md_stretch(int n, int systems, double radius, uintptr_t pos, uintptr_t anchor, uintptr_t system,
                      uintptr_t inv, uintptr_t ref, uintptr_t cell, uintptr_t result, uintptr_t stream);
+// Half steps of the Nose-Hoover chains (turbomace/md_chain.hpp) of n_systems systems with m thermostats each. d holds
+// the n sub-step lengths (host memory). scale receives a double per system.
+void cuda_md_chain(int64_t n_systems, int m, uintptr_t xi, uintptr_t p, uintptr_t q, uintptr_t ke2, uintptr_t ndof,
+                   uintptr_t kt, int steps, int n, const double* d, uintptr_t scale, uintptr_t stream);
 void cuda_md_begin(uintptr_t slot, uintptr_t nstep, int64_t step, uintptr_t stream);
 void cuda_md_twice_ke(int n, uintptr_t vel, uintptr_t mass, uintptr_t terms, uintptr_t stream);
 void cuda_md_log(uintptr_t twice_ke, uintptr_t energy, uintptr_t virial, uintptr_t volume, double dof,
