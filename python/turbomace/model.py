@@ -754,7 +754,8 @@ class TurboMACE:
 
     @property
     def dispersion_stats(self):
-        """Per-system native dispersion cache/allocation statistics, or an empty list."""
+        """Native dispersion cache/allocation statistics, one entry per system or one for a batch evaluated as a
+        whole, or an empty list."""
         state = getattr(self, "_dispersion_state", None)
         return [] if state is None else state.stats
 
@@ -1496,11 +1497,17 @@ class TurboMACE:
                     ptr(receiver), ptr(shifts), int(version), forces, virial,
                     ptr(energy), ptr(F), ptr(W), ptr(NE), stream)
             run = None
+            static = out is not None and os.environ.get("TM_STATIC_IO", "").strip() != "0"
             if self.dispersion is not None:
                 def run():
                     contexts, host_cells, host_pbc = self._dispersion_state.prepare(
                         species, system, S, int(version), hcells, pbc, atomic_numbers, total_charges, start_cells)
-                    if self.dispersion.model == "fourier_d3":  # the engine, then each system on the same stream
+                    batch = self._dispersion_state.batch
+                    if batch is not None:  # the engine, then all systems in one set of kernels on the same stream
+                        self.engine.set_static_io(static)  # they add to the engine's outputs in place
+                        self.engine.compute_ptr(*args)
+                        batch.compute_ptr(ptr(positions), ptr(energy), ptr(F), ptr(W), ptr(NE), stream)
+                    elif self.dispersion.model == "fourier_d3":  # the engine, then each system on the same stream
                         self.engine.compute_ptr(*args)
                         for s, context in enumerate(contexts):
                             context.compute_ptr(ptr(positions), host_cells[s], [bool(v) for v in host_pbc[s]],
@@ -1509,10 +1516,11 @@ class TurboMACE:
                     else:
                         self.engine.compute_dispersion_ptr(*args, contexts, host_cells, host_pbc)
             self._cuda_launch(args, cells.data_ptr() if image_shifts else 0,
-                              out is not None and self.dispersion is None
-                              and os.environ.get("TM_STATIC_IO", "").strip() != "0", run)
+                              static and self.dispersion is None, run)
             if check_geometry:
                 self.engine.check_geometry()
+                if self._dispersion_state is not None:
+                    self._dispersion_state.check()
         else:
             np_ = lambda t: None if t is None else t.numpy()  # noqa: E731
             if self.is_metal and owned:  # the engine-owned graph: no edge arrays
@@ -1894,6 +1902,8 @@ class TurboMACE:
             external_fields=external_fields)
         out = {k: v.cpu().numpy() for k, v in res.items()}
         self.engine.check_geometry()
+        if self._dispersion_state is not None:
+            self._dispersion_state.check()
         return out
 
     def _compute_device_graph(self, g, forces, virial, features):

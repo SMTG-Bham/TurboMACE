@@ -7,6 +7,12 @@
   Becke-Johnson damping. It sums over atom pairs and their periodic images
   instead. Energies and forces agree with the lists to rounding.
 
+- CUDA models evaluate D3 dispersion with Becke-Johnson damping for a whole
+  batch in one set of kernels, without neighbour lists, when no structure has
+  more than 2,048 atoms. Before, each structure had its own list and kernels
+  and made the host wait for the GPU in every step. Set `TM_D3_IMAGES=0` for
+  the previous code.
+
 - [MD can call the model every few steps](docs/guide/md.md#call-the-model-every-few-steps)
   with `MD(model, fast_model=fast, full_every=K)`. `fit_fast_model` fits the
   inexpensive model that is integrated in between to a short ordinary run.

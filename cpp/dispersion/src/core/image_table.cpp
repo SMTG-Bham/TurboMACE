@@ -83,11 +83,18 @@ bool ImageTable::update(const Lattice& lattice, double cutoff) {
     pbc_ = lattice.pbc;
     radius_ = radius;
     stretch_ = kGuard;
+    ++version_;
   }
+  placed_ = false;
   basis_ = lattice.basis;
   inverse_ = lattice.inverse;
   for (std::size_t k = 0; k < 9; ++k)
     if (!lattice.pbc[k % 3]) inverse_[k] = 0.0;
+  return true;
+}
+
+void ImageTable::place() {
+  if (placed_) return;
   const std::size_t n = size();
   for (std::vector<double>* v : {&x, &y, &z}) v->assign(n + kPad, kFar);
   for (std::size_t t = 0; t < n; ++t) {
@@ -96,7 +103,7 @@ bool ImageTable::update(const Lattice& lattice, double cutoff) {
     y[t] = a * basis_[1] + b * basis_[4] + c * basis_[7];
     z[t] = a * basis_[2] + b * basis_[5] + c * basis_[8];
   }
-  return true;
+  placed_ = true;
 }
 
 }  // namespace vanderfast

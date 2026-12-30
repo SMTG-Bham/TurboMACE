@@ -200,7 +200,9 @@ Kernel kernel_for(bool derivatives, bool virial) {
 
 bool HostImageSums::prepare(const Lattice& lattice, std::size_t n, double cutoff) {
   if (n >= (std::size_t{1} << 20) || 20 * sizeof(double) * first(n) > kMaxBytes) return false;
-  return table_.update(lattice, cutoff) && table_.worthwhile(cutoff);
+  if (!table_.update(lattice, cutoff) || !table_.worthwhile(cutoff)) return false;
+  table_.place();
+  return true;
 }
 
 bool HostImageSums::run(const double* x, const std::vector<int>& species, const ImageSumParameters& p,
