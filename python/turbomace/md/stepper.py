@@ -40,6 +40,7 @@ class MDState:
     com_mask = None     # per system: 1.0 where remove_com_velocity acts (None: everywhere)
     pos_lo = None       # float32 state (Metal): what ``pos`` lacks of the positions (see compensated_drift)
     pos_ver = -1        # ``pos._version`` after the last compensated drift
+    whole = True        # every system has all its atoms in this state
     static_cell = False  # ``volume`` is a buffer written in place (a CUDA step graph's): set_cell copies into it
 
     @property
@@ -222,10 +223,10 @@ class MDStepper:
             if st.pos_lo is not None:
                 compensated_drift(st, h)
                 return
-            st.pos.add_(st.vel * h)
+            integ.drift(st.pos, st.vel, h)
             return
         x_old = st.pos.clone()
-        st.pos.add_(st.vel * h)
+        integ.drift(st.pos, st.vel, h)
         x_free = st.pos.clone()
         if self.varies_cell and c.has_bonds and not self.molecular:  # a barostat sees the bond constraints' centripetal forces too
             w = c.shake_virial(st, x_old, x_free, h, st.dt)

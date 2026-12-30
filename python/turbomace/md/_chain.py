@@ -49,6 +49,11 @@ def masses(ndof, kt, tau, length):
     return q
 
 
+def sub_steps(h, steps, order):
+    """The lengths that each of ``steps`` parts of a step ``h`` is split into."""
+    return [w * h / steps for w in SUZUKI_YOSHIDA[order]]
+
+
 def half_step(xi, pxi, q, ke2, ndof, kt, h, steps=1, order=3):
     """Propagate the chain by ``h`` (in place on ``xi``, ``pxi``) and return the factor ``(S,)`` by which the
     thermostatted momenta are scaled.
@@ -56,7 +61,7 @@ def half_step(xi, pxi, q, ke2, ndof, kt, h, steps=1, order=3):
     ``ke2`` is ``sum p^2/m`` of the thermostatted momenta at the start. The step is the symmetric factorisation of
     Martyna et al. (1996): ``steps`` sub-steps, each split by the Suzuki-Yoshida weights of ``order``.
     """
-    d = [w * h / steps for w in SUZUKI_YOSHIDA[order]]
+    d = sub_steps(h, steps, order)
     scale = _native_half_step(xi, pxi, q, ke2, ndof, kt, steps, d)
     if scale is not None:
         return scale

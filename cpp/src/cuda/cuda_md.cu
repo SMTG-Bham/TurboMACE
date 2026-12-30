@@ -390,8 +390,8 @@ __global__ void __launch_bounds__(kBlock) k_md_drift(MdPreArgs a) {
 __global__ void k_md_post(int64_t n3, double half, double* __restrict__ vel, const double* __restrict__ F,
                           const double* __restrict__ invm, int64_t* __restrict__ nstep) {
   const int64_t e = blockIdx.x * int64_t(blockDim.x) + threadIdx.x;
-  if (e < n3) vel[e] = __dadd_rn(vel[e], __dmul_rn(__dmul_rn(F[e], invm[e / 3]), half));
-  if (e == 0) *nstep += 1;
+  if (e < n3) vel[e] = __dadd_rn(vel[e], __dmul_rn(invm ? __dmul_rn(F[e], invm[e / 3]) : F[e], half));
+  if (e == 0 && nstep) *nstep += 1;
 }
 
 // One system, float64 state. Keep the speed check at the existing sync
