@@ -274,3 +274,19 @@ fixed-width linear terms and a conservative strain budget. The first
 check assumes a single table and channel with cutoff filtering already
 complete. See the [measured trials](../bench/baselines/cuda-portable-screen.md)
 for the limits of each simplification.
+
+## Leaving out tiny weights
+
+Run `lean proofs/TinyWeights.lean` with Lean 4.24.0. In the last layer of MACE-MP-0 the
+weights of all angular components are below 1e-96, and the loader leaves these
+components out ([_zero_projection.py](../python/turbomace/_zero_projection.py)).
+`dot_within` bounds a component by its largest weight. `energy` proves that all terms
+left out of a scalar change it by at most `e * e` times what they could give with weights
+of one, if no weight is above `e` and every such term has two of the components.
+`forces` proves the same for the derivative along any change of the positions or the
+cell. The loader allows `e = 2⁻¹⁵⁰`, whose square is below 1e-90, and checks both conditions.
+For fp64 on the CPU the loader also sets all other weights of at most `e` to zero.
+`flushed_within` proves that a component changes by at most `e` times what weights of
+one could give, whatever the size of the other weights.
+The proof uses exact arithmetic. That results keep all their bits is
+[tested](../tests/backends/cpu/test_cpu_zero_projection.py).

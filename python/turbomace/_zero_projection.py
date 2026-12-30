@@ -1,4 +1,4 @@
-"""Remove angular channels killed by an exactly zero CUDA float32 projection."""
+"""Remove angular channels killed by a projection that is zero in float32."""
 
 from dataclasses import replace
 
@@ -17,13 +17,40 @@ def _fp32_live(w):
     return ~(np.abs(w.astype(np.float64, copy=False)) <= 2.0**-150)
 
 
-def prune_zero_projection(program):
+def flush_tiny_weights(program):
+    """Set weights that round to zero in float32 to zero, in a private lowering view for a float64 CPU engine.
+
+    Weight decay leaves weights of 1e-90 to 1e-130 behind channels that training did not use. Products of three
+    of them are subnormal, which a CPU computes 10 to 100 times slower. Each weight of at most 2**-150 is 30 orders
+    of magnitude below the rounding of a sum with weights of one (proofs/TinyWeights.lean).
+    """
+    tensors = program.tensors.copy()
+    for op in program.ops:
+        if op.op not in ("linear", "elem_linear", "symcon"):
+            continue
+        for key, name in op.params.items():
+            w = program.tensors[name]
+            if key[0] == "w" and w.dtype.kind == "f":
+                tiny = (w != 0) & ~_fp32_live(w)
+                if tiny.any():
+                    tensors[name] = np.where(tiny, 0.0, w)
+    return program if all(tensors[k] is v for k, v in program.tensors.items()) else replace(program, tensors=tensors)
+
+
+def prune_zero_projection(program, double=False):
     """Build a private lowering view for conv -> linear -> scalar symcon.
 
     Require a one-to-one path from each convolution instruction to its linear
-    weight. If all nonscalar weights round to zero, their outputs and every
-    contraction monomial containing them vanish. The scalar paths keep their
+    weight. If all nonscalar weights round to zero in float32, their outputs and
+    every contraction monomial containing them vanish. The scalar paths keep their
     original order and radial offsets. Keep the source program untouched.
+
+    With double, for a float64 engine, the weights do not vanish, but none is above
+    2**-150. Then also require two of the killed components in every dropped monomial,
+    as a scalar has from rotations. Every dropped term of the energy and of its
+    derivatives has two such weights as factors, so it is at most 2**-300 of what a term
+    with weights of one would be (proofs/TinyWeights.lean). The weights of MACE-MP-0 are
+    below 1e-96, and its energies, forces and stresses keep all their bits.
     """
     ops = program.ops
     for i in range(len(ops) - 2):
@@ -68,6 +95,8 @@ def prune_zero_projection(program):
             keep = (mono <= 0).all(axis=1)  # scalar component is 0, padding is -1
             selected = keep[idx[:, 1]]
             if not selected.any():
+                continue
+            if double and ((mono > 0).sum(axis=1)[idx[~selected, 1]] < 2).any():
                 continue
             new_idx = idx[selected].copy()
             new_idx[:, 1] = (np.cumsum(keep) - 1)[new_idx[:, 1]]

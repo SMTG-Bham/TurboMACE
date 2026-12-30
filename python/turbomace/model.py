@@ -25,7 +25,7 @@ from . import _core
 from . import _isa
 from ._warn import TurboMACEWarning
 from . import _cuda_io
-from ._env import env_get, env_is, env_set, env_str
+from ._env import env_get, env_is, env_off, env_set, env_str
 from ._graph_version import next_graph_version
 from ._memory import _is_oom
 from ._threads import omp_threads
@@ -590,7 +590,8 @@ class TurboMACE:
         if len(les_ops) > 1:
             raise NotImplementedError("a program with more than one lr_les op is not supported")
         # CPU engines take the linear compositions from the lowering (#771); CUDA composes its own
-        fold = not (self.is_cuda or self.is_hip or self.is_metal) and _lin_fold_enabled()
+        on_cpu = not (self.is_cuda or self.is_hip or self.is_metal)
+        fold = on_cpu and _lin_fold_enabled()
         lowered_program = program
         # Exact radial evaluation would materialise the final projection and
         # its derivative per edge. CUDA splines already have their own basis.
@@ -601,17 +602,21 @@ class TurboMACE:
             from .export._single_element import factor_radial_basis
 
             lowered_program = factor_radial_basis(program)
-        if self.is_cuda and engine_precision == "fp32" and not self.takes_system_inputs:
-            from ._zero_projection import prune_zero_projection, trim_radial_suffix
+        fp32_cuda = self.is_cuda and engine_precision == "fp32"
+        if (on_cpu or fp32_cuda) and not self.takes_system_inputs and not env_off("TM_ZERO_PROJECTION"):
+            from ._zero_projection import flush_tiny_weights, prune_zero_projection, trim_radial_suffix
 
-            pruned = prune_zero_projection(lowered_program)
+            pruned = prune_zero_projection(lowered_program, double=engine_precision == "fp64")
             if exact_cuda and pruned is not lowered_program:
                 pruned = trim_radial_suffix(pruned)
+            if on_cpu and engine_precision == "fp64":
+                pruned = flush_tiny_weights(pruned)
             lowered_program = pruned
-            if precision in ("fp32", "mixed") and env_is("TM_PACK_ANGULAR", "1") and self._sm100_repeated():
-                from ._zero_projection import pack_angular_channels
+        if (fp32_cuda and not self.takes_system_inputs and env_is("TM_PACK_ANGULAR", "1")
+                and self._sm100_repeated()):
+            from ._zero_projection import pack_angular_channels
 
-                lowered_program = pack_angular_channels(lowered_program)
+            lowered_program = pack_angular_channels(lowered_program)
         self.engine, self.value_ids = lower(lowered_program, engine_cls=engine_cls,
                                             spline=(radial == "spline"), spline_tol=spline_tol,
                                             spline_mem_budget=self._spline_budget_option, fold=fold)
