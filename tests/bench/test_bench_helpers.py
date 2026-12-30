@@ -499,6 +499,8 @@ def test_displacement_molecule_scope(change):
     ["--molecule", "m.xyz", "--qpoints", "2"], ["--molecule", "m.xyz", "--raw"],
     ["--molecule", "m.xyz", "--nfree", "4", "--strategies", "both"],
     ["--molecule", "m.xyz", "--structure", "s.xyz"], ["--repeats", "0"],
+    ["--audit-columns"], ["--audit-columns", "--strategies", "both", "hops2"],
+    ["--delta", "inf"], ["--delta", "nan"], ["--delta", "0"], ["--max-batch", "0"],
 ])
 def test_displacement_rejects_mixed_settings_before_loading_the_model(flags):
     from bench.phonon_displacements import main

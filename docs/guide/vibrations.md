@@ -285,8 +285,34 @@ Use `turbomace bench phonon-displacements MODEL.tmace --structure CELL.extxyz
 --supercells 1 --strategies all coloring hops3 hops2`. The first strategy
 provides the reference. Check for the group count in each grouping row.
 `ungrouped` means the planner used ordinary displacements for that run.
-Add `--raw` to check the sum rule before corrections.
-For separate process memory peaks run one strategy per process.
+Add `--raw` to check the sum rule before corrections. With `--json modes.json`,
+`submissions` records each timed repeat's batch sizes, total atoms per
+batch, number of model calls and wall time in those calls. For separate
+process memory peaks run one strategy per process without the audit below.
+
+To find out where the grouping error comes from, run a separate check
+on the same cell. This also works for `--molecule` with two-point differences.
+
+```bash
+turbomace bench phonon-displacements MODEL.tmace --structure CELL.extxyz \
+    --supercells 1 --strategies all coloring hops3 hops2 --repeats 1 \
+    --max-batch 4 --audit-columns --json modes.json
+```
+
+`--audit-columns` repeats the joint displacements and moves each member
+alone, in bounded batches after timing. It excludes singletons, which keep
+all their forces. It cannot check `both`, where symmetry changes the groups.
+In `raw_columns`, compare these maxima **before** any corrections, in eV/Å².
+
+- `omitted_error` measures the largest isolated coupling outside a site's retained rows.
+- `retained_error` measures interference from the other sites on the retained rows.
+- `maximum_error` is the larger of the two. For a shortened support, compare
+  it with `sampled_error` for the first jointly moved site of each element.
+  The driver's `estimated_error` uses that sample during the original run.
+  Different batch layouts can change the last digits.
+
+The audit records its own calls and evaluations. Its memory contributes
+to the process peak. A full reference still needs `all` first.
 
 To check the sign of a soft mode, compare **all corrected blocks** with a
 reference on the same structure, masses and lattice images. This takes a
@@ -331,10 +357,19 @@ internal motions cannot increase the operator norm.
 In the benchmark JSON, compare `squared_energy_error_mev2` at the sampled
 points with `squared_energy_bound_mev2` for the whole spectrum.
 `uncertain_signs` counts intervals around the measured strategy's
-`sampled_modes` that include zero. Actual sign changes above 0.05 meV
-are reported separately. Compare the unweighted `row_sum_bound_mev2` and
+`sampled_modes` that include zero. `bound_excess_mev2` shows any observed
+excess over the bound, including roundoff. Compare the unweighted `row_sum_bound_mev2` and
 `row_sum_uncertain_signs` on those same modes. See the [vacancy, chain
 and SrTiO₃ results](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/phonon-weights-2026-12-29.md).
+
+Use the zero-based indices in `uncertain_indices`, `lost_instabilities` and
+`gained_instabilities` to look up signed `energies_mev` at `scaled_qpoints`.
+Each crystal index is a pair of wave vector and ordered mode. The `gamma`
+record reports Γ separately, so adding it does not change the sampled heat
+capacity. Γ and molecular `internal_energies_mev` have just the mode index.
+The instability lists track crossings of −0.05 meV, including movement
+into or out of the near-zero band. The `stabilized` and `destabilized`
+counts require both magnitudes to exceed 0.05 meV and opposite signs.
 
 For example, in a strained, disordered 96-atom Si–Ge cell the shorter
 supports both used 144 groups and 301 structures, including checks. Exact

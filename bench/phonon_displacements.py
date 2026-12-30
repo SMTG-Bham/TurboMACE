@@ -18,11 +18,13 @@ energy bound uses all assembled force constants. Mode and wave-vector indices ar
 and ``hops`` group only the atoms of one large input cell. The peak memory of the process (``peak_rss_mib``) belongs to
 a strategy when it runs alone. Use --raw for the acoustic sum rule before any corrections and --rattle to check
 the sensitivity to the symmetry tolerance. Writes JSON with --json.
+Use --audit-columns for an extra untimed comparison of each jointly displaced site against moving it alone.
 """
 
 from __future__ import annotations
 
 import argparse
+from itertools import chain
 import json
 from pathlib import Path
 import statistics
@@ -122,6 +124,67 @@ def _internal_energies(hessian, basis):
     return units.hbar * np.sign(values) * np.sqrt(np.abs(values))
 
 
+def _column_audit(model, atoms, supercell, delta, max_batch, hops):
+    """Measure dropped couplings and interference on retained force rows, before any ASE corrections.
+
+    Stream joint and individual central differences together. This keeps only a batch and a pair
+    of columns live, including for molecules where the public Hessian is already symmetrised.
+    """
+    from turbomace._displacement_coloring import checked_sites, plan
+    from turbomace._displacement_evaluation import DisplacementJob, DisplacementStats, evaluate_displacements
+    from turbomace._displacement_run import _phonon_geometries
+
+    eq = atoms if supercell is None else next(_phonon_geometries(atoms, (supercell,) * 3, delta))[1]
+    support = plan(model, eq, range(len(atoms)), delta, hops)
+    if support is None:
+        return dict(status="ungrouped", columns=0, evaluations=0, batches=0)
+    masks, groups = support
+    # A singleton returns all its forces, regardless of its mask.
+    groups = [g for g in groups if len(g) > 1]
+    sampled = set(checked_sites(eq, groups))
+
+    def jobs():
+        for group in groups:
+            for axis in range(3):
+                for sites in chain((group,), ([i] for i in group)):
+                    for sign in (-1, 1):
+                        image = eq.copy()
+                        image.positions[sites, axis] += sign * delta
+                        yield DisplacementJob(0, f"{sites[0]}-{len(sites)}-{axis}-{sign}", image)
+
+    stats = DisplacementStats()
+    stream = evaluate_displacements(model, jobs(), max_batch=max_batch, stats=stats)
+
+    def column():
+        _, em, fm = next(stream)
+        _, ep, fp = next(stream)
+        value = (fm - fp) / (2 * delta)
+        if not (np.isfinite(em) and np.isfinite(ep) and np.isfinite(value).all()):
+            raise RuntimeError("failed force evaluation in the raw column audit")
+        return value
+
+    retained = omitted = estimate = 0.
+    for group in groups:
+        for _ in range(3):
+            joint = column()
+            for site in group:
+                single = column()
+                bits = masks[site].to_bytes((len(eq) + 7) // 8, "little")
+                keep = np.unpackbits(np.frombuffer(bits, np.uint8), bitorder="little", count=len(eq)).astype(bool)
+                # The two equilibrium rows cancel in the central difference outside the mask.
+                inside = float(np.abs(joint[keep] - single[keep]).max(initial=0.))
+                outside = float(np.abs(single[~keep]).max(initial=0.))
+                retained = max(retained, inside)
+                omitted = max(omitted, outside)
+                if site in sampled:
+                    estimate = max(estimate, inside, outside)
+    if next(stream, None) is not None:
+        raise RuntimeError("unexpected extra force evaluation in the raw column audit")
+    return dict(status="checked", columns=3 * sum(map(len, groups)), batches=stats.batches,
+                evaluations=stats.evaluations, retained_error=retained, omitted_error=omitted,
+                maximum_error=max(retained, omitted), sampled_error=estimate if hops is not None else None)
+
+
 def compare(model, name, atoms, supercell, strategies, args):
     """One row per strategy; the first is the reference of the errors."""
     from turbomace.phonons import Phonons
@@ -209,6 +272,9 @@ def compare(model, name, atoms, supercell, strategies, args):
             rows[-1].update(scaled_qpoints=q.tolist(), energies_mev=(1.e3 * energies).tolist(),
                             gamma=dict(energies_mev=(1.e3 * gamma).tolist(),
                                        **_spectrum(gamma, gamma_ref, bound, plain)))
+        if getattr(args, "audit_columns", False) and STRATEGIES[s].get("coloring"):
+            rows[-1]["raw_columns"] = _column_audit(model, atoms, supercell, args.delta, args.max_batch,
+                                                    STRATEGIES[s].get("coloring_hops"))
     return rows
 
 
@@ -230,6 +296,8 @@ def main(argv=None):
     p.add_argument("--repeats", type=int, default=5)
     p.add_argument("--qpoints", type=int, help="wave vectors of the energy differences (default 20)")
     p.add_argument("--raw", action="store_true", help="disable Frederiksen, symmetrisation and acoustic corrections")
+    p.add_argument("--audit-columns", action="store_true",
+                   help="evaluate grouped and isolated columns again outside timing, without symmetry reduction")
     p.add_argument("--rattle", type=float, default=0., help="displacement standard deviation in Angstrom (seed 1)")
     p.add_argument("--symprec", type=float, default=1e-5, help="symmetry tolerance in Angstrom")
     p.add_argument("--json")
@@ -250,10 +318,15 @@ def main(argv=None):
             p.error("qpoints and supercells must be positive")
     if args.repeats < 1:
         p.error("--repeats must be positive")
+    if not np.isfinite(args.delta) or args.delta <= 0 or (args.max_batch is not None and args.max_batch < 1):
+        p.error("--delta must be finite and positive and --max-batch must be positive")
     if not np.isfinite(args.rattle) or args.rattle < 0 or not np.isfinite(args.symprec) or args.symprec <= 0:
         p.error("--rattle must be nonnegative and --symprec positive")
     if len(set(args.strategies)) != len(args.strategies):
         p.error("each strategy must occur only once")
+    grouped = {"coloring", "hops2", "hops3"}.intersection(args.strategies)
+    if args.audit_columns and ("both" in args.strategies or not grouped):
+        p.error("--audit-columns needs coloring, hops2 or hops3 and cannot audit symmetry-reduced groups (both)")
     from turbomace import load
     from bench.suite import _file_hash, _peak_rss_bytes
 
@@ -292,6 +365,10 @@ def main(argv=None):
                       f"uncertain signs {row['uncertain_signs']}/{row['sampled_modes']}  "
                       f"Cv(300 K) {label}  ASR {row['acoustic_error']:.2g} eV/A^2  "
                       f"stable to unstable {row['destabilized']}, reverse {row['stabilized']}", flush=True)
+                audit = row.get("raw_columns")
+                if audit and audit["status"] == "checked":
+                    print(f"  raw audit of {audit['columns']} columns in {audit['evaluations']} extra evaluations  "
+                          f"omitted {audit['omitted_error']:.3g}  retained {audit['retained_error']:.3g} eV/A^2")
     peak = _peak_rss_bytes()
     peak_mib = peak / (1 << 20) if peak is not None else None
     if peak_mib is not None:
@@ -300,7 +377,8 @@ def main(argv=None):
         report = dict(model=args.model, model_sha256=model_sha, input_sha256=input_sha,
                       nfree=args.nfree, radial=args.radial, device=args.device, precision=args.precision,
                       delta=args.delta, repeats=args.repeats, qpoints=args.qpoints, max_batch=args.max_batch,
-                      raw=args.raw, rattle=args.rattle, symprec=args.symprec, reference=args.strategies[0],
+                      raw=args.raw, audit_columns=args.audit_columns, rattle=args.rattle, symprec=args.symprec,
+                      reference=args.strategies[0],
                       rows=rows, peak_rss_mib=peak_mib)
         target.write_text(json.dumps(report, indent=1, allow_nan=False) + "\n")
 

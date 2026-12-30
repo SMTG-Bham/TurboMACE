@@ -98,6 +98,85 @@ def test_truncated_supports_report_the_error_they_make(reach):
         assert stats.evaluations == 1 + 2 * stats.color_groups + 6  # and one carbon alone along x, y and z
 
 
+@pytest.mark.parametrize("periodic", [True, False])
+def test_column_audit_distinguishes_omissions_from_interference(reach, periodic):
+    from bench.phonon_displacements import _column_audit
+
+    atoms = chain(periodic=periodic)
+    if not periodic:
+        # Remove the springs that wrap across the boundary of the open chain.
+        reach.springs[np.abs(np.subtract.outer(np.arange(len(atoms)), np.arange(len(atoms)))) > 16] = 0.
+    cell = 1 if periodic else None
+    for hops in (None, 3, 2):
+        report = _column_audit(reach, atoms, cell, .01, 7, hops)
+        masks, groups = coloring.plan(reach, atoms, range(len(atoms)), .01, hops)
+        joint = [g for g in groups if len(g) > 1]
+        assert report["status"] == "checked" and report["columns"] == 3 * sum(map(len, joint))
+        assert report["evaluations"] == 6 * len(joint) + 2 * report["columns"]
+        assert report["batches"] == (report["evaluations"] + 6) // 7
+        # On the retained rows, only the springs to the other displaced sites contribute error.
+        retained = max(sum(reach.springs[j, k] for k in group if k != site)
+                       for group in joint for site in group for j in range(len(atoms)) if masks[site] >> j & 1)
+        omitted = {None: 0., 3: .004, 2: .02}[hops]
+        assert report["retained_error"] == pytest.approx(retained, abs=1.e-10)
+        assert report["omitted_error"] == pytest.approx(omitted, abs=1.e-10)
+        assert report["maximum_error"] == pytest.approx(max(retained, omitted), abs=1.e-10)
+        if hops is None:
+            assert report["sampled_error"] is None
+        else:
+            assert report["sampled_error"] == pytest.approx(omitted)
+
+
+def test_column_audit_finds_a_missed_site_and_reports_fallback(reach):
+    from bench.phonon_displacements import _column_audit
+
+    data = _column_audit(reach, chain(4), 1, .01, 4, 2)
+    assert data == dict(status="ungrouped", columns=0, evaluations=0, batches=0)
+    # The spot check only moves site zero alone. Increase a third-hop coupling elsewhere.
+    reach.springs[5, 16] = reach.springs[16, 5] = .25
+    data = _column_audit(reach, chain(), 1, .01, 5, 2)
+    assert data["sampled_error"] == pytest.approx(.02)
+    assert data["maximum_error"] == pytest.approx(.25)
+
+
+def test_column_audit_matches_the_full_raw_reference_outside_timing(reach, tmp_path, monkeypatch, capsys):
+    import json
+    from ase.io import write
+    from bench.phonon_displacements import main
+    import turbomace
+
+    reach.springs[5, 16] = reach.springs[16, 5] = .25
+    monkeypatch.setattr(turbomace, "load", lambda *args, **kwargs: reach)
+    geometry, model, target = (tmp_path / f for f in ("chain.extxyz", "model.tmace", "audit.json"))
+    write(geometry, chain())
+    model.touch()
+    main([str(model), "--structure", str(geometry), "--supercells", "1", "--raw", "--qpoints", "2",
+          "--strategies", "all", "hops2", "--max-batch", "5", "--repeats", "1", "--audit-columns",
+          "--json", str(target)])
+    data = json.loads(target.read_text())
+    full, grouped = data["rows"]
+    assert data["audit_columns"] and "raw_columns" not in full
+    assert "raw audit of 198 columns" in capsys.readouterr().out
+    audit = grouped["raw_columns"]
+    assert audit["maximum_error"] == pytest.approx(grouped["force_constant_error"])
+    assert audit["sampled_error"] == pytest.approx(grouped["estimated_error"])
+    assert grouped["force_constant_error"] == pytest.approx(.25)
+    assert grouped["estimated_error"] == pytest.approx(.02)
+    assert audit["evaluations"] == 2 * (198 + 66)
+    assert len(grouped["submissions"]) == 1
+    assert grouped["evaluations"] == sum(grouped["submissions"][0]["batch_sizes"]) == 1 + 2 * 66 + 6
+    for spectrum in (grouped, grouped["gamma"]):
+        assert spectrum["bound_excess_mev2"] < 1.e-9
+
+
+def test_column_audit_reports_a_failed_evaluation(reach):
+    from bench.phonon_displacements import _column_audit
+
+    reach.springs[1, 2] = np.nan
+    with pytest.raises(RuntimeError, match="failed force evaluation"):
+        _column_audit(reach, chain(), 1, .01, 7, 2)
+
+
 def test_truncated_records_resume_exactly_and_never_reach_an_exact_run(reach, tmp_path):
     a = chain()
     first, second = tmp_path / "first", tmp_path / "second"
