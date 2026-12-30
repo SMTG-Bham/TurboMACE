@@ -2,12 +2,6 @@
 
 ## Unreleased
 
-- CPU force and stress calls with cubic spline tables evaluate the radial
-  weights and their derivatives inside the backward convolution kernels.
-  On one core with AVX-512 a call with cubic tables takes 14 to 26% less
-  time for MACE-OFF23 small and MACE-MPA-0. Set `TM_CONV_BWD_ROWS=0` for
-  the previous kernels.
-
 - The CPU stores its radial tables as [quintic B-splines](docs/accuracy.md#b-spline-tables), 7 to 14 times smaller
   than cubic tables: 306 to 21 MB for MACE-MP-0 medium and 2,962 to 360 MB for MACE-MPA-0 with twelve elements in fp64.
   The fp64 tables are built to a tenth of `spline_tol`, so energies are 2 to 10 times and pressures 6 to 34 times
@@ -20,6 +14,16 @@
 - Element pairs whose covalent radii have the same sum to 2⁻⁴⁰ Å share a radial table. Sums that differed by
   rounding had separate tables. The CPU's search for cubic tables starts from the neighbouring segment and takes
   about half the time (`TM_GRID_NEIGHBOUR=0` for the previous search).
+
+- CPU force and stress calls with spline tables evaluate the radial weights
+  and their derivatives inside the backward convolution kernels. On one core
+  with AVX-512 a call takes 14 to 26% less time for MACE-OFF23 small and
+  MACE-MPA-0. Set `TM_CONV_BWD_ROWS=0` for the previous kernels.
+- On AVX-512 processors the CPU many-body products use 64-byte vectors, and
+  linear layers whose last block of columns is at most half full (96 channels
+  in fp32) no longer compute the empty half. On processors with AVX512-FP16
+  the tiled forward convolutions use 64-byte vectors in fp32 as well. Results
+  are the same bits. MACE-OFF23 small takes about 13% less time in fp32.
 
 - CUDA `Relaxation` of long lists of small structures builds the result
   objects while the GPU computes, and refills its batches by the step times
@@ -556,6 +560,11 @@
 - Select compact element rows correctly in `hybrid_optimizer`. Keep
   scalar and vector weights with Adam when trying additional roles
   and allow a matrix size limit with `max_matrix_dim` (#806).
+
+- `readout_features(..., seed_block=...)` works on repeated CUDA calls. PyTorch
+  replaced the backward of the scripted spherical harmonics with a fused kernel
+  after a few calls, and that kernel could not take a block of seeds. Blocks now
+  use the unscripted harmonics (#1314).
 
 - Batch readout derivative seeds with `readout_features(..., seed_block=...)`
   for weights, mixed-size coordinates and stress. Measure both directions

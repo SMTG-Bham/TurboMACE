@@ -273,7 +273,7 @@ def test_cpu_conv_reverse_t_parity_bit_identical(tmp_path, revt_programs):
 
 
 PART_SCRIPT = r'''
-import json, os, sys
+import json, sys
 import numpy as np
 from support.halo_helpers import _cell, _graphs
 from turbomace import load
@@ -308,9 +308,6 @@ for precision, name, program, load_kw in [(p, *c) for p in spec["precisions"] fo
     # with one edge twice (unpaired edges whose senders do receive edges), and the thinned list with moved atoms.
     eng.set_halo(dom["off"], dom["send_rows"], dom["off"], dom["recv_rows"], 0, exchange)
     run(eng, dom, dom["pos"], 1, f"{name}/halo")
-    if os.environ.get("TM_BSPLINE") == "1":
-        rows = {k.split()[-1] for k, v in eng.memory_report().items() if k.startswith("radial ") and v}
-        assert rows == {"bspline"}, (name, precision, rows)
     moved = dom["pos"].copy()
     moved[:n] += shake
     moved[n:] += shake[dom["owner"]]
@@ -351,9 +348,9 @@ PART_NAMES = [c[0] for c in PART_CASES]
 XPART_NAMES = [c[0] for c in XPART_CASES]
 XPART_SWITCHES = ("TM_REX_BLOCK", "TM_REX_KERNEL", "TM_REX_ROWS", "TM_CONV_INPLACE", "TM_CONV_CC", "TM_CONV_SENDN")
 TILE_SWITCHES = ("TM_CONV_TILE", "TM_CONV_TILE_EDGES", "TM_CONV_FWD", "TM_CONV_SIMD", "TM_SPLINE_PACK", "TM_REX_BLOCK",
-                 "TM_CONV_SKIP", "TM_DEBUG", "TM_CONV_TILE_ZMM", "TM_SPLINE_ILV")
+                 "TM_CONV_SKIP", "TM_DEBUG", "TM_CONV_TILE_ZMM", "TM_SPLINE_ILV", "TM_BSPLINE")
 PART_SWITCHES = ("TM_CONV_REVT", "TM_CONV_FUSE", "TM_CONV_FUSE_PART", "TM_CONV_ONEPASS", "TM_CONV_BWD_ZMM",
-                 "TM_CONV_BWD_ROWS", "TM_BSPLINE", "TM_SKIP_GHOSTS", "TM_OVERWRITE") + \
+                 "TM_CONV_BWD_ROWS", "TM_SKIP_GHOSTS", "TM_OVERWRITE") + \
     XPART_SWITCHES + TILE_SWITCHES  # unset in every PART_SCRIPT run, then the run's own settings
 
 
@@ -499,8 +496,9 @@ def test_cpu_conv_backward_on_spline_rows(tmp_path, isa):
     - Energies come from the forward and are byte-identical. So is everything where the kernels do not apply: exact
       radials, a channel count that is not whole pairs of vectors, and calls without the cutoff's skip
       (TM_CONV_SKIP=0). In "att" they run in the first convolution only; the second has a row of weights per edge.
-    - Tables in the plain layout (TM_SPLINE_ILV=0, TM_SPLINE_PACK=0) give the same bytes in fp32, where they hold the
-      same numbers, and agree with TM_CONV_BWD_ROWS=0 in both precisions.
+    - The same holds for cubic tables (TM_BSPLINE=0). Those in the plain layout (TM_SPLINE_ILV=0, TM_SPLINE_PACK=0)
+      give the same bytes in fp32, where they hold the same numbers, and agree with TM_CONV_BWD_ROWS=0 in both
+      precisions.
     - The bytes do not depend on the thread count."""
     applies = ("residual", "wide", "l2", "lmax4", "agnesi_zbl", "att")
     cases = _export_cases(tmp_path, [
@@ -513,26 +511,26 @@ def test_cpu_conv_backward_on_spline_rows(tmp_path, isa):
         ("exact", {}, dict(radial="exact")),
         ("c12", dict(hidden="12x0e+12x1o"), {}),
     ])
-    run = lambda threads="4", names=None, table="0", **kw: _run_part(  # noqa: E731
-        tmp_path, cases, dict(TM_ISA=isa, OMP_NUM_THREADS=threads, TM_BSPLINE=table, **kw), names=names)[0]
-    ref, got, one = run(TM_CONV_BWD_ROWS="0"), run(TM_CONV_BWD_ROWS="1"), run("1", TM_CONV_BWD_ROWS="1")
-    _close(got, ref)
-    for k in got:
-        precision, name, graph, output = k.split("/")
-        if name != "att" and (name != "c12" or x86_packed_default(isa)):  # as in test_cpu_conv_partial_fusion
-            assert got[k].tobytes() == one[k].tobytes(), k
-        if name not in applies or output in ("energy", "node_energy"):
-            assert got[k].tobytes() == ref[k].tobytes(), k
-        elif output == "forces":
-            assert not np.array_equal(got[k], ref[k]), k
+    run = lambda threads="4", names=None, **kw: _run_part(  # noqa: E731
+        tmp_path, cases, dict(TM_ISA=isa, OMP_NUM_THREADS=threads, **kw), names=names)[0]
+    for bspline in "10":
+        env = dict(TM_BSPLINE=bspline)
+        ref, got = run(TM_CONV_BWD_ROWS="0", **env), run(TM_CONV_BWD_ROWS="1", **env)
+        one = run("1", TM_CONV_BWD_ROWS="1", **env)
+        _close(got, ref)
+        for k in got:
+            precision, name, graph, output = k.split("/")
+            if name != "att" and (name != "c12" or x86_packed_default(isa)):  # as in test_cpu_conv_partial_fusion
+                assert got[k].tobytes() == one[k].tobytes(), k
+            if name not in applies or output in ("energy", "node_energy"):
+                assert got[k].tobytes() == ref[k].tobytes(), k
+            elif output == "forces":
+                assert not np.array_equal(got[k], ref[k]), k
     name = ("residual",)
-    plain = [run(names=name, TM_CONV_BWD_ROWS=on, TM_SPLINE_ILV="0", TM_SPLINE_PACK="0") for on in "01"]
+    plain = [run(names=name, TM_CONV_BWD_ROWS=on, TM_BSPLINE="0", TM_SPLINE_ILV="0", TM_SPLINE_PACK="0") for on in "01"]
     noskip = [run(names=name, TM_CONV_BWD_ROWS=on, TM_CONV_SKIP="0") for on in "01"]
-    # B-spline rows take six weights per edge. A forced cubic kernel would overwrite its scalar offset.
-    bspline = [run(names=name, table="1", TM_CONV_BWD_ROWS=on) for on in "01"]
     _close(plain[1], plain[0])
     for k in plain[1]:
-        assert bspline[0][k].tobytes() == bspline[1][k].tobytes(), k
         assert noskip[0][k].tobytes() == noskip[1][k].tobytes(), k
         if k.startswith("fp32"):
             assert plain[1][k].tobytes() == got[k].tobytes(), k

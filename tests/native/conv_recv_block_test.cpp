@@ -73,10 +73,15 @@ static int check_shape(int nh, int np, bool st, int64_t C, std::mt19937& rng) {
   return bad;
 }
 
+// Cubic rows in the precision's default layout, cubic rows of four arrays, quintic B-spline rows
+enum RowKind { kPacked, kPlain, kBspline };
 // The reference of row_block from its table row: w and dw/dt per channel, then the sums of the block
 template <class V>
-static int check_row_shape(int nh, int np, bool send, bool plain, int64_t C, std::mt19937& rng) {
-  const RowFn fn = send ? row_block_fn<true, V>(nh, np) : row_block_fn<false, V>(nh, np);
+static int check_row_shape(int nh, int np, bool send, RowKind kind, int64_t C, std::mt19937& rng) {
+  typedef BsplineRow<V> B;
+  const bool bs = kind == kBspline, plain = kind == kPlain;
+  const RowFn fn = send ? (bs ? row_block_fn<true, V, B>(nh, np) : row_block_fn<true, V>(nh, np))
+                        : (bs ? row_block_fn<false, V, B>(nh, np) : row_block_fn<false, V>(nh, np));
   if (!fn) {
     std::printf("no row kernel for %d hubs x %d partners\n", nh, np);
     return 1;
@@ -118,14 +123,24 @@ static int check_row_shape(int nh, int np, bool send, bool plain, int64_t C, std
   std::shuffle(pid.begin(), pid.end(), rng);
   RowArgs a;
   a.row = row.data();
-  a.t = real(0.375);
+  a.t[0] = real(0.375);
   a.plain = plain;
   a.n_out = n_out;
   a.woff = woff;
+  // B-spline rows: six rows of c (fp64), or of c and the differences D (fp32), and their weights
+  const bool fp32 = sizeof(real) == 4;
+  const int64_t stride = (fp32 ? 2 : 1) * (n_out + 16);
+  std::vector<real> table(size_t(6 * stride));
+  if (bs) {
+    fill(table);
+    for (real& x : a.t) x = real(uni(rng));
+    a.row = table.data();
+    a.n_out = stride;
+  }
   V::store(a.gr, V::bcast(real(0.5)));  // added to
   fn(xb.data(), yb.data(), hub.data(), part.data(), pid.data(), T.data(), a, gt.data(), send ? gh.data() : nullptr, C);
 
-  const long double tol = sizeof(real) == 4 ? 2e-5L : 1e-13L, t = a.t;
+  const long double tol = sizeof(real) == 4 ? 2e-5L : 1e-13L, t = a.t[0];
   std::vector<long double> w(static_cast<size_t>(C)), dw(static_cast<size_t>(C)), rt(static_cast<size_t>(nk)),
       rgh(gh0.begin(), gh0.end());
   long double rgr = 0.5L * V::W;
@@ -134,6 +149,16 @@ static int check_row_shape(int nh, int np, bool send, bool plain, int64_t C, std
                       D = coef[size_t(3 * n_out + woff + u)];
     w[size_t(u)] = A + t * (B + t * (Cc + t * D));
     dw[size_t(u)] = B + t * (2 * Cc + 3 * t * D);
+    if (bs) {
+      const auto at = [&](int k, int64_t part_off) { return (long double)table[size_t(k * stride + part_off + woff + u)]; };
+      w[size_t(u)] = fp32 ? at(2, 0) : 0.0L;
+      dw[size_t(u)] = 0;
+      for (int k = 0; k < (fp32 ? 5 : 6); ++k) {
+        const long double x = at(k, fp32 ? stride / 2 : 0);
+        w[size_t(u)] += a.t[k] * x;
+        dw[size_t(u)] += a.t[6 + k] * x;
+      }
+    }
     for (int k = 0; k < nk; ++k) {
       const size_t h = size_t(hub[size_t(k / np)] + u);
       const long double x = xb[h], y = yb[size_t(part[size_t(k)] + u)], tk = T[size_t(pid[size_t(k)])];
@@ -149,8 +174,8 @@ static int check_row_shape(int nh, int np, bool send, bool plain, int64_t C, std
   for (size_t i = 0; i < gh.size(); ++i) bad += wrong(gh[i], rgh[i]);
   for (int k = nk; k < npair; ++k) bad += gt[size_t(pid[size_t(k)])] != real(-77);
   if (bad)
-    std::printf("row kernel, %d hubs x %d partners, sender %d, plain rows %d, %lld channels: %d wrong values\n", nh, np,
-                int(send), int(plain), (long long)C, bad);
+    std::printf("row kernel, %d hubs x %d partners, sender %d, rows of kind %d, %lld channels: %d wrong values\n", nh, np,
+                int(send), int(kind), (long long)C, bad);
   return bad;
 }
 
@@ -189,10 +214,10 @@ static int run() {
 #ifdef TM_CONV_TILE_ZMM_BUILD
         for (int64_t C : {64, 96, 128}) bad += check_shape<TileZ>(nh, np, st != 0, C, rng);
         for (int64_t C : {64, 96, 128})
-          for (bool plain : {false, true}) bad += check_row_shape<TileZ>(nh, np, st != 0, plain, C, rng);
+          for (RowKind k : {kPacked, kPlain, kBspline}) bad += check_row_shape<TileZ>(nh, np, st != 0, k, C, rng);
 #endif
         for (int64_t C : {16, 32, 48, 128})
-          for (bool plain : {false, true}) bad += check_row_shape<TileY>(nh, np, st != 0, plain, C, rng);
+          for (RowKind k : {kPacked, kPlain, kBspline}) bad += check_row_shape<TileY>(nh, np, st != 0, k, C, rng);
       }
     }
   // the schedule only forms blocks of these shapes; anything else has no kernel

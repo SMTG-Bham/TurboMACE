@@ -229,8 +229,9 @@ struct RadialFn {
     (void)g, (void)e, (void)t;
     return nullptr;
   }
-  // The same with the scale of the derivative. For cubic tables dR/dr = (B + t (2 C + 3 t D)) * inv_h.
-  // Layout 4 still needs six scalars in t. A single cubic offset cannot hold its row weights.
+  // The same with the scale of the derivative: eval gives dR/dr = (B + t (2 C + 3 t D)) *inv_h. Layout 4: t receives
+  // the row weights of the value and then the six of dR/dr (fp64: of c, fp32: of D), and
+  // *inv_h is 1. inv_h null: without the derivative, as spline_row.
   virtual const void* spline_row_d(const Graph& g, int64_t e, real* t, real* inv_h) const {
     (void)g, (void)e, (void)t, (void)inv_h;
     return nullptr;
