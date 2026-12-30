@@ -235,6 +235,7 @@ class _Packed:
     projects = True  # False for restraints, which only add forces
     internal = False  # True for bond-type constraints, whose forces enter a barostat's virial
     restraint_virial = False  # True for restraints that add their virial ``dE/dstrain`` to ``virial`` in add_forces
+    zero_drift = False  # True where projected velocities drift onto the constraint once adjust_velocities changed them
 
     def add_forces(self, ctx, pos, forces, energy, virial=None):
         pass
@@ -244,6 +245,19 @@ class _Packed:
 
     def project(self, ctx, u, pos):
         pass
+
+    def project_forces(self, ctx, forces, pos):
+        """``project`` on the accelerations ``w f``, written back as forces."""
+        a = forces * ctx.w[:, None]
+        self.project(ctx, a, pos)
+        forces.copy_(a / ctx.w[:, None])
+
+    def adjust_velocities(self, ctx, x, v, h):
+        """Change the projected velocities ``v`` in place so that ``x + h v`` keeps the constraint: ``adjust_positions``
+        for a drift of ``h`` (with :attr:`zero_drift`)."""
+
+    def check(self):
+        """Warn about corrections that have missed their tolerance since the last call and could not say so."""
 
     def adjust_positions(self, ctx, x_old, x_new):
         delta = x_new - x_old

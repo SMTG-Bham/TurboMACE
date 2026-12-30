@@ -218,20 +218,30 @@ class MDStepper:
 
     def _drift(self, st, h):
         c = st.constraints
-        if c is None:
+        if c is None or c.zero_drift:
+            v0 = None
+            if c is not None:  # SHAKE as the change of velocity it implies (RATTLE), so the positions need no correction
+                if self.varies_cell and c.has_bonds and not self.molecular:
+                    v0 = st.vel.clone()
+                c.adjust_velocities(st, st.pos, st.vel, h)
             if st.pos_lo is not None:
                 compensated_drift(st, h)
-                return
-            st.pos.add_(st.vel * h)
+            else:
+                st.pos.add_(st.vel * h)
+            if v0 is not None:
+                self._add_shake_virial(st, c.impulse_virial(st, st.pos, st.vel - v0, st.dt))
             return
         x_old = st.pos.clone()
         st.pos.add_(st.vel * h)
         x_free = st.pos.clone()
         if self.varies_cell and c.has_bonds and not self.molecular:  # a barostat sees the bond constraints' centripetal forces too
-            w = c.shake_virial(st, x_old, x_free, h, st.dt)
-            st.w_shake = w if getattr(st, "w_shake", None) is None else st.w_shake + w
+            self._add_shake_virial(st, c.shake_virial(st, x_old, x_free, h, st.dt))
         c.adjust_positions(st, x_old, st.pos)
         st.vel.add_((st.pos - x_free) * (1.0 / h))  # RATTLE: the constraint impulse of the position correction
+
+    @staticmethod
+    def _add_shake_virial(st, w):
+        st.w_shake = w if getattr(st, "w_shake", None) is None else st.w_shake + w
 
     def constrain_forces(self, st):
         """Add restraint forces and energies and project the forces (after every force evaluation). With a barostat

@@ -5,6 +5,7 @@ ASE's optimisers as black-box oracles for constrained minima.
 """
 
 import math
+import warnings
 from types import SimpleNamespace
 
 import numpy as np
@@ -18,6 +19,7 @@ from ase.constraints import FixedPlane as AseFixedPlane
 from ase.md.velocitydistribution import MaxwellBoltzmannDistribution
 
 from support.constraint_helpers import bond_errors
+from support.devices import requires_cuda
 from support.relax_helpers import LJCalculator, LJModel, cluster13
 from turbomace.constraints import BatchConstraints, Constraint, constraints_from_ase, find_symmetry
 from turbomace.md import NPT, NVE, NVT, Bussi, CRescale, Langevin, MD
@@ -323,13 +325,15 @@ def test_coupled_bonds_match_sweeps_for_mixed_components_and_virials(monkeypatch
     velocity[list(fixed)] = 0.
     drift = pos + .02 * velocity
 
-    def run(limit):
+    def run(limit, fused="0"):
         monkeypatch.setattr(bonds, "_DIRECT_LIMIT", limit)
+        monkeypatch.setenv("TM_BONDS_FUSED", fused)
         weights = torch.ones_like(mass) if unit_weights else 1. / mass
         bc = BatchConstraints.build(bound, [0], 1, torch.device("cpu"), weights, mass)
-        parts = bc.internal[0].parts
-        assert sum(isinstance(p, bonds._CoupledBonds) for p in parts) == (3 if limit else 0)
+        parts, groups = bc.internal[0].parts, bc.internal[0].groups
+        assert sum(isinstance(p, bonds._CoupledBonds) for p in parts) == (3 if limit and fused == "0" else 0)
         assert sum(isinstance(p, bonds._Sweeps) for p in parts) == 1
+        assert (0 if groups is None else groups.args.n_groups) == (4 if fused != "0" else 0)
         x, v, f = drift.clone(), velocity.clone(), force.clone()
         ctx = bc._ctx(batch)
         bc.internal[0].adjust_positions(ctx, pos, x)
@@ -342,13 +346,16 @@ def test_coupled_bonds_match_sweeps_for_mixed_components_and_virials(monkeypatch
         shake = bc.shake_virial(batch, pos, drift, .02, .04)
         return x, v, f, virial, shake
 
-    for direct, swept in zip(run(8), run(0)):
+    for direct, fused, swept in zip(run(8), run(8, "1"), run(0)):
         torch.testing.assert_close(direct, swept, rtol=1.e-9, atol=2.e-9)
+        torch.testing.assert_close(fused, swept, rtol=1.e-9, atol=2.e-9)
 
 
-def test_dependent_rigid_bonds_fall_back_without_changing_input_before_sweeps():
+@pytest.mark.parametrize("fused", ["0", "1"])
+def test_dependent_rigid_bonds_fall_back_without_changing_input_before_sweeps(monkeypatch, fused):
     from turbomace.constraints import bind_all, bonds
 
+    monkeypatch.setenv("TM_BONDS_FUSED", fused)
     # A redundant distance on a line makes both linear systems singular.
     at = Atoms("H3", positions=[[0, 0, 0], [1, 0, 0], [2, 0, 0]])
     cons = FixBondLengths([(0, 1), (1, 2), (2, 0)])
@@ -357,7 +364,7 @@ def test_dependent_rigid_bonds_fall_back_without_changing_input_before_sweeps():
     batch = SimpleNamespace(system=torch.zeros(3, dtype=torch.int64), cell=torch.eye(3)[None])
     ctx = bc._ctx(batch)
     packed = bc.internal[0]
-    assert isinstance(packed.parts[0], bonds._CoupledBonds)
+    assert packed.groups is not None if fused == "1" else isinstance(packed.parts[0], bonds._CoupledBonds)
     pos = torch.as_tensor(at.positions)
     v = torch.tensor([[1., 0, 0], [-2., 0, 0], [1., 0, 0]])
     trial = pos + .01 * v
@@ -365,6 +372,84 @@ def test_dependent_rigid_bonds_fall_back_without_changing_input_before_sweeps():
     packed.project(ctx, v, pos)
     torch.testing.assert_close(trial, pos, rtol=0, atol=1.e-9)
     torch.testing.assert_close(v, torch.zeros_like(v), rtol=0, atol=1.e-9)
+
+
+DEVICES = ["cpu", pytest.param("cuda", marks=[pytest.mark.cuda, requires_cuda])]
+
+
+def _molecules_batch(n, device, **options):
+    """``n`` rigid waters, four-atom stars and pairs in one periodic structure each, with one fixed atom."""
+    from turbomace.constraints import bind_all
+
+    rng = np.random.default_rng(7)
+    unit = Atoms("OH2CH3NH", positions=[[0, 0, 0], [.96, 0, 0], [-.24, .93, 0], [4, 4, 4], [4.8, 4.6, 4], [4, 4.5, 4.9],
+                                        [3.3, 4.5, 3.4], [7, 1, 1], [8, 1, 1]], cell=[9, 9, 9], pbc=True)
+    structures, speeds = [], []
+    for _ in range(n):
+        at = unit.copy()
+        at.rattle(.05, rng=rng)
+        at.wrap()
+        structures.append(at)
+        speeds.append(rng.normal(scale=.1, size=(len(at), 3)))
+    pairs = [(0, 1), (2, 0), (1, 2), (3, 4), (3, 5), (6, 3), (7, 8)]
+    bound = bind_all([[FixBondLengths(pairs, **options), FixAtoms([7])]] * n, structures, "md")
+    mass = torch.as_tensor(np.concatenate([a.get_masses() for a in structures]), device=device)
+    m = len(unit)
+    ctx = SimpleNamespace(system=torch.arange(n, device=device).repeat_interleave(m),
+                          cell=torch.as_tensor(np.stack([a.cell.array for a in structures]), device=device))
+    bc = BatchConstraints.build(bound, [m * i for i in range(n)], n, torch.device(device), 1. / mass, mass)
+    pos = torch.as_tensor(np.concatenate([a.positions for a in structures]), device=device)
+    v = torch.as_tensor(np.concatenate(speeds), device=device)
+    return bc, ctx, pos, v
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_fused_bonds_solve_each_molecule_alone(device):
+    """A molecule's bits do not depend on the batch, the CPU's threads or the sum of the other speeds."""
+    out = {}
+    for n in (1, 400):
+        bc, ctx, pos, v = _molecules_batch(n, device)
+        assert bc.zero_drift and bc.internal[0].groups.args.n_groups == 3 * n
+        bc.project(ctx, v, pos)
+        assert not v.view(n, -1, 3)[:, 7].any()
+        bc.adjust_velocities(ctx, pos, v, .5)
+        x = pos + .5 * v
+        f = v.clone()
+        bc.forces(ctx, x, f, torch.zeros(n, device=device))
+        bc.check()
+        out[n] = [t[:9].cpu() for t in (x, v, f)]
+        # the lengths of every structure
+        for i, j in ((0, 1), (0, 2), (3, 6), (7, 8)):
+            before, after = (t.view(n, -1, 3)[:, i] - t.view(n, -1, 3)[:, j] for t in (pos, x))
+            before, after = before - 9 * torch.round(before / 9), after - 9 * torch.round(after / 9)
+            torch.testing.assert_close(before.norm(dim=1), after.norm(dim=1), rtol=1e-10, atol=0.)
+    for alone, batched in zip(out[1], out[400]):
+        assert torch.equal(alone, batched)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_fused_bonds_drift_as_corrected_positions(device):
+    bc, ctx, pos, v = _molecules_batch(3, device)
+    bc.project(ctx, v, pos)
+    x = pos + .5 * v
+    bc.adjust_positions(ctx, pos, x)
+    before = v.clone()
+    bc.adjust_velocities(ctx, pos, v, .5)
+    torch.testing.assert_close(pos + .5 * v, x, rtol=0., atol=1e-12)
+    assert (v - before).abs().max() > 1e-6
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_fused_bonds_warn_when_they_miss_the_tolerance(device):
+    bc, ctx, pos, v = _molecules_batch(2, device, tolerance=1e-15, maxiter=1)
+    x = pos + 3. * v
+    with pytest.warns(RuntimeWarning, match="FixBondLengths: SHAKE.* did not converge in 1 sweeps"):
+        bc.adjust_positions(ctx, pos, x)
+        bc.check()
+    with warnings.catch_warnings():  # once
+        warnings.simplefilter("error")
+        bc.adjust_positions(ctx, pos, pos + 3. * v)
+        bc.check()
 
 
 def test_md_rattle_keeps_bond_lengths_and_conserves_energy():

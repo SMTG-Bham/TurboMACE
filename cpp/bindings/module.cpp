@@ -10,6 +10,7 @@
 
 #include "turbomace/neighbors.hpp"
 #include "turbomace/cv_geometry.hpp"
+#include "turbomace/bonds.hpp"
 #ifdef TURBOMACE_CUDA
 #include "turbomace/cuda_engine.hpp"
 #include "turbomace/cuda_preload.hpp"
@@ -239,6 +240,23 @@ void bind_cuda_engine(nb::module_& m, const char* name) {
 #define TM_NB_MODULE(name, var) NB_MODULE(name, var)
 TM_NB_MODULE(TM_MODULE_NAME, m) {
   m.doc() = "TurboMACE engine (CPU backend)";
+  // fixed bond lengths (turbomace.constraints.bonds, TM_BONDS_FUSED); the addresses are those of float64 and int64 tensors
+  nb::class_<BondArgs>(m, "BondArgs")
+      .def(nb::init<>())
+      .def_rw("n_groups", &BondArgs::n_groups)
+      .def_rw("maxiter", &BondArgs::maxiter)
+      .def_rw("tolerance", &BondArgs::tolerance)
+      .def_rw("first", &BondArgs::first)
+      .def_rw("pair", &BondArgs::pair)
+      .def_rw("image", &BondArgs::image)
+      .def_rw("d2", &BondArgs::d2)
+      .def_rw("system", &BondArgs::system)
+      .def_rw("weight", &BondArgs::weight)
+      .def_rw("cell", &BondArgs::cell)
+      .def_rw("missed", &BondArgs::missed);
+  m.def("_bonds_host", [](const BondArgs& a, int field, uintptr_t x, uintptr_t u, double h) {
+    return bonds_host(a, BondField(field), x, u, h);
+  });
   m.def("_lower_program", [](const std::string& json, nb::dict sources, bool fuse, bool fold) {
     const auto np = nb::module_::import_("numpy");
     const auto contiguous = np.attr("ascontiguousarray");
@@ -943,6 +961,10 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
   m.def("md_pre", [](const MdPreArgs& a, uintptr_t stream) { cuda_md_pre(a, stream); });
   m.def("md_post", [](int64_t n, double half, uintptr_t vel, uintptr_t forces, uintptr_t inv_mass, uintptr_t nstep,
                       uintptr_t stream) { cuda_md_post(n, half, vel, forces, inv_mass, nstep, stream); });
+
+  m.def("_bonds_cuda", [](const BondArgs& a, int field, uintptr_t x, uintptr_t u, double h, uintptr_t stream) {
+    bonds_cuda(a, BondField(field), x, u, h, stream);
+  });
 
   // the fused L-BFGS step of fixed-cell relaxations (turbomace.relax._fused, TM_RELAX_FUSED)
   nb::class_<RelaxLbfgsArgs>(m, "RelaxLbfgsArgs")
