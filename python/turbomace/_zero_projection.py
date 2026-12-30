@@ -60,7 +60,7 @@ def rescaled(program):
     return False
 
 
-def flush_tiny_weights(program):
+def flush_tiny_weights(program, *, enabled=None):
     """Set weights that round to zero in float32 to zero, in a private lowering view for a float64 CPU engine.
 
     Weight decay leaves weights of 1e-90 to 1e-130 behind channels that training did not use. Products of three
@@ -68,7 +68,9 @@ def flush_tiny_weights(program):
     of magnitude below the rounding of a sum with weights of one (proofs/TinyWeights.lean). TM_FLUSH_SUBNORMAL=0
     keeps them, like the subnormal weights that an engine sets to zero itself.
     """
-    if env_str("TM_FLUSH_SUBNORMAL").startswith("0"):
+    if enabled is None:
+        enabled = not env_str("TM_FLUSH_SUBNORMAL").startswith("0")
+    if not enabled:
         return program
     tensors = program.tensors.copy()
     for op in program.ops:
