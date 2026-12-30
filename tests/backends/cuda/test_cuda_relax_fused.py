@@ -1,5 +1,5 @@
-"""The fused fixed-cell L-BFGS step (cpp/src/cuda/cuda_relax.cu, turbomace.relax._fused, TM_RELAX_FUSED) against the torch
-kernels it replaces, step by step and over whole relaxations."""
+"""The fused L-BFGS step (cpp/src/cuda/cuda_relax.cu, turbomace.relax._fused, TM_RELAX_FUSED) against the torch kernels
+it replaces, step by step and over whole relaxations, with a fixed and a variable cell."""
 
 from types import SimpleNamespace
 
@@ -48,7 +48,7 @@ def test_fused_step_matches_torch(memory):
     a.steps[6] = 30
     k = torch.rand(a.n_atoms, 3, generator=g, dtype=torch.float64, device="cuda") * 8 + 0.2
     ref = a.s.clone()
-    fused = fused_step(a, opt, 0.02, 45)
+    fused = fused_step(a, opt, 0.02, 45, 5.0)
     assert fused is not None
     rejected = 0
     for step in range(40):
@@ -89,6 +89,90 @@ def test_fused_step_matches_torch(memory):
     assert bool(a.failed[3]) and bool(a.failed[7]) and bool(a.done[6]) and rejected > 0
 
 
+def _cell_batch(counts, opt, cellf, g):
+    """A batch with a variable cell and the neighbour list's reference at a slightly strained geometry."""
+    from turbomace.neighbors import skin_reference
+    from turbomace.relax.driver import _geometry
+    from turbomace.relax.optimizers import Layout
+
+    b = _batch(counts, opt, g)
+    dev, S, N = b.s.device, len(counts), b.n_atoms
+    r = lambda *shape: torch.randn(shape, generator=g, dtype=torch.float64, device=dev)  # noqa: E731
+    b.cellf, b.relax_cell, b.cf = cellf, True, torch.tensor(counts, dtype=torch.float64, device=dev)
+    b.ref_cell = 6 * torch.eye(3, dtype=torch.float64, device=dev) + 0.4 * r(S, 3, 3)
+    b.x_cell = b.cf[:, None, None] * cellf.project(0.02 * r(S, 3, 3))
+    b.stress = torch.zeros((S, 3, 3), dtype=torch.float64, device=dev)
+    b.pbc = torch.ones((S, 3), dtype=torch.bool, device=dev)
+    rows = np.concatenate([np.repeat(np.arange(S), counts), np.repeat(np.arange(S), 3)])
+    row_sys = torch.from_numpy(rows).to(dev)
+    b.layout = Layout(row_sys, S, row_sys, max(counts) + 3).plan_from_host(rows)
+    b.layout.step_scale = cellf._step_scale(b.cf, N, opt.maxstep)
+    b.opt_state = opt.new_state(N + 3 * S, S, max(counts) + 3, b.s)
+    pos, cell = _geometry(b)
+    b.nl = {"version": 1, "ref": skin_reference(pos, cell, b.pbc, b.system)}
+    return b
+
+
+@pytest.mark.parametrize("cell", [{}, {"pressure": 0.02}, {"mask": [1, 1, 0, 0, 0, 1]}, {"hydrostatic_strain": True},
+                                  {"constant_volume": True}, {"cell_factor": "sqrt"}, {"max_strain": 0.01}], ids=str)
+def test_fused_cell_step_matches_torch(cell):
+    """As :func:`test_fused_step_matches_torch` with a variable cell: also the geometry of the next evaluation, the
+    stress and the strain's part of the skin bound. The volume of the one-atom system leaves its range."""
+    from turbomace.neighbors import skin_bound
+    from turbomace.relax import LBFGS, ExpCell
+    from turbomace.relax._fused import fused_step
+    from turbomace.relax.driver import _advance_once, _geometry
+
+    g = torch.Generator(device="cuda").manual_seed(5)
+    counts, fields = [40, 1, 257, 320, 7, 300, 256, 64], (*FIELDS, "x_cell", "stress")
+    opt, cellf = LBFGS(memory=5), ExpCell(**cell)
+    a = _cell_batch(counts, opt, cellf, g)
+    a.steps[6] = 30
+    S, r = len(counts), lambda *shape: torch.randn(shape, generator=g, dtype=torch.float64, device="cuda")  # noqa: E731
+    k, stiff = r(a.n_atoms, 3).abs() * 4 + 0.2, 20 * a.cf[:, None, None] * (1 + r(S, 3, 3).abs())
+    fused = fused_step(a, opt, 0.02, 45, 6.0)
+    assert fused is not None
+    for step in range(40):
+        pos, h = _geometry(a)
+        for x, y in ((fused.pos, pos), (fused.cell, h)):
+            assert torch.allclose(x, y, rtol=1e-12, atol=1e-13), step
+        strain = torch.linalg.solve(a.ref_cell, h) - torch.eye(3, dtype=torch.float64, device="cuda")
+        w = stiff * (strain + strain.transpose(-1, -2)) + (0.3 if step % 9 == 4 else 0.0) * r(S, 3, 3)
+        w[1] = -50 * torch.eye(3, dtype=torch.float64, device="cuda")
+        f = -k * pos * (1 + 0.3 * pos ** 2)
+        e = torch.zeros(S, dtype=torch.float64, device="cuda").index_add_(0, a.system, (k * pos ** 2).sum(-1))
+        if step == 12:
+            e[3] = float("nan")
+        if step == 20:
+            w[7, 0, 1] = float("inf")
+        b = SimpleNamespace(**{**vars(a), **{n: getattr(a, n).clone() for n in fields},
+                               "opt_state": {n: t.clone() for n, t in a.opt_state.items()}})
+        res = {"energy": e, "forces": f, "dE_dstrain": w}
+        _advance_once(b, res, pos, h, opt, b.layout, 0.02, 45)
+        fused.step(res)
+        for n in fields:
+            x, y = getattr(a, n), getattr(b, n)
+            if x.dtype == torch.float64:
+                assert torch.allclose(x, y, rtol=1e-9, atol=1e-10, equal_nan=True), (step, n)
+            else:
+                assert torch.equal(x, y), (step, n)
+        on = ~a.done
+        for n, tag in opt.tags.items():
+            x, y = a.opt_state[n], b.opt_state[n]
+            keep = on[a.layout.row_sys] if tag.endswith("row") else on
+            x, y = (t[:, keep] if tag.startswith("hist") else t[keep] for t in (x, y))
+            if x.dtype == torch.float64:
+                scale = float(y.abs().max()) if y.numel() else 0.0
+                assert torch.allclose(x, y, rtol=1e-7, atol=1e-9 * scale + 1e-300), (step, n)
+            else:
+                assert torch.equal(x, y), (step, n)
+        bound, atoms = fused.read()
+        want = float(skin_bound(*_geometry(b), a.nl["ref"], 6.0))
+        assert bound == pytest.approx(want, rel=1e-9) and atoms == int(on[a.system].sum())
+    assert a.failed.tolist() == [False, not cellf.constant_volume, False, True, False, False, False, True]
+    assert bool(a.done[6]) and float(a.stress.abs().max()) > 0
+
+
 @pytest.fixture(scope="module")
 def program():
     from support.helpers import make_model
@@ -109,7 +193,7 @@ def _structures():
     return out
 
 
-def _run(tm, atoms, monkeypatch, on, **kw):
+def _run(tm, atoms, monkeypatch, on, cell=None, **kw):
     from turbomace.relax import LBFGS, NoCell, Relaxation
     from turbomace.relax import _fused
 
@@ -117,7 +201,7 @@ def _run(tm, atoms, monkeypatch, on, **kw):
     real = _fused.FusedStep.__init__
     monkeypatch.setattr(_fused.FusedStep, "__init__", lambda self, *a: made.append(1) or real(self, *a))
     monkeypatch.setenv("TM_RELAX_FUSED", on)
-    out = Relaxation(tm, optimizer=LBFGS(), cell=NoCell(), **kw).run(atoms, fmax=0.05, steps=60)
+    out = Relaxation(tm, optimizer=LBFGS(), cell=cell or NoCell(), **kw).run(atoms, fmax=0.05, steps=60)
     monkeypatch.undo()
     assert bool(made) == (on == "1")
     return out
@@ -143,6 +227,33 @@ def test_fused_relaxations_match_torch(program, monkeypatch, precision):
             assert np.array_equal(y.atoms.get_forces(), z.atoms.get_forces())
 
 
+@pytest.mark.parametrize("precision", ["fp32", "fp64"])
+def test_fused_cell_relaxations_match_torch(program, monkeypatch, precision):
+    """Whole relaxations of positions and cell, under pressure, a slab with its open axis fixed among them."""
+    from turbomace import load
+    from turbomace.relax import ExpCell, FrechetCell
+
+    tm = load(program, device="cuda", precision=precision)
+    atoms = [a for a in _structures() if a.pbc.all()]
+    slab = atoms[0].copy()
+    slab.set_cell(np.diag(slab.cell.lengths() + [0, 0, 8]))
+    slab.pbc = (True, True, False)
+    tol = 1e-6 if precision == "fp64" else 2e-3
+    for cell, structures, kw in ((ExpCell(pressure=0.01), atoms, {}),
+                                 (FrechetCell(), atoms, {"max_systems": 2, "refill": "eager"}),
+                                 (ExpCell(mask=[1, 1, 0, 0, 0, 1]), [slab, *atoms], {"batching": "serial"})):
+        want, got, again = (_run(tm, structures, monkeypatch, on, cell=cell, **kw) for on in "011")
+        for a, x, y, z in zip(structures, want, got, again):
+            assert (x.converged, x.failed) == (y.converged, y.failed)
+            assert abs(x.steps - y.steps) <= (0 if precision == "fp64" else 3)
+            assert y.energy == pytest.approx(x.energy, abs=tol * len(a))
+            assert np.allclose(x.atoms.cell.array, y.atoms.cell.array, atol=1e-5 if precision == "fp64" else 2e-2)
+            assert y.steps == z.steps and y.energy == z.energy
+            assert np.array_equal(y.atoms.positions, z.atoms.positions)
+            assert np.array_equal(y.atoms.cell.array, z.atoms.cell.array)
+            assert np.array_equal(y.atoms.get_stress(), z.atoms.get_stress())
+
+
 def test_fused_relaxations_with_dispersion(program, monkeypatch):
     """The engine adds D3 to the results in the fused step's buffers."""
     from turbomace import Dispersion, load
@@ -157,11 +268,12 @@ def test_fused_relaxations_with_dispersion(program, monkeypatch):
 
 
 def test_fused_step_leaves_other_relaxations_alone(program, monkeypatch):
-    """A variable cell, constraints, another optimiser and systems over the limit keep the torch kernels."""
+    """Another cell filter, constraints, another optimiser, a replaced step and systems over the limit keep the torch
+    kernels."""
     from ase.constraints import FixAtoms
 
     from turbomace import load
-    from turbomace.relax import FIRE, LBFGS, ExpCell, NoCell, Relaxation, _fused
+    from turbomace.relax import FIRE, LBFGS, ExpCell, NoCell, Relaxation, UnitCell, _fused
 
     def fail(*a, **k):
         raise AssertionError("fused")
@@ -171,8 +283,24 @@ def test_fused_step_leaves_other_relaxations_alone(program, monkeypatch):
     a = [s for s in _structures() if s.pbc.all()][1]
     fixed = a.copy()
     fixed.set_constraint(FixAtoms([0]))
-    Relaxation(tm, optimizer=LBFGS(), cell=ExpCell()).run(a, steps=3)
+    Relaxation(tm, optimizer=LBFGS(), cell=UnitCell()).run(a, steps=3)
     Relaxation(tm, optimizer=FIRE(), cell=NoCell()).run(a, steps=3)
     Relaxation(tm, optimizer=LBFGS(), cell=NoCell()).run(fixed, steps=3)
+    hooked, real, calls = LBFGS(), LBFGS.step, []
+
+    def step(self, *args, **kw):
+        calls.append(1)
+        return real(self, *args, **kw)
+
+    hooked.step = step.__get__(hooked)
+    for cell in (NoCell(), ExpCell()):  # a step replaced on the object, then on the class
+        Relaxation(tm, optimizer=hooked, cell=cell).run(a, steps=3)
+        assert calls
+        calls.clear()
+        with monkeypatch.context() as m:
+            m.setattr(LBFGS, "step", step)
+            Relaxation(tm, optimizer=LBFGS(), cell=cell).run(a, steps=3)
+        assert calls
+        calls.clear()
     monkeypatch.setattr(_fused, "MAX_ATOMS", len(a) - 1)
     Relaxation(tm, optimizer=LBFGS(), cell=NoCell()).run(a, steps=3)

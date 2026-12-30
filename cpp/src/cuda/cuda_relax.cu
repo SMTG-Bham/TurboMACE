@@ -1,6 +1,7 @@
 // The fused L-BFGS step of a relaxation batch (see turbomace/cuda_relax.hpp).
 #include <cuda_runtime.h>
 
+#include <cfloat>
 #include <cmath>
 #include <cstdint>
 #include <stdexcept>
@@ -46,44 +47,192 @@ __device__ __forceinline__ double norm3(const double* v) { return sqrt(v[0] * v[
 // minus the force, with zero for a component that is not finite
 __device__ __forceinline__ double gradient(double f) { return isfinite(f) ? -f : 0.0; }
 
+// The 3x3 matrices of a variable cell, shared by the threads of its block
+struct Cell {
+  double f[9];            // the deformation gradient F: of this evaluation, then after the step
+  double h[9];            // the cell after the step
+  double a[18], term[2][18], out[18];  // block_expm
+  double dx[9], norm;
+  int stopped;            // the volume left its range: the system keeps its geometry
+};
+
+__device__ __forceinline__ double cofactor(const double* m, int i, int j) {
+  const int i1 = (i + 1) % 3, i2 = (i + 2) % 3, j1 = (j + 1) % 3, j2 = (j + 2) % 3;
+  return m[3 * i1 + j1] * m[3 * i2 + j2] - m[3 * i1 + j2] * m[3 * i2 + j1];
+}
+__device__ __forceinline__ double det33(const double* m) {
+  return m[0] * cofactor(m, 0, 0) + m[1] * cofactor(m, 0, 1) + m[2] * cofactor(m, 0, 2);
+}
+
+// relax/cell.py expm by fixed scaling and squaring, of [[D, U], [0, D]] with D in q.a[0..9) and U in q.a[9..18), or
+// (parts = 1) of D alone. The threads below 9 parts compute one element each. Every thread of the block calls it after a
+// barrier, and finds the result's D and U in q.out when it returns.
+__device__ void block_expm(Cell& q, int parts, int tid) {
+  constexpr int kSquarings = 8, kDegree = 12;
+  const int i = tid % 9 / 3, j = tid % 3;
+  const bool own = tid < 9 * parts, upper = tid >= 9;
+  const auto element = [&](const double* l, const double* r) {
+    double v = 0.0;
+#pragma unroll
+    for (int k = 0; k < 3; ++k) v += l[3 * i + k] * r[(upper ? 9 : 0) + 3 * k + j];
+    if (upper)
+#pragma unroll
+      for (int k = 0; k < 3; ++k) v += l[9 + 3 * i + k] * r[3 * k + j];
+    return v;
+  };
+  double r = !upper && i == j ? 1.0 : 0.0;
+  if (own) {
+    q.a[tid] /= double(1 << kSquarings);
+    q.term[0][tid] = r;
+  }
+  __syncthreads();
+  int b = 0;  // the buffer the others read. The next value goes into the other one, so one barrier a round is enough
+  for (int k = 1; k <= kDegree; ++k) {
+    if (own) {
+      const double v = element(q.term[b], q.a) / double(k);
+      q.term[b ^ 1][tid] = v;
+      r += v;
+    }
+    b ^= 1;
+    __syncthreads();
+  }
+  for (int k = 0; k < kSquarings; ++k) {
+    b ^= 1;
+    if (own) q.term[b][tid] = r;
+    __syncthreads();
+    if (own) r = element(q.term[b], q.term[b]);
+  }
+  if (own) q.out[tid] = r;
+  __syncthreads();
+}
+
+// ExpCell.project: the part of a strain gradient or step the constraints allow
+__device__ void project(const RelaxCellArgs& c, double* g) {
+  if (c.mask)
+    for (int e = 0; e < 9; ++e) g[e] *= P<const double>(c.mask)[e];
+  if (!c.hydrostatic && !c.constant_volume) return;
+  const double tr = (g[0] + g[4] + g[8]) / 3.0;
+  for (int e = 0; e < 9; ++e) {
+    const double mean = e % 4 == 0 ? tr : 0.0;
+    g[e] = c.hydrostatic ? mean : g[e] - mean;
+  }
+}
+
+// The stress of system s and the forces -dH/dL / c of its cell rows (relax/cell.py cell_gradient), with F in q.f
+__device__ void cell_forces(const RelaxCellArgs& c, int64_t s, double* rows, Cell& q, int tid) {
+  const double scale = P<const double>(c.scale)[s];
+  if (tid == 0) {
+    const double *w = P<const double>(c.virial) + 9 * s, *x = P<const double>(c.x_cell) + 9 * s;
+    const double vol = fabs(det33(P<const double>(c.cell) + 9 * s));
+    double d_f[9];  // dH/dF = (W + p V) F^-T
+    for (int e = 0; e < 9; ++e) q.f[e] = P<const double>(c.f_def)[9 * s + e];
+    const double det = det33(q.f);
+    double top = 0.0;
+    for (int i = 0; i < 3; ++i) {
+      double sum = 0.0;
+      for (int j = 0; j < 3; ++j) {
+        double v = 0.0;
+        for (int k = 0; k < 3; ++k)
+          v += (w[3 * i + k] + (i == k ? c.pressure * vol : 0.0)) * (cofactor(q.f, k, j) / det);
+        d_f[3 * i + j] = v;
+        sum += fabs(v);
+        P<double>(c.stress)[9 * s + 3 * i + j] = w[3 * i + j] / vol;
+      }
+      top = max_nan(top, sum);
+    }
+    q.norm = top < 1.0 ? 1.0 : top > DBL_MAX ? DBL_MAX : top;
+    for (int i = 0; i < 3; ++i)
+      for (int j = 0; j < 3; ++j) {
+        q.a[3 * i + j] = x[3 * j + i] / scale;
+        q.a[9 + 3 * i + j] = d_f[3 * i + j] / q.norm;
+      }
+  }
+  __syncthreads();
+  block_expm(q, 2, tid);
+  if (tid == 0) {
+    double g[9];
+    for (int e = 0; e < 9; ++e) g[e] = -(q.out[9 + e] * q.norm) / scale;
+    project(c, g);
+    for (int e = 0; e < 9; ++e) rows[e] = g[e];
+  }
+  __syncthreads();
+}
+
+// ExpCell.advance: c L plus the step q.dx, or as before with q.stopped set when the volume would leave its range
+__device__ void advance_cell(const RelaxCellArgs& c, int64_t s, Cell& q) {
+  double *x = P<double>(c.x_cell) + 9 * s, y[9];
+  const double scale = P<const double>(c.scale)[s], lim = c.max_log_strain * scale;
+  project(c, q.dx);
+  for (int e = 0; e < 9; ++e) {
+    const double v = x[e] + q.dx[e], low = v > lim ? lim : v;
+    y[e] = low < -lim ? -lim : low;
+  }
+  project(c, y);
+  const double ratio = exp(y[0] / scale + y[4] / scale + y[8] / scale);  // det exp(L) = exp(tr L)
+  q.stopped = !(ratio >= c.volume_low && ratio <= c.volume_high);
+  if (q.stopped) return;
+  for (int e = 0; e < 9; ++e) {
+    x[e] = y[e];
+    q.a[e] = y[e] / scale;
+  }
+}
+
 // One block per system. The sequence is that of relax/driver.py _advance_once with the compact L-BFGS step of
-// relax/optimizers.py _lbfgs_compact, then the skin bound and the count of live atoms the driver reads before the next
-// step. A thread owns every kBlock-th row. The threads of a warp and the warps add up in a fixed order, so a system's
-// result has the same bits in every run and in every batch.
+// relax/optimizers.py _lbfgs_compact, then the new geometry of a variable cell, the skin bound and the count of live
+// atoms the driver reads before the next step. A thread owns every kBlock-th row. The threads of a warp and the warps add
+// up in a fixed order, so a system's result has the same bits in every run and in every batch.
+template <bool kCell>
 __global__ void __launch_bounds__(kBlock) k_relax_lbfgs(RelaxLbfgsArgs a) {
   __shared__ double red[kWarps], part[4 * kG][kWarps];
   __shared__ double dot[4][kM], ri[kM * kM], ym[kM * kM];
   __shared__ double keep[kM], used[kM], sy[kM], u[kM], v[kM], ca[kM], cb[kM];
   __shared__ double d_new, y2_new, d_inv, gam;
   __shared__ int go, ok, is_last;
+  __shared__ Cell box;
   const int64_t s = blockIdx.x, S = a.n_systems;
   const int64_t r0 = P<const int64_t>(a.offsets)[s], r1 = P<const int64_t>(a.offsets)[s + 1];
   const int tid = threadIdx.x, m = int(a.pairs);
-  const size_t N3 = 3 * size_t(a.n_atoms);
+  const size_t R3 = 3 * size_t(a.n_rows);
+  // the system's rows j in [0, nr): its atoms, then the three rows of its cell
+  const int64_t n = r1 - r0, nr = n + (kCell ? 3 : 0), c0 = a.n_atoms + 3 * s;
+  const auto row = [=](int64_t j) { return kCell && j >= n ? c0 + (j - n) : r0 + j; };
   double *x = P<double>(a.x), *px = P<double>(a.prev_x), *pg = P<double>(a.prev_g);
   double *hs = P<double>(a.s), *hy = P<double>(a.y);
-  const double* F = P<const double>(a.forces);
+  const double* F = P<const double>(kCell ? a.cell.rows : a.forces);
   const int h = int(P<const int64_t>(a.head)[s]);  // the oldest pair, replaced by this step's
   const bool was_live = !P<const bool>(a.done)[s];
 
   // the largest force and this step's pair
   double mx = 0.0;
+  if (kCell && was_live) cell_forces(a.cell, s, P<double>(a.cell.rows) + 3 * c0, box, tid);
   if (was_live)
-    for (int64_t i = r0 + tid; i < r1; i += kBlock) {
+    for (int64_t j = tid; j < nr; j += kBlock) {
+      const int64_t i = row(j);
+      const bool strain = kCell && j >= n;
       double f[3], x0[3], x1[3], g1[3];
 #pragma unroll
       for (int k = 0; k < 3; ++k) {
-        f[k] = F[3 * i + k];
-        x0[k] = x[3 * i + k];
+        f[k] = strain ? F[3 * i + k] : P<const double>(a.forces)[3 * i + k];
+        x0[k] = strain ? P<const double>(a.cell.x_cell)[9 * s + 3 * (j - n) + k] : x[3 * i + k];
         x1[k] = px[3 * i + k];
         g1[k] = pg[3 * i + k];
       }
-      mx = max_nan(mx, norm3(f));
+      mx = max_nan(mx, strain ? norm3(f) * P<const double>(a.cell.conv_scale)[s] : norm3(f));
+      if (!strain)
+#pragma unroll
+        for (int k = 0; k < 3; ++k) P<double>(a.last_forces)[3 * i + k] = f[k];
+      if (kCell && !strain) {  // to the frame of the starting cell: F^T f
+        const double u[3] = {f[0], f[1], f[2]};
+#pragma unroll
+        for (int k = 0; k < 3; ++k) {
+          f[k] = u[0] * box.f[k] + u[1] * box.f[3 + k] + u[2] * box.f[6 + k];
+          P<double>(a.cell.rows)[3 * i + k] = f[k];
+        }
+      }
 #pragma unroll
       for (int k = 0; k < 3; ++k) {
-        P<double>(a.last_forces)[3 * i + k] = f[k];
-        hs[h * N3 + 3 * i + k] = x0[k] - x1[k];
-        hy[h * N3 + 3 * i + k] = gradient(f[k]) - g1[k];
+        hs[h * R3 + 3 * i + k] = x0[k] - x1[k];
+        hy[h * R3 + 3 * i + k] = gradient(f[k]) - g1[k];
       }
     }
   const double fa = block_max(mx, red);
@@ -112,17 +261,18 @@ __global__ void __launch_bounds__(kBlock) k_relax_lbfgs(RelaxLbfgsArgs a) {
     for (int j0 = 0; j0 < m; j0 += kG) {
       const int nj = m - j0 < kG ? m - j0 : kG;
       double t[4 * kG] = {};
-      for (int64_t i = r0 + tid; i < r1; i += kBlock) {
+      for (int64_t j = tid; j < nr; j += kBlock) {
+        const int64_t i = row(j);
         double yn[3], g[3], si[kG][3], yi[kG][3];
 #pragma unroll
         for (int k = 0; k < 3; ++k) {
-          yn[k] = hy[h * N3 + 3 * i + k];
+          yn[k] = hy[h * R3 + 3 * i + k];
           g[k] = F[3 * i + k];
 #pragma unroll
           for (int q = 0; q < kG; ++q)
             if (q < nj) {
-              si[q][k] = hs[(j0 + q) * N3 + 3 * i + k];
-              yi[q][k] = hy[(j0 + q) * N3 + 3 * i + k];
+              si[q][k] = hs[(j0 + q) * R3 + 3 * i + k];
+              yi[q][k] = hy[(j0 + q) * R3 + 3 * i + k];
             }
         }
 #pragma unroll
@@ -224,7 +374,8 @@ __global__ void __launch_bounds__(kBlock) k_relax_lbfgs(RelaxLbfgsArgs a) {
     __syncthreads();
 
     double* work = P<double>(a.work);
-    for (int64_t i = r0 + tid; i < r1; i += kBlock) {
+    for (int64_t j = tid; j < nr; j += kBlock) {
+      const int64_t i = row(j);
       double r[3];
 #pragma unroll
       for (int k = 0; k < 3; ++k) r[k] = gam * gradient(F[3 * i + k]);
@@ -236,8 +387,8 @@ __global__ void __launch_bounds__(kBlock) k_relax_lbfgs(RelaxLbfgsArgs a) {
           if (q < nj)
 #pragma unroll
             for (int k = 0; k < 3; ++k) {
-              si[q][k] = hs[(j0 + q) * N3 + 3 * i + k];
-              yi[q][k] = hy[(j0 + q) * N3 + 3 * i + k];
+              si[q][k] = hs[(j0 + q) * R3 + 3 * i + k];
+              yi[q][k] = hy[(j0 + q) * R3 + 3 * i + k];
             }
 #pragma unroll
         for (int q = 0; q < kG; ++q)
@@ -245,32 +396,91 @@ __global__ void __launch_bounds__(kBlock) k_relax_lbfgs(RelaxLbfgsArgs a) {
 #pragma unroll
             for (int k = 0; k < 3; ++k) r[k] += yi[q][k] * ca[j0 + q] + si[q][k] * cb[j0 + q];
       }
-      mx = max_nan(mx, norm3(r));
+      mx = max_nan(mx, kCell && j >= n ? norm3(r) * P<const double>(a.cell.step_scale)[s] : norm3(r));
 #pragma unroll
       for (int k = 0; k < 3; ++k) work[3 * i + k] = -r[k];
     }
     const double scale = fmin(a.maxstep / fmax(block_max(mx, red), 1e-300), 1.0);
+    if (kCell) {
+      if (tid < 9) {
+        px[3 * c0 + tid] = P<const double>(a.cell.x_cell)[9 * s + tid];
+        pg[3 * c0 + tid] = gradient(F[3 * c0 + tid]);
+        box.dx[tid] = work[3 * c0 + tid] * scale;
+      }
+      __syncthreads();
+      if (tid == 0) {
+        advance_cell(a.cell, s, box);
+        if (box.stopped) P<bool>(a.failed)[s] = P<bool>(a.done)[s] = true;
+      }
+      __syncthreads();
+    }
+    const bool moves = !kCell || !box.stopped;
     for (int64_t i = r0 + tid; i < r1; i += kBlock)
 #pragma unroll
       for (int k = 0; k < 3; ++k) {
         const double x0 = x[3 * i + k];
         px[3 * i + k] = x0;
         pg[3 * i + k] = gradient(F[3 * i + k]);
-        x[3 * i + k] = x0 + work[3 * i + k] * scale;
+        if (moves) x[3 * i + k] = x0 + work[3 * i + k] * scale;
       }
+    if (kCell && moves) {  // ExpCell.geometry: F = exp(L), the cell C0 F^T and the positions F x
+      block_expm(box, 1, tid);
+      if (tid < 9) {
+        const double* h0 = P<const double>(a.cell.ref_cell) + 9 * s + 3 * (tid / 3);
+        const double* f = box.out + 3 * (tid % 3);
+        P<double>(a.cell.f_def)[9 * s + tid] = box.out[tid];
+        P<double>(a.cell.cell)[9 * s + tid] = h0[0] * f[0] + h0[1] * f[1] + h0[2] * f[2];
+      }
+      for (int64_t i = r0 + tid; i < r1; i += kBlock)
+#pragma unroll
+        for (int k = 0; k < 3; ++k)
+          P<double>(a.cell.pos)[3 * i + k] =
+              box.out[3 * k] * x[3 * i] + box.out[3 * k + 1] * x[3 * i + 1] + box.out[3 * k + 2] * x[3 * i + 2];
+    }
+    __syncthreads();
   }
 
+  // neighbors.skin_bound: the largest displacement from the list's positions, moved along with a variable cell
+  double strain = 0.0;
   mx = 0.0;
-  for (int64_t i = r0 + tid; i < r1; i += kBlock) {
-    double d[3];
+  if (kCell && !a.cell.frac) {
+    mx = INFINITY;
+  } else if (kCell) {
+    if (tid < 9) box.h[tid] = P<const double>(a.cell.cell)[9 * s + tid];
+    __syncthreads();
+    if (tid < 9) {
+      const double* inv = P<const double>(a.cell.list_cinv) + 9 * s + 3 * (tid / 3);
+      const double* old = P<const double>(a.cell.list_cell) + 9 * s + tid % 3;
 #pragma unroll
-    for (int k = 0; k < 3; ++k) d[k] = x[3 * i + k] - P<const double>(a.anchor)[3 * i + k];
-    mx = max_nan(mx, norm3(d));
+      for (int k = 0; k < 3; ++k) strain += inv[k] * (box.h[3 * k + tid % 3] - old[3 * k]);
+      box.dx[tid] = strain * strain;
+    }
+    __syncthreads();
+    strain = 0.0;
+    if (tid == 0) {
+      for (int e = 0; e < 9; ++e) strain += box.dx[e];
+      strain = sqrt(strain);
+    }
   }
+  if (!kCell || a.cell.frac)
+    for (int64_t i = r0 + tid; i < r1; i += kBlock) {
+      double d[3];
+#pragma unroll
+      for (int k = 0; k < 3; ++k) {
+        if (kCell) {
+          const double* f = P<const double>(a.cell.frac) + 3 * i;
+          d[k] = P<const double>(a.cell.pos)[3 * i + k] - (f[0] * box.h[k] + f[1] * box.h[3 + k] + f[2] * box.h[6 + k]);
+        } else {
+          d[k] = x[3 * i + k] - P<const double>(a.anchor)[3 * i + k];
+        }
+      }
+      mx = max_nan(mx, norm3(d));
+    }
   mx = block_max(mx, red);
   if (tid == 0) {
-    P<double>(a.scratch)[2 * s] = mx;
-    P<double>(a.scratch)[2 * s + 1] = live ? double(r1 - r0) : 0.0;
+    P<double>(a.scratch)[3 * s] = mx;
+    P<double>(a.scratch)[3 * s + 1] = live && !(kCell && box.stopped) ? double(n) : 0.0;
+    P<double>(a.scratch)[3 * s + 2] = strain;
     __threadfence();
     is_last = atomicAdd(P<unsigned>(a.ticket), 1u) == gridDim.x - 1;
   }
@@ -279,19 +489,22 @@ __global__ void __launch_bounds__(kBlock) k_relax_lbfgs(RelaxLbfgsArgs a) {
   // the last block to finish reduces the systems' values
   __threadfence();
   const volatile double* all = P<const volatile double>(a.scratch);
-  double b = 0.0, n = 0.0;
+  double b = 0.0, atoms = 0.0;
+  strain = 0.0;
   for (int64_t j = tid; j < S; j += kBlock) {
-    b = max_nan(b, all[2 * j]);
-    n += all[2 * j + 1];
+    b = max_nan(b, all[3 * j]);
+    atoms += all[3 * j + 1];
+    strain = max_nan(strain, all[3 * j + 2]);
   }
   b = block_max(b, red);
-  for (int o = 16; o > 0; o >>= 1) n += __shfl_xor_sync(0xffffffffu, n, o);  // (whole numbers: exact)
-  if ((tid & 31) == 0) red[tid >> 5] = n;
+  if (kCell) strain = block_max(strain, red);
+  for (int o = 16; o > 0; o >>= 1) atoms += __shfl_xor_sync(0xffffffffu, atoms, o);  // (whole numbers: exact)
+  if ((tid & 31) == 0) red[tid >> 5] = atoms;
   __syncthreads();
   if (tid == 0) {
-    for (int w = 1; w < kWarps; ++w) n += red[w];
-    P<double>(a.status)[0] = 2.0 * b;
-    P<double>(a.status)[1] = n;
+    for (int w = 1; w < kWarps; ++w) atoms += red[w];
+    P<double>(a.status)[0] = kCell ? 2.0 * b + strain * a.cell.list_cutoff : 2.0 * b;
+    P<double>(a.status)[1] = atoms;
     *P<unsigned>(a.ticket) = 0u;
   }
 }
@@ -301,7 +514,11 @@ __global__ void __launch_bounds__(kBlock) k_relax_lbfgs(RelaxLbfgsArgs a) {
 void cuda_relax_lbfgs(const RelaxLbfgsArgs& a, uintptr_t stream) {
   if (a.n_systems <= 0) return;
   if (a.pairs < 1 || a.pairs > kRelaxMaxPairs) throw std::invalid_argument("relax_lbfgs: 1 to 32 stored pairs");
-  k_relax_lbfgs<<<unsigned(a.n_systems), kBlock, 0, reinterpret_cast<cudaStream_t>(stream)>>>(a);
+  const auto st = reinterpret_cast<cudaStream_t>(stream);
+  if (a.cell.on)
+    k_relax_lbfgs<true><<<unsigned(a.n_systems), kBlock, 0, st>>>(a);
+  else
+    k_relax_lbfgs<false><<<unsigned(a.n_systems), kBlock, 0, st>>>(a);
   const cudaError_t e = cudaGetLastError();
   if (e != cudaSuccess)
     cuda_detail::throw_cuda_error(e, std::string("relaxation step kernel: ") + cudaGetErrorString(e));
