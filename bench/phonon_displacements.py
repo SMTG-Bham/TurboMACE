@@ -12,7 +12,8 @@ For each molecule or crystal supercell, the strategies run in turn ``--repeats``
 that reverses every round. Reports the median and shortest wall time of the call (planning, forces and ASE's
 analysis), the structures evaluated and, against the first strategy, the largest differences in force constants and in
 phonon energies (at random wave vectors away from Gamma) and the change in the harmonic heat capacity.
-The signed squared energy bound uses all corrected force constants. The sign counts refer to the sampled spectrum.
+Gamma is recorded separately so it does not change the sampled heat capacities. The signed squared
+energy bound uses all assembled force constants. Mode and wave-vector indices are zero-based.
 ``coloring``
 and ``hops`` group only the atoms of one large input cell. The peak memory of the process (``peak_rss_mib``) belongs to
 a strategy when it runs alone. Use --raw for the acoustic sum rule before any corrections and --rattle to check
@@ -78,9 +79,23 @@ def mode_errors(energies, exact):
         cv[str(temperature)] = value / reference - 1 if reference else None
     return dict(lowest_mev=float(1e3 * energies.min()), unstable_modes=int((energies < -threshold).sum()),
                 stabilized=int(lost.sum()), destabilized=int(gained.sum()),
+                lost_instabilities=np.argwhere((exact < -threshold) & (energies >= -threshold)).tolist(),
+                gained_instabilities=np.argwhere((exact >= -threshold) & (energies < -threshold)).tolist(),
                 energy_error_mev=float(1e3 * np.abs(energies - exact).max()),
                 mean_energy_error_mev=float(1e3 * np.abs(energies - exact).mean()),
                 heat_capacity_error=cv["300"], heat_capacity_errors=cv)
+
+
+def _spectrum(energies, exact, bound, plain):
+    """Compare ordered signed modes. Keep any excess over the exact-arithmetic bound visible."""
+    square = energies * np.abs(energies)
+    error = float(np.abs(square - exact * np.abs(exact)).max())
+    uncertain = bound.uncertain(energies)
+    return dict(squared_energy_error_mev2=1.e6 * error,
+                bound_excess_mev2=1.e6 * max(0., error - bound.squared_energy),
+                row_sum_uncertain_signs=int(plain.uncertain(energies).sum()),
+                uncertain_signs=int(uncertain.sum()), uncertain_indices=np.argwhere(uncertain).tolist(),
+                sampled_modes=int(energies.size), **mode_errors(energies, exact))
 
 
 def _internal_basis(atoms):
@@ -148,11 +163,14 @@ def compare(model, name, atoms, supercell, strategies, args):
         return elapsed, result, stats
 
     sample("symmetry" if "symmetry" in strategies else strategies[0], "warm-up")
-    seconds, last = {s: [] for s in strategies}, {}
+    seconds, submissions, last = {s: [] for s in strategies}, {s: [] for s in strategies}, {}
     for r in range(args.repeats):
         for s in strategies if r % 2 == 0 else strategies[::-1]:
             elapsed, result, stats = sample(s, f"repeat {r + 1}")
             seconds[s].append(elapsed)
+            submissions[s].append(dict(batches=stats.batches, evaluations=stats.evaluations,
+                                       batch_sizes=stats.batch_sizes, batch_atoms=stats.batch_atoms,
+                                       force_seconds=stats.wall))
             if r == args.repeats - 1:
                 last[s] = result, stats
             del result
@@ -163,28 +181,34 @@ def compare(model, name, atoms, supercell, strategies, args):
     for s in strategies:
         result, stats = last.pop(s)
         blocks = constants(result)
-        energies = _internal_energies(blocks, basis) if molecular else result.band_structure(q)
-        if not np.isfinite(energies).all():
+        if molecular:
+            energies = _internal_energies(blocks, basis)
+        else:
+            bands = result.band_structure(np.vstack((np.zeros((1, 3)), q)))
+            gamma, energies = bands[0], bands[1:]
+        if not np.isfinite(energies).all() or (not molecular and not np.isfinite(gamma).all()):
             raise RuntimeError(f"{name}, {s}: nonfinite mode energies")
         if s == strategies[0]:
             reference, exact, reference_result = blocks, energies, result
+            if not molecular:
+                gamma_ref = gamma
         bound = result.mode_error_bound(reference_result)
         plain = result.mode_error_bound(reference_result, iterations=0)
-        squared_error = np.max(np.abs(energies * np.abs(energies) - exact * np.abs(exact)))
         rows.append(dict(
             structure=name, atoms=len(atoms), supercell=supercell, strategy=s,
             seconds=statistics.median(seconds[s]), seconds_min=min(seconds[s]), evaluations=stats.evaluations,
             colored_columns=stats.colored_columns, color_groups=stats.color_groups, rebuilt=stats.rebuilt,
-            samples_s=seconds[s], force_constant_error=float(np.abs(blocks - reference).max()),
+            samples_s=seconds[s], submissions=submissions[s], force_constant_error=float(np.abs(blocks - reference).max()),
             acoustic_error=acoustic_error(blocks), estimated_error=result.coloring_error,
-            squared_energy_error_mev2=float(1.e6 * squared_error),
             squared_energy_bound_mev2=1.e6 * bound.squared_energy,
             row_sum_bound_mev2=1.e6 * plain.squared_energy,
-            row_sum_uncertain_signs=int(plain.uncertain(energies).sum()),
-            uncertain_signs=int(bound.uncertain(energies).sum()), sampled_modes=int(energies.size),
-            **mode_errors(energies, exact)))
+            **_spectrum(energies, exact, bound, plain)))
         if molecular:
             rows[-1]["internal_energies_mev"] = (1.e3 * energies).tolist()
+        else:
+            rows[-1].update(scaled_qpoints=q.tolist(), energies_mev=(1.e3 * energies).tolist(),
+                            gamma=dict(energies_mev=(1.e3 * gamma).tolist(),
+                                       **_spectrum(gamma, gamma_ref, bound, plain)))
     return rows
 
 

@@ -377,6 +377,18 @@ def test_phonon_displacements_reports_every_strategy_against_the_first(tmp_path,
     # one undisplaced cell: the supercell is the input cell
     assert (every["strategy"], every["evaluations"], every["rebuilt"]) == ("all", 13, 0)
     assert (distinct["strategy"], distinct["evaluations"], distinct["rebuilt"]) == ("symmetry", 2, 11)
+    assert every["scaled_qpoints"] == distinct["scaled_qpoints"]
+    assert len(every["scaled_qpoints"]) == 20 and [0., 0., 0.] not in every["scaled_qpoints"]
+    for row in (every, distinct):
+        assert len(row["energies_mev"]) == 20 and all(len(bands) == 6 for bands in row["energies_mev"])
+        gamma = row["gamma"]
+        assert len(gamma["energies_mev"]) == gamma["sampled_modes"] == 6
+        assert gamma["bound_excess_mev2"] < 1.e-9 and row["bound_excess_mev2"] < 1.e-9
+        assert len(gamma["uncertain_indices"]) == gamma["uncertain_signs"]
+        [sample] = row["submissions"]
+        assert sample["batches"] == len(sample["batch_sizes"]) == len(sample["batch_atoms"])
+        assert sample["evaluations"] == sum(sample["batch_sizes"]) == row["evaluations"]
+        assert sum(sample["batch_atoms"]) == 2 * row["evaluations"] and sample["force_seconds"] > 0
     assert every["force_constant_error"] == 0 and distinct["force_constant_error"] < 1e-9
     assert distinct["energy_error_mev"] < 1e-3 and distinct["seconds"] > 0
     assert abs(distinct["heat_capacity_error"]) < 1e-6 and distinct["estimated_error"] is None
@@ -521,6 +533,9 @@ def test_displacement_molecular_timing_with_both_stencils(tmp_path, variant_case
         full, reduced = data["rows"]
         for row in (full, reduced):
             assert row["supercell"] is None and len(row["internal_energies_mev"]) == 9
+            assert "gamma" not in row and "scaled_qpoints" not in row
+            assert len(row["submissions"]) == 2
+            assert all(sum(s["batch_sizes"]) == row["evaluations"] for s in row["submissions"])
             assert row["squared_energy_error_mev2"] <= row["squared_energy_bound_mev2"] + 1.e-9
             assert row["squared_energy_bound_mev2"] <= row["row_sum_bound_mev2"]
             assert 0 <= row["uncertain_signs"] <= row["row_sum_uncertain_signs"] <= row["sampled_modes"] == 9
@@ -541,6 +556,7 @@ def test_phonon_displacements_flag_missing_soft_modes_and_net_force():
     shifted = np.array([[.004, .00002, -.002, .05]])
     row = mode_errors(shifted, exact)
     assert row["unstable_modes"] == row["stabilized"] == row["destabilized"] == 1
+    assert row["lost_instabilities"] == [[0, 0]] and row["gained_instabilities"] == [[0, 2]]
     assert row["lowest_mev"] == -2 and row["energy_error_mev"] == pytest.approx(9)
     assert mode_errors(shifted, -np.abs(exact))["heat_capacity_error"] is None
     with np.errstate(over="raise"):
