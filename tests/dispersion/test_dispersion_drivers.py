@@ -85,13 +85,36 @@ def test_relax_uses_dispersion(program, kind, relax_cell):
         assert abs(r.energy - base.compute(r.atoms)["energy"]) > 1e-3
 
 
+def count_device_copies(monkeypatch, counting=lambda: True):
+    """Two lists that collect the shapes of the tensors the dispersion copies from the device: those the host waits
+    for at once, and the cells it waits for after the engine's kernels are queued."""
+    import torch
+    import turbomace.dispersion as dispersion
+
+    at_once, ahead = [], []
+    host, read_ahead = dispersion._host, dispersion._DispersionState.read_ahead
+
+    def counted_host(value):
+        if counting() and isinstance(value, torch.Tensor) and value.is_cuda:
+            at_once.append(tuple(value.shape))
+        return host(value)
+
+    def counted_ahead(self, version, n_atoms, n_systems, cells, pbc):
+        wait = read_ahead(self, version, n_atoms, n_systems, cells, pbc)
+        if counting() and wait is not None:
+            ahead.append(tuple(cells.shape))
+        return wait
+
+    monkeypatch.setattr(dispersion, "_host", counted_host)
+    monkeypatch.setattr(dispersion._DispersionState, "read_ahead", counted_ahead)
+    return at_once, ahead
+
+
 @pytest.mark.parametrize("relax_cell", [False, True])
 def test_relax_hands_dispersion_a_fixed_cell_once_per_list(program, relax_cell, monkeypatch):
     """A fixed-cell relaxation hands the dispersion host copies of the cells taken once per neighbour list (a
     refill starts a new list) instead of copying them from the device at every force call; a cell filter still copies
     them per call. The relaxation is the one with the per-call copies, bit for bit (D3 without ATM)."""
-    import torch
-    import turbomace.dispersion as dispersion
     from turbomace import _evaluation
     from turbomace.relax import ExpCell, NoCell, Relaxation, driver
 
@@ -102,8 +125,8 @@ def test_relax_hands_dispersion_a_fixed_cell_once_per_list(program, relax_cell, 
     batch = [perfect] + (structures("d3")[:3] if relax_cell else structures("d3"))  # ExpCell refuses the molecule
     run = lambda: Relaxation(tm, cell=ExpCell() if relax_cell else NoCell(), max_atoms=140).run(  # noqa: E731
         batch, fmax=1e-3, steps=25)
-    device_copies, partial_refills, evaluating = [], [], []
-    host, merge, evaluate = dispersion._host, driver._merge, _evaluation.BatchedEvaluator.evaluate
+    partial_refills, evaluating = [], []
+    merge, evaluate = driver._merge, _evaluation.BatchedEvaluator.evaluate
 
     def counted(self, *args, **kwargs):  # the relaxation's force calls (not the one-atom probe of a new element group)
         evaluating.append(1)
@@ -113,9 +136,7 @@ def test_relax_hands_dispersion_a_fixed_cell_once_per_list(program, relax_cell, 
             evaluating.pop()
 
     monkeypatch.setattr(_evaluation.BatchedEvaluator, "evaluate", counted)
-    monkeypatch.setattr(dispersion, "_host", lambda v: (
-        device_copies.append(tuple(v.shape)) if evaluating and isinstance(v, torch.Tensor) and v.is_cuda else None,
-        host(v))[1])
+    device_copies, ahead = count_device_copies(monkeypatch, lambda: evaluating)
     monkeypatch.setattr(driver, "_merge", lambda old, keep, new, *a, **k: (
         partial_refills.append(1) if old is not None and keep and new is not None else None,
         merge(old, keep, new, *a, **k))[1])
@@ -123,7 +144,10 @@ def test_relax_hands_dispersion_a_fixed_cell_once_per_list(program, relax_cell, 
     assert all(not r.failed for r in results)
     assert relax_cell or (results[0].converged and results[0].steps == 0 and partial_refills)
     cells = sum(1 for shape in device_copies if len(shape) == 3 and shape[1:] == (3, 3))
-    assert cells == 0 if not relax_cell else cells >= 25
+    if relax_cell:
+        assert cells + len(ahead) >= 25 and ahead
+    else:
+        assert cells == len(ahead) == 0
     monkeypatch.setattr(_evaluation.BatchedEvaluator, "host_geometry",
                         lambda self, batch, cell, graph: (batch.pbc, None))  # the per-call copies of before
     before = run()
@@ -181,29 +205,24 @@ def test_md_with_one_evaluator_matches_a_context_per_structure(program, ensemble
 @pytest.mark.parametrize("ensemble", ["nvt", "npt"])
 def test_md_hands_dispersion_host_cells_and_pbc(program, ensemble, monkeypatch):
     """MD reads the periodic flags, and a fixed cell, from host copies taken once per neighbour list instead
-    of copying them from the device at every step (one host sync each); a moving cell is still copied per call.
+    of copying them from the device at every step (one host sync each); a moving cell is still copied per call, and
+    the engine's kernels are queued before the host waits for it.
     The trajectory is the one with the per-call copies, bit for bit (D3 without ATM is reproducible on CUDA)."""
-    import torch
-    import turbomace.dispersion as dispersion
     from turbomace.md import MD, NPT, NVT, Bussi, CRescale, Langevin
 
     tm, _ = models(program, "d3")
     ens = NVT(Langevin(friction=0.01)) if ensemble == "nvt" else NPT(Bussi(), CRescale(pressure=0.0))
     batch = structures("d3")[:2]
     run = lambda: MD(tm, ensemble=ens, timestep=0.5, seed=3).run(batch, temperature=300, steps=40)  # noqa: E731
-    device_copies = []
-    host = dispersion._host
-    monkeypatch.setattr(dispersion, "_host",
-                        lambda v: (device_copies.append(tuple(v.shape)) if isinstance(v, torch.Tensor) and v.is_cuda
-                                   else None, host(v))[1])
+    device_copies, ahead = count_device_copies(monkeypatch)
     results = run()
     assert all(not r.failed and r.steps == 40 for r in results)
     cells = device_copies.count((2, 3, 3))
     assert device_copies.count((2, 3)) == 0  # the flags (species and system indices are copied at rebuilds)
     if ensemble == "nvt":
-        assert cells == 0
+        assert cells == len(ahead) == 0
     else:  # the cell moves: one copy of the cells per call
-        assert cells >= 40
+        assert cells + len(ahead) >= 40 and ahead
 
     from turbomace import _evaluation
 

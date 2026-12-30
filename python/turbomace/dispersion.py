@@ -360,6 +360,28 @@ class _DispersionState:
         self._matched = False  # the contexts belong to the current systems
         self.batch = None  # the batch evaluator of the last prepare, or None
         self._batch = None  # (evaluator, atomic numbers, systems, number of systems)
+        self._cells = None  # pinned host memory for the cells of read_ahead
+
+    def read_ahead(self, version, n_atoms, n_systems, cells, pbc):
+        """Start copying the ``cells`` of a CUDA call to the host if the batch evaluator of the last call has this
+        call's atoms, as in MD or a relaxation with a variable cell. Returns a function that waits for the copy and
+        gives the host cells for :meth:`prepare`, else ``None``. The work the caller queues before it waits keeps the
+        device busy."""
+        if (self.batch is None or version < 0 or (version, n_atoms, n_systems) != self._graph_key
+                or not getattr(cells, "is_cuda", False) or getattr(pbc, "is_cuda", False)):
+            return None
+        import torch
+
+        if self._cells is None or self._cells.shape != cells.shape:
+            self._cells = torch.empty(cells.shape, dtype=torch.float64, pin_memory=True)
+        host = self._cells.copy_(cells.detach(), non_blocking=True)
+        copied = torch.cuda.current_stream(cells.device).record_event()
+
+        def wait():
+            copied.synchronize()
+            return host.numpy()
+
+        return wait
 
     def _make_batch(self, numbers, system, n_systems):
         """The native evaluator of a whole CUDA batch (kept while its atoms are the same), or None where the systems
@@ -419,6 +441,9 @@ class _DispersionState:
             supplied = _host(atomic_numbers)
             if supplied.dtype.kind not in "iu" or not np.array_equal(supplied, numbers):
                 raise ValueError("atomic_numbers disagree with the model species indices")
+        # _make_batch can release the cached evaluator before allocating its
+        # replacement only if the previous call no longer holds it here too.
+        self.batch = None
         if rebuild:
             self._graph_key = None
             self._input_numbers = np.ascontiguousarray(numbers, dtype=np.int32).copy()
@@ -427,8 +452,8 @@ class _DispersionState:
             self._batch = self._make_batch(self._input_numbers, self._input_systems, n_systems)
             self._graph_key = key
         cell, periodic = np.ascontiguousarray(cell), np.ascontiguousarray(periodic)
-        self.batch = self._batch[0] if self._batch is not None and self._batch[0].set_cells(cell, periodic) else None
-        if self.batch is not None:
+        if self._batch is not None and self._batch[0].set_cells(cell, periodic):
+            self.batch = self._batch[0]
             self.contexts, self._system_indices, self._system_numbers, self._matched = [], [], [], False
             self._charges = charges.copy()
             return self.contexts, cell, periodic
