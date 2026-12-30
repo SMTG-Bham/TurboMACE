@@ -39,8 +39,10 @@ for i, (repeat, scale) in enumerate([(7, 1.), (5, .88), (7, 1.)]):
             assert np.isfinite(value).all()
             size = a.get_volume() if key == "dE_dstrain" else len(a) if key == "energy" else 1
             out[f"{i}/{step}/{key}"] = np.array(value) / size
-    harmonics = [v for k, v in model.engine.memory_report().items() if k.startswith("value 0 ")]
-    print("ROOM", json.dumps([len(graph.sender), *harmonics]), file=sys.stderr, flush=True)
+    report = model.engine.memory_report()
+    held, = [v for k, v in report.items() if k.startswith("value 0 ")]
+    row = [len(graph.sender), held, report["cuda_graph_captures"], report["cuda_graph_replays"]]
+    print("ROOM", json.dumps(row), file=sys.stderr, flush=True)
 np.savez(sys.argv[1], **out)
 """
 
@@ -59,19 +61,32 @@ def test_gradient_room(tmp_path, precision):
     room = {}
     for name, value in (("short", "1"), ("whole", "0")):
         # (identical-run mode, which the suite sets, never uses the compact receiver)
-        env = python_env({"TM_DEBUG": "1", "TM_GRAPH": "1", "TM_DETERMINISTIC": "0", "TM_GY_ROOM": value,
+        env = python_env({"TM_DEBUG": "1", "TM_GRAPH": "1", "TM_PROFILE": "0",
+                          "TM_DETERMINISTIC": "0", "TM_GY_ROOM": value,
                           **({"TM_RECV_COMPACT_GY": "1"} if sm80 else {})}, remove=controls)
         child = run_python(_RUN, tmp_path / f"{name}.npz", os.environ["TM_REPEATED_MPA0"], precision, cwd=ROOT, env=env)
         cases = child.stderr.split("ROOM CASE ")[1:]
         assert ["compact joint gradient" in case for case in cases] == [True, False, True], child.stderr
-        room[name] = [json.loads(line[5:]) for line in child.stderr.splitlines() if line.startswith("ROOM [")]
+        rows = [json.loads(line[5:]) for line in child.stderr.splitlines() if line.startswith("ROOM [")]
+        assert len(rows) == 3, child.stderr
+        # A different graph size must actually capture and replay after each transition.
+        captures = replays = 0
+        for _, _, c, r in rows:
+            assert c > captures and r > replays, rows
+            captures, replays = c, r
+        room[name] = [(n, held) for n, held, _, _ in rows]
     # 64 bytes an edge for the harmonics and 16 or 64 for their gradient, with up to a quarter more for growth
-    edges, held = room["short"][0]
-    assert 80 * edges <= held <= 105 * edges
-    edges, held = room["whole"][0]
-    assert 128 * edges <= held
-    edges, held = room["short"][1]
-    assert 128 * edges <= held
+    (first, compact), (second, grown), (third, retained) = room["short"]
+    assert first == third > second
+    assert [n for n, _ in room["whole"]] == [first, second, third]
+    assert 80 * first <= compact <= 105 * first
+    # With fewer edges, 128 * second can be below even the compact allocation.
+    # The forward rows stay allocated for the larger graph. The gradient must
+    # grow for the second call and keep that space when compact rows return.
+    assert grown > compact and grown >= 64 * (first + second)
+    assert retained == grown
+    for edges, held in room["whole"]:
+        assert 128 * edges <= held
     with np.load(tmp_path / "short.npz") as got, np.load(tmp_path / "whole.npz") as ref:
         assert got.files == ref.files and got.files
         for key in got.files:
