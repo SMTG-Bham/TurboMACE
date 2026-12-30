@@ -344,6 +344,8 @@ def test_cpu_control_is_separate_and_keeps_default_cases(tmp_path, monkeypatch, 
     report = json.loads((output / "cpu-control.json").read_text())
     assert not (output / "qualification.json").exists()
     assert report["purpose"] == "cpu_control" and report["device"] == "cpu"
+    assert report["oracle_runtime"]["torch"] == str(torch.__version__)
+    assert set(report["oracle_runtime"]) == {"mace", "torch", "ase"}
     assert report["environment"]["device"] == "cpu" and "hip_build" not in report["environment"]
     assert [(m["precision"], m["radial"], m["spline_tol"]) for m in report["modes"]] == [
         ("fp64", "exact", 1e-7), ("fp64", "spline", 1e-7),
@@ -426,6 +428,7 @@ def _check_transfer(checkpoint, output, report, status, include_isolated, monkey
     result = tmp_path / "from-control"
     assert runner.main([*same, "--output", str(result)]) == status
     replayed = json.loads((result / "cpu-control.json").read_text())
+    assert replayed["oracle_runtime"] == report["oracle_runtime"]
     assert replayed.get("error") is None
     assert replayed["cpu_reference"]["sha256"] == runner.sha256(source) == original
     for key in ("coverage", "checkpoint", "status", "failures"):

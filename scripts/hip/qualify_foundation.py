@@ -653,9 +653,15 @@ def run(args, report, report_path):
     from turbomace import load
 
     if source is None:
+        import ase
+        import mace
         import torch
         from turbomace.export import export_model
 
+        # A host may have more than one distribution of a package on its
+        # search path. Record which versions actually supplied the oracle.
+        report["oracle_runtime"] = dict(mace=getattr(mace, "__version__", None),
+                                        torch=str(torch.__version__), ase=ase.__version__)
         torch.set_default_dtype(torch.float64)
         torch.set_num_threads(int(os.environ.get("OMP_NUM_THREADS", "1")))
         model = torch.load(args.checkpoint, map_location="cpu", weights_only=False).double().eval()
@@ -664,6 +670,8 @@ def run(args, report, report_path):
             raise ValueError("checkpoint has an empty or ambiguous head list")
         supported = [int(z) for z in model.atomic_numbers]
     else:
+        if "oracle_runtime" in source:
+            report["oracle_runtime"] = source["oracle_runtime"]
         heads = source["coverage"]["heads"]
         supported = source["coverage"]["model_elements"]
     profile, cases, elements = structures(args.profile, supported)
