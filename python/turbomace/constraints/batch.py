@@ -19,6 +19,25 @@ from .symmetry import FixSymmetry
 
 # ---------------------------------------------------------------- the batch
 
+def _apart(bound, classes):
+    """Whether no atom has constraints of two of ``classes`` (:meth:`~.base.Constraint.touched`), as with fixed atoms
+    of a slab and an adsorbate that keeps to a line, or with structures of unlike constraints in one batch. Their
+    projections then do not disturb each other."""
+    for cons in bound:
+        atoms: Dict[type, list] = {}
+        for c, data in cons:
+            if type(c) in classes:
+                atoms.setdefault(type(c), []).append(c.touched(data))
+        if len(atoms) < 2:
+            continue
+        if any(a is None for parts in atoms.values() for a in parts):
+            return False
+        each = np.concatenate([np.unique(np.concatenate(parts)) for parts in atoms.values()])
+        if len(np.unique(each)) < len(each):
+            return False
+    return True
+
+
 class BatchConstraints:
     """The constraints of a batch, packed per class (``bound``: one list of ``(constraint, data)`` per system,
     ``offsets``: the first atom of each system).
@@ -43,8 +62,8 @@ class BatchConstraints:
         ordered = sorted(groups.items(), key=lambda kv: kv[0].order)
         self.packed = [cls.pack(entries, self) for cls, entries in ordered]
         self.proj = [p for p in self.packed if p.projects]
-        self.one_pass = len(self.proj) < 2
-        if len(self.proj) == 2 and FixAtoms in groups and FixBondLengths in groups:
+        self.one_pass = _apart(bound, {cls for (cls, _), p in zip(ordered, self.packed) if p.projects})
+        if not self.one_pass and len(self.proj) == 2 and FixAtoms in groups and FixBondLengths in groups:
             # the bonds do not move a fixed atom (zero weight), so after the fixed atoms they need no second pass
             self.proj.reverse()
             self.one_pass = True
@@ -79,8 +98,8 @@ class BatchConstraints:
 
     # Several constraint classes in one batch (e.g. a bond whose atom also lies in a fixed plane): the projections
     # are applied in turn until nothing changes (alternating projections, which converge to the projection onto the
-    # intersection; J. von Neumann, Functional Operators II, Princeton 1950, Thm. 13.7). One pass is enough for one class
-    # and for fixed atoms with fixed bonds (``one_pass``).
+    # intersection; J. von Neumann, Functional Operators II, Princeton 1950, Thm. 13.7). A single pass where
+    # no atom has constraints of two classes, and for fixed atoms with fixed bonds (``one_pass``).
     ALTERNATE_TOL = 1e-12  # relative to the field's largest entry (positions: to at least 1 Angstrom)
     ALTERNATE_MAX = 1000
 

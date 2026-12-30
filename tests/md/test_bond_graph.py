@@ -71,6 +71,7 @@ CONSTRAINTS = {
     "both": [[FixBondLengths([(0, 1), (1, 2)]), FixAtoms([0])], None, [FixAtoms([2])]],
     "components": [[FixCartesian([0], (True, False, True))], None, [FixCartesian([1])]],
     "planes": [[FixedPlane([1], (0, 1, 1))], [FixedPlane([0], (1, 0, 0))], None],
+    "apart": [[FixAtoms([0]), FixedPlane([1], (0, 1, 1))], [FixBondLengths([(0, 1)])], [FixCartesian([2])]],
 }
 
 
