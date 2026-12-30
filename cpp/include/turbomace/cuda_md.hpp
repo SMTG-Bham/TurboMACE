@@ -63,6 +63,9 @@ void cuda_md_stretch(int n, int systems, double radius, uintptr_t pos, uintptr_t
 // the n sub-step lengths (host memory). scale receives a double per system.
 void cuda_md_chain(int64_t n_systems, int m, uintptr_t xi, uintptr_t p, uintptr_t q, uintptr_t ke2, uintptr_t ndof,
                    uintptr_t kt, int steps, int n, const double* d, uintptr_t scale, uintptr_t stream);
+// A 3x3 matrix function (turbomace/md_cell.hpp, Op) of every system: a and, for kUnrotate, b hold 9 doubles per
+// system, out 9 (kDet: 1).
+void cuda_md_cell(int64_t n_systems, int op, uintptr_t a, uintptr_t b, uintptr_t out, uintptr_t stream);
 void cuda_md_begin(uintptr_t slot, uintptr_t nstep, int64_t step, uintptr_t stream);
 void cuda_md_twice_ke(int n, uintptr_t vel, uintptr_t mass, uintptr_t terms, uintptr_t stream);
 void cuda_md_log(uintptr_t twice_ke, uintptr_t energy, uintptr_t virial, uintptr_t volume, double dof,

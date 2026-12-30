@@ -13,6 +13,7 @@ namespace cub = CUB_NS_QUALIFIER;
 
 #include "turbomace/cuda_md.hpp"
 #include "turbomace/cv_geometry.hpp"
+#include "turbomace/md_cell.hpp"
 #include "turbomace/md_chain.hpp"
 #include "cuda_buffer.hpp"
 #include "cuda_md_stretch.cuh"
@@ -467,6 +468,12 @@ __global__ void k_md_chain(int64_t n_systems, int m, double* xi, double* p, cons
     scale[s] = md_chain::half_step(m, xi + s * m, p + s * m, q + s * m, ke2[s], ndof[s], kt[s], steps, n, h.d);
 }
 
+__global__ void k_md_cell(int64_t n_systems, int op, const double* a, const double* b, double* out) {
+  const int width = op == md_cell::kDet ? 1 : 9;
+  for (int64_t s = int64_t(blockIdx.x) * blockDim.x + threadIdx.x; s < n_systems; s += int64_t(gridDim.x) * blockDim.x)
+    md_cell::apply(op, a + 9 * s, b ? b + 9 * s : nullptr, out + width * s);
+}
+
 // A failed launch: cuda_detail::OutOfMemory for an allocation failure (so callers can back off), else
 // cuda_detail::RuntimeError; both are std::runtime_error with the same message as before.
 inline void check_launch(const char* what) {
@@ -513,6 +520,15 @@ void cuda_md_chain(int64_t n_systems, int m, uintptr_t xi, uintptr_t p, uintptr_
       n_systems, m, P<double>(xi), P<double>(p), P<const double>(q), P<const double>(ke2), P<const double>(ndof),
       P<const double>(kt), steps, n, h, P<double>(scale));
   check_launch("chain");
+}
+
+void cuda_md_cell(int64_t n_systems, int op, uintptr_t a, uintptr_t b, uintptr_t out, uintptr_t stream) {
+  if (n_systems <= 0) return;
+  if (op < 0 || op > md_cell::kDet || (op == md_cell::kUnrotate && !b)) throw std::invalid_argument("invalid 3x3 matrix function");
+  const unsigned blocks = unsigned(std::min<int64_t>((n_systems + 31) / 32, 65535));
+  k_md_cell<<<blocks, 32, 0, reinterpret_cast<cudaStream_t>(stream)>>>(n_systems, op, P<const double>(a),
+                                                                       P<const double>(b), P<double>(out));
+  check_launch("cell");
 }
 
 void cuda_md_begin(uintptr_t slot, uintptr_t nstep, int64_t step, uintptr_t stream) {

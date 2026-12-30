@@ -464,18 +464,24 @@ def test_cuda_split_langevin_is_bit_identical(synthetic, monkeypatch, reps):
 
 @pytest.mark.cuda
 @requires_cuda
-@pytest.mark.parametrize("name", ["crescale", "crescale_hash", "berendsen", "piston", "nhc", "nhc_crescale", "mc"])
+@pytest.mark.parametrize("name", ["crescale", "crescale_hash", "berendsen", "piston", "nhc", "nhc_crescale", "mc",
+                                  "crescale_aniso", "berendsen_aniso", "piston_aniso", "mtk_iso", "mtk", "mtk_masked"])
 def test_cuda_step_graph_npt_and_state_bit_identical(synthetic, monkeypatch, name):
     """Step graphs with the cell, volume and components' state as static buffers (snapshotted in the chunk's
     ring) give the eager trajectory bit for bit: NpT with CRescale (fused pre half, the batch generator's noise, and
     hash noise on the torch kernels), the Berendsen barostat, the Langevin piston (state, a pre-step cell move),
-    Nose-Hoover chains (state at two stages), and Monte-Carlo volume moves, whose chunks end before every move step.
+    Nose-Hoover chains (state at two stages), the barostats that change the cell's shape, the MTK barostats (state and
+    cell moves at three stages), and Monte-Carlo volume moves, whose chunks end before every move step.
     TM_MD_GRAPH_NPT=0 / TM_MD_GRAPH_STATE=0 / TM_MD_MC_CHUNKS=0 keep the eager steps (the reference)."""
     from support.helpers import sample_structures
     from turbomace import load
-    from turbomace.md import BerendsenBarostat, LangevinPiston, MonteCarloBarostat, NoseHooverChain
+    from turbomace.md import (MTK, BerendsenBarostat, IsotropicMTK, LangevinPiston, MaskedMTK, MonteCarloBarostat,
+                              NoseHooverChain)
 
     structures = [a for a in sample_structures() if a.pbc.all()]
+    if name == "mtk_masked":  # its axis is orthogonal to the others
+        for a in structures:
+            a.set_cell(a.cell.lengths(), scale_atoms=True)
     import turbomace.md.driver as drv
 
     tm = load(synthetic, device="cuda", precision="fp64")
@@ -487,6 +493,14 @@ def test_cuda_step_graph_npt_and_state_bit_identical(synthetic, monkeypatch, nam
            "piston": NPT(Langevin(0.05), LangevinPiston(pressure=0.1, compressibility=0.3, tau=100)),
            "nhc": NVT(NoseHooverChain(tau=30)),
            "nhc_crescale": NPT(NoseHooverChain(tau=30), CRescale(pressure=0.1, compressibility=0.3, tau=50)),
+           "crescale_aniso": NPT(Langevin(0.05), CRescale(pressure=0.1, compressibility=0.3, tau=50, anisotropic=True)),
+           "berendsen_aniso": NPT(Bussi(50.0), BerendsenBarostat(pressure=0.1, compressibility=0.3, tau=50,
+                                                                mode="anisotropic")),
+           "piston_aniso": NPT(Langevin(0.05), LangevinPiston(pressure=0.1, compressibility=0.3, tau=100,
+                                                              anisotropic=True)),
+           "mtk_iso": NPT(NoseHooverChain(tau=30), IsotropicMTK(pressure=0.1, tau=100)),
+           "mtk": NPT(NoseHooverChain(tau=30), MTK(pressure=0.1, tau=100)),
+           "mtk_masked": NPT(Langevin(0.05), MaskedMTK(pressure=0.1, tau=100)),
            "mc": NPT(Langevin(0.05), MonteCarloBarostat(pressure=0.1, interval=7))}[name]
     kw = dict(ensemble=ens, timestep=1.0, steps=60, temperature=600, skin=0.3, log_interval=6,
               trajectory_interval=10, seed=4, noise="hash" if name.endswith("hash") else "torch", return_stats=True)

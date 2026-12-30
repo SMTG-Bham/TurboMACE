@@ -10,6 +10,7 @@
 
 #include "turbomace/neighbors.hpp"
 #include "turbomace/cv_geometry.hpp"
+#include "turbomace/md_cell.hpp"
 #include "turbomace/md_chain.hpp"
 #ifdef TURBOMACE_CUDA
 #include "turbomace/cuda_engine.hpp"
@@ -464,6 +465,19 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
   }, nb::arg("xi").noconvert(), nb::arg("p").noconvert(), nb::arg("q").noconvert(), nb::arg("ke2").noconvert(),
       nb::arg("ndof").noconvert(), nb::arg("kt").noconvert(), nb::arg("steps"), nb::arg("d"),
       nb::arg("scale").noconvert());
+  m.def("_md_cell", [](int op, CvCells a, nb::object b, nb::ndarray<double, nb::numpy, nb::device::cpu, nb::c_contig> out) {
+    const size_t S = a.shape(0);
+    if (op < 0 || op > md_cell::kDet || (op == md_cell::kUnrotate) == b.is_none() ||
+        out.size() != S * (op == md_cell::kDet ? 1 : 9))
+      throw std::invalid_argument("incompatible 3x3 matrix function arguments");
+    const double* other = nullptr;
+    if (!b.is_none()) {
+      const auto cells = nb::cast<CvCells>(b, false);
+      if (cells.shape(0) != S) throw std::invalid_argument("incompatible 3x3 matrix function arguments");
+      other = cells.data();
+    }
+    md_cell::apply_all(int64_t(S), op, a.data(), other, out.data());
+  }, nb::arg("op"), nb::arg("a").noconvert(), nb::arg("b").none(), nb::arg("out").noconvert());
   m.def("_cv_images", [](CvVectors d, CvCells cell, CvRanks rank, CvOutput out) {
     if (d.shape(0) != cell.shape(0) || rank.shape(0) != cell.shape(0) ||
         out.shape(0) != d.shape(0) || out.shape(1) != d.shape(1)) throw std::invalid_argument("incompatible CV batches");
@@ -954,6 +968,7 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
   m.def("md_sum", &cuda_md_sum);
   m.def("_md_stretch", &cuda_md_stretch);
   m.def("md_begin", &cuda_md_begin);
+  m.def("_cuda_md_cell", &cuda_md_cell);
   m.def("_cuda_md_chain", [](int64_t n_systems, int length, uintptr_t xi, uintptr_t p, uintptr_t q, uintptr_t ke2,
                              uintptr_t ndof, uintptr_t kt, int steps, const std::vector<double>& d, uintptr_t scale,
                              uintptr_t stream) {
