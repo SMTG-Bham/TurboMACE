@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- MACE-MP-0 small and medium need less memory on CUDA in fp64, and in LAMMPS with CUDA. Their last layer's angular
+  channels, whose weights are below 1e-96, are left out there too, as in Python in fp32.
+
 - Force calls in fp64 take 10 to 22% less time on B200 for 512 to 20,480 atoms (MACE-OMAT-0 and MACE-MPA-0 medium).
   The receiver that forms both gradients in one pass had been left out because its kernel keeps 8 bytes of local
   memory. Results are unchanged.
@@ -60,9 +63,10 @@
 
 - MACE-MP-0 runs faster on the CPU: the medium model 2.0 to 2.7 times in fp32 and 3.4 to 4.7 times in fp64, the small
   one 1.3 to 1.6 and 1.7 to 3.0 times, and the large one 1.2 to 1.5 times in fp64. The weights of all angular components
-  in the last layer of the small and the medium model are below 1e-96. The loader leaves these components out, as CUDA
-  does in fp32, and node arrays take up to 41% less memory. In fp64 it also sets other weights of at most 2⁻¹⁵⁰ to zero,
-  whose products were subnormal. The tested MACE-MP-0 energies, forces and stresses kept all their bits.
+  in the last layer of the small and the medium model are below 1e-96. The loader leaves these components out, on
+  CUDA now in fp64 as well as in fp32, and node arrays take up to 41% less memory. In fp64 on the CPU it also sets
+  other weights of at most 2⁻¹⁵⁰ to zero, whose products were subnormal. The tested MACE-MP-0 energies, forces and
+  stresses kept all their bits on the CPU.
   Models with large compensating scales can need even tiny weights. The fp64 loader screens for large
   factors along the graph, including successive edge and radial layers
   and repeated inputs to a contraction. Set `TM_ZERO_PROJECTION=0` to retain the full calculation.
