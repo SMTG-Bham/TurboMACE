@@ -285,8 +285,40 @@ Use `turbomace bench phonon-displacements MODEL.tmace --structure CELL.extxyz
 --supercells 1 --strategies all coloring hops3 hops2`. The first strategy
 provides the reference. Check for the group count in each grouping row.
 `ungrouped` means the planner used ordinary displacements for that run.
-Add `--raw` to check the sum rule before corrections.
-For separate process memory peaks run one strategy per process.
+With `--supercells 1`, every wave vector gives the same folded Γ spectrum
+up to roundoff.
+The JSON flags this with `single_cell`. Use e.g. `--supercell-shape 2 1 1`
+to include inter-cell blocks along the first lattice vector. Increase the
+repetitions along each direction to check convergence.
+Add `--no-acoustic` to switch off only the acoustic correction. Use
+`--raw` to disable Frederiksen and symmetrisation as well. With `--json modes.json`,
+`submissions` records each timed repeat's batch sizes, total atoms per
+batch, number of model calls and wall time in those calls. For separate
+process memory peaks run one strategy per process without the audit below.
+
+To find out where the grouping error comes from, run a separate check
+on the same cell. This also works for `--molecule` with two-point differences.
+
+```bash
+turbomace bench phonon-displacements MODEL.tmace --structure CELL.extxyz \
+    --supercells 1 --strategies all coloring hops3 hops2 --repeats 1 \
+    --max-batch 4 --audit-columns --json modes.json
+```
+
+`--audit-columns` repeats the joint displacements and moves each member
+alone, in bounded batches after timing. It excludes singletons, which keep
+all their forces. It cannot check `both`, where symmetry changes the groups.
+In `raw_columns`, compare these maxima **before** any corrections, in eV/Å².
+
+- `omitted_error` measures the largest isolated coupling outside a site's retained rows.
+- `retained_error` measures interference from the other sites on the retained rows.
+- `maximum_error` is the larger of the two. For a shortened support, compare
+  it with `sampled_error` for the first jointly moved site of each element.
+  The driver's `estimated_error` uses that sample during the original run.
+  Different batch layouts can change the last digits.
+
+The audit records its own calls and evaluations. Its memory contributes
+to the process peak. A full reference still needs `all` first.
 
 To check the sign of a soft mode, compare **all corrected blocks** with a
 reference on the same structure, masses and lattice images. This takes a
@@ -298,6 +330,7 @@ bound = result.mode_error_bound(reference)
 energies = result.band_structure([[0.5, 0.5, 0.5]])
 lower, upper = bound.intervals(energies)  # signed eV, same shape as energies
 print(bound.squared_energy, bound.uncertain(energies))  # eV² and a mask
+print(bound.instability_counts(energies, threshold=5e-5))  # lower and upper counts per q
 ```
 
 For each coordinate pair, add up the absolute block differences over all
@@ -316,7 +349,15 @@ shows why the damped update preserves the bound and states the common
 min–max hypothesis. Use `result.mode_error_bound(reference, iterations=0)`
 for the original row sum. Both methods use the same force calculations.
 
-An interval including zero leaves the sign undecided. The bound can be
+An interval including zero leaves the sign undecided. For a count of
+instabilities below −0.05 meV, `instability_counts` takes the threshold
+in **eV**. Its lower count includes only intervals with the upper endpoint
+strictly below the cut. Its upper count includes any interval with the
+lower endpoint strictly below it. This saves diagonalising the second
+matrix when the counts agree. The [Lean proof](https://github.com/osoulas/mace-lean/blob/f96c4949/MaceLean/PhononError.lean)
+uses the same strict test in signed squared energies.
+
+The bound can be
 loose, especially for soft modes. It compares the two finite matrices in
 exact arithmetic and excludes roundoff, common model errors and polar
 corrections. Both results must use the same `use_mean_minimum_images`
@@ -331,10 +372,22 @@ internal motions cannot increase the operator norm.
 In the benchmark JSON, compare `squared_energy_error_mev2` at the sampled
 points with `squared_energy_bound_mev2` for the whole spectrum.
 `uncertain_signs` counts intervals around the measured strategy's
-`sampled_modes` that include zero. Actual sign changes above 0.05 meV
-are reported separately. Compare the unweighted `row_sum_bound_mev2` and
+`sampled_modes` that include zero. `bound_excess_mev2` shows any observed
+excess over the bound, including roundoff. Compare the unweighted `row_sum_bound_mev2` and
 `row_sum_uncertain_signs` on those same modes. See the [vacancy, chain
 and SrTiO₃ results](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/phonon-weights-2026-12-29.md).
+
+Use the zero-based indices in `uncertain_indices`, `lost_instabilities` and
+`gained_instabilities` to look up signed `energies_mev` at `scaled_qpoints`.
+Each crystal index is a pair of wave vector and ordered mode. The `gamma`
+record reports Γ separately, so adding it does not change the sampled heat
+capacity. Γ and molecular `internal_energies_mev` have just the mode index.
+The instability lists track crossings of −0.05 meV, including movement
+into or out of the near-zero band. The `stabilized` and `destabilized`
+counts require both magnitudes to exceed 0.05 meV and opposite signs.
+Check the full calculation against `reference_instability_range`, a pair
+of lower and upper counts per wave vector or a single pair for Γ or a
+molecule. The range uses the same threshold.
 
 For example, in a strained, disordered 96-atom Si–Ge cell the shorter
 supports both used 144 groups and 301 structures, including checks. Exact
@@ -346,7 +399,10 @@ structures per batch. At two hops the largest phonon energy difference
 was 0.0124 meV. In an 80-atom SrTiO₃ cell it was 4.64 meV even though the
 300 K heat capacity changed by only 0.31%. The largest raw sum rule
 violation there was 0.63 eV/Å². A sampled column error is an estimate.
-Recheck sensitive modes with the full displacements.
+Recheck sensitive modes with the full displacements. In a separate
+[2×1×1 test on SrTiO₃](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/phonon-columns-2026-12-30.md),
+two hops preserved the count of unstable modes at Γ but lost four away
+from it. Exact grouping preserved all modes with 272 instead of 482 evaluations.
 
 ## ASE thermochemistry
 

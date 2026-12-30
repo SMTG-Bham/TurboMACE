@@ -30,7 +30,7 @@ from support.isa_helpers import build_native, default_module, isa_params, x86_pa
 ROOT = Path(__file__).resolve().parents[3]
 
 SCRIPT = r"""
-import json, sys
+import json, os, sys
 import numpy as np
 from ase.build import bulk
 from support.halo_helpers import _cell, _graphs
@@ -40,7 +40,7 @@ from turbomace.model import TurboMACE
 from turbomace.program import Program
 
 
-def run(prog, mode):
+def run(prog, mode, table=None):
     out = {}
     for p in ("fp64", "fp32"):
         if mode == "periodic":
@@ -48,7 +48,11 @@ def run(prog, mode):
             rng = np.random.default_rng(5)
             at.set_atomic_numbers(rng.choice((1, 6, 8), size=len(at)))
             at.rattle(0.08, seed=5)
-            res = load(prog, precision=p).compute([at])
+            tm = load(prog, precision=p)
+            res = tm.compute([at])
+            if table is not None:
+                used = {k.split()[-1] for k, v in tm.engine.memory_report().items() if k.startswith("radial ") and v}
+                assert used == {table}, (p, table, used)
             out[p] = {k: np.asarray(res[k]).tolist() for k in ("energy", "forces", "stress")}
             continue
         tm = TurboMACE(prog, device="cpu", precision=p)
@@ -67,7 +71,14 @@ def run(prog, mode):
 
 result = {"isa": _isa.name}
 for name, mode, path in json.loads(sys.argv[1]):
-    result["%s|%s" % (name, mode)] = run(Program.load(path), mode)
+    compare_tables = name == "att" and os.environ.get("TM_LIN_KERNEL") == "0"
+    result["%s|%s" % (name, mode)] = run(Program.load(path), mode, "bspline" if compare_tables else None)
+    if compare_tables:
+        # Keep the original cubic comparison alongside the new default.
+        # TM_BSPLINE is read at each build, so reuse this process and export.
+        os.environ["TM_BSPLINE"] = "0"
+        result["att_cubic|%s" % mode] = run(Program.load(path), mode, "cubic")
+        del os.environ["TM_BSPLINE"]
 print("@@" + json.dumps(result))
 """
 
@@ -86,7 +97,8 @@ def _run(env_add, threads="4"):
     key = (tuple(sorted(env_add.items())), threads)
     if key not in _RUNS:
         env = python_env(dict(env_add, OMP_NUM_THREADS=threads),
-                         remove=("TM_LIN_TASKS", "TM_LIN_KERNEL", "TM_LIN_FIXED", "TM_PROFILE", "TM_SKIP_GHOSTS"))
+                         remove=("TM_LIN_TASKS", "TM_LIN_KERNEL", "TM_LIN_FIXED", "TM_BSPLINE", "TM_XTABLE",
+                                 "TM_PROFILE", "TM_SKIP_GHOSTS"))
         r = run_python(IMPORT_TURBOMACE + SCRIPT, json.dumps([(n, m, model_file(n)) for n, m in ALL]), env=env)
         out = json.loads(r.stdout.split("@@", 1)[1])
         _RUNS[key] = {tuple(k.split("|")) if k != "isa" else k: v for k, v in out.items()}
@@ -102,6 +114,12 @@ def _close(out, ref, where):
             # forces differ by 1.63e-6 relative on an i7-14700KF and EPYC 7763. The fixed split is bitwise
             # identical at 1, 4 and 16 threads, checked separately below (#740).
             rtol = 2e-6 if where == ("nonlinear", "split") and (p, key) == ("fp32", "forces") else rel
+            if where == ("att", "split") and (p, key) == ("fp32", "forces"):
+                # With B-splines, Zen/Haswell OpenBLAS reaches 1.083e-6 in the largest
+                # component but 7.06e-7 over the force array. Bound both. The cubic
+                # case keeps its original component limit and both paths must repeat exactly.
+                assert np.linalg.norm(x - y) <= rel * np.linalg.norm(y), (where, p, key)
+                rtol = 1.2e-6
             err = np.abs(x - y).max()
             assert err <= rtol * max(1.0, np.abs(y).max()), (where, p, key, err)
 
@@ -122,7 +140,7 @@ def test_cpu_linear_openblas_same_bits_at_any_thread_count():
     rounding."""
     by_threads = {t: _run({"TM_LIN_KERNEL": "0"}, threads=t) for t in ("1", "4", "16")}
     split = _run({"TM_LIN_KERNEL": "0", "TM_LIN_FIXED": "0"})
-    for name in FIXED_NAMES:
+    for name in (*FIXED_NAMES, "att_cubic"):
         case = (name, "periodic")
         for t in ("4", "16"):
             for p in ("fp64", "fp32"):

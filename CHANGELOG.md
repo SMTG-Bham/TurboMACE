@@ -225,6 +225,8 @@
   Comparisons also cover averaged minimum images when both calculations
   use them.
   CPU grouping now also covers MP-0b2-small and OFF23-small (#1269).
+  `bound.instability_counts(energies, threshold)` bounds the number
+  of unstable modes at each wave vector from one set of energies.
 - [Projected phonon DOS](docs/guide/vibrations.md#project-the-density-of-states)
   shares each eigensolve across atom groups and opposite wave vectors,
   including on ASE 3.23. Total and projected densities use the regular

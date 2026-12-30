@@ -1804,7 +1804,14 @@ MgO, cubic SrTiO3, rutile TiO2 and ZnO) with every displacement and with `symmet
 structures evaluated, the wall time of the whole call, the largest differences in force constants and phonon energies,
 and the change in the heat capacity. `--strategies` adds `coloring=True`, alone and combined with symmetry, and its
 truncated supports (`hops3` and `hops2`, #1060). Those group the atoms of one large cell: pass it with
-`--structure FILE --supercells 1`.
+`--structure FILE --supercells 1`. One cell gives just the folded Γ
+spectrum at every wave vector. For an elongated crystal, use e.g.
+`--supercell-shape 2 1 1` to include inter-cell couplings along the first
+lattice vector. Keep `all` first and add `--json modes.json` for signed
+energies, uncertainty indices, the separate Γ comparison and the actual
+batches of each repeat. `--no-acoustic` isolates the acoustic correction.
+`--audit-columns` compares joint and isolated displacements outside
+timing. It accepts `coloring`, `hops3` and `hops2` without `both`.
 
 For one isolated, field-free molecule without constraints, use
 `--molecule FILE --nfree 4 --delta 0.003 --radial exact`. This runs
