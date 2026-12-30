@@ -87,7 +87,8 @@ class ReadoutFeatures:
         Number of batches evaluated in each sweep direction.
     sweep_timings : list
         Pilot costs per distinct batch layout with ``orientation="timed"``, including the first block,
-        median later block, recording cost, estimated total and selected direction. All times in seconds.
+        median later block, recording cost, estimated total and selected direction. ``reused`` says whether
+        that pilot supplied rows for the first batch with this layout. All times in seconds.
     record_seconds : float
         Warm-up and graph recording for the selected derivative sweeps, excluding the pilots.
     """
@@ -241,19 +242,22 @@ def _features(program, structures, forces, stress, names, batch_size, dtype, dev
             SIG.append(_voigt(first[1] / volume[:, None, None]).double().cpu().numpy())
         counts = np.bincount(np.asarray(g.system), minlength=S)
         sweeps = 3 * int(counts.max()) + (6 if stress else 0)
-        way = orientation if orientation != "auto" else ("coordinates" if sweeps < P else "weights")
+        preferred = "coordinates" if sweeps < P else "weights"
+        way = preferred if orientation == "auto" else orientation
+        sweep = None
         if orientation == "timed":
             key = (tuple(counts.tolist()), len(g.sender))
             if key not in plans and phi.requires_grad:
-                plans[key] = dict(counts=list(key[0]), edges=key[1],
-                                  **calibrate(phi, wrt, counts, volume, seed_block, capture))
+                timing, sweep = calibrate(phi, wrt, counts, volume, seed_block, capture, preferred)
+                plans[key] = dict(counts=list(key[0]), edges=key[1], **timing)
             way = plans[key]["direction"] if phi.requires_grad else "weights"
         used[way] += 1
         if phi.requires_grad:
-            sweep = Sweep(phi, wrt, counts, volume, way, seed_block)
-            if capture:
-                sweep.record()
-                record_seconds += sweep.record_seconds
+            if sweep is None:
+                sweep = Sweep(phi, wrt, counts, volume, way, seed_block)
+                if capture:
+                    sweep.record()
+                    record_seconds += sweep.record_seconds
             force_jac, stress_jac = sweep.run()
         else:  # a constant feature (for example, a bias-only fit)
             force_jac = phi.new_zeros((3 * len(pos), P))
