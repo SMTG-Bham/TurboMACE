@@ -1384,7 +1384,9 @@ class _Run:
         widx = torch.as_tensor(keep, dtype=torch.int64, device=st.device)
         aidx = torch.as_tensor(np.concatenate([np.arange(st.offsets[w], st.offsets[w + 1]) for w in keep])
                                if keep else np.zeros(0, dtype=np.int64), dtype=torch.int64, device=st.device)
-        heat, E, F, Fb, B = self.heat[widx], self.E[:, widx], self.F[:, aidx], self.Fb[aidx], self.B[widx]
+        # both parts of the heat, as adding them up here would round the logs of the others in another way
+        heat = self.heat_atom_base[widx], self.heat_atom[aidx]
+        E, F, Fb, B = self.E[:, widx], self.F[:, aidx], self.Fb[aidx], self.B[widx]
         Fk = self.Fk[:, aidx]
         Wv = None if self.Wv is None else self.Wv[:, widx]
         Sb = None if self.Sb is None else self.Sb[widx]
@@ -1394,7 +1396,7 @@ class _Run:
         if self.bias is not None:
             self.bias.drop(walkers)
         self.state = st.select(keep)
-        self.heat = heat
+        self.heat_atom_base, self.heat_atom = heat
         if not keep and self.gle is not None:
             self.gle.aux = aux
         if keep:
