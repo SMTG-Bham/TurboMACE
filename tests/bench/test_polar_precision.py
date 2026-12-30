@@ -164,6 +164,18 @@ def test_polar_precision_report(tmp_path, monkeypatch, capsys):
     path = control["radial_check"]
     assert path["passed"] and path["operators"] and path["spline_table_bytes"] > 0
     assert path["spline_tol"] == 2e-7 and path["sampled_spline_error"] > 0
+    with pytest.raises(ValueError, match="--radial spline"):
+        check.main([*args, "--require-table", "bspline"])
+    monkeypatch.setenv("TM_BSPLINE", "0")
+    monkeypatch.setenv("TM_XTABLE", "0")
+    assert check.main([*spline, "--require-table", "cubic"]) == 0
+    assert check.main([*spline, "--require-table", "bspline"]) == 1
+    mismatch = json.loads(report.read_text())
+    assert not any(mismatch["failures"].values()) and not mismatch["passed"]
+    assert mismatch["radial_check"]["failed_frames"] == ["base"]
+    assert mismatch["radial_check"]["required_table"] == "bspline"
+    monkeypatch.setenv("TM_BSPLINE", "1")
+    assert check.main([*spline, "--require-table", "bspline"]) == 0
 
     # Exact MLP outputs still meet every numerical limit, but did not exercise splines.
     from turbomace import TurboMACEWarning
@@ -199,19 +211,56 @@ def test_polar_precision_report(tmp_path, monkeypatch, capsys):
 
 def test_radial_path_requires_all_providers():
     memory = {"radial 2 quintic": 42, "radial 3 exact": 0, "spline_tables": 42}
+    ops = [SimpleNamespace(op="radial", output=k) for k in ("first", "second")]
     model = SimpleNamespace(device="cuda:0", engine=SimpleNamespace(memory_report=lambda: memory),
+                            program=SimpleNamespace(ops=ops), value_ids={"first": 2, "second": 3},
                             notices=[], spline_error=0.0, spline_tol=1e-7)
     assert not check._radial_path(model, "spline")["passed"]
     assert not check._radial_path(model, "exact")["passed"]
     del memory["radial 3 exact"]
+    # This still balances every reported byte, but it no longer covers the program.
+    assert not check._radial_path(model, "spline")["passed"]
+    model.program.ops = ops[:1]
     assert check._radial_path(model, "spline")["passed"]
+    assert check._radial_path(model, "spline", "quintic")["passed"]
+    model.program.ops = ops
+    for wrong in ("radial 4 bspline", "radial 2 bspline", "radial missing bspline", "radial 3 x bspline"):
+        memory.update({wrong: 8, "spline_tables": 50})
+        assert not check._radial_path(model, "spline")["passed"]
+        del memory[wrong]
+    memory.update({"radial 3 bspline": 8, "spline_tables": 50})
+    assert check._radial_path(model, "spline")["passed"]
+    assert not check._radial_path(model, "spline", "bspline")["passed"]
+    assert not check._radial_path(model, "spline", "quintic")["passed"]
     memory.clear()
     assert not check._radial_path(model, "spline")["passed"]
     assert not check._radial_path(model, "exact")["passed"]
 
     model.device, model.radial = "hpu", "spline"
     assert check._radial_path(model, "spline")["passed"]
+    assert not check._radial_path(model, "spline", "bspline")["passed"]
     assert not check._radial_path(model, "exact")["passed"]
+
+
+def test_earlier_table_fallback_is_not_hidden(monkeypatch):
+    import turbomace
+    from turbomace.reference import executor
+
+    frames = list(check.compressed_cells())[:4]
+    monkeypatch.setattr(check, "compressed_cells", lambda: frames)
+    modes = iter(["bspline", "cubic", "quintic", "bspline"])
+    engine = SimpleNamespace(memory_report=lambda: {f"radial 2 {next(modes)}": 40, "spline_tables": 40})
+    zeros = dict(energy=[0], forces=np.zeros((2, 3)), stress=np.zeros((1, 3, 3)))
+    model = SimpleNamespace(device="cpu", engine=engine, compute=lambda _: zeros,
+                            program=SimpleNamespace(ops=[SimpleNamespace(op="radial", output="r")]), value_ids={"r": 2},
+                            notices=[], spline_error=0.0, spline_tol=1e-7)
+    monkeypatch.setattr(turbomace, "load", lambda *a, **k: model)
+    monkeypatch.setattr(executor, "compute_atoms", lambda *a: zeros)
+    report = check.run(SimpleNamespace(meta={"polar": {}}), "cpu", "spline", require_table="bspline")
+    path = report["radial_check"]
+    assert not report["passed"] and not any(report["failures"].values())
+    assert path["failed_frames"] == [label for label, _ in frames[1:3]]
+    assert path["reported_frame"] == frames[1][0] and path["operators"] == {"radial 2 cubic": 40}
 
 
 def test_round_only_chosen_embedding_rows():
