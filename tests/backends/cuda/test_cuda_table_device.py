@@ -3,8 +3,9 @@
 The device build runs the host build's algorithm (column scale, level-synchronous interval search, 5/8-3/4-7/8 steps,
 fill, stored-table error, budget and notices) with the radial MLP on cuBLAS and device kernels. Its values differ from
 the host build at rounding level (another summation order, device exp/sin/tanh), so the two are compared within the
-spline tolerance, not bit for bit; the device build is the default and ``TM_TABLE_DEVICE=0`` the host build. Over the cubic budget both try quintic tables,
-then the same exact MLP if neither table fits.
+spline tolerance, not bit for bit; the device build is the default and ``TM_TABLE_DEVICE=0`` the host build. Over the
+cubic budget both try B-spline tables (``cuda_bspline_table.cuh``) and quintic tables, then the same exact MLP if
+neither fits.
 """
 
 import os
@@ -37,8 +38,10 @@ def _run(prog, o, precision, device_tables, monkeypatch, **kw):
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 @pytest.mark.parametrize("name", ["residual", "agnesi_zbl", "no_apply_cutoff", "nonlinear_mixed", "gaussian_basis",
                                   "chebyshev_basis", "soft_transform", "density", "hidden_l2"])
-def test_device_tables_agree_with_host_tables(name, precision, variant_cases, monkeypatch, capfd):
+@pytest.mark.parametrize("tables", ["cubic", "bspline"])
+def test_device_tables_agree_with_host_tables(tables, name, precision, variant_cases, monkeypatch, capfd):
     tol = {"fp64": 1e-6, "fp32": 1e-5}[precision]
+    monkeypatch.setenv("TM_BSPLINE", str(int(tables == "bspline")))
     for prog, o in variant_cases(name):
         monkeypatch.setenv("TM_DEBUG", "1")
         capfd.readouterr()
@@ -46,8 +49,10 @@ def test_device_tables_agree_with_host_tables(name, precision, variant_cases, mo
         assert "radial (device build)" not in capfd.readouterr().err  # TM_TABLE_DEVICE=0: the host build
         dev, b = _run(prog, o, precision, True, monkeypatch)  # TM_TABLE_DEVICE unset: the default
         monkeypatch.delenv("TM_DEBUG")
-        assert "radial (device build)" in capfd.readouterr().err  # the device build ran
-        print(f"table-device {name} {precision}: " +
+        log = capfd.readouterr().err
+        assert "radial (device build)" in log  # the device build ran
+        assert f"CUDA radial: {tables}," in log
+        print(f"table-device {tables} {name} {precision}: " +
               " ".join(f"{k} {rel(a[k], b[k]):.2e}" for k in ("energy", "forces", "stress") if k in a) +
               f" spline_error host {host.spline_error:.3e} device {dev.spline_error:.3e}")
         for k in ("energy", "forces", "stress"):
@@ -71,10 +76,12 @@ def _atoms(numbers):
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 @pytest.mark.parametrize("name", ["residual", "nonlinear"])
-def test_device_tables_at_load_and_when_an_element_is_added(name, precision, monkeypatch):
+@pytest.mark.parametrize("bspline", ["0", "1"])
+def test_device_tables_at_load_and_when_an_element_is_added(bspline, name, precision, monkeypatch):
     """Prepared in load(..., elements=) (CudaEngine.prepare), then again inside a call whose structure adds an
     element (the device build replaces its own table)."""
     pytest.importorskip("torch")
+    monkeypatch.setenv("TM_BSPLINE", bspline)
     from support.helpers import make_model
     from support.model_cases import VARIANTS
     from turbomace.export.mace_export import export_model
@@ -118,8 +125,11 @@ def test_device_tables_over_budget_fall_back_like_the_host(precision, variant_ca
 
 @pytest.mark.parametrize("device_tables", [True, False])
 @pytest.mark.parametrize("precision", ["fp32", "fp64"])
-def test_quintic_budget_transitions(device_tables, precision, monkeypatch, capfd):
-    """Check inclusive byte thresholds, replay and switching back to the original cubic table."""
+@pytest.mark.parametrize("smaller", ["bspline", "quintic"])
+def test_budget_transitions(smaller, device_tables, precision, monkeypatch, capfd):
+    """Check inclusive byte thresholds, replay and switching back to the original cubic table.
+
+    B-spline tables replace cubic ones over the budget, and quintic tables with TM_BSPLINE=0."""
     from support.helpers import make_model
     from support.model_cases import VARIANTS
     from turbomace.export.mace_export import export_model
@@ -130,6 +140,9 @@ def test_quintic_budget_transitions(device_tables, precision, monkeypatch, capfd
     monkeypatch.setenv("TM_TABLE_DEVICE", str(int(device_tables)))
     monkeypatch.setenv("TM_DEBUG", "1")
     monkeypatch.delenv("TM_CUDA_QUINTIC", raising=False)
+    monkeypatch.delenv("TM_BSPLINE", raising=False)
+    if smaller == "quintic":
+        monkeypatch.setenv("TM_BSPLINE", "0")
     tm = load(prog, device="cuda", precision=precision, spline_mem_budget=1 << 30)
 
     def run(budget, mode):
@@ -146,20 +159,20 @@ def test_quintic_budget_transitions(device_tables, precision, monkeypatch, capfd
         return result, int(match[2])
 
     cubic, nc = run(1 << 30, "cubic")
-    quintic, nq = run(nc - 1, "quintic")
-    assert 0 < nq < nc
+    other, n = run(nc - 1, smaller)
+    assert 0 < n < nc
     assert 0 < tm.spline_error < 2 * tm.spline_tol
     # Reuse the control model to compare both builds at inclusive thresholds.
     monkeypatch.delenv("TM_CUDA_GRID_PRUNE")
-    again, _ = run(nq, "quintic")
+    again, _ = run(n, smaller)
     with pytest.warns(TurboMACEWarning, match="exact radial MLP"):
-        exact, _ = run(nq - 1, "exact")
+        exact, _ = run(n - 1, "exact")
     restored, _ = run(nc, "cubic")
     ref = load(prog, device="cpu", precision="fp64", radial="exact").compute(at, forces=True, stress=True)
     for key in ("energy", "forces", "stress"):
-        np.testing.assert_array_equal(again[key], quintic[key])
+        np.testing.assert_array_equal(again[key], other[key])
         np.testing.assert_array_equal(restored[key], cubic[key])
-        for result in (quintic, exact):
+        for result in (other, exact):
             assert rel(np.asarray(result[key]), np.asarray(ref[key])) < (1e-5 if precision == "fp32" else 1e-6)
 
 
@@ -187,9 +200,10 @@ def test_cubic_prune_only_for_automatic_selection(monkeypatch, capfd, variant_ca
 
 @pytest.mark.parametrize("name", ["density", "nonlinear", "residual"])
 @pytest.mark.parametrize("jit", ["0", "1"])
-def test_quintic_consumers(name, jit, variant_cases, monkeypatch):
+@pytest.mark.parametrize("switch", ["TM_CUDA_QUINTIC", "TM_BSPLINE"])
+def test_quintic_consumers(switch, name, jit, variant_cases, monkeypatch):
     prog, o = variant_cases(name)[0]
-    monkeypatch.setenv("TM_CUDA_QUINTIC", "1")
+    monkeypatch.setenv(switch, "1")
     monkeypatch.setenv("TM_JIT", jit)
     model = load(prog, device="cuda", precision="fp32")
     ref = engine_on_oracle_graph(load(prog, device="cpu", precision="fp64", radial="exact"), o)
@@ -200,6 +214,51 @@ def test_quintic_consumers(name, jit, variant_cases, monkeypatch):
         for key in ("energy", "forces", "stress"):
             if key in ref:
                 assert rel(result[key], ref[key]) < 1e-5, key
+
+
+@pytest.mark.parametrize("precision", ["fp32", "mixed", "fp64"])
+@pytest.mark.parametrize("name", ["residual", "density", "corr4", "hidden_l2", "scalar_only", "bias_readout_multihead",
+                                  "nonlinear_mixed", "gaussian_basis", "att"])
+def test_bspline_tables_match_the_exact_radial_functions(name, precision, variant_cases, monkeypatch):
+    """B-spline rows in every kind of layer. Some convolutions use faster paths for cubic tables only (basis
+    products, fp16 rows, element blocks), so what replaces these is compared with the exact radial functions."""
+    monkeypatch.setenv("TM_BSPLINE", "1")
+    tol = 1e-6 if precision == "fp64" else 1e-5
+    for prog, o in variant_cases(name):
+        model = load(prog, device="cuda", precision=precision)
+        ref = engine_on_oracle_graph(load(prog, device="cpu", precision="fp64", radial="exact"), o)
+        for _ in range(2):
+            result = engine_on_oracle_graph(model, o)
+            assert {k.split()[-1] for k in model.engine.memory_report() if k.startswith("radial ")} == {"bspline"}
+            for key in ("energy", "forces", "stress"):
+                if key in ref:
+                    assert rel(result[key], ref[key]) < tol, (key, rel(result[key], ref[key]))
+
+
+@pytest.mark.parametrize("numbers", [[6], [1, 6, 8]])
+@pytest.mark.parametrize("precision", ["fp32", "mixed", "fp64"])
+def test_bspline_tables_in_a_large_cell(precision, numbers, monkeypatch):
+    """1,000 atoms, for the paths of large graphs, against the exact radial functions in fp64."""
+    from ase.build import bulk
+
+    from support.helpers import make_model
+    from support.model_cases import VARIANTS
+    from turbomace.export.mace_export import export_model
+
+    monkeypatch.setenv("TM_BSPLINE", "1")
+    atoms = bulk("C", "diamond", a=3.57, cubic=True) * (5, 5, 5)
+    atoms.set_atomic_numbers(np.random.default_rng(3).choice(numbers, size=len(atoms)))
+    atoms.rattle(0.05, seed=4)
+    tol = 1e-6 if precision == "fp64" else 1e-5
+    for name in ("residual", "density"):
+        prog = export_model(make_model(**VARIANTS[name]))
+        ref = load(prog, device="cuda", precision="fp64", radial="exact").compute(atoms, forces=True, stress=True)
+        model = load(prog, device="cuda", precision=precision)
+        for _ in range(3):
+            result = model.compute(atoms, forces=True, stress=True)
+            assert abs(result["energy"] - ref["energy"]) / len(atoms) < tol
+            for key in ("forces", "stress"):
+                assert rel(np.asarray(result[key]), np.asarray(ref[key])) < tol, (name, key)
 
 
 @pytest.mark.parametrize("precision", ["fp32", "mixed", "fp64"])

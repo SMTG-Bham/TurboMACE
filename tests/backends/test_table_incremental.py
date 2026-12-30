@@ -134,14 +134,15 @@ def test_cuda_host_table_retry(order):
 @pytest.mark.cuda
 @requires_cuda
 @pytest.mark.parametrize("precision", ["fp32", "fp64"])
-def test_cuda_device_reuse(precision):
+@pytest.mark.parametrize("bspline", ["0", "1"])
+def test_cuda_device_reuse(bspline, precision):
     """Device reuse follows the full grid search and must retain the measured error."""
     import numpy as np
 
     def prepared(incr, stages=STAGES, budgets=None):
         return run("cuda", "nonlinear", precision,
                    {"TM_TABLE_DEVICE": "1", "TM_TABLE_INCR": incr, "TM_TABLE_CACHE": "0",
-                    "TM_CONV_ATOMIC": "0", "TM_DETERMINISTIC": "1"}, stages, budgets)
+                    "TM_BSPLINE": bspline, "TM_CONV_ATOMIC": "0", "TM_DETERMINISTIC": "1"}, stages, budgets)
 
     ref, old_hashes, old_counts = prepared("0")
     out, hashes, counts = prepared("1")

@@ -71,46 +71,55 @@ struct DeviceSpline {
 #else
   __host__ __device__ bool bspline() const { return cstride == 1; }
 #endif
+  // Every sum of products below names its fused operations. The compiler may fuse a * b + c * d in two ways and picks
+  // one by the surrounding code, so kernels that read the same rows would differ in the last bit.
+  __device__ __forceinline__ static Real madd(Real a, Real b, Real c) {
+    if constexpr (sizeof(Real) == sizeof(float))
+      return fmaf(a, b, c);
+    else
+      return fma(a, b, c);
+  }
+  __device__ __forceinline__ static Real poly(Real t, double c0, double c1, double c2, double c3, double c4, double c5) {
+    return madd(t, madd(t, madd(t, madd(t, madd(t, Real(c5), Real(c4)), Real(c3)), Real(c2)), Real(c1)), Real(c0));
+  }
   // the rows' factors at t for the value (w) and, times 1 / h, for the derivative (d)
   __device__ __forceinline__ static void bspline_value(Real t, Real* w) {
     const Real u = Real(1) - t, s = Real(1. / 120), t2 = t * t, u2 = u * u;
     if constexpr (sizeof(Real) == sizeof(float)) {
       w[0] = -s * (u2 * u2 * u);
-      w[1] = -s * (Real(27) + t * (Real(-55) + t * (Real(30) + t * (Real(10) + t * (Real(-15) + t * Real(4))))));
-      w[2] = s * (Real(27) + t * (Real(55) + t * (Real(30) + t * (Real(-10) + t * (Real(-15) + t * Real(6))))));
-      w[3] = s * (Real(1) + t * (Real(5) + t * (Real(10) + t * (Real(10) + t * (Real(5) + t * Real(-4))))));
+      w[1] = -s * poly(t, 27, -55, 30, 10, -15, 4);
+      w[2] = s * poly(t, 27, 55, 30, -10, -15, 6);
+      w[3] = s * poly(t, 1, 5, 10, 10, 5, -4);
       w[4] = s * (t2 * t2 * t);
       w[5] = Real(1);
     } else {
       w[0] = s * (u2 * u2 * u);
-      w[1] = s * (Real(26) + t * (Real(-50) + t * (Real(20) + t * (Real(20) + t * (Real(-20) + t * Real(5))))));
-      w[2] = s * (Real(66) + t2 * (Real(-60) + t2 * (Real(30) + t * Real(-10))));
-      w[3] = s * (Real(26) + t * (Real(50) + t * (Real(20) + t * (Real(-20) + t * (Real(-20) + t * Real(10))))));
-      w[4] = s * (Real(1) + t * (Real(5) + t * (Real(10) + t * (Real(10) + t * (Real(5) + t * Real(-5))))));
+      w[1] = s * poly(t, 26, -50, 20, 20, -20, 5);
+      w[2] = s * madd(t2, madd(t2, madd(t, Real(-10), Real(30)), Real(-60)), Real(66));
+      w[3] = s * poly(t, 26, 50, 20, -20, -20, 10);
+      w[4] = s * poly(t, 1, 5, 10, 10, 5, -5);
       w[5] = s * (t2 * t2 * t);
     }
   }
   __device__ __forceinline__ static void bspline_slope(Real t, Real* d) {
     const Real u = Real(1) - t, s = Real(1. / 24), t2 = t * t, u2 = u * u;
-    const Real q0 = s * (u2 * u2);
-    const Real q1 = s * (Real(11) + t * (Real(-12) + t * (Real(-6) + t * (Real(12) + t * Real(-4)))));
-    const Real q2 = s * (Real(11) + t * (Real(12) + t * (Real(-6) + t * (Real(-12) + t * Real(6)))));
-    const Real q3 = s * (Real(1) + t * (Real(4) + t * (Real(6) + t * (Real(4) + t * Real(-4)))));
-    const Real q4 = s * (t2 * t2);
+    const Real p1 = madd(t, madd(t, madd(t, madd(t, Real(-4), Real(12)), Real(-6)), Real(-12)), Real(11));
+    const Real p2 = madd(t, madd(t, madd(t, madd(t, Real(6), Real(-12)), Real(-6)), Real(12)), Real(11));
+    const Real p3 = madd(t, madd(t, madd(t, madd(t, Real(-4), Real(4)), Real(6)), Real(4)), Real(1));
     if constexpr (sizeof(Real) == sizeof(float)) {
-      d[0] = q0;
-      d[1] = q1;
-      d[2] = q2;
-      d[3] = q3;
-      d[4] = q4;
+      d[0] = s * (u2 * u2);
+      d[1] = s * p1;
+      d[2] = s * p2;
+      d[3] = s * p3;
+      d[4] = s * (t2 * t2);
       d[5] = Real(0);
     } else {
-      d[0] = -q0;
-      d[1] = q0 - q1;
-      d[2] = q1 - q2;
-      d[3] = q2 - q3;
-      d[4] = q3 - q4;
-      d[5] = q4;
+      d[0] = -s * (u2 * u2);
+      d[1] = s * madd(u2, u2, -p1);
+      d[2] = s * (p1 - p2);
+      d[3] = s * (p2 - p3);
+      d[4] = s * madd(-t2, t2, p3);
+      d[5] = s * (t2 * t2);
     }
   }
   // the six numbers the factors apply to
@@ -136,15 +145,15 @@ struct DeviceSpline {
   // Sum of the products, the largest terms last. fp32 values: the coefficient z[5] plus the differences' terms
   __device__ __forceinline__ static Real bspline_dot(const Real* z, const Real* w) {
     if constexpr (sizeof(Real) == sizeof(float))
-      return z[5] + (w[2] * z[2] + (w[1] * z[1] + (w[3] * z[3] + (w[0] * z[0] + w[4] * z[4]))));
+      return z[5] + madd(w[2], z[2], madd(w[1], z[1], madd(w[3], z[3], madd(w[0], z[0], w[4] * z[4]))));
     else
-      return w[2] * z[2] + (w[3] * z[3] + (w[1] * z[1] + (w[4] * z[4] + (w[0] * z[0] + w[5] * z[5]))));
+      return madd(w[2], z[2], madd(w[3], z[3], madd(w[1], z[1], madd(w[4], z[4], madd(w[0], z[0], w[5] * z[5])))));
   }
   __device__ __forceinline__ static Real bspline_dslope(const Real* z, const Real* d) {
     if constexpr (sizeof(Real) == sizeof(float))
-      return d[2] * z[2] + (d[1] * z[1] + (d[3] * z[3] + (d[0] * z[0] + d[4] * z[4])));
+      return madd(d[2], z[2], madd(d[1], z[1], madd(d[3], z[3], madd(d[0], z[0], d[4] * z[4]))));
     else
-      return d[2] * z[2] + (d[3] * z[3] + (d[1] * z[1] + (d[4] * z[4] + (d[0] * z[0] + d[5] * z[5]))));
+      return madd(d[2], z[2], madd(d[3], z[3], madd(d[1], z[1], madd(d[4], z[4], madd(d[0], z[0], d[5] * z[5])))));
   }
   // column c at the factors w (and d: the derivative in t)
   __device__ __forceinline__ Real bspline_at(const Real* row, const Real* w, long long c) const {

@@ -65,7 +65,7 @@ def assert_spline_tables_used(model):
     expected = {model.value_ids[op.output] for op in model.program.ops if op.op == "radial"}
     assert expected and len(tables) == len(expected), (expected, tables)
     assert {int(k.split()[1]) for k in tables} == expected, (expected, tables)
-    assert all(k.split()[-1] in {"cubic", "quintic", "xtable"} and v > 0 for k, v in tables.items()), tables
+    assert all(k.split()[-1] in {"cubic", "bspline", "quintic", "xtable"} and v > 0 for k, v in tables.items()), tables
     assert sum(tables.values()) == stats["spline_tables"], (tables, stats["spline_tables"])
 
 
