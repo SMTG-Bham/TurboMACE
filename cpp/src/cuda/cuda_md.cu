@@ -524,7 +524,7 @@ void cuda_md_chain(int64_t n_systems, int m, uintptr_t xi, uintptr_t p, uintptr_
 
 void cuda_md_cell(int64_t n_systems, int op, uintptr_t a, uintptr_t b, uintptr_t out, uintptr_t stream) {
   if (n_systems <= 0) return;
-  if (op < 0 || op > md_cell::kDet || (op == md_cell::kUnrotate && !b)) throw std::invalid_argument("invalid 3x3 matrix function");
+  if (op < 0 || op >= md_cell::kOps || (op == md_cell::kUnrotate && !b)) throw std::invalid_argument("invalid 3x3 matrix function");
   const unsigned blocks = unsigned(std::min<int64_t>((n_systems + 31) / 32, 65535));
   k_md_cell<<<blocks, 32, 0, reinterpret_cast<cudaStream_t>(stream)>>>(n_systems, op, P<const double>(a),
                                                                        P<const double>(b), P<double>(out));

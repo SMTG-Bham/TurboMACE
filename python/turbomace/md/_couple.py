@@ -8,11 +8,14 @@ Metal, and systems spread over several devices (``domains=``)."""
 
 from __future__ import annotations
 
+import math
+
 import torch
 
 from .. import _core
 
-_BUSSI, _CHAIN, _RESCALE, MTK_BEFORE, MTK_MOVE, MTK_AFTER, PISTON_MOVE, PISTON_KICK = range(8)  # md_couple::Kind
+(_BUSSI, _CHAIN, _RESCALE, MTK_BEFORE, MTK_MOVE, MTK_AFTER, PISTON_MOVE, PISTON_KICK, _MELCHIONNA_KICK,
+ _MELCHIONNA_MOVE, _HOOVER) = range(11)  # md_couple::Kind
 
 
 def _offsets(system, n):
@@ -63,7 +66,7 @@ def _run_cell(st, a, arrays):
     """:func:`_run` for a step that moves the cell and its volume."""
     cell, volume = st.cell.contiguous(), st.volume if st.static_cell else st.volume.clone()
     arrays.update(pos=st.pos, virial=st.W.contiguous(), cell=cell, volume=volume)
-    if a.dims == 9:
+    if a.dims == 9 and "cell_ref" not in arrays:
         arrays["cell_ref"] = st.cell_ref.contiguous()
     _run(st, a, arrays)
     st.set_cell(cell, volume)
@@ -108,16 +111,16 @@ def rescale_cell(st, pressure, compressibility, tau, r):
     return True
 
 
-def mtk(st, kind, pressure, p, bath_mass, chain_dof, xi, p_xi, q, sub, steps):
+def mtk(st, kind, pressure, p, bath_mass, chain_dof, xi, p_xi, q, sub, steps, mask=None):
     """A part (``MTK_BEFORE``, ``MTK_MOVE`` or ``MTK_AFTER``) of the step of a Martyna-Tobias-Klein barostat with the
-    momentum ``p``, ``(S,)`` or ``(S, 3, 3)``."""
-    step = _begin(st, kind, 1 if p.dim() == 1 else 9)
+    momentum ``p``: ``(S,)``, ``(S, 3, 3)``, or ``(S, 3)`` for the cell vectors that ``mask`` ``(3,)`` selects."""
+    step = _begin(st, kind, math.prod(p.shape[1:]))
     if step is None:
         return False
     a, arrays = step
     a.pressure, a.chain_dof = pressure, chain_dof
     _chain(a, arrays, xi, p_xi, q, sub, steps)
-    arrays.update(momentum=p, bath_mass=bath_mass)
+    arrays.update(momentum=p, bath_mass=bath_mass, **({} if mask is None else {"mask": mask}))
     if kind == MTK_MOVE:
         _run_cell(st, a, arrays)
     else:  # (the cell and its orientation are read, or not used)
@@ -142,4 +145,33 @@ def piston(st, kind, pressure, velocity, bath_mass, friction=0.0, noise=None, he
     else:
         arrays.update(pos=st.pos, virial=st.W.contiguous(), cell=st.cell.contiguous(), volume=st.volume)
         _run(st, a, arrays)
+    return True
+
+
+def melchionna(st, move, pressure, eta, bath_mass, frame, allowed):
+    """The part of the step of a Melchionna barostat with the strain rate ``eta`` in ``frame`` (both ``(S, 3, 3)``) that
+    moves the positions and the cell (``move``), or the half step that acts on the velocities. ``allowed`` ``(3, 3)``
+    selects the components that change."""
+    step = _begin(st, _MELCHIONNA_MOVE if move else _MELCHIONNA_KICK, 9)
+    if step is None:
+        return False
+    a, arrays = step
+    a.pressure = pressure
+    arrays.update(momentum=eta, bath_mass=bath_mass, cell_ref=frame, mask=allowed)
+    if move:
+        _run_cell(st, a, arrays)
+    else:
+        arrays.update(pos=st.pos, virial=st.W.contiguous(), cell=st.cell.contiguous(), volume=st.volume)
+        _run(st, a, arrays)
+    return True
+
+
+def hoover(st, zeta, xi, q):
+    """A half step of one Nose-Hoover friction ``zeta`` with its integral ``xi`` and mass ``q``, all ``(S,)``."""
+    step = _begin(st, _HOOVER)
+    if step is None:
+        return False
+    a, arrays = step
+    arrays.update(p_xi=zeta, xi=xi, q=q)
+    _run(st, a, arrays)
     return True
