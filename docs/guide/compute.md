@@ -238,7 +238,7 @@ feature. Existing fp32 spline exports need no changes. Fitting and validation
 still cover the full table. The message `factored joint radial derivative`
 identifies a launch that uses this sum.
 
-On the CPU, and with CUDA in `precision="fp32"` or `"mixed"`, the Python
+On the CPU, and with CUDA in `precision="fp32"` or `"mixed"`, the
 loader checks for a convolution followed by a linear projection and a
 scalar symmetric contraction. If all angular projection weights become
 zero in fp32 and no other operation uses those intermediates, the loader
@@ -263,7 +263,8 @@ keeps the original parameters if the product reaches 2⁹⁷. Such a factor
 could bring 2⁻¹⁵⁰ up to half an ulp at one. This screens for rescaled
 weights. It does not bound the activations, the number of neighbours
 or cancellation in a particular calculation. Set `TM_ZERO_PROJECTION=0`
-before loading to compare against the original projections.
+before loading to compare against the original projections. The LAMMPS
+pair style makes the same checks on the CPU, but not yet with CUDA.
 
 With `precision="fp32"` and `radial="exact"`, the loader also checks which
 radial columns the remaining convolutions read. If they all use a prefix
