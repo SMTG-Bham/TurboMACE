@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- [D3 dispersion on the CPU](docs/guide/dispersion.md#cpu-performance) no longer
+  builds neighbour lists for periodic systems of up to about 1,800 atoms with
+  Becke-Johnson damping. It sums over atom pairs and their periodic images
+  instead. Energies and forces agree with the lists to rounding.
+
 - [MD can call the model every few steps](docs/guide/md.md#call-the-model-every-few-steps)
   with `MD(model, fast_model=fast, full_every=K)`. `fit_fast_model` fits the
   inexpensive model that is integrated in between to a short ordinary run.
