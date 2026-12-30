@@ -508,7 +508,7 @@ def test_cpu_conv_backward_on_spline_rows(tmp_path, isa):
         ("agnesi_zbl", dict(VARIANTS["agnesi_zbl"]), {}),
         ("att", dict(VARIANTS["att"]), {}),
         ("exact", {}, dict(radial="exact")),
-        ("c12", dict(hidden="12x0e+12x1o"), {}),
+        ("c10", dict(hidden="10x0e+10x1o"), {}),  # not whole pairs of vectors at any width: 2 doubles on arm64
     ])
     run = lambda threads="4", names=None, **kw: _run_part(  # noqa: E731
         tmp_path, cases, dict(TM_ISA=isa, OMP_NUM_THREADS=threads, **kw), names=names)[0]
@@ -516,7 +516,7 @@ def test_cpu_conv_backward_on_spline_rows(tmp_path, isa):
     _close(got, ref)
     for k in got:
         precision, name, graph, output = k.split("/")
-        if name != "att" and (name != "c12" or x86_packed_default(isa)):  # as in test_cpu_conv_partial_fusion
+        if name != "att" and (name != "c10" or x86_packed_default(isa)):  # as in test_cpu_conv_partial_fusion
             assert got[k].tobytes() == one[k].tobytes(), k
         if name not in applies or output in ("energy", "node_energy"):
             assert got[k].tobytes() == ref[k].tobytes(), k
