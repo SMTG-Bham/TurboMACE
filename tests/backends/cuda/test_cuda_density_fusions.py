@@ -7,6 +7,8 @@
 - TM_ZBL_DV_WARP: the large-graph ZBL kernel's backward reads the dV/dr its forward stored;
 - TM_SYMCON_DIVF: the tree kernels also do the node_div's forward, scaling the linear's unscaled output as they read
   it (the same bits; default fp32 engines only);
+- TM_PLAN_DIV: the plan does not keep the scaled message for a node_div backward that the contraction does (the same
+  bits in less memory);
 - TM_ZBL_ES / TM_ZBL_BWD_ES: the ZBL op's forward (same bits) and backward (rounding level) in the density pair's
   k_edge_sum2 launches; TM_ZBL_F32: fp32 engines evaluate the potential in float arithmetic, TM_ZBL_FAST the double
   one with u^p by multiplications and r / a once (rounding level).
@@ -122,6 +124,26 @@ def test_cuda_symcon_divf_is_bit_identical(tmp_path):
         assert on.keys() == off.keys() and on
         for key in on:
             assert np.array_equal(on[key], off[key]), (basis, key)
+
+
+def test_cuda_plan_frees_scaled_messages(tmp_path):
+    """TM_PLAN_DIV: when the contraction does the node_div's backward, the plan gives the memory of the scaled message
+    to the gradient of the convolution's output. The same bits with a smaller arena untiled, and nothing changes tiled,
+    checkpointed or energy-only."""
+    import re
+
+    skip_unless_cuda()
+    for basis in ("0", "1"):
+        common = {"TM_CONV_BASIS": basis, "TM_CONV_BASIS_MIN": "1", "TM_DETERMINISTIC": "1"}
+        off, err0 = _run(tmp_path, f"plan0-{basis}", {**common, "TM_PLAN_DIV": "0"})
+        on, err1 = _run(tmp_path, f"plan1-{basis}", common)
+        assert on.keys() == off.keys() and on
+        for key in on:
+            assert np.array_equal(on[key], off[key]), (basis, key)
+        peak0, peak1 = ([float(x) for x in re.findall(r"^arena: .*? peak ([0-9.]+) KB/atom", err, re.M)]
+                        for err in (err0, err1))
+        assert len(peak0) == len(peak1) and all(a <= b for a, b in zip(peak1, peak0))
+        assert sum(a < 0.9 * b for a, b in zip(peak1, peak0)) >= 4  # (both precisions and sizes)
 
 
 def test_cuda_zbl_in_edge_sum_pair(tmp_path):

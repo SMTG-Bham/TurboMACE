@@ -2038,6 +2038,12 @@ __device__ __forceinline__ void ro_bwd(long long n, int l, const SymRoArgs& a, c
     NodeDivFold* f = nd_op->div_fold();
     return f && E.val(f->rho).needs_grad && E.val(f->rho).grad.p ? f : nullptr;
   }
+  // (the plan makes ovw(0) true: this op is its input's only reader and may overwrite its gradient)
+  NodeDivFold* takes_div(CudaEngineImpl& E) const override {
+    if (!jit_bwd || !tree_live || !jit_bwd_nd || !nd_op || !may_overwrite(0)) return nullptr;
+    NodeDivFold* f = nd_op->div_fold();
+    return f && E.val(in[0]).needs_grad && E.val(f->rho).needs_grad ? f : nullptr;
+  }
   void backward(CudaEngineImpl& E) override {
     if (fb_did) return;
     if (fwd_div_now) {  // (TM_SYMCON_DIVF; ndf_ok: never; the linear's node_div backward would read x as y)

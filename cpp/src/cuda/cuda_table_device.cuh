@@ -549,7 +549,7 @@ struct TbMlp {
   std::vector<G> gs;
   DBuf<double> bw, radii;
   TbBasis B{};
-  int64_t n_out = 0, nb = 0, mw = 1, cap = 0;
+  int64_t n_out = 0, nb = 0, mw = 1, cap = 0;  // mw: the widest activation, cap: rows per batch
   double r_cut = 0;
   int apply_cutoff = 0;
   bool rowwise = false;  // the values of a row do not depend on the batch it comes in (up to 2^18 rows per batch)
@@ -603,12 +603,18 @@ struct TbMlp {
         DL.eps = HL.ln_eps;
         DL.cst = HL.cst;
         DL.act = HL.act;
-        mw = std::max(mw, HL.n_out);
+        // (eval writes the last layer straight into Y and D)
+        if (j + 1 < HG.layers.size() || HL.n_out != HG.ncol) mw = std::max(mw, HL.n_out);
       }
     }
-    // rows per batch: the scratch (two [2 rows, mw] activations) and Y, D [rows, n_out] within about 512 MB, and at
-    // least one whole segment's knots (4097) plus slack
-    cap = std::max<int64_t>(8193, (int64_t(512) << 20) / (8 * (4 * mw + 2 * n_out + 4)));
+    // at least one whole segment's knots (4097) plus slack
+    cap = batch_rows(0, 8193);
+  }
+  // Rows per batch: the two [2 rows, mw] activations, Y, D [rows, n_out] and the caller's [rows, extra] within 128 MB,
+  // but at least this many rows. The tables are built before the graph's arrays, so more than those take would raise
+  // the peak of small systems.
+  int64_t batch_rows(int64_t extra, int64_t least) const {
+    return std::max<int64_t>(least, (int64_t(128) << 20) / (8 * (4 * mw + 2 * n_out + extra + 4)));
   }
   void reserve(int64_t rows) {
     X.ensure_exact(size_t(2 * rows * mw));

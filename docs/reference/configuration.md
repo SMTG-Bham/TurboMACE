@@ -1074,6 +1074,7 @@ can also increase fp32 errors.
 | `TM_NL_GATE_LOAD=0` | Materialise the gated output before the following CPU linear layer. |
 | `TM_OVERWRITE=0` | Zero CPU gradients before accumulating contributions. |
 | `TM_PLAN=0` | Allocate separate node-value buffers on CPU, CUDA or HIP. This also disables CUDA tiling. |
+| `TM_PLAN_DIV=0` | Keep the density-scaled message of an untiled CUDA call until its linear layer's backward, although the symmetric contraction already did the part that reads it (`TM_SYMCON_DIV`). The results are the same and the node arena is larger. |
 | `TM_POLAR_ROWS=0` | Split packed polar matrix products only over columns on CPU. `TM_POLAR_PACK` selects packed products. |
 | `TM_REX_BLOCK=0` | Materialise exact radial weights and derivatives for every CPU edge, subject to `TM_REX_MB`. |
 | `TM_REX_KERNEL=0/1` | Select BLAS (0) or the packed kernel (1) for the last layer of the blocked exact radial MLP. The default is packed on x86-64 builds with AVX2 and FMA, and BLAS elsewhere. |

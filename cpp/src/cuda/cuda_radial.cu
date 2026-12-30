@@ -2154,6 +2154,7 @@ struct NdFold : NodeDivFold {
       by_consumer = false;
       return;
     }
+    if (!y_kept && E.gv.N > 0) throw std::logic_error("node_div: the plan did not keep its output for this backward");
     if (E.gv.N > 0) nd->run_bwd(E, y, g, scale_g ? g : nullptr, true, set_grho);
   }
 };

@@ -3328,7 +3328,7 @@ struct CLinear : COp {
   NodeDivFold* div_fold() const override { return fold.get(); }
   void bwd_reads(std::vector<int>& v) const override {
     if (!fold) return;
-    v.push_back(out);  // (the node_div's backward reads y and rho)
+    if (fold->y_kept) v.push_back(out);  // (the node_div's backward reads y and rho)
     v.push_back(fold->rho);
   }
   // The composed readout and the next interaction both project the same

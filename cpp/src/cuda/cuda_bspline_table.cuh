@@ -3,12 +3,12 @@
 // anonymous namespace. The host decides as in RadialOp::prepare_bspline, which stays the fallback; the two differ at
 // rounding level, for the reasons given in cuda_table_device.cuh.
 
-// A run of a batch. Its data are rows [row, row + n) of Y and D, its test points follow, and its coefficients take
-// the same rows of C.
+// A run of a batch. Its data are rows [row, row + n) of Y and D, its test points follow, and its coefficients are rows
+// [coef, coef + n) of C.
 struct TbRun {
   const double* map;  // [n][n], the run's data to its coefficients
   double h;
-  int64_t row, q;     // q: its first table row (fill only)
+  int64_t row, coef, q;  // q: its first table row (fill only)
   int32_t n, slopes;  // data rows from slopes on are derivatives
 };
 struct TbRunRow {
@@ -23,7 +23,7 @@ __global__ void k_tb_run_coef(int64_t n_out, const TbRunRow* __restrict__ rows, 
     double v = 0, s = 0;
     for (int j = 0; j < r.slopes; ++j) v = fma(w[j], Y[(r.row + j) * n_out + c], v);
     for (int j = r.slopes; j < r.n; ++j) s = fma(w[j], D[(r.row + j) * n_out + c], s);
-    C[(r.row + at.i) * n_out + c] = v + r.h * s;
+    C[(r.coef + at.i) * n_out + c] = v + r.h * s;
   }
 }
 // coefficients into the table: c, and in fp32 the differences from the next row (pitch columns further), both formed
@@ -33,7 +33,7 @@ __global__ void k_tb_run_store(int64_t n_out, int64_t pitch, int64_t stride, con
                                const TbRun* __restrict__ runs, const double* __restrict__ C, T* __restrict__ table) {
   const TbRunRow at = rows[blockIdx.x];
   const TbRun r = runs[at.run];
-  const double* c0 = C + (r.row + at.i) * n_out;
+  const double* c0 = C + (r.coef + at.i) * n_out;
   T* dst = table + (r.q + at.i) * stride;
   for (int64_t c = threadIdx.x; c < pitch; c += blockDim.x) {
     const bool in = c < n_out;
@@ -131,15 +131,15 @@ bool build_bspline_device(CudaEngineImpl& E, RadialOp& h, double tol, double& la
   TbMlp mlp(h);
   // A pair keeps its rows when another element is added, so they must not depend on the pairs built with it.
   mlp.rowwise = env_on("TM_TABLE_FIXED");
-  const int64_t cap = mlp.cap = std::min<int64_t>(mlp.cap, 1 << 18);
+  // A batch holds whole runs with their test points, the coefficients of a third of its rows: mostly a quarter are data.
+  constexpr int64_t kMostData = bs::kMaxPerSeg + bs::kDegree;
+  static_assert(bs::kMaxRun <= bs::kMaxPerSeg);
+  const int64_t cap = mlp.cap = std::min<int64_t>(mlp.batch_rows(no / 3, 4096), 1 << 18);
+  const int64_t cap_coef = std::max(cap / 3, kMostData);
   mlp.reserve(cap);
-  DBuf<double> dcolmax, spare, terr;
-  // the coefficients replace the last activations of the MLP
-  double* C = mlp.Z.p;
-  if (2 * mlp.mw < no) {
-    spare.ensure_exact(size_t(cap * no));
-    C = spare.p;
-  }
+  DBuf<double> dcolmax, coef, terr;
+  coef.ensure_exact(size_t(cap_coef * no));
+  double* const C = coef.p;
   bs::Maps maps;
   std::map<int64_t, DBuf<double>> dmaps;
   auto map_of = [&](int64_t M) {
@@ -154,7 +154,7 @@ bool build_bspline_device(CudaEngineImpl& E, RadialOp& h, double tol, double& la
   DBuf<TbRunRow> drows;
   DBuf<TbRunTest> dtests;
   druns.ensure_exact(size_t(cap / 6 + 1));
-  drows.ensure_exact(size_t(cap));
+  drows.ensure_exact(size_t(cap_coef));
   dtests.ensure_exact(size_t(cap));
   int64_t rows_searched = 0;
   // The coefficients of these runs and their errors: with a scale the largest of each segment, e[segment]; without one
@@ -209,8 +209,9 @@ bool build_bspline_device(CudaEngineImpl& E, RadialOp& h, double tol, double& la
       const int64_t M = r.intervals(), n = r.rows();
       const auto points = bs::test_points(r.m);
       const double a = r.s0 * SL, hh = SL / r.m;
-      if (int64_t(rr.size()) + n + int64_t(points.size()) * (r.s1 - r.s0) > cap) flush();
-      const int64_t row = int64_t(rr.size());
+      if (int64_t(rr.size()) + n + int64_t(points.size()) * (r.s1 - r.s0) > cap || int64_t(bw.size()) + n > cap_coef)
+        flush();
+      const int64_t row = int64_t(rr.size()), coef0 = int64_t(bw.size());
       const auto x = bs::data_points(M);
       auto push = [&](double at) {
         rr.push_back(at);
@@ -223,13 +224,13 @@ bool build_bspline_device(CudaEngineImpl& E, RadialOp& h, double tol, double& la
         push(knot_r(a + x[size_t(i)] * hh));
         bw.push_back(TbRunRow{int32_t(br.size()), int32_t(i)});
       }
-      br.push_back(TbRun{map_of(M), hh, row, r.row0, int32_t(n), slopes});
+      br.push_back(TbRun{map_of(M), hh, row, coef0, r.row0, int32_t(n), slopes});
       for (int s = r.s0; s < r.s1; ++s) {
         for (const auto& [i, t] : points) {
           const int64_t q = int64_t(s - r.s0) * r.m + i;
           const double at = a + (double(q) + t) * hh;
           if (at < rmin) continue;
-          bt.push_back(TbRunTest{t, double(r.m) / SL, (store ? r.row0 : row) + q, int64_t(rr.size()), task});
+          bt.push_back(TbRunTest{t, double(r.m) / SL, (store ? r.row0 : coef0) + q, int64_t(rr.size()), task});
           push(at);
         }
         if (!store) ++task;
