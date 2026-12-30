@@ -261,7 +261,7 @@ class Exp(Preconditioner):
                         "cg": self._uses_cg(dev) and not self._small(ctx)}
 
     def _ensure(self, st, ctx):
-        """Build the graph if missing (first step, after a refill) or when a system needs it (one host read).
+        """Return the graph and whether probes can still be active. Rebuild if missing or a system needs it.
 
         A system is rebuilt at its current geometry when it has none yet or one of its atoms moved more than
         ``rebuild * r_nn`` since its last build; every other system keeps the geometry of its last build
@@ -273,15 +273,19 @@ class Exp(Preconditioner):
         far = moved > (self.rebuild * st["p_rnn"]).index_select(0, ctx.system)
         need = need | torch.zeros_like(need).index_fill_(0, ctx.system[far], True)
         g = st.get("_graph")
-        if g is not None and g["n"] == n and not bool(need.any()):
-            return g
+        pending = True
+        if g is not None and g["n"] == n:
+            # Share the rebuild decision's host read. Include dormant systems, which may start a probe later.
+            rebuild, pending = torch.stack((need.any(), (st["p_phase"] != 2).any())).tolist()
+            if not rebuild:
+                return g, pending
         atoms = need.index_select(0, ctx.system).unsqueeze(-1)
         pos = torch.where(atoms, ctx.positions, st["p_ref"][:n])
         cell = torch.where(need.view(-1, 1, 1), ctx.cell, st["p_rcell"])
         st["p_ref"] = torch.cat([pos, st["p_ref"][n:]])
         st["p_rcell"], st["p_built"] = cell, torch.ones_like(need)
         self._build(st, dataclasses.replace(ctx, positions=pos, cell=cell))
-        return st["_graph"]
+        return st["_graph"], pending
 
     # ---- the operator: atom rows L + c_stab (times mu), cell rows mu_c
 
@@ -390,7 +394,9 @@ class Exp(Preconditioner):
     def begin(self, st, lay, ctx, x, g, live):
         """Probe bookkeeping before an optimiser step. Returns ``(probing, dr)``: the systems whose step this is
         the test displacement ``dr`` (eq. 15). Systems whose probe was evaluated get ``mu`` (and ``mu_c``) here."""
-        graph = self._ensure(st, ctx)
+        graph, pending = self._ensure(st, ctx)
+        if not pending:
+            return torch.zeros_like(live), torch.zeros_like(x)
         n = ctx.n_atoms
         cell_rows = x.shape[0] > n
         need_mu = torch.isnan(st["p_mu"]) | (torch.isnan(st["p_muc"]) if cell_rows else torch.zeros_like(live))
