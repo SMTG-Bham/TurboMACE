@@ -25,6 +25,7 @@ import math
 import torch
 from ase import units
 
+from . import _mat3
 from . import integrators as integ
 from .component import Barostat, Stage, finite, positive
 
@@ -69,9 +70,9 @@ class CRescale(Barostat):
 
     @property
     def graph_safe(self):
-        """Isotropic: pure device work, captured in the MD step graphs; anisotropic takes ``torch.linalg.inv``,
-        which reads its status on the host, and molecular scaling indexes the clusters."""
-        return not self.anisotropic and not self.molecular
+        """Pure device work, captured in the MD step graphs (anisotropic: with the kernels of
+        :mod:`turbomace.md._mat3`); molecular scaling indexes the clusters."""
+        return not self.molecular and (not self.anisotropic or _mat3.graph_safe())
 
     def __init__(self, pressure: float = 0.0, compressibility: float = 0.45, tau: float = 1000.0,
                  anisotropic: bool = False, molecular: bool = False):
@@ -100,13 +101,13 @@ class CRescale(Barostat):
                 r = st.constraints.cell(st, r)
             mu = integ.crescale_mu_aniso(k_tensor, st.W, st.volume, st.kt, p0, beta, tau_p, dt, r)
             st.pos.copy_(self._move(st, mu))
-            self._scale_velocity(st, torch.linalg.inv(mu))
+            self._scale_velocity(st, _mat3.inverse(mu))
             cell = st.cell @ mu
-            q = integ.unrotate(cell, st.cell_ref)  # keep the box's orientation (a rigid rotation of everything)
+            q = _mat3.unrotate(cell, st.cell_ref)  # keep the box's orientation (a rigid rotation of everything)
             cell = cell @ q
             for x in (st.pos, st.vel, st.forces):
                 x.copy_(torch.einsum("ni,nij->nj", x, q[st.system]))
-            st.set_cell(cell, torch.linalg.det(cell).abs())
+            st.set_cell(cell, _mat3.det(cell).abs())
         else:
             k = self._kinetic(st)
             tr_w = st.W.diagonal(dim1=1, dim2=2).sum(1)
@@ -173,9 +174,9 @@ class BerendsenBarostat(Barostat):
 
     @property
     def graph_safe(self):
-        """Isotropic: pure device work; the other modes take ``torch.linalg.det``; molecular scaling indexes
-        the clusters."""
-        return self.mode == "isotropic" and not self.molecular
+        """Pure device work (the modes that change the cell's shape: with the kernels of :mod:`turbomace.md._mat3`);
+        molecular scaling indexes the clusters."""
+        return not self.molecular and (self.mode == "isotropic" or _mat3.graph_safe())
 
     def __init__(self, pressure: float = 0.0, compressibility: float = 0.45, tau: float = 1000.0,
                  mode: str = "isotropic", molecular: bool = False):
@@ -212,11 +213,11 @@ class BerendsenBarostat(Barostat):
         st.pos.copy_(self._move(st, mu))
         cell = st.cell @ mu
         if self.mode == "anisotropic":
-            q = integ.unrotate(cell, st.cell_ref)  # keep the box's orientation (a rigid rotation of everything)
+            q = _mat3.unrotate(cell, st.cell_ref)  # keep the box's orientation (a rigid rotation of everything)
             cell = cell @ q
             for x in (st.pos, st.vel, st.forces):
                 x.copy_(torch.einsum("ni,nij->nj", x, q[st.system]))
-        st.set_cell(cell, torch.linalg.det(cell).abs())
+        st.set_cell(cell, _mat3.det(cell).abs())
 
 
 class LangevinPiston(Barostat):
@@ -284,9 +285,9 @@ class LangevinPiston(Barostat):
 
     @property
     def graph_safe(self):
-        """Isotropic: pure device work, its state in the step graphs' ring; anisotropic takes
-        ``torch.linalg.inv``, and molecular scaling indexes the clusters."""
-        return not self.anisotropic and not self.molecular
+        """Pure device work, its state in the step graphs' ring (anisotropic: with the kernels of
+        :mod:`turbomace.md._mat3`); molecular scaling indexes the clusters."""
+        return not self.molecular and (not self.anisotropic or _mat3.graph_safe())
 
     def __init__(self, pressure: float = 0.0, compressibility: float = 0.45, tau: float = 1000.0,
                  friction: float = 0.005, anisotropic: bool = False, molecular: bool = False, *, track_heat=False):
@@ -340,7 +341,7 @@ class LangevinPiston(Barostat):
         nkt = (self._dof(st) / 3.0 * st.kt)[:, None]
         if self.anisotropic:
             cell = st.cell
-            g = cell @ st.W @ torch.linalg.inv(cell)  # h W h^-1: dU/dL_mu = (h W h^-1)_mu,mu / L_mu
+            g = cell @ st.W @ _mat3.inverse(cell)  # h W h^-1: dU/dL_mu = (h W h^-1)_mu,mu / L_mu
             return (nkt - g.diagonal(dim1=1, dim2=2) - p0 * st.volume[:, None]) / self._coords(cell, st.volume)
         tr_w = st.W.diagonal(dim1=1, dim2=2).sum(1)[:, None]
         return (nkt - tr_w / 3.0) / st.volume[:, None] - p0
@@ -373,7 +374,7 @@ class LangevinPiston(Barostat):
         if self.molecular:  # eq. 32 for the scaled centres: R' = lambda R + (c - 1) dt V, the atoms follow rigidly
             eye = torch.eye(3, dtype=lam.dtype, device=lam.device)
             if self.anisotropic:
-                inv = torch.linalg.inv(st.cell)
+                inv = _mat3.inverse(st.cell)
                 m = inv @ (lam[:, :, None] * st.cell)
                 mc = inv @ ((2 * lam / (1 + lam) - 1)[:, :, None] * st.cell)
                 new_cell, new_vol = lam[:, :, None] * st.cell, st.volume * lam.prod(1)
@@ -393,7 +394,7 @@ class LangevinPiston(Barostat):
             st.set_cell(st.cell * lam[:, :, None], st.volume * lam[:, 0] ** 3)
             return
         cell = st.cell
-        inv = torch.linalg.inv(cell)
+        inv = _mat3.inverse(cell)
         m = inv @ (lam[:, :, None] * cell)  # r -> r h^-1 diag(lambda) h
         mc = inv @ ((2 * lam / (1 + lam) - 1)[:, :, None] * cell)  # h^-1 (C - I) h, C = diag(2 lam/(1 + lam))
         st.pos.copy_(torch.einsum("ni,nij->nj", st.pos, m[st.system])

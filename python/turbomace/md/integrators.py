@@ -252,17 +252,6 @@ def barostat_normals_aniso(sys_keys, step, seed):
     return hashed_normals(keys, step, barostat_stream(seed)).reshape(-1, 3, 3)
 
 
-def unrotate(cell, ref_cell):
-    """Rotations ``Q`` ``(S, 3, 3)`` that make each ``ref_cell^-1 (cell Q)`` symmetric (row convention).
-
-    Symmetric rescaling steps add no rotation of their own, but their product is not symmetric, so the box would
-    slowly turn; rotating the whole system (cell, positions, velocities, forces) by ``Q`` after each step removes
-    it exactly. ``Q = V W^T`` from the SVD ``ref^-1 cell = W Sigma V^T`` (the polar decomposition)."""
-    g = torch.linalg.solve(ref_cell, cell)
-    w, _, vh = torch.linalg.svd(g)
-    return vh.transpose(1, 2) @ w.transpose(1, 2)
-
-
 # ---------------------------------------------------------------- Andersen stochastic collisions
 # H. C. Andersen, J. Chem. Phys. 72, 2384 (1980), constant-temperature MD: every particle suffers stochastic
 # collisions with a heat bath, a Poisson process of rate nu; at a collision its momentum is replaced by one drawn

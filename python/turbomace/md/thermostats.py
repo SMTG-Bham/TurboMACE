@@ -306,6 +306,7 @@ class Andersen(_Heat, Thermostat):
     stages = (Stage.POST_STEP,)
     mps_state = True
     params = ("collision_frequency",)
+    graph_safe = True
 
     def __init__(self, collision_frequency: float = 0.01, *, track_heat=False):
         self._set_heat(track_heat)
@@ -369,6 +370,7 @@ class GJF(_Heat, Thermostat):
     stages = (Stage.AFTER_KICK, Stage.POST_STEP)
     mps_state = True
     params = ("friction",)
+    graph_safe = True  # its velocity correction is carried in the step graphs' ring
     state_tags = {"dv": "step"}  # u - w, written after the first half kick, added after the second
 
     def __init__(self, friction: float = 0.01, *, track_heat=False):
@@ -437,6 +439,7 @@ class VECLangevin(_Heat, Thermostat):
     stages = (Stage.AFTER_KICK, Stage.POST_STEP)
     mps_state = True
     params = ("friction",)
+    graph_safe = True  # its velocity correction is carried in the step graphs' ring
     state_tags = {"dv": "step"}
 
     def __init__(self, friction: float = 0.01, *, track_heat=False):
