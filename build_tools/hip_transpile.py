@@ -796,7 +796,7 @@ def convolution_types(math: str) -> str:
     types = region(types, "#if !defined(TM_FULL_CD) && !defined(__HIPCC__)",
                    "      const double2 v0 = *reinterpret_cast", "")
     # Nor are the B-spline rows.
-    types = region(types, "#if defined(TM_BSPLINE_ROWS)", "  // the rows' factors at t",
+    types = region(types, "#if defined(TM_BSPLINE_ROWS)", "  // Every sum of products below",
                    "  __host__ __device__ static constexpr bool bspline() { return false; }\n")
     types = re.sub(r"//[^\n]*", "", types)
     if "#" in types or ')TM_MATH"' in types:
