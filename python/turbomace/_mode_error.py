@@ -58,6 +58,26 @@ class ModeErrorBound:
         """Mask of modes whose intervals include zero, including exact zero modes."""
         return np.abs(_signed_square(energies)) <= self.squared_energy
 
+    def instability_counts(self, energies, threshold=0.):
+        """Bound the number of modes below ``-threshold`` eV in the other spectrum.
+
+        Accept signed energies or ASE's complex vibration energies. Count along the
+        last axis, separately for each wave vector. Return the number guaranteed
+        below the cut and the number that could be below it. A mode exactly at
+        the cut is excluded. Both sets of force constants are still needed to
+        construct the bound, but only one set of energies is needed here.
+        """
+        t = number("threshold", threshold, positive=False, minimum=0)
+        cut = -t * t
+        x = _signed_square(energies)
+        if x.ndim == 0:
+            raise ValueError("expected a mode axis")
+        with np.errstate(over="ignore"):
+            lo, hi = x - self.squared_energy, x + self.squared_energy
+        if not (np.isfinite(cut) and np.isfinite(lo).all() and np.isfinite(hi).all()):
+            raise ValueError("mode interval or threshold overflow")
+        return np.count_nonzero(hi < cut, axis=-1), np.count_nonzero(lo < cut, axis=-1)
+
 
 def _same_atoms(a, b):
     masses = a.get_masses()

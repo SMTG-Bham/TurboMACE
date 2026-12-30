@@ -329,6 +329,7 @@ bound = result.mode_error_bound(reference)
 energies = result.band_structure([[0.5, 0.5, 0.5]])
 lower, upper = bound.intervals(energies)  # signed eV, same shape as energies
 print(bound.squared_energy, bound.uncertain(energies))  # eV² and a mask
+print(bound.instability_counts(energies, threshold=5e-5))  # lower and upper counts per q
 ```
 
 For each coordinate pair, add up the absolute block differences over all
@@ -347,7 +348,15 @@ shows why the damped update preserves the bound and states the common
 min–max hypothesis. Use `result.mode_error_bound(reference, iterations=0)`
 for the original row sum. Both methods use the same force calculations.
 
-An interval including zero leaves the sign undecided. The bound can be
+An interval including zero leaves the sign undecided. For a count of
+instabilities below −0.05 meV, `instability_counts` takes the threshold
+in **eV**. Its lower count includes only intervals with the upper endpoint
+strictly below the cut. Its upper count includes any interval with the
+lower endpoint strictly below it. This saves diagonalising the second
+matrix when the counts agree. The [Lean proof](https://github.com/osoulas/mace-lean/blob/f96c4949/MaceLean/PhononError.lean)
+uses the same strict test in signed squared energies.
+
+The bound can be
 loose, especially for soft modes. It compares the two finite matrices in
 exact arithmetic and excludes roundoff, common model errors and polar
 corrections. Both results must use the same `use_mean_minimum_images`
