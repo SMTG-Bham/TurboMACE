@@ -724,7 +724,13 @@ struct RadialOp : Op, RadialFn {
           z[o] = xh * lg[o] + lb[o];
         }
       }
-      if (L.act >= 0) {
+      if (L.act == ACT_SILU && dz) {  // act_df and act_f with one exponential for both
+        for (int64_t o = 0; o < wo; ++o) {
+          const T x = z[o], q = T(1) + std::exp(-x), g = T(1) / q;
+          dz[o] = cst * (g * (T(1) + x * (T(1) - g))) * dz[o];
+          z[o] = cst * (x / q);
+        }
+      } else if (L.act >= 0) {
         if (dz)
           for (int64_t o = 0; o < wo; ++o) dz[o] = cst * act_df(L.act, z[o]) * dz[o];
         for (int64_t o = 0; o < wo; ++o) z[o] = cst * act_f(L.act, z[o]);
