@@ -21,6 +21,7 @@ from ase.mep import DyNEB as _ASEDyNEB
 from ase.optimize.optimize import Optimizer as _Optimizer
 from ase.optimize.precon import PreconImages
 
+from . import _core
 from ._graph_version import next_graph_version
 from ._threads import omp_threads
 from ._validation import count, number
@@ -43,6 +44,8 @@ def _within_skin(displacement, width, nsystems):
     # two endpoint motions sum to at most the two largest in its system.
     if sq.shape[1] == 1:
         return np.isfinite(largest)
+    if largest >= width * width:
+        return False
     pair = np.partition(sq, -2, axis=1)[:, -2:]
     return np.sqrt(pair).sum(axis=1).max() < width
 
@@ -92,10 +95,12 @@ class _BandList:
         if self.signature != signature or not self.limit > 0:
             return False
         pos = np.concatenate([a.positions for a in images], dtype=float)
-        motion = pos - self.centre
-        if (not _within_skin(motion, self.limit, self.nsystems)
-                and not _within_box(motion, self.limit, self.nsystems, self.roundoff)):
-            return False
+        # The common half-skin case needs no array of displacements.
+        if not (pos.flags.c_contiguous and _core._skin_fixed_motion(pos, self.centre, self.limit)):
+            motion = pos - self.centre
+            if (not _within_skin(motion, self.limit, self.nsystems)
+                    and not _within_box(motion, self.limit, self.nsystems, self.roundoff)):
+                return False
         self.graph.positions = pos
         return True
 

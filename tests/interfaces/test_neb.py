@@ -269,6 +269,33 @@ def test_band_thread_default(model, monkeypatch):
     assert calls == [[0, 1, 2, 3]]
 
 
+@pytest.mark.parametrize("order", ["C", "F"])
+def test_band_small_motion(model, monkeypatch, order):
+    """The native half-skin check covers contiguous batches. Keep other layouts valid too."""
+    import turbomace.neb as tm_neb
+
+    images = _images(2)
+    attach_calculators(images, model, batch_size=2, skin=.2)
+    _check_fresh(images, model)
+    group = images[0].calc._images
+    initial = group.lists[0]
+    original = tm_neb._within_skin
+    checks = []
+
+    def checked(*args):
+        checks.append(True)
+        return original(*args)
+
+    monkeypatch.setattr(tm_neb, "_within_skin", checked)
+    for image in images:
+        image.arrays["positions"] = image.positions.copy(order=order)
+        image.positions[2, 0] += .02
+    _check_fresh(images, model)
+    assert group.lists[0] is initial
+    if order == "C":
+        assert not checks
+
+
 def test_band_skin_crossing(model):
     """Two distinct atoms can close a gap. Motions on different images cannot."""
     from ase import Atoms
