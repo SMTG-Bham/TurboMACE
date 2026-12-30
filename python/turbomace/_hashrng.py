@@ -86,10 +86,12 @@ def _native(keys, stream, dim, step, out):
         return None
     if keys.is_cuda and dim == 3:
         return _cuda_normals(keys, step, offset, out)
-    if keys.device.type != "cpu" or (isinstance(step, torch.Tensor) and step.dim()):
+    # A tensor step belongs to the replayed calculation, even in a CPU replay of a step graph.
+    # Keep it in tensor operations. Converting a scalar step to int would read it on the host.
+    if keys.device.type != "cpu" or isinstance(step, torch.Tensor):
         return None
-    u = torch.empty((len(keys), 2 * dim), dtype=torch.float64)
-    _core._hash_uniforms(keys.numpy(), step is not None, 0 if step is None else fold_step(int(step)), offset, u.numpy())
+    u = torch.empty((len(keys), 2 * dim), dtype=torch.float64, device=keys.device)
+    _core._hash_uniforms(keys.numpy(), step is not None, 0 if step is None else fold_step(step), offset, u.numpy())
     return box_muller(u, dim) if out is None else out.copy_(box_muller(u, dim))
 
 

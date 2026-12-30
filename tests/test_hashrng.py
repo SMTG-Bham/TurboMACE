@@ -77,6 +77,14 @@ def test_hashed_normals_take_a_device_step_counter():
         assert torch.equal(hashed_normals(keys, step, 41), _frozen_hash_normal(keys * 1_000_003 + step, 41))
 
 
+def test_cpu_noise_follows_the_keys_in_another_default_device_context():
+    keys = torch.arange(5, device="cpu")
+    expected = _frozen_hash_normal(keys * STEP_MUL + 21, 17)
+    with torch.device("meta"):
+        actual = hashed_normals(keys, 21, 17)
+    assert actual.device == keys.device and torch.equal(actual, expected)
+
+
 @pytest.mark.parametrize("dim", [1, 3])
 @pytest.mark.parametrize("step", [None, 0, 17, STEP_MUL - 1, 5 * STEP_MUL + 3, 10**12, -5])
 def test_cpu_loop_matches_the_tensor_operations_bit_for_bit(dim, step, monkeypatch):
