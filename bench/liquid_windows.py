@@ -14,7 +14,7 @@ from time import perf_counter
 import numpy as np
 from ase import units
 
-from bench.liquid_mts import _fit_checked, _fit_options, _inner_forces, _measure, _outer, _start
+from bench.liquid_mts import _fit_checked, _fit_options, _inner_forces, _measure_samples, _outer, _start
 
 
 def coefficients(masses, dt_fs, temperature, friction):
@@ -150,35 +150,70 @@ def full_path(atoms, full, inner, dt_fs, temperature, friction, count, seed):
     return positions, forces, errors, innovations
 
 
-def force_times(model, inner, atoms, positions, forces, widths, calls):
-    """Warm host-facing force calls in rotating order on actual path segments."""
+def walker_references(args, model, inner, atoms, seed, positions, forces):
+    """Match lane zero to the scored path and give each extra lane a distinct stream."""
+    # Also check the warmup call. Only this prefix is needed for timing.
+    keep = slice(args.warmup - 1, args.warmup + args.calls)
+    x, f = [positions[keep]], [forces[keep]]
+    for lane in range(1, max(args.widths)):
+        stream = np.random.SeedSequence(seed, spawn_key=(lane,))
+        path, reference, _, _ = full_path(
+            atoms, _outer(model, atoms), inner, args.dt_fs, args.temperature, args.friction,
+            args.warmup + args.calls, stream)
+        # Copy the slice so a long equilibration is not retained for every lane.
+        x.append(path[keep].copy())
+        f.append(reference[keep].copy())
+    return np.stack(x, axis=1), np.stack(f, axis=1)
+
+
+def force_times(model, inner, atoms, positions, forces, widths, calls, walkers=None):
+    """Rotate matched host-facing force calls and check every lane before use."""
     frames = [atoms.copy() for _ in range(max(widths))]
-    sizes = [1, *widths]
-    times = {size: [] for size in sizes}
+    groups = {"full": [1, *widths]}
+    if walkers is not None:
+        groups["walker"] = widths
+    order = [(kind, size) for kind, sizes in groups.items() for size in sizes]
+    samples = {(kind, size): [] for kind, size in order}
     for repeat in range(calls + 1):
-        for size in sizes:
-            start = repeat * 13 % (len(positions) - size + 1)
+        for kind, size in order:
+            if kind == "walker":
+                x, reference = walkers[0][repeat, :size], walkers[1][repeat, :size]
+            else:
+                start = repeat * 13 % (len(positions) - size + 1)
+                x, reference = positions[start:start+size], forces[start:start+size]
             inputs = frames[:size]
-            for i, frame in enumerate(inputs):
-                frame.positions[:] = positions[start+i]
+            for frame, xyz in zip(inputs, x, strict=True):
+                frame.positions[:] = xyz
             before = perf_counter()
             result = model.compute(inputs, forces=True, stress=False)
             elapsed = perf_counter() - before
             got = np.asarray(result["forces"]).reshape(size, len(atoms), 3)
-            np.testing.assert_allclose(got, forces[start:start+size], rtol=1.e-8, atol=1.e-8,
-                                       err_msg="batch differs from full reference forces")
+            np.testing.assert_allclose(got, reference, rtol=1.e-8, atol=1.e-8, equal_nan=False,
+                                       err_msg=f"{kind} batch differs from full reference forces")
             if repeat:
-                times[size].append(elapsed)
-        sizes.append(sizes.pop(0))
-    return {size: float(np.median(t)) for size, t in times.items()}, _measure(_inner_forces(inner), positions[:calls])
+                samples[kind, size].append(1.e6 * elapsed)
+        order.append(order.pop(0))
+    cheap = [1.e6 * t for t in _measure_samples(_inner_forces(inner), positions[:calls])]
+    if any(not 0 < t < np.inf for group in [cheap, *samples.values()] for t in group):
+        raise ValueError("need positive finite force timings")
+    times = dict(cheap_us=float(np.median(cheap)))
+    if walkers is not None:
+        times["cheap_samples_us"] = cheap
+    for kind, sizes in groups.items():
+        times[kind + "_us"] = {w: float(np.median(samples[kind, w])) for w in sizes}
+        if walkers is not None:
+            times[kind + "_samples_us"] = {w: samples[kind, w] for w in sizes}
+    return times
 
 
 def study(args, model, inner, atoms, seed):
     positions, forces, errors, noise = full_path(
         atoms, _outer(model, atoms), inner, args.dt_fs, args.temperature, args.friction,
         args.steps + args.warmup, seed)
-    full, cheap = force_times(model, inner, atoms, positions[args.warmup:], forces[args.warmup:],
-                              args.widths, args.calls)
+    walkers = walker_references(args, model, inner, atoms, seed, positions, forces) if args.walkers else None
+    times = force_times(model, inner, atoms, positions[args.warmup:], forces[args.warmup:],
+                        args.widths, args.calls, walkers)
+    full, cheap = times["full_us"], times["cheap_us"]
     predictors = {}
     for method in ("none", "last", "linear"):
         report = screen(errors, noise, args.warmup, args.widths, method)
@@ -186,11 +221,16 @@ def study(args, model, inner, atoms, seed):
             w = row["width"]
             # Always charge W proposals and a full batch, including the final partial window.
             emitted = row["steps_per_batch"]
-            row["force_only_ratio"] = emitted * full[1] / (full[w] + w * cheap)
-            row["batch_budget_for_2x_us"] = 1.e6 * (emitted * full[1] / 2 - w * cheap)
+            cost = full[w] + w * cheap
+            row["force_only_ratio"] = emitted * full[1] / cost
+            row["batch_budget_for_2x_us"] = emitted * full[1] / 2 - w * cheap
+            if args.walkers:
+                # Steps times fs, divided by microseconds, gives 1000 ps per second.
+                row["force_ps_per_s"] = 1.e3 * args.dt_fs * emitted / cost
+                row["walker_ps_per_s"] = 1.e3 * args.dt_fs * w / times["walker_us"][w]
+                row["ratio_to_walkers"] = row["force_ps_per_s"] / row["walker_ps_per_s"]
         predictors[method] = report
-    return dict(seed=seed, atoms=len(atoms), full_us={k: 1.e6 * v for k, v in full.items()},
-                cheap_us=1.e6 * cheap, predictors=predictors)
+    return dict(seed=seed, atoms=len(atoms), **times, predictors=predictors)
 
 
 def main(argv=None):
@@ -210,6 +250,8 @@ def main(argv=None):
     parser.add_argument("--seed", type=int, default=1279, help="incremented for each held-out start")
     parser.add_argument("--widths", type=int, nargs="+", default=[2, 4, 8, 16])
     parser.add_argument("--calls", type=int, default=9, help="timed repetitions per batch size")
+    parser.add_argument("--walkers", action="store_true",
+                        help="also time same-width batches of independent full-force trajectories")
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args(argv)
     if args.warmup < 2 or not 1 <= args.calls <= args.steps or args.seed < 0:
