@@ -576,7 +576,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_PIMD_SYNC=n` | Maximum path-integral steps between host skin and finite-value checks (default 16 on CUDA, 1 on CPU). |
 | `TM_PY_GRAPH_PAD=0` | Capture exact batch shapes for CUDA relaxation graphs. |
 | `TM_PY_GRAPH=0` | Disable CUDA replay for the L-BFGS step and eligible cell filters. |
-| `TM_REFILL_COST=r,b` | Set modelled relaxation refill and neighbour rebuild costs in milliseconds (defaults 4 and 4 on CUDA, 3 and 3 on the CPU). |
+| `TM_REFILL_COST=r,b` | Set modelled relaxation refill and neighbour rebuild costs in milliseconds (defaults 2 and 2 on CUDA, 3 and 3 on the CPU). |
 | `TM_REFILL_FAST=0` | Harvest completed relaxation structures immediately during refill. |
 | `TM_REFILL_RULE=timed` | Base automatic relaxation refills on observed wall times. The default uses deterministic modelled costs. |
 | `TM_RELAX_RESTRAINT_VIRIAL=0` | Exclude atom-pair restraint virials from variable-cell relaxation. The default includes them in the enthalpy gradient. |
@@ -772,6 +772,8 @@ sides, with one matching path per block. The graph must contain one
 structure with multiple species. Small graphs, tiles, halos, repeated
 weights, alchemical evaluation and checkpointing keep their existing paths.
 Set the switch before loading. Explicit `TM_MX_LIN` settings take precedence.
+Setting `TM_MX_BN` also disables the automatic projection, even if the
+requested tile width matches the one the engine would have selected.
 
 On SM80 (A100), the default mixed linear schedule can use the large-graph path from
 256 atoms, including the corresponding readout choice. Above 64 directed edges per
