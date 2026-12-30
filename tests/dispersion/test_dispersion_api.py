@@ -208,6 +208,34 @@ def test_cuda_state_prefers_one_evaluator_for_the_batch(monkeypatch):
         assert len(state.prepare(species, system, 2, 1, cells, [True] * 3)[0]) == 2 and state.batch is None
 
 
+def test_cuda_batch_replacement_releases_previous_evaluator_first(monkeypatch):
+    """Only one batch fits. A new graph with the same atoms should still reuse it."""
+    import weakref
+
+    live = weakref.WeakSet()
+    built = []
+
+    class Batch:
+        max_atoms = 8
+        supports = staticmethod(lambda parameters: True)
+
+        def __init__(self, numbers, system, n_systems, parameters, device):
+            assert not live, "the previous batch still holds its device buffers"
+            live.add(self)
+            built.append(numbers.tolist())
+
+        def set_cells(self, cells, pbc):
+            return True
+
+    monkeypatch.setattr(_core, "DispersionBatch", Batch, raising=False)
+    monkeypatch.delenv("TM_D3_IMAGES", raising=False)
+    state = _DispersionState(Dispersion(method="pbe"), [1, 8], 0)
+    for version, species in enumerate(([0, 1], [0, 1], [1, 0])):
+        state.prepare(np.array(species), np.array([0, 0]), 1, version, np.eye(3), [True] * 3)
+        assert state.batch in live
+    assert built == [[1, 8], [8, 1]]
+
+
 def test_partial_charge_update_reapplies_previous_batch(monkeypatch):
     from types import SimpleNamespace
 
