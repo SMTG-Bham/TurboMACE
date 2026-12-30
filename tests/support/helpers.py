@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+from unittest import mock
 
 # e3nn 0.4.4 (pinned by mace) loads its constants with a pickle that torch>=2.6 refuses
 os.environ.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
@@ -35,25 +36,19 @@ def load_spline_for_accuracy(program, *, device="cpu", precision="fp64"):
 
 @contextlib.contextmanager
 def gpu_spline_table():
-    """CPU fp64 tables built inside this block are double tables (TM_SPLINE_PACK=0), as the GPU backends upload.
+    """CPU fp64 tables built inside this block are cubic tables in double (TM_BSPLINE=0, TM_SPLINE_PACK=0), as the
+    GPU backends upload.
 
-    The CPU fp64 engine reads a packed table by default whose grid also meets spline_tol with float C and D
-    coefficients, so its results differ from the GPU's at the level of the spline tolerance (a relative 1e-10 to
-    1e-9 on the synthetic models). Both builders follow the same rules for the grid (#1076), but they round
+    The CPU engine reads B-spline tables by default. Its packed cubic fp64 table has a grid that also meets
+    spline_tol with float C and D coefficients. The results of both differ from the GPU's at the level of the spline
+    tolerance. Both builders follow the same rules for the grid (#1076), but they round
     differently, so a segment close to the tolerance can still get another interval count. Tests that compare a GPU
     engine with a CPU reference more tightly than that build the reference here and also pass spline_tol=1e-10 to
     both engines. The tables are built at the first call, so the CPU reference's first compute must run inside the
     block.
     """
-    old = os.environ.get("TM_SPLINE_PACK")
-    os.environ["TM_SPLINE_PACK"] = "0"
-    try:
+    with mock.patch.dict(os.environ, TM_BSPLINE="0", TM_SPLINE_PACK="0"):
         yield
-    finally:
-        if old is None:
-            os.environ.pop("TM_SPLINE_PACK", None)
-        else:
-            os.environ["TM_SPLINE_PACK"] = old
 
 
 def assert_spline_tables_used(model):
