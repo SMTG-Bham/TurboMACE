@@ -129,6 +129,8 @@ exclude_also = [
     "class _Plan:",  # _repeated.py: its evaluation on the device
     "def _evaluate\\(self, model, g, n, e",  # _repeated.py: classification and reuse on the device
     "def try_subset\\(",  # _crystal.py: the CUDA classifier on an automatic list
+    "if self\\._engine_list( and |:)",  # torchsim.py: the neighbour list a CUDA engine keeps
+    "if self\\.nl_fn is cuda_neighbor_list:",  # torchsim.py: its search
     "def _cuda_nl_core\\(",  # neighbors.py: the GPU cell-list search
     "def _cuda_nl_search\\(",
     "def _cuda_nl_numpy\\(",
