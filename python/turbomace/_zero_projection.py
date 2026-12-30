@@ -39,28 +39,55 @@ def rescaled(program):
 
     A factor of 2**97 brings 2**-150 up to half an ulp at one. Count
     amplifications on either side of the small weight, including scales
-    split across maps. Do not let a small or unused weight cancel one.
-    This screens for large parameters, not activation or derivative bounds.
+    split across maps. A separate check follows the largest parameter
+    of each op along the graph, including repeated uses of a feature in
+    a monomial. Neither check bounds activations or derivatives.
     """
     gain = 1.0
+    paths = {}
     for op in program.ops:
+        largest = 1.0
         for name in op.params.values():
             w = program.tensors[name]
             if w.dtype.kind == "f" and w.size:
                 # Two reductions avoid a temporary as large as the tensor.
                 peak = max(-float(w.min()), float(w.max()))
+                largest = max(largest, peak)
                 gain *= max(peak, 1.0)
                 if not gain < 2.0**97:  # also keep nonfinite inputs visible
                     return True
         for key in ("scale", "scales", "cst"):
             if key in op.attrs:
-                gain *= max(float(np.max(np.abs(op.attrs[key]), initial=0.0)), 1.0)
+                peak = float(np.max(np.abs(op.attrs[key]), initial=0.0))
+                largest = max(largest, peak)
+                gain *= max(peak, 1.0)
                 if not gain < 2.0**97:
                     return True
         for scale in _activation_scales(op.attrs):
+            largest = max(largest, abs(float(scale)))
             gain *= max(abs(float(scale)), 1.0)
             if not gain < 2.0**97:
                 return True
+
+        # A sum selects the larger input scale. A convolution multiplies
+        # its inputs. The padded monomial width bounds the polynomial degree.
+        inputs = [paths.get(x, 1.0) for x in op.inputs]
+        if op.op == "conv":
+            for factor in inputs:
+                largest *= factor
+        else:
+            upstream = max(inputs, default=1.0)
+            largest *= upstream
+            if op.op == "symcon" and upstream > 1:
+                width = max((program.tensors[v].shape[1] for k, v in op.params.items()
+                             if k.startswith("mono")), default=1)
+                for _ in range(1, width):
+                    largest *= upstream
+                    if largest >= 2.0**97:
+                        return True
+        if largest >= 2.0**97:
+            return True
+        paths[op.output] = largest
     return False
 
 
