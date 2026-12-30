@@ -5,7 +5,9 @@
 - CUDA MD replays its steps with constraints too, at constant volume and at
   constant pressure: fixed atoms, components, lines and planes, and [fixed bonds](docs/guide/constraints.md#rigid-water-in-md)
   in groups of up to eight. This replaces the option `TM_MD_GRAPH_BONDS=1`.
-  Trajectories keep their bits.
+  Trajectories keep their bits. Constraints of several kinds in one batch are
+  replayed when no atom has two of them, and need one pass per projection
+  instead of repeated ones.
 
 - [Fixed bond lengths](docs/guide/constraints.md#rigid-water-in-md) are
   solved in one native loop on the CPU and one kernel on CUDA instead of some
