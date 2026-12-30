@@ -85,6 +85,20 @@ def variant_export(name, **export_kw):
     return copy.deepcopy(_variant_export(name, key))
 
 
+def rescaled_radial_export(split):
+    """Keep the same fp64 function by undoing a large radial scale after the convolution."""
+    p = variant_export("residual")
+    acts = next(op for op in p.ops if op.op == "radial").attrs["groups"][1]["acts"]
+    acts[-2]["cst"] *= 2.0**(82 if split else 163)
+    if split:
+        assert acts[-1] is None
+        acts[-1] = {"fn": "identity", "cst": 2.0**81}
+    msg = next(op for op in p.ops if op.output == "msg1")
+    for name in msg.params.values():
+        p.tensors[name] = np.ldexp(p.tensors[name].astype(np.float64), -163)
+    return p
+
+
 def make_variant_cases(name):
     """Export every head and evaluate its MACE oracle once for this architecture."""
     kw = VARIANTS[name]
