@@ -999,6 +999,40 @@ bool prune_chain(OpCall& c, OpCall& l, OpCall& s, bool fp64) {
   return true;
 }
 
+// As in _zero_projection._radial_scale, multiply successive scales and take
+// the maximum at sums and between networks that run in parallel.
+double radial_scale(const OpCall& op, const std::map<std::string, double>& peaks) {
+  if (op.kind == "edge_mlp") {
+    const auto& csts = op.params.reals("mlp_csts");
+    double product = 1.0;
+    for (size_t j = 0; j < csts.size(); ++j) {
+      product *= peaks.at(j == 0 ? "w_r" : "w" + std::to_string(j));
+      product *= std::max(1.0, std::abs(csts[j]));
+    }
+    return product;
+  }
+  const auto& groups = op.params.ints("groups");
+  const auto& csts = op.params.reals("csts");
+  double largest = 1.0;
+  size_t a = 0;
+  for (size_t g = 0; g < groups.size(); g += 5) {
+    const auto prefix = "g" + std::to_string(g / 5) + "_";
+    auto factor = [&](const std::string& name) {
+      auto it = peaks.find(prefix + name);
+      return it == peaks.end() ? 1.0 : it->second;
+    };
+    double product = std::max(factor("src"), factor("tgt"));
+    for (int64_t j = 0; j < groups[g]; ++j) {
+      const auto layer = std::to_string(j);
+      product = std::max(product * factor("w" + layer), factor("b" + layer));
+      product = std::max(product * factor("lng" + layer), factor("lnb" + layer));
+      product *= std::max(1.0, std::abs(csts.at(a++)));
+    }
+    largest = std::max(largest, product);
+  }
+  return largest;
+}
+
 // Whether large factors could undo a tiny weight in float64 (turbomace._zero_projection.rescaled): the product of the
 // largest magnitude in each tensor and each activation factor reaches 2^97, which brings 2^-150 up to half an ulp
 // at 1. Also follow the largest factor per op through the graph, accounting for an input repeated in a monomial.
@@ -1037,22 +1071,7 @@ bool rescaled(const Lowered& L) {
       }
       largest = std::max(largest, top);
     }
-    if (radial) {
-      // Each group is a separate network. Its successive matrices and
-      // activation constants multiply, but the groups run in parallel.
-      const auto& groups = op.params.ints("groups");
-      const auto& csts = op.params.reals("csts");
-      size_t a = 0;
-      for (size_t g = 0; g < groups.size(); g += 5) {
-        const auto prefix = "g" + std::to_string(g / 5) + "_w";
-        double product = 1.0;
-        for (int64_t j = 0; j < groups[g]; ++j) {
-          product *= peaks.at(prefix + std::to_string(j));
-          product *= std::max(1.0, std::abs(csts.at(a++)));
-        }
-        largest = std::max(largest, product);
-      }
-    }
+    if (radial) largest = std::max(largest, radial_scale(op, peaks));
     double upstream = 1.0;
     for (int id : op.in) {
       auto it = paths.find(id);
