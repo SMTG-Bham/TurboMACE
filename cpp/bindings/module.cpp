@@ -18,6 +18,7 @@
 #include "turbomace/bonds.hpp"
 #include "turbomace/md_couple.hpp"
 #include "turbomace/symmetry.hpp"
+#include "turbomace/symmetry_average.hpp"
 #ifdef TURBOMACE_CUDA
 #include "turbomace/cuda_engine.hpp"
 #include "turbomace/cuda_preload.hpp"
@@ -438,6 +439,24 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
   m.def("_bonds_host", [](const BondArgs& a, int field, uintptr_t x, uintptr_t u, double h) {
     return bonds_host(a, BondField(field), x, u, h);
   });
+  // averages over symmetry operations (turbomace.constraints.symmetry); addresses as above
+  nb::class_<SymmetryArgs>(m, "SymmetryArgs")
+      .def(nb::init<>())
+      .def_rw("n_atoms", &SymmetryArgs::n_atoms)
+      .def_rw("n_systems", &SymmetryArgs::n_systems)
+      .def_rw("atom", &SymmetryArgs::atom)
+      .def_rw("first", &SymmetryArgs::first)
+      .def_rw("image", &SymmetryArgs::image)
+      .def_rw("op", &SymmetryArgs::op)
+      .def_rw("rotation", &SymmetryArgs::rotation)
+      .def_rw("moves", &SymmetryArgs::moves)
+      .def_rw("weight", &SymmetryArgs::weight)
+      .def_rw("system", &SymmetryArgs::system)
+      .def_rw("ops", &SymmetryArgs::ops);
+  m.def("_symmetry_mean_host", [](const SymmetryArgs& a, int field, uintptr_t x, uintptr_t u, uintptr_t mean) {
+    symmetry_mean_host(a, SymmetryField(field), x, u, mean);
+  });
+  m.def("_symmetry_cells_host", &symmetry_cells_host);
   m.def("_lower_program", [](const std::string& json, nb::dict sources, bool fuse, bool fold) {
     const auto np = nb::module_::import_("numpy");
     const auto contiguous = np.attr("ascontiguousarray");
@@ -1366,6 +1385,11 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
   m.def("_bonds_cuda", [](const BondArgs& a, int field, uintptr_t x, uintptr_t u, double h, uintptr_t stream) {
     bonds_cuda(a, BondField(field), x, u, h, stream);
   });
+  m.def("_symmetry_mean_cuda", [](const SymmetryArgs& a, int field, uintptr_t x, uintptr_t u, uintptr_t mean,
+                                  uintptr_t stream) {
+    symmetry_mean_cuda(a, SymmetryField(field), x, u, mean, stream);
+  });
+  m.def("_symmetry_cells_cuda", &symmetry_cells_cuda);
 
   m.def("cuda_pimd_ring", &pimd_ring::cuda_step);
   m.def("cuda_pimd_ring_com", &pimd_ring::cuda_com);

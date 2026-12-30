@@ -102,6 +102,11 @@
   replayed when no atom has two of them, and need one pass per projection
   instead of repeated ones.
 
+- `FixSymmetry` averages forces, steps and cells in one native loop on the CPU
+  and one kernel on CUDA, where every step sorted the images of all atoms
+  before. CUDA MD replays its steps too. `FixCom`, `FixInternals`, `Hookean` and
+  `ExternalForce` no longer sort their atoms in every step.
+
 - [Fixed bond lengths](docs/guide/constraints.md#rigid-water-in-md) are
   solved in one native loop on the CPU and one kernel on CUDA instead of some
   1,500 tensor operations per MD step. A step of ethanol with rigid X-H bonds

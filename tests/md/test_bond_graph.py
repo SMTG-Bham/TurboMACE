@@ -13,7 +13,7 @@ from support.relax_helpers import LJModel
 from torch.utils._python_dispatch import TorchDispatchMode
 
 from turbomace import _graphed, load
-from turbomace.constraints import FixAtoms, FixBondLengths, FixCartesian, FixedPlane
+from turbomace.constraints import FixAtoms, FixBondLengths, FixCartesian, FixedPlane, FixSymmetry
 from turbomace.md import (MD, MTK, NPT, NVE, NVT, BerendsenBarostat, Bussi, CRescale, IsotropicMTK, Langevin,
                           LangevinPiston, MaskedMTK, Melchionna, MelchionnaThermostat, MonteCarloBarostat,
                           NoseHooverChain, driver)
@@ -75,14 +75,25 @@ CONSTRAINTS = {
     "components": [[FixCartesian([0], (True, False, True))], None, [FixCartesian([1])]],
     "planes": [[FixedPlane([1], (0, 1, 1))], [FixedPlane([0], (1, 0, 0))], None],
     "apart": [[FixAtoms([0]), FixedPlane([1], (0, 1, 1))], [FixBondLengths([(0, 1)])], [FixCartesian([2])]],
+    "symmetry": [[FixSymmetry()], [FixSymmetry(adjust_cell=False)], None],
 }
+
+
+def crystals():
+    from ase.spacegroup import crystal
+
+    out = [crystal(["C", "O"], [(0, 0, 0), (u, u, 0)], spacegroup=136, cellpar=[4.6, 4.6, 3.1, 90, 90, 90])
+           for u in (.3, .29)]
+    for atoms in out:
+        atoms.set_velocities(np.arange(len(atoms) * 3).reshape(-1, 3) * .002)
+    return out
 
 
 def run(model, monkeypatch, graph, ensemble, noise="hash", *, constraints="bonds", single=True, skin=.3, steps=24):
     monkeypatch.setenv("TM_MD_GRAPH", "1" if graph else "0")
     monkeypatch.setenv("TM_MD_GRAPH_SINGLE", "1" if single else "0")
     monkeypatch.setenv("TM_MD_SYNC", "4")
-    inputs = structures()
+    inputs = structures() if constraints != "symmetry" else crystals()
     inputs.append(inputs[0].copy())
     md = MD(model, ensemble=ensemble, constraints=CONSTRAINTS[constraints], timestep=.25, log_interval=3,
             log_stress=True, seed=1085, noise=noise, skin=skin, trajectory_interval=2)
@@ -141,8 +152,8 @@ CELLS = {  # barostats that act after the step, in the middle of it, and on a fe
 @pytest.mark.parametrize("constraints", list(CONSTRAINTS))
 @pytest.mark.parametrize("barostat", list(CELLS))
 def test_replayed_cells(host, monkeypatch, barostat, constraints):
-    if (barostat, constraints) == ("monte-carlo", "both"):
-        pytest.skip("a volume move does not take bonds with fixed atoms")
+    if barostat == "monte-carlo" and constraints in ("both", "symmetry"):
+        pytest.skip("a volume move takes neither bonds with fixed atoms nor FixSymmetry")
     verify(host, monkeypatch, CELLS[barostat](), "torch", constraints)
 
 
@@ -172,8 +183,8 @@ def test_barostats_tell_when_they_move_the_cell(ensemble, monkeypatch):
 @pytest.mark.parametrize("constraints", CONSTRAINTS)
 @pytest.mark.parametrize("barostat", list(CELLS))
 def test_captured_cells(monkeypatch, barostat, constraints):
-    if (barostat, constraints) == ("monte-carlo", "both"):
-        pytest.skip("a volume move does not take bonds with fixed atoms")
+    if barostat == "monte-carlo" and constraints in ("both", "symmetry"):
+        pytest.skip("a volume move takes neither bonds with fixed atoms nor FixSymmetry")
     verify(load(CHECKPOINT, device="cuda", radial="exact"), monkeypatch, CELLS[barostat](), "torch", constraints)
 
 

@@ -15,7 +15,7 @@ from ase.md.velocitydistribution import MaxwellBoltzmannDistribution
 
 from support.constraint_helpers import bond_errors
 from support.relax_helpers import LJModel
-from support.devices import skip_unless_cuda
+from support.devices import requires_cuda, skip_unless_cuda
 from turbomace.constraints import (
     BatchConstraints,
     Constraint,
@@ -95,6 +95,63 @@ def _ctx(n):
     from types import SimpleNamespace
 
     return SimpleNamespace(device=torch.device("cpu"), S=1)
+
+
+# ---------------------------------------------------------------- the averages
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=[pytest.mark.cuda, requires_cuda])])
+def test_native_averages_match_the_tensor_operations(device):
+    """The loop on the CPU and the kernel on CUDA give the averages of the PyTorch operations to rounding, leave other
+    structures and refused parts alone, and do not depend on the batch."""
+    from types import SimpleNamespace
+
+    rutile = crystal(["Ti", "O"], [(0, 0, 0), (0.305, 0.305, 0)], spacegroup=136, cellpar=[4.6, 4.6, 3.0, 90, 90, 90])
+    parts = [(FixSymmetry(), rutile * (2, 2, 2)), (None, bulk("Ar", cubic=True)), (FixSymmetry(adjust_cell=False), rutile),
+             (FixSymmetry(adjust_positions=False), tetragonal_two_atoms(0)), (FixSymmetry(), tetragonal_argon(temperature=0))]
+    offsets = np.concatenate([[0], np.cumsum([len(at) for _, at in parts])])
+    rng = np.random.default_rng(0)
+    f64 = lambda x: torch.as_tensor(x, dtype=torch.float64, device=device)  # noqa: E731
+    x, u, g = (f64(rng.normal(size=s)) for s in ((offsets[-1], 3), (offsets[-1], 3), (len(parts), 3, 3)))
+    w = f64(np.concatenate([1.0 / at.get_masses() for _, at in parts]))
+
+    def averages(native, only=slice(None)):
+        ks = range(len(parts))[only]
+        rows = torch.cat([torch.arange(offsets[k], offsets[k + 1]) for k in ks]).to(device)
+        starts = np.cumsum([0] + [len(parts[k][1]) for k in ks])
+        entries = [(c, c.bind(at), int(starts[j]), j) for j, (c, at) in enumerate(parts[k] for k in ks) if c]
+        packed = FixSymmetry.pack(entries, SimpleNamespace(device=torch.device(device), S=len(ks)))
+        if not native:
+            packed = packed.without_native()
+        ctx, old = SimpleNamespace(w=w[rows]), x[rows]
+        displaced, forces, moved = u[rows], u[rows], u[rows]
+        packed.project(ctx, displaced, old)
+        packed.project_forces(ctx, forces, old)
+        packed.adjust_positions(ctx, old, moved)
+        return displaced, forces, moved, packed.cell(ctx, g[only])
+
+    native, tensor = averages(True), averages(False)
+    for a, b in zip(native, tensor):
+        torch.testing.assert_close(a, b, rtol=1e-12, atol=1e-13)
+    other = slice(offsets[1], offsets[2])
+    assert all(torch.equal(a[other], u[other]) for a in native[:3])
+    assert torch.equal(native[2][offsets[3]:offsets[4]], u[offsets[3]:offsets[4]])
+    assert torch.equal(native[3][[1, 2]], g[[1, 2]]) and not torch.equal(native[3][0], g[0])
+    alone = averages(True, slice(0, 1))
+    assert all(torch.equal(a[:offsets[1]], b) for a, b in zip(native[:3], alone)) and torch.equal(native[3][:1], alone[3])
+
+
+def test_sums_over_atoms_keep_their_plan():
+    """On CUDA the plan of a sum costs a sort: one per index, not one per step."""
+    from turbomace.constraints.base import _Packed
+
+    packed, index = _Packed(), torch.tensor([2, 0, 2])
+    out = packed._add("rows", torch.zeros(3), index, torch.tensor([1.0, 2.0, 3.0]))
+    assert out.tolist() == [2.0, 0.0, 4.0]
+    plan = packed._plans["rows"]
+    packed._add("rows", out, index, torch.ones(3))
+    assert out.tolist() == [3.0, 0.0, 6.0] and packed._plans["rows"] is plan
+    packed._add("rows", torch.zeros(4), index.clone(), torch.ones(3))
+    assert packed._plans["rows"] is not plan and len(packed._plans) == 1
 
 
 # ---------------------------------------------------------------- degrees of freedom

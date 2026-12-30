@@ -70,8 +70,8 @@ set_source_files_properties(cpp/src/cpu/md_host.cpp PROPERTIES COMPILE_OPTIONS -
 set_source_files_properties(cpp/src/cpu/relax_host.cpp PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
 # An atom's part of a ring-polymer step rounds alike in the vector loop and its tail.
 set_source_files_properties(cpp/src/cpu/pimd_ring.cpp PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
-# Fixed bond lengths have the same bits in every ISA variant.
-set_source_files_properties(cpp/src/cpu/bonds_host.cpp PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
+# Fixed bond lengths and symmetry averages have the same bits in every ISA variant.
+set_source_files_properties(cpp/src/cpu/bonds_host.cpp cpp/src/cpu/symmetry_average.cpp PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
 # The Nose-Hoover chains, the barostats' matrix functions and the rescaling of whole systems round alike in every ISA
 # variant.
 set_source_files_properties(cpp/src/cpu/md_chain.cpp cpp/src/cpu/md_cell.cpp cpp/src/cpu/md_couple.cpp

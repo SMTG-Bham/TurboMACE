@@ -11,7 +11,6 @@ from typing import Dict, List
 import numpy as np
 import torch
 
-from .._segsum import index_add_
 from .._validation import count
 from .base import Constraint, _Packed, _cat, _check_range, _mic_images, _number
 from .bonds import FixBondLengths
@@ -301,19 +300,21 @@ class _PackedInternals(_Packed):
         self.target, self.periodic, self.masks, self.tol, self.maxiter = target, periodic, masks, tol, maxiter
         self.n = len(target)
         self.warned = False
+        self.con = {k: key_con[kk[:, 0]] for k, (_, _, _, kk, _) in kinds.items()}  # of each term
+        self.keys = {k: kk.reshape(-1) for k, (_, _, _, kk, _) in kinds.items()}
 
     def _eval(self, ctx, x):
         """Constraint values ``(n,)`` and gradients per (constraint, atom) key ``(n_keys, 3)``."""
         val = x.new_zeros(self.n)
         grad = x.new_zeros((len(self.key_con), 3))
         for k, s, fn in _IC_KINDS:
-            idx, img, coef, kk, ts = self.kinds[k]
+            idx, img, coef, _, ts = self.kinds[k]
             if len(coef) == 0:
                 continue
             p = x[idx] + torch.einsum("tsk,tkl->tsl", img, ctx.cell[ts])
             v, g = fn(p)
-            index_add_(val, self.key_con[kk[:, 0]], coef * v)
-            index_add_(grad, kk.reshape(-1), (coef[:, None, None] * g).reshape(-1, 3))
+            self._add(k, val, self.con[k], coef * v)
+            self._add(k + " keys", grad, self.keys[k], (coef[:, None, None] * g).reshape(-1, 3))
         return val, grad
 
     def _residual(self, val):
@@ -325,10 +326,10 @@ class _PackedInternals(_Packed):
         prod = (a * b).sum(-1)
         if w is not None:
             prod = prod * w[self.key_atom]
-        return index_add_(prod.new_zeros(self.n), self.key_con, prod)
+        return self._add("constraint", prod.new_zeros(self.n), self.key_con, prod)
 
     def _apply(self, u, grad, lam, w):
-        index_add_(u, self.key_atom, (lam[self.key_con] * w[self.key_atom])[:, None] * grad)
+        self._add("atom", u, self.key_atom, (lam[self.key_con] * w[self.key_atom])[:, None] * grad)
 
     def _warn(self, what, err):
         if not self.warned:

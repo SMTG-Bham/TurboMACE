@@ -11,7 +11,6 @@ import torch
 
 from .. import _core
 from .._validation import plain
-from .._segsum import index_add_
 from .base import Constraint, _Packed, _cat, _number
 
 
@@ -377,49 +376,93 @@ class FixSymmetry(Constraint):
     @classmethod
     def pack(cls, entries, ctx):
         dev, f64, i64 = ctx.device, torch.float64, torch.int64
-        rot, dst, src, opi, wgt, osys, ow, cover, pos_sys, cell_sys = [], [], [], [], [], [], [], [], [], []
+        rot, image, first, op, atom, moves, osys, cell_sys, ops = [], [], [], [], [], [], [], [], []
         base = 0
         for c, d, off, j in entries:
             g, n = d["perm"].shape
             rot.append(d["rot"])
-            dst.append(np.tile(np.arange(n), g) + off)
-            src.append(d["perm"].reshape(-1) + off)
-            opi.append(np.repeat(np.arange(g), n) + base)
-            wgt.append(np.full(g * n, 1.0 / g))
+            image.append(d["perm"].T.reshape(-1) + off)  # operation g takes atom perm[g, i] to atom i
+            first.append(np.full(n, g))
+            op.append(np.full(n, base))
+            atom.append(np.arange(n) + off)
+            moves.append(np.full(n, c.adjust_positions))
             osys.append(np.full(g, j))
-            ow.append(np.full(g, 1.0 / g))
-            cover.append(np.arange(n) + off)
-            if c.adjust_positions:
-                pos_sys.append(np.arange(n) + off)
             if c.adjust_cell:
                 cell_sys.append(np.full(1, j))
+                ops.append(np.array([[base, base + g]]))
             base += g
-        return _PackedSymmetry(_cat(rot, f64, dev, (0, 3, 3)), _cat(dst, i64, dev), _cat(src, i64, dev),
-                               _cat(opi, i64, dev), _cat(wgt, f64, dev), _cat(osys, i64, dev), _cat(ow, f64, dev),
-                               _cat(cover, i64, dev), _cat(pos_sys, i64, dev), _cat(cell_sys, i64, dev))
+        first = np.concatenate([[0], np.cumsum(np.concatenate(first))])
+        return _PackedSymmetry(_cat(rot, f64, dev, (0, 3, 3)), _cat(image, i64, dev), _cat([first], i64, dev),
+                               _cat(op, i64, dev), _cat(atom, i64, dev), _cat(moves, i64, dev), _cat(osys, i64, dev),
+                               _cat(cell_sys, i64, dev), _cat(ops, i64, dev, (0, 2)))
 
 
 class _PackedSymmetry(_Packed):
-    linear = True
+    """The averages over the operations, as one loop on the CPU and one kernel on CUDA (``cpp/include/turbomace/
+    symmetry_average.hpp``), or as tensor operations on HIP and Metal."""
 
-    def __init__(self, rot, dst, src, opi, wgt, osys, ow, cover, pos_atoms, cell_sys):
-        self.rot, self.dst, self.src, self.opi, self.wgt = rot, dst, src, opi, wgt
-        self.osys, self.ow, self.cover, self.pos_atoms, self.cell_sys = osys, ow, cover, pos_atoms, cell_sys
+    linear = True
+    DISPLACEMENTS, FORCES, POSITIONS = range(3)  # SymmetryField
+
+    def __init__(self, rot, image, first, op, atom, moves, osys, cell_sys, ops, native=True):
+        self.rot, self.image, self.first, self.op, self.atom, self.moves = rot, image, first, op, atom, moves
+        self.osys, self.cell_sys, self.ops = osys, cell_sys, ops
+        self.args = None
+        if native and (rot.device.type == "cpu" or (rot.is_cuda and torch.version.hip is None
+                                                    and hasattr(_core, "_symmetry_mean_cuda"))):
+            a = self.args = _core.SymmetryArgs()
+            a.n_atoms, a.n_systems = len(atom), len(cell_sys)
+            for name, t in dict(atom=atom, first=first, image=image, op=op, rotation=rot, moves=moves,
+                                system=cell_sys, ops=ops).items():
+                setattr(a, name, t.data_ptr())
+            self.scratch = rot.new_empty((len(atom), 3))
+        self.graph_safe = self.args is not None
+        if self.args is None:
+            count = first[1:] - first[:-1]
+            self.dst = torch.repeat_interleave(atom, count)
+            self.opi = torch.arange(len(image), device=image.device) - torch.repeat_interleave(first[:-1] - op, count)
+            self.wgt = torch.repeat_interleave(1.0 / count.to(rot.dtype), count)
+            self.osum = torch.zeros(int(osys.max()) + 1 if len(osys) else 0, dtype=rot.dtype,
+                                    device=rot.device).index_add_(0, osys, rot.new_ones(len(osys)))
+
+    def without_native(self):
+        return _PackedSymmetry(self.rot, self.image, self.first, self.op, self.atom, self.moves, self.osys, self.cell_sys,
+                               self.ops, native=False)
+
+    def _mean(self, field, u, x=None, w=None):
+        """Take the average of ``u`` in place, natively. ``False`` where the tensor operations have to."""
+        arrays = [t for t in (u, x, w) if t is not None]
+        if self.args is None or not all(t.dtype == torch.float64 and t.is_contiguous() for t in arrays):
+            return False
+        a = self.args
+        a.weight = 0 if w is None else w.data_ptr()
+        at = 0 if x is None else x.data_ptr(), u.data_ptr(), self.scratch.data_ptr()
+        if u.is_cuda:
+            with torch.cuda.device(u.device):
+                _core._symmetry_mean_cuda(a, field, *at, torch.cuda.current_stream().cuda_stream)
+        else:
+            _core._symmetry_mean_host(a, field, *at)
+        return True
 
     def _average(self, u):
-        out = torch.zeros_like(u)
         # Q^T u in rows is u @ Q
-        index_add_(out, self.dst, torch.einsum("kb,kba->ka", u[self.src], self.rot[self.opi]) * self.wgt[:, None])
-        return out
+        return self._add("atoms", torch.zeros_like(u), self.dst,
+                         torch.einsum("kb,kba->ka", u[self.image], self.rot[self.opi]) * self.wgt[:, None])
 
     def project(self, ctx, u, pos):
-        u[self.cover] = self._average(u)[self.cover]
+        if not self._mean(self.DISPLACEMENTS, u):
+            u[self.atom] = self._average(u)[self.atom]
+
+    def project_forces(self, ctx, forces, pos):
+        if not self._mean(self.FORCES, forces, w=ctx.w):
+            super().project_forces(ctx, forces, pos)
 
     def adjust_positions(self, ctx, x_old, x_new):
-        if not len(self.pos_atoms):
-            return
-        delta = x_new - x_old
-        x_new[self.pos_atoms] = x_old[self.pos_atoms] + self._average(delta)[self.pos_atoms]
+        if not self._mean(self.POSITIONS, x_new, x_old):
+            moved = x_old + self._average(x_new - x_old)
+            mask = torch.zeros(len(x_new), dtype=torch.bool, device=x_new.device)
+            mask[self.atom] = self.moves != 0
+            x_new.copy_(torch.where(mask[:, None], moved, x_new))
 
     def axes_invariant(self, ctx, e, mask, tol=1e-6):
         """Per system ``(S,)`` bool: whether every operation maps each cell axis selected by ``mask`` (three bools)
@@ -437,11 +480,18 @@ class _PackedSymmetry(_Packed):
     def cell(self, ctx, g):
         if not len(self.cell_sys):
             return g
+        out = g.clone(memory_format=torch.contiguous_format)
+        if self.args is not None and g.dtype == torch.float64:
+            if g.is_cuda:
+                with torch.cuda.device(g.device):
+                    _core._symmetry_cells_cuda(self.args, out.data_ptr(), torch.cuda.current_stream().cuda_stream)
+            else:
+                _core._symmetry_cells_host(self.args, out.data_ptr())
+            return out
         q = self.rot
-        avg = index_add_(torch.zeros_like(g), self.osys, q.transpose(1, 2) @ g[self.osys] @ q * self.ow[:, None, None])
-        g = g.clone()
-        g[self.cell_sys] = avg[self.cell_sys]
-        return g
+        avg = self._add("cells", torch.zeros_like(g), self.osys, q.transpose(1, 2) @ g[self.osys] @ q)
+        out[self.cell_sys] = avg[self.cell_sys] / self.osum[self.cell_sys][:, None, None]
+        return out
 
 
 # ---------------------------------------------------------------- symmetrising a structure, space-group numbers
