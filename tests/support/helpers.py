@@ -36,8 +36,8 @@ def load_spline_for_accuracy(program, *, device="cpu", precision="fp64"):
 
 @contextlib.contextmanager
 def gpu_spline_table():
-    """CPU fp64 tables built inside this block are cubic tables in double (TM_BSPLINE=0, TM_SPLINE_PACK=0), as the
-    GPU backends upload.
+    """Build the CPU fp64 reference with double cubic coefficients. Disable the transformed-distance
+    table too, since an eligible radial operator can otherwise select it ahead of cubic tables.
 
     The CPU engine reads B-spline tables by default. Its packed cubic fp64 table has a grid that also meets
     spline_tol with float C and D coefficients. The results of both differ from the GPU's at the level of the spline
@@ -47,7 +47,7 @@ def gpu_spline_table():
     both engines. The tables are built at the first call, so the CPU reference's first compute must run inside the
     block.
     """
-    with mock.patch.dict(os.environ, TM_BSPLINE="0", TM_SPLINE_PACK="0"):
+    with mock.patch.dict(os.environ, TM_BSPLINE="0", TM_SPLINE_PACK="0", TM_XTABLE="0"):
         yield
 
 
