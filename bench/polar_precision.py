@@ -95,13 +95,20 @@ def _radial_path(model, radial, require_table=None):
         memory = model.engine.memory_report()
         providers = {k: int(v) for k, v in memory.items() if k.startswith("radial ")}
         total = memory.get("spline_tables")
-        matched = bool(providers) and sum(providers.values()) == total
+        expected = {str(model.value_ids[op.output]) for op in model.program.ops if op.op == "radial"}
+        matched = bool(expected) and len(providers) == len(expected) and sum(providers.values()) == total
         for name, size in providers.items():
-            mode = name.split()[-1]
+            fields = name.split()
+            if len(fields) != 3 or fields[1] not in expected:
+                matched = False
+                continue
+            expected.remove(fields[1])
+            mode = fields[2]
             if radial == "exact":
                 matched &= mode == "exact" and size == 0
             else:
                 matched &= mode in TABLES and size > 0 and (require_table is None or mode == require_table)
+        matched &= not expected
     if radial == "spline" and any("falling back to the exact radial MLP" in n for n in notices):
         matched = False
     error = model.spline_error
