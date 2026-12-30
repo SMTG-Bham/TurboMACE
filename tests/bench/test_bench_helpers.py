@@ -377,6 +377,24 @@ def test_phonon_displacements_reports_every_strategy_against_the_first(tmp_path,
     # one undisplaced cell: the supercell is the input cell
     assert (every["strategy"], every["evaluations"], every["rebuilt"]) == ("all", 13, 0)
     assert (distinct["strategy"], distinct["evaluations"], distinct["rebuilt"]) == ("symmetry", 2, 11)
+    assert every["scaled_qpoints"] == distinct["scaled_qpoints"]
+    assert every["single_cell"] and distinct["single_cell"]
+    assert len(every["scaled_qpoints"]) == 20 and [0., 0., 0.] not in every["scaled_qpoints"]
+    for row in (every, distinct):
+        assert len(row["energies_mev"]) == 20 and all(len(bands) == 6 for bands in row["energies_mev"])
+        gamma = row["gamma"]
+        assert len(row["reference_instability_range"]) == 20
+        for pair, bands in zip(row["reference_instability_range"], every["energies_mev"], strict=True):
+            assert pair[0] <= sum(e < -.05 for e in bands) <= pair[1]
+        lo, hi = gamma["reference_instability_range"]
+        assert lo <= every["gamma"]["unstable_modes"] <= hi
+        assert len(gamma["energies_mev"]) == gamma["sampled_modes"] == 6
+        assert gamma["bound_excess_mev2"] < 1.e-9 and row["bound_excess_mev2"] < 1.e-9
+        assert len(gamma["uncertain_indices"]) == gamma["uncertain_signs"]
+        [sample] = row["submissions"]
+        assert sample["batches"] == len(sample["batch_sizes"]) == len(sample["batch_atoms"])
+        assert sample["evaluations"] == sum(sample["batch_sizes"]) == row["evaluations"]
+        assert sum(sample["batch_atoms"]) == 2 * row["evaluations"] and sample["force_seconds"] > 0
     assert every["force_constant_error"] == 0 and distinct["force_constant_error"] < 1e-9
     assert distinct["energy_error_mev"] < 1e-3 and distinct["seconds"] > 0
     assert abs(distinct["heat_capacity_error"]) < 1e-6 and distinct["estimated_error"] is None
@@ -389,6 +407,35 @@ def test_phonon_displacements_reports_every_strategy_against_the_first(tmp_path,
     assert distinct["squared_energy_bound_mev2"] <= distinct["row_sum_bound_mev2"]
     assert 0 <= distinct["uncertain_signs"] <= distinct["row_sum_uncertain_signs"] <= distinct["sampled_modes"] == 20 * 6
     assert sum(" structures " in line for line in capsys.readouterr().out.splitlines()) == 2
+
+
+@pytest.mark.parametrize("flags,method,passes,acoustic", [
+    ([], "frederiksen", 3, True), (["--no-acoustic"], "frederiksen", 3, False),
+    (["--raw"], "standard", 0, False),
+])
+def test_displacement_isolates_acoustic_correction(flags, method, passes, acoustic, tmp_path, monkeypatch):
+    import json
+    import turbomace
+    from bench.phonon_displacements import main
+    from support.vibration_helpers import HarmonicModel
+    from turbomace.phonons import Phonons
+
+    calls = []
+    run = Phonons.run
+
+    def observe(self, *args, **kwargs):
+        calls.append((self.method.lower(), self.symmetrize, self.acoustic))
+        return run(self, *args, **kwargs)
+
+    monkeypatch.setattr(Phonons, "run", observe)
+    monkeypatch.setattr(turbomace, "load", lambda *args, **kwargs: HarmonicModel())
+    model, path = tmp_path / "model.tmace", tmp_path / "audit.json"
+    model.touch()
+    main([str(model), "--structures", "si", "--supercells", "1", "--repeats", "1", "--strategies", "all",
+          "--json", str(path), *flags])
+    assert calls == [(method, passes, acoustic)] * 2
+    data = json.loads(path.read_text())
+    assert data["acoustic"] is acoustic and data["raw"] == ("--raw" in flags)
 
 
 @pytest.mark.parametrize("fail,label", [
@@ -487,6 +534,11 @@ def test_displacement_molecule_scope(change):
     ["--molecule", "m.xyz", "--qpoints", "2"], ["--molecule", "m.xyz", "--raw"],
     ["--molecule", "m.xyz", "--nfree", "4", "--strategies", "both"],
     ["--molecule", "m.xyz", "--structure", "s.xyz"], ["--repeats", "0"],
+    ["--audit-columns"], ["--audit-columns", "--strategies", "both", "hops2"],
+    ["--delta", "inf"], ["--delta", "nan"], ["--delta", "0"], ["--max-batch", "0"],
+    ["--molecule", "m.xyz", "--no-acoustic"], ["--raw", "--no-acoustic"],
+    ["--molecule", "m.xyz", "--supercell-shape", "2", "1", "1"], ["--supercell-shape", "0", "1", "1"],
+    ["--supercells", "1", "--supercell-shape", "2", "1", "1"],
 ])
 def test_displacement_rejects_mixed_settings_before_loading_the_model(flags):
     from bench.phonon_displacements import main
@@ -516,11 +568,17 @@ def test_displacement_molecular_timing_with_both_stencils(tmp_path, variant_case
         main([*args, "--json", str(out), "--nfree", str(points)])
         data = json.loads(out.read_text())
         assert data["qpoints"] is None and data["nfree"] == points and data["radial"] == "exact"
+        assert data["acoustic"] is None
         assert data["input_sha256"] == hashlib.sha256(geom.read_bytes()).hexdigest()
         assert data["model_sha256"] == hashlib.sha256(model.read_bytes()).hexdigest()
         full, reduced = data["rows"]
         for row in (full, reduced):
             assert row["supercell"] is None and len(row["internal_energies_mev"]) == 9
+            lo, hi = row["reference_instability_range"]
+            assert lo <= full["unstable_modes"] <= hi
+            assert "gamma" not in row and "scaled_qpoints" not in row
+            assert len(row["submissions"]) == 2
+            assert all(sum(s["batch_sizes"]) == row["evaluations"] for s in row["submissions"])
             assert row["squared_energy_error_mev2"] <= row["squared_energy_bound_mev2"] + 1.e-9
             assert row["squared_energy_bound_mev2"] <= row["row_sum_bound_mev2"]
             assert 0 <= row["uncertain_signs"] <= row["row_sum_uncertain_signs"] <= row["sampled_modes"] == 9
@@ -541,6 +599,7 @@ def test_phonon_displacements_flag_missing_soft_modes_and_net_force():
     shifted = np.array([[.004, .00002, -.002, .05]])
     row = mode_errors(shifted, exact)
     assert row["unstable_modes"] == row["stabilized"] == row["destabilized"] == 1
+    assert row["lost_instabilities"] == [[0, 0]] and row["gained_instabilities"] == [[0, 2]]
     assert row["lowest_mev"] == -2 and row["energy_error_mev"] == pytest.approx(9)
     assert mode_errors(shifted, -np.abs(exact))["heat_capacity_error"] is None
     with np.errstate(over="raise"):

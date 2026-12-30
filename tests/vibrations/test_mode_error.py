@@ -14,6 +14,41 @@ from turbomace.phonons import Phonons, PhononResult
 from turbomace.vibrations import Vibrations, VibrationResult
 
 
+def test_instability_counts_are_strict_at_both_ends_and_per_wave_vector():
+    energies = np.array([[-1., -.5, 0., .5], [-2., -1.5, 1., 2.]])
+    lower, upper = ModeErrorBound(.25).instability_counts(energies, threshold=.5)
+    np.testing.assert_array_equal(lower, [1, 2])
+    np.testing.assert_array_equal(upper, [2, 2])
+    # An upper endpoint on the cut does not guarantee an instability.
+    # A lower endpoint on the cut cannot reach one.
+    assert ModeErrorBound(.75).instability_counts([1j, .5j, 0j, 1.], .5) == (0, 3)
+    assert ModeErrorBound(.25).instability_counts([0., .5], .5) == (0, 0)
+    assert ModeErrorBound(0.).instability_counts([1j, .5j, 0j, 2.], .5) == (1, 1)
+    assert ModeErrorBound(0.).instability_counts([-.1, 0., 1.]) == (1, 1)
+    assert ModeErrorBound(1.).instability_counts([]) == (0, 0)
+    for bad in (-1, True, np.inf, np.nan, 1.e200):
+        with pytest.raises(ValueError, match="threshold"):
+            ModeErrorBound(1.).instability_counts(energies, bad)
+    with pytest.raises(ValueError, match="mode axis"):
+        ModeErrorBound(1.).instability_counts(0.)
+    with pytest.raises(ValueError, match="overflow"):
+        ModeErrorBound(1.e308).instability_counts([-1.e154])
+
+
+def test_instability_counts_cover_each_reference_spectrum_and_tighten():
+    rng = np.random.default_rng(42)
+    x = rng.normal(size=(2, 4, 17))
+    y = x + rng.uniform(-.02, .02, x.shape)
+    def root(a):
+        return np.sign(a) * np.sqrt(abs(a))
+
+    for threshold in (0., .1, .5):
+        actual = np.count_nonzero(root(y) < -threshold, axis=-1)
+        lo, hi = ModeErrorBound(.02).instability_counts(root(x), threshold)
+        wide_lo, wide_hi = ModeErrorBound(.15).instability_counts(root(x), threshold)
+        assert np.all((wide_lo <= lo) & (lo <= actual) & (actual <= hi) & (hi <= wide_hi))
+
+
 def test_signed_intervals_and_strict_sign_decision():
     bound = ModeErrorBound(.25)
     for energies in ([-1., -.5, 0., .5, 1.], [1j, .5j, 0j, .5, 1.]):
