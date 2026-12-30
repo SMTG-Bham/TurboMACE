@@ -79,6 +79,14 @@ void fold_linears(Lowered& lowered);
 // TM_LIN_FOLD=0 disables it; on otherwise.
 bool default_lin_fold();
 
+// For CPU engines, before fold_linears: leave out the angular components of a last layer whose weights all round to
+// zero in float32, as in MACE-MP-0 small and medium, and for fp64 set all other such weights to zero. The Python
+// loader does the same (turbomace._zero_projection, which has the conditions and the reasons). Energies, forces and
+// virials change by far less than the rounding (proofs/TinyWeights.lean). An fp64 model with factors so large that
+// they could undo such a weight stays as it is. TM_ZERO_PROJECTION=0: nothing changes, TM_FLUSH_SUBNORMAL=0: the
+// weights that stay are kept as stored.
+void drop_dead_weights(Lowered& lowered, bool fp64);
+
 // Read and lower a .tmace file. Throws std::runtime_error on a malformed file, a newer format version or an
 // op kind this reader does not know. A non-null head selects one set of readouts before lowering;
 // an empty string selects the file's default. With nullptr the complete program is preserved.

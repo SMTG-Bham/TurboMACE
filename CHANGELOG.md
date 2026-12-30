@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- MACE-MP-0 runs faster in LAMMPS on the CPU: the reader of the pair style leaves out the same dead weights as the
+  Python loader. For 320 atoms of SrTiO3, the medium model is 2.1 to 2.5 times as fast in fp32 and 3.1 to 4.3 times in
+  fp64, and every printed digit stays the same.
+
 - MACE-MP-0 runs faster on the CPU: the medium model 2.0 to 2.7 times in fp32 and 3.4 to 4.7 times in fp64, the small
   one 1.3 to 1.6 and 1.7 to 3.0 times, and the large one 1.2 to 1.5 times in fp64. The weights of all angular components
   in the last layer of the small and the medium model are below 1e-96. The loader leaves these components out, as CUDA

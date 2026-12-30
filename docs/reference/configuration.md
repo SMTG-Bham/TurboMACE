@@ -42,6 +42,7 @@ In fp64 on the CPU, it also sets weights of at most 2⁻¹⁵⁰ to zero, unless
 In fp64 the loader keeps both the angular channels and the individual
 weights when the parameter scale check in the linked guide fails.
 `TM_ZERO_PROJECTION=0` disables both optimisations.
+The LAMMPS pair style makes these checks on the CPU.
 With `precision="fp32"` and `radial="exact"`, this check can also remove
 unused trailing columns of the final radial projection at load time.
 With `precision="fp32"` and `radial="spline"`, CUDA can pack eligible

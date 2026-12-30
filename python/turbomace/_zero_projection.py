@@ -1,4 +1,8 @@
-"""Remove angular channels killed by a projection that is zero in float32."""
+"""Remove angular channels killed by a projection that is zero in float32.
+
+prune_zero_projection and flush_tiny_weights have a C++ counterpart for hosts without Python, drop_dead_weights in
+cpp/src/common/tmace_reader.cpp. Change both together: tests/export/test_tmace_reader.py compares them.
+"""
 
 from dataclasses import replace
 
