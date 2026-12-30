@@ -12,7 +12,6 @@ namespace {
 constexpr double kMargin = 1.02;          // the lists allow for lengths that shrink by this factor as the cell moves
 constexpr double kGuard = 1.0 + 1.0e-12;  // rounding of the lengths compared with the cutoffs
 constexpr double kEdge = 6.6;             // bohr: about the size of a bin
-constexpr int kMaxBins = 512;
 
 // Half the longest diagonal of the parallelepiped spanned by the periodic cell vectors, each divided by ``parts``.
 double half_diagonal(const Lattice& lattice, const std::array<int, 3>& parts) {
@@ -29,7 +28,7 @@ double half_diagonal(const Lattice& lattice, const std::array<int, 3>& parts) {
   return std::sqrt(largest);
 }
 
-std::array<int, 3> choose_bins(const Lattice& lattice) {
+std::array<int, 3> choose_bins(const Lattice& lattice, int max_bins) {
   double edge = kEdge;
   for (;;) {
     std::array<int, 3> bins{1, 1, 1};
@@ -38,16 +37,16 @@ std::array<int, 3> choose_bins(const Lattice& lattice) {
       if (!lattice.pbc[k]) continue;
       const double n = std::max(1.0, std::round(lattice.spacing[k] / edge));
       total *= n;
-      bins[k] = static_cast<int>(std::min(n, static_cast<double>(kMaxBins)));
+      bins[k] = static_cast<int>(std::min(n, static_cast<double>(max_bins)));
     }
-    if (total <= kMaxBins) return bins;
+    if (total <= max_bins) return bins;
     edge *= 1.1;
   }
 }
 
 }  // namespace
 
-bool ImageTable::update(const Lattice& lattice, double inner, double outer) {
+bool ImageTable::update(const Lattice& lattice, double inner, double outer, int max_bins) {
   const bool known = pbc_ == lattice.pbc && inner_ == inner && outer_ == outer;
   if (known && basis_ == lattice.basis) return true;
   bool keep = known;
@@ -83,13 +82,19 @@ bool ImageTable::update(const Lattice& lattice, double inner, double outer) {
     inner_ = inner;
     outer_ = outer;
     pbc_ = lattice.pbc;
-    collect(lattice, places);
+    collect(lattice, places, max_bins);
     reference_basis_ = lattice.basis;
   }
+  placed_ = false;
   basis_ = lattice.basis;
   inverse_ = lattice.inverse;
   for (std::size_t k = 0; k < 9; ++k)
     if (!lattice.pbc[k % 3]) inverse_[k] = 0.0;
+  return true;
+}
+
+void ImageTable::place() {
+  if (placed_) return;
   const std::size_t n = entry_.size();
   for (std::vector<double>* v : {&x, &y, &z}) v->assign(n, kFar);
   for (std::size_t t = 0; t < n; ++t) {
@@ -100,11 +105,12 @@ bool ImageTable::update(const Lattice& lattice, double inner, double outer) {
     y[t] = a * basis_[1] + b * basis_[4] + c * basis_[7];
     z[t] = a * basis_[2] + b * basis_[5] + c * basis_[8];
   }
-  return true;
+  placed_ = true;
 }
 
-void ImageTable::collect(const Lattice& lattice, const std::vector<double>& places) {
-  bins_ = choose_bins(lattice);
+void ImageTable::collect(const Lattice& lattice, const std::vector<double>& places, int max_bins) {
+  ++version_;
+  bins_ = choose_bins(lattice, max_bins);
   half_ = std::max(kMargin * half_diagonal(lattice, bins_), 1.0e-6);
   // A pair of level l is at most l half_ / kLevels from the centre of its bin. The distances |m + T| up to which it
   // needs translations, for both cutoffs, squared and in increasing order, are the limits of the classes of the lists.

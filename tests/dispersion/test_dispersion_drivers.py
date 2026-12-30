@@ -158,6 +158,27 @@ def test_md_nve_matches_ase_with_dispersion(program):
 
 
 @pytest.mark.parametrize("ensemble", ["nvt", "npt"])
+def test_md_with_one_evaluator_matches_a_context_per_structure(program, ensemble, monkeypatch):
+    """D3 of a batch as one set of kernels (the default) against a neighbour-list context per structure."""
+    from turbomace.md import MD, NPT, NVT, Bussi, CRescale, Langevin
+
+    ens = NVT(Langevin(friction=0.01)) if ensemble == "nvt" else NPT(Bussi(), CRescale(pressure=0.0))
+    batch = structures("d3")[:3]
+    results = []
+    for images in ("1", "0"):
+        monkeypatch.setenv("TM_D3_IMAGES", images)
+        tm, _ = models(program, "d3")
+        results.append(MD(tm, ensemble=ens, timestep=0.5, seed=3).run(batch, temperature=300, steps=20))
+        assert (tm._dispersion_state.batch is not None) == (images == "1")
+        assert len(tm.dispersion_stats) == (1 if images == "1" else 3)
+    for new, old in zip(*results):
+        assert not new.failed and new.steps == 20
+        np.testing.assert_allclose(new.energy, old.energy, rtol=0, atol=1e-8)
+        np.testing.assert_allclose(new.atoms.positions, old.atoms.positions, rtol=0, atol=1e-8)
+        np.testing.assert_allclose(np.asarray(new.atoms.cell), np.asarray(old.atoms.cell), rtol=0, atol=1e-8)
+
+
+@pytest.mark.parametrize("ensemble", ["nvt", "npt"])
 def test_md_hands_dispersion_host_cells_and_pbc(program, ensemble, monkeypatch):
     """MD reads the periodic flags, and a fixed cell, from host copies taken once per neighbour list instead
     of copying them from the device at every step (one host sync each); a moving cell is still copied per call.

@@ -1,4 +1,4 @@
-// The lattice translations of the pair-by-image sums (host/host_image_sums.cpp).
+// The lattice translations of the pair-by-image sums (host/host_image_sums.cpp, batch.cu).
 //
 // The sums run over unordered atom pairs i <= j and, for each, over the translations T that bring j within a cutoff of
 // i. The displacement b = x_j - x_i is folded into the cell (each periodic fractional coordinate within 1/2), and the
@@ -22,13 +22,18 @@ class ImageTable {
   static constexpr double kFar = 1.0e10;               // ... and end with coordinates far outside every cutoff
   static constexpr std::size_t kMaxImages = 1u << 16;  // different translations; a thinner cell needs neighbour lists
   static constexpr int kLevels = 16;                   // steps of the distance from the centre of a bin
+  static constexpr int kMaxBins = 512;
 
   // Bring the table to ``lattice`` for two cutoffs: the integer translations are kept while the cell deforms by less
-  // than the margin they were collected with. False: more than kMaxImages would be needed.
-  bool update(const Lattice& lattice, double inner, double outer);
+  // than the margin they were collected with, and version() counts the collections. False: more than kMaxImages would be
+  // needed. Fewer bins (``max_bins``, the same in every call) mean shorter lists in all, but more images for a pair.
+  bool update(const Lattice& lattice, double inner, double outer, int max_bins = kMaxBins);
+  // Fill x, y and z for the cell of the last update.
+  void place();
 
   // Whether the mean number of images of a pair within the outer cutoff is large enough for sums over them.
   bool worthwhile() const noexcept { return images_ >= 4.0; }
+  double mean_images() const noexcept { return images_; }
   std::size_t size() const noexcept { return shift_.size() / 3; }
 
   // Fractional coordinates are x inverse() and count only along the periodic directions.
@@ -44,12 +49,18 @@ class ImageTable {
     std::array<int, kLevels + 1> inner, outer;  // how many of them a pair needs for each cutoff, by its level
   };
   const Bin& bin(std::size_t k) const noexcept { return bin_[k]; }
+  std::size_t bin_count() const noexcept { return bin_.size(); }
+
+  // The lists of all bins, one after the other: entry k is the translation 3 entries()[k] .. of shifts(), -1 for padding.
+  const std::vector<std::int32_t>& entries() const noexcept { return entry_; }
+  const std::vector<int>& shifts() const noexcept { return shift_; }
+  long long version() const noexcept { return version_; }
 
   // Cartesian translations (bohr), bin by bin.
   std::vector<double> x, y, z;
 
  private:
-  void collect(const Lattice& lattice, const std::vector<double>& places);
+  void collect(const Lattice& lattice, const std::vector<double>& places, int max_bins);
 
   std::vector<int> shift_;             // [3 n] the different translations
   std::vector<Bin> bin_;
@@ -60,6 +71,8 @@ class ImageTable {
   double inner_ = -1.0, outer_ = -1.0;  // cutoffs of the table; negative: none yet
   double half_ = 1.0;                   // no point of a bin is further from its centre
   double images_ = 0.0;
+  long long version_ = 0;
+  bool placed_ = false;  // x, y and z belong to basis_
 };
 
 }  // namespace vanderfast

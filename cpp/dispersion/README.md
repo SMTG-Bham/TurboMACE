@@ -64,6 +64,13 @@ bound above. Only one vector per pair is stored, for the forces through the
 coordination numbers. Molecules, cells with few images within the cutoff and
 systems whose vectors would exceed 256 MiB use the neighbour lists.
 
+`batch.cu` evaluates the same sums for all systems of a CUDA batch in one set of
+kernels (`turbomace::DispersionBatch`). Nothing in a call waits for the device:
+the tables follow from the cells, which the host knows. Coincident sites and
+positions that are not finite are reported by the next call or `check()`.
+Systems of more than 2,048 atoms, the three-body term, the other dampings and D4
+use a `DispersionContext` per system.
+
 The table generators and their shared standard-library helper are retained in
 `tools/`. With Python 3.11 or newer, run these commands from the repository root
 to verify the binaries, parameters and provenance manifests byte for byte:

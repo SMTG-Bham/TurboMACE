@@ -260,7 +260,9 @@ void select(bool derivatives, bool virial, F&& f) {
 bool HostImageSums::prepare(const Lattice& lattice, std::size_t n, double cn_cutoff, double disp2_cutoff) {
   static_assert(ImageTable::kPad % Lanes::W == 0, "the lists of images are padded to whole vectors");
   if (n >= (std::size_t{1} << 20) || 3 * sizeof(double) * first(n) > kMaxBytes) return false;
-  return table_.update(lattice, cn_cutoff, disp2_cutoff) && table_.worthwhile();
+  if (!table_.update(lattice, cn_cutoff, disp2_cutoff) || !table_.worthwhile()) return false;
+  table_.place();
+  return true;
 }
 
 bool HostImageSums::count(const double* x, const std::vector<int>& species, const ImageSumParameters& p,

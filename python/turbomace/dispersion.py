@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import math
 import operator
+import os
 import warnings
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -340,7 +341,10 @@ def _host(value):
 
 
 class _DispersionState:
-    """Persistent contexts for each system; native code dispatches the batch."""
+    """Persistent contexts for each system; native code dispatches the batch.
+
+    On CUDA one native ``DispersionBatch`` takes all systems of a batch when it can: D3 with rational damping and no
+    three-body term. :meth:`prepare` then leaves it in ``batch`` and returns no contexts."""
 
     def __init__(self, config, atomic_numbers, device):
         self.config = config
@@ -352,6 +356,34 @@ class _DispersionState:
         self._system_indices = []
         self._input_numbers = None
         self._charges = None
+        self._input_systems = None  # the system of each atom
+        self._matched = False  # the contexts belong to the current systems
+        self.batch = None  # the batch evaluator of the last prepare, or None
+        self._batch = None  # (evaluator, atomic numbers, systems, number of systems)
+
+    def _make_batch(self, numbers, system, n_systems):
+        """The native evaluator of a whole CUDA batch (kept while its atoms are the same), or None where the systems
+        need a context each."""
+        from . import _core
+
+        native = getattr(_core, "DispersionBatch", None)
+        if (native is None or isinstance(self.device, str) or self.config.model != "d3"
+                or os.environ.get("TM_D3_IMAGES", "").strip() == "0"
+                or not native.supports(self.config.resolved_parameters)
+                or np.bincount(system, minlength=1).max() > native.max_atoms):
+            return None
+        kept, self._batch = self._batch, None
+        if (kept is not None and kept[3] == n_systems and np.array_equal(kept[1], numbers)
+                and np.array_equal(kept[2], system)):
+            return kept
+        del kept  # frees its memory first
+        batch = native(numbers, system, n_systems, self.config.resolved_parameters, self.device)
+        return batch, numbers, system, n_systems
+
+    def check(self):
+        """Raise if the last evaluation of the batch met coincident sites (contexts raise when they evaluate)."""
+        if self.batch is not None:
+            self.batch.check()
 
     def prepare(self, species, system, n_systems, version, cells, pbc,
                 atomic_numbers=None, total_charges=None, start_cells=None):
@@ -388,6 +420,20 @@ class _DispersionState:
             if supplied.dtype.kind not in "iu" or not np.array_equal(supplied, numbers):
                 raise ValueError("atomic_numbers disagree with the model species indices")
         if rebuild:
+            self._graph_key = None
+            self._input_numbers = np.ascontiguousarray(numbers, dtype=np.int32).copy()
+            self._input_systems = np.ascontiguousarray(system_indices, dtype=np.int32).copy()
+            self._matched = False
+            self._batch = self._make_batch(self._input_numbers, self._input_systems, n_systems)
+            self._graph_key = key
+        cell, periodic = np.ascontiguousarray(cell), np.ascontiguousarray(periodic)
+        self.batch = self._batch[0] if self._batch is not None and self._batch[0].set_cells(cell, periodic) else None
+        if self.batch is not None:
+            self.contexts, self._system_indices, self._system_numbers, self._matched = [], [], [], False
+            self._charges = charges.copy()
+            return self.contexts, cell, periodic
+        if not self._matched:
+            numbers, system_indices = self._input_numbers, self._input_systems
             indices = [np.flatnonzero(system_indices == s).astype(np.int32) for s in range(n_systems)]
             system_numbers = [numbers[idx] for idx in indices]
             contexts = []
@@ -404,8 +450,7 @@ class _DispersionState:
             self.contexts = contexts
             self._system_indices = indices
             self._system_numbers = system_numbers
-            self._input_numbers = numbers.copy()
-            self._graph_key = key
+            self._matched = True
         if self.config.model == "d4":
             previous, self._charges = self._charges, None  # a failed batch must retry every charge
             for s, context in enumerate(self.contexts):
@@ -419,11 +464,11 @@ class _DispersionState:
             for s, context in enumerate(self.contexts):
                 context.set_start_cell(None if start_cells is None else start_cells[s])
         self._charges = charges.copy()
-        return self.contexts, np.ascontiguousarray(cell), np.ascontiguousarray(periodic)
+        return self.contexts, cell, periodic
 
     @property
     def stats(self):
-        return [context.stats for context in self.contexts]
+        return [context.stats for context in ([self.batch] if self.batch is not None else self.contexts)]
 
     def add_host(self, contexts, cells, pbc, positions, energy, forces=None, virial=None, node_energy=None):
         """Add each system's dispersion to float64 C-contiguous NumPy outputs in place."""
