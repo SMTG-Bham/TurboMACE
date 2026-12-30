@@ -13,6 +13,10 @@ def _is_oom(exc: BaseException) -> bool:
     return isinstance(exc, torch.cuda.OutOfMemoryError) or "out of memory" in str(exc).lower()
 
 
+def _bytes_per_atom(tm) -> float:
+    return _BYTES_PER_ATOM["fp32" if getattr(tm, "precision", "fp64") in ("fp32", "mixed") else "fp64"]
+
+
 def _auto_max_atoms(dev, kind, tm):
     if kind == "cpu":  # also host-tensor models with their own device (Gaudi: default_max_atoms)
         return int(getattr(tm, "default_max_atoms", _DEFAULT_CPU_MAX_ATOMS))
@@ -29,10 +33,8 @@ def _auto_max_atoms(dev, kind, tm):
         # measurement: leave 20% free and budget four times the CUDA estimate.
         # A fixed 4096-atom cap would split roomy batches and add launch/host
         # overhead. Allocation failures determine the actual fit by retry.
-        per_atom = 4 * _BYTES_PER_ATOM["fp32" if getattr(tm, "precision", "fp64") in ("fp32", "mixed") else "fp64"]
-        return int(max(1, min(1 << 17, 0.8 * free / per_atom)))
+        return int(max(1, min(1 << 17, 0.8 * free / (4 * _bytes_per_atom(tm)))))
     import torch
 
     free, _ = torch.cuda.mem_get_info(dev)
-    per_atom = _BYTES_PER_ATOM["fp32" if getattr(tm, "precision", "fp64") in ("fp32", "mixed") else "fp64"]
-    return int(max(256, min(1 << 17, 0.8 * free / per_atom)))
+    return int(max(256, min(1 << 17, 0.8 * free / _bytes_per_atom(tm))))

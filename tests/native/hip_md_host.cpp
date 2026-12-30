@@ -2,6 +2,8 @@
 // This checks arithmetic, scratch layout and phase barriers. Device scheduling,
 // wave size and memory visibility between concurrent blocks require ROCm.
 #include "turbomace/hip_native_md.hpp"
+#include "turbomace/md_cell.hpp"
+#include "turbomace/md_chain.hpp"
 #include <algorithm>
 #include <atomic>
 #include "hip_block_barrier.hpp"

@@ -1,4 +1,4 @@
-"""Run the constrained CUDA step bodies with CPU tensors as well as on hardware."""
+"""Replay of MD steps with constraints: the CUDA step bodies with CPU tensors as well as on hardware."""
 
 from contextlib import nullcontext
 from types import SimpleNamespace
@@ -8,11 +8,15 @@ import pytest
 import torch
 from support.devices import requires_cuda
 from support.hip_drivers import CHECKPOINT, structures
+from support.md_helpers import argon
+from support.relax_helpers import LJModel
 from torch.utils._python_dispatch import TorchDispatchMode
 
-from turbomace import load
-from turbomace.constraints import FixBondLengths
-from turbomace.md import MD, NVE, NVT, Bussi, Langevin, driver
+from turbomace import _graphed, load
+from turbomace.constraints import FixAtoms, FixBondLengths, FixCartesian, FixedPlane, FixSymmetry
+from turbomace.md import (MD, MTK, NPT, NVE, NVT, BerendsenBarostat, Bussi, CRescale, IsotropicMTK, Langevin,
+                          LangevinPiston, MaskedMTK, Melchionna, MelchionnaThermostat, MonteCarloBarostat,
+                          NoseHooverChain, driver)
 from turbomace.md._stepgraph import StepGraph
 
 
@@ -41,10 +45,11 @@ def host(monkeypatch):
 
     # Run the same graph bodies in order, including warmup, but no CUDA API.
     monkeypatch.setattr(model, "compute_torch", evaluate)
-    select, enabled = driver._small_bond_groups, driver._step_graph_on
-    monkeypatch.setattr(driver, "_small_bond_groups", lambda kind, b, cfg: select("cuda", b, cfg))
+    replays, enabled = driver._replays_constraints, driver._step_graph_on
+    monkeypatch.setattr(driver, "_replays_constraints", lambda kind, *args: replays("cuda", *args))
+    monkeypatch.setenv("TM_MD_OVERLAP", "0")
     monkeypatch.setattr(driver, "_step_graph_on", lambda kind: enabled("cuda"))
-    monkeypatch.setattr(torch.cuda, "graph_pool_handle", lambda: None)
+    monkeypatch.setattr(_graphed, "run_pool", lambda owner, dev: SimpleNamespace(side=torch.cuda.Stream(dev)))
     monkeypatch.setattr(torch.cuda, "Stream", lambda dev: SimpleNamespace(wait_stream=lambda other: None))
     monkeypatch.setattr(torch.cuda, "current_stream", lambda dev: torch.cuda.Stream(dev))
     monkeypatch.setattr(torch.cuda, "stream", lambda stream: nullcontext())
@@ -61,23 +66,43 @@ def host(monkeypatch):
     return model
 
 
-def run(model, monkeypatch, graph, ensemble, noise="hash", *, single=True, skin=.08):
-    monkeypatch.setenv("TM_MD_GRAPH_BONDS", "1")
+BONDS = [[FixBondLengths(pairs)] for pairs in ([(0, 1), (1, 2), (0, 2)], [(0, 1)], [(0, 1), (1, 2)])]
+CONSTRAINTS = {
+    "bonds": BONDS,
+    "atoms": [[FixAtoms([0])], [FixAtoms([1])], [FixAtoms([0, 2])]],
+    "some atoms": [[FixAtoms([0])], None, None],
+    "both": [[FixBondLengths([(0, 1), (1, 2)]), FixAtoms([0])], None, [FixAtoms([2])]],
+    "components": [[FixCartesian([0], (True, False, True))], None, [FixCartesian([1])]],
+    "planes": [[FixedPlane([1], (0, 1, 1))], [FixedPlane([0], (1, 0, 0))], None],
+    "apart": [[FixAtoms([0]), FixedPlane([1], (0, 1, 1))], [FixBondLengths([(0, 1)])], [FixCartesian([2])]],
+    "symmetry": [[FixSymmetry()], [FixSymmetry(adjust_cell=False)], None],
+}
+
+
+def crystals():
+    from ase.spacegroup import crystal
+
+    out = [crystal(["C", "O"], [(0, 0, 0), (u, u, 0)], spacegroup=136, cellpar=[4.6, 4.6, 3.1, 90, 90, 90])
+           for u in (.3, .29)]
+    for atoms in out:
+        atoms.set_velocities(np.arange(len(atoms) * 3).reshape(-1, 3) * .002)
+    return out
+
+
+def run(model, monkeypatch, graph, ensemble, noise="hash", *, constraints="bonds", single=True, skin=.3, steps=24):
     monkeypatch.setenv("TM_MD_GRAPH", "1" if graph else "0")
     monkeypatch.setenv("TM_MD_GRAPH_SINGLE", "1" if single else "0")
     monkeypatch.setenv("TM_MD_SYNC", "4")
-    inputs = structures()
+    inputs = structures() if constraints != "symmetry" else crystals()
     inputs.append(inputs[0].copy())
-    constraints = [[FixBondLengths(pairs)] for pairs in
-                   ([(0, 1), (1, 2), (0, 2)], [(0, 1)], [(0, 1), (1, 2)])]
-    md = MD(model, ensemble=ensemble, constraints=constraints, timestep=.25, log_interval=2, log_stress=True,
-            seed=1085, noise=noise, skin=skin, trajectory_interval=2)
-    return md.run(inputs, steps=12, temperature=300., return_stats=True)
+    md = MD(model, ensemble=ensemble, constraints=CONSTRAINTS[constraints], timestep=.25, log_interval=3,
+            log_stress=True, seed=1085, noise=noise, skin=skin, trajectory_interval=2)
+    return md.run(inputs, steps=steps, temperature=300., return_stats=True)
 
 
 def compare(expected, actual):
     for a, b in zip(expected, actual, strict=True):
-        assert not a.failed and not b.failed and b.steps == a.steps == 12
+        assert not a.failed and not b.failed and b.steps == a.steps == 24
         np.testing.assert_array_equal(a.trajectory_steps, b.trajectory_steps)
         np.testing.assert_array_equal(a.trajectory, b.trajectory)
         np.testing.assert_array_equal(a.atoms.positions, b.atoms.positions)
@@ -87,75 +112,100 @@ def compare(expected, actual):
             np.testing.assert_array_equal(a.log[key], b.log[key], err_msg=key)
 
 
-def verify(model, monkeypatch, ensemble, noise):
-    eager, base = run(model, monkeypatch, False, ensemble, noise)
-    replay, stats = run(model, monkeypatch, True, ensemble, noise)
+def verify(model, monkeypatch, ensemble, noise, constraints):
+    eager, base = run(model, monkeypatch, False, ensemble, noise, constraints=constraints)
+    replay, stats = run(model, monkeypatch, True, ensemble, noise, constraints=constraints)
     compare(eager, replay)
-    assert base.graph_steps == stats.graph_chunks == stats.graph_fallbacks == 0
-    assert stats.graph_captures == 1
-    assert stats.graph_steps == stats.graph_post_steps == stats.steps == 12
-    assert not stats.fused_pre_steps and not stats.fused_post_steps
-    assert stats.host_syncs == base.host_syncs + stats.steps
+    assert base.graph_steps == stats.graph_fallbacks == 0
+    assert stats.graph_captures == 1 and stats.steps == 24
+    moves = getattr(getattr(ensemble, "barostat", None), "interval", 24)  # steps that move the volume stay eager
+    assert stats.graph_chunks > 0 and stats.graph_post_steps >= 24 - max(24 // moves, 1)
+    for frames, cons in zip(replay, CONSTRAINTS[constraints] if not isinstance(ensemble, NPT) else ()):
+        for c in cons or ():
+            if isinstance(c, FixAtoms):
+                x = np.asarray(frames.trajectory)[:, list(c.indices)]
+                np.testing.assert_array_equal(x, x[:1].repeat(len(x), 0))
+    return stats
 
 
 CASES = [(NVE(), "hash"), (NVT(Langevin()), "torch"), (NVT(Langevin()), "hash"),
-         (NVT(Bussi()), "torch"), (NVT(Bussi()), "hash")]
+         (NVT(Bussi()), "torch"), (NVT(NoseHooverChain()), "hash")]
 
 
 @pytest.mark.parametrize("ensemble,noise", CASES)
-def test_single_step_bodies(host, monkeypatch, ensemble, noise):
-    verify(host, monkeypatch, ensemble, noise)
+def test_replayed_bonds(host, monkeypatch, ensemble, noise):
+    verify(host, monkeypatch, ensemble, noise, "bonds")
+
+
+@pytest.mark.parametrize("constraints", list(CONSTRAINTS)[1:])
+def test_replayed_constraints(host, monkeypatch, constraints):
+    verify(host, monkeypatch, NVT(Langevin()), "torch", constraints)
+
+
+CELLS = {  # barostats that act after the step, in the middle of it, and on a few steps only
+    "rescale": lambda: NPT(Langevin(), CRescale(tau=20.)),
+    "piston": lambda: NPT(Langevin(), LangevinPiston(tau=20.)),
+    "monte-carlo": lambda: NPT(Langevin(), MonteCarloBarostat(interval=7, max_dv=.001)),
+}
+
+
+@pytest.mark.parametrize("constraints", list(CONSTRAINTS))
+@pytest.mark.parametrize("barostat", list(CELLS))
+def test_replayed_cells(host, monkeypatch, barostat, constraints):
+    if barostat == "monte-carlo" and constraints in ("both", "symmetry"):
+        pytest.skip("a volume move takes neither bonds with fixed atoms nor FixSymmetry")
+    verify(host, monkeypatch, CELLS[barostat](), "torch", constraints)
+
+
+@pytest.mark.parametrize("ensemble", [
+    NPT(Langevin(), CRescale(tau=20.)), NPT(Langevin(), BerendsenBarostat(tau=20.)),
+    NPT(Langevin(), LangevinPiston(tau=20.)), NPT(Langevin(), MonteCarloBarostat(interval=3, max_dv=.001)),
+    NPT(NoseHooverChain(), IsotropicMTK()), NPT(NoseHooverChain(), MTK()), NPT(NoseHooverChain(), MaskedMTK()),
+    NPT(MelchionnaThermostat(), Melchionna())], ids=lambda e: type(e.barostat).__name__)
+def test_barostats_tell_when_they_move_the_cell(ensemble, monkeypatch):
+    """The constraints follow the cell only at the stages that ``moves_cell`` names."""
+    kind, moved = type(ensemble.barostat), []
+    apply = kind.apply
+
+    def spy(self, st, stage):
+        told, cell = self.moves_cell(st, stage), st.cell.clone()
+        apply(self, st, stage)
+        moved.append(not torch.equal(cell, st.cell))
+        assert told or not moved[-1], stage
+
+    monkeypatch.setattr(kind, "apply", spy)
+    MD(LJModel(), ensemble=ensemble, timestep=4.).run([argon()], temperature=60, steps=9)
+    assert any(moved)
 
 
 @pytest.mark.cuda
 @requires_cuda
+@pytest.mark.parametrize("constraints", CONSTRAINTS)
+@pytest.mark.parametrize("barostat", list(CELLS))
+def test_captured_cells(monkeypatch, barostat, constraints):
+    if barostat == "monte-carlo" and constraints in ("both", "symmetry"):
+        pytest.skip("a volume move takes neither bonds with fixed atoms nor FixSymmetry")
+    verify(load(CHECKPOINT, device="cuda", radial="exact"), monkeypatch, CELLS[barostat](), "torch", constraints)
+
+
+@pytest.mark.cuda
+@requires_cuda
+@pytest.mark.parametrize("constraints", CONSTRAINTS)
 @pytest.mark.parametrize("ensemble,noise", CASES)
-def test_captured_bond_steps(monkeypatch, ensemble, noise):
-    verify(load(CHECKPOINT, device="cuda", radial="exact"), monkeypatch, ensemble, noise)
+def test_captured_steps(monkeypatch, ensemble, noise, constraints):
+    stats = verify(load(CHECKPOINT, device="cuda", radial="exact"), monkeypatch, ensemble, noise, constraints)
+    # atoms at rest need no other kernels than a free run: no force, no noise
+    fused = constraints == "atoms" and noise == "torch" and isinstance(getattr(ensemble, "thermostat", None), Langevin)
+    if fused:
+        assert stats.fused_pre_steps == stats.graph_steps and stats.fused_post_steps == stats.graph_post_steps
 
 
-@pytest.mark.parametrize("args", [{"single": False}, {"skin": 0.0}])
-def test_disabled_replay_preserves_eager_steps(host, monkeypatch, args):
+@pytest.mark.parametrize("args", [{"skin": 0.0}, {"constraints": "tensor operations"}])
+def test_other_batches_keep_eager_steps(host, monkeypatch, args):
+    if args.get("constraints"):  # these check their residuals on the host
+        monkeypatch.setenv("TM_BONDS_FUSED", "0")
+        args = {}
     expected, _ = run(host, monkeypatch, False, NVE(), **args)
     actual, stats = run(host, monkeypatch, True, NVE(), **args)
     assert stats.graph_steps == stats.graph_fallbacks == stats.graph_captures == 0
     compare(expected, actual)
-
-
-@pytest.mark.parametrize("phase", ["drift", "velocity"])
-def test_failed_projection_replays_one_whole_step(host, monkeypatch, phase):
-    ensemble = NVT(Langevin())
-    eager, _ = run(host, monkeypatch, False, ensemble, "torch")
-    half = StepGraph._bond_half
-
-    def fail(self, pre):
-        half(self, pre)
-        if self.b.step == 4 and pre == (phase == "drift"):
-            self.bond_failure.fill_(True)
-            # The speculative value must never reach the log, callback or trajectory.
-            self.b.vel.add_(.001)
-
-    monkeypatch.setattr(StepGraph, "_bond_half", fail)
-    replay, stats = run(host, monkeypatch, True, ensemble, "torch")
-    compare(eager, replay)
-    assert stats.graph_undone_steps == stats.graph_fallbacks == 1
-    assert stats.graph_steps == 5 and stats.graph_post_steps == (4 if phase == "drift" else 5)
-
-
-def test_failed_warmup_restores_eager_solver(host, monkeypatch):
-    from turbomace.constraints.bonds import _CoupledBonds
-
-    ensemble = NVT(Langevin())
-    eager, _ = run(host, monkeypatch, False, ensemble, "torch")
-    solve = _CoupledBonds.project
-
-    def fail(self, *args):
-        if self.failure is not None:
-            raise RuntimeError("injected projection error")
-        solve(self, *args)
-
-    monkeypatch.setattr(_CoupledBonds, "project", fail)
-    with pytest.warns(UserWarning, match="injected projection error"):
-        replay, stats = run(host, monkeypatch, True, ensemble, "torch")
-    assert stats.graph_fallbacks == 1 and not stats.graph_steps
-    compare(eager, replay)

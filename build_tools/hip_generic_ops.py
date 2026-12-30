@@ -216,6 +216,7 @@ bool conv_loc_env() { return false; }
 bool conv_order_env() { return false; }
 // The generic receiver pass has no atomic dE/dH variant (the NVRTC one, #748/#757): the planner keeps its rows.
 bool conv_atomic_on() { return false; }
+bool conv_rows_only(CudaEngineImpl&, int64_t) { return false; }  // (so packs_rows is false: every call reads all edges)
 // nor a fixed-point one (#766): no conv takes it, so the planner keeps the rows and sizes no fixed-point sums.
 bool conv_fixed_all(CudaEngineImpl&) { return false; }
 // so a domain's owned rows keep their sender lists and run as a tile (TM_HALO_WHOLE).

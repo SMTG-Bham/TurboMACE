@@ -11,6 +11,8 @@ that the list cutoff spans more periodic images than the search takes), coincide
 on a structure whose virial went non-finite.
 """
 
+import contextlib
+
 import numpy as np
 import pytest
 import torch
@@ -351,18 +353,23 @@ class _PoisonedVirial(LJModel):
 
 
 @pytest.mark.parametrize("sync", ["1", "8"])
-def test_barostat_raising_on_a_broken_structure_fails_it_alone(monkeypatch, sync):
-    """The anisotropic Berendsen barostat takes an SVD of each cell (unrotate), which raises on a non-finite one: a
-    structure whose virial went NaN stopped the whole NpT run in the barostat, before the step's non-finite check
-    could drop it. Now that structure fails alone and the other runs to the end."""
-    from turbomace.md import BerendsenBarostat
+@pytest.mark.parametrize("raises", [False, True])
+def test_barostat_raising_on_a_broken_structure_fails_it_alone(monkeypatch, sync, raises):
+    """The anisotropic Berendsen barostat rotates each cell back (unrotate). On HIP and Metal it takes an SVD, which
+    raises on a non-finite cell: a structure whose virial went NaN stopped the whole NpT run in the barostat, before the
+    step's non-finite check could drop it. Now that structure fails alone and the other runs to the end, also where the
+    engine's matrix functions pass the NaN on."""
+    from turbomace.md import BerendsenBarostat, _mat3
 
     monkeypatch.setenv("TM_MD_SYNC", sync)
+    if raises:
+        monkeypatch.setattr(_mat3, "_native", lambda *args: None)
     ens = NPT(Langevin(0.02), BerendsenBarostat(pressure=0.0, compressibility=0.01, tau=200.0, mode="anisotropic"))
     md = MD(_PoisonedVirial(after=4), ensemble=ens, timestep=4.0, log_interval=1, seed=3, noise="hash")
     ok, other = _structures()
     other.set_velocities(ok.get_velocities())
-    with pytest.warns(UserWarning, match=r"structure\(s\) \[1\] blew up \(its state is non-finite .* raised "):
+    warns = pytest.warns(UserWarning, match=r"structure\(s\) \[1\] blew up \(its state is non-finite .* raised ")
+    with warns if raises else contextlib.nullcontext():
         res = md.run([ok, other], temperature=40.0, steps=10, structure_ids=[0, 1])
     assert res[1].failed and res[1].steps < 10
     assert not res[0].failed and res[0].steps == 10 and np.isfinite(res[0].log["energy"]).all()

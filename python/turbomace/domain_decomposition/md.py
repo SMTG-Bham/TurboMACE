@@ -75,6 +75,7 @@ class _DomainState(MDState):
     the domains, which replace them at migrations), sums reduced over the ranks, the cell moved with the domains."""
 
     S = 1
+    whole = False
 
     def __init__(self, dom, comps, n_total, dof, kt, sid, seed, fix_com, dt, timestep, cell_ref, kt_schedule=None):
         f64 = torch.float64
@@ -407,6 +408,8 @@ class _DomainMDRun:
             else:
                 stats.rebuilds += int(rebuilt)
                 out, failed = self.evaluate(True)
+        if self.st.constraints is not None:
+            self.st.constraints.check()
         stats.wall = time.perf_counter() - t_start
         from ..md.qtb import AdaptiveQTB
 

@@ -329,6 +329,24 @@ def test_interval_continues_from_any_checkpoint(calls, saved, tmp_path, mode_sta
         np.testing.assert_array_equal(a.log, b.log)
 
 
+def test_restart_takes_the_forces_to_modes_as_the_steps_do(tmp_path, monkeypatch):
+    """PyTorch's product may round otherwise than the native step's, as on arm64, so a run that continues from a
+    checkpoint must not take its forces from it."""
+    from turbomace.pimd import _mode_state
+
+    product = _mode_state.to_modes
+    monkeypatch.setattr(_mode_state, "to_modes", lambda *a: product(*a) * (1 + 1e-12))
+    kw = dict(beads=4, temperature=300.0, timestep=0.5, steps=8, thermostat=PILE(tau=20.0), seed=4, init="free",
+              mode_state=True)
+    ref = pimd(_hydrogens(), HarmonicTrap(K1), **kw)
+    kw.update(checkpoint_dir=tmp_path, checkpoint_interval=2)
+    with pytest.raises(Crash):
+        pimd(_hydrogens(), crash_after(HarmonicTrap(K1), 6), **kw)
+    for a, b in zip(pimd(_hydrogens(), HarmonicTrap(K1), **kw), ref):
+        np.testing.assert_array_equal(a.beads, b.beads)
+        np.testing.assert_array_equal(a.bead_momenta, b.bead_momenta)
+
+
 class _StopsWalkerZero(CentroidBias):
     """No bias. The first of three walkers asks to stop at step ``at``."""
 
