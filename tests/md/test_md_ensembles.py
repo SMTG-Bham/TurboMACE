@@ -194,6 +194,45 @@ def test_native_baths_match_the_tensor_operations(bath, noise, device, monkeypat
             torch.testing.assert_close(v, other[k], rtol=1e-10, atol=1e-11, msg=lambda m, k=k: f"{k}: {m}")
 
 
+def test_native_baths_leave_other_states_to_the_tensor_operations():
+    """Systems whose atoms are mixed or lie on several devices have no loop, and a loop takes only arrays it can
+    walk."""
+    st = _Gas("cpu", "hash")
+    a, arrays = _couple._begin(st, _couple._BUSSI)
+    with pytest.raises(ValueError, match="vel of a thermostat or barostat step must be contiguous"):
+        _couple._run(st, a, dict(arrays, vel=st.vel.T))
+    st.whole = False
+    assert _couple._begin(st, _couple._BUSSI) is None
+    mixed, start = _Gas("cpu", "hash"), _Gas("cpu", "hash")
+    order = torch.randperm(len(start.system), generator=torch.Generator().manual_seed(0))
+    for name in ("system", "vel", "mass", "keys", "flat", "n_per_atom", "dof_per_atom"):
+        setattr(mixed, name, getattr(start, name)[order])
+    mixed._segments = Segments(mixed.system, mixed.S)
+    assert _couple._begin(mixed, _couple._BUSSI) is None
+    bath = BATHS["bussi"]
+    for st in (mixed, start):
+        st.cstate = bath.init_state(st)
+        for stage in bath.stages:
+            bath.apply(st, stage)
+    torch.testing.assert_close(mixed.vel, start.vel[order], rtol=1e-12, atol=1e-14)
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=[pytest.mark.cuda, requires_cuda])])
+def test_carried_reference_fills_given_arrays(device):
+    """The step graphs keep the list check's arrays: the same values as in new ones."""
+    from turbomace.neighbors import carried_reference
+
+    st = _Gas(device, "hash")
+    cinv = torch.linalg.inv(st.cell)
+    frac, cell = torch.einsum("ni,nij->nj", st.pos, cinv[st.system]), st.cell * 1.01
+    new = carried_reference(frac, st.system, cinv, st.cell, cell, 6.0)
+    torch.testing.assert_close(new[0], st.pos * 1.01)
+    assert new[1].item() == pytest.approx(0.06 * 3**0.5)
+    out = torch.empty_like(new[0]), torch.empty_like(new[1])
+    kept = carried_reference(frac, st.system, cinv, st.cell, cell, 6.0, out=out)
+    assert all(k is o and torch.equal(o, n) for k, o, n in zip(kept, out, new))
+
+
 def test_a_new_thermostat_is_one_class_and_its_state_survives_requeueing(monkeypatch):
     """The extension point: a Thermostat subclass runs without driver changes, registers for from_dict, and its
     per-system state follows its structures when a failed structure sends the others back to the queue."""

@@ -137,6 +137,11 @@ exclude_also = [
     "def capture\\(fn, side, pool",  # _graphed.py: CUDA-graph capture (CPU tensors run the function directly)
     "def _capture\\(self, key, args, device\\)",
     "class _StepGraphs\\b",  # pimd/driver.py: CUDA-graph replay of the PIMD step
+    "elif xi\\.device\\.type == \"cuda\"",  # md/_chain.py: the kernel of a half step
+    "elif torch\\.version\\.hip is None and hasattr\\(_core, \"_cuda_md_cell",  # md/_mat3.py: the matrix kernel
+    "if st\\.vel\\.is_cuda:",  # md/_couple.py: the kernel of a thermostat or barostat
+    "def _add_scaled\\(",  # md/integrators.py: the kernel of a kick or drift
+    "if \\(frac\\.is_cuda and torch\\.version\\.hip is None",  # neighbors.py: the kernel of a moving cell's list check
     "if k == 1 and sg_on and graph_single",  # md/driver.py: steps on the captured step graphs
     "if sg_on and k > 1:",
 ]

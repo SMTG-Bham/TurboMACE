@@ -83,6 +83,7 @@ def test_native_half_step_matches_the_tensor_operations(device, length, steps, o
         return xi, p, torch.stack(scales)
 
     assert _chain._native_half_step(*start, q, ke2, ndof, kt, 1, [0.0]) is not None
+    assert _chain._native_half_step(*(x.float() for x in (*start, q, ke2, ndof, kt)), 1, [0.0]) is None  # (double only)
     native, alone = run(), run(slice(66, 67))
     monkeypatch.setattr(_chain, "_native_half_step", lambda *a: None)
     tensor = run()
