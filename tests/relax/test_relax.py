@@ -563,6 +563,44 @@ def test_serial_matches_batched_and_keeps_order():
         assert abs(x.energy - y.energy) < 1e-9 and abs(x.energy - z.energy) < 1e-9
 
 
+@pytest.mark.parametrize("offset", [0, 128])
+def test_element_groups_keep_every_system(monkeypatch, offset):
+    """Empty systems count even when the spline budget splits a run. Keys use the model's species indices."""
+    from types import SimpleNamespace
+
+    from turbomace import TurboMACEWarning, _batching
+
+    rows = [[], [18, 18], [], [10], [18], []]
+    items = [SimpleNamespace(index=i, numbers=np.array(row, dtype=int), n=len(row)) for i, row in enumerate(rows)]
+    calls = []
+
+    def species(numbers):
+        calls.append(numbers.tolist())
+        return numbers + offset
+
+    model = SimpleNamespace(species_of=species)
+    monkeypatch.setattr(_batching, "_tables_fit", lambda tm, dev, els: len(els) <= 1)
+    with pytest.warns(TurboMACEWarning, match="2 groups"):
+        parts = _batching._element_groups(model, None, items)
+    assert calls == [[18, 18, 10, 18]]
+    assert sorted(it.index for _, part in parts for it in part) == list(range(len(items)))
+    for elements, part in parts:
+        assert elements == sorted({int(z) + offset for it in part for z in it.numbers})
+
+
+def test_element_groups_skip_probe_for_one_set(monkeypatch):
+    from types import SimpleNamespace
+
+    from turbomace import _batching
+
+    model = SimpleNamespace(species_of=np.asarray)
+    monkeypatch.setattr(_batching, "_tables_fit", lambda *args: pytest.fail("unnecessary spline probe"))
+    for rows in ([[], []], [[18, 10, 18], [10, 18]]):
+        items = [SimpleNamespace(numbers=np.array(row, dtype=int), n=len(row)) for row in rows]
+        [(elements, part)] = _batching._element_groups(model, None, items)
+        assert elements == sorted(set(rows[0])) and part is items
+
+
 def test_element_groups_when_spline_tables_do_not_fit(monkeypatch):
     """When the tables for all elements exceed the budget, structures run in element groups whose union
     fits, with a warning, and the results are those of one batch, in input order."""

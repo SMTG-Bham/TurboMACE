@@ -159,17 +159,24 @@ def _element_groups(tm, dev, items):
     if not items:
         return []
     species = np.asarray(tm.species_of(np.concatenate([it.numbers for it in items])), dtype=np.int64)
-    system, species = np.divmod(np.unique(128 * np.repeat(np.arange(len(items)), [it.n for it in items]) + species), 128)
-    sets: dict = {}
-    for it, key in zip(items, np.split(species, np.flatnonzero(np.diff(system)) + 1)):
-        sets.setdefault(tuple(key.tolist()), []).append(it)
-    union = sorted({e for k in sets for e in k})
-    if len(sets) == 1 or _tables_fit(tm, dev, union):
+    stride = int(species.max(initial=0)) + 1
+    keys = np.repeat(np.arange(len(items)), [it.n for it in items])
+    keys *= stride
+    keys += species
+    system, species = np.divmod(np.unique(keys), stride)
+    union = np.unique(species).tolist()
+    # Each (system, species) occurs once. Equality means every system has the full set.
+    if len(species) == len(items) * len(union) or _tables_fit(tm, dev, union):
         return [(union, items)]
     import warnings
 
     from ._warn import TurboMACEWarning
 
+    # Only materialise individual keys on a split. Repeated boundaries retain empty systems.
+    boundaries = np.bincount(system, minlength=len(items)).cumsum()[:-1]
+    sets: dict = {}
+    for it, key in zip(items, np.split(species, boundaries)):
+        sets.setdefault(tuple(key.tolist()), []).append(it)
     parts, cur, cur_items = [], set(), []
     for key in sorted(sets, key=lambda k: (-len(k), k)):
         if cur_items and not _tables_fit(tm, dev, sorted(cur | set(key))):
