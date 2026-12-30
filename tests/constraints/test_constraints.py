@@ -1143,6 +1143,20 @@ def test_constraints_on_different_atoms_take_one_pass(monkeypatch):
         assert np.allclose(one, many, rtol=0, atol=1e-10)
 
 
+def test_only_fixed_names_the_atoms_of_a_batch_with_nothing_else():
+    from turbomace.constraints.batch import BatchConstraints
+
+    def only_fixed(*per_structure):
+        at = simple_cubic()
+        w = torch.ones(len(at) * len(per_structure), dtype=torch.float64)
+        bound = [[(c, c.bind(at)) for c in cons] for cons in per_structure]
+        return BatchConstraints(bound, np.arange(len(bound)) * len(at), len(bound), w.device, w, w).only_fixed()
+
+    n = len(simple_cubic())
+    assert sorted(only_fixed([FixAtoms([0, 3])], [], [FixAtoms([1])]).tolist()) == [0, 3, 2 * n + 1]
+    assert only_fixed([FixAtoms([0])], [FixedPlane([1], (0, 0, 1))]) is None
+
+
 def test_removed_dof_counts_overlapping_constraints_once():
     from turbomace import constraints as cm
     from ase.build import molecule
