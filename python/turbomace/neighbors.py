@@ -1160,6 +1160,30 @@ def _skin_reference(pos, cell, pbc, system):
     return dict(out, mode="strain", cinv=cinv, frac=torch.einsum("ni,nij->nj", pos, cinv[system]))
 
 
+def carried_reference(frac, system, cinv, cell0, cell, list_cutoff, out=None):
+    """The affinely deformed reference positions ``f0 C`` ``(N, 3)`` and ``max eps * list_cutoff`` (0-d) of
+    :func:`skin_bound`, from the fractional positions, inverse cells and cells of a reference, as new
+    tensors or written into ``out``. One kernel on CUDA."""
+    import torch
+
+    from . import _core
+
+    arrays = (frac, system, cinv, cell0, cell)
+    if (frac.is_cuda and torch.version.hip is None and hasattr(_core, "_cuda_md_reference")
+            and system.dtype == torch.int64 and all(t.dtype == torch.float64 for t in arrays if t is not system)):
+        arrays = [t.contiguous() for t in arrays]
+        affine, strain = (torch.empty_like(arrays[0]), frac.new_empty(())) if out is None else out
+        with torch.cuda.device(frac.device):
+            _core._cuda_md_reference(frac.shape[0], cell.shape[0], list_cutoff, *(t.data_ptr() for t in arrays),
+                                     affine.data_ptr(), strain.data_ptr(), torch.cuda.current_stream().cuda_stream)
+        return affine, strain
+    affine = torch.einsum("ni,nij->nj", frac, cell[system])
+    strain = torch.linalg.matrix_norm(torch.matmul(cinv, cell - cell0)).amax() * list_cutoff
+    if out is None:
+        return affine, strain
+    return tuple(x.copy_(y) for x, y in zip(out, (affine, strain)))
+
+
 def skin_bound(pos, cell, ref, list_cutoff: float, fixed_cell: bool = False):
     """Largest amount by which a pair left out of a neighbour list can have closed (0-d tensor).
 
@@ -1192,14 +1216,29 @@ def skin_bound(pos, cell, ref, list_cutoff: float, fixed_cell: bool = False):
             u = torch.linalg.vector_norm(pos - fixed[0], dim=-1).amax()
             return 2.0 * u + fixed[1]
     if mode == "strain":
-        affine = torch.einsum("ni,nij->nj", ref["frac"], cell[ref["system"]])
-        u = torch.linalg.vector_norm(pos - affine, dim=-1).amax()
-        eps = torch.linalg.matrix_norm(torch.matmul(ref["cinv"], cell - ref["cell"])).amax()
-        return 2.0 * u + eps * list_cutoff
+        affine, strain = carried_reference(ref["frac"], ref["system"], ref["cinv"], ref["cell"], cell, list_cutoff)
+        return 2.0 * torch.linalg.vector_norm(pos - affine, dim=-1).amax() + strain
     bound = 2.0 * torch.linalg.vector_norm(pos - ref["pos"], dim=-1).amax()
     if mode == "cell_must_match":
         bound = torch.where((cell != ref["cell"]).any(), torch.full_like(bound, float("inf")), bound)
     return bound
+
+
+def skin_bound_host(pos, cell, ref, list_cutoff: float, fixed_cell: bool = False) -> float:
+    """:func:`skin_bound` as a Python float (the same value), for a caller that decides on the host. On the CPU the
+    cases of most MD steps (a fixed cell after its first check, or no periodic direction) skip PyTorch, whose fixed
+    cost per operation counts for small structures."""
+    import torch
+
+    if pos.device.type == "cpu" and pos.dtype == torch.float64 and pos.is_contiguous():
+        from . import _core
+
+        fixed = ref.get("fixed") if ref["mode"] == "strain" and fixed_cell else None
+        if fixed is not None and fixed[2] == list_cutoff:
+            return 2.0 * _core._md_max_norm(pos.numpy(), fixed[0].numpy()) + float(fixed[1])
+        if ref["mode"] == "free":
+            return 2.0 * _core._md_max_norm(pos.numpy(), ref["pos"].numpy())
+    return float(skin_bound(pos, cell, ref, list_cutoff, fixed_cell=fixed_cell))
 
 
 def image_shifts(shifts_idx, cell, esys, chunk: int = 1 << 22):
@@ -1467,7 +1506,7 @@ def _native_batch_nl(atoms_list, cutoff):
             return None
         pos = np.concatenate([np.asarray(at.positions, dtype=np.float64) for at in atoms_list])
         cells = np.stack([np.asarray(at.cell.array, dtype=np.float64) for at in atoms_list])
-        pbc = np.array([[bool(b) for b in at.pbc] for at in atoms_list], dtype=np.uint8).reshape(-1, 3)
+        pbc = np.array([at.pbc for at in atoms_list], dtype=bool).reshape(-1, 3).astype(np.uint8)
         off = np.zeros(len(atoms_list) + 1, dtype=np.int64)
         np.cumsum(counts, out=off[1:])
         i, j, S, eoff = _core.neighbor_list_batch(pos, cells, pbc, float(cutoff), off)
@@ -1484,9 +1523,9 @@ def _build_graph_batch(atoms_list, species_of, images, batch, Graph):
     ``S_s @ cell_s`` on that structure's float64 image indices, the product the loop forms.
     """
     pos, cells_arr, i, j, S, eoff = batch
-    sp = np.concatenate([species_of(at.numbers) for at in atoms_list])
+    sp = species_of(np.concatenate([at.numbers for at in atoms_list]))
     sysi = np.repeat(np.arange(len(atoms_list), dtype=np.int32), [len(at) for at in atoms_list])
-    cells = [cells_arr[s].copy() for s in range(len(atoms_list))]
+    cells = list(cells_arr)
     pbcs = [np.asarray(at.pbc, dtype=bool) for at in atoms_list]
     if images:
         shifts = S
@@ -1586,12 +1625,42 @@ def _mp_program(model) -> bool:
             and " ".join(op.op for op in model.program.ops) in (_MP, _MPA))
 
 
-def packed_skin(model, n: int, cell, pbc, device=None) -> float:
-    """The automatic skin in Angstrom for calls of one structure whose lists have the active edges first, or 0 for the
-    usual width (:func:`resolve_skin`). ``device`` is the model's own unless given."""
+def _packs_rows(model, n: int, numbers) -> bool:
+    """Whether the engine can leave the skin's edges out of calls of ``n`` atoms with the atomic ``numbers`` (its
+    ``packs_rows``). MP-0 and MPA-0 always can, which saves preparing the engine before the first list."""
+    from .model import TurboMACE
+
+    if type(model) is not TurboMACE or model.radial != "spline" or getattr(model, "dispersion", None) is not None:
+        return False
+    if _mp_program(model):
+        return True
+    packs = getattr(getattr(model, "engine", None), "packs_rows", None)
+    return packs is not None and packs(n, model.species_of(np.unique(np.asarray(numbers, dtype=int))).tolist())
+
+
+def _wide_fits(model, n: int, device) -> bool:
+    """Whether the GPU has room for calls of ``n`` atoms with a wide list, which take up to a quarter more memory: 80%
+    of the free memory must hold 512 MiB and the bytes per atom of automatic batches, more than twice what an atom of
+    MPA-0 takes. A size that had room once is not asked again, as the engine may still hold its memory."""
+    from ._memory import _bytes_per_atom
+    from .model import _free_bytes
+
+    room = model.__dict__.setdefault("_wide_room", {})
+    if n > room.get(str(device), 0):
+        if n * _bytes_per_atom(model) + (512 << 20) > 0.8 * _free_bytes(device):
+            return False
+        room[str(device)] = n
+    return True
+
+
+def packed_skin(model, n: int, cells, pbc, device=None, atoms=None, numbers=()) -> float:
+    """The automatic skin in Angstrom for calls of ``n`` atoms whose lists have the active edges first, or 0 for the
+    usual width (:func:`resolve_skin`). ``cells`` is the cell of the one structure, or with ``atoms``, their numbers of
+    atoms, those of all structures of a batched run. ``device`` is the model's own unless given. ``numbers`` are the
+    atomic numbers of the run: models other than MP-0 and MPA-0 are prepared for them to tell."""
     import torch
 
-    if (not 8 <= n <= 65536 or not np.all(pbc) or torch.version.hip is not None or not _mp_program(model)
+    if (not 8 <= n <= 65536 or not np.all(pbc) or torch.version.hip is not None
             or (env_set("TM_DETERMINISTIC") and not env_off("TM_DETERMINISTIC"))
             or any(env_off(name) for name in ("TM_SKIN_ROWS", "TM_JIT", "TM_CONV_ATOMIC"))):
         return 0.0
@@ -1599,8 +1668,16 @@ def packed_skin(model, n: int, cell, pbc, device=None) -> float:
         device = torch.device("cuda", model._cuda_index())
     if not env_set("TM_SKIN_ROWS") and torch.cuda.get_device_capability(device) not in PACKED_SKIN_GPUS:
         return 0.0
-    sphere = PACKED_SKIN_NEIGHBOURS * abs(np.linalg.det(cell)) / n
-    return min(PACKED_SKIN, (sphere * 0.75 / np.pi) ** (1 / 3) - model.r_max)
+    if atoms is not None and np.any(np.asarray(atoms) <= 0):
+        return 0.0  # an empty member has no volume per atom
+    if not _packs_rows(model, n, numbers):
+        return 0.0
+    if not _wide_fits(model, n, device):
+        return 0.0
+    sphere = PACKED_SKIN_NEIGHBOURS * np.min(np.abs(np.linalg.det(cells)) / (n if atoms is None else atoms))
+    # A compressed cell may already exceed the row budget at the cutoff.
+    # Zero leaves the choice of ordinary padding to the caller.
+    return max(0.0, min(PACKED_SKIN, (sphere * 0.75 / np.pi) ** (1 / 3) - model.r_max))
 
 
 def call_atoms(sizes, budget: int, max_systems=None) -> int:
@@ -1711,8 +1788,8 @@ class SkinGraphBuilder:
     skin : float
         The skin in use (with ``"auto"``: that of the last structure, 1.0 before the first).
     wider : callable or None
-        ``wider(n, cell, pbc)``: a wider skin that ``"auto"`` takes for a structure, 0 for none (default ``None``; the
-        ASE calculator sets :func:`packed_skin` for its CUDA model).
+        ``wider(n, cell, pbc, numbers=...)``: a wider skin that ``"auto"`` takes for a structure, 0 for none (default
+        ``None``; the ASE calculator sets :func:`packed_skin` for its CUDA model).
     """
 
     def __init__(self, cutoff: float, species_of: Callable, skin=0.5,
@@ -1741,12 +1818,13 @@ class SkinGraphBuilder:
         new.__dict__.pop("_small_motion", None)
         return new
 
-    def _size_skin(self, n, cell, pbc):
+    def _size_skin(self, numbers, cell, pbc):
         """``skin="auto"``: the skin of this structure's next list."""
         if self._auto:
+            n = len(numbers)
             self.skin = resolve_skin("auto", n, self._cuda)
             if self.wider is not None:
-                self.skin = max(self.skin, self.wider(n, cell, pbc))
+                self.skin = max(self.skin, self.wider(n, cell, pbc, numbers=numbers))
 
     def reusable(self, atoms) -> bool:
         """Whether the stored list is still valid for ``atoms`` under the rule in the class docstring."""
@@ -2173,7 +2251,7 @@ class SkinGraphBuilder:
         pbc = np.asarray(atoms.pbc, dtype=bool)
         pos = np.asarray(atoms.positions, dtype=np.float64)
         if not self.reusable(atoms):
-            self._size_skin(len(atoms), cell, pbc)
+            self._size_skin(atoms.numbers, cell, pbc)
             device = self.backend == "cuda" and len(atoms) <= self.device_lists and _device_lists_on()
             anchor = None
             # Repeated recentering would move the list behind a drifting system.

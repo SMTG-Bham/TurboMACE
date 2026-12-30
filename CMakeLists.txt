@@ -63,6 +63,19 @@ endif()
 
 # ---------------------------------------------------------------- core sources
 file(GLOB TM_CPU_SOURCES CONFIGURE_DEPENDS cpp/src/common/*.cpp cpp/src/cpu/*.cpp)
+# The MD step's arithmetic gives the same bits in every ISA variant, and those of the PyTorch operations it replaces.
+set_source_files_properties(cpp/src/cpu/md_host.cpp PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
+# The relaxation step's arithmetic gives the same bits in every ISA variant, and those of the PyTorch operations it
+# replaces.
+set_source_files_properties(cpp/src/cpu/relax_host.cpp PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
+# An atom's part of a ring-polymer step rounds alike in the vector loop and its tail.
+set_source_files_properties(cpp/src/cpu/pimd_ring.cpp PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
+# Fixed bond lengths and symmetry averages have the same bits in every ISA variant.
+set_source_files_properties(cpp/src/cpu/bonds_host.cpp cpp/src/cpu/symmetry_average.cpp PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
+# The Nose-Hoover chains, the barostats' matrix functions and the rescaling of whole systems round alike in every ISA
+# variant.
+set_source_files_properties(cpp/src/cpu/md_chain.cpp cpp/src/cpu/md_cell.cpp cpp/src/cpu/md_couple.cpp
+                            PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
 # TURBOMACE_CUDA_MODULE (the PyPI wheels): the CUDA engine goes into _core_cuda, the same baseline module plus CUDA,
 # and _core stays CPU-only, so the package imports on machines without the NVIDIA driver or libraries.
 # turbomace/_core_loader.py loads _core_cuda as turbomace._core when it can. TM_CUDA_CORE names the module that

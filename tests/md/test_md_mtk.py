@@ -13,9 +13,11 @@ import torch
 from ase import units
 from ase.build import bulk
 
+from support.devices import requires_cuda
 from support.mtk_helpers import ChainNVTForTests, FastLJ, NoThermostatForTests
 from support.relax_helpers import LJModel
 from turbomace.md import (MTK, NPT, Barostat, Bussi, IsotropicMTK, Langevin, MaskedMTK, ensemble_from_dict, MD)
+from turbomace.md import _mat3
 from turbomace.md.component import Stage
 from turbomace.md.stepper import MDStepper
 
@@ -62,6 +64,37 @@ def test_masked_rejects_an_oblique_active_axis_and_zero_temperature():
         MD(LJModel(), ensemble=NPT(Bussi(), MaskedMTK())).run([at * (3, 3, 3)], steps=1)
     with pytest.raises(ValueError, match="positive temperature"):
         MD(LJModel(), ensemble=NPT(Bussi(), IsotropicMTK())).run([argon()], temperature=0.0, steps=1)
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=[pytest.mark.cuda, requires_cuda])])
+def test_matrix_functions_match_torch_linalg(device, monkeypatch):
+    """The engine's 3x3 functions give those of ``torch.linalg`` to rounding, over the strains of a step and far beyond,
+    for left-handed cells too, and pass non-finite values on."""
+    rng = np.random.default_rng(0)
+    f64 = lambda x: torch.as_tensor(x, dtype=torch.float64, device=device)  # noqa: E731
+    S = 70  # (more than one block of the kernel)
+    small, large = f64(rng.normal(size=(S, 3, 3)) * 1e-4), f64(rng.normal(size=(S, 3, 3)) * 1.5)
+    ref = f64(rng.normal(size=(S, 3, 3)) + 6 * np.eye(3))
+    ref[::2] *= -1
+    eye = torch.eye(3, dtype=torch.float64, device=device)
+    calls = {"expm small": lambda: _mat3.sym_expm(small), "expm": lambda: _mat3.sym_expm(large),
+             "inverse": lambda: _mat3.inverse(ref), "det": lambda: _mat3.det(ref),
+             "unrotate small": lambda: _mat3.unrotate(ref @ (eye + small), ref),
+             "unrotate": lambda: _mat3.unrotate(ref @ (eye + large / 6), ref)}
+    assert _mat3._native(_mat3._DET, ref) is not None and _mat3._native(_mat3._DET, ref.float()) is None
+    native = {name: call() for name, call in calls.items()}
+    nan = f64(np.where(np.arange(9).reshape(3, 3) == 4, np.nan, np.eye(3)))[None]
+    for out in (_mat3.sym_expm(nan), _mat3.inverse(nan), _mat3.det(nan), _mat3.unrotate(nan, ref[:1])):
+        assert not out.isfinite().all()
+    monkeypatch.setattr(_mat3, "_native", lambda *args: None)
+    for name, call in calls.items():
+        want = call()
+        scale = want.abs().amax(dim=tuple(range(1, want.dim())), keepdim=True) if want.dim() > 1 else want.abs()
+        assert ((native[name] - want).abs() <= 1e-13 * scale).all(), name
+    q = native["unrotate"]
+    assert ((q @ q.transpose(1, 2) - eye).abs() < 1e-14).all()
+    turned = torch.linalg.solve(ref, ref @ (eye + large / 6) @ q)
+    torch.testing.assert_close(turned, turned.transpose(1, 2), atol=1e-12, rtol=0)
 
 
 def test_inner_barostat_acts_before_the_thermostat_at_post_step():

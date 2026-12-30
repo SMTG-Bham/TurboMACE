@@ -53,7 +53,7 @@ message(STATUS "turbomace: integrated D3/D4 host dispersion enabled")
 
 if(TM_WITH_CUDA)
   file(GLOB cuda_sources CONFIGURE_DEPENDS src/cuda/*.cu)
-  add_library(turbomace_dispersion STATIC ${cuda_sources} bridge.cu)
+  add_library(turbomace_dispersion STATIC ${cuda_sources} bridge.cu batch.cu)
   target_include_directories(turbomace_dispersion PUBLIC include ../include
     PRIVATE src "${VANDERFAST_GENERATED}")
   set_target_properties(turbomace_dispersion PROPERTIES CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON

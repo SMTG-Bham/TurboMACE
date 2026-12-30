@@ -13,10 +13,30 @@ import torch
 from .ase import constraints_from_ase
 from .atoms import FixAtoms
 from .base import Constraint
+from .bonds import FixBondLengths
 from .symmetry import FixSymmetry
 
 
 # ---------------------------------------------------------------- the batch
+
+def _apart(bound, classes):
+    """Whether no atom has constraints of two of ``classes`` (:meth:`~.base.Constraint.touched`), as with fixed atoms
+    of a slab and an adsorbate that keeps to a line, or with structures of unlike constraints in one batch. Their
+    projections then do not disturb each other."""
+    for cons in bound:
+        atoms: Dict[type, list] = {}
+        for c, data in cons:
+            if type(c) in classes:
+                atoms.setdefault(type(c), []).append(c.touched(data))
+        if len(atoms) < 2:
+            continue
+        if any(a is None for parts in atoms.values() for a in parts):
+            return False
+        each = np.concatenate([np.unique(np.concatenate(parts)) for parts in atoms.values()])
+        if len(np.unique(each)) < len(each):
+            return False
+    return True
+
 
 class BatchConstraints:
     """The constraints of a batch, packed per class (``bound``: one list of ``(constraint, data)`` per system,
@@ -42,12 +62,20 @@ class BatchConstraints:
         ordered = sorted(groups.items(), key=lambda kv: kv[0].order)
         self.packed = [cls.pack(entries, self) for cls, entries in ordered]
         self.proj = [p for p in self.packed if p.projects]
+        self.one_pass = _apart(bound, {cls for (cls, _), p in zip(ordered, self.packed) if p.projects})
+        if not self.one_pass and len(self.proj) == 2 and FixAtoms in groups and FixBondLengths in groups:
+            # the bonds do not move a fixed atom (zero weight), so after the fixed atoms they need no second pass
+            self.proj.reverse()
+            self.one_pass = True
+        self.zero_drift = self.one_pass and all(p.zero_drift for p in self.proj)
+        self.graph_safe = self.one_pass and all(p.graph_safe for p in self.packed)
         # a variable-cell relaxation moves the atoms with the cell and then applies these in Cartesian coordinates
         # (ASE's cell filters); without them the reference-frame step gives the same result
         self.cartesian_steps = any(p.projects and cls.cell_frame == "cartesian" for (cls, _), p in zip(ordered,
                                                                                                          self.packed))
         self.has_cell = FixSymmetry in groups
         self.has_restraint_virial = any(p.restraint_virial for p in self.packed)
+        self._every_cell = all(c.adjust_cell for c, *_ in groups.get(FixSymmetry, []))
         self._bound, self._offsets = bound, offsets
         self.internal = [p for p in self.proj if p.internal]
         self._bond_tree = _bond_tree(bound, offsets, device)
@@ -71,14 +99,13 @@ class BatchConstraints:
 
     # Several constraint classes in one batch (e.g. a bond whose atom also lies in a fixed plane): the projections
     # are applied in turn until nothing changes (alternating projections, which converge to the projection onto the
-    # intersection; J. von Neumann, Functional Operators II, Princeton 1950, Thm. 13.7). One class: a single pass.
+    # intersection; J. von Neumann, Functional Operators II, Princeton 1950, Thm. 13.7). A single pass where
+    # no atom has constraints of two classes, and for fixed atoms with fixed bonds (``one_pass``).
     ALTERNATE_TOL = 1e-12  # relative to the field's largest entry (positions: to at least 1 Angstrom)
     ALTERNATE_MAX = 1000
 
     def _alternate(self, apply, x, floor=1e-300):
         apply()
-        if len(self.proj) < 2:
-            return
         for _ in range(self.ALTERNATE_MAX):
             prev = x.clone()
             apply()
@@ -114,6 +141,10 @@ class BatchConstraints:
             for p in self.internal:
                 p.project(ctx, b, pos)
             virial.add_(self._bond_virial(batch, pos, b / self.w[:, None] - forces))
+        if self.one_pass:
+            for p in self.proj:
+                p.project_forces(ctx, forces, pos)
+            return
         a = forces * self.w[:, None]
         self._alternate(lambda: [p.project(ctx, a, pos) for p in self.proj], a)
         forces.copy_(a / self.w[:, None])
@@ -141,6 +172,36 @@ class BatchConstraints:
                 dtype=torch.float64, device=self.device)
         return self._cfg_dof
 
+    def relax_forces(self, batch, pos, cell, energy, forces, virial, restraint_virial):
+        """``(energy, forces, virial)`` that a relaxation minimises with, from the engine's (``virial`` ``None`` at a
+        fixed cell): with the restraints, and the forces projected onto the constraints. The inputs stay as they are."""
+        energy, forces = energy.clone(), forces.clone()
+        if virial is None:
+            self.forces(batch, pos, forces, energy)
+        elif restraint_virial and self.has_restraint_virial:
+            # the atom-pair restraints' virial joins the engine's (TM_RELAX_RESTRAINT_VIRIAL=0 leaves it out)
+            virial = virial.clone()
+            self.forces(batch, pos, forces, energy, virial=virial, cell=cell, bond_virial=False)
+        else:  # as ASE's cell filters: the forces at the current cell; no constraint or restraint term in the
+            # cell force
+            self.forces(batch, pos, forces, energy, cell=cell)
+        return energy, forces, virial
+
+    def linear_steps(self, variable_cell):
+        """Whether a relaxation's steps stay on the constraints without a projection of their own when they are built
+        from projected forces, with one factor per system: linear projections in the frame of the steps that do not
+        disturb each other. With a variable cell the group average of :class:`FixSymmetry` must cover the cell of every
+        system that has it."""
+        if not self.one_pass or not all(p.linear for p in self.proj):
+            return False
+        return not variable_cell or (not self.cartesian_steps and self._every_cell)
+
+    def only_fixed(self):
+        """The atoms that :class:`FixAtoms` holds, or ``None`` if the batch has any other constraint."""
+        if all(type(c) is FixAtoms for cons in self._bound for c, _ in cons):
+            return self.packed[0].idx
+        return None
+
     def shake_virial(self, batch, x_old, x_free, h, dt):
         """Virial of the bond-type constraints' position corrections in a drift of ``h`` within a step ``dt``:
         the SHAKE correction ``dx`` of a velocity-Verlet drift is the displacement of a constraint force
@@ -150,8 +211,11 @@ class BatchConstraints:
         x = x_free.clone()
         for p in self.internal:
             p.adjust_positions(ctx, x_old, x)
-        g = (2.0 / (h * dt)) * self.mass[:, None] * (x - x_free)
-        return self._bond_virial(batch, x, g)
+        return self.impulse_virial(batch, x, (x - x_free) / h, dt)
+
+    def impulse_virial(self, batch, x, dv, dt):
+        """The same from the change ``dv`` of the velocities, at the corrected positions ``x``."""
+        return self._bond_virial(batch, x, (2.0 / dt) * self.mass[:, None] * dv)
 
     def _lattice_shift(self, batch):
         """The lattice vectors ``(n, 3)`` that make every bonded cluster whole when added to its atoms
@@ -247,12 +311,30 @@ class BatchConstraints:
     def project(self, batch, u, pos):
         """Project a displacement-like field ``u`` (velocities, steps) in place."""
         ctx = self._ctx(batch)
+        if self.one_pass:
+            for p in self.proj:
+                p.project(ctx, u, pos)
+            return
         self._alternate(lambda: [p.project(ctx, u, pos) for p in self.proj], u)
+
+    def adjust_velocities(self, batch, x, v, h):
+        """Change the projected velocities ``v`` in place so that a drift ``x + h v`` keeps the constraints: what
+        :meth:`adjust_positions` does for a drift, with the RATTLE change of the velocities it implies (``zero_drift``)."""
+        ctx = self._ctx(batch)
+        for p in self.proj:
+            p.adjust_velocities(ctx, x, v, h)
+
+    def check(self):
+        """Issue the warnings of corrections that ran on the device since the last call. Reads from the device."""
+        for p in self.proj:
+            p.check()
 
     def adjust_positions(self, batch, x_old, x_new, cell=None):
         """Move ``x_new`` back onto the constraints (in place), from ``x_old``; ``cell`` as in :meth:`forces`."""
         ctx = self._ctx(batch, cell)
-        if not self.proj:
+        if self.one_pass:
+            for p in self.proj:
+                p.adjust_positions(ctx, x_old, x_new)
             return
         delta = x_new - x_old  # alternate on the displacement (its scale sets the tolerance)
 

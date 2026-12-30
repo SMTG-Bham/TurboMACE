@@ -138,7 +138,9 @@ def suite_cases(suites):
         include("drivers", "motion_and_batch_invariance", ("hip-nve", "hip-langevin", "hip-bussi", "hip-npt"))
         include("drivers", "continuation_and_constraints", ["hip"])
         include("drivers", "relaxation", ("hip-fire-fixed", "hip-lbfgs-cell"))
-        include("md_graph", "chunks_replay_and_scalar_steps", ("hip-nve", "hip-bussi", "hip-langevin-torch", "hip-npt"))
+        include("md_graph", "chunks_replay_and_scalar_steps",
+                ("hip-nve", "hip-bussi", "hip-langevin-torch", "hip-npt", "hip-andersen", "hip-gjf", "hip-vec",
+                 "hip-melchionna", "hip-gle"))
         include("md_graph", "rebuild_rollback_and_batch_changes", ["hip"])
         include("md_graph", "eager_steps_obey_hip_switches_and_constraints", ["hip"])
         include("md_graph", "native_step_dispatch", ("hip-nve", "hip-torch-com", "hip-torch", "hip-hash", "hip-bussi"))

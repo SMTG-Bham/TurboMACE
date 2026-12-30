@@ -29,6 +29,7 @@ inline void put(double* out, std::int64_t index, double value, bool accumulate) 
 //   TM_ATM_SIMD=0       the scalar ATM triangle loop instead of the vector kernel (=1: the plain vector
 //                       kernel instead of the rescheduled one)
 //   TM_C6_CACHE_MB=n    largest per-atom-pair C6 table of the vector ATM kernel in MiB (0: no table)
+//   TM_D3_IMAGES=0      D3: neighbour lists instead of the sums over atom pairs and images
 //   TM_EEQ_MINRES=n     D4: MINRES on the packed charge-model matrix from n atoms (0: always the dense LU)
 vanderfast::HostOptions host_options() {
   vanderfast::HostOptions options;
@@ -41,6 +42,7 @@ vanderfast::HostOptions host_options() {
     const unsigned long long limit = std::numeric_limits<std::size_t>::max() >> 20;
     options.c6_cache_bytes = static_cast<std::size_t>(std::min(value, limit)) << 20;
   }
+  if (vanderfast::env::count("TM_D3_IMAGES", value)) options.image_sums = value != 0;
   if (vanderfast::env::count("TM_EEQ_MINRES", value)) {
     options.minres_min_atoms =
         static_cast<std::size_t>(std::min<unsigned long long>(value, std::numeric_limits<std::size_t>::max()));
@@ -115,6 +117,7 @@ struct HostDispersionContext::Impl {
     last.clear();
     last["atm_simd"] = path.atm_simd ? 1.0 : 0.0;
     last["atm_kernel"] = static_cast<double>(path.atm_kernel);
+    last["images"] = static_cast<double>(path.images);
     last["c6_cache_bytes"] = static_cast<double>(path.c6_cache_bytes);
     last["atm_candidates"] = static_cast<double>(info.atm_candidates);
     last["atm_accepted"] = static_cast<double>(info.atm_accepted);

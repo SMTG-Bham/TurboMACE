@@ -384,9 +384,16 @@ def test_mixed_wide_linear(tmp_path):
 
     if torch.cuda.get_device_capability() != (10, 0) or not os.environ.get("TM_REPEATED_MPA0"):
         pytest.skip("requires SM100 and TM_REPEATED_MPA0")
+    # TM_MX_BN also disables the compensated scalar/vector projection on
+    # multispecies graphs. Keep both runs on split FP16 so only the kernel
+    # specialisation changes. Inherited tuning can bypass it on both sides.
+    controls = tuple(k for k in os.environ if k.startswith(("TM_LIN_", "TM_MX_", "TM_CONV_")))
+    common = {"TM_GRAPH": "1", "TM_DETERMINISTIC": "1", "TM_SM100_MIXED_PROJECTION": "0", "TM_DEBUG": "1"}
     for name, overrides in (("auto", {}), ("general", {"TM_MX_BN": "128"})):
-        env = python_env({"TM_GRAPH": "1", "TM_DETERMINISTIC": "1", **overrides}, remove=_REMOVE)
-        run_python(_WIDE_LINEAR, tmp_path / f"{name}.npz", cwd=ROOT, env=env)
+        env = python_env({**common, **overrides}, remove=(*_REMOVE, *controls))
+        child = run_python(_WIDE_LINEAR, tmp_path / f"{name}.npz", cwd=ROOT, env=env)
+        assert "SM100 mixed projection 3xTF32" not in child.stderr
     with np.load(tmp_path / "auto.npz") as got, np.load(tmp_path / "general.npz") as ref:
+        assert got.files == ref.files
         for key in ref:
             np.testing.assert_array_equal(got[key], ref[key], err_msg=key)

@@ -358,6 +358,8 @@ class _DomainRelaxRun:
                 stats.rebuilds += 1
             else:
                 self.dom.update_ghosts()
+        if cons is not None:
+            cons.check()
         stats.wall = time.perf_counter() - t_start
         atoms = None
         energy_out = float("nan") if failed else float(out["energy"])

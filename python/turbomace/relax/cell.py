@@ -28,6 +28,8 @@ from __future__ import annotations
 
 import torch
 
+from . import _host
+
 EXPM_SQUARINGS = 8   # ||A / 2^8|| <= 0.03 for |L_ij| <= MAX_LOG_STRAIN in the 6x6 blocks
 EXPM_DEGREE = 12     # Taylor truncation error far below double precision at that norm
 MAX_LOG_STRAIN = 2.0  # clamp on |L_ij|; the volume guard stops a structure long before this
@@ -40,6 +42,8 @@ def expm(a: torch.Tensor) -> torch.Tensor:
     Accurate to double precision for entries of magnitude up to about ``MAX_LOG_STRAIN`` (and the
     6x6 Frechet blocks built from them).
     """
+    if a.dim() > 2 and a.shape[-1] in (3, 6) and a.numel() and _host.on_host(a):
+        return _host.expm(a)
     a = a / float(1 << EXPM_SQUARINGS)
     eye = torch.eye(a.shape[-1], dtype=a.dtype, device=a.device).expand_as(a)
     result, term = eye.clone(), eye
@@ -79,6 +83,14 @@ def inv33(m: torch.Tensor) -> torch.Tensor:
         torch.stack([f * g - d * i, a * i - c * g, c * d - a * f], -1),
         torch.stack([d * h - e * g, b * g - a * h, a * e - b * d], -1)], -2)
     return adj / det33(m)[..., None, None]
+
+
+def deform_rows(s: torch.Tensor, f_def: torch.Tensor, system: torch.Tensor, transpose: bool = False) -> torch.Tensor:
+    """``F s`` of every row of ``s`` ``[N, 3]`` with the matrix ``F`` ``[S, 3, 3]`` of its system (``transpose``:
+    ``F^T s``)."""
+    if _host.on_host(s, f_def):
+        return _host.deform_rows(s, f_def, system, transpose)
+    return torch.einsum("ni,nij->nj" if transpose else "nj,nij->ni", s, f_def[system])
 
 
 def cell_gradient(log_f: torch.Tensor, f_def: torch.Tensor, dE_dstrain: torch.Tensor,

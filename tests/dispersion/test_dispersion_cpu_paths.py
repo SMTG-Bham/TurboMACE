@@ -1,6 +1,7 @@
 """Host dispersion paths against the paths they replace: the vector ATM kernel and its cube root
-(``TM_ATM_SIMD``), the per-atom-pair C6 table (``TM_C6_CACHE_MB``) and MINRES on the packed charge-model
-matrix (``TM_EEQ_MINRES``). The switches are read when a context is created."""
+(``TM_ATM_SIMD``), the per-atom-pair C6 table (``TM_C6_CACHE_MB``), the D3 sums over atom pairs and images
+(``TM_D3_IMAGES``) and MINRES on the packed charge-model matrix (``TM_EEQ_MINRES``). The switches are read when a
+context is created."""
 
 import numpy as np
 import pytest
@@ -27,7 +28,7 @@ def _crystal(seed, n=27, box=8.0, numbers=(1, 6, 7, 8)):
 
 def _evaluate(monkeypatch, env, config, numbers, positions, cell, pbc, derivatives=True, charge=None):
     """One evaluation in a fresh context created under ``env``; returns the result and the context's info."""
-    for name in ("TM_ATM_SIMD", "TM_C6_CACHE_MB", "TM_EEQ_MINRES", "TM_EEQ_MAX_BYTES"):
+    for name in ("TM_ATM_SIMD", "TM_C6_CACHE_MB", "TM_D3_IMAGES", "TM_EEQ_MINRES", "TM_EEQ_MAX_BYTES"):
         monkeypatch.delenv(name, raising=False)
     for name, value in env.items():
         monkeypatch.setenv(name, value)
@@ -282,6 +283,66 @@ def test_atm_kernel_512_against_317_kernel(model, tmp_path):
         else:
             _same_bits(new, old, ("energy",))
             _close(new, old, KEYS, rtol=1e-12, atol=1e-12)
+
+
+# --------------------------------------------------------------------------- D3 sums over atom pairs and images
+
+# cell (Å) and periodic directions
+_CELLS = {
+    "cubic": (np.eye(3) * 8.0, (True, True, True)),
+    "skewed": (np.array([[7.0, 0, 0], [5.5, 8.0, 0], [-4.0, 3.0, 9.0]]), (True, True, True)),
+    "left-handed": (np.array([[0, 7.5, 0], [8.0, 0, 0], [0, 0, 8.5]]), (True, True, True)),
+    "slab": (np.array([[8.0, 0, 0], [2.0, 7.5, 0], [0, 0, 30.0]]), (True, True, False)),
+    "wire": (np.array([[20.0, 0, 0], [0, 7.8, 0], [0, 0, 25.0]]), (False, True, False)),
+}
+
+
+@pytest.mark.parametrize("atm", [False, True])
+@pytest.mark.parametrize("shape", list(_CELLS))
+def test_d3_image_sums_match_the_neighbour_lists(monkeypatch, shape, atm):
+    """One context through moves within and beyond the margin of the table of images, atoms outside the cell."""
+    rng = np.random.default_rng(83)
+    base, pbc = _CELLS[shape]
+    config = Dispersion(model="d3", method="pbe", atm=atm, cutoff={"cn": 14, "disp2": 21, "disp3": 8})
+    grid = np.stack(np.meshgrid(*[np.arange(3)] * 3, indexing="ij"), -1).reshape(-1, 3)[:20]
+    positions = 2.6 * grid + rng.normal(scale=0.15, size=grid.shape)
+    positions += (rng.integers(-3, 4, size=grid.shape) * np.array(pbc)) @ base
+    numbers = rng.choice([1, 8, 17, 29, 79], size=len(grid)).astype(np.int32)
+    monkeypatch.delenv("TM_D3_IMAGES", raising=False)
+    context = config.create_context(numbers, device="cpu")
+    for strain in (0.0, 0.004, 0.06):
+        deformation = np.eye(3) + strain * rng.normal(size=(3, 3))
+        x, cell = (positions + strain * rng.normal(size=positions.shape)) @ deformation, base @ deformation
+        lists, info = _evaluate(monkeypatch, {"TM_D3_IMAGES": "0"}, config, numbers, x, cell, pbc)
+        assert info["images"] == 0
+        got = context.evaluate(x, cell, pbc, True, True, True)
+        assert context.info["images"] >= 4
+        _close(got, lists, KEYS, rtol=1e-11, atol=1e-13)
+        alone = context.evaluate(x, cell, pbc, False, False, False)
+        np.testing.assert_allclose(alone["energy"], got["energy"], rtol=1e-14)
+    assert (context.stats["capacity_edges"] > 0) == atm  # only the three-body term still needs lists
+    x[1] = x[0] + cell[1]
+    with pytest.raises(RuntimeError, match="closer than 1e-6 bohr"):
+        context.evaluate(x, cell, pbc, True, True, True)
+
+
+def test_d3_image_sums_leave_molecules_and_large_cells_to_the_lists(monkeypatch):
+    config = Dispersion(model="d3", method="pbe", cutoff=SHORT)
+    numbers, positions, cell = _crystal(89)
+    for pbc, scale, used in (((True,) * 3, 1.0, True), ((False,) * 3, 1.0, False), ((True,) * 3, 4.0, False)):
+        _, info = _evaluate(monkeypatch, {}, config, numbers, positions, cell * scale, pbc)
+        assert (info["images"] > 0) == used
+
+
+def test_d3_image_sums_do_not_depend_on_the_thread_count(tmp_path):
+    numbers, positions, cell = _crystal(97, n=40, box=9.0)
+    geometry = tmp_path / "geometry.npz"
+    np.savez(geometry, numbers=numbers, positions=positions, cell=cell)
+    runs = [_in_process(tmp_path, f"t{threads}", "d3", False, geometry, {"OMP_NUM_THREADS": str(threads)})
+            for threads in (1, 3, 16)]
+    for run in runs[1:]:
+        _same_bits(run, runs[0], KEYS)
+    _same_bits(runs[0], {key: runs[0]["again_" + key] for key in KEYS}, KEYS)
 
 
 # --------------------------------------------------------------------------- MINRES on the packed matrix

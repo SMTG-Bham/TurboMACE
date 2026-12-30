@@ -32,6 +32,10 @@ struct HostOptions {
   // EeqOptions::solver overrides it (Direct: always LU, Iterative: always MINRES).
   std::size_t minres_min_atoms = kDefaultMinresAtoms;
 
+  // D3 with rational damping: the pair term and the coordination numbers as sums over atom pairs and periodic images
+  // (src/host/host_image_sums.hpp) instead of over neighbour lists, while their tables stay small.
+  bool image_sums = true;
+
   static constexpr std::size_t kDefaultC6CacheBytes = std::size_t{256} << 20;
   static constexpr std::size_t kDefaultMinresAtoms = 1024;
 };
@@ -41,6 +45,7 @@ struct HostPathInfo {
   bool atm_simd = false;
   int atm_kernel = 0;              // 0: the scalar loop, else HostOptions::atm_kernel
   std::size_t c6_cache_bytes = 0;  // 0: no table was used
+  std::size_t images = 0;          // lattice translations of the sums over images; 0: neighbour lists
 };
 
 class D3HostContext {
