@@ -917,6 +917,8 @@ to compare the CPU default with the old tables, repeat the run with `TM_BSPLINE=
 and require cubic. A fallback fails the check even if every error is below its limit.
 The report lists the failed frames and keeps the first mismatching memory report.
 Use `--nearby` to include 12 more displacements, or `--holdout` for an independent set of 64.
+The [CPU table comparison](baselines/polar-tables-2026-12-30.md) gives coefficient sizes
+and failures for both precisions on the S, M and L exports across all 101 cells.
 The [weight precision comparison](baselines/polar-storage-2026-12-29.md) tests reduced storage with
 fp64 arithmetic and gives the model checksums and commands.
 
