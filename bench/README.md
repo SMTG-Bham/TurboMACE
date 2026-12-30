@@ -1304,10 +1304,11 @@ outputs against the CPU fp64 exact model and checks a repeat.
 Start from a clean environment with the CPU pinned near the device,
 a recorded build and a trusted export in `MPA`. Keep the default budget
 on both sides. The baseline tries cubic and falls back to exact.
-Automatic selection can also use quintic before falling back.
+When cubic tables exceed the budget, automatic selection tries quintic
+B-splines, then quintic interpolation, before falling back to exact.
 
 ```bash
-unset TM_CUDA_QUINTIC TM_PROFILE TM_TABLE_HASH TM_TABLE_TRACE
+unset TM_BSPLINE TM_CUDA_QUINTIC TM_PROFILE TM_TABLE_HASH TM_TABLE_TRACE
 export TM_DETERMINISTIC=1 TM_CONV_ATOMIC=0
 args=(--config bench/configs/cuda_spline_policy.json --model "$MPA" --require-all --require-controlled)
 TM_CUDA_QUINTIC=0 python -m bench.suite run "${args[@]}" --output cubic-only.json
@@ -1317,14 +1318,16 @@ python -m bench.suite compare cubic-only.json automatic.json --require-controlle
 ```
 
 The 3% comparison checks the GPU UUID, binary, budget and recorded switches.
-Of the recorded table switches, only `TM_CUDA_QUINTIC` can differ. Read both radial reports to distinguish an
+Of the recorded table switches, only `TM_CUDA_QUINTIC` can differ.
+Leave `TM_BSPLINE` unset for both runs. The cubic control ignores it,
+but it would override the automatic choice. Read both radial reports to distinguish an
 actual change from two identical choices. A zero-byte exact entry means the
 MLP ran. Repeat noisy pairs in reverse launch order and keep both sets of
 timings. Report first-call latency separately. Record atom-steps/s from
 `timing.atoms_per_second` and host RSS from before the oracle.
 
 The device memory figure is a device-wide snapshot after timing. For
-sampled peaks and preparation profiles, run all four choices separately.
+sampled peaks and preparation profiles, run all five choices separately.
 Check capacity first. The archived 30-element forced fp64 cubic run peaked
 near 19,800 MiB. Sampling can miss brief allocations.
 
@@ -1333,9 +1336,12 @@ python -m bench.cuda_spline_tables select "$MPA" --verify-selection \
     --sets 2 8 12 30 --precision fp32 fp64 --output select.json
 ```
 
-This command runs 64 cases with two fresh processes per choice, precision
-and cell. The automatic and exact runs use the device default budget. The
-forced cubic and quintic runs allow up to 64 GiB per table. Each worker
+The command first warms up the cubic, B-spline, quintic and exact paths on
+the two-element cell in each precision. B-spline rows have a separate
+compiled receiver. These eight warm-ups are excluded from the 80 measured
+runs, two fresh processes per choice, precision and cell. The automatic
+and exact runs use the device default budget. The forced cubic, B-spline
+and quintic runs allow up to 64 GiB per table. Each measured worker
 compares the first and final outputs bitwise, then evaluates the same
 structure on CPU in fp64 with exact radial functions. The CPU evaluation
 starts after both the timed loop and the device memory sampling window.

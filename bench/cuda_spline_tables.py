@@ -16,7 +16,7 @@ Studies on a random-alloy cell (MACE-MPA-0 or MACE-OMAT-0 medium, fixed element 
 * ``grid`` (#1024, following #807): ``TM_GRID_STEPS=3`` against the default interval search on single-element
   crystals (``--structures si64 al256 c512 ...``), in ABBA order with one fresh process per arm.
 
-Each case runs in a child process with the kernel cache warm (one throw-away case runs first). The child reports
+Each case runs in a child process after a cache warm-up. Verified selection warms each possible receiver. The child reports
 load, first-call and steady-state times; the parent samples device memory through NVML (or ``nvidia-smi``; the job's
 GPU must not be shared) and parses the table choice, coefficient bytes and build timings from the child's ``TM_PROFILE`` output.
 
@@ -458,6 +458,8 @@ def main(argv=None):
             ap.error("--verify-selection needs at least two processes per case")
         if len(set(args.precision)) != len(args.precision) or len(set(args.sets)) != len(args.sets):
             ap.error("--verify-selection needs distinct precisions and element sets")
+        if len(set(args.arms)) != len(args.arms):
+            ap.error("--verify-selection needs distinct table choices")
     if args.verify_growth:
         if args.study != "grow" or args.repeats % 2 or "mixed" in args.precision:
             ap.error("--verify-growth requires grow, even repeats and fp32 or fp64")
@@ -485,21 +487,33 @@ def main(argv=None):
         sampler.stop()
 
 
+def _warmups(args):
+    """Compile the receiver variants on a two-element cell before measuring first-call latency."""
+    if args.verify_selection:
+        # A cubic warm-up alone misses the NVRTC program compiled with TM_BSPLINE_ROWS=1.
+        # The automatic policy can take any of the four paths.
+        modes = [a for a in ARMS if a != "auto"] if "auto" in args.arms else args.arms
+        control = argparse.Namespace(model=args.model, atoms=args.atoms, warmup=0, calls=1, arms=modes)
+        for label, spec, env in cases("select", [2], args.precision, control):
+            yield label, {**spec, "selection_warmup": True}, env
+    else:
+        for p in args.precision:
+            yield p, dict(model=args.model, atoms=args.atoms, warmup=0, calls=1, precision=p, numbers=SETS[2]), {}
+
+
 def _study(args, sampler):
     time.sleep(0.5)
     if not sampler.samples:
         raise RuntimeError(f"no GPU memory samples for {sampler.uuid} from {sampler.method}")
     base = min(m for _, m in sampler.samples)
-    # warm the kernel cache once so first calls measure the tables, not NVRTC
-    warm = {"model": args.model, "atoms": args.atoms, "warmup": 0, "calls": 1, "precision": args.precision[0],
-            "numbers": SETS[2]}
     selection_flags = dict(TM_DETERMINISTIC=1, TM_CONV_ATOMIC=0, TM_PROFILE=1)
-    if args.verify_selection:
-        warm["selection_warmup"] = True
-    for p in args.precision:
-        first = run_case({**warm, "precision": p}, selection_flags if args.verify_selection else {}, sampler, base)
+    for label, spec, env in _warmups(args):
+        first = run_case(spec, {**env, **selection_flags} if args.verify_selection else env, sampler, base)
         if "error" in first:
-            print(f"cache warm-up failed for {p} {first['error'][-300:]}", file=sys.stderr)
+            print(f"cache warm-up failed for {label} {first['error'][-300:]}", file=sys.stderr)
+            return 1
+        if args.verify_selection and first.get("radial") != label.split()[-1]:
+            print(f"cache warm-up for {label} used {first.get('radial', 'an unknown path')}", file=sys.stderr)
             return 1
     out = {"study": args.study, "model": os.path.basename(args.model), "base_vram_mib": base, "cases": [],
            "vram_sampler": sampler.method, "device": sampler.name, "gpu_uuid": sampler.uuid}

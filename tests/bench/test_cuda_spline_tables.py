@@ -655,6 +655,7 @@ def test_comparison_child_fingerprints_outside_timed_loop(tmp_path, monkeypatch,
 @pytest.mark.parametrize("flags", [
     "grow m --verify-selection", "select m --verify-selection --precision mixed",
     "select m --verify-selection --precision fp32 fp32", "select m --verify-selection --sets 2 2",
+    "select m --verify-selection --arms bspline bspline",
     "select m --verify-selection --repeats 1", "select m --verify-selection --repeats 0",
     "select m --verify-selection --budget 4", "select m --verify-selection --verify-growth",
 ])
@@ -670,7 +671,13 @@ def _selection_case(spec, env, sampler, base):
     from bench import suite
 
     if spec.get("selection_warmup"):
-        return {}
+        assert spec["warmup"] == 0 and spec["calls"] == 1
+        assert env["TM_DETERMINISTIC"] == env["TM_PROFILE"] == 1 and env["TM_CONV_ATOMIC"] == 0
+        if spec.get("exact"):
+            return {"radial": "exact"}
+        if env.get("TM_BSPLINE"):
+            return {"radial": "bspline"}
+        return {"radial": "quintic" if env["TM_CUDA_QUINTIC"] else "cubic"}
     assert env["TM_DETERMINISTIC"] == env["TM_PROFILE"] == 1 and env["TM_CONV_ATOMIC"] == 0
     arm = spec["selection_arm"]
     assert env.get("TM_CUDA_QUINTIC") == {"cubic": 0, "quintic": 1}.get(arm)
@@ -699,6 +706,42 @@ def test_selection_checks_all_policies_and_accepts_automatic_fallback(tmp_path, 
         arm for arm in ARMS for _ in range(2)] * 2
     assert [r["repeat"] for r in out["cases"]] == [0, 1] * 10
     assert [r["budget"] for r in out["cases"]] == ([4 << 30] * 2 + [BIG] * 6 + [4 << 30] * 2) * 2
+
+
+@pytest.mark.parametrize("arm", ["auto", "bspline", "cubic"])
+def test_selection_warms_each_possible_receiver_before_timing(tmp_path, monkeypatch, arm):
+    seen = []
+
+    def run(spec, env, *args):
+        seen.append((spec.get("selection_warmup"), spec["precision"], spec["numbers"],
+                     env.get("TM_CUDA_QUINTIC"), env.get("TM_BSPLINE"), spec.get("exact", False)))
+        return _selection_case(spec, env, *args)
+
+    rc, out = _run_study(tmp_path, monkeypatch, run,
+                         ["select", "m", "--sets", "8", "--arms", arm, "--verify-selection"])
+    assert rc == 0 and len(out["cases"]) == 4
+    expected = {"cubic": (0, None, False), "bspline": (None, 1, False),
+                "quintic": (1, None, False), "exact": (None, None, True)}
+    modes = list(expected.values()) if arm == "auto" else [expected[arm]]
+    assert seen[:-4] == [(True, p, SETS[2], *mode) for p in ("fp32", "fp64") for mode in modes]
+    assert all(not warm and numbers == SETS[8] for warm, _, numbers, *_ in seen[-4:])
+
+
+def test_selection_rejects_a_warmup_on_the_wrong_receiver(monkeypatch, capsys):
+    from types import SimpleNamespace
+    from bench import cuda_spline_tables as study
+
+    sampler = SimpleNamespace(samples=[(0, 20)], uuid="GPU-test", method="test", stop=lambda: None)
+    monkeypatch.setattr(study, "Sampler", lambda: sampler)
+    monkeypatch.setattr(study.time, "sleep", lambda t: None)
+
+    def fallback(spec, env, *args):
+        assert spec["selection_warmup"] and env["TM_BSPLINE"] == 1
+        return {"radial": "cubic"}
+
+    monkeypatch.setattr(study, "run_case", fallback)
+    assert study.main(["select", "m", "--arms", "bspline", "--verify-selection"]) == 1
+    assert "warm-up for fp32 2 bspline used cubic" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("damage", [
