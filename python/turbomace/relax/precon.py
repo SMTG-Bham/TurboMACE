@@ -266,12 +266,9 @@ class Exp(Preconditioner):
             c = c.index_select(0, seg.perm)
             seg = Segments(rcv, n, sorted=True, offsets=seg.offsets)
         deg = seg.sum(c)
-        # Both plans and the Jacobi diagonal belong to this metric, including after a refill.
+        # Both plans belong to this metric, including after a refill.
         st["_graph"] = {"snd": snd, "rcv": rcv, "off": -c, "deg": deg, "fac": None, "n": n, "seg": seg,
                         "atoms": Segments(ctx.system, S, sorted=True), "cg": cg}
-        if cg:
-            diag = (deg + self.c_stab).unsqueeze(-1)
-            st["_graph"].update(diag=diag, minv=1.0 / diag)
 
     def _ensure(self, st, ctx):
         """Return the graph and whether probes can still be active. Rebuild if missing or a system needs it.
@@ -304,7 +301,7 @@ class Exp(Preconditioner):
 
     def _lap(self, g, u, stab):
         """``(L + stab I) u`` on the atom rows (unit mu)."""
-        diag = g["diag"] if g["cg"] and stab == self.c_stab else (g["deg"] + stab).unsqueeze(-1)
+        diag = g["diag"] if g["cg"] and stab == g.get("stab") else (g["deg"] + stab).unsqueeze(-1)
         if u.shape == (g["n"], 3) and _host.on_host(u, diag, g["off"]):
             return _host.laplacian(g, diag, u)
         out = diag * u
@@ -346,7 +343,7 @@ class Exp(Preconditioner):
     def _direct(self, g, q, system):
         """Sparse LU of each system's block (factorised once per build), so a system's solution does not depend
         on the rest of the batch."""
-        if g["fac"] is None:
+        if g["fac"] is None or g["stab"] != self.c_stab:
             import scipy.sparse as sp
             from scipy.sparse.linalg import splu
             sysi = system.cpu().numpy()
@@ -361,7 +358,7 @@ class Exp(Preconditioner):
                 n = hi - lo
                 a = sp.coo_matrix((off[e0:e1], (rcv[e0:e1] - lo, snd[e0:e1] - lo)), shape=(n, n)).tocsc()
                 fac.append((lo, hi, splu((a + sp.diags(diag[lo:hi], format="csc")).tocsc())))
-            g["fac"] = fac
+            g.update(fac=fac, stab=self.c_stab)
         qh = q.cpu().numpy()
         out = np.empty_like(qh)
         for lo, hi, lu in g["fac"]:
@@ -375,6 +372,9 @@ class Exp(Preconditioner):
         def sdot(a, b):
             return seg.sum((a * b).sum(-1))
 
+        if g.get("stab") != self.c_stab:
+            diag = (g["deg"] + self.c_stab).unsqueeze(-1)
+            g.update(diag=diag, minv=1.0 / diag, stab=self.c_stab)
         minv = g["minv"]
         y = q * minv
         r = q - self._lap(g, y, self.c_stab)

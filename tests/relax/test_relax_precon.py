@@ -227,6 +227,23 @@ def test_native_laplacian_matches_tensor_edge_order(solver, monkeypatch):
     assert torch.equal(pre.solve(st, lay, ctx, q), y)
 
 
+@pytest.mark.parametrize("solver", ["cg", "direct"])
+def test_stabilisation_change_refreshes_the_inverse(solver):
+    ctx, lay = ctx_of([vacancy(), long_cell()])
+    pre = Exp(solver=solver, mu=1.0)
+    st = pre.new_state(ctx.n_atoms, 2, ctx.positions)
+    pre._build(st, ctx)
+    q = torch.randn(ctx.positions.shape, generator=torch.Generator().manual_seed(7))
+    for stab in (0.1, 0.4, 0.1):
+        pre.c_stab = stab
+        applied = pre.apply(st, lay, ctx, q)
+        solved = pre.solve(st, lay, ctx, q)
+        fresh = pre.new_state(ctx.n_atoms, 2, ctx.positions)
+        pre._build(fresh, ctx)
+        assert torch.equal(applied, pre.apply(fresh, lay, ctx, q))
+        assert torch.equal(solved, pre.solve(fresh, lay, ctx, q))
+
+
 def test_native_laplacian_bounds_and_empty_rows():
     from turbomace import _core
 
