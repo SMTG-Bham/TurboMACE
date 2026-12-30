@@ -124,28 +124,83 @@ def _contraction_paths(p, output):
         yield key, w, degree
 
 
-def cubic_radial_pair():
-    """Three 2**6 factors, used three times in each of two successive contractions."""
+def _cubic_edge_pair():
+    p = variant_export("att")
+    # Leave only the radial input of the second, feature-dependent edge MLP.
+    for op in p.ops:
+        if op.output in ("att_src1", "att_tgt1"):
+            for key in op.params.values():
+                p.tensors[key].fill(0)
+    edge = next(op for op in p.ops if op.op == "edge_mlp")
+    assert len(edge.params) == 4
+    edge.attrs["acts"] = [None] * 4
+    scaled = copy.deepcopy(p)
+    for key in edge.params.values():
+        scaled.tensors[key] = np.ldexp(p.tensors[key].astype(np.float64), 12)
+    edge = next(op for op in scaled.ops if op.op == "edge_mlp")
+    edge.attrs["acts"][-1] = {"fn": "identity", "cst": 2.0**6}
+    return p, scaled
+
+
+def _radial_input(p, radial, case):
+    """Isolate one input or affine coefficient on the way to the last matrix."""
+    group = radial.attrs["groups"][0]
+    group["acts"][:] = [None] * len(group["acts"])
+    w0 = radial.params["g0_w0"]
+    w = p.tensors[w0]
+    if case in ("src", "tgt"):
+        group["pair_inputs"] = True
+        p.tensors[w0] = np.vstack([np.zeros_like(w), w[0], w[0]])
+        for side in ("src", "tgt"):
+            radial.params[f"g0_{side}"] = side
+            p.tensors[side] = np.full((len(p.meta["atomic_numbers"]), 1), .125 if case == side else 0.)
+    elif case == "b0":
+        group["bias"][0] = True
+        w.fill(0)
+        radial.params["g0_b0"] = case
+        p.tensors[case] = np.full(w.shape[1], .125)
+    else:
+        assert case in ("lng0", "lnb0")
+        group["ln_eps"][0] = 1.e-5
+        for key in ("lng0", "lnb0"):
+            radial.params[f"g0_{key}"] = key
+            p.tensors[key] = np.full(w.shape[1], .125 if case == key else 0.)
+
+
+def _cubic_group_pair(case):
     p = variant_export("residual")
     for key in next(op for op in p.ops if op.output == "sc0").params.values():
         p.tensors[key].fill(0)
     for key, w, degree in _contraction_paths(p, "pc0"):
         w[:, degree != 3] = 0
         p.tensors[key] = w
+    radial = next(op for op in p.ops if op.op == "radial")
+    if case != "group":
+        _radial_input(p, radial, case)
     scaled = copy.deepcopy(p)
     radial = next(op for op in scaled.ops if op.op == "radial")
     acts = radial.attrs["groups"][0]["acts"]
-    assert acts[-1] is None
-    acts[-2]["cst"] *= 2.0**6
-    acts[-1] = {"fn": "identity", "cst": 2.0**6}
     key = radial.params[f"g0_w{len(acts) - 1}"]
-    scaled.tensors[key] = np.ldexp(p.tensors[key].astype(np.float64), 6)
+    if case == "group":
+        assert acts[-1] is None
+        acts[-2]["cst"] *= 2.0**6
+        acts[-1] = {"fn": "identity", "cst": 2.0**6}
+        scaled.tensors[key] = np.ldexp(p.tensors[key].astype(np.float64), 6)
+    else:
+        scaled.tensors[case] = np.ldexp(p.tensors[case], 11)
+        scaled.tensors[key] = np.ldexp(p.tensors[key].astype(np.float64), 7)
     # The first contraction is homogeneous of degree three. Its output
     # now carries 54 extra bits to the readout, skip and next interaction.
     for op in p.ops:
         if op.output in ("e0", "sc1"):
             for key in op.params.values():
                 scaled.tensors[key] = np.ldexp(p.tensors[key].astype(np.float64), -54)
+    return p, scaled
+
+
+def cubic_radial_pair(case):
+    """Make a 2**54 scale in either interaction, then undo it at each degree."""
+    p, scaled = _cubic_edge_pair() if case == "edge" else _cubic_group_pair(case)
     for key, w, degree in _contraction_paths(p, "pc1"):
         scaled.tensors[key] = np.ldexp(w, -54 * degree[None, :, None])
     return p, scaled

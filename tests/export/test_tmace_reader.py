@@ -181,11 +181,13 @@ def test_fp64_contraction_scales(tmp_path, monkeypatch, name, power):
     _compare(path, drop="fp64")
 
 
-def test_fp64_radial_group_before_contractions(tmp_path, monkeypatch):
-    """Successive factors from one radial group can be raised to a ninth power."""
+@pytest.mark.parametrize("case", ["group", "edge", "src", "tgt", "b0", "lng0", "lnb0"])
+def test_fp64_radial_group_before_contractions(tmp_path, monkeypatch, case):
+    """The native reader must retain the compensated polynomial coefficients too."""
     monkeypatch.setenv("TM_ZERO_PROJECTION", "1")
     monkeypatch.setenv("TM_FLUSH_SUBNORMAL", "1")
-    _, scaled = cubic_radial_pair()
+    _, scaled = cubic_radial_pair(case)
+    assert zp.flush_tiny_weights(scaled) is not scaled
     assert zp.rescaled(scaled)
     path = str(tmp_path / "cubic.tmace")
     scaled.save(path)

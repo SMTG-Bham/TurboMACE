@@ -103,9 +103,10 @@ def test_fp64_contraction_scales(monkeypatch, name, power):
     _check_fp64_scaling(monkeypatch, variant_export(name), rescaled_contraction_export(name, power), "1")
 
 
-def test_fp64_radial_group_before_contractions(monkeypatch):
-    """The last radial matrix and the activations on either side of it all multiply."""
-    _check_fp64_scaling(monkeypatch, *cubic_radial_pair(), "1")
+@pytest.mark.parametrize("case", ["group", "edge", "src", "tgt", "b0", "lng0", "lnb0"])
+def test_fp64_radial_group_before_contractions(monkeypatch, case):
+    """Successive scales in each radial network multiply before the contraction."""
+    _check_fp64_scaling(monkeypatch, *cubic_radial_pair(case), "1")
 
 
 def _check_fp64_scaling(monkeypatch, p, q, flush):
