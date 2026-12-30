@@ -60,7 +60,7 @@ from .._evaluation import BatchedEvaluator, make_evaluator
 from .._segsum import Segments
 from .._simulation import BatchGeometry, _SimulationConfig, driver_kind, state_device
 from .._stress import voigt6
-from ..neighbors import AUTO_SKIN_ATOMS, call_atoms, check_skin, resolve_skin, skin_bound
+from ..neighbors import AUTO_SKIN_ATOMS, call_atoms, check_skin, packed_skin, resolve_skin, skin_bound
 from ._fused import fused_step
 from .cell import inv33
 from .filters import ExpCell, _LinearCell, as_cell_filter
@@ -500,7 +500,8 @@ class Relaxation(_SimulationConfig):
         has moved half of it. The default ``"auto"`` is 1.0 on a CUDA model when an engine call of the run
         has under 1024 atoms, and 0.5 otherwise (larger batches, other devices, ``domains``). Small GPU
         calls are limited by their launches, not by their pairs, so the wider skin costs little there and
-        saves most rebuilds; ``stats.skin`` reports the value used.
+        saves most rebuilds. Periodic structures under most spline models use up to 2.0 on SM80 and SM100, as
+        in MD (see the MD guide). ``stats.skin`` reports the value used.
     max_atoms : int, optional
         Atom budget of a batch. Default: from free device memory on CUDA (halved and retried after
         an out-of-memory error), 4096 on the CPU.
@@ -832,6 +833,16 @@ _REFILL_MODEL = {
 }
 
 
+def _packed_skin(skin, items, dev, model, n_call):
+    """The automatic skin where the lists have the active edges first (:func:`turbomace.neighbors.packed_skin`), or 0
+    for the usual width. Large structures with fixed atoms keep that: the smaller graph of a few mobile atoms
+    (``_local.for_batch``) grows with the list."""
+    if skin != "auto" or dev.type != "cuda" or any(it.n >= 4096 and it.cons for it in items):
+        return 0.0
+    return packed_skin(model, n_call, np.array([it.cell for it in items]), np.array([it.pbc for it in items]), dev,
+                       np.array([it.n for it in items]), np.concatenate([it.numbers for it in items]))
+
+
 def _refill_model(kind, precision):
     """``(a, b, refill, rebuild)`` of :data:`_REFILL_MODEL` for the device kind and precision."""
     # Share only the initial queue policy until refill costs are measured on AMD.
@@ -884,7 +895,8 @@ class _BatchedRelaxRun:
         self.stats.max_atoms = self.budget
         # skin="auto": by the atoms of an engine call of this run (all of them, or a batch within the limits)
         n_call = call_atoms((it.n for it in self.items), self.budget, self.max_systems)
-        self.skin = resolve_skin(self.skin, n_call, self.kind in ("cuda", "hip"))
+        wide = _packed_skin(self.skin, self.items, self.dev, self.tm, n_call)
+        self.skin = max(resolve_skin(self.skin, n_call, self.kind in ("cuda", "hip")), wide)
         self.stats.skin = self.skin
         self.bfgs = any(tag == "dense" for tag in opt.tags.values())
         r_list = self.tm.r_max + self.skin

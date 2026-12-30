@@ -238,6 +238,8 @@ Models with dispersion, long-range terms, exact radial functions or edge
 MLPs keep the usual widths. Other runs start from 1.0 Å below 1,024 atoms on CUDA
 and 0.5 Å otherwise, or take the 0.64 Å of the next two sections.
 [Path-integral runs](pimd.md) follow the same rule, with 1.0 Å otherwise.
+[Relaxations](relax.md) choose their width in the same way, except that
+structures of 4,096 or more atoms with constraints keep the usual one.
 `stats.skin` reports the width used. `TM_SKIN_ROWS=0` restores the earlier
 widths, and `TM_DETERMINISTIC=1` always uses them.
 
