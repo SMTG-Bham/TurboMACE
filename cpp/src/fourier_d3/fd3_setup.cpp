@@ -142,21 +142,35 @@ void fourier_d3_check_options(const FourierD3Options& o) {
     throw std::invalid_argument("rank_tol must be finite and nonnegative");
 }
 
+namespace {
+
+// The smallest even size of at least n with no prime factor above 5.
+int fft_size(int n) {
+  for (n += n % 2;; n += 2) {
+    int rest = n;
+    for (int p : {2, 3, 5})
+      while (rest % p == 0) rest /= p;
+    if (rest == 1) return n;
+  }
+}
+
+}  // namespace
+
 std::array<int, 3> fourier_d3_mesh(const FourierD3Options& o, std::size_t n_atoms, const double* cell) {
   if (o.mesh[0] || o.mesh[1] || o.mesh[2]) return o.mesh;
-  if (o.mesh_spacing > 0) {
-    std::array<int, 3> out{};
-    for (int a = 0; a < 3; ++a) {
-      const double* v = cell + 3 * a;
-      const double length = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
-      const double points = std::ceil(length / o.mesh_spacing);
-      if (!(points < 1 << 20)) throw std::invalid_argument("mesh_spacing gives more than 2^20 points on an axis");
-      out[a] = std::max(4, static_cast<int>(points));
-    }
-    return out;
+  // The paper's Table 1 is by atom count, for compact cells. A longer axis gets more points.
+  const int table = n_atoms <= 200 ? 16 : n_atoms <= 2000 ? 32 : n_atoms <= 20000 ? 64 : 128;
+  const double spacing = o.mesh_spacing > 0 ? o.mesh_spacing : 0.8;  // Angstrom (_MESH_SPACING in fourier_d3.py)
+  std::array<int, 3> out{};
+  for (int a = 0; a < 3; ++a) {
+    const double* v = cell + 3 * a;
+    const double length = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+    const double points = std::ceil(length / spacing);
+    if (!(points < 1 << 20)) throw std::invalid_argument("the FourierD3 mesh needs more than 2^20 points on an axis");
+    out[a] = o.mesh_spacing > 0 ? std::max(4, static_cast<int>(points))
+                                : fft_size(std::max(table, static_cast<int>(points)));
   }
-  const int size = n_atoms <= 200 ? 16 : n_atoms <= 2000 ? 32 : n_atoms <= 20000 ? 64 : 128;  // the paper's Table 1
-  return {size, size, size};
+  return out;
 }
 
 }  // namespace turbomace

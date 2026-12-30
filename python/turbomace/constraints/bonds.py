@@ -9,7 +9,7 @@ import numpy as np
 import torch
 
 from .._validation import count
-from .base import Constraint, _Packed, _cat, _check_range, _mic_image, _number
+from .base import Constraint, _Packed, _cat, _check_range, _mic_images, _number
 
 
 # ---------------------------------------------------------------- bond lengths (SHAKE / RATTLE)
@@ -72,7 +72,7 @@ class FixBondLengths(Constraint):
     def bind(self, atoms):
         p = np.asarray(self.pairs, dtype=np.int64)
         _check_range("FixBondLengths", p.reshape(-1), len(atoms))
-        image = np.stack([_mic_image(atoms, a, b) for a, b in p])
+        image = _mic_images(atoms, p[:, 0], p[:, 1])
         if self.bondlengths is None:
             cell = np.asarray(atoms.cell.array, dtype=np.float64)
             r = atoms.positions[p[:, 0]] - atoms.positions[p[:, 1]] + image @ cell
@@ -89,6 +89,9 @@ class FixBondLengths(Constraint):
 
     def bond_rows(self, data):
         return data["pairs"], data["vec"]
+
+    def links(self, data):
+        return data["pairs"], data["image"]
 
     @classmethod
     def pack(cls, entries, ctx):

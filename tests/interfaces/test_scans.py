@@ -387,6 +387,35 @@ def test_symmetry_tracks_site_labels_and_large_bases():
     np.testing.assert_allclose(tensor, elastic_tensor(model, large), atol=1.e-11)
 
 
+@pytest.mark.parametrize("axis", [0, 2])
+def test_strain_symmetry_keeps_the_direction_of_atomic_moments(axis):
+    """A crystal with equal moments along one axis is not cubic. Comparing only their components, the search took the
+    modulus along the moments from a strain across them, or the reverse."""
+    from ase.build import bulk
+
+    class Magnet(Solid):
+        """Magnetoelastic: a strain along the moments adds a stress along them."""
+
+        def compute(self, group, **options):
+            result = super().compute(group, **options)
+            for a, stress in zip(group, result["stress"]):
+                for m in a.arrays["moments"]:
+                    stress += m @ stress @ m * np.outer(m, m)
+            return result
+
+    cell = bulk("Fe", cubic=True)
+    cell.set_array("moments", np.tile(np.eye(3)[axis], (2, 1)))
+    model = Magnet(cell)
+    full = elastic_tensor(model, cell)
+    model.calls.clear()
+    np.testing.assert_allclose(elastic_tensor(model, cell, symmetry=True), full, atol=1.e-11)
+    assert model.calls == [(18, False, True)]
+    cell.arrays["moments"][:] = 0.  # no direction left
+    model.calls.clear()
+    elastic_tensor(model, cell, symmetry=True)
+    assert model.calls == [(3, False, True)]
+
+
 @pytest.mark.parametrize("surface", ["square", "triangular"])
 def test_grid_equivalence_on_periodic_surfaces(model, surface):
     from ase.build import add_adsorbate, fcc100, fcc111
@@ -421,7 +450,7 @@ def test_rigid_symmetry_rejects_broken_periods_and_distinct_inputs(model):
     add_adsorbate(slab, "H", 1.8, "hollow")
     base = {"moving": -1, "shape": (4, 4), "symmetry": True}
     assert adsorption_grid(model, slab, **base).evaluations == 3
-    for reason in ("field", "partial", "rattle", "labels"):
+    for reason in ("field", "partial", "rattle", "labels", "moments"):
         a = slab.copy()
         if reason == "field":
             a.info["external_field"] = [0., 0., 1.]
@@ -429,9 +458,11 @@ def test_rigid_symmetry_rejects_broken_periods_and_distinct_inputs(model):
             a.pbc[1] = False
         elif reason == "rattle":
             a.rattle(.0001, seed=61)
-        else:
+        elif reason == "labels":
             a.set_array("label", np.arange(len(a)))
-        potential = Solid(a) if reason == "labels" else model
+        else:
+            a.set_array("moments", np.tile([1., 0., 0.], (len(a), 1)))
+        potential = Solid(a) if reason in ("labels", "moments") else model
         sampled = adsorption_grid(potential, a, **base)
         assert sampled.evaluations == 16
     slab.set_constraint(FixAtoms([len(slab) - 1]))

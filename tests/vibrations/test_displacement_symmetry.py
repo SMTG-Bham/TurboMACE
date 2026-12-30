@@ -170,6 +170,11 @@ def test_per_atom_inputs_separate_atoms_of_one_species():
     assert unknown.run(atoms, return_stats=True)[1].rebuilt == 0
     del atoms.arrays["weight"], atoms.arrays["site_energy"]
     assert unknown.run(atoms, return_stats=True)[1].rebuilt == 47
+    # equal vectors pick out a direction, which the operations do not keep
+    atoms.set_array("moments", np.tile([0., 0., 1.], (8, 1)))
+    assert unknown.run(atoms, return_stats=True)[1].rebuilt == 0
+    atoms.arrays["moments"][:] = 0.
+    assert unknown.run(atoms, return_stats=True)[1].rebuilt == 47
 
 
 def test_a_checkpoint_serves_runs_with_and_without_symmetry(tmp_path):

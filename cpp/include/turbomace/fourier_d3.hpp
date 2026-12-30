@@ -19,7 +19,7 @@ namespace turbomace {
 struct FourierD3Options {
   double s6 = 0.0, s8 = 0.0, a1 = 0.0, a2 = 0.0;
   double cn_cutoff = 6.0;          // Angstrom
-  std::array<int, 3> mesh{0, 0, 0};  // all zero: from mesh_spacing, or the paper's Table 1 by atom count
+  std::array<int, 3> mesh{0, 0, 0};  // all zero: from mesh_spacing, or the default (fourier_d3_mesh)
   double mesh_spacing = 0.0;       // Angstrom; 0: none
   int order = 6;                   // B-spline order (even, 4..12)
   double rank_tol = 1e-4;
@@ -43,7 +43,8 @@ struct FourierD3Setup {
 // rank whose largest relative error over the nonzero reference C6 is within rank_tol, at most max_rank when > 0).
 FourierD3Setup fourier_d3_setup(const std::vector<std::int32_t>& elements, double rank_tol, int max_rank);
 
-// The mesh FourierD3 uses for n_atoms in the cell (rows are lattice vectors, Angstrom).
+// The mesh FourierD3 uses for n_atoms in the cell (rows are lattice vectors, Angstrom). Default: the paper's Table 1 by
+// atom count, with more points along a vector where that spaces them by more than 0.8 Angstrom.
 std::array<int, 3> fourier_d3_mesh(const FourierD3Options& options, std::size_t n_atoms, const double* cell_A);
 
 // Validates options (throws std::invalid_argument).

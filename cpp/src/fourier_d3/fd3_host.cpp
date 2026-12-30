@@ -57,6 +57,10 @@ SystemTables make_tables(const std::vector<std::int32_t>& numbers, const Fourier
     for (int y = 0; y < s; ++y) {
       const double kappa = 3.0 * t.setup.r4r2[x] * t.setup.r4r2[y];
       const double radius = o.a1 * std::sqrt(kappa) + o.a2;
+      if (!(radius > 0.0))  // the transform holds for positive radii only
+        throw std::invalid_argument("FourierD3 needs positive damping radii, but a1 * sqrt(3 Q_X Q_Y) + a2 is " +
+                                    std::to_string(radius) + " bohr for elements " + std::to_string(unique[x]) +
+                                    " and " + std::to_string(unique[y]));
       PairConst& p = t.pairs[x * s + y];
       p.radius = radius;
       p.r6pow = std::pow(radius, -4.0);

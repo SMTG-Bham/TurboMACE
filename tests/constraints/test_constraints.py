@@ -63,6 +63,48 @@ CONSTRAINTS = [FixAtoms(mask=[True, False, True]), FixCom(), FixCartesian([1], (
                ExternalForce(0, 3, -0.2), FixSymmetry(adjust_cell=False)]
 
 
+def _skewed(name):
+    """Structures where rounding the fractional coordinates is far from the nearest image."""
+    if name == "LiCoO2":  # the primitive rhombohedral cell, repeated in two directions
+        a, c = 2.816, 14.05
+        cell = np.array([[a / 2, a / 12 ** 0.5, c / 3], [-a / 2, a / 12 ** 0.5, c / 3], [0, -a / 3 ** 0.5, c / 3]])
+        at = Atoms("LiCoO2", scaled_positions=[[x] * 3 for x in (0.5, 0, 0.26, -0.26)], cell=cell, pbc=True)
+        at = at * (4, 4, 1)
+        at.rattle(0.02, seed=0)  # no two images of a pair at the same distance
+        return at
+    positions = [[0, 4.9, 0], [0, 0, 0], [3, 1, 4.5], [7, 6, 9]]
+    if name == "tilted box":  # a cubic lattice of 10 Angstrom, its second vector tilted by 32
+        return Atoms("H4", positions=positions, cell=[[10, 0, 0], [32, 10, 0], [0, 0, 10]], pbc=True)
+    # the third vector repeats nothing, so its direction must not matter
+    return Atoms("H4", positions=positions, cell=[[10, 0, 0], [0, 10, 0], [35, 25, 20]], pbc=[True, True, False])
+
+
+@pytest.mark.parametrize("name", ["tilted box", "LiCoO2", "slab"])
+def test_constraints_use_the_nearest_image_in_skewed_cells(name):
+    """Bond lengths, internal coordinates and restraints take the shortest of 13 images along each periodic vector.
+    Rounding in the cell as given and comparing 27 images missed it, by 1.6 Angstrom for one O-O pair of LiCoO2."""
+    at = _skewed(name)
+    i, j = np.triu_indices(len(at), 1)
+    images = np.stack(np.meshgrid(*[np.arange(-6, 7) * p for p in at.pbc], indexing="ij"), -1).reshape(-1, 3)
+    r = (at.positions[i] - at.positions[j])[:, None] + images @ at.cell.array
+    distance = np.linalg.norm(r, axis=2).min(1)
+    lengths = np.sqrt(FixBondLengths(np.stack([i, j], 1)).bind(at)["d2"])
+    np.testing.assert_allclose(lengths, distance, rtol=0, atol=1e-9)
+    rounded = at.positions[i] - at.positions[j]
+    rounded -= np.round(rounded @ np.linalg.inv(at.cell.array)) * at.pbc @ at.cell.array
+    k = np.argmax(np.linalg.norm(rounded, axis=1) - distance)  # the pair that rounding misses by the most
+    a, b, d = int(i[k]), int(j[k]), distance[k]
+    assert np.linalg.norm(rounded[k]) > d + 0.4
+    assert FixInternals(bonds=[(None, (a, b))]).bind(at)["target"][0] == pytest.approx(d, abs=1e-9)
+    chain = FixInternals(angles_deg=[(None, (a, b, a - 1 if a else 3))]).bind(at)["angle"]
+    x = at.positions[chain[0][0]] + chain[1][0] @ at.cell.array  # an angle unwraps its atoms link by link
+    assert np.linalg.norm(x[0] - x[1]) == pytest.approx(d, abs=1e-9)
+    for restraint, sign in ((Hookean(a, b, k=1.0), 1), (ExternalForce(a, b, f_ext=1.0), -1)):
+        data = restraint.bind(at)
+        r = sign * (at.positions[a] - at.positions[b]) + data["image"][0] @ at.cell.array
+        assert np.linalg.norm(r) == pytest.approx(d, abs=1e-9)
+
+
 @pytest.mark.parametrize("c", CONSTRAINTS, ids=repr)
 def test_constraint_round_trip_and_repr(c):
     assert eval(repr(c)) == c  # the repr is the constructor call

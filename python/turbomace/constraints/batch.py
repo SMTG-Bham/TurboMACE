@@ -50,7 +50,7 @@ class BatchConstraints:
         self.has_restraint_virial = any(p.restraint_virial for p in self.packed)
         self._bound, self._offsets = bound, offsets
         self.internal = [p for p in self.proj if p.internal]
-        self._bond_tree = _bond_tree(bound, offsets, device, self.internal)
+        self._bond_tree = _bond_tree(bound, offsets, device)
         self.has_bonds = bool(self.internal) and self._bond_tree is not None
 
     @staticmethod
@@ -153,19 +153,12 @@ class BatchConstraints:
         g = (2.0 / (h * dt)) * self.mass[:, None] * (x - x_free)
         return self._bond_virial(batch, x, g)
 
-    def _whole(self, batch, pos):
-        """``pos`` with every bonded cluster made whole: the minimum image of each bond, root outwards."""
-        x = pos.clone()
-        cell = batch.cell
-        inv = torch.linalg.inv(cell)
-        system = batch.system
-        for child, parent in self._bond_tree[1]:
-            d = pos[child] - pos[parent]
-            sc = system[child]
-            frac = torch.einsum("ni,nij->nj", d, inv[sc])
-            d = d - torch.einsum("ni,nij->nj", torch.round(frac), cell[sc])
-            x[child] = x[parent] + d
-        return x
+    def _lattice_shift(self, batch):
+        """The lattice vectors ``(n, 3)`` that make every bonded cluster whole when added to its atoms
+        (``self._bond_tree[0]``): those of the constraints' own periodic images, which the drivers' unwrapped
+        positions keep for the whole run."""
+        atoms, image, _ = self._bond_tree
+        return torch.einsum("ni,nij->nj", image, batch.cell[batch.system[atoms]])
 
     def _molecules(self, batch):
         """``(atoms, index, K, system, count)``: the bonded clusters' atoms, each atom's cluster number, the number of
@@ -199,17 +192,20 @@ class BatchConstraints:
         bonds) and moves its atoms rigidly with it, so bond lengths and internal coordinates are unchanged; atoms in
         no cluster scale about the origin (the exact move for rigid molecules, Frenkel and Smit Sec. 5.4 for
         molecular systems). ``scale``: a linear factor per system ``(S,)``, or a deformation per system ``(S, 3, 3)``
-        acting on row vectors, ``x <- x M`` (anisotropic barostats)."""
-        atoms, index, k, msys, _ = self._molecules(batch)
-        x = self._whole(batch, pos)[atoms]
-        com = self._centre(batch, x, mass)
+        acting on row vectors, ``x <- x M`` (anisotropic barostats). The cell must change by the same ``scale``: every
+        atom stays in its periodic image."""
+        atoms, index, _, _, _ = self._molecules(batch)
+        shift = self._lattice_shift(batch)
+        centre = self._centre(batch, pos[atoms] + shift, mass)[index] - shift  # of the cluster at each atom's image
         if scale.dim() == 1:
-            out = pos * scale[batch.system][:, None]
-            out[atoms] = x + ((scale[msys] - 1.0)[:, None] * com)[index]
+            scale = scale[batch.system][:, None]
+            out = pos * scale
+            out[atoms] = pos[atoms] + (scale[atoms] - 1.0) * centre
             return out
+        scale = scale[batch.system]
         eye = torch.eye(3, dtype=pos.dtype, device=pos.device)
-        out = torch.einsum("ni,nij->nj", pos, scale[batch.system])
-        out[atoms] = x + torch.einsum("ki,kij->kj", com, scale[msys] - eye)[index]
+        out = torch.einsum("ni,nij->nj", pos, scale)
+        out[atoms] = pos[atoms] + torch.einsum("ni,nij->nj", centre, scale[atoms] - eye)
         return out
 
     def centre_velocity(self, batch, vel, mass):
@@ -226,7 +222,7 @@ class BatchConstraints:
         ``W_ab = dE/d eps_ab`` (``-sum f_a x_b``) it gives the virial of a strain that moves the molecules rigidly,
         ``-sum_clusters F_a R_b`` (the constraint forces cancel inside a cluster)."""
         atoms, index, _, _, _ = self._molecules(batch)
-        x = self._whole(batch, pos)[atoms]
+        x = pos[atoms] + self._lattice_shift(batch)
         rel = x - self._centre(batch, x, mass)[index]
         full = torch.zeros((len(pos), 3, 3), dtype=pos.dtype, device=pos.device)
         full[atoms] = forces[atoms][:, :, None] * rel[:, None, :]  # [a, b] = f_a (x - R)_b, as dE/d eps_ab = -f_a x_b
@@ -241,8 +237,7 @@ class BatchConstraints:
     def _bond_virial(self, batch, pos, f_c):
         """``-sum_i x_i f_c,i`` per system over the bonded atoms, positions made whole along each cluster's tree."""
         atoms = self._bond_tree[0]
-        x = self._whole(batch, pos)
-        xb, fb = x[atoms], f_c[atoms]
+        xb, fb = pos[atoms] + self._lattice_shift(batch), f_c[atoms]
         outer = xb[:, :, None] * fb[:, None, :]
         full = torch.zeros((len(pos), 3, 3), dtype=pos.dtype, device=pos.device)
         full[atoms] = outer
@@ -290,59 +285,38 @@ class BatchConstraints:
         return g
 
 
-def _bond_tree(bound, offsets, device, internal=()):
-    """The atoms of the bonded clusters of a batch (from the constraints' ``bond_rows`` and the atoms of each
-    packed internal coordinate) and, level by level from each cluster's lowest atom, ``(child, parent)`` index
-    tensors of a spanning tree; ``None`` without bonds."""
-    adj: Dict[int, List[int]] = {}
-    for p in internal:  # FixInternals: chain the atoms of every coordinate (global indices)
-        key_con, key_atom = getattr(p, "key_con", None), getattr(p, "key_atom", None)
-        if key_con is None:
-            continue
-        groups: Dict[int, List[int]] = {}
-        for c, a in zip(key_con.tolist(), key_atom.tolist()):
-            groups.setdefault(int(c), []).append(int(a))
-        for atoms_c in groups.values():
-            for a, b in zip(atoms_c, atoms_c[1:]):
-                adj.setdefault(a, []).append(b)
-                adj.setdefault(b, []).append(a)
-    for j, cons in enumerate(bound):
-        off = int(offsets[j])
+def _bond_tree(bound, offsets, device):
+    """The atoms ``(n,)`` of the bonded clusters of a batch (from the constraints' ``links``), the integer images
+    ``(n, 3)`` that make each cluster whole around its lowest atom along a spanning tree, and that atom ``(n,)``;
+    ``None`` without bonds."""
+    adj: Dict[int, List[tuple]] = {}
+    for off, cons in zip(offsets, bound):
         for c, d in cons:
-            br = c.bond_rows(d)
-            if br is None:
+            links = c.links(d)
+            if links is None:
                 continue
-            for a, b in np.asarray(br[0]).reshape(-1, 2):
-                a, b = int(a) + off, int(b) + off
-                adj.setdefault(a, []).append(b)
-                adj.setdefault(b, []).append(a)
+            pairs, image = np.asarray(links[0]) + int(off), np.asarray(links[1])
+            for (a, b), up, down in zip(pairs.tolist(), image.tolist(), (-image).tolist()):
+                adj.setdefault(a, []).append((b, down))
+                adj.setdefault(b, []).append((a, up))
     if not adj:
         return None
-    seen, levels, root_of = set(), [], {}
+    root_of, image_of = {}, {}
     for root in sorted(adj):
-        if root in seen:
+        if root in root_of:
             continue
-        seen.add(root)
-        root_of[root] = root
-        frontier, depth = [root], 0
-        while frontier:
-            nxt = []
-            for p in frontier:
-                for c in adj[p]:
-                    if c not in seen:
-                        seen.add(c)
-                        root_of[c] = root
-                        nxt.append((c, p))
-            if nxt:
-                if len(levels) <= depth:
-                    levels.append(([], []))
-                levels[depth][0].extend(c for c, _ in nxt)
-                levels[depth][1].extend(p for _, p in nxt)
-            frontier = [c for c, _ in nxt]
-            depth += 1
-    t = lambda v: torch.as_tensor(v, dtype=torch.int64, device=device)  # noqa: E731
-    atoms = sorted(seen)
-    return t(atoms), [(t(c), t(p)) for c, p in levels], t([root_of[a] for a in atoms])
+        root_of[root], image_of[root] = root, (0, 0, 0)
+        queue = [root]
+        for p in queue:  # breadth first: the queue grows while it is read
+            for c, step in adj[p]:
+                if c not in root_of:
+                    root_of[c] = root
+                    image_of[c] = tuple(m + n for m, n in zip(image_of[p], step))
+                    queue.append(c)
+    atoms = sorted(root_of)
+    index = torch.as_tensor(atoms, dtype=torch.int64, device=device)
+    image = torch.as_tensor([image_of[a] for a in atoms], dtype=torch.float64, device=device)
+    return index, image, torch.as_tensor([root_of[a] for a in atoms], dtype=torch.int64, device=device)
 
 
 # ---------------------------------------------------------------- the constraints argument

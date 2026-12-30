@@ -75,6 +75,11 @@
   including on ASE 3.23. Total and projected densities use the regular
   mesh method by default. Use `method="ase"` for ASE's eigenvectors.
 
+- `symmetry=True` evaluates everything for a custom potential if the atoms
+  carry vectors, such as magnetic moments. Elastic constants, grid scans,
+  phonons and vibrations ignored their direction. TurboMACE models read no
+  vectors on the atoms and were not affected.
+
 - [Phonon meshes](docs/guide/thermochemistry.md#crystal-thermodynamics)
   share spectra between opposite wave vectors. Shifted FFTs accumulate
   repeated sites in batches. Direct sums reuse phase factors on each
@@ -83,6 +88,13 @@
 - [Crystal thermochemistry](docs/guide/thermochemistry.md#crystal-thermodynamics)
   integrates raw phonon modes, weighted q-point meshes or a sampled DOS.
   It reports extensive results per input cell or per formula unit.
+
+- Barostats read the virial of [fixed bonds and internal
+  coordinates](docs/guide/constraints.md) at the periodic images that the
+  constraints hold. The pressure was wrong for bonds longer than half the
+  distance between two faces of the cell. Barostats that scale molecules
+  (`molecular=True` and `MonteCarloBarostat`) also keep molecules that cross
+  the cell boundary, as in a wrapped water box. Those runs used to blow up.
 
 - [Ideal-gas thermochemistry](docs/guide/thermochemistry.md#an-isolated-molecule)
   projects free molecular motion from the Hessian and computes Gibbs
@@ -107,6 +119,11 @@
   explores a short Krylov basis with optional seeded recovery from a
   positive mode perpendicular to an instability.
 
+- [Constraints and restraints](docs/guide/constraints.md) find the nearest
+  periodic image in skewed cells, such as a primitive rhombohedral cell
+  repeated in two directions, and in slabs with a tilted open vector. They
+  could hold or pull an atom towards a more distant image.
+
 - [Dimer searches](docs/guide/dimer.md) start from one minimum, batch
   independent probes and measure the final negative mode with both ends.
   Both saddle solvers can restart from disk with their translation history
@@ -116,9 +133,19 @@
   reuses unchanged image results and tests convergence on the final full band.
   A callback can save the path and spring constants between windows.
 
+- [FourierD3](docs/guide/dispersion.md#fourierd3-for-periodic-cells) adds
+  mesh points along cell vectors that the default mesh left more than 0.8 Å
+  between points. This changes default energies, forces and stresses in long
+  cells, such as slabs with vacuum and stacked layers. Compact cells keep
+  their mesh.
+
 - [Static scans](docs/guide/scans.md) evaluate trajectories, fit equations
   of state, measure elastic tensors and scan surface energies, adsorption
   sites and stacking faults in bounded batches.
+
+- `FourierD3.compute` with the default `backend="torch"` no longer corrupts
+  memory on the CPU for some mesh sizes, such as 13 × 13 × 201. Models use
+  the native backend and were not affected.
 
 - `TurboMACECalculator(model, energy_only=True)` skips derivatives in ASE
   energy scans. Forces and stress remain available on request.
@@ -135,6 +162,10 @@
   [DyNEB](docs/guide/neb.md#dynamic-relaxation) they also reuse the start
   of the ordered sweep and avoid rescanning the band for each accepted
   move. Unobserved FIRE windows in AutoNEB share projections too.
+
+- `FourierD3` raises `ValueError` when explicit `a1` and `a2` give a damping
+  radius that is not positive. It used to return a wrong energy. All named
+  functionals have positive radii.
 
 - `turbomace.neb.Anderson` uses recent changes in coupled forces to reduce
   the number of model evaluations on NEB and DyNEB paths. The optional
