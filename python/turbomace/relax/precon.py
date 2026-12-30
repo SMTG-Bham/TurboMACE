@@ -67,6 +67,7 @@ import torch
 
 from .._segsum import Segments
 from .._threads import omp_threads
+from . import _host
 from .optimizers import CURVATURE_EPS, Optimizer, _fraction, _positive, _two_loop, cap_norm
 
 __all__ = ["Exp", "PreconFIRE", "PreconLBFGS", "Preconditioner"]
@@ -256,12 +257,21 @@ class Exp(Preconditioner):
         c = torch.exp(-self.A * (d / rnn[esys] - 1.0))
         n = ctx.positions.shape[0]
         seg = Segments(rcv, n)  # edge sums into receivers, deterministic on CUDA
+        cg = self._uses_cg(dev) and not self._small(ctx)
+        if cg and seg.perm is not None:
+            # Keep the plan's stable receiver order for the lifetime of the graph. Otherwise each
+            # iteration gathers the same three-component edge array a second time before summing it.
+            snd = snd.index_select(0, seg.perm)
+            rcv = rcv.index_select(0, seg.perm)
+            c = c.index_select(0, seg.perm)
+            seg = Segments(rcv, n, sorted=True, offsets=seg.offsets)
         deg = seg.sum(c)
-        st["_graph"] = {"snd": snd, "rcv": rcv, "c": c, "deg": deg, "fac": None, "n": n, "seg": seg,
-                        "cg": self._uses_cg(dev) and not self._small(ctx)}
+        # Both plans belong to this metric, including after a refill.
+        st["_graph"] = {"snd": snd, "rcv": rcv, "off": -c, "deg": deg, "fac": None, "n": n, "seg": seg,
+                        "atoms": Segments(ctx.system, S, sorted=True), "cg": cg}
 
     def _ensure(self, st, ctx):
-        """Build the graph if missing (first step, after a refill) or when a system needs it (one host read).
+        """Return the graph and whether probes can still be active. Rebuild if missing or a system needs it.
 
         A system is rebuilt at its current geometry when it has none yet or one of its atoms moved more than
         ``rebuild * r_nn`` since its last build; every other system keeps the geometry of its last build
@@ -273,22 +283,36 @@ class Exp(Preconditioner):
         far = moved > (self.rebuild * st["p_rnn"]).index_select(0, ctx.system)
         need = need | torch.zeros_like(need).index_fill_(0, ctx.system[far], True)
         g = st.get("_graph")
-        if g is not None and g["n"] == n and not bool(need.any()):
-            return g
+        pending = True
+        if g is not None and g["n"] == n:
+            # Share the rebuild decision's host read. Include dormant systems, which may start a probe later.
+            rebuild, pending = torch.stack((need.any(), (st["p_phase"] != 2).any())).tolist()
+            if not rebuild:
+                return g, pending
         atoms = need.index_select(0, ctx.system).unsqueeze(-1)
         pos = torch.where(atoms, ctx.positions, st["p_ref"][:n])
         cell = torch.where(need.view(-1, 1, 1), ctx.cell, st["p_rcell"])
         st["p_ref"] = torch.cat([pos, st["p_ref"][n:]])
         st["p_rcell"], st["p_built"] = cell, torch.ones_like(need)
         self._build(st, dataclasses.replace(ctx, positions=pos, cell=cell))
-        return st["_graph"]
+        return st["_graph"], pending
 
     # ---- the operator: atom rows L + c_stab (times mu), cell rows mu_c
 
     def _lap(self, g, u, stab):
         """``(L + stab I) u`` on the atom rows (unit mu)."""
-        out = (g["deg"] + stab).unsqueeze(-1) * u
-        return g["seg"].add_(out, -g["c"].unsqueeze(-1) * u.index_select(0, g["snd"]))
+        diag = g["diag"] if g["cg"] and stab == g.get("stab") else (g["deg"] + stab).unsqueeze(-1)
+        if u.shape == (g["n"], 3) and _host.on_host(u, diag, g["off"]):
+            return _host.laplacian(g, diag, u)
+        out = diag * u
+        # index_select owns its storage. Scale it in place when the product needs no promotion.
+        near = u.index_select(0, g["snd"])
+        off = g["off"].unsqueeze(-1)
+        if near.dtype == out.dtype:
+            near.mul_(off)
+        else:
+            near = off * near
+        return g["seg"].add_(out, near)
 
     def apply(self, st, lay, ctx, u):
         """``P u`` on all rows."""
@@ -319,22 +343,22 @@ class Exp(Preconditioner):
     def _direct(self, g, q, system):
         """Sparse LU of each system's block (factorised once per build), so a system's solution does not depend
         on the rest of the batch."""
-        if g["fac"] is None:
+        if g["fac"] is None or g["stab"] != self.c_stab:
             import scipy.sparse as sp
             from scipy.sparse.linalg import splu
             sysi = system.cpu().numpy()
             bounds = np.concatenate([[0], np.cumsum(np.bincount(sysi))])  # atoms are grouped by system
-            rcv, snd, c = g["rcv"].cpu().numpy(), g["snd"].cpu().numpy(), g["c"].cpu().numpy()
+            rcv, snd, off = g["rcv"].cpu().numpy(), g["snd"].cpu().numpy(), g["off"].cpu().numpy()
             diag = g["deg"].cpu().numpy() + self.c_stab
             order = np.argsort(rcv, kind="stable")
-            rcv, snd, c = rcv[order], snd[order], c[order]
+            rcv, snd, off = rcv[order], snd[order], off[order]
             fac = []
             for lo, hi in zip(bounds[:-1], bounds[1:]):
                 e0, e1 = np.searchsorted(rcv, [lo, hi])
                 n = hi - lo
-                a = sp.coo_matrix((-c[e0:e1], (rcv[e0:e1] - lo, snd[e0:e1] - lo)), shape=(n, n)).tocsc()
+                a = sp.coo_matrix((off[e0:e1], (rcv[e0:e1] - lo, snd[e0:e1] - lo)), shape=(n, n)).tocsc()
                 fac.append((lo, hi, splu((a + sp.diags(diag[lo:hi], format="csc")).tocsc())))
-            g["fac"] = fac
+            g.update(fac=fac, stab=self.c_stab)
         qh = q.cpu().numpy()
         out = np.empty_like(qh)
         for lo, hi, lu in g["fac"]:
@@ -343,34 +367,40 @@ class Exp(Preconditioner):
 
     def _cg(self, g, q, ctx):
         """Jacobi-preconditioned CG on ``(L + c_stab) y = q``, per system (3 right-hand sides each)."""
-        S = ctx.cell.shape[0]
-        sysi = ctx.system
-        seg = Segments(sysi, S, sorted=True)  # atoms are in system order
+        sysi, seg = ctx.system, g["atoms"]
 
         def sdot(a, b):
             return seg.sum((a * b).sum(-1))
 
-        minv = (1.0 / (g["deg"] + self.c_stab)).unsqueeze(-1)
+        if g.get("stab") != self.c_stab:
+            diag = (g["deg"] + self.c_stab).unsqueeze(-1)
+            g.update(diag=diag, minv=1.0 / diag, stab=self.c_stab)
+        minv = g["minv"]
         y = q * minv
         r = q - self._lap(g, y, self.c_stab)
         z = r * minv
-        p = z.clone()
+        p = z
         rz = sdot(r, z)
         bound = (self.tol ** 2) * sdot(q, q)
         # a system stops at the first check (every _CG_CHECK iterations) where its residual is small enough, so its
         # solution does not depend on the other systems of the batch
         run = ~(sdot(r, r) <= bound)
+        if q.device.type == "cpu" and not bool(run.any()):  # no extra host read on a device
+            return y
+        one = torch.ones_like(rz)
         for it in range(self.max_iter):
             ap = self._lap(g, p, self.c_stab)
             pap = sdot(p, ap)
             ok = run & (pap > 0)
-            alpha = torch.where(ok, rz / torch.where(ok, pap, torch.ones_like(pap)), 0.0)
-            y = y + alpha[sysi].unsqueeze(-1) * p
-            r = r - alpha[sysi].unsqueeze(-1) * ap
+            alpha = torch.where(ok, rz / torch.where(ok, pap, one), 0.0)
+            a = alpha.index_select(0, sysi).unsqueeze(-1)
+            y = y + a * p
+            r = r - a * ap
             z = r * minv
             rz_new = sdot(r, z)
-            beta = torch.where(rz > 0, rz_new / torch.where(rz > 0, rz, torch.ones_like(rz)), 0.0)
-            p = z + beta[sysi].unsqueeze(-1) * p
+            positive = rz > 0
+            beta = torch.where(positive, rz_new / torch.where(positive, rz, one), 0.0)
+            p = z + beta.index_select(0, sysi).unsqueeze(-1) * p
             rz = rz_new
             if (it + 1) % _CG_CHECK == 0 or it + 1 == self.max_iter:
                 run = run & ~(sdot(r, r) <= bound)
@@ -390,7 +420,9 @@ class Exp(Preconditioner):
     def begin(self, st, lay, ctx, x, g, live):
         """Probe bookkeeping before an optimiser step. Returns ``(probing, dr)``: the systems whose step this is
         the test displacement ``dr`` (eq. 15). Systems whose probe was evaluated get ``mu`` (and ``mu_c``) here."""
-        graph = self._ensure(st, ctx)
+        graph, pending = self._ensure(st, ctx)
+        if not pending:
+            return torch.zeros_like(live), torch.zeros_like(x)
         n = ctx.n_atoms
         cell_rows = x.shape[0] > n
         need_mu = torch.isnan(st["p_mu"]) | (torch.isnan(st["p_muc"]) if cell_rows else torch.zeros_like(live))
@@ -403,7 +435,7 @@ class Exp(Preconditioner):
         dg = g - st["p_g0"]
         v = x - st["p_x0"]
         va, dga = v[:n], dg[:n]
-        aseg = Segments(ctx.system, lay.n_sys, sorted=True)
+        aseg = graph["atoms"]
         num = aseg.sum((va * dga).sum(-1))
         den = aseg.sum((va * self._lap(graph, va, 0.0)).sum(-1))
         rnn = st["p_rnn"]

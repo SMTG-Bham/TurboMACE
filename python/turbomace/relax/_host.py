@@ -40,6 +40,14 @@ def lbfgs_step(opt, st, lay, x, f, live, curvature_eps):
     return dr
 
 
+def laplacian(graph, diag, u):
+    """Apply the preconditioner's graph in edge order without materialising a vector per edge."""
+    out = torch.empty_like(u)
+    _core._relax_laplacian(graph["snd"].numpy(), graph["rcv"].numpy(), graph["off"].numpy(),
+                           diag.numpy(), u.numpy(), out.numpy())
+    return out
+
+
 def two_loop(st, lay, g, h0):
     """:func:`turbomace.relax.optimizers._two_loop` with the initial inverse Hessian ``gamma I`` of each system's newest
     valid pair (``h0 I`` without one)."""
