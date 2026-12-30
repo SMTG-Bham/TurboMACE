@@ -100,7 +100,7 @@ def _radial_path(model, radial):
             if radial == "exact":
                 matched &= mode == "exact" and size == 0
             else:
-                matched &= mode in ("cubic", "quintic", "xtable") and size > 0
+                matched &= mode in ("cubic", "bspline", "quintic", "xtable") and size > 0
     if radial == "spline" and any("falling back to the exact radial MLP" in n for n in notices):
         matched = False
     error = model.spline_error

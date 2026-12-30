@@ -3289,7 +3289,7 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
       return nullptr;
     const auto* R = static_cast<const CudaRadial*>(E.val(E.ops[0]->out).provider);
     if (!R || R->exact || !R->sp.table || R->host.n_out <= 0 ||
-        int64_t(R->table.n) / (4LL * R->host.n_out) >= 0xffffffLL) return nullptr;
+        int64_t(R->table.n) / (4LL * R->sp.n_out) >= 0xffffffLL) return nullptr;
     if (emb_idx == 2) {
       const DValue& z = E.val(E.ops[1]->out);
       const DValue& x = E.val(E.ops[2]->out);

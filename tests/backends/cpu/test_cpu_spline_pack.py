@@ -30,6 +30,12 @@ print("RESULT" + json.dumps({"e": np.ravel(r["energy"]).tolist(), "f": np.ravel(
 """
 
 
+@pytest.fixture(autouse=True)
+def cubic_tables(monkeypatch):
+    """Packed rows are a layout of the cubic tables."""
+    monkeypatch.setenv("TM_BSPLINE", "0")
+
+
 def run(variant, precision="fp64", radial="spline", tol=1e-7, pack=True):
     env = python_env({} if pack else {"TM_SPLINE_PACK": "0"}, remove=("TM_SPLINE_PACK",))
     p = run_python(CHILD, variant, precision, radial, tol, env=env)
