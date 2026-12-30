@@ -78,6 +78,12 @@
   native loop on the CPU or one CUDA kernel per half step, instead of some
   150 tensor operations per step.
 
+- [Fixed bond lengths](docs/guide/constraints.md#rigid-water-in-md) are
+  solved in one native loop on the CPU and one kernel on CUDA instead of some
+  1,500 tensor operations per MD step. A step of ethanol with rigid X-H bonds
+  takes 0.6 ms on the CPU instead of 3.5. Results can change in the last
+  digits. Set `TM_BONDS_FUSED=0` to compare.
+
 - [MD can call the model every few steps](docs/guide/md.md#call-the-model-every-few-steps)
   with `MD(model, fast_model=fast, full_every=K)`. `fit_fast_model` fits the
   inexpensive model that is integrated in between to a short ordinary run.

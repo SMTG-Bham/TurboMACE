@@ -922,6 +922,8 @@ class _BatchedRelaxRun:
                 if batch is not None:
                     done = batch.done.cpu().tolist()
                     self.stats.host_syncs += 1
+                    if batch.cons is not None:
+                        batch.cons.check()
                     if (
                         fast
                     ):  # the finished systems are gathered and copied beside the next steps (no sync, no ASE yet)

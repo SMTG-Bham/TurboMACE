@@ -1685,6 +1685,8 @@ class _BatchedMDRun:
                 single = True
                 continue
             last_sync, plan_k = _plan_chunk(last_sync, b.step, float(status[2 * k - 2]), float(status[2 * k]), self.cfg)
+        if b.constraints is not None:
+            b.constraints.check()
         if (steps and outcome in ("done", "stopped") and not items[0].final_only
                 and getattr(self.cfg["ensemble"].barostat, "refresh_final", False)):
             # A post-step cell rescaling deliberately retains the kick forces for

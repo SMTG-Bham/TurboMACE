@@ -73,6 +73,8 @@ set_source_files_properties(cpp/src/cpu/md_host.cpp PROPERTIES COMPILE_OPTIONS -
 set_source_files_properties(cpp/src/cpu/relax_host.cpp PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
 # An atom's part of a ring-polymer step rounds alike in the vector loop and its tail.
 set_source_files_properties(cpp/src/cpu/pimd_ring.cpp PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
+# Fixed bond lengths have the same bits in every ISA variant.
+set_source_files_properties(cpp/src/cpu/bonds_host.cpp PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
 # TURBOMACE_CUDA_MODULE (the PyPI wheels): the CUDA engine goes into _core_cuda, the same baseline module plus CUDA,
 # and _core stays CPU-only, so the package imports on machines without the NVIDIA driver or libraries.
 # turbomace/_core_loader.py loads _core_cuda as turbomace._core when it can. TM_CUDA_CORE names the module that

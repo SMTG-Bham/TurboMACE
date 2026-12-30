@@ -407,6 +407,8 @@ class _DomainMDRun:
             else:
                 stats.rebuilds += int(rebuilt)
                 out, failed = self.evaluate(True)
+        if self.st.constraints is not None:
+            self.st.constraints.check()
         stats.wall = time.perf_counter() - t_start
         from ..md.qtb import AdaptiveQTB
 

@@ -54,11 +54,16 @@ class FixAtoms(Constraint):
 
 
 class _PackedFixAtoms(_Packed):
+    zero_drift = True  # an atom at rest
+
     def __init__(self, idx):
         self.idx = idx
 
     def project(self, ctx, u, pos):
-        u[self.idx] = 0.0
+        u.index_fill_(0, self.idx, 0.0)
+
+    def project_forces(self, ctx, forces, pos):
+        self.project(ctx, forces, pos)
 
     def adjust_positions(self, ctx, x_old, x_new):
         x_new[self.idx] = x_old[self.idx]

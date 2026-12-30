@@ -13,6 +13,11 @@ from turbomace.md import Berendsen, Bussi, Langevin, NVE, NVT
 from turbomace.md.driver import _small_bond_groups
 
 
+@pytest.fixture(autouse=True)
+def tensor_operations(monkeypatch):
+    monkeypatch.setenv("TM_BONDS_FUSED", "0")
+
+
 @pytest.mark.parametrize("size", [2, 3])
 def test_nonsymmetric_direct_solve(size):
     # The matrices in SHAKE contain the new and old bonds, in that order.
