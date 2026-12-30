@@ -1637,8 +1637,8 @@ int64_t conv_loc_bytes(const CudaEngineImpl& E, int64_t edges);
 // cuda_conv.cu, fixed-point dE/dH (#766): every conv that needs dE/dH takes the fixed-point receiver pass on an
 // untiled call (so no per-edge rows); the bytes of its sums for N rows (0 where not); size them for this call
 bool conv_fixed_all(CudaEngineImpl& E);
-// this call's convolutions, and its other ops, read edges only through GView::rows (TM_SKIN_ROWS)
-bool conv_rows_only(CudaEngineImpl& E);
+// the convolutions of an untiled call of N atoms, and its other ops, read edges only through GView::rows (TM_SKIN_ROWS)
+bool conv_rows_only(CudaEngineImpl& E, int64_t N);
 bool radial_rows_only(const CudaEngineImpl& E);
 int64_t conv_gx_bytes(CudaEngineImpl& E, int64_t N);
 void conv_gx_prepare(CudaEngineImpl& E, int64_t N);

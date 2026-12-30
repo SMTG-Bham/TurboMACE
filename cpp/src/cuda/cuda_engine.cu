@@ -1575,26 +1575,28 @@ struct CudaProf {
 
 // ============================================================================ active edges first (TM_SKIN_ROWS)
 // Whether this call's geometry moves each receiver's active edges to the front of its row. If so, the arrays of that
-// order are ready. It takes one untiled system whose convolutions add dE/dH in their receiver pass, so that nothing
-// reads an edge through the sender lists but the forces, and whose other ops walk the receivers' rows. Every other call
-// keeps the list order, as do edges that serve one call or were searched without a skin, and a list without room for
-// the arrays. TM_SKIN_ROWS: 0 off, 1 always on, unset on SM80 and SM100 from 8 atoms unless the skin is thin.
+// order are ready. It takes an untiled graph whose convolutions add dE/dH in their receiver pass, so that nothing
+// reads an edge through the sender lists but the forces, and whose other ops walk the receivers' rows. A batch packs
+// like one system: a row belongs to one receiver, so its slots stay among its system's edges (sys_edges), and the slots
+// it gives up have no dE/dvec. Every other call keeps the list order, as do edges that serve one call or were searched
+// without a skin, and a list without room for the arrays. TM_SKIN_ROWS: 0 off, 1 always on, unset on SM80 and SM100 from
+// 8 atoms unless the skin is thin.
 // The first such call of a list counts its active edges and waits for the number.
 bool CudaEngineImpl::skin_rows_ready(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, uintptr_t shifts,
                                      uintptr_t packed_input, int64_t packed_words) {
   const int mode = int(env_int("TM_SKIN_ROWS", -1));  // (read on every call: the tests change it)
   if (!mode || (mode < 0 && (!(sm80 || sm100) || N < 8))) return false;
-  if (S != 1 || N <= 0 || Ne <= 0 || Ne >= (int64_t(1) << 30)) return false;
+  if (S <= 0 || N <= 0 || Ne <= 0 || Ne >= (int64_t(1) << 30)) return false;
   if (version < 0 || rows_no_room == graph_epoch || !std::isfinite(r_dead)) return false;
   if (g.list_cutoff > 0 && g.list_cutoff <= r_dead) return false;
   if (geo_tiled || y_tiled || active_tile_rows || !tsegs.empty() || !h_list.empty() || checkpoint || halo.on || alch ||
       lr || repeated_weights || sh_yzx || g.counts_only || regen_active || !g.sender.p || !g.has_transpose ||
       stage_hook || values[Y_id].cols != (sh_lmax + 1) * (sh_lmax + 1))
     return false;
-  if (!radial_rows_only(*this) || !conv_rows_only(*this)) return false;
+  if (!radial_rows_only(*this) || !conv_rows_only(*this, N)) return false;
   // Moving the edges costs more than a thin skin: compare the volumes where the list's radius is known, then the edges.
-  // Below 200 atoms the list order also saves a kernel (early_spline).
-  const double thin = N < 200 ? 1.5 : 1.15, reach = g.list_cutoff / r_dead;
+  // Below 200 atoms of one system the list order also saves a kernel (early_spline).
+  const double thin = S == 1 && N < 200 ? 1.5 : 1.15, reach = g.list_cutoff / r_dead;
   if (mode < 0 && g.list_cutoff > 0 && reach * reach * reach < thin) return false;
   if (active_epoch != graph_epoch) {
     cudaStreamCaptureStatus capture = cudaStreamCaptureStatusNone;
@@ -1877,6 +1879,23 @@ template <class Impl> void CudaEngineT<Impl>::set_order_positions(uintptr_t posi
 template <class Impl> void CudaEngineT<Impl>::set_list_cutoff(int64_t nl_version, double radius) {
   impl->given_version = nl_version;
   impl->given_cutoff = radius;
+}
+template <class Impl> bool CudaEngineT<Impl>::packs_rows(int64_t N, const std::vector<int32_t>& elements) {
+  auto& E = *impl;
+  const int mode = int(env_int("TM_SKIN_ROWS", -1));
+  if (!mode || (mode < 0 && (!(E.sm80 || E.sm100) || N < 8))) return false;
+  if (E.halo.on || E.alch || E.lr || E.repeated_weights || E.sh_yzx || E.ckpt_user ||
+      E.values[E.Y_id].cols != (E.sh_lmax + 1) * (E.sh_lmax + 1))
+    return false;
+  std::vector<int32_t> all = elements;
+  all.insert(all.end(), E.present.begin(), E.present.end());
+  std::sort(all.begin(), all.end());
+  all.erase(std::unique(all.begin(), all.end()), all.end());
+  if (all.empty()) return false;
+  if (all.front() < 0 || all.back() >= E.n_elements) throw std::invalid_argument("packs_rows: element out of range");
+  if (all != E.present) set_present_elements(all);
+  prepare();  // (the ops are fused and the convolutions' kernels built)
+  return std::isfinite(edge_dead_radius(E)) && radial_rows_only(E) && conv_rows_only(E, N);
 }
 template <class Impl> void CudaEngineT<Impl>::prepare_graph(int64_t N, int64_t E, int64_t S, uintptr_t species, uintptr_t system, uintptr_t sender,
                               uintptr_t receiver, uintptr_t image_shifts, int64_t nl_version, uintptr_t stream) {
