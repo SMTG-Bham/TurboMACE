@@ -207,6 +207,11 @@ def test_legacy_event_rows_require_one_identifiable_launch(tmp_path):
         profiles.halo_summary(path, "small", 2)
     result = profiles.halo_summary(path, "small", 2, job="1003954")
     assert result["step_ms"] == 2.01 and result["protocol"] is None
+    # One archived job has only a stray row, with the same tag and log name as eight complete jobs.
+    orphan = dict(a[1], job="1003956")
+    assert profiles.halo_summary(_archive(tmp_path, a + [orphan]), "small", 2, job="1003954") == result
+    with pytest.raises(ValueError, match="missing"):
+        profiles.halo_summary(_archive(tmp_path, a[:2] + [orphan]), "small", 2, job="1003954")
     # Old rows omitted GPU count. Do not assign them to one of two launches by matching times.
     more = [dict(a[0], data=dict(a[0]["data"], gpus=3))]
     with pytest.raises(ValueError, match="ambiguous"):
