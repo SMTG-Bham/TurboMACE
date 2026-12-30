@@ -40,7 +40,7 @@ from __future__ import annotations
 import torch
 from ase import units
 
-from . import _chain, _mat3
+from . import _chain, _couple, _mat3
 from .component import Barostat, Stage, finite, positive
 from .schedule import check_positive
 
@@ -60,6 +60,7 @@ class _MTKBase(Barostat):
     stages = (Stage.PRE_STEP, Stage.MID, Stage.POST_STEP)
     inner = True
     state_tags = {"p": "sys", "xi": "sys", "pxi": "sys"}
+    native = True  # its parts have a native step (turbomace.md._couple)
     _divisor = 3.0  # W_g = (N_f + 3) kT tau^2 / 3; isotropic: 1
 
     @property
@@ -135,6 +136,11 @@ class _MTKBase(Barostat):
         wb, nb, q = self._masses(st)
         half = 0.5 * st.dt
         p0 = self.pressure * units.GPa
+        if self.native and not self.molecular and _couple.mtk(
+                st, {Stage.PRE_STEP: _couple.MTK_BEFORE, Stage.MID: _couple.MTK_MOVE}.get(stage, _couple.MTK_AFTER), p0,
+                cs["p"], wb, self._n_baro(), cs["xi"], cs["pxi"], q, _chain.sub_steps(half, self.chain_steps, 3),
+                self.chain_steps):
+            return
         if stage is Stage.PRE_STEP:
             self._chain_half(st, cs, wb, nb, q)
             cs["p"].add_(self._force(st, p0) * half)  # no fused add: batch-independent bits
@@ -304,6 +310,7 @@ class MaskedMTK(_MTKBase):
         The cell axes (rows) whose length fluctuates (default ``(False, False, True)``).
 """ + _DOC_PARAMS.format(mass="``W_g = (N_f + 3) kT tau^2 / 3``").split("Parameters\n    ----------\n", 1)[1]
 
+    native = False
     params = ("mask", "pressure", "tau", "chain_tau", "chain_length", "chain_steps")
 
     def __init__(self, mask=(False, False, True), pressure: float = 0.0, tau: float = 1000.0, chain_tau=None,

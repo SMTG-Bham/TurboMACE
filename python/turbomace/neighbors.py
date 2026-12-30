@@ -1160,6 +1160,30 @@ def _skin_reference(pos, cell, pbc, system):
     return dict(out, mode="strain", cinv=cinv, frac=torch.einsum("ni,nij->nj", pos, cinv[system]))
 
 
+def carried_reference(frac, system, cinv, cell0, cell, list_cutoff, out=None):
+    """The affinely deformed reference positions ``f0 C`` ``(N, 3)`` and ``max eps * list_cutoff`` (0-d) of
+    :func:`skin_bound`, from the fractional positions, inverse cells and cells of a reference, as new
+    tensors or written into ``out``. One kernel on CUDA."""
+    import torch
+
+    from . import _core
+
+    arrays = (frac, system, cinv, cell0, cell)
+    if (frac.is_cuda and torch.version.hip is None and hasattr(_core, "_cuda_md_reference")
+            and system.dtype == torch.int64 and all(t.dtype == torch.float64 for t in arrays if t is not system)):
+        arrays = [t.contiguous() for t in arrays]
+        affine, strain = (torch.empty_like(arrays[0]), frac.new_empty(())) if out is None else out
+        with torch.cuda.device(frac.device):
+            _core._cuda_md_reference(frac.shape[0], cell.shape[0], list_cutoff, *(t.data_ptr() for t in arrays),
+                                     affine.data_ptr(), strain.data_ptr(), torch.cuda.current_stream().cuda_stream)
+        return affine, strain
+    affine = torch.einsum("ni,nij->nj", frac, cell[system])
+    strain = torch.linalg.matrix_norm(torch.matmul(cinv, cell - cell0)).amax() * list_cutoff
+    if out is None:
+        return affine, strain
+    return tuple(x.copy_(y) for x, y in zip(out, (affine, strain)))
+
+
 def skin_bound(pos, cell, ref, list_cutoff: float, fixed_cell: bool = False):
     """Largest amount by which a pair left out of a neighbour list can have closed (0-d tensor).
 
@@ -1192,10 +1216,8 @@ def skin_bound(pos, cell, ref, list_cutoff: float, fixed_cell: bool = False):
             u = torch.linalg.vector_norm(pos - fixed[0], dim=-1).amax()
             return 2.0 * u + fixed[1]
     if mode == "strain":
-        affine = torch.einsum("ni,nij->nj", ref["frac"], cell[ref["system"]])
-        u = torch.linalg.vector_norm(pos - affine, dim=-1).amax()
-        eps = torch.linalg.matrix_norm(torch.matmul(ref["cinv"], cell - ref["cell"])).amax()
-        return 2.0 * u + eps * list_cutoff
+        affine, strain = carried_reference(ref["frac"], ref["system"], ref["cinv"], ref["cell"], cell, list_cutoff)
+        return 2.0 * torch.linalg.vector_norm(pos - affine, dim=-1).amax() + strain
     bound = 2.0 * torch.linalg.vector_norm(pos - ref["pos"], dim=-1).amax()
     if mode == "cell_must_match":
         bound = torch.where((cell != ref["cell"]).any(), torch.full_like(bound, float("inf")), bound)
