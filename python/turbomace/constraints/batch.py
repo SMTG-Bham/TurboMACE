@@ -49,6 +49,7 @@ class BatchConstraints:
             self.proj.reverse()
             self.one_pass = True
         self.zero_drift = self.one_pass and all(p.zero_drift for p in self.proj)
+        self.graph_safe = self.one_pass and all(p.graph_safe for p in self.packed)
         # a variable-cell relaxation moves the atoms with the cell and then applies these in Cartesian coordinates
         # (ASE's cell filters); without them the reference-frame step gives the same result
         self.cartesian_steps = any(p.projects and cls.cell_frame == "cartesian" for (cls, _), p in zip(ordered,
@@ -150,6 +151,12 @@ class BatchConstraints:
                 [3.0 * (e - s) - removed_dof(cons, m[s:e]) for cons, s, e in zip(self._bound, starts, ends)],
                 dtype=torch.float64, device=self.device)
         return self._cfg_dof
+
+    def only_fixed(self):
+        """The atoms that :class:`FixAtoms` holds, or ``None`` if the batch has any other constraint."""
+        if all(type(c) is FixAtoms for cons in self._bound for c, _ in cons):
+            return self.packed[0].idx
+        return None
 
     def shake_virial(self, batch, x_old, x_free, h, dt):
         """Virial of the bond-type constraints' position corrections in a drift of ``h`` within a step ``dt``:

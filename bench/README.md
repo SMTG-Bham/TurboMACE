@@ -430,7 +430,7 @@ Use the same checkpoint and device in fresh processes. For example, compare
 and 2 fs steps. Run from a checkout with an installed TurboMACE.
 
 ```bash
-for mode in sweep default explicit graph; do
+for mode in sweep tensor eager default; do
     extra=(--reference /tmp/water-sweep.npz)
     if [ "$mode" = sweep ]; then extra=(--frame /tmp/water-sweep.npz); fi
     turbomace bench bond-md --model "$MODEL" --device cuda --case water \
@@ -439,9 +439,10 @@ for mode in sweep default explicit graph; do
 done
 ```
 
-The sweep and default modes also work on CPU. Explicit and graph use the
-same small CUDA solves, respectively eager and with both integrator halves
-captured. Any unexpected replay count or fallback fails the run. A reference
+`sweep` iterates over the bonds and `tensor` solves each molecule with tensor
+operations. `eager` and `default` solve them in one native loop on the CPU or
+one kernel on CUDA, where `default` also replays the integrator halves. A run
+without the expected replay fails. A reference
 must match the checkpoint digest, precision, step count and system. Start
 with a few steps for close comparisons. A long trajectory can diverge from
 roundoff. Check the bond residual, stress, energy and all final atom fields.
@@ -455,8 +456,8 @@ and 1 fs. Use separate reference files for each case.
 Each timed run includes setup, graph capture, integration and final readout.
 Compare median wall time and atom-steps/s. Process peak RSS and peak PyTorch
 allocation include warmup. The engine buffer total excludes the CUDA context
-and spline tables. The driver sync counter omits scalar reads inside eager
-solves. Use a profiler to count all synchronizations.
+and spline tables. The driver sync counter omits scalar reads inside the
+sweeps and tensor solves. Use a profiler to count all synchronizations.
 
 ## Comparisons with other MACE implementations
 

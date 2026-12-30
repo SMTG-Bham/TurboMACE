@@ -1250,9 +1250,6 @@ class _BatchedMDRun:
         # A separate frame releases the batch, step graphs and snapshots before the next batch is allocated.
         b = _Batch(items, self.dev, self.tm.species_of, self.cfg)
         b.md_core = _nve_core(b, self.cfg, self.tm)
-        b.bond_groups = _small_bond_groups(self.kind, b, self.cfg)
-        for group in b.bond_groups:
-            group.explicit = True  # same solver for captured and eager comparisons
         b._trial = self.trial  # state.trial_energy for components that evaluate trial geometries
         self.stats.batches += 1
         self.stats.batch_atoms.append(b.n_atoms)
@@ -1329,7 +1326,8 @@ class _BatchedMDRun:
         # rebuild or met a non-finite value, the state before step j comes back and step j is taken again as a single
         # step (the rebuild or the drop of a non-finite structure happens there), so trajectories are those of one
         # sync per step bit for bit. k is planned from the margin left to the skin (_plan_chunk).
-        speculate = (sync_max > 1 and self.cfg["skin"] > 0 and b.constraints is None and plumed is None
+        speculate = (sync_max > 1 and self.cfg["skin"] > 0 and plumed is None
+                     and (b.constraints is None or _replays_constraints(self.kind, b, self.varies_cell))
                      and (not self.evaluates or self.movers is not None))
         single = True   # the next step syncs on its own (the first step, and a step that undid a chunk)
         plan_k = 1      # chunk length planned at the last sync
@@ -1346,10 +1344,6 @@ class _BatchedMDRun:
                            and (not self.stateful or not env_off("TM_MD_GRAPH_STATE"))
                            and all(c.graph_safe for c in self.cfg["ensemble"].components))
         sg_on = sg_on and kcap > 1 and (self.kind != "hip" or b.native_bias is None)
-        # Check each constrained step before committing it. Keep the existing
-        # single-slot rollback ring and never speculate across a failed solve.
-        if b.bond_groups:
-            sg_on = graph_single and self.cfg["skin"] > 0 and _step_graph_on(self.kind)
         # an atom faster than _RUNAWAY_STEP per step, read with the skin check at each sync (vmax). A chunk whose
         # last step shows one goes back to its start and takes single steps to its end, so the failing step is found
         # as with one sync per step.
@@ -1429,19 +1423,6 @@ class _BatchedMDRun:
                     sg.post()
                     self.stats.graph_post_steps += 1
                     self.stats.fused_post_steps += int(sg.fused_post)
-                    if b.bond_groups:
-                        self.stats.host_syncs += 1
-                        if bool(sg.bond_failure):
-                            # Failed force or velocity projection. No log, trajectory
-                            # or callback has seen the step. Recompute it eagerly,
-                            # including its noise and a fresh neighbour list.
-                            sg.restore(b, 0)
-                            b.gen.set_state(gst0)
-                            b.bad = b.nl = None
-                            self.stats.graph_undone_steps += 1
-                            self.stats.graph_fallbacks += 1
-                            sg_on, sg = False, None
-                            continue
                     self.finish_step(b, nxt, log_now)
                     last_sync, plan_k = _plan_chunk(last_sync, nxt, 0.0 if rebuild else float(status[0]),
                                                     float(status[2]), self.cfg)
@@ -1453,9 +1434,6 @@ class _BatchedMDRun:
                 if gst0 is not None:
                     b.gen.set_state(gst0)
                 b.bad = None
-                if b.bond_groups:
-                    self.stats.graph_fallbacks += 1
-                    sg_on, sg = False, None
             if k == 1:  # one step, one sync
                 rng_before_step = b.gen.get_state()
                 eval_before_step = (b.energy, b.forces, b.W, b.volume.clone()) if self.varies_cell else None
@@ -1572,7 +1550,7 @@ class _BatchedMDRun:
                         if log_now:
                             self.record(b)
                         if self.traj_every and nxt % self.traj_every == 0:
-                            b.frames.append((nxt, b.pos.to("cpu", non_blocking=True)))
+                            b.frames.append((nxt, b.pos.to("cpu", non_blocking=True, copy=True)))
                     if pending is not None:
                         status = pending()
                         fail, fast = _failed_step(status, k, self.cfg["skin"], dt)
@@ -2602,24 +2580,9 @@ def _rebuild_cache_on():
     return not os.environ.get("TM_MD_REBUILD_CACHE", "").strip().startswith("0")
 
 
-def _small_bond_groups(kind, b, cfg):
-    """Opt in to fixed-cell CUDA NVE or stateless Langevin and Bussi with only bond constraints."""
-    if kind != "cuda" or b.constraints is None or os.environ.get("TM_MD_GRAPH_BONDS") != "1":
-        return ()
-    from ..constraints.bonds import _PackedBonds
-
-    ensemble = cfg["ensemble"]
-    if type(ensemble) is not NVE and not (
-        type(ensemble) is NVT and type(ensemble.thermostat) in (Langevin, Bussi)
-        and not ensemble.thermostat.track_heat
-    ):
-        return ()
-    if b.kt_schedule is not None or b.native_bias is not None or cfg.get("plumed") is not None:
-        return ()
-    packed = b.constraints.packed
-    if len(packed) != 1 or not isinstance(packed[0], _PackedBonds):
-        return ()
-    return packed[0].small_groups()
+def _replays_constraints(kind, b, varies_cell):
+    """Whether steps with the batch's constraints need no host (a moving cell compares cells there)."""
+    return kind == "cuda" and b.constraints.graph_safe and not varies_cell
 
 
 def _graph_single_on():

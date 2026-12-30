@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import warnings
 from typing import Dict, List
 
@@ -142,8 +141,8 @@ _DIRECT_LIMIT = 8  # at most kMaxBonds of cpp/include/turbomace/math/bond_group.
 
 def _fused_on(device):
     """``TM_BONDS_FUSED``: the groups of up to eight bonds in one native loop or CUDA kernel per correction (default on;
-    ``0`` for the tensor operations, which HIP and the experimental ``TM_MD_GRAPH_BONDS=1`` use)."""
-    if env_off("TM_BONDS_FUSED") or os.environ.get("TM_MD_GRAPH_BONDS") == "1":
+    ``0`` for the tensor operations, which HIP uses)."""
+    if env_off("TM_BONDS_FUSED"):
         return False
     if device.type == "cuda":
         return torch.version.hip is None and hasattr(_core, "_bonds_cuda")
@@ -205,13 +204,7 @@ class _PackedBonds(_Packed):
 
     def __init__(self, parts, groups=None):
         self.parts, self.groups = parts, groups
-        self.zero_drift = groups is not None and not parts
-
-    def small_groups(self):
-        """Fixed-shape solves only. A single long component keeps the batch eager."""
-        if self.groups is None and all(isinstance(p, _CoupledBonds) and p.i.shape[1] <= 3 for p in self.parts):
-            return tuple(self.parts)
-        return ()
+        self.zero_drift = self.graph_safe = groups is not None and not parts
 
     def adjust_positions(self, ctx, x_old, x_new):
         if self.groups is not None:
@@ -289,37 +282,8 @@ def _warn_unconverged(what, maxiter, err):
                   "the time step may be too large", RuntimeWarning, stacklevel=5)
 
 
-def _small_solve(matrix, rhs):
-    """Adjugate solve for two or three bonds, including nonsymmetric SHAKE systems.
-
-    Return a device mask in place of the solver info array. Test the determinant
-    against the scale of its expansion. The original residual checks still decide
-    whether a correction can be used. Do not divide by a rejected determinant.
-    """
-    if matrix.shape[-1] == 2:
-        (a, b), (c, d) = (row.unbind(-1) for row in matrix.unbind(-2))
-        x, y = rhs.unbind(-1)
-        det = a * d - b * c
-        product = torch.stack((d * x - b * y, a * y - c * x), -1)
-    else:
-        a, b, c = matrix.unbind(-2)
-        bc = torch.linalg.cross(b, c)
-        det = (a * bc).sum(-1)
-        product = (bc * rhs[..., :1] + torch.linalg.cross(c, a) * rhs[..., 1:2]
-                   + torch.linalg.cross(a, b) * rhs[..., 2:3])
-    scale = matrix.abs().amax(-1).prod(-1)
-    valid = torch.isfinite(det) & (det.abs() > 32 * torch.finfo(det.dtype).eps * scale)
-    solution = product / torch.where(valid, det, 1.)[..., None]
-    return solution.unsqueeze(-1), ~valid
-
-
 class _CoupledBonds:
     """Solve one small constraint system per molecule, grouped into equal-sized batches."""
-
-    # Enabled only on the opt-in fixed-cell MD path. Capture records a single
-    # failure bit shared by all size groups, never a Python decision per solve.
-    explicit = False
-    failure = None
 
     def __init__(self, sweep, size, atoms, weights):
         self.sweep, self.atoms = sweep, atoms
@@ -340,8 +304,6 @@ class _CoupledBonds:
         system = self.W * (s @ r.mT) + self.fixed
         if self.i.shape[1] == 1:
             return (rhs / system[..., 0]).unsqueeze(-1), None
-        if self.explicit:
-            return _small_solve(system, rhs)
         return torch.linalg.solve_ex(system, rhs.unsqueeze(-1), check_errors=False)
 
     def _apply(self, x, correction):
@@ -366,10 +328,7 @@ class _CoupledBonds:
             s = s + self.W @ step
         err = ((self.d2 - (s * s).sum(-1)).abs() / (2 * self.d2)).amax()
         passed = (err <= self.sweep.tol) & ~failed
-        if self.failure is not None:
-            self.failure.logical_or_(~passed)
-            self._apply(x_new, torch.where(passed, correction, 0.))
-        elif passed:
+        if passed:
             self._apply(x_new, correction)
         else:
             # Neither input field has been touched. A dependent constraint, a bad
@@ -387,10 +346,7 @@ class _CoupledBonds:
         passed = (residual <= self.sweep.tol * r.norm(dim=-1) * scale).all()
         if info is not None:
             passed = passed & (info == 0).all()
-        if self.failure is not None:
-            self.failure.logical_or_(~passed)
-            self._apply(u, torch.where(passed, correction, 0.))
-        elif passed:
+        if passed:
             self._apply(u, correction)
         else:
             self.sweep.project(ctx, u, pos)
