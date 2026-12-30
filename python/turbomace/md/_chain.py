@@ -56,6 +56,10 @@ def half_step(xi, pxi, q, ke2, ndof, kt, h, steps=1, order=3):
     ``ke2`` is ``sum p^2/m`` of the thermostatted momenta at the start. The step is the symmetric factorisation of
     Martyna et al. (1996): ``steps`` sub-steps, each split by the Suzuki-Yoshida weights of ``order``.
     """
+    d = [w * h / steps for w in SUZUKI_YOSHIDA[order]]
+    scale = _native_half_step(xi, pxi, q, ke2, ndof, kt, steps, d)
+    if scale is not None:
+        return scale
     m = pxi.shape[1]
     scale = torch.ones_like(ke2)
     ke2 = ke2.clone()
@@ -72,18 +76,37 @@ def half_step(xi, pxi, q, ke2, ndof, kt, h, steps=1, order=3):
         pxi[:, j] = pxi[:, j] * s * s + 0.5 * d * force(j) * s
 
     for _ in range(steps):
-        for w in SUZUKI_YOSHIDA[order]:
-            d = w * h / steps
-            pxi[:, m - 1] += 0.5 * d * force(m - 1)
+        for a in d:
+            pxi[:, m - 1] += 0.5 * a * force(m - 1)
             for j in range(m - 2, -1, -1):
-                inner(j, d)
-            xi += d * pxi / q
-            f = torch.exp(-d * pxi[:, 0] / q[:, 0])
+                inner(j, a)
+            xi += a * pxi / q
+            f = torch.exp(-a * pxi[:, 0] / q[:, 0])
             scale = scale * f
             ke2 = ke2 * f * f
             for j in range(m - 1):
-                inner(j, d)
-            pxi[:, m - 1] += 0.5 * d * force(m - 1)
+                inner(j, a)
+            pxi[:, m - 1] += 0.5 * a * force(m - 1)
+    return scale
+
+
+def _native_half_step(xi, pxi, q, ke2, ndof, kt, steps, d):
+    """:func:`half_step` as one loop on the CPU or one CUDA kernel (``cpp/include/turbomace/md_chain.hpp``), with
+    sub-steps of length ``d``. ``None`` where the engine has none (HIP, Metal): the tensor operations of
+    :func:`half_step` give the same values to rounding, at some 60 operations per sub-step."""
+    arrays = (xi, pxi, q, ke2, ndof, kt)
+    if any(a.dtype != torch.float64 or not a.is_contiguous() for a in arrays):
+        return None
+    from .. import _core
+
+    scale = torch.empty_like(ke2)
+    if xi.device.type == "cpu":
+        _core._md_chain(*(a.numpy() for a in arrays), steps, d, scale.numpy())
+    elif xi.device.type == "cuda" and torch.version.hip is None and hasattr(_core, "_cuda_md_chain"):
+        _core._cuda_md_chain(*xi.shape, *(a.data_ptr() for a in arrays), steps, d, scale.data_ptr(),
+                             torch.cuda.current_stream(xi.device).cuda_stream)
+    else:
+        return None
     return scale
 
 

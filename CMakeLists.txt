@@ -63,6 +63,8 @@ endif()
 
 # ---------------------------------------------------------------- core sources
 file(GLOB TM_CPU_SOURCES CONFIGURE_DEPENDS cpp/src/common/*.cpp cpp/src/cpu/*.cpp)
+# The Nose-Hoover chains round alike in every ISA variant.
+set_source_files_properties(cpp/src/cpu/md_chain.cpp PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
 # TURBOMACE_CUDA_MODULE (the PyPI wheels): the CUDA engine goes into _core_cuda, the same baseline module plus CUDA,
 # and _core stays CPU-only, so the package imports on machines without the NVIDIA driver or libraries.
 # turbomace/_core_loader.py loads _core_cuda as turbomace._core when it can. TM_CUDA_CORE names the module that

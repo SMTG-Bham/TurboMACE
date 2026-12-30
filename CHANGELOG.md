@@ -50,6 +50,10 @@
   one kernel, as fixed cells already do. Results can change in the last
   digits. Set `TM_RELAX_FUSED=0` to compare.
 
+- Nose-Hoover chains, of `NoseHooverChain` and of the MTK barostats, take one
+  loop on the CPU or one CUDA kernel per half step instead of some 200 tensor
+  operations.
+
 - [MD can call the model every few steps](docs/guide/md.md#call-the-model-every-few-steps)
   with `MD(model, fast_model=fast, full_every=K)`. `fit_fast_model` fits the
   inexpensive model that is integrated in between to a short ordinary run.
