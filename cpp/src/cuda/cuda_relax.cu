@@ -237,8 +237,8 @@ __device__ __forceinline__ void take_step(const RelaxStepArgs& a, int64_t s, int
 // cell) and the number of live atoms, which the driver reads before the next step. The last block to get here reduces the
 // systems' values.
 template <bool kCell>
-__device__ __forceinline__ void finish(const RelaxStepArgs& a, int64_t s, int64_t r0, int64_t r1, bool live, Cell& box,
-                                       double* red, int& is_last) {
+__device__ __forceinline__ void end_step(const RelaxStepArgs& a, int64_t s, int64_t r0, int64_t r1, bool live,
+                                         Cell& box, double* red, int& is_last) {
   const int tid = threadIdx.x;
   const int64_t S = a.n_systems;
   const double* x = P<const double>(a.x);
@@ -523,7 +523,7 @@ __global__ void __launch_bounds__(kBlock) k_relax_lbfgs(RelaxStepArgs a) {
       return work[3 * i + k] * scale;
     });
   }
-  finish<kCell>(a, s, r0, r1, live, box, red, is_last);
+  end_step<kCell>(a, s, r0, r1, live, box, red, is_last);
 }
 
 // The step of turbomace.relax.FIRE, or with kTwo of FIRE2 (Algorithm 2 of Guenole et al. 2020), in the same places. The
@@ -696,7 +696,7 @@ __global__ void __launch_bounds__(kBlock) k_relax_fire(RelaxStepArgs a) {
       return dr;
     });
   }
-  finish<kCell>(a, s, r0, r1, live, box, red, is_last);
+  end_step<kCell>(a, s, r0, r1, live, box, red, is_last);
 }
 
 }  // namespace
