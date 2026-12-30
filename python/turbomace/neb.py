@@ -230,8 +230,9 @@ def attach_calculators(images, model, *, batch_size=None, skin=0., **load_option
     constraints and recomputes the coupled NEB forces. A stress or other property request
     uses the ordinary single-image calculator. Attach again if adding or replacing images.
 
-    On CPU, a positive ``skin`` (Å) reuses the batched neighbour list across small moves.
-    This trades extra neighbours for fewer searches. The default is zero.
+    On CPU, a positive ``skin`` (Å) reuses the batched neighbour list across small
+    relative moves in fixed cells, including images with a common translation
+    of their atoms. This trades extra neighbours for fewer searches. The default is zero.
     """
     images = list(images)
     if not images or any(not len(image) for image in images):
