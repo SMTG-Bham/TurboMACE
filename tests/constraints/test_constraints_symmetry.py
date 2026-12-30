@@ -26,7 +26,7 @@ from turbomace.constraints import (
     space_group,
     symmetrize,
 )
-from turbomace.constraints.symmetry import _frac_ops
+from turbomace.constraints.symmetry import _atom_maps, _frac_ops
 from turbomace.md import NPT, NVT, BerendsenBarostat, Bussi, CRescale, Langevin, MaskedMTK, MD
 from turbomace.relax import LBFGS, ExpCell, Relaxation
 
@@ -164,6 +164,34 @@ def test_md_symmetric_temperature_uses_the_free_degrees_of_freedom():
     # 2K / (dof kB): with the right count the mean is the target (few degrees of freedom: a loose bound)
     t = r.log["temperature"][len(r.log) // 4 :]
     assert abs(t.mean() / 80.0 - 1) < 0.2, t.mean()
+
+
+@pytest.mark.parametrize("name,count", [("rocksalt", 192 * 8), ("skewed", 192 * 8), ("hcp", 24 * 24), ("vacancy", 48),
+                                        ("P1", 1)])
+def test_search_finds_every_operation_of_a_supercell(name, count):
+    """The number of operations is known, each maps every atom onto one of its species, and the maps found again from
+    the operations are the same."""
+    salt = bulk("NaCl", "rocksalt", a=5.64, cubic=True) * (2, 2, 2)
+    at = {"rocksalt": salt, "skewed": salt.copy(), "hcp": bulk("Mg") * (2, 2, 6),
+          "vacancy": salt[1:], "P1": salt.copy()}[name]
+    if name == "skewed":  # another basis of the same lattice, atoms outside the cell
+        at.set_cell(np.array([[1, 0, 0], [1, 1, 0], [0, -1, 1]]) @ salt.cell.array)
+        at.positions += [30.0, -7.0, 0.1]
+    if name == "P1":
+        at.rattle(0.2, seed=1)
+    rots, trans, perm = find_symmetry(at.cell.array, at.positions, at.numbers)
+    assert perm.shape == (count, len(at))
+    assert (np.sort(perm, axis=1) == np.arange(len(at))).all() and (at.numbers[perm] == at.numbers).all()
+    d = np.einsum("gij,nj->gni", rots, at.positions) + trans[:, None] - at.positions[perm]
+    f = d @ np.linalg.inv(at.cell.array)
+    assert np.abs((f - np.round(f)) @ at.cell.array).max() < 1e-9
+    w_rot, w_trans = _frac_ops(at.cell.array, rots, trans)
+    maps, far = _atom_maps(at.cell.array, at.positions, at.numbers, w_rot, w_trans, 0.01)
+    assert far is None and np.array_equal(maps, perm)
+    moved = at.positions.copy()
+    moved[0, 0] += 0.3
+    maps, far = _atom_maps(at.cell.array, moved, at.numbers, w_rot, w_trans, 0.01)
+    assert (maps is None and 0.01 < far <= 0.61) if count > 1 else far is None
 
 
 def test_supplied_operations_match_found_ones_and_round_trip():

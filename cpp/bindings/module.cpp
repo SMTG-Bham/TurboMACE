@@ -10,6 +10,7 @@
 
 #include "turbomace/neighbors.hpp"
 #include "turbomace/cv_geometry.hpp"
+#include "turbomace/symmetry.hpp"
 #ifdef TURBOMACE_CUDA
 #include "turbomace/cuda_engine.hpp"
 #include "turbomace/cuda_preload.hpp"
@@ -459,6 +460,39 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
       }
     }
   }, nb::arg("vectors").noconvert(), nb::arg("cell").noconvert(), nb::arg("rank").noconvert(), nb::arg("output").noconvert());
+  // The atoms' images under space-group operations (turbomace.constraints.symmetry)
+  using SymFrac = nb::ndarray<const double, nb::shape<-1, 3>, nb::numpy, nb::device::cpu, nb::c_contig>;
+  using SymCell = nb::ndarray<const double, nb::shape<3, 3>, nb::numpy, nb::device::cpu, nb::c_contig>;
+  using SymInts = nb::ndarray<const int64_t, nb::ndim<1>, nb::numpy, nb::device::cpu, nb::c_contig>;
+  using SymRotations = nb::ndarray<const int64_t, nb::shape<-1, 3, 3>, nb::numpy, nb::device::cpu, nb::c_contig>;
+  using SymErrors = nb::ndarray<const double, nb::ndim<1>, nb::numpy, nb::device::cpu, nb::c_contig>;
+  m.def("_symmetry_search", [](SymFrac x, SymInts z, SymCell cell, int64_t anchor, double limit, SymRotations w,
+                               SymErrors errors) {
+    const int64_t n = int64_t(x.shape(0));
+    if (int64_t(z.shape(0)) != n || anchor < 0 || anchor >= n || w.shape(0) != errors.shape(0))
+      throw std::invalid_argument("incompatible symmetry search arrays");
+    symmetry::Found f;
+    {
+      nb::gil_scoped_release nogil;
+      f = symmetry::search(n, x.data(), z.data(), cell.data(), anchor, limit, int64_t(w.shape(0)), w.data(),
+                           errors.data());
+    }
+    return nb::make_tuple(own_array(std::move(f.rotation), {0}), own_array(std::move(f.translation), {0, 3}),
+                          own_array(std::move(f.perm), {0, size_t(n)}), own_array(std::move(f.error), {0}));
+  });
+  // The atom that each operation y = images[g] carries atom i onto, within tol, or the first operation without a map
+  m.def("_symmetry_maps", [](SymFrac x, SymInts z, SymCell cell, CvVectors images, double tol,
+                             nb::ndarray<int64_t, nb::ndim<2>, nb::numpy, nb::device::cpu, nb::c_contig> perm) {
+    const int64_t n = int64_t(x.shape(0)), g = int64_t(images.shape(0));
+    if (int64_t(z.shape(0)) != n || int64_t(images.shape(1)) != n || int64_t(perm.shape(0)) != g ||
+        int64_t(perm.shape(1)) != n)
+      throw std::invalid_argument("incompatible symmetry map arrays");
+    symmetry::Sites sites(n, x.data(), z.data(), cell.data(), tol);
+    std::vector<double> d(size_t(3 * n));
+    for (int64_t k = 0; k < g; ++k)
+      if (!sites.map(images.data() + 3 * n * k, perm.data() + n * k, d.data())) return k;
+    return int64_t(-1);
+  });
   m.def("_cv_rotation", [](CvCells cov, CvOutput out) {
     if (out.shape(0) != cov.shape(0) || out.shape(1) != 3) throw std::invalid_argument("incompatible RMSD batches");
     for (size_t s = 0; s < cov.shape(0); ++s) cv_rotation(cov.data()+9*s, out.data()+9*s);

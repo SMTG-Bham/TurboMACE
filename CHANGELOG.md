@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Runs with `FixSymmetry`, and `find_symmetry`, `symmetrize` and the
+  symmetric displacements of phonons, find the operations 5 to 70 times
+  faster (17 to 2 ms for 48 atoms of rutile). The atom maps are made in a
+  native loop. The operations are unchanged.
+
 - `compute` with a list of structures spends less time per structure on the
   host. The volumes for the stresses, the element indices and the choice of
   the neighbour list are taken for the whole list at once. Results are
