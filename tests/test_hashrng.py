@@ -214,6 +214,12 @@ def test_fold_step_keeps_the_first_block_and_separates_the_others():
     assert np.diff(starts).min() / STEP_MUL > 1.6e7
 
 
+def test_normals_take_keys_of_another_integer_type():
+    """The native loop and kernel read int64 keys. Others take the tensor operations and give the same numbers."""
+    keys = torch.arange(3, 40)
+    assert torch.equal(normals(keys.int(), 2, step=7), normals(keys, 2, step=7))
+
+
 def test_gaudi_noise_matches_across_a_block_boundary():
     from turbomace.gaudi.md_device import _Noise
 
