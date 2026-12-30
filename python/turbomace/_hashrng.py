@@ -61,18 +61,28 @@ def _cuda_normals(keys, step, offset, out):
 
     device_step = isinstance(step, torch.Tensor)
     if (torch.version.hip is not None or not hasattr(_core, "_cuda_hash_normals")
-            or (device_step and (step.dim() or step.dtype != torch.int64 or step.device != keys.device))):
+            or (device_step and (step.dim() or step.dtype != torch.int64 or step.device != keys.device
+                                 or step.is_neg()))):
         return None
-    if out is None:
-        out = torch.empty((len(keys), 3), dtype=torch.float64, device=keys.device)
-    elif out.dtype != torch.float64 or not out.is_contiguous() or out.requires_grad or out.is_neg():
+    if out is not None and (out.dtype != torch.float64 or not out.is_contiguous() or out.requires_grad or out.is_neg()):
         # The kernel writes three adjacent doubles per key. Let copy_ handle conversions and views.
         return None
     keys = keys.contiguous()
+    key_ptr = keys.data_ptr()
+    step_ptr = step.data_ptr() if device_step else 0
+    if out is None:
+        out = torch.empty((len(keys), 3), dtype=torch.float64, device=keys.device)
+    else:
+        # A reinterpreted workspace can hold keys or the clock inside the destination. A thread might
+        # overwrite another thread's input. The tensor path finishes the draw before copying it out.
+        start = out.data_ptr()
+        end = start + out.numel() * out.element_size()
+        if (key_ptr < end and start < key_ptr + keys.numel() * keys.element_size()) or start <= step_ptr < end:
+            return None
     with torch.cuda.device(keys.device):
-        _core._cuda_hash_normals(len(keys), keys.data_ptr(), step is not None,
+        _core._cuda_hash_normals(len(keys), key_ptr, step is not None,
                                  0 if device_step or step is None else fold_step(step),
-                                 step.data_ptr() if device_step else 0, offset, out.data_ptr(),
+                                 step_ptr, offset, out.data_ptr(),
                                  torch.cuda.current_stream().cuda_stream)
     return out
 
@@ -85,7 +95,7 @@ def _native(keys, stream, dim, step, out):
     from . import _core
 
     offset = stream * 2 * dim * STREAM_MUL + OFFSET
-    if keys.dtype != torch.int64 or abs(offset) > MASK // 2:
+    if keys.dtype != torch.int64 or keys.is_neg() or abs(offset) > MASK // 2:
         return None
     if keys.is_cuda and dim == 3:
         return _cuda_normals(keys, step, offset, out)
@@ -98,12 +108,19 @@ def _native(keys, stream, dim, step, out):
 
 def normals(keys, stream: int, dim: int = 3, step=None, out=None):
     """Standard normals ``(len(keys), dim)`` for the int64 ``keys`` in ``stream``, or with ``step`` the keys' numbers at
-    that step: an int, a 0-d int64 tensor (the captured step graphs count on the device) or one step per key.
+    that step: an int, a scalar integer tensor (the captured step graphs count on the device) or one step per key.
     ``out``: a tensor of this shape on the same device. CUDA writes directly to contiguous float64 buffers."""
     import torch
 
     if keys.ndim != 1:
         raise ValueError("noise keys must be one-dimensional")
+    if isinstance(step, torch.Tensor):
+        if step.ndim > 1 or (step.ndim == 1 and len(step) not in (1, len(keys))):
+            raise ValueError("noise step must be a scalar or a vector with one step per key")
+        if step.dtype != torch.int64:
+            if step.dtype not in (torch.int32, torch.int16, torch.int8, torch.uint8):
+                raise TypeError("noise step must be an integer tensor")
+            step = step.to(torch.int64)  # fold_step's offset needs 62 bits even for the second block
     if out is not None and (out.shape != (len(keys), dim) or out.device != keys.device):
         raise ValueError(f"noise out must have shape ({len(keys)}, {dim}) on {keys.device}")
     z = _native(keys, stream, dim, step, out)
