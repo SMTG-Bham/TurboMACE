@@ -141,6 +141,10 @@ Tiny steps can still trigger a fresh direction. Every trial evaluates energy and
 
 With a model on an accelerator, `Exp()` solves small batches exactly on the CPU: up to 2,048 atoms, with no structure above 1,024.
 Larger batches use conjugate gradients on the device. Set `Exp(solver="cg")` or `Exp(solver="direct")` to choose one yourself.
+The metric reuses reduction plans for the lifetime of the graph. CG also reuses the inverse diagonal while the stabilisation stays fixed.
+On CPU the Laplacian acts on contiguous float64 vectors without allocating a vector per edge.
+See the [CPU measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/precon-cpu-2026-12-30.md)
+for complete relaxations and the separate cost of the solve.
 
 RFO and trust-region relaxation automatically store the Hessian in the update basis for large CUDA batches with float64 optimiser state. The rule uses the initial batch shape. With S systems and R padded rows per system (largest atom count plus three rows when relaxing the cell), it requires R of at least 512 and S × (3R)² × 8 of at least 144 MiB. For example, eight fixed-cell structures with 512 atoms each qualify. Refills and saved states preserve the existing representation unless dense fallback is needed. This rule concerns the optimiser tensors, independently of the model feature precision.
 
