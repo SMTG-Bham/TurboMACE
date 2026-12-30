@@ -4,7 +4,8 @@ be bit-identical to the four-array rows on the same conv path. Density blocks pu
 of the conv's (MACE-MPA-0: layer 2 at column 513); the padding starts each group on a 16-column chunk, so the tiled
 conv keeps its kernel there instead of the per-edge path. Unpadded, that case takes the per-edge path, which on x86
 rounds differently from the tiled kernel whatever the row layout, so it is compared with the four-array rows'
-per-edge path (TM_CONV_TILE=0).
+per-edge path (TM_CONV_TILE=0). The backward kernels that read the rows are left out of that comparison
+(TM_CONV_BWD_ROWS=0): unpadded they run in the first conv only.
 """
 import json
 
@@ -37,10 +38,8 @@ def cubic_tables(monkeypatch):
     monkeypatch.setenv("TM_BSPLINE", "0")
 
 
-def run(variant, ilv, pad, tile=None):
-    extra = {"TM_SPLINE_ILV": ilv, "TM_SPLINE_ILV_PAD": pad, "TM_DEBUG": "1"}
-    if tile is not None:
-        extra["TM_CONV_TILE"] = tile
+def run(variant, ilv, pad, **switches):
+    extra = {"TM_SPLINE_ILV": ilv, "TM_SPLINE_ILV_PAD": pad, "TM_DEBUG": "1", **switches}
     env = python_env(extra)
     p = run_python(CHILD % {"variant": variant}, env=env)
     line = [ln for ln in p.stdout.splitlines() if ln.startswith("RESULT")][0]
@@ -59,7 +58,8 @@ def test_interleaved_rows_bit_identical_and_tiled(variant):
         # x86 rounds differently from the tiled kernel (also with the four-array rows): compare it with the per-edge
         # path of those rows
         assert "not a multiple of the vector width" in err0
-        ref_edge, _ = run(variant, "0", "1", tile="0")
+        unpadded, _ = run(variant, "1", "0", TM_CONV_BWD_ROWS="0")
+        ref_edge, _ = run(variant, "0", "1", TM_CONV_TILE="0", TM_CONV_BWD_ROWS="0")
         assert unpadded == ref_edge
     else:
         assert unpadded == ref

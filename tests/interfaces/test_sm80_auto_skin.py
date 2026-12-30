@@ -30,6 +30,31 @@ def structure(n=32775):
     return Atoms(numbers=np.full(n, 14), pbc=True, cell=[85.] * 3)
 
 
+def test_compressed_cell_uses_ordinary_padding(model, monkeypatch):
+    """Even the cutoff sphere exceeds the packed-row budget after compression."""
+    from turbomace import TurboMACE
+
+    m = object.__new__(TurboMACE)
+    m.r_max, m.program, m.radial, m.precision = model.r_max, model.program, model.radial, model.precision
+    m.device = "cuda"
+    monkeypatch.setattr(torch.version, "hip", None)
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device: (16 << 30, 16 << 30))
+    for name in ("memory_reserved", "memory_allocated"):
+        monkeypatch.setattr(torch.cuda, name, lambda device: 0)
+    for name in ("TM_SKIN_ROWS", "TM_JIT", "TM_CONV_ATOMIC"):
+        monkeypatch.setenv(name, "1")
+    a = structure(216)
+    assert auto._wide(m, a) == 2.
+    a.set_cell([9.] * 3)
+    assert auto._build_width(m, a, None) is None
+    a.positions[0, 0] += .06
+    assert auto._build_width(m, a, None) == .32  # .06 exceeds a quarter of .16
+    m._auto_hits = 4
+    old = SimpleNamespace(skin=2., _ref={"numbers": a.numbers.copy()})
+    assert auto._build_width(m, a, old) is None
+    assert auto._wide(m, a) == 0.
+
+
 def test_extended_dispatch(model, monkeypatch):
     monkeypatch.setattr(auto, "_run", lambda m, a, stress, portable: portable)
     for n in (32768, 32769, 32775, 65536, 65537):

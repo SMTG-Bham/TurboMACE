@@ -113,11 +113,26 @@ inline T* symcon_rows(std::vector<T>& v, size_t n, bool on) {
   const uintptr_t p = reinterpret_cast<uintptr_t>(v.data());
   return reinterpret_cast<T*>((p + 63) & ~uintptr_t(63));
 }
-// vectors per W-channel chunk of the walk
+// The walk's vectors: 64 bytes where a chunk is whole 64-byte vectors (AVX-512 builds), else those of the build. Every
+// operation is per lane, so the width does not change a bit.
 template <int W>
-constexpr int walk_nv() {
-  return W / simd::Vec<real>::W > 0 ? W / simd::Vec<real>::W : 1;
-}
+struct WalkVec {
+#if defined(__AVX512F__) && !defined(__CUDACC__)
+  static constexpr int B = W * int(sizeof(real)) % 64 == 0 ? 64 : TM_SIMD_BYTES;
+#else
+  static constexpr int B = TM_SIMD_BYTES;
+#endif
+  typedef real v __attribute__((vector_size(B)));
+  typedef real vu __attribute__((vector_size(B), aligned(sizeof(real)), may_alias));
+  static constexpr int VW = B / int(sizeof(real));
+  static constexpr int NV = W / VW > 0 ? W / VW : 1;  // vectors per chunk
+  static __attribute__((always_inline)) inline v load(const real* p) { return *reinterpret_cast<const vu*>(p); }
+  static __attribute__((always_inline)) inline void store(real* p, v x) { *reinterpret_cast<vu*>(p) = x; }
+  static __attribute__((always_inline)) inline v zero() {
+    v z = {};
+    return z;
+  }
+};
 
 struct SymconOp : Op {
   Irreps ir_in, ir_out;
@@ -620,65 +635,65 @@ struct SymconOp : Op {
   // forward walk with register accumulators: a[s] is output slot s's W-channel sum; each slot gets at most one
   // pair per node, added in walk order as walk_fwd adds it to its accumulator row, so the sums are the same bits
   template <int W, int NOUT, int D>
-  static void walk_fwd_reg(const WalkCtx<W>& c, int32_t i, const typename simd::Vec<real>::v* wp,
-                           typename simd::Vec<real>::v (&a)[NOUT][walk_nv<W>()]) {
-    using SV = simd::Vec<real>;
-    constexpr int VW = SV::W, NV = walk_nv<W>();
+  static void walk_fwd_reg(const WalkCtx<W>& c, int32_t i, const typename WalkVec<W>::v* wp,
+                           typename WalkVec<W>::v (&a)[NOUT][WalkVec<W>::NV]) {
+    using SV = WalkVec<W>;
+    constexpr int VW = SV::VW, NV = SV::NV;
     const WalkNode& nd = c.walk[i];
     const real* x = c.X + int64_t(nd.last) * W;
     typename SV::v wv[NV];
-    for (int k = 0; k < NV; ++k) wv[k] = D == 0 ? simd::load(x + k * VW) : wp[k] * simd::load(x + k * VW);
+    for (int k = 0; k < NV; ++k) wv[k] = D == 0 ? SV::load(x + k * VW) : wp[k] * SV::load(x + k * VW);
     const int32_t* r = c.rows + int64_t(i) * NOUT;
     for (int s = 0; s < NOUT; ++s)
       if (r[s] >= 0) {
         const real* cf = c.cf + int64_t(r[s]) * c.ld;
-        for (int k = 0; k < NV; ++k) a[s][k] = a[s][k] + simd::load(cf + k * VW) * wv[k];
+        for (int k = 0; k < NV; ++k) a[s][k] = a[s][k] + SV::load(cf + k * VW) * wv[k];
       }
     if constexpr (D + 1 < kWalkMaxDepth)
       for (int32_t j = i + 1; j < nd.end; j = c.walk[j].end) walk_fwd_reg<W, NOUT, D + 1>(c, j, wv, a);
   }
   template <int W, int D>
-  static void walk_fwd(const WalkCtx<W>& c, int32_t i, const typename simd::Vec<real>::v* wp) {
-    using SV = simd::Vec<real>;
-    constexpr int VW = SV::W, NV = W / VW > 0 ? W / VW : 1;
+  static void walk_fwd(const WalkCtx<W>& c, int32_t i, const typename WalkVec<W>::v* wp) {
+    using SV = WalkVec<W>;
+    constexpr int VW = SV::VW, NV = SV::NV;
     const WalkNode& nd = c.walk[i];
     const real* x = c.X + int64_t(nd.last) * W;
     typename SV::v wv[NV];
-    for (int k = 0; k < NV; ++k) wv[k] = D == 0 ? simd::load(x + k * VW) : wp[k] * simd::load(x + k * VW);
+    for (int k = 0; k < NV; ++k) wv[k] = D == 0 ? SV::load(x + k * VW) : wp[k] * SV::load(x + k * VW);
     for (int32_t p = nd.pb; p < nd.pe; ++p) {
       const real* cf = c.cf + int64_t(c.pairs[p].qg) * c.ld;
       real* a = c.acc + int64_t(c.pairs[p].slot) * W;
-      for (int k = 0; k < NV; ++k) simd::store(a + k * VW, simd::load(a + k * VW) + simd::load(cf + k * VW) * wv[k]);
+      for (int k = 0; k < NV; ++k) SV::store(a + k * VW, SV::load(a + k * VW) + SV::load(cf + k * VW) * wv[k]);
     }
     if constexpr (D + 1 < kWalkMaxDepth)
       for (int32_t j = i + 1; j < nd.end; j = c.walk[j].end) walk_fwd<W, D + 1>(c, j, wv);
   }
   template <int W, int D>
-  static void walk_bwd(const WalkCtx<W>& c, int32_t i, const typename simd::Vec<real>::v* wp,
-                       typename simd::Vec<real>::v* gp) {
-    using SV = simd::Vec<real>;
-    constexpr int VW = SV::W, NV = W / VW > 0 ? W / VW : 1;
+  static void walk_bwd(const WalkCtx<W>& c, int32_t i, const typename WalkVec<W>::v* wp,
+                       typename WalkVec<W>::v* gp) {
+    using SV = WalkVec<W>;
+    constexpr int VW = SV::VW, NV = SV::NV;
     const WalkNode& nd = c.walk[i];
     const real* x = c.X + int64_t(nd.last) * W;
     typename SV::v xv[NV], wv[NV], g[NV];
     for (int k = 0; k < NV; ++k) {
-      xv[k] = simd::load(x + k * VW);
+      xv[k] = SV::load(x + k * VW);
       wv[k] = D == 0 ? xv[k] : wp[k] * xv[k];
-      g[k] = simd::zero<real>();
+      g[k] = SV::zero();
     }
     for (int32_t p = nd.pb; p < nd.pe; ++p) {
       const real* cf = c.cf + int64_t(c.pairs[p].qg) * c.ld;
       const real* gm = c.go[c.pairs[p].slot];
-      for (int k = 0; k < NV; ++k) g[k] += simd::load(cf + k * VW) * simd::load(gm + k * VW);
+      for (int k = 0; k < NV; ++k) g[k] += SV::load(cf + k * VW) * SV::load(gm + k * VW);
     }
     if constexpr (D + 1 < kWalkMaxDepth)
       for (int32_t j = i + 1; j < nd.end; j = c.walk[j].end) walk_bwd<W, D + 1>(c, j, wv, g);
     real* gx = c.acc + int64_t(nd.last) * W;
     for (int k = 0; k < NV; ++k) {
       if constexpr (D == 0) {
-        simd::store(gx + k * VW, simd::load(gx + k * VW) + g[k]);
+        SV::store(gx + k * VW, SV::load(gx + k * VW) + g[k]);
       } else {
-        simd::store(gx + k * VW, simd::load(gx + k * VW) + g[k] * wp[k]);
+        SV::store(gx + k * VW, SV::load(gx + k * VW) + g[k] * wp[k]);
         gp[k] += g[k] * xv[k];
       }
     }
@@ -712,8 +727,8 @@ struct SymconOp : Op {
   // way one call site of the walk per instantiation, so the compiler still inlines it
   template <int W, int NOUT>
   void forward_walk(const Graph& g, const real* in_, real* O) const {
-    using SV = simd::Vec<real>;
-    constexpr int VW = SV::W, NV = walk_nv<W>();
+    using SV = WalkVec<W>;
+    constexpr int VW = SV::VW, NV = SV::NV;
     if constexpr (W % VW != 0) return;  // walk_w() only selects whole vectors
     const int64_t N = g.N;
     const WalkTasks k = walk_tasks<W>(g);
@@ -747,12 +762,12 @@ struct SymconOp : Op {
         } else {
           typename SV::v a[NOUT][NV];
           for (int s = 0; s < NOUT; ++s)
-            for (int kk = 0; kk < NV; ++kk) a[s][kk] = simd::zero<real>();
+            for (int kk = 0; kk < NV; ++kk) a[s][kk] = SV::zero();
           for (int32_t i = 0; i < int32_t(walk.size()); i = walk[size_t(i)].end)
             walk_fwd_reg<W, NOUT, 0>(c, i, nullptr, a);
           for (int s = 0; s < NOUT; ++s) {
             real* o = O + ooff[s] + (n * od[s] + om[s]) * C + u0;
-            for (int kk = 0; kk < NV; ++kk) simd::store(o + kk * VW, a[s][kk]);
+            for (int kk = 0; kk < NV; ++kk) SV::store(o + kk * VW, a[s][kk]);
           }
         }
       }

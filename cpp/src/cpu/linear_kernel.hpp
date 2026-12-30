@@ -51,6 +51,7 @@ typedef real V __attribute__((vector_size(TM_LIN_VBYTES)));
 typedef real VU __attribute__((vector_size(TM_LIN_VBYTES), aligned(sizeof(real)), may_alias));
 constexpr int kW = TM_LIN_VBYTES / int(sizeof(real));  // lanes per vector
 constexpr int kPW = kNV * kW;                          // columns per panel
+constexpr int kHalf = kNV == 4 ? 2 : kNV;              // vectors of the tile for a panel at most half full
 constexpr int kMaxSrc = 16;    // sources (paths) per written block the kernel takes
 
 using Packed = std::vector<real, AlignedAlloc<real>>;
@@ -99,40 +100,40 @@ __attribute__((always_inline)) inline V keep(V x) {
   return x;
 }
 
-// MR rows x one panel (columns [j0, j0 + kPW), nj of them inside C)
-template <int MR>
+// MR rows x one panel (columns [j0, j0 + kPW), nj of them inside C), or its first NV vectors when nj fits in them
+template <int MR, int NV = kNV>
 __attribute__((always_inline)) inline void tile(const Src* s, int ns, int64_t r0, int64_t g, int64_t nj,
                                                const real* bias, real* __restrict C, int64_t ldc, bool acc,
                                                bool pf = false) {
   if (pf)  // fetch the tile's output lines for writing while its products run (see gemm)
     for (int r = 0; r < MR; ++r)
-      for (int v = 0; v < kNV; ++v) __builtin_prefetch(C + (r0 + r) * ldc + g * kPW + v * kW, 1, 3);
-  V a[MR][kNV];
+      for (int v = 0; v < NV; ++v) __builtin_prefetch(C + (r0 + r) * ldc + g * kPW + v * kW, 1, 3);
+  V a[MR][NV];
   for (int r = 0; r < MR; ++r)
-    for (int v = 0; v < kNV; ++v) a[r][v] = V{};
+    for (int v = 0; v < NV; ++v) a[r][v] = V{};
   for (int q = 0; q < ns; ++q) {
     const int64_t K = s[q].K, lda = s[q].lda;
     const real* __restrict A = s[q].A + r0 * lda;
     const real* __restrict P = s[q].P + g * K * kPW;
     for (int64_t k = 0; k < K; ++k) {
-      V b[kNV];
-      for (int v = 0; v < kNV; ++v) b[v] = MR <= 3 ? keep(vload(P + k * kPW + v * kW)) : vload(P + k * kPW + v * kW);
+      V b[NV];
+      for (int v = 0; v < NV; ++v) b[v] = MR <= 3 ? keep(vload(P + k * kPW + v * kW)) : vload(P + k * kPW + v * kW);
       for (int r = 0; r < MR; ++r) {
         const V x = bcast(A[r * lda + k]);
-        for (int v = 0; v < kNV; ++v) a[r][v] = a[r][v] + x * b[v];
+        for (int v = 0; v < NV; ++v) a[r][v] = a[r][v] + x * b[v];
       }
     }
   }
   if (bias)
-    for (int v = 0; v < kNV; ++v) {
+    for (int v = 0; v < NV; ++v) {
       const V bv = vload(bias + g * kPW + v * kW);
       for (int r = 0; r < MR; ++r) a[r][v] = a[r][v] + bv;
     }
   const int64_t j0 = g * kPW;
-  if (nj == kPW) {
+  if (nj == NV * kW) {
     for (int r = 0; r < MR; ++r) {
       real* c = C + (r0 + r) * ldc + j0;
-      for (int v = 0; v < kNV; ++v) {
+      for (int v = 0; v < NV; ++v) {
         if (acc)
           vstore(c + v * kW, vload(c + v * kW) + a[r][v]);
         else
@@ -150,10 +151,10 @@ __attribute__((always_inline)) inline void tile(const Src* s, int ns, int64_t r0
   }
 }
 
-template <int MR>
+template <int MR, int NV = kNV>
 __attribute__((noinline)) void tile_rows(const Src* s, int ns, int64_t r0, int64_t g, int64_t nj, const real* bias,
                                          real* C, int64_t ldc, bool acc, bool pf = false) {
-  tile<MR>(s, ns, r0, g, nj, bias, C, ldc, acc, pf);
+  tile<MR, NV>(s, ns, r0, g, nj, bias, C, ldc, acc, pf);
 }
 template <int... R>
 inline void tail(int mr, const Src* s, int ns, int64_t r0, int64_t g, int64_t nj, const real* bias, real* C,
@@ -207,6 +208,11 @@ inline void gemm(const Src* s, int ns, int64_t m, int64_t n, const real* bias, r
     for (int64_t g = 0; g < np; ++g) {
       const int64_t nj = std::min<int64_t>(kPW, n - g * kPW);
       int64_t r = m0;
+      // A last panel of at most half its width (96 columns in fp32 with AVX-512: 64 + 32) takes half the vectors and
+      // twice the rows: as many accumulators, and no products with the panel's empty half. The same sums, so the same
+      // bits.
+      if (kHalf < kNV && nj <= kPW / 2)
+        for (; r + 2 * kMR <= m1; r += 2 * kMR) tile_rows<2 * kMR, kHalf>(s, ns, r, g, nj, bias, C, ldc, acc, pf);
       for (; r + kMR <= m1; r += kMR) tile_rows<kMR>(s, ns, r, g, nj, bias, C, ldc, acc, pf);
       if (r < m1) tail(int(m1 - r), s, ns, r, g, nj, bias, C, ldc, acc, std::make_integer_sequence<int, kMR - 1>{});
     }
