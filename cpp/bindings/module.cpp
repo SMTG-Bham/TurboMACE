@@ -944,11 +944,36 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
   m.def("md_post", [](int64_t n, double half, uintptr_t vel, uintptr_t forces, uintptr_t inv_mass, uintptr_t nstep,
                       uintptr_t stream) { cuda_md_post(n, half, vel, forces, inv_mass, nstep, stream); });
 
-  // the fused L-BFGS step of fixed-cell relaxations (turbomace.relax._fused, TM_RELAX_FUSED)
+  // the fused L-BFGS step of relaxations (turbomace.relax._fused, TM_RELAX_FUSED)
+  nb::class_<RelaxCellArgs>(m, "RelaxCellArgs")
+      .def_rw("on", &RelaxCellArgs::on)
+      .def_rw("hydrostatic", &RelaxCellArgs::hydrostatic)
+      .def_rw("constant_volume", &RelaxCellArgs::constant_volume)
+      .def_rw("pressure", &RelaxCellArgs::pressure)
+      .def_rw("max_log_strain", &RelaxCellArgs::max_log_strain)
+      .def_rw("volume_low", &RelaxCellArgs::volume_low)
+      .def_rw("volume_high", &RelaxCellArgs::volume_high)
+      .def_rw("list_cutoff", &RelaxCellArgs::list_cutoff)
+      .def_rw("virial", &RelaxCellArgs::virial)
+      .def_rw("ref_cell", &RelaxCellArgs::ref_cell)
+      .def_rw("mask", &RelaxCellArgs::mask)
+      .def_rw("scale", &RelaxCellArgs::scale)
+      .def_rw("conv_scale", &RelaxCellArgs::conv_scale)
+      .def_rw("step_scale", &RelaxCellArgs::step_scale)
+      .def_rw("x_cell", &RelaxCellArgs::x_cell)
+      .def_rw("stress", &RelaxCellArgs::stress)
+      .def_rw("f_def", &RelaxCellArgs::f_def)
+      .def_rw("cell", &RelaxCellArgs::cell)
+      .def_rw("pos", &RelaxCellArgs::pos)
+      .def_rw("rows", &RelaxCellArgs::rows)
+      .def_rw("frac", &RelaxCellArgs::frac)
+      .def_rw("list_cinv", &RelaxCellArgs::list_cinv)
+      .def_rw("list_cell", &RelaxCellArgs::list_cell);
   nb::class_<RelaxLbfgsArgs>(m, "RelaxLbfgsArgs")
       .def("__init__", [](RelaxLbfgsArgs* p) { new (p) RelaxLbfgsArgs{}; })
       .def_rw("n_atoms", &RelaxLbfgsArgs::n_atoms)
       .def_rw("n_systems", &RelaxLbfgsArgs::n_systems)
+      .def_rw("n_rows", &RelaxLbfgsArgs::n_rows)
       .def_rw("pairs", &RelaxLbfgsArgs::pairs)
       .def_rw("max_steps", &RelaxLbfgsArgs::max_steps)
       .def_rw("fmax", &RelaxLbfgsArgs::fmax)
@@ -980,7 +1005,8 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
       .def_rw("work", &RelaxLbfgsArgs::work)
       .def_rw("status", &RelaxLbfgsArgs::status)
       .def_rw("scratch", &RelaxLbfgsArgs::scratch)
-      .def_rw("ticket", &RelaxLbfgsArgs::ticket);
+      .def_rw("ticket", &RelaxLbfgsArgs::ticket)
+      .def_rw("cell", &RelaxLbfgsArgs::cell);
   m.def("relax_lbfgs", [](const RelaxLbfgsArgs& a, uintptr_t stream) { cuda_relax_lbfgs(a, stream); });
 
   m.def("_cuda_preload", [](int device, bool single) {

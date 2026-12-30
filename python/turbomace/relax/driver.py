@@ -962,7 +962,7 @@ class _BatchedRelaxRun:
 
             b = batch
             lay = b.layout
-            pos, cell = _geometry(b)
+            pos, cell = _geometry(b) if fused is None else (fused.pos, fused.cell)
             if b.nl is None:
                 rebuild = True
             else:
@@ -1034,8 +1034,8 @@ class _BatchedRelaxRun:
                         continue
             try:
                 if fuse:
-                    fused, fuse = fused_step(b, opt, self.fmax, self.max_steps), False
-                    pos = b.s if fused is not None else pos
+                    fused, fuse = fused_step(b, opt, self.fmax, self.max_steps, r_list), False
+                    pos, cell = (pos, cell) if fused is None else (fused.pos, fused.cell)
                 rows = b.n_atoms + (3 * len(b.counts) if self.relax_cell else 0)
                 res = batch_evaluator.evaluate(
                     b, pos, cell, rebuild=rebuild, virial=self.relax_cell, reserve=reserve,

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- CUDA `Relaxation` with `LBFGS` and a variable cell (`ExpCell`, the default,
+  or `FrechetCell`) and at most 8,192 atoms per structure takes each step in
+  one kernel, as fixed cells already do. Results can change in the last
+  digits. Set `TM_RELAX_FUSED=0` to compare.
+
 - [MD can call the model every few steps](docs/guide/md.md#call-the-model-every-few-steps)
   with `MD(model, fast_model=fast, full_every=K)`. `fit_fast_model` fits the
   inexpensive model that is integrated in between to a short ordinary run.
