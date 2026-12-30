@@ -3,6 +3,7 @@
 
 import numpy as np
 import pytest
+import torch
 from ase import Atoms
 from ase.build import bulk
 
@@ -238,3 +239,27 @@ def test_a_run_refines_a_mesh_that_becomes_too_coarse(program):
     np.testing.assert_array_equal(tm.compute(at)["forces"], first["forces"])
     with pytest.raises(ValueError, match="cell must be"):
         context.set_start_cell(np.zeros((2, 3)))
+
+
+def test_compute_torch_takes_the_start_cell_of_each_structure(program):
+    """``start_cells`` fixes the mesh of each structure of a batch by its own first cell; other shapes are refused."""
+    from turbomace.neighbors import build_graph
+
+    atoms = _crystal(0)
+    tm = load(program, device="cpu", dispersion=FourierD3(parameters=PBE))
+    g, cells, pbc = build_graph([atoms, atoms], tm.r_max, tm.species_of)
+    args = [torch.as_tensor(np.ascontiguousarray(a)) for a in
+            (g.positions, g.species, g.system, g.sender, g.receiver, g.shifts)]
+
+    def run(start_cells):
+        return tm.compute_torch(*args, 2, cells=np.stack(cells), pbc=np.stack(pbc), start_cells=start_cells)["energy"]
+
+    first = atoms.cell.array.copy()
+    first[2] *= 20.0 / np.linalg.norm(first[2])
+    energy = run(np.stack([atoms.cell.array, first]))
+    meshes = [[int(c.info[f"mesh{a}"]) for a in range(3)] for c in tm._dispersion_state.contexts]
+    assert meshes == [[16, 16, 16], [16, 16, 30]]
+    assert energy[0] != energy[1]
+    for bad in (atoms.cell.array, np.full((2, 3, 3), np.nan)):
+        with pytest.raises(ValueError, match="start_cells must be finite with shape"):
+            run(bad)
