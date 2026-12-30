@@ -74,3 +74,22 @@ def test_captured_feature_rows_outlive_replays_and_changing_structures(direction
     for key in ("energy", "forces", "phi", "jac", "stress", "sjac"):
         np.testing.assert_allclose(getattr(actual, key), getattr(reference, key), atol=1.e-10, rtol=1.e-10,
                                    err_msg=f"{key}, {direction=}, {block=}, timings={actual.sweep_timings}")
+
+
+@pytest.mark.parametrize("direction", ["weights", "coordinates"])
+def test_seed_blocks_survive_the_scripted_warmup(direction):
+    """TorchScript replaces the harmonics' backward after a few calls. The fused kernel broke seed blocks (#1314)."""
+    import torch
+
+    from support.helpers import sample_structures
+    from support.model_cases import variant_export
+    from turbomace.readout_fit import readout_features
+
+    model, batch = variant_export("residual"), sample_structures()[:2]
+    kw = dict(device="cuda", batch_size=2, stress=True, dtype=torch.float64, orientation=direction)
+    reference = readout_features(model, batch, **kw)
+    for call in range(4):
+        actual = readout_features(model, batch, seed_block=3, **kw)
+        for key in ("forces", "jac", "sjac"):
+            np.testing.assert_allclose(getattr(actual, key), getattr(reference, key), atol=1.e-10, rtol=1.e-10,
+                                       err_msg=f"{key}, call {call + 1}")

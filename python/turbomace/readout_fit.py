@@ -228,6 +228,7 @@ def _features(program, structures, forces, stress, names, batch_size, dtype, dev
                               inputs=_inputs(program, np.asarray(g.system), S, head))
         consts = ex.consts
         edge_index = torch.stack([sender, t(g.receiver, torch.long)])
+        ex.scripted_harmonics = seed_block == 1  # the fused backward cannot take a block of seeds
         energy = ex.energy(x, t(g.species, torch.long), edge_index, shifts, system, S)
         E.append(energy.detach().double().cpu().numpy())
         grads = torch.autograd.grad(energy.sum(), [copies[n] for n in names], create_graph=forces)

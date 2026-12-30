@@ -410,6 +410,11 @@
   scalar and vector weights with Adam when trying additional roles
   and allow a matrix size limit with `max_matrix_dim` (#806).
 
+- `readout_features(..., seed_block=...)` works on repeated CUDA calls. PyTorch
+  replaced the backward of the scripted spherical harmonics with a fused kernel
+  after a few calls, and that kernel could not take a block of seeds. Blocks now
+  use the unscripted harmonics (#1314).
+
 - Batch readout derivative seeds with `readout_features(..., seed_block=...)`
   for weights, mixed-size coordinates and stress. Measure both directions
   with `orientation="timed"` and optionally record the derivative block
