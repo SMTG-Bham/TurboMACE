@@ -119,6 +119,7 @@ exclude_also = [
     "def _held_search\\(",  # _driver_graph.py: the same search for the drivers' rebuilds
     "def _engine_search\\(",
     "class FusedStep:",  # relax/_fused.py: the L-BFGS step as one CUDA kernel
+    "if type\\(b\\.cellf\\) not in \\(ExpCell, FrechetCell\\) if b\\.relax_cell",  # relax/_fused.py: the cells it takes
     "return FusedStep\\(",
     "if fused is not None:",  # relax/driver.py: steps with it
     "if held is not None:  # the engine searches",  # _driver_graph.py: a rebuild inside the CUDA engine
