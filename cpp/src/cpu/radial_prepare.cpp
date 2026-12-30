@@ -976,16 +976,7 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
              eng.opt.spline_tol, capped_count, err_all, stored_err);
     accuracy_notice = buf;
   }
-  if (stored_err > eng.opt.spline_tol) {
-    char buf[512];
-    snprintf(buf, sizeof buf,
-             "radial spline stored-table sampled error %.3g exceeds spline_tol %.3g with %s "
-             "coefficients. The tables remain in use; coefficient rounding is included in this "
-             "diagnostic but does not drive grid refinement. Use exact radial mode on CPU%s.",
-             stored_err, eng.opt.spline_tol, store_float ? "float32" : "float64",
-             store_float ? " or FP64 coefficients for a lower rounding floor" : "");
-    storage_notice = buf;
-  }
+  if (stored_err > eng.opt.spline_tol) storage_notice = storage_error(stored_err, eng.opt.spline_tol, store_float);
   if (env_flag("TM_TABLE_HASH")) {  // FNV-1a of the table and its index arrays, for bit-for-bit A/B of two builds
     uint64_t h = 1469598103934665603ull;
     auto mix = [&h](const void* p, size_t n) {
@@ -1023,6 +1014,17 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
   if (env_flag("TM_DEBUG"))
     fprintf(stderr, "radial: table base %p (mod 64 = %d), row stride %lld bytes%s\n", (void*)rows_base,
             int(reinterpret_cast<uintptr_t>(rows_base) % 64), (long long)row_bytes, fill_packed ? " (packed)" : "");
+}
+
+std::string RadialOp::storage_error(double err, double tol, bool store_float) {
+  char buf[512];
+  snprintf(buf, sizeof buf,
+           "radial spline stored-table sampled error %.3g exceeds spline_tol %.3g with %s "
+           "coefficients. The tables remain in use; coefficient rounding is included in this "
+           "diagnostic but does not drive grid refinement. Use exact radial mode on CPU%s.",
+           err, tol, store_float ? "float32" : "float64",
+           store_float ? " or FP64 coefficients for a lower rounding floor" : "");
+  return buf;
 }
 
 void RadialOp::set_bspline_grid(const std::vector<bspline::Run>& runs, int64_t P, int NS, int64_t pitch,
@@ -1273,16 +1275,7 @@ bool RadialOp::prepare_bspline(int n_elements, const Options& opt, const std::ve
   if (!std::isfinite(stored_err))
     throw std::runtime_error("radial spline storage produced nonfinite values or derivatives");
   last_err = std::max(last_err, stored_err);
-  if (stored_err > tol) {
-    char buf[512];
-    snprintf(buf, sizeof buf,
-             "radial spline stored-table sampled error %.3g exceeds spline_tol %.3g with %s "
-             "coefficients. The tables remain in use; coefficient rounding is included in this "
-             "diagnostic but does not drive grid refinement. Use exact radial mode on CPU%s.",
-             stored_err, tol, store_float ? "float32" : "float64",
-             store_float ? " or FP64 coefficients for a lower rounding floor" : "");
-    storage_notice = buf;
-  }
+  if (stored_err > tol) storage_notice = storage_error(stored_err, tol, store_float);
   if (prof) {
     turbomace::prof_mark("B-spline tables end");
     fprintf(stderr, "B-spline tables: %lld pair(s), %lld runs, %lld rows, %lld columns: search %.1f ms (%lld MLP rows), "
@@ -1716,16 +1709,8 @@ bool RadialOp::prepare_xtable(int n_elements, const Options& opt, const std::vec
               "tables\n", stored_r, tol, stored_err);
     return give_up();
   }
-  if (stored_err > tol) {  // float32 coefficients (the rounding floor): kept, with the per-pair tables' notice
-    char buf[512];
-    snprintf(buf, sizeof buf,
-             "radial spline stored-table sampled error %.3g exceeds spline_tol %.3g with %s "
-             "coefficients. The tables remain in use; coefficient rounding is included in this "
-             "diagnostic but does not drive grid refinement. Use exact radial mode on CPU%s.",
-             stored_err, tol, store_float ? "float32" : "float64",
-             store_float ? " or FP64 coefficients for a lower rounding floor" : "");
-    storage_notice = buf;
-  }
+  // float32 coefficients (the rounding floor): kept, with the per-pair tables' notice
+  if (stored_err > tol) storage_notice = storage_error(stored_err, tol, store_float);
   xtab = true;
   hi_float_used = hi_float;
   last_err = std::max(last_err, stored_err);

@@ -958,6 +958,7 @@ struct RadialOp : Op, RadialFn {
   // multiple of it (0: 64-byte rows).
   bool prepare_bspline(int n_elements, const Options& opt, const std::vector<int32_t>& present, double& last_err,
                        bool store_float, int64_t align = 0);
+  static std::string storage_error(double err, double tol, bool store_float);  // storage_notice's text
   // The fields that locate a distance in those tables, from their runs (P pairs, segments of length cut_rmax / NS)
   void set_bspline_grid(const std::vector<bspline::Run>& runs, int64_t P, int NS, int64_t pitch, int64_t stride);
   void drop_bspline() {

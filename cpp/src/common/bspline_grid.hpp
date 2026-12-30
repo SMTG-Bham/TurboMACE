@@ -24,6 +24,12 @@
 #include <utility>
 #include <vector>
 
+#if defined(__CUDACC__) || defined(__HIPCC__)
+#define TM_BSPLINE_FN __host__ __device__ inline
+#else
+#define TM_BSPLINE_FN inline
+#endif
+
 namespace turbomace::bspline {
 
 constexpr int kDegree = 5;
@@ -32,7 +38,7 @@ constexpr int64_t kMaxRun = 256;      // intervals of a run (a longer stretch of
 constexpr int32_t kMaxPerSeg = 1024;  // intervals of a segment
 
 // The six B-splines at t in [0, 1] of an interval, and their t derivatives
-inline void weights(double t, double b[6]) {
+TM_BSPLINE_FN void weights(double t, double b[6]) {
   const double u = 1 - t, t2 = t * t, u2 = u * u;
   b[0] = u2 * u2 * u / 120;
   b[1] = (26 + t * (-50 + t * (20 + t * (20 + t * (-20 + t * 5))))) / 120;
@@ -42,7 +48,7 @@ inline void weights(double t, double b[6]) {
   b[5] = t2 * t2 * t / 120;
 }
 // The derivative as a combination of the differences D[0..4]: the quartic B-splines
-inline void slope_weights(double t, double q[5]) {
+TM_BSPLINE_FN void slope_weights(double t, double q[5]) {
   const double u = 1 - t, t2 = t * t, u2 = u * u;
   q[0] = u2 * u2 / 24;
   q[1] = (11 + t * (-12 + t * (-6 + t * (12 - 4 * t)))) / 24;
@@ -50,7 +56,7 @@ inline void slope_weights(double t, double q[5]) {
   q[3] = (1 + t * (4 + t * (6 + t * (4 - 4 * t)))) / 24;
   q[4] = t2 * t2 / 24;
 }
-inline void derivative_weights(double t, double b[6]) {
+TM_BSPLINE_FN void derivative_weights(double t, double b[6]) {
   double q[5];
   slope_weights(t, q);
   b[0] = -q[0];
@@ -58,7 +64,7 @@ inline void derivative_weights(double t, double b[6]) {
   b[5] = q[4];
 }
 // The value as c[2] + sum_k w[k] D[k]
-inline void value_weights(double t, double w[5]) {
+TM_BSPLINE_FN void value_weights(double t, double w[5]) {
   double b[6];
   weights(t, b);
   w[0] = -b[0];

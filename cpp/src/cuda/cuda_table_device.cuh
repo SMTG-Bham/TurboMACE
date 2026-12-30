@@ -680,6 +680,40 @@ struct TbMlp {
   }
 };
 
+// column scale: max |R| per column over 600 radii of every table (batches of whole tables), floored at 1e-6 of the largest
+static void tb_column_scale(CudaEngineImpl& E, TbMlp& mlp, const std::vector<std::pair<int, int>>& pairs, double rmin,
+                            double r_max, std::vector<double>& colmax) {
+  const int64_t P = int64_t(pairs.size()), no = mlp.n_out, per = std::max<int64_t>(1, mlp.cap / 600);
+  colmax.assign(size_t(no), 0.0);
+  std::vector<double> cm(size_t(P * no)), rr;
+  std::vector<int32_t> ss, tt;
+  DBuf<double> dcm;
+  dcm.ensure_exact(size_t(std::min(P, per) * no));
+  for (int64_t p0 = 0; p0 < P; p0 += per) {
+    const int64_t p1 = std::min(P, p0 + per);
+    rr.clear();
+    ss.clear();
+    tt.clear();
+    for (int64_t pi = p0; pi < p1; ++pi)
+      for (int k = 0; k < 600; ++k) {
+        rr.push_back(rmin + (r_max - rmin) * (k + 0.5) / 600);
+        ss.push_back(pairs[size_t(pi)].first);
+        tt.push_back(pairs[size_t(pi)].second);
+      }
+    mlp.eval(E, int64_t(rr.size()), rr.data(), ss.data(), tt.data());
+    k_tb_colmax<<<unsigned(p1 - p0), 256, 0, E.stream>>>(600, no, mlp.Y.p, dcm.p);
+    CK(cudaGetLastError());
+    CK(cudaMemcpyAsync(cm.data() + p0 * no, dcm.p, size_t((p1 - p0) * no) * sizeof(double), cudaMemcpyDeviceToHost,
+                       E.stream));
+    CK(cudaStreamSynchronize(E.stream));  // the host rows are refilled next
+  }
+  for (int64_t pi = 0; pi < P; ++pi)
+    for (int64_t c = 0; c < no; ++c) colmax[size_t(c)] = std::max(colmax[size_t(c)], cm[size_t(pi * no + c)]);
+  double gmax = 0;
+  for (double v : colmax) gmax = std::max(gmax, v);
+  for (double& v : colmax) v = std::max(v, 1e-6 * gmax);
+}
+
 // The cache stores only trial interval counts. Keep all the radial inputs
 // in the key, including the present element indices and the pair map. A
 // stale or damaged hint must never supply coefficients or skip validation.
@@ -840,31 +874,8 @@ bool try_build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, D
     tt.clear();
   };
 
-  // column scale: max |R| per column over 600 radii of every table (batches of whole tables)
-  std::vector<double> colmax(size_t(no), 0.0);
-  {
-    std::vector<double> cm(size_t(P * no));
-    DBuf<double> dcm;
-    const int64_t per = std::max<int64_t>(1, cap / 600);
-    dcm.ensure_exact(size_t(std::min(P, per) * no));
-    for (int64_t p0 = 0; p0 < P; p0 += per) {
-      const int64_t p1 = std::min(P, p0 + per);
-      clear_rows();
-      for (int64_t pi = p0; pi < p1; ++pi)
-        for (int k = 0; k < 600; ++k) push_row(rmin + (r_max - rmin) * (k + 0.5) / 600, pairs[size_t(pi)]);
-      mlp.eval(E, int64_t(rr.size()), rr.data(), ss.data(), tt.data());
-      k_tb_colmax<<<unsigned(p1 - p0), 256, 0, E.stream>>>(600, no, mlp.Y.p, dcm.p);
-      CK(cudaGetLastError());
-      CK(cudaMemcpyAsync(cm.data() + p0 * no, dcm.p, size_t((p1 - p0) * no) * sizeof(double), cudaMemcpyDeviceToHost,
-                         E.stream));
-    }
-    CK(cudaStreamSynchronize(E.stream));
-    for (int64_t pi = 0; pi < P; ++pi)
-      for (int64_t c = 0; c < no; ++c) colmax[size_t(c)] = std::max(colmax[size_t(c)], cm[size_t(pi * no + c)]);
-    double gmax = 0;
-    for (double v : colmax) gmax = std::max(gmax, v);
-    for (double& v : colmax) v = std::max(v, 1e-6 * gmax);
-  }
+  std::vector<double> colmax;
+  tb_column_scale(E, mlp, pairs, rmin, r_max, colmax);
   DBuf<double> dcolmax;
   dcolmax.upload(colmax.data(), colmax.size());
   const double t_colmax = ms_since(t_start);
@@ -1460,16 +1471,7 @@ bool try_build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, D
     const auto* data = reinterpret_cast<const char*>(nseg.data());
     cache::store(grid_key, {data, data + nseg.size() * sizeof(int32_t)}, ".grid");
   }
-  if (stored_err > tol) {
-    char buf[512];
-    snprintf(buf, sizeof buf,
-             "radial spline stored-table sampled error %.3g exceeds spline_tol %.3g with %s "
-             "coefficients. The tables remain in use; coefficient rounding is included in this "
-             "diagnostic but does not drive grid refinement. Use exact radial mode on CPU%s.",
-             stored_err, tol, store_float ? "float32" : "float64",
-             store_float ? " or FP64 coefficients for a lower rounding floor" : "");
-    h.storage_notice = buf;
-  }
+  if (stored_err > tol) h.storage_notice = RadialOp::storage_error(stored_err, tol, store_float);
   if (env_flag("TM_DEBUG"))
     fprintf(stderr, "radial (device build): %lld pair tables x %.0f intervals%s x %lld cols, err %.2e, %.1f MB\n",
             (long long)P, double(rows_all) / double(P), per_pair ? " (mean, per-pair grids)" : "", (long long)no,

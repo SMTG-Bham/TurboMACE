@@ -1091,6 +1091,7 @@ __global__ void k_rex_out(int64_t Ne, int w, int ncol, int64_t col, int64_t n_ou
 }
 
 #include "cuda_table_device.cuh"
+#include "cuda_bspline_table.cuh"
 
 // ============================================================================ ops
 
@@ -1317,6 +1318,15 @@ struct CRadial : COp {
     R.table = DBuf<fp>();
     host_rows.reset();
     R.host.float_rows = nullptr;
+    bs_prefix = int(pre);
+    if (env_on("TM_TABLE_DEVICE")) {
+      try {
+        return build_bspline_device<fp>(E, R.host, E.spline_err, R.table, line, pre);
+      } catch (const cuda_detail::OutOfMemory&) {  // its scratch did not fit: the host build
+        R.table = DBuf<fp>();
+        if (env_flag("TM_DEBUG")) fprintf(stderr, "radial: device table build out of memory, building on the host\n");
+      }
+    }
     if (!R.host.prepare_bspline(E.n_elements, E.opt, E.present, E.spline_err, sizeof(fp) == 4, line)) {
       R.host.bspl = false;
       return false;
@@ -1326,7 +1336,6 @@ struct CRadial : COp {
     std::copy(t.begin(), t.end(), rows.get() + pre);
     R.table.upload(rows.get(), t.size() + size_t(pre));
     decltype(R.host.table)().swap(R.host.table);
-    bs_prefix = int(pre);
     return true;
 #endif
   }
@@ -1358,8 +1367,12 @@ struct CRadial : COp {
       const std::string over = R.host.fallback_notice;
       bspline = prepare_bspline(E);
       if (bspline) {
-        R.host.bspl_notice = over.substr(0, over.find(": falling back")) + ": using quintic B-spline tables instead (" +
-                             std::to_string(R.table.n * sizeof(fp) / 1048576) + " MB, the same tolerance).";
+        R.host.bspl_notice =
+            (over.empty() ? "the cubic spline tables would exceed the spline memory budget of " +
+                                std::to_string(E.opt.spline_mem_budget / 1048576) + " MB"
+                          : over.substr(0, over.find(": falling back"))) +
+            ": using quintic B-spline tables instead (" + std::to_string(R.table.n * sizeof(fp) / 1048576) +
+            " MB, the same tolerance).";
       } else {
         R.host.use_spline = false;
         R.host.fallback_notice = over;
