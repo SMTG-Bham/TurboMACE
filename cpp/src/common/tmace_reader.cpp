@@ -1000,12 +1000,21 @@ bool prune_chain(OpCall& c, OpCall& l, OpCall& s, bool fp64) {
 }
 
 // Whether large factors could undo a tiny weight in float64 (turbomace._zero_projection.rescaled): the product of the
-// largest value of every array, where one below 1 counts as 1, reaches 2^97, which brings 2^-150 up to half an ulp
-// at 1. Values that are not finite count as large.
+// largest magnitude in each tensor and each activation factor reaches 2^97, which brings 2^-150 up to half an ulp
+// at 1. Magnitudes below 1 count as 1. Values that are not finite count as large.
 bool rescaled(const Lowered& L) {
   double gain = 1.0;
   for (const auto& op : L.ops)
     for (const auto& [key, v] : op.params.F) {
+      // Lowering packs the constants of successive layers in one array. Each can amplify its input.
+      if (key == "csts" || key == "mlp_csts") {
+        for (double x : v) {
+          if (!(std::abs(x) < 0x1p97)) return true;
+          gain *= std::max(1.0, std::abs(x));
+          if (gain >= 0x1p97) return true;
+        }
+        continue;
+      }
       double top = 1.0;
       for (double x : v) {
         if (!(std::abs(x) < 0x1p97)) return true;
