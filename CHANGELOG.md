@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- CUDA `Relaxation` with `FIRE` or `FIRE2` takes each step in one kernel for
+  structures of at most 8,192 atoms, as `LBFGS` already does. Results can
+  change in the last digits. Set `TM_RELAX_FUSED=0` to compare.
+
 - CUDA `Relaxation` with `LBFGS` also takes each step in one kernel when
   atoms are fixed with `FixAtoms`, as in slabs.
 
