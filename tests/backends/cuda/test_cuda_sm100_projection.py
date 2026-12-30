@@ -53,7 +53,7 @@ def test_mixed_projection_crossover(tmp_path):
     controls = [k for k in os.environ if k.startswith(
         ("TM_GRAPH", "TM_MX_", "TM_LIN_", "TM_SM100_", "TM_CONV_", "TM_DETERMINISTIC", "TM_PROFILE"))]
     for name, overrides in (("ref", {}), ("old", {"TM_SM100_MIXED_PROJECTION": "0"}),
-                            ("explicit", {"TM_MX_LIN": "h"}), ("auto", {})):
+                            ("explicit", {"TM_MX_LIN": "h"}), ("width", {"TM_MX_BN": "128"}), ("auto", {})):
         env = python_env({"TM_GRAPH": "1", "TM_DEBUG": "1", **overrides}, remove=controls)
         child = run_python(_RUN, tmp_path / f"{name}.npz", name, cwd=ROOT, env=env,
                            options=("-S",) if sys.flags.no_site else ())
@@ -68,7 +68,7 @@ def test_mixed_projection_crossover(tmp_path):
                 assert "SM100 mixed projection 3xTF32" not in section
     limits = {"energy": 1e-6, "forces": 1e-5, "stress": 1e-7}
     with np.load(tmp_path / "auto.npz") as auto:
-        for name in ("ref", "old", "explicit"):
+        for name in ("ref", "old", "explicit", "width"):
             with np.load(tmp_path / f"{name}.npz") as other:
                 assert auto.files == other.files and len(auto.files) == 90
                 for k in auto.files:
