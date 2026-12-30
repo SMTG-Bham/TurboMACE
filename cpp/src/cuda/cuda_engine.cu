@@ -4133,7 +4133,8 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
                              N <= (E.mixed ? 48LL * E.n_sm : 2048);
   const bool extended_window = graph_mode < 0 && default_limit && N >= graph_max &&
                                (g.internal_shifts ? medium_images : medium) &&
-                               E.live() <= (medium_images && E.mixed ? 128 : 96) * N && S == 1 && E.static_io &&
+                               E.live() <= (medium_images && E.mixed ? 128 : 96) * N && E.single_schedules() &&
+                               E.static_io &&
                                !node_energy && E.inputs.empty() && !E.lr && !E.active_tile_rows && nl_version >= 0;
   const bool graphs_on = !E.halo.on && (graph_mode == 1 || (graph_mode < 0 && N < graph_max) || extended_window);
   // node inputs (the joint embedding) are staged like the positions, so their models replay graphs too (

@@ -1017,7 +1017,7 @@ int64_t CudaEngineImpl::choose_tile_rows(int64_t N, int64_t Ne, bool grads) {
   // tiled and capacity-limited decisions retain their original keys.
   bool covered = false;
 #if !defined(__HIPCC__)
-  covered = !chosen && !chosen_fallback && !h_chosen && !lr && !halo.on && est_S == 1 &&
+  covered = !chosen && !chosen_fallback && !h_chosen && !lr && !halo.on && single_schedules(est_S) &&
             N <= 8192 && Ne > 0 && key[1] <= 1048576 && Ne < key[1] &&
             key[1] - Ne <= key[1] / 2;
 #endif

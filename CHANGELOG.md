@@ -19,6 +19,10 @@
   the convolutions, as calls with one structure do. Set `TM_SKIN_ROWS=0`
   to read every stored edge.
 
+- CUDA batches on B200 take the kernel schedules that until now only calls
+  with one structure did, chosen by the atoms of the whole batch. Set
+  `TM_BATCH_SCHEDULES=0` for the previous choice.
+
 - [`skin="auto"`](docs/guide/md.md#neighbour-list-skin) uses the wide
   neighbour list of up to 2 Å for periodic batches in MD, and for every
   model whose calls can leave the skin out. Until now only single

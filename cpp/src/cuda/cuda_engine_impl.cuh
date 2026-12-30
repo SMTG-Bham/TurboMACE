@@ -929,6 +929,13 @@ struct CudaEngineImpl {
   int64_t rows_no_room = -1;  // the graph whose arrays did not fit in memory: its calls keep the list order
   int64_t live() const { return skin_rows && active_epoch == graph_epoch ? active_count : g.E; }
   int64_t edge_slots() const { return g.E + (skin_rows ? 1 : 0); }  // with the slot inactive edges read
+  // Whether a graph of S structures takes the schedules tuned on single ones. They need the whole graph in one view and
+  // read no system index, so on SM100 batches with as many atoms take them too (TM_BATCH_SCHEDULES=0: they do not).
+  bool single_schedules(int64_t S) const {
+    static const bool batches = env_int("TM_BATCH_SCHEDULES", 1) != 0;
+    return S == 1 || (S > 1 && sm100 && batches);
+  }
+  bool single_schedules() const { return single_schedules(g.S); }
   int64_t given_version = -1;  // set_list_cutoff: the radius of the list with this graph version
   double given_cutoff = 0;
   DBuf<unsigned long long> active_total;
