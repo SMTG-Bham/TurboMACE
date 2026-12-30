@@ -3,7 +3,7 @@
 ## Unreleased
 
 - [D3 dispersion on the CPU](docs/guide/dispersion.md#cpu-performance) no longer
-  builds neighbour lists for periodic systems of up to about 1,800 atoms with
+  builds neighbour lists for periodic systems of up to about 4,700 atoms with
   Becke-Johnson damping. It sums over atom pairs and their periodic images
   instead. Energies and forces agree with the lists to rounding.
 

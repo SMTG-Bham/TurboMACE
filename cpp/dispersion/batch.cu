@@ -38,20 +38,25 @@ using vanderfast::ImageTable;
 namespace {
 
 constexpr int kPad = vc::kRefPad;
-constexpr int kSteps = ImageTable::kSteps;
+constexpr int kLevels = ImageTable::kLevels;
 constexpr std::int64_t kChunkPairs = 2200000;  // pairs whose sums are stored at a time (up to 160 bytes each)
 
 // One system of the batch.
 struct System {
   double cell[9];       // rows, bohr (open directions completed)
   double inverse[9];    // fractional coordinates are x inverse; zero columns along the open directions
-  double per_length;    // steps of the table of counts per bohr
+  double per_length;    // levels per bohr from the centre of a bin (ImageTable)
   std::int64_t pair;    // first pair
   int atom, atoms;
-  int image;            // first translation
-  int counts;           // first entry in the table of counts
+  int bins[3], bin;     // bins along the cell vectors, and the first of them
   int species, n_species;  // its list of species
   int u;                // first row of its contracted weights
+};
+
+// The translations of the pairs in one bin (ImageTable::Bin).
+struct Bin {
+  int first;
+  int inner[kLevels + 1], outer[kLevels + 1];
 };
 
 struct View {
@@ -65,9 +70,8 @@ struct View {
   const double* x;            // translations, bohr
   const double* y;
   const double* z;
-  const int* counts;          // translations no longer than k steps
+  const Bin* bins;
   vc::ModelView m;
-  double cn_cutoff, disp2_cutoff;
   std::int64_t first_pair;    // of the chunk: the origin of the four arrays below
   double* s;                  // [pairs] sum of the counting function
   double* f;                  // [pairs] sum of the damped 1 / r^6 and 1 / r^8 terms
@@ -115,17 +119,26 @@ __global__ void image_sums(View v, int first_system, int last_system, std::int64
     b[c] = (v.positions[3 * static_cast<std::int64_t>(v.order[sys.atom + j]) + c] -
             v.positions[3 * static_cast<std::int64_t>(v.order[sys.atom + i]) + c]) * kInvBohr;
   }
-  double n[3];
+  double n[3], e[3];  // whole cells, and fractional coordinates from the centre of the pair's bin
+  int number = 0;
   for (int a = 0; a < 3; ++a) {
-    n[a] = ::rint(b[0] * sys.inverse[a] + b[1] * sys.inverse[3 + a] + b[2] * sys.inverse[6 + a]);
+    const double f = b[0] * sys.inverse[a] + b[1] * sys.inverse[3 + a] + b[2] * sys.inverse[6 + a];
+    n[a] = ::rint(f);
+    const double g = (f - n[a] + 0.5) * sys.bins[a];
+    const int k = min(max(static_cast<int>(g), 0), sys.bins[a] - 1);  // also for coordinates that are not finite
+    e[a] = (g - k - 0.5) / sys.bins[a];
+    number = number * sys.bins[a] + k;
   }
-  for (int c = 0; c < 3; ++c) b[c] -= n[0] * sys.cell[c] + n[1] * sys.cell[3 + c] + n[2] * sys.cell[6 + c];
-  const double length = ::sqrt(b[0] * b[0] + b[1] * b[1] + b[2] * b[2]);
-  const auto after = [&](double cutoff) {  // the translations that can bring the pair within ``cutoff``: a prefix
-    const double steps = (cutoff + length) * sys.per_length;
-    return v.counts[sys.counts + (steps < kSteps ? static_cast<int>(steps) + 1 : kSteps)];
-  };
-  const int last_cn = after(v.cn_cutoff), last_pair = after(v.disp2_cutoff);
+  double r2 = 0.0;
+  for (int c = 0; c < 3; ++c) {
+    b[c] -= n[0] * sys.cell[c] + n[1] * sys.cell[3 + c] + n[2] * sys.cell[6 + c];
+    const double w = e[0] * sys.cell[c] + e[1] * sys.cell[3 + c] + e[2] * sys.cell[6 + c];
+    r2 += w * w;
+  }
+  const double steps = ::sqrt(r2) * sys.per_length + 1.0;
+  const int level = steps < kLevels ? static_cast<int>(steps) : kLevels;
+  const Bin& bin = v.bins[sys.bin + number];
+  const int last_cn = bin.inner[level], last_pair = bin.outer[level];
   const int last = last_cn > last_pair ? last_cn : last_pair;
 
   const double krc = math::kKcn * pc.rc_cn, s8 = v.m.s8 * pc.kappa;
@@ -133,9 +146,10 @@ __global__ void image_sums(View v, int first_system, int last_system, std::int64
   math::Vec3 grad_s{0.0, 0.0, 0.0}, grad_f{0.0, 0.0, 0.0};
   vc::Sym6 vir_s, vir_f;
   bool bad = false;
-  for (int t = i == j && lane == 0 ? Lanes : lane; t < last; t += Lanes) {  // an atom is not its own neighbour
-    const math::Vec3 d{b[0] + v.x[sys.image + t], b[1] + v.y[sys.image + t], b[2] + v.z[sys.image + t]};
+  for (int t = lane; t < last; t += Lanes) {
+    const math::Vec3 d{b[0] + v.x[bin.first + t], b[1] + v.y[bin.first + t], b[2] + v.z[bin.first + t]};
     const double r2 = d.x * d.x + d.y * d.y + d.z * d.z;
+    if (i == j && r2 == 0.0) continue;  // an atom is not its own neighbour
     if (!(r2 >= math::kCnExclusionR2)) bad = true;
     if (t < last_cn && r2 <= v.m.cn_cutoff2) {
       const double inv = ::rsqrt(r2);
@@ -526,7 +540,6 @@ struct DispersionBatch::Impl {
     // A system with the cell of the one before it (replicas, the beads of a path integral) shares its table.
     std::vector<std::size_t> owner(S);
     std::vector<long long> versions(S, 0);
-    const double reach = std::max(parameters.cutoffs.cn, parameters.cutoffs.disp2);
     double work = 0.0;
     std::size_t images = 0;
     for (std::size_t s = 0; s < S; ++s) {
@@ -538,16 +551,20 @@ struct DispersionBatch::Impl {
         owner[s] = s;
         const std::array<bool, 3> axes{flags[3 * s] != 0, flags[3 * s + 1] != 0, flags[3 * s + 2] != 0};
         const auto lattice = vanderfast::make_lattice(dispersion_detail::geometry(0, false, cell, axes.data()));
-        if (!tables[s].update(lattice, reach)) return false;
-        images += tables[s].size();
+        // The lists of many bins pay when there are many pairs to use them.
+        const auto pairs = static_cast<std::int64_t>(systems[s].atoms) * (systems[s].atoms + 1) / 2;
+        const int most = static_cast<int>(std::clamp<std::int64_t>(pairs / 64, 1, ImageTable::kMaxBins));
+        if (!tables[s].update(lattice, parameters.cutoffs.cn, parameters.cutoffs.disp2, most)) return false;
+        images += tables[s].entries().size();
       }
       const ImageTable& table = tables[owner[s]];
       versions[s] = table.version();
       System& sys = systems[s];
       std::copy(table.basis().begin(), table.basis().end(), sys.cell);
       std::copy(table.inverse().begin(), table.inverse().end(), sys.inverse);
-      sys.per_length = table.per_length();
-      work += 0.5 * static_cast<double>(sys.atoms) * (sys.atoms + 1) * static_cast<double>(table.size());
+      std::copy(table.bins().begin(), table.bins().end(), sys.bins);
+      sys.per_length = table.levels_per_length();
+      work += 0.5 * static_cast<double>(sys.atoms) * (sys.atoms + 1) * table.mean_images();
     }
     if (images > static_cast<std::size_t>(std::numeric_limits<int>::max()) / 2) return false;
     collect = collect || owner != owners || versions != collected;
@@ -555,20 +572,26 @@ struct DispersionBatch::Impl {
       owners = std::move(owner);
       collected = std::move(versions);
       shifts.clear();
-      counts.clear();
+      bins.clear();
       for (std::size_t s = 0; s < S; ++s) {
         if (owners[s] != s) {
-          systems[s].image = systems[s - 1].image;
-          systems[s].counts = systems[s - 1].counts;
+          systems[s].bin = systems[s - 1].bin;
           continue;
         }
-        systems[s].image = static_cast<int>(shifts.size());
-        systems[s].counts = static_cast<int>(counts.size());
-        const auto& shift = tables[s].shifts();
-        for (std::size_t t = 0; t < tables[s].size(); ++t) {
-          shifts.push_back({shift[3 * t], shift[3 * t + 1], shift[3 * t + 2], static_cast<int>(s)});
+        const ImageTable& table = tables[s];
+        const int first = static_cast<int>(shifts.size());
+        systems[s].bin = static_cast<int>(bins.size());
+        for (const std::int32_t entry : table.entries()) {  // the padding of a list is never read
+          const int* shift = table.shifts().data() + 3 * std::max(entry, 0);
+          shifts.push_back({shift[0], shift[1], shift[2], static_cast<int>(s)});
         }
-        for (const std::size_t count : tables[s].counts()) counts.push_back(static_cast<int>(count));
+        for (std::size_t k = 0; k < table.bin_count(); ++k) {
+          const ImageTable::Bin& from = table.bin(k);
+          Bin& to = bins.emplace_back();
+          to.first = first + static_cast<int>(from.first);
+          std::copy(from.inner.begin(), from.inner.end(), to.inner);
+          std::copy(from.outer.begin(), from.outer.end(), to.outer);
+        }
       }
     }
     // Threads for one pair: a warp where the pairs are few and have many images each.
@@ -608,7 +631,7 @@ struct DispersionBatch::Impl {
       const std::size_t images = shifts.size();
       if (collect) {
         d_shifts.upload(shifts, caller);
-        d_counts.upload(counts, caller);
+        d_bins.upload(bins, caller);
         translations.resize(3 * images);
         rebuilds += 1;
       }
@@ -630,10 +653,8 @@ struct DispersionBatch::Impl {
     v.x = translations.data();
     v.y = v.x + shifts.size();
     v.z = v.y + shifts.size();
-    v.counts = d_counts.data();
+    v.bins = d_bins.data();
     v.m = model.view(parameters);
-    v.cn_cutoff = parameters.cutoffs.cn;
-    v.disp2_cutoff = parameters.cutoffs.disp2;
     v.s = sums;
     v.f = v.s + stored;
     v.vectors = v.f + stored;
@@ -675,11 +696,11 @@ struct DispersionBatch::Impl {
   std::vector<System> systems;
   std::vector<ImageTable> tables;       // of the systems that own one
   std::vector<std::size_t> owners;      // the system whose table each one reads
-  std::vector<long long> collected;     // versions of the tables in shifts and counts
+  std::vector<long long> collected;     // versions of the tables in shifts and bins
   std::vector<double> cells;
   std::vector<char> flags;
   std::vector<int4> shifts;             // integer translations and the system that owns them
-  std::vector<int> counts;
+  std::vector<Bin> bins;
   int lanes = 1;
   bool ready = false, moved = false, collect = false;  // cells set; not yet on the device; with other translations
 
@@ -688,8 +709,9 @@ struct DispersionBatch::Impl {
   vc::Stream stream;
   vc::MemoryPool pool;
   vc::DeviceModel model;
-  Memory<int> d_order, d_system, d_species, d_local, d_list, d_counts;
+  Memory<int> d_order, d_system, d_species, d_local, d_list;
   Memory<System> d_systems;
+  Memory<Bin> d_bins;
   Memory<int4> d_shifts;
   Memory<double> translations, pair_sums, weights, atomic;
   int* bad = nullptr;
@@ -737,7 +759,7 @@ std::map<std::string, std::int64_t> DispersionBatch::stats() const {
   std::lock_guard<std::mutex> lock(impl_->mutex);
   const Impl& b = *impl_;
   const std::size_t bytes = b.d_order.bytes() + b.d_system.bytes() + b.d_species.bytes() + b.d_local.bytes() +
-                            b.d_list.bytes() + b.d_counts.bytes() + b.d_systems.bytes() + b.d_shifts.bytes() +
+                            b.d_list.bytes() + b.d_bins.bytes() + b.d_systems.bytes() + b.d_shifts.bytes() +
                             b.translations.bytes() + b.pair_sums.bytes() + b.weights.bytes() + b.atomic.bytes() +
                             b.counters.device_bytes;
   return {{"evaluations", b.evaluations}, {"rebuilds", b.rebuilds}, {"systems", static_cast<std::int64_t>(b.systems.size())},

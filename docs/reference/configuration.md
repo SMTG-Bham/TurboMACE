@@ -1127,7 +1127,7 @@ can also increase fp32 errors.
 | --- | --- |
 | `TM_ATM_SIMD=0` / `=1` | Select scalar (0) or first-generation vector (1) CPU three-body dispersion kernels. The default uses the newer vector kernel (2). |
 | `TM_C6_CACHE_MB=n` | Set the CPU three-body dispersion C6 cache in MiB (default 256). |
-| `TM_D3_IMAGES=0` | Evaluate D3(BJ) and D3M(BJ) with neighbour lists on the CPU and CUDA. By default, periodic systems of up to about 1,800 atoms on the CPU, and models on CUDA whose structures have at most 2,048 atoms, sum over atom pairs and their periodic images without a list. |
+| `TM_D3_IMAGES=0` | Evaluate D3(BJ) and D3M(BJ) with neighbour lists on the CPU and CUDA. By default, periodic systems of up to about 4,700 atoms on the CPU, and models on CUDA whose structures have at most 2,048 atoms, sum over atom pairs and their periodic images without a list. |
 | `TM_EEQ_MAX_BYTES=n` | Limit the CPU D4 charge-model matrix in bytes (default half of physical memory). |
 | `TM_EEQ_MINRES=n` | Use packed MINRES for CPU D4 charges from n atoms (default 1024). Use 0 to force dense LU. |
 | `TM_FD3_PROFILE=1` | Time CUDA FourierD3 stages and publish them in the context's info dictionary. |
