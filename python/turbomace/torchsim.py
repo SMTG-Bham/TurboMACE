@@ -23,8 +23,8 @@ from ._graph_version import next_graph_version
 from ._hip_backend import canonical_device
 from .embedding import system_value
 from .model import TurboMACE, resolve_potential
-from .neighbors import (batched_neighbor_list, check_skin, cuda_neighbor_list, packed_skin, resolve_skin, skin_bound,
-                        skin_reference, torchsim_neighbor_list)
+from .neighbors import (check_skin, cuda_neighbor_list, packed_skin, resolve_skin, skin_bound, skin_reference,
+                        torchsim_neighbor_list)
 from .polar import KEYS as POLAR_KEYS
 from .polar import OPEN_CELLS, open_cell, open_cell_applies
 
@@ -315,6 +315,8 @@ class TorchSimModel(ModelInterface):
                            atoms=np.maximum(host[-S:], 1), numbers=numbers.cpu().numpy())
 
     def _rebuild(self, pos, cell, pbc, numbers, system):
+        from .neighbors import batched_neighbor_list
+
         if self._auto_skin:
             self.skin = max(self._usual_skin, self._packed_skin(cell, pbc, system, numbers))
         cutoff = torch.tensor(self.r_max + self.skin, dtype=pos.dtype)
