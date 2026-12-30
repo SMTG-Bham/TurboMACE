@@ -81,7 +81,7 @@ def test_matrix_functions_match_torch_linalg(device, monkeypatch):
              "inverse": lambda: _mat3.inverse(ref), "det": lambda: _mat3.det(ref),
              "unrotate small": lambda: _mat3.unrotate(ref @ (eye + small), ref),
              "unrotate": lambda: _mat3.unrotate(ref @ (eye + large / 6), ref)}
-    assert _mat3._native(_mat3._DET, ref) is not None
+    assert _mat3._native(_mat3._DET, ref) is not None and _mat3._native(_mat3._DET, ref.float()) is None
     native = {name: call() for name, call in calls.items()}
     nan = f64(np.where(np.arange(9).reshape(3, 3) == 4, np.nan, np.eye(3)))[None]
     for out in (_mat3.sym_expm(nan), _mat3.inverse(nan), _mat3.det(nan), _mat3.unrotate(nan, ref[:1])):
