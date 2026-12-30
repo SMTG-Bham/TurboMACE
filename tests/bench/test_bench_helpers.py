@@ -378,6 +378,7 @@ def test_phonon_displacements_reports_every_strategy_against_the_first(tmp_path,
     assert (every["strategy"], every["evaluations"], every["rebuilt"]) == ("all", 13, 0)
     assert (distinct["strategy"], distinct["evaluations"], distinct["rebuilt"]) == ("symmetry", 2, 11)
     assert every["scaled_qpoints"] == distinct["scaled_qpoints"]
+    assert every["single_cell"] and distinct["single_cell"]
     assert len(every["scaled_qpoints"]) == 20 and [0., 0., 0.] not in every["scaled_qpoints"]
     for row in (every, distinct):
         assert len(row["energies_mev"]) == 20 and all(len(bands) == 6 for bands in row["energies_mev"])
@@ -531,6 +532,8 @@ def test_displacement_molecule_scope(change):
     ["--audit-columns"], ["--audit-columns", "--strategies", "both", "hops2"],
     ["--delta", "inf"], ["--delta", "nan"], ["--delta", "0"], ["--max-batch", "0"],
     ["--molecule", "m.xyz", "--no-acoustic"], ["--raw", "--no-acoustic"],
+    ["--molecule", "m.xyz", "--supercell-shape", "2", "1", "1"], ["--supercell-shape", "0", "1", "1"],
+    ["--supercells", "1", "--supercell-shape", "2", "1", "1"],
 ])
 def test_displacement_rejects_mixed_settings_before_loading_the_model(flags):
     from bench.phonon_displacements import main

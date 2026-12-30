@@ -124,6 +124,11 @@ def _internal_energies(hessian, basis):
     return units.hbar * np.sign(values) * np.sqrt(np.abs(values))
 
 
+def _shape(supercell):
+    """Repetitions along each input lattice vector, with scalar sizes for cubic repeats."""
+    return (supercell,) * 3 if np.isscalar(supercell) else tuple(supercell)
+
+
 def _column_audit(model, atoms, supercell, delta, max_batch, hops):
     """Measure dropped couplings and interference on retained force rows, before any ASE corrections.
 
@@ -134,7 +139,7 @@ def _column_audit(model, atoms, supercell, delta, max_batch, hops):
     from turbomace._displacement_evaluation import DisplacementJob, DisplacementStats, evaluate_displacements
     from turbomace._displacement_run import _phonon_geometries
 
-    eq = atoms if supercell is None else next(_phonon_geometries(atoms, (supercell,) * 3, delta))[1]
+    eq = atoms if supercell is None else next(_phonon_geometries(atoms, _shape(supercell), delta))[1]
     support = plan(model, eq, range(len(atoms)), delta, hops)
     if support is None:
         return dict(status="ungrouped", columns=0, evaluations=0, batches=0)
@@ -199,7 +204,7 @@ def compare(model, name, atoms, supercell, strategies, args):
         options["nfree"] = args.nfree
         driver = Vibrations
     else:
-        options["supercell"] = (supercell,) * 3
+        options["supercell"] = _shape(supercell)
         if args.raw:
             options.update(method="standard", symmetrize=0, acoustic=False)
         elif getattr(args, "no_acoustic", False):
@@ -271,7 +276,8 @@ def compare(model, name, atoms, supercell, strategies, args):
         if molecular:
             rows[-1]["internal_energies_mev"] = (1.e3 * energies).tolist()
         else:
-            rows[-1].update(scaled_qpoints=q.tolist(), energies_mev=(1.e3 * energies).tolist(),
+            rows[-1].update(single_cell=_shape(supercell) == (1, 1, 1),
+                            scaled_qpoints=q.tolist(), energies_mev=(1.e3 * energies).tolist(),
                             gamma=dict(energies_mev=(1.e3 * gamma).tolist(),
                                        **_spectrum(gamma, gamma_ref, bound, plain)))
         if getattr(args, "audit_columns", False) and STRATEGIES[s].get("coloring"):
@@ -291,7 +297,10 @@ def main(argv=None):
     inputs.add_argument("--structure", help="an ASE-readable crystal, instead of the built-in ones")
     inputs.add_argument("--molecule", help="an ASE-readable isolated molecule for Vibrations")
     p.add_argument("--nfree", type=int, choices=(2, 4), help="molecular stencil size (default 2)")
-    p.add_argument("--supercells", type=int, nargs="+", help="N of each N x N x N supercell (default 2 4)")
+    sizes = p.add_mutually_exclusive_group()
+    sizes.add_argument("--supercells", type=int, nargs="+", help="N of each N x N x N supercell (default 2 4)")
+    sizes.add_argument("--supercell-shape", type=int, nargs=3, metavar=("NX", "NY", "NZ"),
+                       help="repetitions along each lattice vector for a non-cubic supercell")
     p.add_argument("--strategies", nargs="+", choices=list(STRATEGIES), default=["all", "symmetry"])
     p.add_argument("--delta", type=float, default=.01, help="displacement in Angstrom")
     p.add_argument("--max-batch", type=int, help="displaced structures per compute call")
@@ -309,8 +318,8 @@ def main(argv=None):
     p.add_argument("--json")
     args = p.parse_args(argv)
     if args.molecule:
-        if args.raw or args.no_acoustic or args.qpoints is not None or args.supercells is not None:
-            p.error("--molecule cannot take --raw, --no-acoustic, --qpoints or --supercells")
+        if args.raw or args.no_acoustic or args.qpoints is not None or args.supercells or args.supercell_shape:
+            p.error("--molecule cannot take --raw, --no-acoustic, --qpoints, --supercells or --supercell-shape")
         args.nfree = args.nfree or 2
         if args.nfree == 4 and any(STRATEGIES[s].get("coloring") for s in args.strategies):
             p.error("four-point vibrations require the all or symmetry strategy")
@@ -319,9 +328,9 @@ def main(argv=None):
         if args.nfree is not None:
             p.error("--nfree requires --molecule")
         args.qpoints = 20 if args.qpoints is None else args.qpoints
-        args.supercells = args.supercells or [2, 4]
-        if min(args.qpoints, *args.supercells) < 1:
+        if min(args.qpoints, *(args.supercell_shape or args.supercells or [2, 4])) < 1:
             p.error("qpoints and supercells must be positive")
+        args.supercells = [tuple(args.supercell_shape)] if args.supercell_shape else args.supercells or [2, 4]
     if args.repeats < 1:
         p.error("--repeats must be positive")
     if not np.isfinite(args.delta) or args.delta <= 0 or (args.max_batch is not None and args.max_batch < 1):
@@ -355,12 +364,14 @@ def main(argv=None):
         if args.rattle:
             atoms.rattle(args.rattle, seed=1)
         for n in args.supercells:
+            if n is not None and _shape(n) == (1, 1, 1):
+                print("One cell has no inter-cell blocks. All sampled wave vectors reproduce Gamma.")
             for row in compare(model, name, atoms, n, args.strategies, args):
                 rows.append(row)
                 cv = row["heat_capacity_error"]
                 label = "undefined" if cv is None else f"{100 * cv:+.2f}%"
-                cell = f"{n}x{n}x{n}" if n is not None else f"{args.nfree}-pt"
-                size = row["atoms"] * (n**3 if n is not None else 1)
+                cell = "x".join(map(str, _shape(n))) if n is not None else f"{args.nfree}-pt"
+                size = row["atoms"] * (int(np.prod(_shape(n))) if n is not None else 1)
                 groups = ""
                 if STRATEGIES[row["strategy"]].get("coloring"):
                     groups = f"{row['color_groups']} groups  " if row["color_groups"] else "ungrouped  "

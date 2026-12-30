@@ -285,6 +285,10 @@ Use `turbomace bench phonon-displacements MODEL.tmace --structure CELL.extxyz
 --supercells 1 --strategies all coloring hops3 hops2`. The first strategy
 provides the reference. Check for the group count in each grouping row.
 `ungrouped` means the planner used ordinary displacements for that run.
+With `--supercells 1`, every wave vector gives the same folded Γ spectrum.
+The JSON flags this with `single_cell`. Use e.g. `--supercell-shape 2 1 1`
+to include inter-cell blocks along the first lattice vector. Increase the
+repetitions along each direction to check convergence.
 Add `--no-acoustic` to switch off only the acoustic correction. Use
 `--raw` to disable Frederiksen and symmetrisation as well. With `--json modes.json`,
 `submissions` records each timed repeat's batch sizes, total atoms per

@@ -177,6 +177,32 @@ def test_column_audit_reports_a_failed_evaluation(reach):
         _column_audit(reach, chain(), 1, .01, 7, 2)
 
 
+def test_column_audit_with_intercell_couplings(local, tmp_path, monkeypatch, capsys):
+    import json
+    from ase.io import write
+    from bench.phonon_displacements import main
+    import turbomace
+
+    monkeypatch.setattr(turbomace, "load", lambda *args, **kwargs: local)
+    geometry, model, target = (tmp_path / f for f in ("chain.extxyz", "model.tmace", "audit.json"))
+    write(geometry, chain(36))
+    model.touch()
+    main([str(model), "--structure", str(geometry), "--supercell-shape", "2", "1", "1", "--qpoints", "2",
+          "--strategies", "all", "hops2", "--max-batch", "5", "--repeats", "1", "--audit-columns",
+          "--json", str(target)])
+    ref, grouped = json.loads(target.read_text())["rows"]
+    assert "2x1x1" in capsys.readouterr().out
+    assert not ref["single_cell"] and ref["supercell"] == [2, 1, 1]
+    assert ref["scaled_qpoints"] == grouped["scaled_qpoints"]
+    # The first call includes the input cell plus four repeated cells.
+    assert ref["submissions"][0]["batch_atoms"][0] == 36 + 4 * 72
+    assert ref["submissions"][0]["batch_atoms"][1] == 5 * 72
+    assert not np.allclose(ref["energies_mev"], ref["gamma"]["energies_mev"])
+    assert grouped["raw_columns"]["columns"] > 0
+    assert grouped["raw_columns"]["maximum_error"] < 1.e-9
+    assert grouped["force_constant_error"] < 1.e-9
+
+
 def test_truncated_records_resume_exactly_and_never_reach_an_exact_run(reach, tmp_path):
     a = chain()
     first, second = tmp_path / "first", tmp_path / "second"
