@@ -9,6 +9,8 @@ with the weights as torch parameters, for derivatives of any order.
 from __future__ import annotations
 
 import functools
+import math
+import sys
 from contextlib import nullcontext
 from typing import Dict, List
 
@@ -31,6 +33,22 @@ def _e3nn_o3():
     with allow([slice]):
         import e3nn.o3 as o3
     return o3
+
+
+def _harmonics(vec, lmax, scripted):
+    """Component-normalised real harmonics of the directions of ``vec``, up to ``lmax``.
+
+    TorchScript replaces the backward of e3nn's scripted polynomials with a fused kernel after a few calls, and keeps
+    that kernel for the process. On a GPU it cannot take batched seeds (``is_grads_batched``). ``scripted=False``
+    runs the Python function that e3nn compiled, so autograd records plain operators."""
+    o3 = _e3nn_o3()
+    if scripted:
+        return o3.spherical_harmonics(list(range(lmax + 1)), vec, normalize=True, normalization="component")
+    polynomials = sys.modules["e3nn.o3._spherical_harmonics"]._spherical_harmonics
+    polynomials = getattr(polynomials, "_torchdynamo_inline", polynomials)
+    x, y, z = torch.nn.functional.normalize(vec, dim=-1).unbind(-1)
+    norms = [math.sqrt(2 * l + 1) for l in range(lmax + 1) for _ in range(2 * l + 1)]
+    return polynomials(lmax, x, y, z) * vec.new_tensor(norms)
 
 
 def _les_potential_block(positions, charges, vectors, weights):
@@ -74,6 +92,7 @@ class ReferenceExecutor:
         # external_field [S,3]
         self.systems = systems or {}
         self.return_node_energy = node_energy
+        self.scripted_harmonics = True  # see _harmonics
         #: Outputs of ops besides the energy (``latent_charges``, ``les_energy`` of a MACELES program)
         self.aux: Dict[str, torch.Tensor] = {}
         self.dtype = dtype
@@ -119,8 +138,7 @@ class ReferenceExecutor:
         V: Dict[str, object] = {"vec": vec, "r": r, "pos": positions}
         meta = self.p.meta
         sh_vec = vec[:, [1, 2, 0]] if meta.get("sh_frame") == "yzx" else vec
-        V["Y"] = _e3nn_o3().spherical_harmonics(
-            list(range(meta["sh_lmax"] + 1)), sh_vec, normalize=True, normalization="component")
+        V["Y"] = _harmonics(sh_vec, meta["sh_lmax"], self.scripted_harmonics)
         for op in self.p.ops:
             fn = getattr(self, "op_" + op.op)
             V[op.output] = fn(op, V, species=species, snd=snd, rcv=rcv, N=N,
