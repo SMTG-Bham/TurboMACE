@@ -55,6 +55,7 @@
 #include "../core/lattice.hpp"
 #include "../core/neighbor_reuse.hpp"
 #include "../core/pair_constants.hpp"
+#include "host_image_sums.hpp"
 #include "host_simd.hpp"
 #include "vanderfast/error.hpp"
 
@@ -418,6 +419,11 @@ double build_graph(const Lattice& lattice, const double* x, std::size_t n,
   return *std::min_element(min_r2.begin(), min_r2.end());
 }
 
+[[noreturn]] void reject_coincident() {
+  fail(ErrorCode::CoincidentSites,
+       "two distinct lattice sites are closer than 1e-6 bohr; the input geometry is unphysical");
+}
+
 // The CUDA NeighborCache reuse rule (core/neighbor_reuse.hpp): rebuild unless 2u + eps R < skin, with u
 // measured from the affinely deformed reference positions.
 class NeighborCache {
@@ -431,10 +437,7 @@ class NeighborCache {
     valid = false;
     const double min_r2 = build_graph(lattice, geometry.positions, geometry.n_atoms, radius, graph, &builder_);
     stats.rebuilds += 1;
-    if (min_r2 < math::kCnExclusionR2) {
-      fail(ErrorCode::CoincidentSites,
-           "two distinct lattice sites are closer than 1e-6 bohr; the input geometry is unphysical");
-    }
+    if (min_r2 < math::kCnExclusionR2) reject_coincident();
     positions_.assign(geometry.positions, geometry.positions + 3 * geometry.n_atoms);
     pbc_ = geometry.pbc;
     radius_ = radius;
@@ -444,6 +447,11 @@ class NeighborCache {
     info.builder = builder_;
   }
   void invalidate() noexcept { valid = false; }
+  void release() {  // an evaluation without lists
+    if (graph.edges.capacity() == 0) return;
+    graph = {};
+    valid = false;
+  }
   std::size_t capacity() const noexcept { return graph.edges.capacity(); }
 
   Graph graph;
@@ -2240,6 +2248,60 @@ struct D3HostContext::Impl {
     m.steep = parameters.d;
   }
 
+  // The energy of the pair term and its dE/dCN from the sums over images.
+  void pair_energy_by_image(bool derivatives) {
+    const std::size_t n = species.size();
+    pair_out.assign(2 * n, 0.0);
+    images.accumulate(n, 2, pair_out.data(), [&](std::size_t j, double* out) {
+      const double* damped = images.damped(j);
+      for (std::size_t i = 0; i <= j; ++i) {
+        const double half = 0.5 * c6_of(u, i, j) * damped[i];
+        out[2 * j] -= half;
+        if (i != j) out[2 * i] -= half;
+        if (!derivatives) continue;
+        out[2 * j + 1] -= c6_of(du, j, i) * damped[i];
+        if (i != j) out[2 * i + 1] -= c6_of(du, i, j) * damped[i];
+      }
+    });
+    for (std::size_t i = 0; i < n; ++i) {
+      acc.e_pair[i] += pair_out[2 * i];
+      acc.g[i] += pair_out[2 * i + 1];
+    }
+  }
+
+  // The gradient and virial of the pair term and, through dE/dCN, of the coordination numbers.
+  void gradient_by_image(bool virial) {
+    const std::size_t n = species.size();
+    pair_out.assign(9 * n, 0.0);
+    images.accumulate(n, 9, pair_out.data(), [&](std::size_t j, double* out) {
+      const double* vectors = images.vectors(j);  // of x_j - x_i
+      for (std::size_t i = 0; i < j; ++i) {
+        const double c6 = c6_of(u, i, j), g = acc.g[i] + acc.g[j];
+        for (std::size_t c = 0; c < 3; ++c) {
+          const double f = c6 * vectors[6 * i + 3 + c] - g * vectors[6 * i + c];
+          out[9 * i + c] += f;
+          out[9 * j + c] -= f;
+        }
+      }
+      if (!virial) return;
+      const double* tensors = images.tensors(j);
+      for (std::size_t i = 0; i <= j; ++i) {
+        const double half = i == j ? 0.5 : 1.0, c6 = half * c6_of(u, i, j), g = half * (acc.g[i] + acc.g[j]);
+        for (std::size_t c = 0; c < 6; ++c) out[9 * j + 3 + c] += g * tensors[12 * i + c] - c6 * tensors[12 * i + 6 + c];
+      }
+    });
+    for (std::size_t i = 0; i < n; ++i) {
+      for (std::size_t c = 0; c < 3; ++c) acc.grad[3 * i + c] += pair_out[9 * i + c];
+      for (std::size_t c = 0; c < 6; ++c) acc.vir[c * n + i] += pair_out[9 * i + 3 + c];
+    }
+  }
+
+  // U_i^(s_j) . w_j: C6 of a pair, or its derivative with the CN of i when ``contracted`` is dU.
+  double c6_of(const std::vector<double>& contracted, std::size_t i, std::size_t j) const {
+    const std::size_t s = static_cast<std::size_t>(species[j]);
+    return dot(contracted.data() + (i * static_cast<std::size_t>(m.S) + s) * kPad, w.data() + j * kPad, m.nref[s]);
+  }
+
   HostResult run(const Geometry& geometry, unsigned properties) {
     const std::size_t n = numbers.size();
     if (geometry.n_atoms != n) {
@@ -2257,13 +2319,20 @@ struct D3HostContext::Impl {
       if (result.has_gradient) result.gradient.clear();
       return result;
     }
+    StageTimer timer("d3", n);
+    // The pair term and the coordination numbers over atom pairs and images (HostImageSums), or over the lists.
+    const bool by_image = host.image_sums && m.damping == 0 && parameters.pair_active() &&
+                          images.prepare(lattice, n, std::max(parameters.cutoffs.cn, parameters.cutoffs.disp2));
     const std::array<double, kViews> radius{
         // DFT-D2 has no coordination numbers: an empty first view
-        parameters.damping == D3Parameters::kD2 ? 0.0 : parameters.cutoffs.cn + skin,
-        parameters.pair_active() ? parameters.cutoffs.disp2 + skin : 0.0,
+        by_image || parameters.damping == D3Parameters::kD2 ? 0.0 : parameters.cutoffs.cn + skin,
+        !by_image && parameters.pair_active() ? parameters.cutoffs.disp2 + skin : 0.0,
         parameters.atm_active() ? parameters.cutoffs.disp3 + skin : 0.0};
-    StageTimer timer("d3", n);
-    neighbors.ensure(geometry, lattice, radius, skin, result.info, stats);
+    if (!by_image || parameters.atm_active()) {
+      neighbors.ensure(geometry, lattice, radius, skin, result.info, stats);
+    } else {
+      neighbors.release();
+    }
     timer.mark("neighbors");
     const Graph& graph = neighbors.graph;
     result.info.cn_edges = graph.view_edges(0);
@@ -2275,8 +2344,18 @@ struct D3HostContext::Impl {
 
     // Coordination numbers and reference weights.
     std::vector<double> cn(n);
+    if (by_image) {
+      const ImageSumParameters p{m.pair.data(), m.S, m.s6, m.s8, m.cn_cutoff2, m.disp2_cutoff2};
+      if (images.run(x, species, p, derivatives, result.has_virial)) reject_coincident();
+      timer.mark("images");
+      images.accumulate(n, 1, cn.data(), [&](std::size_t j, double* sum) {
+        const double* counts = images.counts(j);
+        for (std::size_t i = 0; i < j; ++i) sum[i] += counts[i];
+        for (std::size_t i = 0; i <= j; ++i) sum[j] += counts[i];
+      });
+    }
 #pragma omp parallel for schedule(dynamic, 16)
-    for (std::int64_t ii = 0; ii < static_cast<std::int64_t>(n); ++ii) {
+    for (std::int64_t ii = 0; ii < static_cast<std::int64_t>(by_image ? 0 : n); ++ii) {
       const std::size_t i = static_cast<std::size_t>(ii);
       const Vec3 xi = load(x, ii);
       double sum = 0.0;
@@ -2327,7 +2406,8 @@ struct D3HostContext::Impl {
     else du.clear();
     timer.mark("cn_weights");
 
-    if (parameters.pair_active()) pair_term(m, graph, x, cell, species, w, u, du, {}, derivatives, acc);
+    if (by_image) pair_energy_by_image(derivatives);
+    else if (parameters.pair_active()) pair_term(m, graph, x, cell, species, w, u, du, {}, derivatives, acc);
     timer.mark("pair");
     path = {};
     if (parameters.atm_active()) {
@@ -2337,9 +2417,12 @@ struct D3HostContext::Impl {
       result.info.atm_accepted = counts.accepted;
       result.info.atm_c6_skipped = counts.c6_skipped;
     }
+    path.images = by_image ? images.images() : 0;
     timer.mark("atm");
     // CN-mediated derivatives (owner rows).
-    if (derivatives) {
+    if (derivatives && by_image) {
+      gradient_by_image(result.has_virial);
+    } else if (derivatives) {
 #pragma omp parallel for schedule(dynamic, 16)
       for (std::int64_t ii = 0; ii < static_cast<std::int64_t>(n); ++ii) {
         const std::size_t i = static_cast<std::size_t>(ii);
@@ -2380,6 +2463,8 @@ struct D3HostContext::Impl {
   std::vector<int> unique, species;
   Model m;
   NeighborCache neighbors;
+  HostImageSums images;
+  std::vector<double> pair_out;
   Accum acc;
   std::vector<double> w, dw, u, du;
   HostOptions host;

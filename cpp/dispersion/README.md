@@ -51,6 +51,16 @@ Coordinate wrapping is checked as an actual lattice-vector jump rather than a
 minimum-image displacement, conservatively triggering a rebuild; reuse is also
 disabled when the skin could conceal such a jump.
 
+On the host, the pair term and coordination numbers of D3 with rational damping
+use no neighbour list in a periodic cell (`src/host/host_image_sums.hpp`). The C6
+coefficient of an atom pair is the same for all its images, so the geometry
+enters through a few sums over the lattice translations per pair. With `b` the
+pair's displacement folded into the cell, a translation `T` can matter only if
+`|T| <= c + |b|`, so a table of translations ordered by length serves every pair
+as a prefix. The table (`src/core/image_table.hpp`) is kept while the cell
+deforms, with the strain bound above. Molecules, cells with few images within the
+cutoff and systems whose tables would exceed 256 MiB use the lists.
+
 The table generators and their shared standard-library helper are retained in
 `tools/`. With Python 3.11 or newer, run these commands from the repository root
 to verify the binaries, parameters and provenance manifests byte for byte:

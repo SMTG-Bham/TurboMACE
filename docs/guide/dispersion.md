@@ -77,7 +77,9 @@ result = total.compute(atoms)
 
 ## CPU performance
 
-The table gives warm-call timings for the correction and the underlying model.
+D3 with Becke-Johnson damping (also the modified one) needs no neighbour list for the pair term and the coordination numbers of a periodic system of up to about 1,800 atoms. The geometry enters them through sums over the periodic images of each atom pair, so one pass over the pairs gives the energy, forces and stress. Molecules, cells larger than about the cutoff, larger systems and the three-body term use lists. `TM_D3_IMAGES=0` uses them throughout.
+
+The table gives warm-call timings for the correction and the underlying model, measured with neighbour lists.
 
 <details>
 <summary>Ice Lake timings</summary>
