@@ -132,6 +132,8 @@ exclude_also = [
     "def _cuda_nl_core\\(",  # neighbors.py: the GPU cell-list search
     "def _cuda_nl_search\\(",
     "def _cuda_nl_numpy\\(",
+    "with torch\\.cuda\\.device\\(u\\.device\\):",  # constraints/bonds.py: the kernel of a correction
+    "if self\\.missed\\.is_cuda",  # constraints/bonds.py: its read-back
     "def capture\\(fn, side, pool",  # _graphed.py: CUDA-graph capture (CPU tensors run the function directly)
     "def _capture\\(self, key, args, device\\)",
     "class _StepGraphs\\b",  # pimd/driver.py: CUDA-graph replay of the PIMD step
