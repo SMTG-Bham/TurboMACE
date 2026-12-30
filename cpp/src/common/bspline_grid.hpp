@@ -175,6 +175,21 @@ inline int32_t next_count(int32_t m) {
   return m + p / 4;
 }
 
+// The interval count tried after an error e (above tol) with m intervals. The error falls as m^-6 for values and as m^-5
+// for slopes once the grid resolves the function, and more slowly before, so counts below 0.9 m (e / tol)^(1 / 5.5) are
+// skipped. above: the same count follows from every error between it and e.
+inline int32_t next_after(int32_t m, double e, double tol, double& above) {
+  int32_t n = next_count(m);
+  above = tol;
+  while (n < kMaxPerSeg) {
+    const double least = tol * std::pow(n / (0.9 * m), 5.5);
+    if (!(e > least)) break;
+    above = std::max(tol, least);
+    n = next_count(n);
+  }
+  return n;
+}
+
 // Group one pair's segments into runs: every segment gets at least the intervals it needs, a run costs kDegree extra
 // rows, and the total is the smallest possible. need[s] = 0: segment s is not stored (it ends a run).
 inline void group_runs(int64_t pi, const int32_t* need, int NS, std::vector<Run>& out) {
@@ -224,19 +239,21 @@ struct SegmentError {
   double e = 0, raw = 0;
   int32_t col = 0;
 };
+// An error above the tolerance, and the smallest relative error that leads to the same next step
 struct Miss {
   double raw;
   int32_t col;
+  double above;
 };
 
 // The grids of P pairs on NS segments. err(runs, e): the largest error of each segment of each run, e[k] for the k-th
 // segment in the order of the runs. used[P * NS]: segments to store (empty: all); checked(s): the accuracy of segment s
 // matters (its distances reach spline_rmin). Returns the final runs with their rows assigned, or none when a segment
-// would need more than kMaxPerSeg intervals; worst: the largest final error; misses[pi]: every error above the
-// tolerance on the way.
+// would need more than kMaxPerSeg intervals; misses[pi]: every error above the tolerance on the way. err must give a run
+// the same errors whichever other runs it comes with.
 template <class Err, class Checked>
 std::vector<Run> choose_grids(int64_t P, int NS, double tol, const std::vector<uint8_t>& used, Checked&& checked,
-                              Err&& err, double& worst, std::vector<std::vector<Miss>>& misses) {
+                              Err&& err, std::vector<std::vector<Miss>>& misses) {
   std::vector<int32_t> need(size_t(P * NS), 0);
   std::vector<uint8_t> open(size_t(P * NS), 0);
   for (int64_t gs = 0; gs < P * NS; ++gs) {
@@ -247,18 +264,19 @@ std::vector<Run> choose_grids(int64_t P, int NS, double tol, const std::vector<u
   std::vector<SegmentError> e;
   misses.assign(size_t(P), {});
   std::vector<Run> runs;
+  std::vector<int32_t> next(size_t(P * NS), 1);  // the interval count an open segment tries next
   // one spacing after another on the segments that still miss the tolerance, each stretch of them as one spline
   for (int32_t m = 1; m <= kMaxPerSeg; m = next_count(m)) {
     runs.clear();
     for (int64_t pi = 0; pi < P; ++pi)
       for (int s = 0; s < NS;) {
-        if (!open[size_t(pi * NS + s)]) {
+        if (!open[size_t(pi * NS + s)] || next[size_t(pi * NS + s)] != m) {
           ++s;
           continue;
         }
         const int most = int(std::max<int64_t>(1, kMaxRun / m));
         int j = s + 1;
-        while (j < NS && j - s < most && open[size_t(pi * NS + j)]) ++j;
+        while (j < NS && j - s < most && open[size_t(pi * NS + j)] && next[size_t(pi * NS + j)] == m) ++j;
         Run r;
         r.pi = pi;
         r.s0 = s;
@@ -267,7 +285,7 @@ std::vector<Run> choose_grids(int64_t P, int NS, double tol, const std::vector<u
         runs.push_back(r);
         s = j;
       }
-    if (runs.empty()) break;
+    if (runs.empty()) continue;
     err(runs, e);
     size_t k = 0;
     for (const Run& r : runs)
@@ -279,22 +297,27 @@ std::vector<Run> choose_grids(int64_t P, int NS, double tol, const std::vector<u
           continue;
         }
         if (!std::isfinite(e[k].e)) throw std::runtime_error("radial B-spline: nonfinite radial function");
-        misses[size_t(r.pi)].push_back({e[k].raw, e[k].col});
+        double above = tol;
+        next[gs] = next_after(m, e[k].e, tol, above);
+        misses[size_t(r.pi)].push_back({e[k].raw, e[k].col, above});
       }
   }
   if (std::any_of(open.begin(), open.end(), [](uint8_t o) { return o != 0; })) return {};
   // the runs of the tables; a segment that misses the tolerance in its final run gets more intervals
   std::vector<uint8_t> stale(size_t(P), 1);
   std::vector<std::vector<Run>> of(static_cast<size_t>(P));
-  std::vector<double> pair_err(size_t(P), 0.0);
   for (int round = 0;; ++round) {
     runs.clear();
     for (int64_t pi = 0; pi < P; ++pi) {
       if (!stale[size_t(pi)]) continue;
+      std::vector<Run> last = std::move(of[size_t(pi)]);
       of[size_t(pi)].clear();
       group_runs(pi, &need[size_t(pi * NS)], NS, of[size_t(pi)]);
-      runs.insert(runs.end(), of[size_t(pi)].begin(), of[size_t(pi)].end());
-      pair_err[size_t(pi)] = 0;
+      // a run of the round before passed, or its segments would need more intervals now
+      for (const Run& r : of[size_t(pi)])
+        if (std::none_of(last.begin(), last.end(),
+                         [&](const Run& q) { return q.s0 == r.s0 && q.s1 == r.s1 && q.m == r.m; }))
+          runs.push_back(r);
     }
     if (runs.empty()) break;
     err(runs, e);
@@ -302,10 +325,8 @@ std::vector<Run> choose_grids(int64_t P, int NS, double tol, const std::vector<u
     size_t k = 0;
     for (const Run& r : runs)
       for (int s = r.s0; s < r.s1; ++s, ++k) {
-        if (!checked(s)) continue;
-        pair_err[size_t(r.pi)] = std::max(pair_err[size_t(r.pi)], e[k].e);
-        if (e[k].e <= tol) continue;
-        misses[size_t(r.pi)].push_back({e[k].raw, e[k].col});
+        if (!checked(s) || e[k].e <= tol) continue;
+        misses[size_t(r.pi)].push_back({e[k].raw, e[k].col, tol});
         int32_t& n = need[size_t(r.pi * NS + s)];
         n = next_count(std::max(n, r.m));
         if (n > kMaxPerSeg) return {};
@@ -315,9 +336,7 @@ std::vector<Run> choose_grids(int64_t P, int NS, double tol, const std::vector<u
   }
   runs.clear();
   int64_t row = 0;
-  worst = 0;
   for (int64_t pi = 0; pi < P; ++pi) {
-    worst = std::max(worst, pair_err[size_t(pi)]);
     for (Run r : of[size_t(pi)]) {
       r.row0 = row;
       row += r.rows();
@@ -351,7 +370,8 @@ struct Build {
 // The grids of a build. now holds its settings, before the previous build. columns(list, now.pairs) gives the column
 // maxima of the pairs in list, err(runs, scale, e) the errors with that column scale, runs with the pairs' numbers.
 // A pair keeps its rows (from) when every decision of its search stays the same. The column scale only grows with the
-// elements, so an error within the tolerance stays within it, and a miss is checked in the column that caused it.
+// elements, so an error within the tolerance stays within it, and a miss is checked in the column that caused it: its
+// error may fall, but not so far that another interval count would follow.
 // The result is therefore the one of a build from nothing. False when a segment needs too many intervals.
 template <class Columns, class Err, class Checked>
 bool plan(Build& now, const Build& before, const std::vector<std::pair<int64_t, int64_t>>& keys, Columns&& columns,
@@ -386,7 +406,7 @@ bool plan(Build& now, const Build& before, const std::vector<std::pair<int64_t, 
     if (t.from >= 0) {
       const PairTable& old = before.pairs[size_t(t.from)];
       if (std::all_of(old.misses.begin(), old.misses.end(),
-                      [&](const Miss& m) { return m.raw / scale[size_t(m.col)] > now.tol; })) {
+                      [&](const Miss& m) { return m.raw / scale[size_t(m.col)] > m.above; })) {
         t.runs = old.runs;
         t.misses = old.misses;
         t.stored = old.stored;
@@ -397,7 +417,6 @@ bool plan(Build& now, const Build& before, const std::vector<std::pair<int64_t, 
     list.push_back(int64_t(k));
   }
   if (!list.empty()) {
-    double worst = 0;
     std::vector<std::vector<Miss>> misses;
     std::vector<Run> renamed;
     const std::vector<Run> runs = choose_grids(
@@ -407,7 +426,7 @@ bool plan(Build& now, const Build& before, const std::vector<std::pair<int64_t, 
           for (Run& q : renamed) q.pi = list[size_t(q.pi)];
           err(renamed, scale, e);
         },
-        worst, misses);
+        misses);
     if (runs.empty()) return false;
     for (const Run& r : runs) now.pairs[size_t(list[size_t(r.pi)])].runs.push_back(r);
     for (size_t k = 0; k < list.size(); ++k) now.pairs[size_t(list[k])].misses = std::move(misses[k]);

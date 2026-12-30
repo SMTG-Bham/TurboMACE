@@ -172,6 +172,24 @@ void check_pair_grids(bool rounded_float) {
             << " rows=" << radial.n_int << '\n';
 }
 
+// The interval count a B-spline search tries after an error: at most one step past the count its power law asks for,
+// and the same from every smaller error down to `above`, which reused grids rely on.
+void check_bspline_steps() {
+  namespace bs = turbomace::bspline;
+  const double tol = 1e-8;
+  for (int32_t m = 1; m < bs::kMaxPerSeg; m = bs::next_count(m))
+    for (double e = 1.001 * tol; e < 1e4; e *= 1.7) {
+      double above = 0, unused = 0;
+      const int32_t n = bs::next_after(m, e, tol, above);
+      assert(n > m && n <= bs::kMaxPerSeg && above >= tol && above < e);
+      const double least = 0.9 * m * std::pow(e / tol, 1 / 5.5);
+      assert(n == bs::next_count(m) || n <= std::max(1.25 * least, least + 1) * (1 + 1e-12));
+      for (double x : {0.01, 0.5, 0.99}) assert(bs::next_after(m, above + x * (e - above), tol, unused) == n);
+      if (above > tol) assert(bs::next_after(m, 0.999999 * above, tol, unused) < n);
+      assert(bs::next_after(m, 2 * e, tol, unused) >= n);
+    }
+}
+
 // The B-spline tables: the reported error, the jumps at the knots of a run and between runs, the size against cubic
 // tables and the two tolerances of an fp64 build.
 void check_bspline_table(bool rounded_float) {
@@ -459,6 +477,7 @@ int main(int argc, char** argv) {
   check_storage_and_continuity(false);
   check_pair_grids(false);
   check_packed_table();
+  check_bspline_steps();
   check_bspline_table(false);
   check_quintic_table(false);
   check_quintic_table(true);

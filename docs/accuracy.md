@@ -324,13 +324,13 @@ MACE-MPA-0), at the default tolerance.
 | Model | Tables | Size (MB) | Energy (eV/atom) | Pressure (eV/Å³) |
 | --- | --- | ---: | ---: | ---: |
 | MACE-MP-0 small, fp64 | cubic | 76.7 | 2.2 × 10⁻⁹ | 4.3 × 10⁻⁸ |
-| | B-spline | 5.7 | 2.8 × 10⁻¹⁰ | 1.8 × 10⁻⁹ |
+| | B-spline | 5.9 | 2.8 × 10⁻¹⁰ | 1.8 × 10⁻⁹ |
 | MACE-MP-0 medium, fp64 | cubic | 306 | 2.7 × 10⁻¹⁰ | 8.6 × 10⁻⁹ |
 | | B-spline | 21.0 | 1.4 × 10⁻¹⁰ | 1.4 × 10⁻⁹ |
 | MACE-MPA-0 medium, fp64 | cubic | 2,962 | 4.2 × 10⁻¹⁰ | 1.3 × 10⁻⁸ |
-| | B-spline | 358 | 4.0 × 10⁻¹¹ | 3.8 × 10⁻¹⁰ |
+| | B-spline | 360 | 4.0 × 10⁻¹¹ | 3.8 × 10⁻¹⁰ |
 | MACE-MPA-0 medium, fp32 | cubic | 2,006 | 6.4 × 10⁻⁷ | 1.2 × 10⁻⁷ |
-| | B-spline | 247 | 6.2 × 10⁻⁷ | 1.2 × 10⁻⁷ |
+| | B-spline | 286 | 6.1 × 10⁻⁷ | 1.2 × 10⁻⁷ |
 
 On CUDA, B-spline tables replace cubic tables that exceed the budget. Set
 `TM_BSPLINE=0` for cubic tables on the CPU or `TM_BSPLINE=1` for B-splines at

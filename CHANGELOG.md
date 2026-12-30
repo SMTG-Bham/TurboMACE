@@ -3,7 +3,7 @@
 ## Unreleased
 
 - The CPU stores its radial tables as [quintic B-splines](docs/accuracy.md#b-spline-tables), 7 to 14 times smaller
-  than cubic tables: 306 to 21 MB for MACE-MP-0 medium and 2,962 to 358 MB for MACE-MPA-0 with twelve elements in fp64.
+  than cubic tables: 306 to 21 MB for MACE-MP-0 medium and 2,962 to 360 MB for MACE-MPA-0 with twelve elements in fp64.
   The fp64 tables are built to a tenth of `spline_tol`, so energies are 2 to 10 times and pressures 6 to 34 times
   closer to the exact network. Time per call is unchanged or slightly shorter. CUDA uses B-splines, built on the GPU,
   in place of cubic tables over `spline_mem_budget`. Set `TM_BSPLINE=0` for cubic tables or `TM_BSPLINE=1` for
