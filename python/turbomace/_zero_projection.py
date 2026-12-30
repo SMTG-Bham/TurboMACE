@@ -19,6 +19,32 @@ def _fp32_live(w):
     return ~(np.abs(w.astype(np.float64, copy=False)) <= 2.0**-150)
 
 
+def rescaled(program):
+    """Screen fp64 programs with large factors before discarding tiny ones.
+
+    A factor of 2**97 brings 2**-150 up to half an ulp at one. Count
+    amplifications on either side of the small weight, including scales
+    split across maps. Do not let a small or unused weight cancel one.
+    This screens for large parameters, not activation or derivative bounds.
+    """
+    gain = 1.0
+    for op in program.ops:
+        for name in op.params.values():
+            w = program.tensors[name]
+            if w.dtype.kind == "f" and w.size:
+                # Two reductions avoid a temporary as large as the tensor.
+                peak = max(-float(w.min()), float(w.max()))
+                gain *= max(peak, 1.0)
+                if not gain < 2.0**97:  # also keep nonfinite inputs visible
+                    return True
+        for key in ("scale", "scales", "cst"):
+            if key in op.attrs:
+                gain *= max(float(np.max(np.abs(op.attrs[key]), initial=0.0)), 1.0)
+                if not gain < 2.0**97:
+                    return True
+    return False
+
+
 def flush_tiny_weights(program):
     """Set weights that round to zero in float32 to zero, in a private lowering view for a float64 CPU engine.
 

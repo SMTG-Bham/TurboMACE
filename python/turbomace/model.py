@@ -604,13 +604,16 @@ class TurboMACE:
             lowered_program = factor_radial_basis(program)
         fp32_cuda = self.is_cuda and engine_precision == "fp32"
         if (on_cpu or fp32_cuda) and not self.takes_system_inputs and not env_off("TM_ZERO_PROJECTION"):
-            from ._zero_projection import flush_tiny_weights, prune_zero_projection, trim_radial_suffix
+            from ._zero_projection import flush_tiny_weights, prune_zero_projection, rescaled, trim_radial_suffix
 
             pruned = prune_zero_projection(lowered_program, double=engine_precision == "fp64")
             if exact_cuda and pruned is not lowered_program:
                 pruned = trim_radial_suffix(pruned)
             if on_cpu and engine_precision == "fp64":
                 pruned = flush_tiny_weights(pruned)
+                # Check the original factors, including those just omitted.
+                if pruned is not lowered_program and rescaled(lowered_program):
+                    pruned = lowered_program
             lowered_program = pruned
         if (fp32_cuda and not self.takes_system_inputs and env_is("TM_PACK_ANGULAR", "1")
                 and self._sm100_repeated()):
