@@ -152,8 +152,26 @@ def test_profiles_are_reproducible_and_reject_unsupported_elements(profile, elem
 
 def _radial_model(engine, *slots):
     ops = [SimpleNamespace(op="radial", output=f"R{i}") for i in range(len(slots))]
-    return SimpleNamespace(engine=engine, notices=[], spline_error=0., program=SimpleNamespace(ops=ops),
+    return SimpleNamespace(engine=engine, is_hip=False, notices=[], spline_error=0., program=SimpleNamespace(ops=ops),
                            value_ids={op.output: slot for op, slot in zip(ops, slots)})
+
+
+@pytest.mark.parametrize("hip,table,available", [
+    (True, "cubic", True), (True, "bspline", False), (True, "xtable", False), (True, "quintic", False),
+    (False, "cubic", True), (False, "bspline", True), (False, "xtable", True), (False, "quintic", False),
+])
+@pytest.mark.parametrize("pin", [False, True])
+def test_spline_evidence_must_be_possible_on_the_backend(hip, table, available, pin):
+    path = {f"radial 3 {table}": 16, f"radial 7 {table}": 24}
+    tm = _radial_model(SimpleNamespace(memory_report=lambda: dict(path, spline_tables=40)), 3, 7)
+    tm.is_hip = hip
+    mode = dict(radial="spline", spline_tol=1e-7, required_table=table if pin else None)
+    if available:
+        runner.check_radial_path(tm, mode)
+    else:
+        with pytest.raises(RuntimeError, match="HIP|CPU"):
+            runner.check_radial_path(tm, mode)
+    assert mode["radial_methods"] == path and mode["spline_bytes"] == 40
 
 
 @pytest.mark.parametrize("path,size,requested", [
@@ -247,6 +265,8 @@ def test_table_target_and_oracle_limits_are_independent():
 @pytest.mark.parametrize("args", [
     ["--extra-spline-tol", "0"], ["--extra-spline-tol", "1e-7"], ["--extra-spline-tol", "nan"],
     ["--require-table", "spline"],
+    ["--require-table", "bspline"], ["--device", "hip:1", "--require-table", "xtable"],
+    ["--require-table", "quintic"], ["--cpu-control", "--require-table", "quintic"],
     ["--extra-spline-tol", "1e-8", "--extra-spline-tol", "1.0e-8"], ["--cpu-control", "--device", "hip"],
 ])
 def test_invalid_controls_rejected_before_starting(args, tmp_path):
