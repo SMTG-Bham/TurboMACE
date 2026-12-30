@@ -12,7 +12,8 @@ from torch.utils._python_dispatch import TorchDispatchMode
 
 from turbomace import load
 from turbomace.constraints import FixAtoms, FixBondLengths, FixCartesian, FixedPlane
-from turbomace.md import MD, NVE, NVT, Bussi, Langevin, NoseHooverChain, driver
+from turbomace.md import (MD, NPT, NVE, NVT, Bussi, CRescale, Langevin, LangevinPiston, MonteCarloBarostat,
+                          NoseHooverChain, driver)
 from turbomace.md._stepgraph import StepGraph
 
 
@@ -102,8 +103,9 @@ def verify(model, monkeypatch, ensemble, noise, constraints):
     compare(eager, replay)
     assert base.graph_steps == stats.graph_fallbacks == 0
     assert stats.graph_captures == 1 and stats.steps == 24
-    assert stats.graph_chunks > 0 and stats.graph_post_steps >= 23
-    for frames, cons in zip(replay, CONSTRAINTS[constraints]):
+    moves = getattr(getattr(ensemble, "barostat", None), "interval", 24)  # steps that move the volume stay eager
+    assert stats.graph_chunks > 0 and stats.graph_post_steps >= 24 - max(24 // moves, 1)
+    for frames, cons in zip(replay, CONSTRAINTS[constraints] if not isinstance(ensemble, NPT) else ()):
         for c in cons or ():
             if isinstance(c, FixAtoms):
                 x = np.asarray(frames.trajectory)[:, list(c.indices)]
@@ -123,6 +125,31 @@ def test_replayed_bonds(host, monkeypatch, ensemble, noise):
 @pytest.mark.parametrize("constraints", list(CONSTRAINTS)[1:])
 def test_replayed_constraints(host, monkeypatch, constraints):
     verify(host, monkeypatch, NVT(Langevin()), "torch", constraints)
+
+
+CELLS = {  # barostats that act after the step, in the middle of it, and on a few steps only
+    "rescale": lambda: NPT(Langevin(), CRescale(tau=20.)),
+    "piston": lambda: NPT(Langevin(), LangevinPiston(tau=20.)),
+    "monte-carlo": lambda: NPT(Langevin(), MonteCarloBarostat(interval=7, max_dv=.001)),
+}
+
+
+@pytest.mark.parametrize("constraints", list(CONSTRAINTS))
+@pytest.mark.parametrize("barostat", list(CELLS))
+def test_replayed_cells(host, monkeypatch, barostat, constraints):
+    if (barostat, constraints) == ("monte-carlo", "both"):
+        pytest.skip("a volume move does not take bonds with fixed atoms")
+    verify(host, monkeypatch, CELLS[barostat](), "torch", constraints)
+
+
+@pytest.mark.cuda
+@requires_cuda
+@pytest.mark.parametrize("constraints", CONSTRAINTS)
+@pytest.mark.parametrize("barostat", list(CELLS))
+def test_captured_cells(monkeypatch, barostat, constraints):
+    if (barostat, constraints) == ("monte-carlo", "both"):
+        pytest.skip("a volume move does not take bonds with fixed atoms")
+    verify(load(CHECKPOINT, device="cuda", radial="exact"), monkeypatch, CELLS[barostat](), "torch", constraints)
 
 
 @pytest.mark.cuda

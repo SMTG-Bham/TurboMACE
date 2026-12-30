@@ -1327,7 +1327,7 @@ class _BatchedMDRun:
         # step (the rebuild or the drop of a non-finite structure happens there), so trajectories are those of one
         # sync per step bit for bit. k is planned from the margin left to the skin (_plan_chunk).
         speculate = (sync_max > 1 and self.cfg["skin"] > 0 and plumed is None
-                     and (b.constraints is None or _replays_constraints(self.kind, b, self.varies_cell))
+                     and (b.constraints is None or _replays_constraints(self.kind, b))
                      and (not self.evaluates or self.movers is not None))
         single = True   # the next step syncs on its own (the first step, and a step that undid a chunk)
         plan_k = 1      # chunk length planned at the last sync
@@ -2580,9 +2580,9 @@ def _rebuild_cache_on():
     return not os.environ.get("TM_MD_REBUILD_CACHE", "").strip().startswith("0")
 
 
-def _replays_constraints(kind, b, varies_cell):
-    """Whether steps with the batch's constraints need no host (a moving cell compares cells there)."""
-    return kind == "cuda" and b.constraints.graph_safe and not varies_cell
+def _replays_constraints(kind, b):
+    """Whether steps with the batch's constraints need no host."""
+    return kind == "cuda" and b.constraints.graph_safe
 
 
 def _graph_single_on():

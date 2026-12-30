@@ -104,6 +104,9 @@ class StepGraph:
         self.ring = z(K, self.blob.numel())
         self.chk = z(K, 2)
         self.anchor, self.extra = z(N, 3), z()
+        # the virial that the drift's bond constraints add to the engine's, from the pre half to the post half
+        bonds = self.var_cell and b.constraints is not None and b.constraints.has_bonds and not stepper.molecular
+        self.shake = z(S, 3, 3) if bonds else None
         if self.var_cell:  # the strain form of the skin bound (neighbors.skin_bound): the reference of the list
             self.frac, self.cinv, self.cell0 = z(N, 3), z(S, 3, 3), z(S, 3, 3)
             self.ref_sys = b.system
@@ -255,6 +258,8 @@ class StepGraph:
         probe = self.Es.sum() + self.Fs.sum()
         b.nstep = self.nstep
         self.stepper.before_forces(b)
+        if self.shake is not None:
+            self.shake.copy_(b.w_shake)
         self._settle_state(b)
         if self.var_cell:  # a pre-step barostat may have moved the cell
             self._cell_ref()
@@ -268,7 +273,13 @@ class StepGraph:
         if b.native_bias is not None:
             b.native_bias.apply(b, self.nstep, self.Es, self.Fs, self.Ws)
         if b.constraints is not None:  # the engine has written unconstrained forces
+            b.w_shake = self.shake
+            if self.shake is not None:  # also where this step has no virial: a later one that is logged has
+                b.W = self.Ws
             self.stepper.constrain_forces(b)
+            if self.shake is not None:
+                self.Ws.copy_(b.W)
+                b.W = self.Ws
         if self.fused_post:
             self.core.md_post(self.pos_v.shape[0], 0.5 * b.dt, self.vel_v.data_ptr(), self.Fs.data_ptr(),
                               b.inv_mass.data_ptr(), self.nstep.data_ptr(),
@@ -413,6 +424,7 @@ class StepGraph:
             if self.Ws is not None and b.W is not None:
                 b.W = self.Ws
         self._bind_state(b)
+        b.w_shake = self.shake  # for an evaluation at the end of the run
         self._start = b.step
         if b.nl is not None and b.nl["version"] != self.nl_version:
             self._set_ref(b)

@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-- CUDA MD at a fixed cell replays its steps with constraints too: fixed atoms,
-  components, lines and planes, and [fixed bonds](docs/guide/constraints.md#rigid-water-in-md)
+- CUDA MD replays its steps with constraints too, at constant volume and at
+  constant pressure: fixed atoms, components, lines and planes, and [fixed bonds](docs/guide/constraints.md#rigid-water-in-md)
   in groups of up to eight. This replaces the option `TM_MD_GRAPH_BONDS=1`.
   Trajectories keep their bits.
 
