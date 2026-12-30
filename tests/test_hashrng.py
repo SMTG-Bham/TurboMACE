@@ -77,6 +77,20 @@ def test_hashed_normals_take_a_device_step_counter():
         assert torch.equal(hashed_normals(keys, step, 41), _frozen_hash_normal(keys * 1_000_003 + step, 41))
 
 
+@pytest.mark.parametrize("dim", [1, 3])
+@pytest.mark.parametrize("step", [None, 0, 17, STEP_MUL - 1, 5 * STEP_MUL + 3, 10**12, -5])
+def test_cpu_loop_matches_the_tensor_operations_bit_for_bit(dim, step, monkeypatch):
+    from turbomace import _hashrng
+
+    ids, stream = _ids(), (1 << 22) + 2
+    native = _hashrng._native(ids[::2], stream, dim, step, None)
+    per_key = normals(ids[::2], stream, dim, step=None if step is None else torch.full((len(ids[::2]),), step))
+    monkeypatch.setattr(_hashrng, "_native", lambda *a: None)
+    want = normals(ids[::2], stream, dim, step=step)
+    assert torch.equal(native, want) and torch.equal(per_key, want)
+    assert torch.equal(normals(ids[::2], stream, dim, step=step, out=torch.empty_like(want)), want)
+
+
 @pytest.mark.cuda
 @requires_cuda
 @pytest.mark.parametrize("step", [None, 0, 17, STEP_MUL - 1, 5 * STEP_MUL + 3, 10**12, -5])
@@ -93,7 +107,7 @@ def test_cuda_kernel_matches_the_tensor_operations(step, monkeypatch):
     drawn = [normals(ids, stream, step=s) for s in steps] + [normals(ids, stream, step=steps[-1], out=out)]
     # (every second key is not contiguous)
     assert drawn[-1] is out and torch.equal(normals(ids[::2], stream, step=step), out[::2]) and len(calls) == len(steps) + 2
-    monkeypatch.setattr(_hashrng, "_cuda_normals", lambda *a: None)
+    monkeypatch.setattr(_hashrng, "_native", lambda *a: None)
     want = normals(ids, stream, step=step)
     for z in drawn:
         torch.testing.assert_close(z, want, rtol=1e-14, atol=1e-15)

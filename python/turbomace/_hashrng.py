@@ -6,7 +6,8 @@ callers keep their own key and stream arithmetic, which checkpoints and restarts
 
 * :func:`normals`: MD with ``noise="hash"`` (:func:`turbomace.md.integrators.hashed_normals`), DD velocities and
   rattles (:func:`turbomace.domain_decomposition.system._hash_normal`) and PIMD (:mod:`turbomace.pimd.noise`, which
-  mixes its keys and tags with two rounds first). One kernel on CUDA (``cpp/src/cuda/cuda_noise.cu``);
+  mixes its keys and tags with two rounds first). One kernel on CUDA and one loop on the CPU
+  (``cpp/include/turbomace/hash_noise.hpp``);
 * :func:`turbomace.md.exchange.hash_uniform`, one uniform per key and step.
 
 Pinned by ``tests/test_hashrng.py``.
@@ -52,25 +53,44 @@ def box_muller(u, dim: int):
     return (-2.0 * u[:, :dim].log()).sqrt() * ((2.0 * math.pi) * u[:, dim:]).cos()
 
 
-def _cuda_normals(keys, stream, step, out):
-    """:func:`normals` with ``dim=3`` from the CUDA kernel into ``out``, or ``None`` where it does not apply."""
+def _cuda_normals(keys, step, offset, out):
+    """:func:`normals` with ``dim=3`` from one kernel, or ``None`` where it does not apply."""
     import torch
 
     from . import _core
 
-    offset = stream * 6 * STREAM_MUL + OFFSET
-    tensor = isinstance(step, torch.Tensor)
-    if (torch.version.hip is not None or not hasattr(_core, "_cuda_hash_normals") or abs(offset) > MASK // 2
-            or keys.dtype != torch.int64 or (tensor and (step.dim() or step.dtype != torch.int64 or not step.is_cuda))):
+    device_step = isinstance(step, torch.Tensor)
+    if (torch.version.hip is not None or not hasattr(_core, "_cuda_hash_normals")
+            or (device_step and (step.dim() or step.dtype != torch.int64 or not step.is_cuda))):
         return None
     if out is None:
         out = torch.empty((len(keys), 3), dtype=torch.float64, device=keys.device)
     keys = keys.contiguous()
     with torch.cuda.device(keys.device):
-        _core._cuda_hash_normals(len(keys), keys.data_ptr(), step is not None, 0 if tensor or step is None else fold_step(step),
-                                 step.data_ptr() if tensor else 0, offset, out.data_ptr(),
+        _core._cuda_hash_normals(len(keys), keys.data_ptr(), step is not None,
+                                 0 if device_step or step is None else fold_step(step),
+                                 step.data_ptr() if device_step else 0, offset, out.data_ptr(),
                                  torch.cuda.current_stream().cuda_stream)
     return out
+
+
+def _native(keys, stream, dim, step, out):
+    """:func:`normals` with the engine module: one kernel on CUDA, a loop for the uniforms on the CPU. ``None`` where
+    it does not apply."""
+    import torch
+
+    from . import _core
+
+    offset = stream * 2 * dim * STREAM_MUL + OFFSET
+    if keys.dtype != torch.int64 or abs(offset) > MASK // 2:
+        return None
+    if keys.is_cuda and dim == 3:
+        return _cuda_normals(keys, step, offset, out)
+    if keys.device.type != "cpu" or (isinstance(step, torch.Tensor) and step.dim()):
+        return None
+    u = torch.empty((len(keys), 2 * dim), dtype=torch.float64)
+    _core._hash_uniforms(keys.numpy(), step is not None, 0 if step is None else fold_step(int(step)), offset, u.numpy())
+    return box_muller(u, dim) if out is None else out.copy_(box_muller(u, dim))
 
 
 def normals(keys, stream: int, dim: int = 3, step=None, out=None):
@@ -79,10 +99,9 @@ def normals(keys, stream: int, dim: int = 3, step=None, out=None):
     ``out``: a contiguous float64 tensor for them."""
     import torch
 
-    if keys.is_cuda and dim == 3:
-        z = _cuda_normals(keys, stream, step, out)
-        if z is not None:
-            return z
+    z = _native(keys, stream, dim, step, out)
+    if z is not None:
+        return z
     x = keys.to(torch.int64)
     if step is not None:
         x = x * STEP_MUL + fold_step(step)
