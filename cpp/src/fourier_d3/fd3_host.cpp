@@ -179,6 +179,7 @@ struct HostFourierD3Context::Impl {
   std::vector<double> sw, sdw;  // [n][3][order]
   std::vector<int> bin_of, bin_start, bin_list, image;
   std::vector<int> spread_order, block_start;
+  FourierD3StartCell start_cell;
   // diagnostics
   std::map<std::string, double> info;
   int table_builds = 0;
@@ -213,6 +214,8 @@ std::int64_t HostFourierD3Context::max_index() const noexcept {
 void HostFourierD3Context::set_decomposition(const std::vector<double>& lam, const std::vector<double>& v) {
   fd3::set_decomposition(impl_->tab, lam, v);
 }
+
+void HostFourierD3Context::set_start_cell(const double* cell) { impl_->start_cell.set(cell); }
 
 std::map<std::string, double> HostFourierD3Context::info() const { return impl_->info; }
 
@@ -252,7 +255,7 @@ void HostFourierD3Context::compute(const double* positions, const double* cell, 
   const auto at = [&](long long i) -> long long { return s.indices.empty() ? i : s.indices[i]; };
 
   // ------------------------------------------------------------------------------------------- mesh
-  const auto mesh = fourier_d3_mesh(s.opt, s.n, cell);
+  const auto mesh = fourier_d3_mesh(s.opt, s.n, cell, s.start_cell.get());
   const int K0 = mesh[0], K1 = mesh[1], K2 = mesh[2], H = K2 / 2 + 1;
   const std::size_t M = std::size_t(K0) * K1 * K2, Mh = std::size_t(K0) * K1 * H;
   const int channels = S * R;

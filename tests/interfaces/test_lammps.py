@@ -86,6 +86,40 @@ def test_lammps_fourier_d3_keyword_matches_the_model_correction(tmp_path, model_
                        more="fourier_d3 1.0 0.7875 0.4289 4.4407 fd3_mesh 16 18 20", dispersion=fd3)
 
 
+@_variants("variant", ["staged", "cpu"])
+def test_lammps_fourier_d3_keeps_its_mesh_during_a_run(tmp_path, model_path, variant):
+    """The default mesh of a run is that of its first box, so the energy has no jumps while the box grows past the next
+    mesh size. The next run chooses again."""
+    PLUGIN, RUN, extra = lammps_variant(variant)
+    from ase.build import bulk
+    from ase.io import write
+
+    atoms = bulk("C", "diamond", a=3.57, cubic=True) * (2, 2, 4)
+    atoms.set_atomic_numbers(np.random.default_rng(5).choice((1, 6, 8), size=len(atoms)))
+    atoms.rattle(0.05, seed=5)
+    write(tmp_path / "data.lmp", atoms, format="lammps-data", specorder=["H", "C", "O"], masses=True)
+
+    def energies(mesh):
+        rows = _energy_rows(run_lammps(tmp_path, 1, f"""{_HEAD}read_data data.lmp
+plugin load {PLUGIN}
+pair_style turbomace {model_path()} precision fp64 {extra} fourier_d3 1.0 0.7875 0.4289 4.4407 {mesh}
+pair_coeff * * H C O
+fix grow all deform 1 z scale 1.04 remap x
+thermo_style custom step pe
+thermo_modify format float %.15g
+thermo 1
+run 5
+run 0
+""", RUN))
+        assert [step for step, _ in rows] == [0, 1, 2, 3, 4, 5, 5]
+        return np.array([e for _, e in rows])
+
+    default, start, end = (energies(mesh) for mesh in ("", "fd3_mesh 16 16 18", "fd3_mesh 16 16 20"))
+    np.testing.assert_allclose(default[:6], start[:6], rtol=0, atol=1e-9)
+    np.testing.assert_allclose(default[6], end[6], rtol=0, atol=1e-9)
+    assert np.abs(start - end).min() > 1e-6  # the two meshes differ at every step
+
+
 @_variants("variant,ghbuf", [("staged", "no"), ("staged", "yes"), ("cpu", "yes")])
 def test_lammps_ghbuf_keyword(tmp_path, model_path, variant, ghbuf):
     """`ghbuf no|yes` turns the CUDA engine's per-edge dE/dH rows off or on: the same results either way

@@ -179,8 +179,10 @@ class FourierD3:
     mesh : int or sequence of int, optional
         Mesh points per axis (an integer for all three). With neither mesh option, use the paper's Table 1 by atom count
         (16, 32, 64, 128 for up to 200, 2000, 20000 and more atoms), and more points along a lattice vector where
-        that would space them by more than 0.8 Angstrom: the next even size with no prime factor above 5. The mesh
-        can then change with the cell. Set ``mesh`` to keep it fixed.
+        that would space them by more than 0.8 Angstrom: the next even size with no prime factor above 5. An MD run,
+        a relaxation and a LAMMPS run keep the mesh of their first cell, so that the energy has no jumps as the cell
+        changes; a vector gets a quarter more points when they become more than 1 Angstrom apart. Separate
+        calculations follow the cell. Set ``mesh`` to keep it fixed there.
     mesh_spacing : float, optional
         Maximum spacing in Angstrom along each lattice vector. Mesh summation uses at least four points per axis
         and rounds up each vector length divided by the spacing. Mutually exclusive with an explicit ``mesh``.

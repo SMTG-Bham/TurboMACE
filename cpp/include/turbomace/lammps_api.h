@@ -133,7 +133,8 @@ typedef struct tm_lammps_api {
      max_rank; device: a CUDA device index, or < 0 for the host (OpenMP). Returns NULL with a message in err (also
      when the library was built without dispersion). fd3_compute: host arrays x[n*3] and cell[9] (rows are the box
      vectors, Angstrom); writes energy[1] (eV), forces[n*3] (eV/Angstrom), virial[9] (dE/dstrain, eV, symmetrised)
-     and node_energy[n] (eV; may be NULL). Returns 0, or nonzero with a message in err. */
+     and node_energy[n] (eV; may be NULL). Returns 0, or nonzero with a message in err. A context keeps the default
+     mesh of the first cell it computes, so that the energy has no jumps as the box changes: make one per run. */
   void* (*fd3_create)(const int32_t* numbers, int64_t n, const double* real_params, const int32_t* int_params,
                       int device, char* err, int errlen);
   void (*fd3_destroy)(void* fd3);

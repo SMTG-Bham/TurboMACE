@@ -42,6 +42,7 @@ from .._stress import voigt6
 from ..neighbors import AUTO_SKIN_ATOMS, _mp_program, call_atoms, check_skin, packed_skin, resolve_skin, skin_bound
 from . import integrators as integ
 from .ensembles import NVE, NVT, as_ensemble
+from . import _multistep
 from .stepper import MDState, MDStepper
 from .schedule import KtSchedule, resolve as resolve_schedule, target_at, warn_unfollowed
 from ._stepgraph import StepGraph, fused_max_atoms, md_backend, split_blocks
@@ -70,7 +71,7 @@ def _is_committee(model):
     return isinstance(model, Committee)
 
 
-def _log_array(rows, stress, hma=False, qtb=False, force_dev=False, bias=False, bias_fields=()):
+def _log_array(rows, stress, hma=False, qtb=False, force_dev=False, bias=False, bias_fields=(), fast=False):
     """Restore the stress tensor and optional estimator columns in the structured log."""
     dtype = LOG_STRESS_DTYPE if stress else LOG_DTYPE
     if hma:
@@ -81,6 +82,8 @@ def _log_array(rows, stress, hma=False, qtb=False, force_dev=False, bias=False, 
         dtype = np.dtype(dtype.descr + [("qtb_fdt", np.float64)])
     if force_dev:  # a Committee: the largest per-atom force deviation of the members
         dtype = np.dtype(dtype.descr + [("force_dev", np.float64)])
+    if fast:  # MD(..., fast_model=...): the relative error of the fast model's forces
+        dtype = np.dtype(dtype.descr + [("fast_error", np.float64)])
     if bias:  # a PLUMED bias: its energy (the energy column is the model's; conserved includes both)
         dtype = np.dtype(dtype.descr + [("bias", np.float64)])
     if bias_fields:
@@ -127,7 +130,8 @@ class MDResult:
         estimators for crystals (:class:`turbomace.md.HMA`). With :class:`turbomace.md.AdaptiveQTB`,
         ``qtb_fdt`` is the RMS fluctuation-dissipation residual of the latest completed noise segment. With a
         :class:`turbomace.committee.Committee` as the model, ``force_dev`` (eV/Angstrom) is the largest per-atom
-        deviation of the members' forces.
+        deviation of the members' forces. With ``MD(model, fast_model=...)``, ``fast_error`` is
+        ``|F_model - F_fast| / |F_model|`` over the structure's mass-weighted forces at this step.
     trajectory : numpy.ndarray or None
         Positions ``(frames, n, 3)`` every ``trajectory_interval`` steps, or ``None``.
     trajectory_steps : numpy.ndarray or None
@@ -194,6 +198,7 @@ class MDStats:
     graph_post_steps: int = 0  # a failed pre-step check can skip the post half
     fused_pre_steps: int = 0  # launches in replay, excluding capture and warm-up
     fused_post_steps: int = 0
+    full_evaluations: int = 0  # with fast_model: evaluations of the model itself, including undone steps
 
     @property
     def atom_steps_per_s(self) -> float:
@@ -478,6 +483,17 @@ class MD(_SimulationConfig):
         (``energy_hma``, ``pressure_hma``, ``hma_fdr``; :class:`turbomace.md.HMA`). Fixed-cell ``NVT`` at a constant
         temperature only, without constraints or ``domains``; not for liquids, diffusing atoms or a crystal near
         melting. Default ``None``: the log and its cost are unchanged.
+    fast_model : TurboMACE or Program or str or path-like, optional
+        Multiple time stepping: integrate this inexpensive model at every step and add the difference to ``model``
+        as an impulse every ``full_every`` steps, the only steps at which ``model`` is evaluated.
+        :func:`turbomace.md.fit_fast_model` makes one. The trajectory differs from the ordinary one and depends on
+        ``full_every``; check it as you would a time step of ``full_every * timestep`` (see the MD guide). NVE and
+        NVT (``Langevin``, ``Bussi``, ``Berendsen``, ``Andersen``, ``NoseHooverChain``) at a fixed cell on one CPU
+        or CUDA device, without ``hma``, ``bias``, ``exchange`` or ``domains``. The log, whose energies, pressure
+        and forces are those of ``model``, gains ``fast_error`` (:class:`MDResult`).
+    full_every : int, optional
+        With ``fast_model``: steps from one evaluation of ``model`` to the next (default 1). ``steps``,
+        ``first_step`` and ``log_interval`` must be multiples of it.
     trajectory_interval : int, optional
         Keep the positions every this many steps (default 0: none).
     noise : str, optional
@@ -531,6 +547,8 @@ class MD(_SimulationConfig):
         constraints="auto",
         log_stress=False,
         hma=None,
+        fast_model=None,
+        full_every=1,
         device=None,
         precision=None,
         radial=None,
@@ -542,6 +560,15 @@ class MD(_SimulationConfig):
         head=None,
     ):
         ensemble = as_ensemble(ensemble)
+        if not math.isfinite(full_every) or int(full_every) != full_every or full_every < 1:
+            raise ValueError("full_every must be a positive integer")
+        if fast_model is None and full_every != 1:
+            raise ValueError("full_every needs a fast_model for the steps in between")
+        if fast_model is not None:
+            _multistep.check_ensemble(ensemble)
+            if domains is not None or hma is not None or type(model).__name__ == "MultiGPU":
+                raise NotImplementedError("fast_model runs on one device, without domains, MultiGPU or hma")
+            _multistep.check_steps(int(full_every), log_interval=log_interval)
         if hma is not None:
             from .hma import HMA
 
@@ -579,6 +606,8 @@ class MD(_SimulationConfig):
             constraints=constraints,
             log_stress=bool(log_stress),
             hma=hma,
+            fast_model=fast_model,
+            full_every=int(full_every),
             device=device,
             precision=precision,
             radial=radial,
@@ -727,6 +756,10 @@ class MD(_SimulationConfig):
         if not math.isfinite(first_step) or int(first_step) != first_step or first_step < 0:
             raise ValueError("first_step must be a nonnegative integer")
         first_step = int(first_step)
+        if self.fast_model is not None:
+            _multistep.check_steps(self.full_every, steps=steps, first_step=first_step)
+            if bias is not None or exchange is not None:
+                raise NotImplementedError("fast_model does not support bias or exchange")
         native = None
         if bias is not None:
             from .montecarlo import MonteCarloBarostat
@@ -884,6 +917,12 @@ class MD(_SimulationConfig):
             check_hma(self.hma, ensemble, ramps, bound, domains)
             hma_refs = self.hma.references(structures)
         tm = self._resolve_model()
+        if self.fast_model is not None:
+            split = self.__dict__.get("_split_model")
+            if split is None:  # a path loads once, as the model's own
+                split = _multistep.split_model(tm, self.fast_model, self.full_every)
+                object.__setattr__(self, "_split_model", split)
+            tm = split
         items = []
         for i, at in enumerate(structures):
             masses = np.asarray(at.get_masses(), dtype=np.float64)
@@ -978,7 +1017,8 @@ class MD(_SimulationConfig):
             hash_noise=noise == "hash",
             log_stress=self.log_stress,
             hma=self.hma,
-            force_dev=_is_committee(tm),  #
+            force_dev=_is_committee(tm if self.fast_model is None else tm.models[1]),
+            split=self.fast_model is not None,
         )
         stats = MDStats()
         results: list = [None] * len(items)
@@ -1064,6 +1104,8 @@ def _packed_skin(cfg, items, dev, model):
     if cfg["skin"] != "auto" or len(items) != 1 or dev.type != "cuda":
         return 0.0
     item = items[0]
+    if isinstance(model, _multistep.SplitModel):  # rebuilds cost two searches: as wide as the full model's own runs
+        model = model.models[1]
     return packed_skin(model, item.n, item.cell, item.pbc, dev)
 
 
@@ -1363,7 +1405,7 @@ class _BatchedMDRun:
                     rebuild = not status[0] < self.cfg["skin"]
                     try:
                         self.evaluate(b, rebuild, b.any_periodic and (log_now or needs_virial), exact=False, probe=False,
-                                 out=sg.outputs)
+                                 out=sg.outputs, step=nxt)
                     except _Runaway:  # structures blew up in this step: from before it, without them
                         outcome = "bad"
                     except RuntimeError as exc:
@@ -1520,7 +1562,7 @@ class _BatchedMDRun:
                                 if fail is not None:
                                     break
                         self.evaluate(b, False, b.any_periodic and (log_now or needs_virial), exact=False, probe=False,
-                                 out=sg.outputs)
+                                 out=sg.outputs, step=nxt)
                         sg.post()
                         self.stats.graph_post_steps += 1
                         self.stats.fused_post_steps += int(sg.fused_post)
@@ -1598,7 +1640,7 @@ class _BatchedMDRun:
                         if fail is not None:
                             break
                     probe = self.evaluate(b, False, b.any_periodic and (log_now or needs_virial), exact=False,
-                                          log=log_now)
+                                          log=log_now, step=nxt)
                     self.after_forces(b, log_now)
                     self.finish_step(b, nxt, log_now)
             except _Runaway:  # a structure blew up inside the chunk: back to its start, single steps drop it
@@ -1721,9 +1763,11 @@ class _BatchedMDRun:
         or a force is; it may also overflow for huge finite values, which only costs a replay). ``out``: the step
         graphs' static output buffers (energy, forces, virial), which the engine then writes directly. ``log``: a log
         step; float32 state (Metal) also takes the per-atom energies then, which the log row sums in float64.
-        ``step``: the number of the step these positions end (default ``b.step``), for a PLUMED bias."""
+        ``step``: the number of the step these positions end (default ``b.step``), for a PLUMED bias and the
+        multiple-time-step split."""
         virial = virial or (self.virial_always and b.any_periodic)
         node = log and b.pos_lo is not None
+        b.force_step = b.step if step is None else step
         plumed = self.cfg.get("plumed")
         if plumed is not None:  # the positions to the host before the model's launch: PLUMED overlaps the model
             plumed.stage(b)
@@ -1894,6 +1938,8 @@ class _BatchedMDRun:
             row = torch.cat([row, bath.deviation(b)[:, None]], 1)
         if self.cfg.get("force_dev"):  # a Committee: kept on the batch by its evaluator at the last evaluation
             row = torch.cat([row, b.force_dev.to(row.dtype)[:, None]], 1)
+        if self.cfg.get("split"):
+            row = torch.cat([row, _multistep.fast_error(b).to(row.dtype)[:, None]], 1)
         if bias_energy is not None:
             row = torch.cat([row, bias_energy.to(row.dtype)[:, None]], 1)
         if native is not None:
@@ -1996,7 +2042,7 @@ class _BatchedMDRun:
         native = self.cfg.get("native_bias")
         log = _log_array(it.log, self.cfg["log_stress"], self.cfg.get("hma") is not None,
                          isinstance(bath, AdaptiveQTB), self.cfg.get("force_dev", False),
-                         self.cfg["has_bias"], native.fields if native else ())
+                         self.cfg["has_bias"], native.fields if native else (), self.cfg.get("split", False))
         if not failed and hasattr(native, "write"):
             native.velocities[it.index] = it.velocities.copy()
             native.write(it.index)
@@ -2042,7 +2088,8 @@ class _BatchedMDRun:
                           f"(an atom moves more than {_RUNAWAY_STEP:g} A per step at the last step, with finite "
                           "energies and forces: the time step is too large for this system) and finish as failed")
         items_now = self.to_items(b, b.pos, b.vel)
-        e, f = b.energy.cpu().numpy().astype(np.float64), b.forces.cpu().numpy().astype(np.float64)
+        e = b.energy.cpu().numpy().astype(np.float64)
+        f = _multistep.model_forces(b) if self.cfg.get("split") else b.forces.cpu().numpy().astype(np.float64)
         # a PLUMED bias: the results are those of the biased run, result.bias the bias's part of the energy
         if b.native_bias is not None:
             bias_e = getattr(b, "final_bias", b.comp_state[-1]["energy"]).cpu().numpy()

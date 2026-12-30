@@ -29,6 +29,10 @@ class BatchedEvaluator:
         # the cell cannot change while a graph lives, so the dispersion may read it from a host copy taken once per
         # graph; a fixed-cell relaxation sets it without fixed_cell, which also selects build_graph's caching
         self.host_fixed_cell = fixed_cell
+        # FourierD3 keeps the mesh of each structure's first cell as the cell changes: no energy jumps
+        self.start_cells = None
+        if getattr(getattr(model, "dispersion", None), "model", None) == "fourier_d3":
+            self.start_cells = [np.array(at.cell.array, dtype=np.float64) for at in structures]
         self.nl_ws = {}  # receives the search's bin table at each rebuild (build_graph round 2)
         self.charges = _dispersion_charges(model, structures)
         self.polar = _polar_inputs(model, structures)  # charge, spin and field of polar models
@@ -43,6 +47,8 @@ class BatchedEvaluator:
         kw = _dispersion_inputs(self.model, self.charges, cell, pbc, batch.items, self.polar)
         if kw and host_cells is not None:
             kw["host_cells"] = host_cells
+        elif kw and self.start_cells is not None:  # a cell that can change
+            kw["start_cells"] = np.stack([self.start_cells[it.index] for it in batch.items])
         feats = select_features(self.features, [it.index for it in batch.items])
         if feats is not None:
             kw["features"] = feats
@@ -64,25 +70,29 @@ class BatchedEvaluator:
             host = graph["host_geometry"] = (np.ascontiguousarray(pbc, dtype=bool), cells)
         return host
 
+    def build(self, batch, positions, cell, cache=None):
+        """Replace the batch's neighbour graph without evaluating the model."""
+        batch.nl = None
+        batch.nl = build_graph(
+            self.model,
+            positions,
+            cell,
+            batch.pbc,
+            batch.system,
+            len(batch.counts),
+            self.r_list,
+            fixed_cell=self.fixed_cell,
+            cache=cache,
+            ws=self.nl_ws,
+        )
+        self.stats.rebuilds += 1
+
     def evaluate(self, batch, positions, cell, *, rebuild, virial, cache=None, out=None,
                  reserve=None, reserve_bytes=0, forces=True, node_energy=False):
         tm = self.model
         rebuilt = rebuild or batch.nl is None
         if rebuilt:
-            batch.nl = None
-            batch.nl = build_graph(
-                tm,
-                positions,
-                cell,
-                batch.pbc,
-                batch.system,
-                len(batch.counts),
-                self.r_list,
-                fixed_cell=self.fixed_cell,
-                cache=cache,
-                ws=self.nl_ws,
-            )
-            self.stats.rebuilds += 1
+            self.build(batch, positions, cell, cache)
         graph = batch.nl
         kw = self.model_inputs(batch, cell)
         edges, extra = graph_inputs(tm, graph, batch.species, batch.system32, cell, len(batch.counts),

@@ -541,6 +541,7 @@ struct CudaFourierD3Context::Impl {
   DeviceBuffer<unsigned char> cub_temp;
   DeviceBuffer<cufftDoubleComplex> spec;
   DeviceBuffer<unsigned long long> edges;
+  FourierD3StartCell start_cell;
   std::array<int, 3> mesh{0, 0, 0};
   int plan_channels = 0;
   cufftHandle plan_r2c = 0, plan_c2r = 0;
@@ -606,6 +607,8 @@ void CudaFourierD3Context::set_decomposition(const std::vector<double>& lam, con
   impl_->tables_uploaded = false;
 }
 
+void CudaFourierD3Context::set_start_cell(const double* cell) { impl_->start_cell.set(cell); }
+
 std::map<std::string, double> CudaFourierD3Context::info() const {
   auto& s = *impl_;
   auto out = s.info;
@@ -645,7 +648,7 @@ void CudaFourierD3Context::compute_ptr(std::uintptr_t positions, const double* c
     s.tables_uploaded = true;
   }
   const int* idx = s.indices.empty() ? nullptr : s.d_idx.ptr;
-  const auto mesh = fourier_d3_mesh(s.opt, s.n, cell);
+  const auto mesh = fourier_d3_mesh(s.opt, s.n, cell, s.start_cell.get());
   const int K0 = mesh[0], K1 = mesh[1], K2 = mesh[2], H = K2 / 2 + 1;
   const std::size_t M = std::size_t(K0) * K1 * K2, Mh = std::size_t(K0) * K1 * H;
   const int channels = S * R;

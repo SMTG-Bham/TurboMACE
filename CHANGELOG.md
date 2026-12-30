@@ -11,6 +11,10 @@
 - Element pairs whose covalent radii have the same sum to 2⁻⁴⁰ Å share a radial table. Sums that differed by
   rounding had separate tables. The CPU's search for cubic tables starts from the neighbouring segment and takes
   about half the time (`TM_GRID_NEIGHBOUR=0` for the previous search).
+- [MD can call the model every few steps](docs/guide/md.md#call-the-model-every-few-steps)
+  with `MD(model, fast_model=fast, full_every=K)`. `fit_fast_model` fits the
+  inexpensive model that is integrated in between to a short ordinary run.
+  NVE and NVT at a fixed cell on the CPU and CUDA (#1021).
 
 - [Relaxed-ion scans](docs/guide/scans.md#relax-internal-coordinates)
   batch fixed-cell relaxations before fitting volumes or differentiating
@@ -142,7 +146,8 @@
   mesh points along cell vectors that the default mesh left more than 0.8 Å
   between points. This changes default energies, forces and stresses in long
   cells, such as slabs with vacuum and stacked layers. Compact cells keep
-  their mesh.
+  their mesh. `MD`, `Relaxation` and LAMMPS runs keep the mesh of their first
+  cell as the cell changes, so the energy has no jumps.
 
 - [Static scans](docs/guide/scans.md) evaluate trajectories, fit equations
   of state, measure elastic tensors and scan surface energies, adsorption

@@ -92,6 +92,13 @@ class _SumEvaluator:
                     for model, _, _ in self.terms]
         return batch.nl["components"]
 
+    def build(self, batch, positions, cell):
+        """Replace the neighbour graphs of all terms without evaluating a model."""
+        slots = self._slots(batch, positions, True)
+        for slot, (_, _, evaluator) in zip(slots, self.terms):
+            evaluator.build(slot, positions, cell)
+        batch.nl = dict(ref=slots[0].nl["ref"], version=slots[0].nl["version"], components=slots)
+
     def evaluate(self, batch, positions, cell, *, rebuild, virial, forces=True, node_energy=False,
                  out=None, cache=None, reserve=None, reserve_bytes=0):
         slots = self._slots(batch, positions, rebuild)

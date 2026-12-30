@@ -18,6 +18,10 @@ Run dynamics and read results
 
 .. autoclass:: MD
 
+.. autofunction:: sample_frames
+
+.. autofunction:: fit_fast_model
+
 .. autoclass:: QuarticNVE
    :members:
 
