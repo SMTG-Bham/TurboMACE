@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- CUDA `Relaxation` of long lists of small structures builds the result
+  objects while the GPU computes, and refills its batches by the step times
+  of current GPUs, so it refills more rarely. Structures can share their
+  batches with others than before, which can change results in the last
+  digits.
+
 - CUDA MD and path-integral runs reuse the memory of earlier runs' step
   graphs. Before, each constant-pressure run left another 70 to 100 MiB in
   PyTorch's cache.

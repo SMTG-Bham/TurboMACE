@@ -18,9 +18,9 @@ the earlier rule that measured them). ``"eager"`` refills as soon as anything fi
 refills once fewer than ``t`` of the batch's atoms are still live.
 
 **Refill cost.** The finished structures are gathered and copied to pinned host memory without waiting (their
-ASE objects are built when the run ends), the index tensors of the new batch come from one host copy, and the
-cell stiffness scale is built only for the optimiser that reads it (``TM_REFILL_FAST=0``: the earlier path,
-bit-identical results).
+ASE objects are built while the GPU computes later steps), the index tensors of the new batch come from one host
+copy, and the cell stiffness scale is built only for the optimiser that reads it (``TM_REFILL_FAST=0``: the earlier
+path, bit-identical results).
 
 **Cost model.** A step of ``n`` atoms takes ``t(n) = a + b n``: a fixed part ``a`` (kernel launches,
 the optimiser, the host sync) and a part per atom ``b``, fitted online to the plain steps (no refill,
@@ -277,12 +277,25 @@ class _Batch:
         return self.ref_cell
 
 
+def _result(structure, pos, cell, energy, forces, stress, converged, failed, steps):
+    """:class:`RelaxResult` of one structure from its rows on the host (``stress``: ``None`` for a fixed cell)."""
+    from ase.calculators.singlepoint import SinglePointCalculator
+
+    at, failed = structure.copy(), bool(failed)
+    if not failed:
+        at.positions, at.cell = pos, cell
+        props = {"energy": float(energy), "forces": forces}
+        if stress is not None:
+            props["stress"] = voigt6(stress)
+        at.calc = SinglePointCalculator(at, **props)
+    return RelaxResult(at, float("nan") if failed else float(energy), bool(converged) and not failed, failed,
+                       int(steps))
+
+
 def _harvest(b: _Batch, which: List[int], dev, structures, results, relax_cell):
     """Return the finished systems ``which`` of ``b`` as :class:`RelaxResult` (one host copy of each field)."""
     if not which:
         return
-    from ase.calculators.singlepoint import SinglePointCalculator
-
     idx = torch.tensor(which, dtype=torch.int64, device=dev)
     pos, cell = _geometry(b)
     host = {k: v.cpu().numpy() for k, v in (
@@ -293,20 +306,9 @@ def _harvest(b: _Batch, which: List[int], dev, structures, results, relax_cell):
         ne = b.node_e.cpu().numpy().astype(np.float64)
         host["e"] = np.array([ne[offs[k]:offs[k + 1]].sum() for k in which])
     for j, k in enumerate(which):
-        it = b.items[k]
-        at = structures[it.index].copy()
-        failed = bool(host["fail"][j])
-        if not failed:
-            at.positions = host["pos"][offs[k]:offs[k + 1]]
-            at.cell = host["cell"][j]
-            props = {"energy": float(host["e"][j]), "forces": host["f"][offs[k]:offs[k + 1]]}
-            if relax_cell:
-                st = host["st"][j]
-                props["stress"] = voigt6(st)
-            at.calc = SinglePointCalculator(at, **props)
-        results[it.index] = RelaxResult(at, float("nan") if failed else float(host["e"][j]),
-                                        bool(host["conv"][j]) and not failed, failed,
-                                        int(host["steps"][j]))
+        i, atoms = b.items[k].index, slice(offs[k], offs[k + 1])
+        results[i] = _result(structures[i], host["pos"][atoms], host["cell"][j], host["e"][j], host["f"][atoms],
+                             host["st"][j] if relax_cell else None, host["conv"][j], host["fail"][j], host["steps"][j])
 
 
 def _index_arrays(counts, which):
@@ -329,11 +331,11 @@ def _to_host_async(t):
     return h.copy_(t, non_blocking=True)
 
 
-def _stash(b: _Batch, which, keep, pos, cell, pending, dev):
-    """Queue the finished systems ``which`` of ``b`` for :func:`_flush` and return the device index tensors
-    ``(systems, atoms)`` of the systems ``keep`` that stay (what :func:`_merge` gathers). The index arrays of both
-    sets are built on the host and sent in one copy; the finished systems' rows are gathered on the device and
-    copied to pinned host memory without waiting (the host reads them when the run ends), so a refill does not
+def _stash(b: _Batch, which, keep, pos, cell, finished, dev):
+    """Hand the finished systems ``which`` of ``b`` to ``finished`` (:class:`_Finished`) and return the device index
+    tensors ``(systems, atoms)`` of the systems ``keep`` that stay (what :func:`_merge` gathers). The index arrays of
+    both sets are built on the host and sent in one copy; the finished systems' rows are gathered on the device and
+    copied to pinned host memory without waiting (the host reads them beside later steps), so a refill does not
     synchronise again, read the whole batch or build ASE objects (``TM_REFILL_FAST=0``: :func:`_harvest`).
     ``pos`` and ``cell`` are the batch's current geometry."""
     counts = np.asarray(b.counts, dtype=np.int64)
@@ -352,35 +354,47 @@ def _stash(b: _Batch, which, keep, pos, cell, pending, dev):
             ne = b.node_e.index_select(0, ad).cpu().numpy().astype(np.float64)
             c = counts[s_done]
             host["e"] = torch.from_numpy(np.bincount(np.repeat(np.arange(len(c)), c), weights=ne, minlength=len(c)))
-        pending.append(([b.items[k] for k in which], [b.counts[k] for k in which], host))
+        finished.add([b.items[k].index for k in which], counts[s_done], host)
     return sk, ak
 
 
-def _flush(pending, structures, results, relax_cell, dev):
-    """Turn the systems queued by :func:`_stash` into :class:`RelaxResult` (one wait for the copies)."""
-    if not pending:
-        return
-    from ase.calculators.singlepoint import SinglePointCalculator
+class _Finished:
+    """Finished systems on their way to being :class:`RelaxResult`. A result takes the host some 50 microseconds (two
+    copies of an ``ase.Atoms``), so they are built while the GPU computes the run's steps, and the rest at its end."""
 
-    if dev.type == "cuda":
-        torch.cuda.current_stream(dev).synchronize()
-    for items, counts, host in pending:
-        h = {k: v.numpy() for k, v in host.items()}
-        offs = np.concatenate([[0], np.cumsum(counts)])
-        for j, it in enumerate(items):
-            at = structures[it.index].copy()
-            failed = bool(h["fail"][j])
-            if not failed:
-                at.positions = h["pos"][offs[j]:offs[j + 1]]
-                at.cell = h["cell"][j]
-                props = {"energy": float(h["e"][j]), "forces": h["f"][offs[j]:offs[j + 1]]}
-                if relax_cell:
-                    st = h["st"][j]
-                    props["stress"] = voigt6(st)
-                at.calc = SinglePointCalculator(at, **props)
-            results[it.index] = RelaxResult(at, float("nan") if failed else float(h["e"][j]),
-                                            bool(h["conv"][j]) and not failed, failed, int(h["steps"][j]))
-    pending.clear()
+    def __init__(self, structures, results, relax_cell, dev):
+        self.structures, self.results, self.relax_cell, self.dev = structures, results, relax_cell, dev
+        self.waiting = deque()  # (event after the copies, index, rows of the atoms, row of the system, host arrays)
+
+    def _event(self):
+        """An event after the work queued on the device so far (``None`` on the CPU, which has done it)."""
+        return torch.cuda.current_stream(self.dev).record_event() if self.dev.type == "cuda" else None
+
+    def add(self, indices, counts, host):
+        """The systems ``indices`` with ``counts`` atoms, in the rows of the tensors ``host`` (still being copied)."""
+        host, copied = {k: v.numpy() for k, v in host.items()}, self._event()
+        for j, (i, n, end) in enumerate(zip(indices, counts, np.cumsum(counts))):
+            self.waiting.append((copied, i, slice(end - n, end), j, host))
+
+    def _build(self):
+        _, i, atoms, j, h = self.waiting.popleft()
+        self.results[i] = _result(self.structures[i], h["pos"][atoms], h["cell"][j], h["e"][j], h["f"][atoms],
+                                  h["st"][j] if self.relax_cell else None, h["conv"][j], h["fail"][j], h["steps"][j])
+
+    def beside(self):
+        """Build results until the GPU has done the work queued so far."""
+        if not self.waiting:
+            return
+        queued = self._event()
+        while queued is not None and self.waiting and self.waiting[0][0].query() and not queued.query():
+            self._build()
+
+    def finish(self):
+        """Build the results that are left."""
+        while self.waiting:
+            if self.waiting[0][0] is not None:
+                self.waiting[0][0].synchronize()
+            self._build()
 
 
 def _split_join(t, n_atoms, n_sys, cell, dim, atom_idx=None, sys_idx=None):
@@ -823,12 +837,13 @@ def _as_optimizer(optimizer) -> Optimizer:
                      f"turbomace.relax, got {optimizer!r} (the optimizer names and optimizer_kwargs are no longer accepted)")
 
 
-# Modelled costs of ``refill="auto"`` (seconds; A100, MACE-OMAT-0 medium, 256 mixed structures, ExpCell): a step takes
-# ``a + b n`` for ``n`` atoms, a refill costs ``refill`` of host time beyond a rebuild, a rebuild ``rebuild`` beyond a
-# plain step. Constants, not measurements of the run, so the same run refills at the same steps every time.
+# Modelled costs of ``refill="auto"`` (seconds; CUDA: a B200, MACE-MPA-0 medium, 10,000 crystals of 4 to 48 atoms,
+# ExpCell; CPU: MACE-OMAT-0 medium): a step takes ``a + b n`` for ``n`` atoms, a refill costs ``refill`` of host time
+# beyond a rebuild, a rebuild ``rebuild`` beyond a plain step. Constants, not measurements of the run, so the same run
+# refills at the same steps every time.
 _REFILL_MODEL = {
-    ("cuda", "fp32"): (3.0e-3, 3.6e-6, 4.0e-3, 4.0e-3),
-    ("cuda", "fp64"): (2.0e-3, 5.0e-6, 4.0e-3, 4.0e-3),
+    ("cuda", "fp32"): (0.4e-3, 0.45e-6, 2.0e-3, 2.0e-3),
+    ("cuda", "fp64"): (0.4e-3, 1.0e-6, 2.0e-3, 2.0e-3),
     ("cpu", "fp32"): (1.0e-3, 5.0e-5, 3.0e-3, 3.0e-3),
     ("cpu", "fp64"): (1.0e-3, 1.0e-4, 3.0e-3, 3.0e-3),
 }
@@ -884,9 +899,7 @@ class _BatchedRelaxRun:
         restraint_virial = os.environ.get("TM_RELAX_RESTRAINT_VIRIAL", "") != "0"
         self.queue = deque(self.items)
         fast = os.environ.get("TM_REFILL_FAST", "") != "0"  # cheaper refills (A/B)
-        pending: list = (
-            []
-        )  # finished systems copied to the host but not yet turned into results (fast refills)
+        finished = _Finished(self.structures, self.results, self.relax_cell, self.dev)  # (fast refills)
         rmodel = (
             _refill_model(self.kind, getattr(self.tm, "precision", "fp64"))
             if os.environ.get("TM_REFILL_RULE", "") != "timed"
@@ -930,7 +943,7 @@ class _BatchedRelaxRun:
                         which = [k for k, d in enumerate(done) if d]
                         keep = [k for k, d in enumerate(done) if not d]
                         pos, cell = _geometry(batch)
-                        idx = _stash(batch, which, keep, pos, cell, pending, self.dev)
+                        idx = _stash(batch, which, keep, pos, cell, finished, self.dev)
                     else:
                         self.harvest(batch, [k for k, d in enumerate(done) if d])
                         keep = [k for k, d in enumerate(done) if not d]
@@ -1103,6 +1116,7 @@ class _BatchedRelaxRun:
                     self.release(b.n_atoms)
             if fused is not None:
                 fused.step(res)
+                finished.beside()
                 continue
             _advance(
                 b,
@@ -1117,7 +1131,8 @@ class _BatchedRelaxRun:
                 model=self.tm,
                 restraint_virial=restraint_virial,
             )
-        _flush(pending, self.structures, self.results, self.relax_cell, self.dev)
+            finished.beside()
+        finished.finish()
         return self.results
 
     def release(self, n_atoms, retry=None):
