@@ -35,19 +35,21 @@ def rescaled(program):
 
     A factor of 2**97 brings 2**-150 up to half an ulp at one. Count
     amplifications on either side of the small weight, including scales
-    split across maps. A separate check follows the largest parameter
-    of each op along the graph, including repeated uses of a feature in
-    a monomial. Neither check bounds activations or derivatives.
+    split across maps. A separate check follows scales along the graph,
+    including repeated uses of a feature in a monomial. Neither check
+    bounds activations or derivatives.
     """
     gain = 1.0
     paths = {}
     for op in program.ops:
         largest = 1.0
-        for name in op.params.values():
+        peaks = {}
+        for key, name in op.params.items():
             w = program.tensors[name]
             if w.dtype.kind == "f" and w.size:
                 # Two reductions avoid a temporary as large as the tensor.
                 peak = max(-float(w.min()), float(w.max()))
+                peaks[key] = max(peak, 1.0)
                 largest = max(largest, peak)
                 gain *= max(peak, 1.0)
                 if not gain < 2.0**97:  # also keep nonfinite inputs visible
@@ -65,6 +67,17 @@ def rescaled(program):
             if not gain < 2.0**97:
                 return True
 
+        # Successive factors in one radial network multiply. Parallel
+        # output groups share an op, so take the largest group product.
+        groups = op.attrs.get("groups", ()) if op.op in ("radial", "edge_mlp") else ()
+        for i, group in enumerate(groups):
+            product = 1.0
+            for j, act in enumerate(group["acts"]):
+                product *= peaks.get(f"g{i}_w{j}", 1.0)
+                if act is not None:
+                    product *= max(1.0, abs(float(act["cst"])))
+            largest = max(largest, product)
+
         # A sum selects the larger input scale. A convolution multiplies
         # its inputs. The padded monomial width bounds the polynomial degree.
         inputs = [paths.get(x, 1.0) for x in op.inputs]
@@ -79,11 +92,25 @@ def rescaled(program):
                              if k.startswith("mono")), default=1)
                 for _ in range(1, width):
                     largest *= upstream
-                    if largest >= 2.0**97:
+                    if not np.isfinite(largest):
                         return True
-        if largest >= 2.0**97:
-            return True
         paths[op.output] = largest
+    peak = max(paths.values(), default=1.0)
+    if peak < 2.0**97:
+        return False
+    if not np.isfinite(peak):
+        return True
+    # A deep path can exceed the threshold even if all omitted weights
+    # are far smaller than 2**-150. Check their actual magnitudes then.
+    for op in program.ops:
+        if op.op in ("linear", "elem_linear", "symcon"):
+            for key, name in op.params.items():
+                w = program.tensors[name]
+                if key.startswith("w") and w.dtype.kind == "f":
+                    a = np.abs(w)
+                    tiny = float(np.max(a, where=a <= 2.0**-150, initial=0.0))
+                    if peak * tiny >= 2.0**-53:
+                        return True
     return False
 
 
