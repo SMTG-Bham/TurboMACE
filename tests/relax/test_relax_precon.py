@@ -332,6 +332,82 @@ def test_discarded_direction_does_not_extend_batched_cg(retry, monkeypatch):
         torch.testing.assert_close(st[key], eager[key], rtol=0, atol=0, equal_nan=True)
 
 
+def test_finished_probes_skip_the_metric_but_still_rebuild(monkeypatch):
+    """A system can start its probe after another has finished. Once both are done only the graph can change."""
+    ctx, lay = ctx_of([vacancy(), long_cell()])
+    pre = Exp(solver="cg")
+    x = ctx.positions
+    st = pre.new_state(len(x), 2, x)
+    live = torch.tensor([True, False])
+
+    def begin():
+        return pre.begin(st, lay, ctx, ctx.positions, 2 * ctx.positions, live)
+
+    first, dr = begin()
+    assert first.tolist() == [True, False]
+    ctx.positions = x + dr
+    live[1] = True
+    second, dr = begin()
+    assert second.tolist() == [False, True]
+    ctx.positions = ctx.positions + dr
+    begin()
+    assert st["p_phase"].tolist() == [2, 2]
+    mu = st["p_mu"].clone()
+    assert torch.isfinite(mu).all()
+
+    def unexpected(*args):
+        pytest.fail("repeated the completed probe")
+
+    monkeypatch.setattr(pre, "_lap", unexpected)
+    monkeypatch.setattr(pre, "_probe", unexpected)
+    before = st["_graph"]
+    for rebuild in (False, True):
+        if rebuild:
+            ctx.positions = ctx.positions.clone()
+            ctx.positions[0, 0] += st["p_rnn"][0]
+        start, dr = begin()
+        assert not start.any() and not dr.any()
+        assert (st["_graph"] is not before) == rebuild
+        assert torch.equal(st["p_mu"], mu)
+
+
+def test_cg_reuses_the_system_plan_and_skips_converged_rhs(monkeypatch):
+    from turbomace.relax import precon
+
+    ctx, lay = ctx_of([vacancy(), long_cell()])
+    pre = Exp(solver="cg", mu=1.0)
+    x = ctx.positions
+    st = pre.new_state(len(x), 2, x)
+    plans, calls = [], []
+    segments, lap = precon.Segments, pre._lap
+
+    def plan(index, *args, **kwargs):
+        if index is ctx.system:
+            plans.append(index)
+        return segments(index, *args, **kwargs)
+
+    def counted(*args):
+        calls.append(1)
+        return lap(*args)
+
+    monkeypatch.setattr(precon, "Segments", plan)
+    monkeypatch.setattr(pre, "_lap", counted)
+    pre._build(st, ctx)
+    q = torch.zeros_like(x)
+    assert torch.equal(pre.solve(st, lay, ctx, q), q)
+    assert len(calls) <= 1  # already converged at the initial residual
+    q = torch.randn(x.shape, generator=torch.Generator().manual_seed(7))
+    q[ctx.system == 1] = 0.0
+    before = q.clone()
+    y = pre.solve(st, lay, ctx, q)
+    assert torch.equal(pre.solve(st, lay, ctx, q), y)
+    assert torch.equal(q, before) and not y[ctx.system == 1].any()
+    assert len(plans) == 1
+    pre._build(st, ctx)
+    assert torch.equal(pre.solve(st, lay, ctx, q), y)
+    assert len(plans) == 2
+
+
 def test_mu_probe_matches_eq14():
     """The first step is the test displacement of eq. 15; mu then follows eq. 14 (checked with ASE forces)."""
     a = vacancy((3, 2, 2), rattle=0.05)
