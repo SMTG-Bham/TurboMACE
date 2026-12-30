@@ -1058,6 +1058,30 @@ def test_constraints_on_different_atoms_take_one_pass(monkeypatch):
         assert np.allclose(one, many, rtol=0, atol=1e-10)
 
 
+def test_relaxation_kernels_take_constraints_that_act_on_the_forces_alone():
+    """The CUDA relaxation kernels take linear projections that do not disturb each other; with a variable cell also
+    only those whose steps are in the frame of the cell, and no mask over a symmetrised cell gradient."""
+    from types import SimpleNamespace
+
+    from turbomace.relax._fused import _forces_suffice
+
+    at = simple_cubic()
+    w = torch.ones(len(at), dtype=torch.float64)
+
+    def suffice(*cons, relax_cell=False, mask=None):
+        bc = BatchConstraints.build([[(c, c.bind(at)) for c in cons]], [0], 1, torch.device("cpu"), w, w)
+        return _forces_suffice(SimpleNamespace(cons=bc, relax_cell=relax_cell, cellf=SimpleNamespace(mask=mask)))
+
+    line = FixedLine([1], (1, 1, 1))
+    assert suffice(FixAtoms([0, 3]), line, FixedPlane([2, 4], (0, 0, 1)), Hookean(1, 2, 1.0, 1.0))
+    assert not suffice(FixAtoms([0, 1]), line)
+    assert not suffice(FixBondLengths([(5, 6)]))
+    assert suffice(FixSymmetry(), relax_cell=True)
+    assert suffice(FixSymmetry(), mask=torch.ones(6))
+    assert not suffice(FixSymmetry(), relax_cell=True, mask=torch.ones(6))
+    assert not suffice(FixSymmetry(adjust_cell=False), relax_cell=True)
+
+
 def test_removed_dof_counts_overlapping_constraints_once():
     from turbomace import constraints as cm
     from ase.build import molecule
