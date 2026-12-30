@@ -342,6 +342,7 @@ def test_stored_sums_use_the_model_projection(precision, monkeypatch):
     """The last angular paths vanish on the model. The walker's sums should shrink too, even on a later load."""
     from support.model_cases import variant_export
     from turbomace import load
+    from turbomace._zero_projection import prune_zero_projection
     from turbomace.md._swap_sums import Stages, StoredSums
 
     program = variant_export("residual")
@@ -352,21 +353,40 @@ def test_stored_sums_use_the_model_projection(precision, monkeypatch):
             program.tensors[key] = program.tensors[key].astype(np.float64) * 1e-97
     monkeypatch.setenv("TM_ZERO_PROJECTION", "0")
     full = load(program, precision=precision)
+    energy = SwapMonteCarlo(load(program, precision="fp64"))._energies
+    # Lower the narrow program explicitly with automatic pruning off. This is the bitwise reference.
+    narrow = load(prune_zero_projection(program, double=precision == "fp64"), precision=precision)
     monkeypatch.setenv("TM_ZERO_PROJECTION", "1")
     compact = load(program, precision=precision)
     at = chain(8)
-    ref = StoredSums(Stages(full), at)
+    wide = StoredSums(Stages(full), at)
+    ref = StoredSums(Stages(narrow), at)
     monkeypatch.setenv("TM_ZERO_PROJECTION", "0")
     sites = StoredSums(Stages(compact), at)
     assert sites.values["msg1"].shape == (len(at), 16)
-    assert ref.values["msg1"].shape == (len(at), 256)
+    assert wide.values["msg1"].shape == (len(at), 256)
     assert len(msg.attrs["irreps_out"]) == 4 and compact.program is full.program is program
+    # On macOS the 256- and 16-column stages can round differently. Also check each proposal
+    # against two fresh, unpruned fp64 evaluations using the swap limits below.
+    tol = 2e-5 if precision == "fp32" else 1e-9
+    current = energy([at])[0]
     for k, (i, j) in enumerate(unlike_pairs(at, 8, 41)):
-        assert sites.change(i, j) == ref.change(i, j)
+        trial = energy([SwapMonteCarlo._swapped(at, i, j)])[0]
+        change = sites.change(i, j)
+        assert change == ref.change(i, j)
+        assert change == pytest.approx(wide.change(i, j), abs=tol, rel=0)
+        assert change == pytest.approx(trial - current, abs=tol, rel=0)
         if k % 3:
             sites.accept(i, j)
             ref.accept(i, j)
-    np.testing.assert_array_equal(sites.site_energy, ref.site_energy)
+            wide.accept(i, j)
+            at.positions[[i, j]] = at.positions[[j, i]]
+            current = trial
+        np.testing.assert_array_equal(sites.site_energy, ref.site_energy)
+        np.testing.assert_allclose(sites.site_energy, wide.site_energy, atol=tol, rtol=0)
+    assert sites.values.keys() == ref.values.keys()
+    for key in sites.values:
+        np.testing.assert_array_equal(sites.values[key][:len(at)], ref.values[key][:len(at)], err_msg=key)
 
 
 @pytest.mark.parametrize("flush", ["0", "1"])
