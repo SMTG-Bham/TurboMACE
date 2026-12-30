@@ -142,6 +142,8 @@ compares the automatic limits with a fixed 512 MiB budget on the same Mac.
 Time the first evaluation after loading a fresh engine separately from warm calls.
 Compare full tables, `TM_TABLE_REACH=1` and `radial="exact"` over the intended
 number of steps. Include changes of cell and species in the timed sequence.
+`TM_PROFILE=1` reports the search and fill times of a table build, and how many
+pairs kept their rows. Set `TM_BSPLINE=0` to compare with cubic tables.
 `TM_DEBUG=1` reports the initial coverage and subsequent misses for partial grids.
 Measure process peak memory separately from coefficient storage. During growth
 old and new buffers can coexist.

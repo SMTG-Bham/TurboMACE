@@ -680,11 +680,10 @@ struct TbMlp {
   }
 };
 
-// column scale: max |R| per column over 600 radii of every table (batches of whole tables), floored at 1e-6 of the largest
-static void tb_column_scale(CudaEngineImpl& E, TbMlp& mlp, const std::vector<std::pair<int, int>>& pairs, double rmin,
-                            double r_max, std::vector<double>& colmax) {
+// max |R| per column over 600 radii of each of these tables, [table][column] (batches of whole tables)
+static std::vector<double> tb_pair_columns(CudaEngineImpl& E, TbMlp& mlp, const std::vector<std::pair<int, int>>& pairs,
+                                           double rmin, double r_max) {
   const int64_t P = int64_t(pairs.size()), no = mlp.n_out, per = std::max<int64_t>(1, mlp.cap / 600);
-  colmax.assign(size_t(no), 0.0);
   std::vector<double> cm(size_t(P * no)), rr;
   std::vector<int32_t> ss, tt;
   DBuf<double> dcm;
@@ -707,6 +706,14 @@ static void tb_column_scale(CudaEngineImpl& E, TbMlp& mlp, const std::vector<std
                        E.stream));
     CK(cudaStreamSynchronize(E.stream));  // the host rows are refilled next
   }
+  return cm;
+}
+// column scale: the largest over the tables, floored at 1e-6 of the largest column
+static void tb_column_scale(CudaEngineImpl& E, TbMlp& mlp, const std::vector<std::pair<int, int>>& pairs, double rmin,
+                            double r_max, std::vector<double>& colmax) {
+  const int64_t P = int64_t(pairs.size()), no = mlp.n_out;
+  const std::vector<double> cm = tb_pair_columns(E, mlp, pairs, rmin, r_max);
+  colmax.assign(size_t(no), 0.0);
   for (int64_t pi = 0; pi < P; ++pi)
     for (int64_t c = 0; c < no; ++c) colmax[size_t(c)] = std::max(colmax[size_t(c)], cm[size_t(pi * no + c)]);
   double gmax = 0;

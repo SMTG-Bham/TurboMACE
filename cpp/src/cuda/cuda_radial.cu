@@ -1310,18 +1310,23 @@ struct CRadial : COp {
   // times (fp64) smaller. TM_BSPLINE: unset = when the cubic tables exceed the memory budget, 1 = always, 0 = never.
   // Rows are padded to whole cache lines. The prefix aligns column 513 of the MPA-0 tables, as for the cubic rows.
   // False, with nothing kept, when they exceed the budget too.
-  bool prepare_bspline(CudaEngineImpl& E) {
+  // old: the rows of the B-spline build `before`, if the operation held one
+  bool prepare_bspline(CudaEngineImpl& E, turbomace::bspline::Build& before, DBuf<fp>& old) {
 #ifdef __HIPCC__
     return false;
 #else
     const int64_t line = 128 / int64_t(sizeof(fp)), pre = R.host.n_out == 1794 ? line - 1 : 0;
     R.table = DBuf<fp>();
+    R.host.bs_build = std::move(before);
     host_rows.reset();
     R.host.float_rows = nullptr;
     bs_prefix = int(pre);
     if (env_on("TM_TABLE_DEVICE")) {
       try {
-        return build_bspline_device<fp>(E, R.host, E.spline_err, R.table, line, pre);
+        for (double tol : turbomace::bspline::targets(E.opt.spline_tol, sizeof(fp) == 4))
+          if (build_bspline_device<fp>(E, R.host, tol, E.spline_err, R.table, std::move(old), line, pre)) return true;
+        R.host.bspl = false;
+        return false;
       } catch (const cuda_detail::OutOfMemory&) {  // its scratch did not fit: the host build
         R.table = DBuf<fp>();
         if (env_flag("TM_DEBUG")) fprintf(stderr, "radial: device table build out of memory, building on the host\n");
@@ -1334,6 +1339,7 @@ struct CRadial : COp {
     const auto& t = R.host.table;
     std::unique_ptr<fp[]> rows(new fp[t.size() + size_t(pre)]());
     std::copy(t.begin(), t.end(), rows.get() + pre);
+    R.table.ensure_exact(t.size() + size_t(pre));
     R.table.upload(rows.get(), t.size() + size_t(pre));
     decltype(R.host.table)().swap(R.host.table);
     return true;
@@ -1349,7 +1355,14 @@ struct CRadial : COp {
     density = DBuf<fp>();
     bool use_five = false, automatic = false;
     int short_lo = 0, short_hi = 0;
-    if (R.host.bspl) R.host.drop_bspline();
+    turbomace::bspline::Build held;
+    DBuf<fp> held_rows;
+    if (R.host.bspl) {
+      held = std::move(R.host.bs_build);
+      held_rows = std::move(R.table);
+      R.table = DBuf<fp>();
+      R.host.drop_bspline();
+    }
     bspline = false;
     // The tables are built on the GPU by default, straight into the device layout (cuda_table_device.cuh; not
     // bit-identical to the host build). TM_TABLE_DEVICE=0: the host build (A/B and fallback). Read at every
@@ -1360,12 +1373,12 @@ struct CRadial : COp {
     const bool prune = automatic && E.opt.spline_mem_budget > 0 && env_on("TM_CUDA_GRID_PRUNE");
     bool dev = false;
     const int bmode = automatic ? CudaRadial::bspline_rows() : 0;
-    if (bmode == 1) bspline = prepare_bspline(E);
+    if (bmode == 1) bspline = prepare_bspline(E, held, held_rows);
     // in place of cubic tables over the budget
     auto smaller = [&] {
       if (bmode != -1) return false;
       const std::string over = R.host.fallback_notice;
-      bspline = prepare_bspline(E);
+      bspline = prepare_bspline(E, held, held_rows);
       if (bspline) {
         R.host.bspl_notice =
             (over.empty() ? "the cubic spline tables would exceed the spline memory budget of " +
@@ -1375,7 +1388,7 @@ struct CRadial : COp {
             " MB, the same tolerance).";
       } else {
         R.host.use_spline = false;
-        R.host.fallback_notice = over;
+        if (!over.empty()) R.host.fallback_notice = over;
       }
       return bspline;
     };

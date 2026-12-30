@@ -172,6 +172,63 @@ void check_pair_grids(bool rounded_float) {
             << " rows=" << radial.n_int << '\n';
 }
 
+// The B-spline tables: the reported error, the jumps at the knots of a run and between runs, the size against cubic
+// tables and the two tolerances of an fp64 build.
+void check_bspline_table(bool rounded_float) {
+  Radial radial(parameters()), cubic(parameters());
+  Options opt;
+  double reported = 0, unused = 0;
+  assert(radial.prepare_bspline(1, opt, {0}, reported, rounded_float));
+  assert(radial.bspl && radial.use_spline && radial.per_pair && radial.fallback_notice.empty());
+  if (!coefficient_dump_prefix.empty()) {
+    std::ofstream stream(coefficient_dump_prefix + (rounded_float ? "-bspline-float.bin" : "-bspline-double.bin"),
+                         std::ios::binary);
+    stream.write(reinterpret_cast<const char*>(radial.table.data()),
+                 std::streamsize(radial.table.size() * sizeof(radial.table[0])));
+    assert(stream.good());
+  }
+  cubic.prepare_tables(1, opt, {0}, unused, rounded_float, true);
+  assert(3 * (rounded_float ? 2 : 1) * radial.n_int < 8 * cubic.n_int);  // numbers per column
+  const double scale = scale_of(radial);
+  double observed = 0, jump_y = 0, jump_d = 0;
+  for (int s = 0; s < radial.nsp; ++s)
+    for (int k = 0; k < radial.pseg_n[size_t(s)]; ++k) {
+      const double r = (s + double(k) / radial.pseg_n[size_t(s)]) * radial.pseg_len;
+      if (r < opt.spline_rmin) continue;
+      double yl, dl, yr, dr, y, d;
+      radial.bspline_eval(0, std::nextafter(r, 0.0), 0, 1, &yl, &dl);
+      radial.bspline_eval(0, std::nextafter(r, 4.5), 0, 1, &yr, &dr);
+      jump_y = std::max(jump_y, std::abs(yl - yr) / scale);
+      jump_d = std::max(jump_d, std::abs(dl - dr) / scale);
+      for (double t : {0.1, 0.37, 0.5, 0.81}) {
+        const double x = r + t * radial.pseg_len / radial.pseg_n[size_t(s)];
+        radial.exact(x, 0, 0, &y, &d);
+        radial.bspline_eval(0, x, 0, 1, &yl, &dl);
+        observed = std::max({observed, std::abs(yl - y) / scale, 0.1 * std::abs(dl - d) / scale});
+      }
+    }
+  if (rounded_float) {
+    assert(jump_y < 5e-7 && jump_d < 1e-5 && observed < 5e-7);
+    assert(reported <= opt.spline_tol && radial.storage_notice.empty());
+  } else {
+    assert(jump_y < 2e-14 && jump_d < 2e-12);
+    assert(reported <= 0.1 * opt.spline_tol && observed < 1.2 * reported);
+    // over the budget by one byte: the table of spline_tol itself, and with no room for that none
+    const int64_t bytes = int64_t(radial.table.size() * sizeof(double)), rows = radial.n_int;
+    opt.spline_mem_budget = bytes - 1;
+    Radial looser(parameters());
+    double e = 0;
+    assert(looser.prepare_bspline(1, opt, {0}, e, false));
+    assert(looser.n_int < rows && e > 0.1 * opt.spline_tol && e <= opt.spline_tol);
+    opt.spline_mem_budget = 1;
+    assert(!looser.prepare_bspline(1, opt, {0}, e, false));
+    assert(looser.fallback_notice.find("above the spline memory budget") != std::string::npos);
+  }
+  std::cout << "bspline " << (rounded_float ? "float" : "double") << " stored_error=" << reported
+            << " observed_error=" << observed << " value_jump=" << jump_y << " derivative_jump=" << jump_d
+            << " rows=" << radial.n_int << " cubic rows=" << cubic.n_int << '\n';
+}
+
 #ifndef TM_CPU_F32
 // Exercise the production Metal selection and incremental float-row builder even without a GPU.
 void check_metal_budgets() {
@@ -402,12 +459,16 @@ int main(int argc, char** argv) {
   check_storage_and_continuity(false);
   check_pair_grids(false);
   check_packed_table();
+  check_bspline_table(false);
   check_quintic_table(false);
   check_quintic_table(true);
   check_metal_budgets();
 #endif
   check_storage_and_continuity(true);
   check_pair_grids(true);
+#ifdef TM_CPU_F32
+  check_bspline_table(true);
+#endif
   Radial capped(parameters());
   Options opt;
   opt.spline_tol = 1e-30;

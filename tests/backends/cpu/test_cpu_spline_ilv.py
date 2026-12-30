@@ -31,6 +31,12 @@ print("RESULT" + json.dumps({"e": float(np.sum(r["energy"])).hex(), "f": [float(
 """
 
 
+@pytest.fixture(autouse=True)
+def cubic_tables(monkeypatch):
+    """Interleaved rows are a layout of the cubic tables."""
+    monkeypatch.setenv("TM_BSPLINE", "0")
+
+
 def run(variant, ilv, pad, tile=None):
     extra = {"TM_SPLINE_ILV": ilv, "TM_SPLINE_ILV_PAD": pad, "TM_DEBUG": "1"}
     if tile is not None:

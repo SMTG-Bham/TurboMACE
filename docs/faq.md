@@ -600,7 +600,7 @@ If GPU preparation runs out of scratch space or you set `TM_TABLE_DEVICE=0`, the
 
 ## My CPU spline tables exceed their budget
 
-Use `radial="exact"` or, if host memory permits, raise the budget above the 4 GiB default with `spline_mem_budget=8 << 30`. To reduce initial table preparation, load only the elements the intended structures use. See [configuration](reference/configuration.md).
+The CPU's [B-spline tables](accuracy.md#b-spline-tables) of MACE-MPA-0 for 12 elements take 0.4 GB in fp64, an eighth of its cubic tables, so few models reach the budget. If yours does, use `radial="exact"` or, if host memory permits, raise the budget above the 4 GiB default with `spline_mem_budget=8 << 30`. To reduce initial table preparation, load only the elements the intended structures use. See [configuration](reference/configuration.md).
 
 ## Can I reduce memory during RFO relaxation?
 
@@ -647,10 +647,11 @@ A new pair can change the column maxima used to scale interpolation errors. A pa
 
 ## Why does CUDA use a spline after the cubic table exceeds the budget?
 
-Quintic tables use six coefficients per column but may need far fewer intervals.
-CUDA tries them when even the smallest remaining cubic grid would exceed the
-budget. If neither fits, CUDA uses the exact network. Set `TM_CUDA_QUINTIC=0`
-before loading to skip the quintic attempt.
+[B-spline tables](accuracy.md#b-spline-tables) are several times smaller at the
+same tolerance. CUDA tries them when even the smallest remaining cubic grid would
+exceed the budget. If they do not fit either, it tries quintic tables with six
+coefficients per column and then uses the exact network. Set `TM_BSPLINE=0` before
+loading to skip the B-splines, or `TM_CUDA_QUINTIC=0` to try cubic tables alone.
 
 Eligible A100 and B200 runs can reuse interval counts from the kernel cache.
 CUDA checks the grid against the current tolerance and builds fresh coefficients.

@@ -37,6 +37,14 @@ constexpr int kOrder = 6;             // coefficients of an interval
 constexpr int64_t kMaxRun = 256;      // intervals of a run (a longer stretch of equal segments is split)
 constexpr int32_t kMaxPerSeg = 1024;  // intervals of a segment
 
+// The tolerances to build the tables for, in order of preference. An fp64 table is held to a tenth of spline_tol, which
+// takes 1.45 times the rows (the error falls as h^6) and is still several times smaller than a cubic table at
+// spline_tol: a weak tail near the cutoff repeats an error that is small on the scale of its column over a shell of
+// neighbours, so energies gain an order of magnitude. An fp32 table is held to half of it, 1.14 times the rows, which
+// leaves room for the rounding of the stored numbers at the default of 1e-7. If that exceeds the memory budget or an
+// interval cap, spline_tol itself.
+inline std::vector<double> targets(double tol, bool store_float) { return {(store_float ? 0.5 : 0.1) * tol, tol}; }
+
 // The six B-splines at t in [0, 1] of an interval, and their t derivatives
 TM_BSPLINE_FN void weights(double t, double b[6]) {
   const double u = 1 - t, t2 = t * t, u2 = u * u;
@@ -211,13 +219,24 @@ inline void group_runs(int64_t pi, const int32_t* need, int NS, std::vector<Run>
   std::reverse(out.begin() + int64_t(first), out.end());
 }
 
-// The grids of P pairs on NS segments. err(runs, e): the largest error of each segment of each run relative to the
-// tolerance's scale, e[k] for the k-th segment in the order of the runs. used[P * NS]: segments to store (empty: all);
-// checked(s): the accuracy of segment s matters (its distances reach spline_rmin). Returns the final runs with their
-// rows assigned, or none when a segment would need more than kMaxPerSeg intervals; worst: the largest final error.
+// The largest error of a segment relative to the column scale, its column, and the same error before that division
+struct SegmentError {
+  double e = 0, raw = 0;
+  int32_t col = 0;
+};
+struct Miss {
+  double raw;
+  int32_t col;
+};
+
+// The grids of P pairs on NS segments. err(runs, e): the largest error of each segment of each run, e[k] for the k-th
+// segment in the order of the runs. used[P * NS]: segments to store (empty: all); checked(s): the accuracy of segment s
+// matters (its distances reach spline_rmin). Returns the final runs with their rows assigned, or none when a segment
+// would need more than kMaxPerSeg intervals; worst: the largest final error; misses[pi]: every error above the
+// tolerance on the way.
 template <class Err, class Checked>
 std::vector<Run> choose_grids(int64_t P, int NS, double tol, const std::vector<uint8_t>& used, Checked&& checked,
-                              Err&& err, double& worst) {
+                              Err&& err, double& worst, std::vector<std::vector<Miss>>& misses) {
   std::vector<int32_t> need(size_t(P * NS), 0);
   std::vector<uint8_t> open(size_t(P * NS), 0);
   for (int64_t gs = 0; gs < P * NS; ++gs) {
@@ -225,7 +244,8 @@ std::vector<Run> choose_grids(int64_t P, int NS, double tol, const std::vector<u
     need[size_t(gs)] = 1;
     open[size_t(gs)] = checked(int(gs % NS));
   }
-  std::vector<double> e;
+  std::vector<SegmentError> e;
+  misses.assign(size_t(P), {});
   std::vector<Run> runs;
   // one spacing after another on the segments that still miss the tolerance, each stretch of them as one spline
   for (int32_t m = 1; m <= kMaxPerSeg; m = next_count(m)) {
@@ -254,8 +274,12 @@ std::vector<Run> choose_grids(int64_t P, int NS, double tol, const std::vector<u
       for (int s = r.s0; s < r.s1; ++s, ++k) {
         const size_t gs = size_t(r.pi * NS + s);
         need[gs] = m;
-        if (e[k] <= tol) open[gs] = 0;
-        else if (!std::isfinite(e[k])) throw std::runtime_error("radial B-spline: nonfinite radial function");
+        if (e[k].e <= tol) {
+          open[gs] = 0;
+          continue;
+        }
+        if (!std::isfinite(e[k].e)) throw std::runtime_error("radial B-spline: nonfinite radial function");
+        misses[size_t(r.pi)].push_back({e[k].raw, e[k].col});
       }
   }
   if (std::any_of(open.begin(), open.end(), [](uint8_t o) { return o != 0; })) return {};
@@ -279,8 +303,9 @@ std::vector<Run> choose_grids(int64_t P, int NS, double tol, const std::vector<u
     for (const Run& r : runs)
       for (int s = r.s0; s < r.s1; ++s, ++k) {
         if (!checked(s)) continue;
-        pair_err[size_t(r.pi)] = std::max(pair_err[size_t(r.pi)], e[k]);
-        if (e[k] <= tol) continue;
+        pair_err[size_t(r.pi)] = std::max(pair_err[size_t(r.pi)], e[k].e);
+        if (e[k].e <= tol) continue;
+        misses[size_t(r.pi)].push_back({e[k].raw, e[k].col});
         int32_t& n = need[size_t(r.pi * NS + s)];
         n = next_count(std::max(n, r.m));
         if (n > kMaxPerSeg) return {};
@@ -300,6 +325,109 @@ std::vector<Run> choose_grids(int64_t P, int NS, double tol, const std::vector<u
     }
   }
   return runs;
+}
+
+// What a build leaves for the next one, with more elements: the grid of every pair, and what it depended on.
+struct PairTable {
+  std::pair<int64_t, int64_t> key;  // RadialOp::assign_pairs
+  std::vector<Run> runs;            // row0 in the table
+  std::vector<Miss> misses;         // of the search
+  std::vector<double> columns;      // the pair's largest |R| per column
+  std::vector<double> stored;       // the largest error of its stored rows per column
+  int64_t from = -1;                // the pair of the previous build with the same rows
+  int64_t row0() const { return runs.front().row0; }
+  int64_t rows() const { return runs.back().row0 + runs.back().rows() - row0(); }
+};
+struct Build {
+  double tol = 0, rmin = 0;
+  int NS = 0;
+  int64_t n_out = 0, pitch = 0, stride = 0;
+  std::vector<PairTable> pairs;
+  bool like(const Build& b) const {
+    return tol == b.tol && rmin == b.rmin && NS == b.NS && n_out == b.n_out && pitch == b.pitch && stride == b.stride;
+  }
+};
+
+// The grids of a build. now holds its settings, before the previous build. columns(list, now.pairs) gives the column
+// maxima of the pairs in list, err(runs, scale, e) the errors with that column scale, runs with the pairs' numbers.
+// A pair keeps its rows (from) when every decision of its search stays the same. The column scale only grows with the
+// elements, so an error within the tolerance stays within it, and a miss is checked in the column that caused it.
+// The result is therefore the one of a build from nothing. False when a segment needs too many intervals.
+template <class Columns, class Err, class Checked>
+bool plan(Build& now, const Build& before, const std::vector<std::pair<int64_t, int64_t>>& keys, Columns&& columns,
+          Checked&& checked, Err&& err, std::vector<double>& scale) {
+  const size_t P = keys.size();
+  now.pairs.assign(P, {});
+  std::map<std::pair<int64_t, int64_t>, int64_t> have;
+  if (now.like(before))
+    for (size_t k = 0; k < before.pairs.size(); ++k) have[before.pairs[k].key] = int64_t(k);
+  std::vector<int64_t> list;
+  for (size_t k = 0; k < P; ++k) {
+    PairTable& t = now.pairs[k];
+    t.key = keys[k];
+    const auto it = have.find(keys[k]);
+    if (it == have.end()) {
+      list.push_back(int64_t(k));
+      continue;
+    }
+    t.from = it->second;
+    t.columns = before.pairs[size_t(t.from)].columns;
+  }
+  if (!list.empty()) columns(list, now.pairs);
+  scale.assign(size_t(now.n_out), 0.0);
+  for (const PairTable& t : now.pairs)
+    for (size_t c = 0; c < scale.size(); ++c) scale[c] = std::max(scale[c], t.columns[c]);
+  double most = 0;
+  for (double v : scale) most = std::max(most, v);
+  for (double& v : scale) v = std::max(v, 1e-6 * most);
+  list.clear();
+  for (size_t k = 0; k < P; ++k) {
+    PairTable& t = now.pairs[k];
+    if (t.from >= 0) {
+      const PairTable& old = before.pairs[size_t(t.from)];
+      if (std::all_of(old.misses.begin(), old.misses.end(),
+                      [&](const Miss& m) { return m.raw / scale[size_t(m.col)] > now.tol; })) {
+        t.runs = old.runs;
+        t.misses = old.misses;
+        t.stored = old.stored;
+        continue;
+      }
+      t.from = -1;
+    }
+    list.push_back(int64_t(k));
+  }
+  if (!list.empty()) {
+    double worst = 0;
+    std::vector<std::vector<Miss>> misses;
+    std::vector<Run> renamed;
+    const std::vector<Run> runs = choose_grids(
+        int64_t(list.size()), now.NS, now.tol, {}, checked,
+        [&](const std::vector<Run>& r, std::vector<SegmentError>& e) {
+          renamed = r;
+          for (Run& q : renamed) q.pi = list[size_t(q.pi)];
+          err(renamed, scale, e);
+        },
+        worst, misses);
+    if (runs.empty()) return false;
+    for (const Run& r : runs) now.pairs[size_t(list[size_t(r.pi)])].runs.push_back(r);
+    for (size_t k = 0; k < list.size(); ++k) now.pairs[size_t(list[k])].misses = std::move(misses[k]);
+  }
+  int64_t row = 0;
+  for (size_t k = 0; k < P; ++k)
+    for (Run& r : now.pairs[k].runs) {
+      r.pi = int64_t(k);
+      r.row0 = row;
+      row += r.rows();
+    }
+  return true;
+}
+
+// The largest error of the stored tables relative to the column scale
+inline double stored_error(const Build& b, const std::vector<double>& scale) {
+  double e = 0;
+  for (const PairTable& t : b.pairs)
+    for (size_t c = 0; c < scale.size(); ++c) e = std::max(e, t.stored[c] / scale[c]);
+  return e;
 }
 
 // solve_map by interval count, computed once per count
