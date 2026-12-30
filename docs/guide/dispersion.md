@@ -54,6 +54,8 @@ model = tm.load("model.tmace", device="cuda", dispersion=tm.FourierD3("pbe"))
 
 It runs on CPU, CUDA and Metal models, not HIP. Structures that are not fully periodic raise `ValueError`. Inside a model it supports at most 32 elements per structure. The LAMMPS pair style offers FourierD3 only, through its `fourier_d3` keyword; see [LAMMPS](lammps.md). See the [FourierD3 API](../reference/modules/fourier_d3.rst) for the mesh options.
 
+By default the mesh has at least 16, 32, 64 or 128 points per axis for up to 200, 2,000, 20,000 and more atoms, and at most 0.8 Å between points along each lattice vector. PBE energies are then within about 0.1 meV/atom of a converged mesh, and forces within about 0.5 meV/Å. Functionals with a smaller damping radius, such as revPBE and BLYP, have errors a few times larger. For tighter results set `mesh_spacing=0.6`. When a cell vector changes length, the default mesh can change with it. Set `mesh` to keep it fixed in a variable-cell run or an equation of state. Vacuum adds mesh points too, so for a molecule in a large box use `Dispersion`.
+
 ## Fixed-charge electrostatics
 
 For a Coulomb term between fixed point charges, add `tm.Electrostatics` to the model with `tm.SumModel`. Choose `"ewald"`, `"pme"` (particle-mesh Ewald) or `"dsf"` (damped shifted force). Ewald and PME need a fully periodic cell. DSF also works for open systems. This continues the MgO example above, with formal charges of +2 and −2.

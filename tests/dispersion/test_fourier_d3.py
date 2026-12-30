@@ -10,6 +10,7 @@ import torch
 from ase import Atoms
 
 from turbomace import FourierD3, _core
+from turbomace.dispersion import _host_module
 from turbomace.fourier_d3 import _decompose, fourier_potential
 
 pytestmark = pytest.mark.skipif(not getattr(_core, "has_host_dispersion", False),
@@ -51,8 +52,6 @@ def test_modified_counting_function_has_the_error_the_paper_states():
     """The paper (II.3): for the median covalent radius (1.31 Angstrom, so a pair radius of 2.62) and R_cut = 6
     Angstrom, the modified function differs from the standard one by at most 0.0025 and its derivative by at most
     0.0020 (the standard function without cutoff)."""
-    from turbomace.dispersion import _host_module
-
     every = _host_module()._d3_reference_tables(np.arange(1, 95, dtype=np.int32))
     # D3 stores 4/3 of the unscaled covalent radii; their median over H to Pu is close to the paper's 1.31 Angstrom
     assert np.median(np.asarray(every["rcov"]) * 0.75 * BOHR) == pytest.approx(1.31, abs=0.08)
@@ -183,6 +182,20 @@ def test_mesh_converges_to_the_direct_sum():
     assert errors[-1, 2] < 1e-4 * np.abs(reference["stress"]).max()
 
 
+@pytest.mark.parametrize("backend", ["torch", "native"])
+def test_default_mesh_resolves_a_stack_of_cells(backend):
+    """Eight graphite cells along c have eight times the energy of one, and its stress. With 16 points along the
+    53.6 Angstrom axis they differed by 3.8 meV/atom and 0.5 GPa."""
+    a, c = 2.46, 6.7
+    unit = Atoms("C4", scaled_positions=[[0, 0, 0.25], [0, 0, 0.75], [1 / 3, 2 / 3, 0.25], [2 / 3, 1 / 3, 0.75]],
+                 cell=[[a, 0, 0], [-a / 2, a * 3 ** 0.5 / 2, 0], [0, 0, c]], pbc=True)
+    model = FourierD3(parameters=PBE, backend=backend)
+    one, eight = model.compute(unit), model.compute(unit * (1, 1, 8))
+    assert model.info["mesh"] == (16, 16, 72)
+    assert eight["energy"] / 32 == pytest.approx(one["energy"] / 4, abs=1e-4)
+    np.testing.assert_allclose(eight["stress"], one["stress"], rtol=0, atol=1e-4)  # 0.016 GPa
+
+
 def test_mesh_spreading_keeps_at_most_one_rank_vector_per_atom_and_site():
     atoms = _atoms()  # four elements, with overlapping stencils and repeated hydrogen sites
     model = FourierD3(parameters=PBE, mesh=(8, 9, 10), order=6)
@@ -260,6 +273,19 @@ def test_mesh_spacing_configuration():
                     dict(mesh_spacing=0), dict(mesh_spacing=np.nan)):
         with pytest.raises(ValueError, match="mesh_spacing"):
             FourierD3(parameters=PBE, **options)
+
+
+def test_default_mesh_follows_long_axes():
+    """At least the paper's points for the atom count, and at most 0.8 Angstrom between points along any vector."""
+    native = _host_module()._fourier_d3_mesh
+    model = FourierD3(parameters=PBE)
+    for count, lengths, mesh in ((100, (5.0, 12.7, 12.9), (16, 16, 18)), (100, (2.46, 30.0, 53.6), (16, 40, 72)),
+                                 (1000, (25.0, 26.0, 100.0), (32, 36, 128)), (50000, (90.0, 100.0, 103.0), (128, 128, 144))):
+        cell = np.diag(lengths)
+        assert model._mesh_for(count, cell) == mesh
+        assert tuple(native(model._native_options(), count, cell)) == mesh
+    sheared = np.array([[2.46, 0.0, 0.0], [0.0, 2.46, 0.0], [30.0, 0.0, 40.0]])  # the length of the vector counts
+    assert model._mesh_for(4, sheared) == tuple(native(model._native_options(), 4, sheared)) == (16, 16, 64)
 
 
 def test_mesh_spacing_matches_an_explicit_mesh():

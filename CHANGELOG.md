@@ -128,6 +128,12 @@
   reuses unchanged image results and tests convergence on the final full band.
   A callback can save the path and spring constants between windows.
 
+- [FourierD3](docs/guide/dispersion.md#fourierd3-for-periodic-cells) adds
+  mesh points along cell vectors that the default mesh left more than 0.8 Å
+  between points. This changes default energies, forces and stresses in long
+  cells, such as slabs with vacuum and stacked layers. Compact cells keep
+  their mesh.
+
 - [Static scans](docs/guide/scans.md) evaluate trajectories, fit equations
   of state, measure elastic tensors and scan surface energies, adsorption
   sites and stacking faults in bounded batches.
