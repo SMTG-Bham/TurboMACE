@@ -9,6 +9,7 @@ from typing import Optional
 import numpy as np
 import torch
 
+from .. import _core
 from .._validation import plain
 from .._segsum import index_add_
 from .base import Constraint, _Packed, _cat, _number
@@ -81,31 +82,35 @@ def _is_group(rot, trans, perm):
     generators suffices, even for a supercell with many translations. After adding a generator,
     mark every product reachable from the identity before choosing another.
     """
-    index = {(r.tobytes(), int(p[0])): i for i, (r, p) in enumerate(zip(rot, perm))}
-    identity = index.get((np.eye(3, dtype=rot.dtype).tobytes(), 0))
-    if len(index) != len(rot) or identity is None or not np.array_equal(perm[identity], np.arange(perm.shape[1])):
+    kinds, kind = np.unique(rot.reshape(-1, 9), axis=0, return_inverse=True)
+    kinds, kind = kinds.reshape(-1, 3, 3), kind.reshape(-1)
+    known = {r.tobytes(): i for i, r in enumerate(kinds)}
+    index = np.full((len(kinds) + 1, perm.shape[1]), -1)  # (the last row: a rotation the set does not have)
+    index[kind, perm[:, 0]] = np.arange(len(rot))
+    identity = index[known.get(np.eye(3, dtype=rot.dtype).tobytes(), -1), 0]
+    if (index >= 0).sum() != len(rot) or identity < 0 or not np.array_equal(perm[identity], np.arange(perm.shape[1])):
         return False
     if np.max(np.abs(trans[identity] - np.rint(trans[identity]))) > 1e-8:
         return False
-    reached = {identity}
+    reached = np.zeros(len(rot), dtype=bool)
+    reached[identity] = True
     generators = []
     for i in range(len(rot)):
-        if i in reached:
+        if reached[i]:
             continue
-        products = [index.get((r.tobytes(), int(j))) for r, j in zip(rot[i] @ rot, perm[i, perm[:, 0]])]
-        if None in products or not np.array_equal(perm[products], perm[i, perm]):
+        product_kind = np.array([known.get(r.tobytes(), -1) for r in rot[i] @ kinds])
+        products = index[product_kind[kind], perm[i, perm[:, 0]]]
+        if (products < 0).any() or not np.array_equal(perm[products], perm[i, perm]):
             return False
         dt = trans @ rot[i].T + trans[i] - trans[products]
         if np.max(np.abs(dt - np.rint(dt))) > 1e-8:
             return False
         generators.append(products)
-        todo = list(reached)
-        while todo:
-            j = todo.pop()
-            for product in generators:
-                if product[j] not in reached:
-                    reached.add(product[j])
-                    todo.append(product[j])
+        new = np.flatnonzero(reached)
+        while len(new):
+            new = np.unique(np.concatenate([g[new] for g in generators]))
+            new = new[~reached[new]]
+            reached[new] = True
     return True
 
 
@@ -138,48 +143,19 @@ def _search(cell, positions, numbers, symprec, angle_tolerance, *, complete=Fals
     if angle_tolerance is not None:
         angle_tolerance = _number("angle_tolerance", angle_tolerance, positive=True)
     x = (np.asarray(positions, dtype=np.float64) @ np.linalg.inv(cell)) % 1.0
-    z = np.asarray(numbers)
-    n = len(x)
-    if not n:
+    if not len(x):
         raise ValueError("symmetry search needs at least one atom")
-    same = z[:, None] == z[None, :]
-    species, counts = np.unique(z, return_counts=True)
-    i0 = int(np.flatnonzero(z == species[np.argmin(counts)])[0])
-    targets = np.flatnonzero(z == z[i0])
-    # A cell without symmetry has many candidates, and nearly all fail on the first few atoms. Test those before the
-    # n^2 distances of the whole structure.
-    probes = [i for i in range(n) if i != i0][:4]
-    rots, trans, perms, errors = [], [], [], []
+    _, z, counts = np.unique(np.asarray(numbers), return_inverse=True, return_counts=True)
     limit = 1.25 * symprec if complete else symprec
-    for w, lattice_error in _lattice_rotations(cell, symprec, angle_tolerance):
-        y = x @ w.T
-        shifts = x[targets] - y[i0]
-        for i in probes:
-            f = (y[i] + shifts)[:, None, :] - x[None, same[i]]
-            f -= np.round(f)
-            # Both the probe and the anchor can be off by the tolerance before refining the shift.
-            shifts = shifts[np.linalg.norm(f @ cell, axis=-1).min(1) <= 2 * limit]
-        for t in shifts:
-            f = (y + t)[:, None, :] - x[None, :, :]
-            f -= np.round(f)
-            dist = np.linalg.norm(f @ cell, axis=-1)
-            dist = np.where(same, dist, np.inf)
-            p = dist.argmin(1)
-            if len(np.unique(p)) != n:
-                continue
-            residual = f[np.arange(n), p]
-            offset = residual.mean(0)
-            error = np.linalg.norm((residual - offset) @ cell, axis=1).max()
-            if error > limit:
-                continue
-            rots.append(w)
-            trans.append(t - offset)
-            perms.append(p)
-            errors.append(max(error, lattice_error))
+    lattice = list(_lattice_rotations(cell, symprec, angle_tolerance))
+    rots = np.array([w for w, _ in lattice], dtype=np.int64).reshape(-1, 3, 3)
+    # An atom of the rarest species is tried on all of them.
+    found, *maps, errors = _core._symmetry_search(x, z.astype(np.int64), np.ascontiguousarray(cell),
+                                                  int(np.argmax(z == np.argmin(counts))), limit, rots,
+                                                  np.array([e for _, e in lattice], dtype=np.float64))
     # Drop marginal matches until the remaining operations close. Reuse the candidate maps
     # so tightening the tolerances never repeats the distance search.
-    groups = np.asarray(rots, dtype=np.int64), np.asarray(trans), np.asarray(perms, dtype=np.int64)
-    errors = np.asarray(errors)
+    groups = (rots[found], *maps)
     keep = errors <= symprec
     while keep.any():
         subset = tuple(a[keep] for a in groups)
@@ -228,28 +204,23 @@ def _cart_ops(cell, w_rot, w_trans):
 
 def _atom_maps(cell, positions, numbers, w_rot, w_trans, tol):
     """``perm[g, i]``, the atom that fractional operation ``g`` carries atom ``i`` onto (same species, minimum image
-    within ``tol`` Angstrom), and the largest such distance; ``(None, d)`` if an operation maps no atom or two atoms
-    onto one."""
-    a = np.asarray(cell, dtype=np.float64)
-    frac = np.asarray(positions, dtype=np.float64) @ np.linalg.inv(a)
-    z = np.asarray(numbers)
-    same = z[:, None] == z[None, :]
-    n = len(frac)
-    if not n:
+    within ``tol`` Angstrom), and ``None``. ``(None, d)`` if an operation maps no atom or two atoms onto one, with the
+    largest distance ``d`` of an atom from its image under it."""
+    a = np.ascontiguousarray(cell, dtype=np.float64)
+    frac = np.ascontiguousarray(positions, dtype=np.float64) @ np.linalg.inv(a)
+    z = np.unique(np.asarray(numbers), return_inverse=True)[1].astype(np.int64)
+    if not len(frac):
         raise ValueError("symmetry operations need at least one atom")
-    perms, worst = [], 0.0
-    for w_r, w_t in zip(np.asarray(w_rot, dtype=np.float64), np.asarray(w_trans, dtype=np.float64)):
-        img = frac @ w_r.T + w_t
-        d = img[:, None, :] - frac[None, :, :]
-        d -= np.round(d)
-        dist = np.where(same, np.linalg.norm(d @ a, axis=-1), np.inf)
-        p = dist.argmin(1)
-        far = float(dist[np.arange(n), p].max()) if n else 0.0
-        worst = max(worst, far)
-        if far > tol or len(np.unique(p)) != n:
-            return None, worst
-        perms.append(p)
-    return np.array(perms, dtype=np.int64).reshape(-1, n), worst
+    images = frac @ np.asarray(w_rot, dtype=np.float64).transpose(0, 2, 1)
+    images += np.asarray(w_trans, dtype=np.float64)[:, None]
+    perms = np.empty(images.shape[:2], dtype=np.int64)
+    bad = _core._symmetry_maps(frac, z, a, images, tol, perms)
+    if bad < 0:
+        return perms, None
+    d = images[bad][:, None, :] - frac[None, :, :]
+    d -= np.round(d)
+    dist = np.where(z[:, None] == z[None, :], np.linalg.norm(d @ a, axis=-1), np.inf)
+    return None, float(dist.min(1).max())
 
 
 def _operations(atoms, symprec, angle_tolerance=None, rotations=None, translations=None, *, complete=False):
