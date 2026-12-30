@@ -659,9 +659,14 @@ def test_langevin_window_driver(dimer, tmp_path, monkeypatch):
     root = Path(__file__).resolve().parents[2]
     assert benchmarks.resolve("liquid-mts", ["--windows", "--help"], root) == ("bench.liquid_windows", ["--help"])
 
+    batches = []
+
     def compute(atoms, **kwargs):
         if isinstance(atoms, list):
+            batches.append(np.stack([frame.positions for frame in atoms]))
             batch = np.concatenate([compute(item)["forces"] for item in atoms])
+            if len(batches) == bad_walker:
+                batch[-1, 0] += 1.
             return {"forces": batch + float(bad_batch and len(atoms) > 1)}
         r = atoms.positions[1, 0] - atoms.positions[0, 0] + 8.
         f = np.zeros((2, 3))
@@ -669,7 +674,7 @@ def test_langevin_window_driver(dimer, tmp_path, monkeypatch):
         f[0] = -f[1]
         return {"energy": 0., "forces": f}
 
-    bad_batch = False
+    bad_batch, bad_walker = False, None
     monkeypatch.setattr(turbomace, "load", lambda *a, **k: SimpleNamespace(compute=compute))
     model = tmp_path / "test.tmace"
     model.write_bytes(b"test model id")
@@ -705,3 +710,52 @@ def test_langevin_window_driver(dimer, tmp_path, monkeypatch):
             cost = result["full_us"][str(size)] + size * result["cheap_us"]
             assert row["force_only_ratio"] == pytest.approx(units / cost)
             assert row["batch_budget_for_2x_us"] == pytest.approx(.5 * units - size * result["cheap_us"])
+
+    assert "walker_us" not in result
+    batches.clear()
+    controls = [*args, str(output), "--walkers"]
+    windows(controls)
+    control, = json.loads(output.read_text())["results"]
+    assert control["seed"] == 1279 and list(control["walker_us"]) == ["2", "4"]
+    assert len(control["cheap_samples_us"]) == 2
+    assert control["cheap_us"] == pytest.approx(np.median(control["cheap_samples_us"]))
+    for kind in ("full", "walker"):
+        for size, median in control[f"{kind}_us"].items():
+            samples = control[f"{kind}_samples_us"][size]
+            assert len(samples) == 2 and min(samples) > 0
+            assert median == pytest.approx(np.median(samples))
+
+    # One warmup, then two timed rounds. Rotate the single, consecutive and walker
+    # groups together. The first walker rejoins the true path at its measured step.
+    assert list(map(len, batches)) == [1, 2, 4, 2, 4, 2, 4, 2, 4, 1, 4, 2, 4, 1, 2]
+    np.testing.assert_array_equal(batches[3], batches[4][:2])
+    np.testing.assert_array_equal(batches[7], batches[8][:2])
+    np.testing.assert_array_equal(batches[8][0], batches[2][0])
+    np.testing.assert_array_equal(batches[12][0], batches[2][1])
+    for index in (4, 8, 12):
+        assert len(np.unique(batches[index], axis=0)) == 4
+    for method, record in control["predictors"].items():
+        original = result["predictors"][method]
+        assert record["first_match"] == original["first_match"]
+        for row, prior in zip(record["windows"], original["windows"], strict=True):
+            assert row["batches"] == prior["batches"]
+            w, emitted = row["width"], row["steps_per_batch"]
+            cost = control["full_us"][str(w)] + w * control["cheap_us"]
+            walker_rate = .5 * 1.e3 * w / control["walker_us"][str(w)]
+            assert row["walker_ps_per_s"] == pytest.approx(walker_rate)
+            assert row["force_ps_per_s"] == pytest.approx(.5 * 1.e3 * emitted / cost)
+            assert row["ratio_to_walkers"] == pytest.approx(row["force_ps_per_s"] / walker_rate)
+
+    first = list(batches)
+    batches.clear()
+    windows(controls)
+    for a, b in zip(batches, first, strict=True):
+        np.testing.assert_array_equal(a, b)
+
+    # Corrupt only the final lane of a timed independent batch.
+    batches.clear()
+    bad_walker = 9
+    output.unlink()
+    with pytest.raises(AssertionError, match="walker batch differs"):
+        windows(controls)
+    assert not output.exists()
