@@ -5,7 +5,7 @@ from collections import Counter
 
 import pytest
 
-from bench.cuda_spline_tables import BIG, SETS, cases, cell, parse_profile, single
+from bench.cuda_spline_tables import ARMS, BIG, SETS, cases, cell, parse_profile, single
 
 # Lines as cuda_radial.cu and cuda_table_device.cuh print them under TM_PROFILE.
 PROFILE = """\
@@ -61,15 +61,16 @@ def test_every_element_of_the_set_is_in_the_cell():
 
 def _args(**kw):
     return argparse.Namespace(**{"model": "m.tmace", "atoms": 1536, "warmup": 3, "calls": 20, "budget": None,
-                                 "add": None, **kw})
+                                 "add": None, "arms": ARMS, **kw})
 
 
 def test_select_forces_each_table_with_a_budget_both_fit():
     got = {label: (spec, env) for label, spec, env in cases("select", [8], ["fp32"], _args())}
-    assert set(got) == {"fp32 8 auto", "fp32 8 cubic", "fp32 8 quintic", "fp32 8 exact"}
+    assert set(got) == {"fp32 8 auto", "fp32 8 cubic", "fp32 8 bspline", "fp32 8 quintic", "fp32 8 exact"}
     assert got["fp32 8 auto"][1] == {} and "budget" not in got["fp32 8 auto"][0]  # the default budget
     assert got["fp32 8 cubic"] == ({**got["fp32 8 cubic"][0], "budget": BIG}, {"TM_CUDA_QUINTIC": 0})
     assert got["fp32 8 quintic"][1] == {"TM_CUDA_QUINTIC": 1}
+    assert got["fp32 8 bspline"] == ({**got["fp32 8 cubic"][0]}, {"TM_BSPLINE": 1})
     assert got["fp32 8 exact"][0]["exact"]
 
 
@@ -666,6 +667,7 @@ def _selection_case(spec, env, sampler, base):
     assert env["TM_DETERMINISTIC"] == env["TM_PROFILE"] == 1 and env["TM_CONV_ATOMIC"] == 0
     arm = spec["selection_arm"]
     assert env.get("TM_CUDA_QUINTIC") == {"cubic": 0, "quintic": 1}.get(arm)
+    assert env.get("TM_BSPLINE") == (1 if arm == "bspline" else None)
     mode = "exact" if arm == "auto" else arm  # an automatic fallback is allowed
     size = 0 if mode == "exact" else 4096
     case = dict(precision=spec["precision"], radial=mode)
@@ -687,9 +689,9 @@ def test_selection_checks_all_policies_and_accepts_automatic_fallback(tmp_path, 
     assert rc == 0 and out["verify_selection"] and out["status"] == "verified"
     assert "threshold_fraction" not in out and len(out["suite_sha256"]) == 64
     assert [r["spec"]["selection_arm"] for r in out["cases"]] == [
-        "auto", "auto", "cubic", "cubic", "quintic", "quintic", "exact", "exact"] * 2
-    assert [r["repeat"] for r in out["cases"]] == [0, 1] * 8
-    assert [r["budget"] for r in out["cases"]] == ([4 << 30] * 2 + [BIG] * 4 + [4 << 30] * 2) * 2
+        arm for arm in ARMS for _ in range(2)] * 2
+    assert [r["repeat"] for r in out["cases"]] == [0, 1] * 10
+    assert [r["budget"] for r in out["cases"]] == ([4 << 30] * 2 + [BIG] * 6 + [4 << 30] * 2) * 2
 
 
 @pytest.mark.parametrize("damage", [
