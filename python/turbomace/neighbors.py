@@ -1467,7 +1467,7 @@ def _native_batch_nl(atoms_list, cutoff):
             return None
         pos = np.concatenate([np.asarray(at.positions, dtype=np.float64) for at in atoms_list])
         cells = np.stack([np.asarray(at.cell.array, dtype=np.float64) for at in atoms_list])
-        pbc = np.array([[bool(b) for b in at.pbc] for at in atoms_list], dtype=np.uint8).reshape(-1, 3)
+        pbc = np.array([at.pbc for at in atoms_list], dtype=bool).reshape(-1, 3).astype(np.uint8)
         off = np.zeros(len(atoms_list) + 1, dtype=np.int64)
         np.cumsum(counts, out=off[1:])
         i, j, S, eoff = _core.neighbor_list_batch(pos, cells, pbc, float(cutoff), off)
@@ -1484,9 +1484,9 @@ def _build_graph_batch(atoms_list, species_of, images, batch, Graph):
     ``S_s @ cell_s`` on that structure's float64 image indices, the product the loop forms.
     """
     pos, cells_arr, i, j, S, eoff = batch
-    sp = np.concatenate([species_of(at.numbers) for at in atoms_list])
+    sp = species_of(np.concatenate([at.numbers for at in atoms_list]))
     sysi = np.repeat(np.arange(len(atoms_list), dtype=np.int32), [len(at) for at in atoms_list])
-    cells = [cells_arr[s].copy() for s in range(len(atoms_list))]
+    cells = list(cells_arr)
     pbcs = [np.asarray(at.pbc, dtype=bool) for at in atoms_list]
     if images:
         shifts = S

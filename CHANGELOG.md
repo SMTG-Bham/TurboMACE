@@ -6,6 +6,11 @@
   graphs. Before, each constant-pressure run left another 70 to 100 MiB in
   PyTorch's cache.
 
+- `compute` with a list of structures spends less time per structure on the
+  host. The volumes for the stresses, the element indices and the choice of
+  the neighbour list are taken for the whole list at once. Results are
+  unchanged.
+
 - [MD can call the model every few steps](docs/guide/md.md#call-the-model-every-few-steps)
   with `MD(model, fast_model=fast, full_every=K)`. `fit_fast_model` fits the
   inexpensive model that is integrated in between to a short ordinary run.
