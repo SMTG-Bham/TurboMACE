@@ -14,7 +14,7 @@ from turbomace.ase import TurboMACECalculator
 from turbomace.export.mace_export import export_model
 from turbomace.neb import DyNEB as TurboDyNEB
 from turbomace.neb import NEB as TurboNEB
-from turbomace.neb import Anderson, _image_window, _mix, _project, _within_skin, attach_calculators
+from turbomace.neb import Anderson, _image_window, _mix, _project, _within_box, _within_skin, attach_calculators
 
 
 @pytest.fixture(scope="module")
@@ -222,6 +222,33 @@ def test_band_skin_boundary():
     assert _within_skin(motion, .4, 2)
     assert not _within_skin(motion, .375, 2)  # exact tie
     assert not _within_skin(motion, .4, 1)
+
+
+def test_band_box_boundary():
+    # Opposite corners attain the diagonal. Each image has its own drift.
+    corners = np.array([[0., 0., 0.], [3., -4., 12.]]) / 32
+    motion = np.concatenate([corners + 9, corners - 7])
+    guard = 64 * np.finfo(float).eps
+    assert not _within_box(motion, 13 / 32, 2, 0.)
+    assert _within_box(motion, 14 / 32, 2, guard)
+    assert not _within_box(motion, 14 / 32, 1, guard)
+    for drift in [1.e16, np.inf, -np.inf, np.nan]:
+        assert not _within_box(np.full_like(motion, drift), 1., 2, guard)
+
+
+def test_band_box_bounds_all_pairs():
+    rng = np.random.default_rng(358)
+    guard = 64 * np.finfo(float).eps
+    decisions = set()
+    for _ in range(100):
+        move = rng.normal(size=(4, 9, 3)) * rng.uniform(.002, .1)
+        move += rng.normal(size=(4, 1, 3))
+        keep = _within_box(move.reshape(-1, 3), .2, len(move), guard)
+        decisions.add(keep)
+        if keep:
+            relative = move[:, :, None] - move[:, None, :]
+            assert np.linalg.norm(relative, axis=-1).max() < .2
+    assert decisions == {False, True}
 
 
 def test_band_thread_default(model, monkeypatch):

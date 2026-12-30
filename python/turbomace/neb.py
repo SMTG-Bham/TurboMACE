@@ -47,6 +47,19 @@ def _within_skin(displacement, width, nsystems):
     return np.sqrt(pair).sum(axis=1).max() < width
 
 
+def _within_box(displacement, width, nsystems, roundoff):
+    """Bound relative motion by the diagonal of each image's displacement box."""
+    move = displacement.reshape(nsystems, -1, 3)
+    lo, hi = move.min(axis=1), move.max(axis=1)
+    # A large common translation can cancel in the span. Allow for the
+    # extra rounding error in the displacements before taking differences.
+    limit = width - roundoff * np.maximum(-lo.min(), hi.max())
+    if not limit > 0:
+        return False
+    span = hi - lo
+    return np.einsum("ij,ij->i", span, span).max() < limit * limit
+
+
 class _BandList:
     """A CPU Verlet list for one batch. Keep the search centre across reuses."""
 
@@ -72,13 +85,16 @@ class _BandList:
         except np.linalg.LinAlgError:
             condition = np.inf
         scale = np.abs(self.centre).max() + model.r_max + 2 * skin
-        self.limit = skin - 64 * np.finfo(float).eps * condition * scale
+        self.roundoff = 64 * np.finfo(float).eps * condition
+        self.limit = skin - self.roundoff * scale
 
     def update(self, images, signature):
         if self.signature != signature or not self.limit > 0:
             return False
         pos = np.concatenate([a.positions for a in images], dtype=float)
-        if not _within_skin(pos - self.centre, self.limit, self.nsystems):
+        motion = pos - self.centre
+        if (not _within_skin(motion, self.limit, self.nsystems)
+                and not _within_box(motion, self.limit, self.nsystems, self.roundoff)):
             return False
         self.graph.positions = pos
         return True
