@@ -2707,6 +2707,17 @@ struct ConvOp : Op {
         if (!R.active(g, e)) continue;
         TM_PC(Recv);
         const bool fuse_e = fuse && (!resid || rv[size_t(e)] >= 0);  // this edge has a reverse edge
+        // The reverse edges' rows of Y, dE/dY and dE/dr lie scattered over arrays that a large system does not hold in
+        // the L2 cache: fetch those of an edge a little ahead.
+        constexpr int64_t kAhead = 4;
+        if (onepass && e + kAhead < g.row_ptr[N]) {
+          const int64_t q = rv[size_t(e + kAhead)];
+          if (q >= 0) {
+            __builtin_prefetch(Yv.data.data() + q * nY, 0, 3);
+            __builtin_prefetch(Yv.grad.data() + q * nY, 1, 3);
+            __builtin_prefetch(gr + q, 1, 3);
+          }
+        }
         if (in_rows) {
           RowArgs a;
           a.plain = layout == 2;
