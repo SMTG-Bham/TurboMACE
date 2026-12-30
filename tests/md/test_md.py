@@ -391,7 +391,8 @@ def test_cuda_step_graph_is_bit_identical(synthetic, monkeypatch, name, noise):
     """TM_MD_GRAPH (round 6): the integrator half of the steps of a speculative chunk replayed as CUDA graphs (static
     buffers, a device step counter, the batch's generator registered with the graphs) gives the eager chunk's
     trajectory bit for bit, with rebuilds, undone chunks, logs and frames inside the chunks. Langevin runs the
-    fused kernels (and the torch kernels with TM_MD_FUSED=0), Bussi with hash noise the torch kernels; the integrator state is float64 whatever the engine's precision."""
+    fused kernels (and the torch kernels with TM_MD_FUSED=0), Bussi with hash noise the torch kernels; the integrator
+    state is float64 whatever the engine's precision."""
     from support.helpers import sample_structures
     from turbomace import load
 
