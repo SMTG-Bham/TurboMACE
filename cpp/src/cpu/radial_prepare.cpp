@@ -41,12 +41,11 @@ std::mutex libsci_table_mutex;
 
 TM_PREC_BEGIN
 
-bool RadialOp::assign_pairs(const std::vector<int32_t>& pres, std::vector<std::pair<int, int>>& pairs,
+void RadialOp::assign_pairs(const std::vector<int32_t>& pres, std::vector<std::pair<int, int>>& pairs,
                             std::vector<std::pair<int64_t, int64_t>>& keys) {
   pairs.clear();
   keys.clear();
   pair_table.assign(size_t(n_el) * n_el, -1);
-  bool dedup_used = false;
   if (pair_dependent) {  // ordered (sender, receiver) pairs
     for (size_t i = 0; i < pres.size(); ++i)
       for (size_t j = 0; j < pres.size(); ++j) {
@@ -59,32 +58,22 @@ bool RadialOp::assign_pairs(const std::vector<int32_t>& pres, std::vector<std::p
     keys.push_back({0, -2});
     std::fill(pair_table.begin(), pair_table.end(), 0);
   } else {
-    // The MLP sees the pair only through the transform, which depends on radii[s] + radii[t]: pairs
-    // with the same sum (e.g. Zr and Hf, both 1.75 A) get bit-identical tables, so they share one
-    // (TM_PAIR_DEDUP=0: one table per unordered pair, for A/B).
-    const bool dedup = env_on("TM_PAIR_DEDUP");
-    dedup_used = dedup;
-    std::vector<double> sums;
+    const std::vector<int32_t> source = pair_source(n_el);
     for (size_t i = 0; i < pres.size(); ++i)
       for (size_t j = i; j < pres.size(); ++j) {
-        const double sum = radii[pres[i]] + radii[pres[j]];
-        int id = -1;
-        if (dedup)
-          for (size_t k = 0; k < sums.size(); ++k)
-            if (sums[k] == sum) { id = int(k); break; }
+        const int32_t from = source[size_t(pres[i]) * n_el + pres[j]];
+        const int a = from / n_el, b = from % n_el;
+        int32_t id = pair_table[size_t(from)];
         if (id < 0) {
-          id = int(pairs.size());
-          pairs.push_back({pres[i], pres[j]});
-          sums.push_back(sum);
-          int64_t bits;
-          std::memcpy(&bits, &sum, sizeof bits);
-          keys.push_back(dedup ? std::make_pair(bits, int64_t(-1)) : std::make_pair(int64_t(pres[i]), int64_t(pres[j])));
+          id = int32_t(pairs.size());
+          pairs.push_back({a, b});
+          keys.push_back({a, b});
+          pair_table[size_t(from)] = pair_table[size_t(b) * n_el + a] = id;
         }
         pair_table[pres[i] * n_el + pres[j]] = id;
         pair_table[pres[j] * n_el + pres[i]] = id;  // symmetric transform
       }
   }
-  return dedup_used;
 }
 
 void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vector<int32_t>& present,
@@ -114,7 +103,7 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
   }
   std::vector<std::pair<int, int>> pairs;
   std::vector<std::pair<int64_t, int64_t>> keys;  // identity of each table, for the reuse of an earlier build
-  const bool dedup_used = assign_pairs(eng.present, pairs, keys);
+  assign_pairs(eng.present, pairs, keys);
   const int64_t P = int64_t(pairs.size());
   // the quintic needs few intervals, so a single table also gains from the finer per-pair segments
   per_pair = pair_grid && (P > 1 || quintic);
@@ -170,7 +159,7 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
   if (want_incr && table_cache.valid && table_cache.store_float == store_float && table_cache.hi_float == hi_float &&
       table_cache.tol == eng.opt.spline_tol && table_cache.rmin == rmin && table_cache.NS == NS &&
       table_cache.fine_steps == fine_steps && table_cache.quintic == quintic &&
-      table_cache.dedup == dedup_used && table_cache.n_out == n_out && rows_held) {
+      table_cache.n_out == n_out && rows_held) {
     std::map<std::pair<int64_t, int64_t>, int64_t> have;
     for (size_t e = 0; e < table_cache.entries.size(); ++e)
       have[{table_cache.entries[e].a, table_cache.entries[e].b}] = int64_t(e);
@@ -933,7 +922,6 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
     nc.hi_float = hi_float;
     nc.fine_steps = fine_steps;
     nc.quintic = quintic;
-    nc.dedup = dedup_used;
     nc.tol = eng.opt.spline_tol;
     nc.rmin = rmin;
     nc.NS = NS;

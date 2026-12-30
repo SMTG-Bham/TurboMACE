@@ -798,42 +798,10 @@ bool try_build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, D
   h.table_cache.valid = false;
   h.hi_float_used = false;
   decltype(h.table)().swap(h.table);
-  // pairs: as prepare_tables
   const int n_el = h.n_el;
   std::vector<std::pair<int, int>> pairs;
-  h.pair_table.assign(size_t(n_el) * n_el, -1);
-  const auto& pres = E.present;
-  if (h.pair_dependent) {
-    for (size_t i = 0; i < pres.size(); ++i)
-      for (size_t j = 0; j < pres.size(); ++j) {
-        h.pair_table[pres[i] * n_el + pres[j]] = int32_t(pairs.size());
-        pairs.push_back({pres[i], pres[j]});
-      }
-  } else if (h.transform == TRANSFORM_NONE) {
-    pairs.push_back({pres.empty() ? 0 : pres[0], pres.empty() ? 0 : pres[0]});
-    std::fill(h.pair_table.begin(), h.pair_table.end(), 0);
-  } else {
-    const bool dedup = env_on("TM_PAIR_DEDUP");
-    std::vector<double> sums;
-    for (size_t i = 0; i < pres.size(); ++i)
-      for (size_t j = i; j < pres.size(); ++j) {
-        const double sum = h.radii[pres[i]] + h.radii[pres[j]];
-        int id = -1;
-        if (dedup)
-          for (size_t k = 0; k < sums.size(); ++k)
-            if (sums[k] == sum) {
-              id = int(k);
-              break;
-            }
-        if (id < 0) {
-          id = int(pairs.size());
-          pairs.push_back({pres[i], pres[j]});
-          sums.push_back(sum);
-        }
-        h.pair_table[pres[i] * n_el + pres[j]] = id;
-        h.pair_table[pres[j] * n_el + pres[i]] = id;
-      }
-  }
+  std::vector<std::pair<int64_t, int64_t>> keys;
+  h.assign_pairs(E.present, pairs, keys);
   const int64_t P = int64_t(pairs.size());
   const bool per_pair = RadialOp::pair_grid_enabled() && (P > 1 || Quintic);
   h.per_pair = per_pair;

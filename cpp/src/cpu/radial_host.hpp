@@ -14,6 +14,7 @@
 #include <utility>
 #include <type_traits>
 #include <unistd.h>
+#include <unordered_map>
 
 #include "../common/bspline_grid.hpp"
 #include "ops_common.hpp"
@@ -320,6 +321,26 @@ struct RadialOp : Op, RadialFn {
   static bool pack_fill_enabled() { return env_on("TM_TABLE_PACK_FILL"); }
   std::vector<int32_t> pair_table;   // [n_el*n_el] -> table id (or -1)
   int n_el = 0;
+  // Without element-pair inputs the MLP sees a pair only through the transform, which depends on radii[s] + radii[t].
+  // pair_source(n)[s * n + t] is the pair whose radii the table of (s, t) is built from: the first pair of the model
+  // with the same sum, so that pairs with one sum share one table (TM_PAIR_DEDUP=0: one table per unordered pair, for
+  // A/B). Sums are compared to 2^-40 A: 1.32 + 0.66 and 1.22 + 0.76 A differ in their last bit and are one sum. Taken
+  // over all elements of the model, present or not, so a table does not depend on the elements seen before.
+  std::vector<int32_t> pair_source(int n) const {
+    const bool dedup = env_on("TM_PAIR_DEDUP");
+    std::vector<int32_t> source(size_t(n) * n);
+    std::unordered_map<int64_t, int32_t> first;
+    for (int s = 0; s < n; ++s)
+      for (int t = s; t < n; ++t) {
+        int32_t id = int32_t(s * n + t);
+        if (dedup) {
+          const double sum = (radii[size_t(s)] + radii[size_t(t)]) * 0x1p40;
+          if (std::abs(sum) < 0x1p62) id = first.emplace(int64_t(std::nearbyint(sum)), id).first->second;
+        }
+        source[size_t(s) * n + t] = source[size_t(t) * n + s] = id;  // symmetric transform
+      }
+    return source;
+  }
   // Per-pair grids (CPU/CUDA, TM_PAIR_GRID=0 disables; Metal keeps the shared grid): with several tables each
   // table chooses its own interval count per segment instead of the maximum over all pairs (the Agnesi and Soft
   // transforms move the rough short-range part of every pair to its own r0). Rows of table p, segment g start
@@ -390,7 +411,7 @@ struct RadialOp : Op, RadialFn {
     int64_t row0 = 0, rows = 0;    // first row and row count in `table`
   };
   struct TableCache {
-    bool valid = false, store_float = false, hi_float = false, fine_steps = false, dedup = false, quintic = false;
+    bool valid = false, store_float = false, hi_float = false, fine_steps = false, quintic = false;
     bool packed = false;  // the rows are in `packed` (pack_rows), else in `table` or
     bool floats = false;  // in the caller's float_rows
     double tol = 0, rmin = 0;
@@ -969,8 +990,8 @@ struct RadialOp : Op, RadialFn {
     std::decay_t<decltype(table)>().swap(table);
   }
   // The element pairs that need a table of their own, in order, and pair_table; keys: the identity of each table, for
-  // the reuse of an earlier build. Returns whether pairs with equal radius sums share one.
-  bool assign_pairs(const std::vector<int32_t>& pres, std::vector<std::pair<int, int>>& pairs,
+  // the reuse of an earlier build
+  void assign_pairs(const std::vector<int32_t>& pres, std::vector<std::pair<int, int>>& pairs,
                     std::vector<std::pair<int64_t, int64_t>>& keys);
   // G(x) and dG/dx of every column at n transformed distances (rows of out/dout, stride n_out): exact_rows without
   // the transform, the cutoff and the zero past r_max, for models without element-pair inputs
