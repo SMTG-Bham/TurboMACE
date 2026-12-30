@@ -12,7 +12,8 @@ double bonds_host(const BondArgs& a, BondField field, uintptr_t x, uintptr_t u, 
 #pragma omp parallel for schedule(static) if (a.n_groups >= 256)
 #endif
   for (int64_t g = 0; g < a.n_groups; ++g) {
-    const double e = bonds::correct_group(a, field, g, pos, out, h);
+    bonds::Group group;
+    const double e = bonds::correct_group(a, field, g, pos, out, h, group);
     if (e == 0.0) continue;
 #ifdef TURBOMACE_OPENMP
 #pragma omp critical(tm_bonds)

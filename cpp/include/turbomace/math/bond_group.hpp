@@ -18,12 +18,16 @@ constexpr int kNewtonSteps = 4;
 constexpr int kCheckEvery = 4;  // sweeps between two checks
 
 struct Group {
-  int m = 0;
+  int m;
   double w[kMaxBonds][kMaxBonds];  // W
   double r[kMaxBonds][3];          // the directions of the correction
   double s[kMaxBonds][3];          // what is corrected
   double d2[kMaxBonds];
   double lam[kMaxBonds];
+  // working memory
+  double q[kMaxBonds][kMaxBonds];
+  double start[kMaxBonds][3];
+  double b[kMaxBonds];
 };
 
 TM_HD inline double dot(const double* a, const double* b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
@@ -38,10 +42,11 @@ TM_HD inline void move(Group& g, int l, double dl) {
     for (int c = 0; c < 3; ++c) g.s[k][c] += g.w[k][l] * dl * g.r[l][c];
 }
 
-// Solve sum_l W_kl (a_k . r_l) lam_l = b_k by elimination with row pivoting and apply the multipliers. A bond between two
+// Solve sum_l W_kl (a_k . r_l) lam_l = b_k (b in g) by elimination with row pivoting and apply the multipliers. A bond between two
 // fixed atoms has no equation. False if the matrix is singular.
-TM_HD inline bool solve(Group& g, const double (*a)[3], double* b) {
-  double q[kMaxBonds][kMaxBonds];
+TM_HD inline bool solve(Group& g, const double (*a)[3]) {
+  auto& q = g.q;
+  auto& b = g.b;
   const int m = g.m;
   for (int k = 0; k < m; ++k)
     for (int l = 0; l < m; ++l) q[k][l] = g.w[k][l] * dot(a[k], g.r[l]) + (k == l && !(g.w[k][k] > 0) ? 1.0 : 0.0);
@@ -89,26 +94,25 @@ TM_HD inline double parallel_part(const Group& g) {
   return top;
 }
 
-TM_HD inline void restart(Group& g, const double (*s)[3]) {
+TM_HD inline void restart(Group& g) {
   for (int k = 0; k < g.m; ++k) {
     g.lam[k] = 0.0;
-    for (int c = 0; c < 3; ++c) g.s[k][c] = s[k][c];
+    for (int c = 0; c < 3; ++c) g.s[k][c] = g.start[k][c];
   }
 }
 
 // The multipliers that put every |s_k|^2 at d2_k. Returns 0, or the error left if it is above the tolerance.
 TM_HD inline double shake(Group& g, double tolerance, int64_t maxiter) {
-  double start[kMaxBonds][3], b[kMaxBonds];
   for (int k = 0; k < g.m; ++k)
-    for (int c = 0; c < 3; ++c) start[k][c] = g.s[k][c];
+    for (int c = 0; c < 3; ++c) g.start[k][c] = g.s[k][c];
   bool solved = true;
   for (int step = 0; step < kNewtonSteps && step < maxiter && solved; ++step) {
-    for (int k = 0; k < g.m; ++k) b[k] = 0.5 * (g.d2[k] - dot(g.s[k], g.s[k]));
-    solved = solve(g, g.s, b);
+    for (int k = 0; k < g.m; ++k) g.b[k] = 0.5 * (g.d2[k] - dot(g.s[k], g.s[k]));
+    solved = solve(g, g.s);
   }
   double error = length_error(g);
   if (solved && error <= tolerance) return 0.0;
-  restart(g, start);
+  restart(g);
   for (int64_t it = 1; it <= maxiter; ++it) {
     for (int k = 0; k < g.m; ++k) {
       const double den = 2 * dot(g.s[k], g.r[k]) * g.w[k][k];
@@ -123,16 +127,15 @@ TM_HD inline double shake(Group& g, double tolerance, int64_t maxiter) {
 
 // The multipliers that make every s_k . r_k zero. The tolerance is relative to |r_k| speed.
 TM_HD inline double rattle(Group& g, double speed, double tolerance, int64_t maxiter) {
-  double start[kMaxBonds][3], b[kMaxBonds];
   for (int k = 0; k < g.m; ++k) {
-    b[k] = -dot(g.r[k], g.s[k]);
-    for (int c = 0; c < 3; ++c) start[k][c] = g.s[k][c];
+    g.b[k] = -dot(g.r[k], g.s[k]);
+    for (int c = 0; c < 3; ++c) g.start[k][c] = g.s[k][c];
   }
   const double limit = tolerance * speed;
-  const bool solved = solve(g, g.r, b);
+  const bool solved = solve(g, g.r);
   double error = parallel_part(g);
   if (solved && error <= limit) return 0.0;
-  restart(g, start);
+  restart(g);
   for (int64_t it = 1; it <= maxiter; ++it) {
     for (int k = 0; k < g.m; ++k) {
       const double den = dot(g.r[k], g.r[k]) * g.w[k][k];
@@ -145,8 +148,10 @@ TM_HD inline double rattle(Group& g, double speed, double tolerance, int64_t max
   return error / speed;
 }
 
-// Correct u at the atoms of one group. Groups share no atom. Returns 0, or the residual if it misses the tolerance.
-TM_HD inline double correct_group(const BondArgs& a, BondField field, int64_t group, const double* x, double* u, double h) {
+// Correct u at the atoms of one group, solved in g. Groups share no atom. Returns 0, or the residual if it misses the
+// tolerance.
+TM_HD inline double correct_group(const BondArgs& a, BondField field, int64_t group, const double* x, double* u, double h,
+                                  Group& g) {
   const auto* first = reinterpret_cast<const int64_t*>(a.first) + group;
   const auto* pair = reinterpret_cast<const int64_t*>(a.pair) + 2 * first[0];
   const auto* image = reinterpret_cast<const double*>(a.image) + 3 * first[0];
@@ -155,7 +160,6 @@ TM_HD inline double correct_group(const BondArgs& a, BondField field, int64_t gr
   const auto* weight = reinterpret_cast<const double*>(a.weight);
   const auto* cells = reinterpret_cast<const double*>(a.cell);
   const bool lengths = field == BondField::positions || field == BondField::drift;
-  Group g;
   g.m = int(first[1] - first[0]);
   double fastest = 0.0;
   for (int k = 0; k < g.m; ++k) {
