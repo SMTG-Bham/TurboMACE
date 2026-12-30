@@ -1490,7 +1490,7 @@ class TurboMACE:
                 for t, d in zip((energy, F, W, NE), disp):
                     if t is not None:
                         t.add_(torch.from_numpy(d).to(device=dev, dtype=real))
-        elif self.is_cuda:
+        elif self.is_cuda:  # the engine on the GPU, and its dispersion
             ptr = lambda t: 0 if t is None else t.data_ptr()  # noqa: E731
             stream = torch.cuda.current_stream(dev).cuda_stream
             args = (N, E, S, ptr(positions), ptr(species), ptr(system), ptr(sender),
