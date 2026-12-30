@@ -13,12 +13,13 @@ Models with apply_cutoff=False and no element-pair inputs can get one CPU table 
 (TM_XTABLE): it serves every pair, is far smaller than cubic tables, and meets the same tolerance against the exact MLP.
 """
 
+import os
 import re
 
 import numpy as np
 import pytest
 
-from support.helpers import make_model, sample_structures
+from support.helpers import assert_spline_tables_used, gpu_spline_table, make_model, sample_structures
 from support.devices import skip_unless_cuda
 from support.process_helpers import ROOT, python_env, run_python
 from turbomace import load
@@ -249,6 +250,23 @@ def _xstructs(zs=XZ):
 @pytest.fixture(scope="module", params=["Agnesi", "Soft"])
 def xprogram(request):
     return export_model(make_model(zs=XZ, distance_transform=request.param, apply_cutoff=False))
+
+
+def test_gpu_reference_uses_cubic_tables(xprogram, monkeypatch):
+    """The fp64 GPU reference needs unpacked cubic coefficients even in a table-comparison process."""
+    overrides = {"TM_XTABLE": "1", "TM_BSPLINE": "1", "TM_SPLINE_PACK": "1"}
+    for key, value in overrides.items():
+        monkeypatch.setenv(key, value)
+    model = load(xprogram, precision="fp64", radial="spline")
+    with gpu_spline_table():
+        result = model.compute(_xstructs(), forces=True, stress=True)
+    assert_spline_tables_used(model)
+    tables = [k for k in model.engine.memory_report() if k.startswith("radial ")]
+    assert all(k.endswith(" cubic") for k in tables), tables
+    assert all(os.environ[key] == value for key, value in overrides.items())
+    _, reference = _xrun(xprogram, monkeypatch, {"TM_XTABLE": "0", "TM_SPLINE_PACK": "0"})
+    for key in ("energy", "forces", "stress"):
+        np.testing.assert_array_equal(_flat(result, key), _flat(reference, key))
 
 
 def _flat(out, k):
