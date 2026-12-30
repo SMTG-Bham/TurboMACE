@@ -285,7 +285,8 @@ Use `turbomace bench phonon-displacements MODEL.tmace --structure CELL.extxyz
 --supercells 1 --strategies all coloring hops3 hops2`. The first strategy
 provides the reference. Check for the group count in each grouping row.
 `ungrouped` means the planner used ordinary displacements for that run.
-Add `--raw` to check the sum rule before corrections. With `--json modes.json`,
+Add `--no-acoustic` to switch off only the acoustic correction. Use
+`--raw` to disable Frederiksen and symmetrisation as well. With `--json modes.json`,
 `submissions` records each timed repeat's batch sizes, total atoms per
 batch, number of model calls and wall time in those calls. For separate
 process memory peaks run one strategy per process without the audit below.

@@ -16,8 +16,8 @@ Gamma is recorded separately so it does not change the sampled heat capacities. 
 energy bound uses all assembled force constants. Mode and wave-vector indices are zero-based.
 ``coloring``
 and ``hops`` group only the atoms of one large input cell. The peak memory of the process (``peak_rss_mib``) belongs to
-a strategy when it runs alone. Use --raw for the acoustic sum rule before any corrections and --rattle to check
-the sensitivity to the symmetry tolerance. Writes JSON with --json.
+a strategy when it runs alone. Use --no-acoustic to isolate the acoustic correction or --raw to disable
+all three corrections. Use --rattle to check the sensitivity to the symmetry tolerance. Writes JSON with --json.
 Use --audit-columns for an extra untimed comparison of each jointly displaced site against moving it alone.
 """
 
@@ -202,6 +202,8 @@ def compare(model, name, atoms, supercell, strategies, args):
         options["supercell"] = (supercell,) * 3
         if args.raw:
             options.update(method="standard", symmetrize=0, acoustic=False)
+        elif getattr(args, "no_acoustic", False):
+            options["acoustic"] = False
         driver = Phonons
 
     def constants(result):
@@ -295,7 +297,11 @@ def main(argv=None):
     p.add_argument("--max-batch", type=int, help="displaced structures per compute call")
     p.add_argument("--repeats", type=int, default=5)
     p.add_argument("--qpoints", type=int, help="wave vectors of the energy differences (default 20)")
-    p.add_argument("--raw", action="store_true", help="disable Frederiksen, symmetrisation and acoustic corrections")
+    corrections = p.add_mutually_exclusive_group()
+    corrections.add_argument("--raw", action="store_true",
+                             help="disable Frederiksen, symmetrisation and acoustic corrections")
+    corrections.add_argument("--no-acoustic", action="store_true",
+                             help="disable only the acoustic sum rule correction")
     p.add_argument("--audit-columns", action="store_true",
                    help="evaluate grouped and isolated columns again outside timing, without symmetry reduction")
     p.add_argument("--rattle", type=float, default=0., help="displacement standard deviation in Angstrom (seed 1)")
@@ -303,8 +309,8 @@ def main(argv=None):
     p.add_argument("--json")
     args = p.parse_args(argv)
     if args.molecule:
-        if args.raw or args.qpoints is not None or args.supercells is not None:
-            p.error("--molecule cannot take --raw, --qpoints or --supercells")
+        if args.raw or args.no_acoustic or args.qpoints is not None or args.supercells is not None:
+            p.error("--molecule cannot take --raw, --no-acoustic, --qpoints or --supercells")
         args.nfree = args.nfree or 2
         if args.nfree == 4 and any(STRATEGIES[s].get("coloring") for s in args.strategies):
             p.error("four-point vibrations require the all or symmetry strategy")
@@ -377,7 +383,8 @@ def main(argv=None):
         report = dict(model=args.model, model_sha256=model_sha, input_sha256=input_sha,
                       nfree=args.nfree, radial=args.radial, device=args.device, precision=args.precision,
                       delta=args.delta, repeats=args.repeats, qpoints=args.qpoints, max_batch=args.max_batch,
-                      raw=args.raw, audit_columns=args.audit_columns, rattle=args.rattle, symprec=args.symprec,
+                      raw=args.raw, acoustic=None if args.molecule else not (args.raw or args.no_acoustic),
+                      audit_columns=args.audit_columns, rattle=args.rattle, symprec=args.symprec,
                       reference=args.strategies[0],
                       rows=rows, peak_rss_mib=peak_mib)
         target.write_text(json.dumps(report, indent=1, allow_nan=False) + "\n")

@@ -403,6 +403,35 @@ def test_phonon_displacements_reports_every_strategy_against_the_first(tmp_path,
     assert sum(" structures " in line for line in capsys.readouterr().out.splitlines()) == 2
 
 
+@pytest.mark.parametrize("flags,method,passes,acoustic", [
+    ([], "frederiksen", 3, True), (["--no-acoustic"], "frederiksen", 3, False),
+    (["--raw"], "standard", 0, False),
+])
+def test_displacement_isolates_acoustic_correction(flags, method, passes, acoustic, tmp_path, monkeypatch):
+    import json
+    import turbomace
+    from bench.phonon_displacements import main
+    from support.vibration_helpers import HarmonicModel
+    from turbomace.phonons import Phonons
+
+    calls = []
+    run = Phonons.run
+
+    def observe(self, *args, **kwargs):
+        calls.append((self.method.lower(), self.symmetrize, self.acoustic))
+        return run(self, *args, **kwargs)
+
+    monkeypatch.setattr(Phonons, "run", observe)
+    monkeypatch.setattr(turbomace, "load", lambda *args, **kwargs: HarmonicModel())
+    model, path = tmp_path / "model.tmace", tmp_path / "audit.json"
+    model.touch()
+    main([str(model), "--structures", "si", "--supercells", "1", "--repeats", "1", "--strategies", "all",
+          "--json", str(path), *flags])
+    assert calls == [(method, passes, acoustic)] * 2
+    data = json.loads(path.read_text())
+    assert data["acoustic"] is acoustic and data["raw"] == ("--raw" in flags)
+
+
 @pytest.mark.parametrize("fail,label", [
     (0, "symmetry, warm-up"), (1, "all, repeat 1"), (2, "symmetry, repeat 1"),
     (3, "symmetry, repeat 2"), (4, "all, repeat 2"),
@@ -501,6 +530,7 @@ def test_displacement_molecule_scope(change):
     ["--molecule", "m.xyz", "--structure", "s.xyz"], ["--repeats", "0"],
     ["--audit-columns"], ["--audit-columns", "--strategies", "both", "hops2"],
     ["--delta", "inf"], ["--delta", "nan"], ["--delta", "0"], ["--max-batch", "0"],
+    ["--molecule", "m.xyz", "--no-acoustic"], ["--raw", "--no-acoustic"],
 ])
 def test_displacement_rejects_mixed_settings_before_loading_the_model(flags):
     from bench.phonon_displacements import main
@@ -530,6 +560,7 @@ def test_displacement_molecular_timing_with_both_stencils(tmp_path, variant_case
         main([*args, "--json", str(out), "--nfree", str(points)])
         data = json.loads(out.read_text())
         assert data["qpoints"] is None and data["nfree"] == points and data["radial"] == "exact"
+        assert data["acoustic"] is None
         assert data["input_sha256"] == hashlib.sha256(geom.read_bytes()).hexdigest()
         assert data["model_sha256"] == hashlib.sha256(model.read_bytes()).hexdigest()
         full, reduced = data["rows"]
