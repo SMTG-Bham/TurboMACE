@@ -1544,6 +1544,15 @@ struct CudaRadial {
   bool v_der = false;  // the held view has dW/dr too (a values-only view, TM_REX_VALUES, serves no backward pass)
   COp* owner = nullptr;
   explicit CudaRadial(const Params& p) : host(p) {}
+  // Quintic B-spline tables: 1 always, -1 in place of cubic tables over the memory budget, 0 never (TM_BSPLINE)
+  static int bspline_rows() {
+#ifdef __HIPCC__
+    return 0;
+#else
+    const char* force = std::getenv("TM_CUDA_QUINTIC");
+    return force && *force ? 0 : RadialOp::bspline_mode();
+#endif
+  }
 };
 inline const DSpline& spline_of(CudaEngineImpl& E, int id) {
   auto* p = static_cast<CudaRadial*>(E.val(id).provider);

@@ -1025,10 +1025,52 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
             int(reinterpret_cast<uintptr_t>(rows_base) % 64), (long long)row_bytes, fill_packed ? " (packed)" : "");
 }
 
+void RadialOp::set_bspline_grid(const std::vector<bspline::Run>& runs, int64_t P, int NS, int64_t pitch,
+                                int64_t stride) {
+  const double SL = cut_rmax / NS;
+  const int64_t rows_all = runs.back().row0 + runs.back().rows();
+  use_spline = bspl = true;
+  bs_pitch = pitch;
+  bs_stride = stride;
+  partial_grid = false;
+  fallback_notice.clear();
+  accuracy_notice.clear();
+  storage_notice.clear();
+  table_cache.valid = false;
+  hi_float_used = false;
+  per_pair = true;
+  nsp = NS;
+  pseg_len = SL;
+  inv_pseg_len = 1 / SL;
+  seg_len = cut_rmax / kSeg;
+  inv_seg_len = 1 / seg_len;
+  std::fill(seg_start, seg_start + kSeg + 1, int64_t(0));
+  std::fill(seg_n, seg_n + kSeg, int32_t(0));
+  std::fill(seg_inv_h, seg_inv_h + kSeg, 0.0);
+  n_int = rows_all;
+  pseg_start.assign(size_t(P * (NS + 1)), rows_all);
+  pseg_n.assign(size_t(P * NS), 0);
+  pseg_inv_h.assign(size_t(P * NS), 0);
+  for (const bspline::Run& r : runs)
+    for (int s = r.s0; s < r.s1; ++s) {
+      pseg_start[size_t(r.pi * (NS + 1) + s)] = r.row0 + int64_t(s - r.s0) * r.m;
+      pseg_n[size_t(r.pi * NS + s)] = r.m;
+      pseg_inv_h[size_t(r.pi * NS + s)] = double(r.m) / SL;
+    }
+  pseg_rec.assign(size_t(n_el) * n_el * NS, PairSeg{0.0, 0, 1});
+  for (int64_t st = 0; st < int64_t(n_el) * n_el; ++st) {
+    const int32_t tab = pair_table[size_t(st)];
+    if (tab < 0) continue;
+    for (int s = 0; s < NS; ++s)
+      pseg_rec[size_t(st * NS + s)] = PairSeg{pseg_inv_h[size_t(tab * NS + s)],
+                                              int32_t(pseg_start[size_t(tab * (NS + 1) + s)]), pseg_n[size_t(tab * NS + s)]};
+  }
+}
+
 // The quintic B-spline tables (RadialOp::bspl): the same pairs, column scale and error measure as prepare_tables, the
 // grids and coefficients of ../common/bspline_grid.hpp.
 bool RadialOp::prepare_bspline(int n_elements, const Options& opt, const std::vector<int32_t>& present,
-                               double& last_err, bool store_float) {
+                               double& last_err, bool store_float, int64_t align) {
   if (!opt.spline || present.empty() || n_out <= 0) return false;
   const bool prof = turbomace::env_flag("TM_PROFILE");
   using clk = std::chrono::steady_clock;
@@ -1183,48 +1225,14 @@ bool RadialOp::prepare_bspline(int n_elements, const Options& opt, const std::ve
   if (runs.empty()) return false;
   const double t_search = ms_since(t_start);
   // layout: 64-byte aligned rows
-  const int64_t pitch = store_float ? (n_out + 15) / 16 * 16 : (n_out + 7) / 8 * 8;
+  if (align <= 0) align = store_float ? 16 : 8;
+  const int64_t pitch = (n_out + align - 1) / align * align;
   const int64_t stride = store_float ? 2 * pitch : pitch;
   const int64_t rows_all = runs.back().row0 + runs.back().rows();
   if (rows_all >= (int64_t(1) << 31)) return false;
   if (rows_all * stride * int64_t(store_float ? sizeof(float) : sizeof(real)) > opt.spline_mem_budget) return false;
   const auto t_fill0 = clk::now();
-  use_spline = bspl = true;
-  bs_pitch = pitch;
-  bs_stride = stride;
-  partial_grid = false;
-  fallback_notice.clear();
-  accuracy_notice.clear();
-  storage_notice.clear();
-  table_cache.valid = false;
-  hi_float_used = false;
-  per_pair = true;
-  nsp = NS;
-  pseg_len = SL;
-  inv_pseg_len = 1 / SL;
-  seg_len = cut_rmax / kSeg;
-  inv_seg_len = 1 / seg_len;
-  std::fill(seg_start, seg_start + kSeg + 1, int64_t(0));
-  std::fill(seg_n, seg_n + kSeg, int32_t(0));
-  std::fill(seg_inv_h, seg_inv_h + kSeg, 0.0);
-  n_int = rows_all;
-  pseg_start.assign(size_t(P * (NS + 1)), rows_all);
-  pseg_n.assign(size_t(P * NS), 0);
-  pseg_inv_h.assign(size_t(P * NS), 0);
-  for (const bspline::Run& r : runs)
-    for (int s = r.s0; s < r.s1; ++s) {
-      pseg_start[size_t(r.pi * (NS + 1) + s)] = r.row0 + int64_t(s - r.s0) * r.m;
-      pseg_n[size_t(r.pi * NS + s)] = r.m;
-      pseg_inv_h[size_t(r.pi * NS + s)] = double(r.m) / SL;
-    }
-  pseg_rec.assign(size_t(n_el) * n_el * NS, PairSeg{0.0, 0, 1});
-  for (int64_t st = 0; st < int64_t(n_el) * n_el; ++st) {
-    const int32_t tab = pair_table[size_t(st)];
-    if (tab < 0) continue;
-    for (int s = 0; s < NS; ++s)
-      pseg_rec[size_t(st * NS + s)] = PairSeg{pseg_inv_h[size_t(tab * NS + s)],
-                                              int32_t(pseg_start[size_t(tab * (NS + 1) + s)]), pseg_n[size_t(tab * NS + s)]};
-  }
+  set_bspline_grid(runs, P, NS, pitch, stride);
   table.clear();
   table.shrink_to_fit();
   drop_packed();

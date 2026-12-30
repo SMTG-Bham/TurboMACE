@@ -954,9 +954,12 @@ struct RadialOp : Op, RadialFn {
   bool prepare_xtable(int n_elements, const Options& opt, const std::vector<int32_t>& present, double& last_err,
                       bool store_float, bool hi_float);
   // The quintic B-spline tables of the present pairs (bspl). False, with nothing kept, when they would exceed the
-  // memory budget or a segment would need more than bspline::kMaxPerSeg intervals.
+  // memory budget or a segment would need more than bspline::kMaxPerSeg intervals. align: columns with padding are a
+  // multiple of it (0: 64-byte rows).
   bool prepare_bspline(int n_elements, const Options& opt, const std::vector<int32_t>& present, double& last_err,
-                       bool store_float);
+                       bool store_float, int64_t align = 0);
+  // The fields that locate a distance in those tables, from their runs (P pairs, segments of length cut_rmax / NS)
+  void set_bspline_grid(const std::vector<bspline::Run>& runs, int64_t P, int NS, int64_t pitch, int64_t stride);
   void drop_bspline() {
     bspl = false;
     bs_pitch = bs_stride = 0;

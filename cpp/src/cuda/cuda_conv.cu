@@ -1665,6 +1665,7 @@ struct CConv : COp {
   // table, which stays. h16_jit: the module was generated for it (mx16_want when generated); mxt_buf: the copy this
   // conv built (R->sp.mxt; a radial preparation resets that, and the next conv preparation builds it again).
   int compact_cd_jit = 0;
+  bool bspl_jit = false;  // the spline-weight module reads quintic B-spline rows (DeviceSpline::bspline)
   bool h16_jit = false;
   bool mixed_receiver = false;
   int64_t mx16_nout = 0;  // (the table's columns when generated)
@@ -1677,7 +1678,7 @@ struct CConv : COp {
   bool mx16_want(CudaEngineImpl& E) const {
     if (sizeof(fp) != sizeof(float) || !E.mixed || !mx16_env() || !E.opt.spline) return false;
     const auto* R = static_cast<const CudaRadial*>(E.val(in[2]).provider);
-    return R && R->host.n_out > 0;
+    return R && R->host.n_out > 0 && !bspl_jit;  // (B-spline rows are smaller, and read as they are)
   }
   // floats per compact row: (a, b), (c, d), the unscale, to a multiple of 32 (128-byte rows)
   static int64_t mx16_stride(int64_t n_out) { return (3 * n_out + 1 + 31) / 32 * 32; }
@@ -1970,6 +1971,7 @@ struct CConv : COp {
     const DValue& Hv = E.val(in[0]);
     auto* R = static_cast<CudaRadial*>(E.val(in[2]).provider);
     if (!R || R->exact || R->lazy || !R->table.p) return no("weights are not spline tables");
+    if (R->sp.bspline()) return no("B-spline tables");
     if (host.ir_in.b.size() != 1 || host.ir_in.b[0].l != 0 || Hv.needs_grad) return no("input is not species-only scalars");
     const COp* lin = producer(E, in[0]);
     const COp* emb = lin && !lin->in.empty() ? producer(E, lin->in[0]) : nullptr;
@@ -4041,7 +4043,7 @@ struct CConv : COp {
     const bool packed64 = sm100 && ga && wa && !wm && !dv && kmode == 1 && host.C == 128 &&
                           std::is_same_v<fp, double> && NY == 16 && recv_stage(wm) == 128 && recv_rb(wm) == 8 &&
                           recv_threads(wm) == 128;
-    const bool grouped64 = packed64 && paired_planes() && host.ins.size() == 10;
+    const bool grouped64 = packed64 && paired_planes() && host.ins.size() == 10 && !bspl_jit;
     o << ") {\n";
     if (packed || packed64) o << "#if __CUDA_ARCH__ == 1000\n  C = 128;\n#endif\n";
     o << R"SRC(  extern __shared__ __align__(16) char smraw[];
@@ -4605,6 +4607,8 @@ struct CConv : COp {
     if (hm)  // (the powers of s = t - 1/2, those of c and d times the row's unscale)
       o << "      const fp sm_ = t - 0.5f, hu_ = row[3 * MXN], t2 = sm_ * sm_ * hu_, t3 = t2 * sm_, d2 = (sm_ + sm_) * hu_, "
            "d3 = (fp)3 * sm_ * sm_ * hu_;\n";
+    else if (!wm && bspl_jit)
+      o << "      fp bw_[6], bd_[6];\n      sp.bspline_value(t, bw_);\n      sp.bspline_slope(t, bd_);\n";
     else if (!wm)
       o << "      const fp t2 = t * t, t3 = t2 * t, d2 = t + t, d3 = (fp)3 * t2;\n";
     std::set<int> blocks_used;
@@ -4659,6 +4663,8 @@ struct CConv : COp {
         o << "        const float2 ab_ = reinterpret_cast<const float2*>(row)[col];\n"
              "        const float2 cd_ = mx_cd(reinterpret_cast<const unsigned*>(row + 2 * MXN)[col]);\n"
              "        const fp w = ab_.x + sm_ * ab_.y + t2 * cd_.x + t3 * cd_.y, dw = ab_.y + d2 * cd_.x + d3 * cd_.y;\n";
+      else if (bspl_jit)
+        o << "        fp w, dw;\n        sp.bspline_both(row, bw_, bd_, col, w, dw);\n";
       else if (packed64 && paired_planes())
         // The launch verifies the two coefficient planes. Reuse the forward
         // Horner steps y = c + t*d and z = b + t*y in the derivative
@@ -5217,6 +5223,7 @@ struct CConv : COp {
     o << "#define FP32 " << (std::is_same_v<fp, float> ? 1 : 0) << "\n";
     o << "#define NY " << NY << "\n#define NYP " << (nyp ? nyp : NY) << "\n#define KSEG " << RadialOp::kSeg << "\n";
     o << "#define RB " << recv_rb(wm) << "\n#define CPT " << recv_cpt(wm) << "\n";
+    if (!wm) o << "#define TM_BSPLINE_ROWS " << int(bspl_jit) << "\n";
     if (sizeof(fp) == 8 && !wm)
       o << (compact_cd_jit ? "#define TM_COMPACT_CD " + std::to_string(compact_cd_jit) + "\n" : "#define TM_FULL_CD 1\n");
     o << R"SRC(
@@ -5762,6 +5769,9 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
           << ind << "const fp sm_ = t_c - 0.5f, hu_ = row" << sfx
           << "[3 * MXN], su2_ = sm_ * sm_ * hu_, su3_ = su2_ * sm_;\n";
       else if (!wm) o << ind << "const fp* row" << sfx << " = sp.table + (long long)" << qv << " * 4 * sp.n_out;\n";
+      if (!wm && !compact && bspl_jit)
+        o << ind << "fp bw" << sfx << "[6];\n" << ind << "sp.bspline_value(" << (sfx == "_n" ? "t_n" : "t_c") << ", bw"
+          << sfx << ");\n";
       for (int ii : sel) {
         const auto& I = host.ins[size_t(ii)];
         for (int cc = 0; cc < cpt; ++cc) {
@@ -5774,6 +5784,10 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
             vars.push_back("wv" + nm);
           } else if (compact) {
             o << ind << "const fp wv" << nm << sfx << " = mx_w(row" << sfx << ", " << col << ", sm_, su2_, su3_);\n";
+          } else if (bspl_jit) {
+            o << ind << q << "fp wv" << nm << sfx << " = " << g << "sp.bspline_at(row" << sfx << ", bw" << sfx << ", " << col
+              << ")" << (cguard ? " : (fp)0" : "") << ";\n";
+            vars.push_back("wv" + nm);
           } else if (f32) {
             o << ind << q << "float4 cf" << nm << sfx << " = " << g << "reinterpret_cast<const float4*>(row" << sfx << ")[" << col
               << "]" << (cguard ? " : make_float4(0.f, 0.f, 0.f, 0.f)" : "") << ";\n";
@@ -5809,7 +5823,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         for (int cc = 0; cc < cpt; ++cc) {
           const std::string nm = std::to_string(ii) + "_" + std::to_string(cc);
           const std::string c = "_" + std::to_string(cc);
-          if (wm || compact)
+          if (wm || compact || bspl_jit)
             o << ind << "const fp w" << nm << " = wv" << nm << sfx << ";\n";
           else if (f32)
             o << ind << "const fp w" << nm << " = cf" << nm << sfx << ".x + " << tvar << " * (cf" << nm << sfx << ".y + " << tvar
@@ -5871,6 +5885,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         // Load only one pair of channel weights at a time. Keeping all ten
         // paths live beside 80 fp64 accumulators spills on SM100.
         o << "      const fp* row_c = sp.table + (long long)q_c * 4 * sp.n_out;\n";
+        if (bspl_jit) o << "      fp bw_[6];\n      sp.bspline_value(t_c, bw_);\n";
         for (const auto& [b, m] : hs) {
           const int in_off = int(host.ir_in.b[size_t(b)].off), d1 = 2 * host.ir_in.b[size_t(b)].l + 1;
           for (int cc = 0; cc < cpt; ++cc)
@@ -5889,7 +5904,9 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
             if (cg.uses(ii)) o << "      fp " << weight << ";\n";
             // The launch checks the actual spline pitch. Each plane supplies
             // a contiguous pair of coefficients for every lane.
-            if (paired_planes())
+            if (bspl_jit)
+              o << "      { const fp w = sp.bspline_at(row_c, bw_, " << I.w_off << "LL + u + " << 32 * cc << ");\n";
+            else if (paired_planes())
               o << "      { const long long col = " << I.w_off << "LL + u + " << 32 * cc << ";\n"
                  "        const double2 a = sp.pair_ab(row_c, col);\n"
                  "        const double2 b = sp.pair_cd(row_c, col);\n"
@@ -6056,6 +6073,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     const bool single = slice && h16_jit;
     const bool reuse = gname == "_reuse" || single;
     const bool cache = reuse || slice;
+    const bool keep_row = cache && !bspl_jit;  // (B-spline rows are read again: neighbouring intervals share them)
     const bool tile = gname == "_tile";
     const bool trim = gname == "_trim";
     const bool tiny = gname == "_tiny" || tile;
@@ -6151,7 +6169,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     // Each warp or half warp visits its own ordered edge list.
     // Cache only the coefficients. Even neighbours in one interval use
     // different local coordinates, so always recompute the polynomial.
-    if (cache) o << "  const fp* previous = nullptr; float4 coeff[" << sel.size() << "];\n";
+    if (keep_row) o << "  const fp* previous = nullptr; float4 coeff[" << sel.size() << "];\n";
     const bool ordered = md || tile || cache || trim || (paired && ordered_pair());
     // SM86 half-warps and ordered SM100 mixed kernels read the
     // receiver's float4 table. Other mixed kernels keep compact midpoint rows.
@@ -6333,7 +6351,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       o << "    const fp* Ye = Y + e * NY;\n";
       for (int k = 0; k < NY; ++k) o << "    const fp y" << k << " = Ye[" << k << "];\n";
     }
-    if (cache) {
+    if (keep_row) {
       o << "    if (row != previous) {\n      previous = row;\n";
       for (int ii : sel)
         o << "      coeff[" << ii << "] = reinterpret_cast<const float4*>(row)[" << host.ins[size_t(ii)].w_off
@@ -6341,6 +6359,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       o << "    }\n";
     }
     // every load of the edge first: the weights of each path, then each (input block, component) once
+    if (!wm && !hm && bspl_jit) o << "    fp bw_[6];\n    sp.bspline_value(t, bw_);\n";
     std::set<std::pair<int, int>> hs;
     for (int ii : sel) {
       const auto& I = host.ins[size_t(ii)];
@@ -6351,10 +6370,12 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
           o << "wm.Wm[e * wm.wstride + " << I.w_off << "LL + u + " << 32 * cc << "];\n";
         else if (hm)
           o << "mx_w(row, " << I.w_off << "LL + u + " << 32 * cc << ", sm_, su2_, su3_);\n";
-        else if (cache) {
+        else if (keep_row) {
           const std::string v = "coeff[" + std::to_string(ii) + "]";
           o << v << ".x + t * (" << v << ".y + t * (" << v << ".z + t * " << v << ".w));\n";
-        } else
+        } else if (bspl_jit)
+          o << "sp.bspline_at(row, bw_, " << I.w_off << "LL + u + " << 32 * cc << ");\n";
+        else
           o << "sp.val(row, t, " << I.w_off << "LL + u + " << 32 * cc << ");\n";
       }
     }
@@ -6593,9 +6614,18 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
   }
   void l0_read_coeff(std::ostringstream& o, const std::string& X, const std::string& sv, const std::string& i2) const {
     const int cpt = l0_cpt();
+    // B-spline rows: pa and pb are the value and the slope at t
+    if (bspl_jit)
+      o << i2 << "  fp bw_[6], bd_[6];\n" << i2 << "  sp.bspline_value(t" << X << ", bw_);\n" << i2 << "  sp.bspline_slope(t"
+        << X << ", bd_);\n";
     for (size_t ii = 0; ii < host.ins.size(); ++ii)
       for (int cc = 0; cc < cpt; ++cc) {
         const std::string s = X + std::to_string(ii) + "_" + std::to_string(cc);
+        if (bspl_jit) {
+          o << i2 << "  sp.bspline_both(row, bw_, bd_, " << host.ins[ii].w_off << "LL + u + " << 32 * cc << ", pa" << s
+            << ", pb" << s << ");\n";
+          continue;
+        }
         o << i2 << "  sp.coef(row, " << host.ins[ii].w_off << "LL + u + " << 32 * cc << ", pa" << s << ", pb" << s
           << ", pq" << s << ", pd" << s << ");\n";
       }
@@ -6709,7 +6739,8 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         const auto& I = host.ins[ii];
         const int base = int(host.ir_out.b[size_t(I.out_block)].off / Cc);
         const std::string s = std::to_string(ii) + "_" + std::to_string(cc);
-        b << "      {\n        const fp a = (pac" << s << " + tc * (pbc" << s << " + tc * (pqc" << s << " + tc * pdc" << s
+        if (bspl_jit) b << "      {\n        const fp a = pac" << s << " * hc" << I.in_block << "_" << cc << ";\n";
+        else b << "      {\n        const fp a = (pac" << s << " + tc * (pbc" << s << " + tc * (pqc" << s << " + tc * pdc" << s
           << "))) * hc" << I.in_block << "_" << cc << ";\n";
         for (const auto& kv : l0_terms(I, false))
           b << "        acc[" << cc << "][" << base + kv.first << "] += a * k" << ii << "_" << kv.first << ";\n";
@@ -6800,9 +6831,10 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         const auto& I = host.ins[ii];
         const std::string s = std::to_string(ii) + "_" + std::to_string(cc);
         const std::string h = "hc" + std::to_string(I.in_block) + "_" + std::to_string(cc);
-        b << "      {\n        const fp aw = (pac" << s << " + tc * (pbc" << s << " + tc * (pqc" << s << " + tc * pdc" << s
-          << "))) * " << h << ";\n";
-        b << "        const fp dw = (pbc" << s << " + tc * (2 * pqc" << s << " + 3 * tc * pdc" << s << ")) * " << h << ";\n";
+        if (bspl_jit)
+          b << "      {\n        const fp aw = pac" << s << " * " << h << ", dw = pbc" << s << " * " << h << ";\n";
+        else b << "      {\n        const fp aw = (pac" << s << " + tc * (pbc" << s << " + tc * (pqc" << s << " + tc * pdc" << s
+          << "))) * " << h << ";\n        const fp dw = (pbc" << s << " + tc * (2 * pqc" << s << " + 3 * tc * pdc" << s << ")) * " << h << ";\n";
         bool first = true;
         for (const auto& kv : l0_terms(I, true)) {
           const std::string g = "gk" + std::to_string(ii) + "_" + std::to_string(kv.first) + "_" + std::to_string(cc);
@@ -7030,7 +7062,8 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     // kept for build_jit_recv (the same program: generated and hashed once per first call)
     kept_arch[wm] = nvrtc_architecture(E.device);
     sm100 = kept_arch[wm] == "--gpu-architecture=sm_100";
-    if (!wm && sizeof(fp) == 8 && input_has_l()) {
+    if (!wm) bspl_jit = CudaRadial::bspline_rows() == 1;
+    if (!wm && sizeof(fp) == 8 && input_has_l() && !bspl_jit) {
       const auto* r = static_cast<const CudaRadial*>(E.val(in[2]).provider);
       compact_cd_jit = DSpline::record_bytes(compact_cd_columns(E, in[2], r->host.n_out).first);
     }
@@ -7599,6 +7632,15 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       kept_src[0].clear();
       jit_tried = false;
     }
+    if (!wm) {
+      const bool rows = static_cast<const CudaRadial*>(E.val(in[2]).provider)->sp.bspline();
+      if (bspl_jit != rows) {
+        bspl_jit = rows;
+        kept_src[0].clear();
+        jit_tried = false;
+        alternatives.reset();
+      }
+    }
     if (!wm && sizeof(fp) == 8) {
       const auto& s = static_cast<const CudaRadial*>(E.val(in[2]).provider)->sp;
       const auto b = w_cols();
@@ -7941,7 +7983,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
   bool rows_only(CudaEngineImpl& E) {
     if (!spline_w(E) || cg_fallback(E) || conv_fuse_env() == 1) return false;
     if constexpr (sizeof(fp) == 8)
-      if (paired_planes() && !spl(E).paired_layout()) return false;
+      if (paired_planes() && !spl(E).paired_layout() && !spl(E).bspline()) return false;
     return !E.val(in[0]).needs_grad || (k_recv_ga(E) && k_recv(E) && !split_on(E, 'r', E.g.N));
   }
   void forward(CudaEngineImpl& E) override {
@@ -8037,7 +8079,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
                                !E.active_tile_rows && !E.repeated_weights && conv_atomic_env());
       // A missing order buffer (workspace, indexing limit) needs the generic kernel.
       const bool double_pair = medium_double(E);
-      const bool plane_layout = sizeof(fp) != 8 || !paired_planes() || sp.paired_layout();
+      const bool plane_layout = sizeof(fp) != 8 || !paired_planes() || sp.paired_layout() || sp.bspline();
       const bool paired = !l0 && wide && plane_layout && spline_w(E) && !E.halo.on && !E.alch && (staged_pair || !ordered_pair() || a_lp) &&
                           (staged_pair || mid_pair || mid_mixed || medium_pair || double_pair ||
                            (E.g.N >= 24LL * E.n_sm && fwd_split(E, 2) == 1)) &&
@@ -8329,7 +8371,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       // A different physical pitch needs the general receiver and sender.
       if (kga && sm100 && spline_w(E) && paired_planes()) {
         const DSpline table = spl(E);
-        if (!table.paired_layout()) kga = nullptr;
+        if (!table.paired_layout() && !table.bspline()) kga = nullptr;
       }
     }
     const bool gx = ga_fixed(!spline_w(E));  // (fixed point; else float atomics)

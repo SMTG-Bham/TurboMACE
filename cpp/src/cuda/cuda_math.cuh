@@ -60,6 +60,104 @@ struct DeviceSpline {
   // (a, b), [n_out] fp16 pairs (c, d) scaled by a power of two per row, the row's unscale at [3 n_out]. null: none.
   const float* mxt = nullptr;
 
+  // Quintic B-spline rows (cstride 1; common/bspline_grid.hpp): a row holds one coefficient per column in fp64, and
+  // in fp32 the coefficients and, from cdoff on, their differences to the next row. The interval of row q reads the
+  // six rows q ... q + 5 (fp32: the differences of five and one coefficient). Rows are 4 * n_out reals apart, so
+  // locate finds them as for the cubic tables. Generated programs fix the kind of table with TM_BSPLINE_ROWS.
+#if defined(TM_BSPLINE_ROWS)
+  __host__ __device__ static constexpr bool bspline() { return TM_BSPLINE_ROWS; }
+#else
+  __host__ __device__ bool bspline() const { return cstride == 1; }
+#endif
+  // the rows' factors at t for the value (w) and, times 1 / h, for the derivative (d)
+  __device__ __forceinline__ static void bspline_value(Real t, Real* w) {
+    const Real u = Real(1) - t, s = Real(1. / 120), t2 = t * t, u2 = u * u;
+    if constexpr (sizeof(Real) == sizeof(float)) {
+      w[0] = -s * (u2 * u2 * u);
+      w[1] = -s * (Real(27) + t * (Real(-55) + t * (Real(30) + t * (Real(10) + t * (Real(-15) + t * Real(4))))));
+      w[2] = s * (Real(27) + t * (Real(55) + t * (Real(30) + t * (Real(-10) + t * (Real(-15) + t * Real(6))))));
+      w[3] = s * (Real(1) + t * (Real(5) + t * (Real(10) + t * (Real(10) + t * (Real(5) + t * Real(-4))))));
+      w[4] = s * (t2 * t2 * t);
+      w[5] = Real(1);
+    } else {
+      w[0] = s * (u2 * u2 * u);
+      w[1] = s * (Real(26) + t * (Real(-50) + t * (Real(20) + t * (Real(20) + t * (Real(-20) + t * Real(5))))));
+      w[2] = s * (Real(66) + t2 * (Real(-60) + t2 * (Real(30) + t * Real(-10))));
+      w[3] = s * (Real(26) + t * (Real(50) + t * (Real(20) + t * (Real(-20) + t * (Real(-20) + t * Real(10))))));
+      w[4] = s * (Real(1) + t * (Real(5) + t * (Real(10) + t * (Real(10) + t * (Real(5) + t * Real(-5))))));
+      w[5] = s * (t2 * t2 * t);
+    }
+  }
+  __device__ __forceinline__ static void bspline_slope(Real t, Real* d) {
+    const Real u = Real(1) - t, s = Real(1. / 24), t2 = t * t, u2 = u * u;
+    const Real q0 = s * (u2 * u2);
+    const Real q1 = s * (Real(11) + t * (Real(-12) + t * (Real(-6) + t * (Real(12) + t * Real(-4)))));
+    const Real q2 = s * (Real(11) + t * (Real(12) + t * (Real(-6) + t * (Real(-12) + t * Real(6)))));
+    const Real q3 = s * (Real(1) + t * (Real(4) + t * (Real(6) + t * (Real(4) + t * Real(-4)))));
+    const Real q4 = s * (t2 * t2);
+    if constexpr (sizeof(Real) == sizeof(float)) {
+      d[0] = q0;
+      d[1] = q1;
+      d[2] = q2;
+      d[3] = q3;
+      d[4] = q4;
+      d[5] = Real(0);
+    } else {
+      d[0] = -q0;
+      d[1] = q0 - q1;
+      d[2] = q1 - q2;
+      d[3] = q2 - q3;
+      d[4] = q3 - q4;
+      d[5] = q4;
+    }
+  }
+  // the six numbers the factors apply to
+  __device__ __forceinline__ void bspline_rows(const Real* row, long long c, Real* z) const {
+    const long long st = 4 * n_out;
+    if constexpr (sizeof(Real) == sizeof(float)) {
+      const Real* p = row + cdoff;
+      z[5] = (row + 2 * st)[c];
+      z[0] = p[c];
+      z[1] = (p + st)[c];
+      z[2] = (p + 2 * st)[c];
+      z[3] = (p + 3 * st)[c];
+      z[4] = (p + 4 * st)[c];
+    } else {
+      z[0] = row[c];
+      z[1] = (row + st)[c];
+      z[2] = (row + 2 * st)[c];
+      z[3] = (row + 3 * st)[c];
+      z[4] = (row + 4 * st)[c];
+      z[5] = (row + 5 * st)[c];
+    }
+  }
+  // Sum of the products, the largest terms last. fp32 values: the coefficient z[5] plus the differences' terms
+  __device__ __forceinline__ static Real bspline_dot(const Real* z, const Real* w) {
+    if constexpr (sizeof(Real) == sizeof(float))
+      return z[5] + (w[2] * z[2] + (w[1] * z[1] + (w[3] * z[3] + (w[0] * z[0] + w[4] * z[4]))));
+    else
+      return w[2] * z[2] + (w[3] * z[3] + (w[1] * z[1] + (w[4] * z[4] + (w[0] * z[0] + w[5] * z[5]))));
+  }
+  __device__ __forceinline__ static Real bspline_dslope(const Real* z, const Real* d) {
+    if constexpr (sizeof(Real) == sizeof(float))
+      return d[2] * z[2] + (d[1] * z[1] + (d[3] * z[3] + (d[0] * z[0] + d[4] * z[4])));
+    else
+      return d[2] * z[2] + (d[3] * z[3] + (d[1] * z[1] + (d[4] * z[4] + (d[0] * z[0] + d[5] * z[5]))));
+  }
+  // column c at the factors w (and d: the derivative in t)
+  __device__ __forceinline__ Real bspline_at(const Real* row, const Real* w, long long c) const {
+    Real z[6];
+    bspline_rows(row, c, z);
+    return bspline_dot(z, w);
+  }
+  __device__ __forceinline__ void bspline_both(const Real* row, const Real* w, const Real* d, long long c, Real& v,
+                                               Real& dv) const {
+    Real z[6];
+    bspline_rows(row, c, z);
+    v = bspline_dot(z, w);
+    dv = bspline_dslope(z, d);
+  }
+
   // For one of the two checked, disjoint angular ranges, drop either
   // one or both doubles per angular column from the second plane.
   // Scalar columns always keep all four original doubles.
@@ -173,12 +271,23 @@ struct DeviceSpline {
   }
   template <bool Packed = true>
   __device__ __forceinline__ Real val(const Real* row, Real t, long long c) const {
+    if (bspline()) {
+      Real w[6];
+      bspline_value(t, w);
+      return bspline_at(row, w, c);
+    }
     Real a, b, cc, d;
     coef<Packed>(row, c, a, b, cc, d);
     return a + t * (b + t * (cc + t * d));
   }
   template <bool Packed = true>
   __device__ __forceinline__ Real der(const Real* row, Real t, Real ih, long long c) const {
+    if (bspline()) {
+      Real w[6], z[6];
+      bspline_slope(t, w);
+      bspline_rows(row, c, z);
+      return bspline_dslope(z, w) * ih;
+    }
     Real a, b, cc, d;
     coef<Packed>(row, c, a, b, cc, d);
     (void)a;
