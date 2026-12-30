@@ -1102,6 +1102,14 @@ calls with `TM_CONV_BWD_ROWS=0` and the
 default in separate processes, and change the coordinates between calls so
 that the edges read different rows of the table.
 
+For quintic tables, set `TM_BSPLINE=1` and compare
+`TM_CONV_BWD_ROWS=0` and `TM_CONV_BWD_ROWS=2` in separate processes.
+Mode 2 reuses each row load for the value and the radial derivative.
+In fp32 it reads one central coefficient and five differences.
+The backward sums have a different order, so compare forces and stresses
+to rounding and check that energies have the same bits.
+Confirm the table actually used with `engine.memory_report()`.
+
 In fp32, AVX-512DQ builds reduce each 16-lane angular derivative in
 registers. The additions still pair the lower half with the upper half
 at every step. See the [reduction measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cpu-angular-sums.md).

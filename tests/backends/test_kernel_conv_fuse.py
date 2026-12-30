@@ -308,7 +308,7 @@ for precision, name, program, load_kw in [(p, *c) for p in spec["precisions"] fo
     # with one edge twice (unpaired edges whose senders do receive edges), and the thinned list with moved atoms.
     eng.set_halo(dom["off"], dom["send_rows"], dom["off"], dom["recv_rows"], 0, exchange)
     run(eng, dom, dom["pos"], 1, f"{name}/halo")
-    if os.environ.get("TM_BSPLINE") == "1":
+    if os.environ.get("TM_BSPLINE") == "1" and load_kw.get("radial") != "exact":
         rows = {k.split()[-1] for k, v in eng.memory_report().items() if k.startswith("radial ") and v}
         assert rows == {"bspline"}, (name, precision, rows)
     moved = dom["pos"].copy()
@@ -528,16 +528,30 @@ def test_cpu_conv_backward_on_spline_rows(tmp_path, isa):
     name = ("residual",)
     plain = [run(names=name, TM_CONV_BWD_ROWS=on, TM_SPLINE_ILV="0", TM_SPLINE_PACK="0") for on in "01"]
     noskip = [run(names=name, TM_CONV_BWD_ROWS=on, TM_CONV_SKIP="0") for on in "01"]
-    # B-spline rows take six weights per edge. A forced cubic kernel would overwrite its scalar offset.
-    bspline = [run(names=name, table="1", TM_CONV_BWD_ROWS=on) for on in "01"]
     _close(plain[1], plain[0])
     for k in plain[1]:
-        assert bspline[0][k].tobytes() == bspline[1][k].tobytes(), k
         assert noskip[0][k].tobytes() == noskip[1][k].tobytes(), k
         if k.startswith("fp32"):
             assert plain[1][k].tobytes() == got[k].tobytes(), k
         if k.endswith("forces"):
             assert not np.array_equal(plain[1][k], plain[0][k]), k
+
+    # Mode 1 is cubic only. Mode 2 also evaluates B-spline values and slopes in the backward kernels.
+    scratch, cubic, rows = [run(table="1", TM_CONV_BWD_ROWS=mode, TM_XTABLE="0") for mode in "012"]
+    serial = run("1", table="1", TM_CONV_BWD_ROWS="2", TM_XTABLE="0")
+    _close(rows, scratch)
+    for k in rows:
+        _, name, _, output = k.split("/")
+        assert scratch[k].tobytes() == cubic[k].tobytes(), k
+        if name != "att" and (name != "c12" or x86_packed_default(isa)):
+            assert rows[k].tobytes() == serial[k].tobytes(), k
+        if name not in applies or output in ("energy", "node_energy"):
+            assert rows[k].tobytes() == scratch[k].tobytes(), k
+        elif output == "forces":
+            assert not np.array_equal(rows[k], scratch[k]), k
+    no_skip = [run(names=("residual",), table="1", TM_CONV_BWD_ROWS=mode, TM_CONV_SKIP="0") for mode in "02"]
+    for k in no_skip[1]:
+        assert no_skip[0][k].tobytes() == no_skip[1][k].tobytes(), k
 
 
 def test_cpu_conv_onepass(tmp_path, part_programs):
