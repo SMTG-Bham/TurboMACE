@@ -111,6 +111,8 @@ def test_wide_skin_scope(monkeypatch, ops):
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device: gpu[0])
     free = [160 << 30]
     monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device: (free[0], 180 << 30))
+    for name in ("memory_reserved", "memory_allocated"):  # what earlier tests left in PyTorch's cache is free too
+        monkeypatch.setattr(torch.cuda, name, lambda device: 0)
     monkeypatch.delenv("TM_DETERMINISTIC", raising=False)
     monkeypatch.delenv("TM_SKIN_ROWS", raising=False)
     dev, cfg = torch.device("cuda"), dict(skin="auto")
