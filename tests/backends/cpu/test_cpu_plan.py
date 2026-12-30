@@ -186,3 +186,16 @@ def test_cpu_arena_regrows_with_headroom():
     tm.compute(large, **kw)
     rep = tm.engine.memory_report()
     assert rep["arena"] == rep["arena_used"]  # after a release: exact
+
+
+def test_edge_gradients_lie_in_the_arena():
+    """The CPU engine keeps 32 bytes per edge, the vector and the distance; dE/dvec has a place in the arena."""
+    from support.helpers import sample_structures
+    from support.model_cases import variant_export
+    from turbomace import load
+    from turbomace.neighbors import build_graph
+
+    tm = load(variant_export("residual"), precision="fp32")
+    g, _, _ = build_graph(sample_structures(), tm.r_max, tm.species_of)
+    tm.compute_graph(g)
+    assert tm.engine.memory_report()["edge_geometry"] == 32 * len(g.sender)

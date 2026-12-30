@@ -660,6 +660,8 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
     if (!unstored[v]) bufs.push_back({n, ds[v], de[v], -1, int(v), false});
     if (bwd && values[v].needs_grad) bufs.push_back({n, gs[v], ge[v], -1, int(v), true});
   }
+  constexpr int kDvec = -1;  // dE/dvec, [E,3] float64: written and read after the last op, where the node arrays are free
+  if (bwd && E > 0) bufs.push_back({3 * E * int64_t(sizeof(double) / sizeof(real)), T_END, T_END, -1, kDvec, true});
   constexpr int64_t kAlign = 64 / int64_t(sizeof(real));  // 64-byte aligned views
   // First fit by size can leave a fifth of the arena unused. From 16 MiB, where the time does not count, a few
   // other orders are tried too.
@@ -678,7 +680,12 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
     v.grad.release();
   }
   plan_.zero_at.assign(size_t(T_END + 1), {});
+  plan_.dvec = nullptr;
   for (const B& b : bufs) {
+    if (b.v == kDvec) {
+      plan_.dvec = reinterpret_cast<double*>(arena.data() + b.off);
+      continue;
+    }
     Value& v = values[size_t(b.v)];
     (b.grad ? v.grad : v.data).bind(arena.data() + b.off, size_t(b.size));
     if (b.grad && b.v != E_id && !no_zero[size_t(b.v)]) plan_.zero_at[size_t(b.lo)].push_back(b.v);
@@ -701,6 +708,12 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
   }
 }
 
+double* Engine::dvec_rows(int64_t E) {
+  if (plan_.on && plan_.dvec) return plan_.dvec;
+  g_vec_.resize(size_t(3 * E));
+  return g_vec_.data();
+}
+
 void Engine::release_workspace() {
   outputs_ready = false;
   for (auto& v : values) {
@@ -710,7 +723,7 @@ void Engine::release_workspace() {
   decltype(arena)().swap(arena);
   plan_ = Plan{};
   for (auto& op : ops) op->release_workspace();
-  std::vector<double>().swap(g_vec);
+  std::vector<double>().swap(g_vec_);
   std::vector<real>().swap(halo.sendbuf);
   std::vector<real>().swap(halo.recvbuf);
   lr.reset();
@@ -771,7 +784,7 @@ std::map<std::string, int64_t> Engine::memory_report() const {
                bytes(g.row_ptr) + bytes(g.send_ptr) + bytes(g.send_edges) + bytes(node_perm) + bytes(node_inv) +
                bytes(edge_perm);
   m["graph_shifts"] = bytes(ishp) + bytes(ish8) + bytes(ish32);
-  m["edge_geometry"] = bytes(g.vec) + bytes(g.r) + bytes(g.unit) + bytes(g_vec);
+  m["edge_geometry"] = bytes(g.vec) + bytes(g.r) + bytes(g_vec_);
   m["outputs"] = bytes(final_node_energy);
   m["long_range"] = bytes(pos) + bytes(g_pos) + bytes(g_strain) + lr_geom_bytes(lr.get());
   int64_t ws = 0, tables = 0;
@@ -1007,10 +1020,7 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
         bad_edge = std::min(bad_edge, e);
         continue;
       }
-      for (int k = 0; k < 3; ++k) {
-        g.vec[3 * e + k] = v[k];
-        g.unit[3 * e + k] = v[k] * inv;
-      }
+      for (int k = 0; k < 3; ++k) g.vec[3 * e + k] = v[k];
       g.r[e] = len;
     }
     if (bad_edge != E) {
@@ -1063,9 +1073,11 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
     // the harmonics' Cartesian input: (x, y, z), or (y, z, x) in the PolarMACE frame
     const int c0 = sh_yzx ? 1 : 0, c1 = sh_yzx ? 2 : 1, c2 = sh_yzx ? 0 : 2;
     TM_PARALLEL_FOR
-    for (int64_t e = 0; e < E; ++e)
-      sph::eval<real>(sh_lmax, real(g.unit[3 * e + c0]), real(g.unit[3 * e + c1]),
-                      real(g.unit[3 * e + c2]), Y.data.data() + e * nY);
+    for (int64_t e = 0; e < E; ++e) {
+      const double* v = g.vec.data() + 3 * e;
+      const double inv = g.r[e] > 0 ? 1.0 / g.r[e] : 0.0;
+      sph::eval<real>(sh_lmax, real(v[c0] * inv), real(v[c1] * inv), real(v[c2] * inv), Y.data.data() + e * nY);
+    }
     if (alch) {  // every conv message is linear in one harmonic: weighting Y weights the edge's messages
       real* yd = Y.data.data();
       TM_PARALLEL_FOR
@@ -1169,7 +1181,7 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
   lap.stage(ProfileRecord::ZeroGrad);
 
   // dE/dvec per edge from dE/dY and dE/dr
-  g_vec.resize(3 * E);
+  double* const g_vec = dvec_rows(E);
   {
     const Value& Y = values[Y_id];
     const int64_t nY = Y.cols;
@@ -1183,8 +1195,9 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
       const double r = g.r[e];
       double out[3] = {0, 0, 0};  // accumulate dE/dvec in float64
       if (r > 0) {
-        sph::eval_grad<real>(sh_lmax, real(g.unit[3 * e + c0]), real(g.unit[3 * e + c1]),
-                             real(g.unit[3 * e + c2]), real(1.0 / r), Yb, G);
+        const double inv = 1.0 / r;
+        const double unit[3] = {g.vec[3 * e] * inv, g.vec[3 * e + 1] * inv, g.vec[3 * e + 2] * inv};
+        sph::eval_grad<real>(sh_lmax, real(unit[c0]), real(unit[c1]), real(unit[c2]), real(inv), Yb, G);
         double o0 = 0, o1 = 0, o2 = 0;  // gradient in the harmonics' frame, permuted once below
         if (alch) {  // gY is dE/d(w Y): dE/dY = w gY, and dE/dw = gY. Y
           const double aw = alch_we[size_t(e)];
@@ -1209,7 +1222,7 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
         out[c0] += o0;
         out[c1] += o1;
         out[c2] += o2;
-        for (int k = 0; k < 3; ++k) out[k] += double(gr[e]) * g.unit[3 * e + k];
+        for (int k = 0; k < 3; ++k) out[k] += double(gr[e]) * unit[k];
       }
       for (int k = 0; k < 3; ++k) g_vec[3 * e + k] = out[k];
     }

@@ -117,7 +117,8 @@ struct Graph {
   std::vector<int64_t> row_ptr;     // [N+1] edges per receiver
   std::vector<int64_t> send_ptr;    // [N+1] transpose CSR
   std::vector<int64_t> send_edges;  // edge ids grouped by sender (ascending edge id)
-  std::vector<double> vec, r, unit;  // [E,3], [E], [E,3] (float64 in every build)
+  std::vector<double> vec, r;       // [E,3], [E] (float64 in every build)
+  std::vector<double> unit;         // [E,3] vec / r, only on Metal (the CPU engine divides where it reads them)
 };
 
 TM_PREC_BEGIN
@@ -536,9 +537,11 @@ class Engine {
     bool on = false;                              // false: every buffer in its own vector (TM_PLAN=0)
     std::vector<std::vector<int>> zero_at;        // per time: values whose gradient is zeroed then
     int64_t used = 0;                             // arena elements in use
+    double* dvec = nullptr;                       // [E,3] dE/dvec in the arena
   } plan_;
   std::vector<real, AlignedAlloc<real, true>> arena;  // 64-byte aligned, uninitialised (TM_ALIGN)
   void plan(int64_t N, int64_t E, bool backward);
+  double* dvec_rows(int64_t E);  // room for dE/dvec, after the last op
   bool fusions_linked_ = false;  // link_fusions ran for the current ops and outputs
   std::vector<int> fused_reader_;  // per op: the op that computes its output while loading it, or -1
   void link_fusions();           // offer each op its input's producer (Op::fuse_input)
@@ -558,7 +561,7 @@ class Engine {
   bool spatial_order_ = true;
   std::vector<int64_t> node_perm, node_inv;  // internal <- user, user <- internal
   std::vector<int64_t> edge_perm;            // internal edge -> user edge
-  std::vector<double> g_vec;                 // dE/dvec per internal edge
+  std::vector<double> g_vec_;                // dE/dvec per internal edge when the plan has no place for it (TM_PLAN=0)
   double* atom_vir_out_ = nullptr;           // set_atom_virial_output
   std::map<int, std::vector<real>> inputs;
   std::map<int, InputRows> row_inputs;  // set_input_rows
