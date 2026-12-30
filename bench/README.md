@@ -911,6 +911,11 @@ periodic H/O cells in [#1119](https://github.com/SMTG-Bham/TurboMACE/issues/1119
 `.tmace` model with H and O. Each structure runs alone. The command reports every failure in the JSON
 file and exits with status 1 if any frame exceeds the scaled energy, force or stress limit. The model
 checksum identifies the export. Use `--radial spline` for a separate spline check.
+Add `--require-table bspline` or `--require-table cubic` to check the actual format of
+every operator after each frame. This option leaves the engine choice alone. For example,
+to compare the CPU default with the old tables, repeat the run with `TM_BSPLINE=0`
+and require cubic. A fallback fails the check even if every error is below its limit.
+The report lists the failed frames and keeps the first mismatching memory report.
 Use `--nearby` to include 12 more displacements, or `--holdout` for an independent set of 64.
 The [weight precision comparison](baselines/polar-storage-2026-12-29.md) tests reduced storage with
 fp64 arithmetic and gives the model checksums and commands.
