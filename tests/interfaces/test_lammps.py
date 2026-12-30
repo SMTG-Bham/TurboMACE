@@ -149,8 +149,20 @@ def test_lammps_fp64_nested_activation_scales(tmp_path, monkeypatch):
     lammps_variant("cpu")
     from support.model_cases import rescaled_radial_export
 
+    _check_restored(tmp_path, monkeypatch, rescaled_radial_export(split=True))
+
+
+def test_lammps_fp64_contraction_scales(tmp_path, monkeypatch):
+    """A cubic contraction restores an apparently tiny weight on each rank."""
+    lammps_variant("cpu")
+    from support.model_cases import rescaled_contraction_export
+
+    _check_restored(tmp_path, monkeypatch, rescaled_contraction_export("residual", 55))
+
+
+def _check_restored(tmp_path, monkeypatch, program):
     path = str(tmp_path / "restored.tmace")
-    rescaled_radial_export(split=True).save(path)
+    program.save(path)
     monkeypatch.setenv("TM_FLUSH_SUBNORMAL", "1")
     dumps = {}
     for on in "01":

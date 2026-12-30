@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from support.lowering_cases import Recorder as _Recorder
-from support.model_cases import VARIANTS, rescaled_radial_export
+from support.model_cases import VARIANTS, rescaled_contraction_export, rescaled_radial_export
 from turbomace import _core
 from turbomace import _zero_projection as zp
 from turbomace.lowering import lower
@@ -143,13 +143,14 @@ def test_dead_weights_are_left_out_as_in_python(tmp_path, monkeypatch, name, dro
             assert len(zp.prune_zero_projection(dead, double=drop == "fp64").tensors) > len(dead.tensors)
 
 
-@pytest.mark.parametrize("powers", [
-    {"h0": 163, "up0": -163, "sc0": -163},
-    {"h0": 82, "sc0": -82, "up0": 81, "msg0": -163},
-    {"e0": -163, "e1": -163, "E": 163},
-    {"h0": 60, "up0": -60, "sc0": -60},
+@pytest.mark.parametrize("powers,guarded", [
+    ({"h0": 163, "up0": -163, "sc0": -163}, True),
+    ({"h0": 82, "sc0": -82, "up0": 81, "msg0": -163}, True),
+    ({"e0": -163, "e1": -163, "E": 163}, True),
+    ({"h0": 60, "up0": -60, "sc0": -60}, True),  # the cubic reuses h0, without credit for cancellation
+    ({"h0": 3, "up0": -3, "sc0": -3}, False),
 ])
-def test_rescaled_weights_as_in_python(tmp_path, variant_cases, powers):
+def test_rescaled_weights_as_in_python(tmp_path, variant_cases, powers, guarded):
     """Neighbouring weights scaled by a power of two and its inverse, the same model in other units: in fp64 the
     reader keeps the tiny weights when the Python loader does (2^97 and more)."""
     prog, _ = variant_cases("residual")[0]
@@ -161,8 +162,21 @@ def test_rescaled_weights_as_in_python(tmp_path, variant_cases, powers):
     ops = [replace(op, attrs={**op.attrs, "scale": op.attrs["scale"] * 2.0**powers[op.output]})
            if op.op == "energy" and op.output in powers else op for op in prog.ops]
     scaled = replace(prog, tensors=tensors, ops=ops)
-    assert zp.rescaled(scaled) == (max(powers.values()) > 97 or sum(p for p in powers.values() if p > 0) > 97)
+    assert zp.rescaled(scaled) == guarded
     path = str(tmp_path / "m.tmace")
+    scaled.save(path)
+    _compare(path, drop="fp64")
+
+
+@pytest.mark.parametrize("name,power", [("corr2_lmax2", 83), ("residual", 55), ("corr4", 42)])
+def test_fp64_contraction_scales(tmp_path, monkeypatch, name, power):
+    """The native reader must retain weights restored by repeated factors too."""
+    monkeypatch.setenv("TM_ZERO_PROJECTION", "1")
+    monkeypatch.setenv("TM_FLUSH_SUBNORMAL", "1")
+    scaled = rescaled_contraction_export(name, power)
+    assert zp.rescaled(scaled)
+    assert zp.flush_tiny_weights(scaled) is not scaled
+    path = str(tmp_path / "contraction.tmace")
     scaled.save(path)
     _compare(path, drop="fp64")
 
