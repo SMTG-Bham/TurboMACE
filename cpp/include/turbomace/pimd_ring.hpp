@@ -16,8 +16,8 @@ namespace turbomace::pimd_ring {
 constexpr int64_t kMaxBeads = 256;  // of the CUDA kernel, which holds the beads of an atom in one block
 
 // The parts of a half step, in this order. Bead values are written at the end: the momenta always, the positions with
-// kDrift1 or kDrift2.
-enum Part : int { kKick1 = 1, kDrift1 = 2, kThermostat = 4, kKick2 = 8, kDrift2 = 16 };
+// kDrift1 or kDrift2. kForces alone only takes the force to its modes mf.
+enum Part : int { kKick1 = 1, kDrift1 = 2, kThermostat = 4, kKick2 = 8, kDrift2 = 16, kForces = 32 };
 
 struct Args {
   int64_t beads, atoms;

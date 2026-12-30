@@ -51,6 +51,11 @@ __global__ void k_ring(Args g, int64_t tag, int n) {
     for (int c = 0; c < 3 && g.bias && on; ++c) x[c] += g.bias[3 * a + c];
     product(true, x, f);
   };
+  if (g.parts == kForces) {
+    force_modes();
+    store(f, g.mf);
+    return;
+  }
   if (modes) {
     load(g.mp, p);
     if (g.parts & (kKick1 | kKick2)) {
