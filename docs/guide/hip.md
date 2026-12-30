@@ -94,7 +94,7 @@ and the four POLAR cases when `--polar-model` is set. Check the recorded
 | `tiling` | 26 | Checkpointing, tiled geometry and virials, reservation recovery, offload and stored inputs |
 | `dispersion` | 38 | All D3 and D4 checks including the nine required by the build, partial periodicity and streams |
 | `resident` | 20 | PyTorch runtime sharing, gradients, caller streams, synthetic POLAR, halos and PIMD restarts |
-| `simulation` | 19 | MD integration, chunk replay, rollback, constraints and relaxation |
+| `simulation` | 24 | MD integration, chunk replay, rollback, constraints and relaxation |
 | `neighbors` | 15 | Cell lists, cutoff recovery, counts, regeneration and rebuild handoff on a caller stream |
 | `device-graph` | 6 | Device sorting, host index checks, reuse after a change of edge order, prepared image widths |
 | `graphs` | 8 | Experimental inference replay with staged and direct inputs |
