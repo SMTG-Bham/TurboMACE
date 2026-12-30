@@ -14,7 +14,7 @@ from turbomace.ase import TurboMACECalculator
 from turbomace.export.mace_export import export_model
 from turbomace.neb import DyNEB as TurboDyNEB
 from turbomace.neb import NEB as TurboNEB
-from turbomace.neb import Anderson, _image_window, _mix, _project, _within_skin, attach_calculators
+from turbomace.neb import Anderson, _image_window, _mix, _project, _within_box, _within_skin, attach_calculators
 
 
 @pytest.fixture(scope="module")
@@ -224,6 +224,33 @@ def test_band_skin_boundary():
     assert not _within_skin(motion, .4, 1)
 
 
+def test_band_box_boundary():
+    # Opposite corners attain the diagonal. Each image has its own drift.
+    corners = np.array([[0., 0., 0.], [3., -4., 12.]]) / 32
+    motion = np.concatenate([corners + 9, corners - 7])
+    guard = 64 * np.finfo(float).eps
+    assert not _within_box(motion, 13 / 32, 2, 0.)
+    assert _within_box(motion, 14 / 32, 2, guard)
+    assert not _within_box(motion, 14 / 32, 1, guard)
+    for drift in [1.e16, np.inf, -np.inf, np.nan]:
+        assert not _within_box(np.full_like(motion, drift), 1., 2, guard)
+
+
+def test_band_box_bounds_all_pairs():
+    rng = np.random.default_rng(358)
+    guard = 64 * np.finfo(float).eps
+    decisions = set()
+    for _ in range(100):
+        move = rng.normal(size=(4, 9, 3)) * rng.uniform(.002, .1)
+        move += rng.normal(size=(4, 1, 3))
+        keep = _within_box(move.reshape(-1, 3), .2, len(move), guard)
+        decisions.add(keep)
+        if keep:
+            relative = move[:, :, None] - move[:, None, :]
+            assert np.linalg.norm(relative, axis=-1).max() < .2
+    assert decisions == {False, True}
+
+
 def test_band_thread_default(model, monkeypatch):
     images = [a.repeat((1, 1, 2)) for a in _images(4)]
     calls = _track(monkeypatch, model, images)
@@ -240,6 +267,33 @@ def test_band_thread_default(model, monkeypatch):
     attach_calculators(images, model)
     images[0].get_forces()
     assert calls == [[0, 1, 2, 3]]
+
+
+@pytest.mark.parametrize("order", ["C", "F"])
+def test_band_small_motion(model, monkeypatch, order):
+    """The native half-skin check covers contiguous batches. Keep other layouts valid too."""
+    import turbomace.neb as tm_neb
+
+    images = _images(2)
+    attach_calculators(images, model, batch_size=2, skin=.2)
+    _check_fresh(images, model)
+    group = images[0].calc._images
+    initial = group.lists[0]
+    original = tm_neb._within_skin
+    checks = []
+
+    def checked(*args):
+        checks.append(True)
+        return original(*args)
+
+    monkeypatch.setattr(tm_neb, "_within_skin", checked)
+    for image in images:
+        image.arrays["positions"] = image.positions.copy(order=order)
+        image.positions[2, 0] += .02
+    _check_fresh(images, model)
+    assert group.lists[0] is initial
+    if order == "C":
+        assert not checks
 
 
 def test_band_skin_crossing(model):
@@ -260,6 +314,33 @@ def test_band_skin_crossing(model):
         a.positions[1, 0] -= .1  # cumulative motion .22 now includes a previously absent pair
     _check_fresh(images, model)
     assert group.lists[0].graph.version != initial
+
+
+@pytest.mark.parametrize("pbc", [True, [True, False, True], False])
+def test_band_skin_moves_with_each_image(model, pbc):
+    """Rigid drift can differ by image. Only the relative motion can close an omitted gap."""
+    from ase import Atoms
+
+    images = [Atoms("HCO", positions=[[0., 0., 0.], [model.r_max + gap, 0., 0.], [0., 1., 0.]],
+                    cell=[[18., 0., 0.], [1., 16., 0.], [0., 1., 15.]], pbc=pbc)
+              for gap in (.09, .21)]
+    attach_calculators(images, model, batch_size=2, skin=.2)
+    _check_fresh(images, model)
+    group = images[0].calc._images
+    original = group.lists[0]
+    centre = original.centre.copy()
+    for _ in range(3):
+        for i, a in enumerate(images):
+            a.positions += (-1)**i * np.array([.31, .12, -.18])
+            a.positions[0, 0] += .04
+        _check_fresh(images, model)
+        assert group.lists[0] is original
+        np.testing.assert_array_equal(original.centre, centre)
+    # The second H-C pair began outside the shell. Its gap now closes by .22 Å.
+    for a in images:
+        a.positions[1, 0] -= .1
+    _check_fresh(images, model)
+    assert group.lists[0] is not original
 
 
 def test_band_skin_invalidation(model):

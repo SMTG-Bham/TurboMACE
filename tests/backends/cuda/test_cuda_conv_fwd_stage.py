@@ -21,7 +21,8 @@ from support.devices import requires_cuda
 pytestmark = [pytest.mark.cuda, requires_cuda]
 
 SWITCHES = ("TM_PROFILE", "TM_FWD_STAGE", "TM_FWD_PF", "TM_FWD_SB", "TM_CONV_LOC", "TM_CONV_SPLIT", "TM_CONV_SPLIT_PASSES",
-            "TM_FWD_J", "TM_FWD_JW", "TM_FWD_CPT", "TM_DETERMINISTIC", "TM_CONV_ATOMIC", "TM_DEBUG", "TM_CONV_ORDER")
+            "TM_FWD_J", "TM_FWD_JW", "TM_FWD_CPT", "TM_DETERMINISTIC", "TM_CONV_ATOMIC", "TM_DEBUG", "TM_CONV_ORDER",
+            "TM_BSPLINE")
 VARIANTS = (("residual", ""), ("corr4", ""), ("att", ""), ("hidden_l2", ""), ("residual", "exact"))
 CASES = ((0.0, 1), (0.8, 1))  # 0.8: edges past the cutoff (dead slots of a skin list)
 
@@ -47,8 +48,9 @@ def test_fwd_stage_matches_previous_generator(precision):
 
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_fwd_stage_schedule_switches_bit_identical(precision):
-    det = {"TM_DETERMINISTIC": "1", "TM_FWD_STAGE": "1"}
+@pytest.mark.parametrize("bspline", ["0", "1"])
+def test_fwd_stage_schedule_switches_bit_identical(bspline, precision):
+    det = {"TM_DETERMINISTIC": "1", "TM_FWD_STAGE": "1", "TM_BSPLINE": bspline}
     ref, _ = _run(precision, det)
     for env in ({"TM_FWD_PF": "1"}, {"TM_FWD_SB": "4"},
                 {"TM_CONV_SPLIT": "1", "TM_CONV_SPLIT_PASSES": "f"}):  # split: a component's sum is one kernel's

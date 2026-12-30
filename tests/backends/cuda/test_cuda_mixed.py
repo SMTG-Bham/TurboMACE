@@ -277,6 +277,9 @@ np.savez(sys.argv[1], **result)
     pytest.param({"TM_CONV_ORDER": "0"}, id="unordered"),
     pytest.param({"TM_CONV_LOC": "0"}, id="no-locations"),
     pytest.param({"TM_FWD_STAGE": "1"}, id="forced-staging"),
+    # (B-spline tables leave the first layer to the general convolution, whose number of partial sums per atom follows
+    # TM_FWD_CPT)
+    pytest.param({"TM_BSPLINE": "1", "TM_FWD_J": "1"}, id="bspline"),
 ])
 def test_mixed_large_graph_dispatch(tmp_path, options):
     """Exercise mixed receiver windows and large forward dispatch across graph recapture."""
@@ -287,7 +290,8 @@ def test_mixed_large_graph_dispatch(tmp_path, options):
         # Keep the same edge order on both sides of the deterministic comparison.
         env = python_env({"TM_GRAPH": "1", "TM_DETERMINISTIC": "1", **options, **overrides},
                          remove=(*_REMOVE, "TM_RECV_STAGE", "TM_FWD_J", "TM_FWD_JW", "TM_FWD_STAGE",
-                                 "TM_CONV_FWD_BOUNDS", "TM_CONV_ATOMIC", "TM_JIT", "TM_CONV_LOC", "TM_CONV_ORDER"))
+                                 "TM_CONV_FWD_BOUNDS", "TM_CONV_ATOMIC", "TM_JIT", "TM_CONV_LOC", "TM_CONV_ORDER",
+                                 "TM_BSPLINE"))
         run_python(_MIXED_LARGE, tmp_path / f"{name}.npz", cwd=ROOT, env=env)
     with np.load(tmp_path / "ref.npz") as ref, np.load(tmp_path / "auto.npz") as got:
         for key in ref.files:

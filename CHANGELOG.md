@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+- The `Melchionna` barostat runs in the CUDA step graphs, and it, its
+  thermostat and `MaskedMTK` take one loop on the CPU or one CUDA kernel each
+  time they act on a step. The matrix exponentials of `Melchionna` no longer
+  make the host wait for the GPU. Results change by rounding.
+
+- Noise from counters (`MD(..., noise="hash")`, `domains=`, `GLE`, `QTB` and
+  path integrals) takes one kernel on CUDA and one loop on the CPU instead of
+  20 to 150 tensor operations per draw, and `Langevin` steps with it run in
+  the fused CUDA kernels. The random numbers are the same, on CUDA to
+  rounding, so continued runs keep their noise.
+
+- The CPU stores its radial tables as [quintic B-splines](docs/accuracy.md#b-spline-tables), 7 to 14 times smaller
+  than cubic tables: 306 to 21 MB for MACE-MP-0 medium and 2,962 to 360 MB for MACE-MPA-0 with twelve elements in fp64.
+  The fp64 tables are built to a tenth of `spline_tol`, so energies are 2 to 10 times and pressures 6 to 34 times
+  closer to the exact network. Time per call is unchanged or slightly shorter. CUDA uses B-splines, built on the GPU,
+  in place of cubic tables over `spline_mem_budget`. Set `TM_BSPLINE=0` for cubic tables or `TM_BSPLINE=1` for
+  B-splines at any size.
+- Atoms need less memory: node arrays take 38.7 instead of 46.7 KB per atom for MACE-MPA-0 on CUDA in fp32 without
+  tiles, and 45.8 instead of 51.9 KB for MACE-MP-0 medium on the CPU. CUDA builds its radial tables with a quarter of
+  the temporary memory, which set the peak of small systems. Results are unchanged.
+- Element pairs whose covalent radii have the same sum to 2⁻⁴⁰ Å share a radial table. Sums that differed by
+  rounding had separate tables. The CPU's search for cubic tables starts from the neighbouring segment and takes
+  about half the time (`TM_GRID_NEIGHBOUR=0` for the previous search).
+
 - CUDA `Relaxation` of long lists of small structures builds the result
   objects while the GPU computes, and refills its batches by the step times
   of current GPUs, so it refills more rarely. Structures can share their
@@ -67,11 +91,6 @@
   one kernel, as fixed cells already do. Results can change in the last
   digits. Set `TM_RELAX_FUSED=0` to compare.
 
-- The `Melchionna` barostat runs in the CUDA step graphs, and it, its
-  thermostat and `MaskedMTK` take one loop on the CPU or one CUDA kernel each
-  time they act on a step. The matrix exponentials of `Melchionna` no longer
-  make the host wait for the GPU. Results change by rounding.
-
 - `Bussi`, `NoseHooverChain`, `CRescale`, `IsotropicMTK`, `MTK` and
   `LangevinPiston` take one loop on the CPU or one CUDA kernel each time they
   act on a step, and so do the force kicks, the drifts and the list check of a
@@ -134,12 +153,6 @@
   more than 2,048 atoms. Before, each structure had its own list and kernels
   and made the host wait for the GPU in every step. Set `TM_D3_IMAGES=0` for
   the previous code.
-
-- Noise from counters (`MD(..., noise="hash")`, `domains=`, `GLE`, `QTB` and
-  path integrals) takes one kernel on CUDA and one loop on the CPU instead of
-  20 to 150 tensor operations per draw, and `Langevin` steps with it run in
-  the fused CUDA kernels. The random numbers are the same, on CUDA to
-  rounding, so continued runs keep their noise.
 
 - [MD can call the model every few steps](docs/guide/md.md#call-the-model-every-few-steps)
   with `MD(model, fast_model=fast, full_every=K)`. `fit_fast_model` fits the
@@ -209,6 +222,8 @@
   Comparisons also cover averaged minimum images when both calculations
   use them.
   CPU grouping now also covers MP-0b2-small and OFF23-small (#1269).
+  `bound.instability_counts(energies, threshold)` bounds the number
+  of unstable modes at each wave vector from one set of energies.
 - [Projected phonon DOS](docs/guide/vibrations.md#project-the-density-of-states)
   shares each eigensolve across atom groups and opposite wave vectors,
   including on ASE 3.23. Total and projected densities use the regular

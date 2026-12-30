@@ -52,8 +52,8 @@ def test_gnu_host_tables_preserve_coefficients_across_threads(tmp_path, precisio
         assert result.returncode == 0, result.stdout + result.stderr
         results.append(result.stdout)
     assert results[0] == results[1]  # achieved errors, continuity and cap notices
-    for suffix in (["float", "pairs-float"] if precision == "fp32"
-                   else ["double", "float", "pairs-double", "pairs-float"]):
+    for suffix in (["float", "pairs-float", "bspline-float"] if precision == "fp32"
+                   else ["double", "float", "pairs-double", "pairs-float", "bspline-double"]):
         serial = (tmp_path / f"threads-1-{suffix}.bin").read_bytes()
         parallel = (tmp_path / f"threads-4-{suffix}.bin").read_bytes()
         assert serial and serial == parallel
@@ -140,8 +140,9 @@ NO_REFINEMENT = float(np.nextafter(1e-7, 1))
 
 
 def test_coarse_bessel_segments_take_a_finer_grid(monkeypatch, capfd):
-    """A shared fp64 Bessel table takes 16 intervals in its coarse segments if this fits 1% and the budget (#1076)."""
+    """A shared cubic fp64 Bessel table takes 16 intervals in its coarse segments if this fits 1% and the budget (#1076)."""
     monkeypatch.setenv("TM_DEBUG", "1")
+    monkeypatch.setenv("TM_BSPLINE", "0")
 
     def intervals(program, **options):
         capfd.readouterr()
@@ -167,8 +168,9 @@ def test_coarse_bessel_segments_take_a_finer_grid(monkeypatch, capfd):
         assert intervals(program, spline_mem_budget=coarse * row - 1) is None
 
 
-def test_refined_bessel_segment_lowers_the_pair_error(variant_cases):
-    """Half the spacing near the cutoff cuts a pair's energy error by about 2^4 and its force error by about 2^3."""
+def test_refined_bessel_segment_lowers_the_pair_error(variant_cases, monkeypatch):
+    """Half the spacing near the cutoff cuts a pair's energy error by about 2^4 and its force error by about 2^3.
+    B-spline tables, whose fp64 grids are built to a tenth of the tolerance, are closer still."""
     from ase import Atoms
     from turbomace.neighbors import build_graph
 
@@ -184,5 +186,10 @@ def test_refined_bessel_segment_lowers_the_pair_error(variant_cases):
         result = load(program, spline_tol=tolerance).compute_graph(graph, forces=True)
         return [np.abs(result[key] - expected[key]).max() for key in ("energy", "forces")]
 
-    energy, force = np.divide(errors(1e-7), errors(NO_REFINEMENT))
+    monkeypatch.setenv("TM_BSPLINE", "0")
+    coarse, refined = errors(NO_REFINEMENT), errors(1e-7)
+    energy, force = np.divide(refined, coarse)
     assert energy < 0.1 and force < 0.25
+    monkeypatch.delenv("TM_BSPLINE")
+    energy, force = np.divide(errors(1e-7), refined)
+    assert energy < 1 and force < 1

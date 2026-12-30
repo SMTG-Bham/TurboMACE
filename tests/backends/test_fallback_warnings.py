@@ -51,7 +51,7 @@ def test_radial_memory_tracks_preparation_and_fallback(case, precision):
     engine_on_oracle_graph(model, oracle, version=1)
     report = engine.memory_report()
     rows = {k: v for k, v in report.items() if k.startswith("radial ")}
-    assert rows and all(k.endswith(" cubic") and v > 0 for k, v in rows.items())
+    assert rows and all(k.endswith(" bspline") and v > 0 for k, v in rows.items())
     assert report["spline_tables"] == sum(rows.values()) == sum(engine._table_bytes())
     engine.release_workspace()
     assert engine.memory_report()["spline_tables"] == sum(rows.values())
@@ -62,14 +62,15 @@ def test_radial_memory_tracks_preparation_and_fallback(case, precision):
     fallback = engine.memory_report()
     assert fallback["spline_tables"] == 0
     assert {k: v for k, v in fallback.items() if k.startswith("radial ")} == {
-        k.replace(" cubic", " exact"): 0 for k in rows
+        k.replace(" bspline", " exact"): 0 for k in rows
     }
 
 
-def test_packed_spline_table_refusal_warns_once(case):
-    """fp64 CPU: a spline_tol below the float floor of the packed table's C and D planes rebuilds the table in
+def test_packed_spline_table_refusal_warns_once(case, monkeypatch):
+    """Cubic tables, fp64 CPU: a spline_tol below the float floor of the packed table's C and D planes rebuilds the table in
     double (slower) with a notice; the default tolerance keeps the packed table silently (test_normal_run_is_silent)."""
     prog, o = case
+    monkeypatch.setenv("TM_BSPLINE", "0")
     tm = load(prog, precision="fp64", spline_tol=1e-12)
     with pytest.warns(TurboMACEWarning, match="packed fp64 table.*float64 coefficients") as rec:
         engine_on_oracle_graph(tm, o, version=1)

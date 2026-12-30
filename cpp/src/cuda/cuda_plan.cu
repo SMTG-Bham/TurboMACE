@@ -36,13 +36,25 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
   // Tiled arenas and offload caches depend on the degree distribution. Two unversioned
   // calls can differ even when N and Ne match. The untiled static plan uses the caller key.
   const int64_t topology = tr > 0 ? graph_epoch : version;
-  if (!dry && plan_key[0] == N && plan_key[1] == int64_t(checkpoint) && plan_key[2] == int64_t(grads) &&
-      plan_key[3] == tr && plan_key[4] == int64_t(tile_keep) && plan_key[5] == topology &&
-      plan_key[6] == int64_t(h_offload) && plan_key[7] == int64_t(hk_plan))
-    return arena_used;
   static const bool enabled = [] {  // TM_PLAN=0: every value in its own buffer (A/B and debugging)
     return env_on("TM_PLAN");
   }();
+  // The densities' node_div reads its output y in its backward. When the contraction reading y does that backward, y
+  // ends there instead of staying beside the gradient of the convolution's wider output (TM_PLAN_DIV=0: it stays).
+  static const bool div_on = env_on("TM_PLAN_DIV");
+  int64_t div_taken = 0;
+  for (size_t i = 0; i < ops.size(); ++i)
+    if (NodeDivFold* f = ops[i]->div_fold()) f->y_kept = true;
+  if (div_on && enabled && grads && !tr && !checkpoint)
+    for (size_t i = 0; i < ops.size(); ++i)
+      if (NodeDivFold* f = ops[i]->takes_div(*this)) {
+        f->y_kept = false;
+        div_taken |= int64_t(1) << (i % 63);
+      }
+  if (!dry && plan_key[0] == N && plan_key[1] == int64_t(checkpoint) && plan_key[2] == int64_t(grads) &&
+      plan_key[3] == tr && plan_key[4] == int64_t(tile_keep) && plan_key[5] == topology &&
+      plan_key[6] == int64_t(h_offload) && plan_key[7] == int64_t(hk_plan) && plan_key[8] == div_taken)
+    return arena_used;
   reorder_ops(tr > 0 && enabled);
   const int n_ops = int(ops.size()), n_val = int(values.size());
   auto planned = [&](int k) {
@@ -604,12 +616,11 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
     if (grads && v.needs_grad && g[size_t(k)].hi >= 0)
       bufs.push_back({&grad_glob[size_t(k)], align(n), 0, g[size_t(k)].lo, g[size_t(k)].hi});
   }
-  // arenas from 1 GiB: the best of a few first-fit orders (at the capacity limit first fit by size alone left 2% of
-  // the arena unused at its peak, OMAT-0 medium tiled with the host offload); small ones keep first fit by size,
-  // since small graphs re-plan every call and the extra placements cost 0.1 ms there
+  // arenas from 64 MiB: the best of a few first-fit orders (first fit by size alone leaves up to a quarter of an untiled
+  // arena unused at its peak); small ones keep first fit by size, since small graphs re-plan every call
   int arena_order = 0;
   int64_t total = detail::place_lifetimes(bufs);
-  if (total * int64_t(sizeof(fp)) >= (int64_t(1) << 30)) total = detail::place_lifetimes_best(bufs, &arena_order);
+  if (total * int64_t(sizeof(fp)) >= (int64_t(64) << 20)) total = detail::place_lifetimes_best(bufs, &arena_order);
   // Tile arena: every tiled segment lays out its buffers from offset 0 (segments never run at the same
   // time), and inside a segment by lifetime over one tile's schedule: the forward ops, then the replayed ops
   // and the backward ops in reverse. Local values have a forward and a backward (replay) data buffer and a
@@ -882,6 +893,7 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
   plan_key[5] = topology;  // a new graph plans again (it frees graph-sized edge state)
   plan_key[6] = int64_t(h_offload);
   plan_key[7] = int64_t(hk_plan);
+  plan_key[8] = div_taken;
   active_tile_rows = tr;
   return total;
 }

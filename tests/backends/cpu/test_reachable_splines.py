@@ -9,6 +9,12 @@ from turbomace._testing import make_model
 from turbomace.export.mace_export import export_model
 
 
+@pytest.fixture(autouse=True)
+def cubic_tables(monkeypatch):
+    """The full grids to compare with are cubic too."""
+    monkeypatch.setenv("TM_BSPLINE", "0")
+
+
 @pytest.fixture(scope="module")
 def program():
     # O-Zr and O-Hf have identical transforms. Si extends the set of tables.

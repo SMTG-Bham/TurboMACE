@@ -50,27 +50,41 @@ int64_t place_lifetimes(std::vector<Buffer>& buffers, int64_t alignment = 1) {
 }
 
 // The smallest of first fit in a few orders: decreasing size (place_lifetimes, kept on ties), decreasing size times
-// lifetime, increasing start then decreasing size, and decreasing lifetime then size. First fit by size alone can
-// leave a gap at the peak when long-lived and short-lived buffers of similar size interleave. Every order gives a
-// valid placement (buffers live at the same time never overlap); which one won goes to *which (0-3).
+// lifetime, increasing start then decreasing size, decreasing lifetime then size, and twice the buffers of the fullest
+// time first, by decreasing lifetime, then the others as in the first or in the fourth order. First fit by size alone can
+// leave a gap at the peak when long-lived and short-lived buffers of similar size interleave. The buffers of the fullest
+// time, placed first, have no gaps between them, and no placement is smaller than their sum: the search stops there.
+// Every order gives a valid placement (buffers live at the same time never overlap); which one won goes to *which (0-5).
 template <class Buffer>
-int64_t place_lifetimes_best(std::vector<Buffer>& buffers, int* which = nullptr) {
+int64_t place_lifetimes_best(std::vector<Buffer>& buffers, int* which = nullptr, int64_t alignment = 1) {
   std::vector<Buffer> best = buffers;
-  int64_t best_total = place_lifetimes(best);
+  int64_t best_total = place_lifetimes(best, alignment);
   int best_k = 0;
   const std::size_t n = buffers.size();
   auto len = [&](std::size_t i) { return int64_t(buffers[i].hi) - int64_t(buffers[i].lo) + 1; };
-  for (int k = 1; k <= 3; ++k) {
+  int64_t peak = 0;
+  std::vector<char> full(n, 0);
+  for (const Buffer& at : buffers) {  // (some buffer starts at the fullest time)
+    int64_t live = 0;
+    for (const Buffer& b : buffers)
+      if (b.lo <= at.lo && at.lo <= b.hi) live += (b.size + alignment - 1) / alignment * alignment;
+    if (live <= peak) continue;
+    peak = live;
+    for (std::size_t i = 0; i < n; ++i) full[i] = buffers[i].lo <= at.lo && at.lo <= buffers[i].hi;
+  }
+  for (int k = 1; k <= 5 && best_total > peak; ++k) {
     std::vector<std::size_t> order(n);
     std::iota(order.begin(), order.end(), std::size_t(0));
     std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
       const Buffer &x = buffers[a], &y = buffers[b];
       if (k == 1) return double(x.size) * double(len(a)) > double(y.size) * double(len(b));
       if (k == 2) return x.lo != y.lo ? x.lo < y.lo : x.size > y.size;
+      if (k >= 4 && full[a] != full[b]) return full[a] > full[b];
+      if (k == 4 && !full[a]) return x.size > y.size;
       return len(a) != len(b) ? len(a) > len(b) : x.size > y.size;
     });
     std::vector<Buffer> trial = buffers;
-    const int64_t total = place_in_order(trial, order);
+    const int64_t total = place_in_order(trial, order, alignment);
     if (total < best_total) {
       best_total = total;
       best = std::move(trial);
