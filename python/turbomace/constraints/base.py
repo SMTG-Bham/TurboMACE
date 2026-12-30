@@ -195,6 +195,11 @@ class Constraint:
         ``-vec[j]`` on atom b. ``None`` if the constraint has none. Used to count overlapping constraints once."""
         return None
 
+    def links(self, data):
+        """The atom pairs that hold a cluster together, as ``(pairs, image)``: ``x_a - x_b + image[j] @ cell`` is the
+        vector of ``pairs[j] = (a, b)`` that the constraint acts on. ``None`` if the constraint has none."""
+        return None
+
     @classmethod
     def pack(cls, entries, ctx) -> "_Packed":
         raise NotImplementedError

@@ -22,7 +22,7 @@ from support.md_helpers import ARGON_NPT, IdealGasModel, argon_crescale
 from support.relax_helpers import LJModel, thermal_argon
 from turbomace.constraints import FixAtoms, FixBondLengths
 from turbomace.md import (MD, NPT, BerendsenBarostat, CRescale, GJF, IsotropicMTK, Langevin, LangevinPiston,
-                          MaskedMTK, Melchionna, MTK, ensemble_from_dict)
+                          MaskedMTK, Melchionna, MonteCarloBarostat, MTK, ensemble_from_dict)
 
 BOND = 1.2
 
@@ -113,6 +113,30 @@ def test_ideal_gas_of_rigid_dimers_has_the_volume_statistics_of_free_centres(nam
             continue
         for k in range(6):
             assert abs(r.atoms.get_distance(2 * k, 2 * k + 1, mic=True) - BOND) < 1e-8
+
+
+@pytest.mark.parametrize("barostat", [CRescale(P_GPA, compressibility=1 / P_GPA, tau=200.0, molecular=True),
+                                      CRescale(P_GPA, compressibility=1 / P_GPA, tau=200.0, molecular=True,
+                                               anisotropic=True),
+                                      MTK(P_GPA, tau=300.0, molecular=True), MonteCarloBarostat(P_GPA)],
+                         ids=["crescale", "crescale_aniso", "mtk", "montecarlo"])
+def test_molecules_across_the_boundary_follow_the_same_trajectory(barostat):
+    """Wrapping the input atom by atom splits molecules at the cell boundary and changes nothing else. The scaled
+    molecules used to be put back whole, one lattice vector from where the constraints expect them, and the run blew
+    up."""
+    whole = _dimers(8, length=9.0, seed=3)
+    split = whole.copy()
+    split.wrap()
+    moved = np.round((split.positions - whole.positions) / 9.0)
+    assert (moved[::2] != moved[1::2]).any(axis=1).sum() >= 2
+    ens = NPT(Langevin(0.02), barostat)
+    sim = MD(IdealGasModel(), ensemble=ens, timestep=2.0, seed=5, skin=0.5, log_interval=10, noise="hash",
+             constraints=_bonds(8))
+    a, b = (sim.run([at], steps=100, temperature=TEMP)[0] for at in (whole, split))
+    assert not a.failed and not b.failed
+    assert np.ptp(a.log["volume"]) > 1.0
+    np.testing.assert_allclose(b.log["volume"], a.log["volume"], rtol=1e-9)
+    np.testing.assert_allclose(b.atoms.positions, a.atoms.positions + moved @ a.atoms.cell.array, atol=1e-6)
 
 
 def test_langevin_piston_of_rigid_dimers_follows_the_exact_gamma_law():

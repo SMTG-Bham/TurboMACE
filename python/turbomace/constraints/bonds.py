@@ -90,6 +90,9 @@ class FixBondLengths(Constraint):
     def bond_rows(self, data):
         return data["pairs"], data["vec"]
 
+    def links(self, data):
+        return data["pairs"], data["image"]
+
     @classmethod
     def pack(cls, entries, ctx):
         dev, f64, i64 = ctx.device, torch.float64, torch.int64

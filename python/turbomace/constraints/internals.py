@@ -70,6 +70,15 @@ def _chain_images(atoms, idx):
     return out
 
 
+def _joins(terms):
+    """Atom pairs ``(a, b)`` that connect the bonds of a combination which share no atom."""
+    parts = []
+    for a, b, _ in terms:
+        touching = [p for p in parts if a in p or b in p]
+        parts = [p for p in parts if p not in touching] + [sorted({a, b}.union(*touching))]
+    return [(p[-1], q[0]) for p, q in zip(parts, parts[1:])]
+
+
 def internal_coordinate(atoms, kind, idx):
     """The value of one internal coordinate of ``atoms`` as :class:`FixInternals` measures it: ``kind`` ``"bond"``
     (Angstrom), ``"angle"`` or ``"dihedral"`` (degrees), atoms ``idx`` unwrapped along their chain of minimum
@@ -175,7 +184,7 @@ class FixInternals(Constraint):
         """Terms per kind (atom slots, images, coefficient, constraint index) and the target of every constraint."""
         n = len(atoms)
         terms = {k: ([], [], [], []) for k, _, _ in _IC_KINDS}
-        target, periodic = [], []
+        target, periodic, joins = [], [], []
 
         def add(kind, idx, coef, con):
             _check_range("FixInternals", idx, n)
@@ -208,13 +217,26 @@ class FixInternals(Constraint):
                 v += c * internal_coordinate(atoms, "bond", (a, b))
             target.append(v if value is None else value)
             periodic.append(False)
+            joins.extend(_joins(combo))
             con += 1
-        out = {"target": np.asarray(target, dtype=np.float64), "periodic": np.asarray(periodic, dtype=bool)}
+        joins = np.asarray(joins, dtype=np.int64).reshape(-1, 2)
+        out = {"target": np.asarray(target, dtype=np.float64), "periodic": np.asarray(periodic, dtype=bool),
+               "joins": (joins, np.array([-_chain_images(atoms, j)[1] for j in joins], np.int64).reshape(-1, 3))}
         for k, s, _ in _IC_KINDS:
             idx, img, coef, cn = terms[k]
             out[k] = (np.asarray(idx, dtype=np.int64).reshape(-1, s), np.asarray(img, dtype=np.int64).reshape(-1, s, 3),
                       np.asarray(coef, dtype=np.float64), np.asarray(cn, dtype=np.int64))
         return out
+
+    def links(self, data):
+        """Each coordinate's consecutive atoms, and the nearest images of the separate parts of a bond combination."""
+        pairs, image = [data["joins"][0]], [data["joins"][1]]
+        for k, s, _ in _IC_KINDS:
+            idx, img = data[k][:2]
+            for q in range(s - 1):
+                pairs.append(idx[:, q:q + 2])
+                image.append(img[:, q] - img[:, q + 1])
+        return np.concatenate(pairs), np.concatenate(image)
 
     def removed_dof(self, data):
         return self.n_constraints()
