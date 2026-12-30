@@ -135,6 +135,10 @@
   of the ordered sweep and avoid rescanning the band for each accepted
   move. Unobserved FIRE windows in AutoNEB share projections too.
 
+- `FourierD3` raises `ValueError` when explicit `a1` and `a2` give a damping
+  radius that is not positive. It used to return a wrong energy. All named
+  functionals have positive radii.
+
 - `turbomace.neb.Anderson` uses recent changes in coupled forces to reduce
   the number of model evaluations on NEB and DyNEB paths. The optional
   `spring_step` preconditions the tangent forces for unevenly spaced images.

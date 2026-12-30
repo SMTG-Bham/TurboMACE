@@ -155,7 +155,8 @@ class FourierD3:
     method : str, optional
         Functional name of the D3(BJ) tables (as :class:`turbomace.Dispersion`); gives ``s6, s8, a1, a2``.
     parameters : mapping, optional
-        Explicit ``s6, s8, a1, a2`` (atomic units; ``a2`` in bohr) instead of ``method``.
+        Explicit ``s6, s8, a1, a2`` (atomic units; ``a2`` in bohr) instead of ``method``. The damping radius
+        ``a1 sqrt(3 Q_X Q_Y) + a2`` must be positive for every pair of elements in the structure.
     cn_cutoff : float, optional
         Real-space cutoff of the coordination numbers in Angstrom (default 6, the paper's value).
         It must exceed the sum of the D3-scaled covalent radii for each element pair in the structure.
@@ -193,7 +194,7 @@ class FourierD3:
     ------
     ValueError
         For structures that are not fully periodic with a nonsingular cell (there is no silent fallback to real
-        space), unknown methods and invalid options.
+        space), damping radii that are not positive, unknown methods and invalid options.
     """
 
     # the dispersion-configuration interface of turbomace.Dispersion that the model and drivers read
@@ -407,7 +408,7 @@ class FourierD3:
         weights = torch.softmax(logits, dim=1)  # L_ip / sum_p L_ip
         return (weights[:, :, None] * torch.as_tensor(v, dtype=dtype, device=dev)[numbers_index]).sum(1)
 
-    def _energy(self, pos, strain, cell, numbers_index, graph, decomposition, mesh):
+    def _energy(self, pos, strain, cell, numbers_index, graph, decomposition, mesh, elements):
         """Dispersion energy in hartree, differentiable in the positions (Angstrom) and the strain."""
         tables, lam, _, _ = decomposition
         dtype, dev = pos.dtype, pos.device
@@ -419,6 +420,10 @@ class FourierD3:
         kappa = 3.0 * q[:, None] * q[None, :]
         radius = p["a1"] * torch.sqrt(kappa) + p["a2"]  # R_XY (bohr)
         s = len(q)
+        if not (radius > 0).all():  # the transform holds for positive radii only
+            x, y = divmod(int(radius.argmin()), s)
+            raise ValueError(f"FourierD3 needs positive damping radii, but a1 * sqrt(3 Q_X Q_Y) + a2 is "
+                             f"{float(radius[x, y]):.6f} bohr for elements {elements[x]} and {elements[y]}")
 
         def potential(k):  # phi^_XY(k) for all element pairs: [S, S] + k.shape
             rows = []
@@ -528,7 +533,7 @@ class FourierD3:
                          torch.as_tensor(np.asarray(g.shifts), dtype=torch.float64, device=dev))
                 cell = torch.as_tensor(np.asarray(cells).reshape(3, 3), dtype=torch.float64, device=dev)
                 species = torch.as_tensor(index, device=dev).long()
-                energy = self._energy(pos, strain, cell, species, graph, decomposition, mesh) * _HARTREE
+                energy = self._energy(pos, strain, cell, species, graph, decomposition, mesh, unique) * _HARTREE
                 variables = [x for x in (pos, strain) if x.requires_grad]
                 derivatives = torch.autograd.grad(energy, variables) if variables else ()
             energies.append(energy.item())
