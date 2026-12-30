@@ -377,6 +377,21 @@ def test_batched_md_follows_the_list_order(precision, atol, monkeypatch):
 
 
 @default_path
+def test_path_integral_widens_the_automatic_skin():
+    """A ring polymer's automatic list is as wide as an MD run's and leaves its trajectory as it was."""
+    from turbomace.pimd import pimd
+
+    m = load(variant_export("residual"), device="cuda")
+    kw = dict(beads=4, temperature=300.0, timestep=0.25, steps=100, seed=1, log_interval=10, init="free",
+              return_stats=True)
+    (wide, few), (usual, many) = (pimd(crystal((2, 2, 2), a=4.6), m, skin=skin, **kw) for skin in ("auto", 0.3))
+    assert wide.config["skin"] == 2.0 and packed(m)
+    assert many.rebuilds > few.rebuilds
+    np.testing.assert_allclose(wide.beads, usual.beads, rtol=0, atol=1e-9)
+    np.testing.assert_allclose(wide.log["potential"], usual.log["potential"], rtol=0, atol=1e-8)
+
+
+@default_path
 @pytest.mark.parametrize("name,wide", [("residual", 2.0), ("three_layers", 2.0), ("att", 1.0)])
 def test_md_widens_the_automatic_skin(name, wide, monkeypatch):
     """``skin="auto"`` takes the wide skin where the engine leaves the skin out, and only there."""

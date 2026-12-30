@@ -32,7 +32,7 @@ from .. import units
 from .._batching import _structure_list
 from .._env import env_off
 from .._simulation import sync_interval
-from ..neighbors import check_skin
+from ..neighbors import call_atoms, check_skin, packed_skin
 from . import checkpoint as ckpt
 from .config import PIMDConfig, array_digest, dispersion_identity, model_identity
 from .estimators import FIELDS, STRESS_LOG_FIELDS, estimators, kinetic_cv_atoms, kinetic_cv_tensors, radius_of_gyration
@@ -65,8 +65,8 @@ LOG_SC_DTYPE = np.dtype(LOG_DTYPE.descr + [("potential_td", "f8"), ("kinetic_op"
 #: The log of a run with a barostat: :data:`LOG_STRESS_DTYPE` and the volume (A^3).
 LOG_NPT_DTYPE = np.dtype(LOG_STRESS_DTYPE.descr + [("volume", "f8")])
 _DEFAULT_THERMOSTAT = PILE(tau=100.0)
-#: The skin ``skin="auto"`` (and the default) gives a path-integral run: twice the MD skin of large calls, since
-#: beads move about ``sqrt(P)`` times faster than atoms.
+#: The skin that ``skin="auto"`` (the default) gives a path-integral run unless its calls can leave the skin out: twice
+#: the MD skin of large calls, since beads move about ``sqrt(P)`` times faster than atoms.
 PIMD_AUTO_SKIN = 1.0
 # half circles the fastest ring mode may turn per exact step: a 3700 cm^-1 vibration makes the step unstable from 0.99
 # at 0.5 fs and from 0.95 at 1 fs, for both splittings and any friction
@@ -554,9 +554,19 @@ def _place_on_surface(state, cons, masses):
     state.q.copy_(torch.as_tensor(q, device=state.device))
 
 
+def _packed_skin(tm, items, pbc, beads, max_atoms, dev):
+    """The skin of a CUDA run whose calls can leave the skin's edges out, or 0 for :data:`PIMD_AUTO_SKIN`."""
+    if dev.type != "cuda":
+        return 0.0
+    sizes = [len(at) for at in items]
+    n = call_atoms(sizes * beads, sum(sizes) * beads if max_atoms is None else int(max_atoms))
+    return packed_skin(tm, n, np.array([at.cell.array for at in items]), np.array(pbc), dev, np.array(sizes),
+                       np.concatenate([at.numbers for at in items]))
+
+
 @dispatch_pimd
 def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5, steps: int = 1000,
-         thermostat=_DEFAULT_THERMOSTAT, masses=None, seed: int = 0, init: str = "classical", skin: float = 1.0,
+         thermostat=_DEFAULT_THERMOSTAT, masses=None, seed: int = 0, init: str = "classical", skin="auto",
          free_ring: str = "exact",
          max_atoms=None, log_interval: int = 10, trajectory_interval: int = 0, beads_in_trajectory: bool = False,
          checkpoint_dir=None, checkpoint_interval: int = 0, keep: int = 1, structure_ids=None, bias=None,
@@ -616,9 +626,10 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         turns half a circle per step, at ``beads * temperature * timestep`` of about 12,000 K fs, and warns from 95%
         of that.
     skin : float or "auto"
-        Verlet skin (Angstrom). The default, also what ``"auto"`` gives, is 1.0, twice :class:`turbomace.md.MD`'s
-        large-call skin: bead momenta have variance ``m P kB T``, so beads move about ``sqrt(P)`` times faster than
-        atoms and a 0.5 A skin is used up in a few steps.
+        Verlet skin (Angstrom). The default ``"auto"`` is 1.0, twice :class:`turbomace.md.MD`'s large-call skin: bead
+        momenta have variance ``m P kB T``, so beads move about ``sqrt(P)`` times faster than atoms and a 0.5 A skin
+        is used up in a few steps. Runs whose CUDA calls can leave the skin out take up to 2.0, as MD does
+        (:func:`~turbomace.neighbors.packed_skin`), except with a ``contraction``.
     contraction : Contraction, optional
         Evaluate the difference between the full model and the supplied model on fewer beads, and with its
         ``interval`` at every few steps only (see :class:`~turbomace.pimd.forces.Contraction`).
@@ -829,7 +840,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         raise ValueError("combine_thermostat requires mode_state=True, OBABO and local PILE without exchanges")
     if bias is not None and not isinstance(bias, CentroidBias):
         raise TypeError(f"bias must be a turbomace.pimd CentroidBias, got {bias!r}")
-    skin = PIMD_AUTO_SKIN if isinstance(check_skin(skin), str) else skin
+    check_skin(skin)
     tm = resolve_potential(model, "pimd", needs=(("compute_torch", "engine"),), device=device, precision=precision,
                            radial=radial, spline_tol=spline_tol, dispersion=dispersion, elements=elements, spline_mem_budget=spline_mem_budget,
                            num_threads=num_threads, head=head)
@@ -847,6 +858,11 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
             raise ValueError("PIGLET needs the correction on every bead of a multibead ring")
     ids = np.arange(W) if structure_ids is None else np.asarray(structure_ids, dtype=np.int64)
     pbc = [resolve_pbc(at, f"structure {i}") for i, at in enumerate(items)]
+    if isinstance(skin, str):
+        skin = PIMD_AUTO_SKIN
+        if contraction is None:  # (the lists of a contraction serve a second model)
+            local = -(-int(beads) // (1 if shared is None else len(shared)))  # beads per GPU
+            skin = max(skin, _packed_skin(tm, items, pbc, local, max_atoms, dev))
     mlist = [resolve_masses(at, m) for at, m in zip(items, _per_structure_masses(masses, items, single))]
     state = RingPolymerState.build([at.positions for at in items], [at.numbers for at in items], mlist,
                                    np.array([at.cell.array for at in items]), pbc, ids, temps, int(beads), dev)

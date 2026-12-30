@@ -469,3 +469,18 @@ def test_pimd_auto_skin_is_the_default_skin():
     np.testing.assert_array_equal(auto.beads, default.beads)
     with pytest.raises(ValueError, match="'auto' or a finite"):
         pimd(argon_cluster(), LJModel(), beads=2, steps=1, skin="wide")
+
+
+def test_pimd_auto_skin_counts_the_atoms_of_a_call(monkeypatch):
+    """The wide list of a CUDA run goes by the beads that one call holds."""
+    from ase import Atoms
+
+    from turbomace.pimd import driver
+
+    asked = []
+    monkeypatch.setattr(driver, "packed_skin", lambda tm, n, cells, pbc, *rest: asked.append((n, len(cells))) or 2.0)
+    walkers = [Atoms(f"H{n}", positions=np.zeros((n, 3)), cell=np.eye(3)) for n in (3, 5)]
+    skin = lambda limit, device="cuda": driver._packed_skin(  # noqa: E731
+        None, walkers, [(True,) * 3] * 2, 4, limit, torch.device(device))
+    assert skin(None) == skin(12) == 2.0 and skin(None, "cpu") == 0.0
+    assert asked == [(32, 2), (12, 2)]

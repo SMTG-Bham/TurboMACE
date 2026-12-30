@@ -30,6 +30,10 @@
   models that gain. Runs that leave little GPU memory free keep the usual
   width.
 
+- [Path-integral MD](docs/guide/pimd.md) uses the wide neighbour list of up
+  to 2 Å too, where its calls can leave the skin out (`skin="auto"`, the
+  default). Other runs keep 1 Å.
+
 - [MD can call the model every few steps](docs/guide/md.md#call-the-model-every-few-steps)
   with `MD(model, fast_model=fast, full_every=K)`. `fit_fast_model` fits the
   inexpensive model that is integrated in between to a short ordinary run.
