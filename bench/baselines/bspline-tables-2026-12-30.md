@@ -1,9 +1,9 @@
 # B-spline radial tables
 
-Commit `0ebcf7a8` on the GPU and its successor on the CPU against main at `528f428f`, 30
-December 2026. The model is
-MACE-MPA-0 medium (1,794 radial outputs) unless a table says otherwise. The
-errors of the tables are in [accuracy](../../docs/accuracy.md#b-spline-tables).
+Main at `528f428f` against commit `0ebcf7a8` on the GPU, unless a section names another one,
+and its successor on the CPU, 30 December 2026. The model is MACE-MPA-0 medium (1,794 radial
+outputs) unless a table says otherwise. The errors of the tables are in
+[accuracy](../../docs/accuracy.md#b-spline-tables).
 
 The CPU uses B-splines by default. CUDA uses them when cubic tables exceed
 `spline_mem_budget`, before it tries quintic tables. These are measurements on one
@@ -62,6 +62,24 @@ products read cubic records only, and B-splines take the general convolution the
 Adding a 30th element to 29 prepared ones reuses all their pairs. The first call
 then takes 0.25 s in fp32 and 0.11 s in fp64, against 0.47 and 0.41 s for a rebuild. The
 old and the new tables exist together meanwhile, and the peak is 950 and 1,190 MiB higher.
+
+## B200, large cells
+
+SrTiO₃ in cells of 5,000 to 320,000 atoms at `eb98f818`, rattled by 0.05 Å, energy, forces
+and stress. The tables are cubic in both builds, so the difference comes from the arrays
+per atom, which are placed closer together.
+
+| Precision | Atoms | Step, ms | Atom-steps/s, millions | Peak GPU, MiB | Less per atom, KiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| fp32 | 5,000 | 1.92 → 1.92 | 2.60 → 2.60 | 2,257 → 2,153 | 21.3 |
+| fp32 | 40,000 | 14.80 → 14.79 | 2.70 → 2.70 | 5,119 → 4,807 | 8.0 |
+| fp32 | 320,000 | 117.8 → 117.9 | 2.72 → 2.71 | 27,731 → 25,231 | 8.0 |
+| fp64 | 5,000 | 3.37 → 3.38 | 1.48 → 1.48 | 2,871 → 2,793 | 16.0 |
+| fp64 | 40,000 | 25.80 → 25.82 | 1.55 → 1.55 | 8,169 → 7,543 | 16.0 |
+| fp64 | 320,000 | 205.9 → 206.3 | 1.55 → 1.55 | 50,055 → 45,055 | 16.0 |
+
+With 320,000 atoms the peak is 9 to 10% lower and a step takes the same time within 0.3%.
+With `TM_DETERMINISTIC=1` the forces have the same bits for both ways to place the arrays.
 
 ## CPU
 
