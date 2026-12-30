@@ -77,6 +77,13 @@ the sampled error. Neither the sampled error nor the largest raw error
 bounds the corrected entries. For example, the maximum corrected difference
 for two-hop Si was 0.0102 eV/Å².
 
+For porous carbon, the acoustic correction affected the instability count.
+With the correction, all four strategies gave 213 unstable modes at Γ.
+Without it, the two-hop result gave 215. Modes 213 and 214 moved from
++0.0030 meV in the uncorrected reference to −0.1652 and −0.0785 meV.
+Exact grouping and three hops still gave 213. The 20 sampled wave vectors
+in this one-cell case repeat the Γ result.
+
 | Case | Atoms | All | Exact | Three hops | Two hops | Process peak (MiB) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | C₂₈H₅₈ | 86 | 517 / 130 | 451 / 113 | 355 / 89 | 247 / 62 | 363 |
@@ -139,6 +146,8 @@ for cell in si sto pore7; do
     "${bench[@]}" mp0b2-small.tmace --structure "$cell.extxyz" --supercells 1 \
         "${common[@]}" --audit-columns --json "$cell.json"
 done
+"${bench[@]}" mp0b2-small.tmace --structure pore7.extxyz --supercells 1 \
+    "${common[@]}" --no-acoustic --json pore7-noasr.json
 shape=(--structure sto.extxyz --supercell-shape 2 1 1 --qpoints 4)
 "${bench[@]}" mp0b2-small.tmace "${shape[@]}" "${common[@]}" --json sto-211.json
 "${bench[@]}" mp0b2-small.tmace "${shape[@]}" "${common[@]}" \
