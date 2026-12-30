@@ -770,6 +770,8 @@ sides, with one matching path per block. The graph must contain one
 structure with multiple species. Small graphs, tiles, halos, repeated
 weights, alchemical evaluation and checkpointing keep their existing paths.
 Set the switch before loading. Explicit `TM_MX_LIN` settings take precedence.
+Setting `TM_MX_BN` also disables the automatic projection, even if the
+requested tile width matches the one the engine would have selected.
 
 On SM80 (A100), the default mixed linear schedule can use the large-graph path from
 256 atoms, including the corresponding readout choice. Above 64 directed edges per

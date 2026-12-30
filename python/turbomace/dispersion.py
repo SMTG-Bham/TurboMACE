@@ -441,6 +441,9 @@ class _DispersionState:
             supplied = _host(atomic_numbers)
             if supplied.dtype.kind not in "iu" or not np.array_equal(supplied, numbers):
                 raise ValueError("atomic_numbers disagree with the model species indices")
+        # _make_batch can release the cached evaluator before allocating its
+        # replacement only if the previous call no longer holds it here too.
+        self.batch = None
         if rebuild:
             self._graph_key = None
             self._input_numbers = np.ascontiguousarray(numbers, dtype=np.int32).copy()
@@ -449,8 +452,8 @@ class _DispersionState:
             self._batch = self._make_batch(self._input_numbers, self._input_systems, n_systems)
             self._graph_key = key
         cell, periodic = np.ascontiguousarray(cell), np.ascontiguousarray(periodic)
-        self.batch = self._batch[0] if self._batch is not None and self._batch[0].set_cells(cell, periodic) else None
-        if self.batch is not None:
+        if self._batch is not None and self._batch[0].set_cells(cell, periodic):
+            self.batch = self._batch[0]
             self.contexts, self._system_indices, self._system_numbers, self._matched = [], [], [], False
             self._charges = charges.copy()
             return self.contexts, cell, periodic
