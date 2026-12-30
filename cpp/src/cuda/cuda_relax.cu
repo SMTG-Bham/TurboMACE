@@ -136,7 +136,7 @@ __device__ void cell_forces(const RelaxCellArgs& c, int64_t s, double* rows, Cel
           v += (w[3 * i + k] + (i == k ? c.pressure * vol : 0.0)) * (cofactor(q.f, k, j) / det);
         d_f[3 * i + j] = v;
         sum += fabs(v);
-        P<double>(c.stress)[9 * s + 3 * i + j] = w[3 * i + j] / vol;
+        P<double>(c.stress)[9 * s + 3 * i + j] = P<const double>(c.stress_virial)[9 * s + 3 * i + j] / vol;
       }
       top = max_nan(top, sum);
     }

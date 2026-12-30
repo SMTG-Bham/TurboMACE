@@ -1027,6 +1027,37 @@ def test_md_bonds_with_fixed_atoms_and_planes_on_shared_atoms():
     assert np.abs(r.trajectory[-1][pairs[0][1]] - at.positions[j0]).max() > 1e-2  # the free end moved
 
 
+def test_constraints_on_different_atoms_take_one_pass(monkeypatch):
+    """Projections alternate only where an atom has constraints of two classes, not for a fixed slab with an adsorbate
+    on a line, or for structures of unlike constraints in one batch. One pass gives the same steps."""
+    from turbomace.constraints import batch as cb
+
+    def one_pass(*per_structure):
+        bound = [[(c, c.bind(at)) for c in cons] for cons in per_structure]
+        w = torch.ones(len(at) * len(bound), dtype=torch.float64)
+        offsets = np.arange(len(bound)) * len(at)
+        return cb.BatchConstraints(bound, offsets, len(bound), torch.device("cpu"), w, w).one_pass
+
+    at = simple_cubic()
+    at.positions += np.random.default_rng(5).normal(0, 0.05, at.positions.shape)
+    line, plane = FixedLine([1], (1, 1, 1)), FixedPlane([2, 4], (0, 0, 1))
+    assert one_pass([FixAtoms([0, 3]), line, plane, FixBondLengths([(5, 6)])])
+    assert one_pass([FixAtoms([0])], [FixCom()], [FixSymmetry()], [line], [])
+    assert one_pass([FixAtoms([1]), FixAtoms([1, 2])], [Hookean(1, 2, 1.0, 1.0), line])
+    assert not one_pass([FixAtoms([0, 1]), line])
+    assert not one_pass([line], [FixBondLengths([(2, 3)]), plane])
+    assert not one_pass([FixCom(), line])
+    runs = []
+    for apart in (cb._apart, lambda *a: False):
+        monkeypatch.setattr(cb, "_apart", apart)
+        relax = Relaxation(LJModel(), constraints=[FixAtoms([0, 3]), line, plane]).run(at, fmax=1e-3, steps=20)
+        md = MD(LJModel(), ensemble=NVT(Langevin(friction=0.05)), timestep=4.0, seed=3,
+                constraints=[FixAtoms([0, 3]), line, plane]).run(at, temperature=100, steps=20)
+        runs.append((relax.atoms.positions, md.atoms.positions, md.atoms.get_momenta()))
+    for one, many in zip(*runs):
+        assert np.allclose(one, many, rtol=0, atol=1e-10)
+
+
 def test_removed_dof_counts_overlapping_constraints_once():
     from turbomace import constraints as cm
     from ase.build import molecule
