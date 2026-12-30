@@ -67,6 +67,7 @@ import torch
 from .._graphed import ROW_STEPS, SYS_STEPS, bucket, graphed, pad0, padding_on
 from .._segsum import Segments
 from .._validation import number
+from . import _host
 
 # names of make_optimizer (internal)
 OPTIMIZERS = ("fire", "fire2", "abc_fire", "lbfgs", "bfgs", "mdmin", "lbfgs_ls", "bfgs_ls", "cellaware_bfgs")
@@ -355,6 +356,8 @@ class FIRE(Optimizer):
 
     def step(self, st, lay, x, f, live):
         v = st["v"]
+        if type(lay) is Layout and not self._packed and _host.on_host(f, v):
+            return _host.fire_step(self, st, lay, f, live)
         moments = _fire_moments(lay, f, v) if self._packed else None
         if moments is None:
             p, ff, vv = lay.sdot(f, v), lay.sdot(f, f), lay.sdot(v, v)
@@ -528,6 +531,8 @@ class LBFGS(Optimizer):
         # the history is a ring per system (slot head - 1 newest); every step writes its pair into the oldest slot,
         # so the step is the same computation every time and can replay as a CUDA graph (W4). Large batches
         # (_lbfgs_lean) write the ring in place and run directly: no graph copies of the history
+        if "rinv" not in st and type(lay) is Layout and _host.on_host(x, f):
+            return _host.lbfgs_step(self, st, lay, x, f, live, CURVATURE_EPS)
         tags = self.compact_tags if "rinv" in st else type(self).tags
         core = _lbfgs_compact if "rinv" in st else _lbfgs_ring
         state, p = tuple(st[k] for k in tags), (self.h0, self.maxstep)

@@ -9,8 +9,8 @@ from typing import Optional
 import numpy as np
 import torch
 
+from .. import _core
 from .._validation import plain
-from .._segsum import index_add_
 from .base import Constraint, _Packed, _cat, _number
 
 
@@ -81,31 +81,35 @@ def _is_group(rot, trans, perm):
     generators suffices, even for a supercell with many translations. After adding a generator,
     mark every product reachable from the identity before choosing another.
     """
-    index = {(r.tobytes(), int(p[0])): i for i, (r, p) in enumerate(zip(rot, perm))}
-    identity = index.get((np.eye(3, dtype=rot.dtype).tobytes(), 0))
-    if len(index) != len(rot) or identity is None or not np.array_equal(perm[identity], np.arange(perm.shape[1])):
+    kinds, kind = np.unique(rot.reshape(-1, 9), axis=0, return_inverse=True)
+    kinds, kind = kinds.reshape(-1, 3, 3), kind.reshape(-1)
+    known = {r.tobytes(): i for i, r in enumerate(kinds)}
+    index = np.full((len(kinds) + 1, perm.shape[1]), -1)  # (the last row: a rotation the set does not have)
+    index[kind, perm[:, 0]] = np.arange(len(rot))
+    identity = index[known.get(np.eye(3, dtype=rot.dtype).tobytes(), -1), 0]
+    if (index >= 0).sum() != len(rot) or identity < 0 or not np.array_equal(perm[identity], np.arange(perm.shape[1])):
         return False
     if np.max(np.abs(trans[identity] - np.rint(trans[identity]))) > 1e-8:
         return False
-    reached = {identity}
+    reached = np.zeros(len(rot), dtype=bool)
+    reached[identity] = True
     generators = []
     for i in range(len(rot)):
-        if i in reached:
+        if reached[i]:
             continue
-        products = [index.get((r.tobytes(), int(j))) for r, j in zip(rot[i] @ rot, perm[i, perm[:, 0]])]
-        if None in products or not np.array_equal(perm[products], perm[i, perm]):
+        product_kind = np.array([known.get(r.tobytes(), -1) for r in rot[i] @ kinds])
+        products = index[product_kind[kind], perm[i, perm[:, 0]]]
+        if (products < 0).any() or not np.array_equal(perm[products], perm[i, perm]):
             return False
         dt = trans @ rot[i].T + trans[i] - trans[products]
         if np.max(np.abs(dt - np.rint(dt))) > 1e-8:
             return False
         generators.append(products)
-        todo = list(reached)
-        while todo:
-            j = todo.pop()
-            for product in generators:
-                if product[j] not in reached:
-                    reached.add(product[j])
-                    todo.append(product[j])
+        new = np.flatnonzero(reached)
+        while len(new):
+            new = np.unique(np.concatenate([g[new] for g in generators]))
+            new = new[~reached[new]]
+            reached[new] = True
     return True
 
 
@@ -138,48 +142,19 @@ def _search(cell, positions, numbers, symprec, angle_tolerance, *, complete=Fals
     if angle_tolerance is not None:
         angle_tolerance = _number("angle_tolerance", angle_tolerance, positive=True)
     x = (np.asarray(positions, dtype=np.float64) @ np.linalg.inv(cell)) % 1.0
-    z = np.asarray(numbers)
-    n = len(x)
-    if not n:
+    if not len(x):
         raise ValueError("symmetry search needs at least one atom")
-    same = z[:, None] == z[None, :]
-    species, counts = np.unique(z, return_counts=True)
-    i0 = int(np.flatnonzero(z == species[np.argmin(counts)])[0])
-    targets = np.flatnonzero(z == z[i0])
-    # A cell without symmetry has many candidates, and nearly all fail on the first few atoms. Test those before the
-    # n^2 distances of the whole structure.
-    probes = [i for i in range(n) if i != i0][:4]
-    rots, trans, perms, errors = [], [], [], []
+    _, z, counts = np.unique(np.asarray(numbers), return_inverse=True, return_counts=True)
     limit = 1.25 * symprec if complete else symprec
-    for w, lattice_error in _lattice_rotations(cell, symprec, angle_tolerance):
-        y = x @ w.T
-        shifts = x[targets] - y[i0]
-        for i in probes:
-            f = (y[i] + shifts)[:, None, :] - x[None, same[i]]
-            f -= np.round(f)
-            # Both the probe and the anchor can be off by the tolerance before refining the shift.
-            shifts = shifts[np.linalg.norm(f @ cell, axis=-1).min(1) <= 2 * limit]
-        for t in shifts:
-            f = (y + t)[:, None, :] - x[None, :, :]
-            f -= np.round(f)
-            dist = np.linalg.norm(f @ cell, axis=-1)
-            dist = np.where(same, dist, np.inf)
-            p = dist.argmin(1)
-            if len(np.unique(p)) != n:
-                continue
-            residual = f[np.arange(n), p]
-            offset = residual.mean(0)
-            error = np.linalg.norm((residual - offset) @ cell, axis=1).max()
-            if error > limit:
-                continue
-            rots.append(w)
-            trans.append(t - offset)
-            perms.append(p)
-            errors.append(max(error, lattice_error))
+    lattice = list(_lattice_rotations(cell, symprec, angle_tolerance))
+    rots = np.array([w for w, _ in lattice], dtype=np.int64).reshape(-1, 3, 3)
+    # An atom of the rarest species is tried on all of them.
+    found, *maps, errors = _core._symmetry_search(x, z.astype(np.int64), np.ascontiguousarray(cell),
+                                                  int(np.argmax(z == np.argmin(counts))), limit, rots,
+                                                  np.array([e for _, e in lattice], dtype=np.float64))
     # Drop marginal matches until the remaining operations close. Reuse the candidate maps
     # so tightening the tolerances never repeats the distance search.
-    groups = np.asarray(rots, dtype=np.int64), np.asarray(trans), np.asarray(perms, dtype=np.int64)
-    errors = np.asarray(errors)
+    groups = (rots[found], *maps)
     keep = errors <= symprec
     while keep.any():
         subset = tuple(a[keep] for a in groups)
@@ -228,28 +203,23 @@ def _cart_ops(cell, w_rot, w_trans):
 
 def _atom_maps(cell, positions, numbers, w_rot, w_trans, tol):
     """``perm[g, i]``, the atom that fractional operation ``g`` carries atom ``i`` onto (same species, minimum image
-    within ``tol`` Angstrom), and the largest such distance; ``(None, d)`` if an operation maps no atom or two atoms
-    onto one."""
-    a = np.asarray(cell, dtype=np.float64)
-    frac = np.asarray(positions, dtype=np.float64) @ np.linalg.inv(a)
-    z = np.asarray(numbers)
-    same = z[:, None] == z[None, :]
-    n = len(frac)
-    if not n:
+    within ``tol`` Angstrom), and ``None``. ``(None, d)`` if an operation maps no atom or two atoms onto one, with the
+    largest distance ``d`` of an atom from its image under it."""
+    a = np.ascontiguousarray(cell, dtype=np.float64)
+    frac = np.ascontiguousarray(positions, dtype=np.float64) @ np.linalg.inv(a)
+    z = np.unique(np.asarray(numbers), return_inverse=True)[1].astype(np.int64)
+    if not len(frac):
         raise ValueError("symmetry operations need at least one atom")
-    perms, worst = [], 0.0
-    for w_r, w_t in zip(np.asarray(w_rot, dtype=np.float64), np.asarray(w_trans, dtype=np.float64)):
-        img = frac @ w_r.T + w_t
-        d = img[:, None, :] - frac[None, :, :]
-        d -= np.round(d)
-        dist = np.where(same, np.linalg.norm(d @ a, axis=-1), np.inf)
-        p = dist.argmin(1)
-        far = float(dist[np.arange(n), p].max()) if n else 0.0
-        worst = max(worst, far)
-        if far > tol or len(np.unique(p)) != n:
-            return None, worst
-        perms.append(p)
-    return np.array(perms, dtype=np.int64).reshape(-1, n), worst
+    images = frac @ np.asarray(w_rot, dtype=np.float64).transpose(0, 2, 1)
+    images += np.asarray(w_trans, dtype=np.float64)[:, None]
+    perms = np.empty(images.shape[:2], dtype=np.int64)
+    bad = _core._symmetry_maps(frac, z, a, images, tol, perms)
+    if bad < 0:
+        return perms, None
+    d = images[bad][:, None, :] - frac[None, :, :]
+    d -= np.round(d)
+    dist = np.where(z[:, None] == z[None, :], np.linalg.norm(d @ a, axis=-1), np.inf)
+    return None, float(dist.min(1).max())
 
 
 def _operations(atoms, symprec, angle_tolerance=None, rotations=None, translations=None, *, complete=False):
@@ -406,47 +376,93 @@ class FixSymmetry(Constraint):
     @classmethod
     def pack(cls, entries, ctx):
         dev, f64, i64 = ctx.device, torch.float64, torch.int64
-        rot, dst, src, opi, wgt, osys, ow, cover, pos_sys, cell_sys = [], [], [], [], [], [], [], [], [], []
+        rot, image, first, op, atom, moves, osys, cell_sys, ops = [], [], [], [], [], [], [], [], []
         base = 0
         for c, d, off, j in entries:
             g, n = d["perm"].shape
             rot.append(d["rot"])
-            dst.append(np.tile(np.arange(n), g) + off)
-            src.append(d["perm"].reshape(-1) + off)
-            opi.append(np.repeat(np.arange(g), n) + base)
-            wgt.append(np.full(g * n, 1.0 / g))
+            image.append(d["perm"].T.reshape(-1) + off)  # operation g takes atom perm[g, i] to atom i
+            first.append(np.full(n, g))
+            op.append(np.full(n, base))
+            atom.append(np.arange(n) + off)
+            moves.append(np.full(n, c.adjust_positions))
             osys.append(np.full(g, j))
-            ow.append(np.full(g, 1.0 / g))
-            cover.append(np.arange(n) + off)
-            if c.adjust_positions:
-                pos_sys.append(np.arange(n) + off)
             if c.adjust_cell:
                 cell_sys.append(np.full(1, j))
+                ops.append(np.array([[base, base + g]]))
             base += g
-        return _PackedSymmetry(_cat(rot, f64, dev, (0, 3, 3)), _cat(dst, i64, dev), _cat(src, i64, dev),
-                               _cat(opi, i64, dev), _cat(wgt, f64, dev), _cat(osys, i64, dev), _cat(ow, f64, dev),
-                               _cat(cover, i64, dev), _cat(pos_sys, i64, dev), _cat(cell_sys, i64, dev))
+        first = np.concatenate([[0], np.cumsum(np.concatenate(first))])
+        return _PackedSymmetry(_cat(rot, f64, dev, (0, 3, 3)), _cat(image, i64, dev), _cat([first], i64, dev),
+                               _cat(op, i64, dev), _cat(atom, i64, dev), _cat(moves, i64, dev), _cat(osys, i64, dev),
+                               _cat(cell_sys, i64, dev), _cat(ops, i64, dev, (0, 2)))
 
 
 class _PackedSymmetry(_Packed):
-    def __init__(self, rot, dst, src, opi, wgt, osys, ow, cover, pos_atoms, cell_sys):
-        self.rot, self.dst, self.src, self.opi, self.wgt = rot, dst, src, opi, wgt
-        self.osys, self.ow, self.cover, self.pos_atoms, self.cell_sys = osys, ow, cover, pos_atoms, cell_sys
+    """The averages over the operations, as one loop on the CPU and one kernel on CUDA (``cpp/include/turbomace/
+    symmetry_average.hpp``), or as tensor operations on HIP and Metal."""
+
+    linear = True
+    DISPLACEMENTS, FORCES, POSITIONS = range(3)  # SymmetryField
+
+    def __init__(self, rot, image, first, op, atom, moves, osys, cell_sys, ops, native=True):
+        self.rot, self.image, self.first, self.op, self.atom, self.moves = rot, image, first, op, atom, moves
+        self.osys, self.cell_sys, self.ops = osys, cell_sys, ops
+        self.args = None
+        if native and (rot.device.type == "cpu" or (rot.is_cuda and torch.version.hip is None
+                                                    and hasattr(_core, "_symmetry_mean_cuda"))):
+            a = self.args = _core.SymmetryArgs()
+            a.n_atoms, a.n_systems = len(atom), len(cell_sys)
+            for name, t in dict(atom=atom, first=first, image=image, op=op, rotation=rot, moves=moves,
+                                system=cell_sys, ops=ops).items():
+                setattr(a, name, t.data_ptr())
+            self.scratch = rot.new_empty((len(atom), 3))
+        self.graph_safe = self.args is not None
+        if self.args is None:
+            count = first[1:] - first[:-1]
+            self.dst = torch.repeat_interleave(atom, count)
+            self.opi = torch.arange(len(image), device=image.device) - torch.repeat_interleave(first[:-1] - op, count)
+            self.wgt = torch.repeat_interleave(1.0 / count.to(rot.dtype), count)
+            self.osum = torch.zeros(int(osys.max()) + 1 if len(osys) else 0, dtype=rot.dtype,
+                                    device=rot.device).index_add_(0, osys, rot.new_ones(len(osys)))
+
+    def without_native(self):
+        return _PackedSymmetry(self.rot, self.image, self.first, self.op, self.atom, self.moves, self.osys, self.cell_sys,
+                               self.ops, native=False)
+
+    def _mean(self, field, u, x=None, w=None):
+        """Take the average of ``u`` in place, natively. ``False`` where the tensor operations have to."""
+        arrays = [t for t in (u, x, w) if t is not None]
+        if self.args is None or not all(t.dtype == torch.float64 and t.is_contiguous() for t in arrays):
+            return False
+        a = self.args
+        a.weight = 0 if w is None else w.data_ptr()
+        at = 0 if x is None else x.data_ptr(), u.data_ptr(), self.scratch.data_ptr()
+        if u.is_cuda:
+            with torch.cuda.device(u.device):
+                _core._symmetry_mean_cuda(a, field, *at, torch.cuda.current_stream().cuda_stream)
+        else:
+            _core._symmetry_mean_host(a, field, *at)
+        return True
 
     def _average(self, u):
-        out = torch.zeros_like(u)
         # Q^T u in rows is u @ Q
-        index_add_(out, self.dst, torch.einsum("kb,kba->ka", u[self.src], self.rot[self.opi]) * self.wgt[:, None])
-        return out
+        return self._add("atoms", torch.zeros_like(u), self.dst,
+                         torch.einsum("kb,kba->ka", u[self.image], self.rot[self.opi]) * self.wgt[:, None])
 
     def project(self, ctx, u, pos):
-        u[self.cover] = self._average(u)[self.cover]
+        if not self._mean(self.DISPLACEMENTS, u):
+            u[self.atom] = self._average(u)[self.atom]
+
+    def project_forces(self, ctx, forces, pos):
+        if not self._mean(self.FORCES, forces, w=ctx.w):
+            super().project_forces(ctx, forces, pos)
 
     def adjust_positions(self, ctx, x_old, x_new):
-        if not len(self.pos_atoms):
-            return
-        delta = x_new - x_old
-        x_new[self.pos_atoms] = x_old[self.pos_atoms] + self._average(delta)[self.pos_atoms]
+        if not self._mean(self.POSITIONS, x_new, x_old):
+            moved = x_old + self._average(x_new - x_old)
+            mask = torch.zeros(len(x_new), dtype=torch.bool, device=x_new.device)
+            mask[self.atom] = self.moves != 0
+            x_new.copy_(torch.where(mask[:, None], moved, x_new))
 
     def axes_invariant(self, ctx, e, mask, tol=1e-6):
         """Per system ``(S,)`` bool: whether every operation maps each cell axis selected by ``mask`` (three bools)
@@ -464,11 +480,18 @@ class _PackedSymmetry(_Packed):
     def cell(self, ctx, g):
         if not len(self.cell_sys):
             return g
+        out = g.clone(memory_format=torch.contiguous_format)
+        if self.args is not None and g.dtype == torch.float64:
+            if g.is_cuda:
+                with torch.cuda.device(g.device):
+                    _core._symmetry_cells_cuda(self.args, out.data_ptr(), torch.cuda.current_stream().cuda_stream)
+            else:
+                _core._symmetry_cells_host(self.args, out.data_ptr())
+            return out
         q = self.rot
-        avg = index_add_(torch.zeros_like(g), self.osys, q.transpose(1, 2) @ g[self.osys] @ q * self.ow[:, None, None])
-        g = g.clone()
-        g[self.cell_sys] = avg[self.cell_sys]
-        return g
+        avg = self._add("cells", torch.zeros_like(g), self.osys, q.transpose(1, 2) @ g[self.osys] @ q)
+        out[self.cell_sys] = avg[self.cell_sys] / self.osum[self.cell_sys][:, None, None]
+        return out
 
 
 # ---------------------------------------------------------------- symmetrising a structure, space-group numbers

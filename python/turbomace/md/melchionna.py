@@ -243,6 +243,9 @@ class Melchionna(Barostat):
         r = st.cstate["frame"]
         return r @ st.cstate["eta"] @ r.transpose(1, 2)
 
+    def moves_cell(self, st, stage):
+        return stage is Stage.MID
+
     def apply(self, st, stage):
         s, dt = st.cstate, st.dt
         if _couple.melchionna(st, stage is Stage.MID, self.pressure * units.GPa, s["eta"], s["wmass"], s["frame"],

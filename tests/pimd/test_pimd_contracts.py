@@ -408,6 +408,53 @@ def test_two_half_steps_make_one_free_ring_step(scheme):
 
 
 
+@pytest.mark.parametrize("beads", [1, 2, 5, 32])
+@pytest.mark.parametrize("options", [
+    dict(), dict(thermostat=None), dict(splitting="bcocb", free_ring="cayley"), dict(mode_state=True),
+    dict(splitting="bcocb", mode_state=True), dict(mode_state=True, combine_thermostat=True), dict(bias=True),
+    dict(splitting="bcocb", bias=True), dict(barostat=True), dict(sampling_masses={"Ar": 8.0}),
+    dict(fixed=[0, 5]), dict(fixed=[0, 5], splitting="bcocb"), dict(frozen=[1, 2]),
+    dict(frozen=[1, 2], splitting="bcocb"), dict(com=True), dict(com=True, splitting="bcocb"),
+    dict(com=True, thermostat=None), dict(com=True, sampling_masses={"Ar": 8.0}, bias=True)],
+    ids=["obabo", "nve", "bcocb", "modes", "bcocb-modes", "joined", "bias", "bcocb-bias", "npt", "masses", "fixed",
+         "bcocb-fixed", "frozen", "bcocb-frozen", "com", "bcocb-com", "nve-com", "masses-com"])
+def test_native_ring_step_follows_the_tensor_operations(monkeypatch, options, beads):
+    """The native propagation gives the trajectory of the tensor operations (``TM_PIMD_FUSED=0``) to rounding, for
+    walkers of their own size and temperature."""
+    from ase.constraints import FixAtoms, FixCom
+
+    from turbomace.pimd import PILE, CentroidBarostat, DistanceRestraint, pimd
+    from turbomace.pimd._ring import NativeRing
+
+    box = thermal_argon((2, 2, 2), 40.0, seed=1)
+    walkers = [box.copy(), box.copy()] if "barostat" in options else [argon_cluster(), box.copy()]
+    kw = dict(beads=beads, temperature=[40.0, 60.0], timestep=4.0, steps=40, seed=3, thermostat=PILE(tau=80.0),
+              init="free", log_interval=5, trajectory_interval=10, max_atoms=64)
+    kw.update({k: v for k, v in options.items() if k not in ("fixed", "frozen", "com")})
+    if "fixed" in options:
+        walkers[0].set_constraint(FixAtoms(options["fixed"]))
+    if "com" in options:
+        walkers[1].set_constraint(FixCom())
+    if "frozen" in options:
+        kw["freeze_centroid"] = [np.isin(np.arange(3 * len(at)).reshape(-1, 3), options["frozen"]) for at in walkers]
+    if options.get("bias"):
+        kw["bias"] = DistanceRestraint(0, 1, 3.7, 0.5)
+    if options.get("barostat"):
+        kw["barostat"] = CentroidBarostat(pressure=0.2, compressibility=0.5, tau=200.0)
+    out, native, pre = {}, [], NativeRing.pre
+    monkeypatch.setattr(NativeRing, "pre", lambda *a: native.append(1) or pre(*a))
+    for fused in ("0", "1"):
+        monkeypatch.setenv("TM_PIMD_FUSED", fused)
+        out[fused] = pimd(walkers, LJModel(), **kw)
+        assert len(native) == (40 if fused == "1" else 0)
+    for a, b in zip(out["0"], out["1"]):
+        for x, y in ((a.beads, b.beads), (a.bead_momenta, b.bead_momenta), (a.trajectory, b.trajectory)):
+            np.testing.assert_allclose(y, x, rtol=0, atol=1e-9 * max(1.0, np.abs(x).max()))
+        for name in a.log.dtype.names:
+            x = a.log[name]
+            np.testing.assert_allclose(b.log[name], x, rtol=1e-9, atol=1e-9, err_msg=name)
+
+
 def test_ipi_client_arguments():
     """``turbomace.ipi.serve`` needs exactly one of a UNIX socket name and a port, and the CLI parses."""
     from ase import Atoms
@@ -469,3 +516,18 @@ def test_pimd_auto_skin_is_the_default_skin():
     np.testing.assert_array_equal(auto.beads, default.beads)
     with pytest.raises(ValueError, match="'auto' or a finite"):
         pimd(argon_cluster(), LJModel(), beads=2, steps=1, skin="wide")
+
+
+def test_pimd_auto_skin_counts_the_atoms_of_a_call(monkeypatch):
+    """The wide list of a CUDA run goes by the beads that one call holds."""
+    from ase import Atoms
+
+    from turbomace.pimd import driver
+
+    asked = []
+    monkeypatch.setattr(driver, "packed_skin", lambda tm, n, cells, pbc, *rest: asked.append((n, len(cells))) or 2.0)
+    walkers = [Atoms(f"H{n}", positions=np.zeros((n, 3)), cell=np.eye(3)) for n in (3, 5)]
+    skin = lambda limit, device="cuda": driver._packed_skin(  # noqa: E731
+        None, walkers, [(True,) * 3] * 2, 4, limit, torch.device(device))
+    assert skin(None) == skin(12) == 2.0 and skin(None, "cpu") == 0.0
+    assert asked == [(32, 2), (12, 2)]

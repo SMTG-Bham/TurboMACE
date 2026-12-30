@@ -10,6 +10,7 @@ from typing import Dict
 import numpy as np
 import torch
 
+from .._segsum import Segments
 from .._validation import number, plain
 
 _REGISTRY: Dict[str, type] = {}
@@ -234,7 +235,21 @@ class _Packed:
 
     projects = True  # False for restraints, which only add forces
     internal = False  # True for bond-type constraints, whose forces enter a barostat's virial
+    linear = False  # True for a projection that is the same at every position: a step built from forces it has
+    # projected needs no projection of its own
     restraint_virial = False  # True for restraints that add their virial ``dE/dstrain`` to ``virial`` in add_forces
+    graph_safe = False  # True where the methods are device work only, which CUDA step graphs can replay
+    zero_drift = False  # True where projected velocities drift onto the constraint once adjust_velocities changed them
+
+    def _add(self, name, out, index, values):
+        """``out[index] += values`` in place, in a fixed order on CUDA. There the plan of a sum costs a sort, so it is kept
+        under ``name`` while ``index`` stays the same tensor."""
+        plans = self.__dict__.setdefault("_plans", {})
+        plan = plans.get(name)
+        if plan is None or plan.index is not index or plan.n != out.shape[0]:
+            plan = plans[name] = Segments(index, out.shape[0])
+        plan.add_(out, values)
+        return out
 
     def add_forces(self, ctx, pos, forces, energy, virial=None):
         pass
@@ -244,6 +259,19 @@ class _Packed:
 
     def project(self, ctx, u, pos):
         pass
+
+    def project_forces(self, ctx, forces, pos):
+        """``project`` on the accelerations ``w f``, written back as forces."""
+        a = forces * ctx.w[:, None]
+        self.project(ctx, a, pos)
+        forces.copy_(a / ctx.w[:, None])
+
+    def adjust_velocities(self, ctx, x, v, h):
+        """Change the projected velocities ``v`` in place so that ``x + h v`` keeps the constraint: ``adjust_positions``
+        for a drift of ``h`` (with :attr:`zero_drift`)."""
+
+    def check(self):
+        """Warn about corrections that have missed their tolerance since the last call and could not say so."""
 
     def adjust_positions(self, ctx, x_old, x_new):
         delta = x_new - x_old

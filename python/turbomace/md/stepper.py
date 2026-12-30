@@ -13,6 +13,7 @@ from __future__ import annotations
 import torch
 
 from .._segsum import Segments
+from ..relax.cell import det33, inv33
 from . import integrators as integ
 from .component import Stage
 
@@ -173,12 +174,11 @@ class MDStepper:
         # a barostat that scales the bonded clusters as rigid bodies (molecular=True): the pressure is the
         # molecular one (virial without the constraint forces', kinetic term of the centres of mass)
         self.molecular = any(getattr(c, "molecular", False) for c in ensemble.components)
-        # stages at which a barostat acts: with constraints the cell move is followed by _constrain_cell
-        self.cell_stages = {stage: any(getattr(c, "varies_cell", False) for _, c in self.at[stage]) for stage in Stage}
 
     def _stage(self, st, stage):
         cons = st.constraints
-        moves_cell = cons is not None and self.cell_stages.get(stage, False)
+        # with constraints a move of the cell is followed by _constrain_cell
+        moves_cell = cons is not None and any(c.moves_cell(st, stage) for _, c in self.at[stage])
         if moves_cell:
             x0, cell0 = st.pos.clone(), st.cell.clone()
         for k, c in self.at[stage]:
@@ -200,39 +200,47 @@ class MDStepper:
         coordinate scaling, as GROMACS constrains after pressure coupling)."""
         cons = st.constraints
         cell = st.cell
-        if torch.equal(cell, cell0):  # a stage that moved no cell (MTK's and the piston's momentum half steps)
+        if not torch.is_tensor(st.nstep) and torch.equal(cell, cell0):  # (step graphs hold no rejected volume move)
             return
-        f = torch.linalg.solve(cell0, cell)  # cell0 F = cell
+        f = inv33(cell0) @ cell  # cell0 F = cell
         if cons.has_cell:
             f_sym = cons.cell(st, f)  # FixSymmetry's systems only; the others' F is returned as it is
             changed = (f_sym != f).any(-1).any(-1)
-            if bool(changed.any()):
-                fix = torch.linalg.solve(f, f_sym)  # F^-1 F_sym
-                moved = changed[st.system]
-                st.pos.copy_(torch.where(moved[:, None], torch.einsum("ni,nij->nj", st.pos, fix[st.system]),
-                                         st.pos))
-                cell = torch.where(changed[:, None, None], cell0 @ f_sym, cell)
-                st.set_cell(cell, torch.linalg.det(cell).abs())
-                f = torch.where(changed[:, None, None], f_sym, f)
+            fix = inv33(f) @ f_sym
+            st.pos.copy_(torch.where(changed[st.system][:, None],
+                                     torch.einsum("ni,nij->nj", st.pos, fix[st.system]), st.pos))
+            cell = torch.where(changed[:, None, None], cell0 @ f_sym, cell)
+            st.set_cell(cell, torch.where(changed, det33(cell).abs(), st.volume))
+            f = torch.where(changed[:, None, None], f_sym, f)
         ref = torch.einsum("ni,nij->nj", x0, f[st.system])
         cons.adjust_positions(st, ref, st.pos)
 
     def _drift(self, st, h):
         c = st.constraints
-        if c is None:
+        if c is None or c.zero_drift:
+            v0 = None
+            if c is not None:  # SHAKE as the change of velocity it implies (RATTLE), so the positions need no correction
+                if self.varies_cell and c.has_bonds and not self.molecular:
+                    v0 = st.vel.clone()
+                c.adjust_velocities(st, st.pos, st.vel, h)
             if st.pos_lo is not None:
                 compensated_drift(st, h)
-                return
-            integ.drift(st.pos, st.vel, h)
+            else:
+                integ.drift(st.pos, st.vel, h)
+            if v0 is not None:
+                self._add_shake_virial(st, c.impulse_virial(st, st.pos, st.vel - v0, st.dt))
             return
         x_old = st.pos.clone()
         integ.drift(st.pos, st.vel, h)
         x_free = st.pos.clone()
         if self.varies_cell and c.has_bonds and not self.molecular:  # a barostat sees the bond constraints' centripetal forces too
-            w = c.shake_virial(st, x_old, x_free, h, st.dt)
-            st.w_shake = w if getattr(st, "w_shake", None) is None else st.w_shake + w
+            self._add_shake_virial(st, c.shake_virial(st, x_old, x_free, h, st.dt))
         c.adjust_positions(st, x_old, st.pos)
         st.vel.add_((st.pos - x_free) * (1.0 / h))  # RATTLE: the constraint impulse of the position correction
+
+    @staticmethod
+    def _add_shake_virial(st, w):
+        st.w_shake = w if getattr(st, "w_shake", None) is None else st.w_shake + w
 
     def constrain_forces(self, st):
         """Add restraint forces and energies and project the forces (after every force evaluation). With a barostat

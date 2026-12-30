@@ -32,6 +32,7 @@ from __future__ import annotations
 import numpy as np
 import torch
 
+from .. import _core
 from .._hashrng import STEP_MUL, fold_step
 from .._segsum import Segments
 
@@ -71,13 +72,18 @@ def stress(w, kinetic_tensor, volume):
     return (w - 2 * kinetic_tensor) / volume
 
 
+def on_host(t):
+    """Whether ``t`` (a state tensor or the forces) is a contiguous float64 CPU tensor, which the native loops
+    (``cpp/src/cpu/md_host.cpp``) take as it is. They give the same bits as the PyTorch operations here, whose fixed
+    costs (a few microseconds each) add up to the model's own time for a molecule."""
+    return t.device.type == "cpu" and t.dtype == torch.float64 and t.is_contiguous()
+
+
 def _add_scaled(x, y, h, w=None):
     """``x += h y`` on float64 ``(N, 3)`` in place, ``y`` times the rows' factors ``w`` first, as one CUDA kernel with
     the bits of the tensor operations (three kernels and two temporaries); ``False`` elsewhere."""
     if not x.is_cuda or torch.version.hip is not None:
         return False
-    from .. import _core
-
     tensors = [t for t in (x, y, w) if t is not None]
     if not hasattr(_core, "_cuda_md_couple") or not all(t.dtype == torch.float64 and t.is_contiguous()
                                                         for t in tensors):
@@ -90,6 +96,9 @@ def _add_scaled(x, y, h, w=None):
 
 def half_kick(vel, forces, inv_mass, h):
     """``v += h f / m`` in place (``h`` is half a time step)."""
+    if on_host(vel) and on_host(forces):
+        _core._md_kick(vel.numpy(), forces.numpy(), inv_mass.numpy(), h)
+        return
     # Plain multiply then add, not torch's fused add_(alpha=)/addcmul_/lerp: on arm64 those round differently in
     # their vector loop and scalar tail, so an atom's bits would depend on the batch it runs in.
     if not _add_scaled(vel, forces, h, inv_mass):
@@ -98,6 +107,9 @@ def half_kick(vel, forces, inv_mass, h):
 
 def drift(pos, vel, h):
     """``x += h v`` in place."""
+    if on_host(pos) and on_host(vel):
+        _core._md_drift(pos.numpy(), vel.numpy(), h)
+        return
     if not _add_scaled(pos, vel, h):
         pos.add_(vel * h)
 
@@ -106,6 +118,9 @@ def langevin_o(vel, c1, sigma, generator):
     """Exact Ornstein-Uhlenbeck step ``v <- c1 v + sigma xi`` in place, with ``sigma`` per atom
     ``(N, 1)`` (``sqrt((1 - c1^2) kT/m)``)."""
     noise = torch.randn(vel.shape, dtype=vel.dtype, device=vel.device, generator=generator)
+    if on_host(vel) and sigma.numel() == vel.shape[0]:
+        _core._md_ou(vel.numpy(), c1, sigma.numpy(), noise.numpy())
+        return
     vel.mul_(c1).add_(noise * sigma)
 
 
