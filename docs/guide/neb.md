@@ -363,10 +363,15 @@ new band or attach calculators again.
   images go together, except on a single CPU thread with at least 24 atoms
   per image, where the default is one. An explicit size overrides this choice.
 - On CPU, try `skin=0.12` (Å) for small moves in a fixed cell. The list includes
-  a shell beyond the model cutoff. Reuse requires the sum of the two largest
-  displacements of distinct atoms within each image to stay below the skin,
-  measured from the list build. Changing the species, cell or periodicity
-  invalidates the list. Extra neighbours cost time, so the default is zero.
+  a shell beyond the model cutoff. Motion is measured from the last build.
+  The list can be reused if the two largest displacement lengths in each
+  image sum to less than the skin. If this fails, the code checks the
+  [diagonal of the box containing the displacement vectors](https://github.com/osoulas/mace-lean/blob/61cb9518/MaceLean/BandList.lean).
+  A diagonal shorter than the skin bounds the change of every bond vector,
+  even when different images drift in different directions. Both tests
+  reserve space for roundoff. No atom is recentered. Changing species, cell
+  or periodicity invalidates the list. Extra neighbours cost time, so the
+  default is zero.
 - Compare complete paths to the same convergence criterion. Record wall time,
   memory, accepted steps, peak image, forces and barriers. Near a tie, small
   differences in floating-point sums can change the trajectory. The best

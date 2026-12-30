@@ -100,6 +100,7 @@ class Sweep:
         self.offsets = torch.arange(self.width, device=phi.device)
         self.graph = None
         self.record_seconds = 0.
+        self.sampled = None
 
     def record(self):
         """Capture only the VJP. All saved tensors belong to this batch and stay live until its last copy."""
@@ -141,9 +142,15 @@ class Sweep:
             result.index_copy_(0, self.order[part], value[self.indices[part] - first, self.members[part]])
 
     def run(self):
-        result = self.phi.new_empty((self.rows, self.phi.shape[1]))
+        if self.sampled is None:
+            result = self.phi.new_empty((self.rows, self.phi.shape[1]))
+            done = ()
+        else:
+            result, done = self.sampled
+            self.sampled = None
         for first in range(0, self.count, self.width):
-            self._write(result, first)
+            if first not in done:
+                self._write(result, first)
         return result[:self.force_rows], result[self.force_rows:]
 
     def estimate(self, started):
@@ -153,26 +160,36 @@ class Sweep:
         self._write(result, 0)
         ready = _clock(self.phi.device)
         samples = []
-        for block in (0, blocks // 2, blocks - 1):
+        starts = (0, (blocks // 2) * self.width, (blocks - 1) * self.width)
+        for first in starts:
             begin = _clock(self.phi.device)
-            self._write(result, block * self.width)
+            self._write(result, first)
             samples.append(_clock(self.phi.device) - begin)
+        # _write copied these rows out of any replay buffer. Finish them
+        # only if this probe wins and is still live on this very batch.
+        self.sampled = result, starts
         per_block = float(np.median(samples))
         return dict(first_seconds=ready - started, blocks=blocks, block_seconds=per_block,
                     record_seconds=self.record_seconds,
                     estimate_seconds=ready - started + (blocks - 1) * per_block)
 
 
-def calibrate(phi, wrt, counts, volume, block, capture):
-    """Compare the two ways on the same retained forward graph. Keep only scalar timing data."""
+def calibrate(phi, wrt, counts, volume, block, capture, preferred):
+    """Time both ways. Return scalar timings and, separately, a winning probe for this batch only."""
     start = _clock(phi.device)
     estimates = {}
-    for direction in ("weights", "coordinates"):
+    # Try the predicted winner last. Holding both candidates for comparison
+    # would keep two sets of saved tensors and CUDA graph pools alive.
+    other = "weights" if preferred == "coordinates" else "coordinates"
+    for direction in (other, preferred):
         before = _clock(phi.device)
         probe = Sweep(phi, wrt, counts, volume, direction, block)
         if capture:
             probe.record()
         estimates[direction] = probe.estimate(before)
-        del probe
+        if direction == other:
+            del probe
     chosen = min(estimates, key=lambda name: estimates[name]["estimate_seconds"])
-    return dict(direction=chosen, costs=estimates, probe_seconds=_clock(phi.device) - start)
+    plan = {"direction": chosen, "costs": estimates, "probe_seconds": _clock(phi.device) - start,
+            "reused": chosen == preferred}
+    return plan, probe if chosen == preferred else None
