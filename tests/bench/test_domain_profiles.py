@@ -149,14 +149,14 @@ def test_missing_or_mixed_profiles(tmp_path):
         profiles.summarise(_log(tmp_path, records), "small", 2)
 
 
-def _events(tmp_path, *, legacy=False, change=None, job="1003954"):
+def _events(*, legacy=False, change=None, job="1003954"):
     rows = [_profile(i, prof=False, clocks=True)["HALO"] for i in [1, 0]]
     header = dict(_run()[0], prof=False)
     if legacy:
         header.pop("protocol")
         header["ms_per_step"] = 2.01
         for row in rows:
-            for k in ("job", "gpus", "atoms", "steps"):
+            for k in ("job", "gpus", "atoms", "steps", "rounds"):
                 row.pop(k, None)
     if change:
         change(header, rows)
@@ -180,8 +180,8 @@ def test_partial_clocks_are_not_measured_zeros():
 def test_exposed_gap_is_measured_on_each_rank(tmp_path, capsys):
     def skew(_, rows):
         rows[0].update(gap_fwd_ms=.11, gap_bwd_ms=.32, gap_ms=.43)
-        rows[1].update(gap_fwd_ms=.25, gap_bwd_ms=.10, gap_ms=.36)  # rounded separately
-    records = _events(tmp_path, change=skew)
+        rows[1].update(gap_fwd_ms=.25, gap_bwd_ms=.10, gap_ms=.350001)  # rounded separately
+    records = _events(change=skew)
     path = _archive(tmp_path, records)
     out = tmp_path / "summary.json"
     assert profiles.main([str(path), "--events", "--tag", "small", "--gpus", "2",
@@ -199,8 +199,9 @@ def test_exposed_gap_is_measured_on_each_rank(tmp_path, capsys):
 
 
 def test_legacy_event_rows_require_one_identifiable_launch(tmp_path):
-    a = _events(tmp_path, legacy=True)
-    b = _events(tmp_path, legacy=True, job="1003955")
+    a = _events(legacy=True)
+    a[1]["data"]["gap_ms"] += .01  # independently rounded to hundredths in old logs
+    b = _events(legacy=True, job="1003955")
     b[0]["data"]["job"] = "1003955"
     path = _archive(tmp_path, a + b)
     with pytest.raises(ValueError, match="exactly one"):
@@ -234,10 +235,37 @@ def test_legacy_event_rows_require_one_identifiable_launch(tmp_path):
     (lambda h, rows: rows[0].update(gap_bwd_ms=float("inf")), "gap_bwd_ms"),
     (lambda h, rows: rows[0].update(cb_ms=-1), "cb_ms"),
     (lambda h, rows: rows[0].update(rounds_per_step=0), "round"),
+    (lambda h, rows: rows[0].update(rounds=14), "round"),
     (lambda h, rows: rows[0].update(overlapped=[20, 10]), "overlap"),
     (lambda h, rows: rows[0].update(overlapped=[True, 1]), "overlap"),
     (lambda h, rows: h.update(ms_per_step=2.01), "maximum"),
 ])
 def test_bad_event_rows(tmp_path, change, message):
     with pytest.raises(ValueError, match=message):
-        profiles.halo_summary(_archive(tmp_path, _events(tmp_path, change=change)), "small", 2)
+        profiles.halo_summary(_archive(tmp_path, _events(change=change)), "small", 2)
+
+
+def test_short_intervals_survive_the_gather():
+    acc = dict.fromkeys(profiles.TIMES + profiles.COUNTS, 0)
+    clocks = dict(zip(profiles.HALO_KEYS, [12, 4, 800, 200, 100, 100]))
+    packed = profiles.pack(acc, clocks, 25)
+    records = dict(profiles.rank_records(packed, prof=False, rank=0, gpus=2, atoms=15, steps=100,
+                                         tag="t", job="1", step_ms=2, owned=7, ghosts=11))
+    h = records["HALO"]
+    assert h["rounds"] == 200 and h["rounds_per_step"] == 2
+    assert h["gap_fwd_ms"] == .00012 and h["gap_bwd_ms"] == .00004 and h["gap_ms"] == .00016
+
+
+def test_raw_event_log_and_separate_rank_files(tmp_path):
+    log = tmp_path / "events-100001.log"
+    records = _events(legacy=True)
+    log.write_text("".join(f"{r['kind']} {json.dumps(r['data'])}\n" for r in records))
+    result = profiles.halo_summary(log, "small", 2)
+    assert result["job"] == "1003954"  # the header wins over the filename
+    records[1]["log"] = "rank-1.log"
+    assert profiles.halo_summary(_archive(tmp_path, records), "small", 2) == result
+    del records[1]["job"]
+    with pytest.raises(ValueError, match="separate logs"):
+        profiles.halo_summary(_archive(tmp_path, records), "small", 2)
+    with pytest.raises(SystemExit):
+        profiles.main([str(log), "--job", "1003954", "--tag", "small", "--gpus", "2"])

@@ -36,10 +36,11 @@ def rank_records(values, *, prof, rank, gpus, atoms, steps, tag, job, step_ms, o
                              halo_gbps=round(rec["halo_bytes"] / seconds / 1e9, 2) if seconds > 0 else None)
     if has_halo:
         fwd, bwd, cb, rounds, f, b = map(float, counters[-len(HALO_KEYS):])
-        yield "HALO", dict(**meta, steps=steps, gap_fwd_ms=round(fwd / 1e3 / steps, 2), gap_bwd_ms=round(bwd / 1e3 / steps, 2),
-                           gap_ms=round((fwd + bwd) / 1e3 / steps, 2), cb_ms=round(cb / 1e3 / steps, 2),
-                           rounds_per_step=round(rounds / steps, 2), overlapped=[int(f), int(b)])
-
+        # A mostly hidden interval can be well below 0.005 ms per step.
+        yield "HALO", dict(**meta, steps=steps, gap_fwd_ms=round(fwd / 1e3 / steps, 6),
+                           gap_bwd_ms=round(bwd / 1e3 / steps, 6), gap_ms=round((fwd + bwd) / 1e3 / steps, 6),
+                           cb_ms=round(cb / 1e3 / steps, 6), rounds=int(rounds),
+                           rounds_per_step=round(rounds / steps, 6), overlapped=[int(f), int(b)])
 
 
 def _selected(source, tag, gpus):
@@ -214,18 +215,24 @@ def halo_summary(source, tag, gpus, job=None):
             finite(row, k)
         if row["step_ms"] <= 0 or row["gap_ms"] > row["step_ms"] + .01:
             raise ValueError("invalid step time or gap longer than the step")
-        # Each of the three printed values was rounded independently to 0.01 ms.
-        if abs(row["gap_fwd_ms"] + row["gap_bwd_ms"] - row["gap_ms"]) > .015:
+        # All three values are rounded independently. Older logs gave only two decimal places.
+        unit = 1e-6 if "rounds" in row else .01
+        if abs(row["gap_fwd_ms"] + row["gap_bwd_ms"] - row["gap_ms"]) > 1.5 * unit:
             raise ValueError("gap disagrees with the sum of the two directions")
         rounds = finite(row, "rounds_per_step")
         if rounds <= 0:
             raise ValueError("no event rounds recorded")
+        steps = run["steps"]
+        if "rounds" in row and (type(row["rounds"]) is not int or round(row["rounds"] / steps, 6) != rounds):
+            raise ValueError("inconsistent round counts")
         both = row.get("overlapped")
         if (not isinstance(both, list) or len(both) != 2 or any(type(n) is not int or n < 0 for n in both)
-                or sum(both) > (rounds + .005) * run["steps"]):
+                or sum(both) > row.get("rounds", (rounds + .005) * steps)):
             raise ValueError("invalid overlap counts")
     if len({r["rounds_per_step"] for r in rows}) != 1:
         raise ValueError("different round counts across ranks")
+    if len({r.get("rounds") for r in rows}) != 1:
+        raise ValueError("missing or different event round totals across ranks")
     protocol = run.get("protocol")
     step = finite(run, "ms_per_step")
     if protocol is None:
@@ -266,8 +273,9 @@ def main(argv=None):
     else:
         print("Profile only. Time per step in ms. Owned atoms, ghosts and edges are final graph counts.")
     print(f"{'metric':<12} {'min':>10} {'median':>10} {'max':>10}   ranks at maximum")
+    digits = 6 if args.events else 3
     for key, r in report["ranges"].items():
-        print(f"{key:<12} {r['min']:10.3f} {r['median']:10.3f} {r['max']:10.3f}   {r['max_ranks']}")
+        print(f"{key:<12} {r['min']:10.{digits}f} {r['median']:10.{digits}f} {r['max']:10.{digits}f}   {r['max_ranks']}")
     return 0
 
 
