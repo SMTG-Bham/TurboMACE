@@ -13,7 +13,7 @@ import torch
 
 from .._segsum import index_add_
 from .._validation import count
-from .base import Constraint, _Packed, _cat, _check_range, _mic_image, _number
+from .base import Constraint, _Packed, _cat, _check_range, _mic_images, _number
 from .bonds import FixBondLengths
 
 
@@ -65,10 +65,9 @@ _IC_FN = {k: f for k, _, f in _IC_KINDS}
 def _chain_images(atoms, idx):
     """Integer images ``(len(idx), 3)`` that unwrap the atoms ``idx`` along the chain idx[0] -> idx[1] -> ... (each
     link the minimum image)."""
-    out = [np.zeros(3, dtype=np.int64)]
-    for a, b in zip(idx[1:], idx[:-1]):
-        out.append(out[-1] - _mic_image(atoms, b, a))
-    return np.stack(out)
+    out = np.zeros((len(idx), 3), dtype=np.int64)
+    out[1:] = -np.cumsum(_mic_images(atoms, idx[:-1], idx[1:]), axis=0)
+    return out
 
 
 def internal_coordinate(atoms, kind, idx):

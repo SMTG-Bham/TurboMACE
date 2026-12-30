@@ -102,6 +102,11 @@
   explores a short Krylov basis with optional seeded recovery from a
   positive mode perpendicular to an instability.
 
+- [Constraints and restraints](docs/guide/constraints.md) find the nearest
+  periodic image in skewed cells, such as a primitive rhombohedral cell
+  repeated in two directions, and in slabs with a tilted open vector. They
+  could hold or pull an atom towards a more distant image.
+
 - [Dimer searches](docs/guide/dimer.md) start from one minimum, batch
   independent probes and measure the final negative mode with both ends.
   Both saddle solvers can restart from disk with their translation history
