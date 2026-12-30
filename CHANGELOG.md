@@ -19,6 +19,10 @@
   and their derivatives inside the backward convolution kernels. On one core
   with AVX-512 a call takes 14 to 26% less time for MACE-OFF23 small and
   MACE-MPA-0. Set `TM_CONV_BWD_ROWS=0` for the previous kernels.
+- CPU force and stress calls fetch the data of the reverse edges into the
+  cache ahead of the backward convolution. With B-spline tables in fp32 a call
+  for 5,184 atoms with MACE-OFF23 small takes 7% less time on one core. Results
+  are the same bits.
 - On AVX-512 processors the CPU many-body products use 64-byte vectors, and
   linear layers whose last block of columns is at most half full (96 channels
   in fp32) no longer compute the empty half. On processors with AVX512-FP16
