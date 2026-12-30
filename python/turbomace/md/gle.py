@@ -19,6 +19,7 @@ class GLE(RestartableBath, Thermostat):
     params = ("A", "C", "temperature")
     stages = (Stage.MID,)
     state_tags = {"aux": "atom", "heat": "atom"}
+    graph_safe = True
     restart_key = "turbomace_gle"
 
     def __init__(self, A, C, temperature):

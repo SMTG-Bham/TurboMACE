@@ -76,7 +76,9 @@ def _sm80_md_width(model, atoms, nl):
 
 def _wide(model, atoms):
     """The width of a list whose skin costs a call little (:func:`~turbomace.neighbors.packed_skin`), or zero."""
-    return packed_skin(model, len(atoms), atoms.cell.array, atoms.pbc) if _device_lists_on() else 0.
+    if not _device_lists_on():
+        return 0.
+    return packed_skin(model, len(atoms), atoms.cell.array, atoms.pbc, numbers=atoms.numbers)
 
 
 def _build_width(model, atoms, nl, portable=False):

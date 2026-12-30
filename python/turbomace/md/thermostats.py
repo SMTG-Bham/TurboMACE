@@ -27,7 +27,7 @@ import math
 import torch
 from ase import units
 
-from . import _chain
+from . import _chain, _couple
 from . import integrators as integ
 from .._validation import count
 from .component import Stage, Thermostat, positive
@@ -139,13 +139,21 @@ class Bussi(_Heat, Thermostat):
     def apply(self, st, stage):
         c = math.exp(-st.timestep / self.tau)
         if st.hash_noise:
-            k = st.kinetic()
             chi_atom, r1 = integ.bussi_hash_terms(st.keys, st.flat, st.n_per_atom, st.dof_per_atom, st.nstep,
                                                   st.seed, st.sys_keys)
+            scaled = _couple.bussi(st, c, r1, chi=chi_atom)
+        else:
+            normals = torch.randn(st.vel.shape, dtype=st.vel.dtype, device=st.vel.device, generator=st.gen)
+            r1 = torch.randn((st.S,), dtype=st.vel.dtype, device=st.vel.device, generator=st.gen)
+            scaled = _couple.bussi(st, c, r1, normals)
+        if scaled is None:
+            k = st.kinetic()
+            if not st.hash_noise:
+                chi_atom = (normals * normals * st.chi_mask).sum(1)
             alpha = integ.bussi_alpha(k, st.dof, st.kt, c, st.sum(chi_atom), r1)
             st.vel.mul_(alpha[st.system][:, None])
         else:
-            k, alpha = integ.bussi_rescale(st.vel, st.mass, st.segments, st.S, st.dof, st.kt, c, st.chi_mask, st.gen)
+            k, alpha = scaled
         if self.track_heat:
             st.cstate["heat"].add_((1 - alpha.square()) * k)
 
@@ -264,9 +272,12 @@ class NoseHooverChain(Thermostat):
 
     def apply(self, st, stage):
         # the chain propagator is shared with the MTK barostats' chain (turbomace.md._chain)
-        q = self._masses(st)
-        scale = _chain.half_step(st.cstate["xi"], st.cstate["p_xi"], q, 2.0 * st.kinetic(), st.dof, st.kt,
-                                 0.5 * st.dt, steps=self.n_respa, order=self.n_yoshida)
+        q, h = self._masses(st), 0.5 * st.dt
+        xi, p_xi = st.cstate["xi"], st.cstate["p_xi"]
+        if _couple.chain(st, xi, p_xi, q, _chain.sub_steps(h, self.n_respa, self.n_yoshida), self.n_respa):
+            return
+        scale = _chain.half_step(xi, p_xi, q, 2.0 * st.kinetic(), st.dof, st.kt, h, steps=self.n_respa,
+                                 order=self.n_yoshida)
         st.vel.mul_(scale[st.system][:, None])
 
     def energy(self, st):
@@ -306,6 +317,7 @@ class Andersen(_Heat, Thermostat):
     stages = (Stage.POST_STEP,)
     mps_state = True
     params = ("collision_frequency",)
+    graph_safe = True
 
     def __init__(self, collision_frequency: float = 0.01, *, track_heat=False):
         self._set_heat(track_heat)
@@ -369,6 +381,7 @@ class GJF(_Heat, Thermostat):
     stages = (Stage.AFTER_KICK, Stage.POST_STEP)
     mps_state = True
     params = ("friction",)
+    graph_safe = True  # its velocity correction is carried in the step graphs' ring
     state_tags = {"dv": "step"}  # u - w, written after the first half kick, added after the second
 
     def __init__(self, friction: float = 0.01, *, track_heat=False):
@@ -437,6 +450,7 @@ class VECLangevin(_Heat, Thermostat):
     stages = (Stage.AFTER_KICK, Stage.POST_STEP)
     mps_state = True
     params = ("friction",)
+    graph_safe = True  # its velocity correction is carried in the step graphs' ring
     state_tags = {"dv": "step"}
 
     def __init__(self, friction: float = 0.01, *, track_heat=False):

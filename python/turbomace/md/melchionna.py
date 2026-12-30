@@ -90,6 +90,7 @@ class MelchionnaThermostat(Thermostat):
 
     stages = (Stage.PRE_STEP, Stage.POST_STEP)
     params = ("tau",)
+    graph_safe = True
     state_tags = {"zeta": "sys", "xi": "sys"}
 
     def __init__(self, tau: float = 25.0):
@@ -232,6 +233,9 @@ class Melchionna(Barostat):
     def _lab(self, st):
         r = st.cstate["frame"]
         return r @ st.cstate["eta"] @ r.transpose(1, 2)
+
+    def moves_cell(self, st, stage):
+        return stage is Stage.MID
 
     def apply(self, st, stage):
         s, dt = st.cstate, st.dt

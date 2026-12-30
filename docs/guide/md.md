@@ -223,16 +223,23 @@ dynamics, and for quantum statistics. For hydrogen-rich molecules see
 ## Neighbour-list skin
 
 The list reaches `r_max + skin` and lasts until an atom has moved half the
-skin. With one structure on SM80 or SM100, each call moves the neighbours
+skin. On SM80 or SM100, each call moves the neighbours
 inside the cutoff to the front of each atom's list, and the convolutions
 read only those ([`TM_SKIN_ROWS`](../reference/configuration.md)). A wide
 skin then costs little per step and saves most rebuilds.
 
-With `skin="auto"`, MP-0 and MPA-0 type models with spline evaluation then
-use up to 2 Å for a fully periodic structure of 8 to 65,536 atoms. Dense
-systems get a narrower skin, so that the list averages at most 200
-neighbours per atom. Other runs start from 1.0 Å below 1,024 atoms on CUDA
+With `skin="auto"`, models whose calls can leave the skin out this way then
+use up to 2 Å. This covers fully periodic structures and batches of them,
+with 8 to 65,536 atoms per call. Dense systems get a narrower skin, so that
+the list averages at most 200 neighbours per atom in the densest structure.
+The longer lists took 7 to 23% more GPU memory in runs of 1,280 to 6,144
+atoms. Where free memory is short for a run's size, it keeps the usual width.
+Models with dispersion, long-range terms, exact radial functions or edge
+MLPs keep the usual widths. Other runs start from 1.0 Å below 1,024 atoms on CUDA
 and 0.5 Å otherwise, or take the 0.64 Å of the next two sections.
+[Path-integral runs](pimd.md) follow the same rule, with 1.0 Å otherwise.
+[Relaxations](relax.md) choose their width in the same way, except that
+structures of 4,096 or more atoms with constraints keep the usual one.
 `stats.skin` reports the width used. `TM_SKIN_ROWS=0` restores the earlier
 widths, and `TM_DETERMINISTIC=1` always uses them.
 

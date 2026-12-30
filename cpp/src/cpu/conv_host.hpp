@@ -2576,7 +2576,8 @@ struct ConvOp : Op {
     int64_t n_out = 0;
     const int layout = R.R ? R.R->spline_layout(&n_out) : 0;
     const bool in_rows = conv_bwd_rows() && recv_ins && (onepass || !fuse) && Cn % (2 * TileY::W) == 0 &&
-                         layout != 0 && R.rcut <= R.R->cutoff() && (layout != 3 || ilv_aligned(*R.R));
+                         layout >= 1 && layout <= 3 && R.rcut <= R.R->cutoff() &&
+                         (layout != 3 || ilv_aligned(*R.R));
     auto rows_send = &ConvOp::rows_edge<true, TileY>, rows_recv = &ConvOp::rows_edge<false, TileY>;
 #ifdef TM_CONV_TILE_ZMM_BUILD
     if (conv_bwd_zmm(C)) rows_send = &ConvOp::rows_edge<true, TileZ>, rows_recv = &ConvOp::rows_edge<false, TileZ>;
