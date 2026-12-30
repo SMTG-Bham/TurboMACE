@@ -833,13 +833,14 @@ inline int conv_tile_edges() {
   return v;
 }
 
-enum { kTileRows = 0, kTileSpline = 1 };
+enum { kTileRows = 0, kTileSpline = 1, kTileBspline = 2 };
 struct TileArgs {
   const real* const* hb;  // [ne] the sender's rows of the instruction's input block
-  const void* const* wp;  // [ne] kTileRows: the edge's weights (column wcol0 first); kTileSpline: its table row
-  const real* tf;         // [ne] kTileSpline: t in the edge's interval
+  const void* const* wp;  // [ne] kTileRows: the edge's weights (column wcol0 first); kTileSpline, kTileBspline: its
+                          // table row
+  const real* tf;         // [ne] kTileSpline: t in the edge's interval; kTileBspline: [ne][6] its row weights
   int64_t woff;           // the instruction's first weight column from wp[j]
-  int64_t n_out;          // kTileSpline: columns of a table row
+  int64_t n_out;          // kTileSpline: columns of a table row; kTileBspline: reals from one row to the next
   const real* T;          // pair coefficients of the tile, T[(M * D1 + m1) * tep + j]
   int64_t tep;
   const int8_t* rows;     // run-time pattern (MASK 0): per output component M, rows[M * (D1 + 1)] pairs and their m1
@@ -945,6 +946,39 @@ __attribute__((always_inline)) inline void tile_w_packed(const TileArgs& a, int 
 template <int NV, int WSRC, class VT>
 __attribute__((always_inline)) inline void tile_w(const TileArgs& a, int j, int64_t o, typename VT::v* w) {
   constexpr int W = VT::W;
+  if constexpr (WSRC == kTileBspline) {  // RadialOp::bspline_eval, with its sums
+    const real* b = a.tf + 6 * j;
+    const int64_t st = a.n_out;
+    const real* R = static_cast<const real*>(a.wp[j]) + a.woff + o;
+    const typename VT::v b0 = VT::bcast(b[0]), b1 = VT::bcast(b[1]), b2 = VT::bcast(b[2]), b3 = VT::bcast(b[3]),
+                         b4 = VT::bcast(b[4]);
+    if constexpr (std::is_same_v<real, double>) {
+      const typename VT::v b5 = VT::bcast(b[5]);
+      TM_CONV_TILE_UNROLL
+      for (int v = 0; v < NV; ++v) {
+        const real* p = R + v * W;
+        typename VT::v x = b2 * VT::load(p + 2 * st);
+        x = simd::vmadd(b3, VT::load(p + 3 * st), x);
+        x = simd::vmadd(b1, VT::load(p + st), x);
+        x = simd::vmadd(b4, VT::load(p + 4 * st), x);
+        x = simd::vmadd(b0, VT::load(p), x);
+        w[v] = simd::vmadd(b5, VT::load(p + 5 * st), x);
+      }
+    } else {
+      const real* D = R + st / 2;
+      TM_CONV_TILE_UNROLL
+      for (int v = 0; v < NV; ++v) {
+        const real* p = D + v * W;
+        typename VT::v x = b4 * VT::load(p + 4 * st);
+        x = simd::vmadd(b0, VT::load(p), x);
+        x = simd::vmadd(b3, VT::load(p + 3 * st), x);
+        x = simd::vmadd(b1, VT::load(p + st), x);
+        x = simd::vmadd(b2, VT::load(p + 2 * st), x);
+        w[v] = VT::load(R + 2 * st + v * W) + x;
+      }
+    }
+    return;
+  }
   if constexpr (WSRC == kTileSpline) {
     bool packed = false;
     if constexpr (std::is_same_v<real, double>) packed = a.packed;  // packed fp64 rows (else TM_SPLINE_PACK=0)
@@ -1755,7 +1789,7 @@ struct ConvOp : Op {
   // ([weight source][fused accumulation]), the offset of its D1 x D2 coefficients in the tile's T block and of its
   // run-time pattern in tl_rows; per pair of every instruction the T row it writes and its triples (tile pair_T).
   struct TileIns {
-    TileFn fn[2][2];
+    TileFn fn[3][2];
     int64_t doff;
     int32_t rows_off;
     bool exact;  // the kernel of the instruction's own pattern (else the run-time pattern kernel)
@@ -1833,11 +1867,13 @@ struct ConvOp : Op {
     if (C % (kTileNV * TileY::W) != 0) tile_plan_why = "channels not a multiple of two vectors";
   }
   template <class VT, int NV>
-  static void tile_fns(int d1, int d2, uint64_t mask, TileFn (&fn)[2][2], bool* ex) {
+  static void tile_fns(int d1, int d2, uint64_t mask, TileFn (&fn)[3][2], bool* ex) {
     fn[kTileRows][0] = tile_fn<kTileRows, true, VT, NV>(d1, d2, mask, ex);
     fn[kTileRows][1] = tile_fn<kTileRows, false, VT, NV>(d1, d2, mask, ex);
     fn[kTileSpline][0] = tile_fn<kTileSpline, true, VT, NV>(d1, d2, mask, ex);
     fn[kTileSpline][1] = tile_fn<kTileSpline, false, VT, NV>(d1, d2, mask, ex);
+    fn[kTileBspline][0] = tile_fn<kTileBspline, true, VT, NV>(d1, d2, mask, ex);
+    fn[kTileBspline][1] = tile_fn<kTileBspline, false, VT, NV>(d1, d2, mask, ex);
   }
   bool tl_zmm = false;  // this op's kernels use 64-byte vectors (TM_CONV_TILE_ZMM and whole 64-byte chunks)
   int tile_dbg_ = -1;  // the path last reported under TM_DEBUG
@@ -2016,7 +2052,7 @@ struct ConvOp : Op {
     }
     if (why) return false;
     const bool fused = mode == 2;
-    const int wsrc = spline ? kTileSpline : kTileRows;
+    const int wsrc = !spline ? kTileRows : layout == 4 ? kTileBspline : kTileSpline;
     const int64_t N = g.N, Cn = C;
     const real* H = eng.val(in[0]).data.data();
     const Value& Yv = eng.val(in[1]);
@@ -2040,7 +2076,7 @@ struct ConvOp : Op {
       acc.resize(size_t(odim));
       Ys.resize(size_t(nY * TEP));
       Tt.resize(size_t(tl_ndense * TEP));
-      tfb.resize(size_t(TEP));
+      tfb.resize(size_t(TEP) * (layout == 4 ? 6 : 1));
       if (scratch) ws.resize(size_t(TE * wncol));
       hp.resize(size_t(nib * TE));
       wp.resize(size_t(TE));
@@ -2067,7 +2103,7 @@ struct ConvOp : Op {
           const real* y = Yd + e * nY;
           for (int64_t m = 0; m < nY; ++m) Ys.p[m * TEP + j] = y[m];
           if (spline) {
-            wp[size_t(j)] = R.R->spline_row(g, e, tfb.p + j);
+            wp[size_t(j)] = R.R->spline_row(g, e, tfb.p + (layout == 4 ? 6 * j : j));
           } else if (!scratch) {
             wp[size_t(j)] = R.W0 + e * R.ws;
           } else {

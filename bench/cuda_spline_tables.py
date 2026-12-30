@@ -3,7 +3,8 @@
 Studies on a random-alloy cell (MACE-MPA-0 or MACE-OMAT-0 medium, fixed element sets):
 
 * ``select`` (#970): the automatic choice against forced cubic (``TM_CUDA_QUINTIC=0`` with a budget that fits),
-  forced quintic (``TM_CUDA_QUINTIC=1``) and ``radial="exact"``. The default budget is kept for ``auto``.
+  forced B-spline (``TM_BSPLINE=1``), forced quintic (``TM_CUDA_QUINTIC=1``) and ``radial="exact"``. The default
+  budget is kept for ``auto``. ``--arms`` runs some of them.
   ``--verify-selection`` checks the observed mode and all three outputs against CPU fp64 exact after timing.
 * ``grow`` (#971): prepare the first ``n-1`` elements of a set, then call a cell that adds the last one. Incremental
   device reuse (default) against ``TM_TABLE_INCR=0``, with the reused and rebuilt pair counts from ``TM_PROFILE``.
@@ -57,11 +58,13 @@ SETS = {
     30: (38, 56, 20, 22, 40, 72, 41, 8, 12, 13, 14, 26,
          1, 3, 5, 6, 7, 9, 11, 15, 16, 17, 19, 24, 25, 27, 28, 29, 30, 50),
 }
-BIG = 64 << 30  # a budget both tables fit in (forced cubic and quintic)
+ARMS = ("auto", "cubic", "bspline", "quintic", "exact")
+BIG = 64 << 30  # a budget every table fits in (forced cubic, B-spline and quintic)
 HOLD = 0.3      # seconds the child waits after each phase, longer than the sampling interval
 
 _RADIAL = re.compile(r"CUDA radial: (\w+), (\d+) coefficient bytes")
-_PAIRS = re.compile(r"spline tables \(device\): (\d+) pairs \((\d+) reused, (\d+) built\)")
+_PAIRS = re.compile(r"spline tables \(device\): (\d+) pair(?:s|\(s\)) \((\d+) reused, (\d+) built\)")
+_BSPLINE = re.compile(r"B-spline tables \(device\): .*search ([\d.]+) ms \(\d+ MLP rows\), fill ([\d.]+) ms")
 _SEARCH = re.compile(r"spline tables \(device\): (\d+) pair\(s\), (\d+) intervals, (\d+) columns: colmax ([\d.]+) ms, "
                      r"search ([\d.]+) ms, fill ([\d.]+) ms")
 _DEVICE = re.compile(r"DEVICE_TABLE (\w+) rows (\d+) bytes (\d+) pairs (\d+) reused (\d+) err (\S+)")
@@ -121,6 +124,9 @@ def parse_profile(err: str) -> dict:
         out["fill_ms"] = [float(s[5]) for s in searches]
         out["colmax_ms"] = [float(s[3]) for s in searches]
         out["intervals"] = int(searches[-1][1])
+    for search, fill in _BSPLINE.findall(err):
+        out.setdefault("search_ms", []).append(float(search))
+        out.setdefault("fill_ms", []).append(float(fill))
     ups = [m.groups() for m in _UPLOAD.finditer(err)]
     if ups:
         out["upload"] = [{"kind": u[0], "ms": float(u[1]), "MB": int(u[2])} for u in ups]
@@ -319,7 +325,7 @@ class Sampler:
 
 def run_case(spec: dict, env: dict, sampler: Sampler, base_mib: float) -> dict:
     e = dict(os.environ)
-    for k in ("TM_CUDA_QUINTIC", "TM_TABLE_INCR", "TM_TABLE_DEVICE", "TM_TABLE_CACHE", "TM_DEBUG",
+    for k in ("TM_BSPLINE", "TM_CUDA_QUINTIC", "TM_TABLE_INCR", "TM_TABLE_DEVICE", "TM_TABLE_CACHE", "TM_DEBUG",
               "TM_TABLE_DIRECT", "TM_TABLE_PAR", "TM_TABLE_HASH", "TM_TABLE_TRACE"):
         e.pop(k, None)
     if spec.get("selection_arm") or spec.get("selection_warmup"):
@@ -372,12 +378,12 @@ def cases(study, sets, precisions, args):
                     raise ValueError("the added element is already in the starting set")
                 nums = nums[:-1] + (args.add,)
             if study == "select":
-                yield (f"{p} {n} auto", {**common, "precision": p, "numbers": nums}, {})
-                yield (f"{p} {n} cubic", {**common, "precision": p, "numbers": nums, "budget": BIG},
-                       {"TM_CUDA_QUINTIC": 0})
-                yield (f"{p} {n} quintic", {**common, "precision": p, "numbers": nums, "budget": BIG},
-                       {"TM_CUDA_QUINTIC": 1})
-                yield (f"{p} {n} exact", {**common, "precision": p, "numbers": nums, "exact": True}, {})
+                spec = {**common, "precision": p, "numbers": nums}
+                for arm in args.arms:
+                    extra, env = {"auto": ({}, {}), "cubic": ({"budget": BIG}, {"TM_CUDA_QUINTIC": 0}),
+                                  "bspline": ({"budget": BIG}, {"TM_BSPLINE": 1}),
+                                  "quintic": ({"budget": BIG}, {"TM_CUDA_QUINTIC": 1}), "exact": ({"exact": True}, {})}[arm]
+                    yield f"{p} {n} {arm}", {**spec, **extra}, env
             elif study == "grow":
                 for incr in (1, 0):
                     yield (f"{p} {n - 1}->{n} incr={incr}",
@@ -416,6 +422,7 @@ def main(argv=None):
     ap.add_argument("study", nargs="?", choices=("select", "grow", "host", "layout", "grid"))
     ap.add_argument("model", nargs="?")
     ap.add_argument("--sets", type=int, nargs="+", default=[8, 12, 30], choices=sorted(SETS))
+    ap.add_argument("--arms", nargs="+", default=list(ARMS), choices=ARMS, help="select: the tables to compare")
     ap.add_argument("--precision", nargs="+", default=["fp32", "fp64"], choices=("fp32", "fp64", "mixed"))
     ap.add_argument("--atoms", type=int, default=1536, choices=(256, 864, 1536))
     ap.add_argument("--warmup", type=int, default=3)
@@ -530,8 +537,7 @@ def _study(args, sampler):
             out.update(verify_selection=True, suite_sha256=_file_hash(suite.__file__))
     for label, spec, env in jobs:
         if args.verify_selection:
-            arm = "exact" if spec.get("exact") else {None: "auto", 0: "cubic", 1: "quintic"}[env.get("TM_CUDA_QUINTIC")]
-            spec = dict(spec, selection_arm=arm)
+            spec = dict(spec, selection_arm=label.split()[-1])
             env = {**env, **selection_flags}
         if args.no_grid_cache:
             env = {**env, "TM_TABLE_CACHE": 0}

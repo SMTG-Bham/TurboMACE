@@ -34,9 +34,16 @@ print("RESULT" + json.dumps(out))
 """
 
 VARIANTS = ["residual", "agnesi_zbl", "soft_transform", "nonlinear"]
-SEARCHES = {"level": {}, "serial": {"TM_TABLE_LEVEL": "0"}, "shared_grid": {"TM_PAIR_GRID": "0"},
-            "no_fine_steps": {"TM_GRID_STEPS": "0"}}
-REMOVE = ("TM_GRID_PROBE", "TM_TABLE_LEVEL", "TM_PAIR_GRID", "TM_GRID_STEPS", "TM_PROFILE", "TM_XTABLE")
+BY_LEVEL = {"TM_GRID_NEIGHBOUR": "0"}  # the search from the neighbouring segment has few trials left to reject
+SEARCHES = {"level": BY_LEVEL, "serial": {**BY_LEVEL, "TM_TABLE_LEVEL": "0"}, "shared_grid": {"TM_PAIR_GRID": "0"},
+            "no_fine_steps": {**BY_LEVEL, "TM_GRID_STEPS": "0"}}
+REMOVE = ("TM_GRID_PROBE", "TM_GRID_NEIGHBOUR", "TM_TABLE_LEVEL", "TM_PAIR_GRID", "TM_GRID_STEPS", "TM_PROFILE", "TM_XTABLE")
+
+
+@pytest.fixture(autouse=True)
+def cubic_tables(monkeypatch):
+    """The search under test is the cubic build's."""
+    monkeypatch.setenv("TM_BSPLINE", "0")
 
 
 @pytest.fixture(scope="module")
@@ -73,3 +80,18 @@ def test_probe_gives_the_same_tables_with_fewer_rows(programs, search):
             assert a["e"] == b["e"], key
             assert np.array_equal(a["f"], b["f"]) and np.array_equal(a["s"], b["s"]), key
     assert sum(n for n, _ in rows1) < sum(n for n, _ in rows0), (rows0, rows1)
+
+
+def test_neighbour_search_meets_the_tolerance_with_fewer_rows(programs):
+    """The default search of the per-pair grids starts from the neighbouring segment (TM_GRID_NEIGHBOUR). Its grids may
+    differ from those found by level, not their accuracy."""
+    level, rows0 = _run(programs, BY_LEVEL)
+    neighbour, rows1 = _run(programs, {})
+    for key in level:
+        limit = 1e-7 if key.endswith("fp64") else 2e-7  # fp32: the rounding of the stored numbers on top
+        assert 0 < neighbour[key]["err"] <= limit and level[key]["err"] <= limit, key
+        for a, b in zip(level[key]["res"], neighbour[key]["res"]):
+            tol = 1e-5 if key.endswith("fp64") else 1e-3
+            scale = max(1.0, np.abs(a["f"]).max())
+            assert np.abs(np.subtract(a["f"], b["f"])).max() <= tol * scale, key
+    assert sum(n for n, _ in rows1) < 0.8 * sum(n for n, _ in rows0), (rows0, rows1)

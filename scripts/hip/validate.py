@@ -210,7 +210,7 @@ def radial_ids(tables, mode):
     for label, size in tables.items():
         prefix, slot, method = label.split()
         valid = (size == 0 and method == "exact" if mode == "exact"
-                 else size > 0 and method in {"cubic", "quintic", "xtable"})
+                 else size > 0 and method in {"cubic", "bspline", "quintic", "xtable"})
         if prefix != "radial" or not slot.isdecimal() or int(slot) in slots or type(size) is not int or not valid:
             raise ValueError(f"invalid {mode} radial entry {label!r} with {size} bytes")
         slots.add(int(slot))

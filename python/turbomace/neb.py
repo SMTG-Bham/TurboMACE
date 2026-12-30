@@ -21,6 +21,7 @@ from ase.mep import DyNEB as _ASEDyNEB
 from ase.optimize.optimize import Optimizer as _Optimizer
 from ase.optimize.precon import PreconImages
 
+from . import _core
 from ._graph_version import next_graph_version
 from ._threads import omp_threads
 from ._validation import count, number
@@ -43,8 +44,23 @@ def _within_skin(displacement, width, nsystems):
     # two endpoint motions sum to at most the two largest in its system.
     if sq.shape[1] == 1:
         return np.isfinite(largest)
+    if largest >= width * width:
+        return False
     pair = np.partition(sq, -2, axis=1)[:, -2:]
     return np.sqrt(pair).sum(axis=1).max() < width
+
+
+def _within_box(displacement, width, nsystems, roundoff):
+    """Bound relative motion by the diagonal of each image's displacement box."""
+    move = displacement.reshape(nsystems, -1, 3)
+    lo, hi = move.min(axis=1), move.max(axis=1)
+    # A large common translation can cancel in the span. Allow for the
+    # extra rounding error in the displacements before taking differences.
+    limit = width - roundoff * np.maximum(-lo.min(), hi.max())
+    if not limit > 0:
+        return False
+    span = hi - lo
+    return np.einsum("ij,ij->i", span, span).max() < limit * limit
 
 
 class _BandList:
@@ -72,14 +88,19 @@ class _BandList:
         except np.linalg.LinAlgError:
             condition = np.inf
         scale = np.abs(self.centre).max() + model.r_max + 2 * skin
-        self.limit = skin - 64 * np.finfo(float).eps * condition * scale
+        self.roundoff = 64 * np.finfo(float).eps * condition
+        self.limit = skin - self.roundoff * scale
 
     def update(self, images, signature):
         if self.signature != signature or not self.limit > 0:
             return False
         pos = np.concatenate([a.positions for a in images], dtype=float)
-        if not _within_skin(pos - self.centre, self.limit, self.nsystems):
-            return False
+        # The common half-skin case needs no array of displacements.
+        if not (pos.flags.c_contiguous and _core._skin_fixed_motion(pos, self.centre, self.limit)):
+            motion = pos - self.centre
+            if (not _within_skin(motion, self.limit, self.nsystems)
+                    and not _within_box(motion, self.limit, self.nsystems, self.roundoff)):
+                return False
         self.graph.positions = pos
         return True
 
@@ -209,8 +230,9 @@ def attach_calculators(images, model, *, batch_size=None, skin=0., **load_option
     constraints and recomputes the coupled NEB forces. A stress or other property request
     uses the ordinary single-image calculator. Attach again if adding or replacing images.
 
-    On CPU, a positive ``skin`` (Å) reuses the batched neighbour list across small moves.
-    This trades extra neighbours for fewer searches. The default is zero.
+    On CPU, a positive ``skin`` (Å) reuses the batched neighbour list across small
+    relative moves in fixed cells, including images with a common translation
+    of their atoms. This trades extra neighbours for fewer searches. The default is zero.
     """
     images = list(images)
     if not images or any(not len(image) for image in images):

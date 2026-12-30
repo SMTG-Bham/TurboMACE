@@ -299,6 +299,9 @@ struct NodeDivFold {
   // dE/dy already scaled to dE/dx): backward and the linear's row scaling skip it; reset by the linear's backward
   bool by_consumer = false;
   int64_t consumer_calls = 0;  // (tests)
+  // the plan keeps y until the linear's backward. False when y's reader does the node_div's backward (COp::takes_div):
+  // nothing reads y after that reader then
+  bool y_kept = true;
   // TM_SYMCON_DIVF: y's one reader scales x as it reads it, forward and backward (consumer_fwd_ok, set by that reader,
   // says whether it will this call); the linear asks consumer_fwd at the start of its forward and, when true
   // (fwd_by_consumer), writes x unscaled: no forward_inplace, no scale in its products
@@ -379,6 +382,8 @@ struct COp {
   virtual bool fold_node_div(std::unique_ptr<NodeDivFold>& /*f*/) { return false; }
   // the node_div folded into this op (fold_node_divs), if any
   virtual NodeDivFold* div_fold() const { return nullptr; }
+  // the node_div whose backward this op does whenever the plan is untiled and without checkpoints (TM_SYMCON_DIV)
+  virtual NodeDivFold* takes_div(CudaEngineImpl&) const { return nullptr; }
   // a value (not an input) whose gradient backward() may also write (TM_SYMCON_DIV: the folded node_div's rho), so
   // the planner keeps it from this op's backward on; extra_ovw: this op is its first writer (no zeroing pass), and
   // backward must then set it, the whole of it, even when it does not do that work (zero it)
@@ -556,7 +561,7 @@ struct CudaEngineImpl {
   // schedule, so buffers that are never live together overlap. A gradient is zeroed when its
   // lifetime starts: before the backward of its first writer (zero_before) or before the backward pass.
   DBuf<fp> arena;
-  int64_t plan_key[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
+  int64_t plan_key[9] = {-1, -1, -1, -1, -1, -1, -1, -1, 0};
   int64_t arena_used = 0;  // elements of the arena the current plan needs
   std::vector<std::vector<std::pair<fp*, int64_t>>> zero_before;  // per op
   std::vector<std::pair<fp*, int64_t>> zero_init;
@@ -1551,6 +1556,15 @@ struct CudaRadial {
   bool v_der = false;  // the held view has dW/dr too (a values-only view, TM_REX_VALUES, serves no backward pass)
   COp* owner = nullptr;
   explicit CudaRadial(const Params& p) : host(p) {}
+  // Quintic B-spline tables: 1 always, -1 in place of cubic tables over the memory budget, 0 never (TM_BSPLINE)
+  static int bspline_rows() {
+#ifdef __HIPCC__
+    return 0;
+#else
+    const char* force = std::getenv("TM_CUDA_QUINTIC");
+    return force && *force ? 0 : RadialOp::bspline_mode();
+#endif
+  }
 };
 inline const DSpline& spline_of(CudaEngineImpl& E, int id) {
   auto* p = static_cast<CudaRadial*>(E.val(id).provider);

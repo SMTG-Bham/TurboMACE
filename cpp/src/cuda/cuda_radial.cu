@@ -1091,6 +1091,7 @@ __global__ void k_rex_out(int64_t Ne, int w, int ncol, int64_t col, int64_t n_ou
 }
 
 #include "cuda_table_device.cuh"
+#include "cuda_bspline_table.cuh"
 
 // ============================================================================ ops
 
@@ -1154,6 +1155,7 @@ __global__ void k_quintic_weights(DSpline sp, int64_t ne, int64_t e0, int64_t wi
 
 struct CRadial : COp {
   bool quintic = false;
+  bool bspline = false;  // the conv kernels read quintic B-spline rows (DeviceSpline::bspline)
   const bool paired_quintic = env_on("TM_CUDA_QUINTIC_PAIRS");
   const bool wide_quintic = env_on("TM_CUDA_QUINTIC_WIDE");
   DBuf<fp> density;
@@ -1162,7 +1164,7 @@ struct CRadial : COp {
   const char* radial_mode(size_t& bytes) const override {
     // R.exact also covers materialised quintic weights. Only the exact MLP lacks a table.
     bytes = R.table.n * sizeof(fp);
-    return !R.host.use_spline ? "exact" : quintic ? "quintic" : "cubic";
+    return !R.host.use_spline ? "exact" : bspline ? "bspline" : quintic ? "quintic" : "cubic";
   }
 #ifndef __HIPCC__
   TbPrevious previous;
@@ -1304,6 +1306,44 @@ struct CRadial : COp {
     if (env_flag("TM_DEBUG")) fprintf(stderr, "spline (device): packed 768 columns at stride 776\n");
     return stride;
   }
+  // Quintic B-spline tables (common/bspline_grid.hpp) for the kernels that read cubic tables, 8 times (fp32) to 6-12
+  // times (fp64) smaller. TM_BSPLINE: unset = when the cubic tables exceed the memory budget, 1 = always, 0 = never.
+  // Rows are padded to whole cache lines. The prefix aligns column 513 of the MPA-0 tables, as for the cubic rows.
+  // False, with nothing kept, when they exceed the budget too.
+  // old: the rows of the B-spline build `before`, if the operation held one
+  bool prepare_bspline(CudaEngineImpl& E, turbomace::bspline::Build& before, DBuf<fp>& old) {
+    const int64_t line = 128 / int64_t(sizeof(fp)), pre = R.host.n_out == 1794 ? line - 1 : 0;
+    R.table = DBuf<fp>();
+    R.host.bs_build = std::move(before);
+    host_rows.reset();
+    R.host.float_rows = nullptr;
+    bs_prefix = int(pre);
+    if (env_on("TM_TABLE_DEVICE")) {
+      try {
+        for (double tol : turbomace::bspline::targets(E.opt.spline_tol, sizeof(fp) == 4))
+          if (build_bspline_device<fp>(E, R.host, tol, E.spline_err, R.table, std::move(old), line, pre)) return true;
+        R.host.bspl = false;
+        return false;
+      } catch (const cuda_detail::OutOfMemory&) {  // its scratch did not fit: the host build
+        R.table = DBuf<fp>();
+        if (env_flag("TM_DEBUG")) fprintf(stderr, "radial: device table build out of memory, building on the host\n");
+      }
+    }
+    Options opt = E.opt;
+    opt.spline_mem_budget = std::max<int64_t>(0, opt.spline_mem_budget - pre * int64_t(sizeof(fp)));
+    if (!R.host.prepare_bspline(E.n_elements, opt, E.present, E.spline_err, sizeof(fp) == 4, line)) {
+      R.host.bspl = false;
+      return false;
+    }
+    const auto& t = R.host.table;
+    std::unique_ptr<fp[]> rows(new fp[t.size() + size_t(pre)]());
+    std::copy(t.begin(), t.end(), rows.get() + pre);
+    R.table.ensure_exact(t.size() + size_t(pre));
+    R.table.upload(rows.get(), t.size() + size_t(pre));
+    decltype(R.host.table)().swap(R.host.table);
+    return true;
+  }
+  int bs_prefix = 0;
   void prepare(CudaEngineImpl& E) override {
     // fp64 planes (TM_SPLINE_PLANES, default on; W3): row q holds [n_out] (a, b) pairs, then [n_out] (c, d) pairs
     static const bool planes_env = env_on("TM_SPLINE_PLANES");
@@ -1313,6 +1353,15 @@ struct CRadial : COp {
     density = DBuf<fp>();
     bool use_five = false, automatic = false;
     int short_lo = 0, short_hi = 0;
+    turbomace::bspline::Build held;
+    DBuf<fp> held_rows;
+    if (R.host.bspl) {
+      held = std::move(R.host.bs_build);
+      held_rows = std::move(R.table);
+      R.table = DBuf<fp>();
+      R.host.drop_bspline();
+    }
+    bspline = false;
     // The tables are built on the GPU by default, straight into the device layout (cuda_table_device.cuh; not
     // bit-identical to the host build). TM_TABLE_DEVICE=0: the host build (A/B and fallback). Read at every
     // preparation, so a test can build both in one process.
@@ -1321,8 +1370,28 @@ struct CRadial : COp {
     use_five = E.opt.spline && !automatic && env_on("TM_CUDA_QUINTIC");
     const bool prune = automatic && E.opt.spline_mem_budget > 0 && env_on("TM_CUDA_GRID_PRUNE");
     bool dev = false;
+    const int bmode = automatic ? CudaRadial::bspline_rows() : 0;
+    if (bmode == 1) bspline = prepare_bspline(E, held, held_rows);
+    // in place of cubic tables over the budget
+    auto smaller = [&] {
+      if (bmode != -1) return false;
+      const std::string over = R.host.fallback_notice;
+      bspline = prepare_bspline(E, held, held_rows);
+      if (bspline) {
+        R.host.bspl_notice =
+            (over.empty() ? "the cubic spline tables would exceed the spline memory budget of " +
+                                std::to_string(E.opt.spline_mem_budget / 1048576) + " MB"
+                          : over.substr(0, over.find(": falling back"))) +
+            ": using quintic B-spline tables instead (" + std::to_string(R.table.n * sizeof(fp) / 1048576) +
+            " MB, the same tolerance).";
+      } else {
+        R.host.use_spline = false;
+        if (!over.empty()) R.host.fallback_notice = over;
+      }
+      return bspline;
+    };
     TbPrevious reuse = std::exchange(previous, TbPrevious{});
-    if (env_on("TM_TABLE_DEVICE") && E.opt.spline) {
+    if (!bspline && env_on("TM_TABLE_DEVICE") && E.opt.spline) {
       host_rows.reset();
       R.host.float_rows = nullptr;
       host_count = 0;
@@ -1352,6 +1421,9 @@ struct CRadial : COp {
           };
           if (!attempt()) return false;
           if (automatic && !use_five && !R.host.use_spline && E.opt.spline_mem_budget) {
+            old = DBuf<fp>();
+            reuse = TbPrevious{};
+            if (smaller()) return true;
             use_five = true;
             return attempt();
           }
@@ -1379,18 +1451,22 @@ struct CRadial : COp {
       }
     }
     // incremental: preserve the previous host rows through the fill, then upload the new table once.
-    if (!dev) {
+    if (!dev && !bspline) {
       prepare_host(E, use_five, prune && !use_five);
-      if (automatic && !use_five && !R.host.use_spline && E.opt.spline_mem_budget) {
+      if (automatic && !use_five && !R.host.use_spline && E.opt.spline_mem_budget && !smaller()) {
         use_five = true;
         prepare_host(E, true);
       }
     }
+    if (bspline) {  // (its own layout, and no rows to reuse)
+      dev = true;
+      reuse = previous = TbPrevious{};
+    }
     quintic = use_five && R.host.use_spline;
-    if (dev && R.host.use_spline && !quintic && !prefix) pitch = pack_pruned_rows(E, pitch);
+    if (dev && R.host.use_spline && !quintic && !bspline && !prefix) pitch = pack_pruned_rows(E, pitch);
     if (env_flag("TM_DEBUG") || env_flag("TM_PROFILE"))
       fprintf(stderr, "CUDA radial: %s, %lld coefficient bytes\n",
-              quintic ? "quintic" : R.host.use_spline ? "cubic" : "exact",
+              quintic ? "quintic" : bspline ? "bspline" : R.host.use_spline ? "cubic" : "exact",
               R.host.use_spline ? (long long)((dev ? R.table.n : host_rows ? host_count : R.host.table.size()) * sizeof(fp)) : 0LL);
     if (std::string n = R.host.fallback_notice; !n.empty()) {  // the CPU's slowdown figure does not apply here
       if (const size_t at = n.find(RadialOp::kExactCostCpu), close = n.find(')', at);
@@ -1405,6 +1481,8 @@ struct CRadial : COp {
       }
       E.notify(n);
     }
+    if (bspline && !R.host.bspl_notice.empty()) E.notify(R.host.bspl_notice);
+    R.host.bspl_notice.clear();
     if (!R.host.accuracy_notice.empty()) E.notify(R.host.accuracy_notice);
     if (!R.host.storage_notice.empty()) E.notify(R.host.storage_notice);
     const bool exact = !R.host.use_spline;
@@ -1414,6 +1492,11 @@ struct CRadial : COp {
     R.exact = exact || quintic;
     DSpline& s = R.sp;
     s = DSpline{};
+    if (bspline) {
+      prefix = bs_prefix;
+      pitch = R.host.bs_stride / 4;
+      short_lo = short_hi = 0;
+    }
     s.n_out = dev && !exact ? pitch : R.host.n_out;
     s.n_el = R.host.n_el;
     s.r_cut = R.host.cut_rmax;
@@ -1428,8 +1511,8 @@ struct CRadial : COp {
     R.dVm = DBuf<fp>();
     R.lazy = false;
     R.v_stamp = -1;
-    s.cstride = planes ? 2 : 4;
-    s.cdoff = planes ? 2 * s.n_out : 2;
+    s.cstride = bspline ? 1 : planes ? 2 : 4;
+    s.cdoff = bspline ? R.host.bs_pitch : planes ? 2 * s.n_out : 2;
     if (dev && short_hi > short_lo) {
       s.short_lo = short_lo;
       s.short_hi = short_hi;
@@ -1500,7 +1583,7 @@ struct CRadial : COp {
     s.table = dev && prefix ? R.table.p + prefix : R.table.p;
     const bool split = pitch == 514 && R.host.transform == TRANSFORM_AGNESI &&
                        env_int("TM_GRID_STEPS", 1) == 3;
-    if (!quintic && E.sm100 && dev && (split || (pitch == 1800 && R.host.n_out == 1794 && prefix))) {
+    if (!quintic && !bspline && E.sm100 && dev && (split || (pitch == 1800 && R.host.n_out == 1794 && prefix))) {
       const int64_t rows = int64_t(R.table.n - prefix) / (4 * s.n_out);
       // Limit the auxiliary copy to 1 MiB and honour the table budget.
       constexpr int64_t max_rows = (1 << 20) / (8 * sizeof(fp));
@@ -2071,6 +2154,7 @@ struct NdFold : NodeDivFold {
       by_consumer = false;
       return;
     }
+    if (!y_kept && E.gv.N > 0) throw std::logic_error("node_div: the plan did not keep its output for this backward");
     if (E.gv.N > 0) nd->run_bwd(E, y, g, scale_g ? g : nullptr, true, set_grho);
   }
 };

@@ -1,9 +1,10 @@
 """CPU exact radial MLP: the last layer per block of edges, the weights materialised by batched GEMMs
-(TM_REX_BLOCK=0), and the batched spline-table build.
+(TM_REX_BLOCK=0), and the batched build of cubic spline tables (TM_BSPLINE=0).
 
 The switches (TM_REX, TM_REX_BLOCK, TM_REX_ROWS, TM_REX_KERNEL, TM_REX_MB, TM_CONV_INPLACE, TM_TABLE_BATCH,
-TM_TABLE_LEVEL, TM_TABLE_PAR, TM_TABLE_SIMD) are read once per process, so each setting runs in its own subprocess (every model and precision of that setting in one process, each model exported once
-for the module) and the results are compared here: the batched paths reorder floating-point sums only.
+TM_TABLE_LEVEL, TM_TABLE_PAR, TM_GRID_NEIGHBOUR) are read once per process, so each setting runs in its own subprocess
+(every model and precision of that setting in one process, each model exported once for the module) and the results are
+compared here: the batched paths reorder floating-point sums only.
 """
 import json
 from pathlib import Path
@@ -42,15 +43,17 @@ INPLACE = ["residual", "density", "nonlinear_mixed", "att_mixed"]
 EXACT_JOBS = [(v, "exact", p) for v in EXACT for p in ("fp64", "fp32")]
 INPLACE_EXACT = [(v, "exact", p) for v in INPLACE for p in ("fp64", "fp32")]
 INPLACE_JOBS = INPLACE_EXACT + [(v, "spline", p) for v in INPLACE for p in ("fp64", "fp32")]
+CUBIC = {"TM_BSPLINE": "0", "TM_GRID_NEIGHBOUR": "0"}  # searched level by level
 # each setting: the (variant, radial, precision) runs whose results the tests below compare
 SETTINGS = {
-    "default": ({}, list(dict.fromkeys(EXACT_JOBS + [(v, "spline", "fp64") for v in TABLES] + INPLACE_JOBS))),
+    "default": ({}, list(dict.fromkeys(EXACT_JOBS + INPLACE_JOBS))),
     "per_edge": ({"TM_REX": "0"}, EXACT_JOBS),
     "materialised": ({"TM_REX_BLOCK": "0"}, list(dict.fromkeys(EXACT_JOBS + INPLACE_EXACT))),
     "inplace_copy": ({"TM_CONV_INPLACE": "0"}, INPLACE_JOBS),
     "materialised_inplace_copy": ({"TM_REX_BLOCK": "0", "TM_CONV_INPLACE": "0"}, INPLACE_EXACT),
-    "per_distance": ({"TM_TABLE_BATCH": "0"}, [(v, "spline", "fp64") for v in TABLES]),
-    "serial_search": ({"TM_TABLE_LEVEL": "0", "TM_TABLE_PAR": "0", "TM_TABLE_SIMD": "0"},
+    "batched": (CUBIC, [(v, "spline", "fp64") for v in TABLES]),
+    "per_distance": ({**CUBIC, "TM_TABLE_BATCH": "0"}, [(v, "spline", "fp64") for v in TABLES]),
+    "serial_search": ({**CUBIC, "TM_TABLE_LEVEL": "0", "TM_TABLE_PAR": "0"},
                       [(v, "spline", "fp64") for v in SWITCHED]),
 }
 
@@ -229,7 +232,7 @@ def test_conv_reads_materialised_weights_in_place(results, variant, precision):
 def test_batched_table_build_matches_per_distance(results, variant):
     """Spline tables built from batched GEMMs against the per-distance build (TM_TABLE_BATCH=0)."""
     key = f"{variant}/spline/fp64"
-    close(results("default")[key], results("per_distance")[key], 1e-10, 1e-8)
+    close(results("batched")[key], results("per_distance")[key], 1e-10, 1e-8)
 
 
 @pytest.mark.parametrize("variant", SWITCHED)
@@ -237,4 +240,4 @@ def test_table_search_and_alloc_switches_bit_identical(results, variant):
     """Level-synchronous interval search (TM_TABLE_LEVEL) and the uninitialised table fill (TM_TABLE_PAR) change
     only the task order: the same evaluations and maxima, so bit-identical tables and results."""
     key = f"{variant}/spline/fp64"
-    assert results("default")[key] == results("serial_search")[key]
+    assert results("batched")[key] == results("serial_search")[key]

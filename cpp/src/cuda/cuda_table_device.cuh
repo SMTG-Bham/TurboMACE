@@ -10,7 +10,7 @@
 // per-task errors and per-column maxima come back to the host, which keeps the decisions (the level-synchronous
 // powers of two, the 5/8, 3/4, 7/8 steps, the cap at 4096, the column scale, the memory budget and the notices) in the
 // order and with the rules of the host build. It mirrors the host default path: per-pair grids (TM_PAIR_GRID),
-// TM_GRID_STEPS, TM_PAIR_DEDUP, TM_PAIR_SEGS; the host-only switches (TM_TABLE_LEVEL, TM_TABLE_BATCH, TM_TABLE_SIMD,
+// TM_GRID_STEPS, TM_PAIR_DEDUP, TM_PAIR_SEGS; the host-only switches (TM_TABLE_LEVEL, TM_TABLE_BATCH, TM_GRID_NEIGHBOUR,
 // TM_TABLE_PAR) do not apply, and unchanged per-pair grids can reuse device rows after the search.
 //
 // Not bit-identical to the host build: the MLP's sums run in another order (cuBLAS against OpenBLAS) and the device's
@@ -496,20 +496,23 @@ __global__ void k_tb_input_product(int m, int n, const double* __restrict__ a,
   c[row * ldc + col] = t;
 }
 
-// The 64-wide product uses a 16 by 32 tile. Each warp writes four rows.
-__global__ void k_tb_product(int m, int n, const double* __restrict__ a,
+// The product uses a 16 by 32 tile. Each warp writes four rows. K: the inner width, 0 for any k. The numbers of a row
+// do not depend on the other rows, which a library product does not promise.
+template <int K>
+__global__ void k_tb_product(int m, int n, int k, const double* __restrict__ a,
                              const double* __restrict__ b, double* __restrict__ c, int ldc) {
+  const int w = K ? K : k;
   const int x = threadIdx.x, y = threadIdx.y;
   const int col = blockIdx.x * 32 + x, row = blockIdx.y * 16 + y;
   __shared__ double sa[16][9];
   __shared__ double sb[8][32];
   double r0 = 0, r1 = 0, r2 = 0, r3 = 0;
   #pragma unroll 1
-  for (int p = 0; p < 64; p += 8) {
+  for (int p = 0; p < w; p += 8) {
     const int i = y * 4 + x / 8, ai = blockIdx.y * 16 + i;
-    sa[i][x % 8] = ai < m ? a[ai * 64 + p + x % 8] : 0.;
-    sb[y][x] = col < n ? b[(p + y) * n + col] : 0.;
-    sb[y + 4][x] = col < n ? b[(p + y + 4) * n + col] : 0.;
+    sa[i][x % 8] = ai < m && (K || p + x % 8 < w) ? a[ai * w + p + x % 8] : 0.;
+    sb[y][x] = col < n && (K || p + y < w) ? b[(p + y) * n + col] : 0.;
+    sb[y + 4][x] = col < n && (K || p + y + 4 < w) ? b[(p + y + 4) * n + col] : 0.;
     __syncthreads();
     #pragma unroll
     for (int j = 0; j < 8; ++j) {
@@ -546,9 +549,10 @@ struct TbMlp {
   std::vector<G> gs;
   DBuf<double> bw, radii;
   TbBasis B{};
-  int64_t n_out = 0, nb = 0, mw = 1, cap = 0;
+  int64_t n_out = 0, nb = 0, mw = 1, cap = 0;  // mw: the widest activation, cap: rows per batch
   double r_cut = 0;
   int apply_cutoff = 0;
+  bool rowwise = false;  // the values of a row do not depend on the batch it comes in (up to 2^18 rows per batch)
   DBuf<double> X, Z, cut, dcut, Y, D, r;
   DBuf<int32_t> s, t;
   explicit TbMlp(const RadialOp& h) {
@@ -599,12 +603,18 @@ struct TbMlp {
         DL.eps = HL.ln_eps;
         DL.cst = HL.cst;
         DL.act = HL.act;
-        mw = std::max(mw, HL.n_out);
+        // (eval writes the last layer straight into Y and D)
+        if (j + 1 < HG.layers.size() || HL.n_out != HG.ncol) mw = std::max(mw, HL.n_out);
       }
     }
-    // rows per batch: the scratch (two [2 rows, mw] activations) and Y, D [rows, n_out] within about 512 MB, and at
-    // least one whole segment's knots (4097) plus slack
-    cap = std::max<int64_t>(8193, (int64_t(512) << 20) / (8 * (4 * mw + 2 * n_out + 4)));
+    // at least one whole segment's knots (4097) plus slack
+    cap = batch_rows(0, 8193);
+  }
+  // Rows per batch: the two [2 rows, mw] activations, Y, D [rows, n_out] and the caller's [rows, extra] within 128 MB,
+  // but at least this many rows. The tables are built before the graph's arrays, so more than those take would raise
+  // the peak of small systems.
+  int64_t batch_rows(int64_t extra, int64_t least) const {
+    return std::max<int64_t>(least, (int64_t(128) << 20) / (8 * (4 * mw + 2 * n_out + extra + 4)));
   }
   void reserve(int64_t rows) {
     X.ensure_exact(size_t(2 * rows * mw));
@@ -617,9 +627,16 @@ struct TbMlp {
     s.ensure_exact(size_t(rows));
     t.ensure_exact(size_t(rows));
   }
-  static void gemm(CudaEngineImpl& E, int64_t m, int64_t n, int64_t k, const double* A, const double* Bm, double* C,
-                   int64_t ldc) {  // row-major C[m, n] = A[m, k] B[k, n]
+  void gemm(CudaEngineImpl& E, int64_t m, int64_t n, int64_t k, const double* A, const double* Bm, double* C,
+            int64_t ldc) const {  // row-major C[m, n] = A[m, k] B[k, n]
     if (m == 0 || n == 0) return;
+    if (rowwise) {
+      const dim3 blocks(unsigned((n + 31) / 32), unsigned((m + 15) / 16)), threads(32, 4);
+      if (k == 64) k_tb_product<64><<<blocks, threads, 0, E.stream>>>(int(m), int(n), 64, A, Bm, C, int(ldc));
+      else k_tb_product<0><<<blocks, threads, 0, E.stream>>>(int(m), int(n), int(k), A, Bm, C, int(ldc));
+      CK(cudaGetLastError());
+      return;
+    }
     const bool input = k == 10 && (n == 1 || n == 64);
     const bool hidden = k == 64 && (n == 64 || n == 512 || n == 1280);
     if (E.sm100 && (input || hidden) && m <= 32768 && ldc <= 8192 && env_on("TM_TABLE_FIXED")) {
@@ -627,7 +644,7 @@ struct TbMlp {
         k_tb_input_product<<<nblocks(m * n, 256), 256, 0, E.stream>>>(int(m), int(n), A, Bm, C, int(ldc));
       } else {
         const dim3 blocks(unsigned(n / 32), unsigned((m + 15) / 16)), threads(32, 4);
-        k_tb_product<<<blocks, threads, 0, E.stream>>>(int(m), int(n), A, Bm, C, int(ldc));
+        k_tb_product<64><<<blocks, threads, 0, E.stream>>>(int(m), int(n), 64, A, Bm, C, int(ldc));
       }
       CK(cudaGetLastError());
       return;
@@ -679,6 +696,47 @@ struct TbMlp {
     CK(cudaGetLastError());
   }
 };
+
+// max |R| per column over 600 radii of each of these tables, [table][column] (batches of whole tables)
+static std::vector<double> tb_pair_columns(CudaEngineImpl& E, TbMlp& mlp, const std::vector<std::pair<int, int>>& pairs,
+                                           double rmin, double r_max) {
+  const int64_t P = int64_t(pairs.size()), no = mlp.n_out, per = std::max<int64_t>(1, mlp.cap / 600);
+  std::vector<double> cm(size_t(P * no)), rr;
+  std::vector<int32_t> ss, tt;
+  DBuf<double> dcm;
+  dcm.ensure_exact(size_t(std::min(P, per) * no));
+  for (int64_t p0 = 0; p0 < P; p0 += per) {
+    const int64_t p1 = std::min(P, p0 + per);
+    rr.clear();
+    ss.clear();
+    tt.clear();
+    for (int64_t pi = p0; pi < p1; ++pi)
+      for (int k = 0; k < 600; ++k) {
+        rr.push_back(rmin + (r_max - rmin) * (k + 0.5) / 600);
+        ss.push_back(pairs[size_t(pi)].first);
+        tt.push_back(pairs[size_t(pi)].second);
+      }
+    mlp.eval(E, int64_t(rr.size()), rr.data(), ss.data(), tt.data());
+    k_tb_colmax<<<unsigned(p1 - p0), 256, 0, E.stream>>>(600, no, mlp.Y.p, dcm.p);
+    CK(cudaGetLastError());
+    CK(cudaMemcpyAsync(cm.data() + p0 * no, dcm.p, size_t((p1 - p0) * no) * sizeof(double), cudaMemcpyDeviceToHost,
+                       E.stream));
+    CK(cudaStreamSynchronize(E.stream));  // the host rows are refilled next
+  }
+  return cm;
+}
+// column scale: the largest over the tables, floored at 1e-6 of the largest column
+static void tb_column_scale(CudaEngineImpl& E, TbMlp& mlp, const std::vector<std::pair<int, int>>& pairs, double rmin,
+                            double r_max, std::vector<double>& colmax) {
+  const int64_t P = int64_t(pairs.size()), no = mlp.n_out;
+  const std::vector<double> cm = tb_pair_columns(E, mlp, pairs, rmin, r_max);
+  colmax.assign(size_t(no), 0.0);
+  for (int64_t pi = 0; pi < P; ++pi)
+    for (int64_t c = 0; c < no; ++c) colmax[size_t(c)] = std::max(colmax[size_t(c)], cm[size_t(pi * no + c)]);
+  double gmax = 0;
+  for (double v : colmax) gmax = std::max(gmax, v);
+  for (double& v : colmax) v = std::max(v, 1e-6 * gmax);
+}
 
 // The cache stores only trial interval counts. Keep all the radial inputs
 // in the key, including the present element indices and the pair map. A
@@ -764,42 +822,10 @@ bool try_build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, D
   h.table_cache.valid = false;
   h.hi_float_used = false;
   decltype(h.table)().swap(h.table);
-  // pairs: as prepare_tables
   const int n_el = h.n_el;
   std::vector<std::pair<int, int>> pairs;
-  h.pair_table.assign(size_t(n_el) * n_el, -1);
-  const auto& pres = E.present;
-  if (h.pair_dependent) {
-    for (size_t i = 0; i < pres.size(); ++i)
-      for (size_t j = 0; j < pres.size(); ++j) {
-        h.pair_table[pres[i] * n_el + pres[j]] = int32_t(pairs.size());
-        pairs.push_back({pres[i], pres[j]});
-      }
-  } else if (h.transform == TRANSFORM_NONE) {
-    pairs.push_back({pres.empty() ? 0 : pres[0], pres.empty() ? 0 : pres[0]});
-    std::fill(h.pair_table.begin(), h.pair_table.end(), 0);
-  } else {
-    const bool dedup = env_on("TM_PAIR_DEDUP");
-    std::vector<double> sums;
-    for (size_t i = 0; i < pres.size(); ++i)
-      for (size_t j = i; j < pres.size(); ++j) {
-        const double sum = h.radii[pres[i]] + h.radii[pres[j]];
-        int id = -1;
-        if (dedup)
-          for (size_t k = 0; k < sums.size(); ++k)
-            if (sums[k] == sum) {
-              id = int(k);
-              break;
-            }
-        if (id < 0) {
-          id = int(pairs.size());
-          pairs.push_back({pres[i], pres[j]});
-          sums.push_back(sum);
-        }
-        h.pair_table[pres[i] * n_el + pres[j]] = id;
-        h.pair_table[pres[j] * n_el + pres[i]] = id;
-      }
-  }
+  std::vector<std::pair<int64_t, int64_t>> keys;
+  h.assign_pairs(E.present, pairs, keys);
   const int64_t P = int64_t(pairs.size());
   const bool per_pair = RadialOp::pair_grid_enabled() && (P > 1 || Quintic);
   h.per_pair = per_pair;
@@ -840,31 +866,8 @@ bool try_build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, D
     tt.clear();
   };
 
-  // column scale: max |R| per column over 600 radii of every table (batches of whole tables)
-  std::vector<double> colmax(size_t(no), 0.0);
-  {
-    std::vector<double> cm(size_t(P * no));
-    DBuf<double> dcm;
-    const int64_t per = std::max<int64_t>(1, cap / 600);
-    dcm.ensure_exact(size_t(std::min(P, per) * no));
-    for (int64_t p0 = 0; p0 < P; p0 += per) {
-      const int64_t p1 = std::min(P, p0 + per);
-      clear_rows();
-      for (int64_t pi = p0; pi < p1; ++pi)
-        for (int k = 0; k < 600; ++k) push_row(rmin + (r_max - rmin) * (k + 0.5) / 600, pairs[size_t(pi)]);
-      mlp.eval(E, int64_t(rr.size()), rr.data(), ss.data(), tt.data());
-      k_tb_colmax<<<unsigned(p1 - p0), 256, 0, E.stream>>>(600, no, mlp.Y.p, dcm.p);
-      CK(cudaGetLastError());
-      CK(cudaMemcpyAsync(cm.data() + p0 * no, dcm.p, size_t((p1 - p0) * no) * sizeof(double), cudaMemcpyDeviceToHost,
-                         E.stream));
-    }
-    CK(cudaStreamSynchronize(E.stream));
-    for (int64_t pi = 0; pi < P; ++pi)
-      for (int64_t c = 0; c < no; ++c) colmax[size_t(c)] = std::max(colmax[size_t(c)], cm[size_t(pi * no + c)]);
-    double gmax = 0;
-    for (double v : colmax) gmax = std::max(gmax, v);
-    for (double& v : colmax) v = std::max(v, 1e-6 * gmax);
-  }
+  std::vector<double> colmax;
+  tb_column_scale(E, mlp, pairs, rmin, r_max, colmax);
   DBuf<double> dcolmax;
   dcolmax.upload(colmax.data(), colmax.size());
   const double t_colmax = ms_since(t_start);
@@ -1460,16 +1463,7 @@ bool try_build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, D
     const auto* data = reinterpret_cast<const char*>(nseg.data());
     cache::store(grid_key, {data, data + nseg.size() * sizeof(int32_t)}, ".grid");
   }
-  if (stored_err > tol) {
-    char buf[512];
-    snprintf(buf, sizeof buf,
-             "radial spline stored-table sampled error %.3g exceeds spline_tol %.3g with %s "
-             "coefficients. The tables remain in use; coefficient rounding is included in this "
-             "diagnostic but does not drive grid refinement. Use exact radial mode on CPU%s.",
-             stored_err, tol, store_float ? "float32" : "float64",
-             store_float ? " or FP64 coefficients for a lower rounding floor" : "");
-    h.storage_notice = buf;
-  }
+  if (stored_err > tol) h.storage_notice = RadialOp::storage_error(stored_err, tol, store_float);
   if (env_flag("TM_DEBUG"))
     fprintf(stderr, "radial (device build): %lld pair tables x %.0f intervals%s x %lld cols, err %.2e, %.1f MB\n",
             (long long)P, double(rows_all) / double(P), per_pair ? " (mean, per-pair grids)" : "", (long long)no,

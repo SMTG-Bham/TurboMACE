@@ -661,7 +661,10 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
     if (bwd && values[v].needs_grad) bufs.push_back({n, gs[v], ge[v], -1, int(v), true});
   }
   constexpr int64_t kAlign = 64 / int64_t(sizeof(real));  // 64-byte aligned views
-  const int64_t used = detail::place_lifetimes(bufs, kAlign);
+  // First fit by size can leave a fifth of the arena unused. From 16 MiB, where the time does not count, a few
+  // other orders are tried too.
+  int64_t used = detail::place_lifetimes(bufs, kAlign);
+  if (used * int64_t(sizeof(real)) >= (int64_t(16) << 20)) used = detail::place_lifetimes_best(bufs, nullptr, kAlign);
   if (int64_t(arena.size()) < used) {
     // A kept arena that is too small (a rebuilt graph with a few more edges: the MD and relaxation drivers keep the
     // workspace across rebuilds when the next list fits) grows with 1/32 headroom, so the rebuilds after it keep
