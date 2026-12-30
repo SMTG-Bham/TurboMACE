@@ -9,6 +9,7 @@ Studies on a random-alloy cell (MACE-MPA-0 or MACE-OMAT-0 medium, fixed element 
 * ``grow`` (#971): prepare the first ``n-1`` elements of a set, then call a cell that adds the last one. Incremental
   device reuse (default) against ``TM_TABLE_INCR=0``, with the reused and rebuilt pair counts from ``TM_PROFILE``.
   ``--verify-growth`` checks logical tables and outputs against both a rebuild and a fresh engine before timing.
+  Add ``--bspline`` to require B-splines before and after the addition.
 * ``host`` (#972): the host builder (``TM_TABLE_DEVICE=0``) against the default device builder, for fresh builds and
   for one added element. Host RSS is reported separately from device memory.
 * ``layout`` (#972): compare the parallel host interleave and direct fp32 rows. Check logical table hashes and
@@ -437,6 +438,7 @@ def main(argv=None):
                     help="select only, verify table modes, repeats and CPU fp64 exact energy, forces and stress")
     ap.add_argument("--verify-growth", action="store_true",
                     help="grow only, check cold device builds before paired timings (even number of repeats)")
+    ap.add_argument("--bspline", action="store_true", help="require B-spline tables throughout --verify-growth")
     ap.add_argument("--quintic", action="store_true", help="force quintic tables in the layout study")
     ap.add_argument("--no-grid-cache", action="store_true",
                     help="TM_TABLE_CACHE=0 in every case: cold interval searches (kernels stay cached)")
@@ -460,6 +462,8 @@ def main(argv=None):
             ap.error("--verify-selection needs distinct precisions and element sets")
         if len(set(args.arms)) != len(args.arms):
             ap.error("--verify-selection needs distinct table choices")
+    if args.bspline and not args.verify_growth:
+        ap.error("--bspline needs grow with --verify-growth")
     if args.verify_growth:
         if args.study != "grow" or args.repeats % 2 or "mixed" in args.precision:
             ap.error("--verify-growth requires grow, even repeats and fp32 or fp64")
@@ -498,7 +502,8 @@ def _warmups(args):
             yield label, {**spec, "selection_warmup": True}, env
     else:
         for p in args.precision:
-            yield p, dict(model=args.model, atoms=args.atoms, warmup=0, calls=1, precision=p, numbers=SETS[2]), {}
+            spec = dict(model=args.model, atoms=args.atoms, warmup=0, calls=1, precision=p, numbers=SETS[2])
+            yield p, spec, {"TM_BSPLINE": 1} if args.bspline else {}
 
 
 def _study(args, sampler):
@@ -544,7 +549,7 @@ def _study(args, sampler):
         if paired:
             out.update(verify_growth=args.verify_growth, threshold_fraction=growth.THRESHOLD, verification=[])
             if args.verify_growth:
-                jobs = growth.plan(jobs, args.repeats)
+                jobs = growth.plan(jobs, args.repeats, bspline=args.bspline)
         else:
             from bench import suite
 

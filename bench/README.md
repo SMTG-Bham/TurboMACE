@@ -1225,6 +1225,7 @@ which already contains Li.
 
 ```bash
 python -m bench.cuda_spline_tables grow "$TM_OMAT_TMACE" --verify-growth --sets 8 12 --add 3 --repeats 4 --output omat-growth.json
+python -m bench.cuda_spline_tables grow "$TM_OMAT_TMACE" --verify-growth --bspline --sets 8 12 --add 3 --repeats 4 --output omat-bspline-growth.json
 python -m bench.cuda_spline_tables grow "$TM_REPEATED_MPA0" --verify-growth --sets 8 12 30 --repeats 4 --output mpa-growth.json
 ```
 
@@ -1236,6 +1237,12 @@ and stress must agree. The profile includes column scaling, search and
 fill times. An exact or host fallback stops this comparison. Zero reused
 pairs is a valid measurement, for example when the grid or polynomial
 order changes. Check the `reused` and `built` counts in `summary`.
+
+The second command forces B-splines in each worker. It checks the device
+table type for the starting set, the addition and the fresh build, including
+timed calls. Use `--bspline` for this check. Workers clear an inherited
+`TM_BSPLINE` setting. Leave the option off to measure automatic selection,
+which can change the table format when a new element arrives.
 
 Timed processes alternate which growth path goes first and include a
 fresh control per round. They disable profiling and table hashing, keep

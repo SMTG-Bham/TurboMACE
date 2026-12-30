@@ -473,7 +473,7 @@ def test_invalid_growth_controls_fail_before_device_lookup(args):
 def _growth_case(spec, env, sampler, base):
     from bench import cuda_spline_tables as study
 
-    if not env:
+    if "growth_arm" not in spec:
         return {}
     verify = bool(spec.get("verify"))
     assert env["TM_TABLE_CACHE"] == 0 and env["TM_TABLE_DEVICE"] == env["TM_TABLE_TRACE"] == 1
@@ -488,12 +488,17 @@ def _growth_case(spec, env, sampler, base):
     for size in ([n - 1, n] if spec.get("prepare") else [n]):
         reused = int(size == n and arm == "incremental" and n != 8)
         tables = size * 2
-        lines.append(f"DEVICE_TABLE cubic rows 19 bytes 4096 pairs {tables} reused {reused} err 2.5e-8")
+        kind = "bspline" if env.get("TM_BSPLINE") == 1 else "cubic"
+        lines.append(f"DEVICE_TABLE {kind} rows 19 bytes 4096 pairs {tables} reused {reused} err 2.5e-8")
         if verify:
-            lines.append(f"spline tables (device): {tables} pair(s), 19 intervals, 4 columns: "
-                         "colmax 1.1 ms, search 3.1 ms, fill 13.4 ms")
+            if kind == "bspline":
+                lines.append(f"B-spline tables (device): {tables} pair(s) ({reused} reused, {tables - reused} built), "
+                             "5 runs, 19 rows, 4 columns: search 3.1 ms (500 MLP rows), fill 13.4 ms")
+            else:
+                lines.append(f"spline tables (device): {tables} pair(s), 19 intervals, 4 columns: "
+                             "colmax 1.1 ms, search 3.1 ms, fill 13.4 ms")
             lines.append(f"TABLE_HASH {'a' * 64} rows 19 tables {tables} err 2.5e-8")
-            lines.append("CUDA radial: cubic, 4096 coefficient bytes")
+            lines.append(f"CUDA radial: {kind}, 4096 coefficient bytes")
     return {**study.parse_profile("\n".join(lines)), "spec": spec, "env": env,
             "source": {"model_sha256": "1" * 64, "extension_sha256": "2" * 64, "gpu_uuid": sampler.uuid},
             "atoms": spec["atoms"], "outputs": _outputs(spec),
@@ -535,6 +540,37 @@ def test_growth_verifies_then_alternates_in_fresh_processes(tmp_path, monkeypatc
         assert row["comparisons"]["first_s"]["change_fraction"] == pytest.approx(-0.1)
         assert row["medians"]["fresh"]["atom_steps_per_s"] == 128000.
         assert row["comparisons"]["median_ms"]["status"] == "pass"
+
+
+@pytest.mark.parametrize("failure", [None, "start", "end", "fresh", "bytes", "timed"])
+def test_required_bspline_growth(tmp_path, monkeypatch, failure):
+    def run(spec, env, *args):
+        assert env["TM_BSPLINE"] == 1
+        row = _growth_case(spec, env, *args)
+        if not row:
+            return row
+        assert spec["required_radial"] == "bspline"
+        if failure == "timed" and not spec.get("verify"):
+            row["device_tables"][-1]["radial"] = "quintic"
+        if spec.get("verify"):
+            if failure == "bytes":
+                row["tables"][0]["bytes"] -= 1
+            elif failure in ("start", "end") or (failure == "fresh" and spec["growth_arm"] == "fresh"):
+                index = 0 if failure == "start" else -1
+                row["device_tables"][index]["radial"] = row["tables"][index]["radial"] = "cubic"
+        return row
+
+    rc, out = _run_study(tmp_path, monkeypatch, run,
+                         ["grow", "m", "--verify-growth", "--bspline", "--sets", "12", "--add", "3"])
+    if failure:
+        assert rc == 1 and out["status"] == "error"
+        rows = out["cases"] if failure == "timed" else out["verification"]
+        expected = "profile" if failure == "bytes" else "expected bspline"
+        assert expected in rows[-1]["error"]
+    else:
+        assert rc == 0 and out["status"] == "pass"
+        assert all(r["radial"] == "bspline" and r["reused"] == 1 for r in out["summary"])
+        assert len(out["verification"]) == 6 and len(out["cases"]) == 12
 
 
 @pytest.mark.parametrize("failure", ["no trace", "stale hash", "old extension", "unexpected reuse", "host",
@@ -656,6 +692,7 @@ def test_comparison_child_fingerprints_outside_timed_loop(tmp_path, monkeypatch,
     "grow m --verify-selection", "select m --verify-selection --precision mixed",
     "select m --verify-selection --precision fp32 fp32", "select m --verify-selection --sets 2 2",
     "select m --verify-selection --arms bspline bspline",
+    "select m --verify-selection --bspline", "grow m --bspline",
     "select m --verify-selection --repeats 1", "select m --verify-selection --repeats 0",
     "select m --verify-selection --budget 4", "select m --verify-selection --verify-growth",
 ])
