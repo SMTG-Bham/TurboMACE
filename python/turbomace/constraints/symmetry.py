@@ -10,7 +10,6 @@ import numpy as np
 import torch
 
 from .. import _core
-from .._segsum import Segments
 from .._validation import plain
 from .base import Constraint, _Packed, _cat, _number
 
