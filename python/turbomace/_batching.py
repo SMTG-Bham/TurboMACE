@@ -9,6 +9,7 @@ with a look-ahead and a dense-Hessian budget) and stay in the drivers.
 
 from __future__ import annotations
 
+import copy
 import math
 
 import numpy as np
@@ -24,6 +25,26 @@ def _structure_list(structures):
     if isinstance(structures, Atoms):
         return [structures], True
     return list(structures), False
+
+
+_ATOMS_FIELDS = {"_cellobj", "_pbc", "_celldisp", "_constraints", "_calc", "arrays", "info"}
+
+
+def _copy_atoms(atoms):
+    """``atoms.copy()``, some five times faster for an ``ase.Atoms`` without constraints: most of the time goes into the
+    arguments of its constructor. Everything else (subclasses, further attributes) is left to ``Atoms.copy``."""
+    from ase import Atoms
+    from ase.cell import Cell
+
+    old = vars(atoms)
+    if type(atoms) is not Atoms or old.keys() != _ATOMS_FIELDS or old["_constraints"]:
+        return atoms.copy()
+    new = Atoms.__new__(Atoms)
+    vars(new).update(_cellobj=Cell(old["_cellobj"].array.copy()), _pbc=old["_pbc"].copy(),
+                     _celldisp=old["_celldisp"].copy(), _constraints=[], _calc=None,
+                     arrays={name: a.copy() for name, a in old["arrays"].items()},
+                     info=copy.deepcopy(old["info"]) if old["info"] else {})
+    return new
 
 
 def _validate_batch_limits(**limits):

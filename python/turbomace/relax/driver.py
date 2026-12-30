@@ -48,12 +48,13 @@ import os
 import time
 from collections import deque
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from typing import List, Optional
 
 import numpy as np
 import torch
 
-from .._batching import (_atom_budget, _element_groups, _halved_budget,
+from .._batching import (_atom_budget, _copy_atoms, _element_groups, _halved_budget,
                          _is_device_oom, _set_present_elements, _structure_list, _validate_batch_limits)
 from .._driver_graph import EngineReserve, _release_for_optimizer, optimizer_work_bytes
 from .._evaluation import BatchedEvaluator, make_evaluator
@@ -280,13 +281,13 @@ def _result(structure, pos, cell, energy, forces, stress, converged, failed, ste
     """:class:`RelaxResult` of one structure from its rows on the host (``stress``: ``None`` for a fixed cell)."""
     from ase.calculators.singlepoint import SinglePointCalculator
 
-    at, failed = structure.copy(), bool(failed)
+    at, failed = _copy_atoms(structure), bool(failed)
     if not failed:
         at.positions, at.cell = pos, cell
         props = {"energy": float(energy), "forces": forces}
         if stress is not None:
             props["stress"] = voigt6(stress)
-        at.calc = SinglePointCalculator(at, **props)
+        at.calc = SinglePointCalculator(SimpleNamespace(copy=lambda: _copy_atoms(at)), **props)  # (it keeps a copy)
     return RelaxResult(at, float("nan") if failed else float(energy), bool(converged) and not failed, failed,
                        int(steps))
 
@@ -358,8 +359,8 @@ def _stash(b: _Batch, which, keep, pos, cell, finished, dev):
 
 
 class _Finished:
-    """Finished systems on their way to being :class:`RelaxResult`. A result takes the host some 50 microseconds (two
-    copies of an ``ase.Atoms``), so they are built while the GPU computes the run's steps, and the rest at its end."""
+    """Finished systems on their way to being :class:`RelaxResult`. A result takes the host some 30 microseconds
+    (ASE's objects), so they are built while the GPU computes the run's steps, and the rest at its end."""
 
     def __init__(self, structures, results, relax_cell, dev):
         self.structures, self.results, self.relax_cell, self.dev = structures, results, relax_cell, dev
