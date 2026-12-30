@@ -171,7 +171,7 @@ def test_mp0_zero_projection(precision, monkeypatch, tmp_path):
     model.program.save(saved)
     assert Program.load(saved).ops == p.ops
     with monkeypatch.context() as context:
-        context.setattr(zp, "prune_zero_projection", lambda p: p)
+        context.setenv("TM_ZERO_PROJECTION", "0")
         control = load(saved, device="cuda", precision=precision)
     atoms = bulk("Si", "diamond", a=5.43, cubic=True) * 8
     for seed in (17, 20):

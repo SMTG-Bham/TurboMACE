@@ -35,8 +35,14 @@ This uses the same rule on every CUDA device.
 Setting `TM_LIN_FOLD=0` disables both the Python CPU radial rewrite and
 the usual CPU linear compositions. It cannot restore removed element rows.
 
-The CUDA loader automatically checks eligible fp32 and mixed models for
-[zero angular projections](../guide/compute.md#choose-an-engine).
+The loader automatically checks models on the CPU, and fp32 and mixed models on
+CUDA, for [zero angular projections](../guide/compute.md#choose-an-engine).
+In fp64 on the CPU, it also sets weights of at most 2⁻¹⁵⁰ to zero, unless
+`TM_FLUSH_SUBNORMAL=0` is set.
+In fp64 the loader keeps both the angular channels and the individual
+weights when the parameter scale check in the linked guide fails.
+`TM_ZERO_PROJECTION=0` disables both optimisations.
+The LAMMPS pair style makes these checks on the CPU.
 With `precision="fp32"` and `radial="exact"`, this check can also remove
 unused trailing columns of the final radial projection at load time.
 With `precision="fp32"` and `radial="spline"`, CUDA can pack eligible
@@ -1070,7 +1076,7 @@ can also increase fp32 errors.
 | `TM_CONV_SIMD=0` | Use the baseline CPU convolution backward loops. |
 | `TM_CONV_TILE_ZMM=0/1` | Select 32-byte (0) or 64-byte (1) vectors for eligible AVX-512 tiled forward convolutions. The default is 1 in fp64. In fp32 it is 1 on processors with AVX512-FP16 (Intel from Sapphire Rapids on) and 0 on others. |
 | `TM_CONV_TILE=0/1/2` | Select per-edge (0), order-preserving tiled (1) or reordered tiled (2) CPU convolution. Default 2 on v3/v4, 1 on base/arm64 for eligible layers. `TM_CONV_TILE_EDGES` sets edges per tile (1–64). |
-| `TM_FLUSH_SUBNORMAL=0` | Preserve subnormal operation parameters during export and load. The default flushes them to zero in engine precision. |
+| `TM_FLUSH_SUBNORMAL=0` | Preserve subnormal operation parameters during export and load. The default flushes them to zero in engine precision, and on the CPU in fp64 also linear and contraction weights of at most 2⁻¹⁵⁰, whose products become subnormal. |
 | `TM_LIN_FIXED=0` | Use thread-count-dependent tasks for CPU BLAS linears. |
 | `TM_LIN_KERNEL=0/1` | Use BLAS (0) or the packed CPU linear kernel (1). The default is packed on Linux arm64 and on x86-64 builds with FMA and either AVX2 or AVX-512F. Other builds use BLAS. |
 | `TM_LIN_PREFETCH=0` | Disable weight prefetch in large packed CPU linear blocks. |

@@ -238,12 +238,33 @@ feature. Existing fp32 spline exports need no changes. Fitting and validation
 still cover the full table. The message `factored joint radial derivative`
 identifies a launch that uses this sum.
 
-With CUDA and `precision="fp32"` or `"mixed"`, the Python loader checks for
-a convolution followed by a linear projection and a scalar symmetric
-contraction. If all angular projection weights become zero in the engine
-precision and no other operation uses those intermediates, the loader
+On the CPU, and with CUDA in `precision="fp32"` or `"mixed"`, the
+loader checks for a convolution followed by a linear projection and a
+scalar symmetric contraction. If all angular projection weights become
+zero in fp32 and no other operation uses those intermediates, the loader
 can skip those angular channels. This also works for moving atoms.
 The original program is available through `model.program`.
+
+The second layers of MACE-MP-0 small and medium have such weights, below
+1e-96. In fp64 on the CPU they are left out as well. Every term of the
+contraction has two of them as factors, so all of these terms together are
+far below the rounding of a double. Other channels of the MP-0 models have
+some of these weights too. In fp64 they lead to subnormal numbers, which a
+CPU computes very slowly, so the loader sets weights of at most 2⁻¹⁵⁰ to zero
+for the fp64 CPU engine. See [TinyWeights.lean](https://github.com/SMTG-Bham/TurboMACE/blob/main/proofs/TinyWeights.lean)
+for the bounds. Energies, forces and stresses kept all their bits in every
+comparison with the full MP-0 calculation.
+
+Large factors elsewhere in a model can make a tiny weight significant.
+Before dropping any fp64 weights the loader multiplies the largest
+absolute value in each floating-point parameter tensor and the explicit
+energy and activation scales, counting factors below one as one. It
+keeps the original parameters if the product reaches 2⁹⁷. Such a factor
+could bring 2⁻¹⁵⁰ up to half an ulp at one. This screens for rescaled
+weights. It does not bound the activations, the number of neighbours
+or cancellation in a particular calculation. Set `TM_ZERO_PROJECTION=0`
+before loading to compare against the original projections. The LAMMPS
+pair style makes the same checks on the CPU, but not yet with CUDA.
 
 With `precision="fp32"` and `radial="exact"`, the loader also checks which
 radial columns the remaining convolutions read. If they all use a prefix

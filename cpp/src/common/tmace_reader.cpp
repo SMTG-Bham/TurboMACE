@@ -1,5 +1,6 @@
 // Native .tmace reader and shared in-memory lowering; see turbomace/tmace_reader.hpp.
 #include "turbomace/tmace_reader.hpp"
+#include "turbomace/subnormal.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -908,6 +909,135 @@ void fold_linears(Lowered& L) {
     const bool b = fold_through_add(L);
     if (!a && !b) break;
   }
+}
+
+// ---------------------------------------------------------------- weights that round to zero in float32
+namespace {
+using Irreps3 = std::vector<int64_t>;  // (mul, l, parity) triples
+Irreps3 blocks(const Irreps3& ir, size_t n) { return Irreps3(ir.begin(), ir.begin() + std::ptrdiff_t(3 * n)); }
+
+// The scalar part of conv c -> linear l -> scalar symcon s when the weights of all other components round to zero in
+// float32. False: the ops stay as they are.
+bool prune_chain(OpCall& c, OpCall& l, OpCall& s, bool fp64) {
+  for (const OpCall* op : {&c, &l, &s})
+    if (!op->weights.empty()) return false;  // borrowed tensors: materialize first
+  const Irreps3 mid = l.params.I.at("irreps_in"), ir = l.params.I.at("irreps_out");
+  const std::vector<int64_t> ins = c.params.I.at("instructions"), paths = l.params.I.at("paths");
+  const size_t np = paths.size() / 2, nb = ir.size() / 3;
+  if (nb < 2 || np < 2 || ins.size() != 4 * np || mid.size() != 3 * np || c.params.I.at("irreps_out") != mid ||
+      s.params.I.at("irreps_in") != ir || s.params.I.at("irreps_out") != blocks(ir, 1) || ir[1] != 0 || ir[2] != 1 ||
+      l.params.I.count("bias_blocks") || l.params.I.count("accumulate_f64") || s.params.I.count("mono1"))
+    return false;
+  for (size_t b = 1; b < nb; ++b)
+    if (ir[3 * b + 1] == 0) return false;
+  size_t n = 0;  // paths of the scalars, which come first
+  while (n < np && paths[2 * n + 1] == 0) ++n;
+  if (n == 0 || n == np) return false;
+  for (size_t j = 0; j < np; ++j) {
+    const int64_t y = paths[2 * j + 1];
+    if (paths[2 * j] != int64_t(j) || ins[4 * j + 1] != int64_t(j) || (j >= n && (y < 1 || y >= int64_t(nb))))
+      return false;
+    if (j < n) continue;
+    for (double w : l.params.F.at("w" + std::to_string(j)))
+      if (nonzero_in_fp32(w)) return false;
+  }
+  const std::vector<int64_t> mono = s.params.I.at("mono0"), idx = s.params.I.at("uidx0");
+  const std::vector<double> val = s.params.F.at("uval0");
+  const auto& shape = s.params.shape.at("mono0");
+  if (shape.size() != 2 || shape[1] < 1 || idx.size() != 3 * val.size()) return false;
+  const size_t width = size_t(shape[1]), n_mono = mono.size() / width;
+  std::vector<int64_t> killed(n_mono, 0), new_mono;  // left out components of each monomial
+  for (size_t m = 0; m < n_mono; ++m) {
+    for (size_t k = 0; k < width; ++k) {  // component 0 is the scalar, -1 is padding
+      if (mono[m * width + k] < -1) return false;
+      killed[m] += mono[m * width + k] > 0;
+    }
+  }
+  std::vector<int64_t> new_id(n_mono, -1), new_idx;
+  std::vector<double> new_val;
+  for (size_t m = 0; m < n_mono; ++m) {
+    if (killed[m]) continue;
+    new_id[m] = int64_t(new_mono.size() / width);
+    new_mono.insert(new_mono.end(), mono.begin() + std::ptrdiff_t(m * width), mono.begin() + std::ptrdiff_t((m + 1) * width));
+  }
+  for (size_t q = 0; q < val.size(); ++q) {
+    const int64_t m = idx[3 * q + 1];
+    if (m < 0 || size_t(m) >= n_mono) return false;
+    if (new_id[size_t(m)] < 0) {
+      if (fp64 && killed[size_t(m)] < 2) return false;
+      continue;
+    }
+    new_idx.insert(new_idx.end(), {idx[3 * q], new_id[size_t(m)], idx[3 * q + 2]});
+    new_val.push_back(val[q]);
+  }
+  if (new_val.empty()) return false;
+
+  auto ints = [](OpCall& op, const std::string& k, std::vector<int64_t> v, std::vector<int64_t> sh = {}) {
+    op.params.shape[k] = sh.empty() ? std::vector<int64_t>{int64_t(v.size())} : std::move(sh);
+    op.params.I[k] = std::move(v);
+  };
+  for (size_t j = n; j < np; ++j) {
+    const std::string js = std::to_string(j);
+    for (const std::string& k : {"cg_idx" + js, "cg_val" + js, "w" + js})
+      for (OpCall* op : {&c, &l}) {
+        op->params.I.erase(k);
+        op->params.F.erase(k);
+        op->params.shape.erase(k);
+      }
+  }
+  ints(c, "irreps_out", blocks(mid, n));
+  ints(c, "instructions", std::vector<int64_t>(ins.begin(), ins.begin() + std::ptrdiff_t(4 * n)));
+  ints(l, "irreps_in", blocks(mid, n));
+  ints(l, "irreps_out", blocks(ir, 1));
+  ints(l, "paths", std::vector<int64_t>(paths.begin(), paths.begin() + std::ptrdiff_t(2 * n)));
+  ints(s, "irreps_in", blocks(ir, 1));
+  const int64_t rows = int64_t(new_mono.size() / width), terms = int64_t(new_val.size());
+  ints(s, "mono0", std::move(new_mono), {rows, int64_t(width)});
+  ints(s, "uidx0", std::move(new_idx), {terms, 3});
+  s.params.shape["uval0"] = {terms};
+  s.params.F["uval0"] = std::move(new_val);
+  return true;
+}
+
+// Whether large factors could undo a tiny weight in float64 (turbomace._zero_projection.rescaled): the product of the
+// largest value of every array, where one below 1 counts as 1, reaches 2^97, which brings 2^-150 up to half an ulp
+// at 1. Values that are not finite count as large.
+bool rescaled(const Lowered& L) {
+  double gain = 1.0;
+  for (const auto& op : L.ops)
+    for (const auto& [key, v] : op.params.F) {
+      double top = 1.0;
+      for (double x : v) {
+        if (!(std::abs(x) < 0x1p97)) return true;
+        top = std::max(top, std::abs(x));
+      }
+      gain *= top;
+      if (gain >= 0x1p97) return true;
+    }
+  return false;
+}
+}  // namespace
+
+void drop_dead_weights(Lowered& L, bool fp64) {
+  if (!env_on("TM_ZERO_PROJECTION") || L.long_range || L.field_model || L.les) return;
+  if (fp64 && rescaled(L)) return;
+  std::map<int, int> uses;
+  for (const auto& op : L.ops)
+    for (int v : op.in) ++uses[v];
+  for (size_t j = 0; j + 2 < L.ops.size(); ++j) {
+    OpCall &c = L.ops[j], &l = L.ops[j + 1], &s = L.ops[j + 2];
+    if (c.kind == "conv" && l.kind == "linear" && s.kind == "symcon" && c.in.size() == 3 &&
+        l.in == std::vector<int>{c.out} && s.in == std::vector<int>{l.out} && uses[c.out] == 1 && uses[l.out] == 1 &&
+        prune_chain(c, l, s, fp64))
+      break;
+  }
+  if (!fp64 || !env_on_prefix("TM_FLUSH_SUBNORMAL")) return;
+  for (auto& op : L.ops)
+    if (op.kind == "linear" || op.kind == "elem_linear" || op.kind == "symcon")
+      for (auto& [key, v] : op.params.F)
+        if (key[0] == 'w')
+          for (double& w : v)
+            if (!nonzero_in_fp32(w)) w = 0.0;
 }
 
 Lowered read(const std::string& path) { return read(path, nullptr); }
