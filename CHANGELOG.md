@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- CPU force and stress calls with spline tables evaluate the radial weights
+  and their derivatives inside the backward convolution kernels. On one core
+  with AVX-512 a call takes 14 to 26% less time for MACE-OFF23 small and
+  MACE-MPA-0. Set `TM_CONV_BWD_ROWS=0` for the previous kernels.
+
 - [MD can call the model every few steps](docs/guide/md.md#call-the-model-every-few-steps)
   with `MD(model, fast_model=fast, full_every=K)`. `fit_fast_model` fits the
   inexpensive model that is integrated in between to a short ordinary run.

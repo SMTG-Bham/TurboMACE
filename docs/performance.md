@@ -1089,6 +1089,11 @@ backward kernels use 64-byte vectors from 64 channels when a row fits
 whole pairs of vectors. Energy-only calls skip that work. Keep the forward
 kernel setting fixed. See the [r2SCAN measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cpu-conv-backward-avx512.md).
 
+The backward kernels evaluate an edge's radial spline in registers. To
+measure this, run force and stress calls with `TM_CONV_BWD_ROWS=0` and the
+default in separate processes, and change the coordinates between calls so
+that the edges read different rows of the table.
+
 In fp32, AVX-512DQ builds reduce each 16-lane angular derivative in
 registers. The additions still pair the lower half with the upper half
 at every step. See the [reduction measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cpu-angular-sums.md).
