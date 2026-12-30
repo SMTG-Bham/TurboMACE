@@ -6,8 +6,9 @@
   one 1.3 to 1.6 and 1.7 to 3.0 times, and the large one 1.2 to 1.5 times in fp64. The weights of all angular components
   in the last layer of the small and the medium model are below 1e-96. The loader leaves these components out, as CUDA
   does in fp32, and node arrays take up to 41% less memory. In fp64 it also sets other weights of at most 2⁻¹⁵⁰ to zero,
-  whose products were subnormal. Energies, forces and stresses keep all their bits. Set `TM_ZERO_PROJECTION=0` for the
-  full calculation.
+  whose products were subnormal. The tested MACE-MP-0 energies, forces and stresses kept all their bits.
+  Models with large compensating scales can need even tiny weights. The fp64 loader screens for large
+  factors. Set `TM_ZERO_PROJECTION=0` to retain the full calculation.
 
 - The CPU stores its radial tables as [quintic B-splines](docs/accuracy.md#b-spline-tables), 7 to 14 times smaller
   than cubic tables: 306 to 21 MB for MACE-MP-0 medium and 2,962 to 360 MB for MACE-MPA-0 with twelve elements in fp64.
