@@ -121,14 +121,26 @@ np.savez(sys.argv[1], **outputs)
 """
 
 
-@pytest.mark.parametrize("precision", ["fp32", "mixed", "fp64"])
-def test_batches_take_the_schedules_of_single_systems(tmp_path, precision):
+@pytest.mark.parametrize("precision,bspline", [
+    pytest.param("fp32", False, id="fp32"),
+    pytest.param("mixed", False, id="mixed"),
+    pytest.param("fp64", False, id="fp64"),
+    pytest.param("fp64", True, id="fp64-bspline"),
+])
+def test_batches_take_the_schedules_of_single_systems(tmp_path, precision, bspline):
     """A batch gives the results of its structures alone, with and without the schedules tuned on single ones."""
     tolerance = 1e-11 if precision == "fp64" else 3e-5
     runs = {}
+    # B-spline rows can use the fp64 receiver path without paired cubic
+    # planes. Exercise the skin list with both choices of batch schedule.
+    options = {"TM_BSPLINE": "1", "TM_SKIN_ROWS": "1", "TM_DEBUG": "1"} if bspline else {}
     for setting in ("0", "1"):
-        env = python_env({"TM_BATCH_SCHEDULES": setting}, remove=("TM_JIT", "TM_GRAPH", "TM_DETERMINISTIC"))
-        run_python(_BATCHES, tmp_path / f"{setting}.npz", precision, cwd=ROOT, env=env)
+        env = python_env({"TM_BATCH_SCHEDULES": setting, **options},
+                         remove=("TM_JIT", "TM_GRAPH", "TM_DETERMINISTIC", "TM_BSPLINE", "TM_CUDA_QUINTIC",
+                                 "TM_TABLE_DEVICE", "TM_SPLINE_PLANES", "TM_CONV_ATOMIC", "TM_SKIN_ROWS"))
+        child = run_python(_BATCHES, tmp_path / f"{setting}.npz", precision, cwd=ROOT, env=env)
+        if bspline:
+            assert "CUDA radial: bspline," in child.stderr, child.stderr[-2000:]
         with np.load(tmp_path / f"{setting}.npz") as f:
             runs[setting] = {key: f[key] for key in f.files}
     for setting, run in runs.items():
