@@ -15,6 +15,7 @@ import numpy as np
 # Scaled as in tests/support/polar_cases.check(rel=True), checked against FP32_CONTRACT.
 LIMITS = {"energy_per_atom": 2e-5, "forces": 2e-4, "stress": 2e-5}
 WEIGHT_MODES = ("fp32", "tensor-int8", "ulp-int8")
+TABLES = ("cubic", "bspline", "quintic", "xtable")
 
 
 def compressed_cells():
@@ -82,14 +83,14 @@ def compare(actual, reference, n):
     return result
 
 
-def _radial_path(model, radial):
+def _radial_path(model, radial, require_table=None):
     """Check each prepared operator. Even one exact fallback invalidates a spline run."""
     notices = list(model.notices)
     if model.device == "hpu":
         # Gaudi only implements spline evaluation. Its per-convolution device
         # buffers cannot be compared to the native per-radial coefficient counts.
         providers, total = {}, None
-        matched = model.radial == radial == "spline"
+        matched = model.radial == radial == "spline" and require_table is None
     else:
         memory = model.engine.memory_report()
         providers = {k: int(v) for k, v in memory.items() if k.startswith("radial ")}
@@ -100,12 +101,12 @@ def _radial_path(model, radial):
             if radial == "exact":
                 matched &= mode == "exact" and size == 0
             else:
-                matched &= mode in ("cubic", "bspline", "quintic", "xtable") and size > 0
+                matched &= mode in TABLES and size > 0 and (require_table is None or mode == require_table)
     if radial == "spline" and any("falling back to the exact radial MLP" in n for n in notices):
         matched = False
     error = model.spline_error
     return {
-        "passed": matched, "operators": providers, "spline_table_bytes": total,
+        "passed": matched, "operators": providers, "spline_table_bytes": total, "required_table": require_table,
         "spline_tol": model.spline_tol,
         "spline_mem_budget": getattr(model, "spline_mem_budget", None),
         "sampled_spline_error": error if np.isfinite(error) else None, "notices": notices,
@@ -187,7 +188,7 @@ def _round_weights(program, mode):
 
 
 def run(program, device, radial, precision="fp32", spline_tol=1e-7, spline_mem_budget=None, *,
-        round_embedding=None, round_weights=None, nearby=False, holdout=False):
+        round_embedding=None, round_weights=None, nearby=False, holdout=False, require_table=None):
     from turbomace import load
     from turbomace.reference.executor import compute_atoms
 
@@ -195,6 +196,8 @@ def run(program, device, radial, precision="fp32", spline_tol=1e-7, spline_mem_b
         raise ValueError("expected an exported MACE-POLAR model")
     if not np.isfinite(spline_tol) or spline_tol <= 0:
         raise ValueError("spline_tol must be finite and positive")
+    if require_table is not None and (radial != "spline" or require_table not in TABLES):
+        raise ValueError("--require-table needs --radial spline and a known table format")
     probe = program
     cast = None
     storage = None
@@ -216,11 +219,18 @@ def run(program, device, radial, precision="fp32", spline_tol=1e-7, spline_mem_b
     cases = list(holdout_cells() if holdout else compressed_cells())
     if nearby:
         cases.extend(nearby_cells())
+    failed_frames = []
     for label, atoms in cases:
         ref = compute_atoms(program, [atoms])
         rows[label] = compare(model.compute([atoms]), ref, len(atoms))
+        # A later preparation can hide a fallback. Retain the first bad report.
+        current = _radial_path(model, radial, require_table)
+        if not failed_frames:
+            path = dict(current, reported_frame=label)
+        if not current["passed"]:
+            failed_frames.append(label)
+    path["failed_frames"] = failed_frames
     failures = {k: sum(not row[k]["passed"] for row in rows.values()) for k in LIMITS}
-    path = _radial_path(model, radial)
     return {"device": device, "precision": precision, "radial": radial, "oracle": "reference-fp64",
             "panel": "holdout" if holdout else "nearby" if nearby else "standard",
             "embedding_cast": cast, "weight_storage": storage, "radial_check": path, "contract": "FP32_CONTRACT",
@@ -235,6 +245,8 @@ def main(argv=None):
     parser.add_argument("--precision", choices=("fp32", "fp64"), default="fp32",
                         help="native precision. Both runs check the same fp32 limits")
     parser.add_argument("--radial", choices=("exact", "spline"), default="exact")
+    parser.add_argument("--require-table", choices=TABLES,
+                        help="fail if any operator on any frame uses a different spline format, without forcing it")
     control = parser.add_mutually_exclusive_group()
     control.add_argument("--round-embedding", choices=("H", "O", "HO"),
                          help="CPU fp64 exact only. Round these h0 rows to fp32 in a copy and keep the reference intact")
@@ -254,7 +266,8 @@ def main(argv=None):
     digest = _file_hash(args.model)
     report = run(Program.load(str(args.model)), args.device, args.radial, args.precision,
                  args.spline_tol, args.spline_mem_budget, round_embedding=args.round_embedding,
-                 round_weights=args.round_weights, nearby=args.nearby, holdout=args.holdout)
+                 round_weights=args.round_weights, nearby=args.nearby, holdout=args.holdout,
+                 require_table=args.require_table)
     report["model_sha256"] = digest
     if args.device == "cpu":
         from turbomace import _isa
@@ -278,7 +291,8 @@ def main(argv=None):
     if path["spline_table_bytes"] is not None:
         print(f"spline coefficients {path['spline_table_bytes']} bytes  {path['operators']}")
     if not path["passed"]:
-        print(f"FAILED to verify {args.radial} evaluation for every radial operator. "
+        requested = args.require_table or args.radial
+        print(f"FAILED to verify {requested} evaluation for every radial operator at {path['reported_frame']}. "
               "Check the engine notices and rebuild the native extension if the report lacks radial entries.")
     for key in LIMITS:
         frames = report["frames"]
