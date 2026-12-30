@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from support.helpers import sample_structures
-from support.model_cases import rescaled_contraction_export, rescaled_radial_export, variant_export
+from support.model_cases import cubic_radial_pair, rescaled_contraction_export, rescaled_radial_export, variant_export
 from turbomace import load
 from turbomace import _zero_projection as zp
 from turbomace.neighbors import build_graph
@@ -101,6 +101,11 @@ def test_fp64_radial_scales(monkeypatch, split, flush):
 def test_fp64_contraction_scales(monkeypatch, name, power):
     """A power below 97 can undo a tiny weight when a monomial repeats the input."""
     _check_fp64_scaling(monkeypatch, variant_export(name), rescaled_contraction_export(name, power), "1")
+
+
+def test_fp64_radial_group_before_contractions(monkeypatch):
+    """The last radial matrix and the activations on either side of it all multiply."""
+    _check_fp64_scaling(monkeypatch, *cubic_radial_pair(), "1")
 
 
 def _check_fp64_scaling(monkeypatch, p, q, flush):

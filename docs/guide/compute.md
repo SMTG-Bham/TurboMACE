@@ -260,16 +260,21 @@ Before dropping any fp64 weights the loader multiplies the largest
 absolute value in each floating-point parameter tensor and the explicit
 energy and activation scales, counting factors below one as one. Each
 layer's activation counts separately, including inside the radial network.
-The loader also follows the largest factor of each operation along the
-graph. It takes the larger input scale at a sum, multiplies input scales
-at a convolution and counts a contraction's input once per factor of its
-longest monomial. For example, an input scaled by 2⁵⁵ can undo a factor
-of 2⁻¹⁶⁵ in a cubic term.
+The loader keeps the original parameters if this product reaches 2⁹⁷,
+which could bring 2⁻¹⁵⁰ up to half an ulp at one.
 
-The loader keeps the original parameters if either product reaches 2⁹⁷.
-Such a factor could bring 2⁻¹⁵⁰ up to half an ulp at one. This screens
-for rescaled weights. It does not bound all products of parameters within
-an operation, the activations, the number of neighbours
+A second check follows the largest factor of each operation along the
+graph. It multiplies successive weights and activation scales in the same
+radial network and takes the largest product across parallel groups.
+It takes the larger input scale at a sum, multiplies input scales at a
+convolution and counts a contraction's input once per factor of its
+longest monomial. For example, an input scaled by 2⁵⁵ can undo a factor
+of 2⁻¹⁶⁵ in a cubic term. If the path scale reaches 2⁹⁷, the loader checks
+the actual weights that round to zero. It keeps the original parameters
+if this scale could bring one of them up to 2⁻⁵³.
+
+These checks screen for rescaled weights. They do not bound all products
+of parameters, the activations, the number of neighbours
 or cancellation in a particular calculation. Set `TM_ZERO_PROJECTION=0`
 before loading to compare against the original projections. The LAMMPS
 pair style makes the same checks on the CPU, but not yet with CUDA.
