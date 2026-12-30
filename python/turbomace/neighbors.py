@@ -1668,6 +1668,8 @@ def packed_skin(model, n: int, cells, pbc, device=None, atoms=None, numbers=()) 
         device = torch.device("cuda", model._cuda_index())
     if not env_set("TM_SKIN_ROWS") and torch.cuda.get_device_capability(device) not in PACKED_SKIN_GPUS:
         return 0.0
+    if atoms is not None and np.any(np.asarray(atoms) <= 0):
+        return 0.0  # an empty member has no volume per atom
     if not _packs_rows(model, n, numbers):
         return 0.0
     if not _wide_fits(model, n, device):
