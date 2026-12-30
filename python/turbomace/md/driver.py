@@ -467,8 +467,8 @@ class MD(_SimulationConfig):
         has moved half of it. The default ``"auto"`` is 1.0 on a CUDA model when an engine call of the run
         has under 1024 atoms, and 0.5 otherwise (larger batches, other devices, ``domains``). Eligible
         sparse-output NVE runs on SM100 can select 0.64 for slower systems of 256 to 1023 atoms.
-        MP-0 and MPA-0 type models use up to 2.0 for one structure on SM80 and SM100, where the skin
-        costs little (see the MD guide). The returned ``stats.skin`` reports the value used.
+        Periodic runs of most spline models use up to 2.0 on SM80 and SM100, where the skin costs little
+        (see the MD guide). The returned ``stats.skin`` reports the value used.
     max_atoms : int, optional
         Atom budget of a batch. Default: from free device memory on CUDA (halved and retried after
         an out-of-memory error), 4096 on the CPU.
@@ -1099,14 +1099,17 @@ def _admit(queue, budget, max_systems, units=None):
     return taken
 
 
-def _packed_skin(cfg, items, dev, model):
-    """The automatic skin of a run whose lists have the active edges first, or 0 for the usual width."""
-    if cfg["skin"] != "auto" or len(items) != 1 or dev.type != "cuda":
+def _packed_skin(cfg, items, dev, model, n_call=None):
+    """The automatic skin of a run whose lists have the active edges first, or 0 for the usual width. ``n_call``: the
+    most atoms of an engine call (default: all of them)."""
+    if cfg["skin"] != "auto" or dev.type != "cuda":
         return 0.0
-    item = items[0]
     if isinstance(model, _multistep.SplitModel):  # rebuilds cost two searches: as wide as the full model's own runs
         model = model.models[1]
-    return packed_skin(model, item.n, item.cell, item.pbc, dev)
+    atoms = np.array([item.n for item in items])
+    return packed_skin(model, int(atoms.sum()) if n_call is None else n_call, np.array([item.cell for item in items]),
+                       np.array([item.pbc for item in items]), dev, atoms,
+                       np.concatenate([item.numbers for item in items]))
 
 
 def _fixed_cell_tuning(cfg, items, dev, model):
@@ -1181,7 +1184,7 @@ class _BatchedMDRun:
         tuned = _fixed_cell_tuning(self.cfg, self.items, self.dev, self.tm) if len(self.structures) == 1 else None
         self.tuned_fixed_cell = tuned is not None
         width = tuned if self.tuned_fixed_cell else resolve_skin(self.cfg["skin"], n_call, self.kind in ("cuda", "hip"))
-        width = max(width, _packed_skin(self.cfg, self.items, self.dev, self.tm))
+        width = max(width, _packed_skin(self.cfg, self.items, self.dev, self.tm, n_call))
         self.cfg = dict(self.cfg, skin=width)
         self.stats.skin = self.cfg["skin"]
         self.r_list = self.tm.r_max + self.cfg["skin"]

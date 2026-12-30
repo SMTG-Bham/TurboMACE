@@ -11,6 +11,17 @@
   the neighbour list are taken for the whole list at once. Results are
   unchanged.
 
+- CUDA batches on SM80 and SM100 leave the neighbours in the skin out of
+  the convolutions, as calls with one structure do. Set `TM_SKIN_ROWS=0`
+  to read every stored edge.
+
+- [`skin="auto"`](docs/guide/md.md#neighbour-list-skin) uses the wide
+  neighbour list of up to 2 Å for periodic batches in MD, and for every
+  model whose calls can leave the skin out. Until now only single
+  structures with MP-0 and MPA-0 type models did. MACE-OFF23 is one of the
+  models that gain. Runs that leave little GPU memory free keep the usual
+  width.
+
 - [MD can call the model every few steps](docs/guide/md.md#call-the-model-every-few-steps)
   with `MD(model, fast_model=fast, full_every=K)`. `fit_fast_model` fits the
   inexpensive model that is integrated in between to a short ordinary run.

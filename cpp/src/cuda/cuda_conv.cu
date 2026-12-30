@@ -7938,11 +7938,11 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
   }
   // no pass of this conv gathers over the senders' lists: H needs no gradient or the receiver pass adds it
   // (backward()'s test for an untiled call), and the weights come from the spline tables
-  bool rows_only(CudaEngineImpl& E) {
+  bool rows_only(CudaEngineImpl& E, int64_t N) {
     if (!spline_w(E) || cg_fallback(E) || conv_fuse_env() == 1) return false;
     if constexpr (sizeof(fp) == 8)
       if (paired_planes() && !spl(E).paired_layout()) return false;
-    return !E.val(in[0]).needs_grad || (k_recv_ga(E) && k_recv(E) && !split_on(E, 'r', E.g.N));
+    return !E.val(in[0]).needs_grad || (k_recv_ga(E) && k_recv(E) && !split_on(E, 'r', N));
   }
   void forward(CudaEngineImpl& E) override {
     const WholeView whole(E);
@@ -8934,10 +8934,10 @@ bool conv_fixed_all(CudaEngineImpl& E) {
   return any;
 }
 
-bool conv_rows_only(CudaEngineImpl& E) {
+bool conv_rows_only(CudaEngineImpl& E, int64_t N) {
   if (!conv_atomic_on()) return false;
   for (const auto& op : E.ops)
-    if (auto* cv = dynamic_cast<CConv*>(op.get()); cv && !cv->rows_only(E)) return false;
+    if (auto* cv = dynamic_cast<CConv*>(op.get()); cv && !cv->rows_only(E, N)) return false;
   return true;
 }
 
