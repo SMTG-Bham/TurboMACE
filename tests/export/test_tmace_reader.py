@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from support.lowering_cases import Recorder as _Recorder
-from support.model_cases import VARIANTS
+from support.model_cases import VARIANTS, rescaled_radial_export
 from turbomace import _core
 from turbomace import _zero_projection as zp
 from turbomace.lowering import lower
@@ -163,5 +163,19 @@ def test_rescaled_weights_as_in_python(tmp_path, variant_cases, powers):
     scaled = replace(prog, tensors=tensors, ops=ops)
     assert zp.rescaled(scaled) == (max(powers.values()) > 97 or sum(p for p in powers.values() if p > 0) > 97)
     path = str(tmp_path / "m.tmace")
+    scaled.save(path)
+    _compare(path, drop="fp64")
+
+
+@pytest.mark.parametrize("split", [False, True])
+@pytest.mark.parametrize("flush", ["0", "1"])
+def test_fp64_radial_scales(tmp_path, monkeypatch, split, flush):
+    """Keep the channels when successive activation factors can undo their scale."""
+    monkeypatch.setenv("TM_ZERO_PROJECTION", "1")
+    monkeypatch.setenv("TM_FLUSH_SUBNORMAL", flush)
+    scaled = rescaled_radial_export(split)
+    assert zp.rescaled(scaled)
+    assert zp.prune_zero_projection(scaled, double=True) is not scaled
+    path = str(tmp_path / "nested.tmace")
     scaled.save(path)
     _compare(path, drop="fp64")
