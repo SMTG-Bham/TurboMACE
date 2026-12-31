@@ -452,6 +452,10 @@ def test_hiprtc_convolution_shares_the_weight_view_and_disables_capture(tmp_path
 def test_generic_symcon_keeps_a_separate_backward(tmp_path, translator):
     translator.generate(ROOT, tmp_path)
     symcon = (tmp_path / "hip_symcon.hip").read_text()
+    # The generic forward has no NVRTC density fold. Declaring its extra read would refer to
+    # a flag that is removed together with the CUDA tree kernels.
+    assert "ndf_gen" not in symcon
+    assert "fwd_by_consumer" not in symcon
     assert "static constexpr bool joint_fb() { return false; }" in symcon
     assert "fb_did" not in symcon
     assert "jit_joint" not in symcon
