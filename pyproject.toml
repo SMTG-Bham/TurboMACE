@@ -82,6 +82,7 @@ patch = ["subprocess"]
 omit = [
     "*/turbomace/md/_stepgraph.py",  # CUDA-graph replay of the MD step
     "*/turbomace/md/_opes_cuda.py",  # Triton kernels
+    "*/turbomace/md/_expanded_cuda.py",
     "*/turbomace/_cuda_io.py",  # packed CUDA transfers
     # The Gaudi modules that drive the card or run its compiler. The kernel generators (gen_*.py) and harmonics.py are
     # plain Python and stay in: tests/backends/gaudi/test_gaudi_generators.py runs their kernels on the CPU.
@@ -121,6 +122,7 @@ exclude_also = [
     "def _held_search\\(",  # _driver_graph.py: the same search for the drivers' rebuilds
     "def _engine_search\\(",
     "def _cuda_normals\\(",  # _hashrng.py: the counter-based normals as one CUDA kernel
+    "and torch\\.cuda\\.get_device_capability\\(b\\.pos\\.device\\)\\[0\\] >= 8",  # expanded.py, opes.py: the Triton kernels
     "class FusedStep:",  # relax/_fused.py: the L-BFGS step as one CUDA kernel
     "if type\\(b\\.cellf\\) not in \\(ExpCell, FrechetCell\\) if b\\.relax_cell",  # relax/_fused.py: the cells it takes
     "return FusedStep\\(",
