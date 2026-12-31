@@ -1666,6 +1666,14 @@ struct CConv : COp {
   // conv built (R->sp.mxt; a radial preparation resets that, and the next conv preparation builds it again).
   int compact_cd_jit = 0;
   bool bspl_jit = false;  // the spline-weight module reads quintic B-spline rows (DeviceSpline::bspline)
+  // Another layout of the table rows needs another module with its own registers. The fallbacks that the last one
+  // needed would otherwise stay, and with them the order of its sums.
+  void new_rows() {
+    kept_src[0].clear();
+    jit_tried = false;
+    recv_wide[0] = recv_wider[0] = recv_k_off[0] = recv_k_nobounds[0] = false;
+    fwd_bounds_off[0] = l0_bounds_off = gx_off[0][0] = gx_off[1][0] = alch_k_off[0] = alch_k_nobounds[0] = false;
+  }
   bool h16_jit = false;
   bool mixed_receiver = false;
   int64_t mx16_nout = 0;  // (the table's columns when generated)
@@ -7691,8 +7699,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       const bool rows = static_cast<const CudaRadial*>(E.val(in[2]).provider)->sp.bspline();
       if (bspl_jit != rows) {
         bspl_jit = rows;
-        kept_src[0].clear();
-        jit_tried = false;
+        new_rows();
         alternatives.reset();
       }
     }
@@ -7706,8 +7713,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       // previously loaded module must always match the final representation.
       if (compact_cd_jit != packed) {
         compact_cd_jit = packed;
-        kept_src[0].clear();
-        jit_tried = false;
+        new_rows();
       }
     }
     if (wm && !jit_wm_tried && jit_materialised()) {
