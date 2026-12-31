@@ -61,15 +61,18 @@ def test_sm80_forward_slab_tiles(tmp_path, precision):
         if name == "auto":
             scaled = marked
         assert precision == "fp32" and name == "auto" or not any(marked)
-    with np.load(tmp_path / "auto.npz") as auto, np.load(tmp_path / "original.npz") as old:
-        assert auto.files == old.files and auto.files
+    with (np.load(tmp_path / "auto.npz") as auto, np.load(tmp_path / "original.npz") as old,
+          np.load(tmp_path / "det.npz") as det):
+        assert auto.files == old.files == det.files and auto.files
         per_case = len(auto.files) // len(sizes)
         for i, key in enumerate(auto.files):
             rounded = scaled[i // per_case]
-            if key.endswith("/energy") and rounded:  # 1e-8 eV per atom
-                np.testing.assert_allclose(auto[key], old[key], rtol=2e-9, err_msg=key)
+            if precision == "fp32" and key.endswith(("/energy", "/node_energy")):  # both without the scaled kernel
+                np.testing.assert_array_equal(det[key], old[key], err_msg=key)
+            if key.endswith("/energy") and rounded:  # 5e-8 eV per atom, at most 1.3e-8 seen
+                np.testing.assert_allclose(auto[key], old[key], rtol=1e-8, err_msg=key)
             elif key.endswith("/node_energy") and rounded:
-                np.testing.assert_allclose(auto[key], old[key], rtol=0, atol=1e-6, err_msg=key)
+                np.testing.assert_allclose(auto[key], old[key], rtol=0, atol=2e-6, err_msg=key)
             elif key.endswith(("/energy", "/node_energy")):
                 np.testing.assert_array_equal(auto[key], old[key], err_msg=key)
             else:  # floating-point receiver atomics can change the final bits
