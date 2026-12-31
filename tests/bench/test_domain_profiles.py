@@ -147,3 +147,125 @@ def test_missing_or_mixed_profiles(tmp_path):
     del records[1]["ghosts"]
     with pytest.raises(ValueError, match="ghosts"):
         profiles.summarise(_log(tmp_path, records), "small", 2)
+
+
+def _events(*, legacy=False, change=None, job="1003954"):
+    rows = [_profile(i, prof=False, clocks=True)["HALO"] for i in [1, 0]]
+    header = dict(_run()[0], prof=False)
+    if legacy:
+        header.pop("protocol")
+        header["ms_per_step"] = 2.01
+        for row in rows:
+            for k in ("job", "gpus", "atoms", "steps", "rounds"):
+                row.pop(k, None)
+    if change:
+        change(header, rows)
+    return [dict(kind="DD", log="job.log", job=job, data=header),
+            *(dict(kind="HALO", log="job.log", job=job, data=r) for r in rows)]
+
+
+def _archive(tmp_path, records):
+    path = tmp_path / "events.jsonl"
+    path.write_text("".join(json.dumps(r) + "\n" for r in records))
+    return path
+
+
+def test_partial_clocks_are_not_measured_zeros():
+    acc = dict.fromkeys(profiles.TIMES + profiles.COUNTS, 0)
+    packed = profiles.pack(acc, {"halo_overlap_fwd": 10, "halo_rounds": 10}, 25)
+    assert not list(profiles.rank_records(packed, prof=False, rank=0, gpus=2, atoms=15, steps=10,
+                                         tag="t", job="1", step_ms=2, owned=7, ghosts=11))
+
+
+def test_exposed_gap_is_measured_on_each_rank(tmp_path, capsys):
+    def skew(_, rows):
+        rows[0].update(gap_fwd_ms=.11, gap_bwd_ms=.32, gap_ms=.43)
+        rows[1].update(gap_fwd_ms=.25, gap_bwd_ms=.10, gap_ms=.350001)  # rounded separately
+    records = _events(change=skew)
+    path = _archive(tmp_path, records)
+    out = tmp_path / "summary.json"
+    assert profiles.main([str(path), "--events", "--tag", "small", "--gpus", "2",
+                          "--output", str(out)]) == 0
+    assert "gap_ms" in capsys.readouterr().out
+    result = json.loads(out.read_text())
+    assert result["job"] == "1003954"
+    assert [r["rank"] for r in result["ranks"]] == [0, 1]
+    assert result["ranges"]["gap_ms"]["max"] == .43
+    assert result["ranges"]["gap_ms"]["max_ranks"] == [1]
+    assert result["ranges"]["gap_fwd_ms"]["max_ranks"] == [0]
+    assert result["ranges"]["gap_bwd_ms"]["max_ranks"] == [1]
+    assert result["ranges"]["cb_ms"]["max"] == .09
+    assert result["step_ms"] == 3.01
+
+
+def test_legacy_event_rows_require_one_identifiable_launch(tmp_path):
+    a = _events(legacy=True)
+    a[1]["data"]["gap_ms"] += .01  # independently rounded to hundredths in old logs
+    b = _events(legacy=True, job="1003955")
+    b[0]["data"]["job"] = "1003955"
+    path = _archive(tmp_path, a + b)
+    with pytest.raises(ValueError, match="exactly one"):
+        profiles.halo_summary(path, "small", 2)
+    result = profiles.halo_summary(path, "small", 2, job="1003954")
+    assert result["step_ms"] == 2.01 and result["protocol"] is None
+    # One archived job has only a stray row, with the same tag and log name as eight complete jobs.
+    orphan = dict(a[1], job="1003956")
+    assert profiles.halo_summary(_archive(tmp_path, a + [orphan]), "small", 2, job="1003954") == result
+    with pytest.raises(ValueError, match="missing"):
+        profiles.halo_summary(_archive(tmp_path, a[:2] + [orphan]), "small", 2, job="1003954")
+    # Old rows omitted GPU count. Do not assign them to one of two launches by matching times.
+    more = [dict(a[0], data=dict(a[0]["data"], gpus=3))]
+    with pytest.raises(ValueError, match="ambiguous"):
+        profiles.halo_summary(_archive(tmp_path, a + more), "small", 2)
+    for rec in a[1:]:
+        rec["data"]["gpus"] = 2
+    assert profiles.halo_summary(_archive(tmp_path, more + a), "small", 2)["gpus"] == 2
+
+
+@pytest.mark.parametrize("change, message", [
+    (lambda h, rows: rows.pop(), "missing"),
+    (lambda h, rows: rows.append(rows[1]), "duplicate"),
+    (lambda h, rows: rows[0].update(rank=True), "rank"),
+    (lambda h, rows: rows[0].update(job="200001"), "job"),
+    (lambda h, rows: h.update(prof=True), "profile"),
+    (lambda h, rows: rows[0].update(atoms=17), "atoms"),
+    (lambda h, rows: rows[0].update(steps=20), "steps"),
+    (lambda h, rows: rows[0].update(gap_ms=.99), "sum"),
+    (lambda h, rows: rows[0].update(gap_ms=3.5, gap_fwd_ms=3.18), "step"),
+    (lambda h, rows: rows[0].update(gap_bwd_ms=float("inf")), "gap_bwd_ms"),
+    (lambda h, rows: rows[0].update(cb_ms=-1), "cb_ms"),
+    (lambda h, rows: rows[0].update(rounds_per_step=0), "round"),
+    (lambda h, rows: rows[0].update(rounds=14), "round"),
+    (lambda h, rows: rows[0].update(overlapped=[20, 10]), "overlap"),
+    (lambda h, rows: rows[0].update(overlapped=[True, 1]), "overlap"),
+    (lambda h, rows: h.update(ms_per_step=2.01), "maximum"),
+])
+def test_bad_event_rows(tmp_path, change, message):
+    with pytest.raises(ValueError, match=message):
+        profiles.halo_summary(_archive(tmp_path, _events(change=change)), "small", 2)
+
+
+def test_short_intervals_survive_the_gather():
+    acc = dict.fromkeys(profiles.TIMES + profiles.COUNTS, 0)
+    clocks = dict(zip(profiles.HALO_KEYS, [12, 4, 800, 200, 100, 100]))
+    packed = profiles.pack(acc, clocks, 25)
+    records = dict(profiles.rank_records(packed, prof=False, rank=0, gpus=2, atoms=15, steps=100,
+                                         tag="t", job="1", step_ms=2, owned=7, ghosts=11))
+    h = records["HALO"]
+    assert h["rounds"] == 200 and h["rounds_per_step"] == 2
+    assert h["gap_fwd_ms"] == .00012 and h["gap_bwd_ms"] == .00004 and h["gap_ms"] == .00016
+
+
+def test_raw_event_log_and_separate_rank_files(tmp_path):
+    log = tmp_path / "events-100001.log"
+    records = _events(legacy=True)
+    log.write_text("".join(f"{r['kind']} {json.dumps(r['data'])}\n" for r in records))
+    result = profiles.halo_summary(log, "small", 2)
+    assert result["job"] == "1003954"  # the header wins over the filename
+    records[1]["log"] = "rank-1.log"
+    assert profiles.halo_summary(_archive(tmp_path, records), "small", 2) == result
+    del records[1]["job"]
+    with pytest.raises(ValueError, match="separate logs"):
+        profiles.halo_summary(_archive(tmp_path, records), "small", 2)
+    with pytest.raises(SystemExit):
+        profiles.main([str(log), "--job", "1003954", "--tag", "small", "--gpus", "2"])

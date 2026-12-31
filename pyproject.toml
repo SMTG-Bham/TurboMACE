@@ -120,6 +120,7 @@ exclude_also = [
     "def _prepare_search\\(",  # model.py: the engine's own search
     "def _held_search\\(",  # _driver_graph.py: the same search for the drivers' rebuilds
     "def _engine_search\\(",
+    "def _cuda_normals\\(",  # _hashrng.py: the counter-based normals as one CUDA kernel
     "class FusedStep:",  # relax/_fused.py: the L-BFGS step as one CUDA kernel
     "if type\\(b\\.cellf\\) not in \\(ExpCell, FrechetCell\\) if b\\.relax_cell",  # relax/_fused.py: the cells it takes
     "return FusedStep\\(",

@@ -7,6 +7,12 @@
   time they act on a step. The matrix exponentials of `Melchionna` no longer
   make the host wait for the GPU. Results change by rounding.
 
+- Noise from counters (`MD(..., noise="hash")`, `domains=`, `GLE`, `QTB` and
+  path integrals) takes one kernel on CUDA and one loop on the CPU instead of
+  20 to 150 tensor operations per draw, and `Langevin` steps with it run in
+  the fused CUDA kernels. The random numbers are the same, on CUDA to
+  rounding, so continued runs keep their noise.
+
 - The CPU stores its radial tables as [quintic B-splines](docs/accuracy.md#b-spline-tables), 7 to 14 times smaller
   than cubic tables: 306 to 21 MB for MACE-MP-0 medium and 2,962 to 360 MB for MACE-MPA-0 with twelve elements in fp64.
   The fp64 tables are built to a tenth of `spline_tol`, so energies are 2 to 10 times and pressures 6 to 34 times
@@ -16,9 +22,26 @@
 - Atoms need less memory: node arrays take 38.7 instead of 46.7 KB per atom for MACE-MPA-0 on CUDA in fp32 without
   tiles, and 45.8 instead of 51.9 KB for MACE-MP-0 medium on the CPU. CUDA builds its radial tables with a quarter of
   the temporary memory, which set the peak of small systems. Results are unchanged.
+- The CPU needs 48 bytes less per edge: the edge gradients are written into the memory of the node arrays, which are
+  no longer needed then, and the unit vectors are formed where they are read. For SrTiO3 with a cutoff of 6 Å that is
+  3.5 KB per atom, about 6% of the engine's memory for MACE-MPA-0 in fp32. Results are unchanged.
 - Element pairs whose covalent radii have the same sum to 2⁻⁴⁰ Å share a radial table. Sums that differed by
   rounding had separate tables. The CPU's search for cubic tables starts from the neighbouring segment and takes
   about half the time (`TM_GRID_NEIGHBOUR=0` for the previous search).
+
+- CPU force and stress calls with spline tables evaluate the radial weights
+  and their derivatives inside the backward convolution kernels. On one core
+  with AVX-512 a call takes 14 to 26% less time for MACE-OFF23 small and
+  MACE-MPA-0. Set `TM_CONV_BWD_ROWS=0` for the previous kernels.
+- CPU force and stress calls fetch the data of the reverse edges into the
+  cache ahead of the backward convolution. With B-spline tables in fp32 a call
+  for 5,184 atoms with MACE-OFF23 small takes 7% less time on one core. Results
+  are the same bits.
+- On AVX-512 processors the CPU many-body products use 64-byte vectors, and
+  linear layers whose last block of columns is at most half full (96 channels
+  in fp32) no longer compute the empty half. On processors with AVX512-FP16
+  the tiled forward convolutions use 64-byte vectors in fp32 as well. Results
+  are the same bits. MACE-OFF23 small takes about 13% less time in fp32.
 
 - CUDA `Relaxation` of long lists of small structures builds the result
   objects while the GPU computes, and refills its batches by the step times

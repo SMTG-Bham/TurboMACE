@@ -11,6 +11,11 @@
 // row r. Sums per system run in row order.
 namespace turbomace::relax_host {
 
+// Exponential preconditioner on three-component atom rows. Off-diagonal entries accumulate in edge order.
+// Returns false for an edge outside [0, n).
+bool laplacian(int64_t n, int64_t edges, const int64_t* snd, const int64_t* rcv, const double* off,
+               const double* diag, const double* u, double* out);
+
 struct Rows {
   int64_t n = 0;                   // rows
   int64_t n_systems = 0;

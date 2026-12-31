@@ -199,11 +199,17 @@ def test_bead_forces_match_independent_evaluation(synthetic):
 def test_bead_forces_with_dispersion(synthetic):
     """A dispersion-corrected model (D4) gets each bead system's cell, periodicity and total charge: batched beads
     match each bead evaluated alone, and a short run stays finite."""
-    from turbomace import Dispersion, load
+    from turbomace import Dispersion, _core, load
     from turbomace.pimd import pimd
 
     cut = {"cn": 6, "disp2": 8, "disp3": 6}
-    tm = load(synthetic, dispersion=Dispersion(model="d4", method="pbe", atm=False, cutoff=cut, skin=0.0))
+    d4 = Dispersion(model="d4", method="pbe", atm=False, cutoff=cut, skin=0.0)
+    if not getattr(_core, "has_host_dispersion", False):
+        # A build without D4 must reject the request before it can silently drop the correction.
+        with pytest.raises(RuntimeError, match="TURBOMACE_DISPERSION=OFF"):
+            load(synthetic, dispersion=d4)
+        return
+    tm = load(synthetic, dispersion=d4)
     structures = _structures()
     structures[1].info["total_charge"] = 1.0
     state = state_from(structures, P=2)

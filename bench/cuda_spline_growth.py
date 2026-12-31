@@ -8,7 +8,7 @@ ARMS = ("incremental", "rebuild", "fresh")
 THRESHOLD = 0.03
 
 
-def plan(triples, repeats):
+def plan(triples, repeats, *, bspline=False):
     """Profile and check all three preparations, then alternate which growth path runs first."""
     rows = iter(triples)
     for first in rows:
@@ -23,6 +23,9 @@ def plan(triples, repeats):
                 flags = dict(TM_TABLE_DEVICE=1, TM_TABLE_CACHE=0, TM_TABLE_TRACE=1,
                              TM_TABLE_HASH=int(verify), TM_PROFILE=int(verify),
                              TM_DETERMINISTIC=1, TM_CONV_ATOMIC=0, **env)
+                if bspline:
+                    flags["TM_BSPLINE"] = 1
+                    run["required_radial"] = "bspline"
                 yield label, run, flags
 
 
@@ -75,6 +78,9 @@ def check(row, spec, uuid, checks):
         row["error"] = "expected one device table per preparation, check exact or host fallback"
         return
     for i, t in enumerate(tables):
+        if spec.get("required_radial") and t["radial"] != spec["required_radial"]:
+            row["error"] = f"expected {spec['required_radial']} at preparation {i + 1}, got {t['radial']}"
+            return
         if (t["radial"] not in ("cubic", "bspline", "quintic") or min(t["rows"], t["bytes"], t["pairs"]) <= 0
                 or not 0 <= t["reused"] <= t["pairs"] or not 0 <= t["error"] < math.inf
                 or (t["reused"] and (i == 0 or arm != "incremental"))):
@@ -89,6 +95,7 @@ def check(row, spec, uuid, checks):
         if (len(hashes) != len(tables) or len(row.get("tables", [])) != len(tables)
                 or len(row.get("search_ms", [])) < len(tables)
                 or any(not re.fullmatch("[0-9a-f]{64}", h["hash"])
+                       or (t["radial"] == "bspline" and t["bytes"] != b["bytes"])
                        or (h["rows"], h["tables"], h["error"], b["radial"])
                        != (t["rows"], t["pairs"], t["error"], t["radial"])
                        for h, t, b in zip(hashes, tables, row["tables"]))):

@@ -28,8 +28,8 @@ print(out["energy"], out["charges"], out["dipole"])
 Use `precision="fp64"` on CPU for stress-sensitive calculations in small, compressed
 periodic cells. On 25 two-atom H/O structures the fp32 CPU engine exceeded the
 scaled stress limit on three frames with MACE-POLAR-1-M and seven with
-MACE-POLAR-1-L. The S model passed all 25. Exact and spline radial evaluation
-gave the same failure counts, although the failing frames could change. These
+MACE-POLAR-1-L. The S model passed all 25. In that run, exact and cubic radial
+evaluation gave the same failure counts, although the failing frames could change. These
 are [numerical stress tests](https://github.com/SMTG-Bham/TurboMACE/issues/1119).
 Check the geometries and model you plan to use separately.
 
@@ -48,6 +48,14 @@ The JSON report records each frame, component and error, along with the
 radial methods, table sizes and preparation notices. The command exits with
 a nonzero status if a comparison fails or if the engine switches even one
 radial operator to exact evaluation during a spline check.
+
+Add `--require-table bspline` or `--require-table cubic` to check the table
+on every frame with `--radial spline`. The
+[CPU table comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/polar-tables-2026-12-30.md)
+covers 101 cells for each of S, M and L. In fp64, exact and B-spline
+evaluation passed all three limits. Two L stresses exceeded the limit with
+cubic tables at `--spline-tol 1e-7` and passed at `1e-8`. In fp32 both
+M and L had force and stress failures with all three radial methods.
 
 On CPU the JSON also identifies the loaded module by its name, vector
 features and SHA-256. Compare these fields across builds. A local

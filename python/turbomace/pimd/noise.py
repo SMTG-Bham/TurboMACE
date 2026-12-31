@@ -10,14 +10,12 @@ noise for the observed intermediate momentum.
 A noise key is ``(walker id << 40) + (mode << 24) + atom`` (walkers below ``2^23``, beads below ``2^16``, atoms of a
 walker below ``2^24``). Keys are hashed once per run (:func:`hashed_keys`); each draw XORs in a tag mixed from the
 seed and the counter and runs the counter-based generator of
-:func:`turbomace.domain_decomposition.system._hash_normal` (the same xorshift-multiply rounds and Box-Muller
-transform) on a stream of its own, with its six uniforms per key computed as one ``[n, 6]`` tensor so that a draw is
-about twenty kernels on a GPU.
+:func:`turbomace._hashrng.normals` on a stream of its own.
 """
 
 from __future__ import annotations
 
-from .._hashrng import KEY_MUL, MASK as _MASK, OFFSET, STREAM_MUL, box_muller, rounds, unit
+from .._hashrng import MASK as _MASK, normals as _normals, rounds
 
 __all__ = ["BAROSTAT", "INIT_MOMENTA", "INIT_POSITIONS", "THERMOSTAT", "counter_tag", "hashed_keys", "mode_keys",
            "normals", "normals_tagged", "seed_tag", "stage_seed"]
@@ -55,16 +53,6 @@ def mode_keys(walker_ids, local_index, P: int, device):
     return (walker_ids[None, :] << 40) + (k << 24) + local_index[None, :]
 
 
-def _normals6(ids, stream: int):
-    """Standard normals ``(len(ids), 3)``: :func:`~turbomace.domain_decomposition.system._hash_normal`'s rounds on
-    all six uniforms at once."""
-    import torch
-
-    k = torch.arange(6, dtype=torch.int64, device=ids.device)
-    x = ids[:, None] * KEY_MUL + ((stream * 6 + k) * STREAM_MUL + OFFSET)[None, :]
-    return box_muller(unit(rounds(x), torch.float64), 3)
-
-
 def seed_tag(seed: int) -> int:
     """The seed's part of every draw's tag (a host integer, fixed per run)."""
     return _mix_int(int(seed) & _MASK)
@@ -88,7 +76,7 @@ def counter_tag(seedtag: int, counter):
 
 def normals_tagged(hkeys, tag, purpose: int):
     """:func:`normals` of hashed keys with a tag tensor from :func:`counter_tag`."""
-    return _normals6(hkeys.reshape(-1) ^ tag, _STREAM + int(purpose)).view(*hkeys.shape, 3)
+    return _normals(hkeys.reshape(-1) ^ tag, _STREAM + int(purpose)).view(*hkeys.shape, 3)
 
 
 def normals(keys, seed: int, purpose: int, counter: int, hashed: bool = False):
@@ -96,4 +84,4 @@ def normals(keys, seed: int, purpose: int, counter: int, hashed: bool = False):
     ``counter``."""
     tag = _mix_int((_mix_int(int(seed) & _MASK) ^ (int(counter) * 0x9E3779B97F4A7C1 + 0x632BE5AB)) & _MASK)
     x = (keys.reshape(-1) if hashed else _mix(keys.reshape(-1))) ^ tag
-    return _normals6(x, _STREAM + int(purpose)).view(*keys.shape, 3)
+    return _normals(x, _STREAM + int(purpose)).view(*keys.shape, 3)

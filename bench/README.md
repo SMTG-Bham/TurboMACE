@@ -911,7 +911,14 @@ periodic H/O cells in [#1119](https://github.com/SMTG-Bham/TurboMACE/issues/1119
 `.tmace` model with H and O. Each structure runs alone. The command reports every failure in the JSON
 file and exits with status 1 if any frame exceeds the scaled energy, force or stress limit. The model
 checksum identifies the export. Use `--radial spline` for a separate spline check.
+Add `--require-table bspline` or `--require-table cubic` to check the actual format of
+every operator after each frame. This option leaves the engine choice alone. For example,
+to compare the CPU default with the old tables, repeat the run with `TM_BSPLINE=0`
+and require cubic. A fallback fails the check even if every error is below its limit.
+The report lists the failed frames and keeps the first mismatching memory report.
 Use `--nearby` to include 12 more displacements, or `--holdout` for an independent set of 64.
+The [CPU table comparison](baselines/polar-tables-2026-12-30.md) gives coefficient sizes
+and failures for both precisions on the S, M and L exports across all 101 cells.
 The [weight precision comparison](baselines/polar-storage-2026-12-29.md) tests reduced storage with
 fp64 arithmetic and gives the model checksums and commands.
 
@@ -973,6 +980,23 @@ from `bench.domain.collect` use the same command on the `.jsonl` file.
 transfer callback. Both occur inside `compute`. Avoid adding nested times
 or maxima from different ranks. The [profile checks](baselines/domain-scaling-2026-12.md#check-profile-coverage)
 show how to compare these counters.
+
+Use CUDA events to measure the gap that remains during overlap. Leave
+`--prof` off so that the profiling barriers do not interrupt it.
+
+```bash
+TM_HALO_TIME=1 MASTER_ADDR=$(hostname) MASTER_PORT=29502 srun -n 8 --gres=gpu:8 \
+    turbomace bench domain 29 110 --model "$OMAT_TMACE" --tag strong15-events >strong15-events.log
+turbomace bench domain --rank-summary strong15-events.log --events --gpus 8 \
+    --tag strong15-events --output events.json
+```
+
+With a collected archive, `--job` selects one launch when tags repeat across jobs.
+Use `gap_ms` for the exposed forward and reverse time on the same rank.
+The callback can overlap device work. The
+[Sulis comparison](baselines/domain-scaling-2026-12.md#exposed-halo-time)
+shows how the remaining wait changes with the number of nodes. For throughput,
+repeat with both event collection and profiling off.
 
 Collect the job logs and check strong scaling for a fixed cell with
 matching labels on each rank count. Quote the tag pattern to keep the
@@ -1225,6 +1249,7 @@ which already contains Li.
 
 ```bash
 python -m bench.cuda_spline_tables grow "$TM_OMAT_TMACE" --verify-growth --sets 8 12 --add 3 --repeats 4 --output omat-growth.json
+python -m bench.cuda_spline_tables grow "$TM_OMAT_TMACE" --verify-growth --bspline --sets 8 12 --add 3 --repeats 4 --output omat-bspline-growth.json
 python -m bench.cuda_spline_tables grow "$TM_REPEATED_MPA0" --verify-growth --sets 8 12 30 --repeats 4 --output mpa-growth.json
 ```
 
@@ -1236,6 +1261,12 @@ and stress must agree. The profile includes column scaling, search and
 fill times. An exact or host fallback stops this comparison. Zero reused
 pairs is a valid measurement, for example when the grid or polynomial
 order changes. Check the `reused` and `built` counts in `summary`.
+
+The second command forces B-splines in each worker. It checks the device
+table type for the starting set, the addition and the fresh build, including
+timed calls. Use `--bspline` for this check. Workers clear an inherited
+`TM_BSPLINE` setting. Leave the option off to measure automatic selection,
+which can change the table format when a new element arrives.
 
 Timed processes alternate which growth path goes first and include a
 fresh control per round. They disable profiling and table hashing, keep
@@ -1304,10 +1335,11 @@ outputs against the CPU fp64 exact model and checks a repeat.
 Start from a clean environment with the CPU pinned near the device,
 a recorded build and a trusted export in `MPA`. Keep the default budget
 on both sides. The baseline tries cubic and falls back to exact.
-Automatic selection can also use quintic before falling back.
+When cubic tables exceed the budget, automatic selection tries quintic
+B-splines, then quintic interpolation, before falling back to exact.
 
 ```bash
-unset TM_CUDA_QUINTIC TM_PROFILE TM_TABLE_HASH TM_TABLE_TRACE
+unset TM_BSPLINE TM_CUDA_QUINTIC TM_PROFILE TM_TABLE_HASH TM_TABLE_TRACE
 export TM_DETERMINISTIC=1 TM_CONV_ATOMIC=0
 args=(--config bench/configs/cuda_spline_policy.json --model "$MPA" --require-all --require-controlled)
 TM_CUDA_QUINTIC=0 python -m bench.suite run "${args[@]}" --output cubic-only.json
@@ -1317,14 +1349,16 @@ python -m bench.suite compare cubic-only.json automatic.json --require-controlle
 ```
 
 The 3% comparison checks the GPU UUID, binary, budget and recorded switches.
-Of the recorded table switches, only `TM_CUDA_QUINTIC` can differ. Read both radial reports to distinguish an
+Of the recorded table switches, only `TM_CUDA_QUINTIC` can differ.
+Leave `TM_BSPLINE` unset for both runs. The cubic control ignores it,
+but it would override the automatic choice. Read both radial reports to distinguish an
 actual change from two identical choices. A zero-byte exact entry means the
 MLP ran. Repeat noisy pairs in reverse launch order and keep both sets of
 timings. Report first-call latency separately. Record atom-steps/s from
 `timing.atoms_per_second` and host RSS from before the oracle.
 
 The device memory figure is a device-wide snapshot after timing. For
-sampled peaks and preparation profiles, run all four choices separately.
+sampled peaks and preparation profiles, run all five choices separately.
 Check capacity first. The archived 30-element forced fp64 cubic run peaked
 near 19,800 MiB. Sampling can miss brief allocations.
 
@@ -1333,9 +1367,12 @@ python -m bench.cuda_spline_tables select "$MPA" --verify-selection \
     --sets 2 8 12 30 --precision fp32 fp64 --output select.json
 ```
 
-This command runs 64 cases with two fresh processes per choice, precision
-and cell. The automatic and exact runs use the device default budget. The
-forced cubic and quintic runs allow up to 64 GiB per table. Each worker
+The command first warms up the cubic, B-spline, quintic and exact paths on
+the two-element cell in each precision. B-spline rows have a separate
+compiled receiver. These eight warm-ups are excluded from the 80 measured
+runs, two fresh processes per choice, precision and cell. The automatic
+and exact runs use the device default budget. The forced cubic, B-spline
+and quintic runs allow up to 64 GiB per table. Each measured worker
 compares the first and final outputs bitwise, then evaluates the same
 structure on CPU in fp64 with exact radial functions. The CPU evaluation
 starts after both the timed loop and the device memory sampling window.
