@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import torch
 
-_EXPM, _INVERSE, _UNROTATE, _DET = range(4)  # md_cell::Op
+_SYM_EXPM, _INVERSE, _UNROTATE, _DET, _EXPM = range(5)  # md_cell::Op
 
 
 def _native(op, a, b=None):
@@ -40,11 +40,17 @@ def graph_safe() -> bool:
 
 def sym_expm(m):
     """``exp`` of the symmetric part of ``(S, 3, 3)`` matrices."""
-    out = _native(_EXPM, m)
+    out = _native(_SYM_EXPM, m)
     if out is None:
         w, q = torch.linalg.eigh(0.5 * (m + m.transpose(1, 2)))
         out = (q * torch.exp(w)[:, None, :]) @ q.transpose(1, 2)
     return out
+
+
+def expm(m):
+    """``exp`` of ``(S, 3, 3)`` matrices; a triangular one stays triangular."""
+    out = _native(_EXPM, m)
+    return torch.linalg.matrix_exp(m) if out is None else out
 
 
 def inverse(m):

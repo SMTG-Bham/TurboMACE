@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The `Melchionna` barostat runs in the CUDA step graphs, and it, its
+  thermostat and `MaskedMTK` take one loop on the CPU or one CUDA kernel each
+  time they act on a step. The matrix exponentials of `Melchionna` no longer
+  make the host wait for the GPU. Results change by rounding.
+
 - Noise from counters (`MD(..., noise="hash")`, `domains=`, `GLE`, `QTB` and
   path integrals) takes one kernel on CUDA and one loop on the CPU instead of
   20 to 150 tensor operations per draw, and `Langevin` steps with it run in
