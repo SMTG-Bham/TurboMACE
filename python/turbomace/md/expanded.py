@@ -1,6 +1,5 @@
 """OPES expanded ensembles in eV, angstrom, K and GPa."""
 
-from functools import lru_cache
 from itertools import product
 
 import numpy as np
@@ -230,64 +229,6 @@ def _append(buffer, count, values, due):
     buffer.scatter_(1, index, torch.where(due[:, None, None], values[:, None], old))
 
 
-@lru_cache(maxsize=1)
-def _thermal_kernel():
-    """Lazy optional CUDA specialization for small temperature ladders."""
-    try:
-        import triton
-        import triton.language as tl
-        from triton.language.extra.cuda import libdevice
-    except ImportError:
-        return None
-
-    @triton.jit
-    def softplus(x):
-        return tl.maximum(x, 0.0) + libdevice.log1p(libdevice.exp(-tl.abs(x)))
-
-    @triton.jit
-    def thermal(
-        U,
-        A,
-        DF,
-        KT,
-        LOG_N,
-        V,
-        DU,
-        COUNT,
-        RCT,
-        STEP,
-        END,
-        PACE,
-        N: tl.constexpr,
-        BLOCK: tl.constexpr,
-    ):
-        # One program per walker. All lanes read the pre-deposition estimator.
-        j = tl.program_id(0)
-        i = tl.arange(0, BLOCK)
-        idx = j * N + i
-        kt = tl.load(KT)
-        a = tl.load(A + idx, i < N, 0.0)
-        df = tl.load(DF + idx, i < N, -float("inf"))
-        logits = df / kt - a * tl.load(U + j)
-        peak = tl.max(logits, 0)
-        w = libdevice.exp(logits - peak)
-        total = tl.sum(w, 0)
-        bias = kt * (tl.load(LOG_N + j) - (peak + libdevice.log(total)))
-        tl.store(V + j, bias)
-        tl.store(DU + j, kt * tl.sum(w * a, 0) / total)
-
-        count = tl.load(COUNT + j)
-        if END + count * PACE == tl.load(STEP):
-            rct = tl.load(RCT + j)
-            arg = (bias - rct) / kt - libdevice.log(count)
-            inc = softplus(arg)
-            tl.store(DF + idx, df + kt * (inc - softplus(logits + arg)), i < N)
-            tl.store(RCT + j, rct + kt * (inc - libdevice.log1p(1.0 / count)))
-            tl.store(COUNT + j, count + 1)
-
-    return thermal
-
-
 class _Expanded:
     def __init__(self, spec, b):
         self.fused = None
@@ -339,8 +280,12 @@ class _Expanded:
             and torch.version.cuda
             and torch.cuda.get_device_capability(b.pos.device)[0] >= 8
         ):
-            self.fused = _thermal_kernel()
-            if self.fused is not None:
+            try:
+                from ._expanded_cuda import thermal
+            except ImportError:
+                pass
+            else:
+                self.fused = thermal
                 self.kt = b.pos.new_tensor(s.kt)
                 self.step = b.pos.new_zeros((), dtype=torch.long)
                 # The fused kernel branches on the device counter. One post

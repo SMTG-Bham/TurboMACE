@@ -13,6 +13,10 @@
   the fused CUDA kernels. The random numbers are the same, on CUDA to
   rounding, so continued runs keep their noise.
 
+- `OPESExpanded` with a `MultiThermal` ladder works on CUDA with Triton
+  before 3.4, which PyTorch 2.7 installs. The first step failed with
+  `NameError: tl is not defined`.
+
 - The CPU stores its radial tables as [quintic B-splines](docs/accuracy.md#b-spline-tables), 7 to 14 times smaller
   than cubic tables: 306 to 21 MB for MACE-MP-0 medium and 2,962 to 360 MB for MACE-MPA-0 with twelve elements in fp64.
   The fp64 tables are built to a tenth of `spline_tol`, so energies are 2 to 10 times and pressures 6 to 34 times
