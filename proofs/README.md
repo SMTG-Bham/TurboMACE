@@ -293,5 +293,12 @@ first fit (`place_in_order` in [arena_plan.hpp](../cpp/src/arena_plan.hpp)) neve
 two arrays overlap that are alive at the same time, whichever order it places them
 in. So the planner can try several orders and keep the smallest. `peak_le` proves
 that no valid placement is smaller than the arrays alive at one time, which is where
-the search stops. Sizes include their padding. The proof assumes correct lifetimes,
-which the [memory tests](../tests/backends/cuda/test_cuda_memory.py) check.
+the search stops. Sizes include their padding.
+
+`arena_eq` and `reads_eq` prove that a schedule in the arena gives the results it
+gives with memory of its own for every array, bit for bit. Each step must write only
+arrays that are alive and read only what an earlier step wrote into an array that is
+still alive. So a workspace that is filled anew, like the basis products of the first
+convolution in the backward pass, counts as two arrays, and other arrays can use its
+memory in between. The proof assumes that the lifetimes in the plan are those of the
+kernels. The [memory tests](../tests/backends/cuda/test_cuda_memory.py) check that.

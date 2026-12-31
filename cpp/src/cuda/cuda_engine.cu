@@ -3172,7 +3172,10 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
       v.grad.own = DBuf<fp>();
       v.grad.view(v.data.p, size_t(Ne * v.cols));
     } else if (v.needs_grad) {
-      v.grad.ensure(size_t(Ne * v.cols));
+      const fp* const g0 = v.grad.p;
+      v.grad.ensure(size_t(Ne * (int(k) == E.Y_id && E.gy_short() ? 4 : v.cols)));  // (gy_room: the rest)
+      // whole rows may be asked for on an unchanged graph (gy_short), whose captured graph holds the old address
+      if (int(k) == E.Y_id && g0 && v.grad.p != g0) E.stale_graph();
     }
     if (was_alias != bool(alias[k])) E.stale_graph();  // a captured graph holds the other gradient address
   }
@@ -3594,6 +3597,7 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
     E.dv_first = E.dv_on;
     E.dv_y_stride = int(E.values[size_t(E.Y_id)].cols);
     if (E.dv_on) E.g_vec.ensure(size_t(3 * E.edge_slots()));
+    else if (!E.y_tiled) E.gy_room();  // (whole rows, zeroed below)
   }
   {
     static const bool ovw_on = env_on("TM_ATT_OVW");

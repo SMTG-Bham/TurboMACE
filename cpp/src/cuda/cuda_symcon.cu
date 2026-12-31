@@ -263,6 +263,9 @@ struct CSymcon : COp {
   bool ndf_gen = false;  // the sources have the two kernels
   CUfunction jit_fwd_nd = nullptr, jit_bwd_ndf = nullptr;
   bool fwd_div_now = false;  // this call's forward read x and scaled it (the backward must too)
+  void fwd_reads(std::vector<int>& v) const override {  // (rho, for that scale)
+    if (nd_op && ndf_gen && nd_op->div_fold()) v.push_back(nd_op->div_fold()->rho);
+  }
   bool ndf_ok(CudaEngineImpl& E) const {
     if (!ndf_gen || !jit_fwd_nd || !jit_bwd_ndf || !jit_bwd_nd || !tree_live || !jit_fwd || !nd_op || !E.tsegs.empty() ||
         E.checkpoint || E.gv.N == 0)

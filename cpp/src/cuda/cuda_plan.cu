@@ -51,11 +51,34 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
         f->y_kept = false;
         div_taken |= int64_t(1) << (i % 63);
       }
+  // The ops' workspaces (COp::arena_work; TM_PLAN_WORK=0: each op has its own buffer). The dry runs of the tile choice
+  // do not count them, as they are placed only beside the node values that an untiled plan has anyway.
+  static const bool work_on = env_on("TM_PLAN_WORK");
+  struct Work {
+    COp* op;
+    const COp* last;
+    int64_t n;
+  };
+  std::vector<Work> works;
+  int64_t work_taken = 0;
+  if (work_on && enabled && !dry && !tr && !checkpoint)
+    for (auto& op : ops) {
+      const COp* last = op.get();
+      const int64_t n = (op->arena_work(*this, N, last) + 63) / 64 * 64;
+      if (n) works.push_back({op.get(), last, n});
+      work_taken += n;
+    }
   if (!dry && plan_key[0] == N && plan_key[1] == int64_t(checkpoint) && plan_key[2] == int64_t(grads) &&
       plan_key[3] == tr && plan_key[4] == int64_t(tile_keep) && plan_key[5] == topology &&
-      plan_key[6] == int64_t(h_offload) && plan_key[7] == int64_t(hk_plan) && plan_key[8] == div_taken)
+      plan_key[6] == int64_t(h_offload) && plan_key[7] == int64_t(hk_plan) && plan_key[8] == div_taken &&
+      plan_key[9] == work_taken)
     return arena_used;
   reorder_ops(tr > 0 && enabled);
+  if (!dry)
+    for (auto& op : ops) {
+      op->work_fwd = op->work_bwd = nullptr;
+      op->work_n = 0;
+    }
   const int n_ops = int(ops.size()), n_val = int(values.size());
   auto planned = [&](int k) {
     const DValue& v = values[size_t(k)];
@@ -483,6 +506,11 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
         g[size_t(k)].add(bh);
       }
     }
+    if (!tr) {  // (without gradients nothing else keeps these values up to this op)
+      std::vector<int> more;
+      op.fwd_reads(more);
+      for (int k : more) read(k, fl);
+    }
     if (runs[size_t(i)]) {
       for (int k : reads[size_t(i)])
         if (!is_local(i, k) && h_conv[size_t(i)] != k) {  // (an offloaded input is read from host memory)
@@ -621,6 +649,54 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
   int arena_order = 0;
   int64_t total = detail::place_lifetimes(bufs);
   if (total * int64_t(sizeof(fp)) >= (int64_t(64) << 20)) total = detail::place_lifetimes_best(bufs, &arena_order);
+  std::vector<std::pair<fp**, fp**>> shared;
+  if (!works.empty()) {
+    std::vector<Buf> with = bufs;
+    std::vector<std::pair<fp**, fp**>> same;  // (an op's output, and its workspace, which is used in its place)
+    auto add = [&](const Work& w, fp** at, fp** value, int lo, int hi) {
+      int64_t n = w.n;
+      const auto b = std::find_if(with.begin(), with.end(), [&](const Buf& x) { return x.dst == value; });
+      if (b != with.end() && b->lo >= lo && b->hi <= hi) {
+        n = std::max(n, b->size);
+        with.erase(b);
+        same.push_back({value, at});
+      }
+      with.push_back({at, n, 0, lo, hi});
+    };
+    for (const Work& w : works) {
+      size_t i = 0, l = 0;
+      for (size_t j = 0; j < ops.size(); ++j) {
+        if (ops[j].get() == w.op) i = j;
+        if (ops[j].get() == w.last) l = j;
+      }
+      const size_t out = size_t(w.op->out);
+      add(w, &w.op->work_fwd, &data_fwd[out], t_fwd[i], std::max(t_fwd[i], t_fwd[l]));
+      if (grads && t_bwd[i] >= 0)
+        add(w, &w.op->work_bwd, &grad_glob[out], t_bwd[l] >= 0 ? std::min(t_bwd[l], t_bwd[i]) : t_bwd[i], t_bwd[i]);
+    }
+    int order = 0;
+    int64_t more = detail::place_lifetimes(with);
+    if (more * int64_t(sizeof(fp)) >= (int64_t(64) << 20)) more = detail::place_lifetimes_best(with, &order);
+    bool take = more <= std::max<int64_t>(total, int64_t(arena.n));
+    if (!take && more < total + work_taken && work_taken * int64_t(sizeof(fp)) <= (int64_t(4) << 30)) {
+      // a larger arena, but by less than buffers of their own would take
+      size_t free_b = 0, total_b = 0;
+      CK(cudaMemGetInfo(&free_b, &total_b));
+      take = double(free_b) + double(arena.n) * sizeof(fp) >
+             1.03 * double(more) * sizeof(fp) + double(size_t(1) << 30) + double(std::max<int64_t>(reserve_ext, 0));
+    }
+    if (env_flag("TM_DEBUG"))
+      fprintf(stderr, "arena: workspaces of %.2f KB/atom %s, %.2f KB/atom with them, %.2f without\n",
+              N ? double(work_taken) * sizeof(fp) / 1024 / N : 0.0, take ? "placed" : "in their own buffers",
+              N ? double(more) * sizeof(fp) / 1024 / N : 0.0, N ? double(total) * sizeof(fp) / 1024 / N : 0.0);
+    if (take) {
+      for (const Work& w : works) w.op->work_n = w.n;
+      bufs = std::move(with);
+      shared = std::move(same);
+      total = more;
+      arena_order = order;
+    }
+  }
   // Tile arena: every tiled segment lays out its buffers from offset 0 (segments never run at the same
   // time), and inside a segment by lifetime over one tile's schedule: the forward ops, then the replayed ops
   // and the backward ops in reverse. Local values have a forward and a backward (replay) data buffer and a
@@ -798,6 +874,8 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
           if (b.dst == &keep_glob[size_t(q)]) { k = q; kind = "keep"; }
           if (b.dst == &h_cache_glob[size_t(q)]) { k = q; kind = "hcache"; }
         }
+        for (const auto& op : ops)
+          if (b.dst == &op->work_fwd || b.dst == &op->work_bwd) { k = op->out; kind = "work"; }
         fprintf(stderr, " %d.%s(%s,%.2f KB,[%d,%d])", k, kind,
                 k >= 0 && producer[size_t(k)] >= 0 ? ops[size_t(producer[size_t(k)])]->tag.c_str() : "-",
                 N ? b.size * 4.0 / 1024 / N : 0.0, b.lo, b.hi);
@@ -819,6 +897,7 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
   if (arena.p != old) stale_graph();  // a captured graph holds the old addresses
   arena_used = total;
   for (const Buf& b : bufs) *b.dst = arena.p + b.off;
+  for (const auto& [value, work] : shared) *value = *work;
   for (const auto& h : h_list)
     if (h.direct) data_fwd[size_t(h.v)] = h_host_dev + h.host_off;
   if (tile_total) {
@@ -894,6 +973,7 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
   plan_key[6] = int64_t(h_offload);
   plan_key[7] = int64_t(hk_plan);
   plan_key[8] = div_taken;
+  plan_key[9] = work_taken;
   active_tile_rows = tr;
   return total;
 }

@@ -1755,7 +1755,11 @@ struct CConv : COp {
     DBuf<double> Wb;               // [K][K]: basis function k = sum_b Wb[b][k] column J_b
     DBuf<double> X;                // [K][ncol], unrounded: Q and the folded G are formed in double, rounded once
     DBuf<int64_t> woff;            // [paths] first column of the path, relative to lo
-    DBuf<fp> cg, P;                // [paths], [N nY][Z Kp]
+    DBuf<fp> cg;                   // [paths]
+    // [N nY][Z Kp]: the sums over the edges in the forward, their gradient (written anew) in the backward. In the node
+    // arena where the plan placed the two (arena), else a buffer of its own
+    Slot P;
+    bool arena = false;
     DBuf<fp> bt;                   // compact table: [rows][4 Kp]
     // TM_CONV_BASIS_SEG: this call's edges inside the cutoff grouped per (receiver, sender element) (k_basis_seg)
     DBuf<int32_t> seg, perm;       // [N (Z + 1)] first positions, [edges] edge ids
@@ -2616,9 +2620,11 @@ struct CConv : COp {
       if (ep[ne + e + 1] > ep[ne + e] && ep[e + 1] == ep[e]) return false;
     return true;
   }
-  // P holds N nY Z Kp values: 12 kB per atom for three elements in fp32, 24 kB in fp64 (half of it projected). It is not
-  // in the plan's estimate, so beyond basis_base it is taken only from memory that neither the plan nor the next
-  // neighbour list and graph build need, and given back when the graph's size changes (compute) or with the workspace.
+  // P holds N nY Z Kp values: 12 kB per atom for three elements in fp32, 24 kB in fp64 (half of it projected). The plan
+  // places it in the node arena where it fits beside the few node values alive at the ends of a call (arena_work). A
+  // buffer of its own is not in the tile choice's estimate, so beyond basis_base it is taken only from memory that
+  // neither the plan nor the next neighbour list and graph build need, and given back when the graph's size changes
+  // (compute) or with the workspace.
   static int64_t basis_base() {
     static const int64_t bytes = std::max<int64_t>(env_int("TM_CONV_BASIS_FREE_MB", 4096), 0) << 20;
     return bytes;
@@ -2628,13 +2634,49 @@ struct CConv : COp {
     return size_t(97.0 * double(std::max<int64_t>(E.g.E, 0))) + (size_t(1) << 30) + size_t(std::max<int64_t>(E.reserve_ext, 0));
   }
   int64_t large_held() const override {
-    const int64_t b = int64_t(bs.P.n * sizeof(fp));
+    const int64_t b = int64_t(bs.P.own.n * sizeof(fp));
     return b > basis_base() ? b : 0;
   }
   void release_large(CudaEngineImpl& E) override {
     if (!large_held()) return;
-    bs.P = DBuf<fp>();
+    bs.P.own = DBuf<fp>();
+    bs.P.view(nullptr, 0);
     E.stale_graph();  // (a captured graph holds the old address)
+  }
+  static int64_t basis_fixed_mb() {
+    static const int64_t mb = env_int("TM_CONV_BASIS_MB", -1);
+    return mb;
+  }
+  static int64_t basis_floor(const CudaEngineImpl& E) {
+    static const int64_t nmin = env_int("TM_CONV_BASIS_MIN", sizeof(fp) == sizeof(float) ? 200 : 0);
+    static const int64_t mx_nmin = env_int("TM_MX_BASIS_MIN", 300);  // mixed precision (#746): from this many nodes
+    return E.mixed ? mx_nmin : nmin;
+  }
+  static int64_t basis_zmax() {
+    static const int64_t zmax = env_int("TM_CONV_BASIS_ZMAX", 8);
+    return zmax;
+  }
+  bool basis_folds(const CudaEngineImpl& E) const {  // the linear makes the products itself: this op's output is not used
+    auto listed = [&](const std::vector<int>& v) { return std::find(v.begin(), v.end(), out) != v.end(); };
+    return bs.lin && !bs.lf.taken() && !listed(E.out_values) && !listed(E.grad_out_values);
+  }
+  // P for the plan. basis_now decides later whether the call takes the basis path, and allocates where this said none
+  int64_t arena_work(const CudaEngineImpl& E, int64_t N, const COp*& last) const override {
+    if (!bs.ok || !basis_folds(E) || basis_fixed_mb() == 0 || E.alch || E.halo.on || E.g.counts_only || N < basis_floor(E)) return 0;
+    const auto& ep = E.g.elem_ptr_h;
+    if (ep.size() != size_t(E.n_elements) + 1 || ep.back() != N) return 0;
+    int64_t z = 0;
+    for (int e = 0; e < E.n_elements; ++e) z += ep[size_t(e) + 1] > ep[size_t(e)];
+    if (z > basis_zmax()) return 0;
+    last = bs.lin;
+    const int64_t n = N * bs.nY * z * bs.Kp;
+    return basis_fixed_mb() > 0 && n * int64_t(sizeof(fp)) > (basis_fixed_mb() << 20) ? 0 : n;
+  }
+  size_t workspace_bytes() const override { return bs.P.own.n * sizeof(fp); }
+  void basis_grad_room() {  // the backward's first use of P
+    if (!bs.arena) return;
+    if (!work_bwd) throw std::logic_error("conv basis: a backward without its workspace");
+    bs.P.view(work_bwd, bs.P.n);
   }
   bool basis_now(CudaEngineImpl& E, bool hx) {
     if (!bs.ok || hx || E.alch || E.halo.on || E.gv.n0 != 0 || E.gv.N != E.g.N ||
@@ -2643,10 +2685,7 @@ struct CConv : COp {
       return false;
     // TM_CONV_BASIS_MB: a fixed limit of P (0: this path off). Unset: any size up to basis_base, and beyond it while a
     // neighbour-list rebuild still fits beside P (basis_room)
-    static const int64_t fixed_mb = env_int("TM_CONV_BASIS_MB", -1);
-    static const int64_t nmin = env_int("TM_CONV_BASIS_MIN", sizeof(fp) == sizeof(float) ? 200 : 0);
-    static const int64_t mx_nmin = env_int("TM_MX_BASIS_MIN", 300);  // mixed precision (#746): from this many nodes
-    static const int64_t zmax = env_int("TM_CONV_BASIS_ZMAX", 8);
+    const int64_t fixed_mb = basis_fixed_mb(), zmax = basis_zmax();
 #if !defined(__HIPCC__)
     // Only on the qualified three-element, single-system compact table.
     // The per-pair maps require all three elements and a folded consumer.
@@ -2674,7 +2713,7 @@ struct CConv : COp {
       }
     }
 #endif
-    const bool below_floor = E.gv.N < (E.mixed ? mx_nmin : nmin);
+    const bool below_floor = E.gv.N < basis_floor(E);
     const bool short_mixed_basis = below_floor && E.mixed && short_sm80_basis(E);
     const bool early_basis = below_floor && !short_mixed_basis &&
                              short_basis_graph(E) && short_basis_layout();
@@ -2696,8 +2735,15 @@ struct CConv : COp {
         (below_floor && !E.mixed && !early_basis && bs.Z != 2)) return false;
     const size_t nP = size_t(E.gv.N) * size_t(bs.nY) * size_t(bs.Z) * size_t(bs.Kp);
     if (fixed_mb >= 0 && int64_t(nP * sizeof(fp)) > (fixed_mb << 20)) return false;
-    if (nP > bs.P.n) {
-      if (bs.P.n * sizeof(fp) > size_t(basis_base())) release_large(E);  // (before the free memory is read)
+    bs.arena = work_fwd && work_n >= int64_t(nP) && basis_folds(E);
+    if (bs.arena) {
+      if (bs.P.own.p) {
+        bs.P.own.give_back();
+        E.stale_graph();  // (a captured graph holds the old address)
+      }
+      bs.P.view(work_fwd, nP);
+    } else if (nP > bs.P.own.n) {
+      if (bs.P.own.n * sizeof(fp) > size_t(basis_base())) release_large(E);  // (before the free memory is read)
       const size_t beside = fixed_mb < 0 && int64_t(nP * sizeof(fp)) > basis_base() ? basis_room(E) : size_t(256) << 20;
       size_t fr = 0, tot = 0;
       if (cudaMemGetInfo(&fr, &tot) != cudaSuccess || nP * sizeof(fp) / 32 * 33 + beside > fr) {
@@ -2710,6 +2756,8 @@ struct CConv : COp {
         cudaGetLastError();
         return false;
       }
+    } else {
+      bs.P.view(bs.P.own.p, bs.P.own.n);
     }
     bs.seg_now = basis_seg_now(E);
     if (short_mixed_basis && env_flag("TM_DEBUG"))
@@ -3008,6 +3056,7 @@ struct CConv : COp {
       }
     }
 #endif
+    if (grad && !dv) E.dv_zero_y();
     if (!grad)
       fwd<<<grid, 128, 0, E.stream>>>(E.gv.N, bs.Z, sp, E.gv.rows(), E.gv.sender.p, E.gv.species_all.p, E.gv.species.p,
                                     E.gv.r.p, Yv.data.p, bs.zmap.p, bs.bt.p, bs.Kp, bs.P.p, bs.seg.p, perm, bs.zel.p);
@@ -3015,7 +3064,6 @@ struct CConv : COp {
       bwd<<<grid, 128, 0, E.stream>>>(E.gv.N, bs.Z, J, sp, E.gv.rows(), E.gv.sender.p, E.gv.species_all.p,
                                     E.gv.species.p, E.gv.r.p, Yv.data.p, bs.zmap.p, bs.bt.p, bs.Kp, bs.P.p, Yv.grad.p,
                                     E.val(E.r_id).grad.p, bs.seg.p, perm, bs.zel.p, E.g.vec.p, dv ? E.g_vec.p : nullptr, loc);
-    if (grad && !dv) E.dv_zero_y();
     if (grad && dv) E.dv_first = false;  // (added to: a later fused writer must add too)
   }
   template <int NYT>
@@ -3209,6 +3257,7 @@ struct CConv : COp {
   bool basis_fold_bwd(CudaEngineImpl& E) {
     if (!bs.fwd || !bs.folded) return false;
     if (projected_live) { projected_launch(E, true); return true; }
+    basis_grad_room();
     const int64_t N = E.gv.N, ZK = int64_t(bs.Z) * bs.Kp;
     const Irreps& io = *bs.lf.ir_out;
     const fp* GY = E.val(bs.lin->out).grad.p;
@@ -3364,9 +3413,7 @@ struct CConv : COp {
     if (!basis_now(E, hx)) return false;
     const int64_t N = E.gv.N, C = host.C, ZK = int64_t(bs.Z) * bs.Kp;
     int np = int(host.ins.size());
-    bs.folded = bs.lin && !bs.lf.taken() &&
-                std::find(E.out_values.begin(), E.out_values.end(), out) == E.out_values.end() &&
-                std::find(E.grad_out_values.begin(), E.grad_out_values.end(), out) == E.grad_out_values.end();
+    bs.folded = basis_folds(E);
     if (bs.projected && (!bs.folded || bs.elements != E.present)) return false;
     basis_hzq(E);
     basis_edges(E, false);
@@ -3417,6 +3464,7 @@ struct CConv : COp {
       bs.fwd = false;
       return;
     }
+    basis_grad_room();
     const int64_t N = E.gv.N, C = host.C, ZK = int64_t(bs.Z) * bs.Kp, nY = bs.nY;
     const fp* GO = E.val(out).grad.p;
     std::vector<LinGemm> lg;  // all products in one launch (#763), the paths into one harmonic block summed in registers
@@ -8643,7 +8691,10 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         J = Ji = E.g.N > 8LL * E.n_sm ? 1 : E.live() > 64 * E.g.N ? 4 : 2;
         if (env_flag("TM_DEBUG")) fprintf(stderr, "conv: SM100 joint fp64 receiver, J=%d\n", J);
       }
-      if (!a_gvec) E.dv_zero_y();
+      if (!a_gvec) {
+        E.dv_zero_y();
+        a_gY = Yv.grad.p;  // (whole rows may have needed a larger buffer, gy_room)
+      }
       const bool single_warp = ordered && E.present.size() == 1;
       // A short shell fits in two stages. One warp per channel group
       // avoids fetching the same output gradient for both halves.
@@ -9118,10 +9169,10 @@ void conv_loc_prepare(CudaEngineImpl& E, int64_t Ne, bool tiled) {
   E.loc_o = DBuf<int32_t>();
   E.loc_ot = DBuf<fp>();
   E.loc_q.ensure(size_t(need));
-  E.loc_t.ensure(size_t(2 * E.loc_q.n));
+  E.loc_t.ensure_exact(size_t(2 * E.loc_q.n));  // (loc_q.n has the headroom already)
   if (conv_order_env()) {
-    E.loc_o.ensure(size_t(3 * E.loc_q.n));
-    E.loc_ot.ensure(size_t(2 * E.loc_q.n));
+    E.loc_o.ensure_exact(size_t(3 * E.loc_q.n));
+    E.loc_ot.ensure_exact(size_t(2 * E.loc_q.n));
   }
   E.stale_graph();
 }
