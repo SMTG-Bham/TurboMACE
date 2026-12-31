@@ -41,7 +41,8 @@ np.savez(sys.argv[1], **out)
 
 @pytest.mark.parametrize("precision", ["fp32", "fp64"])
 def test_sm80_forward_slab_tiles(tmp_path, precision):
-    """Changing the warp assignment preserves per-channel arithmetic and the ordered receiver lists."""
+    """Changing the warp assignment preserves per-channel arithmetic and the ordered receiver lists. The scaled fp32
+    kernel multiplies the radial weight and the sender feature first, so its energies agree to rounding only."""
     import torch
 
     if torch.cuda.get_device_capability() != (8, 0) or not os.getenv("TM_REPEATED_MPA0"):
@@ -51,14 +52,28 @@ def test_sm80_forward_slab_tiles(tmp_path, precision):
     for name, opts in (("auto", {}), ("original", {"TM_FWD_CPT": "1"}), ("det", {"TM_DETERMINISTIC": "1"})):
         env = python_env({"TM_DEBUG": "1", "TM_GRAPH": "1", "TM_DETERMINISTIC": "0", **opts}, remove=controls)
         child = run_python(_RUN, tmp_path / f"{name}.npz", precision, cwd=ROOT, env=env)
-        taken = ["SM80 slab grid" in case for case in child.stderr.split("SLAB CASE ")[1:]]
+        cases = child.stderr.split("SLAB CASE ")[1:]
+        taken = ["SM80 slab grid" in case for case in cases]
         first = 1024 if precision == "fp32" else 2048
         sizes = (1023, 1024, 1080, 2047, 2048, 2049, 4091, 1023)
         assert taken == [name == "auto" and n >= first for n in sizes]
-    with np.load(tmp_path / "auto.npz") as auto, np.load(tmp_path / "original.npz") as old:
-        assert auto.files == old.files and auto.files
-        for key in auto.files:
-            if key.endswith(("/energy", "/node_energy")):
+        marked = ["SM80 scaled forward" in case for case in cases]
+        if name == "auto":
+            scaled = marked
+        assert precision == "fp32" and name == "auto" or not any(marked)
+    with (np.load(tmp_path / "auto.npz") as auto, np.load(tmp_path / "original.npz") as old,
+          np.load(tmp_path / "det.npz") as det):
+        assert auto.files == old.files == det.files and auto.files
+        per_case = len(auto.files) // len(sizes)
+        for i, key in enumerate(auto.files):
+            rounded = scaled[i // per_case]
+            if precision == "fp32" and key.endswith(("/energy", "/node_energy")):  # both without the scaled kernel
+                np.testing.assert_array_equal(det[key], old[key], err_msg=key)
+            if key.endswith("/energy") and rounded:  # 5e-8 eV per atom, at most 1.3e-8 seen
+                np.testing.assert_allclose(auto[key], old[key], rtol=1e-8, err_msg=key)
+            elif key.endswith("/node_energy") and rounded:
+                np.testing.assert_allclose(auto[key], old[key], rtol=0, atol=2e-6, err_msg=key)
+            elif key.endswith(("/energy", "/node_energy")):
                 np.testing.assert_array_equal(auto[key], old[key], err_msg=key)
             else:  # floating-point receiver atomics can change the final bits
                 tol = 1e-11 if precision == "fp64" else 3e-6
