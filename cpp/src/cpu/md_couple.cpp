@@ -35,12 +35,15 @@ struct Loop {
 void check(const Args& a) {
   const int64_t k = a.kind;
   const bool mtk = k == kMtkBefore || k == kMtkMove || k == kMtkAfter, piston = k == kPistonMove || k == kPistonKick;
-  bool ok = k >= kBussi && k <= kPistonKick && a.offsets && a.mass && a.kt && a.vel && a.dof;
-  ok = ok && (a.dims == 1 || (a.dims == 3 && piston) || (a.dims == 9 && (mtk || k == kRescale)));
+  const bool melchionna = k == kMelchionnaKick || k == kMelchionnaMove, cell = k == kRescale || mtk || piston || melchionna;
+  bool ok = k >= kBussi && k <= kHoover && a.offsets && a.mass && a.kt && a.vel && a.dof;
+  ok = ok && (melchionna ? a.dims == 9 : a.dims == 1 || (a.dims == 3 && (mtk || piston)) || (a.dims == 9 && (mtk || k == kRescale)));
   if (k == kBussi) ok = ok && a.noise && a.kinetic && a.factor && bool(a.normals) != bool(a.chi);
-  if (k >= kRescale) ok = ok && a.pos && a.virial && a.cell && a.volume && (a.dims != 9 || a.cell_ref);
+  if (cell) ok = ok && a.pos && a.virial && a.cell && a.volume && (a.dims != 9 || a.cell_ref);
   if (k == kRescale) ok = ok && a.noise && a.tau > 0 && (a.dims == 1 || a.forces);
-  if (mtk || piston) ok = ok && a.momentum && a.bath_mass && (k != kPistonMove || a.noise);
+  if (mtk || piston || melchionna) ok = ok && a.momentum && a.bath_mass && (k != kPistonMove || a.noise);
+  if (melchionna || (mtk && a.dims == 3)) ok = ok && a.mask;
+  if (k == kHoover) ok = ok && a.xi && a.p_xi && a.q;
   if (mtk || k == kChain)
     ok = ok && a.xi && a.p_xi && a.q && a.chain_length > 0 && a.chain_steps > 0 && a.n_sub > 0 &&
          a.n_sub <= md_chain::kMaxWeights;

@@ -86,7 +86,7 @@ BENCHMARKS: Dict[str, Benchmark] = {
     "domain": Benchmark("bench.domain.dd", SPEED, "MD over domains (NCCL or Gloo, one rank per GPU), launch every rank with srun or torchrun",
                         (("--capacity", "bench.domain.cap_dd", "largest system per memory mode"),
                          ("--check", "bench.domain.check_energies", "energies of one structure agree on every GPU count"),
-                         ("--rank-summary", "bench.domain.profiles", "check all ranks in a synchronised domain profile"),
+                         ("--rank-summary", "bench.domain.profiles", "check a synchronised profile or CUDA events on all ranks"),
                          ("--scaling", "bench.domain.scaling", "check and summarise strong or weak scaling records")),
                         needs="several CUDA GPUs, NCCL"),
     "gaudi": Benchmark("bench.gaudi.ef_steps", SPEED, "Gaudi2: GaudiModel step times and accuracy against the CPU references on the G0 fixtures",

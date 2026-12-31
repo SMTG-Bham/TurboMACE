@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- The `Melchionna` barostat runs in the CUDA step graphs, and it, its
+  thermostat and `MaskedMTK` take one loop on the CPU or one CUDA kernel each
+  time they act on a step. The matrix exponentials of `Melchionna` no longer
+  make the host wait for the GPU. Results change by rounding.
+
+- Noise from counters (`MD(..., noise="hash")`, `domains=`, `GLE`, `QTB` and
+  path integrals) takes one kernel on CUDA and one loop on the CPU instead of
+  20 to 150 tensor operations per draw, and `Langevin` steps with it run in
+  the fused CUDA kernels. The random numbers are the same, on CUDA to
+  rounding, so continued runs keep their noise.
+
+- `OPESExpanded` with a `MultiThermal` ladder works on CUDA with Triton
+  before 3.4, which PyTorch 2.7 installs. The first step failed with
+  `NameError: tl is not defined`.
+
 - The CPU stores its radial tables as [quintic B-splines](docs/accuracy.md#b-spline-tables), 7 to 14 times smaller
   than cubic tables: 306 to 21 MB for MACE-MP-0 medium and 2,962 to 360 MB for MACE-MPA-0 with twelve elements in fp64.
   The fp64 tables are built to a tenth of `spline_tol`, so energies are 2 to 10 times and pressures 6 to 34 times
@@ -14,6 +29,9 @@
 - The CPU needs 48 bytes less per edge: the edge gradients are written into the memory of the node arrays, which are
   no longer needed then, and the unit vectors are formed where they are read. For SrTiO3 with a cutoff of 6 Å that is
   3.5 KB per atom, about 6% of the engine's memory for MACE-MPA-0 in fp32. Results are unchanged.
+- CUDA needs less memory for each atom without tiles. The first layer's basis products, 4 KB per atom and element in
+  fp32, share the memory of the node arrays, and the edge gradient of the harmonics holds only the columns that are
+  written, 48 bytes less per edge where compact gradients apply. Results are unchanged.
 - Element pairs whose covalent radii have the same sum to 2⁻⁴⁰ Å share a radial table. Sums that differed by
   rounding had separate tables. The CPU's search for cubic tables starts from the neighbouring segment and takes
   about half the time (`TM_GRID_NEIGHBOUR=0` for the previous search).

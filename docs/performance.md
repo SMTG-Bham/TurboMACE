@@ -732,6 +732,8 @@ On SM80, `TM_RECV_COMPACT_GY=1` requests the original override with
 a minimum of 2,048 atoms. The joint receiver stores its radial derivative and three
 angular components in one row. The first convolution contributes directly
 to the edge-vector gradient. The forward harmonics still use 16 columns.
+Only these four columns are allocated until a call writes whole rows.
+This saves 48 bytes per stored edge in fp32 and mixed precision.
 Check for `compact joint gradient` with `TM_DEBUG=1` outside the timed loop.
 The SM80 block kernel overwrites all four columns, including zeros on
 inactive edges. The warp kernel clears four floats per edge and uses atomics.

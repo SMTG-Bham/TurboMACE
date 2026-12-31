@@ -25,6 +25,7 @@ import torch
 
 from .. import _graphed  # capture(); the step graphs' switch is TM_MD_GRAPH (md.driver._step_graph_on)
 from ..neighbors import carried_reference
+from . import integrators as integ
 
 _F64 = torch.float64
 
@@ -150,8 +151,8 @@ class StepGraph:
             pre_ok = not at[Stage.PRE_STEP] and not at[Stage.AFTER_KICK] and uniform
             lang = None
             if mid:
-                pre_ok = (pre_ok and len(mid) == 1 and type(mid[0][1]) is Langevin and not b.hash_noise
-                          and b.gen is not None and stepper.split_drift and not mid[0][1].track_heat)
+                pre_ok = (pre_ok and len(mid) == 1 and type(mid[0][1]) is Langevin
+                          and (not b.hash_noise or torch.version.hip is None) and stepper.split_drift and not mid[0][1].track_heat)
                 lang = mid[0][1] if pre_ok else None
             offs = b.segments.offsets
             counts = b.counts
@@ -243,7 +244,10 @@ class StepGraph:
             for kn in self.other_keys:
                 self.other_rings[kn].index_copy_(0, self.slot, self.state_v[kn][None])
             if self.lang is not None:
-                self.noise.normal_(0.0, 1.0, generator=b.gen)
+                if b.hash_noise:
+                    integ.hashed_normals(b.keys, b.nstep, integ.langevin_stream(b.seed), out=self.noise)
+                else:
+                    self.noise.normal_(0.0, 1.0, generator=b.gen)
             stream = torch.cuda.current_stream(b.pos.device).cuda_stream
             if self.blocks > 1:
                 self.core.md_pre_split(self.args, self.blocks, stream)

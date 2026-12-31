@@ -73,6 +73,7 @@ def test_density_conv_locations(tmp_path, precision):
     arch = torch.cuda.get_device_capability()
     if arch not in ((8, 0), (10, 0)) or not os.getenv("TM_REPEATED_MPA0"):
         pytest.skip("requires SM80 or SM100 and TM_REPEATED_MPA0 pointing to the exported MPA-0 model")
+    sms = torch.cuda.get_device_properties(0).multi_processor_count
     remove = ("TM_ZBL_BLOCK", "TM_ZBL_ES", "TM_ZBL_BWD_ES", "TM_EDGE_SUM2", "TM_ZBL_DV",
               "TM_ZBL_DV_WARP", "TM_ZBL_SKIP", "TM_ZBL_FAST", "TM_ZBL_F32", "TM_ZBL_TABLE", "TM_NODE_DIV",
               "TM_CONV_LOC", "TM_CONV_ORDER", "TM_FUSE", "TM_CONV_BASIS", "TM_CONV_BASIS_MIN",
@@ -90,8 +91,9 @@ def test_density_conv_locations(tmp_path, precision):
         for case in cases:
             n, cutoff = case.splitlines()[0].split()
             n, cutoff = int(n), float(cutoff)
-            # The fixture verifies that both 6.80 and 8.1 exceed the SM80
-            # limit of 64 neighbours per receiver on average, also at 2,048.
+            # The fixture verifies 64 to 96 neighbours per receiver on average
+            # at 6.80 and more at 8.1. SM80 takes up to 96 of them in fp32 and
+            # mixed up to 768 atoms, and up to 64 in fp64 and on larger graphs.
             extended = 1536 <= n <= 4096 and cutoff < 6.80
             if precision == "fp64" and arch == (8, 0):
                 paired = 384 <= n <= 768 and cutoff < 6.80
@@ -99,10 +101,9 @@ def test_density_conv_locations(tmp_path, precision):
                     paired = paired or extended
                 assert ("two warps per density pair on SM80" in case) == paired, (n, cutoff)
             active = (tag == "auto" and precision != "fp64" and (
-                (64 <= n <= 768 and cutoff < 6.80) or extended
+                (64 <= n <= 768 and cutoff <= 6.80) or extended
             ))
             if arch == (10, 0):
-                sms = torch.cuda.get_device_properties(0).multi_processor_count
                 eligible = (3 * sms <= n <= 4 * sms if precision == "fp64" else
                             64 <= n <= (1024 if precision == "mixed" else 2048))
                 wide = 1024 <= n <= 4096 and cutoff == 6.80 and precision != "fp64"
@@ -112,6 +113,10 @@ def test_density_conv_locations(tmp_path, precision):
             # Below the first-layer basis threshold the first convolution
             # already filled the location cache. Only density backward reads it.
             writes = active and n >= (300 if precision == "mixed" else 200)
+            # On a full A100 the geometry pass of a single fp32 system fills it
+            # up to 768 atoms (short_geometry). The graph of 513 has two.
+            if arch == (8, 0) and sms == 108 and precision == "fp32" and n <= 768 and n != 513:
+                writes = False
             # SM100 can also fill the cache in the packed forward pass.
             # Its one-warp backward continues to evaluate its own locations.
             if arch == (10, 0):

@@ -59,6 +59,10 @@ bool cuda_md_sum(uintptr_t values, uintptr_t offsets, uintptr_t total, uintptr_t
 // contiguous (N,3) doubles. System indices are packed int64.
 void cuda_md_stretch(int n, int systems, double radius, uintptr_t pos, uintptr_t anchor, uintptr_t system,
                      uintptr_t inv, uintptr_t ref, uintptr_t cell, uintptr_t result, uintptr_t stream);
+// Standard normals double[n, 3] of the counter-based generator in python/turbomace/_hashrng.py, for int64 keys. With
+// steps they are those at a step: add is its fold_step, or step points to it (int64). offset: the stream's.
+void cuda_hash_normals(int64_t n, uintptr_t keys, bool steps, int64_t add, uintptr_t step, int64_t offset, uintptr_t out,
+                       uintptr_t stream);
 // Half steps of the Nose-Hoover chains (turbomace/md_chain.hpp) of n_systems systems with m thermostats each. d holds
 // the n sub-step lengths (host memory). scale receives a double per system.
 void cuda_md_chain(int64_t n_systems, int m, uintptr_t xi, uintptr_t p, uintptr_t q, uintptr_t ke2, uintptr_t ndof,

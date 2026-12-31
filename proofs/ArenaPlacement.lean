@@ -1,6 +1,7 @@
 /- Placement of buffers with fixed lifetimes in one block of memory
-   (cpp/src/arena_plan.hpp): any order is valid, and none can need less
-   than the buffers that are alive at one time. -/
+   (cpp/src/arena_plan.hpp): any order is valid, none can need less
+   than the buffers that are alive at one time, and the results are those
+   of buffers with memory of their own. -/
 namespace ArenaPlacement
 
 -- A buffer is alive from step lo to step hi, both included.
@@ -142,5 +143,90 @@ theorem peak_le (placed : List Placed) (valid : Valid placed) (time arena : Nat)
   have hb := (List.mem_filter.mp hb).2
   simp only [Bool.and_eq_true, decide_eq_true_eq] at ha hb
   exact apart (by simp [together]; omega)
+
+/-! ### The results -/
+
+-- What the buffers hold: the value of each buffer at each place in it.
+abbrev Contents (n : Nat) (V : Type) := Fin n → Nat → V
+
+-- One step: the places that it reads and writes, and what it writes, which depends on nothing but what it reads.
+structure Step (n : Nat) (V : Type) where
+  reads : Fin n → Nat → Bool
+  writes : Fin n → Nat → Bool
+  value : Contents n V → Contents n V
+  only : ∀ c d : Contents n V, (∀ b i, reads b i = true → c b i = d b i) → value c = value d
+
+-- The steps where every buffer has memory of its own.
+def run {n : Nat} {V : Type} (steps : Nat → Step n V) (start : Contents n V) : Nat → Contents n V
+  | 0 => start
+  | t + 1 => fun b i =>
+    if (steps t).writes b i then (steps t).value (run steps start t) b i else run steps start t b i
+
+-- What the buffers hold in the arena.
+def view (placed : List Placed) {V : Type} (arena : Nat → V) : Contents placed.length V :=
+  fun b i => arena (placed[b].off + i)
+
+-- One step in the arena: it writes its places, and every other address keeps its value.
+def RunsIn (placed : List Placed) {V : Type} (s : Step placed.length V) (arena after : Nat → V) : Prop :=
+  (∀ b i, s.writes b i = true → after (placed[b].off + i) = s.value (view placed arena) b i) ∧
+    ∀ a, (∀ b i, s.writes b i = true → placed[b].off + i ≠ a) → after a = arena a
+
+-- A step writes only into buffers that are alive, and reads only what an earlier step wrote into a buffer that is still
+-- alive. A workspace that a step fills anew, with nothing kept, therefore counts as another buffer from there on: the
+-- basis products of the first convolution are one in the forward and one in the backward (COp::arena_work).
+structure Scheduled (placed : List Placed) {V : Type} (steps : Nat → Step placed.length V) : Prop where
+  writes : ∀ t b i, (steps t).writes b i = true → placed[b].lo ≤ t ∧ t ≤ placed[b].hi ∧ i < placed[b].size
+  reads : ∀ t b i, (steps t).reads b i = true → t ≤ placed[b].hi ∧ ∃ s, s < t ∧ (steps s).writes b i = true
+
+theorem Valid.apart {placed : List Placed} (valid : Valid placed) {a b : Fin placed.length} (ne : a ≠ b)
+    (alive : together placed[a].toBuffer placed[b].toBuffer = true) : Apart placed[a] placed[b] := by
+  have h := List.pairwise_iff_getElem.mp valid
+  rcases Nat.lt_or_gt_of_ne (fun e => ne (Fin.ext e)) with lt | gt
+  · exact h a.1 b.1 a.2 b.2 lt alive
+  · exact (h b.1 a.1 b.2 a.2 gt (by rw [together_comm]; exact alive)).symm
+
+-- As long as a buffer is alive, the arena holds in it what the buffer would hold in memory of its own. So every step
+-- reads the same values, and the results are the same bits, whatever the order of the placement.
+theorem arena_eq {placed : List Placed} (valid : Valid placed) {V : Type} {steps : Nat → Step placed.length V}
+    (scheduled : Scheduled placed steps) (start : Contents placed.length V) (arena : Nat → Nat → V)
+    (runs : ∀ t, RunsIn placed (steps t) (arena t) (arena (t + 1))) (t : Nat) :
+    ∀ b i, (∃ s, s < t ∧ (steps s).writes b i = true) → t ≤ placed[b].hi + 1 →
+      arena t (placed[b].off + i) = run steps start t b i := by
+  induction t with
+  | zero => exact fun _ _ ⟨_, h, _⟩ _ => absurd h (Nat.not_lt_zero _)
+  | succ t ih =>
+    intro b i ⟨s, before, wrote⟩ alive
+    have same : (steps t).value (view placed (arena t)) = (steps t).value (run steps start t) :=
+      (steps t).only _ _ fun c j h =>
+        have r := scheduled.reads t c j h
+        ih c j r.2 (Nat.le_succ_of_le r.1)
+    by_cases now : (steps t).writes b i = true
+    · rw [(runs t).1 b i now, same]
+      simp [run, now]
+    · have earlier : s < t := by
+        rcases Nat.lt_or_eq_of_le (Nat.le_of_lt_succ before) with h | h
+        · exact h
+        · exact absurd (h ▸ wrote) now
+      have kept : arena (t + 1) (placed[b].off + i) = arena t (placed[b].off + i) := by
+        refine (runs t).2 _ fun c j writes meet => ?_
+        have hc := scheduled.writes t c j writes
+        have hb := scheduled.writes s b i wrote
+        by_cases e : c = b
+        · subst e
+          exact now (Nat.add_left_cancel meet ▸ writes)
+        · have := valid.apart e (by simp only [together, Bool.and_eq_true, decide_eq_true_eq]; omega)
+          simp only [Apart] at this
+          omega
+      rw [kept, ih b i ⟨s, earlier, wrote⟩ (by omega)]
+      simp [run, now]
+
+-- What a step reads in the arena is what it would read in buffers of their own.
+theorem reads_eq {placed : List Placed} (valid : Valid placed) {V : Type} {steps : Nat → Step placed.length V}
+    (scheduled : Scheduled placed steps) (start : Contents placed.length V) (arena : Nat → Nat → V)
+    (runs : ∀ t, RunsIn placed (steps t) (arena t) (arena (t + 1))) (t : Nat) :
+    (steps t).value (view placed (arena t)) = (steps t).value (run steps start t) :=
+  (steps t).only _ _ fun b i h =>
+    have r := scheduled.reads t b i h
+    arena_eq valid scheduled start arena runs t b i r.2 (Nat.le_succ_of_le r.1)
 
 end ArenaPlacement

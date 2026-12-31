@@ -361,9 +361,20 @@ struct COp {
   // products): its bytes (0: none), and freeing it. The op does without it, or allocates it again.
   virtual int64_t large_held() const { return 0; }
   virtual void release_large(CudaEngineImpl&) {}
+  // A workspace of so many elements (0: none) for an untiled call of N nodes. The op fills it in its forward and it is
+  // read up to the forward of `last` (set to this op by the caller). The backward of `last` fills it again, with nothing
+  // kept from the first time, and it is read up to this op's. Node values are few at both ends of a call, so the plan
+  // can place the two in the node arena. Where it does it sets work_n and the addresses, else the op allocates its own.
+  // They are also the addresses of the op's output and its gradient, which a call that uses the workspace there must
+  // neither read nor write.
+  virtual int64_t arena_work(const CudaEngineImpl&, int64_t /*N*/, const COp*& /*last*/) const { return 0; }
+  fp *work_fwd = nullptr, *work_bwd = nullptr;
+  int64_t work_n = 0;
   // values whose *data* backward() reads (the planner keeps them alive until then); output gradients and
   // input gradients are implied by in/out
   virtual void bwd_reads(std::vector<int>&) const {}
+  // values that are no input of this op and whose data an untiled forward() may read (TM_SYMCON_DIVF: the density)
+  virtual void fwd_reads(std::vector<int>&) const {}
   // Backward may overwrite (instead of accumulate into) the gradient of input q when it writes every element
   // of it. The planner sets overwrite[q] when this op is that gradient's first writer and then does not zero
   // it; with the flag clear, backward must accumulate as usual.
@@ -561,7 +572,7 @@ struct CudaEngineImpl {
   // schedule, so buffers that are never live together overlap. A gradient is zeroed when its
   // lifetime starts: before the backward of its first writer (zero_before) or before the backward pass.
   DBuf<fp> arena;
-  int64_t plan_key[9] = {-1, -1, -1, -1, -1, -1, -1, -1, 0};
+  int64_t plan_key[10] = {-1, -1, -1, -1, -1, -1, -1, -1, 0, 0};
   int64_t arena_used = 0;  // elements of the arena the current plan needs
   std::vector<std::vector<std::pair<fp*, int64_t>>> zero_before;  // per op
   std::vector<std::pair<fp*, int64_t>> zero_init;
@@ -725,10 +736,26 @@ struct CudaEngineImpl {
   int64_t dv_calls = 0;
   bool dv_y_zeroed = false;
   int dv_y_stride = 0;  // Physical gradient row width, set before the first writer. Forward Y stays full width.
+  // dE/dY is allocated before the backward has chosen that width. Where the compact receiver may run
+  // (CConv::compact_gy_ok) a call starts with the room for its four columns, and gy_room makes the rest before the
+  // first writer of whole rows (TM_GY_ROOM=0: whole rows from the start). The buffer only grows, so an engine whose
+  // calls write whole rows allocates twice in its first call and never again.
+  bool gy_short() const {
+    static const bool on = env_on("TM_GY_ROOM") && env_int("TM_CONV_BWD_FUSE", 1) != 0;
+    return on && (sm80 || sm100) && sh_lmax == 3 && values[size_t(Y_id)].cols == 16 && !checkpoint &&
+           !active_tile_rows && !lr && !alch && !halo.on && grad_out_values.empty();
+  }
+  void gy_room() {  // (only before the first write of a call: a growing buffer loses what it held)
+    DValue& Y = values[size_t(Y_id)];
+    if (!Y.needs_grad || Y.grad.p != Y.grad.own.p || Y.grad.own.n >= size_t(g.E * Y.cols)) return;
+    Y.grad.ensure(size_t(g.E * Y.cols));
+    stale_graph();  // a captured graph holds the old address
+  }
   void dv_zero_y() {  // (once per call, before the first backward that writes the rows)
     dv_pend_y = dv_pend_r = true;
     if (dv_y_zeroed) return;
     dv_y_zeroed = true;
+    if (dv_y_stride == int(values[size_t(Y_id)].cols)) gy_room();
     if (fp* p = values[size_t(Y_id)].grad.p; p && g.E)
       CK(cudaMemsetAsync(p, 0, sizeof(fp) * size_t(g.E) * dv_y_stride, stream));
   }

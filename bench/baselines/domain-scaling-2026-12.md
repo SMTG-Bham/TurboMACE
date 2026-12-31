@@ -13,7 +13,8 @@ rank-zero interval. New runs record the maximum interval across ranks.
 Keep the two timing protocols in separate reports.
 
 Each row shows the median step time and the median global rate across
-unprofiled repeats. Rate/GPU divides the global rate by GPU count.
+repeats without `--prof`. Some Sulis runs recorded CUDA events as
+[described below](#exposed-halo-time). Rate/GPU divides the global rate by GPU count.
 Efficiency divides that result by the one-GPU rate for the same series.
 Spread is the rate range divided by its median. The Sulis archive also
 reports means, so the last digits can differ. The workloads, memory
@@ -137,6 +138,54 @@ The transfer callback took longer than the barrier on every rank. In a
 separate 344,605-atom comparison (job 2289699), `probe-default` measured
 35.707–36.020 ms in that callback, compared with 48.120–48.176 ms for
 `probe-p2p_sys`. Repeat both without profiling to measure a speed change.
+
+### Exposed halo time
+
+In the Sulis archive above, 295 launches had a complete, unambiguous set of
+CUDA events on all ranks (4,477 of 4,626 `HALO` rows). Of 363 `DD` launches
+with events under the same job, log and tag, 62 reused a tag across GPU
+counts while the events omitted that count, and six lacked ranks. One
+additional event had no matching launch. Keep those rows out of comparisons.
+The check uses job and rank identities, never a guess from rounded times.
+
+The table uses **344,605 atoms**, untiled, with 30 timed steps. Values are
+milliseconds per step, the median of three repeats. For each repeat take
+the median over ranks for each event column and the maximum over ranks
+for the last column. Step time uses the archived rank-zero interval.
+A displayed 0.00 can mean a wait below 0.005 ms on those builds.
+
+| Job | GPUs / nodes | Overlap | Step | Callback | Forward gap | Reverse gap | Combined gap | Largest combined gap |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2297806 | 3 / 1 | off | 276.58 | 17.32 | 8.42 | 9.03 | 17.34 | 22.89 |
+| 2297806 | 3 / 1 | on | 262.93 | 43.57 | 0.23 | 0.00 | 0.24 | 0.73 |
+| 2295043 | 6 / 2 | on | 149.54 | 50.56 | 15.57 | 0.00 | 15.57 | 15.77 |
+| 2295044 | 9 / 3 | on | 108.95 | 44.26 | 14.68 | 0.00 | 14.69 | 15.16 |
+| 2297413 | 30 / 10 | on | 54.91 | 23.75 | 8.17 | 8.39 | 16.52 | 17.75 |
+
+On a single node the callback grew while the exposed gap nearly vanished.
+Across two and three nodes, look at forward exchange first. At ten nodes
+both directions are worth measuring. In the first 30-GPU repeat the largest
+forward gap was on rank 16 and the largest reverse gap on rank 8. The largest
+combined gap, 17.94 ms, was on rank 6. Adding the two direction maxima
+overstates the waiting on every rank. Each event interval can include a late
+sender. Keep arrival delays separate when comparing a communication model.
+
+To reproduce the table run the commands below for each repeat. These event
+runs omit the synchronising barriers of `--prof`. Time the same jobs with
+`TM_HALO_TIME` off as well before claiming a speedup on another build.
+
+```bash
+for i in 1 2 3; do
+    for overlap in 0 1; do
+        turbomace bench domain --rank-summary "$SULIS" --events --job 2297806 \
+            --gpus 3 --tag "s345k-ov${overlap}-g3-r$i"
+    done
+    for point in 2295043:6 2295044:9 2297413:30; do
+        turbomace bench domain --rank-summary "$SULIS" --events --job "${point%:*}" \
+            --gpus "${point#*:}" --tag "s345k-r$i"
+    done
+done
+```
 
 ### Interpreting the energy check on small hosts
 

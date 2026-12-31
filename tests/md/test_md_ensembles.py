@@ -18,7 +18,8 @@ from support.relax_helpers import LJModel, thermal_argon as argon
 from turbomace._segsum import Segments
 from turbomace.md import _couple, integrators
 from turbomace.md import (MD, MTK, NPT, NVE, NVT, Berendsen, Bussi, CRescale, Ensemble, IsotropicMTK, Langevin,
-                          LangevinPiston, NoseHooverChain, Stage, Thermostat, ensemble_from_dict)
+                          LangevinPiston, MaskedMTK, Melchionna, MelchionnaThermostat, NoseHooverChain, Stage,
+                          Thermostat, ensemble_from_dict)
 from turbomace.md.stepper import MDState
 from turbomace.relax import FIRE, FIRE2, LBFGS, CellFilter, ExpCell, Optimizer, Relaxation
 
@@ -154,7 +155,10 @@ BATHS = {"bussi": Bussi(tau=20.0, track_heat=True), "chain": NoseHooverChain(20.
          "volume": CRescale(1.0, 0.05, 50.0), "full-cell": CRescale(1.0, 0.05, 50.0, anisotropic=True),
          "mtk-volume": IsotropicMTK(1.0, 100.0), "mtk-full-cell": MTK(1.0, 100.0, chain_length=2),
          "piston-volume": LangevinPiston(1.0, 0.01, 1000.0, track_heat=True),
-         "piston-lengths": LangevinPiston(1.0, 0.01, 1000.0, anisotropic=True)}
+         "piston-lengths": LangevinPiston(1.0, 0.01, 1000.0, anisotropic=True),
+         "mtk-lengths": MaskedMTK((False, True, True), 1.0, 100.0), "mtk-length": MaskedMTK(pressure=1.0, tau=100.0),
+         "friction": MelchionnaThermostat(20.0), "frame": Melchionna(1.0, 0.05, 1000.0),
+         "frame-length": Melchionna(1.0, 0.05, 1000.0, mask=(0, 0, 1))}
 
 
 @pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=[pytest.mark.cuda, requires_cuda])])
@@ -169,6 +173,10 @@ def test_native_baths_match_the_tensor_operations(bath, noise, device, monkeypat
         st = _Gas(device, noise, only)
         if not isinstance(bath, (Bussi, CRescale)):
             st.dof.clamp_(min=3)
+        if isinstance(bath, MaskedMTK):  # the third cell vector is orthogonal to the others, or all are
+            st.cell[:, 2, :2] = st.cell[:, :2, 2] = 0
+            if sum(bath.mask) > 1:
+                st.cell = torch.diag_embed(st.cell.diagonal(dim1=1, dim2=2))
         st.cstate = bath.init_state(st)
         for st.nstep in range(1, 31):
             for stage in bath.stages:

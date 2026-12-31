@@ -221,14 +221,16 @@ The ASE calculator, host-driven ASE MD and optimisation, [Vibrations, phonons an
 Run these commands from a checkout matching the installed build. Use an
 offline MACE checkpoint you trust. Loading a pickle can execute code.
 Verify its SHA256 independently and use a new output directory for each run.
-The native HIP check requires a visible AMD GPU. The CPU control uses
-full double coefficients for comparison with the GPU fp64 tables.
+The native HIP check requires a visible AMD GPU. For a matched cubic
+control, disable B-splines, transformed-distance tables and fp64 coefficient
+packing on CPU. Packing alone does not choose the interpolation method.
 
 ```bash
 args=(--checkpoint "$CHECKPOINT" --checkpoint-sha256 "$CHECKPOINT_SHA256"
       --diagnostics --extra-spline-tol 1e-8 --extra-spline-tol 1e-10
-      --spline-mem-budget-mib 6144)
-TM_SPLINE_PACK=0 python scripts/hip/qualify_foundation.py "${args[@]}" \
+      --spline-mem-budget-mib 6144 --require-table cubic)
+TM_BSPLINE=0 TM_XTABLE=0 TM_SPLINE_PACK=0 \
+    python scripts/hip/qualify_foundation.py "${args[@]}" \
     --cpu-control --output build/foundation-cpu
 python scripts/hip/qualify_foundation.py "${args[@]}" \
     --device hip:0 --output build/foundation-hip
@@ -251,6 +253,22 @@ and device memory before using this budget. A missing table or exact
 fallback fails a spline run. Inspect `radial_methods`, `spline_bytes`,
 `notices` and `stored_error_within_tol` separately. The sampled table
 error can exceed its target even when every prediction passes.
+
+`--require-table` checks the method the engine used. It does not configure
+the engine. It applies to the default and extra spline modes. Omit it to
+allow any supported table or use `TM_BSPLINE=1` with
+`--require-table bspline` for a separate CPU comparison. Exact modes
+always require zero table bytes. The runner matches every radial output
+ID and the total bytes on the first prediction, both repeats, after
+workspace release and at the end of each mode. Check `radial_output_ids`
+and `radial_checks` along with the recorded methods. `oracle_runtime`
+identifies the versions used on the host that computed the reference.
+
+The [three-checkpoint CPU comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/foundation-controls-2026-12-30.md)
+shows why the method matters. On OMAT-0 medium, three fp64 cubic energy
+comparisons failed at `1e-7`. All five passed with B-splines at the same
+tolerance and with cubic tables at `1e-8`. Keep both cubic results when
+checking an AMD device.
 
 Add `--isolated-elements` to both commands to check every element in
 each head without neighbours. This adds one float64 MACE reference per
@@ -291,7 +309,7 @@ python scripts/hip/qualify_foundation.py \
     --cpu-reference "$CONTROL_DIR/cpu-control.json" \
     --cpu-reference-sha256 "$CPU_REPORT_SHA256" \
     --checkpoint-sha256 "$CHECKPOINT_SHA256" \
-    --device hip:0 --diagnostics --extra-spline-tol 1e-8 \
+    --device hip:0 --diagnostics --require-table cubic --extra-spline-tol 1e-8 \
     --extra-spline-tol 1e-10 --spline-mem-budget-mib 6144 \
     --output build/foundation-hip
 ```

@@ -97,6 +97,7 @@ m: METAD ARG=d SIGMA=0.05 HEIGHT=0.02 PACE=2 BIASFACTOR=8 FILE={tmp_path}/HILLS{
 def test_cuda_native_graphs(monkeypatch, tmp_path, beads):
     import os
     import time
+    from importlib.util import find_spec
 
     from support.molecules import water_box
     from turbomace import load
@@ -116,9 +117,11 @@ d: DISTANCE ATOMS=1,2 NOPBC
 m: METAD ARG=d SIGMA=0.05 HEIGHT=0.02 PACE=2 BIASFACTOR=8 FILE={tmp_path}/HILLS{beads}
 """)
     pimd([atoms], model, **dict(kw, steps=10))
-    for name, bias in [("unbiased", None), ("plumed", PlumedBias(inputs)),
-                       ("native", NativeCentroidBias(make_bias("metad"))),
-                       ("direct", NativeCentroidBias(make_bias("metad")))]:
+    cases = [("unbiased", None), ("native", NativeCentroidBias(make_bias("metad"))),
+             ("direct", NativeCentroidBias(make_bias("metad")))]
+    if find_spec("plumed") and plumed_kernel():  # the comparisons below do not need it
+        cases.insert(1, ("plumed", PlumedBias(inputs)))
+    for name, bias in cases:
         monkeypatch.setenv("TM_PIMD_GRAPH", "0" if name == "direct" else "1")
         monkeypatch.setenv("TM_PIMD_SYNC", "1" if name == "direct" else "8")
         torch.cuda.synchronize()

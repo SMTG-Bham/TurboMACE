@@ -178,7 +178,8 @@ def test_sm80_graph_replacement(tmp_path):
     controls = [k for k in os.environ if k.startswith(
         ("TM_GRAPH", "TM_JIT", "TM_SM80_", "TM_PROFILE", "TM_STATIC_IO", "TM_LIN_", "TM_SIO_"))]
     for name, opts in (("ref", {"TM_GRAPH_OVERLAP": "0"}), ("auto", {}), ("fresh", {"TM_GRAPH_UPDATE": "0"})):
-        env = python_env({"TM_DEBUG": "1", "TM_DETERMINISTIC": "0", **opts}, remove=controls)
+        # The structure has to leave its narrow list. One of 2 A (TM_SKIN_ROWS) would last for all steps.
+        env = python_env({"TM_DEBUG": "1", "TM_DETERMINISTIC": "0", "TM_SKIN_ROWS": "0", **opts}, remove=controls)
         proc = run_python(
             _UPDATE, tmp_path / f"{name}.npz", os.environ["TM_REPEATED_MPA0"],
             cwd=ROOT, env=env, options=("-S",) if sys.flags.no_site else (),

@@ -466,15 +466,16 @@ def test_foundation_model_conserves_energy():
 
 @pytest.mark.cuda
 @requires_cuda
-@pytest.mark.parametrize("name,noise", [("langevin", "torch"), ("bussi", "hash"), ("andersen", "torch"),
+@pytest.mark.parametrize("name,noise", [("langevin", "torch"), ("langevin", "hash"), ("bussi", "hash"), ("andersen", "torch"),
                                         ("andersen", "hash"), ("gjf", "torch"), ("vec", "torch"), ("vec", "hash"),
                                         ("gle", "torch"), ("melchionna", "hash")])
 def test_cuda_step_graph_is_bit_identical(synthetic, monkeypatch, name, noise):
     """TM_MD_GRAPH (round 6): the integrator half of the steps of a speculative chunk replayed as CUDA graphs (static
     buffers, a device step counter, the batch's generator registered with the graphs) gives the eager chunk's
-    trajectory bit for bit, with rebuilds, undone chunks, logs and frames inside the chunks. Langevin with the batch
-    generator runs the fused kernels (and the torch kernels with TM_MD_FUSED=0), Bussi with hash noise the torch
-    kernels; the integrator state is float64 whatever the engine's precision."""
+    trajectory bit for bit, with rebuilds, undone chunks, logs and frames inside the chunks. Langevin runs the
+    fused kernels (and the torch kernels with TM_MD_FUSED=0). Bussi and Andersen act at the end of a step, so its first
+    half is fused with them too, while the others change it and keep the torch kernels. The integrator state is float64
+    whatever the engine's precision."""
     from support.helpers import sample_structures
     from turbomace import load
     from turbomace.md import GJF, GLE, Andersen, MelchionnaThermostat, VECLangevin
@@ -490,7 +491,10 @@ def test_cuda_step_graph_is_bit_identical(synthetic, monkeypatch, name, noise):
                "gle": lambda: GLE([[0.05, 0.1], [-0.1, 0.05]], np.eye(2) * 600.0, 600.0)}[name]())
     kw = dict(ensemble=ens, timestep=1.0, steps=80, temperature=600, skin=0.3, log_interval=6,
               trajectory_interval=10, seed=4, noise=noise, return_stats=True)
-    runs = {}
+    from turbomace.md._stepgraph import StepGraph
+
+    runs, fused, choose = {}, [], StepGraph._init_fused
+    monkeypatch.setattr(StepGraph, "_init_fused", lambda graph, *a: choose(graph, *a) or fused.append(graph.fused_pre))
     monkeypatch.setenv("TM_MD_SYNC", "16")
     # eager chunks; the graphs; the graphs with eager single steps (TM_MD_GRAPH_SINGLE=0); without the rebuild caches
     # (TM_MD_REBUILD_CACHE=0); without the engine's static IO (TM_STATIC_IO=0); with the torch kernels instead of the fused
@@ -505,7 +509,7 @@ def test_cuda_step_graph_is_bit_identical(synthetic, monkeypatch, name, noise):
             monkeypatch.setenv(k_, v_)
         runs[name_] = MD._run_with_options(structures, tm, **kw)
     (a, sa) = runs["0"]
-    assert sa.graph_chunks == 0
+    assert sa.graph_chunks == 0 and any(fused) == (name in ("langevin", "bussi", "andersen"))
     for key in ("1", "nosingle", "nocache", "nostatic", "nofused", "nooverlap"):
         b, sb = runs[key]
         assert sb.graph_chunks > 0 and sb.replays > 0 and 1 < sa.rebuilds == sb.rebuilds
@@ -550,7 +554,8 @@ def test_cuda_split_langevin_is_bit_identical(synthetic, monkeypatch, reps):
 @pytest.mark.cuda
 @requires_cuda
 @pytest.mark.parametrize("name", ["crescale", "crescale_hash", "berendsen", "piston", "nhc", "nhc_crescale", "mc",
-                                  "crescale_aniso", "berendsen_aniso", "piston_aniso", "mtk_iso", "mtk", "mtk_masked"])
+                                  "crescale_aniso", "berendsen_aniso", "piston_aniso", "mtk_iso", "mtk", "mtk_masked",
+                                  "melchionna"])
 def test_cuda_step_graph_npt_and_state_bit_identical(synthetic, monkeypatch, name):
     """Step graphs with the cell, volume and components' state as static buffers (snapshotted in the chunk's
     ring) give the eager trajectory bit for bit: NpT with CRescale (fused pre half, the batch generator's noise, and
@@ -560,8 +565,8 @@ def test_cuda_step_graph_npt_and_state_bit_identical(synthetic, monkeypatch, nam
     TM_MD_GRAPH_NPT=0 / TM_MD_GRAPH_STATE=0 / TM_MD_MC_CHUNKS=0 keep the eager steps (the reference)."""
     from support.helpers import sample_structures
     from turbomace import load
-    from turbomace.md import (MTK, BerendsenBarostat, IsotropicMTK, LangevinPiston, MaskedMTK, MonteCarloBarostat,
-                              NoseHooverChain)
+    from turbomace.md import (MTK, BerendsenBarostat, IsotropicMTK, LangevinPiston, MaskedMTK, Melchionna,
+                              MelchionnaThermostat, MonteCarloBarostat, NoseHooverChain)
 
     structures = [a for a in sample_structures() if a.pbc.all()]
     if name == "mtk_masked":  # its axis is orthogonal to the others
@@ -586,6 +591,7 @@ def test_cuda_step_graph_npt_and_state_bit_identical(synthetic, monkeypatch, nam
            "mtk_iso": NPT(NoseHooverChain(tau=30), IsotropicMTK(pressure=0.1, tau=100)),
            "mtk": NPT(NoseHooverChain(tau=30), MTK(pressure=0.1, tau=100)),
            "mtk_masked": NPT(Langevin(0.05), MaskedMTK(pressure=0.1, tau=100)),
+           "melchionna": NPT(MelchionnaThermostat(30.0), Melchionna(pressure=0.1, compressibility=0.1, tau=100)),
            "mc": NPT(Langevin(0.05), MonteCarloBarostat(pressure=0.1, interval=7))}[name]
     kw = dict(ensemble=ens, timestep=1.0, steps=60, temperature=600, skin=0.3, log_interval=6,
               trajectory_interval=10, seed=4, noise="hash" if name.endswith("hash") else "torch", return_stats=True)
