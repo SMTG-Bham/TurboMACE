@@ -11,6 +11,7 @@
 #include "turbomace/neighbors.hpp"
 #include "turbomace/relax_host.hpp"
 #include "turbomace/cv_geometry.hpp"
+#include "turbomace/hash_noise.hpp"
 #include "turbomace/md_cell.hpp"
 #include "turbomace/md_chain.hpp"
 #include "turbomace/md_host.hpp"
@@ -780,6 +781,17 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
       }
     }
   }, nb::arg("vectors").noconvert(), nb::arg("cell").noconvert(), nb::arg("rank").noconvert(), nb::arg("output").noconvert());
+  // Uniforms of the counter-based noise (turbomace/hash_noise.hpp): a row per key
+  m.def("_hash_uniforms", [](nb::ndarray<const int64_t, nb::ndim<1>, nb::numpy, nb::device::cpu> keys, bool steps, int64_t add,
+                             int64_t offset, nb::ndarray<double, nb::ndim<2>, nb::numpy, nb::device::cpu, nb::c_contig> out) {
+    if (out.shape(0) != keys.shape(0)) throw std::invalid_argument("noise needs a row per key");
+    const size_t width = out.shape(1);
+    double* row = out.data();
+    for (size_t i = 0; i < keys.shape(0); ++i, row += width) {
+      const uint64_t c = hash_noise::counter(keys(i), steps ? hash_noise::kStepMul : 1, uint64_t(add), uint64_t(offset));
+      for (size_t k = 0; k < width; ++k) row[k] = hash_noise::uniform(c + k * hash_noise::kStreamMul);
+    }
+  });
   // The atoms' images under space-group operations (turbomace.constraints.symmetry)
   using SymFrac = nb::ndarray<const double, nb::shape<-1, 3>, nb::numpy, nb::device::cpu, nb::c_contig>;
   using SymCell = nb::ndarray<const double, nb::shape<3, 3>, nb::numpy, nb::device::cpu, nb::c_contig>;
@@ -1291,6 +1303,7 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
   m.def("md_log", &cuda_md_log);
   m.def("md_sum", &cuda_md_sum);
   m.def("_md_stretch", &cuda_md_stretch);
+  m.def("_cuda_hash_normals", &cuda_hash_normals);
   m.def("md_begin", &cuda_md_begin);
   m.def("_cuda_md_cell", &cuda_md_cell);
   m.def("_cuda_md_couple", &md_couple::cuda_apply);
