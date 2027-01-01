@@ -1473,27 +1473,23 @@ struct ConvOp : Op {
     // list is still asymmetric and the full O(E * degree) rebuild is skipped (every call on LAMMPS ghost domains)
     if (bad_e >= 0 && bad_e < E && bad_E == E && nhits(bad_e) != 1) return false;
     bad_e = -1;
-    int bad = 0;
+    std::atomic<bool> bad = false;
     if (int64_t(rev.size()) == E) {
-#ifdef TURBOMACE_OPENMP
-#pragma omp parallel for schedule(static) reduction(| : bad)
-#endif
-      for (int64_t e = 0; e < E; ++e) bad |= valid(e, rev[size_t(e)]) ? 0 : 1;
+      TM_FOR(e, 0, E, 5. * E) {
+        if (!valid(e, rev[size_t(e)])) bad.store(true, std::memory_order_relaxed);
+      };
       if (!bad) return true;  // a map of size E is only kept after a scan that paired every edge
     }
     rev.assign(size_t(E), -1);
-    bad = 0;
-#ifdef TURBOMACE_OPENMP
-#pragma omp parallel for schedule(dynamic, 1024) reduction(| : bad)
-#endif
-    for (int64_t e = 0; e < E; ++e) {
+    bad = false;
+    TM_FOR_DYN(e, 0, E, 1024, 100. * E) {
       const int64_t s = g.sender[e];
       int64_t hit = -1, nhit = 0;
       for (int64_t q = g.row_ptr[s]; q < g.row_ptr[s + 1]; ++q)
         if (valid(e, q)) { hit = q; ++nhit; }
-      if (nhit != 1) bad |= 1;
+      if (nhit != 1) bad.store(true, std::memory_order_relaxed);
       rev[size_t(e)] = hit;
-    }
+    };
     if (bad) {
       rev.clear();
       for (int64_t e = 0; e < E; ++e)
@@ -1540,47 +1536,43 @@ struct ConvOp : Op {
       return nhit == 1 ? hit : int64_t(-1);
     };
     if (P.E == E && int64_t(P.rev.size()) == E) {
-      int bad = 0;
+      std::atomic<bool> bad = false;
       const int64_t* const rv = P.rev.data();
-#ifdef TURBOMACE_OPENMP
-#pragma omp parallel for schedule(static) reduction(| : bad) if (tm_worth(5. * E))
-#endif
-      for (int64_t e = 0; e < E; ++e)
-        if (rv[e] >= 0) bad |= valid(e, rv[e]) ? 0 : 1;
+      TM_FOR(e, 0, E, 5. * E) {
+        if (rv[e] >= 0 && !valid(e, rv[e])) bad.store(true, std::memory_order_relaxed);
+      };
       const int64_t nn = int64_t(P.nodes.size());
-#ifdef TURBOMACE_OPENMP
-#pragma omp parallel for schedule(dynamic, 64) reduction(| : bad) if (tm_worth(100. * double(P.edges.size())))
-#endif
-      for (int64_t k = 0; k < nn; ++k) {
+      const auto fail = [&] { bad.store(true, std::memory_order_relaxed); };
+      TM_FOR_DYN(k, 0, nn, 64, 100. * double(P.edges.size())) {
         const int64_t s = P.nodes[size_t(k)];
-        if (s < 0 || s >= N) { bad |= 1; continue; }
+        if (s < 0 || s >= N) return fail();
         for (int64_t i = P.ptr[size_t(k)]; i < P.ptr[size_t(k) + 1]; ++i) {
           const int64_t e = P.edges[size_t(i)];
-          if (g.sender[e] != s) { bad |= 1; break; }
+          if (g.sender[e] != s) return fail();
           const int64_t h = only_hit(e);
-          if (h >= 0 && only_hit(h) == e) { bad |= 1; break; }
+          if (h >= 0 && only_hit(h) == e) return fail();
         }
-      }
+      };
       if (!bad) return P.n_paired > 0;
     }
     P.E = E;
     P.rev.resize(size_t(E));
     int64_t* const rev = P.rev.data();
-#ifdef TURBOMACE_OPENMP
-#pragma omp parallel for schedule(dynamic, 1024)
-#endif
-    for (int64_t e = 0; e < E; ++e) rev[e] = only_hit(e);
+    TM_FOR_DYN(e, 0, E, 1024, 100. * E) { rev[e] = only_hit(e); };
     // Keep the mutual pairs. An edge q = rev[e] without rev[q] == e has several reverses, e among them, so no other
     // edge names e and the entry that is cleared here is not read by another thread.
-    int64_t np = 0;
-#ifdef TURBOMACE_OPENMP
-#pragma omp parallel for schedule(static) reduction(+ : np)
-#endif
-    for (int64_t e = 0; e < E; ++e) {
-      const int64_t q = rev[e];
-      if (q >= 0 && rev[q] == e) ++np;
-      else if (q >= 0) rev[e] = -1;
-    }
+    std::atomic<int64_t> pairs = 0;
+    const int64_t block = 4096;
+    TM_FOR(b, 0, (E + block - 1) / block, 5. * E) {
+      int64_t n = 0;
+      for (int64_t e = b * block; e < std::min(E, (b + 1) * block); ++e) {
+        const int64_t q = rev[e];
+        if (q >= 0 && rev[q] == e) ++n;
+        else if (q >= 0) rev[e] = -1;
+      }
+      pairs.fetch_add(n, std::memory_order_relaxed);
+    };
+    const int64_t np = pairs;
     P.n_paired = np;
     P.nodes.clear();
     P.edges.clear();

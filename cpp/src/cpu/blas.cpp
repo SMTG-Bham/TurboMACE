@@ -9,7 +9,7 @@
 #include <string>
 
 #include "turbomace/env.hpp"
-#include "turbomace/parallel.hpp"
+#include "turbomace/thread_team.hpp"
 
 #ifdef TURBOMACE_ACCELERATE
 #include <Accelerate/Accelerate.h>
@@ -377,11 +377,10 @@ void rows_impl(bool tB, int64_t m, int64_t n, int64_t k, double alpha, const T* 
   if (legacy()) legacy_once();
   const int64_t nchunk = std::min<int64_t>(tm_max_threads(), m / 64);
   if (nchunk <= 1) return gemm(false, tB, m, n, k, alpha, A, lda, B, ldb, beta, C, ldc);
-  TM_PARALLEL_FOR
-  for (int64_t c = 0; c < nchunk; ++c) {
+  TM_FOR(c, 0, nchunk, tm_always) {
     const int64_t r0 = m * c / nchunk, r1 = m * (c + 1) / nchunk;
     gemm(false, tB, r1 - r0, n, k, alpha, A + r0 * lda, lda, B, ldb, beta, C + r0 * ldc, ldc);
-  }
+  };
 }
 }  // namespace
 

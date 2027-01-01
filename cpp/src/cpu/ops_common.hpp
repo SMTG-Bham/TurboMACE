@@ -8,7 +8,7 @@
 
 #include "turbomace/engine.hpp"
 #include "turbomace/env.hpp"
-#include "turbomace/parallel.hpp"
+#include "turbomace/thread_team.hpp"
 #include "simd.hpp"
 
 namespace turbomace {

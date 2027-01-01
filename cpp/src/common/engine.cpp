@@ -13,7 +13,7 @@
 #include "../graph_metadata.hpp"
 #include "turbomace/env.hpp"
 #include "turbomace/math/sph_harm_gen.hpp"
-#include "turbomace/parallel.hpp"
+#include "turbomace/thread_team.hpp"
 #include "turbomace/subnormal.hpp"
 
 namespace turbomace {
@@ -81,9 +81,9 @@ void Engine::node_output(int id, double* out, const std::vector<int>& cols) cons
   node_columns(v.kind == Kind::NodeFeat ? &v.ir : nullptr, w, N, cols, base, stride);
   const int64_t nc = int64_t(base.size());
   const real* d = v.data.data();
-  TM_PARALLEL_FOR
-  for (int64_t j = 0; j < N; ++j)
+  TM_FOR(j, 0, N, tm_always) {
     for (int64_t c = 0; c < nc; ++c) out[node_perm[size_t(j)] * nc + c] = double(d[base[size_t(c)] + j * stride[size_t(c)]]);
+  };
 }
 
 void Engine::node_output_rows(int id, real* out, int64_t m, const int64_t* rows) const {
@@ -96,19 +96,18 @@ void Engine::node_output_rows(int id, real* out, int64_t m, const int64_t* rows)
   for (int64_t j = 0; j < N; ++j)
     if (rows[j] >= m) throw std::out_of_range("node_output_rows: no row " + std::to_string(rows[j]));
   const real* d = v.data.data();
-  TM_PARALLEL_FOR
-  for (int64_t j = 0; j < N; ++j) {
+  TM_FOR(j, 0, N, tm_always) {
     const int64_t r = rows[node_perm[size_t(j)]];
-    if (r < 0) continue;
+    if (r < 0) return;
     if (v.kind != Kind::NodeFeat) {
       std::copy(d + j * w, d + (j + 1) * w, out + r * w);
-      continue;
+      return;
     }
     for (size_t b = 0; b < v.ir.b.size(); ++b) {
       const int64_t bw = v.ir.block_dim(int(b)), off = v.ir.b[b].off;
       std::copy(d + N * off + j * bw, d + N * off + (j + 1) * bw, out + r * w + off);
     }
-  }
+  };
 }
 
 void Engine::set_input_rows(int id, const real* v, int64_t m, const int64_t* rows, int64_t n,
@@ -288,33 +287,35 @@ void Engine::halo_exchange(int v, bool reverse) {
       const int64_t* si = halo.send_idx.data();
       const int64_t* ri = halo.recv_idx.data();
       if (!reverse) {  // owned rows to the ranks that hold them as ghosts; ghost rows from their owners
-        TM_PARALLEL_FOR
-        for (int64_t k = 0; k < ns; ++k)
+        TM_FOR(k, 0, ns, tm_always) {
           for (int64_t q = 0; q < cw; ++q) sb[k * cw + q] = src[cbp[q] + si[k] * cdp[q]];
+        };
         halo.cb(0, cw, sb, rb);
-        TM_PARALLEL_FOR  // a ghost row is filled once per peer that lists it, with the same owner value
-        for (int64_t k = 0; k < nr; ++k)
+        // a ghost row is filled once per peer that lists it, with the same owner value
+        TM_FOR(k, 0, nr, tm_always) {
           for (int64_t q = 0; q < cw; ++q) src[cbp[q] + ri[k] * cdp[q]] = rb[k * cw + q];
+        };
       } else {  // ghost rows' gradients back to their owners
-        TM_PARALLEL_FOR
-        for (int64_t k = 0; k < nr; ++k)
+        TM_FOR(k, 0, nr, tm_always) {
           for (int64_t q = 0; q < cw; ++q) sb[k * cw + q] = src[cbp[q] + ri[k] * cdp[q]];
+        };
         const int64_t* gu = halo.recv_uniq.data();
-        TM_PARALLEL_FOR  // zeroed after packing, once per distinct ghost row
-        for (int64_t j = 0; j < nu; ++j)
+        // zeroed after packing, once per distinct ghost row
+        TM_FOR(j, 0, nu, tm_always) {
           for (int64_t q = 0; q < cw; ++q) src[cbp[q] + gu[j] * cdp[q]] = real(0);
+        };
         halo.cb(1, cw, sb, rb);
         const int64_t* orow = halo.own_row.data();
         const int64_t* optr = halo.own_ptr.data();
         const int64_t* ok = halo.own_k.data();
-        TM_PARALLEL_FOR  // per distinct owned row, its additions in ascending slot (peer) order, as the serial loop
-        for (int64_t j = 0; j < no; ++j) {
+        // per distinct owned row, its additions in ascending slot (peer) order, as the serial loop
+        TM_FOR(j, 0, no, tm_always) {
           const int64_t row = orow[j];
           for (int64_t t = optr[j]; t < optr[j + 1]; ++t) {
             const real* r = rb + ok[t] * cw;
             for (int64_t q = 0; q < cw; ++q) src[cbp[q] + row * cdp[q]] += r[q];
           }
-        }
+        };
       }
     }
     return;
@@ -330,13 +331,13 @@ void Engine::halo_exchange(int v, bool reverse) {
     real* sb = halo.sendbuf.data();
     real* rb = halo.recvbuf.data();
     if (!reverse) {  // owned rows to the ranks that hold them as ghosts; ghost rows from their owners
-      TM_PARALLEL_FOR
-      for (int64_t k = 0; k < ns; ++k)
+      TM_FOR(k, 0, ns, tm_always) {
         for (int64_t q = 0; q < cw; ++q) sb[k * cw + q] = src[at(halo.send_idx[size_t(k)], q0 + q)];
+      };
       halo.cb(0, cw, sb, rb);
-      TM_PARALLEL_FOR
-      for (int64_t k = 0; k < nr; ++k)
+      TM_FOR(k, 0, nr, tm_always) {
         for (int64_t q = 0; q < cw; ++q) src[at(halo.recv_idx[size_t(k)], q0 + q)] = rb[k * cw + q];
+      };
     } else {  // ghost rows' gradients back to their owners, added in peer order (a row can be a ghost on several)
       for (int64_t k = 0; k < nr; ++k)
         for (int64_t q = 0; q < cw; ++q) {
@@ -454,21 +455,20 @@ void Engine::prepare_graph(int64_t N, int64_t E, int64_t S, const int32_t* speci
   std::vector<int32_t>().swap(ish32);
   if (lo >= -1 && hi <= 1) {
     ishp.resize(size_t(E));
-    TM_PARALLEL_FOR
-    for (int64_t e = 0; e < E; ++e) {
+    TM_FOR(e, 0, E, tm_always) {
       const int32_t* n = image_shifts + 3 * edge_perm[size_t(e)];
       ishp[size_t(e)] = uint8_t((n[0] + 1) * 9 + (n[1] + 1) * 3 + (n[2] + 1));
-    }
+    };
   } else if (lo >= -128 && hi <= 127) {
     ish8.resize(size_t(3 * E));
-    TM_PARALLEL_FOR
-    for (int64_t e = 0; e < E; ++e)
+    TM_FOR(e, 0, E, tm_always) {
       for (int k = 0; k < 3; ++k) ish8[size_t(3 * e + k)] = int8_t(image_shifts[3 * edge_perm[size_t(e)] + k]);
+    };
   } else {
     ish32.resize(size_t(3 * E));
-    TM_PARALLEL_FOR
-    for (int64_t e = 0; e < E; ++e)
+    TM_FOR(e, 0, E, tm_always) {
       for (int k = 0; k < 3; ++k) ish32[size_t(3 * e + k)] = image_shifts[3 * edge_perm[size_t(e)] + k];
+    };
   }
   graph_version = nl_version;
   owned = true;
@@ -1067,9 +1067,9 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
   }
   if (need_positions) {  // atom positions in internal order for the long-range ops
     pos.resize(size_t(3 * N));
-    TM_PARALLEL_FOR
-    for (int64_t j = 0; j < N; ++j)
+    TM_FOR(j, 0, N, tm_always) {
       for (int k = 0; k < 3; ++k) pos[size_t(3 * j + k)] = positions[3 * node_perm[size_t(j)] + k];
+    };
   }
   lap.stage(ProfileRecord::Geometry);
   if (reachable_tables) {
@@ -1086,26 +1086,26 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
   }
   plan(N, E, need_forces || need_virial);
   lap.stage(ProfileRecord::Plan);
+  // the long-range ops have OpenMP regions of their own
+  par::with_team(!need_positions, [&] {
   {
     Value& Y = values[Y_id];
     const int64_t nY = Y.cols;
     // the harmonics' Cartesian input: (x, y, z), or (y, z, x) in the PolarMACE frame
     const int c0 = sh_yzx ? 1 : 0, c1 = sh_yzx ? 2 : 1, c2 = sh_yzx ? 0 : 2;
     real* const r = values[r_id].data.data();
-    TM_PARALLEL_FOR_IF(10. * E)
-    for (int64_t e = 0; e < E; ++e) {
+    TM_FOR(e, 0, E, 10. * E) {
       const double* v = g.vec.data() + 3 * e;
       const double inv = g.r[e] > 0 ? 1.0 / g.r[e] : 0.0;
       sph::eval<real>(sh_lmax, real(v[c0] * inv), real(v[c1] * inv), real(v[c2] * inv), Y.data.data() + e * nY);
       r[e] = real(g.r[e]);
-    }
+    };
     if (alch) {  // every conv message is linear in one harmonic: weighting Y weights the edge's messages
       real* yd = Y.data.data();
-      TM_PARALLEL_FOR
-      for (int64_t e = 0; e < E; ++e) {
+      TM_FOR(e, 0, E, tm_always) {
         const real w = real(alch_we[size_t(e)]);
         for (int64_t k = 0; k < nY; ++k) yd[e * nY + k] *= w;
-      }
+      };
     }
   }
   lap.stage(ProfileRecord::Harmonics);
@@ -1152,8 +1152,8 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
     real* gp = v.grad.data();
     const int64_t n = int64_t(v.grad.size()), blk = int64_t(1) << 16;
     const int64_t nblk = (n + blk - 1) / blk;
-    TM_PARALLEL_FOR_IF(tm_bytes_ns(sizeof(real) * n))  // gradient buffers are tens of MB: zero them with all threads
-    for (int64_t c = 0; c < nblk; ++c) std::fill(gp + c * blk, gp + std::min(n, (c + 1) * blk), real(0));
+    // gradient buffers are tens of MB: zero them with all threads
+    TM_FOR(c, 0, nblk, tm_bytes_ns(sizeof(real) * n)) { std::fill(gp + c * blk, gp + std::min(n, (c + 1) * blk), real(0)); };
   };
   if (!plan_.on)
     for (auto& v : values) {
@@ -1208,8 +1208,7 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
     const real* gY = Y.grad.data();
     const real* gr = values[r_id].grad.data();
     const int c0 = sh_yzx ? 1 : 0, c1 = sh_yzx ? 2 : 1, c2 = sh_yzx ? 0 : 2;  // as in the forward
-    TM_PARALLEL_FOR_IF(20. * E)
-    for (int64_t e = 0; e < E; ++e) {
+    TM_FOR(e, 0, E, 20. * E) {
       real Yb[(sph::kMaxL + 1) * (sph::kMaxL + 1)];
       real G[3 * (sph::kMaxL + 1) * (sph::kMaxL + 1)];
       const double r = g.r[e];
@@ -1245,13 +1244,12 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
         for (int k = 0; k < 3; ++k) out[k] += double(gr[e]) * unit[k];
       }
       for (int k = 0; k < 3; ++k) g_vec[3 * e + k] = out[k];
-    }
+    };
   }
   alch_grad_ready_ = alch;
   lap.stage(ProfileRecord::DEdVec);
   if (need_forces && forces) {
-    TM_PARALLEL_FOR_IF(5. * E)
-    for (int64_t j = 0; j < N; ++j) {
+    TM_FOR(j, 0, N, 5. * E) {
       double f[3] = {0, 0, 0};
       for (int64_t e = g.row_ptr[j]; e < g.row_ptr[j + 1]; ++e)
         for (int k = 0; k < 3; ++k) f[k] -= g_vec[3 * e + k];
@@ -1263,7 +1261,7 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
         for (int k = 0; k < 3; ++k) f[k] -= g_pos[size_t(3 * j + k)];
       const int64_t u = node_perm[j];
       for (int k = 0; k < 3; ++k) forces[3 * u + k] = f[k];
-    }
+    };
   }
   if (atom_vir_out_) {  // per-atom virials: half of each edge's symmetrised vec (x) dE/dvec to each end
     // each pair (a, b) is computed once and written to both entries: computed twice, a compiler that contracts to FMA
@@ -1276,22 +1274,20 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
           if (b != a) W[3 * b + a] += w;
         }
     };
-    TM_PARALLEL_FOR
-    for (int64_t j = 0; j < N; ++j) {
+    TM_FOR(j, 0, N, tm_always) {
       double W[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
       for (int64_t e = g.row_ptr[j]; e < g.row_ptr[j + 1]; ++e) half(W, e);
       for (int64_t q = g.send_ptr[j]; q < g.send_ptr[j + 1]; ++q) half(W, g.send_edges[q]);
       const int64_t u = node_perm[j];
       for (int k = 0; k < 9; ++k) atom_vir_out_[9 * u + k] = W[k];
-    }
+    };
   }
   lap.stage(ProfileRecord::Forces);
   if (need_virial && virial) {
     // deterministic: fixed static chunks, partials summed in chunk order
     const int64_t nchunk = std::max<int64_t>(1, std::min<int64_t>(64, E / 4096));
     std::vector<double> part(size_t(nchunk * S * 9), 0.0);
-    TM_PARALLEL_FOR_IF(5. * E)
-    for (int64_t c = 0; c < nchunk; ++c) {
+    TM_FOR(c, 0, nchunk, 5. * E) {
       const int64_t e0 = E * c / nchunk, e1 = E * (c + 1) / nchunk;
       double* P = part.data() + c * S * 9;
       for (int64_t e = e0; e < e1; ++e) {
@@ -1299,7 +1295,7 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
         for (int a = 0; a < 3; ++a)
           for (int b = 0; b < 3; ++b) W[3 * a + b] += g.vec[3 * e + a] * g_vec[3 * e + b];
       }
-    }
+    };
     std::fill(virial, virial + 9 * S, 0.0);
     for (int64_t c = 0; c < nchunk; ++c)
       for (int64_t s = 0; s < S; ++s)
@@ -1316,6 +1312,7 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
                 0.5 * (g_strain[size_t(9 * s + 3 * a + b)] + g_strain[size_t(9 * s + 3 * b + a)]);
   }
   lap.stage(ProfileRecord::Virial);
+  });
 }
 TM_PREC_END
 

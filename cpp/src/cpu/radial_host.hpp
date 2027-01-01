@@ -1530,10 +1530,7 @@ struct RadialOp : Op, RadialFn {
     rex_tiled = rex_tiled && next == n_out;
     const int64_t nblk = (E + kRexRows - 1) / kRexRows;
     blas_serial();
-#ifdef TURBOMACE_OPENMP
-#pragma omp parallel for schedule(dynamic, 4)
-#endif
-    for (int64_t b = 0; b < nblk; ++b) {
+    TM_FOR_DYN(b, 0, nblk, 4, tm_always) {
       const int64_t e0 = b * kRexRows, n = std::min(kRexRows, E - e0);
       thread_local RexBuf<real> buf;
       thread_local std::vector<int32_t> ss, tt;
@@ -1544,7 +1541,7 @@ struct RadialOp : Op, RadialFn {
         tt[size_t(i)] = g.species[size_t(g.receiver[size_t(e0 + i)])];
       }
       rex_hidden_rows(e0, n, g.r.data() + e0, ss.data(), tt.data(), need_d, buf);
-    }
+    };
     rex_epoch = rex_next_epoch();
     rex_snd = false;
     rex_hrows = E;
@@ -1722,10 +1719,7 @@ struct RadialOp : Op, RadialFn {
     if (need_d) dWm.resize(size_t(E * n_out));
     const int64_t nblk = (E + kRexRows - 1) / kRexRows;
     blas_serial();
-#ifdef TURBOMACE_OPENMP
-#pragma omp parallel for schedule(dynamic, 4)
-#endif
-    for (int64_t b = 0; b < nblk; ++b) {
+    TM_FOR_DYN(b, 0, nblk, 4, tm_always) {
       const int64_t e0 = b * kRexRows, n = std::min(kRexRows, E - e0);
       thread_local RexBuf<real> buf;
       thread_local std::vector<int32_t> ss, tt;
@@ -1737,7 +1731,7 @@ struct RadialOp : Op, RadialFn {
       }
       exact_rows<real>(n, g.r.data() + e0, ss.data(), tt.data(), 1, Wm.data() + e0 * n_out, n_out,
                        need_d ? dWm.data() + e0 * n_out : nullptr, n_out, buf);
-    }
+    };
     rex_rows = E;
     rex_d = need_d;
   }

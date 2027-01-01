@@ -20,7 +20,7 @@
 #include <cstring>
 #include <vector>
 
-#include "turbomace/parallel.hpp"
+#include "turbomace/thread_team.hpp"
 
 #if defined(__linux__)
 #include <sched.h>
@@ -119,6 +119,8 @@ inline int current_node(int mode) {
   return 0;
 }
 
+inline thread_local int own_node = 0;  // of this thread, at the start of the loop
+
 // Shared state of one loop; built before the parallel region, joined by every thread of the team.
 struct Split {
   int64_t n;      // rows
@@ -139,14 +141,13 @@ struct Split {
   }
   // Called once by every thread at the start of the region; returns the thread's share (its NUMA node). With the
   // split, the shares are set after all threads have registered: share g holds rows [N*t(<g)/T, N*t(<=g)/T).
-  int join() {
-    if (!split) return 0;
-    const int node = current_node(mode);
-    threads[node].fetch_add(1, std::memory_order_relaxed);
-#ifdef TURBOMACE_OPENMP
-#pragma omp barrier
-#pragma omp single
-#endif
+  void join() {
+    if (!split) return;
+    TM_FOR(t, 0, tm_max_threads(), tm_always) {
+      (void)t;
+      own_node = current_node(mode);
+      threads[own_node].fetch_add(1, std::memory_order_relaxed);
+    };
     {
       int T = 0;
       for (int g = 0; g < kMaxNodes; ++g) T += threads[g].load(std::memory_order_relaxed);
@@ -160,18 +161,17 @@ struct Split {
         lo = h;
       }
       nq = q;
-    }  // the single's implicit barrier publishes the shares and nq
-    return node;
+    }
   }
   // Rows [a, b) of chunk number q: without the split rows [q chunk, (q + 1) chunk); with it the next chunk of the
   // thread's share (or of another share, once its own is done).
-  void chunk_rows(int node, int64_t q, int64_t& a, int64_t& b) {
+  void chunk_rows(int64_t q, int64_t& a, int64_t& b) {
     if (!split) {
       a = q * chunk;
       b = a + chunk < n ? a + chunk : n;
       return;
     }
-    if (!take(node, a, b)) a = b = 0;  // not reached: there are as many chunk numbers as chunks
+    if (!take(own_node, a, b)) a = b = 0;  // not reached: there are as many chunk numbers as chunks
   }
   // Next chunk [a, b): from the thread's own share, else from the others' (each row is handed out once).
   bool take(int node, int64_t& a, int64_t& b) {
@@ -201,18 +201,13 @@ struct Split {
 #ifdef TURBOMACE_OPENMP
 #define TM_CONV_LOOP(var, count, c)                                                    \
   tm_conv_numa::Split tm_split_##var(count, c);                                        \
-  TM_PRAGMA(omp parallel)                                                              \
-  {                                                                                    \
-    const int tm_share_##var = tm_split_##var.join();                                  \
-    const int64_t tm_nq_##var = tm_split_##var.nq;                                     \
-    TM_PRAGMA(omp for schedule(dynamic, 1))                                            \
-    for (int64_t tm_q_##var = 0; tm_q_##var < tm_nq_##var; ++tm_q_##var) {             \
-      int64_t tm_a_##var = 0, tm_b_##var = 0;                                          \
-      tm_split_##var.chunk_rows(tm_share_##var, tm_q_##var, tm_a_##var, tm_b_##var);   \
-      for (int64_t var = tm_a_##var; var < tm_b_##var; ++var)
+  tm_split_##var.join();                                                               \
+  TM_FOR_DYN(tm_q_##var, 0, tm_split_##var.nq, 1, tm_always) {                         \
+    int64_t tm_a_##var = 0, tm_b_##var = 0;                                            \
+    tm_split_##var.chunk_rows(tm_q_##var, tm_a_##var, tm_b_##var);                     \
+    for (int64_t var = tm_a_##var; var < tm_b_##var; ++var)
 #define TM_CONV_LOOP_END(var) \
-  }                           \
-  }
+  };
 #else
 #define TM_CONV_LOOP(var, count, c) for (int64_t var = 0; var < (count); ++var)
 #define TM_CONV_LOOP_END(var)

@@ -52,23 +52,22 @@ void blas_edges(bool tB, int64_t m, int64_t n, int64_t k, const real* A, int64_t
   (void)once;
   const int64_t rows = std::max(kAttMinRows, (m + kAttChunks - 1) / kAttChunks);
   const int64_t nc = (m + rows - 1) / rows;
-  TM_PARALLEL_FOR  // also for a single chunk: inside a region the BLAS does not start threads of its own
-  for (int64_t c = 0; c < nc; ++c) {
+  // also for a single chunk: inside a region the BLAS does not start threads of its own
+  TM_FOR(c, 0, nc, tm_always) {
     const int64_t r0 = c * rows, r1 = std::min(m, r0 + rows);
     blas::gemm(false, tB, r1 - r0, n, k, 1.0, A + r0 * lda, lda, B, ldb, 0.0, C + r0 * ldc, ldc);
-  }
+  };
 }
 
 // g[i] *= c act'(z[i]) for n elements (blocked, parallel; act_eval in ops_common.hpp)
 void act_scale_grad(int fn, real c, const real* z, real* g, int64_t n) {
   const int64_t nb = (n + ACT_BLOCK - 1) / ACT_BLOCK;
-  TM_PARALLEL_FOR
-  for (int64_t b = 0; b < nb; ++b) {
+  TM_FOR(b, 0, nb, tm_always) {
     const int64_t i0 = b * ACT_BLOCK, m = std::min(ACT_BLOCK, n - i0);
     real d[ACT_BLOCK];
     act_eval(fn, c, z + i0, (real*)nullptr, d, m);
     for (int64_t k = 0; k < m; ++k) g[i0 + k] *= d[k];
-  }
+  };
 }
 
 struct EdgeMlpOp : Op {
@@ -121,13 +120,12 @@ struct EdgeMlpOp : Op {
     const int64_t nc = std::max<int64_t>(1, std::min<int64_t>(nt, m / (4 * lin::kMR)));
     auto cut = [&](int64_t c) { return c == nc ? m : m * c / nc / lin::kMR * lin::kMR; };
     if (nc == 1) return lin::gemm(&s, 1, m, n, nullptr, C, n, false);
-    TM_PARALLEL_FOR
-    for (int64_t c = 0; c < nc; ++c) {
+    TM_FOR(c, 0, nc, tm_always) {
       const int64_t r0 = cut(c), r1 = cut(c + 1);
       lin::Src sc = s;
       sc.A = A + r0 * kk;
       lin::gemm(&sc, 1, r1 - r0, n, nullptr, C + r0 * n, n, false);
-    }
+    };
   }
   // mm, then epi(r0, r1) on each block of rows of C as soon as the block is written (TM_ATT_FUSE): with the packed
   // kernel, inside each thread's chunk, one lin::gemm call per block of the rows lin::gemm takes at once, so the
@@ -143,8 +141,7 @@ struct EdgeMlpOp : Op {
       blas_edges(tB, m, n, kk, A, kk, W[j].data(), ko, C, n);
       constexpr int64_t rows = 64;
       const int64_t nblk = (m + rows - 1) / rows;
-      TM_PARALLEL_FOR
-      for (int64_t b = 0; b < nblk; ++b) epi(b * rows, std::min(m, (b + 1) * rows));
+      TM_FOR(b, 0, nblk, tm_always) { epi(b * rows, std::min(m, (b + 1) * rows)); };
       return;
     }
     const lin::Src s{A, kk, (tB ? pk_b : pk_f)[j].data(), kk};
@@ -164,8 +161,7 @@ struct EdgeMlpOp : Op {
     const int64_t nc = std::max<int64_t>(1, std::min<int64_t>(nt, m / (4 * lin::kMR)));
     auto cut = [&](int64_t c) { return c == nc ? m : m * c / nc / lin::kMR * lin::kMR; };
     if (nc == 1) return chunk(0, m);
-    TM_PARALLEL_FOR
-    for (int64_t c = 0; c < nc; ++c) chunk(cut(c), cut(c + 1));
+    TM_FOR(c, 0, nc, tm_always) { chunk(cut(c), cut(c + 1)); };
   }
   std::string name() const override { return "edge_mlp"; }
   void bwd_reads(std::vector<int>&) const override {}  // its own stored activations only
@@ -198,8 +194,7 @@ struct EdgeMlpOp : Op {
     dF.resize(size_t(E * nb));
     cut.resize(size_t(E));
     dcut.resize(size_t(E));
-    TM_PARALLEL_FOR
-    for (int64_t e = 0; e < E; ++e) {
+    TM_FOR(e, 0, E, tm_always) {
       const int s = g.species[g.sender[e]], t = g.species[g.receiver[e]];
       double c, dc, x, dx;
       poly_cutoff(g.r[e], basis.cut_rmax, basis.cut_p, c, dc);
@@ -222,7 +217,7 @@ struct EdgeMlpOp : Op {
       }
       cut[e] = real(c);
       dcut[e] = real(dc);
-    }
+    };
   }
 
   // Lean path (att; TM_ATT_MLP=0 keeps the original one for A/B): with a linear output layer and at least one
@@ -378,8 +373,7 @@ struct EdgeMlpOp : Op {
       const bool first = j == 0, masked = j + 2 == L;
       const int fn = act[j];
       const real cj = cst[j];
-      TM_PARALLEL_FOR
-      for (int64_t e = 0; e < E; ++e) {
+      TM_FOR(e, 0, E, tm_always) {
         real* z = Z[j].data() + e * w;
         real* h = Hb.data() + e * w;
         if (first) {
@@ -395,7 +389,7 @@ struct EdgeMlpOp : Op {
           const real m = mask(g, e);
           for (int64_t k = 0; k < w; ++k) h[k] = m * h[k];
         }
-      }
+      };
     }
     const int64_t wl = width[L - 2];
     mm(L - 1, false, E, Hb.data(), eng.val(out).data.data());
@@ -419,8 +413,7 @@ struct EdgeMlpOp : Op {
       const int fn = act[L - 2];
       const real cj = cst[L - 2];
       const bool ac = basis.apply_cutoff;
-      TM_PARALLEL_FOR
-      for (int64_t e = 0; e < E; ++e) {
+      TM_FOR(e, 0, E, tm_always) {
         const bool on = g.r[e] < r_max;
         const real m = on ? (ac ? real(1) : cut[e]) : real(0);
         const real* p = Gp.data() + e * wl;
@@ -450,7 +443,7 @@ struct EdgeMlpOp : Op {
           if (fn >= 0) v *= da[size_t(k)];
           gg[k] = v;
         }
-      }
+      };
     }
     for (size_t j = L - 2; j > 0; --j) {
       const int64_t wp = width[j - 1];
@@ -481,30 +474,27 @@ struct EdgeMlpOp : Op {
       });
     } else {
       mm(0, true, E, Gz, grad_basis.data());
-      TM_PARALLEL_FOR
-      for (int64_t e = 0; e < E; ++e) gr[e] += dot8(grad_basis.data() + e * nb, dF.data() + e * nb, nb);
+      TM_FOR(e, 0, E, tm_always) { gr[e] += dot8(grad_basis.data() + e * nb, dF.data() + e * nb, nb); };
     }
     Value& Av = eng.val(in[1]);
     Value& Bv = eng.val(in[2]);
     if (Av.needs_grad) {
-      TM_PARALLEL_FOR
-      for (int64_t n = 0; n < N; ++n) {
+      TM_FOR(n, 0, N, tm_always) {
         real* ga = Av.grad.data() + n * H0;
         for (int64_t q = g.send_ptr[n]; q < g.send_ptr[n + 1]; ++q) {
           const real* gz = Gz + g.send_edges[q] * H0;
           for (int64_t k = 0; k < H0; ++k) ga[k] += gz[k];
         }
-      }
+      };
     }
     if (Bv.needs_grad) {
-      TM_PARALLEL_FOR
-      for (int64_t n = 0; n < N; ++n) {
+      TM_FOR(n, 0, N, tm_always) {
         real* gb = Bv.grad.data() + n * H0;
         for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
           const real* gz = Gz + e * H0;
           for (int64_t k = 0; k < H0; ++k) gb[k] += gz[k];
         }
-      }
+      };
     }
   }
 
@@ -520,13 +510,12 @@ struct EdgeMlpOp : Op {
     Hs.resize(L);
     Z[0].resize(size_t(E * H0));
     mm(0, false, E, F.data(), Z[0].data());
-    TM_PARALLEL_FOR
-    for (int64_t e = 0; e < E; ++e) {
+    TM_FOR(e, 0, E, tm_always) {
       const real* a = A + int64_t(g.sender[e]) * H0;
       const real* b = B + int64_t(g.receiver[e]) * H0;
       real* z = Z[0].data() + e * H0;
       for (int64_t k = 0; k < H0; ++k) z[k] += a[k] + b[k];
-    }
+    };
     for (size_t j = 0; j < L; ++j) {
       const int64_t w = width[j];
       Hs[j].resize(size_t(E * w));
@@ -537,11 +526,10 @@ struct EdgeMlpOp : Op {
         const real* z = Z[j].data();
         real* h = Hs[j].data();
         const int64_t nb = (n + ACT_BLOCK - 1) / ACT_BLOCK;
-        TM_PARALLEL_FOR
-        for (int64_t b = 0; b < nb; ++b) {
+        TM_FOR(b, 0, nb, tm_always) {
           const int64_t i0 = b * ACT_BLOCK;
           act_eval(fn, cj, z + i0, h + i0, (real*)nullptr, std::min(ACT_BLOCK, n - i0));
-        }
+        };
       } else {
         std::copy(Z[j].begin(), Z[j].begin() + n, Hs[j].begin());
       }
@@ -552,11 +540,10 @@ struct EdgeMlpOp : Op {
     }
     real* R = eng.val(out).data.data();
     const real* Hl = Hs[L - 1].data();
-    TM_PARALLEL_FOR
-    for (int64_t e = 0; e < E; ++e) {
+    TM_FOR(e, 0, E, tm_always) {
       const real m = g.r[e] < r_max ? (basis.apply_cutoff ? real(1) : cut[e]) : real(0);
       for (int64_t k = 0; k < K; ++k) R[e * K + k] = m * Hl[e * K + k];
-    }
+    };
   }
 
   void backward(Engine& eng, const Graph& g) override {
@@ -568,13 +555,12 @@ struct EdgeMlpOp : Op {
     const real* Hl = Hs[L - 1].data();
     // dE/d(last activations) and the cutoff term of dE/dr
     std::vector<real> G(size_t(E * K));
-    TM_PARALLEL_FOR
-    for (int64_t e = 0; e < E; ++e) {
+    TM_FOR(e, 0, E, tm_always) {
       const bool on = g.r[e] < r_max;
       const real m = on ? (basis.apply_cutoff ? real(1) : cut[e]) : real(0);
       for (int64_t k = 0; k < K; ++k) G[e * K + k] = m * GR[e * K + k];
       if (on && !basis.apply_cutoff) gr[e] += dcut[e] * dot8(GR + e * K, Hl + e * K, K);
-    }
+    };
     for (size_t j = L; j-- > 0;) {
       const int64_t w = width[j];
       if (act[j] >= 0) act_scale_grad(act[j], cst[j], Z[j].data(), G.data(), E * w);
@@ -613,11 +599,10 @@ struct NodeInputOp : Op {
     real* o = eng.val(out).data.data();
     if (const auto* R = eng.input_rows(out)) {  // rows of the caller's array (Engine::set_input_rows)
       if (R->n != g.N) throw std::runtime_error("node_input: set_input_rows needs one row index per node");
-      TM_PARALLEL_FOR
-      for (int64_t j = 0; j < g.NA; ++j) {
+      TM_FOR(j, 0, g.NA, tm_always) {
         const int64_t r = R->rows[perm[size_t(j)]];
         put(o, g.N, j, r < 0 ? nullptr : R->values + r * D);
-      }
+      };
       return;
     }
     if (eng.input_per_system(out)) {  // one row per system, gathered by the graph's system index

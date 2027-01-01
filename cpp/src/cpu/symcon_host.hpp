@@ -512,8 +512,7 @@ struct SymconOp : Op {
     int64_t max_mono = 0;
     for (auto& B : blocks) max_mono = std::max(max_mono, B.n_mono);
     const int64_t grain = symcon_node_grain(g.NA);
-    TM_PARALLEL_FOR_DYN_GRAIN(grain)
-    for (int64_t n = 0; n < g.NA; ++n) {  // a domain's skipped ghost rows: not computed
+    TM_FOR_DYN(n, 0, g.NA, grain, tm_always) {  // a domain's skipped ghost rows: not computed
       thread_local std::vector<real> Xs, Vs;
       Xs.resize(size_t(n_comp * W));
       Vs.resize(size_t(max_mono * W));
@@ -543,7 +542,7 @@ struct SymconOp : Op {
           }
         }
       }
-    }
+    };
   }
 
   template <int W>
@@ -555,8 +554,7 @@ struct SymconOp : Op {
     int64_t max_mono = 0;
     for (auto& B : blocks) max_mono = std::max(max_mono, B.n_mono);
     const int64_t grain = symcon_node_grain(g.NA);
-    TM_PARALLEL_FOR_DYN_GRAIN(grain)
-    for (int64_t n = 0; n < g.NA; ++n) {  // a domain's skipped ghost rows: not computed
+    TM_FOR_DYN(n, 0, g.NA, grain, tm_always) {  // a domain's skipped ghost rows: not computed
       thread_local std::vector<real> Xs, Vs, GVs, GXs;
       Xs.resize(size_t(n_comp * W));
       Vs.resize(size_t(max_mono * W));
@@ -616,7 +614,7 @@ struct SymconOp : Op {
             for (int u = 0; u < W; ++u) dst[u] += src[u];
         }
       }
-    }
+    };
   }
 
   // ---- depth-first walk kernels: one node, W channels at a time; a monomial's value (and, backward, its
@@ -739,8 +737,7 @@ struct SymconOp : Op {
       om[s] = slot_m[size_t(s)];
     }
     static const bool al = (symcon_align_env() & 1) != 0;
-    TM_PARALLEL_FOR_DYN_GRAIN(k.grain)
-    for (int64_t t = 0; t < k.T; ++t) {  // a domain's skipped ghost rows: not computed
+    TM_FOR_DYN(t, 0, k.T, k.grain, tm_always) {  // a domain's skipped ghost rows: not computed
       thread_local std::vector<real> Xs, As;
       real* X = symcon_rows(Xs, size_t(n_comp * W), al);
       real* A = NOUT == 0 ? symcon_rows(As, size_t(n_out * W), al) : nullptr;
@@ -771,7 +768,7 @@ struct SymconOp : Op {
           }
         }
       }
-    }
+    };
   }
   template <int W>
   void forward_walk_any(const Graph& g, const real* in_, real* O) const {
@@ -790,8 +787,7 @@ struct SymconOp : Op {
     const int64_t N = g.N;
     const WalkTasks k = walk_tasks<W>(g);
     static const bool al = (symcon_align_env() & 1) != 0;
-    TM_PARALLEL_FOR_DYN_GRAIN(k.grain)
-    for (int64_t t = 0; t < k.T; ++t) {  // a domain's skipped ghost rows: not computed
+    TM_FOR_DYN(t, 0, k.T, k.grain, tm_always) {  // a domain's skipped ghost rows: not computed
       thread_local std::vector<real> Xs, GXs;
       thread_local std::vector<const real*> gop;
       real* X = symcon_rows(Xs, size_t(n_comp * W), al);
@@ -820,7 +816,7 @@ struct SymconOp : Op {
             for (int u = 0; u < W; ++u) dst[u] += src[u];
         }
       }
-    }
+    };
   }
 
   void forward(Engine& eng, const Graph& g) override {
@@ -891,8 +887,7 @@ struct SymconOp : Op {
     int64_t max_mono = 0;
     for (auto& B : blocks) max_mono = std::max(max_mono, B.n_mono);
     const int64_t grain = symcon_node_grain(g.NA);
-    TM_PARALLEL_FOR_DYN_GRAIN(grain)
-    for (int64_t n = 0; n < g.NA; ++n) {  // a domain's skipped ghost rows: not computed
+    TM_FOR_DYN(n, 0, g.NA, grain, tm_always) {  // a domain's skipped ghost rows: not computed
       thread_local std::vector<real> X, V;
       X.resize(size_t(n_comp * C));
       V.resize(size_t(max_mono * C));
@@ -914,7 +909,7 @@ struct SymconOp : Op {
           for (int64_t u = 0; u < C; ++u) oo[u] += c[u] * v[u];
         }
       }
-    }
+    };
   }
 
   void backward_rows(Engine& eng, const Graph& g) {
@@ -926,8 +921,7 @@ struct SymconOp : Op {
     int64_t max_mono = 0;
     for (auto& B : blocks) max_mono = std::max(max_mono, B.n_mono);
     const int64_t grain = symcon_node_grain(g.NA);
-    TM_PARALLEL_FOR_DYN_GRAIN(grain)
-    for (int64_t n = 0; n < g.NA; ++n) {  // a domain's skipped ghost rows: not computed
+    TM_FOR_DYN(n, 0, g.NA, grain, tm_always) {  // a domain's skipped ghost rows: not computed
       thread_local std::vector<real> X, V, GV, GXl;
       X.resize(size_t(n_comp * C));
       V.resize(size_t(max_mono * C));
@@ -976,7 +970,7 @@ struct SymconOp : Op {
         else
           for (int64_t u = 0; u < C; ++u) dst[u] += src[u];
       }
-    }
+    };
   }
 };
 

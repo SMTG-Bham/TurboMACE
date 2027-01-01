@@ -33,9 +33,9 @@ struct EmbedOp : Op {
   void forward(Engine& eng, const Graph& g) override {
     real* o = eng.val(out).data.data();
     const int64_t D = ir.dim;  // single scalar block
-    TM_PARALLEL_FOR_IF(tm_bytes_ns(sizeof(real) * D * g.N))
-    for (int64_t n = 0; n < g.N; ++n)
+    TM_FOR(n, 0, g.N, tm_bytes_ns(sizeof(real) * D * g.N)) {
       std::memcpy(o + n * D, table.data() + int64_t(g.species[n]) * D, D * sizeof(real));
+    };
   }
 };
 
@@ -277,14 +277,7 @@ struct LinearOp : Op {
   template <class F>
   static void for_tasks(const TaskList& L, const F& f, bool region = false) {
     const int64_t n = int64_t(L.t.size());
-#ifdef TURBOMACE_OPENMP
-    if (region ? n > 0 && tm_max_threads() > 1 : n > 1 && tm_worth(L.ns)) {
-#pragma omp parallel for schedule(dynamic, 1)
-      for (int64_t i = 0; i < n; ++i) f(i);
-      return;
-    }
-#endif
-    for (int64_t i = 0; i < n; ++i) f(i);
+    TM_FOR_DYN(i, 0, n, 1, region ? tm_always : n > 1 ? L.ns : 0) { f(i); };
   }
   void run_tasks_fwd(const TaskList& L, const real* x, real* y, int64_t N, int64_t NA) {
     for_tasks(L, [&](int64_t i) {
@@ -420,9 +413,9 @@ struct LinearOp : Op {
       const auto& Bo = ir_out.b[bb.first];
       const real* bv = bb.second.data();
       real* Yb = y + N * Bo.off;
-      TM_PARALLEL_FOR
-      for (int64_t n = 0; n < NA; ++n)
+      TM_FOR(n, 0, NA, tm_always) {
         for (int u = 0; u < Bo.mul; ++u) Yb[n * Bo.mul + u] += bv[u];
+      };
     }
   }
   void backward_rows(Engine& eng, const Graph& g) {
@@ -559,8 +552,7 @@ struct AddOp : Op {
     Value& O = eng.val(out);
     auto& o = O.data;
     row_segments(O, g.N, g.NA, [&](int64_t s, int64_t n) {
-      TM_PARALLEL_FOR_IF(tm_bytes_ns(3 * sizeof(real) * n))
-      for (int64_t i = s; i < s + n; ++i) o[i] = a[i] + b[i];
+      TM_FOR(i, s, s + n, tm_bytes_ns(3 * sizeof(real) * n)) { o[i] = a[i] + b[i]; };
     });
   }
   bool may_overwrite(int) const override { return in[0] != in[1]; }
@@ -572,8 +564,7 @@ struct AddOp : Op {
       if (!v.needs_grad) continue;
       const bool set = ovw(k);
       row_segments(O, g.N, g.NA, [&](int64_t s, int64_t n) {
-        TM_PARALLEL_FOR_IF(tm_bytes_ns(3 * sizeof(real) * n))
-        for (int64_t i = s; i < s + n; ++i) v.grad[i] = set ? go[i] : v.grad[i] + go[i];
+        TM_FOR(i, s, s + n, tm_bytes_ns(3 * sizeof(real) * n)) { v.grad[i] = set ? go[i] : v.grad[i] + go[i]; };
       });
     }
   }
@@ -597,11 +588,10 @@ struct ActOp : Op {
     auto& y = Y.data;
     row_segments(Y, g.N, g.NA, [&](int64_t s, int64_t n) {
       const int64_t nb = (n + ACT_BLOCK - 1) / ACT_BLOCK;
-      TM_PARALLEL_FOR_IF(3. * n)
-      for (int64_t b = 0; b < nb; ++b) {
+      TM_FOR(b, 0, nb, 3. * n) {
         const int64_t i0 = s + b * ACT_BLOCK;
         act_eval(fn, cst, x.data() + i0, y.data() + i0, (real*)nullptr, std::min(ACT_BLOCK, s + n - i0));
-      }
+      };
     });
   }
   void backward(Engine& eng, const Graph& g) override {
@@ -612,8 +602,7 @@ struct ActOp : Op {
     const bool set = ovw(0);
     row_segments(Y, g.N, g.NA, [&](int64_t s, int64_t n) {
       const int64_t nb = (n + ACT_BLOCK - 1) / ACT_BLOCK;
-      TM_PARALLEL_FOR_IF(3. * n)
-      for (int64_t b = 0; b < nb; ++b) {
+      TM_FOR(b, 0, nb, 3. * n) {
         const int64_t i0 = s + b * ACT_BLOCK, m = std::min(ACT_BLOCK, s + n - i0);
         real da[ACT_BLOCK];
         act_eval(fn, real(1), X.data.data() + i0, (real*)nullptr, da, m);
@@ -622,7 +611,7 @@ struct ActOp : Op {
           const real d = gy[i] * cst * da[k];
           X.grad[i] = set ? d : X.grad[i] + d;
         }
-      }
+      };
     });
   }
 };
@@ -694,8 +683,7 @@ struct GateOp : Op {
     real* y = eng.val(out).data.data();
     const int64_t N = g.N, S0 = ir_in.b[0].mul;
     real* const base = scratch(size_t(S0 - ns));
-    TM_PARALLEL_FOR_IF(node_ns() * g.NA)
-    for (int64_t n = 0; n < g.NA; ++n) {
+    TM_FOR(n, 0, g.NA, node_ns() * g.NA) {
       const real* s = x + n * S0;  // block 0 is scalar: [N, 1, ns+ng]
       real* ga = slice(base);
       act_eval(fs, cs, s, y + n * ns, (real*)nullptr, ns);
@@ -710,7 +698,7 @@ struct GateOp : Op {
         for (int64_t m = 0; m < d; ++m)
           for (int64_t u = 0; u < mul; ++u) yb[m * mul + u] = xb[m * mul + u] * gb[u];
       }
-    }
+    };
   }
   // Per node: the scalar part, then each gated block over contiguous rows of channels (m outer, u inner):
   // gx = gy * act_g(gate) and the channel sums of gy * x (in the order of m, as before) for the gate's gradient.
@@ -727,8 +715,7 @@ struct GateOp : Op {
     int64_t maxmul = 1;
     for (auto& gk : gated) maxmul = std::max<int64_t>(maxmul, ir_in.b[gk[0]].mul);
     real* const base = scratch(size_t(ns + 2 * ng + maxmul));  // act_s'(scalars) | c_g act_g | c_g act_g' | acc
-    TM_PARALLEL_FOR_IF(node_ns() * g.NA)
-    for (int64_t n = 0; n < g.NA; ++n) {
+    TM_FOR(n, 0, g.NA, node_ns() * g.NA) {
       const real* s = x + n * S0;
       real* gs = gx + n * S0;
       real* ds = slice(base);
@@ -778,7 +765,7 @@ struct GateOp : Op {
         else
           for (int64_t u = 0; u < mul; ++u) gg[u] += ac[u] * dgb[u];
       }
-    }
+    };
   }
 };
 
@@ -867,8 +854,7 @@ struct NlGateOp : GateOp {
     const int64_t N = g.N, S0 = ir_in.b[0].mul, ng = S0 - ns;
     const int r0 = rmap[0];
     real* const base = scratch(size_t(S0 + ng));
-    TM_PARALLEL_FOR_IF(node_ns() * g.NA)
-    for (int64_t n = 0; n < g.NA; ++n) {
+    TM_FOR(n, 0, g.NA, node_ns() * g.NA) {
       const real inv = real(1) / (a * rho[n] + b);
       real* const xs = slice(base);
       real* const ga = xs + S0;
@@ -898,7 +884,7 @@ struct NlGateOp : GateOp {
             for (int64_t u = 0; u < mul; ++u) yb[m * mul + u] = (xb[m * mul + u] * inv) * gb[u];
         }
       }
-    }
+    };
   }
   // Fused linear: rows of nodes [n0, n1) of the output's block ob (node-major, rows of the block's width, as
   // forward() stores them at y + N off + n0 w) into dst, with forward()'s arithmetic: the same bits. Only the gates
@@ -946,8 +932,7 @@ struct NlGateOp : GateOp {
     int64_t maxmul = 1;
     for (auto& gk : gated) maxmul = std::max<int64_t>(maxmul, ir_in.b[gk[0]].mul);
     real* const base = scratch(size_t(2 * S0 + 2 * (S0 - ns) + 2 * maxmul));
-    TM_PARALLEL_FOR_IF(node_ns() * g.NA)
-    for (int64_t n = 0; n < g.NA; ++n) {
+    TM_FOR(n, 0, g.NA, node_ns() * g.NA) {
       const real inv = real(1) / (a * rho[n] + b);
       real* const xs = slice(base);
       real* const gxs = xs + S0;
@@ -1008,7 +993,7 @@ struct NlGateOp : GateOp {
         if (gr0) put(gr0 + u, gx, set_r);
       }
       if (grh) put(Rh.grad.data() + n, -a * racc * inv, set_rho);
-    }
+    };
   }
 };
 
@@ -1107,15 +1092,14 @@ struct EdgeSumOp : Op {
     real* o = eng.val(out).data.data();
     if (int64_t(av.size()) < g.E) av.resize(size_t(g.E)), ad.resize(size_t(g.E));
     const double* w = eng.alch_we.data();
-    TM_PARALLEL_FOR
-    for (int64_t n = 0; n < g.NA; ++n) {
+    TM_FOR(n, 0, g.NA, tm_always) {
       real s = 0;
       for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
         R->eval(g, e, col, 1, &av[size_t(e)], &ad[size_t(e)]);
         s += real(w[e]) * av[size_t(e)];
       }
       o[n] = s;
-    }
+    };
     alch_fwd = true;
     dv_na = g.NA;
   }
@@ -1129,26 +1113,24 @@ struct EdgeSumOp : Op {
     if (dv_ok) {
       if (int64_t(dv.size()) < g.E) dv.resize(size_t(g.E));
       real* d = dv.data();
-      TM_PARALLEL_FOR_IF(eval_ns(*R) * g.E)
-      for (int64_t n = 0; n < g.NA; ++n) {
+      TM_FOR(n, 0, g.NA, eval_ns(*R) * g.E) {
         real s = 0, v;
         for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
           R->eval(g, e, col, 1, &v, &d[e]);
           s += v;
         }
         o[n] = s;
-      }
+      };
       return;
     }
-    TM_PARALLEL_FOR_IF(eval_ns(*R) * g.E)
-    for (int64_t n = 0; n < g.NA; ++n) {
+    TM_FOR(n, 0, g.NA, eval_ns(*R) * g.E) {
       real s = 0, v;
       for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
         R->eval(g, e, col, 1, &v, nullptr);
         s += v;
       }
       o[n] = s;
-    }
+    };
   }
   void backward(Engine& eng, const Graph& g) override {
     const RadialFn* R = get_radial(eng, in[0]);
@@ -1159,29 +1141,29 @@ struct EdgeSumOp : Op {
       alch_fwd = false;
       const double* w = eng.alch_we.data();
       double* ga = eng.alch_ge.data();
-      TM_PARALLEL_FOR
-      for (int64_t n = 0; n < g.NA; ++n)
+      TM_FOR(n, 0, g.NA, tm_always) {
         for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
           gr[e] += go[n] * (real(w[e]) * ad[size_t(e)]);
           ga[e] += double(go[n]) * double(av[size_t(e)]);
         }
+      };
       return;
     }
     if (dv_ok && dv_na == g.NA) {
       dv_ok = false;
       const real* d = dv.data();
-      TM_PARALLEL_FOR_IF(3. * g.E)
-      for (int64_t n = 0; n < g.NA; ++n)
+      TM_FOR(n, 0, g.NA, 3. * g.E) {
         for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) gr[e] += go[n] * d[e];
+      };
       return;
     }
-    TM_PARALLEL_FOR_IF(eval_ns(*R) * g.E)
-    for (int64_t n = 0; n < g.NA; ++n)
+    TM_FOR(n, 0, g.NA, eval_ns(*R) * g.E) {
       for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
         real v, dv;
         R->eval(g, e, col, 1, &v, &dv);
         gr[e] += go[n] * dv;
       }
+    };
   }
 };
 
@@ -1211,8 +1193,7 @@ struct NodeDivOp : Op {
     if (fused()) {
       const int nbk = int(X.ir.b.size());
       const real* xd = X.data.data();
-      TM_PARALLEL_FOR_IF(tm_bytes_ns(2 * sizeof(real) * X.ir.dim * g.NA))
-      for (int64_t n = 0; n < g.NA; ++n) {
+      TM_FOR(n, 0, g.NA, tm_bytes_ns(2 * sizeof(real) * X.ir.dim * g.NA)) {
         const real inv = real(1) / (a * rho[n] + b);
         for (int bi = 0; bi < nbk; ++bi) {
           const int64_t w = X.ir.block_dim(bi), o = g.N * X.ir.b[size_t(bi)].off + n * w;
@@ -1221,18 +1202,17 @@ struct NodeDivOp : Op {
 #pragma omp simd
           for (int64_t k = 0; k < w; ++k) yb[k] = xb[k] * inv;
         }
-      }
+      };
       return;
     }
     for (size_t bi = 0; bi < X.ir.b.size(); ++bi) {
       const int64_t w = X.ir.block_dim(int(bi));
       const real* xb = X.data.data() + g.N * X.ir.b[bi].off;
       real* yb = y + g.N * X.ir.b[bi].off;
-      TM_PARALLEL_FOR
-      for (int64_t n = 0; n < g.NA; ++n) {
+      TM_FOR(n, 0, g.NA, tm_always) {
         const real inv = real(1) / (a * rho[n] + b);
         for (int64_t k = 0; k < w; ++k) yb[n * w + k] = xb[n * w + k] * inv;
-      }
+      };
     }
   }
   void backward(Engine& eng, const Graph& g) override {
@@ -1247,8 +1227,7 @@ struct NodeDivOp : Op {
       real* gxd = gxn ? X.grad.data() : nullptr;
       real* grd = grn ? Rho.grad.data() : nullptr;
       const real* rd = Rho.data.data();
-      TM_PARALLEL_FOR_IF(tm_bytes_ns(4 * sizeof(real) * X.ir.dim * g.NA))
-      for (int64_t n = 0; n < g.NA; ++n) {
+      TM_FOR(n, 0, g.NA, tm_bytes_ns(4 * sizeof(real) * X.ir.dim * g.NA)) {
         const real inv = real(1) / (a * rd[n] + b);
         real gr = 0;
         for (int bi = 0; bi < nbk; ++bi) {
@@ -1279,15 +1258,14 @@ struct NodeDivOp : Op {
           }
         }
         if (grn) grd[n] = set_r ? gr : grd[n] + gr;
-      }
+      };
       return;
     }
     std::vector<real> grho(Rho.needs_grad ? g.N : 0, real(0));
     for (size_t bi = 0; bi < X.ir.b.size(); ++bi) {
       const int64_t w = X.ir.block_dim(int(bi));
       const int64_t base = g.N * X.ir.b[bi].off;
-      TM_PARALLEL_FOR
-      for (int64_t n = 0; n < g.NA; ++n) {
+      TM_FOR(n, 0, g.NA, tm_always) {
         const real inv = real(1) / (a * Rho.data[n] + b);
         real acc = 0;
         for (int64_t k = 0; k < w; ++k) {
@@ -1299,7 +1277,7 @@ struct NodeDivOp : Op {
           acc += gg * y[base + n * w + k];
         }
         if (Rho.needs_grad) grho[n] += -a * acc * inv;
-      }
+      };
     }
     if (Rho.needs_grad) {
       const bool set = ovw(1);
@@ -1383,8 +1361,7 @@ struct ZblOp : Op {
       if (int64_t(avs.size()) < g.E) avs.resize(size_t(g.E));
       const double* w = eng.alch_we.data();
       double* av = avs.data();
-      TM_PARALLEL_FOR_DYN_GRAIN(tm_dyn_grain(g.NA, 16))
-      for (int64_t n = 0; n < g.NA; ++n) {
+      TM_FOR_DYN(n, 0, g.NA, tm_dyn_grain(g.NA, 16), tm_always) {
         double s = 0;
         for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
           double V, dV;
@@ -1394,12 +1371,11 @@ struct ZblOp : Op {
           s += w[e] * V;
         }
         o[n] = real(s);
-      }
+      };
       return;
     }
     // nodes are sorted by species: the short-range pairs cluster in a few blocks
-    TM_PARALLEL_FOR_DYN_GRAIN_IF(tm_dyn_grain(g.NA, 16), 10. * g.E)
-    for (int64_t n = 0; n < g.NA; ++n) {
+    TM_FOR_DYN(n, 0, g.NA, tm_dyn_grain(g.NA, 16), 10. * g.E) {
       double s = 0;
       for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
         double V, dV;
@@ -1408,7 +1384,7 @@ struct ZblOp : Op {
         s += V;
       }
       o[n] = real(s);
-    }
+    };
   }
   void backward(Engine& eng, const Graph& g) override {
     const real* go = eng.val(out).grad.data();
@@ -1419,30 +1395,31 @@ struct ZblOp : Op {
       const double* dd = dvs.data();
       const double* av = avs.data();
       double* ga = eng.alch_ge.data();
-      TM_PARALLEL_FOR
-      for (int64_t n = 0; n < g.NA; ++n)
+      TM_FOR(n, 0, g.NA, tm_always) {
         for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
           rv.grad[e] += real(go[n] * dd[e]);
           ga[e] += double(go[n]) * av[e];
         }
+      };
       return;
     }
     if (dv_ok && dv_na == g.NA) {
       dv_ok = false;
       const double* dd = dvs.data();
-      TM_PARALLEL_FOR_IF(3. * g.E)
-      for (int64_t n = 0; n < g.NA; ++n)
+      TM_FOR(n, 0, g.NA, 3. * g.E) {
         for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e)
           if (!skip || dd[e] != 0) rv.grad[e] += real(go[n] * dd[e]);
+      };
       return;
     }
-    TM_PARALLEL_FOR_DYN_GRAIN(tm_dyn_grain(g.NA, 16))  // nodes are sorted by species
-    for (int64_t n = 0; n < g.NA; ++n)
+    // nodes are sorted by species
+    TM_FOR_DYN(n, 0, g.NA, tm_dyn_grain(g.NA, 16), tm_always) {
       for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
         double V, dV;
         edge(g.species[g.sender[e]], g.species[n], g.r[e], V, dV);
         if (!skip || dV != 0) rv.grad[e] += real(go[n] * dV);
       }
+    };
   }
 };
 
