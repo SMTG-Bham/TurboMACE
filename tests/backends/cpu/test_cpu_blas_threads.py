@@ -9,11 +9,15 @@ threading layers, BLIS and FlexiBLAS).
 
 Thread-count API (TurboMACE.num_threads, Engine.num_threads): a model set to n threads in a process started with
 OMP_NUM_THREADS=1 gives the same bits as the default in a process started with OMP_NUM_THREADS=n, the calling
-thread's OpenMP setting and the BLAS's thread count are restored after each call, and 0 keeps OMP_NUM_THREADS."""
+thread's OpenMP setting and the BLAS's thread count are restored after each call, and 0 takes at most OMP_NUM_THREADS.
+
+Default count: the engine tries fewer threads in its first calls and keeps the fastest count (ThreadTuner, whose choices
+tests/native/thread_tuner_test.cpp checks without a clock). The results have the same bits whatever it picks."""
 
 import json
 import os
 import sys
+import time
 
 import numpy as np
 import pytest
@@ -296,6 +300,108 @@ def test_search_and_dispersion_run_on_the_models_threads(monkeypatch, dispersion
     seen["nl"].clear()
     tm.compute(at)
     assert seen["nl"] and set(seen["nl"]) == {default}, seen
+
+
+def _three_sizes():
+    """One atom, a small cell and a cell whose larger loops run on all threads (see tm_worth)."""
+    from ase.build import bulk
+
+    ats = [bulk("C", "sc", a=4.0), bulk("C", "diamond", a=3.57, cubic=True), bulk("C", "diamond", a=3.57, cubic=True) * (4, 4, 4)]
+    for i, at in enumerate(ats):
+        at.set_atomic_numbers(np.random.default_rng(i).choice((1, 6, 8), size=len(at)))
+        at.rattle(0.05, seed=i)
+    return ats
+
+
+@pytest.mark.parametrize("radial", ["spline", "exact"])
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_the_engine_chooses_its_threads_and_keeps_the_bits(precision, radial):
+    """In the calls that try 6, 3 and 1 threads, and after them, each call gives the bits of one thread. The count
+    is at most the caller's, the caller's is put back, and another thread count of the caller is searched anew."""
+    from support.helpers import make_model
+    from turbomace import _core, load
+    from turbomace.export.mace_export import export_model
+
+    prog = export_model(make_model())
+    kw = dict(radial=radial, precision=precision, spline_tol=1e-6)
+    tm, one = load(prog, **kw), load(prog, num_threads=1, **kw)
+    assert tm.engine.auto_threads and tm.engine.host_threads == 0 and one.engine.host_threads == 1
+    for at in _three_sizes():
+        ref = one.compute(at, node_energy=True)
+        for most in (6, 2):
+            seen, ms = [], []
+            with _core.OmpThreads(most):
+                for _ in range(18):
+                    start = time.perf_counter()
+                    got = tm.compute(at, node_energy=True)
+                    ms.append(1e3 * (time.perf_counter() - start))
+                    seen.append(tm.engine.host_threads)
+                    for key in ("energy", "forces", "stress", "node_energy"):
+                        assert np.asarray(got[key]).tobytes() == np.asarray(ref[key]).tobytes(), (most, seen, key)
+                assert _core.num_threads() == most
+            assert seen[:3] == [most] * 3 and set(seen) <= {6, 3, 1, 2}, seen
+            assert most // 2 in seen or min(ms[1:3]) > 150, (seen, ms)  # 200 ms in the engine is too long to try
+            assert len(set(seen[-3:])) == 1, seen  # settled: at most 6, 3, 1, 3 and 6 threads for three calls each
+
+
+def test_models_that_keep_all_threads(monkeypatch):
+    """A fixed count, ``auto_threads = False`` and dispersion whose last bits depend on the count are not searched.
+    The pair terms of D3 have the same bits with any count, so their time counts in the search."""
+    from ase.build import bulk
+    from turbomace import _core
+    from turbomace.dispersion import Dispersion
+
+    at = bulk("C", "diamond", a=3.57, cubic=True)
+    tm = _threads_model()
+
+    def counts(model):
+        seen = _record_threads(monkeypatch, model)
+        with _core.OmpThreads(4):
+            used = []
+            for _ in range(12):
+                model.compute(at)
+                used.append(model.engine.host_threads)
+        return used, seen["disp"]
+
+    assert 2 in counts(tm)[0]
+    tm.engine.auto_threads = False
+    assert set(counts(tm)[0]) == {0}  # the caller's count
+    tm.num_threads = 3
+    assert set(counts(tm)[0]) == {3}
+    if not getattr(_core, "has_host_dispersion", False):
+        pytest.skip("no host dispersion in this build")
+    for kw, auto in ((dict(model="d3"), True), (dict(model="d3", atm=True), False), (dict(model="d4"), False)):
+        model = _threads_model(dispersion=Dispersion(method="pbe", **kw))
+        assert model.engine.auto_threads is auto
+        used, disp = counts(model)
+        assert len(disp) == 12 and disp == (used if auto else [4] * 12), (kw, used, disp)
+
+
+@pytest.mark.parametrize("value, auto", [("0", False), ("1", True)])
+def test_auto_threads_environment(value, auto):
+    script = ("from support.helpers import make_model; from turbomace import load; "
+              "from turbomace.export.mace_export import export_model; "
+              "print('@@', load(export_model(make_model())).engine.auto_threads)")
+    out = run_python(script, env=python_env({"TM_AUTO_THREADS": value})).stdout
+    assert out.split("@@")[1].split() == [str(auto)]
+
+
+def test_d3_pair_terms_have_the_same_bits_at_every_thread_count():
+    from turbomace import _core
+    from turbomace.dispersion import Dispersion
+
+    if not getattr(_core, "has_host_dispersion", False):
+        pytest.skip("no host dispersion in this build")
+    for kw in (dict(model="d3"), dict(model="d3", damping="zero"), dict(model="d2")):
+        tm = _threads_model(dispersion=Dispersion(method="pbe", **kw))
+        for at in _three_sizes():
+            ref = None
+            for n in (1, 2, 3, 7):
+                tm.num_threads = n
+                out = tm.compute(at, node_energy=True)
+                bits = [np.asarray(out[k]).tobytes() for k in ("energy", "forces", "stress", "node_energy")]
+                ref = ref or bits
+                assert bits == ref, (kw, len(at), n)
 
 
 def test_neighbour_list_is_the_same_at_every_thread_count():

@@ -21,6 +21,7 @@
 
 #include "turbomace/aligned_alloc.hpp"
 #include "turbomace/precision.hpp"
+#include "turbomace/thread_tuner.hpp"
 
 namespace turbomace {
 
@@ -397,15 +398,25 @@ class Engine {
   // one program then hold one set of tables, which the source prepares for the elements of both. The source must
   // outlive this engine, and the two must not run at the same time. (cpu/radial.cpp)
   void share_radial(int id, Engine& source, int source_id);
-  // OpenMP threads of this engine's calls: 0 (default) uses the calling thread's count (OMP_NUM_THREADS), n > 0
-  // runs every compute / prepare_graph call with n threads. Set on the calling thread for the call and restored after
-  // it, so other engines, NumPy and torch keep their own counts. Results do not depend on it beyond what the thread
-  // count itself changes (the same bits as OMP_NUM_THREADS=n).
+  // OpenMP threads of this engine's calls: n > 0 runs every compute / prepare_graph call with n threads. 0 (default)
+  // takes at most the calling thread's count (OMP_NUM_THREADS) and finds out from the first calls on a graph whether
+  // fewer are faster (ThreadTuner; set_auto_threads). Set on the calling thread for the call and restored after it, so
+  // other engines, NumPy and torch keep their own counts. Results do not depend on it beyond what the thread count
+  // itself changes (the same bits as OMP_NUM_THREADS=n).
   void set_num_threads(int n) {
     if (n < 0) throw std::invalid_argument("num_threads must be 0 (OMP_NUM_THREADS) or positive");
     num_threads_ = n;
   }
   int num_threads() const { return num_threads_; }
+  // Off: without set_num_threads every call takes all of the calling thread's count. Calls whose results depend on the
+  // count (long-range ops) and calls that wait for other processes (a domain halo) always do. TM_AUTO_THREADS=0: off.
+  void set_auto_threads(bool on) { auto_threads_ = on; }
+  bool auto_threads() const;
+  // For host work beside the engine (neighbour search, dispersion): num_threads(), or the last call's count if the
+  // engine chose it. Another count would end the engine's idle threads and start them again. 0: the calling thread's own.
+  int host_threads() const { return num_threads_ > 0 ? num_threads_ : auto_threads() ? chosen_threads_ : 0; }
+  // Time of such work that belongs to the last call, so that the choice counts it too.
+  void add_call_ms(double ms) { tuner_.add(ms); }
   // Per-call time record (see ProfileRecord). TM_PROFILE=1 also turns it on (and prints per-op lines).
   void set_profiling(bool on) { profiling_ = on; }
   bool profiling() const { return profiling_ || profile_env(); }
@@ -568,6 +579,9 @@ class Engine {
   std::set<int> system_inputs;  // inputs given per system (set_input per_system)
   bool prepared = false;
   int num_threads_ = 0;  // set_num_threads
+  bool auto_threads_ = true;  // set_auto_threads
+  int chosen_threads_ = 0;    // the last call's count when the tuner chose it
+  ThreadTuner tuner_;
   bool profiling_ = false;
   ProfileRecord profile_;
   int profile_op_ = -1;  // the op whose forward or backward is running (for add_profile_part)

@@ -1543,13 +1543,13 @@ struct ConvOp : Op {
       int bad = 0;
       const int64_t* const rv = P.rev.data();
 #ifdef TURBOMACE_OPENMP
-#pragma omp parallel for schedule(static) reduction(| : bad)
+#pragma omp parallel for schedule(static) reduction(| : bad) if (tm_worth(5. * E))
 #endif
       for (int64_t e = 0; e < E; ++e)
         if (rv[e] >= 0) bad |= valid(e, rv[e]) ? 0 : 1;
       const int64_t nn = int64_t(P.nodes.size());
 #ifdef TURBOMACE_OPENMP
-#pragma omp parallel for schedule(dynamic, 64) reduction(| : bad)
+#pragma omp parallel for schedule(dynamic, 64) reduction(| : bad) if (tm_worth(100. * double(P.edges.size())))
 #endif
       for (int64_t k = 0; k < nn; ++k) {
         const int64_t s = P.nodes[size_t(k)];
@@ -1564,22 +1564,22 @@ struct ConvOp : Op {
       if (!bad) return P.n_paired > 0;
     }
     P.E = E;
-    P.rev.assign(size_t(E), -1);
-    std::vector<int64_t> cand(static_cast<size_t>(E));
+    P.rev.resize(size_t(E));
+    int64_t* const rev = P.rev.data();
 #ifdef TURBOMACE_OPENMP
 #pragma omp parallel for schedule(dynamic, 1024)
 #endif
-    for (int64_t e = 0; e < E; ++e) cand[size_t(e)] = only_hit(e);
+    for (int64_t e = 0; e < E; ++e) rev[e] = only_hit(e);
+    // Keep the mutual pairs. An edge q = rev[e] without rev[q] == e has several reverses, e among them, so no other
+    // edge names e and the entry that is cleared here is not read by another thread.
     int64_t np = 0;
 #ifdef TURBOMACE_OPENMP
 #pragma omp parallel for schedule(static) reduction(+ : np)
 #endif
     for (int64_t e = 0; e < E; ++e) {
-      const int64_t q = cand[size_t(e)];
-      if (q >= 0 && cand[size_t(q)] == e) {
-        P.rev[size_t(e)] = q;
-        ++np;
-      }
+      const int64_t q = rev[e];
+      if (q >= 0 && rev[q] == e) ++np;
+      else if (q >= 0) rev[e] = -1;
     }
     P.n_paired = np;
     P.nodes.clear();

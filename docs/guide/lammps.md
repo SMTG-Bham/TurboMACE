@@ -56,6 +56,8 @@ CUDA runs from 2^21 atoms per rank find their neighbours in the engine, and LAMM
 
 On one A100 or B200, try `neighbor 2.0 bin`. Runs on one rank skip the neighbours in the skin there ([`TM_SKIN_ROWS`](../reference/configuration.md)), so a wide skin saves list builds at little cost. Several ranks read the whole list.
 
+On a CPU, one rank uses [as many of the `OMP_NUM_THREADS` threads as are fastest](../reference/configuration.md#threads) for the model. With several ranks, each uses all of its threads.
+
 LAMMPS builds neighbour lists on one thread per rank. With the OPENMP package (`-D PKG_OPENMP=ON`), `package omp N` builds them on N threads; pair turbomace needs no suffix and gives the same results.
 
 For CUDA KOKKOS, use a double-precision KOKKOS LAMMPS build. The plugin has been tested with `stable_30Sep2026_update1`. Configure its build with `-DTURBOMACE_KOKKOS=ON`, `-DLAMMPS_BUILD_DIR` pointing to that build, its `nvcc_wrapper` as C++ compiler and the matching `Kokkos_ARCH`. Launch with `-k on g 4 -sf kk -pk kokkos newton on neigh half` for four GPUs. The KOKKOS variant supports ordinary short-range models and global virials. Use the plain style for per-atom virials.

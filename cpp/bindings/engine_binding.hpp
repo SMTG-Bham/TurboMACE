@@ -418,8 +418,12 @@ inline void bind_engine(nb::module_& m, const char* name) {
           nb::arg("src"), nb::keep_alive<1, 2>())
       // per-call time record: set_profiling(True) starts accumulating, profile() returns the sums since
       // the last reset_profile(); TM_PROFILE=1 turns it on as well
-      // OpenMP threads of this engine's calls: 0 = OMP_NUM_THREADS (the calling thread's count)
+      // OpenMP threads of this engine's calls: 0 = at most OMP_NUM_THREADS (the calling thread's count), fewer where
+      // the first calls on a graph find that faster (auto_threads)
       .def_prop_rw("num_threads", &Engine::num_threads, &Engine::set_num_threads)
+      .def_prop_rw("auto_threads", &Engine::auto_threads, &Engine::set_auto_threads)
+      .def_prop_ro("host_threads", &Engine::host_threads)
+      .def("add_call_ms", &Engine::add_call_ms, nb::arg("ms"))
       .def("set_profiling", &Engine::set_profiling, nb::arg("on"))
       .def_prop_ro("profiling", &Engine::profiling)
       .def("reset_profile", &Engine::reset_profile)
