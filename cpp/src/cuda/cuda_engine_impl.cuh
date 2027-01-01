@@ -1554,6 +1554,9 @@ inline std::pair<int, int> compact_cd_columns(CudaEngineImpl& E, int out, int64_
     }
   }
   if (readers != 2 || angular != 1 || begin < scalar_end || (end - begin) % 32 != 0) return {};
+  // Without the dead angular channels of its last layer, MP-0 medium reads 256 of these 1,280 columns. The table still
+  // has all of them, in the same records.
+  if (width == 1792 && begin == 512 && end == 768) end = width;
   // Only the two qualified 128-channel layouts. All other programs
   // retain the original paired table.
   if (!(width == 1792 && begin == 512 && end == 1792) &&
