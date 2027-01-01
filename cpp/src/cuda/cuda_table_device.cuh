@@ -470,7 +470,8 @@ __global__ void k_tb_test(int64_t n_pt, int64_t n_out, int64_t pitch, const TbTe
 }
 
 // B200 radial table products. Avoid loading the general GEMM library
-// kernels for the two widths used by medium MP-0 and MPA-0.
+// kernels for the two widths used by medium MP-0 and MPA-0. A single output
+// column takes this kernel on every device.
 __global__ void k_tb_input_product(int m, int n, const double* __restrict__ a,
                                    const double* __restrict__ b, double* __restrict__ c, int ldc) {
   const int i = blockIdx.x * 256 + threadIdx.x;
@@ -646,7 +647,8 @@ struct TbMlp {
     }
     const bool input = k == 10 && (n == 1 || n == 64);
     const bool hidden = k == 64 && (n == 64 || n == 512 || n == 1280);
-    if (E.sm100 && (input || hidden) && m <= 32768 && ldc <= 8192 && env_on("TM_TABLE_FIXED")) {
+    // (one output column, the density weights: on SM80 cuBLAS rounds a row by the size of its batch)
+    if ((E.sm100 || n == 1) && (input || hidden) && m <= 32768 && ldc <= 8192 && env_on("TM_TABLE_FIXED")) {
       if (input) {
         k_tb_input_product<<<nblocks(m * n, 256), 256, 0, E.stream>>>(int(m), int(n), A, Bm, C, int(ldc));
       } else {
