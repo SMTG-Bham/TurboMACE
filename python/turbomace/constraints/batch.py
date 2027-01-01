@@ -80,6 +80,13 @@ class BatchConstraints:
         self.internal = [p for p in self.proj if p.internal]
         self._bond_tree = _bond_tree(bound, offsets, device)
         self.has_bonds = bool(self.internal) and self._bond_tree is not None
+        # where FixAtoms holds bonded atoms: the free atoms (1 or 0), and what _bond_virial needs for the reactions
+        self._free = self._held = None
+        self.several_held = False
+        if self.has_bonds and FixAtoms in groups:
+            held, self.several_held = _held_clusters(self._bond_tree, free)
+            if held is not None:
+                self._free, self._held = free, held
 
     @staticmethod
     def build(bound, offsets, S, device, w, mass) -> Optional["BatchConstraints"]:
@@ -137,10 +144,11 @@ class BatchConstraints:
         elif virial is not None and bond_virial and self.has_bonds:
             # the bond-type constraints' own forces (projected alone: other constraints' corrections are not
             # internal forces and would make the virial depend on the origin)
-            b = forces * self.w[:, None]
+            f = forces if self._free is None else forces * self._free[:, None]  # (a fixed atom does not accelerate)
+            b = f * self.w[:, None]
             for p in self.internal:
                 p.project(ctx, b, pos)
-            virial.add_(self._bond_virial(batch, pos, b / self.w[:, None] - forces))
+            virial.add_(self._bond_virial(batch, pos, b / self.w[:, None] - f))
         if self.one_pass:
             for p in self.proj:
                 p.project_forces(ctx, forces, pos)
@@ -211,11 +219,12 @@ class BatchConstraints:
         x = x_free.clone()
         for p in self.internal:
             p.adjust_positions(ctx, x_old, x)
-        return self.impulse_virial(batch, x, (x - x_free) / h, dt)
+        return self.impulse_virial(batch, x, (x - x_free) / h, dt, x_old)
 
-    def impulse_virial(self, batch, x, dv, dt):
-        """The same from the change ``dv`` of the velocities, at the corrected positions ``x``."""
-        return self._bond_virial(batch, x, (2.0 / dt) * self.mass[:, None] * dv)
+    def impulse_virial(self, batch, x, dv, dt, x_old=None):
+        """The same from the change ``dv`` of the velocities, at the corrected positions ``x``. ``x_old``: the positions
+        before the drift, whose bond vectors the correction follows (needed with ``several_held``)."""
+        return self._bond_virial(batch, x, (2.0 / dt) * self.mass[:, None] * dv, x_old)
 
     def _lattice_shift(self, batch):
         """The lattice vectors ``(n, 3)`` that make every bonded cluster whole when added to its atoms
@@ -290,23 +299,53 @@ class BatchConstraints:
         rel = x - self._centre(batch, x, mass)[index]
         full = torch.zeros((len(pos), 3, 3), dtype=pos.dtype, device=pos.device)
         full[atoms] = forces[atoms][:, :, None] * rel[:, None, :]  # [a, b] = f_a (x - R)_b, as dE/d eps_ab = -f_a x_b
-        return batch.sum(full) if hasattr(batch, "sum") else torch.zeros(
-            (self.S, 3, 3), dtype=pos.dtype, device=pos.device).index_add_(0, batch.system, full)
+        return self._per_system(batch, full)
 
     def molecular_dof(self, batch, dof):
         """The degrees of freedom of the scaled centres per system ``(S,)``, given the structure's ``dof``: three per
         centre less the translations the run removes (``dof`` against ``configuration_dof``)."""
         return 3.0 * self.scaled_centres(batch) - (self.configuration_dof() - dof.to(torch.float64))
 
-    def _bond_virial(self, batch, pos, f_c):
-        """``-sum_i x_i f_c,i`` per system over the bonded atoms, positions made whole along each cluster's tree."""
+    def _bond_virial(self, batch, pos, f_c, at=None):
+        """``-sum_i x_i f_c,i`` per system over the bonded atoms, positions made whole along each cluster's tree.
+
+        ``f_c`` is zero on atoms that :class:`FixAtoms` holds: the projections do not give the force of a bond on its
+        fixed end. In a cluster with one fixed atom that force is minus the sum of the others, so positions count from
+        that atom. With several (``several_held``) see :meth:`_held_virial`. ``at``: the positions whose bond vectors
+        ``f_c`` follows (default ``pos``)."""
         atoms = self._bond_tree[0]
         xb, fb = pos[atoms] + self._lattice_shift(batch), f_c[atoms]
-        outer = xb[:, :, None] * fb[:, None, :]
+        if self.several_held:
+            return self._held_virial(batch, xb, f_c, pos if at is None else at)
+        if self._held is not None:
+            xb = xb - xb[self._held]
         full = torch.zeros((len(pos), 3, 3), dtype=pos.dtype, device=pos.device)
-        full[atoms] = outer
-        return -(batch.sum(full) if hasattr(batch, "sum") else torch.zeros((self.S, 3, 3), dtype=pos.dtype,
-                                                                            device=pos.device).index_add_(0, batch.system, full))
+        full[atoms] = xb[:, :, None] * fb[:, None, :]
+        return -self._per_system(batch, full)
+
+    def _per_system(self, batch, full):
+        return batch.sum(full) if hasattr(batch, "sum") else torch.zeros(
+            (self.S, 3, 3), dtype=full.dtype, device=full.device).index_add_(0, batch.system, full)
+
+    def _held_virial(self, batch, xb, f_c, at):
+        """The virial of the bond-type constraints from the work of ``f_c`` on the free atoms, for clusters with more
+        than one fixed atom, whose forces on the fixed atoms do not follow from a sum.
+
+        The displacement ``u_i = x_i,a e_b`` changes constraint ``k`` by ``sum_i grad_i s_k . u_i``. Its projection
+        ``P u`` changes no constraint and equals ``u`` on the fixed atoms, so ``v = u - P u`` changes each as ``u`` does
+        and is zero on the fixed atoms. With ``f_c,i = sum_k l_k grad_i s_k``, the sum of ``f_c,i . v_i`` over the free
+        atoms is the sum of ``f_c,i . u_i`` over all atoms: minus the entry ``(a, b)`` of the virial."""
+        ctx, atoms = self._ctx(batch), self._bond_tree[0]
+        work = torch.zeros((len(at), 3, 3), dtype=at.dtype, device=at.device)
+        for a in range(3):
+            for b in range(3):
+                u = torch.zeros_like(at)
+                u[atoms, b] = xb[:, a]
+                rest = u.clone()
+                for p in self.internal:
+                    p.project(ctx, rest, at)
+                work[:, a, b] = (f_c * (u - rest)).sum(-1)
+        return -self._per_system(batch, work)
 
     def project(self, batch, u, pos):
         """Project a displacement-like field ``u`` (velocities, steps) in place."""
@@ -399,6 +438,23 @@ def _bond_tree(bound, offsets, device):
     index = torch.as_tensor(atoms, dtype=torch.int64, device=device)
     image = torch.as_tensor([image_of[a] for a in atoms], dtype=torch.float64, device=device)
     return index, image, torch.as_tensor([root_of[a] for a in atoms], dtype=torch.int64, device=device)
+
+
+def _held_clusters(tree, free):
+    """``(held, several)`` of the clusters of :func:`_bond_tree`, with ``free`` zero at the atoms held by
+    :class:`FixAtoms`: per bonded atom the row (in the tree) of its cluster's first fixed atom, or of its lowest atom
+    without one (``None`` if no cluster has a fixed atom), and whether a cluster has free atoms and several fixed
+    ones."""
+    atoms, _, roots = (t.cpu().numpy() for t in tree)
+    fixed = free.cpu().numpy()[atoms] == 0
+    if not fixed.any():
+        return None, False
+    _, cluster = np.unique(roots, return_inverse=True)
+    count, size = np.bincount(cluster, weights=fixed), np.bincount(cluster)
+    rows = np.lexsort((atoms, ~fixed, cluster))  # the fixed atoms of each cluster first
+    first = rows[np.concatenate([[0], np.cumsum(size)[:-1]])]
+    return (torch.as_tensor(first[cluster], dtype=torch.int64, device=tree[0].device),
+            bool(np.any((count > 1) & (count < size))))
 
 
 # ---------------------------------------------------------------- the constraints argument

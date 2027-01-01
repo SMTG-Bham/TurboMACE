@@ -228,7 +228,8 @@ class MDStepper:
             else:
                 integ.drift(st.pos, st.vel, h)
             if v0 is not None:
-                self._add_shake_virial(st, c.impulse_virial(st, st.pos, st.vel - v0, st.dt))
+                x_old = st.pos - h * st.vel if c.several_held else None
+                self._add_shake_virial(st, c.impulse_virial(st, st.pos, st.vel - v0, st.dt, x_old))
             return
         x_old = st.pos.clone()
         integ.drift(st.pos, st.vel, h)

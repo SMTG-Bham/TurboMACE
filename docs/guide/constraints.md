@@ -47,7 +47,7 @@ result = MD("water.tmace", constraints=[bonds], timestep=1.0).run(
 
 ## With a variable cell
 
-Position constraints act on the displacement after the atoms move with the cell. Thus a fixed atom follows the cell deformation. Pair restraints contribute to the virial. A spring to a fixed point cannot be used with a barostat. `StrainCell` excludes bond and internal-coordinate constraints. In a variable-cell relaxation across domains, supported constraints are `FixAtoms`, `FixCom` and `FixSymmetry`.
+Position constraints act on the displacement after the atoms move with the cell. Thus a fixed atom follows the cell deformation. Pair restraints contribute to the virial. So do fixed bonds and internal coordinates in MD with a barostat, with the force of a bond on an atom that `FixAtoms` holds. A spring to a fixed point cannot be used with a barostat. `StrainCell` excludes bond and internal-coordinate constraints. In a variable-cell relaxation across domains, supported constraints are `FixAtoms`, `FixCom` and `FixSymmetry`.
 
 [Path-integral molecular dynamics](pimd.md) has its own constraint support. See the [constraints API](../reference/modules/constraints.rst) for constructor arguments and tolerances.
 
