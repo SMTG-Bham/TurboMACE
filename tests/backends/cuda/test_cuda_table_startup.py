@@ -1,4 +1,4 @@
-"""Check the short-width table products against cuBLAS on the same device: all of them on SM100, one column on SM80."""
+"""Check the short-width table products against cuBLAS on the same device."""
 
 import os
 

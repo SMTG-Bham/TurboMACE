@@ -469,9 +469,9 @@ __global__ void k_tb_test(int64_t n_pt, int64_t n_out, int64_t pitch, const TbTe
   }
 }
 
-// B200 radial table products. Avoid loading the general GEMM library
-// kernels for the two widths used by medium MP-0 and MPA-0. A single output
-// column takes this kernel on every device.
+// Radial table products of medium MP-0 and MPA-0. The general GEMM library
+// kernels take time to load on SM100, and on SM80 they round the rows of a
+// small batch in another way.
 __global__ void k_tb_input_product(int m, int n, const double* __restrict__ a,
                                    const double* __restrict__ b, double* __restrict__ c, int ldc) {
   const int i = blockIdx.x * 256 + threadIdx.x;
@@ -647,8 +647,7 @@ struct TbMlp {
     }
     const bool input = k == 10 && (n == 1 || n == 64);
     const bool hidden = k == 64 && (n == 64 || n == 512 || n == 1280);
-    // (one output column, the density weights: on SM80 cuBLAS rounds a row by the size of its batch)
-    if ((E.sm100 || n == 1) && (input || hidden) && m <= 32768 && ldc <= 8192 && env_on("TM_TABLE_FIXED")) {
+    if ((input || hidden) && m <= 32768 && ldc <= 8192 && env_on("TM_TABLE_FIXED")) {
       if (input) {
         k_tb_input_product<<<nblocks(m * n, 256), 256, 0, E.stream>>>(int(m), int(n), A, Bm, C, int(ldc));
       } else {
@@ -858,12 +857,12 @@ bool try_build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, D
 
   TbMlp mlp(h);
   // The search may take the memory that the tables need after it, about 768 rows per pair. Beside the tables batches of
-  // 32 MiB are enough, because the fill and its test are one pass each. More would set the peak of a small system.
-  const int64_t scratch = std::max<int64_t>(0, env_int("TM_TABLE_SCRATCH_MB", 0)) << 20;
-  const int64_t fill_bytes = scratch ? scratch : int64_t(32) << 20;
+  // 32 MiB are enough, because the fill and its test are one pass each. More would set the peak of a small system, except
+  // beside large tables, which take longer to fill: a twelfth of their size, up to 128 MiB.
+  const int64_t scratch = std::max<int64_t>(0, env_int("TM_TABLE_SCRATCH_MB", 0)) << 20, most_rows = mlp.cap;
+  auto rows_in = [&](int64_t bytes) { return std::min(most_rows, mlp.batch_rows(0, 1024, scratch ? scratch : bytes)); };
   const int64_t table_bytes = P * 768 * nk * no * int64_t(sizeof(T));
-  const int64_t fill_cap = std::min(mlp.cap, mlp.batch_rows(0, 1024, fill_bytes));
-  int64_t cap = scratch ? fill_cap : std::min(mlp.cap, mlp.batch_rows(0, 1024, fill_bytes + table_bytes));
+  int64_t cap = rows_in((int64_t(32) << 20) + table_bytes);
   mlp.cap = cap;
   mlp.reserve(cap);
   std::vector<double> rr;
@@ -1285,6 +1284,8 @@ bool try_build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, D
     }
   }
   if (!reused) old = DBuf<T>();
+  const int64_t filled = rows_all * stride * int64_t(sizeof(T));
+  const int64_t fill_cap = rows_in(std::clamp(filled / 12, int64_t(32) << 20, int64_t(128) << 20));
   if (cap != fill_cap) mlp.resize(cap = fill_cap);
   div = DBuf<TbIv>();
   table.ensure_exact(size_t(std::max<int64_t>(rows_all * stride, 1)) + prefix);
