@@ -593,6 +593,7 @@ void PairTurboMACE::init_style()
   }
   last_rows = -1;  // the first step takes a new graph, from the list or the search
   if (const char *e = std::getenv("TM_LAMMPS_SKIN")) near_skin = std::max(0.0, std::atof(e));
+  near_only = on_cpu && neighbor->skin > near_skin;
   if (!engine_search) neighbor->add_request(this, NeighConst::REQ_FULL);
   // the halo discovery's forward communication: two doubles per atom (owner rank, owner row)
   comm_forward = 2;
@@ -675,10 +676,13 @@ void PairTurboMACE::compute(int eflag, int vflag)
       changed = true;
     }
   }
-  if (rebuild || pairs_moved()) {
+  int choose = rebuild || pairs_moved();
+  if (near_only && comm->nprocs > 1)  // the ranks agree, as the ghosts they exchange follow the pairs
+    MPI_Allreduce(MPI_IN_PLACE, &choose, 1, MPI_INT, MPI_MAX, world);
+  if (choose) {
     if (timed) timing.tg = Timing::clk::now();
     take_pairs();
-    if (rebuild) take_halo();
+    if (rebuild || comm->nprocs > 1) take_halo();
     last_rows = N;
     changed = true;
     if (timed) timing.graph += Timing::ms(timing.tg);
@@ -752,7 +756,7 @@ void PairTurboMACE::compute(int eflag, int vflag)
 // The engine's pairs from the LAMMPS list. Pairs beyond the cutoff add nothing, but each costs the CPU engine time and
 // memory, and with the default skin of 2 A they are about half of the list. So the CPU gets those within r_max +
 // near_skin, and chooses again from the same list once an atom has moved by half of near_skin. GPUs get all pairs: a new
-// graph costs them more.
+// graph costs them more. The halo follows the pairs: build_halo leaves out the ghosts that are in none.
 void PairTurboMACE::take_pairs()
 {
   sender.clear();
@@ -761,8 +765,7 @@ void PairTurboMACE::take_pairs()
   if (engine_search) return;
   const int *type = atom->type;
   const double reach = r_max + near_skin;
-  const bool all = !on_cpu || neighbor->skin <= near_skin;
-  if (!all) near_pos = pos;
+  if (near_only) near_pos = pos;
   for (int ii = 0; ii < list->inum; ++ii) {
     const int i = list->ilist[ii];
     if (species_of_type[type[i]] < 0) continue;
@@ -772,7 +775,7 @@ void PairTurboMACE::take_pairs()
       if (species_of_type[type[j]] < 0) continue;
       const double *xj = &pos[3 * size_t(j)];
       const double dx = xj[0] - xi[0], dy = xj[1] - xi[1], dz = xj[2] - xi[2];
-      if (!all && dx * dx + dy * dy + dz * dz > reach * reach) continue;
+      if (near_only && dx * dx + dy * dy + dz * dz > reach * reach) continue;
       sender.push_back(j);
       receiver.push_back(i);
     }
@@ -821,7 +824,14 @@ void PairTurboMACE::build_halo()
   // per owner rank: per image number, the owner rows wanted and the ghost rows they fill
   std::map<int, std::vector<std::vector<int32_t>>> want_rows, want_ghosts;
   std::unordered_map<int64_t, int> seen;
+  // CPU ranks exchange only the ghosts that are neighbours: with few atoms per rank, a third of all
+  const bool neighbours = on_cpu && nprocs > 1;
+  std::vector<char> used(size_t(nghost), !neighbours);
+  if (neighbours)
+    for (const int32_t j : sender)
+      if (j >= nlocal) used[size_t(j - nlocal)] = 1;
   for (int k = 0; k < nghost; ++k) {
+    if (!used[size_t(k)]) continue;
     const int r = int(feat[size_t(2 * (nlocal + k))]);
     const int32_t row = int32_t(feat[size_t(2 * (nlocal + k) + 1)]);
     const int c = seen[(int64_t(r) << 32) | int64_t(uint32_t(row))]++;
