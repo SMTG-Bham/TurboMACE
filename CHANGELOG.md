@@ -52,7 +52,9 @@
   same time. Results are unchanged. `model.num_threads` sets a fixed count, and `TM_AUTO_THREADS=0` turns the
   [search](docs/reference/configuration.md#threads) off.
 - CUDA prepares its radial tables in smaller batches, 32 MiB beside the tables instead of 240 for the 1,794 columns of
-  MACE-MPA-0. This had set the peak of systems of a few hundred atoms. `TM_TABLE_SCRATCH_MB` sets the size.
+  MACE-MPA-0. This had set the peak of systems of a few hundred atoms: 320 atoms now take 1,038 instead of 1,160 MiB on
+  a B200. Loading takes 1 to 44 ms longer, most for many elements. `TM_TABLE_SCRATCH_MB` sets the size. On SM80 the
+  density weights of MACE-MPA-0 no longer depend on the batch size, which changes its results there by rounding.
 - `TM_CUDA_STACK=0` starts with smaller stacks for the threads of the GPU, which otherwise take 296 MiB on a B200 and
   216 MiB on an A100 in every process. CUDA raises them for the kernels that need more.
 - The CPU needs 48 bytes less per edge: the edge gradients are written into the memory of the node arrays, which are

@@ -595,7 +595,7 @@ About 1 GB, of which most belongs to CUDA and not to the structure. CUDA reserve
 TM_CUDA_STACK=0 python md.py
 ```
 
-For 320 atoms with MACE-MPA-0 medium in fp32 this lowers the peak from @@A to @@B MiB on a B200. Energies and forces are the same bits, and CUDA raises the limit by itself for kernels that need more. It cannot do so for kernels with recursion or function pointers. The limit holds for the whole process, so leave it alone if another library runs such kernels there.
+For 320 atoms with MACE-MPA-0 medium in fp32 this lowers the peak from 1,038 to 756 MiB on a B200 and from 786 to 584 MiB on a 40 GB A100. Energies and forces are the same bits, and CUDA raises the limit by itself for kernels that need more. It cannot do so for kernels with recursion or function pointers. The limit holds for the whole process, so leave it alone if another library runs such kernels there.
 
 ## Why does my fp32 spline table have 1,800 columns?
 
