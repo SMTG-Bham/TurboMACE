@@ -706,6 +706,24 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
                     h.direct ? f_lo[size_t(f)] : b_lo[size_t(f)], b_hi[size_t(f)]});
   }
   auto align = [](int64_t n) { return (n + 63) / 64 * 64; };  // 256 B in fp32
+  // Values whose gradient takes their place (COp::grad_in_place; TM_GRAD_IN_PLACE=0: both have a buffer): the op whose
+  // backward reads the value last is the first to write its gradient. Not on small graphs, where some kernels do both
+  // passes at once and need both arrays, and where it saves little.
+  static const bool in_place_on = env_on("TM_GRAD_IN_PLACE");
+  std::vector<std::pair<fp**, fp**>> shared;  // (an array, and the one in whose place it is)
+  auto in_place = [&](int k, int hi) {  // hi: the value's last read
+    if (!in_place_on || !grads || tr || N <= 4096 || !values[size_t(k)].needs_grad || g[size_t(k)].hi < 0 ||
+        g[size_t(k)].lo != hi)
+      return false;
+    for (int i = 0; i < n_ops; ++i) {
+      if (t_bwd[size_t(i)] != hi) continue;
+      const COp& op = *ops[size_t(i)];
+      const auto q = std::find(op.in.begin(), op.in.end(), k);
+      return std::count(op.in.begin(), op.in.end(), k) == 1 && op.may_overwrite(int(q - op.in.begin())) &&
+             op.grad_in_place(int(q - op.in.begin()));
+    }
+    return false;
+  };
   for (int k = 0; k < n_val; ++k) {
     DValue& v = values[size_t(k)];
     const int64_t n = rows_of(k) * v.width();
@@ -721,18 +739,21 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
       bufs.push_back({&data_fwd[size_t(k)], align(n), 0, d_fwd[size_t(k)].lo, d_fwd[size_t(k)].hi});
     if (d_rep[size_t(k)].hi >= 0)
       bufs.push_back({&data_rep[size_t(k)], align(n), 0, d_rep[size_t(k)].lo, d_rep[size_t(k)].hi});
-    if (grads && v.needs_grad && g[size_t(k)].hi >= 0)
+    if (!bufs.empty() && !direct[size_t(k)] && in_place(k, bufs.back().hi)) {
+      shared.push_back({&grad_glob[size_t(k)], bufs.back().dst});
+      bufs.back().hi = g[size_t(k)].hi;
+    } else if (grads && v.needs_grad && g[size_t(k)].hi >= 0) {
       bufs.push_back({&grad_glob[size_t(k)], align(n), 0, g[size_t(k)].lo, g[size_t(k)].hi});
+    }
   }
   // arenas from 64 MiB: the best of a few first-fit orders (first fit by size alone leaves up to a quarter of an untiled
   // arena unused at its peak); small ones keep first fit by size, since small graphs re-plan every call
   int arena_order = 0;
   int64_t total = detail::place_lifetimes(bufs);
   if (total * int64_t(sizeof(fp)) >= (int64_t(64) << 20)) total = detail::place_lifetimes_best(bufs, &arena_order);
-  std::vector<std::pair<fp**, fp**>> shared;
   if (!works.empty()) {
     std::vector<Buf> with = bufs;
-    std::vector<std::pair<fp**, fp**>> same;  // (an op's output, and its workspace, which is used in its place)
+    std::vector<std::pair<fp**, fp**>> same = shared;  // (and an op's output in the place of its workspace)
     auto add = [&](const Work& w, fp** at, fp** value, int lo, int hi) {
       int64_t n = w.n;
       const auto b = std::find_if(with.begin(), with.end(), [&](const Buf& x) { return x.dst == value; });

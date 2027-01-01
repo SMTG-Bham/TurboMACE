@@ -393,6 +393,9 @@ struct COp {
   // of it. The planner sets overwrite[q] when this op is that gradient's first writer and then does not zero
   // it; with the flag clear, backward must accumulate as usual.
   virtual bool may_overwrite(int /*q*/) const { return false; }
+  // the backward of an untiled call reads all it needs of a row of input q before it writes the row's gradient, and reads
+  // no other rows then: the gradient may take the value's place, where nothing reads the value later (plan)
+  virtual bool grad_in_place(int /*q*/) const { return false; }
   // Halo overlap (TM_HALO_OVERLAP): the op can run the halo exchange of its input 0 itself, overlapping it with
   // the work that does not need the ghost rows (CConv). The engine then leaves that exchange to it (hx_now).
   virtual bool halo_delegate() const { return false; }

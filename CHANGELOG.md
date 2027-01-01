@@ -40,6 +40,9 @@
   linear map after it, in up to 8 blocks of atoms, so the widest node values hold one block. With 8 blocks, node arrays
   take 27.7 instead of 38.7 KB per atom for MACE-MPA-0 in fp32. Smaller calls do so where they would not fit in memory
   otherwise, before they use tiles. Forces change by rounding. Set `TM_CONV_BLOCKS` for another number of blocks.
+- The CUDA backward of the symmetric contraction writes the gradient of its input over the input in calls without tiles on
+  more than 4,096 atoms. Together with 8 blocks of atoms, node arrays take 23.1 KB per atom for MACE-MPA-0 in fp32.
+  Results are unchanged (`TM_GRAD_IN_PLACE=0` for separate memory).
 - Element pairs whose covalent radii have the same sum to 2⁻⁴⁰ Å share a radial table. Sums that differed by
   rounding had separate tables. The CPU's search for cubic tables starts from the neighbouring segment and takes
   about half the time (`TM_GRID_NEIGHBOUR=0` for the previous search).
