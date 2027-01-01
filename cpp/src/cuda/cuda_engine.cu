@@ -2280,6 +2280,7 @@ template <class Impl> std::map<std::string, int64_t> CudaEngineT<Impl>::memory_r
   m["halo_cb_us"] = int64_t(1e3 * E.hxt_cb_ms);
   m["halo_rounds"] = E.hxt_rounds;
   m["node_arena_used"] = E.arena_used * int64_t(sizeof(fp));
+  m["conv_blocks"] = E.blocks_planned;
   m["host_offload_streamed"] = 0;
   for (const auto& h : E.h_list)
     if (h.direct) m["host_offload_streamed"] += E.g.N * E.values[size_t(h.v)].width() * int64_t(sizeof(fp));

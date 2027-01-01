@@ -8049,6 +8049,34 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       if (paired_planes() && !spl(E).paired_layout() && !spl(E).bspline()) return false;
     return !E.val(in[0]).needs_grad || (k_recv_ga(E) && k_recv(E) && !split_on(E, 'r', N));
   }
+  // Blocks of receivers (COp::block_rows): the kernels that take the edges of a range of rows from shifted row pointers.
+  // The receiver pass must add dE/dH itself, as a pass over the senders reads the gradient of all rows.
+  bool blocks_ok(CudaEngineImpl& E, bool grads) override {
+    if (!input_has_l() || !spline_w(E) || !k_fwd(E) || E.halo.on || E.alch || E.repeated_weights ||
+        E.fwd_schedule.enabled())
+      return false;
+    return !grads || (E.val(in[0]).needs_grad && ga_take(E) && rows_only(E, E.g.N));
+  }
+  // run(rows) for the whole view, or for each block with the kernels' row arguments moved to it
+  template <class Run>
+  void each_block(CudaEngineImpl& E, long long& Nn, RowRange& row, const void*& species, bool bwd, Run&& run) {
+    if (!block_rows) return run();
+    for (int64_t r0 = 0; r0 < E.gv.N; r0 += block_rows) {
+      const int64_t r1 = std::min<int64_t>(E.gv.N, r0 + block_rows);
+      if (bwd) block_with->backward_rows(E, r0, r1);
+      Nn = r1 - r0;
+      row = E.gv.rows();
+      row.begin += r0;
+      row.end += r0;
+      species = E.gv.species.p + r0;
+      run();
+      if (!bwd) block_with->forward_rows(E, r0, r1);
+    }
+  }
+  [[noreturn]] static void not_blocked(const char* pass) {
+    throw std::logic_error(std::string("conv: the plan runs this ") + pass +
+                           " in blocks of receivers, but its kernels cannot; set TM_CONV_BLOCKS=0 and report this");
+  }
   void forward(CudaEngineImpl& E) override {
     const WholeView whole(E);
     // TM_HALO_OVERLAP: the engine left this layer's exchange of H to this op (hx_now)
@@ -8066,6 +8094,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     // place (not the host offload's row cache); otherwise the exchange first, as without the overlap
     const bool ov = hx && kf && E.gv.n0 == 0 && E.gv.N == E.g.N && hi.H == E.val(in[0]).data.p && E.g.n_interior >= 0;
     if (hx && !ov) E.halo_exchange(in[0], false);
+    if (block_rows && (!kf || ov || E.fwd_schedule.enabled())) not_blocked("forward");
     if (kf) {
       long long Nn = E.gv.N, NHn = hi.NH, n_beg = 0;
       int Ci = int(c.C);
@@ -8111,8 +8140,10 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       if (ordered_tile) {
         Ji = 1;
         if (env_flag("TM_DEBUG")) fprintf(stderr, "conv: SM100 shared ordered forward, N=%lld\n", Nn);
-        if (cuLaunchKernel(jit_fwd_tile, unsigned(Nn), 1, 1, 128, 1, 1, 0, E.stream, args, nullptr) != CUDA_SUCCESS)
-          throw cuda_detail::RuntimeError("ordered forward tile launch failed");
+        each_block(E, Nn, a_row, a_spr, false, [&] {
+          if (cuLaunchKernel(jit_fwd_tile, unsigned(Nn), 1, 1, 128, 1, 1, 0, E.stream, args, nullptr) != CUDA_SUCCESS)
+            throw cuda_detail::RuntimeError("ordered forward tile launch failed");
+        });
         return;
       }
       const bool ordered_mid = ordered_view && E.g.N > 4LL * E.n_sm && (E.mixed ? jit_fwd_mixed : jit_fwd_pair);
@@ -8184,8 +8215,10 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
                           !E.y_tiled && !E.repeated_weights && !E.fwd_schedule.enabled() && !split_on(E, 'f');
       if (slices && E.mixed && h16_jit && Nn >= 192 && Nn <= 512 && E.live() <= 64 * Nn) {
         Ji = 1;
-        if (cuLaunchKernel(jit_fwd_short, unsigned((Nn + 3) / 4), 4, 1, 128, 1, 1, 0, E.stream, args, nullptr) != CUDA_SUCCESS)
-          throw cuda_detail::RuntimeError("NVRTC short mixed forward kernel launch failed");
+        each_block(E, Nn, a_row, a_spr, false, [&] {
+          if (cuLaunchKernel(jit_fwd_short, unsigned((Nn + 3) / 4), 4, 1, 128, 1, 1, 0, E.stream, args, nullptr) != CUDA_SUCCESS)
+            throw cuda_detail::RuntimeError("NVRTC short mixed forward kernel launch failed");
+        });
         if (env_flag("TM_DEBUG")) fprintf(stderr, "conv: SM80 full-warp forward, N=%lld\n", Nn);
         return;
       }
@@ -8241,9 +8274,11 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
           E.gv.n0 == 0 && E.gv.N == E.g.N && Nn >= 4096 && Nn <= 65536 && E.live() >= 32 * Nn &&
           E.live() <= 128 * Nn && !E.halo.on && !E.alch && !E.checkpoint && !E.active_tile_rows &&
           !E.geo_tiled && !E.y_tiled && !E.repeated_weights && !E.fwd_schedule.enabled() && !split_on(E, 'f')) {
-        if (cuLaunchKernel(jit_fwd_md, 32, 4, unsigned((Nn + 127) / 128), 128, 1, 1, 0, E.stream, args, nullptr)
-            != CUDA_SUCCESS)
-          throw cuda_detail::RuntimeError("SM80 MD forward kernel launch failed");
+        each_block(E, Nn, a_row, a_spr, false, [&] {
+          if (cuLaunchKernel(jit_fwd_md, 32, 4, unsigned((Nn + 127) / 128), 128, 1, 1, 0, E.stream, args, nullptr)
+              != CUDA_SUCCESS)
+            throw cuda_detail::RuntimeError("SM80 MD forward kernel launch failed");
+        });
         if (env_flag("TM_DEBUG"))
           fprintf(stderr, "conv: SM80 MD forward, N=%lld\n", Nn);
         return;
@@ -8309,7 +8344,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         launch(nI, E.gv.N);
         ++E.hx_calls[0];
       } else {
-        launch(0, E.gv.N);
+        each_block(E, Nn, a_row, a_spr, false, [&] { launch(0, Nn); });
       }
       return;
     }
@@ -8441,6 +8476,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     const bool ga = ga_take(E) && kga && Hv.needs_grad && !fz && !hx && k_recv(E) && !split_on(E, 'r') &&
                     E.gv.n0 == 0 && E.gv.N == E.g.N && !E.geo_tiled && hi.H == Hv.data.p && Hv.grad.p;
     if (whole.on && !ga && Hv.needs_grad) E.whole_lists(E.gv.NH);
+    if (block_rows && !ga) not_blocked("backward");
     const bool joint_ga = ga && !gx && small_joint && kga == jit_recv_adjoint;
     // Keep the per-warp reduction throughout the two-block scheduling
     // range below. Choose on each launch because a model can change size.
@@ -8760,7 +8796,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         void* sum_arg = sizeof(fp) == 4 ? static_cast<void*>(&fp32_sum) : static_cast<void*>(&a_GX);
         void* args_gx[] = {&Nn, &NHn, &Ci, &Ji, &sp, &ws, &a_row, &a_snd, &a_sp, &a_spr, &a_r, &a_Y, &a_H, &a_GO, &a_gY,
                            &a_gr, &a_lq, &a_lt, sum_arg, &a_gxf, &a_vec, &a_gvec, &a_dvset};
-        launch(kga, unsigned(E.gv.N * J), args_gx);
+        each_block(E, Nn, a_row, a_spr, true, [&] { launch(kga, unsigned(Nn * J), args_gx); });
         k_conv_gx_fin<<<nblocks(n, 256), 256, 0, E.stream>>>(n, gxb.p, gxf.p, Hv.grad.p, std::ldexp(1.0, -gx_k()),
                                                              std::ldexp(1.0, -gx_k() - 52));
         if (ga_calls++ == 0 && env_flag("TM_DEBUG"))
@@ -8850,7 +8886,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         }
         void* args_ga[] = {&Nn, &NHn, &Ci, &Ji, &sp, &ws, &a_row, &a_snd, &a_sp, &a_spr, &a_r, &a_Y, &a_H, &a_GO, &a_gY,
                            &a_gr, &a_lq, &a_lt, &a_GH, &edge_arg, &a_gvec, &a_dvset};
-        launch(kga, unsigned(E.gv.N * J), args_ga);
+        each_block(E, Nn, a_row, a_spr, true, [&] { launch(kga, unsigned(Nn * J), args_ga); });
         if (short_compact && mode == Schedule::Compact && joint && kga == jit_recv_adjoint4)
           E.fwd_schedule.applied_epoch = E.graph_epoch;
         if (ga_calls++ == 0 && env_flag("TM_DEBUG"))

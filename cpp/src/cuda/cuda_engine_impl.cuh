@@ -370,6 +370,20 @@ struct COp {
   virtual int64_t arena_work(const CudaEngineImpl&, int64_t /*N*/, const COp*& /*last*/) const { return 0; }
   fp *work_fwd = nullptr, *work_bwd = nullptr;
   int64_t work_n = 0;
+  // Blocks of receivers (TM_CONV_BLOCKS). The output of a convolution on features with l > 0 and that output's gradient
+  // are the widest node values of a layer, and often only the linear map after it reads them. On a large untiled graph
+  // the plan then gives both one block's rows, and the two ops run block by block: the convolution's forward calls
+  // forward_rows of the linear after each block of rows, and its backward calls backward_rows before each. Rows keep
+  // their kernels and their order of summation. Only atomic additions to dE/dH arrive in another order.
+  COp* block_with = nullptr;  // the other op of the pair (this call)
+  int64_t block_rows = 0;     // rows in a block, 0: the whole graph at once
+  // the passes an untiled call takes can run on ranges of rows (the convolution)
+  virtual bool blocks_ok(CudaEngineImpl&, bool /*grads*/) { return false; }
+  // the linear: whether it can take its input in blocks, and its two passes on rows [r0, r1), whose input values and
+  // input gradient start at the block's first row (the output is the whole graph's)
+  virtual bool takes_rows() const { return false; }
+  virtual void forward_rows(CudaEngineImpl&, int64_t /*r0*/, int64_t /*r1*/) {}
+  virtual void backward_rows(CudaEngineImpl&, int64_t /*r0*/, int64_t /*r1*/) {}
   // values whose *data* backward() reads (the planner keeps them alive until then); output gradients and
   // input gradients are implied by in/out
   virtual void bwd_reads(std::vector<int>&) const {}
@@ -572,8 +586,15 @@ struct CudaEngineImpl {
   // schedule, so buffers that are never live together overlap. A gradient is zeroed when its
   // lifetime starts: before the backward of its first writer (zero_before) or before the backward pass.
   DBuf<fp> arena;
-  int64_t plan_key[10] = {-1, -1, -1, -1, -1, -1, -1, -1, 0, 0};
+  int64_t plan_key[11] = {-1, -1, -1, -1, -1, -1, -1, -1, 0, 0, 0};
   int64_t arena_used = 0;  // elements of the arena the current plan needs
+  // Blocks of receivers (COp::block_rows). TM_CONV_BLOCKS: the number of blocks, 0 or 1 off; unset, one for every
+  // 65,536 atoms, at most 8, so that the kernels' last, partly idle waves stay well under 1% of a call. Where the whole
+  // graph would not fit in memory otherwise (block_short), 8 blocks of at least 4,096 atoms, before any tiles.
+  bool block_short = false;
+  int64_t blocks_planned = 0;  // in the current plan (memory_report: conv_blocks)
+  int64_t block_size(int64_t N) const;
+  bool blocks_fit(const std::function<int64_t()>& need, double avail);
   std::vector<std::vector<std::pair<fp*, int64_t>>> zero_before;  // per op
   std::vector<std::pair<fp*, int64_t>> zero_init;
   bool checkpoint = false;                  // replay each layer's internals before its backward; this call

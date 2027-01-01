@@ -20,6 +20,32 @@ static const std::set<std::string>& long_range_ops() {
   return s;
 }
 
+// Rows in a block of receivers for an untiled call of N nodes, 0: no blocks
+int64_t CudaEngineImpl::block_size(int64_t N) const {
+#if defined(__HIPCC__)
+  (void)N;
+  return 0;  // (not measured)
+#else
+  const char* v = std::getenv("TM_CONV_BLOCKS");  // (read per call: the tests set it)
+  int64_t n = 0;
+  if (v && *v) n = std::min<int64_t>(std::atoll(v), N);
+  else if (block_short) n = std::min<int64_t>(N / 4096, 8);
+  else n = std::min<int64_t>(N / 65536, 8);
+  if (n < 2) return 0;
+  const int64_t rows = (N + n - 1) / n;
+  return std::min(N, v && *v ? rows : (rows + 127) / 128 * 128);  // (whole tiles of the 128-row kernels)
+#endif
+}
+
+// Whether an untiled call whose memory `need` estimates fits in `avail` bytes, with more blocks of receivers if it does
+// not fit otherwise (they cost far less than tiles or a second forward pass)
+bool CudaEngineImpl::blocks_fit(const std::function<int64_t()>& need, double avail) {
+  block_short = false;
+  if (double(need()) <= avail) return true;
+  block_short = true;  // (also for a second forward pass, whose last layer can take blocks)
+  return double(need()) <= avail;
+}
+
 // The schedule is a list of events: geometry, forward of every op, the start of the backward pass (the
 // energy gradient is seeded), then for each op in reverse an optional replay block (checkpointing)
 // followed by its backward. Times are positions in that list. Intervals are inclusive, so an op's inputs
@@ -68,12 +94,53 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
       if (n) works.push_back({op.get(), last, n});
       work_taken += n;
     }
+  // Blocks of receivers: a convolution and the linear right after it, the one reader of its output
+  int64_t rb = enabled && !tr && !lr ? block_size(N) : 0;
+  if (rb >= N) rb = 0;
+  std::vector<std::pair<int, int>> blocked;  // (convolution, linear)
+  auto find_blocked = [&] {
+    for (int i = 0; rb && i + 1 < int(ops.size()); ++i) {
+      COp &cv = *ops[size_t(i)], &ln = *ops[size_t(i + 1)];
+      const int v = cv.out;
+      if (cv.tag != "conv" || v < 0 || ln.in.empty() || ln.in[0] != v || !ln.takes_rows()) continue;
+      int uses = 0;
+      for (const auto& op : ops) {
+        uses += int(std::count(op->in.begin(), op->in.end(), v));
+        if (op->bwd_grad_extra() == v) ++uses;
+      }
+      for (const auto* l : {&out_values, &grad_out_values}) uses += int(std::count(l->begin(), l->end(), v));
+      const bool replayed = checkpoint && std::any_of(ops.begin() + i + 1, ops.end(), [](const auto& op) {
+        return op->tag == "conv";  // (only the last layer is not)
+      });
+      if (uses == 1 && !replayed && cv.blocks_ok(*this, grads)) blocked.push_back({i, i + 1});
+    }
+  };
+  find_blocked();
+  int64_t blocked_rows = blocked.empty() ? 0 : rb;
   if (!dry && plan_key[0] == N && plan_key[1] == int64_t(checkpoint) && plan_key[2] == int64_t(grads) &&
       plan_key[3] == tr && plan_key[4] == int64_t(tile_keep) && plan_key[5] == topology &&
       plan_key[6] == int64_t(h_offload) && plan_key[7] == int64_t(hk_plan) && plan_key[8] == div_taken &&
-      plan_key[9] == work_taken)
+      plan_key[9] == work_taken && plan_key[10] == blocked_rows)
     return arena_used;
   reorder_ops(tr > 0 && enabled);
+  if (rb) {  // (the last plan may have left a tiled order)
+    blocked.clear();
+    find_blocked();
+    blocked_rows = blocked.empty() ? 0 : rb;
+  }
+  if (!dry) {
+    for (auto& op : ops) {
+      op->block_with = nullptr;
+      op->block_rows = 0;
+    }
+    for (const auto& [i, j] : blocked) {
+      ops[size_t(i)]->block_with = ops[size_t(j)].get();
+      ops[size_t(j)]->block_with = ops[size_t(i)].get();
+      ops[size_t(i)]->block_rows = ops[size_t(j)]->block_rows = rb;
+    }
+    blocks_planned = blocked.empty() ? 0 : (N + rb - 1) / rb;
+    if (plan_key[10] != blocked_rows) stale_graph();  // (a captured graph has the other launches)
+  }
   if (!dry)
     for (auto& op : ops) {
       op->work_fwd = op->work_bwd = nullptr;
@@ -413,6 +480,19 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
     }
   }
 
+  // the two ops of a pair run together, block by block, and the value between them has one block's rows
+  std::vector<char> block_value(static_cast<size_t>(n_val), 0);
+  for (const auto& [i, j] : blocked) {
+    f_lo[size_t(j)] = f_lo[size_t(i)];
+    f_hi[size_t(i)] = f_hi[size_t(j)];
+    if (b_lo[size_t(j)] >= 0 && b_hi[size_t(i)] >= 0) {
+      b_lo[size_t(i)] = b_lo[size_t(j)];
+      b_hi[size_t(j)] = b_hi[size_t(i)];
+    }
+    block_value[size_t(ops[size_t(i)]->out)] = 1;
+  }
+  auto rows_of = [&](int k) { return block_value[size_t(k)] ? rb : N; };
+
   // The offloaded inputs (h_candidate, now also not recomputed): their device buffer ends after their last forward
   // reader; the layer's backward reads the tile's sender rows from a device cache that lives only during that block.
   h_list.clear();
@@ -628,7 +708,7 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
   auto align = [](int64_t n) { return (n + 63) / 64 * 64; };  // 256 B in fp32
   for (int k = 0; k < n_val; ++k) {
     DValue& v = values[size_t(k)];
-    const int64_t n = N * v.width();
+    const int64_t n = rows_of(k) * v.width();
     if (v.kind == Kind::Edge) continue;  // edge values are sized by compute() (Ne rows), not here
     if (!planned(k) || producer[size_t(k)] < 0) {  // not planned: own buffers, zeroed up front
       if (dry) continue;
@@ -932,7 +1012,7 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
   for (int k = 0; k < n_val; ++k) {
     DValue& v = values[size_t(k)];
     if (!planned(k) || producer[size_t(k)] < 0) continue;
-    const int64_t n = N * v.width();
+    const int64_t n = rows_of(k) * v.width();
     if (local_any[size_t(k)]) {  // bound to tile buffers inside its segment only
       v.data.view(nullptr, 0);
       v.grad.view(nullptr, 0);
@@ -974,6 +1054,7 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
   plan_key[7] = int64_t(hk_plan);
   plan_key[8] = div_taken;
   plan_key[9] = work_taken;
+  plan_key[10] = blocked_rows;
   active_tile_rows = tr;
   return total;
 }
@@ -1153,11 +1234,13 @@ int64_t CudaEngineImpl::choose_tile_rows(int64_t N, int64_t Ne, bool grads) {
   int64_t drop = 0;  // graph arrays the plan frees before it allocates, counted only with the host offload
   // graph-sized edge geometry (vec, r, dE/dvec, the r value and its gradient) unless the plan tiles it
   const int64_t geometry = Ne * (56 + 2 * fsz);
-  const int64_t untiled =
-      plan(N, grads, 0, true) * fsz + Ne * nY * fsz * (grads ? 2 : 1) + geometry + rex_need(*this, Ne) +
-      conv_loc_bytes(*this, Ne) + zbl_dv_bytes(*this, N, Ne) + (grads ? conv_gx_bytes(*this, N) : 0) + lr_need_new(N);
+  auto untiled = [&] {
+    return plan(N, grads, 0, true) * fsz + Ne * nY * fsz * (grads ? 2 : 1) + geometry + rex_need(*this, Ne) +
+           conv_loc_bytes(*this, Ne) + zbl_dv_bytes(*this, N, Ne) + (grads ? conv_gx_bytes(*this, N) : 0) +
+           lr_need_new(N);
+  };
   chosen = 0;
-  if (double(untiled) > avail) {
+  if (!blocks_fit(untiled, avail)) {
     chosen = 1024;
     const uint32_t keep0 = tile_keep;
     tile_keep = 0;  // the tile size is chosen for the replaying plan; keeping is decided afterwards
@@ -1293,11 +1376,15 @@ bool CudaEngineImpl::choose_checkpoint(int64_t N, int64_t Ne, bool grads) {
   const double avail = 0.85 * double(int64_t(free_b) + held);
   const bool ck0 = checkpoint;
   checkpoint = false;
-  const int64_t untiled = plan(N, grads, 0, true) * fsz + Ne * nY * fsz * 2 + Ne * (56 + 2 * fsz) + rex_need(*this, Ne) +
-                          conv_loc_bytes(*this, Ne) + zbl_dv_bytes(*this, N, Ne) + conv_gx_bytes(*this, N) +
-                          lr_need_new(N);
+  int64_t untiled = 0;
+  ckpt_chosen = !blocks_fit(
+      [&] {
+        return untiled = plan(N, grads, 0, true) * fsz + Ne * nY * fsz * 2 + Ne * (56 + 2 * fsz) + rex_need(*this, Ne) +
+                         conv_loc_bytes(*this, Ne) + zbl_dv_bytes(*this, N, Ne) + conv_gx_bytes(*this, N) +
+                         lr_need_new(N);
+      },
+      avail);
   checkpoint = ck0;
-  ckpt_chosen = double(untiled) > avail;
   if (env_flag("TM_DEBUG"))
     fprintf(stderr, "checkpoint: untiled plan needs %.2f GiB of %.2f GiB -> %s\n", untiled / 1073741824.0,
             avail / 1073741824.0, ckpt_chosen ? "checkpoint" : "keep");
