@@ -21,6 +21,13 @@
   before 3.4, which PyTorch 2.7 installs. The first step failed with
   `NameError: tl is not defined`.
 
+- The pressure in MD with a barostat is right where `FixBondLengths` or `FixInternals` ties an atom to one that
+  `FixAtoms` holds. The force of the bond on the fixed atom was missing from the virial, so the pressure, and with it
+  the cell, depended on where the origin lies: by 0.02 to 0.07 GPa for eight rigid water molecules with one fixed
+  oxygen atom moved by 2 Å. Releases 0.1.0 and 0.1.1 are affected with every barostat except `MonteCarloBarostat` and
+  `molecular=True`, which refuse this combination. Runs without a barostat, relaxations, and runs whose fixed atoms
+  have no fixed bonds are unchanged.
+
 - The CPU stores its radial tables as [quintic B-splines](docs/accuracy.md#b-spline-tables), 7 to 14 times smaller
   than cubic tables: 306 to 21 MB for MACE-MP-0 medium and 2,962 to 360 MB for MACE-MPA-0 with twelve elements in fp64.
   The fp64 tables are built to a tenth of `spline_tol`, so energies are 2 to 10 times and pressures 6 to 34 times
