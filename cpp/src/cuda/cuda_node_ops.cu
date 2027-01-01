@@ -2410,6 +2410,13 @@ struct CEmbed : COp {
 };
 
 struct CLinear : COp {
+  struct Window {  // the rows of a block of receivers (COp::block_rows)
+    int64_t r0 = 0, r1 = 0;
+  };
+  struct Layout {  // of node values stored per irreps block: [rows from r0][2l+1][mul]
+    int64_t rows = 0, r0 = 0;
+    int64_t at(int64_t off, int64_t row, int64_t dim) const { return rows * off + (row - r0) * dim; }
+  };
   Irreps ir_in, ir_out;
   std::vector<std::pair<int, int>> paths;
   std::vector<DBuf<fp>> W;
@@ -2888,13 +2895,6 @@ struct CLinear : COp {
   // one segment per output block (forward) or input block (backward) and element range, its terms the paths into it
   // rs (forward, not narrow): the outputs of node n times 1 / (a rho_n + b) of the folded node_div (rho = rs)
   // win: only its rows. The convolution's side (x in the forward, y in the backward) holds no others.
-  struct Window {
-    int64_t r0 = 0, r1 = 0;
-  };
-  struct Layout {  // of node values stored per irreps block: [rows from r0][2l+1][mul]
-    int64_t rows = 0, r0 = 0;
-    int64_t at(int64_t off, int64_t row, int64_t dim) const { return rows * off + (row - r0) * dim; }
-  };
   void run_small(CudaEngineImpl& E, bool bwd, const fp* x, fp* y, bool accumulate, bool tc = false,
                  bool narrow = false, const fp* rs = nullptr, CLinear* extra = nullptr, const Window* win = nullptr) {
     const int64_t N = E.gv.N;

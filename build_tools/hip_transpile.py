@@ -241,7 +241,8 @@ def adapt(name: str, source: str) -> str:
     forward_bias(E, y);""")
         linear = once(linear, "    for (auto& bb : bias) {", """  }
   void forward_bias(CudaEngineImpl& E, fp* y) {
-    const int64_t N = E.gv.N;
+    const Layout ly{E.gv.N, 0};
+    const int64_t r0 = ly.r0, N = ly.rows;
     for (auto& bb : bias) {""")
         linear = once(linear, "    if (!X.needs_grad) return;", """    if (!X.needs_grad) return;
     if (E.hip_linear_rows && grouped_linear<true>(E, gy, gx, !ovw(0))) return;""")
