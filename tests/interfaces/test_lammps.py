@@ -731,9 +731,9 @@ write_dump all custom final.dump id fx fy fz c_sa[1] c_sa[2] c_sa[3] c_sa[4] c_s
 @pytest.mark.parametrize("ranks", [1, 4])
 def test_lammps_cpu_near_pairs_follow_the_atoms(tmp_path, monkeypatch, model_path, ranks):
     """Atoms that fly 0.8 A in random directions through a box that shrinks and shears, in 50 steps under a list with a
-    skin of 4 A that LAMMPS never rebuilds: many pairs that the first choice left out come inside the cutoff, on several
+    skin of 5 A that LAMMPS never rebuilds: many pairs that the first choice left out come inside the cutoff, on several
     ranks with ghosts that were not exchanged before. Energy, forces and virial equal turbomace.compute on the positions
-    and box of the step."""
+    and box of the step. On one rank the list has enough pairs for the threads to share them."""
     PLUGIN, RUN, extra = lammps_variant("cpu")
     from ase import Atoms, units
     from ase.io import write
@@ -756,7 +756,7 @@ change_box all triclinic
 plugin load {PLUGIN}
 pair_style turbomace {model_path()} precision fp64 {extra}
 pair_coeff * * H C O
-neighbor 4.0 bin
+neighbor 5.0 bin
 neigh_modify every 1 delay 0 check yes one 20000 page 2000000
 timestep 0.001
 fix fly all nve/noforce
