@@ -2,8 +2,10 @@
 
 ## Unreleased
 
-- MACE-MP-0 small and medium need less memory on CUDA in fp64, and in LAMMPS with CUDA. Their last layer's angular
-  channels, whose weights are below 1e-96, are left out there too, as in Python in fp32.
+- MACE-MP-0 small and medium need less time and memory on CUDA in fp64, and in LAMMPS with CUDA. On a B200 the medium
+  model runs 1.8 to 2.5 times as fast in fp64 for 320 to 40,000 atoms, and the GPU memory at 40,000 atoms falls from
+  5,228 to 4,082 MiB. In LAMMPS it runs 1.9 to 2.3 times as fast in fp32 and fp64 with 5 to 12% less GPU memory. The
+  last layer's angular channels, whose weights are below 1e-96, are left out there too, as in Python in fp32.
 
 - Force calls in fp64 take 10 to 22% less time on B200 for 512 to 20,480 atoms (MACE-OMAT-0 and MACE-MPA-0 medium).
   The receiver that forms both gradients in one pass had been left out because its kernel keeps 8 bytes of local
