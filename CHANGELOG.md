@@ -36,13 +36,14 @@
 - CUDA needs less memory for each atom without tiles. The first layer's basis products, 4 KB per atom and element in
   fp32, share the memory of the node arrays, and the edge gradient of the harmonics holds only the columns that are
   written, 48 bytes less per edge where compact gradients apply. Results are unchanged.
-- CUDA calls on 131,072 atoms or more without tiles run each convolution on features with l > 0 together with the
-  linear map after it, in up to 8 blocks of atoms, so the widest node values hold one block. With 8 blocks, node arrays
-  take 27.7 instead of 38.7 KB per atom for MACE-MPA-0 in fp32. Smaller calls do so where they would not fit in memory
-  otherwise, before they use tiles. Forces change by rounding. Set `TM_CONV_BLOCKS` for another number of blocks.
-- The CUDA backward of the symmetric contraction writes the gradient of its input over the input in calls without tiles on
-  more than 4,096 atoms. Together with 8 blocks of atoms, node arrays take 23.1 KB per atom for MACE-MPA-0 in fp32.
-  Results are unchanged (`TM_GRAD_IN_PLACE=0` for separate memory).
+- CUDA calls on 131,072 atoms or more without tiles run each convolution together with the linear map after it in up to
+  8 blocks of atoms, so the widest node values, and the first layer's basis products, hold one block. Smaller calls do
+  so where they would not fit in memory otherwise, before they use tiles. Results change by rounding. Set
+  `TM_CONV_BLOCKS` for another number of blocks.
+- The CUDA backward of the symmetric contraction writes the gradient of its input over the input, in calls without tiles
+  on more than 4,096 atoms (`TM_GRAD_IN_PLACE=0` for separate memory). Results are unchanged. Together with 8 blocks,
+  node arrays for three elements in fp32 take 23.1 instead of 38.7 KB per atom for MACE-MPA-0 and 13.6 instead of
+  20.5 KB for MACE-MP-0 medium.
 - Element pairs whose covalent radii have the same sum to 2⁻⁴⁰ Å share a radial table. Sums that differed by
   rounding had separate tables. The CPU's search for cubic tables starts from the neighbouring segment and takes
   about half the time (`TM_GRID_NEIGHBOUR=0` for the previous search).

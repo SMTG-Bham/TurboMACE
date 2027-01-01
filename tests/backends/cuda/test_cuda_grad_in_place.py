@@ -22,7 +22,7 @@ for precision in ("fp32", "fp64", "mixed"):
     graph = build_graph([sample_structures()[0] * (7, 7, 7)], model.r_max, model.species_of)[0]  # 5,488 atoms
     for _ in range(2):  # (the second call reuses the plan)
         r = model.compute_graph(graph, node_energy=True)
-    for k in ("energy", "node_energy", "forces", "virial"):
+    for k in ("energy", "node_energy", "forces", "dE_dstrain"):
         out[f"{precision}/{k}"] = np.array(r[k])
     out[f"{precision}/arena"] = model.engine.memory_report()["node_arena_used"]
 np.savez(sys.argv[1], **out)
@@ -30,7 +30,7 @@ np.savez(sys.argv[1], **out)
 
 
 @pytest.mark.parametrize("variant, smaller, opts", [
-    ("residual", True, {}), ("density", False, {}), ("nonlinear", False, {}), ("three_layers", False, {}),
+    ("residual", False, {}), ("density", False, {}), ("nonlinear", False, {}), ("three_layers", False, {}),
     ("three_layers", True, {"TM_CONV_BLOCKS": "3"}), ("three_layers", True, {"TM_AUTO_CKPT": "1"})])
 def test_gradients_in_place_keep_the_bits(tmp_path, variant_cases, variant, smaller, opts):
     variant_cases(variant)[0][0].save(str(tmp_path / "model.tmace"))

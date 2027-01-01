@@ -1,7 +1,7 @@
-"""Convolutions in blocks of receivers (TM_CONV_BLOCKS): a convolution on features with l > 0 and the linear map after it
-run block by block, so that the value between them holds one block's rows. Energies keep their bits on these small graphs,
-whose linear maps do not take cuBLAS. Gradients do too where the receiver pass adds them in fixed point, and change by
-rounding with atomic additions."""
+"""Convolutions in blocks of receivers (TM_CONV_BLOCKS): a convolution and the linear map after it run block by block, so
+that the values between them hold one block's rows: the output of a convolution on features with l > 0, and the basis
+products of the first layer. Energies keep their bits on graphs whose linear maps do not take cuBLAS. Gradients do too
+where the receiver pass adds them in fixed point, and change by rounding with atomic additions."""
 
 import numpy as np
 import pytest
@@ -32,13 +32,13 @@ for precision in precisions:
                 r = model.compute_graph(graph, node_energy=True)
             report = model.engine.memory_report()
             key = f"{precision}/{name}/{n}"
-            for k in ("energy", "node_energy", "forces", "virial"):
+            for k in ("energy", "node_energy", "forces", "dE_dstrain"):
                 out[f"{key}/{k}"] = np.array(r[k])
             r = model.compute_graph(graph, forces=False, virial=False)
             out[f"{key}/alone"] = np.array(r["energy"])
             n_atoms = len(graph.positions)
             rows = -(-n_atoms // n) if n > 1 else 0
-            out[f"{key}/info"] = [report["conv_blocks"], -(-n_atoms // rows) if rows else 0, report["node_arena_used"]]
+            out[f"{key}/info"] = [report["conv_blocks"], -(-n_atoms // rows) if rows else 0]
 np.savez(sys.argv[1], **out)
 """
 
@@ -62,11 +62,9 @@ def test_blocks_keep_the_results(tmp_path, variant_cases, variant, opts):
     for key, v in got.items():
         precision, system, n, what = key.split("/")
         ref = got[f"{precision}/{system}/0/{what}"]
-        if what == "info":
+        if what == "info":  # (the memory: test_large_cells_take_less_memory_in_blocks)
             assert v[0] == v[1], key
-            if n == "7":
-                assert v[2] < 0.95 * ref[2], key
-        elif what in ("forces", "virial"):
+        elif what in ("forces", "dE_dstrain"):
             tol = 1e-12 if precision == "fp64" else 2e-5
             np.testing.assert_allclose(v, ref, rtol=0, atol=tol * max(1, np.abs(ref).max()), err_msg=key)
         else:
@@ -90,6 +88,54 @@ def test_blocks_keep_the_bits_in_deterministic_runs(tmp_path, variant_cases):
             assert v[0] == 0, key
         else:
             np.testing.assert_array_equal(v, rows[f"{precision}/{system}/0/{what}"], err_msg=key)
+
+
+_LARGE = r"""
+import os
+import sys
+import numpy as np
+from turbomace import load
+from turbomace.neighbors import build_graph
+from support.helpers import sample_structures
+
+out = {}
+for precision in ("fp32", "fp64", "mixed"):
+    model = load(sys.argv[2], device="cuda", precision=precision)
+    graph = build_graph([sample_structures()[0] * (7, 7, 7)], model.r_max, model.species_of)[0]  # 5,488 atoms
+    for n in (0, 2, 7, 0):  # (and back to one block: the convolution's output has its memory again)
+        os.environ["TM_CONV_BLOCKS"] = str(n)
+        for _ in range(2):
+            r = model.compute_graph(graph, node_energy=True)
+        report = model.engine.memory_report()
+        for k in ("energy", "node_energy", "forces", "dE_dstrain"):
+            out.setdefault(f"{precision}/{k}", []).append(np.array(r[k]))
+        out.setdefault(f"{precision}/info", []).append([report["conv_blocks"], report["node_arena_used"]])
+        out.setdefault(f"{precision}/alone", []).append(model.compute_graph(graph, forces=False, virial=False)["energy"])
+np.savez(sys.argv[1], **out)
+"""
+
+
+@pytest.mark.parametrize("variant, part", [("residual", 0.6), ("density", 0.6), ("three_layers", 0.75), ("hidden_l2", 0.75),
+                                           ("nonlinear", 0.95)])
+def test_large_cells_take_less_memory_in_blocks(tmp_path, variant_cases, variant, part):
+    """Above 4,096 atoms the first layer's basis products and the linear map that reads them run in blocks too. `part`: the
+    largest part of the node arrays' memory that 7 blocks may take."""
+    variant_cases(variant)[0][0].save(str(tmp_path / "model.tmace"))
+    run_python(_LARGE, tmp_path / "large.npz", tmp_path / "model.tmace", cwd=ROOT, timeout=900,
+               env=python_env({}, remove=["TM_CONV_BLOCKS", "TM_DETERMINISTIC", "TM_CONV_ATOMIC"]))
+    with np.load(tmp_path / "large.npz") as f:
+        for key in f.files:
+            precision, what = key.split("/")
+            v = f[key]
+            if what == "info":
+                np.testing.assert_array_equal(v[:, 0], [0, 2, 7, 0], err_msg=key)
+                assert v[1, 1] < v[0, 1] == v[3, 1] and v[2, 1] < part * v[0, 1], key
+                continue
+            tol = 1e-11 if precision == "fp64" else 2e-5
+            if what in ("energy", "alone"):
+                tol = 1e-12 if precision == "fp64" else 1e-7
+            for n in (1, 2, 3):
+                np.testing.assert_allclose(v[n], v[0], rtol=0, atol=tol * max(1, np.abs(v[0]).max()), err_msg=key)
 
 
 _SHORT = r"""

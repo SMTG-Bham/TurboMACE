@@ -370,6 +370,10 @@ struct COp {
   virtual int64_t arena_work(const CudaEngineImpl&, int64_t /*N*/, const COp*& /*last*/) const { return 0; }
   fp *work_fwd = nullptr, *work_bwd = nullptr;
   int64_t work_n = 0;
+  // the first layer's convolution on large untiled graphs (TM_CONV_BLOCKS): its basis products P hold this many rows at a
+  // time, and the linear that makes its products runs the edge kernels too, block by block. 0: all rows
+  int64_t work_rows = 0;
+  virtual bool basis_in_blocks() const { return false; }
   // Blocks of receivers (TM_CONV_BLOCKS). The output of a convolution on features with l > 0 and that output's gradient
   // are the widest node values of a layer, and often only the linear map after it reads them. On a large untiled graph
   // the plan then gives both one block's rows, and the two ops run block by block: the convolution's forward calls
