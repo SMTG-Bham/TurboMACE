@@ -39,7 +39,9 @@
 - CUDA calls on 131,072 atoms or more without tiles run each convolution together with the linear map after it in up to
   8 blocks of atoms, so the widest node values, and the first layer's basis products, hold one block. Smaller calls do
   so where they would not fit in memory otherwise, before they use tiles. Results change by rounding. Set
-  `TM_CONV_BLOCKS` for another number of blocks.
+  `TM_CONV_BLOCKS` for another number of blocks. On a B200, SrTiO3 with 625,000 atoms takes 27.3 instead of 36.6 GiB
+  with MACE-MPA-0 in fp32 and 46.0 instead of 64.6 GiB in fp64, and cells of up to 3.89 instead of 2.76 (fp32) and
+  2.11 instead of 1.44 million atoms (fp64) run without tiles. Steps take up to 0.8% longer.
 - The CUDA backward of the symmetric contraction writes the gradient of its input over the input, in calls without tiles
   on more than 4,096 atoms (`TM_GRAD_IN_PLACE=0` for separate memory). Results are unchanged. Together with 8 blocks,
   node arrays for three elements in fp32 take 23.1 instead of 38.7 KB per atom for MACE-MPA-0 and 13.6 instead of

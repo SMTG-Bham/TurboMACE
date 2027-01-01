@@ -1071,6 +1071,22 @@ medium). Untiled capacities were 1.60 million and 0.847 million respectively. Th
 
 Under the same three-call capacity protocol, untiled Symmetrix-XL 0.2.0 reached 1.352 million (speed profile) and 1.080 million (capacity profile) in fp32, and 0.541 million and 0.446 million respectively in fp64. Tiled Symmetrix-XL 0.2.0 reached 8.86 million in fp32 and 5.46 million in fp64 through its LAMMPS pair style. These capacities were measured by 9 December 2026.
 
+From 131,072 atoms, and before any tiles where memory is short, untiled calls run each wide convolution together with the
+linear map after it in blocks of atoms ([`TM_CONV_BLOCKS`](reference/configuration.md)). The largest SrTiO₃ cells
+that complete the three calls without tiles with MACE-MPA-0, measured on 1 January 2027:
+
+| GPU | Precision | Without blocks | With blocks |
+| --- | --- | --- | --- |
+| B200, 183 GB | fp32 | 2,756,840 atoms | 3,893,440 atoms |
+| B200, 183 GB | fp64 | 1,437,480 atoms | 2,109,375 atoms |
+| A100, 40 GB | fp32 | 552,960 atoms | 787,320 atoms |
+| A100, 40 GB | fp64 | 296,595 atoms | 425,920 atoms |
+
+With 625,000 atoms on the B200, the peak of the whole GPU falls from 36.6 to 27.3 GiB in fp32 and from 64.6 to 46.0 GiB
+in fp64, and a step takes 229 instead of 228 ms and 402 instead of 401 ms. On the 40 GB A100 the fp32 cell fits without
+tiles, and a step takes 683 instead of 1,025 ms. Below 131,072 atoms nothing changes unless memory is short: two
+blocks cost 0.5 to 2.4% at 20,480 atoms and eight blocks 4 to 12%.
+
 ![Single-GPU cell capacity by precision, implementation and memory mode](_static/paper/capacity.svg)
 
 Largest completed SrTiO₃ cells on one A100. Every bar is a three-call result.
