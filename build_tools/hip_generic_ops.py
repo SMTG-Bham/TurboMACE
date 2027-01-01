@@ -232,10 +232,12 @@ bool conv_gx_flags_read(CudaEngineImpl&) { return false; }
 // TM_ATT_ALIAS shares an Att conv's dE/dR with R where the NVRTC receiver pass overwrites R in place; the
 // generic receiver pass never does, so no conv input is aliased.
 int conv_alias_input(CudaEngineImpl&, const COp&) { return -1; }
-int64_t conv_loc_bytes(const CudaEngineImpl& E, int64_t edges) {
+// dE/dvec's buffer holds no other data (TM_EDGE_SHARE).
+bool edge_share_env() { return false; }
+int64_t conv_loc_bytes(const CudaEngineImpl& E, int64_t edges, bool) {
   return hip_detail::conv_location_bytes<fp, CConv, CudaRadial>(E, edges);
 }
-void conv_loc_prepare(CudaEngineImpl& E, int64_t edges, bool tiled) {
+void conv_loc_prepare(CudaEngineImpl& E, int64_t edges, bool tiled, bool) {
   if (E.hip_loc_budget < 0) return;
   const bool eligible = !tiled && !E.checkpoint && !E.h_offload && conv_loc_bytes(E, edges) > 0;
   hip_detail::plan_conv_locations(E, edges, eligible);

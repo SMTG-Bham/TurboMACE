@@ -950,6 +950,7 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
     dead_zeroed[0] = nullptr;
     gr.r = DBuf<double>();
     g_vec = DBuf<double>();
+    gr.loan = {};
     if (regen_want) {  // senders and image shifts are rebuilt per tile: drop them before the arena
       regen_active = true;
       if (gr.sender.p) {
@@ -1273,7 +1274,7 @@ int64_t CudaEngineImpl::choose_tile_rows(int64_t N, int64_t Ne, bool grads) {
   const int64_t geometry = Ne * (56 + 2 * fsz);
   auto untiled = [&] {
     return plan(N, grads, 0, true) * fsz + Ne * nY * fsz * (grads ? 2 : 1) + geometry + rex_need(*this, Ne) +
-           conv_loc_bytes(*this, Ne) + zbl_dv_bytes(*this, N, Ne) + (grads ? conv_gx_bytes(*this, N) : 0) +
+           conv_loc_bytes(*this, Ne, grads) + zbl_dv_bytes(*this, N, Ne) + (grads ? conv_gx_bytes(*this, N) : 0) +
            lr_need_new(N);
   };
   chosen = 0;
@@ -1417,7 +1418,7 @@ bool CudaEngineImpl::choose_checkpoint(int64_t N, int64_t Ne, bool grads) {
   ckpt_chosen = !blocks_fit(
       [&] {
         return untiled = plan(N, grads, 0, true) * fsz + Ne * nY * fsz * 2 + Ne * (56 + 2 * fsz) + rex_need(*this, Ne) +
-                         conv_loc_bytes(*this, Ne) + zbl_dv_bytes(*this, N, Ne) + conv_gx_bytes(*this, N) +
+                         conv_loc_bytes(*this, Ne, grads) + zbl_dv_bytes(*this, N, Ne) + conv_gx_bytes(*this, N) +
                          lr_need_new(N);
       },
       avail);
@@ -1499,7 +1500,7 @@ bool CudaEngineImpl::choose_ghbuf(int64_t N, int64_t Ne, bool grads) {
   gh_room = int64_t(free_b) + held;  // reported (memory_report: conv_gh_room)
   const int64_t need = rows ? tiled_need(N, Ne, grads, rows)
                             : plan(N, grads, 0, true) * fsz + Ne * nY * fsz * 2 + Ne * (56 + 2 * fsz) + rex_need(*this, Ne) +
-                                  conv_loc_bytes(*this, Ne) + zbl_dv_bytes(*this, N, Ne) + conv_gx_bytes(*this, N);
+                                  conv_loc_bytes(*this, Ne, grads) + zbl_dv_bytes(*this, N, Ne) + conv_gx_bytes(*this, N);
   gh_chosen = double(need + gh_rows * gh_cols * fsz) <= avail;
   if (!gh_chosen && !rows && !user_chunk && rp) {  // receiver blocks: one block's rows at a time
     for (int64_t R = int64_t(1) << 20; R >= 4096 && !gh_chosen; R >>= 1) {

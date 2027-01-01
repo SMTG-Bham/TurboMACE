@@ -1891,8 +1891,7 @@ struct CEdgeSum : COp {
     const bool joined = !bwd && fixed_packed(packed) && zp.pairs && zp.p == 5;
     if (!automatic || (!second && !joined && (sizeof(fp) != 4 || !two_warps)) || !conv_loc_env() || !conv_order_env() ||
         E.gv.n0 || E.gv.N != E.g.N || E.geo_tiled || E.gv.E <= 0 || E.loc_q.n < size_t(E.gv.E) ||
-        E.loc_q.n > size_t(INT32_MAX / 3) || E.loc_t.n < 2 * E.loc_q.n ||
-        E.loc_o.n < 3 * E.loc_q.n || E.loc_ot.n < 2 * E.loc_q.n)
+        E.loc_q.n > size_t(INT32_MAX / 3) || E.loc_t.n < 2 * E.loc_q.n || (!bwd && !E.ord))
       return {};
     const auto& R = second ? *second : rad(E);
     if (R.exact || (!second && R.host.n_out != 1794) || R.table.n / (4 * R.sp.n_out) >= 0xffffffu) return {};
@@ -1903,8 +1902,8 @@ struct CEdgeSum : COp {
     if (!bwd) k = {E.loc_seq, &R, E.gv.sender.p, E.gv.species_all.p, E.loc_q.p};
     if (env_flag("TM_DEBUG"))
       fprintf(stderr, "zbl: density %s convolution locations\n", bwd ? "reads" : "writes");
-    return {E.loc_q.p, reinterpret_cast<ZLoc2*>(E.loc_t.p), E.loc_o.p,
-            reinterpret_cast<ZLoc2*>(E.loc_ot.p), int(E.loc_q.n)};
+    // (the backward pass reads the edges' own locations only)
+    return {E.loc_q.p, reinterpret_cast<ZLoc2*>(E.loc_t.p), E.ord, reinterpret_cast<ZLoc2*>(E.ord_t), int(E.ord_n)};
   }
   // Only the density pair reads the compact rows. The interval index and
   // interpolation parameters are identical to those of the full table.
