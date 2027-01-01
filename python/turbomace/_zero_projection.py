@@ -1,8 +1,14 @@
-"""Remove angular channels killed by an exactly zero CUDA float32 projection."""
+"""Remove angular channels killed by a projection that is zero in float32.
+
+prune_zero_projection and flush_tiny_weights have a C++ counterpart for hosts without Python, drop_dead_weights in
+cpp/src/common/tmace_reader.cpp. Change both together: tests/export/test_tmace_reader.py compares them.
+"""
 
 from dataclasses import replace
 
 import numpy as np
+
+from ._env import env_str
 
 
 def _fp32_live(w):
@@ -17,13 +23,154 @@ def _fp32_live(w):
     return ~(np.abs(w.astype(np.float64, copy=False)) <= 2.0**-150)
 
 
-def prune_zero_projection(program):
+def _activation_scales(attrs):
+    # Each activation is a separate factor, even when an MLP stores them in one list.
+    for spec in (attrs.get("act_scalars"), attrs.get("act_gates")):
+        if spec is not None:
+            yield spec["cst"]
+    for block in (attrs, *attrs.get("groups", ())):
+        for spec in block.get("acts", ()):
+            if spec is not None:
+                yield spec["cst"]
+
+
+def _radial_scale(op, peaks):
+    """Multiply successive scales and take the maximum at sums and parallel branches."""
+    if op.op == "edge_mlp":
+        product = 1.0
+        for j, act in enumerate(op.attrs["acts"]):
+            product *= peaks.get("w_r" if j == 0 else f"w{j}", 1.0)
+            if act is not None:
+                product *= max(1.0, abs(float(act["cst"])))
+        return product
+
+    largest = 1.0
+    for i, group in enumerate(op.attrs["groups"]):
+        prefix = f"g{i}_"
+        # Source and target tables are concatenated with the basis.
+        product = max(peaks.get(prefix + "src", 1.0), peaks.get(prefix + "tgt", 1.0))
+        for j, act in enumerate(group["acts"]):
+            product = max(product * peaks.get(prefix + f"w{j}", 1.0), peaks.get(prefix + f"b{j}", 1.0))
+            product = max(product * peaks.get(prefix + f"lng{j}", 1.0), peaks.get(prefix + f"lnb{j}", 1.0))
+            if act is not None:
+                product *= max(1.0, abs(float(act["cst"])))
+        largest = max(largest, product)
+    return largest
+
+
+def rescaled(program):
+    """Screen fp64 programs with large factors before discarding tiny ones.
+
+    A factor of 2**97 brings 2**-150 up to half an ulp at one. Count
+    amplifications on either side of the small weight, including scales
+    split across maps. A separate check follows scales along the graph,
+    including repeated uses of a feature in a monomial. Neither check
+    bounds activations or derivatives.
+    """
+    gain = 1.0
+    paths = {}
+    for op in program.ops:
+        largest = 1.0
+        peaks = {}
+        for key, name in op.params.items():
+            w = program.tensors[name]
+            if w.dtype.kind == "f" and w.size:
+                # Two reductions avoid a temporary as large as the tensor.
+                peak = max(-float(w.min()), float(w.max()))
+                peaks[key] = max(peak, 1.0)
+                largest = max(largest, peak)
+                gain *= max(peak, 1.0)
+                if not gain < 2.0**97:  # also keep nonfinite inputs visible
+                    return True
+        for key in ("scale", "scales", "cst"):
+            if key in op.attrs:
+                peak = float(np.max(np.abs(op.attrs[key]), initial=0.0))
+                largest = max(largest, peak)
+                gain *= max(peak, 1.0)
+                if not gain < 2.0**97:
+                    return True
+        for scale in _activation_scales(op.attrs):
+            largest = max(largest, abs(float(scale)))
+            gain *= max(abs(float(scale)), 1.0)
+            if not gain < 2.0**97:
+                return True
+
+        if op.op in ("radial", "edge_mlp"):
+            largest = max(largest, _radial_scale(op, peaks))
+
+        # A sum selects the larger input scale. A convolution multiplies
+        # its inputs. The padded monomial width bounds the polynomial degree.
+        inputs = [paths.get(x, 1.0) for x in op.inputs]
+        if op.op == "conv":
+            for factor in inputs:
+                largest *= factor
+        else:
+            upstream = max(inputs, default=1.0)
+            largest *= upstream
+            if op.op == "symcon" and upstream > 1:
+                width = max((program.tensors[v].shape[1] for k, v in op.params.items()
+                             if k.startswith("mono")), default=1)
+                for _ in range(1, width):
+                    largest *= upstream
+                    if not np.isfinite(largest):
+                        return True
+        paths[op.output] = largest
+    peak = max(paths.values(), default=1.0)
+    if peak < 2.0**97:
+        return False
+    if not np.isfinite(peak):
+        return True
+    # A deep path can exceed the threshold even if all omitted weights
+    # are far smaller than 2**-150. Check their actual magnitudes then.
+    for op in program.ops:
+        if op.op in ("linear", "elem_linear", "symcon"):
+            for key, name in op.params.items():
+                w = program.tensors[name]
+                if key.startswith("w") and w.dtype.kind == "f":
+                    a = np.abs(w)
+                    tiny = float(np.max(a, where=a <= 2.0**-150, initial=0.0))
+                    if peak * tiny >= 2.0**-53:
+                        return True
+    return False
+
+
+def flush_tiny_weights(program):
+    """Set weights that round to zero in float32 to zero, in a private lowering view for a float64 CPU engine.
+
+    Weight decay leaves weights of 1e-90 to 1e-130 behind channels that training did not use. Products of three
+    of them are subnormal, which a CPU computes 10 to 100 times slower. Each weight of at most 2**-150 is 30 orders
+    of magnitude below the rounding of a sum with weights of one (proofs/TinyWeights.lean). TM_FLUSH_SUBNORMAL=0
+    keeps them, like the subnormal weights that an engine sets to zero itself.
+    """
+    if env_str("TM_FLUSH_SUBNORMAL").startswith("0"):
+        return program
+    tensors = program.tensors.copy()
+    for op in program.ops:
+        if op.op not in ("linear", "elem_linear", "symcon"):
+            continue
+        for key, name in op.params.items():
+            w = program.tensors[name]
+            if key[0] == "w" and w.dtype.kind == "f":
+                tiny = (w != 0) & ~_fp32_live(w)
+                if tiny.any():
+                    tensors[name] = np.where(tiny, 0.0, w)
+    return program if all(tensors[k] is v for k, v in program.tensors.items()) else replace(program, tensors=tensors)
+
+
+def prune_zero_projection(program, double=False):
     """Build a private lowering view for conv -> linear -> scalar symcon.
 
     Require a one-to-one path from each convolution instruction to its linear
-    weight. If all nonscalar weights round to zero, their outputs and every
-    contraction monomial containing them vanish. The scalar paths keep their
+    weight. If all nonscalar weights round to zero in float32, their outputs and
+    every contraction monomial containing them vanish. The scalar paths keep their
     original order and radial offsets. Keep the source program untouched.
+
+    With double, for a float64 engine, the weights do not vanish, but none is above
+    2**-150. Then also require two of the killed components in every dropped monomial,
+    as a scalar has from rotations. Every dropped term of the energy and of its
+    derivatives has two such weights as factors, so it is at most 2**-300 of what a term
+    with weights of one would be (proofs/TinyWeights.lean). The weights of MACE-MP-0 are
+    below 1e-96, and its energies, forces and stresses keep all their bits.
     """
     ops = program.ops
     for i in range(len(ops) - 2):
@@ -68,6 +215,8 @@ def prune_zero_projection(program):
             keep = (mono <= 0).all(axis=1)  # scalar component is 0, padding is -1
             selected = keep[idx[:, 1]]
             if not selected.any():
+                continue
+            if double and ((mono > 0).sum(axis=1)[idx[~selected, 1]] < 2).any():
                 continue
             new_idx = idx[selected].copy()
             new_idx[:, 1] = (np.cumsum(keep) - 1)[new_idx[:, 1]]

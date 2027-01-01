@@ -2707,6 +2707,7 @@ struct ConvOp : Op {
         if (!R.active(g, e)) continue;
         TM_PC(Recv);
         const bool fuse_e = fuse && (!resid || rv[size_t(e)] >= 0);  // this edge has a reverse edge
+#if defined(__GNUC__) || defined(__clang__)
         // The reverse edges' rows of Y, dE/dY and dE/dr lie scattered over arrays that a large system does not hold in
         // the L2 cache: fetch those of an edge a little ahead.
         constexpr int64_t kAhead = 4;
@@ -2718,6 +2719,7 @@ struct ConvOp : Op {
             __builtin_prefetch(gr + q, 1, 3);
           }
         }
+#endif
         if (in_rows) {
           RowArgs a;
           a.plain = layout == 2;

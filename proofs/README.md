@@ -302,3 +302,22 @@ still alive. So a workspace that is filled anew, like the basis products of the 
 convolution in the backward pass, counts as two arrays, and other arrays can use its
 memory in between. The proof assumes that the lifetimes in the plan are those of the
 kernels. The [memory tests](../tests/backends/cuda/test_cuda_memory.py) check that.
+
+## Leaving out tiny weights
+
+Run `lean proofs/TinyWeights.lean` with Lean 4.24.0. In the last layer of MACE-MP-0 the
+weights of all angular components are below 1e-96, and the loader leaves these
+components out ([_zero_projection.py](../python/turbomace/_zero_projection.py)).
+`dot_within` bounds a component by its largest weight. `energy` proves that all terms
+left out of a scalar change it by at most `e * e` times what they could give with weights
+of one, if no weight is above `e` and every such term has two of the components.
+`forces` proves the same for the derivative along any change of the positions or the
+cell. The loader allows `e = 2⁻¹⁵⁰`, whose square is below 1e-90, and checks both conditions.
+For fp64 on the CPU the loader also sets all other weights of at most `e` to zero.
+`flushed_within` proves that a component changes by at most `e` times what weights of
+one could give, whatever the size of the other weights.
+These bounds are in exact arithmetic and depend on the size of the other factors.
+The [CPU tests](../tests/backends/cpu/test_cpu_zero_projection.py) check bitwise
+agreement on examples, including models that must fall back to the full calculation.
+The fp64 loader's scale check cannot bound every intermediate value or exclude
+cancellation. Use `TM_ZERO_PROJECTION=0` for an unmodified reference.

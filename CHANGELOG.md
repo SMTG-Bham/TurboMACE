@@ -54,6 +54,19 @@
   the tiled forward convolutions use 64-byte vectors in fp32 as well. Results
   are the same bits. MACE-OFF23 small takes about 13% less time in fp32.
 
+- MACE-MP-0 runs faster in LAMMPS on the CPU: the reader of the pair style leaves out the same dead weights as the
+  Python loader. For 320 atoms of SrTiO3, the medium model is 2.1 to 2.5 times as fast in fp32 and 3.1 to 4.3 times in
+  fp64, and every printed digit stays the same.
+
+- MACE-MP-0 runs faster on the CPU: the medium model 2.0 to 2.7 times in fp32 and 3.4 to 4.7 times in fp64, the small
+  one 1.3 to 1.6 and 1.7 to 3.0 times, and the large one 1.2 to 1.5 times in fp64. The weights of all angular components
+  in the last layer of the small and the medium model are below 1e-96. The loader leaves these components out, as CUDA
+  does in fp32, and node arrays take up to 41% less memory. In fp64 it also sets other weights of at most 2⁻¹⁵⁰ to zero,
+  whose products were subnormal. The tested MACE-MP-0 energies, forces and stresses kept all their bits.
+  Models with large compensating scales can need even tiny weights. The fp64 loader screens for large
+  factors along the graph, including successive edge and radial layers
+  and repeated inputs to a contraction. Set `TM_ZERO_PROJECTION=0` to retain the full calculation.
+
 - CUDA `Relaxation` of long lists of small structures builds the result
   objects while the GPU computes, and refills its batches by the step times
   of current GPUs, so it refills more rarely. Structures can share their
