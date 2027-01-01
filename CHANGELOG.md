@@ -23,10 +23,10 @@
 
 - The pressure in MD with a barostat is right where `FixBondLengths` or `FixInternals` ties an atom to one that
   `FixAtoms` holds. The force of the bond on the fixed atom was missing from the virial, so the pressure, and with it
-  the cell, depended on where the origin lies: by 0.02 to 0.07 GPa for eight rigid water molecules with one fixed
-  oxygen atom moved by 2 Å. Releases 0.1.0 and 0.1.1 are affected with every barostat except `MonteCarloBarostat` and
-  `molecular=True`, which refuse this combination. Runs without a barostat, relaxations, and runs whose fixed atoms
-  have no fixed bonds are unchanged.
+  the cell, depended on where the origin lies. For eight rigid water molecules with one fixed oxygen atom 6 Å from it
+  (MACE-MP-0 small, 300 K) the pressure was 2.1 GPa too high on average. Releases 0.1.0 and 0.1.1 are affected with
+  every barostat except `MonteCarloBarostat` and `molecular=True`, which refuse this combination. Runs without a
+  barostat, relaxations, and runs whose fixed atoms have no fixed bonds are unchanged.
 
 - The CPU stores its radial tables as [quintic B-splines](docs/accuracy.md#b-spline-tables), 7 to 14 times smaller
   than cubic tables: 306 to 21 MB for MACE-MP-0 medium and 2,962 to 360 MB for MACE-MPA-0 with twelve elements in fp64.
