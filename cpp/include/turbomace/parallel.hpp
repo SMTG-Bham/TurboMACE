@@ -7,15 +7,20 @@
 #include <omp.h>
 #define TM_PRAGMA(x) _Pragma(#x)
 #define TM_PARALLEL_FOR TM_PRAGMA(omp parallel for schedule(static))
+// on the calling thread alone where `ns` nanoseconds of work are not worth waking the others (see tm_worth)
+#define TM_PARALLEL_FOR_IF(ns) TM_PRAGMA(omp parallel for schedule(static) if (tm_worth(ns)))
 #define TM_PARALLEL_FOR_DYN TM_PRAGMA(omp parallel for schedule(dynamic, 16))
 // dynamic schedule with a run-time grain (see tm_dyn_grain)
 #define TM_PARALLEL_FOR_DYN_GRAIN(grain) TM_PRAGMA(omp parallel for schedule(dynamic, grain))
+#define TM_PARALLEL_FOR_DYN_GRAIN_IF(grain, ns) TM_PRAGMA(omp parallel for schedule(dynamic, grain) if (tm_worth(ns)))
 inline int tm_thread_id() { return omp_get_thread_num(); }
 inline int tm_max_threads() { return omp_get_max_threads(); }
 #else
 #define TM_PARALLEL_FOR
+#define TM_PARALLEL_FOR_IF(ns)
 #define TM_PARALLEL_FOR_DYN
 #define TM_PARALLEL_FOR_DYN_GRAIN(grain)
+#define TM_PARALLEL_FOR_DYN_GRAIN_IF(grain, ns)
 inline int tm_thread_id() { return 0; }
 inline int tm_max_threads() { return 1; }
 #endif
@@ -26,6 +31,14 @@ inline int tm_max_threads() { return 1; }
 static inline int64_t tm_dyn_grain(int64_t n, int64_t cap) {
   const int64_t g = n / (4 * int64_t(tm_max_threads()));
   return g < 1 ? 1 : g > cap ? cap : g;
+}
+
+// Whether a loop of about `ns` nanoseconds on one thread gains from all of them. Waking them and waiting for the last one
+// takes 3 to 9 us with 8 threads, 10 to 40 us with 56 and 80 us with 112 (Xeon 8360Y and 8480CL, libgomp), more than
+// many loops over the atoms or edges of a small cell. The results are the same either way. static: as tm_dyn_grain.
+static inline bool tm_worth(double ns) {
+  const int threads = tm_max_threads();
+  return threads > 1 && ns > 2000. + 400. * threads;
 }
 
 namespace turbomace::blas {
