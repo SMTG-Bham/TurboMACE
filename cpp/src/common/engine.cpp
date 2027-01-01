@@ -1152,7 +1152,7 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
     real* gp = v.grad.data();
     const int64_t n = int64_t(v.grad.size()), blk = int64_t(1) << 16;
     const int64_t nblk = (n + blk - 1) / blk;
-    TM_PARALLEL_FOR_IF(0.1 * sizeof(real) * n)  // gradient buffers are tens of MB: zero them with all threads
+    TM_PARALLEL_FOR_IF(tm_bytes_ns(sizeof(real) * n))  // gradient buffers are tens of MB: zero them with all threads
     for (int64_t c = 0; c < nblk; ++c) std::fill(gp + c * blk, gp + std::min(n, (c + 1) * blk), real(0));
   };
   if (!plan_.on)
@@ -1250,7 +1250,7 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
   alch_grad_ready_ = alch;
   lap.stage(ProfileRecord::DEdVec);
   if (need_forces && forces) {
-    TM_PARALLEL_FOR_IF(3. * E)
+    TM_PARALLEL_FOR_IF(5. * E)
     for (int64_t j = 0; j < N; ++j) {
       double f[3] = {0, 0, 0};
       for (int64_t e = g.row_ptr[j]; e < g.row_ptr[j + 1]; ++e)
@@ -1290,7 +1290,7 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
     // deterministic: fixed static chunks, partials summed in chunk order
     const int64_t nchunk = std::max<int64_t>(1, std::min<int64_t>(64, E / 4096));
     std::vector<double> part(size_t(nchunk * S * 9), 0.0);
-    TM_PARALLEL_FOR_IF(2. * E)
+    TM_PARALLEL_FOR_IF(5. * E)
     for (int64_t c = 0; c < nchunk; ++c) {
       const int64_t e0 = E * c / nchunk, e1 = E * (c + 1) / nchunk;
       double* P = part.data() + c * S * 9;

@@ -217,7 +217,7 @@ the shared OPES state to verify its digest at every checkpoint.
 
 ## Choosing settings for speed and memory
 
-- **CPU.** Set `num_threads` to the cores available to the model. For several CPU jobs, bind each job to its own cores. On NUMA machines also bind its memory to the same socket.
+- **CPU.** Set `OMP_NUM_THREADS` to the cores available to the process. The engine takes [as many of them as are fastest](reference/configuration.md#threads). For several CPU jobs, bind each job to its own cores. On NUMA machines also bind its memory to the same socket.
 - **GPU.** Batch independent small structures. Request only the outputs you need. Validate fp32 against a representative fp64 calculation before switching precision. See [accuracy targets](accuracy.md).
 - **Large systems.** CUDA selects tiles when a full call exceeds device memory. Check `model.engine.memory_report()` for engine allocations. PyTorch's memory counters cover only allocations through its allocator. See [large systems](guide/large-systems.md).
 - **AMD GPUs.** Use the MI210 reports for the measured model, hardware and software configuration. See [the HIP guide](guide/hip.md).

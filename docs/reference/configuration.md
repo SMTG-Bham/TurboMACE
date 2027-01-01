@@ -77,7 +77,7 @@ taking their shorter path. Packing can change reduction order.
 | `spline_mem_budget` | Device dependent | Table budget in bytes. CPU uses 4 GiB. [Metal](#metal-spline-memory) tries cubic tables up to 512 MiB, then quintic up to 1/16 of unified memory, bounded to 512 MiB–4 GiB. CUDA and HIP use 1/16 of device memory, bounded to 512 MiB–4 GiB. The optional B200 density copy must fit with the padded table and is capped at 1 MiB. Each interval takes 32 bytes in fp32 and mixed precision or 64 bytes in fp64. |
 | `elements` | `None` | Atomic numbers to prepare in advance. Otherwise the model prepares tables as elements appear. |
 | `head` | `None` | Select a head by name or index. With multiple heads, CPU can read each structure's `atoms.info["head"]`. Other engines use the file's default head and warn unless you select one. |
-| `num_threads` | `None` | Set a positive CPU thread count. `0` or `None` uses the OpenMP default. |
+| `num_threads` | `None` | Set a positive CPU thread count. `0` or `None` takes as many of the `OMP_NUM_THREADS` threads as are [fastest](#threads). |
 | `dispersion` | `None` | Add a `Dispersion` or `FourierD3` correction. Gaudi2 takes only `Dispersion`: D3(BJ) runs on the card and D4 or the three-body term on the host. See [Dispersion corrections](../guide/dispersion.md). |
 | `polar_open_cell` | `None` | Override the exported open-cell convention with `"box"` (box around atoms) or `"given"` (supplied cell). See [Run a MACE-POLAR model](../guide/polar.md). |
 
@@ -444,9 +444,21 @@ engine with a fresh engine and repeats the check after workspace release.
 
 ## Threads
 
-`model.num_threads = 8` sets a CPU model's OpenMP count for inference, host neighbour
-search and host dispersion. The calling thread's previous OpenMP settings are restored
-afterwards. Changing the thread count can change the last digits of parallel sums.
+By default a CPU model uses up to `OMP_NUM_THREADS` threads and finds out how many are
+fastest. Waking the threads takes longer with each of them, so a cell of 24 atoms can run
+more than twice as fast on 8 threads as on all 112 cores of a node. The first calls run
+with all threads, then with half of them and so on, for up to three calls each, as long as
+that saves at least 5% of the time. Calls on graphs of about the same size then keep the best
+count. Twice and half as many threads are tried again after 32 calls, and then less and less
+often. `model.engine.host_threads` gives the count of the last call. Calls that take 200 ms
+or longer, models with long-range terms, domains of a decomposition, D4 and D3 with the
+three-body term always use all threads.
+Energies, forces and stress have the same bits with any number of threads, apart from the
+last digits of D4 and the three-body term.
+
+`model.num_threads = 8` sets a fixed OpenMP count for inference, host neighbour search and
+host dispersion. `0` returns to the default, and `TM_AUTO_THREADS=0` turns the search off
+for all models. The calling thread's previous OpenMP settings are restored afterwards.
 
 ## Warnings and fallbacks
 
@@ -474,7 +486,8 @@ Set these before launching Python. The timing of reads varies by switch. This li
 
 | Setting | Effect |
 | --- | --- |
-| `OMP_NUM_THREADS` | Use this many OpenMP threads unless a model sets its own count. |
+| `OMP_NUM_THREADS` | Use at most this many OpenMP threads unless a model sets its own count. See [Threads](#threads). |
+| `TM_AUTO_THREADS=0` | Run every CPU call with all `OMP_NUM_THREADS` threads instead of the [number that is fastest](#threads). |
 | `TM_BATCH_SCHEDULES=0` | On SM100, use the CUDA schedules below that need a single system only for calls with one structure. By default, batches with as many atoms in total use them too. They change results by rounding only. |
 | `TM_BSPLINE=0` / `=1` | Radial tables as [quintic B-splines](../accuracy.md#b-spline-tables). The CPU uses them by default and `0` returns to cubic tables. On CUDA they replace cubic tables that exceed `spline_mem_budget`, `1` uses them at any size and `0` never. Read at every table build. HIP and Metal have none. |
 | `TM_CG_REUSE=1` | Experimental CUDA convolution shortcut for vector inputs. Reuse lower angular projections for L = 1 and 2 when the harmonic convention and all coefficients match. Off by default. |

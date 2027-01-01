@@ -40,6 +40,9 @@ static inline bool tm_worth(double ns) {
   const int threads = tm_max_threads();
   return threads > 1 && ns > 2000. + 400. * threads;
 }
+// The time of one thread for a loop that mostly reads and writes `n` bytes. The last loop left them in the caches of all
+// cores, so one core gets 10 GB/s of them, a small part of what it gets from its own cache.
+static inline double tm_bytes_ns(double n) { return 0.1 * n; }
 
 namespace turbomace::blas {
 // Check both resolved GEMMs before CPU workers can enter BLAS.

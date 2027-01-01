@@ -30,7 +30,7 @@ int main() {
   }
   {  // large graphs keep all threads, and a long call is never tried with fewer
     ThreadTuner t;
-    assert(run(t, 1 << 20, 1, 96, 40, [](int n) { return 2000. / n + 0.05 * n; }) == 96);
+    assert(run(t, 1 << 20, 1, 96, 30, [](int n) { return 2000. / n + 0.05 * n; }) == 96);
     int fewest = 96;
     run(t, 1 << 24, 1, 96, 40, [&](int n) { return fewest = n < fewest ? n : fewest, 300. + n; });
     assert(fewest == 96);
@@ -42,12 +42,30 @@ int main() {
   }
   {  // equal times keep more threads
     ThreadTuner t;
-    assert(run(t, 1000, 1, 64, 40, [](int) { return 1.; }) == 64);
+    assert(run(t, 1000, 1, 64, 30, [](int) { return 1.; }) == 64);
+  }
+  {  // half of the threads are no faster, a quarter of them are: 56 threads on two sockets, 28 on one
+    ThreadTuner t;
+    assert(run(t, 1000, 1, 112, 40, [](int n) { return n == 28 ? 2.6 : 3.8; }) == 28);
   }
   {  // down to one thread, and back up when the load of the machine has changed
     ThreadTuner t;
     assert(run(t, 1000, 1, 16, 40, [](int n) { return double(n); }) == 1);
-    assert(run(t, 1000, 1, 16, 3 * ThreadTuner::kAgain, [](int n) { return 16. / n; }) == 16);
+    assert(run(t, 1000, 1, 16, 3 * ThreadTuner::kAgainMost, [](int n) { return 16. / n; }) == 16);
+  }
+  {  // all calls with one count slowed for a while by another program: that count is timed again before it is left
+    for (int from = 1; from < 12; ++from) {
+      ThreadTuner t;
+      int i = 0;
+      assert(run(t, 1000, 1, 72, 12 + from, [&](int n) { return ++i >= from && i < from + 3 ? 90. : 1500. / n; }) == 72);
+      assert(run(t, 1000, 1, 72, 200, [](int n) { return 1500. / n; }) == 72);
+    }
+  }
+  {  // the search is repeated less and less often
+    ThreadTuner t;
+    int tried = 0;
+    run(t, 1000, 1, 96, 20000, [&](int n) { return tried += n != 12, small(n); });
+    assert(tried < 100);
   }
   {  // a call without a record (it built tables, or failed) is not counted
     ThreadTuner t;
@@ -62,6 +80,32 @@ int main() {
       t.record(small(n));
       t.add(120. / n);
     }
+  }
+  {  // structures of different sizes share an entry: their time per atom and edge decides
+    ThreadTuner t;
+    int n = 0;
+    for (int i = 0; i < 30; ++i) {
+      const int64_t work = 1000 + (i * 7919) % 240;
+      n = t.choose(work, 1, 64);
+      t.record(1e-3 * double(work) * (64. / n));
+    }
+    assert(n == 64);
+  }
+  {  // a count that is much slower is given up after one call, if that is long enough to tell
+    ThreadTuner t;
+    int slow = 0;
+    for (int i = 0; i < 30; ++i) {
+      const int n = t.choose(1000, 1, 8);
+      slow += n < 8;
+      t.record(20. / n);
+    }
+    assert(slow == 1);
+    for (int i = slow = 0; i < 30; ++i) {
+      const int n = t.choose(1000, 0, 8);
+      slow += n < 8;
+      t.record(4. / n);  // ending and starting threads may take as long
+    }
+    assert(slow == ThreadTuner::kTimed + 1);
   }
   {  // more sizes than are remembered
     ThreadTuner t;

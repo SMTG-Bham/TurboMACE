@@ -705,9 +705,9 @@ class TurboMACE:
 
         By default the first calls on a structure run with all threads, then half of them and so on, as long as
         that is faster, and later calls on structures of about that size use the best count. Small cells on nodes
-        with many cores need this: starting 100 threads takes longer than their share of the work. The search is
-        repeated every 4096 calls. Calls over 200 ms and models with long-range terms, an ATM term or D4 always
-        use all threads, and ``TM_AUTO_THREADS=0`` turns the search off.
+        with many cores need this: starting 100 threads takes longer than their share of the work. Other counts are
+        tried again after 32 calls, and then less and less often. Calls over 200 ms and models with long-range terms,
+        an ATM term or D4 always use all threads, and ``TM_AUTO_THREADS=0`` turns the search off.
 
         Set it (or pass ``num_threads=`` to :func:`load`) to run this model's engine calls with that many threads
         whatever ``OMP_NUM_THREADS`` says, for example several models in one process. The count is set on the

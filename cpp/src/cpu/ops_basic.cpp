@@ -33,7 +33,7 @@ struct EmbedOp : Op {
   void forward(Engine& eng, const Graph& g) override {
     real* o = eng.val(out).data.data();
     const int64_t D = ir.dim;  // single scalar block
-    TM_PARALLEL_FOR_IF(0.1 * sizeof(real) * D * g.N)
+    TM_PARALLEL_FOR_IF(tm_bytes_ns(sizeof(real) * D * g.N))
     for (int64_t n = 0; n < g.N; ++n)
       std::memcpy(o + n * D, table.data() + int64_t(g.species[n]) * D, D * sizeof(real));
   }
@@ -215,6 +215,7 @@ struct LinearOp : Op {
     const int nt = tm_max_threads();
     if (L.N != g.N || L.NA != g.NA || L.nt != nt || L.elem_ptr != g.elem_ptr) {
       L.ns = make_tasks(g, fwd, nt, L.t) * sizeof(real) / 200.;
+      L.ns += tm_bytes_ns(sizeof(real) * (ir_in.dim + ir_out.dim) * g.NA);  // one scalar per atom reads a whole row
       L.N = g.N; L.NA = g.NA; L.nt = nt; L.elem_ptr = g.elem_ptr;
     }
     return L;
@@ -558,7 +559,7 @@ struct AddOp : Op {
     Value& O = eng.val(out);
     auto& o = O.data;
     row_segments(O, g.N, g.NA, [&](int64_t s, int64_t n) {
-      TM_PARALLEL_FOR_IF(0.3 * n)
+      TM_PARALLEL_FOR_IF(tm_bytes_ns(3 * sizeof(real) * n))
       for (int64_t i = s; i < s + n; ++i) o[i] = a[i] + b[i];
     });
   }
@@ -571,7 +572,7 @@ struct AddOp : Op {
       if (!v.needs_grad) continue;
       const bool set = ovw(k);
       row_segments(O, g.N, g.NA, [&](int64_t s, int64_t n) {
-        TM_PARALLEL_FOR_IF(0.3 * n)
+        TM_PARALLEL_FOR_IF(tm_bytes_ns(3 * sizeof(real) * n))
         for (int64_t i = s; i < s + n; ++i) v.grad[i] = set ? go[i] : v.grad[i] + go[i];
       });
     }
@@ -634,7 +635,9 @@ struct GateOp : Op {
   int fs, fg;
   real cs, cg;
   std::vector<std::array<int64_t, 3>> gated;  // in_block, out_block, gate offset
-  double node_ns() const { return 3. * ir_in.b[0].mul + 0.5 * ir_in.dim; }  // about the time of one node
+  double node_ns() const {  // about the time of one node
+    return 3. * ir_in.b[0].mul + tm_bytes_ns(2 * sizeof(real) * ir_in.dim);
+  }
   GateOp(const Params& p) {
     ir_in = Irreps::from(p.ints("irreps_in"));
     ir_out = Irreps::from(p.ints("irreps_out"));
@@ -1167,7 +1170,7 @@ struct EdgeSumOp : Op {
     if (dv_ok && dv_na == g.NA) {
       dv_ok = false;
       const real* d = dv.data();
-      TM_PARALLEL_FOR_IF(2. * g.E)
+      TM_PARALLEL_FOR_IF(3. * g.E)
       for (int64_t n = 0; n < g.NA; ++n)
         for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) gr[e] += go[n] * d[e];
       return;
@@ -1208,7 +1211,7 @@ struct NodeDivOp : Op {
     if (fused()) {
       const int nbk = int(X.ir.b.size());
       const real* xd = X.data.data();
-      TM_PARALLEL_FOR_IF(0.5 * g.NA * X.ir.dim)
+      TM_PARALLEL_FOR_IF(tm_bytes_ns(2 * sizeof(real) * X.ir.dim * g.NA))
       for (int64_t n = 0; n < g.NA; ++n) {
         const real inv = real(1) / (a * rho[n] + b);
         for (int bi = 0; bi < nbk; ++bi) {
@@ -1244,7 +1247,7 @@ struct NodeDivOp : Op {
       real* gxd = gxn ? X.grad.data() : nullptr;
       real* grd = grn ? Rho.grad.data() : nullptr;
       const real* rd = Rho.data.data();
-      TM_PARALLEL_FOR_IF(g.NA * X.ir.dim)
+      TM_PARALLEL_FOR_IF(tm_bytes_ns(4 * sizeof(real) * X.ir.dim * g.NA))
       for (int64_t n = 0; n < g.NA; ++n) {
         const real inv = real(1) / (a * rd[n] + b);
         real gr = 0;
@@ -1427,7 +1430,7 @@ struct ZblOp : Op {
     if (dv_ok && dv_na == g.NA) {
       dv_ok = false;
       const double* dd = dvs.data();
-      TM_PARALLEL_FOR_IF(2. * g.E)
+      TM_PARALLEL_FOR_IF(3. * g.E)
       for (int64_t n = 0; n < g.NA; ++n)
         for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e)
           if (!skip || dd[e] != 0) rv.grad[e] += real(go[n] * dd[e]);
