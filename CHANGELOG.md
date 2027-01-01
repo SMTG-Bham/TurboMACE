@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- B-spline radial tables meet `spline_tol` again after a run moves to structures with fewer elements. Relaxations, MD
+  and path integrals with one loaded model kept rows that were searched for larger column scales: with MACE-OMAT-0 in
+  fp64, relaxing O₂ after MgO left an error of 1.1e-7 in the tables instead of 1e-8, and of 1.6e-8 eV/Å in the forces.
+  Models with a table for each element pair were affected. Tables of calls to `compute` were not.
+
 - Force calls in fp64 take 10 to 22% less time on B200 for 512 to 20,480 atoms (MACE-OMAT-0 and MACE-MPA-0 medium).
   The receiver that forms both gradients in one pass had been left out because its kernel keeps 8 bytes of local
   memory. Results are unchanged.
@@ -20,6 +25,13 @@
 - `OPESExpanded` with a `MultiThermal` ladder works on CUDA with Triton
   before 3.4, which PyTorch 2.7 installs. The first step failed with
   `NameError: tl is not defined`.
+
+- The pressure in MD with a barostat is right where `FixBondLengths` or `FixInternals` ties an atom to one that
+  `FixAtoms` holds. The force of the bond on the fixed atom was missing from the virial, so the pressure, and with it
+  the cell, depended on where the origin lies. For eight rigid water molecules with one fixed oxygen atom 6 Å from it
+  (MACE-MP-0 small, 300 K) the pressure was 2.1 GPa too high on average. Releases 0.1.0 and 0.1.1 are affected with
+  every barostat except `MonteCarloBarostat` and `molecular=True`, which refuse this combination. Runs without a
+  barostat, relaxations, and runs whose fixed atoms have no fixed bonds are unchanged.
 
 - The CPU stores its radial tables as [quintic B-splines](docs/accuracy.md#b-spline-tables), 7 to 14 times smaller
   than cubic tables: 306 to 21 MB for MACE-MP-0 medium and 2,962 to 360 MB for MACE-MPA-0 with twelve elements in fp64.

@@ -5,6 +5,8 @@ All on the CPU with the Lennard-Jones stand-in model (``support.relax_helpers.LJ
 ``tests/domain_decomposition/test_constraints_domains.py`` (CUDA).
 """
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 import torch
@@ -21,7 +23,9 @@ from turbomace.constraints import (
     Constraint,
     FixAtoms,
     FixBondLengths,
+    FixInternals,
     FixSymmetry,
+    bind_all,
     find_symmetry,
     space_group,
     symmetrize,
@@ -567,6 +571,100 @@ def test_bond_virial_is_the_constraint_forces_virial():
     r = (fr - np.round(fr)) @ at.cell.array
     want = -np.einsum("pi,pj->ij", r, fc[p[:, 0]])
     assert np.abs(virial[0].numpy() - want).max() < 1e-10
+
+
+def water_constraints(kind):
+    """Three rigid water molecules (O, H, H), one across the cell boundary, held by ``kind``; ``values(x, cell)``
+    gives the constrained quantities as ``(9,)``."""
+    o = np.array([[1.0, 1.2, 0.9], [4.1, 3.0, 2.2], [6.9, 5.1, 4.8]])
+    h = 0.9572 * np.array([[np.cos(a), np.sin(a), 0.0] for a in (0.3, 0.3 + np.radians(104.52))])
+    turn = [np.linalg.qr(np.random.default_rng(k).normal(size=(3, 3)))[0] for k in range(3)]
+    at = Atoms("OH2" * 3, positions=np.concatenate([np.vstack([c, c + h @ q]) for c, q in zip(o, turn)]),
+               cell=[7.0, 7.3, 7.1], pbc=True)
+    at.wrap()
+    i = 3 * np.arange(3)[:, None] + [[0, 1, 2]]
+    pairs = np.concatenate([i[:, [0, 1]], i[:, [0, 2]], i[:, [1, 2]]])
+    angles = i[:, [1, 0, 2]]
+    frac = np.linalg.solve(at.cell.array.T, (at.positions[pairs[:, 0]] - at.positions[pairs[:, 1]]).T).T
+    image = -np.round(frac)
+
+    def values(x, cell):
+        r = x[pairs[:, 0]] - x[pairs[:, 1]] + image @ cell
+        d = np.linalg.norm(r, axis=1)
+        if kind == "bonds":
+            return d * d
+        return np.r_[d[:6], np.arccos((r[:3] * r[3:6]).sum(1) / (d[:3] * d[3:6]))]
+
+    if kind == "bonds":
+        return at, FixBondLengths(pairs, tolerance=1e-12), values
+    return at, FixInternals(bonds=[[None, p] for p in pairs[:6].tolist()],
+                            angles_deg=[[None, a] for a in angles.tolist()], tolerance=1e-12), values
+
+
+@pytest.mark.parametrize("kind", ["bonds", "internals"])
+@pytest.mark.parametrize("fixed", [(), (3,), (0, 4, 6, 7, 8), (0, 1, 5)])
+def test_bond_virial_counts_the_forces_on_fixed_atoms(kind, fixed):
+    """The virial of bonds, angles and distances with fixed ends is ``-sum_k lam_k ds_k/dstrain`` with the multipliers
+    ``lam_k`` that hold the constraints ``s_k`` while the fixed atoms rest, here from finite differences of ``s_k``. It
+    must not change when all atoms move together, for the force projection and for the drift."""
+    at, cons, values = water_constraints(kind)
+    cell, n = at.cell.array, len(at)
+    bound = bind_all([[cons, FixAtoms(fixed)] if fixed else [cons]], [at], "md")
+    mass = torch.as_tensor(at.get_masses())
+    bc = BatchConstraints.build(bound, [0], 1, torch.device("cpu"), 1.0 / mass, mass)
+    batch = SimpleNamespace(system=torch.zeros(n, dtype=torch.int64), cell=torch.as_tensor(cell)[None])
+    rng = np.random.default_rng(5)
+    f, v = (torch.as_tensor(rng.normal(size=(n, 3))) for _ in range(2))
+    v[list(fixed)] = 0.0
+
+    def virials(shift):
+        pos = torch.as_tensor(at.positions + shift)
+        w = torch.zeros((1, 3, 3), dtype=torch.float64)
+        bc.forces(batch, pos, f.clone(), torch.zeros(1), virial=w)
+        return w[0].numpy(), bc.shake_virial(batch, pos, pos + 0.02 * v, 0.02, 0.04)[0].numpy()
+
+    eps = 1e-5
+    x0 = at.positions
+    grad, strain = np.zeros((9, n, 3)), np.zeros((9, 3, 3))
+    for i, b in np.ndindex(n, 3):
+        dx = np.zeros((n, 3))
+        dx[i, b] = eps
+        grad[:, i, b] = (values(x0 + dx, cell) - values(x0 - dx, cell)) / (2 * eps)
+    for a, b in np.ndindex(3, 3):
+        e = np.eye(3)
+        e[a, b] += eps
+        m = 2 * np.eye(3) - e
+        strain[:, a, b] = (values(x0 @ e, cell @ e) - values(x0 @ m, cell @ m)) / (2 * eps)
+    free = np.ones(n)
+    free[list(fixed)] = 0.0
+    wg = grad * (free / at.get_masses())[None, :, None]
+    lam = -np.linalg.pinv(np.einsum("kia,lia->kl", grad, wg), rcond=1e-8) @ np.einsum("kia,ia->k", wg, f.numpy())
+    want = -np.einsum("k,kab->ab", lam, strain)
+    force, drift = virials(0.0)
+    np.testing.assert_allclose(force, want, rtol=0, atol=1e-7)
+    assert np.abs(want).max() > 0.1 and np.abs(drift).max() > 0.01
+    moved = virials([3.0, -2.0, 5.0])
+    np.testing.assert_allclose(moved[0], force, rtol=0, atol=1e-8)
+    np.testing.assert_allclose(moved[1], drift, rtol=1e-8, atol=1e-8)
+    if fixed and not bc.several_held:  # one fixed atom per molecule: the general form gives the same
+        bc.several_held = True
+        np.testing.assert_allclose(virials(0.0), (force, drift), rtol=1e-8, atol=1e-8)
+
+
+@pytest.mark.parametrize("fused", ["0", "1"])
+def test_pressure_with_bonds_to_fixed_atoms_does_not_depend_on_the_origin(monkeypatch, fused):
+    monkeypatch.setenv("TM_BONDS_FUSED", fused)
+    at, pairs = dimers(n_side=3)
+    MaxwellBoltzmannDistribution(at, temperature_K=60.0, rng=np.random.default_rng(1))
+
+    def pressure(shift):
+        moved = at.copy()
+        moved.positions += shift
+        return MD(LJModel(), ensemble=NPT(Bussi(tau=50.0), CRescale(pressure=0.5, compressibility=0.5, tau=100.0)),
+                  timestep=2.0, constraints=[FixBondLengths(pairs), FixAtoms([0, 7])], seed=1, log_interval=1,
+                  ).run(moved, temperature=60.0, steps=5).log["pressure"]
+
+    np.testing.assert_allclose(pressure([2.0, 1.0, -3.0]), pressure(0.0), rtol=0, atol=1e-9)
 
 
 # ---------------------------------------------------------------- log_stress
