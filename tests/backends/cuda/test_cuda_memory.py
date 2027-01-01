@@ -34,6 +34,74 @@ def test_memory_report_counts_engine_buffers(precision):
     assert np.isfinite(rep["device_used"] / rep["device_total"])
 
 
+TABLE_SCRIPT = r'''
+import sys
+import torch
+from support.helpers import make_model
+from turbomace import load, set_cuda_allocator
+from turbomace.export.mace_export import export_model
+
+set_cuda_allocator("torch")
+prog = export_model(make_model())
+tm = load(prog, device="cuda", precision=sys.argv[1], elements=[1, 6])
+report = tm.engine.memory_report()
+print("TEMPORARY", torch.cuda.max_memory_allocated() - torch.cuda.memory_allocated(), report["spline_tables"])
+'''
+
+
+@pytest.mark.parametrize("bspline", ["0", "1"])
+@pytest.mark.parametrize("precision", ["fp32", "fp64"])
+def test_radial_tables_take_little_beside_themselves(precision, bspline):
+    """Preparing the tables must not set the peak of a small system: 32 MiB of batches beside them. The search before
+    may take as much as the tables after it."""
+    skip_unless_cuda()
+    from support.process_helpers import ROOT, python_env, run_python
+
+    done = run_python(TABLE_SCRIPT, precision, cwd=ROOT, env=python_env({"TM_BSPLINE": bspline}), timeout=600)
+    temporary, tables = map(int, done.stdout.split("TEMPORARY", 1)[1].split())
+    assert tables > 0
+    assert temporary < tables + (64 << 20)
+
+
+STACK_SCRIPT = r'''
+import ctypes
+import sys
+import numpy as np
+import torch
+from support.helpers import make_model, sample_structures
+from turbomace import load
+from turbomace.export.mace_export import export_model
+
+cuda, held = ctypes.CDLL("libcuda.so.1"), ctypes.c_size_t()
+torch.zeros(1, device="cuda")
+if int(sys.argv[2]):
+    assert cuda.cuCtxSetLimit(0, ctypes.c_size_t(int(sys.argv[2]))) == 0  # CU_LIMIT_STACK_SIZE, by the host program
+tm = load(export_model(make_model()), device="cuda", precision="fp32")
+res = [tm.compute(a) for a in sample_structures()[:2]]
+assert cuda.cuCtxGetLimit(ctypes.byref(held), 0) == 0
+print("STACK", held.value)
+np.savez(sys.argv[1], *[r[k] for r in res for k in ("energy", "forces", "stress")])
+'''
+
+
+def test_smaller_thread_stacks_on_request(tmp_path):
+    """TM_CUDA_STACK lowers CUDA's default of 1,024 bytes, which then grows with the kernels. A limit of the host
+    program stays, and nothing changes without the variable."""
+    skip_unless_cuda()
+    from support.process_helpers import ROOT, python_env, run_python
+
+    got = {}
+    for name, stack, host in (("default", None, 0), ("small", "0", 0), ("host", "0", 2048)):
+        env = python_env({} if stack is None else {"TM_CUDA_STACK": stack}, remove=("TM_CUDA_STACK",))
+        env["TM_DETERMINISTIC"] = "1"
+        done = run_python(STACK_SCRIPT, tmp_path / f"{name}.npz", str(host), cwd=ROOT, env=env, timeout=600)
+        got[name] = int(done.stdout.split("STACK", 1)[1]), np.load(tmp_path / f"{name}.npz")
+    assert got["default"][0] == 1024 and got["small"][0] < 1024 and got["host"][0] == 2048
+    for name in ("small", "host"):
+        for k in got["default"][1].files:
+            np.testing.assert_array_equal(got[name][1][k], got["default"][1][k])
+
+
 PLAN_SCRIPT = r'''
 import sys
 import numpy as np

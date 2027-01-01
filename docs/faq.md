@@ -587,6 +587,16 @@ sharing the density scale across output channels.
 
 For a batch using CUDA’s device neighbour list or HIP host inputs, lower `max_atoms` to limit atoms per engine call. A single structure must still fit by itself. For a large structure, check [tiling and domain decomposition](guide/large-systems.md). Use the [capability matrix](reference/capabilities.md) to check device support.
 
+## How much GPU memory does a small system need?
+
+About 1 GB, of which most belongs to CUDA and not to the structure. CUDA reserves a stack for every thread that the GPU can hold, 296 MiB on a B200 and 216 MiB on an A100, and TurboMACE needs almost none of it. If you run many processes on one GPU, set `TM_CUDA_STACK=0` before loading the first model:
+
+```bash
+TM_CUDA_STACK=0 python md.py
+```
+
+For 320 atoms with MACE-MPA-0 medium in fp32 this lowers the peak from @@A to @@B MiB on a B200. Energies and forces are the same bits, and CUDA raises the limit by itself for kernels that need more. It cannot do so for kernels with recursion or function pointers. The limit holds for the whole process, so leave it alone if another library runs such kernels there.
+
 ## Why does my fp32 spline table have 1,800 columns?
 
 The 1,794 weights in an MPA-0 row are followed by six unused slots.
