@@ -120,7 +120,12 @@ class Stages:
     def __init__(self, model):
         self.model = model
         self.real = np.float32 if model.precision == "fp32" else np.float64
-        ops = model.program.ops
+        self.program = model.program
+        if model._cpu_pruned:
+            from .._zero_projection import prune_zero_projection
+
+            self.program = prune_zero_projection(self.program, double=model.precision == "fp64")
+        ops = self.program.ops
         self._energy = next(op for op in ops if op.op == "energy")
         readers, self.stage, irreps = {}, {}, {}
         for op in ops:
@@ -159,7 +164,13 @@ class Stages:
         model = self.model
         if not any(op.op == "energy" for op in ops):  # every engine needs one
             ops = ops + [Op("energy", [], "E", {"scale": 1.0, "shift": 0.0, "n_scaled": 0}, self._energy.params)]
-        engine, ids = lower(Program(model.program.meta, ops, model.program.tensors), engine_cls=type(model.engine),
+        program = Program(self.program.meta, ops, self.program.tensors)
+        if model._cpu_flushed:
+            from .._zero_projection import flush_tiny_weights
+
+            # Only copy weights that this layer reads, and release them once its engine owns them.
+            program = flush_tiny_weights(program, enabled=True)
+        engine, ids = lower(program, engine_cls=type(model.engine),
                             spline=model.radial == "spline", spline_tol=model.spline_tol,
                             spline_mem_budget=model.spline_mem_budget)
         for op in ops:
@@ -172,10 +183,10 @@ class Stages:
     @cached_property
     def table(self):
         """The stage 0 values that a later stage reads, one row per element."""
-        ops = [op for op in self.model.program.ops if self.stage.get(op.output) == 0]
+        ops = [op for op in self.program.ops if self.stage.get(op.output) == 0]
         keeps = [name for name in self.stage if self.stage[name] == 0 and name in self.later]
         engine, ids = self._lower(ops, keeps)
-        n = len(self.model.program.meta["atomic_numbers"])
+        n = len(self.program.meta["atomic_numbers"])
         nothing = np.zeros(0)
         _Layer(engine, [], []).run(np.zeros((n, 3)), np.arange(n, dtype=np.int32), n, nothing, nothing,
                                    np.zeros((0, 3)), nothing, [], 0)
@@ -186,7 +197,7 @@ class Stages:
         return table
 
     def _layer(self, k):
-        radial = {op.output: op for op in self.model.program.ops if op.op == "radial"}
+        radial = {op.output: op for op in self.program.ops if op.op == "radial"}
         used, senders, convs, rest, reads = {}, [], [], [], []
 
         def read(ops, name, kind):
@@ -196,7 +207,7 @@ class Stages:
                 ops.append(Op("node_input", [], value, {"irreps_out": self.irreps[name], "slot": value}, {}))
             return value
 
-        for op in self.model.program.ops:
+        for op in self.program.ops:
             if self.stage.get(op.output) != k:
                 continue
             inputs = []

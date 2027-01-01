@@ -699,6 +699,13 @@ There are two methods. `local=True` uses stored sums on the CPU and patches on C
 | `"sums"` (CPU only) | The messages that change, added to the stored message sums of each layer | Graph, features and message sums: about 43 kB per atom in fp64 and 24 kB in fp32 with 128 channels |
 | `"patch"` | The atoms within two message-passing hops of either site, from the part of the graph within four hops | Graph and per-atom energies: about 2.5 kB per atom |
 
+On MACE-MP-0 medium, the CPU swap stages follow the model's decision at load time to omit unused angular channels.
+The last message sum then has 128 values per atom instead of 2,048. This saves 15 KiB per atom in fp64 and
+7.5 KiB in fp32 before scratch space. On one CPU thread, [24-attempt CuNi runs](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/swap-cache-2026-12-30.md)
+ran 2.20 to 3.05 times as fast. Set `TM_ZERO_PROJECTION=0` before loading to keep all channels in both engines.
+The two layouts can round differently. For example, on macOS one fp32 proposal in the synthetic
+swap test changed by 4.3 × 10⁻⁷ eV between layouts. Use the same layout for bitwise replay.
+
 - **Same decisions.** The energy changes equal full evaluations to about 1e-11 eV in fp64, and to fp32's own rounding in fp32. A decision within `recheck` of its Metropolis threshold is made again from two full evaluations. So in fp64 the chain is that of full evaluations. In fp32 a decision within rounding of the threshold can still differ, as with `prefetch`, although none did in runs of 3,000 swaps at 19,652 and 42,592 atoms. The returned energies are full evaluations of the final structures.
 - **When it pays on the CPU.** On four cores with MACE-MPA-0 medium in fp64, a swap in fcc CuNi takes about 35 ms with stored sums. Patches take about 340 ms, and full evaluations 0.4 s at 5,324 atoms and 3 s at 42,592. Stored sums break even at about 250 atoms and are about twice as fast at 500. A walker whose swaps change more than 70% of its features keeps the full path. See the [baseline](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/swap-sums-2026-12-24.md).
 - **When it pays on CUDA.** The neighbourhood of a swap in an fcc metal is about 6,000 atoms with a 6 Å cutoff. A B200 evaluates whole cells so quickly that patches help only from about 20,000 atoms (2.1× at 42,592). A walker whose patch is more than a third of its cell keeps the full path. See the [baseline](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/swap-local-2026-12-15.md).
