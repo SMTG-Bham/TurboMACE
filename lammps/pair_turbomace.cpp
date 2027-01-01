@@ -592,6 +592,7 @@ void PairTurboMACE::init_style()
                                             r_max + neighbor->skin, periodic) == 1;
   }
   last_rows = -1;  // the first step takes a new graph, from the list or the search
+  if (const char *e = std::getenv("TM_LAMMPS_SKIN")) near_skin = std::max(0.0, std::atof(e));
   if (!engine_search) neighbor->add_request(this, NeighConst::REQ_FULL);
   // the halo discovery's forward communication: two doubles per atom (owner rank, owner row)
   comm_forward = 2;
@@ -659,8 +660,8 @@ void PairTurboMACE::compute(int eflag, int vflag)
   pos.resize(size_t(N) * 3);
   for (int64_t i = 0; i < N; ++i)
     for (int k = 0; k < 3; ++k) pos[size_t(3 * i + k)] = x[i][k];
-  // the graph changes only when LAMMPS rebuilds its lists (or the atom count changes): the skin pairs stay
-  // in the graph (zero beyond the cutoff), so positions alone change between rebuilds. The types may change
+  // the graph changes only with its pairs: when LAMMPS rebuilds its lists (or the atom count changes), and on the
+  // CPU when an atom has moved far enough that a pair left out could count (take_pairs). The types may change
   // without one (fix sgcmc sets them and forward-communicates them from post_force): they are compared on
   // every call, and a change refreshes the species and the version but not the halo. NULL types (pair_style
   // hybrid) have no edges; they take species 0 and are left out of the energies.
@@ -674,25 +675,12 @@ void PairTurboMACE::compute(int eflag, int vflag)
       changed = true;
     }
   }
-  if (rebuild) {
+  if (rebuild || pairs_moved()) {
     if (timed) timing.tg = Timing::clk::now();
-    sender.clear();
-    receiver.clear();
-    const int inum = engine_search ? 0 : list->inum;
-    const int *ilist = engine_search ? nullptr : list->ilist, *numneigh = engine_search ? nullptr : list->numneigh;
-    int **firstneigh = engine_search ? nullptr : list->firstneigh;
-    for (int ii = 0; ii < inum; ++ii) {
-      const int i = ilist[ii];
-      if (species_of_type[type[i]] < 0) continue;
-      for (int jj = 0; jj < numneigh[i]; ++jj) {
-        const int j = firstneigh[i][jj] & NEIGHMASK;
-        if (species_of_type[type[j]] < 0) continue;
-        sender.push_back(j);
-        receiver.push_back(i);
-      }
-    }
-    take_halo();
+    take_pairs();
+    if (rebuild) take_halo();
     last_rows = N;
+    changed = true;
     if (timed) timing.graph += Timing::ms(timing.tg);
   }
   if (changed) ++version;
@@ -759,6 +747,47 @@ void PairTurboMACE::compute(int eflag, int vflag)
     timing.total += Timing::ms(timing.t0);
     ++timing.calls;
   }
+}
+
+// The engine's pairs from the LAMMPS list. Pairs beyond the cutoff add nothing, but each costs the CPU engine time and
+// memory, and with the default skin of 2 A they are about half of the list. So the CPU gets those within r_max +
+// near_skin, and chooses again from the same list once an atom has moved by half of near_skin. GPUs get all pairs: a new
+// graph costs them more.
+void PairTurboMACE::take_pairs()
+{
+  sender.clear();
+  receiver.clear();
+  near_pos.clear();
+  if (engine_search) return;
+  const int *type = atom->type;
+  const double reach = r_max + near_skin;
+  const bool all = !on_cpu || neighbor->skin <= near_skin;
+  if (!all) near_pos = pos;
+  for (int ii = 0; ii < list->inum; ++ii) {
+    const int i = list->ilist[ii];
+    if (species_of_type[type[i]] < 0) continue;
+    const double *xi = &pos[3 * size_t(i)];
+    for (int jj = 0; jj < list->numneigh[i]; ++jj) {
+      const int j = list->firstneigh[i][jj] & NEIGHMASK;
+      if (species_of_type[type[j]] < 0) continue;
+      const double *xj = &pos[3 * size_t(j)];
+      const double dx = xj[0] - xi[0], dy = xj[1] - xi[1], dz = xj[2] - xi[2];
+      if (!all && dx * dx + dy * dy + dz * dz > reach * reach) continue;
+      sender.push_back(j);
+      receiver.push_back(i);
+    }
+  }
+}
+
+// Whether a pair that take_pairs left out could be inside the cutoff by now
+bool PairTurboMACE::pairs_moved() const
+{
+  const double most = 0.25 * near_skin * near_skin;
+  for (size_t i = 0; i < near_pos.size(); i += 3) {
+    const double dx = pos[i] - near_pos[i], dy = pos[i + 1] - near_pos[i + 1], dz = pos[i + 2] - near_pos[i + 2];
+    if (!(dx * dx + dy * dy + dz * dz < most)) return true;
+  }
+  return false;
 }
 
 void PairTurboMACE::take_halo()

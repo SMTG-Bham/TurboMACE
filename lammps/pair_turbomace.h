@@ -107,6 +107,10 @@ class PairTurboMACE : public Pair {
   std::vector<double> pos, node_e, frc, avir;  // avir: per-atom virials, [rows][6]
   std::vector<int32_t> species, sender, receiver;
   int64_t version = 0, last_rows = -1;
+  double near_skin = 0.5;        // A, TM_LAMMPS_SKIN
+  std::vector<double> near_pos;  // the positions that take_pairs chose the pairs for; empty: it took all
+  void take_pairs();
+  bool pairs_moved() const;
   // owner discovery at rebuild: (rank, row) per atom, LAMMPS order
   std::vector<double> feat;
   int64_t width = 0;
