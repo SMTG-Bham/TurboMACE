@@ -337,6 +337,103 @@ def test_stored_sums_equal_full_evaluations_through_accepted_swaps(variant, laye
     np.testing.assert_allclose(sites.site_energy, fresh.site_energy[order], rtol=0, atol=1e-10)
 
 
+@pytest.mark.parametrize("precision", ["fp32", "fp64"])
+def test_stored_sums_use_the_model_projection(precision, monkeypatch):
+    """The last angular paths vanish on the model. The walker's sums should shrink too, even on a later load."""
+    from support.model_cases import variant_export
+    from turbomace import load
+    from turbomace._zero_projection import prune_zero_projection
+    from turbomace.md._swap_sums import Stages, StoredSums
+
+    program = variant_export("residual")
+    msg = next(op for op in program.ops if op.output == "msg1")
+    for j, (_, out) in enumerate(msg.attrs["paths"]):
+        if out:
+            key = msg.params[f"w{j}"]
+            program.tensors[key] = program.tensors[key].astype(np.float64) * 1e-97
+    monkeypatch.setenv("TM_ZERO_PROJECTION", "0")
+    full = load(program, precision=precision)
+    energy = SwapMonteCarlo(load(program, precision="fp64"))._energies
+    # Lower the narrow program explicitly with automatic pruning off. This is the bitwise reference.
+    narrow = load(prune_zero_projection(program, double=precision == "fp64"), precision=precision)
+    monkeypatch.setenv("TM_ZERO_PROJECTION", "1")
+    compact = load(program, precision=precision)
+    at = chain(8)
+    wide = StoredSums(Stages(full), at)
+    ref = StoredSums(Stages(narrow), at)
+    monkeypatch.setenv("TM_ZERO_PROJECTION", "0")
+    sites = StoredSums(Stages(compact), at)
+    assert sites.values["msg1"].shape == (len(at), 16)
+    assert wide.values["msg1"].shape == (len(at), 256)
+    assert len(msg.attrs["irreps_out"]) == 4 and compact.program is full.program is program
+    # On macOS the 256- and 16-column stages can round differently. Also check each proposal
+    # against two fresh, unpruned fp64 evaluations using the swap limits below.
+    tol = 2e-5 if precision == "fp32" else 1e-9
+    current = energy([at])[0]
+    for k, (i, j) in enumerate(unlike_pairs(at, 8, 41)):
+        trial = energy([SwapMonteCarlo._swapped(at, i, j)])[0]
+        change = sites.change(i, j)
+        assert change == ref.change(i, j)
+        assert change == pytest.approx(wide.change(i, j), abs=tol, rel=0)
+        assert change == pytest.approx(trial - current, abs=tol, rel=0)
+        if k % 3:
+            sites.accept(i, j)
+            ref.accept(i, j)
+            wide.accept(i, j)
+            at.positions[[i, j]] = at.positions[[j, i]]
+            current = trial
+        np.testing.assert_array_equal(sites.site_energy, ref.site_energy)
+        np.testing.assert_allclose(sites.site_energy, wide.site_energy, atol=tol, rtol=0)
+    assert sites.values.keys() == ref.values.keys()
+    for key in sites.values:
+        np.testing.assert_array_equal(sites.values[key][:len(at)], ref.values[key][:len(at)], err_msg=key)
+
+
+@pytest.mark.parametrize("flush", ["0", "1"])
+def test_stored_sums_follow_the_model_flush_setting(flush, monkeypatch):
+    """The element table also uses the model's choice when no convolution is pruned."""
+    from support.model_cases import variant_export
+    from turbomace import load
+    from turbomace.md._swap_sums import Stages
+
+    program = variant_export("residual")
+    up = next(op for op in program.ops if op.output == "up0")
+    key = up.params["w0"]
+    program.tensors[key] = program.tensors[key].astype(np.float64) * 1e-97
+    monkeypatch.setenv("TM_ZERO_PROJECTION", "1")
+    monkeypatch.setenv("TM_FLUSH_SUBNORMAL", flush)
+    model = load(program, precision="fp64")
+    monkeypatch.setenv("TM_FLUSH_SUBNORMAL", "0" if flush == "1" else "1")
+    assert np.any(Stages(model).table["up0"]) == (flush == "0")
+    assert np.any(program.tensors[key])
+
+
+@pytest.mark.parametrize("source", ["activations", "contraction"])
+def test_stored_sums_keep_rescaled_weights(monkeypatch, source):
+    """Successive activations or repeated inputs undo tiny weights. Preserve them in every swap layer."""
+    from support.model_cases import rescaled_contraction_export, rescaled_radial_export, variant_export
+    from turbomace import load
+    from turbomace.md._swap_sums import Stages, StoredSums
+
+    monkeypatch.setenv("TM_ZERO_PROJECTION", "1")
+    monkeypatch.setenv("TM_FLUSH_SUBNORMAL", "1")
+    program = (rescaled_radial_export(split=True) if source == "activations"
+               else rescaled_contraction_export("residual", 55))
+    model = load(program, precision="fp64")
+    at = chain(6)
+    sites = StoredSums(Stages(model), at)
+    assert sites.values["msg1"].shape == (len(at), 256)
+    i, j = unlike_pairs(at, 1, 21)[0]
+    if source == "contraction":
+        # Compare with the unscaled program in case both the full model
+        # and its separately lowered stages made the same wrong decision.
+        original = StoredSums(Stages(load(variant_export("residual"), precision="fp64")), at)
+        np.testing.assert_array_equal(sites.site_energy, original.site_energy)
+        assert sites.change(i, j) == original.change(i, j)
+    before, after = SwapMonteCarlo(model)._energies([at, SwapMonteCarlo._swapped(at, i, j)])
+    assert sites.change(i, j) == pytest.approx(after - before, abs=1e-9, rel=0)
+
+
 def test_stored_sums_in_fp32_stay_near_the_model_and_start_again(monkeypatch):
     """After long fp32 chains the energy changes are as close to the fp64 model as those of full fp32 evaluations, and
     the sums are evaluated again after the set number of updates per site."""

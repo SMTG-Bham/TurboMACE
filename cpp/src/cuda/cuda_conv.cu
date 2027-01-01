@@ -1852,8 +1852,7 @@ struct CConv : COp {
         const int64_t d = 2 * B.l + 1;
         basis_ranges(E, B.mul, [&](int64_t n0, int64_t nn, int64_t gs) {
           g.push_back({go + N * B.off + n0 * d * B.mul, bs.mxbw.p + g0 + bs.goff[q] + gs,
-                       bs.P.p + int64_t(I.sh_off) * N * ZK + n0 * d * ZK, nn * d, ZK, B.mul,
-                       mx_gslot(q, gs / (ZK * B.mul))});
+                       basis_rows(E, I.sh_off, n0, d), nn * d, ZK, B.mul, mx_gslot(q, gs / (ZK * B.mul))});
         });
       }
     } else {
@@ -1881,7 +1880,7 @@ struct CConv : COp {
         const auto& B = io.b[size_t(bs.lf.paths[size_t(bs.fpairs[q][1])].second)];
         const int64_t d = 2 * B.l + 1;
         basis_ranges(E, B.mul, [&](int64_t n0, int64_t nn, int64_t gs) {
-          g.push_back({bs.P.p + int64_t(I.sh_off) * N * ZK + n0 * d * ZK, bs.mxw.p + g0 + bs.goff[q] + gs,
+          g.push_back({basis_rows(E, I.sh_off, n0, d), bs.mxw.p + g0 + bs.goff[q] + gs,
                        Yo + N * B.off + n0 * d * B.mul, nn * d, B.mul, ZK, mx_gslot(q, gs / (ZK * B.mul))});
         });
       }
@@ -2741,7 +2740,7 @@ struct CConv : COp {
     }
     if (!basis_select(E, zmax, short_mixed_basis || early_basis) ||
         (below_floor && !E.mixed && !early_basis && bs.Z != 2)) return false;
-    const size_t nP = size_t(E.gv.N) * size_t(bs.nY) * size_t(bs.Z) * size_t(bs.Kp);
+    const size_t nP = size_t(work_rows ? work_rows : E.gv.N) * size_t(bs.nY) * size_t(bs.Z) * size_t(bs.Kp);
     if (fixed_mb >= 0 && int64_t(nP * sizeof(fp)) > (fixed_mb << 20)) return false;
     bs.arena = work_fwd && work_n >= int64_t(nP) && basis_folds(E);
     if (bs.arena) {
@@ -2844,10 +2843,15 @@ struct CConv : COp {
       else
         while (J < 8 && E.gv.N * bs.Z * J < int64_t(E.n_sm) * 16) J *= 2;
     }
-    const int64_t warps = E.gv.N * bs.Z * J;
+    const int64_t Nn = basis_n(E);  // these rows (the whole graph's size chooses the kernels)
+    RowRange rows = E.gv.rows();
+    rows.begin += basis_r0;
+    rows.end += basis_r0;
+    const int32_t* const species = E.gv.species.p + basis_r0;
+    const int64_t warps = Nn * bs.Z * J;
     const unsigned nb = unsigned((warps + 3) / 4);
     const int32_t* perm = bs.seg_now ? bs.perm.p : nullptr;
-    if (!grad && perm) {
+    if (!grad && perm && !basis_r0) {  // (all rows at once)
       k_basis_seg<<<nblocks(E.gv.N * 32, 128), 128, 0, E.stream>>>(E.gv.N, bs.Z, sp, E.gv.rows(), E.gv.sender.p,
                                                                   E.gv.species_all.p, E.gv.species.p, E.gv.r.p,
                                                                   bs.zmap.p, bs.seg.p, bs.perm.p);
@@ -2880,7 +2884,7 @@ struct CConv : COp {
     if constexpr (NYT == 16 && KPL == 2) {
       if (medium_basis(E) && (perm || (bs.Z == 1 && (sizeof(fp) == 4 || E.present.size() == 1)))) {
         if (!grad) {
-          grid = dim3(unsigned((E.gv.N + 3) / 4), unsigned(bs.Z));
+          grid = dim3(unsigned((Nn + 3) / 4), unsigned(bs.Z));
           fwd = perm ? k_basis_fwd<16, 2, true, true> : k_basis_fwd<16, 2, false, false, true>;
         } else if (dv) {
           // More independent rows need fewer gradient reloads. In fp64
@@ -2891,7 +2895,7 @@ struct CConv : COp {
             J = E.gv.N < 8LL * E.n_sm ? 2 : 1;
           else
             J = E.gv.N < 8LL * E.n_sm ? 4 : E.gv.N * bs.Z < 24LL * E.n_sm ? 2 : 1;
-          grid = dim3(unsigned((E.gv.N * J + 3) / 4), unsigned(bs.Z));
+          grid = dim3(unsigned((Nn * J + 3) / 4), unsigned(bs.Z));
           auto pick = [&](auto split) {
             constexpr int j = decltype(split)::value;
             if constexpr (sizeof(fp) == 8) {
@@ -2919,7 +2923,7 @@ struct CConv : COp {
       const bool stripe_three = E.sm80 && bs.Z == 3 &&
                                 (E.gv.N >= 16384 || (!grad && sm80_basis_stripe) || medium_reverse);
       if ((sm100 || stripe_three) && perm && (!grad || dv) && J == 1 && bs.Z > 1 && E.gv.N >= 2000) {
-        grid = dim3(unsigned((E.gv.N + 3) / 4), unsigned(bs.Z));
+        grid = dim3(unsigned((Nn + 3) / 4), unsigned(bs.Z));
         if (grad && dmma)
           bwd = k_basis_bwd<NYT, KPL, true, true, RD, true, 0, false, true>;
         else if (grad) bwd = k_basis_bwd<NYT, KPL, true, true, RD, true>;
@@ -2949,7 +2953,7 @@ struct CConv : COp {
     if constexpr (sizeof(fp)==8 && NYT==16 && KPL==1) {
       if (bs.projected && bs.Z==3 && perm && E.present.size()==3 && E.gv.N==E.g.N && !E.halo.on &&
           !E.geo_tiled && !E.repeated_weights && !E.alch && J==1 && (!grad || (dv && dmma))) {
-        grid=dim3(unsigned((E.gv.N+3)/4),unsigned(bs.Z));
+        grid=dim3(unsigned((Nn+3)/4),unsigned(bs.Z));
         if (!grad) fwd=k_basis_fwd<16,1,true,true>;
         else bwd=k_basis_bwd<16,1,true,true,double,true,0,false,true>;
       }
@@ -3059,19 +3063,20 @@ struct CConv : COp {
         const int cut2 = bs.Z == 1 ? cut1 : int(ep[bs.elements[1] + 1]);
         loc = {E.loc_q.p, reinterpret_cast<const fp2*>(E.loc_t.p), cut1, cut2};
         bwd = k_basis_bwd<16, 2, false, true, float, false, 0, false, false, BasisFold::None, true>;
-        grid = dim3(unsigned((E.gv.N * J + 3) / 4), unsigned(bs.Z));
+        grid = dim3(unsigned((Nn * J + 3) / 4), unsigned(bs.Z));
         if (env_flag("TM_DEBUG")) fprintf(stderr, "conv basis: SM80 cached reverse, Z=%d J=%d\n", bs.Z, J);
       }
     }
 #endif
     if (grad && !dv) E.dv_zero_y();
+    const int32_t* const seg = perm ? bs.seg.p + basis_r0 * (bs.Z + 1) : bs.seg.p;
     if (!grad)
-      fwd<<<grid, 128, 0, E.stream>>>(E.gv.N, bs.Z, sp, E.gv.rows(), E.gv.sender.p, E.gv.species_all.p, E.gv.species.p,
-                                    E.gv.r.p, Yv.data.p, bs.zmap.p, bs.bt.p, bs.Kp, bs.P.p, bs.seg.p, perm, bs.zel.p);
+      fwd<<<grid, 128, 0, E.stream>>>(Nn, bs.Z, sp, rows, E.gv.sender.p, E.gv.species_all.p, species,
+                                    E.gv.r.p, Yv.data.p, bs.zmap.p, bs.bt.p, bs.Kp, bs.P.p, seg, perm, bs.zel.p);
     else
-      bwd<<<grid, 128, 0, E.stream>>>(E.gv.N, bs.Z, J, sp, E.gv.rows(), E.gv.sender.p, E.gv.species_all.p,
-                                    E.gv.species.p, E.gv.r.p, Yv.data.p, bs.zmap.p, bs.bt.p, bs.Kp, bs.P.p, Yv.grad.p,
-                                    E.val(E.r_id).grad.p, bs.seg.p, perm, bs.zel.p, E.g.vec.p, dv ? E.g_vec.p : nullptr, loc);
+      bwd<<<grid, 128, 0, E.stream>>>(Nn, bs.Z, J, sp, rows, E.gv.sender.p, E.gv.species_all.p,
+                                    species, E.gv.r.p, Yv.data.p, bs.zmap.p, bs.bt.p, bs.Kp, bs.P.p, Yv.grad.p,
+                                    E.val(E.r_id).grad.p, seg, perm, bs.zel.p, E.g.vec.p, dv ? E.g_vec.p : nullptr, loc);
     if (grad && dv) E.dv_first = false;  // (added to: a later fused writer must add too)
   }
   template <int NYT>
@@ -3206,18 +3211,41 @@ struct CConv : COp {
   // elem_linear (TM_CONV_BASIS_ELEM) one per element range of the nodes (E.gv.elem_ptr_h: range e holds element e %
   // n_elements) with that element's G, as CLinear runs its per-element GEMMs
   template <class F> void basis_ranges(CudaEngineImpl& E, int64_t M, F&& f) const {
-    const int64_t N = E.gv.N, ZK = int64_t(bs.Z) * bs.Kp;
+    const int64_t r0 = basis_r0, r1 = r0 + basis_n(E), ZK = int64_t(bs.Z) * bs.Kp;
     if (!(bs.lf.per_elem || bs.projected)) {
-      f(int64_t(0), N, int64_t(0));
+      f(r0, r1 - r0, int64_t(0));
       return;
     }
     const auto& ep = E.gv.elem_ptr_h;
     for (size_t e = 0; e + 1 < ep.size(); ++e) {
-      const int64_t a = ep[e], b = std::min<int64_t>(ep[e + 1], N);
+      const int64_t a = std::max<int64_t>(ep[e], r0), b = std::min<int64_t>(ep[e + 1], r1);
       if (b <= a) continue;
       const size_t el = e % size_t(std::max(E.n_elements, 1));
       f(a, b - a, int64_t(bs.zmap_h[el]) * ZK * M);
     }
+  }
+  // Blocks of receivers (TM_CONV_BLOCKS): P holds the rows [basis_r0, basis_r0 + basis_rn) only, and the linear's hook runs
+  // the edge kernels too, block by block (work_rows, set by the plan: the rows of a block, 0: P holds all rows)
+  int64_t basis_r0 = 0, basis_rn = 0;
+  int64_t basis_n(const CudaEngineImpl& E) const { return basis_rn ? basis_rn : E.gv.N; }
+  // P's rows of the nodes from n0 on, for the harmonics of degree l (d = 2 l + 1) from sh_off on
+  fp* basis_rows(const CudaEngineImpl& E, int64_t sh_off, int64_t n0, int64_t d) const {
+    return bs.P.p + (sh_off * basis_n(E) + (n0 - basis_r0) * d) * bs.Z * bs.Kp;
+  }
+  template <class Run>
+  void basis_blocks(CudaEngineImpl& E, Run&& run) {
+    if (!work_rows) return run();
+    for (int64_t r0 = 0; r0 < E.gv.N; r0 += work_rows) {
+      basis_r0 = r0;
+      basis_rn = std::min<int64_t>(work_rows, E.gv.N - r0);
+      run();
+    }
+    basis_r0 = basis_rn = 0;
+  }
+  bool basis_in_blocks() const override { return bs.ok && bs.lin; }
+  [[noreturn]] static void split_scale() {
+    throw std::logic_error("conv basis: some blocks of receivers scale by the node_div and some do not; set TM_CONV_BLOCKS=0 "
+                           "and report this");
   }
   // the linear's forward: its output blocks from P (blocks no pair writes: zero; the first pair into one overwrites)
   bool basis_fold_fwd(CudaEngineImpl& E) {
@@ -3226,36 +3254,44 @@ struct CConv : COp {
     const int64_t N = E.gv.N, ZK = int64_t(bs.Z) * bs.Kp;
     const Irreps& io = *bs.lf.ir_out;
     fp* Yo = E.val(bs.lin->out).data.p;
-    std::vector<char> first(io.b.size(), 1);
-    for (const auto& pk : bs.fpairs) first[size_t(bs.lf.paths[size_t(pk[1])].second)] = 2;
+    std::vector<char> write(io.b.size(), 1);
+    for (const auto& pk : bs.fpairs) write[size_t(bs.lf.paths[size_t(pk[1])].second)] = 2;
     for (size_t b = 0; b < io.b.size(); ++b)
-      if (first[b] == 1) CK(cudaMemsetAsync(Yo + N * io.b[b].off, 0, sizeof(fp) * size_t(N * io.block_dim(int(b))), E.stream));
-    std::vector<LinGemm> lg;  // all products in one launch (#763), the pairs into one block summed in registers
-    for (size_t q = 0; q < bs.fpairs.size(); ++q) {
-      const auto& I = host.ins[size_t(bs.fpairs[q][0])];
-      const auto& B = io.b[size_t(bs.lf.paths[size_t(bs.fpairs[q][1])].second)];
-      const int64_t d = 2 * B.l + 1;
-      basis_ranges(E, B.mul, [&](int64_t n0, int64_t nn, int64_t gs) {
-        lg.push_back({bs.P.p + int64_t(I.sh_off) * N * ZK + n0 * d * ZK, bs.G.p + bs.goff[q] + gs,
-                      Yo + N * B.off + n0 * d * B.mul, nn * d, B.mul, ZK, n0, nn});
-      });
-    }
-    LinScale sc;  // (mixed, #746: the split-fp16 products do not scale; the node_div then runs as a pass)
-    const bool mx = mx_basis_fwd(E, true);
-    const bool scf = !mx && basis_div(E, sc, 1);
-    const bool one = mx || basis_fwd_gemms(E, lg, scf ? &sc : nullptr, bs.lf.trim40);
-    for (size_t q = 0; q < bs.fpairs.size() && !one; ++q) {
-      const auto& I = host.ins[size_t(bs.fpairs[q][0])];
-      const int ob = bs.lf.paths[size_t(bs.fpairs[q][1])].second;
-      const auto& B = io.b[size_t(ob)];
-      const int64_t d = 2 * B.l + 1;
-      basis_ranges(E, B.mul, [&](int64_t n0, int64_t nn, int64_t gs) {
-        basis_gemm(E, nn * d, B.mul, ZK, bs.P.p + int64_t(I.sh_off) * N * ZK + n0 * d * ZK, bs.G.p + bs.goff[q] + gs,
-                   Yo + N * B.off + n0 * d * B.mul, first[size_t(ob)] == 0, true);
-      });
-      first[size_t(ob)] = 0;
-    }
-    if (!one || !scf) bs.lf.div_fwd(E, Yo);  // (a node_div folded into the linear, #751: its scale, as the linear applies it)
+      if (write[b] == 1) CK(cudaMemsetAsync(Yo + N * io.b[b].off, 0, sizeof(fp) * size_t(N * io.block_dim(int(b))), E.stream));
+    int scaled = 0;  // whether the products scaled by the node_div: 1 no, 2 yes
+    basis_blocks(E, [&] {
+      if (work_rows) basis_edges(E, false);
+      std::vector<char> first = write;
+      std::vector<LinGemm> lg;  // all products in one launch (#763), the pairs into one block summed in registers
+      for (size_t q = 0; q < bs.fpairs.size(); ++q) {
+        const auto& I = host.ins[size_t(bs.fpairs[q][0])];
+        const auto& B = io.b[size_t(bs.lf.paths[size_t(bs.fpairs[q][1])].second)];
+        const int64_t d = 2 * B.l + 1;
+        basis_ranges(E, B.mul, [&](int64_t n0, int64_t nn, int64_t gs) {
+          lg.push_back({basis_rows(E, I.sh_off, n0, d), bs.G.p + bs.goff[q] + gs,
+                        Yo + N * B.off + n0 * d * B.mul, nn * d, B.mul, ZK, n0, nn});
+        });
+      }
+      LinScale sc;  // (mixed, #746: the split-fp16 products do not scale; the node_div then runs as a pass)
+      const bool mx = mx_basis_fwd(E, true);
+      const bool scf = !mx && basis_div(E, sc, 1);
+      const bool one = mx || basis_fwd_gemms(E, lg, scf ? &sc : nullptr, bs.lf.trim40);
+      for (size_t q = 0; q < bs.fpairs.size() && !one; ++q) {
+        const auto& I = host.ins[size_t(bs.fpairs[q][0])];
+        const int ob = bs.lf.paths[size_t(bs.fpairs[q][1])].second;
+        const auto& B = io.b[size_t(ob)];
+        const int64_t d = 2 * B.l + 1;
+        basis_ranges(E, B.mul, [&](int64_t n0, int64_t nn, int64_t gs) {
+          basis_gemm(E, nn * d, B.mul, ZK, basis_rows(E, I.sh_off, n0, d), bs.G.p + bs.goff[q] + gs,
+                     Yo + N * B.off + n0 * d * B.mul, first[size_t(ob)] == 0, true);
+        });
+        first[size_t(ob)] = 0;
+      }
+      const int sc_now = one && scf ? 2 : 1;
+      if (scaled && scaled != sc_now) split_scale();
+      scaled = sc_now;
+    });
+    if (scaled != 2) bs.lf.div_fwd(E, Yo);  // (a node_div folded into the linear, #751: its scale, as the linear applies it)
     else basis_div_said(1);
     if (bs.fold_calls++ == 0 && env_flag("TM_DEBUG"))
       fprintf(stderr, "conv basis: linear folded (%zu products%s)\n", bs.fpairs.size(), bs.lf.per_elem ? ", per element" : "");
@@ -3271,39 +3307,47 @@ struct CConv : COp {
     const fp* GY = E.val(bs.lin->out).grad.p;
     std::vector<int> hits(size_t(bs.nY), 0);  // pairs per harmonic block (index l^2)
     for (const auto& pk : bs.fpairs) ++hits[size_t(host.ins[size_t(pk[0])].sh_off)];
-    std::vector<LinGemm> lg;  // all products in one launch (#763), the pairs into one harmonic block summed in registers
-    for (size_t q = 0; q < bs.fpairs.size(); ++q) {
-      const auto& I = host.ins[size_t(bs.fpairs[q][0])];
-      const auto& B = io.b[size_t(bs.lf.paths[size_t(bs.fpairs[q][1])].second)];
-      const int64_t d = 2 * B.l + 1;
-      basis_ranges(E, B.mul, [&](int64_t n0, int64_t nn, int64_t gs) {
-        lg.push_back({GY + N * B.off + n0 * d * B.mul, bs.Gt.p + bs.goff[q] + gs,
-                      bs.P.p + int64_t(I.sh_off) * N * ZK + n0 * d * ZK, nn * d, ZK, B.mul, n0, nn});
-      });
-    }
     LinScale sc;  // (TM_BASIS_DIV: the products scale dE/dy's rows as they read them, when they run in one launch;
                   // not the split-fp16 products of mixed precision, #746: dE/dy is scaled in place for them)
     const bool mx = bs.mxb && E.mixed;
-    const bool scb = !mx && basis_div(E, sc, 2) && lin_gemms(E, lg, &sc, true);
-    bs.lf.div_bwd(E, !scb);  // (a folded node_div: dE/drho, and dE/dy scaled in place to what the products read)
-    const bool one = (mx && mx_basis_bwd(E, true, GY)) || lin_gemms(E, lg, scb ? &sc : nullptr, false, bs.lf.trim40);
-    if (scb && !one) throw std::runtime_error("conv basis: the products refused the node_div scale they accepted");
-    if (scb) basis_div_said(2);
-    const bool once = one || std::none_of(hits.begin(), hits.end(), [](int h) { return h > 1; });
-    if (!once) CK(cudaMemsetAsync(bs.P.p, 0, size_t(N * bs.nY * ZK) * sizeof(fp), E.stream));
-    else
-      for (int l = 0; l * l < bs.nY; ++l)
-        if (hits[size_t(l * l)] == 0)
-          CK(cudaMemsetAsync(bs.P.p + int64_t(l * l) * N * ZK, 0, size_t(N * (2 * l + 1) * ZK) * sizeof(fp), E.stream));
-    for (size_t q = 0; q < bs.fpairs.size() && !one; ++q) {
-      const auto& I = host.ins[size_t(bs.fpairs[q][0])];
-      const auto& B = io.b[size_t(bs.lf.paths[size_t(bs.fpairs[q][1])].second)];
-      const int64_t d = 2 * B.l + 1;
-      basis_ranges(E, B.mul, [&](int64_t n0, int64_t nn, int64_t gs) {
-        basis_gemm(E, nn * d, ZK, B.mul, GY + N * B.off + n0 * d * B.mul, bs.Gt.p + bs.goff[q] + gs,
-                   bs.P.p + int64_t(I.sh_off) * N * ZK + n0 * d * ZK, !once);
-      });
-    }
+    const bool div = !mx && basis_div(E, sc, 2);  // (before div_bwd, which clears what this reads)
+    int divided = 0;  // the node_div's pass over the whole rows ran: 1 they are scaled, 2 the products scale them
+    basis_blocks(E, [&] {
+      std::vector<LinGemm> lg;  // all products in one launch (#763), the pairs into one harmonic block summed in registers
+      for (size_t q = 0; q < bs.fpairs.size(); ++q) {
+        const auto& I = host.ins[size_t(bs.fpairs[q][0])];
+        const auto& B = io.b[size_t(bs.lf.paths[size_t(bs.fpairs[q][1])].second)];
+        const int64_t d = 2 * B.l + 1;
+        basis_ranges(E, B.mul, [&](int64_t n0, int64_t nn, int64_t gs) {
+          lg.push_back({GY + N * B.off + n0 * d * B.mul, bs.Gt.p + bs.goff[q] + gs,
+                        basis_rows(E, I.sh_off, n0, d), nn * d, ZK, B.mul, n0, nn});
+        });
+      }
+      const bool scb = div && lin_gemms(E, lg, &sc, true);
+      if (!divided) bs.lf.div_bwd(E, !scb);  // (a folded node_div: dE/drho, and dE/dy scaled in place to what the products read)
+      else if (scb != (divided == 2)) split_scale();
+      divided = scb ? 2 : 1;
+      const bool one = (mx && mx_basis_bwd(E, true, GY)) || lin_gemms(E, lg, scb ? &sc : nullptr, false, bs.lf.trim40);
+      if (scb && !one) throw std::runtime_error("conv basis: the products refused the node_div scale they accepted");
+      if (scb) basis_div_said(2);
+      const bool once = one || std::none_of(hits.begin(), hits.end(), [](int h) { return h > 1; });
+      const int64_t Np = basis_n(E);
+      if (!once) CK(cudaMemsetAsync(bs.P.p, 0, size_t(Np * bs.nY * ZK) * sizeof(fp), E.stream));
+      else
+        for (int l = 0; l * l < bs.nY; ++l)
+          if (hits[size_t(l * l)] == 0)
+            CK(cudaMemsetAsync(bs.P.p + int64_t(l * l) * Np * ZK, 0, size_t(Np * (2 * l + 1) * ZK) * sizeof(fp), E.stream));
+      for (size_t q = 0; q < bs.fpairs.size() && !one; ++q) {
+        const auto& I = host.ins[size_t(bs.fpairs[q][0])];
+        const auto& B = io.b[size_t(bs.lf.paths[size_t(bs.fpairs[q][1])].second)];
+        const int64_t d = 2 * B.l + 1;
+        basis_ranges(E, B.mul, [&](int64_t n0, int64_t nn, int64_t gs) {
+          basis_gemm(E, nn * d, ZK, B.mul, GY + N * B.off + n0 * d * B.mul, bs.Gt.p + bs.goff[q] + gs,
+                     basis_rows(E, I.sh_off, n0, d), !once);
+        });
+      }
+      if (work_rows) basis_edges(E, true);
+    });
     bs.dp_ready = true;
     return true;
   }
@@ -3423,8 +3467,9 @@ struct CConv : COp {
     int np = int(host.ins.size());
     bs.folded = basis_folds(E);
     if (bs.projected && (!bs.folded || bs.elements != E.present)) return false;
+    if (work_rows && !bs.folded) return false;
     basis_hzq(E);
-    basis_edges(E, false);
+    if (!work_rows) basis_edges(E, false);
     if (bs.folded) {  // (the linear's hook does the products, into its output)
       bs.fwd = true;
       if (E.fwd_schedule.enabled() && E.fwd_schedule.select(E) == Schedule::Basis &&
@@ -3468,7 +3513,7 @@ struct CConv : COp {
     if (bs.folded) {  // dE/dP from the linear's hook
       if (!bs.dp_ready) throw std::runtime_error("conv basis: the folded linear's backward did not run");
       bs.dp_ready = false;
-      basis_edges(E, true);
+      if (!work_rows) basis_edges(E, true);  // (else the linear's backward ran them, block by block)
       bs.fwd = false;
       return;
     }
@@ -8049,6 +8094,45 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       if (paired_planes() && !spl(E).paired_layout() && !spl(E).bspline()) return false;
     return !E.val(in[0]).needs_grad || (k_recv_ga(E) && k_recv(E) && !split_on(E, 'r', N));
   }
+  // Blocks of receivers (COp::block_rows): the kernels that take the edges of a range of rows from shifted row pointers.
+  // The receiver pass must add dE/dH itself, as a pass over the senders reads the gradient of all rows.
+  bool blocks_ok(CudaEngineImpl& E, bool grads) override {
+    if (!input_has_l() || !spline_w(E) || !k_fwd(E) || E.halo.on || E.alch || E.repeated_weights ||
+        E.fwd_schedule.enabled())
+      return false;
+    return !grads || (E.val(in[0]).needs_grad && ga_take(E) && rows_only(E, E.g.N));
+  }
+  // run(rows) for the whole view, or for each block with the kernels' row arguments moved to it
+  template <class Run>
+  void each_block(CudaEngineImpl& E, long long& Nn, RowRange& row, const void*& species, bool bwd, Run&& run) {
+    if (!block_rows) return run();
+    for (int64_t r0 = 0; r0 < E.gv.N; r0 += block_rows) {
+      const int64_t r1 = std::min<int64_t>(E.gv.N, r0 + block_rows);
+      if (bwd) block_with->backward_rows(E, r0, r1);
+      Nn = r1 - r0;
+      row = E.gv.rows();
+      row.begin += r0;
+      row.end += r0;
+      species = E.gv.species.p + r0;
+      run();
+      if (!bwd) block_with->forward_rows(E, r0, r1);
+    }
+  }
+  // The plan expected the basis path in blocks (work_rows), where the linear makes the products and this op's output has no
+  // memory, but the call cannot take that path: the output and its gradient get buffers of their own
+  void out_room(CudaEngineImpl& E) {
+    DValue& O = E.val(out);
+    const size_t n = size_t(E.gv.N * O.width());
+    if (!O.data.p) {
+      O.data.ensure(n);
+      E.stale_graph();
+    }
+    if (E.last_grads && O.needs_grad && !O.grad.p) O.grad.ensure(n);  // (zeroed at the backward's start, as every such buffer)
+  }
+  [[noreturn]] static void not_blocked(const char* pass) {
+    throw std::logic_error(std::string("conv: the plan runs this ") + pass +
+                           " in blocks of receivers, but its kernels cannot; set TM_CONV_BLOCKS=0 and report this");
+  }
   void forward(CudaEngineImpl& E) override {
     const WholeView whole(E);
     // TM_HALO_OVERLAP: the engine left this layer's exchange of H to this op (hx_now)
@@ -8059,6 +8143,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       return;
     }
     if (basis_forward(E, hx)) return;  // TM_CONV_BASIS
+    if (work_rows) out_room(E);
     const DValue& Yv = E.val(in[1]);
     const HIn hi = h_in(E);
     CUfunction kf = k_fwd(E);
@@ -8066,6 +8151,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     // place (not the host offload's row cache); otherwise the exchange first, as without the overlap
     const bool ov = hx && kf && E.gv.n0 == 0 && E.gv.N == E.g.N && hi.H == E.val(in[0]).data.p && E.g.n_interior >= 0;
     if (hx && !ov) E.halo_exchange(in[0], false);
+    if (block_rows && (!kf || ov || E.fwd_schedule.enabled())) not_blocked("forward");
     if (kf) {
       long long Nn = E.gv.N, NHn = hi.NH, n_beg = 0;
       int Ci = int(c.C);
@@ -8111,8 +8197,10 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       if (ordered_tile) {
         Ji = 1;
         if (env_flag("TM_DEBUG")) fprintf(stderr, "conv: SM100 shared ordered forward, N=%lld\n", Nn);
-        if (cuLaunchKernel(jit_fwd_tile, unsigned(Nn), 1, 1, 128, 1, 1, 0, E.stream, args, nullptr) != CUDA_SUCCESS)
-          throw cuda_detail::RuntimeError("ordered forward tile launch failed");
+        each_block(E, Nn, a_row, a_spr, false, [&] {
+          if (cuLaunchKernel(jit_fwd_tile, unsigned(Nn), 1, 1, 128, 1, 1, 0, E.stream, args, nullptr) != CUDA_SUCCESS)
+            throw cuda_detail::RuntimeError("ordered forward tile launch failed");
+        });
         return;
       }
       const bool ordered_mid = ordered_view && E.g.N > 4LL * E.n_sm && (E.mixed ? jit_fwd_mixed : jit_fwd_pair);
@@ -8184,8 +8272,10 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
                           !E.y_tiled && !E.repeated_weights && !E.fwd_schedule.enabled() && !split_on(E, 'f');
       if (slices && E.mixed && h16_jit && Nn >= 192 && Nn <= 512 && E.live() <= 64 * Nn) {
         Ji = 1;
-        if (cuLaunchKernel(jit_fwd_short, unsigned((Nn + 3) / 4), 4, 1, 128, 1, 1, 0, E.stream, args, nullptr) != CUDA_SUCCESS)
-          throw cuda_detail::RuntimeError("NVRTC short mixed forward kernel launch failed");
+        each_block(E, Nn, a_row, a_spr, false, [&] {
+          if (cuLaunchKernel(jit_fwd_short, unsigned((Nn + 3) / 4), 4, 1, 128, 1, 1, 0, E.stream, args, nullptr) != CUDA_SUCCESS)
+            throw cuda_detail::RuntimeError("NVRTC short mixed forward kernel launch failed");
+        });
         if (env_flag("TM_DEBUG")) fprintf(stderr, "conv: SM80 full-warp forward, N=%lld\n", Nn);
         return;
       }
@@ -8241,9 +8331,11 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
           E.gv.n0 == 0 && E.gv.N == E.g.N && Nn >= 4096 && Nn <= 65536 && E.live() >= 32 * Nn &&
           E.live() <= 128 * Nn && !E.halo.on && !E.alch && !E.checkpoint && !E.active_tile_rows &&
           !E.geo_tiled && !E.y_tiled && !E.repeated_weights && !E.fwd_schedule.enabled() && !split_on(E, 'f')) {
-        if (cuLaunchKernel(jit_fwd_md, 32, 4, unsigned((Nn + 127) / 128), 128, 1, 1, 0, E.stream, args, nullptr)
-            != CUDA_SUCCESS)
-          throw cuda_detail::RuntimeError("SM80 MD forward kernel launch failed");
+        each_block(E, Nn, a_row, a_spr, false, [&] {
+          if (cuLaunchKernel(jit_fwd_md, 32, 4, unsigned((Nn + 127) / 128), 128, 1, 1, 0, E.stream, args, nullptr)
+              != CUDA_SUCCESS)
+            throw cuda_detail::RuntimeError("SM80 MD forward kernel launch failed");
+        });
         if (env_flag("TM_DEBUG"))
           fprintf(stderr, "conv: SM80 MD forward, N=%lld\n", Nn);
         return;
@@ -8309,7 +8401,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         launch(nI, E.gv.N);
         ++E.hx_calls[0];
       } else {
-        launch(0, E.gv.N);
+        each_block(E, Nn, a_row, a_spr, false, [&] { launch(0, Nn); });
       }
       return;
     }
@@ -8441,6 +8533,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     const bool ga = ga_take(E) && kga && Hv.needs_grad && !fz && !hx && k_recv(E) && !split_on(E, 'r') &&
                     E.gv.n0 == 0 && E.gv.N == E.g.N && !E.geo_tiled && hi.H == Hv.data.p && Hv.grad.p;
     if (whole.on && !ga && Hv.needs_grad) E.whole_lists(E.gv.NH);
+    if (block_rows && !ga) not_blocked("backward");
     const bool joint_ga = ga && !gx && small_joint && kga == jit_recv_adjoint;
     // Keep the per-warp reduction throughout the two-block scheduling
     // range below. Choose on each launch because a model can change size.
@@ -8760,7 +8853,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         void* sum_arg = sizeof(fp) == 4 ? static_cast<void*>(&fp32_sum) : static_cast<void*>(&a_GX);
         void* args_gx[] = {&Nn, &NHn, &Ci, &Ji, &sp, &ws, &a_row, &a_snd, &a_sp, &a_spr, &a_r, &a_Y, &a_H, &a_GO, &a_gY,
                            &a_gr, &a_lq, &a_lt, sum_arg, &a_gxf, &a_vec, &a_gvec, &a_dvset};
-        launch(kga, unsigned(E.gv.N * J), args_gx);
+        each_block(E, Nn, a_row, a_spr, true, [&] { launch(kga, unsigned(Nn * J), args_gx); });
         k_conv_gx_fin<<<nblocks(n, 256), 256, 0, E.stream>>>(n, gxb.p, gxf.p, Hv.grad.p, std::ldexp(1.0, -gx_k()),
                                                              std::ldexp(1.0, -gx_k() - 52));
         if (ga_calls++ == 0 && env_flag("TM_DEBUG"))
@@ -8850,7 +8943,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         }
         void* args_ga[] = {&Nn, &NHn, &Ci, &Ji, &sp, &ws, &a_row, &a_snd, &a_sp, &a_spr, &a_r, &a_Y, &a_H, &a_GO, &a_gY,
                            &a_gr, &a_lq, &a_lt, &a_GH, &edge_arg, &a_gvec, &a_dvset};
-        launch(kga, unsigned(E.gv.N * J), args_ga);
+        each_block(E, Nn, a_row, a_spr, true, [&] { launch(kga, unsigned(Nn * J), args_ga); });
         if (short_compact && mode == Schedule::Compact && joint && kga == jit_recv_adjoint4)
           E.fwd_schedule.applied_epoch = E.graph_epoch;
         if (ga_calls++ == 0 && env_flag("TM_DEBUG"))

@@ -209,6 +209,19 @@ def adapt(name: str, source: str) -> str:
             linear = linear[:i] + linear[j:]
         linear = region(linear, "    // the small-row kernel needs every multiplicity",
                         "  void declare(CudaEngineImpl& E) override {", "  }\n")
+        # Blocks of receivers (TM_CONV_BLOCKS) are CUDA-only: the plan never asks for them on HIP.
+        linear = once(linear, """    if (block_rows) {  // the convolution had the products done
+      const fp* x = E.val(in[0]).data.p;
+      fp* y = E.val(out).data.p;
+      if (fold && E.gv.N > 0 && !use_tc(E, x, y) && !use_small(E, x, y)) fold->forward_inplace(E, y);
+      return;
+    }
+""", "")
+        linear = once(linear, """    if (block_rows) {  // the products run in the convolution's backward
+      rows_scaled = sc_rows;
+      return;
+    }
+""", "")
         # Count actual submissions in a separate event profile. In particular,
         # empty species ranges produce no calls and every repeated path counts.
         if linear.count("E.gemm(") != 4:
@@ -228,7 +241,8 @@ def adapt(name: str, source: str) -> str:
     forward_bias(E, y);""")
         linear = once(linear, "    for (auto& bb : bias) {", """  }
   void forward_bias(CudaEngineImpl& E, fp* y) {
-    const int64_t N = E.gv.N;
+    const Layout ly{E.gv.N, 0};
+    const int64_t r0 = ly.r0, N = ly.rows;
     for (auto& bb : bias) {""")
         linear = once(linear, "    if (!X.needs_grad) return;", """    if (!X.needs_grad) return;
     if (E.hip_linear_rows && grouped_linear<true>(E, gy, gx, !ovw(0))) return;""")
