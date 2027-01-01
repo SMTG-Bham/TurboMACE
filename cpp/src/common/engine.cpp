@@ -1086,10 +1086,8 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
   }
   plan(N, E, need_forces || need_virial);
   lap.stage(ProfileRecord::Plan);
-  // The long-range ops have OpenMP regions of their own. In long calls a thread that loses its core for a moment costs
-  // more than the faster start of the loops saves.
-  static const double team_ms = double(env_int("TM_TEAM_MS", 1000000));
-  par::with_team(!need_positions && (!tune || tuner_.best_ms() < team_ms), [&] {
+  // the long-range ops have OpenMP regions of their own
+  par::with_team(!need_positions, [&] {
   {
     Value& Y = values[Y_id];
     const int64_t nY = Y.cols;

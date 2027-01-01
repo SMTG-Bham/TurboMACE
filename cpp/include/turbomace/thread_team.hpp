@@ -3,7 +3,7 @@
 //
 // An OpenMP region wakes its threads and waits for them one after the other: 15 to 80 us for 72 to 112 threads, and a
 // call has 30 to 60 loops. The passes of a call therefore run in one region (with_team). Thread 0 runs the engine's code
-// and the others wait for its loops, which reach them, and report back, along a tree of cache lines.
+// and the others wait for its loops, which reach them, and report back, along a tree of cache lines: 2 to 8 us.
 //
 //   TM_FOR(n, 0, N, ns) { body };              iterations [0, N) in equal parts, one for each thread
 //   TM_FOR_DYN(n, 0, N, grain, ns) { body };   parts of `grain` iterations for whoever is free
@@ -27,14 +27,13 @@
 
 namespace turbomace::par {
 
-// For timing only, until one way of waiting is chosen.
-inline const int64_t yield_us = env_int("TM_TEAM_YIELD_US", 20), sleep_us = env_int("TM_TEAM_SLEEP_US", 10000);
-
 class Team {
  public:
   using Job = void (*)(void* body, int thread, int threads);
 
-  explicit Team(int threads) : go_(size_t(threads)), done_(size_t(threads)) {}
+  // `cores`: what the process may use. With fewer cores than threads a waiting thread gives up its core at once.
+  Team(int threads, int cores)
+      : go_(size_t(threads)), done_(size_t(threads)), spin_(threads > cores ? Clock::duration::zero() : Clock::duration(kSpin)) {}
 
   // Thread 0: runs job(body, t, threads) on every thread t and returns when all have finished.
   void run(Job job, void* body) {
@@ -63,7 +62,13 @@ class Team {
   }
 
  private:
+  using Clock = std::chrono::steady_clock;
   static constexpr int kWidth = 8;  // threads that wait on one cache line
+  // Loops follow each other within microseconds. A thread that waits stays awake, because one that wakes up can land on
+  // a busy core and hold up all others for milliseconds. Some time without work means that a thread lost its core or that
+  // thread 0 is busy, say with an exchange between processes: then it lets others run, and in the end it sleeps.
+  static constexpr std::chrono::milliseconds kSpin{1}, kYield{10};
+  static constexpr std::chrono::microseconds kSleep{100};
   struct alignas(128) Line {
     std::atomic<uint32_t> round{0};
     int threads = 0;
@@ -79,26 +84,15 @@ class Team {
     l.threads = threads;
     l.job = job;
     l.body = body;
-    l.round.store(round);  // sequentially consistent: notify_all then sees every thread that is going to sleep
-    l.round.notify_all();
+    l.round.store(round, std::memory_order_release);
   }
   void pass(int thread, Job job, void* body, uint32_t round) { pass_to(thread, job, body, round, threads_); }
-  void wait_below(int thread, uint32_t round) { wait_below(thread, round, threads_); }
-  void wait_below(int thread, uint32_t round, int threads) {
+  void wait_below(int thread, uint32_t round) const { wait_below(thread, round, threads_); }
+  void wait_below(int thread, uint32_t round, int threads) const {
     const int first = kWidth * thread + 1;
-    for (int c = first; c < first + kWidth && c < threads; ++c)
-      while (!wait_a_while(done_[size_t(c)].round, round)) {
-      }
+    for (int c = first; c < first + kWidth && c < threads; ++c) wait_for(done_[size_t(c)].round, round);
   }
-  static void wait_for(std::atomic<uint32_t>& line, uint32_t round) {
-    if (wait_a_while(line, round)) return;
-    for (uint32_t now; (now = line.load(std::memory_order_acquire)) != round;) line.wait(now, std::memory_order_acquire);
-  }
-  // Waits for `round`; false after 10 ms without it. Loops follow each other within microseconds. A thread that has
-  // waited for 20 us offers its core to others: the one that it waits for may be next in line there, and would get the
-  // core only after some milliseconds. It does not sleep yet, because a thread that wakes up can land on a busy core.
-  static bool wait_a_while(const std::atomic<uint32_t>& line, uint32_t round) {
-    using Clock = std::chrono::steady_clock;
+  void wait_for(const std::atomic<uint32_t>& line, uint32_t round) const {
     const auto here = [&](int times) {
       for (int i = 0; i < times; ++i) {
         if (line.load(std::memory_order_acquire) == round) return true;
@@ -106,15 +100,13 @@ class Team {
       }
       return false;
     };
-    if (here(64)) return true;
+    if (here(64)) return;
     const Clock::time_point start = Clock::now();
-    while (Clock::now() - start < std::chrono::microseconds(std::min(yield_us, sleep_us)))
-      if (here(16)) return true;
-    while (Clock::now() - start < std::chrono::microseconds(sleep_us)) {
-      if (here(1)) return true;
-      std::this_thread::yield();
-    }
-    return false;
+    while (Clock::now() - start < spin_)
+      if (here(16)) return;
+    while (!here(1))
+      if (Clock::now() - start < kYield) std::this_thread::yield();
+      else std::this_thread::sleep_for(kSleep);
   }
   static void pause() {
 #if defined(__x86_64__) || defined(_M_X64)
@@ -126,6 +118,7 @@ class Team {
 
   std::vector<Line> go_;    // go_[t] is written by thread t and read by threads kWidth t + 1 ... kWidth t + kWidth
   std::vector<Flag> done_;  // the last round that thread t and all threads below it have finished
+  const Clock::duration spin_;
   int threads_ = 1;
   uint32_t round_ = 0;
 };
@@ -134,13 +127,14 @@ class Team {
 inline thread_local Team* team = nullptr;
 
 // Runs f(), the passes of an engine call, on this thread with the loops' threads at hand. An exception leaves f() as
-// usual.
+// usual. TM_THREAD_TEAM=0: every loop is an OpenMP region of its own.
 template <class F>
 void with_team(bool on, F&& f) {
 #ifdef TURBOMACE_OPENMP
+  static const bool enabled = env_on("TM_THREAD_TEAM");
   const int threads = omp_get_max_threads();
-  if (on && threads > 1 && !omp_in_parallel()) {
-    Team t(threads);
+  if (on && enabled && threads > 1 && !omp_in_parallel()) {
+    Team t(threads, omp_get_num_procs());
     std::exception_ptr error;
 #pragma omp parallel num_threads(threads)
     {

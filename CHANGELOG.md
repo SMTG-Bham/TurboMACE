@@ -35,6 +35,9 @@
   (72 cores) and cells of up to 320 atoms 4 to 71% less on two Xeon 8480CL (112 cores). Larger cells take about the
   same time. Results are unchanged. `model.num_threads` sets a fixed count, and `TM_AUTO_THREADS=0` turns the
   [search](docs/reference/configuration.md#threads) off.
+- The loops of a CPU call share one set of threads that stay awake between them, instead of an OpenMP region each. With
+  all cores of a node, cells of up to 320 atoms take less time. Results are unchanged, except that fp64 calls with
+  `radial="exact"` change by rounding. `TM_THREAD_TEAM=0` returns to a region for every loop.
 - The CPU needs 48 bytes less per edge: the edge gradients are written into the memory of the node arrays, which are
   no longer needed then, and the unit vectors are formed where they are read. For SrTiO3 with a cutoff of 6 Å that is
   3.5 KB per atom, about 6% of the engine's memory for MACE-MPA-0 in fp32. Results are unchanged.

@@ -456,6 +456,11 @@ three-body term always use all threads.
 Energies, forces and stress have the same bits with any number of threads, apart from the
 last digits of D4 and the three-body term.
 
+The loops of a call share one set of threads, which stay awake between them. A thread that waits
+for more than 1 ms, say because another program uses its core, lets other threads run, and sleeps
+after 10 ms. `TM_THREAD_TEAM=0` starts and ends an OpenMP region for every loop instead, as models
+with long-range terms always do.
+
 `model.num_threads = 8` sets a fixed OpenMP count for inference, host neighbour search and
 host dispersion. `0` returns to the default, and `TM_AUTO_THREADS=0` turns the search off
 for all models. The calling thread's previous OpenMP settings are restored afterwards.
@@ -513,6 +518,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_KERNEL_CACHE=dir` | Set the CUDA kernel cache directory. The default is $XDG_CACHE_HOME/turbomace/kernels or ~/.cache/turbomace/kernels. Use 0 to disable disk caching. |
 | `TM_METAL_STATE=cpu/mps` | Choose host or resident MPS integrator state for Metal MD and relaxation. The default auto selects by run type and size. |
 | `TM_PROFILE=1` | Print per-operation timings and stages of host dispersion. CUDA profiling reports host time spent preparing each operation and the basis reconstruction error. It disables graph replay. |
+| `TM_THREAD_TEAM=0` | Start and end an OpenMP region for every loop of a CPU call instead of [one for all loops](#threads). |
 
 <details>
 <summary>Data transfer and neighbour lists</summary>
