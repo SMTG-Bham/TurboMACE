@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Force calls in fp64 take 10 to 22% less time on B200 for 512 to 20,480 atoms (MACE-OMAT-0 and MACE-MPA-0 medium).
+  The receiver that forms both gradients in one pass had been left out because its kernel keeps 8 bytes of local
+  memory. Results are unchanged.
+
 - The `Melchionna` barostat runs in the CUDA step graphs, and it, its
   thermostat and `MaskedMTK` take one loop on the CPU or one CUDA kernel each
   time they act on a step. The matrix exponentials of `Melchionna` no longer

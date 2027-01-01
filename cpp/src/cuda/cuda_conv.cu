@@ -7399,10 +7399,12 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         if (cuModuleGetFunction(&f, mod, "conv_recv_ga_jit_full") == CUDA_SUCCESS)
           jit_recv_full = f;
       }
+      // The joint fp64 receiver keeps 8 bytes at 253 registers and is still 10 to 22% faster than the separate
+      // passes on B200. Allow the same small frame as in the other fp64 kernels.
       auto receiver = [&](const char* name) -> CUfunction {
         CUfunction f = nullptr;
         if (built && f_ga && src.find(std::string(name) + "(") != std::string::npos &&
-            cuModuleGetFunction(&f, mod, name) == CUDA_SUCCESS && !spills(f)) return f;
+            cuModuleGetFunction(&f, mod, name) == CUDA_SUCCESS && !spills(f, sizeof(fp) == 8 ? 16 : 0)) return f;
         return nullptr;
       };
       jit_recv_adjoint = receiver("conv_recv_ga_jit_adjoint");
