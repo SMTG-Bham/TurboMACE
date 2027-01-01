@@ -2410,6 +2410,13 @@ struct CEmbed : COp {
 };
 
 struct CLinear : COp {
+  struct Window {  // the rows of a block of receivers (COp::block_rows)
+    int64_t r0 = 0, r1 = 0;
+  };
+  struct Layout {  // of node values stored per irreps block: [rows from r0][2l+1][mul]
+    int64_t rows = 0, r0 = 0;
+    int64_t at(int64_t off, int64_t row, int64_t dim) const { return rows * off + (row - r0) * dim; }
+  };
   Irreps ir_in, ir_out;
   std::vector<std::pair<int, int>> paths;
   std::vector<DBuf<fp>> W;
@@ -2887,9 +2894,12 @@ struct CLinear : COp {
   }
   // one segment per output block (forward) or input block (backward) and element range, its terms the paths into it
   // rs (forward, not narrow): the outputs of node n times 1 / (a rho_n + b) of the folded node_div (rho = rs)
+  // win: only its rows. The convolution's side (x in the forward, y in the backward) holds no others.
   void run_small(CudaEngineImpl& E, bool bwd, const fp* x, fp* y, bool accumulate, bool tc = false,
-                 bool narrow = false, const fp* rs = nullptr, CLinear* extra = nullptr) {
+                 bool narrow = false, const fp* rs = nullptr, CLinear* extra = nullptr, const Window* win = nullptr) {
     const int64_t N = E.gv.N;
+    const Layout whole{N, 0}, part = win ? Layout{win->r1 - win->r0, win->r0} : whole;
+    const Layout &lx = bwd ? whole : part, &ly = bwd ? part : whole;
     std::vector<std::pair<int64_t, int64_t>> rng;  // node ranges and their element
     std::vector<int> rel;
     if (!per_elem && !(ebias.p && !bwd)) {
@@ -2903,6 +2913,8 @@ struct CLinear : COp {
           rel.push_back(int(e % size_t(E.n_elements)));
         }
     }
+    if (win)
+      for (auto& r : rng) r = {std::max(r.first, win->r0), std::min(r.second, win->r1)};
     const auto& ep = E.gv.elem_ptr_h;
     const int element = extra ? int(std::upper_bound(ep.begin(), ep.end(), int64_t(0)) - ep.begin()) - 1 : 0;
     lsm::Args A{};
@@ -3218,7 +3230,7 @@ struct CLinear : COp {
       for (const auto& pq : paths) np += (bwd ? pq.first : pq.second) == int(by);
       if (bwd && np == 0 && accumulate) continue;  // the backward leaves input blocks no path reads alone
       if (bwd && np == 0 && tc) {  // overwriting (TM_ZERO_FOLD): such a block is zeroed
-        CK(cudaMemsetAsync(y + N * By.off, 0, sizeof(fp) * size_t(N * d * By.mul), E.stream));
+        CK(cudaMemsetAsync(y + ly.rows * By.off, 0, sizeof(fp) * size_t(ly.rows * d * By.mul), E.stream));
         continue;
       }  // (the small-row and narrow kernels write zeros for a segment without terms)
       const fp* bp = nullptr;
@@ -3227,10 +3239,10 @@ struct CLinear : COp {
           if (bb.first == int(by)) bp = bb.second.p;
       for (size_t r = 0; r < rng.size(); ++r) {
         const int64_t a0 = rng[r].first, rows = (rng[r].second - a0) * d;
-        if (rows == 0) continue;
+        if (rows <= 0) continue;
         if (A.nseg == lsm::MAXSEG || nterm + np > lsm::MAXTERM) flush();
         lsm::Seg& s = A.s[A.nseg++];
-        s.y = y + N * By.off + a0 * d * By.mul;
+        s.y = y + ly.at(By.off, a0, d * By.mul);
         s.bias = !bwd && ebias.p && int(by) == ebias_block ? ebias.p + int64_t(rel[r]) * By.mul : bp;
         s.rs = rs ? rs + a0 : nullptr;
         s.rd = int(d);
@@ -3250,7 +3262,7 @@ struct CLinear : COp {
           if ((bwd ? bi : bo) != int(by)) continue;
           const auto& Bx = ir_x.b[size_t(bwd ? bo : bi)];
           lsm::Term& t = A.t[nterm++];
-          t.x = x + N * Bx.off + a0 * d * Bx.mul;
+          t.x = x + lx.at(Bx.off, a0, d * Bx.mul);
           t.w = (use_wt ? Wt[k].p : W[k].p) +
                 (per_elem ? int64_t(rel[r]) * ir_in.b[size_t(bi)].mul * ir_out.b[size_t(bo)].mul : 0);
           t.K = Bx.mul;
@@ -3393,7 +3405,37 @@ struct CLinear : COp {
                     u->Wt.size() != 1 || p->Wt.size() != 2)) return nullptr;
     return u;
   }
+  // In blocks of rows with the convolution that writes x (COp::block_rows)
+  bool takes_rows() const override { return !fold_hook && may_overwrite(0); }
+  bool rows_scaled = false;  // the blocks' backward divides by the folded node_div's a rho + b
+  void forward_rows(CudaEngineImpl& E, int64_t r0, int64_t r1) override {
+    if (fold && r0 == 0) fold->consumer_fwd(E);
+    const Window win{r0, r1};
+    const fp* x = E.val(in[0]).data.p;
+    fp* y = E.val(out).data.p;
+    const fp* rs = fold && !fold->fwd_by_consumer ? E.val(fold->rho).data.p : nullptr;
+    if (use_tc(E, x, y)) run_small(E, false, x, y, false, true, false, rs, nullptr, &win);
+    else if (use_small(E, x, y)) run_small(E, false, x, y, false, false, false, rs, nullptr, &win);
+    else if (use_narrow(E)) run_small(E, false, x, y, false, false, true, nullptr, nullptr, &win);
+    else forward_blas(E, x, y, &win);
+  }
+  void backward_rows(CudaEngineImpl& E, int64_t r0, int64_t r1) override {
+    const Window win{r0, r1};
+    const fp* gy = E.val(out).grad.p;
+    fp* gx = E.val(in[0]).grad.p;
+    const fp* rs = rows_scaled ? E.val(fold->rho).data.p : nullptr;
+    if (use_tc(E, gy, gx, true)) run_small(E, true, gy, gx, false, true, false, rs, nullptr, &win);
+    else if (use_small(E, gy, gx)) run_small(E, true, gy, gx, false, false, false, nullptr, nullptr, &win);
+    else if (use_narrow(E)) run_small(E, true, gy, gx, false, false, true, nullptr, nullptr, &win);
+    else backward_blas(E, gy, gx, &win);
+  }
   void forward(CudaEngineImpl& E) override {
+    if (block_rows) {  // the convolution had the products done
+      const fp* x = E.val(in[0]).data.p;
+      fp* y = E.val(out).data.p;
+      if (fold && E.gv.N > 0 && !use_tc(E, x, y) && !use_small(E, x, y)) fold->forward_inplace(E, y);
+      return;
+    }
     if (fold) fold->consumer_fwd(E);  // (TM_SYMCON_DIVF: when true, y's reader does the node_div; x written unscaled)
     if (fold_hook && fold_hook(E, false)) return;
     if (auto* u = sibling(E, false)) {
@@ -3424,14 +3466,16 @@ struct CLinear : COp {
     forward_blas(E, x, y);
     if (fold) fold->forward_inplace(E, y);
   }
-  void forward_blas(CudaEngineImpl& E, const fp* x, fp* y) {
-    const int64_t N = E.gv.N;
+  void forward_blas(CudaEngineImpl& E, const fp* x, fp* y, const Window* win = nullptr) {
+    const Layout ly{E.gv.N, 0}, lx = win ? Layout{win->r1 - win->r0, win->r0} : ly;
+    const int64_t r0 = lx.r0, N = lx.rows;  // these rows
     // the first path into an output block overwrites it (beta 0); blocks no path writes are zeroed
     std::vector<char> written(ir_out.b.size(), 0);
     for (size_t k = 0; k < paths.size(); ++k) written[size_t(paths[k].second)] = 1;  // (element ranges cover all rows)
     for (size_t b = 0; b < ir_out.b.size(); ++b)
       if (!written[b])
-        CK(cudaMemsetAsync(y + N * ir_out.b[b].off, 0, sizeof(fp) * N * ir_out.block_dim(int(b)), E.stream));
+        CK(cudaMemsetAsync(y + ly.at(ir_out.b[b].off, r0, ir_out.block_dim(int(b))), 0,
+                           sizeof(fp) * N * ir_out.block_dim(int(b)), E.stream));
     std::vector<char> first(ir_out.b.size(), 1);
     for (size_t k = 0; k < paths.size(); ++k) {
       auto [bi, bo] = paths[k];
@@ -3442,26 +3486,27 @@ struct CLinear : COp {
       first[size_t(bo)] = 0;
       if (!per_elem) {
         E.gemm(false, false, N * d, Bo.mul, Bi.mul, 1.0, x + N * Bi.off, Bi.mul, W[k].p, Bo.mul,
-               beta, y + N * Bo.off, Bo.mul);
+               beta, y + ly.at(Bo.off, r0, d * Bo.mul), Bo.mul);
       } else {
         const auto& ep = E.gv.elem_ptr_h;  // range e holds element e % n_elements (ghost ranges follow)
         for (size_t e = 0; e + 1 < ep.size(); ++e) {
-          const int64_t a = ep[e], b = ep[e + 1];
-          if (b == a) continue;
-          E.gemm(false, false, (b - a) * d, Bo.mul, Bi.mul, 1.0, x + N * Bi.off + a * d * Bi.mul,
+          const int64_t a = std::max(ep[e], r0), b = std::min(ep[e + 1], r0 + N);
+          if (b <= a) continue;
+          E.gemm(false, false, (b - a) * d, Bo.mul, Bi.mul, 1.0, x + lx.at(Bi.off, a, d * Bi.mul),
                  Bi.mul, W[k].p + int64_t(e % size_t(E.n_elements)) * Bi.mul * Bo.mul, Bo.mul, beta,
-                 y + N * Bo.off + a * d * Bo.mul, Bo.mul);
+                 y + ly.at(Bo.off, a, d * Bo.mul), Bo.mul);
         }
       }
     }
     for (auto& bb : bias) {
       const auto& Bo = ir_out.b[bb.first];
       k_bias<<<nblocks(N * Bo.mul, 256), 256, 0, E.stream>>>(N, Bo.mul, bb.second.p,
-                                                             y + N * Bo.off);
+                                                             y + ly.at(Bo.off, r0, Bo.mul));
     }
     if (ebias.p && N) {
       const auto& Bo = ir_out.b[size_t(ebias_block)];
-      k_bias_elem<<<nblocks(N * Bo.mul, 256), 256, 0, E.stream>>>(N, Bo.mul, ebias.p, E.gv.species.p, y + N * Bo.off);
+      k_bias_elem<<<nblocks(N * Bo.mul, 256), 256, 0, E.stream>>>(N, Bo.mul, ebias.p, E.gv.species.p + r0,
+                                                                  y + ly.at(Bo.off, r0, Bo.mul));
     }
   }
   void backward(CudaEngineImpl& E) override {
@@ -3486,6 +3531,10 @@ struct CLinear : COp {
     const bool sc_rows = fold && !byc && rows_bwd && X.needs_grad && N > 0 && use_tc(E, gy, gx, true) && tc2_on(E);
     if (fold) fold->backward(E, E.val(out).data.p, E.val(out).grad.p, X.needs_grad && !sc_rows, ovw(1));
     if (!X.needs_grad) return;
+    if (block_rows) {  // the products run in the convolution's backward
+      rows_scaled = sc_rows;
+      return;
+    }
     if (N > 0 && use_tc(E, gy, gx, true)) {
       run_small(E, true, gy, gx, !ovw(0), true, false, sc_rows ? E.val(fold->rho).data.p : nullptr);
       return;
@@ -3498,8 +3547,14 @@ struct CLinear : COp {
       run_small(E, true, gy, gx, !ovw(0), false, true);
       return;
     }
-    std::vector<char> first(ir_in.b.size(), ovw(0) ? 1 : 0);  // overwrite: the first path into a block sets it
-    if (ovw(0) && !all_hit()) {  // (TM_ZERO_FOLD) and blocks no path reads are zeroed
+    backward_blas(E, gy, gx);
+  }
+  void backward_blas(CudaEngineImpl& E, const fp* gy, fp* gx, const Window* win = nullptr) {
+    const Layout ly{E.gv.N, 0}, lx = win ? Layout{win->r1 - win->r0, win->r0} : ly;
+    const int64_t r0 = lx.r0, N = lx.rows;  // these rows
+    const bool set = win || ovw(0);
+    std::vector<char> first(ir_in.b.size(), set ? 1 : 0);  // overwrite: the first path into a block sets it
+    if (set && !all_hit()) {  // (TM_ZERO_FOLD) and blocks no path reads are zeroed
       std::vector<char> hit(ir_in.b.size(), 0);
       for (const auto& pq : paths) hit[size_t(pq.first)] = 1;
       for (size_t b = 0; b < ir_in.b.size(); ++b)
@@ -3514,16 +3569,16 @@ struct CLinear : COp {
       const double beta = first[size_t(bi)] ? 0.0 : 1.0;
       first[size_t(bi)] = 0;
       if (!per_elem) {
-        E.gemm(false, true, N * d, Bi.mul, Bo.mul, 1.0, gy + N * Bo.off, Bo.mul, W[k].p, Bo.mul,
+        E.gemm(false, true, N * d, Bi.mul, Bo.mul, 1.0, gy + ly.at(Bo.off, r0, d * Bo.mul), Bo.mul, W[k].p, Bo.mul,
                beta, gx + N * Bi.off, Bi.mul);
       } else {
         const auto& ep = E.gv.elem_ptr_h;  // range e holds element e % n_elements (ghost ranges follow)
         for (size_t e = 0; e + 1 < ep.size(); ++e) {
-          const int64_t a = ep[e], b = ep[e + 1];
-          if (b == a) continue;
-          E.gemm(false, true, (b - a) * d, Bi.mul, Bo.mul, 1.0, gy + N * Bo.off + a * d * Bo.mul,
+          const int64_t a = std::max(ep[e], r0), b = std::min(ep[e + 1], r0 + N);
+          if (b <= a) continue;
+          E.gemm(false, true, (b - a) * d, Bi.mul, Bo.mul, 1.0, gy + ly.at(Bo.off, a, d * Bo.mul),
                  Bo.mul, W[k].p + int64_t(e % size_t(E.n_elements)) * Bi.mul * Bo.mul, Bo.mul, beta,
-                 gx + N * Bi.off + a * d * Bi.mul, Bi.mul);
+                 gx + lx.at(Bi.off, a, d * Bi.mul), Bi.mul);
         }
       }
     }
