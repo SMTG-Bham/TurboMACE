@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- B-spline radial tables meet `spline_tol` again after a run moves to structures with fewer elements. Relaxations, MD
+  and path integrals with one loaded model kept rows that were searched for larger column scales: with MACE-OMAT-0 in
+  fp64, relaxing O₂ after MgO left an error of 1.1e-7 in the tables instead of 1e-8, and of 1.6e-8 eV/Å in the forces.
+  Models with a table for each element pair were affected. Tables of calls to `compute` were not.
+
 - Force calls in fp64 take 10 to 22% less time on B200 for 512 to 20,480 atoms (MACE-OMAT-0 and MACE-MPA-0 medium).
   The receiver that forms both gradients in one pass had been left out because its kernel keeps 8 bytes of local
   memory. Results are unchanged.

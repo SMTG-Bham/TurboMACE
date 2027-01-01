@@ -1,4 +1,4 @@
-"""Spline tables of a growing element set: the build that reuses the tables of earlier calls (TM_TABLE_INCR)
+"""Spline tables of a changing element set: the build that reuses the tables of earlier calls (TM_TABLE_INCR)
 against the full rebuild (TM_TABLE_INCR=0), on the CPU and on CUDA. The tables themselves (TM_TABLE_HASH: a hash of
 the table bytes, the pair index and the grids, with the stored-table error) and every result must be bit-identical.
 The CPU builds its B-spline tables by default and cubic tables with TM_BSPLINE=0.
@@ -31,6 +31,8 @@ out = []
 for zs, budget in zip(%(stages)r, %(budgets)r, strict=True):
     if budget is not None:
         tm.engine.set_options(True, tm.spline_tol, budget)
+    if %(replace)r:
+        tm.engine.set_present_elements(tm.species_of(np.unique(zs)).tolist())
     pos = np.array([[0.0, 0, 0], [1.1, 0.2, 0.1], [0.3, 1.2, 0.1], [1.4, 1.5, 0.3], [2.6, 0.1, 1.0], [0.2, 2.5, 1.9]])
     at = Atoms(numbers=(list(zs) * 3)[:6], positions=pos[:6] * 1.1, cell=[4.2, 4.4, 4.6], pbc=True)
     r = tm.compute(at, forces=True, stress=True)
@@ -40,10 +42,14 @@ print("RESULT" + json.dumps(out))
 """
 
 STAGES = [(1, 6), (1, 6, 8), (1, 6, 7, 8), (1, 6, 7, 8, 9)]
+GROUPS = [(1, 6, 7, 8, 9), (1, 8), (6, 9), (1, 6, 7, 8), (1, 6, 7, 8, 9)]  # sets that lose elements and grow again
 
-def run(device, variant, precision, env, stages=STAGES, budgets=None):
+
+def run(device, variant, precision, env, stages=STAGES, budgets=None, replace=False):
+    """``replace``: the engine holds the elements of each stage alone, as MD and relaxation drivers set them for a
+    group of structures, instead of all elements so far."""
     code = CHILD % {"tests": str(ROOT / "tests"), "device": device, "variant": variant, "precision": precision,
-                    "stages": stages, "budgets": budgets or [None] * len(stages)}
+                    "stages": stages, "budgets": budgets or [None] * len(stages), "replace": replace}
     env = dict(env, TM_TABLE_HASH="1", TM_PROFILE="1")
     if device == "cuda":
         env["TM_TABLE_TRACE"] = "1"
@@ -88,6 +94,20 @@ def test_incremental_tables_bit_identical(device, tables, variant, precision):
     assert not any(ref_reused)
     assert any(new_reused)  # the reuse path ran (without it the comparison would be a rebuild against a rebuild)
     print(device, tables, variant, precision, "reused per build:", new_reused)
+
+
+@pytest.mark.parametrize("variant,precision", [("agnesi_zbl", "fp64"), ("nonlinear", "fp64"), ("agnesi_zbl", "fp32")])
+@pytest.mark.parametrize("device,tables", [("cpu", "bspline"), ("cpu", "cubic"),
+                                           pytest.param("cuda", "cubic", marks=[pytest.mark.cuda, requires_cuda])])
+def test_incremental_tables_with_fewer_elements(device, tables, variant, precision):
+    """Without some of its elements a set can have smaller column scales. Rows searched with the larger scales may
+    then miss the tolerance, so the build must search them again instead of keeping them."""
+    env = {"TM_BSPLINE": "1" if tables == "bspline" else "0"}
+    ref, ref_hashes, _ = run(device, variant, precision, dict(env, TM_TABLE_INCR="0"), GROUPS, replace=True)
+    new, new_hashes, new_reused = run(device, variant, precision, env, GROUPS, replace=True)
+    assert len(new_hashes) == len(GROUPS) and new_hashes == ref_hashes
+    assert new == ref
+    assert any(new_reused)  # the last set only adds an element and still keeps rows
 
 
 @pytest.mark.parametrize("variant", ["agnesi_zbl", "nonlinear"])
