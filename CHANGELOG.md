@@ -30,6 +30,11 @@
 - Atoms need less memory: node arrays take 38.7 instead of 46.7 KB per atom for MACE-MPA-0 on CUDA in fp32 without
   tiles, and 45.8 instead of 51.9 KB for MACE-MP-0 medium on the CPU. CUDA builds its radial tables with a quarter of
   the temporary memory, which set the peak of small systems. Results are unchanged.
+- CPU calls find out how many of the `OMP_NUM_THREADS` threads are fastest, and loops that are too short to share stay
+  on one thread. With all cores of a node allowed, cells of up to 200 atoms take 7 to 55% less time on two Xeon 8360Y
+  (72 cores) and cells of up to 320 atoms 4 to 71% less on two Xeon 8480CL (112 cores). Larger cells take about the
+  same time. Results are unchanged. `model.num_threads` sets a fixed count, and `TM_AUTO_THREADS=0` turns the
+  [search](docs/reference/configuration.md#threads) off.
 - The CPU needs 48 bytes less per edge: the edge gradients are written into the memory of the node arrays, which are
   no longer needed then, and the unit vectors are formed where they are read. For SrTiO3 with a cutoff of 6 Å that is
   3.5 KB per atom, about 6% of the engine's memory for MACE-MPA-0 in fp32. Results are unchanged.
