@@ -346,7 +346,7 @@ std::vector<Run> choose_grids(int64_t P, int NS, double tol, const std::vector<u
   return runs;
 }
 
-// What a build leaves for the next one, with more elements: the grid of every pair, and what it depended on.
+// What a build leaves for the next one: the grid of every pair, and what it depended on.
 struct PairTable {
   std::pair<int64_t, int64_t> key;  // RadialOp::assign_pairs
   std::vector<Run> runs;            // row0 in the table
@@ -367,11 +367,23 @@ struct Build {
   }
 };
 
+// The scale that errors are relative to: each column's largest |R| over the pairs, at least 1e-6 of the largest
+inline std::vector<double> column_scale(const std::vector<PairTable>& pairs, int64_t n_out) {
+  std::vector<double> scale(size_t(n_out), 0.0);
+  for (const PairTable& t : pairs)
+    for (size_t c = 0; c < scale.size(); ++c) scale[c] = std::max(scale[c], t.columns[c]);
+  double most = 0;
+  for (double v : scale) most = std::max(most, v);
+  for (double& v : scale) v = std::max(v, 1e-6 * most);
+  return scale;
+}
+
 // The grids of a build. now holds its settings, before the previous build. columns(list, now.pairs) gives the column
 // maxima of the pairs in list, err(runs, scale, e) the errors with that column scale, runs with the pairs' numbers.
-// A pair keeps its rows (from) when every decision of its search stays the same. The column scale only grows with the
-// elements, so an error within the tolerance stays within it, and a miss is checked in the column that caused it: its
-// error may fall, but not so far that another interval count would follow.
+// A pair keeps its rows (from) when every decision of its search stays the same. Where no column's scale has become
+// smaller, an error within the tolerance stays within it, and a miss is checked in the column that caused it: its
+// error may fall, but not so far that another interval count would follow. Without some of the elements a scale can
+// become smaller, and every pair is searched again: a build records its misses, not the errors that were in tolerance.
 // The result is therefore the one of a build from nothing. False when a segment needs too many intervals.
 template <class Columns, class Err, class Checked>
 bool plan(Build& now, const Build& before, const std::vector<std::pair<int64_t, int64_t>>& keys, Columns&& columns,
@@ -394,19 +406,19 @@ bool plan(Build& now, const Build& before, const std::vector<std::pair<int64_t, 
     t.columns = before.pairs[size_t(t.from)].columns;
   }
   if (!list.empty()) columns(list, now.pairs);
-  scale.assign(size_t(now.n_out), 0.0);
-  for (const PairTable& t : now.pairs)
-    for (size_t c = 0; c < scale.size(); ++c) scale[c] = std::max(scale[c], t.columns[c]);
-  double most = 0;
-  for (double v : scale) most = std::max(most, v);
-  for (double& v : scale) v = std::max(v, 1e-6 * most);
+  scale = column_scale(now.pairs, now.n_out);
+  bool keep = !have.empty();
+  if (keep) {
+    const std::vector<double> old = column_scale(before.pairs, now.n_out);
+    for (size_t c = 0; c < scale.size(); ++c) keep = keep && scale[c] >= old[c];
+  }
   list.clear();
   for (size_t k = 0; k < P; ++k) {
     PairTable& t = now.pairs[k];
     if (t.from >= 0) {
       const PairTable& old = before.pairs[size_t(t.from)];
-      if (std::all_of(old.misses.begin(), old.misses.end(),
-                      [&](const Miss& m) { return m.raw / scale[size_t(m.col)] > m.above; })) {
+      if (keep && std::all_of(old.misses.begin(), old.misses.end(),
+                              [&](const Miss& m) { return m.raw / scale[size_t(m.col)] > m.above; })) {
         t.runs = old.runs;
         t.misses = old.misses;
         t.stored = old.stored;
