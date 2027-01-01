@@ -368,7 +368,7 @@ contacts. Leave the variable unset for the usual fp32 calculation.
 
 `tm.load` defaults to CPU, fp64 features and spline radial functions. Select `device="cuda:0"` for NVIDIA, `device="metal", precision="fp32"` for Apple, or `device="hip:0"` for AMD. Set `elements=[...]` to prepare tables for known atomic numbers. CUDA selects first-layer basis columns from the current graph and caches products for up to three previous compositions. For numerical comparisons, `radial="exact"` evaluates the radial network on CPU, CUDA, HIP or Metal. Metal exact evaluation still uses fp32. Read [Options and environment variables](../reference/configuration.md) for table budgets and load options, and [Accuracy and validation](../accuracy.md) for measured tolerances.
 
-Set `num_threads` for CPU allocations, `head` for multihead checkpoints and `polar_open_cell` to override the exported open-cell convention.
+On a CPU, set `OMP_NUM_THREADS` to the cores of the allocation. The engine uses [as many of them as are fastest](../reference/configuration.md#threads), and `num_threads` sets a fixed count. Set `head` for multihead checkpoints and `polar_open_cell` to override the exported open-cell convention.
 
 AVX-512 CPUs automatically use wider convolution kernels for forces and
 stress on eligible channel counts. Existing files benefit without re-export.

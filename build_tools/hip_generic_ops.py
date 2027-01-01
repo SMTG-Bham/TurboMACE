@@ -121,6 +121,9 @@ def _conv(source: str) -> str:
     forward = _replace(forward, "    const WholeView whole(E);\n", "")
     # (the first-layer radial basis path, TM_CONV_BASIS, uses the CUDA tensor-core GEMM and is not ported)
     forward = _replace(forward, "    if (basis_forward(E, hx)) return;  // TM_CONV_BASIS\n", "")
+    # (nor are blocks of receivers, TM_CONV_BLOCKS: no op here offers them to the plan)
+    forward = _replace(forward, "    if (work_rows) out_room(E);\n", "")
+    forward = _replace(forward, "    if (block_rows && (!kf || ov || E.fwd_schedule.enabled())) not_blocked(\"forward\");\n", "")
     # Exact weights can be materialised lazily. Request each view once.
     forward = _replace(forward, "c, spl(E), wsrc(E), E.gv.rows()", "c, spl(E), weights, E.gv.rows()")
     forward = _replace(forward, "    k_conv_fwd<<<", """    const auto weights = wsrc(E);

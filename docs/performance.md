@@ -217,7 +217,7 @@ the shared OPES state to verify its digest at every checkpoint.
 
 ## Choosing settings for speed and memory
 
-- **CPU.** Set `num_threads` to the cores available to the model. For several CPU jobs, bind each job to its own cores. On NUMA machines also bind its memory to the same socket.
+- **CPU.** Set `OMP_NUM_THREADS` to the cores available to the process. The engine takes [as many of them as are fastest](reference/configuration.md#threads). For several CPU jobs, bind each job to its own cores. On NUMA machines also bind its memory to the same socket.
 - **GPU.** Batch independent small structures. Request only the outputs you need. Validate fp32 against a representative fp64 calculation before switching precision. See [accuracy targets](accuracy.md).
 - **Large systems.** CUDA selects tiles when a full call exceeds device memory. Check `model.engine.memory_report()` for engine allocations. PyTorch's memory counters cover only allocations through its allocator. See [large systems](guide/large-systems.md).
 - **AMD GPUs.** Use the MI210 reports for the measured model, hardware and software configuration. See [the HIP guide](guide/hip.md).
@@ -1070,6 +1070,22 @@ calls on 25.74 million atoms in fp32 and 13.05 million in fp64 (SrTiO₃, MACE-O
 medium). Untiled capacities were 1.60 million and 0.847 million respectively. The 25,738,940-atom probe took 118.97 s for its third call and used 65.89 GB of pinned host memory. The 26.19 million-atom probe exceeded available memory.
 
 Under the same three-call capacity protocol, untiled Symmetrix-XL 0.2.0 reached 1.352 million (speed profile) and 1.080 million (capacity profile) in fp32, and 0.541 million and 0.446 million respectively in fp64. Tiled Symmetrix-XL 0.2.0 reached 8.86 million in fp32 and 5.46 million in fp64 through its LAMMPS pair style. These capacities were measured by 9 December 2026.
+
+From 131,072 atoms, and before any tiles where memory is short, untiled calls run each wide convolution together with the
+linear map after it in blocks of atoms ([`TM_CONV_BLOCKS`](reference/configuration.md)). The largest SrTiO₃ cells
+that complete the three calls without tiles with MACE-MPA-0, measured on 1 January 2027:
+
+| GPU | Precision | Without blocks | With blocks |
+| --- | --- | --- | --- |
+| B200, 183 GB | fp32 | 2,756,840 atoms | 3,893,440 atoms |
+| B200, 183 GB | fp64 | 1,437,480 atoms | 2,109,375 atoms |
+| A100, 40 GB | fp32 | 552,960 atoms | 787,320 atoms |
+| A100, 40 GB | fp64 | 296,595 atoms | 425,920 atoms |
+
+With 625,000 atoms on the B200, the peak of the whole GPU falls from 36.6 to 27.3 GiB in fp32 and from 64.6 to 46.0 GiB
+in fp64, and a step takes 229 instead of 228 ms and 402 instead of 401 ms. On the 40 GB A100 the fp32 cell fits without
+tiles, and a step takes 683 instead of 1,025 ms. Below 131,072 atoms nothing changes unless memory is short: two
+blocks cost 0.5 to 2.4% at 20,480 atoms and eight blocks 4 to 12%.
 
 ![Single-GPU cell capacity by precision, implementation and memory mode](_static/paper/capacity.svg)
 

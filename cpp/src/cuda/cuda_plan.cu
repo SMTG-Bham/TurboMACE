@@ -20,6 +20,32 @@ static const std::set<std::string>& long_range_ops() {
   return s;
 }
 
+// Rows in a block of receivers for an untiled call of N nodes, 0: no blocks
+int64_t CudaEngineImpl::block_size(int64_t N) const {
+#if defined(__HIPCC__)
+  (void)N;
+  return 0;  // (not measured)
+#else
+  const char* v = std::getenv("TM_CONV_BLOCKS");  // (read per call: the tests set it)
+  int64_t n = 0;
+  if (v && *v) n = std::min<int64_t>(std::atoll(v), N);
+  else if (block_short) n = std::min<int64_t>(N / 4096, 8);
+  else n = std::min<int64_t>(N / 65536, 8);
+  if (n < 2) return 0;
+  const int64_t rows = (N + n - 1) / n;
+  return std::min(N, v && *v ? rows : (rows + 127) / 128 * 128);  // (whole tiles of the 128-row kernels)
+#endif
+}
+
+// Whether an untiled call whose memory `need` estimates fits in `avail` bytes, with more blocks of receivers if it does
+// not fit otherwise (they cost far less than tiles or a second forward pass)
+bool CudaEngineImpl::blocks_fit(const std::function<int64_t()>& need, double avail) {
+  block_short = false;
+  if (double(need()) <= avail) return true;
+  block_short = true;  // (also for a second forward pass, whose last layer can take blocks)
+  return double(need()) <= avail;
+}
+
 // The schedule is a list of events: geometry, forward of every op, the start of the backward pass (the
 // energy gradient is seeded), then for each op in reverse an optional replay block (checkpointing)
 // followed by its backward. Times are positions in that list. Intervals are inclusive, so an op's inputs
@@ -51,6 +77,9 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
         f->y_kept = false;
         div_taken |= int64_t(1) << (i % 63);
       }
+  // Blocks of receivers
+  int64_t rb = enabled && !tr && !lr ? block_size(N) : 0;
+  if (rb >= N) rb = 0;
   // The ops' workspaces (COp::arena_work; TM_PLAN_WORK=0: each op has its own buffer). The dry runs of the tile choice
   // do not count them, as they are placed only beside the node values that an untiled plan has anyway.
   static const bool work_on = env_on("TM_PLAN_WORK");
@@ -59,21 +88,68 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
     const COp* last;
     int64_t n;
   };
-  std::vector<Work> works;
+  std::vector<Work> works, block_works;  // block_works: with one block's rows, in the plan like any value
   int64_t work_taken = 0;
-  if (work_on && enabled && !dry && !tr && !checkpoint)
+  if (work_on && enabled && !tr && !checkpoint)
     for (auto& op : ops) {
       const COp* last = op.get();
-      const int64_t n = (op->arena_work(*this, N, last) + 63) / 64 * 64;
-      if (n) works.push_back({op.get(), last, n});
-      work_taken += n;
+      int64_t n = op->arena_work(*this, N, last);
+      const bool block = n && rb && N > 4096 && last != op.get() && op->basis_in_blocks();
+      if (block) n = n / N * rb;
+      n = (n + 63) / 64 * 64;
+      if (block) block_works.push_back({op.get(), last, n});
+      else if (n && !dry) works.push_back({op.get(), last, n});
+      if (block || !dry) work_taken += n;
     }
+  auto unused = [&](int k) {  // (the linear makes the products of a convolution with a block's workspace: no output)
+    return std::any_of(block_works.begin(), block_works.end(), [&](const Work& w) { return w.op->out == k; });
+  };
+  // and a convolution on features with l > 0 with the linear right after it, the one reader of its output
+  std::vector<std::pair<int, int>> blocked;  // (convolution, linear)
+  auto find_blocked = [&] {
+    for (int i = 0; rb && i + 1 < int(ops.size()); ++i) {
+      COp &cv = *ops[size_t(i)], &ln = *ops[size_t(i + 1)];
+      const int v = cv.out;
+      if (cv.tag != "conv" || v < 0 || ln.in.empty() || ln.in[0] != v || !ln.takes_rows()) continue;
+      int uses = 0;
+      for (const auto& op : ops) {
+        uses += int(std::count(op->in.begin(), op->in.end(), v));
+        if (op->bwd_grad_extra() == v) ++uses;
+      }
+      for (const auto* l : {&out_values, &grad_out_values}) uses += int(std::count(l->begin(), l->end(), v));
+      const bool replayed = checkpoint && std::any_of(ops.begin() + i + 1, ops.end(), [](const auto& op) {
+        return op->tag == "conv";  // (only the last layer is not)
+      });
+      if (uses == 1 && !replayed && cv.blocks_ok(*this, grads)) blocked.push_back({i, i + 1});
+    }
+  };
+  find_blocked();
+  int64_t blocked_rows = blocked.empty() && block_works.empty() ? 0 : rb;
   if (!dry && plan_key[0] == N && plan_key[1] == int64_t(checkpoint) && plan_key[2] == int64_t(grads) &&
       plan_key[3] == tr && plan_key[4] == int64_t(tile_keep) && plan_key[5] == topology &&
       plan_key[6] == int64_t(h_offload) && plan_key[7] == int64_t(hk_plan) && plan_key[8] == div_taken &&
-      plan_key[9] == work_taken)
+      plan_key[9] == work_taken && plan_key[10] == blocked_rows)
     return arena_used;
   reorder_ops(tr > 0 && enabled);
+  if (rb) {  // (the last plan may have left a tiled order)
+    blocked.clear();
+    find_blocked();
+    blocked_rows = blocked.empty() && block_works.empty() ? 0 : rb;
+  }
+  if (!dry) {
+    for (auto& op : ops) {
+      op->block_with = nullptr;
+      op->block_rows = op->work_rows = 0;
+    }
+    for (const Work& w : block_works) w.op->work_rows = rb;
+    for (const auto& [i, j] : blocked) {
+      ops[size_t(i)]->block_with = ops[size_t(j)].get();
+      ops[size_t(j)]->block_with = ops[size_t(i)].get();
+      ops[size_t(i)]->block_rows = ops[size_t(j)]->block_rows = rb;
+    }
+    blocks_planned = blocked_rows ? (N + rb - 1) / rb : 0;
+    if (plan_key[10] != blocked_rows || plan_key[9] != work_taken) stale_graph();  // (a captured graph has the other launches)
+  }
   if (!dry)
     for (auto& op : ops) {
       op->work_fwd = op->work_bwd = nullptr;
@@ -413,6 +489,19 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
     }
   }
 
+  // the two ops of a pair run together, block by block, and the value between them has one block's rows
+  std::vector<char> block_value(static_cast<size_t>(n_val), 0);
+  for (const auto& [i, j] : blocked) {
+    f_lo[size_t(j)] = f_lo[size_t(i)];
+    f_hi[size_t(i)] = f_hi[size_t(j)];
+    if (b_lo[size_t(j)] >= 0 && b_hi[size_t(i)] >= 0) {
+      b_lo[size_t(i)] = b_lo[size_t(j)];
+      b_hi[size_t(j)] = b_hi[size_t(i)];
+    }
+    block_value[size_t(ops[size_t(i)]->out)] = 1;
+  }
+  auto rows_of = [&](int k) { return block_value[size_t(k)] ? rb : N; };
+
   // The offloaded inputs (h_candidate, now also not recomputed): their device buffer ends after their last forward
   // reader; the layer's backward reads the tile's sender rows from a device cache that lives only during that block.
   h_list.clear();
@@ -626,9 +715,27 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
                     h.direct ? f_lo[size_t(f)] : b_lo[size_t(f)], b_hi[size_t(f)]});
   }
   auto align = [](int64_t n) { return (n + 63) / 64 * 64; };  // 256 B in fp32
+  // Values whose gradient takes their place (COp::grad_in_place; TM_GRAD_IN_PLACE=0: both have a buffer): the op whose
+  // backward reads the value last is the first to write its gradient. Not on small graphs, where some kernels do both
+  // passes at once and need both arrays, and where it saves little.
+  static const bool in_place_on = env_on("TM_GRAD_IN_PLACE");
+  std::vector<std::pair<fp**, fp**>> shared;  // (an array, and the one in whose place it is)
+  auto in_place = [&](int k, int hi) {  // hi: the value's last read
+    if (!in_place_on || !grads || tr || N <= 4096 || !values[size_t(k)].needs_grad || g[size_t(k)].hi < 0 ||
+        g[size_t(k)].lo != hi)
+      return false;
+    for (int i = 0; i < n_ops; ++i) {
+      if (t_bwd[size_t(i)] != hi) continue;
+      const COp& op = *ops[size_t(i)];
+      const auto q = std::find(op.in.begin(), op.in.end(), k);
+      return std::count(op.in.begin(), op.in.end(), k) == 1 && op.may_overwrite(int(q - op.in.begin())) &&
+             op.grad_in_place(int(q - op.in.begin()));
+    }
+    return false;
+  };
   for (int k = 0; k < n_val; ++k) {
     DValue& v = values[size_t(k)];
-    const int64_t n = N * v.width();
+    const int64_t n = rows_of(k) * v.width();
     if (v.kind == Kind::Edge) continue;  // edge values are sized by compute() (Ne rows), not here
     if (!planned(k) || producer[size_t(k)] < 0) {  // not planned: own buffers, zeroed up front
       if (dry) continue;
@@ -636,23 +743,33 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
       if (v.needs_grad) v.grad.ensure(size_t(n));
       continue;
     }
-    if (local_any[size_t(k)]) continue;  // tile buffers only
+    if (local_any[size_t(k)] || unused(k)) continue;  // tile buffers only, or none
     if (!direct[size_t(k)])
       bufs.push_back({&data_fwd[size_t(k)], align(n), 0, d_fwd[size_t(k)].lo, d_fwd[size_t(k)].hi});
     if (d_rep[size_t(k)].hi >= 0)
       bufs.push_back({&data_rep[size_t(k)], align(n), 0, d_rep[size_t(k)].lo, d_rep[size_t(k)].hi});
-    if (grads && v.needs_grad && g[size_t(k)].hi >= 0)
+    if (!bufs.empty() && !direct[size_t(k)] && in_place(k, bufs.back().hi)) {
+      shared.push_back({&grad_glob[size_t(k)], bufs.back().dst});
+      bufs.back().hi = g[size_t(k)].hi;
+    } else if (grads && v.needs_grad && g[size_t(k)].hi >= 0) {
       bufs.push_back({&grad_glob[size_t(k)], align(n), 0, g[size_t(k)].lo, g[size_t(k)].hi});
+    }
   }
+  for (const Work& w : block_works)
+    for (size_t l = 0; l < ops.size(); ++l)
+      if (ops[l].get() == w.last) {
+        bufs.push_back({&w.op->work_fwd, w.n, 0, t_fwd[l], t_fwd[l]});
+        if (grads && t_bwd[l] >= 0) bufs.push_back({&w.op->work_bwd, w.n, 0, t_bwd[l], t_bwd[l]});
+        if (!dry) w.op->work_n = w.n;
+      }
   // arenas from 64 MiB: the best of a few first-fit orders (first fit by size alone leaves up to a quarter of an untiled
   // arena unused at its peak); small ones keep first fit by size, since small graphs re-plan every call
   int arena_order = 0;
   int64_t total = detail::place_lifetimes(bufs);
   if (total * int64_t(sizeof(fp)) >= (int64_t(64) << 20)) total = detail::place_lifetimes_best(bufs, &arena_order);
-  std::vector<std::pair<fp**, fp**>> shared;
   if (!works.empty()) {
     std::vector<Buf> with = bufs;
-    std::vector<std::pair<fp**, fp**>> same;  // (an op's output, and its workspace, which is used in its place)
+    std::vector<std::pair<fp**, fp**>> same = shared;  // (and an op's output in the place of its workspace)
     auto add = [&](const Work& w, fp** at, fp** value, int lo, int hi) {
       int64_t n = w.n;
       const auto b = std::find_if(with.begin(), with.end(), [&](const Buf& x) { return x.dst == value; });
@@ -932,8 +1049,8 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
   for (int k = 0; k < n_val; ++k) {
     DValue& v = values[size_t(k)];
     if (!planned(k) || producer[size_t(k)] < 0) continue;
-    const int64_t n = N * v.width();
-    if (local_any[size_t(k)]) {  // bound to tile buffers inside its segment only
+    const int64_t n = rows_of(k) * v.width();
+    if (local_any[size_t(k)] || unused(k)) {  // bound to tile buffers inside its segment only, or not used
       v.data.view(nullptr, 0);
       v.grad.view(nullptr, 0);
       continue;
@@ -974,6 +1091,7 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
   plan_key[7] = int64_t(hk_plan);
   plan_key[8] = div_taken;
   plan_key[9] = work_taken;
+  plan_key[10] = blocked_rows;
   active_tile_rows = tr;
   return total;
 }
@@ -1153,11 +1271,13 @@ int64_t CudaEngineImpl::choose_tile_rows(int64_t N, int64_t Ne, bool grads) {
   int64_t drop = 0;  // graph arrays the plan frees before it allocates, counted only with the host offload
   // graph-sized edge geometry (vec, r, dE/dvec, the r value and its gradient) unless the plan tiles it
   const int64_t geometry = Ne * (56 + 2 * fsz);
-  const int64_t untiled =
-      plan(N, grads, 0, true) * fsz + Ne * nY * fsz * (grads ? 2 : 1) + geometry + rex_need(*this, Ne) +
-      conv_loc_bytes(*this, Ne) + zbl_dv_bytes(*this, N, Ne) + (grads ? conv_gx_bytes(*this, N) : 0) + lr_need_new(N);
+  auto untiled = [&] {
+    return plan(N, grads, 0, true) * fsz + Ne * nY * fsz * (grads ? 2 : 1) + geometry + rex_need(*this, Ne) +
+           conv_loc_bytes(*this, Ne) + zbl_dv_bytes(*this, N, Ne) + (grads ? conv_gx_bytes(*this, N) : 0) +
+           lr_need_new(N);
+  };
   chosen = 0;
-  if (double(untiled) > avail) {
+  if (!blocks_fit(untiled, avail)) {
     chosen = 1024;
     const uint32_t keep0 = tile_keep;
     tile_keep = 0;  // the tile size is chosen for the replaying plan; keeping is decided afterwards
@@ -1293,11 +1413,15 @@ bool CudaEngineImpl::choose_checkpoint(int64_t N, int64_t Ne, bool grads) {
   const double avail = 0.85 * double(int64_t(free_b) + held);
   const bool ck0 = checkpoint;
   checkpoint = false;
-  const int64_t untiled = plan(N, grads, 0, true) * fsz + Ne * nY * fsz * 2 + Ne * (56 + 2 * fsz) + rex_need(*this, Ne) +
-                          conv_loc_bytes(*this, Ne) + zbl_dv_bytes(*this, N, Ne) + conv_gx_bytes(*this, N) +
-                          lr_need_new(N);
+  int64_t untiled = 0;
+  ckpt_chosen = !blocks_fit(
+      [&] {
+        return untiled = plan(N, grads, 0, true) * fsz + Ne * nY * fsz * 2 + Ne * (56 + 2 * fsz) + rex_need(*this, Ne) +
+                         conv_loc_bytes(*this, Ne) + zbl_dv_bytes(*this, N, Ne) + conv_gx_bytes(*this, N) +
+                         lr_need_new(N);
+      },
+      avail);
   checkpoint = ck0;
-  ckpt_chosen = double(untiled) > avail;
   if (env_flag("TM_DEBUG"))
     fprintf(stderr, "checkpoint: untiled plan needs %.2f GiB of %.2f GiB -> %s\n", untiled / 1073741824.0,
             avail / 1073741824.0, ckpt_chosen ? "checkpoint" : "keep");

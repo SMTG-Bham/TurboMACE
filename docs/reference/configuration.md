@@ -77,7 +77,7 @@ taking their shorter path. Packing can change reduction order.
 | `spline_mem_budget` | Device dependent | Table budget in bytes. CPU uses 4 GiB. [Metal](#metal-spline-memory) tries cubic tables up to 512 MiB, then quintic up to 1/16 of unified memory, bounded to 512 MiB–4 GiB. CUDA and HIP use 1/16 of device memory, bounded to 512 MiB–4 GiB. The optional B200 density copy must fit with the padded table and is capped at 1 MiB. Each interval takes 32 bytes in fp32 and mixed precision or 64 bytes in fp64. |
 | `elements` | `None` | Atomic numbers to prepare in advance. Otherwise the model prepares tables as elements appear. |
 | `head` | `None` | Select a head by name or index. With multiple heads, CPU can read each structure's `atoms.info["head"]`. Other engines use the file's default head and warn unless you select one. |
-| `num_threads` | `None` | Set a positive CPU thread count. `0` or `None` uses the OpenMP default. |
+| `num_threads` | `None` | Set a positive CPU thread count. `0` or `None` takes as many of the `OMP_NUM_THREADS` threads as are [fastest](#threads). |
 | `dispersion` | `None` | Add a `Dispersion` or `FourierD3` correction. Gaudi2 takes only `Dispersion`: D3(BJ) runs on the card and D4 or the three-body term on the host. See [Dispersion corrections](../guide/dispersion.md). |
 | `polar_open_cell` | `None` | Override the exported open-cell convention with `"box"` (box around atoms) or `"given"` (supplied cell). See [Run a MACE-POLAR model](../guide/polar.md). |
 
@@ -444,9 +444,21 @@ engine with a fresh engine and repeats the check after workspace release.
 
 ## Threads
 
-`model.num_threads = 8` sets a CPU model's OpenMP count for inference, host neighbour
-search and host dispersion. The calling thread's previous OpenMP settings are restored
-afterwards. Changing the thread count can change the last digits of parallel sums.
+By default a CPU model uses up to `OMP_NUM_THREADS` threads and finds out how many are
+fastest. Waking the threads takes longer with each of them, so a cell of 24 atoms can run
+more than twice as fast on 8 threads as on all 112 cores of a node. The first calls run
+with all threads, then with half of them and so on, for up to three calls each, as long as
+that saves at least 5% of the time. Calls on graphs of about the same size then keep the best
+count. Twice and half as many threads are tried again after 32 calls, and then less and less
+often. `model.engine.host_threads` gives the count of the last call. Calls that take 200 ms
+or longer, models with long-range terms, domains of a decomposition, D4 and D3 with the
+three-body term always use all threads.
+Energies, forces and stress have the same bits with any number of threads, apart from the
+last digits of D4 and the three-body term.
+
+`model.num_threads = 8` sets a fixed OpenMP count for inference, host neighbour search and
+host dispersion. `0` returns to the default, and `TM_AUTO_THREADS=0` turns the search off
+for all models. The calling thread's previous OpenMP settings are restored afterwards.
 
 ## Warnings and fallbacks
 
@@ -474,7 +486,8 @@ Set these before launching Python. The timing of reads varies by switch. This li
 
 | Setting | Effect |
 | --- | --- |
-| `OMP_NUM_THREADS` | Use this many OpenMP threads unless a model sets its own count. |
+| `OMP_NUM_THREADS` | Use at most this many OpenMP threads unless a model sets its own count. See [Threads](#threads). |
+| `TM_AUTO_THREADS=0` | Run every CPU call with all `OMP_NUM_THREADS` threads instead of the [number that is fastest](#threads). |
 | `TM_BATCH_SCHEDULES=0` | On SM100, use the CUDA schedules below that need a single system only for calls with one structure. By default, batches with as many atoms in total use them too. They change results by rounding only. |
 | `TM_BSPLINE=0` / `=1` | Radial tables as [quintic B-splines](../accuracy.md#b-spline-tables). The CPU uses them by default and `0` returns to cubic tables. On CUDA they replace cubic tables that exceed `spline_mem_budget`, `1` uses them at any size and `0` never. Read at every table build. HIP and Metal have none. |
 | `TM_CG_REUSE=1` | Experimental CUDA convolution shortcut for vector inputs. Reuse lower angular projections for L = 1 and 2 when the harmonic convention and all coefficients match. Off by default. |
@@ -1015,6 +1028,7 @@ transposed products and exclude tiling, halos, alchemy, repeated weights and che
 | `TM_REX_VIEW=0` | Keep full-graph exact radial weights in tiled CUDA calls. |
 | `TM_CONV_BASIS_FREE_MB=n` | Size in MiB from which the CUDA first-layer basis products need room for a neighbour-list rebuild beside them (default 4096). |
 | `TM_CONV_BASIS_MB=n` | Limit of the CUDA first-layer basis products in MiB. By default they take up to 4096 MiB when that fits, and more while the next neighbour-list rebuild still fits beside them (12 kB per atom for three elements in fp32, twice that in fp64). In untiled calls they usually share the memory of the node arrays instead (`TM_PLAN_WORK`). The optional projected table on small graphs is limited to the smaller of this value and 32 MiB. Zero disables both. |
+| `TM_CONV_BLOCKS=n` | Number of blocks of receivers in which an untiled CUDA call runs a convolution and the linear map after it. The values between the two, the widest per atom, then take the memory of one block: the output of a convolution on features with l > 0, and above 4,096 atoms the first layer's basis products (`TM_CONV_BASIS_MB`). By default there is one block for every 65,536 atoms, at most 8, and where the call would not fit in memory otherwise, 8 blocks of at least 4,096 atoms before any tiles. Zero or one runs all atoms at once. Results change by rounding. `memory_report()["conv_blocks"]` gives the number in use. Blocks are not used in domains, alchemical calls or long-range models, or on HIP, and for features with l > 0 not in weighted calls or with per-edge gradient rows (`TM_DETERMINISTIC=1` in fp32). |
 | `TM_RO_FB=0` | Keep the backward pass separate from the CUDA readout forward pass. This also disables the combined scalar contraction and readout derivative. |
 | `TM_SPLINE_PLANES=0` | Use interleaved fp64 CUDA spline coefficients and disable compact angular storage. The fp64 atomic receiver then uses the general coefficient lookup and derivative evaluation. This also disables the direct paired reads and automatic 24-edge staging of the SM100 fp64 forward kernel. |
 | `TM_SYMCON_ATOMS=n`, `TM_SYMCON_ATOMS_BWD=n`, `TM_SYMCON_ATOMS_N=n` | Tune nodes per thread (1–8) and minimum graph size (default 8192 nodes) of CUDA's depth-first symmetric-contraction kernels. Defaults are 4 forward, 4 fp32 backward and 2 fp64 backward. The coupling-tree kernels run one node per thread. |
@@ -1078,6 +1092,7 @@ can also increase fp32 errors.
 | `TM_CONV_TILE_ZMM=0/1` | Select 32-byte (0) or 64-byte (1) vectors for eligible AVX-512 tiled forward convolutions. The default is 1 in fp64. In fp32 it is 1 on processors with AVX512-FP16 (Intel from Sapphire Rapids on) and 0 on others. |
 | `TM_CONV_TILE=0/1/2` | Select per-edge (0), order-preserving tiled (1) or reordered tiled (2) CPU convolution. Default 2 on v3/v4, 1 on base/arm64 for eligible layers. `TM_CONV_TILE_EDGES` sets edges per tile (1–64). |
 | `TM_FLUSH_SUBNORMAL=0` | Preserve subnormal operation parameters during export and load. The default flushes them to zero in engine precision, and on the CPU in fp64 also linear and contraction weights of at most 2⁻¹⁵⁰, whose products become subnormal. |
+| `TM_GRAD_IN_PLACE=0` | Give the gradient of a symmetric contraction's input memory of its own. By default the CUDA backward of an untiled call on more than 4,096 atoms writes it over the input, which nothing reads afterwards. The results are the same and the node arena is larger. |
 | `TM_LIN_FIXED=0` | Use thread-count-dependent tasks for CPU BLAS linears. |
 | `TM_LIN_KERNEL=0/1` | Use BLAS (0) or the packed CPU linear kernel (1). The default is packed on Linux arm64 and on x86-64 builds with FMA and either AVX2 or AVX-512F. Other builds use BLAS. |
 | `TM_LIN_PREFETCH=0` | Disable weight prefetch in large packed CPU linear blocks. |
@@ -1105,7 +1120,7 @@ can also increase fp32 errors.
 | `TM_TABLE_HASH=1` | Print hashes and achieved error after CPU and CUDA table builds. CUDA device builds hash the logical coefficient rows, element-pair map and grid before any repacking. This copies the rows to the host in batches for validation and affects timings. |
 | `TM_TABLE_TRACE=1` | Report the polynomial order, row count, allocated bytes, distinct pairs, reused pairs and sampled error for each successful CUDA device spline build. CUDA and HIP uploads of host-built tables report order, rows, columns, logical bytes, device buffer capacity in bytes and whether fp32 rows were filled directly in upload order. |
 | `TM_TABLE_REACH=1` | Opt in before model loading to CPU fp64 distance-limited cubic tables (default off). Requires incremental per-pair grids with direct packed fill and multiple tables. Prepare a 0.30 Å margin rounded up plus one bin on both sides, check current distances every call and extend coverage as needed. Empty graphs, unsupported configurations and coverage of at least 87.5% use ordinary preparation. The usual budget fallbacks still apply. |
-| `TM_TABLE_INCR=0` | Rebuild all pair spline tables when a new element appears. By default a pair keeps its rows when the new column scales leave its grid unchanged, with the same result bit for bit on the CPU. So do B-spline tables on CUDA. For its other tables CUDA normally searches the current grid and reuses device rows for pairs with unchanged segment counts. |
+| `TM_TABLE_INCR=0` | Rebuild all pair spline tables when the element set changes. By default a pair keeps its rows when the new column scales leave its grid unchanged, with the same result bit for bit on the CPU. So do B-spline tables on CUDA. B-spline tables are searched again when a scale has become smaller, which can happen when a run moves on to structures with fewer elements. For its other tables CUDA normally searches the current grid and reuses device rows for pairs with unchanged segment counts. |
 | `TM_TABLE_PACK_FILL=0` | Build a double table before packing CPU fp64 cubic rows. |
 | `TM_TABLE_RELEASE=0` | Retain old spline-table pages throughout an incremental Linux rebuild. |
 | `TM_XTABLE=1` / `=0` | Force (1) or disable (0) the shared transformed-distance spline table for eligible CPU models. By default it is tried when B-spline pair tables exceed the budget. |

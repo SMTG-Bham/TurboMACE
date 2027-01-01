@@ -1062,6 +1062,7 @@ __device__ __forceinline__ void ro_bwd(long long n, int l, const SymRoArgs& a, c
   // divf (TM_SYMCON_DIVF): nd kernels that read x and scale it (forward symcon_fwd_tree_nd, backward symcon_bwd_tree_ndf)
   // ro (TM_SYMLIN): the variant that does the fused readout's pass too (symcon_*_ro; one 0e output slot; never divf:
   // ndf_ok leaves the calls that fuse the readout to the nd kernels)
+  // (the backward's `in` and `GX` may be the same array, COp::grad_in_place: no __restrict__)
   std::string gen_tree(bool fwd, bool nd = false, bool plain = false, bool divf = false, bool ro = false,
                        bool fb = false, bool pair = false, bool joint = false) const {
     auto body = [](const std::string& k) { return k.substr(k.find('\n') + 1); };  // (without the typedef)
@@ -1133,14 +1134,13 @@ __device__ __forceinline__ void ro_bwd(long long n, int l, const SymRoArgs& a, c
           : fwd ? "symcon_fwd_tree" + sfx + "(long long N, const int* __restrict__ species, const int* __restrict__ el_slot, "
                 "const fp* __restrict__ in, fp* __restrict__ O, const fp* __restrict__ wt" + ro_arg + ") {\n"
               : nd && divf && !joint ? "symcon_bwd_tree_ndf(long long N, const int* __restrict__ species, const int* __restrict__ el_slot, "
-                     "const fp* __restrict__ in, const fp* __restrict__ GO, fp* __restrict__ GX, const fp* __restrict__ wt, "
+                     "const fp* in, const fp* __restrict__ GO, fp* GX, const fp* __restrict__ wt, "
                      "int ovw, const fp* __restrict__ rho, fp a, fp b, fp* __restrict__ grho, int set_grho) {\n"
               : nd ? "symcon_bwd_tree_nd" + sfx + "(long long N, const int* __restrict__ species, const int* __restrict__ el_slot, "
-                     "const fp* __restrict__ in, const fp* __restrict__ GO, fp* __restrict__ GX, const fp* __restrict__ wt, "
+                     "const fp* in, const fp* __restrict__ GO, fp* GX, const fp* __restrict__ wt, "
                      "int ovw, const fp* __restrict__ rho, fp a, fp b, fp* __restrict__ grho, int set_grho" + ro_arg + ") {\n"
                    : "symcon_bwd_tree" + sfx + "(long long N, const int* __restrict__ species, const int* __restrict__ el_slot, " +
-                     (pair ? "const fp* in, const fp* __restrict__ GO, fp* GX, const fp* __restrict__ wt, " :
-                             "const fp* __restrict__ in, const fp* __restrict__ GO, fp* __restrict__ GX, const fp* __restrict__ wt, ") +
+                     "const fp* in, const fp* __restrict__ GO, fp* GX, const fp* __restrict__ wt, "
                      "int ovw" + ro_arg + ") {\n")
       << "  const int C = " << C << ";\n"
       << "  const long long gid = (long long)blockIdx.x * blockDim.x + threadIdx.x;\n";
@@ -2122,6 +2122,8 @@ __device__ __forceinline__ void ro_bwd(long long n, int l, const SymRoArgs& a, c
   }
   // the NVRTC and the walk kernels write every component of every row once; the per-block generic kernels accumulate
   bool may_overwrite(int q) const override { return q == 0 && (jit_bwd != nullptr || use_walk()); }
+  // (the tree kernels load the components of their node and channel first and write their gradients last)
+  bool grad_in_place(int q) const override { return q == 0 && jit_bwd && tree_live; }
 };
 
 }  // namespace

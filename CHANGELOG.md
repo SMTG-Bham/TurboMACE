@@ -6,6 +6,10 @@
   model runs 1.8 to 2.5 times as fast in fp64 for 320 to 40,000 atoms, and the GPU memory at 40,000 atoms falls from
   5,228 to 4,082 MiB. In LAMMPS it runs 1.9 to 2.3 times as fast in fp32 and fp64 with 5 to 12% less GPU memory. The
   last layer's angular channels, whose weights are below 1e-96, are left out there too, as in Python in fp32.
+- B-spline radial tables meet `spline_tol` again after a run moves to structures with fewer elements. Relaxations, MD
+  and path integrals with one loaded model kept rows that were searched for larger column scales: with MACE-OMAT-0 in
+  fp64, relaxing O₂ after MgO left an error of 1.1e-7 in the tables instead of 1e-8, and of 1.6e-8 eV/Å in the forces.
+  Models with a table for each element pair were affected. Tables of calls to `compute` were not.
 
 - Force calls in fp64 take 10 to 22% less time on B200 for 512 to 20,480 atoms (MACE-OMAT-0 and MACE-MPA-0 medium).
   The receiver that forms both gradients in one pass had been left out because its kernel keeps 8 bytes of local
@@ -26,6 +30,13 @@
   before 3.4, which PyTorch 2.7 installs. The first step failed with
   `NameError: tl is not defined`.
 
+- The pressure in MD with a barostat is right where `FixBondLengths` or `FixInternals` ties an atom to one that
+  `FixAtoms` holds. The force of the bond on the fixed atom was missing from the virial, so the pressure, and with it
+  the cell, depended on where the origin lies. For eight rigid water molecules with one fixed oxygen atom 6 Å from it
+  (MACE-MP-0 small, 300 K) the pressure was 2.1 GPa too high on average. Releases 0.1.0 and 0.1.1 are affected with
+  every barostat except `MonteCarloBarostat` and `molecular=True`, which refuse this combination. Runs without a
+  barostat, relaxations, and runs whose fixed atoms have no fixed bonds are unchanged.
+
 - The CPU stores its radial tables as [quintic B-splines](docs/accuracy.md#b-spline-tables), 7 to 14 times smaller
   than cubic tables: 306 to 21 MB for MACE-MP-0 medium and 2,962 to 360 MB for MACE-MPA-0 with twelve elements in fp64.
   The fp64 tables are built to a tenth of `spline_tol`, so energies are 2 to 10 times and pressures 6 to 34 times
@@ -35,12 +46,27 @@
 - Atoms need less memory: node arrays take 38.7 instead of 46.7 KB per atom for MACE-MPA-0 on CUDA in fp32 without
   tiles, and 45.8 instead of 51.9 KB for MACE-MP-0 medium on the CPU. CUDA builds its radial tables with a quarter of
   the temporary memory, which set the peak of small systems. Results are unchanged.
+- CPU calls find out how many of the `OMP_NUM_THREADS` threads are fastest, and loops that are too short to share stay
+  on one thread. With all cores of a node allowed, cells of up to 200 atoms take 7 to 55% less time on two Xeon 8360Y
+  (72 cores) and cells of up to 320 atoms 4 to 71% less on two Xeon 8480CL (112 cores). Larger cells take about the
+  same time. Results are unchanged. `model.num_threads` sets a fixed count, and `TM_AUTO_THREADS=0` turns the
+  [search](docs/reference/configuration.md#threads) off.
 - The CPU needs 48 bytes less per edge: the edge gradients are written into the memory of the node arrays, which are
   no longer needed then, and the unit vectors are formed where they are read. For SrTiO3 with a cutoff of 6 Å that is
   3.5 KB per atom, about 6% of the engine's memory for MACE-MPA-0 in fp32. Results are unchanged.
 - CUDA needs less memory for each atom without tiles. The first layer's basis products, 4 KB per atom and element in
   fp32, share the memory of the node arrays, and the edge gradient of the harmonics holds only the columns that are
   written, 48 bytes less per edge where compact gradients apply. Results are unchanged.
+- CUDA calls on 131,072 atoms or more without tiles run each convolution together with the linear map after it in up to
+  8 blocks of atoms, so the widest node values, and the first layer's basis products, hold one block. Smaller calls do
+  so where they would not fit in memory otherwise, before they use tiles. Results change by rounding. Set
+  `TM_CONV_BLOCKS` for another number of blocks. On a B200, SrTiO3 with 625,000 atoms takes 27.3 instead of 36.6 GiB
+  with MACE-MPA-0 in fp32 and 46.0 instead of 64.6 GiB in fp64, and cells of up to 3.89 instead of 2.76 (fp32) and
+  2.11 instead of 1.44 million atoms (fp64) run without tiles. Steps take up to 0.8% longer.
+- The CUDA backward of the symmetric contraction writes the gradient of its input over the input, in calls without tiles
+  on more than 4,096 atoms (`TM_GRAD_IN_PLACE=0` for separate memory). Results are unchanged. Together with 8 blocks,
+  node arrays for three elements in fp32 take 23.1 instead of 38.7 KB per atom for MACE-MPA-0 and 13.6 instead of
+  20.5 KB for MACE-MP-0 medium.
 - Element pairs whose covalent radii have the same sum to 2⁻⁴⁰ Å share a radial table. Sums that differed by
   rounding had separate tables. The CPU's search for cubic tables starts from the neighbouring segment and takes
   about half the time (`TM_GRID_NEIGHBOUR=0` for the previous search).

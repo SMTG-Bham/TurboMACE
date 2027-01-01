@@ -13,6 +13,7 @@ import operator
 import os
 import re
 import sys
+import time
 import warnings
 import weakref
 from contextlib import contextmanager as _contextmanager
@@ -415,8 +416,8 @@ class TurboMACE:
         correction for host arrays. Set ``TM_HIP_DISPERSION=1`` before loading
         to use AMD kernels for host arrays and resident tensors.
     num_threads : int, optional
-        CPU models: OpenMP threads of this model's engine calls (default ``None``: ``OMP_NUM_THREADS``); see
-        :attr:`num_threads`.
+        CPU models: OpenMP threads of this model's engine calls (default ``None``: up to ``OMP_NUM_THREADS``,
+        whatever is fastest); see :attr:`num_threads`.
     polar_open_cell : str, optional
         Polar models exported with ``pbc_handling`` ``"pbc"`` or ``"slab"``: the periodic cell of the k-space sum of
         an open structure (no periodic flag). ``"box"`` is mace-torch's box around the atoms (their extent plus
@@ -681,6 +682,8 @@ class TurboMACE:
             from .dispersion import _DispersionState
             target = self.device if self._hip_dispersion else (idx if self.is_cuda else "cpu")
             self._dispersion_state = _DispersionState(dispersion, self.atomic_numbers, target)
+            if self.device == "cpu" and (dispersion.atm or dispersion.model == "d4"):
+                self.engine.auto_threads = False  # the last bits of these sums depend on the thread count
         if elements is not None:
             self.engine.set_present_elements(self.species_of(elements).tolist())
             prepare = getattr(self.engine, "prepare", None) if self.is_cuda else None
@@ -705,7 +708,13 @@ class TurboMACE:
 
     @property
     def num_threads(self) -> int:
-        """int: OpenMP threads of this model's CPU engine calls; ``0`` (the default) uses ``OMP_NUM_THREADS``.
+        """int: OpenMP threads of this model's CPU engine calls; ``0`` (the default) uses up to ``OMP_NUM_THREADS``.
+
+        By default the first calls on a structure run with all threads, then half of them and so on, as long as
+        that is faster, and later calls on structures of about that size use the best count. Small cells on nodes
+        with many cores need this: starting 100 threads takes longer than their share of the work. Other counts are
+        tried again after 32 calls, and then less and less often. Calls over 200 ms and models with long-range terms,
+        an ATM term or D4 always use all threads, and ``TM_AUTO_THREADS=0`` turns the search off.
 
         Set it (or pass ``num_threads=`` to :func:`load`) to run this model's engine calls with that many threads
         whatever ``OMP_NUM_THREADS`` says, for example several models in one process. The count is set on the
@@ -2486,9 +2495,13 @@ class TurboMACE:
         state = self._dispersion_state
         contexts, host_cells, host_pbc = state.prepare(species, system, S, version, cells, pbc,
                                                        atomic_numbers, total_charges, start_cells)
-        with omp_threads(self):  # the model's num_threads
+        add_call_ms = getattr(self.engine, "add_call_ms", None)  # CPU: counts in the engine's choice of threads
+        start = time.perf_counter()
+        with omp_threads(self):  # the model's threads
             state.add_host(contexts, host_cells, host_pbc, np.ascontiguousarray(positions, dtype=np.float64),
                            energy, F, W, NE)
+        if add_call_ms is not None:
+            add_call_ms(1e3 * (time.perf_counter() - start))
 
     def autotune(self, atoms, *, cache_dir=None, refresh=False):
         """Choose a short-cell CUDA schedule for repeated native force and stress calls.
@@ -3467,8 +3480,8 @@ def load(path_or_program, device: str = "cpu", radial: str = "spline",
         with CPU, Metal and HIP models. With ``"hpu"``, D3(BJ) without ATM runs on the card and D4 or ATM on the
         host (float64).
     num_threads : int, optional
-        CPU models: OpenMP threads of this model's engine calls (default ``None``: ``OMP_NUM_THREADS``); see
-        :attr:`TurboMACE.num_threads`.
+        CPU models: OpenMP threads of this model's engine calls (default ``None``: up to ``OMP_NUM_THREADS``,
+        whatever is fastest); see :attr:`TurboMACE.num_threads`.
     polar_open_cell : str, optional
         Polar models under ``pbc_handling`` ``"pbc"`` or ``"slab"``: the cell of an open structure's k-space sum,
         ``"box"`` (mace-torch's box around the atoms, the default) or ``"given"`` (the structure's cell);

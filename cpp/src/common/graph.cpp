@@ -96,7 +96,8 @@ void stable_counting_sort(int64_t n, int64_t K, const int32_t* key, int64_t* ptr
     return;
   }
 #ifdef TURBOMACE_OPENMP
-  const int64_t T = omp_get_max_threads();
+  // 16 items for each of the C B counters: one thread sums them, which took longer than the sort with 112 threads
+  const int64_t T = std::min<int64_t>(omp_get_max_threads(), std::max<int64_t>(1, int64_t(std::sqrt(double(n) / 128.))));
 #else
   const int64_t T = 1;
 #endif

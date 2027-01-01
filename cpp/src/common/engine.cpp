@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <exception>
 #include <limits>
 
 #include "../arena_plan.hpp"
@@ -418,12 +419,17 @@ void Engine::build_graph_checked(int64_t N, int64_t E, int64_t S, const int32_t*
   owned_rows = g.elem_ptr[size_t(n_elements)];
 }
 
+bool Engine::auto_threads() const {
+  static const bool on = env_on("TM_AUTO_THREADS");
+  return on && auto_threads_;
+}
+
 void Engine::prepare_graph(int64_t N, int64_t E, int64_t S, const int32_t* species, const int32_t* system,
                            const int32_t* sender, const int32_t* receiver, const int32_t* image_shifts,
                            int64_t nl_version) {
   if (nl_version < 0) throw std::invalid_argument("prepare_graph needs a non-negative graph version");
   if (E > 0 && !image_shifts) throw std::invalid_argument("prepare_graph needs the image shifts");
-  blas::ThreadScope threads(num_threads_);
+  blas::ThreadScope threads(host_threads());
   {
     struct OrderPos {  // set_order_positions serves this build only
       const double*& p;
@@ -853,7 +859,19 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
                           const int32_t* system, const int32_t* sender, const int32_t* receiver,
                           const double* shifts, const int32_t* images, int64_t nl_version, bool need_forces,
                           bool need_virial, double* energy, double* forces, double* virial, double* node_energy) {
-  blas::ThreadScope threads(num_threads_);  // the call's OpenMP thread count, the BLAS single-threaded
+  // the calls that decide how many threads are best: not those that build tables
+  const bool tune = auto_threads() && num_threads_ == 0 && !halo.on && !need_positions;
+  chosen_threads_ = tune ? tuner_.choose(N + E, need_forces || need_virial, tm_max_threads()) : 0;
+  blas::ThreadScope threads(tune ? chosen_threads_ : num_threads_);  // the call's OpenMP count, the BLAS single-threaded
+  struct Tuned {  // records the call's time, also where the function returns early, but not after an exception
+    ThreadTuner* tuner;
+    const int exceptions = std::uncaught_exceptions();
+    const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+    ~Tuned() {
+      if (tuner && std::uncaught_exceptions() == exceptions)
+        tuner->record(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+    }
+  } tuned{tune && prepared ? &tuner_ : nullptr};
   outputs_ready = false;
   // Time record: a lap clock charges each interval since the last mark to a stage or an op; nothing is
   // timed with profiling off. The destructor adds the call's wall time (read separately) and counts the call.
@@ -948,6 +966,7 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
   }
   ++call_id;
   if (detail::extend_present_elements(present, g.elem_ptr, n_elements)) prepared = false;
+  if (!prepared) tuned.tuner = nullptr;
   lap.stage(ProfileRecord::Graph);
   if (stage_hook_) stage_hook_(0);  // compute turbomace/timing: the graph is ready
   auto prepare_ops = [&] {
@@ -997,7 +1016,7 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
       for (int k = 0; k < 3; ++k) sh[k] = double(n[0]) * c[k] + double(n[1]) * c[3 + k] + double(n[2]) * c[6 + k];
     };
 #ifdef TURBOMACE_OPENMP
-#pragma omp parallel for schedule(static) reduction(min : bad_edge)
+#pragma omp parallel for schedule(static) reduction(min : bad_edge) if (tm_worth(10. * E))
 #endif
     for (int64_t e = 0; e < E; ++e) {
       const int64_t ue = edge_perm[e];
@@ -1072,11 +1091,13 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
     const int64_t nY = Y.cols;
     // the harmonics' Cartesian input: (x, y, z), or (y, z, x) in the PolarMACE frame
     const int c0 = sh_yzx ? 1 : 0, c1 = sh_yzx ? 2 : 1, c2 = sh_yzx ? 0 : 2;
-    TM_PARALLEL_FOR
+    real* const r = values[r_id].data.data();
+    TM_PARALLEL_FOR_IF(10. * E)
     for (int64_t e = 0; e < E; ++e) {
       const double* v = g.vec.data() + 3 * e;
       const double inv = g.r[e] > 0 ? 1.0 / g.r[e] : 0.0;
       sph::eval<real>(sh_lmax, real(v[c0] * inv), real(v[c1] * inv), real(v[c2] * inv), Y.data.data() + e * nY);
+      r[e] = real(g.r[e]);
     }
     if (alch) {  // every conv message is linear in one harmonic: weighting Y weights the edge's messages
       real* yd = Y.data.data();
@@ -1086,7 +1107,6 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
         for (int64_t k = 0; k < nY; ++k) yd[e * nY + k] *= w;
       }
     }
-    std::copy(g.r.begin(), g.r.end(), values[r_id].data.begin());
   }
   lap.stage(ProfileRecord::Harmonics);
 
@@ -1132,7 +1152,7 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
     real* gp = v.grad.data();
     const int64_t n = int64_t(v.grad.size()), blk = int64_t(1) << 16;
     const int64_t nblk = (n + blk - 1) / blk;
-    TM_PARALLEL_FOR  // gradient buffers are tens of MB: zero them with all threads
+    TM_PARALLEL_FOR_IF(tm_bytes_ns(sizeof(real) * n))  // gradient buffers are tens of MB: zero them with all threads
     for (int64_t c = 0; c < nblk; ++c) std::fill(gp + c * blk, gp + std::min(n, (c + 1) * blk), real(0));
   };
   if (!plan_.on)
@@ -1188,7 +1208,7 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
     const real* gY = Y.grad.data();
     const real* gr = values[r_id].grad.data();
     const int c0 = sh_yzx ? 1 : 0, c1 = sh_yzx ? 2 : 1, c2 = sh_yzx ? 0 : 2;  // as in the forward
-    TM_PARALLEL_FOR
+    TM_PARALLEL_FOR_IF(20. * E)
     for (int64_t e = 0; e < E; ++e) {
       real Yb[(sph::kMaxL + 1) * (sph::kMaxL + 1)];
       real G[3 * (sph::kMaxL + 1) * (sph::kMaxL + 1)];
@@ -1230,7 +1250,7 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
   alch_grad_ready_ = alch;
   lap.stage(ProfileRecord::DEdVec);
   if (need_forces && forces) {
-    TM_PARALLEL_FOR
+    TM_PARALLEL_FOR_IF(5. * E)
     for (int64_t j = 0; j < N; ++j) {
       double f[3] = {0, 0, 0};
       for (int64_t e = g.row_ptr[j]; e < g.row_ptr[j + 1]; ++e)
@@ -1270,7 +1290,7 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
     // deterministic: fixed static chunks, partials summed in chunk order
     const int64_t nchunk = std::max<int64_t>(1, std::min<int64_t>(64, E / 4096));
     std::vector<double> part(size_t(nchunk * S * 9), 0.0);
-    TM_PARALLEL_FOR
+    TM_PARALLEL_FOR_IF(5. * E)
     for (int64_t c = 0; c < nchunk; ++c) {
       const int64_t e0 = E * c / nchunk, e1 = E * (c + 1) / nchunk;
       double* P = part.data() + c * S * 9;
