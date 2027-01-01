@@ -29,6 +29,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <numeric>
 #include <set>
@@ -759,26 +760,47 @@ void PairTurboMACE::compute(int eflag, int vflag)
 // graph costs them more. The halo follows the pairs: build_halo leaves out the ghosts that are in none.
 void PairTurboMACE::take_pairs()
 {
-  sender.clear();
-  receiver.clear();
   near_pos.clear();
-  if (engine_search) return;
-  const int *type = atom->type;
-  const double reach = r_max + near_skin;
+  if (engine_search) {
+    sender.clear();
+    receiver.clear();
+    return;
+  }
   if (near_only) near_pos = pos;
-  for (int ii = 0; ii < list->inum; ++ii) {
-    const int i = list->ilist[ii];
+  const int *type = atom->type, inum = list->inum;
+  const double reach = near_only ? r_max + near_skin : std::numeric_limits<double>::infinity();
+  // Each atom writes the neighbours it keeps to its own part of `kept`. They then move together, in the list's order.
+  std::vector<int64_t> from(size_t(inum) + 1, 0), to(size_t(inum) + 1, 0);
+  for (int ii = 0; ii < inum; ++ii) from[size_t(ii) + 1] = from[size_t(ii)] + list->numneigh[list->ilist[ii]];
+  if (int64_t(kept.size()) < from.back()) kept.resize(size_t(from.back()));
+  const bool many = from.back() > 100000;  // below that the threads do not pay off
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) if (many)
+#endif
+  for (int ii = 0; ii < inum; ++ii) {
+    const int i = list->ilist[ii], *neighbours = list->firstneigh[i];
     if (species_of_type[type[i]] < 0) continue;
-    const double *xi = &pos[3 * size_t(i)];
-    for (int jj = 0; jj < list->numneigh[i]; ++jj) {
-      const int j = list->firstneigh[i][jj] & NEIGHMASK;
-      if (species_of_type[type[j]] < 0) continue;
-      const double *xj = &pos[3 * size_t(j)];
-      const double dx = xj[0] - xi[0], dy = xj[1] - xi[1], dz = xj[2] - xi[2];
-      if (near_only && dx * dx + dy * dy + dz * dz > reach * reach) continue;
-      sender.push_back(j);
-      receiver.push_back(i);
+    const double x = pos[3 * size_t(i)], y = pos[3 * size_t(i) + 1], z = pos[3 * size_t(i) + 2];
+    int32_t *out = kept.data() + from[size_t(ii)];
+    int64_t n = 0;
+    for (int jj = 0; jj < list->numneigh[i]; ++jj) {  // no branch: whether a pair stays cannot be predicted
+      const int j = neighbours[jj] & NEIGHMASK;
+      const double dx = pos[3 * size_t(j)] - x, dy = pos[3 * size_t(j) + 1] - y, dz = pos[3 * size_t(j) + 2] - z;
+      out[n] = j;
+      n += int(!(dx * dx + dy * dy + dz * dz > reach * reach)) & int(species_of_type[type[j]] >= 0);
     }
+    to[size_t(ii) + 1] = n;
+  }
+  std::partial_sum(to.begin(), to.end(), to.begin());
+  sender.resize(size_t(to.back()));
+  receiver.resize(size_t(to.back()));
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) if (many)
+#endif
+  for (int ii = 0; ii < inum; ++ii) {
+    const int64_t n = to[size_t(ii) + 1] - to[size_t(ii)];
+    std::copy_n(kept.data() + from[size_t(ii)], n, sender.data() + to[size_t(ii)]);
+    std::fill_n(receiver.data() + to[size_t(ii)], n, list->ilist[ii]);
   }
 }
 
