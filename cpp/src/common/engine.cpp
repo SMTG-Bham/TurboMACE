@@ -666,6 +666,37 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
     if (!unstored[v]) bufs.push_back({n, ds[v], de[v], -1, int(v), false});
     if (bwd && values[v].needs_grad) bufs.push_back({n, gs[v], ge[v], -1, int(v), true});
   }
+  // For timing only: how many more ops the output gradient of a conv keeps its memory. Its rows are in the caches of
+  // many threads, on both sockets, and writing other data there has to take them back.
+  static const long long keep = env_int("TM_KEEP_CONV", 0);
+  for (B& b : bufs)
+    if (keep && b.v >= 0 && b.grad && prod[size_t(b.v)] >= 0 && ops[size_t(prod[size_t(b.v)])]->name() == "conv")
+      b.hi = std::min<int64_t>(b.hi + keep, T_END);
+  // One buffer for an op's input and output (Op::in_place) where nothing else needs the input's data any more, and
+  // one for the two gradients where nothing else reads the output's: the op then writes memory that is in its caches.
+  std::vector<std::pair<int, int>> shared_data, shared_grad;  // value whose buffer stays, value that uses it too
+  static const bool in_place_on = env_on("TM_IN_PLACE");
+  if (in_place_on)
+    for (int i = 0; i < K; ++i) {
+      const Op& op = *ops[size_t(i)];
+      if (op.in.empty() || op.out < 0 || !op.in_place(0)) continue;
+      const int x = op.in[0], y = op.out;
+      auto buffer = [&](int v, bool grad) {
+        return std::find_if(bufs.begin(), bufs.end(), [&](const B& b) { return b.v == v && b.grad == grad; });
+      };
+      const auto xd = buffer(x, false), yd = buffer(y, false);
+      if (xd != bufs.end() && yd != bufs.end() && xd->size == yd->size && xd->hi == i && yd->lo == i && prod[size_t(y)] == i) {
+        xd->hi = yd->hi;
+        shared_data.push_back({x, y});
+        bufs.erase(yd);
+      }
+      const auto xg = buffer(x, true), yg = buffer(y, true);
+      if (xg != bufs.end() && yg != bufs.end() && xg->size == yg->size && yg->hi == tb(i) && xg->lo == tb(i) && no_zero[size_t(x)]) {
+        yg->hi = xg->hi;
+        shared_grad.push_back({y, x});
+        bufs.erase(xg);
+      }
+    }
   constexpr int kDvec = -1;  // dE/dvec, [E,3] float64: written and read after the last op, where the node arrays are free
   if (bwd && E > 0) bufs.push_back({3 * E * int64_t(sizeof(double) / sizeof(real)), T_END, T_END, -1, kDvec, true});
   constexpr int64_t kAlign = 64 / int64_t(sizeof(real));  // 64-byte aligned views
@@ -696,6 +727,10 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
     (b.grad ? v.grad : v.data).bind(arena.data() + b.off, size_t(b.size));
     if (b.grad && b.v != E_id && !no_zero[size_t(b.v)]) plan_.zero_at[size_t(b.lo)].push_back(b.v);
   }
+  for (const auto& [from, to] : shared_data)
+    values[size_t(to)].data.bind(values[size_t(from)].data.data(), values[size_t(from)].data.size());
+  for (const auto& [from, to] : shared_grad)
+    values[size_t(to)].grad.bind(values[size_t(from)].grad.data(), values[size_t(from)].grad.size());
   plan_.N = N;
   plan_.E = E;
   plan_.backward = backward;
@@ -709,6 +744,10 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
     for (const B& b : bufs) total += b.size;
     fprintf(stderr, "[turbomace] plan: %zu buffers, %.1f MB unplanned -> arena %.1f MB\n", bufs.size(),
             double(total) * sizeof(real) / 1e6, double(used) * sizeof(real) / 1e6);
+    for (const B& b : bufs)
+      if (env_flag("TM_DEBUG_PLAN"))
+        fprintf(stderr, "[turbomace] buffer %s %s: %.2f MB at %.2f, %lld to %lld of %d ops\n", b.v < 0 ? "dvec" : prod[size_t(b.v)] >= 0 ? ops[size_t(prod[size_t(b.v)])]->name().c_str() : "input",
+                b.grad ? "grad" : "data", double(b.size) * sizeof(real) / 1e6, double(b.off) * sizeof(real) / 1e6, (long long)b.lo, (long long)b.hi, K);
     fprintf(stderr, "[turbomace] arena base %p (mod 64 = %d)\n", (void*)arena.data(),
             int(reinterpret_cast<uintptr_t>(arena.data()) % 64));
   }

@@ -193,6 +193,9 @@ struct Op {
   // it (O7; as CUDA's COp::may_overwrite). The planner sets overwrite[q] when this op is that gradient's
   // first writer and then does not zero it; with the flag clear, backward must accumulate as usual.
   virtual bool may_overwrite(int /*q*/) const { return false; }
+  // The op reads every element of input q and of its output's gradient before it writes that element of the output and of
+  // the input's gradient, and both have the same shape: the planner may then give each pair one buffer.
+  virtual bool in_place(int /*q*/) const { return false; }
   // Read-only table rows that processes may share (Engine::table_buffers): the op's rows and their size in bytes
   // (0: none). adopt_table_rows points the op's reads at an identical copy the caller keeps alive (compared byte for
   // byte; a copy that differs is refused) and frees the op's own; the op copies them back before it prepares again.

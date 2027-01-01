@@ -1190,6 +1190,7 @@ struct NodeDivOp : Op {
   NodeDivOp(const Params& p) : a(p.f("a")), b(p.f("b")) {}
   std::string name() const override { return "node_div"; }
   bool may_overwrite(int) const override { return in[0] != in[1]; }
+  bool in_place(int q) const override { return q == 0 && in[0] != in[1] && fused(); }
   void bwd_reads(std::vector<int>& v) const override {  // rho and its own output
     v.push_back(in[1]);
     v.push_back(out);
@@ -1255,17 +1256,7 @@ struct NodeDivOp : Op {
           const int64_t w = X.ir.block_dim(bi), o = g.N * X.ir.b[size_t(bi)].off + n * w;
           const real* gyb = gy + o;
           const real* yb = y + o;
-          if (gxn) {
-            real* gxb = gxd + o;
-            if (set_x) {
-#pragma omp simd
-              for (int64_t k = 0; k < w; ++k) gxb[k] = gyb[k] * inv;
-            } else {
-#pragma omp simd
-              for (int64_t k = 0; k < w; ++k) gxb[k] = gxb[k] + gyb[k] * inv;
-            }
-          }
-          if (grn) {
+          if (grn) {  // before the loop below, which may overwrite gyb (in_place)
             // 8 interleaved partial sums combined in a fixed order (vectorisable, deterministic; the
             // sequential sum of TM_NODE_DIV=0 was latency bound)
             real p[8] = {0, 0, 0, 0, 0, 0, 0, 0};
@@ -1276,6 +1267,16 @@ struct NodeDivOp : Op {
             for (; k < w; ++k) p[k & 7] += gyb[k] * yb[k];
             const real acc = ((p[0] + p[4]) + (p[1] + p[5])) + ((p[2] + p[6]) + (p[3] + p[7]));
             gr += -a * acc * inv;
+          }
+          if (gxn) {
+            real* gxb = gxd + o;
+            if (set_x) {
+#pragma omp simd
+              for (int64_t k = 0; k < w; ++k) gxb[k] = gyb[k] * inv;
+            } else {
+#pragma omp simd
+              for (int64_t k = 0; k < w; ++k) gxb[k] = gxb[k] + gyb[k] * inv;
+            }
           }
         }
         if (grn) grd[n] = set_r ? gr : grd[n] + gr;
