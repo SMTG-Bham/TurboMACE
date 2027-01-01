@@ -12,17 +12,23 @@
 // on one thread (see tm_worth), or tm_always. Outside with_team a loop is an OpenMP region of its own.
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <exception>
+#include <thread>
 #include <type_traits>
 #include <vector>
 
+#include "turbomace/env.hpp"
 #include "turbomace/parallel.hpp"
 #if defined(__x86_64__) || defined(_M_X64)
 #include <immintrin.h>
 #endif
 
 namespace turbomace::par {
+
+// For timing only, until one way of waiting is chosen.
+inline const int64_t yield_us = env_int("TM_TEAM_YIELD_US", 20), sleep_us = env_int("TM_TEAM_SLEEP_US", 10000);
 
 class Team {
  public:
@@ -81,16 +87,34 @@ class Team {
   void wait_below(int thread, uint32_t round, int threads) {
     const int first = kWidth * thread + 1;
     for (int c = first; c < first + kWidth && c < threads; ++c)
-      while (done_[size_t(c)].round.load(std::memory_order_acquire) != round) pause();
+      while (!wait_a_while(done_[size_t(c)].round, round)) {
+      }
   }
-  // Loops follow each other within microseconds. After about 50 us (a serial part, or more threads than cores) the thread
-  // sleeps until the line changes.
   static void wait_for(std::atomic<uint32_t>& line, uint32_t round) {
-    for (int i = 0; i < 2000; ++i) {
-      if (line.load(std::memory_order_acquire) == round) return;
-      pause();
-    }
+    if (wait_a_while(line, round)) return;
     for (uint32_t now; (now = line.load(std::memory_order_acquire)) != round;) line.wait(now, std::memory_order_acquire);
+  }
+  // Waits for `round`; false after 10 ms without it. Loops follow each other within microseconds. A thread that has
+  // waited for 20 us offers its core to others: the one that it waits for may be next in line there, and would get the
+  // core only after some milliseconds. It does not sleep yet, because a thread that wakes up can land on a busy core.
+  static bool wait_a_while(const std::atomic<uint32_t>& line, uint32_t round) {
+    using Clock = std::chrono::steady_clock;
+    const auto here = [&](int times) {
+      for (int i = 0; i < times; ++i) {
+        if (line.load(std::memory_order_acquire) == round) return true;
+        pause();
+      }
+      return false;
+    };
+    if (here(64)) return true;
+    const Clock::time_point start = Clock::now();
+    while (Clock::now() - start < std::chrono::microseconds(std::min(yield_us, sleep_us)))
+      if (here(16)) return true;
+    while (Clock::now() - start < std::chrono::microseconds(sleep_us)) {
+      if (here(1)) return true;
+      std::this_thread::yield();
+    }
+    return false;
   }
   static void pause() {
 #if defined(__x86_64__) || defined(_M_X64)

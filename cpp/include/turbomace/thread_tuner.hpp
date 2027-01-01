@@ -43,6 +43,9 @@ class ThreadTuner {
     return now_->threads();
   }
 
+  // The best time so far for the graph that choose() was asked about, or 0.
+  double best_ms() const { return now_ && now_->best >= 0 ? now_->best_ms : 0.0; }
+
   // The time of the call that choose() was asked about. Leave out calls that also built tables.
   void record(double ms) {
     if (now_) ms_ = ms * scale_, timed_ = true;
