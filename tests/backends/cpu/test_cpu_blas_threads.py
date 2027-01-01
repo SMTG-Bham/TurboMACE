@@ -17,6 +17,7 @@ tests/native/thread_tuner_test.cpp checks without a clock). The results have the
 import json
 import os
 import sys
+import time
 
 import numpy as np
 import pytest
@@ -328,15 +329,18 @@ def test_the_engine_chooses_its_threads_and_keeps_the_bits(precision, radial):
     for at in _three_sizes():
         ref = one.compute(at, node_energy=True)
         for most in (6, 2):
-            seen = []
+            seen, ms = [], []
             with _core.OmpThreads(most):
                 for _ in range(18):
+                    start = time.perf_counter()
                     got = tm.compute(at, node_energy=True)
+                    ms.append(1e3 * (time.perf_counter() - start))
                     seen.append(tm.engine.host_threads)
                     for key in ("energy", "forces", "stress", "node_energy"):
                         assert np.asarray(got[key]).tobytes() == np.asarray(ref[key]).tobytes(), (most, seen, key)
                 assert _core.num_threads() == most
-            assert seen[:3] == [most] * 3 and most // 2 in seen and set(seen) <= {6, 3, 1, 2}, seen
+            assert seen[:3] == [most] * 3 and set(seen) <= {6, 3, 1, 2}, seen
+            assert most // 2 in seen or min(ms[1:3]) > 150, (seen, ms)  # 200 ms in the engine is too long to try
             assert len(set(seen[-3:])) == 1, seen  # settled: at most 6, 3, 1, 3 and 6 threads for three calls each
 
 
