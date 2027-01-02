@@ -65,6 +65,8 @@ def test_peak_of_gpu_memory(kind, precision, n, monkeypatch):
     skip_unless_cuda()
     for name in [k for k in os.environ if k.startswith("TM_")]:
         monkeypatch.delenv(name)
+    atoms = 5 * n**3 * (64 if kind == "batch" else 1)
+    budget = LIMITS[kind, precision, n] * atoms * 1000
     model, top = peak(kind, precision, n)
-    per_atom = (top - model) / (5 * n**3 * (64 if kind == "batch" else 1)) / 1e3
-    assert per_atom < LIMITS[kind, precision, n], f"{per_atom:.1f} KB per atom beside {model / 2**20:.0f} MiB of the model"
+    per_atom = (top - model) / atoms / 1e3
+    assert top - model < budget, f"{per_atom:.1f} KB per atom beside {model / 2**20:.0f} MiB of the model"
