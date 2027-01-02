@@ -38,6 +38,7 @@ for name, head, prog in PROGRAMS:
         rep = tm.engine.memory_report()
         out[f"{tag}/allocated"] = np.array(rep["values_allocated"])
         out[f"{tag}/logical"] = np.array(rep["node_values"] + rep["edge_values"])
+        out[f"{tag}/edge_gradients"] = np.array(24 * rep["n_edges"])
         res = tm.compute_graph(g, forces=False, virial=False, features=feats)  # and back
         out[f"{tag}/energy_only2"] = res["energy"]
 np.savez(sys.argv[1], **out)
@@ -78,7 +79,8 @@ def test_planned_arena_is_bit_identical(tmp_path, switch):
     for key in planned:
         if key.endswith("/allocated"):
             logical = planned[key.replace("allocated", "logical")]
-            assert 0 < planned[key] < logical, key  # buffers overlap by lifetime
+            # buffers overlap by lifetime, also with dE/dvec, which has an array of its own without the plan
+            assert 0 < planned[key] < logical + planned[key.replace("allocated", "edge_gradients")], key
             if switch == "TM_PLAN":
                 assert own[key] >= own[key.replace("allocated", "logical")], key
         elif key.endswith("/logical"):
@@ -255,7 +257,8 @@ def test_cpu_arena_regrows_with_headroom():
 
 
 def test_edge_gradients_lie_in_the_arena():
-    """The CPU engine keeps 32 bytes per edge, the vector and the distance; dE/dvec has a place in the arena."""
+    """The CPU engine keeps 32 bytes per edge, the vector and the distance, and the virial of each atom; dE/dvec has a
+    place in the arena."""
     from support.helpers import sample_structures
     from support.model_cases import variant_export
     from turbomace import load
@@ -264,4 +267,4 @@ def test_edge_gradients_lie_in_the_arena():
     tm = load(variant_export("residual"), precision="fp32")
     g, _, _ = build_graph(sample_structures(), tm.r_max, tm.species_of)
     tm.compute_graph(g)
-    assert tm.engine.memory_report()["edge_geometry"] == 32 * len(g.sender)
+    assert tm.engine.memory_report()["edge_geometry"] == 32 * len(g.sender) + 72 * len(g.species)
