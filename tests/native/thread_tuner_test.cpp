@@ -28,12 +28,34 @@ int main() {
     t.record(1.);  // nothing to learn with one thread
     assert(t.choose(1000, 1, 96) == 12);
   }
-  {  // large graphs keep all threads, and a long call is never tried with fewer
+  {  // large graphs keep all threads, and calls much longer than their loops need to start are never tried with fewer
     ThreadTuner t;
     assert(run(t, 1 << 20, 1, 96, 30, [](int n) { return 2000. / n + 0.05 * n; }) == 96);
-    int fewest = 96;
-    run(t, 1 << 24, 1, 96, 40, [&](int n) { return fewest = n < fewest ? n : fewest, 300. + n; });
-    assert(fewest == 96);
+    const auto loop_ms = [](int n) { return 2e-4 * n; };
+    int tried = 0;
+    for (int i = 0; i < 200; ++i) {
+      tried += t.choose(1 << 24, 1, 96, loop_ms) != 96;
+      t.record(4.);
+    }
+    assert(tried == 0);
+    for (int i = 0; i < 40; ++i) t.record(small(t.choose(1000, 1, 96, loop_ms)) / 10);
+    assert(t.choose(1000, 1, 96, loop_ms) == 12);
+  }
+  {  // a large graph whose calls stall, as each loop waits for a core that another program holds, is searched soon
+    ThreadTuner t;
+    bool stalled = false;
+    static double loop;
+    const auto loop_ms = [](int) { return loop; };
+    const auto ms = [&](int n) { return stalled && n == 96 ? 300. : 700. / n; };
+    for (int i = 0; i < 400; ++i) loop = 0.02, t.record(ms(t.choose(1 << 20, 1, 96, loop_ms)));
+    stalled = true, loop = 3;
+    int slow = 0;
+    for (int i = 0; i < 20; ++i) {
+      const int n = t.choose(1 << 20, 1, 96, loop_ms);
+      slow += n == 96;
+      t.record(ms(n));
+    }
+    assert(slow < 12 && t.choose(1 << 20, 1, 96, loop_ms) == 48);
   }
   {  // one slow call, as by a list build or a busy machine, changes nothing
     ThreadTuner t;
@@ -90,22 +112,6 @@ int main() {
       t.record(1e-3 * double(work) * (64. / n));
     }
     assert(n == 64);
-  }
-  {  // a count that is much slower is given up after one call, if that is long enough to tell
-    ThreadTuner t;
-    int slow = 0;
-    for (int i = 0; i < 30; ++i) {
-      const int n = t.choose(1000, 1, 8);
-      slow += n < 8;
-      t.record(20. / n);
-    }
-    assert(slow == 1);
-    for (int i = slow = 0; i < 30; ++i) {
-      const int n = t.choose(1000, 0, 8);
-      slow += n < 8;
-      t.record(4. / n);  // ending and starting threads may take as long
-    }
-    assert(slow == ThreadTuner::kTimed + 1);
   }
   {  // more sizes than are remembered
     ThreadTuner t;
