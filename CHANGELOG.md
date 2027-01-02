@@ -64,6 +64,11 @@
   step of MACE-MPA-0 with D3 takes 7 to 22% less time on a B200 in fp32 (6 to 17% in fp64), and structures of 1,080 to
   1,715 atoms need 90 to 226 MiB less. A batch whose smallest structure has 1,000 atoms takes one set of kernels for all
   of them. Results change by rounding. `TM_D3_TILES` sets the number of atoms from which tiles are used.
+- The three-body term of D3 and D4 on CUDA takes less time. The sites of each triangle are ordered along a cell vector,
+  which leaves a quarter fewer candidates, and each triangle takes about 40% fewer instructions. Beside a model in
+  `fp32` or `mixed` the terms of the triangles are evaluated in single precision and added up in double. An evaluation of
+  D3 with the term takes ATMSINGLE% less time on a B200 (135 to 12,288 atoms), and ATMDOUBLE% less in double precision.
+  Single precision changes forces by up to 5e-8 eV/Å. `TM_D3_FP32=0` keeps double. Otherwise results change by rounding.
 - MD with D2 or D3 uses the wide skin of the model's neighbour list, as MD without them does, and builds the list less
   often.
 - Atoms need less memory: node arrays take 38.7 instead of 46.7 KB per atom for MACE-MPA-0 on CUDA in fp32 without
