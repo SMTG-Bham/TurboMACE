@@ -103,6 +103,9 @@
   9.1 GiB for 12,288, where its charge equations hold most of the rest. The pair term takes its sites from bins, as D3
   does, so the list ends at the cutoffs of the coordination numbers and the three-body term. Results change by rounding.
   `TM_D3_LIST=1` keeps the long list.
+- MD and relaxations with `domains=` over several ranks take models with D2, D3 or D4 on CPUs and on CUDA. On CUDA the
+  ranks share the work of D2 and D3 without the three-body term. Otherwise each rank evaluates the correction of the
+  whole structure and keeps its own atoms.
 - MD with D2 or D3 uses the wide skin of the model's neighbour list, as MD without them does, and builds the list less
   often.
 - Atoms need less memory: node arrays take 38.7 instead of 46.7 KB per atom for MACE-MPA-0 on CUDA in fp32 without
@@ -2464,9 +2467,9 @@
 
 ### Fixes
 
-- `domains=` over several ranks raises `NotImplementedError` for a model with a dispersion correction. Polar, MACELES
-  and MACEField models ran without an error and returned wrong energies and forces: each rank evaluated the correction
-  for its own atoms and ghosts as if they filled the whole cell. For 512 molecules of water on two ranks, D3 was off by
+- `domains=` over several ranks evaluates a dispersion correction on the whole structure. Polar, MACELES and MACEField
+  models ran without an error and returned wrong energies and forces: each rank evaluated the correction for its own
+  atoms and ghosts as if they filled the whole cell. For 512 molecules of water on two ranks, D3 was off by
   0.3 eV of 51 eV and forces by up to 0.02 eV/Å. Release 0.1.1 is affected with polar and MACELES models on CUDA: run
   them on one GPU without `domains=` there, or without the correction. Other models raised an error about the
   periodicity. With one rank, all models now give the result of `compute`.
