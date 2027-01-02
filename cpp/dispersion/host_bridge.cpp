@@ -26,9 +26,9 @@ inline void put(double* out, std::int64_t index, double value, bool accumulate) 
 }
 
 // The A/B switches of the host paths, read when a context is created.
-//   TM_ATM_SIMD=0       the scalar ATM triangle loop instead of the vector kernel (=1: the plain vector
-//                       kernel instead of the rescheduled one)
-//   TM_C6_CACHE_MB=n    largest per-atom-pair C6 table of the vector ATM kernel in MiB (0: no table)
+//   TM_ATM_SIMD=n       the ATM term over a neighbour list instead of sorted columns of atoms: 0 the scalar loop over
+//                       triangles, 1 the plain vector kernel, 2 the rescheduled one
+//   TM_C6_CACHE_MB=n    largest per-atom-pair C6 table of the kernels 1 and 2 in MiB (0: no table)
 //   TM_D3_IMAGES=0      D3: neighbour lists instead of the sums over atom pairs and images
 //   TM_EEQ_MINRES=n     D4: MINRES on the packed charge-model matrix from n atoms (0: always the dense LU)
 vanderfast::HostOptions host_options() {
@@ -36,7 +36,7 @@ vanderfast::HostOptions host_options() {
   unsigned long long value = 0;
   if (vanderfast::env::count("TM_ATM_SIMD", value)) {
     options.atm_simd = value != 0;
-    options.atm_kernel = value == 1 ? 1 : 2;
+    options.atm_kernel = value == 1 || value == 2 ? static_cast<int>(value) : 3;
   }
   if (vanderfast::env::count("TM_C6_CACHE_MB", value)) {
     const unsigned long long limit = std::numeric_limits<std::size_t>::max() >> 20;

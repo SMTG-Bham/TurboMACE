@@ -360,8 +360,8 @@ __global__ void __launch_bounds__(kWarpBlock, kHeld<Real>)
 pencil_cn_kernel(PencilView v, ModelView m, double cutoff, int first, double* __restrict__ cn,
                  unsigned long long* __restrict__ flags) {
   __shared__ Runs runs[kWarpsPerBlock];
-  const int i = first + global_warp();
-  if (i >= v.n) return;
+  const int i = v.place(first + global_warp());
+  if (i < 0) return;
   const double4_32a p = v.pos[i];
   const int row = static_cast<int>(p.w) * m.n_species;
   const Real unit = Centre<Real>::unit(v), unit2 = unit * unit;
@@ -421,8 +421,8 @@ pencil_pair_kernel(PencilView v, ModelView m, double cutoff, int first, const do
                    Real* __restrict__ dEdcn, AccumView acc) {
   __shared__ Runs runs[kWarpsPerBlock];
   __shared__ ForceSums sums[kWarpsPerBlock];
-  const int i = first + global_warp();
-  if (i >= v.n) return;
+  const int i = v.place(first + global_warp());
+  if (i < 0) return;
   const int stride = reference_stride<Real>(M);
   const double4_32a p = v.pos[i];
   const math::Vec3 xi{p.x, p.y, p.z};
@@ -502,8 +502,8 @@ pencil_cn_reverse_kernel(PencilView v, ModelView m, double cutoff, int first, co
                          AccumView acc) {
   __shared__ Runs runs[kWarpsPerBlock];
   __shared__ ForceSums sums[kWarpsPerBlock];
-  const int i = first + global_warp();
-  if (i >= v.n) return;
+  const int i = v.place(first + global_warp());
+  if (i < 0) return;
   const double4_32a p = v.pos[i];
   const math::Vec3 xi{p.x, p.y, p.z};
   const int row = static_cast<int>(p.w) * m.n_species;
@@ -548,6 +548,17 @@ __global__ void add_by_atom_kernel(const int* __restrict__ atom, int n, const do
   if (i < n) values[i] = static_cast<Real>(values[i] + by_atom[atom[i]]);
 }
 
+__global__ void place_kernel(const int* __restrict__ atom, int n, int* __restrict__ place) {
+  const int i = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
+  if (i < n) place[atom[i]] = i;
+}
+
+__global__ void gather_places_kernel(const int* __restrict__ place, const int* __restrict__ atoms, int count,
+                                     int* __restrict__ rows) {
+  const int i = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
+  if (i < count) rows[i] = place[atoms[i]];
+}
+
 // Call ``launch(first, blocks)`` for groups of atoms, one warp for each atom.
 template <class Launch>
 void launch_atoms(int n, cudaStream_t stream, Launch&& launch) {
@@ -568,6 +579,7 @@ PencilSearch::PencilSearch(cudaMemPool_t pool, cudaStream_t stream, AllocationCo
       index_(pool, stream, counters),
       atom_(pool, stream, counters),
       bin_start_(pool, stream, counters),
+      rows_(pool, stream, counters),
       pos_(pool, stream, counters),
       whole_(pool, stream, counters),
       sort_temp_(pool, stream, counters) {}
@@ -633,7 +645,28 @@ bool PencilSearch::sort(const GeometryView& geometry, const Lattice& lattice, do
 }
 
 PencilView PencilSearch::view() const noexcept {
-  return {grid_, pos_.data(), single_ ? whole_.data() : nullptr, atom_.data(), bin_start_.data(), n_};
+  return {grid_, pos_.data(), single_ ? whole_.data() : nullptr, atom_.data(), bin_start_.data(), n_, nullptr, n_};
+}
+
+PencilView PencilSearch::view_of(const int* atoms, std::int32_t count) {
+  PencilView v = view();
+  v.count = count;
+  if (count == 0) return v;
+  // The places in rising order, so that warps next to each other read the same sites. The buffers of the sort are free.
+  place_kernel<<<(n_ + 255) / 256, 256, 0, stream_>>>(atom_.data(), n_, index_.data());
+  VF_LAUNCH_CHECK(stream_);
+  gather_places_kernel<<<(count + 255) / 256, 256, 0, stream_>>>(index_.data(), atoms, count, key_.data());
+  VF_LAUNCH_CHECK(stream_);
+  rows_.resize(static_cast<std::size_t>(count));
+  int end_bit = 1;
+  while ((n_ - 1) >> end_bit != 0) ++end_bit;
+  std::size_t bytes = 0;
+  VF_CUDA_CHECK(sort_pairs(nullptr, bytes, key_.data(), rows_.data(), atoms, sorted_key_.data(), count, 0, end_bit, stream_));
+  sort_temp_.resize(bytes);
+  VF_CUDA_CHECK(sort_pairs(sort_temp_.data(), bytes, key_.data(), rows_.data(), atoms, sorted_key_.data(), count, 0, end_bit,
+                           stream_));
+  v.rows = rows_.data();
+  return v;
 }
 
 void PencilSearch::send_flags() {
@@ -649,7 +682,7 @@ unsigned long long PencilSearch::wait_flags() {
 template <class Real>
 void launch_pencil_cn(const PencilView& v, const ModelView& m, double cutoff, double* cn, unsigned long long* flags,
                       cudaStream_t stream) {
-  launch_atoms(v.n, stream, [&](int first, unsigned blocks) {
+  launch_atoms(v.count, stream, [&](int first, unsigned blocks) {
     pencil_cn_kernel<Real><<<blocks, kWarpBlock, 0, stream>>>(v, m, cutoff, first, cn, flags);
   });
 }
@@ -670,7 +703,7 @@ void launch_pencil_pair(const PencilView& v, const ModelView& m, double cutoff, 
     constexpr int M = decltype(max_nref)::value;
     const auto launch = [&](auto derivatives, auto rational) {
       constexpr bool D = decltype(derivatives)::value, R = decltype(rational)::value;
-      launch_atoms(v.n, stream, [&](int first, unsigned blocks) {
+      launch_atoms(v.count, stream, [&](int first, unsigned blocks) {
         pencil_pair_kernel<Real, M, D, R, false><<<blocks, kWarpBlock, 0, stream>>>(v, m, cutoff, first, w, dw, nullptr, u,
                                                                                     dEdcn, acc);
       });
@@ -687,7 +720,7 @@ void launch_pencil_pair_d4(const PencilView& v, const ModelView& m, double cutof
                            const double* dwq, const double* u, const AccumView& acc, cudaStream_t stream) {
   dispatch_max_nref(m.max_nref, [&](auto max_nref) {
     constexpr int M = decltype(max_nref)::value;
-    launch_atoms(v.n, stream, [&](int first, unsigned blocks) {
+    launch_atoms(v.count, stream, [&](int first, unsigned blocks) {
       double* none = nullptr;
       if (dw != nullptr) {
         pencil_pair_kernel<double, M, true, true, true><<<blocks, kWarpBlock, 0, stream>>>(v, m, cutoff, first, w, dw, dwq, u,
@@ -720,7 +753,7 @@ void launch_add_by_atom(const PencilView& v, const double* by_atom, Real* values
 template <class Real>
 void launch_pencil_cn_reverse(const PencilView& v, const ModelView& m, double cutoff, const Real* dEdcn,
                               const AccumView& acc, cudaStream_t stream) {
-  launch_atoms(v.n, stream, [&](int first, unsigned blocks) {
+  launch_atoms(v.count, stream, [&](int first, unsigned blocks) {
     pencil_cn_reverse_kernel<Real><<<blocks, kWarpBlock, 0, stream>>>(v, m, cutoff, first, dEdcn, acc);
   });
 }

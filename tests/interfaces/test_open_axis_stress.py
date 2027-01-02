@@ -86,6 +86,10 @@ def test_stresses_of_a_batch_are_those_of_its_structures(tm):
     for polar in (False, True):
         one = [stress_volume(c, p, polar) for c, p in zip(cells, pbcs)]
         np.testing.assert_array_equal(stress_volumes(cells, pbcs, polar), one)
+    cell = np.eye(3)
+    assert stress_volume(cell, True) == 1.0
+    cell[2, 2] = 2.0  # changed in place, as an optimizer does
+    assert stress_volume(cell, True) == 2.0
 
 
 def test_ase_calculator_returns_the_open_axis_stress(tm):

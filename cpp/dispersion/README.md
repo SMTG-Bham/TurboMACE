@@ -85,6 +85,26 @@ The columns are made anew in every evaluation, which takes about 0.1 us per
 atom against 40 to 60 for the sums. Cells so thin that an atom would reach more
 than 2^20 columns use the neighbour lists, which report their own limits.
 
+The three-body term takes its triangles from the same columns
+(`src/host/host_triangles.hpp`), each at the first of its atoms in their order. The
+sites around this centre are copied into arrays with the factors of their sides:
+`1/r^2`, `sqrt(C6)/r^3` and `(r0/r)^(16/3)`, which are powers of `t = r^(-1/3)`. A
+triangle is then products of the factors of its three sides, and only the side
+between the two sites u and v needs a root. With `a`, `b` and `c` the squares of the
+sides, the energy is
+
+    E = s9 sqrt(C6_ab C6_ac C6_bc) / (r_ab r_ac r_bc)^3 (1 + angle) / (1 + 6 prod (r0/r)^(16/3)),
+    angle = 3/8 (a - b + c)(a + b - c)(-a + b + c) / (a b c).
+
+The gradient of a side is a number times its vector. The sites collect these numbers
+and the products of the third side's number with the vector of the other site, in
+the arrays of the centre, and the gradient and virial follow from them at the end.
+The loop over v goes through blocks that fit in the first caches, and through each
+triangle in short steps over 16 vectors: one long chain of dependent operations per
+vector would leave the processor waiting. What a centre adds to the atoms is rounded
+to multiples of `2^-60` atomic units (a larger power for the virial of more than 63
+atoms), so the sums are integers and their order does not matter.
+
 `batch.cu` evaluates the same sums for all systems of a CUDA batch in one set of
 kernels (`turbomace::DispersionBatch`). Nothing in a call waits for the device:
 the tables follow from the cells, which the host knows. Coincident sites and

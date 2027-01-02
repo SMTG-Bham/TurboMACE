@@ -160,19 +160,6 @@ def _with_dispersion(tmp_path):
                           dispersion=turbomace.Dispersion(model="d3", method="pbe"))
 
 
-@pytest.mark.parametrize("polar", [None, {"total_charge": 0.0, "total_spin": 1.0}])
-def test_domains_refuse_dispersion_over_several_ranks(tmp_path, polar):
-    """A rank holds its own atoms and the ghosts within the model's cutoff, too few for D3. Models with inputs of the
-    structure (polar, MACELES, MACEField) got the energy of those atoms in the whole cell."""
-    from types import SimpleNamespace
-
-    from turbomace.domain_decomposition import DomainSystem
-
-    with pytest.raises(NotImplementedError, match="dispersion correction over several ranks"):
-        DomainSystem(_with_dispersion(tmp_path), SimpleNamespace(grid=None),
-                     SimpleNamespace(nccl=False, size=2, rank=0), polar=polar)
-
-
 def test_one_domain_with_dispersion_matches_compute(tmp_path):
     import torch.distributed as dist
 
@@ -222,6 +209,14 @@ def _les_structure(rattle=0.0):
 STRUCTURES = {"polar": _polar_structure, "les": _les_structure}
 
 
+def _long_range_cases(path, device):
+    """The model with a structure and another, and with D4, which takes the structure's charge."""
+    from turbomace import Dispersion, load
+
+    for rattle, correction in ((0.0, None), (0.05, None), (0.05, Dispersion(model="d4", method="pbe"))):
+        yield rattle, load(path, device=device, precision="fp64", radial="exact", dispersion=correction)
+
+
 def _single_point(tm, kind, rattle, domains):
     from turbomace.relax import FIRE, ExpCell, Relaxation
 
@@ -235,13 +230,11 @@ def _long_range_worker(rank, size, port, model_path, kind, out_dir):
                       MASTER_PORT=str(port), OMP_NUM_THREADS="2")
     import torch.distributed as dist
 
-    from turbomace import load
     from turbomace.domain_decomposition import init_from_slurm
 
     _, _, dev = init_from_slurm("gloo", device="cpu")
-    tm = load(model_path, device=dev, precision="fp64", radial="exact")
     save = {}
-    for k, rattle in enumerate((0.0, 0.05)):
+    for k, (rattle, tm) in enumerate(_long_range_cases(model_path, dev)):
         r = _single_point(tm, kind, rattle, True)
         assert r.domain.cpu and r.domain.polar is not None
         save.update({f"failed{k}": r.failed, f"dims{k}": np.asarray(r.domain.grid.dims), f"e{k}": r.energy,
@@ -290,7 +283,7 @@ def test_two_cpu_domains_match_one_process_for_long_range_models(tmp_path, kind)
     one = load(path, device="cpu", precision="fp64", radial="exact")
     if kind == "les":
         assert abs(float(one.compute(_les_structure())["les_energy"])) > 1e-3, "the long-range energy must matter"
-    for k, rattle in enumerate((0.0, 0.05)):
+    for k, (rattle, one) in enumerate(_long_range_cases(path, "cpu")):
         assert int(np.prod(got[f"dims{k}"])) == 2 and not got[f"failed{k}"] and int(got[f"ghosts{k}"]) > 0, k
         ref = _single_point(one, kind, rattle, False)
         assert abs(float(got[f"e{k}"]) - ref.energy) <= 1e-10 * abs(ref.energy), k

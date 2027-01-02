@@ -16,6 +16,7 @@
 #include "d4_kernels.cuh"
 #include "d4_model.cuh"
 #include "device_api.cuh"
+#include "eeq_waves.cuh"
 #include "kernels.cuh"
 #include "neighbor.cuh"
 #include "pencils.cuh"
@@ -132,6 +133,7 @@ struct D4Context::Impl {
     model = cuda::D4DeviceModel(*reference, unique, parameters, pool.get(), stream.get(), &counters);
     neighbors = cuda::NeighborCache(pool.get(), stream.get(), &counters);
     pencils = cuda::PencilSearch(pool.get(), stream.get(), &counters);
+    waves = cuda::WaveCharges(pool.get(), stream.get(), &counters);
     auto make = [&](auto& buffer) {
       using Buffer = std::decay_t<decltype(buffer)>;
       buffer = Buffer(pool.get(), stream.get(), &counters);
@@ -144,6 +146,8 @@ struct D4Context::Impl {
           &reverse_scratch, &tile_scratch, &eeq_deriv}) {
       make(*buffer);
     }
+    make(share.atoms);
+    make(share.own);
     make(atm_counters);
     make(species_dev);
     make(packed);
@@ -248,7 +252,9 @@ struct D4Context::Impl {
       setup = converged_ewald(geometry.cell, 0.0, 1.0 / std::sqrt(2.0 * rad_max * rad_max), span);
     }
     const std::size_t s_count = t.z.size();
-    std::vector<double> diag(s_count);
+    waves_cutoff = cuda::WaveCharges::cutoff(setup, geometry.cell, t.rad, parameters.cn_radius());
+    std::vector<double>& diag = host_diag;
+    diag.resize(s_count);
     std::vector<double> vir(6 * s_count);
     const double sqrt2pi = std::sqrt(2.0 / 3.141592653589793);
     const double sqrtpi = std::sqrt(3.141592653589793);
@@ -390,25 +396,34 @@ struct D4Context::Impl {
     }
 
     const std::size_t np = n + 1;
+    DeviceGuard guard(device);
+    cudaStream_t s = stream.get();
+    const cuda::EwaldView ev = ewald_view(geometry, result.eeq);
     const SolveMethod method = choose_method(n);
-    result.eeq.solver = method == SolveMethod::Minres ? "minres" : "direct";
+    // Near pairs and waves instead of a stored matrix, where they give the same numbers.
+    bool in_waves = debug == nullptr && optimized() && method != SolveMethod::SmallLu && eeq.solver != ChargeSolver::Direct &&
+                    periodic && waves_cutoff > 0.0 && cuda::prefer_waves(n);
+    double near_cutoff = waves_cutoff;
     // MINRES with the optimised kernels stores A of large systems as packed
     // lower-triangle tiles.
     const bool packed_storage = optimized() && method == SolveMethod::Minres && n >= packed_min_atoms;
     const int packed_tiles = packed_storage ? cuda::eeq_packed_tiles(static_cast<int>(n)) : 0;
-    const std::size_t matrix_elements =
-        packed_tiles > 0 ? checked_mul(static_cast<std::size_t>(packed_tiles), std::size_t{1024}, "EEQ matrix size")
-                         : checked_mul(np, np, "EEQ matrix size");
-    const std::size_t matrix_bytes = checked_mul(matrix_elements, sizeof(double), "EEQ matrix size");
-    if (matrix_bytes > matrix_limit()) {
-      fail(ErrorCode::OutOfDeviceMemory,
-           "the EEQ matrix of " + std::to_string(n) + " atoms needs " + std::to_string(matrix_bytes) +
-               " bytes, above the limit of " + std::to_string(matrix_limit()) + " bytes");
-    }
-    result.eeq.matrix_bytes = matrix_bytes;
+    std::size_t matrix_elements = 0, matrix_bytes = 0;
+    auto size_matrix = [&] {
+      result.eeq.solver = method == SolveMethod::Minres ? "minres" : "direct";
+      matrix_elements = packed_tiles > 0
+                            ? checked_mul(static_cast<std::size_t>(packed_tiles), std::size_t{1024}, "EEQ matrix size")
+                            : checked_mul(np, np, "EEQ matrix size");
+      matrix_bytes = checked_mul(matrix_elements, sizeof(double), "EEQ matrix size");
+      if (matrix_bytes > matrix_limit()) {
+        fail(ErrorCode::OutOfDeviceMemory,
+             "the EEQ matrix of " + std::to_string(n) + " atoms needs " + std::to_string(matrix_bytes) +
+                 " bytes, above the limit of " + std::to_string(matrix_limit()) + " bytes");
+      }
+      result.eeq.matrix_bytes = matrix_bytes;
+    };
+    if (!in_waves) size_matrix();
 
-    DeviceGuard guard(device);
-    cudaStream_t s = stream.get();
     StageTimer timer(options.collect_timings && device_output == nullptr, s, events);
     timer.mark("start");
     // K0: upload and pack the geometry; periodic charges use wrapped positions.
@@ -448,7 +463,13 @@ struct D4Context::Impl {
     }
     const cuda::GeometryView g = geometry_view(lattice, packed.data());
     const cuda::GeometryView ge = geometry_view(lattice, eeq_pos);
-    const cuda::EwaldView ev = ewald_view(geometry, result.eeq);
+
+    if (in_waves && !(input.pbc[0] && input.pbc[1] && input.pbc[2])) {
+      near_cutoff = cuda::WaveCharges::cutoff(setup, geometry.cell, model.host().rad, parameters.cn_radius(),
+                                              waves.vacuum(g, geometry.cell, input.pbc));
+      in_waves = near_cutoff > 0.0;
+      if (!in_waves) size_matrix();
+    }
 
     // The list ends where the coordination numbers and the triangles do if the pairs find their sites in pencils.
     const bool in_pencils = debug == nullptr && optimized() && parameters.pair_active() && cuda::prefer_pencils(n, true) &&
@@ -458,11 +479,14 @@ struct D4Context::Impl {
         parameters.cn_radius() + options.skin,
         parameters.pair_active() && !in_pencils ? parameters.cutoffs.disp2 + options.skin : 0.0,
         atm ? parameters.cutoffs.disp3 + options.skin : 0.0};
+    // One of several processes takes the pairs and the triangles of its own atoms, and the charges of all.
+    const bool split = share && in_pencils;
+    neighbors.set_rows(split && atm ? share.own.data() : nullptr);
     timer.mark("upload");
     if (device_output != nullptr) {
-      neighbors.ensure_device(input, lattice, g, radius, options, optimized(), result.info, stats);
+      neighbors.ensure_device(input, lattice, g, packed.data(), radius, options, optimized(), result.info, stats);
     } else {
-      neighbors.ensure(input, lattice, g, radius, options, optimized(), result.info, stats);
+      neighbors.ensure(input, lattice, g, packed.data(), radius, options, optimized(), result.info, stats);
     }
     const cuda::NeighborGraph& graph = neighbors.graph;
     result.info.cn_edges = graph.edges(cuda::kViewCn);
@@ -491,40 +515,61 @@ struct D4Context::Impl {
     timer.mark("cn");
 
     // K2: the EEQ charges q (the first n entries of the solution).
-    kmat.resize(matrix_elements);
-    pivots.resize(np);
     const bool structure = optimized() && periodic;
-    if (structure) {
-      const std::size_t sf_size = n * static_cast<std::size_t>(ev.n_recip);
-      sf_c.resize(sf_size);
-      sf_s.resize(sf_size);
-      cuda::launch_structure_factors(ge, ev, sf_c.data(), sf_s.data(), s);
-    }
     const int slices = optimized() ? cuda::eeq_tile_slices(static_cast<int>(n), periodic, device) : 1;
-    // Periodic gradients: store the pair derivatives during assembly instead
-    // of repeating the lattice sums in the reverse pass, if memory allows.
-    const std::size_t deriv_size =
-        structure && derivatives ? cuda::eeq_derivative_scratch(static_cast<int>(n), slices) : 0;
-    const bool store = deriv_size > 0 && matrix_bytes + deriv_size * sizeof(double) <= matrix_limit();
-    if (optimized()) {
-      tile_scratch.resize(std::max<std::size_t>(1, cuda::eeq_assemble_tiles_scratch(static_cast<int>(n), slices)));
-      if (store) eeq_deriv.resize(deriv_size);
-      cuda::launch_eeq_assemble_tiles(ge, dv, ev, structure ? sf_c.data() : nullptr,
-                                      structure ? sf_s.data() : nullptr, slices, tile_scratch.data(), packed_tiles > 0,
-                                      kmat.data(), store ? eeq_deriv.data() : nullptr, s);
-    } else {
-      cuda::launch_eeq_assemble(ge, dv, ev, kmat.data(), s);
-    }
-    timer.mark("eeq_setup");
+    bool store = false;
+    auto assemble = [&] {
+      kmat.resize(matrix_elements);
+      pivots.resize(np);
+      if (structure) {
+        const std::size_t sf_size = n * static_cast<std::size_t>(ev.n_recip);
+        sf_c.resize(sf_size);
+        sf_s.resize(sf_size);
+        cuda::launch_structure_factors(ge, ev, sf_c.data(), sf_s.data(), s);
+      }
+      // Periodic gradients: store the pair derivatives during assembly instead
+      // of repeating the lattice sums in the reverse pass, if memory allows.
+      const std::size_t deriv_size =
+          structure && derivatives ? cuda::eeq_derivative_scratch(static_cast<int>(n), slices) : 0;
+      store = deriv_size > 0 && matrix_bytes + deriv_size * sizeof(double) <= matrix_limit();
+      if (optimized()) {
+        tile_scratch.resize(std::max<std::size_t>(1, cuda::eeq_assemble_tiles_scratch(static_cast<int>(n), slices)));
+        if (store) eeq_deriv.resize(deriv_size);
+        cuda::launch_eeq_assemble_tiles(ge, dv, ev, structure ? sf_c.data() : nullptr,
+                                        structure ? sf_s.data() : nullptr, slices, tile_scratch.data(), packed_tiles > 0,
+                                        kmat.data(), store ? eeq_deriv.data() : nullptr, s);
+      } else {
+        cuda::launch_eeq_assemble(ge, dv, ev, kmat.data(), s);
+      }
+    };
     const double* q = rhs.data();
-    bool warm_adjoint = false;
-    if (method == SolveMethod::Minres) {
+    bool warm = (in_waves || method == SolveMethod::Minres) && eeq.warm_start && warm_charges;
+    bool charge_waves = false, adjoint_waves = false;  // solved without a stored matrix
+    const bool warm_adjoint = (in_waves || method == SolveMethod::Minres) && eeq.warm_start && warm_nu;
+    warm_charges = false;
+    warm_nu = false;
+    if (in_waves) {
+      const D4SpeciesTables& t = model.host();
+      waves.prepare(g, ge, dv, ev, setup, geometry.cell, t.rad, host_diag, species, gv, graph.cn_item_prefix(),
+                    graph.cn_items(), near_cutoff);
+      timer.mark("eeq_setup");
       qx.resize(np);
-      const bool warm = eeq.warm_start && warm_charges;
-      warm_adjoint = eeq.warm_start && warm_nu;
-      result.eeq.warm_started = warm;
-      warm_charges = false;
-      warm_nu = false;
+      // An indefinite or unconverged system is left to the stored matrix.
+      in_waves = charge_waves = waves.solve(0, rhs.data(), charge, qx.data(), warm, eeq.tolerance, eeq.max_iterations);
+      if (!in_waves) {
+        warm = false;
+        size_matrix();
+      }
+    }
+    if (!in_waves) {
+      assemble();
+      timer.mark("eeq_setup");
+    }
+    result.eeq.warm_started = warm;
+    if (in_waves) {
+      q = qx.data();
+    } else if (method == SolveMethod::Minres) {
+      qx.resize(np);
       solve_minres(0, rhs.data(), qx.data(), warm, matrix_bytes, packed_tiles);
       q = qx.data();
     } else if (method == SolveMethod::SmallLu) {
@@ -568,7 +613,8 @@ struct D4Context::Impl {
 
     // K4: pair term with dE/dCN and dE/dq.
     if (in_pencils) {
-      const cuda::PencilView v = pencils.view();
+      const cuda::PencilView v =
+          split ? pencils.view_of(share.atoms.data(), static_cast<std::int32_t>(share.atoms.size())) : pencils.view();
       sorted_w.resize(derivatives ? 3 * wsize : wsize);
       double *ws = sorted_w.data(), *dws = derivatives ? ws + wsize : nullptr, *dwqs = derivatives ? dws + wsize : nullptr;
       cuda::launch_to_grid(v, w.data(), ws, s);
@@ -588,15 +634,45 @@ struct D4Context::Impl {
     }
     timer.mark("pair");
 
+    // K6: ATM with neutral C6 (its charge derivative does not enter dftd4's gradient).
+    const auto triangles = [&] {
+      if (atm) run_atm(g, mv, gv, cv0, derivatives, want_atoms, accum, result.info, device_output == nullptr);
+      timer.mark("atm");
+    };
+    if (split) {  // before K5, for one sum over the processes: g, grad, atm_split and gq
+      triangles();
+      if (derivatives) {
+        share.add_up(accum.g, 6 * n, stream);
+      } else if (want_atoms && atm) {
+        share.add_up(accum.atm_split, n, stream);
+      }
+    }
+
     // K5: adjoint of the charge equations, K [nu; lambda] = [dE/dq; 0].
     if (derivatives) {
       nu.resize(np);
-      if (method == SolveMethod::Minres) {
+      bool warm_matrix = warm_adjoint;
+      if (in_waves || method == SolveMethod::Minres) {
         adjoint_rhs.resize(np);
         adjoint_rhs.zero_async();
         VF_CUDA_CHECK(
             cudaMemcpyAsync(adjoint_rhs.data(), accum.gq, n * sizeof(double), cudaMemcpyDeviceToDevice, s));
-        solve_minres(1, adjoint_rhs.data(), nu.data(), warm_adjoint, matrix_bytes, packed_tiles);
+      }
+      if (in_waves) {
+        adjoint_waves = waves.solve(1, adjoint_rhs.data(), 0.0, nu.data(), warm_adjoint, eeq.tolerance, eeq.max_iterations);
+        if (!adjoint_waves) {
+          in_waves = warm_matrix = false;
+          size_matrix();
+          assemble();
+          if (method == SolveMethod::Lu) {
+            cuda::launch_lu_factor(kmat.data(), static_cast<int>(n), pivots.data(), status.data(), s);
+          }
+        }
+      }
+      if (in_waves) {
+        // solved
+      } else if (method == SolveMethod::Minres) {
+        solve_minres(1, adjoint_rhs.data(), nu.data(), warm_matrix, matrix_bytes, packed_tiles);
       } else {
         nu.zero_async();
         VF_CUDA_CHECK(cudaMemcpyAsync(nu.data(), accum.gq, n * sizeof(double), cudaMemcpyDeviceToDevice, s));
@@ -609,14 +685,14 @@ struct D4Context::Impl {
     }
     timer.mark("eeq_adjoint");
 
-    // K6: ATM with neutral C6 (its charge derivative does not enter dftd4's gradient).
-    if (atm) run_atm(g, mv, gv, cv0, derivatives, want_atoms, accum, result.info, device_output == nullptr);
+    if (!split) triangles();
     if (debug != nullptr) download_debug(*debug, derivatives, accum, q);
-    timer.mark("atm");
 
     // K7: charge and CN reverse passes.
     if (derivatives) {
-      if (optimized()) {
+      if (in_waves) {
+        waves.reverse(q, nu.data(), accum);
+      } else if (optimized()) {
         reverse_scratch.resize(cuda::eeq_reverse_tiles_scratch(static_cast<int>(n), ev.n_recip, slices));
         cuda::launch_eeq_reverse_tiles(ge, dv, ev, structure ? sf_c.data() : nullptr,
                                        structure ? sf_s.data() : nullptr, q, nu.data(), accum, slices,
@@ -629,20 +705,22 @@ struct D4Context::Impl {
                                        nu.data(), dxfac.data(), row_partials.data(), s);
     }
     timer.mark("cn_reverse");
+    if (share) cuda::launch_keep(accum, share.own.data(), s);
 
     // K8: reductions and transfers.
+    const bool minres = method == SolveMethod::Minres && !(charge_waves && (adjoint_waves || !derivatives));
     cuda::launch_column_sums(accum.e_pair, kSumColumns, n, n, partials.data(), sums.data(), s);
     if (device_output != nullptr) {
       // Preserve the host API's singularity and convergence failures. Only
       // small diagnostic records cross to the CPU; all physical outputs stay
       // on the device and are written after solver validation succeeds.
       status.download_async(host_status.data(), 1);
-      if (method == SolveMethod::Minres) minres_state.download_async(host_minres.data(), derivatives ? 2 : 1);
+      if (minres) minres_state.download_async(host_minres.data(), 2);
       stream.synchronize();
       if (host_status.data()[0] != 0) {
         fail(ErrorCode::ChargeSystemSingular, "the EEQ charge equations are singular");
       }
-      if (method == SolveMethod::Minres) check_minres(result.eeq, derivatives);
+      if (charge_waves || method == SolveMethod::Minres) check_solver(result.eeq, derivatives, charge_waves, adjoint_waves, minres);
       cuda::AccumView output_accum = accum;
       if (!optimized()) output_accum.atm_split = accum.e_atm;
       cuda::export_device_result(output_accum, sums.data(), q, properties, *device_output, s);
@@ -650,7 +728,7 @@ struct D4Context::Impl {
     }
     sums.download_async(host_sums.data(), kSumColumns);
     status.download_async(host_status.data(), 1);
-    if (method == SolveMethod::Minres) minres_state.download_async(host_minres.data(), derivatives ? 2 : 1);
+    if (minres) minres_state.download_async(host_minres.data(), 2);
     host_charges.reserve(n);
     cuda::copy_to_host_async(q, host_charges.data(), n, s);
     if (want_gradient) {
@@ -668,7 +746,7 @@ struct D4Context::Impl {
     if (host_status.data()[0] != 0) {
       fail(ErrorCode::ChargeSystemSingular, "the EEQ charge equations are singular");
     }
-    if (method == SolveMethod::Minres) check_minres(result.eeq, derivatives);
+    if (charge_waves || method == SolveMethod::Minres) check_solver(result.eeq, derivatives, charge_waves, adjoint_waves, minres);
 
     result.charges.assign(host_charges.data(), host_charges.data() + n);
     result.energy_pair = host_sums.data()[0];
@@ -685,39 +763,52 @@ struct D4Context::Impl {
     return result;
   }
 
-  // Record the MINRES diagnostics and raise on singular or unconverged solves.
-  void check_minres(EeqInfo& info, bool adjoint) {
-    const cuda::MinresState& forward = host_minres.data()[0];
-    info.forward_iterations = forward.itn;
-    info.restarts = forward.restarts;
-    info.backward_error = forward.eta;
+  // Record the diagnostics of the iterative solvers and raise on singular or unconverged MINRES solves.
+  void check_solver(EeqInfo& info, bool adjoint, bool charge_waves, bool adjoint_waves, bool minres) {
     const int solves = adjoint ? 2 : 1;
+    info.restarts = 0;
+    stats.charge_waves = charge_waves ? 1 : 0;
     for (int slot = 0; slot < solves; ++slot) {
-      const cuda::MinresState& st = host_minres.data()[slot];
-      const char* which = slot == 0 ? "charge" : "adjoint charge";
-      if (st.status == 1) {
-        fail(ErrorCode::ChargeSystemSingular,
-             std::string("the EEQ ") + which + " equations are singular or ill-conditioned");
+      int iterations = 0;
+      double error = 0.0;
+      if (slot == 0 ? charge_waves : adjoint_waves) {
+        const auto k = static_cast<std::size_t>(slot);
+        iterations = waves.iterations[k];
+        error = waves.error[k];
+        info.restarts += waves.corrections[k];
+        if (slot == 0) info.solver = "waves";
+        if (info.solver == "waves") info.matrix_bytes = waves.near_bytes;
+      } else if (minres) {
+        const cuda::MinresState& st = host_minres.data()[slot];
+        const char* which = slot == 0 ? "charge" : "adjoint charge";
+        if (st.status == 1) {
+          fail(ErrorCode::ChargeSystemSingular,
+               std::string("the EEQ ") + which + " equations are singular or ill-conditioned");
+        }
+        if (st.status == 2 || st.phase != 2) {
+          fail(ErrorCode::ChargeSolverNotConverged,
+               std::string("MINRES did not converge for the EEQ ") + which + " equations after " +
+                   std::to_string(st.itn) + " iterations (backward error " + std::to_string(st.eta) + ")");
+        }
+        iterations = st.itn;
+        error = st.eta;
+        info.restarts += st.restarts;
       }
-      if (st.status == 2 || st.phase != 2) {
-        fail(ErrorCode::ChargeSolverNotConverged,
-             std::string("MINRES did not converge for the EEQ ") + which + " equations after " +
-                 std::to_string(st.itn) + " iterations (backward error " + std::to_string(st.eta) + ")");
+      (slot == 0 ? info.forward_iterations : info.adjoint_iterations) = iterations;
+      if (slot == 0) {
+        info.backward_error = error;
+        stats.charge_iterations = iterations;
       }
     }
-    if (adjoint) {
-      info.adjoint_iterations = host_minres.data()[1].itn;
-      info.restarts += host_minres.data()[1].restarts;
-    }
-    warm_charges = true;
-    warm_nu = adjoint;
+    warm_charges = charge_waves || minres;
+    warm_nu = adjoint && (adjoint_waves || minres);
   }
 
   void run_atm(const cuda::GeometryView& g, const cuda::ModelView& mv, const cuda::GraphView& gv,
                const cuda::ContractedView& cv0, bool derivatives, bool split_atoms,
                const cuda::AccumView& accum, EvalInfo& info, bool collect_counts) {
-    cuda::run_atm(neighbors.graph, numbers.size(), options.atm_items_per_launch, optimized(),
-                  cuda::pairs_in_single(options), g, mv, gv,
+    cuda::run_atm(neighbors.graph, neighbors.has_rows() ? share.atoms.size() : numbers.size(),
+                  options.atm_items_per_launch, optimized(), cuda::pairs_in_single(options), g, mv, gv,
                   w0.data(), derivatives ? dw0.data() : nullptr, cv0, split_atoms, accum, atm_partials,
                   atm_counters, host_counters, stream, info, collect_counts);
   }
@@ -786,6 +877,9 @@ struct D4Context::Impl {
   cuda::D4DeviceModel model;
   cuda::NeighborCache neighbors;
   cuda::PencilSearch pencils;
+  cuda::WaveCharges waves;
+  double waves_cutoff = 0.0;       // of near pairs in the cell of ``setup``, 0 if it needs the stored matrix
+  std::vector<double> host_diag;   // [species] diagonal of the periodic Coulomb matrix
   EwaldSetup setup;
   bool ewald_valid = false;
   std::array<double, 9> ewald_cell{};
@@ -806,6 +900,7 @@ struct D4Context::Impl {
   DeviceBuffer<double> qx, adjoint_rhs, minres_work, minres_partials, tile_partials;
   DeviceBuffer<cuda::MinresState> minres_state;
   PinnedBuffer<cuda::MinresState> host_minres;
+  cuda::Share share;
   int minres_block_count = 0;
   std::size_t device_bytes = 0;  // total device memory
   std::size_t packed_min_atoms = kPackedMinAtoms;
@@ -871,6 +966,14 @@ void D4Context::set_charge(double total_charge) {
 }
 
 void D4Context::invalidate_neighbors() noexcept { impl_->neighbors.invalidate(); }
+
+void D4Context::share(const std::vector<std::int32_t>& atoms, SumOverProcesses sum) {
+  std::unique_lock<std::mutex> lock(impl_->mutex, std::try_to_lock);
+  if (!lock.owns_lock()) fail(ErrorCode::ContextBusy, "this context is busy");
+  DeviceGuard guard(impl_->device);
+  impl_->share.set(atoms, impl_->numbers.size(), std::move(sum), impl_->stream);
+  impl_->neighbors.invalidate();
+}
 
 std::size_t D4Context::n_atoms() const noexcept { return impl_->numbers.size(); }
 const D4Parameters& D4Context::parameters() const noexcept { return impl_->parameters; }

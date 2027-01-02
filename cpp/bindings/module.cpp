@@ -1265,6 +1265,7 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
                            own_array(std::move(sh), {size_t(0), size_t(3)}), own_array(std::move(eoff), {size_t(0)}));
   });
 
+  nb::class_<KeptList>(m, "_KeptList");  // Engine.keep_list
   bind_engine(m, "Engine");
   bind_engine_f32(m);
   bind_host_tiles(m);

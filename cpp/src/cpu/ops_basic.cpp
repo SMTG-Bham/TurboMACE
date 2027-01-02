@@ -24,6 +24,7 @@ struct EmbedOp : Op {
   EmbedOp(const Params& p)
       : ir(Irreps::from(p.ints("irreps_out"))), table(cvt<real>(p.reals("table"))) {}
   std::string name() const override { return "embed"; }
+  bool reads_edges(const Graph&) const override { return false; }
   void bwd_reads(std::vector<int>&) const override {}  // backward reads no forward data
   bool element_row(const Engine&, int64_t z, std::vector<double>& x) const override {
     x.assign(table.begin() + z * ir.dim, table.begin() + (z + 1) * ir.dim);
@@ -1109,6 +1110,7 @@ struct EdgeSumOp : Op {
   int64_t col;
   EdgeSumOp(const Params& p) : col(p.i("col")) {}
   std::string name() const override { return "edge_sum"; }
+  bool node_rows() const override { return true; }  // (an edge belongs to its receiver)
   void bwd_reads(std::vector<int>&) const override {}  // backward reads no forward data
   void declare(Engine& eng) override {
     eng.val(out).kind = Kind::NodeScalar;
@@ -1118,7 +1120,7 @@ struct EdgeSumOp : Op {
   // backward's own evaluation), so the backward is a streaming pass (TM_NODE_DIV=0: the
   // backward evaluates the table again)
   std::vector<real> dv;
-  bool dv_ok = false;
+  bool dv_ok = false, use_dv = false;
   int64_t dv_na = -1;  // the rows the forward evaluated (the backward must see the same)
   static bool keep_dv() {
     static const bool on = [] { const char* v = std::getenv("TM_NODE_DIV"); return !(v && std::string(v) == "0"); }();
@@ -1139,88 +1141,79 @@ struct EdgeSumOp : Op {
     int64_t n;
     return R.spline_layout(&n) ? 30. : 1000.;
   }
-  bool alch_fwd = false;
-  void forward_alch(Engine& eng, const Graph& g) {
-    const RadialFn* R = get_radial(eng, in[0]);
-    real* o = eng.val(out).data.data();
-    if (int64_t(av.size()) < g.E) av.resize(size_t(g.E)), ad.resize(size_t(g.E));
-    const double* w = eng.alch_we.data();
-    TM_PARALLEL_FOR
-    for (int64_t n = 0; n < g.NA; ++n) {
-      real s = 0;
-      for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
-        R->eval(g, e, col, 1, &av[size_t(e)], &ad[size_t(e)]);
-        s += real(w[e]) * av[size_t(e)];
-      }
-      o[n] = s;
+  bool alch_fwd = false, alch_bwd = false;
+  void node_prepare(Engine& eng, const Graph& g, bool forward) override {
+    if (!forward) {
+      if (alch_fwd && dv_na != g.NA)
+        throw std::runtime_error("edge_sum: alchemical backward over other rows than the forward");
+      use_dv = dv_ok && dv_na == g.NA;
+      alch_bwd = alch_fwd;
+      dv_ok = alch_fwd = false;
+      return;
     }
-    alch_fwd = true;
+    alch_fwd = eng.alchemical();
+    dv_ok = !alch_fwd && keep_dv();
     dv_na = g.NA;
+    if (dv_ok && int64_t(dv.size()) < g.E) dv.resize(size_t(g.E));
+    if (alch_fwd && int64_t(av.size()) < g.E) av.resize(size_t(g.E)), ad.resize(size_t(g.E));
   }
   void forward(Engine& eng, const Graph& g) override {
-    alch_fwd = false;
-    if (eng.alchemical()) return forward_alch(eng, g);
+    if (!tm_block.on()) node_prepare(eng, g, true);
     const RadialFn* R = get_radial(eng, in[0]);
-    real* o = eng.val(out).data.data();
-    dv_ok = keep_dv();
-    dv_na = g.NA;
-    if (dv_ok) {
-      if (int64_t(dv.size()) < g.E) dv.resize(size_t(g.E));
-      real* d = dv.data();
-      TM_PARALLEL_FOR_IF(eval_ns(*R) * g.E)
-      for (int64_t n = 0; n < g.NA; ++n) {
-        real s = 0, v[64];
-        for (int64_t e = g.row_ptr[n], m; e < g.row_ptr[n + 1]; e += m) {
-          m = std::min<int64_t>(64, g.row_ptr[n + 1] - e);
+    const NodeRows O = eng.data_rows(out, g);
+    const double* const w = alch_fwd ? eng.alch_we.data() : nullptr;
+    real* const d = dv.data();
+    TM_PARALLEL_FOR_IF(eval_ns(*R) * g.E)
+    for (int64_t k = tm_block.first(); k < tm_block.last(g.NA); ++k) {
+      const int64_t n = tm_block.node(k), end = g.row_ptr[n + 1];
+      real s = 0, v[64];
+      if (w) {
+        for (int64_t e = g.row_ptr[n]; e < end; ++e) {
+          R->eval(g, e, col, 1, &av[size_t(e)], &ad[size_t(e)]);
+          s += real(w[e]) * av[size_t(e)];
+        }
+      } else if (dv_ok) {
+        for (int64_t e = g.row_ptr[n], m; e < end; e += m) {
+          m = std::min<int64_t>(64, end - e);
           R->eval_column(g, e, m, col, v, d + e);
           for (int64_t i = 0; i < m; ++i) s += v[i];
         }
-        o[n] = s;
+      } else {
+        for (int64_t e = g.row_ptr[n]; e < end; ++e) {
+          R->eval(g, e, col, 1, v, nullptr);
+          s += v[0];
+        }
       }
-      return;
-    }
-    TM_PARALLEL_FOR_IF(eval_ns(*R) * g.E)
-    for (int64_t n = 0; n < g.NA; ++n) {
-      real s = 0, v;
-      for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
-        R->eval(g, e, col, 1, &v, nullptr);
-        s += v;
-      }
-      o[n] = s;
+      *O.at(0, 1, k) = s;
     }
   }
   void backward(Engine& eng, const Graph& g) override {
+    if (!tm_block.on()) node_prepare(eng, g, false);
     const RadialFn* R = get_radial(eng, in[0]);
-    const real* go = eng.val(out).grad.data();
-    real* gr = eng.val(eng.r_id).grad.data();
-    if (alch_fwd) {
-      if (dv_na != g.NA) throw std::runtime_error("edge_sum: alchemical backward over other rows than the forward");
-      alch_fwd = false;
-      const double* w = eng.alch_we.data();
-      double* ga = eng.alch_ge.data();
-      TM_PARALLEL_FOR
-      for (int64_t n = 0; n < g.NA; ++n)
-        for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
-          gr[e] += go[n] * (real(w[e]) * ad[size_t(e)]);
-          ga[e] += double(go[n]) * double(av[size_t(e)]);
+    const NodeRows GO = eng.grad_rows(out, g);
+    real* const gr = eng.val(eng.r_id).grad.data();
+    const double* const w = alch_bwd ? eng.alch_we.data() : nullptr;
+    double* const ga = alch_bwd ? eng.alch_ge.data() : nullptr;
+    const real* const d = dv.data();
+    TM_PARALLEL_FOR_IF((alch_bwd || use_dv ? 3. : eval_ns(*R)) * g.E)
+    for (int64_t k = tm_block.first(); k < tm_block.last(g.NA); ++k) {
+      const int64_t n = tm_block.node(k), end = g.row_ptr[n + 1];
+      const real go = *GO.at(0, 1, k);
+      if (w) {
+        for (int64_t e = g.row_ptr[n]; e < end; ++e) {
+          gr[e] += go * (real(w[e]) * ad[size_t(e)]);
+          ga[e] += double(go) * double(av[size_t(e)]);
         }
-      return;
-    }
-    if (dv_ok && dv_na == g.NA) {
-      dv_ok = false;
-      const real* d = dv.data();
-      TM_PARALLEL_FOR_IF(3. * g.E)
-      for (int64_t n = 0; n < g.NA; ++n)
-        for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) gr[e] += go[n] * d[e];
-      return;
-    }
-    TM_PARALLEL_FOR_IF(eval_ns(*R) * g.E)
-    for (int64_t n = 0; n < g.NA; ++n)
-      for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
-        real v, dv;
-        R->eval(g, e, col, 1, &v, &dv);
-        gr[e] += go[n] * dv;
+      } else if (use_dv) {
+        for (int64_t e = g.row_ptr[n]; e < end; ++e) gr[e] += go * d[e];
+      } else {
+        for (int64_t e = g.row_ptr[n]; e < end; ++e) {
+          real v, dr;
+          R->eval(g, e, col, 1, &v, &dr);
+          gr[e] += go * dr;
+        }
       }
+    }
   }
 };
 
@@ -1402,7 +1395,7 @@ struct ZblOp : Op {
   // dV/dr of every edge, kept by the forward (the same evaluation the backward would repeat) so the backward is
   // a streaming pass (as EdgeSumOp::dv)
   std::vector<double> dvs;
-  bool dv_ok = false;
+  bool dv_ok = false, use_dv = false;
   int64_t dv_na = -1;  // the rows the forward evaluated (the backward must see the same)
   size_t workspace_bytes() const override { return (dvs.capacity() + avs.capacity()) * sizeof(double); }
   void release_workspace() override {
@@ -1413,78 +1406,67 @@ struct ZblOp : Op {
   // Alchemical edge weights: each edge's pair energy times w_e; the forward keeps the unweighted energies
   // for dE/dw_e and folds w_e into the kept dV/dr.
   std::vector<double> avs;
-  bool alch_fwd = false;
-  void forward(Engine& eng, const Graph& g) override {
-    real* o = eng.val(out).data.data();
-    if (int64_t(dvs.size()) < g.E) dvs.resize(size_t(g.E));
-    double* dd = dvs.data();
+  bool alch_fwd = false, alch_bwd = false;
+  bool node_rows() const override { return true; }  // (an edge belongs to its receiver)
+  void node_prepare(Engine& eng, const Graph& g, bool forward) override {
+    if (!forward) {
+      use_dv = dv_ok && dv_na == g.NA;
+      if (alch_fwd && !use_dv)
+        throw std::runtime_error("zbl: alchemical backward over other rows than the forward");
+      alch_bwd = alch_fwd;
+      dv_ok = alch_fwd = false;
+      return;
+    }
     dv_ok = true;
     dv_na = g.NA;
     alch_fwd = eng.alchemical();
-    if (alch_fwd) {
-      if (int64_t(avs.size()) < g.E) avs.resize(size_t(g.E));
-      const double* w = eng.alch_we.data();
-      double* av = avs.data();
-      TM_PARALLEL_FOR_DYN_GRAIN(tm_dyn_grain(g.NA, 16))
-      for (int64_t n = 0; n < g.NA; ++n) {
-        double s = 0;
-        for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
-          double V, dV;
-          edge(g.species[g.sender[e]], g.species[n], g.r[e], V, dV);
-          av[e] = V;
-          dd[e] = w[e] * dV;
-          s += w[e] * V;
-        }
-        o[n] = real(s);
-      }
-      return;
-    }
+    if (int64_t(dvs.size()) < g.E) dvs.resize(size_t(g.E));
+    if (alch_fwd && int64_t(avs.size()) < g.E) avs.resize(size_t(g.E));
+  }
+  void forward(Engine& eng, const Graph& g) override {
+    if (!tm_block.on()) node_prepare(eng, g, true);
+    const NodeRows O = eng.data_rows(out, g);
+    double* const dd = dvs.data();
+    double* const av = avs.data();
+    const double* const w = alch_fwd ? eng.alch_we.data() : nullptr;
     // nodes are sorted by species: the short-range pairs cluster in a few blocks
     TM_PARALLEL_FOR_DYN_GRAIN_IF(tm_dyn_grain(g.NA, 16), 10. * g.E)
-    for (int64_t n = 0; n < g.NA; ++n) {
+    for (int64_t k = tm_block.first(); k < tm_block.last(g.NA); ++k) {
+      const int64_t n = tm_block.node(k);
       double s = 0;
       for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
         double V, dV;
         edge(g.species[g.sender[e]], g.species[n], g.r[e], V, dV);
+        if (w) {
+          av[e] = V;
+          V *= w[e];
+          dV *= w[e];
+        }
         dd[e] = dV;
         s += V;
       }
-      o[n] = real(s);
+      *O.at(0, 1, k) = real(s);
     }
   }
   void backward(Engine& eng, const Graph& g) override {
-    const real* go = eng.val(out).grad.data();
-    Value& rv = eng.val(in[0]);
-    if (alch_fwd) {
-      if (!dv_ok || dv_na != g.NA) throw std::runtime_error("zbl: alchemical backward over other rows than the forward");
-      dv_ok = alch_fwd = false;
-      const double* dd = dvs.data();
-      const double* av = avs.data();
-      double* ga = eng.alch_ge.data();
-      TM_PARALLEL_FOR
-      for (int64_t n = 0; n < g.NA; ++n)
-        for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
-          rv.grad[e] += real(go[n] * dd[e]);
-          ga[e] += double(go[n]) * av[e];
-        }
-      return;
-    }
-    if (dv_ok && dv_na == g.NA) {
-      dv_ok = false;
-      const double* dd = dvs.data();
-      TM_PARALLEL_FOR_IF(3. * g.E)
-      for (int64_t n = 0; n < g.NA; ++n)
-        for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e)
-          if (!skip || dd[e] != 0) rv.grad[e] += real(go[n] * dd[e]);
-      return;
-    }
-    TM_PARALLEL_FOR_DYN_GRAIN(tm_dyn_grain(g.NA, 16))  // nodes are sorted by species
-    for (int64_t n = 0; n < g.NA; ++n)
+    if (!tm_block.on()) node_prepare(eng, g, false);
+    const NodeRows GO = eng.grad_rows(out, g);
+    real* const gr = eng.val(in[0]).grad.data();
+    double* const ga = alch_bwd ? eng.alch_ge.data() : nullptr;
+    const double* const dd = dvs.data();
+    const double* const av = avs.data();
+    TM_PARALLEL_FOR_DYN_GRAIN_IF(tm_dyn_grain(g.NA, 16), (use_dv ? 3. : 10.) * g.E)
+    for (int64_t k = tm_block.first(); k < tm_block.last(g.NA); ++k) {
+      const int64_t n = tm_block.node(k);
+      const real go = *GO.at(0, 1, k);
       for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
         double V, dV;
-        edge(g.species[g.sender[e]], g.species[n], g.r[e], V, dV);
-        if (!skip || dV != 0) rv.grad[e] += real(go[n] * dV);
+        if (use_dv) dV = dd[e];
+        else edge(g.species[g.sender[e]], g.species[n], g.r[e], V, dV);
+        if (!skip || ga || dV != 0) gr[e] += real(go * dV);
+        if (ga) ga[e] += double(go) * av[e];
       }
+    }
   }
 };
 
@@ -1510,6 +1492,7 @@ struct EnergyOp : Op {
     }
   }
   std::string name() const override { return "energy"; }
+  bool reads_edges(const Graph&) const override { return false; }
   bool may_overwrite(int q) const override {  // each input written once (width 1)
     return std::count(in.begin(), in.end(), in[size_t(q)]) == 1;
   }

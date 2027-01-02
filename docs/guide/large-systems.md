@@ -119,7 +119,7 @@ On one four-GPU node, run `torchrun --standalone --nproc-per-node=4 run_md.py`. 
 
 `domains="auto"` chooses the grid with the fewest ghost atoms. To set it yourself, pass `(px, py, pz)` whose product equals the number of ranks. Each domain must be at least the model cutoff plus the neighbour-list skin (0.5 Å by default) thick along every split axis, so a small cell limits the number of ranks.
 
-Dispersion corrections do not run over several ranks, because a rank holds only its own atoms and the ghosts within the model's cutoff. A model with `dispersion=` raises `NotImplementedError` there. On one GPU, MD with D3 works without `domains`, also when the engine tiles the atoms.
+Models with `dispersion=Dispersion(...)` run over several ranks too. The correction reaches further than a rank's ghosts, so in every step each rank gathers the positions of all atoms (24 bytes per atom). On CUDA the ranks then share the work: each evaluates the pairs of its own atoms and, for the three-body term, the triangles that start at them, and its neighbour list holds these alone. The charges of D4 are solved on every rank. On the CPU, and below 512 atoms with D4 or the three-body term, every rank evaluates the whole structure and keeps its own atoms, which takes as long as in one process. `FourierD3` raises `NotImplementedError` over several ranks. On one GPU, MD with D3 works without `domains`, also when the engine tiles the atoms.
 
 Every rank returns a result with the same log. By default (`gather="auto"`) the final structure is also gathered into `result.atoms` on every rank when it has at most 20 million atoms.
 
