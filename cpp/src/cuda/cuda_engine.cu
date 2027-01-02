@@ -3045,7 +3045,8 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
     // lazy estimate does not count, and a later call runs out of memory)
     // TM_COUNTS_REGEN=0: only a graph still without edges regenerates by itself (A/B)
     static const bool counts_regen = env_on("TM_COUNTS_REGEN");
-    const bool counts = g.counts_only || (g.counts_built && counts_regen);
+    // A domain in one tile runs as an untiled graph does (owned_view), from edges made once
+    const bool counts = (g.counts_only || (g.counts_built && counts_regen)) && !E.domain_tile(E.active_tile_rows);
     E.regen_want = E.regen_mode != 0 && (E.regen_mode == 1 || lazy || counts) && E.active_tile_rows &&
                    E.cells_version == E.version && g.internal_shifts && E.cl_xw.p;
     E.regen_active = false;

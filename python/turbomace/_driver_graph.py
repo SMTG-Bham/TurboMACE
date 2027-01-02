@@ -157,8 +157,8 @@ def _regen_cells(tm, n_atoms, gate=True):
     return mode == 1 or (mode < 0 and n_atoms >= (_CUDA_RELEASE_CACHE_ATOMS if hip else _COUNTS_GRAPH_ATOMS))
 
 
-# From this many atoms the plan is always tiled (the untiled limit is about 1.2M atoms fp32): the domain decomposition
-# takes counts-only graphs without asking for room.
+# From this many atoms the plan is always tiled (the untiled limit is about 1.2M atoms fp32): counts-only graphs without
+# asking for room.
 _MD_COUNTS_ATOMS = 1 << 21
 
 
