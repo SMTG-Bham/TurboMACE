@@ -20,6 +20,7 @@ struct PencilView {
   const int* atom;         // [n] the atom of each place in that order
   const int* bin_start;    // [bins + 1]
   std::int32_t n;
+  std::int32_t parts;      // warps for each atom: 1, 2 or 4
 };
 
 // What the evaluation found wrong with the positions, as bits of flags().
@@ -47,6 +48,7 @@ class PencilSearch {
   PencilGrid grid_{};
   std::int32_t n_ = 0;
   bool single_ = false;
+  int processors_ = 1;  // of the GPU
   Event sent_;
   DeviceBuffer<unsigned long long> scalars_;  // the flags, and the ends of the open directions
   PinnedBuffer<unsigned long long> host_scalars_;

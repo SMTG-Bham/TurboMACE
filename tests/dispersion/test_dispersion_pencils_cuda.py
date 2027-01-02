@@ -74,6 +74,38 @@ def test_pencils_match_the_list(form, cell, monkeypatch):
     assert np.abs(actual["forces"].sum(axis=0)).max() <= 1e-10
 
 
+@pytest.mark.parametrize("form", FORMS)
+@pytest.mark.parametrize("cell", ["cubic", "sharp angles", "left-handed", "slab", "cluster", "an atom"])
+def test_pairs_in_single_precision(form, cell, monkeypatch):
+    """TM_D3_FP32=1: the terms of the pairs in fp32, and their sums in fp64."""
+    structure = CELLS[cell]()
+    if form == "d2" and max(structure[0]) > 54:
+        pytest.skip("D2 ends with xenon")
+    expected = _evaluate(monkeypatch, FORMS[form], structure, False)
+    monkeypatch.setenv("TM_D3_FP32", "1")
+    actual = _evaluate(monkeypatch, FORMS[form], structure, False)
+    assert abs(actual["energy"] - expected["energy"]) <= 1e-6 * abs(expected["energy"])
+    for key, least in (("forces", 1e-9), ("virial", 1e-9), ("node_energy", 1e-10)):
+        assert np.abs(actual[key] - expected[key]).max() <= 1e-5 * np.abs(expected[key]).max() + least, key
+    if cell != "an atom":
+        assert not np.array_equal(actual["forces"], expected["forces"])
+
+
+def test_warps_share_atoms(monkeypatch):
+    """Small systems take four warps for each atom, larger ones two, and then one: copies of a cell have its results."""
+    config = Dispersion(method="pbe", cutoff={"cn": 9, "disp2": 14, "disp3": 6})
+    numbers, positions, cell, pbc = _filled(np.diag([25.0, 26, 27]), [True] * 3, 1200, [1, 1, 8], 12, least=1.0)
+    expected = _evaluate(monkeypatch, config, (numbers, positions, cell, pbc), True)
+    for copies in (1, 4, 12):
+        x = (positions + np.arange(copies)[:, None, None] * cell[2]).reshape(-1, 3)
+        actual = _evaluate(monkeypatch, config, (np.tile(numbers, copies), x, cell * [[1], [1], [copies]], pbc), False)
+        for key in ("energy", "virial"):
+            np.testing.assert_allclose(np.asarray(actual[key]) / copies, expected[key], rtol=1e-11, atol=1e-11, err_msg=key)
+        for key in ("forces", "node_energy"):
+            whole = np.concatenate([expected[key]] * copies)
+            np.testing.assert_allclose(actual[key], whole, rtol=0, atol=1e-11 * np.abs(whole).max(), err_msg=key)
+
+
 def test_sites_at_the_cutoff(monkeypatch):
     """Both ends of a pair agree on whether it is within the cutoff. Here images lie on it: 15 cells of 4 bohr."""
     bohr = 0.529177210903

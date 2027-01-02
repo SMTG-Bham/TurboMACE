@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 
 #include "../core/pencil_grid.hpp"
@@ -20,6 +21,10 @@ constexpr unsigned kSites = (1u << kSiteBits) - 1;
 constexpr int kLaunchAtoms = 1 << 18;       // keeps a launch short on GPUs that also drive a display
 constexpr int kBoundThreads = 128;
 constexpr int kBoundBlocks = 256;
+// Blocks of the kernels over sites that a processor shall hold at a time, with up to ``M`` references for an atom. The
+// kernels wait for memory much of their time, so more blocks gain more than fewer registers cost, until the loop spills.
+template <class Real, int M = 1>
+constexpr int kHeld = sizeof(Real) == sizeof(double) ? (M > 3 ? 5 : 6) : (M > 3 ? 6 : 8);
 
 // Unsigned integers in the order of the doubles.
 __device__ __forceinline__ unsigned long long ordered_bits(double value) {
@@ -198,12 +203,37 @@ __device__ __forceinline__ float exponential(float x) { return expf(x); }
 __device__ __forceinline__ double counting_radius(const ModelView& m, int pair, double) { return math::kKcn * m.pair[pair].rc_cn; }
 __device__ __forceinline__ float counting_radius(const ModelView& m, int pair, float) { return m.single[pair].x; }
 
-// Call ``site(j, x)`` for the sites that may lie within ``reach`` of the atom ``i`` at ``xi``, with x the Centre that
-// gives the displacement. Each lane of the warp gets every 32nd site, in a fixed order. ``flush()`` follows every 32nd
+// The warps of a block take ``parts`` of the pencils each of one atom after the other, so that systems of a few
+// thousand atoms also fill the GPU.
+struct Share {
+  int atom, part, parts;
+  int place;  // of the warp in its block
+  __device__ __forceinline__ Share(const PencilView& v, int first)
+      : atom(first + global_warp() / v.parts), part(global_warp() % v.parts), parts(v.parts),
+        place(static_cast<int>(threadIdx.x) / kWarpSize) {}
+
+  // Add what the other warps of the atom have in ``sums``, an entry for each warp of the block, to that of the first
+  // one, in their order.
+  template <class Sums>
+  __device__ __forceinline__ void join(Sums* sums) const {
+    constexpr int values = sizeof(Sums) / sizeof(double);
+    static_assert(values <= kWarpSize);
+    if (parts == 1) return;
+    __syncthreads();
+    if (part == 0 && lane_id() < values) {
+      double* to = reinterpret_cast<double*>(sums + place) + lane_id();
+      for (int k = 1; k < parts; ++k) *to += *(to + k * values);
+    }
+    __syncwarp();
+  }
+};
+
+// Call ``site(j, x)`` for the warp's share of the sites that may lie within ``reach`` of its atom at ``xi``, with x the
+// Centre that gives the displacement. Each lane gets every 32nd site, in a fixed order. ``flush()`` follows every 32nd
 // site of a lane, and ``image(shift)`` the sites of each box, which are those of the grid's own moved by ``shift``.
 template <class Real, class Site, class Flush, class Image>
-__device__ __forceinline__ void for_each_site(const PencilView& v, int i, math::Vec3 xi, float reach, Runs& runs,
-                                              Site&& site, Flush&& flush, Image&& image) {
+__device__ __forceinline__ void for_each_site(const PencilView& v, const Share& share, math::Vec3 xi, float reach,
+                                              Runs& runs, Site&& site, Flush&& flush, Image&& image) {
   const PencilGrid& g = v.grid;
   const int lane = lane_id();
   double along[3];
@@ -229,10 +259,11 @@ __device__ __forceinline__ void for_each_site(const PencilView& v, int i, math::
       const int v0 = max(lo[1] - m1 * g.bins[1], 0);
       const int v1 = min(hi[1] - m1 * g.bins[1], g.bins[1] - 1);
       const int wide = v1 - v0 + 1;
-      const int pencils = (u1 - u0 + 1) * wide;
+      const int all_pencils = (u1 - u0 + 1) * wide;
+      const int pencils = (all_pencils + share.parts - 1 - share.part) / share.parts;
       for (int m2 = floor_div(lo[2], g.bins[2]); m2 * g.bins[2] <= hi[2]; ++m2) {
         const math::Vec3 shift = box_vector(g, m0, m1, m2);
-        const Centre<Real> x(v, i, xi, shift);
+        const Centre<Real> x(v, share.atom, xi, shift);
         const int first_bin = at[2] - m2 * g.bins[2];
         bool any = false;
         for (int base = 0; base < pencils; base += kPencils) {
@@ -243,8 +274,8 @@ __device__ __forceinline__ void for_each_site(const PencilView& v, int i, math::
           for (int row = base; row < end; row += kWarpSize) {
             int start = 0;
             unsigned own = 0;
-            const int t = row + lane;
-            if (t < pencils) {
+            if (row + lane < pencils) {
+              const int t = (row + lane) * share.parts + share.part;
               const int u = u0 + t / wide;
               const int w = v0 + t % wide;
               const float a = static_cast<float>(u + m0 * g.bins[0] - at[0]) + (0.5f - part[0]);
@@ -310,6 +341,7 @@ __device__ __forceinline__ void for_each_site(const PencilView& v, int i, math::
 struct ForceSums {
   double all[3];
   double vir[6];  // in the order of Sym6
+  double energy, by_cn;
 };
 
 template <class Real>
@@ -322,6 +354,7 @@ struct Force {
     if (lane_id() == 0) {
       for (double& value : sums.all) value = 0.0;
       for (double& value : sums.vir) value = 0.0;
+      sums.energy = sums.by_cn = 0.0;
     }
   }
 
@@ -369,10 +402,13 @@ struct Force {
 };
 
 template <class Real>
-__global__ void pencil_cn_kernel(PencilView v, ModelView m, double cutoff, int first, double* __restrict__ cn,
-                                 unsigned long long* __restrict__ flags) {
+__global__ void __launch_bounds__(kWarpBlock, kHeld<Real>)
+pencil_cn_kernel(PencilView v, ModelView m, double cutoff, int first, double* __restrict__ cn,
+                 unsigned long long* __restrict__ flags) {
   __shared__ Runs runs[kWarpsPerBlock];
-  const int i = first + global_warp();
+  __shared__ double counts[kWarpsPerBlock];
+  const Share share(v, first);
+  const int i = share.atom;
   if (i >= v.n) return;
   const double4_32a p = v.pos[i];
   const int row = static_cast<int>(p.w) * m.n_species;
@@ -380,7 +416,7 @@ __global__ void pencil_cn_kernel(PencilView v, ModelView m, double cutoff, int f
   const Real cutoff2 = static_cast<Real>(cutoff * cutoff);
   Total<Real> sum;
   bool coincident = false;
-  for_each_site<Real>(v, i, {p.x, p.y, p.z}, pencil_reach(cutoff), runs[threadIdx.x / kWarpSize],
+  for_each_site<Real>(v, share, {p.x, p.y, p.z}, pencil_reach(cutoff), runs[share.place],
                       [&](int j, const Centre<Real>& x) {
                         int species;
                         const Real r2 = x.to(v, j, species).norm2() * unit2;
@@ -394,7 +430,9 @@ __global__ void pencil_cn_kernel(PencilView v, ModelView m, double cutoff, int f
                       },
                       [&] { sum.flush(); }, [](math::Vec3) {});
   const double total = warp_sum(sum.value);
-  if (lane_id() == 0) cn[i] = total;
+  if (lane_id() == 0) counts[share.place] = total;
+  share.join(counts);
+  if (share.part == 0 && lane_id() == 0) cn[i] = counts[share.place];
   if (coincident) atomicOr(flags, kCoincident);
 }
 
@@ -485,12 +523,13 @@ __device__ __forceinline__ void load_references(const float* from, float* value)
 }
 
 template <class Real, int M, bool Derivatives, bool Rational>
-__global__ void pencil_pair_kernel(PencilView v, ModelView m, double cutoff, int first, const double* __restrict__ w,
-                                   const double* __restrict__ dw, const Real* __restrict__ u,
-                                   Real* __restrict__ dEdcn, AccumView acc) {
+__global__ void __launch_bounds__(kWarpBlock, kHeld<Real, M>)
+pencil_pair_kernel(PencilView v, ModelView m, double cutoff, int first, const double* __restrict__ w,
+                   const double* __restrict__ dw, const Real* __restrict__ u, Real* __restrict__ dEdcn, AccumView acc) {
   __shared__ Runs runs[kWarpsPerBlock];
   __shared__ ForceSums sums[kWarpsPerBlock];
-  const int i = first + global_warp();
+  const Share share(v, first);
+  const int i = share.atom;
   if (i >= v.n) return;
   const int stride = reference_stride<Real>(M);
   const double4_32a p = v.pos[i];
@@ -507,17 +546,17 @@ __global__ void pencil_pair_kernel(PencilView v, ModelView m, double cutoff, int
     dwi[a] = Derivatives ? static_cast<Real>(dw[static_cast<long long>(i) * kRefPad + a]) : Real{};
   }
   Total<Real> energy, by_cn;
-  Force<Real> force(sums[threadIdx.x / kWarpSize], unit);
-  for_each_site<Real>(v, i, xi, pencil_reach(cutoff), runs[threadIdx.x / kWarpSize],
+  Force<Real> force(sums[share.place], unit);
+  for_each_site<Real>(v, share, xi, pencil_reach(cutoff), runs[share.place],
                       [&](int j, const Centre<Real>& x) {
                         int species;
                         const Vector<Real> d = x.to(v, j, species);
                         const Real r2 = d.norm2() * unit2;
+                        Real uj[M];  // loaded with the position: most sites are within the cutoff
+                        load_references<M>(ui + static_cast<long long>(j) * stride, uj);
                         if (r2 > cutoff2 || r2 < static_cast<Real>(DBL_EPSILON)) return;
                         Real gdisp;
                         const Real edisp = pair_term<Rational>(m, row + species, r2, gdisp);
-                        Real uj[M];
-                        load_references<M>(ui + static_cast<long long>(j) * stride, uj);
                         Real c6 = uj[0] * wi[0], dc6 = uj[0] * dwi[0];  // (weights beyond an atom's references are zero)
 #pragma unroll
                         for (int a = 1; a < M; ++a) {
@@ -540,22 +579,29 @@ __global__ void pencil_pair_kernel(PencilView v, ModelView m, double cutoff, int
                       [&](math::Vec3 shift) {
                         if constexpr (Derivatives) force.image(shift);
                       });
-  const int atom = v.atom[i];
-  const double e = warp_sum(energy.value);
-  if (lane_id() == 0) acc.e_pair[atom] = -0.5 * e;
+  ForceSums& own = sums[share.place];
+  const double e = warp_sum(energy.value), g = Derivatives ? warp_sum(by_cn.value) : 0.0;
+  if (lane_id() == 0) {
+    own.energy = e;
+    own.by_cn = g;
+  }
+  share.join(sums);
+  if (share.part != 0) return;
+  if (lane_id() == 0) acc.e_pair[v.atom[i]] = -0.5 * own.energy;
   if constexpr (Derivatives) {
-    const double g = warp_sum(by_cn.value);
-    if (lane_id() == 0) dEdcn[i] = static_cast<Real>(-g);
-    force.finish(v.grid, xi, atom, acc);
+    if (lane_id() == 0) dEdcn[i] = static_cast<Real>(-own.by_cn);
+    force.finish(v.grid, xi, v.atom[i], acc);
   }
 }
 
 template <class Real>
-__global__ void pencil_cn_reverse_kernel(PencilView v, ModelView m, double cutoff, int first,
-                                         const Real* __restrict__ dEdcn, AccumView acc) {
+__global__ void __launch_bounds__(kWarpBlock, kHeld<Real>)
+pencil_cn_reverse_kernel(PencilView v, ModelView m, double cutoff, int first, const Real* __restrict__ dEdcn,
+                         AccumView acc) {
   __shared__ Runs runs[kWarpsPerBlock];
   __shared__ ForceSums sums[kWarpsPerBlock];
-  const int i = first + global_warp();
+  const Share share(v, first);
+  const int i = share.atom;
   if (i >= v.n) return;
   const double4_32a p = v.pos[i];
   const math::Vec3 xi{p.x, p.y, p.z};
@@ -563,33 +609,43 @@ __global__ void pencil_cn_reverse_kernel(PencilView v, ModelView m, double cutof
   const Real unit = Centre<Real>::unit(v), unit2 = unit * unit;
   const Real cutoff2 = static_cast<Real>(cutoff * cutoff);
   const Real gi = dEdcn[i];
-  Force<Real> force(sums[threadIdx.x / kWarpSize], unit);
-  for_each_site<Real>(v, i, xi, pencil_reach(cutoff), runs[threadIdx.x / kWarpSize],
+  Force<Real> force(sums[share.place], unit);
+  for_each_site<Real>(v, share, xi, pencil_reach(cutoff), runs[share.place],
                       [&](int j, const Centre<Real>& x) {
                         int species;
                         const Vector<Real> d = x.to(v, j, species);
                         const Real r2 = d.norm2() * unit2;
+                        const Real gj = dEdcn[j];
                         if (r2 > cutoff2 || r2 < static_cast<Real>(math::kCnExclusionR2)) return;
                         const Real back = inverse_root(r2);
                         const Real slope = counting_radius(m, row + species, Real{}) * back;
                         const Real e = exponential(static_cast<Real>(math::kKcn) - slope);
                         const Real count = reciprocal(Real{1} + e);
                         // the count's derivative is -count (1 - count) slope / r, and 1 - count = e count
-                        force.add((gi + dEdcn[j]) * (e * count * count) * slope * (back * back), d);
+                        force.add((gi + gj) * (e * count * count) * slope * (back * back), d);
                       },
                       [&] { force.flush(); }, [&](math::Vec3 shift) { force.image(shift); });
-  force.finish(v.grid, xi, v.atom[i], acc);
+  share.join(sums);
+  if (share.part == 0) force.finish(v.grid, xi, v.atom[i], acc);
 }
 
-unsigned warp_blocks(int atoms) { return static_cast<unsigned>((atoms + kWarpsPerBlock - 1) / kWarpsPerBlock); }
-
-// Call ``launch(first, blocks)`` for groups of atoms, one warp for each atom.
+// Call ``launch(first, blocks)`` for groups of atoms.
 template <class Launch>
-void launch_atoms(int n, cudaStream_t stream, Launch&& launch) {
-  for (int first = 0; first < n; first += kLaunchAtoms) {
-    launch(first, warp_blocks(std::min(n - first, kLaunchAtoms)));
+void launch_atoms(const PencilView& v, cudaStream_t stream, Launch&& launch) {
+  for (int first = 0; first < v.n; first += kLaunchAtoms) {
+    const int warps = std::min(v.n - first, kLaunchAtoms) * v.parts;
+    launch(first, static_cast<unsigned>((warps + kWarpsPerBlock - 1) / kWarpsPerBlock));
     VF_LAUNCH_CHECK(stream);
   }
+}
+
+// Warps for each atom: enough to fill the GPU, whose processors hold up to 16 or 20 of these kernels, a few times.
+int warps_per_atom(int n, int processors) {
+  const char* value = std::getenv("TM_D3_PARTS");
+  if (value != nullptr && *value != 0) return std::min(std::atoi(value), kWarpsPerBlock);
+  int parts = 1;
+  while (parts < kWarpsPerBlock && n * parts < 64 * processors) parts *= 2;
+  return parts;
 }
 
 }  // namespace
@@ -605,7 +661,11 @@ PencilSearch::PencilSearch(cudaMemPool_t pool, cudaStream_t stream, AllocationCo
       bin_start_(pool, stream, counters),
       pos_(pool, stream, counters),
       whole_(pool, stream, counters),
-      sort_temp_(pool, stream, counters) {}
+      sort_temp_(pool, stream, counters) {
+  int device = 0;
+  VF_CUDA_CHECK(cudaGetDevice(&device));
+  VF_CUDA_CHECK(cudaDeviceGetAttribute(&processors_, cudaDevAttrMultiProcessorCount, device));
+}
 
 bool PencilSearch::sort(const GeometryView& geometry, const Lattice& lattice, double cutoff, bool single) {
   n_ = geometry.n;
@@ -668,7 +728,8 @@ bool PencilSearch::sort(const GeometryView& geometry, const Lattice& lattice, do
 }
 
 PencilView PencilSearch::view() const noexcept {
-  return {grid_, pos_.data(), single_ ? whole_.data() : nullptr, atom_.data(), bin_start_.data(), n_};
+  return {grid_, pos_.data(), single_ ? whole_.data() : nullptr, atom_.data(), bin_start_.data(), n_,
+          warps_per_atom(n_, processors_)};
 }
 
 void PencilSearch::send_flags() {
@@ -684,7 +745,7 @@ unsigned long long PencilSearch::wait_flags() {
 template <class Real>
 void launch_pencil_cn(const PencilView& v, const ModelView& m, double cutoff, double* cn, unsigned long long* flags,
                       cudaStream_t stream) {
-  launch_atoms(v.n, stream, [&](int first, unsigned blocks) {
+  launch_atoms(v, stream, [&](int first, unsigned blocks) {
     pencil_cn_kernel<Real><<<blocks, kWarpBlock, 0, stream>>>(v, m, cutoff, first, cn, flags);
   });
 }
@@ -705,7 +766,7 @@ void launch_pencil_pair(const PencilView& v, const ModelView& m, double cutoff, 
     constexpr int M = decltype(max_nref)::value;
     const auto launch = [&](auto derivatives, auto rational) {
       constexpr bool D = decltype(derivatives)::value, R = decltype(rational)::value;
-      launch_atoms(v.n, stream, [&](int first, unsigned blocks) {
+      launch_atoms(v, stream, [&](int first, unsigned blocks) {
         pencil_pair_kernel<Real, M, D, R><<<blocks, kWarpBlock, 0, stream>>>(v, m, cutoff, first, w, dw, u, dEdcn, acc);
       });
     };
@@ -720,7 +781,7 @@ void launch_pencil_pair(const PencilView& v, const ModelView& m, double cutoff, 
 template <class Real>
 void launch_pencil_cn_reverse(const PencilView& v, const ModelView& m, double cutoff, const Real* dEdcn,
                               const AccumView& acc, cudaStream_t stream) {
-  launch_atoms(v.n, stream, [&](int first, unsigned blocks) {
+  launch_atoms(v, stream, [&](int first, unsigned blocks) {
     pencil_cn_reverse_kernel<Real><<<blocks, kWarpBlock, 0, stream>>>(v, m, cutoff, first, dEdcn, acc);
   });
 }
