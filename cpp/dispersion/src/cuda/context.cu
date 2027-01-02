@@ -11,10 +11,12 @@
 #include "../core/d2_data.hpp"
 #include "../core/lattice.hpp"
 #include "../common/d3_math.hpp"
+#include "../common/env.hpp"
 #include "device_model.cuh"
 #include "device_api.cuh"
 #include "neighbor.cuh"
 #include "kernels.cuh"
+#include "pencils.cuh"
 #include "pipeline.cuh"
 #include "resources.cuh"
 #include "context_lifecycle.cuh"
@@ -31,6 +33,18 @@ using cuda::StageTimer;
 namespace {
 
 constexpr int kSumColumns = 8;  // e_pair, e_atm, six virial components
+
+// Whether an evaluation finds its sites in pencils of bins (pencils.cuh) instead of in a neighbour list: TM_D3_LIST=0
+// for any number of atoms and 1 for none. Smaller systems are faster with the list, which then lasts for many steps.
+bool prefer_pencils(std::size_t n) {
+#ifdef CUDART_VERSION
+  constexpr std::size_t least = 2048;
+#else
+  constexpr std::size_t least = ~std::size_t{0};  // measured on CUDA only
+#endif
+  unsigned long long list = 0;
+  return env::count("TM_D3_LIST", list, "0 or 1") ? list == 0 : n >= least;
+}
 
 }  // namespace
 
@@ -78,6 +92,7 @@ struct D3Context::Impl {
       buffer = Buffer(pool.get(), stream.get(), &counters);
     };
     neighbors = cuda::NeighborCache(pool.get(), stream.get(), &counters);
+    pencils = cuda::PencilSearch(pool.get(), stream.get(), &counters);
     make(cn);
     make(weights);
     make(dweights);
@@ -178,78 +193,20 @@ struct D3Context::Impl {
                                 static_cast<std::int32_t>(n), packed.data(), s);
     const cuda::GeometryView g = geometry_view(lattice);
 
-    // Neighbour graph: reuse under a conservative displacement/strain bound
-    // relative to the last build, preserving each edge's integer image shift.
-    const std::array<double, cuda::kViewCount> radius{
-        parameters.damping == D3Parameters::kD2 ? 0.0 : parameters.cutoffs.cn + options.skin,
-        parameters.pair_active() ? parameters.cutoffs.disp2 + options.skin : 0.0,
-        parameters.atm_active() ? parameters.cutoffs.disp3 + options.skin : 0.0};
-    timer.mark("upload");
-    if (resident) {
-      neighbors.ensure_device(geometry, lattice, g, radius, options, optimized(), result.info, stats);
-    } else {
-      neighbors.ensure(geometry, lattice, g, radius, options, optimized(), result.info, stats);
-    }
-    const cuda::NeighborGraph& graph = neighbors.graph;
-    result.info.cn_edges = graph.edges(cuda::kViewCn);
-    result.info.pair_edges = graph.edges(cuda::kViewPair);
-    result.info.atm_edges = graph.edges(cuda::kViewAtm);
-    const cuda::GraphView gv = graph.view();
     const cuda::ModelView mv = model.view(parameters);
-
-
-    timer.mark("neighbors");
-    // K0b: reset every accumulator of this evaluation in one call.
     arena.resize(13 * n);
     arena.zero_async();
     const cuda::AccumView accum = accum_view();
+    timer.mark("upload");
 
-    // K1, K2: coordination numbers and reference weights.
-    cn.resize(n);
-    weights.resize(cuda::kRefPad * n);
-    dweights.resize(cuda::kRefPad * n);
-    if (optimized()) {
-      row_partials.resize(static_cast<std::size_t>(
-          std::max({graph.cn_items() * 9, graph.pair_items() * 11, std::int64_t{1}})));
-      cuda::launch_cn_items(g, mv, gv, graph.cn_item_prefix(), graph.cn_items(),
-                            row_partials.data(), cn.data(), s);
+    // The three-body term and the debugging output read a list.
+    if (debug == nullptr && optimized() && !parameters.atm_active() && prefer_pencils(n) &&
+        pencils.sort(g, lattice, std::max(pencil_cn_cutoff(), parameters.pair_active() ? parameters.cutoffs.disp2 : 0.0))) {
+      result.info.builder = "pencils";
+      timer.mark("neighbors");
+      run_pencils(g, mv, derivatives, accum, timer);
     } else {
-      cuda::launch_cn(g, mv, gv, cn.data(), s);
-    }
-    cuda::launch_weights(mv, g, cn.data(), weights.data(), derivatives ? dweights.data() : nullptr, s);
-    cuda::ContractedView cv{nullptr, nullptr};
-    if (optimized()) {
-      const std::size_t size = n * static_cast<std::size_t>(mv.n_species) * cuda::kRefPad;
-      contracted.resize(size);
-      dcontracted.resize(derivatives ? size : 0);
-      cuda::launch_contract(mv, g, weights.data(), derivatives ? dweights.data() : nullptr,
-                            contracted.data(), derivatives ? dcontracted.data() : nullptr, s);
-      cv = {contracted.data(), derivatives ? dcontracted.data() : nullptr};
-    }
-
-    timer.mark("cn_weights");
-    // K3: pair term.
-    if (parameters.pair_active()) {
-      if (optimized()) {
-        cuda::launch_pair_items(g, mv, gv, graph.pair_item_prefix(), graph.pair_items(),
-                                weights.data(), derivatives ? dweights.data() : nullptr, cv, accum,
-                                row_partials.data(), s);
-      } else {
-        cuda::launch_pair(g, mv, gv, weights.data(), derivatives ? dweights.data() : nullptr, cv,
-                          accum, s);
-      }
-    }
-    timer.mark("pair");
-    // K4: ATM triangles in bounded launches.
-    if (parameters.atm_active()) run_atm(g, mv, gv, cv, derivatives, want_atoms, accum, result.info, !resident);
-    if (debug != nullptr) download_debug(*debug, derivatives, accum);
-    timer.mark("atm");
-    // K5: CN-mediated derivatives.
-    if (derivatives && optimized()) {
-      cuda::launch_cn_reverse_items(g, mv, gv, graph.cn_item_prefix(), graph.cn_items(), accum,
-                                    row_partials.data(), s);
-    } else if (derivatives) {
-      cuda::launch_cn_reverse(g, mv, gv, accum, false, s);
+      run_list(geometry, lattice, g, mv, derivatives, want_atoms, resident, accum, debug, result.info, timer);
     }
 
     timer.mark("cn_reverse");
@@ -289,6 +246,120 @@ struct D3Context::Impl {
       for (std::size_t i = 0; i < n; ++i) result.atom_energies[i] = host_atoms.data()[i] + host_atoms.data()[n + i];
     }
     return result;
+  }
+
+  // The evaluation over a list of every centre's neighbours.
+  void run_list(const Geometry& geometry, const Lattice& lattice, const cuda::GeometryView& g, const cuda::ModelView& mv,
+                bool derivatives, bool want_atoms, bool resident, const cuda::AccumView& accum, DebugResult* debug,
+                EvalInfo& info, StageTimer& timer) {
+    const std::size_t n = numbers.size();
+    cudaStream_t s = stream.get();
+    // Neighbour graph: reuse under a conservative displacement/strain bound
+    // relative to the last build, preserving each edge's integer image shift.
+    const std::array<double, cuda::kViewCount> radius{
+        parameters.damping == D3Parameters::kD2 ? 0.0 : parameters.cutoffs.cn + options.skin,
+        parameters.pair_active() ? parameters.cutoffs.disp2 + options.skin : 0.0,
+        parameters.atm_active() ? parameters.cutoffs.disp3 + options.skin : 0.0};
+    if (resident) {
+      neighbors.ensure_device(geometry, lattice, g, radius, options, optimized(), info, stats);
+    } else {
+      neighbors.ensure(geometry, lattice, g, radius, options, optimized(), info, stats);
+    }
+    const cuda::NeighborGraph& graph = neighbors.graph;
+    info.cn_edges = graph.edges(cuda::kViewCn);
+    info.pair_edges = graph.edges(cuda::kViewPair);
+    info.atm_edges = graph.edges(cuda::kViewAtm);
+    const cuda::GraphView gv = graph.view();
+    timer.mark("neighbors");
+
+    // K1, K2: coordination numbers and reference weights.
+    cn.resize(n);
+    weights.resize(cuda::kRefPad * n);
+    dweights.resize(cuda::kRefPad * n);
+    if (optimized()) {
+      row_partials.resize(static_cast<std::size_t>(
+          std::max({graph.cn_items() * 9, graph.pair_items() * 11, std::int64_t{1}})));
+      cuda::launch_cn_items(g, mv, gv, graph.cn_item_prefix(), graph.cn_items(),
+                            row_partials.data(), cn.data(), s);
+    } else {
+      cuda::launch_cn(g, mv, gv, cn.data(), s);
+    }
+    cuda::launch_weights(mv, g, cn.data(), weights.data(), derivatives ? dweights.data() : nullptr, s);
+    cuda::ContractedView cv{nullptr, nullptr};
+    if (optimized()) {
+      const std::size_t size = n * static_cast<std::size_t>(mv.n_species) * cuda::kRefPad;
+      contracted.resize(size);
+      dcontracted.resize(derivatives ? size : 0);
+      cuda::launch_contract(mv, g, weights.data(), derivatives ? dweights.data() : nullptr,
+                            contracted.data(), derivatives ? dcontracted.data() : nullptr, s);
+      cv = {contracted.data(), derivatives ? dcontracted.data() : nullptr};
+    }
+
+    timer.mark("cn_weights");
+    // K3: pair term.
+    if (parameters.pair_active()) {
+      if (optimized()) {
+        cuda::launch_pair_items(g, mv, gv, graph.pair_item_prefix(), graph.pair_items(),
+                                weights.data(), derivatives ? dweights.data() : nullptr, cv, accum,
+                                row_partials.data(), s);
+      } else {
+        cuda::launch_pair(g, mv, gv, weights.data(), derivatives ? dweights.data() : nullptr, cv,
+                          accum, s);
+      }
+    }
+    timer.mark("pair");
+    // K4: ATM triangles in bounded launches.
+    if (parameters.atm_active()) run_atm(g, mv, gv, cv, derivatives, want_atoms, accum, info, !resident);
+    if (debug != nullptr) download_debug(*debug, derivatives, accum);
+    timer.mark("atm");
+    // K5: CN-mediated derivatives.
+    if (derivatives && optimized()) {
+      cuda::launch_cn_reverse_items(g, mv, gv, graph.cn_item_prefix(), graph.cn_items(), accum,
+                                    row_partials.data(), s);
+    } else if (derivatives) {
+      cuda::launch_cn_reverse(g, mv, gv, accum, false, s);
+    }
+  }
+
+  // DFT-D2 has no coordination numbers, so the pass over them only looks for coincident sites.
+  double pencil_cn_cutoff() const { return parameters.damping == D3Parameters::kD2 ? 1.0e-5 : parameters.cutoffs.cn; }
+
+  // The evaluation over pencils of bins. All arrays per atom are in their order until the results.
+  void run_pencils(const cuda::GeometryView& g, const cuda::ModelView& mv, bool derivatives, const cuda::AccumView& accum,
+                   StageTimer& timer) {
+    const std::size_t n = numbers.size();
+    cudaStream_t s = stream.get();
+    const cuda::PencilView v = pencils.view();
+    cn.resize(n);
+    weights.resize(cuda::kRefPad * n);
+    dweights.resize(derivatives ? cuda::kRefPad * n : 0);
+    contracted.resize(n * static_cast<std::size_t>(mv.n_species) * cuda::reference_stride(mv.max_nref));
+    cuda::launch_pencil_cn(v, mv, pencil_cn_cutoff(), cn.data(), pencils.flags(), s);
+    pencils.send_flags();
+    cuda::GeometryView sorted = g;
+    sorted.pos = v.pos;
+    const double* dw = derivatives ? dweights.data() : nullptr;
+    cuda::launch_weights(mv, sorted, cn.data(), weights.data(), derivatives ? dweights.data() : nullptr, s);
+    timer.mark("cn_weights");
+    if (parameters.pair_active()) {
+      cuda::launch_pencil_contract(v, mv, weights.data(), contracted.data(), s);
+      cuda::launch_pencil_pair(v, mv, parameters.cutoffs.disp2, weights.data(), dw, contracted.data(), accum.g, accum, s);
+    }
+    timer.mark("pair");
+    timer.mark("atm");
+    if (derivatives && parameters.damping != D3Parameters::kD2) {
+      cuda::launch_pencil_cn_reverse(v, mv, parameters.cutoffs.cn, accum.g, accum, s);
+    }
+    // The check of the positions ran first, so the wait for it costs no time on the GPU.
+    const unsigned long long flags = pencils.wait_flags();
+    if ((flags & cuda::kNotFinite) != 0) fail(ErrorCode::InvalidGeometry, "positions must be finite");
+    if ((flags & cuda::kFarOutside) != 0) {
+      fail(ErrorCode::InvalidGeometry, "positions are too far outside the periodic cell");
+    }
+    if (options.reject_coincident && (flags & cuda::kCoincident) != 0) {
+      fail(ErrorCode::CoincidentSites,
+           "two distinct lattice sites are closer than 1e-6 bohr; the input geometry is unphysical");
+    }
   }
 
   void run_atm(const cuda::GeometryView& g, const cuda::ModelView& mv, const cuda::GraphView& gv,
@@ -347,6 +418,7 @@ struct D3Context::Impl {
   cuda::MemoryPool pool;
   cuda::DeviceModel model;
   cuda::NeighborCache neighbors;
+  cuda::PencilSearch pencils;
   DeviceBuffer<double> cn;
   DeviceBuffer<double> weights;
   DeviceBuffer<double> dweights;
