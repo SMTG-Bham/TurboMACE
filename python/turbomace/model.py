@@ -607,7 +607,7 @@ class TurboMACE:
         # A CPU swap walker may lower individual layers much later, even after the switches have changed.
         # Remember only which rewrites survived the scale check, without retaining private copies of weights.
         self._cpu_pruned = self._cpu_flushed = False
-        if (on_cpu or fp32_cuda) and not self.takes_system_inputs and not env_off("TM_ZERO_PROJECTION"):
+        if (on_cpu or self.is_cuda) and not self.takes_system_inputs and not env_off("TM_ZERO_PROJECTION"):
             from ._zero_projection import flush_tiny_weights, prune_zero_projection, rescaled, trim_radial_suffix
 
             projected = prune_zero_projection(lowered_program, double=engine_precision == "fp64")
@@ -616,9 +616,9 @@ class TurboMACE:
                 pruned = trim_radial_suffix(pruned)
             if on_cpu and engine_precision == "fp64":
                 pruned = flush_tiny_weights(pruned)
-                # Check the original factors, including those just omitted.
-                if pruned is not lowered_program and rescaled(lowered_program):
-                    pruned = lowered_program
+            # Check the original factors, including those just omitted.
+            if engine_precision == "fp64" and pruned is not lowered_program and rescaled(lowered_program):
+                pruned = lowered_program
             if on_cpu and pruned is not lowered_program:
                 self._cpu_pruned = projected is not lowered_program
                 self._cpu_flushed = pruned is not projected

@@ -35,14 +35,14 @@ This uses the same rule on every CUDA device.
 Setting `TM_LIN_FOLD=0` disables both the Python CPU radial rewrite and
 the usual CPU linear compositions. It cannot restore removed element rows.
 
-The loader automatically checks models on the CPU, and fp32 and mixed models on
-CUDA, for [zero angular projections](../guide/compute.md#choose-an-engine).
+The loader automatically checks models on the CPU and on CUDA for
+[zero angular projections](../guide/compute.md#choose-an-engine).
 In fp64 on the CPU, it also sets weights of at most 2⁻¹⁵⁰ to zero, unless
 `TM_FLUSH_SUBNORMAL=0` is set.
 In fp64 the loader keeps both the angular channels and the individual
 weights when the parameter scale check in the linked guide fails.
 `TM_ZERO_PROJECTION=0` disables both optimisations.
-The LAMMPS pair style makes these checks on the CPU.
+The LAMMPS pair style makes the same checks.
 With `precision="fp32"` and `radial="exact"`, this check can also remove
 unused trailing columns of the final radial projection at load time.
 With `precision="fp32"` and `radial="spline"`, CUDA can pack eligible

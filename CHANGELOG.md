@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- MACE-MP-0 small and medium need less time and memory on CUDA in fp64, and in LAMMPS with CUDA. On a B200 the medium
+  model runs 1.8 to 2.5 times as fast in fp64 for 320 to 40,000 atoms, and the GPU memory at 40,000 atoms falls from
+  5,228 to 4,082 MiB. In LAMMPS it runs 1.9 to 2.3 times as fast in fp32 and fp64 with 5 to 12% less GPU memory. The
+  last layer's angular channels, whose weights are below 1e-96, are left out there too, as in Python in fp32.
 - B-spline radial tables meet `spline_tol` again after a run moves to structures with fewer elements. Relaxations, MD
   and path integrals with one loaded model kept rows that were searched for larger column scales: with MACE-OMAT-0 in
   fp64, relaxing O₂ after MgO left an error of 1.1e-7 in the tables instead of 1e-8, and of 1.6e-8 eV/Å in the forces.
@@ -93,9 +97,10 @@
 
 - MACE-MP-0 runs faster on the CPU: the medium model 2.0 to 2.7 times in fp32 and 3.4 to 4.7 times in fp64, the small
   one 1.3 to 1.6 and 1.7 to 3.0 times, and the large one 1.2 to 1.5 times in fp64. The weights of all angular components
-  in the last layer of the small and the medium model are below 1e-96. The loader leaves these components out, as CUDA
-  does in fp32, and node arrays take up to 41% less memory. In fp64 it also sets other weights of at most 2⁻¹⁵⁰ to zero,
-  whose products were subnormal. The tested MACE-MP-0 energies, forces and stresses kept all their bits.
+  in the last layer of the small and the medium model are below 1e-96. The loader leaves these components out, on
+  CUDA now in fp64 as well as in fp32, and node arrays take up to 41% less memory. In fp64 on the CPU it also sets
+  other weights of at most 2⁻¹⁵⁰ to zero, whose products were subnormal. The tested MACE-MP-0 energies, forces and
+  stresses kept all their bits on the CPU.
   Models with large compensating scales can need even tiny weights. The fp64 loader screens for large
   factors along the graph, including successive edge and radial layers
   and repeated inputs to a contraction. Set `TM_ZERO_PROJECTION=0` to retain the full calculation.
