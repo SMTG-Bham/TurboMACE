@@ -248,6 +248,9 @@ struct Op {
   virtual bool linear_paths(LinearPaths&) const { return false; }
   virtual bool fold(Engine&, const Op& /*linear*/) { return false; }
   virtual void unfold() {}
+  // The output row of a node where its element alone decides it: that of an embedding, or of a linear op on one. Formed
+  // here in double, so it does not depend on the graph (some BLAS round a row by the number of rows in the call).
+  virtual bool element_row(const Engine&, int64_t /*element*/, std::vector<double>&) const { return false; }
 };
 
 std::unique_ptr<Op> make_op(const std::string& kind, std::vector<int> in, int out,

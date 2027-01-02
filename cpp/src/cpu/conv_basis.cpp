@@ -195,25 +195,28 @@ struct HiddenConv final : ConvBasis {
     eng.last_spline_error = good ? std::max(err, eng.last_spline_error) : err;
     return good;
   }
-  // The matrices of the elements in the graph, from the features of one of their nodes.
+  // The matrices of the elements in the graph, from their features. They are kept for later graphs.
   void weights(Engine& eng, const Graph& g) {
     const size_t ne = size_t(g.n_el);
     if (fwd_.empty()) fwd_.resize(size_t(n_recv_) * ne), bwd_.resize(size_t(n_recv_) * ne);
     std::vector<std::pair<size_t, int64_t>> node;  // an element and one of its nodes
     for (size_t r = 0; r + 1 < g.elem_ptr.size(); ++r)
       if (g.elem_ptr[r] < g.elem_ptr[r + 1]) node.push_back({r % ne, g.elem_ptr[r]});
-    std::vector<double> w(size_t(K * s.C)), t;
+    std::vector<double> w(size_t(K * s.C)), t, h;
     std::vector<real> m;
     for (size_t i = 0, pairs = node.size() * (n_recv_ > 1 ? node.size() : 1); i < pairs; ++i) {
       const size_t zr = n_recv_ > 1 ? node[i / node.size()].first : 0, at = zr * ne + node[i % node.size()].first;
       if (!fwd_[at].empty()) continue;
-      const real* const h = eng.val(s.h).data.data() + node[i % node.size()].second * s.C;
+      if (!eng.producer(s.h)->element_row(eng, int64_t(node[i % node.size()].first), h)) {
+        const real* const row = eng.val(s.h).data.data() + node[i % node.size()].second * s.C;
+        h.assign(row, row + s.C);
+      }
       for (size_t q = 0; q < s.paths.size(); ++q) {
         const Path& p = s.paths[q];
         const int64_t M = to_[q].mul;
         for (int64_t k = 0; k < K; ++k)
           for (int64_t c = 0; c < s.C; ++c)
-            w[size_t(k * s.C + c)] = p.cg * W[size_t(k * s.wncol + p.w_off - s.wcol0 + c)] * double(h[c]);
+            w[size_t(k * s.C + c)] = p.cg * W[size_t(k * s.wncol + p.w_off - s.wcol0 + c)] * h[size_t(c)];
         m.assign(size_t(K * M), real(0));
         if (const std::vector<real>* const L = to_[q].L) {
           const real* const l = L->data() + int64_t(zr) * s.C * M;
