@@ -302,6 +302,48 @@ def test_fused_relaxations_with_fixed_atoms(program, monkeypatch, precision):
                                rtol=0, atol=1e-12)
 
 
+_LINEAR = [("UnitCell", {}), ("UnitCell", dict(mask=[1, 1, 0, 0, 0, 1])), ("UnitCell", dict(constant_volume=True)),
+           ("StrainCell", {}), ("StrainCell", dict(hydrostatic_strain=True))]
+_FREE = [("NoCell", {}), ("ExpCell", dict(pressure=0.01)), ("ExpCell", dict(mask=[1, 1, 0, 0, 0, 1])), _LINEAR[0]]
+
+
+@pytest.mark.parametrize("name,cells", [
+    *((n, _FREE) for n in ("BFGS", "CellAwareBFGS", "MDMin", "GradientDescent", "LBFGSLineSearch", "BFGSLineSearch",
+                           "ConjugateGradient")),
+    *((n, _LINEAR) for n in ("LBFGS", "FIRE", "FIRE2"))], ids=str)
+@pytest.mark.parametrize("fixed", [False, True])
+def test_replayed_steps_keep_their_bits(program, monkeypatch, name, cells, fixed):
+    """Steps that no kernel takes, replayed as a CUDA graph (TM_RELAX_GRAPH) and launched one by one: together, and refilled
+    two at a time; some structures with fixed atoms, a plane and a bond length."""
+    import turbomace.relax as relax
+    from turbomace import load
+    from turbomace.constraints import FixAtoms, FixBondLengths, FixedPlane
+    from turbomace.relax import _stepgraph
+
+    tm = load(program, device="cuda", precision="fp64")
+    atoms = [a for a in _structures() if a.pbc.all()]
+    constraints = [[FixAtoms([0]), FixedPlane([1], (1, 2, 0))], [FixBondLengths([(0, 1)])], [], [FixAtoms([2])]] * 2
+    made, real = [], _stepgraph.GraphStep.__init__
+    monkeypatch.setattr(_stepgraph.GraphStep, "__init__", lambda self, *a: made.append(1) or real(self, *a))
+    for cell, options in cells:
+        if fixed and cell == "StrainCell":  # (its atoms follow the cell)
+            continue
+        for kw in ({}, {"max_systems": 2, "refill": "eager"}):
+            out = {}
+            for on in "01":
+                made.clear()
+                monkeypatch.setenv("TM_RELAX_GRAPH", on)
+                out[on] = relax.Relaxation(
+                    tm, optimizer=_optimizer(name), cell=getattr(relax, cell)(**options), **kw,
+                    **({"constraints": constraints[:len(atoms)]} if fixed else {})).run(atoms, fmax=0.05, steps=30)
+                assert bool(made) == (on == "1"), (cell, kw)
+            for x, y in zip(out["0"], out["1"]):
+                assert (x.converged, x.failed, x.steps) == (y.converged, y.failed, y.steps), (cell, kw)
+                assert np.array_equal(x.energy, y.energy, equal_nan=True), (cell, kw)
+                assert np.array_equal(x.atoms.positions, y.atoms.positions, equal_nan=True), (cell, kw)
+                assert np.array_equal(x.atoms.cell.array, y.atoms.cell.array, equal_nan=True), (cell, kw)
+
+
 def _symmetric():
     """Crystals with free internal and cell parameters, out of equilibrium."""
     from ase.build import bulk

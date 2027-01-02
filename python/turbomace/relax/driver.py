@@ -65,6 +65,7 @@ from .._stress import voigt6
 from ..neighbors import AUTO_SKIN_ATOMS, call_atoms, check_skin, packed_skin, resolve_skin, skin_bound
 from . import _host
 from ._fused import fused_step
+from ._stepgraph import AFTER, graph_step
 from .cell import inv33
 from .filters import ExpCell, _LinearCell, as_cell_filter
 from .optimizers import LBFGS, Layout, Optimizer, StepContext
@@ -942,7 +943,9 @@ class _BatchedRelaxRun:
             evaluator.host_fixed_cell = True
         batch: Optional[_Batch] = None
         warm = None  # the batch whose optimiser has taken its first step (_release_for_optimizer)
-        fused, fuse = None, False  # its steps as one kernel (relax/_fused.py), and whether to try that next
+        # its steps as one kernel (relax/_fused.py) or graph (relax/_stepgraph.py), whether to try the kernel next, and the
+        # steps before the graph is tried
+        fused, fuse, wait = None, False, 0
         model = _StepModel(_STEP_OVERHEAD[self.kind])  # step time a + b n
         queued_atoms = 0  # atoms waiting in the queue (changes only at refills)
         waste = 0.0
@@ -1004,6 +1007,7 @@ class _BatchedRelaxRun:
 
                     batch_evaluator = for_batch(evaluator, batch, self.max_steps, self.skin, opt)
                 fused, fuse = None, batch_evaluator is evaluator  # (a refill can keep the batch object)
+                wait = AFTER if fuse else -1
                 queued_atoms = sum(it.n for it in self.queue)
                 if not first_fill:  # the first fill also prepares the engine: not a refill cost
                     self.stats.refills += 1
@@ -1083,9 +1087,11 @@ class _BatchedRelaxRun:
                     if need_refill:
                         continue
             try:
-                if fuse:
-                    fused, fuse = fused_step(b, opt, self.fmax, self.max_steps, r_list, restraint_virial), False
+                if fused is None and (fuse or wait == 0):
+                    make, fuse = fused_step if fuse else graph_step, False
+                    fused = make(b, opt, self.fmax, self.max_steps, r_list, restraint_virial)
                     pos, cell = (pos, cell) if fused is None else (fused.pos, fused.cell)
+                wait -= 1
                 rows = b.n_atoms + (3 * len(b.counts) if self.relax_cell else 0)
                 res = batch_evaluator.evaluate(
                     b, pos, cell, rebuild=rebuild, virial=self.relax_cell, reserve=reserve,

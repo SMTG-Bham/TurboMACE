@@ -44,6 +44,10 @@
 - A step of `Dimer` takes 9 to 27% less time on a B200 for structures from a CIF file or with a space group in `info`. A
   displaced probe shares everything but its positions with the centre, instead of a full copy of the `Atoms` object.
   Results are unchanged, also for `MinimumModeFollowing`.
+- CUDA relaxations with `BFGS`, `CellAwareBFGS`, `MDMin`, `GradientDescent`, `ConjugateGradient`, `LBFGSLineSearch` and
+  `BFGSLineSearch`, and with any of the other first-order optimisers and a `UnitCell` or `StrainCell`, replay each step
+  as one CUDA graph instead of launching 100 to over 1,000 small kernels. Results keep their bits. Set
+  `TM_RELAX_GRAPH=0` to compare.
 
 - CUDA calls of one structure that search their neighbours anew (`skin=0`, or a structure that changes) take less time
   again. Since 0.1.1 the engine had counted the pairs of lists that PyTorch searched, above 4,096 atoms, although all

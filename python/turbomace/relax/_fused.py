@@ -27,9 +27,9 @@ MAX_ATOMS = 8192
 _STEPS = {cls: cls.step for cls in (LBFGS, FIRE, FIRE2)}  # the methods that the kernels stand in for
 
 
-def _own_step(opt):
+def _own_step(opt, steps=_STEPS):
     """Whether ``opt`` takes its class's original ``step``: one replaced on the class or the object has to be called."""
-    return getattr(opt.step, "__func__", None) is _STEPS.get(type(opt), opt)
+    return getattr(opt.step, "__func__", None) is steps.get(type(opt), opt)
 
 
 def fused_step(b, opt, fmax, max_steps, list_cutoff, restraint_virial=False):
