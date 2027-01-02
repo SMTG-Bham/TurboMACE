@@ -424,10 +424,10 @@ Milliseconds of an MD step on a B200 with MACE-MPA-0 medium in `fp32`:
 
 | Structure | D4 every step | Every 2 | Every 4 | Without D4 |
 | --- | ---: | ---: | ---: | ---: |
-| water, 192 atoms | 5.3 | 3.2 | 1.9 | 0.3 |
-| water, 1,536 atoms | 33.2 | 17.8 | 9.6 | 0.8 |
-| SrTiO₃, 5,000 atoms | 87.1 | 46.4 | 25.1 | 1.8 |
-| water, 12,288 atoms | 284 | 150 | 80.6 | 4.6 |
+| water, 192 atoms | 5.3 | 2.8 | 1.6 | 0.3 |
+| SrTiO₃, 625 atoms | 10.8 | 5.6 | 3.0 | 0.4 |
+| SrTiO₃, 5,000 atoms | 87.1 | 45.2 | 24.4 | 1.8 |
+| water, 12,288 atoms | 284 | 144 | 77.3 | 4.6 |
 
 Energies, forces and stress in the log hold the correction. `fast_error` is its share of the forces, usually below 1%.
 With O–H bonds keep `full_every * timestep` at 2 fs or less. An interval close to half the period of the fastest
