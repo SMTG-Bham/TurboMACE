@@ -38,6 +38,40 @@ def test_pad0():
     assert pad0(torch.ones(2, dtype=torch.bool), 4).tolist() == [True, True, False, False]
 
 
+@pytest.mark.parametrize("name", ["ExpCell", "FrechetCell", "UnitCell", "StrainCell"])
+def test_graph_step_owns_strain_mask(monkeypatch, name):
+    """Run the replay body on CPU. Its mask must already be on the device and live as long as the step."""
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from turbomace import neighbors, relax
+    from turbomace.relax import driver
+    from turbomace.relax._stepgraph import GraphStep
+
+    class Pool:
+        warm = set()
+
+        def capture(self, fn, warm):
+            return SimpleNamespace(replay=fn)
+
+    monkeypatch.setattr(_graphed, "run_pool", lambda owner, dev: Pool())
+    cell = getattr(relax, name)(mask=[1, 0, 0, 0, 0, 0])
+    opt = relax.GradientDescent()
+    item = driver._Item(0, np.array([14]), np.zeros((1, 3)), np.eye(3) * 5, np.ones(3, bool), masses=np.ones(1))
+    b = driver._Batch([item], torch.device("cpu"), cell, lambda z: z, opt, 4)
+    b.nl = {"version": 1, "ref": neighbors.skin_reference(b.s, b.ref_cell, b.pbc, b.system)}
+    step = GraphStep(b, opt, 0.01, 20, 5.0)
+    mask = step.twin.cellf.mask
+    assert isinstance(mask, torch.Tensor) and mask.device == b.s.device and mask.dtype == b.s.dtype
+    assert b.cellf is cell and isinstance(cell.mask, np.ndarray)
+    # The caller's filter can change while the step still holds the address of the original mask.
+    cell.mask[:] = np.diag([0, 1, 0])
+    step.step(dict(energy=torch.zeros_like(b.energy), forces=torch.zeros_like(b.s),
+                   dE_dstrain=torch.eye(3, dtype=b.s.dtype)[None]))
+    assert b.x_cell[0, 0, 0] != 0 and torch.count_nonzero(b.x_cell) == 1
+
+
 def test_run_pools_go_from_run_to_run(monkeypatch):
     """A run's pool serves the next run on the same stream, never two runs at once. Large ones are let go."""
     class Run:
