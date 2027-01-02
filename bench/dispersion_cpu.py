@@ -8,8 +8,8 @@ SrTiO3 supercells of ``5 n^3`` atoms (2, 4, 8: 40, 320, 2560 atoms). Each row al
 diagnostics of the last call (``<case>_info``: the ATM path and triangle count, the C6 table, the charge
 solver and its matrix) and the process's peak resident memory so far (``maxrss_mb``).
 
-A/B of the host paths, one process per setting: ``TM_ATM_SIMD=0`` (scalar triangle loop),
-``TM_C6_CACHE_MB=0`` (no per-atom-pair C6 table), ``TM_D3_IMAGES=0`` (no sums over periodic images in D3),
+A/B of the host paths, one process per setting: ``TM_ATM_SIMD=0`` (scalar triangle loop over a
+neighbour list; 1 and 2: vector kernels over it), ``TM_C6_CACHE_MB=0`` (no per-atom-pair C6 table in these), ``TM_D3_IMAGES=0`` (no sums over periodic images in D3),
 ``TM_D3_LIST=1`` (neighbour lists instead of sorted columns of atoms in D3),
 ``TM_EEQ_MINRES=0`` (dense LU for every size) or ``TM_EEQ_MINRES=1`` (MINRES for every size).
 ``TM_PROFILE=1`` adds the stage times of every call.
