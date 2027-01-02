@@ -346,35 +346,37 @@ struct LinearOp : Op {
       f(LinTask{int(bk), per_elem ? int(tm_block.range % g.n_el) : 0, tm_block.lo * d, tm_block.hi * d});
     }
   }
-  void kernel_fwd(const Graph& g, const real* x, real* y, int64_t N) {
+  void kernel_fwd(const Graph& g, const NodeRows x, const NodeRows y) {
     const int ne = n_w();
-    const auto run = [&](const LinTask& t) {
+    const auto run = [&](const LinTask& t) {  // (its rows are those of an irreps block's components)
       const auto& Bo = ir_out.b[size_t(t.blk)];
+      const int64_t d = 2 * Bo.l + 1;
       lin::Src s[lin::kMaxSrc];
       int ns = 0;
       for (int k : by_out[size_t(t.blk)]) {
         const auto& Bi = ir_in.b[size_t(paths[size_t(k)].first)];
-        s[ns++] = {x + N * Bi.off + t.r0 * Bi.mul, Bi.mul, pk_[1][size_t(k) * size_t(ne) + size_t(t.e)].data(), Bi.mul};
+        s[ns++] = {x.at(Bi.off, Bi.mul, t.r0, d), Bi.mul, pk_[1][size_t(k) * size_t(ne) + size_t(t.e)].data(), Bi.mul};
       }
       const int bx = bias_of[size_t(t.blk)];
       lin::gemm(s, ns, t.r1 - t.r0, Bo.mul, bx >= 0 ? bias_pk_[size_t(bx)].data() : nullptr,
-                y + N * Bo.off + t.r0 * Bo.mul, Bo.mul, false);
+                y.at(Bo.off, Bo.mul, t.r0, d), Bo.mul, false);
     };
     if (tm_block.on()) return block_tasks(g, true, run);
     const TaskList& L = tasks(g, true);
     for_tasks(L, [&](int64_t i) { run(L.t[size_t(i)]); });
   }
-  void kernel_bwd(const Graph& g, const real* gy, real* gx, int64_t N, bool overwrite) {
+  void kernel_bwd(const Graph& g, const NodeRows gy, const NodeRows gx, bool overwrite) {
     const int ne = n_w();
     const auto run = [&](const LinTask& t) {
       const auto& Bi = ir_in.b[size_t(t.blk)];
+      const int64_t d = 2 * Bi.l + 1;
       lin::Src s[lin::kMaxSrc];
       int ns = 0;
       for (int k : by_in[size_t(t.blk)]) {
         const auto& Bo = ir_out.b[size_t(paths[size_t(k)].second)];
-        s[ns++] = {gy + N * Bo.off + t.r0 * Bo.mul, Bo.mul, pk_[0][size_t(k) * size_t(ne) + size_t(t.e)].data(), Bo.mul};
+        s[ns++] = {gy.at(Bo.off, Bo.mul, t.r0, d), Bo.mul, pk_[0][size_t(k) * size_t(ne) + size_t(t.e)].data(), Bo.mul};
       }
-      lin::gemm(s, ns, t.r1 - t.r0, Bi.mul, nullptr, gx + N * Bi.off + t.r0 * Bi.mul, Bi.mul, !overwrite);
+      lin::gemm(s, ns, t.r1 - t.r0, Bi.mul, nullptr, gx.at(Bi.off, Bi.mul, t.r0, d), Bi.mul, !overwrite);
     };
     if (tm_block.on()) return block_tasks(g, false, run);
     const TaskList& L = tasks(g, false);
@@ -387,7 +389,7 @@ struct LinearOp : Op {
     if (kern_) {
       if (!tm_block.on()) pack_used(g, true);
       if (gate_) return kernel_fwd_gate(eng, tasks(g, true), eng.val(out).data.data(), g.N);
-      return kernel_fwd(g, eng.val(in[0]).data.data(), eng.val(out).data.data(), g.N);
+      return kernel_fwd(g, eng.data_rows(in[0], g), eng.data_rows(out, g));
     }
     if (!fixed_on() && (!tasks_on() || tm_max_threads() == 1)) return forward_rows(eng, g);
     blas_serial();
@@ -398,7 +400,7 @@ struct LinearOp : Op {
     if (!X.needs_grad) return;
     if (kern_) {
       if (!tm_block.on()) pack_used(g, false);
-      return kernel_bwd(g, eng.val(out).grad.data(), X.grad.data(), g.N, ovw(0));
+      return kernel_bwd(g, eng.grad_rows(out, g), eng.grad_rows(in[0], g), ovw(0));
     }
     if (!fixed_on() && (!tasks_on() || tm_max_threads() == 1)) return backward_rows(eng, g);
     blas_serial();
@@ -410,7 +412,7 @@ struct LinearOp : Op {
     Value& Yv = eng.val(out);
     real* y = Yv.data.data();
     const int64_t N = g.N, NA = g.NA;  // stride, rows processed
-    row_segments(Yv, N, NA, [&](int64_t o, int64_t n) { std::fill(y + o, y + o + n, real(0)); });
+    row_segments(Yv, NA, [&](int64_t off, int64_t w, int64_t lo, int64_t n) { std::fill_n(y + N * off + lo * w, n, real(0)); });
     for (size_t k = 0; k < paths.size(); ++k) {
       auto [bi, bo] = paths[k];
       const auto& Bi = ir_in.b[bi];
@@ -571,26 +573,26 @@ struct AddOp : Op {
     eng.val(out).cols = eng.val(in[0]).cols;
   }
   void forward(Engine& eng, const Graph& g) override {
-    auto& a = eng.val(in[0]).data;
-    auto& b = eng.val(in[1]).data;
-    Value& O = eng.val(out);
-    auto& o = O.data;
-    row_segments(O, g.N, g.NA, [&](int64_t s, int64_t n) {
+    const NodeRows A = eng.data_rows(in[0], g), B = eng.data_rows(in[1], g), O = eng.data_rows(out, g);
+    row_segments(eng.val(out), g.NA, [&](int64_t off, int64_t w, int64_t lo, int64_t n) {
+      const real *a = A.at(off, w, lo), *b = B.at(off, w, lo);
+      real* o = O.at(off, w, lo);
       TM_PARALLEL_FOR_IF(tm_bytes_ns(3 * sizeof(real) * n))
-      for (int64_t i = s; i < s + n; ++i) o[i] = a[i] + b[i];
+      for (int64_t i = 0; i < n; ++i) o[i] = a[i] + b[i];
     });
   }
   bool may_overwrite(int) const override { return in[0] != in[1]; }
   void backward(Engine& eng, const Graph& g) override {
-    Value& O = eng.val(out);
-    auto& go = O.grad;
+    const NodeRows GO = eng.grad_rows(out, g);
     for (int k = 0; k < 2; ++k) {
-      Value& v = eng.val(in[k]);
-      if (!v.needs_grad) continue;
+      if (!eng.val(in[k]).needs_grad) continue;
+      const NodeRows GV = eng.grad_rows(in[k], g);
       const bool set = ovw(k);
-      row_segments(O, g.N, g.NA, [&](int64_t s, int64_t n) {
+      row_segments(eng.val(out), g.NA, [&](int64_t off, int64_t w, int64_t lo, int64_t n) {
+        const real* go = GO.at(off, w, lo);
+        real* gv = GV.at(off, w, lo);
         TM_PARALLEL_FOR_IF(tm_bytes_ns(3 * sizeof(real) * n))
-        for (int64_t i = s; i < s + n; ++i) v.grad[i] = set ? go[i] : v.grad[i] + go[i];
+        for (int64_t i = 0; i < n; ++i) gv[i] = set ? go[i] : gv[i] + go[i];
       });
     }
   }
@@ -610,35 +612,35 @@ struct ActOp : Op {
     eng.val(out).ir = eng.val(in[0]).ir;
   }
   void forward(Engine& eng, const Graph& g) override {
-    auto& x = eng.val(in[0]).data;
-    Value& Y = eng.val(out);
-    auto& y = Y.data;
-    row_segments(Y, g.N, g.NA, [&](int64_t s, int64_t n) {
+    const NodeRows X = eng.data_rows(in[0], g), Y = eng.data_rows(out, g);
+    row_segments(eng.val(out), g.NA, [&](int64_t off, int64_t w, int64_t lo, int64_t n) {
+      const real* x = X.at(off, w, lo);
+      real* y = Y.at(off, w, lo);
       const int64_t nb = (n + ACT_BLOCK - 1) / ACT_BLOCK;
       TM_PARALLEL_FOR_IF(3. * n)
       for (int64_t b = 0; b < nb; ++b) {
-        const int64_t i0 = s + b * ACT_BLOCK;
-        act_eval(fn, cst, x.data() + i0, y.data() + i0, (real*)nullptr, std::min(ACT_BLOCK, s + n - i0));
+        const int64_t i0 = b * ACT_BLOCK;
+        act_eval(fn, cst, x + i0, y + i0, (real*)nullptr, std::min(ACT_BLOCK, n - i0));
       }
     });
   }
   void backward(Engine& eng, const Graph& g) override {
-    Value& X = eng.val(in[0]);
-    if (!X.needs_grad) return;
-    Value& Y = eng.val(out);
-    auto& gy = Y.grad;
+    if (!eng.val(in[0]).needs_grad) return;
+    const NodeRows X = eng.data_rows(in[0], g), GX = eng.grad_rows(in[0], g), GY = eng.grad_rows(out, g);
     const bool set = ovw(0);
-    row_segments(Y, g.N, g.NA, [&](int64_t s, int64_t n) {
+    row_segments(eng.val(out), g.NA, [&](int64_t off, int64_t w, int64_t lo, int64_t n) {
+      const real *x = X.at(off, w, lo), *gy = GY.at(off, w, lo);
+      real* gx = GX.at(off, w, lo);
       const int64_t nb = (n + ACT_BLOCK - 1) / ACT_BLOCK;
       TM_PARALLEL_FOR_IF(3. * n)
       for (int64_t b = 0; b < nb; ++b) {
-        const int64_t i0 = s + b * ACT_BLOCK, m = std::min(ACT_BLOCK, s + n - i0);
+        const int64_t i0 = b * ACT_BLOCK, m = std::min(ACT_BLOCK, n - i0);
         real da[ACT_BLOCK];
-        act_eval(fn, real(1), X.data.data() + i0, (real*)nullptr, da, m);
+        act_eval(fn, real(1), x + i0, (real*)nullptr, da, m);
         for (int64_t k = 0; k < m; ++k) {
           const int64_t i = i0 + k;
           const real d = gy[i] * cst * da[k];
-          X.grad[i] = set ? d : X.grad[i] + d;
+          gx[i] = set ? d : gx[i] + d;
         }
       }
     });
@@ -1225,24 +1227,24 @@ struct NodeDivOp : Op {
   }
   void forward(Engine& eng, const Graph& g) override {
     const Value& X = eng.val(in[0]);
-    const real* rho = eng.val(in[1]).data.data();
-    real* y = eng.val(out).data.data();
     if (fused()) {
       const int nbk = int(X.ir.b.size());
-      const real* xd = X.data.data();
+      const NodeRows XD = eng.data_rows(in[0], g), YD = eng.data_rows(out, g), R = eng.data_rows(in[1], g);
       TM_PARALLEL_FOR_IF(tm_bytes_ns(2 * sizeof(real) * X.ir.dim * g.NA))
       for (int64_t n = tm_block.first(); n < tm_block.last(g.NA); ++n) {
-        const real inv = real(1) / (a * rho[n] + b);
+        const real inv = real(1) / (a * *R.at(0, 1, n) + b);
         for (int bi = 0; bi < nbk; ++bi) {
-          const int64_t w = X.ir.block_dim(bi), o = g.N * X.ir.b[size_t(bi)].off + n * w;
-          const real* xb = xd + o;
-          real* yb = y + o;
+          const int64_t w = X.ir.block_dim(bi), off = X.ir.b[size_t(bi)].off;
+          const real* xb = XD.at(off, w, n);
+          real* yb = YD.at(off, w, n);
 #pragma omp simd
           for (int64_t k = 0; k < w; ++k) yb[k] = xb[k] * inv;
         }
       }
       return;
     }
+    const real* rho = eng.val(in[1]).data.data();
+    real* y = eng.val(out).data.data();
     for (size_t bi = 0; bi < X.ir.b.size(); ++bi) {
       const int64_t w = X.ir.block_dim(int(bi));
       const real* xb = X.data.data() + g.N * X.ir.b[bi].off;
@@ -1263,19 +1265,18 @@ struct NodeDivOp : Op {
     if (fused()) {
       const int nbk = int(X.ir.b.size());
       const bool gxn = X.needs_grad, grn = Rho.needs_grad, set_r = ovw(1);
-      real* gxd = gxn ? X.grad.data() : nullptr;
-      real* grd = grn ? Rho.grad.data() : nullptr;
-      const real* rd = Rho.data.data();
+      const NodeRows GX = eng.grad_rows(in[0], g), GR = eng.grad_rows(in[1], g), R = eng.data_rows(in[1], g);
+      const NodeRows GY = eng.grad_rows(out, g), Y = eng.data_rows(out, g);
       TM_PARALLEL_FOR_IF(tm_bytes_ns(4 * sizeof(real) * X.ir.dim * g.NA))
       for (int64_t n = tm_block.first(); n < tm_block.last(g.NA); ++n) {
-        const real inv = real(1) / (a * rd[n] + b);
+        const real inv = real(1) / (a * *R.at(0, 1, n) + b);
         real gr = 0;
         for (int bi = 0; bi < nbk; ++bi) {
-          const int64_t w = X.ir.block_dim(bi), o = g.N * X.ir.b[size_t(bi)].off + n * w;
-          const real* gyb = gy + o;
-          const real* yb = y + o;
+          const int64_t w = X.ir.block_dim(bi), off = X.ir.b[size_t(bi)].off;
+          const real* gyb = GY.at(off, w, n);
+          const real* yb = Y.at(off, w, n);
           if (gxn) {
-            real* gxb = gxd + o;
+            real* gxb = GX.at(off, w, n);
             if (set_x) {
 #pragma omp simd
               for (int64_t k = 0; k < w; ++k) gxb[k] = gyb[k] * inv;
@@ -1297,7 +1298,10 @@ struct NodeDivOp : Op {
             gr += -a * acc * inv;
           }
         }
-        if (grn) grd[n] = set_r ? gr : grd[n] + gr;
+        if (grn) {
+          real& to = *GR.at(0, 1, n);
+          to = set_r ? gr : to + gr;
+        }
       }
       return;
     }

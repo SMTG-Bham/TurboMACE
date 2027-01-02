@@ -103,6 +103,15 @@ struct Value {
   Buf data, grad;
   int64_t width() const { return kind == Kind::NodeFeat ? ir.dim : cols; }
 };
+// The rows of a value's data or gradient for a pass over nodes: node n has its w values of the irreps block at `off` from
+// at(off, w, n) on, or `mul` values for each of its d components. They are the value's own, or a block's in the memory of
+// the thread (Engine::plan).
+struct NodeRows {
+  real* p = nullptr;
+  int64_t N = 0, lo = 0;
+  real* at(int64_t off, int64_t w, int64_t n) const { return p + N * off + (n - lo) * w; }
+  real* at(int64_t off, int64_t mul, int64_t row, int64_t d) const { return p + N * off + (row - lo * d) * mul; }
+};
 TM_PREC_END
 
 struct Graph {
@@ -327,6 +336,8 @@ class Engine {
   int adopt_tables(const void* const* p, const size_t* n, int count);
 
   Value& val(int id) { return values.at(id); }
+  NodeRows data_rows(int id, const Graph& graph) { return node_rows(id, false, graph); }
+  NodeRows grad_rows(int id, const Graph& graph) { return node_rows(id, true, graph); }
   const std::vector<int64_t>& internal_to_user_nodes() const { return node_perm; }
   // Node values read back after a call (a polar model's multipoles): the planner keeps an output's data to
   // the end of the call, and node_output writes it as out [N, width] (float64, user atom order, the irreps blocks
@@ -554,6 +565,10 @@ class Engine {
     bool on = false;                              // false: every buffer in its own vector (TM_PLAN=0)
     std::vector<std::vector<int>> zero_at;        // per time: values whose gradient is zeroed then
     bool runs = false;  // the calls take the runs of node operations block by block (run_nodes)
+    // Values that only one run reads and writes are kept for the block at hand alone, in the memory of its thread: the
+    // places of each value's data and gradient there (-1: in the arena), and what a block takes in all.
+    std::vector<int64_t> local;
+    int64_t local_size = 0, block = 0;
     int64_t used = 0;                             // arena elements in use
     double* dvec = nullptr;                       // [E,3] dE/dvec in the arena
   } plan_;
@@ -567,7 +582,14 @@ class Engine {
   std::vector<NodeBlock> node_blocks_;
   void link_runs();
   void cut_blocks();
-  bool take_run(size_t a, size_t b) const;
+  NodeRows node_rows(int id, bool grad, const Graph& graph) {
+    Value& v = values[size_t(id)];
+    if (tm_block.on())
+      if (const int64_t o = plan_.local[2 * size_t(id) + grad]; o >= 0)
+        return {static_cast<real*>(tm_block.rows) + o, plan_.block, tm_block.lo};
+    return {(grad ? v.grad : v.data).data(), graph.N, 0};
+  }
+  bool take_run(size_t a, size_t b) const { return plan_.on && plan_.runs && b > a + 1; }
   void run_nodes(size_t a, size_t b, bool forward);
   std::vector<int> fused_reader_;  // per op: the op that computes its output while loading it, or -1
   void link_fusions();           // offer each op its input's producer (Op::fuse_input)

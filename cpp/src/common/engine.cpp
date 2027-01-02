@@ -552,14 +552,11 @@ void Engine::link_runs() {
 
 // Blocks of the nodes [0, g.NA): of whole element ranges, and whole row tiles of the linear layers' kernel.
 void Engine::cut_blocks() {
-  static const int64_t most = std::max<int64_t>(env_int("TM_NODE_BLOCK", 12), 1);
+  const int64_t most = plan_.block;
   node_blocks_.clear();
   for (size_t r = 0; r + 1 < g.elem_ptr.size(); ++r)
     for (int64_t a = g.elem_ptr[r], end = std::min(g.elem_ptr[r + 1], g.NA); a < end; a += most)
       node_blocks_.push_back({a, std::min(a + most, end), int64_t(r)});
-}
-bool Engine::take_run(size_t a, size_t b) const {
-  return plan_.on && plan_.runs && b > a + 1 && !halo.on && g.NA == g.N;
 }
 void Engine::run_nodes(size_t a, size_t b, bool forward) {
   const int64_t K2 = 2 * int64_t(ops.size());
@@ -578,20 +575,25 @@ void Engine::run_nodes(size_t a, size_t b, bool forward) {
   cut_blocks();
   const int64_t n = int64_t(node_blocks_.size());
   const auto block = [&](int64_t k) {
+    thread_local std::vector<real, AlignedAlloc<real, true>> rows;
+    if (int64_t(rows.size()) < plan_.local_size) rows.resize(size_t(plan_.local_size));
     tm_block = node_blocks_[size_t(k)];
+    tm_block.rows = rows.data();
     if (forward) {
       for (size_t i = a; i < b; ++i) ops[i]->forward(*this, g);
     } else {
       for (size_t i = b; i-- > a;) {
         for (int v : zero[i - a]) {
-          Value& x = values[size_t(v)];
+          const Value& x = values[size_t(v)];
+          const NodeRows to = grad_rows(v, g);
+          const int64_t rows_n = tm_block.hi - tm_block.lo;
           if (x.kind == Kind::NodeFeat)
             for (size_t c = 0; c < x.ir.b.size(); ++c) {
               const int64_t w = x.ir.block_dim(int(c));
-              std::fill_n(x.grad.data() + g.N * x.ir.b[c].off + tm_block.lo * w, (tm_block.hi - tm_block.lo) * w, real(0));
+              std::fill_n(to.at(x.ir.b[c].off, w, tm_block.lo), rows_n * w, real(0));
             }
           else
-            std::fill_n(x.grad.data() + tm_block.lo * x.cols, (tm_block.hi - tm_block.lo) * x.cols, real(0));
+            std::fill_n(to.at(0, x.cols, tm_block.lo), rows_n * x.cols, real(0));
         }
         if (runs[i - a]) ops[i]->backward(*this, g);
       }
@@ -759,7 +761,13 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
   // Few nodes per thread balance better op by op. The choice is the plan's: in a run the threads are at different ops,
   // so its buffers keep their contents from its first op to its last.
   static const int64_t least = env_int("TM_NODE_RUN_MIN", 12);
-  plan_.runs = N >= least * tm_max_threads();
+  static const int64_t block = std::max<int64_t>(env_int("TM_NODE_BLOCK", 12), 1);
+  plan_.runs = N >= least * tm_max_threads() && !halo.on;
+  plan_.block = block;
+  plan_.local.assign(2 * nv, -1);
+  plan_.local_size = 0;
+  std::vector<std::array<int64_t, 4>> own(nv);  // the lifetimes op by op
+  for (size_t v = 0; v < nv; ++v) own[v] = {ds[v], de[v], gs[v], ge[v]};
   const auto wide = [&](int64_t& lo, int64_t& hi) {
     for (size_t i = 0; i < ops.size(); i = run_end_[i]) {
       if (run_end_[i] <= i + 1) continue;
@@ -782,21 +790,37 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
     int v;
     bool grad;
   };
-  std::vector<B> bufs;
+  std::vector<B> bufs, local;
   std::vector<char> unstored(nv, 0);  // computed by their reader while it loads them (link_fusions): no data buffer
   for (const auto& op : ops)
     if (op->out_unstored && op->out >= 0) unstored[size_t(op->out)] = 1;
+  // whether only the ops of one run need a buffer with this lifetime, in one of its passes
+  const auto inside = [&](int64_t lo, int64_t hi) {
+    if (lo < 0 || hi >= T_END || (lo < K) != (hi < K)) return false;
+    const size_t a = size_t(lo < K ? lo : 2 * int64_t(K) - 1 - lo), b = size_t(hi < K ? hi : 2 * int64_t(K) - 1 - hi);
+    return run_start_[a] == run_start_[b] && run_end_[a] > run_start_[a] + 1;
+  };
+  static const bool keep_local = env_on("TM_NODE_LOCAL");
   for (size_t v = 0; v < nv; ++v) {
     const int64_t n = rows(values[v]);
     if (n <= 0) continue;
-    if (!unstored[v]) bufs.push_back({n, ds[v], de[v], -1, int(v), false});
-    if (bwd && values[v].needs_grad) bufs.push_back({n, gs[v], ge[v], -1, int(v), true});
+    const bool nodes = plan_.runs && keep_local && values[v].kind != Kind::Edge;
+    const int64_t w = block * values[v].width();
+    if (!unstored[v]) {
+      if (nodes && inside(ds[v], de[v])) local.push_back({w, own[v][0], own[v][1], -1, int(v), false});
+      else bufs.push_back({n, ds[v], de[v], -1, int(v), false});
+    }
+    if (bwd && values[v].needs_grad) {
+      if (nodes && inside(gs[v], ge[v])) local.push_back({w, own[v][2], own[v][3], -1, int(v), true});
+      else bufs.push_back({n, gs[v], ge[v], -1, int(v), true});
+    }
   }
   constexpr int kDvec = -1;  // dE/dvec, [E,3] float64: written and read after the last op, where the node arrays are free
   if (bwd && E > 0) bufs.push_back({3 * E * int64_t(sizeof(double) / sizeof(real)), T_END, T_END, -1, kDvec, true});
   constexpr int64_t kAlign = 64 / int64_t(sizeof(real));  // 64-byte aligned views
   // First fit by size can leave a fifth of the arena unused. From 16 MiB, where the time does not count, a few
   // other orders are tried too.
+  plan_.local_size = detail::place_lifetimes(local, kAlign);
   int64_t used = detail::place_lifetimes(bufs, kAlign);
   if (used * int64_t(sizeof(real)) >= (int64_t(16) << 20)) used = detail::place_lifetimes_best(bufs, nullptr, kAlign);
   if (int64_t(arena.size()) < used) {
@@ -822,6 +846,10 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
     (b.grad ? v.grad : v.data).bind(arena.data() + b.off, size_t(b.size));
     if (b.grad && b.v != E_id && !no_zero[size_t(b.v)]) plan_.zero_at[size_t(b.lo)].push_back(b.v);
   }
+  for (const B& b : local) {
+    plan_.local[2 * size_t(b.v) + b.grad] = b.off;
+    if (b.grad && !no_zero[size_t(b.v)]) plan_.zero_at[size_t(b.lo)].push_back(b.v);
+  }
   plan_.N = N;
   plan_.E = E;
   plan_.backward = backward;
@@ -835,6 +863,9 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
     for (const B& b : bufs) total += b.size;
     fprintf(stderr, "[turbomace] plan: %zu buffers, %.1f MB unplanned -> arena %.1f MB\n", bufs.size(),
             double(total) * sizeof(real) / 1e6, double(used) * sizeof(real) / 1e6);
+    if (!local.empty())
+      fprintf(stderr, "[turbomace] plan: %zu buffers of %lld nodes for each thread, %.0f kB\n", local.size(),
+              (long long)block, double(plan_.local_size) * sizeof(real) / 1e3);
     fprintf(stderr, "[turbomace] arena base %p (mod 64 = %d)\n", (void*)arena.data(),
             int(reinterpret_cast<uintptr_t>(arena.data()) % 64));
   }
