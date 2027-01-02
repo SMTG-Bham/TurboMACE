@@ -746,7 +746,7 @@ struct SymconOp : Op {
       real* X = symcon_rows(Xs, size_t(n_comp * W), al);
       real* A = NOUT == 0 ? symcon_rows(As, size_t(n_out * W), al) : nullptr;
       const int64_t q0 = t * k.per, n = q0 / k.nch, u_begin = (q0 - n * k.nch) * W, u_end = u_begin + k.per * W;
-      const int slot = el_slot[agnostic ? 0 : g.species[n]];
+      const int slot = el_slot[agnostic ? 0 : tm_block.on() ? size_t(tm_block.range % g.n_el) : size_t(g.species[n])];
       WalkCtx<W> c{walk.data(), wpairs.data(), X, nullptr, walk_ld<W>(), A, nullptr, wrow.data()};
       for (int64_t u0 = u_begin; u0 < u_end; u0 += W) {
         gather_chunk<W>(in_.p, in_.N, n - in_.lo, u0, X);
@@ -798,7 +798,7 @@ struct SymconOp : Op {
       real* GXl = symcon_rows(GXs, size_t(n_comp * W), al);
       gop.resize(size_t(n_out));
       const int64_t q0 = t * k.per, n = q0 / k.nch, u_begin = (q0 - n * k.nch) * W, u_end = u_begin + k.per * W;
-      const int slot = el_slot[agnostic ? 0 : g.species[n]];
+      const int slot = el_slot[agnostic ? 0 : tm_block.on() ? size_t(tm_block.range % g.n_el) : size_t(g.species[n])];
       WalkCtx<W> c{walk.data(), wpairs.data(), X, nullptr, walk_ld<W>(), GXl, gop.data(), nullptr};
       for (int64_t u0 = u_begin; u0 < u_end; u0 += W) {
         gather_chunk<W>(in_.p, in_.N, n - in_.lo, u0, X);

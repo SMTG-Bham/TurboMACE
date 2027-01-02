@@ -193,6 +193,35 @@ struct Split {
   }
 };
 
+// f(a, b) for rows [a, b) that cover [0, n), on all threads: a thread takes up to `most` rows of its socket's share, and
+// fewer as the share runs out, so that threads finish together. Then it helps with the other shares.
+template <class F>
+void guided_rows(int64_t n, int64_t most, const F& f) {
+  Split split(n, 1);
+#ifdef TURBOMACE_OPENMP
+#pragma omp parallel
+#endif
+  {
+    const int own = split.join();
+#ifdef TURBOMACE_OPENMP
+    const int team = omp_get_num_threads();
+#else
+    const int team = 1;
+#endif
+    for (int k = 0; k < (split.split ? kMaxNodes : 1); ++k) {
+      const int s = (own + k) % kMaxNodes;
+      const int64_t threads = split.split ? std::max(1, split.threads[s].load(std::memory_order_relaxed)) : team;
+      int64_t a = split.next[s].load(std::memory_order_relaxed);
+      while (a < split.hi[s]) {
+        const int64_t b = a + std::min(most, 1 + (split.hi[s] - a) / (4 * threads));
+        if (!split.next[s].compare_exchange_weak(a, b, std::memory_order_relaxed)) continue;
+        f(a, std::min(b, split.hi[s]));
+        a = split.next[s].load(std::memory_order_relaxed);
+      }
+    }
+  }
+}
+
 }  // namespace tm_conv_numa
 
 // TM_CONV_LOOP(var, count, chunk) { body } TM_CONV_LOOP_END(var): a parallel loop over var in [0, count). The chunks

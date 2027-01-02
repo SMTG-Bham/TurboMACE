@@ -208,6 +208,11 @@ struct Op {
   // node_prepare, on the calling thread): see Engine::link_runs. The results have the same bits either way.
   virtual bool node_rows() const { return false; }
   virtual void node_prepare(Engine&, const Graph&, bool /*forward*/) {}
+  // The op computes its output node by node (forward), or reads its output's gradient so (backward), and can take the
+  // node operations next to it along: Engine::LedRun. 0: not for this graph, 1: over ranges of nodes, 2: over lists.
+  // lead_pays: whether that should take less time with the threads at hand.
+  virtual int leads(Engine&, const Graph&, bool /*forward*/) { return 0; }
+  virtual bool lead_pays(const Graph&, bool /*forward*/) const { return true; }
   // Read-only table rows that processes may share (Engine::table_buffers): the op's rows and their size in bytes
   // (0: none). adopt_table_rows points the op's reads at an identical copy the caller keeps alive (compared byte for
   // byte; a copy that differs is refused) and frees the op's own; the op copies them back before it prepares again.
@@ -336,6 +341,28 @@ class Engine {
   int adopt_tables(const void* const* p, const size_t* n, int count);
 
   Value& val(int id) { return values.at(id); }
+  // A run of node operations [a, b), block by block. An op that leads it hands out the nodes itself, at most `most` of one
+  // element at a time, and calls on the thread that has them: forward begin(lo, hi, range), then it computes the output
+  // rows of these nodes, and after() takes them through the run. Backward back(nodes, n), or begin and back(), then it
+  // reads the output's gradient of these nodes, and done().
+  struct LedRun {
+    Engine& eng;
+    size_t a, b;
+    int64_t most;
+    std::vector<std::vector<int>> zero;  // gradients to zero before an op
+    std::vector<char> runs;              // ops with a backward
+    struct Copy {
+      int v;
+      bool grad, in, out, known;  // copied from the arena before a list of nodes, and to it after
+    };
+    std::vector<Copy> copies;
+    void begin(int64_t lo, int64_t hi, int64_t range) const;
+    void after() const;
+    void back() const;
+    void back(const int32_t* nodes, int64_t n) const;
+    void done() const { tm_block = NodeBlock{}; }
+  };
+  const LedRun* led = nullptr;  // set for the op that leads
   NodeRows data_rows(int id, const Graph& graph) { return node_rows(id, false, graph); }
   NodeRows grad_rows(int id, const Graph& graph) { return node_rows(id, true, graph); }
   const std::vector<int64_t>& internal_to_user_nodes() const { return node_perm; }
@@ -569,6 +596,11 @@ class Engine {
     // places of each value's data and gradient there (-1: in the arena), and what a block takes in all.
     std::vector<int64_t> local;
     int64_t local_size = 0, block = 0;
+    // The runs of each pass, op i's being [start[pass][i], end[pass][i]): those of Engine::run_start_, with the
+    // convolution before them where it leads (Op::leads). pass 0: forward.
+    std::vector<size_t> start[2], end[2];
+    std::vector<int64_t> copy;  // as local, for a led backward pass: the rows it copies from and to the arena
+    std::vector<char> leads;    // per op: whether a pass could lead when the plan was made
     int64_t used = 0;                             // arena elements in use
     double* dvec = nullptr;                       // [E,3] dE/dvec in the arena
   } plan_;
@@ -579,17 +611,21 @@ class Engine {
   // Runs of ops that work on each node by itself: run_end_[i] > i + 1 where the ops [i, run_end_[i]) form one. A thread
   // takes a block of nodes through all of them, so that what one op writes is still in its caches for the next.
   std::vector<size_t> run_end_, run_start_;  // (of each op: the run that holds it, [i, i + 1) for one alone)
+  std::vector<char> node_op_;                // per op: it works node by node and may be part of a run
   std::vector<NodeBlock> node_blocks_;
   void link_runs();
   void cut_blocks();
+  LedRun node_run(size_t a, size_t b, bool forward);
+  std::vector<char> can_lead();
   NodeRows node_rows(int id, bool grad, const Graph& graph) {
     Value& v = values[size_t(id)];
-    if (tm_block.on())
-      if (const int64_t o = plan_.local[2 * size_t(id) + grad]; o >= 0)
-        return {static_cast<real*>(tm_block.rows) + o, plan_.block, tm_block.lo};
+    if (tm_block.on()) {
+      int64_t o = plan_.local[2 * size_t(id) + grad];
+      if (o < 0 && tm_block.list) o = plan_.copy[2 * size_t(id) + grad];
+      if (o >= 0) return {static_cast<real*>(tm_block.rows) + o, plan_.block, tm_block.lo};
+    }
     return {(grad ? v.grad : v.data).data(), graph.N, 0};
   }
-  bool take_run(size_t a, size_t b) const { return plan_.on && plan_.runs && b > a + 1; }
   void run_nodes(size_t a, size_t b, bool forward);
   std::vector<int> fused_reader_;  // per op: the op that computes its output while loading it, or -1
   void link_fusions();           // offer each op its input's producer (Op::fuse_input)

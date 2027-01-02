@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <exception>
 #include <limits>
 
@@ -522,32 +523,43 @@ void Engine::link_fusions() {
   }
 }
 
-// Runs of ops that work on each node by itself (Op::node_rows). Another op inside such a run that reads nothing the run
-// writes (the density of MACE-MPA-0's second layer) moves before it.
+// Runs of ops that work on each node by itself (Op::node_rows). A sum over edges that the model computes between a
+// convolution and such a run or inside the run (the density), and that reads nothing of theirs, moves before them.
 void Engine::link_runs() {
   static const bool on = env_int("TM_NODE_RUNS", 1) != 0;
   const auto joins = [&](size_t i) {
-    return on && ops[i]->node_rows() && !ops[i]->out_unstored && halo_values(i, true).empty();
+    return ops[i]->node_rows() && !ops[i]->out_unstored && halo_values(i, true).empty();
   };
-  for (size_t i = 1; i < ops.size(); ++i) {
-    if (joins(i) || !joins(i - 1) || i + 1 == ops.size() || !joins(i + 1) || ops[i]->name() != "edge_sum") continue;
+  for (size_t i = 1; i + 1 < ops.size(); ++i) {
+    if (joins(i) || !joins(i + 1) || ops[i]->name() != "edge_sum") continue;
     size_t a = i;
     const auto reads = [&](size_t j) {
       const auto& in = ops[i]->in;
       return std::find(in.begin(), in.end(), ops[j]->out) != in.end();
     };
     while (a > 0 && joins(a - 1) && !reads(a - 1)) --a;
+    if (a > 0 && ops[a - 1]->name() == "conv" && !reads(a - 1)) --a;
     if (a < i) std::rotate(ops.begin() + long(a), ops.begin() + long(i), ops.begin() + long(i) + 1);
   }
+  node_op_.assign(ops.size(), 0);
+  for (size_t i = 0; on && i < ops.size(); ++i) node_op_[i] = joins(i);
   run_start_.resize(ops.size());
   run_end_.resize(ops.size());
   for (size_t i = 0; i < ops.size();) {
     size_t e = i + 1;
-    if (joins(i))
-      while (e < ops.size() && joins(e)) ++e;
+    if (node_op_[i])
+      while (e < ops.size() && node_op_[e]) ++e;
     for (size_t k = i; k < e; ++k) run_start_[k] = i, run_end_[k] = e;
     i = e;
   }
+}
+// Per op, whether it can take the run after it along, forward (1) and backward (2).
+std::vector<char> Engine::can_lead() {
+  static const bool on = env_int("TM_NODE_LEAD", 1) != 0;
+  std::vector<char> can(ops.size(), 0);
+  for (size_t i = 0; on && i + 1 < ops.size(); ++i)
+    if (!node_op_[i] && node_op_[i + 1]) can[i] = char(ops[i]->leads(*this, g, true) + 2 * ops[i]->leads(*this, g, false));
+  return can;
 }
 
 // Blocks of the nodes [0, g.NA): of whole element ranges, and whole row tiles of the linear layers' kernel.
@@ -558,47 +570,138 @@ void Engine::cut_blocks() {
     for (int64_t a = g.elem_ptr[r], end = std::min(g.elem_ptr[r + 1], g.NA); a < end; a += most)
       node_blocks_.push_back({a, std::min(a + most, end), int64_t(r)});
 }
-void Engine::run_nodes(size_t a, size_t b, bool forward) {
+// The thread's memory for the values of a block.
+static void* block_rows(int64_t n) {
+  thread_local std::vector<real, AlignedAlloc<real, true>> rows;
+  if (int64_t(rows.size()) < n) rows.resize(size_t(n));
+  return rows.data();
+}
+// f(offset, values per node) for the parts of a value's rows: its irreps blocks
+template <class F>
+static void row_parts(const Value& v, const F& f) {
+  if (v.kind == Kind::NodeFeat)
+    for (size_t c = 0; c < v.ir.b.size(); ++c) f(v.ir.b[c].off, v.ir.block_dim(int(c)));
+  else
+    f(int64_t(0), v.cols);
+}
+static void zero_grad(Value& v) {
+  real* gp = v.grad.data();
+  const int64_t n = int64_t(v.grad.size()), blk = int64_t(1) << 16;
+  const int64_t nblk = (n + blk - 1) / blk;
+  TM_PARALLEL_FOR_IF(tm_bytes_ns(sizeof(real) * n))  // gradient buffers are tens of MB: zero them with all threads
+  for (int64_t c = 0; c < nblk; ++c) std::fill(gp + c * blk, gp + std::min(n, (c + 1) * blk), real(0));
+}
+Engine::LedRun Engine::node_run(size_t a, size_t b, bool forward) {
   const int64_t K2 = 2 * int64_t(ops.size());
-  std::vector<std::vector<int>> zero(b - a);  // gradients to zero before an op
-  std::vector<char> runs(b - a, 0);
-  for (size_t i = a; i < b; ++i) {
-    for (int k : ops[i]->in) runs[i - a] = runs[i - a] || values[size_t(k)].needs_grad;
-    if (!forward)
-      for (int v : plan_.zero_at[size_t(K2 - 1 - int64_t(i))]) {
-        Value& x = values[size_t(v)];
-        if (x.kind == Kind::Edge) std::fill(x.grad.begin(), x.grad.end(), real(0));
-        else zero[i - a].push_back(v);
-      }
-    if (forward || runs[i - a]) ops[i]->node_prepare(*this, g, forward);
+  LedRun run{*this, a, b, plan_.block, std::vector<std::vector<int>>(b - a), std::vector<char>(b - a, 0), {}};
+  const bool lists = a > 0 && plan_.start[forward ? 0 : 1][a] < a && ops[a - 1]->leads(*this, g, forward) == 2;
+  const auto place = [&](int v, bool grad) { return plan_.local[2 * size_t(v) + grad] >= 0; };
+  const auto copy = [&](int v, bool grad) -> LedRun::Copy* {
+    if (!lists || place(v, grad)) return nullptr;
+    for (auto& c : run.copies)
+      if (c.v == v && c.grad == grad) return &c;
+    run.copies.push_back({v, grad, false, false, false});
+    return &run.copies.back();
+  };
+  for (size_t i = b; i-- > a;) {
+    for (int k : ops[i]->in) run.runs[i - a] = run.runs[i - a] || values[size_t(k)].needs_grad;
+    if (!forward && run.runs[i - a]) {
+      for (int v : ops[i]->in)
+        if (values[size_t(v)].needs_grad) copy(v, true);
+      copy(ops[i]->out, true);
+      std::vector<int> read;
+      ops[i]->bwd_reads(read);
+      for (int v : read) copy(v, false);
+    }
+    if (forward || run.runs[i - a]) ops[i]->node_prepare(*this, g, forward);
   }
+  if (forward) return run;
+  const auto zeroes = [&](size_t i, int v) {  // block by block where a block has the rows, else here
+    bool mine = values[size_t(v)].kind != Kind::Edge && !lists;
+    for (const auto& c : run.copies) mine = mine || (c.v == v && c.grad);
+    if (mine || place(v, true)) run.zero[i - a].push_back(v);
+    else zero_grad(values[size_t(v)]);
+  };
+  for (size_t i = b; i-- > a;)
+    for (int v : plan_.zero_at[size_t(K2 - 1 - int64_t(i))]) zeroes(i, v);
+  if (a > 0 && plan_.start[1][a] < a)
+    for (int v : plan_.zero_at[size_t(K2 - int64_t(a))]) zero_grad(values[size_t(v)]);  // (of the op that leads)
+  // what a block copies in: all that an op reads, or adds to, before the run wrote it
+  for (size_t i = b; i-- > a;) {
+    for (int v : run.zero[i - a])
+      if (LedRun::Copy* c = copy(v, true)) c->known = true;
+    if (!run.runs[i - a]) continue;
+    std::vector<int> read;
+    ops[i]->bwd_reads(read);
+    for (int v : read)
+      if (LedRun::Copy* c = copy(v, false)) c->in = c->known = true;
+    if (LedRun::Copy* c = copy(ops[i]->out, true); c && !c->known) c->in = c->known = true;
+    for (size_t q = 0; q < ops[i]->in.size(); ++q) {
+      const int v = ops[i]->in[q];
+      if (!values[size_t(v)].needs_grad) continue;
+      if (LedRun::Copy* c = copy(v, true)) {
+        if (!c->known && !(q < ops[i]->overwrite.size() && ops[i]->overwrite[q])) c->in = true;
+        c->known = c->out = true;
+      }
+    }
+  }
+  return run;
+}
+void Engine::LedRun::begin(int64_t lo, int64_t hi, int64_t range) const {
+  tm_block = NodeBlock{lo, hi, range, block_rows(eng.plan_.local_size), nullptr};
+}
+void Engine::LedRun::after() const {
+  for (size_t i = a; i < b; ++i) eng.ops[i]->forward(eng, eng.g);
+  done();
+}
+void Engine::LedRun::back() const {
+  const int64_t lo = tm_block.lo, n = tm_block.hi - lo;
+  for (size_t i = b; i-- > a;) {
+    for (int v : zero[i - a]) {
+      const NodeRows to = eng.grad_rows(v, eng.g);
+      row_parts(eng.values[size_t(v)], [&](int64_t off, int64_t w) { std::fill_n(to.at(off, w, lo), n * w, real(0)); });
+    }
+    if (runs[i - a]) eng.ops[i]->backward(eng, eng.g);
+  }
+}
+void Engine::LedRun::back(const int32_t* nodes, int64_t n) const {
+  tm_block = NodeBlock{0, n, eng.g.species[size_t(nodes[0])], block_rows(eng.plan_.local_size), nodes};
+  const auto move = [&](const Copy& c, bool in) {
+    Value& v = eng.values[size_t(c.v)];
+    const NodeRows own{(c.grad ? v.grad : v.data).data(), eng.g.N, 0};
+    const NodeRows here = eng.node_rows(c.v, c.grad, eng.g);
+    row_parts(v, [&](int64_t off, int64_t w) {
+      for (int64_t k = 0; k < n; ++k) {
+        real *x = own.at(off, w, nodes[k]), *y = here.at(off, w, k);
+        if (in) std::memcpy(y, x, size_t(w) * sizeof(real));
+        else std::memcpy(x, y, size_t(w) * sizeof(real));
+      }
+    });
+  };
+  for (const Copy& c : copies)
+    if (c.in) move(c, true);
+  back();
+  for (const Copy& c : copies)
+    if (c.out) move(c, false);
+}
+void Engine::run_nodes(size_t a, size_t b, bool forward) {
+  if (!node_op_[a]) {
+    const LedRun run = node_run(a + 1, b, forward);
+    led = &run;
+    if (forward) ops[a]->forward(*this, g);
+    else ops[a]->backward(*this, g);
+    led = nullptr;
+    return;
+  }
+  const LedRun run = node_run(a, b, forward);
   cut_blocks();
   const int64_t n = int64_t(node_blocks_.size());
   const auto block = [&](int64_t k) {
-    thread_local std::vector<real, AlignedAlloc<real, true>> rows;
-    if (int64_t(rows.size()) < plan_.local_size) rows.resize(size_t(plan_.local_size));
-    tm_block = node_blocks_[size_t(k)];
-    tm_block.rows = rows.data();
-    if (forward) {
-      for (size_t i = a; i < b; ++i) ops[i]->forward(*this, g);
-    } else {
-      for (size_t i = b; i-- > a;) {
-        for (int v : zero[i - a]) {
-          const Value& x = values[size_t(v)];
-          const NodeRows to = grad_rows(v, g);
-          const int64_t rows_n = tm_block.hi - tm_block.lo;
-          if (x.kind == Kind::NodeFeat)
-            for (size_t c = 0; c < x.ir.b.size(); ++c) {
-              const int64_t w = x.ir.block_dim(int(c));
-              std::fill_n(to.at(x.ir.b[c].off, w, tm_block.lo), rows_n * w, real(0));
-            }
-          else
-            std::fill_n(to.at(0, x.cols, tm_block.lo), rows_n * x.cols, real(0));
-        }
-        if (runs[i - a]) ops[i]->backward(*this, g);
-      }
-    }
-    tm_block = NodeBlock{};
+    const NodeBlock& at = node_blocks_[size_t(k)];
+    run.begin(at.lo, at.hi, at.range);
+    if (forward) return run.after();
+    run.back();
+    run.done();
   };
   static const bool dynamic = env_int("TM_NODE_RUNS", 1) == 2;
   if (dynamic) {
@@ -654,7 +757,8 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
   const bool ghost_recv = halo.on && owned_rows >= 0 && size_t(owned_rows) < g.row_ptr.size() &&
                           g.row_ptr.back() > g.row_ptr[size_t(owned_rows)];
   if (plan_.on && plan_.N == N && plan_.E == E && plan_.backward == backward && plan_.halo == halo.on &&
-      plan_.owned_rows == owned_rows && plan_.ghost_recv == ghost_recv && int64_t(arena.size()) >= plan_.used)
+      plan_.owned_rows == owned_rows && plan_.ghost_recv == ghost_recv && int64_t(arena.size()) >= plan_.used &&
+      (!plan_.runs || plan_.leads == can_lead()))
     return;
   const int K = int(ops.size());
   const int64_t T_END = 2 * int64_t(K);  // dE/dvec, forces, virial
@@ -765,21 +869,33 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
   plan_.runs = N >= least * tm_max_threads() && !halo.on;
   plan_.block = block;
   plan_.local.assign(2 * nv, -1);
+  plan_.copy.assign(2 * nv, -1);
   plan_.local_size = 0;
   std::vector<std::array<int64_t, 4>> own(nv);  // the lifetimes op by op
   for (size_t v = 0; v < nv; ++v) own[v] = {ds[v], de[v], gs[v], ge[v]};
-  const auto wide = [&](int64_t& lo, int64_t& hi) {
-    for (size_t i = 0; i < ops.size(); i = run_end_[i]) {
-      if (run_end_[i] <= i + 1) continue;
-      const int64_t a = int64_t(i), b = int64_t(run_end_[i]) - 1;
-      if (lo >= a && lo <= b) lo = a;
-      if (hi >= a && hi <= b) hi = b;
-      const int64_t c = tb(int(b)), d = tb(int(a));
-      if (lo >= c && lo <= d) lo = c;
-      if (hi >= c && hi <= d) hi = d;
+  plan_.leads = plan_.runs ? can_lead() : std::vector<char>(ops.size(), 0);
+  for (int pass = 0; pass < 2; ++pass) {
+    auto &start = plan_.start[pass], &end = plan_.end[pass];
+    start = run_start_, end = run_end_;
+    for (size_t i = 0; i < ops.size(); ++i) {
+      if (!plan_.runs) start[i] = i, end[i] = i + 1;
+      if (pass == 1 && !bwd) continue;
+      if ((pass == 0 ? plan_.leads[i] & 1 : plan_.leads[i] >> 1) && ops[i]->lead_pays(g, pass == 0))
+        for (size_t k = i, e = run_end_[i + 1]; k < e; ++k) start[k] = i, end[k] = e;
     }
+  }
+  // the first and the last time of the run that holds time t
+  const auto first = [&](int64_t t) {
+    return t < K ? int64_t(plan_.start[0][size_t(t)]) : tb(int(plan_.end[1][size_t(tb(int(t)))]) - 1);
+  };
+  const auto last = [&](int64_t t) {
+    return t < K ? int64_t(plan_.end[0][size_t(t)]) - 1 : tb(int(plan_.start[1][size_t(tb(int(t)))]));
   };
   for (size_t v = 0; plan_.runs && v < nv; ++v) {
+    const auto wide = [&](int64_t& lo, int64_t& hi) {
+      if (lo >= 0 && lo < T_END) lo = first(lo);
+      if (hi >= 0 && hi < T_END) hi = last(hi);
+    };
     wide(ds[v], de[v]);
     if (gs[v] >= 0) wide(gs[v], ge[v]);
   }
@@ -788,7 +904,7 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
   struct B {
     int64_t size, lo, hi, off = -1;
     int v;
-    bool grad;
+    bool grad, copy = false;
   };
   std::vector<B> bufs, local;
   std::vector<char> unstored(nv, 0);  // computed by their reader while it loads them (link_fusions): no data buffer
@@ -796,9 +912,7 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
     if (op->out_unstored && op->out >= 0) unstored[size_t(op->out)] = 1;
   // whether only the ops of one run need a buffer with this lifetime, in one of its passes
   const auto inside = [&](int64_t lo, int64_t hi) {
-    if (lo < 0 || hi >= T_END || (lo < K) != (hi < K)) return false;
-    const size_t a = size_t(lo < K ? lo : 2 * int64_t(K) - 1 - lo), b = size_t(hi < K ? hi : 2 * int64_t(K) - 1 - hi);
-    return run_start_[a] == run_start_[b] && run_end_[a] > run_start_[a] + 1;
+    return lo >= 0 && hi < T_END && (lo < K) == (hi < K) && first(lo) == first(hi) && last(lo) > first(lo);
   };
   static const bool keep_local = env_on("TM_NODE_LOCAL");
   for (size_t v = 0; v < nv; ++v) {
@@ -813,6 +927,27 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
     if (bwd && values[v].needs_grad) {
       if (nodes && inside(gs[v], ge[v])) local.push_back({w, own[v][2], own[v][3], -1, int(v), true});
       else bufs.push_back({n, gs[v], ge[v], -1, int(v), true});
+    }
+  }
+  // a led backward pass over lists of nodes keeps copies of the other rows that its node operations use
+  for (size_t i = 0; bwd && plan_.runs && i < ops.size(); ++i) {
+    if (plan_.start[1][i] != i || node_op_[i] || plan_.end[1][i] == i + 1 || ops[i]->leads(*this, g, false) != 2) continue;
+    std::vector<char> seen(2 * nv, 0);
+    const int64_t lo = first(tb(int(i))), hi = last(tb(int(i)));
+    const auto copy = [&](int v, bool grad) {
+      char& s = seen[2 * size_t(v) + grad];
+      for (const B& b : local) s = s || (b.v == v && b.grad == grad && !b.copy);
+      if (!s) local.push_back({block * values[size_t(v)].width(), lo, hi, -1, v, grad, true});
+      s = 1;
+    };
+    for (size_t k = i + 1; k < plan_.end[1][i]; ++k) {
+      if (!runs_bwd[k]) continue;
+      std::vector<int> read;
+      ops[k]->bwd_reads(read);
+      for (int v : read) copy(v, false);
+      copy(ops[k]->out, true);
+      for (int v : ops[k]->in)
+        if (values[size_t(v)].needs_grad) copy(v, true);
     }
   }
   constexpr int kDvec = -1;  // dE/dvec, [E,3] float64: written and read after the last op, where the node arrays are free
@@ -847,8 +982,8 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
     if (b.grad && b.v != E_id && !no_zero[size_t(b.v)]) plan_.zero_at[size_t(b.lo)].push_back(b.v);
   }
   for (const B& b : local) {
-    plan_.local[2 * size_t(b.v) + b.grad] = b.off;
-    if (b.grad && !no_zero[size_t(b.v)]) plan_.zero_at[size_t(b.lo)].push_back(b.v);
+    (b.copy ? plan_.copy : plan_.local)[2 * size_t(b.v) + b.grad] = b.off;
+    if (!b.copy && b.grad && !no_zero[size_t(b.v)]) plan_.zero_at[size_t(b.lo)].push_back(b.v);
   }
   plan_.N = N;
   plan_.E = E;
@@ -1284,12 +1419,12 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
   for (size_t i = 0; i < ops.size(); ++i) {
     auto& op = ops[i];
     g.NA = rows_for(i);
-    if (run_start_[i] == i && take_run(i, run_end_[i])) {
+    if (plan_.on && plan_.start[0][i] == i && plan_.end[0][i] > i + 1) {
       lap.stage(ProfileRecord::Halo);
       profile_op_ = int(i);
-      run_nodes(i, run_end_[i], true);
+      run_nodes(i, plan_.end[0][i], true);
       if (lap.P) op_time("fwd", i, profile_.fwd_ms);
-      i = run_end_[i] - 1;
+      i = plan_.end[0][i] - 1;
       continue;
     }
     for (int hv : halo_values(i)) halo_exchange(hv, false);  // this layer's inputs at ghosts from their owners
@@ -1313,13 +1448,6 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
   if (!need_forces && !need_virial) return;
 
   // ------------------------------------------------------------ backward
-  auto zero_grad = [](Value& v) {
-    real* gp = v.grad.data();
-    const int64_t n = int64_t(v.grad.size()), blk = int64_t(1) << 16;
-    const int64_t nblk = (n + blk - 1) / blk;
-    TM_PARALLEL_FOR_IF(tm_bytes_ns(sizeof(real) * n))  // gradient buffers are tens of MB: zero them with all threads
-    for (int64_t c = 0; c < nblk; ++c) std::fill(gp + c * blk, gp + std::min(n, (c + 1) * blk), real(0));
-  };
   if (!plan_.on)
     for (auto& v : values) {
       if (!v.needs_grad) continue;
@@ -1347,9 +1475,9 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
   for (size_t i = ops.size(); i-- > 0;) {
     auto& op = ops[i];
     g.NA = rows_for(i);
-    if (run_end_[i] == i + 1 && take_run(run_start_[i], i + 1)) {
+    if (plan_.on && plan_.end[1][i] == i + 1 && plan_.start[1][i] < i) {
       lap.stage(ProfileRecord::ZeroGrad);
-      const size_t a = run_start_[i];
+      const size_t a = plan_.start[1][i];
       profile_op_ = int(a);
       run_nodes(a, i + 1, false);
       if (lap.P) op_time("bwd", a, profile_.bwd_ms);

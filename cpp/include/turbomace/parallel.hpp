@@ -38,10 +38,12 @@ static inline int64_t tm_dyn_grain(int64_t n, int64_t cap) {
 
 // A block of nodes that one thread takes through several ops (Engine::run_nodes). While it is set, the loops of these ops
 // cover the nodes [lo, hi) of it, on the calling thread. range: the element range (Graph::elem_ptr) the nodes are in.
-// rows: the thread's memory for values that no other op needs (Engine::node_rows).
+// rows: the thread's memory for values that no other op needs (Engine::node_rows). list: the block is the nodes list[lo..hi)
+// instead, of one element, and all values that its ops use are in that memory.
 struct NodeBlock {
   int64_t lo = 0, hi = -1, range = 0;
   void* rows = nullptr;
+  const int32_t* list = nullptr;
   bool on() const { return hi >= 0; }
   int64_t first() const { return on() ? lo : 0; }
   int64_t last(int64_t n) const { return on() ? hi : n; }
