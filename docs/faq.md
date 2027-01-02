@@ -138,7 +138,9 @@ to keep these products off. See [configuration](reference/configuration.md).
 ## Why can fp32 timings change with TM_LIN_TC=3?
 
 This setting opts into split-fp16 matrix products on eligible B200 fp32
-layers above 1,024 atoms. A smaller graph, a tiled calculation or a model
+layers above 1,024 atoms. They take the place of the
+[`tcgen05.mma` products](accuracy.md#fp32-linear-layers-on-data-centre-blackwell)
+that B200 uses by default. A smaller graph, a tiled calculation or a model
 with unsuitable channel dimensions can keep the usual kernels. The option
 can change rounding and uses extra storage for the packed weights.
 Benchmark again with the variable unset in a fresh process.

@@ -215,6 +215,40 @@ the fused reverse basis kernel can store the radial derivative in the
 unused gradient slot of the constant spherical harmonic. Check energy,
 forces and stress against the same model with exact radial evaluation.
 
+## fp32 linear layers on data-centre Blackwell
+
+B200, GB200, B300 and GB300 have a tensor-core instruction of their own, `tcgen05.mma`, which adds fp16 products in
+fp32. From 512 atoms the linear layers and the matrix products of the first convolution use it in fp32. Each feature
+and each weight is written as three fp16 numbers: a whole number of at most 2⁸ or 2⁹, a multiple of 2⁻¹² and the rest.
+The products of whole numbers add without rounding, and those of the smaller parts are added apart from them. Exact
+sums matter here because `tcgen05.mma` rounds towards zero, which would otherwise shift every energy the same way. The
+weights come from the fp64 model and keep more than the 24 bits of fp32, so that no rounding error of a weight repeats
+on every atom. An output depends on its own row of features alone.
+
+On a B200, against fp64 on the same eight frames per row (mean signed error of the energy ± its standard error):
+
+| Model, system, atoms | Energy, mean error, neV/atom: fp32 | `tcgen05.mma` | Forces, rms, 10⁻⁷ eV/Å: fp32 | `tcgen05.mma` | Stress, rms, 10⁻⁹ eV/Å³: fp32 | `tcgen05.mma` |
+|---|---:|---:|---:|---:|---:|---:|
+| MPA-0 medium, SrTiO₃, 8,640 | −9.3 ± 5.0 | +1.2 ± 3.4 | 7.38 | 4.92 | 3.58 | 3.18 |
+| MPA-0 medium, Cu, 2,048 | +23.2 ± 4.0 | +26.1 ± 3.4 | 2.44 | 2.02 | 9.05 | 7.77 |
+| MPA-0 medium, TiO₂, 2,058 | −73.9 ± 67.1 | −75.2 ± 86.5 | 6.81 | 5.34 | 7.69 | 13.02 |
+| MPA-0 medium, water, 5,184 | +32.9 ± 9.2 | +48.5 ± 13.0 | 24.21 | 24.17 | 8.12 | 9.85 |
+| MP-0 medium, SrTiO₃, 8,640 | −57.6 ± 2.9 | −34.2 ± 1.7 | 9.14 | 6.36 | 1.58 | 0.93 |
+| MP-0 medium, water, 5,184 | −42.3 ± 2.0 | −35.7 ± 1.3 | 3.17 | 2.06 | 1.34 | 0.49 |
+| OMAT-0 medium, SrTiO₃, 8,640 | −49.5 ± 2.6 | −63.3 ± 2.0 | 8.77 | 6.02 | 7.45 | 5.13 |
+| OMAT-0 medium, Cu, 2,048 | −29.8 ± 2.9 | −34.2 ± 3.1 | 3.68 | 3.32 | 1.95 | 2.16 |
+| OMAT-0 medium, TiO₂, 2,058 | −70.4 ± 8.6 | −48.5 ± 54.8 | 8.59 | 6.49 | 11.28 | 5.24 |
+| OMAT-0 medium, water, 5,184 | +33.3 ± 1.9 | +27.5 ± 6.5 | 24.62 | 24.41 | 7.43 | 8.46 |
+| OFF23 small, water, 5,184 | −5.1 ± 2.7 | −18.5 ± 1.1 | 2.35 | 1.55 | 0.94 | 1.87 |
+
+Forces are closer to fp64 in every row, the energy in five of the eleven and the stress in six. What remains comes
+from the other operations, which stay in fp32. With the same products summed in fp64 and rounded once, the energy of
+OFF23 small on 5,184 atoms of water is −18.8 ± 1.3 neV/atom from fp64 and that of OMAT-0 on 8,640 atoms of SrTiO₃
+−63.0 ± 2.3, as with `tcgen05.mma`. With the weights rounded to fp32 they are −6.0 ± 1.0 and −54.4 ± 3.1, near the
+other fp32 kernels: there the rounding errors of the weights happen to cancel a part of the rest.
+
+`TM_LIN_TC5=0` returns to the fp32 kernels of other cards.
+
 ## List reuse during collective motion
 
 For a changing cell, the old list excludes only image pairs originally

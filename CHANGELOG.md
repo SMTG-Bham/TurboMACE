@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Linear layers in fp32 use the tensor-core instruction of data-centre Blackwell cards (`tcgen05.mma`) from 512 atoms,
+  on B200, GB200, B300 and GB300. On a B200, MACE-MPA-0 and MACE-OMAT-0 medium take 7 to 14% less time for 625 to
+  40,000 atoms of SrTiO₃, with 70 to 78 MiB more GPU memory, and MACE-OFF23 small 6 to 14% less for 1,029 to 5,184
+  atoms of water. Forces are closer to fp64 than before. The other three cards were not tested. Results change by
+  rounding, and `TM_LIN_TC5=0` returns to the earlier kernels.
+
 - CUDA calls of one structure that search their neighbours anew (`skin=0`, or a structure that changes) take less time
   again. Since 0.1.1 the engine had counted the pairs of lists that PyTorch searched, above 4,096 atoms, although all
   lie within the cutoff, and the stress of a single structure took the longer path of batches.
