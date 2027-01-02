@@ -1531,6 +1531,32 @@ above one favours batching before integration and checking costs. Compare
 the longest accurate steps and independent walkers before drawing performance
 conclusions. See the [water and copper experiment](baselines/langevin-windows-2026-12-29.md).
 
+Add `--walkers` to time independent trajectories at each requested width.
+For example, use the command above with `--walkers --calls 9` to rotate
+through the single, four consecutive and four independent groups once
+per timing position. Each group has one untimed warmup. The first walker
+uses the measured path. Additional walkers start with the same positions
+and velocities and use separate noise streams from the start of warmup.
+Every measured force is compared with its individual full-force reference.
+Generating the reference paths is outside the timers.
+
+- `batch_sd` measures variation in the number of calls conditional on the
+  full path. It excludes between-path variation and timing noise.
+- `unused_slots` includes the discarded tail after the first mismatch
+  and padding at the end. `utilization` divides the step count by the
+  expected number of slots paid for.
+- `force_ps_per_s` and `walker_ps_per_s` estimate physical ps per wall
+  second from median force-call times. `ratio_to_walkers` divides the
+  predicted rate on one path by the aggregate rate on independent paths.
+  The report also saves each timing sample in microseconds. These rates
+  exclude the integrator, fitting, match decisions and correction work.
+  They do not measure independent samples per second.
+
+The [matched CPU timings](baselines/langevin-walkers-2026-12-30.md)
+include both controls, discarded slots and all three predictors. A
+window of eight gave about 89% of the aggregate walker rate for copper
+and 37% for water with linear extrapolation at 10/ps.
+
 ## Independent classical umbrella windows
 
 Run `python -m bench.umbrella_md --model mp0_medium.tmace --device cuda`
