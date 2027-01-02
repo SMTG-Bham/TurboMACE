@@ -468,8 +468,8 @@ slow call and once in 64 calls, and so do D3 and D4 without a model. Two threads
 core are separated, as the wait for the second one can make a call take a hundred times as
 long, and the kernel may need seconds to move it. No thread is bound to a core by this, and threads that you bind, as with
 `OMP_PROC_BIND=close`, stay where they are. D3 and D4 with as many threads as cores
-also keep each thread on its core until the end of the call, because their many short
-loops suffer most when the kernel moves one. `TM_SEPARATE_THREADS=0` turns both off.
+also keep each thread on its core until the end of a call that takes more than 5 ms, because
+their many short loops suffer most when the kernel moves one. `TM_SEPARATE_THREADS=0` turns both off.
 
 ## Warnings and fallbacks
 
@@ -1193,7 +1193,7 @@ can also increase fp32 errors.
 | `TM_D3_LIST=0` / `=1` | Evaluate D3 and D2, and D4 on the CPU, without (0) or with (1) a neighbour list where the sums over images do not apply. By default the CPU takes none for any number of atoms and CUDA none for a structure of at least 2,048 atoms: the atoms are sorted for every call, into columns on the CPU and into bins on CUDA, and the pairs are found from the geometry. Results change by rounding. With `1`, D4 on the CPU takes lists for any number of atoms, and the sums over images of D3 take systems of up to about 4,700 atoms. The three-body term uses a list on CUDA, and `TM_ATM_SIMD` decides on the CPU. |
 | `TM_D3_FP32=0` / `=1` | Evaluate the terms of the atom pairs of D3 and D2 in double (0) or single (1) precision on CUDA where no neighbour list is used (`TM_D3_LIST`). All sums stay in double precision. By default they are single beside a model in `fp32` or `mixed` and double otherwise. In single precision an evaluation of D3 takes 14 to 35% less time. Energies change by about 1e-9 eV/atom and forces by up to 5e-8 eV/Å, far less than those of a model in `fp32`. Neighbour lists, smaller structures and D4 are not affected. |
 | `TM_EEQ_MAX_BYTES=n` | Limit the CPU D4 charge-model matrix in bytes (default half of physical memory). |
-| `TM_EEQ_MINRES=n` | Solve the charge equations of D4 on the CPU by iteration (MINRES) from n atoms (default 12288 with AVX-512 and 4096 without) and by a factorisation below. Use 0 for a factorisation at any size. |
+| `TM_EEQ_MINRES=n` | Solve the charge equations of D4 on the CPU by iteration (MINRES) from n atoms (default 12288 with AVX-512 and 6144 without) and by a factorisation below. Use 0 for a factorisation at any size. |
 | `TM_EEQ_CHOLESKY=0` | Factorise the matrix of the CPU D4 charge model with an LU decomposition instead of a Cholesky one, which takes half the memory and a fifth of the time or less. The LU also serves matrices that are not positive definite. Results agree to rounding. |
 | `TM_EEQ_VECTORS=0` | Evaluate the sums over atom pairs of the CPU D4 charge model one pair at a time. By default whole vectors of pairs take them from tables of polynomials. Results agree to rounding. |
 | `TM_FD3_PROFILE=1` | Time CUDA FourierD3 stages and publish them in the context's info dictionary. |
