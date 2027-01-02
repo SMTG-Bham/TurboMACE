@@ -61,8 +61,26 @@ only if `|m + T| <= c + |b - m|`, so each bin has a list of translations ordered
 by `|m + T|` that serves its pairs as a prefix. The lists
 (`src/core/image_table.hpp`) are kept while the cell deforms, with the strain
 bound above. Only one vector per pair is stored, for the forces through the
-coordination numbers. Molecules, cells with few images within the cutoff and
-systems whose vectors would exceed 256 MiB use the neighbour lists.
+coordination numbers. The work of a pair grows with the spread of the lists, so
+from 900 atoms (1,600 without AVX-512) the sums over columns below are faster.
+They also serve molecules, cells with few images within the cutoff, and DFT-D2
+and zero damping.
+
+These sums sort the atoms instead of listing neighbours
+(`src/host/host_columns.hpp`). The cross-section of the box along its longest
+direction `w` is divided into columns, and in each the atoms of one species are
+stored in the order of `w`, with the periodic copies that an atom can reach. For
+an atom at the distance `h` from a column's cross-section, the sites within the
+cutoff `c` lie in a chord of the length `2 sqrt(c^2 - h^2)` along `w`, which is
+one run of neighbouring sites. The loops over a run load whole vectors, and every
+constant of the two species is the same for all of it. An atom sums over all of
+its sites, so each pair is evaluated from both ends, no thread writes what
+another reads, and the results are the same for any number of threads. The
+positions are rounded to multiples of `2^-42` bohr or so, such that differences
+of sites are exact and both ends agree on whether a pair is within the cutoff.
+The columns are made anew in every evaluation, which takes about 0.1 us per
+atom against 40 to 60 for the sums. Cells so thin that an atom would reach more
+than 2^20 columns use the neighbour lists, which report their own limits.
 
 `batch.cu` evaluates the same sums for all systems of a CUDA batch in one set of
 kernels (`turbomace::DispersionBatch`). Nothing in a call waits for the device:

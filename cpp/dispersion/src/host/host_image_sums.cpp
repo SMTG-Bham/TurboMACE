@@ -6,7 +6,7 @@
 #include <type_traits>
 
 #include "../common/d3_math.hpp"
-#include "host_simd.hpp"
+#include "host_lanes.hpp"
 
 namespace vanderfast {
 
@@ -14,63 +14,6 @@ namespace {
 
 using hsimd::vd;
 using hsimd::splat;
-
-// The vectors of the sums: those of the host kernels, or 64-byte ones in the AVX-512 module (the loops are divisions
-// and long products over at least some ten images, so the wider ones pay there).
-#if defined(__AVX512F__) && defined(__AVX512DQ__) && TM_SIMD_BYTES == 32
-struct Lanes {
-  using V = __m512d;
-  static constexpr std::size_t W = 8;
-  static V splat(double x) { return _mm512_set1_pd(x); }
-  static V load(const double* p) { return _mm512_loadu_pd(p); }
-  static void store(double* p, V x) { _mm512_storeu_pd(p, x); }
-  static V sqrt(V x) { return _mm512_sqrt_pd(x); }
-  static V exp(V x) {  // the polynomial of vexp; no lane is NaN or overflows here (x <= kKcn)
-    using M = hsimd::sv::VMath<double>;
-    x = _mm512_max_pd(x, splat(M::lo));
-    const V n = _mm512_roundscale_pd(x * splat(M::log2e), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
-    const V r = (x - n * splat(M::ln2_hi)) - n * splat(M::ln2_lo);
-    V p = splat(M::c[M::deg]);
-    for (int k = M::deg - 1; k >= 0; --k) p = p * r + splat(M::c[k]);
-    return _mm512_scalef_pd(p, n);
-  }
-  static __mmask8 less(V a, V b) { return _mm512_cmp_pd_mask(a, b, _CMP_LT_OQ); }
-  static __mmask8 at_most(V a, V b) { return _mm512_cmp_pd_mask(a, b, _CMP_LE_OQ); }
-  static __mmask8 both(__mmask8 a, __mmask8 b) { return a & b; }
-  static V min(V a, V b) { return _mm512_min_pd(a, b); }
-  static V max(V a, V b) { return _mm512_max_pd(a, b); }
-  static V where(__mmask8 m, V x) { return _mm512_maskz_mov_pd(m, x); }
-  static bool any(__mmask8 m) { return m != 0; }
-  static vd half(V x) { return (vd)_mm256_add_pd(_mm512_castpd512_pd256(x), _mm512_extractf64x4_pd(x, 1)); }
-};
-#else
-struct Lanes {
-  using V = vd;
-  static constexpr std::size_t W = hsimd::W;
-  static V splat(double x) { return hsimd::splat(x); }
-  static V load(const double* p) { return hsimd::load(p); }
-  static void store(double* p, V x) { hsimd::store(p, x); }
-  static V sqrt(V x) { return hsimd::vsqrt(x); }
-  static V exp(V x) { return hsimd::sv::vexp<double>(x); }
-  static auto less(V a, V b) { return a < b; }
-  static auto at_most(V a, V b) { return a <= b; }
-  template <class M>
-  static M both(M a, M b) {
-    return a & b;
-  }
-  static V min(V a, V b) { return a < b ? a : b; }
-  static V max(V a, V b) { return a > b ? a : b; }
-  template <class M>
-  static V where(M m, V x) {
-    return (V)((hsimd::vu)m & (hsimd::vu)x);
-  }
-  template <class M>
-  static bool any(M m) {
-    return hsimd::lane_bits(m) != 0;
-  }
-  static vd half(V x) { return x; }
-};
-#endif
 
 // The lane sums of four vectors of four lanes, (lane 0 + lane 1) + (lane 2 + lane 3).
 inline void lane_sums(vd a, vd b, vd c, vd d, double* out) {
@@ -186,10 +129,10 @@ bool count_images(const double* b, const Images& images, double rc, double cutof
       if (L::any(L::less(r2, exclusion2))) coincident = true;
     }
     const auto in = within<L, Self>(r2, cutoff2);
-    const V u = one / (r2 * L::sqrt(r2));  // 1 / r^3
-    const V e = L::exp(k - krc * (u * r2)), cf = one / (one + e);
+    const V u = L::inverse_sqrt(r2), part = krc * u;
+    const V e = L::exp(k - part), cf = L::inverse(one + e);
     sum.s += L::where(in, cf);
-    if constexpr (Derivatives) sum.template add<Virial>(L::where(in, -((cf * cf) * e) * (krc * u)), dx, dy, dz);
+    if constexpr (Derivatives) sum.template add<Virial>(L::where(in, -((cf * cf) * e) * (part * (u * u))), dx, dy, dz);
   }
   sum.template store<Virial>(out);
   return coincident;
@@ -200,7 +143,7 @@ template <class L, bool Derivatives, bool Virial, bool Self>
 void damp_images(const double* b, const Images& images, double r0_6, double r0_8, double s6, double s8, double cutoff,
                  double* out) {
   using V = typename L::V;
-  const V bx = L::splat(b[0]), by = L::splat(b[1]), bz = L::splat(b[2]), one = L::splat(1.0);
+  const V bx = L::splat(b[0]), by = L::splat(b[1]), bz = L::splat(b[2]);
   const V v0_6 = L::splat(r0_6), v0_8 = L::splat(r0_8), v6 = L::splat(s6), v8 = L::splat(s8);
   const V c6 = L::splat(-6.0 * s6), c8 = L::splat(-8.0 * s8), cutoff2 = L::splat(cutoff);
   Moments<L> sum;
@@ -210,7 +153,7 @@ void damp_images(const double* b, const Images& images, double r0_6, double r0_8
     const auto in = within<L, Self>(r2, cutoff2);
     const V r4 = r2 * r2;
     const V d6 = r4 * r2 + v0_6, d8 = r4 * r4 + v0_8;
-    const V q = one / (d6 * d8);  // both reciprocals from one division
+    const V q = L::inverse(d6 * d8);  // both reciprocals from one
     const V t6 = d8 * q, t8 = d6 * q;
     sum.s += L::where(in, v6 * t6 + v8 * t8);
     if constexpr (Derivatives) {
@@ -256,6 +199,8 @@ void select(bool derivatives, bool virial, F&& f) {
 }
 
 }  // namespace
+
+std::size_t HostImageSums::few_atoms() noexcept { return Lanes::W >= 8 ? 900 : 1600; }
 
 bool HostImageSums::prepare(const Lattice& lattice, std::size_t n, double cn_cutoff, double disp2_cutoff) {
   static_assert(ImageTable::kPad % Lanes::W == 0, "the lists of images are padded to whole vectors");

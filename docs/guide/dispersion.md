@@ -77,7 +77,12 @@ result = total.compute(atoms)
 
 ## CPU performance
 
-D3 with Becke-Johnson damping (also the modified one) needs no neighbour list for the pair term and the coordination numbers of a periodic system of up to about 4,700 atoms. The geometry enters them through sums over the periodic images of each atom pair, so two passes over the pairs give the energy, forces and stress. Molecules, cells larger than about the cutoff, larger systems and the three-body term use lists. `TM_D3_IMAGES=0` uses them throughout.
+The pair term and the coordination numbers of D3 and D2 need no neighbour list, which would hold about 14,000 neighbours of 16 bytes for each atom of water. They are evaluated in one of two ways:
+
+- Periodic systems of fewer than 900 atoms (1,600 on CPUs without AVX-512) with Becke-Johnson damping (also the modified one) take sums over the periodic images of each atom pair. The geometry enters the terms only through these sums, so two passes over the pairs give the energy, forces and stress. Molecules and cells larger than about the cutoff do not use them.
+- Everything else sorts the atoms into columns in every evaluation. The neighbours of an atom are then a few runs of atoms that lie next to each other in memory.
+
+Results agree with those of neighbour lists to rounding and do not depend on the number of threads. `TM_D3_IMAGES=0` turns the first way off, and `TM_D3_LIST=1` the second one. The three-body term and D4 use lists.
 
 The table gives warm-call timings for the correction and the underlying model, measured with neighbour lists.
 
