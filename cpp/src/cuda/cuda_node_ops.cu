@@ -1682,7 +1682,7 @@ __device__ __forceinline__ int mx_shift(float m) {
 // row tiles. Multi advances both the load and compute indices at each
 // term boundary so that each term reads its own weights and scale.
 // Separate: the leading products (hi*hi) and the cross terms of a chunk have a fragment each, added with one rounded
-// add at its end. 1, mixed precision: the leading one is corrected by +1 ulp. 2, plain fp32 (TM_LIN_TC=3): by +3/4 ulp on
+// add at its end. 1, mixed precision: the leading one is corrected by +1 ulp. 2, plain fp32 (split_linears): by +3/4 ulp on
 // average (+1 unless the last two bits are 0), which is what its two truncating MMAs lose, so the sums have no bias.
 // Seg::ref (with 2), the rows of scalars. The atoms of an element have nearly the same scalar features, in a crystal above
 // all, so a truncated product makes nearly the same error for each, which adds up in the energy and the pressure. Here
@@ -2401,7 +2401,7 @@ bool mx_gemms(CudaEngineImpl& E, const std::vector<MxGemm>& g, int64_t hoff, con
       for (const auto& e : g) nt += e.C == c;
       if (nt > lsm::MAXTERM) return false;
     }
-    // plain fp32 (TM_LIN_TC=3) has the kernels of whole K32 chunks alone
+    // plain fp32 (split_linears) has the kernels of whole K32 chunks alone
     if (!E.mixed && (!mx_k32() || std::any_of(g.begin(), g.end(), [](const auto& e) { return e.k % lsm::MXK != 0; })))
       return false;
     // Only one term per output permits constant K traversal. Validate every
@@ -2574,10 +2574,10 @@ struct CLinear : COp {
     }
     return true;
   }
-  bool split_fp32 = false;
+  int split_mode = 0;  // TM_LIN_TC for split_linears
   std::vector<std::vector<float>> W_rest;  // what fp32 leaves of the weights of scalars, per path (keep_rest)
-  void keep_rest() {  // (before W_h is freed)
-    if (sizeof(fp) != 4 || !split_fp32 || W_h.size() != paths.size()) return;
+  void keep_rest(const CudaEngineImpl& E) {  // (before W_h is freed)
+    if (sizeof(fp) != 4 || !split_linears(E, split_mode) || W_h.size() != paths.size()) return;
     W_rest.assign(paths.size(), {});
     for (size_t k = 0; k < paths.size(); ++k)
       if (!ir_in.b[size_t(paths[k].first)].l)
@@ -2620,10 +2620,10 @@ struct CLinear : COp {
     const char* vr = std::getenv("TM_LIN_SMALL_RM");
     ls_rm = vr && std::atoi(vr) == 2 ? 2 : 4;
     const char* vt = std::getenv("TM_LIN_TC");
-    // TM_LIN_TC=3 opts into compensated split-fp16 on SM80 and SM100 fp32 linears.
+    // TM_LIN_TC=3 asks for compensated split-fp16 on SM80 and SM100 fp32 linears, the default of an A100.
     // Treat it as unset for the TF32 and mixed-precision policies.
-    split_fp32 = vt && std::atoi(vt) == 3;
-    if (split_fp32) vt = nullptr;
+    split_mode = vt ? std::atoi(vt) : -1;
+    if (split_mode == 3) vt = nullptr;
     tc_mode = vt ? std::atoi(vt) : 0;
     mx_tc = vt ? std::atoi(vt) : -1;
     const char* vh = std::getenv("TM_LIN_TC_CHAIN");
@@ -2770,7 +2770,7 @@ struct CLinear : COp {
       big_max_n = 32768;
     }
     if (sizeof(fp) != 4 || !ls_ok) return;
-    if (!E.mixed && (!split_fp32 || !(E.sm100 || E.sm80) || !auto_linear || E.tf32 || fp32_exact ||
+    if (!E.mixed && (!split_linears(E, split_mode) || !auto_linear || E.tf32 || fp32_exact ||
                      big_mode >= 0 || std::getenv("TM_LIN_BIG_BN") || std::getenv("TM_LIN_BIG_N") ||
                      std::getenv("TM_LIN_BIG_SUM") || std::getenv("TM_MX_BN") || std::getenv("TM_MX_FIX") ||
                      std::getenv("TM_MX_K32"))) return;
@@ -3186,7 +3186,7 @@ struct CLinear : COp {
           kf = scf ? forward(std::true_type{}) : forward(std::false_type{});
           if (env_flag("TM_DEBUG"))
             fprintf(stderr, "SM80 mixed message tile, N=%lld, scale=%d\n", (long long)N, sc);
-        } else if (precise) {  // TM_LIN_TC=3: full chunks only (prepare)
+        } else if (precise) {  // split fp32: full chunks only (prepare)
           auto split = [&](auto columns) {
             constexpr int BN = decltype(columns)::value;
             return sc == 2 ? k_lin_mx<BN, 2, 2, true, 0, 0, false, false, false, 2>
@@ -5381,7 +5381,7 @@ void compose_linears(CudaEngineImpl& E) {
         // Graph-only calls can repeat this pass after releasing the host weights.
         if (!L->W_h.empty()) {
           L->projection_columns();
-          L->keep_rest();
+          L->keep_rest(E);
           L->trim40 = E.sm100 && env_flag("TM_PACK_ANGULAR") && L->zero_tail();
         }
       }

@@ -360,12 +360,13 @@ and stress directly to pinned host buffers on graph replay. The calculator
 waits for completion before returning. Switching buffers or using a different
 graph remains supported.
 
-For fp32 calculations above 1,024 atoms on an A100 or B200, try setting
-`TM_LIN_TC=3` before starting Python. The linear layers then run on the
-tensor cores as [split fp16 products](../accuracy.md#split-fp16-linear-layers).
-With MACE-MPA-0 medium and SrTiO₃ of 1,080 to 40,000 atoms an A100 took 9 to
-10% less time per force call and a B200 3 to 9% less. The errors against fp64
-were smaller than those of plain fp32 as a mean, but not in every system.
+For fp32 calculations above 1,024 atoms on an A100 the linear layers run on
+the tensor cores as [split fp16 products](../accuracy.md#split-fp16-linear-layers).
+With MACE-MPA-0 medium and SrTiO₃ of 1,080 to 40,000 atoms that takes 9 to
+10% less time per force call. The errors against fp64 are smaller than without
+as a mean, but not in every system. Set `TM_LIN_TC=0` before starting Python
+to turn the products off, or `TM_LIN_TC=3` to try them on a B200, where they
+take 3 to 9% less time.
 
 `tm.load` defaults to CPU, fp64 features and spline radial functions. Select `device="cuda:0"` for NVIDIA, `device="metal", precision="fp32"` for Apple, or `device="hip:0"` for AMD. Set `elements=[...]` to prepare tables for known atomic numbers. CUDA selects first-layer basis columns from the current graph and caches products for up to three previous compositions. For numerical comparisons, `radial="exact"` evaluates the radial network on CPU, CUDA, HIP or Metal. Metal exact evaluation still uses fp32. Read [Options and environment variables](../reference/configuration.md) for table budgets and load options, and [Accuracy and validation](../accuracy.md) for measured tolerances.
 

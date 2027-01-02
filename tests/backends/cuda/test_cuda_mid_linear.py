@@ -144,24 +144,30 @@ def test_sm80_small_graph_accuracy(tmp_path):
 
 
 def test_split_fp32_linear_crossover(tmp_path):
-    """Split products should affect only eligible fp32 calls, including graph replay."""
+    """Split products should affect only eligible fp32 calls, including graph replay. A whole A100 takes them by default,
+    and TM_LIN_TC=0 turns them off."""
     import torch
 
     if torch.cuda.get_device_capability() not in ((8, 0), (10, 0)):
         pytest.skip("requires SM80 or SM100")
+    a100 = torch.cuda.get_device_capability() == (8, 0) and \
+        torch.cuda.get_device_properties(0).multi_processor_count == 108
     remove = tuple(k for k in os.environ if k.startswith(("TM_LIN_", "TM_MX_", "TM_CONV_")))
-    for name, mode in (("default", {}), ("split", {"TM_LIN_TC": "3"})):
+    for name, mode in (("default", {}), ("split", {"TM_LIN_TC": "3"}), ("off", {"TM_LIN_TC": "0"})):
         env = python_env({"TM_GRAPH": "1", "TM_DETERMINISTIC": "1", **mode}, remove=remove)
         run_python(_RUN, tmp_path / f"{name}.npz", "split", cwd=ROOT, env=env)
     changed = False
-    with np.load(tmp_path / "default.npz") as ref, np.load(tmp_path / "split.npz") as got:
-        assert got.files == ref.files
+    with (np.load(tmp_path / "default.npz") as ref, np.load(tmp_path / "split.npz") as got,
+          np.load(tmp_path / "off.npz") as off):
+        assert got.files == ref.files == off.files
         for key in ref.files:
             precision, n, _, output = key.split("/")
             if precision != "fp32" or int(n) <= 1024:
                 np.testing.assert_array_equal(got[key], ref[key], err_msg=key)
                 continue
-            changed |= not np.array_equal(got[key], ref[key])
+            if a100:
+                np.testing.assert_array_equal(got[key], ref[key], err_msg=key)
+            changed |= not np.array_equal(got[key], off[key] if a100 else ref[key])
             fp64 = ref[key.replace("fp32/", "fp64/")]
             if output == "energy":
                 assert abs(got[key][0] - fp64[0]) / int(n) < 1e-6, key

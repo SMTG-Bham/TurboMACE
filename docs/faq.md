@@ -128,20 +128,20 @@ New coordinates are copied on each call. A resident graph reading a mapped stagi
 No. On B200, a small single-system replay can skip a copy independently
 of the model weights. Set `TM_STATIC_IO=0` to compare with staged output.
 
-## Why can an A100 fp32 rebuild change linear arithmetic?
+## Why can an fp32 rebuild on an A30 change linear arithmetic?
 
-A rebuild can move the padded graph outside the 32–64 edges per atom
-range for compensated TF32. This selection applies to eligible single-species
-spline models with folded density scaling. Set `TM_LIN_TC=0` before loading
-to keep these products off. See [configuration](reference/configuration.md).
+On an A30 or a part of an A100, a rebuild can move the padded graph outside
+the 32–64 edges per atom range for compensated TF32. This selection applies
+to eligible single-species spline models with folded density scaling. Set
+`TM_LIN_TC=0` before loading to keep these products off. See [configuration](reference/configuration.md).
 
-## Why can fp32 timings change with TM_LIN_TC=3?
+## Why do fp32 timings change above 1,024 atoms on an A100?
 
-This setting opts into split-fp16 matrix products on eligible fp32 layers
-of an A100 or B200 above 1,024 atoms. A smaller graph, a tiled calculation or
+Eligible fp32 layers then take split-fp16 matrix products, as they do on a
+B200 with `TM_LIN_TC=3`. A smaller graph, a tiled calculation or
 a model with unsuitable channel dimensions can keep the usual kernels. The
 option can change rounding and uses extra storage for the packed weights.
-Benchmark again with the variable unset in a fresh process.
+Benchmark again with `TM_LIN_TC=0` in a fresh process.
 
 ## Why did CUDA MD rebuild less often during drift?
 

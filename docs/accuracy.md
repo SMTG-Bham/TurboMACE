@@ -210,8 +210,9 @@ forces and stress against the same model with exact radial evaluation.
 
 ## Split fp16 linear layers
 
-With `TM_LIN_TC=3` an A100 or B200 computes the eligible fp32 linear layers
-on its fp16 tensor cores. Each operand is scaled and split into a leading
+An A100 computes the eligible fp32 linear layers on its fp16 tensor cores
+above 1,024 atoms, and a B200 does with `TM_LIN_TC=3`. `TM_LIN_TC=0` turns
+this off. Each operand is scaled and split into a leading
 fp16 number and the fp16 number nearest to the rest. The leading product and
 the two cross products go to two separate fp32 sums per 32 channels. The
 product of the two rests is left out, being about 2⁻²² of the whole.
@@ -236,8 +237,8 @@ of those of plain fp32. An A100 has the same errors to within 5%.
 
 | | Energy (eV/atom) | Trace of the stress (eV/Å³) | Forces |
 | --- | ---: | ---: | ---: |
-| fp32 | 3.9 × 10⁻⁸ | 1.7 × 10⁻⁸ | 1.00 |
-| fp32, `TM_LIN_TC=3` | 3.6 × 10⁻⁸ | 1.2 × 10⁻⁸ | 0.80 |
+| fp32 without split products | 3.9 × 10⁻⁸ | 1.7 × 10⁻⁸ | 1.00 |
+| fp32 with split products | 3.6 × 10⁻⁸ | 1.2 × 10⁻⁸ | 0.80 |
 | mixed | 1.5 × 10⁻⁷ | 6.9 × 10⁻⁸ | 1.12 |
 
 Single systems can have larger errors than with plain fp32, whose errors
@@ -1027,10 +1028,12 @@ SM80 graph replacement keeps the current geometry, neighbour list and
 output addresses for the eager call. Capture records the same operations
 for later use. A changed key still invalidates replay.
 
-On SM80, eligible single-species fp32 spline graphs with folded density scaling
-use three TF32 products per input pair in wide linear layers. Each operand
-is split into a rounded high part and a rounded residual. The kernel sums
-the high product and both cross products in fp32. This changes rounding.
+On SM80 cards other than a whole A100, which takes the
+[split fp16 products](#split-fp16-linear-layers) there, eligible
+single-species fp32 spline graphs with folded density scaling use three TF32
+products per input pair in wide linear layers. Each operand is split into a
+rounded high part and a rounded residual. The kernel sums the high product
+and both cross products in fp32. This changes rounding.
 The species embedding and exact readout keep their usual arithmetic.
 Use `TM_LIN_TC=0` to disable the automatic choice.
 

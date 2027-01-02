@@ -1793,10 +1793,10 @@ struct CConv : COp {
     static const bool on = env_int("TM_MX_BFWD", 1) != 0 && env_int("TM_LIN_TC", -1) != 0;
     return on;
   }
-  // Plain fp32 with TM_LIN_TC=3: these products are split too, in the calls whose linears are (CLinear::split_rows)
+  // Plain fp32 with split linears: these products are split too, in the calls whose linears are (CLinear::split_rows)
   static bool split_fp32(const CudaEngineImpl& E) {
-    static const bool on = env_int("TM_LIN_TC", -1) == 3;
-    return on && sizeof(fp) == 4 && !E.mixed && !E.tf32 && (E.sm80 || E.sm100);
+    static const int mode = int(env_int("TM_LIN_TC", -1));
+    return sizeof(fp) == 4 && !E.mixed && !E.tf32 && split_linears(E, mode);
   }
   static bool split_call(const CudaEngineImpl& E) {
     return split_fp32(E) && E.g.N > 1024 && !E.halo.on && !E.alch && !E.repeated_weights && !E.active_tile_rows &&

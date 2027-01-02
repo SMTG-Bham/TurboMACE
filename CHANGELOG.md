@@ -2,10 +2,11 @@
 
 ## Unreleased
 
-- `TM_LIN_TC=3`, which computes fp32 linear layers from split fp16 products, works on A100 as well as B200, and its
-  errors against fp64 are [as a mean smaller than those of plain fp32](docs/accuracy.md#split-fp16-linear-layers). Results
-  were pulled towards zero before. With MACE-MPA-0 and 1,080 to 40,000 atoms an A100 takes 9 to 10% less time per call
-  and a B200 3 to 9% less. It stays off by default.
+- An A100 computes fp32 linear layers above 1,024 atoms from
+  [split fp16 products](docs/accuracy.md#split-fp16-linear-layers). With MACE-MPA-0 and 1,080 to 40,000 atoms of SrTiO₃
+  it takes 9 to 10% less time per call, and the errors against fp64 are as a mean smaller than before, though not in
+  every system. Results change by rounding. `TM_LIN_TC=0` turns the products off. Mixed precision is as before.
+  `TM_LIN_TC=3`, which asked for these products on a B200 before, no longer pulls its results towards zero.
 
 - CUDA calls of one structure that search their neighbours anew (`skin=0`, or a structure that changes) take less time
   again. Since 0.1.1 the engine had counted the pairs of lists that PyTorch searched, above 4,096 atoms, although all
