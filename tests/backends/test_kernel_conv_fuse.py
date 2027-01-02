@@ -579,7 +579,9 @@ def test_cpu_conv_sender_rows(tmp_path, isa):
       list, a domain halo and a list with missing and repeated edges.
     - Energies come from the forward, and models with a row of weights per edge keep their kernels: the same bytes.
     - The bytes depend neither on the thread count nor on the calls an engine has seen before.
-    - TM_CONV_PASS=0 (several blocks of pairs per instruction) agrees to rounding."""
+    - TM_CONV_PASS=0 (several blocks of pairs per instruction) agrees to rounding.
+    TM_CONV_BWD_ROWS=1: the kernels that read the spline rows are off by default on ARM and, in fp64, in the base
+    build."""
     cases = _export_cases(tmp_path, [
         ("residual", {}, {}),
         ("wide", dict(hidden="64x0e+64x1o", max_ell=3, correlation=2), {}),
@@ -588,7 +590,7 @@ def test_cpu_conv_sender_rows(tmp_path, isa):
         ("exact", {}, dict(radial="exact")),
     ])
     run = lambda threads="4", **kw: _run_part(  # noqa: E731
-        tmp_path, cases, dict(TM_ISA=isa, OMP_NUM_THREADS=threads, **kw))[0]
+        tmp_path, cases, dict(TM_ISA=isa, OMP_NUM_THREADS=threads, TM_CONV_BWD_ROWS="1", **kw))[0]
     got, paired = run(), run(TM_CONV_SEND_ROWS="0")
     _close(got, paired)
     _close(got, run(TM_CONV_FUSE="0"))
@@ -637,9 +639,11 @@ for precision in ("fp32", "fp64"):
 @pytest.mark.parametrize("rows", [None, "1", "2"])
 def test_cpu_sender_rows_follow_the_atoms(tmp_path, rows):
     """Below the size from which atoms are put in spatial order, a structure's forces have the same bytes by itself, in
-    a batch at any place and with any skin of the neighbour list, so that a restarted run repeats the unbroken one."""
+    a batch at any place and with any skin of the neighbour list, so that a restarted run repeats the unbroken one.
+    This holds where the kernels read the spline rows, as on x86 by default."""
     (_, program, _), = _export_cases(tmp_path, [("residual", {}, {})])
-    env = python_env({} if rows is None else {"TM_CONV_SEND_ROWS": rows}, remove=PART_SWITCHES)
+    env = python_env({"TM_CONV_BWD_ROWS": "1", **({} if rows is None else {"TM_CONV_SEND_ROWS": rows})},
+                     remove=PART_SWITCHES)
     run_python(SAME_SUMS_SCRIPT, program, cwd=ROOT, env=env)
 
 
