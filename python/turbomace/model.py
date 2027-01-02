@@ -29,7 +29,7 @@ from . import _cuda_io
 from ._env import env_get, env_is, env_off, env_set, env_str
 from ._graph_version import next_graph_version
 from ._memory import _is_oom
-from ._threads import omp_threads
+from ._threads import omp_threads, warn_if_lowered
 from ._stress import stress_volume, stress_volumes
 from ._hip_backend import serialized as _hip_serialized
 from .lowering import _f64, _lin_fold_enabled, lower
@@ -479,9 +479,9 @@ class TurboMACE:
     is_hip = False
     dispersion = None
     _skin_nl = None  # compute(skin=...): the kept neighbour list
-    _bricks = "auto"  # see bricks
-    _brick_run = None
-    _brick_atoms = None  # a structure of this many atoms did not fit on the device in tiles
+    _host_tiling = "auto"  # see host_tiling
+    _host_tile_run = None
+    _host_tile_atoms = None  # a structure of this many atoms did not fit on the device in tiles
 
     def __init__(self, program: Program, device: str = "cpu", radial: str = "spline",
                  spline_tol: float = 1e-7, elements: Optional[Sequence[int]] = None,
@@ -704,40 +704,43 @@ class TurboMACE:
             self._auto_compute = evaluate
         if num_threads is not None:
             self.num_threads = num_threads
+        elif self.device == "cpu":
+            warn_if_lowered()
 
     @property
-    def bricks(self):
-        """``"auto"``, ``0`` or int: when :meth:`compute` cuts a large structure into bricks.
+    def host_tiling(self):
+        """``"auto"``, ``0`` or int: when :meth:`compute` cuts a large structure into host tiles.
 
-        A brick is a box of the cell. It is evaluated on its own with the atoms around it (as many cutoffs as the
-        model has layers), and the results of all bricks add up to those of the whole structure. Only the brick in
-        work is on the device, so its memory no longer limits the size of the structure. Host memory does, with about
-        60 bytes per atom beside the structure. Results equal those of an ordinary call to rounding.
+        A host tile is a box of the cell. It is evaluated on its own with the atoms around it (as many cutoffs as the
+        model has layers), and the results of all host tiles add up to those of the whole structure. The structure stays
+        in host memory and only the host tile in work is on the device, so device memory no longer limits the size. Host
+        memory does, with about 35 bytes per atom beside the structure. Results equal those of an ordinary call to
+        rounding.
 
         ``"auto"`` (the default): a CUDA call cuts a structure of 131,072 atoms or more that does not fit on the GPU
-        in tiles with their inputs in host memory. The model remembers the size that did not fit. ``0``: never, such
-        a call raises. A positive number: always, with at most this many atoms in a brick with its surroundings (CPU
-        and CUDA).
+        in tiles. The model remembers the size that did not fit. ``0``: never. The tiles then keep their inputs in
+        host memory (``engine.host_offload``), and a call that still does not fit raises. A positive number: always,
+        with at most this many atoms in a host tile with its surroundings (CPU and CUDA).
 
         For models without long-range terms, external fields, joint embeddings, several heads or dispersion.
         """
-        return self._bricks
+        return self._host_tiling
 
-    @bricks.setter
-    def bricks(self, value) -> None:
+    @host_tiling.setter
+    def host_tiling(self, value) -> None:
         if isinstance(value, str) and value == "auto":
             pass
         elif isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value < 0:
-            raise ValueError("bricks must be 'auto', 0 or a positive number of atoms")
+            raise ValueError("host_tiling must be 'auto', 0 or a positive number of atoms")
         elif value:
-            from ._bricks import unsupported
+            from ._host_tiling import unsupported
 
             reason = unsupported(self)
             if reason or self.is_hip or self.is_metal:
-                raise NotImplementedError("bricks run on CPU and CUDA models" if not reason else
-                                          f"a structure in bricks cannot have {reason}")
+                raise NotImplementedError("host tiling runs on CPU and CUDA models" if not reason else
+                                          f"a structure in host tiles cannot have {reason}")
             value = int(value)
-        self._bricks, self._brick_run, self._brick_atoms = value, None, None
+        self._host_tiling, self._host_tile_run, self._host_tile_atoms = value, None, None
 
     @property
     def _spline_budget_option(self) -> Optional[int]:
@@ -2773,8 +2776,8 @@ class TurboMACE:
         NotImplementedError
             ``atom_virial`` on a HIP model.
         torch.cuda.OutOfMemoryError
-            On a CUDA model, if a single structure does not fit in GPU memory and cannot run in bricks
-            (:attr:`bricks`).
+            On a CUDA model, if a single structure does not fit in GPU memory and cannot run in host tiles
+            (:attr:`host_tiling`).
         RuntimeError
             On HIP, ``turbomace._hip.OutOfMemoryError`` if a single structure cannot fit after
             workspace cleanup. Other native runtime errors propagate without retry.
@@ -2814,8 +2817,8 @@ class TurboMACE:
 
                 _validate_batch_limits(max_atoms=max_atoms)
             return self._empty_batch(forces, stress, node_energy, atom_virial)
-        if self._bricks not in ("auto", 0) and not atom_virial and all(len(a) for a in atoms_list):
-            return self._compute_bricks(atoms_list, forces, stress, node_energy, single)
+        if self._host_tiling not in ("auto", 0) and not atom_virial and all(len(a) for a in atoms_list):
+            return self._compute_host_tiles(atoms_list, forces, stress, node_energy, single)
         if self.is_hip:
             return self._compute_hip(atoms_list, forces, stress, node_energy, single, max_atoms)
         if self.is_cuda:
@@ -2858,9 +2861,9 @@ class TurboMACE:
         return self._compute_built(atoms_list, g, cells, pbcs, forces, stress, node_energy, single,
                                    atom_virial=atom_virial)
 
-    def _compute_bricks(self, atoms_list, forces, stress, node_energy, single):
-        """:meth:`compute` with every structure cut into bricks (:attr:`bricks`)."""
-        from ._bricks import compute
+    def _compute_host_tiles(self, atoms_list, forces, stress, node_energy, single):
+        """:meth:`compute` with every structure cut into host tiles (:attr:`host_tiling`)."""
+        from ._host_tiling import compute
 
         parts = [compute(self, a, forces, stress, node_energy) for a in atoms_list]
         res = parts[0] if len(parts) == 1 else {k: np.concatenate([p[k] for p in parts]) for k in parts[0]}
@@ -3056,13 +3059,13 @@ class TurboMACE:
 
         Consecutive structures are grouped into chunks of at most ``max_atoms`` atoms (a structure
         larger than the budget is a chunk on its own). On out-of-memory the budget is halved and the
-        chunk retried; a single structure that does not fit runs in bricks (:attr:`bricks`) or raises
+        chunk retried; a single structure that does not fit runs in host tiles (:attr:`host_tiling`) or raises
         ``torch.cuda.OutOfMemoryError``. ``chunk`` evaluates one chunk, by default :meth:`_compute_chunk_cuda`, and then
-        without bricks.
+        without host tiles.
         """
         import torch
 
-        from . import _bricks
+        from . import _host_tiling
         from ._batching import _atom_budget, _halved_budget, _is_device_oom, _release_device_workspace
 
         dev = torch.device(self.device)
@@ -3076,24 +3079,28 @@ class TurboMACE:
             while stop < len(atoms_list) and n + len(atoms_list[stop]) <= budget:
                 n += len(atoms_list[stop])
                 stop += 1
-            may_cut = stop - start == 1 and not atom_virial and chunk is None and _bricks.may_cut(self, n)
-            cut = may_cut and _bricks.starts_cut(self, n)
+            may_cut = stop - start == 1 and not atom_virial and chunk is None and _host_tiling.may_cut(self, n)
+            cut, refused = may_cut and _host_tiling.starts_cut(self, n), False
             if not cut:
                 try:
-                    parts.append((chunk or self._compute_chunk_cuda)(atoms_list[start:stop], forces, stress, node_energy,
-                                                                     atom_virial))
+                    with _host_tiling.before_offload(self, n if may_cut else 0):
+                        parts.append((chunk or self._compute_chunk_cuda)(atoms_list[start:stop], forces, stress,
+                                                                         node_energy, atom_virial))
                 except (torch.cuda.OutOfMemoryError, RuntimeError) as exc:
                     if not _is_device_oom("cuda", exc) or stop - start == 1 and not may_cut:
                         raise
-                    # torch's cache only: the engine keeps its arena
-                    _release_device_workspace("cuda", self, workspace=False)
                     if may_cut:
-                        cut, self._brick_atoms = True, n
+                        cut = refused = True
+                        self._host_tile_atoms = n
                     else:
+                        # torch's cache only: the engine keeps its arena
+                        _release_device_workspace("cuda", self, workspace=False)
                         budget = _halved_budget(n)
                         continue
             if cut:  # outside the handler, so the failed call's tensors are gone
-                parts.append(_bricks.compute(self, atoms_list[start], forces, stress, node_energy))
+                if refused:
+                    _host_tiling.make_room(self)
+                parts.append(_host_tiling.compute(self, atoms_list[start], forces, stress, node_energy))
             start = stop
         res = (parts[0] if cut and len(parts) == 1 else
                {k: np.concatenate([p[k] for p in parts]) for k in parts[0]})

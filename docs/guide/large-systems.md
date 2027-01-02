@@ -15,7 +15,7 @@ For single-species fp32 spline models with density scaling, A100 can use
 compensated TF32 in eligible linear layers before tiling. A change in graph
 size or neighbour count can change rounding. See [accuracy](../accuracy.md).
 
-Tiling is automatic on CUDA. Before each call the engine estimates the memory the whole structure needs. If that does not fit on the device, it evaluates the interaction layers in blocks of atoms (tiles) and, when device memory is still short, keeps tiled inputs in pinned host memory. A cell that is too large for this too runs in [bricks](#cells-that-do-not-fit-in-tiles). Your script does not change: `compute`, the ASE calculator, `MD` and `Relaxation` all use it.
+Tiling is automatic on CUDA. Before each call the engine estimates the memory the whole structure needs. If that does not fit on the device, it evaluates the interaction layers in blocks of atoms (tiles). When device memory is still short, a large cell runs with [host tiling](#host-tiling), and other calls keep the tiles' inputs in pinned host memory (host offload). Your script does not change: `compute`, the ASE calculator, `MD` and `Relaxation` all use it.
 
 ```python
 import turbomace as tm
@@ -36,7 +36,7 @@ Measured on one 80 GB A100 (SrTiO₃, MACE-OMAT-0 medium, energy, forces and str
 
 Later versions run wide layers in blocks of atoms, and make the spherical harmonics block by block where memory is short. The largest untiled cell is then 60 to 67% larger than before on a B200 and on a 40 GB A100 with MACE-MPA-0. The table has the older numbers for untiled calls.
 
-Near the limit, a tiled call keeps about 2.6 KB per atom in pinned host memory (65.9 GB at 25.7 million atoms), so the node needs that much free RAM as well. Smaller cells in tiles usually need none. With MACE-MPA-0 on a B200 (183 GB), these are cells of up to 34.3 million atoms in fp32 and 18.3 million in fp64. 43.1 and 22.5 million atoms then needed 88 and 92 GB of host memory. See [Performance](../performance.md#single-gpu-capacity-and-multi-gpu-scaling) for the protocol.
+Near the limit, a tiled call can keep about 2.6 KB per atom in pinned host memory (65.9 GB at 25.7 million atoms), so the node needs that much free RAM as well. Large cells of CUDA models use [host tiling](#host-tiling) instead where the model allows it, which takes less time and little host memory. Smaller cells in tiles usually need none. With MACE-MPA-0 on a B200 (183 GB), these are cells of up to 34.3 million atoms in fp32 and 18.3 million in fp64. 43.1 and 22.5 million atoms then needed 88 and 92 GB of host memory. See [Performance](../performance.md#single-gpu-capacity-and-multi-gpu-scaling) for the protocol.
 
 - Only CUDA tiles automatically. On AMD GPUs, set a positive `model.engine.tile_rows`; see [Run on AMD GPUs with HIP](hip.md). CPU and Metal engines do not tile.
 - Polar models tile up to the long-range stage, which handles the whole structure at once.
@@ -63,36 +63,36 @@ Measured on a B200 (SrTiO₃, MACE-MPA-0 medium, energy, forces and stress, a ne
 
 The memory is the peak of the whole GPU, with what CUDA itself takes. Energies are equal, and forces differ by rounding: at most 1.2 × 10⁻⁶ eV/Å in fp32 and 7 × 10⁻¹⁵ eV/Å in fp64.
 
-### Cells that do not fit in tiles
+### Host tiling
 
-Tiles keep the features of every atom on the GPU, at least for the input of one layer. When a cell of 131,072 atoms or more does not fit even with the other inputs in host memory, or host memory is too short for them, the call cuts it into bricks. A brick is a box of the cell. It is evaluated on its own with the atoms around it, as many cutoffs deep as the model has layers, and its energy is that of its own atoms. The sums over all bricks are the energy, forces and stress of the whole cell. Nothing is approximated, and results agree with an ordinary call to rounding.
+Tiles keep the features of every atom on the GPU. When a cell of 131,072 atoms or more does not fit that way, the call keeps the cell in host memory and cuts it into boxes, the host tiles. Each host tile is evaluated on its own with the atoms around it, as many cutoffs deep as the model has layers, and its energy is that of its own atoms. The sums over all host tiles are the energy, forces and stress of the whole cell. Nothing is approximated, and results agree with an ordinary call to rounding.
 
-Only the brick in work is on the GPU. Positions and forces stay in host memory with about 60 bytes per atom beside the structure, so host memory and time limit the size of the cell, not the GPU:
+Only the host tile in work is on the GPU. Everything else stays in host memory with about 35 bytes per atom beside the structure, most of them the forces, so host memory and time limit the size of the cell, not the GPU. Host offload is different: it computes the whole cell layer by layer and moves the features of its atoms to host memory, 2.2 to 2.6 KB per atom.
 
 ```python
 atoms = bulk("Cu", cubic=True) * (292, 292, 292)  # 100 million atoms
-res = model.compute(atoms)                        # bricks, where a B200 cannot hold the tiles
-model.bricks = 0                                  # never: such a call raises the out-of-memory error
-model.bricks = 200_000                            # always, with at most 200,000 atoms in a brick and its surroundings
-model.bricks = "auto"                             # the default
+res = model.compute(atoms)                        # host tiling, where a B200 cannot hold the tiles
+model.host_tiling = 0                             # never: host offload instead, as far as that goes
+model.host_tiling = 200_000                       # always, with at most 200,000 atoms in a host tile and its surroundings
+model.host_tiling = "auto"                        # the default
 ```
 
-`compute`, the ASE calculator, `MD` and `Relaxation` all do this. MD and relaxations then keep their state in host memory, take one structure at a time and use no skin, since every brick finds its neighbours anew. The model remembers the size that did not fit, so only the first call tries the tiles. Where not even the features of one layer would fit, the first call skips them too.
+`compute`, the ASE calculator, `MD` and `Relaxation` all do this. MD and relaxations then keep their state in host memory, take one structure at a time and use no skin, since every host tile finds its neighbours anew. The model remembers the size that did not fit, so only the first call tries the tiles. Where not even the features of one layer would fit, the first call skips them too.
 
 Measured on a B200 (183 GB; SrTiO₃, MACE-MPA-0 medium, energy, forces and stress, a new neighbour list in every call):
 
-| Precision | Atoms | Bricks | Time per call | Peak GPU memory |
+| Precision | Atoms | Host tiles | Time per call | Peak GPU memory |
 | --- | --- | --- | --- | --- |
-| fp32 | 43.7 million | 24 | 19.5 s | 133 GiB |
-| fp32 | 100.6 million | 54 | 56.3 s | 134 GiB |
-| fp32 | 253.3 million | 240 | 153 s | 82 GiB |
-| fp64 | 43.7 million | 82 | 43.1 s | 128 GiB |
+| fp32 | 43.7 million | 12 | 16.0 s | 135 GiB |
+| fp32 | 100.6 million | 27 | 38.1 s | 133 GiB |
+| fp32 | 1,001 million | 1,872 | 390 s | 27 GiB |
+| fp64 | 43.7 million | 20 | 31.6 s | 132 GiB |
 
-They took 5, 10, 16 and 5 GiB of host memory. The first row had 12 CPU threads for the host work and the others one, which had made the first cell a quarter slower. In tiles, the 43.7 million atoms in fp32 take 27.9 s with 91 GiB of host memory. The largest cells that fit in tiles there are between 50 and 58 million atoms in fp32 and between 25 and 28 million in fp64. The 253 million atoms ran in bricks of 1.5 million, set by hand.
+They took 6, 10, 62 and 6 GiB of host memory, the structure included, with 12 CPU threads for the host work. The 1.0 billion atoms ran while only 31 GiB of the GPU were free. With host offload, the 43.7 million atoms in fp32 take 29.8 s and 89 GiB of it. The largest cells that fit in tiles without that are between 34 and 43 million atoms in fp32.
 
-- The atoms around a brick are computed again in other bricks. Small bricks therefore cost more. By default a brick takes the GPU memory that is free, which the first brick of a call measures.
-- The path needs a model without long-range terms, external fields, joint embeddings, several heads or dispersion.
-- It also runs on the CPU when `model.bricks` is a number, which saves memory there.
+- The atoms around a host tile are computed again in others. Small host tiles therefore cost more. By default a host tile takes the GPU memory that is free, which the first one of a call measures.
+- Host tiling needs a model without long-range terms, external fields, joint embeddings, several heads or dispersion.
+- It also runs on the CPU when `model.host_tiling` is a number, which saves memory there.
 
 ## Run distributed dynamics
 

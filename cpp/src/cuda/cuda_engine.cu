@@ -1616,7 +1616,7 @@ bool CudaEngineImpl::skin_rows_ready(int64_t N, int64_t Ne, int64_t S, uintptr_t
   if (version < 0 || rows_no_room == graph_epoch || !std::isfinite(r_dead)) return false;
   if (g.list_cutoff > 0 && g.list_cutoff <= r_dead) return false;
   if (geo_tiled || y_tiled || active_tile_rows || !tsegs.empty() || !h_list.empty() || checkpoint || halo.on || alch ||
-      lr || repeated_weights || sh_yzx || g.counts_only || regen_active || !g.sender.p || !g.has_transpose ||
+      lr || repeated_weights || core_on || sh_yzx || g.counts_only || regen_active || !g.sender.p || !g.has_transpose ||
       stage_hook || values[Y_id].cols != (sh_lmax + 1) * (sh_lmax + 1))
     return false;
   if (!radial_rows_only(*this) || !conv_rows_only(*this, N)) return false;
@@ -1700,6 +1700,17 @@ void preload_engine() {
 }  // namespace TM_NS
 using namespace TM_NS;
 
+static __global__ void k_core_weights(int64_t n, int64_t core, double* w) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i < n) w[i] = i < core ? 1.0 : 0.0;
+}
+// 1 for the core rows and 0 for the others, in the caller's order
+const double* CudaEngineImpl::core_weights(int64_t N) {
+  core_w.ensure(size_t(N));
+  k_core_weights<<<nblocks(N, 256), 256, 0, stream>>>(N, owned_rows, core_w.p);
+  return core_w.p;
+}
+
 // The last layer in blocks of receivers (CudaEngineImpl::last): each block's forward and backward passes in turn. The
 // convolution and the products of the linear map after it run on the view of the whole graph, which their kernels and
 // edges belong to, with the layer's own values bound to the block's memory. The other ops, and the linear's folded
@@ -1708,7 +1719,7 @@ template <class Zero, class Prof>
 void CudaEngineImpl::last_layer(const Zero& zero, Prof& prof) {
   const TSeg& ts = last;
   COp& conv = *ops[size_t(ts.first)];
-  const int64_t N = g.N;
+  const int64_t N = last_end();
   const bool first_dv = dv_first;
   auto pass = [&](const char* name, COp& op, bool bwd) {
     prof.begin(name + op.tag);
@@ -1728,6 +1739,7 @@ void CudaEngineImpl::last_layer(const Zero& zero, Prof& prof) {
   };
   std::vector<std::pair<fp*, int64_t>> grads;
   zero(ts.zero_block);
+  conv.block_end = N;
   for (int64_t r0 = 0; r0 < N; r0 += last_rows) {
     const Tile t{r0, std::min(N, r0 + last_rows), 0, 0, 0};
     conv.block_at = r0;
@@ -1954,6 +1966,8 @@ template <class Impl> void CudaEngineT<Impl>::set_host_offload(int mode) {
   impl->drop_graph();
 }
 template <class Impl> int CudaEngineT<Impl>::host_offload() const { return impl->h_mode; }
+template <class Impl> void CudaEngineT<Impl>::set_refuse_offload(bool on) { impl->h_refuse = on; }
+template <class Impl> bool CudaEngineT<Impl>::refuse_offload() const { return impl->h_refuse; }
 template <class Impl> void CudaEngineT<Impl>::set_halo_overlap(int mode) {
   if (mode < -1 || mode > 2) throw std::invalid_argument("halo_overlap must be -1 (default: off), 0, 1 or 2");
   impl->hx_user = mode;  // (read per call; a change of the node order rebuilds the graph, see `rebuild`)
@@ -2073,6 +2087,10 @@ template <class Impl> void CudaEngineT<Impl>::release_workspace() {
     }
   }
   impl->release_workspace();
+}
+template <class Impl> void CudaEngineT<Impl>::release_graph() {
+  release_workspace();
+  impl->release_graph();
 }
 template <class Impl> void CudaEngineT<Impl>::share_workspace(CudaEngineT& other) {
   Impl &E = *impl, &O = *other.impl;
@@ -2363,7 +2381,14 @@ template <class Impl> void CudaEngineT<Impl>::set_owned_rows(int64_t n_owned, in
   if (n_owned >= 0 && n_owned > n_total) throw std::invalid_argument("set_owned_rows: more owned rows than rows");
   impl->owned_rows = n_owned < 0 ? -1 : n_owned;
   impl->owned_total = n_owned < 0 ? -1 : n_total;
+  impl->core = false;
   impl->cover_full = false;
+}
+template <class Impl> void CudaEngineT<Impl>::set_core_rows(int64_t n_core, int64_t n_total) {
+  if (n_core >= 0 && (!n_core || n_core > n_total))
+    throw std::invalid_argument("set_core_rows: at least one core row and no more than the rows");
+  set_owned_rows(n_core, n_total);
+  impl->core = n_core >= 0;
 }
 template <class Impl> void CudaEngineT<Impl>::set_recompute_inputs(bool on) {
   impl->recompute_inputs = on;
@@ -2408,6 +2433,7 @@ template <class Impl> std::map<std::string, int64_t> CudaEngineT<Impl>::memory_r
   m["node_arena_used"] = E.arena_used * int64_t(sizeof(fp));
   m["conv_blocks"] = E.blocks_planned;
   m["last_blocks"] = E.last_rows ? E.blocks_planned : 0;  // (TM_LAST_BLOCKS: the whole last layer in those blocks)
+  m["core_rows"] = E.core_way;  // (set_core_rows: 1 the last layer ran for them alone, 2 for all rows)
   m["sph_blocks"] = E.sph_rows ? E.blocks_planned : 0;  // (TM_SPH_BLOCKS: the harmonics of one of them in memory)
   m["host_offload_streamed"] = 0;
   for (const auto& h : E.h_list)
@@ -2805,6 +2831,7 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
      // 2 its node order only
     const char* v = std::getenv("TM_HALO_OVERLAP");
     E.hx = v && *v ? std::max(0, std::min(2, std::atoi(v))) : std::max(0, E.hx_user);
+    if (E.core) E.hx = 0;  // (no halo)
     // a polar model's long-range sums go through the halo's all-reduce (set_halo_allreduce) from inside the
     // ops: with the overlap it could run while the transfer thread is in NCCL, and the ranks' collectives would
     // interleave in different orders. Keep the overlap's order and tiles (mode 2, the same bits) without the overlap.
@@ -3052,6 +3079,20 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
   }
   if (g.internal_shifts && Ne && !E.image_cells)
     throw std::invalid_argument("a graph prepared with image shifts needs the cells of every call");
+  struct Core {  // (on every way out)
+    CudaEngineImpl& E;
+    ~Core() {
+      if (E.core_on) E.repeated_weights = nullptr;
+      E.core_on = false;
+    }
+  } core_guard{E};
+  if (E.core && E.split_rows(N)) {
+    if (E.repeated_weights || E.alch_on || E.halo.on || E.lr || E.atom_vir_out || E.tile_rows || !E.out_values.empty() ||
+        !E.grad_out_values.empty())
+      throw std::invalid_argument("core rows do not run with weights, a domain halo, long-range ops, per-atom virials, "
+                                  "receiver tiles or values of the graph read out");
+    E.core_on = true;
+  }
   if (E.repeated_weights && (N != E.repeated_n || !repeated_allowed()))
     throw std::invalid_argument("repeated weights require one entry per node on an eligible graph");
   if (E.alch_on) {  // alchemical weights: the untiled plan of a graph from the caller's edge arrays
@@ -3125,7 +3166,8 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
     E.est_S = S;
     E.hk_plan = false;  // the choices below estimate plans without the host keep (choose_hkeep decides it last)
     int64_t rows = E.tile_rows;  // fixed by the user, or chosen when the untiled plan does not fit
-    const bool chooser_rows = rows == 0 && E.auto_tile && !E.alch && !E.repeated_weights;  // weighted calls run untiled
+    const bool chooser_rows =
+        rows == 0 && E.auto_tile && !E.alch && !E.repeated_weights && !E.core_on;  // weighted calls run untiled
     if (E.alch || E.repeated_weights) rows = 0;
     if (chooser_rows) rows = E.choose_tile_rows(N, Ne, grads);  // (also decides the host offload)
     // checkpointing replays only pure ops (the polar geometry is cached per call), receiver tiles leave the layers that
@@ -3156,10 +3198,21 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
     // untiled and the plan does not fit (tiling off, or the user's tile rows 0): checkpoint this call (polar
     // models too)
     // (when the tile chooser picked untiled, the same estimate already found that it fits)
-    const bool chooser_ran = E.tile_rows == 0 && E.auto_tile && !skip_ghosts && !E.alch && !E.repeated_weights;
-    if (!E.checkpoint && !E.active_tile_rows && (E.ckpt_mode == 1 || !chooser_ran) &&
-        E.choose_checkpoint(N, Ne, grads))
-      E.checkpoint = true;
+    const bool chooser_ran = chooser_rows && !skip_ghosts;
+    auto checkpoint_if_short = [&] {
+      if (E.core_on) E.ckpt_key[0] = -1;  // (chosen with and without weights)
+      if (!E.checkpoint && !E.active_tile_rows && (E.ckpt_mode == 1 || !chooser_ran) &&
+          E.choose_checkpoint(N, Ne, grads))
+        E.checkpoint = true;
+    };
+    checkpoint_if_short();
+    if (E.core_on) {
+      E.core_way = E.last_in_blocks(N, grads) ? 1 : 2;
+      if (E.core_way == 2) {
+        E.repeated_weights = E.core_weights(N);
+        checkpoint_if_short();
+      }
+    }
     if (E.checkpoint != ckpt_prev) E.stale_graph();  // a captured graph has the other schedule
     E.tile_ga = grads && E.tiles_atomic(E.active_tile_rows);
     E.tile_keep = 0;
@@ -3276,6 +3329,9 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
       throw std::runtime_error("the graph's edges were dropped for regeneration (regen_edges) but this call's plan is "
                                "not fully tiled: prepare the graph again");
   }
+  if (E.core_on && !E.repeated_weights && !E.last_rows)
+    throw std::logic_error("core rows: the plan does not run the last layer in blocks; set TM_LAST_BLOCKS=0 and report "
+                           "this");
   if ((E.alch || E.repeated_weights) && (E.active_tile_rows || E.y_tiled || E.geo_tiled || E.energy_tiled))
     throw std::runtime_error("alchemical weights: the plan is tiled (internal error)");
   if (E.alch || E.repeated_weights) {
@@ -3298,7 +3354,8 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
   {
     static const bool alias_on = env_flag("TM_ATT_ALIAS");
     static const bool ovw_on = env_on("TM_ATT_OVW");
-    if (alias_on && ovw_on && E.active_tile_rows == 0 && !E.checkpoint && !E.halo.on && !E.geo_tiled && !E.y_tiled) {
+    if (alias_on && ovw_on && E.active_tile_rows == 0 && !E.checkpoint && !E.halo.on && !E.geo_tiled && !E.y_tiled &&
+        !E.core_on) {
       for (auto& op : E.ops)
         if (const int w = conv_alias_input(E, *op); w >= 0) alias[size_t(w)] = 1;
       for (auto& op : E.ops) {
@@ -3686,6 +3743,8 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
     prof.begin("sys_energy");
     if (const int64_t na = E.active_tile_rows && !E.tiles.empty() ? E.tiles.back().n1 : N; na < N)  // skipped ghosts carry no energy
       CK(cudaMemsetAsync(E.final_node_energy.p + na, 0, sizeof(double) * size_t(N - na), E.stream));
+    if (E.core_on && E.last_rows)  // nor do the atoms around the core rows
+      CK(cudaMemsetAsync(E.final_node_energy.p + g.n_active, 0, sizeof(double) * size_t(N - g.n_active), E.stream));
     if ((E.alch || E.repeated_weights) && S) {  // node weights: the energy is sum_j w_j E_j
       if (N) k_alch_energy<<<nblocks(N, 256), 256, 0, E.stream>>>(N, E.alch_wn.p, node_e, E.alch_en.p);
       k_sys_energy<<<unsigned(S), 256, 256 * sizeof(double), E.stream>>>(g.sys_node_ptr.p, g.sys_nodes.p,
@@ -3786,7 +3845,7 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
   {
     static const bool ovw_on = env_on("TM_ATT_OVW");
     for (auto& v : E.values) v.grad_overwrite = false;
-    if (ovw_on && E.active_tile_rows == 0 && !E.checkpoint && !E.halo.on)
+    if (ovw_on && E.active_tile_rows == 0 && !E.checkpoint && !E.halo.on && !E.core_on)
       for (auto& op : E.ops)
         if (const int w = conv_gw_full_input(*op); w >= 0) E.val(w).grad_overwrite = true;
     std::vector<std::pair<fp*, int64_t>> regions = E.zero_init;
@@ -4381,7 +4440,8 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
   // (alchemical weights: run directly; a captured graph of the unweighted pipeline stays valid for later calls)
   // (phase marks: they synchronise the stream, which a capture forbids)
   const bool graph_eligible = graphs_on && (E.inputs.empty() || input_graphs) && !prof.on && N > 0 &&
-                              !E.atom_vir_out && !(E.lr && lr_boxed(E)) && !E.alch && !E.repeated_weights && !E.stage_hook;
+                              !E.atom_vir_out && !(E.lr && lr_boxed(E)) && !E.alch && !E.repeated_weights && !E.stage_hook &&
+                              !(E.core && E.split_rows(N));
   // Lazy sender lists and per-tile receiver blocks read list sizes back to the host during backward.
   // Host-offload debug statistics do the same. Stream capture forbids those synchronizations, even when
   // TM_GRAPH=1; preserve the memory plan and execute these schedules directly. Stored lists, untiled

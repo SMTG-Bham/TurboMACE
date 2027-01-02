@@ -23,6 +23,7 @@ struct HipNativeEngineImpl {
   int64_t choose_key[4] = {-1}, plan_key[8] = {-1};
   int64_t last_free_after = -1, reserve_ext = 0, reusable = 0;
   int64_t chosen_rows = 0, est_S = 1, h_host_need = 0;
+  bool host_room = false, h_refuse = false, h_refuse_key = false;
   bool est_f_given = false, est_wnode_free = false;
   bool h_offload = false, h_chosen = false, regrow_tiles = false, regrown = false, chosen_fallback = false;
   bool checkpoint = false;
@@ -40,9 +41,9 @@ struct HipNativeEngineImpl {
   void forget_choices() { choose_key[0] = -1; last_free_after = -1; regrown = chosen_fallback = false; }
   int64_t room_held(const char*, size_t) { return reusable - reserve_ext; }
   int64_t plan(int64_t, bool, int, bool) { ++plans; return 8 * GiB / sizeof(fp); }
-  int64_t tiled_need(int64_t, int64_t, bool, int64_t rows) { return GiB * (1 + rows / 1024); }
+  int64_t tiled_need(int64_t, int64_t, bool, int64_t rows) { return GiB * (1 + rows / 1024) / (h_offload ? 4 : 1); }
   bool choose_lazy(int64_t, int64_t, bool, int64_t, bool) { return false; }
-  bool h_host_room(int64_t) { return false; }
+  bool h_host_room(int64_t) { return host_room; }
   void materialise_edges() { assert(false); }
   double tile_regrow_share() { return .9; }
   int64_t lr_need_new(int64_t) { return 0; }
@@ -93,4 +94,24 @@ int main() {
   assert(select() == 2048);
   m.last_free_after = free_now;
   assert(select() == 4096 && m.regrown);
+
+  // No tiles fit in 1 GiB without the host offload, which a caller that has another way refuses.
+  m.forget_choices();
+  m.h_mode = -1;
+  m.host_room = true;
+  m.tile_keep = 7;
+  free_now = GiB;
+  assert(select() == 2048 && m.h_offload);
+  m.h_refuse = true;  // another rule: the choice above does not stand
+  for (int call = 0; call < 2; ++call) {
+    std::string what;
+    try { select(); } catch (const hip_detail::OutOfMemory& e) { what = e.what(); }
+    assert(what.find("out of memory") != std::string::npos);  // what the drivers look for
+    assert(!m.h_offload && m.tile_keep == 7);
+  }
+  m.est_S = 2;  // several structures
+  assert(select() > 0 && m.h_offload);
+  m.est_S = 1;
+  m.h_refuse = false;
+  assert(select() > 0 && m.h_offload);
 }

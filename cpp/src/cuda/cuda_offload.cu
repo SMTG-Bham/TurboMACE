@@ -473,7 +473,7 @@ void CudaEngineImpl::h_wait(size_t end_bytes) {
     while (h_ready.load() < end_bytes) std::this_thread::sleep_for(std::chrono::microseconds(50));
     h_wait_s += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
   }
-  if (h_prog_failed.load()) throw cuda_detail::OutOfMemory("host offload: registering the pinned host buffer failed");
+  if (h_prog_failed.load()) throw cuda_detail::OutOfMemory("host offload: out of memory registering the pinned host buffer");
 }
 
 // Split at host registration boundaries. Same-stream copies finish before

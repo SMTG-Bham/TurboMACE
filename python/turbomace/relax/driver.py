@@ -56,7 +56,7 @@ import torch
 
 from .._batching import (_atom_budget, _copy_atoms, _element_groups, _halved_budget,
                          _is_device_oom, _set_present_elements, _structure_list, _validate_batch_limits)
-from .._bricks import HostModel, may_cut, starts_cut
+from .._host_tiling import HostModel, before_offload, may_cut, starts_cut
 from .._driver_graph import EngineReserve, _release_for_optimizer, optimizer_work_bytes
 from .._evaluation import BatchedEvaluator, make_evaluator
 from .._segsum import Segments
@@ -780,7 +780,7 @@ class Relaxation(_SimulationConfig):
         try:
             for elements, part in _element_groups(tm, dev, items):
                 _set_present_elements(tm, elements)  # spline tables for the group's elements, built once
-                cut = [it for it in part if starts_cut(tm, it.n)]  # (see TurboMACE.bricks)
+                cut = [it for it in part if starts_cut(tm, it.n)]  # (see TurboMACE.host_tiling)
                 if cut:
                     part = [it for it in part if not starts_cut(tm, it.n)]
                 if batching == "serial":
@@ -815,6 +815,7 @@ class Relaxation(_SimulationConfig):
                         run.run()
                         cut += run.cut
                 if cut:  # state in host memory, no list to keep
+                    EngineReserve(tm, dev).close()  # (of a run on the device that did not fit)
                     _BatchedRelaxRun(cut, HostModel(tm), torch.device("cpu"), torch.float64, "cpu", optimizer, fmax, steps,
                                      cell, 0.0, None, 1, refill, structures, results, stats).run()
         finally:
@@ -912,7 +913,7 @@ class _BatchedRelaxRun:
     structures: object
     results: list
     stats: RelaxStats
-    cut: list = field(default_factory=list)  # structures that do not fit on the device and go on in bricks
+    cut: list = field(default_factory=list)  # structures that do not fit on the device and go on in host tiles
 
     def run(self):
         opt = self.optimizer.fresh()
@@ -1087,19 +1088,20 @@ class _BatchedRelaxRun:
                     fused, fuse = fused_step(b, opt, self.fmax, self.max_steps, r_list, restraint_virial), False
                     pos, cell = (pos, cell) if fused is None else (fused.pos, fused.cell)
                 rows = b.n_atoms + (3 * len(b.counts) if self.relax_cell else 0)
-                res = batch_evaluator.evaluate(
-                    b, pos, cell, rebuild=rebuild, virial=self.relax_cell, reserve=reserve,
-                    reserve_bytes=optimizer_work_bytes(opt, rows, len(b.counts), max(b.counts) + 3),
-                    node_energy=b.node_e is not None,
-                    **({"out": fused.out} if fused is not None and type(evaluator) is BatchedEvaluator else {}),
-                )
+                with before_offload(self.tm, b.n_atoms if len(b.counts) == 1 else 0):
+                    res = batch_evaluator.evaluate(
+                        b, pos, cell, rebuild=rebuild, virial=self.relax_cell, reserve=reserve,
+                        reserve_bytes=optimizer_work_bytes(opt, rows, len(b.counts), max(b.counts) + 3),
+                        node_energy=b.node_e is not None,
+                        **({"out": fused.out} if fused is not None and type(evaluator) is BatchedEvaluator else {}),
+                    )
             except RuntimeError as exc:
                 if not _is_device_oom(self.kind, exc):
                     raise
                 self.stats.oom_retries += 1
                 if self.kind == "hip":
                     self.release(b.n_atoms, retry=b)
-                if len(b.counts) == 1:  # a single structure that does not fit: bricks go on, or report it as failed
+                if len(b.counts) == 1:  # a single structure that does not fit: go on in host tiles, or report it
                     if may_cut(self.tm, b.n_atoms) and not bool(b.done[0]):
                         it, (p_host, c_host) = b.items[0], (t.cpu().numpy() for t in _geometry(b))
                         self.cut.append(_Item(it.index, it.numbers, p_host.copy(), c_host[0].copy(), it.pbc,

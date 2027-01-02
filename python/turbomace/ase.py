@@ -14,7 +14,7 @@ from ase.calculators.calculator import Calculator, all_changes, equal
 from ase.stress import full_3x3_to_voigt_6_stress
 
 from . import _core
-from ._bricks import starts_cut
+from ._host_tiling import starts_cut
 from .embedding import features_from_atoms
 from ._env import env_get
 from .model import _PACKED_IO_MAX_ATOMS, _REGEN_CHECK_ATOMS, _check_pending_result, resolve_potential

@@ -33,7 +33,7 @@ import torch
 from .. import _core
 from .._batching import (_atom_budget, _element_groups, _halved_budget,
                          _is_device_oom, _set_present_elements, _structure_list, _validate_batch_limits)
-from .._bricks import HostModel, may_cut, starts_cut
+from .._host_tiling import HostModel, before_offload, may_cut, starts_cut
 from .._driver_graph import EngineReserve
 from .._env import env_off, env_set
 from .._evaluation import BatchedEvaluator, make_evaluator
@@ -1042,7 +1042,7 @@ class MD(_SimulationConfig):
                 raise ValueError("shared bias walkers require one element partition")
             for elements, part in parts:
                 _set_present_elements(tm, elements)  # spline tables for the group's elements, built once
-                cut = [] if cfg["units"] else [it for it in part if starts_cut(tm, it.n)]  # (see TurboMACE.bricks)
+                cut = [] if cfg["units"] else [it for it in part if starts_cut(tm, it.n)]  # (see TurboMACE.host_tiling)
                 if cut:
                     part = [it for it in part if not starts_cut(tm, it.n)]
                 if part:
@@ -1050,6 +1050,7 @@ class MD(_SimulationConfig):
                     run.run()
                     cut += run.cut
                 if cut:  # state in host memory, no list to keep
+                    EngineReserve(tm, dev).close()  # (of a run on the device that did not fit)
                     _BatchedMDRun(cut, HostModel(tm), torch.device("cpu"), "cpu", dict(cfg, skin=0.0), None, 1,
                                   structures, results, stats).run()
         finally:
@@ -1188,7 +1189,7 @@ class _BatchedMDRun:
     structures: object
     results: list
     stats: MDStats
-    cut: list = field(default_factory=list)  # structures that do not fit on the device and go on in bricks
+    cut: list = field(default_factory=list)  # structures that do not fit on the device and go on in host tiles
 
     def run(self):
         self.sync_kind = "mps" if self.dev.type == "mps" else self.kind  # the Metal state speculates too
@@ -1264,7 +1265,7 @@ class _BatchedMDRun:
         return True
 
     def give_up(self, it):
-        """A structure alone does not fit on the device: it goes on in bricks from its last completed step, or
+        """A structure alone does not fit on the device: it goes on in host tiles from its last completed step, or
         finishes as failed."""
         if not self.cfg.get("units") and may_cut(self.tm, it.n):
             it.rng_state = None  # (of the device's generator; noise="hash" needs none)
@@ -1277,7 +1278,8 @@ class _BatchedMDRun:
         if self.kind == "hip" and self.dev.type == "cuda":
             with torch.cuda.device(self.dev):
                 return self._run_batch(items)
-        return self._run_batch(items)
+        with before_offload(self.tm, 0 if len(items) > 1 or self.cfg.get("units") else items[0].n):
+            return self._run_batch(items)
 
     def _run_batch(self, items):
         steps = self.cfg["steps"]

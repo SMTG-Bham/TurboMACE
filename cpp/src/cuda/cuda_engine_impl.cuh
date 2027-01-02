@@ -410,9 +410,9 @@ struct COp {
   COp* block_with = nullptr;  // the other op of the pair (this call)
   int64_t block_rows = 0;     // rows in a block, 0: the whole graph at once
   // In the last layer (TM_LAST_BLOCKS) the output of the linear and that output's gradient hold one block's rows too, and
-  // a pass of the convolution runs one block: the one from row block_at
+  // a pass of the convolution runs one block: the one from row block_at, up to row block_end at most
   bool block_last = false;
-  int64_t block_at = 0;
+  int64_t block_at = 0, block_end = 0;
   // the passes an untiled call takes can run on ranges of rows (the convolution), the backward in calls of its own
   virtual bool blocks_ok(CudaEngineImpl&, bool /*grads*/) { return false; }
   virtual bool blocks_apart(CudaEngineImpl&) { return false; }
@@ -721,6 +721,16 @@ struct CudaEngineImpl {
   // owned rows, so the ghosts' per-node layer work is skipped (their layer inputs come from the halo exchange)
   int64_t owned_rows = -1, owned_total = -1;
   bool split_rows(int64_t N) const { return owned_rows > 0 && owned_rows < N && owned_total == N; }
+  // Core rows (set_core_rows): the graph is open and holds the surroundings of its first owned_rows atoms, and the energy
+  // is that of those atoms. They are sorted as owned rows are. The last layer runs for them alone where it runs in
+  // blocks (last_rows); otherwise every row runs, and the other atoms' energies have the weight 0 (repeated_weights).
+  bool core = false, core_on = false;  // set; this call
+  int core_way = 0;                    // the last such call: 1 the last layer's blocks, 2 weights
+  DBuf<double> core_w;
+  const double* core_weights(int64_t N);
+  bool last_dry = false;  // what the last plan, a dry one too, found for the last layer (last_rows)
+  bool last_in_blocks(int64_t N, bool grads);
+  int64_t last_end() const { return core_on ? g.n_active : g.N; }  // the rows that the last layer's blocks cover
   bool cover_full = false;  // a conv outside every tiled segment: the tiles cover the ghosts too
   int64_t tile_cover() const;  // rows the tiles cover: g.n_active when the ghosts can be skipped, else g.N
   // the current view is the one tile of a domain's owned rows and holds every edge of the graph (TM_HALO_WHOLE)
@@ -1265,6 +1275,31 @@ struct CudaEngineImpl {
     plan_key[0] = -1;
     drop_graph();
   }
+  // Also what the last graph and its cell list left: these buffers only grow, and the graphs that follow may be far
+  // smaller. The next call needs a new graph, as after a failed one.
+  void release_graph() {
+    release_workspace();
+    cudaEvent_t const ev = g.scr_ev;
+    g = DGraph();
+    g.scr_ev = ev;
+    for (DValue& v : values)
+      if (v.kind == Kind::Edge) v.data = Slot(), v.grad = Slot();
+    for (auto* b : {&g_vec, &f_int, &w_node, &tile_w, &vir_acc, &vir_part, &final_node_energy, &atom_w, &zbl_dv, &cl_xw,
+                    &st_pos, &st_shift, &st_en, &st_fo, &st_vi, &st_ne})
+      *b = DBuf<double>();
+    for (auto* b : {&t_snodes, &t_sedges, &c_snodes, &c_sedges, &ts_snodes, &ts_sedges, &ts_snodes1, &ts_sedges1,
+                    &lz_keys, &lz_vals, &lz_flag, &rg_val, &rg_val2, &rg_snd, &rg_sh, &tile_snd, &tile_sh, &tile_snd1,
+                    &tile_sh1, &cl_sys, &cl_bin, &cl_order, &cl_bstart, &cl_wrap, &cl_inv})
+      *b = DBuf<int32_t>();
+    for (auto* b : {&t_sptr, &c_sptr, &ts_sptr, &ts_sptr1, &lz_idx, &rg_seg}) *b = DBuf<int64_t>();
+    for (auto* b : {&lz_tmp, &rg_tmp, &cl_tab}) *b = DBuf<char>();
+    for (auto* b : {&rg_key, &rg_key2}) *b = DBuf<unsigned long long>();
+    scratch = DBuf<fp>();
+    dead_zeroed[0] = dead_zeroed[1] = nullptr;
+    version = cells_version = tile_key[0] = srch.epoch = -1;
+    prepared = false;
+    forget_choices();
+  }
   // One workspace for engines that compute one after the other (CudaEngineT::share_workspace): the buffers of
   // each_workspace hold nothing that a later call needs, and move to the engine that computes (take_workspace)
   struct SharedWorkspace {
@@ -1467,6 +1502,7 @@ struct CudaEngineImpl {
     const char* e = std::getenv("TM_H_OFFLOAD");
     return e ? (std::string(e) == "0" ? 0 : 1) : -1;
   }();
+  bool h_refuse = false, h_refuse_key = false;  // set_refuse_offload, and its value when choose_tile_rows last chose
   bool h_offload = false;  // this call: plan with the offload (choose_tile_rows / choose_offload)
   bool h_chosen = false;   // choose_tile_rows' offload decision for its key
   int64_t h_key[5] = {-1, -1, -1, -1, -1};  // choose_offload (fixed tile rows)

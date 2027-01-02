@@ -55,6 +55,10 @@ class CudaEngineT {
   void set_host_offload(int mode);
   int host_offload() const;
   bool host_offload_active() const;
+  // A call on one structure whose tiles would take the automatic host offload throws OutOfMemory instead: its caller
+  // cuts the structure into host tiles. Off by default.
+  void set_refuse_offload(bool on);
+  bool refuse_offload() const;
   // Domain halo (set_halo): overlap each layer's halo exchange with the work that does not need the ghost rows.
   // -1 (default) and 0 off, 1 overlap, 2 the overlap's node order and tiles without it (A/B, bit-identical to 1).
   // TM_HALO_OVERLAP, when set, overrides it. With 1 the exchange callback runs on a thread of its own while the engine
@@ -164,6 +168,11 @@ class CudaEngineT {
   // [0, n_owned) and ghosts after them (input order). With a halo set, tiled layers then skip the ghost rows
   // (their layer inputs come from the exchange). n_owned < 0 clears it. Takes effect at the next graph build.
   void set_owned_rows(int64_t n_owned, int64_t n_total);
+  // Graphs of n_total rows hold their first n_core atoms (input order) and the surroundings of those, and the energy is
+  // that of the first n_core alone: forces are its derivatives for every atom, and node_energy means nothing beyond
+  // them. Where the last layer runs in blocks of receivers (TM_LAST_BLOCKS), it then leaves the other rows out. For
+  // untiled calls of one device. Set it before prepare_graph, as the nodes are sorted by it. -1, -1: off.
+  void set_core_rows(int64_t n_core, int64_t n_total);
   void set_cell_list(int64_t N, int64_t S, uintptr_t positions, uintptr_t system, uintptr_t tab, uintptr_t bin_id,
                      uintptr_t wrap, uintptr_t xw, uintptr_t order, uintptr_t bin_start, int64_t n_bin_start,
                      double cutoff, bool self_interaction, uintptr_t stream);
@@ -213,6 +222,9 @@ class CudaEngineT {
   // Free the node arena and tile buffers (synchronizes); the next compute() allocates them again. For large
   // systems before building a new neighbour list, which would otherwise not fit next to them.
   void release_workspace();
+  // Also free the arrays of the last graph, which only grow: before graphs that are far smaller. The next call needs a
+  // new graph (prepare_graph).
+  void release_graph();
   // Keep one workspace for this engine and `other` (and those that `other` shares with), for engines on one device that
   // compute one after the other, such as the models of a committee: the engine that computes takes the node arena, the
   // edge geometry, the harmonics and the tile buffers from the one before. Each keeps its graph, tables and results.
