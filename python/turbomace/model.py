@@ -682,14 +682,7 @@ class TurboMACE:
         self._prepared = None  # (version, N, E, S) of the graph the CUDA engine owns (prepare_graph)
         self._graph_cache = _cuda_io.GraphIndexCache()  # compute_graph's device index arrays (CUDA)
         self._prepared_counts = False  # it was prepare_graph_counts (may exceed 2^31 edges)
-        self._dispersion_state = None
-        if dispersion is not None:
-            from .dispersion import _DispersionState
-            target = self.device if self._hip_dispersion else (idx if self.is_cuda else "cpu")
-            self._dispersion_state = _DispersionState(dispersion, self.atomic_numbers, target,
-                                                      single=self.is_cuda and precision != "fp64")
-            if self.device == "cpu" and (dispersion.atm or dispersion.model == "d4"):
-                self.engine.auto_threads = False  # the last bits of these sums depend on the thread count
+        self._set_dispersion(dispersion)
         if elements is not None:
             self.engine.set_present_elements(self.species_of(elements).tolist())
             prepare = getattr(self.engine, "prepare", None) if self.is_cuda else None
@@ -2496,6 +2489,27 @@ class TurboMACE:
         getattr(self.engine, "check_geometry_synced", self.engine.check_geometry)()
         names = {"e": "energy", "f": "forces", "w": "dE_dstrain"}
         return {names[k]: v for k, v in res.items()}
+
+    def _set_dispersion(self, dispersion):
+        """Evaluate the correction ``dispersion`` (``None``: none) with this model."""
+        self.dispersion, self._dispersion_state = dispersion, None
+        if dispersion is not None:
+            from .dispersion import _DispersionState
+
+            index = int(self.device.split(":")[1]) if self.is_cuda else None
+            self._dispersion_state = _DispersionState(
+                dispersion, self.atomic_numbers, self.device if self._hip_dispersion else "cpu" if index is None else index,
+                single=self.is_cuda and self.precision != "fp64")
+            if self.device == "cpu" and (dispersion.atm or dispersion.model == "d4"):
+                self.engine.auto_threads = False  # the last bits of these sums depend on the thread count
+
+    def _with_dispersion(self, dispersion):
+        """This model and ``dispersion`` on the same engine, for :meth:`_add_correction` beside the calls of the model."""
+        from copy import copy
+
+        both = copy(self)
+        both._set_dispersion(dispersion)
+        return both
 
     def _add_host_dispersion(self, positions, species, system, S, version, cells, pbc, atomic_numbers,
                              total_charges, energy, F, W, NE, start_cells=None):

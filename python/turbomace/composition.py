@@ -24,6 +24,18 @@ def _sum_outputs(parts, keys):
     return total
 
 
+def corrected(model):
+    """Whether ``model`` is a loaded model on the CPU or CUDA with D2, D3 or D4."""
+    return (getattr(getattr(model, "dispersion", None), "model", None) in ("d2", "d3", "d4") and hasattr(model, "program")
+            and (model.device == "cpu" or getattr(model, "is_cuda", False)))
+
+
+def same_program(a, b):
+    """Whether two programs are the same model, with the same weights."""
+    return (a is b or a.meta == b.meta and [op.to_json() for op in a.ops] == [op.to_json() for op in b.ops]
+            and a.tensors.keys() == b.tensors.keys() and all(np.array_equal(a.tensors[k], b.tensors[k]) for k in a.tensors))
+
+
 @contextmanager
 def without_correction(*models):
     """The models without their dispersion correction, which the caller adds by :meth:`TurboMACE._add_correction`."""

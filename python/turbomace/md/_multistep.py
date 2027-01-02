@@ -17,7 +17,7 @@ import os
 import numpy as np
 
 from .._evaluation import make_evaluator
-from ..composition import SumModel, _SumEvaluator, without_correction
+from ..composition import SumModel, _SumEvaluator, corrected, same_program, without_correction
 
 
 def check_ensemble(ensemble):
@@ -45,9 +45,9 @@ def split_model(model, fast, every):
     from ..program import Program
 
     options = {}
-    if isinstance(fast, (str, os.PathLike)) and _corrected(model):
+    if isinstance(fast, (str, os.PathLike)) and corrected(model):
         fast = Program.load(os.fspath(fast))
-    if isinstance(fast, Program) and _corrected(model) and _same_program(model.program, fast):
+    if isinstance(fast, Program) and corrected(model) and same_program(model.program, fast):
         return CorrectionSplit(model, every)
     if isinstance(fast, (Program, str, os.PathLike)):
         options = dict(device=str(model.device), precision=getattr(model, "precision", "fp64"))
@@ -55,17 +55,6 @@ def split_model(model, fast, every):
             options["num_threads"] = getattr(model, "num_threads", None)
     return SplitModel(model, resolve_potential(fast, "fast_model", needs=("compute_torch", "_batched_evaluator"),
                                                **options), every)
-
-
-def _corrected(model):
-    """Whether ``model`` is a loaded model on the CPU or CUDA with D2, D3 or D4."""
-    return (getattr(getattr(model, "dispersion", None), "model", None) in ("d2", "d3", "d4") and hasattr(model, "program")
-            and (model.device == "cpu" or getattr(model, "is_cuda", False)))
-
-
-def _same_program(a, b):
-    return (a is b or a.meta == b.meta and [op.to_json() for op in a.ops] == [op.to_json() for op in b.ops]
-            and a.tensors.keys() == b.tensors.keys() and all(np.array_equal(a.tensors[k], b.tensors[k]) for k in a.tensors))
 
 
 def _engines(model):
