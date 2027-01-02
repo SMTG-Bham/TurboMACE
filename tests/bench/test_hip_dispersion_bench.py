@@ -22,7 +22,7 @@ def test_real_cpu_controls(scope, kind, geometry, skin):
     assert not report["profiles"] and report["timing"]["atom_steps_per_second"] > 0
     assert len(report["timing"]["samples_seconds"]) == 2
     assert (report["short_range_edges"] is None) == (scope == "dispersion")
-    assert report["timed_rebuilds"] == (2 if not skin and scope != "short-range" else 0)
+    assert report["timed_rebuilds"] == 0  # the correction on the CPU keeps no neighbour list
     assert max(report["cpu_max_abs"].values()) < 2e-9
     assert max(report["repeat_max_abs"].values()) < 2e-9
 
