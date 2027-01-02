@@ -471,7 +471,11 @@ batch might cover, use
 [`turbomace bench liquid-mts --windows`](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/README.md#estimate-batches-of-consecutive-langevin-steps).
 It compares three predictors along the same full-force trajectory.
 The [water and copper measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/langevin-windows-2026-12-29.md)
-give the cost each batch would have to meet. Production MD is unchanged.
+give the cost each batch would have to meet. Add `--walkers` to compare
+against the same number of independent trajectories. In the
+[matched CPU runs](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/langevin-walkers-2026-12-30.md),
+independent trajectories gave higher aggregate force throughput at every
+tested width of eight or more. Production MD is unchanged.
 
 ## Opt-in quartic NVE
 

@@ -556,6 +556,45 @@ def test_window_predictor_uses_only_preceding_completed_steps():
     assert plain["first_match"] == pytest.approx(np.exp(-.5 * np.arange(2, 11)**2).mean())
 
 
+def test_window_variance_and_unused_slots_include_corrections_and_the_last_call():
+    from bench.liquid_windows import batch_moments, screen
+
+    # Branch probabilities change with the next start. Enumerate complete
+    # paths so a recurrence assuming identical independent batches fails.
+    rng = np.random.default_rng(1280)
+    for steps, width in [(9, 4), (7, 7), (8, 2), (6, 1)]:
+        probs = rng.uniform(size=(steps, width - 1))
+
+        def paths(i, count, weight):
+            if i == steps:
+                yield count, weight
+                return
+            end = min(i + width, steps)
+            for k in range(i, end - 1):
+                p = probs[i, k - i]
+                yield from paths(k + 1, count + 1, weight * (1 - p))
+                weight *= p
+            yield from paths(end, count + 1, weight)
+
+        outcomes = list(paths(0, 0, 1.))
+        assert sum(p for k, p in outcomes) == pytest.approx(1.)
+        mean = sum(k*p for k, p in outcomes)
+        variance = sum((k - mean)**2*p for k, p in outcomes)
+        assert batch_moments(probs) == pytest.approx((mean, variance))
+        assert batch_moments(np.zeros_like(probs)) == (steps, 0.)
+        assert batch_moments(np.ones_like(probs)) == ((steps + width - 1) // width, 0.)
+
+    # Always match. Only the last call has unused lanes.
+    ideal = np.zeros((11, 2, 3))
+    row, = screen(ideal, ideal, 2, [4], "last")["windows"]
+    assert row["batches"] == 3 and row["batch_sd"] == 0
+    assert row["unused_slots"] == 3 and row["utilization"] == .75
+    # Always correct the first step, which still counts towards progress.
+    row, = screen(np.full_like(ideal, 50.), ideal, 2, [4], "none")["windows"]
+    assert row["batches"] == 9 and row["batch_sd"] == 0
+    assert row["unused_slots"] == 27 and row["utilization"] == .25
+
+
 def test_window_checks_inputs_before_reporting_cost():
     from bench.liquid_windows import coefficients, expected_batches, match_probability, screen
 
@@ -620,9 +659,14 @@ def test_langevin_window_driver(dimer, tmp_path, monkeypatch):
     root = Path(__file__).resolve().parents[2]
     assert benchmarks.resolve("liquid-mts", ["--windows", "--help"], root) == ("bench.liquid_windows", ["--help"])
 
+    batches = []
+
     def compute(atoms, **kwargs):
         if isinstance(atoms, list):
+            batches.append(np.stack([frame.positions for frame in atoms]))
             batch = np.concatenate([compute(item)["forces"] for item in atoms])
+            if len(batches) == bad_walker:
+                batch[-1, 0] += 1.
             return {"forces": batch + float(bad_batch and len(atoms) > 1)}
         r = atoms.positions[1, 0] - atoms.positions[0, 0] + 8.
         f = np.zeros((2, 3))
@@ -630,7 +674,7 @@ def test_langevin_window_driver(dimer, tmp_path, monkeypatch):
         f[0] = -f[1]
         return {"energy": 0., "forces": f}
 
-    bad_batch = False
+    bad_batch, bad_walker = False, None
     monkeypatch.setattr(turbomace, "load", lambda *a, **k: SimpleNamespace(compute=compute))
     model = tmp_path / "test.tmace"
     model.write_bytes(b"test model id")
@@ -666,3 +710,52 @@ def test_langevin_window_driver(dimer, tmp_path, monkeypatch):
             cost = result["full_us"][str(size)] + size * result["cheap_us"]
             assert row["force_only_ratio"] == pytest.approx(units / cost)
             assert row["batch_budget_for_2x_us"] == pytest.approx(.5 * units - size * result["cheap_us"])
+
+    assert "walker_us" not in result
+    batches.clear()
+    controls = [*args, str(output), "--walkers"]
+    windows(controls)
+    control, = json.loads(output.read_text())["results"]
+    assert control["seed"] == 1279 and list(control["walker_us"]) == ["2", "4"]
+    assert len(control["cheap_samples_us"]) == 2
+    assert control["cheap_us"] == pytest.approx(np.median(control["cheap_samples_us"]))
+    for kind in ("full", "walker"):
+        for size, median in control[f"{kind}_us"].items():
+            samples = control[f"{kind}_samples_us"][size]
+            assert len(samples) == 2 and min(samples) > 0
+            assert median == pytest.approx(np.median(samples))
+
+    # One warmup, then two timed rounds. Rotate the single, consecutive and walker
+    # groups together. The first walker rejoins the true path at its measured step.
+    assert list(map(len, batches)) == [1, 2, 4, 2, 4, 2, 4, 2, 4, 1, 4, 2, 4, 1, 2]
+    np.testing.assert_array_equal(batches[3], batches[4][:2])
+    np.testing.assert_array_equal(batches[7], batches[8][:2])
+    np.testing.assert_array_equal(batches[8][0], batches[2][0])
+    np.testing.assert_array_equal(batches[12][0], batches[2][1])
+    for index in (4, 8, 12):
+        assert len(np.unique(batches[index], axis=0)) == 4
+    for method, record in control["predictors"].items():
+        original = result["predictors"][method]
+        assert record["first_match"] == original["first_match"]
+        for row, prior in zip(record["windows"], original["windows"], strict=True):
+            assert row["batches"] == prior["batches"]
+            w, emitted = row["width"], row["steps_per_batch"]
+            cost = control["full_us"][str(w)] + w * control["cheap_us"]
+            walker_rate = .5 * 1.e3 * w / control["walker_us"][str(w)]
+            assert row["walker_ps_per_s"] == pytest.approx(walker_rate)
+            assert row["force_ps_per_s"] == pytest.approx(.5 * 1.e3 * emitted / cost)
+            assert row["ratio_to_walkers"] == pytest.approx(row["force_ps_per_s"] / walker_rate)
+
+    first = list(batches)
+    batches.clear()
+    windows(controls)
+    for a, b in zip(batches, first, strict=True):
+        np.testing.assert_array_equal(a, b)
+
+    # Corrupt only the final lane of a timed independent batch.
+    batches.clear()
+    bad_walker = 9
+    output.unlink()
+    with pytest.raises(AssertionError, match="walker batch differs"):
+        windows(controls)
+    assert not output.exists()

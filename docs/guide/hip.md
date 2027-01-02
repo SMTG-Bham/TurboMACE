@@ -255,9 +255,14 @@ fallback fails a spline run. Inspect `radial_methods`, `spline_bytes`,
 error can exceed its target even when every prediction passes.
 
 `--require-table` checks the method the engine used. It does not configure
-the engine. It applies to the default and extra spline modes. Omit it to
-allow any supported table or use `TM_BSPLINE=1` with
-`--require-table bspline` for a separate CPU comparison. Exact modes
+the engine. It applies to the default and extra spline modes. The generated
+HIP engine builds cubic tables on the host. A HIP report must show `cubic`
+even when the option is omitted. For a separate CPU control, the runner
+also accepts `bspline` and `xtable`. The latter requires an eligible distance
+transform. For example, use `--cpu-control` with `TM_BSPLINE=1` and
+`--require-table bspline`. Neither backend uses the six-coefficient
+`quintic` tables. See the [capability matrix](../reference/capabilities.md#model-options).
+An unsupported request exits before checkpoint loading. Exact modes
 always require zero table bytes. The runner matches every radial output
 ID and the total bytes on the first prediction, both repeats, after
 workspace release and at the end of each mode. Check `radial_output_ids`
