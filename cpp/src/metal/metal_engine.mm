@@ -155,7 +155,12 @@ void MetalEngine::set_halo(const std::vector<int64_t>& send_off, const int32_t* 
   if (impl->split_built) impl->version = -1;
 }
 // a sorted graph is rebuilt at the next call (stage_graph: skip_ghosts no longer matches split_built)
-void MetalEngine::clear_halo() { impl->halo = MHalo{}; }
+void MetalEngine::clear_halo() {
+  impl->halo = MHalo{};
+  impl->lr_reduce = {};
+  impl->lr_first = false;
+  polar_domain(*impl, false);
+}
 void MetalEngine::set_atom_virial_output(double* p) { impl->atom_vir = p; }
 void MetalEngine::set_atom_virial_output_device(MetalBufferRef r) { impl->atom_vir_dev = r; }
 

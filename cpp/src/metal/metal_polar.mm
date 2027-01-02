@@ -291,7 +291,7 @@ void polar_domain(MetalEngineImpl& E, bool halo) {
   if (!E.polar) return;
   Engine::LrDomain& D = E.polar->host.lr_domain;
   if (!halo || !E.lr_reduce) {
-    D.ghost.clear();
+    D.clear();
     return;
   }
   D.ghost.assign(size_t(E.g.N), 0);
