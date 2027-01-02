@@ -4,7 +4,8 @@
 
 - CUDA calls of 131,072 atoms and more that fit without tiles need less memory. The last layer runs forward and then
   backward for one block of atoms after the other, so its features and their gradients take the memory of one block.
-  Energies per atom keep their bits. `TM_LAST_BLOCKS=0` runs the layer as before.
+  With MACE-MPA-0 on a B200, 486,680 atoms take 20.7 instead of 23.8 GiB in fp32 and 196,520 atoms 18.6 instead of
+  20.0 GiB in fp64, at most 0.5% slower. Energies per atom keep their bits. `TM_LAST_BLOCKS=0` runs the layer as before.
 
 - CUDA calls of one structure that search their neighbours anew (`skin=0`, or a structure that changes) take less time
   again. Since 0.1.1 the engine had counted the pairs of lists that PyTorch searched, above 4,096 atoms, although all
