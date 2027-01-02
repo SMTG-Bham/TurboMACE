@@ -188,7 +188,7 @@ For MD, set `balance` on `MD` to an imbalance threshold such as 1.1. The domain 
 
 ## Keep the full edge list out of device memory
 
-From 131,072 atoms, calls, molecular dynamics and relaxations on CUDA do not build a neighbour list. The search counts the neighbours of each atom, and the engine finds them from its cells of atoms: once for every new list, which takes 5 bytes per pair of neighbours instead of 36, or again for every tile where even that does not fit. Then `model.engine.memory_report()["regen_active"]` is 1. `engine.regen_edges = 0` or `TM_COUNTS_GRAPH=0` build the list.
+From 131,072 atoms, calls, molecular dynamics and relaxations on CUDA make a neighbour list in two steps. The search counts the neighbours of each atom, and the engine writes the list itself from its cells of atoms. That takes 5 bytes per pair of neighbours instead of 36. Where a cell in tiles has no room for it either, every tile finds its own neighbours each time it runs, and `model.engine.memory_report()["regen_active"]` is 1. `engine.regen_edges = 0` or `TM_COUNTS_GRAPH=0` take the list of the search.
 
 With the CUDA neighbour backend and automatic or zero skin, the ASE calculator uses the same search as `compute` above 262,144 atoms, anew for changed coordinates. Set a positive skin explicitly to retain the Verlet list. Dispersion and models with additional system inputs retain their usual paths.
 
