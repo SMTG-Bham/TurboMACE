@@ -37,6 +37,14 @@
   atoms with a fixed bond and angle takes 0.23 ms instead of 24, one with 12 connected bonds 0.24 ms instead of 45, and
   one with `FixCom` 0.29 ms instead of 0.88.
 
+- Nudged elastic bands stay on the GPU during `run_fire`, `run_anderson` and `AutoNEB`. Two or three CUDA kernels take
+  the step instead of NumPy, and the neighbour list is kept between steps. On a B200 with MACE-MPA-0 medium a step of 7
+  images takes 37 to 64% less time in fp32 and 32 to 56% less in fp64 for 40 to 5,000 atoms per image. Results change by
+  rounding. Set `TM_NEB_FUSED=0` for the steps on the host.
+- A step of `Dimer` takes 9 to 27% less time on a B200 for structures from a CIF file or with a space group in `info`. A
+  displaced probe shares everything but its positions with the centre, instead of a full copy of the `Atoms` object.
+  Results are unchanged, also for `MinimumModeFollowing`.
+
 - CUDA calls of one structure that search their neighbours anew (`skin=0`, or a structure that changes) take less time
   again. Since 0.1.1 the engine had counted the pairs of lists that PyTorch searched, above 4,096 atoms, although all
   lie within the cutoff, and the stress of a single structure took the longer path of batches.
@@ -456,6 +464,11 @@
 - [MD can evaluate D4 or the three-body term of D3 every few steps](docs/guide/md.md#evaluate-d4-or-the-three-body-term-every-few-steps):
   with the file of the model itself as `fast_model`, only the dispersion correction enters every `full_every` steps. One
   copy of the model in memory serves all steps.
+- A `Committee` whose members have the same D2, D3 or D4 correction evaluates it once instead of once for each member, on
+  the CPU and CUDA, in `compute`, MD and relaxations. Results are unchanged.
+- `pimd(..., contraction=Contraction(Dispersion(...), beads=...))` evaluates D2, D3 or D4 on fewer beads without a second
+  model, on the CPU and CUDA. Passing the base model loaded with that correction now also evaluates the correction alone.
+  Before, the contracted beads evaluated the model twice and kept two more neighbour lists and graphs. Results are unchanged.
 - [Relaxed-ion scans](docs/guide/scans.md#relax-internal-coordinates)
   batch fixed-cell relaxations before fitting volumes or differentiating
   stress. The equilibrated volume series can feed a phonon calculation.

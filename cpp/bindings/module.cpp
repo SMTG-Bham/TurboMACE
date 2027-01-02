@@ -2,11 +2,14 @@
 #include "lowering_binding.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <limits>
 #include <new>
 #include <vector>
+
+#include <nanobind/stl/array.h>
 
 #include "turbomace/neighbors.hpp"
 #include "turbomace/relax_host.hpp"
@@ -16,6 +19,7 @@
 #include "turbomace/md_chain.hpp"
 #include "turbomace/md_host.hpp"
 #include "turbomace/pimd_ring.hpp"
+#include "turbomace/band.hpp"
 #include "turbomace/bonds.hpp"
 #include "turbomace/internals.hpp"
 #include "turbomace/md_couple.hpp"
@@ -485,6 +489,50 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
   m.def("_internals_host", [](const InternalArgs& a, int field, uintptr_t x, uintptr_t u, double h) {
     return internals_host(a, BondField(field), x, u, h);
   });
+  // the step of elastic bands (turbomace._band, TM_NEB_FUSED)
+  nb::class_<BandStepArgs>(m, "BandStepArgs")
+      .def(nb::init<>())
+      .def("set_cell", [](BandStepArgs& a, const std::array<double, 9>& cell, const std::array<double, 9>& reciprocal) {
+        std::copy(cell.begin(), cell.end(), a.cell);
+        std::copy(reciprocal.begin(), reciprocal.end(), a.reciprocal);
+      })
+      .def_rw("images", &BandStepArgs::images)
+      .def_rw("atoms", &BandStepArgs::atoms)
+      .def_rw("climb", &BandStepArgs::climb)
+      .def_rw("e_first", &BandStepArgs::e_first)
+      .def_rw("e_last", &BandStepArgs::e_last)
+      .def_rw("radius", &BandStepArgs::radius)
+      .def_rw("n_min", &BandStepArgs::n_min)
+      .def_rw("dt", &BandStepArgs::dt)
+      .def_rw("a", &BandStepArgs::a)
+      .def_rw("maxstep", &BandStepArgs::maxstep)
+      .def_rw("dtmax", &BandStepArgs::dtmax)
+      .def_rw("finc", &BandStepArgs::finc)
+      .def_rw("fdec", &BandStepArgs::fdec)
+      .def_rw("astart", &BandStepArgs::astart)
+      .def_rw("fa", &BandStepArgs::fa)
+      .def_rw("pairs", &BandStepArgs::pairs)
+      .def_rw("scale", &BandStepArgs::scale)
+      .def_rw("first", &BandStepArgs::first)
+      .def_rw("last", &BandStepArgs::last)
+      .def_rw("springs", &BandStepArgs::springs)
+      .def_rw("fixed", &BandStepArgs::fixed)
+      .def_rw("x", &BandStepArgs::x)
+      .def_rw("energy", &BandStepArgs::energy)
+      .def_rw("forces", &BandStepArgs::forces)
+      .def_rw("x_new", &BandStepArgs::x_new)
+      .def_rw("v", &BandStepArgs::v)
+      .def_rw("f", &BandStepArgs::f)
+      .def_rw("anchor", &BandStepArgs::anchor)
+      .def_rw("ds", &BandStepArgs::ds)
+      .def_rw("df", &BandStepArgs::df)
+      .def_rw("x_last", &BandStepArgs::x_last)
+      .def_rw("f_last", &BandStepArgs::f_last)
+      .def_rw("state", &BandStepArgs::state)
+      .def_rw("scratch", &BandStepArgs::scratch)
+      .def_rw("status", &BandStepArgs::status)
+      .def_rw("ticket", &BandStepArgs::ticket);
+  m.def("_band_step_host", [](const BandStepArgs& a) { band_step_host(a); });
   // averages over symmetry operations (turbomace.constraints.symmetry); addresses as above
   nb::class_<SymmetryArgs>(m, "SymmetryArgs")
       .def(nb::init<>())
@@ -1444,6 +1492,7 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
       .def_rw("cell", &RelaxStepArgs::cell)
       .def_rw("fire", &RelaxStepArgs::fire);
   m.def("relax_step", [](const RelaxStepArgs& a, uintptr_t stream) { cuda_relax_step(a, stream); });
+  m.def("_band_step_cuda", [](const BandStepArgs& a, uintptr_t stream) { band_step_cuda(a, stream); });
   m.def("_bonds_cuda", [](const BondArgs& a, int field, uintptr_t x, uintptr_t u, double h, uintptr_t stream) {
     bonds_cuda(a, BondField(field), x, u, h, stream);
   });
