@@ -389,7 +389,7 @@ Change settings on `model.engine`. Inspect [Capability matrix](capabilities.md) 
 | `reserve_external` | `0` | Budget this many additional bytes for the caller outside the GPU engine. |
 | `regrow_tiles` | CUDA `True`, HIP `False` | Revisit automatic tile sizes using the memory left after a previous tiled call. |
 | `sender_chunk_rows` | `0` | Split an untiled CUDA or HIP convolution sender pass into receiver chunks of this many rows. Zero selects one pass. |
-| `tile_geometry` | CUDA `-1`, HIP `0` | Store geometry for the whole graph (0), recompute per tile if eligible (1), or choose from available memory (−1). |
+| `tile_geometry` | CUDA `-1`, HIP `0` | Store geometry for the whole graph (0) or recompute it per tile if eligible (1). Automatic (−1): per tile. For the owned atoms of a domain in one tile, available memory decides. |
 | `node_virial` | CUDA `-1`, HIP `1` | With tiled geometry, keep a virial per atom (1), reduce per system up to 64 systems (0), or reduce per system with lazy lists (−1). |
 | `keep_narrow` | CUDA `64`, HIP `0` | Retain local values with at most this many columns while replaying a tiled layer. Zero replays all widths. |
 | `recompute_inputs` | CUDA `True`, HIP `False` | Rebuild graph-derived inputs just before a replaying tiled layer's backward pass. |

@@ -126,7 +126,7 @@ def test_tradeoff_switches_keep_results(precision):
     e.tile_rows = 7
     e.checkpointing = True
     e.keep_tiles = 0
-    e.tile_geometry = 1  # fixed: lazy lists would otherwise switch the automatic geometry choice
+    e.tile_geometry = 1
     e.node_virial = 1  # the per-system virial sums another way (test below)
     ref = None
     for lazy, narrow, rec in itertools.product((0, 1), (0, 64), (False, True)):
@@ -157,7 +157,7 @@ def test_tile_geometry_switch(name, precision):
     ref = tm.compute_graph(g, node_energy=True)
     tol = 1e-12 if precision == "fp64" else 1e-5
     e.tile_rows = 7
-    outs = {}
+    outs, tiled = {}, {}
     for mode in (1, 0, 1, 0, -1):
         e.tile_geometry = mode
         out = tm.compute_graph(g, node_energy=True)
@@ -168,8 +168,10 @@ def test_tile_geometry_switch(name, precision):
             assert np.abs(out[k] - ref[k]).max() / scale < tol, (mode, k)
             if mode in outs:
                 assert np.array_equal(outs[mode][k], out[k]), (mode, k)  # deterministic per mode
-        outs[mode] = out
-    assert not e.geometry_tiled  # small graph: auto keeps geometry graph-sized
+        outs[mode], tiled[mode] = out, e.geometry_tiled
+    assert tiled[-1] == tiled[1]  # automatic: per tile, whatever memory is free
+    for k in ref:
+        assert np.array_equal(outs[-1][k], outs[1][k]), k
 
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
@@ -290,7 +292,7 @@ def test_many_system_tiled_virials(n_sys, precision):
         gs, _, _ = build_graph([atoms[s]], tm.r_max, tm.species_of)
         one = tm.compute_graph(gs)["dE_dstrain"][0]
         assert np.abs(one - ref["dE_dstrain"][s]).max() <= tol * vscale[s], s
-    e.tile_geometry = 1  # the per-tile force and virial kernels (auto keeps a small graph's geometry graph-sized)
+    e.tile_geometry = 1  # the per-tile force and virial kernels
     outs = {}
     for rows in (7, 40):
         e.tile_rows = rows

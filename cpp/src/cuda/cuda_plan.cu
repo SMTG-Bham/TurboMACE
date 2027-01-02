@@ -1647,6 +1647,10 @@ int64_t CudaEngineImpl::choose_hk_dev(int64_t N, int64_t Ne, bool grads, int64_t
 bool CudaEngineImpl::choose_geo(int64_t N, int64_t Ne, bool grads, int64_t rows) {
   if (!rows) return false;
   if (geo_mode >= 0) return geo_mode == 0;
+  // Tiles are there to save memory, and the geometry of the whole graph saves only 3 to 4% of a call for 16 KB (fp32) or
+  // 26 KB (fp64) per atom (MACE-MPA-0, SrTiO3). The room left decides for a domain whose owned rows are one tile (or its
+  // interior rows are, TM_HALO_OVERLAP).
+  if (rows < tile_cover() && !(halo.on && g.split3 && rows == g.n_interior)) return false;
   if (lazy_lists) return false;  // memory is short already
   if (geo_key[0] == N && geo_key[1] == Ne && geo_key[2] == int64_t(grads) && geo_key[3] == rows &&
       geo_key[4] == int64_t(checkpoint) && geo_key[5] == int64_t(tile_keep))
