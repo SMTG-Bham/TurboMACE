@@ -376,10 +376,13 @@ class Engine {
       bool grad, in, out, known;  // copied from the arena before a list of nodes, and to it after
     };
     std::vector<Copy> copies;
-    void begin(int64_t lo, int64_t hi, int64_t range) const;
-    void after() const;
-    void back() const;
-    void back(const int32_t* nodes, int64_t n) const;
+    LedRun(Engine& e, size_t first, size_t last, int64_t n)
+        : eng(e), a(first), b(last), most(n), zero(last - first), runs(last - first, 0) {}
+    // Virtual because the HIP module compiles the convolution (conv_host.hpp) without engine.cpp.
+    virtual void begin(int64_t lo, int64_t hi, int64_t range) const;
+    virtual void after() const;
+    virtual void back() const;
+    virtual void back(const int32_t* nodes, int64_t n) const;
     void done() const { tm_block = NodeBlock{}; }
   };
   const LedRun* led = nullptr;  // set for the op that leads
