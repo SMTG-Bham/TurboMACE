@@ -47,6 +47,8 @@ constexpr int kPad = vc::kRefPad;
 constexpr int kLevels = ImageTable::kLevels;
 constexpr std::int64_t kTileAtoms = 1000;      // of the smallest system, from which pairs are taken in tiles
 constexpr std::int64_t kChunkPairs = 2200000;  // pairs whose sums are stored at a time (up to 160 bytes each)
+constexpr double kLaneImages = 1600.0;  // threads of a pair: at most this times its images over the pairs of a launch
+constexpr std::int64_t kSingleLanePairs = 400000;  // pairs from which one thread each is fastest in single precision
 
 // One system of the batch.
 struct System {
@@ -155,14 +157,66 @@ __device__ __forceinline__ Images images_of(const View& v, const System& sys, st
 
 // ---------------------------------------------------------------- the sums over images
 
-// A pair takes ``Lanes`` threads: one, or a warp when each pair has many images.
-template <int Lanes, bool Derivatives, bool Virial>
+template <class Real>
+struct Translation {
+  Real x, y, z;
+};
+__device__ __forceinline__ Translation<double> translation(const View& v, int t, double) { return {v.x[t], v.y[t], v.z[t]}; }
+__device__ __forceinline__ Translation<float> translation(const View& v, int t, float) {
+  const float4 x = v.single[t];
+  return {x.x, x.y, x.z};
+}
+
+// Call ``image(x, y, z, r2)`` for the displacements within ``cutoff2`` among the first ``count`` of a pair, or for those
+// that fall to lane ``lane`` of the ``Lanes`` that share it.
+template <class Real, int Lanes = 1, class Image>
+__device__ __forceinline__ void for_each_image(const View& v, const Images& at, int count, double cutoff2, bool self,
+                                               bool& bad, Image&& image, int lane = 0) {
+  const Real bx = static_cast<Real>(at.b[0]), by = static_cast<Real>(at.b[1]), bz = static_cast<Real>(at.b[2]);
+  const Real limit = static_cast<Real>(cutoff2);
+  for (int t = at.first + lane; t < at.first + count; t += Lanes) {
+    const Translation<Real> n = translation(v, t, Real{});
+    const Real x = bx + n.x, y = by + n.y, z = bz + n.z;
+    const Real r2 = fma(x, x, fma(y, y, z * z));
+    if (self && r2 == Real{}) continue;  // an atom is not its own neighbour
+    if (!(r2 >= static_cast<Real>(math::kCnExclusionR2))) bad = true;
+    if (r2 <= limit) image(x, y, z, r2);
+  }
+}
+
+template <class Real>
+struct Vector {
+  Real x{}, y{}, z{};
+  __device__ __forceinline__ void add(Real a, Real dx, Real dy, Real dz) {
+    x = fma(a, dx, x);
+    y = fma(a, dy, y);
+    z = fma(a, dz, z);
+  }
+};
+template <class Real>
+struct Tensor {  // xx yy zz yz xz xy
+  Real v[6]{};
+  __device__ __forceinline__ void add(Real a, Real dx, Real dy, Real dz) {
+    const Real ax = a * dx, ay = a * dy, az = a * dz;
+    v[0] = fma(ax, dx, v[0]);
+    v[1] = fma(ay, dy, v[1]);
+    v[2] = fma(az, dz, v[2]);
+    v[3] = fma(ay, dz, v[3]);
+    v[4] = fma(ax, dz, v[4]);
+    v[5] = fma(ax, dy, v[5]);
+  }
+};
+
+// A pair takes ``Lanes`` threads, more where the pairs of a batch are few. ``Real`` is the type of the terms and of each
+// thread's sums.
+template <class Real, int Lanes, bool Derivatives, bool Virial>
 __global__ void image_sums(View v, int first_system, int last_system, std::int64_t pairs) {
   const std::int64_t thread = static_cast<std::int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
   const int lane = static_cast<int>(thread % Lanes);
   const std::int64_t slot = thread / Lanes;
-  if (slot >= pairs) return;
-  const std::int64_t p = v.first_pair + slot;
+  const bool within = slot < pairs;  // the last warp may have threads without a pair, which only join its sums
+  if (!within && (Lanes == 1 || slot - vc::lane_id() / Lanes >= pairs)) return;
+  const std::int64_t p = v.first_pair + (within ? slot : 0);
   while (first_system < last_system) {  // the last system that starts at or before the pair
     const int middle = (first_system + last_system + 1) / 2;
     if (v.systems[middle].pair <= p) first_system = middle;
@@ -174,55 +228,45 @@ __global__ void image_sums(View v, int first_system, int last_system, std::int64
   if (j * (j + 1) / 2 > k) --j;
   else if ((j + 1) * (j + 2) / 2 <= k) ++j;
   const std::int64_t i = k - j * (j + 1) / 2;
-  const vc::PairConst& pc = v.m.pair[v.species[sys.atom + i] * v.m.n_species + v.species[sys.atom + j]];
+  const int kind = v.species[sys.atom + i] * v.m.n_species + v.species[sys.atom + j];
 
   const Images at = images_of(v, sys, i, j);
-  const double* b = at.b;
-  const int last = at.last_cn > at.last_pair ? at.last_cn : at.last_pair;
-
-  const double krc = math::kKcn * pc.rc_cn, s8 = v.m.s8 * pc.kappa;
-  double s = 0.0, f = 0.0;
-  math::Vec3 grad_s{0.0, 0.0, 0.0}, grad_f{0.0, 0.0, 0.0};
-  vc::Sym6 vir_s, vir_f;
+  const Real krc = vc::counting_radius(v.m, kind, Real{}), cn_cutoff2 = static_cast<Real>(v.m.cn_cutoff2);
+  const Real disp2_cutoff2 = static_cast<Real>(v.m.disp2_cutoff2);
+  const vc::Damping<Real> constants = vc::damping(v.m, kind, Real{});
+  Real s{}, f{};
+  Vector<Real> grad_s, grad_f;
+  Tensor<Real> vir_s, vir_f;
   bool bad = false;
-  for (int t = lane; t < last; t += Lanes) {
-    const math::Vec3 d{b[0] + v.x[at.first + t], b[1] + v.y[at.first + t], b[2] + v.z[at.first + t]};
-    const double r2 = d.x * d.x + d.y * d.y + d.z * d.z;
-    if (i == j && r2 == 0.0) continue;  // an atom is not its own neighbour
-    if (!(r2 >= math::kCnExclusionR2)) bad = true;
-    if (t < at.last_cn && r2 <= v.m.cn_cutoff2) {
-      const double inv = ::rsqrt(r2);
-      const double e = ::exp(math::kKcn - krc * inv), cf = 1.0 / (1.0 + e);
-      s += cf;
-      if constexpr (Derivatives) {
-        const double q = -(cf * cf) * e * krc * (inv * inv * inv);
-        const math::Vec3 qd{q * d.x, q * d.y, q * d.z};
-        grad_s.x += qd.x;
-        grad_s.y += qd.y;
-        grad_s.z += qd.z;
-        if constexpr (Virial) vir_s.add_outer(qd, d);
-      }
-    }
-    if (t < at.last_pair && r2 <= v.m.disp2_cutoff2) {
-      const double r4 = r2 * r2;
-      const double d6 = r4 * r2 + pc.r0_6, d8 = r4 * r4 + pc.r0_8;
-      const double q = 1.0 / (d6 * d8);  // both reciprocals from one division
-      const double t6 = d8 * q, t8 = d6 * q;
-      f += v.m.s6 * t6 + s8 * t8;
-      if constexpr (Derivatives) {
-        const double h = -r4 * (6.0 * v.m.s6 * (t6 * t6) + 8.0 * s8 * r2 * (t8 * t8));
-        const math::Vec3 hd{h * d.x, h * d.y, h * d.z};
-        grad_f.x += hd.x;
-        grad_f.y += hd.y;
-        grad_f.z += hd.z;
-        if constexpr (Virial) vir_f.add_outer(hd, d);
-      }
-    }
-  }
+  // (the translations are sorted, and those of the coordination number end first)
+  for_each_image<Real, Lanes>(
+      v, at, within ? max(at.last_cn, at.last_pair) : 0, max(v.m.cn_cutoff2, v.m.disp2_cutoff2), i == j, bad,
+      [&](Real x, Real y, Real z, Real r2) {
+        if (r2 <= cn_cutoff2) {
+          const Real inv = vc::inverse_root(r2);
+          const Real e = vc::exponential(static_cast<Real>(math::kKcn) - krc * inv), cf = vc::reciprocal(Real{1} + e);
+          s += cf;
+          if constexpr (Derivatives) {
+            const Real q = -(cf * cf) * e * krc * (inv * inv * inv);
+            grad_s.add(q, x, y, z);
+            if constexpr (Virial) vir_s.add(q, x, y, z);
+          }
+        }
+        if (r2 <= disp2_cutoff2) {
+          Real h;
+          f += vc::rational_pair(constants, r2, h);
+          if constexpr (Derivatives) {
+            grad_f.add(h, x, y, z);
+            if constexpr (Virial) vir_f.add(h, x, y, z);
+          }
+        }
+      },
+      lane);
   if (bad) *v.bad = 1;
-  const auto put = [&](double* out, double value) {
-    if constexpr (Lanes > 1) value = vc::warp_sum(value);
-    if (lane == 0) *out = value;
+  const auto put = [&](double* out, Real sum) {
+    double value = sum;
+    for (int offset = Lanes / 2; offset > 0; offset /= 2) value += __shfl_down_sync(vc::kAllLanes, value, offset);
+    if (within && lane == 0) *out = value;
   };
   put(v.s + slot, s);
   put(v.f + slot, f);
@@ -403,32 +447,6 @@ __device__ __forceinline__ void for_each_pair(const View& v, int item, Pair&& pa
 
 __device__ __forceinline__ int pair_kind(const View& v, const System& sys, int i, int j) {
   return v.species[sys.atom + i] * v.m.n_species + v.species[sys.atom + j];
-}
-
-template <class Real>
-struct Translation {
-  Real x, y, z;
-};
-__device__ __forceinline__ Translation<double> translation(const View& v, int t, double) { return {v.x[t], v.y[t], v.z[t]}; }
-__device__ __forceinline__ Translation<float> translation(const View& v, int t, float) {
-  const float4 x = v.single[t];
-  return {x.x, x.y, x.z};
-}
-
-// Call ``image(x, y, z, r2)`` for the displacements within ``cutoff2`` among the first ``count`` of a pair.
-template <class Real, class Image>
-__device__ __forceinline__ void for_each_image(const View& v, const Images& at, int count, double cutoff2, bool self,
-                                               bool& bad, Image&& image) {
-  const Real bx = static_cast<Real>(at.b[0]), by = static_cast<Real>(at.b[1]), bz = static_cast<Real>(at.b[2]);
-  const Real limit = static_cast<Real>(cutoff2);
-  for (int t = at.first; t < at.first + count; ++t) {
-    const Translation<Real> n = translation(v, t, Real{});
-    const Real x = bx + n.x, y = by + n.y, z = bz + n.z;
-    const Real r2 = fma(x, x, fma(y, y, z * z));
-    if (self && r2 == Real{}) continue;  // an atom is not its own neighbour
-    if (!(r2 >= static_cast<Real>(math::kCnExclusionR2))) bad = true;
-    if (r2 <= limit) image(x, y, z, r2);
-  }
 }
 
 template <class Real>
@@ -950,21 +968,36 @@ struct DispersionBatch::Impl {
         }
       }
     }
-    // Threads for one pair: a warp where the pairs are few and have many images each.
-    lanes = work > 128.0 * static_cast<double>(pairs) ? vc::kWarpSize : 1;
+    mean_images = pairs == 0 ? 0.0 : work / static_cast<double>(pairs);
     moved = true;
     ready = true;
     return true;
   }
 
-  template <int Lanes>
+  template <class Real, int Lanes>
   void sum_images(const View& v, const Chunk& c, bool derivatives, bool virial, cudaStream_t caller) {
     const unsigned blocks = blocks_for(c.pairs * Lanes, vc::kWarpBlock);
     const int last = c.system + c.systems - 1;
-    if (virial) image_sums<Lanes, true, true><<<blocks, vc::kWarpBlock, 0, caller>>>(v, c.system, last, c.pairs);
-    else if (derivatives) image_sums<Lanes, true, false><<<blocks, vc::kWarpBlock, 0, caller>>>(v, c.system, last, c.pairs);
-    else image_sums<Lanes, false, false><<<blocks, vc::kWarpBlock, 0, caller>>>(v, c.system, last, c.pairs);
+    if (virial) image_sums<Real, Lanes, true, true><<<blocks, vc::kWarpBlock, 0, caller>>>(v, c.system, last, c.pairs);
+    else if (derivatives) image_sums<Real, Lanes, true, false><<<blocks, vc::kWarpBlock, 0, caller>>>(v, c.system, last, c.pairs);
+    else image_sums<Real, Lanes, false, false><<<blocks, vc::kWarpBlock, 0, caller>>>(v, c.system, last, c.pairs);
     VF_LAUNCH_CHECK(caller);
+  }
+
+  template <class Real>
+  void sum_images(const View& v, const Chunk& c, bool derivatives, bool virial, cudaStream_t caller) {
+    // Few pairs with many images take many threads each. Two threads beat one until single precision fills the GPU.
+    const double fitting = kLaneImages * mean_images / static_cast<double>(c.pairs);
+    int lanes = sizeof(Real) == 8 || c.pairs < kSingleLanePairs ? 2 : 1;
+    while (lanes < vc::kWarpSize && 2 * lanes <= fitting) lanes *= 2;
+    switch (lanes) {
+      case 1: return sum_images<Real, 1>(v, c, derivatives, virial, caller);
+      case 2: return sum_images<Real, 2>(v, c, derivatives, virial, caller);
+      case 4: return sum_images<Real, 4>(v, c, derivatives, virial, caller);
+      case 8: return sum_images<Real, 8>(v, c, derivatives, virial, caller);
+      case 16: return sum_images<Real, 16>(v, c, derivatives, virial, caller);
+      default: return sum_images<Real, 32>(v, c, derivatives, virial, caller);
+    }
   }
 
   template <class Real>
@@ -1060,14 +1093,14 @@ struct DispersionBatch::Impl {
     v.e = v.g + n;
     v.vir = v.e + n;
     v.bad = bad;
+    unsigned long long single = single_pairs;
+    vanderfast::env::count("TM_D3_FP32", single, "0 or 1");
     if (tiles != 0) {
       v.dw = v.du + contracted_rows * kPad;
       v.tiles = d_tiles.data();
       v.parts = warps_per_tile(tiles);
-      unsigned long long single = single_pairs;
       v.counts = reinterpret_cast<unsigned long long*>(v.vir + 6 * n);
       v.grad = v.counts + n;
-      vanderfast::env::count("TM_D3_FP32", single, "0 or 1");
       if (single != 0) sum_tiles<float>(v, energy, forces, virial, node_energy, caller);
       else sum_tiles<double>(v, energy, forces, virial, node_energy, caller);
     }
@@ -1075,8 +1108,8 @@ struct DispersionBatch::Impl {
       if (tiles != 0) break;
       if (c.atoms == 0) continue;
       v.first_pair = c.pair;
-      if (lanes == 1) sum_images<1>(v, c, derivatives, virial != nullptr, caller);
-      else sum_images<vc::kWarpSize>(v, c, derivatives, virial != nullptr, caller);
+      if (single != 0) sum_images<float>(v, c, derivatives, virial != nullptr, caller);
+      else sum_images<double>(v, c, derivatives, virial != nullptr, caller);
       const auto blocks = static_cast<unsigned>(vc::warp_grid(c.atoms));
       if (derivatives) {
         atom_weights<true, false><<<blocks, vc::kWarpBlock, 0, caller>>>(v, c.atom, c.atoms);
@@ -1109,7 +1142,7 @@ struct DispersionBatch::Impl {
   std::vector<int4> shifts;             // integer translations and the system that owns them
   std::vector<Bin> bins;
   std::int64_t tiles = 0;  // 0: the sums of the pairs are stored
-  int lanes = 1;
+  double mean_images = 0.0;  // of a pair
   bool ready = false, moved = false, collect = false;  // cells set; not yet on the device; with other translations
 
   mutable std::mutex mutex;
