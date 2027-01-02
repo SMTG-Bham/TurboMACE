@@ -410,6 +410,26 @@ def test_batch_of_d3_in_tiles(single, cuda, monkeypatch):
 
 
 @pytest.mark.parametrize("single", [False, True])
+@pytest.mark.parametrize("cells", [(3, 3, 3), (2, 4, 4), (3, 3, 4), (4, 4, 3), (4, 4, 4), (5, 5, 9)])
+def test_threads_of_a_pair(cells, single, cuda):
+    """Copper in cells of 108 to 900 atoms, whose pairs take 32, 16, 8, 4, 2 and 2 (in fp32: 1) threads each."""
+    from ase.build import bulk
+
+    config, atoms = Dispersion(method="pbe"), bulk("Cu", cubic=True) * cells
+    atoms.rattle(0.1, seed=4)
+    n, numbers, cell = len(atoms), atoms.numbers.astype(np.int32), np.array(atoms.cell)
+    native = _core.DispersionBatch(numbers, np.zeros(n, dtype=np.int32), 1, config.resolved_parameters, cuda, single_pairs=single)
+    assert native.set_cells(cell[None], np.ones((1, 3), dtype=bool))
+    expected = config.create_context(numbers, device="cpu").evaluate(atoms.positions, cell, [True] * 3, True, True, True)
+    for forces, virial in ((True, True), (True, False), (False, False)):
+        actual = _batch_call({"native": native, "n": 1}, atoms.positions, forces, virial, True)
+        native.check()
+        for key, value in actual.items():
+            np.testing.assert_allclose(value.reshape(np.shape(expected[key])), expected[key], rtol=0,
+                                       atol=(1e-5 if single else 1e-11) * np.abs(expected[key]).max(), err_msg=key)
+
+
+@pytest.mark.parametrize("single", [False, True])
 def test_tiles_match_the_kernels_of_large_cells(single, cuda):
     """Systems above the limit of stored sums, next to each other in a batch."""
     from ase.build import bulk

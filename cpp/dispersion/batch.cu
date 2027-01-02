@@ -47,6 +47,8 @@ constexpr int kPad = vc::kRefPad;
 constexpr int kLevels = ImageTable::kLevels;
 constexpr std::int64_t kTileAtoms = 1000;      // of the smallest system, from which pairs are taken in tiles
 constexpr std::int64_t kChunkPairs = 2200000;  // pairs whose sums are stored at a time (up to 160 bytes each)
+constexpr double kLaneImages = 1600.0;  // threads of a pair: at most this times its images over the pairs of a launch
+constexpr std::int64_t kSingleLanePairs = 400000;  // pairs from which one thread each is fastest in single precision
 
 // One system of the batch.
 struct System {
@@ -966,8 +968,7 @@ struct DispersionBatch::Impl {
         }
       }
     }
-    // Threads for one pair: a warp where the pairs are few and have many images each.
-    lanes = work > 128.0 * static_cast<double>(pairs) ? vc::kWarpSize : 1;
+    mean_images = pairs == 0 ? 0.0 : work / static_cast<double>(pairs);
     moved = true;
     ready = true;
     return true;
@@ -985,9 +986,11 @@ struct DispersionBatch::Impl {
 
   template <class Real>
   void sum_images(const View& v, const Chunk& c, bool derivatives, bool virial, cudaStream_t caller) {
-    unsigned long long threads = static_cast<unsigned long long>(lanes);
-    vanderfast::env::count("TM_D3_LANES", threads);
-    switch (threads) {
+    // Few pairs with many images take many threads each. Two threads beat one until single precision fills the GPU.
+    const double fitting = kLaneImages * mean_images / static_cast<double>(c.pairs);
+    int lanes = sizeof(Real) == 8 || c.pairs < kSingleLanePairs ? 2 : 1;
+    while (lanes < vc::kWarpSize && 2 * lanes <= fitting) lanes *= 2;
+    switch (lanes) {
       case 1: return sum_images<Real, 1>(v, c, derivatives, virial, caller);
       case 2: return sum_images<Real, 2>(v, c, derivatives, virial, caller);
       case 4: return sum_images<Real, 4>(v, c, derivatives, virial, caller);
@@ -1139,7 +1142,7 @@ struct DispersionBatch::Impl {
   std::vector<int4> shifts;             // integer translations and the system that owns them
   std::vector<Bin> bins;
   std::int64_t tiles = 0;  // 0: the sums of the pairs are stored
-  int lanes = 1;
+  double mean_images = 0.0;  // of a pair
   bool ready = false, moved = false, collect = false;  // cells set; not yet on the device; with other translations
 
   mutable std::mutex mutex;
