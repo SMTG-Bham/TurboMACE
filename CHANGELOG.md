@@ -163,6 +163,11 @@
   the memory of dE/dvec, which is free until the backward pass (`TM_EDGE_SHARE=0` for separate memory). Results are
   unchanged. With the smaller buffers SrTiO3 with 20,000 to 70,000 atoms takes 4 to 6% less memory with MACE-MPA-0 on a
   B200, and a step with a new list takes up to 21% less time (8,640 atoms, fp64).
+- MD of 100,000 atoms and more on CUDA needs less memory. It looks at the skin after every step, where it kept the state
+  of up to 16 steps before: 22,511 instead of 23,273 MiB for 486,680 atoms with MACE-MPA-0 in fp32 on a B200, in the same
+  time. In tiles `skin="auto"` also takes 0.1 instead of 0.5 Å: 9,869 instead of 10,795 MiB for the same cell and 37,189
+  instead of 40,985 for 2,560,000 atoms, with steps that take 1 to 1.5% less time. `TM_MD_SYNC=16` and `skin=0.5` restore
+  the former ways.
 - Cells that are 12 to 18% larger run without tiles on CUDA. Where a call would need tiles otherwise, the spherical
   harmonics stay in memory for one block of atoms at a time, and each pass of a convolution makes them again from the
   edge vectors (`TM_SPH_BLOCKS`). With MACE-MPA-0 and SrTiO3, 4.42 instead of 3.89 million atoms (fp32) and 2.37 instead

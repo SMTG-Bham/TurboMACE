@@ -599,7 +599,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_MD_REBUILD_CACHE=0` | Rebuild host neighbour-search and skin data on fixed-cell MD rebuilds. The default NVIDIA CUDA cache checks displacements directly in Cartesian coordinates. |
 | `TM_MD_NVT_TUNE=0` | Disable automatic [fixed-cell NVT scheduling](../guide/md.md#fixed-cell-nvt) on SM100 with Langevin or Bussi. Enabled by default for eligible runs. Below 1,024 atoms the narrower automatic skin is only for fp64 models. |
 | `TM_MD_NVE_TUNE=0` | Disable the automatic [sparse-output NVE schedule](../guide/md.md#sparse-output-nve) on eligible single-system SM100 runs. Explicit numeric skins bypass it. |
-| `TM_MD_SYNC=n` | Maximum MD steps between host skin and finite-value checks (default 16 on CUDA and Metal, 1 on CPU). |
+| `TM_MD_SYNC=n` | Maximum MD steps between host skin and finite-value checks (default 16 on CUDA below 100,000 atoms and on Metal, else 1). |
 | `TM_PIMD_CENTROID=1` | Enable centroid-based candidate-pair lists for path-integral MD on CPU or CUDA. |
 | `TM_PIMD_BIAS_OVERLAP=0` | On CUDA, compute a PLUMED bias after the model's results reach the host instead of while the device computes them. |
 | `TM_PIMD_FUSED=0` | Take the ring-polymer half steps with tensor operations instead of one native loop on the CPU or one CUDA kernel. Read when a run starts. The trajectories agree to rounding. |
