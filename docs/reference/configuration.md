@@ -389,7 +389,7 @@ Change settings on `model.engine`. Inspect [Capability matrix](capabilities.md) 
 | `reserve_external` | `0` | Budget this many additional bytes for the caller outside the GPU engine. |
 | `regrow_tiles` | CUDA `True`, HIP `False` | Revisit automatic tile sizes using the memory left after a previous tiled call. |
 | `sender_chunk_rows` | `0` | Split an untiled CUDA or HIP convolution sender pass into receiver chunks of this many rows. Zero selects one pass. |
-| `tile_geometry` | CUDA `-1`, HIP `0` | Store geometry for the whole graph (0), recompute per tile if eligible (1), or choose from available memory (−1). |
+| `tile_geometry` | CUDA `-1`, HIP `0` | Store geometry for the whole graph (0) or recompute it per tile if eligible (1). Automatic (−1): per tile. For the owned atoms of a domain in one tile, available memory decides. |
 | `node_virial` | CUDA `-1`, HIP `1` | With tiled geometry, keep a virial per atom (1), reduce per system up to 64 systems (0), or reduce per system with lazy lists (−1). |
 | `keep_narrow` | CUDA `64`, HIP `0` | Retain local values with at most this many columns while replaying a tiled layer. Zero replays all widths. |
 | `recompute_inputs` | CUDA `True`, HIP `False` | Rebuild graph-derived inputs just before a replaying tiled layer's backward pass. |
@@ -444,21 +444,30 @@ engine with a fresh engine and repeats the check after workspace release.
 
 ## Threads
 
-By default a CPU model uses up to `OMP_NUM_THREADS` threads and finds out how many are
-fastest. Waking the threads takes longer with each of them, so a cell of 24 atoms can run
-more than twice as fast on 8 threads as on all 112 cores of a node. The first calls run
-with all threads, then with half of them and so on, for up to three calls each, as long as
-that saves at least 5% of the time. Calls on graphs of about the same size then keep the best
-count. Twice and half as many threads are tried again after 32 calls, and then less and less
-often. `model.engine.host_threads` gives the count of the last call. Calls that take 200 ms
-or longer, models with long-range terms, domains of a decomposition, D4 and D3 with the
-three-body term always use all threads.
+By default a CPU model uses `OMP_NUM_THREADS` threads, and in a long run on one structure it
+finds out whether fewer are faster. Waking the threads takes longer with each of them, so a
+cell of 24 atoms can run more than twice as fast on 8 threads as on all 112 cores of a node.
+The search starts after 100 calls of one model on graphs of about the same size, as in MD,
+and a new neighbour list counts like 8 calls less. It times half of the threads, then a
+quarter and so on, for up to three calls each, as long as that saves at least 5% of the time.
+The run then keeps the best count, and the counts next to it are tried again after 1,024
+calls and then less and less often. All other calls use all threads, because ending and
+starting threads takes longer than it saves: a program that goes back and forth between
+structures or between two models, calls that take longer than 150 empty loops (about 3 ms
+with 96 threads), models with long-range terms, domains of a decomposition, D4, and D3 with
+the three-body term. `model.engine.host_threads` gives the count of the last call.
 Energies, forces and stress have the same bits with any number of threads, apart from the
 last digits of D4 and the three-body term.
 
 `model.num_threads = 8` sets a fixed OpenMP count for inference, host neighbour search and
 host dispersion. `0` returns to the default, and `TM_AUTO_THREADS=0` turns the search off
 for all models. The calling thread's previous OpenMP settings are restored afterwards.
+
+On Linux the engine also looks where its threads run after their number has changed, after a
+slow call and once in 64 calls. Two threads on one core are separated, as the wait for the
+second one can make a call take a hundred times as long, and the kernel may need seconds to
+move it. No thread is bound to a core by this, and threads that you bind, as with
+`OMP_PROC_BIND=close`, stay where they are. `TM_SEPARATE_THREADS=0` turns it off.
 
 ## Warnings and fallbacks
 
@@ -501,6 +510,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_GRAPH_OVERLAP=0` | Disable overlapping an SM80 graph replacement with the current call. By default this applies to eligible untiled fp32 spline force and virial calls with static I/O in the automatic 2,048–4,096 atom window. Staged data, checkpointing and forced graph modes retain their original schedule. |
 | `TM_GRAPH_RESIZE=0` | Keep the earlier CUDA graph update policy. With default settings, fp32 and mixed single-system calls on a full A100 or B200 re-instantiate the executable on a change to 128–768 atoms. Fixed-size trajectories still use in-place updates. Explicit `TM_GRAPH_UPDATE` takes precedence. |
 | `TM_GRAPH_USER_STREAM=0` | Replay CUDA graphs on the engine's stream instead of the caller's. |
+| `TM_SEPARATE_THREADS=0` | Leave it to the kernel to move a CPU thread away from a core that it shares with another one. See [Threads](#threads). |
 | `TM_SHORT_CONV=0` | Disable the short basis and compact receiver extensions, retaining the earlier A100 mixed schedule at 192–288 atoms. |
 | `TM_FORCE_PREFETCH=0` | Disable early loads of the force gather indices on eligible degree-three graphs at 128–512 atoms on A100 and 208–296 atoms in mixed precision on B200. |
 | `TM_SM80_REBUILD=0` | Restore the previous native fp32 search on SM80. By default a fixed-cell rebuild at 8,193–65,536 atoms can use a stable radix sort and defer fractional coordinates until the cell changes. |
@@ -651,6 +661,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_TILE_HOST_SHARE=f` | Set the share of available host memory budgeted for tile values (default 0.25). |
 | `TM_TILE_HOST=0/1` | Disable (0) or request (1) keeping tiled CUDA intermediate results in pinned host memory. On HIP set `engine.tile_host_keep`. Automatic mode follows the pinned-memory budget and safety margin. |
 | `TM_TILE_KEEP=0/1` | Force replay (0) or retention (1) of tiled CUDA layer values. The default is automatic. |
+| `TM_TILE_LAST=0` | Run a tiled CUDA call's last layer over all tiles in the forward pass and replay it in the backward pass, as the other layers. By default a call with gradients runs each tile of that layer forward right before its backward, because nothing else needs its values, and so computes them once without keeping them. Results are the same bits. `memory_report()["tile_layers_once"]` is 1 where this applies. It does not in domains or long-range models, or on HIP. |
 | `TM_TILE_LOCAL_IDS=0` | Store global edge IDs in lazy CUDA tile lists. |
 | `TM_TILE_RESERVE_GB=x` | Set the first-call tile growth reserve in GiB (default 1). |
 
