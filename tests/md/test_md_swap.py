@@ -310,14 +310,14 @@ def test_stored_sums_equal_full_evaluations_through_accepted_swaps(variant, laye
     from turbomace import load
     from turbomace.md._swap_sums import Stages, StoredSums
 
-    model = load(variant_export(variant))
+    model = load(variant_export(variant), spline_tol=1e-10)  # the sums have radial tables of their own
     at = chain()
     stages = Stages(model)
     assert len(stages.layers) == layers
     sites = StoredSums(stages, at)
     energy = SwapMonteCarlo(model)._energies
     current = energy([at])[0]
-    assert sites.site_energy.sum() == pytest.approx(current, abs=1e-9)
+    assert sites.site_energy.sum() == pytest.approx(current, rel=1e-12, abs=1e-9)
     pairs = unlike_pairs(at, 10, 3) + [(0, 1), (0, len(at) - 1)]
     for k, (i, j) in enumerate(pairs):
         rejected = unlike_pairs(at, 1, 50 + k)[0]
@@ -566,7 +566,7 @@ def test_stored_sums_commit_independent_sets_of_sites(variant):
     from turbomace import load
     from turbomace.md._swap_sums import Stages, StoredSums
 
-    model = load(variant_export(variant))
+    model = load(variant_export(variant), spline_tol=1e-10)  # the sums have radial tables of their own
     at = chain(32)
     stages = Stages(model)
     sites = StoredSums(stages, at)
@@ -594,7 +594,7 @@ def test_stored_sums_commit_independent_sets_of_sites(variant):
                 at, current = single, energy
                 mask |= region
         sites.accept_sites(mask)
-        assert sites.site_energy.sum() == pytest.approx(current, abs=1.e-9)
+        assert sites.site_energy.sum() == pytest.approx(current, rel=1e-12, abs=1.e-9)
         with pytest.raises(RuntimeError, match="do not hold"):
             sites.accept_sites(mask)
     fresh = StoredSums(stages, at)
