@@ -2720,11 +2720,13 @@ struct CConv : COp {
   int64_t tile_block(int64_t rows, int64_t Z) const {
     return rows * host.ir_out.dim / (bs.nY * Z * (bs.projected ? 64 : bs.Kp));
   }
+  bool tile_choose(const CudaEngineImpl& E) override {
+    return tile_on = tile_basis(E, E.active_tile_rows) && E.h_bound != in[0] &&
+                     std::none_of(E.h_list.begin(), E.h_list.end(), [&](const auto& h) { return h.v == in[0]; });
+  }
   bool tile_now(CudaEngineImpl& E) {
     tile_rows = 0;
-    tile_on = tile_basis(E, E.active_tile_rows) && E.h_bound != in[0] &&
-              std::none_of(E.h_list.begin(), E.h_list.end(), [&](const auto& h) { return h.v == in[0]; });
-    if (!tile_on) return false;
+    if (!tile_choose(E)) return false;
 #if !defined(__HIPCC__)
     if (bs.projected) restore_basis(E);  // (the projection is that of a whole graph's distances)
 #endif
@@ -9303,6 +9305,7 @@ bool conv_whole_all(CudaEngineImpl& E) {
 }
 
 bool conv_tiles_atomic(CudaEngineImpl& E, int64_t rows) {
+  if (!conv_atomic_on()) return false;  // (also where no conv's input needs a gradient: the forces' sums follow)
   for (const auto& op : E.ops)
     if (auto* cv = dynamic_cast<CConv*>(op.get()); cv && E.val(cv->in[0]).needs_grad && !cv->tiles_planned(E, rows)) return false;
   return true;

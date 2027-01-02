@@ -43,6 +43,7 @@ vanderfast::HostOptions host_options() {
     options.c6_cache_bytes = static_cast<std::size_t>(std::min(value, limit)) << 20;
   }
   if (vanderfast::env::count("TM_D3_IMAGES", value)) options.image_sums = value != 0;
+  if (vanderfast::env::count("TM_D3_LIST", value)) options.columns = value == 0;
   if (vanderfast::env::count("TM_EEQ_MINRES", value)) {
     options.minres_min_atoms =
         static_cast<std::size_t>(std::min<unsigned long long>(value, std::numeric_limits<std::size_t>::max()));
@@ -118,6 +119,7 @@ struct HostDispersionContext::Impl {
     last["atm_simd"] = path.atm_simd ? 1.0 : 0.0;
     last["atm_kernel"] = static_cast<double>(path.atm_kernel);
     last["images"] = static_cast<double>(path.images);
+    last["columns"] = static_cast<double>(path.columns);
     last["c6_cache_bytes"] = static_cast<double>(path.c6_cache_bytes);
     last["atm_candidates"] = static_cast<double>(info.atm_candidates);
     last["atm_accepted"] = static_cast<double>(info.atm_accepted);
