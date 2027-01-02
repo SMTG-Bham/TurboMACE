@@ -1214,7 +1214,7 @@ void CudaEngineImpl::take_workspace() {
   };
   // The spline locations go together: loc_q's size is the length of the others' parts (conv_loc_prepare)
   auto locations = [](CudaEngineImpl& e) { return std::tie(e.loc_q, e.loc_o, e.loc_t, e.loc_ot); };
-  auto blocks = [&](CudaEngineImpl& e, auto&& visit) {
+  auto each_block_of = [&](CudaEngineImpl& e, auto&& visit) {
     each_workspace(e, e, [&](auto& b, auto&) { visit(b); });
     std::apply([&](auto&... b) { (visit(b), ...); }, locations(e));
   };
@@ -1222,7 +1222,7 @@ void CudaEngineImpl::take_workspace() {
     if (from->stream != stream) CK(cudaDeviceSynchronize());  // (its kernels may still run there)
     from->ws_lent.clear();
     from->ws_views.clear();
-    blocks(*from, [&](auto& b) { from->ws_lent.emplace_back(b.p, b.n); });
+    each_block_of(*from, [&](auto& b) { from->ws_lent.emplace_back(b.p, b.n); });
     each_lent(*from, [&](Slot& s) {
       from->ws_views.emplace_back(&s, s.p, s.n);
       s.view(nullptr, 0);
@@ -1252,7 +1252,7 @@ void CudaEngineImpl::take_workspace() {
   loc_key.seq = -1;
   size_t i = 0;
   bool same = !ws_lent.empty();
-  blocks(*this, [&](auto& b) {
+  each_block_of(*this, [&](auto& b) {
     same = same && i < ws_lent.size() && ws_lent[i].first == b.p && ws_lent[i].second <= b.n;
     ++i;
   });
