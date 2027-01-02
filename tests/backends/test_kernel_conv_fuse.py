@@ -570,8 +570,9 @@ def test_cpu_conv_onepass(tmp_path, part_programs):
 
 @pytest.mark.parametrize("isa", isa_params())
 def test_cpu_conv_sender_rows(tmp_path, isa):
-    """TM_CONV_SEND_ROWS (default on): each edge's sender term is formed next to its receiver's adjoint and added to the
-    rows of a block of receivers, which are summed per sender afterwards.
+    """TM_CONV_SEND_ROWS=1: each edge's sender term is formed next to its receiver's adjoint and added to the rows of a
+    block of receivers, which are summed per sender afterwards. 2: a task per sender forms the same rows one by one.
+    Unset: either of the two, by the atoms per thread. All three give the same bytes.
     - Against the paired edges' pass (TM_CONV_SEND_ROWS=0) and the two passes (TM_CONV_FUSE=0) the order of the sums
       differs, so results agree to rounding. The forces do differ where the kernels read the spline rows: on a periodic
       list, a domain halo and a list with missing and repeated edges.
@@ -591,7 +592,7 @@ def test_cpu_conv_sender_rows(tmp_path, isa):
     _close(got, paired)
     _close(got, run(TM_CONV_FUSE="0"))
     _close(got, run(TM_CONV_PASS="0"))
-    threaded = [run("1"), run("16")]
+    threaded = [run("1"), run("16"), run(TM_CONV_SEND_ROWS="1"), run(TM_CONV_SEND_ROWS="2")]
     for k in got:
         precision, name, graph, output = k.split("/")
         for other in threaded:
