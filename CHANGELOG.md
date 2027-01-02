@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Linear layers in fp32 use the tensor-core instruction of data-centre Blackwell cards (`tcgen05.mma`) from 512 atoms,
+  on B200, GB200, B300 and GB300. On a B200, MACE-MPA-0 and MACE-OMAT-0 medium take 7 to 16% less time for 625 to
+  40,000 atoms of SrTiO₃, with 70 to 78 MiB more GPU memory, and MACE-OFF23 small 8 to 16% less for 1,029 to 5,184
+  atoms of water. Forces are closer to fp64 than before. The other three cards were not tested. Results change by
+  rounding, and `TM_LIN_TC5=0` returns to the earlier kernels.
+
 - CUDA LAMMPS runs of any size find their neighbours on the GPU, not only from 2^21 atoms per rank, and LAMMPS builds
   no neighbour list on the CPU. On one B200 with a new list every 20 steps, a step with MACE-MPA-0 medium takes 19 to
   37% less time in fp32 and 13 to 25% less in fp64 for 320 to 40,000 atoms, and 4 to 9% less beside eight CPU cores.
@@ -87,6 +93,13 @@
   change the tables. On SM80 results change by rounding. Models with other radial networks keep cuBLAS and its batches.
 - `TM_CUDA_STACK=0` starts with smaller stacks for the threads of the GPU, which otherwise take 296 MiB on a B200 and
   216 MiB on an A100 in every process. CUDA raises them for the kernels that need more.
+- The models of a `Committee` or a `SumModel` on CUDA share one workspace, as they run one after the other. Before, each
+  kept the features, the edge geometry and the tile buffers of its last call. MD of four
+  MACE-MPA-0 models with 40,000 atoms peaks at 5,959 instead of 12,325 MiB on a B200 in fp32, and at 9,393 instead of
+  21,219 MiB in fp64, in the same time. `TM_SHARE_WORKSPACE=0` gives each model its own again.
+- The members of `Committee.compute` on CUDA find their neighbours as in their own `compute`, on the GPU or from a list
+  that still holds. Before, the host made one list for all of them. Four MACE-MPA-0 models on a B200 take 1.26 instead
+  of 4.38 ms for 320 atoms in fp32, and 61 instead of 274 ms for 40,000.
 - LAMMPS runs on CPUs leave most of the pairs in LAMMPS's skin out of the model's graph: it takes those within the
   cutoff plus 0.5 Å from the LAMMPS list and chooses again when an atom has moved 0.25 Å. Ranks exchange only the ghost
   atoms of these pairs, about a third of all with 80 atoms per rank. With LAMMPS's default skin of 2 Å and 9 or 72
@@ -110,7 +123,13 @@
   layer runs once for each tile, its backward pass right after its forward pass, and every call holds the edge geometry
   of one tile. Results are the same bits. `TM_TILE_LAST=0` runs the last layer twice again, and
   `engine.tile_geometry = 0` holds the geometry of the whole graph.
-- Cells that run in tiles on CUDA take 13 to 37% less time. Each tile adds its gradients and forces to the sending atoms
+- The first layer of cells in tiles on CUDA runs over the few functions that span its radial weights, as it does without
+  tiles, and the last layer writes four gradients per edge in fp32 instead of one for each harmonic. With MACE-MPA-0 on a
+  B200 a call takes 12 to 19% less time in fp32 and 24 to 31% less in fp64, for 0.2 to 43 million atoms of SrTiO₃. Where
+  the first layer's features do not fit on the GPU, its tiles are computed again in the backward pass and do not go
+  through host memory. That takes 6 to 8% more time than keeping them and 60% less memory of the GPU. Results change by rounding.
+  `TM_TILE_BASIS=0` and `TM_RECV_COMPACT_GY=0` restore the former kernels.
+- Cells that run in tiles on CUDA take 13 to 35% less time. Each tile adds its gradients and forces to the sending atoms
   directly, as calls without tiles do, and no longer writes them for every edge and sums them over sorted lists. With
   MACE-MPA-0 and SrTiO₃ in fp32, 5,000,000 atoms take 2.74 instead of 3.22 s on a B200, and 2,560,000 atoms 3.95 instead
   of 6.08 s on a 40 GB A100. The peak of the GPU falls by 1 to 11 GiB. Forces and stress then differ in the last
@@ -120,6 +139,14 @@
   on more than 4,096 atoms (`TM_GRAD_IN_PLACE=0` for separate memory). Results are unchanged. Together with 8 blocks,
   node arrays for three elements in fp32 take 23.1 instead of 38.7 KB per atom for MACE-MPA-0 and 13.6 instead of
   20.5 KB for MACE-MP-0 medium.
+- CUDA calls, MD and relaxations of 131,072 atoms and more need less memory, in the same time. The search only counts
+  the neighbours and the engine writes its list itself, in 5 instead of 36 bytes per pair, as calls in tiles already did
+  from 1,048,576 atoms. On a B200 the GPU memory of MD with MACE-MPA-0 and 486,680 atoms falls from 12,519 to
+  10,795 MiB in tiles and from 24,363 to 23,267 MiB without, in fp32. MD in tiles makes that list once for all steps
+  until the next search instead of every second step: 2.56 million atoms take 4% less time per step, and 10 million on
+  two B200s 3 to 6% less. Above 262,144 atoms `compute(skin=...)` and the ASE calculator with an automatic skin search
+  anew for every call, as they did from 1,048,576. Runs on several GPUs take the list of the search up to 2,097,152
+  atoms on a GPU, as before. `TM_COUNTS_GRAPH=0` stores it for all.
 - CUDA and HIP reserve less room for growth in their buffers: at most 512 KiB for 2 to 16 MiB and 1/32 above, instead
   of a quarter up to 64 MiB.
 - On lists of more than 524,288 edges, CUDA sorts the graph and keeps the ordered spline records of the convolutions in

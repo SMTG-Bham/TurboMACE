@@ -601,6 +601,7 @@ template <class Impl> void CudaEngineT<Impl>::set_host_offload(int mode) {""")
                       "bool lin_gemms(CudaEngineImpl& E, const std::vector<LinGemm>& g, const LinScale* sc = nullptr, bool dry = false, bool trim40 = false);\n",
                       "")
         source = once(source, '#include "cuda_target.hpp"\n', "")
+        source = once(source, '#include "cuda_tc5.hpp"\n', "")  # Blackwell's tensor cores
         source = once(source, "using cuda_detail::nvrtc_architecture;",
                       'inline std::string nvrtc_architecture(int) { return "disabled"; }')
         source = source.replace('#include <cuda.h>\n', '').replace('#include <nvrtc.h>\n', '')

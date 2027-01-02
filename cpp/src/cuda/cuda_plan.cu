@@ -72,6 +72,22 @@ int64_t CudaEngineImpl::edges_missing(int64_t Ne) const {
   return (g.receiver.p ? 0 : 4 * room) + (g.counts_only ? 5 * room : 0);  // (senders, and image shifts in a byte)
 }
 
+// A domain that takes no tiles runs its owned rows as one (skip_ghosts in compute), from edges made once if its graph
+// holds only their counts. Tiles are faster than that one with the host offload or with sender lists made in each pass.
+bool CudaEngineImpl::domain_fits(int64_t N, int64_t Ne, bool grads, double avail) {
+  const int64_t rows = tile_cover();
+  if (!halo.on || !grads || lr || rows >= N) return true;
+  const uint32_t keep0 = tile_keep;
+  tile_keep = 0;
+  const double need = double(tiled_need(N, Ne, grads, rows)) + double(edges_missing(Ne));
+  const bool fits = need <= avail && !choose_lazy(N, Ne, grads, rows, true);
+  tile_keep = keep0;
+  if (env_flag("TM_DEBUG"))
+    fprintf(stderr, "tiles: a domain's %lld rows at once need %.2f GiB of %.2f GiB -> %s\n", (long long)rows,
+            need / 1073741824.0, avail / 1073741824.0, fits ? "one tile" : "tiles");
+  return fits;
+}
+
 // The schedule is a list of events: geometry, forward of every op, the start of the backward pass (the
 // energy gradient is seeded), then for each op in reverse an optional replay block (checkpointing)
 // followed by its backward. Times are positions in that list. Intervals are inclusive, so an op's inputs
@@ -317,6 +333,10 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
     std::vector<char> rep(static_cast<size_t>(n_ops), 0);
     std::vector<int> stack;
     ts.keep.clear();
+    const bool keep_all = (tile_keep >> (&ts - tsegs.data())) & 1u;
+    // (automatic only: a layer that the tiles soon compute again does not go through host memory)
+    ts.again = grads && !ts.once && !keep_all && hk_mode < 0 && hk_frac < 0 && hk_budget_mb < 0 &&
+               ops[size_t(ts.first)]->tile_basis(*this, tr);
     if (ts.once) std::fill(rep.begin() + ts.first, rep.begin() + ts.last + 1, char(1));
     for (int i = ts.first; i <= ts.last && !ts.once; ++i)
       if (runs[size_t(i)])
@@ -324,7 +344,6 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
           if (is_local(i, v)) {
             // replaying: narrow values (a readout's hidden layer, edge sums) are kept anyway, so their producer
             // chains are not replayed and do not hold graph-sized inputs (a skip connection) alive
-            const bool keep_all = (tile_keep >> (&ts - tsegs.data())) & 1u;
             if (!keep_all && values[size_t(v)].width() > narrow_keep) stack.push_back(producer[size_t(v)]);
             else if (std::find(ts.keep.begin(), ts.keep.end(), v) == ts.keep.end()) ts.keep.push_back(v);
           }
@@ -347,7 +366,7 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
     close(rep, stack, {});
     // host keep (W2): a replaying layer whose replay includes its conv keeps the outputs of the replayed ops that
     // read the conv output (the linear after it) in host memory; tiles with a copy then skip the conv chain
-    if (hk_plan && grads && !ts.once && rep[size_t(ts.first)] && ops[size_t(ts.first)]->out >= 0) {
+    if (hk_plan && grads && !ts.once && !ts.again && rep[size_t(ts.first)] && ops[size_t(ts.first)]->out >= 0) {
       const int co = ops[size_t(ts.first)]->out;
       for (int i = ts.first + 1; i <= ts.last; ++i) {
         const COp& op = *ops[size_t(i)];
@@ -415,6 +434,7 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
       fprintf(stderr, " | replay");
       for (int j : ts.replay) fprintf(stderr, " %s", ops[size_t(j)]->tag.c_str());
       if (ts.once) fprintf(stderr, " (once)");
+      if (ts.again) fprintf(stderr, " (again)");
       if (!ts.hkeep.empty()) {
         fprintf(stderr, " | host keep");
         for (int v : ts.hkeep) fprintf(stderr, " %d", v);
@@ -462,13 +482,15 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
 
   // Host offload (cuda_offload.cu): a tiled layer's conv input whose data nothing but that conv reads after the
   // forward pass (no other op's backward, no checkpoint replay, no other layer's tile replay) can go to pinned
-  // host memory after its last forward reader instead of staying on the device (or being recomputed, below)
+  // host memory after its last forward reader instead of staying on the device (or being recomputed, below). Not the
+  // first layer's on its fast path, which takes one row per element in the forward pass and reads none later.
   const bool h_on = h_offload && grads && enabled && tr;  // (with a halo too: the copy waits for the ghost rows)
   auto h_candidate = [&](size_t ti) {
     const TSeg& ts = tsegs[ti];
     const int v = ops[size_t(ts.first)]->in[0];
     const int p = producer[size_t(v)];
-    if (!h_on || !planned(v) || p < 0 || local_any[size_t(v)] || replayed[size_t(p)] || !runs[size_t(ts.first)])
+    if (!h_on || !planned(v) || p < 0 || local_any[size_t(v)] || replayed[size_t(p)] || !runs[size_t(ts.first)] ||
+        ops[size_t(ts.first)]->tile_basis(*this, tr))
       return -1;
     for (int i = 0; i < n_ops; ++i) {
       const auto& rd = reads[size_t(i)];
@@ -1229,6 +1251,104 @@ void CudaEngineImpl::reorder_ops(bool tiled) {
   if (changed) stale_graph();
 }
 
+// The buffers that engines may keep between them, in a fixed order, with those of another engine beside them
+template <class Visit>
+static void each_workspace(CudaEngineImpl& E, CudaEngineImpl& o, Visit visit) {
+  visit(E.arena, o.arena);
+  visit(E.tile_arena, o.tile_arena);
+  visit(E.gx_sum, o.gx_sum);
+  visit(E.gh_edge, o.gh_edge);
+  visit(E.g.vec, o.g.vec);
+  visit(E.g.r, o.g.r);
+  visit(E.g_vec, o.g_vec);
+  visit(E.tile_y, o.tile_y);
+  visit(E.tile_gy, o.tile_gy);
+  visit(E.tile_vec, o.tile_vec);
+  visit(E.tile_r, o.tile_r);
+  visit(E.tile_dvec, o.tile_dvec);
+  visit(E.tile_gr, o.tile_gr);
+  for (size_t k = 0; k < std::min(E.values.size(), o.values.size()); ++k) {
+    DValue &v = E.values[k], &w = o.values[k];
+    if (v.kind != Kind::Edge || w.kind != Kind::Edge) continue;
+    visit(v.data.own, w.data.own);
+    visit(v.grad.own, w.grad.own);
+  }
+}
+
+// Take them from the engine that computed last, and keep the larger of two blocks. The plan and the captured graph of this
+// engine's last call hold while every block is where it was and no smaller: engines with equal models and graphs hand the
+// same blocks round, and only the first calls plan twice. An engine without the blocks keeps no value that points into
+// them. It gets those pointers back with the same blocks, and else from its next plan.
+void CudaEngineImpl::take_workspace() {
+  CudaEngineImpl* const from = std::exchange(shared_ws->holder, this);
+  if (from == this) return;
+  auto each_lent = [](CudaEngineImpl& e, auto&& visit) {
+    for (DValue& v : e.values)
+      for (Slot* s : {&v.data, &v.grad})
+        if (v.kind == Kind::Edge || s->p != s->own.p) visit(*s);  // (a node value may have memory of its own)
+  };
+  // The spline locations go together: loc_q's size is the length of the others' parts (conv_loc_prepare)
+  auto locations = [](CudaEngineImpl& e) { return std::tie(e.loc_q, e.loc_o, e.loc_t, e.loc_ot); };
+  auto each_block_of = [&](CudaEngineImpl& e, auto&& visit) {
+    each_workspace(e, e, [&](auto& b, auto&) { visit(b); });
+    std::apply([&](auto&... b) { (visit(b), ...); }, locations(e));
+  };
+  if (from) {
+    if (from->stream != stream) CK(cudaDeviceSynchronize());  // (its kernels may still run there)
+    from->ws_lent.clear();
+    from->ws_views.clear();
+    each_block_of(*from, [&](auto& b) { from->ws_lent.emplace_back(b.p, b.n); });
+    each_lent(*from, [&](Slot& s) {
+      from->ws_views.emplace_back(&s, s.p, s.n);
+      s.view(nullptr, 0);
+    });
+    each_workspace(*this, *from, [](auto& mine, auto& theirs) {
+      if (theirs.n > mine.n) std::swap(mine, theirs);
+      std::decay_t<decltype(theirs)> smaller = std::move(theirs);  // freed here
+    });
+    if (from->ord_shared == ord_shared && from->loc_q.n > loc_q.n) {
+      std::swap(loc_q, from->loc_q);
+      std::swap(loc_o, from->loc_o);
+      std::swap(loc_t, from->loc_t);
+      std::swap(loc_ot, from->loc_ot);
+    }
+    locations(*from) = std::tuple<DBuf<int32_t>, DBuf<int32_t>, DBuf<fp>, DBuf<fp>>();
+    // (blocks whose dead slots were zeroed: every engine leaves finite values there)
+    const void* const at[2] = {g.vec.p, values[size_t(Y_id)].data.own.p};
+    for (int k = 0; k < 2; ++k)
+      if (at[k] && from->dead_zeroed[k] == at[k]) {
+        dead_zeroed[k] = at[k];
+        dead_zeroed_n[k] = from->dead_zeroed_n[k];
+      }
+    from->g.loan = {};
+    from->outputs_ready = false;
+  }
+  g.loan = {};
+  loc_key.seq = -1;
+  size_t i = 0;
+  bool same = !ws_lent.empty();
+  each_block_of(*this, [&](auto& b) {
+    same = same && i < ws_lent.size() && ws_lent[i].first == b.p && ws_lent[i].second <= b.n;
+    ++i;
+  });
+  if (same) {
+    for (const auto& [slot, p, n] : ws_views) slot->view(p, n);
+  } else {
+    each_lent(*this, [](Slot& s) { s.view(nullptr, 0); });
+    plan_key[0] = -1;
+    stale_graph();
+  }
+}
+
+void CudaEngineImpl::leave_workspace() {
+  if (!shared_ws) return;
+  {
+    std::lock_guard<std::mutex> lock(shared_ws->busy);
+    if (shared_ws->holder == this) shared_ws->holder = nullptr;
+  }
+  shared_ws.reset();
+}
+
 // Device bytes the choosers (tile size, checkpoint, offload, lazy lists, keep, geometry, host keep, gH buffer) may count
 // as room on top of cudaMemGetInfo's free memory: every buffer this engine holds between calls that a call frees,
 // reuses or finds missing again, so the estimates (which size those buffers afresh) see the same room on the second
@@ -1357,7 +1477,7 @@ int64_t CudaEngineImpl::choose_tile_rows(int64_t N, int64_t Ne, bool grads) {
            lr_need_new(N);
   };
   chosen = 0;
-  if (!blocks_fit(untiled, avail - 0.85 * double(edges_missing(Ne)), untiled_way)) {
+  if (!blocks_fit(untiled, avail - 0.85 * double(edges_missing(Ne)), untiled_way) || !domain_fits(N, Ne, grads, avail)) {
     chosen = 1024;
     const uint32_t keep0 = tile_keep;
     tile_keep = 0;  // the tile size is chosen for the replaying plan; keeping is decided afterwards
@@ -1638,8 +1758,8 @@ int64_t CudaEngineImpl::tiled_need(int64_t N, int64_t Ne, bool grads, int64_t ro
 // materialise a counts-only graph's edges for this call (5 bytes per edge: senders and packed image shifts) instead of
 // regenerating them in each of the four passes, when the plan as chosen, the edges, the next call's counts-only
 // neighbour search (model._COUNTS_SEARCH_BYTES_PER_ATOM, 300 bytes per atom, so compute() keeps the workspace beside
-// it) and a 3 GiB reserve fit in free device memory plus what the engine holds. Never with the host offload, a domain
-// halo or a graph of 2^31 edges or more (those are tested with regenerated tiles only).
+// it) and a 3 GiB reserve fit in free device memory plus what the engine holds. Never with the host offload (memory is
+// short then) or a graph of 2^31 edges or more.
 // Whether the edges of a counts-only graph fit materialised beside the plan with the current tile_keep (the estimate
 // of choose_regen_once, also used by choose_keep under TM_KEEP_REGEN): the plan, the edges (5 bytes each), the next
 // call's counts-only search (300 bytes per atom) and a 3 GiB reserve within room = free + held, and the conv's
@@ -1664,19 +1784,25 @@ bool CudaEngineImpl::regen_once_fits(int64_t N, int64_t Ne, bool grads, int64_t 
   return on;
 }
 
-// regenerate once is possible at all this call (its mode, a tiled call with gradients, no host offload or halo, int32
-// edge ids; beyond them the tiles regenerate their edges)
+// regenerate once is possible at all this call (its mode, a tiled call with gradients, no host offload, int32 edge ids;
+// beyond them the tiles regenerate their edges)
 bool CudaEngineImpl::regen_once_possible(int64_t Ne, bool grads, int64_t rows) const {
-  return regen_once_mode != 0 && rows && grads && !h_offload && !halo.on && Ne < (int64_t(1) << 31);
+  return regen_once_mode != 0 && rows && grads && !h_offload && Ne < (int64_t(1) << 31);
+}
+
+int64_t CudaEngineImpl::made_edges_held() const {
+  auto bytes = [](const auto& b) { return int64_t(b.n * sizeof(*b.p)); };
+  if (!regen_want || !g.counts_built || g.counts_only) return 0;
+  return bytes(g.sender) + bytes(g.ishp) + bytes(g.ish8) + bytes(g.ish32);
 }
 
 bool CudaEngineImpl::choose_regen_once(int64_t N, int64_t Ne, bool grads, int64_t rows) {
   if (regen_once_mode == 0 || !rows || !grads) return false;
   if (regen_once_mode == 2) return true;
-  if (!regen_once_possible(Ne, grads, rows)) return false;  // (memory is short with the offload or a halo)
+  if (!regen_once_possible(Ne, grads, rows)) return false;
   size_t free_b = 0, total_b = 0;
   CK(cudaMemGetInfo(&free_b, &total_b));
-  const int64_t held = room_held("regen once", free_b);
+  const int64_t held = room_held("regen once", free_b) + made_edges_held();
   return regen_once_fits(N, Ne, grads, rows, double(int64_t(free_b) + held), env_flag("TM_DEBUG"));
 }
 
@@ -1762,17 +1888,26 @@ bool CudaEngineImpl::choose_lazy(int64_t N, int64_t Ne, bool grads, int64_t rows
   return need > room;
 }
 
+// The first layer's basis found no room beside a domain's rows at once (basis_now). It saves more time than keeping the
+// layer's values does, so the next calls replay the layer instead, unless the basis finds no room beside that either.
+void CudaEngineImpl::keep_less(int value) {
+  if (keep_short == -2 || (keep_short >= 0 && keep_short != value)) return;
+  keep_short = keep_short == value ? -2 : value;
+  keep_short_rows = g.N;
+  keep_key[0] = -1;
+}
+
 uint32_t CudaEngineImpl::choose_keep(int64_t N, int64_t Ne, bool grads, int64_t rows) {
   if (!grads || !rows) return 0;
   if (keep_mode >= 0) return keep_mode == 1 ? ~0u : 0u;
   if (keep_key[0] == N && keep_key[1] == Ne && keep_key[2] == int64_t(grads) && keep_key[3] == rows &&
-      keep_key[4] == int64_t(checkpoint) && keep_key[5] == int64_t(regen_want && g.counts_only))
+      keep_key[4] == int64_t(checkpoint) && keep_key[5] == int64_t(regen_want && g.counts_built))
     return keep_chosen;
   auto bytes = [](const auto& b) { return int64_t(b.n * sizeof(*b.p)); };
   const DValue& Yv = values[size_t(Y_id)];
   size_t free_b = 0, total_b = 0;
   CK(cudaMemGetInfo(&free_b, &total_b));
-  const int64_t held = room_held("keep", free_b);
+  const int64_t held = room_held("keep", free_b) + made_edges_held();
   // the dry-run estimate matches the real peak to about 0.1 GiB (MACE-OFF23 small, 5.18M atoms): a fixed reserve
   // of 3 GiB or 5% instead of 15%, which made 5.18M atoms replay a layer that fitted
   const double total_room = double(int64_t(free_b) + held);
@@ -1784,18 +1919,27 @@ uint32_t CudaEngineImpl::choose_keep(int64_t N, int64_t Ne, bool grads, int64_t 
   // pushed out the edges and the whole-tile gH rows, and the regeneration cost more than replaying layer 0 from the
   // host keep saved (L-BFGS 4.90 -> 5.30 s per evaluation).
   static const bool keep_regen = env_on("TM_KEEP_REGEN");
-  const bool weigh_regen = keep_regen && regen_want && g.counts_only && regen_once_mode == 1 &&
+  const bool weigh_regen = keep_regen && regen_want && g.counts_built && regen_once_mode == 1 &&
                            regen_once_possible(Ne, grads, rows);
+  if (std::llabs(keep_short_rows - rows) * 20 > rows) keep_short = -1;  // (a list moves few atoms between domains)
   tile_keep = 0;
   tiled_need(N, Ne, grads, rows);  // segment count
   const int nseg = std::min<int>(int(tsegs.size()), 16);
+  uint32_t leave = 0;  // layers that replay for the room of their basis (keep_less)
+  for (int k = 0; k < nseg; ++k)
+    if (const auto& l = tsegs[size_t(k)].local; std::find(l.begin(), l.end(), keep_short) != l.end()) leave |= 1u << k;
+  if (keep_chosen & leave) {
+    arena = DBuf<fp>();  // (holds the layer's values, and would not shrink)
+    plan_key[0] = -1;
+    stale_graph();
+  }
   keep_chosen = 0;
   int best_bits = 0;
   double best_need = 0;
   bool best_regen = weigh_regen && regen_once_fits(N, Ne, grads, rows, total_room, false);  // (mask 0)
   for (uint32_t m = 1; m < (1u << nseg); ++m) {
     const int bits = __builtin_popcount(m);
-    if (!weigh_regen && bits < best_bits) continue;
+    if ((m & leave) || (!weigh_regen && bits < best_bits)) continue;
     tile_keep = m;
     const double need = double(tiled_need(N, Ne, grads, rows));
     if (need > avail) continue;
@@ -1809,9 +1953,10 @@ uint32_t CudaEngineImpl::choose_keep(int64_t N, int64_t Ne, bool grads, int64_t 
   }
   if (env_flag("TM_DEBUG")) {
     tile_keep = ~0u;
-    fprintf(stderr, "tile keep: keeping every layer needs %.2f GiB of %.2f GiB (free + held %.2f) -> mask %u%s\n",
+    fprintf(stderr, "tile keep: keeping every layer needs %.2f GiB of %.2f GiB (free + held %.2f) -> mask %u%s%s\n",
             double(tiled_need(N, Ne, grads, rows)) / 1073741824.0, avail / 1073741824.0, total_room / 1073741824.0,
-            keep_chosen, weigh_regen ? (best_regen ? " (regenerate-once fits)" : " (regenerate per pass)") : "");
+            keep_chosen, weigh_regen ? (best_regen ? " (regenerate-once fits)" : " (regenerate per pass)") : "",
+            leave ? " (room for the first layer's basis)" : "");
   }
   tile_keep = 0;
   keep_key[0] = N;
@@ -1819,7 +1964,7 @@ uint32_t CudaEngineImpl::choose_keep(int64_t N, int64_t Ne, bool grads, int64_t 
   keep_key[2] = int64_t(grads);
   keep_key[3] = rows;
   keep_key[4] = int64_t(checkpoint);
-  keep_key[5] = int64_t(regen_want && g.counts_only);
+  keep_key[5] = int64_t(regen_want && g.counts_built);
   return keep_chosen;
 }
 
