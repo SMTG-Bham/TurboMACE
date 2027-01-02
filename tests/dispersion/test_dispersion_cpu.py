@@ -486,3 +486,19 @@ def test_cpu_relax_and_md_run_with_dispersion(program):
     assert len(relaxed) == 1
     trajectory = MD(model, ensemble=NVE(), timestep=0.5).run([atoms], steps=3)
     assert trajectory is not None
+
+
+@pytest.mark.parametrize("config", [dict(model="d4"), dict(model="d3", atm=True)], ids=["d4", "d3-atm"])
+def test_md_evaluates_the_dispersion_every_few_steps(program, config):
+    """The same program without the correction as the fast model: the log holds the energies of both together."""
+    from turbomace.md import NVE, MD
+
+    model = load(program, dispersion=Dispersion(method="pbe", cutoff=CUTOFFS, **config))
+    atoms = _periodic_water()
+    runs = [MD(model, ensemble=NVE(), timestep=0.5, log_interval=4, **split).run(atoms, steps=24)
+            for split in (dict(fast_model=program, full_every=4), {})]
+    last = runs[0].atoms
+    np.testing.assert_allclose(runs[0].log["energy"][-1], model.compute(last)["energy"], rtol=1e-12)
+    np.testing.assert_allclose(last.positions, runs[1].atoms.positions, atol=1e-4)
+    assert 0 < runs[0].log["fast_error"].max() < 0.5
+    assert np.ptp(runs[0].log["conserved"]) < 1e-4

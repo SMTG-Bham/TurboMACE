@@ -405,6 +405,23 @@ on the CPU and on CUDA. Barostats, `hma`, `bias`, `exchange`, `domains` and
 To repeat the fit, the timing and the comparison with ordinary runs on your own
 system, use `turbomace bench fast-model-md`.
 
+### Evaluate D4 or the three-body term every few steps
+
+D4, and D3 with the three-body term, can take many times as long as the model on CUDA. Their forces are small and
+change slowly, so they can be the part that enters every few steps. The fast model is then the same model without the
+correction, and needs no fit:
+
+```python
+model = tm.load("model.tmace", device="cuda", dispersion=tm.Dispersion(model="d4", method="pbe"))
+md = MD(model, fast_model="model.tmace", full_every=4, timestep=0.5, log_interval=40, ensemble=NVE())
+```
+
+GPUNUMBERS
+
+Energies, forces and stress in the log hold the correction. `fast_error` is its share of the forces, usually below 1%.
+Keep `full_every * timestep` well below half the period of the fastest vibration, which is about 4.5 fs with O–H bonds.
+A longer interval can feed energy into that vibration even though the correction itself changes slowly.
+
 ## Check a force split for liquids
 
 The CPU benchmark `turbomace bench liquid-mts` fits a short-range pair
