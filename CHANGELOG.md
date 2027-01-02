@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- CUDA calls, MD and relaxations of 131,072 atoms and more need less memory, in the same time. The search only counts
+  the neighbours and the engine writes its list itself, in 5 instead of 36 bytes per pair, as calls in tiles already did
+  from 1,048,576 atoms. On a B200 the GPU memory of MD with MACE-MPA-0 and 486,680 atoms falls from 12,519 to
+  10,795 MiB in tiles and from 24,363 to 23,267 MiB without, in fp32. MD in tiles makes that list once for all steps
+  until the next search instead of every second step: 2.56 million atoms take 4% less time per step, and 10 million on
+  two B200s 3 to 6% less. Above 262,144 atoms `compute(skin=...)` and the ASE calculator with an automatic skin search
+  anew for every call, as they did from 1,048,576. `TM_COUNTS_GRAPH=0` stores the list of the search as before.
+
 - CUDA calls of one structure that search their neighbours anew (`skin=0`, or a structure that changes) take less time
   again. Since 0.1.1 the engine had counted the pairs of lists that PyTorch searched, above 4,096 atoms, although all
   lie within the cutoff, and the stress of a single structure took the longer path of batches.
