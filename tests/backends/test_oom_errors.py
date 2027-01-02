@@ -32,7 +32,7 @@ def test_the_engines_allocation_errors_are_recognised():
     """Python sees the text of a native error, not its type: one without "out of memory" would end a run that can go on."""
     native = Path(__file__).resolve().parents[2] / "cpp/src/cuda"
     found = [text for path in sorted(native.iterdir()) if path.is_file()
-             for text in re.findall(r'\bOutOfMemory\(\s*"([^"]*)"', path.read_text())]
+             for text in re.findall(r'\bOutOfMemory\(\s*"([^"]*)"', path.read_text(encoding="utf-8"))]
     assert len(found) >= 4 and [text for text in found if not _is_oom(RuntimeError(text))] == []
 
 

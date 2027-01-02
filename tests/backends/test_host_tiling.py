@@ -274,7 +274,8 @@ def test_cuda_host_tiles_come_before_the_host_offload(precision, variant_cases, 
             what = tiling, high >> 20, getattr(model._host_tile_run, "stats", None), engine.memory_report()
             assert engine.host_offload_active == offloads == (model._host_tile_run is None), what
             np.testing.assert_allclose(got["forces"], ref["forces"], atol=tol)
-            np.testing.assert_allclose(got["energy"], ref["energy"], rtol=1e-9)
+            # (in fp32 ordinary tiles are 3e-8 from one call too, on an A100)
+            np.testing.assert_allclose(got["energy"], ref["energy"], rtol=1e-9 if precision == "fp64" else 1e-7)
         assert offloads or engine.memory_report()["graph"] < graph / 2  # the whole structure's was given back
         assert model._host_tile_atoms == (None if offloads else len(atoms)) and not engine._refuse_offload
 
