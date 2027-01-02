@@ -445,7 +445,7 @@ atm_canonical_kernel(GeometryView g, ModelView m, GraphView graph,
               out.b.x = fma(s_uv, u.d.x, out.b.x);
               out.b.y = fma(s_uv, u.d.y, out.b.y);
               out.b.z = fma(s_uv, u.d.z, out.b.z);
-              const double by_c6 = copysign(e * (back * back), c6);
+              const double by_c6 = e * copysign(back * back, c6);
               of_u.g = fma(by_c6, dot<M>(duu + v.species * kRefPad, v.w), of_u.g);
               out.g = fma(by_c6, dot<M>(uu + v.species * kRefPad, v.dw), out.g);
             }
