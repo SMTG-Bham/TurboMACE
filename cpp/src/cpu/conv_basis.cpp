@@ -286,40 +286,8 @@ struct HiddenConv final : ConvBasis {
     const void* rows[kEdges];
     real inv_h[kEdges * stride];
     phi->spline_rows(g, e, ne, rows, a[0].t, stride, slope ? inv_h : nullptr);
-    for (int j = 0; j < ne; ++j, f += step) {
-      a[j].row = rows[j];
-      a[j].n_out = st;
-      a[j].woff = 0;
-      const BsplineRow<BV> row(a[j]);
-      for (int64_t k = 0; k < Kp; k += BW) {
-        bvec w, dw;
-        if (slope) {
-          row.eval(k, w, dw);
-          BV::store(f + Kp + k, dw);
-        } else {
-          w = value(a[j], k);
-        }
-        BV::store(f + k, w);
-      }
-    }
-  }
-  static __attribute__((always_inline)) inline bvec value(const RowRef& a, int64_t o) {
-    const int64_t st = a.n_out;
-    const real* p = static_cast<const real*>(a.row) + o;
-    const real* const b = a.t;
-    if constexpr (std::is_same_v<real, double>) {
-      bvec w = simd::vmadd(BV::bcast(b[3]), BV::load(p + 3 * st), BV::bcast(b[2]) * BV::load(p + 2 * st));
-      w = simd::vmadd(BV::bcast(b[1]), BV::load(p + st), w);
-      w = simd::vmadd(BV::bcast(b[4]), BV::load(p + 4 * st), w);
-      w = simd::vmadd(BV::bcast(b[0]), BV::load(p), w);
-      return simd::vmadd(BV::bcast(b[5]), BV::load(p + 5 * st), w);
-    } else {
-      const real* q = p + st / 2;
-      bvec w = simd::vmadd(BV::bcast(b[0]), BV::load(q), BV::bcast(b[4]) * BV::load(q + 4 * st));
-      w = simd::vmadd(BV::bcast(b[3]), BV::load(q + 3 * st), w);
-      w = simd::vmadd(BV::bcast(b[1]), BV::load(q + st), w);
-      return BV::load(p + 2 * st) + simd::vmadd(BV::bcast(b[2]), BV::load(q + 2 * st), w);
-    }
+    for (int j = 0; j < ne; ++j, f += step)
+      (slope ? &bspline_fill<true, BV> : &bspline_fill<false, BV>)(static_cast<const real*>(rows[j]), st, a[j].t, f, Kp);
   }
 
   void forward_block(Engine& eng, const Graph& g, int64_t lo, int64_t hi, const NodeRows& O) const {
