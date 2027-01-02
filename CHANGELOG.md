@@ -4,7 +4,7 @@
 
 - D3 and D2 on CUDA take less time and hardly any memory from 2,048 atoms. The atoms are sorted into bins for every call
   and the kernels find the pairs from the geometry, without a neighbour list out to 32 Å. An MD step of MACE-MPA-0 with
-  D3(BJ) takes 24 to 35% less time on a B200 and 23 to 30% less on an A100 (5,184 to 98,304 atoms), and 98,304 atoms of
+  D3(BJ) takes 30 to 38% less time on a B200 and 27 to 32% less on an A100 (5,184 to 98,304 atoms), and 98,304 atoms of
   water need 7.9 instead of 29.1 GiB. Results change by rounding. `TM_D3_LIST=1` keeps the list.
 - MD with D2 or D3 uses the wide skin of the model's neighbour list, as MD without them does, and builds the list less
   often.
@@ -57,11 +57,12 @@
 - Atoms need less memory: node arrays take 38.7 instead of 46.7 KB per atom for MACE-MPA-0 on CUDA in fp32 without
   tiles, and 45.8 instead of 51.9 KB for MACE-MP-0 medium on the CPU. CUDA builds its radial tables with a quarter of
   the temporary memory, which set the peak of small systems. Results are unchanged.
-- CPU calls find out how many of the `OMP_NUM_THREADS` threads are fastest, and loops that are too short to share stay
-  on one thread. With all cores of a node allowed, cells of up to 200 atoms take 7 to 55% less time on two Xeon 8360Y
-  (72 cores) and cells of up to 320 atoms 4 to 71% less on two Xeon 8480CL (112 cores). Larger cells take about the
-  same time. Results are unchanged. `model.num_threads` sets a fixed count, and `TM_AUTO_THREADS=0` turns the
-  [search](docs/reference/configuration.md#threads) off.
+- Long runs on one structure on the CPU, such as MD, find out how many of the `OMP_NUM_THREADS` threads are fastest, and
+  loops that are too short to share stay on one thread. With all cores of a node allowed, cells of up to 200 atoms take
+  7 to 55% less time on two Xeon 8360Y (72 cores) and cells of up to 320 atoms 4 to 71% less on two Xeon 8480CL (112
+  cores). Larger cells take about the same time. Results are unchanged. `model.num_threads` sets a fixed count, and
+  `TM_AUTO_THREADS=0` turns the [search](docs/reference/configuration.md#threads) off. Two threads that the kernel
+  leaves on one core are separated.
 - CUDA prepares the radial tables of small and medium MACE-MP-0 and MACE-MPA-0 in smaller batches, from 32 MiB beside
   the tables instead of 240 for the 1,794 columns of MACE-MPA-0. This had set the peak of systems of a few hundred
   atoms: 320 atoms now take 990 instead of 1,160 MiB on a B200. `TM_TABLE_SCRATCH_MB` sets the size. The products of
