@@ -1812,32 +1812,46 @@ struct CConv : COp {
     for (const auto& pk : bs.fpairs) gm.push_back(bs.lf.ir_out->b[size_t(bs.lf.paths[size_t(pk[1])].second)].mul);
     int64_t total = int64_t(np) * ZK * C;
     for (int64_t m : gm) total += zr_n * ZK * m;
+    // plain fp32: the weights of scalars have third parts too (k_lin_mx), up to the last of them
+    const bool thirds = !E.mixed && mx_scalars() < 0;
+    const int64_t g0 = int64_t(np) * ZK * C;
+    int64_t end = 0;
+    std::vector<char> low_q, low_g;
+    for (int i = 0; i < np; ++i) {
+      low_q.push_back(thirds && host.ir_out.b[size_t(host.ins[size_t(i)].out_block)].l == 0);
+      if (low_q.back()) end = std::max(end, int64_t(i + 1) * ZK * C);
+    }
+    for (size_t q = 0; q < gm.size(); ++q) {
+      low_g.push_back(thirds && bs.lf.ir_out->b[size_t(bs.lf.paths[size_t(bs.fpairs[q][1])].second)].l == 0);
+      if (low_g.back()) end = std::max(end, g0 + bs.goff[q] + zr_n * ZK * gm[q]);
+    }
     bs.mxoff = total;
-    bs.mxw.ensure_exact(size_t(2 * total));
+    bs.mxw.ensure_exact(size_t(2 * total + end));
     bs.mxa.ensure_exact(1);
     bs.mxs.ensure_exact(size_t(np + int64_t(gm.size()) * zr_n));
     for (int i = 0; i < np; ++i)
-      mx_split_b(E, bs.Qf.p + int64_t(i) * ZK * C, ZK, C, bs.mxw.p + int64_t(i) * ZK * C, total, bs.mxa.p, bs.mxs.p + i);
-    const int64_t g0 = int64_t(np) * ZK * C;
+      mx_split_b(E, bs.Qf.p + int64_t(i) * ZK * C, ZK, C, bs.mxw.p + int64_t(i) * ZK * C, total, bs.mxa.p, bs.mxs.p + i,
+                 low_q[size_t(i)]);
     for (size_t q = 0; q < gm.size(); ++q)
       for (int64_t zr = 0; zr < zr_n; ++zr) {
         const int64_t go = bs.goff[q] + zr * ZK * gm[q];
-        mx_split_b(E, bs.G.p + go, ZK, gm[q], bs.mxw.p + g0 + go, total, bs.mxa.p, bs.mxs.p + mx_gslot(q, zr));
+        mx_split_b(E, bs.G.p + go, ZK, gm[q], bs.mxw.p + g0 + go, total, bs.mxa.p, bs.mxs.p + mx_gslot(q, zr), low_g[q]);
       }
     bs.mx = true;
     static const bool bwd = env_int("TM_MX_BBWD", 1) != 0;
     bs.mxb = false;
     if (!bwd) return;
     bs.mxboff = total;
-    bs.mxbw.ensure_exact(size_t(2 * total));
+    bs.mxbw.ensure_exact(size_t(2 * total + end));
     bs.mxbs.ensure_exact(size_t(np + int64_t(gm.size()) * zr_n));
     for (int i = 0; i < np; ++i)
       mx_split_b(E, bs.Qt.p + int64_t(i) * ZK * C, C, ZK, bs.mxbw.p + int64_t(i) * ZK * C, total, bs.mxa.p,
-                 bs.mxbs.p + i);
+                 bs.mxbs.p + i, low_q[size_t(i)]);
     for (size_t q = 0; q < gm.size(); ++q)
       for (int64_t zr = 0; zr < zr_n; ++zr) {
         const int64_t go = bs.goff[q] + zr * ZK * gm[q];
-        mx_split_b(E, bs.Gt.p + go, gm[q], ZK, bs.mxbw.p + g0 + go, total, bs.mxa.p, bs.mxbs.p + mx_gslot(q, zr));
+        mx_split_b(E, bs.Gt.p + go, gm[q], ZK, bs.mxbw.p + g0 + go, total, bs.mxa.p, bs.mxbs.p + mx_gslot(q, zr),
+                   low_g[q]);
       }
     bs.mxb = true;
   }
@@ -1845,13 +1859,8 @@ struct CConv : COp {
   int mx_gslot(size_t q, int64_t zr) const {
     return int(int64_t(host.ins.size()) + int64_t(q) * (bs.lf.per_elem ? bs.Z : 1) + zr);
   }
-  // The rows of degree 0 stay in fp32. The atoms of an element in a crystal have nearly the same numbers there, so they
-  // repeat each other's rounding errors, which then add up in the energy and the pressure. They are one of (lmax + 1)^2
-  // rows. (TM_MX_SCALARS=1: in mixed precision too)
-  static bool scalars_fp32(const CudaEngineImpl& E) {
-    static const int mode = int(env_int("TM_MX_SCALARS", -1));
-    return mode < 0 ? !E.mixed : mode != 0;
-  }
+  // TM_MX_SCALARS=1: the rows of degree 0 stay in fp32, in mixed precision too
+  static bool scalars_fp32(const CudaEngineImpl& E) { return mx_scalars() == 1; }
   bool split_products(CudaEngineImpl& E, const std::vector<MxGemm>& g, const std::vector<LinGemm>& scalars, int64_t hoff,
                       const int* dsh, bool trim40) {
     if (!g.empty() && !mx_gemms(E, g, hoff, dsh, trim40)) return false;
@@ -1884,7 +1893,7 @@ struct CConv : COp {
             low.push_back({go + N * B.off + n0 * B.mul, bs.Gt.p + bs.goff[q] + gs, basis_rows(E, I.sh_off, n0, d), nn, ZK,
                            B.mul});
           else g.push_back({go + N * B.off + n0 * d * B.mul, bs.mxbw.p + g0 + bs.goff[q] + gs,
-                       basis_rows(E, I.sh_off, n0, d), nn * d, ZK, B.mul, mx_gslot(q, gs / (ZK * B.mul))});
+                       basis_rows(E, I.sh_off, n0, d), nn * d, ZK, B.mul, mx_gslot(q, gs / (ZK * B.mul)), d == 1 && mx_scalars() < 0});
         });
       }
     } else {
@@ -1894,7 +1903,7 @@ struct CConv : COp {
         if (scalars && B.l == 0)
           low.push_back({go + N * B.off, bs.Qt.p + int64_t(i) * ZK * C, bs.P.p + int64_t(I.sh_off) * N * ZK, N, ZK, C});
         else g.push_back({go + N * B.off, bs.mxbw.p + int64_t(i) * ZK * C, bs.P.p + int64_t(I.sh_off) * N * ZK,
-                     N * (2 * B.l + 1), ZK, C, i});
+                     N * (2 * B.l + 1), ZK, C, i, B.l == 0 && mx_scalars() < 0});
       }
     }
     return split_products(E, g, low, bs.mxboff, bs.mxbs.p, fold && bs.lf.trim40);
@@ -1920,7 +1929,8 @@ struct CConv : COp {
             low.push_back({basis_rows(E, I.sh_off, n0, d), bs.G.p + bs.goff[q] + gs, Yo + N * B.off + n0 * B.mul, nn,
                            B.mul, ZK});
           else g.push_back({basis_rows(E, I.sh_off, n0, d), bs.mxw.p + g0 + bs.goff[q] + gs,
-                       Yo + N * B.off + n0 * d * B.mul, nn * d, B.mul, ZK, mx_gslot(q, gs / (ZK * B.mul))});
+                       Yo + N * B.off + n0 * d * B.mul, nn * d, B.mul, ZK, mx_gslot(q, gs / (ZK * B.mul)),
+                       d == 1 && mx_scalars() < 0});
         });
       }
     } else {
@@ -1931,7 +1941,7 @@ struct CConv : COp {
         if (scalars && B.l == 0)
           low.push_back({bs.P.p + int64_t(I.sh_off) * N * ZK, bs.Qf.p + int64_t(i) * ZK * C, O + N * B.off, N, C, ZK});
         else g.push_back({bs.P.p + int64_t(I.sh_off) * N * ZK, bs.mxw.p + int64_t(i) * ZK * C, O + N * B.off,
-                     N * (2 * B.l + 1), C, ZK, i});
+                     N * (2 * B.l + 1), C, ZK, i, B.l == 0 && mx_scalars() < 0});
       }
     }
     return split_products(E, g, low, bs.mxoff, bs.mxs.p, fold && bs.lf.trim40);
