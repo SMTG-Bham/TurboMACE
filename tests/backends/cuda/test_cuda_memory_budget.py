@@ -27,6 +27,12 @@ program = export_model(make_model(num_bessel=10, radial_MLP=(64, 64, 64), hidden
 set_cuda_allocator("torch")  # its statistics count the engine's memory and no other process
 model = load(program, device="cuda", precision=precision, elements=[1, 6, 8])
 before = torch.cuda.memory_allocated()
+# A smaller card or a busy GPU can force a different execution plan before the limit is reached.
+free, _ = torch.cuda.mem_get_info()
+available = free + torch.cuda.memory_reserved() - before
+if available < int(sys.argv[4]):
+    print("INSUFFICIENT", available)
+    sys.exit(0)
 torch.cuda.reset_peak_memory_stats()
 if kind == "call":
     for _ in range(2):
@@ -43,10 +49,15 @@ print("PEAK", before, torch.cuda.max_memory_allocated())
 '''
 
 
-def peak(kind, precision, n):
+def peak(kind, precision, n, budget):
     """Bytes held by the loaded model, and by the whole calculation at its peak."""
-    done = run_python(SCRIPT, kind, precision, n, cwd=ROOT, env=python_env(), timeout=600)
-    return tuple(map(int, done.stdout.split("PEAK", 1)[1].split()))
+    done = run_python(SCRIPT, kind, precision, n, budget, cwd=ROOT, env=python_env(), timeout=600)
+    status, *values = done.stdout.splitlines()[-1].split()
+    if status == "INSUFFICIENT":
+        available = int(values[0])
+        pytest.skip(f"only {available / 2**30:.2f} GiB available after loading the model, need {budget / 2**30:.2f} GiB")
+    assert status == "PEAK", done.stdout
+    return tuple(map(int, values))
 
 
 # KB per atom at the peak, of the calculation alone: a tenth above the larger of what a B200 (183 GB) and an A100 (40 GB) took at 72557224d
@@ -67,6 +78,6 @@ def test_peak_of_gpu_memory(kind, precision, n, monkeypatch):
         monkeypatch.delenv(name)
     atoms = 5 * n**3 * (64 if kind == "batch" else 1)
     budget = LIMITS[kind, precision, n] * atoms * 1000
-    model, top = peak(kind, precision, n)
+    model, top = peak(kind, precision, n, budget)
     per_atom = (top - model) / atoms / 1e3
     assert top - model < budget, f"{per_atom:.1f} KB per atom beside {model / 2**20:.0f} MiB of the model"
