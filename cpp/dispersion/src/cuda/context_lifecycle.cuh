@@ -26,9 +26,24 @@ auto evaluate_host(Impl& impl, const Geometry& geometry, unsigned properties) {
   }
 }
 
+// Queue the first part of a resident evaluation: pack the positions and look how far the atoms moved. False if this
+// evaluation has no such part. Else evaluate_resident may continue it, without waiting for the caller's stream again.
 template <class Impl>
-void evaluate_resident(Impl& impl, const Geometry& geometry, std::uintptr_t positions,
-                       unsigned properties, const DeviceResult& output, std::uintptr_t caller_stream) {
+bool prepare_resident(Impl& impl, const Geometry& geometry, std::uintptr_t positions, std::uintptr_t caller_stream) {
+  std::unique_lock<std::mutex> lock(impl.mutex, std::try_to_lock);
+  if (!lock.owns_lock()) fail(ErrorCode::ContextBusy, "this context is already evaluating on another thread");
+  if (impl.poisoned) fail(ErrorCode::ContextPoisoned, "an earlier CUDA error invalidated this context");
+  if (!impl.has_first_part() || geometry.n_atoms != impl.numbers.size() || positions == 0) return false;
+  DeviceGuard guard(impl.device);
+  impl.bridge.begin(reinterpret_cast<cudaStream_t>(caller_stream), impl.stream.get());
+  impl.first_part(geometry, reinterpret_cast<const double*>(positions));
+  return true;
+}
+
+// ``prepared``: after prepare_resident with the same geometry and positions.
+template <class Impl>
+void evaluate_resident(Impl& impl, const Geometry& geometry, std::uintptr_t positions, unsigned properties,
+                       const DeviceResult& output, std::uintptr_t caller_stream, bool prepared) {
   std::unique_lock<std::mutex> lock(impl.mutex, std::try_to_lock);
   if (!lock.owns_lock()) fail(ErrorCode::ContextBusy, "this context is already evaluating on another thread");
   if (impl.poisoned) fail(ErrorCode::ContextPoisoned, "an earlier CUDA error invalidated this context");
@@ -40,9 +55,9 @@ void evaluate_resident(Impl& impl, const Geometry& geometry, std::uintptr_t posi
   }
   DeviceGuard guard(impl.device);
   const auto caller = reinterpret_cast<cudaStream_t>(caller_stream);
-  impl.bridge.begin(caller, impl.stream.get());
+  if (!prepared) impl.bridge.begin(caller, impl.stream.get());
   try {
-    impl.run(geometry, properties, nullptr, reinterpret_cast<const double*>(positions), &output);
+    impl.run(geometry, properties, nullptr, reinterpret_cast<const double*>(positions), &output, prepared);
     impl.bridge.finish(caller, impl.stream.get());
   } catch (const Error& error) {
     // On failure no completion event is guaranteed. Drain already queued work

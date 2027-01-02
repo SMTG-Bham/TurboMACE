@@ -138,9 +138,31 @@ struct D3Context::Impl {
     return view;
   }
 
+  std::array<double, cuda::kViewCount> list_radius() const {
+    return {parameters.damping == D3Parameters::kD2 ? 0.0 : parameters.cutoffs.cn + options.skin,
+            parameters.pair_active() ? parameters.cutoffs.disp2 + options.skin : 0.0,
+            parameters.atm_active() ? parameters.cutoffs.disp3 + options.skin : 0.0};
+  }
+
+  // Whether an evaluation begins with the check of a neighbour list of all atoms. (prepare_resident)
+  bool has_first_part() const {
+    return !numbers.empty() && !share && !neighbors.has_rows() && optimized() &&
+           (molecules || !cuda::prefer_pencils(numbers.size(), parameters.atm_active()));
+  }
+  void first_part(const Geometry& geometry, const double* positions) {
+    const std::size_t n = numbers.size();
+    Geometry metadata = geometry;
+    metadata.n_atoms = 0;
+    const Lattice lattice = make_lattice(metadata);
+    packed.resize(n);
+    cuda::launch_pack_positions(positions, species_dev.data(), static_cast<std::int32_t>(n), packed.data(), stream.get());
+    neighbors.check_device(geometry, lattice, geometry_view(lattice), list_radius(), options.skin);
+  }
+
   // Run the pipeline. With ``debug`` non-null, intermediates are downloaded.
   HostResult run(const Geometry& geometry, unsigned properties, DebugResult* debug,
-                 const double* resident_positions = nullptr, const DeviceResult* device_output = nullptr) {
+                 const double* resident_positions = nullptr, const DeviceResult* device_output = nullptr,
+                 bool prepared = false) {
     const bool resident = device_output != nullptr;
     if (geometry.n_atoms != numbers.size()) {
       fail(ErrorCode::InvalidArgument, "expected " + std::to_string(numbers.size()) +
@@ -187,8 +209,9 @@ struct D3Context::Impl {
       position_input = positions_dev.data();
     }
     packed.resize(n);
-    cuda::launch_pack_positions(position_input, species_dev.data(),
-                                static_cast<std::int32_t>(n), packed.data(), s);
+    if (!prepared) {
+      cuda::launch_pack_positions(position_input, species_dev.data(), static_cast<std::int32_t>(n), packed.data(), s);
+    }
     const cuda::GeometryView g = geometry_view(lattice);
 
     const cuda::ModelView mv = model.view(parameters);
@@ -215,7 +238,7 @@ struct D3Context::Impl {
         run_pencils<double>(g, mv, derivatives, want_atoms, resident, accum, contracted, result.info, timer);
       }
     } else {
-      run_list(geometry, lattice, g, mv, derivatives, want_atoms, resident, accum, debug, result.info, timer);
+      run_list(geometry, lattice, g, mv, derivatives, want_atoms, resident, accum, debug, result.info, timer, prepared);
     }
 
     timer.mark("cn_reverse");
@@ -265,12 +288,14 @@ struct D3Context::Impl {
   // The list of neighbours within ``radius`` for each view. If that is the one of the three-body term alone, it holds
   // each pair of sites once.
   void find_neighbors(const Geometry& geometry, const Lattice& lattice, const cuda::GeometryView& g,
-                      const std::array<double, cuda::kViewCount>& radius, bool resident, EvalInfo& info) {
+                      const std::array<double, cuda::kViewCount>& radius, bool resident, EvalInfo& info,
+                      bool checked = false) {
     ContextOptions own_options = options;
     // Each of several processes sees the sites next to its own atoms only. All of them learn it from add_up_counts.
     if (neighbors.has_rows()) own_options.reject_coincident = false;
     if (resident) {
-      neighbors.ensure_device(geometry, lattice, g, packed.data(), radius, own_options, optimized(), info, stats);
+      neighbors.ensure_device(geometry, lattice, g, packed.data(), radius, own_options, optimized(), info, stats,
+                              checked);
     } else {
       neighbors.ensure(geometry, lattice, g, packed.data(), radius, own_options, optimized(), info, stats);
     }
@@ -292,17 +317,13 @@ struct D3Context::Impl {
   // The evaluation over a list of every centre's neighbours.
   void run_list(const Geometry& geometry, const Lattice& lattice, const cuda::GeometryView& g, const cuda::ModelView& mv,
                 bool derivatives, bool want_atoms, bool resident, const cuda::AccumView& accum, DebugResult* debug,
-                EvalInfo& info, StageTimer& timer) {
+                EvalInfo& info, StageTimer& timer, bool prepared) {
     const std::size_t n = numbers.size();
     cudaStream_t s = stream.get();
     // Neighbour graph: reuse under a conservative displacement/strain bound
     // relative to the last build, preserving each edge's integer image shift.
-    const std::array<double, cuda::kViewCount> radius{
-        parameters.damping == D3Parameters::kD2 ? 0.0 : parameters.cutoffs.cn + options.skin,
-        parameters.pair_active() ? parameters.cutoffs.disp2 + options.skin : 0.0,
-        parameters.atm_active() ? parameters.cutoffs.disp3 + options.skin : 0.0};
     neighbors.set_rows(nullptr);
-    find_neighbors(geometry, lattice, g, radius, resident, info);
+    find_neighbors(geometry, lattice, g, list_radius(), resident, info, prepared);
     const cuda::NeighborGraph& graph = neighbors.graph;
     const cuda::GraphView gv = graph.view();
     timer.mark("neighbors");
@@ -528,8 +549,12 @@ HostResult D3Context::evaluate(const Geometry& geometry, unsigned properties) {
 
 void D3Context::evaluate_device(const Geometry& geometry, std::uintptr_t positions,
                                 unsigned properties, const DeviceResult& output,
-                                std::uintptr_t caller_stream) {
-  cuda::evaluate_resident(*impl_, geometry, positions, properties, output, caller_stream);
+                                std::uintptr_t caller_stream, bool prepared) {
+  cuda::evaluate_resident(*impl_, geometry, positions, properties, output, caller_stream, prepared);
+}
+
+bool D3Context::prepare_device(const Geometry& geometry, std::uintptr_t positions, std::uintptr_t caller_stream) {
+  return cuda::prepare_resident(*impl_, geometry, positions, caller_stream);
 }
 
 DebugResult D3Context::debug(const Geometry& geometry, bool derivatives) {

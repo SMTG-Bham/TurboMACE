@@ -1549,9 +1549,12 @@ class TurboMACE:
                         total_charges, start_cells)
                     batch = state.batch
                     if batch is not None:  # the engine, then all systems in one set of kernels on the same stream
+                        begun = {}
                         if copied is None:
+                            if hasattr(batch, "prepare"):  # (its kernels run beside the engine's)
+                                begun = batch.prepare(ptr(positions), stream)
                             engine()
-                        batch.compute_ptr(ptr(positions), ptr(energy), ptr(F), ptr(W), ptr(NE), stream)
+                        batch.compute_ptr(ptr(positions), ptr(energy), ptr(F), ptr(W), ptr(NE), stream, **begun)
                     elif self.dispersion.model == "fourier_d3":  # the engine, then each system on the same stream
                         self.engine.compute_ptr(*args)
                         for s, context in enumerate(contexts):

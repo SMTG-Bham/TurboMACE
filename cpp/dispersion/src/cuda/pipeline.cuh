@@ -62,9 +62,13 @@ class NeighborCache {
 
   // Resident geometry: only a scalar reuse/validation check returns to the CPU
   // on warm calls. Positions are downloaded solely when rebuilding the list.
+  // ``checked``: check_device has queued that check with the same arguments, and
+  // nothing has changed since.
+  void check_device(const Geometry& geometry, const Lattice& lattice, const GeometryView& g,
+                    const std::array<double, kViewCount>& radius, double skin);
   void ensure_device(const Geometry& geometry, const Lattice& lattice, const GeometryView& g,
                      double4_32a* positions, const std::array<double, kViewCount>& radius, const ContextOptions& options,
-                     bool canonical_atm, EvalInfo& info, ContextStats& stats);
+                     bool canonical_atm, EvalInfo& info, ContextStats& stats, bool checked = false);
 
   void invalidate() noexcept { valid = false; }
 
@@ -98,6 +102,8 @@ class NeighborCache {
   PinnedBuffer<double> rebuild_positions_;
   std::vector<std::int32_t> shift_;
   bool device_reference_valid_ = false;
+  bool may_reuse_ = false;  // of the last check: whether the movement alone decides, and the bound of the strain
+  double strain_ = 0.0;
 };
 
 // Isolated molecules, one after another in the atoms of a context. An atom sees those of its own molecule only.

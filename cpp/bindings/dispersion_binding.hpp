@@ -35,6 +35,8 @@ void bind_dispersion_compute(nb::class_<Engine>& cls) {
       }
       if (atoms != N) throw nb::value_error("dispersion contexts must cover every atom");
       nb::gil_scoped_release release;
+      // The evaluations begin before the engine's, and run beside it.
+      for (int64_t s = 0; s < S; ++s) contexts[s]->prepare_ptr(pos, cells.data() + 9 * s, pbc.data() + 3 * s, stream);
       e.compute(N, E, S, pos, species, system, sender, receiver, shifts, version, need_forces,
                 need_virial, energy, forces, virial, node_energy, stream);
       for (int64_t s = 0; s < S; ++s) {
@@ -42,7 +44,8 @@ void bind_dispersion_compute(nb::class_<Engine>& cls) {
             pos, cells.data() + 9 * s, pbc.data() + 3 * s,
             energy + sizeof(double) * s, need_forces ? forces : 0,
             need_virial ? virial + sizeof(double) * 9 * s : 0,
-            node_energy, 0, stream, true);
+            node_energy, 0, stream, true, true, true);
       }
+      for (auto* ctx : contexts) ctx->check();
     });
 }

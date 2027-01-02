@@ -367,8 +367,15 @@ class _Molecules:
             self._context.set_charges(charges.tolist())
             self._charges = charges.copy()
 
-    def compute_ptr(self, positions, energy, forces, virial, node_energy, stream):
-        self._context.compute_ptr(positions, self._cell, [False] * 3, energy, forces, virial, node_energy, 0, stream, True)
+    def prepare(self, positions, stream):
+        """Begin an evaluation, so that it runs beside what the caller queues next. Returns the keyword arguments with
+        which :meth:`compute_ptr` continues it."""
+        self._context.prepare_ptr(positions, self._cell, [False] * 3, stream)
+        return {"prepared": True}
+
+    def compute_ptr(self, positions, energy, forces, virial, node_energy, stream, **prepared):
+        self._context.compute_ptr(positions, self._cell, [False] * 3, energy, forces, virial, node_energy, 0, stream, True,
+                                  **prepared)
 
     def check(self):
         """Nothing to do: a context raises when it evaluates."""

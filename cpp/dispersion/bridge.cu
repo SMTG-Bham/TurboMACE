@@ -65,6 +65,14 @@ __global__ void scatter_results(std::int64_t n, std::int64_t systems, const std:
   if (D4 && out_charges != nullptr) out_charges[destination] = charges[i];
 }
 
+void refuse_capture(cudaStream_t caller) {
+  cudaStreamCaptureStatus capture = cudaStreamCaptureStatusNone;
+  VF_CUDA_CHECK(cudaStreamIsCapturing(caller, &capture));
+  if (capture != cudaStreamCaptureStatusNone) {
+    throw std::runtime_error("dispersion evaluation cannot run during CUDA stream capture");
+  }
+}
+
 }  // namespace
 
 struct DispersionContext::Impl {
@@ -143,6 +151,21 @@ struct DispersionContext::Impl {
     d4.reset();
   }
 
+  // The positions of this context's atoms, after the last evaluation.
+  void gather(std::uintptr_t positions_A, cudaStream_t caller) {
+    if (submitted) VF_CUDA_CHECK(cudaStreamWaitEvent(caller, completed, 0));
+    if (n == 0) return;
+    constexpr int threads = 128;
+    const auto blocks = static_cast<unsigned>((n + threads - 1) / threads);
+    const auto* source = reinterpret_cast<const double*>(positions_A);
+    if (is_d4) {
+      gather_positions<true><<<blocks, threads, 0, caller>>>(source, device_indices, static_cast<std::int64_t>(n), local_positions);
+    } else {
+      gather_positions<false><<<blocks, threads, 0, caller>>>(source, device_indices, static_cast<std::int64_t>(n), local_positions);
+    }
+    VF_LAUNCH_CHECK(caller);
+  }
+
   vanderfast::Geometry geometry(const double* cell_A, const bool* pbc) const {
     return dispersion_detail::geometry(n, is_d4, cell_A, pbc);
   }
@@ -172,6 +195,7 @@ struct DispersionContext::Impl {
   std::int32_t* device_indices = nullptr;
   cudaEvent_t completed = nullptr;
   bool submitted = false;
+  bool prepared = false;  // prepare_ptr has begun an evaluation
   bool poisoned = false;
   std::size_t bridge_bytes = 0;
   std::int64_t bridge_allocations = 0;
@@ -187,37 +211,44 @@ DispersionContext::DispersionContext(std::vector<std::int32_t> numbers, std::str
 
 DispersionContext::~DispersionContext() = default;
 
+void DispersionContext::prepare_ptr(std::uintptr_t positions_A, const double* cell_A, const bool* pbc,
+                                    std::uintptr_t stream) {
+  auto lock = impl_->acquire();
+  impl_->prepared = false;
+  if (impl_->n == 0 || positions_A == 0) return;
+  const auto geometry = impl_->geometry(cell_A, pbc);
+  vanderfast::cuda::DeviceGuard guard(impl_->device_index);
+  refuse_capture(reinterpret_cast<cudaStream_t>(stream));
+  impl_->gather(positions_A, reinterpret_cast<cudaStream_t>(stream));
+  const auto local = reinterpret_cast<std::uintptr_t>(impl_->local_positions);
+  impl_->prepared = impl_->is_d4 ? impl_->d4->prepare_device(geometry, local, stream)
+                                 : impl_->d3->prepare_device(geometry, local, stream);
+}
+
+void DispersionContext::check() {
+  auto lock = impl_->acquire();
+  if (impl_->is_d4) impl_->d4->check();
+}
+
 void DispersionContext::compute_ptr(std::uintptr_t positions_A, const double* cell_A, const bool* pbc,
                                     std::uintptr_t energy_eV, std::uintptr_t forces_eVA,
                                     std::uintptr_t virial_eV, std::uintptr_t node_energy_eV,
-                                    std::uintptr_t charges, std::uintptr_t stream, bool accumulate) {
+                                    std::uintptr_t charges, std::uintptr_t stream, bool accumulate,
+                                    bool prepared, bool deferred) {
   auto lock = impl_->acquire();
   if (energy_eV == 0 || (impl_->n != 0 && positions_A == 0)) {
     throw std::invalid_argument("dispersion requires energy and positions buffers");
   }
+  prepared = prepared && impl_->prepared;
+  impl_->prepared = false;
   if (!impl_->is_d4 && charges != 0) throw std::invalid_argument("D3 does not provide EEQ charges");
   const auto geometry = impl_->geometry(cell_A, pbc);
   vanderfast::cuda::DeviceGuard guard(impl_->device_index);
   const auto caller = reinterpret_cast<cudaStream_t>(stream);
-  cudaStreamCaptureStatus capture = cudaStreamCaptureStatusNone;
-  VF_CUDA_CHECK(cudaStreamIsCapturing(caller, &capture));
-  if (capture != cudaStreamCaptureStatusNone) {
-    throw std::runtime_error("dispersion evaluation cannot run during CUDA stream capture");
-  }
+  refuse_capture(caller);
   try {
-    if (impl_->submitted) VF_CUDA_CHECK(cudaStreamWaitEvent(caller, impl_->completed, 0));
     constexpr int threads = 128;
-    if (impl_->n != 0) {
-      const auto blocks = static_cast<unsigned>((impl_->n + threads - 1) / threads);
-      if (impl_->is_d4) {
-        gather_positions<true><<<blocks, threads, 0, caller>>>(reinterpret_cast<const double*>(positions_A),
-            impl_->device_indices, static_cast<std::int64_t>(impl_->n), impl_->local_positions);
-      } else {
-        gather_positions<false><<<blocks, threads, 0, caller>>>(reinterpret_cast<const double*>(positions_A),
-            impl_->device_indices, static_cast<std::int64_t>(impl_->n), impl_->local_positions);
-      }
-      VF_LAUNCH_CHECK(caller);
-    }
+    if (!prepared) impl_->gather(positions_A, caller);
     const auto properties = requested_properties(forces_eVA != 0, virial_eV != 0, node_energy_eV != 0);
     vanderfast::DeviceResult native_output;
     native_output.energy = reinterpret_cast<std::uintptr_t>(impl_->energy);
@@ -227,10 +258,10 @@ void DispersionContext::compute_ptr(std::uintptr_t positions_A, const double* ce
     native_output.charges = charges != 0 ? reinterpret_cast<std::uintptr_t>(impl_->charges) : 0;
     if (impl_->is_d4) {
       impl_->d4->evaluate_device(geometry, reinterpret_cast<std::uintptr_t>(impl_->local_positions),
-                                 properties, native_output, stream);
+                                 properties, native_output, stream, prepared, deferred);
     } else {
       impl_->d3->evaluate_device(geometry, reinterpret_cast<std::uintptr_t>(impl_->local_positions),
-                                 properties, native_output, stream);
+                                 properties, native_output, stream, prepared);
     }
     const auto systems = static_cast<std::int64_t>(impl_->systems);
     const auto blocks = static_cast<unsigned>((std::max<std::size_t>(9 * impl_->systems, impl_->n) + threads - 1) / threads);

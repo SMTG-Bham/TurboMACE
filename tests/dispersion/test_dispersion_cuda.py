@@ -617,3 +617,43 @@ def test_molecules_in_one_context_report_their_errors(cuda):
     with pytest.raises((ValueError, RuntimeError), match="first atoms"):
         _core.DispersionContext(numbers, "d3", Dispersion(method="pbe", atm=True).resolved_parameters, cuda,
                                 molecules=[0, 3])
+
+
+@pytest.mark.parametrize("form", [{"model": "d4"}, {"atm": True}, {"damping": "zero"}, {"atm": True, "skin": 0.0}], ids=str)
+def test_contexts_of_a_batch_evaluate_in_parts(form, cuda):
+    """The first parts of all contexts, then the rest of each, and the checks at the end: the same results as one call for
+    each, with the list kept, built again or refused, and with positions that change before a call without its first part."""
+    config, rng = Dispersion(method="pbe", cutoff={"cn": 9, "disp2": 14, "disp3": 8}, **form), np.random.default_rng(6)
+    structures = [s for s in _structures() if len(s[0]) and (config.model != "d4" or not s[3].any() or np.linalg.det(s[2]))]
+    numbers, first = [s[0] for s in structures], np.cumsum([0] + [len(s[0]) for s in structures])
+    places = [np.arange(a, b, dtype=np.int32) for a, b in zip(first, first[1:])]
+    parts, whole = ([config.create_context(z, cuda, indices=at) for z, at in zip(numbers, places)] for _ in range(2))
+    cells, pbc = [np.ascontiguousarray(s[2]) for s in structures], [s[3].tolist() for s in structures]
+    start = np.concatenate([s[1] for s in structures])
+
+    class Batch:
+        def __init__(self, contexts, first_parts):
+            self.contexts, self.first_parts = contexts, first_parts
+
+        def compute_ptr(self, x, energy, forces, virial, node_energy, stream):
+            for c, cell, axes in zip(self.contexts, cells, pbc):
+                if self.first_parts:
+                    c.prepare_ptr(x, cell, axes, stream)
+            for s, (c, cell, axes) in enumerate(zip(self.contexts, cells, pbc)):
+                c.compute_ptr(x, cell, axes, energy + 8 * s, forces, virial + 72 * s if virial else 0, node_energy, 0, stream,
+                              True, prepared=self.first_parts, deferred=self.first_parts)
+            for c in self.contexts:
+                c.check()
+
+    for move in (0.0, 0.01, 0.01, 0.3, 0.0):
+        x = np.ascontiguousarray(start + move * rng.normal(size=start.shape))
+        new, old = (_batch_call({"native": Batch(c, c is parts), "n": len(structures)}, x) for c in (parts, whole))
+        _assert_outputs(new, old, atol=1e-11)
+    assert [c.stats["rebuilds"] for c in parts] == [c.stats["rebuilds"] for c in whole]
+    plain, moved = Batch(parts, False), x + 0.02
+    moved[::2] += 0.01
+    for c, cell, axes in zip(parts, cells, pbc):
+        device = torch.tensor(x, dtype=torch.float64, device="cuda")
+        c.prepare_ptr(device.data_ptr(), cell, axes, torch.cuda.current_stream().cuda_stream)
+    _assert_outputs(_batch_call({"native": plain, "n": len(structures)}, moved),
+                    _batch_call({"native": Batch(whole, False), "n": len(structures)}, moved), atol=1e-11)

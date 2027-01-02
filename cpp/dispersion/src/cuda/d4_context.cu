@@ -363,8 +363,39 @@ struct D4Context::Impl {
     }
   }
 
+  std::array<double, cuda::kViewCount> list_radius(bool in_pencils) const {
+    return {parameters.cn_radius() + options.skin,
+            parameters.pair_active() && !in_pencils ? parameters.cutoffs.disp2 + options.skin : 0.0,
+            parameters.atm_active() ? parameters.cutoffs.disp3 + options.skin : 0.0};
+  }
+
+  // Whether an evaluation begins with the check of a neighbour list of all atoms. (prepare_resident)
+  bool has_first_part() const {
+    return !numbers.empty() && !share && !neighbors.has_rows() && optimized() &&
+           (molecules || !cuda::prefer_pencils(numbers.size(), true));
+  }
+  void first_part(const Geometry& geometry, const double* positions) {
+    const std::size_t n = numbers.size();
+    Geometry metadata = geometry;
+    metadata.n_atoms = 0;
+    const Lattice lattice = make_lattice(metadata);
+    packed.resize(n);
+    cuda::launch_pack_positions(positions, species_dev.data(), static_cast<std::int32_t>(n), packed.data(), stream.get());
+    neighbors.check_device(geometry, lattice, geometry_view(lattice, packed.data()), list_radius(false), options.skin);
+  }
+
+  // Wait for the last evaluation and raise if its charge equations were singular.
+  void check() {
+    if (!unchecked) return;
+    unchecked = false;
+    stream.synchronize();
+    if (host_status.data()[0] != 0) fail(ErrorCode::ChargeSystemSingular, "the EEQ charge equations are singular");
+  }
+
   D4Result run(const Geometry& input, unsigned properties, D4Debug* debug,
-               const double* resident_positions = nullptr, const DeviceResult* device_output = nullptr) {
+               const double* resident_positions = nullptr, const DeviceResult* device_output = nullptr,
+               bool prepared = false) {
+    unchecked = false;
     if (input.n_atoms != numbers.size()) {
       fail(ErrorCode::InvalidArgument, "expected " + std::to_string(numbers.size()) +
                                            " positions, got " + std::to_string(input.n_atoms));
@@ -444,8 +475,9 @@ struct D4Context::Impl {
       resident_positions = positions_dev.data();
     }
     packed.resize(n);
-    cuda::launch_pack_positions(resident_positions, species_dev.data(), static_cast<std::int32_t>(n),
-                                packed.data(), s);
+    if (!prepared) {
+      cuda::launch_pack_positions(resident_positions, species_dev.data(), static_cast<std::int32_t>(n), packed.data(), s);
+    }
     std::vector<double> wrapped;
     const double4_32a* eeq_pos = packed.data();
     if (periodic) {
@@ -485,16 +517,14 @@ struct D4Context::Impl {
     const bool in_pencils = debug == nullptr && optimized() && !molecules && parameters.pair_active() && cuda::prefer_pencils(n, true) &&
                             pencils.sort(g, lattice, parameters.cutoffs.disp2, false);
     if (in_pencils) pencils.send_flags();
-    const std::array<double, cuda::kViewCount> radius{
-        parameters.cn_radius() + options.skin,
-        parameters.pair_active() && !in_pencils ? parameters.cutoffs.disp2 + options.skin : 0.0,
-        atm ? parameters.cutoffs.disp3 + options.skin : 0.0};
+    const std::array<double, cuda::kViewCount> radius = list_radius(in_pencils);
     // One of several processes takes the pairs and the triangles of its own atoms, and the charges of all.
     const bool split = share && in_pencils;
     neighbors.set_rows(split && atm ? share.own.data() : nullptr);
     timer.mark("upload");
     if (device_output != nullptr) {
-      neighbors.ensure_device(input, lattice, g, packed.data(), radius, options, optimized(), result.info, stats);
+      neighbors.ensure_device(input, lattice, g, packed.data(), radius, options, optimized(), result.info, stats,
+                              prepared);
     } else {
       neighbors.ensure(input, lattice, g, packed.data(), radius, options, optimized(), result.info, stats);
     }
@@ -735,10 +765,8 @@ struct D4Context::Impl {
       // on the device and are written after solver validation succeeds.
       status.download_async(host_status.data(), 1);
       if (minres) minres_state.download_async(host_minres.data(), 2);
-      stream.synchronize();
-      if (host_status.data()[0] != 0) {
-        fail(ErrorCode::ChargeSystemSingular, "the EEQ charge equations are singular");
-      }
+      unchecked = true;
+      if (!deferred || method != SolveMethod::SmallLu) check();
       if (charge_waves || method == SolveMethod::Minres) check_solver(result.eeq, derivatives, charge_waves, adjoint_waves, minres);
       if (molecules) {
         cuda::export_molecules(accum, molecules.first.data(), molecules.count, q, properties, *device_output, s);
@@ -933,6 +961,8 @@ struct D4Context::Impl {
   std::size_t packed_min_atoms = kPackedMinAtoms;
   bool warm_charges = false;  // qx holds a converged solution for a warm start
   bool warm_nu = false;       // nu likewise
+  bool deferred = false;      // leave check() to the caller where that is all the host waits for at the end
+  bool unchecked = false;     // host_status is on its way
   PinnedBuffer<unsigned long long> host_counters;
   PinnedBuffer<double> staging, eeq_staging, host_sums, host_gradient, host_atoms, host_charges;
   PinnedBuffer<int> host_status;
@@ -954,8 +984,20 @@ D4Result D4Context::evaluate(const Geometry& geometry, unsigned properties) {
 
 void D4Context::evaluate_device(const Geometry& geometry, std::uintptr_t positions,
                                 unsigned properties, const DeviceResult& output,
-                                std::uintptr_t caller_stream) {
-  cuda::evaluate_resident(*impl_, geometry, positions, properties, output, caller_stream);
+                                std::uintptr_t caller_stream, bool prepared, bool deferred) {
+  impl_->deferred = deferred;
+  cuda::evaluate_resident(*impl_, geometry, positions, properties, output, caller_stream, prepared);
+}
+
+bool D4Context::prepare_device(const Geometry& geometry, std::uintptr_t positions, std::uintptr_t caller_stream) {
+  return cuda::prepare_resident(*impl_, geometry, positions, caller_stream);
+}
+
+void D4Context::check() {
+  std::unique_lock<std::mutex> lock(impl_->mutex, std::try_to_lock);
+  if (!lock.owns_lock()) fail(ErrorCode::ContextBusy, "this context is busy");
+  DeviceGuard guard(impl_->device);
+  impl_->check();
 }
 
 D4Debug D4Context::debug(const Geometry& geometry, bool derivatives) {

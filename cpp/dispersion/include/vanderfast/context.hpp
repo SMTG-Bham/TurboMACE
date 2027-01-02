@@ -140,7 +140,12 @@ class D3Context {
   // onto stream. Keep all input/output buffers alive until that stream finishes.
   // Cache checks/rebuilds can synchronize; this entry point is not capturable.
   void evaluate_device(const Geometry& geometry, std::uintptr_t positions, unsigned properties,
-                       const DeviceResult& output, std::uintptr_t stream);
+                       const DeviceResult& output, std::uintptr_t stream, bool prepared = false);
+
+  // The same in two parts, so that several contexts can queue their work before the host waits for any of them: first
+  // prepare_device for each, which looks how far the atoms moved, then evaluate_device with ``prepared``. Between them
+  // neither the geometry nor the positions may change. prepare_device returns false if it has done nothing.
+  bool prepare_device(const Geometry& geometry, std::uintptr_t positions, std::uintptr_t stream);
 
   // Run the stages eagerly and return intermediate quantities.
   DebugResult debug(const Geometry& geometry, bool derivatives);

@@ -243,8 +243,11 @@ def test_cuda_state_takes_molecules_together(monkeypatch):
         def set_charge(self, charge):
             pass
 
-        def compute_ptr(self, *args):
+        def prepare_ptr(self, *args):
             self.calls.append(args)
+
+        def compute_ptr(self, *args, prepared=False):
+            self.calls.append((*args, prepared))
 
     monkeypatch.setattr(_core, "DispersionBatch", type("Batch", (), {"supports": staticmethod(lambda parameters: False)}),
                         raising=False)
@@ -259,9 +262,11 @@ def test_cuda_state_takes_molecules_together(monkeypatch):
     assert context.numbers == [8, 1, 1, 8, 1] and context.indices == [1, 3, 0, 2, 4] and context.molecules == [0, 2, 5]
     assert context.single and context.charges == [[1.0, 0.0]] and state.stats == [{"evaluations": 7}]
     batch.compute_ptr(1, 2, 3, 4, 5, 6)
+    batch.compute_ptr(1, 2, 3, 4, 5, 6, **batch.prepare(1, 6))
     state.check()
-    assert context.calls[0][0] == 1 and not context.calls[0][1].any()
-    assert context.calls[0][2:] == ([False] * 3, 2, 3, 4, 5, 0, 6, True)
+    assert all(call[0] == 1 and not call[1].any() for call in context.calls)
+    whole = ([False] * 3, 2, 3, 4, 5, 0, 6, True)
+    assert [call[2:] for call in context.calls] == [(*whole, False), ([False] * 3, 6), (*whole, True)]
     state.prepare(*args, 2, cells, [False] * 3, total_charges=[1, 0])
     assert state.batch is batch and len(context.charges) == 1
     state.prepare(*args, 2, cells, [False] * 3, total_charges=[1, 2])

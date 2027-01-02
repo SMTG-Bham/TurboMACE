@@ -41,7 +41,15 @@ class DispersionContext {
   void compute_ptr(std::uintptr_t positions_A, const double* cell_A, const bool* pbc,
                    std::uintptr_t energy_eV, std::uintptr_t forces_eVA,
                    std::uintptr_t virial_eV, std::uintptr_t node_energy_eV,
-                   std::uintptr_t charges, std::uintptr_t stream, bool accumulate);
+                   std::uintptr_t charges, std::uintptr_t stream, bool accumulate, bool prepared = false,
+                   bool deferred = false);
+
+  // compute_ptr in parts, so that a batch queues the work of all its contexts before the host waits. prepare_ptr takes
+  // the positions, which compute_ptr with ``prepared`` and the same geometry and stream then does not read again. With
+  // ``deferred`` the results can be added before the solution of D4's charge equations is checked: check() waits for
+  // that and raises if they were singular. Each call is optional.
+  void prepare_ptr(std::uintptr_t positions_A, const double* cell_A, const bool* pbc, std::uintptr_t stream);
+  void check();
 
   // Synchronous host baseline, in local/context atom order (ignores indices).
   DispersionResult evaluate(const double* positions_A, const double* cell_A, const bool* pbc,

@@ -98,8 +98,9 @@
   one evaluation for each molecule. This holds without periodic structures in the batch and for molecules of up to 511
   atoms (about 110 to 127 with D4, depending on the card). Results change by rounding. `TM_D3_IMAGES=0` evaluates them
   one by one.
-- Batches of structures with D4, the three-body term or zero damping on CUDA need less memory. Their evaluations share
-  one pool of GPU memory. Before, each structure held at least 32 MiB.
+- Other batches with D4, the three-body term or zero damping on CUDA queue the evaluations of all structures below 512
+  atoms at once. Before, the GPU waited for the CPU between two structures. The evaluations begin beside the model's, also
+  for a single structure. They share one pool of GPU memory, in which each structure held at least 32 MiB of its own.
 - The three-body term of D3 and D4 on CUDA takes less time. The sites of each triangle are ordered along a cell vector,
   which leaves a quarter fewer candidates, each triangle takes about 40% fewer instructions, and the threads no longer
   wait for the same bank of shared memory. Beside a model in `fp32` or `mixed` the terms of the triangles are evaluated
