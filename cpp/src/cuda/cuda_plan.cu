@@ -46,6 +46,22 @@ bool CudaEngineImpl::blocks_fit(const std::function<int64_t()>& need, double ava
   return double(need()) <= avail;
 }
 
+// A domain that takes no tiles runs its owned rows as one (skip_ghosts in compute), from edges made once if its graph
+// holds only their counts. Tiles are faster than that one with the host offload or with sender lists made in every pass.
+bool CudaEngineImpl::domain_fits(int64_t N, int64_t Ne, bool grads, double avail) {
+  const int64_t rows = tile_cover();
+  if (!halo.on || !grads || lr || rows >= N) return true;
+  const uint32_t keep0 = tile_keep;
+  tile_keep = 0;
+  const double need = double(tiled_need(N, Ne, grads, rows)) + (g.counts_only ? 9.3 * double(Ne) : 0.0);
+  const bool fits = need <= avail && !choose_lazy(N, Ne, grads, rows, true);
+  tile_keep = keep0;
+  if (env_flag("TM_DEBUG"))
+    fprintf(stderr, "tiles: a domain's %lld rows at once need %.2f GiB of %.2f GiB -> %s\n", (long long)rows,
+            need / 1073741824.0, avail / 1073741824.0, fits ? "one tile" : "tiles");
+  return fits;
+}
+
 // The schedule is a list of events: geometry, forward of every op, the start of the backward pass (the
 // energy gradient is seeded), then for each op in reverse an optional replay block (checkpointing)
 // followed by its backward. Times are positions in that list. Intervals are inclusive, so an op's inputs
@@ -1302,23 +1318,8 @@ int64_t CudaEngineImpl::choose_tile_rows(int64_t N, int64_t Ne, bool grads) {
            conv_loc_bytes(*this, Ne, grads) + zbl_dv_bytes(*this, N, Ne) + (grads ? conv_gx_bytes(*this, N) : 0) +
            lr_need_new(N);
   };
-  // A domain that takes no tiles runs its owned rows as one (skip_ghosts in compute), from edges made once if its graph
-  // holds only their counts. Tiles are faster than that one with the host offload or with sender lists made in every pass.
-  auto domain_fits = [&] {
-    const int64_t rows = tile_cover();
-    if (!halo.on || !grads || lr || rows >= N) return true;
-    const uint32_t keep0 = tile_keep;
-    tile_keep = 0;
-    const double need = double(tiled_need(N, Ne, grads, rows)) + (g.counts_only ? 9.3 * double(Ne) : 0.0);
-    const bool fits = need <= avail && !choose_lazy(N, Ne, grads, rows, true);
-    tile_keep = keep0;
-    if (env_flag("TM_DEBUG"))
-      fprintf(stderr, "tiles: a domain's %lld rows at once need %.2f GiB of %.2f GiB -> %s\n", (long long)rows,
-              need / 1073741824.0, avail / 1073741824.0, fits ? "one tile" : "tiles");
-    return fits;
-  };
   chosen = 0;
-  if (!blocks_fit(untiled, avail) || !domain_fits()) {
+  if (!blocks_fit(untiled, avail) || !domain_fits(N, Ne, grads, avail)) {
     chosen = 1024;
     const uint32_t keep0 = tile_keep;
     tile_keep = 0;  // the tile size is chosen for the replaying plan; keeping is decided afterwards

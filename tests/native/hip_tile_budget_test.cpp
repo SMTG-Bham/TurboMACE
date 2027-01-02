@@ -47,6 +47,7 @@ struct HipNativeEngineImpl {
   double tile_regrow_share() { return .9; }
   int64_t lr_need_new(int64_t) { return 0; }
   template <class F> bool blocks_fit(const F& need, double avail) { return double(need()) <= avail; }
+  bool domain_fits(int64_t, int64_t, bool, double) { return true; }
   int64_t choose_tile_rows(int64_t, int64_t, bool);
 };
 

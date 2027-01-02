@@ -628,6 +628,7 @@ struct CudaEngineImpl {
   int64_t blocks_planned = 0;  // in the current plan (memory_report: conv_blocks)
   int64_t block_size(int64_t N) const;
   bool blocks_fit(const std::function<int64_t()>& need, double avail);
+  bool domain_fits(int64_t N, int64_t Ne, bool grads, double avail);
   std::vector<std::vector<std::pair<fp*, int64_t>>> zero_before;  // per op
   std::vector<std::pair<fp*, int64_t>> zero_init;
   bool checkpoint = false;                  // replay each layer's internals before its backward; this call
