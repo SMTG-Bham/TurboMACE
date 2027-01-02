@@ -86,11 +86,13 @@
   of one tile. Results are the same bits. `TM_TILE_LAST=0` runs the last layer twice again, and
   `engine.tile_geometry = 0` holds the geometry of the whole graph.
 - The first layer of cells in tiles on CUDA runs over the few functions that span its radial weights, as it does without
-  tiles, and the last layer writes four gradients per edge in fp32 instead of one for each harmonic. With MACE-MPA-0 on a B200 a call takes
-  16% less time in fp32 and 25% less in fp64, for 2.56 to 11 million atoms of SrTiO₃. Where the first layer's features do
-  not fit on the GPU, its tiles are computed again in the backward pass instead of going through host memory. That takes 6
-  to 8% more time than keeping them and 60% less memory of the GPU. Results change by rounding. `TM_TILE_BASIS=0` and
-  `TM_RECV_COMPACT_GY=0` restore the former kernels.
+  tiles, and the last layer writes four gradients per edge in fp32 instead of one for each harmonic. With MACE-MPA-0 on
+  a B200 a call takes 16% less time in fp32 and 25% less in fp64, for 2.56 to 11 million atoms of SrTiO₃. Where the
+  first layer's features do not fit on the GPU, its tiles are computed again in the backward pass instead of going
+  through host memory. That takes 6 to 8% more time than keeping them and 60% less memory of the GPU. Results change by
+  rounding. `TM_TILE_BASIS=0` and `TM_RECV_COMPACT_GY=0` restore the former kernels.
+- LAMMPS and domain decomposition on CUDA use these savings too where a GPU's share of the atoms needs tiles: the last
+  layer runs once, the first layer takes its faster path, and the gradients are added to the atoms directly.
 - The CUDA backward of the symmetric contraction writes the gradient of its input over the input, in calls without tiles
   on more than 4,096 atoms (`TM_GRAD_IN_PLACE=0` for separate memory). Results are unchanged. Together with 8 blocks,
   node arrays for three elements in fp32 take 23.1 instead of 38.7 KB per atom for MACE-MPA-0 and 13.6 instead of
