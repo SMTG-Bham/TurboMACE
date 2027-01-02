@@ -8,6 +8,11 @@
   atoms of water. Forces are closer to fp64 than before. The other three cards were not tested. Results change by
   rounding, and `TM_LIN_TC5=0` returns to the earlier kernels.
 
+- LAMMPS on several GPUs of one machine copies the halo from GPU to GPU, also without a GPU-aware MPI, instead of
+  through host memory. On two B200s a step with MACE-MPA-0 medium takes 24 to 48% less time in fp32 and 31 to 57% less
+  in fp64 for 5,000 to 320,000 atoms, and from 40,000 atoms two GPUs are 1.4 to 1.55 times as fast as one. Results are
+  unchanged beyond rounding. Set `TM_LAMMPS_PEER=0` for the exchange through host memory.
+
 - CUDA LAMMPS runs of any size find their neighbours on the GPU, not only from 2^21 atoms per rank, and LAMMPS builds
   no neighbour list on the CPU. On one B200 with a new list every 20 steps, a step with MACE-MPA-0 medium takes 19 to
   37% less time in fp32 and 13 to 25% less in fp64 for 320 to 40,000 atoms, and 4 to 9% less beside eight CPU cores.
@@ -36,6 +41,20 @@
   thermostat and `MaskedMTK` take one loop on the CPU or one CUDA kernel each
   time they act on a step. The matrix exponentials of `Melchionna` no longer
   make the host wait for the GPU. Results change by rounding.
+
+- CPU force calls take a block of 12 atoms through all operations between two convolutions before the next block, which
+  keeps what they write in the caches. With 72 cores the calls take 7 to 25% less time in MACE-MPA-0 for 135 to 40,000
+  atoms and 20 to 41% less in MACE-OFF23 small for 192 to 5,184 atoms of water. The values that only these operations
+  use exist for the blocks at hand alone. Results are the same with and without blocks (`TM_NODE_RUNS=0`), and change by
+  rounding against 0.1.1 in the virial and in models with a density.
+
+- Force calls on CPUs take up to 15% less time, because the backward pass of the convolution reads less memory and
+  forms the radial weights of an edge once. With 72 cores MACE-MPA-0 in fp32 takes 5% less time for 1,080 and 2,560
+  atoms, 9% less for 5,000 and 12% less for 8,640, and MACE-OFF23 small 12 to 15% less from 1,536 atoms. An edge's term
+  of the sender gradient is now formed next to its receiver's gradient and summed over blocks of atoms, unless a thread
+  has few atoms, and builds with AVX-512 take all pairs of an instruction in one kernel. The sums take memory during
+  the backward pass, at most 8,192 rows per thread (`TM_CONV_WAVE`). Results change by rounding.
+  `TM_CONV_SEND_ROWS=0` and `TM_CONV_PASS=0` turn the two off.
 
 - Noise from counters (`MD(..., noise="hash")`, `domains=`, `GLE`, `QTB` and
   path integrals) takes one kernel on CUDA and one loop on the CPU instead of
@@ -308,10 +327,16 @@
   takes 0.6 ms on the CPU instead of 3.5. Results can change in the last
   digits. Set `TM_BONDS_FUSED=0` to compare.
 
-- [D3 dispersion on the CPU](docs/guide/dispersion.md#cpu-performance) no longer
-  builds neighbour lists for periodic systems of up to about 4,700 atoms with
-  Becke-Johnson damping. It sums over atom pairs and their periodic images
-  instead. Energies and forces agree with the lists to rounding.
+- [D3 and D2 dispersion on the CPU](docs/guide/dispersion.md#cpu-performance)
+  no longer build neighbour lists, except for the three-body term. Periodic
+  systems of a few hundred atoms with Becke-Johnson damping sum over atom pairs
+  and their periodic images. Larger ones, molecules and the other forms of
+  damping sort the atoms into columns, where the neighbours of an atom lie next
+  to each other. On two Xeon Platinum 8568Y+ (96 cores), D3 takes 4.4 instead of
+  20.2 ms for 5,184 atoms of water, in 0.2 instead of 1.8 GB, and with zero
+  damping 3.6 instead of 22.5 ms for 2,560 atoms of SrTiO₃. Energies and forces
+  agree with the lists to rounding. Set `TM_D3_LIST=1` and `TM_D3_IMAGES=0` for
+  the lists.
 
 - CUDA models evaluate D3 dispersion with Becke-Johnson damping for a whole
   batch in one set of kernels, without neighbour lists, when no structure has
@@ -2436,6 +2461,12 @@
 
 ### Fixes
 
+- `domains=` over several ranks raises `NotImplementedError` for a model with a dispersion correction. Polar, MACELES
+  and MACEField models ran without an error and returned wrong energies and forces: each rank evaluated the correction
+  for its own atoms and ghosts as if they filled the whole cell. For 512 molecules of water on two ranks, D3 was off by
+  0.3 eV of 51 eV and forces by up to 0.02 eV/Å. Release 0.1.1 is affected with polar and MACELES models on CUDA: run
+  them on one GPU without `domains=` there, or without the correction. Other models raised an error about the
+  periodicity. With one rank, all models now give the result of `compute`.
 - A restarted PLUMED bias must reproduce the bias energy its checkpoint saved (1e-10 relative), or the PIMD driver
   raises at the restart. Before, a checkpoint whose HILLS snapshot had lost or repeated a hill, or held another
   walker's history, resumed silently. Walkers whose METAD deposits at the checkpoint step, or sets the HILLS `FMT=`,

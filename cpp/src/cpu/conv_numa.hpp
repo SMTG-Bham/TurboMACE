@@ -13,6 +13,7 @@
 // The split applies only when the OpenMP threads may run on CPUs of more than one NUMA node (read once; Linux
 // only). Otherwise, and with TM_CONV_NUMA=0, the loops hand out the chunks as before (schedule(dynamic) over the
 // rows, see TM_CONV_LOOP below).
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
@@ -129,8 +130,10 @@ struct Split {
   alignas(64) std::atomic<int64_t> next[kMaxNodes];
   alignas(64) std::atomic<int> threads[kMaxNodes];
   int64_t hi[kMaxNodes];
-  Split(int64_t rows, int c)
-      : n(rows), chunk(c < 1 ? 1 : c), mode(split_mode()), split(mode != 0), nq((rows + chunk - 1) / chunk) {
+  const int64_t* before;  // [n + 1] the work before each row, for shares of equal work; null: shares of equal length
+  Split(int64_t rows, int c, const int64_t* work_before = nullptr)
+      : n(rows), chunk(c < 1 ? 1 : c), mode(split_mode()), split(mode != 0), nq((rows + chunk - 1) / chunk),
+        before(work_before) {
     for (int g = 0; g < kMaxNodes; ++g) {
       next[g].store(g == 0 ? 0 : n, std::memory_order_relaxed);
       threads[g].store(0, std::memory_order_relaxed);
@@ -153,7 +156,7 @@ struct Split {
       int64_t lo = 0, cum = 0, q = 0;
       for (int g = 0; g < kMaxNodes; ++g) {
         cum += threads[g].load(std::memory_order_relaxed);
-        const int64_t h = cum == T ? n : n * cum / T;
+        const int64_t h = cum == T ? n : before ? std::lower_bound(before, before + n, before[0] + (before[n] - before[0]) * cum / T) - before : n * cum / T;
         next[g].store(lo, std::memory_order_relaxed);
         hi[g] = h;
         q += (h - lo + chunk - 1) / chunk;
@@ -190,6 +193,35 @@ struct Split {
   }
 };
 
+// f(a, b) for rows [a, b) that cover [0, n), on all threads: a thread takes up to `most` rows of its socket's share, and
+// fewer as the share runs out, so that threads finish together. Then it helps with the other shares.
+template <class F>
+void guided_rows(int64_t n, int64_t most, const F& f) {
+  Split split(n, 1);
+#ifdef TURBOMACE_OPENMP
+#pragma omp parallel
+#endif
+  {
+    const int own = split.join();
+#ifdef TURBOMACE_OPENMP
+    const int team = omp_get_num_threads();
+#else
+    const int team = 1;
+#endif
+    for (int k = 0; k < (split.split ? kMaxNodes : 1); ++k) {
+      const int s = (own + k) % kMaxNodes;
+      const int64_t threads = split.split ? std::max(1, split.threads[s].load(std::memory_order_relaxed)) : team;
+      int64_t a = split.next[s].load(std::memory_order_relaxed);
+      while (a < split.hi[s]) {
+        const int64_t b = a + std::min(most, 1 + (split.hi[s] - a) / (4 * threads));
+        if (!split.next[s].compare_exchange_weak(a, b, std::memory_order_relaxed)) continue;
+        f(a, std::min(b, split.hi[s]));
+        a = split.next[s].load(std::memory_order_relaxed);
+      }
+    }
+  }
+}
+
 }  // namespace tm_conv_numa
 
 // TM_CONV_LOOP(var, count, chunk) { body } TM_CONV_LOOP_END(var): a parallel loop over var in [0, count). The chunks
@@ -197,10 +229,11 @@ struct Split {
 // loop as it always ran (schedule(dynamic, chunk) over the rows: chunk q is rows [q chunk, (q + 1) chunk)). With the
 // split, the thread that gets a chunk number takes its rows from its own node's share (Split::take; there are as many
 // numbers as chunks in all shares, so it always finds one). The body may `continue` (to the next row); it must not
-// `break` or `return`.
+// `break` or `return`. TM_CONV_LOOP_WORK: with the work before each row (Split::before), for rows of different sizes.
+#define TM_CONV_LOOP(var, count, c) TM_CONV_LOOP_WORK(var, count, c, nullptr)
 #ifdef TURBOMACE_OPENMP
-#define TM_CONV_LOOP(var, count, c)                                                    \
-  tm_conv_numa::Split tm_split_##var(count, c);                                        \
+#define TM_CONV_LOOP_WORK(var, count, c, work)                                         \
+  tm_conv_numa::Split tm_split_##var(count, c, work);                                  \
   TM_PRAGMA(omp parallel)                                                              \
   {                                                                                    \
     const int tm_share_##var = tm_split_##var.join();                                  \
@@ -214,6 +247,6 @@ struct Split {
   }                           \
   }
 #else
-#define TM_CONV_LOOP(var, count, c) for (int64_t var = 0; var < (count); ++var)
+#define TM_CONV_LOOP_WORK(var, count, c, work) for (int64_t var = 0; var < (count); ++var)
 #define TM_CONV_LOOP_END(var)
 #endif

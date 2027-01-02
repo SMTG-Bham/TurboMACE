@@ -2,12 +2,14 @@
 fp32 and fp64: with weights of 1e-97 in place of a model's own, every output keeps its bits."""
 
 from dataclasses import replace
+from pathlib import Path
 
 import numpy as np
 import pytest
 
 from support.helpers import sample_structures
 from support.model_cases import cubic_radial_pair, rescaled_contraction_export, rescaled_radial_export, variant_export
+from support.process_helpers import ROOT, python_env, run_python
 from turbomace import load
 from turbomace import _zero_projection as zp
 from turbomace.neighbors import build_graph
@@ -27,23 +29,50 @@ def _dead(program, size=1e-97):
     return replace(program, tensors=tensors)
 
 
-@pytest.mark.parametrize("name", ["residual", "corr4", "corr2_lmax2", "three_layers", "hidden_l2", "scalar_only"])
-@pytest.mark.parametrize("precision", ["fp32", "fp64"])
-def test_same_bits(name, precision, monkeypatch):
+SAME_BITS = r"""
+import os, sys
+import numpy as np
+sys.path.insert(0, sys.argv[2])
+from test_cpu_zero_projection import NAMES, _dead
+from support.helpers import sample_structures
+from support.model_cases import variant_export
+from turbomace import load
+from turbomace.neighbors import build_graph
+
+out = {}
+for name in NAMES:
     program = _dead(variant_export(name))
-    out = {}
-    for on in ("0", "1"):
-        monkeypatch.setenv("TM_ZERO_PROJECTION", on)
-        tm = load(program, precision=precision)
-        assert tm.program is program
-        g, *_ = build_graph(sample_structures(), tm.r_max, tm.species_of)
-        got = dict(tm.compute_graph(g, node_energy=True))
-        got["energy only"] = tm.compute_graph(g, forces=False, virial=False)["energy"]
-        report = tm.engine.memory_report()
-        out[on] = got, report["node_values"], report["arena_used"]
-    assert out["1"][1] < out["0"][1] and out["1"][2] <= out["0"][2]
-    for key, value in out["0"][0].items():
-        np.testing.assert_array_equal(out["1"][0][key], value, err_msg=key)
+    for precision in ("fp32", "fp64"):
+        for on in ("0", "1"):
+            os.environ["TM_ZERO_PROJECTION"] = on
+            tm = load(program, precision=precision)
+            assert tm.program is program
+            g, *_ = build_graph(sample_structures(), tm.r_max, tm.species_of)
+            got = dict(tm.compute_graph(g, node_energy=True))
+            got["energy only"] = tm.compute_graph(g, forces=False, virial=False)["energy"]
+            report = tm.engine.memory_report()
+            got["memory"] = [report["node_values"], report["arena_used"]]
+            out.update({f"{name}/{precision}/{on}/{key}": value for key, value in got.items()})
+np.savez(sys.argv[1], **out)
+"""
+NAMES = ("residual", "corr4", "corr2_lmax2", "three_layers", "hidden_l2", "scalar_only")
+
+
+@pytest.mark.parametrize("rows", ["0", "1"])
+def test_same_bits(rows, tmp_path):
+    """With either way to form the sender term of the convolution's backward pass (TM_CONV_SEND_ROWS). By default a layer
+    picks one by the shape of its output, which changes when channels are left out."""
+    run_python(SAME_BITS, tmp_path / "out.npz", Path(__file__).parent, cwd=ROOT, env=python_env({"TM_CONV_SEND_ROWS": rows}))
+    with np.load(tmp_path / "out.npz") as out:
+        for key in out.files:
+            case, on, output = key.rsplit("/", 2)
+            if on == "1":
+                continue
+            value, pruned = out[key], out[f"{case}/1/{output}"]
+            if output == "memory":
+                assert pruned[0] < value[0] and pruned[1] <= value[1], key
+            else:
+                np.testing.assert_array_equal(pruned, value, err_msg=key)
 
 
 @pytest.mark.parametrize("powers,flush", [

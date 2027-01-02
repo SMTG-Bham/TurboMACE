@@ -324,10 +324,11 @@ FEATURES = (
     # ---- several devices
     dict(id="domains", group="scale", label="Domain decomposition (`domains=`)", cells=dict(
         cpu=_c("yes", "one gloo process per domain, typically one per socket (`init_from_slurm('gloo', "
-                      "device='cpu')`), the halo through shared memory on one node; fully periodic structures; polar "
-                      "and MACELES models with their long-range sums all-reduced over the ranks"),
-        cuda=_c("yes", "fully periodic structures; polar and MACELES models with their long-range sums "
-                       "all-reduced over the ranks; MACEField models at the structure's field"),
+                      "device='cpu')`), the halo through shared memory on one node; fully periodic structures, "
+                      "no dispersion over several ranks; polar and MACELES models with their long-range sums "
+                      "all-reduced over the ranks"),
+        cuda=_c("yes", "fully periodic structures, no dispersion over several ranks; polar and MACELES models with "
+                       "their long-range sums all-reduced over the ranks; MACEField models at the structure's field"),
         hip=_c("partial", "experimental `DomainSystem` with `TM_HIP_DOMAINS=1`, one ROCm device per rank, "
                "host-staged Gloo and short-range models without dispersion. Add `TM_HIP_SIMULATION=1` for "
                "MD and relaxation",

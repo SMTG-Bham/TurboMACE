@@ -1,6 +1,6 @@
 """Host dispersion paths against the paths they replace: the vector ATM kernel and its cube root
 (``TM_ATM_SIMD``), the per-atom-pair C6 table (``TM_C6_CACHE_MB``), the D3 sums over atom pairs and images
-(``TM_D3_IMAGES``) and MINRES on the packed charge-model matrix (``TM_EEQ_MINRES``). The switches are read when a
+(``TM_D3_IMAGES``) or sorted columns of atoms (``TM_D3_LIST``), and MINRES on the packed charge-model matrix (``TM_EEQ_MINRES``). The switches are read when a
 context is created."""
 
 import numpy as np
@@ -15,6 +15,7 @@ pytestmark = pytest.mark.skipif(not getattr(_core, "has_host_dispersion", False)
 KEYS = ("energy", "forces", "virial", "node_energy")
 SHORT = {"cn": 9, "disp2": 14, "disp3": 9}
 OLD = {"TM_ATM_SIMD": "0", "TM_EEQ_MINRES": "0"}
+LISTS = {"TM_D3_IMAGES": "0", "TM_D3_LIST": "1"}
 
 
 def _crystal(seed, n=27, box=8.0, numbers=(1, 6, 7, 8)):
@@ -28,7 +29,8 @@ def _crystal(seed, n=27, box=8.0, numbers=(1, 6, 7, 8)):
 
 def _evaluate(monkeypatch, env, config, numbers, positions, cell, pbc, derivatives=True, charge=None):
     """One evaluation in a fresh context created under ``env``; returns the result and the context's info."""
-    for name in ("TM_ATM_SIMD", "TM_C6_CACHE_MB", "TM_D3_IMAGES", "TM_EEQ_MINRES", "TM_EEQ_MAX_BYTES"):
+    for name in ("TM_ATM_SIMD", "TM_C6_CACHE_MB", "TM_D3_IMAGES", "TM_D3_LIST", "TM_EEQ_MINRES",
+                 "TM_EEQ_MAX_BYTES"):
         monkeypatch.delenv(name, raising=False)
     for name, value in env.items():
         monkeypatch.setenv(name, value)
@@ -308,13 +310,14 @@ def test_d3_image_sums_match_the_neighbour_lists(monkeypatch, shape, atm):
     positions = 2.6 * grid + rng.normal(scale=0.15, size=grid.shape)
     positions += (rng.integers(-3, 4, size=grid.shape) * np.array(pbc)) @ base
     numbers = rng.choice([1, 8, 17, 29, 79], size=len(grid)).astype(np.int32)
-    monkeypatch.delenv("TM_D3_IMAGES", raising=False)
+    for name in LISTS:
+        monkeypatch.delenv(name, raising=False)
     context = config.create_context(numbers, device="cpu")
     for strain in (0.0, 0.004, 0.06):
         deformation = np.eye(3) + strain * rng.normal(size=(3, 3))
         x, cell = (positions + strain * rng.normal(size=positions.shape)) @ deformation, base @ deformation
-        lists, info = _evaluate(monkeypatch, {"TM_D3_IMAGES": "0"}, config, numbers, x, cell, pbc)
-        assert info["images"] == 0
+        lists, info = _evaluate(monkeypatch, LISTS, config, numbers, x, cell, pbc)
+        assert info["images"] == info["columns"] == 0
         got = context.evaluate(x, cell, pbc, True, True, True)
         assert context.info["images"] >= 4
         _close(got, lists, KEYS, rtol=1e-11, atol=1e-13)
@@ -326,23 +329,87 @@ def test_d3_image_sums_match_the_neighbour_lists(monkeypatch, shape, atm):
         context.evaluate(x, cell, pbc, True, True, True)
 
 
-def test_d3_image_sums_leave_molecules_and_large_cells_to_the_lists(monkeypatch):
+def test_d3_image_sums_leave_molecules_and_large_cells_to_the_columns(monkeypatch):
     config = Dispersion(model="d3", method="pbe", cutoff=SHORT)
     numbers, positions, cell = _crystal(89)
     for pbc, scale, used in (((True,) * 3, 1.0, True), ((False,) * 3, 1.0, False), ((True,) * 3, 4.0, False)):
         _, info = _evaluate(monkeypatch, {}, config, numbers, positions, cell * scale, pbc)
-        assert (info["images"] > 0) == used
+        assert (info["images"] > 0) == used and (info["columns"] > 0) != used
+    numbers, positions, cell = _crystal(89, n=1650, box=32.0)
+    for n, used in ((850, True), (1650, False)):  # the limit depends on the width of the vectors
+        _, info = _evaluate(monkeypatch, {}, Dispersion(model="d3", method="pbe", atm=False), numbers[:n],
+                            positions[:n], cell, (True,) * 3, derivatives=False)
+        assert (info["images"] > 0) == used and (info["columns"] > 0) != used
 
 
-def test_d3_image_sums_do_not_depend_on_the_thread_count(tmp_path):
+@pytest.mark.parametrize("env", [{}, {"TM_D3_IMAGES": "0"}], ids=["images", "columns"])
+def test_d3_sums_without_a_list_do_not_depend_on_the_thread_count(tmp_path, env):
     numbers, positions, cell = _crystal(97, n=40, box=9.0)
     geometry = tmp_path / "geometry.npz"
     np.savez(geometry, numbers=numbers, positions=positions, cell=cell)
-    runs = [_in_process(tmp_path, f"t{threads}", "d3", False, geometry, {"OMP_NUM_THREADS": str(threads)})
+    runs = [_in_process(tmp_path, f"t{threads}", "d3", False, geometry, {"OMP_NUM_THREADS": str(threads), **env})
             for threads in (1, 3, 16)]
     for run in runs[1:]:
         _same_bits(run, runs[0], KEYS)
     _same_bits(runs[0], {key: runs[0]["again_" + key] for key in KEYS}, KEYS)
+
+
+# --------------------------------------------------------------------------- D3 and D2 sums over columns of atoms
+
+_FORMS = {
+    "bj": dict(model="d3", method="pbe", atm=False),
+    "bj-atm": dict(model="d3", method="pbe", atm=True),
+    "zero": dict(model="d3", method="pbe", damping="zero", atm=False),
+    "zerom": dict(model="d3", method="pbe", damping="zerom", atm=False),
+    "zerom-odd": dict(model="d3", damping="zerom",
+                      parameters={"s6": 1.0, "s8": 0.9, "rs6": 1.2, "rs8": 1.0, "alp": 13.5, "bet": 0.02, "s9": 0.0}),
+    "d2": dict(model="d2", method="pbe"),
+}
+
+
+@pytest.mark.parametrize("form", list(_FORMS))
+@pytest.mark.parametrize("shape", [*_CELLS, "long", "molecule"])
+def test_d3_column_sums_match_the_neighbour_lists(monkeypatch, shape, form):
+    """Cells that are thinner than the cutoff or wider than a few columns, atoms outside them, and every damping."""
+    rng = np.random.default_rng(101)
+    base, pbc = {"long": (np.array([[7.3, 0, 0], [2.0, 31.0, 4.0], [11.0, 3.0, 24.0]]), (True, True, True)),
+                 "molecule": (np.eye(3), (False, False, False)), **_CELLS}[shape]
+    config = Dispersion(cutoff={"cn": 13.7, "disp2": 20.3, "disp3": 7.9}, **_FORMS[form])
+    grid = np.stack(np.meshgrid(*[np.arange(3)] * 3, indexing="ij"), -1).reshape(-1, 3)[:20]
+    positions = 2.4 * grid + rng.normal(scale=0.15, size=grid.shape)
+    if shape == "long":
+        positions = np.concatenate([positions, positions + [0.0, 11.0, 0.0], positions + [9.0, 4.0, 12.0]])
+    positions += (rng.integers(-3, 4, size=positions.shape) * np.array(pbc)) @ base
+    numbers = rng.choice([1, 8, 17, 29, 47], size=len(positions)).astype(np.int32)
+    for name in LISTS:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("TM_D3_IMAGES", "0")
+    context = config.create_context(numbers, device="cpu")
+    for strain in (0.0, 0.05):
+        deformation = np.eye(3) + strain * rng.normal(size=(3, 3))
+        x, cell = (positions + strain * rng.normal(size=positions.shape)) @ deformation, base @ deformation
+        lists, info = _evaluate(monkeypatch, LISTS, config, numbers, x, cell, pbc)
+        assert info["columns"] == 0
+        got = context.evaluate(x, cell, pbc, True, True, True)
+        assert context.info["columns"] > 0 and context.info["images"] == 0
+        _close(got, lists, KEYS, rtol=1e-11, atol=1e-12)
+        alone = context.evaluate(x, cell, pbc, False, False, False)
+        np.testing.assert_allclose(alone["energy"], got["energy"], rtol=1e-14)
+    assert (context.stats["capacity_edges"] > 0) == (form == "bj-atm")  # only the three-body term still needs lists
+    x[1] = x[0] + (cell[1] if pbc[1] else 0.0)
+    with pytest.raises(RuntimeError, match="closer than 1e-6 bohr"):
+        context.evaluate(x, cell, pbc, True, True, True)
+
+
+@pytest.mark.parametrize("pbc", [True, False])
+def test_d3_column_sums_of_one_atom(monkeypatch, pbc):
+    config = Dispersion(model="d3", method="pbe", atm=False, cutoff={"cn": 11, "disp2": 17})
+    arguments = config, np.array([14], dtype=np.int32), np.full((1, 3), 5.0), np.eye(3) * 2.9, (pbc,) * 3
+    lists, _ = _evaluate(monkeypatch, LISTS, *arguments)
+    got, info = _evaluate(monkeypatch, {"TM_D3_IMAGES": "0"}, *arguments)
+    assert info["columns"] == 1
+    _close(got, lists, KEYS, rtol=1e-12, atol=1e-15)
+    assert (got["energy"] < 0) == pbc
 
 
 # --------------------------------------------------------------------------- MINRES on the packed matrix

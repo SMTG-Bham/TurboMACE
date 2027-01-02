@@ -35,6 +35,9 @@ struct HostOptions {
   // D3 with rational damping: the pair term and the coordination numbers as sums over atom pairs and periodic images
   // (src/host/host_image_sums.hpp) instead of over neighbour lists, while their tables stay small.
   bool image_sums = true;
+  // D3 and D2: the pair term and the coordination numbers over sorted columns of atoms
+  // (src/host/host_columns.hpp) instead of over neighbour lists, where the sums over images do not apply.
+  bool columns = true;
 
   static constexpr std::size_t kDefaultC6CacheBytes = std::size_t{256} << 20;
   static constexpr std::size_t kDefaultMinresAtoms = 1024;
@@ -45,7 +48,8 @@ struct HostPathInfo {
   bool atm_simd = false;
   int atm_kernel = 0;              // 0: the scalar loop, else HostOptions::atm_kernel
   std::size_t c6_cache_bytes = 0;  // 0: no table was used
-  std::size_t images = 0;          // lattice translations of the sums over images; 0: neighbour lists
+  std::size_t images = 0;          // lattice translations of the sums over images; 0: they were not used
+  std::size_t columns = 0;         // columns of the sums without a list; 0: they were not used
 };
 
 class D3HostContext {
