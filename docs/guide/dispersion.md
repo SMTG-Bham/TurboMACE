@@ -81,13 +81,13 @@ Milliseconds of an NVE step of 0.5 fs at 300 K with MACE-MPA-0 in fp32, without 
 
 | GPU | Structure | No D3 | D3, list | D3 | Memory, list | Memory |
 | --- | --- | --- | --- | --- | --- | --- |
-| B200 | 5,184 atoms of water | 2.4 | 6.0 | 4.2 | 3,199 | 2,193 |
-| B200 | 12,288 atoms of water | 5.2 | 12.7 | 8.6 | 5,241 | 2,803 |
-| B200 | 41,472 atoms of water | 17.6 | 44.7 | 27.6 | 13,733 | 5,417 |
-| B200 | 98,304 atoms of water | 41.4 | 99.8 | 66.4 | 29,843 | 8,115 |
-| B200 | SrTiO₃, 40,000 atoms | 15.6 | 34.3 | 23.8 | 15,441 | 4,931 |
-| A100, 40 GB | 12,288 atoms of water | 15.6 | 29.3 | 21.2 | 4,800 | 2,386 |
-| A100, 40 GB | 98,304 atoms of water | 127.9 | 241.9 | 174.8 | 29,290 | 7,562 |
+| B200 | 5,184 atoms of water | 2.4 | 6.0 | 3.9 | 3,199 | 2,193 |
+| B200 | 12,288 atoms of water | 5.2 | 12.7 | 7.7 | 5,241 | 2,803 |
+| B200 | 41,472 atoms of water | 17.6 | 44.7 | 24.8 | 13,733 | 5,417 |
+| B200 | 98,304 atoms of water | 41.4 | 99.8 | 57.9 | 29,843 | 8,115 |
+| B200 | SrTiO₃, 40,000 atoms | 15.6 | 34.3 | 21.6 | 15,441 | 4,931 |
+| A100, 40 GB | 12,288 atoms of water | 15.6 | 29.3 | 20.2 | 4,800 | 2,386 |
+| A100, 40 GB | 98,304 atoms of water | 127.9 | 241.9 | 164.1 | 29,290 | 7,562 |
 
 Measured on 2 January 2027. The cost of D3 grows with the number of atoms and with the density, and D3 alone hardly needs memory.
 
