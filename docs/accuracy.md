@@ -31,7 +31,7 @@ other configurations against the original checkpoint before production.
 The one-pass CPU backward kernel uses the harmonic row directly only
 when each component pair has one term, the indices are consecutive
 from zero and every coefficient equals one in feature precision.
-There is no tolerance for small terms. The [identity proof](https://github.com/SMTG-Bham/TurboMACE/blob/main/proofs/DirectHarmonic.lean)
+There is no tolerance for small terms. The [identity proof](https://github.com/SMTG-Bham/TurboMACE/blob/1d37e3a67/proofs/DirectHarmonic.lean)
 covers exact arithmetic. Bypassing multiplication by one and addition
 to zero can change the sign of a zero intermediate.
 
@@ -157,7 +157,7 @@ atom within tolerance. The fp64 loader uses the original weights.
 
 In CUDA fp32 exact mode, shortening the final radial matrix preserves
 the dot product for each retained weight and its distance derivative.
-The [Lean check](https://github.com/SMTG-Bham/TurboMACE/blob/main/proofs/RadialPrefix.lean)
+The [Lean check](https://github.com/SMTG-Bham/TurboMACE/blob/1d37e3a67/proofs/RadialPrefix.lean)
 assumes independent output columns and fixed dot product order. The
 loader excludes final layer normalization, which couples the columns.
 CUDA may choose a different matrix multiplication kernel for a narrower
@@ -172,7 +172,7 @@ and full rows for exact equality of energy, forces and stress.
 On eligible three-species graphs the CUDA fp32 backward pass adds
 two radial derivatives and three pairs of angular derivatives before
 projecting them onto Cartesian coordinates. The projection is linear
-in these inputs for a fixed edge. The [Lean proof](https://github.com/SMTG-Bham/TurboMACE/blob/main/proofs/EdgePullback.lean)
+in these inputs for a fixed edge. The [Lean proof](https://github.com/SMTG-Bham/TurboMACE/blob/1d37e3a67/proofs/EdgePullback.lean)
 uses exact arithmetic. Adding in fp32 before projection and changing
 the virial reduction order can affect rounding. Deterministic mode
 keeps the separate projections.
@@ -469,7 +469,7 @@ from the earlier per-term projection.
 A padded list can include extra edges beyond the physical cutoff and
 change the order of fp32 reductions. Compare current energy, forces
 and stress against a fresh search with `skin=0`. The
-[Verlet proofs](https://github.com/SMTG-Bham/TurboMACE/blob/main/proofs/Verlet.lean)
+[Verlet proofs](https://github.com/SMTG-Bham/TurboMACE/blob/1d37e3a67/proofs/Verlet.lean)
 cover fixed cells and a bound on contraction under strain. For MP-0,
 MPA-0 and OMAT-0, reuse requires a check of the full geometry,
 species and periodicity. The proofs use exact distance inequalities.
@@ -663,7 +663,7 @@ stress against CPU fp64 with `radial="exact"` on the same structure.
 
 ## Symmetric contraction compaction
 
-The [Lean theorem](https://github.com/SMTG-Bham/TurboMACE/blob/main/proofs/Symcon.lean)
+The [Lean theorem](https://github.com/SMTG-Bham/TurboMACE/blob/1d37e3a67/proofs/Symcon.lean)
 shows that an accepted remapping preserves every ordered lookup and the result
 of any common accumulation step on those lookups. It assumes the selected rows
 are copied unchanged and the coefficients stay in order. The pass runs after
@@ -674,14 +674,14 @@ are outside the proof. Check energy, forces and stress on the intended backend.
 The optional [column merge](guide/export.md#merge-duplicate-contraction-paths)
 uses exact equality up to sign for every coupling coefficient, output index
 and monomial reference, with no tolerance on coefficient differences.
-The [merge proof](https://github.com/SMTG-Bham/TurboMACE/blob/main/proofs/Merge.lean)
+The [merge proof](https://github.com/SMTG-Bham/TurboMACE/blob/1d37e3a67/proofs/Merge.lean)
 establishes the identity for an exact signed addition and gives the contribution
 of a rounded weight's error before evaluation rounding. The `exact` setting
 checks every weight sum with TwoSum. The `fp64` setting allows rounding.
 Even representable sums can change last bits when a backend distributes
 multiplication differently. Neither proof bounds the error of a complete model.
 
-The [moment factorisation proof](https://github.com/SMTG-Bham/TurboMACE/blob/main/proofs/Moments.lean)
+The [moment factorisation proof](https://github.com/SMTG-Bham/TurboMACE/blob/1d37e3a67/proofs/Moments.lean)
 checks each output, weight index and multiset of factors in coefficient
 order. It assumes associative, commutative multiplication. The exact
 polynomial is unchanged, including repeated factors. Floating-point
@@ -692,7 +692,7 @@ energy per atom, forces and stress with the ordinary export.
 
 For [two retained species](guide/export.md#export-for-a-subset-of-elements),
 the sender embedding is constant within each species. The
-[Lean proof](https://github.com/SMTG-Bham/TurboMACE/blob/main/proofs/RadialBasis.lean)
+[Lean proof](https://github.com/SMTG-Bham/TurboMACE/blob/1d37e3a67/proofs/RadialBasis.lean)
 splits the edge sum by species and proves equality of the first message
 and its directional derivative for a fixed assignment. Floating-point
 rounding can change. Compare energy, forces and stress on mixed structures
@@ -701,7 +701,7 @@ indices if supplying a prebuilt graph.
 
 ## Single-element exports
 
-The [radial basis proof](https://github.com/SMTG-Bham/TurboMACE/blob/main/proofs/RadialBasis.lean)
+The [radial basis proof](https://github.com/SMTG-Bham/TurboMACE/blob/1d37e3a67/proofs/RadialBasis.lean)
 shows that the first message is unchanged in exact arithmetic for a
 constant sender embedding. It covers the sums over edges, hidden units
 and channels. The directional derivative proof applies the product rule
@@ -775,7 +775,7 @@ A100 forward warp counts and receiver block counts can change the reduction orde
 and mixed atomic receivers reuse intermediate values when evaluating a cubic and its
 derivative. Both changes can affect rounding. With no explicit atomic override, deterministic mode keeps the original order.
 On SM80, four-wide staging in the fp32 joint receiver copies the same
-16 harmonics in the same order. The [Lean check](https://github.com/SMTG-Bham/TurboMACE/blob/main/proofs/ReceiverLoads.lean)
+16 harmonics in the same order. The [Lean check](https://github.com/SMTG-Bham/TurboMACE/blob/1d37e3a67/proofs/ReceiverLoads.lean)
 covers indices and offsets. It assumes aligned bases. The atomic
 additions can still round differently between runs.
 
@@ -860,7 +860,7 @@ An invalid geometry still raises an error, and a later valid frame can reuse the
 
 The B200 small fp32 matrix kernel pairs independent output columns and keeps each column's accumulation order. The fp64 grouped kernel checks the channel dimensions of every term before specialising, and masks incomplete row tiles. Direct fp64 spline reads preserve the order of the polynomial evaluation. For bitwise comparisons, enable deterministic mode on both builds.
 
-The [dense scheduling proof](https://github.com/SMTG-Bham/TurboMACE/blob/main/proofs/DenseSchedule.lean)
+The [dense scheduling proof](https://github.com/SMTG-Bham/TurboMACE/blob/1d37e3a67/proofs/DenseSchedule.lean)
 checks channel indexing and shows how four receiver walks interleave
 eight walks with the same exact sum. Floating-point atomic additions can
 round differently. Compare energy per atom, force components and stress

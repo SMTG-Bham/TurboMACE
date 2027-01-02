@@ -92,8 +92,11 @@ a workstation.
 
 Raw benchmark results, one-off experiments and finished benchmark drivers go to the
 TurboMACE data store. This repository keeps only the Markdown reports in `bench/baselines/`
-that `README.md`, `docs/` or `proofs/README.md` link to.
+that `README.md` or `docs/` link to.
 [Repository contents test](tests/bench/test_repository_contents.py)
+
+Lean proofs about the code are kept in [mace-lean](https://github.com/osoulas/mace-lean/tree/main/turbomace),
+which is not public. The proofs that were in this repository can still be read [in its history](https://github.com/SMTG-Bham/TurboMACE/tree/1d37e3a67/proofs).
 
 Keep same-environment determinism checks exact. Historical trajectory comparisons need
 fixed atom identities and a measured allowance for platform roundoff. When a scientific

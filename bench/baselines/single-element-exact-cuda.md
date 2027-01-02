@@ -95,7 +95,7 @@ floating-point atomics enabled (job 1022249).
 | fp32 | 8.22e-8 | 8.90e-6 | 9.84e-8 |
 | fp64 | 1.07e-14 | 2.05e-14 | 9.54e-17 |
 
-The [Lean proof](../../proofs/RadialBasis.lean) covers the first message and
+The [Lean proof](https://github.com/SMTG-Bham/TurboMACE/blob/1d37e3a67/proofs/RadialBasis.lean) covers the first message and
 its directional derivative in exact arithmetic. The rewrite applies only
 to eligible exports made with `--single-element`. CUDA spline and mixed
 precision retain their existing graphs. These measurements compare exact

@@ -124,7 +124,7 @@ of cell always discards search metadata at rebuild. This also saves
 staging for larger fixed cells. No change to admission, list width,
 cutoff, kernel selection, model files, spline fitting or validation.
 
-[Verlet.lean](../../proofs/Verlet.lean) checks the exact image gather
+[Verlet.lean](https://github.com/SMTG-Bham/TurboMACE/blob/1d37e3a67/proofs/Verlet.lean) checks the exact image gather
 and endpoint identities. They do not establish floating-point parity
 or validate a particular cached graph. The [focused tests](../../tests/backends/cuda/test_cuda_auto_compute.py)
 exercise wraps, shear, volume changes, a return to the reference cell

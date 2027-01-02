@@ -27,7 +27,7 @@ across paths 1, 4 and 7. Each path contributes a term of the form
 `(k * hp + dot(h, v)) * dw`. Accumulate `k * dw` and `v * dw`
 separately and multiply by the sender features once per channel. For
 the scalar sender accumulate `v * dw` before multiplying by its feature.
-[ReceiverRadial.lean](../../proofs/ReceiverRadial.lean) checks the
+[ReceiverRadial.lean](https://github.com/SMTG-Bham/TurboMACE/blob/1d37e3a67/proofs/ReceiverRadial.lean) checks the
 scalar and vector identities over rationals. Inverse spacing and the warp
 reduction keep their order. The products and sums within a channel round
 differently in fp32. No new buffers, table changes or dispatch thresholds.
@@ -116,7 +116,7 @@ The suite does not certify whole-host isolation for these CUDA runs.
 ```sh
 python -m bench.suite run --config "$CONFIG" --model "$MODEL" --require-all --output "$TAG.json"
 python -m bench.suite compare base.json trial.json --output comparison.json
-lean proofs/ReceiverRadial.lean
+git show 1d37e3a67:proofs/ReceiverRadial.lean | lean --stdin
 python -m pytest -q tests/backends/cuda/test_cuda_sm80_joint.py tests/backends/cuda/test_cuda_dense_schedule.py
 ```
 

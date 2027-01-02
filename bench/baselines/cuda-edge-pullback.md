@@ -9,7 +9,7 @@ read the completed edge vectors directly.
 
 For direction u, inverse radius q, radial derivative a and direction
 gradient g, the projection is `q (g − u (u · g)) + a u`. It is linear in
-g and a for a fixed edge. The [Lean proof](../../proofs/EdgePullback.lean)
+g and a for a fixed edge. The [Lean proof](https://github.com/SMTG-Bham/TurboMACE/blob/1d37e3a67/proofs/EdgePullback.lean)
 checks this identity with the first harmonic normalization and arbitrary
 higher harmonics. It also checks how a warp's species and split map back
 to the edge offset. The kernel keeps the existing species scan. Both
@@ -159,7 +159,7 @@ python -m bench.suite run --config bench/configs/cuda_zero_projection_spline.jso
     --model mp0_medium.tmace --require-all --output "$tag.json"
 python -m bench.suite compare baseline.json candidate.json
 TM_REPEATED_MP0=mp0_medium.tmace python -m pytest -q tests/backends/cuda/test_zero_projection.py
-lean proofs/EdgePullback.lean
+git show 1d37e3a67:proofs/EdgePullback.lean | lean --stdin
 ```
 
 ## Native calls and larger systems

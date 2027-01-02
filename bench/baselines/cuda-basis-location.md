@@ -75,7 +75,7 @@ density launch can supply the records. All variants retain full table
 fitting, validation and coefficient construction. None allocates an
 additional location buffer.
 
-[The Lean check](../../proofs/BasisLocation.lean) covers the negative
+[The Lean check](https://github.com/SMTG-Bham/TurboMACE/blob/1d37e3a67/proofs/BasisLocation.lean) covers the negative
 cutoff sentinel, original-edge gather, species filter, compact row
 address and exact cubic derivative. It assumes an identical lookup for
 the current geometry. The row number is reusable across pitches, but
