@@ -2727,6 +2727,7 @@ struct ConvOp : Op {
     const size_t npair = tl_pt_dst.size();
     bool sort = false;
     const int32_t* const order = spline && by_length() ? rmap_->edge_order(g, &sort) : nullptr;
+    static const int X = int(env_int("TM_X", 0));
     TM_PC_REGION_BEGIN;
     each_receiver(eng, g, [&](const int64_t n, const NodeRows& O) {
       TM_PC_BEGIN;
@@ -2760,7 +2761,7 @@ struct ConvOp : Op {
           const int64_t e = order ? i0 + order[i] : i;
           if (!R.active(g, e)) continue;
           const int j = ne++;
-          const int64_t s = g.sender[e];
+          const int64_t s = (X & 1) ? g.sender[e] & 3 : g.sender[e];
           for (int b = 0; b < nib; ++b)
             hp[size_t(b * TE + j)] = H + N * ir_in.b[b].off + s * ir_in.block_dim(b);
           const real* y = Yd + e * nY;
@@ -2778,6 +2779,7 @@ struct ConvOp : Op {
         }
         if (ne == 0) break;
         if (spline) R.R->spline_rows(g, tile, ne, wp.data(), tfb.p, layout == 4 ? 6 : 1, nullptr);
+        if (X & 2) { static const void* fixed = wp[0]; for (int j = 0; j < ne; ++j) wp[size_t(j)] = fixed; }
         // the tile's pair coefficients T[pair row][edge], each as pair_T forms it for one edge
         for (size_t p = 0; p < npair; ++p) {
           real* __restrict tr = Tt.p + tl_pt_dst[p] * TEP;
@@ -3321,8 +3323,10 @@ struct ConvOp : Op {
             const int64_t e = some[j];
             a[j].plain = layout == 2;
             a[j].n_out = n_out;
-            a[j].row = rows[j];
-            a[j].e = e, a[j].s = g.sender[e];
+            static const void* fixed = rows[0];
+            static const int X = int(env_int("TM_X", 0));
+            a[j].row = (X & 8) ? fixed : rows[j];
+            a[j].e = e, a[j].s = (X & 4) ? g.sender[e] & 3 : g.sender[e];
 #if defined(__GNUC__) || defined(__clang__)
             for (int64_t y = 0; y < nY; y += 64 / int64_t(sizeof(real))) {
               __builtin_prefetch(Yd + e * nY + y, 0, 3);
@@ -3391,7 +3395,8 @@ struct ConvOp : Op {
         thread_local std::vector<char> seen;
         seen.assign(size_t(M.first[size_t(b + 1)] - M.first[size_t(b)]), 0);
         const auto row = [&](int64_t e) {
-          const size_t k = size_t(M.slot[size_t(e)]);
+          static const int X = int(env_int("TM_X", 0));
+          const size_t k = (X & 16) ? size_t(M.slot[size_t(e)]) & 3 : size_t(M.slot[size_t(e)]);
           real* const p = rows + int64_t(k) * idim;
           if (!seen[k]) seen[k] = 1, std::fill_n(p, idim, real(0));
           return p;
