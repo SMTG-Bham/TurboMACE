@@ -240,6 +240,11 @@ def _long_range_worker(rank, size, port, model_path, kind, out_dir):
         save.update({f"failed{k}": r.failed, f"dims{k}": np.asarray(r.domain.grid.dims), f"e{k}": r.energy,
                      f"f{k}": r.atoms.get_forces(), f"s{k}": r.atoms.get_stress(voigt=False),
                      f"ghosts{k}": r.domain.stats["ghosts"]})
+        # The next call can use the same model and a different domain. Neither
+        # the halo exchange nor the long-range reduction may retain this rank.
+        gone = weakref.ref(r.domain)
+        del r
+        assert gone() is None
     if rank == 0:
         np.savez(os.path.join(out_dir, f"dd-{kind}.npz"), **save)
     dist.destroy_process_group()
