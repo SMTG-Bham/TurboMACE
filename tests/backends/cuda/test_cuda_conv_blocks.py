@@ -215,12 +215,12 @@ np.savez(sys.argv[1], **out)
 """
 
 
-@pytest.mark.parametrize("variant, blocks", [
-    *((v, 7) for v in ("residual", "density", "agnesi_zbl", "three_layers", "hidden_l2", "bias_readout_multihead")),
-    ("nonlinear", 0)])  # (its density, a sum over edges, comes after the last convolution)
-def test_last_layer_in_blocks_keeps_the_energies(tmp_path, variant_cases, variant, blocks):
-    """TM_LAST_BLOCKS: each block of the last layer runs forward and then backward. Every atom's energy keeps its bits, and
-    the gradients change by the order of their atomic additions."""
+@pytest.mark.parametrize("variant, rounding", [
+    *((v, 0) for v in ("residual", "density", "agnesi_zbl", "hidden_l2", "nonlinear")),
+    *((v, 1) for v in ("three_layers", "bias_readout_multihead"))])  # (cuBLAS, whose last bits vary with the rows of a call)
+def test_last_layer_in_blocks_keeps_the_energies(tmp_path, variant_cases, variant, rounding):
+    """TM_LAST_BLOCKS: each block of the last layer runs forward and then backward. Every atom's energy keeps its bits where
+    the last readouts do not take cuBLAS, and the gradients change by the order of their atomic additions."""
     variant_cases(variant)[0][0].save(str(tmp_path / "model.tmace"))
     run_python(_LAST, tmp_path / "last.npz", tmp_path / "model.tmace", cwd=ROOT, timeout=900,
                env=python_env({}, remove=["TM_CONV_BLOCKS", "TM_LAST_BLOCKS", "TM_DETERMINISTIC", "TM_CONV_ATOMIC"]))
@@ -228,11 +228,14 @@ def test_last_layer_in_blocks_keeps_the_energies(tmp_path, variant_cases, varian
         for key in f.files:
             v = f[key]
             if key.endswith("/info"):
-                assert v[0, 0] == v[2, 0] == 0 and v[1, 0] == v[3, 0] == blocks, key
-                assert v[1, 1] <= v[0, 1] == v[2, 1], key
+                assert v[0, 0] == v[2, 0] == 0 and v[1, 0] == v[3, 0] == 7, key
+                # (a little more where three small layers have their peak below the last one)
+                assert v[1, 1] <= v[0, 1] * (1.01 if variant == "three_layers" else 1) and v[0, 1] == v[2, 1], key
                 continue
-            tol = (1e-11 if key.startswith("fp64") else 2e-5) * max(1, np.abs(v[0]).max()) \
-                if key.endswith(("/forces", "/dE_dstrain")) else 0
+            fp64 = key.startswith("fp64")
+            tol = (1e-11 if fp64 else 2e-5) if key.endswith(("/forces", "/dE_dstrain")) else \
+                rounding * (1e-13 if fp64 else 1e-6)
+            tol *= max(1, np.abs(v[0]).max())
             for n in (1, 2, 3):
                 np.testing.assert_allclose(v[n], v[0], rtol=0, atol=tol, err_msg=key)
 
