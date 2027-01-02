@@ -149,7 +149,7 @@ def measure(args):
             profiles.append(profile)
     after = stats()
     rebuilds = after.get("rebuilds", 0) - before.get("rebuilds", 0)
-    if args.scope != "short-range" and rebuilds != (0 if args.skin else args.samples):
+    if correction == "hip" and rebuilds != (0 if args.skin else args.samples):  # the CPU needs no neighbour list
         raise RuntimeError(f"unexpected neighbour reuse, observed {rebuilds} rebuilds")
     memory = dict(peak_rss_bytes=suite._peak_rss_bytes(), dispersion_bytes=after.get("device_bytes", 0))
     if hip:
