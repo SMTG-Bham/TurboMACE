@@ -1,6 +1,7 @@
 #include "turbomace/engine.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <chrono>
 #include <cstdio>
@@ -629,23 +630,22 @@ void Engine::link_fusions() {
   }
 }
 
-// Runs of ops that work on each node by itself (Op::node_rows). A sum over edges that the model computes between a
-// convolution and such a run or inside the run (the density), and that reads nothing of theirs, moves before them.
+// Runs of ops that work on each node by itself (Op::node_rows). A sum over the edges of each node (the density, the
+// short-range repulsion) moves behind the next convolution, which reads nothing of it, to the run there.
 void Engine::link_runs() {
   static const bool on = env_int("TM_NODE_RUNS", 1) != 0;
   const auto joins = [&](size_t i) {
     return ops[i]->node_rows() && !ops[i]->out_unstored && halo_values(i, true).empty();
   };
-  for (size_t i = 1; i + 1 < ops.size(); ++i) {
-    if (joins(i) || !joins(i + 1) || ops[i]->name() != "edge_sum") continue;
-    size_t a = i;
+  for (size_t i = ops.size(); i-- > 0;) {
+    if (!joins(i) || (ops[i]->name() != "edge_sum" && ops[i]->name() != "zbl")) continue;
+    size_t c = i + 1;
     const auto reads = [&](size_t j) {
-      const auto& in = ops[i]->in;
-      return std::find(in.begin(), in.end(), ops[j]->out) != in.end();
+      const auto& in = ops[j]->in;
+      return std::find(in.begin(), in.end(), ops[i]->out) != in.end();
     };
-    while (a > 0 && joins(a - 1) && !reads(a - 1)) --a;
-    if (a > 0 && ops[a - 1]->name() == "conv" && !reads(a - 1)) --a;
-    if (a < i) std::rotate(ops.begin() + long(a), ops.begin() + long(i), ops.begin() + long(i) + 1);
+    while (c < ops.size() && !reads(c) && ops[c]->name() != "conv") ++c;
+    if (c < ops.size() && !reads(c)) std::rotate(ops.begin() + long(i), ops.begin() + long(i) + 1, ops.begin() + long(c) + 1);
   }
   node_op_.assign(ops.size(), 0);
   for (size_t i = 0; on && i < ops.size(); ++i) node_op_[i] = joins(i);
@@ -668,6 +668,8 @@ std::vector<char> Engine::can_lead() {
       can[i] = char(ops[i]->leads(*this, g, true) + 2 * ops[i]->leads(*this, g, false));
   return can;
 }
+
+static bool at_nodes(const Value& v) { return v.kind != Kind::Edge && !v.provider; }
 
 // The thread's memory for the values of a block.
 static void* block_rows(int64_t n) {
@@ -693,10 +695,12 @@ static void zero_grad(Value& v) {
 Engine::LedRun Engine::node_run(size_t a, size_t b, bool forward) {
   const int64_t K2 = 2 * int64_t(ops.size());
   LedRun run(*this, a, b, plan_.block);
+  std::swap(run.first, owed);
+  std::swap(run.last, closing);
   const bool lists = a > 0 && plan_.start[forward ? 0 : 1][a] < a && ops[a - 1]->leads(*this, g, forward) == 2;
   const auto place = [&](int v, bool grad) { return plan_.local[2 * size_t(v) + grad] >= 0; };
   const auto copy = [&](int v, bool grad) -> LedRun::Copy* {
-    if (!lists || place(v, grad)) return nullptr;
+    if (!lists || place(v, grad) || !at_nodes(values[size_t(v)])) return nullptr;
     for (auto& c : run.copies)
       if (c.v == v && c.grad == grad) return &c;
     run.copies.push_back({v, grad, false, false, false});
@@ -716,7 +720,7 @@ Engine::LedRun Engine::node_run(size_t a, size_t b, bool forward) {
   }
   if (forward) return run;
   const auto zeroes = [&](size_t i, int v) {  // block by block where a block has the rows, else here
-    bool mine = values[size_t(v)].kind != Kind::Edge && !lists;
+    bool mine = !lists || values[size_t(v)].kind == Kind::Edge;
     for (const auto& c : run.copies) mine = mine || (c.v == v && c.grad);
     if (mine || place(v, true)) run.zero[i - a].push_back(v);
     else zero_grad(values[size_t(v)]);
@@ -748,6 +752,7 @@ Engine::LedRun Engine::node_run(size_t a, size_t b, bool forward) {
 }
 void Engine::LedRun::begin(int64_t lo, int64_t hi, int64_t range) const {
   tm_block = NodeBlock{lo, hi, range, block_rows(eng.plan_.local_size), nullptr};
+  if (first) first(lo, hi);
 }
 void Engine::LedRun::after() const {
   for (size_t i = a; i < b; ++i) eng.ops[i]->forward(eng, eng.g);
@@ -755,10 +760,19 @@ void Engine::LedRun::after() const {
 }
 void Engine::LedRun::back() const {
   const int64_t lo = tm_block.lo, n = tm_block.hi - lo;
+  const auto& edges = eng.g.row_ptr;
   for (size_t i = b; i-- > a;) {
     for (int v : zero[i - a]) {
+      Value& x = eng.values[size_t(v)];
+      if (x.kind == Kind::Edge) {  // those of the nodes' edges
+        for (int64_t k = lo; k < lo + n; ++k) {
+          const size_t m = size_t(tm_block.node(k));
+          std::fill(x.grad.data() + edges[m] * x.cols, x.grad.data() + edges[m + 1] * x.cols, real(0));
+        }
+        continue;
+      }
       const NodeRows to = eng.grad_rows(v, eng.g);
-      row_parts(eng.values[size_t(v)], [&](int64_t off, int64_t w) { std::fill_n(to.at(off, w, lo), n * w, real(0)); });
+      row_parts(x, [&](int64_t off, int64_t w) { std::fill_n(to.at(off, w, lo), n * w, real(0)); });
     }
     if (runs[i - a]) eng.ops[i]->backward(eng, eng.g);
   }
@@ -777,11 +791,20 @@ void Engine::LedRun::back(const int32_t* nodes, int64_t n) const {
       }
     });
   };
+  if (first)
+    for (int64_t k = 0; k < n; ++k) first(nodes[k], nodes[k] + 1);
   for (const Copy& c : copies)
     if (c.in) move(c, true);
   back();
   for (const Copy& c : copies)
     if (c.out) move(c, false);
+}
+// Whether a node operation among ops [a, b) computes value v and takes a gradient from it.
+bool Engine::made_in(size_t a, size_t b, int v) const {
+  for (size_t i = a; i < b; ++i)
+    if (ops[i]->out == v)
+      return node_op_[i] && std::any_of(ops[i]->in.begin(), ops[i]->in.end(), [&](int k) { return values[size_t(k)].needs_grad; });
+  return false;
 }
 void Engine::run_nodes(size_t a, size_t b, bool forward) {
   if (!node_op_[a]) {
@@ -908,8 +931,10 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
     }
     gs[size_t(E_id)] = std::min(gs[size_t(E_id)], int64_t(K));  // seeded at the start of the backward pass
     // dE/dr is written by every op that evaluates a radial function (conv, edge_sum, edge_mlp, ...), which do
-    // not list r as an input: live for the whole backward pass (E elements)
-    gs[size_t(r_id)] = std::min(gs[size_t(r_id)], int64_t(K));
+    // not list r as an input: live for the whole backward pass (E elements), but for the ops without edges at its start
+    int top = K - 1;
+    while (top > 0 && !ops[size_t(top)]->reads_edges(g)) --top;
+    gs[size_t(r_id)] = std::min(gs[size_t(r_id)], tb(top));
     for (int v : grad_out_values)  // read back after the call (grad_system_sums)
       if (values[size_t(v)].needs_grad) ge[size_t(v)] = T_END;
   }
@@ -990,6 +1015,20 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
         for (size_t k = i, e = run_end_[i + 1]; k < e; ++k) start[k] = i, end[k] = e;
     }
   }
+  // The ops before the first pass over the edges, and those after the last one, have nothing to do with the edges.
+  plan_.edges_first = plan_.edges_last = -1;
+  static const bool edges_along = env_on("TM_EDGE_RUNS");
+  if (plan_.runs && edges_along && E > 0) {
+    size_t i = 0;
+    while (i < ops.size() && !ops[i]->reads_edges(g)) ++i;
+    const auto leads = [&](size_t k, int pass) {
+      return k < ops.size() && !node_op_[k] && plan_.start[pass][k] == k && plan_.end[pass][k] > k + 1;
+    };
+    if (leads(i, 0)) plan_.edges_first = int(i);
+    i = 0;
+    while (bwd && i < ops.size() && !(runs_bwd[i] && ops[i]->reads_edges(g))) ++i;
+    if (bwd && leads(i, 1) && ops[i]->leads(*this, g, false) == 1) plan_.edges_last = int(i);
+  }
   // the first and the last time of the run that holds time t
   const auto first = [&](int64_t t) {
     return t < K ? int64_t(plan_.start[0][size_t(t)]) : tb(int(plan_.end[1][size_t(tb(int(t)))]) - 1);
@@ -1041,6 +1080,7 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
       continue;
     const int64_t lo = first(tb(int(i))), hi = last(tb(int(i)));
     const auto copy = [&](int v, bool grad) {  // (one place for all such passes)
+      if (!at_nodes(values[size_t(v)])) return;
       for (B& b : local)
         if (b.v == v && b.grad == grad) {
           if (b.copy) b.lo = std::min(b.lo, lo), b.hi = std::max(b.hi, hi);
@@ -1058,8 +1098,10 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
         if (values[size_t(v)].needs_grad) copy(v, true);
     }
   }
-  constexpr int kDvec = -1;  // dE/dvec, [E,3] float64: written and read after the last op, where the node arrays are free
-  if (bwd && E > 0) bufs.push_back({3 * E * int64_t(sizeof(double) / sizeof(real)), T_END, T_END, -1, kDvec, true});
+  constexpr int kDvec = -1;  // dE/dvec, [E,3] float64: written in the last pass over the edges or after it
+  if (bwd && E > 0)
+    bufs.push_back({3 * E * int64_t(sizeof(double) / sizeof(real)),
+                    plan_.edges_last < 0 ? T_END : first(tb(plan_.edges_last)), T_END, -1, kDvec, true});
   constexpr int64_t kAlign = 64 / int64_t(sizeof(real));  // 64-byte aligned views
   // First fit by size can leave a fifth of the arena unused. From 16 MiB, where the time does not count, a few
   // other orders are tried too.
@@ -1130,6 +1172,7 @@ void Engine::release_workspace() {
   plan_ = Plan{};
   for (auto& op : ops) op->release_workspace();
   std::vector<double>().swap(g_vec_);
+  std::vector<double>().swap(node_vir_);
   std::vector<real>().swap(halo.sendbuf);
   std::vector<real>().swap(halo.recvbuf);
   lr.reset();
@@ -1194,7 +1237,7 @@ std::map<std::string, int64_t> Engine::memory_report() const {
                bytes(g.row_ptr) + bytes(g.send_ptr) + bytes(g.send_edges) + bytes(node_perm) + bytes(node_inv) +
                bytes(edge_perm);
   m["graph_shifts"] = bytes(ishp) + bytes(ish8) + bytes(ish32);
-  m["edge_geometry"] = bytes(g.vec) + bytes(g.r) + bytes(g_vec_);
+  m["edge_geometry"] = bytes(g.vec) + bytes(g.r) + bytes(g_vec_) + bytes(node_vir_);
   m["outputs"] = bytes(final_node_energy);
   m["long_range"] = bytes(pos) + bytes(g_pos) + bytes(g_strain) + lr_geom_bytes(lr.get());
   int64_t ws = 0, tables = 0;
@@ -1392,6 +1435,42 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
   if (!reachable_tables) prepare_ops();
 
   // ------------------------------------------------------------ geometry
+  // The plan does not depend on the distances, but where the tables do their convolutions may change (below).
+  const bool planned = !reachable_tables;
+  if (planned) {
+    plan(N, E, need_forces || need_virial);
+    lap.stage(ProfileRecord::Plan);
+  }
+  // Y and r of the edges [e0, e1)
+  const auto harmonics_of = [&, c0 = sh_yzx ? 1 : 0, c1 = sh_yzx ? 2 : 1, c2 = sh_yzx ? 0 : 2](int64_t e0, int64_t e1) {
+    // (the harmonics' Cartesian input: (x, y, z), or (y, z, x) in the PolarMACE frame)
+    const int64_t nY = values[Y_id].cols;
+    real* const Y = values[Y_id].data.data();
+    real* const r = values[r_id].data.data();
+#ifdef TM_LANES
+    const int c[3] = {c0, c1, c2};
+    for (int64_t e = e0; e < e1; e += kLanes)
+      harmonics(sh_lmax, nY, c, g.vec.data() + 3 * e, g.r.data() + e, int(std::min<int64_t>(kLanes, e1 - e)),
+                Y + e * nY, r + e);
+#else
+    for (int64_t e = e0; e < e1; ++e) {
+      const double* v = g.vec.data() + 3 * e;
+      const double inv = g.r[e] > 0 ? 1.0 / g.r[e] : 0.0;
+      sph::eval<real>(sh_lmax, real(v[c0] * inv), real(v[c1] * inv), real(v[c2] * inv), Y + e * nY);
+      r[e] = real(g.r[e]);
+    }
+#endif
+    if (alch)  // every conv message is linear in one harmonic: weighting Y weights the edge's messages
+      for (int64_t e = e0; e < e1; ++e)
+        for (int64_t k = 0; k < nY; ++k) Y[e * nY + k] *= real(alch_we[size_t(e)]);
+  };
+  constexpr int64_t kSome = 64;  // edges at a time, in loops over all of them
+  const int64_t n_some = (E + kSome - 1) / kSome;
+  owed = closing = nullptr;
+  std::function<void()> check_edges;
+  std::atomic<int64_t> bad_edge{E};
+  const bool along = planned && !lap.P && plan_.on && plan_.edges_first >= 0 &&
+                     std::none_of(ops.begin(), ops.begin() + plan_.edges_first, [&](const auto& op) { return op->reads_edges(g); });
   {
     const double* pos = positions;
     // Isolated atoms do not appear in the edge loop, but must still have finite positions.
@@ -1399,7 +1478,6 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
       for (int k = 0; k < 3; ++k)
         if (!std::isfinite(pos[3 * i + k]))
           throw std::runtime_error("geometry: nonfinite position for atom " + std::to_string(i));
-    int64_t bad_edge = E;
     const bool need_inverse_feature = (need_forces || need_virial) && values[E_id].needs_grad;
     const double* cells = image_cells;
     if (!shifts && E > 0)
@@ -1407,7 +1485,7 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
         if (!std::isfinite(cells[k])) throw std::runtime_error("geometry: nonfinite cell of system " +
                                                                std::to_string(k / 9));
     // the shift of internal edge e (user edge ue): Cartesian from the caller, or image indices . cell
-    auto shift_of = [&](int64_t e, int64_t ue, double* sh) {
+    const auto shift_of = [this, shifts, images, cells](int64_t e, int64_t ue, double* sh) {
       if (shifts) {
         for (int k = 0; k < 3; ++k) sh[k] = shifts[3 * ue + k];
         return;
@@ -1426,38 +1504,36 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
       const double* c = cells + 9 * int64_t(g.system[size_t(g.receiver[size_t(e)])]);
       for (int k = 0; k < 3; ++k) sh[k] = double(n[0]) * c[k] + double(n[1]) * c[3 + k] + double(n[2]) * c[6 + k];
     };
-#ifdef TURBOMACE_OPENMP
-#pragma omp parallel for schedule(static) reduction(min : bad_edge) if (tm_worth(10. * E))
-#endif
-    for (int64_t e = 0; e < E; ++e) {
-      const int64_t ue = edge_perm[e];
-      const int64_t s = node_perm[g.sender[e]], r = node_perm[g.receiver[e]];
+    const auto geometry = [this, shift_of, pos, need_inverse_feature, &bad_edge](int64_t e0, int64_t e1) {
+      for (int64_t e = e0; e < e1; ++e) {
+        const int64_t ue = edge_perm[e];
+        const int64_t s = node_perm[g.sender[e]], r = node_perm[g.receiver[e]];
+        double v[3], sh[3];
+        shift_of(e, ue, sh);
+        bool finite = true;
+        for (int k = 0; k < 3; ++k) {
+          v[k] = pos[3 * r + k] - pos[3 * s + k] + sh[k];
+          finite = finite && std::isfinite(sh[k]) && std::isfinite(v[k]);
+        }
+        const double r2 = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+        double len = std::sqrt(r2);
+        if (!finite || !std::isfinite(r2) || r2 == 0 || (need_inverse_feature && !std::isfinite(real(1.0 / len)))) {
+          int64_t known = bad_edge.load(std::memory_order_relaxed);
+          while (e < known && !bad_edge.compare_exchange_weak(known, e, std::memory_order_relaxed)) {
+          }
+          v[0] = len = 1, v[1] = v[2] = 0;  // the call throws, after the pass that is under way
+        }
+        for (int k = 0; k < 3; ++k) g.vec[3 * e + k] = v[k];
+        g.r[e] = len;
+      }
+    };
+    check_edges = [this, shift_of, pos, need_inverse_feature, &bad_edge, E] {
+      const int64_t bad = bad_edge.load(std::memory_order_relaxed);
+      if (bad == E) return;
+      const int64_t ue = edge_perm[bad];
+      const int64_t s = node_perm[g.sender[bad]], r = node_perm[g.receiver[bad]];
       double v[3], sh[3];
-      shift_of(e, ue, sh);
-      bool finite = true;
-      for (int k = 0; k < 3; ++k) {
-        v[k] = pos[3 * r + k] - pos[3 * s + k] + sh[k];
-        finite = finite && std::isfinite(sh[k]) && std::isfinite(v[k]);
-      }
-      const double r2 = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
-      if (!finite || !std::isfinite(r2) || r2 == 0) {
-        bad_edge = std::min(bad_edge, e);
-        continue;
-      }
-      const double len = std::sqrt(r2);
-      const double inv = 1.0 / len;
-      if (need_inverse_feature && !std::isfinite(real(inv))) {
-        bad_edge = std::min(bad_edge, e);
-        continue;
-      }
-      for (int k = 0; k < 3; ++k) g.vec[3 * e + k] = v[k];
-      g.r[e] = len;
-    }
-    if (bad_edge != E) {
-      const int64_t ue = edge_perm[bad_edge];
-      const int64_t s = node_perm[g.sender[bad_edge]], r = node_perm[g.receiver[bad_edge]];
-      double v[3], sh[3];
-      shift_of(bad_edge, ue, sh);
+      shift_of(bad, ue, sh);
       for (int k = 0; k < 3; ++k) {
         if (!std::isfinite(sh[k]))
           throw std::runtime_error("geometry: nonfinite shift for edge " + std::to_string(ue));
@@ -1474,6 +1550,20 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
         throw std::runtime_error("geometry: edge " + std::to_string(ue) +
                                  " distance is too small to evaluate safely");
       throw std::runtime_error("geometry: nonfinite squared distance for edge " + std::to_string(ue));
+    };
+    if (along) {
+      owed = [this, geometry, harmonics_of](int64_t lo, int64_t hi) {
+        geometry(g.row_ptr[lo], g.row_ptr[hi]);
+        harmonics_of(g.row_ptr[lo], g.row_ptr[hi]);
+      };
+    } else {
+      const bool both = planned && !lap.P;
+      TM_PARALLEL_FOR_IF((both ? 20. : 10.) * E)
+      for (int64_t q = 0; q < n_some; ++q) {
+        geometry(q * kSome, std::min(E, (q + 1) * kSome));
+        if (both) harmonics_of(q * kSome, std::min(E, (q + 1) * kSome));
+      }
+      check_edges();
     }
   }
   if (need_positions) {  // atom positions in internal order for the long-range ops
@@ -1495,41 +1585,15 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
         }
     prepare_ops();
   }
-  plan(N, E, need_forces || need_virial);
+  if (!planned) plan(N, E, need_forces || need_virial);
   if (lap.P) {
     profile_.fwd_ms.resize(ops.size());
     profile_.bwd_ms.resize(ops.size());
   }
   lap.stage(ProfileRecord::Plan);
-  {
-    Value& Y = values[Y_id];
-    const int64_t nY = Y.cols;
-    // the harmonics' Cartesian input: (x, y, z), or (y, z, x) in the PolarMACE frame
-    const int c0 = sh_yzx ? 1 : 0, c1 = sh_yzx ? 2 : 1, c2 = sh_yzx ? 0 : 2;
-    real* const r = values[r_id].data.data();
-#ifdef TM_LANES
-    const int c[3] = {c0, c1, c2};
+  if (!planned || lap.P) {
     TM_PARALLEL_FOR_IF(10. * E)
-    for (int64_t e = 0; e < E; e += kLanes)
-      harmonics(sh_lmax, nY, c, g.vec.data() + 3 * e, g.r.data() + e, int(std::min<int64_t>(kLanes, E - e)),
-                Y.data.data() + e * nY, r + e);
-#else
-    TM_PARALLEL_FOR_IF(10. * E)
-    for (int64_t e = 0; e < E; ++e) {
-      const double* v = g.vec.data() + 3 * e;
-      const double inv = g.r[e] > 0 ? 1.0 / g.r[e] : 0.0;
-      sph::eval<real>(sh_lmax, real(v[c0] * inv), real(v[c1] * inv), real(v[c2] * inv), Y.data.data() + e * nY);
-      r[e] = real(g.r[e]);
-    }
-#endif
-    if (alch) {  // every conv message is linear in one harmonic: weighting Y weights the edge's messages
-      real* yd = Y.data.data();
-      TM_PARALLEL_FOR
-      for (int64_t e = 0; e < E; ++e) {
-        const real w = real(alch_we[size_t(e)]);
-        for (int64_t k = 0; k < nY; ++k) yd[e * nY + k] *= w;
-      }
-    }
+    for (int64_t q = 0; q < n_some; ++q) harmonics_of(q * kSome, std::min(E, (q + 1) * kSome));
   }
   lap.stage(ProfileRecord::Harmonics);
 
@@ -1554,6 +1618,7 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
       lap.stage(ProfileRecord::Halo);
       profile_op_ = int(i);
       run_nodes(i, plan_.end[0][i], true);
+      if (along && int(i) == plan_.edges_first) check_edges();
       if (lap.P) op_time("fwd", i, profile_.fwd_ms);
       i = plan_.end[0][i] - 1;
       continue;
@@ -1603,13 +1668,87 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
     for (int64_t j = 0; j < N; ++j)
       if (halo.ghost[size_t(j)]) values[E_id].grad[size_t(j)] = real(0);
   const int64_t K2 = 2 * int64_t(ops.size());
+  // dE/dvec per edge from dE/dY and dE/dr, for the edges of the nodes [lo, hi), and each node's sum of vec (x) dE/dvec
+  // for the virial, while an edge's vectors are in the caches
+  double* const g_vec = dvec_rows(E);
+  const bool sum_virial = need_virial && virial;
+  if (sum_virial && int64_t(node_vir_.size()) < 9 * N) node_vir_.resize(size_t(9 * N));
+  const auto edge_forces = [&, c0 = sh_yzx ? 1 : 0, c1 = sh_yzx ? 2 : 1, c2 = sh_yzx ? 0 : 2](int64_t lo, int64_t hi) {
+    const Value& Y = values[Y_id];
+    const int64_t nY = Y.cols;
+    const real* gY = Y.grad.data();
+    const real* gr = values[r_id].grad.data();
+    const int frame[3] = {c0, c1, c2};  // as in the forward
+    int64_t e = g.row_ptr[lo];
+    const int64_t end = g.row_ptr[hi];
+#ifdef TM_LANES
+    for (; !alch && e < end; e += kLanes)
+      edge_gradients(sh_lmax, nY, frame, g.vec.data() + 3 * e, g.r.data() + e, int(std::min<int64_t>(kLanes, end - e)),
+                     gY + e * nY, gr + e, g_vec + 3 * e);
+#endif
+    for (; e < end; ++e) {
+      real Yb[(sph::kMaxL + 1) * (sph::kMaxL + 1)];
+      real G[3 * (sph::kMaxL + 1) * (sph::kMaxL + 1)];
+      const double r = g.r[e];
+      double out[3] = {0, 0, 0};  // accumulate dE/dvec in float64
+      if (r > 0) {
+        const double inv = 1.0 / r;
+        const double unit[3] = {g.vec[3 * e] * inv, g.vec[3 * e + 1] * inv, g.vec[3 * e + 2] * inv};
+        sph::eval_grad<real>(sh_lmax, real(unit[c0]), real(unit[c1]), real(unit[c2]), real(inv), Yb, G);
+        double o0 = 0, o1 = 0, o2 = 0;  // gradient in the harmonics' frame, permuted once below
+        if (alch) {  // gY is dE/d(w Y): dE/dY = w gY, and dE/dw = gY. Y
+          const double aw = alch_we[size_t(e)];
+          double ga = 0;
+          for (int64_t k = 0; k < nY; ++k) {
+            const double gy = gY[e * nY + k];
+            const double w = aw * gy;
+            ga += gy * double(Yb[k]);
+            o0 += w * G[3 * k];
+            o1 += w * G[3 * k + 1];
+            o2 += w * G[3 * k + 2];
+          }
+          alch_ge[size_t(e)] += ga;
+        } else {
+          for (int64_t k = 0; k < nY; ++k) {
+            const double w = gY[e * nY + k];
+            o0 += w * G[3 * k];
+            o1 += w * G[3 * k + 1];
+            o2 += w * G[3 * k + 2];
+          }
+        }
+        out[c0] += o0;
+        out[c1] += o1;
+        out[c2] += o2;
+        for (int k = 0; k < 3; ++k) out[k] += double(gr[e]) * unit[k];
+      }
+      for (int k = 0; k < 3; ++k) g_vec[3 * e + k] = out[k];
+    }
+    for (int64_t n = lo; sum_virial && n < hi; ++n) {
+      double W[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+      for (e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e)
+        for (int a = 0; a < 3; ++a)
+          for (int b = 0; b < 3; ++b) W[3 * a + b] += g.vec[3 * e + a] * g_vec[3 * e + b];
+      std::copy(W, W + 9, node_vir_.data() + 9 * n);
+    }
+  };
+  constexpr int64_t kRows = 8;  // nodes at a time, in a loop over all of them
+  const int64_t n_rows = (N + kRows - 1) / kRows;
+  bool edges_done = false;
   for (size_t i = ops.size(); i-- > 0;) {
     auto& op = ops[i];
     g.NA = rows_for(i);
+    const size_t at = plan_.on ? plan_.start[1][i] : i;  // the op that runs now, and then the run with its first input
+    may_owe = plan_.on && at > 0 && node_op_[at - 1] && plan_.end[1][at - 1] == at && plan_.start[1][at - 1] + 1 < at &&
+              !halo.on && g.NA == N && !ops[at]->in.empty() && made_in(plan_.start[1][at - 1], at, ops[at]->in[0]);
     if (plan_.on && plan_.end[1][i] == i + 1 && plan_.start[1][i] < i) {
       lap.stage(ProfileRecord::ZeroGrad);
       const size_t a = plan_.start[1][i];
       profile_op_ = int(a);
+      if (int(a) == plan_.edges_last && !lap.P) {
+        edges_done = true;  // unless a gradient is zeroed later, which no op writes
+        for (size_t t = size_t(K2 - int64_t(a)); t < plan_.zero_at.size(); ++t) edges_done = edges_done && plan_.zero_at[t].empty();
+        if (edges_done) closing = edge_forces;
+      }
       run_nodes(a, i + 1, false);
       if (lap.P) op_time("bwd", a, profile_.bwd_ms);
       i = a;
@@ -1633,76 +1772,9 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
     for (int v : plan_.zero_at[size_t(K2)]) zero_grad(values[size_t(v)]);
   lap.stage(ProfileRecord::ZeroGrad);
 
-  // dE/dvec per edge from dE/dY and dE/dr
-  double* const g_vec = dvec_rows(E);
-  // The virial's sum over the edges goes along, while an edge's vectors are in the caches. It has fixed parts, added in
-  // their order, so that it does not depend on the threads; a part has no cache line with another one's sums.
-  const bool sum_virial = need_virial && virial;
-  const int64_t nchunk = std::clamp<int64_t>(E / 128, 1, std::max<int64_t>(64, 4096 / std::max<int64_t>(S, 1)));
-  const int64_t stride = (9 * S + 15) / 8 * 8;
-  std::vector<double> part(sum_virial ? size_t(nchunk * stride) : 0, 0.0);
-  {
-    const Value& Y = values[Y_id];
-    const int64_t nY = Y.cols;
-    const real* gY = Y.grad.data();
-    const real* gr = values[r_id].grad.data();
-    const int c0 = sh_yzx ? 1 : 0, c1 = sh_yzx ? 2 : 1, c2 = sh_yzx ? 0 : 2;  // as in the forward
-    const int frame[3] = {c0, c1, c2};
-    const auto add_virial = [&](int64_t c, int64_t e) {
-      double* W = part.data() + c * stride + 9 * g.system[g.receiver[e]];
-      for (int a = 0; a < 3; ++a)
-        for (int b = 0; b < 3; ++b) W[3 * a + b] += g.vec[3 * e + a] * g_vec[3 * e + b];
-    };
+  if (!edges_done) {
     TM_PARALLEL_FOR_IF(20. * E)
-    for (int64_t c = 0; c < nchunk; ++c) {
-      int64_t e = E * c / nchunk;
-      const int64_t end = E * (c + 1) / nchunk;
-#ifdef TM_LANES
-      for (; !alch && e < end; e += kLanes) {
-        const int m = int(std::min<int64_t>(kLanes, end - e));
-        edge_gradients(sh_lmax, nY, frame, g.vec.data() + 3 * e, g.r.data() + e, m, gY + e * nY, gr + e, g_vec + 3 * e);
-        for (int j = 0; sum_virial && j < m; ++j) add_virial(c, e + j);
-      }
-#endif
-      for (; e < end; ++e) {
-        real Yb[(sph::kMaxL + 1) * (sph::kMaxL + 1)];
-        real G[3 * (sph::kMaxL + 1) * (sph::kMaxL + 1)];
-        const double r = g.r[e];
-        double out[3] = {0, 0, 0};  // accumulate dE/dvec in float64
-        if (r > 0) {
-          const double inv = 1.0 / r;
-          const double unit[3] = {g.vec[3 * e] * inv, g.vec[3 * e + 1] * inv, g.vec[3 * e + 2] * inv};
-          sph::eval_grad<real>(sh_lmax, real(unit[c0]), real(unit[c1]), real(unit[c2]), real(inv), Yb, G);
-          double o0 = 0, o1 = 0, o2 = 0;  // gradient in the harmonics' frame, permuted once below
-          if (alch) {  // gY is dE/d(w Y): dE/dY = w gY, and dE/dw = gY. Y
-            const double aw = alch_we[size_t(e)];
-            double ga = 0;
-            for (int64_t k = 0; k < nY; ++k) {
-              const double gy = gY[e * nY + k];
-              const double w = aw * gy;
-              ga += gy * double(Yb[k]);
-              o0 += w * G[3 * k];
-              o1 += w * G[3 * k + 1];
-              o2 += w * G[3 * k + 2];
-            }
-            alch_ge[size_t(e)] += ga;
-          } else {
-            for (int64_t k = 0; k < nY; ++k) {
-              const double w = gY[e * nY + k];
-              o0 += w * G[3 * k];
-              o1 += w * G[3 * k + 1];
-              o2 += w * G[3 * k + 2];
-            }
-          }
-          out[c0] += o0;
-          out[c1] += o1;
-          out[c2] += o2;
-          for (int k = 0; k < 3; ++k) out[k] += double(gr[e]) * unit[k];
-        }
-        for (int k = 0; k < 3; ++k) g_vec[3 * e + k] = out[k];
-        if (sum_virial) add_virial(c, e);
-      }
-    }
+    for (int64_t q = 0; q < n_rows; ++q) edge_forces(q * kRows, std::min(N, (q + 1) * kRows));
   }
   alch_grad_ready_ = alch;
   lap.stage(ProfileRecord::DEdVec);
@@ -1744,6 +1816,15 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
   }
   lap.stage(ProfileRecord::Forces);
   if (sum_virial) {
+    // The sum has fixed parts, added in their order, so that it does not depend on the threads; a part has no cache
+    // line with another one's sums.
+    const int64_t nchunk = std::clamp<int64_t>(N / 1024, 1, std::max<int64_t>(64, 4096 / std::max<int64_t>(S, 1)));
+    const int64_t stride = (9 * S + 15) / 8 * 8;
+    std::vector<double> part(size_t(nchunk * stride), 0.0);
+    TM_PARALLEL_FOR_IF(5. * N)
+    for (int64_t c = 0; c < nchunk; ++c)
+      for (int64_t n = N * c / nchunk; n < N * (c + 1) / nchunk; ++n)
+        for (int k = 0; k < 9; ++k) part[size_t(c * stride + 9 * g.system[size_t(n)] + k)] += node_vir_[size_t(9 * n + k)];
     std::fill(virial, virial + 9 * S, 0.0);
     for (int64_t c = 0; c < nchunk; ++c)
       for (int64_t s = 0; s < S; ++s)

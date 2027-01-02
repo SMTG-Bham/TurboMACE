@@ -1799,12 +1799,16 @@ struct RadialOp : Op, RadialFn {
     return nullptr;
   }
 
+  // (the exact network's rows; a table is read by the ops that use it)
+  bool reads_edges(const Graph& g) const override {
+    static const bool on = env_on("TM_REX");
+    return !use_spline && on && g.E != 0 && !groups.empty();
+  }
   void forward(Engine& eng, const Graph& g) override {
     rex_rows = -1;
     rex_hrows = -1;
-    static const bool on = env_on("TM_REX");
     const int64_t E = g.E;
-    if (use_spline || !on || E == 0 || groups.empty()) return;
+    if (!reads_edges(g)) return;
     const bool need_d = eng.val(eng.r_id).needs_grad;
     if (rex_blocked()) return rex_forward_hidden(g, need_d);
     const int64_t bytes = (need_d ? 2 : 1) * E * n_out * int64_t(sizeof(real));

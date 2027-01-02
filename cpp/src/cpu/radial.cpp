@@ -33,6 +33,7 @@ struct SharedRadialOp : Op {
   bool covers_distances(const Graph& g) const override { return radial.covers_distances(g); }
   void prepare(Engine& eng, const Graph& g) override { ready(eng.present, g); }
   const char* radial_mode(size_t& bytes) const override { return radial.radial_mode(bytes); }
+  bool reads_edges(const Graph& g) const override { return radial.reads_edges(g); }
   void forward(Engine& eng, const Graph& g) override { radial.forward(eng, g); }
 };
 }  // namespace

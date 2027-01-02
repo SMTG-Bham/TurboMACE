@@ -1483,24 +1483,28 @@ struct ConvRevMap {
     std::memcpy(&bits, &r, 4);
     return bits >> 4;
   }
-  const int32_t* edge_order(const Graph& g) {
+  // later: the caller puts the edges of each node in order, by order_node, before it reads them; otherwise null.
+  const int32_t* edge_order(const Graph& g, bool* later = nullptr) {
+    if (later) *later = false;
     if (ordered == call && int64_t(order.size()) == g.E) return order.data();
     ordered = call;
     order.resize(size_t(g.E));
+    if (later) return *later = true, order.data();
 #ifdef TURBOMACE_OPENMP
 #pragma omp parallel for schedule(static) if (tm_worth(10. * double(g.E)))
 #endif
-    for (int64_t n = 0; n < g.N; ++n) {
-      thread_local std::vector<uint64_t> key;
-      const int64_t a = g.row_ptr[n], m = g.row_ptr[n + 1] - a;
-      key.resize(size_t(m));
-      for (int64_t i = 0; i < m; ++i)
-        key[size_t(i)] = uint64_t(g.species[size_t(g.sender[a + i])]) << 56 | uint64_t(length_key(g, a + i)) << 28 |
-                         uint64_t(i);
-      std::sort(key.begin(), key.end());
-      for (int64_t i = 0; i < m; ++i) order[size_t(a + i)] = int32_t(key[size_t(i)] & 0xFFFFFFF);
-    }
+    for (int64_t n = 0; n < g.N; ++n) order_node(g, n);
     return order.data();
+  }
+  void order_node(const Graph& g, int64_t n) {
+    thread_local std::vector<uint64_t> key;
+    const int64_t a = g.row_ptr[n], m = g.row_ptr[n + 1] - a;
+    key.resize(size_t(m));
+    for (int64_t i = 0; i < m; ++i)
+      key[size_t(i)] = uint64_t(g.species[size_t(g.sender[a + i])]) << 56 | uint64_t(length_key(g, a + i)) << 28 |
+                       uint64_t(i);
+    std::sort(key.begin(), key.end());
+    for (int64_t i = 0; i < m; ++i) order[size_t(a + i)] = int32_t(key[size_t(i)] & 0xFFFFFFF);
   }
 };
 // TM_CONV_ORDER=0: a receiver's edges in the order of the neighbour list
@@ -2724,7 +2728,8 @@ struct ConvOp : Op {
     const int TEP = (TE + W - 1) / W * W;
     const int nib = int(ir_in.b.size()), nob = int(ir_out.b.size());
     const size_t npair = tl_pt_dst.size();
-    const int32_t* const order = spline && by_length() ? rmap_->edge_order(g) : nullptr;
+    bool sort = false;
+    const int32_t* const order = spline && by_length() ? rmap_->edge_order(g, &sort) : nullptr;
     TM_PC_REGION_BEGIN;
     each_receiver(eng, g, [&](const int64_t n, const NodeRows& O) {
       TM_PC_BEGIN;
@@ -2750,6 +2755,7 @@ struct ConvOp : Op {
       int64_t tile[64];
       int64_t i = g.row_ptr[n];
       const int64_t i0 = i, i1 = g.row_ptr[n + 1];
+      if (sort) rmap_->order_node(g, n);
       while (i < i1) {
         // the next tile: up to TE of the node's edges below the cutoff, in order
         int ne = 0;
@@ -3232,6 +3238,19 @@ struct ConvOp : Op {
     TM_CONV_LOOP_END(i)
     TM_PC_REGION_END(false);
   }
+  // sum_rows for the nodes [lo, hi) from the rows of the whole graph
+  void sum_nodes(const ConvSendMap& M, const real* buf, real* GH, int64_t N, int64_t lo, int64_t hi) const {
+    for (int64_t s = lo; s < hi; ++s)
+      for (size_t b = 0; b < ir_in.b.size(); ++b) {
+        const int64_t off = ir_in.b[b].off, w = ir_in.block_dim(int(b));
+        real* __restrict dst = GH + N * off + s * w;
+        std::fill(dst, dst + w, real(0));
+        for (int64_t q = M.ptr[size_t(s)]; q < M.ptr[size_t(s + 1)]; ++q) {
+          const real* __restrict src = buf + M.rows[size_t(q)] * ir_in.dim + off;
+          for (int64_t k = 0; k < w; ++k) dst[k] += src[k];
+        }
+      }
+  }
   // The backward of edge a.e, which reads H of node a.s and dE/dout of node n: dE/dY and dE/dr of the edge and, with
   // gh, its term of dE/dH.
   void edge_backward(RowEdge& a, const int64_t* woff, bool bs, int64_t N, int64_t n, const real* H, const NodeRows& GO,
@@ -3354,6 +3373,8 @@ struct ConvOp : Op {
     }
     ConvSendMap& M = send_map(g);
     set_waves(M, rows_per_wave());
+    static const bool late = env_on("TM_CONV_SUM_LATE");
+    const bool owes = late && eng.may_owe && ovw(0) && M.waves.size() == 2;  // (all rows in memory at once)
     const size_t need = size_t(M.wave_rows * idim) + 64;
     if (M.buf.size() < need) {
       decltype(M.buf)().swap(M.buf);  // (nothing to keep)
@@ -3399,6 +3420,10 @@ struct ConvOp : Op {
       }
       TM_CONV_LOOP_END(q)
       TM_PC_REGION_END(false);
+      if (owes) {  // on the thread that reads the sums next, and without a wait for the last one
+        eng.owed = [this, &M, buf, GH = Hv.grad.data(), N](int64_t lo, int64_t hi) { sum_nodes(M, buf, GH, N, lo, hi); };
+        return true;
+      }
       sum_rows(M, w, buf, Hv.grad.data(), N, ovw(0));
     }
     if (ovw(0))  // (atoms that send to none)
