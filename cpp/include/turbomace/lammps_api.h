@@ -223,8 +223,7 @@ int turbomace_lammps_set_box(void* state, const double* cell);
    (the model's plus the skin) among the positions of that call, on the GPU, and keeps only the cell list: every
    tile's edges come from it, so neither the edges nor a neighbour list of LAMMPS take memory and their number is not
    limited to 2^31. Needs turbomace_lammps_set_box; `periodic` are the box's three flags. For CUDA engines and models
-   without long-range sums, from 2^21 atoms per rank (`atoms`, the same on every rank; 0: never), where the engine
-   always works in tiles. TM_LAMMPS_SEARCH=1 takes any size, 0 none. */
+   without long-range sums. `atoms` is the number per rank, the same on every rank; 0 or TM_LAMMPS_SEARCH=0: never. */
 int turbomace_lammps_search(void* state, double atoms, double cutoff, const int* periodic);
 
 #ifdef __cplusplus
