@@ -1689,7 +1689,7 @@ struct ConvOp : Op {
   // the edges alone, so only large graphs (Graph::spatial) use it: their order depends on the positions anyway.
   static void near_blocks(const Graph& g, ConvSendMap& M) {
     const int64_t N = g.N;
-    const std::vector<int64_t> sizes = block_sizes(N, int(env_int("TM_CONV_NEAR", 128)));
+    const std::vector<int64_t> sizes = block_sizes(N, 128);
     M.nodes.clear();
     M.nodes.reserve(size_t(N));
     M.blocks.assign(1, 0);
@@ -1772,7 +1772,8 @@ struct ConvOp : Op {
     ConvSendMap& M = smap_;
     const int64_t N = g.N, E = g.E;
     if (M.N == N && M.E == E && M.spatial == g.spatial && M.species == g.species &&
-        (g.spatial || M.system == g.system) && std::memcmp(M.sender.data(), g.sender.data(), size_t(E) * sizeof(int32_t)) == 0 &&
+        (g.spatial || M.system == g.system) &&
+        std::memcmp(M.sender.data(), g.sender.data(), size_t(E) * sizeof(int32_t)) == 0 &&
         std::memcmp(M.row_ptr.data(), g.row_ptr.data(), size_t(N + 1) * sizeof(int64_t)) == 0)
       return M;
     M.N = N, M.E = E;
@@ -3125,7 +3126,7 @@ struct ConvOp : Op {
   // The pass of backward_blocks with a task per sender, which forms the sender's rows one after the other and adds each
   // to dE/dH: the same sums in the same order.
   void backward_senders(const ConvSendMap& M, const Graph& g, const WeightSource& R, int layout, int64_t n_out,
-                        const int64_t* woff, const real* H, const real* GO, const real* Yd, real* Yg, int64_t nY,
+                        const int64_t* woff, const real* H, const NodeRows& GO, const real* Yd, real* Yg, int64_t nY,
                         real* GH, real* gr, bool set) const {
     const int64_t N = g.N, idim = ir_in.dim;
     [[maybe_unused]] const int chunk = conv_chunk(N);
@@ -3160,7 +3161,7 @@ struct ConvOp : Op {
           a.n_out = n_out;
           a.row = R.R->spline_row_d(g, e, a.t, &a.inv_h);
           a.e = e, a.s = s;
-          edge_backward(a, woff, layout == 4, N, g.receiver[e], H, {const_cast<real*>(GO), N, 0}, Yd, Yg, nY, Tb.p, gT.p, row.p, gr);
+          edge_backward(a, woff, layout == 4, N, g.receiver[e], H, GO, Yd, Yg, nY, Tb.p, gT.p, row.p, gr);
         }
         for (size_t b = 0; b < ir_in.b.size(); ++b) {
           const int64_t off = ir_in.b[b].off, w = ir_in.block_dim(int(b));
@@ -3246,7 +3247,7 @@ struct ConvOp : Op {
     if (!eng.led && by_sender(N)) {
       zero_y(Yv);
       send_edges(g);
-      backward_senders(M, g, R, layout, n_out, woff.data(), H, eng.val(out).grad.data(), Yd, Yg, nY, Hv.grad.data(), gr,
+      backward_senders(M, g, R, layout, n_out, woff.data(), H, eng.grad_rows(out, g), Yd, Yg, nY, Hv.grad.data(), gr,
                        ovw(0));
       return true;
     }

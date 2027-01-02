@@ -558,7 +558,8 @@ std::vector<char> Engine::can_lead() {
   static const bool on = env_int("TM_NODE_LEAD", 1) != 0;
   std::vector<char> can(ops.size(), 0);
   for (size_t i = 0; on && i + 1 < ops.size(); ++i)
-    if (!node_op_[i] && node_op_[i + 1]) can[i] = char(ops[i]->leads(*this, g, true) + 2 * ops[i]->leads(*this, g, false));
+    if (!node_op_[i] && node_op_[i + 1])
+      can[i] = char(ops[i]->leads(*this, g, true) + 2 * ops[i]->leads(*this, g, false));
   return can;
 }
 
@@ -934,7 +935,8 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
   }
   // a led backward pass over lists of nodes keeps copies of the other rows that its node operations use
   for (size_t i = 0; bwd && plan_.runs && i < ops.size(); ++i) {
-    if (plan_.start[1][i] != i || node_op_[i] || plan_.end[1][i] == i + 1 || ops[i]->leads(*this, g, false) != 2) continue;
+    if (plan_.start[1][i] != i || node_op_[i] || plan_.end[1][i] == i + 1 || ops[i]->leads(*this, g, false) != 2)
+      continue;
     const int64_t lo = first(tb(int(i))), hi = last(tb(int(i)));
     const auto copy = [&](int v, bool grad) {  // (one place for all such passes)
       for (B& b : local)
@@ -1515,7 +1517,7 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
   // The virial's sum over the edges goes along, while an edge's vectors are in the caches. It has fixed parts, added in
   // their order, so that it does not depend on the threads; a part has no cache line with another one's sums.
   const bool sum_virial = need_virial && virial;
-  const int64_t nchunk = std::clamp<int64_t>(E / 512, 1, std::max<int64_t>(64, 16384 / std::max<int64_t>(S, 1)));
+  const int64_t nchunk = std::clamp<int64_t>(E / 128, 1, std::max<int64_t>(64, 4096 / std::max<int64_t>(S, 1)));
   const int64_t stride = (9 * S + 15) / 8 * 8;
   std::vector<double> part(sum_virial ? size_t(nchunk * stride) : 0, 0.0);
   {
@@ -1526,48 +1528,48 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
     const int c0 = sh_yzx ? 1 : 0, c1 = sh_yzx ? 2 : 1, c2 = sh_yzx ? 0 : 2;  // as in the forward
     TM_PARALLEL_FOR_IF(20. * E)
     for (int64_t c = 0; c < nchunk; ++c)
-    for (int64_t e = E * c / nchunk, end = E * (c + 1) / nchunk; e < end; ++e) {
-      real Yb[(sph::kMaxL + 1) * (sph::kMaxL + 1)];
-      real G[3 * (sph::kMaxL + 1) * (sph::kMaxL + 1)];
-      const double r = g.r[e];
-      double out[3] = {0, 0, 0};  // accumulate dE/dvec in float64
-      if (r > 0) {
-        const double inv = 1.0 / r;
-        const double unit[3] = {g.vec[3 * e] * inv, g.vec[3 * e + 1] * inv, g.vec[3 * e + 2] * inv};
-        sph::eval_grad<real>(sh_lmax, real(unit[c0]), real(unit[c1]), real(unit[c2]), real(inv), Yb, G);
-        double o0 = 0, o1 = 0, o2 = 0;  // gradient in the harmonics' frame, permuted once below
-        if (alch) {  // gY is dE/d(w Y): dE/dY = w gY, and dE/dw = gY. Y
-          const double aw = alch_we[size_t(e)];
-          double ga = 0;
-          for (int64_t k = 0; k < nY; ++k) {
-            const double gy = gY[e * nY + k];
-            const double w = aw * gy;
-            ga += gy * double(Yb[k]);
-            o0 += w * G[3 * k];
-            o1 += w * G[3 * k + 1];
-            o2 += w * G[3 * k + 2];
+      for (int64_t e = E * c / nchunk, end = E * (c + 1) / nchunk; e < end; ++e) {
+        real Yb[(sph::kMaxL + 1) * (sph::kMaxL + 1)];
+        real G[3 * (sph::kMaxL + 1) * (sph::kMaxL + 1)];
+        const double r = g.r[e];
+        double out[3] = {0, 0, 0};  // accumulate dE/dvec in float64
+        if (r > 0) {
+          const double inv = 1.0 / r;
+          const double unit[3] = {g.vec[3 * e] * inv, g.vec[3 * e + 1] * inv, g.vec[3 * e + 2] * inv};
+          sph::eval_grad<real>(sh_lmax, real(unit[c0]), real(unit[c1]), real(unit[c2]), real(inv), Yb, G);
+          double o0 = 0, o1 = 0, o2 = 0;  // gradient in the harmonics' frame, permuted once below
+          if (alch) {  // gY is dE/d(w Y): dE/dY = w gY, and dE/dw = gY. Y
+            const double aw = alch_we[size_t(e)];
+            double ga = 0;
+            for (int64_t k = 0; k < nY; ++k) {
+              const double gy = gY[e * nY + k];
+              const double w = aw * gy;
+              ga += gy * double(Yb[k]);
+              o0 += w * G[3 * k];
+              o1 += w * G[3 * k + 1];
+              o2 += w * G[3 * k + 2];
+            }
+            alch_ge[size_t(e)] += ga;
+          } else {
+            for (int64_t k = 0; k < nY; ++k) {
+              const double w = gY[e * nY + k];
+              o0 += w * G[3 * k];
+              o1 += w * G[3 * k + 1];
+              o2 += w * G[3 * k + 2];
+            }
           }
-          alch_ge[size_t(e)] += ga;
-        } else {
-          for (int64_t k = 0; k < nY; ++k) {
-            const double w = gY[e * nY + k];
-            o0 += w * G[3 * k];
-            o1 += w * G[3 * k + 1];
-            o2 += w * G[3 * k + 2];
-          }
+          out[c0] += o0;
+          out[c1] += o1;
+          out[c2] += o2;
+          for (int k = 0; k < 3; ++k) out[k] += double(gr[e]) * unit[k];
         }
-        out[c0] += o0;
-        out[c1] += o1;
-        out[c2] += o2;
-        for (int k = 0; k < 3; ++k) out[k] += double(gr[e]) * unit[k];
+        for (int k = 0; k < 3; ++k) g_vec[3 * e + k] = out[k];
+        if (sum_virial) {
+          double* W = part.data() + c * stride + 9 * g.system[g.receiver[e]];
+          for (int a = 0; a < 3; ++a)
+            for (int b = 0; b < 3; ++b) W[3 * a + b] += g.vec[3 * e + a] * out[b];
+        }
       }
-      for (int k = 0; k < 3; ++k) g_vec[3 * e + k] = out[k];
-      if (sum_virial) {
-        double* W = part.data() + c * stride + 9 * g.system[g.receiver[e]];
-        for (int a = 0; a < 3; ++a)
-          for (int b = 0; b < 3; ++b) W[3 * a + b] += g.vec[3 * e + a] * out[b];
-      }
-    }
   }
   alch_grad_ready_ = alch;
   lap.stage(ProfileRecord::DEdVec);
