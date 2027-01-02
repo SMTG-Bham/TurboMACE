@@ -294,7 +294,7 @@ def test_atm_vector_kernels_are_deterministic(model, kernel, tmp_path):
     for run in runs.values():
         _same_bits(run, {key: run["again_" + key] for key in KEYS}, KEYS)
     for tag in ("t3", "t16"):
-        if kernel != "list" and model == "d3":  # other terms of D4 add up by thread
+        if kernel != "list":
             _same_bits(runs[tag], runs["t1"], KEYS)
         _close(runs[tag], runs["t1"], KEYS, rtol=1e-12, atol=1e-12)
         # the energy is summed per anchor, whichever thread takes it
