@@ -60,10 +60,10 @@ class HostTriangles {
            bool single, const TriangleResults& out, TriangleCounts& counts);
 
  private:
-  struct Part {
-    std::int32_t atom, part, parts;
+  struct Job {
+    std::int32_t atom, parts;
   };
-  std::vector<Part> parts_;
+  std::vector<Job> jobs_;
   std::vector<std::vector<std::int64_t>> sums_;  // of each thread
 };
 
