@@ -821,6 +821,9 @@ Compare `sample.correction_groups` with `sample.region_proposals` and check
 gaps alongside the separated baseline for each radius.
 In [small CPU comparisons](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/swap-overlap-2026-12-29.md),
 packing in more proposals at zero gap changed fewer sites per block.
+The [host timings](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/region-selection-2027-01-02.md)
+separate region selection and proposal costs from complete chains with
+full evaluations or stored sums.
 
 Each sphere gets exactly `steps` random site pairs. Like pairs, repeated sites and
 rejections count. Every tenth block by default uses the whole cell as one region
