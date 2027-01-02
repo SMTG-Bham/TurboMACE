@@ -87,7 +87,7 @@ def optimizer_work_bytes(opt, rows, n_sys=1, dense_rows=0):
     ``memory=20`` grew torch's pool by about 400 row vectors over its first two steps (~130 vectors of temporaries
     besides the 2 x 20 history), FIRE by 8 and FIRE 2.0 by 6. Here: 6 + 4 per ``row`` tag + 10 m per ``hist_row`` tag,
     and a dense Hessian (BFGS) three times over; an optimiser's ``work_vectors(rows)``, when it gives a number,
-    replaces the row-vector count (the lean L-BFGS step from 2^20 rows)."""
+    replaces the row-vector count (the lean L-BFGS step from 100,000 rows)."""
     tags = list(opt.tags.values())
     m = int(getattr(opt, "m", 0) or getattr(opt, "memory", 0) or 0)
     own = getattr(opt, "work_vectors", None)

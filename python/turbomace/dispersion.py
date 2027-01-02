@@ -229,8 +229,8 @@ class Dispersion:
         ``device`` is a CUDA device index, ``"cpu"`` for the host (OpenMP, float64)
         or ``"hip:N"`` for an experimental AMD context on device N. HIP host
         evaluations are synchronous. Resident calls use the caller's ROCm stream.
-        ``single_pairs`` (CUDA): D3 and D2 without a neighbour list evaluate the terms of the atom pairs
-        in float32 and add them up in float64. ``TM_D3_FP32`` overrides it.
+        ``single_pairs`` (CUDA): D3 and D2 without a neighbour list evaluate the terms of the atom pairs, and D3 and D4
+        those of the three-body term, in float32 and add them up in float64. ``TM_D3_FP32`` overrides it.
         """
         from . import _core
 
@@ -347,12 +347,12 @@ class _DispersionState:
 
     On CUDA one native ``DispersionBatch`` takes all systems of a batch when it can: D3 with rational damping and no
     three-body term. :meth:`prepare` then leaves it in ``batch`` and returns no contexts. ``single``: the model beside
-    the correction runs in fp32 or mixed precision, so the D2 and D3 contexts on CUDA may take the terms of the pairs
-    in fp32."""
+    the correction runs in fp32 or mixed precision, so the contexts on CUDA may take the terms of D2 and D3's pairs and
+    of D3 and D4's three-body term in fp32."""
 
     def __init__(self, config, atomic_numbers, device, single=False):
         self.config = config
-        self._context_options = {"single_pairs": True} if single and config.model in ("d2", "d3") else {}
+        self._context_options = {"single_pairs": True} if single and config.model in ("d2", "d3", "d4") else {}
         self.element_numbers = np.asarray(atomic_numbers, dtype=np.int32)
         self.device = device
         self.contexts = []

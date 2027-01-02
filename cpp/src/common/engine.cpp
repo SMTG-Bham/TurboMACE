@@ -12,6 +12,7 @@
 #include "../arena_plan.hpp"
 #include "../halo_schedule.hpp"
 #include "../graph_metadata.hpp"
+#include "lanes.hpp"
 #include "turbomace/env.hpp"
 #include "turbomace/math/sph_harm_gen.hpp"
 #include "turbomace/parallel.hpp"
@@ -22,6 +23,67 @@ namespace turbomace {
 
 
 TM_PREC_BEGIN
+#ifdef TM_LANES
+namespace {
+constexpr int kLanes = 64 / sizeof(real);  // edges at a time
+typedef Lanes<real, kLanes> EdgeLanes;
+// Y of edges [e, e + m), m <= kLanes: its rows, and r in real precision. c0, c1, c2: the coordinates in the harmonics'
+// frame.
+__attribute__((noinline)) void harmonics(int L, int64_t nY, const int* c, const double* vec, const double* r, int m,
+                                         real* Y, real* r_out) {
+  alignas(64) real u[3][kLanes] = {}, out[(sph::kMaxL + 1) * (sph::kMaxL + 1)][kLanes];
+  for (int j = 0; j < m; ++j) {
+    const double inv = r[j] > 0 ? 1.0 / r[j] : 0.0;
+    for (int k = 0; k < 3; ++k) u[k][j] = real(vec[3 * j + c[k]] * inv);
+    r_out[j] = real(r[j]);
+  }
+  EdgeLanes y[(sph::kMaxL + 1) * (sph::kMaxL + 1)];
+  sph::eval<EdgeLanes>(L, EdgeLanes::load(u[0]), EdgeLanes::load(u[1]), EdgeLanes::load(u[2]), y);
+  for (int64_t k = 0; k < nY; ++k) y[k].store(out[k]);
+  for (int j = 0; j < m; ++j)
+    for (int64_t k = 0; k < nY; ++k) Y[j * nY + k] = out[k][j];
+}
+// dE/dvec of edges [e, e + m), m <= kLanes, from dE/dY and dE/dr, summed in double
+__attribute__((noinline)) void edge_gradients(int L, int64_t nY, const int* c, const double* vec, const double* r, int m,
+                                              const real* gY, const real* gr, double* out) {
+  constexpr int D = 8, P = kLanes / D;
+  typedef Lanes<double, D> Wide;
+  typedef real half __attribute__((vector_size(D * sizeof(real)), aligned(sizeof(real)), may_alias));
+  const auto wide = [](const real* p) __attribute__((always_inline)) {
+    Wide w;
+    w.v = __builtin_convertvector(*reinterpret_cast<const half*>(p), typename Wide::vec);
+    return w;
+  };
+  alignas(64) real u[4][kLanes] = {}, gy[kLanes], gx[3][kLanes];
+  alignas(64) double unit[3][kLanes] = {}, rr[kLanes] = {}, o[3][kLanes];
+  for (int j = 0; j < m; ++j) {
+    const double inv = r[j] > 0 ? 1.0 / r[j] : 0.0;
+    for (int k = 0; k < 3; ++k) unit[k][j] = vec[3 * j + c[k]] * inv, u[k][j] = real(unit[k][j]);
+    u[3][j] = real(inv);
+    rr[j] = r[j] > 0 ? double(gr[j]) : 0.0;
+  }
+  EdgeLanes y[(sph::kMaxL + 1) * (sph::kMaxL + 1)], G[3 * (sph::kMaxL + 1) * (sph::kMaxL + 1)];
+  sph::eval_grad<EdgeLanes>(L, EdgeLanes::load(u[0]), EdgeLanes::load(u[1]), EdgeLanes::load(u[2]),
+                            EdgeLanes::load(u[3]), y, G);
+  Wide s[3][P];
+  for (int k = 0; k < 3; ++k)
+    for (int p = 0; p < P; ++p) s[k][p] = Wide::load(rr + p * D) * Wide::load(unit[k] + p * D);
+  for (int j = m; j < kLanes; ++j) gy[j] = 0;
+  for (int64_t q = 0; q < nY; ++q) {
+    for (int j = 0; j < m; ++j) gy[j] = gY[j * nY + q];
+    for (int k = 0; k < 3; ++k) G[3 * q + k].store(gx[k]);
+    for (int p = 0; p < P; ++p) {
+      const Wide w = wide(gy + p * D);
+      for (int k = 0; k < 3; ++k) s[k][p] += w * wide(gx[k] + p * D);
+    }
+  }
+  for (int k = 0; k < 3; ++k)
+    for (int p = 0; p < P; ++p) s[k][p].store(o[k] + p * D);
+  for (int j = 0; j < m; ++j)
+    for (int k = 0; k < 3; ++k) out[3 * j + c[k]] = o[k][j];
+}
+}  // namespace
+#endif
 Engine::Engine(int n_values, int n_elements_, int sh_lmax_, double r_max_)
     : sh_lmax(sh_lmax_), r_max(r_max_), n_elements(n_elements_), values(n_values) {
   if (sh_lmax > sph::kMaxL) throw std::runtime_error("sh_lmax above generated maximum");
@@ -44,6 +106,7 @@ Engine::Engine(int n_values, int n_elements_, int sh_lmax_, double r_max_)
 // subnormal in this precision (fp32: those a float cast does not already make zero), records one notice with the
 // count and the switch. The CUDA, HIP and Metal engines do the same in their add_op.
 void Engine::add_op(const std::string& kind, std::vector<int> in, int out, const Params& p) {
+  undo_folds();
   Params q;
   int64_t kept = 0;
   std::unique_ptr<Op> op;
@@ -478,6 +541,48 @@ void Engine::prepare_graph(int64_t N, int64_t E, int64_t S, const int32_t* speci
   owned = true;
 }
 
+// A linear op that alone reads another op's output goes into that op where it can take it (Op::fold), and leaves the list.
+void Engine::undo_folds() {
+  for (; !folds_.empty(); folds_.pop_back()) {
+    Fold& f = folds_.back();
+    size_t i = 0;
+    while (ops[i].get() != f.by) ++i;
+    f.by->unfold();
+    f.by->out = f.out;
+    values[size_t(f.out)].folded = false;
+    values[size_t(f.out)].needs_grad = f.needs_grad;
+    ops.insert(ops.begin() + long(i) + 1, std::move(f.op));
+  }
+}
+void Engine::link_folds() {
+  undo_folds();
+  const auto wanted = [&](int v) {
+    for (const auto* ids : {&out_values, &grad_out_values})
+      if (std::find(ids->begin(), ids->end(), v) != ids->end()) return true;
+    return v == Y_id || v == R_id || v == r_id || v == E_id;
+  };
+  for (size_t i = 0; i < ops.size(); ++i) {
+    const int v = ops[i]->out;
+    size_t reader = 0;
+    int uses = 0;
+    for (size_t k = 0; k < ops.size(); ++k) {
+      uses += k != i && ops[k]->out == v;
+      for (int q : ops[k]->in)
+        if (q == v) ++uses, reader = k;
+    }
+    LinearPaths paths;
+    if (uses != 1 || reader <= i || wanted(v) || !ops[reader]->linear_paths(paths)) continue;
+    const std::vector<int> moved = halo_values(reader, true);
+    if (!moved.empty() || !ops[i]->fold(*this, *ops[reader])) continue;
+    Value& x = values[size_t(v)];
+    folds_.push_back({ops[i].get(), std::move(ops[reader]), v, x.needs_grad});
+    ops.erase(ops.begin() + long(reader));
+    ops[i]->out = folds_.back().op->out;
+    x.folded = true;
+    x.needs_grad = false;
+  }
+}
+
 // Operand fusion: a value written by one op and read by one other op alone, as that op's input 0, whose data
 // nothing else needs (no backward pass reads it, not an engine output, not exchanged by a halo, not a well-known
 // value) is offered to its reader, which may compute it while it loads it (Op::fuse_input). Its producer then stores
@@ -721,6 +826,7 @@ void Engine::run_nodes(size_t a, size_t b, bool forward) {
 // keep its contents; buffers whose intervals intersect get disjoint arena ranges (first fit, largest first).
 void Engine::plan(int64_t N, int64_t E, bool backward) {
   if (!fusions_linked_) {
+    link_folds();
     link_fusions();
     const auto order = [&] {
       std::vector<const Op*> v;
@@ -738,7 +844,7 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
   }
   static const bool enabled = env_on("TM_PLAN");
   auto rows = [&](const Value& v) -> int64_t {
-    if (v.provider) return 0;
+    if (v.provider || v.folded) return 0;
     return v.kind == Kind::Edge ? E * v.cols : N * v.width();
   };
   if (!enabled) {  // every buffer in its own vector, gradients zeroed together before the backward pass
@@ -880,7 +986,7 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
     for (size_t i = 0; i < ops.size(); ++i) {
       if (!plan_.runs) start[i] = i, end[i] = i + 1;
       if (pass == 1 && !bwd) continue;
-      if ((pass == 0 ? plan_.leads[i] & 1 : plan_.leads[i] >> 1) && ops[i]->lead_pays(g, pass == 0))
+      if (pass == 0 ? plan_.leads[i] & 1 : plan_.leads[i] >> 1)
         for (size_t k = i, e = run_end_[i + 1]; k < e; ++k) start[k] = i, end[k] = e;
     }
   }
@@ -1091,9 +1197,10 @@ std::map<std::string, int64_t> Engine::memory_report() const {
   m["edge_geometry"] = bytes(g.vec) + bytes(g.r) + bytes(g_vec_);
   m["outputs"] = bytes(final_node_energy);
   m["long_range"] = bytes(pos) + bytes(g_pos) + bytes(g_strain) + lr_geom_bytes(lr.get());
-  int64_t ws = 0, tables = 0;
+  int64_t ws = 0, tables = 0, basis = 0;
   for (const auto& op : ops) {
     ws += int64_t(op->workspace_bytes());
+    basis += int64_t(op->basis_table_bytes());
     if (!prepared) continue;
     size_t n = 0;
     if (const char* mode = op->radial_mode(n)) {
@@ -1102,6 +1209,7 @@ std::map<std::string, int64_t> Engine::memory_report() const {
     }
   }
   m["spline_tables"] = tables;
+  m["conv_basis_table"] = basis;
   m["op_workspaces"] = ws;
   int64_t inp = 0;
   for (const auto& kv : inputs) inp += bytes(kv.second);
@@ -1203,8 +1311,6 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
   if (profiling()) {
     lap.P = &profile_;
     lap.t0 = lap.last = Lap::clk::now();
-    profile_.fwd_ms.resize(ops.size());
-    profile_.bwd_ms.resize(ops.size());
   }
   const bool rebuild = nl_version < 0 || nl_version != graph_version || N != g.N || E != g.E ||
                        S != g.S;
@@ -1280,6 +1386,8 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
       if (const char* m = blas::thread_notice()) notify(m);  // a BLAS whose threads are not controlled
       for (auto& op : ops) op->prepare(*this, g);
       prepared = true;
+      fusions_linked_ = false;  // what an op can take along may have changed
+      plan_.N = -1;
     }
     lap.stage(ProfileRecord::Prepare);
   };
@@ -1390,6 +1498,10 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
     prepare_ops();
   }
   plan(N, E, need_forces || need_virial);
+  if (lap.P) {
+    profile_.fwd_ms.resize(ops.size());
+    profile_.bwd_ms.resize(ops.size());
+  }
   lap.stage(ProfileRecord::Plan);
   {
     Value& Y = values[Y_id];
@@ -1397,6 +1509,13 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
     // the harmonics' Cartesian input: (x, y, z), or (y, z, x) in the PolarMACE frame
     const int c0 = sh_yzx ? 1 : 0, c1 = sh_yzx ? 2 : 1, c2 = sh_yzx ? 0 : 2;
     real* const r = values[r_id].data.data();
+#ifdef TM_LANES
+    const int c[3] = {c0, c1, c2};
+    TM_PARALLEL_FOR_IF(10. * E)
+    for (int64_t e = 0; e < E; e += kLanes)
+      harmonics(sh_lmax, nY, c, g.vec.data() + 3 * e, g.r.data() + e, int(std::min<int64_t>(kLanes, E - e)),
+                Y.data.data() + e * nY, r + e);
+#else
     TM_PARALLEL_FOR_IF(10. * E)
     for (int64_t e = 0; e < E; ++e) {
       const double* v = g.vec.data() + 3 * e;
@@ -1404,6 +1523,7 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
       sph::eval<real>(sh_lmax, real(v[c0] * inv), real(v[c1] * inv), real(v[c2] * inv), Y.data.data() + e * nY);
       r[e] = real(g.r[e]);
     }
+#endif
     if (alch) {  // every conv message is linear in one harmonic: weighting Y weights the edge's messages
       real* yd = Y.data.data();
       TM_PARALLEL_FOR
@@ -1529,9 +1649,24 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
     const real* gY = Y.grad.data();
     const real* gr = values[r_id].grad.data();
     const int c0 = sh_yzx ? 1 : 0, c1 = sh_yzx ? 2 : 1, c2 = sh_yzx ? 0 : 2;  // as in the forward
+    const int frame[3] = {c0, c1, c2};
+    const auto add_virial = [&](int64_t c, int64_t e) {
+      double* W = part.data() + c * stride + 9 * g.system[g.receiver[e]];
+      for (int a = 0; a < 3; ++a)
+        for (int b = 0; b < 3; ++b) W[3 * a + b] += g.vec[3 * e + a] * g_vec[3 * e + b];
+    };
     TM_PARALLEL_FOR_IF(20. * E)
-    for (int64_t c = 0; c < nchunk; ++c)
-      for (int64_t e = E * c / nchunk, end = E * (c + 1) / nchunk; e < end; ++e) {
+    for (int64_t c = 0; c < nchunk; ++c) {
+      int64_t e = E * c / nchunk;
+      const int64_t end = E * (c + 1) / nchunk;
+#ifdef TM_LANES
+      for (; !alch && e < end; e += kLanes) {
+        const int m = int(std::min<int64_t>(kLanes, end - e));
+        edge_gradients(sh_lmax, nY, frame, g.vec.data() + 3 * e, g.r.data() + e, m, gY + e * nY, gr + e, g_vec + 3 * e);
+        for (int j = 0; sum_virial && j < m; ++j) add_virial(c, e + j);
+      }
+#endif
+      for (; e < end; ++e) {
         real Yb[(sph::kMaxL + 1) * (sph::kMaxL + 1)];
         real G[3 * (sph::kMaxL + 1) * (sph::kMaxL + 1)];
         const double r = g.r[e];
@@ -1567,12 +1702,9 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
           for (int k = 0; k < 3; ++k) out[k] += double(gr[e]) * unit[k];
         }
         for (int k = 0; k < 3; ++k) g_vec[3 * e + k] = out[k];
-        if (sum_virial) {
-          double* W = part.data() + c * stride + 9 * g.system[g.receiver[e]];
-          for (int a = 0; a < 3; ++a)
-            for (int b = 0; b < 3; ++b) W[3 * a + b] += g.vec[3 * e + a] * out[b];
-        }
+        if (sum_virial) add_virial(c, e);
       }
+    }
   }
   alch_grad_ready_ = alch;
   lap.stage(ProfileRecord::DEdVec);

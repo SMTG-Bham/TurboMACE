@@ -18,6 +18,7 @@
 #include "device_api.cuh"
 #include "kernels.cuh"
 #include "neighbor.cuh"
+#include "pencils.cuh"
 #include "pipeline.cuh"
 #include "resources.cuh"
 #include "context_lifecycle.cuh"
@@ -130,13 +131,14 @@ struct D4Context::Impl {
     pool = cuda::MemoryPool::create(device);
     model = cuda::D4DeviceModel(*reference, unique, parameters, pool.get(), stream.get(), &counters);
     neighbors = cuda::NeighborCache(pool.get(), stream.get(), &counters);
+    pencils = cuda::PencilSearch(pool.get(), stream.get(), &counters);
     auto make = [&](auto& buffer) {
       using Buffer = std::decay_t<decltype(buffer)>;
       buffer = Buffer(pool.get(), stream.get(), &counters);
     };
     for (DeviceBuffer<double>* buffer :
          {&cn, &cn_eeq, &dxfac, &rhs, &nu, &kmat, &qx, &adjoint_rhs, &minres_work, &minres_partials, &tile_partials,
-          &w, &dw_cn, &dw_q, &w0, &dw0, &u, &du, &duq, &u0, &du0,
+          &w, &dw_cn, &dw_q, &w0, &dw0, &u, &du, &duq, &u0, &du0, &sorted_w,
           &row_partials, &atm_partials, &positions_dev, &eeq_positions_dev, &arena, &partials, &sums,
           &dtrans, &rtrans, &ws_candidates, &self_diag, &self_vir, &recip_e, &trans_sorted, &sf_c, &sf_s,
           &reverse_scratch, &tile_scratch, &eeq_deriv}) {
@@ -448,9 +450,13 @@ struct D4Context::Impl {
     const cuda::GeometryView ge = geometry_view(lattice, eeq_pos);
     const cuda::EwaldView ev = ewald_view(geometry, result.eeq);
 
+    // The list ends where the coordination numbers and the triangles do if the pairs find their sites in pencils.
+    const bool in_pencils = debug == nullptr && optimized() && parameters.pair_active() && cuda::prefer_pencils(n, true) &&
+                            pencils.sort(g, lattice, parameters.cutoffs.disp2, false);
+    if (in_pencils) pencils.send_flags();
     const std::array<double, cuda::kViewCount> radius{
         parameters.cn_radius() + options.skin,
-        parameters.pair_active() ? parameters.cutoffs.disp2 + options.skin : 0.0,
+        parameters.pair_active() && !in_pencils ? parameters.cutoffs.disp2 + options.skin : 0.0,
         atm ? parameters.cutoffs.disp3 + options.skin : 0.0};
     timer.mark("upload");
     if (device_output != nullptr) {
@@ -542,11 +548,13 @@ struct D4Context::Impl {
                             atm && derivatives ? dw0.data() : nullptr, s);
     const std::size_t usize = n * static_cast<std::size_t>(mv.n_species) * cuda::kRefPad;
     u.resize(usize);
-    du.resize(derivatives ? usize : 0);
-    duq.resize(derivatives ? usize : 0);
-    cuda::launch_contract(mv, g, w.data(), derivatives ? dw_cn.data() : nullptr, u.data(),
-                          derivatives ? du.data() : nullptr, s);
-    if (derivatives) cuda::launch_contract(mv, g, dw_q.data(), nullptr, duq.data(), nullptr, s);
+    if (!in_pencils) {
+      du.resize(derivatives ? usize : 0);
+      duq.resize(derivatives ? usize : 0);
+      cuda::launch_contract(mv, g, w.data(), derivatives ? dw_cn.data() : nullptr, u.data(),
+                            derivatives ? du.data() : nullptr, s);
+      if (derivatives) cuda::launch_contract(mv, g, dw_q.data(), nullptr, duq.data(), nullptr, s);
+    }
     cuda::ContractedView cv{u.data(), derivatives ? du.data() : nullptr, derivatives ? duq.data() : nullptr};
     cuda::ContractedView cv0{nullptr, nullptr};
     if (atm) {
@@ -559,7 +567,22 @@ struct D4Context::Impl {
     timer.mark("weights");
 
     // K4: pair term with dE/dCN and dE/dq.
-    if (parameters.pair_active()) {
+    if (in_pencils) {
+      const cuda::PencilView v = pencils.view();
+      sorted_w.resize(derivatives ? 3 * wsize : wsize);
+      double *ws = sorted_w.data(), *dws = derivatives ? ws + wsize : nullptr, *dwqs = derivatives ? dws + wsize : nullptr;
+      cuda::launch_to_grid(v, w.data(), ws, s);
+      if (derivatives) {
+        cuda::launch_to_grid(v, dw_cn.data(), dws, s);
+        cuda::launch_to_grid(v, dw_q.data(), dwqs, s);
+      }
+      cuda::launch_pencil_contract(v, mv, ws, u.data(), s);
+      cuda::launch_pencil_pair_d4(v, mv, parameters.cutoffs.disp2, ws, dws, dwqs, u.data(), accum, s);
+      // (the list has looked for the other errors of the positions)
+      if ((pencils.wait_flags() & cuda::kFarOutside) != 0) {
+        fail(ErrorCode::InvalidGeometry, "positions are too far outside the periodic cell");
+      }
+    } else if (parameters.pair_active()) {
       cuda::launch_pair_items(g, mv, gv, graph.pair_item_prefix(), graph.pair_items(), w.data(),
                               derivatives ? dw_cn.data() : nullptr, cv, accum, row_partials.data(), s);
     }
@@ -693,7 +716,8 @@ struct D4Context::Impl {
   void run_atm(const cuda::GeometryView& g, const cuda::ModelView& mv, const cuda::GraphView& gv,
                const cuda::ContractedView& cv0, bool derivatives, bool split_atoms,
                const cuda::AccumView& accum, EvalInfo& info, bool collect_counts) {
-    cuda::run_atm(neighbors.graph, numbers.size(), options.atm_items_per_launch, optimized(), g, mv, gv,
+    cuda::run_atm(neighbors.graph, numbers.size(), options.atm_items_per_launch, optimized(),
+                  cuda::pairs_in_single(options), g, mv, gv,
                   w0.data(), derivatives ? dw0.data() : nullptr, cv0, split_atoms, accum, atm_partials,
                   atm_counters, host_counters, stream, info, collect_counts);
   }
@@ -761,6 +785,7 @@ struct D4Context::Impl {
   cuda::MemoryPool pool;
   cuda::D4DeviceModel model;
   cuda::NeighborCache neighbors;
+  cuda::PencilSearch pencils;
   EwaldSetup setup;
   bool ewald_valid = false;
   std::array<double, 9> ewald_cell{};
@@ -768,6 +793,7 @@ struct D4Context::Impl {
   DeviceBuffer<double> cn, cn_eeq, dxfac, rhs, nu, kmat;
   DeviceBuffer<double> w, dw_cn, dw_q, w0, dw0;
   DeviceBuffer<double> u, du, duq, u0, du0;
+  DeviceBuffer<double> sorted_w;  // w, dw_cn and dw_q in the order of the pencils
   DeviceBuffer<double> row_partials, atm_partials;
   DeviceBuffer<double> positions_dev, eeq_positions_dev;
   DeviceBuffer<double> arena, partials, sums;

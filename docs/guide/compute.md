@@ -360,6 +360,13 @@ and stress directly to pinned host buffers on graph replay. The calculator
 waits for completion before returning. Switching buffers or using a different
 graph remains supported.
 
+For fp32 calculations above 1,024 atoms on an A100 the linear layers run on
+the tensor cores as [split fp16 products](../accuracy.md#split-fp16-linear-layers).
+With MACE-MPA-0 medium and SrTiO₃ of 1,080 to 40,000 atoms that takes 9 to
+10% less time per force call. The errors against fp64 are smaller than without
+as a mean, but not in every system. Set `TM_LIN_TC=0` before starting Python
+to turn the products off.
+
 On B200, GB200, B300 and GB300 the linear layers of fp32 calculations from
 512 atoms use the tensor cores' own instruction of these cards, with
 [smaller errors than the fp32 kernels of other cards](../accuracy.md#fp32-linear-layers-on-data-centre-blackwell).
@@ -1086,6 +1093,8 @@ default, `cubic`, `quintic`,
 `xtable` for a CPU transformed-distance spline, or `exact`). Exact evaluation
 has zero coefficient bytes. Shared tables count in each engine using them.
 These figures exclude metadata, temporary buffers and per-edge weights.
+On CPU `conv_basis_table` is a further table, that of the radial network's
+hidden layer, which the first convolution reads (`TM_CONV_BASIS`).
 
 ## CUDA table preparation
 

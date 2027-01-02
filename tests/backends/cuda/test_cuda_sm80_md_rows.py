@@ -112,10 +112,12 @@ np.savez(sys.argv[1], **data)
 
 
 def test_sm80_density_linear(tmp_path):
+    """Large graphs of one species: TF32 products by default, or on a whole A100 the split fp16 products."""
     import torch
 
     if torch.cuda.get_device_capability() != (8, 0) or not os.getenv("TM_REPEATED_MPA0"):
         pytest.skip("requires SM80 and TM_REPEATED_MPA0")
+    a100 = torch.cuda.get_device_properties(0).multi_processor_count == 108
     controls = [k for k in os.environ if k.startswith(
         ("TM_SM80_", "TM_LIN_", "TM_CONV_", "TM_MX_", "TM_PROFILE", "TM_GRAPH", "TM_JIT"))]
     for name, opts in (("ref", {"TM_LIN_TC": "0"}), ("auto", {}), ("det", {"TM_DETERMINISTIC": "1"})):
@@ -130,7 +132,7 @@ def test_sm80_density_linear(tmp_path):
             n = int(log.split()[0])
             for reverse in (0, 1):
                 marker = f"SM80 compensated density, N={n}, backward={reverse}"
-                assert (marker in log) == (name == "auto" and n >= 4096), log[-1800:]
+                assert (marker in log) == (name == "auto" and n >= 4096 and not a100), log[-1800:]
         if name != "auto":
             continue
         with np.load(tmp_path / "auto.npz") as got, np.load(tmp_path / "ref.npz") as ref:

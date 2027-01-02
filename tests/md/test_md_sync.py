@@ -90,3 +90,40 @@ def test_sync_interval_must_be_positive(monkeypatch):
     monkeypatch.setenv("TM_MD_SYNC", "0")
     with pytest.raises(ValueError, match="TM_MD_SYNC"):
         MD(LJModel()).run([argon()], steps=2)
+
+
+def test_large_batches_sync_every_step(monkeypatch):
+    from turbomace.md import driver
+
+    monkeypatch.delenv("TM_MD_SYNC", raising=False)
+    n = driver._CHECK_ATOMS
+    assert [driver._sync_interval("cuda", k) for k in (0, n - 1, n)] == [16, 16, 1]
+    assert driver._sync_interval("mps", n) == 16 and driver._sync_interval("cpu", n) == 1
+    monkeypatch.setenv("TM_MD_SYNC", "4")
+    assert driver._sync_interval("cuda", n) == 4
+
+
+def test_tiles_take_a_thin_skin(monkeypatch):
+    """``skin="auto"`` of large CUDA batches in tiles: the user's ``tile_rows`` are known before the first list, the
+    engine's own choice after the first evaluation."""
+    from types import SimpleNamespace
+
+    from turbomace.md import driver
+
+    monkeypatch.delenv("TM_MD_SYNC", raising=False)
+    n = driver._CHECK_ATOMS
+
+    def width(atoms=n, tile_rows=0, active=0, first=False, skin=0.5, kind="cuda"):
+        engine = SimpleNamespace(tile_rows=tile_rows, memory_report=lambda: {"tile_rows_active": active})
+        run = SimpleNamespace(cfg={"skin": skin}, kind=kind, tm=SimpleNamespace(engine=engine, r_max=6.0), r_list=6.0 + skin,
+                              stats=SimpleNamespace(skin=skin), evaluator=SimpleNamespace(r_list=6.0 + skin))
+        driver._BatchedMDRun.thin_skin(run, SimpleNamespace(n_atoms=atoms, nl=None if first else {}, rb_cache={"nl": {1: 2}}))
+        assert run.stats.skin == run.cfg["skin"] and run.r_list == run.evaluator.r_list == 6.0 + run.cfg["skin"]
+        return run.cfg["skin"]
+
+    thin = driver._TILE_SKIN
+    assert width(tile_rows=32768, first=True) == width(active=32768) == thin
+    assert width() == width(active=32768, first=True) == width(tile_rows=n) == width(n - 1, active=32768) == 0.5
+    assert width(active=32768, skin=0.05) == 0.05 and width(active=32768, kind="hip") == 0.5
+    monkeypatch.setenv("TM_MD_SYNC", "16")
+    assert width(active=32768) == 0.5

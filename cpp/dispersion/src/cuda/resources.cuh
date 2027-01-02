@@ -138,7 +138,8 @@ class DeviceBuffer {
   // Ensure capacity for ``count`` elements; returns true when reallocated.
   bool reserve(std::size_t count) {
     if (count <= capacity_) return false;
-    std::size_t grown = capacity_ + capacity_ / 2;
+    // Room to grow: a half, but little in a large buffer, whose length changes by little (lists of neighbours in MD).
+    std::size_t grown = capacity_ + (capacity_ > (std::size_t{64} << 20) / sizeof(T) ? capacity_ / 32 : capacity_ / 2);
     std::size_t target = count > grown ? count : grown;
     std::size_t bytes = checked_mul(target, sizeof(T), "device buffer size");
     bytes = checked_add(bytes, std::size_t{255}, "device buffer size") & ~std::size_t{255};

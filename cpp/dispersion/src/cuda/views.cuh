@@ -31,6 +31,7 @@ struct alignas(16) PairConst {
   double r0_8;    // (a1 sqrt(kappa) + a2)^8
   double r0_atm;  // ATM radius: rs9 rvdw_ij (D3) or a1 sqrt(kappa) + a2 (D4)
   double aux;     // model-specific: the D4 electronegativity factor of the CN; unused by D3
+  double damp_atm;  // r0_atm^(alp_eff / 3), the pair's factor in the damping of a triangle
 };
 
 struct ModelView {
@@ -65,7 +66,7 @@ struct GraphView {
   const int* len_cn;         // [N] row prefix length of the CN view
   const int* len_pair;       // [N] row prefix length of the pair view
   const int* len_atm;        // [N] row prefix length of the ATM view
-  const int* upper;          // [P] row-relative offsets of canonical upper ATM sites
+  const int* upper;          // [P] row-relative offsets of canonical upper ATM sites; null if the rows hold no others
   const int* counts;         // [4N] per-row band counts; counts[4 i + 3] upper ATM sites
 };
 

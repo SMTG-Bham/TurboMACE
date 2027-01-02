@@ -69,7 +69,7 @@ namespace cub = CUB_NS_QUALIFIER;
 #endif
 
 namespace turbomace {
-// Mode 3 only opts into split fp32 products on eligible SM100 linears.
+// Mode 3 only opts into split fp32 products on eligible linears of SM80 and SM100.
 // Other dispatch decisions, particularly mixed-precision compensation,
 // must see the same tuning overrides as when TM_LIN_TC is unset.
 inline bool linear_tc_override() {
@@ -1896,9 +1896,10 @@ struct MxGemm {
   fp* C;
   int64_t m, n, k;
   int slot;
+  bool ref = false;  // plain fp32, rows of scalars: lsm::Seg::ref, with the rests of B hoff after its low halves
 };
 void mx_split_b(CudaEngineImpl& E, const fp* B, int64_t k, int64_t n, uint16_t* w, int64_t hoff, unsigned* amax,
-                int* sh);
+                int* sh, bool rest = false);
 bool mx_gemms(CudaEngineImpl& E, const std::vector<MxGemm>& g, int64_t hoff, const int* dsh, bool trim40);
 // exact radial MLP (cuda_radial.cu): is op an exact-mode radial; planned and held bytes (see rex_scratch)
 bool radial_exact(const COp& op);
@@ -1951,6 +1952,11 @@ void fuse_node_ops(CudaEngineImpl& E);
 // cuda_node_ops.cu: a plain linear read only by linears composed into them (TM_LIN_COMPOSE, #763); in program order,
 // before any plan, after fold_node_divs
 void compose_linears(CudaEngineImpl& E);
+// Whether plain fp32 computes its eligible linear layers from split fp16 products (TM_LIN_TC): 3 on SM80 and SM100, and
+// by default on an A100.
+inline bool split_linears(const CudaEngineImpl& E, int mode) {
+  return mode == 3 ? E.sm80 || E.sm100 : mode == -1 && E.sm80 && E.n_sm == 108;
+}
 // cuda_radial.cu (TM_EDGE_SUM2, #746): two edge_sum ops of one radial computed in one launch each way (after
 // compose_linears, before any plan)
 void fuse_edge_sums(CudaEngineImpl& E);
