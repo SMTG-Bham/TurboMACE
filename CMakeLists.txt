@@ -267,6 +267,11 @@ if(TM_WITH_CUDA)
     set(CMAKE_CUDA_ARCHITECTURES native)  # set before enable_language (it installs a default)
   endif()
   enable_language(CUDA)
+  if(CMAKE_CUDA_ARCHITECTURES STREQUAL "native")
+    include(build_tools/cuda_architectures.cmake)
+    turbomace_native_architectures(CMAKE_CUDA_ARCHITECTURES "${CMAKE_CUDA_ARCHITECTURES_NATIVE}"
+                                   "${CMAKE_CUDA_ARCHITECTURES_ALL}")
+  endif()
   find_package(CUDAToolkit REQUIRED)
   # The JIT receives the same source header that nvcc includes, embedded in the
   # binary rather than read from the source tree at runtime.

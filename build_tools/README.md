@@ -106,7 +106,8 @@ python build_tools/snapshot.py --output build/cuda-environment
 ```
 
 `80;90` targets A100/H100; choose your device's compute capability. With no
-explicit architecture, CMake uses the visible native GPU. Do not use the default
+explicit architecture, CMake uses the visible native GPU, or all supported
+architectures from SM80 on if there is none. Do not use the default
 Conda compiler with an older CUDA toolkit unless NVIDIA lists it as supported.
 Set `CXX`/`CUDAHOSTCXX` before the first CUDA build to select a compatible compiler.
 Changing compilers requires a fresh build directory. The existing

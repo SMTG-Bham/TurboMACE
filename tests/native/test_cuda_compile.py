@@ -68,3 +68,23 @@ def test_cuda_convolution_shared_memory_dispatch(tmp_path):
 def test_projection_weight_rounding(tmp_path):
     run_native_test(tmp_path, "projection_precision_test.cpp", flags=("-Wall", "-Wextra", "-Werror"),
                     includes=("cpp/include",))
+
+
+@pytest.mark.parametrize(("native", "toolkit", "expected"), [
+    ("100-real", "80-real;90-real;100-real;121", "native"),
+    ("80-real;90-real", "75-real;80-real;90", "native"),
+    ("No CUDA devices found.-real", "75-real;80-real;90-real;100-real;121", "80-real;86-real;89-real;90;100-real"),
+    ("", "52-real;80-real;90", "80-real;86-real;89-real;90"),
+])
+def test_native_build_without_a_gpu_covers_the_supported_cards(tmp_path, native, toolkit, expected):
+    cmake = shutil.which("cmake")
+    if cmake is None:
+        pytest.skip("needs CMake")
+    script = tmp_path / "check.cmake"
+    script.write_text("cmake_minimum_required(VERSION 3.24)\n"
+                      f'include("{(TESTS.parent / "build_tools/cuda_architectures.cmake").as_posix()}")\n'
+                      f'turbomace_native_architectures(archs "{native}" "{toolkit}")\nmessage(STATUS "got <${{archs}}>")\n')
+    result = subprocess.run([cmake, "-P", str(script)], capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+    assert f"got <{expected}>" in result.stdout
+    assert ("No NVIDIA GPU" in result.stderr) == (expected != "native")
