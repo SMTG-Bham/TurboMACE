@@ -226,10 +226,19 @@ class DomainSystem:
             except Exception:
                 self.close()
                 raise
+        elif self.cpu:
+            # The CPU graph is prepared with this build's halo installed. A failed
+            # build must not leave the model bound to the rank or publish its version.
+            try:
+                n_edges = self._prepare_local(ghost_pos, recv_num)
+            except Exception:
+                self.version = None
+                raise
+            finally:
+                self.tm.engine.clear_halo()
         else:
             n_edges = self._prepare_local(ghost_pos, recv_num)
-            if not self.cpu:
-                self._set_halo()
+            self._set_halo()
         self.stats = dict(owned=n_own, ghosts=n_gh, edges=n_edges)
         # spread over the ranks (max / mean; 1 is perfect balance)
         tot = torch.tensor([n_own, n_gh, n_edges], dtype=torch.float64, device=dev)
@@ -310,8 +319,6 @@ class DomainSystem:
             if cells and (not self._hip or n_edges):
                 tm.set_cell_list(cells)
             self.counts_graph = False
-        if self.cpu:
-            tm.engine.clear_halo()  # (the graph stays: compute installs the same halo again)
         del snd, rcv, sh
         del cells
         if large and dev.type == "cuda":
@@ -634,30 +641,29 @@ class DomainSystem:
             from ._hip import install
 
             install(self, forces, stress)
-        elif self._alone:
-            pass
-        elif getattr(tm.engine, "halo_host", False):  # Gaudi (#178): host tensors, the model moves the rows
-            tm.engine.set_halo(list(self.send_off), self._send_idx, list(self.recv_off), self._recv_idx, sendbuf,
-                               recvbuf, self._exchange, cap=int(self._halo_cap), transport=self._hccl)
-        else:
-            tm.engine.set_halo(list(self.send_off), self._send_idx.data_ptr(), list(self.recv_off),
-                               self._recv_idx.data_ptr(), sendbuf.data_ptr(), recvbuf.data_ptr(), int(self._halo_cap),
-                               self._exchange)
-        polar = self._dispersion_inputs()
-        if self.polar is not None:
-            field_only = getattr(tm, "is_field", False) and not (getattr(tm, "is_polar", False)
-                                                                 or getattr(tm, "is_les", False))
-            if not field_only:  # the long-range sums over the ranks (a MACEField model's field blocks are per atom)
-                tm.engine.set_halo_allreduce(self._allreduce, self.comm.rank == 0)
-            polar = dict(pbc=[True, True, True], total_charges=[self.polar["total_charge"]],
-                         total_spins=[self.polar["total_spin"]],
-                         external_fields=[list(self.polar.get("external_field", (0.0, 0.0, 0.0)))]) | polar
-        dev = self.pos.device
-        cuda = dev.type == "cuda"
-        if cuda and not self._hip:
-            torch.cuda.synchronize(dev)
-        self._wait, t0 = 0.0, time.perf_counter()
         try:
+            if not self._hip and not self._alone:
+                if getattr(tm.engine, "halo_host", False):  # Gaudi (#178): host tensors, the model moves the rows
+                    tm.engine.set_halo(list(self.send_off), self._send_idx, list(self.recv_off), self._recv_idx, sendbuf,
+                                       recvbuf, self._exchange, cap=int(self._halo_cap), transport=self._hccl)
+                else:
+                    tm.engine.set_halo(list(self.send_off), self._send_idx.data_ptr(), list(self.recv_off),
+                                       self._recv_idx.data_ptr(), sendbuf.data_ptr(), recvbuf.data_ptr(), int(self._halo_cap),
+                                       self._exchange)
+            polar = self._dispersion_inputs()
+            if self.polar is not None:
+                field_only = getattr(tm, "is_field", False) and not (getattr(tm, "is_polar", False)
+                                                                     or getattr(tm, "is_les", False))
+                if not field_only:  # the long-range sums over the ranks (a MACEField model's field blocks are per atom)
+                    tm.engine.set_halo_allreduce(self._allreduce, self.comm.rank == 0)
+                polar = dict(pbc=[True, True, True], total_charges=[self.polar["total_charge"]],
+                             total_spins=[self.polar["total_spin"]],
+                             external_fields=[list(self.polar.get("external_field", (0.0, 0.0, 0.0)))]) | polar
+            dev = self.pos.device
+            cuda = dev.type == "cuda"
+            if cuda and not self._hip:
+                torch.cuda.synchronize(dev)
+            self._wait, t0 = 0.0, time.perf_counter()
             res = tm.compute_torch(self.pos, self.species, self.system32, None, None, None, 1, self.version,
                                    forces=forces, virial=stress, features=self.features, node_energy=True,
                                    cells=self.cell_t, **polar)
@@ -693,14 +699,14 @@ class DomainSystem:
         it), so the model can be used elsewhere in between, as on CUDA. A polar or MACELES model sums its
         long-range terms over the ranks through the engine's all-reduce callback."""
         tm = self.tm
-        self._install_halo()
-        polar = self._dispersion_inputs()
-        if self.polar is not None:  # the long-range sums over the ranks
-            tm.engine.set_halo_allreduce(self._allreduce_host, self.comm.rank == 0)
-            polar = dict(pbc=[True, True, True], total_charges=[self.polar["total_charge"]],
-                         total_spins=[self.polar["total_spin"]], external_fields=[[0.0, 0.0, 0.0]]) | polar
-        self._wait, t0 = 0.0, time.perf_counter()
         try:
+            self._install_halo()
+            polar = self._dispersion_inputs()
+            if self.polar is not None:  # the long-range sums over the ranks
+                tm.engine.set_halo_allreduce(self._allreduce_host, self.comm.rank == 0)
+                polar = dict(pbc=[True, True, True], total_charges=[self.polar["total_charge"]],
+                             total_spins=[self.polar["total_spin"]], external_fields=[[0.0, 0.0, 0.0]]) | polar
+            self._wait, t0 = 0.0, time.perf_counter()
             res = tm.compute_torch(self.pos, self.species, self.system32, None, None, None, 1, self.version,
                                    forces=forces, virial=stress, features=self.features, node_energy=True,
                                    cells=self.cell_t, **polar)

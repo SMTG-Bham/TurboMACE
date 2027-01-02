@@ -388,7 +388,9 @@ def test_halo_buffers_take_the_same_column_chunks_on_every_rank(no_cuda):
     assert cols_1 < min(_Engine.halo_width, (3 * 70 * 4) // (rows_1 * 4))  # not sized from rank 1's own rows
 
 
-@pytest.mark.parametrize("device,stage", [("cpu", "graph"), ("cpu", "reduction"), ("cuda", "reduction")])
+@pytest.mark.parametrize("device,stage", [
+    ("cpu", "graph"), ("cpu", "install"), ("cuda", "install"), ("cpu", "reduction"), ("cuda", "reduction"),
+])
 def test_failed_setup_clears_the_halo(no_cuda, monkeypatch, device, stage):
     """Both ranks fail at the same stage. The driver must release each installed exchange."""
     # ThreadComm has no torch process group for shared-memory discovery.
@@ -397,6 +399,11 @@ def test_failed_setup_clears_the_halo(no_cuda, monkeypatch, device, stage):
     atoms = _structure(cell, 48, seed=7)
 
     class Engine(_Engine):
+        def set_halo(self, *args):
+            super().set_halo(*args)
+            if stage == "install":
+                raise RuntimeError("failed install")
+
         def set_halo_allreduce(self, fn, root):
             assert self.halo is not None
             raise RuntimeError("failed reduction")
