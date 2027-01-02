@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- CUDA LAMMPS runs of any size find their neighbours on the GPU, not only from 2^21 atoms per rank, and LAMMPS builds
+  no neighbour list on the CPU. The arrays of the search stay on the GPU between two lists (about 90 bytes per atom,
+  up to 2^20 atoms per rank). Set `TM_LAMMPS_SEARCH=0` for the LAMMPS list. Rounding can change.
+
 - CUDA calls of one structure that search their neighbours anew (`skin=0`, or a structure that changes) take less time
   again. Since 0.1.1 the engine had counted the pairs of lists that PyTorch searched, above 4,096 atoms, although all
   lie within the cutoff, and the stress of a single structure took the longer path of batches.

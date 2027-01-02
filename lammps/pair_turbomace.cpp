@@ -581,8 +581,8 @@ void PairTurboMACE::init_style()
   if (atom->tag_enable == 0) error->all(FLERR, "pair_style turbomace requires atom IDs");
   if (fd3) api->fd3_destroy(fd3);  // each run chooses its default FourierD3 mesh from its first box
   fd3 = nullptr;
-  // Large CUDA runs: the engine finds the neighbours itself at every rebuild, so LAMMPS builds no list. Its list has
-  // the same pairs unless it leaves some out (exclusions, bonded neighbours, NULL types, hybrid).
+  // CUDA: the engine finds the neighbours itself at every rebuild, so LAMMPS builds no list. Its list has the same
+  // pairs unless it leaves some out (exclusions, bonded neighbours, NULL types, hybrid).
   engine_search = false;
   if (!on_hip && turbomace_lammps_search && turbomace_lammps_set_box) {
     bool all = force->pair == this && atom->molecular == Atom::ATOMIC && neighbor->nex_type == 0 &&
