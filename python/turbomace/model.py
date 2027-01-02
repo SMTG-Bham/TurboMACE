@@ -2511,6 +2511,29 @@ class TurboMACE:
         if add_call_ms is not None:
             add_call_ms(1e3 * (time.perf_counter() - start))
 
+    def _add_correction(self, positions, species, system, n_systems, version, cells, pbc, total_charges, energy, forces,
+                        virial=None):
+        """Add the D2, D3 or D4 correction alone to the float64 outputs of :meth:`compute_torch` on the CPU or CUDA.
+        ``cells`` and ``pbc`` are host arrays and the other arguments those of :meth:`compute_torch`."""
+        import torch
+
+        if not self.is_cuda:
+            self._add_host_dispersion(positions.numpy(), species, system, n_systems, version, cells, pbc, None, total_charges,
+                                      energy.numpy(), forces.numpy(), None if virial is None else virial.numpy(), None)
+            return
+        stream = torch.cuda.current_stream(positions.device).cuda_stream
+        at, e, f, w = (0 if t is None else t.data_ptr() for t in (positions, energy, forces, virial))
+
+        def run():
+            state = self._dispersion_state
+            contexts, host_cells, host_pbc = state.prepare(species, system, n_systems, version, cells, pbc, None, total_charges)
+            if state.batch is not None:
+                state.batch.compute_ptr(at, e, f, w, 0, stream)
+            for s, context in enumerate(contexts):
+                context.compute_ptr(at, host_cells[s], host_pbc[s].tolist(), e + 8 * s, f, w and w + 72 * s, 0, 0, stream, True)
+
+        self._cuda_launch((), 0, False, run)
+
     def autotune(self, atoms, *, cache_dir=None, refresh=False):
         """Choose a short-cell CUDA schedule for repeated native force and stress calls.
 

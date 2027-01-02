@@ -349,6 +349,9 @@
   inexpensive model that is integrated in between to a short ordinary run.
   NVE and NVT at a fixed cell on the CPU and CUDA (#1021).
 
+- [MD can evaluate D4 or the three-body term of D3 every few steps](docs/guide/md.md#evaluate-d4-or-the-three-body-term-every-few-steps):
+  with the file of the model itself as `fast_model`, only the dispersion correction enters every `full_every` steps. One
+  copy of the model in memory serves all steps.
 - [Relaxed-ion scans](docs/guide/scans.md#relax-internal-coordinates)
   batch fixed-cell relaxations before fitting volumes or differentiating
   stress. The equilibrated volume series can feed a phonon calculation.

@@ -409,7 +409,7 @@ system, use `turbomace bench fast-model-md`.
 
 D4, and D3 with the three-body term, can take many times as long as the model on CUDA. Their forces are small and
 change slowly, so they can be the part that enters every few steps. The fast model is then the same model without the
-correction, and needs no fit:
+correction, and needs no fit. Give its file again, and one copy of the model in memory serves all steps:
 
 ```python
 model = tm.load("model.tmace", device="cuda", dispersion=tm.Dispersion(model="d4", method="pbe"))
