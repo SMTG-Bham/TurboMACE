@@ -411,6 +411,11 @@ bool CudaEngineImpl::owned_view() const {
          !checkpoint && !lr && !alch && !repeated_weights && !sender_chunk;
 }
 
+// Whether tiles of so many rows are a domain's one tile, or what the halo overlap makes of it (tiles of its interior rows)
+bool CudaEngineImpl::domain_tile(int64_t rows) const {
+  return halo.on && (rows >= tile_cover() || (hx > 0 && g.split3 && rows == g.n_interior));
+}
+
 // node sort keys: species, ghosts (rows from owned on, input order) after the owned rows
 static __global__ void k_split_key(int64_t n, int64_t owned, int n_el, const int32_t* __restrict__ sp, int32_t* key) {
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;

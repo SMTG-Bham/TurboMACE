@@ -670,6 +670,7 @@ struct CudaEngineImpl {
   int64_t tile_cover() const;  // rows the tiles cover: g.n_active when the ghosts can be skipped, else g.N
   // the current view is the one tile of a domain's owned rows and holds every edge of the graph (TM_HALO_WHOLE)
   bool owned_view() const;
+  bool domain_tile(int64_t rows) const;
   void whole_lists(int64_t rows);  // its sender lists, when build_tiles left them out
   bool whole_view = false;     // set by a conv while it runs that tile as an untiled graph
   DBuf<fp> tile_arena;
