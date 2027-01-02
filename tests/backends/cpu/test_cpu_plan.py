@@ -93,8 +93,8 @@ def test_planned_arena_is_bit_identical(tmp_path, switch):
 ])
 def test_node_operations_by_blocks_are_bit_identical(tmp_path, switches):
     """Consecutive operations on the nodes alone, where each thread takes a block of nodes through all of them
-    (TM_NODE_RUNS), with the convolution before them where it can. The sample structures have too few atoms per thread for
-    it, so the limit is lowered. Values that only such a run uses are not in the arena."""
+    (TM_NODE_RUNS), with the convolution before them where it can, also with fewer atoms than threads. Values that only
+    such a run uses are not in the arena."""
     blocks = _run(tmp_path, {**switches, "TM_NODE_RUN_MIN": "0", "TM_NODE_BLOCK": "3"})
     whole = _run(tmp_path, {**switches, "TM_NODE_LEAD": "1", "TM_NODE_RUNS": "0"})
     assert blocks.keys() == whole.keys()
@@ -116,7 +116,7 @@ from support.model_cases import variant_export
 from turbomace import load
 
 atoms = sample_structures()[0]
-atoms = atoms * (1, 1, -(-24 // len(atoms)))  # 12 per thread with up to 2 threads
+atoms = atoms * (1, 1, -(-24 // len(atoms)))
 out = {}
 for name in ("residual", "three_layers"):
     got = []
@@ -135,11 +135,12 @@ np.savez(sys.argv[1], **out)
 
 @pytest.mark.parametrize("switches", [{}, {"TM_CONV_SEND_ROWS": "1", "TM_MORTON_MIN": "1", "TM_CONV_NUMA": "2"}])
 def test_node_blocks_while_the_threads_change(tmp_path, switches):
-    """A call keeps the choice of its plan when the number of threads changes, as the buffers were placed for it. Also
-    with the blocks of near receivers that large systems have, and the threads in two shares."""
+    """A call keeps the choice of its plan when the number of threads changes, as the buffers were placed for it. Here
+    it is for blocks with up to 2 threads. Also with the blocks of near receivers that large systems have, and the
+    threads in two shares."""
     got = []
     for runs in ("1", "0"):
-        env = python_env({"OMP_NUM_THREADS": "4", "TM_NODE_RUNS": runs, **switches})
+        env = python_env({"OMP_NUM_THREADS": "4", "TM_NODE_RUN_MIN": "12", "TM_NODE_RUNS": runs, **switches})
         run_python(THREADS_SCRIPT, tmp_path / f"{runs}.npz", cwd=ROOT, env=env, timeout=600)
         got.append(dict(np.load(tmp_path / f"{runs}.npz")))
     for name in got[0]:

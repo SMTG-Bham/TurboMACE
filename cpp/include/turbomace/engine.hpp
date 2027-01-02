@@ -612,9 +612,7 @@ class Engine {
   // takes a block of nodes through all of them, so that what one op writes is still in its caches for the next.
   std::vector<size_t> run_end_, run_start_;  // (of each op: the run that holds it, [i, i + 1) for one alone)
   std::vector<char> node_op_;                // per op: it works node by node and may be part of a run
-  std::vector<NodeBlock> node_blocks_;
   void link_runs();
-  void cut_blocks();
   LedRun node_run(size_t a, size_t b, bool forward);
   std::vector<char> can_lead();
   NodeRows node_rows(int id, bool grad, const Graph& graph) {

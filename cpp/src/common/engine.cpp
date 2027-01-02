@@ -563,14 +563,6 @@ std::vector<char> Engine::can_lead() {
   return can;
 }
 
-// Blocks of the nodes [0, g.NA): of whole element ranges, and whole row tiles of the linear layers' kernel.
-void Engine::cut_blocks() {
-  const int64_t most = plan_.block;
-  node_blocks_.clear();
-  for (size_t r = 0; r + 1 < g.elem_ptr.size(); ++r)
-    for (int64_t a = g.elem_ptr[r], end = std::min(g.elem_ptr[r + 1], g.NA); a < end; a += most)
-      node_blocks_.push_back({a, std::min(a + most, end), int64_t(r)});
-}
 // The thread's memory for the values of a block.
 static void* block_rows(int64_t n) {
   thread_local std::vector<real, AlignedAlloc<real, true>> rows;
@@ -698,26 +690,29 @@ void Engine::run_nodes(size_t a, size_t b, bool forward) {
     return;
   }
   const LedRun run = node_run(a, b, forward);
-  cut_blocks();
-  const int64_t n = int64_t(node_blocks_.size());
-  const auto block = [&](int64_t k) {
-    const NodeBlock& at = node_blocks_[size_t(k)];
-    run.begin(at.lo, at.hi, at.range);
-    if (forward) return run.after();
-    run.back();
-    run.done();
-  };
-  static const bool dynamic = env_int("TM_NODE_RUNS", 1) == 2;
-  if (dynamic) {
+  // Every thread has the same number of nodes, in blocks of one element.
 #ifdef TURBOMACE_OPENMP
-#pragma omp parallel for schedule(dynamic, 1)
+#pragma omp parallel
 #endif
-    for (int64_t k = 0; k < n; ++k) block(k);
-  } else {
+  {
+    int64_t t = 0, T = 1;
 #ifdef TURBOMACE_OPENMP
-#pragma omp parallel for schedule(static)
+    t = omp_get_thread_num(), T = omp_get_num_threads();
 #endif
-    for (int64_t k = 0; k < n; ++k) block(k);
+    int64_t lo = g.NA * t / T;
+    const int64_t end = g.NA * (t + 1) / T;
+    for (size_t r = 0; lo < end; ++r)
+      while (lo < std::min(end, g.elem_ptr[r + 1])) {
+        const int64_t hi = std::min({lo + run.most, end, g.elem_ptr[r + 1]});
+        run.begin(lo, hi, int64_t(r));
+        if (forward) {
+          run.after();
+        } else {
+          run.back();
+          run.done();
+        }
+        lo = hi;
+      }
   }
 }
 
@@ -866,9 +861,9 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
         no_zero[v] = 1;
       }
     }
-  // Few nodes per thread balance better op by op. The choice is the plan's: in a run the threads are at different ops,
+  // With fewer nodes than threads an op can share the work on a node. The choice is the plan's: in a run the threads are at different ops,
   // so its buffers keep their contents from its first op to its last.
-  static const int64_t least = env_int("TM_NODE_RUN_MIN", 12);
+  static const int64_t least = env_int("TM_NODE_RUN_MIN", 1);
   static const int64_t block = std::max<int64_t>(env_int("TM_NODE_BLOCK", 12), 1);
   plan_.runs = N >= least * tm_max_threads() && !halo.on;
   plan_.block = block;
