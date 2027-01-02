@@ -104,7 +104,14 @@ def _differs(a, b, tol) -> bool:
     return not equal(a, b, atol=tol)
 
 
-class TurboMACECalculator(Calculator):
+class _Calculator(Calculator):
+    def get_spin_polarized(self):
+        """``False``. ASE keeps a bound method on every calculator whose class has none. Such a cycle would hold the
+        model and its GPU memory after the last use, until Python collects garbage."""
+        return False
+
+
+class TurboMACECalculator(_Calculator):
     """Evaluate a TurboMACE model through the ASE calculator interface.
 
     The calculator recomputes when ASE detects a change of positions, cell, numbers or pbc, or
@@ -630,7 +637,7 @@ class TurboMACECalculator(Calculator):
             self._polar_state = inputs_key(inputs_from_atoms([self.atoms]))
 
 
-class FieldContributionCalculator(Calculator):
+class FieldContributionCalculator(_Calculator):
     """ASE energy, forces and stress induced by a uniform electric field on a polar or MACEField model.
 
     Subtract the zero-field prediction at the same geometry (and, for polar models, charge and spin) from the

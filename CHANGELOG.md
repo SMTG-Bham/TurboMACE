@@ -85,6 +85,8 @@
   water need 7.9 instead of 29.1 GiB. Beside a model in `fp32` or `mixed` the terms of the pairs are evaluated in single
   precision and added up in double. That changes energies by about 1e-9 eV/atom and forces by up to 5e-8 eV/Å, and
   `TM_D3_FP32=0` keeps double. Otherwise results change by rounding. `TM_D3_LIST=1` keeps the list.
+- An ASE calculator or a `DomainSystem` that is no longer used frees its model and the model's GPU memory at once. Both
+  held a reference to themselves, so the memory stayed until Python's next full garbage collection.
 - MD with D2 or D3 uses the wide skin of the model's neighbour list, as MD without them does, and builds the list less
   often.
 - Atoms need less memory: node arrays take 38.7 instead of 46.7 KB per atom for MACE-MPA-0 on CUDA in fp32 without

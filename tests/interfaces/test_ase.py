@@ -536,3 +536,24 @@ def test_copied_field_contribution_calculators_keep_their_own_inner_calculators(
     b.get_potential_energy()
     assert a.calc.check_state(a) == [] and a.calc._field.check_state(a) == []
     assert a.get_potential_energy() == ea
+
+
+def test_an_unused_calculator_frees_its_model():
+    """Without a garbage collection: no cycle of references holds the model, whose memory may be a GPU's."""
+    import gc
+    import weakref
+
+    model = load(export_model(make_model()), radial="exact")
+    at = sample_structures()[0].copy()
+    enabled = gc.isenabled()
+    gc.disable()
+    try:
+        at.calc = TurboMACECalculator(model)
+        at.get_forces()
+        gone = weakref.ref(model)
+        del model
+        at.calc = None
+        assert gone() is None
+    finally:
+        if enabled:
+            gc.enable()
