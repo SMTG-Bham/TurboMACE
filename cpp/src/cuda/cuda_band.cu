@@ -62,7 +62,7 @@ __global__ void __launch_bounds__(Block::size) k_band(BandStepArgs a) {
 }
 
 template <Part part>
-void launch(const BandStepArgs& a, cudaStream_t stream) {
+void launch_band(const BandStepArgs& a, cudaStream_t stream) {
   k_band<part><<<int(a.images), Block::size, 0, stream>>>(a);
 }
 
@@ -70,9 +70,9 @@ void launch(const BandStepArgs& a, cudaStream_t stream) {
 
 void band_step_cuda(const BandStepArgs& a, uintptr_t stream) {
   const auto st = reinterpret_cast<cudaStream_t>(stream);
-  launch<kProject>(a, st);
-  if (a.pairs) launch<kCombine>(a, st);
-  launch<kMove>(a, st);
+  launch_band<kProject>(a, st);
+  if (a.pairs) launch_band<kCombine>(a, st);
+  launch_band<kMove>(a, st);
   const cudaError_t e = cudaGetLastError();
   if (e != cudaSuccess) cuda_detail::throw_cuda_error(e, std::string("elastic band kernel: ") + cudaGetErrorString(e));
 }
