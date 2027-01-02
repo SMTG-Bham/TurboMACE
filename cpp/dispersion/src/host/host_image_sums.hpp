@@ -63,9 +63,9 @@ class HostImageSums {
 
   ImageTable table_;
   std::vector<double> positions_;
-  std::vector<double> vectors_;  // V of the pairs i <= j, row by row
+  std::vector<double> vectors_;  // V of the pairs i <= j, tile by tile
   std::vector<double> counts_;   // S [N] and P [6 N] of the atoms
-  std::vector<double> totals_, parts_;
+  std::vector<double> totals_, tiles_;
 };
 
 }  // namespace vanderfast

@@ -269,9 +269,9 @@
   systems of a few hundred atoms with Becke-Johnson damping sum over atom pairs
   and their periodic images. Larger ones, molecules and the other forms of
   damping sort the atoms into columns, where the neighbours of an atom lie next
-  to each other. On four cores of an Emerald Rapids Xeon, D3 takes 67 instead of
-  399 ms for 5,184 atoms of water, in 0.1 instead of 1.8 GB, and with zero
-  damping 61 instead of 444 ms for 2,560 atoms of SrTiO₃. Energies and forces
+  to each other. On two Xeon Platinum 8568Y+ (96 cores), D3 takes 4.4 instead of
+  20.2 ms for 5,184 atoms of water, in 0.2 instead of 1.8 GB, and with zero
+  damping 3.6 instead of 22.5 ms for 2,560 atoms of SrTiO₃. Energies and forces
   agree with the lists to rounding. Set `TM_D3_LIST=1` and `TM_D3_IMAGES=0` for
   the lists.
 

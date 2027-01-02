@@ -1,6 +1,7 @@
 #include "host_image_sums.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <type_traits>
@@ -58,11 +59,12 @@ struct Moments {
   }
 };
 
-// The displacements b = x_j - x_i (i = 0..j, row j) folded into the cell, each periodic fractional coordinate within
-// 1/2, the number of their bin in the table of images and their level in it. ``x`` and ``out`` hold a stride of values
-// per component, with room for a whole vector at the end.
+// The displacements b = x_j - x_i (i = first .. end - 1) folded into the cell, each periodic fractional coordinate
+// within 1/2, the number of their bin in the table of images and their level in it. ``x`` and ``out`` hold a stride of
+// values per component, with room for a whole vector at the end.
 template <class L>
-void fold_row(const double* x, std::size_t stride, std::size_t j, const ImageTable& table, double* out) {
+void fold_row(const double* x, std::size_t stride, std::size_t j, std::size_t first, std::size_t end,
+              const ImageTable& table, double* out) {
   using V = typename L::V;
   const V whole = L::splat(0x1.8p52);  // x + 1.5 2^52 rounds x to an integer
   const V scale = L::splat(table.levels_per_length()), half = L::splat(0.5), one = L::splat(1.0);
@@ -77,7 +79,7 @@ void fold_row(const double* x, std::size_t stride, std::size_t j, const ImageTab
     inverse_bins[c] = L::splat(1.0 / table.bins()[c]);
     last[c] = L::splat(table.bins()[c] - 1.0);
   }
-  for (std::size_t i = 0; i <= j; i += L::W) {
+  for (std::size_t i = first; i < end; i += L::W) {
     V d[3], n[3], a[3], e[3];
     for (std::size_t c = 0; c < 3; ++c) d[c] = xj[c] - L::load(x + c * stride + i);
     for (std::size_t k = 0; k < 3; ++k) {
@@ -163,32 +165,61 @@ void damp_images(const double* b, const Images& images, double r0_6, double r0_8
   sum.template store<Virial>(out);
 }
 
-// out[0 .. size) += the sum of what row(j, a) adds to a[0 .. size) for every j < n, where each thread takes its own
-// row = make_row(). The rows are taken in a fixed number of parts with a sum each, so the result does not depend on the
+// The pairs i <= j of atoms in tiles of two blocks of atoms, which the threads take one by one. Each tile has sums of
+// its own, for the atoms of its two blocks only, and they are added in a fixed order: the result does not depend on the
 // number of threads.
-template <class MakeRow>
-void accumulate(std::size_t n, std::size_t size, std::vector<double>& sums, double* out, MakeRow&& make_row) {
-  const std::size_t parts = std::min<std::size_t>(32, n);
-  const auto bound = [&](std::size_t q) {  // about the same number of pairs in each part
-    return q == parts ? n
-                      : static_cast<std::size_t>(static_cast<double>(n) *
-                                                 std::sqrt(static_cast<double>(q) / static_cast<double>(parts)));
-  };
-  sums.assign(parts * size, 0.0);
+//   out[per_atom k ..] of each atom k and extra_out[0 .. extra) += what add(tile, of_i, of_j, extras) adds for the
+// pairs of the tile, where of_i and of_j point to the sums of its first atoms i0 and j0 (the same ones for a block with
+// itself) and each thread takes its own add = make_add().
+struct Tile {
+  std::size_t index, i0, i1, j0, j1;  // the pairs i0 <= i < i1 and j0 <= j < j1 with i <= j
+};
+
+constexpr std::size_t kMaxBlocks = 32;
+std::size_t blocks_of(std::size_t n) { return std::min(kMaxBlocks, (n + 3) / 4); }
+std::size_t widest_block(std::size_t n) { return (n + blocks_of(n) - 1) / blocks_of(n); }
+std::size_t tile_of(std::size_t a, std::size_t b) { return b * (b + 1) / 2 + a; }  // the blocks a <= b
+
+template <class MakeAdd>
+void accumulate(std::size_t n, std::size_t per_atom, std::size_t extra, std::vector<double>& sums, double* out,
+                double* extra_out, MakeAdd&& make_add) {
+  const std::size_t blocks = blocks_of(n), widest = widest_block(n);
+  const auto bound = [&](std::size_t b) { return b * n / blocks; };
+  const std::size_t room = 2 * widest * per_atom + extra + 8;  // no cache line holds sums of two tiles
+  const std::size_t tiles = tile_of(0, blocks);
+  if (sums.size() < tiles * room) sums.resize(tiles * room);
+  const auto of_first = [&](std::size_t t) { return sums.data() + t * room + extra; };
+  const auto of_second = [&](std::size_t t) { return of_first(t) + widest * per_atom; };
+  std::array<std::array<double, 6>, kMaxBlocks> extras{};
 #pragma omp parallel
   {
-    auto row = make_row();
+    auto add_tile = make_add();
 #pragma omp for schedule(dynamic, 1)
-    for (std::int64_t k = static_cast<std::int64_t>(parts) - 1; k >= 0; --k) {
-      const auto part = static_cast<std::size_t>(k);
-      for (std::size_t j = bound(part); j < bound(part + 1); ++j) row(j, sums.data() + part * size);
+    for (std::int64_t k = static_cast<std::int64_t>(tiles) - 1; k >= 0; --k) {
+      const auto t = static_cast<std::size_t>(k);
+      std::size_t b = 0;
+      while (tile_of(0, b + 1) <= t) ++b;
+      const std::size_t a = t - tile_of(0, b);
+      std::fill_n(sums.data() + t * room, room, 0.0);
+      add_tile(Tile{t, bound(a), bound(a + 1), bound(b), bound(b + 1)}, of_first(t),
+               a == b ? of_first(t) : of_second(t), sums.data() + t * room);
     }
 #pragma omp for schedule(static)
-    for (std::int64_t kk = 0; kk < static_cast<std::int64_t>(size); ++kk) {
+    for (std::int64_t kk = 0; kk < static_cast<std::int64_t>(blocks); ++kk) {
       const auto k = static_cast<std::size_t>(kk);
-      for (std::size_t part = 0; part < parts; ++part) out[k] += sums[part * size + k];
+      const std::size_t values = (bound(k + 1) - bound(k)) * per_atom;
+      double* to = out + bound(k) * per_atom;
+      const auto add = [&](const double* from) {
+        for (std::size_t v = 0; v < values; ++v) to[v] += from[v];
+      };
+      for (std::size_t a = 0; a < k; ++a) add(of_second(tile_of(a, k)));
+      for (std::size_t b = k; b < blocks; ++b) add(of_first(tile_of(k, b)));
+      for (std::size_t a = 0; a <= k; ++a)
+        for (std::size_t e = 0; e < extra; ++e) extras[k][e] += sums[tile_of(a, k) * room + e];
     }
   }
+  for (std::size_t k = 0; k < blocks; ++k)
+    for (std::size_t e = 0; e < extra; ++e) extra_out[e] += extras[k][e];
 }
 
 template <class F>
@@ -216,44 +247,53 @@ bool HostImageSums::count(const double* x, const std::vector<int>& species, cons
   positions_.assign(3 * stride, 0.0);
   for (std::size_t i = 0; i < n; ++i)
     for (std::size_t c = 0; c < 3; ++c) positions_[c * stride + i] = x[3 * i + c];
-  vectors_.resize(derivatives ? 3 * first(n) : 0);
-  const std::size_t size = n + (virial ? 6 * n : 0) + 1;  // S and P by atom, and whether two sites coincide
+  const std::size_t widest = widest_block(n);
+  vectors_.resize(derivatives ? 3 * widest * widest * tile_of(0, blocks_of(n)) : 0);
+  const std::size_t per_atom = virial ? 7 : 1;  // S and P
+  double coincident = 0.0;
   std::vector<double>& total = counts_;
-  total.assign(size, 0.0);
+  total.assign(per_atom * n, 0.0);
   select(derivatives, virial, [&](auto with_derivatives, auto with_virial) {
     constexpr bool D = decltype(with_derivatives)::value, W = decltype(with_virial)::value;
-    accumulate(n, size, parts_, total.data(), [&] {
-      return [&, folded = std::vector<double>(5 * stride)](std::size_t j, double* out) mutable {
-        fold_row<Lanes>(positions_.data(), stride, j, table_, folded.data());
-        for (std::size_t i = 0; i <= j; ++i) {
-          const ImageTable::Bin& bin = table_.bin(static_cast<std::size_t>(folded[3 * stride + i]));
-          const auto last = static_cast<std::size_t>(bin.inner[static_cast<std::size_t>(folded[4 * stride + i])]);
-          const Images images{table_.x.data() + bin.first, table_.y.data() + bin.first, table_.z.data() + bin.first, last};
-          const double b[3] = {folded[i], folded[stride + i], folded[2 * stride + i]};
-          const double rc = p.pair[species[i] * p.n_species + species[j]].rc_cn;
-          double sum[12];
-          if (i == j) {
-            count_images<Lanes, D, W, true>(b, images, rc, p.cn_cutoff2, sum);
-          } else if (count_images<Lanes, D, W, false>(b, images, rc, p.cn_cutoff2, sum)) {
-            out[size - 1] = 1.0;
-          }
-          out[j] += sum[0];
-          if (i != j) out[i] += sum[0];
-          if constexpr (D) std::copy(sum + 1, sum + 4, vectors_.data() + 3 * (first(j) + i));
-          if constexpr (W) {
-            // The virial takes (dE/dCN_i + dE/dCN_j) P for a pair, and half of it for an atom with itself.
-            double *pi = out + n + 6 * i, *pj = out + n + 6 * j;
-            for (std::size_t c = 0; c < 6; ++c) pj[c] += sum[4 + c];
-            if (i != j) {
-              for (std::size_t c = 0; c < 6; ++c) pi[c] += sum[4 + c];
+    accumulate(n, per_atom, 1, tiles_, total.data(), &coincident, [&] {
+      return [&, folded = std::vector<double>(5 * stride)](const Tile& tile, double* of_i, double* of_j,
+                                                           double* same) mutable {
+        for (std::size_t j = tile.j0; j < tile.j1; ++j) {
+          const std::size_t end = std::min(tile.i1, j + 1);
+          fold_row<Lanes>(positions_.data(), stride, j, tile.i0, end, table_, folded.data());
+          double* oj = of_j + per_atom * (j - tile.j0);
+          double* vectors = vectors_.data() + 3 * widest * (widest * tile.index + j - tile.j0);
+          for (std::size_t i = tile.i0; i < end; ++i) {
+            const ImageTable::Bin& bin = table_.bin(static_cast<std::size_t>(folded[3 * stride + i]));
+            const auto last = static_cast<std::size_t>(bin.inner[static_cast<std::size_t>(folded[4 * stride + i])]);
+            const Images images{table_.x.data() + bin.first, table_.y.data() + bin.first, table_.z.data() + bin.first,
+                                last};
+            const double b[3] = {folded[i], folded[stride + i], folded[2 * stride + i]};
+            const double rc = p.pair[species[i] * p.n_species + species[j]].rc_cn;
+            double sum[12];
+            if (i == j) {
+              count_images<Lanes, D, W, true>(b, images, rc, p.cn_cutoff2, sum);
+            } else if (count_images<Lanes, D, W, false>(b, images, rc, p.cn_cutoff2, sum)) {
+              *same = 1.0;
+            }
+            double* oi = of_i + per_atom * (i - tile.i0);
+            oj[0] += sum[0];
+            if (i != j) oi[0] += sum[0];
+            if constexpr (D) std::copy(sum + 1, sum + 4, vectors + 3 * (i - tile.i0));
+            if constexpr (W) {
+              // The virial takes (dE/dCN_i + dE/dCN_j) P for a pair, and half of it for an atom with itself.
+              for (std::size_t c = 0; c < 6; ++c) oj[1 + c] += sum[4 + c];
+              if (i != j) {
+                for (std::size_t c = 0; c < 6; ++c) oi[1 + c] += sum[4 + c];
+              }
             }
           }
         }
       };
     });
   });
-  std::copy(total.begin(), total.begin() + static_cast<std::ptrdiff_t>(n), cn);
-  return total[size - 1] != 0.0;
+  for (std::size_t i = 0; i < n; ++i) cn[i] = total[per_atom * i];
+  return coincident != 0.0;
 }
 
 void HostImageSums::add_pair_term(const std::vector<int>& species, const ImageSumParameters& p,
@@ -268,42 +308,48 @@ void HostImageSums::add_pair_term(const std::vector<int>& species, const ImageSu
     for (int k = 0; k < c.nref[s]; ++k) sum += u[k] * w[k];
     return sum;
   };
-  const std::size_t size = 5 * n + 6;  // energy, dE/dCN and gradient by atom, and the virial
+  constexpr std::size_t kPerAtom = 5;  // energy, dE/dCN and gradient
   std::vector<double>& total = totals_;
-  total.assign(size, 0.0);
+  total.assign(kPerAtom * n, 0.0);
+  double whole[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};  // the virial
   select(derivatives, virial, [&](auto with_derivatives, auto with_virial) {
     constexpr bool D = decltype(with_derivatives)::value, W = decltype(with_virial)::value;
-    accumulate(n, size, parts_, total.data(), [&] {
-      return [&, folded = std::vector<double>(5 * stride)](std::size_t j, double* out) mutable {
-        fold_row<Lanes>(positions_.data(), stride, j, table_, folded.data());
-        for (std::size_t i = 0; i <= j; ++i) {
-          const ImageTable::Bin& bin = table_.bin(static_cast<std::size_t>(folded[3 * stride + i]));
-          const auto last = static_cast<std::size_t>(bin.outer[static_cast<std::size_t>(folded[4 * stride + i])]);
-          const Images images{table_.x.data() + bin.first, table_.y.data() + bin.first, table_.z.data() + bin.first, last};
-          const double b[3] = {folded[i], folded[stride + i], folded[2 * stride + i]};
-          const PairConstants& pc = p.pair[species[i] * p.n_species + species[j]];
-          double sum[12];
-          (i == j ? damp_images<Lanes, D, W, true> : damp_images<Lanes, D, W, false>)(
-              b, images, pc.r0_6, pc.r0_8, p.s6, p.s8 * pc.kappa, p.disp2_cutoff2, sum);
-          const double c6 = dot(c.u, i, j);
-          double *oi = out + 5 * i, *oj = out + 5 * j;
-          const double half = 0.5 * c6 * sum[0];
-          oj[0] -= half;
-          if (i != j) oi[0] -= half;
-          if constexpr (D) {
-            oj[1] -= dot(c.du, j, i) * sum[0];
-            if (i != j) {
-              oi[1] -= dot(c.du, i, j) * sum[0];
-              for (std::size_t k = 0; k < 3; ++k) {
-                const double f = c6 * sum[1 + k];
-                oi[2 + k] += f;
-                oj[2 + k] -= f;
+    accumulate(n, kPerAtom, 6, tiles_, total.data(), whole, [&] {
+      return [&, folded = std::vector<double>(5 * stride)](const Tile& tile, double* of_i, double* of_j,
+                                                           double* of_all) mutable {
+        for (std::size_t j = tile.j0; j < tile.j1; ++j) {
+          const std::size_t end = std::min(tile.i1, j + 1);
+          fold_row<Lanes>(positions_.data(), stride, j, tile.i0, end, table_, folded.data());
+          for (std::size_t i = tile.i0; i < end; ++i) {
+            const ImageTable::Bin& bin = table_.bin(static_cast<std::size_t>(folded[3 * stride + i]));
+            const auto last = static_cast<std::size_t>(bin.outer[static_cast<std::size_t>(folded[4 * stride + i])]);
+            const Images images{table_.x.data() + bin.first, table_.y.data() + bin.first, table_.z.data() + bin.first,
+                                last};
+            const double b[3] = {folded[i], folded[stride + i], folded[2 * stride + i]};
+            const PairConstants& pc = p.pair[species[i] * p.n_species + species[j]];
+            double sum[12];
+            (i == j ? damp_images<Lanes, D, W, true> : damp_images<Lanes, D, W, false>)(
+                b, images, pc.r0_6, pc.r0_8, p.s6, p.s8 * pc.kappa, p.disp2_cutoff2, sum);
+            const double c6 = dot(c.u, i, j);
+            double *oi = of_i + kPerAtom * (i - tile.i0), *oj = of_j + kPerAtom * (j - tile.j0);
+            const double half = 0.5 * c6 * sum[0];
+            oj[0] -= half;
+            if (i != j) oi[0] -= half;
+            if constexpr (D) {
+              oj[1] -= dot(c.du, j, i) * sum[0];
+              if (i != j) {
+                oi[1] -= dot(c.du, i, j) * sum[0];
+                for (std::size_t k = 0; k < 3; ++k) {
+                  const double f = c6 * sum[1 + k];
+                  oi[2 + k] += f;
+                  oj[2 + k] -= f;
+                }
               }
             }
-          }
-          if constexpr (W) {
-            const double weight = i == j ? 0.5 * c6 : c6;
-            for (std::size_t k = 0; k < 6; ++k) out[5 * n + k] -= weight * sum[4 + k];
+            if constexpr (W) {
+              const double weight = i == j ? 0.5 * c6 : c6;
+              for (std::size_t k = 0; k < 6; ++k) of_all[k] -= weight * sum[4 + k];
+            }
           }
         }
       };
@@ -316,28 +362,32 @@ void HostImageSums::add_pair_term(const std::vector<int>& species, const ImageSu
     for (std::size_t k = 0; k < 3; ++k) gradient[3 * i + k] += total[5 * i + 2 + k];
   }
   if (virial) {
-    for (std::size_t k = 0; k < 6; ++k) tensor[k] += total[5 * n + k];
+    for (std::size_t k = 0; k < 6; ++k) tensor[k] += whole[k];
   }
 }
 
 void HostImageSums::add_counting_term(std::size_t n, const double* dedcn, bool virial, double* gradient, double* tensor) {
-  accumulate(n, 3 * n, parts_, gradient, [&] {
-    return [&](std::size_t j, double* out) {
-      const double* vectors = vectors_.data() + 3 * first(j);
-      for (std::size_t i = 0; i < j; ++i) {
-        const double g = dedcn[i] + dedcn[j];
-        for (std::size_t k = 0; k < 3; ++k) {
-          const double f = g * vectors[3 * i + k];
-          out[3 * i + k] -= f;
-          out[3 * j + k] += f;
+  const std::size_t widest = widest_block(n);
+  accumulate(n, 3, 0, tiles_, gradient, nullptr, [&] {
+    return [&](const Tile& tile, double* of_i, double* of_j, double*) {
+      for (std::size_t j = tile.j0; j < tile.j1; ++j) {
+        const double* vectors = vectors_.data() + 3 * widest * (widest * tile.index + j - tile.j0);
+        double sum[3] = {0.0, 0.0, 0.0};
+        for (std::size_t i = tile.i0; i < std::min(tile.i1, j); ++i) {
+          const double g = dedcn[i] + dedcn[j];
+          for (std::size_t k = 0; k < 3; ++k) {
+            const double f = g * vectors[3 * (i - tile.i0) + k];
+            of_i[3 * (i - tile.i0) + k] -= f;
+            sum[k] += f;
+          }
         }
+        for (std::size_t k = 0; k < 3; ++k) of_j[3 * (j - tile.j0) + k] += sum[k];
       }
     };
   });
   if (!virial) return;
-  const double* tensors = counts_.data() + n;
   for (std::size_t i = 0; i < n; ++i)
-    for (std::size_t k = 0; k < 6; ++k) tensor[k] += dedcn[i] * tensors[6 * i + k];
+    for (std::size_t k = 0; k < 6; ++k) tensor[k] += dedcn[i] * counts_[7 * i + 1 + k];
 }
 
 }  // namespace vanderfast

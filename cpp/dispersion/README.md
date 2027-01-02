@@ -61,8 +61,11 @@ only if `|m + T| <= c + |b - m|`, so each bin has a list of translations ordered
 by `|m + T|` that serves its pairs as a prefix. The lists
 (`src/core/image_table.hpp`) are kept while the cell deforms, with the strain
 bound above. Only one vector per pair is stored, for the forces through the
-coordination numbers. The work of a pair grows with the spread of the lists, so
-from 900 atoms (1,600 without AVX-512) the sums over columns below are faster.
+coordination numbers. The threads take the pairs in up to 528 tiles of two blocks
+of atoms. Each tile sums into its own small buffer for these atoms, and the
+buffers are added in a fixed order, so the results are the same for any number of
+threads. The work of a pair grows with the spread of the lists, so from 900 atoms
+(1,600 without AVX-512) the sums over columns below are faster.
 They also serve molecules, cells with few images within the cutoff, and DFT-D2
 and zero damping.
 
