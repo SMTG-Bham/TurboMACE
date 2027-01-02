@@ -80,6 +80,12 @@ found that the local-electron term alone exceeded the same scale on 104
 of 105 failed M and L cells. Keep checking the full stress. Separate
 backward calls can round differently.
 
+In a [CPU precision experiment](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/polar-stages-2027-01-02.md),
+promoting just the charge normalizations left 104 failures in the 303
+fixed cases. Keeping the geometry, features and charges through the first
+update in fp64 passed those cases and 192 fresh ones. This used two
+instrumented engines. Use fp64 for sensitive cells in ordinary runs.
+
 To isolate the first input lookup, add `--precision fp64 --round-embedding O`.
 This uses exact CPU evaluation and rounds only the oxygen row of `h0` to
 fp32 in a copy. The reference keeps the original weights. Use `H` for
