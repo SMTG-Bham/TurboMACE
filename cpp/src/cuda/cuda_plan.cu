@@ -317,8 +317,9 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
     std::vector<char> rep(static_cast<size_t>(n_ops), 0);
     std::vector<int> stack;
     ts.keep.clear();
-    // (automatic only: a layer that the tiles soon compute again keeps nothing, neither here nor in host memory)
-    ts.again = grads && !ts.once && keep_mode < 0 && hk_mode < 0 && hk_frac < 0 && hk_budget_mb < 0 &&
+    const bool keep_all = (tile_keep >> (&ts - tsegs.data())) & 1u;
+    // (automatic only: a layer that the tiles soon compute again does not go through host memory)
+    ts.again = grads && !ts.once && !keep_all && hk_mode < 0 && hk_frac < 0 && hk_budget_mb < 0 &&
                ops[size_t(ts.first)]->tile_basis(*this, tr);
     if (ts.once) std::fill(rep.begin() + ts.first, rep.begin() + ts.last + 1, char(1));
     for (int i = ts.first; i <= ts.last && !ts.once; ++i)
@@ -327,7 +328,6 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
           if (is_local(i, v)) {
             // replaying: narrow values (a readout's hidden layer, edge sums) are kept anyway, so their producer
             // chains are not replayed and do not hold graph-sized inputs (a skip connection) alive
-            const bool keep_all = !ts.again && ((tile_keep >> (&ts - tsegs.data())) & 1u);
             if (!keep_all && values[size_t(v)].width() > narrow_keep) stack.push_back(producer[size_t(v)]);
             else if (std::find(ts.keep.begin(), ts.keep.end(), v) == ts.keep.end()) ts.keep.push_back(v);
           }
@@ -466,13 +466,15 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
 
   // Host offload (cuda_offload.cu): a tiled layer's conv input whose data nothing but that conv reads after the
   // forward pass (no other op's backward, no checkpoint replay, no other layer's tile replay) can go to pinned
-  // host memory after its last forward reader instead of staying on the device (or being recomputed, below)
+  // host memory after its last forward reader instead of staying on the device (or being recomputed, below). Not the
+  // first layer's on its fast path, which takes one row per element in the forward pass and reads none later.
   const bool h_on = h_offload && grads && enabled && tr;  // (with a halo too: the copy waits for the ghost rows)
   auto h_candidate = [&](size_t ti) {
     const TSeg& ts = tsegs[ti];
     const int v = ops[size_t(ts.first)]->in[0];
     const int p = producer[size_t(v)];
-    if (!h_on || !planned(v) || p < 0 || local_any[size_t(v)] || replayed[size_t(p)] || !runs[size_t(ts.first)])
+    if (!h_on || !planned(v) || p < 0 || local_any[size_t(v)] || replayed[size_t(p)] || !runs[size_t(ts.first)] ||
+        ops[size_t(ts.first)]->tile_basis(*this, tr))
       return -1;
     for (int i = 0; i < n_ops; ++i) {
       const auto& rd = reads[size_t(i)];
@@ -494,7 +496,7 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
   if (grads && enabled && recompute_inputs)
     for (size_t ti = 0; ti < tsegs.size(); ++ti) {
       const TSeg& ts = tsegs[ti];
-      if ((((tile_keep >> ti) & 1u) && !ts.again) || ts.once) continue;  // (once: no layer runs in between)
+      if (((tile_keep >> ti) & 1u) || ts.once) continue;  // (once: no layer runs in between)
       std::set<int> want(ts.bwd_gather.begin(), ts.bwd_gather.end());
       if (const int in0 = ops[size_t(ts.first)]->in[0]; h_candidate(ti) != in0) want.insert(in0);
       std::set<int> chain;

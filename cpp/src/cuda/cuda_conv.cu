@@ -2698,8 +2698,7 @@ struct CConv : COp {
   bool tile_basis(const CudaEngineImpl& E, int64_t rows) const override {
     static const bool on = env_on("TM_TILE_BASIS");
     if (!on || !bs.ok || E.tsegs.empty() || rows <= 0 || E.alch || E.halo.on || !basis_folds(E) ||
-        basis_fixed_mb() == 0 || E.g.N < basis_floor(E) || E.h_bound == in[0] ||
-        std::any_of(E.h_list.begin(), E.h_list.end(), [&](const auto& h) { return h.v == in[0]; })) return false;
+        basis_fixed_mb() == 0 || E.g.N < basis_floor(E)) return false;
     const bool local = std::any_of(E.tsegs.begin(), E.tsegs.end(), [&](const auto& ts) {
       return std::find(ts.local.begin(), ts.local.end(), out) != ts.local.end() &&
              std::find(ts.keep.begin(), ts.keep.end(), out) == ts.keep.end();
@@ -2717,7 +2716,8 @@ struct CConv : COp {
   }
   bool tile_now(CudaEngineImpl& E) {
     tile_rows = 0;
-    tile_on = tile_basis(E, E.active_tile_rows);
+    tile_on = tile_basis(E, E.active_tile_rows) && E.h_bound != in[0] &&
+              std::none_of(E.h_list.begin(), E.h_list.end(), [&](const auto& h) { return h.v == in[0]; });
     if (!tile_on) return false;
 #if !defined(__HIPCC__)
     if (bs.projected) restore_basis(E);  // (the projection is that of a whole graph's distances)

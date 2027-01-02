@@ -99,12 +99,11 @@ def test_first_layer_of_tiles(tmp_path, variant_cases, variant, env):
             assert not i["tile_basis"] and not i["tile_basis_backwards"] and not i["tile_layers_again"], (key, i)
             continue
         assert i["tile_rows_active"] == int(way.split()[-1]), key
-        used = on and not way.startswith("offload")  # (its first layer's input lies in host memory)
-        assert i["tile_basis"] == int(used), (key, i)
-        itself = used and env.get("TM_CONV_BWD_FUSE") != "0" and not way.startswith("graph geometry")
+        assert i["tile_basis"] == int(on), (key, i)
+        itself = on and env.get("TM_CONV_BWD_FUSE") != "0" and not way.startswith("graph geometry")
         assert i["tile_basis_backwards"] == 2 * itself, (key, i)  # (the backward pass of one layer in each call)
-        # by default this layer's values are not kept but computed again
-        assert i["tile_layers_again"] == int(used and way.split()[0] not in ("kept", "replayed")), (key, i)
+        # where this layer is not kept it is computed again, and its values do not go through host memory
+        assert i["tile_layers_again"] == int(on and way.split()[0] in ("replayed", "offload")), (key, i)
 
 
 def test_tiles_then_the_whole_cell(tmp_path, variant_cases):
