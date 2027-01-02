@@ -553,6 +553,7 @@ class Engine {
     bool ghost_recv = false;                      // a ghost row received edges (halo overwrite off for the graph)
     bool on = false;                              // false: every buffer in its own vector (TM_PLAN=0)
     std::vector<std::vector<int>> zero_at;        // per time: values whose gradient is zeroed then
+    bool runs = false;  // the calls take the runs of node operations block by block (run_nodes)
     int64_t used = 0;                             // arena elements in use
     double* dvec = nullptr;                       // [E,3] dE/dvec in the arena
   } plan_;

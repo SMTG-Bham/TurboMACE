@@ -552,15 +552,14 @@ void Engine::link_runs() {
 
 // Blocks of the nodes [0, g.NA): of whole element ranges, and whole row tiles of the linear layers' kernel.
 void Engine::cut_blocks() {
-  static const int64_t most = std::max<int64_t>(env_int("TM_NODE_BLOCK", 24), 1);
+  static const int64_t most = std::max<int64_t>(env_int("TM_NODE_BLOCK", 12), 1);
   node_blocks_.clear();
   for (size_t r = 0; r + 1 < g.elem_ptr.size(); ++r)
     for (int64_t a = g.elem_ptr[r], end = std::min(g.elem_ptr[r + 1], g.NA); a < end; a += most)
       node_blocks_.push_back({a, std::min(a + most, end), int64_t(r)});
 }
 bool Engine::take_run(size_t a, size_t b) const {
-  static const int64_t least = env_int("TM_NODE_RUN_MIN", 12);
-  return plan_.on && b > a + 1 && !halo.on && g.NA == g.N && g.NA >= least * tm_max_threads();
+  return plan_.on && plan_.runs && b > a + 1 && !halo.on && g.NA == g.N;
 }
 void Engine::run_nodes(size_t a, size_t b, bool forward) {
   const int64_t K2 = 2 * int64_t(ops.size());
@@ -757,7 +756,10 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
         no_zero[v] = 1;
       }
     }
-  // the threads are at different ops of a run, so its buffers keep their contents from its first op to its last
+  // Few nodes per thread balance better op by op. The choice is the plan's: in a run the threads are at different ops,
+  // so its buffers keep their contents from its first op to its last.
+  static const int64_t least = env_int("TM_NODE_RUN_MIN", 12);
+  plan_.runs = N >= least * tm_max_threads();
   const auto wide = [&](int64_t& lo, int64_t& hi) {
     for (size_t i = 0; i < ops.size(); i = run_end_[i]) {
       if (run_end_[i] <= i + 1) continue;
@@ -769,7 +771,7 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
       if (hi >= c && hi <= d) hi = d;
     }
   };
-  for (size_t v = 0; v < nv; ++v) {
+  for (size_t v = 0; plan_.runs && v < nv; ++v) {
     wide(ds[v], de[v]);
     if (gs[v] >= 0) wide(gs[v], ge[v]);
   }

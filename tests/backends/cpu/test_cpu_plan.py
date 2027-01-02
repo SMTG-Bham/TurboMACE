@@ -63,7 +63,8 @@ def _run(tmp_path, env_add):
     key = tuple(sorted(env_add.items()))
     if key not in _RUNS:
         path = tmp_path / f"plan_{'_'.join(f'{k}{v}' for k, v in env_add.items()) or 'default'}.npz"
-        env = python_env(env_add, remove=("TM_PLAN", "TM_OVERWRITE", "TM_ALIGN"))
+        env = python_env(env_add, remove=("TM_PLAN", "TM_OVERWRITE", "TM_ALIGN", "TM_NODE_RUNS", "TM_NODE_BLOCK",
+                                          "TM_NODE_RUN_MIN"))
         run_python(PLAN_SCRIPT.replace("PROGRAMS", repr(_programs())), path, cwd=ROOT, env=env, timeout=1800)
         _RUNS[key] = dict(np.load(path))
     return _RUNS[key]
@@ -83,6 +84,47 @@ def test_planned_arena_is_bit_identical(tmp_path, switch):
             continue
         else:
             assert np.array_equal(planned[key], own[key]), key
+
+
+def test_node_operations_by_blocks_are_bit_identical(tmp_path):
+    """Consecutive operations on the nodes alone, where each thread takes a block of nodes through all of them
+    (TM_NODE_RUNS). The sample structures have too few atoms per thread for it, so the limit is lowered. Their
+    buffers live until the last of these operations, so some arenas are larger."""
+    blocks, whole = _run(tmp_path, {"TM_NODE_RUN_MIN": "0", "TM_NODE_BLOCK": "3"}), _run(tmp_path, {"TM_NODE_RUNS": "0"})
+    assert blocks.keys() == whole.keys()
+    larger = 0
+    for key in blocks:
+        if key.endswith("/allocated"):
+            larger += int(blocks[key]) > int(whole[key])
+        elif not key.endswith("/logical"):
+            assert np.array_equal(blocks[key], whole[key]), key
+    assert larger
+
+
+THREADS_SCRIPT = r'''
+import numpy as np
+from support.helpers import sample_structures
+from support.model_cases import variant_export
+from turbomace import load
+
+atoms = sample_structures()[0]
+atoms = atoms * (1, 1, -(-24 // len(atoms)))  # 12 per thread with up to 2 threads
+for name in ("residual", "three_layers"):
+    got = []
+    for order in ((4, 1, 2), (1, 4, 2)):
+        tm = load(variant_export(name), precision="fp32")
+        for threads in order:
+            tm.num_threads = threads
+            r = tm.compute(atoms, stress=True)
+            got.append(np.concatenate([np.ravel(r[k]) for k in ("energy", "forces", "stress")]))
+    for other in got[1:]:
+        np.testing.assert_array_equal(other, got[0], err_msg=name)
+'''
+
+
+def test_node_blocks_while_the_threads_change():
+    """A call keeps the choice of its plan when the number of threads changes, as the buffers were placed for it."""
+    run_python(THREADS_SCRIPT, cwd=ROOT, env=python_env({"OMP_NUM_THREADS": "4"}, remove=("TM_NODE_RUNS",)), timeout=600)
 
 
 ALIGN_SCRIPT = r'''

@@ -1105,6 +1105,8 @@ can also increase fp32 errors.
 | `TM_LIN_TASKS=0` | Use per-path CPU linear scheduling with the baseline BLAS path. |
 | `TM_LR_MB=n` | Set the CPU polar phase-table budget in MB (default one quarter of physical memory). Over budget the engine recomputes phases. |
 | `TM_NL_GATE_LOAD=0` | Materialise the gated output before the following CPU linear layer. |
+| `TM_NODE_RUNS=0/1/2` | How CPU calls take consecutive operations that work on each atom by itself (linear layers, density scaling, symmetric contractions, sums and activations). 1 (default): a thread takes a block of atoms through all of them, so that what one operation writes is still in its caches for the next. 2: the same with blocks handed out as threads become free. 0: one operation after the other. The results are the same, and the node arena is smaller with 0. LAMMPS runs with ghost atoms always use 0. |
+| `TM_NODE_BLOCK=n`, `TM_NODE_RUN_MIN=n` | Atoms per block of `TM_NODE_RUNS` (default 12), and the atoms per thread from which calls use it (default 12). |
 | `TM_OVERWRITE=0` | Zero CPU gradients before accumulating contributions. |
 | `TM_PLAN=0` | Allocate separate node-value buffers on CPU, CUDA or HIP. This also disables CUDA tiling. |
 | `TM_PLAN_DIV=0` | Keep the density-scaled message of an untiled CUDA call until its linear layer's backward, although the symmetric contraction already did the part that reads it (`TM_SYMCON_DIV`). The results are the same and the node arena is larger. |
