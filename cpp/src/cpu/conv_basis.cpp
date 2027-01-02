@@ -208,6 +208,8 @@ struct HiddenConv final : ConvBasis {
         } else {
           std::copy(w.begin(), w.end(), m.begin());
         }
+        for (real& v : m)  // subnormal factors would slow the products down (subnormal.hpp)
+          if (std::abs(v) < std::numeric_limits<real>::min()) v = 0;
         fwd_[at].emplace_back(), bwd_[at].emplace_back();
         lin::pack_panels(m.data(), K, M, M, 1, fwd_[at].back());
         lin::pack_panels(m.data(), M, K, 1, M, bwd_[at].back());

@@ -3465,10 +3465,19 @@ struct ConvOp : Op {
         const void* rows[16];
         R.R->spline_rows(g, some, na, rows, a[0].t, kEdgeStride, &a[0].inv_h);
         for (int i = 0; i < na; ++i) {
+          const int64_t e = some[i];
           a[i].plain = layout == 2;
           a[i].n_out = n_out;
           a[i].row = rows[i];
-          a[i].e = some[i], a[i].s = g.sender[some[i]];
+          a[i].e = e, a[i].s = g.sender[e];
+#if defined(__GNUC__) || defined(__clang__)
+          for (int64_t k = 0; k < nY; k += 64 / int64_t(sizeof(real))) {
+            __builtin_prefetch(Yd + e * nY + k, 0, 3);
+            __builtin_prefetch(Yg + e * nY + k, 1, 3);
+          }
+#endif
+        }
+        for (int i = 0; i < na; ++i) {
           edge_backward(a[i], woff.data(), layout == 4, N, at(k), H, GO, Yd, Yg, nY, Tb.p, gT.p, row(some[i]), gr);
         }
       }
@@ -3515,8 +3524,15 @@ struct ConvOp : Op {
         TM_PC_BEGIN;
         const int64_t b = b0 + q;
         real* const rows = base + M.first[size_t(b)] * idim;
-        std::fill(rows, base + M.first[size_t(b + 1)] * idim, real(0));
-        const auto row = [&](int64_t e) { return rows + M.slot[size_t(e)] * idim; };
+        // A row is zeroed right before its first term, in the cache of its reader.
+        thread_local std::vector<char> seen;
+        seen.assign(size_t(M.first[size_t(b + 1)] - M.first[size_t(b)]), 0);
+        const auto row = [&](int64_t e) {
+          const size_t k = size_t(M.slot[size_t(e)]);
+          real* const p = rows + int64_t(k) * idim;
+          if (!seen[k]) seen[k] = 1, std::fill_n(p, idim, real(0));
+          return p;
+        };
         for (int64_t i = M.blocks[size_t(b)], end = M.blocks[size_t(b + 1)]; i < end;) {
           int64_t n = 1;  // nodes of one element
           const int64_t most = eng.led ? std::min<int64_t>(eng.led->most, EdgeWalk::kWalk) : 12;
@@ -3531,6 +3547,8 @@ struct ConvOp : Op {
           }
           i += n;
         }
+        for (size_t k = 0; k < seen.size(); ++k)  // named by edges beyond the cutoff alone
+          if (!seen[k]) std::fill_n(rows + int64_t(k) * idim, idim, real(0));
         TM_PC(Recv);
       }
       TM_CONV_LOOP_END(q)
@@ -3621,6 +3639,10 @@ struct ConvOp : Op {
         gacc.zero(size_t(idim));
         tmp.resize(size_t(Cn));
       }
+      constexpr int kAt = 16;  // the table rows of so many edges at once
+      RowEdge at[kAt];
+      const void* rows[kAt];
+      int64_t ids[kAt], known = g.row_ptr[n];
       for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
         if (!R.active(g, e)) continue;
         TM_PC(Recv);
@@ -3639,10 +3661,17 @@ struct ConvOp : Op {
         }
 #endif
         if (in_rows) {
-          RowEdge a;
+          if (e >= known) {
+            const int m = int(std::min<int64_t>(kAt, g.row_ptr[n + 1] - e));
+            for (int i = 0; i < m; ++i) ids[i] = e + i;
+            R.R->spline_rows(g, ids, m, rows, at[0].t, kEdgeStride, &at[0].inv_h);
+            known = e + m;
+          }
+          const int i = int(e - ids[0]);
+          RowEdge& a = at[i];
           a.plain = layout == 2;
           a.n_out = n_out;
-          a.row = R.R->spline_row_d(g, e, a.t, &a.inv_h);
+          a.row = rows[i];
           const int64_t s = g.sender[e];
           a.e = fuse_e ? rv[size_t(e)] : e;  // e' = (s <- n), as onepass_edge below
           a.s = fuse_e ? n : s;
