@@ -348,7 +348,7 @@ at a correction step or use a new directory.
 | Approximate quantum effects in ordinary MD at the cost of one bead | Use a [quantum thermal bath](quantum-thermal-bath.md), then check it against a converged PIMD reference. |
 | Compute a vibrational spectrum | Call `rpmd(atoms, model, beads=..., method="rpmd")` or `method="trpmd"`. It prepares the starting paths with a thermostatted run and returns centroid correlation functions; pass their `times` and `velocity` to `spectrum`. PIMD sampling time alone has no real-time interpretation. |
 | Change isotope or estimate free energies | Use `masses` for a substitution, `isotope_free_energy` (mass integration) or `isotope_fep` (perturbation from one run) for its free energy, or [Crystal free energies](crystal-free-energy.md) for a localised solid. |
-| Reduce the cost of dispersion | Import `Contraction` from `turbomace.pimd.forces`. Use `contraction=Contraction(full, beads=...)` to evaluate the difference between a full and a base potential on fewer beads for a fixed cell. [`interval=`](#evaluate-a-correction-every-few-steps) also skips steps. Compare with all-bead results. |
+| Reduce the cost of dispersion | Import `Contraction` from `turbomace.pimd.forces`. Use `contraction=Contraction(tm.Dispersion(...), beads=...)` to evaluate dispersion on fewer beads for a fixed cell, or pass a full potential in its place for its difference from the base potential. [`interval=`](#evaluate-a-correction-every-few-steps) also skips steps. Compare with all-bead results. |
 | Use a larger timestep | Pass `free_ring="cayley", splitting="bcocb"` and compare with the defaults (`"exact"`, `"obabo"`) at a short timestep, as in [`cayley_bcocb_water.py`](https://github.com/SMTG-Bham/TurboMACE/blob/main/examples/pimd/cayley_bcocb_water.py). |
 | Fit a classical model to centroid forces | Follow [Centroid force matching for water](pimd-coarse-graining.md). |
 | Bias a centroid or sample rare events | Use `UmbrellaWindows`, `umbrella` and `umbrella_pmf` for umbrella sampling, or `rpmd_rate` for RPMD rate constants. Use `instanton_rate` for semiclassical rates, `instanton_splitting` for a semiclassical splitting or `pimd_splitting` to sample the full two-well path integral. For an isolated structure, `constrain_centroid=(cv, at)` holds a `CartesianCV` or `DistanceCV` of the centroid at a value. |
@@ -529,13 +529,15 @@ A smooth and costly correction, such as D3 dispersion, does not need every step.
 ```python
 from turbomace.pimd.forces import Contraction
 
-base = tm.load("model.tmace", device="cuda")
-full = tm.load("model.tmace", device="cuda", dispersion=tm.Dispersion(model="d3", method="pbe"))
+model = tm.load("model.tmace", device="cuda")
+d3 = tm.Dispersion(model="d3", method="pbe")
 result = pimd(
-    box, base, beads=32, temperature=300, timestep=0.5, steps=20000, log_interval=20,
-    contraction=Contraction(full, beads=4, interval=4),
+    box, model, beads=32, temperature=300, timestep=0.5, steps=20000, log_interval=20,
+    contraction=Contraction(d3, beads=4, interval=4),
 )
 ```
+
+`Contraction` also takes a second loaded model in place of `d3`. The four beads then evaluate both models, and the correction is their difference. If the second model is the first one with `dispersion=`, they evaluate only the dispersion.
 
 Every fourth step adds four times the force of the difference, and the steps between use the base potential alone. Energies are complete at those steps only, so `steps` and the intervals of the log, the trajectory and replica exchange must be multiples of `interval`.
 
