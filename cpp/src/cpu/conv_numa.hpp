@@ -198,7 +198,8 @@ struct Split {
 
 // f(a, b) for rows [a, b) that cover [0, n), on all threads. Every thread has a share of equal length, the same one in
 // each loop over these rows, so that it finds what it wrote before in its own caches. It takes half of what is left of
-// it at a time, at most `most` rows, and then helps the threads after it with theirs.
+// it at a time, at most `most` rows, and then helps the threads after it with theirs. With fewer rows than threads those
+// without a share stay out of the way, as all others start as soon as they do.
 struct alignas(64) OwnShare {
   std::atomic<uint64_t> taken{0};  // the loop's number, and the rows taken in that loop (others: none yet)
 };
@@ -221,6 +222,7 @@ void shared_rows(int64_t n, int64_t most, const F& f) {
     for (int k = 0; k < T; ++k) {
       const int s = t + k < T ? t + k : t + k - T;
       const int64_t lo = n * s / T, len = n * (s + 1) / T - lo;
+      if (k == 0 && len == 0) break;
       uint64_t v = all[s].taken.load(std::memory_order_relaxed);
       for (;;) {
         const int64_t done = (v & ~uint64_t(0xFFFFFFFF)) == number ? int64_t(v & 0xFFFFFFFF) : 0;

@@ -710,11 +710,11 @@ class TurboMACE:
     def num_threads(self) -> int:
         """int: OpenMP threads of this model's CPU engine calls; ``0`` (the default) uses up to ``OMP_NUM_THREADS``.
 
-        By default calls use all threads. After 100 calls on one structure, as in MD, the model times half of them,
-        then a quarter and so on, as long as that is faster, and the run keeps the best count. Small cells on nodes
-        with many cores need this: starting 100 threads takes longer than their share of the work. Longer calls and
-        models with long-range terms, an ATM term or D4 always use all threads, and ``TM_AUTO_THREADS=0`` turns the
-        search off.
+        By default calls use all threads. After 100 calls on one structure, as in MD, the model takes at most one for
+        each atom, then times half of them, a quarter and so on, as long as that is faster, and the run keeps the best
+        count. Small cells on nodes with many cores need this: starting 100 threads takes longer than their share of
+        the work. Longer calls and models with long-range terms, an ATM term or D4 always use all threads, and
+        ``TM_AUTO_THREADS=0`` turns the search off.
 
         Set it (or pass ``num_threads=`` to :func:`load`) to run this model's engine calls with that many threads
         whatever ``OMP_NUM_THREADS`` says, for example several models in one process. The count is set on the

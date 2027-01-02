@@ -448,8 +448,10 @@ By default a CPU model uses `OMP_NUM_THREADS` threads, and in a long run on one 
 finds out whether fewer are faster. Waking the threads takes longer with each of them, so a
 cell of 24 atoms can run more than twice as fast on 8 threads as on all 112 cores of a node.
 The search starts after 100 calls of one model on graphs of about the same size, as in MD,
-and a new neighbour list counts like 8 calls less. It times half of the threads, then a
-quarter and so on, for up to three calls each, as long as that saves at least 5% of the time.
+and a new neighbour list counts like 8 calls less. It starts from one thread per atom where
+there are fewer atoms than threads, as each thread takes whole atoms. Then it times half of
+these threads, a quarter and so on, for up to three calls each, as long as that saves at least
+5% of the time.
 The run then keeps the best count, and the counts next to it are tried again after 1,024
 calls and then less and less often. All other calls use all threads, because ending and
 starting threads takes longer than it saves: a program that goes back and forth between
@@ -1124,7 +1126,7 @@ can also increase fp32 errors.
 | `TM_LR_MB=n` | Set the CPU polar phase-table budget in MB (default one quarter of physical memory). Over budget the engine recomputes phases. |
 | `TM_NL_GATE_LOAD=0` | Materialise the gated output before the following CPU linear layer. |
 | `TM_NODE_RUNS=0` | Take all atoms through one operation before the next. By default, calls on CPUs take consecutive operations that work on each atom by itself (linear layers, density scaling, symmetric contractions, sums and activations) together: a thread takes a block of atoms through all of them, so that what one operation writes is still in its caches for the next. The results are the same. LAMMPS runs with ghost atoms always take one operation after the other, and a linear layer without the packed kernel (`TM_LIN_KERNEL`), as on Apple CPUs by default, takes all atoms at once. |
-| `TM_NODE_BLOCK=n`, `TM_NODE_RUN_MIN=n` | Atoms per block of `TM_NODE_RUNS` (default 12), and the atoms per thread from which calls use it (default 1). |
+| `TM_NODE_BLOCK=n` | Atoms per block of `TM_NODE_RUNS` (default 12). |
 | `TM_NODE_LEAD=0` | Keep the convolutions out of the blocks of `TM_NODE_RUNS`. By default the thread that forms the output of a convolution for a block of atoms takes it through the operations that follow, and in the backward pass the gradients of a block go from these operations straight to the convolution, where that goes over the receivers (`TM_CONV_SEND_ROWS=1`, or a first layer). The results are the same. |
 | `TM_EDGE_RUNS=0` | Form the distances and harmonics of all edges before the first convolution of a CPU call, and the gradients with respect to the edge vectors after the last one, each in a parallel loop of its own. By default the convolutions that lead a block of `TM_NODE_RUNS` do it for the edges of the block, which saves the threads two waits for each other. Calls with profiling on keep the loops apart to time them. The results are the same. |
 | `TM_NODE_SHARES=0` | Hand out the blocks of `TM_NODE_RUNS` from one counter for each socket. By default each thread has its own share of the atoms, the same one in every pass, and helps the others when it has finished. The results are the same. |

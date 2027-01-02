@@ -64,7 +64,7 @@ def _run(tmp_path, env_add):
     if key not in _RUNS:
         path = tmp_path / f"plan_{'_'.join(f'{k}{v}' for k, v in env_add.items()) or 'default'}.npz"
         env = python_env(env_add, remove=("TM_PLAN", "TM_OVERWRITE", "TM_ALIGN", "TM_NODE_RUNS", "TM_NODE_BLOCK",
-                                          "TM_NODE_RUN_MIN", "TM_NODE_LEAD", "TM_CONV_SEND_ROWS", "TM_EDGE_RUNS",
+                                          "TM_NODE_LEAD", "TM_CONV_SEND_ROWS", "TM_EDGE_RUNS",
                                           "TM_NODE_SHARES", "TM_CONV_SUM_LATE", "TM_CONV_WAVE"))
         run_python(PLAN_SCRIPT.replace("PROGRAMS", repr(_programs())), path, cwd=ROOT, env=env, timeout=1800)
         _RUNS[key] = dict(np.load(path))
@@ -100,7 +100,7 @@ def test_node_operations_by_blocks_are_bit_identical(tmp_path, switches):
     such a run uses are not in the arena. TM_LIN_KERNEL=1: a linear layer on the BLAS, the default on Apple CPUs, takes
     all nodes at once and ends the run."""
     switches = {**switches, "TM_LIN_KERNEL": "1"}
-    blocks = _run(tmp_path, {**switches, "TM_NODE_RUN_MIN": "0", "TM_NODE_BLOCK": "3"})
+    blocks = _run(tmp_path, {**switches, "TM_NODE_BLOCK": "3"})
     whole = _run(tmp_path, {**switches, "TM_NODE_LEAD": "1", "TM_NODE_RUNS": "0"})
     assert blocks.keys() == whole.keys()
     smaller = 0
@@ -140,12 +140,11 @@ np.savez(sys.argv[1], **out)
 
 @pytest.mark.parametrize("switches", [{}, {"TM_CONV_SEND_ROWS": "1", "TM_MORTON_MIN": "1", "TM_CONV_NUMA": "2"}])
 def test_node_blocks_while_the_threads_change(tmp_path, switches):
-    """A call keeps the choice of its plan when the number of threads changes, as the buffers were placed for it. Here
-    it is for blocks with up to 2 threads. Also with the blocks of near receivers that large systems have, and the
-    threads in two shares."""
+    """A plan holds for any number of threads, which may change between two calls. Also with the blocks of near receivers
+    that large systems have, and the threads in two shares."""
     got = []
     for runs in ("1", "0"):
-        env = python_env({"OMP_NUM_THREADS": "4", "TM_NODE_RUN_MIN": "12", "TM_NODE_RUNS": runs, **switches})
+        env = python_env({"OMP_NUM_THREADS": "4", "TM_NODE_RUNS": runs, **switches})
         run_python(THREADS_SCRIPT, tmp_path / f"{runs}.npz", cwd=ROOT, env=env, timeout=600)
         got.append(dict(np.load(tmp_path / f"{runs}.npz")))
     for name in got[0]:

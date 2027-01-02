@@ -993,11 +993,9 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
         no_zero[v] = 1;
       }
     }
-  // With fewer nodes than threads an op can share the work on a node. The choice is the plan's: in a run the threads are at different ops,
-  // so its buffers keep their contents from its first op to its last.
-  static const int64_t least = env_int("TM_NODE_RUN_MIN", 1);
+  // In a run the threads are at different ops, so its buffers keep their contents from its first op to its last.
   static const int64_t block = std::max<int64_t>(env_int("TM_NODE_BLOCK", 12), 1);
-  plan_.runs = N >= least * tm_max_threads() && !halo.on;
+  plan_.runs = !halo.on;
   plan_.block = block;
   plan_.local.assign(2 * nv, -1);
   plan_.copy.assign(2 * nv, -1);
@@ -1312,7 +1310,7 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
   const bool tune = auto_threads() && num_threads_ == 0 && !halo.on && !need_positions;
   const bool search = tune && ThreadPool::mine().steady(this, N + E, nl_version < 0 || nl_version != graph_version);
   chosen_threads_ = !tune    ? 0
-                    : search ? tuner_.choose(N + E, need_forces || need_virial, tm_max_threads(), empty_loop_ms)
+                    : search ? tuner_.choose(N + E, N, need_forces || need_virial, tm_max_threads(), empty_loop_ms)
                              : tm_max_threads();
   blas::ThreadScope threads(tune ? chosen_threads_ : num_threads_);  // the call's OpenMP count, the BLAS single-threaded
   struct Tuned {  // records the call's time, also where the function returns early, but not after an exception
