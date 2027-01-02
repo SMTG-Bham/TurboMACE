@@ -448,7 +448,7 @@ struct HiddenConv final : ConvBasis {
   template <class F>
   void blocks(Engine& eng, const Graph& g, bool forward, const F& f) const {
     const Engine::LedRun* const run = eng.led;
-    tm_conv_numa::guided_rows(g.N, run ? run->most : 12, [&](int64_t a, int64_t b) {
+    tm_rows::shared_rows(g.N, run ? run->most : 12, [&](int64_t a, int64_t b) {
       ConvOp::node_ranges(g, a, b, [&](int64_t lo, int64_t hi, int64_t range) {
         if (run) run->begin(lo, hi, range);
         if (run && !forward) run->back();
