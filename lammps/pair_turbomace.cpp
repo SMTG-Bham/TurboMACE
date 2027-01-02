@@ -61,6 +61,12 @@ extern "C" __attribute__((weak)) int turbomace_lammps_adopt_tables(void *state, 
 extern "C" __attribute__((weak)) int turbomace_lammps_set_box(void *state, const double *cell);
 // weak: an older one lacks it (the graphs then always come from LAMMPS neighbour lists)
 extern "C" __attribute__((weak)) int turbomace_lammps_search(void *state, double atoms, double cutoff, const int *periodic);
+// weak: an older one lacks them (the halo of several ranks then goes through host memory)
+extern "C" __attribute__((weak)) int turbomace_lammps_peer_export(void *state, int64_t bytes, void *handle);
+extern "C" __attribute__((weak)) int turbomace_lammps_peer_open(void *state, int n, const void *handles);
+extern "C" __attribute__((weak)) int turbomace_lammps_peer_copy(void *state, void *dst, int peer, int64_t offset,
+                                                                int64_t bytes);
+extern "C" __attribute__((weak)) const char *turbomace_lammps_peer_error(void);
 
 namespace {
 
@@ -114,6 +120,7 @@ PairTurboMACE::PairTurboMACE(LAMMPS *lmp) : Pair(lmp)
 
 PairTurboMACE::~PairTurboMACE()
 {
+  close_peers();
   if (halo_comm != MPI_COMM_NULL) MPI_Comm_free(&halo_comm);
   if (api && fd3) api->fd3_destroy(fd3);
   if (api && state) api->destroy(state);
@@ -452,6 +459,7 @@ void PairTurboMACE::load_model()
 #if defined(MPIX_CUDA_AWARE_SUPPORT) && MPIX_CUDA_AWARE_SUPPORT
   if (on_cuda && gpu_aware_opt == "auto") gpu_aware = MPIX_Query_cuda_support() == 1;
 #endif
+  close_peers();
   if (api && state) api->destroy(state);
   state = nullptr;
   free_shared_tables();
@@ -507,6 +515,12 @@ void PairTurboMACE::load_model()
   r_max = info.r_max;
   halo_cols = std::max<int64_t>(info.halo_width, 1);
   model_z.assign(info.atomic_numbers, info.atomic_numbers + info.n_elements);
+  bool device_exchange = gpu_aware;
+#ifdef TM_LAMMPS_KOKKOS
+  // turbomace/kk follows the Kokkos package setting instead of the plain pair_style keyword.
+  if (kokkos_variant) device_exchange = !on_hip && lmp->kokkos->gpu_aware_flag;
+#endif
+  find_peers(on_cuda && !device_exchange);
   if (comm->me == 0) {
     // the library's own build: this plugin is compiled separately and may come from another commit
     if (turbomace_lammps_build) utils::logmesg(lmp, "TurboMACE {}\n", turbomace_lammps_build());
@@ -522,14 +536,10 @@ void PairTurboMACE::load_model()
                           "exchange)\n",
                      model_path, precision, r_max, model_z.size(), comm->nprocs);
     else {
-      bool device_exchange = gpu_aware;
-#ifdef TM_LAMMPS_KOKKOS
-      // turbomace/kk follows the Kokkos package setting instead of the plain pair_style keyword.
-      if (kokkos_variant) device_exchange = !on_hip && lmp->kokkos->gpu_aware_flag;
-#endif
       utils::logmesg(lmp, "TurboMACE: {} ({}), cutoff {} A, {} elements, {} device {} on rank 0, {}{} exchange\n",
                      model_path, precision, r_max, model_z.size(), on_hip ? "HIP" : "CUDA", device,
-                     kokkos_variant ? "KOKKOS " : "", device_exchange ? "GPU-aware MPI" : "host-staged MPI");
+                     kokkos_variant ? "KOKKOS " : "",
+                     device_exchange ? "GPU-aware MPI" : peer_gpus ? "GPU to GPU" : "host-staged MPI");
     }
   }
 }
@@ -723,7 +733,8 @@ void PairTurboMACE::compute(int eflag, int vflag)
   static const int32_t none_edge = 0;
   const int32_t *snd = sender.empty() ? &none_edge : sender.data(), *rcv = receiver.empty() ? &none_edge : receiver.data();
   const int64_t n_edge = engine_search ? -1 : int64_t(sender.size());
-  const int rc = api->compute(state, gpu_aware ? TM_DEVICE_EXCHANGE : 0, nlocal, nghost, n_edge, pos.data(), species.data(),
+  const int flags = gpu_aware ? TM_DEVICE_EXCHANGE : peer_gpus ? TM_PEER_EXCHANGE : 0;
+  const int rc = api->compute(state, flags, nlocal, nghost, n_edge, pos.data(), species.data(),
                               snd, rcv, &halo, version, chunk_width(),
                               &exchange_trampoline, this,
                               node_e.data(), frc.data(), vflag_global ? vir : nullptr,
@@ -931,6 +942,83 @@ void PairTurboMACE::build_halo()
     for (size_t c = 0; c < K; ++c)
       add(r, int(c), g && c < g->size() ? &(*g)[c] : nullptr, w && c < w->size() ? &(*w)[c] : nullptr);
   }
+  if (peer_gpus) open_peers(std::max<int64_t>({send_off.back(), recv_off.back(), 1}) * chunk_width() *
+                            (precision == "fp64" ? 8 : 4));
+}
+
+// Ranks of one machine whose GPUs can read each other's memory exchange the halo from GPU to GPU (see
+// turbomace_lammps_peer_copy), which spares the copies through host memory and MPI. Tried once with a small buffer.
+// TM_LAMMPS_PEER=0: off. Every rank calls this, and `able` is this rank's own state.
+void PairTurboMACE::find_peers(bool able)
+{
+  peer_gpus = false;
+  if (comm->nprocs == 1) return;
+  const char *env = std::getenv("TM_LAMMPS_PEER");
+  int ok = able && turbomace_lammps_peer_export && !(env && std::strcmp(env, "0") == 0), every = 0;
+  MPI_Allreduce(&ok, &every, 1, MPI_INT, MPI_MIN, world);
+  if (!every) return;
+  MPI_Comm node;
+  MPI_Comm_split_type(world, MPI_COMM_TYPE_SHARED, comm->me, MPI_INFO_NULL, &node);
+  int here = 0, least = 0;
+  MPI_Comm_size(node, &here);
+  MPI_Comm_free(&node);
+  MPI_Allreduce(&here, &least, 1, MPI_INT, MPI_MIN, world);
+  if (least < comm->nprocs) return;
+  peer_gpus = true;
+  open_peers(4096);
+}
+
+// The send buffers of this graph's halo, each rank's open to the others. A buffer that must grow moves, so all mappings
+// are closed first. If a rank cannot map one, all go back to the exchange through host memory.
+void PairTurboMACE::open_peers(int64_t bytes)
+{
+  const int n = comm->nprocs;
+  int moves = turbomace_lammps_peer_export(state, bytes, nullptr), any = 0;
+  if (!peers_open) moves = 1;
+  MPI_Allreduce(&moves, &any, 1, MPI_INT, MPI_MAX, world);
+  if (any) {
+    close_peers();
+    std::vector<char> own(TM_PEER_HANDLE), all(size_t(n) * TM_PEER_HANDLE);
+    int ok = turbomace_lammps_peer_export(state, bytes, own.data()) >= 0, every = 0;
+    MPI_Allreduce(&ok, &every, 1, MPI_INT, MPI_MIN, world);
+    if (every) {
+      MPI_Allgather(own.data(), TM_PEER_HANDLE, MPI_CHAR, all.data(), TM_PEER_HANDLE, MPI_CHAR, world);
+      // the other ranks' buffers in rank order, without this rank's (a process cannot map its own)
+      all.erase(all.begin() + comm->me * TM_PEER_HANDLE, all.begin() + (comm->me + 1) * TM_PEER_HANDLE);
+      ok = turbomace_lammps_peer_open(state, n - 1, all.data()) == 0;
+      MPI_Allreduce(&ok, &every, 1, MPI_INT, MPI_MIN, world);
+    }
+    peers_open = true;
+    if (!every) {
+      if (!ok)
+        utils::logmesg(lmp, "TurboMACE: rank {} cannot read another rank's GPU ({}), so the halo goes through host memory\n",
+                       comm->me, turbomace_lammps_peer_error());
+      close_peers();
+      peer_gpus = false;
+      return;
+    }
+  }
+  // where each peer's rows start in its buffer: those it sends, and the ghosts whose gradients it returns
+  const size_t np = peer_rank.size();
+  far_off.assign(2 * np, 0);
+  std::vector<int64_t> mine(2 * np);
+  std::vector<MPI_Request> req;
+  for (size_t p = size_t(n_self); p < np; ++p) {
+    mine[2 * p] = send_off[p];
+    mine[2 * p + 1] = recv_off[p];
+    req.resize(req.size() + 2);
+    MPI_Irecv(&far_off[2 * p], 2, MPI_INT64_T, peer_rank[p], peer_tag[p], halo_comm, &req[req.size() - 2]);
+    MPI_Isend(&mine[2 * p], 2, MPI_INT64_T, peer_rank[p], peer_tag[p], halo_comm, &req.back());
+  }
+  MPI_Waitall(int(req.size()), req.data(), MPI_STATUSES_IGNORE);
+}
+
+void PairTurboMACE::close_peers()
+{
+  if (!peers_open) return;
+  peers_open = false;
+  if (state) turbomace_lammps_peer_open(state, 0, nullptr);
+  MPI_Barrier(world);  // no rank frees a buffer that another has mapped
 }
 
 // One column chunk of a layer input (reverse 0: send rows -> the ghosts on other ranks) or of the ghosts'
@@ -943,6 +1031,31 @@ void PairTurboMACE::exchange(int reverse, int64_t w, int elem_size, const void *
   const int64_t out0 = out[size_t(n_self)], in0 = in[size_t(n_self)];
   std::vector<MPI_Request> req;
   req.reserve(2 * peer_rank.size());
+  if (peer_gpus) {
+    // an empty message per peer: its rows are packed, and below: they have been read
+    auto tell = [&](const std::vector<int64_t> &from, const std::vector<int64_t> &to) {
+      req.clear();
+      for (size_t p = size_t(n_self); p < peer_rank.size(); ++p) {
+        if (to[p + 1] > to[p])
+          MPI_Irecv(nullptr, 0, MPI_CHAR, peer_rank[p], peer_tag[p], halo_comm, &req.emplace_back());
+        if (from[p + 1] > from[p])
+          MPI_Isend(nullptr, 0, MPI_CHAR, peer_rank[p], peer_tag[p], halo_comm, &req.emplace_back());
+      }
+      MPI_Waitall(int(req.size()), req.data(), MPI_STATUSES_IGNORE);
+    };
+    tell(out, in);
+    const int64_t row = w * elem_size;
+    bool ok = true;
+    for (size_t p = size_t(n_self); p < peer_rank.size(); ++p)
+      if (in[p + 1] > in[p])
+        ok = ok && turbomace_lammps_peer_copy(state, static_cast<char *>(recv) + (in[p] - in0) * row,
+                                              peer_rank[p] - (peer_rank[p] > comm->me), far_off[2 * p + size_t(reverse)] * row,
+                                              (in[p + 1] - in[p]) * row) == 0;
+    ok = ok && turbomace_lammps_peer_copy(state, nullptr, 0, 0, 0) == 0;
+    if (!ok) error->one(FLERR, "pair_style turbomace: {}", turbomace_lammps_peer_error());
+    tell(in, out);
+    return;
+  }
   for (size_t p = size_t(n_self); p < peer_rank.size(); ++p) {
     const int64_t nin = in[p + 1] - in[p], nout = out[p + 1] - out[p];
     if (nin) {
