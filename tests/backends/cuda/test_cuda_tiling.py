@@ -768,30 +768,33 @@ def test_counts_graph_matches_stored_regen(precision, opts, monkeypatch):
         assert rep["regen_active"] == 1 and rep["graph_shifts"] == 0
 
 
-def test_counts_graph_follows_the_last_call(monkeypatch):
-    """Without TM_COUNTS_GRAPH the first tiled regen call builds its graph from the list; the next call of about the
-    same size (its predecessor was tiled) takes the counts-only graph with the same bits; TM_COUNTS_GRAPH=0 never."""
+@pytest.mark.parametrize("rows", [0, 128])
+@pytest.mark.parametrize("regen", [1, -1])
+def test_counts_graph_from_the_first_large_call(monkeypatch, regen, rows):
+    """From _COUNTS_GRAPH_ATOMS atoms every call takes the counts-only graph, in tiles or not, with the same bits as from
+    the list. TM_COUNTS_GRAPH=0 never."""
     skip_unless_cuda()
     from support.helpers import make_model, sample_structures
     from turbomace import load
+    from turbomace import model as model_module
     from turbomace.export.mace_export import export_model
 
     diamond, triclinic, _ = sample_structures()
     atoms = [diamond * (4, 4, 4), triclinic * (8, 8, 8)]
     model = export_model(make_model())
-    monkeypatch.setenv("TM_REGEN_ONCE", "0")  # (materialised edges would report no counts-only graph)
-    flags, outs = {}, {}
+    monkeypatch.setattr(model_module, "_COUNTS_GRAPH_ATOMS", 256)
+    monkeypatch.setenv("TM_NL_ENGINE", "0")  # (the engine searches up to 4,096 atoms itself)
+    outs = {}
     for env in ("", "0"):
         monkeypatch.setenv("TM_COUNTS_GRAPH", env)
         tm = load(model, device="cuda", precision="fp32")
         e = tm.engine
-        e.regen_edges, e.tile_rows, e.tile_geometry = 1, 128, 1
-        res = []
-        for _ in range(3):
-            res.append(tm.compute(atoms, forces=True, stress=True))
-            res[-1]["counts_only"] = e.memory_report()["graph_counts_only"]
-        flags[env], outs[env] = [r.pop("counts_only") for r in res], res
-    assert flags[""] == [0, 1, 1] and flags["0"] == [0, 0, 0], flags
+        e.regen_edges, e.auto_tile, e.tile_rows, e.tile_geometry = regen, False, rows, 1
+        e.node_virial = 1  # (tiles that make their edges would sum the virial another way, test_node_virial_switch)
+        taken, real = [], tm.prepare_graph_counts
+        monkeypatch.setattr(tm, "prepare_graph_counts", lambda *a, **k: taken.append(1) or real(*a, **k))
+        outs[env] = [tm.compute(atoms, forces=True, stress=True) for _ in range(3)]
+        assert len(taken) == (3 if env == "" else 0)
     for a, b in zip(outs[""], outs["0"]):
         for k in a:
             assert np.array_equal(np.asarray(a[k]), np.asarray(b[k])), k
@@ -849,6 +852,50 @@ def test_counts_graph_offload_switches_geometry_on_same_graph(precision):
             assert rep["regen_active"] == int(counts and mode), rep
             assert (rep["graph_shifts"] == 0) == bool(counts and mode), rep
     for a, b in zip(outs[True], outs[False]):
+        for k in a:
+            assert np.array_equal(a[k], b[k]), k
+
+
+@pytest.mark.parametrize("precision", ["fp32", "fp64"])
+def test_made_edges_stay_for_the_calls_on_one_graph(precision, monkeypatch):
+    """The edges made once for a counts-only graph serve its later calls (the MD steps between two lists), with the bits
+    of edges regenerated in every pass, also around a call without gradients, which may free them."""
+    import torch
+    skip_unless_cuda()
+    from support.helpers import make_model, sample_structures
+    from turbomace import load
+    from turbomace._graph_version import next_graph_version
+    from turbomace.export.mace_export import export_model
+    from turbomace.neighbors import batched_neighbor_list
+
+    atoms = sample_structures()[0] * (6, 6, 6)
+    model = export_model(make_model())
+    dev = torch.device("cuda")
+    pos = torch.as_tensor(atoms.positions, device=dev).contiguous()
+    cell = torch.as_tensor(np.asarray(atoms.cell)[None], device=dev).contiguous()
+    system = torch.zeros(len(atoms), dtype=torch.int64, device=dev)
+    grads = [True, True, True, False, True, True]
+    outs = {}
+    for once in ("0", ""):
+        monkeypatch.setenv("TM_REGEN_ONCE", once)  # read when the engine is made
+        tm = load(model, device="cuda", precision=precision)
+        e = tm.engine
+        e.tile_rows, e.tile_geometry, e.keep_tiles = 256, 1, 0
+        species = torch.as_tensor(tm.species_of(atoms.numbers), device=dev)
+        cells, version = {}, next_graph_version()
+        batched_neighbor_list(pos, cell, torch.tensor([[True] * 3], device=dev), tm.r_max, system, 1, compact=True,
+                              cells=cells, counts_only=True)
+        tm.prepare_graph_counts(species, system.to(torch.int32), cells, 1, version)
+        outs[once] = []
+        for step, grad in enumerate(grads):
+            out = tm.compute_torch(pos + 1e-3 * step, species, system.to(torch.int32), None, None, None, 1, version,
+                                   forces=grad, virial=grad, cells=cell)
+            outs[once].append({k: v.cpu().numpy() for k, v in out.items()})
+            rep = e.memory_report()
+            if grad:
+                want = (1, 1) if once == "0" else (0, 0)
+                assert (rep["regen_active"], rep["graph_counts_only"]) == want, (once, step, rep)
+    for a, b in zip(outs["0"], outs[""]):
         for k in a:
             assert np.array_equal(a[k], b[k]), k
 

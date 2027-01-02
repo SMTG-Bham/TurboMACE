@@ -627,7 +627,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | Setting | Effect |
 | --- | --- |
 | `TM_AUTO_CKPT=0/1` | Unset for automatic CUDA checkpointing. Use `0` to disable it. Any other set value, including an empty string, forces checkpointing when eligible. |
-| `TM_COUNTS_GRAPH=0/1` | Use stored (0) or counts-only (1) graphs in eligible large CUDA compute calls. |
+| `TM_COUNTS_GRAPH=0/1` | Use stored (0) or counts-only (1) graphs in eligible large CUDA compute calls. By default a counts-only graph from 131,072 atoms: the search counts the neighbours and the engine finds them itself, without a stored list. |
 | `TM_COUNTS_OFFLOAD=0` | Ignore prior host offload when choosing a counts-only graph. |
 | `TM_COUNTS_REGEN=0` | Limit edge regeneration after offload materialisation to lazy tile lists. |
 | `TM_DD_COUNTS=0/1` | Use stored (0) or counts-only (1) graphs for CUDA domain decomposition. By default, ranks that keep a cell list for edge regeneration (from 2^20 rows) store their edges when every such rank has room for them (36 bytes per edge plus 2 GiB), and use counts-only graphs from 2^21 rows or when any rank lacks room. |
@@ -652,7 +652,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_NL_RELEASE=1` | Release engine workspace before large neighbour-list rebuilds (from 2²⁰ atoms). |
 | `TM_OPT_RELEASE=0` | Keep engine workspace during the first large CUDA optimiser step when engine reservation is disabled. |
 | `TM_REBUILD_LEARN=0` | Ignore prior post-rebuild allocation failures when choosing whether to release workspace. |
-| `TM_REGEN_ONCE=0/1/2` | Control CUDA edge materialisation on fully tiled counts-only graphs. Choose never (0), when memory permits (1, default), or always (2). |
+| `TM_REGEN_ONCE=0/1/2` | Control CUDA edge materialisation on fully tiled counts-only graphs. Choose never (0), when memory permits (1, default), or always (2). The edges take 5 bytes each and stay for the later calls on the same graph, such as the MD steps between two neighbour lists. |
 | `TM_TILE_ATOMIC=0` | In tiled CUDA calls, write each edge's input gradients to memory (or compute them again per sending atom where they do not fit) and sum them, like the forces, over a sorted list of every tile's senders. By default the receiver pass of the convolutions and the forces of a tile add to the senders directly with atomic additions, as calls without tiles do, which takes less time and memory. The last bits then vary between runs. `TM_DETERMINISTIC=1`, an explicit `TM_CONV_GHBUF`, offload to host memory, checkpointing and models with exact radial weights or radial attention keep the sums over lists, as does HIP. `memory_report()["tile_atomic"]` is 1 where the direct additions run. |
 | `TM_TILE_BASIS=0` | In tiled CUDA calls, run the first layer's convolution with the kernels of the other layers. By default a tile takes the first-layer basis path (`TM_CONV_BASIS`) like a call without tiles, which takes less time. Its products use the tile memory of the convolution's output. Alchemical weights, a domain that fits in one tile (it runs as a call without tiles) and models that do not qualify for the path keep the general kernels. `memory_report()["tile_basis"]` is 1 where the tiles of the last call took it. |
 | `TM_TILE_DEV_KEEP=0` | Disable extra device retention of tiles outside the host-keep budget. |

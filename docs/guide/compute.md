@@ -84,10 +84,10 @@ Use `forces=False, stress=False` for energy alone. For repeated small moves of o
 On CUDA the usual force and stress call transfers the new positions and cell.
 The engine applies the current cell to the stored integer images. A change of
 species or periodic flags, a large displacement, or sufficient strain rebuilds
-the list. A list containing one structure preserves the batch axis. From
-1,048,576 atoms, or with dispersion, system inputs or disabled packed transfers,
-CUDA falls back to ordinary computation without a retained skin list. Above
-262,144 atoms it also does so when `engine.regen_edges = 1` forces edge regeneration.
+the list. A list containing one structure preserves the batch axis. Above
+262,144 atoms, or with dispersion, system inputs or disabled packed transfers,
+CUDA falls back to ordinary computation without a retained skin list. A new list
+costs little there. With `engine.regen_edges = 0` it keeps one up to 1,048,575 atoms.
 
 When you request both forces and stress on a small CUDA system, the engine may evaluate the force rows alongside the virial. A forces-only call follows a different schedule.
 

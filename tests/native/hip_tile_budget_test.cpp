@@ -48,6 +48,7 @@ struct HipNativeEngineImpl {
   int64_t lr_need_new(int64_t) { return 0; }
   int64_t sph_need(int64_t, int64_t Ne, bool grads) { return Ne * int64_t(sizeof(fp)) * (grads ? 2 : 1); }
   template <class F> bool blocks_fit(const F& need, double avail, int&) { return double(need()) <= avail; }
+  bool domain_fits(int64_t, int64_t, bool, double) { return true; }
   int64_t edges_missing(int64_t) { return 0; }
   int untiled_way = -1;
   int64_t choose_tile_rows(int64_t, int64_t, bool);

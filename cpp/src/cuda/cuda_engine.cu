@@ -3079,7 +3079,8 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
     // lazy estimate does not count, and a later call runs out of memory)
     // TM_COUNTS_REGEN=0: only a graph still without edges regenerates by itself (A/B)
     static const bool counts_regen = env_on("TM_COUNTS_REGEN");
-    const bool counts = g.counts_only || (g.counts_built && counts_regen);
+    // A domain in one tile runs as an untiled graph does (owned_view), from edges made once
+    const bool counts = (g.counts_only || (g.counts_built && counts_regen)) && !E.domain_tile(E.active_tile_rows);
     E.regen_want = E.regen_mode != 0 && (E.regen_mode == 1 || lazy || counts) && E.active_tile_rows &&
                    E.cells_version == E.version && g.internal_shifts && E.cl_xw.p;
     E.regen_active = false;
@@ -3095,10 +3096,11 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
       E.plan_key[0] = -1;
     }
     E.hk_plan = E.choose_hkeep(N, Ne, grads, E.active_tile_rows);  // host keep of replaying layers (W2)
-    // regenerate once (TM_REGEN_ONCE round 2): the edges materialised here instead of regenerated in every pass;
-    // the tile lists stay lazy (the plan was chosen for them)
-    if (E.regen_want && g.counts_only && E.choose_regen_once(N, Ne, grads, E.active_tile_rows)) {
-      E.materialise_edges();
+    // regenerate once (TM_REGEN_ONCE round 2): the edges materialised here instead of regenerated in every pass, and kept
+    // for the next calls on this graph (MD steps between two lists); the tile lists stay lazy (the plan was chosen for
+    // them)
+    if (E.regen_want && g.counts_built && E.choose_regen_once(N, Ne, grads, E.active_tile_rows)) {
+      E.materialise_edges();  // (nothing to do when an earlier call has made them)
       E.regen_want = false;
     } else if (g.sender_keep.p || g.ishp_keep.p) {
       g.sender_keep = DBuf<int32_t>();
