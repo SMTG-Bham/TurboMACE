@@ -35,7 +35,8 @@ namespace {
 constexpr int kSumColumns = 8;  // e_pair, e_atm, six virial components
 
 // Whether an evaluation finds its sites in pencils of bins (pencils.cuh) instead of in a neighbour list: TM_D3_LIST=0
-// for any number of atoms and 1 for none. Smaller systems are faster with the list, which then lasts for many steps.
+// for any number of atoms and 1 for none. An evaluation takes as long with a list that is there already at 1,500 to
+// 3,000 atoms on a B200, and a fifth longer at 1,500 on an A100. Smaller systems are faster with it.
 bool prefer_pencils(std::size_t n) {
 #ifdef CUDART_VERSION
   constexpr std::size_t least = 2048;

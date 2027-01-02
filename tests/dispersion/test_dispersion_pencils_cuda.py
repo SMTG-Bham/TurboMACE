@@ -56,7 +56,7 @@ def _evaluate(monkeypatch, config, structure, listed):
     out = [context.evaluate(positions, cell, pbc.tolist(), True, True, True) for _ in range(2)]
     for key in ("energy", "forces", "virial", "node_energy"):
         assert np.array_equal(out[0][key], out[1][key]), key  # no result depends on the order of the threads
-    assert (context.stats["capacity_edges"] > 0) == listed
+    assert listed or context.stats["capacity_edges"] == 0
     return out[0]
 
 

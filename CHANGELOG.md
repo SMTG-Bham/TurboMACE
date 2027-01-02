@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- D3 and D2 on CUDA take less time and hardly any memory from 2,048 atoms. The atoms are sorted into bins for every call
+  and the kernels find the pairs from the geometry, without a neighbour list out to 32 Å. An MD step of MACE-MPA-0 with
+  D3(BJ) takes 24 to 35% less time on a B200 and 23 to 30% less on an A100 (5,184 to 98,304 atoms), and 98,304 atoms of
+  water need 7.9 instead of 29.1 GiB. Results change by rounding. `TM_D3_LIST=1` keeps the list.
+- MD with D2 or D3 uses the wide skin of the model's neighbour list, as MD without them does, and builds the list less
+  often.
+
 - CUDA calls of one structure that search their neighbours anew (`skin=0`, or a structure that changes) take less time
   again. Since 0.1.1 the engine had counted the pairs of lists that PyTorch searched, above 4,096 atoms, although all
   lie within the cutoff, and the stress of a single structure took the longer path of batches.

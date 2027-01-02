@@ -10,8 +10,8 @@ namespace vanderfast {
 namespace {
 
 // Atoms in a cube as wide as a pencil. Narrower pencils leave out more of the sites beyond the cutoff, and wider ones are
-// fewer to look at.
-constexpr double kAtomsPerWidth = 1.5;
+// fewer to look at and lie closer together in memory. Measured on a B200 and an A100: 3.3 takes 5% less time than 1.5.
+constexpr double kAtomsPerWidth = 3.3;
 constexpr double kLengthOfBin = 0.25;  // along the pencil, in units of its width
 constexpr double kMostBins = 1 << 24;  // and four for each atom: atoms far apart in space get wider pencils
 
