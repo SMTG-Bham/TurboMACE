@@ -47,7 +47,7 @@ bool CudaEngineImpl::blocks_fit(const std::function<int64_t()>& need, double ava
 }
 
 // A domain that takes no tiles runs its owned rows as one (skip_ghosts in compute), from edges made once if its graph
-// holds only their counts. Tiles are faster than that one with the host offload or with sender lists made in every pass.
+// holds only their counts. Tiles are faster than that one with the host offload or with sender lists made in each pass.
 bool CudaEngineImpl::domain_fits(int64_t N, int64_t Ne, bool grads, double avail) {
   const int64_t rows = tile_cover();
   if (!halo.on || !grads || lr || rows >= N) return true;
