@@ -10,6 +10,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <vector>
 
 #include "../core/ewald_split.hpp"
@@ -114,6 +115,9 @@ void launch_coarse(const WaveView<float>& w, const CoarseView& c, const ChargeVe
 // unit = P 1: z and single before launch_coarse, unit and its sum (``sum``) after it.
 void launch_charge_unit(const ChargeVectors& v, bool sum, cudaStream_t stream);
 
+// The largest and the largest negative coordinate along three axes in each of kVectorBlocks parts of the atoms, [6][blocks].
+void launch_extent(const GeometryView& g, const double (*axis)[3], double* partial, cudaStream_t stream);
+
 // x += P 1 (total - sum x) / sum P 1, after x += d with ``add``.
 void launch_charge_total(const ChargeVectors& v, double* x, double total, bool add, cudaStream_t stream);
 // r = b - v.y, without its mean, which is near ``shift``; the largest |r|, |x| and |b|; d = 0. Then launch_coarse, and the first
@@ -140,8 +144,13 @@ class WaveCharges {
   WaveCharges() = default;
   WaveCharges(cudaMemPool_t pool, cudaStream_t stream, AllocationCounters* counters);
 
-  // Whether the waves give the matrix of ``setup`` to rounding in this cell with pairs up to ``radius``.
-  static bool fits(const EwaldSetup& setup, const std::array<double, 9>& cell, const std::vector<double>& widths, double radius);
+  // Distance up to which near pairs and waves together give the matrix of ``setup`` in this cell, at most ``radius``, and less
+  // than ``vacuum``, as the graph holds no images along directions without periodicity. 0 if there is none.
+  static double cutoff(const EwaldSetup& setup, const std::array<double, 9>& cell, const std::vector<double>& widths, double radius,
+                       double vacuum = std::numeric_limits<double>::infinity());
+
+  // Smallest distance between the atoms and their images along the directions without periodicity. Waits for the device.
+  double vacuum(const GeometryView& g, const std::array<double, 9>& cell, const std::array<bool, 3>& pbc);
 
   // Tables and near pairs of a geometry; ``g`` belongs to the graph and ``wrapped`` lies in the cell.
   void prepare(const GeometryView& g, const GeometryView& wrapped, const D4View& d, const EwaldView& e, const EwaldSetup& setup,
@@ -214,6 +223,8 @@ class WaveCharges {
   DeviceBuffer<ChargeState> state_;
   PinnedBuffer<ChargeState> host_state_;
   PinnedBuffer<long long> host_count_;
+  DeviceBuffer<double> extent_;
+  PinnedBuffer<double> host_extent_;
   ChargeVectors v_{};
 };
 

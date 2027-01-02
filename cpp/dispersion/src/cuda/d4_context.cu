@@ -250,7 +250,7 @@ struct D4Context::Impl {
       setup = converged_ewald(geometry.cell, 0.0, 1.0 / std::sqrt(2.0 * rad_max * rad_max), span);
     }
     const std::size_t s_count = t.z.size();
-    waves_fit = cuda::WaveCharges::fits(setup, geometry.cell, t.rad, parameters.cn_radius());
+    waves_cutoff = cuda::WaveCharges::cutoff(setup, geometry.cell, t.rad, parameters.cn_radius());
     std::vector<double>& diag = host_diag;
     diag.resize(s_count);
     std::vector<double> vir(6 * s_count);
@@ -400,7 +400,8 @@ struct D4Context::Impl {
     const SolveMethod method = choose_method(n);
     // Near pairs and waves instead of a stored matrix, where they give the same numbers.
     bool in_waves = debug == nullptr && optimized() && method != SolveMethod::SmallLu && eeq.solver != ChargeSolver::Direct &&
-                    input.pbc[0] && input.pbc[1] && input.pbc[2] && waves_fit && cuda::prefer_waves(n);
+                    periodic && waves_cutoff > 0.0 && cuda::prefer_waves(n);
+    double near_cutoff = waves_cutoff;
     // MINRES with the optimised kernels stores A of large systems as packed
     // lower-triangle tiles.
     const bool packed_storage = optimized() && method == SolveMethod::Minres && n >= packed_min_atoms;
@@ -460,6 +461,13 @@ struct D4Context::Impl {
     }
     const cuda::GeometryView g = geometry_view(lattice, packed.data());
     const cuda::GeometryView ge = geometry_view(lattice, eeq_pos);
+
+    if (in_waves && !(input.pbc[0] && input.pbc[1] && input.pbc[2])) {
+      near_cutoff = cuda::WaveCharges::cutoff(setup, geometry.cell, model.host().rad, parameters.cn_radius(),
+                                              waves.vacuum(g, geometry.cell, input.pbc));
+      in_waves = near_cutoff > 0.0;
+      if (!in_waves) size_matrix();
+    }
 
     // The list ends where the coordination numbers and the triangles do if the pairs find their sites in pencils.
     const bool in_pencils = debug == nullptr && optimized() && parameters.pair_active() && cuda::prefer_pencils(n, true) &&
@@ -538,7 +546,7 @@ struct D4Context::Impl {
     if (in_waves) {
       const D4SpeciesTables& t = model.host();
       waves.prepare(g, ge, dv, ev, setup, geometry.cell, t.rad, host_diag, species, gv, graph.cn_item_prefix(),
-                    graph.cn_items(), parameters.cn_radius());
+                    graph.cn_items(), near_cutoff);
       timer.mark("eeq_setup");
       qx.resize(np);
       // An indefinite or unconverged system is left to the stored matrix.
@@ -851,7 +859,7 @@ struct D4Context::Impl {
   cuda::NeighborCache neighbors;
   cuda::PencilSearch pencils;
   cuda::WaveCharges waves;
-  bool waves_fit = false;          // of the cell of ``setup``
+  double waves_cutoff = 0.0;       // of near pairs in the cell of ``setup``, 0 if it needs the stored matrix
   std::vector<double> host_diag;   // [species] diagonal of the periodic Coulomb matrix
   EwaldSetup setup;
   bool ewald_valid = false;

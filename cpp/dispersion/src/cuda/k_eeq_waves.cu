@@ -496,6 +496,23 @@ __global__ void charge_direction_kernel(ChargeVectors v, int parity, double tole
   v.state->phase[1 - parity] = !(rho >= 0.0 && rho <= DBL_MAX) ? 3 : rho <= tolerance2 * first ? 2 : 1;
 }
 
+__global__ void extent_kernel(GeometryView g, math::Vec3 a0, math::Vec3 a1, math::Vec3 a2, double* __restrict__ partial) {
+  __shared__ double shared[kVectorWarps];
+  const Range range = block_range(g.n);
+  const math::Vec3 axis[3] = {a0, a1, a2};
+  for (int k = 0; k < 3; ++k) {
+    double most = -DBL_MAX, least = -DBL_MAX;  // of the coordinate and of its negative
+    for (int i = range.begin + static_cast<int>(threadIdx.x); i < range.end; i += kVectorThreads) {
+      const double4_32a x = g.pos[i];
+      const double f = x.x * axis[k].x + x.y * axis[k].y + x.z * axis[k].z;
+      most = fmax(most, f);
+      least = fmax(least, -f);
+    }
+    publish(partial, 2 * k, over_block(most, shared, true));
+    publish(partial, 2 * k + 1, over_block(least, shared, true));
+  }
+}
+
 // unit = P 1: first z = 1, then the sum of what the preconditioner makes of it.
 __global__ void charge_unit_kernel(ChargeVectors v) {
   const int i = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
@@ -837,6 +854,12 @@ void launch_coarse(const WaveView<float>& w, const CoarseView& c, const ChargeVe
   coarse_solve_kernel<<<warp_grid(w.slots), kWarpBlock, 0, stream>>>(w, c, field, phase);
   VF_LAUNCH_CHECK(stream);
   launch_wave_values(w, static_cast<const float*>(field), v.z, phase, stream);
+}
+
+void launch_extent(const GeometryView& g, const double (*axis)[3], double* partial, cudaStream_t stream) {
+  const math::Vec3 a0{axis[0][0], axis[0][1], axis[0][2]}, a1{axis[1][0], axis[1][1], axis[1][2]}, a2{axis[2][0], axis[2][1], axis[2][2]};
+  extent_kernel<<<kVectorBlocks, kVectorThreads, 0, stream>>>(g, a0, a1, a2, partial);
+  VF_LAUNCH_CHECK(stream);
 }
 
 void launch_charge_unit(const ChargeVectors& v, bool sum, cudaStream_t stream) {
