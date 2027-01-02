@@ -1036,6 +1036,8 @@ internal coordinates or a changing composition, use `model.compute(atoms)`.
 
 `Committee(["m0.tmace", "m1.tmace"])` from `turbomace.committee` evaluates several models on the same structures. `compute` returns the mean, individual predictions (`*_comm`), population variances (`*_var`), and the per-atom force deviation (`force_dev`) when forces are requested.
 
+On CUDA the members run one after the other and share one workspace: the features of the atoms, the geometry of the edges and the tile buffers. Each further member then adds only its radial tables and its copy of the neighbour list. `tm.SumModel` shares it too. `TM_SHARE_WORKSPACE=0` gives every model its own. Do not evaluate two members at the same time from different threads: the second waits for the first.
+
 Pass `affine=True` to let the committee evaluate a smaller set of members when their final scalar readouts share an exact affine relation. The constructor compares the programs and certifies the readout weights. All member predictions and variances remain available. Full-rank committees and members with different nonlinear features run directly. MD and relaxation compute the force variance from the selected forces. Setting `max_force_dev` uses every member for the stopping decision.
 
 For additive corrections on CPU or CUDA, `tm.SumModel(first, second)` sums the predictions of its component potentials. A fixed-charge `tm.Electrostatics` component supports Ewald, particle-mesh Ewald and damped shifted-force sums. See the [potential API](../reference/modules/turbomace.rst) for charge inputs and boundary conditions.

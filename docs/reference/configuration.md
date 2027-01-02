@@ -501,6 +501,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_GRAPH_OVERLAP=0` | Disable overlapping an SM80 graph replacement with the current call. By default this applies to eligible untiled fp32 spline force and virial calls with static I/O in the automatic 2,048–4,096 atom window. Staged data, checkpointing and forced graph modes retain their original schedule. |
 | `TM_GRAPH_RESIZE=0` | Keep the earlier CUDA graph update policy. With default settings, fp32 and mixed single-system calls on a full A100 or B200 re-instantiate the executable on a change to 128–768 atoms. Fixed-size trajectories still use in-place updates. Explicit `TM_GRAPH_UPDATE` takes precedence. |
 | `TM_GRAPH_USER_STREAM=0` | Replay CUDA graphs on the engine's stream instead of the caller's. |
+| `TM_SHARE_WORKSPACE=0` | Give each model of a `Committee` or `SumModel` on CUDA a workspace of its own. By default the models keep one between them, as they run one after the other. |
 | `TM_SHORT_CONV=0` | Disable the short basis and compact receiver extensions, retaining the earlier A100 mixed schedule at 192–288 atoms. |
 | `TM_FORCE_PREFETCH=0` | Disable early loads of the force gather indices on eligible degree-three graphs at 128–512 atoms on A100 and 208–296 atoms in mixed precision on B200. |
 | `TM_SM80_REBUILD=0` | Restore the previous native fp32 search on SM80. By default a fixed-cell rebuild at 8,193–65,536 atoms can use a stable radix sort and defer fractional coordinates until the cell changes. |

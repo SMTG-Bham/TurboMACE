@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The models of a `Committee` or a `SumModel` on CUDA share one workspace, as they run one after the other. Before, each
+  kept the features, the edge geometry and the tile buffers of its last call. MEASURED `TM_SHARE_WORKSPACE=0` gives
+  each model its own again.
+
 - CUDA calls of one structure that search their neighbours anew (`skin=0`, or a structure that changes) take less time
   again. Since 0.1.1 the engine had counted the pairs of lists that PyTorch searched, above 4,096 atoms, although all
   lie within the cutoff, and the stress of a single structure took the longer path of batches.
