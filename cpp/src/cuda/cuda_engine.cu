@@ -3061,10 +3061,11 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
       E.plan_key[0] = -1;
     }
     E.hk_plan = E.choose_hkeep(N, Ne, grads, E.active_tile_rows);  // host keep of replaying layers (W2)
-    // regenerate once (TM_REGEN_ONCE round 2): the edges materialised here instead of regenerated in every pass;
-    // the tile lists stay lazy (the plan was chosen for them)
-    if (E.regen_want && g.counts_only && E.choose_regen_once(N, Ne, grads, E.active_tile_rows)) {
-      E.materialise_edges();
+    // regenerate once (TM_REGEN_ONCE round 2): the edges materialised here instead of regenerated in every pass, and kept
+    // for the next calls on this graph (MD steps between two lists); the tile lists stay lazy (the plan was chosen for
+    // them)
+    if (E.regen_want && g.counts_built && E.choose_regen_once(N, Ne, grads, E.active_tile_rows)) {
+      E.materialise_edges();  // (nothing to do when an earlier call has made them)
       E.regen_want = false;
     } else if (g.sender_keep.p || g.ishp_keep.p) {
       g.sender_keep = DBuf<int32_t>();

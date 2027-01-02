@@ -730,13 +730,15 @@ struct CudaEngineImpl {
   // Regenerate once (TM_REGEN_ONCE round 2): a call that would regenerate a counts-only graph's edges in every
   // pass (two forward, two backward per tile at two layers) instead materialises them once (materialise_edges: one
   // regeneration pass, 5 bytes per edge kept) when that fits beside the plan, the next counts-only neighbour search and
-  // a reserve (choose_regen_once). The edges are the same in the same order, so results are bit-identical.
+  // a reserve (choose_regen_once). The edges are the same in the same order, so results are bit-identical. Later calls on
+  // the same graph keep them while that holds, and a call that regenerates instead frees them.
   // 0 off, 1 when it fits (default; it was opt-in until the capacity runs of 17 November), 2 always (tests).
   int regen_once_mode = [] {
     const char* e = std::getenv("TM_REGEN_ONCE");
     return e && *e ? std::max(0, std::min(2, std::atoi(e))) : 1;
   }();
   bool choose_regen_once(int64_t N, int64_t Ne, bool grads, int64_t rows);
+  int64_t made_edges_held() const;  // bytes of the edges made by an earlier call, which this one may keep or free
   bool regen_once_fits(int64_t N, int64_t Ne, bool grads, int64_t rows, double room, bool debug);
   bool regen_once_possible(int64_t Ne, bool grads, int64_t rows) const;
   bool regen_want = false;  // this call: regenerate if the plan is fully tiled

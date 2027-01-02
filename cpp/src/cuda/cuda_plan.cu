@@ -1614,13 +1614,19 @@ bool CudaEngineImpl::regen_once_possible(int64_t Ne, bool grads, int64_t rows) c
   return regen_once_mode != 0 && rows && grads && !h_offload && !halo.on && Ne < (int64_t(1) << 31);
 }
 
+int64_t CudaEngineImpl::made_edges_held() const {
+  auto bytes = [](const auto& b) { return int64_t(b.n * sizeof(*b.p)); };
+  if (!regen_want || !g.counts_built || g.counts_only) return 0;
+  return bytes(g.sender) + bytes(g.ishp) + bytes(g.ish8) + bytes(g.ish32);
+}
+
 bool CudaEngineImpl::choose_regen_once(int64_t N, int64_t Ne, bool grads, int64_t rows) {
   if (regen_once_mode == 0 || !rows || !grads) return false;
   if (regen_once_mode == 2) return true;
   if (!regen_once_possible(Ne, grads, rows)) return false;  // (memory is short with the offload or a halo)
   size_t free_b = 0, total_b = 0;
   CK(cudaMemGetInfo(&free_b, &total_b));
-  const int64_t held = room_held("regen once", free_b);
+  const int64_t held = room_held("regen once", free_b) + made_edges_held();
   return regen_once_fits(N, Ne, grads, rows, double(int64_t(free_b) + held), env_flag("TM_DEBUG"));
 }
 
@@ -1708,13 +1714,13 @@ uint32_t CudaEngineImpl::choose_keep(int64_t N, int64_t Ne, bool grads, int64_t 
   if (!grads || !rows) return 0;
   if (keep_mode >= 0) return keep_mode == 1 ? ~0u : 0u;
   if (keep_key[0] == N && keep_key[1] == Ne && keep_key[2] == int64_t(grads) && keep_key[3] == rows &&
-      keep_key[4] == int64_t(checkpoint) && keep_key[5] == int64_t(regen_want && g.counts_only))
+      keep_key[4] == int64_t(checkpoint) && keep_key[5] == int64_t(regen_want && g.counts_built))
     return keep_chosen;
   auto bytes = [](const auto& b) { return int64_t(b.n * sizeof(*b.p)); };
   const DValue& Yv = values[size_t(Y_id)];
   size_t free_b = 0, total_b = 0;
   CK(cudaMemGetInfo(&free_b, &total_b));
-  const int64_t held = room_held("keep", free_b);
+  const int64_t held = room_held("keep", free_b) + made_edges_held();
   // the dry-run estimate matches the real peak to about 0.1 GiB (MACE-OFF23 small, 5.18M atoms): a fixed reserve
   // of 3 GiB or 5% instead of 15%, which made 5.18M atoms replay a layer that fitted
   const double total_room = double(int64_t(free_b) + held);
@@ -1726,7 +1732,7 @@ uint32_t CudaEngineImpl::choose_keep(int64_t N, int64_t Ne, bool grads, int64_t 
   // pushed out the edges and the whole-tile gH rows, and the regeneration cost more than replaying layer 0 from the
   // host keep saved (L-BFGS 4.90 -> 5.30 s per evaluation).
   static const bool keep_regen = env_on("TM_KEEP_REGEN");
-  const bool weigh_regen = keep_regen && regen_want && g.counts_only && regen_once_mode == 1 &&
+  const bool weigh_regen = keep_regen && regen_want && g.counts_built && regen_once_mode == 1 &&
                            regen_once_possible(Ne, grads, rows);
   tile_keep = 0;
   tiled_need(N, Ne, grads, rows);  // segment count
@@ -1761,7 +1767,7 @@ uint32_t CudaEngineImpl::choose_keep(int64_t N, int64_t Ne, bool grads, int64_t 
   keep_key[2] = int64_t(grads);
   keep_key[3] = rows;
   keep_key[4] = int64_t(checkpoint);
-  keep_key[5] = int64_t(regen_want && g.counts_only);
+  keep_key[5] = int64_t(regen_want && g.counts_built);
   return keep_chosen;
 }
 
