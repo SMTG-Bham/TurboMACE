@@ -1078,6 +1078,9 @@ can also increase fp32 errors.
 | `TM_ATT_FUSE=0` | Disable fusion of elementwise CPU attention operations. |
 | `TM_ATT_GEMM=0/blas/kernel` | Select BLAS or the packed kernel for CPU attention matrix products. The default is packed on x86-64 builds with FMA and either AVX2 or AVX-512F, and BLAS elsewhere. Value 0 selects the earlier threaded split. |
 | `TM_BLAS_SCOPE=0` | Use the legacy process-wide OpenBLAS thread setting. |
+| `TM_CONV_BASIS=0` | Form the radial weights of every edge in the first CPU convolution too. By default this convolution, whose input depends on the element alone, sums the last hidden layer of the radial network over the edges of each neighbour element, and its channels follow in one matrix product per atom and element. This needs a spline table, scalar inputs from the embedding of the element and at most 16 harmonics in all paths. Results change by rounding. CUDA has its own path under the same switch. |
+| `TM_CONV_FOLD=0` | Keep the linear layer behind the first CPU convolution apart. By default `TM_CONV_BASIS` multiplies its matrices into its own products, which then give the output of both. With a matrix for each element of the atom, as in MACE-MPA-0, this holds up to 8,388,608 numbers in all, for the 11 elements that an engine with 128 channels has seen at most. Results change by rounding. |
+| `TM_CONV_ORDER=0` | Take the edges of an atom in list order in the CPU convolutions that read more than 512 columns of the radial table, as in the last layer of MACE-MPA-0. By default they follow the element and the distance of the neighbour, so that one edge after the other reads the same table rows. Results change by rounding. |
 | `TM_CONV_CC=0` | Read every CPU convolution channel count at runtime. |
 | `TM_CONV_CHUNK=n` | Set nodes per dynamically scheduled CPU convolution chunk. Automatic sizes range from 1 to 4. |
 | `TM_CONV_FUSE_PART=0` | Disable partial reverse-edge fusion on asymmetric neighbour lists. |

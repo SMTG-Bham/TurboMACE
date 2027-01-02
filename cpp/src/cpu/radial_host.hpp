@@ -1202,8 +1202,8 @@ struct RadialOp : Op, RadialFn {
     using CT = std::common_type_t<real, O>;
     const real* T = table_rd() + size_t(row) * size_t(bs_stride) + col0;
     const int64_t st = bs_stride;
-    double w[6];
-    bspline_row_weights(ts, w);
+    double w[12];
+    bspline_row_weights(ts, w, dout != nullptr);
     if constexpr (std::is_same_v<real, double>) {
       const CT w0 = w[0], w1 = w[1], w2 = w[2], w3 = w[3], w4 = w[4], w5 = w[5];
       for (int64_t c = 0; c < ncol; ++c)
@@ -1214,9 +1214,8 @@ struct RadialOp : Op, RadialFn {
                                           simd::madd<CT>(w1, T[c + st],
                                                          simd::madd<CT>(w3, T[c + 3 * st], w2 * T[c + 2 * st]))))));
       if (!dout) return;
-      bspline::derivative_weights(ts, w);
-      for (double& x : w) x *= inv_h;
-      const CT d0 = w[0], d1 = w[1], d2 = w[2], d3 = w[3], d4 = w[4], d5 = w[5];
+      for (int k = 6; k < 12; ++k) w[k] *= inv_h;
+      const CT d0 = w[6], d1 = w[7], d2 = w[8], d3 = w[9], d4 = w[10], d5 = w[11];
       for (int64_t c = 0; c < ncol; ++c)
         dout[c] = O(simd::madd<CT>(
             d5, T[c + 5 * st],
@@ -1235,9 +1234,8 @@ struct RadialOp : Op, RadialFn {
                                                  simd::madd<CT>(w3, D[c + 3 * st],
                                                                 simd::madd<CT>(w0, D[c], w4 * CT(D[c + 4 * st]))))));
       if (!dout) return;
-      bspline::slope_weights(ts, w);
-      for (int k = 0; k < 5; ++k) w[k] *= inv_h;
-      const CT q0 = CT(w[0]), q1 = CT(w[1]), q2 = CT(w[2]), q3 = CT(w[3]), q4 = CT(w[4]);
+      for (int k = 6; k < 11; ++k) w[k] *= inv_h;
+      const CT q0 = CT(w[6]), q1 = CT(w[7]), q2 = CT(w[8]), q3 = CT(w[9]), q4 = CT(w[10]);
       for (int64_t c = 0; c < ncol; ++c)
         dout[c] = O(simd::madd<CT>(q2, D[c + 2 * st],
                                    simd::madd<CT>(q1, D[c + st],
@@ -1280,14 +1278,11 @@ struct RadialOp : Op, RadialFn {
     double ts, ih;
     spline_locate(pair_table[s * n_el + u], r, row, ts, ih);
     if (bspl) {  // the row weights instead of t
-      double w[6];
-      bspline_row_weights(ts, w);
+      double w[12];
+      bspline_row_weights(ts, w, inv_h != nullptr);
       for (int k = 0; k < 6; ++k) t[k] = real(w[k]);
       if (inv_h) {
-        w[5] = 0;
-        if constexpr (std::is_same_v<real, double>) bspline::derivative_weights(ts, w);
-        else bspline::slope_weights(ts, w);
-        for (int k = 0; k < 6; ++k) t[6 + k] = real(w[k] * ih);
+        for (int k = 6; k < 12; ++k) t[k] = real(w[k] * ih);
         *inv_h = 1;
       }
       return table_rd() + size_t(row) * size_t(bs_stride);
@@ -1302,11 +1297,9 @@ struct RadialOp : Op, RadialFn {
   void spline_rows(const Graph& g, const int64_t* e, int n, const void** rows, real* t, int64_t stride,
                    real* inv_h) const override {
     if (!bspl || !use_spline || xtab) return RadialFn::spline_rows(g, e, n, rows, t, stride, inv_h);
-    constexpr int W = 8;
-    typedef double vec __attribute__((vector_size(W * sizeof(double))));
-    for (int a = 0; a < n; a += W) {
-      const int m = std::min(W, n - a);
-      vec ts = {}, ih = {}, w[12];
+    for (int a = 0; a < n; a += kLanes) {
+      const int m = std::min(kLanes, n - a);
+      lanes ts = {}, ih = {}, w[12];
       for (int i = 0; i < m; ++i) {
         const int64_t q = e[a + i];
         const double r = g.r[q];
@@ -1318,14 +1311,9 @@ struct RadialOp : Op, RadialFn {
         ts[i] = x, ih[i] = y;
         rows[a + i] = table_rd() + size_t(row) * size_t(bs_stride);
       }
-      w[5] = w[11] = vec{};
-      if constexpr (std::is_same_v<real, double>) bspline::weights(ts, w);
-      else bspline::value_weights(ts, w);
-      if (inv_h) {
-        if constexpr (std::is_same_v<real, double>) bspline::derivative_weights(ts, w + 6);
-        else bspline::slope_weights(ts, w + 6);
+      bspline_row_weights(ts, w, inv_h != nullptr);
+      if (inv_h)
         for (int k = 6; k < 12; ++k) w[k] *= ih;
-      }
       for (int i = 0; i < m; ++i) {
         for (int k = 0; k < (inv_h ? 12 : 6); ++k) t[(a + i) * stride + k] = real(w[k][i]);
         if (inv_h) inv_h[(a + i) * stride] = 1;
@@ -1368,10 +1356,22 @@ struct RadialOp : Op, RadialFn {
   }
   // The row weights of layout 4: fp64 the six of c, fp32 the five of D. One copy out of line: inlined into bspline_eval
   // and spline_row the compiler may contract the polynomials differently, and the two must agree to the bit.
-  __attribute__((noinline)) static void bspline_row_weights(double t, double* w) {
-    w[5] = 0;
+  // slope: the weights of dR/dt too, from w[6]. Every path takes kLanes edges, or fills up with zeros.
+  static constexpr int kLanes = 8;
+  typedef double lanes __attribute__((vector_size(kLanes * sizeof(double))));
+  __attribute__((noinline)) static void bspline_row_weights(const lanes& t, lanes* w, bool slope) {
+    w[5] = lanes{};
     if constexpr (std::is_same_v<real, double>) bspline::weights(t, w);
     else bspline::value_weights(t, w);
+    if (!slope) return;
+    w[11] = lanes{};
+    if constexpr (std::is_same_v<real, double>) bspline::derivative_weights(t, w + 6);
+    else bspline::slope_weights(t, w + 6);
+  }
+  static void bspline_row_weights(double t, double* w, bool slope) {
+    lanes v[12];
+    bspline_row_weights(lanes{t}, v, slope);
+    for (int k = 0; k < (slope ? 12 : 6); ++k) w[k] = v[k][0];
   }
   // exact mode, out of line so that eval's spline path stays as small as before
   __attribute__((noinline)) void eval_exact(const Graph& g, int64_t e, int s, int t, int64_t col0, int64_t ncol,

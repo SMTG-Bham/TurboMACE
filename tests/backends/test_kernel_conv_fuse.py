@@ -355,7 +355,7 @@ TILE_SWITCHES = ("TM_CONV_TILE", "TM_CONV_TILE_EDGES", "TM_CONV_FWD", "TM_CONV_S
                  "TM_CONV_SKIP", "TM_DEBUG", "TM_CONV_TILE_ZMM", "TM_SPLINE_ILV", "TM_BSPLINE")
 PART_SWITCHES = ("TM_CONV_REVT", "TM_CONV_FUSE", "TM_CONV_FUSE_PART", "TM_CONV_ONEPASS", "TM_CONV_BWD_ZMM",
                  "TM_CONV_BWD_ROWS", "TM_CONV_SEND_ROWS", "TM_CONV_WAVE", "TM_CONV_PASS", "TM_SKIP_GHOSTS",
-                 "TM_OVERWRITE") + \
+                 "TM_OVERWRITE", "TM_CONV_BASIS", "TM_CONV_FOLD", "TM_CONV_ORDER") + \
     XPART_SWITCHES + TILE_SWITCHES  # unset in every PART_SCRIPT run, then the run's own settings
 
 
@@ -607,6 +607,44 @@ def test_cpu_conv_sender_rows(tmp_path, isa):
             assert got[k].tobytes() == got[f"{precision}/{name}/fresh_{graph}/{output}"].tobytes(), k
     for graph in ("sym", "halo", "thin"):
         assert not np.array_equal(got[f"fp32/wide/{graph}/forces"], paired[f"fp32/wide/{graph}/forces"]), graph
+
+
+@pytest.mark.parametrize("isa", isa_params())
+def test_cpu_conv_first_layer(tmp_path, isa):
+    """TM_CONV_BASIS: the first convolution sums the last hidden layer of the radial network over the edges of each
+    neighbour element, and its channels follow in one product per atom and element, with the linear layer behind it
+    multiplied in (TM_CONV_FOLD) where that reads nothing else: with one matrix, or one for each element of the atom.
+    - Against the convolution per edge, and without that linear layer, results agree to rounding and the forces differ.
+    - TM_CONV_ORDER=0 takes the edges of an atom in the order of the list where a later layer reads more than 512
+      radial weights: again to rounding.
+    - Cases that the path does not take keep their bytes: the exact radial network, and models without the plain
+      embedding of the element.
+    - The bytes depend neither on the threads, nor on the blocks of atoms, nor on the calls an engine has seen before.
+    On a periodic list, a domain halo, whose ghost atoms send, and a list with missing and repeated edges."""
+    cases = _export_cases(tmp_path, [
+        ("residual", {}, {}),
+        ("density", dict(VARIANTS["density"]), {}),
+        ("wide", dict(hidden="64x0e+64x1o", max_ell=3, correlation=2), {}),
+        ("agnesi_zbl", dict(VARIANTS["agnesi_zbl"]), {}),
+        ("exact", {}, dict(radial="exact")),
+    ])
+    run = lambda threads="4", **kw: _run_part(  # noqa: E731
+        tmp_path, cases, dict(TM_ISA=isa, OMP_NUM_THREADS=threads, **kw))[0]
+    got, edges, apart = run(), run(TM_CONV_BASIS="0"), run(TM_CONV_FOLD="0")
+    _close(got, edges)
+    _close(got, apart)
+    _close(got, run(TM_CONV_ORDER="0"))
+    same = [run("1"), run("16"), run(TM_NODE_RUNS="0"), run(TM_NODE_BLOCK="5", TM_NODE_RUN_MIN="0"), run(TM_PLAN="0")]
+    for k in got:
+        precision, name, graph, output = k.split("/")
+        for other in same:
+            assert got[k].tobytes() == other[k].tobytes(), k
+        if name == "exact":
+            assert got[k].tobytes() == edges[k].tobytes(), k
+        elif output == "forces":
+            assert got[k].tobytes() != edges[k].tobytes() != apart[k].tobytes() != got[k].tobytes(), k
+        if graph in ("halo_moved", "thin_moved"):
+            assert got[k].tobytes() == got[f"{precision}/{name}/fresh_{graph}/{output}"].tobytes(), k
 
 
 SAME_SUMS_SCRIPT = """

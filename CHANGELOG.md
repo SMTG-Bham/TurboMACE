@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- The convolutions take less time on CPUs. The first one, whose input depends on the element alone, sums the last hidden
+  layer of the radial network over the edges of each neighbour element instead of forming the radial weights of every
+  edge, and takes the linear layer behind it along (`TM_CONV_BASIS`, `TM_CONV_FOLD`). In the later ones eight edges of
+  an atom share the rows they read, and with many radial weights, as in MACE-MPA-0, an atom takes its edges in the order
+  of their lengths (`TM_CONV_ORDER`). The places in the radial table, the spherical harmonics and the gradient of each
+  edge are formed for 8 or 16 edges at a time. @@NUMBERS@@ Results change by rounding.
+
 - CPU force calls take a block of 12 atoms through all operations between two convolutions before the next block, which
   keeps what they write in the caches. With 72 cores the calls take 7 to 25% less time in MACE-MPA-0 for 135 to 40,000
   atoms and 20 to 41% less in MACE-OFF23 small for 192 to 5,184 atoms of water. The values that only these operations

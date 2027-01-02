@@ -1587,7 +1587,7 @@ struct ConvBasis {
   virtual void prepare(Engine& eng, const Graph& g) = 0;
   virtual void forward(Engine& eng, const Graph& g) = 0;
   virtual void backward(Engine& eng, const Graph& g, bool set_y) = 0;  // set_y: dE/dY is not zeroed yet
-  virtual bool fold(const LinearPaths& linear, int to) = 0;  // the linear op, whose output is value `to`
+  virtual bool fold(const Engine& eng, const LinearPaths& linear, int to) = 0;  // the linear op, whose output is value `to`
   virtual void unfold() = 0;
 };
 struct ConvBasisSpec {
@@ -2630,9 +2630,9 @@ struct ConvOp : Op {
   bool by_length() const { return conv_order() && rmap_ && wncol > 512; }
   std::unique_ptr<ConvBasis> basis_;
   bool basis_asked_ = false;
-  bool fold(Engine&, const Op& linear) override {
+  bool fold(Engine& eng, const Op& linear) override {
     LinearPaths p;
-    return basis_ && linear.linear_paths(p) && basis_->fold(p, linear.out);
+    return basis_ && linear.linear_paths(p) && basis_->fold(eng, p, linear.out);
   }
   void unfold() override {
     if (basis_) basis_->unfold();
@@ -3146,72 +3146,98 @@ struct ConvOp : Op {
     pass_ok_ = pass_ok_ && ps_ny <= kPassY;
     return pass_ok_;
   }
-  // T of an instruction's pairs as a product of its harmonics, a vector of pairs at a time, and dE/dY from the pairs'
-  // dE/dT. The pairs of instruction ii have the slots from ps_slot[ii], and its part of dE/dr the one after them.
+  // What the backward of an edge reads of an instruction. T of its pairs is a product of its d harmonics, a vector of pairs
+  // at a time, and dE/dY one of the pairs' dE/dT. The pairs have the slots from `slot`, and the instruction's part of
+  // dE/dr the one after them. direct: T are the harmonics themselves, at most 8.
   using PassY = std::conditional_t<sizeof(real) == 4, TileY, TileZ>;  // 8 harmonics
-  std::vector<int> ps_slot, ps_d;
-  std::vector<real, AlignedAlloc<real>> ps_t, ps_y;  // by instruction: [d][pairs, padded], [pairs][d, padded]
-  int ps_ny = 0;                                     // one more than the last harmonic read
+  struct PassIns {
+    int slot, np, d, sh, tw, yw;  // tw, yw: np and d padded to vectors
+    size_t t, y;                  // into ps_t: [d][tw], ps_y: [np][yw]
+    bool direct;
+    int64_t in, in_w, out, out_w;  // the blocks of dE/dH and of dE/dout: offset and width
+  };
+  std::vector<PassIns> ps;
+  std::vector<real, AlignedAlloc<real>> ps_t, ps_y;
+  int ps_ny = 0;  // one more than the last harmonic read
   void plan_pass_pairs() {
     constexpr int W = TileZ::W, D = PassY::W;
-    ps_slot.clear(), ps_d.clear(), ps_t.clear(), ps_y.clear();
+    ps.clear(), ps_t.clear(), ps_y.clear();
     ps_ny = 0;
     int slots = 0;
     for (const Instr& I : ins) {
       const int np = int(I.pM.size()), d = pass_d(I), w = (np + W - 1) / W * W, h = (d + D - 1) / D * D;
-      const size_t t = ps_t.size(), y = ps_y.size();
-      ps_t.resize(t + size_t(d * w), real(0));
-      ps_y.resize(y + size_t(np * h), real(0));
+      ps.push_back({slots, np, d, int(I.sh_off), w, h, ps_t.size(), ps_y.size(), I.direct_y && np <= D,
+                    ir_in.b[size_t(I.in_block)].off, I.d1 * C, ir_out.b[size_t(I.out_block)].off, I.d2 * C});
+      ps_t.resize(ps_t.size() + size_t(d * w), real(0));
+      ps_y.resize(ps_y.size() + size_t(np * h), real(0));
       for (int p = 0; p < np; ++p)
         for (int k = I.pair_k[size_t(p)]; k < I.pair_k[size_t(p) + 1]; ++k) {
           const int m = I.tm2[size_t(k)];
-          ps_t[t + size_t(m * w + p)] += I.tcg[size_t(k)];
-          ps_y[y + size_t(p * h + m)] += I.tcg[size_t(k)];
+          ps_t[ps.back().t + size_t(m * w + p)] += I.tcg[size_t(k)];
+          ps_y[ps.back().y + size_t(p * h + m)] += I.tcg[size_t(k)];
         }
-      ps_slot.push_back(slots);
-      ps_d.push_back(d);
       slots += np + 1;
-      ps_ny = std::max(ps_ny, I.sh_off + d);
+      ps_ny = std::max(ps_ny, int(I.sh_off) + d);
     }
   }
   static int pass_d(const Instr& I) { return 1 + (I.tm2.empty() ? 0 : *std::max_element(I.tm2.begin(), I.tm2.end())); }
-  // The backward of edge a of receiver n. gh: the sender's row of the block, or null for no sender term.
-  void pass_edge(RowEdge& a, const int64_t* woff, bool bs, int64_t N, int64_t n, const real* H, const NodeRows& GO,
-                 const real* Yd, real* Yg, int64_t nY, real* gh, real* gr) const {
-    using V = TileZ;
-    typedef V::v vec;
-    constexpr int W = V::W;
-    const int64_t Cn = C;
-    alignas(64) real T[kPassSlots + W], gT[kPassSlots + 4];
-    const real* const Y = Yd + a.e * nY;
-    const real* c = ps_t.data();
-    for (size_t ii = 0; ii < ins.size(); ++ii) {  // (a vector may reach into the slots of the next instruction)
-      const Instr& I = ins[ii];
-      const int np = int(I.pM.size()), w = (np + W - 1) / W * W, d = ps_d[ii];
-      for (int p = 0; p < np; p += W) {
-        vec t = V::bcast(Y[I.sh_off]) * V::load(c + p);
-        for (int m = 1; m < d; ++m) t = simd::vmadd(V::bcast(Y[I.sh_off + m]), V::load(c + m * w + p), t);
-        V::store(T + ps_slot[ii] + p, t);
+  // The backward of up to kPassEdges edges a of receiver n. gh: of each edge the sender's row of the block, no two alike,
+  // or null for no sender term. An instruction takes one edge after the other, so that they share its rows of dE/dout
+  // and, where their distances are alike, of the radial table.
+  static constexpr int kPassEdges = 8;
+  void pass_edges(RowEdge* a, int count, const int64_t* woff, bool bs, int64_t N, int64_t n, const real* H,
+                  const NodeRows& GO, const real* Yd, real* Yg, int64_t nY, real* const* gh, real* gr) const {
+    alignas(64) real T[kPassEdges][kPassSlots + TileZ::W], gT[kPassEdges][kPassSlots + TileZ::W];
+    const int ni = int(ps.size());
+    const PassIns* const I = ps.data();
+    for (int k = 0; k < count; ++k) pass_T(Yd + a[k].e * nY, T[k]);
+    for (int i = 0; i < ni; ++i) {
+      const real* const go = GO.at(I[i].out, I[i].out_w, n);
+      const PassFn f = pass_[size_t(i)][bs][gh[0] != nullptr];
+      for (int k = 0; k < count; ++k) {
+        a[k].woff = woff[i];
+        f(H + N * I[i].in + a[k].s * I[i].in_w, go, I[i].direct ? Yd + a[k].e * nY + I[i].sh : T[k] + I[i].slot, a[k],
+          gT[k] + I[i].slot, gh[k] ? gh[k] + I[i].in : nullptr, C);
       }
-      c += d * w;
     }
-    for (size_t ii = 0; ii < ins.size(); ++ii) {
-      const Instr& I = ins[ii];
-      const auto& Bi = ir_in.b[size_t(I.in_block)];
-      a.woff = woff[ii];
-      pass_[ii][bs][gh != nullptr](H + N * Bi.off + a.s * I.d1 * Cn,
-                                   GO.at(ir_out.b[size_t(I.out_block)].off, I.d2 * Cn, n), T + ps_slot[ii], a,
-                                   gT + ps_slot[ii], gh ? gh + Bi.off : nullptr, Cn);
+    for (int k = 0; k < count; ++k) gr[a[k].e] += pass_Y(gT[k], Yg + a[k].e * nY) * a[k].inv_h;
+  }
+  void pass_T(const real* Y, real* T) const {
+    using V = TileZ;
+    for (const PassIns& I : ps) {  // (a vector may reach into the slots of the next instruction)
+      if (I.direct) continue;
+      const real* const c = ps_t.data() + I.t;
+      for (int p = 0; p < I.np; p += V::W) {
+        typename V::v t = V::bcast(Y[I.sh]) * V::load(c + p);
+        for (int m = 1; m < I.d; ++m) t = simd::vmadd(V::bcast(Y[I.sh + m]), V::load(c + m * I.tw + p), t);
+        V::store(T + I.slot + p, t);
+      }
     }
+  }
+  real pass_Y(const real* gT, real* gY) const {  // returns the edge's dE/dr times the interval
     using P = PassY;
     constexpr int D = P::W;
-    alignas(64) real sY[kPassY + D] = {};
+    alignas(64) real sY[kPassY + D];
+    bool any = false;
     real sum = 0;
-    const real* y = ps_y.data();
-    for (size_t ii = 0; ii < ins.size(); ++ii) {
-      const Instr& I = ins[ii];
-      const int np = int(I.pM.size()), h = (ps_d[ii] + D - 1) / D * D;
-      const real* const t = gT + ps_slot[ii];
+    for (const PassIns& I : ps) {
+      const real* const t = gT + I.slot;
+      sum += t[I.np];
+      if (I.direct) {
+        const __mmask8 m = __mmask8((1u << I.np) - 1);
+        if constexpr (sizeof(real) == 4) {
+          float* const to = reinterpret_cast<float*>(gY + I.sh);
+          _mm256_mask_storeu_ps(to, m, _mm256_add_ps(_mm256_maskz_loadu_ps(m, to), _mm256_maskz_loadu_ps(m, (const float*)t)));
+        } else {
+          double* const to = reinterpret_cast<double*>(gY + I.sh);
+          _mm512_mask_storeu_pd(to, m, _mm512_add_pd(_mm512_maskz_loadu_pd(m, to), _mm512_maskz_loadu_pd(m, (const double*)t)));
+        }
+        continue;
+      }
+      if (!any) std::fill_n(sY, kPassY + D, real(0));
+      any = true;
+      const real* const y = ps_y.data() + I.y;
+      const int h = I.yw, np = I.np;
       for (int o = 0; o < h; o += D) {
         typename P::v s0 = P::zero(), s1 = s0, s2 = s0;
         int p = 0;
@@ -3221,14 +3247,12 @@ struct ConvOp : Op {
           s2 = simd::vmadd(P::bcast(t[p + 2]), P::load(y + (p + 2) * h + o), s2);
         }
         for (; p < np; ++p) s0 = simd::vmadd(P::bcast(t[p]), P::load(y + p * h + o), s0);
-        P::store(sY + I.sh_off + o, P::load(sY + I.sh_off + o) + (s0 + s1 + s2));
+        P::store(sY + I.sh + o, P::load(sY + I.sh + o) + (s0 + s1 + s2));
       }
-      y += np * h;
-      sum += t[np];
     }
-    gr[a.e] += sum * a.inv_h;
-    real* const gY = Yg + a.e * nY;
-    for (int m = 0; m < ps_ny; ++m) gY[m] += sY[m];
+    if (any)
+      for (int m = 0; m < ps_ny; ++m) gY[m] += sY[m];
+    return sum;
   }
 #endif
   // dE/dH of the senders of wave w, whose rows are in buf: the sum of each one's rows in the order of the blocks. With
@@ -3268,7 +3292,7 @@ struct ConvOp : Op {
                      const real* Yd, real* Yg, int64_t nY, real* Tb, real* gT, real* gh, real* gr) const {
     auto rows = gh ? &ConvOp::rows_edge<true, TileY> : &ConvOp::rows_edge<false, TileY>;
 #ifdef TM_CONV_TILE_ZMM_BUILD
-    if (pass_ok_) return pass_edge(a, woff, bs, N, n, H, GO, Yd, Yg, nY, gh, gr);
+    if (pass_ok_) return pass_edges(&a, 1, woff, bs, N, n, H, GO, Yd, Yg, nY, &gh, gr);
     if (conv_bwd_zmm(C)) rows = gh ? &ConvOp::rows_edge<true, TileZ> : &ConvOp::rows_edge<false, TileZ>;
 #endif
     (this->*rows)(a, bs, a.inv_h, N, a.s, n, a.e, H, GO, Yd, Yg, nY, woff, Tb, gT, gh, gr);
@@ -3426,8 +3450,26 @@ struct ConvOp : Op {
             }
 #endif
           }
-          for (int j = 0; j < na; ++j)
+          for (int j = 0; j < na;) {
+#ifdef TM_CONV_TILE_ZMM_BUILD
+            if (pass_ok_) {
+              const int most = ir_in.b.size() > 1 ? kPassEdges : 1;  // (nothing to share with a short row of scalars)
+              real* gh[kPassEdges];
+              int m = 0;
+              for (; m < most && j + m < na; ++m) {
+                gh[m] = row(some[j + m]);
+                int same = 0;
+                while (same < m && (!gh[m] || gh[same] != gh[m])) ++same;
+                if (same < m) break;
+              }
+              pass_edges(a + j, m, woff.data(), layout == 4, N, at(k), H, GO, Yd, Yg, nY, gh, gr);
+              j += m;
+              continue;
+            }
+#endif
             edge_backward(a[j], woff.data(), layout == 4, N, at(k), H, GO, Yd, Yg, nY, Tb.p, gT.p, row(some[j]), gr);
+            ++j;
+          }
         }
       }
     };

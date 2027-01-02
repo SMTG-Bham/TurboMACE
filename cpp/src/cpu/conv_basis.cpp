@@ -144,11 +144,12 @@ struct HiddenConv final : ConvBasis {
     n_recv_ = 1;
     fwd_.clear(), bwd_.clear();
   }
-  bool fold(const LinearPaths& p, int to) override {
+  bool fold(const Engine& eng, const LinearPaths& p, int to) override {
     static const bool on = env_on("TM_CONV_FOLD");
     std::vector<To> t(s.paths.size());
     std::vector<char> seen(p.out->b.size(), 0);
-    double size = 0;
+    const double els = eng.present.empty() ? eng.n_elements : double(eng.present.size());
+    double size = 0;  // numbers in the products
     if (!on || p.paths->size() != s.paths.size() || seen.size() != s.paths.size()) return false;
     for (size_t q = 0; q < s.paths.size(); ++q)
       for (size_t k = 0; k < p.paths->size(); ++k) {
@@ -158,12 +159,12 @@ struct HiddenConv final : ConvBasis {
         if (t[q].L || seen[size_t(into)]) return false;
         seen[size_t(into)] = 1;
         t[q] = {b.off, b.mul, &(*p.W)[k]};
-        size += 2. * double(K) * double(b.mul) * std::max(p.n_el, 1) * std::max(p.n_el, 1);
+        size += 2. * double(K) * double(b.mul) * els * (p.n_el > 0 ? els : 1.);
       }
     for (const To& x : t)
       if (!x.L) return false;
-    // (MACE-MPA-0 has a matrix for each pair of its 89 elements)
-    if (size > double(int64_t(1) << 24)) return false;
+    // (MACE-MPA-0 has a matrix for each pair of elements. An element that appears later links the ops again.)
+    if (size > double(int64_t(1) << 23)) return false;
     to_ = t;
     value_ = to;
     n_recv_ = std::max(p.n_el, 1);
@@ -180,15 +181,15 @@ struct HiddenConv final : ConvBasis {
   void weights(Engine& eng, const Graph& g) {
     const size_t ne = size_t(g.n_el);
     if (fwd_.empty()) fwd_.resize(size_t(n_recv_) * ne), bwd_.resize(size_t(n_recv_) * ne);
-    std::vector<int64_t> node(ne, -1);
+    std::vector<std::pair<size_t, int64_t>> node;  // an element and one of its nodes
     for (size_t r = 0; r + 1 < g.elem_ptr.size(); ++r)
-      if (g.elem_ptr[r] < g.elem_ptr[r + 1]) node[r % ne] = g.elem_ptr[r];
+      if (g.elem_ptr[r] < g.elem_ptr[r + 1]) node.push_back({r % ne, g.elem_ptr[r]});
     std::vector<double> w(size_t(K * s.C)), t;
     std::vector<real> m;
-    for (size_t at = 0; at < fwd_.size(); ++at) {
-      const size_t zr = at / ne, z = at % ne;
-      if (!fwd_[at].empty() || node[z] < 0 || (n_recv_ > 1 && node[zr] < 0)) continue;
-      const real* const h = eng.val(s.h).data.data() + node[z] * s.C;
+    for (size_t i = 0, pairs = node.size() * (n_recv_ > 1 ? node.size() : 1); i < pairs; ++i) {
+      const size_t zr = n_recv_ > 1 ? node[i / node.size()].first : 0, at = zr * ne + node[i % node.size()].first;
+      if (!fwd_[at].empty()) continue;
+      const real* const h = eng.val(s.h).data.data() + node[i % node.size()].second * s.C;
       for (size_t q = 0; q < s.paths.size(); ++q) {
         const Path& p = s.paths[q];
         const int64_t M = to_[q].mul;
