@@ -469,8 +469,9 @@ __global__ void k_tb_test(int64_t n_pt, int64_t n_out, int64_t pitch, const TbTe
   }
 }
 
-// B200 radial table products. Avoid loading the general GEMM library
-// kernels for the two widths used by medium MP-0 and MPA-0.
+// Radial table products of medium MP-0 and MPA-0. The general GEMM library
+// kernels take time to load on SM100, and on SM80 they round the rows of a
+// small batch in another way.
 __global__ void k_tb_input_product(int m, int n, const double* __restrict__ a,
                                    const double* __restrict__ b, double* __restrict__ c, int ldc) {
   const int i = blockIdx.x * 256 + threadIdx.x;
@@ -553,6 +554,7 @@ struct TbMlp {
   double r_cut = 0;
   int apply_cutoff = 0;
   bool rowwise = false;  // the values of a row do not depend on the batch it comes in (up to 2^18 rows per batch)
+  bool fixed = false;    // nor do they without `rowwise`, because every product has a kernel of its own (has_kernel)
   DBuf<double> X, Z, cut, dcut, Y, D, r;
   DBuf<int32_t> s, t;
   explicit TbMlp(const RadialOp& h) {
@@ -607,14 +609,38 @@ struct TbMlp {
         if (j + 1 < HG.layers.size() || HL.n_out != HG.ncol) mw = std::max(mw, HL.n_out);
       }
     }
-    // at least one whole segment's knots (4097) plus slack
-    cap = batch_rows(0, 8193);
+    cap = batch_rows(0, 8193);  // the builders take less where this would set the peak
+    fixed = true;
+    for (const G& g : gs) {
+      int64_t w = nb + 2 * g.pw;
+      for (size_t j = 0; j < g.layers.size(); ++j) {  // (the products of eval)
+        const int64_t wo = g.layers[j].n_out;
+        fixed = fixed && has_kernel(wo, w, j + 1 == g.layers.size() && wo == g.ncol ? n_out : wo);
+        w = wo;
+      }
+    }
+    if (fixed) cap = std::min(cap, kKernelRows / 2);  // (values and derivatives in one product)
   }
-  // Rows per batch: the two [2 rows, mw] activations, Y, D [rows, n_out] and the caller's [rows, extra] within 128 MB,
+  // The shapes with a kernel here, for up to kKernelRows rows. The others go to cuBLAS, which on SM80 rounds the rows of
+  // a small batch in another way.
+  static constexpr int64_t kKernelRows = 32768;
+  static bool has_kernel(int64_t n, int64_t k, int64_t ldc) {
+    return ((k == 10 && (n == 1 || n == 64)) || (k == 64 && (n == 64 || n == 512 || n == 1280))) && ldc <= 8192 &&
+           env_on("TM_TABLE_FIXED");
+  }
+  // Rows per batch: the two [2 rows, mw] activations, Y, D [rows, n_out] and the caller's [rows, extra] within `bytes`,
   // but at least this many rows. The tables are built before the graph's arrays, so more than those take would raise
   // the peak of small systems.
-  int64_t batch_rows(int64_t extra, int64_t least) const {
-    return std::max<int64_t>(least, (int64_t(128) << 20) / (8 * (4 * mw + 2 * n_out + extra + 4)));
+  int64_t batch_rows(int64_t extra, int64_t least, int64_t bytes = int64_t(128) << 20) const {
+    return std::max<int64_t>(least, bytes / (8 * (4 * mw + 2 * n_out + extra + 4)));
+  }
+  // Arrays for batches of this many rows from now on
+  void resize(int64_t rows) {
+    for (auto* b : {&X, &Z, &cut, &dcut, &Y, &D, &r}) *b = DBuf<double>();
+    s = DBuf<int32_t>();
+    t = DBuf<int32_t>();
+    cap = rows;
+    reserve(rows);
   }
   void reserve(int64_t rows) {
     X.ensure_exact(size_t(2 * rows * mw));
@@ -637,10 +663,8 @@ struct TbMlp {
       CK(cudaGetLastError());
       return;
     }
-    const bool input = k == 10 && (n == 1 || n == 64);
-    const bool hidden = k == 64 && (n == 64 || n == 512 || n == 1280);
-    if (E.sm100 && (input || hidden) && m <= 32768 && ldc <= 8192 && env_on("TM_TABLE_FIXED")) {
-      if (input) {
+    if (m <= kKernelRows && has_kernel(n, k, ldc)) {
+      if (k == 10) {
         k_tb_input_product<<<nblocks(m * n, 256), 256, 0, E.stream>>>(int(m), int(n), A, Bm, C, int(ldc));
       } else {
         const dim3 blocks(unsigned(n / 32), unsigned((m + 15) / 16)), threads(32, 4);
@@ -848,7 +872,17 @@ bool try_build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, D
   auto knot_r = [&](double r) { return std::min<double>(std::max<double>(r, 1e-4), r_max * (1 - 1e-12)); };
 
   TbMlp mlp(h);
-  const int64_t cap = mlp.cap;
+  // The search may take the memory that the tables need after it, about 768 rows per pair. Beside the tables batches of
+  // 32 MiB are enough, because the fill and its test are one pass each. More would set the peak of a small system, except
+  // beside large tables, which take longer to fill: a twelfth of their size, up to 128 MiB. Only where the batches do not
+  // change the rows (TbMlp::fixed): rows kept from a smaller set of elements must be those of a full build.
+  const int64_t scratch = std::max<int64_t>(0, env_int("TM_TABLE_SCRATCH_MB", 0)) << 20, most_rows = mlp.cap;
+  auto rows_in = [&](int64_t bytes) {
+    return scratch || mlp.fixed ? std::min(most_rows, mlp.batch_rows(0, 1024, scratch ? scratch : bytes)) : most_rows;
+  };
+  const int64_t table_bytes = P * 768 * nk * no * int64_t(sizeof(T));
+  int64_t cap = rows_in((int64_t(32) << 20) + table_bytes);
+  mlp.cap = cap;
   mlp.reserve(cap);
   std::vector<double> rr;
   std::vector<int32_t> ss, tt;
@@ -1269,6 +1303,10 @@ bool try_build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, D
     }
   }
   if (!reused) old = DBuf<T>();
+  const int64_t filled = rows_all * stride * int64_t(sizeof(T));
+  const int64_t fill_cap = rows_in(std::clamp(filled / 12, int64_t(32) << 20, int64_t(128) << 20));
+  if (cap != fill_cap) mlp.resize(cap = fill_cap);
+  div = DBuf<TbIv>();
   table.ensure_exact(size_t(std::max<int64_t>(rows_all * stride, 1)) + prefix);
   if (reused) {
     for (int64_t pi = 0; pi < P; ++pi) {
@@ -1317,23 +1355,28 @@ bool try_build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, D
     for (int64_t pi = 0; pi < P; ++pi)
       for (int sgi = 0; sgi < NS; ++sgi) {
         if (keep[size_t(pi)] >= 0) continue;
-        const int64_t ns = seg_cnt(pi, sgi);
-        if (int64_t(rr.size()) + (Quintic ? 2 * ns : ns) + 1 > cap) flush();
+        const int64_t ns = seg_cnt(pi, sgi), row0 = seg_row0(pi, sgi);
         const double hh = SL / ns;
-        const int64_t k0 = int64_t(rr.size()), row0 = seg_row0(pi, sgi);
-        for (int64_t local = 0; local <= ns; ++local) {  // an interval's left end is r0, its right end r0 + hh
-          const double r0 = sgi * SL + (local < ns ? local : local - 1) * hh;
-          push_row(knot_r(local < ns ? r0 : r0 + hh), pairs[size_t(pi)]);
-        }
-        for (int64_t local = 0; local < ns; ++local) {
-          const double r0 = sgi * SL + local * hh;
-          int mask = 0;
-          if (!(r0 < rmin || r0 >= r_max)) mask |= 1;
-          const double r1 = r0 + 1.0 * hh;
-          if (!(r1 < rmin || r1 >= r_max)) mask |= 2;
-          const int32_t midpoint = int32_t(rr.size());
-          if (Quintic) push_row(knot_r(r0 + 0.5 * hh), pairs[size_t(pi)]);
-          fl.push_back(TbFill{row0 + local, k0 + local, hh, midpoint, mask, incremental ? int(pi) : 0});
+        // a segment in one batch, or in as many as it needs: the knot between two is then evaluated in both
+        const int64_t most = (cap - 1) / (Quintic ? 2 : 1);
+        for (int64_t first = 0, last; first < ns; first = last) {
+          last = std::min(ns, first + most);
+          if (int64_t(rr.size()) + (Quintic ? 2 : 1) * (last - first) + 1 > cap) flush();
+          const int64_t k0 = int64_t(rr.size()) - first;
+          for (int64_t local = first; local <= last; ++local) {  // an interval's left end is r0, its right end r0 + hh
+            const double r0 = sgi * SL + (local < ns ? local : local - 1) * hh;
+            push_row(knot_r(local < ns ? r0 : r0 + hh), pairs[size_t(pi)]);
+          }
+          for (int64_t local = first; local < last; ++local) {
+            const double r0 = sgi * SL + local * hh;
+            int mask = 0;
+            if (!(r0 < rmin || r0 >= r_max)) mask |= 1;
+            const double r1 = r0 + 1.0 * hh;
+            if (!(r1 < rmin || r1 >= r_max)) mask |= 2;
+            const int32_t midpoint = int32_t(rr.size());
+            if (Quintic) push_row(knot_r(r0 + 0.5 * hh), pairs[size_t(pi)]);
+            fl.push_back(TbFill{row0 + local, k0 + local, hh, midpoint, mask, incremental ? int(pi) : 0});
+          }
         }
       }
     flush();

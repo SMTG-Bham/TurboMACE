@@ -812,10 +812,15 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
         if (!dry) w.op->work_n = w.n;
       }
   // arenas from 64 MiB: the best of a few first-fit orders (first fit by size alone leaves up to a quarter of an untiled
-  // arena unused at its peak); small ones keep first fit by size, since small graphs re-plan every call
+  // arena unused at its peak); small ones keep first fit by size
+  auto place = [&](std::vector<Buf>& list, int* which) {
+    return placements.place(list, which, [](std::vector<Buf>& b, int* order) {
+      const int64_t top = detail::place_lifetimes(b);
+      return top * int64_t(sizeof(fp)) >= (int64_t(64) << 20) ? detail::place_lifetimes_best(b, order) : top;
+    });
+  };
   int arena_order = 0;
-  int64_t total = detail::place_lifetimes(bufs);
-  if (total * int64_t(sizeof(fp)) >= (int64_t(64) << 20)) total = detail::place_lifetimes_best(bufs, &arena_order);
+  int64_t total = place(bufs, &arena_order);
   if (!works.empty()) {
     std::vector<Buf> with = bufs;
     std::vector<std::pair<fp**, fp**>> same = shared;  // (and an op's output in the place of its workspace)
@@ -841,8 +846,7 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
         add(w, &w.op->work_bwd, &grad_glob[out], t_bwd[l] >= 0 ? std::min(t_bwd[l], t_bwd[i]) : t_bwd[i], t_bwd[i]);
     }
     int order = 0;
-    int64_t more = detail::place_lifetimes(with);
-    if (more * int64_t(sizeof(fp)) >= (int64_t(64) << 20)) more = detail::place_lifetimes_best(with, &order);
+    int64_t more = place(with, &order);
     bool take = more <= std::max<int64_t>(total, int64_t(arena.n));
     if (!take && more < total + work_taken && work_taken * int64_t(sizeof(fp)) <= (int64_t(4) << 30)) {
       // a larger arena, but by less than buffers of their own would take

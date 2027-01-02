@@ -175,6 +175,14 @@ inline int32_t next_count(int32_t m) {
   return m + p / 4;
 }
 
+// The most rows that a run of a pair with NS segments takes: its data and the test points of all its segments
+inline int64_t most_run_rows(int NS) {
+  int64_t most = 0;
+  for (int32_t m = 1; m <= kMaxPerSeg; m = next_count(m))
+    most = std::max(most, std::clamp<int64_t>(kMaxRun / m, 1, NS) * (m + int64_t(test_points(m).size())) + kDegree);
+  return most;
+}
+
 // The interval count tried after an error e (above tol) with m intervals. The error falls as m^-6 for values and as m^-5
 // for slopes once the grid resolves the function, and more slowly before, so counts below 0.9 m (e / tol)^(1 / 5.5) are
 // skipped. above: the same count follows from every error between it and e.

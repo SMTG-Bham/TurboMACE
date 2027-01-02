@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <numeric>
@@ -95,5 +96,47 @@ int64_t place_lifetimes_best(std::vector<Buffer>& buffers, int* which = nullptr,
   if (which) *which = best_k;
   return best_total;
 }
+
+// Placements found before, by the sizes and lifetimes they depend on. An engine plans again for every new neighbour list,
+// mostly for the same buffers, and then takes their offsets instead of searching again.
+class PlacementCache {
+ public:
+  // search(buffers, which) places the buffers and returns the total, and must always do so in the same way
+  template <class Buffer, class Search>
+  int64_t place(std::vector<Buffer>& buffers, int* which, Search&& search) {
+    key_.clear();
+    for (const Buffer& b : buffers) key_.insert(key_.end(), {int64_t(b.size), int64_t(b.lo), int64_t(b.hi)});
+    for (const Entry& e : kept_)
+      if (e.used && e.key == key_) {
+        for (std::size_t i = 0; i < buffers.size(); ++i) buffers[i].off = e.off[i];
+        if (which) *which = e.which;
+        return e.total;
+      }
+    Entry& e = kept_[next_];
+    next_ = (next_ + 1) % kept_.size();
+    e.used = false;
+    e.which = 0;
+    e.total = search(buffers, &e.which);
+    e.key = key_;
+    e.off.clear();
+    for (const Buffer& b : buffers) e.off.push_back(b.off);
+    e.used = true;
+    if (which) *which = e.which;
+    return e.total;
+  }
+
+ private:
+  struct Entry {
+    bool used = false;
+    std::vector<int64_t> key, off;
+    int64_t total = 0;
+    int which = 0;
+  };
+  // A call places up to three sets (the estimate, and the arena without and with the ops' workspaces), other ones with
+  // gradients than without
+  std::array<Entry, 8> kept_;
+  std::size_t next_ = 0;
+  std::vector<int64_t> key_;
+};
 
 }  // namespace turbomace::detail
