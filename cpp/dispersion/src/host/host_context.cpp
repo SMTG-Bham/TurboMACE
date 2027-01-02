@@ -3004,6 +3004,7 @@ struct D4HostContext::Impl {
     };
     double* k = nullptr;
     if (cholesky) {
+      std::vector<double>().swap(kmat);  // of an earlier call that took the LU
       charge_matrix.resize(n);
       // Raises the eigenvalue of a uniform charge (host_cholesky.hpp) by kShift times the mean diagonal element of
       // atoms far apart, which is enough down to some 3 A^3 per atom.
