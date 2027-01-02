@@ -87,6 +87,12 @@ struct Pinned {  // page-locked host staging buffer (faster device copies than p
   }
 };
 
+// The arrays of search_graph, about 90 bytes per row. Up to kKeepRows rows they stay from one neighbour list to the next.
+struct SearchArrays {
+  static constexpr int64_t kKeepRows = int64_t(1) << 20;
+  Buf sys, tab, bin, wrap, xw, order, start, counts, ghosts, status, inverse, extent;
+};
+
 #endif  // TURBOMACE_CUDA
 
 struct State {
@@ -115,6 +121,7 @@ struct State {
   double search_cut = 0.0;  // turbomace_lammps_search: > 0: the engine finds the neighbours within this distance
   int search_pbc[3] = {1, 1, 1};
   bool searched = false;  // the current graph was
+  std::unique_ptr<SearchArrays> search_arrays;
   int64_t n_calls = 0, n_builds = 0, n_engine_rows = 0;  // TM_LAMMPS_PROFILE=1: printed when the state goes
   int64_t f_refused = -1;  // the graph version run_images returned false for: it keeps its ghost rows
   // the engine's halo stays set from one neighbour list to the next; the exchange callback reads the call's
@@ -160,7 +167,7 @@ bool invert_box(const double* c, double* inv) {
 // from which the engine regenerates the edges, in the same order: once, to store them, while they take little of the
 // device (faster per step), else for every tile of every call. Edges run into rows [0, nlocal) only. With ghosts
 // of other ranks N includes every ghost and no axis is periodic; else N == nlocal and the box's images are found by
-// the search. The arrays of the search are freed at the end. Returns the number of edges.
+// the search. Returns the number of edges.
 template <class Eng>
 int64_t search_graph(State& s, Eng& e, int64_t N, int64_t nlocal, uintptr_t pos, int64_t version) {
   using turbomace::NlSys;
@@ -169,23 +176,28 @@ int64_t search_graph(State& s, Eng& e, int64_t N, int64_t nlocal, uintptr_t pos,
   ck(cudaMemGetInfo(&free_b, &total_b), "cudaMemGetInfo");
   if (double(free_b) < 300.0 * double(N) + double(size_t(1) << 30)) e.release_workspace();  // as turbomace.neighbors
   const size_t n = size_t(N), d = sizeof(double);
+  const bool keep = N <= SearchArrays::kKeepRows;
+  std::unique_ptr<SearchArrays> arrays = std::move(s.search_arrays);  // an error below frees them
+  if (!arrays) arrays = std::make_unique<SearchArrays>();
+  Buf &sys = arrays->sys, &tab = arrays->tab, &bin = arrays->bin, &wrap = arrays->wrap, &xw = arrays->xw;
+  Buf &order = arrays->order, &start = arrays->start, &counts = arrays->counts, &ghosts = arrays->ghosts;
+  Buf &status = arrays->status, &inverse = arrays->inverse, &extent = arrays->extent;
+  auto room = [&](Buf& b, size_t bytes) { keep ? b.ensure_spare(bytes) : b.ensure(bytes); };
   const bool domain = nlocal < N;
   uint8_t pbc[3];
   for (int k = 0; k < 3; ++k) pbc[k] = !domain && s.search_pbc[k] ? 1 : 0;
   const uint8_t used = 1;
   double cinv[9], lo[3] = {0, 0, 0}, hi[3] = {0, 0, 0};
   if (!invert_box(s.box, cinv)) throw std::invalid_argument("neighbour search: the box has no volume");
-  Buf sys, tab, bin, wrap, xw, order, start, counts, ghosts, status;
-  sys.ensure(n * 8);
+  room(sys, n * 8);
   ck(cudaMemset(sys.p, 0, n * 8), "zero systems");
   if (!(pbc[0] && pbc[1] && pbc[2])) {  // the other axes are binned over the extent of the atoms
-    Buf inv, out;
-    inv.ensure(9 * d);
-    out.ensure(8 * d);
-    ck(cudaMemcpy(inv.p, cinv, 9 * d, cudaMemcpyHostToDevice), "copy inverse box");
-    turbomace::cuda_nl_extent(N, pos, sys.u(), inv.u(), 1, out.u(), 0);
+    inverse.ensure(9 * d);
+    extent.ensure(8 * d);
+    ck(cudaMemcpy(inverse.p, cinv, 9 * d, cudaMemcpyHostToDevice), "copy inverse box");
+    turbomace::cuda_nl_extent(N, pos, sys.u(), inverse.u(), 1, extent.u(), 0);
     double ext[8];
-    ck(cudaMemcpy(ext, out.p, 8 * d, cudaMemcpyDeviceToHost), "extent");
+    ck(cudaMemcpy(ext, extent.p, 8 * d, cudaMemcpyDeviceToHost), "extent");
     uint64_t bad;
     std::memcpy(&bad, ext + 7, 8);
     if (bad) throw std::runtime_error("neighbour search: nonfinite position");
@@ -201,24 +213,24 @@ int64_t search_graph(State& s, Eng& e, int64_t N, int64_t nlocal, uintptr_t pos,
   if (code) throw std::runtime_error("neighbour search: no usable cell grid for this box and cutoff");
   tab.ensure(sizeof(NlSys));
   ck(cudaMemcpy(tab.p, &t, sizeof(NlSys), cudaMemcpyHostToDevice), "copy bin table");
-  bin.ensure(n * 8);
-  wrap.ensure(n * 12);
-  xw.ensure(n * 3 * d);
-  order.ensure(n * 8);
-  start.ensure(size_t(bins + 1) * 8);
+  room(bin, n * 8);
+  room(wrap, n * 12);
+  room(xw, n * 3 * d);
+  room(order, n * 8);
+  room(start, size_t(bins + 1) * 8);
   int64_t st[4] = {0, 0, int64_t(1) << 62, 0};  // error bits, edges, smallest coincident pair
   status.ensure(sizeof(st));
   ck(cudaMemcpy(status.p, st, sizeof(st), cudaMemcpyHostToDevice), "search status");
   turbomace::cuda_nl_assign(N, pos, sys.u(), tab.u(), bin.u(), wrap.u(), xw.u(), status.u(), 0);
   turbomace::cuda_nl_sort(N, bins, bin.u(), order.u(), start.u(), 0);
-  counts.ensure(n * 8);
+  room(counts, n * 8);
   auto count = [&](Buf& c, int64_t receivers) {
     turbomace::cuda_nl_pairs(false, N, pos, sys.u(), tab.u(), bin.u(), wrap.u(), xw.u(), order.u(), start.u(),
                              s.search_cut, false, c.u(), 0, 0, 0, status.u(), status.u() + 16, 0, receivers);
   };
   count(counts, -1);
   if (domain) {  // the owned rows' neighbours, and how many of them are ghosts
-    ghosts.ensure(n * 8);
+    room(ghosts, n * 8);
     count(ghosts, nlocal);
     turbomace::cuda_nl_ghosts(N, nlocal, counts.u(), ghosts.u(), 0);
   }
@@ -243,6 +255,7 @@ int64_t search_graph(State& s, Eng& e, int64_t N, int64_t nlocal, uintptr_t pos,
                     s.search_cut, false, 0);
   }
   ck(cudaDeviceSynchronize(), "graph build");
+  if (keep) s.search_arrays = std::move(arrays);
   return E;
 }
 
@@ -1497,10 +1510,8 @@ extern "C" __attribute__((visibility("default"))) int turbomace_lammps_search(vo
   if (!state) return -1;
 #ifdef TURBOMACE_CUDA
   State& s = *static_cast<State*>(state);
-  const long long mode = turbomace::env_int("TM_LAMMPS_SEARCH", -1);
   const bool on = (s.kind == kCuda64 || s.kind == kCuda32) && !s.long_range && periodic && cutoff > 0.0 &&
-                  atoms > 0.0 && turbomace::env_on("TM_LAMMPS_FOLD") &&
-                  (mode > 0 || (mode < 0 && atoms >= double(int64_t(1) << 21)));
+                  atoms > 0.0 && turbomace::env_on("TM_LAMMPS_FOLD") && turbomace::env_on("TM_LAMMPS_SEARCH");
   if (!on && s.searched) s.version = -1;  // the next graph comes from the caller's edges
   s.search_cut = on ? cutoff : 0.0;
   if (on) std::copy(periodic, periodic + 3, s.search_pbc);
