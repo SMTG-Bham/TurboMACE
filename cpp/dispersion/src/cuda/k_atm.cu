@@ -14,6 +14,7 @@
 #include "cuda_check.cuh"
 #include "device_util.cuh"
 #include "kernels.cuh"
+#include "precision.cuh"
 
 namespace vanderfast::cuda {
 
@@ -258,51 +259,57 @@ struct Side {
   Real damp;    // 1 / r^(alp_eff / 3)
 };
 
+// The model's numbers that the loop over triangles takes, in its precision.
+template <class Real>
+struct Limits {
+  Real cutoff2, least2, floor;  // of the squares of the sides, and of a C6
+  Real half_alp3;               // half the exponent of a side in the damping
+  bool usual;                   // whether alp_eff is 16, as by default
+};
+constexpr double kUsualExponent = 16.0;
+
 // From r^2, without a division or a root in double precision: t = r^(-1/3) in single precision, corrected by two terms of
 // (1 - h)^(-1/6) with h = 1 - r^2 t^6. Within 3e-15, for r above 1e-8.
-__device__ __forceinline__ Side<double> side(double r2, const ModelView& m) {
-  double t = exp2f(log2f(static_cast<float>(r2)) * (-1.0f / 6.0f));
+__device__ __forceinline__ Side<double> side(double r2, const Limits<double>& m) {
+  double t = approximate_power(static_cast<float>(r2), -1.0f / 6.0f);
   double t2 = t * t;
   const double h = fma(-(r2 * t2), t2 * t2, 1.0);
   t = fma(t * h, fma(h, 7.0 / 72.0, 1.0 / 6.0), t);
   t2 = t * t;
   const double t4 = t2 * t2;
   const double t8 = t4 * t4;
-  // (the default exponent is 16)
-  return {t4 * t2, t8 * t, m.alp_eff == 16.0 ? t8 * t8 : pow(r2, -0.5 * m.alp3)};
+  return {t4 * t2, t8 * t, m.usual ? t8 * t8 : pow(r2, -m.half_alp3)};
 }
 
-__device__ __forceinline__ Side<float> side(float r2, const ModelView& m) {
-  const float back = rsqrtf(r2), square = back * back;
-  if (m.alp_eff != 16.0) return {square, square * back, powf(r2, static_cast<float>(-0.5 * m.alp3))};
-  const float t = rcbrtf(r2), t2 = t * t, t4 = t2 * t2;
-  return {square, square * back, t4 * t4};
+// Only for the usual exponent: r^(-16/3) is the square of r^-2 times t = r^(-2/3), which one Newton step corrects.
+__device__ __forceinline__ Side<float> side(float r2, const Limits<float>&) {
+  const float back = inverse_root(r2), square = back * back;
+  float t = approximate_power(r2, -1.0f / 3.0f);
+  t = fmaf(t * fmaf(-(r2 * t), t * t, 1.0f), 1.0f / 3.0f, t);
+  const float root = square * t;
+  return {square, square * back, root * root};
 }
 
-__device__ __forceinline__ double root_inverse(double x) { return rsqrt(x); }
-__device__ __forceinline__ float root_inverse(float x) { return rsqrtf(x); }
-
-// An inner site v of a tile, prepared once per warp, with the side from the centre.
+// An inner site v of a tile, prepared once per warp, with the side from the centre. The first 16 bytes in single
+// precision are all that a triangle beyond the cutoff takes.
 template <int M, class Real>
 struct alignas(16) VSlot {
   Vector<Real> d;
   Real r2, inv_r2;
   Real strength;  // sqrt(C6) / r^3
   Real damp;      // (r0 / r)^(alp_eff / 3)
-  int species, usable;  // usable: 0 beyond the cutoff or the row, 1 with a C6 above the floor, 2 below it
+  int species;    // plus kBelowFloor where C6 is below the floor
   Real w[M], dw[M];
   Real by_i, by_v;  // dC6/dCN over C6, for the centre and for v
-  int atom;
 };
+constexpr int kBelowFloor = 1 << 16;
 
 // What the outer site of a lane has for an inner site of a species: its weights contracted with the reference C6, their
 // derivatives, and the damping radius of the two species.
 template <int M, class Real>
-struct URow {
+struct alignas(16) URow {
   Real u[M], du[M], damp;
 };
-constexpr int kRowBytes = 264;  // shared memory for them in each lane; more species are read from global memory
-constexpr int kAtmWarps = 2, kAtmBlock = kAtmWarps * kWarpSize;
 
 // Sums of a site over the third sites: dE/dx = a d - b, the energy, and dE/dCN from the side between the two other sites.
 template <class Real>
@@ -311,29 +318,37 @@ struct alignas(16) VSums {
   Real a = 0, e = 0, g = 0;
 };
 
+// Shared memory of a lane: its inner site, the sums of that, and the rows of its outer site for every species. Few bytes
+// let more warps share the GPU, whose instructions wait for each other here.
+template <int M, class Real>
+__host__ __device__ constexpr std::size_t lane_bytes(int rows) {
+  return sizeof(VSlot<M, Real>) + sizeof(VSums<Real>) + static_cast<std::size_t>(rows) * sizeof(URow<M, Real>);
+}
+constexpr int kAtmWarps = 2, kAtmBlock = kAtmWarps * kWarpSize;  // at most, for a block
+constexpr std::size_t kSharedBytes = 48 << 10;                   // that a block may take
+
 // Every term of a triangle is a product of factors of its three sides, which are evaluated once for the two sides from
 // the centre. The gradient along a side is s d with a number s for each side, so the sums over the triangles of a site
 // are those of its numbers, and of the third side's numbers times the vectors of the other site. The virial and the
 // centre's gradient follow from them after the loop. ``Real`` is the type of the terms and of their sums over a tile of
-// 32 by 32 sites; all sums of tiles are in double precision.
-template <int M, bool Derivatives, bool Split, class Real>
-__global__ void __launch_bounds__(kAtmBlock, 8)
-atm_canonical_kernel(GeometryView g, ModelView m, GraphView graph,
+// 32 by 32 sites; all sums of tiles are in double precision. ``Near``: the rows of the outer sites are in shared memory.
+template <int M, bool Derivatives, bool Split, class Real, bool Near>
+__global__ void __launch_bounds__(kAtmBlock, sizeof(Real) == 4 ? 16 : 8)
+atm_canonical_kernel(GeometryView g, ModelView m, GraphView graph, Limits<Real> limits,
                      const long long* __restrict__ item_prefix, long long item_begin,
                      long long item_count, const double* __restrict__ w,
                      const double* __restrict__ dw, ContractedView cv, AccumView acc,
                      double* __restrict__ partials, unsigned long long* __restrict__ counters) {
   using Slot = VSlot<M, Real>;
   using Row = URow<M, Real>;
-  constexpr int kRows = kRowBytes / sizeof(Row);
-  __shared__ __align__(16) unsigned char tile_bytes[kAtmWarps * kWarpSize * sizeof(Slot)];
-  __shared__ __align__(16) unsigned char sum_bytes[kAtmWarps * kWarpSize * sizeof(VSums<Real>)];
-  __shared__ __align__(16) unsigned char row_bytes[kAtmWarps * kWarpSize * kRows * sizeof(Row)];
-  const long long local_item = static_cast<long long>(blockIdx.x) * kAtmWarps + threadIdx.x / kWarpSize;
+  extern __shared__ __align__(16) unsigned char shared_bytes[];
+  const int warps = static_cast<int>(blockDim.x / kWarpSize), warp_in_block = static_cast<int>(threadIdx.x / kWarpSize);
+  const long long local_item = static_cast<long long>(blockIdx.x) * warps + warp_in_block;
   if (local_item >= item_count) return;
-  const int warp_in_block = static_cast<int>(threadIdx.x / kWarpSize);
-  Slot* tile = reinterpret_cast<Slot*>(tile_bytes) + warp_in_block * kWarpSize;
-  VSums<Real>* of_v = reinterpret_cast<VSums<Real>*>(sum_bytes) + warp_in_block * kWarpSize;
+  const int S = m.n_species;
+  unsigned char* own = shared_bytes + warp_in_block * kWarpSize * lane_bytes<M, Real>(Near ? S : 0);
+  Slot* tile = reinterpret_cast<Slot*>(own);
+  VSums<Real>* of_v = reinterpret_cast<VSums<Real>*>(tile + kWarpSize);
   const long long item = item_begin + local_item;
   int lo = 0;
   int hi = g.n;
@@ -348,64 +363,58 @@ atm_canonical_kernel(GeometryView g, ModelView m, GraphView graph,
   const int i = lo;
   const int lane = lane_id();
   const int first = static_cast<int>(item - item_prefix[i]) * kWarpSize;
-  const int a = first + lane;
   const long long row = graph.row_ptr[i];
   const int k = graph.counts[4 * i + 3];
   const int* upper = graph.upper + row;
   const math::Vec3 xi = position(g, i);
   const int si = species(g, i);
-  const int S = m.n_species;
   const double* ui = cv.u + static_cast<long long>(i) * S * kRefPad;
   const double* dui = Derivatives ? cv.du + static_cast<long long>(i) * S * kRefPad : nullptr;
   constexpr bool Sides = Derivatives || Split;  // whether the energy of every side is needed
 
-  const Real floor = static_cast<Real>(m.atm_c6_floor), cutoff2 = static_cast<Real>(m.disp3_cutoff2);
-
-  // The site ``t`` of the row, with the side from the centre.
+  // The site ``t`` of the row, with the side from the centre. Its atom, or -1 beyond the cutoff or the row.
   const auto prepare = [&](int t, Slot& v) {
-    v.usable = 0;
-    if (t >= k) return;
+    if (t >= k) return -1;
     const int4 edge = graph.edges[row + upper[t]];
     const math::Vec3 d = edge_displacement(g, xi, edge);
     const double r2 = math::norm2(d);
-    if (!screened(r2, m.disp3_cutoff2)) return;
+    if (!screened(r2, m.disp3_cutoff2)) return -1;
     v.d = {static_cast<Real>(d.x), static_cast<Real>(d.y), static_cast<Real>(d.z)};
     v.r2 = static_cast<Real>(r2);
-    v.atom = edge.x;
-    v.species = species(g, edge.x);
+    const int sv = species(g, edge.x);
     const double* from = w + static_cast<long long>(edge.x) * kRefPad;
 #pragma unroll
     for (int b = 0; b < M; ++b) v.w[b] = static_cast<Real>(from[b]);  // (zero beyond an atom's references)
-    const Real c6 = dot<M>(ui + v.species * kRefPad, v.w);
-    v.usable = fabs(c6) < floor ? 2 : 1;
-    const Side<Real> s = side(v.r2, m);
+    const Real c6 = dot<M>(ui + sv * kRefPad, v.w);
+    v.species = fabs(c6) < limits.floor ? sv + kBelowFloor : sv;
+    const Side<Real> s = side(v.r2, limits);
     v.inv_r2 = s.r2;
     v.strength = sqrt(fabs(c6)) * s.r3;
-    v.damp = static_cast<Real>(m.pair[si * S + v.species].damp_atm) * s.damp;
+    v.damp = static_cast<Real>(m.pair[si * S + sv].damp_atm) * s.damp;
     if (Derivatives) {
       const double* slope = dw + static_cast<long long>(edge.x) * kRefPad;
 #pragma unroll
       for (int b = 0; b < M; ++b) v.dw[b] = static_cast<Real>(slope[b]);
-      v.by_i = dot<M>(dui + v.species * kRefPad, v.w) / c6;
-      v.by_v = dot<M>(ui + v.species * kRefPad, v.dw) / c6;
+      v.by_i = dot<M>(dui + sv * kRefPad, v.w) / c6;
+      v.by_v = dot<M>(ui + sv * kRefPad, v.dw) / c6;
     }
+    return edge.x;
   };
 
   // The outer site u of this lane.
   Slot u;
-  prepare(a, u);
-  Row* rows = reinterpret_cast<Row*>(row_bytes) + threadIdx.x * kRows;
-  const bool near = S <= kRows;
+  const int atom_u = prepare(first + lane, u);
+  Row* rows = reinterpret_cast<Row*>(of_v + kWarpSize) + lane * S;
   const double* uu = nullptr;
   const double* duu = nullptr;
   const PairConst* pair_u = nullptr;
-  if (u.usable) {
-    uu = cv.u + static_cast<long long>(u.atom) * S * kRefPad;
-    duu = Derivatives ? cv.du + static_cast<long long>(u.atom) * S * kRefPad : nullptr;
-    pair_u = m.pair + static_cast<long long>(u.species) * S;
+  if (atom_u >= 0) {
+    uu = cv.u + static_cast<long long>(atom_u) * S * kRefPad;
+    duu = Derivatives ? cv.du + static_cast<long long>(atom_u) * S * kRefPad : nullptr;
+    pair_u = m.pair + static_cast<long long>(u.species & (kBelowFloor - 1)) * S;
     u.strength *= static_cast<Real>(m.s9);
     u.damp *= 6;
-    for (int t = 0; near && t < S; ++t) {
+    for (int t = 0; Near && t < S; ++t) {
 #pragma unroll
       for (int b = 0; b < M; ++b) {
         rows[t].u[b] = static_cast<Real>(uu[t * kRefPad + b]);
@@ -414,7 +423,6 @@ atm_canonical_kernel(GeometryView g, ModelView m, GraphView graph,
       rows[t].damp = static_cast<Real>(pair_u[t].damp_atm);
     }
   }
-  const Real half_alp3 = static_cast<Real>(0.5 * m.alp3);
   VSums<double> of_u;
   double g_i = 0.0;
   math::Vec3 grad_i{0.0, 0.0, 0.0};
@@ -422,83 +430,101 @@ atm_canonical_kernel(GeometryView g, ModelView m, GraphView graph,
   unsigned candidates = 0, accepted = 0, c6_skipped = 0;
 
   // What a site's sums give for itself, the centre and the virial.
-  const auto finish = [&](const Slot& v, const VSums<double>& s) {
+  const auto finish = [&](int atom, const Slot& v, const VSums<double>& s) {
     if (Derivatives) {
       const math::Vec3 d{v.d.x, v.d.y, v.d.z};
       const math::Vec3 grad{s.a * d.x - s.b.x, s.a * d.y - s.b.y, s.a * d.z - s.b.z};
-      atomic_add3(acc.grad + 3 * static_cast<long long>(v.atom), grad);
-      atomicAdd(acc.g + v.atom, 0.5 * (s.e * v.by_v + s.g));
+      atomic_add3(acc.grad + 3 * static_cast<long long>(atom), grad);
+      atomicAdd(acc.g + atom, 0.5 * (s.e * v.by_v + s.g));
       vir.add_outer(d, grad);
       grad_i.x -= grad.x;
       grad_i.y -= grad.y;
       grad_i.z -= grad.z;
       g_i += 0.5 * s.e * v.by_i;
     }
-    if (Split) atomicAdd(acc.atm_split + v.atom, s.e / 3.0);
+    if (Split) atomicAdd(acc.atm_split + atom, s.e / 3.0);
   };
 
   for (int base = first; base < k; base += kWarpSize) {
-    prepare(base + lane, tile[lane]);
+    const int atom_v = prepare(base + lane, tile[lane]);
     of_v[lane] = VSums<Real>();
     VSums<Real> part;  // of u with the sites of this tile
+    // The sites of the tile that this lane takes: each pair of sites once.
+    unsigned wanted = __ballot_sync(kAllLanes, atom_v >= 0);
+    if (base == first) wanted &= ~1u << lane;
+    if (atom_u < 0) wanted = 0;
+    candidates += __popc(wanted);
     __syncwarp();
     // Rotate: at step s, lane l works on slot (l + s) mod 32, so the lanes of
     // a step touch distinct inner sites and can accumulate without atomics.
     for (int step = 0; step < kWarpSize; ++step) {
       const int t = (lane + step) & (kWarpSize - 1);
-      const Slot& v = tile[t];
-      if (u.usable && v.usable && base + t > a) {
-        candidates += 1;
-        const Vector<Real> duv{v.d.x - u.d.x, v.d.y - u.d.y, v.d.z - u.d.z};
+      if (wanted >> t & 1u) {
+        const Slot& at = tile[t];
+        const Vector<Real> dv = at.d;
+        const Real r2v = at.r2;
+        const Vector<Real> duv{dv.x - u.d.x, dv.y - u.d.y, dv.z - u.d.z};
         const Real r2uv = fma(duv.x, duv.x, fma(duv.y, duv.y, duv.z * duv.z));
-        if (r2uv <= cutoff2 && r2uv >= static_cast<Real>(DBL_EPSILON)) {
-          const int sv = v.species;
-          const Real c6 = near ? dot<M>(rows[sv].u, v.w) : dot<M>(uu + sv * kRefPad, v.w);
-          if (u.usable + v.usable != 2 || fabs(c6) < floor) {
+        if (r2uv <= limits.cutoff2 && r2uv >= limits.least2) {
+          const Slot v = at;
+          const int sv = v.species & (kBelowFloor - 1);
+          Row r;
+          if (Near) {
+            r = rows[sv];
+          } else {
+#pragma unroll
+            for (int b = 0; b < M; ++b) {
+              r.u[b] = static_cast<Real>(uu[sv * kRefPad + b]);
+              if (Derivatives) r.du[b] = static_cast<Real>(duu[sv * kRefPad + b]);
+            }
+            r.damp = static_cast<Real>(pair_u[sv].damp_atm);
+          }
+          const Real c6 = dot<M>(r.u, v.w);
+          if (u.species + v.species >= kBelowFloor || fabs(c6) < limits.floor) {
             c6_skipped += 1;
           } else {
             accepted += 1;
             constexpr Real one = 1, two = 2;
-            const Side<Real> s = side(r2uv, m);
-            const Real back = root_inverse(fabs(c6));
-            const Real r0 = near ? rows[sv].damp : static_cast<Real>(pair_u[sv].damp_atm);
-            const Real q = u.damp * v.damp * (r0 * s.damp);
-            const Real fdmp = one / (one + q);
+            const Side<Real> s = side(r2uv, limits);
+            const Real back = inverse_root(fabs(c6));
+            const Real q = u.damp * v.damp * (r.damp * s.damp);
+            const Real fdmp = reciprocal(one + q);
             const Real strength = u.strength * v.strength * (fabs(c6) * back * s.r3) * fdmp;
             const Real ratio = static_cast<Real>(0.375) * u.inv_r2 * v.inv_r2 * s.r2;
             // with x, y and z the squares of the sides iu, iv and uv
-            const Real less = u.r2 - v.r2;
-            const Real pa = less + r2uv;            // x + z - y
-            const Real pb = (u.r2 + v.r2) - r2uv;   // x - z + y
-            const Real pc = r2uv - less;            // -x + z + y
+            const Real less = u.r2 - r2v;
+            const Real pa = less + r2uv;          // x + z - y
+            const Real pb = (u.r2 + r2v) - r2uv;  // x - z + y
+            const Real pc = r2uv - less;          // -x + z + y
             const Real bc = pb * pc, ac = pa * pc, ab = pa * pb;
             const Real angle = ratio * (bc * pa);
             const Real e = fma(strength, angle, strength);
             part.e += e;
-            if (Sides) of_v[t].e += e;
+            VSums<Real> out = of_v[t];
+            out.e += e;
             if (Derivatives) {
               // dE/d(r^2) of a side is scale (dabc / d(r^2)) + rest / r^2; twice that is s
               const Real twice = two * strength;
               const Real scale = twice * ratio;
-              const Real rest = twice * fma(one + angle, half_alp3 * (one - fdmp),
+              const Real rest = twice * fma(one + angle, limits.half_alp3 * (one - fdmp),
                                             fma(static_cast<Real>(-2.5), angle, static_cast<Real>(-1.5)));
               const Real all = bc + ac + ab;
               const Real s_iu = fma(scale, fma(-two, ab, all), rest * u.inv_r2);
               const Real s_iv = fma(scale, fma(-two, bc, all), rest * v.inv_r2);
               const Real s_uv = fma(scale, fma(-two, ac, all), rest * s.r2);
               part.a += s_iu + s_uv;
-              part.b.x = fma(s_uv, v.d.x, part.b.x);
-              part.b.y = fma(s_uv, v.d.y, part.b.y);
-              part.b.z = fma(s_uv, v.d.z, part.b.z);
-              VSums<Real>& out = of_v[t];
+              part.b.x = fma(s_uv, dv.x, part.b.x);
+              part.b.y = fma(s_uv, dv.y, part.b.y);
+              part.b.z = fma(s_uv, dv.z, part.b.z);
               out.a += s_iv + s_uv;
               out.b.x = fma(s_uv, u.d.x, out.b.x);
               out.b.y = fma(s_uv, u.d.y, out.b.y);
               out.b.z = fma(s_uv, u.d.z, out.b.z);
               const Real by_c6 = e * copysign(back * back, c6);
-              part.g = fma(by_c6, near ? dot<M>(rows[sv].du, v.w) : dot<M>(duu + sv * kRefPad, v.w), part.g);
-              out.g = fma(by_c6, near ? dot<M>(rows[sv].u, v.dw) : dot<M>(uu + sv * kRefPad, v.dw), out.g);
+              part.g = fma(by_c6, dot<M>(r.du, v.w), part.g);
+              out.g = fma(by_c6, dot<M>(r.u, v.dw), out.g);
             }
+            if (Sides) of_v[t] = out;
           }
         }
       }
@@ -512,19 +538,19 @@ atm_canonical_kernel(GeometryView g, ModelView m, GraphView graph,
       of_u.b.z += part.b.z;
       of_u.g += part.g;
     }
-    if (Sides && tile[lane].usable && of_v[lane].e != 0) {
+    if (Sides && atom_v >= 0 && of_v[lane].e != 0) {
       const VSums<Real>& s = of_v[lane];
       VSums<double> sums;
       sums.b = {s.b.x, s.b.y, s.b.z};
       sums.a = s.a;
       sums.e = s.e;
       sums.g = s.g;
-      finish(tile[lane], sums);
+      finish(atom_v, tile[lane], sums);
     }
     __syncwarp();
   }
   const double energy = warp_sum(of_u.e);
-  if (Sides && u.usable) finish(u, of_u);
+  if (Sides && atom_u >= 0) finish(atom_u, u, of_u);
 
   double* out = partials + 7 * local_item;
   if (lane == 0) {
@@ -589,16 +615,22 @@ void launch_atm_m(const GeometryView& g, const ModelView& m, const GraphView& gr
   }
 }
 
-template <int M, class Real>
+template <int M, class Real, bool Near>
 void launch_atm_canonical_m(const GeometryView& g, const ModelView& m, const GraphView& graph,
                             const long long* item_prefix, long long item_begin, long long item_count,
                             const double* w, const double* dw, const ContractedView& cv,
                             const AccumView& acc, double* partials, unsigned long long* counters,
                             bool split, cudaStream_t stream) {
-  const auto blocks = static_cast<unsigned>((item_count + kAtmWarps - 1) / kAtmWarps);
-#define VF_ATM_CANONICAL(D, SPLIT)                                                         \
-  atm_canonical_kernel<M, D, SPLIT, Real><<<blocks, kAtmBlock, 0, stream>>>(               \
-      g, m, graph, item_prefix, item_begin, item_count, w, dw, cv, acc, partials, counters)
+  const std::size_t bytes = kWarpSize * lane_bytes<M, Real>(Near ? m.n_species : 0);  // of a warp
+  const int warps = kAtmWarps * bytes <= kSharedBytes ? kAtmWarps : 1;
+  const auto blocks = static_cast<unsigned>((item_count + warps - 1) / warps);
+  const unsigned threads = warps * kWarpSize;
+  const Limits<Real> limits{static_cast<Real>(m.disp3_cutoff2), static_cast<Real>(DBL_EPSILON),
+                            static_cast<Real>(m.atm_c6_floor), static_cast<Real>(0.5 * m.alp3),
+                            m.alp_eff == kUsualExponent};
+#define VF_ATM_CANONICAL(D, SPLIT)                                                                      \
+  atm_canonical_kernel<M, D, SPLIT, Real, Near><<<blocks, threads, warps * bytes, stream>>>(            \
+      g, m, graph, limits, item_prefix, item_begin, item_count, w, dw, cv, acc, partials, counters)
   if (dw != nullptr && split) {
     VF_ATM_CANONICAL(true, true);
   } else if (dw != nullptr) {
@@ -621,12 +653,17 @@ void launch_atm_canonical(const GeometryView& g, const ModelView& m, const Graph
   if (g.n == 0 || item_count == 0) return;
   dispatch_max_nref(m.max_nref, [&](auto max_nref) {
     constexpr int M = decltype(max_nref)::value;
-    if (single) {
-      launch_atm_canonical_m<M, float>(g, m, graph, item_prefix, item_begin, item_count, w, dw, cv, acc, partials,
-                                       counters, split_atoms, stream);
+    // Single precision needs the rows in shared memory and the usual exponent; all sets of parameters in use have it.
+    const auto fits = [&](std::size_t lane) { return kWarpSize * lane <= kSharedBytes; };
+    if (single && m.alp_eff == kUsualExponent && fits(lane_bytes<M, float>(m.n_species))) {
+      launch_atm_canonical_m<M, float, true>(g, m, graph, item_prefix, item_begin, item_count, w, dw, cv, acc,
+                                             partials, counters, split_atoms, stream);
+    } else if (fits(lane_bytes<M, double>(m.n_species))) {
+      launch_atm_canonical_m<M, double, true>(g, m, graph, item_prefix, item_begin, item_count, w, dw, cv, acc,
+                                              partials, counters, split_atoms, stream);
     } else {
-      launch_atm_canonical_m<M, double>(g, m, graph, item_prefix, item_begin, item_count, w, dw, cv, acc, partials,
-                                        counters, split_atoms, stream);
+      launch_atm_canonical_m<M, double, false>(g, m, graph, item_prefix, item_begin, item_count, w, dw, cv, acc,
+                                               partials, counters, split_atoms, stream);
     }
   });
   VF_LAUNCH_CHECK(stream);
