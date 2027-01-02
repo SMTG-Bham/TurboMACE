@@ -38,3 +38,21 @@ def test_fukui_totals_share_one_collective_per_direction(precision):
             assert [n for n in sizes if n <= width] == [width] * 6
     finally:
         domain.engine.clear_halo()
+
+
+def test_zero_fukui_sum_in_one_spin_channel():
+    """One channel uses the unit denominator fallback while the other still normalizes."""
+    from turbomace.reference.executor import compute_atoms
+
+    program = make_synthetic_polar_program(steps=1)
+    source = next(op for op in program.ops if op.output == "fukui_src")
+    # Zero the weights and bias of just the first output of the initial Fukui map.
+    for key in source.params.values():
+        program.tensors[key][..., 0] = 0.
+    crystal = synthetic_polar_structures()[-1][:8]
+    crystal.info.clear()
+    expected = compute_atoms(program, [crystal])
+    actual = load(program, device="cpu", radial="exact", precision="fp64").compute([crystal])
+    for name in ("energy", "forces", "stress"):
+        assert np.isfinite(actual[name]).all()
+        np.testing.assert_allclose(actual[name], expected[name], rtol=1e-9, atol=1e-10, err_msg=name)
