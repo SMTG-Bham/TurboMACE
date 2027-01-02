@@ -1,5 +1,7 @@
 """Memory-budget estimates and allocation-failure recognition shared by model and workflow drivers."""
 
+from ._env import env_off
+
 # CUDA working set per atom for the automatic ``max_atoms`` of batched relaxation and MD, measured on an A100-80 with
 # MACE-OMAT-0 medium and mixed 2-40 atom structures (~70 edges per atom with a 0.5 A skin): fp32 0.205 MB, fp64 about
 # 0.85 MB; 3.0e5 and 1.2e6 leave about 45% for denser neighbour lists.
