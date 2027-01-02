@@ -133,7 +133,7 @@ class MetalEngine {
   void clear_halo();
   // Polar and MACELES models under a halo (as CudaEngine::set_halo_allreduce): callback(p, n) sums n float64
   // values over the ranks in place (host memory); the rank with first counts the per-k-vector strain terms. Without it
-  // a halo refuses these models.
+  // a halo refuses these models. Set after set_halo, cleared by clear_halo.
   void set_halo_allreduce(std::function<void(double*, int64_t)> callback, bool first);
   int64_t halo_width() const;
 

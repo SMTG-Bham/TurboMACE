@@ -469,7 +469,10 @@ class Engine {
   using HaloFn = std::function<void(int reverse, int64_t cols, const real* send, real* recv)>;
   void set_halo(const std::vector<int64_t>& send_off, const int32_t* send_rows, const std::vector<int64_t>& recv_off,
                 const int32_t* recv_rows, int64_t max_cols, HaloFn callback);
-  void clear_halo() { halo = Halo{}; }
+  void clear_halo() {
+    halo = Halo{};
+    lr_domain.clear();
+  }
   // Only the caller's first n nodes receive edges in the next compute calls (-1: any node). The others only send: the
   // row-local ops after the first interaction layer skip them, as a halo's ghosts, and their node energies are 0
   // (TM_SKIP_GHOSTS=0: they are evaluated as isolated atoms). Energies only, without a halo or long-range ops.
@@ -599,6 +602,13 @@ class Engine {
     LrReduceFn reduce;
     bool first = true;
     std::vector<uint8_t> ghost;  // per internal node, 1: a ghost row
+    // A bound reduction callback can own the domain and its model. Drop it with the
+    // halo, retaining the ghost mask's storage for the next force call.
+    void clear() {
+      reduce = {};
+      first = true;
+      ghost.clear();
+    }
   } lr_domain;
   void set_halo_allreduce(LrReduceFn callback, bool first) {
     lr_domain.reduce = std::move(callback);
