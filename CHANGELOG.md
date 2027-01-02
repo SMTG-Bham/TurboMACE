@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- LAMMPS on several GPUs of one machine copies the halo from GPU to GPU, also without a GPU-aware MPI, instead of
+  through host memory. On two B200s a step with MACE-MPA-0 medium takes 24 to 48% less time in fp32 and 31 to 57% less
+  in fp64 for 5,000 to 320,000 atoms, and from 40,000 atoms two GPUs are 1.4 to 1.55 times as fast as one. Results are
+  unchanged beyond rounding. Set `TM_LAMMPS_PEER=0` for the exchange through host memory.
+
 - CUDA LAMMPS runs of any size find their neighbours on the GPU, not only from 2^21 atoms per rank, and LAMMPS builds
   no neighbour list on the CPU. On one B200 with a new list every 20 steps, a step with MACE-MPA-0 medium takes 19 to
   37% less time in fp32 and 13 to 25% less in fp64 for 320 to 40,000 atoms, and 4 to 9% less beside eight CPU cores.
