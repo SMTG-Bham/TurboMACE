@@ -523,7 +523,7 @@ __device__ __forceinline__ void load_references(const float* from, float* value)
 }
 
 template <class Real, int M, bool Derivatives, bool Rational>
-__global__ void __launch_bounds__(kWarpBlock, kHeld<Real, M>)
+__global__ void __launch_bounds__(kWarpBlock, (kHeld<Real, M>))
 pencil_pair_kernel(PencilView v, ModelView m, double cutoff, int first, const double* __restrict__ w,
                    const double* __restrict__ dw, const Real* __restrict__ u, Real* __restrict__ dEdcn, AccumView acc) {
   __shared__ Runs runs[kWarpsPerBlock];
