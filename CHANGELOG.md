@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- CUDA calls of 131,072 atoms and more that fit without tiles need less memory. The last layer runs forward and then
+  backward for one block of atoms after the other, so its features and their gradients take the memory of one block.
+  Energies per atom keep their bits. `TM_LAST_BLOCKS=0` runs the layer as before.
+
 - CUDA calls of one structure that search their neighbours anew (`skin=0`, or a structure that changes) take less time
   again. Since 0.1.1 the engine had counted the pairs of lists that PyTorch searched, above 4,096 atoms, although all
   lie within the cutoff, and the stress of a single structure took the longer path of batches.

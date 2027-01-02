@@ -3930,6 +3930,7 @@ struct CConv : COp {
     return sm80_receiver && auto_joint && short_mixed(E) && !std::getenv("TM_RECV_COMPACT_GY") &&
            !std::getenv("TM_RECV_RADIAL");
   }
+  bool gy_compact = false;  // this backward's choice (compact_gy_ok)
   // Only the joint receiver writes dE/dY. The basis convolution must
   // contribute directly to dE/dvec. Both force tails accept this stride.
   bool compact_gy_ok(const CudaEngineImpl& E, bool short_basis = false) const {
@@ -8111,12 +8112,14 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       return false;
     return !grads || (E.val(in[0]).needs_grad && ga_take(E) && rows_only(E, E.g.N));
   }
+  // (not the fixed-point sums of dE/dH, which one pass over all rows rounds once)
+  bool blocks_apart(CudaEngineImpl& E) override { return !ga_fixed(!spline_w(E)); }
   // run(rows) for the whole view, or for each block with the kernels' row arguments moved to it (Y: its harmonics)
   template <class Run>
   void each_block(CudaEngineImpl& E, long long& Nn, RowRange& row, const void*& species, const void*& Y, bool bwd,
                   Run&& run) {
     if (!block_rows) return run();
-    for (int64_t r0 = 0; r0 < E.gv.N; r0 += block_rows) {
+    for (int64_t r0 = block_last ? block_at : 0; r0 < (block_last ? block_at + 1 : E.gv.N); r0 += block_rows) {
       const int64_t r1 = std::min<int64_t>(E.gv.N, r0 + block_rows);
       if (bwd) block_with->backward_rows(E, r0, r1);
       Nn = r1 - r0;
@@ -8125,7 +8128,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       row.end += r0;
       species = E.gv.species.p + r0;
       if (E.sph_rows) {
-        E.sph_block(r0, r1);
+        if (!bwd || !block_last) E.sph_block(r0, r1);  // (else the forward of this block has just made them)
         Y = E.val(in[1]).data.p;
       }
       run();
@@ -8778,7 +8781,9 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       const bool ordered = receiver_slabs && loc.order && jit_recv_ordered && !dvk;
       const bool joint = ga && !ordered && (kga == jit_recv_adjoint || kga == jit_recv_block);
       const CUfunction compact = kga == jit_recv_block ? jit_recv_block4 : jit_recv_adjoint4;
-      if (!basis_only && joint && compact && compact_gy_ok(E, short_compact)) {
+      // (the blocks of the last layer all write rows of the width that the first one chose)
+      if (!block_last || !block_at) gy_compact = compact_gy_ok(E, short_compact);
+      if (!basis_only && joint && compact && gy_compact) {
         // Splitting short rows twice balances the work without repeatedly
         // fetching the same output gradients. Larger graphs fill the device
         // with a single block per receiver.

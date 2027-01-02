@@ -2417,6 +2417,8 @@ struct CLinear : COp {
     int64_t rows = 0, r0 = 0;
     int64_t at(int64_t off, int64_t row, int64_t dim) const { return rows * off + (row - r0) * dim; }
   };
+  // of the side away from the convolution, for a block's rows `part` of the side next to it
+  Layout far_side(const CudaEngineImpl& E, const Layout& part) const { return block_last ? part : Layout{E.gv.N, 0}; }
   Irreps ir_in, ir_out;
   std::vector<std::pair<int, int>> paths;
   std::vector<DBuf<fp>> W;
@@ -2898,8 +2900,8 @@ struct CLinear : COp {
   void run_small(CudaEngineImpl& E, bool bwd, const fp* x, fp* y, bool accumulate, bool tc = false,
                  bool narrow = false, const fp* rs = nullptr, CLinear* extra = nullptr, const Window* win = nullptr) {
     const int64_t N = E.gv.N;
-    const Layout whole{N, 0}, part = win ? Layout{win->r1 - win->r0, win->r0} : whole;
-    const Layout &lx = bwd ? whole : part, &ly = bwd ? part : whole;
+    const Layout part = win ? Layout{win->r1 - win->r0, win->r0} : Layout{N, 0}, other = far_side(E, part);
+    const Layout &lx = bwd ? other : part, &ly = bwd ? part : other;
     std::vector<std::pair<int64_t, int64_t>> rng;  // node ranges and their element
     std::vector<int> rel;
     if (!per_elem && !(ebias.p && !bwd)) {
@@ -3410,7 +3412,7 @@ struct CLinear : COp {
   bool takes_rows() const override { return !fold_hook && may_overwrite(0); }
   bool rows_scaled = false;  // the blocks' backward divides by the folded node_div's a rho + b
   void forward_rows(CudaEngineImpl& E, int64_t r0, int64_t r1) override {
-    if (fold && r0 == 0) fold->consumer_fwd(E);
+    if (fold && (r0 == 0 || block_last)) fold->consumer_fwd(E);
     const Window win{r0, r1};
     const fp* x = E.val(in[0]).data.p;
     fp* y = E.val(out).data.p;
@@ -3468,7 +3470,7 @@ struct CLinear : COp {
     if (fold) fold->forward_inplace(E, y);
   }
   void forward_blas(CudaEngineImpl& E, const fp* x, fp* y, const Window* win = nullptr) {
-    const Layout ly{E.gv.N, 0}, lx = win ? Layout{win->r1 - win->r0, win->r0} : ly;
+    const Layout lx = win ? Layout{win->r1 - win->r0, win->r0} : Layout{E.gv.N, 0}, ly = far_side(E, lx);
     const int64_t r0 = lx.r0, N = lx.rows;  // these rows
     // the first path into an output block overwrites it (beta 0); blocks no path writes are zeroed
     std::vector<char> written(ir_out.b.size(), 0);
@@ -3551,7 +3553,7 @@ struct CLinear : COp {
     backward_blas(E, gy, gx);
   }
   void backward_blas(CudaEngineImpl& E, const fp* gy, fp* gx, const Window* win = nullptr) {
-    const Layout ly{E.gv.N, 0}, lx = win ? Layout{win->r1 - win->r0, win->r0} : ly;
+    const Layout lx = win ? Layout{win->r1 - win->r0, win->r0} : Layout{E.gv.N, 0}, ly = far_side(E, lx);
     const int64_t r0 = lx.r0, N = lx.rows;  // these rows
     const bool set = win || ovw(0);
     std::vector<char> first(ir_in.b.size(), set ? 1 : 0);  // overwrite: the first path into a block sets it
