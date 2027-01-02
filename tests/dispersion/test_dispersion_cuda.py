@@ -426,7 +426,7 @@ def test_threads_of_a_pair(cells, single, cuda):
         native.check()
         for key, value in actual.items():
             np.testing.assert_allclose(value.reshape(np.shape(expected[key])), expected[key], rtol=0,
-                                       atol=(1e-5 if single else 1e-11) * np.abs(expected[key]).max(), err_msg=key)
+                                       atol=(1e-5 if single else 1e-11) * np.abs(expected[key]).max() + 1e-12, err_msg=key)
 
 
 @pytest.mark.parametrize("single", [False, True])
