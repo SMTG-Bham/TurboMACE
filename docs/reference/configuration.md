@@ -609,7 +609,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_PIMD_GRAPH=0` | Execute CUDA path-integral integrator steps eagerly. |
 | `TM_PIMD_SYNC=n` | Maximum path-integral steps between host skin and finite-value checks (default 16 on CUDA, 1 on CPU). |
 | `TM_PY_GRAPH_PAD=0` | Capture exact batch shapes for CUDA relaxation graphs. |
-| `TM_PY_GRAPH=0` | Disable CUDA replay for the L-BFGS step and eligible cell filters. |
+| `TM_PY_GRAPH=0` | Disable CUDA replay for the L-BFGS step, the two-loop recursion of `PreconLBFGS`, the inner minimisation of `GPMin`, and eligible cell filters. |
 | `TM_REFILL_COST=r,b` | Set modelled relaxation refill and neighbour rebuild costs in milliseconds (defaults 2 and 2 on CUDA, 3 and 3 on the CPU). |
 | `TM_REFILL_FAST=0` | Harvest completed relaxation structures immediately during refill. |
 | `TM_REFILL_RULE=timed` | Base automatic relaxation refills on observed wall times. The default uses deterministic modelled costs. |
@@ -648,6 +648,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_KEEP_REGEN=0` | Prioritise keeping extra layers over retaining regenerated edges. |
 | `TM_NEB_FUSED=0` | Take the steps of `NEB.run_fire`, `NEB.run_anderson` and `AutoNEB` on the host instead of in CUDA kernels. `1` also uses the new steps on the CPU, where the gain is small. |
 | `TM_RELAX_FUSED=0` | Take L-BFGS, FIRE and FIRE2 steps of small CUDA systems, with a fixed cell or `ExpCell`, with tensor operations instead of one kernel. Runs with fixed bond lengths or internal coordinates always do. |
+| `TM_RELAX_GRAPH=0` | Launch the operations of a relaxation step one by one. By default CUDA relaxations that the kernels of `TM_RELAX_FUSED` do not take replay the whole step as one CUDA graph after the first steps of a batch: `BFGS`, `CellAwareBFGS`, `MDMin`, `GradientDescent`, `ConjugateGradient` and the line searches, and L-BFGS and FIRE with `UnitCell` or `StrainCell`. |
 | `TM_LBFGS_COMPACT=0` / `=1` | Compute L-BFGS steps from the two-loop recursion, or from the compact form at every precision and on every device. The compact form is the default for fp64 on CUDA. |
 | `TM_LBFGS_LEAN=0` / `=1` | Select the in-place L-BFGS history update. Its automatic threshold is 100,000 rows. |
 | `TM_MD_EMPTY_CACHE=0` | Keep torch's cached neighbour-search blocks after large CUDA driver rebuilds. |

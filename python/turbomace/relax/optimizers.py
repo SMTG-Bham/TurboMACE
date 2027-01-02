@@ -598,16 +598,35 @@ def _padded_call(core, lay, tags, state, x, f, live, *rest):
     captured graph instead of capturing a new one (W4). The padding rows (zeros) form one extra, never-live system,
     so every real system sees the same values and sums as unpadded; the outputs (the state, then the step) are cut
     back."""
-    R, S = x.shape[0], lay.n_sys
+    inputs, call = _padding(lay)
+    st = inputs(tags, state)
+    out = call(core, st, *inputs(("row", "row", "sys"), (x, f, live)), *rest)
+    return _unpadded(lay, (*tags, "row"), out)
+
+
+def _padding(lay):
+    """How :func:`_padded_call` pads the batch of ``lay``: ``inputs(tags, tensors)`` pads tensors of these kinds and
+    ``call(core, *args)`` replays ``core`` on the padded layout."""
+    R, S = lay.row_sys.shape[0], lay.n_sys
     Rb, Sb = bucket(R, ROW_STEPS), bucket(S + 1, SYS_STEPS)
-    row_sys = torch.cat([lay.row_sys, lay.row_sys.new_full((Rb - R,), Sb - 1)])
-    dim = [1 if tag.startswith("hist") else 0 for tag in tags]
-    rows = [tag.endswith("row") for tag in tags]
-    st = tuple(pad0(t, Rb if r else Sb, dim=d) for t, d, r in zip(state, dim, rows))
-    scale = () if lay.step_scale is None else (pad0(lay.step_scale, Rb),)
-    out = _graphed_core(core, row_sys, Sb, lay.padded_plan(R, Rb, Sb), scale, st, pad0(x, Rb), pad0(f, Rb),
-                        pad0(live, Sb), *rest)
-    return tuple(t.narrow(d, 0, R if r else S) for t, d, r in zip(out, dim, rows)) + (out[-1][:R],)
+
+    def inputs(tags, tensors):
+        return tuple(pad0(t, Rb if tag.endswith("row") else Sb, dim=1 if tag.startswith("hist") else 0)
+                     for tag, t in zip(tags, tensors))
+
+    def call(core, *args):
+        row_sys = torch.cat([lay.row_sys, lay.row_sys.new_full((Rb - R,), Sb - 1)])
+        scale = () if lay.step_scale is None else (pad0(lay.step_scale, Rb),)
+        return _graphed_core(core, row_sys, Sb, lay.padded_plan(R, Rb, Sb), scale, *args)
+
+    return inputs, call
+
+
+def _unpadded(lay, tags, out):
+    """The tensors ``out`` of kinds ``tags`` without the padding of :func:`_padding`."""
+    R, S = lay.row_sys.shape[0], lay.n_sys
+    return tuple(t.narrow(1 if tag.startswith("hist") else 0, 0, R if tag.endswith("row") else S)
+                 for tag, t in zip(tags, out))
 
 
 def _flat(args):
@@ -756,38 +775,76 @@ def _lbfgs_compact(lay, state, x, f, live, p, inplace):
             prev_g, has_prev | live, dr)
 
 
-def _two_loop(lay, s, y, rho, valid, head, g, h0, lean=False):
+def _two_loop(lay, s, y, rho, valid, head, g, h0, lean=False, replay=False):
     """``H g`` by the L-BFGS two-loop recursion (Nocedal and Wright, Algorithm 7.4) over per-system ring buffers:
     ``s``, ``y`` ``[m, R, 3]`` and ``rho``, ``valid`` ``[m, S]`` hold the pairs of every system, its newest in slot
     ``head - 1`` (mod ``m``); invalid slots are skipped. ``h0(q)`` applies the initial inverse Hessian.
 
     ``lean``: the second loop gathers each slot's rows again instead of keeping the first loop's gathers (2 m row
-    vectors of temporaries fewer; the same values, so the same bits).
+    vectors of temporaries fewer; the same values, so the same bits). ``replay``: replay each of the two loops as a CUDA
+    graph where that can pay off (the same bits, :func:`_replays_loops`); ``h0`` runs between them, so it may read the
+    device or work on the host.
 
     Used by :class:`LBFGS`, :class:`~turbomace.relax.LBFGSLineSearch` and :class:`~turbomace.relax.PreconLBFGS`;
     GPMin keeps its own recursion."""
+    if replay and _replays_loops(lay):
+        inputs, call = _padding(lay)
+        history = inputs(("hist_row", "hist_row", "hist_sys", "hist_sys", "sys"), (s, y, rho, valid, head))
+        q, a = call(_first_loop, *history, *inputs(("row",), (g,)))
+        r = h0(q[:g.shape[0]])
+        return call(_second_loop, *history, a, *inputs(("row",), (r,)))[0][:g.shape[0]]
+    q, a, kept = _first_loop(lay, s, y, rho, valid, head, g, keep=not lean)
+    r = h0(q)
+    del q
+    return _second_loop(lay, s, y, rho, valid, head, a, r, kept)[0]
+
+
+_REPLAY_LOOP_ROWS = 1 << 15  # each graph keeps its own copy of the history; a model call takes far longer beyond this
+
+
+def _replays_loops(lay):
+    return (type(lay) is Layout and padding_on(lay.row_sys) and lay.row_sys.shape[0] <= _REPLAY_LOOP_ROWS
+            and not torch.cuda.is_current_stream_capturing())
+
+
+def _first_loop(lay, s, y, rho, valid, head, g, keep=None):
+    """The recursion's first loop, newest pair first: ``q`` and each pair's factor ``[m, S]`` in that order (with
+    ``keep``, also what the second loop needs of every slot: a list, or ``None`` for ``keep=False``)."""
     m = s.shape[0]
     rows = torch.arange(g.shape[0], device=g.device)
     sysi = torch.arange(head.shape[0], device=g.device)
     q = g.clone()
-    slots = []
-    for i in range(m):  # newest first
+    factors, kept = [], [] if keep else None
+    for i in range(m):
         j = (head - 1 - i) % m
         jr = j[lay.row_sys]
         sj, yj = s[jr, rows], y[jr, rows]
         vj, rj = valid[j, sysi], rho[j, sysi]
         aj = torch.where(vj, rj * lay.sdot(sj, q), torch.zeros_like(rj))
         q = q - lay.rows(aj) * yj
-        slots.append((None, None, jr, vj, rj, aj) if lean else (sj, yj, jr, vj, rj, aj))
+        factors.append(aj)
+        if keep:
+            kept.append((sj, yj, vj, rj))
         del sj, yj
-    r = h0(q)
-    del q
-    for sj, yj, jr, vj, rj, aj in reversed(slots):  # oldest first
-        if sj is None:
-            sj, yj = s[jr, rows], y[jr, rows]
+    a = torch.stack(factors)
+    return (q, a) if keep is None else (q, a, kept)
+
+
+def _second_loop(lay, s, y, rho, valid, head, a, r, kept=None):
+    """The recursion's second loop, oldest pair first, from ``r = H0 q`` and the factors of :func:`_first_loop`."""
+    m = s.shape[0]
+    rows = torch.arange(r.shape[0], device=r.device)
+    sysi = torch.arange(head.shape[0], device=r.device)
+    for i in reversed(range(m)):
+        if kept is None:
+            j = (head - 1 - i) % m
+            jr = j[lay.row_sys]
+            sj, yj, vj, rj = s[jr, rows], y[jr, rows], valid[j, sysi], rho[j, sysi]
+        else:
+            sj, yj, vj, rj = kept.pop()
         b = torch.where(vj, rj * lay.sdot(yj, r), torch.zeros_like(rj))
-        r = r + lay.rows(aj - b) * sj
-    return r
+        r = r + lay.rows(a[i] - b) * sj
+    return (r,)
 
 
 def _scaled_eye(scale, n_sys, max_rows, like):

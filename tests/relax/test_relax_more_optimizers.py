@@ -230,6 +230,35 @@ def test_trust_region_subproblem_optimality():
         assert m <= float(mz.min()) + 1e-9, (trial, m, float(mz.min()))
 
 
+def test_trust_region_shift_stops_early_with_the_last_value():
+    """The iterations for the shift end at a fixed point or in a cycle of two values, and return what all of them would."""
+    from turbomace.relax.hessian import _shift
+
+    g = torch.Generator().manual_seed(8)
+    n, d = 400, 7
+    lam_b = (torch.randn((n, d), generator=g, dtype=torch.float64) * 30 + 10).sort(-1)[0]
+    gh = torch.randn((n, d), generator=g, dtype=torch.float64)
+    r = 10 ** (-3 * torch.rand(n, generator=g, dtype=torch.float64))
+    lmin, lmax, outside = lam_b[:, 0], lam_b.abs().amax(-1), torch.zeros(n, dtype=torch.bool)
+    for iterations in (29, 30):
+        ref = []
+        floor = (-lmin).clamp_min(0)
+        lam = floor + 1e-6 * (1 + lmax)
+        for _ in range(iterations):
+            den = lam_b + lam[:, None]
+            s2 = (gh * gh / (den * den)).sum(-1)
+            sn = s2.sqrt()
+            new = lam - (1 / r - 1 / sn) / (0.5 * (-2 * (gh * gh / (den * den * den)).sum(-1)) / (sn * s2))
+            lam = torch.where(new > floor, new, 0.5 * (lam + floor))
+            ref.append(lam)
+        one_by_one = torch.cat([_shift(*(t[k:k + 1] for t in (lam_b, gh, r, lmin, lmax, outside)), iterations)
+                                for k in range(n)])
+        assert torch.equal(one_by_one, lam)
+        assert torch.equal(_shift(lam_b, gh, r, lmin, lmax, outside, iterations), lam)
+    settled = ref[-1] == ref[-2]
+    assert settled.any() and (~settled & (ref[-1] == ref[-3])).any()  # both ways to stop occur
+
+
 def test_gpmin_first_step_is_eq_14():
     """With one observation and the prior at its energy the surrogate's minimum is x1 + l f1/|f1| (eq. 14)."""
     opt = GPMin(scale=0.4, maxstep=5.0, inner_steps=200).fresh()

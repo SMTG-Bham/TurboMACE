@@ -1,7 +1,7 @@
 """Padded CUDA-graph replay of the relaxation's per-step algebra (TM_PY_GRAPH_PAD, W4).
 
-The L-BFGS step and ExpCell's per-system cell algebra replay as CUDA graphs (``turbomace._graphed``) on batches padded
-to bucket sizes, so a refill that changes the batch's shape mostly reuses a captured graph. The L-BFGS step keeps its
+The L-BFGS step, the two-loop recursion of other optimisers and ExpCell's per-system cell algebra replay as CUDA graphs
+(``turbomace._graphed``) on batches padded to bucket sizes, so a refill that changes the batch's shape mostly reuses a captured graph. The L-BFGS step keeps its
 bits (the padding rows are one never-live system; ``test_relax.py::test_graphed_lbfgs_step_is_bit_identical`` runs shapes
 that share a bucket); the per-system cell algebra agrees to rounding, as for any other batch size.
 """
@@ -38,6 +38,40 @@ def test_pad0():
     assert pad0(torch.ones(2, dtype=torch.bool), 4).tolist() == [True, True, False, False]
 
 
+@pytest.mark.parametrize("name", ["ExpCell", "FrechetCell", "UnitCell", "StrainCell"])
+def test_graph_step_owns_strain_mask(monkeypatch, name):
+    """Run the replay body on CPU. Its mask must already be on the device and live as long as the step."""
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from turbomace import neighbors, relax
+    from turbomace.relax import driver
+    from turbomace.relax._stepgraph import GraphStep
+
+    class Pool:
+        warm = set()
+
+        def capture(self, fn, warm):
+            return SimpleNamespace(replay=fn)
+
+    monkeypatch.setattr(_graphed, "run_pool", lambda owner, dev: Pool())
+    cell = getattr(relax, name)(mask=[1, 0, 0, 0, 0, 0])
+    opt = relax.GradientDescent()
+    item = driver._Item(0, np.array([14]), np.zeros((1, 3)), np.eye(3) * 5, np.ones(3, bool), masses=np.ones(1))
+    b = driver._Batch([item], torch.device("cpu"), cell, lambda z: z, opt, 4)
+    b.nl = {"version": 1, "ref": neighbors.skin_reference(b.s, b.ref_cell, b.pbc, b.system)}
+    step = GraphStep(b, opt, 0.01, 20, 5.0)
+    mask = step.twin.cellf.mask
+    assert isinstance(mask, torch.Tensor) and mask.device == b.s.device and mask.dtype == b.s.dtype
+    assert b.cellf is cell and isinstance(cell.mask, np.ndarray)
+    # The caller's filter can change while the step still holds the address of the original mask.
+    cell.mask[:] = np.diag([0, 1, 0])
+    step.step(dict(energy=torch.zeros_like(b.energy), forces=torch.zeros_like(b.s),
+                   dE_dstrain=torch.eye(3, dtype=b.s.dtype)[None]))
+    assert b.x_cell[0, 0, 0] != 0 and torch.count_nonzero(b.x_cell) == 1
+
+
 def test_run_pools_go_from_run_to_run(monkeypatch):
     """A run's pool serves the next run on the same stream, never two runs at once. Large ones are let go."""
     class Run:
@@ -67,6 +101,54 @@ def test_run_pools_go_from_run_to_run(monkeypatch):
     assert _graphed.run_pool(f, "cuda:0") is second
     g = Run()
     assert _graphed.run_pool(g, "cuda:0") not in (first, second)
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=[pytest.mark.cuda, needs_cuda])])
+def test_replayed_two_loop_keeps_its_bits(device, monkeypatch):
+    """Both loops of the recursion on padded batches (on CUDA as graphs, replayed for the later batches of a bucket) give
+    the bits of the loops on the batch as it is, with histories of any age and with a metric that works on the host."""
+    from turbomace.relax import optimizers
+
+    if device == "cpu":  # the padding alone
+        monkeypatch.setattr(optimizers, "padding_on", lambda t: True)
+        monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
+    g = torch.Generator().manual_seed(4)
+    calls = []
+    graphed_core = optimizers._graphed_core
+    monkeypatch.setattr(optimizers, "_graphed_core", lambda *a: calls.append(a[2]) or graphed_core(*a))
+    for counts in ((3, 5), (4,), (3, 5), (2, 2, 6), (1, 6, 2)):
+        R, S, m = sum(counts), len(counts), 4
+        row_sys = torch.repeat_interleave(torch.arange(S), torch.tensor(counts)).to(device)
+        lay = optimizers.Layout(row_sys, S, row_sys, max(counts))
+        s, y = torch.randn((2, m, R, 3), generator=g).to(device)
+        rho, valid = torch.rand((m, S), generator=g).to(device), (torch.rand((m, S), generator=g) > 0.3).to(device)
+        head, grad = torch.randint(0, m, (S,), generator=g).to(device), torch.randn((R, 3), generator=g).to(device)
+        args = (lay, s, y, rho, valid, head, grad, lambda q: (q.cpu() * 0.3).to(q))
+        ref = optimizers._two_loop(*args)
+        assert not calls
+        assert torch.equal(optimizers._two_loop(*args, lean=True), ref)
+        assert torch.equal(optimizers._two_loop(*args, replay=True), ref)
+        assert len(calls) == 2 and calls.pop() == calls.pop() > S
+
+
+@pytest.mark.cuda
+@needs_cuda
+def test_replayed_surrogate_steps_keep_their_bits():
+    """GPMin's minimisation of its surrogate, replayed in parts, gives the bits of its operations run one by one."""
+    from turbomace.relax import GPMin, gpmin
+
+    g = torch.Generator().manual_seed(6)
+    for S, M, D in ((1, 5, 12), (3, 4, 9), (1, 5, 12)):
+        x, X, aG = (torch.randn(shape, generator=g).cuda() for shape in ((S, D), (S, M, D), (S, M, D)))
+        args = (x, 0.1 * X, torch.zeros(S).cuda(), torch.randn((S, M), generator=g).cuda(), aG)
+        opt = GPMin(inner_steps=25)
+        out = opt._minimise(*args)
+        replay, gpmin._minimise_steps = gpmin._minimise_steps, gpmin._minimise_steps.fn
+        try:
+            assert torch.equal(out, opt._minimise(*args))
+        finally:
+            gpmin._minimise_steps = replay
+        assert not torch.equal(out, x)
 
 
 @pytest.mark.cuda

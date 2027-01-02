@@ -57,6 +57,7 @@ class RunPool:
 
     def __init__(self, device):
         self.side, self.handle, self.bytes = torch.cuda.Stream(device), torch.cuda.graph_pool_handle(), 0
+        self.warm = set()  # the threads whose lazy state for this stream exists (cuBLAS workspaces)
         # torch refuses a capture into a pool whose graphs are all gone and keeps the pool's blocks: a graph that is
         # never replayed keeps it open.
         self.keeper = self.capture(lambda: torch.zeros(1, device=device))
