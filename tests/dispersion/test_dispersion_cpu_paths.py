@@ -613,6 +613,38 @@ def test_d4_switches_solvers_when_the_cell_changes(monkeypatch):
         np.testing.assert_allclose(got["charges"].sum(), -1., rtol=0, atol=1e-12)
 
 
+def test_d4_reuse_after_the_lu_exceeds_the_memory_limit(monkeypatch):
+    """The compressed cell needs the dense LU. A failed fallback must leave the context usable."""
+    config = Dispersion(model="d4", method="pbe", atm=False, cutoff={"cn": 4, "disp2": 4, "disp3": 4})
+    # Three blocks of 64 atoms use nine packed tiles. The dense border needs 193 rows.
+    repeats = (3, 4, 8)
+    species, basis, cell, pbc = _two_atoms([14, 6], 1.0)
+    origins = np.indices(repeats).reshape(3, -1).T @ cell
+    positions = (origins[:, None, :] + basis).reshape(-1, 3)
+    numbers = np.tile(species, len(origins))
+    cell = np.diag(repeats) @ cell
+    packed = 8 * 64 ** 2 * 9
+    dense = 8 * (len(numbers) + 1) ** 2
+    monkeypatch.delenv("TM_EEQ_CHOLESKY", raising=False)
+    monkeypatch.delenv("TM_EEQ_MINRES", raising=False)
+    regular = (2.2 * positions, 2.2 * cell, pbc, True, True, True)
+    compressed = (0.45 * positions, 0.45 * cell, pbc, True, True, True)
+    for limit in (dense, dense - 1):
+        monkeypatch.setenv("TM_EEQ_MAX_BYTES", str(limit))
+        context = config.create_context(numbers, device="cpu", charge=-1.)
+        before = context.evaluate(*regular)
+        assert context.info["eeq_cholesky"] and context.info["eeq_matrix_bytes"] == packed
+        if limit == dense:
+            context.evaluate(*compressed)
+            assert not context.info["eeq_cholesky"] and context.info["eeq_matrix_bytes"] == dense
+        else:
+            with pytest.raises(RuntimeError, match="dense 193 x 193"):
+                context.evaluate(*compressed)
+        after = context.evaluate(*regular)
+        assert context.info["eeq_cholesky"] and context.info["eeq_matrix_bytes"] == packed
+        _same_bits(before, after, KEYS + ("charges",))
+
+
 def test_d4_without_a_definite_matrix_or_memory_for_it_takes_the_lu(monkeypatch):
     config = Dispersion(model="d4", method="pbe", atm=False, cutoff=SHORT)
     for env, side in (({}, 0.7), ({"TM_EEQ_MAX_BYTES": "72"}, 1.785)):
