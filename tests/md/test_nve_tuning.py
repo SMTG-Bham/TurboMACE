@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 import torch
 
+from turbomace import Dispersion
 from turbomace._repeated import _MP, _MPA
 from turbomace.md import Berendsen, Bussi, Langevin, NVE, NVT
 from turbomace.md.driver import _fixed_cell_tuning, _packed_skin
@@ -143,6 +144,13 @@ def test_wide_skin_scope(monkeypatch, ops):
         with monkeypatch.context() as patch:
             patch.setattr(model, attr, value)
             assert _packed_skin(cfg, [item()], dev, model) == 0
+    with monkeypatch.context() as patch:  # a correction that finds its own pairs, and those that keep large lists
+        patch.setattr(model, "engine", SimpleNamespace(packs_rows=lambda *a: True), raising=False)
+        patch.setattr(model, "species_of", lambda numbers: np.asarray(numbers) + 3, raising=False)
+        for correction, width in ((Dispersion(method="pbe"), 2.), (Dispersion(model="d2", method="pbe"), 2.),
+                                  (Dispersion(method="pbe", atm=True), 0.), (Dispersion(model="d4", method="pbe"), 0.)):
+            patch.setattr(model, "dispersion", correction)
+            assert _packed_skin(cfg, [item()], dev, model) == width
     with monkeypatch.context() as patch:  # another model: the engine tells
         patch.setattr(model, "program", SimpleNamespace(ops=[]))
         patch.setattr(model, "species_of", lambda numbers: np.asarray(numbers) + 3, raising=False)

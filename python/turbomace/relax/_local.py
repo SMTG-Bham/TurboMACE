@@ -128,7 +128,7 @@ class _LocalEvaluator:
         if rebuild or batch.nl is None:
             batch.nl = None
             graph = batch.nl = build_graph(full.model, positions, cell, batch.pbc, batch.system, 1,
-                                           full.r_list, ws=full.nl_ws)
+                                           full.r_list, ws=full.nl_ws, own=False)  # (its edges make the patch)
             full.stats.rebuilds += 1
             if "sender" not in graph or "cells" in graph or graph["shifts_idx"].dtype != torch.int32:
                 self.disabled = True
