@@ -488,3 +488,32 @@ def test_cpu_relax_and_md_run_with_dispersion(program):
     assert len(relaxed) == 1
     trajectory = MD(model, ensemble=NVE(), timestep=0.5).run([atoms], steps=3)
     assert trajectory is not None
+
+
+@pytest.mark.parametrize("config", [dict(model="d4"), dict(model="d3", atm=True)], ids=["d4", "d3-atm"])
+def test_md_evaluates_the_dispersion_every_few_steps(program, config, tmp_path):
+    """The model without its correction as the fast model: from its file with one engine, or loaded again with two."""
+    from turbomace.md import NVE, MD
+    from turbomace.md._multistep import CorrectionSplit
+
+    model, path = load(program, dispersion=Dispersion(method="pbe", cutoff=CUTOFFS, **config)), tmp_path / "model.tmace"
+    program.save(path)
+    atoms = [_periodic_water(), _periodic_water()]
+    atoms[1].info["total_charge"] = 1.0
+    atoms[1].rattle(0.02, seed=3)
+    drivers = [MD(model, ensemble=NVE(), timestep=0.5, log_interval=4, log_stress=True, **split)
+               for split in (dict(fast_model=path, full_every=4), dict(fast_model=load(program), full_every=4), {})]
+    one, two, every = (md.run(atoms, steps=24, return_stats=True) for md in drivers)
+    assert [isinstance(md.__dict__.get("_split_model"), CorrectionSplit) for md in drivers] == [True, False, False]
+    assert one[1].full_evaluations == two[1].full_evaluations == 7
+    for a, b, c, start in zip(one[0], two[0], every[0], atoms):
+        np.testing.assert_allclose(a.atoms.positions, b.atoms.positions, atol=1e-11)
+        for name in a.log.dtype.names:
+            np.testing.assert_allclose(a.log[name], b.log[name], rtol=1e-9, atol=1e-10, err_msg=name)
+        last = start.copy()
+        last.positions = a.atoms.positions
+        np.testing.assert_allclose(a.log["energy"][-1], model.compute(last)["energy"], rtol=1e-12)
+        np.testing.assert_allclose(a.atoms.positions, c.atoms.positions, atol=1e-4)
+        assert 0 < a.log["fast_error"].max() < 0.5
+        assert np.ptp(a.log["conserved"]) < 1e-4
+    assert model.dispersion.model == config["model"]

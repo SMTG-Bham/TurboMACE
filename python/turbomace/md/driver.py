@@ -498,7 +498,8 @@ class MD(_SimulationConfig):
     fast_model : TurboMACE or Program or str or path-like, optional
         Multiple time stepping: integrate this inexpensive model at every step and add the difference to ``model``
         as an impulse every ``full_every`` steps, the only steps at which ``model`` is evaluated.
-        :func:`turbomace.md.fit_fast_model` makes one. The trajectory differs from the ordinary one and depends on
+        :func:`turbomace.md.fit_fast_model` makes one. The file or program of ``model`` itself leaves out its dispersion
+        correction alone, and then no second copy is loaded. The trajectory differs from the ordinary one and depends on
         ``full_every``; check it as you would a time step of ``full_every * timestep`` (see the MD guide). NVE and
         NVT (``Langevin``, ``Bussi``, ``Berendsen``, ``Andersen``, ``NoseHooverChain``) at a fixed cell on one CPU
         or CUDA device, without ``hma``, ``bias``, ``exchange`` or ``domains``. The log, whose energies, pressure

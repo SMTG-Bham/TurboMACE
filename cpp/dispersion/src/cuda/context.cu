@@ -252,9 +252,9 @@ struct D3Context::Impl {
   void find_neighbors(const Geometry& geometry, const Lattice& lattice, const cuda::GeometryView& g,
                       const std::array<double, cuda::kViewCount>& radius, bool resident, EvalInfo& info) {
     if (resident) {
-      neighbors.ensure_device(geometry, lattice, g, radius, options, optimized(), info, stats);
+      neighbors.ensure_device(geometry, lattice, g, packed.data(), radius, options, optimized(), info, stats);
     } else {
-      neighbors.ensure(geometry, lattice, g, radius, options, optimized(), info, stats);
+      neighbors.ensure(geometry, lattice, g, packed.data(), radius, options, optimized(), info, stats);
     }
     info.cn_edges = neighbors.graph.edges(cuda::kViewCn);
     info.pair_edges = neighbors.graph.edges(cuda::kViewPair);

@@ -25,6 +25,11 @@ Lattice make_lattice(const Geometry& geometry);
 std::array<int, 3> image_ranges(const Lattice& lattice, const double* positions,
                                 std::size_t n_atoms, double cutoff);
 
+// The whole cell vectors that move each atom into the cell, ``shift`` [4 n] with 0 in the last of four, and the image
+// bounds of the moved atoms.
+std::array<int, 3> move_into_cell(const Lattice& lattice, const double* positions, std::size_t n_atoms, double cutoff,
+                                  std::vector<std::int32_t>& shift);
+
 // Absolute determinant of the user cell (the 3D volume used for stress).
 double cell_volume(const std::array<double, 9>& cell) noexcept;
 

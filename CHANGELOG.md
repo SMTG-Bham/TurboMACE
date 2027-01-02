@@ -136,10 +136,19 @@
   water. The pairs take no neighbour list, as without that term, and the list of the three-body term ends at its own
   cutoff and holds each pair once. Results change by rounding. `TM_D3_LIST=1` keeps one list for both. Lists of D3 and
   D4 that grow during MD no longer take half of their size on top.
+- D4 of periodic structures of 6,000 atoms and more on CUDA solves its charge equations without a stored matrix, which
+  held up to 40 bytes for every two atoms with its derivatives. Near pairs and sums over waves give its products
+  instead. On a B200 water with 12,288 atoms takes 276 instead of 386 ms and 0.9 instead of 6.5 GiB, and water with
+  41,472 atoms 1.1 instead of 2.0 s and 3.1 instead of 68 GiB. Charges, energies, forces and virials change by up to
+  6e-12 of their size. `TM_D4_MATRIX=1` keeps the matrix.
 - D4 on CUDA needs less memory from 512 atoms: 191 instead of 523 MiB for 1,536 atoms of water, and 6.5 instead of
   9.1 GiB for 12,288, where its charge equations hold most of the rest. The pair term takes its sites from bins, as D3
   does, so the list ends at the cutoffs of the coordination numbers and the three-body term. Results change by rounding.
   `TM_D3_LIST=1` keeps the long list.
+- The neighbour list of the three-body term of D3 on CUDA takes 4 instead of 16 bytes for each pair of sites, and that of
+  D4 4 instead of 20: a site is its atom and the cell of its image in as few bits as they need. D3 with that term then
+  holds 115 instead of 423 MiB for 12,288 atoms of water, in the same time. Atoms that drifted many cells away no longer
+  make the search of small cells slower. Results change by rounding.
 - MD with D2 or D3 uses the wide skin of the model's neighbour list, as MD without them does, and builds the list less
   often.
 - Atoms need less memory: node arrays take 38.7 instead of 46.7 KB per atom for MACE-MPA-0 on CUDA in fp32 without
@@ -166,6 +175,8 @@
   kept the features, the edge geometry and the tile buffers of its last call. MD of four
   MACE-MPA-0 models with 40,000 atoms peaks at 5,959 instead of 12,325 MiB on a B200 in fp32, and at 9,393 instead of
   21,219 MiB in fp64, in the same time. `TM_SHARE_WORKSPACE=0` gives each model its own again.
+- An ASE calculator, `NEB` or `DomainSystem` that is no longer used frees its model and the model's GPU memory at once.
+  Each was part of a cycle of references, so the memory stayed until Python's next full garbage collection.
 - The members of `Committee.compute` on CUDA find their neighbours as in their own `compute`, on the GPU or from a list
   that still holds. Before, the host made one list for all of them. Four MACE-MPA-0 models on a B200 take 1.26 instead
   of 4.38 ms for 320 atoms in fp32, and 61 instead of 274 ms for 40,000.
@@ -208,6 +219,10 @@
   of 6.08 s on a 40 GB A100. The peak of the GPU falls by 1 to 11 GiB. Forces and stress then differ in the last
   bits from run to run, as they do without tiles. `TM_DETERMINISTIC=1` keeps the sums over lists, and so does
   `TM_TILE_ATOMIC=0`.
+- LAMMPS and domain decomposition on CUDA use these savings too where a GPU's share of the atoms needs tiles: the last
+  layer runs once, the first layer takes its faster path, and the gradients are added to the atoms directly. Molecular
+  dynamics of 10 million atoms of SrTiO₃ with MACE-MPA-0 in fp32 takes 2.59 instead of 3.70 s per step on two B200s, and
+  70 instead of 120 GiB of each GPU.
 - The CUDA backward of the symmetric contraction writes the gradient of its input over the input, in calls without tiles
   on more than 4,096 atoms (`TM_GRAD_IN_PLACE=0` for separate memory). Results are unchanged. Together with 8 blocks,
   node arrays for three elements in fp32 take 23.1 instead of 38.7 KB per atom for MACE-MPA-0 and 13.6 instead of
@@ -431,6 +446,9 @@
   inexpensive model that is integrated in between to a short ordinary run.
   NVE and NVT at a fixed cell on the CPU and CUDA (#1021).
 
+- [MD can evaluate D4 or the three-body term of D3 every few steps](docs/guide/md.md#evaluate-d4-or-the-three-body-term-every-few-steps):
+  with the file of the model itself as `fast_model`, only the dispersion correction enters every `full_every` steps. One
+  copy of the model in memory serves all steps.
 - [Relaxed-ion scans](docs/guide/scans.md#relax-internal-coordinates)
   batch fixed-cell relaxations before fitting volumes or differentiating
   stress. The equilibrated volume series can feed a phonon calculation.

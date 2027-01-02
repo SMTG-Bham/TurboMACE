@@ -121,7 +121,7 @@ __global__ void atm_kernel(GeometryView g, ModelView m, GraphView graph,
   math::Vec3 diu{0.0, 0.0, 0.0};
   double r2iu = 0.0;
   if (a < k) {
-    const int4 edge = graph.edges[row + a];
+    const int4 edge = edge_site(graph, row + a);
     ju = edge.x;
     diu = edge_displacement(g, xi, edge);
     r2iu = math::norm2(diu);
@@ -139,7 +139,7 @@ __global__ void atm_kernel(GeometryView g, ModelView m, GraphView graph,
                              m.c6ref + (si * S + su) * kC6Block, c6iu, dc6iu_i, dc6iu_u);
     const double r0iu = m.pair[si * S + su].r0_atm;
     for (int t = a + 1; t < k; ++t) {
-      const int4 edge = graph.edges[row + t];
+      const int4 edge = edge_site(graph, row + t);
       const int kv = edge.x;
       const math::Vec3 div = edge_displacement(g, xi, edge);
       const double r2iv = math::norm2(div);
@@ -376,9 +376,9 @@ atm_canonical_kernel(GeometryView g, ModelView m, GraphView graph, Limits<Real> 
   const int i = lo;
   const int lane = lane_id();
   const int first = static_cast<int>(item - item_prefix[i]) * kWarpSize;
-  const long long row = graph.row_ptr[i];
   const int k = graph.counts[4 * i + 3];
-  const int* upper = graph.upper == nullptr ? nullptr : graph.upper + row;  // null if the row has only upper sites
+  const long long row = graph.upper == nullptr ? graph.row_ptr[i + 1] - k : graph.row_ptr[i];
+  const int* upper = graph.upper == nullptr ? nullptr : graph.upper + row;
   const math::Vec3 xi = position(g, i);
   const int si = species(g, i);
   const double* ui = cv.u + static_cast<long long>(i) * S * kRefPad;
@@ -388,7 +388,7 @@ atm_canonical_kernel(GeometryView g, ModelView m, GraphView graph, Limits<Real> 
   // The site ``t`` of the row, with the side from the centre. Its atom, or -1 beyond the cutoff or the row.
   const auto prepare = [&](int t, Slot& v) {
     if (t >= k) return -1;
-    const int4 edge = graph.edges[row + (upper == nullptr ? t : upper[t])];
+    const int4 edge = edge_site(graph, row + (upper == nullptr ? t : upper[t]));
     const math::Vec3 d = edge_displacement(g, xi, edge);
     const double r2 = math::norm2(d);
     if (!screened(r2, m.disp3_cutoff2)) return -1;

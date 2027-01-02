@@ -55,6 +55,10 @@ def test_hip_host_tables_do_not_depend_on_cuda_grid_pruning(tmp_path, translator
     translator.generate(ROOT, tmp_path)
     radial = (tmp_path / "hip_radial.hip").read_text()
     assert "prepare_host(E, use_five);" in radial
+    # Keep the qualified methods in scripts/hip/qualify_foundation.py and
+    # the capability matrix in sync with the actual HIP preparation path.
+    assert re.findall(r"\buse_five\s*=(?!=)\s*(\w+)", radial) == ["false"]
+    assert "prepare_bspline(" not in radial and "prepare_xtable(" not in radial
     assert 'env_flag("TM_TABLE_TRACE")' in radial and "HOST_TABLE %s rows" in radial
     assert "prune && !use_five" not in radial
     assert "TM_CUDA_GRID_PRUNE" not in radial

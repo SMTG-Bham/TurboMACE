@@ -38,7 +38,9 @@ LIMITS = {
 }
 UNITS = dict(E="eV/atom", F="eV/Angstrom", S="eV/Angstrom^3", NE="eV")
 DEFAULT_TOL = 1e-7
-TABLES = ("cubic", "bspline", "xtable", "quintic")
+# The generated HIP backend builds cubic tables on the host. Adding a
+# table to one engine does not make it valid evidence for the other.
+TABLES = {"HIP": ("cubic",), "CPU": ("cubic", "bspline", "xtable")}
 FD_STEPS = (1e-2, 1e-3, 1e-4, 1e-5, 1e-6)
 
 
@@ -329,18 +331,21 @@ def check_radial_path(tm, mode):
     record_radial_status(tm, mode)
     spline = mode["radial"] == "spline"
     required = mode.get("required_table")
-    allowed = ((required,) if required else TABLES) if spline else ("exact",)
+    backend = "HIP" if tm.is_hip else "CPU"
+    allowed = TABLES[backend] if spline else ("exact",)
     pending = {str(slot) for slot in outputs}
     valid = bool(outputs) and len(outputs) == len(pending) and type(size) is int
     for label, value in methods.items():
         fields = label.split()
         if (len(fields) != 3 or fields[1] not in pending or fields[2] not in allowed
+                or (required is not None and fields[2] != required)
                 or type(value) is not int or (value <= 0 if spline else value != 0)):
             valid = False
             break
         pending.remove(fields[1])
     if not valid or pending or sum(methods.values()) != size:
-        raise RuntimeError(f"expected {required or mode['radial']} on every radial operation {sorted(outputs)}, "
+        raise RuntimeError(f"{backend} requires {required or mode['radial']} on every radial operation "
+                           f"{sorted(outputs)} from {allowed}, "
                            f"got {methods} ({size} table bytes)")
     # This sample is diagnostic. Absolute oracle, repeatability and derivative gates are unchanged.
     if spline:
@@ -812,8 +817,8 @@ def main(argv=None):
     device.add_argument("--cpu-control", action="store_true", help="write cpu-control.json for a native CPU comparison")
     parser.add_argument("--extra-spline-tol", action="append", type=float, default=[], metavar="TOL",
                         help="also evaluate a tighter fp64 spline setting, repeat for several tolerances")
-    parser.add_argument("--require-table", choices=TABLES,
-                        help="fail a spline mode unless every radial operation uses this table")
+    parser.add_argument("--require-table", choices=sorted({m for tables in TABLES.values() for m in tables}),
+                        help="require this method on every spline operation (HIP supports only cubic)")
     parser.add_argument("--diagnostics", action="store_true",
                         help="retain arrays, compare MACE fp32 and repeat individual, batched and shuffled fp32 exact graphs")
     parser.add_argument("--isolated-elements", action="store_true",
@@ -829,6 +834,10 @@ def main(argv=None):
         parser.error("duplicate --extra-spline-tol")
     if args.cpu_control:
         args.device = "cpu"
+    backend = "CPU" if args.cpu_control else "HIP"
+    if args.require_table is not None and args.require_table not in TABLES[backend]:
+        parser.error(f"--require-table {args.require_table} is unavailable on {backend}, "
+                     f"choose from {', '.join(TABLES[backend])}")
     if args.cpu_reference is not None:
         if not args.cpu_reference_sha256 or args.provenance is not None:
             parser.error("--cpu-reference requires --cpu-reference-sha256 and takes provenance from the report")
@@ -849,7 +858,7 @@ def main(argv=None):
     command = [sys.executable, sys.argv[0], *(sys.argv[1:] if argv is None else argv)]
     report = dict(schema_version=1, status="running", started=datetime.now(timezone.utc).isoformat(),
                   command=command, units=UNITS,
-                  diagnostics=args.diagnostics, backend="CPU" if args.cpu_control else "HIP", device=args.device,
+                  diagnostics=args.diagnostics, backend=backend, device=args.device,
                   purpose="cpu_control" if args.cpu_control else "hip_qualification",
                   gate_sources=["docs/accuracy.md", "tests/parity/test_parity_mace_torch.py::REAL_TOL",
                                 "tests/qualification/test_q1_parity.py", "tests/qualification/test_q2_consistency.py"],
