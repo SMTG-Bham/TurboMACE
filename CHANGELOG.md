@@ -136,6 +136,10 @@
   `TM_CONV_BLOCKS` for another number of blocks. On a B200, SrTiO3 with 625,000 atoms takes 27.3 instead of 36.6 GiB
   with MACE-MPA-0 in fp32 and 46.0 instead of 64.6 GiB in fp64, and cells of up to 3.89 instead of 2.76 (fp32) and
   2.11 instead of 1.44 million atoms (fp64) run without tiles. Steps take up to 0.8% longer.
+- CUDA calls of 131,072 atoms and more that fit without tiles need less memory. The last layer runs forward and then
+  backward for one block of atoms after the other, so its features and their gradients take the memory of one block.
+  With MACE-MPA-0 on a B200, 486,680 atoms take 20.7 instead of 23.8 GiB in fp32 and 196,520 atoms 18.6 instead of
+  20.0 GiB in fp64, at most 0.5% slower. Energies per atom keep their bits. `TM_LAST_BLOCKS=0` runs the layer as before.
 - Cells that run in tiles on CUDA need less memory. With MACE-MPA-0 on a B200 the peak falls from 114 to 74 GiB for
   5,000,000 atoms of SrTiO₃ in fp32, and from 122 to 80 GiB for 2,560,000 atoms in fp64, with the same time per call.
   10,985,000 atoms in fp32 and 5,000,000 in fp64 no longer keep 74 GiB in host memory and take 13% less time. The last
