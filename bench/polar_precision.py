@@ -194,13 +194,87 @@ def _round_weights(program, mode):
     }
 
 
+def _stress_programs(program):
+    """Separate the inputs of a single-head POLAR energy without changing any upstream op."""
+    end = program.ops[-1]
+    n = end.attrs.get("n_scaled")
+    by_name = {op.output: op.op for op in program.ops}
+    if (end.op != "energy" or end.output != "E" or "n_heads" in end.attrs or
+            type(n) is not int or n < 1 or n >= len(end.inputs)):
+        raise ValueError("expected a single POLAR energy with scaled local inputs")
+    tail = [by_name.get(key) for key in end.inputs[n:]]
+    if tail not in (["lr_energy"], ["node_mlp", "lr_energy"]):
+        raise ValueError("unexpected unscaled terms in the POLAR energy")
+    groups = {"short_range": end.inputs[:n]}
+    if len(tail) == 2:
+        groups["local_electron"] = end.inputs[n:n + 1]
+    groups["electrostatic"] = end.inputs[-1:]
+    for name, inputs in groups.items():
+        # Atomic offsets and the shift have zero strain derivative. This split
+        # only makes sense for stresses, never sum the resulting energies.
+        attrs = {**end.attrs, "n_scaled": n if name == "short_range" else 0}
+        total = replace(end, inputs=inputs, attrs=attrs)
+        yield name, replace(program, ops=[*program.ops[:-1], total])
+
+
+SPLIT_LIMIT = 1e-8  # fp64 sum vs the full reference, independent of the fp32 acceptance check
+
+
+def _stress_residuals(fp32, fp64, total, reference):
+    """Both sums use the original stress scale, even when large terms cancel."""
+    invalid = {"fp32_residual": None, "fp64_residual": None, "passed": False}
+    if not fp64 or fp32.keys() != fp64.keys():
+        return invalid
+    for value in (total, reference, *fp64.values(), *fp32.values()):
+        array = np.asarray(value, dtype=np.float64)
+        if array.shape != (3, 3) or not np.isfinite(array).all():
+            return invalid
+    scale = max(1., float(np.abs(reference).max()))
+
+    def residual(parts, whole):
+        value = sum(np.asarray(a, dtype=np.float64) for a in parts.values())
+        return float(np.abs(value - whole).max() / scale)
+
+    with np.errstate(over="ignore", invalid="ignore"):
+        low, high = residual(fp32, total), residual(fp64, reference)
+    if not np.isfinite([low, high]).all():
+        return invalid
+    return {"fp32_residual": low, "fp64_residual": high, "passed": high <= SPLIT_LIMIT}
+
+
+def _stress_matrix(result):
+    stress = np.asarray(result["stress"], dtype=np.float64)
+    if stress.shape != (1, 3, 3):
+        raise ValueError("expected one stress matrix per component")
+    return stress[0].tolist() if np.isfinite(stress).all() else None
+
+
+def _split_stress(program, cases, frames):
+    from turbomace import load
+
+    for name, part in _stress_programs(program):
+        for precision in ("fp64", "fp32"):
+            model = load(part, device="cpu", precision=precision, radial="exact")
+            for label, atoms in cases:
+                frames[label][precision][name] = _stress_matrix(model.compute([atoms]))
+            del model
+    for row in frames.values():
+        row.update(_stress_residuals(**row))
+    return {"limit": SPLIT_LIMIT, "frames": frames,
+            "passed": bool(frames) and all(row["passed"] for row in frames.values())}
+
+
 def run(program, device, radial, precision="fp32", spline_tol=1e-7, spline_mem_budget=None, *,
-        round_embedding=None, round_weights=None, nearby=False, holdout=False, require_table=None):
+        round_embedding=None, round_weights=None, nearby=False, holdout=False, require_table=None,
+        split_stress=False):
     from turbomace import load
     from turbomace.reference.executor import compute_atoms
 
     if "polar" not in program.meta:
         raise ValueError("expected an exported MACE-POLAR model")
+    if split_stress and ((device, precision, radial) != ("cpu", "fp32", "exact")
+                         or round_weights is not None or round_embedding is not None):
+        raise ValueError("--split-stress requires unmodified CPU fp32 exact evaluation")
     if not np.isfinite(spline_tol) or spline_tol <= 0:
         raise ValueError("spline_tol must be finite and positive")
     if require_table is not None and (radial != "spline" or require_table not in TABLES):
@@ -226,10 +300,15 @@ def run(program, device, radial, precision="fp32", spline_tol=1e-7, spline_mem_b
     cases = list(holdout_cells() if holdout else compressed_cells())
     if nearby:
         cases.extend(nearby_cells())
+    split_frames = {}
     failed_frames = []
     for label, atoms in cases:
         ref = compute_atoms(program, [atoms])
-        rows[label] = compare(model.compute([atoms]), ref, len(atoms))
+        actual = model.compute([atoms])
+        rows[label] = compare(actual, ref, len(atoms))
+        if split_stress:
+            split_frames[label] = {"fp32": {}, "fp64": {}, "total": _stress_matrix(actual),
+                                   "reference": _stress_matrix(ref)}
         # A later preparation can hide a fallback. Retain the first bad report.
         current = _radial_path(model, radial, require_table)
         if not failed_frames:
@@ -238,11 +317,16 @@ def run(program, device, radial, precision="fp32", spline_tol=1e-7, spline_mem_b
             failed_frames.append(label)
     path["failed_frames"] = failed_frames
     failures = {k: sum(not row[k]["passed"] for row in rows.values()) for k in LIMITS}
-    return {"device": device, "precision": precision, "radial": radial, "oracle": "reference-fp64",
-            "panel": "holdout" if holdout else "nearby" if nearby else "standard",
-            "embedding_cast": cast, "weight_storage": storage, "radial_check": path, "contract": "FP32_CONTRACT",
-            "limits": LIMITS, "frames": rows,
-            "failures": failures, "passed": path["passed"] and not any(failures.values())}
+    report = {"device": device, "precision": precision, "radial": radial, "oracle": "reference-fp64",
+              "panel": "holdout" if holdout else "nearby" if nearby else "standard",
+              "embedding_cast": cast, "weight_storage": storage, "radial_check": path, "contract": "FP32_CONTRACT",
+              "limits": LIMITS, "frames": rows,
+              "failures": failures, "passed": path["passed"] and not any(failures.values())}
+    if split_stress:
+        del model
+        report["split_stress"] = _split_stress(program, cases, split_frames)
+        report["passed"] = report["passed"] and report["split_stress"]["passed"]
+    return report
 
 
 def main(argv=None):
@@ -255,6 +339,8 @@ def main(argv=None):
     parser.add_argument("--require-table", choices=TABLES,
                         help="fail if any operator on any frame uses a different spline format, without forcing it")
     control = parser.add_mutually_exclusive_group()
+    control.add_argument("--split-stress", action="store_true",
+                         help="CPU fp32 exact only. Resolve the strain derivative by energy contribution")
     control.add_argument("--round-embedding", choices=("H", "O", "HO"),
                          help="CPU fp64 exact only. Round these h0 rows to fp32 in a copy and keep the reference intact")
     control.add_argument("--round-weights", choices=WEIGHT_MODES,
@@ -274,7 +360,7 @@ def main(argv=None):
     report = run(Program.load(str(args.model)), args.device, args.radial, args.precision,
                  args.spline_tol, args.spline_mem_budget, round_embedding=args.round_embedding,
                  round_weights=args.round_weights, nearby=args.nearby, holdout=args.holdout,
-                 require_table=args.require_table)
+                 require_table=args.require_table, split_stress=args.split_stress)
     report["model_sha256"] = digest
     if args.device == "cpu":
         from turbomace import _isa
@@ -288,6 +374,10 @@ def main(argv=None):
         args.output.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     path = report["radial_check"]
     print(f"{args.precision} {args.radial} vs reference-fp64  limits {report['contract']}")
+    if args.split_stress:
+        split = report["split_stress"]
+        bad = sum(not row["passed"] for row in split["frames"].values())
+        print(f"stress components  {bad}/{len(split['frames'])} invalid  fp64 sum limit {split['limit']:.6g}")
     if report["embedding_cast"] is not None:
         print(f"rounded h0 rows for {args.round_embedding} to fp32, "
               f"largest coefficient change {report['embedding_cast']['peak_cast_shift']:.6g}")
