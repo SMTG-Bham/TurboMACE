@@ -395,17 +395,18 @@ class _DispersionState:
         from . import _core
 
         native = getattr(_core, "DispersionBatch", None)
+        sizes = np.bincount(system, minlength=1)
         if (native is None or isinstance(self.device, str) or self.config.model != "d3"
                 or os.environ.get("TM_D3_IMAGES", "").strip() == "0"
                 or not native.supports(self.config.resolved_parameters)
-                or np.bincount(system, minlength=1).max() > native.max_atoms):
+                or sizes.max() > native.max_atoms(int(sizes.min()))):
             return None
         kept, self._batch = self._batch, None
         if (kept is not None and kept[3] == n_systems and np.array_equal(kept[1], numbers)
                 and np.array_equal(kept[2], system)):
             return kept
         del kept  # frees its memory first
-        batch = native(numbers, system, n_systems, self.config.resolved_parameters, self.device)
+        batch = native(numbers, system, n_systems, self.config.resolved_parameters, self.device, **self._context_options)
         return batch, numbers, system, n_systems
 
     def check(self):
