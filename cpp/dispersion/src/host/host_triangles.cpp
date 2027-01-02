@@ -76,6 +76,10 @@ class Table {
 // product of two others is a normal number, where arithmetic with subnormal ones takes a hundred times as long.
 constexpr double kLeast = 1.0e-18;
 
+// The terms that a sum in single precision takes before it is added to one in double. The error of a sum of floats
+// grows faster than their number.
+constexpr std::size_t kLongestSum = 64;
+
 template <class T>
 double normal(double x) {
   return sizeof(T) == 4 && std::fabs(x) < kLeast ? 0.0 : x;
@@ -433,6 +437,18 @@ void run_centre(Centre& centre, std::size_t begin, std::size_t end, const Triang
     const std::size_t last = of_v.end / W;
     for (std::size_t from = std::max(of_v.first / W, begin), to; from < last; from = to) {
       to = from + block + 2 > last ? last : from + block;
+      std::size_t terms = 0;  // in each sum of the block
+      const auto empty = [&] {  // into the sums in double precision
+        for (std::size_t f = 0; f < kSums; ++f) {
+          double* whole = centre.sums[f];
+          T* part = of_block[f];
+          for (std::size_t s = from * W; s < to * W; ++s) {
+            whole[s] += static_cast<double>(part[s]);
+            part[s] = T(0);
+          }
+        }
+        terms = 0;
+      };
       for (std::size_t own = 0; own <= other; ++own) {
         const Section& of_u = centre.sections[own];
         const auto s_u = static_cast<std::size_t>(of_u.species);
@@ -463,16 +479,10 @@ void run_centre(Centre& centre, std::size_t begin, std::size_t end, const Triang
           counts.candidates += (to - first) * W;
           counts.accepted += sums.accepted;
           counts.c6_skipped += sums.skipped;
+          if (single && ++terms == kLongestSum) empty();
         }
       }
-      for (std::size_t f = 0; single && f < kSums; ++f) {
-        double* whole = centre.sums[f];
-        T* part = of_block[f];
-        for (std::size_t s = from * W; s < to * W; ++s) {
-          whole[s] += static_cast<double>(part[s]);
-          part[s] = T(0);
-        }
-      }
+      if (terms > 0) empty();
     }
   }
 }
