@@ -213,6 +213,10 @@ class CudaEngineT {
   // Free the node arena and tile buffers (synchronizes); the next compute() allocates them again. For large
   // systems before building a new neighbour list, which would otherwise not fit next to them.
   void release_workspace();
+  // Keep one workspace for this engine and `other` (and those that `other` shares with), for engines on one device that
+  // compute one after the other, such as the models of a committee: the engine that computes takes the node arena, the
+  // edge geometry, the harmonics and the tile buffers from the one before. Each keeps its graph, tables and results.
+  void share_workspace(CudaEngineT& other);
   // Device bytes the caller will use between calls beside this engine (an optimiser's state, MD snapshots):
   // every memory chooser (tile size, checkpointing, offload, keep, geometry, host keep, gH buffer, tile growth)
   // plans as if that much less were free, instead of the caller releasing the workspace. 0 by default.

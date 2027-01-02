@@ -78,6 +78,10 @@ _CUDA_RELEASE_CACHE_ATOMS = 1 << 20  # compute(): free torch's cached neighbour-
 # Up to this many atoms per call: packed host transfers (_cuda_io) and Verlet-skin lists kept on the device. Larger calls
 # copy per array, and the engine may regenerate their edges tile by tile (_CUDA_RELEASE_CACHE_ATOMS).
 _PACKED_IO_MAX_ATOMS = (1 << 20) - 1
+# From this many atoms a call takes a graph without edges: the search only counts each atom's neighbours, and the engine
+# finds them itself, 5 bytes per edge instead of the 36 that the list and the graph build take. With fewer atoms the list
+# is faster (on a B200 by 7% for 40,000 atoms; equal from 135,000).
+_COUNTS_GRAPH_ATOMS = 1 << 17
 _REGEN_CHECK_ATOMS = 1 << 18  # above this, a plan that regenerates edges (regen_edges=1) gets no stored skin list
 _INT32_MAX = int(np.iinfo(np.int32).max)
 # compute_graph(atom_virial=...) of the inner call that runs with the per-atom virial output already set
@@ -1177,12 +1181,11 @@ class TurboMACE:
         """Whether the next large ``compute()`` builds a counts-only graph (``prepare_graph_counts``): ``True``, ``False``
         or a callable of the search's edge count that decides after the count pass.
 
-        With ``regen`` (the plan may regenerate its tiles' edges: ``regen_edges`` 1, or automatic from 2^20 atoms) the
-        graph is counts-only when the last call here was tiled (and about this size: a tiled plan regenerates; with the
-        host offload too unless ``TM_COUNTS_OFFLOAD=0``), or when
-        the list and graph build of the stored path (36 bytes per edge) would not fit beside the engine's workspace
-        (the capacity limit); a plan that is not fully tiled materialises the edges first, so a wrong guess costs one
-        regeneration pass, never correctness. ``TM_COUNTS_GRAPH=1`` always, ``0`` never (A/B).
+        With ``regen`` (``regen_edges`` 1, or automatic from ``_COUNTS_GRAPH_ATOMS`` atoms, :func:`_driver_graph._regen_cells`)
+        it does from ``_COUNTS_GRAPH_ATOMS`` atoms. A plan in tiles may regenerate each tile's edges, any other makes them
+        all once, 5 bytes per edge. With fewer atoms it does when the last call here was tiled and about this size, or
+        when the list and graph build of the stored path (36 bytes per edge) would not fit beside the engine's workspace.
+        With the host offload too, unless ``TM_COUNTS_OFFLOAD=0``. ``TM_COUNTS_GRAPH=1`` always, ``0`` never (A/B).
         """
         mode = env_str("TM_COUNTS_GRAPH")
         if mode == "0" or not regen or not self.is_cuda or n_atoms <= 0:
@@ -1192,22 +1195,25 @@ class TurboMACE:
         import torch
 
         dev = torch.device(self.device)
-        try:
-            rep = self.engine.memory_report()
-            n_prev = int(rep.get("n_nodes", 0))
-            # Also with the host offload (TM_COUNTS_OFFLOAD=0: not there). The counts-only graph saves the stored list
-            # and graph build, with the same tiles and results.
-            # A call that then runs out of device memory is repeated with the stored rule, and the model keeps to it
-            # (_compute_chunk_cuda): at the very limit the stored path needs a little less (25.89M atoms).
-            offload = bool(getattr(self.engine, "host_offload_active", False))
-            offload_ok = (os.environ.get("TM_COUNTS_OFFLOAD", "") != "0"
-                          and not getattr(self, "_counts_offload_failed", False))
-            if (int(rep.get("tile_rows_active", 0)) > 0 and n_atoms // 2 <= n_prev <= 2 * n_atoms
-                    and (offload_ok or not offload)):
+        # Also with the host offload (TM_COUNTS_OFFLOAD=0: not there). The counts-only graph saves the stored list
+        # and graph build, with the same tiles and results.
+        # A call that then runs out of device memory is repeated with the stored rule, and the model keeps to it
+        # (_compute_chunk_cuda): at the very limit the stored path needs a little less (25.89M atoms).
+        offload = bool(getattr(self.engine, "host_offload_active", False))
+        offload_ok = (os.environ.get("TM_COUNTS_OFFLOAD", "") != "0"
+                      and not getattr(self, "_counts_offload_failed", False))
+        if offload_ok or not offload:
+            wanted = n_atoms >= _COUNTS_GRAPH_ATOMS
+            if not wanted:
+                try:
+                    rep = self.engine.memory_report()
+                    wanted = (int(rep.get("tile_rows_active", 0)) > 0
+                              and n_atoms // 2 <= int(rep.get("n_nodes", 0)) <= 2 * n_atoms)
+                except Exception:  # noqa: BLE001 - no history
+                    pass
+            if wanted:
                 self._counts_after_offload = offload
                 return True
-        except Exception:  # noqa: BLE001 - no history
-            pass
 
         def no_room(n_edges):
             if n_edges > _INT32_MAX:  # stored graphs use int32 edge ids
@@ -2665,6 +2671,12 @@ class TurboMACE:
             On HIP, ``turbomace._hip.OutOfMemoryError`` if a single structure cannot fit after
             workspace cleanup. Other native runtime errors propagate without retry.
         """
+        return self._compute(atoms_list, forces, stress, node_energy, max_atoms, skin, atom_virial, response)
+
+    def _compute(self, atoms_list, forces, stress, node_energy, max_atoms=None, skin=None, atom_virial=False,
+                 response=False, host_graph=None):
+        """:meth:`compute`. ``host_graph`` (:class:`~turbomace.Committee`): called for the graph of a call whose list comes
+        from the host, as :func:`~turbomace.neighbors.build_graph` returns it."""
         _check_pending_result(self)
         atoms_list, single = (atoms_list.copy(), False) if type(atoms_list) is list else _atoms_sequence(atoms_list)
         if response:
@@ -2724,7 +2736,8 @@ class TurboMACE:
         # CPU: keep the list's int32 indices and image indices, the engine forms the shifts (TM_NL_IMAGES=0: old path)
         images = not (self.is_cuda or self.is_metal) and os.environ.get("TM_NL_IMAGES", "") != "0"
         with omp_threads(self):  # the model's num_threads
-            g, cells, pbcs = build_graph(atoms_list, self.r_max, self.species_of, images=images)
+            g, cells, pbcs = (build_graph(atoms_list, self.r_max, self.species_of, images=images)
+                              if host_graph is None else host_graph())
         return self._compute_built(atoms_list, g, cells, pbcs, forces, stress, node_energy, single,
                                    atom_virial=atom_virial)
 
@@ -3015,9 +3028,9 @@ class TurboMACE:
         else:
             from ._driver_graph import _regen_cells
 
-            regen = _regen_cells(self, len(pos), gate=False)  # the plan's regen_edges (1, or automatic from 2^20 atoms)
-            # a regen plan needs no edge arrays at all: the search counts each atom's degree, the engine takes row_ptr
-            # from it and regenerates every tile's edges from the cell list (no 20 B/edge list, no graph build)
+            regen = _regen_cells(self, len(pos), gate=False)  # the plan's regen_edges (1, or automatic from 2^17 atoms)
+            # a large call needs no edge arrays at all: the search counts each atom's degree, the engine takes row_ptr
+            # from it and makes the edges from the cell list, all once or every tile's (no 20 B/edge list, no graph build)
             counts_only = self._counts_graph(len(pos), regen)  # True, False or a callable of the edge count
             # the new list must fit next to the engine's graph; a counts-only search needs little
             _release_for_list(self.engine, len(pos), dev, _COUNTS_SEARCH_BYTES_PER_ATOM if counts_only is True else 0)
