@@ -1109,7 +1109,6 @@ can also increase fp32 errors.
 | `TM_CONV_BWD_ZMM=0` | Disable 64-byte vectors in the CPU convolution receiver and one-pass backward kernels. AVX-512 builds use them by default from 64 channels, in multiples of 16 for fp64 or 32 for fp32. Set before loading a model. A value starting with `0` disables them. |
 | `TM_CONV_FWD=0` | Use the per-edge CPU convolution forward loops. |
 | `TM_CONV_INPLACE=0` | Copy materialised CPU radial weights into scratch before convolution. |
-| `TM_CONV_NUMA=0` | Disable NUMA-local work sharing in CPU convolutions. Value 2 forces two thread groups for testing. |
 | `TM_CONV_RECV=0` | Use per-output receiver loops in CPU convolution backward. |
 | `TM_CONV_REVT=0` | Build reverse-edge maps and recompute reverse-edge coefficients per CPU convolution. |
 | `TM_CONV_SENDN=0` | Use scratch-row accumulation for wide CPU sender reductions. |
@@ -1129,7 +1128,6 @@ can also increase fp32 errors.
 | `TM_NODE_BLOCK=n` | Atoms per block of `TM_NODE_RUNS` (default 12). |
 | `TM_NODE_LEAD=0` | Keep the convolutions out of the blocks of `TM_NODE_RUNS`. By default the thread that forms the output of a convolution for a block of atoms takes it through the operations that follow, and in the backward pass the gradients of a block go from these operations straight to the convolution, where that goes over the receivers (`TM_CONV_SEND_ROWS=1`, or a first layer). The results are the same. |
 | `TM_EDGE_RUNS=0` | Form the distances and harmonics of all edges before the first convolution of a CPU call, and the gradients with respect to the edge vectors after the last one, each in a parallel loop of its own. By default the convolutions that lead a block of `TM_NODE_RUNS` do it for the edges of the block, which saves the threads two waits for each other. Calls with profiling on keep the loops apart to time them. The results are the same. |
-| `TM_NODE_SHARES=0` | Hand out the blocks of `TM_NODE_RUNS` from one counter for each socket. By default each thread has its own share of the atoms, the same one in every pass, and helps the others when it has finished. The results are the same. |
 | `TM_NODE_LOCAL=0` | Keep all values of the blocks of `TM_NODE_RUNS` for every atom. By default a value that only one series of operations uses exists for the blocks at hand alone, in memory of each thread (`memory_report()["node_blocks"]`). The results are the same. |
 | `TM_OVERWRITE=0` | Zero CPU gradients before accumulating contributions. |
 | `TM_PLAN=0` | Allocate separate node-value buffers on CPU, CUDA or HIP. This also disables CUDA tiling. |

@@ -66,7 +66,7 @@ def _run(tmp_path, env_add):
         path = tmp_path / f"plan_{'_'.join(f'{k}{v}' for k, v in env_add.items()) or 'default'}.npz"
         env = python_env(env_add, remove=("TM_PLAN", "TM_OVERWRITE", "TM_ALIGN", "TM_NODE_RUNS", "TM_NODE_BLOCK",
                                           "TM_NODE_LEAD", "TM_CONV_SEND_ROWS", "TM_EDGE_RUNS",
-                                          "TM_NODE_SHARES", "TM_CONV_SUM_LATE", "TM_CONV_WAVE"))
+                                          "TM_CONV_SUM_LATE", "TM_CONV_WAVE"))
         run_python(PLAN_SCRIPT.replace("PROGRAMS", repr(_programs())), path, cwd=ROOT, env=env, timeout=1800)
         _RUNS[key] = dict(np.load(path))
     return _RUNS[key]
@@ -93,7 +93,7 @@ def test_planned_arena_is_bit_identical(tmp_path, switch):
     {"TM_NODE_LEAD": "0"},  # the node operations alone
     {"TM_CONV_SEND_ROWS": "0"},  # the convolutions lead forward, and backward where no features are differentiated
     {"TM_CONV_SEND_ROWS": "1"},  # and the other way, by the blocks of receivers of their backward pass
-    {"TM_EDGE_RUNS": "0", "TM_NODE_SHARES": "0"},  # the loops over the edges alone, one counter for all threads
+    {"TM_EDGE_RUNS": "0"},  # the loops over the edges alone
     {"TM_CONV_SUM_LATE": "0", "TM_CONV_WAVE": "40"},  # the sender rows summed by themselves, in several waves
 ])
 def test_node_operations_by_blocks_are_bit_identical(tmp_path, switches):
@@ -140,10 +140,10 @@ np.savez(sys.argv[1], **out)
 '''
 
 
-@pytest.mark.parametrize("switches", [{}, {"TM_CONV_SEND_ROWS": "1", "TM_MORTON_MIN": "1", "TM_CONV_NUMA": "2"}])
+@pytest.mark.parametrize("switches", [{}, {"TM_CONV_SEND_ROWS": "1", "TM_MORTON_MIN": "1"}])
 def test_node_blocks_while_the_threads_change(tmp_path, switches):
     """A plan holds for any number of threads, which may change between two calls. Also with the blocks of near receivers
-    that large systems have, and the threads in two shares."""
+    that large systems have."""
     got = []
     for runs in ("1", "0"):
         env = python_env({"OMP_NUM_THREADS": "4", "TM_NODE_RUNS": runs, **switches})

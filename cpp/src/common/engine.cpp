@@ -638,14 +638,16 @@ void Engine::link_runs() {
     return ops[i]->node_rows() && !ops[i]->out_unstored && halo_values(i, true).empty();
   };
   for (size_t i = ops.size(); i-- > 0;) {
-    if (!joins(i) || (ops[i]->name() != "edge_sum" && ops[i]->name() != "zbl")) continue;
+    if (ops[i]->moved || !joins(i) || (ops[i]->name() != "edge_sum" && ops[i]->name() != "zbl")) continue;
     size_t c = i + 1;
     const auto reads = [&](size_t j) {
       const auto& in = ops[j]->in;
       return std::find(in.begin(), in.end(), ops[i]->out) != in.end();
     };
     while (c < ops.size() && !reads(c) && ops[c]->name() != "conv") ++c;
-    if (c < ops.size() && !reads(c)) std::rotate(ops.begin() + long(i), ops.begin() + long(i) + 1, ops.begin() + long(c) + 1);
+    if (c == ops.size() || reads(c)) continue;
+    ops[i]->moved = true;  // (once: the runs are linked again when an op's tables change)
+    std::rotate(ops.begin() + long(i), ops.begin() + long(i) + 1, ops.begin() + long(c) + 1);
   }
   node_op_.assign(ops.size(), 0);
   for (size_t i = 0; on && i < ops.size(); ++i) node_op_[i] = joins(i);

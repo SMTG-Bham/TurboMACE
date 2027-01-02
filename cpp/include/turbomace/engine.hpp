@@ -242,6 +242,7 @@ struct Op {
   virtual bool fuse_input(Op& /*producer*/) { return false; }
   virtual void unfuse_input() {}
   bool out_unstored = false;
+  bool moved = false;  // Engine::link_runs has moved this op, which it does once
   // The other way round: an op can take the linear op that alone reads its output along (Engine::link_folds). It then
   // writes that op's output, and reads its gradient, and its own output has no buffer.
   virtual bool linear_paths(LinearPaths&) const { return false; }

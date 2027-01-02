@@ -34,9 +34,10 @@
 - CPU calls take less time with many threads, which wait for each other less often: a force call of MACE-MPA-0 has 7
   parallel loops instead of 18. The distances, harmonics, density, short-range repulsion and edge gradients are formed
   block by block in the passes of the convolutions (`TM_EDGE_RUNS`), and the sums over the senders where they are read
-  (`TM_CONV_SUM_LATE`). Each thread keeps its own share of the atoms from one pass to the next (`TM_NODE_SHARES`). With
-  fewer atoms than threads each atom has a thread of its own, and a long run on such a structure uses no others. Results
-  change by rounding in models with a density or a short-range repulsion, and in the virial.
+  (`TM_CONV_SUM_LATE`). Each thread keeps its own share of the atoms from one pass to the next, which takes the place of
+  the shares of the sockets (`TM_CONV_NUMA` is gone). With fewer atoms than threads each atom has a thread of its own,
+  and a long run on such a structure uses no others. Results change by rounding in models with a density or a
+  short-range repulsion, and in the virial.
 
 - The convolutions take less time on CPUs. Nodes with 72 and 96 cores need 6 to 34% less time per call for MACE-MPA-0 in
   fp32 and 135 to 20,480 atoms, and 8 to 22% less for MACE-OFF23 small and 24 to 5,184 atoms of water. The first
