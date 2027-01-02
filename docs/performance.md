@@ -1082,9 +1082,9 @@ that complete the three calls without tiles with MACE-MPA-0, measured on 1 Janua
 
 | GPU | Precision | Without blocks | With blocks | With the harmonics in blocks too |
 | --- | --- | --- | --- | --- |
-| B200, 183 GB | fp32 | 2,756,840 atoms | 3,893,440 atoms | 4,286,875 atoms |
+| B200, 183 GB | fp32 | 2,756,840 atoms | 3,893,440 atoms | 4,423,680 atoms |
 | B200, 183 GB | fp64 | 1,437,480 atoms | 2,109,375 atoms | 2,372,760 atoms |
-| A100, 40 GB | fp32 | 552,960 atoms | 787,320 atoms | 878,080 atoms |
+| A100, 40 GB | fp32 | 552,960 atoms | 787,320 atoms | 925,965 atoms |
 | A100, 40 GB | fp64 | 296,595 atoms | 425,920 atoms | 486,680 atoms |
 
 Where a cell would need tiles even in blocks, the spherical harmonics of the edges stay in memory for one block at a time

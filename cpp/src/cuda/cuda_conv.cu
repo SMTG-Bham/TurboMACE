@@ -2674,9 +2674,11 @@ struct CConv : COp {
     auto listed = [&](const std::vector<int>& v) { return std::find(v.begin(), v.end(), out) != v.end(); };
     return bs.lin && !bs.lf.taken() && !listed(E.out_values) && !listed(E.grad_out_values);
   }
-  // P for the plan. basis_now decides later whether the call takes the basis path, and allocates where this said none
+  // P for the plan. basis_now decides later whether the call takes the basis path, and allocates where this said none.
+  // (A graph without edges yet counts like any other: after a call in tiles the choice between tiles and none is made
+  // before the edges, and an untiled call makes them before its plan.)
   int64_t arena_work(const CudaEngineImpl& E, int64_t N, const COp*& last) const override {
-    if (!bs.ok || !basis_folds(E) || basis_fixed_mb() == 0 || E.alch || E.halo.on || E.g.counts_only || N < basis_floor(E)) return 0;
+    if (!bs.ok || !basis_folds(E) || basis_fixed_mb() == 0 || E.alch || E.halo.on || N < basis_floor(E)) return 0;
     const auto& ep = E.g.elem_ptr_h;
     if (ep.size() != size_t(E.n_elements) + 1 || ep.back() != N) return 0;
     int64_t z = 0;

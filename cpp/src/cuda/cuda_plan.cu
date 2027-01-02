@@ -57,7 +57,11 @@ bool CudaEngineImpl::blocks_fit(const std::function<int64_t()>& need, double ava
   for (way = 0; way < 3; ++way) {
     block_short = way > 0;  // (also for a second forward pass, whose last layer can take blocks)
     sph_short = way > 1;
-    if (double(need()) <= (way == last ? 1.005 : 1.0) * avail) return true;
+    const double most = (way == last ? 1.05 : 1.0) * avail, n = double(need());
+    if (env_flag("TM_DEBUG"))
+      fprintf(stderr, "untiled%s: needs %.3f GiB of %.3f GiB\n",
+              way == 2 ? ", with the harmonics in blocks" : way ? ", in blocks" : "", n / 1073741824.0, most / 1073741824.0);
+    if (n <= most) return true;
   }
   way = -1;
   return false;
