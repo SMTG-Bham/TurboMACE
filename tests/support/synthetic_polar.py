@@ -24,8 +24,12 @@ def make_synthetic_polar_program(seed=0, steps=2, local_energy=True, kspace_cuto
     from turbomace._testing import make_model
     from turbomace.export.mace_export import export_model
 
-    torch.set_default_dtype(torch.float64)
-    P = export_model(make_model(max_ell=2, correlation=2, seed=seed))
+    previous = torch.get_default_dtype()
+    try:
+        torch.set_default_dtype(torch.float64)
+        P = export_model(make_model(max_ell=2, correlation=2, seed=seed))
+    finally:
+        torch.set_default_dtype(previous)
     rng = np.random.default_rng(seed + 7)
     e_op = P.ops.pop()  # the energy op, added again with the long-range terms
     assert e_op.op == "energy"
