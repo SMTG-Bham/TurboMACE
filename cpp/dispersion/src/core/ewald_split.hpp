@@ -64,6 +64,18 @@ struct EwaldSplit {
 EwaldSplit split_ewald(const EwaldSetup& setup, const std::array<double, 9>& cell, double cutoff, double reach,
                        double wave_reach);
 
+// The longest waves of a split as a second one, ``coarse``, with the same weights. In the space of their cosines and sines B,
+// with the weights W, the inverse of diag(1 / m) + B W B^T is m - m B S^-1 B^T m with S = W^-1 + B^T m B.
+struct CoarseWaves {
+  int size = 0;             // 2 per wave: cos, sin
+  std::vector<int> index;   // [slots * 2] wave of each side of a slot of ``coarse``, or -1
+  std::vector<float> lower;  // [size * size] inverse of the Cholesky factor of S, by rows
+};
+
+// ``sums`` are the four sums of every slot of ``fine`` over m, whose waves reach at least twice as far, and ``total`` is the sum
+// of m itself. An S that is not positive definite gives size 0.
+CoarseWaves factor_coarse(const EwaldSplit& coarse, const EwaldSplit& fine, const float* sums, double total);
+
 // Bound of the real-space terms that upstream's 125 translations leave out, for any pair at its nearest image.
 double upstream_tail(const std::array<double, 9>& cell, double alpha);
 

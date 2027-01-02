@@ -54,15 +54,24 @@ struct ChargeState {
   int iterations;
 };
 
-// Vectors of the conjugate gradients.
+// Vectors of the conjugate gradients. The preconditioner P is the inverse of A's diagonal and its longest waves.
 struct ChargeVectors {
   int n;
-  double inverse_sum;       // sum_i minv_i
   double* minv;             // [n] 1 / A_ii
-  double *d, *r, *p, *y;    // [n] correction, residual, direction, product
-  float* single;            // [n] p
+  double* unit;             // [n] P 1
+  double* unit_sum;         // [1] its sum
+  double *d, *r, *z, *p, *y;  // [n] correction, residual, P r, direction, product
+  float* single;            // [n] what the next sums over waves and near pairs take: p, or r / A_ii
   double* partial;          // [5 * kVectorBlocks]
   ChargeState* state;
+};
+
+// The longest waves in the preconditioner (CoarseWaves).
+struct CoarseView {
+  int size;
+  const int2* index;      // [slots] the waves of centre + m and centre - m, or -1
+  const float* inverse;   // [size * size] -S^-1
+  float* values;          // [size]
 };
 
 // Rows of the near pairs of the short split.
@@ -98,12 +107,22 @@ void launch_near_fill(const GeometryView& g, const D4View& d, const GraphView& g
 void launch_near_apply(const GeometryView& g, const NearView& near, const double* diagonal, const ChargeVectors& v, int k,
                        cudaStream_t stream);
 
-// x += M^-1 (total - sum x) / sum M^-1, after x += d with ``add``.
+// The longest waves of the preconditioner: z += field of -S^-1 B^T single.
+void launch_coarse_inverse(int size, const float* lower, float* inverse, cudaStream_t stream);
+void launch_coarse(const WaveView<float>& w, const CoarseView& c, const ChargeVectors& v, float* partial, float* field,
+                   const int* phase, cudaStream_t stream);
+// unit = P 1: z and single before launch_coarse, unit and its sum (``sum``) after it.
+void launch_charge_unit(const ChargeVectors& v, bool sum, cudaStream_t stream);
+
+// x += P 1 (total - sum x) / sum P 1, after x += d with ``add``.
 void launch_charge_total(const ChargeVectors& v, double* x, double total, bool add, cudaStream_t stream);
-// r = b - v.y, without its mean, which is near ``shift``; the largest |r|, |x| and |b|; d = 0 and the first direction.
+// r = b - v.y, without its mean, which is near ``shift``; the largest |r|, |x| and |b|; d = 0. Then launch_coarse, and the first
+// direction and the state.
 void launch_charge_residual(const ChargeVectors& v, const double* b, const double* x, double shift, cudaStream_t stream);
-// The rest of iteration ``k`` after v.y = A p (launch_near_apply and the waves).
-void launch_charge_step(const ChargeVectors& v, int k, double tolerance, cudaStream_t stream);
+void launch_charge_state(const ChargeVectors& v, double shift, cudaStream_t stream);
+// Iteration ``k`` after v.y = A p (launch_near_apply and the waves): d and r. Then launch_coarse, and the next direction.
+void launch_charge_step(const ChargeVectors& v, int k, cudaStream_t stream);
+void launch_charge_direction(const ChargeVectors& v, int k, double tolerance, cudaStream_t stream);
 
 // Gradient and virial of -nu^T A q.
 void launch_waves_reverse(const GeometryView& g, const D4View& d, const GraphView& graph, const long long* prefix, long long items,
@@ -178,9 +197,15 @@ class WaveCharges {
   double dmax_ = 0.0;
 
   Waves<double> full_;
-  Waves<float> short_;
+  Waves<float> short_, coarse_;
   DeviceBuffer<double> stress_, sums_, fields_, near_partial_, vectors_;
   std::vector<double> minv_;
+  double minv_sum_ = 0.0;
+  CoarseWaves host_coarse_;
+  CoarseView c_{};
+  DeviceBuffer<int2> coarse_index_;
+  DeviceBuffer<float> coarse_lower_, coarse_inverse_, coarse_values_, short_sums_;
+  PinnedBuffer<float> host_sums_;
   DeviceBuffer<float> single_;
   DeviceBuffer<long long> near_count_, near_row_;
   DeviceBuffer<int> near_column_;

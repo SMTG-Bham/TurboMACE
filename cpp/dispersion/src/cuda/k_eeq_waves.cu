@@ -368,9 +368,9 @@ __global__ void charge_add_kernel(ChargeVectors v, double* __restrict__ x, bool 
 
 __global__ void charge_total_kernel(ChargeVectors v, double* __restrict__ x, double total) {
   __shared__ double shared[kVectorWarps];
-  const double rest = (total - over_blocks(v.partial, 0, shared, false)) / v.inverse_sum;
+  const double rest = (total - over_blocks(v.partial, 0, shared, false)) / *v.unit_sum;
   const Range range = block_range(v.n);
-  for (int i = range.begin + static_cast<int>(threadIdx.x); i < range.end; i += kVectorThreads) x[i] += rest * v.minv[i];
+  for (int i = range.begin + static_cast<int>(threadIdx.x); i < range.end; i += kVectorThreads) x[i] += rest * v.unit[i];
 }
 
 __global__ void charge_difference_kernel(ChargeVectors v, const double* __restrict__ b, double shift) {
@@ -380,29 +380,26 @@ __global__ void charge_difference_kernel(ChargeVectors v, const double* __restri
   for (int i = range.begin + static_cast<int>(threadIdx.x); i < range.end; i += kVectorThreads) {
     const double r = (b[i] - v.y[i]) - shift;
     v.r[i] = r;
-    sum += r * v.minv[i];
+    sum += r * v.unit[i];
   }
   publish(v.partial, 0, over_block(sum, shared, false));
 }
 
 __global__ void charge_start_kernel(ChargeVectors v, const double* __restrict__ b, const double* __restrict__ x) {
   __shared__ double shared[kVectorWarps];
-  const double mean = over_blocks(v.partial, 0, shared, false) / v.inverse_sum;
+  const double mean = over_blocks(v.partial, 0, shared, false) / *v.unit_sum;
   const Range range = block_range(v.n);
-  double rho = 0.0, rmax = 0.0, xmax = 0.0, bmax = 0.0;
+  double rmax = 0.0, xmax = 0.0, bmax = 0.0;
   for (int i = range.begin + static_cast<int>(threadIdx.x); i < range.end; i += kVectorThreads) {
     const double r = v.r[i] - mean;
-    const double z = r * v.minv[i];
     v.r[i] = r;
     v.d[i] = 0.0;
-    v.p[i] = z;
-    v.single[i] = static_cast<float>(z);
-    rho += r * z;
+    v.z[i] = r;
+    v.single[i] = static_cast<float>(r * v.minv[i]);
     rmax = r == r ? fmax(rmax, fabs(r)) : DBL_MAX;
     xmax = fmax(xmax, fabs(x[i]));
     bmax = fmax(bmax, fabs(b[i]));
   }
-  publish(v.partial, 1, over_block(rho, shared, false));
   publish(v.partial, 2, over_block(rmax, shared, true));
   publish(v.partial, 3, over_block(xmax, shared, true));
   publish(v.partial, 4, over_block(bmax, shared, true));
@@ -410,7 +407,7 @@ __global__ void charge_start_kernel(ChargeVectors v, const double* __restrict__ 
 
 __global__ void charge_state_kernel(ChargeVectors v, double shift) {
   __shared__ double shared[kVectorWarps];
-  const double mean = shift + over_blocks(v.partial, 0, shared, false) / v.inverse_sum;
+  const double mean = shift + over_blocks(v.partial, 0, shared, false) / *v.unit_sum;
   const double rho = over_blocks(v.partial, 1, shared, false);
   const double rmax = over_blocks(v.partial, 2, shared, true);
   const double xmax = over_blocks(v.partial, 3, shared, true);
@@ -434,8 +431,8 @@ __global__ void charge_dots_kernel(ChargeVectors v, int parity) {
   double curvature = 0.0, drift = 0.0, rest = 0.0;
   for (int i = range.begin + static_cast<int>(threadIdx.x); i < range.end; i += kVectorThreads) {
     curvature += v.p[i] * v.y[i];
-    drift += v.minv[i] * v.y[i];
-    rest += v.minv[i] * v.r[i];  // rounding
+    drift += v.unit[i] * v.y[i];
+    rest += v.unit[i] * v.r[i];  // rounding
   }
   publish(v.partial, 0, over_block(curvature, shared, false));
   publish(v.partial, 1, over_block(drift, shared, false));
@@ -446,19 +443,36 @@ __global__ void charge_step_kernel(ChargeVectors v, int parity) {
   __shared__ double shared[kVectorWarps];
   if (idle(v.state->phase + parity)) return;
   const double curvature = over_blocks(v.partial, 0, shared, false);
-  const double alpha = v.state->rho[parity] / curvature;
+  // Without a positive curvature every value becomes NaN, which ends the iterations (charge_direction_kernel).
+  const double alpha = curvature > 0.0 ? v.state->rho[parity] / curvature : nan("");
   const double drift = over_blocks(v.partial, 1, shared, false);
-  const double mean = (over_blocks(v.partial, 2, shared, false) - alpha * drift) / v.inverse_sum;
+  const double mean = (over_blocks(v.partial, 2, shared, false) - alpha * drift) / *v.unit_sum;
   const Range range = block_range(v.n);
-  double rho = 0.0;
   for (int i = range.begin + static_cast<int>(threadIdx.x); i < range.end; i += kVectorThreads) {
     v.d[i] += alpha * v.p[i];
     const double r = v.r[i] - alpha * v.y[i] - mean;
     v.r[i] = r;
-    rho += r * r * v.minv[i];
+    v.z[i] = r;
+    v.single[i] = static_cast<float>(r * v.minv[i]);
   }
-  // (a negative curvature ends the iterations: see charge_direction_kernel)
-  publish(v.partial, 3, curvature > 0.0 ? over_block(rho, shared, false) : over_block(-1.0, shared, false));
+}
+
+// z = P r from z = r - B S^-1 B^T (r / A_ii), and r.z. The first direction of the conjugate gradients is z.
+__global__ void charge_rho_kernel(ChargeVectors v, int slot, bool first, const int* __restrict__ phase) {
+  __shared__ double shared[kVectorWarps];
+  if (idle(phase)) return;
+  const Range range = block_range(v.n);
+  double rho = 0.0;
+  for (int i = range.begin + static_cast<int>(threadIdx.x); i < range.end; i += kVectorThreads) {
+    const double z = v.z[i] * v.minv[i];
+    v.z[i] = z;
+    rho += v.r[i] * z;
+    if (first) {
+      v.p[i] = z;
+      v.single[i] = static_cast<float>(z);
+    }
+  }
+  publish(v.partial, slot, over_block(rho, shared, false));
 }
 
 __global__ void charge_direction_kernel(ChargeVectors v, int parity, double tolerance2) {
@@ -472,7 +486,7 @@ __global__ void charge_direction_kernel(ChargeVectors v, int parity, double tole
   const double first = v.state->first;
   const Range range = block_range(v.n);
   for (int i = range.begin + static_cast<int>(threadIdx.x); i < range.end; i += kVectorThreads) {
-    const double p = v.r[i] * v.minv[i] + beta * v.p[i];
+    const double p = v.z[i] + beta * v.p[i];
     v.p[i] = p;
     v.single[i] = static_cast<float>(p);
   }
@@ -480,6 +494,92 @@ __global__ void charge_direction_kernel(ChargeVectors v, int parity, double tole
   v.state->rho[1 - parity] = rho;
   v.state->iterations += 1;
   v.state->phase[1 - parity] = !(rho >= 0.0 && rho <= DBL_MAX) ? 3 : rho <= tolerance2 * first ? 2 : 1;
+}
+
+// unit = P 1: first z = 1, then the sum of what the preconditioner makes of it.
+__global__ void charge_unit_kernel(ChargeVectors v) {
+  const int i = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
+  if (i >= v.n) return;
+  v.z[i] = 1.0;
+  v.single[i] = static_cast<float>(v.minv[i]);
+}
+
+__global__ void charge_unit_sum_kernel(ChargeVectors v) {
+  __shared__ double shared[kVectorWarps];
+  double sum = 0.0;
+  for (int i = static_cast<int>(threadIdx.x); i < v.n; i += kVectorThreads) {
+    const double u = v.z[i] * v.minv[i];
+    v.unit[i] = u;
+    sum += u;
+  }
+  sum = over_block(sum, shared, false);
+  if (threadIdx.x == 0) *v.unit_sum = sum;
+}
+
+// ---------------------------------------------------------- longest waves
+
+// -S^-1 = -L^T L from the rows of L, the inverse of the lower Cholesky factor.
+__global__ void coarse_inverse_kernel(int size, const float* __restrict__ lower, float* __restrict__ inverse) {
+  const int row = global_warp();
+  if (row >= size) return;
+  for (int column = lane_id(); column < size; column += kWarpSize) {
+    double sum = 0.0;
+    for (int k = max(row, column); k < size; ++k) {
+      sum += static_cast<double>(lower[static_cast<long long>(k) * size + row]) * lower[static_cast<long long>(k) * size + column];
+    }
+    inverse[static_cast<long long>(row) * size + column] = static_cast<float>(-sum);
+  }
+}
+
+// Cosine and sine sums of each wave from those of the slots.
+__global__ void coarse_collect_kernel(WaveView<float> w, CoarseView c, const float* __restrict__ partial,
+                                      const int* __restrict__ phase) {
+  if (idle(phase)) return;
+  const int slot = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
+  if (slot >= w.slots) return;
+  const int2 wave = c.index[slot];
+  if (wave.x < 0 && wave.y < 0) return;
+  float v[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+  for (int part = 0; part < w.parts; ++part) {
+    const float* from = partial + 4 * (static_cast<long long>(part) * w.slots + slot);
+#pragma unroll
+    for (int k = 0; k < 4; ++k) v[k] += from[k];
+  }
+  if (wave.x >= 0) {
+    c.values[2 * wave.x] = v[0] - v[3];
+    c.values[2 * wave.x + 1] = v[2] + v[1];
+  }
+  if (wave.y >= 0) {
+    c.values[2 * wave.y] = v[0] + v[3];
+    c.values[2 * wave.y + 1] = v[2] - v[1];
+  }
+}
+
+// The field of -S^-1 times these sums.
+__global__ void coarse_solve_kernel(WaveView<float> w, CoarseView c, float* __restrict__ field, const int* __restrict__ phase) {
+  if (idle(phase)) return;
+  const int slot = global_warp();
+  if (slot >= w.slots) return;
+  const int2 wave = c.index[slot];
+  const int lane = lane_id();
+  float t[4];  // cos and sin of centre + m, then of centre - m
+#pragma unroll
+  for (int k = 0; k < 4; ++k) {
+    const int index = k < 2 ? wave.x : wave.y;
+    float sum = 0.0f;
+    if (index >= 0) {
+      const float* row = c.inverse + static_cast<long long>(2 * index + k % 2) * c.size;
+      for (int j = lane; j < c.size; j += kWarpSize) sum = fmaf(row[j], c.values[j], sum);
+    }
+    for (int offset = kWarpSize / 2; offset > 0; offset /= 2) sum += __shfl_down_sync(kAllLanes, sum, offset);
+    t[k] = sum;
+  }
+  if (lane != 0) return;
+  float* to = field + 4 * static_cast<long long>(slot);
+  to[0] = t[0] + t[2];
+  to[1] = t[1] - t[3];
+  to[2] = t[1] + t[3];
+  to[3] = t[2] - t[0];
 }
 
 // --------------------------------------------------------------- reverse
@@ -680,6 +780,7 @@ template void launch_wave_tables<double>(const GeometryView&, const double (*)[3
 template void launch_wave_tables<float>(const GeometryView&, const double (*)[3], const int*, const WaveView<float>&,
                                         float2* const*, cudaStream_t);
 template void launch_wave_sums<double, double>(const WaveView<double>&, const double*, double*, const int*, cudaStream_t);
+template void launch_wave_sums<float, double>(const WaveView<float>&, const double*, float*, const int*, cudaStream_t);
 template void launch_wave_sums<float, float>(const WaveView<float>&, const float*, float*, const int*, cudaStream_t);
 template void launch_wave_weights<double>(const WaveView<double>&, const double*, double*, double*, const int*, cudaStream_t);
 template void launch_wave_weights<float>(const WaveView<float>&, const float*, float*, float*, const int*, cudaStream_t);
@@ -721,19 +822,55 @@ void launch_charge_total(const ChargeVectors& v, double* x, double total, bool a
   VF_LAUNCH_CHECK(stream);
 }
 
+void launch_coarse_inverse(int size, const float* lower, float* inverse, cudaStream_t stream) {
+  if (size == 0) return;
+  coarse_inverse_kernel<<<warp_grid(size), kWarpBlock, 0, stream>>>(size, lower, inverse);
+  VF_LAUNCH_CHECK(stream);
+}
+
+void launch_coarse(const WaveView<float>& w, const CoarseView& c, const ChargeVectors& v, float* partial, float* field,
+                   const int* phase, cudaStream_t stream) {
+  if (c.size == 0) return;
+  launch_wave_sums(w, static_cast<const float*>(v.single), partial, phase, stream);
+  coarse_collect_kernel<<<blocks_of(w.slots, 256), 256, 0, stream>>>(w, c, partial, phase);
+  VF_LAUNCH_CHECK(stream);
+  coarse_solve_kernel<<<warp_grid(w.slots), kWarpBlock, 0, stream>>>(w, c, field, phase);
+  VF_LAUNCH_CHECK(stream);
+  launch_wave_values(w, static_cast<const float*>(field), v.z, phase, stream);
+}
+
+void launch_charge_unit(const ChargeVectors& v, bool sum, cudaStream_t stream) {
+  if (sum) {
+    charge_unit_sum_kernel<<<1, kVectorThreads, 0, stream>>>(v);
+  } else {
+    charge_unit_kernel<<<blocks_of(v.n, 256), 256, 0, stream>>>(v);
+  }
+  VF_LAUNCH_CHECK(stream);
+}
+
 void launch_charge_residual(const ChargeVectors& v, const double* b, const double* x, double shift, cudaStream_t stream) {
   charge_difference_kernel<<<kVectorBlocks, kVectorThreads, 0, stream>>>(v, b, shift);
   VF_LAUNCH_CHECK(stream);
   charge_start_kernel<<<kVectorBlocks, kVectorThreads, 0, stream>>>(v, b, x);
   VF_LAUNCH_CHECK(stream);
+}
+
+void launch_charge_state(const ChargeVectors& v, double shift, cudaStream_t stream) {
+  charge_rho_kernel<<<kVectorBlocks, kVectorThreads, 0, stream>>>(v, 1, true, nullptr);
+  VF_LAUNCH_CHECK(stream);
   charge_state_kernel<<<1, kVectorThreads, 0, stream>>>(v, shift);
   VF_LAUNCH_CHECK(stream);
 }
 
-void launch_charge_step(const ChargeVectors& v, int k, double tolerance, cudaStream_t stream) {
+void launch_charge_step(const ChargeVectors& v, int k, cudaStream_t stream) {
   charge_dots_kernel<<<kVectorBlocks, kVectorThreads, 0, stream>>>(v, k % 2);
   VF_LAUNCH_CHECK(stream);
   charge_step_kernel<<<kVectorBlocks, kVectorThreads, 0, stream>>>(v, k % 2);
+  VF_LAUNCH_CHECK(stream);
+}
+
+void launch_charge_direction(const ChargeVectors& v, int k, double tolerance, cudaStream_t stream) {
+  charge_rho_kernel<<<kVectorBlocks, kVectorThreads, 0, stream>>>(v, 3, false, v.state->phase + k % 2);
   VF_LAUNCH_CHECK(stream);
   charge_direction_kernel<<<kVectorBlocks, kVectorThreads, 0, stream>>>(v, k % 2, tolerance * tolerance);
   VF_LAUNCH_CHECK(stream);

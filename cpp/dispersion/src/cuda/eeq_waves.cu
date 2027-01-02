@@ -19,6 +19,7 @@ constexpr double kShortReach = 3.5;               // of the short one: about 1e-
 constexpr double kTarget = 3.552713678800501e-15;  // 2^-48, as MINRES
 constexpr double kInnerTolerance = 1e-6;
 constexpr int kCorrections = 10;
+constexpr int kCoarse = 32, kCoarseMost = 160;  // longest waves in the preconditioner, and one for 50 atoms between
 constexpr int kRound = 1000;  // iterations between two corrections
 constexpr int kBatch = 8;  // iterations between two looks at the state
 constexpr double kTail = 1e-15;  // of the images that upstream leaves out
@@ -61,6 +62,11 @@ void WaveCharges::make(Waves<Real>& w, AllocationCounters* counters) {
 WaveCharges::WaveCharges(cudaMemPool_t pool, cudaStream_t stream, AllocationCounters* counters) : pool_(pool), stream_(stream) {
   make(full_, counters);
   make(short_, counters);
+  make(coarse_, counters);
+  coarse_index_ = DeviceBuffer<int2>(pool, stream, counters);
+  for (DeviceBuffer<float>* buffer : {&coarse_lower_, &coarse_inverse_, &coarse_values_, &short_sums_}) {
+    *buffer = DeviceBuffer<float>(pool, stream, counters);
+  }
   for (DeviceBuffer<double>* buffer : {&stress_, &sums_, &fields_, &near_partial_, &vectors_}) {
     *buffer = DeviceBuffer<double>(pool, stream, counters);
   }
@@ -145,20 +151,24 @@ void WaveCharges::prepare(const GeometryView& g, const GeometryView& wrapped, co
   const double near = short_cutoff(setup.volume, g.n, largest(widths), radius);
   bool changed = build(full_, setup, cell, radius, kReach, kWaveReach, diagonal);
   changed = build(short_, setup, cell, near, kShortReach, kShortReach, diagonal) || changed;
+  // The preconditioner needs the sums over atoms of waves twice as long as its own.
+  const double coarse = std::min<double>(std::clamp(g.n / 50, kCoarse, kCoarseMost), static_cast<double>(short_.split.waves) / 9.0);
+  const double longest = std::cbrt(coarse * 12.0 * 3.141592653589793 * 3.141592653589793 / setup.volume);  // V G^3 / 12 pi^2 waves
+  changed = build(coarse_, setup, cell, near, kShortReach, longest / (2.0 * kShortReach / near), diagonal) || changed;
   if (changed || minv_.size() != n) {
     stress_.upload_async(full_.split.stress.data(), full_.split.stress.size());
     sums_.resize(8 * full_.split.slots());
     fields_.resize(8 * full_.split.slots());
     minv_.resize(n);
-    vectors_.resize(5 * n + 5 * kVectorBlocks);
+    vectors_.resize(7 * n + 5 * kVectorBlocks + 1);
     single_.resize(n);
     state_.resize(1);
     host_state_.reserve(1);
     v_.n = g.n;
-    v_.inverse_sum = 0.0;
+    minv_sum_ = 0.0;
     for (std::size_t i = 0; i < n; ++i) {
       minv_[i] = 1.0 / diagonal[static_cast<std::size_t>(species[i])];
-      v_.inverse_sum += minv_[i];
+      minv_sum_ += minv_[i];
     }
     double* base = vectors_.data();
     v_.minv = base;
@@ -166,7 +176,10 @@ void WaveCharges::prepare(const GeometryView& g, const GeometryView& wrapped, co
     v_.r = base + 2 * n;
     v_.p = base + 3 * n;
     v_.y = base + 4 * n;
-    v_.partial = base + 5 * n;
+    v_.z = base + 5 * n;
+    v_.unit = base + 6 * n;
+    v_.partial = base + 7 * n;
+    v_.unit_sum = v_.partial + 5 * kVectorBlocks;
     v_.single = single_.data();
     v_.state = state_.data();
     VF_CUDA_CHECK(cudaMemcpyAsync(v_.minv, minv_.data(), n * sizeof(double), cudaMemcpyHostToDevice, stream_));
@@ -176,6 +189,7 @@ void WaveCharges::prepare(const GeometryView& g, const GeometryView& wrapped, co
   near_partial_.resize(static_cast<std::size_t>(std::max<long long>(1, items)) * 9);
   tables(full_);
   tables(short_);
+  tables(coarse_);
   // Near pairs of the short split.
   near_count_.resize(n + 1);
   near_row_.resize(n + 1);
@@ -184,6 +198,13 @@ void WaveCharges::prepare(const GeometryView& g, const GeometryView& wrapped, co
   VF_CUDA_CHECK(exclusive_sum(nullptr, bytes, near_count_.data(), near_row_.data(), static_cast<long long>(n + 1), stream_));
   scan_.resize(bytes);
   VF_CUDA_CHECK(exclusive_sum(scan_.data(), bytes, near_count_.data(), near_row_.data(), static_cast<long long>(n + 1), stream_));
+  const std::size_t sums = 4 * short_.split.slots();
+  short_sums_.resize(sums);
+  host_sums_.reserve(sums);
+  launch_wave_sums(short_.view, static_cast<const double*>(v_.minv), short_.partial.data(), nullptr, stream_);
+  launch_wave_weights(short_.view, static_cast<const float*>(short_.partial.data()), short_sums_.data(), short_.field.data(),
+                      nullptr, stream_);
+  copy_to_host_async(short_sums_.data(), host_sums_.data(), sums, stream_);
   host_count_.reserve(1);
   copy_to_host_async(near_row_.data() + n, host_count_.data(), 1, stream_);
   VF_CUDA_CHECK(cudaStreamSynchronize(stream_));
@@ -192,6 +213,17 @@ void WaveCharges::prepare(const GeometryView& g, const GeometryView& wrapped, co
   near_value_.resize(std::max<std::size_t>(1, count));
   near_bytes = count * (sizeof(int) + sizeof(float));
   launch_near_fill(g, d, graph, short_.split.beta, near, near_row_.data(), near_column_.data(), near_value_.data(), stream_);
+  host_coarse_ = factor_coarse(coarse_.split, short_.split, host_sums_.data(), minv_sum_);
+  const auto size = static_cast<std::size_t>(host_coarse_.size);
+  coarse_index_.upload_async(reinterpret_cast<const int2*>(host_coarse_.index.data()), coarse_.split.slots());
+  coarse_lower_.upload_async(host_coarse_.lower.data(), size * size);
+  coarse_inverse_.resize(size * size);
+  coarse_values_.resize(size);
+  c_ = {host_coarse_.size, coarse_index_.data(), coarse_inverse_.data(), coarse_values_.data()};
+  launch_coarse_inverse(c_.size, coarse_lower_.data(), coarse_inverse_.data(), stream_);
+  launch_charge_unit(v_, false, stream_);
+  launch_coarse(coarse_.view, c_, v_, coarse_.partial.data(), coarse_.field.data(), nullptr, stream_);
+  launch_charge_unit(v_, true, stream_);
 }
 
 // v.y = A x with the full split; keeps the sums and the field of x.
@@ -226,6 +258,8 @@ bool WaveCharges::solve(int slot, const double* b, double total, double* x, bool
   for (int round = 0;; ++round) {
     apply(slot, x);
     launch_charge_residual(v_, b, x, mean, stream_);
+    launch_coarse(coarse_.view, c_, v_, coarse_.partial.data(), coarse_.field.data(), nullptr, stream_);
+    launch_charge_state(v_, mean, stream_);
     const ChargeState start = state();
     const double scale = dmax_ * start.xmax + start.bmax;
     const double eta = start.rmax > 0.0 ? start.rmax / scale : 0.0;
@@ -246,7 +280,9 @@ bool WaveCharges::solve(int slot, const double* b, double total, double* x, bool
         launch_wave_weights(short_.view, static_cast<const float*>(short_.partial.data()), static_cast<float*>(nullptr),
                             short_.field.data(), going, stream_);
         launch_wave_values(short_.view, static_cast<const float*>(short_.field.data()), v_.y, going, stream_);
-        launch_charge_step(v_, k, inner, stream_);
+        launch_charge_step(v_, k, stream_);
+        launch_coarse(coarse_.view, c_, v_, coarse_.partial.data(), coarse_.field.data(), going, stream_);
+        launch_charge_direction(v_, k, inner, stream_);
       }
       const ChargeState& now = state();
       phase = now.phase[k % 2];

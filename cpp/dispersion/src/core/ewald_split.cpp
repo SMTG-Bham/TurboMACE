@@ -134,6 +134,99 @@ EwaldSplit split_ewald(const EwaldSetup& setup, const std::array<double, 9>& cel
   return out;
 }
 
+CoarseWaves factor_coarse(const EwaldSplit& coarse, const EwaldSplit& fine, const float* sums, double total) {
+  struct Wave {
+    int n[3];
+    double weight;
+  };
+  CoarseWaves out;
+  out.index.assign(2 * coarse.slots(), -1);
+  std::vector<Wave> waves;
+  auto each = [](const EwaldSplit& split, auto&& f) {  // every wave as (slot, side, n, its weight)
+    for (const WavePair& pair : split.pairs) {
+      for (int local = 0; local < 4 * pair.units; ++local) {
+        const int column = local % 2, m = pair.first + local / 2;
+        const std::size_t slot = static_cast<std::size_t>(pair.base + local);
+        for (int side = 0; side < 2; ++side) {
+          const double weight = 0.5 * (split.weight[2 * slot] + (side == 0 ? 1.0 : -1.0) * split.weight[2 * slot + 1]);
+          const std::array<int, 3> n{pair.n1[column], pair.n2[column], pair.centre[column] + (side == 0 ? m : -m)};
+          if (weight != 0.0) f(slot, side, n, weight);
+        }
+      }
+    }
+  };
+  int reach[3] = {0, 0, 0};
+  each(coarse, [&](std::size_t slot, int side, const std::array<int, 3>& n, double weight) {
+    if (weight <= 0.0) return;
+    out.index[2 * slot + static_cast<std::size_t>(side)] = static_cast<int>(waves.size());
+    waves.push_back({{n[0], n[1], n[2]}, weight});
+    for (std::size_t k = 0; k < 3; ++k) reach[k] = std::max(reach[k], 2 * std::abs(n[k]));
+  });
+  // Structure factors of m at the sums and differences of two waves.
+  const int w1 = 2 * reach[1] + 1, w2 = 2 * reach[2] + 1;
+  auto at = [&](int a, int b, int c) {
+    return static_cast<std::size_t>(((a + reach[0]) * w1 + (b + reach[1])) * w2 + (c + reach[2]));
+  };
+  std::vector<std::array<double, 2>> factor(at(reach[0], reach[1], reach[2]) + 1, {0.0, 0.0});
+  each(fine, [&](std::size_t slot, int side, const std::array<int, 3>& n, double) {
+    if (std::abs(n[0]) > reach[0] || std::abs(n[1]) > reach[1] || std::abs(n[2]) > reach[2]) return;
+    const float* v = sums + 4 * slot;
+    const double sign = side == 0 ? 1.0 : -1.0;
+    const double real = v[0] - sign * v[3], imaginary = v[2] + sign * v[1];
+    factor[at(n[0], n[1], n[2])] = {real, imaginary};
+    factor[at(-n[0], -n[1], -n[2])] = {real, -imaginary};
+  });
+  factor[at(0, 0, 0)] = {total, 0.0};
+  const std::size_t size = 2 * waves.size();
+  std::vector<double> s(size * size, 0.0);
+  for (std::size_t a = 0; a < waves.size(); ++a) {
+    for (std::size_t b = 0; b <= a; ++b) {
+      const int *p = waves[a].n, *q = waves[b].n;
+      const auto plus = factor[at(p[0] + q[0], p[1] + q[1], p[2] + q[2])];
+      const auto minus = factor[at(p[0] - q[0], p[1] - q[1], p[2] - q[2])];
+      s[2 * a * size + 2 * b] = 0.5 * (minus[0] + plus[0]);
+      s[(2 * a + 1) * size + 2 * b + 1] = 0.5 * (minus[0] - plus[0]);
+      s[2 * a * size + 2 * b + 1] = 0.5 * (plus[1] - minus[1]);
+      s[(2 * a + 1) * size + 2 * b] = 0.5 * (plus[1] + minus[1]);
+    }
+    s[2 * a * (size + 1)] += 1.0 / waves[a].weight;
+    s[(2 * a + 1) * (size + 1)] += 1.0 / waves[a].weight;
+  }
+  // Rows of the upper factor U, S = U^T U, then of its inverse's transpose; every inner loop runs along a row.
+  for (std::size_t i = 0; i < size; ++i) {
+    for (std::size_t j = i + 1; j < size; ++j) s[i * size + j] = s[j * size + i];
+  }
+  for (std::size_t k = 0; k < size; ++k) {
+    double* row_k = s.data() + k * size;
+    if (!(row_k[k] > 0.0)) {
+      out.index.assign(out.index.size(), -1);
+      return out;
+    }
+    const double scale = 1.0 / std::sqrt(row_k[k]);
+    for (std::size_t j = k; j < size; ++j) row_k[j] *= scale;
+    for (std::size_t i = k + 1; i < size; ++i) {
+      double* row_i = s.data() + i * size;
+      const double f = row_k[i];
+      for (std::size_t j = i; j < size; ++j) row_i[j] -= f * row_k[j];
+    }
+  }
+  std::vector<double> lower(size * size, 0.0);
+  for (std::size_t i = 0; i < size; ++i) {
+    double* row_i = lower.data() + i * size;
+    row_i[i] = 1.0;
+    for (std::size_t k = 0; k < i; ++k) {
+      const double f = s[k * size + i];
+      const double* row_k = lower.data() + k * size;
+      for (std::size_t j = 0; j <= k; ++j) row_i[j] -= f * row_k[j];
+    }
+    const double scale = 1.0 / s[i * size + i];
+    for (std::size_t j = 0; j <= i; ++j) row_i[j] *= scale;
+  }
+  out.size = static_cast<int>(size);
+  out.lower.assign(lower.begin(), lower.end());
+  return out;
+}
+
 double upstream_tail(const std::array<double, 9>& cell, double alpha) {
   const V a[3] = {row(cell, 0), row(cell, 1), row(cell, 2)};
   auto lattice = [&](int i, int j, int k) {
