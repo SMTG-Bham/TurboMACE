@@ -1,10 +1,11 @@
 """TM_DETERMINISTIC=1 (#757, fp64 #746): identical CUDA runs.
 
-CUDA adds the layer-2 backward's dE/dH to the senders with atomics by default (untiled calls; fp32 since #757, fp64
-since #746), so the last bits vary between runs. TM_DETERMINISTIC=1 gives identical runs: fp32 keeps the per-edge
+CUDA adds the layer-2 backward's dE/dH to the senders with atomics by default (untiled calls: fp32 since #757, fp64
+since #746; tiled calls: both since TM_TILE_ATOMIC), so the last bits vary between runs. TM_DETERMINISTIC=1 gives identical runs: fp32 keeps the per-edge
 rows and their fixed-order sum, fp64 adds dE/dH in fixed point (#766). Repeats, graph replays and separate processes
-then give the same bits, and the default agrees with it to rounding. Tiled calls keep the deterministic passes either
-way. TM_CONV_ATOMIC=0/1 overrides both.
+then give the same bits, and the default agrees with it to rounding. In tiled calls it keeps the rows or the pass over
+the senders, and the sorted lists for the forces, as TM_TILE_ATOMIC=0 does. TM_CONV_ATOMIC=0/1 overrides both in
+untiled calls.
 
 Each run is a fresh process (the switches are read once); the suite's own TM_DETERMINISTIC=1 (tests/conftest.py)
 is removed where a run takes the default.
@@ -46,6 +47,7 @@ np.savez(sys.argv[1], **out)
 
 ATOMIC = "adds dE/dH to the senders atomically"
 FIXED = "adds dE/dH to the senders in fixed point"
+TILE_ATOMIC = " atomic 1 "  # (in the line of the engine's choices)
 # fp64 identical runs on the fixed-point pass, also where its variant would spill and fall back to the rows (#766)
 DET64 = {"TM_DETERMINISTIC": "1", "TM_RECV_SPILL_OK": "1"}
 
@@ -113,13 +115,18 @@ def test_fp64_default_is_atomic_and_deterministic_runs_are_identical(tmp_path):
 
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_tiled_default_is_deterministic(tmp_path, precision):
-    """Tiled calls keep the deterministic passes by default (the atomic pass needs the whole graph): two processes
-    give the same bits, the same as with TM_DETERMINISTIC=1."""
+def test_tiled_default_is_atomic_and_deterministic_runs_are_identical(tmp_path, precision):
+    """Tiled calls add to the senders with atomics by default (TM_TILE_ATOMIC) and agree with TM_DETERMINISTIC=1 to
+    rounding. With that, two processes, and every call in each, give the same bits, the ones of TM_TILE_ATOMIC=0."""
     default, err = _run(tmp_path, precision, {}, "default", tile=97)
-    assert ATOMIC not in err and FIXED not in err, err[-2000:]
-    again, _ = _run(tmp_path, precision, {}, "again", tile=97)
-    det, _ = _run(tmp_path, precision, {"TM_DETERMINISTIC": "1"}, "det", tile=97)
-    for k in default:
-        assert np.array_equal(default[k], again[k]), k
-        assert np.array_equal(default[k], det[k]), k
+    assert TILE_ATOMIC in err, err[-2000:]
+    det, err = _run(tmp_path, precision, {"TM_DETERMINISTIC": "1"}, "det", tile=97)
+    assert TILE_ATOMIC not in err and ATOMIC not in err and FIXED not in err, err[-2000:]
+    _close(default, det, 1e-11 if precision == "fp64" else 2e-5)
+    det2, _ = _run(tmp_path, precision, {"TM_DETERMINISTIC": "1"}, "det2", tile=97)
+    off, err = _run(tmp_path, precision, {"TM_TILE_ATOMIC": "0"}, "off", tile=97)
+    assert TILE_ATOMIC not in err and ATOMIC not in err and FIXED not in err, err[-2000:]
+    for k in det:
+        assert np.array_equal(det[k], det[k.rsplit("/run", 1)[0]]), k
+        assert np.array_equal(det[k], det2[k]), k
+        assert np.array_equal(det[k], off[k]), k
