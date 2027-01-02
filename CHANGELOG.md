@@ -3,13 +3,13 @@
 ## Unreleased
 
 - Cells that do not fit on an NVIDIA GPU in tiles no longer stop with an out-of-memory error or move the tiles' inputs
-  to host memory. From 131,072 atoms the call cuts the cell into boxes ("bricks"), evaluates them one after another with
-  the atoms around each, and keeps everything else in host memory. Results agree with an ordinary call to rounding. On a
-  183 GB B200 with MACE-MPA-0 medium, energy, forces and stress of 1.0 billion SrTiO₃ atoms take 390 s in fp32, with
-  27 GiB of GPU memory and 62 GiB of host memory. 43.7 million atoms take 16.0 s with 6 GiB of host memory, and 29.8 s
-  with 89 GiB in tiles. `compute`, the ASE calculator, `MD` and `Relaxation` switch by themselves. `model.bricks` turns
-  this off or on for any cell, on the CPU too. Models with dispersion or long-range terms still need the whole cell on
-  the GPU, and keep the tiles' inputs in host memory as before.
+  to host memory. From 131,072 atoms the call uses host tiling: the cell stays in host memory and is cut into boxes,
+  which the GPU evaluates one after another with the atoms around each. Results agree with an ordinary call to rounding.
+  On a 183 GB B200 with MACE-MPA-0 medium, energy, forces and stress of 1.0 billion SrTiO₃ atoms take 390 s in fp32,
+  with 27 GiB of GPU memory and 62 GiB of host memory. 43.7 million atoms take 16.0 s with 6 GiB of host memory, and
+  29.8 s with 89 GiB in tiles. `compute`, the ASE calculator, `MD` and `Relaxation` switch by themselves.
+  `model.host_tiling` turns this off or on for any cell, on the CPU too. Models with dispersion or long-range terms
+  still need the whole cell on the GPU, and keep the tiles' inputs in host memory as before.
 
 - Linear layers in fp32 use the tensor-core instruction of data-centre Blackwell cards (`tcgen05.mma`) from 512 atoms,
   on B200, GB200, B300 and GB300. On a B200, MACE-MPA-0 and MACE-OMAT-0 medium take 7 to 16% less time for 625 to
@@ -152,7 +152,7 @@
   cores). Larger cells take about the same time. Results are unchanged. `model.num_threads` sets a fixed count, and
   `TM_AUTO_THREADS=0` turns the [search](docs/reference/configuration.md#threads) off. Two threads that the kernel
   leaves on one core are separated.
-- CPU models, and CUDA models that evaluate a cell in bricks, warn when `MKL_NUM_THREADS` makes PyTorch lower the
+- CPU models, and CUDA models with host tiling, warn when `MKL_NUM_THREADS` makes PyTorch lower the
   thread count below `OMP_NUM_THREADS`. Some clusters set it to 1, and the host work then took one core.
 - CUDA prepares the radial tables of small and medium MACE-MP-0 and MACE-MPA-0 in smaller batches, from 32 MiB beside
   the tables instead of 240 for the 1,794 columns of MACE-MPA-0. This had set the peak of systems of a few hundred

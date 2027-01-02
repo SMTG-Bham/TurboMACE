@@ -56,7 +56,7 @@ class CudaEngineT {
   int host_offload() const;
   bool host_offload_active() const;
   // A call on one structure whose tiles would take the automatic host offload throws OutOfMemory instead: its caller
-  // cuts the structure into bricks. Off by default.
+  // cuts the structure into host tiles. Off by default.
   void set_refuse_offload(bool on);
   bool refuse_offload() const;
   // Domain halo (set_halo): overlap each layer's halo exchange with the work that does not need the ghost rows.

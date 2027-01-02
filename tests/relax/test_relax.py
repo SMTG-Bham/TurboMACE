@@ -1093,8 +1093,9 @@ def test_out_of_memory_after_the_optimizer_step_repeats_the_whole_step(monkeypat
 
 
 @pytest.mark.parametrize("cell", ["fixed", "exp"])
-def test_relaxation_in_bricks(cell, monkeypatch):
-    """Bricks (TurboMACE.bricks), chosen or after the structure did not fit on the device, give the ordinary steps."""
+def test_relaxation_in_host_tiles(cell, monkeypatch):
+    """Host tiles (TurboMACE.host_tiling), chosen or after the structure did not fit on the device, take the
+    ordinary steps."""
     import importlib
 
     from ase import Atoms
@@ -1114,17 +1115,17 @@ def test_relaxation_in_bricks(cell, monkeypatch):
         return relaxation.run(atoms, fmax=1e-3, steps=5)
 
     ref = run()
-    model.bricks = 600
+    model.host_tiling = 600
     got = [run()]
-    assert model.bricks == 600
-    model.bricks = "auto"
+    assert model.host_tiling == 600
+    model.host_tiling = "auto"
     driver = importlib.import_module("turbomace.relax.driver")
     monkeypatch.setattr(driver, "may_cut", lambda model, n: n == len(atoms))
     monkeypatch.setattr(driver, "_is_device_oom", lambda kind, exc: "out of memory" in str(exc))
     monkeypatch.setattr(model, "compute_torch", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("out of memory")))
     got.append(run())
     monkeypatch.setattr(driver, "may_cut", lambda model, n: False)
-    assert run().failed  # without bricks
+    assert run().failed  # without host tiling
     for r in got:
         assert not r.failed and r.steps == ref.steps
         np.testing.assert_allclose(r.atoms.positions, ref.atoms.positions, atol=1e-11)

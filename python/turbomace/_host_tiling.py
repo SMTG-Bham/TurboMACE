@@ -1,16 +1,19 @@
-"""One structure evaluated as bricks cut from space, for structures that do not fit on the GPU in any other way.
+"""Host tiling: one structure evaluated in boxes cut from space, for structures that do not fit on the GPU as a whole.
 
-The cell is cut into boxes. Each box is evaluated as an open graph of its own atoms and its halo: the atoms within as
-many cutoffs of the box as the model has message-passing layers, periodic images included. The energy of that graph is
-the sum over the box's own atoms only, so its gradient holds every contribution of these energies, to the box's atoms
-and to the halo's. Adding the gradients of all boxes gives the forces and the virial of the whole structure. Nothing is
-approximated: the sums are those of one call, in another order.
+The structure stays in host memory and its cell is cut into boxes, the host tiles. Each is evaluated
+as an open graph of its own atoms and its halo: the atoms within as many cutoffs of the box as the model has
+message-passing layers, periodic images included. The energy of that graph is the sum over the box's own atoms only, so
+its gradient holds every contribution of these energies, to the box's atoms and to the halo's. Adding the gradients of
+all boxes gives the forces and the virial of the whole structure. Nothing is approximated: the sums are those of one
+call, in another order.
 
-Only one brick is on the device at a time. Positions, forces and the sorted atom list (about 4 bytes per atom) stay in
-host memory, so the size of the structure is limited by host memory and time alone.
+Only one host tile is on the device at a time. Positions, forces and the sorted atom list (about 4 bytes per atom) stay
+in host memory, so the size of the structure is limited by host memory and time alone.
 
-:attr:`TurboMACE.bricks <turbomace.TurboMACE.bricks>` decides when: by default a CUDA call takes this path where the tiles
-do not fit on the GPU. Keeping their inputs in host memory, the other way, takes longer and far more host memory.
+The engine's own tiles are another thing: they split the work of a layer over its receiving atoms, and keep the features
+of every atom on the GPU. :attr:`TurboMACE.host_tiling <turbomace.TurboMACE.host_tiling>` decides when host tiles take
+over: by default where a CUDA call does not fit in tiles. Keeping the inputs of the tiles in host memory (the host
+offload) is the other way, which takes longer and far more host memory.
 """
 
 from __future__ import annotations
@@ -26,15 +29,15 @@ from ._graph_version import next_graph_version
 from ._threads import omp_threads, warn_if_lowered
 from .neighbors import _open_frame
 
-__all__ = ["BrickRun", "HostModel", "layers_of", "unsupported", "may_cut", "starts_cut", "make_room", "compute"]
+__all__ = ["HostTileRun", "HostModel", "layers_of", "unsupported", "may_cut", "starts_cut", "make_room", "compute"]
 
-# Bytes of device memory per atom of a brick, halo included, for the first guess of a brick's size. The first brick
-# measures it, and the size follows (BrickRun._resize).
+# Bytes of device memory per atom of a host tile, halo included, for the first guess of its size. The first host tile
+# measures it, and the size follows (HostTileRun._resize).
 _ROW_BYTES = {"fp32": 6.0e4, "mixed": 6.0e4, "fp64": 1.2e5}
 _FILL = 0.8  # of the free device memory: lists and sorts need some for a moment
-_FEWEST_ATOMS = 1 << 17  # a smaller structure that does not fit on the GPU is not helped by bricks
+_FEWEST_ATOMS = 1 << 17  # a smaller structure that does not fit on the GPU is not helped by host tiling
 _FEWEST_ROWS = 1 << 12  # in the first guess: less only where that does not fit
-_MOST_ROWS = 1 << 23  # a larger brick saves less than 5% of the halo work, and its edges must fit in 31 bits
+_MOST_ROWS = 1 << 23  # a larger host tile saves less than 5% of the halo work, and its edges must fit in 31 bits
 
 
 # ops that sum over the edges of a receiving atom (an edge_mlp only makes the weights of the conv that reads it)
@@ -52,7 +55,7 @@ def layers_of(program) -> int:
 
 
 def unsupported(model) -> str | None:
-    """Why a model cannot run in bricks, or ``None``."""
+    """Why a model cannot run in host tiles, or ``None``."""
     if model.dispersion is not None:
         return "a dispersion correction"
     if model.takes_system_inputs:
@@ -66,15 +69,16 @@ def unsupported(model) -> str | None:
 
 
 def may_cut(model, n_atoms: int) -> bool:
-    """Whether a structure that does not fit on the device in tiles runs in bricks (``model.bricks`` is ``"auto"``)."""
-    return (n_atoms >= _FEWEST_ATOMS and getattr(model, "_bricks", 0) == "auto" and model.is_cuda
+    """Whether a structure that does not fit on the device in tiles runs in host tiles (``model.host_tiling``
+    is ``"auto"``)."""
+    return (n_atoms >= _FEWEST_ATOMS and getattr(model, "_host_tiling", 0) == "auto" and model.is_cuda
             and unsupported(model) is None)
 
 
 @contextlib.contextmanager
 def before_offload(model, n_atoms: int):
     """Inside, a call on one structure of ``n_atoms`` raises the out-of-memory error where its tiles would need host
-    memory for their inputs, if bricks can take over."""
+    memory for their inputs, if host tiling can take over."""
     if not may_cut(model, n_atoms):
         yield
         return
@@ -87,7 +91,7 @@ def before_offload(model, n_atoms: int):
 
 def make_room(model):
     """Give back all that the engine keeps from the last structure, its graph too: the buffers only grow, and those of a
-    structure that did not fit would stay beside every brick."""
+    structure that did not fit would stay beside every host tile."""
     from ._batching import _release_device_workspace
 
     model._discard_cuda_graph()
@@ -109,15 +113,15 @@ def _widest_input(model) -> int:
 
 
 def starts_cut(model, n_atoms: int) -> bool:
-    """Whether a structure runs in bricks without trying the device first: ``model.bricks`` is a number, this many
-    atoms did not fit before, or they cannot fit."""
-    limit = getattr(model, "_bricks", 0)
+    """Whether a structure runs in host tiles without trying the device first: ``model.host_tiling`` is a number, this
+    many atoms did not fit before, or they cannot fit."""
+    limit = getattr(model, "_host_tiling", 0)
     if limit != "auto":
         return limit > 0 and n_atoms > 0
     if not may_cut(model, n_atoms):
         return False
-    if model._brick_atoms:
-        return n_atoms >= model._brick_atoms
+    if model._host_tile_atoms:
+        return n_atoms >= model._host_tile_atoms
     # In tiles the gradient of the inputs of a later layer is on the device for all atoms, whatever is kept in host
     # memory. A call that is known to fail would fill host memory first.
     import torch
@@ -126,23 +130,23 @@ def starts_cut(model, n_atoms: int) -> bool:
     return n_atoms * _widest_input(model) * (8 if model.precision == "fp64" else 4) > total
 
 
-def _run_of(model) -> "BrickRun":
-    """The model's own, which knows the size of brick that fits."""
-    if model._brick_run is None:
-        model._brick_run = BrickRun(model)
-    return model._brick_run
+def _run_of(model) -> "HostTileRun":
+    """The model's own, which knows the size of host tile that fits."""
+    if model._host_tile_run is None:
+        model._host_tile_run = HostTileRun(model)
+    return model._host_tile_run
 
 
 def compute(model, atoms, forces, stress, node_energy) -> dict:
-    """One ``ase.Atoms`` in bricks, as the engine outputs that ``TurboMACE._finish`` takes."""
-    limit = model.bricks
+    """One ``ase.Atoms`` in host tiles, as the engine outputs that ``TurboMACE._finish`` takes."""
+    limit = model.host_tiling
     return _run_of(model).evaluate(atoms.positions, model.species_of(atoms.numbers), atoms.cell.array, atoms.pbc, forces=forces,
                         virial=stress, node_energy=node_energy, max_rows=None if limit == "auto" else limit)
 
 
 class HostModel:
-    """A model whose structures run in bricks, as the simulation drivers see it: a model on the host, where positions,
-    velocities and forces stay, that builds no neighbour list of its own."""
+    """A model whose structures run in host tiles, as the simulation drivers see it: a model on the host, where
+    positions, velocities and forces stay, that builds no neighbour list of its own."""
 
     is_cuda = is_hip = is_metal = False
     is_polar = is_les = takes_system_inputs = False
@@ -171,10 +175,10 @@ class _HostEvaluator:
         import torch
 
         if len(batch.counts) != 1:
-            raise ValueError("bricks take one structure at a time")
-        batch.nl = {"ref": None, "version": next_graph_version()}  # no list: every brick finds its neighbours anew
+            raise ValueError("host tiling takes one structure at a time")
+        batch.nl = {"ref": None, "version": next_graph_version()}  # no list: every host tile finds its neighbours anew
         self.stats.rebuilds += 1
-        limit = self.host.model.bricks
+        limit = self.host.model.host_tiling
         res = self.host.run.evaluate(positions.numpy(), batch.species.numpy(), cell[0].numpy(),
                                      batch.pbc.reshape(-1, 3)[0].numpy(), forces=forces, virial=virial,
                                      node_energy=node_energy, max_rows=None if limit == "auto" else limit)
@@ -182,7 +186,7 @@ class _HostEvaluator:
 
 
 class _Slot(NamedTuple):
-    """Host arrays of a brick: positions, species, the atoms of its rows and the gradient that comes back."""
+    """The arrays of a host tile: positions, species, the atoms of its rows and the gradient that comes back."""
 
     x: object
     z: object
@@ -209,7 +213,7 @@ class _Inline:
 
 
 class _Resize(Exception):
-    """Cut again with bricks of ``rows`` atoms."""
+    """Cut again with host tiles of ``rows`` atoms."""
 
     def __init__(self, rows):
         super().__init__(rows)
@@ -223,22 +227,22 @@ def _lattice(cell, pbc):
     return np.array(_open_frame(cell, pbc), dtype=np.float64) if pbc.any() else np.eye(3)
 
 
-class BrickRun:
-    """Evaluates structures of one model brick by brick.
+class HostTileRun:
+    """Evaluates structures in host tiles, one after another.
 
-    Without ``max_rows`` the bricks of a CUDA model take the device memory that is free, and keep their size from one
-    evaluation to the next.
+    Without ``max_rows`` the host tiles of a CUDA model take the device memory that is free, and keep their size from
+    one evaluation to the next.
     """
 
     def __init__(self, model):
         reason = unsupported(model)
         if reason:
-            raise NotImplementedError(f"a structure in bricks cannot have {reason}")
-        warn_if_lowered()  # the host sorts the atoms and cuts the bricks
+            raise NotImplementedError(f"a structure in host tiles cannot have {reason}")
+        warn_if_lowered()  # the host sorts the atoms and cuts the host tiles
         self.model = model
         self.layers = layers_of(model.program)
-        self.profile = False  # time the parts of a CUDA brick (waits for the device after each)
-        self.rows = None  # atoms per brick that fitted (automatic size)
+        self.profile = False  # time the parts of a CUDA host tile (waits for the device after each)
+        self.rows = None  # atoms per host tile that fitted (automatic size)
         self.stats: dict = {}
         self._staging = None
         self._grid = None  # the atoms of this evaluation, sorted
@@ -249,7 +253,7 @@ class BrickRun:
                  max_rows=None):
         """Energy, forces and ``dE_dstrain`` of one structure, as :meth:`TurboMACE.compute_graph` returns them for a
         batch of one. ``positions`` (float64) and ``species`` (int32) are host arrays; ``out`` is an optional float64
-        array for the forces; ``max_rows`` the atoms of the largest brick, its halo included."""
+        array for the forces; ``max_rows`` the atoms of the largest host tile, its halo included."""
         try:
             return self._evaluate(max_rows, positions, species, cell, pbc, forces, virial, node_energy, out)
         finally:
@@ -295,13 +299,13 @@ class BrickRun:
             make_room(model)
 
     def _resize(self, rows, free):
-        """After the first brick of ``rows`` atoms, with ``free`` bytes before it: a better size for the bricks, if they
-        are far from it."""
+        """After the first host tile of ``rows`` atoms, with ``free`` bytes before it: a better size, if this one
+        is far from it."""
         used = max(1, free - self._low) / rows
         if getattr(self.model.engine, "checkpoint_active", False):  # it runs its layers twice to save memory
             self._most = int(0.7 * rows)
         best = int(min(self._most, max(_FEWEST_ROWS, _FILL * free / used)))
-        if best < 0.8 * rows or best > 1.25 * rows and self.stats["bricks"] > 4:
+        if best < 0.8 * rows or best > 1.25 * rows and self.stats["tiles"] > 4:
             raise _Resize(best)
 
     def _pass(self, positions, species, cell, pbc, forces, virial, node_energy, out, max_rows, free=None):
@@ -323,13 +327,13 @@ class BrickRun:
 
         self._lap = lap
         with omp_threads(self.model):
-            grid = self._grid  # (sorted already, where the bricks get another size)
+            grid = self._grid  # (sorted already, where the host tiles get another size)
             if grid is None:
-                grid = self._grid = _core.Bricks(positions, _lattice(cell, pbc), [bool(p) for p in pbc], r_max, r_max,
+                grid = self._grid = _core.HostTiles(positions, _lattice(cell, pbc), [bool(p) for p in pbc], r_max, r_max,
                                                  self.layers)
             fits = grid.cut(max_rows)
         lap("sort")
-        self.stats = dict(bricks=len(grid), rows=grid.total_rows, max_rows=grid.max_rows, fits=fits,
+        self.stats = dict(tiles=len(grid), rows=grid.total_rows, max_rows=grid.max_rows, fits=fits,
                           host_bytes=grid.bytes, seconds=seconds)
         f = None
         if forces:
@@ -339,12 +343,12 @@ class BrickRun:
         e_node = np.zeros(n) if node_energy else None
         energy, w = 0.0, np.zeros((3, 3))
         slots = self._buffers(max(1, grid.max_rows))
-        # every brick of a layered or partly empty cell with the same radial tables
+        # every host tile of a layered or partly empty cell with the same radial tables
         self.model.engine.set_present_elements(np.flatnonzero(np.bincount(species)).tolist())
         self._low = free
 
         def host_work(b, done):
-            """Add the forces of brick ``b - 2``, whose buffers are free then, and fill them with brick ``b``."""
+            """Add the forces of host tile ``b - 2``, whose buffers are free then, and fill them with ``b``."""
             t = time.perf_counter()
             slot = slots[b % 2]
             with omp_threads(self.model):
@@ -356,8 +360,8 @@ class BrickRun:
             seconds["scatter"] += u - t
             seconds["gather"] += time.perf_counter() - u
 
-        # A CUDA model: the host works on the bricks before and after the one on the device. Its thread does one thing
-        # at a time, in the order of the bricks, so the sums of the forces have the same bits in every run.
+        # A CUDA model: the host works on the tiles before and after the one on the device. Its thread does one thing at
+        # a time, in the order of the tiles, so the sums of the forces have the same bits in every run.
         worker = ThreadPoolExecutor(1) if self.model.is_cuda and len(grid) > 1 else _Inline()
         with worker:
             jobs = [worker.submit(host_work, 0, None), None]
@@ -369,7 +373,7 @@ class BrickRun:
                 lap("wait")
                 shells, slot = grid.rows(b), slots[b % 2]
                 k = shells[-1]
-                res = self._brick(slot, shells, forces, virial, node_energy)
+                res = self._tile(slot, shells, forces, virial, node_energy)
                 if b == 0 and free is not None:
                     self._resize(k, free)
                     self._low = None
@@ -394,7 +398,7 @@ class BrickRun:
         return res
 
     def _buffers(self, rows):
-        """Host arrays for two bricks, page-locked for a CUDA model."""
+        """Arrays for two host tiles, page-locked for a CUDA model."""
         import torch
 
         if self._staging is None or len(self._staging[0].ids) < rows:
@@ -406,16 +410,17 @@ class BrickRun:
                              for _ in range(2)]
         return self._staging
 
-    # ------------------------------------------------------------ one brick
-    def _brick(self, slot, shells, forces, virial, node_energy):
-        """The open graph of one brick: energies of its first ``shells[0]`` atoms, edges into the first ``shells[-2]``."""
+    # ------------------------------------------------------------ one host tile
+    def _tile(self, slot, shells, forces, virial, node_energy):
+        """The open graph of one host tile: energies of its first ``shells[0]`` atoms, edges into the first
+        ``shells[-2]``."""
         import torch
 
         from .model import Graph
         from .neighbors import batched_neighbor_list
 
         if self.model.is_cuda:
-            return self._brick_cuda(slot, shells, forces, virial, node_energy)
+            return self._tile_cuda(slot, shells, forces, virial, node_energy)
         model, n = self.model, shells[-1]
         x, z = slot.x[:n], slot.z[:n]
         zero = torch.zeros(n, dtype=torch.int64)
@@ -432,7 +437,7 @@ class BrickRun:
         self._lap("compute")
         return res
 
-    def _brick_cuda(self, slot, shells, forces, virial, node_energy):
+    def _tile_cuda(self, slot, shells, forces, virial, node_energy):
         import torch
 
         from .model import _CUDA_RELEASE_CACHE_ATOMS, _release_for_list
@@ -464,7 +469,7 @@ class BrickRun:
         tile_rows = engine.tile_rows
         try:
             engine.tile_rows = 0
-            engine._refuse_offload = self.stats["fits"]  # a smaller brick is faster
+            engine._refuse_offload = self.stats["fits"]  # a smaller host tile is faster
             engine._set_core_rows(shells[0], n)  # the energy of these atoms, whose surroundings skip the last layer
             model.prepare_graph(species, system, s, r, sh, 1, version, positions=pos)
             self.stats["edges"] = self.stats.get("edges", 0) + len(s)

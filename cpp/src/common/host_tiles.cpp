@@ -1,5 +1,5 @@
-// Bricks of one large structure: see turbomace/bricks.hpp.
-#include "turbomace/bricks.hpp"
+// Host tiles of one large structure: see turbomace/host_tiles.hpp.
+#include "turbomace/host_tiles.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -15,7 +15,8 @@ namespace {
 std::array<double, 9> invert(const double* a) {
   const double c00 = a[4] * a[8] - a[5] * a[7], c01 = a[5] * a[6] - a[3] * a[8], c02 = a[3] * a[7] - a[4] * a[6];
   const double det = a[0] * c00 + a[1] * c01 + a[2] * c02;
-  if (!(std::abs(det) > 1e-10) || !std::isfinite(det)) throw std::invalid_argument("bricks: the lattice has no volume");
+  if (!(std::abs(det) > 1e-10) || !std::isfinite(det))
+    throw std::invalid_argument("host tiling: the lattice has no volume");
   const double d = 1.0 / det;
   return {c00 * d, (a[2] * a[7] - a[1] * a[8]) * d, (a[1] * a[5] - a[2] * a[4]) * d,
           c01 * d, (a[0] * a[8] - a[2] * a[6]) * d, (a[2] * a[3] - a[0] * a[5]) * d,
@@ -34,11 +35,11 @@ inline double along(const std::array<double, 9>& inv, const double* r, int axis)
 
 }  // namespace
 
-Bricks::Bricks(int64_t n, const double* positions, const double* lattice, const std::array<bool, 3>& periodic,
+HostTiles::HostTiles(int64_t n, const double* positions, const double* lattice, const std::array<bool, 3>& periodic,
                double width, double cutoff, int layers)
     : n_(n), layers_(layers), periodic_(periodic) {
-  if (n < 0 || n >= int64_t(1) << 40) throw std::invalid_argument("bricks: unsupported number of atoms");
-  if (!(width > 0) || !(cutoff > 0) || layers < 1) throw std::invalid_argument("bricks: invalid cutoff or layers");
+  if (n < 0 || n >= int64_t(1) << 40) throw std::invalid_argument("host tiling: unsupported number of atoms");
+  if (!(width > 0) || !(cutoff > 0) || layers < 1) throw std::invalid_argument("host tiling: invalid cutoff or layers");
   std::copy(lattice, lattice + 9, lattice_.begin());
   inverse_ = invert(lattice);
   const int threads = tm_max_threads();
@@ -104,7 +105,7 @@ Bricks::Bricks(int64_t n, const double* positions, const double* lattice, const 
 
 // In two passes: atoms to slabs of 2^shift cells by the blocks of each thread, then each slab by one thread. A thread
 // then needs no count array over the whole grid.
-template <class Key> void Bricks::sort(const double* positions, int64_t nc, int threads) {
+template <class Key> void HostTiles::sort(const double* positions, int64_t nc, int threads) {
   const int64_t n = n_;
   const std::unique_ptr<Key[]> cell(new Key[size_t(n)]);  // of each atom (not cleared: the threads touch it first)
   const std::unique_ptr<uint32_t[]> first(new uint32_t[size_t(n)]);
@@ -170,7 +171,7 @@ template <class Key> void Bricks::sort(const double* positions, int64_t nc, int 
   start_[size_t(nc)] = n;
 }
 
-int64_t Bricks::cell_of(const double* r, std::array<int32_t, 3>& image) const {
+int64_t HostTiles::cell_of(const double* r, std::array<int32_t, 3>& image) const {
   int64_t c = 0;
   for (size_t a = 0; a < 3; ++a) {
     double f = along(inverse_, r, int(a));
@@ -189,7 +190,7 @@ int64_t Bricks::cell_of(const double* r, std::array<int32_t, 3>& image) const {
 
 // The cells of a box and its halo, shell by shell: f(shell, cell, image). Within a shell the cells go in rows along the
 // last axis.
-template <class F> void Bricks::visit(const Box& box, F&& f) const {
+template <class F> void HostTiles::visit(const Box& box, F&& f) const {
   for (int k = 0; k <= layers_; ++k) {
     const std::array<int64_t, 3> r = k ? reach_[size_t(k - 1)] : std::array<int64_t, 3>{};
     const std::array<int64_t, 3> q = k > 1 ? reach_[size_t(k - 2)] : std::array<int64_t, 3>{};
@@ -224,7 +225,7 @@ template <class F> void Bricks::visit(const Box& box, F&& f) const {
   }
 }
 
-void Bricks::measure(Box& box) const {
+void HostTiles::measure(Box& box) const {
   box.rows.assign(size_t(layers_ + 1), 0);
   visit(box, [&](int k, int64_t c, const std::array<int32_t, 3>&) {
     box.rows[size_t(k)] += start_[size_t(c + 1)] - start_[size_t(c)];
@@ -235,8 +236,8 @@ void Bricks::measure(Box& box) const {
     if (periodic_[a] && box.hi[a] - box.lo[a] + 2 * reach_.back()[a] > dim_[a]) box.repeats = true;
 }
 
-bool Bricks::cut(int64_t max_rows) {
-  if (max_rows < 1) throw std::invalid_argument("bricks: max_rows must be positive");
+bool HostTiles::cut(int64_t max_rows) {
+  if (max_rows < 1) throw std::invalid_argument("host tiling: max_rows must be positive");
   boxes_.clear();
   if (!n_) return true;
   // Equal boxes as near to cubes as the cell allows. From one box on, the axis with the longest side is cut once more
@@ -333,19 +334,19 @@ bool Bricks::cut(int64_t max_rows) {
   return fits;
 }
 
-int64_t Bricks::max_rows() const {
+int64_t HostTiles::max_rows() const {
   int64_t m = 0;
   for (const auto& b : boxes_) m = std::max(m, b.rows.back());
   return m;
 }
 
-int64_t Bricks::total_rows() const {
+int64_t HostTiles::total_rows() const {
   int64_t m = 0;
   for (const auto& b : boxes_) m += b.rows.back();
   return m;
 }
 
-void Bricks::pieces(const Box& box, std::vector<Piece>& out) const {
+void HostTiles::pieces(const Box& box, std::vector<Piece>& out) const {
   out.clear();
   int64_t row = 0;
   visit(box, [&](int, int64_t c, const std::array<int32_t, 3>& image) {
@@ -355,7 +356,7 @@ void Bricks::pieces(const Box& box, std::vector<Piece>& out) const {
   });
 }
 
-void Bricks::gather(int64_t b, const double* positions, const int32_t* species, double* out_positions,
+void HostTiles::gather(int64_t b, const double* positions, const int32_t* species, double* out_positions,
                     int32_t* out_species, int64_t* out_atoms) const {
   const Box& box = boxes_.at(size_t(b));
   std::vector<Piece> parts;
@@ -382,7 +383,7 @@ void Bricks::gather(int64_t b, const double* positions, const int32_t* species, 
   }
 }
 
-void Bricks::scatter(int64_t b, const int64_t* atoms, const double* rows, double* forces) const {
+void HostTiles::scatter(int64_t b, const int64_t* atoms, const double* rows, double* forces) const {
   const Box& box = boxes_.at(size_t(b));
   const int64_t m = box.rows.back();
 #pragma omp parallel for schedule(static) if (!box.repeats)
@@ -390,7 +391,7 @@ void Bricks::scatter(int64_t b, const int64_t* atoms, const double* rows, double
     for (int64_t x = 0; x < 3; ++x) forces[3 * atoms[i] + x] += rows[3 * i + x];
 }
 
-int64_t Bricks::bytes() const {
+int64_t HostTiles::bytes() const {
   return int64_t(start_.capacity() * sizeof(int64_t) + size_t(n_) * sizeof(uint32_t) + order_hi_.capacity());
 }
 

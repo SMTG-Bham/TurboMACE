@@ -56,7 +56,7 @@ import torch
 
 from .._batching import (_atom_budget, _copy_atoms, _element_groups, _halved_budget,
                          _is_device_oom, _set_present_elements, _structure_list, _validate_batch_limits)
-from .._bricks import HostModel, before_offload, may_cut, starts_cut
+from .._host_tiling import HostModel, before_offload, may_cut, starts_cut
 from .._driver_graph import EngineReserve, _release_for_optimizer, optimizer_work_bytes
 from .._evaluation import BatchedEvaluator, make_evaluator
 from .._segsum import Segments
@@ -780,7 +780,7 @@ class Relaxation(_SimulationConfig):
         try:
             for elements, part in _element_groups(tm, dev, items):
                 _set_present_elements(tm, elements)  # spline tables for the group's elements, built once
-                cut = [it for it in part if starts_cut(tm, it.n)]  # (see TurboMACE.bricks)
+                cut = [it for it in part if starts_cut(tm, it.n)]  # (see TurboMACE.host_tiling)
                 if cut:
                     part = [it for it in part if not starts_cut(tm, it.n)]
                 if batching == "serial":
@@ -913,7 +913,7 @@ class _BatchedRelaxRun:
     structures: object
     results: list
     stats: RelaxStats
-    cut: list = field(default_factory=list)  # structures that do not fit on the device and go on in bricks
+    cut: list = field(default_factory=list)  # structures that do not fit on the device and go on in host tiles
 
     def run(self):
         opt = self.optimizer.fresh()
@@ -1101,7 +1101,7 @@ class _BatchedRelaxRun:
                 self.stats.oom_retries += 1
                 if self.kind == "hip":
                     self.release(b.n_atoms, retry=b)
-                if len(b.counts) == 1:  # a single structure that does not fit: bricks go on, or report it as failed
+                if len(b.counts) == 1:  # a single structure that does not fit: go on in host tiles, or report it
                     if may_cut(self.tm, b.n_atoms) and not bool(b.done[0]):
                         it, (p_host, c_host) = b.items[0], (t.cpu().numpy() for t in _geometry(b))
                         self.cut.append(_Item(it.index, it.numbers, p_host.copy(), c_host[0].copy(), it.pbc,

@@ -93,7 +93,7 @@ full signatures.
 | `node_energy=True` | Return per-atom energies in input order. |
 | `atom_virial=True` | Return per-atom strain derivatives in eV, shape `(N, 3, 3)`, on CPU, CUDA or Metal. Unavailable on polar or MACELES models, with dispersion, or with reusable `out=` buffers. |
 | `max_atoms` | Target atom count for CUDA GPU-neighbour batches and HIP host-input batches. Smaller CUDA host-neighbour calls do not use it. The automatic target depends on memory. A single larger structure runs alone. |
-| `model.bricks` | Cut one structure into boxes that are evaluated one after another, with the rest in host memory. `"auto"` (the default) does so for CUDA calls of 131,072 atoms or more that do not fit in tiles, `0` never, and a positive number always, with at most this many atoms in a box with its surroundings (CPU and CUDA). See [Simulate very large systems](../guide/large-systems.md#cells-that-do-not-fit-in-tiles). |
+| `model.host_tiling` | Keep one structure in host memory and evaluate it in boxes, one after another on the GPU. `"auto"` (the default) does so for CUDA calls of 131,072 atoms or more that do not fit in tiles, `0` never, and a positive number always, with at most this many atoms in a box with its surroundings (CPU and CUDA). See [Simulate very large systems](../guide/large-systems.md#host-tiling). |
 | `skin` | Single-structure CPU and CUDA `compute` accepts a positive neighbour-list skin in Å. The default (`None`) enables [automatic reuse](../guide/compute.md#automatic-neighbour-list-reuse) on eligible CUDA fp32 spline force calls with MP-0 or MPA-0 layouts (including OMAT-0 medium) and 8–32,768 atoms, including one-item sequences. SM80 extends the same policy to mixed precision at 64–32,768 atoms. At 32,769–65,536 atoms SM80 fp32 can reuse a device list for a fully periodic structure passed directly, subject to the previous edge count and available memory. SM100 also supports bare MP-0 and MPA-0 structures with 8–131,072 atoms. On SM80 and SM100 the automatic list can use up to 2 Å [where MD uses that width](../guide/compute.md#automatic-neighbour-list-reuse). Elsewhere automatic padding can grow to 1 Å for eligible 128–1,024 atom fixed cells. The portable policy can try 0.8 Å for bounded motion in fully periodic 216–1,024 atom cells or after 12–19 hits on a wide list. On hit 32 a fixed periodic 0.8 Å list with at least 128 stored edges per atom on average can switch to a centred 0.48 Å search. On 512–1,024 atom orthorhombic cells this search can apply individual motion bounds and discard additional pairs. Rebuilds on fully periodic fixed cells of up to 1,024 atoms can reuse device metadata with unchanged species. Eligible fixed-cell fp32 calls, and mixed calls at 64–1,023 atoms, combine the displacement check and CUDA submission while the pinned buffers, topology and output layout match. With a changed cell, automatic calls can keep the device labels while recomputing image shifts and volume. Zero disables list reuse and the static defect classifier. Complete basis recognition is independent. |
 | `response=True` | Request field-response properties for polar and MACEField models. This requires six additional field evaluations. |
 | `features` | Pass model-specific graph features explicitly. `compute` reads features from the structures. |
@@ -396,7 +396,7 @@ Change settings on `model.engine`. Inspect [Capability matrix](capabilities.md) 
 | `recompute_inputs` | CUDA `True`, HIP `False` | Rebuild graph-derived inputs just before a replaying tiled layer's backward pass. |
 | `keep_tiles` | Automatic | Keep (1) or recompute (0) intermediate values in tiled CUDA or HIP runs. |
 | `tile_host_keep` | HIP `0` | Copy replayable tile intermediates to host memory automatically (−1), never (0) or whenever eligible (1). |
-| `host_offload` | CUDA `-1`, HIP `0` | Move eligible tiled inputs to pinned host memory automatically (−1), never (0) or whenever eligible (1). With −1, cells that can run in [bricks](../guide/large-systems.md#cells-that-do-not-fit-in-tiles) do that instead. |
+| `host_offload` | CUDA `-1`, HIP `0` | Move eligible tiled inputs to pinned host memory automatically (−1), never (0) or whenever eligible (1). With −1, large cells use [host tiling](../guide/large-systems.md#host-tiling) instead where the model allows it. |
 | `memory_report()` | — | Inspect engine allocations by category. Some diagnostics overlap. |
 | `release_workspace()` | — | Release per-call buffers. The next evaluation allocates the buffers it needs. |
 | `set_options(spline, tol, budget, rmin=0.4)` | — | Change radial mode and table options after loading. |
@@ -472,8 +472,8 @@ move it. No thread is bound to a core by this, and threads that you bind, as wit
 
 PyTorch with MKL sets the OpenMP count of the process to `MKL_NUM_THREADS`, whatever
 `OMP_NUM_THREADS` says, and many batch systems export `MKL_NUM_THREADS=1`. Unset it before
-Python starts. TurboMACE warns when a CPU model, or a CUDA model that evaluates a cell in
-bricks, would run on fewer threads than `OMP_NUM_THREADS` because of it.
+Python starts. TurboMACE warns when a CPU model, or a CUDA model with host tiling, would
+run on fewer threads than `OMP_NUM_THREADS` because of it.
 
 ## Warnings and fallbacks
 

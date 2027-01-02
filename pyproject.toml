@@ -119,7 +119,7 @@ exclude_also = [
     "def _engine_search_small\\(",  # model.py: whether a small CUDA call searches in the engine
     "def _search_table\\(",  # model.py: its kept bin table
     "def _prepare_search\\(",  # model.py: the engine's own search
-    "def _brick_cuda\\(",  # _bricks.py: one box of a structure on the device
+    "def _tile_cuda\\(",  # _host_tiling.py: one box of a structure on the device
     "def _held_search\\(",  # _driver_graph.py: the same search for the drivers' rebuilds
     "def _engine_search\\(",
     "def _cuda_normals\\(",  # _hashrng.py: the counter-based normals as one CUDA kernel

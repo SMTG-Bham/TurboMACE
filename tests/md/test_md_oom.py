@@ -172,12 +172,12 @@ def _rattled(model):
 @pytest.mark.parametrize("ensemble", [NVE(), NVT(Langevin()), NPT(Langevin(), CRescale()),
                                       NPT(Langevin(), MonteCarloBarostat(interval=2))],
                          ids=["nve", "langevin", "crescale", "monte-carlo"])
-def test_bricks_keep_the_trajectory(zbl_model, monkeypatch, ensemble):
-    """A run whose structure is evaluated in bricks, with its state on the host, is the ordinary run to rounding."""
+def test_host_tiling_keeps_the_trajectory(zbl_model, monkeypatch, ensemble):
+    """A run whose structure is evaluated in host tiles, with its state on the host, is the ordinary run to rounding."""
     atoms = _rattled(zbl_model)
     kw = dict(ensemble=ensemble, steps=5, seed=2, log_interval=1, temperature=300)
     ref = MD._run_with_options(atoms, zbl_model, **kw)
-    monkeypatch.setattr(zbl_model, "_bricks", 600)
+    monkeypatch.setattr(zbl_model, "_host_tiling", 600)
     got, stats = MD._run_with_options(atoms, zbl_model, return_stats=True, **kw)
     assert stats.skin == 0.0 and stats.rebuilds >= 6 and got.steps == 5 and not got.failed
     for actual, expected in [(got.atoms.positions, ref.atoms.positions), (got.atoms.cell.array, ref.atoms.cell.array),
@@ -188,18 +188,18 @@ def test_bricks_keep_the_trajectory(zbl_model, monkeypatch, ensemble):
 
 
 @pytest.mark.parametrize("at_call", [1, 4])
-def test_a_run_that_does_not_fit_goes_on_in_bricks(zbl_model, monkeypatch, injected_oom, at_call):
+def test_a_run_that_does_not_fit_goes_on_in_host_tiles(zbl_model, monkeypatch, injected_oom, at_call):
     monkeypatch.setenv("TM_MD_SYNC", "1")
     atoms = _rattled(zbl_model)
     kw = dict(ensemble=NVT(Langevin()), noise="hash", steps=6, seed=2, log_interval=1, temperature=300)
     ref = MD._run_with_options([atoms], zbl_model, **kw)[0]
     injected_oom(zbl_model, at_call, repeat=True)
     monkeypatch.setattr(driver, "may_cut", lambda model, n: n == len(atoms))
-    order, host_model = [], driver.HostModel  # the bricks have the memory that the engine left for the first run
+    order, host_model = [], driver.HostModel  # the host tiles have the memory that the engine left for the first run
     monkeypatch.setattr(driver.EngineReserve, "close", lambda self: order.append("reserve"))
-    monkeypatch.setattr(driver, "HostModel", lambda model: order.append("bricks") or host_model(model))
+    monkeypatch.setattr(driver, "HostModel", lambda model: order.append("host tiles") or host_model(model))
     got, stats = MD._run_with_options([atoms], zbl_model, return_stats=True, **kw)
-    assert order == ["reserve", "bricks", "reserve"]
+    assert order == ["reserve", "host tiles", "reserve"]
     assert stats.oom_retries == 2 and not got[0].failed and got[0].steps == 6
     np.testing.assert_allclose(got[0].atoms.positions, ref.atoms.positions, rtol=1e-11, atol=1e-11)
     for name in ref.log.dtype.names:
