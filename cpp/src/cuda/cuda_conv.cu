@@ -2770,6 +2770,7 @@ struct CConv : COp {
       size_t fr = 0, tot = 0;
       if (cudaMemGetInfo(&fr, &tot) != cudaSuccess || nP * sizeof(fp) / 32 * 33 + beside > fr) {
         cudaGetLastError();
+        if (E.whole_view && fixed_mb < 0) E.keep_less(out);
         return false;
       }
       try {
