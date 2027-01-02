@@ -325,16 +325,17 @@ def CommitteeCalculator(committee, **kwargs):
     values under ``<name>_comm`` and the population variances under ``<name>_var``, and the per-atom force deviation
     ``force_dev``. ``kwargs`` are ASE's own calculator keywords.
     """
-    from ase.calculators.calculator import Calculator, all_changes
+    from ase.calculators.calculator import all_changes
 
     from ._stress import stress_volume
+    from .ase import _Calculator
 
     les = all(getattr(m, "is_les", False) for m in getattr(committee, "models", ()))
 
-    class _CommitteeCalculator(Calculator):
+    class _CommitteeCalculator(_Calculator):
         implemented_properties = ["energy", "free_energy", "forces", "stress", "energies"] + (["charges"] if les else [])
 
-        def __init__(self):
+        def __init__(self, committee, **kwargs):  # (a class is freed only by a collection, so it must not hold them)
             super().__init__(**kwargs)
             self.committee = committee
 
@@ -347,4 +348,4 @@ def CommitteeCalculator(committee, **kwargs):
 
     if not isinstance(committee, Committee):
         raise TypeError("CommitteeCalculator takes a turbomace.committee.Committee")
-    return _CommitteeCalculator()
+    return _CommitteeCalculator(committee, **kwargs)

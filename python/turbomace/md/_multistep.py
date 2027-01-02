@@ -13,6 +13,7 @@ batch split and started again gets the same one.
 """
 
 import os
+from contextlib import contextmanager
 
 import numpy as np
 
@@ -45,12 +46,27 @@ def split_model(model, fast, every):
     from ..program import Program
 
     options = {}
+    if isinstance(fast, (str, os.PathLike)) and _corrected(model):
+        fast = Program.load(os.fspath(fast))
+    if isinstance(fast, Program) and _corrected(model) and _same_program(model.program, fast):
+        return CorrectionSplit(model, every)
     if isinstance(fast, (Program, str, os.PathLike)):
         options = dict(device=str(model.device), precision=getattr(model, "precision", "fp64"))
         if options["device"] == "cpu":
             options["num_threads"] = getattr(model, "num_threads", None)
     return SplitModel(model, resolve_potential(fast, "fast_model", needs=("compute_torch", "_batched_evaluator"),
                                                **options), every)
+
+
+def _corrected(model):
+    """Whether ``model`` is a loaded model on the CPU or CUDA with D2, D3 or D4."""
+    return (getattr(getattr(model, "dispersion", None), "model", None) in ("d2", "d3", "d4") and hasattr(model, "program")
+            and (model.device == "cpu" or getattr(model, "is_cuda", False)))
+
+
+def _same_program(a, b):
+    return (a is b or a.meta == b.meta and [op.to_json() for op in a.ops] == [op.to_json() for op in b.ops]
+            and a.tensors.keys() == b.tensors.keys() and all(np.array_equal(a.tensors[k], b.tensors[k]) for k in a.tensors))
 
 
 def _engines(model):
@@ -112,6 +128,65 @@ class _SplitEvaluator(_SumEvaluator):
                 result = dict(result, dE_dstrain=strain)
         if rebuild:
             batch.nl = dict(ref=slots[0].nl["ref"], version=slots[0].nl["version"], components=slots)
+        return result
+
+
+class CorrectionSplit(SplitModel):
+    """A model with a dispersion correction whose fast model is the same one without it: one engine and one list of
+    neighbours serve both, and the steps with the correction evaluate the engine once."""
+
+    def __init__(self, model, every):
+        SumModel.__init__(self, model)
+        self.models = model, model
+        self.every = int(every)
+
+    def _batched_evaluator(self, structures, r_list, stats, *, fixed_cell=False):
+        model = self.models[0]
+        evaluator = make_evaluator(model, structures, r_list, stats, fixed_cell=fixed_cell)
+        return _CorrectionEvaluator([(model, 1, evaluator)], self.every, stats)
+
+
+@contextmanager
+def _without_correction(model):
+    kept = model.dispersion, model._dispersion_state
+    model.dispersion = model._dispersion_state = None
+    try:
+        yield
+    finally:
+        model.dispersion, model._dispersion_state = kept
+
+
+class _CorrectionEvaluator(_SumEvaluator):
+    def __init__(self, terms, every, stats):
+        super().__init__(terms)
+        self.every, self.stats = every, stats
+
+    def evaluate(self, batch, positions, cell, *, rebuild, virial, forces=True, node_energy=False,
+                 out=None, cache=None, reserve=None, reserve_bytes=0):
+        slots = self._slots(batch, positions, rebuild)
+        rebuild = rebuild or batch.nl is None
+        (model, _, evaluator), slot = self.terms[0], slots[0]
+        full_step = batch.force_step % self.every == 0
+        with _without_correction(model):
+            result = evaluator.evaluate(slot, positions, cell, rebuild=rebuild, virial=virial and full_step, out=out)
+        if full_step:
+            fast = result["forces"]
+            energy, slow = (result[key].new_zeros(result[key].shape) for key in ("energy", "forces"))
+            pbc, cells = evaluator.host_geometry(slot, cell, slot.nl)
+            charges = None if evaluator.charges is None else evaluator.charges[[item.index for item in batch.items]]
+            model._add_correction(positions.contiguous(), slot.species, slot.system32, len(slot.counts), slot.nl["version"],
+                                  cell if cells is None else cells, pbc, charges, energy, slow,
+                                  result["dE_dstrain"] if virial else None)
+            self.stats.full_evaluations += 1
+            batch.split_forces = fast + slow, fast.clone()
+            # in place: ``out`` are the buffers of the captured steps
+            result["energy"].add_(energy)
+            fast.add_(slow, alpha=self.every)
+        elif virial:  # nothing reads it at these steps
+            strain = out[2] if out is not None else positions.new_zeros(len(batch.counts), 3, 3)
+            result = dict(result, dE_dstrain=strain)
+        if rebuild:
+            batch.nl = dict(ref=slot.nl["ref"], version=slot.nl["version"], components=slots)
         return result
 
 
