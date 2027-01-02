@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Cells that do not fit on an NVIDIA GPU in tiles no longer stop with an out-of-memory error. From 131,072 atoms the
+  call cuts the cell into boxes ("bricks"), evaluates them one after another with the atoms around each, and keeps
+  everything else in host memory. Results agree with an ordinary call to rounding. On a 183 GB B200 with MACE-MPA-0
+  medium, energy, forces and stress of 253 million SrTiO₃ atoms take 153 s in fp32 with 16 GiB of host memory. 43.7
+  million atoms take 19.5 s with 5 GiB, and 27.9 s with 91 GiB in tiles. `compute`, the ASE calculator, `MD` and
+  `Relaxation` switch by themselves. `model.bricks` turns this off or on for any cell, on the CPU too. Models with
+  dispersion or long-range terms still need the whole cell on the GPU.
+
 - Linear layers in fp32 use the tensor-core instruction of data-centre Blackwell cards (`tcgen05.mma`) from 512 atoms,
   on B200, GB200, B300 and GB300. On a B200, MACE-MPA-0 and MACE-OMAT-0 medium take 7 to 16% less time for 625 to
   40,000 atoms of SrTiO₃, with 70 to 78 MiB more GPU memory, and MACE-OFF23 small 8 to 16% less for 1,029 to 5,184
