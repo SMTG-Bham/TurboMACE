@@ -17,6 +17,7 @@
 #include <unordered_map>
 
 #include "../common/bspline_grid.hpp"
+#include "../common/lanes.hpp"
 #include "ops_common.hpp"
 #include "turbomace/env.hpp"
 
@@ -1366,7 +1367,7 @@ struct RadialOp : Op, RadialFn {
   // and spline_row the compiler may contract the polynomials differently, and the two must agree to the bit.
   // slope: the weights of dR/dt too, from w[6]. Every path takes kLanes edges, or fills up with zeros.
   static constexpr int kLanes = 8;
-  typedef double lanes __attribute__((vector_size(kLanes * sizeof(double))));
+  typedef Lanes<double, kLanes>::vec lanes;  // (nvcc drops a vector_size that is written in this class)
   __attribute__((noinline)) static void bspline_row_weights(const lanes& t, lanes* w, bool slope) {
     w[5] = lanes{};
     if constexpr (std::is_same_v<real, double>) bspline::weights(t, w);
@@ -1377,8 +1378,9 @@ struct RadialOp : Op, RadialFn {
     else bspline::slope_weights(t, w + 6);
   }
   static void bspline_row_weights(double t, double* w, bool slope) {
-    lanes v[12];
-    bspline_row_weights(lanes{t}, v, slope);
+    lanes v[12], first{};
+    first[0] = t;
+    bspline_row_weights(first, v, slope);
     for (int k = 0; k < (slope ? 12 : 6); ++k) w[k] = v[k][0];
   }
   // exact mode, out of line so that eval's spline path stays as small as before

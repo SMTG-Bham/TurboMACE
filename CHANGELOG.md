@@ -2,34 +2,12 @@
 
 ## Unreleased
 
-- CPU calls on small cells take less time with many threads, which wait for each other less often: a force call of
-  MACE-MPA-0 has 7 parallel loops instead of 18. The distances, harmonics, density, short-range repulsion and edge
-  gradients are formed block by block in the passes of the convolutions (`TM_EDGE_RUNS`), and the sums over the senders
-  where they are read (`TM_CONV_SUM_LATE`). Each thread keeps its own share of the atoms from one pass to the next
-  (`TM_NODE_SHARES`). Results change by rounding in models with a density or a short-range repulsion, and
-  in the virial.
-
-- The convolutions take less time on CPUs. The first one, whose input depends on the element alone, sums the last hidden
-  layer of the radial network over the edges of each neighbour element instead of forming the radial weights of every
-  edge, and takes the linear layer behind it along (`TM_CONV_BASIS`, `TM_CONV_FOLD`). In the later ones eight edges of
-  an atom share the rows they read, and with many radial weights, as in MACE-MPA-0, an atom takes its edges in the order
-  of their lengths (`TM_CONV_ORDER`). The places in the radial table, the spherical harmonics and the gradient of each
-  edge are formed for 8 or 16 edges at a time. On two sockets the threads of both finish the backward
-  pass together. Results change by rounding.
-
-- CPU force calls take a block of 12 atoms through all operations between two convolutions before the next block, which
-  keeps what they write in the caches. With 72 cores the calls take 7 to 25% less time in MACE-MPA-0 for 135 to 40,000
-  atoms and 20 to 41% less in MACE-OFF23 small for 192 to 5,184 atoms of water. The values that only these operations
-  use exist for the blocks at hand alone. Results are the same with and without blocks (`TM_NODE_RUNS=0`), and change by
-  rounding against 0.1.1 in the virial and in models with a density.
-
-- Force calls on CPUs take up to 15% less time, because the backward pass of the convolution reads less memory and
-  forms the radial weights of an edge once. With 72 cores MACE-MPA-0 in fp32 takes 5% less time for 1,080 and 2,560
-  atoms, 9% less for 5,000 and 12% less for 8,640, and MACE-OFF23 small 12 to 15% less from 1,536 atoms. An edge's term
-  of the sender gradient is now formed next to its receiver's gradient and summed over blocks of atoms, and builds with
-  AVX-512 take all pairs of an instruction in one kernel. The sums take memory during the backward pass, at most 8,192
-  rows per thread (`TM_CONV_WAVE`). Results change by rounding. `TM_CONV_SEND_ROWS=0` and `TM_CONV_PASS=0` turn the two
-  off.
+- CUDA LAMMPS runs of any size find their neighbours on the GPU, not only from 2^21 atoms per rank, and LAMMPS builds
+  no neighbour list on the CPU. On one B200 with a new list every 20 steps, a step with MACE-MPA-0 medium takes 19 to
+  37% less time in fp32 and 13 to 25% less in fp64 for 320 to 40,000 atoms, and 4 to 9% less beside eight CPU cores.
+  The arrays of the search stay on the GPU between two lists (about 90 bytes per atom, up to 2^20 atoms per rank).
+  Rounding can change. Set `TM_LAMMPS_SEARCH=0` for the LAMMPS list. `pair_style turbomace/kk` keeps the list of
+  KOKKOS, which is built on the GPU.
 
 - CUDA calls of one structure that search their neighbours anew (`skin=0`, or a structure that changes) take less time
   again. Since 0.1.1 the engine had counted the pairs of lists that PyTorch searched, above 4,096 atoms, although all
@@ -52,6 +30,36 @@
   thermostat and `MaskedMTK` take one loop on the CPU or one CUDA kernel each
   time they act on a step. The matrix exponentials of `Melchionna` no longer
   make the host wait for the GPU. Results change by rounding.
+
+- CPU calls on small cells take less time with many threads, which wait for each other less often: a force call of
+  MACE-MPA-0 has 7 parallel loops instead of 18. The distances, harmonics, density, short-range repulsion and edge
+  gradients are formed block by block in the passes of the convolutions (`TM_EDGE_RUNS`), and the sums over the senders
+  where they are read (`TM_CONV_SUM_LATE`). Each thread keeps its own share of the atoms from one pass to the next
+  (`TM_NODE_SHARES`). Results change by rounding in models with a density or a short-range repulsion, and
+  in the virial.
+
+- The convolutions take less time on CPUs. Nodes with 72 and 96 cores need 6 to 34% less time per call for MACE-MPA-0 in
+  fp32 and 135 to 20,480 atoms, and 8 to 22% less for MACE-OFF23 small and 24 to 5,184 atoms of water. The first
+  convolution, whose input depends on the element alone, sums the last hidden layer of the radial network over the
+  edges of each neighbour element instead of forming the radial weights of every edge, and takes the linear layer behind
+  it along (`TM_CONV_BASIS`, `TM_CONV_FOLD`). In the later ones eight edges of an atom share the rows they read, and with
+  many radial weights, as in MACE-MPA-0, an atom takes its edges in the order of their lengths (`TM_CONV_ORDER`). The
+  places in the radial table, the spherical harmonics and the gradient of each edge are formed for 8 or 16 edges at a
+  time. On two sockets the threads of both finish the backward pass together. Results change by rounding.
+
+- CPU force calls take a block of 12 atoms through all operations between two convolutions before the next block, which
+  keeps what they write in the caches. With 72 cores the calls take 7 to 25% less time in MACE-MPA-0 for 135 to 40,000
+  atoms and 20 to 41% less in MACE-OFF23 small for 192 to 5,184 atoms of water. The values that only these operations
+  use exist for the blocks at hand alone. Results are the same with and without blocks (`TM_NODE_RUNS=0`), and change by
+  rounding against 0.1.1 in the virial and in models with a density.
+
+- Force calls on CPUs take up to 15% less time, because the backward pass of the convolution reads less memory and
+  forms the radial weights of an edge once. With 72 cores MACE-MPA-0 in fp32 takes 5% less time for 1,080 and 2,560
+  atoms, 9% less for 5,000 and 12% less for 8,640, and MACE-OFF23 small 12 to 15% less from 1,536 atoms. An edge's term
+  of the sender gradient is now formed next to its receiver's gradient and summed over blocks of atoms, and builds with
+  AVX-512 take all pairs of an instruction in one kernel. The sums take memory during the backward pass, at most 8,192
+  rows per thread (`TM_CONV_WAVE`). Results change by rounding. `TM_CONV_SEND_ROWS=0` and `TM_CONV_PASS=0` turn the two
+  off.
 
 - Noise from counters (`MD(..., noise="hash")`, `domains=`, `GLE`, `QTB` and
   path integrals) takes one kernel on CUDA and one loop on the CPU instead of
@@ -115,6 +123,12 @@
   layer runs once for each tile, its backward pass right after its forward pass, and every call holds the edge geometry
   of one tile. Results are the same bits. `TM_TILE_LAST=0` runs the last layer twice again, and
   `engine.tile_geometry = 0` holds the geometry of the whole graph.
+- Cells that run in tiles on CUDA take 13 to 37% less time. Each tile adds its gradients and forces to the sending atoms
+  directly, as calls without tiles do, and no longer writes them for every edge and sums them over sorted lists. With
+  MACE-MPA-0 and SrTiO₃ in fp32, 5,000,000 atoms take 2.74 instead of 3.22 s on a B200, and 2,560,000 atoms 3.95 instead
+  of 6.08 s on a 40 GB A100. The peak of the GPU falls by 1 to 11 GiB. Forces and stress then differ in the last
+  bits from run to run, as they do without tiles. `TM_DETERMINISTIC=1` keeps the sums over lists, and so does
+  `TM_TILE_ATOMIC=0`.
 - The CUDA backward of the symmetric contraction writes the gradient of its input over the input, in calls without tiles
   on more than 4,096 atoms (`TM_GRAD_IN_PLACE=0` for separate memory). Results are unchanged. Together with 8 blocks,
   node arrays for three elements in fp32 take 23.1 instead of 38.7 KB per atom for MACE-MPA-0 and 13.6 instead of
@@ -125,6 +139,12 @@
   the memory of dE/dvec, which is free until the backward pass (`TM_EDGE_SHARE=0` for separate memory). Results are
   unchanged. With the smaller buffers SrTiO3 with 20,000 to 70,000 atoms takes 4 to 6% less memory with MACE-MPA-0 on a
   B200, and a step with a new list takes up to 21% less time (8,640 atoms, fp64).
+- Cells that are 12 to 18% larger run without tiles on CUDA. Where a call would need tiles otherwise, the spherical
+  harmonics stay in memory for one block of atoms at a time, and each pass of a convolution makes them again from the
+  edge vectors (`TM_SPH_BLOCKS`). With MACE-MPA-0 and SrTiO3, 4.42 instead of 3.89 million atoms (fp32) and 2.37 instead
+  of 2.11 million (fp64) fit on a B200, and 925,965 instead of 787,320 and 486,680 instead of 425,920 on a 40 GB A100.
+  Cells just above the old limit take 33 to 45% less time. The choice between tiles and none no longer alternates
+  between calls with new neighbour lists near the limit.
 - Element pairs whose covalent radii have the same sum to 2⁻⁴⁰ Å share a radial table. Sums that differed by
   rounding had separate tables. The CPU's search for cubic tables starts from the neighbouring segment and takes
   about half the time (`TM_GRID_NEIGHBOUR=0` for the previous search).
