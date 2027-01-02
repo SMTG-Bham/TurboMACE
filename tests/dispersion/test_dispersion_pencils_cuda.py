@@ -91,21 +91,6 @@ def test_pairs_in_single_precision(form, cell, monkeypatch):
         assert not np.array_equal(actual["forces"], expected["forces"])
 
 
-def test_warps_share_atoms(monkeypatch):
-    """Small systems take four warps for each atom, larger ones two, and then one: copies of a cell have its results."""
-    config = Dispersion(method="pbe", cutoff={"cn": 9, "disp2": 14, "disp3": 6})
-    numbers, positions, cell, pbc = _filled(np.diag([25.0, 26, 27]), [True] * 3, 1200, [1, 1, 8], 12, least=1.0)
-    expected = _evaluate(monkeypatch, config, (numbers, positions, cell, pbc), True)
-    for copies in (1, 4, 12):
-        x = (positions + np.arange(copies)[:, None, None] * cell[2]).reshape(-1, 3)
-        actual = _evaluate(monkeypatch, config, (np.tile(numbers, copies), x, cell * [[1], [1], [copies]], pbc), False)
-        for key in ("energy", "virial"):
-            np.testing.assert_allclose(np.asarray(actual[key]) / copies, expected[key], rtol=1e-11, atol=1e-11, err_msg=key)
-        for key in ("forces", "node_energy"):
-            whole = np.concatenate([expected[key]] * copies)
-            np.testing.assert_allclose(actual[key], whole, rtol=0, atol=1e-11 * np.abs(whole).max(), err_msg=key)
-
-
 def test_sites_at_the_cutoff(monkeypatch):
     """Both ends of a pair agree on whether it is within the cutoff. Here images lie on it: 15 cells of 4 bohr."""
     bohr = 0.529177210903

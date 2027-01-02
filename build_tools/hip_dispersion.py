@@ -54,7 +54,7 @@ def adapt(name, source):
     elif name == "k_pencils.cu":
         source = replace(source, "kWarpsPerBlock", "1", source.count("kWarpsPerBlock"))
         source = replace(source, "kWarpBlock", "kWarpSize", source.count("kWarpBlock"))
-        source = replace(source, "__syncwarp()", "__syncthreads()", 3)
+        source = replace(source, "__syncwarp()", "__syncthreads()", 2)
     elif name == "k_eeq_solver.cu":
         source = replace(source, "constexpr int kSmallThreads = 256;", "constexpr int kSmallThreads = kWarpSize;")
         source = replace(source, "__syncwarp()", "__syncthreads()", 3)
