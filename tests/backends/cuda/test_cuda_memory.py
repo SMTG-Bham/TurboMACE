@@ -42,7 +42,8 @@ from turbomace import load, set_cuda_allocator
 from turbomace.export.mace_export import export_model
 
 set_cuda_allocator("torch")
-prog = export_model(make_model())
+# (the widths of medium MACE-MP-0, whose products have kernels of their own)
+prog = export_model(make_model(num_bessel=10, radial_MLP=(64, 64, 64), hidden="128x0e+128x1o"))
 tm = load(prog, device="cuda", precision=sys.argv[1], elements=[1, 6])
 report = tm.engine.memory_report()
 print("TEMPORARY", torch.cuda.max_memory_allocated() - torch.cuda.memory_allocated(), report["spline_tables"])

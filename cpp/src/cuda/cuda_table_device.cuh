@@ -554,6 +554,7 @@ struct TbMlp {
   double r_cut = 0;
   int apply_cutoff = 0;
   bool rowwise = false;  // the values of a row do not depend on the batch it comes in (up to 2^18 rows per batch)
+  bool fixed = false;    // nor do they without `rowwise`, because every product has a kernel of its own (has_kernel)
   DBuf<double> X, Z, cut, dcut, Y, D, r;
   DBuf<int32_t> s, t;
   explicit TbMlp(const RadialOp& h) {
@@ -609,6 +610,23 @@ struct TbMlp {
       }
     }
     cap = batch_rows(0, 8193);  // the builders take less where this would set the peak
+    fixed = true;
+    for (const G& g : gs) {
+      int64_t w = nb + 2 * g.pw;
+      for (size_t j = 0; j < g.layers.size(); ++j) {  // (the products of eval)
+        const int64_t wo = g.layers[j].n_out;
+        fixed = fixed && has_kernel(wo, w, j + 1 == g.layers.size() && wo == g.ncol ? n_out : wo);
+        w = wo;
+      }
+    }
+    if (fixed) cap = std::min(cap, kKernelRows / 2);  // (values and derivatives in one product)
+  }
+  // The shapes with a kernel here, for up to kKernelRows rows. The others go to cuBLAS, which on SM80 rounds the rows of
+  // a small batch in another way.
+  static constexpr int64_t kKernelRows = 32768;
+  static bool has_kernel(int64_t n, int64_t k, int64_t ldc) {
+    return ((k == 10 && (n == 1 || n == 64)) || (k == 64 && (n == 64 || n == 512 || n == 1280))) && ldc <= 8192 &&
+           env_on("TM_TABLE_FIXED");
   }
   // Rows per batch: the two [2 rows, mw] activations, Y, D [rows, n_out] and the caller's [rows, extra] within `bytes`,
   // but at least this many rows. The tables are built before the graph's arrays, so more than those take would raise
@@ -645,10 +663,8 @@ struct TbMlp {
       CK(cudaGetLastError());
       return;
     }
-    const bool input = k == 10 && (n == 1 || n == 64);
-    const bool hidden = k == 64 && (n == 64 || n == 512 || n == 1280);
-    if ((input || hidden) && m <= 32768 && ldc <= 8192 && env_on("TM_TABLE_FIXED")) {
-      if (input) {
+    if (m <= kKernelRows && has_kernel(n, k, ldc)) {
+      if (k == 10) {
         k_tb_input_product<<<nblocks(m * n, 256), 256, 0, E.stream>>>(int(m), int(n), A, Bm, C, int(ldc));
       } else {
         const dim3 blocks(unsigned(n / 32), unsigned((m + 15) / 16)), threads(32, 4);
@@ -858,9 +874,12 @@ bool try_build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, D
   TbMlp mlp(h);
   // The search may take the memory that the tables need after it, about 768 rows per pair. Beside the tables batches of
   // 32 MiB are enough, because the fill and its test are one pass each. More would set the peak of a small system, except
-  // beside large tables, which take longer to fill: a twelfth of their size, up to 128 MiB.
+  // beside large tables, which take longer to fill: a twelfth of their size, up to 128 MiB. Only where the batches do not
+  // change the rows (TbMlp::fixed): rows kept from a smaller set of elements must be those of a full build.
   const int64_t scratch = std::max<int64_t>(0, env_int("TM_TABLE_SCRATCH_MB", 0)) << 20, most_rows = mlp.cap;
-  auto rows_in = [&](int64_t bytes) { return std::min(most_rows, mlp.batch_rows(0, 1024, scratch ? scratch : bytes)); };
+  auto rows_in = [&](int64_t bytes) {
+    return scratch || mlp.fixed ? std::min(most_rows, mlp.batch_rows(0, 1024, scratch ? scratch : bytes)) : most_rows;
+  };
   const int64_t table_bytes = P * 768 * nk * no * int64_t(sizeof(T));
   int64_t cap = rows_in((int64_t(32) << 20) + table_bytes);
   mlp.cap = cap;
