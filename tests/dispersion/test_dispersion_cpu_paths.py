@@ -15,6 +15,7 @@ pytestmark = pytest.mark.skipif(not getattr(_core, "has_host_dispersion", False)
 KEYS = ("energy", "forces", "virial", "node_energy")
 SHORT = {"cn": 9, "disp2": 14, "disp3": 9}
 OLD = {"TM_ATM_SIMD": "0", "TM_EEQ_MINRES": "0"}
+LU = {"TM_EEQ_MINRES": "0", "TM_EEQ_CHOLESKY": "0"}
 LISTED = {"TM_ATM_SIMD": "2"}
 LISTS = {"TM_D3_IMAGES": "0", "TM_D3_LIST": "1", **LISTED}
 
@@ -30,7 +31,7 @@ def _crystal(seed, n=27, box=8.0, numbers=(1, 6, 7, 8)):
 
 def _evaluate(monkeypatch, env, config, numbers, positions, cell, pbc, derivatives=True, charge=None):
     """One evaluation in a fresh context created under ``env``; returns the result and the context's info."""
-    for name in ("TM_ATM_SIMD", "TM_C6_CACHE_MB", "TM_D3_IMAGES", "TM_D3_LIST", "TM_EEQ_MINRES",
+    for name in ("TM_ATM_SIMD", "TM_C6_CACHE_MB", "TM_D3_IMAGES", "TM_D3_LIST", "TM_EEQ_MINRES", "TM_EEQ_CHOLESKY",
                  "TM_EEQ_VECTORS", "TM_EEQ_MAX_BYTES"):
         monkeypatch.delenv(name, raising=False)
     for name, value in env.items():
@@ -513,15 +514,46 @@ def test_d4_charge_sums_match_the_loop_over_pairs(monkeypatch, shape, ewald):
             _close(got, pairs, KEYS + ("charges",), rtol=1e-11, atol=1e-12)
 
 
-@pytest.mark.parametrize("env", [{}, {"TM_D3_IMAGES": "0"}, {"TM_EEQ_MINRES": "1"}], ids=["images", "columns", "minres"])
-def test_d4_does_not_depend_on_the_thread_count(tmp_path, env):
-    numbers, positions, cell = _crystal(113, n=90, box=12.0)
+@pytest.mark.parametrize("env,n", [({}, 90), ({"TM_D3_IMAGES": "0"}, 90), ({"TM_EEQ_MINRES": "1"}, 90), ({}, 400)],
+                         ids=["images", "columns", "minres", "cholesky"])
+def test_d4_does_not_depend_on_the_thread_count(tmp_path, env, n):
+    numbers, positions, cell = _crystal(113, n=n, box=12.0 * (n / 90) ** (1 / 3))
     geometry = tmp_path / "geometry.npz"
     np.savez(geometry, numbers=numbers, positions=positions, cell=cell)
     runs = [_in_process(tmp_path, f"t{threads}", "d4", True, geometry, {"OMP_NUM_THREADS": str(threads), **env})
             for threads in (1, 3, 16)]
     for run in runs[1:]:
         _same_bits(run, runs[0], KEYS + ("charges",))
+
+
+# --------------------------------------------------------------------------- the charge equations
+
+
+@pytest.mark.parametrize("periodic", [False, True])
+@pytest.mark.parametrize("n", [1, 63, 65, 350])  # around one block of 64 rows, and with several in parallel
+def test_d4_cholesky_matches_dense_lu(monkeypatch, n, periodic):
+    numbers, positions, cell = _crystal(79, n=n, box=max(3.0, 2.6 * np.ceil(n ** (1 / 3))), numbers=(1, 6, 8, 22, 55))
+    config = Dispersion(model="d4", method="pbe", atm=False, cutoff=SHORT)
+    for charge in (0.0, -1.0):
+        args = (config, numbers, positions, cell, [periodic] * 3)
+        lu, lu_info = _evaluate(monkeypatch, LU, *args, charge=charge)
+        got, info = _evaluate(monkeypatch, {}, *args, charge=charge)
+        assert (lu_info["eeq_cholesky"], info["eeq_cholesky"]) == (0, 1)
+        blocks = (n + 63) // 64
+        assert info["eeq_matrix_bytes"] == 8 * 64 ** 2 * (blocks * (blocks + 1) // 2 + blocks)
+        _close(got, lu, KEYS + ("charges",), rtol=1e-11, atol=1e-12)
+        np.testing.assert_allclose(got["charges"].sum(), charge, atol=1e-12)
+
+
+def test_d4_without_a_definite_matrix_or_memory_for_it_takes_the_lu(monkeypatch):
+    cell = 1.785 * (np.ones((3, 3)) - np.eye(3))  # primitive diamond, where dftd4's sums have not converged
+    numbers, positions = np.array([6, 6], dtype=np.int32), np.array([[0.0] * 3, [0.8925] * 3])
+    config = Dispersion(model="d4", method="pbe", atm=False, cutoff=SHORT)
+    lu, _ = _evaluate(monkeypatch, LU, config, numbers, positions, cell, [True] * 3)
+    for env in ({}, {"TM_EEQ_MAX_BYTES": "72"}):
+        got, info = _evaluate(monkeypatch, env, config, numbers, positions, cell, [True] * 3)
+        assert info["eeq_cholesky"] == info["eeq_minres"] == 0 and info["eeq_matrix_bytes"] == 72
+        _same_bits(got, lu, KEYS)
 
 
 # --------------------------------------------------------------------------- MINRES on the packed matrix
@@ -546,8 +578,7 @@ def test_d4_minres_matches_dense_lu(monkeypatch, n, box, periodic, ewald):
     pbc = [periodic] * 3
     keys = KEYS + ("charges",)
     for charge in (0.0, 1.0):
-        lu, lu_info = _evaluate(monkeypatch, {"TM_EEQ_MINRES": "0"}, config, numbers, positions, cell, pbc,
-                                charge=charge)
+        lu, lu_info = _evaluate(monkeypatch, LU, config, numbers, positions, cell, pbc, charge=charge)
         it, info = _evaluate(monkeypatch, {"TM_EEQ_MINRES": "1"}, config, numbers, positions, cell, pbc,
                              charge=charge)
         assert lu_info["eeq_minres"] == 0 and lu_info["eeq_matrix_bytes"] == 8 * (n + 1) ** 2
@@ -567,7 +598,7 @@ def test_d4_minres_threshold_and_memory_limit(monkeypatch):
     config = Dispersion(model="d4", method="pbe", atm=False, cutoff=SHORT, skin=0.0)
     pbc = [True] * 3
     _, info = _evaluate(monkeypatch, {}, config, numbers, positions, cell, pbc)
-    assert info["eeq_minres"] == 0  # small systems keep the dense LU by default
+    assert info["eeq_minres"] == 0  # small systems take a factorisation by default
     _, info = _evaluate(monkeypatch, {"TM_EEQ_MINRES": "41"}, config, numbers, positions, cell, pbc)
     assert info["eeq_minres"] == 0
     _, info = _evaluate(monkeypatch, {"TM_EEQ_MINRES": "40"}, config, numbers, positions, cell, pbc)
@@ -579,7 +610,7 @@ def test_d4_minres_threshold_and_memory_limit(monkeypatch):
     _evaluate(monkeypatch, {"TM_EEQ_MINRES": "1", "TM_EEQ_MAX_BYTES": str(packed)}, config, numbers,
               positions, cell, pbc)
     with pytest.raises(RuntimeError, match="dense 41 x 41"):
-        _evaluate(monkeypatch, {"TM_EEQ_MINRES": "0", "TM_EEQ_MAX_BYTES": str(packed)}, config, numbers,
+        _evaluate(monkeypatch, {"TM_EEQ_MINRES": "0", "TM_EEQ_MAX_BYTES": str(8 * 41 ** 2 - 1)}, config, numbers,
                   positions, cell, pbc)
     monkeypatch.setenv("TM_EEQ_MINRES", "-3")
     with pytest.raises(ValueError, match="TM_EEQ_MINRES"):

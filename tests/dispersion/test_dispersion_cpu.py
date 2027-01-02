@@ -310,6 +310,7 @@ def test_host_threads_smaller_team_than_max_threads(tmp_path):
 def test_host_d4_dense_eeq_limit_is_actionable(monkeypatch):
     numbers, positions, cell = _crystal(19, n=10)
     config = Dispersion(model="d4", method="pbe", cutoff=CUTOFFS)
+    monkeypatch.setenv("TM_EEQ_CHOLESKY", "0")  # the packed matrix of so few atoms takes more than the dense one
     monkeypatch.setenv("TM_EEQ_MAX_BYTES", str(8 * 11 * 11 - 1))  # one byte below the 11 x 11 matrix
     context = config.create_context(numbers, device="cpu")
     for pbc in ([False] * 3, [True] * 3):

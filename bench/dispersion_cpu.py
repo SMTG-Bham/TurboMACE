@@ -12,7 +12,8 @@ A/B of the host paths, one process per setting: ``TM_ATM_SIMD=0`` (scalar triang
 neighbour list; 1 and 2: vector kernels over it), ``TM_C6_CACHE_MB=0`` (no per-atom-pair C6 table in these), ``TM_D3_IMAGES=0`` (no sums over periodic images in D3 and D4),
 ``TM_D3_LIST=1`` (neighbour lists instead of sorted columns of atoms in D2, D3 and D4),
 ``TM_EEQ_VECTORS=0`` (the pair sums of D4's charge model one pair at a time),
-``TM_EEQ_MINRES=0`` (dense LU for every size) or ``TM_EEQ_MINRES=1`` (MINRES for every size).
+``TM_EEQ_MINRES=0`` (a factorisation for every size) or ``=1`` (MINRES for every size), and
+``TM_EEQ_CHOLESKY=0`` (the factorisation is a dense LU).
 ``TM_PROFILE=1`` adds the stage times of every call.
 """
 

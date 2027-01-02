@@ -29,9 +29,13 @@ struct HostOptions {
   // derivatives); a larger system, or 0, forms each triangle's C6 from the reference weights.
   std::size_t c6_cache_bytes = kDefaultC6CacheBytes;
   // D4: from this atom count the charge equations are solved by MINRES on a packed symmetric matrix
-  // (about 4 n^2 bytes) instead of the dense LU (8 (n + 1)^2 bytes); 0: always the dense LU.
-  // EeqOptions::solver overrides it (Direct: always LU, Iterative: always MINRES).
-  std::size_t minres_min_atoms = kDefaultMinresAtoms;
+  // (about 4 n^2 bytes) instead of a factorisation; 0: always a factorisation.
+  // EeqOptions::solver overrides it (Direct: always a factorisation, Iterative: always MINRES).
+  std::size_t minres_min_atoms = default_minres_atoms();
+  // D4: the factorisation is a Cholesky one in packed rows (about 4 n^2 bytes, src/host/host_cholesky.hpp), and the dense
+  // LU (8 (n + 1)^2 bytes) takes over where the matrix is not positive definite; false: always the LU (A/B;
+  // TM_EEQ_CHOLESKY).
+  bool cholesky = true;
   // D4: the pair sums of the charge equations for whole vectors of pairs (src/host/host_charge_sums.hpp) instead of for
   // one pair after the other (A/B; TM_EEQ_VECTORS).
   bool charge_sums = true;
@@ -44,7 +48,8 @@ struct HostOptions {
   bool columns = true;
 
   static constexpr std::size_t kDefaultC6CacheBytes = std::size_t{256} << 20;
-  static constexpr std::size_t kDefaultMinresAtoms = 1024;
+  // The factorisation does more arithmetic per byte of the matrix, so that wider vectors take it further.
+  static std::size_t default_minres_atoms();
 };
 
 // What the host paths of the last evaluation did (diagnostics; see EeqInfo for the charge solver).

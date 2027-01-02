@@ -31,7 +31,8 @@ inline void put(double* out, std::int64_t index, double value, bool accumulate) 
 //   TM_C6_CACHE_MB=n    largest per-atom-pair C6 table of the kernels 1 and 2 in MiB (0: no table)
 //   TM_D3_IMAGES=0      D3 and D4: no sums over atom pairs and images
 //   TM_D3_LIST=1        D2, D3 and D4: neighbour lists instead of sorted columns of atoms
-//   TM_EEQ_MINRES=n     D4: MINRES on the packed charge-model matrix from n atoms (0: always the dense LU)
+//   TM_EEQ_MINRES=n     D4: MINRES on the packed charge-model matrix from n atoms (0: always a factorisation)
+//   TM_EEQ_CHOLESKY=0   D4: that factorisation is a dense LU instead of a Cholesky one in packed rows
 //   TM_EEQ_VECTORS=0    D4: the pair sums of the charge model one pair at a time
 vanderfast::HostOptions host_options() {
   vanderfast::HostOptions options;
@@ -47,6 +48,7 @@ vanderfast::HostOptions host_options() {
   if (vanderfast::env::count("TM_D3_IMAGES", value)) options.image_sums = value != 0;
   if (vanderfast::env::count("TM_D3_LIST", value)) options.columns = value == 0;
   if (vanderfast::env::count("TM_EEQ_VECTORS", value)) options.charge_sums = value != 0;
+  if (vanderfast::env::count("TM_EEQ_CHOLESKY", value)) options.cholesky = value != 0;
   if (vanderfast::env::count("TM_EEQ_MINRES", value)) {
     options.minres_min_atoms =
         static_cast<std::size_t>(std::min<unsigned long long>(value, std::numeric_limits<std::size_t>::max()));
@@ -103,6 +105,7 @@ struct HostDispersionContext::Impl {
       if (charges != nullptr) *charges = std::move(result.charges);
       path = d4->path_info();
       record(result.info, path);
+      last["eeq_cholesky"] = result.eeq.solver == "cholesky" ? 1.0 : 0.0;
       last["eeq_minres"] = result.eeq.solver == "minres" ? 1.0 : 0.0;
       last["eeq_iterations"] = result.eeq.forward_iterations;
       last["eeq_adjoint_iterations"] = result.eeq.adjoint_iterations;
