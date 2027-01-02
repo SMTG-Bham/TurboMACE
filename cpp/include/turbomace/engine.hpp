@@ -204,6 +204,7 @@ struct Op {
   virtual size_t workspace_bytes() const { return 0; }
   // Active radial interpolation and coefficient bytes, shared rows included (memory_report).
   virtual const char* radial_mode(size_t&) const { return nullptr; }
+  virtual size_t basis_table_bytes() const { return 0; }  // a table of its own (the first CPU convolution)
   virtual void release_workspace() {}
   // values whose *data* backward() reads, besides those it always may: the planner keeps them alive until
   // then. The default is conservative (every input and the output); ops that read less say so.

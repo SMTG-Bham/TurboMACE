@@ -137,7 +137,11 @@ struct HiddenConv final : ConvBasis {
   const std::vector<lin::Packed>* of_node(const std::vector<std::vector<lin::Packed>>& P, const Graph& g, int64_t n) const {
     return P.data() + (n_recv_ > 1 ? int64_t(g.species[size_t(n)]) * g.n_el : 0);
   }
-  const char* radial_mode(size_t& bytes) const override { return phi->radial_mode(bytes); }
+  size_t table_bytes() const override {
+    size_t n = 0;
+    phi->radial_mode(n);
+    return n;
+  }
   void unfold() override {
     to_.clear();
     for (const Path& p : s.paths) to_.push_back({s.ir_out.b[size_t(p.out)].off, s.C});
