@@ -409,6 +409,32 @@ on the CPU and on CUDA. Barostats, `hma`, `bias`, `exchange`, `domains` and
 To repeat the fit, the timing and the comparison with ordinary runs on your own
 system, use `turbomace bench fast-model-md`.
 
+### Evaluate D4 or the three-body term every few steps
+
+D4, and D3 with the three-body term, can take many times as long as the model on CUDA. Their forces are small and
+change slowly, so they can be the part that enters every few steps. The fast model is then the same model without the
+correction, and needs no fit. Give its file again, and one copy of the model in memory serves all steps:
+
+```python
+model = tm.load("model.tmace", device="cuda", dispersion=tm.Dispersion(model="d4", method="pbe"))
+md = MD(model, fast_model="model.tmace", full_every=4, timestep=0.5, log_interval=40, ensemble=NVE())
+```
+
+Milliseconds of an MD step on a B200 with MACE-MPA-0 medium in `fp32`:
+
+| Structure | D4 every step | Every 2 | Every 4 | Without D4 |
+| --- | ---: | ---: | ---: | ---: |
+| water, 192 atoms | 5.3 | 2.8 | 1.6 | 0.3 |
+| SrTiO₃, 625 atoms | 10.8 | 5.6 | 3.0 | 0.4 |
+| SrTiO₃, 5,000 atoms | 87.1 | 45.2 | 24.4 | 1.8 |
+| water, 12,288 atoms | 284 | 144 | 77.3 | 4.6 |
+
+Energies, forces and stress in the log hold the correction. `fast_error` is its share of the forces, usually below 1%.
+With O–H bonds keep `full_every * timestep` at 2 fs or less. An interval close to half the period of the fastest
+vibration, about 4.5 fs for O–H, feeds energy into it even though the correction itself changes slowly. In NVE runs of
+192 atoms of water over 5 ps with steps of 0.5 fs, the energy drifted by 4, 2 and 1 µeV per atom and ps with D4 every
+step, every 2 and every 4 steps, and by 19 with D4 every 8 steps.
+
 ## Check a force split for liquids
 
 The CPU benchmark `turbomace bench liquid-mts` fits a short-range pair
