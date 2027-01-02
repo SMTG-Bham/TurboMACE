@@ -85,6 +85,15 @@
   water need 7.9 instead of 29.1 GiB. Beside a model in `fp32` or `mixed` the terms of the pairs are evaluated in single
   precision and added up in double. That changes energies by about 1e-9 eV/atom and forces by up to 5e-8 eV/Å, and
   `TM_D3_FP32=0` keeps double. Otherwise results change by rounding. `TM_D3_LIST=1` keeps the list.
+- D3(BJ) of structures of 1,000 to 4,000 atoms on CUDA takes the atom pairs in tiles and stores no sums for them. An MD
+  step of MACE-MPA-0 with D3 takes 7 to 22% less time on a B200 in fp32 (6 to 17% in fp64), and structures of 1,080 to
+  1,715 atoms need 90 to 226 MiB less. A batch whose smallest structure has 1,000 atoms takes one set of kernels for all
+  of them. Results change by rounding. `TM_D3_TILES` sets the number of atoms from which tiles are used.
+- D3(BJ) of structures below 1,000 atoms on CUDA shares the periodic images of an atom pair among up to 32 threads, as
+  many as keep the GPU busy, and evaluates them in single precision beside a model in `fp32` or `mixed`. An evaluation
+  takes 5 to 52% less time on a B200 and 18 to 48% less on an A100 beside such a model, and up to 51 and 38% less in
+  `fp64`. Single precision changes forces by up to 2e-8 eV/Å and energies by up to 5e-8 eV/atom, and `TM_D3_FP32=0`
+  keeps double. Otherwise results change by rounding.
 - MD with D2 or D3 uses the wide skin of the model's neighbour list, as MD without them does, and builds the list less
   often.
 - Atoms need less memory: node arrays take 38.7 instead of 46.7 KB per atom for MACE-MPA-0 on CUDA in fp32 without
