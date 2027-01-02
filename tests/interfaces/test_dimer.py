@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from ase import Atoms
 from ase.constraints import FixAtoms, FixBondLength, FixCartesian
-from turbomace.dimer import Dimer
+from turbomace.dimer import Dimer, _shift
 
 
 class Wells:
@@ -349,3 +349,16 @@ def test_saddle_checkpoint_rejects_incompatible_data(tmp_path):
     path.write_bytes(path.read_bytes()[:4])
     with pytest.raises(ValueError, match="truncated"):
         d.resume(path)
+
+
+def test_probes_share_all_but_the_positions():
+    """A probe is the centre with other positions. Changing it, or building it, leaves the centre as it was."""
+    a = Atoms("H2", positions=[[0, 0, 0], [0, 0, 0.8]], cell=np.eye(3) * 5, pbc=True, info={"list": [1]})
+    a.calc, before = object(), a.positions.copy()
+    d = np.arange(6.0)
+    b = _shift(a, d)
+    assert b.calc is None and a.calc is not None and b.info is a.info and b.numbers is a.numbers
+    assert np.array_equal(b.positions, before + d.reshape(2, 3)) and np.array_equal(b.cell, a.cell) and b.pbc.all()
+    b.positions[:] = 0
+    b.wrap()
+    assert np.array_equal(a.positions, before)
