@@ -442,8 +442,11 @@ struct HiddenConv final : ConvBasis {
     blocks(eng, g, true, [&](int64_t lo, int64_t hi, const NodeRows& O) { forward_block(eng, g, lo, hi, O); });
   }
   void backward(Engine& eng, const Graph& g, bool set_y) override {
-    if (set_y) std::fill_n(eng.val(s.y).grad.data(), int64_t(eng.val(s.y).grad.size()), real(0));
-    blocks(eng, g, false, [&](int64_t lo, int64_t hi, const NodeRows& GO) { backward_block(eng, g, lo, hi, GO); });
+    Value& y = eng.val(s.y);
+    blocks(eng, g, false, [&](int64_t lo, int64_t hi, const NodeRows& GO) {
+      if (set_y) std::fill(y.grad.data() + g.row_ptr[lo] * y.cols, y.grad.data() + g.row_ptr[hi] * y.cols, real(0));
+      backward_block(eng, g, lo, hi, GO);
+    });
   }
 };
 
