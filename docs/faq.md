@@ -138,10 +138,12 @@ to eligible single-species spline models with folded density scaling. Set
 ## Why do fp32 timings change above 1,024 atoms on an A100?
 
 Eligible fp32 layers then take split-fp16 matrix products, as they do on a
-B200 with `TM_LIN_TC=3`. A smaller graph, a tiled calculation or
-a model with unsuitable channel dimensions can keep the usual kernels. The
-option can change rounding and uses extra storage for the packed weights.
-Benchmark again with `TM_LIN_TC=0` in a fresh process.
+B200 with `TM_LIN_TC=3`, where they take the place of the
+[`tcgen05.mma` products](accuracy.md#fp32-linear-layers-on-data-centre-blackwell).
+A smaller graph, a tiled calculation or a model with unsuitable channel
+dimensions can keep the usual kernels. The option can change rounding and
+uses extra storage for the packed weights. Benchmark again with
+`TM_LIN_TC=0` in a fresh process.
 
 ## Why did CUDA MD rebuild less often during drift?
 

@@ -55,8 +55,10 @@ def test_skin_empty_edges(model):
         np.testing.assert_allclose(model.compute(a, skin=.5)[key], ref, atol=1e-10)
 
 
-def test_ase_keeps_large_lists_on_the_device():
-    """Above 2^18 atoms every ASE call used to send the whole edge list from the host again."""
+@pytest.mark.parametrize("skin", [0.5, "auto"])
+def test_ase_keeps_large_lists_on_the_device(skin):
+    """Above 2^18 atoms every ASE call used to send the whole edge list from the host again. A given skin keeps the list
+    on the device, the automatic one takes none: each call counts the neighbours again."""
     from support.helpers import make_model
     from turbomace.ase import TurboMACECalculator
     from turbomace.export.mace_export import export_model
@@ -65,12 +67,15 @@ def test_ase_keeps_large_lists_on_the_device():
     a = bulk("Si", "diamond", cubic=True) * 33
     assert len(a) > 1 << 18
     a.rattle(0.02, seed=1)
-    a.calc = TurboMACECalculator(m)
+    a.calc = TurboMACECalculator(m, skin=skin)
     a.get_forces()
-    version = a.calc.neighbors._ref["version"]
+    ref = a.calc.neighbors._ref
+    assert (ref is None) == (skin == "auto")
+    version = ref and ref["version"]
     a.rattle(0.001, seed=2)
     f, e, s = a.get_forces(), a.get_potential_energy(), a.get_stress(voigt=False)
-    assert "dev" in a.calc.neighbors._ref and a.calc.neighbors._ref["version"] == version
+    ref = a.calc.neighbors._ref
+    assert ref is None if skin == "auto" else "dev" in ref and ref["version"] == version
     ref = m.compute(a, skin=0.0)
     np.testing.assert_allclose(f, ref["forces"], atol=1e-9)
     np.testing.assert_allclose(s, ref["stress"], atol=1e-10)

@@ -20,6 +20,8 @@
 #include <array>
 #include <chrono>
 #include <memory>
+#include <mutex>
+#include <tuple>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -54,6 +56,7 @@ namespace cub = CUB_NS_QUALIFIER;
 #include "cuda_resources.hpp"
 #include "cuda_target.hpp"
 #include "cuda_compile.hpp"
+#include "cuda_tc5.hpp"
 #include "cuda_math.cuh"
 #include "cuda_math_source.hpp"
 #include "turbomace/env.hpp"
@@ -532,6 +535,23 @@ struct CudaEngineImpl {
   int n_sm = 108;
   bool sm80 = false, sm100 = false;
   bool blas_linears = false;  // pre-Ampere device or PTX image
+#if !defined(__HIPCC__)
+  // Products on tcgen05 (cuda_tc5.hpp): data-centre Blackwell, plain fp32 (tc5_wanted, tc5_on)
+  struct Tc5 {
+    // a matrix split and packed for the kernel (tc5_pack): k inputs to n outputs
+    struct Pack {
+      const unsigned char* w = nullptr;
+      const float* f = nullptr;
+      int64_t k = 0, n = 0;
+    };
+    std::string arch;  // NVRTC's target with the instruction (empty: the card has none, or TM_LIN_TC5=0)
+    bool tried = false, ready = false;
+    cuda_detail::DriverModule module[3];  // one term per output; several; one of 192 inputs
+    CUfunction kernel[3] = {};
+    // by the fp32 matrix a product names (LinGemm::B, lsm::Term::w), and whether the product transposes it
+    std::map<std::pair<const void*, bool>, Pack> packs;
+  } tc5;
+#endif
   // The opt-in search shares one set of compiled candidates. Graph executables
   // are invalidated separately on each change of launch configuration.
   struct ForwardSchedule {
@@ -646,6 +666,7 @@ struct CudaEngineImpl {
   // call has allocated that. The free memory varies a little between calls (20 MiB with 27,648 atoms on a B200), and the
   // choice must not change with it (every second call took tiles).
   bool blocks_fit(const std::function<int64_t()>& need, double avail, int& way);
+  bool domain_fits(int64_t N, int64_t Ne, bool grads, double avail);
   int untiled_way = -1, ckpt_way = -1;  // (of choose_tile_rows and choose_checkpoint)
   // Bytes of the graph's edge arrays that an untiled call has yet to make: after a tiled call the next graph comes
   // without them (counts_only)
@@ -692,6 +713,7 @@ struct CudaEngineImpl {
   int64_t tile_cover() const;  // rows the tiles cover: g.n_active when the ghosts can be skipped, else g.N
   // the current view is the one tile of a domain's owned rows and holds every edge of the graph (TM_HALO_WHOLE)
   bool owned_view() const;
+  bool domain_tile(int64_t rows) const;
   void whole_lists(int64_t rows);  // its sender lists, when build_tiles left them out
   // TM_TILE_ATOMIC: every conv of a tiled call adds its tile's dE/dH to the senders in the receiver pass, and so do the
   // tile's forces, as in an untiled call. No per-edge dE/dH rows (choose_ghbuf) and no sender lists of the tiles then
@@ -756,13 +778,15 @@ struct CudaEngineImpl {
   // Regenerate once (TM_REGEN_ONCE round 2): a call that would regenerate a counts-only graph's edges in every
   // pass (two forward, two backward per tile at two layers) instead materialises them once (materialise_edges: one
   // regeneration pass, 5 bytes per edge kept) when that fits beside the plan, the next counts-only neighbour search and
-  // a reserve (choose_regen_once). The edges are the same in the same order, so results are bit-identical.
+  // a reserve (choose_regen_once). The edges are the same in the same order, so results are bit-identical. Later calls on
+  // the same graph keep them while that holds, and a call that regenerates instead frees them.
   // 0 off, 1 when it fits (default; it was opt-in until the capacity runs of 17 November), 2 always (tests).
   int regen_once_mode = [] {
     const char* e = std::getenv("TM_REGEN_ONCE");
     return e && *e ? std::max(0, std::min(2, std::atoi(e))) : 1;
   }();
   bool choose_regen_once(int64_t N, int64_t Ne, bool grads, int64_t rows);
+  int64_t made_edges_held() const;  // bytes of the edges made by an earlier call, which this one may keep or free
   bool regen_once_fits(int64_t N, int64_t Ne, bool grads, int64_t rows, double room, bool debug);
   bool regen_once_possible(int64_t Ne, bool grads, int64_t rows) const;
   bool regen_want = false;  // this call: regenerate if the plan is fully tiled
@@ -1178,6 +1202,18 @@ struct CudaEngineImpl {
     plan_key[0] = -1;
     drop_graph();
   }
+  // One workspace for engines that compute one after the other (CudaEngineT::share_workspace): the buffers of
+  // each_workspace hold nothing that a later call needs, and move to the engine that computes (take_workspace)
+  struct SharedWorkspace {
+    std::mutex busy;                   // one engine's call at a time
+    CudaEngineImpl* holder = nullptr;  // the engine that has the buffers
+  };
+  std::shared_ptr<SharedWorkspace> shared_ws;
+  // when another engine took the buffers: their addresses and sizes, and the values that pointed into them
+  std::vector<std::pair<const void*, size_t>> ws_lent;
+  std::vector<std::tuple<Slot*, fp*, size_t>> ws_views;
+  void take_workspace();
+  void leave_workspace();
   const int32_t* cur_ishifts = nullptr;
   const double* cur_cells = nullptr;
   DBuf<double> st_cells;
@@ -1229,6 +1265,10 @@ struct CudaEngineImpl {
   uint32_t keep_chosen = 0;
   std::vector<fp*> keep_glob;  // per value: its graph-sized kept copy
   uint32_t choose_keep(int64_t N, int64_t Ne, bool grads, int64_t rows);
+  // in a domain of keep_short_rows rows at once: a value of the layer to replay instead of keep, -1 none, -2 to no use
+  int keep_short = -1;
+  int64_t keep_short_rows = 0;
+  void keep_less(int value);
   // Host keep (W2): a replaying tiled layer keeps the output(s) of the conv's consumers (the linear after the conv:
   // 8 KB/atom on OMAT-0 medium, too large for the device at 10M atoms) in pinned host memory, written per tile on
   // hk_stream beside the forward and read back on it beside the previous tile's backward; such tiles replay only
@@ -1764,6 +1804,25 @@ struct LinGemm {
 };
 // (dry: only whether the call would take the products, nothing launched; sc: LinScale)
 bool lin_gemms(CudaEngineImpl& E, const std::vector<LinGemm>& g, const LinScale* sc = nullptr, bool dry = false, bool trim40 = false);
+#if defined(__HIPCC__)
+inline bool tc5_wanted(const CudaEngineImpl&) { return false; }
+inline void tc5_card(CudaEngineImpl&) {}
+inline void tc5_prefetch(CudaEngineImpl&) {}
+inline void tc5_prepare(CudaEngineImpl&) {}
+#else
+// cuda_node_ops.cu, products on tcgen05 (cuda_tc5.hpp). tc5_card: whether the card has the instruction. tc5_wanted: this
+// engine would use it. tc5_prefetch, tc5_prepare: compile the kernels. tc5_on: this call takes them. tc5_pack: nb
+// matrices B, [k][n] or (trans) [n][k], as the kernel's weights, tc5_bytes and tc5_factors each.
+void tc5_card(CudaEngineImpl& E);
+void tc5_prefetch(CudaEngineImpl& E);
+void tc5_prepare(CudaEngineImpl& E);
+bool tc5_wanted(const CudaEngineImpl& E);
+bool tc5_on(const CudaEngineImpl& E);
+inline int64_t tc5_bytes(int64_t k, int64_t n) { return (n + 127) / 128 * ((k + 63) / 64) * tc5::HALF; }
+inline int64_t tc5_factors(int64_t k, int64_t n) { return (n + 127) / 128 * k; }
+template <class T>
+void tc5_pack(CudaEngineImpl& E, const T* B, int64_t nb, int64_t k, int64_t n, bool trans, unsigned char* w, float* f);
+#endif
 // cuda_node_ops.cu, mixed precision (#746, fp32): mx_split_b writes B [k, n] (row-major) as split-fp16 weights for
 // k_lin_mx ([n][k] high halves at w, the low ones at w + hoff) and their exponent to *sh (amax: scratch), all on the
 // stream; mx_gemms: each distinct C (row stride n) = the sum of its entries' A B on k_lin_mx (B: such weights, their

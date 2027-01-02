@@ -2150,6 +2150,172 @@ bool tc_gemm(CudaEngineImpl& E, int64_t m, int64_t n, int64_t k, const fp* A, co
   return true;
 }
 
+// ---------------------------------------------------------------- products on tcgen05 (cuda_tc5.hpp)
+// Plain fp32 on data-centre Blackwell cards. The products of k_lin_simt: each launch's segments and terms go to the
+// kernel as they are, if all of its matrices have been packed, else to k_lin_simt. TM_LIN_TC5: 0 off, 2 at any size;
+// by default from TM_LIN_TC5_N atoms. A choice of another kernel (TM_LIN_TC, TM_LIN_BIG) turns them off.
+void tc5_card(CudaEngineImpl& E) {
+  if (sizeof(fp) != 4 || E.blas_linears || env_int("TM_LIN_TC5", 1) == 0 || std::getenv("TM_LIN_TC") ||
+      std::getenv("TM_LIN_BIG") || size_t(std::max(tc5::shared_bytes(128), tc5::shared_bytes(192))) > E.max_shared) return;
+  const std::string arch = nvrtc_architecture(E.device);
+  // (the a: the features of this capability alone. The other Blackwell cards, 12.0 and 12.1, have no tcgen05)
+  if (arch == "--gpu-architecture=sm_100" || arch == "--gpu-architecture=sm_103") E.tc5.arch = arch + "a";
+}
+bool tc5_wanted(const CudaEngineImpl& E) {
+  return sizeof(fp) == 4 && !E.tc5.arch.empty() && !E.mixed && !E.tf32 && !(E.tc5.tried && !E.tc5.ready);
+}
+bool tc5_on(const CudaEngineImpl& E) {
+  static const bool any = env_int("TM_LIN_TC5", 1) == 2;
+  static const int64_t from = env_int("TM_LIN_TC5_N", 512);
+  return E.tc5.ready && tc5_wanted(E) && (any || E.g.N >= from);
+}
+static std::array<std::string, 3> tc5_programs() {
+  return {tc5::program(128, false), tc5::program(128, true), tc5::program(192, false)};
+}
+void tc5_prefetch(CudaEngineImpl& E) {
+  const char* jit = std::getenv("TM_JIT");
+  if (!tc5_wanted(E) || E.tc5.tried || (jit && std::string(jit) == "0")) return;
+  for (const auto& source : tc5_programs())
+    cuda_detail::NvrtcPrefetch::get().submit(&E, source, "tc5.cu", E.tc5.arch, nullptr, "tcgen05 linear");
+}
+void tc5_prepare(CudaEngineImpl& E) {
+  const char* jit = std::getenv("TM_JIT");
+  if (!tc5_wanted(E) || E.tc5.tried) return;
+  E.tc5.tried = true;
+  if (jit && std::string(jit) == "0") return;
+  const auto sources = tc5_programs();
+  for (int i = 0; i < 3; ++i) {
+    auto load = [&](const std::vector<char>& cubin) {
+      return E.tc5.module[i].load(cubin.data()) == CUDA_SUCCESS &&
+             cuModuleGetFunction(&E.tc5.kernel[i], E.tc5.module[i], "tc5_linear") == CUDA_SUCCESS &&
+             cuFuncSetAttribute(E.tc5.kernel[i], CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES,
+                                tc5::shared_bytes(i == 2 ? 192 : 128)) == CUDA_SUCCESS;
+    };
+    if (!cuda_detail::compile_and_load(sources[size_t(i)], "tc5.cu", E.tc5.arch, "tcgen05 linear", nullptr, load)) return;
+  }
+  E.tc5.ready = true;
+  if (env_flag("TM_DEBUG")) fprintf(stderr, "linear: tcgen05 kernels ready (%s)\n", E.tc5.arch.c_str());
+}
+
+// One block per input i of 128 outputs of a matrix: its weights over the factor, a power of two that puts the largest
+// in [2^WTOP, 2 2^WTOP), as three fp16 numbers
+template <class T>
+__global__ void k_tc5_pack(const T* __restrict__ B, int k, int n, int trans, unsigned char* __restrict__ w,
+                           float* __restrict__ f) {
+  constexpr int part = tc5::COLS * 128;  // bytes
+  __shared__ int top;
+  const int nc = (n + 127) / 128, o = threadIdx.x, i = blockIdx.x % k, c = blockIdx.x / k % nc;
+  const int64_t m = blockIdx.x / k / nc, unit = m * nc + c;
+  const int col = c * 128 + o;
+  const T* M = B + m * k * n;
+  const double v = col < n ? double(trans ? M[int64_t(col) * k + i] : M[int64_t(i) * n + col]) : 0.;
+  if (o == 0) top = -10000;
+  __syncthreads();
+  if (v != 0) atomicMax(&top, ilogb(v));
+  __syncthreads();
+  const int e = top == -10000 ? 0 : min(max(top - tc5::WTOP, -110), 110);
+  if (o == 0) f[unit * k + i] = scalbnf(1.f, e);
+  const double s = scalbn(v, -e), h = rint(s), t = rint((s - h) * 4096) / 4096;
+  const float parts[3] = {float(h), float(t), float(s - h - t)};
+  unsigned char* p = w + (unit * ((k + 63) / 64) + i / 64) * tc5::HALF + o * 128 + (((i & 63) * 2) ^ ((o & 7) << 4));
+  for (int q = 0; q < 3; ++q) {
+    unsigned short b;
+    asm("cvt.rn.f16.f32 %0, %1;" : "=h"(b) : "f"(parts[q]));
+    *reinterpret_cast<unsigned short*>(p + q * part) = b;
+  }
+}
+template <class T>
+void tc5_pack(CudaEngineImpl& E, const T* B, int64_t nb, int64_t k, int64_t n, bool trans, unsigned char* w, float* f) {
+  const int64_t blocks = nb * ((n + 127) / 128) * k;
+  if (blocks <= 0) return;
+  CK(cudaMemsetAsync(w, 0, size_t(nb * tc5_bytes(k, n)), E.stream));  // (the inputs up to a multiple of 64)
+  k_tc5_pack<<<unsigned(blocks), 128, 0, E.stream>>>(B, int(k), int(n), trans ? 1 : 0, w, f);
+  CK(cudaGetLastError());
+}
+template void tc5_pack(CudaEngineImpl&, const double*, int64_t, int64_t, int64_t, bool, unsigned char*, float*);
+template void tc5_pack(CudaEngineImpl&, const float*, int64_t, int64_t, int64_t, bool, unsigned char*, float*);
+
+// The products of a on the tcgen05 kernel; false: nothing launched
+static bool tc5_products(CudaEngineImpl& E, const lsm::Args& a) {
+  if constexpr (sizeof(fp) != 4) {
+    return false;
+  } else {
+    if (!tc5_on(E) || !a.nseg) return false;
+    // back: y = x W^T with W as it is (a.wt: with the transposed copy); rows: the node_div scales the rows of x
+    const bool back = a.trans && !a.wt, rows = a.scale == 2 || (a.scale && a.trans);
+    if (a.scale && !rows && a.acc) return false;
+    bool single = true, wide = false;
+    for (int i = 0; i < a.nseg; ++i) {
+      const auto& s = a.s[i];
+      if (s.nt <= 0) return false;
+      int terms = 0;
+      for (int j = s.t0; j < s.t0 + s.nt; ++j) {
+        const auto& t = a.t[j];
+        const auto it = E.tc5.packs.find({t.w, back});
+        if (it == E.tc5.packs.end() || it->second.k != t.K || it->second.n != s.cols || t.K % 4 || (uintptr_t(t.x) & 15))
+          return false;
+        terms += (t.K + 127) / 128;
+        single &= s.nt == 1 && (t.K <= 128 || t.K == 192);
+        wide |= t.K == 192;
+      }
+      if (terms > tc5::MAXTERM) return false;
+    }
+    wide &= single;
+    const int top = wide ? 192 : 128;  // inputs per term
+    const CUfunction kernel = E.tc5.kernel[wide ? 2 : single && !a.acc ? 0 : 1];
+    tc5::Args A{};
+    int nterm = 0;
+    int64_t tiles = 0;
+    auto flush = [&] {
+      if (!A.nseg) return;
+      A.ncta = int(std::min<int64_t>(E.n_sm, tiles));
+      A.acc = a.acc;
+      A.scaled = rows ? 2 : a.scale;
+      A.sa = a.sa;
+      A.sb = a.sb;
+      void* args[] = {&A};
+      if (cuLaunchKernel(kernel, unsigned(A.ncta), 1, 1, tc5::THREADS, 1, 1, unsigned(tc5::shared_bytes(top)), E.stream, args,
+                         nullptr) != CUDA_SUCCESS)
+        throw cuda_detail::RuntimeError("tcgen05 linear kernel launch failed");
+      A.nseg = nterm = 0;
+      tiles = 0;
+    };
+    for (int i = 0; i < a.nseg; ++i) {
+      const auto& s = a.s[i];
+      int terms = 0;
+      for (int j = s.t0; j < s.t0 + s.nt; ++j) terms += (a.t[j].K + top - 1) / top;
+      for (int c = 0; c * 128 < s.cols; ++c) {
+        if (A.nseg == tc5::MAXSEG || nterm + terms > tc5::MAXTERM) flush();
+        auto& S = A.s[A.nseg++];
+        S.y = reinterpret_cast<float*>(s.y) + c * 128;  // (fp is float here; the fp64 engine compiles this too)
+        S.bias = s.bias ? reinterpret_cast<const float*>(s.bias) + c * 128 : nullptr;
+        S.rs = a.scale ? reinterpret_cast<const float*>(s.rs) : nullptr;
+        S.rows = s.rows;
+        S.cols = std::min(128, s.cols - c * 128);
+        S.stride = s.cols;
+        S.t0 = nterm;
+        S.nt = terms;
+        S.rd = std::max(1, s.rd);
+        tiles += (s.rows + tc5::rows_per_tile(top) - 1) / tc5::rows_per_tile(top);
+        for (int j = s.t0; j < s.t0 + s.nt; ++j) {
+          const auto& t = a.t[j];
+          const auto& P = E.tc5.packs.find({t.w, back})->second;
+          for (int k0 = 0; k0 < t.K; k0 += top) {
+            auto& T = A.t[nterm++];
+            T.x = reinterpret_cast<const float*>(t.x) + k0;
+            T.w = P.w + (int64_t(c) * ((t.K + 63) / 64) + k0 / 64) * tc5::HALF;
+            T.f = P.f + int64_t(c) * t.K + k0;
+            T.stride = t.K;
+            T.k = std::min(top, t.K - k0);
+          }
+        }
+      }
+    }
+    flush();
+    return true;
+  }
+}
+
 // Row-major GEMMs in one launch (the conv basis products, #763): each distinct C[m, n] (row stride n) is overwritten by
 // the sum over the entries naming it of A[m, k] B[k, n], those entries' products summed in registers in entry order.
 // fp64 on k_lin_dmma; fp32 on k_lin_simt (plain FMAs, #747), or k_lin_tc2 with TM_REX_TC=1 (an entry alone in its C:
@@ -2196,6 +2362,19 @@ bool lin_gemms(CudaEngineImpl& E, const std::vector<LinGemm>& g, const LinScale*
   int64_t ncta = 0;
   auto flush = [&]() {
     if (!a.nseg) return;
+    if (!rex && tc5_on(E)) {
+      if (sc) {
+        a.scale = sc->mode;
+        a.sa = sc->a;
+        a.sb = sc->b;
+      }
+      if (tc5_products(E, a)) {
+        a = lsm::Args{};
+        ncta = 0;
+        return;
+      }
+      a.scale = 0;
+    }
     if (smk) {
       if (sc) {
         a.scale = 1;
@@ -2707,6 +2886,7 @@ struct CLinear : COp {
     linear_sm100 = !E.mixed && E.sm100;
     if (sizeof(fp) == 8 && linear_sm100 && !std::getenv("TM_LIN_BIG_N")) big_max_n = 32768;
     prepare_wt(E);  // TM_LIN_WT
+    prepare_tc5(E);
     mx_kind = 0;  // mixed precision: this linear's kernel and weights
     // Automatic small-row specialisations on SM100. Keep explicit tuning
     // overrides on the general path, including for the mixed crossover.
@@ -3005,6 +3185,7 @@ struct CLinear : COp {
   bool use_tc(const CudaEngineImpl& E, const void* x, const void* y, bool bwd = false) const {
     if (E.blas_linears) return false;
     if (!ls_ok || ((uintptr_t(x) | uintptr_t(y)) & 15)) return false;
+    if (tc5_w[bwd ? 1 : 0].p && tc5_on(E)) return true;
     if (mx_kind && !E.mixed && split_rows(E)) return true;
     if (mx_kind && E.mixed) {
       return !fp32_exact && (mx_tc >= 1 || !small_rows(E) || short_message(E, bwd) || padded_mixed(E, bwd) ||
@@ -3250,6 +3431,10 @@ struct CLinear : COp {
           CK(cudaFuncSetAttribute(kf, cudaFuncAttributeMaxDynamicSharedMemorySize, smem));  // (above 48 KB)
           kf<<<unsigned(ncta), unsigned(2 * bbn), size_t(smem), E.stream>>>(A);
         } else {
+          if (tc5_products(E, A)) {
+            A.nseg = ncta = nterm = 0;
+            return;
+          }
           auto kf = bbn == 128 ? (sc == 2 ? k_lin_simt<128, 2> : sc ? k_lin_simt<128, 1> : k_lin_simt<128, 0>)
                                : simt_kernel(A, sc, E);
           kf<<<unsigned(ncta), unsigned(2 * bbn), 0, E.stream>>>(A);
@@ -3457,6 +3642,90 @@ struct CLinear : COp {
       entry.pad = ks;
     }
     flush();
+  }
+  // The weights for the tcgen05 kernel (tc5_pack) per path and element, from the program's float64 weights where they
+  // are at hand: three fp16 numbers hold more bits than fp32, so that the product has no rounding error of a weight,
+  // which is the same for all atoms. Forward (inputs of ir_in), backward (inputs of ir_out).
+  DBuf<unsigned char> tc5_w[2];
+  DBuf<float> tc5_f[2];
+  bool tc5_room(CudaEngineImpl& E, const std::vector<std::pair<int, int>>& io, const Irreps& in, const Irreps& outs) {
+    int64_t w[2] = {}, f[2] = {};
+    for (const auto& [i, o] : io)
+      for (int d = 0; d < 2; ++d) {
+        const int64_t k = d ? outs.b[size_t(o)].mul : in.b[size_t(i)].mul, n = d ? in.b[size_t(i)].mul : outs.b[size_t(o)].mul;
+        w[d] += tc5_blocks(E) * tc5_bytes(k, n);
+        f[d] += tc5_blocks(E) * tc5_factors(k, n);
+      }
+    size_t avail, total;
+    CK(cudaMemGetInfo(&avail, &total));
+    if (!w[0] || size_t(w[0] + w[1]) > avail / 4) return false;
+    for (int d = 0; d < 2; ++d) {
+      tc5_w[d].ensure_exact(size_t(w[d]));
+      tc5_f[d].ensure_exact(size_t(f[d]));
+    }
+    return true;
+  }
+  int64_t tc5_blocks(const CudaEngineImpl& E) const { return per_elem ? E.n_elements : 1; }
+  // path p's place in direction d: its inputs and outputs, and where its first matrix begins
+  struct Tc5At {
+    int64_t k, n, w, f;
+  };
+  Tc5At tc5_at(const CudaEngineImpl& E, const std::vector<std::pair<int, int>>& io, const Irreps& in, const Irreps& outs,
+               size_t p, int d) const {
+    Tc5At a{};
+    for (size_t q = 0; q <= p; ++q) {
+      const int64_t ki = in.b[size_t(io[q].first)].mul, ko = outs.b[size_t(io[q].second)].mul;
+      a.k = d ? ko : ki;
+      a.n = d ? ki : ko;
+      if (q == p) break;
+      a.w += tc5_blocks(E) * tc5_bytes(a.k, a.n);
+      a.f += tc5_blocks(E) * tc5_factors(a.k, a.n);
+    }
+    return a;
+  }
+  template <class T>
+  void tc5_pack_path(CudaEngineImpl& E, const std::vector<std::pair<int, int>>& io, const Irreps& in, const Irreps& outs,
+                     size_t p, const T* weights) {
+    for (int d = 0; d < 2; ++d) {
+      const auto a = tc5_at(E, io, in, outs, p, d);
+      tc5_pack(E, weights, tc5_blocks(E), a.k, a.n, d == 1, tc5_w[d].p + a.w, tc5_f[d].p + a.f);
+    }
+  }
+  void tc5_host_weights(CudaEngineImpl& E) {  // (compose_linears, before it drops W_h)
+    if (!tc5_wanted(E) || !ls_ok || fp32_exact || W_h.empty() || W_h.size() != paths.size() ||
+        !tc5_room(E, paths, ir_in, ir_out)) return;
+    DBuf<double> tmp;
+    for (size_t p = 0; p < paths.size(); ++p) {
+      tmp.ensure(W_h[p].size());
+      CK(cudaMemcpyAsync(tmp.p, W_h[p].data(), W_h[p].size() * sizeof(double), cudaMemcpyHostToDevice, E.stream));
+      tc5_pack_path(E, paths, ir_in, ir_out, p, tmp.p);
+      CK(cudaStreamSynchronize(E.stream));
+    }
+  }
+  void prepare_tc5(CudaEngineImpl& E) {  // (from prepare, after prepare_wt)
+    bool whole = !W.empty();
+    for (size_t p = 0; p < W.size(); ++p) {
+      const int64_t n = tc5_blocks(E) * ir_in.b[size_t(paths[p].first)].mul * ir_out.b[size_t(paths[p].second)].mul;
+      whole = whole && n && int64_t(W[p].n) >= n;
+    }
+    if (!tc5_wanted(E) || !E.tc5.ready || !ls_ok || fp32_exact || !whole) {
+      for (int d = 0; d < 2; ++d) tc5_w[d] = {}, tc5_f[d] = {};
+      return;
+    }
+    if (!tc5_w[0].p) {
+      if (!tc5_room(E, paths, ir_in, ir_out)) return;
+      for (size_t p = 0; p < paths.size(); ++p) tc5_pack_path(E, paths, ir_in, ir_out, p, W[p].p);
+    }
+    for (size_t p = 0; p < paths.size(); ++p)
+      for (int d = 0; d < 2; ++d) {
+        const auto a = tc5_at(E, paths, ir_in, ir_out, p, d);
+        for (int64_t e = 0; e < tc5_blocks(E); ++e) {
+          const CudaEngineImpl::Tc5::Pack pack{tc5_w[d].p + a.w + e * tc5_bytes(a.k, a.n),
+                                               tc5_f[d].p + a.f + e * tc5_factors(a.k, a.n), a.k, a.n};
+          E.tc5.packs[{W[p].p + e * a.k * a.n, d == 1}] = pack;
+          if (d && Wt.size() == W.size()) E.tc5.packs[{Wt[p].p + e * a.k * a.n, false}] = pack;
+        }
+      }
   }
   // TM_LIN_WT (#746; 0 off): W transposed once in prepare, so the backward of the small-row and large-tile kernels
   // reads its B operand rows along the output columns as the forward does (16-byte loads along a row of W^T, not
@@ -4923,8 +5192,8 @@ static bool compose_elements(CudaEngineImpl& E, size_t ne, size_t mi, size_t mm,
 // Once the node_div is folded into an element linear its weights cannot
 // feed a further composition. For one product per destination, write the
 // final device storage directly instead of staging through a host matrix.
-template <bool Fuse>
-static __global__ void k_fold_product(const double* p, const double* r, fp* out) {
+template <bool Fuse, class Out = fp>
+static __global__ void k_fold_product(const double* p, const double* r, Out* out) {
   const int i = blockIdx.x * blockDim.x + threadIdx.x;
   const int e = i / (128 * 128), a = (i / 128) % 128, c = i % 128;
   double v = 0.;
@@ -4933,7 +5202,7 @@ static __global__ void k_fold_product(const double* p, const double* r, fp* out)
     if constexpr (Fuse) v = __fma_rn(x, y, v);
     else v = __dadd_rn(v, __dmul_rn(x, y));
   }
-  out[i] = fabs(v) < double(std::numeric_limits<fp>::min()) ? fp(0) : fp(v);
+  out[i] = fabs(v) < double(std::numeric_limits<Out>::min()) ? Out(0) : Out(v);
 }
 
 static bool fold_products(CudaEngineImpl& E, const CLinear& P, CLinear& R, size_t nel) {
@@ -4961,6 +5230,10 @@ static bool fold_products(CudaEngineImpl& E, const CLinear& P, CLinear& R, size_
   DBuf<double> tmp;
   if (tmp_bytes) tmp.ensure_exact(tmp_bytes / sizeof(double));
   std::vector<DBuf<fp>> weights(products.size());
+  DBuf<double> exact;  // (the products unrounded, for the tcgen05 kernel)
+  const bool tc5 = tc5_wanted(E) && size_t(E.n_elements) == nel && R.per_elem && !R.fp32_exact &&
+                   R.tc5_room(E, paths, P.ir_in, R.ir_out);
+  if (tc5) exact.ensure_exact(nel * n);
   for (size_t k = 0; k < products.size(); ++k) {
     const auto [kp, kr] = products[k];
     weights[k].ensure_exact(nel * n);
@@ -4977,6 +5250,10 @@ static bool fold_products(CudaEngineImpl& E, const CLinear& P, CLinear& R, size_
     }
     k_fold_product<host_fma><<<unsigned(nel * n / 256), 256, 0, E.stream>>>(p, r, weights[k].p);
     CK(cudaGetLastError());
+    if (tc5) {
+      k_fold_product<host_fma><<<unsigned(nel * n / 256), 256, 0, E.stream>>>(p, r, exact.p);
+      R.tc5_pack_path(E, paths, P.ir_in, R.ir_out, k, exact.p);
+    }
   }
   CK(cudaStreamSynchronize(E.stream));
   R.W = std::move(weights);
@@ -5385,6 +5662,9 @@ void compose_linears(CudaEngineImpl& E) {
           L->trim40 = E.sm100 && env_flag("TM_PACK_ANGULAR") && L->zero_tail();
         }
       }
+#if !defined(__HIPCC__)
+      L->tc5_host_weights(E);
+#endif
       std::vector<std::vector<double>>().swap(L->W_h);
       std::vector<double>().swap(L->ebias_h);
     }
