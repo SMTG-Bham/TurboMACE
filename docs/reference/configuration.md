@@ -444,21 +444,30 @@ engine with a fresh engine and repeats the check after workspace release.
 
 ## Threads
 
-By default a CPU model uses up to `OMP_NUM_THREADS` threads and finds out how many are
-fastest. Waking the threads takes longer with each of them, so a cell of 24 atoms can run
-more than twice as fast on 8 threads as on all 112 cores of a node. The first calls run
-with all threads, then with half of them and so on, for up to three calls each, as long as
-that saves at least 5% of the time. Calls on graphs of about the same size then keep the best
-count. Twice and half as many threads are tried again after 32 calls, and then less and less
-often. `model.engine.host_threads` gives the count of the last call. Calls that take 200 ms
-or longer, models with long-range terms, domains of a decomposition, D4 and D3 with the
-three-body term always use all threads.
+By default a CPU model uses `OMP_NUM_THREADS` threads, and in a long run on one structure it
+finds out whether fewer are faster. Waking the threads takes longer with each of them, so a
+cell of 24 atoms can run more than twice as fast on 8 threads as on all 112 cores of a node.
+The search starts after 100 calls of one model on graphs of about the same size, as in MD,
+and a new neighbour list counts like 8 calls less. It times half of the threads, then a
+quarter and so on, for up to three calls each, as long as that saves at least 5% of the time.
+The run then keeps the best count, and the counts next to it are tried again after 1,024
+calls and then less and less often. All other calls use all threads, because ending and
+starting threads takes longer than it saves: a program that goes back and forth between
+structures or between two models, calls that take longer than 150 empty loops (about 3 ms
+with 96 threads), models with long-range terms, domains of a decomposition, D4, and D3 with
+the three-body term. `model.engine.host_threads` gives the count of the last call.
 Energies, forces and stress have the same bits with any number of threads, apart from the
 last digits of D4 and the three-body term.
 
 `model.num_threads = 8` sets a fixed OpenMP count for inference, host neighbour search and
 host dispersion. `0` returns to the default, and `TM_AUTO_THREADS=0` turns the search off
 for all models. The calling thread's previous OpenMP settings are restored afterwards.
+
+On Linux the engine also looks where its threads run after their number has changed, after a
+slow call and once in 64 calls. Two threads on one core are separated, as the wait for the
+second one can make a call take a hundred times as long, and the kernel may need seconds to
+move it. No thread is bound to a core by this, and threads that you bind, as with
+`OMP_PROC_BIND=close`, stay where they are. `TM_SEPARATE_THREADS=0` turns it off.
 
 ## Warnings and fallbacks
 
@@ -496,11 +505,12 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_CUDA_ALLOCATOR=torch` | Use the PyTorch caching allocator for CUDA engine buffers. Set before loading the first CUDA model. |
 | `TM_CUDA_STACK=0` | Start with smaller stacks for the threads of the GPU, in bytes, and let CUDA raise them for the kernels that need more. CUDA reserves 1,024 bytes for every thread that the GPU can hold, which is 296 MiB on a B200 and 216 MiB on an A100. The limit belongs to the whole process, and CUDA cannot raise it for kernels with recursion or function pointers, so use it only if no other library in the process runs such kernels. A limit that the program has set itself stays. Set before loading the first CUDA model. See [GPU memory of small systems](../faq.md#how-much-gpu-memory-does-a-small-system-need). |
 | `TM_DEBUG=1` | Print spline table sizes, kernel choices and memory plans. Unset the variable to disable all debug output. Even `TM_DEBUG=0` enables Python debug messages. |
-| `TM_DETERMINISTIC=1` | Make CUDA model evaluations identical bit for bit between runs. By default the backward adds some gradients with atomic operations, whose order varies, so forces and stress differ in the last bits between runs, in fp32 and fp64 (about 2 ms faster per call in fp32 and 3 ms in fp64 at 20,000 atoms). `TM_CONV_ATOMIC=0` or `1` overrides the choice. |
+| `TM_DETERMINISTIC=1` | Make CUDA model evaluations identical bit for bit between runs. By default the backward adds some gradients with atomic operations, whose order varies, so forces and stress differ in the last bits between runs, in fp32 and fp64 (about 2 ms faster per call in fp32 and 3 ms in fp64 at 20,000 atoms, and 13 to 37% less time in tiles). `TM_CONV_ATOMIC=0` or `1` overrides the choice. |
 | `TM_GRAPH=0` / `TM_GRAPH=1` | Disable (0) or request (1) CUDA graph replay for eligible schedules. The default depends on atom count. |
 | `TM_GRAPH_OVERLAP=0` | Disable overlapping an SM80 graph replacement with the current call. By default this applies to eligible untiled fp32 spline force and virial calls with static I/O in the automatic 2,048–4,096 atom window. Staged data, checkpointing and forced graph modes retain their original schedule. |
 | `TM_GRAPH_RESIZE=0` | Keep the earlier CUDA graph update policy. With default settings, fp32 and mixed single-system calls on a full A100 or B200 re-instantiate the executable on a change to 128–768 atoms. Fixed-size trajectories still use in-place updates. Explicit `TM_GRAPH_UPDATE` takes precedence. |
 | `TM_GRAPH_USER_STREAM=0` | Replay CUDA graphs on the engine's stream instead of the caller's. |
+| `TM_SEPARATE_THREADS=0` | Leave it to the kernel to move a CPU thread away from a core that it shares with another one. See [Threads](#threads). |
 | `TM_SHORT_CONV=0` | Disable the short basis and compact receiver extensions, retaining the earlier A100 mixed schedule at 192–288 atoms. |
 | `TM_FORCE_PREFETCH=0` | Disable early loads of the force gather indices on eligible degree-three graphs at 128–512 atoms on A100 and 208–296 atoms in mixed precision on B200. |
 | `TM_SM80_REBUILD=0` | Restore the previous native fp32 search on SM80. By default a fixed-cell rebuild at 8,193–65,536 atoms can use a stable radix sort and defer fractional coordinates until the cell changes. |
@@ -643,6 +653,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_OPT_RELEASE=0` | Keep engine workspace during the first large CUDA optimiser step when engine reservation is disabled. |
 | `TM_REBUILD_LEARN=0` | Ignore prior post-rebuild allocation failures when choosing whether to release workspace. |
 | `TM_REGEN_ONCE=0/1/2` | Control CUDA edge materialisation on fully tiled counts-only graphs. Choose never (0), when memory permits (1, default), or always (2). |
+| `TM_TILE_ATOMIC=0` | In tiled CUDA calls, write each edge's input gradients to memory (or compute them again per sending atom where they do not fit) and sum them, like the forces, over a sorted list of every tile's senders. By default the receiver pass of the convolutions and the forces of a tile add to the senders directly with atomic additions, as calls without tiles do, which takes less time and memory. The last bits then vary between runs. `TM_DETERMINISTIC=1`, an explicit `TM_CONV_GHBUF`, offload to host memory, checkpointing and models with exact radial weights or radial attention keep the sums over lists, as does HIP. `memory_report()["tile_atomic"]` is 1 where the direct additions run. |
 | `TM_TILE_DEV_KEEP=0` | Disable extra device retention of tiles outside the host-keep budget. |
 | `TM_TILE_GROW_SHARE=x`, `TM_TILE_REGROW_SHARE=x` | Set fractions of estimated and measured headroom for CUDA tile growth (both default 0.9). |
 | `TM_TILE_GROW=0` | Keep initial CUDA tile sizes within the planner's 15% margin. |
@@ -1150,7 +1161,7 @@ can also increase fp32 errors.
 | `TM_LAMMPS_FOLD=0` | Keep local periodic images as separate CPU or CUDA LAMMPS ghost rows. CUDA folds them only when a rank has no ghosts of other ranks, as on one rank. |
 | `TM_LAMMPS_METAL_HALO=1` | Use the Metal engine halo on a single LAMMPS rank. |
 | `TM_LAMMPS_PROFILE=1` | Print CPU LAMMPS per-rank engine timings on teardown, or on CUDA the calls, graph builds and rows. |
-| `TM_LAMMPS_SEARCH=0/1` | Whether the CUDA engine finds the neighbours of a LAMMPS run itself, without a LAMMPS neighbour list: never (0) or at any size (1). By default it does from 2^21 atoms per rank. Long-range models, `pair_style hybrid`, NULL types, `neigh_modify exclude`, molecular atom styles and `TM_LAMMPS_FOLD=0` always use the LAMMPS list. |
+| `TM_LAMMPS_SEARCH=0/1` | Give the CUDA engine the neighbour list of LAMMPS (0). By default the engine finds the neighbours itself and LAMMPS builds no list, with `pair_style turbomace/kk` only from 2^21 atoms per rank or with 1. Long-range models, `pair_style hybrid`, NULL types, `neigh_modify exclude`, molecular atom styles and `TM_LAMMPS_FOLD=0` always use the LAMMPS list. |
 | `TM_LAMMPS_SKIN=n` | On the CPU, the LAMMPS pair style takes the pairs within the cutoff plus n Å (default 0.5) from the LAMMPS list, and again when an atom has moved n/2. All pairs of the list take part where n is at least LAMMPS's own skin. |
 | `TM_LAMMPS_STORE_EDGES=0/1` | When the engine finds the neighbours of a LAMMPS run, recompute the edges of every tile at each step (0) or store them (1, up to 2^31 - 1 edges). By default they are stored while they take less than 40% of the device memory (25% in fp64). |
 | `TM_SHARE_TABLES=0` | Keep one copy of the CPU spline tables per LAMMPS rank instead of one per NUMA node. |

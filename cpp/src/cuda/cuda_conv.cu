@@ -8093,8 +8093,21 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     WholeView& operator=(const WholeView&) = delete;
   };
   // the backward of such a view adds dE/dH in its receiver pass: no per-edge rows (conv_whole_all)
-  bool whole_planned(CudaEngineImpl& E) {
-    return conv_atomic_env() && conv_fuse_env() != 1 && k_recv_ga(E) && k_recv(E) && !split_on(E, 'r', E.active_tile_rows);
+  bool whole_planned(CudaEngineImpl& E) { return atomic_planned(E, E.active_tile_rows); }
+  bool atomic_planned(CudaEngineImpl& E, int64_t rows) {
+    return conv_atomic_env() && conv_fuse_env() != 1 && k_recv_ga(E) && k_recv(E) && !split_on(E, 'r', rows);
+  }
+  // and so does the backward of tiles of so many rows (CudaEngineImpl::tiles_atomic)
+  bool tiles_planned(CudaEngineImpl& E, int64_t rows) { return atomic_planned(E, rows) && !other_pitch(E); }
+  // fp64 tables whose physical pitch the paired receivers of SM100 cannot read
+  bool other_pitch(CudaEngineImpl& E) {
+    if constexpr (sizeof(fp) == 8) {
+      if (sm100 && spline_w(E) && paired_planes()) {
+        const DSpline table = spl(E);
+        return !table.paired_layout() && !table.bspline();
+      }
+    }
+    return false;
   }
   // no pass of this conv gathers over the senders' lists: H needs no gradient or the receiver pass adds it
   // (backward()'s test for an untiled call), and the weights come from the spline tables
@@ -8499,10 +8512,11 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     };
     std::vector<GhBlock> ghb;
     // atomic dE/dH (default; TM_DETERMINISTIC=1 off): one receiver pass that also adds dE/dH[sender] with
-    // atomics, for the whole untiled graph read from H itself; tiles, the host offload cache, halo overlap and the
-    // fused pass keep the deterministic passes (rows where planned, else the sender pass)
+    // atomics, for the whole untiled graph read from H itself or one of its tiles (tile_ga); the host offload cache,
+    // halo overlap and the fused pass keep the deterministic passes (rows where planned, else the sender pass)
+    const bool tile = E.tile_ga && !whole.on && E.active_tile_rows > 0;
     CUfunction kga = k_recv_ga(E);
-    if (kga && jit_recv_full && E.g.S == 1 && E.g.N <= 4 && E.live() <= 12 && !E.mixed &&
+    if (kga && jit_recv_full && E.g.S == 1 && E.g.N <= 4 && E.live() <= 12 && !E.mixed && !tile &&
         !E.halo.on && !E.alch && !E.repeated_weights && !gen_y00 && spline_w(E))
       kga = jit_recv_full;
     // The joint contraction saves work at moderate load, but can lose
@@ -8532,31 +8546,26 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
                                 (E.g.N <= 12LL * E.n_sm || sm80_receiver);
     const bool double_joint = sizeof(fp) == 8 && E.sm100 && auto_joint && pair_eligible() && paired_planes() &&
                               E.g.N >= 3LL * E.n_sm && E.live() >= 32 * E.g.N && E.live() <= 128 * E.g.N &&
-                              !E.active_tile_rows && !E.checkpoint && !E.geo_tiled;
+                              (tile || (!E.active_tile_rows && !E.geo_tiled)) && !E.checkpoint;
     const bool small_joint = (ordinary_short || compact_short || short_adjoint(E)) &&
                              E.live() >= 32 * E.g.N &&
                              !E.active_tile_rows && !E.checkpoint;
     if (kga && jit_recv_adjoint && E.single_schedules() &&
         (sizeof(fp) == 8 ? double_joint : (E.g.N >= 2048 || small_joint)) &&
-        !E.halo.on && !E.alch && !E.repeated_weights && !gen_y00 && spline_w(E))
+        (!E.halo.on || tile) && !E.alch && !E.repeated_weights && !gen_y00 && spline_w(E))
       kga = jit_recv_adjoint;
-    if constexpr (sizeof(fp) == 8) {
-      // A different physical pitch needs the general receiver and sender.
-      if (kga && sm100 && spline_w(E) && paired_planes()) {
-        const DSpline table = spl(E);
-        if (!table.paired_layout() && !table.bspline()) kga = nullptr;
-      }
-    }
+    if (kga && other_pitch(E)) kga = nullptr;  // (needs the general receiver and sender)
     const bool gx = ga_fixed(!spline_w(E));  // (fixed point; else float atomics)
     const bool ga = ga_take(E) && kga && Hv.needs_grad && !fz && !hx && k_recv(E) && !split_on(E, 'r') &&
-                    E.gv.n0 == 0 && E.gv.N == E.g.N && !E.geo_tiled && hi.H == Hv.data.p && Hv.grad.p;
+                    (tile || (E.gv.n0 == 0 && E.gv.N == E.g.N && !E.geo_tiled)) && hi.H == Hv.data.p && Hv.grad.p;
     if (whole.on && !ga && Hv.needs_grad) E.whole_lists(E.gv.NH);
+    if (tile && !ga && Hv.needs_grad) E.tile_lists(E.tiles[size_t(E.cur_tile)], 0, nullptr, true);  // (not planned)
     if (block_rows && !ga) not_blocked("backward");
     const bool joint_ga = ga && !gx && small_joint && kga == jit_recv_adjoint;
     // Keep the per-warp reduction throughout the two-block scheduling
     // range below. Choose on each launch because a model can change size.
-    if (ga && kga == jit_recv_adjoint && jit_recv_block && E.g.N > 12LL * E.n_sm &&
-        E.live() >= 32 * E.g.N && !E.active_tile_rows && !E.checkpoint) {
+    if (ga && kga == jit_recv_adjoint && jit_recv_block && (tile ? E.gv.N : E.g.N) > 12LL * E.n_sm &&
+        E.live() >= 32 * E.g.N && (tile || !E.active_tile_rows) && !E.checkpoint) {
       kga = jit_recv_block;
       if (env_flag("TM_DEBUG")) fprintf(stderr, "conv: SM80 joint block sums, N=%lld\n", (long long)E.g.N);
     }
@@ -8809,7 +8818,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       // Each fp64 block loads the same 40 output gradients per channel.
       // At high occupancy one block per row can do all the reductions.
       if (joint && double_joint) {
-        J = Ji = E.g.N > 8LL * E.n_sm ? 1 : E.live() > 64 * E.g.N ? 4 : 2;
+        J = Ji = (tile ? E.gv.N : E.g.N) > 8LL * E.n_sm ? 1 : E.live() > 64 * E.g.N ? 4 : 2;
         if (env_flag("TM_DEBUG")) fprintf(stderr, "conv: SM100 joint fp64 receiver, J=%d\n", J);
       }
       if (!a_gvec) {
@@ -9170,6 +9179,12 @@ bool conv_whole_all(CudaEngineImpl& E) {
   if (E.gh_mode == 1 || !E.owned_view()) return false;
   for (const auto& op : E.ops)
     if (auto* cv = dynamic_cast<CConv*>(op.get()); cv && E.val(cv->in[0]).needs_grad && !cv->whole_planned(E)) return false;
+  return true;
+}
+
+bool conv_tiles_atomic(CudaEngineImpl& E, int64_t rows) {
+  for (const auto& op : E.ops)
+    if (auto* cv = dynamic_cast<CConv*>(op.get()); cv && E.val(cv->in[0]).needs_grad && !cv->tiles_planned(E, rows)) return false;
   return true;
 }
 
