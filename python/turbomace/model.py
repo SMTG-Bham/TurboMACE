@@ -2540,7 +2540,7 @@ class TurboMACE:
                 dispersion, self.atomic_numbers, self.device if self._hip_dispersion else "cpu" if index is None else index,
                 single=self.is_cuda and self.precision != "fp64")
             if self.device == "cpu" and (dispersion.atm or dispersion.model == "d4"):
-                self.engine.auto_threads = False  # the last bits of these sums depend on the thread count
+                self.engine.auto_threads = False  # with lists the last bits depend on the thread count
 
     def _with_dispersion(self, dispersion):
         """This model and ``dispersion`` on the same engine, for :meth:`_add_correction` beside the calls of the model."""

@@ -1,15 +1,18 @@
 // TurboMACE adapter of the host dispersion contexts: Angstrom/eV, atom
 // gathering by index and accumulation into the engine's output arrays.
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <limits>
 #include <mutex>
 #include <numeric>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 
 #include "turbomace/dispersion_host.hpp"
+#include "turbomace/thread_pool.hpp"
 #include "vanderfast/host_context.hpp"
 #include "vanderfast/reference_data.hpp"
 
@@ -29,8 +32,11 @@ inline void put(double* out, std::int64_t index, double value, bool accumulate) 
 //   TM_ATM_SIMD=n       the ATM term over a neighbour list instead of sorted columns of atoms: 0 the scalar loop over
 //                       triangles, 1 the plain vector kernel, 2 the rescheduled one
 //   TM_C6_CACHE_MB=n    largest per-atom-pair C6 table of the kernels 1 and 2 in MiB (0: no table)
-//   TM_D3_IMAGES=0      D3: neighbour lists instead of the sums over atom pairs and images
-//   TM_EEQ_MINRES=n     D4: MINRES on the packed charge-model matrix from n atoms (0: always the dense LU)
+//   TM_D3_IMAGES=0      D3 and D4: no sums over atom pairs and images
+//   TM_D3_LIST=1        D2, D3 and D4: neighbour lists instead of sorted columns of atoms
+//   TM_EEQ_MINRES=n     D4: MINRES on the packed charge-model matrix from n atoms (0: always a factorisation)
+//   TM_EEQ_CHOLESKY=0   D4: that factorisation is a dense LU instead of a Cholesky one in packed rows
+//   TM_EEQ_VECTORS=0    D4: the pair sums of the charge model one pair at a time
 vanderfast::HostOptions host_options() {
   vanderfast::HostOptions options;
   unsigned long long value = 0;
@@ -44,6 +50,8 @@ vanderfast::HostOptions host_options() {
   }
   if (vanderfast::env::count("TM_D3_IMAGES", value)) options.image_sums = value != 0;
   if (vanderfast::env::count("TM_D3_LIST", value)) options.columns = value == 0;
+  if (vanderfast::env::count("TM_EEQ_VECTORS", value)) options.charge_sums = value != 0;
+  if (vanderfast::env::count("TM_EEQ_CHOLESKY", value)) options.cholesky = value != 0;
   if (vanderfast::env::count("TM_EEQ_MINRES", value)) {
     options.minres_min_atoms =
         static_cast<std::size_t>(std::min<unsigned long long>(value, std::numeric_limits<std::size_t>::max()));
@@ -92,14 +100,30 @@ struct HostDispersionContext::Impl {
     return lock;
   }
 
-  // Native evaluation of bohr positions; returns the native result.
+  // Native evaluation of bohr positions; returns the native result. Two threads that share a core are separated before.
+  // With threads on all cores they keep them during calls of more than 5 ms: this takes 0.1 to 0.2 ms with 96 threads,
+  // and a shorter call has too few loops to lose much before the next one looks at the threads.
   vanderfast::HostResult run(const vanderfast::Geometry& geometry, unsigned properties, std::vector<double>* charges) {
+#ifdef TURBOMACE_OPENMP
+    const int threads = omp_get_max_threads();
+    pool.start(threads);
+    std::optional<turbomace::HoldThreads> hold;
+    if (pool.usual() == 0.0 || pool.usual() > 5.0) hold.emplace(threads);
+#endif
+    const auto start = std::chrono::steady_clock::now();
+    auto result = evaluate(geometry, properties, charges);
+    pool.note(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+    return result;
+  }
+
+  vanderfast::HostResult evaluate(const vanderfast::Geometry& geometry, unsigned properties, std::vector<double>* charges) {
     vanderfast::HostPathInfo path;
     if (is_d4) {
       auto result = d4->evaluate(geometry, properties);
       if (charges != nullptr) *charges = std::move(result.charges);
       path = d4->path_info();
       record(result.info, path);
+      last["eeq_cholesky"] = result.eeq.solver == "cholesky" ? 1.0 : 0.0;
       last["eeq_minres"] = result.eeq.solver == "minres" ? 1.0 : 0.0;
       last["eeq_iterations"] = result.eeq.forward_iterations;
       last["eeq_adjoint_iterations"] = result.eeq.adjoint_iterations;
@@ -138,6 +162,7 @@ struct HostDispersionContext::Impl {
   std::unique_ptr<vanderfast::D4HostContext> d4;
   std::vector<double> local;
   std::map<std::string, double> last;
+  turbomace::ThreadPool pool;
 };
 
 HostDispersionContext::HostDispersionContext(std::vector<std::int32_t> numbers, std::string model,

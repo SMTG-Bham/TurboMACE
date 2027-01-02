@@ -460,17 +460,19 @@ structures or between two models, calls that take longer than 150 empty loops (a
 with 96 threads), models with long-range terms, domains of a decomposition, D4, and D3 with
 the three-body term. `model.engine.host_threads` gives the count of the last call.
 Energies, forces and stress have the same bits with any number of threads, apart from the
-last digits of D4 and the three-body term.
+last digits of D4 and the three-body term with a neighbour list (`TM_D3_LIST=1`, `TM_ATM_SIMD`).
 
 `model.num_threads = 8` sets a fixed OpenMP count for inference, host neighbour search and
 host dispersion. `0` returns to the default, and `TM_AUTO_THREADS=0` turns the search off
 for all models. The calling thread's previous OpenMP settings are restored afterwards.
 
 On Linux the engine also looks where its threads run after their number has changed, after a
-slow call and once in 64 calls. Two threads on one core are separated, as the wait for the
-second one can make a call take a hundred times as long, and the kernel may need seconds to
-move it. No thread is bound to a core by this, and threads that you bind, as with
-`OMP_PROC_BIND=close`, stay where they are. `TM_SEPARATE_THREADS=0` turns it off.
+slow call and once in 64 calls, and so do D3 and D4 without a model. Two threads on one
+core are separated, as the wait for the second one can make a call take a hundred times as
+long, and the kernel may need seconds to move it. No thread is bound to a core by this, and threads that you bind, as with
+`OMP_PROC_BIND=close`, stay where they are. D3 and D4 with as many threads as cores
+also keep each thread on its core until the end of a call that takes more than 5 ms, because
+their many short loops suffer most when the kernel moves one. `TM_SEPARATE_THREADS=0` turns both off.
 
 ## Warnings and fallbacks
 
@@ -1195,13 +1197,15 @@ can also increase fp32 errors.
 | --- | --- |
 | `TM_ATM_SIMD=0` / `=1` / `=2` | Evaluate the three-body term of D3 and D4 with a neighbour list on the CPU, in a scalar loop (0) or with the first (1) or second (2) vector kernel. By default the atoms are sorted into columns in every evaluation, and no list is built for this term. Results agree to rounding. |
 | `TM_C6_CACHE_MB=n` | Set the C6 cache of the CPU's three-body dispersion kernels with a neighbour list (`TM_ATM_SIMD=1` or `2`) in MiB (default 256). The default kernel has none. |
-| `TM_D3_IMAGES=0` | Evaluate D3(BJ) and D3M(BJ) without the sums over atom pairs and their periodic images. By default periodic systems of fewer than 900 atoms on the CPU (1,600 without AVX-512), and models on CUDA whose structures have at most 2,048 atoms (4,000 in tiles, see `TM_D3_TILES`), use them. Without them `TM_D3_LIST` decides. |
-| `TM_D3_LIST=0` / `=1` | Evaluate D3 and D2 without (0) or with (1) a neighbour list where the sums over images do not apply. By default the CPU takes none for any number of atoms and CUDA none for a structure of at least 2,048 atoms: the atoms are sorted for every call, into columns on the CPU and into bins on CUDA, and the pairs are found from the geometry. Results change by rounding. With `1`, the CPU's sums over images take systems of up to about 4,700 atoms. The three-body term takes a list on CUDA, and on the CPU `TM_ATM_SIMD` decides. On CUDA, where the pairs take none, which with that term is the default from 512 atoms, the list ends at the term's own cutoff and holds each pair once. D4 on CUDA from 512 atoms takes the sites of its pair term from the bins as well, and its list ends at the cutoffs of the coordination numbers and the three-body term. |
+| `TM_D3_IMAGES=0` | Evaluate D3(BJ), D3M(BJ) and the pair term of D4 on the CPU without the sums over atom pairs and their periodic images. By default periodic systems of fewer than 900 atoms on the CPU (1,600 without AVX-512), and models on CUDA whose structures have at most 2,048 atoms (4,000 in tiles, see `TM_D3_TILES`), use them. Without them `TM_D3_LIST` decides. |
+| `TM_D3_LIST=0` / `=1` | Evaluate D3 and D2, and D4 on the CPU, without (0) or with (1) a neighbour list where the sums over images do not apply. By default the CPU takes none for any number of atoms and CUDA none for a structure of at least 2,048 atoms: the atoms are sorted for every call, into columns on the CPU and into bins on CUDA, and the pairs are found from the geometry. Results change by rounding. With `1`, D4 on the CPU takes lists for any number of atoms, and the CPU's sums over images take D3 for up to about 4,700 atoms. The three-body term takes a list on CUDA, and on the CPU `TM_ATM_SIMD` decides. On CUDA, where the pairs take none, which with that term is the default from 512 atoms, the list ends at the term's own cutoff and holds each pair once. D4 on CUDA from 512 atoms takes the sites of its pair term from the bins as well, and its list ends at the cutoffs of the coordination numbers and the three-body term. |
 | `TM_D3_FP32=0` / `=1` | Evaluate in double (0) or single (1) precision on CUDA the terms of the atom pairs of D3 and D2, where no neighbour list is used (`TM_D3_LIST`, `TM_D3_IMAGES`), and those of the three-body term of D3 and D4. Sums stay in double precision, except for those over the periodic images of a pair below 1,000 atoms. By default the terms are single beside a model in `fp32` or `mixed` and double otherwise. In single precision an evaluation of D3 takes up to 35% less time, and one with the three-body term 27 to 43% less. Energies change by about 1e-9 eV/atom (up to 5e-8 in cells of a few atoms) and forces by up to 5e-8 eV/Å, far less than those of a model in `fp32`. The pair terms of neighbour lists, which D2 and zero damping use below 2,048 atoms, and of D4 are not affected. |
 | `TM_D3_TILES=n` | Number of atoms of the smallest structure from which D3(BJ) of a CUDA batch takes the atom pairs in tiles of 32 by 32 atoms (default 1000). Tiles store no sums for the pairs, so D3 takes a few MiB instead of up to 200 and admits structures of up to 4,000 atoms. Results change by rounding. |
 | `TM_D4_MATRIX=0` / `=1` | Solve D4's charge equations on CUDA without (0) or with (1) a stored matrix of the Coulomb interactions. By default a periodic structure of at least 6,000 atoms stores none: near pairs and sums over waves give the product of the matrix with the charges, in single precision for the steps and in double precision for the corrections that end them. Charges, energies and forces are the same to rounding. Structures without periodicity keep the matrix, which takes 4 bytes for each pair of atoms, and about 40 with its derivatives, which are stored where half of the GPU's memory holds them. So do cells whose longest side is more than about 1.9 times their shortest, unless `ewald="converged"`, and slabs and wires with less than about 5 to 15 Å of vacuum, depending on the elements. |
 | `TM_EEQ_MAX_BYTES=n` | Limit the CPU D4 charge-model matrix in bytes (default half of physical memory). |
-| `TM_EEQ_MINRES=n` | Use packed MINRES for CPU D4 charges from n atoms (default 1024). Use 0 to force dense LU. |
+| `TM_EEQ_MINRES=n` | Solve the charge equations of D4 on the CPU by iteration (MINRES) from n atoms (default 12288 with AVX-512 and 6144 without) and by a factorisation below. Use 0 for a factorisation at any size. |
+| `TM_EEQ_CHOLESKY=0` | Factorise the matrix of the CPU D4 charge model with an LU decomposition instead of a Cholesky one, which takes half the memory and a fifth of the time or less. The LU also serves crystals so dense (below some 3 Å³ per atom) that the Cholesky factorisation would fail or lose digits. Results agree to rounding. |
+| `TM_EEQ_VECTORS=0` | Evaluate the sums over atom pairs of the CPU D4 charge model one pair at a time. By default whole vectors of pairs take them from tables of polynomials. Results agree to rounding. |
 | `TM_FD3_PROFILE=1` | Time CUDA FourierD3 stages and publish them in the context's info dictionary. |
 | `TM_LES_MESH=n` | Enable particle-mesh Ewald for fully periodic MACELES on CPU/CUDA from n atoms (default off). `TM_LES_MESH_ORDER` sets the even spline order (4–12, default 10). `TM_LES_MESH_OVERSAMPLE` sets mesh oversampling (1–16, default 2). |
 

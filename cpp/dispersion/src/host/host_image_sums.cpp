@@ -241,12 +241,17 @@ bool HostImageSums::prepare(const Lattice& lattice, std::size_t n, double cn_cut
   return true;
 }
 
-bool HostImageSums::count(const double* x, const std::vector<int>& species, const ImageSumParameters& p,
-                          bool derivatives, bool virial, double* cn) {
-  const std::size_t n = species.size(), stride = n + ImageTable::kPad;
+void HostImageSums::place(const double* x, std::size_t n) {
+  const std::size_t stride = n + ImageTable::kPad;
   positions_.assign(3 * stride, 0.0);
   for (std::size_t i = 0; i < n; ++i)
     for (std::size_t c = 0; c < 3; ++c) positions_[c * stride + i] = x[3 * i + c];
+}
+
+bool HostImageSums::count(const double* x, const std::vector<int>& species, const ImageSumParameters& p,
+                          bool derivatives, bool virial, double* cn) {
+  const std::size_t n = species.size(), stride = n + ImageTable::kPad;
+  place(x, n);
   const std::size_t widest = widest_block(n);
   vectors_.resize(derivatives ? 3 * widest * widest * tile_of(0, blocks_of(n)) : 0);
   const std::size_t per_atom = virial ? 7 : 1;  // S and P
@@ -298,7 +303,7 @@ bool HostImageSums::count(const double* x, const std::vector<int>& species, cons
 
 void HostImageSums::add_pair_term(const std::vector<int>& species, const ImageSumParameters& p,
                                   const ContractedWeights& c, bool derivatives, bool virial, double* energy,
-                                  double* dedcn, double* gradient, double* tensor) {
+                                  double* dedcn, double* dedq, double* gradient, double* tensor) {
   const std::size_t n = species.size(), stride = n + ImageTable::kPad;
   const auto dot = [&](const double* contracted, std::size_t i, std::size_t j) {  // U_i^(s_j) . w_j
     const auto s = static_cast<std::size_t>(species[j]);
@@ -308,7 +313,8 @@ void HostImageSums::add_pair_term(const std::vector<int>& species, const ImageSu
     for (int k = 0; k < c.nref[s]; ++k) sum += u[k] * w[k];
     return sum;
   };
-  constexpr std::size_t kPerAtom = 5;  // energy, dE/dCN and gradient
+  constexpr std::size_t kPerAtom = 6;  // energy, dE/dCN, gradient and dE/dq
+  const bool charged = derivatives && c.duq != nullptr;
   std::vector<double>& total = totals_;
   total.assign(kPerAtom * n, 0.0);
   double whole[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};  // the virial
@@ -337,6 +343,10 @@ void HostImageSums::add_pair_term(const std::vector<int>& species, const ImageSu
             if (i != j) oi[0] -= half;
             if constexpr (D) {
               oj[1] -= dot(c.du, j, i) * sum[0];
+              if (charged) {
+                oj[5] -= dot(c.duq, j, i) * sum[0];
+                if (i != j) oi[5] -= dot(c.duq, i, j) * sum[0];
+              }
               if (i != j) {
                 oi[1] -= dot(c.du, i, j) * sum[0];
                 for (std::size_t k = 0; k < 3; ++k) {
@@ -356,10 +366,11 @@ void HostImageSums::add_pair_term(const std::vector<int>& species, const ImageSu
     });
   });
   for (std::size_t i = 0; i < n; ++i) {
-    energy[i] += total[5 * i];
+    energy[i] += total[kPerAtom * i];
     if (!derivatives) continue;
-    dedcn[i] += total[5 * i + 1];
-    for (std::size_t k = 0; k < 3; ++k) gradient[3 * i + k] += total[5 * i + 2 + k];
+    dedcn[i] += total[kPerAtom * i + 1];
+    if (charged) dedq[i] += total[kPerAtom * i + 5];
+    for (std::size_t k = 0; k < 3; ++k) gradient[3 * i + k] += total[kPerAtom * i + 2 + k];
   }
   if (virial) {
     for (std::size_t k = 0; k < 6; ++k) tensor[k] += whole[k];

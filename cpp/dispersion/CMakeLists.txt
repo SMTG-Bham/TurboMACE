@@ -41,6 +41,7 @@ function(turbomace_dispersion_host target)
   target_compile_options(${target} PRIVATE -O3 -fno-fast-math ${ARGN})
   if(OpenMP_CXX_FOUND)
     target_link_libraries(${target} PUBLIC OpenMP::OpenMP_CXX)
+    target_compile_definitions(${target} PRIVATE TURBOMACE_OPENMP)
   endif()
 endfunction()
 turbomace_dispersion_host(turbomace_dispersion_host ${TM_BASE_ISA_FLAGS})  # x86-64 when the variants are built

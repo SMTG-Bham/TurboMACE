@@ -12,13 +12,16 @@
 // for the other endpoint, so these loops need no scatter. ATM visits every
 // triangle once at its canonical anchor and scatters the other two vertices
 // into per-thread buffers that are reduced in thread order. EEQ assembles the
-// dense bordered matrix and solves it with a blocked LU with partial pivoting.
+// lower triangle of the matrix and solves the equations with a Cholesky factorisation
+// (PackedCholesky), or with a blocked LU of the dense bordered matrix with partial
+// pivoting where that one fails.
 //
 // Host-only paths (HostOptions): the ATM triangles of one (anchor, site)
 // pair are evaluated four at a time on the CPU engine's vectors (atm_term_simd),
 // that kernel reads each pair's C6 from a per-atom-pair table when it is small
 // enough (C6Table), and large D4 systems solve the charge equations by
-// preconditioned MINRES on a packed symmetric matrix (PackedEeq, minres_solve).
+// preconditioned MINRES on a packed symmetric matrix (PackedEeq, minres_solve), smaller ones by a Cholesky
+// factorisation (host_cholesky.hpp).
 // The scalar triangle loop and the dense LU are unchanged and remain selectable.
 // The default vector ATM kernel is rescheduled (shorter dependency chains, record scatter, C6-table prefetch,
 // anchors by cost; see atm_term_simd); HostOptions::atm_kernel = 1 runs the plain vector kernel.
@@ -55,6 +58,8 @@
 #include "../core/lattice.hpp"
 #include "../core/neighbor_reuse.hpp"
 #include "../core/pair_constants.hpp"
+#include "host_charge_sums.hpp"
+#include "host_cholesky.hpp"
 #include "host_columns.hpp"
 #include "host_image_sums.hpp"
 #include "host_simd.hpp"
@@ -2389,10 +2394,11 @@ struct D3HostContext::Impl {
 
     if (by_image) {
       images.add_pair_term(species, pairs, {w.data(), u.data(), du.data(), m.nref.data(), kPad}, derivatives,
-                           result.has_virial, acc.e_pair.data(), acc.g.data(), acc.grad.data(), tensor.data());
+                           result.has_virial, acc.e_pair.data(), acc.g.data(), nullptr, acc.grad.data(), tensor.data());
     } else if (by_column) {
       if (column_sums.add_pair_term(columns, sums, {w.data(), u.data(), du.data(), m.nref.data(), kPad}, derivatives,
-                                result.has_virial, acc.e_pair.data(), acc.g.data(), acc.grad.data(), acc.vir.data())) {
+                                    result.has_virial, acc.e_pair.data(), acc.g.data(), nullptr, acc.grad.data(),
+                                    acc.vir.data())) {
         reject_coincident();
       }
     } else if (parameters.pair_active()) {
@@ -2801,7 +2807,8 @@ struct D4HostContext::Impl {
       const double voigt[6] = {ds[0], ds[4], ds[8], ds[5], ds[2], ds[1]};
       std::copy(voigt, voigt + 6, self_vir.begin() + static_cast<std::ptrdiff_t>(6 * s));
     }
-    fast.build(setup);
+    if (host.charge_sums) charge_sums.build(&setup, geometry.cell, t.rad);
+    else fast.build(setup);
     ewald_valid = true;
     ewald_cell = geometry.cell;
     ewald_mode = eeq.ewald;
@@ -2831,14 +2838,26 @@ struct D4HostContext::Impl {
     stats.evaluations += 1;
     if (n == 0) return result;
     const std::size_t np = n + 1;
-    // The charge solver: MINRES on the packed matrix from HostOptions::minres_min_atoms, else the
-    // dense LU; EeqOptions::solver forces either.
+    // The charge solver: MINRES on the packed matrix from HostOptions::minres_min_atoms, else a Cholesky
+    // factorisation, or the dense LU where that fails; EeqOptions::solver forces MINRES or a factorisation.
     const bool iterative = eeq.solver == ChargeSolver::Iterative ||
                            (eeq.solver == ChargeSolver::Auto && host.minres_min_atoms > 0 &&
                             n >= host.minres_min_atoms);
     const std::size_t matrix_limit = eeq.max_matrix_bytes > 0 ? eeq.max_matrix_bytes : host_memory_bytes() / 2;
     const char* limit_name = eeq.max_matrix_bytes > 0 ? "the configured limit" : "half of the physical memory";
-    std::size_t matrix_bytes = 0;
+    std::size_t matrix_bytes = PackedCholesky::bytes(n);
+    bool cholesky = !iterative && host.cholesky && (matrix_limit == 0 || matrix_bytes <= matrix_limit);
+    const auto dense_bytes = [&] {  // of the LU
+      const std::size_t bytes = checked_mul(checked_mul(np, np, "EEQ matrix size"), sizeof(double), "EEQ matrix size");
+      if (matrix_limit > 0 && bytes > matrix_limit) {
+        fail(ErrorCode::OutOfDeviceMemory,
+             "the host D4 charge model (EEQ) solves a dense " + std::to_string(np) + " x " + std::to_string(np) +
+                 " system (O(N^2) memory, O(N^3) time): " + std::to_string(n) + " atoms need " +
+                 std::to_string(bytes) + " bytes, above the limit of " + std::to_string(matrix_limit) +
+                 " bytes (" + limit_name + "); use a CUDA model (iterative EEQ solver) or D3 for systems of this size");
+      }
+      return bytes;
+    };
     if (iterative) {
       matrix_bytes = PackedEeq::bytes(n);
       if (matrix_bytes == SIZE_MAX) fail(ErrorCode::SizeOverflow, "EEQ matrix size overflows");
@@ -2849,18 +2868,9 @@ struct D4HostContext::Impl {
                  std::to_string(matrix_bytes) + " bytes, above the limit of " + std::to_string(matrix_limit) +
                  " bytes (" + limit_name + "); use a CUDA model or D3 for systems of this size");
       }
-    } else {
-      matrix_bytes = checked_mul(checked_mul(np, np, "EEQ matrix size"), sizeof(double), "EEQ matrix size");
-      if (matrix_limit > 0 && matrix_bytes > matrix_limit) {
-        fail(ErrorCode::OutOfDeviceMemory,
-             "the host D4 charge model (EEQ) solves a dense " + std::to_string(np) + " x " + std::to_string(np) +
-                 " system (O(N^2) memory, O(N^3) time): " + std::to_string(n) + " atoms need " +
-                 std::to_string(matrix_bytes) + " bytes, above the limit of " + std::to_string(matrix_limit) +
-                 " bytes (" + limit_name + "); use a CUDA model (iterative EEQ solver) or D3 for systems of this size");
-      }
+    } else if (!cholesky) {
+      matrix_bytes = dense_bytes();
     }
-    result.eeq.solver = iterative ? "minres" : "direct";
-    result.eeq.matrix_bytes = matrix_bytes;
     path = {};
     const double* x = geometry.positions;
     const double* cell = lattice.cell.data();
@@ -2871,18 +2881,41 @@ struct D4HostContext::Impl {
       wrap_to_central_cell(wrapped, geometry.cell);
       xe = wrapped.data();
       if (!ewald_valid || ewald_cell != geometry.cell || ewald_mode != eeq.ewald) build_ewald(geometry);
-      fast.structure_factors(xe, n);
+      if (!host.charge_sums) fast.structure_factors(xe, n);
       result.eeq.alpha = setup.alpha;
       result.eeq.n_trans = static_cast<std::int64_t>(setup.n_trans());
       result.eeq.n_recip = static_cast<std::int64_t>(setup.n_recip());
     }
-    const bool by_triangle = atm && sorted_triangles(host) &&
-                             columns.prepare(lattice, geometry.positions, species, m.S, parameters.cutoffs.disp3);
-    std::array<double, kViews> radius{parameters.cn_radius() + skin,
-                                      parameters.pair_active() ? parameters.cutoffs.disp2 + skin : 0.0,
+    if (host.charge_sums) {
+      if (!periodic && (ewald_valid || !molecule_ready)) {
+        charge_sums.build(nullptr, geometry.cell, t.rad);
+        ewald_valid = false;
+      }
+      molecule_ready = !periodic;
+      charge_sums.prepare(xe, species);
+    }
+    // The coordination numbers over sorted columns of atoms (HostColumnSums), the pair term over them or over the images
+    // of atom pairs (HostImageSums), and the three-body term over the columns; or each of them over the lists.
+    const ErfCountParameters counting{m.pair.data(), m.S, parameters.cutoffs.cn * parameters.cutoffs.cn,
+                                      D4Parameters::kEeqCnCutoff * D4Parameters::kEeqCnCutoff};
+    bool by_image = host.columns && host.image_sums && parameters.pair_active() && n < HostImageSums::few_atoms() &&
+                    images.prepare(lattice, n, parameters.cutoffs.cn, parameters.cutoffs.disp2);
+    bool by_column = host.columns, by_triangle = atm && sorted_triangles(host);
+    if (by_column || by_triangle) {
+      double reach = by_triangle ? parameters.cutoffs.disp3 : 0.0;
+      if (by_column) reach = std::max(reach, HostColumnSums::erf_reach(counting));
+      if (by_column && !by_image && parameters.pair_active()) reach = std::max(reach, parameters.cutoffs.disp2);
+      const bool sorted = columns.prepare(lattice, geometry.positions, species, m.S, reach);
+      by_column = by_column && sorted;
+      by_triangle = by_triangle && sorted;
+      by_image = by_image && by_column;
+    }
+    std::array<double, kViews> radius{by_column ? 0.0 : parameters.cn_radius() + skin,
+                                      parameters.pair_active() && !by_column ? parameters.cutoffs.disp2 + skin : 0.0,
                                       atm && !by_triangle ? parameters.cutoffs.disp3 + skin : 0.0};
     StageTimer timer("d4", n);
-    neighbors.ensure(input, lattice, radius, skin, result.info, stats);
+    if (by_column && (by_triangle || !atm)) neighbors.release();
+    else neighbors.ensure(input, lattice, radius, skin, result.info, stats);
     timer.mark("neighbors");
     const Graph& graph = neighbors.graph;
     result.info.cn_edges = graph.view_edges(0);
@@ -2894,9 +2927,10 @@ struct D4HostContext::Impl {
     const int S = m.S;
 
     // D4 and EEQ coordination numbers, the EEQ right-hand side and dX/dcn.
-    std::vector<double> cn(n), dxfac(n), rhs(np);
+    std::vector<double> cn(n), raw_cn(n), dxfac(n), rhs(np);
+    if (by_column && column_sums.count_erf(columns, counting, cn.data(), raw_cn.data())) reject_coincident();
 #pragma omp parallel for schedule(dynamic, 16)
-    for (std::int64_t ii = 0; ii < static_cast<std::int64_t>(n); ++ii) {
+    for (std::int64_t ii = 0; ii < static_cast<std::int64_t>(by_column ? 0 : n); ++ii) {
       const std::size_t i = static_cast<std::size_t>(ii);
       const Vec3 xi = load(x, ii);
       const int si = species[i];
@@ -2914,10 +2948,15 @@ struct D4HostContext::Impl {
         if (in_eeq) raw += count;
       }
       cn[i] = sum;
+      raw_cn[i] = raw;
+    }
+    for (std::size_t i = 0; i < n; ++i) {
+      const auto si = static_cast<std::size_t>(species[i]);
+      const double raw = raw_cn[i];
       const double capped = std::log(1.0 + std::exp(kCnMax)) - std::log(1.0 + std::exp(kCnMax - raw));
       const double dcap = std::exp(kCnMax) / (std::exp(kCnMax) + std::exp(raw));
-      const double tmp = t.kcnchi[static_cast<std::size_t>(si)] / std::sqrt(capped + kEeqReg);
-      rhs[i] = -t.chi[static_cast<std::size_t>(si)] + tmp * capped;
+      const double tmp = t.kcnchi[si] / std::sqrt(capped + kEeqReg);
+      rhs[i] = -t.chi[si] + tmp * capped;
       dxfac[i] = 0.5 * tmp * dcap;
     }
     rhs[n] = charge;
@@ -2944,15 +2983,55 @@ struct D4HostContext::Impl {
       return value;
     };
     std::vector<double> q(rhs);
+    // A_ij for j <= i, by set(i, j, values, count) for j and the next ones.
+    const auto assemble = [&](auto&& set) {
+      if (host.charge_sums) {
+        for (std::size_t i = 0; i < n; ++i) {
+          const double value = diagonal(i);
+          set(i, i, &value, 1);
+        }
+        charge_sums.matrix(set);
+      } else {
+#pragma omp parallel for schedule(dynamic, 4)
+        for (std::int64_t ii = 0; ii < static_cast<std::int64_t>(n); ++ii) {
+          const std::size_t i = static_cast<std::size_t>(ii);
+          for (std::size_t j = 0; j <= i; ++j) {
+            const double value = j == i ? diagonal(i) : element(i, j);
+            set(i, j, &value, 1);
+          }
+        }
+      }
+    };
     double* k = nullptr;
+    if (cholesky) {
+      std::vector<double>().swap(kmat);  // of an earlier call that took the LU
+      charge_matrix.resize(n);
+      // Raises the eigenvalue of a uniform charge (host_cholesky.hpp) by kShift times the mean diagonal element of
+      // atoms far apart, which is enough down to some 3 A^3 per atom.
+      constexpr double kShift = 10.0;
+      double shift = 0.0;
+      for (std::size_t i = 0; i < n; ++i) {
+        const std::size_t si = static_cast<std::size_t>(species[i]);
+        shift += t.eta[si] + kSqrt2Pi / t.rad[si];
+      }
+      shift *= kShift / (static_cast<double>(n) * static_cast<double>(n));
+      assemble([&](std::size_t i, std::size_t j, const double* values, std::size_t count) {
+        double* row = charge_matrix.row(i) + j;
+        for (std::size_t c = 0; c < count; ++c) row[c] = values[c] + shift;
+      });
+      timer.mark("eeq_assemble");
+      cholesky = charge_matrix.factor(shift) && charge_matrix.solve(q.data());
+      if (!cholesky) {
+        charge_matrix.release();
+        matrix_bytes = dense_bytes();
+        q = rhs;
+      }
+    }
     if (iterative) {
       packed.resize(n);
-#pragma omp parallel for schedule(dynamic, 4)
-      for (std::int64_t ii = 0; ii < static_cast<std::int64_t>(n); ++ii) {
-        const std::size_t i = static_cast<std::size_t>(ii);
-        packed.set(i, i, diagonal(i));
-        for (std::size_t j = 0; j < i; ++j) packed.set(i, j, element(i, j));
-      }
+      assemble([&](std::size_t i, std::size_t j, const double* values, std::size_t count) {
+        for (std::size_t c = 0; c < count; ++c) packed.set(i, j + c, values[c]);
+      });
       timer.mark("eeq_assemble");
       minres.prepare(packed);
       const MinresReport forward =
@@ -2961,16 +3040,13 @@ struct D4HostContext::Impl {
       result.eeq.forward_iterations = forward.iterations;
       result.eeq.restarts = forward.restarts;
       result.eeq.backward_error = forward.eta;
-    } else {
+    } else if (!cholesky) {
       kmat.assign(np * np, 0.0);
       k = kmat.data();
-#pragma omp parallel for schedule(dynamic, 4)
-      for (std::int64_t ii = 0; ii < static_cast<std::int64_t>(n); ++ii) {
-        const std::size_t i = static_cast<std::size_t>(ii);
-        k[i * np + i] = diagonal(i);
-        k[i * np + n] = 1.0;
-        for (std::size_t j = 0; j < i; ++j) k[i * np + j] = element(i, j);
-      }
+      assemble([&](std::size_t i, std::size_t j, const double* values, std::size_t count) {
+        std::copy(values, values + count, k + i * np + j);
+      });
+      for (std::size_t i = 0; i < n; ++i) k[i * np + n] = 1.0;
       for (std::size_t i = 0; i < n; ++i) {
         for (std::size_t j = 0; j < i; ++j) k[j * np + i] = k[i * np + j];
         k[n * np + i] = 1.0;
@@ -2983,6 +3059,8 @@ struct D4HostContext::Impl {
       lu_solve(k, static_cast<std::int64_t>(np), pivots, q.data());
     }
     timer.mark("eeq_solve");
+    result.eeq.solver = iterative ? "minres" : cholesky ? "cholesky" : "direct";
+    result.eeq.matrix_bytes = matrix_bytes;
 
     // Charge-scaled weights w (dw/dCN, dw/dq) and neutral weights w0 for ATM.
     const std::size_t wsize = n * kPad;
@@ -3057,7 +3135,26 @@ struct D4HostContext::Impl {
       duq.clear();
     }
     timer.mark("weights");
-    if (parameters.pair_active()) pair_term(m, graph, x, cell, species, w, u, du, duq, derivatives, acc);
+    std::array<double, 6> tensor{};  // the virial of the sums over images
+    if (by_column && parameters.pair_active()) {
+      const ContractedWeights weights{w.data(), u.data(), du.data(), m.nref.data(), kPad,
+                                      derivatives ? duq.data() : nullptr};
+      if (by_image) {
+        images.place(x, n);
+        images.add_pair_term(species, {m.pair.data(), m.S, m.s6, m.s8, m.cn_cutoff2, m.disp2_cutoff2}, weights,
+                             derivatives, result.has_virial, acc.e_pair.data(), acc.g.data(), acc.gq.data(),
+                             acc.grad.data(), tensor.data());
+        for (std::size_t c = 0; c < 6; ++c) acc.vir[c * n] += tensor[c];
+      } else {
+        const ColumnSumParameters sums{m.pair.data(), m.S, m.s6, m.s8, m.cn_cutoff2, m.disp2_cutoff2, 0, 0.0, 0.0, 0.0};
+        if (column_sums.add_pair_term(columns, sums, weights, derivatives, result.has_virial, acc.e_pair.data(),
+                                      acc.g.data(), acc.gq.data(), acc.grad.data(), acc.vir.data())) {
+          reject_coincident();
+        }
+      }
+    } else if (parameters.pair_active()) {
+      pair_term(m, graph, x, cell, species, w, u, du, duq, derivatives, acc);
+    }
     timer.mark("pair");
 
     // Adjoint of the charge equations, K [nu; lambda] = [dE/dq; 0] (K symmetric).
@@ -3074,7 +3171,8 @@ struct D4HostContext::Impl {
         result.eeq.restarts += adjoint.restarts;
       } else {
         std::copy(acc.gq.begin(), acc.gq.end(), nu.begin());
-        lu_solve(k, static_cast<std::int64_t>(np), pivots, nu.data());
+        if (cholesky) charge_matrix.solve(nu.data());
+        else lu_solve(k, static_cast<std::int64_t>(np), pivots, nu.data());
       }
     }
 
@@ -3100,11 +3198,28 @@ struct D4HostContext::Impl {
     timer.mark("adjoint_atm");
 
     if (derivatives) {
-      eeq_reverse(xe, q, nu, periodic);
+      if (host.charge_sums) {
+        double virial[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+        charge_sums.reverse(q.data(), nu.data(), acc.grad.data(), virial);
+        for (std::size_t i = 0; i < n && periodic; ++i) {
+          for (std::size_t c = 0; c < 6; ++c) {
+            virial[c] -= nu[i] * q[i] * self_vir[6 * static_cast<std::size_t>(species[i]) + c];
+          }
+        }
+        for (std::size_t c = 0; c < 6; ++c) acc.vir[c * n] += virial[c];
+      } else {
+        eeq_reverse(xe, q, nu, periodic);
+      }
       timer.mark("eeq_reverse");
       // CN reverse: D4 CN through dE/dCN and the EEQ right-hand side through nu.
+      if (by_column) {
+        std::vector<double> dedraw(n);
+        for (std::size_t i = 0; i < n; ++i) dedraw[i] = nu[i] * dxfac[i];
+        column_sums.add_erf_counting_term(columns, counting, acc.g.data(), dedraw.data(), result.has_virial,
+                                          acc.grad.data(), acc.vir.data());
+      }
 #pragma omp parallel for schedule(dynamic, 16)
-      for (std::int64_t ii = 0; ii < static_cast<std::int64_t>(n); ++ii) {
+      for (std::int64_t ii = 0; ii < static_cast<std::int64_t>(by_column ? 0 : n); ++ii) {
         const std::size_t i = static_cast<std::size_t>(ii);
         const Vec3 xi = load(x, ii);
         const int si = species[i];
@@ -3141,6 +3256,8 @@ struct D4HostContext::Impl {
       }
     }
     timer.mark("cn_reverse");
+    path.images = by_image ? images.images() : 0;
+    path.columns = by_column ? columns.columns() : 0;
     result.charges.assign(q.begin(), q.begin() + static_cast<std::ptrdiff_t>(n));
     finish(acc, properties, result);
     return result;
@@ -3240,15 +3357,20 @@ struct D4HostContext::Impl {
   Accum acc;
   EwaldSetup setup;
   std::vector<double> self_diag, self_vir;
-  FastEwald fast;
+  FastEwald fast;  // the loop over one pair at a time (A/B)
+  HostChargeSums charge_sums;
+  bool molecule_ready = false;  // charge_sums is built for a molecule
   bool ewald_valid = false;
   std::array<double, 9> ewald_cell{};
   EwaldMode ewald_mode = EwaldMode::Upstream;
+  PackedCholesky charge_matrix;
   std::vector<double> kmat;
   std::vector<std::int64_t> pivots;
   std::vector<double> w, dw, dwq, w0, dw0, u, du, duq, u0, du0;
   HostOptions host;
   C6Table c6;
+  HostImageSums images;
+  HostColumnSums column_sums;
   AtomColumns columns;
   HostTriangles triangles;
   AtmPlan atm_plan;  // the vector ATM kernel's anchors per thread, reused across calls
@@ -3289,6 +3411,8 @@ ContextStats D4HostContext::stats() const {
 }
 
 HostPathInfo D4HostContext::path_info() const { return impl_->path; }
+
+std::size_t HostOptions::default_minres_atoms() { return hsimd::W == 8 ? 12288 : 6144; }
 
 void host_testing_cbrt(const double* x, double* out, std::size_t n) {
   constexpr std::size_t W = static_cast<std::size_t>(hsimd::W);

@@ -29,19 +29,27 @@ struct HostOptions {
   // derivatives); a larger system, or 0, forms each triangle's C6 from the reference weights.
   std::size_t c6_cache_bytes = kDefaultC6CacheBytes;
   // D4: from this atom count the charge equations are solved by MINRES on a packed symmetric matrix
-  // (about 4 n^2 bytes) instead of the dense LU (8 (n + 1)^2 bytes); 0: always the dense LU.
-  // EeqOptions::solver overrides it (Direct: always LU, Iterative: always MINRES).
-  std::size_t minres_min_atoms = kDefaultMinresAtoms;
+  // (about 4 n^2 bytes) instead of a factorisation; 0: always a factorisation.
+  // EeqOptions::solver overrides it (Direct: always a factorisation, Iterative: always MINRES).
+  std::size_t minres_min_atoms = default_minres_atoms();
+  // D4: the factorisation is a Cholesky one in packed rows (about 4 n^2 bytes, src/host/host_cholesky.hpp), and the dense
+  // LU (8 (n + 1)^2 bytes) takes over where that one would lose digits or fail; false: always the LU (A/B;
+  // TM_EEQ_CHOLESKY).
+  bool cholesky = true;
+  // D4: the pair sums of the charge equations for whole vectors of pairs (src/host/host_charge_sums.hpp) instead of for
+  // one pair after the other (A/B; TM_EEQ_VECTORS).
+  bool charge_sums = true;
 
   // D3 with rational damping: the pair term and the coordination numbers as sums over atom pairs and periodic images
   // (src/host/host_image_sums.hpp) instead of over neighbour lists, while their tables stay small.
   bool image_sums = true;
-  // D3 and D2: the pair term and the coordination numbers over sorted columns of atoms
+  // D2, D3 and D4: the pair term and the coordination numbers over sorted columns of atoms
   // (src/host/host_columns.hpp) instead of over neighbour lists, where the sums over images do not apply.
   bool columns = true;
 
   static constexpr std::size_t kDefaultC6CacheBytes = std::size_t{256} << 20;
-  static constexpr std::size_t kDefaultMinresAtoms = 1024;
+  // The factorisation does more arithmetic per byte of the matrix, so that wider vectors take it further.
+  static std::size_t default_minres_atoms();
 };
 
 // What the host paths of the last evaluation did (diagnostics; see EeqInfo for the charge solver).

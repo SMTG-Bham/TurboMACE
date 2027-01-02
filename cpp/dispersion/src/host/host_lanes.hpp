@@ -55,6 +55,28 @@ struct Lanes {
     const V bits = _mm512_cvtepi64_pd(_mm512_castpd_si512(x));
     return _mm512_castsi512_pd(_mm512_cvtpd_epi64(fma(bits, splat(-1.0 / 6.0), splat(5374779105882532864.0))));
   }
+  // Polynomials of ``Terms`` coefficients, each a row of sixteen in ``table``, in steps of x: of 1/2 around its multiples
+  // for 0 <= x < 7.75, and of a quarter of each power of two for 2 <= u < 32, from their lower ends.
+  template <int Terms>
+  static V near_polynomial(V x, const double* table) {
+    const V shifted = x + splat(0x1.8p51);
+    return polynomial<Terms>(x - (shifted - splat(0x1.8p51)), _mm512_castpd_si512(shifted), table);
+  }
+  template <int Terms>
+  static V far_polynomial(V u, const double* table) {
+    const __m512i bits = _mm512_castpd_si512(u);
+    const V low = _mm512_castsi512_pd(_mm512_and_si512(bits, _mm512_set1_epi64(-(1ll << 50))));
+    return polynomial<Terms>(u - low, _mm512_srli_epi64(bits, 50), table);
+  }
+  template <int Terms>
+  static V polynomial(V x, __m512i step, const double* table) {
+    const auto row = [&](int c) {
+      return _mm512_permutex2var_pd(_mm512_load_pd(table + 16 * c), step, _mm512_load_pd(table + 16 * c + 8));
+    };
+    V p = row(Terms - 1);
+    for (int c = Terms - 2; c >= 0; --c) p = fma(p, x, row(c));
+    return p;
+  }
   static M first(std::size_t lanes) { return static_cast<M>((1u << lanes) - 1u); }  // at most W
   static V pick(M m, V a, V b) { return _mm512_mask_blend_pd(m, b, a); }  // a where m, else b
   static M except(M a, M b) { return static_cast<M>(a & ~b); }
@@ -65,6 +87,7 @@ struct Lanes {
   static V max(V a, V b) { return _mm512_max_pd(a, b); }
   static V where(M m, V x) { return _mm512_maskz_mov_pd(m, x); }
   static bool any(M m) { return m != 0; }
+  static unsigned bits(M m) { return m; }
   static int count(M m) { return __builtin_popcount(m); }
   static hsimd::vd half(V x) {
     return (hsimd::vd)_mm256_add_pd(_mm512_castpd512_pd256(x), _mm512_extractf64x4_pd(x, 1));
@@ -104,6 +127,32 @@ struct Lanes {
     const M high = ((M)x >> 32) | (M)splat(0x1p52);
     const V seed = fma((V)high, splat(-1.0 / 6.0), splat(0x1p52 * (7.0 / 6.0) + 1251413279.0));
     return (V)((M)seed << 32);
+  }
+  template <int Terms>
+  static V near_polynomial(V x, const double* table) {
+    const V shifted = x + splat(0x1.8p51);
+    return polynomial<Terms>(x - (shifted - splat(0x1.8p51)), (M)shifted, table);
+  }
+  template <int Terms>
+  static V far_polynomial(V u, const double* table) {
+    const M bits = (M)u;
+    return polynomial<Terms>(u - (V)((bits >> 50) << 50), bits >> 50, table);
+  }
+  template <int Terms>
+  static V polynomial(V x, M step, const double* table) {
+    step &= 15;
+    const auto row = [&](int c) {
+#if defined(__AVX2__)
+      return (V)_mm256_i64gather_pd(table + 16 * c, (__m256i)step, 8);
+#else
+      V value;
+      for (std::size_t l = 0; l < W; ++l) value[l] = table[static_cast<std::size_t>(16 * c) + step[l]];
+      return value;
+#endif
+    };
+    V p = row(Terms - 1);
+    for (int c = Terms - 2; c >= 0; --c) p = fma(p, x, row(c));
+    return p;
   }
   static V pick(M m, V a, V b) { return (V)((m & (M)a) | (~m & (M)b)); }
   static M first(std::size_t lanes) {

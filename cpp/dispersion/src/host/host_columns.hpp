@@ -32,6 +32,14 @@ struct ColumnSumParameters {
   double alpha6, alpha8, steep;
 };
 
+// The coordination numbers of D4, sums of erfc(7.5 (r / rc - 1)) / 2 out to two cutoffs: one weighted with
+// PairConstants::aux, and the plain one of the charge model.
+struct ErfCountParameters {
+  const PairConstants* pair;  // [S * S]
+  int n_species;
+  double cn_cutoff2, raw_cutoff2;
+};
+
 // The atoms sorted into columns, a grid of them for each species.
 class AtomColumns {
  public:
@@ -98,13 +106,21 @@ class HostColumnSums {
  public:
   // Coordination numbers. True if two distinct sites coincide.
   bool count(const AtomColumns& columns, const ColumnSumParameters& p, double* cn);
-  // Add the pair term to the energy [N], dE/dCN [N], the gradient [3 N] and the virial [6 N] (xx yy zz yz xz xy, each
-  // over all atoms). True if two distinct sites coincide.
+  // Add the pair term to the energy [N], dE/dCN [N], dE/dq [N] (if the weights have derivatives with the charges), the
+  // gradient [3 N] and the virial [6 N] (xx yy zz yz xz xy, each over all atoms). True if two distinct sites coincide.
   bool add_pair_term(const AtomColumns& columns, const ColumnSumParameters& p, const ContractedWeights& c,
-                     bool derivatives, bool virial, double* energy, double* dedcn, double* gradient, double* tensors);
+                     bool derivatives, bool virial, double* energy, double* dedcn, double* dedq, double* gradient,
+                     double* tensors);
   // Add the gradient and virial that dE/dCN gives through the coordination numbers.
   void add_counting_term(const AtomColumns& columns, const ColumnSumParameters& p, const double* dedcn, bool virial,
                          double* gradient, double* tensors);
+
+  // The same for the coordination numbers of D4. The columns need to be prepared for erf_reach() only, where the
+  // counting function vanishes.
+  static double erf_reach(const ErfCountParameters& p);
+  bool count_erf(const AtomColumns& columns, const ErfCountParameters& p, double* cn, double* raw);
+  void add_erf_counting_term(const AtomColumns& columns, const ErfCountParameters& p, const double* dedcn,
+                             const double* dedraw, bool virial, double* gradient, double* tensors);
 
  private:
   std::vector<std::vector<double>> value_;  // of the sites of each species, one array after the other

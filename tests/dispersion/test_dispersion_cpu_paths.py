@@ -1,7 +1,10 @@
 """Host dispersion paths against the paths they replace: the ATM kernels over sorted columns of atoms or a list and
 their roots (``TM_ATM_SIMD``), the per-atom-pair C6 table (``TM_C6_CACHE_MB``), the D3 sums over atom pairs and images
-(``TM_D3_IMAGES``) or sorted columns of atoms (``TM_D3_LIST``), and MINRES on the packed charge-model matrix
+(``TM_D3_IMAGES``) or sorted columns of atoms (``TM_D3_LIST``) and those of D4, the pair sums of its charge model
+(``TM_EEQ_VECTORS``), and the solution for its charges by a Cholesky factorisation (``TM_EEQ_CHOLESKY``) or MINRES
 (``TM_EEQ_MINRES``). The switches are read when a context is created."""
+
+import sys
 
 import numpy as np
 import pytest
@@ -15,6 +18,7 @@ pytestmark = pytest.mark.skipif(not getattr(_core, "has_host_dispersion", False)
 KEYS = ("energy", "forces", "virial", "node_energy")
 SHORT = {"cn": 9, "disp2": 14, "disp3": 9}
 OLD = {"TM_ATM_SIMD": "0", "TM_EEQ_MINRES": "0"}
+LU = {"TM_EEQ_MINRES": "0", "TM_EEQ_CHOLESKY": "0"}
 LISTED = {"TM_ATM_SIMD": "2"}
 LISTS = {"TM_D3_IMAGES": "0", "TM_D3_LIST": "1", **LISTED}
 
@@ -30,8 +34,8 @@ def _crystal(seed, n=27, box=8.0, numbers=(1, 6, 7, 8)):
 
 def _evaluate(monkeypatch, env, config, numbers, positions, cell, pbc, derivatives=True, charge=None):
     """One evaluation in a fresh context created under ``env``; returns the result and the context's info."""
-    for name in ("TM_ATM_SIMD", "TM_C6_CACHE_MB", "TM_D3_IMAGES", "TM_D3_LIST", "TM_EEQ_MINRES",
-                 "TM_EEQ_MAX_BYTES"):
+    for name in ("TM_ATM_SIMD", "TM_C6_CACHE_MB", "TM_D3_IMAGES", "TM_D3_LIST", "TM_EEQ_MINRES", "TM_EEQ_CHOLESKY",
+                 "TM_EEQ_VECTORS", "TM_EEQ_MAX_BYTES"):
         monkeypatch.delenv(name, raising=False)
     for name, value in env.items():
         monkeypatch.setenv(name, value)
@@ -452,6 +456,155 @@ def test_d3_column_sums_of_one_atom(monkeypatch, pbc):
     assert (got["energy"] < 0) == pbc
 
 
+# --------------------------------------------------------------------------- D4 without lists, and its charge model
+
+
+@pytest.mark.parametrize("atm", [False, True])
+@pytest.mark.parametrize("shape", [*_CELLS, "long", "molecule"])
+def test_d4_sums_without_a_list_match_the_neighbour_lists(monkeypatch, shape, atm):
+    rng = np.random.default_rng(107)
+    base, pbc = {"long": (np.array([[7.3, 0, 0], [2.0, 31.0, 4.0], [11.0, 3.0, 24.0]]), (True, True, True)),
+                 "molecule": (np.eye(3), (False, False, False)), **_CELLS}[shape]
+    config = Dispersion(model="d4", method="pbe", atm=atm, cutoff={"cn": 9.1, "disp2": 20.3, "disp3": 7.9})
+    grid = np.stack(np.meshgrid(*[np.arange(3)] * 3, indexing="ij"), -1).reshape(-1, 3)[:20]
+    positions = 2.4 * grid + rng.normal(scale=0.15, size=grid.shape)
+    if shape == "long":
+        positions = np.concatenate([positions, positions + [0.0, 11.0, 0.0], positions + [9.0, 4.0, 12.0]])
+    positions += (rng.integers(-3, 4, size=positions.shape) * np.array(pbc)) @ base
+    numbers = rng.choice([1, 8, 17, 29, 55], size=len(positions)).astype(np.int32)
+    keys = KEYS + ("charges",)
+    lists, info = _evaluate(monkeypatch, LISTS, config, numbers, positions, base, pbc, charge=1.0)
+    assert info["columns"] == info["images"] == 0
+    for images in ("1", "0"):
+        for name in LISTS:
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setenv("TM_D3_IMAGES", images)
+        context = config.create_context(numbers, device="cpu", charge=1.0)
+        got = context.evaluate(positions, base, pbc, True, True, True)
+        assert context.info["columns"] > 0
+        assert (context.info["images"] > 0) == (images == "1" and shape != "molecule")
+        _close(got, lists, keys, rtol=1e-11, atol=1e-12)
+        alone = context.evaluate(positions, base, pbc, False, False, False)
+        np.testing.assert_allclose(alone["energy"], got["energy"], rtol=1e-14)
+        assert context.stats["capacity_edges"] == 0
+        close = positions.copy()
+        close[1] = close[0] + (base[1] if pbc[1] else 0.0)
+        with pytest.raises(RuntimeError, match="closer than 1e-6 bohr"):
+            context.evaluate(close, base, pbc, True, True, True)
+
+
+@pytest.mark.parametrize("ewald", ["upstream", "converged"])
+@pytest.mark.parametrize("shape", [*_CELLS, "small", "molecule"])
+def test_d4_charge_sums_match_the_loop_over_pairs(monkeypatch, shape, ewald):
+    """With atoms on the sites of a crystal, where pairs have several nearest images, and off them, outside the cell."""
+    if shape == "molecule" and ewald != "upstream":
+        pytest.skip("ewald applies to periodic systems")
+    rng = np.random.default_rng(109)
+    base, pbc = {"small": (np.array([[2.9, 0, 0], [0.4, 3.1, 0], [0.2, 0.3, 2.8]]), (True, True, True)),
+                 "molecule": (np.eye(3) * 8.0, (False, False, False)), **_CELLS}[shape]
+    grid = np.stack(np.meshgrid(*[np.arange(4)] * 3, indexing="ij"), -1).reshape(-1, 3)
+    grid = grid[:1] if shape == "small" else grid
+    numbers = rng.choice([1, 8, 17, 29, 55], size=len(grid)).astype(np.int32)
+    config = Dispersion(model="d4", method="pbe", atm=False, ewald=ewald, cutoff={"cn": 9.1, "disp2": 11.0})
+    for spread in (0.0, 0.1):
+        positions = (grid / 4 + (rng.integers(-3, 4, size=grid.shape) * np.array(pbc))) @ base
+        positions += rng.normal(scale=spread, size=grid.shape)
+        for minres in ("0", "1"):
+            env = {"TM_EEQ_MINRES": minres}
+            pairs, _ = _evaluate(monkeypatch, {**env, "TM_EEQ_VECTORS": "0"}, config, numbers, positions, base, pbc,
+                                 charge=-1.0)
+            got, _ = _evaluate(monkeypatch, env, config, numbers, positions, base, pbc, charge=-1.0)
+            _close(got, pairs, KEYS + ("charges",), rtol=1e-11, atol=1e-12)
+
+
+@pytest.mark.parametrize("env,n", [({}, 90), ({"TM_D3_IMAGES": "0"}, 90), ({"TM_EEQ_MINRES": "1"}, 90), ({}, 400)],
+                         ids=["images", "columns", "minres", "cholesky"])
+def test_d4_does_not_depend_on_the_thread_count(tmp_path, env, n):
+    numbers, positions, cell = _crystal(113, n=n, box=12.0 * (n / 90) ** (1 / 3))
+    geometry = tmp_path / "geometry.npz"
+    np.savez(geometry, numbers=numbers, positions=positions, cell=cell)
+    runs = [_in_process(tmp_path, f"t{threads}", "d4", True, geometry, {"OMP_NUM_THREADS": str(threads), **env})
+            for threads in (1, 3, 16)]
+    for run in runs[1:]:
+        _same_bits(run, runs[0], KEYS + ("charges",))
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux keeps threads apart by their affinity")
+def test_threads_that_start_on_one_core_end_up_free():
+    """They are moved to cores of their own (tests/native/thread_pool_test.cpp) without staying bound."""
+    from support.process_helpers import python_env, run_python
+    code = """
+import os, numpy as np
+from turbomace.dispersion import Dispersion
+rng = np.random.default_rng(127)
+numbers, cell = np.full(60, 8, np.int32), np.eye(3) * 11.0
+grid = np.stack(np.meshgrid(*[np.arange(4)] * 3), -1).reshape(-1, 3)[:60]
+positions = 2.75 * grid + rng.uniform(0, 2, (60, 3))
+context = Dispersion(model="d4", method="pbe", atm=False).create_context(numbers, device="cpu")
+run = lambda: context.evaluate(positions, cell, [True] * 3, True, True, True)["forces"]
+first, cores = run(), os.sched_getaffinity(0)
+tasks = [int(t) for t in os.listdir("/proc/self/task")]
+for task in tasks:
+    os.sched_setaffinity(task, {min(cores)})
+    os.sched_setaffinity(task, cores)
+np.testing.assert_array_equal(run(), first)
+assert all(os.sched_getaffinity(t) == cores for t in map(int, os.listdir("/proc/self/task")))
+"""
+    run_python(code, env=python_env({"OMP_NUM_THREADS": "3"}), timeout=120)
+
+
+# --------------------------------------------------------------------------- the charge equations
+
+
+@pytest.mark.parametrize("periodic", [False, True])
+@pytest.mark.parametrize("n", [1, 63, 65, 350])  # around one block of 64 rows, and with several in parallel
+def test_d4_cholesky_matches_dense_lu(monkeypatch, n, periodic):
+    numbers, positions, cell = _crystal(79, n=n, box=max(3.0, 2.6 * np.ceil(n ** (1 / 3))), numbers=(1, 6, 8, 22, 55))
+    config = Dispersion(model="d4", method="pbe", atm=False, cutoff=SHORT)
+    for charge in (0.0, -1.0):
+        args = (config, numbers, positions, cell, [periodic] * 3)
+        lu, lu_info = _evaluate(monkeypatch, LU, *args, charge=charge)
+        got, info = _evaluate(monkeypatch, {}, *args, charge=charge)
+        assert (lu_info["eeq_cholesky"], info["eeq_cholesky"]) == (0, 1)
+        blocks = (n + 63) // 64
+        assert info["eeq_matrix_bytes"] == 8 * 64 ** 2 * (blocks * (blocks + 1) // 2 + blocks)
+        _close(got, lu, KEYS + ("charges",), rtol=1e-11, atol=1e-12)
+        np.testing.assert_allclose(got["charges"].sum(), charge, atol=1e-12)
+
+
+def _two_atoms(numbers, side):
+    """A cubic cell of this side with the second atom in its centre, by its primitive vectors."""
+    return (np.array(numbers, dtype=np.int32), np.array([[0.0] * 3, [side / 2] * 3]), side * (np.ones((3, 3)) - np.eye(3)),
+            [True] * 3)
+
+
+@pytest.mark.parametrize("ewald", ["upstream", "converged"])
+def test_d4_cholesky_where_the_matrix_is_singular_for_a_uniform_charge(monkeypatch, ewald):
+    """The matrix without the constraint on the total charge is singular near the first spacings, which are those of
+    "upstream", and not positive definite in closer cells. The solution with the constraint is regular in all of them."""
+    config = Dispersion(model="d4", method="pbe", atm=False, cutoff=SHORT, ewald=ewald)
+    solvers = []
+    for side in (1.97002908555, 1.9700290855405778, 1.97002909, 1.971, 1.785, *np.linspace(0.7, 0.9, 41)):
+        for charge in (0.0, 1.0):
+            args = (config, *_two_atoms([14, 6], side))
+            lu, _ = _evaluate(monkeypatch, LU, *args, charge=charge)
+            got, info = _evaluate(monkeypatch, {}, *args, charge=charge)
+            _close(got, lu, KEYS + ("charges",), rtol=1e-12, atol=1e-12)
+            np.testing.assert_allclose(got["charges"].sum(), charge, atol=1e-13)
+            solvers.append(info["eeq_cholesky"])
+    assert min(solvers[:10]) == 1 and set(solvers) == {0, 1}  # the closest cells take the LU
+
+
+def test_d4_without_a_definite_matrix_or_memory_for_it_takes_the_lu(monkeypatch):
+    config = Dispersion(model="d4", method="pbe", atm=False, cutoff=SHORT)
+    for env, side in (({}, 0.7), ({"TM_EEQ_MAX_BYTES": "72"}, 1.785)):
+        args = (config, *_two_atoms([6, 6], side))
+        lu, _ = _evaluate(monkeypatch, LU, *args)
+        got, info = _evaluate(monkeypatch, env, *args)
+        assert info["eeq_cholesky"] == info["eeq_minres"] == 0 and info["eeq_matrix_bytes"] == 72
+        _same_bits(got, lu, KEYS)
+
+
 # --------------------------------------------------------------------------- MINRES on the packed matrix
 
 
@@ -474,8 +627,7 @@ def test_d4_minres_matches_dense_lu(monkeypatch, n, box, periodic, ewald):
     pbc = [periodic] * 3
     keys = KEYS + ("charges",)
     for charge in (0.0, 1.0):
-        lu, lu_info = _evaluate(monkeypatch, {"TM_EEQ_MINRES": "0"}, config, numbers, positions, cell, pbc,
-                                charge=charge)
+        lu, lu_info = _evaluate(monkeypatch, LU, config, numbers, positions, cell, pbc, charge=charge)
         it, info = _evaluate(monkeypatch, {"TM_EEQ_MINRES": "1"}, config, numbers, positions, cell, pbc,
                              charge=charge)
         assert lu_info["eeq_minres"] == 0 and lu_info["eeq_matrix_bytes"] == 8 * (n + 1) ** 2
@@ -495,7 +647,7 @@ def test_d4_minres_threshold_and_memory_limit(monkeypatch):
     config = Dispersion(model="d4", method="pbe", atm=False, cutoff=SHORT, skin=0.0)
     pbc = [True] * 3
     _, info = _evaluate(monkeypatch, {}, config, numbers, positions, cell, pbc)
-    assert info["eeq_minres"] == 0  # small systems keep the dense LU by default
+    assert info["eeq_minres"] == 0  # small systems take a factorisation by default
     _, info = _evaluate(monkeypatch, {"TM_EEQ_MINRES": "41"}, config, numbers, positions, cell, pbc)
     assert info["eeq_minres"] == 0
     _, info = _evaluate(monkeypatch, {"TM_EEQ_MINRES": "40"}, config, numbers, positions, cell, pbc)
@@ -507,7 +659,7 @@ def test_d4_minres_threshold_and_memory_limit(monkeypatch):
     _evaluate(monkeypatch, {"TM_EEQ_MINRES": "1", "TM_EEQ_MAX_BYTES": str(packed)}, config, numbers,
               positions, cell, pbc)
     with pytest.raises(RuntimeError, match="dense 41 x 41"):
-        _evaluate(monkeypatch, {"TM_EEQ_MINRES": "0", "TM_EEQ_MAX_BYTES": str(packed)}, config, numbers,
+        _evaluate(monkeypatch, {"TM_EEQ_MINRES": "0", "TM_EEQ_MAX_BYTES": str(8 * 41 ** 2 - 1)}, config, numbers,
                   positions, cell, pbc)
     monkeypatch.setenv("TM_EEQ_MINRES", "-3")
     with pytest.raises(ValueError, match="TM_EEQ_MINRES"):

@@ -15,7 +15,7 @@ namespace vanderfast {
 
 // Charge-solver diagnostics of one evaluation.
 struct EeqInfo {
-  std::string solver;               // "direct" or "minres"
+  std::string solver;               // "direct", "cholesky" (host) or "minres"
   std::string ewald;                // "none", "upstream", or "converged"
   int forward_iterations = 0;
   int adjoint_iterations = 0;

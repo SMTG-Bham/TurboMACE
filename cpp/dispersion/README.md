@@ -67,7 +67,10 @@ buffers are added in a fixed order, so the results are the same for any number o
 threads. The work of a pair grows with the spread of the lists, so from 900 atoms
 (1,600 without AVX-512) the sums over columns below are faster.
 They also serve molecules, cells with few images within the cutoff, and DFT-D2
-and zero damping.
+and zero damping. D4 takes its pair term from the same sums, with the derivative
+by the charges, and its coordination numbers from the columns: its counting
+function `erfc(7.5 (r / rc - 1)) / 2` is below 1e-19 from 1.853 `rc`, so few sites
+take part.
 
 These sums sort the atoms instead of listing neighbours
 (`src/host/host_columns.hpp`). The cross-section of the box along its longest
@@ -104,6 +107,33 @@ triangle in short steps over 16 vectors: one long chain of dependent operations 
 vector would leave the processor waiting. What a centre adds to the atoms is rounded
 to multiples of `2^-60` atomic units (a larger power for the virial of more than 63
 atoms), so the sums are integers and their order does not matter.
+
+The charge model of D4 needs the sum of `(erf(g r) - erf(a r)) / r` over the images
+of every pair of atoms, where `a` is the Ewald parameter and `g` follows from the
+two elements, and its derivative (`src/host/host_charge_sums.hpp`). `erf(x) / x` is
+a smooth function of `x^2`: from the squared distance, sixteen polynomials give it
+below `x^2 = 7.75`, and sixteen others what it lacks to `1 / x` up to 37.7, where
+nothing is lacking in double precision (`src/host/host_error_function.hpp`). Most
+images need only one polynomial of the eighth degree, without a root. The pairs
+of a tile of two blocks of atoms are first moved to their nearest images, or to all
+images within the tolerance of dftd4, and whole vectors of them then run through the
+translations in the order of their lengths. The reciprocal sum of a tile is a product
+of two matrices of phase factors. In the gradient the reciprocal sums of all pairs
+follow from the structure factors of the charges and of their adjoint, in a time
+that grows with the number of atoms alone.
+
+Below 12,288 atoms (6,144 without AVX-512) the charge equations are solved by a Cholesky factorisation of
+the lower triangle of the matrix (`src/host/host_cholesky.hpp`), in blocks of 64
+rows and products of tiles that stay in registers. It starts at the last row, so
+every step runs along rows. The adjoint equations of the gradient use it again. Larger
+systems take MINRES, whose time grows with the square of the number of atoms.
+
+Without the constraint on the total charge the matrix of a dense crystal can be
+singular for a uniform charge, or not positive definite. The factorisation therefore
+takes the matrix with one constant added to all its elements. The constraint makes
+this constant irrelevant for the charges, and it moves the eigenvalue of a uniform
+charge away from zero. A dense LU of the equations with their constraint remains for
+crystals with less than some 3 Å³ per atom, where the constant does not suffice.
 
 `batch.cu` evaluates the same sums for all systems of a CUDA batch in one set of
 kernels (`turbomace::DispersionBatch`). Nothing in a call waits for the device:
