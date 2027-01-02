@@ -229,6 +229,14 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
           for (int u : ops[size_t(i)]->in) local = local && (u != v || (i >= a && i <= b));
         (local ? ts.local : ts.proxied).push_back(v);
       }
+#if !defined(__HIPCC__)  // (not measured)
+      ts.once = grads && b == n_ops - 1 && !halo.on && E_id < n_val && values[size_t(E_id)].needs_grad &&
+                env_on("TM_TILE_LAST");
+      for (int i = a; i <= b && ts.once; ++i)  // (every result is the layer's own, and dE/dE_node is seeded per tile)
+        if (const int v = ops[size_t(i)]->out; v >= 0 && planned(v))
+          ts.once = std::find(ts.local.begin(), ts.local.end(), v) != ts.local.end();
+      ts.once = ts.once && std::find(ts.local.begin(), ts.local.end(), E_id) != ts.local.end();
+#endif
       tseg_first[size_t(a)] = tseg_last[size_t(b)] = int(tsegs.size());
       for (int i = a; i <= b; ++i) tseg_of[size_t(i)] = int(tsegs.size());
       tsegs.push_back(std::move(ts));
@@ -256,7 +264,8 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
     std::vector<char> rep(static_cast<size_t>(n_ops), 0);
     std::vector<int> stack;
     ts.keep.clear();
-    for (int i = ts.first; i <= ts.last; ++i)
+    if (ts.once) std::fill(rep.begin() + ts.first, rep.begin() + ts.last + 1, char(1));
+    for (int i = ts.first; i <= ts.last && !ts.once; ++i)
       if (runs[size_t(i)])
         for (int v : reads[size_t(i)])
           if (is_local(i, v)) {
@@ -285,7 +294,7 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
     close(rep, stack, {});
     // host keep (W2): a replaying layer whose replay includes its conv keeps the outputs of the replayed ops that
     // read the conv output (the linear after it) in host memory; tiles with a copy then skip the conv chain
-    if (hk_plan && grads && rep[size_t(ts.first)] && ops[size_t(ts.first)]->out >= 0) {
+    if (hk_plan && grads && !ts.once && rep[size_t(ts.first)] && ops[size_t(ts.first)]->out >= 0) {
       const int co = ops[size_t(ts.first)]->out;
       for (int i = ts.first + 1; i <= ts.last; ++i) {
         const COp& op = *ops[size_t(i)];
@@ -352,6 +361,7 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
                 ops[size_t(producer[size_t(v)])]->tag.c_str(), (long long)values[size_t(v)].width());
       fprintf(stderr, " | replay");
       for (int j : ts.replay) fprintf(stderr, " %s", ops[size_t(j)]->tag.c_str());
+      if (ts.once) fprintf(stderr, " (once)");
       if (!ts.hkeep.empty()) {
         fprintf(stderr, " | host keep");
         for (int v : ts.hkeep) fprintf(stderr, " %d", v);
@@ -427,7 +437,7 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
   if (grads && enabled && recompute_inputs)
     for (size_t ti = 0; ti < tsegs.size(); ++ti) {
       const TSeg& ts = tsegs[ti];
-      if ((tile_keep >> ti) & 1u) continue;
+      if (((tile_keep >> ti) & 1u) || ts.once) continue;  // (once: no layer runs in between)
       std::set<int> want(ts.bwd_gather.begin(), ts.bwd_gather.end());
       if (const int in0 = ops[size_t(ts.first)]->in[0]; h_candidate(ti) != in0) want.insert(in0);
       std::set<int> chain;
@@ -763,10 +773,15 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
         if (!dry) w.op->work_n = w.n;
       }
   // arenas from 64 MiB: the best of a few first-fit orders (first fit by size alone leaves up to a quarter of an untiled
-  // arena unused at its peak); small ones keep first fit by size, since small graphs re-plan every call
+  // arena unused at its peak); small ones keep first fit by size
+  auto place = [&](std::vector<Buf>& list, int* which) {
+    return placements.place(list, which, [](std::vector<Buf>& b, int* order) {
+      const int64_t top = detail::place_lifetimes(b);
+      return top * int64_t(sizeof(fp)) >= (int64_t(64) << 20) ? detail::place_lifetimes_best(b, order) : top;
+    });
+  };
   int arena_order = 0;
-  int64_t total = detail::place_lifetimes(bufs);
-  if (total * int64_t(sizeof(fp)) >= (int64_t(64) << 20)) total = detail::place_lifetimes_best(bufs, &arena_order);
+  int64_t total = place(bufs, &arena_order);
   if (!works.empty()) {
     std::vector<Buf> with = bufs;
     std::vector<std::pair<fp**, fp**>> same = shared;  // (and an op's output in the place of its workspace)
@@ -792,8 +807,7 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
         add(w, &w.op->work_bwd, &grad_glob[out], t_bwd[l] >= 0 ? std::min(t_bwd[l], t_bwd[i]) : t_bwd[i], t_bwd[i]);
     }
     int order = 0;
-    int64_t more = detail::place_lifetimes(with);
-    if (more * int64_t(sizeof(fp)) >= (int64_t(64) << 20)) more = detail::place_lifetimes_best(with, &order);
+    int64_t more = place(with, &order);
     bool take = more <= std::max<int64_t>(total, int64_t(arena.n));
     if (!take && more < total + work_taken && work_taken * int64_t(sizeof(fp)) <= (int64_t(4) << 30)) {
       // a larger arena, but by less than buffers of their own would take
@@ -817,7 +831,9 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
   // Tile arena: every tiled segment lays out its buffers from offset 0 (segments never run at the same
   // time), and inside a segment by lifetime over one tile's schedule: the forward ops, then the replayed ops
   // and the backward ops in reverse. Local values have a forward and a backward (replay) data buffer and a
-  // gradient that is zeroed when its lifetime starts; proxies keep one buffer for the whole tile.
+  // gradient that is zeroed when its lifetime starts; proxies keep one buffer for the whole tile. Each op takes two
+  // steps: one whose backward reads its output only before it writes its input's gradient (COp::bwd_out_first) ends the
+  // first after the first step and starts the second in the second, so that the two can share memory.
   int64_t tile_total = 0;
   if (!dry)
     for (auto& op : ops) {
@@ -854,6 +870,10 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
       int lo, hi;
     };
     std::vector<TBuf> tb_list;
+    auto out_first = [&](int j) {  // (and its input's gradient is not zeroed before it: try_overwrite)
+      const COp& op = *ops[size_t(j)];
+      return op.bwd_out_first() && op.may_overwrite(0) && std::count(op.in.begin(), op.in.end(), op.in[0]) == 1;
+    };
     auto in_seg = [&](int j) { return j >= ts.first && j <= ts.last; };
     for (int v : ts.local) {
       const int p = producer[size_t(v)];
@@ -875,30 +895,35 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
       }
       const bool kept = std::find(ts.keep.begin(), ts.keep.end(), v) != ts.keep.end();
       // a kept value lives in its keep buffer (tile_bind): no tile buffer beyond the forward schedule, none in
-      // the backward
-      tb_list.push_back({v, 0, kept ? 0 : sz, 0, tf(p), fhi});
+      // the backward (and a layer that runs once has no forward schedule)
+      tb_list.push_back({v, 0, kept || ts.once ? 0 : sz, 0, 2 * tf(p), 2 * fhi + 1});
       const bool ring = std::find(ts.hkeep.begin(), ts.hkeep.end(), v) != ts.hkeep.end();  // replays into its ring slot
-      if (rpos[size_t(p)] >= 0 && !ring) tb_list.push_back({v, 1, sz, 0, tr_(p), std::max(tr_(p), bhi)});
+      if (rpos[size_t(p)] >= 0 && !ring)
+        tb_list.push_back({v, 1, sz, 0, 2 * tr_(p), 2 * std::max(tr_(p), bhi) + (bhi == tb(p) && out_first(p) ? 0 : 1)});
       if (grads && values[size_t(v)].needs_grad && runs[size_t(p)]) {  // the producer's backward reads it
         glo = std::min(glo, tb(p));
         ghi = std::max(ghi, tb(p));
       }
-      if (grads && values[size_t(v)].needs_grad && ghi >= 0) tb_list.push_back({v, 2, sz, 0, glo, ghi});
+      if (grads && values[size_t(v)].needs_grad && ghi >= 0) {
+        const int w = ts.last - (glo - (F + 1 + nrep));  // its first writer
+        tb_list.push_back({v, 2, sz, 0, 2 * glo + (out_first(w) && ops[size_t(w)]->in[0] == v ? 1 : 0), 2 * ghi + 1});
+      }
     }
     for (int v : ts.proxied) {
       const int64_t sz = align(tr * values[size_t(v)].width());
-      tb_list.push_back({v, 3, sz, 0, 0, T});
+      tb_list.push_back({v, 3, sz, 0, 0, 2 * T + 1});
       const bool has_grad = grads && values[size_t(v)].needs_grad && g[size_t(v)].hi >= 0;
       if (std::find(ts.gprox.begin(), ts.gprox.end(), v) != ts.gprox.end() && has_grad)
-        tb_list.push_back({v, 4, sz, 0, F + 1, T});
+        tb_list.push_back({v, 4, sz, 0, 2 * (F + 1), 2 * T + 1});
     }
-    const int64_t top = detail::place_lifetimes(tb_list);
+    int64_t top = detail::place_lifetimes(tb_list);  // (as the arena above)
+    if (top * int64_t(sizeof(fp)) >= (int64_t(64) << 20)) top = detail::place_lifetimes_best(tb_list);
     for (const TBuf& b : tb_list) {
       if (b.kind == 0 || b.kind == 3) ts.d_off[size_t(b.v)] = b.off;
       else if (b.kind == 1) ts.d_off_b[size_t(b.v)] = b.off;
       else ts.g_off[size_t(b.v)] = b.off;
       if (b.kind == 2) {  // zero (or seed) a local gradient right before its first backward step
-        const int j = ts.last - (b.lo - (F + 1 + nrep));
+        const int j = ts.last - (b.lo / 2 - (F + 1 + nrep));
         if (ts.seed_energy && b.v == E_id) ts.seed_at = j;
         else if (!try_overwrite(j, b.v)) ts.zero_at[j].push_back({b.off, values[size_t(b.v)].width()});
       }
@@ -1626,6 +1651,10 @@ int64_t CudaEngineImpl::choose_hk_dev(int64_t N, int64_t Ne, bool grads, int64_t
 bool CudaEngineImpl::choose_geo(int64_t N, int64_t Ne, bool grads, int64_t rows) {
   if (!rows) return false;
   if (geo_mode >= 0) return geo_mode == 0;
+  // Tiles are there to save memory, and the geometry of the whole graph saves only 3 to 4% of a call for 16 KB (fp32) or
+  // 26 KB (fp64) per atom (MACE-MPA-0, SrTiO3). The room left decides for a domain whose owned rows are one tile (or its
+  // interior rows are, TM_HALO_OVERLAP).
+  if (rows < tile_cover() && !(halo.on && g.split3 && rows == g.n_interior)) return false;
   if (lazy_lists) return false;  // memory is short already
   if (geo_key[0] == N && geo_key[1] == Ne && geo_key[2] == int64_t(grads) && geo_key[3] == rows &&
       geo_key[4] == int64_t(checkpoint) && geo_key[5] == int64_t(tile_keep))

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- CUDA calls of one structure that search their neighbours anew (`skin=0`, or a structure that changes) take less time
+  again. Since 0.1.1 the engine had counted the pairs of lists that PyTorch searched, above 4,096 atoms, although all
+  lie within the cutoff, and the stress of a single structure took the longer path of batches.
+
 - MACE-MP-0 small and medium need less time and memory on CUDA in fp64, and in LAMMPS with CUDA. On a B200 the medium
   model runs 1.8 to 2.5 times as fast in fp64 for 320 to 40,000 atoms, and the GPU memory at 40,000 atoms falls from
   5,228 to 4,082 MiB. In LAMMPS it runs 1.9 to 2.3 times as fast in fp32 and fp64 with 5 to 12% less GPU memory. The
@@ -47,10 +51,23 @@
   tiles, and 45.8 instead of 51.9 KB for MACE-MP-0 medium on the CPU. CUDA builds its radial tables with a quarter of
   the temporary memory, which set the peak of small systems. Results are unchanged.
 - Long runs on one structure on the CPU, such as MD, find out how many of the `OMP_NUM_THREADS` threads are fastest, and
-  loops that are too short to share stay on one thread. With all cores of a node allowed, cells of up to 200 atoms take 7 to 55% less time on two Xeon 8360Y
-  (72 cores) and cells of up to 320 atoms 4 to 71% less on two Xeon 8480CL (112 cores). Larger cells take about the
-  same time. Results are unchanged. `model.num_threads` sets a fixed count, and `TM_AUTO_THREADS=0` turns the
-  [search](docs/reference/configuration.md#threads) off. Two threads that the kernel leaves on one core are separated.
+  loops that are too short to share stay on one thread. With all cores of a node allowed, cells of up to 200 atoms take
+  7 to 55% less time on two Xeon 8360Y (72 cores) and cells of up to 320 atoms 4 to 71% less on two Xeon 8480CL (112
+  cores). Larger cells take about the same time. Results are unchanged. `model.num_threads` sets a fixed count, and
+  `TM_AUTO_THREADS=0` turns the [search](docs/reference/configuration.md#threads) off. Two threads that the kernel
+  leaves on one core are separated.
+- CUDA prepares the radial tables of small and medium MACE-MP-0 and MACE-MPA-0 in smaller batches, from 32 MiB beside
+  the tables instead of 240 for the 1,794 columns of MACE-MPA-0. This had set the peak of systems of a few hundred
+  atoms: 320 atoms now take 990 instead of 1,160 MiB on a B200. `TM_TABLE_SCRATCH_MB` sets the size. The products of
+  these models use TurboMACE's own kernels on every CUDA device (before only on SM100), so the batch size does not
+  change the tables. On SM80 results change by rounding. Models with other radial networks keep cuBLAS and its batches.
+- `TM_CUDA_STACK=0` starts with smaller stacks for the threads of the GPU, which otherwise take 296 MiB on a B200 and
+  216 MiB on an A100 in every process. CUDA raises them for the kernels that need more.
+- LAMMPS runs on CPUs leave most of the pairs in LAMMPS's skin out of the model's graph: it takes those within the
+  cutoff plus 0.5 Å from the LAMMPS list and chooses again when an atom has moved 0.25 Å. Ranks exchange only the ghost
+  atoms of these pairs, about a third of all with 80 atoms per rank. With LAMMPS's default skin of 2 Å and 9 or 72
+  processes on two Xeon 8360Y a step takes 9 to 43% less time. The pressure changes by rounding. `TM_LAMMPS_SKIN` sets
+  another width.
 - The CPU needs 48 bytes less per edge: the edge gradients are written into the memory of the node arrays, which are
   no longer needed then, and the unit vectors are formed where they are read. For SrTiO3 with a cutoff of 6 Å that is
   3.5 KB per atom, about 6% of the engine's memory for MACE-MPA-0 in fp32. Results are unchanged.
@@ -63,6 +80,12 @@
   `TM_CONV_BLOCKS` for another number of blocks. On a B200, SrTiO3 with 625,000 atoms takes 27.3 instead of 36.6 GiB
   with MACE-MPA-0 in fp32 and 46.0 instead of 64.6 GiB in fp64, and cells of up to 3.89 instead of 2.76 (fp32) and
   2.11 instead of 1.44 million atoms (fp64) run without tiles. Steps take up to 0.8% longer.
+- Cells that run in tiles on CUDA need less memory. With MACE-MPA-0 on a B200 the peak falls from 114 to 74 GiB for
+  5,000,000 atoms of SrTiO₃ in fp32, and from 122 to 80 GiB for 2,560,000 atoms in fp64, with the same time per call.
+  10,985,000 atoms in fp32 and 5,000,000 in fp64 no longer keep 74 GiB in host memory and take 13% less time. The last
+  layer runs once for each tile, its backward pass right after its forward pass, and every call holds the edge geometry
+  of one tile. Results are the same bits. `TM_TILE_LAST=0` runs the last layer twice again, and
+  `engine.tile_geometry = 0` holds the geometry of the whole graph.
 - The CUDA backward of the symmetric contraction writes the gradient of its input over the input, in calls without tiles
   on more than 4,096 atoms (`TM_GRAD_IN_PLACE=0` for separate memory). Results are unchanged. Together with 8 blocks,
   node arrays for three elements in fp32 take 23.1 instead of 38.7 KB per atom for MACE-MPA-0 and 13.6 instead of

@@ -41,6 +41,51 @@ def test_tiled_matches_untiled(name, precision):
                 assert np.array_equal(by_mode[0][k], by_mode[1][k]), (rows, ckpt, k)
 
 
+@pytest.mark.parametrize("name", ["three_layers", "att", "agnesi_zbl", "bias_readout_multihead"])
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_last_layer_runs_once(name, precision, monkeypatch):
+    """With gradients the tiles of the last layer run its forward right before its backward, and nothing twice
+    (TM_TILE_LAST=0: a forward pass over all tiles, then replays or kept values): the same bits for every trade-off,
+    and none of its values among the graph's. Without gradients it is as before."""
+    skip_unless_cuda()
+    from support.helpers import make_model, sample_structures
+    from support.model_cases import VARIANTS
+    from turbomace import load
+    from turbomace.export.mace_export import export_model
+    from turbomace.neighbors import build_graph
+
+    prog = export_model(make_model(**VARIANTS[name]))
+    got = {}
+    for last in ("0", "1"):
+        monkeypatch.setenv("TM_TILE_LAST", last)  # read when a call is planned
+        for rows in (7, 40):
+            for opts in (dict(keep_tiles=0), dict(keep_tiles=1), dict(keep_tiles=0, keep_narrow=0),
+                         dict(keep_tiles=0, lazy_tile_lists=1, tile_geometry=1), dict(keep_tiles=0, tile_geometry=0),
+                         dict(keep_tiles=0, host_offload=1)):
+                tm = load(prog, device="cuda", precision=precision)
+                g, _, _ = build_graph(sample_structures() * 3, tm.r_max, tm.species_of)
+                tm.engine.tile_rows = rows
+                for k, v in opts.items():
+                    setattr(tm.engine, k, v)
+                outs = [tm.compute_graph(g, node_energy=True) for _ in range(3)]
+                rep = tm.engine.memory_report()
+                assert rep["tile_rows_active"] == rows and rep["tile_layers_once"] == int(last)
+                for out in outs[1:]:
+                    for k in out:
+                        assert np.array_equal(out[k], outs[0][k]), (last, rows, opts, k)
+                got[last, rows, str(opts)] = outs[0], rep["node_arena_used"]
+                energy = tm.compute_graph(g, forces=False, virial=False)["energy"]
+                assert tm.engine.memory_report()["tile_layers_once"] == 0
+                np.testing.assert_allclose(energy, outs[0]["energy"], rtol=1e-12 if precision == "fp64" else 1e-5)
+    for (last, *case), (out, arena) in got.items():
+        if last == "1":
+            ref, ref_arena = got["0", case[0], case[1]]
+            if case[1] == str(dict(keep_tiles=1)):
+                assert arena < ref_arena
+            for k in ref:
+                assert np.array_equal(out[k], ref[k]), (case, k)
+
+
 def test_tiling_switch_defaults_and_validation():
     """The defaults of the tiling switches, and the values their setters refuse."""
     skip_unless_cuda()
@@ -81,7 +126,7 @@ def test_tradeoff_switches_keep_results(precision):
     e.tile_rows = 7
     e.checkpointing = True
     e.keep_tiles = 0
-    e.tile_geometry = 1  # fixed: lazy lists would otherwise switch the automatic geometry choice
+    e.tile_geometry = 1
     e.node_virial = 1  # the per-system virial sums another way (test below)
     ref = None
     for lazy, narrow, rec in itertools.product((0, 1), (0, 64), (False, True)):
@@ -112,7 +157,7 @@ def test_tile_geometry_switch(name, precision):
     ref = tm.compute_graph(g, node_energy=True)
     tol = 1e-12 if precision == "fp64" else 1e-5
     e.tile_rows = 7
-    outs = {}
+    outs, tiled = {}, {}
     for mode in (1, 0, 1, 0, -1):
         e.tile_geometry = mode
         out = tm.compute_graph(g, node_energy=True)
@@ -123,8 +168,10 @@ def test_tile_geometry_switch(name, precision):
             assert np.abs(out[k] - ref[k]).max() / scale < tol, (mode, k)
             if mode in outs:
                 assert np.array_equal(outs[mode][k], out[k]), (mode, k)  # deterministic per mode
-        outs[mode] = out
-    assert not e.geometry_tiled  # small graph: auto keeps geometry graph-sized
+        outs[mode], tiled[mode] = out, e.geometry_tiled
+    assert tiled[-1] == tiled[1]  # automatic: per tile, whatever memory is free
+    for k in ref:
+        assert np.array_equal(outs[-1][k], outs[1][k]), k
 
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
@@ -245,7 +292,7 @@ def test_many_system_tiled_virials(n_sys, precision):
         gs, _, _ = build_graph([atoms[s]], tm.r_max, tm.species_of)
         one = tm.compute_graph(gs)["dE_dstrain"][0]
         assert np.abs(one - ref["dE_dstrain"][s]).max() <= tol * vscale[s], s
-    e.tile_geometry = 1  # the per-tile force and virial kernels (auto keeps a small graph's geometry graph-sized)
+    e.tile_geometry = 1  # the per-tile force and virial kernels
     outs = {}
     for rows in (7, 40):
         e.tile_rows = rows
