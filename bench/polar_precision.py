@@ -15,7 +15,14 @@ import numpy as np
 # Scaled as in tests/support/polar_cases.check(rel=True), checked against FP32_CONTRACT.
 LIMITS = {"energy_per_atom": 2e-5, "forces": 2e-4, "stress": 2e-5}
 WEIGHT_MODES = ("fp32", "tensor-int8", "ulp-int8")
-TABLES = ("cubic", "bspline", "quintic", "xtable")
+# Per-operator evidence, checked against the public radial_spline matrix.
+# Gaudi reports buffers per convolution and cannot certify a table format.
+TABLES = {
+    "cpu": ("cubic", "bspline", "xtable"),
+    "cuda": ("cubic", "bspline", "quintic"),
+    "hip": ("cubic",),
+    "metal": ("cubic", "quintic"),
+}
 
 
 def compressed_cells():
@@ -93,27 +100,30 @@ def _radial_path(model, radial, require_table=None):
         matched = model.radial == radial == "spline" and require_table is None
     else:
         memory = model.engine.memory_report()
-        providers = {k: int(v) for k, v in memory.items() if k.startswith("radial ")}
+        providers = {k: v for k, v in memory.items() if k.startswith("radial ")}
         total = memory.get("spline_tables")
-        expected = {str(model.value_ids[op.output]) for op in model.program.ops if op.op == "radial"}
-        matched = bool(expected) and len(providers) == len(expected) and sum(providers.values()) == total
+        allowed = TABLES.get(model.device.partition(":")[0], ())
+        slots = [str(model.value_ids[op.output]) for op in model.program.ops if op.op == "radial"]
+        expected = set(slots)
+        matched = bool(expected) and len(slots) == len(expected) and type(total) is int
         for name, size in providers.items():
             fields = name.split()
-            if len(fields) != 3 or fields[1] not in expected:
+            if len(fields) != 3 or fields[1] not in expected or type(size) is not int:
                 matched = False
-                continue
+                break
             expected.remove(fields[1])
             mode = fields[2]
             if radial == "exact":
-                matched &= mode == "exact" and size == 0
+                matched &= mode == "exact" and size == 0 and require_table is None
             else:
-                matched &= mode in TABLES and size > 0 and (require_table is None or mode == require_table)
-        matched &= not expected
+                matched &= mode in allowed and size > 0 and (require_table is None or mode == require_table)
+        matched = matched and not expected and sum(providers.values()) == total
     if radial == "spline" and any("falling back to the exact radial MLP" in n for n in notices):
         matched = False
     error = model.spline_error
     return {
-        "passed": matched, "operators": providers, "spline_table_bytes": total, "required_table": require_table,
+        "passed": matched, "device": model.device, "operators": providers,
+        "spline_table_bytes": total, "required_table": require_table,
         "spline_tol": model.spline_tol,
         "spline_mem_budget": getattr(model, "spline_mem_budget", None),
         "sampled_spline_error": error if np.isfinite(error) else None, "notices": notices,
@@ -268,6 +278,7 @@ def run(program, device, radial, precision="fp32", spline_tol=1e-7, spline_mem_b
         round_embedding=None, round_weights=None, nearby=False, holdout=False, require_table=None,
         split_stress=False):
     from turbomace import load
+    from turbomace._hip_backend import canonical_device
     from turbomace.reference.executor import compute_atoms
 
     if "polar" not in program.meta:
@@ -277,8 +288,10 @@ def run(program, device, radial, precision="fp32", spline_tol=1e-7, spline_mem_b
         raise ValueError("--split-stress requires unmodified CPU fp32 exact evaluation")
     if not np.isfinite(spline_tol) or spline_tol <= 0:
         raise ValueError("spline_tol must be finite and positive")
-    if require_table is not None and (radial != "spline" or require_table not in TABLES):
-        raise ValueError("--require-table needs --radial spline and a known table format")
+    if require_table is not None:
+        backend = canonical_device(str(device)).partition(":")[0]
+        if radial != "spline" or require_table not in TABLES.get(backend, ()):
+            raise ValueError(f"--require-table needs --radial spline and a supported table format on {backend}")
     probe = program
     cast = None
     storage = None
@@ -336,7 +349,7 @@ def main(argv=None):
     parser.add_argument("--precision", choices=("fp32", "fp64"), default="fp32",
                         help="native precision. Both runs check the same fp32 limits")
     parser.add_argument("--radial", choices=("exact", "spline"), default="exact")
-    parser.add_argument("--require-table", choices=TABLES,
+    parser.add_argument("--require-table", choices=sorted({m for tables in TABLES.values() for m in tables}),
                         help="fail if any operator on any frame uses a different spline format, without forcing it")
     control = parser.add_mutually_exclusive_group()
     control.add_argument("--split-stress", action="store_true",
