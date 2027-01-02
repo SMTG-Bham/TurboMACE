@@ -1170,6 +1170,7 @@ can also increase fp32 errors.
 | `TM_LAMMPS_DEVICE=n` | Select the CUDA GPU shared by every LAMMPS rank. By default each rank picks a visible GPU by local rank, and `turbomace/kk` the one KOKKOS uses. |
 | `TM_LAMMPS_FOLD=0` | Keep local periodic images as separate CPU or CUDA LAMMPS ghost rows. CUDA folds them only when a rank has no ghosts of other ranks, as on one rank. |
 | `TM_LAMMPS_METAL_HALO=1` | Use the Metal engine halo on a single LAMMPS rank. |
+| `TM_LAMMPS_PEER=0` | Exchange the halo of CUDA LAMMPS ranks through host memory where they would copy it from GPU to GPU (ranks of one machine without `gpu_aware yes`). |
 | `TM_LAMMPS_PROFILE=1` | Print CPU LAMMPS per-rank engine timings on teardown, or on CUDA the calls, graph builds and rows. |
 | `TM_LAMMPS_SEARCH=0/1` | Give the CUDA engine the neighbour list of LAMMPS (0). By default the engine finds the neighbours itself and LAMMPS builds no list, with `pair_style turbomace/kk` only from 2^21 atoms per rank or with 1. Long-range models, `pair_style hybrid`, NULL types, `neigh_modify exclude`, molecular atom styles and `TM_LAMMPS_FOLD=0` always use the LAMMPS list. |
 | `TM_LAMMPS_SKIN=n` | On the CPU, the LAMMPS pair style takes the pairs within the cutoff plus n Å (default 0.5) from the LAMMPS list, and again when an atom has moved n/2. All pairs of the list take part where n is at least LAMMPS's own skin. |
