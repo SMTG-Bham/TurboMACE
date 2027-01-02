@@ -70,10 +70,11 @@
   `fp64`. Single precision changes forces by up to 2e-8 eV/Å and energies by up to 5e-8 eV/atom, and `TM_D3_FP32=0`
   keeps double. Otherwise results change by rounding.
 - The three-body term of D3 and D4 on CUDA takes less time. The sites of each triangle are ordered along a cell vector,
-  which leaves a quarter fewer candidates, and each triangle takes about 40% fewer instructions. Beside a model in
-  `fp32` or `mixed` the terms of the triangles are evaluated in single precision and added up in double. An evaluation of
-  D3 with the term takes ATMSINGLE% less time on a B200 (135 to 12,288 atoms), and ATMDOUBLE% less in double precision.
-  Single precision changes forces by up to 5e-8 eV/Å. `TM_D3_FP32=0` keeps double. Otherwise results change by rounding.
+  which leaves a quarter fewer candidates, each triangle takes about 40% fewer instructions, and the threads no longer
+  wait for the same bank of shared memory. Beside a model in `fp32` or `mixed` the terms of the triangles are evaluated
+  in single precision and added up in double. An evaluation of D3 with the term then takes 64 to 78% less time on a B200
+  (135 to 12,288 atoms) and one of D4 58 to 74%. In `fp64` it is 50 to 62 and 46 to 59%. Single precision changes forces
+  by up to 5e-8 eV/Å, and `TM_D3_FP32=0` keeps double. Otherwise results change by rounding.
 - D3 with the three-body term on CUDA needs an eighth of the memory from 512 atoms: 34 instead of 283 KB per atom of
   water. The pairs take no neighbour list, as without that term, and the list of the three-body term ends at its own
   cutoff and holds each pair once. Results change by rounding. `TM_D3_LIST=1` keeps one list for both. Lists of D3 and
