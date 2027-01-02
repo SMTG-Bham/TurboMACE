@@ -237,22 +237,25 @@ class FixCom(Constraint):
     def pack(cls, entries, ctx):
         mask = torch.zeros(ctx.S, dtype=torch.float64, device=ctx.device)
         mask[torch.as_tensor([j for _, _, _, j in entries], dtype=torch.int64, device=ctx.device)] = 1.0
-        return _PackedCom(mask)
+        return _PackedCom(mask, ctx.mass, ctx.w)
 
 
 class _PackedCom(_Packed):
+    graph_safe = True
     linear = True
 
-    def __init__(self, mask):
-        self.mask = mask
+    def __init__(self, mask, mass, w):
+        self.mask, self.mass = mask, mass[:, None]
+        self.weight, self.m2w = (w * mass)[:, None], mass * mass * w
+        self.scale = None  # mask / sum m^2 w per system
 
     def project(self, ctx, u, pos):
         # the w-orthogonal projection onto sum_i m_i u_i = 0: u_i -= w_i m_i lambda, lambda = sum m u / sum m^2 w
-        m, w = ctx.mass, ctx.w
-        num = self._add("system", torch.zeros((ctx.S, 3), dtype=u.dtype, device=u.device), ctx.system, m[:, None] * u)
-        den = self._add("system", torch.zeros(ctx.S, dtype=u.dtype, device=u.device), ctx.system, m * m * w)
-        lam = num * (self.mask / den.clamp_min(1e-300))[:, None]
-        u.sub_((w * m)[:, None] * lam[ctx.system])
+        if self.scale is None:
+            den = self._add("system", torch.zeros_like(self.mask), ctx.system, self.m2w)
+            self.scale = (self.mask / den.clamp_min(1e-300))[:, None]
+        num = self._add("system", torch.zeros((ctx.S, 3), dtype=u.dtype, device=u.device), ctx.system, self.mass * u)
+        u.sub_(self.weight * (num * self.scale)[ctx.system])
 
 
 # ---------------------------------------------------------------- restraints
@@ -334,6 +337,7 @@ class Hookean(Constraint):
 
 
 class _PackedHookean(_Packed):
+    graph_safe = True
     projects = False
 
     def __init__(self, pair, image, k, rt, psys, patom, point, pk, prt, ptsys):
@@ -406,6 +410,7 @@ class ExternalForce(Constraint):
 
 
 class _PackedExternal(_Packed):
+    graph_safe = True
     projects = False
 
     def __init__(self, pair, image, f, sys):

@@ -237,6 +237,17 @@ struct RadialFn {
     (void)g, (void)e, (void)t, (void)inv_h;
     return nullptr;
   }
+  // spline_row_d (or, with inv_h null, spline_row) of n edges at once: rows[i] and, at t + i * stride and
+  // inv_h + i * stride, the numbers of edge e[i].
+  // eval of column col for the edges [e, e + n)
+  virtual void eval_column(const Graph& g, int64_t e, int64_t n, int64_t col, real* out, real* dout) const {
+    for (int64_t i = 0; i < n; ++i) eval(g, e + i, col, 1, out + i, dout ? dout + i : nullptr);
+  }
+  virtual void spline_rows(const Graph& g, const int64_t* e, int n, const void** rows, real* t, int64_t stride,
+                           real* inv_h) const {
+    for (int i = 0; i < n; ++i)
+      rows[i] = spline_row_d(g, e[i], t + i * stride, inv_h ? inv_h + i * stride : nullptr);
+  }
 };
 RadialFn* get_radial(Engine& eng, int value_id);
 

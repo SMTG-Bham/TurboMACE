@@ -61,9 +61,33 @@ def test_radial_memory_tracks_preparation_and_fallback(case, precision):
         engine_on_oracle_graph(model, oracle, version=2)
     fallback = engine.memory_report()
     assert fallback["spline_tables"] == 0
+    assert fallback["conv_basis_table"] == 0
     assert {k: v for k, v in fallback.items() if k.startswith("radial ")} == {
         k.replace(" bspline", " exact"): 0 for k in rows
     }
+
+
+def test_first_layer_without_room_for_its_table():
+    """A budget that the weights' table fits into, but not the larger one of the network's hidden layer: the first
+    convolution reads the weights as the others do, without a message, and takes the other way when there is room."""
+    tm = load(export_model(make_model(hidden="4x0e", max_ell=1, num_interactions=1)))
+    engine, structures = tm.engine, sample_structures()
+
+    def run(budget):
+        engine.set_options(True, tm.spline_tol, budget)
+        out = tm.compute(structures)
+        report = engine.memory_report()
+        return np.concatenate([np.ravel(f) for f in out["forces"]]), report["spline_tables"], report["conv_basis_table"]
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", TurboMACEWarning)
+        first, weights, hidden = run(1 << 30)
+        assert hidden > weights > 0
+        small, *tables = run((weights + hidden) // 2)
+        again, *both = run(1 << 30)
+    assert tables == [weights, 0] and both == [weights, hidden] and tm.notices == []
+    assert 0 < np.abs(small - first).max() < 1e-7
+    assert np.array_equal(again, first)
 
 
 def test_packed_spline_table_refusal_warns_once(case, monkeypatch):
@@ -82,11 +106,12 @@ def test_packed_spline_table_refusal_warns_once(case, monkeypatch):
         engine_on_oracle_graph(tm, o, version=2)
 
 
-def test_normal_run_is_silent(case):
+@pytest.mark.parametrize("precision", ["fp32", "fp64"])
+def test_normal_run_is_silent(case, precision):
     prog, o = case
     with warnings.catch_warnings():
         warnings.simplefilter("error", TurboMACEWarning)
-        tm = load(prog)
+        tm = load(prog, precision=precision)
         engine_on_oracle_graph(tm, o)
         assert tm.notices == []
 

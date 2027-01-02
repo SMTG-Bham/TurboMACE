@@ -33,9 +33,10 @@ import torch
 from .. import _core
 from .._batching import (_atom_budget, _element_groups, _halved_budget,
                          _is_device_oom, _set_present_elements, _structure_list, _validate_batch_limits)
+from .._bricks import HostModel, may_cut, starts_cut
 from .._driver_graph import EngineReserve
 from .._env import env_off, env_set
-from .._evaluation import make_evaluator
+from .._evaluation import BatchedEvaluator, make_evaluator
 from .._segsum import Segments
 from .._threads import omp_threads
 from .._simulation import BatchGeometry, _SimulationConfig, driver_kind, has_constraints, state_device, sync_interval
@@ -478,7 +479,8 @@ class MD(_SimulationConfig):
         has under 1024 atoms, and 0.5 otherwise (larger batches, other devices, ``domains``). Eligible
         sparse-output NVE runs on SM100 can select 0.64 for slower systems of 256 to 1023 atoms.
         Periodic runs of most spline models use up to 2.0 on SM80 and SM100, where the skin costs little
-        (see the MD guide). The returned ``stats.skin`` reports the value used.
+        (see the MD guide), and CUDA runs in tiles of 100,000 atoms or more use 0.1. The returned ``stats.skin`` reports
+        the value used.
     max_atoms : int, optional
         Atom budget of a batch. Default: from free device memory on CUDA (halved and retried after
         an out-of-memory error), 4096 on the CPU.
@@ -1039,7 +1041,16 @@ class MD(_SimulationConfig):
                 raise ValueError("shared bias walkers require one element partition")
             for elements, part in parts:
                 _set_present_elements(tm, elements)  # spline tables for the group's elements, built once
-                _BatchedMDRun(part, tm, dev, kind, cfg, max_atoms, max_systems, structures, results, stats).run()
+                cut = [] if cfg["units"] else [it for it in part if starts_cut(tm, it.n)]  # (see TurboMACE.bricks)
+                if cut:
+                    part = [it for it in part if not starts_cut(tm, it.n)]
+                if part:
+                    run = _BatchedMDRun(part, tm, dev, kind, cfg, max_atoms, max_systems, structures, results, stats)
+                    run.run()
+                    cut += run.cut
+                if cut:  # state in host memory, no list to keep
+                    _BatchedMDRun(cut, HostModel(tm), torch.device("cpu"), "cpu", dict(cfg, skin=0.0), None, 1,
+                                  structures, results, stats).run()
         finally:
             EngineReserve(tm, dev).close()
             if session is not None:
@@ -1176,6 +1187,7 @@ class _BatchedMDRun:
     structures: object
     results: list
     stats: MDStats
+    cut: list = field(default_factory=list)  # structures that do not fit on the device and go on in bricks
 
     def run(self):
         self.sync_kind = "mps" if self.dev.type == "mps" else self.kind  # the Metal state speculates too
@@ -1195,6 +1207,7 @@ class _BatchedMDRun:
         self.tuned_fixed_cell = tuned is not None
         width = tuned if self.tuned_fixed_cell else resolve_skin(self.cfg["skin"], n_call, self.kind in ("cuda", "hip"))
         width = max(width, _packed_skin(self.cfg, self.items, self.dev, self.tm, n_call))
+        self.auto_skin = self.cfg["skin"] == "auto"
         self.cfg = dict(self.cfg, skin=width)
         self.stats.skin = self.cfg["skin"]
         self.r_list = self.tm.r_max + self.cfg["skin"]
@@ -1223,6 +1236,7 @@ class _BatchedMDRun:
 
         self.reserve = EngineReserve(self.tm, self.dev)
         self.res_steps = _reserve_steps(sync_max)
+        self.auto_skin = self.auto_skin and type(self.evaluator) is BatchedEvaluator and self.evaluator.model is self.tm
         self.oom_at = {}
         while self.queue:
             if self.run_batch(_admit(self.queue, self.budget, self.max_systems, self.cfg.get("units"))):
@@ -1248,6 +1262,15 @@ class _BatchedMDRun:
         self.queue.appendleft(it)
         return True
 
+    def give_up(self, it):
+        """A structure alone does not fit on the device: it goes on in bricks from its last completed step, or
+        finishes as failed."""
+        if not self.cfg.get("units") and may_cut(self.tm, it.n):
+            it.rng_state = None  # (of the device's generator; noise="hash" needs none)
+            self.cut.append(it)
+        else:
+            self.finish(it, True)
+
     def run_batch(self, items):
         # Explicit pointers and PyTorch's current stream must refer to the same HIP device.
         if self.kind == "hip" and self.dev.type == "cuda":
@@ -1258,12 +1281,12 @@ class _BatchedMDRun:
     def _run_batch(self, items):
         steps = self.cfg["steps"]
         log_every = self.cfg["log_interval"]
-        sync_max = _sync_interval(self.sync_kind)
         needs_virial = self.stepper.needs_virial
         # A separate frame releases the batch, step graphs and snapshots before the next batch is allocated.
         b = _Batch(items, self.dev, self.tm.species_of, self.cfg)
         b.md_core = _nve_core(b, self.cfg, self.tm)
         b._trial = self.trial  # state.trial_energy for components that evaluate trial geometries
+        sync_max = _sync_interval(self.sync_kind, b.n_atoms)
         self.stats.batches += 1
         self.stats.batch_atoms.append(b.n_atoms)
         gen = torch.Generator(device=self.dev)
@@ -1303,7 +1326,7 @@ class _BatchedMDRun:
             if b.S == 1:
                 it0 = self.to_items(b, b.x0, b.v0, b.c0, b.cs0)[0]
                 if not self.retry_alone(it0, rng_before_step):
-                    self.finish(it0, True)
+                    self.give_up(it0)
                 return True
             if self.one_unit(b):
                 self.fail_unit(b)
@@ -1699,7 +1722,7 @@ class _BatchedMDRun:
             if b.S == 1:
                 it0 = self.to_items(b, b.x0, b.v0, b.c0, b.cs0)[0]
                 if not self.retry_alone(it0, rng_before_step, eval_before_step):
-                    self.finish(it0, True)
+                    self.give_up(it0)
             elif self.one_unit(b):
                 self.fail_unit(b)
             else:
@@ -1769,6 +1792,8 @@ class _BatchedMDRun:
         plumed = self.cfg.get("plumed")
         if plumed is not None:  # the positions to the host before the model's launch: PLUMED overlaps the model
             plumed.stage(b)
+        if rebuild and self.auto_skin:
+            self.thin_skin(b)
         try:
             res = self.evaluator.evaluate(
                 b,
@@ -1816,6 +1841,19 @@ class _BatchedMDRun:
             return b.energy.sum() + b.forces.sum() if probe else None
         b.bad = _bad_of(b)
         return None
+
+    def thin_skin(self, b):
+        """Before a new list with ``skin="auto"``: in tiles the lists reach ``_TILE_SKIN`` from here on. The engine's choice
+        of tiles is known after the first evaluation, or before it where the user set ``tile_rows``."""
+        if self.cfg["skin"] <= _TILE_SKIN or b.n_atoms < _CHECK_ATOMS or self.kind != "cuda" or env_set("TM_MD_SYNC"):
+            return
+        engine = self.tm.engine
+        if not (0 < engine.tile_rows < b.n_atoms or (b.nl is not None and engine.memory_report()["tile_rows_active"])):
+            return
+        self.cfg["skin"] = self.stats.skin = _TILE_SKIN
+        self.r_list = self.evaluator.r_list = self.tm.r_max + _TILE_SKIN
+        if b.rb_cache is not None:
+            b.rb_cache["nl"] = {}
 
     def blew_up(self, b, pos, cell, exc):
         """An evaluation at ``pos``/``cell`` raised ``exc``. If structures blew up, mark them in ``b.bad`` with the
@@ -2552,10 +2590,20 @@ def _broken_of(b):
 SYNC_DEFAULT = {"cuda": 16, "mps": 16}  # most steps between host syncs (TM_MD_SYNC); 1 = every step
 
 
-def _sync_interval(kind):
-    """Most MD steps between host syncs: ``TM_MD_SYNC`` if set (any device), else 16 on CUDA and on the Metal state
-    (``kind`` ``"mps"``; eager chunks, no step graphs) and 1 on the CPU, where tensor operations finish before they
-    return and a sync costs nothing."""
+# CUDA batches of this many atoms or more sync at every step. What the other steps keep for an undo and a step graph takes
+# 282 MiB of MD with 135,000 atoms and 762 with 486,680 (MACE-MPA-0, fp32, on a B200), and a step takes the same time.
+_CHECK_ATOMS = 100_000
+# skin="auto" of such batches when the engine runs them in tiles. Steps take 1% less time than with 0.5 A there, as the
+# edges of a tile are made again in every pass, and a list costs so little that one for every step would take 1% more.
+_TILE_SKIN = 0.1
+
+
+def _sync_interval(kind, n_atoms=0):
+    """Most MD steps between host syncs: ``TM_MD_SYNC`` if set (any device), else 16 on CUDA below ``_CHECK_ATOMS`` and on
+    the Metal state (``kind`` ``"mps"``; eager chunks, no step graphs) and 1 on the CPU, where tensor operations finish
+    before they return and a sync costs nothing."""
+    if kind == "cuda" and n_atoms >= _CHECK_ATOMS and not env_set("TM_MD_SYNC"):
+        return 1
     return sync_interval("TM_MD_SYNC", SYNC_DEFAULT, kind)
 
 

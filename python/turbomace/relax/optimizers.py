@@ -550,11 +550,12 @@ class LBFGS(Optimizer):
         return 2 * self.m + 2 + _LBFGS_LEAN_TEMPS if _lbfgs_lean(rows) else None
 
 
-# L-BFGS steps on this many rows or more write the history ring in place and run without a CUDA graph: the
-# graph's static copies of the history, its outputs and their clones were ~130 row vectors per step beside the 2 m
-# of history (6.75 GB at 2.16M atoms), and at this size the step's ~400 launches are a few ms against seconds of
-# engine time. TM_LBFGS_LEAN=0: never (the graphed path at every size), =1: at every size (tests).
-_LBFGS_LEAN_ROWS = 1 << 20
+# L-BFGS steps on this many rows or more write the history ring in place and run without a CUDA graph. The graph's static
+# copies of the history, its outputs and their clones are ~130 row vectors per step beside the 2 m of history. With
+# MACE-MPA-0 on a B200 that is 9,119 instead of 11,189 MiB for 135,000 atoms and 23,533 instead of 29,009 for 486,680, and
+# the step's ~400 launches add 0.2 to its 52 ms and 1 to its 186 ms. With 40,000 atoms they take 0.4 of 16 ms for 464 MiB.
+# TM_LBFGS_LEAN=0: never (the graphed path at every size), =1: at every size (tests).
+_LBFGS_LEAN_ROWS = 100_000
 _LBFGS_LEAN_TEMPS = 16  # peak of 58.5 row vectors at 2.16M rows, with the 42 of state
 
 
