@@ -4,7 +4,7 @@
 
 - D3 and D2 on CUDA take less time and hardly any memory from 2,048 atoms. The atoms are sorted into bins for every call
   and the kernels find the pairs from the geometry, without a neighbour list out to 32 Å. An MD step of MACE-MPA-0 with
-  D3(BJ) takes 24 to 35% less time on a B200 and 23 to 30% less on an A100 (5,184 to 98,304 atoms), and 98,304 atoms of
+  D3(BJ) takes 30 to 38% less time on a B200 and 27 to 32% less on an A100 (5,184 to 98,304 atoms), and 98,304 atoms of
   water need 7.9 instead of 29.1 GiB. Results change by rounding. `TM_D3_LIST=1` keeps the list.
 - MD with D2 or D3 uses the wide skin of the model's neighbour list, as MD without them does, and builds the list less
   often.
