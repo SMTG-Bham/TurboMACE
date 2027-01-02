@@ -2,10 +2,11 @@
 
 ## Unreleased
 
-- The backward pass of the convolution on CPUs reads less memory and forms the radial weights of an edge once. An edge's
-  term of the sender gradient is now formed next to its receiver's gradient and summed over blocks of atoms, unless a
-  thread has few atoms, and builds with AVX-512 take all pairs of an instruction in one kernel. Results change by
-  rounding.
+- Force calls on CPUs take up to 11% less time, because the backward pass of the convolution reads less memory and
+  forms the radial weights of an edge once. With 72 cores MACE-MPA-0 in fp32 takes 1 to 4% less for 40 to 2,560 atoms
+  and 8% less for 5,000, and MACE-OFF23 small 9 to 10% less from 1,536 atoms. An edge's term of the sender gradient is
+  now formed next to its receiver's gradient and summed over blocks of atoms, unless a thread has few atoms, and
+  builds with AVX-512 take all pairs of an instruction in one kernel. Results change by rounding.
   `TM_CONV_SEND_ROWS=0` and `TM_CONV_PASS=0` turn the two off.
 - MACE-MP-0 small and medium need less time and memory on CUDA in fp64, and in LAMMPS with CUDA. On a B200 the medium
   model runs 1.8 to 2.5 times as fast in fp64 for 320 to 40,000 atoms, and the GPU memory at 40,000 atoms falls from

@@ -15,8 +15,10 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <map>
 #include <cstdlib>
 #include <string>
+#include <tuple>
 #include <type_traits>
 #include <vector>
 #ifdef TM_PROFILE_CONV
@@ -1488,13 +1490,14 @@ struct ConvRevMap {
 // Where the backward writes dE/dH when each edge's sender term is formed in its receiver's task, next to the
 // receiver's row of dE/dout. The receivers are taken in blocks, and a block adds the terms of its edges into rows of
 // its own, one for each sender it names. The rows of a sender are then summed in the order of the blocks. The blocks
-// follow from the edges alone, so the sums do not depend on the threads.
+// follow from the graph alone, so the sums do not depend on the threads.
 struct ConvSendMap {
   int64_t N = -1, E = -1;
   std::vector<int32_t> nodes;   // [N] the receivers in the order of the blocks
   std::vector<int64_t> blocks;  // block b: nodes[blocks[b]..blocks[b + 1])
-  std::vector<int32_t> sender;  // the edges the map was built for
+  std::vector<int32_t> sender, species, system;  // the graph the map was built for
   std::vector<int64_t> row_ptr;
+  bool spatial = false;
   std::vector<int32_t> slot;    // [E] the edge's row among those of its block
   std::vector<int64_t> first;   // [blocks + 1] rows before each block
   std::vector<int64_t> ptr, rows;  // rows of sender s in block order: rows[ptr[s]..ptr[s + 1])
@@ -1633,18 +1636,50 @@ struct ConvOp : Op {
   // Partial fusion: the partial map of this graph, or null when the op cannot fuse (weights that depend on
   // the direction, or no pair at all). `shared`: the engine's map, verified at most once per compute call.
   ConvSendMap smap_;
-  // Blocks of up to TM_CONV_BLOCK receivers that are near each other, so that they share senders: a block grows by the
-  // receiver with the most edges from those it has, and the next block starts where the last one would have gone on.
-  // The last blocks are smaller, so that threads finish together. All this follows from the edges alone.
-  static void near_blocks(const Graph& g, ConvSendMap& M) {
+  // Sizes of the blocks for n receivers, from the last block to the first: up to TM_CONV_BLOCK receivers, and the last
+  // blocks are smaller, `each` of every size, so that threads finish together.
+  static std::vector<int64_t> block_sizes(int64_t n, int each) {
     static const int64_t most = std::max<int64_t>(env_int("TM_CONV_BLOCK", 32), 1);
-    const int64_t N = g.N;
-    std::vector<int64_t> sizes;  // from the last block to the first
-    for (int64_t left = N, size = 1; left > 0; size = std::min(2 * size, most))
-      for (int k = 0; k < 128 && left > 0; ++k) {
+    std::vector<int64_t> sizes;
+    for (int64_t left = n, size = 1; left > 0; size = std::min(2 * size, most))
+      for (int k = 0; k < each && left > 0; ++k) {
         sizes.push_back(std::min(size, left));
         left -= sizes.back();
       }
+    return sizes;
+  }
+  // Blocks that follow from the order of the atoms alone: a structure has the same sums with any neighbour list, and
+  // in a batch as by itself. The atoms of a structure are taken species by species, each at the same pace, because a
+  // file tends to list atoms near each other at the same place within their species.
+  static void order_blocks(const Graph& g, ConvSendMap& M) {
+    const int64_t N = g.N;
+    const auto part = [&](int64_t n) { return g.system.empty() ? 0 : g.system[size_t(n)]; };
+    std::map<std::pair<int32_t, int32_t>, int64_t> count;  // atoms of each system and species
+    for (int64_t n = 0; n < N; ++n) ++count[{part(n), g.species[size_t(n)]}];
+    std::vector<std::tuple<int32_t, double, int32_t>> order;  // system, place within the species, node
+    order.reserve(size_t(N));
+    std::map<std::pair<int32_t, int32_t>, int64_t> at;
+    for (int64_t n = 0; n < N; ++n) {
+      const std::pair<int32_t, int32_t> k{part(n), g.species[size_t(n)]};
+      order.emplace_back(k.first, (double(at[k]++) + 0.5) / double(count[k]), int32_t(n));
+    }
+    std::sort(order.begin(), order.end());
+    M.nodes.clear();
+    M.blocks.assign(1, 0);
+    for (int64_t i = 0; i < N;) {
+      int64_t end = i;
+      while (end < N && std::get<0>(order[size_t(end)]) == std::get<0>(order[size_t(i)])) ++end;
+      const std::vector<int64_t> sizes = block_sizes(end - i, 16);
+      for (size_t b = sizes.size(); b-- > 0;) M.blocks.push_back(M.blocks.back() + sizes[b]);
+      for (; i < end; ++i) M.nodes.push_back(std::get<2>(order[size_t(i)]));
+    }
+  }
+  // Blocks of receivers that are near each other, so that they share senders: a block grows by the receiver with the
+  // most edges from those it has, and the next block starts where the last one would have gone on. All this follows from
+  // the edges alone, so only large graphs (Graph::spatial) use it: their order depends on the positions anyway.
+  static void near_blocks(const Graph& g, ConvSendMap& M) {
+    const int64_t N = g.N;
+    const std::vector<int64_t> sizes = block_sizes(N, 128);
     M.nodes.clear();
     M.nodes.reserve(size_t(N));
     M.blocks.assign(1, 0);
@@ -1685,19 +1720,24 @@ struct ConvOp : Op {
       M.blocks.push_back(int64_t(M.nodes.size()));
     }
   }
-  // The map of this graph, kept while its edges are the same.
+  // The map of this graph, kept while its edges are the same, and its species and systems where the blocks follow them.
   const ConvSendMap& send_map(const Graph& g) {
     ConvSendMap& M = smap_;
     const int64_t N = g.N, E = g.E;
-    if (M.N == N && M.E == E && std::memcmp(M.sender.data(), g.sender.data(), size_t(E) * sizeof(int32_t)) == 0 &&
+    if (M.N == N && M.E == E && M.spatial == g.spatial &&
+        (g.spatial || (M.species == g.species && M.system == g.system)) && std::memcmp(M.sender.data(), g.sender.data(), size_t(E) * sizeof(int32_t)) == 0 &&
         std::memcmp(M.row_ptr.data(), g.row_ptr.data(), size_t(N + 1) * sizeof(int64_t)) == 0)
       return M;
     M.N = N, M.E = E;
     M.edges.clear();
+    M.spatial = g.spatial;
+    M.species = g.species;
+    M.system = g.system;
     M.sender = g.sender;
     M.row_ptr = g.row_ptr;
     M.slot.resize(size_t(E));
-    near_blocks(g, M);
+    if (g.spatial) near_blocks(g, M);
+    else order_blocks(g, M);
     const int64_t nb = int64_t(M.blocks.size()) - 1;
     M.first.assign(size_t(nb + 1), 0);
     std::vector<std::vector<int32_t>> names(static_cast<size_t>(nb));
@@ -1736,6 +1776,9 @@ struct ConvOp : Op {
     for (int64_t b = 0; b < nb; ++b)
       for (size_t k = 0; k < names[size_t(b)].size(); ++k)
         M.rows[size_t(cur[size_t(names[size_t(b)][k])]++)] = M.first[size_t(b)] + int64_t(k);
+    if (env_flag("TM_DEBUG"))
+      std::fprintf(stderr, "conv backward: %lld blocks of receivers, %.1f sender rows and %.1f edges per atom\n",
+                   (long long)nb, double(M.rows.size()) / double(N), double(E) / double(N));
     return M;
   }
   // The edges of each row, in the order in which the row's block adds them.
@@ -3046,7 +3089,7 @@ struct ConvOp : Op {
       return false;
     Value& Hv = eng.val(in[0]);
     Value& Yv = eng.val(in[1]);
-    if (!Hv.needs_grad || ir_out.dim <= 2 * ir_in.dim) return false;
+    if (!Hv.needs_grad || (conv_send_rows() < 0 && ir_out.dim <= 2 * ir_in.dim)) return false;
     const int64_t N = g.N, idim = ir_in.dim;
     const real* H = Hv.data.data();
     const real* GO = eng.val(out).grad.data();

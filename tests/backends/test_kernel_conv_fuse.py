@@ -605,6 +605,42 @@ def test_cpu_conv_sender_rows(tmp_path, isa):
         assert not np.array_equal(got[f"fp32/wide/{graph}/forces"], paired[f"fp32/wide/{graph}/forces"]), graph
 
 
+SAME_SUMS_SCRIPT = """
+import sys
+import numpy as np
+from ase.build import bulk, molecule
+from turbomace import load
+
+crystal = bulk("C", "diamond", a=3.57, cubic=True) * (3, 3, 3)
+rng = np.random.default_rng(0)
+crystal.numbers[:] = rng.choice((1, 6, 8), size=len(crystal))
+crystal.rattle(0.1, seed=1)
+ethanol = molecule("CH3CH2OH")
+ethanol.center(vacuum=5)
+ethanol.pbc = False
+cells = [crystal, ethanol, crystal[rng.permutation(len(crystal))[:150]]]
+for precision in ("fp32", "fp64"):
+    forces = lambda what, **kw: load(sys.argv[1], precision=precision).compute(what, **kw)["forces"]
+    alone = [forces(a) for a in cells]
+    for order in ((0, 1, 2), (2, 1, 0), (1, 0)):
+        batch = np.split(forces([cells[i] for i in order]), np.cumsum([len(cells[i]) for i in order])[:-1])
+        for i, f in zip(order, batch):
+            assert f.tobytes() == alone[i].tobytes(), (precision, order, i)
+    for i, a in enumerate(cells):
+        for skin in (0.3, 1.0):
+            assert forces(a, skin=skin).tobytes() == alone[i].tobytes(), (precision, skin, i)
+"""
+
+
+@pytest.mark.parametrize("rows", [None, "1", "2"])
+def test_cpu_sender_rows_follow_the_atoms(tmp_path, rows):
+    """Below the size from which atoms are put in spatial order, a structure's forces have the same bytes by itself, in
+    a batch at any place and with any skin of the neighbour list, so that a restarted run repeats the unbroken one."""
+    (_, program, _), = _export_cases(tmp_path, [("residual", {}, {})])
+    env = python_env({} if rows is None else {"TM_CONV_SEND_ROWS": rows}, remove=PART_SWITCHES)
+    run_python(SAME_SUMS_SCRIPT, program, cwd=ROOT, env=env)
+
+
 @pytest.mark.parametrize("isa", isa_params())
 def test_cpu_exact_radial_partial_fusion(tmp_path, part_programs, isa):
     """The blocked exact radial weights with the partial fusion on a domain halo, a thinned list with a
