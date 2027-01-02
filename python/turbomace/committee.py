@@ -1,7 +1,8 @@
 """A committee of models: the mean, each member's value and the variance.
 
-The members run back to back on one neighbour graph per structure set: the graph is built once at the largest
-cutoff, and each member drops the edges beyond its own (the engines skip an edge past ``r_max``). In the MD and
+The members run back to back. On the CPU, and in the MD and relaxation drivers, they use one neighbour graph per
+structure set: it is built once at the largest cutoff, and each member drops the edges beyond its own (the engines skip
+an edge past ``r_max``). :meth:`Committee.compute` on CUDA lets each member search on the GPU. In the MD and
 relaxation drivers the committee is a potential like :class:`~turbomace.SumModel` (the drivers run on the mean), and
 MD logs the largest force deviation of every structure in the column ``force_dev``.
 
