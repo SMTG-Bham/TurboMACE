@@ -94,6 +94,11 @@ class DomainSystem:
         self.cpu = str(getattr(model, "device", "")).split(":")[0] == "cpu" and not getattr(model, "is_metal", False)
         if getattr(model, "is_metal", False):
             raise NotImplementedError("Metal domain decomposition from Python is not implemented")
+        # the correction sums over all atoms within 32 Angstrom and their images in the cell: a rank holds fewer atoms
+        if getattr(model, "dispersion", None) is not None and (
+                comm.size > 1 or getattr(getattr(model, "engine", None), "halo_host", False)):
+            raise NotImplementedError("domains= does not support a dispersion correction over several ranks: load the "
+                                      "model without dispersion=, or run on one GPU without domains=")
         if self.cpu:
             if getattr(comm, "nccl", False):
                 raise ValueError("CPU domains need a gloo group (init_from_slurm('gloo', device='cpu'))")
@@ -614,7 +619,7 @@ class DomainSystem:
             tm.engine.set_halo(list(self.send_off), self._send_idx.data_ptr(), list(self.recv_off),
                                self._recv_idx.data_ptr(), sendbuf.data_ptr(), recvbuf.data_ptr(), int(self._halo_cap),
                                self._exchange)
-        polar = {}
+        polar = {} if getattr(tm, "dispersion", None) is None else dict(pbc=[True, True, True])  # (one rank: no ghosts)
         if self.polar is not None:
             field_only = getattr(tm, "is_field", False) and not (getattr(tm, "is_polar", False)
                                                                  or getattr(tm, "is_les", False))
@@ -665,7 +670,7 @@ class DomainSystem:
         long-range terms over the ranks through the engine's all-reduce callback."""
         tm = self.tm
         self._install_halo()
-        polar = {}
+        polar = {} if getattr(tm, "dispersion", None) is None else dict(pbc=[True, True, True])  # (one rank: no ghosts)
         if self.polar is not None:  # the long-range sums over the ranks
             tm.engine.set_halo_allreduce(self._allreduce_host, self.comm.rank == 0)
             polar = dict(pbc=[True, True, True], total_charges=[self.polar["total_charge"]],
