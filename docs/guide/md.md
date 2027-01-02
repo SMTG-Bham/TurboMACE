@@ -241,6 +241,10 @@ of the next two sections.
 [Path-integral runs](pimd.md) follow the same rule, with 1.0 Å otherwise.
 [Relaxations](relax.md) choose their width in the same way, except that
 structures of 4,096 or more atoms with constraints keep the usual one.
+Runs of 100,000 atoms or more on CUDA that the engine computes in
+[tiles](large-systems.md) use 0.1 Å, because a list costs little there and
+every pass over a tile makes its edges again.
+
 `stats.skin` reports the width used. `TM_SKIN_ROWS=0` restores the earlier
 widths, and `TM_DETERMINISTIC=1` always uses them.
 
