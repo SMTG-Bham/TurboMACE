@@ -384,6 +384,9 @@ struct COp {
   // products): its bytes (0: none), and freeing it. The op does without it, or allocates it again.
   virtual int64_t large_held() const { return 0; }
   virtual void release_large(CudaEngineImpl&) {}
+  // The op's own lists of the whole graph's edges, which only an untiled call reads (CConv's groups by sender element)
+  virtual int64_t lists_held() const { return 0; }
+  virtual void release_lists(CudaEngineImpl&) {}
   // A workspace of so many elements (0: none) for an untiled call of N nodes. The op fills it in its forward and it is
   // read up to the forward of `last` (set to this op by the caller). The backward of `last` fills it again, with nothing
   // kept from the first time, and it is read up to this op's. Node values are few at both ends of a call, so the plan
@@ -423,6 +426,9 @@ struct COp {
   // the backward of an untiled call reads all it needs of a row of input q before it writes the row's gradient, and reads
   // no other rows then: the gradient may take the value's place, where nothing reads the value later (plan)
   virtual bool grad_in_place(int /*q*/) const { return false; }
+  // a tiled call's backward reads the op's output only before it first writes input 0's gradient (when it overwrites
+  // that gradient): the two may share memory (the tile arena)
+  virtual bool bwd_out_first() const { return false; }
   // Halo overlap (TM_HALO_OVERLAP): the op can run the halo exchange of its input 0 itself, overlapping it with
   // the work that does not need the ghost rows (CConv). The engine then leaves that exchange to it (hx_now).
   virtual bool halo_delegate() const { return false; }
@@ -642,7 +648,26 @@ struct CudaEngineImpl {
   bool block_short = false;
   int64_t blocks_planned = 0;  // in the current plan (memory_report: conv_blocks)
   int64_t block_size(int64_t N) const;
-  bool blocks_fit(const std::function<int64_t()>& need, double avail);
+  // Rows of receivers whose edges' harmonics are in memory at a time (TM_SPH_BLOCKS), 0: those of the whole graph. Where
+  // only convolutions in blocks read them, each pass of a convolution makes a block's harmonics anew from the edge
+  // vectors, with the arithmetic of k_geom. Unset, only where the graph would not fit otherwise (sph_short). Set by the
+  // plan; sph_dry: by the last plan or dry run, for the estimates.
+  int64_t sph_rows = 0, sph_dry = 0;
+  bool sph_short = false;
+  bool sph_whole = false;  // a convolution planned in blocks ran whole: the plans keep the whole graph's from then on
+  int64_t sph_slots(int64_t rows, int64_t N, int64_t Ne) const;  // edges whose harmonics are in memory
+  int64_t sph_need(int64_t N, int64_t Ne, bool grads) const;  // estimated bytes of the harmonics and their gradient
+  void sph_block(int64_t r0, int64_t r1);  // the harmonics of the rows [r0, r1), still indexed by the edge's number
+  void sph_all();  // those of the whole graph, for a convolution that cannot take its blocks
+  // `way`: which of them the last call took (0 plain, 1 more blocks, 2 the harmonics in blocks too, -1 none), then this
+  // one. That way may take 5% more, a third of the margin: the margin is for what the estimate leaves out, and the last
+  // call has allocated that. The free memory varies a little between calls (20 MiB with 27,648 atoms on a B200), and the
+  // choice must not change with it (every second call took tiles).
+  bool blocks_fit(const std::function<int64_t()>& need, double avail, int& way);
+  int untiled_way = -1, ckpt_way = -1;  // (of choose_tile_rows and choose_checkpoint)
+  // Bytes of the graph's edge arrays that an untiled call has yet to make: after a tiled call the next graph comes
+  // without them (counts_only)
+  int64_t edges_missing(int64_t Ne) const;
   std::vector<std::vector<std::pair<fp*, int64_t>>> zero_before;  // per op
   std::vector<std::pair<fp*, int64_t>> zero_init;
   bool checkpoint = false;                  // replay each layer's internals before its backward; this call
@@ -707,6 +732,9 @@ struct CudaEngineImpl {
     int seed_at = -1;
     std::vector<std::pair<fp*, int64_t>> zero_block;  // graph-sized gradients first written in the block
     bool seed_energy = false;  // the energy value is local: seed its gradient per tile
+    // the last layer of a call with gradients (TM_TILE_LAST): nothing after it reads its values, so a tile's backward
+    // follows its forward. The forward pass leaves the layer out, and its replay runs every op, once per tile
+    bool once = false;
   };
   std::vector<TSeg> tsegs;
   std::vector<int> tseg_first, tseg_last;  // per op: tiled segment starting / ending at it, or -1
@@ -1112,6 +1140,11 @@ struct CudaEngineImpl {
   int64_t large_held() const {
     int64_t b = 0;
     for (const auto& op : ops) b += op->large_held();
+    return b;
+  }
+  int64_t lists_held() const {
+    int64_t b = 0;
+    for (const auto& op : ops) b += op->lists_held();
     return b;
   }
   // The large optional buffers were sized beside the plan of a graph of about this size: a plan for a larger or a
