@@ -4613,7 +4613,7 @@ struct CConv : COp {
     // Projecting the path 8 angular gradient onto p recovers the cubic
     // without keeping seven extra gradients per channel live. The direct
     // dot product preserves the original fp32 rounding elsewhere.
-    const bool direct_cubic = joint && !(compact && sm100_cubic);
+    const bool direct_cubic = joint && sizeof(fp) == 4 && !(compact && sm100_cubic);
     // For each sender component h, accumulate sum(v * dw) across paths.
     // Multiply by h once, before the unchanged per-edge warp reduction.
     // The joint kernel also shares hp = dot(h1, p) across paths 1, 4, 7.
@@ -5128,8 +5128,8 @@ struct CConv : COp {
         const fp T02=(cb2*k9_0_4[cc])*y1+(cb2*k9_0_7[cc])*y2+(-a2*k9_0_6[cc]+cb2*k9_0_8[cc])*y3;
         const fp T11=(c2*k9_0_6[cc])*y1+(c2*k9_1_6[cc])*y2+(cb2*k9_1_7[cc])*y3;
         const fp T12=(cb2*k9_0_7[cc])*y1+(cb2*k9_1_7[cc])*y2+(-a2*k9_1_6[cc]+cb2*k9_1_8[cc])*y3;
-        const fp T22=(-a2*k9_0_6[cc]+cb2*k9_0_8[cc])*y1+(-a2*k9_1_6[cc]+cb2*k9_1_8[cc])*y2+(-a2*k9_2_6[cc]+cb2*k9_2_8[cc])*y3;
-        const fp q0=Q00*y1+Q01*y2+Q02*y3;
+)SRC" << (sizeof(fp) == 8 ? "        const fp T22=-T00-T11;\n" : R"SRC(        const fp T22=(-a2*k9_0_6[cc]+cb2*k9_0_8[cc])*y1+(-a2*k9_1_6[cc]+cb2*k9_1_8[cc])*y2+(-a2*k9_2_6[cc]+cb2*k9_2_8[cc])*y3;
+)SRC") << R"SRC(        const fp q0=Q00*y1+Q01*y2+Q02*y3;
         const fp q1=Q01*y1+Q11*y2+Q12*y3;
         const fp q2=Q02*y1+Q12*y2+Q22*y3;
         const fp qp=fp(0.8333333333333333333)*(q0*y1+q1*y2+q2*y3);
@@ -5183,8 +5183,7 @@ struct CConv : COp {
         const fp G02=w6*B02-w7*Q02+tw*T02;
         const fp G11=w6*B11-w7*Q11+tw*T11;
         const fp G12=w6*B12-w7*Q12+tw*T12;
-        const fp G22=w6*B22-w7*Q22+tw*T22;
-        gyl[1]+=G00*h1_0+G01*h1_1+G02*h1_2;
+)SRC" << (sizeof(fp) == 8 ? "        const fp G22=-G00-G11;\n" : "        const fp G22=w6*B22-w7*Q22+tw*T22;\n") << R"SRC(        gyl[1]+=G00*h1_0+G01*h1_1+G02*h1_2;
         gyl[2]+=G01*h1_0+G11*h1_1+G12*h1_2;
         gyl[3]+=G02*h1_0+G12*h1_1+G22*h1_2;
       }
@@ -5268,8 +5267,11 @@ struct CConv : COp {
       }
       if (cartesian && ii == 8) {
         // With t = K9(g8) Y2, the cubic is sqrt(7)/3 p.t with gradient sqrt(7) t.
+        // In fp64 the first factor is taken into K9, outside the loop over the edges.
+        const bool scaled = joint && sizeof(fp) == 8;
         for (const auto& p : pairs_of(9))
-          o << "        const fp K" << p.m1 << "_" << p.m2 << " = " << kname(ii, p) << "[cc];\n";
+          o << "        const fp K" << p.m1 << "_" << p.m2 << " = " << (scaled ? "fp(0.88191710368819686) * " : "") << kname(ii, p)
+            << "[cc];\n";
         o << R"SRC(        const fp t0 = y4 * K0_4 + y5 * K0_5 + y6 * K0_6 + y7 * K0_7 + y8 * K0_8;
         const fp v1 = y4 * K1_4 + y5 * K1_5 + y6 * K1_6 + y7 * K1_7 + y8 * K1_8;
         const fp v2 = y4 * K2_4 + y5 * K2_5 + y6 * K2_6 + y7 * K2_7 + y8 * K2_8;
@@ -5278,11 +5280,11 @@ struct CConv : COp {
           o << "        const fp v0=p8[0][cc]*y9+p8[1][cc]*y10+p8[2][cc]*y11+p8[3][cc]*y12+"
                "             p8[4][cc]*y13+p8[5][cc]*y14+p8[6][cc]*y15;\n";
         else
-          o << "        const fp v0=fp(0.8819171036881969)*(y1*t0+y2*v1+y3*v2);\n";
+          o << "        const fp v0=" << (scaled ? "" : "fp(0.8819171036881969)*") << "(y1*t0+y2*v1+y3*v2);\n";
         o << R"SRC(
         )SRC" << (factor ? "dr0 += v0 * dw;" : "const fp gw = h0_0 * v0;\n        grp += gw * dw;") << R"SRC(
         acc[0] += w * v0;
-        const fp q=w*h0_0*fp(2.6457513110645906);
+        const fp q=w*h0_0*fp()SRC" << (scaled ? "3" : "2.6457513110645906") << R"SRC();
         gyl[1]+=q*t0; gyl[2]+=q*v1; gyl[3]+=q*v2;
       }
 )SRC";
