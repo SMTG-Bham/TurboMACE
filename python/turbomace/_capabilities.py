@@ -158,7 +158,7 @@ FEATURES = (
         metal=_c("yes", "host sort; the GPU search builds it without edge arrays"))),
     dict(id="counts_only", group="engine", label="Counts-only graphs (`prepare_graph_counts`, `set_cell_list`)", cells=dict(
         cpu=_c("no", "`ValueError`", ("probe", "counts_only_rejected")),
-        cuda=_c("yes", "for fully tiled plans that regenerate edges"),
+        cuda=_c("yes", "the default from 131,072 atoms"),
         hip=_c("partial", "experimental `engine.regen_edges = 1` with compact ROCm searches below INT32_MAX",
                _src("python/turbomace/_hip_counts.py", "has_experimental_regen")),
         metal=_c("no", "`NotImplementedError`: the engine is not tiled", ("probe", "counts_only_rejected")))),

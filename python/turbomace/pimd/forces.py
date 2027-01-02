@@ -315,7 +315,7 @@ class BeadForces:
         from ..neighbors import batched_neighbor_list
 
         if (not self.centroid_lists or self.P < 2 or not self.A or self.P * self.A >= 1 << 20
-                or _regen_cells(self.tm, self.P * self.A)):
+                or _regen_cells(self.tm, 0)):  # (regen_edges = 1)
             return None
         q = x.view(self.P, self.A, 3)
         centre = q.mean(0)
@@ -364,7 +364,7 @@ class BeadForces:
             p["graph"] = self._shared_graph(p, x)
             return
         p["graph"] = build_graph(self.tm, x[r0:r1].contiguous(), p["cells"], p["pbc"], p["system"], s1 - s0,
-                                 self.r_list, fixed_cell=self.fixed_cell)
+                                 self.r_list, fixed_cell=self.fixed_cell, own=len(self.parts) == 1)
 
     # ------------------------------------------------------------------ evaluation
     def _call(self, p, x, virial):

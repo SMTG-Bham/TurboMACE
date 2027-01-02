@@ -1724,6 +1724,7 @@ template <class Impl> CudaEngineT<Impl>::CudaEngineT(int n_values, int n_element
   E.blas_linears = arch == "--gpu-architecture=sm_75" || !ampere_linear_image();
   E.sm80 = arch == "--gpu-architecture=sm_80";
   E.sm100 = arch == "--gpu-architecture=sm_100";
+  tc5_card(E);
   E.sh_lmax = sh_lmax;
   E.n_elements = n_elements;
   E.r_max = r_max;
@@ -1740,6 +1741,7 @@ template <class Impl> CudaEngineT<Impl>::CudaEngineT(int n_values, int n_element
 template <class Impl> CudaEngineT<Impl>::~CudaEngineT() {
   int previous = -1;
   cudaGetDevice(&previous);
+  if (impl) impl->leave_workspace();
   impl.reset();
   if (previous >= 0) cudaSetDevice(previous);
 }
@@ -1795,6 +1797,7 @@ static void prepare_ops(CudaEngineImpl& E) {
   cuda_detail::NvrtcPrefetch::current_owner() = &E;  // compile_nvrtc takes this engine's prefetched programs
   try {
     const bool profile = env_flag("TM_PROFILE");
+    tc5_prepare(E);
     for (auto& op : E.ops) {
       if (!profile) {
         op->prepare(E);
@@ -1830,6 +1833,7 @@ template <class Impl> void CudaEngineT<Impl>::prepare() {
     fuse_edge_sums(E);
     if (cuda_detail::NvrtcPrefetch::threads() > 1) {  // compile the NVRTC programs beside the spline tables
       for (auto& op : E.ops) op->prefetch_jit(E, 0);
+      tc5_prefetch(E);
       cuda_detail::NvrtcPrefetch::get().flush();
     }
     prepare_ops(E);
@@ -1993,7 +1997,26 @@ template <class Impl> void CudaEngineT<Impl>::set_static_io(bool on) { impl->sta
 template <class Impl> void CudaEngineT<Impl>::release_workspace() {
   CK(cudaSetDevice(impl->device));
   if (impl->stream) CK(cudaStreamSynchronize(impl->stream));  // no kernel may still use the buffers
+  if (impl->shared_ws) {  // (the buffers may be with another engine)
+    std::lock_guard<std::mutex> lock(impl->shared_ws->busy);
+    if (CudaEngineImpl* h = impl->shared_ws->holder; h && h != impl.get()) {
+      CK(cudaDeviceSynchronize());
+      h->release_workspace();
+    }
+  }
   impl->release_workspace();
+}
+template <class Impl> void CudaEngineT<Impl>::share_workspace(CudaEngineT& other) {
+  Impl &E = *impl, &O = *other.impl;
+  if (&E == &O || (E.shared_ws && E.shared_ws == O.shared_ws)) return;
+  if (E.device != O.device) throw std::invalid_argument("share_workspace: the engines are on different devices");
+  if (E.shared_ws && !O.shared_ws) return other.share_workspace(*this);
+  if (!O.shared_ws) {
+    O.shared_ws = std::make_shared<typename Impl::SharedWorkspace>();
+    O.shared_ws->holder = &O;
+  }
+  E.leave_workspace();
+  E.shared_ws = O.shared_ws;
 }
 template <class Impl> void CudaEngineT<Impl>::set_system_inputs(int64_t S, const double* cells, const double* pbc, const double* charge,
                                   const double* spin, const double* field) {
@@ -2669,12 +2692,15 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
       if (std::uncaught_exceptions() == n_exc && !e.graph_only) e.outputs_ready = true;
     }
   } ready{E};
+  std::unique_lock<std::mutex> alone;
+  if (E.shared_ws) alone = std::unique_lock<std::mutex>(E.shared_ws->busy);
   try {
   E.alch = false;  // this call's alchemical flag, set below once the graph is known
   E.alch_grad_ready = false;
   CK(cudaSetDevice(E.device));
   E.stream = user;
   CB(cublasSetStream(E.blas, E.stream));
+  if (E.shared_ws) E.take_workspace();
   DGraph& g = E.g;
   CudaProf prof(E.stream);
   if (prof.on) {
@@ -2697,6 +2723,7 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
   // The evaluation still prefetches before constructing its spline tables.
   if (!E.prepared && !(E.sm100 && E.graph_only) && cuda_detail::NvrtcPrefetch::threads() > 1) {
     for (auto& op : E.ops) op->prefetch_jit(E, N);
+    tc5_prefetch(E);
     cuda_detail::NvrtcPrefetch::get().flush();
   }
   // ------------------------------------------------ graph (host sort on NL change)
@@ -3069,7 +3096,8 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
     // lazy estimate does not count, and a later call runs out of memory)
     // TM_COUNTS_REGEN=0: only a graph still without edges regenerates by itself (A/B)
     static const bool counts_regen = env_on("TM_COUNTS_REGEN");
-    const bool counts = g.counts_only || (g.counts_built && counts_regen);
+    // A domain in one tile runs as an untiled graph does (owned_view), from edges made once
+    const bool counts = (g.counts_only || (g.counts_built && counts_regen)) && !E.domain_tile(E.active_tile_rows);
     E.regen_want = E.regen_mode != 0 && (E.regen_mode == 1 || lazy || counts) && E.active_tile_rows &&
                    E.cells_version == E.version && g.internal_shifts && E.cl_xw.p;
     E.regen_active = false;
@@ -3085,10 +3113,11 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
       E.plan_key[0] = -1;
     }
     E.hk_plan = E.choose_hkeep(N, Ne, grads, E.active_tile_rows);  // host keep of replaying layers (W2)
-    // regenerate once (TM_REGEN_ONCE round 2): the edges materialised here instead of regenerated in every pass;
-    // the tile lists stay lazy (the plan was chosen for them)
-    if (E.regen_want && g.counts_only && E.choose_regen_once(N, Ne, grads, E.active_tile_rows)) {
-      E.materialise_edges();
+    // regenerate once (TM_REGEN_ONCE round 2): the edges materialised here instead of regenerated in every pass, and kept
+    // for the next calls on this graph (MD steps between two lists); the tile lists stay lazy (the plan was chosen for
+    // them)
+    if (E.regen_want && g.counts_built && E.choose_regen_once(N, Ne, grads, E.active_tile_rows)) {
+      E.materialise_edges();  // (nothing to do when an earlier call has made them)
       E.regen_want = false;
     } else if (g.sender_keep.p || g.ishp_keep.p) {
       g.sender_keep = DBuf<int32_t>();

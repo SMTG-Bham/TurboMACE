@@ -1371,26 +1371,28 @@ __global__ void k_basis_hz(int64_t N, int C, const fp* __restrict__ H, const int
 }
 // per path p (columns w_off[p] - lo + [0, C)): Qf[p][z Kp + k][c] = cg[p] X[k][w_off[p] - lo + c] h_z[c] (X
 // unrounded, one rounding; zero for k >= K) and its transpose Qt[p][c][z Kp + k]
+template <class Out>
 __global__ void k_basis_q(int np, int Z, int K, int Kp, int64_t ncol, int C, const double* __restrict__ X,
                           const fp* __restrict__ hz, const int64_t* __restrict__ woff, const fp* __restrict__ cg,
-                          fp* __restrict__ Qf, fp* __restrict__ Qt) {
+                          Out* __restrict__ Qf, Out* __restrict__ Qt) {
   const int64_t ZK = int64_t(Z) * Kp;
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (i >= int64_t(np) * ZK * C) return;
   const int64_t p = i / (ZK * C), rem = i - p * ZK * C, zk = rem / C;
   const int c = int(rem - zk * C);
   const int z = int(zk / Kp), k = int(zk - int64_t(z) * Kp);
-  const fp v = k < K ? fp(double(cg[p]) * X[int64_t(k) * ncol + woff[p] + c] * double(hz[int64_t(z) * C + c])) : fp(0);
+  const Out v = k < K ? Out(double(cg[p]) * X[int64_t(k) * ncol + woff[p] + c] * double(hz[int64_t(z) * C + c])) : Out(0);
   Qf[i] = v;
-  Qt[p * ZK * C + int64_t(c) * ZK + zk] = v;
+  if (Qt) Qt[p * ZK * C + int64_t(c) * ZK + zk] = v;
 }
 
 // TM_CONV_BASIS_FOLD: per (conv path, linear path) pair, G[z Kp + k][o] = cg sum_c X[k][woff + c] h_z[c] W[c][o]
 // (double sums of X unrounded; zero for k >= K) and its transpose Gt[o][z Kp + k]: the linear after the conv inside
 // its products
+template <class Out>
 __global__ void k_basis_g(int Z, int K, int Kp, int64_t ncol, int C, int M, int zr, const double* __restrict__ X,
                           const fp* __restrict__ hz, int64_t woff, double cg, const fp* __restrict__ W,
-                          fp* __restrict__ G, fp* __restrict__ Gt) {
+                          Out* __restrict__ G, Out* __restrict__ Gt) {
   const int64_t ZK = int64_t(Z) * Kp;
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (i >= ZK * M) return;
@@ -1401,8 +1403,8 @@ __global__ void k_basis_g(int Z, int K, int Kp, int64_t ncol, int C, int M, int 
   if (k < K)
     for (int c = 0; c < C; ++c)
       v += X[(zr>=0 ? int64_t(zr*Z+z)*K + k : int64_t(k)) * ncol + woff + c] * double(hz[int64_t(z) * C + c]) * double(W[int64_t(c) * M + o]);
-  G[i] = fp(cg * v);
-  Gt[int64_t(o) * ZK + zk] = fp(cg * v);
+  G[i] = Out(cg * v);
+  if (Gt) Gt[int64_t(o) * ZK + zk] = Out(cg * v);
 }
 
 // ============================================================================ ops
@@ -1722,6 +1724,10 @@ struct CConv : COp {
     DBuf<fp> hz, Qf, Qt;  // [Z][C], [paths][Z Kp][C] and transposed
     std::vector<int64_t> goff;  // per pair: offset into G and Gt
     DBuf<fp> G, Gt;  // per pair and receiver element: [Z Kp][mul_out] and transposed
+    // the same matrices for the tcgen05 kernel (tc5_pack), made from unrounded ones (exact, one at a time)
+    DBuf<double> exact;
+    DBuf<unsigned char> tc5_w;
+    DBuf<float> tc5_f;
     // mixed precision (#746): the forward products on k_lin_mx (mx_basis_split, mx_basis_fwd): Qf per path (slot
     // i), then G per pair and receiver element as G holds them (at paths Z Kp C + goff, slot mx_gslot), as split-fp16
     // weights, the low halves mxoff later; their exponents mxs
@@ -2764,6 +2770,7 @@ struct CConv : COp {
       size_t fr = 0, tot = 0;
       if (cudaMemGetInfo(&fr, &tot) != cudaSuccess || nP * sizeof(fp) / 32 * 33 + beside > fr) {
         cudaGetLastError();
+        if (E.whole_view && fixed_mb < 0) E.keep_less(out);
         return false;
       }
       try {
@@ -3141,6 +3148,51 @@ struct CConv : COp {
       fprintf(stderr, "conv basis: the folded node_div scaled in the products (%s)\n", mode == 1 ? "forward" : "backward");
     said[mode] = true;
   }
+  // Q and G for the products on tcgen05: from their float64 values, which three fp16 numbers keep to more than fp32
+  void tc5_basis(CudaEngineImpl& E) {
+    if (!tc5_wanted(E) || !E.tc5.ready) return;
+    const int64_t C = host.C, ZK = int64_t(bs.Z) * bs.Kp, np = int64_t(host.ins.size());
+    const int zn = (bs.lf.per_elem || bs.projected) ? bs.Z : 1;
+    auto width = [&](size_t q) { return int64_t(bs.lf.ir_out->b[size_t(bs.lf.paths[size_t(bs.fpairs[q][1])].second)].mul); };
+    int64_t bytes = np * (tc5_bytes(ZK, C) + tc5_bytes(C, ZK)), factors = np * (tc5_factors(ZK, C) + tc5_factors(C, ZK));
+    int64_t largest = np * ZK * C;
+    for (size_t q = 0; q < bs.fpairs.size(); ++q) {
+      const int64_t M = width(q);
+      bytes += zn * (tc5_bytes(ZK, M) + tc5_bytes(M, ZK));
+      factors += zn * (tc5_factors(ZK, M) + tc5_factors(M, ZK));
+      largest = std::max(largest, ZK * M);
+    }
+    bs.tc5_w.ensure_exact(size_t(bytes));
+    bs.tc5_f.ensure_exact(size_t(factors));
+    bs.exact.ensure_exact(size_t(largest));
+    unsigned char* w = bs.tc5_w.p;
+    float* f = bs.tc5_f.p;
+    auto pack = [&](const double* B, const fp* forward, const fp* backward, int64_t n) {  // B [ZK][n]
+      for (const bool back : {false, true}) {
+        const int64_t k = back ? n : ZK, m = back ? ZK : n;
+        tc5_pack(E, B, 1, k, m, back, w, f);
+        E.tc5.packs[{back ? backward : forward, false}] = {w, f, k, m};
+        w += tc5_bytes(k, m);
+        f += tc5_factors(k, m);
+      }
+    };
+    k_basis_q<double><<<nblocks(np * ZK * C, 256), 256, 0, E.stream>>>(int(np), bs.Z, bs.K, bs.Kp, bs.ncol, int(C), bs.X.p, bs.hz.p,
+                                                                       bs.woff.p, bs.cg.p, bs.exact.p, nullptr);
+    for (int64_t p = 0; p < np; ++p) pack(bs.exact.p + p * ZK * C, bs.Qf.p + p * ZK * C, bs.Qt.p + p * ZK * C, C);
+    for (size_t q = 0; q < bs.fpairs.size(); ++q) {
+      const auto [p, k] = bs.fpairs[q];
+      const int64_t M = width(q), Mi = bs.lf.ir_in->b[size_t(bs.lf.paths[size_t(k)].first)].mul;
+      for (int zr = 0; zr < zn; ++zr) {
+        const fp* W = bs.lf.W[size_t(k)] + (bs.lf.per_elem ? int64_t(bs.elements[zr]) * Mi * M : 0);
+        k_basis_g<double><<<nblocks(ZK * M, 256), 256, 0, E.stream>>>(bs.Z, bs.K, bs.Kp, bs.ncol, int(C), int(M), bs.projected ? zr : -1,
+                                                                      bs.X.p, bs.hz.p, host.ins[size_t(p)].w_off - bs.lo,
+                                                                      bs.cgh[size_t(p)], W, bs.exact.p, nullptr);
+        const int64_t go = bs.goff[q] + zr * ZK * M;
+        pack(bs.exact.p, bs.G.p + go, bs.Gt.p + go, M);
+      }
+    }
+    CK(cudaGetLastError());
+  }
   // h_z, Q and the folded G for the elements with nodes in this call, when one of them has none yet (h_z is a
   // per-element constant: the input is embed -> linear of the species)
   void basis_hzq(CudaEngineImpl& E) {
@@ -3168,6 +3220,7 @@ struct CConv : COp {
     }
     CK(cudaGetLastError());
     mx_basis_split(E);
+    tc5_basis(E);
     bs.ready = true;
   }
   // TM_CONV_BASIS_FOLD (default on in fp64 and with the hidden-layer basis; 0 off, 1 on): when this conv's output is read by one plain linear alone (and is no
