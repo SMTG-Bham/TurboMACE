@@ -1021,8 +1021,7 @@ __attribute__((always_inline)) inline void tile_w(const TileArgs& a, int j, int6
 // to a third, and a last pass multiplies it by dR/dr (the results differ in rounding only). The block is that of
 // recv_block, or of op_block when SEND (the hubs are input components and their dE/dH goes to ghb).
 //   a.gr += gw * (B + t (2 C + 3 t D))   lane by lane: the block's part of dE/dr, without the interval's 1 / h
-// Default: on for x86 with FMA, and in fp32 for the x86 base build. In fp64 the base build has too few registers: the
-// weights of an instruction of several blocks are evaluated in each, which cost more than the scratch rows saved.
+// Default: on for x86 with FMA, and in fp32 for the x86 base build, where the scratch rows are 2 to 4% faster in fp64.
 // Other CPUs keep the scratch rows (not measured there).
 #if defined(__x86_64__) || defined(_M_X64)
 #if defined(__FMA__)
@@ -1122,6 +1121,77 @@ struct BsplineRow {
     }
   }
 };
+// Weights that a WeightFn formed: a row of n_out of them, and their derivatives after it.
+template <class VT>
+struct ReadyRow {
+  const real* const w;
+  const int64_t n;
+  explicit __attribute__((always_inline)) ReadyRow(const RowRef& a) : w(static_cast<const real*>(a.row)), n(a.n_out) {}
+  __attribute__((always_inline)) inline void eval(int64_t o, typename VT::v& x, typename VT::v& dx) const {
+    x = simd::in_reg(VT::load(w + o));
+    dx = VT::load(w + n + o);
+  }
+};
+// The kernels with 32-byte vectors take their weights from a WeightFn on x86: 16 registers don't hold the numbers of the
+// edge beside the kernel's own, and an instruction of several blocks would form its weights in each of them.
+#if defined(__x86_64__) || defined(_M_X64)
+template <class VT>
+constexpr bool kReadyWeights = std::is_same_v<VT, TileY>;
+#else
+template <class VT>
+constexpr bool kReadyWeights = false;
+#endif
+template <class VT>
+using CubicSource = std::conditional_t<kReadyWeights<VT>, ReadyRow<VT>, CubicRow<VT>>;
+template <class VT>
+using BsplineSource = std::conditional_t<kReadyWeights<VT>, ReadyRow<VT>, BsplineRow<VT>>;
+// The first n weights of an edge (whole vectors) and, with DER, their derivatives after them.
+template <bool DER, class VT>
+__attribute__((noinline)) void cubic_weights(const RowRef& a, real* w, int64_t n) {
+  const CubicRow<VT> row(a);
+  for (int64_t o = 0; o < n; o += VT::W) {
+    typename VT::v x, dx;
+    row.eval(o, x, dx);
+    VT::store(w + o, x);
+    if constexpr (DER) VT::store(w + n + o, dx);
+  }
+}
+template <bool DER, class VT>  // (the sums of BsplineRow, its broadcasts once)
+__attribute__((noinline)) void bspline_weights(const RowRef& a, real* w, int64_t n) {
+  typedef typename VT::v vec;
+  constexpr bool fp64 = std::is_same_v<real, double>;
+  constexpr int N = fp64 ? 6 : 5;
+  constexpr int order[2][6] = {{4, 0, 3, 1, 2, 0}, {2, 3, 1, 4, 0, 5}};
+  const real* const p = static_cast<const real*>(a.row) + a.woff;
+  const int64_t st = a.n_out;
+  const real* row[N];  // fp32: the third row, plus the differences of the others from it
+  vec c[N], d[N];
+  TM_CONV_TILE_UNROLL
+  for (int i = 0; i < N; ++i) {
+    const int k = order[fp64][i];
+    row[i] = p + k * st + (fp64 ? 0 : st / 2);
+    c[i] = VT::bcast(a.t[k]);
+    if constexpr (DER) d[i] = VT::bcast(a.t[6 + k]);
+  }
+  for (int64_t o = 0; o < n; o += VT::W) {
+    vec v = simd::in_reg(VT::load(row[0] + o)), x = c[0] * v, y;
+    if constexpr (DER) y = d[0] * v;
+    TM_CONV_TILE_UNROLL
+    for (int i = 1; i < N; ++i) {
+      v = simd::in_reg(VT::load(row[i] + o));
+      x = simd::vmadd(c[i], v, x);
+      if constexpr (DER) y = simd::vmadd(d[i], v, y);
+    }
+    if constexpr (!fp64) x = VT::load(p + 2 * st + o) + x;
+    VT::store(w + o, x);
+    if constexpr (DER) VT::store(w + n + o, y);
+  }
+}
+using WeightFn = void (*)(const RowRef&, real*, int64_t);
+template <bool DER, class VT>
+inline WeightFn weight_fn(bool bspline) {
+  return bspline ? &bspline_weights<DER, VT> : &cubic_weights<DER, VT>;
+}
 #if defined(__GNUC__) && !defined(__clang__) && !defined(__CUDACC__)
 #define TM_ROW_UNROLL _Pragma("GCC unroll 16")
 #else
@@ -2159,8 +2229,8 @@ struct ConvOp : Op {
 #endif
           {
             B.fn = recv_store && first ? recv_block_fn<true, TileY>(nh, np) : recv_block_fn<false, TileY>(nh, np);
-            B.row_fn[0] = row_block_fn<false, TileY>(nh, np);
-            B.row_fn[1] = row_block_fn<false, TileY, BsplineRow<TileY>>(nh, np);
+            B.row_fn[0] = row_block_fn<false, TileY, CubicSource<TileY>>(nh, np);
+            B.row_fn[1] = row_block_fn<false, TileY, BsplineSource<TileY>>(nh, np);
           }
           first = false;
           B.hub_off = int32_t(rb_hub.size());
@@ -2240,8 +2310,8 @@ struct ConvOp : Op {
 #endif
           {
             B.fn = recv_store && first ? op_block_fn<true, TileY>(nh, np) : op_block_fn<false, TileY>(nh, np);
-            B.row_fn[0] = row_block_fn<true, TileY>(nh, np);
-            B.row_fn[1] = row_block_fn<true, TileY, BsplineRow<TileY>>(nh, np);
+            B.row_fn[0] = row_block_fn<true, TileY, CubicSource<TileY>>(nh, np);
+            B.row_fn[1] = row_block_fn<true, TileY, BsplineSource<TileY>>(nh, np);
           }
           first = false;
           B.hub_off = int32_t(ob_hub.size());
@@ -2459,6 +2529,10 @@ struct ConvOp : Op {
   static void tile_fns(int d1, int d2, uint64_t mask, TileFn (&fn)[3][2], bool* ex) {
     fn[kTileRows][0] = tile_fn<kTileRows, true, VT, NV>(d1, d2, mask, ex);
     fn[kTileRows][1] = tile_fn<kTileRows, false, VT, NV>(d1, d2, mask, ex);
+    if constexpr (kReadyWeights<VT>) {
+      for (int f = 0; f < 2; ++f) fn[kTileSpline][f] = fn[kTileBspline][f] = fn[kTileRows][f];
+      return;
+    }
     fn[kTileSpline][0] = tile_fn<kTileSpline, true, VT, NV>(d1, d2, mask, ex);
     fn[kTileSpline][1] = tile_fn<kTileSpline, false, VT, NV>(d1, d2, mask, ex);
     fn[kTileBspline][0] = tile_fn<kTileBspline, true, VT, NV>(d1, d2, mask, ex);
@@ -2715,6 +2789,8 @@ struct ConvOp : Op {
     if (why) return false;
     const bool fused = mode == 2;
     const int wsrc = !spline ? kTileRows : layout == 4 ? kTileBspline : kTileSpline;
+    const bool ready = kReadyWeights<TileY> && spline && !tl_zmm;  // the kernels read weights that a WeightFn formed
+    const WeightFn weights = weight_fn<false, TileY>(layout == 4);
     const int64_t N = g.N, Cn = C;
     const real* H = eng.val(in[0]).data.data();
     const Value& Yv = eng.val(in[1]);
@@ -2737,7 +2813,7 @@ struct ConvOp : Op {
       Ys.resize(size_t(nY * TEP));
       Tt.resize(size_t(tl_ndense * TEP));
       tfb.resize(size_t(TEP) * (layout == 4 ? 6 : 1));
-      if (scratch) ws.resize(size_t(TE * wncol));
+      if (scratch || ready) ws.resize(size_t(TE * (scratch ? wncol : Cn)));
       hp.resize(size_t(nib * TE));
       wp.resize(size_t(TE));
       seen.assign(size_t(nob), 0);
@@ -2749,6 +2825,9 @@ struct ConvOp : Op {
       a.ilv = layout == 3;
       a.tep = TEP;
       a.Cn = Cn;
+      RowRef ref;
+      ref.plain = layout == 2, ref.n_out = n_out;
+      const void* table[64];
       int64_t tile[64];
       int64_t i = g.row_ptr[n];
       const int64_t i0 = i, i1 = g.row_ptr[n + 1];
@@ -2777,7 +2856,9 @@ struct ConvOp : Op {
           }
         }
         if (ne == 0) break;
-        if (spline) R.R->spline_rows(g, tile, ne, wp.data(), tfb.p, layout == 4 ? 6 : 1, nullptr);
+        if (spline) R.R->spline_rows(g, tile, ne, ready ? table : wp.data(), tfb.p, layout == 4 ? 6 : 1, nullptr);
+        if (ready)
+          for (int j = 0; j < ne; ++j) wp[size_t(j)] = ws.p + j * Cn;
         // the tile's pair coefficients T[pair row][edge], each as pair_T forms it for one edge
         for (size_t p = 0; p < npair; ++p) {
           real* __restrict tr = Tt.p + tl_pt_dst[p] * TEP;
@@ -2794,6 +2875,14 @@ struct ConvOp : Op {
           const TileIns& t = tl[ii];
           a.hb = hp.data() + size_t(I.in_block) * size_t(TE);
           a.woff = spline ? R.R->spline_slot(I.w_off) : I.w_off - wcol0;
+          if (ready) {  // the instruction's weights of the tile's edges
+            ref.woff = a.woff, a.woff = 0;
+            for (int j = 0; j < ne; ++j) {
+              ref.row = table[j];
+              std::copy_n(tfb.p + j * (layout == 4 ? 6 : 1), layout == 4 ? 6 : 1, ref.t);
+              weights(ref, ws.p + j * Cn, Cn);
+            }
+          }
           a.T = Tt.p + t.doff * TEP;
           a.rows = tl_rows.data() + t.rows_off;
           a.ab = O.at(ir_out.b[I.out_block].off, ir_out.block_dim(I.out_block), n);
@@ -3030,7 +3119,16 @@ struct ConvOp : Op {
     const int64_t Cn = C;
     const real* Y = Yd + e * nY;
     real* gY = Yg + e * nY;
-    V::store(a.gr, V::zero());
+    constexpr bool ready = kReadyWeights<V>;  // the kernels read weights that a WeightFn formed
+    thread_local ScratchBuf ws;
+    RowArgs formed;
+    if constexpr (ready) {
+      ws.resize(size_t(2 * Cn));
+      formed.row = ws.p, formed.n_out = Cn, formed.woff = 0;
+    }
+    RowArgs& ra = ready ? formed : a;
+    const WeightFn weights = weight_fn<true, V>(bs);
+    V::store(ra.gr, V::zero());
     for (size_t ii = 0; ii < ins.size(); ++ii) {
       const Instr& I = ins[ii];
       const auto& Bi = ir_in.b[I.in_block];
@@ -3038,6 +3136,7 @@ struct ConvOp : Op {
       const real* hb = H + N * Bi.off + hn * I.d1 * Cn;
       const real* gob = GO.at(Bo.off, I.d2 * Cn, gn);
       a.woff = woff[ii];
+      if constexpr (ready) weights(a, ws.p, Cn);
       real* gt = gT + t_off[ii];
       const real* T = Y + I.sh_off;
       if (!I.direct_y) {
@@ -3047,14 +3146,14 @@ struct ConvOp : Op {
       if constexpr (SEND) {
         for (int32_t bi = ob_ptr[ii]; bi < ob_ptr[ii + 1]; ++bi) {
           const OpBlock& B = oblk[size_t(bi)];
-          B.row_fn[bs](hb, gob, ob_hub.data() + B.hub_off, ob_part.data() + B.pair_off, ob_pid.data() + B.pair_off, T, a, gt,
+          B.row_fn[bs](hb, gob, ob_hub.data() + B.hub_off, ob_part.data() + B.pair_off, ob_pid.data() + B.pair_off, T, ra, gt,
                    gacc + Bi.off, Cn);
         }
       } else {
         for (int32_t bi = rb_ptr[ii]; bi < rb_ptr[ii + 1]; ++bi) {
           const RecvBlock& B = rblk[size_t(bi)];
           B.row_fn[bs](B.by_m1 ? hb : gob, B.by_m1 ? gob : hb, rb_hub.data() + B.hub_off, rb_part.data() + B.pair_off,
-                   rb_pid.data() + B.pair_off, T, a, gt, nullptr, Cn);
+                   rb_pid.data() + B.pair_off, T, ra, gt, nullptr, Cn);
         }
       }
       if (pm_direct) continue;
@@ -3065,7 +3164,7 @@ struct ConvOp : Op {
     }
     if (pm_direct)
       for (int64_t p = 0; p < n_pairs_total; ++p) gY[p] += gT[p];
-    gr[e] += simd::hsum_inl<real>(V::load(a.gr)) * inv_h;
+    gr[e] += simd::hsum_inl<real>(V::load(ra.gr)) * inv_h;
   }
 #ifdef TM_CONV_TILE_ZMM_BUILD
   std::vector<std::array<std::array<PassFn, 2>, 2>> pass_;  // per instruction: [cubic, B-spline][SEND]
