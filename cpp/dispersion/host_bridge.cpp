@@ -107,13 +107,14 @@ struct HostDispersionContext::Impl {
   }
 
   // Native evaluation of bohr positions; returns the native result. Two threads that share a core are separated before.
-  // With threads on all cores they keep them during the call, unless it is as short as that takes.
+  // With threads on all cores they keep them during calls of more than 5 ms: this takes 0.1 to 0.2 ms with 96 threads,
+  // and a shorter call has too few loops to lose much before the next one looks at the threads.
   vanderfast::HostResult run(const vanderfast::Geometry& geometry, unsigned properties, std::vector<double>* charges) {
 #ifdef TURBOMACE_OPENMP
     const int threads = omp_get_max_threads();
     pool.start(threads);
     std::optional<turbomace::HoldThreads> hold;
-    if (pool.usual() == 0.0 || pool.usual() > 0.3) hold.emplace(threads);
+    if (pool.usual() == 0.0 || pool.usual() > 5.0) hold.emplace(threads);
 #endif
     const auto start = std::chrono::steady_clock::now();
     auto result = evaluate(geometry, properties, charges);

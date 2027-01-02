@@ -338,9 +338,10 @@
   `TM_EEQ_MINRES=1024` for the previous code.
 
 - D3 and D4 on the CPU separate two threads that the kernel leaves on one core, as
-  models do, and keep them apart during a call when there is a thread for every
-  core. On nodes with 72 and 96 cores a single call could take a second instead of
-  some milliseconds. Set `TM_SEPARATE_THREADS=0` to turn it off.
+  models do, and keep them apart during calls of more than 5 ms when there is a
+  thread for every core. On a node with 96 cores up to 16% of the time went into
+  single calls that took up to a second instead of some milliseconds. Set
+  `TM_SEPARATE_THREADS=0` to turn it off.
 
 - The [three-body term of D3 and D4 on the CPU](docs/guide/dispersion.md#cpu-performance)
   runs 2 to 4 times as fast for crystals and water on nodes with 72 and 96 Xeon

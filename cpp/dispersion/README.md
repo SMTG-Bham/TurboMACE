@@ -125,7 +125,7 @@ of two matrices of phase factors. In the gradient the reciprocal sums of all pai
 follow from the structure factors of the charges and of their adjoint, in a time
 that grows with the number of atoms alone.
 
-Below 12,288 atoms (4,096 without AVX-512) the charge equations are solved by a Cholesky factorisation of
+Below 12,288 atoms (6,144 without AVX-512) the charge equations are solved by a Cholesky factorisation of
 the lower triangle of the matrix (`src/host/host_cholesky.hpp`), in blocks of 64
 rows and products of tiles that stay in registers. It starts at the last row, so
 every step runs along rows. The adjoint equations of the gradient use it again. Larger

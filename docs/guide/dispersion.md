@@ -104,7 +104,7 @@ The three-body term of D3 and D4 also takes its triangles from the sorted column
 
 Beside a model in `fp32`, the terms of the triangles are evaluated in float32 and added up in float64. This makes the three-body term 1.4 to 1.8 times as fast. Energies change by less than 1e-9 eV/atom and forces by up to 6e-9 eV/Å, far less than the model's own error in `fp32`. `TM_ATM_FP32=0` keeps float64. A correction that you evaluate without a model uses float64, and so do models on Metal and HIP.
 
-D4's charge model sums over all pairs of atoms and solves for the charges with a matrix of their interactions. Its memory grows with the square of the number of atoms: 110 MB for 5,000 atoms. Its time grows with the square too, or a little faster below 12,288 atoms (4,096 without AVX-512), where a factorisation of the matrix is faster than the iterations that larger systems take (`TM_EEQ_MINRES`). `TM_EEQ_VECTORS=0` takes these sums one pair at a time, as versions up to 0.1.1 did.
+D4's charge model sums over all pairs of atoms and solves for the charges with a matrix of their interactions. Its memory grows with the square of the number of atoms: 110 MB for 5,000 atoms. Its time grows with the square too, or a little faster below 12,288 atoms (6,144 without AVX-512), where a factorisation of the matrix is faster than the iterations that larger systems take (`TM_EEQ_MINRES`). `TM_EEQ_VECTORS=0` takes these sums one pair at a time, as versions up to 0.1.1 did.
 
 The table gives warm-call timings for the correction and the underlying model, measured with neighbour lists.
 
