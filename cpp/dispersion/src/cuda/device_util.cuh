@@ -58,6 +58,12 @@ __device__ __forceinline__ int species(const GeometryView& g, int i) {
   return static_cast<int>(g.pos[i].w);
 }
 
+// {j, n0, n1, n2} of an edge
+__device__ __forceinline__ int4 edge_site(const GraphView& graph, long long e) {
+  if (graph.high == nullptr) return graph.code.decode(graph.sites[e]);
+  return graph.code.decode(static_cast<unsigned long long>(graph.high[e]) << 32 | graph.sites[e]);
+}
+
 __device__ __forceinline__ math::Vec3 edge_displacement(const GeometryView& g, math::Vec3 xi,
                                                         int4 edge) {
   return math::site_displacement(xi, position(g, edge.x), edge.y, edge.z, edge.w, g.cell);

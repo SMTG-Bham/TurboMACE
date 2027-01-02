@@ -452,6 +452,26 @@ def test_tiles_match_the_kernels_of_large_cells(single, cuda):
         np.testing.assert_allclose(value, reference, rtol=0, atol=(1e-5 if single else 1e-11) * np.abs(reference).max(), err_msg=key)
 
 
+@pytest.mark.parametrize("single", [False, True])
+@pytest.mark.parametrize("species", [(8, 1), (22, 38, 8, 6, 1, 79, 17)])
+@pytest.mark.parametrize("model", ["d3", "d4"])
+def test_three_body_term_matches_the_host(model, species, single, cuda, monkeypatch):
+    """Rows of several tiles, with few species (in shared memory) and with many (read from global memory)."""
+    from ase.build import bulk
+
+    monkeypatch.setenv("TM_D3_FP32", str(int(single)))
+    rng = np.random.default_rng(4)
+    atoms = bulk("Cu", cubic=True) * (3, 2, 2)
+    x, numbers = atoms.positions + rng.normal(scale=0.15, size=(48, 3)), rng.choice(species, size=48).astype(np.int32)
+    config, pairs = (Dispersion(model=model, method="pbe", atm=atm, cutoff={"cn": 6, "disp2": 8, "disp3": 7}) for atm in (True, False))
+    gpu, host, without = (c.create_context(numbers, device=d).evaluate(x, np.array(atoms.cell), [True] * 3, True, True, True)
+                          for c, d in ((config, cuda), (config, "cpu"), (pairs, "cpu")))
+    for key in ("energy", "forces", "virial", "node_energy"):
+        scale = np.abs(host[key] - without[key]).max()  # of the three-body term
+        assert scale > 0
+        np.testing.assert_allclose(gpu[key], host[key], rtol=0, atol=(1e-5 if single else 1e-9) * scale + 1e-10, err_msg=key)
+
+
 def test_batch_of_d3_with_many_pairs(cuda, monkeypatch):
     """Systems that need the pair sums in parts, with a thread per pair instead of a warp."""
     from ase.build import bulk

@@ -20,6 +20,11 @@ struct PencilView {
   const int* atom;         // [n] the atom of each place in that order
   const int* bin_start;    // [bins + 1]
   std::int32_t n;
+  const int* rows;         // [count] the places of the atoms to evaluate; null for all
+  std::int32_t count;
+
+  // The place of the atom that a warp evaluates, or -1 beyond the last one.
+  __device__ __forceinline__ int place(int warp) const { return warp >= count ? -1 : rows == nullptr ? warp : rows[warp]; }
 };
 
 // What the evaluation found wrong with the positions, as bits of flags().
@@ -35,7 +40,9 @@ class PencilSearch {
   // ``single``: also the coordinates for the kernels in single precision.
   bool sort(const GeometryView& geometry, const Lattice& lattice, double cutoff, bool single);
 
+  // The view for the ``count`` atoms of ``atoms`` (on the device) alone, or for all without.
   PencilView view() const noexcept;
+  PencilView view_of(const int* atoms, std::int32_t count);
   unsigned long long* flags() noexcept { return scalars_.data(); }
 
   // Copy the flags at this point of the stream, and wait until they are there.
@@ -50,7 +57,7 @@ class PencilSearch {
   Event sent_;
   DeviceBuffer<unsigned long long> scalars_;  // the flags, and the ends of the open directions
   PinnedBuffer<unsigned long long> host_scalars_;
-  DeviceBuffer<int> key_, sorted_key_, index_, atom_, bin_start_;
+  DeviceBuffer<int> key_, sorted_key_, index_, atom_, bin_start_, rows_;
   DeviceBuffer<double4_32a> pos_;
   DeviceBuffer<int4> whole_;
   DeviceBuffer<unsigned char> sort_temp_;
@@ -78,6 +85,19 @@ void launch_pencil_contract(const PencilView& v, const ModelView& m, const doubl
 template <class Real>
 void launch_pencil_pair(const PencilView& v, const ModelView& m, double cutoff, const double* w, const double* dw,
                         const Real* u, Real* dEdcn, const AccumView& acc, cudaStream_t stream);
+
+// The pair term of D4, whose weights also depend on the charges (``dwq`` is their derivative), in double precision. With
+// ``dw`` the derivatives by coordination number and charge are added to acc.g and acc.gq, in the order of the atoms.
+void launch_pencil_pair_d4(const PencilView& v, const ModelView& m, double cutoff, const double* w, const double* dw,
+                           const double* dwq, const double* u, const AccumView& acc, cudaStream_t stream);
+
+// ``values`` with ``kRefPad`` numbers for each atom in the grid's order, from ``by_atom``.
+void launch_to_grid(const PencilView& v, const double* by_atom, double* values, cudaStream_t stream);
+
+// ``by_atom`` from ``values`` in the grid's order, and the sum of both in that order.
+void launch_to_atoms(const PencilView& v, const double* values, double* by_atom, cudaStream_t stream);
+template <class Real>
+void launch_add_by_atom(const PencilView& v, const double* by_atom, Real* values, cudaStream_t stream);
 
 // The gradient and virial through the coordination numbers.
 template <class Real>

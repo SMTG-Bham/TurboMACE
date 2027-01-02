@@ -465,6 +465,64 @@ def test_charged_dispersion_correction_and_restart(device, variant_cases, tmp_pa
         pimd(waters, base, **dict(opts, steps=3, contraction=Contraction(base, beads=1)))
 
 
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.cuda)])
+@pytest.mark.parametrize("method, beads, interval, max_atoms", [("d3", 2, 1, None), ("d3", 4, 1, None), ("d4", 1, 2, 7),
+                                                                ("d4", 4, 2, None)])
+def test_a_dispersion_correction_needs_no_network(device, method, beads, interval, max_atoms, variant_cases, monkeypatch,
+                                                  tmp_path):
+    """A full model that adds dispersion to the base model evaluates the correction alone, and a ``Dispersion`` needs no
+    second model. Results and checkpoints are the same."""
+    from ase.build import molecule
+    from turbomace import Dispersion, _core, load
+    from turbomace.pimd import forces
+
+    if device == "cuda" and not cuda_available():
+        pytest.skip("requires CUDA")
+    if not getattr(_core, "has_dispersion" if device == "cuda" else "has_host_dispersion", False):
+        pytest.skip("requires native dispersion")
+    (program, _), = variant_cases("embedding")
+    waters = [molecule("H2O", cell=[6.0, 6.5, 7.0], pbc=True) for _ in range(2)]
+    for i, atoms in enumerate(waters):
+        atoms.info.update(total_charge=(-1.0, 1.0)[i], total_spin=2.0)
+
+    dispersion = Dispersion(model=method, method="pbe")
+
+    def run(steps=4, loaded=True, **options):
+        base = load(program, device=device, radial="exact")
+        full = load(program, device=device, radial="exact", dispersion=dispersion) if loaded else dispersion
+        out = pimd(waters, base, beads=4, steps=steps, contraction=Contraction(full, beads=beads, interval=interval),
+                   max_atoms=max_atoms, log_interval=2, log_stress=True, seed=3, temperature=300, timestep=0.3, **options)
+        assert np.ptp(out[0].beads, axis=0).max() > 0.01
+        assert base.dispersion is None
+        np.testing.assert_array_equal(base.compute(waters)["energy"],
+                                      load(program, device=device, radial="exact").compute(waters)["energy"])
+        return out
+
+    def compare(runs, others):
+        for a, b in zip(runs, others):
+            np.testing.assert_allclose(a.beads, b.beads, rtol=0, atol=1e-9)
+            for key in a.log.dtype.names:
+                np.testing.assert_allclose(a.log[key], b.log[key], rtol=1e-8, atol=1e-8, err_msg=key)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(forces, "_adds_correction", lambda *models: False)
+        expected = run()
+    monkeypatch.setattr(forces, "_twin", None)  # no further model
+    compare(run(), expected)
+    run(steps=2, checkpoint_dir=tmp_path)
+    compare(run(checkpoint_dir=tmp_path, loaded=False), expected)
+
+
+def test_a_dispersion_contraction_needs_a_plain_model(variant_cases):
+    from turbomace import Dispersion, load
+
+    dispersion = Dispersion(model="d2", method="pbe")
+    (program, _), = variant_cases("residual")
+    for model in (HarmonicTrap(K1), load(program, dispersion=dispersion)):
+        with pytest.raises(ValueError, match="without one"):
+            pimd(_hydrogens(1), model, beads=4, steps=1, contraction=Contraction(dispersion, beads=1))
+
+
 def test_common_contraction_intervals():
     from examples.pimd.dispersion_contraction import common_intervals
 

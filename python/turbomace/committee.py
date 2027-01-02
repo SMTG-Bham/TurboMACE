@@ -13,7 +13,7 @@ evaluates the shared layers once: the mean energy, forces and stress in one pass
 
 import numpy as np
 
-from .composition import _SumEvaluator, _sum_outputs
+from .composition import _SumEvaluator, _sum_outputs, without_correction
 from ._evaluation import make_evaluator
 from ._committee_mean import CommitteeMergeError, mean_program
 from ._memory import share_workspace
@@ -24,6 +24,13 @@ __all__ = ["Committee", "CommitteeCalculator", "CommitteeMergeError", "mean_mode
 _KEYS = ("energy", "forces", "stress", "node_energy")
 #: MACELES outputs, averaged when every member returns them (a committee of MACELES models).
 _LES_KEYS = ("latent_charges", "les_energy", "les_node_energy")
+
+
+def _same_correction(models):
+    """Whether all ``models`` have the same D2, D3 or D4 correction, in the same precision."""
+    kinds = [(m.dispersion, m._dispersion_state._context_options)
+             for m in models if getattr(getattr(m, "dispersion", None), "model", None) in ("d2", "d3", "d4")]
+    return len(kinds) == len(models) and all(kind == kinds[0] for kind in kinds)
 
 
 class Committee:
@@ -122,24 +129,12 @@ class Committee:
                                   host_graph=lambda: graph(m))
             return m._compute_built(atoms_list, *graph(m), forces, stress, node_energy, single)
 
-        basis = self._basis if self.max_force_dev is None else None
-        if basis is None:
-            members = [evaluate(m) for m in self.models]
-        else:
-            members = [evaluate(self.models[i]) for i in basis[0]]
-            # If subtracting absolute energies loses half the available digits or more,
-            # differences between members may be dominated by native summation roundoff.
-            # Recover the remaining members directly, reusing the graph and selected results.
-            unit = np.finfo(np.float32 if self.precision == "fp32" else np.float64).eps
-            unstable = False
-            for key in ("energy", "node_energy"):
-                if len(members) > 1 and key in members[0]:
-                    values = np.stack([m[key] for m in members])
-                    unstable |= bool(np.any(np.ptp(values, axis=0) < np.sqrt(unit) * np.abs(values[0])))
-            if unstable or any(not np.isfinite(value).all() for member in members for value in member.values()):
-                known = dict(zip(basis[0], members))
-                members = [known[i] if i in known else evaluate(m) for i, m in enumerate(self.models)]
-                basis = None
+        shared = self.models if _same_correction(self.models) else ()
+        with without_correction(*shared):
+            members, basis = self._members(evaluate)
+        if shared and atoms_list:  # once for all members
+            correction = self.models[0]._compute_correction(atoms_list, forces, stress, node_energy, single)
+            members = [{k: r[k] + correction[k] if k in correction else r[k] for k in r} for r in members]
 
         out = {}
         for k in _KEYS + _LES_KEYS:
@@ -163,6 +158,28 @@ class Committee:
                 if k in out:
                     out[k] = float(out[k])
         return out
+
+    def _members(self, evaluate):
+        """The results of all members, or of the members of the affine basis, and that basis or ``None``."""
+        basis = self._basis if self.max_force_dev is None else None
+        if basis is None:
+            members = [evaluate(m) for m in self.models]
+        else:
+            members = [evaluate(self.models[i]) for i in basis[0]]
+            # If subtracting absolute energies loses half the available digits or more,
+            # differences between members may be dominated by native summation roundoff.
+            # Recover the remaining members directly, reusing the graph and selected results.
+            unit = np.finfo(np.float32 if self.precision == "fp32" else np.float64).eps
+            unstable = False
+            for key in ("energy", "node_energy"):
+                if len(members) > 1 and key in members[0]:
+                    values = np.stack([m[key] for m in members])
+                    unstable |= bool(np.any(np.ptp(values, axis=0) < np.sqrt(unit) * np.abs(values[0])))
+            if unstable or any(not np.isfinite(value).all() for member in members for value in member.values()):
+                known = dict(zip(basis[0], members))
+                members = [known[i] if i in known else evaluate(m) for i, m in enumerate(self.models)]
+                basis = None
+        return members, basis
 
     def mean_model(self, weights=None):
         """The members' mean as one model that evaluates their shared layers once (see :func:`mean_model`).
@@ -212,9 +229,12 @@ class _CommitteeEvaluator(_SumEvaluator):
 
         slots = self._slots(batch, positions, rebuild)
         rebuild = rebuild or batch.nl is None
-        parts = [(evaluator.evaluate(slot, positions, cell, rebuild=rebuild, virial=virial,
-                                     forces=forces, node_energy=node_energy), weight)
-                 for slot, (_, weight, evaluator) in zip(slots, self.terms)]
+        models = [model for model, _, _ in self.terms]
+        shared = models if _same_correction(models) else ()
+        with without_correction(*shared):
+            parts = [(evaluator.evaluate(slot, positions, cell, rebuild=rebuild, virial=virial,
+                                         forces=forces, node_energy=node_energy), weight)
+                     for slot, (_, weight, evaluator) in zip(slots, self.terms)]
         keys = ["energy"] + (["forces"] if forces else []) + (["dE_dstrain"] if virial else [])
         if node_energy:
             keys.append("node_energy")
@@ -226,6 +246,13 @@ class _CommitteeEvaluator(_SumEvaluator):
                 anchor = parts[0][0][key]
                 correction = sum(weight * (part[key].double() - anchor.double()) for part, weight in parts[1:])
                 result[key] = (anchor.double() + correction).to(anchor.dtype)
+        if shared:  # once for the mean, as it cancels in the deviations
+            evaluator, slot = self.terms[0][2], slots[0]
+            pbc, cells = evaluator.host_geometry(slot, cell, slot.nl)
+            charges = None if evaluator.charges is None else evaluator.charges[[item.index for item in batch.items]]
+            models[0]._add_correction(positions.contiguous(), slot.species, slot.system32, len(slot.counts), slot.nl["version"],
+                                      cell if cells is None else cells, pbc, charges,
+                                      *(result.get(key) for key in ("energy", "forces", "dE_dstrain", "node_energy")))
         if rebuild:
             batch.nl = dict(ref=slots[0].nl["ref"], version=slots[0].nl["version"], components=slots)
         if forces:
@@ -325,16 +352,17 @@ def CommitteeCalculator(committee, **kwargs):
     values under ``<name>_comm`` and the population variances under ``<name>_var``, and the per-atom force deviation
     ``force_dev``. ``kwargs`` are ASE's own calculator keywords.
     """
-    from ase.calculators.calculator import Calculator, all_changes
+    from ase.calculators.calculator import all_changes
 
     from ._stress import stress_volume
+    from .ase import _Calculator
 
     les = all(getattr(m, "is_les", False) for m in getattr(committee, "models", ()))
 
-    class _CommitteeCalculator(Calculator):
+    class _CommitteeCalculator(_Calculator):
         implemented_properties = ["energy", "free_energy", "forces", "stress", "energies"] + (["charges"] if les else [])
 
-        def __init__(self):
+        def __init__(self, committee, **kwargs):  # (a class is freed only by a collection, so it must not hold them)
             super().__init__(**kwargs)
             self.committee = committee
 
@@ -347,4 +375,4 @@ def CommitteeCalculator(committee, **kwargs):
 
     if not isinstance(committee, Committee):
         raise TypeError("CommitteeCalculator takes a turbomace.committee.Committee")
-    return _CommitteeCalculator()
+    return _CommitteeCalculator(committee, **kwargs)

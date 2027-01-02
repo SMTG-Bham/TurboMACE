@@ -461,9 +461,11 @@ class Contraction:
 
     Parameters
     ----------
-    full : TurboMACE, str or os.PathLike
+    full : TurboMACE, Dispersion, str or os.PathLike
         The model whose difference from ``model`` is contracted, on the same device. A path inherits the base
         precision, radial mode, spline tolerance and table budget. Pass a loaded model to choose other settings.
+        A :class:`~turbomace.Dispersion` is the difference itself, on the CPU or CUDA: ``model`` loaded a second time
+        with this correction gives the same results, but takes more memory.
     beads : int
         ``P2``, between 1 and the run's ``P``.
     interval : int
@@ -519,6 +521,44 @@ def _twin(tm):
                 spline_mem_budget=getattr(tm, "_spline_budget_option", None), dispersion=tm.dispersion)
 
 
+def _adds_correction(model, full):
+    """Whether ``full`` is ``model`` with the D2, D3 or D4 correction that :class:`_CorrectionForces` evaluates alone."""
+    from ..composition import corrected, same_program
+
+    settings = ("device", "precision", "radial", "spline_tol", "_spline_budget_option")
+    return (corrected(full) and hasattr(model, "program") and getattr(model, "dispersion", None) is None
+            and all(getattr(model, k, None) == getattr(full, k, None) for k in settings) and same_program(model.program, full.program))
+
+
+class _CorrectionForces(BeadForces):
+    """The dispersion correction of ``model`` alone. It finds its own pairs at every call, so no list goes stale."""
+
+    def __init__(self, model, state, **options):
+        super().__init__(model, state, **options)
+        self.polar = self.field_only = self.centroid_lists = False
+
+    def skin_bound(self, state):
+        import torch
+
+        return torch.zeros((), dtype=torch.float64, device=self.device)
+
+    def _build(self, p, x):
+        from .._graph_version import next_graph_version
+
+        p["graph"] = dict(version=next_graph_version(), cells=p["cells"].cpu().numpy(), pbc=p["pbc"].cpu().numpy())
+
+    def _call(self, p, x, virial):
+        import torch
+
+        (s0, s1), (r0, r1), graph = p["s"], p["r"], p["graph"]
+        shapes = dict(energy=(s1 - s0,), forces=(r1 - r0, 3), **(dict(dE_dstrain=(s1 - s0, 3, 3)) if virial else {}))
+        out = {k: torch.zeros(v, dtype=torch.float64, device=self.device) for k, v in shapes.items()}
+        charges = self.system_inputs.get("total_charges")
+        self.tm._add_correction(x[r0:r1].contiguous(), p["species"], p["system32"], s1 - s0, graph["version"], graph["cells"],
+                                graph["pbc"], None if charges is None else charges[s0:s1], *out.values())
+        return out
+
+
 class ContractedForces:
     """Force adapter of a contracted run (:class:`Contraction`): the interface of :class:`BeadForces`.
 
@@ -528,6 +568,9 @@ class ContractedForces:
     difference, so the bead sum is the contracted potential. Neighbour lists of all three are rebuilt together.
     On the full ring there is no transform. Both levels read the same positions and return the full model's
     own bead observables at a correction step.
+
+    Where ``full`` is ``model`` with a dispersion correction, the contracted beads evaluate the correction alone,
+    without the twin and the network of ``full``.
 
     With ``interval`` above 1 a call that names its ``step`` evaluates the difference at multiples of it only, and
     ``kicks`` holds the forces of the integrator: those of ``model`` plus ``interval`` times the difference, or plus
@@ -551,11 +594,12 @@ class ContractedForces:
             q2 = contract(self.T, state.q, self.blocks)
             self.st2 = dataclasses.replace(state, q=q2, p=torch.zeros_like(q2), extra={},
                                            image=None if state.image is None else state.image.clone())
-        self.full = BeadForces(full, self.st2, **options, **(full_inputs or {}))
+        alone = _adds_correction(self.main.tm, full)
+        self.full = (_CorrectionForces if alone else BeadForces)(full, self.st2, **options, **(full_inputs or {}))
         # On all beads the difference is to the values of ``main`` itself.
-        self.fast = self.main if self.P2 == self.P else BeadForces(_twin(self.main.tm), self.st2, **options,
-                                                                   **(base_inputs or {}))
-        self.levels = (self.main, self.full) + (() if self.fast is self.main else (self.fast,))
+        self.fast = (None if alone else self.main if self.P2 == self.P else
+                     BeadForces(_twin(self.main.tm), self.st2, **options, **(base_inputs or {})))
+        self.levels = (self.main, self.full) + (() if self.fast in (None, self.main) else (self.fast,))
         self.polar = self.main.polar or self.full.polar
         self.energy, self.forces = self.main.energy, self.main.forces  # the driver's views (rewritten each call)
         self.interval = int(interval)
@@ -575,6 +619,8 @@ class ContractedForces:
 
     def centroid_dipole(self, state):
         """Dipole consistent with the split potential: base on P beads, plus full minus base on P2."""
+        if self.fast is None:  # dispersion has none
+            return self.main.centroid_dipole(state)
         dipole = self.main.centroid_dipole(state) - self.fast.centroid_dipole(self.st2) if self.main.polar else 0
         return dipole + self.full.centroid_dipole(self.st2) if self.full.polar else dipole
 
@@ -613,6 +659,15 @@ class ContractedForces:
                 return energy, forces, strain
         self._follow(state)
         e_full, f_full, w_full = self.full(self.st2, virial=virial)
+        if self.fast is None:  # the correction alone
+            change = f_full if self.T is None else expand_forces(self.T, f_full, self.blocks)
+            if kicks is not None:
+                kicks.add_(change * self.interval)
+            forces.add_(change)
+            energy.add_(e_full if self.T is None else e_full.mean(0, keepdim=True))
+            if virial:
+                strain.add_(w_full if self.T is None else w_full.mean(0, keepdim=True))
+            return energy, forces, strain
         if self.T is None:
             # Only the integrator needs the scaled difference. Avoid cancellation in the observables.
             if kicks is not None:
@@ -635,6 +690,7 @@ class ContractedForces:
 
 def resolve_contraction(model, setting, beads):
     """``(full, P2, interval)`` of a contraction on the same device, with the base model's path-loading defaults."""
+    from ..dispersion import Dispersion
     from ..model import load
 
     if setting is None:
@@ -644,6 +700,11 @@ def resolve_contraction(model, setting, beads):
     if setting.beads > beads:
         raise ValueError(f"contraction beads ({setting.beads}) must not exceed beads ({beads})")
     full = setting.full
+    if isinstance(full, Dispersion):
+        if (not hasattr(model, "_with_dispersion") or getattr(model, "dispersion", None) is not None
+                or not (model.device == "cpu" or model.is_cuda)):
+            raise ValueError("a contraction of a Dispersion needs a loaded model without one, on the CPU or CUDA")
+        return model._with_dispersion(full), setting.beads, setting.interval
     if not hasattr(full, "compute_torch"):
         full = load(full, device=model.device, precision=getattr(model, "precision", "fp64"),
                     radial=getattr(model, "radial", "spline"), spline_tol=getattr(model, "spline_tol", 1e-7),
@@ -657,7 +718,8 @@ def path_forces(model, state, structures, correction=None, *, skin=1.0, max_atom
     """The same Trotter/Eco force and energy adapter for integration and scaled-path estimators."""
     if correction is not None:
         full, count, interval = correction
-        if (count < state.P or interval > 1) and full is not model:
+        shared = getattr(full, "engine", None) is getattr(model, "engine", state)  # a correction on the engine of ``model``
+        if (count < state.P or interval > 1 or shared) and full is not model:
             return ContractedForces(model, full, state, count, skin=skin, max_atoms=max_atoms, interval=interval,
                                     base_inputs=bead_inputs(model, structures),
                                     full_inputs=bead_inputs(full, structures))

@@ -17,7 +17,7 @@ import os
 import numpy as np
 
 from .._evaluation import make_evaluator
-from ..composition import SumModel, _SumEvaluator
+from ..composition import SumModel, _SumEvaluator, corrected, same_program, without_correction
 
 
 def check_ensemble(ensemble):
@@ -45,6 +45,10 @@ def split_model(model, fast, every):
     from ..program import Program
 
     options = {}
+    if isinstance(fast, (str, os.PathLike)) and corrected(model):
+        fast = Program.load(os.fspath(fast))
+    if isinstance(fast, Program) and corrected(model) and same_program(model.program, fast):
+        return CorrectionSplit(model, every)
     if isinstance(fast, (Program, str, os.PathLike)):
         options = dict(device=str(model.device), precision=getattr(model, "precision", "fp64"))
         if options["device"] == "cpu":
@@ -112,6 +116,55 @@ class _SplitEvaluator(_SumEvaluator):
                 result = dict(result, dE_dstrain=strain)
         if rebuild:
             batch.nl = dict(ref=slots[0].nl["ref"], version=slots[0].nl["version"], components=slots)
+        return result
+
+
+class CorrectionSplit(SplitModel):
+    """A model with a dispersion correction whose fast model is the same one without it: one engine and one list of
+    neighbours serve both, and the steps with the correction evaluate the engine once."""
+
+    def __init__(self, model, every):
+        SumModel.__init__(self, model)
+        self.models = model, model
+        self.every = int(every)
+
+    def _batched_evaluator(self, structures, r_list, stats, *, fixed_cell=False):
+        model = self.models[0]
+        evaluator = make_evaluator(model, structures, r_list, stats, fixed_cell=fixed_cell)
+        return _CorrectionEvaluator([(model, 1, evaluator)], self.every, stats)
+
+
+class _CorrectionEvaluator(_SumEvaluator):
+    def __init__(self, terms, every, stats):
+        super().__init__(terms)
+        self.every, self.stats = every, stats
+
+    def evaluate(self, batch, positions, cell, *, rebuild, virial, forces=True, node_energy=False,
+                 out=None, cache=None, reserve=None, reserve_bytes=0):
+        slots = self._slots(batch, positions, rebuild)
+        rebuild = rebuild or batch.nl is None
+        (model, _, evaluator), slot = self.terms[0], slots[0]
+        full_step = batch.force_step % self.every == 0
+        with without_correction(model):
+            result = evaluator.evaluate(slot, positions, cell, rebuild=rebuild, virial=virial and full_step, out=out)
+        if full_step:
+            fast = result["forces"]
+            energy, slow = (result[key].new_zeros(result[key].shape) for key in ("energy", "forces"))
+            pbc, cells = evaluator.host_geometry(slot, cell, slot.nl)
+            charges = None if evaluator.charges is None else evaluator.charges[[item.index for item in batch.items]]
+            model._add_correction(positions.contiguous(), slot.species, slot.system32, len(slot.counts), slot.nl["version"],
+                                  cell if cells is None else cells, pbc, charges, energy, slow,
+                                  result["dE_dstrain"] if virial else None)
+            self.stats.full_evaluations += 1
+            batch.split_forces = fast + slow, fast.clone()
+            # in place: ``out`` are the buffers of the captured steps
+            result["energy"].add_(energy)
+            fast.add_(slow, alpha=self.every)
+        elif virial:  # nothing reads it at these steps
+            strain = out[2] if out is not None else positions.new_zeros(len(batch.counts), 3, 3)
+            result = dict(result, dE_dstrain=strain)
+        if rebuild:
+            batch.nl = dict(ref=slot.nl["ref"], version=slot.nl["version"], components=slots)
         return result
 
 

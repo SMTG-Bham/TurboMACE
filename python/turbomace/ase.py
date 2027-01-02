@@ -14,6 +14,7 @@ from ase.calculators.calculator import Calculator, all_changes, equal
 from ase.stress import full_3x3_to_voigt_6_stress
 
 from . import _core
+from ._bricks import starts_cut
 from .embedding import features_from_atoms
 from ._env import env_get
 from .model import _PACKED_IO_MAX_ATOMS, _REGEN_CHECK_ATOMS, _check_pending_result, resolve_potential
@@ -104,7 +105,14 @@ def _differs(a, b, tol) -> bool:
     return not equal(a, b, atol=tol)
 
 
-class TurboMACECalculator(Calculator):
+class _Calculator(Calculator):
+    def get_spin_polarized(self):
+        """``False``. ASE keeps a bound method on every calculator whose class has none. Such a cycle would hold the
+        model and its GPU memory after the last use, until Python collects garbage."""
+        return False
+
+
+class TurboMACECalculator(_Calculator):
     """Evaluate a TurboMACE model through the ASE calculator interface.
 
     The calculator recomputes when ASE detects a change of positions, cell, numbers or pbc, or
@@ -557,7 +565,8 @@ class TurboMACECalculator(Calculator):
         res = pending = None
         # Decide before topology() allocates the full edge list. A large compute
         # builds the cell list once and can regenerate edges tile by tile.
-        large = self.model.is_cuda and len(src) > _REGEN_CHECK_ATOMS and self._large_cuda_search(len(src))
+        large = (self.model.is_cuda and len(src) > _REGEN_CHECK_ATOMS and self._large_cuda_search(len(src))
+                 or starts_cut(self.model, len(src)))
         if derivatives and not large and self.model.is_cuda and self.neighbors.skin > 0 and not want_stresses:
             search = (self.neighbors._ase_topology if not want_energies and 64 <= len(src) <= 65536
                       else self.neighbors.topology)
@@ -586,9 +595,13 @@ class TurboMACECalculator(Calculator):
         if large:
             res = self.model.compute(self.atoms, forces=derivatives, stress=want_stress,
                                      node_energy=want_energies, atom_virial=want_stresses)
+        if res is None and self.neighbors._kept is not None and derivatives and not want_energies and not want_stresses:
+            res = self.model._compute_kept(self.neighbors, self.atoms, want_stress)
         if res is None:
             with omp_threads(self.model):  # the model's num_threads
                 g, cells, pbcs = self.neighbors(self.atoms)
+            if getattr(self.model, "_keep_list", None) is not None:  # (the Gaudi model has none)
+                self.model._keep_list(self.neighbors, self.atoms, g)
             res = self.model._compute_built([self.atoms], g, cells, pbcs, derivatives, want_stress, want_energies, True,
                                             features=features, **({"atom_virial": True} if want_stresses else {}))
         self.results["energy"] = self.results["free_energy"] = float(res["energy"])
@@ -630,7 +643,7 @@ class TurboMACECalculator(Calculator):
             self._polar_state = inputs_key(inputs_from_atoms([self.atoms]))
 
 
-class FieldContributionCalculator(Calculator):
+class FieldContributionCalculator(_Calculator):
     """ASE energy, forces and stress induced by a uniform electric field on a polar or MACEField model.
 
     Subtract the zero-field prediction at the same geometry (and, for polar models, charge and spin) from the

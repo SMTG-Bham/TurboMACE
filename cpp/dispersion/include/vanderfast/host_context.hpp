@@ -21,9 +21,10 @@ namespace vanderfast {
 struct HostOptions {
   // ATM triangles in the vector kernel; false: the scalar triangle loop.
   bool atm_simd = true;
-  // The vector kernel: 2 the rescheduled kernel, 1 the plain one (A/B; TM_ATM_SIMD=1). On one thread they give the
-  // same energies, virials and atomic energies bit for bit, and forces to about 1e-15 of the largest.
-  int atm_kernel = 2;
+  // The vector kernel: 3 the loop over sorted columns of atoms (src/host/host_triangles.hpp), or over a neighbour list
+  // 2 the rescheduled kernel and 1 the plain one (A/B; TM_ATM_SIMD). On one thread the last two give the same energies,
+  // virials and atomic energies bit for bit, and forces to about 1e-15 of the largest.
+  int atm_kernel = 3;
   // Largest per-atom-pair C6 table of the vector ATM kernel in bytes (8 n^2 for energies, 24 n^2 with
   // derivatives); a larger system, or 0, forms each triangle's C6 from the reference weights.
   std::size_t c6_cache_bytes = kDefaultC6CacheBytes;

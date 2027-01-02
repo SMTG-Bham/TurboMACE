@@ -21,6 +21,9 @@ constexpr int kReduceThreads = 256;
 void launch_column_sums(const double* columns, int n_columns, std::size_t stride, std::size_t n,
                         double* partials, double* sums, cudaStream_t stream);
 
+// Zero in all results of the atoms whose ``keep`` is 0.
+void launch_keep(const AccumView& acc, const int* keep, cudaStream_t stream);
+
 // K1: coordination numbers over the CN view.
 void launch_cn(const GeometryView& g, const ModelView& m, const GraphView& graph, double* cn,
                cudaStream_t stream);
@@ -65,12 +68,13 @@ void launch_atm(const GeometryView& g, const ModelView& m, const GraphView& grap
 
 // K4 canonical variant: every triangle once, at its minimal vertex, with C6
 // from contracted weights. With ``split_atoms`` the energy is also split 1/3
-// per vertex into acc.atm_split (for per-atom energies).
+// per vertex into acc.atm_split (for per-atom energies). ``single``: the terms in fp32, and their sums over tiles of 32
+// by 32 sites.
 void launch_atm_canonical(const GeometryView& g, const ModelView& m, const GraphView& graph,
                           const long long* item_prefix, long long item_begin, long long item_count,
                           const double* w, const double* dw, const ContractedView& cv,
                           const AccumView& acc, double* partials, unsigned long long* counters,
-                          bool split_atoms, cudaStream_t stream);
+                          bool split_atoms, bool single, cudaStream_t stream);
 
 // K5: CN-mediated gradient and virial from the accumulated dE/dCN.
 void launch_cn_reverse(const GeometryView& g, const ModelView& m, const GraphView& graph,

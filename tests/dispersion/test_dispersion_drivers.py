@@ -217,6 +217,72 @@ def test_md_with_one_evaluator_matches_a_context_per_structure(program, ensemble
         np.testing.assert_allclose(np.asarray(new.atoms.cell), np.asarray(old.atoms.cell), rtol=0, atol=1e-8)
 
 
+@pytest.mark.parametrize("precision", ["fp64", "fp32", "mixed"])
+@pytest.mark.parametrize("kind", ["d3", "d4"])
+def test_committee_evaluates_a_shared_correction_once(program, kind, precision, monkeypatch):
+    """Calls, MD and a relaxation of two members with the same correction against members that each evaluate it."""
+    from support.helpers import make_model
+    from turbomace import Committee, committee
+    from turbomace.dispersion import _DispersionState
+    from turbomace.export.mace_export import export_model
+    from turbomace.md import MD, NVE
+    from turbomace.relax import FIRE, Relaxation
+
+    config = Dispersion(model=kind, method="pbe", cutoff={"cn": 6, "disp2": 8, "disp3": 6})
+    members = [load(p, device="cuda", dispersion=config, precision=precision)
+               for p in (program, export_model(make_model(seed=1, zs=ZS, r_max=3.7)))]
+    batch, model, runs, used = structures(kind)[:3], Committee(members), [], []
+    prepare = _DispersionState.prepare
+    monkeypatch.setattr(_DispersionState, "prepare", lambda self, *args: (used.append(self), prepare(self, *args))[1])
+    for shared in (True, False):
+        if not shared:
+            monkeypatch.setattr(committee, "_same_correction", lambda models: False)
+        del used[:]
+        calls = [model.compute(x, node_energy=True) for x in (batch, batch[1])]
+        assert {id(state) for state in used} == {id(m._dispersion_state) for m in members[:1 if shared else 2]}
+        # one relaxation changes the cell, which then lies on the GPU
+        drivers = (MD(model, ensemble=NVE(), timestep=0.5, log_interval=8, seed=3), dict(temperature=300, steps=32)), (
+            Relaxation(model, optimizer=FIRE()), dict(fmax=1e-9, steps=8))
+        runs.append((calls, [driver.run(batch, **options) for driver, options in drivers]))
+    tol = 1e-9 if precision == "fp64" else 1e-4
+    for one, two in zip(*(calls for calls, _ in runs)):
+        for key in two:
+            np.testing.assert_allclose(one[key], two[key], rtol=0, atol=1e-10 if precision == "fp64" else 2e-4, err_msg=key)
+    for one, two in zip(*(results for _, results in runs)):
+        for a, b, start in zip(one, two, batch):
+            assert np.abs(a.atoms.positions - start.positions).max() > 1e-3
+            np.testing.assert_allclose(a.atoms.positions, b.atoms.positions, rtol=0, atol=tol)
+            np.testing.assert_allclose(a.atoms.cell.array, b.atoms.cell.array, rtol=0, atol=tol)
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32", "mixed"])
+@pytest.mark.parametrize("kind", ["d3", "d4"])
+def test_md_with_the_correction_every_few_steps_takes_one_engine(program, kind, precision, monkeypatch):
+    """``fast_model`` as the program of the model itself, in captured and in eager steps, against a second engine."""
+    from turbomace.md import MD, NVE
+    from turbomace.md._multistep import CorrectionSplit
+
+    config = Dispersion(model=kind, method="pbe", cutoff={"cn": 6, "disp2": 8, "disp3": 6})
+    model, fast = (load(program, device="cuda", dispersion=d, precision=precision) for d in (config, None))
+    batch, results = structures(kind)[:3], []
+    for graph, other in (("1", program), ("0", program), ("1", fast)):
+        monkeypatch.setenv("TM_MD_GRAPH", graph)
+        md = MD(model, fast_model=other, full_every=4, ensemble=NVE(), timestep=0.5, log_interval=8, log_stress=True, seed=3)
+        runs, stats = md.run(batch, temperature=300, steps=64, return_stats=True)
+        assert isinstance(md.__dict__["_split_model"], CorrectionSplit) == (other is program)
+        assert (stats.graph_steps > 0) == (graph == "1") and stats.full_evaluations >= 17
+        results.append(runs)
+    tol = 1e-9 if precision == "fp64" else 1e-4
+    for other in results[:2]:
+        for new, old, start in zip(other, results[2], batch):
+            assert not new.failed and np.abs(old.atoms.positions - start.positions).max() > 0.01
+            np.testing.assert_allclose(new.atoms.positions, old.atoms.positions, rtol=0, atol=tol)
+            for name in new.log.dtype.names:
+                np.testing.assert_allclose(new.log[name], old.log[name], rtol=1e3 * tol, atol=1e2 * tol, err_msg=name)
+    last = results[0][1].atoms
+    assert abs(results[0][1].energy - model.compute(last)["energy"]) < (1e-9 if precision == "fp64" else 1e-3)
+
+
 @pytest.mark.parametrize("ensemble", ["nvt", "npt"])
 def test_md_hands_dispersion_host_cells_and_pbc(program, ensemble, monkeypatch):
     """MD reads the periodic flags, and a fixed cell, from host copies taken once per neighbour list instead

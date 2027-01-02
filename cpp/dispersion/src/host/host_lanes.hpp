@@ -4,6 +4,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <type_traits>
 
 #include "host_simd.hpp"
 
@@ -49,7 +50,13 @@ struct Lanes {
     const V h = _mm512_fnmadd_pd(x * y, y, splat(1.0));
     return fma(y * h, fma(fma(h, splat(5.0 / 16.0), splat(3.0 / 8.0)), h, splat(0.5)), y);
   }
+  // About x^(-1/6), within 4%: a sixth of the bits of a number is about a sixth of its logarithm.
+  static V sixth_root_seed(V x) {
+    const V bits = _mm512_cvtepi64_pd(_mm512_castpd_si512(x));
+    return _mm512_castsi512_pd(_mm512_cvtpd_epi64(fma(bits, splat(-1.0 / 6.0), splat(5374779105882532864.0))));
+  }
   static M first(std::size_t lanes) { return static_cast<M>((1u << lanes) - 1u); }  // at most W
+  static V pick(M m, V a, V b) { return _mm512_mask_blend_pd(m, b, a); }  // a where m, else b
   static M except(M a, M b) { return static_cast<M>(a & ~b); }
   static M less(V a, V b) { return _mm512_cmp_pd_mask(a, b, _CMP_LT_OQ); }
   static M at_most(V a, V b) { return _mm512_cmp_pd_mask(a, b, _CMP_LE_OQ); }
@@ -81,7 +88,24 @@ struct Lanes {
   static V fma(V a, V b, V c) { return hsimd::sv::vmadd(a, b, c); }
   static V exp(V x) { return hsimd::sv::vexp<double>(x); }
   static V inverse(V x) { return splat(1.0) / x; }
+#if defined(__AVX2__) && defined(__FMA__)
+  // Within two units in the last place for x in the range of single precision: the estimate of the processor (2^-11)
+  // with one step of fifth order, in half of the time of a square root and a division.
+  static V inverse_sqrt(V x) {
+    const V y = (V)_mm256_cvtps_pd(_mm_rsqrt_ps(_mm256_cvtpd_ps((__m256d)x)));
+    const V h = fma(-(x * y), y, splat(1.0));
+    const V high = fma(splat(35.0 / 128.0), h, splat(5.0 / 16.0)), low = fma(splat(3.0 / 8.0), h, splat(0.5));
+    return fma(y * h, fma(high, h * h, low), y);
+  }
+#else
   static V inverse_sqrt(V x) { return splat(1.0) / sqrt(x); }
+#endif
+  static V sixth_root_seed(V x) {  // the same with the upper halves of the bits, as numbers from 2^52 on
+    const M high = ((M)x >> 32) | (M)splat(0x1p52);
+    const V seed = fma((V)high, splat(-1.0 / 6.0), splat(0x1p52 * (7.0 / 6.0) + 1251413279.0));
+    return (V)((M)seed << 32);
+  }
+  static V pick(M m, V a, V b) { return (V)((m & (M)a) | (~m & (M)b)); }
   static M first(std::size_t lanes) {
     M m;
     for (std::size_t l = 0; l < W; ++l) m[l] = l < lanes ? ~std::uint64_t{0} : 0;
@@ -95,11 +119,45 @@ struct Lanes {
   static V max(V a, V b) { return a > b ? a : b; }
   static V where(M m, V x) { return (V)(m & (M)x); }
   static bool any(M m) { return hsimd::lane_bits(m) != 0; }
-  static int count(M m) { return __builtin_popcount(hsimd::lane_bits(m)); }
+  static unsigned bits(M m) { return static_cast<unsigned>(hsimd::lane_bits(m)); }
+  static int count(M m) { return __builtin_popcount(bits(m)); }
   static hsimd::vd half(V x) { return x; }
 };
 #endif
 
 inline double lane_sum(Lanes::V x) { return hsimd::hsum(Lanes::half(x)); }
+
+// x^(-1/6) within two units in the last place, for normal x > 0: two steps of the series of (1 - e)^(-1/6), where
+// e = 1 - x t^6 is the error of t^-6.
+inline Lanes::V inverse_sixth_root(Lanes::V x) {
+  using V = Lanes::V;
+  const auto c = [](double value) { return Lanes::splat(value); };
+  const auto error = [&](V t) {
+    const V t2 = t * t;
+    return Lanes::fma(-(x * t2), t2 * t2, c(1.0));
+  };
+  V t = Lanes::sixth_root_seed(x);
+  V e = error(t);
+  V series = Lanes::fma(e, c(1729.0 / 31104.0), c(91.0 / 1296.0));
+  series = Lanes::fma(Lanes::fma(series, e, c(7.0 / 72.0)), e, c(1.0 / 6.0));
+  t = Lanes::fma(t * e, series, t);
+  e = error(t);
+  return Lanes::fma(t * e, Lanes::fma(Lanes::fma(e, c(91.0 / 1296.0), c(7.0 / 72.0)), e, c(1.0 / 6.0)), t);
+}
+
+// f(M) with M references at least, which the loops over them are unrolled for.
+template <class F>
+void with_references(int nref, F&& f) {
+  switch (nref) {
+    case 1: f(std::integral_constant<int, 1>{}); break;
+    case 2: f(std::integral_constant<int, 2>{}); break;
+    case 3: f(std::integral_constant<int, 3>{}); break;
+    case 4: f(std::integral_constant<int, 4>{}); break;
+    case 5: f(std::integral_constant<int, 5>{}); break;
+    case 6: f(std::integral_constant<int, 6>{}); break;
+    case 7: f(std::integral_constant<int, 7>{}); break;
+    default: f(std::integral_constant<int, 8>{}); break;
+  }
+}
 
 }  // namespace vanderfast

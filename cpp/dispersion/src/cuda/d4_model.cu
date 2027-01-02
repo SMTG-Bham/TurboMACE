@@ -23,7 +23,7 @@ D4DeviceModel::D4DeviceModel(const D4ReferenceData& reference, const std::vector
 
 void D4DeviceModel::update_parameters(const D4ReferenceData& reference, const D4Parameters& parameters) {
   host_ = make_d4_species(reference, species_z_, parameters.ga, parameters.gc);
-  pair_host_ = device_pair_constants(make_d4_pair_constants(host_, parameters));
+  pair_host_ = device_pair_constants(make_d4_pair_constants(host_, parameters), parameters.atm_exponent() / 3.0);
   const std::size_t n = species_z_.size();
   std::vector<double> per_species;
   per_species.reserve(6 * n);

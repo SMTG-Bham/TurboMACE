@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Cells that do not fit on an NVIDIA GPU in tiles no longer stop with an out-of-memory error. From 131,072 atoms the
+  call cuts the cell into boxes ("bricks"), evaluates them one after another with the atoms around each, and keeps
+  everything else in host memory. Results agree with an ordinary call to rounding. On a 183 GB B200 with MACE-MPA-0
+  medium, energy, forces and stress of 253 million SrTiO₃ atoms take 153 s in fp32 with 16 GiB of host memory. 43.7
+  million atoms take 19.5 s with 5 GiB, and 27.9 s with 91 GiB in tiles. `compute`, the ASE calculator, `MD` and
+  `Relaxation` switch by themselves. `model.bricks` turns this off or on for any cell, on the CPU too. Models with
+  dispersion or long-range terms still need the whole cell on the GPU.
+
 - Linear layers in fp32 use the tensor-core instruction of data-centre Blackwell cards (`tcgen05.mma`) from 512 atoms,
   on B200, GB200, B300 and GB300. On a B200, MACE-MPA-0 and MACE-OMAT-0 medium take 7 to 16% less time for 625 to
   40,000 atoms of SrTiO₃, with 70 to 78 MiB more GPU memory, and MACE-OFF23 small 8 to 16% less for 1,029 to 5,184
@@ -37,19 +45,55 @@
   model runs 1.8 to 2.5 times as fast in fp64 for 320 to 40,000 atoms, and the GPU memory at 40,000 atoms falls from
   5,228 to 4,082 MiB. In LAMMPS it runs 1.9 to 2.3 times as fast in fp32 and fp64 with 5 to 12% less GPU memory. The
   last layer's angular channels, whose weights are below 1e-96, are left out there too, as in Python in fp32.
+- CPU convolutions read the radial table in an order that finds more of it in the cache: atoms of one element that lie
+  near each other take turns, eight neighbours at a time. On all cores of two Xeon 8568Y+ or 8360Y, MACE-MPA-0 medium
+  takes about 3% less time in fp64, and 6 to 7% less for 648 atoms of water. Energies are unchanged, and forces change by
+  rounding.
+- CPUs without AVX-512 form the radial weights of a neighbour once for each path of a convolution, instead of in each of
+  its kernels. With AVX2, MACE-MPA-0 medium takes 6 to 7% less time on all cores of two Xeon 8568Y+ or 8360Y, and 5 to
+  10% less on one core. Results are unchanged.
 - B-spline radial tables meet `spline_tol` again after a run moves to structures with fewer elements. Relaxations, MD
   and path integrals with one loaded model kept rows that were searched for larger column scales: with MACE-OMAT-0 in
   fp64, relaxing O₂ after MgO left an error of 1.1e-7 in the tables instead of 1e-8, and of 1.6e-8 eV/Å in the forces.
   Models with a table for each element pair were affected. Tables of calls to `compute` were not.
 
+- An A100 computes fp32 linear layers above 1,024 atoms from
+  [split fp16 products](docs/accuracy.md#split-fp16-linear-layers). With MACE-MPA-0 and 1,080 to 40,000 atoms of SrTiO₃
+  it takes 9 to 10% less time per call, and the errors against fp64 are as a mean smaller than before, though not in
+  every system. Results change by rounding. `TM_LIN_TC=0` turns the products off. Mixed precision is as before.
+  `TM_LIN_TC=3`, which asked for these products on a B200 before, no longer pulls its results towards zero.
+
 - Force calls in fp64 take 10 to 22% less time on B200 for 512 to 20,480 atoms (MACE-OMAT-0 and MACE-MPA-0 medium).
   The receiver that forms both gradients in one pass had been left out because its kernel keeps 8 bytes of local
   memory. Results are unchanged.
+
+- Calls and MD steps on small systems take less time outside the engine. An ASE call for the forces and the stress of a
+  water molecule with MACE-OFF23 small takes 219 instead of 242 µs on one core. The test of whether the neighbour list
+  still holds is compiled at any size now, and the volume of a cell that does not change is kept. While a CPU model stays
+  on one neighbour list in a fixed cell, `compute(atoms, skin=...)` and the ASE calculator go through a single call into
+  the engine. Results are unchanged.
 
 - The `Melchionna` barostat runs in the CUDA step graphs, and it, its
   thermostat and `MaskedMTK` take one loop on the CPU or one CUDA kernel each
   time they act on a step. The matrix exponentials of `Melchionna` no longer
   make the host wait for the GPU. Results change by rounding.
+
+- CPU calls take less time with many threads, which wait for each other less often: a force call of MACE-MPA-0 has 7
+  parallel loops instead of 18. The distances, harmonics, density, short-range repulsion and edge gradients are formed
+  block by block in the passes of the convolutions (`TM_EDGE_RUNS`), and the sums over the senders where they are read
+  (`TM_CONV_SUM_LATE`). Each thread keeps its own share of the atoms from one pass to the next, which takes the place of
+  the shares of the sockets (`TM_CONV_NUMA` is gone). With fewer atoms than threads each atom has a thread of its own,
+  and a long run on such a structure uses no others. Results change by rounding in models with a density or a
+  short-range repulsion, and in the virial.
+
+- The convolutions take less time on CPUs. Nodes with 72 and 96 cores need 6 to 34% less time per call for MACE-MPA-0 in
+  fp32 and 135 to 20,480 atoms, and 8 to 22% less for MACE-OFF23 small and 24 to 5,184 atoms of water. The first
+  convolution, whose input depends on the element alone, sums the last hidden layer of the radial network over the
+  edges of each neighbour element instead of forming the radial weights of every edge, and takes the linear layer behind
+  it along (`TM_CONV_BASIS`, `TM_CONV_FOLD`). In the later ones eight edges of an atom share the rows they read, and with
+  many radial weights, as in MACE-MPA-0, an atom takes its edges in the order of their lengths (`TM_CONV_ORDER`). The
+  places in the radial table, the spherical harmonics and the gradient of each edge are formed for 8 or 16 edges at a
+  time. On two sockets the threads of both finish the backward pass together. Results change by rounding.
 
 - CPU force calls take a block of 12 atoms through all operations between two convolutions before the next block, which
   keeps what they write in the caches. With 72 cores the calls take 7 to 25% less time in MACE-MPA-0 for 135 to 40,000
@@ -60,10 +104,10 @@
 - Force calls on CPUs take up to 15% less time, because the backward pass of the convolution reads less memory and
   forms the radial weights of an edge once. With 72 cores MACE-MPA-0 in fp32 takes 5% less time for 1,080 and 2,560
   atoms, 9% less for 5,000 and 12% less for 8,640, and MACE-OFF23 small 12 to 15% less from 1,536 atoms. An edge's term
-  of the sender gradient is now formed next to its receiver's gradient and summed over blocks of atoms, unless a thread
-  has few atoms, and builds with AVX-512 take all pairs of an instruction in one kernel. The sums take memory during
-  the backward pass, at most 8,192 rows per thread (`TM_CONV_WAVE`). Results change by rounding.
-  `TM_CONV_SEND_ROWS=0` and `TM_CONV_PASS=0` turn the two off.
+  of the sender gradient is now formed next to its receiver's gradient and summed over blocks of atoms, and builds with
+  AVX-512 take all pairs of an instruction in one kernel. The sums take memory during the backward pass, at most 8,192
+  rows per thread (`TM_CONV_WAVE`). Results change by rounding. `TM_CONV_SEND_ROWS=0` and `TM_CONV_PASS=0` turn the two
+  off.
 
 - Noise from counters (`MD(..., noise="hash")`, `domains=`, `GLE`, `QTB` and
   path integrals) takes one kernel on CUDA and one loop on the CPU instead of
@@ -103,6 +147,32 @@
   takes 5 to 52% less time on a B200 and 18 to 48% less on an A100 beside such a model, and up to 51 and 38% less in
   `fp64`. Single precision changes forces by up to 2e-8 eV/Å and energies by up to 5e-8 eV/atom, and `TM_D3_FP32=0`
   keeps double. Otherwise results change by rounding.
+- The three-body term of D3 and D4 on CUDA takes less time. The sites of each triangle are ordered along a cell vector,
+  which leaves a quarter fewer candidates, each triangle takes about 40% fewer instructions, and the threads no longer
+  wait for the same bank of shared memory. Beside a model in `fp32` or `mixed` the terms of the triangles are evaluated
+  in single precision and added up in double. An evaluation of D3 with the term then takes 64 to 80% less time on a B200
+  (135 to 12,288 atoms) and one of D4 58 to 74%. In `fp64` it is 50 to 65 and 46 to 59%. Single precision changes forces
+  by up to 6e-8 eV/Å, and `TM_D3_FP32=0` keeps double. Otherwise results change by rounding.
+- D3 with the three-body term on CUDA needs an eighth of the memory from 512 atoms: 35 instead of 289 KB per atom of
+  water. The pairs take no neighbour list, as without that term, and the list of the three-body term ends at its own
+  cutoff and holds each pair once. Results change by rounding. `TM_D3_LIST=1` keeps one list for both. Lists of D3 and
+  D4 that grow during MD no longer take half of their size on top.
+- D4 of periodic structures of 6,000 atoms and more on CUDA solves its charge equations without a stored matrix, which
+  held up to 40 bytes for every two atoms with its derivatives. Near pairs and sums over waves give its products
+  instead. On a B200 water with 12,288 atoms takes 276 instead of 386 ms and 0.9 instead of 6.5 GiB, and water with
+  41,472 atoms 1.1 instead of 2.0 s and 3.1 instead of 68 GiB. Charges, energies, forces and virials change by up to
+  6e-12 of their size. `TM_D4_MATRIX=1` keeps the matrix.
+- D4 on CUDA needs less memory from 512 atoms: 191 instead of 523 MiB for 1,536 atoms of water, and 6.5 instead of
+  9.1 GiB for 12,288, where its charge equations hold most of the rest. The pair term takes its sites from bins, as D3
+  does, so the list ends at the cutoffs of the coordination numbers and the three-body term. Results change by rounding.
+  `TM_D3_LIST=1` keeps the long list.
+- The neighbour list of the three-body term of D3 on CUDA takes 4 instead of 16 bytes for each pair of sites, and that of
+  D4 4 instead of 20: a site is its atom and the cell of its image in as few bits as they need. D3 with that term then
+  holds 115 instead of 423 MiB for 12,288 atoms of water, in the same time. Atoms that drifted many cells away no longer
+  make the search of small cells slower. Results change by rounding.
+- MD and relaxations with `domains=` over several ranks take models with D2, D3 or D4 on CPUs and on CUDA. On CUDA the
+  ranks share the pairs and the triangles of the three-body term, and each holds its own part of the neighbour list. Each
+  solves the charges of D4. On CPUs each rank evaluates the correction of the whole structure and keeps its own atoms.
 - MD with D2 or D3 uses the wide skin of the model's neighbour list, as MD without them does, and builds the list less
   often.
 - Atoms need less memory: node arrays take 38.7 instead of 46.7 KB per atom for MACE-MPA-0 on CUDA in fp32 without
@@ -129,6 +199,8 @@
   kept the features, the edge geometry and the tile buffers of its last call. MD of four
   MACE-MPA-0 models with 40,000 atoms peaks at 5,959 instead of 12,325 MiB on a B200 in fp32, and at 9,393 instead of
   21,219 MiB in fp64, in the same time. `TM_SHARE_WORKSPACE=0` gives each model its own again.
+- An ASE calculator, `NEB` or `DomainSystem` that is no longer used frees its model and the model's GPU memory at once.
+  Each was part of a cycle of references, so the memory stayed until Python's next full garbage collection.
 - The members of `Committee.compute` on CUDA find their neighbours as in their own `compute`, on the GPU or from a list
   that still holds. Before, the host made one list for all of them. Four MACE-MPA-0 models on a B200 take 1.26 instead
   of 4.38 ms for 320 atoms in fp32, and 61 instead of 274 ms for 40,000.
@@ -171,6 +243,10 @@
   of 6.08 s on a 40 GB A100. The peak of the GPU falls by 1 to 11 GiB. Forces and stress then differ in the last
   bits from run to run, as they do without tiles. `TM_DETERMINISTIC=1` keeps the sums over lists, and so does
   `TM_TILE_ATOMIC=0`.
+- LAMMPS and domain decomposition on CUDA use these savings too where a GPU's share of the atoms needs tiles: the last
+  layer runs once, the first layer takes its faster path, and the gradients are added to the atoms directly. Molecular
+  dynamics of 10 million atoms of SrTiO₃ with MACE-MPA-0 in fp32 takes 2.59 instead of 3.70 s per step on two B200s, and
+  70 instead of 120 GiB of each GPU.
 - The CUDA backward of the symmetric contraction writes the gradient of its input over the input, in calls without tiles
   on more than 4,096 atoms (`TM_GRAD_IN_PLACE=0` for separate memory). Results are unchanged. Together with 8 blocks,
   node arrays for three elements in fp32 take 23.1 instead of 38.7 KB per atom for MACE-MPA-0 and 13.6 instead of
@@ -349,16 +425,22 @@
   takes 0.6 ms on the CPU instead of 3.5. Results can change in the last
   digits. Set `TM_BONDS_FUSED=0` to compare.
 
+- The [three-body term of D3 and D4 on the CPU](docs/guide/dispersion.md#cpu-performance)
+  runs 2 to 4 times as fast for crystals and water on nodes with 72 and 96 Xeon
+  cores, and it no longer builds a neighbour list. It takes most of the time of
+  D4, which runs about twice as fast. Results agree with the previous ones to
+  rounding, and the term no longer depends on the number of threads. Set
+  `TM_ATM_SIMD=2` for the previous kernel.
+
 - [D3 and D2 dispersion on the CPU](docs/guide/dispersion.md#cpu-performance)
-  no longer build neighbour lists, except for the three-body term. Periodic
-  systems of a few hundred atoms with Becke-Johnson damping sum over atom pairs
-  and their periodic images. Larger ones, molecules and the other forms of
-  damping sort the atoms into columns, where the neighbours of an atom lie next
-  to each other. On two Xeon Platinum 8568Y+ (96 cores), D3 takes 4.4 instead of
-  20.2 ms for 5,184 atoms of water, in 0.2 instead of 1.8 GB, and with zero
-  damping 3.6 instead of 22.5 ms for 2,560 atoms of SrTiO₃. Energies and forces
-  agree with the lists to rounding. Set `TM_D3_LIST=1` and `TM_D3_IMAGES=0` for
-  the lists.
+  no longer build neighbour lists. Periodic systems of a few hundred atoms with
+  Becke-Johnson damping sum over atom pairs and their periodic images. Larger
+  ones, molecules and the other forms of damping sort the atoms into columns,
+  where the neighbours of an atom lie next to each other. On two Xeon Platinum
+  8568Y+ (96 cores), D3 takes 4.4 instead of 20.2 ms for 5,184 atoms of water, in
+  0.2 instead of 1.8 GB, and with zero damping 3.6 instead of 22.5 ms for 2,560
+  atoms of SrTiO₃. Energies and forces agree with the lists to rounding. Set
+  `TM_D3_LIST=1` and `TM_D3_IMAGES=0` for the lists.
 
 - CUDA models evaluate D3 dispersion with Becke-Johnson damping for a whole
   batch in one set of kernels, without neighbour lists, when no structure has
@@ -371,6 +453,14 @@
   inexpensive model that is integrated in between to a short ordinary run.
   NVE and NVT at a fixed cell on the CPU and CUDA (#1021).
 
+- [MD can evaluate D4 or the three-body term of D3 every few steps](docs/guide/md.md#evaluate-d4-or-the-three-body-term-every-few-steps):
+  with the file of the model itself as `fast_model`, only the dispersion correction enters every `full_every` steps. One
+  copy of the model in memory serves all steps.
+- A `Committee` whose members have the same D2, D3 or D4 correction evaluates it once instead of once for each member, on
+  the CPU and CUDA, in `compute`, MD and relaxations. Results are unchanged.
+- `pimd(..., contraction=Contraction(Dispersion(...), beads=...))` evaluates D2, D3 or D4 on fewer beads without a second
+  model, on the CPU and CUDA. Passing the base model loaded with that correction now also evaluates the correction alone.
+  Before, the contracted beads evaluated the model twice and kept two more neighbour lists and graphs. Results are unchanged.
 - [Relaxed-ion scans](docs/guide/scans.md#relax-internal-coordinates)
   batch fixed-cell relaxations before fitting volumes or differentiating
   stress. The equilibrated volume series can feed a phonon calculation.
@@ -2483,9 +2573,9 @@
 
 ### Fixes
 
-- `domains=` over several ranks raises `NotImplementedError` for a model with a dispersion correction. Polar, MACELES
-  and MACEField models ran without an error and returned wrong energies and forces: each rank evaluated the correction
-  for its own atoms and ghosts as if they filled the whole cell. For 512 molecules of water on two ranks, D3 was off by
+- `domains=` over several ranks evaluates a dispersion correction on the whole structure. Polar, MACELES and MACEField
+  models ran without an error and returned wrong energies and forces: each rank evaluated the correction for its own
+  atoms and ghosts as if they filled the whole cell. For 512 molecules of water on two ranks, D3 was off by
   0.3 eV of 51 eV and forces by up to 0.02 eV/Å. Release 0.1.1 is affected with polar and MACELES models on CUDA: run
   them on one GPU without `domains=` there, or without the correction. Other models raised an error about the
   periodicity. With one rank, all models now give the result of `compute`.

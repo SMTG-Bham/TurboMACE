@@ -4,6 +4,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -29,7 +30,8 @@ struct ContextOptions {
   bool collect_timings = false;
   long long atm_items_per_launch = 0;  // 0: choose automatically
   KernelVariant kernels = KernelVariant::Optimized;
-  // D3 on CUDA without a neighbour list: the terms of a pair in single precision, unless TM_D3_FP32 is set.
+  // CUDA: the terms of a pair of D3 without a neighbour list and those of the three-body term of D3 and D4 in single
+  // precision, unless TM_D3_FP32 is set.
   bool single_pairs = false;
 };
 
@@ -99,6 +101,8 @@ struct ContextStats {
   std::int64_t allocations = 0;
   std::size_t device_bytes = 0;
   std::int64_t capacity_edges = 0;
+  std::int64_t charge_iterations = 0;  // of D4's last evaluation, for the charges
+  std::int64_t charge_waves = 0;       // 1 if it stored no matrix for them
 };
 
 struct DeviceInfo {
@@ -110,6 +114,9 @@ struct DeviceInfo {
   int multiprocessors = 0;
   bool kernel_timeout = false;
 };
+
+// Adds an array up over processes, in place: its address on the device, its length, and whether it holds floats, not doubles.
+using SumOverProcesses = std::function<void(std::uintptr_t, std::size_t, bool)>;
 
 class D3Context {
  public:
@@ -139,6 +146,12 @@ class D3Context {
 
   void set_parameters(const D3Parameters& parameters);
   void invalidate_neighbors() noexcept;
+
+  // Several processes that hold the same positions can share an evaluation. This one then gives the energies and the
+  // gradient of ``atoms``, their part of the energy and of the virial, and zero for the other atoms. Every atom belongs to
+  // one process. ``sum`` is called with this context's stream idle, as often in every process, and must have finished its
+  // work on the device when it returns. Without ``sum`` the context evaluates all atoms again.
+  void share(const std::vector<std::int32_t>& atoms, SumOverProcesses sum);
 
   std::size_t n_atoms() const noexcept;
   const D3Parameters& parameters() const noexcept;

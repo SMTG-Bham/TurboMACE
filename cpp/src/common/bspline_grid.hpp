@@ -24,7 +24,11 @@
 #include <utility>
 #include <vector>
 
-#if defined(__CUDACC__) || defined(__HIPCC__)
+// The weights are templates for device code and for vectors of the host. nvcc refuses vectors in functions marked for the
+// device, and lets the device call constexpr ones (--expt-relaxed-constexpr).
+#if defined(__CUDACC__)
+#define TM_BSPLINE_FN constexpr
+#elif defined(__HIPCC__)
 #define TM_BSPLINE_FN __host__ __device__ inline
 #else
 #define TM_BSPLINE_FN inline
@@ -45,35 +49,40 @@ constexpr int32_t kMaxPerSeg = 1024;  // intervals of a segment
 // interval cap, spline_tol itself.
 inline std::vector<double> targets(double tol, bool store_float) { return {(store_float ? 0.5 : 0.1) * tol, tol}; }
 
-// The six B-splines at t in [0, 1] of an interval, and their t derivatives
-TM_BSPLINE_FN void weights(double t, double b[6]) {
-  const double u = 1 - t, t2 = t * t, u2 = u * u;
-  b[0] = u2 * u2 * u / 120;
-  b[1] = (26 + t * (-50 + t * (20 + t * (20 + t * (-20 + t * 5))))) / 120;
-  b[2] = (66 + t2 * (-60 + t2 * (30 - 10 * t))) / 120;
-  b[3] = (26 + t * (50 + t * (20 + t * (-20 + t * (-20 + t * 10))))) / 120;
-  b[4] = (1 + t * (5 + t * (10 + t * (10 + t * (5 - t * 5))))) / 120;
-  b[5] = t2 * t2 * t / 120;
+constexpr double k120 = 1. / 120, k24 = 1. / 24;
+// The six B-splines at t in [0, 1] of an interval, and their t derivatives. T: double, or a vector of doubles
+template <class T>
+TM_BSPLINE_FN void weights(const T& t, T* b) {
+  const T u = 1 - t, t2 = t * t, u2 = u * u;
+  b[0] = u2 * u2 * u * k120;
+  b[1] = (26 + t * (-50 + t * (20 + t * (20 + t * (-20 + t * 5))))) * k120;
+  b[2] = (66 + t2 * (-60 + t2 * (30 - 10 * t))) * k120;
+  b[3] = (26 + t * (50 + t * (20 + t * (-20 + t * (-20 + t * 10))))) * k120;
+  b[4] = (1 + t * (5 + t * (10 + t * (10 + t * (5 - t * 5))))) * k120;
+  b[5] = t2 * t2 * t * k120;
 }
 // The derivative as a combination of the differences D[0..4]: the quartic B-splines
-TM_BSPLINE_FN void slope_weights(double t, double q[5]) {
-  const double u = 1 - t, t2 = t * t, u2 = u * u;
-  q[0] = u2 * u2 / 24;
-  q[1] = (11 + t * (-12 + t * (-6 + t * (12 - 4 * t)))) / 24;
-  q[2] = (11 + t * (12 + t * (-6 + t * (-12 + 6 * t)))) / 24;
-  q[3] = (1 + t * (4 + t * (6 + t * (4 - 4 * t)))) / 24;
-  q[4] = t2 * t2 / 24;
+template <class T>
+TM_BSPLINE_FN void slope_weights(const T& t, T* q) {
+  const T u = 1 - t, t2 = t * t, u2 = u * u;
+  q[0] = u2 * u2 * k24;
+  q[1] = (11 + t * (-12 + t * (-6 + t * (12 - 4 * t)))) * k24;
+  q[2] = (11 + t * (12 + t * (-6 + t * (-12 + 6 * t)))) * k24;
+  q[3] = (1 + t * (4 + t * (6 + t * (4 - 4 * t)))) * k24;
+  q[4] = t2 * t2 * k24;
 }
-TM_BSPLINE_FN void derivative_weights(double t, double b[6]) {
-  double q[5];
+template <class T>
+TM_BSPLINE_FN void derivative_weights(const T& t, T* b) {
+  T q[5];
   slope_weights(t, q);
   b[0] = -q[0];
   for (int k = 1; k < 5; ++k) b[k] = q[k - 1] - q[k];
   b[5] = q[4];
 }
 // The value as c[2] + sum_k w[k] D[k]
-TM_BSPLINE_FN void value_weights(double t, double w[5]) {
-  double b[6];
+template <class T>
+TM_BSPLINE_FN void value_weights(const T& t, T* w) {
+  T b[6];
   weights(t, b);
   w[0] = -b[0];
   w[1] = -(b[0] + b[1]);
@@ -99,18 +108,18 @@ inline std::vector<double> solve_map(int64_t M) {
   auto a = [&](int64_t i, int64_t j) -> double& { return A[size_t(i * n + j)]; };
   double b[6];
   for (int64_t k = 0; k < M; ++k) {
-    weights(0, b);
+    weights(0.0, b);
     for (int j = 0; j < 6; ++j) a(k, k + j) = b[j];
   }
-  weights(1, b);
+  weights(1.0, b);
   for (int j = 0; j < 6; ++j) a(M, M - 1 + j) = b[j];
   weights(0.5, b);
   for (int j = 0; j < 6; ++j) a(M + 1, j) = b[j];
   if (M == 1) derivative_weights(0.5, b);
   for (int j = 0; j < 6; ++j) a(M + 2, M - 1 + j) = b[j];
-  derivative_weights(0, b);
+  derivative_weights(0.0, b);
   for (int j = 0; j < 6; ++j) a(M + 3, j) = b[j];
-  derivative_weights(1, b);
+  derivative_weights(1.0, b);
   for (int j = 0; j < 6; ++j) a(M + 4, M - 1 + j) = b[j];
   for (int64_t i = 0; i < n; ++i) X[size_t(i * n + i)] = 1;
   for (int64_t c = 0; c < n; ++c) {  // Gauss-Jordan with partial pivoting; the conditions are nonsingular

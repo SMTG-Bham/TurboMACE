@@ -8,7 +8,7 @@ from dataclasses import asdict, dataclass
 from numbers import Real
 from os import PathLike
 from threading import RLock
-from weakref import ref
+from weakref import proxy, ref
 
 import numpy as np
 from ase import Atoms
@@ -354,6 +354,7 @@ class NEB(ASENEB):
         if len(images) < 3:
             raise ValueError("NEB needs two endpoints and at least one internal image")
         super().__init__(images, k=k, climb=climb, method=method)
+        self.neb_method.neb = proxy(self)  # (ASE's reference would hold the images and the model until a collection)
         if np.shape(self.k) != (len(images) - 1,):
             raise ValueError("give one spring constant or one per segment")
         attach_calculators(images, model, batch_size=batch_size, skin=skin, **load_options)

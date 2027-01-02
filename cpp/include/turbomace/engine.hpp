@@ -100,6 +100,7 @@ struct Value {
   int64_t cols = 1;   // Edge / NodeScalar columns
   bool needs_grad = false;
   void* provider = nullptr;  // non-materialised values (radial functions)
+  bool folded = false;       // (Op::fold) no op writes or reads it
   Buf data, grad;
   int64_t width() const { return kind == Kind::NodeFeat ? ir.dim : cols; }
 };
@@ -120,6 +121,7 @@ struct Graph {
   // are skipped after the first interaction layer; strides of the block-major layout stay N
   int64_t NA = 0;
   int n_el = 0;
+  uint64_t built = 0;    // a number of its own for each time build_graph_host forms the arrays, or 0
   bool spatial = false;  // a large graph, whose order may follow the positions and not the input alone
   std::vector<int32_t> species;     // internal node order
   std::vector<int32_t> system;      // internal node -> system
@@ -177,6 +179,15 @@ void build_graph_host_split(Graph& g, std::vector<int64_t>& node_perm, std::vect
                             const int32_t* receiver);
 
 TM_PREC_BEGIN
+// What a linear op does, for an op that does it along with its own work (Op::fold): path k adds block paths[k].first of
+// the input times W[k], [n_el,] inputs, outputs, to block paths[k].second of the output.
+struct LinearPaths {
+  const Irreps* in = nullptr;
+  const Irreps* out = nullptr;
+  const std::vector<std::pair<int, int>>* paths = nullptr;
+  const std::vector<std::vector<real>>* W = nullptr;
+  int n_el = 0;  // matrices for each element of the node, or 0: one for all
+};
 struct Op {
   std::vector<int> in;
   int out = -1;
@@ -193,6 +204,7 @@ struct Op {
   virtual size_t workspace_bytes() const { return 0; }
   // Active radial interpolation and coefficient bytes, shared rows included (memory_report).
   virtual const char* radial_mode(size_t&) const { return nullptr; }
+  virtual size_t basis_table_bytes() const { return 0; }  // a table of its own (the first CPU convolution)
   virtual void release_workspace() {}
   // values whose *data* backward() reads, besides those it always may: the planner keeps them alive until
   // then. The default is conservative (every input and the output); ops that read less say so.
@@ -210,9 +222,10 @@ struct Op {
   virtual void node_prepare(Engine&, const Graph&, bool /*forward*/) {}
   // The op computes its output node by node (forward), or reads its output's gradient so (backward), and can take the
   // node operations next to it along: Engine::LedRun. 0: not for this graph, 1: over ranges of nodes, 2: over lists.
-  // lead_pays: whether that should take less time with the threads at hand.
   virtual int leads(Engine&, const Graph&, bool /*forward*/) { return 0; }
-  virtual bool lead_pays(const Graph&, bool /*forward*/) const { return true; }
+  // false: neither pass of this call reads or writes anything of the edges. An op that leads reads what belongs to the
+  // edges of the nodes at hand, and its backward over ranges writes the gradients of these edges alone.
+  virtual bool reads_edges(const Graph&) const { return true; }
   // Read-only table rows that processes may share (Engine::table_buffers): the op's rows and their size in bytes
   // (0: none). adopt_table_rows points the op's reads at an identical copy the caller keeps alive (compared byte for
   // byte; a copy that differs is refused) and frees the op's own; the op copies them back before it prepares again.
@@ -229,6 +242,15 @@ struct Op {
   virtual bool fuse_input(Op& /*producer*/) { return false; }
   virtual void unfuse_input() {}
   bool out_unstored = false;
+  bool moved = false;  // Engine::link_runs has moved this op, which it does once
+  // The other way round: an op can take the linear op that alone reads its output along (Engine::link_folds). It then
+  // writes that op's output, and reads its gradient, and its own output has no buffer.
+  virtual bool linear_paths(LinearPaths&) const { return false; }
+  virtual bool fold(Engine&, const Op& /*linear*/) { return false; }
+  virtual void unfold() {}
+  // The output row of a node where its element alone decides it: that of an embedding, or of a linear op on one. Formed
+  // here in double, so it does not depend on the graph (some BLAS round a row by the number of rows in the call).
+  virtual bool element_row(const Engine&, int64_t /*element*/, std::vector<double>&) const { return false; }
 };
 
 std::unique_ptr<Op> make_op(const std::string& kind, std::vector<int> in, int out,
@@ -341,6 +363,11 @@ class Engine {
   int adopt_tables(const void* const* p, const size_t* n, int count);
 
   Value& val(int id) { return values.at(id); }
+  const Op* producer(int id) const {  // the op that computes a value, or null
+    for (const auto& op : ops)
+      if (op->out == id) return op.get();
+    return nullptr;
+  }
   // A run of node operations [a, b), block by block. An op that leads it hands out the nodes itself, at most `most` of one
   // element at a time, and calls on the thread that has them: forward begin(lo, hi, range), then it computes the output
   // rows of these nodes, and after() takes them through the run. Backward back(nodes, n), or begin and back(), then it
@@ -356,6 +383,7 @@ class Engine {
       bool grad, in, out, known;  // copied from the arena before a list of nodes, and to it after
     };
     std::vector<Copy> copies;
+    std::function<void(int64_t, int64_t)> first, last;  // Engine::owed and Engine::closing, where they are set
     LedRun(Engine& e, size_t first, size_t last, int64_t n)
         : eng(e), a(first), b(last), most(n), zero(last - first), runs(last - first, 0) {}
     // Virtual because the HIP module compiles the convolution (conv_host.hpp) without engine.cpp.
@@ -363,9 +391,17 @@ class Engine {
     virtual void after() const;
     virtual void back() const;
     virtual void back(const int32_t* nodes, int64_t n) const;
-    void done() const { tm_block = NodeBlock{}; }
+    void done() const {
+      if (last) last(tm_block.lo, tm_block.hi);
+      tm_block = NodeBlock{};
+    }
   };
   const LedRun* led = nullptr;  // set for the op that leads
+  // Work on each node by itself that the next run does before its own, for the nodes [lo, hi) at hand, in place of a
+  // parallel loop before it. An op may leave it the last step of its backward, on its first input's gradient, while
+  // may_owe is set: the run is then the only reader. closing: likewise after the run, which takes ranges of nodes.
+  bool may_owe = false;
+  std::function<void(int64_t, int64_t)> owed, closing;
   NodeRows data_rows(int id, const Graph& graph) { return node_rows(id, false, graph); }
   NodeRows grad_rows(int id, const Graph& graph) { return node_rows(id, true, graph); }
   const std::vector<int64_t>& internal_to_user_nodes() const { return node_perm; }
@@ -606,10 +642,13 @@ class Engine {
     std::vector<char> leads;    // per op: whether a pass could lead when the plan was made
     int64_t used = 0;                             // arena elements in use
     double* dvec = nullptr;                       // [E,3] dE/dvec in the arena
+    // The convolutions that lead the first pass over the edges and the last one: these form the distances and harmonics,
+    // and dE/dvec, of each node's edges along with their own work. -1: loops of their own do
+    int edges_first = -1, edges_last = -1;
   } plan_;
   std::vector<real, AlignedAlloc<real, true>> arena;  // 64-byte aligned, uninitialised (TM_ALIGN)
   void plan(int64_t N, int64_t E, bool backward);
-  double* dvec_rows(int64_t E);  // room for dE/dvec, after the last op
+  double* dvec_rows(int64_t E);  // room for dE/dvec
   bool fusions_linked_ = false;  // link_fusions ran for the current ops and outputs
   // Runs of ops that work on each node by itself: run_end_[i] > i + 1 where the ops [i, run_end_[i]) form one. A thread
   // takes a block of nodes through all of them, so that what one op writes is still in its caches for the next.
@@ -628,8 +667,18 @@ class Engine {
     return {(grad ? v.grad : v.data).data(), graph.N, 0};
   }
   void run_nodes(size_t a, size_t b, bool forward);
+  bool made_in(size_t a, size_t b, int v) const;
   std::vector<int> fused_reader_;  // per op: the op that computes its output while loading it, or -1
   void link_fusions();           // offer each op its input's producer (Op::fuse_input)
+  struct Fold {
+    Op* by;
+    std::unique_ptr<Op> op;  // out of `ops`
+    int out;                 // the value between them
+    bool needs_grad;
+  };
+  std::vector<Fold> folds_;
+  void link_folds();             // offer each op the linear op behind it (Op::fold)
+  void undo_folds();
   bool owned = false;                // the cached graph came from prepare_graph and keeps its image indices
   std::vector<uint8_t> ishp;          // packed images (all in [-1, 1]): (n0+1)*9 + (n1+1)*3 + (n2+1), internal order
   std::vector<int8_t> ish8;           // [E,3] internal order
@@ -647,6 +696,7 @@ class Engine {
   std::vector<int64_t> node_perm, node_inv;  // internal <- user, user <- internal
   std::vector<int64_t> edge_perm;            // internal edge -> user edge
   std::vector<double> g_vec_;                // dE/dvec per internal edge when the plan has no place for it (TM_PLAN=0)
+  std::vector<double> node_vir_;             // [N,9] each node's sum of vec (x) dE/dvec over its edges
   double* atom_vir_out_ = nullptr;           // set_atom_virial_output
   std::map<int, std::vector<real>> inputs;
   std::map<int, InputRows> row_inputs;  // set_input_rows

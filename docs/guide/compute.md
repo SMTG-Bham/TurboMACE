@@ -360,6 +360,13 @@ and stress directly to pinned host buffers on graph replay. The calculator
 waits for completion before returning. Switching buffers or using a different
 graph remains supported.
 
+For fp32 calculations above 1,024 atoms on an A100 the linear layers run on
+the tensor cores as [split fp16 products](../accuracy.md#split-fp16-linear-layers).
+With MACE-MPA-0 medium and SrTiO₃ of 1,080 to 40,000 atoms that takes 9 to
+10% less time per force call. The errors against fp64 are smaller than without
+as a mean, but not in every system. Set `TM_LIN_TC=0` before starting Python
+to turn the products off.
+
 On B200, GB200, B300 and GB300 the linear layers of fp32 calculations from
 512 atoms use the tensor cores' own instruction of these cards, with
 [smaller errors than the fp32 kernels of other cards](../accuracy.md#fp32-linear-layers-on-data-centre-blackwell).
@@ -1037,6 +1044,8 @@ internal coordinates or a changing composition, use `model.compute(atoms)`.
 
 On CUDA the members run one after the other and share one workspace: the features of the atoms, the geometry of the edges and the tile buffers. Each further member then adds only its radial tables and its copy of the neighbour list: three more MACE-MPA-0 models take 1.7 GiB more in MD of 40,000 atoms in fp32, where the first takes 4.3. `tm.SumModel` shares it too. `TM_SHARE_WORKSPACE=0` gives every model its own. Do not evaluate two members at the same time from different threads: the second waits for the first.
 
+Members loaded with the same `dispersion=Dispersion(...)` evaluate D2, D3 or D4 once for the whole committee. It is part of every member's values all the same.
+
 Pass `affine=True` to let the committee evaluate a smaller set of members when their final scalar readouts share an exact affine relation. The constructor compares the programs and certifies the readout weights. All member predictions and variances remain available. Full-rank committees and members with different nonlinear features run directly. MD and relaxation compute the force variance from the selected forces. Setting `max_force_dev` uses every member for the stopping decision.
 
 For additive corrections on CPU or CUDA, `tm.SumModel(first, second)` sums the predictions of its component potentials. A fixed-charge `tm.Electrostatics` component supports Ewald, particle-mesh Ewald and damped shifted-force sums. See the [potential API](../reference/modules/turbomace.rst) for charge inputs and boundary conditions.
@@ -1086,6 +1095,8 @@ default, `cubic`, `quintic`,
 `xtable` for a CPU transformed-distance spline, or `exact`). Exact evaluation
 has zero coefficient bytes. Shared tables count in each engine using them.
 These figures exclude metadata, temporary buffers and per-edge weights.
+On CPU `conv_basis_table` is a further table, that of the radial network's
+hidden layer, which the first convolution reads (`TM_CONV_BASIS`).
 
 ## CUDA table preparation
 

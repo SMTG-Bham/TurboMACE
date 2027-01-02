@@ -7,17 +7,40 @@
 
 namespace vanderfast::cuda {
 
+// In single precision, for positive normal numbers: the GPU's instructions without the scaling of denormal numbers that
+// the functions of CUDA put around them.
+__device__ __forceinline__ double inverse_root(double x) { return rsqrt(x); }
+__device__ __forceinline__ float inverse_root(float x) {
+#if defined(__CUDACC__) && !defined(__HIPCC__)
+  float y;
+  asm("rsqrt.approx.ftz.f32 %0, %1;" : "=f"(y) : "f"(x));
+  return y;
+#else
+  return rsqrtf(x);
+#endif
+}
+
+// x^p within a few units of 1e-7 times the logarithm of the result.
+__device__ __forceinline__ float approximate_power(float x, float p) {
+#if defined(__CUDACC__) && !defined(__HIPCC__)
+  float log, y;
+  asm("lg2.approx.ftz.f32 %0, %1;" : "=f"(log) : "f"(x));
+  asm("ex2.approx.ftz.f32 %0, %1;" : "=f"(y) : "f"(log * p));
+  return y;
+#else
+  return exp2f(log2f(x) * p);
+#endif
+}
+
 __device__ __forceinline__ double reciprocal(double x) { return 1.0 / x; }
 
-// Within a unit in the last place or two, for normal numbers.
+// Within a unit in the last place or two.
 __device__ __forceinline__ float reciprocal(float x) {
-  const float root = rsqrtf(x);
+  const float root = inverse_root(x);
   const float y = root * root;
   return fmaf(y, fmaf(-x, y, 1.0f), y);
 }
 
-__device__ __forceinline__ double inverse_root(double x) { return rsqrt(x); }
-__device__ __forceinline__ float inverse_root(float x) { return rsqrtf(x); }
 __device__ __forceinline__ double exponential(double x) { return exp(x); }
 __device__ __forceinline__ float exponential(float x) { return expf(x); }
 
