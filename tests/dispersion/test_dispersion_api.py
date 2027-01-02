@@ -165,11 +165,11 @@ def test_batch_contexts_preserve_interleaved_systems_and_update_charge(monkeypat
 
 
 def test_contexts_of_an_fp32_model_take_single_pairs(monkeypatch):
-    """Only D2 and D3 beside a model that is not in fp64 ask for the terms of the pairs in fp32."""
+    """D2, D3 and D4 beside a model that is not in fp64 ask for the terms of pairs and triangles in fp32."""
     monkeypatch.setenv("TM_D3_IMAGES", "0")  # a context per system
     made = lambda self, numbers, device, **kw: SimpleNamespace(single=kw.get("single_pairs", False), set_charge=lambda q: None)
     monkeypatch.setattr(Dispersion, "create_context", made)
-    for form, single, expected in (("d3", True, True), ("d2", True, True), ("d4", True, False), ("d3", False, False)):
+    for form, single, expected in (("d3", True, True), ("d2", True, True), ("d4", True, True), ("d3", False, False)):
         state = _DispersionState(Dispersion(model=form, method="pbe"), [1, 8], 0, single=single)
         contexts, _, _ = state.prepare(np.array([0, 1]), np.array([0, 0]), 1, 1, np.eye(3), [True] * 3)
         assert [context.single for context in contexts] == [expected], (form, single)
@@ -179,7 +179,8 @@ def test_cuda_state_prefers_one_evaluator_for_the_batch(monkeypatch):
     """D3 without the three-body term takes one native evaluator, kept while the atoms are the same; a cell it refuses,
     another form of the correction or TM_D3_IMAGES=0 take a context per system."""
     class Batch:
-        max_atoms, refuse = 2, False
+        refuse = False
+        max_atoms = staticmethod(lambda smallest: 2)
         supports = staticmethod(lambda parameters: parameters["s9"] == 0.0)
 
         def __init__(self, numbers, system, n_systems, parameters, device):
@@ -229,7 +230,7 @@ def test_cuda_batch_replacement_releases_previous_evaluator_first(monkeypatch):
     built = []
 
     class Batch:
-        max_atoms = 8
+        max_atoms = staticmethod(lambda smallest: 8)
         supports = staticmethod(lambda parameters: True)
 
         def __init__(self, numbers, system, n_systems, parameters, device):

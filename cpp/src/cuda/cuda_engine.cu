@@ -1700,6 +1700,68 @@ void preload_engine() {
 }  // namespace TM_NS
 using namespace TM_NS;
 
+// The last layer in blocks of receivers (CudaEngineImpl::last): each block's forward and backward passes in turn. The
+// convolution and the products of the linear map after it run on the view of the whole graph, which their kernels and
+// edges belong to, with the layer's own values bound to the block's memory. The other ops, and the linear's folded
+// node_div, take the block as a tile: a view of its rows, and copies of the values they share with earlier layers.
+template <class Zero, class Prof>
+void CudaEngineImpl::last_layer(const Zero& zero, Prof& prof) {
+  const TSeg& ts = last;
+  COp& conv = *ops[size_t(ts.first)];
+  const int64_t N = g.N;
+  const bool first_dv = dv_first;
+  auto pass = [&](const char* name, COp& op, bool bwd) {
+    prof.begin(name + op.tag);
+    if (bwd) op.backward(*this);
+    else op.forward(*this);
+    prof.end();
+  };
+  auto copies = [&](bool in) {
+    prof.begin("last layer copy in/out");
+    const Tile t{gv.n0, gv.n0 + gv.N, 0, 0, 0};
+    if (in)
+      for (int v : ts.bwd_gather) tile_rows_copy(v, t, data_cur[size_t(v)], last_mem + ts.d_off[size_t(v)], true);
+    for (int v : ts.gprox)
+      if (ts.g_off[size_t(v)] >= 0)
+        tile_rows_copy(v, t, grad_glob[size_t(v)], last_mem + ts.g_off[size_t(v)], in);
+    prof.end();
+  };
+  std::vector<std::pair<fp*, int64_t>> grads;
+  zero(ts.zero_block);
+  for (int64_t r0 = 0; r0 < N; r0 += last_rows) {
+    const Tile t{r0, std::min(N, r0 + last_rows), 0, 0, 0};
+    conv.block_at = r0;
+    bind_local(ts, last_mem, true);
+    pass("fwd ", conv, false);  // (and the linear's products)
+    tile_view(t);
+    bind_proxied(ts, last_mem, true);
+    copies(true);
+    for (int j = ts.first + 1; j <= ts.last; ++j) pass("fwd ", *ops[size_t(j)], false);
+    for (int j = ts.last; j > ts.first; --j) {
+      if (auto z = ts.zero_at.find(j); z != ts.zero_at.end()) {  // gradients that start here
+        grads.clear();
+        for (const auto& [off, w] : z->second) grads.push_back({last_mem + off, gv.N * w});
+        zero(grads);
+      }
+      if (ts.seed_at == j)
+        k_fill<<<nblocks(gv.N, 256), 256, 0, stream>>>(gv.N, 1.0, last_mem + ts.g_off[size_t(E_id)]);
+      COp& op = *ops[size_t(j)];
+      if (std::any_of(op.in.begin(), op.in.end(), [&](int k) { return val(k).needs_grad; })) pass("bwd ", op, true);
+    }
+    copies(false);
+    bind_proxied(ts, last_mem, false);
+    full_view();
+    dv_first = first_dv;  // (every block has edges of its own)
+    int32_t* const order = std::exchange(ord, ord_shared ? nullptr : ord);  // (as in every backward)
+    pass("bwd ", conv, true);  // (after the linear's products)
+    ord = order;
+  }
+  for (int v : ts.local) {
+    values[size_t(v)].data.p = nullptr;
+    values[size_t(v)].grad.p = nullptr;
+  }
+}
+
 // ============================================================================ public API
 // TM_CUDA_STACK: the bytes of stack for each thread that the GPU can hold, set before the first kernel. CUDA reserves
 // 1,024, which is 296 MiB on a B200 and 216 MiB on an A100, and raises the limit itself for a kernel that needs more.
@@ -2345,6 +2407,7 @@ template <class Impl> std::map<std::string, int64_t> CudaEngineT<Impl>::memory_r
   m["halo_rounds"] = E.hxt_rounds;
   m["node_arena_used"] = E.arena_used * int64_t(sizeof(fp));
   m["conv_blocks"] = E.blocks_planned;
+  m["last_blocks"] = E.last_rows ? E.blocks_planned : 0;  // (TM_LAST_BLOCKS: the whole last layer in those blocks)
   m["sph_blocks"] = E.sph_rows ? E.blocks_planned : 0;  // (TM_SPH_BLOCKS: the harmonics of one of them in memory)
   m["host_offload_streamed"] = 0;
   for (const auto& h : E.h_list)
@@ -3504,6 +3567,7 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
       ++i;
       continue;
     }
+    if (E.last_rows && i == E.last.first) break;  // (the last layer in blocks: the backward pass runs it)
     const int ti = E.tseg_first[size_t(i)];
     // TM_HALO_OVERLAP: untiled, the conv runs this exchange itself beside its interior rows; tiled (a domain's
     // owned rows), the exchange runs beside the interior tile (below)
@@ -3611,7 +3675,8 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
   }
   const double* node_e = E.final_node_energy.p;
   // a last layer that runs in the backward pass (TSeg::once) makes the node energies there
-  const bool late_e = std::any_of(E.tsegs.begin(), E.tsegs.end(), [](const auto& ts) { return ts.once; });
+  const bool late_e =
+      E.last_rows || std::any_of(E.tsegs.begin(), E.tsegs.end(), [](const auto& ts) { return ts.once; });
   // TM_TAIL_FOLD: with a backward pass the energies are summed by its first zeroing launch (below)
   static const bool tail_fold = env_on("TM_TAIL_FOLD");
   const bool fold_e = tail_fold && S && (need_forces || need_virial) && !E.alch && !E.repeated_weights && !late_e;
@@ -3694,7 +3759,10 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
     flush();
   };
   g.loan = {};  // from here on the memory is dE/dvec's
-  if (E.ord_shared) E.ord = nullptr;
+  // (with the last layer in blocks only after that layer, whose forward reads the ordered edges. It writes no dE/dvec.)
+  const bool late_vec = E.last_rows && E.ord_shared && E.ord && !E.ops[size_t(E.last.first)]->dv_will(E);
+  std::vector<std::pair<fp*, int64_t>> vec_regions;
+  if (E.ord_shared && !late_vec) E.ord = nullptr;
   {  // TM_CONV_BWD_FUSE (#746): the convs add dE/dvec themselves (untiled calls of one process, degree <= 4); dE/dvec
     // is zeroed with the other gradients, dE/dY only before its first writer's backward (dv_zero_y)
     static const bool dv_env = env_int("TM_CONV_BWD_FUSE", 1) != 0;
@@ -3726,10 +3794,11 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
         regions.push_back({v.grad.p, v.kind == Kind::Edge ? Ne * v.cols : N * v.width()});
       }
     constexpr int64_t words = int64_t(sizeof(double) / sizeof(fp));
-    if (E.dv_on) regions.push_back({reinterpret_cast<fp*>(E.g_vec.p), 3 * E.edge_slots() * words});
+    auto& vr = late_vec ? vec_regions : regions;
+    if (E.dv_on) vr.push_back({reinterpret_cast<fp*>(E.g_vec.p), 3 * E.edge_slots() * words});
     else if (E.skin_rows) {  // the slot inactive edges read, which no kernel writes
       E.g_vec.ensure(size_t(3 * E.edge_slots()));
-      regions.push_back({reinterpret_cast<fp*>(E.g_vec.p + 3 * Ne), 3 * words});
+      vr.push_back({reinterpret_cast<fp*>(E.g_vec.p + 3 * Ne), 3 * words});
     }
     // the energy gradient's seed with the zeroing (TM_TAIL_FOLD; not with long-range ops, halos or energy tiles)
     seed_folded = fold_e && N && !E.energy_tiled && !E.halo.on && !E.lr && E.values[E.E_id].needs_grad &&
@@ -3773,6 +3842,16 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
   }
   prof.end();
   for (int i = int(E.ops.size()) - 1; i >= 0; --i) {
+    if (E.last_rows && i == E.last.last) {
+      E.last_layer(zero, prof);
+      if (late_vec) {
+        E.ord = nullptr;
+        zero(vec_regions);
+      }
+      sum_energies();
+      i = E.last.first;  // the loop's --i continues before the layer
+      continue;
+    }
     if (const int ti = E.tseg_last[size_t(i)]; ti >= 0) {  // a tiled layer
       const auto& ts = E.tsegs[size_t(ti)];
       for (int j : E.replay_before[size_t(i)]) {  // graph-sized inputs recomputed from graph inputs

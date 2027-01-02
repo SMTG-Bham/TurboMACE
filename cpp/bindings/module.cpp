@@ -17,6 +17,7 @@
 #include "turbomace/md_host.hpp"
 #include "turbomace/pimd_ring.hpp"
 #include "turbomace/bonds.hpp"
+#include "turbomace/internals.hpp"
 #include "turbomace/md_couple.hpp"
 #include "turbomace/symmetry.hpp"
 #include "turbomace/symmetry_average.hpp"
@@ -46,6 +47,7 @@ extern "C" __attribute__((visibility("default"), used)) const char tm_build_info
 using namespace turbomace;
 
 void bind_engine_f32(nb::module_& m);  // engine_f32_binding.cpp
+void bind_bricks(nb::module_& m);      // bricks_binding.cpp
 #ifdef TURBOMACE_METAL
 void bind_metal_engine(nb::module_& m);  // metal_binding.cpp
 #endif
@@ -449,6 +451,39 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
       .def_rw("missed", &BondArgs::missed);
   m.def("_bonds_host", [](const BondArgs& a, int field, uintptr_t x, uintptr_t u, double h) {
     return bonds_host(a, BondField(field), x, u, h);
+  });
+  // fixed internal coordinates (turbomace.constraints.native, TM_BONDS_FUSED); addresses as above
+  nb::class_<InternalArgs>(m, "InternalArgs")
+      .def(nb::init<>())
+      .def_rw("n_groups", &InternalArgs::n_groups)
+      .def_rw("n_keys", &InternalArgs::n_keys)
+      .def_rw("maxiter", &InternalArgs::maxiter)
+      .def_rw("tolerance", &InternalArgs::tolerance)
+      .def_rw("group_con", &InternalArgs::group_con)
+      .def_rw("group_row", &InternalArgs::group_row)
+      .def_rw("system", &InternalArgs::system)
+      .def_rw("colour", &InternalArgs::colour)
+      .def_rw("target", &InternalArgs::target)
+      .def_rw("period", &InternalArgs::period)
+      .def_rw("unit", &InternalArgs::unit)
+      .def_rw("con_term", &InternalArgs::con_term)
+      .def_rw("con_key", &InternalArgs::con_key)
+      .def_rw("term_atoms", &InternalArgs::term_atoms)
+      .def_rw("term_key", &InternalArgs::term_key)
+      .def_rw("term_image", &InternalArgs::term_image)
+      .def_rw("term_coef", &InternalArgs::term_coef)
+      .def_rw("key_con", &InternalArgs::key_con)
+      .def_rw("key_atom", &InternalArgs::key_atom)
+      .def_rw("key_row", &InternalArgs::key_row)
+      .def_rw("row_atom", &InternalArgs::row_atom)
+      .def_rw("row_first", &InternalArgs::row_first)
+      .def_rw("row_key", &InternalArgs::row_key)
+      .def_rw("weight", &InternalArgs::weight)
+      .def_rw("cell", &InternalArgs::cell)
+      .def_rw("work", &InternalArgs::work)
+      .def_rw("missed", &InternalArgs::missed);
+  m.def("_internals_host", [](const InternalArgs& a, int field, uintptr_t x, uintptr_t u, double h) {
+    return internals_host(a, BondField(field), x, u, h);
   });
   // averages over symmetry operations (turbomace.constraints.symmetry); addresses as above
   nb::class_<SymmetryArgs>(m, "SymmetryArgs")
@@ -1230,6 +1265,7 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
   nb::class_<KeptList>(m, "_KeptList");  // Engine.keep_list
   bind_engine(m, "Engine");
   bind_engine_f32(m);
+  bind_bricks(m);
 #ifdef TURBOMACE_METAL
   bind_metal_engine(m);
 #endif
@@ -1410,6 +1446,9 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
   m.def("relax_step", [](const RelaxStepArgs& a, uintptr_t stream) { cuda_relax_step(a, stream); });
   m.def("_bonds_cuda", [](const BondArgs& a, int field, uintptr_t x, uintptr_t u, double h, uintptr_t stream) {
     bonds_cuda(a, BondField(field), x, u, h, stream);
+  });
+  m.def("_internals_cuda", [](const InternalArgs& a, int field, uintptr_t x, uintptr_t u, double h, uintptr_t stream) {
+    internals_cuda(a, BondField(field), x, u, h, stream);
   });
   m.def("_symmetry_mean_cuda", [](const SymmetryArgs& a, int field, uintptr_t x, uintptr_t u, uintptr_t mean,
                                   uintptr_t stream) {

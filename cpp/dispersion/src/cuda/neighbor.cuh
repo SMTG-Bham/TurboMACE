@@ -18,6 +18,8 @@ struct BandSpec {
   double radius2[3] = {0.0, 0.0, 0.0};
   int view_band[kViewCount] = {-1, -1, -1};  // -1: view inactive
   int canonical_atm = 0;  // ATM work items over upper sites only
+  int whole = 2;          // the last band with all sites: beyond it a row holds only the upper ones
+  double axis[3] = {0.0, 0.0, 0.0};  // x . axis: fractional coordinate along the first cell vector, for the order of sites
 };
 
 struct ImageBox {
@@ -99,6 +101,8 @@ class NeighborGraph {
   DeviceBuffer<int> bin_start_;
   DeviceBuffer<unsigned char> sort_temp_;
 
+  // Null where the rows hold only upper sites.
+  int* upper() const noexcept { return bands_.whole < 0 ? nullptr : const_cast<int*>(upper_.data()); }
   void begin_build(const GeometryView& geometry, const BandSpec& bands);
   double finish_build(const GeometryView& geometry, const BandSpec& bands);
 

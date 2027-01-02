@@ -28,8 +28,8 @@ from turbomace import load
 from turbomace.export.mace_export import export_model
 from turbomace.neighbors import build_graph
 
-precision, tile = sys.argv[2], int(sys.argv[3])
-tm = load(export_model(make_model(seed=3)), device="cuda", precision=precision)
+precision, tile, layers = sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+tm = load(export_model(make_model(seed=3, num_interactions=layers)), device="cuda", precision=precision)
 if tile:
     tm.engine.tile_rows = tile
 atoms = bulk("C", "diamond", a=3.57, cubic=True) * (4, 4, 4)  # 512 atoms: many edges per sender
@@ -52,7 +52,7 @@ TILE_ATOMIC = " atomic 1 "  # (in the line of the engine's choices)
 DET64 = {"TM_DETERMINISTIC": "1", "TM_RECV_SPILL_OK": "1"}
 
 
-def _run(tmp_path, precision, env_extra, tag, tile=0):
+def _run(tmp_path, precision, env_extra, tag, tile=0, layers=2):
     pytest.importorskip("torch")
     skip_unless_cuda()
     path = tmp_path / f"{precision}_{tag}_{tile}.npz"
@@ -62,7 +62,7 @@ def _run(tmp_path, precision, env_extra, tag, tile=0):
             env.pop(k)
     env.update(env_extra)
     env["TM_DEBUG"] = "1"
-    result = run_python(SCRIPT, path, precision, str(tile), cwd=ROOT, env=env, timeout=1800)
+    result = run_python(SCRIPT, path, precision, str(tile), str(layers), cwd=ROOT, env=env, timeout=1800)
     return dict(np.load(path)), result.stderr
 
 
@@ -114,17 +114,20 @@ def test_fp64_default_is_atomic_and_deterministic_runs_are_identical(tmp_path):
         assert np.array_equal(off[k], det[k]), k
 
 
+@pytest.mark.parametrize("layers", [2, 1])
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_tiled_default_is_atomic_and_deterministic_runs_are_identical(tmp_path, precision):
+def test_tiled_default_is_atomic_and_deterministic_runs_are_identical(tmp_path, precision, layers):
     """Tiled calls add to the senders with atomics by default (TM_TILE_ATOMIC) and agree with TM_DETERMINISTIC=1 to
-    rounding. With that, two processes, and every call in each, give the same bits, the ones of TM_TILE_ATOMIC=0."""
-    default, err = _run(tmp_path, precision, {}, "default", tile=97)
+    rounding. With that, two processes, and every call in each, give the same bits, the ones of TM_TILE_ATOMIC=0. A
+    model with one layer has no dE/dH, and its forces follow the same choice. Its only layer runs inside the backward
+    pass, and the first call has to take the same path there as the later ones."""
+    default, err = _run(tmp_path, precision, {}, "default", tile=97, layers=layers)
     assert TILE_ATOMIC in err, err[-2000:]
-    det, err = _run(tmp_path, precision, {"TM_DETERMINISTIC": "1"}, "det", tile=97)
+    det, err = _run(tmp_path, precision, {"TM_DETERMINISTIC": "1"}, "det", tile=97, layers=layers)
     assert TILE_ATOMIC not in err and ATOMIC not in err and FIXED not in err, err[-2000:]
     _close(default, det, 1e-11 if precision == "fp64" else 2e-5)
-    det2, _ = _run(tmp_path, precision, {"TM_DETERMINISTIC": "1"}, "det2", tile=97)
-    off, err = _run(tmp_path, precision, {"TM_TILE_ATOMIC": "0"}, "off", tile=97)
+    det2, _ = _run(tmp_path, precision, {"TM_DETERMINISTIC": "1"}, "det2", tile=97, layers=layers)
+    off, err = _run(tmp_path, precision, {"TM_TILE_ATOMIC": "0"}, "off", tile=97, layers=layers)
     assert TILE_ATOMIC not in err and ATOMIC not in err and FIXED not in err, err[-2000:]
     for k in det:
         assert np.array_equal(det[k], det[k.rsplit("/run", 1)[0]]), k
