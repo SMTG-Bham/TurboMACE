@@ -1667,6 +1667,16 @@ struct CConv : COp {
   // table, which stays. h16_jit: the module was generated for it (mx16_want when generated); mxt_buf: the copy this
   // conv built (R->sp.mxt; a radial preparation resets that, and the next conv preparation builds it again).
   int compact_cd_jit = 0;
+  // A100: the joint receiver in fp64 too. With its weights in fp32 (short_sum) it needs 242 registers and no stack
+  bool joint64_sm80() const {
+    static const bool on = env_on("TM_RECV_JOINT64");
+    return on && sizeof(fp) == 8 && sm80_receiver;
+  }
+  // fp64 kernels that read records with short c and d form c + td in fp32 (DSpline::short_value)
+  bool short_sum(bool wm) const {
+    static const bool on = env_on("TM_CONV_SHORT_SUM");
+    return on && !wm && !bspl_jit && compact_cd_jit;
+  }
   bool bspl_jit = false;  // the spline-weight module reads quintic B-spline rows (DeviceSpline::bspline)
   // Another layout of the table rows needs another module with its own registers. The fallbacks that the last one
   // needed would otherwise stay, and with them the order of its sums.
@@ -4102,7 +4112,7 @@ struct CConv : COp {
     // per edge, even when there are many more rows than SMs.
     const bool ampere = automatic && sm80_receiver && auto_joint &&
                         (E.g.N >= 4LL * E.n_sm || short_adjoint(E)) &&
-                        (sizeof(fp) == 4 || E.g.N <= 48LL * E.n_sm) &&
+                        (sizeof(fp) == 4 || joint64_sm80() || E.g.N <= 48LL * E.n_sm) &&
                         E.live() >= 32 * E.g.N && E.live() <= 128 * E.g.N;
     if (E.sm80 && automatic && !ampere && !short_basis) return false;
     // On small, very dense SM100 graphs the compact fp32 reduction
@@ -4322,6 +4332,9 @@ struct CConv : COp {
                           std::is_same_v<fp, double> && NY == 16 && recv_stage(wm) == 128 && recv_rb(wm) == 8 &&
                           recv_threads(wm) == 128;
     const bool grouped64 = packed64 && paired_planes() && host.ins.size() == 10;
+    const bool ampere64 = joint64_sm80() && ga && wa && !wm && !dv && kmode == 1 && host.C == 128 &&
+                          std::is_same_v<fp, double> && NY == 16 && recv_stage(wm) == 128 && recv_rb(wm) == 8 &&
+                          recv_threads(wm) == 128 && paired_planes() && host.ins.size() == 10;
     o << ") {\n";
     if (packed || packed64) o << "#if __CUDA_ARCH__ == 1000\n  C = 128;\n#endif\n";
     o << R"SRC(  extern __shared__ __align__(16) char smraw[];
@@ -4889,6 +4902,7 @@ struct CConv : COp {
       o << "      fp bw_[6], bd_[6];\n      sp.bspline_value(t, bw_);\n      sp.bspline_slope(t, bd_);\n";
     else if (!wm)
       o << "      const fp t2 = t * t, t3 = t2 * t, d2 = t + t, d3 = (fp)3 * t2;\n";
+    if (short_sum(wm)) o << "      const float tf_ = float(t);\n";
     std::set<int> blocks_used;
     for (int ii : sel) blocks_used.insert(host.ins[size_t(ii)].in_block);
     o << "#pragma unroll\n      for (int cc = 0; cc < CPT; ++cc) {\n      const int uc = channel + cc * UC;\n";
@@ -4927,6 +4941,11 @@ struct CConv : COp {
               << "LL + uc, weight_" << k << ", dweight_" << k << ");\n";
             continue;
           }
+          if (short_sum(wm)) {
+            o << "      fp weight_" << k << ", dweight_" << k << ";\n      sp.short_both(row, " << col << "LL + uc, t, tf_, weight_"
+              << k << ", dweight_" << k << ");\n";
+            continue;
+          }
           o << "      const long long col" << k << " = " << col << "LL + uc;\n"
             << "      const double2 a" << k << " = sp.pair_ab(row, col" << k << ");\n"
             << "      const double2 c" << k << " = sp.pair_cd(row, col" << k << ");\n"
@@ -4948,6 +4967,8 @@ struct CConv : COp {
              "        const fp w = ab_.x + sm_ * ab_.y + t2 * cd_.x + t3 * cd_.y, dw = ab_.y + d2 * cd_.x + d3 * cd_.y;\n";
       else if (bspl_jit)
         o << "        fp w, dw;\n        sp.bspline_both(row, bw_, bd_, col, w, dw);\n";
+      else if (short_sum(wm))
+        o << "        fp w, dw;\n        sp.short_both(row, col, t, tf_, w, dw);\n";
       else if (packed64 && paired_planes())
         // The launch verifies the two coefficient planes. Reuse the forward
         // Horner steps y = c + t*d and z = b + t*y in the derivative
@@ -5449,7 +5470,7 @@ struct CConv : COp {
       o << gen_recv_k(NY, wm, sel, "_full", gh, ga);
     // The paired fp64 coefficient planes use the same angular map. Only
     // generate these variants for the full, atomic SM100 receiver.
-    if (canonical && (sizeof(fp) == 4 || (grouped64 && auto_joint && !gx && !y00)) && gname.empty()) {
+    if (canonical && (sizeof(fp) == 4 || ((grouped64 || ampere64) && auto_joint && !gx && !y00)) && gname.empty()) {
       o << gen_recv_k(NY, wm, sel, "_adjoint", gh, ga);
       if (ampere && auto_joint && recv_cpt(wm) == 1 && !std::getenv("TM_RECV_COMPACT_GY") &&
           !std::getenv("TM_RECV_RADIAL") && !std::getenv("TM_CONV_ORDER") && !std::getenv("TM_CONV_LOC") &&
@@ -5459,7 +5480,7 @@ struct CConv : COp {
         if (!mixed_receiver) o << gen_recv_k(NY, wm, sel, "_sorted_block4", gh, ga);
       }
       if (ampere && !mixed_receiver) o << gen_recv_k(NY, wm, sel, "_block", gh, ga);
-      if (compact_gy_env() && (ampere || sm100)) {
+      if (compact_gy_env() && (ampere || ampere64 || sm100)) {
         o << gen_recv_k(NY, wm, sel, "_adjoint4", gh, ga);
         if (ampere && !mixed_receiver) o << gen_recv_k(NY, wm, sel, "_block4", gh, ga);
       }
@@ -6055,6 +6076,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       if (!wm && !compact && bspl_jit)
         o << ind << "fp bw" << sfx << "[6];\n" << ind << "sp.bspline_value(" << (sfx == "_n" ? "t_n" : "t_c") << ", bw"
           << sfx << ");\n";
+      if (short_sum(wm)) o << ind << "const float tf" << sfx << " = float(t" << sfx << ");\n";
       for (int ii : sel) {
         const auto& I = host.ins[size_t(ii)];
         for (int cc = 0; cc < cpt; ++cc) {
@@ -6070,6 +6092,10 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
           } else if (bspl_jit) {
             o << ind << q << "fp wv" << nm << sfx << " = " << g << "sp.bspline_at(row" << sfx << ", bw" << sfx << ", " << col
               << ")" << (cguard ? " : (fp)0" : "") << ";\n";
+            vars.push_back("wv" + nm);
+          } else if (short_sum(wm)) {
+            o << ind << q << "fp wv" << nm << sfx << " = " << g << "sp.short_value(row" << sfx << ", " << col << ", t" << sfx
+              << ", tf" << sfx << ")" << (cguard ? " : (fp)0" : "") << ";\n";
             vars.push_back("wv" + nm);
           } else if (f32) {
             o << ind << q << "float4 cf" << nm << sfx << " = " << g << "reinterpret_cast<const float4*>(row" << sfx << ")[" << col
@@ -6106,7 +6132,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         for (int cc = 0; cc < cpt; ++cc) {
           const std::string nm = std::to_string(ii) + "_" + std::to_string(cc);
           const std::string c = "_" + std::to_string(cc);
-          if (wm || compact || bspl_jit)
+          if (wm || compact || bspl_jit || short_sum(wm))
             o << ind << "const fp w" << nm << " = wv" << nm << sfx << ";\n";
           else if (f32)
             o << ind << "const fp w" << nm << " = cf" << nm << sfx << ".x + " << tvar << " * (cf" << nm << sfx << ".y + " << tvar
@@ -6169,6 +6195,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         // paths live beside 80 fp64 accumulators spills on SM100.
         o << "      const fp* row_c = sp.table + (long long)q_c * 4 * sp.n_out;\n";
         if (bspl_jit) o << "      fp bw_[6];\n      sp.bspline_value(t_c, bw_);\n";
+        if (short_sum(wm)) o << "      const float tf_c = float(t_c);\n";
         for (const auto& [b, m] : hs) {
           const int in_off = int(host.ir_in.b[size_t(b)].off), d1 = 2 * host.ir_in.b[size_t(b)].l + 1;
           for (int cc = 0; cc < cpt; ++cc)
@@ -6189,6 +6216,8 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
             // a contiguous pair of coefficients for every lane.
             if (bspl_jit)
               o << "      { const fp w = sp.bspline_at(row_c, bw_, " << I.w_off << "LL + u + " << 32 * cc << ");\n";
+            else if (short_sum(wm))
+              o << "      { const fp w = sp.short_value(row_c, " << I.w_off << "LL + u + " << 32 * cc << ", t_c, tf_c);\n";
             else if (paired_planes())
               o << "      { const long long col = " << I.w_off << "LL + u + " << 32 * cc << ";\n"
                  "        const double2 a = sp.pair_ab(row_c, col);\n"
@@ -6643,6 +6672,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     }
     // every load of the edge first: the weights of each path, then each (input block, component) once
     if (!wm && !hm && bspl_jit) o << "    fp bw_[6];\n    sp.bspline_value(t, bw_);\n";
+    if (short_sum(wm)) o << "    const float tf_ = float(t);\n";
     std::set<std::pair<int, int>> hs;
     for (int ii : sel) {
       const auto& I = host.ins[size_t(ii)];
@@ -6658,6 +6688,8 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
           o << v << ".x + t * (" << v << ".y + t * (" << v << ".z + t * " << v << ".w));\n";
         } else if (bspl_jit)
           o << "sp.bspline_at(row, bw_, " << I.w_off << "LL + u + " << 32 * cc << ");\n";
+        else if (short_sum(wm))
+          o << "sp.short_value(row, " << I.w_off << "LL + u + " << 32 * cc << ", t, tf_);\n";
         else
           o << "sp.val(row, t, " << I.w_off << "LL + u + " << 32 * cc << ");\n";
       }
@@ -7613,7 +7645,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         jit_fwd_short = f;
     }
     if (!wm && spills(jit_recv_ordered)) jit_recv_ordered = nullptr;
-    if (!wm && (sizeof(fp) == 4 || (sm100 && auto_joint))) {
+    if (!wm && (sizeof(fp) == 4 || ((sm100 || joint64_sm80()) && auto_joint))) {
       jit_recv_full = nullptr;
       if (built && f_ga && src.find("conv_recv_ga_jit_full(") != std::string::npos) {
         CUfunction f = nullptr;
@@ -8709,8 +8741,8 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     const bool ordinary_short = auto_joint && (!E.mixed || ampere_mixed) && E.g.N < 2048 &&
                                 (E.g.N >= 2LL * E.n_sm || (E.g.N >= 64 && dense_binary(E))) &&
                                 (E.g.N <= 12LL * E.n_sm || sm80_receiver);
-    const bool double_joint = sizeof(fp) == 8 && E.sm100 && auto_joint && pair_eligible() && paired_planes() &&
-                              E.g.N >= 3LL * E.n_sm && E.live() >= 32 * E.g.N && E.live() <= 128 * E.g.N &&
+    const bool double_joint = sizeof(fp) == 8 && auto_joint && paired_planes() &&
+                              (E.sm100 ? pair_eligible() : joint64_sm80()) && E.g.N >= 3LL * E.n_sm && E.live() >= 32 * E.g.N && E.live() <= 128 * E.g.N &&
                               (tile || (!E.active_tile_rows && !E.geo_tiled)) && !E.checkpoint;
     const bool small_joint = (ordinary_short || compact_short || short_adjoint(E)) &&
                              E.live() >= 32 * E.g.N &&
@@ -8983,7 +9015,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       }
       // Each fp64 block loads the same 40 output gradients per channel.
       // At high occupancy one block per row can do all the reductions.
-      if (joint && double_joint) {
+      if (joint && double_joint && E.sm100) {
         J = Ji = (tile ? E.gv.N : E.g.N) > 8LL * E.n_sm ? 1 : E.live() > 64 * E.g.N ? 4 : 2;
         if (env_flag("TM_DEBUG")) fprintf(stderr, "conv: SM100 joint fp64 receiver, J=%d\n", J);
       }

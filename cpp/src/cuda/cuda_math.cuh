@@ -183,15 +183,15 @@ struct DeviceSpline {
     return cstride == 2 && cdoff == 2 * n_out + saved(short_lo, short_hi) / 2;
   }
 #if !defined(__HIPCC__)
+  // A 16-byte record is the pair a, b. The lowest 17 bits of a are the upper bits of the float d, and the lowest 25 bits
+  // of b those of c. They stay in a and b, whose other bits the builder rounds with them in place.
+  __device__ __forceinline__ static float2 low_cd(const double2& ab) {
+    return make_float2(__uint_as_float(unsigned(__double2loint(ab.y)) << 7),
+                       __uint_as_float(unsigned(__double2loint(ab.x)) << 15));
+  }
   __device__ __forceinline__ double2 pair_ab(const Real* row, long long col) const {
-#if !defined(TM_FULL_CD) && (!defined(TM_COMPACT_CD) || TM_COMPACT_CD == 16)
-#if !defined(TM_COMPACT_CD)
-    if (record_bytes(short_lo) == 16 && col >= short_lo && col < short_hi)
-#endif
-    {
-      const uint4 v = reinterpret_cast<const uint4*>(row)[col];
-      return make_double2(__hiloint2double(v.x, v.z & 0xfffe0000u), __hiloint2double(v.y, v.w & 0xfe000000u));
-    }
+#if !defined(TM_FULL_CD) && !defined(TM_COMPACT_CD)
+    if (record_bytes(short_lo) == 16 && col >= short_lo && col < short_hi) return reinterpret_cast<const double2*>(row)[col];
 #endif
 #if defined(TM_COMPACT_CD) || defined(TM_FULL_CD)
     return reinterpret_cast<const double2*>(row)[col];
@@ -210,8 +210,8 @@ struct DeviceSpline {
       if (record_bytes(short_lo) == 16)
 #endif
       {
-        const uint4 v = reinterpret_cast<const uint4*>(row)[col];
-        return make_double2(__uint_as_float(v.w << 7), __uint_as_float(v.z << 15));
+        const float2 z = low_cd(reinterpret_cast<const double2*>(row)[col]);
+        return make_double2(z.x, z.y);
       }
 #endif
       const auto z = *reinterpret_cast<const float2*>(row + cdoff + short_lo + col);
@@ -225,6 +225,32 @@ struct DeviceSpline {
     return *reinterpret_cast<const double2*>(row + col * cstride + cdoff - adjust);
 #endif
   }
+#if defined(TM_COMPACT_CD)
+  // The same polynomial with c + td in fp32, where it has a smaller error than the stored c: fewer fp64 operations
+  __device__ __forceinline__ void short_row(const Real* row, long long col, double2& ab, float2& cd) const {
+    ab = reinterpret_cast<const double2*>(row)[col];
+#if TM_COMPACT_CD == 16
+    cd = low_cd(ab);
+#else
+    cd = *reinterpret_cast<const float2*>(row + cdoff + short_lo + col);
+#endif
+  }
+  // f: t in fp32
+  __device__ __forceinline__ double short_value(const Real* row, long long col, double t, float f) const {
+    double2 ab;
+    float2 cd;
+    short_row(row, col, ab, cd);
+    return ab.x + t * (ab.y + t * double(cd.x + f * cd.y));
+  }
+  // and the slope in t, b + 2t (c + 3t/2 d)
+  __device__ __forceinline__ void short_both(const Real* row, long long col, double t, float f, double& w, double& dw) const {
+    double2 ab;
+    float2 cd;
+    short_row(row, col, ab, cd);
+    w = ab.x + t * (ab.y + t * double(cd.x + f * cd.y));
+    dw = ab.y + (t + t) * double(cd.x + 1.5f * f * cd.y);
+  }
+#endif
 #endif
 
   // q: the row's index in the table (row = table + q * 4 * n_out)

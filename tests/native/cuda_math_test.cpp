@@ -16,11 +16,11 @@ struct int2 { int x, y; };
 struct alignas(8) float2 { float x, y; };
 struct alignas(16) uint4 { unsigned x, y, z, w; };
 inline double2 make_double2(double x, double y) { return {x, y}; }
-inline double __hiloint2double(unsigned hi, unsigned lo) {
-  const uint64_t bits = (uint64_t(hi) << 32) | lo;
-  double value;
-  std::memcpy(&value, &bits, sizeof(value));
-  return value;
+inline float2 make_float2(float x, float y) { return {x, y}; }
+inline int __double2loint(double x) {
+  uint64_t bits;
+  std::memcpy(&bits, &x, sizeof(bits));
+  return int(unsigned(bits));
 }
 inline float __uint_as_float(unsigned bits) {
   float value;
@@ -99,6 +99,22 @@ void check() {
       assert(planar.val(planes, Real(0.5), c) == spline.val(coefficients, Real(0.5), c));
       assert(planar.der(planes, Real(0.5), Real(2), c) == spline.der(coefficients, Real(0.5), Real(2), c));
     }
+    // A 16-byte record: c and d (here 0.75 and -0.375) in the low bits of b and a.
+    alignas(16) Real records[2 * 516] = {};
+    Spline short_rows{};
+    short_rows.cstride = 2;
+    short_rows.short_lo = 513;
+    short_rows.short_hi = 515;
+    short_rows.n_out = 516;
+    short_rows.cdoff = 2 * 516 + Spline::saved(513, 515) / 2;
+    assert(short_rows.paired_layout());
+    const uint64_t a = 0x3ff0000000000000u | (0xbec00000u >> 15), b = 0xc000000000000000u | (0x3f400000u >> 7);
+    std::memcpy(records + 2 * 514, &a, sizeof(a));
+    std::memcpy(records + 2 * 514 + 1, &b, sizeof(b));
+    const double2 ab = short_rows.pair_ab(records, 514);
+    const float2 cd = Spline::low_cd(ab);
+    assert(std::memcmp(&ab.x, &a, sizeof(a)) == 0 && std::memcmp(&ab.y, &b, sizeof(b)) == 0);
+    assert(cd.x == 0.75f && cd.y == -0.375f);
   }
 }
 template <class Index>
