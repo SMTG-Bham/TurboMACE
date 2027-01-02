@@ -6,7 +6,7 @@
   call cuts the cell into boxes ("bricks"), evaluates them one after another with the atoms around each, and keeps
   everything else in host memory. Results agree with an ordinary call to rounding. On a 183 GB B200 with MACE-MPA-0
   medium, energy, forces and stress of 253 million SrTiO₃ atoms take 153 s in fp32 with 16 GiB of host memory. 43.7
-  million atoms take 24.5 s with 6 GiB, and 31 s with 89 GiB in tiles. `compute`, the ASE calculator, `MD` and
+  million atoms take 19.5 s with 5 GiB, and 27.9 s with 91 GiB in tiles. `compute`, the ASE calculator, `MD` and
   `Relaxation` switch by themselves. `model.bricks` turns this off or on for any cell, on the CPU too. Models with
   dispersion or long-range terms still need the whole cell on the GPU.
 

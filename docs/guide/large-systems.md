@@ -83,12 +83,12 @@ Measured on a B200 (183 GB; SrTiO₃, MACE-MPA-0 medium, energy, forces and stre
 
 | Precision | Atoms | Bricks | Time per call | Peak GPU memory |
 | --- | --- | --- | --- | --- |
-| fp32 | 43.7 million | 24 | 24.5 s | 133 GiB |
+| fp32 | 43.7 million | 24 | 19.5 s | 133 GiB |
 | fp32 | 100.6 million | 54 | 56.3 s | 134 GiB |
 | fp32 | 253.3 million | 240 | 153 s | 82 GiB |
 | fp64 | 43.7 million | 82 | 43.1 s | 128 GiB |
 
-They took 6, 10, 16 and 5 GiB of host memory. In tiles, the 43.7 million atoms in fp32 take 31 s with 89 GiB of host memory. 100.6 million do not fit in tiles, however large the host memory is. The 253 million atoms ran in bricks of 1.5 million, set by hand.
+They took 5, 10, 16 and 5 GiB of host memory. The first row had 12 CPU threads for the host work and the others one, which had made the first cell a quarter slower. In tiles, the 43.7 million atoms in fp32 take 27.9 s with 91 GiB of host memory. The largest cells that fit in tiles there are between 50 and 58 million atoms in fp32 and between 25 and 28 million in fp64. The 253 million atoms ran in bricks of 1.5 million, set by hand.
 
 - The atoms around a brick are computed again in other bricks. Small bricks therefore cost more. By default a brick takes the GPU memory that is free, which the first brick of a call measures.
 - The path needs a model without long-range terms, external fields, joint embeddings, several heads or dispersion.

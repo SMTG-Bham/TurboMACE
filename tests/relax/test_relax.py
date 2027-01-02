@@ -1123,6 +1123,8 @@ def test_relaxation_in_bricks(cell, monkeypatch):
     monkeypatch.setattr(driver, "_is_device_oom", lambda kind, exc: "out of memory" in str(exc))
     monkeypatch.setattr(model, "compute_torch", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("out of memory")))
     got.append(run())
+    monkeypatch.setattr(driver, "may_cut", lambda model, n: False)
+    assert run().failed  # without bricks
     for r in got:
         assert not r.failed and r.steps == ref.steps
         np.testing.assert_allclose(r.atoms.positions, ref.atoms.positions, atol=1e-11)

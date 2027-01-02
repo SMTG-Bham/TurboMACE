@@ -123,6 +123,34 @@ def test_the_setting_and_the_models_it_refuses(variant_cases):
     assert model._brick_run is None and not _bricks.starts_cut(model, 1 << 40)
     with pytest.raises(NotImplementedError, match="heads|not known"):
         TurboMACE(variant_cases("embedding")[0][0], device="cpu").bricks = 300
+    forces = np.full((len(atoms), 3), 7.0)  # the caller's array: set, not added to
+    got = _bricks.BrickRun(model).evaluate(atoms.positions, model.species_of(atoms.numbers), atoms.cell.array, atoms.pbc,
+                                           out=forces, max_rows=300)
+    assert got["forces"] is forces
+    np.testing.assert_allclose(forces, ref["forces"][:len(atoms)], atol=1e-12)
+
+
+def test_when_a_call_starts_in_bricks(variant_cases, monkeypatch):
+    program, memory = variant_cases("residual")[0][0], 1 << 36
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda dev: (memory // 2, memory))
+    model = SimpleNamespace(is_cuda=True, device="cuda:0", precision="fp32", program=program, dispersion=None,
+                            takes_system_inputs=False, _hx_id=None, _head_id=None, _bricks="auto", _brick_atoms=None)
+    # the input of the widest convolution for all atoms is the least that tiles keep on the device
+    widest = max(sum(n * (2 * l + 1) for n, l, _ in op.attrs["irreps_in"]) for op in program.ops if op.op == "conv")
+    most = memory // (4 * widest)
+    assert _bricks.may_cut(model, most) and not _bricks.starts_cut(model, most) and _bricks.starts_cut(model, most + 1)
+    model.precision = "fp64"
+    assert not _bricks.starts_cut(model, most // 2) and _bricks.starts_cut(model, most // 2 + 1)
+    model._brick_atoms = 200_000  # a cell of this size did not fit
+    assert not _bricks.starts_cut(model, 199_999) and _bricks.starts_cut(model, 200_000)
+    assert not _bricks.may_cut(model, 131_071)
+    unknown = SimpleNamespace(ops=[SimpleNamespace(op="attention")])
+    for change, reason in ((dict(dispersion="d3"), "dispersion"), (dict(takes_system_inputs=True), "long-range"),
+                           (dict(_head_id=3), "heads"), (dict(program=unknown), "not known .attention")):
+        other = SimpleNamespace(**{**vars(model), **change})
+        assert not _bricks.may_cut(other, 1 << 30) and not _bricks.starts_cut(other, 1 << 30)
+        with pytest.raises(NotImplementedError, match=reason):
+            _bricks.BrickRun(other)
 
 
 def _device_stand_in(monkeypatch, free, used_per_row, slow_above=1 << 60):
@@ -167,6 +195,14 @@ def test_brick_sizes_follow_the_device_memory(monkeypatch):
     with pytest.raises(torch.cuda.OutOfMemoryError):
         evaluate(run)
     assert sizes[-1] <= 1000
+
+    def broken(*args):
+        raise RuntimeError("another error")
+
+    run._pass = broken  # raised at once, and the size that was only a guess is forgotten
+    with pytest.raises(RuntimeError, match="another error"):
+        evaluate(run)
+    assert run.rows is None
 
 
 def _on_cuda(variant_cases, monkeypatch, precision):
