@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from collections import deque
 from dataclasses import dataclass
 
@@ -136,8 +137,10 @@ class _Space:
 
 
 def _shift(atoms, d):
-    a = atoms.copy()
-    a.positions[:] += d.reshape(-1, 3)
+    """``atoms`` displaced by ``d``, for a force call only: it shares everything but the positions."""
+    a = copy.copy(atoms)  # (Atoms.copy() also copies info, where a structure from a CIF file keeps its space group)
+    a.calc = None
+    a.arrays = {**atoms.arrays, "positions": atoms.positions + d.reshape(-1, 3)}
     return a
 
 

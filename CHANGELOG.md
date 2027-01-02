@@ -33,6 +33,9 @@
   the step instead of NumPy, and the neighbour list is kept between steps. On a B200 with MACE-MPA-0 medium a step of 7
   images takes 37 to 64% less time in fp32 and 32 to 56% less in fp64 for 40 to 5,000 atoms per image. Results change by
   rounding. Set `TM_NEB_FUSED=0` for the steps on the host.
+- A step of `Dimer` takes 9 to 27% less time on a B200 for structures from a CIF file or with a space group in `info`. A
+  displaced probe shares everything but its positions with the centre, instead of a full copy of the `Atoms` object.
+  Results are unchanged, also for `MinimumModeFollowing`.
 
 - CUDA calls of one structure that search their neighbours anew (`skin=0`, or a structure that changes) take less time
   again. Since 0.1.1 the engine had counted the pairs of lists that PyTorch searched, above 4,096 atoms, although all
