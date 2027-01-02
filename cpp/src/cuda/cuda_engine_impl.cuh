@@ -1201,6 +1201,10 @@ struct CudaEngineImpl {
   uint32_t keep_chosen = 0;
   std::vector<fp*> keep_glob;  // per value: its graph-sized kept copy
   uint32_t choose_keep(int64_t N, int64_t Ne, bool grads, int64_t rows);
+  // in a domain of keep_short_rows rows at once: a value of the layer to replay instead of keep, -1 none, -2 to no use
+  int keep_short = -1;
+  int64_t keep_short_rows = 0;
+  void keep_less(int value);
   // Host keep (W2): a replaying tiled layer keeps the output(s) of the conv's consumers (the linear after the conv:
   // 8 KB/atom on OMAT-0 medium, too large for the device at 10M atoms) in pinned host memory, written per tile on
   // hk_stream beside the forward and read back on it beside the previous tile's backward; such tiles replay only
