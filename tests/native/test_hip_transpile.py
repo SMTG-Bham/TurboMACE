@@ -827,7 +827,7 @@ struct Tile { int64_t n0, n1, so, ns, sp; };
 struct HipNativeEngineImpl {
   int64_t version = -1, graph_epoch = 1, tile_max_edges = 0, active_tile_rows = 2;
   int64_t tile_key[4] = {-1,-1,-1,-1}, chunk_key[2] = {-1,-1}, hip_chunk_builds = 0;
-  bool lazy_lists = true, geo_off = false;
+  bool lazy_lists = true, geo_off = false, tile_ga = false;
   std::vector<Tile> tiles;
   std::vector<Op*> ops;
   DBuf<int32_t> t_snodes, t_sedges, c_snodes, c_sedges;

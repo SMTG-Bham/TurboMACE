@@ -171,11 +171,18 @@ __global__ void k_gather64(int64_t n, const int64_t* __restrict__ idx, const int
 }
 
 // harmonics of edges [e0, e0 + n) into Y[(e - e0) * nY], for one receiver tile; yzx: of (y, z, x), as k_geom
-// (PolarMACE)
-template <int LF>
+// (PolarMACE). ST: a warp stores its rows together (sph_store_warp; degree LF and nY of that degree)
+template <int LF, bool ST = false>
 __global__ void k_sph_edges(int64_t e0, int64_t n, const double* __restrict__ vec, const double* __restrict__ r,
                             fp* Y, int L, int nY, int yzx) {
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if constexpr (ST) {
+    double u[3] = {0, 0, 1};
+    if (i < n) edge_unit(vec, r, e0 + i, u);
+    const double v[3] = {yzx ? u[1] : u[0], yzx ? u[2] : u[1], yzx ? u[0] : u[2]};
+    sph_store_warp<LF>(i < n, v, Y, i);
+    return;
+  }
   if (i >= n) return;
   const int64_t e = e0 + i;
   double u[3];
@@ -414,6 +421,16 @@ bool CudaEngineImpl::owned_view() const {
 // Whether tiles of so many rows are a domain's one tile, or what the halo overlap makes of it (tiles of its interior rows)
 bool CudaEngineImpl::domain_tile(int64_t rows) const {
   return halo.on && (rows >= tile_cover() || (hx > 0 && g.split3 && rows == g.n_interior));
+}
+
+bool CudaEngineImpl::tiles_atomic(int64_t rows) {
+  // (read on every call: the tests change it. Explicit dE/dH rows or sender kernels keep theirs, as does a domain's
+  // one tile, which runs as an untiled graph)
+  if (rows <= 0 || env_int("TM_TILE_ATOMIC", 1) == 0 || gh_mode >= 0 || h_offload || checkpoint || hx > 0 || alch ||
+      repeated_weights || domain_tile(rows))
+    return false;
+  return conv_tiles_atomic(*this, rows) &&
+         std::none_of(ops.begin(), ops.end(), [](const auto& op) { return op->tag == "edge_mlp"; });
 }
 
 // node sort keys: species, ghosts (rows from owned on, input order) after the owned rows
@@ -1019,8 +1036,9 @@ void CudaEngineImpl::build_tiles() {
   const int64_t NA = tile_cover();  // the owned rows only when the ghosts are skipped
   // One tile of all owned rows with graph-sized geometry, whose convs add dE/dH in their receiver pass: nothing
   // reads its sender lists (a conv that does after all builds them, whole_lists), so a new graph skips their sort.
-  const bool unread = geo_off && conv_whole_all(*this) &&
-                      std::none_of(ops.begin(), ops.end(), [](const auto& op) { return op->tag == "edge_mlp"; });
+  // Tiles whose convs and forces add to the senders directly read none either (tile_ga).
+  const bool unread = tile_ga || (geo_off && conv_whole_all(*this) &&
+                                  std::none_of(ops.begin(), ops.end(), [](const auto& op) { return op->tag == "edge_mlp"; }));
   const int64_t kind = lazy_lists ? 1 : unread ? 2 : 0;
   // A rebuild can change the maximum tile size even at the same N, edge count and public version.
   if (tile_key[0] == graph_epoch && tile_key[1] == active_tile_rows && tile_key[2] == kind && tile_key[3] == NA &&
@@ -1035,19 +1053,14 @@ void CudaEngineImpl::build_tiles() {
     tile_max_edges = std::max(tile_max_edges, row_ptr_h[size_t(std::min(NA, (t + 1) * R))] - seg[size_t(t)]);
   }
   seg[size_t(T)] = Ne;
-  if (lazy_lists) {  // only the ranges; each tile's lists are built when needed (tile_lists)
+  if (kind) {  // only the ranges; each tile's lists are built when needed (tile_lists)
     t_snodes = DBuf<int32_t>();
     t_sedges = DBuf<int32_t>();
     t_sptr = DBuf<int64_t>();
     for (int64_t t = 0; t < T; ++t) tiles.push_back({t * R, std::min(NA, (t + 1) * R), 0, 0, 0});
-    tile_key[0] = graph_epoch;
-    tile_key[1] = active_tile_rows;
-    tile_key[2] = 1;
-    tile_key[3] = NA;
-    return;
+  } else {
+    build_sender_lists(R, seg, tiles, t_snodes, t_sptr, t_sedges, NA);
   }
-  if (unread) tiles.push_back({0, NA, 0, 0, 0});
-  else build_sender_lists(R, seg, tiles, t_snodes, t_sptr, t_sedges, NA);
   tile_key[0] = graph_epoch;
   tile_key[1] = active_tile_rows;
   tile_key[2] = kind;
@@ -1637,8 +1650,8 @@ void CudaEngineImpl::materialise_edges() {
 
 // One tile's edges stable-sorted by sender (the same order build_tiles gives), its senders and where their
 // edges start, in tile-sized buffers; costs a sort and one host sync per tile and pass.
-void CudaEngineImpl::tile_lists(const Tile& t, int b, const int32_t* snd) {
-  if (!lazy_lists) return;
+void CudaEngineImpl::tile_lists(const Tile& t, int b, const int32_t* snd, bool now) {
+  if (!now && (!lazy_lists || tile_ga)) return;
   if (!snd) snd = gv.sender.p;
   DBuf<int32_t>& ts_sedges = b ? ts_sedges1 : this->ts_sedges;  // (the list set this call fills)
   DBuf<int32_t>& ts_snodes = b ? ts_snodes1 : this->ts_snodes;
@@ -1798,6 +1811,33 @@ void CudaEngineImpl::tile_sph(const Tile& t, bool bwd) {
     if (ne) CK(cudaMemsetAsync(tile_gy.p, 0, size_t(ne * nY) * sizeof(fp), stream));
     values[size_t(Y_id)].grad.p = tile_gy.p - e0 * nY;
   }
+}
+
+void CudaEngineImpl::sph_block(int64_t r0, int64_t r1) {
+  const int64_t e0 = row_ptr_h[size_t(r0)], ne = row_ptr_h[size_t(r1)] - e0;
+  DValue& Y = values[size_t(Y_id)];
+  const int nY = int(Y.cols);
+  if (ne)
+    sph_launch_L(sh_lmax, [&](auto lf) {
+      constexpr int LF = decltype(lf)::value;
+      static const bool stage = env_on("TM_GEOM_STAGE");  // (as k_geom)
+      const bool staged = stage && LF >= 0 && nY == (LF + 1) * (LF + 1);
+      auto kernel = staged ? k_sph_edges<LF, LF >= 0> : k_sph_edges<LF>;
+      kernel<<<nblocks(ne, 128), 128, 0, stream>>>(e0, ne, g.vec.p, g.r.p, Y.data.own.p, sh_lmax, nY, int(sh_yzx));
+    });
+  Y.data.p = Y.data.own.p - e0 * nY;
+}
+
+void CudaEngineImpl::sph_all() {
+  if (!sph_rows) return;
+  sph_rows = 0;
+  sph_whole = true;
+  plan_key[0] = -1;
+  stale_graph();
+  DValue& Y = values[size_t(Y_id)];
+  Y.data.ensure(size_t(g.E * Y.cols));
+  sph_block(0, g.N);
+  if (env_flag("TM_DEBUG")) fprintf(stderr, "conv: harmonics of the whole graph after all, N=%lld\n", (long long)g.N);
 }
 
 // The CudaEngineT members defined in this unit, for this unit's feature precision (TM_NS); cuda_engine.cu instantiates
