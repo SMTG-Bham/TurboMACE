@@ -1845,6 +1845,24 @@ struct CConv : COp {
   int mx_gslot(size_t q, int64_t zr) const {
     return int(int64_t(host.ins.size()) + int64_t(q) * (bs.lf.per_elem ? bs.Z : 1) + zr);
   }
+  // The rows of degree 0 stay in fp32. The atoms of an element in a crystal have nearly the same numbers there, so they
+  // repeat each other's rounding errors, which then add up in the energy and the pressure. They are one of (lmax + 1)^2
+  // rows. (TM_MX_SCALARS=1: in mixed precision too)
+  static bool scalars_fp32(const CudaEngineImpl& E) {
+    static const int mode = int(env_int("TM_MX_SCALARS", -1));
+    return mode < 0 ? !E.mixed : mode != 0;
+  }
+  bool split_products(CudaEngineImpl& E, const std::vector<MxGemm>& g, const std::vector<LinGemm>& scalars, int64_t hoff,
+                      const int* dsh, bool trim40) {
+    if (!g.empty() && !mx_gemms(E, g, hoff, dsh, trim40)) return false;
+    if (scalars.empty() || basis_fwd_gemms(E, scalars)) return true;
+    std::vector<const fp*> seen;
+    for (const auto& e : scalars) {
+      basis_gemm(E, e.m, e.n, e.k, e.A, e.B, e.C, std::find(seen.begin(), seen.end(), e.C) != seen.end(), true);
+      seen.push_back(e.C);
+    }
+    return true;
+  }
   // the backward products dE/dP = dE/dout Qt (dE/dy Gt: fold), into P's blocks (those of one harmonic block summed),
   // on k_lin_mx; false: not taken (nothing launched)
   bool mx_basis_bwd(CudaEngineImpl& E, bool fold, const fp* go) {
@@ -1852,6 +1870,8 @@ struct CConv : COp {
     const int64_t N = E.gv.N, C = host.C, ZK = int64_t(bs.Z) * bs.Kp;
     const int np = int(host.ins.size());
     std::vector<MxGemm> g;
+    std::vector<LinGemm> low;
+    const bool scalars = scalars_fp32(E);
     if (fold) {  // (per element range with that element's Gt, as basis_fold_bwd)
       const Irreps& io = *bs.lf.ir_out;
       const int64_t g0 = int64_t(np) * ZK * C;
@@ -1860,7 +1880,10 @@ struct CConv : COp {
         const auto& B = io.b[size_t(bs.lf.paths[size_t(bs.fpairs[q][1])].second)];
         const int64_t d = 2 * B.l + 1;
         basis_ranges(E, B.mul, [&](int64_t n0, int64_t nn, int64_t gs) {
-          g.push_back({go + N * B.off + n0 * d * B.mul, bs.mxbw.p + g0 + bs.goff[q] + gs,
+          if (scalars && d == 1)
+            low.push_back({go + N * B.off + n0 * B.mul, bs.Gt.p + bs.goff[q] + gs, basis_rows(E, I.sh_off, n0, d), nn, ZK,
+                           B.mul});
+          else g.push_back({go + N * B.off + n0 * d * B.mul, bs.mxbw.p + g0 + bs.goff[q] + gs,
                        basis_rows(E, I.sh_off, n0, d), nn * d, ZK, B.mul, mx_gslot(q, gs / (ZK * B.mul))});
         });
       }
@@ -1868,11 +1891,13 @@ struct CConv : COp {
       for (int i = 0; i < np; ++i) {
         const auto& I = host.ins[size_t(i)];
         const auto& B = host.ir_out.b[size_t(I.out_block)];
-        g.push_back({go + N * B.off, bs.mxbw.p + int64_t(i) * ZK * C, bs.P.p + int64_t(I.sh_off) * N * ZK,
+        if (scalars && B.l == 0)
+          low.push_back({go + N * B.off, bs.Qt.p + int64_t(i) * ZK * C, bs.P.p + int64_t(I.sh_off) * N * ZK, N, ZK, C});
+        else g.push_back({go + N * B.off, bs.mxbw.p + int64_t(i) * ZK * C, bs.P.p + int64_t(I.sh_off) * N * ZK,
                      N * (2 * B.l + 1), ZK, C, i});
       }
     }
-    return mx_gemms(E, g, bs.mxboff, bs.mxbs.p, fold && bs.lf.trim40);
+    return split_products(E, g, low, bs.mxboff, bs.mxbs.p, fold && bs.lf.trim40);
   }
   // the forward products, out (C) = sum of P[rows of l] times Qf / G, on k_lin_mx; false: not taken (nothing launched)
   bool mx_basis_fwd(CudaEngineImpl& E, bool fold) {
@@ -1880,6 +1905,8 @@ struct CConv : COp {
     const int64_t N = E.gv.N, C = host.C, ZK = int64_t(bs.Z) * bs.Kp;
     const int np = int(host.ins.size());
     std::vector<MxGemm> g;
+    std::vector<LinGemm> low;
+    const bool scalars = scalars_fp32(E);
     if (fold) {  // (per element range with that element's G, as basis_fold_fwd)
       const Irreps& io = *bs.lf.ir_out;
       fp* Yo = E.val(bs.lin->out).data.p;
@@ -1889,7 +1916,10 @@ struct CConv : COp {
         const auto& B = io.b[size_t(bs.lf.paths[size_t(bs.fpairs[q][1])].second)];
         const int64_t d = 2 * B.l + 1;
         basis_ranges(E, B.mul, [&](int64_t n0, int64_t nn, int64_t gs) {
-          g.push_back({basis_rows(E, I.sh_off, n0, d), bs.mxw.p + g0 + bs.goff[q] + gs,
+          if (scalars && d == 1)
+            low.push_back({basis_rows(E, I.sh_off, n0, d), bs.G.p + bs.goff[q] + gs, Yo + N * B.off + n0 * B.mul, nn,
+                           B.mul, ZK});
+          else g.push_back({basis_rows(E, I.sh_off, n0, d), bs.mxw.p + g0 + bs.goff[q] + gs,
                        Yo + N * B.off + n0 * d * B.mul, nn * d, B.mul, ZK, mx_gslot(q, gs / (ZK * B.mul))});
         });
       }
@@ -1898,11 +1928,13 @@ struct CConv : COp {
       for (int i = 0; i < np; ++i) {
         const auto& I = host.ins[size_t(i)];
         const auto& B = host.ir_out.b[size_t(I.out_block)];
-        g.push_back({bs.P.p + int64_t(I.sh_off) * N * ZK, bs.mxw.p + int64_t(i) * ZK * C, O + N * B.off,
+        if (scalars && B.l == 0)
+          low.push_back({bs.P.p + int64_t(I.sh_off) * N * ZK, bs.Qf.p + int64_t(i) * ZK * C, O + N * B.off, N, C, ZK});
+        else g.push_back({bs.P.p + int64_t(I.sh_off) * N * ZK, bs.mxw.p + int64_t(i) * ZK * C, O + N * B.off,
                      N * (2 * B.l + 1), C, ZK, i});
       }
     }
-    return mx_gemms(E, g, bs.mxoff, bs.mxs.p, fold && bs.lf.trim40);
+    return split_products(E, g, low, bs.mxoff, bs.mxs.p, fold && bs.lf.trim40);
   }
   // TM_CONV_BASIS=0 turns the path off; TM_CONV_BASIS_MIN (nodes) and TM_CONV_BASIS_ZMAX (present elements) bound
   // where it is used. On an A100 (MACE-MP-0 medium and MACE-MPA-0; Si and BaTiO3, each structure in its own process,

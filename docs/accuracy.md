@@ -215,6 +215,9 @@ on its fp16 tensor cores. Each operand is scaled and split into a leading
 fp16 number and the fp16 number nearest to the rest. The leading product and
 the two cross products go to two separate fp32 sums per 32 channels. The
 product of the two rests is left out, being about 2⁻²² of the whole.
+The scalar rows of a linear layer that is folded into the first convolution
+stay in fp32. Atoms of one element have nearly the same numbers there, and
+their equal rounding errors would add up.
 
 The tensor cores cut off the last bits of their sums instead of rounding
 them, which would pull every result towards zero. The leading sum is
