@@ -381,21 +381,27 @@ __device__ __forceinline__ void add_angular_dvec(int L, int nY, const double u[3
   }
 }
 
-// dE/dvec of the tile's edges (row e - e0) from its dE/dY and dE/dr: the per-edge arithmetic of k_dvec
+// dE/dvec of the tile's edges (row e - e0) from its dE/dY and dE/dr: the per-edge arithmetic of k_dvec. add: to what a
+// conv has added there itself (tile_dv), gY null when no other op wrote dE/dY, nY 4 its compact rows (dvec_edge)
 template <int LF>
 __global__ void k_tile_dvec(int64_t n, const double* __restrict__ vec, const double* __restrict__ r,
                             const fp* __restrict__ gY, const fp* __restrict__ gr, double* dvec, int L, int nY,
-                            int yzx) {
+                            int yzx, int add) {
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (i >= n) return;
   double out[3] = {0, 0, 0};
   if (r[i] > 0) {
     double u[3];
     edge_unit(vec, r, i, u);
-    add_angular_dvec<LF>(L, nY, u, 1.0 / r[i], gY + i * nY, out, yzx);
-    for (int k = 0; k < 3; ++k) out[k] += gr[i] * u[k];
+    if (L == 3 && nY == 4 && gY) {
+      const fp* row = gY + 4 * i;
+      cuda_detail::sph_dvec_g<1, double>(u[0], u[1], u[2], 1.0 / r[i], row, double(gr[i]) + double(row[0]), out);
+    } else {
+      if (gY) add_angular_dvec<LF>(L, nY, u, 1.0 / r[i], gY + i * nY, out, yzx);
+      for (int k = 0; k < 3; ++k) out[k] += gr[i] * u[k];
+    }
   }
-  for (int k = 0; k < 3; ++k) dvec[3 * i + k] = out[k];
+  for (int k = 0; k < 3; ++k) dvec[3 * i + k] = add ? dvec[3 * i + k] + out[k] : out[k];
 }
 // receivers of the tile: f[n] -= sum of dE/dvec over its edges, w[n] += sum vec (x) dE/dvec (fixed order)
 __global__ void k_tile_recv_forces(int64_t nt, int64_t n0, const int64_t* __restrict__ row_ptr, int64_t e0,
@@ -1724,6 +1730,7 @@ template <class Impl> CudaEngineT<Impl>::CudaEngineT(int n_values, int n_element
   E.blas_linears = arch == "--gpu-architecture=sm_75" || !ampere_linear_image();
   E.sm80 = arch == "--gpu-architecture=sm_80";
   E.sm100 = arch == "--gpu-architecture=sm_100";
+  tc5_card(E);
   E.sh_lmax = sh_lmax;
   E.n_elements = n_elements;
   E.r_max = r_max;
@@ -1740,6 +1747,7 @@ template <class Impl> CudaEngineT<Impl>::CudaEngineT(int n_values, int n_element
 template <class Impl> CudaEngineT<Impl>::~CudaEngineT() {
   int previous = -1;
   cudaGetDevice(&previous);
+  if (impl) impl->leave_workspace();
   impl.reset();
   if (previous >= 0) cudaSetDevice(previous);
 }
@@ -1795,6 +1803,7 @@ static void prepare_ops(CudaEngineImpl& E) {
   cuda_detail::NvrtcPrefetch::current_owner() = &E;  // compile_nvrtc takes this engine's prefetched programs
   try {
     const bool profile = env_flag("TM_PROFILE");
+    tc5_prepare(E);
     for (auto& op : E.ops) {
       if (!profile) {
         op->prepare(E);
@@ -1830,6 +1839,7 @@ template <class Impl> void CudaEngineT<Impl>::prepare() {
     fuse_edge_sums(E);
     if (cuda_detail::NvrtcPrefetch::threads() > 1) {  // compile the NVRTC programs beside the spline tables
       for (auto& op : E.ops) op->prefetch_jit(E, 0);
+      tc5_prefetch(E);
       cuda_detail::NvrtcPrefetch::get().flush();
     }
     prepare_ops(E);
@@ -1993,7 +2003,26 @@ template <class Impl> void CudaEngineT<Impl>::set_static_io(bool on) { impl->sta
 template <class Impl> void CudaEngineT<Impl>::release_workspace() {
   CK(cudaSetDevice(impl->device));
   if (impl->stream) CK(cudaStreamSynchronize(impl->stream));  // no kernel may still use the buffers
+  if (impl->shared_ws) {  // (the buffers may be with another engine)
+    std::lock_guard<std::mutex> lock(impl->shared_ws->busy);
+    if (CudaEngineImpl* h = impl->shared_ws->holder; h && h != impl.get()) {
+      CK(cudaDeviceSynchronize());
+      h->release_workspace();
+    }
+  }
   impl->release_workspace();
+}
+template <class Impl> void CudaEngineT<Impl>::share_workspace(CudaEngineT& other) {
+  Impl &E = *impl, &O = *other.impl;
+  if (&E == &O || (E.shared_ws && E.shared_ws == O.shared_ws)) return;
+  if (E.device != O.device) throw std::invalid_argument("share_workspace: the engines are on different devices");
+  if (E.shared_ws && !O.shared_ws) return other.share_workspace(*this);
+  if (!O.shared_ws) {
+    O.shared_ws = std::make_shared<typename Impl::SharedWorkspace>();
+    O.shared_ws->holder = &O;
+  }
+  E.leave_workspace();
+  E.shared_ws = O.shared_ws;
 }
 template <class Impl> void CudaEngineT<Impl>::set_system_inputs(int64_t S, const double* cells, const double* pbc, const double* charge,
                                   const double* spin, const double* field) {
@@ -2395,7 +2424,11 @@ template <class Impl> std::map<std::string, int64_t> CudaEngineT<Impl>::memory_r
   m["node_forces"] = bytes(E.f_int) + bytes(E.w_node) + bytes(E.tile_w) + bytes(E.vir_acc);
   m["tile_rows_active"] = E.active_tile_rows;
   m["tile_atomic"] = E.tile_ga;
+  m["tile_basis"] = std::count_if(E.ops.begin(), E.ops.end(), [](const auto& op) { return op->tile_dv(); });
+  m["tile_basis_backwards"] = E.tile_dv_calls;  // tiled layers whose backward pass added dE/dvec themselves
+  m["tile_compact"] = E.tile_compact_calls;  // tiles whose convolution wrote four gradient columns per edge
   m["tile_layers_once"] = std::count_if(E.tsegs.begin(), E.tsegs.end(), [](const auto& ts) { return ts.once; });
+  m["tile_layers_again"] = std::count_if(E.tsegs.begin(), E.tsegs.end(), [](const auto& ts) { return ts.again; });
   m["domain_tiled"] = E.domain_tiled ? 1 : 0;  // a domain's owned rows did not run as one tile (DomainSystem)
   m["regen_active"] = E.regen_active ? 1 : 0;       // the last call regenerated its tiles' edges
   m["graph_searches"] = E.srch.calls;            // graphs the engine searched itself (prepare_graph_search)
@@ -2669,12 +2702,15 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
       if (std::uncaught_exceptions() == n_exc && !e.graph_only) e.outputs_ready = true;
     }
   } ready{E};
+  std::unique_lock<std::mutex> alone;
+  if (E.shared_ws) alone = std::unique_lock<std::mutex>(E.shared_ws->busy);
   try {
   E.alch = false;  // this call's alchemical flag, set below once the graph is known
   E.alch_grad_ready = false;
   CK(cudaSetDevice(E.device));
   E.stream = user;
   CB(cublasSetStream(E.blas, E.stream));
+  if (E.shared_ws) E.take_workspace();
   DGraph& g = E.g;
   CudaProf prof(E.stream);
   if (prof.on) {
@@ -2697,6 +2733,7 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
   // The evaluation still prefetches before constructing its spline tables.
   if (!E.prepared && !(E.sm100 && E.graph_only) && cuda_detail::NvrtcPrefetch::threads() > 1) {
     for (auto& op : E.ops) op->prefetch_jit(E, N);
+    tc5_prefetch(E);
     cuda_detail::NvrtcPrefetch::get().flush();
   }
   // ------------------------------------------------ graph (host sort on NL change)
@@ -3069,7 +3106,8 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
     // lazy estimate does not count, and a later call runs out of memory)
     // TM_COUNTS_REGEN=0: only a graph still without edges regenerates by itself (A/B)
     static const bool counts_regen = env_on("TM_COUNTS_REGEN");
-    const bool counts = g.counts_only || (g.counts_built && counts_regen);
+    // A domain in one tile runs as an untiled graph does (owned_view), from edges made once
+    const bool counts = (g.counts_only || (g.counts_built && counts_regen)) && !E.domain_tile(E.active_tile_rows);
     E.regen_want = E.regen_mode != 0 && (E.regen_mode == 1 || lazy || counts) && E.active_tile_rows &&
                    E.cells_version == E.version && g.internal_shifts && E.cl_xw.p;
     E.regen_active = false;
@@ -3085,10 +3123,11 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
       E.plan_key[0] = -1;
     }
     E.hk_plan = E.choose_hkeep(N, Ne, grads, E.active_tile_rows);  // host keep of replaying layers (W2)
-    // regenerate once (TM_REGEN_ONCE round 2): the edges materialised here instead of regenerated in every pass;
-    // the tile lists stay lazy (the plan was chosen for them)
-    if (E.regen_want && g.counts_only && E.choose_regen_once(N, Ne, grads, E.active_tile_rows)) {
-      E.materialise_edges();
+    // regenerate once (TM_REGEN_ONCE round 2): the edges materialised here instead of regenerated in every pass, and kept
+    // for the next calls on this graph (MD steps between two lists); the tile lists stay lazy (the plan was chosen for
+    // them)
+    if (E.regen_want && g.counts_built && E.choose_regen_once(N, Ne, grads, E.active_tile_rows)) {
+      E.materialise_edges();  // (nothing to do when an earlier call has made them)
       E.regen_want = false;
     } else if (g.sender_keep.p || g.ishp_keep.p) {
       g.sender_keep = DBuf<int32_t>();
@@ -3776,6 +3815,7 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
         CK(cudaStreamWaitEvent(E.hk_stream, E.hk_ev[6], 0));
         if (E.hk_tile(size_t(ti), 0)) hk_fetch(0);
       }
+      E.tile_dv_set(ts);
       int tid = 0;
       std::vector<std::pair<fp*, int64_t>> local_grads;
       auto tile_bwd = [&](const auto& t) {
@@ -3858,7 +3898,8 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
           if (ne)
             sph_launch_L(E.sh_lmax, [&](auto lf) {
               k_tile_dvec<decltype(lf)::value><<<nblocks(ne, 128), 128, 0, E.stream>>>(
-                  ne, E.tile_vec.p, E.tile_r.p, E.tile_gy.p, E.tile_gr.p, E.tile_dvec.p, E.sh_lmax, nY, int(E.sh_yzx));
+                  ne, E.tile_vec.p, E.tile_r.p, E.dv_pend_y ? E.tile_gy.p : nullptr, E.tile_gr.p, E.tile_dvec.p,
+                  E.sh_lmax, E.dv_y_stride, int(E.sh_yzx), int(E.tile_dv));
             });
           if (t.n1 > t.n0)
             k_tile_recv_forces<<<nblocks(t.n1 - t.n0, 128), 128, 0, E.stream>>>(
@@ -3888,7 +3929,7 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
                   E.gv.n_snd, E.gv.snodes.p, E.gv.send_ptr.p, E.gv.send_edges32.p, e0 - E.gv.send_base, E.tile_vec.p,
                   E.tile_dvec.p, E.atom_w.p);
           }
-        } else if (E.y_tiled && ne) {  // fold this tile's dE/dY into dE/dvec
+        } else if (E.y_tiled && ne && E.dv_pend_y) {  // fold this tile's dE/dY into dE/dvec
           sph_launch_L(E.sh_lmax, [&](auto lf) {
             k_dvec_add<decltype(lf)::value><<<nblocks(ne, 128), 128, 0, E.stream>>>(
                 e0, ne, g.vec.p, g.r.p, E.tile_gy.p, E.g_vec.p, E.sh_lmax, nY, int(E.sh_yzx));

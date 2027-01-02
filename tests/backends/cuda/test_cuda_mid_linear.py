@@ -29,6 +29,8 @@ for prec in (("fp32", "fp64") if crossover else ("fp32", "fp64", "mixed")):
     counts = (511, 512, 513, 768, 769, 648)
     if sys.argv[2:] == ["split"]:
         counts = (1024, 1025, 4096)
+    elif sys.argv[2:] == ["tcgen05"]:
+        counts = (511, 512, 1025, 4096)
     elif sys.argv[2:] == ["sm80"]:
         counts = (255, 256, 257, 431, 432, 511, 512, 513, 640, 648, 767, 768, 769, 1296, 1297)
     elif crossover:
@@ -64,7 +66,7 @@ def test_mid_linear_dispatch(tmp_path):
     """Keep reduction order in full precision and the mixed output within its tolerance."""
     for name, switches in (("auto", {}), ("original", {"TM_LIN_SMALL_CTA": "2", "TM_LIN_BIG_BN": "64"})):
         env = python_env(
-            {"TM_GRAPH": "1", "TM_DETERMINISTIC": "1", **switches},
+            {"TM_GRAPH": "1", "TM_DETERMINISTIC": "1", "TM_LIN_TC5": "0", **switches},  # (the other kernels)
             remove=("TM_LIN_SMALL", "TM_LIN_SMALL_N", "TM_LIN_SMALL_CTA", "TM_LIN_SMALL_KCD",
                     "TM_LIN_SMALL_SK", "TM_LIN_SMALL_RM", "TM_LIN_SMALL_DB", "TM_MX_LIN", "TM_LIN_TC",
                     "TM_LIN_BIG_BN", "TM_LIN_BIG", "TM_LIN_BIG_N"),
@@ -150,7 +152,7 @@ def test_split_fp32_linear_crossover(tmp_path):
     if torch.cuda.get_device_capability() != (10, 0):
         pytest.skip("requires SM100")
     remove = tuple(k for k in os.environ if k.startswith(("TM_LIN_", "TM_MX_", "TM_CONV_")))
-    for name, mode in (("default", {}), ("split", {"TM_LIN_TC": "3"})):
+    for name, mode in (("default", {"TM_LIN_TC5": "0"}), ("split", {"TM_LIN_TC": "3"})):
         env = python_env({"TM_GRAPH": "1", "TM_DETERMINISTIC": "1", **mode}, remove=remove)
         run_python(_RUN, tmp_path / f"{name}.npz", "split", cwd=ROOT, env=env)
     changed = False
@@ -169,3 +171,27 @@ def test_split_fp32_linear_crossover(tmp_path):
                 error = np.linalg.norm(got[key] - fp64) / max(1e-12, np.linalg.norm(fp64))
                 assert error < 2e-5, (key, error)
     assert changed, "split-fp16 path did not change any eligible fp32 outputs"
+
+
+def test_tcgen05_linears(tmp_path):
+    """On data-centre Blackwell large fp32 calls take the tcgen05 products: no further from fp64 than the other fp32
+    kernels, and only where they are meant to run."""
+    import torch
+
+    if torch.cuda.get_device_capability() not in ((10, 0), (10, 3)):
+        pytest.skip("requires tcgen05 (SM100 or SM103)")
+    remove = tuple(k for k in os.environ if k.startswith(("TM_LIN_", "TM_MX_", "TM_CONV_")))
+    for name, mode in (("default", {}), ("off", {"TM_LIN_TC5": "0"})):
+        env = python_env({"TM_GRAPH": "1", "TM_DETERMINISTIC": "1", **mode}, remove=remove)
+        run_python(_RUN, tmp_path / f"{name}.npz", "tcgen05", cwd=ROOT, env=env)
+    errors = {"default": [], "off": []}
+    with np.load(tmp_path / "default.npz") as got, np.load(tmp_path / "off.npz") as off:
+        for key in off.files:
+            precision, n, _, output = key.split("/")
+            if precision != "fp32" or int(n) < 512:
+                np.testing.assert_array_equal(got[key], off[key], err_msg=key)
+            elif output == "forces":
+                fp64 = off[key.replace("fp32/", "fp64/")]
+                for name, results in (("default", got), ("off", off)):
+                    errors[name].append(np.linalg.norm(results[key] - fp64) / np.linalg.norm(fp64))
+    assert np.mean(errors["default"]) < np.mean(errors["off"]), errors

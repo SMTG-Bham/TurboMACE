@@ -38,7 +38,7 @@ Real-space terms use images along each periodic axis. D4's charge equilibration 
 
 ## Devices and graph inputs
 
-CUDA evaluates the correction on the GPU. A model there takes D3 with Becke-Johnson damping of a whole batch in one set of kernels when no structure has more than 2,048 atoms and the three-body term is off. It sums over atom pairs and their periodic images and needs no neighbour list. The other forms keep a neighbour list and kernels per structure. CPU and Metal use the host. HIP uses the host by default for host arrays and CPU tensors. Set `TM_HIP_DISPERSION=1` before loading a HIP model to use [experimental AMD kernels](hip.md#try-amd-dispersion) with host arrays or resident ROCm tensors. The correction uses float64 for both model precisions. Per-atom virials (`atom_virial=True`) are unavailable with a dispersion correction. See the [capabilities](../reference/capabilities.md) for details.
+CUDA evaluates the correction on the GPU. A model there takes D3 with Becke-Johnson damping of a whole batch in one set of kernels when no structure has more than 2,048 atoms and the three-body term is off. It sums over atom pairs and their periodic images and needs no neighbour list. Other calls evaluate one structure after the other. D3 and D2 of a structure of 2,048 atoms or more also need no list: the atoms are sorted into bins for every call, and the kernels find the pairs from the geometry. Smaller structures, D4 and the three-body term keep a neighbour list (see [CUDA performance](#cuda-performance)). CPU and Metal use the host. HIP uses the host by default for host arrays and CPU tensors. Set `TM_HIP_DISPERSION=1` before loading a HIP model to use [experimental AMD kernels](hip.md#try-amd-dispersion) with host arrays or resident ROCm tensors. The correction uses float64, with one exception: beside a model in `fp32` or `mixed`, D3 and D2 of structures of 2,048 atoms or more evaluate the terms of the atom pairs in float32 and add them up in float64. Energies then change by about 1e-9 eV/atom and forces by up to 5e-8 eV/Å, at least eight times less than the model's own error in `fp32`. `TM_D3_FP32=0` keeps float64 there. Per-atom virials (`atom_virial=True`) are unavailable with a dispersion correction. See the [capabilities](../reference/capabilities.md) for details.
 
 On an Intel Gaudi2 card (`device="hpu"`, in development), D3(BJ) without the three-body term runs on the card in float32 (about 1e-7 eV/atom and 2e-7 eV/Å from the float64 host code); D4 and the three-body term run on the host on a thread during the card's step. `TM_GAUDI_D3=host` keeps D3 on the host. See the [Gaudi2 guide](gaudi.md).
 
@@ -74,6 +74,22 @@ result = total.compute(atoms)
 `cutoff` is in Å and `alpha` in Å⁻¹. Ewald and PME choose their reciprocal grid from the cell of each structure, so the accuracy does not depend on its size. Default Ewald forces are converged like the real-space sum at the cutoff. For charges of ±1, default PME forces are within about 0.3 meV/Å and energies within about 0.01 meV per atom. These errors grow with the square of the charges. MD and relaxation keep the grid of the input cell. To compare energies across cell sizes, such as an equation of state, set `grid` yourself so that it does not change between points.
 
 `SumModel` runs on CPU and CUDA, with every component on the same device. Use it with `compute`, MD and relaxation. See the [potential API](../reference/modules/turbomace.rst).
+
+## CUDA performance
+
+Milliseconds of an NVE step of 0.5 fs at 300 K with MACE-MPA-0 in fp32, without D3 and with D3(BJ), and the peak of the GPU memory of the run in MiB. "List" is `TM_D3_LIST=1`, the way of versions up to 0.1.1.
+
+| GPU | Structure | No D3 | D3, list | D3 | Memory, list | Memory |
+| --- | --- | --- | --- | --- | --- | --- |
+| B200 | 5,184 atoms of water | 2.4 | 6.0 | 3.7 | 3,199 | 2,193 |
+| B200 | 12,288 atoms of water | 5.2 | 12.7 | 7.1 | 5,241 | 2,803 |
+| B200 | 41,472 atoms of water | 17.6 | 44.7 | 22.9 | 13,733 | 5,417 |
+| B200 | 98,304 atoms of water | 41.4 | 99.8 | 53.5 | 29,843 | 8,115 |
+| B200 | SrTiO₃, 40,000 atoms | 15.6 | 34.3 | 20.0 | 15,441 | 4,931 |
+| A100, 40 GB | 12,288 atoms of water | 15.6 | 29.3 | 18.5 | 4,800 | 2,386 |
+| A100, 40 GB | 98,304 atoms of water | 127.9 | 241.9 | 149.8 | 29,290 | 7,562 |
+
+Measured on 2 January 2027. With `TM_D3_FP32=0`, the way of models in `fp64`, a step with D3 takes 5 to 10% longer. The cost of D3 grows with the number of atoms and with the density, and D3 alone hardly needs memory.
 
 ## CPU performance
 
