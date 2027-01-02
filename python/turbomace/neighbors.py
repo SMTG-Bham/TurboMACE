@@ -1845,7 +1845,7 @@ class SkinGraphBuilder:
             radius = self.cutoff + self.skin
             if same_cell:
                 reference_pos = ref["pos"]
-                if ((self._cuda or len(pos) >= 512) and pos.flags.c_contiguous and reference_pos.flags.c_contiguous
+                if (pos.flags.c_contiguous and reference_pos.flags.c_contiguous
                         and np.isfinite(radius)):
                     from . import _core
 
