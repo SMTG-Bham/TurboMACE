@@ -45,6 +45,13 @@ struct CellGrid {
   long long bins() const { return static_cast<long long>(nb[0]) * nb[1] * nb[2]; }
 };
 
+// Where the edges go.
+struct SiteTarget {
+  unsigned* sites;
+  unsigned* high;  // null if their bits are all 0
+  SiteCode code;
+};
+
 // Build bands from per-view radii (bohr); non-positive radii disable a view.
 BandSpec make_bands(const std::array<double, kViewCount>& radius);
 
@@ -128,6 +135,8 @@ class NeighborGraph {
   int* upper() const noexcept { return bands_.whole < 0 || bands_.split != 0 ? nullptr : const_cast<int*>(upper_.data()); }
   void begin_build(const GeometryView& geometry, const ImageBox& box, const BandSpec& bands);
   double finish_build(const GeometryView& geometry, const BandSpec& bands);
+  SiteTarget target();
+  void order_rows(const GeometryView& geometry);
 
   PinnedBuffer<unsigned long long> host_scalars_;
 };

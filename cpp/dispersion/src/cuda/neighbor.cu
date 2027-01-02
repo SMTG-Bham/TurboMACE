@@ -82,13 +82,6 @@ __global__ void move_kernel(GeometryView g, const int4* __restrict__ shift, doub
   pos[i] = p;
 }
 
-// Where the edges go.
-struct SiteTarget {
-  unsigned* sites;
-  unsigned* high;
-  SiteCode code;
-};
-
 // The candidates of centre i: all atoms in every image, or the atoms of its own range.
 __device__ __forceinline__ void candidates(const GeometryView& g, const ImageBox& box, const int2* partners, int i,
                                            long long& begin, long long& end) {
@@ -413,6 +406,113 @@ __global__ void cell_fill_kernel(GeometryView g, CellGrid grid, BandSpec bands, 
   });
 }
 
+// The place of a cell on a Hilbert curve through 8 x 8 x 8 cells (J. Skilling, AIP Conf. Proc. 707, 381 (2004)).
+__device__ __forceinline__ unsigned along_curve(unsigned x, unsigned y, unsigned z) {
+  unsigned at[3] = {x, y, z};
+#pragma unroll
+  for (unsigned bit = 4; bit > 1; bit /= 2) {
+#pragma unroll
+    for (int k = 0; k < 3; ++k) {
+      const unsigned swap = at[k] & bit ? 0 : (at[0] ^ at[k]) & (bit - 1);
+      at[0] ^= at[k] & bit ? bit - 1 : swap;
+      at[k] ^= swap;
+    }
+  }
+  at[1] ^= at[0];
+  at[2] ^= at[1];
+  const unsigned flip = (at[2] & 4 ? 3 : 0) ^ (at[2] & 2 ? 1 : 0);
+  unsigned place = 0;
+#pragma unroll
+  for (int bit = 2; bit >= 0; --bit) {
+#pragma unroll
+    for (int k = 0; k < 3; ++k) place = place << 1 | ((at[k] ^ flip) >> bit & 1);
+  }
+  return place;
+}
+
+// Put the upper sites of every row in the order of their species, and those of a species along a curve through the
+// sphere around the centre, for the three-body term: it compares 32 sites with 32 others at a time, and keeps what it
+// needs for a species. With ``upper`` it is the offsets there that move. One warp sorts runs of kSorted sites, by digits
+// of kDigit bits from the lowest on.
+constexpr int kSorted = 2048, kDigit = 5, kDigits = 3, kBuckets = 1 << kDigit;
+static_assert(kBuckets == kWarp, "a lane counts the sites of a digit");
+
+__global__ void __launch_bounds__(kWarp)
+order_kernel(GeometryView g, BandSpec bands, const long long* __restrict__ row_ptr, const int* __restrict__ counts,
+             SiteTarget target, int* __restrict__ upper) {
+  __shared__ unsigned word[kSorted], key[2][kSorted];
+  __shared__ int bucket[kBuckets];
+  const int i = static_cast<int>(blockIdx.x), lane = static_cast<int>(threadIdx.x);
+  const unsigned below = (1u << lane) - 1u;
+  const math::Vec3 xi = load(g.pos, i);
+  const double scale = 4.0 / sqrt(bands.radius2[bands.view_band[kViewAtm]]);  // cells per bohr
+  const auto cell = [&](double d) {
+    return static_cast<unsigned>(max(0, min(7, static_cast<int>(floor(d * scale)) + 4)));
+  };
+  const long long row = row_ptr[i], first_upper = upper != nullptr ? row : row_ptr[i + 1] - counts[4 * i + 3];
+  long long part = row;
+  for (int p = 0; p < (upper != nullptr ? 1 : 3); ++p) {
+    const long long part_end = part + counts[4 * i + (upper != nullptr ? 3 : p)];
+    for (long long first = part; part >= first_upper && first < part_end; first += kSorted) {
+      const int count = static_cast<int>(min(part_end - first, static_cast<long long>(kSorted)));
+      unsigned* moving = upper != nullptr ? reinterpret_cast<unsigned*>(upper) : target.sites;
+      for (int t = lane; t < count; t += kWarp) {
+        word[t] = moving[first + t];
+        const long long edge = upper != nullptr ? row + word[t] : first + t;
+        const unsigned long long high = target.high == nullptr ? 0 : target.high[edge];
+        const int4 site = target.code.decode(high << 32 | target.sites[edge]);
+        const math::Vec3 d = math::site_displacement(xi, load(g.pos, site.x), site.y, site.z, site.w, g.cell);
+        const unsigned species = static_cast<unsigned>(g.pos[site.x].w) & 63u;
+        key[0][t] = (species << 9 | along_curve(cell(d.x), cell(d.y), cell(d.z))) << 16 | static_cast<unsigned>(t);
+      }
+      __syncthreads();
+      int from = 0;
+      for (int shift = 16; shift < 16 + kDigits * kDigit; shift += kDigit) {
+        bucket[lane] = 0;
+        __syncthreads();
+        for (int t = lane; t < count; t += kWarp) atomicAdd(bucket + (key[from][t] >> shift & (kBuckets - 1)), 1);
+        __syncthreads();
+        const int own = bucket[lane];
+        int sum = own;
+        for (int offset = 1; offset < kWarp; offset *= 2) {
+          const int other = __shfl_up_sync(kFullMask, sum, offset);
+          if (lane >= offset) sum += other;
+        }
+        bucket[lane] = sum - own;
+        __syncthreads();
+        for (int base = 0; base < count; base += kWarp) {
+          const bool valid = base + lane < count;
+          const unsigned moved = valid ? key[from][base + lane] : 0u;
+          const unsigned digit = moved >> shift & (kBuckets - 1);
+          unsigned same = __ballot_sync(kFullMask, valid);  // the lanes with this digit
+          for (int bit = 0; bit < kDigit; ++bit) {
+            const bool set = digit >> bit & 1u;
+            const unsigned with = __ballot_sync(kFullMask, set);
+            same &= set ? with : ~with;
+          }
+          const int to = bucket[digit];
+          __syncthreads();
+          if (valid) {
+            key[1 - from][to + __popc(same & below)] = moved;
+            if ((same & below) == 0) bucket[digit] = to + __popc(same);
+          }
+          __syncthreads();
+        }
+        from = 1 - from;
+      }
+      for (int t = lane; t < count; t += kWarp) moving[first + t] = word[key[from][t] & 0xffffu];
+      if (target.high != nullptr && upper == nullptr) {
+        __syncthreads();
+        for (int t = lane; t < count; t += kWarp) word[t] = target.high[first + t];
+        __syncthreads();
+        for (int t = lane; t < count; t += kWarp) target.high[first + t] = word[key[from][t] & 0xffffu];
+      }
+      __syncthreads();
+    }
+    part = part_end;
+  }
+}
+
 int warp_blocks(int n) { return (n + kWarpsPerBlock - 1) / kWarpsPerBlock; }
 
 int bits_of(unsigned long long values) {
@@ -567,6 +667,15 @@ double NeighborGraph::finish_build(const GeometryView& g, const BandSpec& bands)
   return min_r2;
 }
 
+SiteTarget NeighborGraph::target() { return {sites_.data(), code_bits(code_) > 32 ? high_.data() : nullptr, code_}; }
+
+void NeighborGraph::order_rows(const GeometryView& g) {
+  // Rows of a single work item have little to gain.
+  if (bands_.canonical_atm == 0 || atm_items_total_ <= g.n) return;
+  order_kernel<<<g.n, kWarp, 0, stream_>>>(g, bands_, row_ptr_.data(), counts_.data(), target(), upper());
+  VF_LAUNCH_CHECK(stream_);
+}
+
 double NeighborGraph::build_brute_force(const GeometryView& g, const ImageBox& box,
                                         const BandSpec& bands) {
   begin_build(g, box, bands);
@@ -577,8 +686,9 @@ double NeighborGraph::build_brute_force(const GeometryView& g, const ImageBox& b
   const double min_r2 = finish_build(g, bands);
   if (total_edges_ > 0) {
     fill_kernel<<<warp_blocks(g.n), threads, 0, stream_>>>(g, box, bands, own_, partners_, row_ptr_.data(),
-                                                           counts_.data(), {sites_.data(), code_bits(code_) > 32 ? high_.data() : nullptr, code_}, upper());
+                                                           counts_.data(), target(), upper());
     VF_LAUNCH_CHECK(stream_);
+    order_rows(g);
   }
   return min_r2;
 }
@@ -620,8 +730,9 @@ double NeighborGraph::build_cell_bins(const GeometryView& g, const ImageBox& box
   if (total_edges_ > 0) {
     cell_fill_kernel<<<warp_blocks(g.n), threads, 0, stream_>>>(
         g, grid, bands, own_, bin_key_.data(), sorted_atom_.data(), wrap_.data(), bin_start_.data(),
-        row_ptr_.data(), counts_.data(), {sites_.data(), code_bits(code_) > 32 ? high_.data() : nullptr, code_}, upper());
+        row_ptr_.data(), counts_.data(), target(), upper());
     VF_LAUNCH_CHECK(stream_);
+    order_rows(g);
   }
   return min_r2;
 }

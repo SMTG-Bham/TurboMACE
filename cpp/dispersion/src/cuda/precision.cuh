@@ -34,11 +34,15 @@ __device__ __forceinline__ float approximate_power(float x, float p) {
 
 __device__ __forceinline__ double reciprocal(double x) { return 1.0 / x; }
 
-// Within a unit in the last place or two.
+// Within a unit in the last place.
 __device__ __forceinline__ float reciprocal(float x) {
-  const float root = inverse_root(x);
-  const float y = root * root;
-  return fmaf(y, fmaf(-x, y, 1.0f), y);
+#if defined(__CUDACC__) && !defined(__HIPCC__)
+  float y;
+  asm("rcp.approx.ftz.f32 %0, %1;" : "=f"(y) : "f"(x));
+  return y;
+#else
+  return 1.0f / x;
+#endif
 }
 
 __device__ __forceinline__ double exponential(double x) { return exp(x); }
