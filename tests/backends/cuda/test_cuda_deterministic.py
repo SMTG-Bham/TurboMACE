@@ -119,7 +119,8 @@ def test_fp64_default_is_atomic_and_deterministic_runs_are_identical(tmp_path):
 def test_tiled_default_is_atomic_and_deterministic_runs_are_identical(tmp_path, precision, layers):
     """Tiled calls add to the senders with atomics by default (TM_TILE_ATOMIC) and agree with TM_DETERMINISTIC=1 to
     rounding. With that, two processes, and every call in each, give the same bits, the ones of TM_TILE_ATOMIC=0. A
-    model with one layer has no dE/dH, and its forces follow the same choice."""
+    model with one layer has no dE/dH, and its forces follow the same choice. Its only layer runs inside the backward
+    pass, and the first call has to take the same path there as the later ones."""
     default, err = _run(tmp_path, precision, {}, "default", tile=97, layers=layers)
     assert TILE_ATOMIC in err, err[-2000:]
     det, err = _run(tmp_path, precision, {"TM_DETERMINISTIC": "1"}, "det", tile=97, layers=layers)
