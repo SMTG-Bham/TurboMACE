@@ -443,6 +443,8 @@ struct COp {
   virtual bool dv_will(CudaEngineImpl&) const { return false; }
   // (TM_TILE_BASIS) the same in this call's tiles: the backward adds the tile's dE/dvec itself and writes no dE/dY
   virtual bool tile_dv() const { return false; }
+  // and the choice itself, for a layer whose forward pass runs inside its backward pass (TSeg::once)
+  virtual bool tile_choose(const CudaEngineImpl&) { return false; }
   // tiles of `rows` nodes take this op's fast path (CConv's radial basis): their layer is soon computed again, so its
   // values do not go through host memory (TSeg::again), and the backward pass does not read its input
   virtual bool tile_basis(const CudaEngineImpl&, int64_t /*rows*/) const { return false; }
@@ -1056,8 +1058,9 @@ struct CudaEngineImpl {
     tile_y_reads = 0;
     tile_y_self = true;
     for (int j = ts.first; j <= ts.last; ++j) {
-      const COp& op = *ops[size_t(j)];
-      any = any || op.tile_dv();
+      COp& op = *ops[size_t(j)];
+      // (a layer whose forward pass runs in its backward pass has not chosen in this call yet)
+      any = (ts.once ? op.tile_choose(*this) : op.tile_dv()) || any;
       const int reads = int(std::count(op.in.begin(), op.in.end(), Y_id)) + (op.bwd_grad_extra() == Y_id);
       tile_y_reads += reads;
       tile_y_self = tile_y_self && (!reads || op.dv_self());
