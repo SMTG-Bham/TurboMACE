@@ -2650,6 +2650,13 @@ struct CConv : COp {
     bs.P.view(nullptr, 0);
     E.stale_graph();  // (a captured graph holds the old address)
   }
+  int64_t lists_held() const override { return int64_t((bs.perm.n + bs.seg.n) * sizeof(int32_t)); }
+  void release_lists(CudaEngineImpl& E) override {
+    if (!lists_held()) return;
+    bs.perm = DBuf<int32_t>();
+    bs.seg = DBuf<int32_t>();
+    E.stale_graph();
+  }
   static int64_t basis_fixed_mb() {
     static const int64_t mb = env_int("TM_CONV_BASIS_MB", -1);
     return mb;

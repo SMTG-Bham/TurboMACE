@@ -237,3 +237,52 @@ def test_blocks_come_before_tiles(tmp_path, variant_cases):
         for k in (1, 2):
             np.testing.assert_allclose(f["energy"][k], f["energy"][0], rtol=1e-7)
             np.testing.assert_allclose(f["forces"][k], f["forces"][0], rtol=0, atol=2e-5)
+
+
+_ALIKE = r"""
+import sys
+import numpy as np
+from turbomace import load
+from support.helpers import sample_structures
+
+model = load(sys.argv[2], device="cuda", precision="fp32")
+engine = model.engine
+engine.regen_edges = 1  # (as from 2^20 atoms: after a call in tiles the next search only counts the edges)
+atoms = sample_structures()[0] * (12, 12, 12)  # 27,648 atoms
+start, rng = atoms.positions.copy(), np.random.default_rng(0)
+
+
+def call():
+    # every atom moves, so that the list is new and has a few edges more or fewer
+    atoms.positions = start + rng.uniform(-0.003, 0.003, start.shape)
+    model.compute(atoms, skin=0.0)
+    report = engine.memory_report()
+    return [report[k] for k in ("tile_rows_active", "conv_blocks", "sph_blocks")]
+
+
+low, high = 0, engine.memory_report()["device_total"]
+call()
+while high - low > 1 << 20:  # the largest reserve without tiles
+    engine.reserve_external = (low + high) // 2
+    if call()[0]:
+        high = (low + high) // 2
+    else:
+        low = (low + high) // 2
+ways = []
+for step in range(-10, 11):
+    engine.reserve_external = low + step * (4 << 20)  # (forgets the last choice)
+    ways.append([call() for _ in range(4)])
+np.save(sys.argv[1], ways)
+"""
+
+
+@pytest.mark.parametrize("variant", ["residual", "agnesi_zbl"])
+def test_calls_near_the_limit_choose_alike(tmp_path, variant_cases, variant):
+    """Calls with new lists, 40 MiB below to 40 MiB above the memory from which a cell runs in tiles: each call chooses what
+    the one before it did, whether that ran whole, in blocks or in tiles."""
+    variant_cases(variant)[0][0].save(str(tmp_path / "model.tmace"))
+    run_python(_ALIKE, tmp_path / "ways.npy", tmp_path / "model.tmace", cwd=ROOT, timeout=900,
+               env=python_env({}, remove=["TM_CONV_BLOCKS", "TM_SPH_BLOCKS", "TM_DETERMINISTIC", "TM_CONV_ATOMIC"]))
+    ways = np.load(tmp_path / "ways.npy")
+    np.testing.assert_array_equal(ways, np.broadcast_to(ways[:, :1], ways.shape))
+    assert ways[0, 0, 0] == 0 and ways[-1, 0, 0] > 0

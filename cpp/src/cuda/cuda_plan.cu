@@ -52,13 +52,20 @@ int64_t CudaEngineImpl::sph_need(int64_t N, int64_t Ne, bool grads) const {
 // Whether an untiled call whose memory `need` estimates fits in `avail` bytes, with more blocks of receivers if it does
 // not fit otherwise, then also with the harmonics of one block at a time (both cost far less than tiles or a second
 // forward pass)
-bool CudaEngineImpl::blocks_fit(const std::function<int64_t()>& need, double avail) {
-  block_short = sph_short = false;
-  if (double(need()) <= avail) return true;
-  block_short = true;  // (also for a second forward pass, whose last layer can take blocks)
-  if (double(need()) <= avail) return true;
-  sph_short = true;
-  return double(need()) <= avail;
+bool CudaEngineImpl::blocks_fit(const std::function<int64_t()>& need, double avail, int& way) {
+  const int last = way;
+  for (way = 0; way < 3; ++way) {
+    block_short = way > 0;  // (also for a second forward pass, whose last layer can take blocks)
+    sph_short = way > 1;
+    if (double(need()) <= (way == last ? 1.005 : 1.0) * avail) return true;
+  }
+  way = -1;
+  return false;
+}
+
+int64_t CudaEngineImpl::edges_missing(int64_t Ne) const {
+  const int64_t room = Ne + Ne / 32;  // (DeviceBuffer's for growth)
+  return (g.receiver.p ? 0 : 4 * room) + (g.counts_only ? 5 * room : 0);  // (senders, and image shifts in a byte)
 }
 
 // The schedule is a list of events: geometry, forward of every op, the start of the backward pass (the
@@ -1210,7 +1217,7 @@ int64_t CudaEngineImpl::room_held(const char* who, size_t free_b, bool graph_arr
     if (v.kind == Kind::Edge) edge_vals += bytes(v.data.own) + bytes(v.grad.own);
   const int64_t node = bytes(arena) + bytes(tile_arena) + edge_vals + bytes(tile_y) + bytes(tile_gy) + bytes(hk_dev);
   const int64_t geo = bytes(g.vec) + bytes(g.r) + bytes(g_vec) + bytes(tile_vec) + bytes(tile_r) + bytes(tile_dvec) +
-                      rex_held(*this) + loc_held() + gx_held() + large_held() + bytes(gh_edge) + bytes(f_int) + bytes(w_node) + bytes(tile_w) +
+                      rex_held(*this) + loc_held() + bytes(zbl_dv) + gx_held() + large_held() + bytes(gh_edge) + bytes(f_int) + bytes(w_node) + bytes(tile_w) +
                       bytes(vir_acc) + bytes(tile_gr) + bytes(tile_rcv);  // (the last six: per-atom forces and virial, the tile's
                                                                          // gradients and receivers, which tiled_need counts)
   const int64_t off = h_held();
@@ -1218,7 +1225,7 @@ int64_t CudaEngineImpl::room_held(const char* who, size_t free_b, bool graph_arr
                         bytes(ts_sptr) + bytes(ts_snodes1) + bytes(ts_sedges1) + bytes(ts_sptr1) + bytes(lz_keys) +
                         bytes(lz_vals) + bytes(lz_flag) + bytes(lz_idx) + bytes(lz_tmp);
   const int64_t graph = bytes(g.send_edges32) + bytes(g.send_ptr) + bytes(g.sys_edges) + bytes(g.sys_edge_ptr) +
-                        g.rows_held() +
+                        g.rows_held() + lists_held() +
                         bytes(c_snodes) + bytes(c_sedges) + bytes(c_sptr) + bytes(g.sender_keep) + bytes(g.ishp_keep);
   const int64_t base = graph_arrays ? bytes(g.sender) + bytes(g.receiver) + bytes(g.edge_perm) + bytes(g.ishp) + bytes(g.ish8) +
                                 bytes(g.ish32)
@@ -1300,6 +1307,7 @@ int64_t CudaEngineImpl::choose_tile_rows(int64_t N, int64_t Ne, bool grads) {
               slack / 1073741824.0);
     return chosen;
   }
+  if (key[0] != N || key[2] != int64_t(grads) || key[3] != int64_t(checkpoint)) untiled_way = -1;
   chosen_fallback = regrown = false;
   last_free_after = -1;
   h_offload = false;
@@ -1320,7 +1328,7 @@ int64_t CudaEngineImpl::choose_tile_rows(int64_t N, int64_t Ne, bool grads) {
            lr_need_new(N);
   };
   chosen = 0;
-  if (!blocks_fit(untiled, avail)) {
+  if (!blocks_fit(untiled, avail - 0.85 * double(edges_missing(Ne)), untiled_way)) {
     chosen = 1024;
     const uint32_t keep0 = tile_keep;
     tile_keep = 0;  // the tile size is chosen for the replaying plan; keeping is decided afterwards
@@ -1452,7 +1460,8 @@ bool CudaEngineImpl::choose_checkpoint(int64_t N, int64_t Ne, bool grads) {
   size_t free_b = 0, total_b = 0;
   CK(cudaMemGetInfo(&free_b, &total_b));
   const int64_t held = room_held("checkpoint", free_b);
-  const double avail = 0.85 * double(int64_t(free_b) + held);
+  const double avail = 0.85 * double(int64_t(free_b) + held - edges_missing(Ne));
+  if (ckpt_key[0] != N || ckpt_key[2] != int64_t(grads)) ckpt_way = -1;
   const bool ck0 = checkpoint;
   checkpoint = false;
   int64_t untiled = 0;
@@ -1463,7 +1472,7 @@ bool CudaEngineImpl::choose_checkpoint(int64_t N, int64_t Ne, bool grads) {
                          conv_loc_bytes(*this, Ne, grads) + zbl_dv_bytes(*this, N, Ne) + conv_gx_bytes(*this, N) +
                          lr_need_new(N);
       },
-      avail);
+      avail, ckpt_way);
   checkpoint = ck0;
   if (env_flag("TM_DEBUG"))
     fprintf(stderr, "checkpoint: untiled plan needs %.2f GiB of %.2f GiB -> %s\n", untiled / 1073741824.0,
