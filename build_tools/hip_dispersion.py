@@ -119,7 +119,7 @@ def adapt(name, source):
     source = source.replace("hipMallocHost", "hipHostMalloc").replace("hipFreeHost", "hipHostFree")
     source = re.sub(r"\bCUDA\b", "HIP", source)
     # The cleanup operations in destructors are deliberately best effort.
-    source = re.sub(r"(?m)^( *(?:if \(.+\) |~DeviceGuard\(\) \{ )?)"
+    source = re.sub(r"(?m)^( *(?:if \(.+\) |~\w+\(\) \{ )?)"
                     r"(hip(?:Free(?:Async)?|HostFree|GetLastError|SetDevice|(?:Stream|Event)(?:Destroy|Synchronize)"
                     r"|MemPoolDestroy)\(.+?\);|hipGetLastError\(\);)", r"\1(void)\2", source)
     source = source.replace("DispersionContext", "HipDispersionContext")
