@@ -2662,6 +2662,12 @@ class TurboMACE:
             On HIP, ``turbomace._hip.OutOfMemoryError`` if a single structure cannot fit after
             workspace cleanup. Other native runtime errors propagate without retry.
         """
+        return self._compute(atoms_list, forces, stress, node_energy, max_atoms, skin, atom_virial, response)
+
+    def _compute(self, atoms_list, forces, stress, node_energy, max_atoms=None, skin=None, atom_virial=False,
+                 response=False, host_graph=None):
+        """:meth:`compute`. ``host_graph`` (:class:`~turbomace.Committee`): called for the graph of a call whose list comes
+        from the host, as :func:`~turbomace.neighbors.build_graph` returns it."""
         _check_pending_result(self)
         atoms_list, single = (atoms_list.copy(), False) if type(atoms_list) is list else _atoms_sequence(atoms_list)
         if response:
@@ -2721,7 +2727,8 @@ class TurboMACE:
         # CPU: keep the list's int32 indices and image indices, the engine forms the shifts (TM_NL_IMAGES=0: old path)
         images = not (self.is_cuda or self.is_metal) and os.environ.get("TM_NL_IMAGES", "") != "0"
         with omp_threads(self):  # the model's num_threads
-            g, cells, pbcs = build_graph(atoms_list, self.r_max, self.species_of, images=images)
+            g, cells, pbcs = (build_graph(atoms_list, self.r_max, self.species_of, images=images)
+                              if host_graph is None else host_graph())
         return self._compute_built(atoms_list, g, cells, pbcs, forces, stress, node_energy, single,
                                    atom_virial=atom_virial)
 

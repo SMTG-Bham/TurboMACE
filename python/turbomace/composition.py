@@ -6,6 +6,7 @@ import numpy as np
 
 from ._batching import _structure_list
 from ._evaluation import make_evaluator
+from ._memory import share_workspace
 
 
 def _sum_outputs(parts, keys):
@@ -43,6 +44,7 @@ class SumModel:
         self.is_cuda = self.device.startswith("cuda")
         if self.device != "cpu" and not self.is_cuda:
             raise NotImplementedError("SumModel supports CPU and CUDA")
+        share_workspace(self.models)
         self.r_max = max(model.r_max for model in self.models)
         self.precision = "fp32" if all(getattr(m, "precision", None) in ("fp32", "mixed") for m in self.models) else "fp64"
 
