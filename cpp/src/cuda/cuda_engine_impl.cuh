@@ -617,6 +617,7 @@ struct CudaEngineImpl {
   DBuf<fp> arena;
   int64_t plan_key[11] = {-1, -1, -1, -1, -1, -1, -1, -1, 0, 0, 0};
   int64_t arena_used = 0;  // elements of the arena the current plan needs
+  detail::PlacementCache placements;  // offsets of the last plans, for new lists of as many atoms
   // Blocks of receivers (COp::block_rows). TM_CONV_BLOCKS: the number of blocks, 0 or 1 off; unset, one for every
   // 65,536 atoms, at most 8, so that the kernels' last, partly idle waves stay well under 1% of a call. Where the whole
   // graph would not fit in memory otherwise (block_short), 8 blocks of at least 4,096 atoms, before any tiles.

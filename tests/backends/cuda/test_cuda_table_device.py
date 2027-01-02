@@ -111,6 +111,34 @@ def test_device_tables_at_load_and_when_an_element_is_added(bspline, name, preci
 
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
+@pytest.mark.parametrize("tables", ["cubic", "quintic", "bspline"])
+def test_tables_do_not_depend_on_the_batch_size(tables, precision, variant_cases, monkeypatch, capfd):
+    """One batch for everything against the smallest ones, which split the long segments of TM_PAIR_SEGS=1."""
+    monkeypatch.setenv("TM_BSPLINE", str(int(tables == "bspline")))
+    if tables == "quintic":
+        monkeypatch.setenv("TM_CUDA_QUINTIC", "1")
+    monkeypatch.setenv("TM_TABLE_TRACE", "1")
+    monkeypatch.setenv("TM_PAIR_SEGS", "1")
+    prog, o = variant_cases("agnesi_zbl")[0]
+    got = []
+    for scratch in ("1024", "1"):
+        monkeypatch.setenv("TM_TABLE_SCRATCH_MB", scratch)
+        capfd.readouterr()
+        _, r = _run(prog, o, precision, True, monkeypatch)
+        rows, pairs, err = re.search(r"DEVICE_TABLE \w+ rows (\d+) bytes \d+ pairs (\d+) reused 0 err (\S+)",
+                                     capfd.readouterr().err).groups()
+        got.append((int(rows), int(pairs), float(err), r))
+    (rows, pairs, err, a), (rows_b, pairs_b, err_b, b) = got
+    assert (rows, pairs) == (rows_b, pairs_b)
+    if tables == "cubic":
+        assert rows > 1024 * pairs  # a segment that no longer fits in one batch
+    assert err_b == pytest.approx(err, rel=1e-4)
+    tol = {"fp64": 1e-12, "fp32": 1e-6}[precision]
+    for k in ("energy", "forces", "stress"):
+        assert rel(a[k], b[k]) < tol, (k, rel(a[k], b[k]))
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_device_tables_over_budget_fall_back_like_the_host(precision, variant_cases, monkeypatch):
     prog, o = variant_cases("density")[0]
     res = {}
