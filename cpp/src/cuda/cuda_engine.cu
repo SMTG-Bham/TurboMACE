@@ -1693,11 +1693,25 @@ void preload_engine() {
 using namespace TM_NS;
 
 // ============================================================================ public API
+// TM_CUDA_STACK: the bytes of stack for each thread that the GPU can hold, set before the first kernel. CUDA reserves
+// 1,024, which is 296 MiB on a B200 and 216 MiB on an A100, and raises the limit itself for a kernel that needs more.
+// The limit belongs to the process's CUDA context, so it changes only on request, and only from CUDA's own default: what
+// the host program has set stays, and so does what kernels have raised since.
+static void limit_stack() {
+#if !defined(__HIPCC__)
+  const int64_t bytes = env_int("TM_CUDA_STACK", -1);
+  size_t now = 0;
+  if (bytes < 0 || bytes >= 1024 || cudaDeviceGetLimit(&now, cudaLimitStackSize) != cudaSuccess || now != 1024) return;
+  CK(cudaDeviceSetLimit(cudaLimitStackSize, size_t(bytes)));
+#endif
+}
+
 template <class Impl> CudaEngineT<Impl>::CudaEngineT(int n_values, int n_elements, int sh_lmax, double r_max, int device)
     : impl(std::make_unique<CudaEngineImpl>()) {
   auto& E = *impl;
   E.device = device;
   CK(cudaSetDevice(device));
+  limit_stack();
   CB(cublasCreate(&E.blas));
   int optin = 0;
   CK(cudaDeviceGetAttribute(&optin, cudaDevAttrMaxSharedMemoryPerBlockOptin, device));
