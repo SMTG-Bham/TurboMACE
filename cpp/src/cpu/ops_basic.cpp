@@ -170,6 +170,10 @@ struct LinearOp : Op {
   bool may_overwrite(int q) const override { return q == 0 && covers_input; }
   std::string name() const override { return per_elem ? "elem_linear" : "linear"; }
   void bwd_reads(std::vector<int>&) const override {}  // backward reads no forward data
+  bool linear_paths(LinearPaths& p) const override {
+    p = {&ir_in, &ir_out, &paths, &W, per_elem ? n_el : 0};
+    return in.size() == 1 && bias.empty();
+  }
   void declare(Engine& eng) override {
     auto& v = eng.val(out);
     v.kind = Kind::NodeFeat;
@@ -1151,10 +1155,11 @@ struct EdgeSumOp : Op {
       real* d = dv.data();
       TM_PARALLEL_FOR_IF(eval_ns(*R) * g.E)
       for (int64_t n = 0; n < g.NA; ++n) {
-        real s = 0, v;
-        for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
-          R->eval(g, e, col, 1, &v, &d[e]);
-          s += v;
+        real s = 0, v[64];
+        for (int64_t e = g.row_ptr[n], m; e < g.row_ptr[n + 1]; e += m) {
+          m = std::min<int64_t>(64, g.row_ptr[n + 1] - e);
+          R->eval_column(g, e, m, col, v, d + e);
+          for (int64_t i = 0; i < m; ++i) s += v[i];
         }
         o[n] = s;
       }

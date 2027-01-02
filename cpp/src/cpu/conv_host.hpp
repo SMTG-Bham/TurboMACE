@@ -1071,6 +1071,8 @@ struct RowEdge : RowArgs {
   real inv_h;
   int64_t e, s;
 };
+constexpr int64_t kEdgeStride = sizeof(RowEdge) / sizeof(real);  // from one edge's t to the next one's in an array
+static_assert(sizeof(RowEdge) % sizeof(real) == 0);
 // Value and derivative at channels [o, o + W). CubicRow: the derivative in t.
 template <class VT>
 struct CubicRow {
@@ -1632,6 +1634,8 @@ struct ConvBasis {
   virtual void prepare(Engine& eng, const Graph& g) = 0;
   virtual void forward(Engine& eng, const Graph& g) = 0;
   virtual void backward(Engine& eng, const Graph& g, bool set_y) = 0;  // set_y: dE/dY is not zeroed yet
+  virtual bool fold(const LinearPaths& linear, int to) = 0;  // the linear op, whose output is value `to`
+  virtual void unfold() = 0;
 };
 struct ConvBasisSpec {
   int h, y, r, out;  // the values read and written
@@ -2669,8 +2673,17 @@ struct ConvOp : Op {
     static const bool v = env_on_prefix("TM_CONV_CC");
     return v;
   }
+  // EdgeWalk's order pays where an edge reads many columns of the table: 1280 in MACE-MPA-0, not 128 or 384
+  bool by_length() const { return conv_order() && rmap_ && wncol > 512; }
   std::unique_ptr<ConvBasis> basis_;
   bool basis_asked_ = false;
+  bool fold(Engine&, const Op& linear) override {
+    LinearPaths p;
+    return basis_ && linear.linear_paths(p) && basis_->fold(p, linear.out);
+  }
+  void unfold() override {
+    if (basis_) basis_->unfold();
+  }
   void prepare(Engine& eng, const Graph& g) override {
     if (!eng.opt.spline) return basis_.reset(), void(basis_asked_ = false);  // (the exact radial network)
     if (!basis_asked_ && conv_basis_make()) {
@@ -2813,7 +2826,7 @@ struct ConvOp : Op {
     const int TEP = (TE + W - 1) / W * W;
     const int nib = int(ir_in.b.size()), nob = int(ir_out.b.size());
     const size_t npair = tl_pt_dst.size();
-    const int32_t* const order = spline && conv_order() && rmap_ ? rmap_->edge_order(g) : nullptr;
+    const int32_t* const order = spline && by_length() ? rmap_->edge_order(g) : nullptr;
     TM_PC_REGION_BEGIN;
     each_block(eng, g, [&](const int64_t lo, const int64_t hi, const NodeRows& O) {
      for (int64_t n0 = lo; n0 < hi; n0 += EdgeWalk::kWalk) {
@@ -2855,7 +2868,7 @@ struct ConvOp : Op {
           const real* y = Yd + e * nY;
           for (int64_t m = 0; m < nY; ++m) Ys.p[m * TEP + j] = y[m];
           if (spline) {
-            wp[size_t(j)] = R.R->spline_row(g, e, tfb.p + (layout == 4 ? 6 * j : j));
+            tile[j] = e;
           } else if (!scratch) {
             wp[size_t(j)] = R.W0 + e * R.ws;
           } else {
@@ -2866,6 +2879,7 @@ struct ConvOp : Op {
           }
         }
         if (ne == 0) continue;
+        if (spline) R.R->spline_rows(g, tile, ne, wp.data(), tfb.p, layout == 4 ? 6 : 1, nullptr);
         // the tile's pair coefficients T[pair row][edge], each as pair_T forms it for one edge
         for (size_t p = 0; p < npair; ++p) {
           real* __restrict tr = Tt.p + tl_pt_dst[p] * TEP;
@@ -3161,6 +3175,7 @@ struct ConvOp : Op {
 #ifdef TM_CONV_TILE_ZMM_BUILD
   std::vector<std::array<std::array<PassFn, 2>, 2>> pass_;  // per instruction: [cubic, B-spline][SEND]
   bool pass_ok_ = false;
+  static constexpr int kPassSlots = 256;
   // True when every instruction has a kernel that takes all its pairs at once.
   bool plan_pass() {
     static const bool on = env_on_prefix("TM_CONV_PASS");
@@ -3168,6 +3183,7 @@ struct ConvOp : Op {
     if (pass_.size() == ins.size()) return pass_ok_;
     pass_.clear();
     pass_ok_ = true;
+    size_t slots = 0;
     for (const Instr& I : ins) {
       uint64_t mask = 0;
       pass_ok_ = pass_ok_ && I.d1 * I.d2 <= 64;
@@ -3176,38 +3192,93 @@ struct ConvOp : Op {
       pass_.push_back({pass_fns<TileZ, CubicRow<TileZ>>(I.d1, I.d2, mask),
                        pass_fns<TileZ, BsplineRow<TileZ>>(I.d1, I.d2, mask)});
       pass_ok_ = pass_ok_ && pass_.back()[0][0];
+      slots += I.pM.size() + 1;
     }
-    if (pm.size() != ins.size()) plan_pairs();
+    pass_ok_ = pass_ok_ && slots <= kPassSlots;
+    if (pass_ok_) plan_pass_pairs();
     return pass_ok_;
+  }
+  // T of all pairs as a product of the harmonics, a vector of pairs at a time, and dE/dY from the pairs' dE/dT. The pairs
+  // of instruction ii have the slots from ps_slot[ii], and its part of dE/dr the one after them.
+  std::vector<int32_t> ps_slot, ps_m, ps_ptr, ps_dr, ps_p;  // ps_m: the harmonics of slots [v W, (v + 1) W) by ps_ptr
+  std::vector<real, AlignedAlloc<real>> ps_t, ps_y;         // a vector per entry of ps_m; nY padded to vectors per pair
+  int ps_ny = 0, ps_n = 0;
+  void plan_pass_pairs() {
+    constexpr int W = TileZ::W;
+    ps_slot.clear(), ps_m.clear(), ps_dr.clear(), ps_p.clear();
+    ps_n = ps_ny = 0;
+    for (const Instr& I : ins) {
+      ps_slot.push_back(ps_n);
+      for (size_t p = 0; p < I.pM.size(); ++p) ps_p.push_back(ps_n++);
+      ps_dr.push_back(ps_n++);
+      for (int32_t m : I.tm2) ps_ny = std::max(ps_ny, I.sh_off + m + 1);
+    }
+    const int nv = (ps_n + W - 1) / W, yp = (ps_ny + W - 1) / W * W;
+    std::vector<real> cg(size_t(ps_ny * nv * W), real(0));  // [m][slot]
+    for (size_t ii = 0; ii < ins.size(); ++ii) {
+      const Instr& I = ins[ii];
+      for (size_t p = 0; p < I.pM.size(); ++p)
+        for (int k = I.pair_k[p]; k < I.pair_k[p + 1]; ++k)
+          cg[size_t((I.sh_off + I.tm2[size_t(k)]) * nv * W + ps_slot[ii] + int(p))] += I.tcg[size_t(k)];
+    }
+    ps_t.clear();
+    ps_ptr.assign(1, 0);
+    for (int v = 0; v < nv; ++v) {
+      for (int m = 0; m < ps_ny; ++m) {
+        const real* c = cg.data() + (m * nv + v) * W;
+        if (std::all_of(c, c + W, [](real x) { return x == 0; })) continue;
+        ps_m.push_back(m);
+        ps_t.insert(ps_t.end(), c, c + W);
+      }
+      ps_ptr.push_back(int32_t(ps_m.size()));
+    }
+    ps_y.assign(ps_p.size() * size_t(yp), real(0));
+    for (size_t q = 0; q < ps_p.size(); ++q)
+      for (int m = 0; m < ps_ny; ++m) ps_y[q * size_t(yp) + size_t(m)] = cg[size_t(m * nv * W + ps_p[q])];
   }
   // The backward of edge a of receiver n. gh: the sender's row of the block, or null for no sender term.
   void pass_edge(RowEdge& a, const int64_t* woff, bool bs, int64_t N, int64_t n, const real* H, const NodeRows& GO,
-                 const real* Yd, real* Yg, int64_t nY, real* Tb, real* gT, real* gh, real* gr) const {
+                 const real* Yd, real* Yg, int64_t nY, real* gh, real* gr) const {
     using V = TileZ;
+    typedef V::v vec;
+    constexpr int W = V::W;
     const int64_t Cn = C;
-    const real* Y = Yd + a.e * nY;
-    real* gY = Yg + a.e * nY;
-    real sum = 0;
+    alignas(64) real T[kPassSlots], gT[kPassSlots + 4];
+    const real* const Y = Yd + a.e * nY;
+    const real* c = ps_t.data();
+    for (int v = 0; v + 1 < int(ps_ptr.size()); ++v) {
+      vec t = V::zero();
+      for (int32_t q = ps_ptr[size_t(v)]; q < ps_ptr[size_t(v + 1)]; ++q, c += W)
+        t = simd::vmadd(V::bcast(Y[ps_m[size_t(q)]]), V::load(c), t);
+      V::store(T + v * W, t);
+    }
     for (size_t ii = 0; ii < ins.size(); ++ii) {
       const Instr& I = ins[ii];
-      const auto& Bi = ir_in.b[I.in_block];
-      const auto& Bo = ir_out.b[I.out_block];
-      const PairMat& q = pm[ii];
-      const real* T = Y + I.sh_off;
-      if (!I.direct_y) {
-        pair_mat_T<V>(q, pm_cg.data(), T, Tb);
-        T = Tb;
-      }
+      const auto& Bi = ir_in.b[size_t(I.in_block)];
       a.woff = woff[ii];
-      pass_[ii][bs][gh != nullptr](H + N * Bi.off + a.s * I.d1 * Cn, GO.at(Bo.off, I.d2 * Cn, n), T, a, gT,
-                                   gh ? gh + Bi.off : nullptr, Cn);
-      sum += gT[q.np];
-      if (I.direct_y)
-        for (int p = 0; p < q.np; ++p) gY[I.sh_off + p] += gT[p];
-      else
-        pair_mat_Y<V>(q, pm_cg.data(), gT, gY + I.sh_off);
+      pass_[ii][bs][gh != nullptr](H + N * Bi.off + a.s * I.d1 * Cn,
+                                   GO.at(ir_out.b[size_t(I.out_block)].off, I.d2 * Cn, n), T + ps_slot[ii], a,
+                                   gT + ps_slot[ii], gh ? gh + Bi.off : nullptr, Cn);
     }
+    real sum = 0;
+    for (const int32_t q : ps_dr) sum += gT[q];
     gr[a.e] += sum * a.inv_h;
+    const int np = int(ps_p.size()), yp = (ps_ny + W - 1) / W * W;
+    real* const gY = Yg + a.e * nY;
+    for (int o = 0; o < ps_ny; o += W) {
+      vec s0 = V::zero(), s1 = s0, s2 = s0, s3 = s0, s4 = s0, s5 = s0;
+      const real* y = ps_y.data() + o;
+      const int32_t* q = ps_p.data();
+      const auto add = [&](int i, vec& s) __attribute__((always_inline)) {
+        s = simd::vmadd(V::bcast(gT[q[i]]), V::load(y + i * yp), s);
+      };
+      int p = 0;
+      for (; p + 6 <= np; p += 6, q += 6, y += 6 * yp) add(0, s0), add(1, s1), add(2, s2), add(3, s3), add(4, s4), add(5, s5);
+      for (; p < np; ++p, ++q, y += yp) add(0, s0);
+      alignas(64) real t[W];
+      V::store(t, (s0 + s1) + (s2 + s3) + (s4 + s5));
+      for (int m = 0, e = std::min(W, ps_ny - o); m < e; ++m) gY[o + m] += t[m];
+    }
   }
 #endif
   // dE/dH of the senders of wave w, whose rows are in buf: the sum of each one's rows in the order of the blocks. With
@@ -3247,7 +3318,7 @@ struct ConvOp : Op {
                      const real* Yd, real* Yg, int64_t nY, real* Tb, real* gT, real* gh, real* gr) const {
     auto rows = gh ? &ConvOp::rows_edge<true, TileY> : &ConvOp::rows_edge<false, TileY>;
 #ifdef TM_CONV_TILE_ZMM_BUILD
-    if (pass_ok_) return pass_edge(a, woff, bs, N, n, H, GO, Yd, Yg, nY, Tb, gT, gh, gr);
+    if (pass_ok_) return pass_edge(a, woff, bs, N, n, H, GO, Yd, Yg, nY, gh, gr);
     if (conv_bwd_zmm(C)) rows = gh ? &ConvOp::rows_edge<true, TileZ> : &ConvOp::rows_edge<false, TileZ>;
 #endif
     (this->*rows)(a, bs, a.inv_h, N, a.s, n, a.e, H, GO, Yd, Yg, nY, woff, Tb, gT, gh, gr);
@@ -3272,7 +3343,7 @@ struct ConvOp : Op {
                         const int64_t* woff, const real* H, const NodeRows& GO, const real* Yd, real* Yg, int64_t nY,
                         real* GH, real* gr, bool set) const {
     const int64_t N = g.N, idim = ir_in.dim;
-    const bool ordered = conv_order() && rmap_;
+    const bool ordered = by_length();
     [[maybe_unused]] const int chunk = conv_chunk(N);
     TM_PC_REGION_BEGIN;
     TM_CONV_LOOP(s, N, chunk) {
@@ -3374,7 +3445,7 @@ struct ConvOp : Op {
     for (const Instr& I : ins) woff.push_back(R.R->spline_slot(I.w_off));
     // the edges of the nodes node(0..count), where the dE/dout of node(k) is row at(k) of GO; the row of sender s of edge
     // e is row(e) of dE/dH
-    const int32_t* const order = conv_order() && rmap_ ? rmap_->edge_order(g) : nullptr;
+    const int32_t* const order = by_length() ? rmap_->edge_order(g) : nullptr;
     const auto edges = [&](int count, auto&& node, const NodeRows& GO, auto&& at, auto&& row) {
       thread_local ScratchBuf Tb, gT;
       Tb.resize(size_t(n_pairs_total));
@@ -3386,17 +3457,21 @@ struct ConvOp : Op {
         if (ovw(1)) std::fill(Yg + g.row_ptr[n] * nY, Yg + g.row_ptr[n + 1] * nY, real(0));
       }
       int64_t some[16];
-      for (int k = 0, m; (m = walk.next(k, some, 16)) > 0;)
-        for (int i = 0; i < m; ++i) {
-          const int64_t e = some[i];
-          if (!R.active(g, e)) continue;
-          RowEdge a;
-          a.plain = layout == 2;
-          a.n_out = n_out;
-          a.row = R.R->spline_row_d(g, e, a.t, &a.inv_h);
-          a.e = e, a.s = g.sender[e];
-          edge_backward(a, woff.data(), layout == 4, N, at(k), H, GO, Yd, Yg, nY, Tb.p, gT.p, row(e), gr);
+      RowEdge a[16];
+      for (int k = 0, m; (m = walk.next(k, some, 16)) > 0;) {
+        int na = 0;
+        for (int i = 0; i < m; ++i)
+          if (R.active(g, some[i])) some[na++] = some[i];
+        const void* rows[16];
+        R.R->spline_rows(g, some, na, rows, a[0].t, kEdgeStride, &a[0].inv_h);
+        for (int i = 0; i < na; ++i) {
+          a[i].plain = layout == 2;
+          a[i].n_out = n_out;
+          a[i].row = rows[i];
+          a[i].e = some[i], a[i].s = g.sender[some[i]];
+          edge_backward(a[i], woff.data(), layout == 4, N, at(k), H, GO, Yd, Yg, nY, Tb.p, gT.p, row(some[i]), gr);
         }
+      }
     };
     if (!Hv.needs_grad) {
       const Engine::LedRun& run = *eng.led;

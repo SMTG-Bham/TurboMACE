@@ -100,6 +100,7 @@ struct Value {
   int64_t cols = 1;   // Edge / NodeScalar columns
   bool needs_grad = false;
   void* provider = nullptr;  // non-materialised values (radial functions)
+  bool folded = false;       // (Op::fold) no op writes or reads it
   Buf data, grad;
   int64_t width() const { return kind == Kind::NodeFeat ? ir.dim : cols; }
 };
@@ -177,6 +178,15 @@ void build_graph_host_split(Graph& g, std::vector<int64_t>& node_perm, std::vect
                             const int32_t* receiver);
 
 TM_PREC_BEGIN
+// What a linear op does, for an op that does it along with its own work (Op::fold): path k adds block paths[k].first of
+// the input times W[k], [n_el,] inputs, outputs, to block paths[k].second of the output.
+struct LinearPaths {
+  const Irreps* in = nullptr;
+  const Irreps* out = nullptr;
+  const std::vector<std::pair<int, int>>* paths = nullptr;
+  const std::vector<std::vector<real>>* W = nullptr;
+  int n_el = 0;  // matrices for each element of the node, or 0: one for all
+};
 struct Op {
   std::vector<int> in;
   int out = -1;
@@ -229,6 +239,11 @@ struct Op {
   virtual bool fuse_input(Op& /*producer*/) { return false; }
   virtual void unfuse_input() {}
   bool out_unstored = false;
+  // The other way round: an op can take the linear op that alone reads its output along (Engine::link_folds). It then
+  // writes that op's output, and reads its gradient, and its own output has no buffer.
+  virtual bool linear_paths(LinearPaths&) const { return false; }
+  virtual bool fold(Engine&, const Op& /*linear*/) { return false; }
+  virtual void unfold() {}
 };
 
 std::unique_ptr<Op> make_op(const std::string& kind, std::vector<int> in, int out,
@@ -632,6 +647,15 @@ class Engine {
   void run_nodes(size_t a, size_t b, bool forward);
   std::vector<int> fused_reader_;  // per op: the op that computes its output while loading it, or -1
   void link_fusions();           // offer each op its input's producer (Op::fuse_input)
+  struct Fold {
+    Op* by;
+    std::unique_ptr<Op> op;  // out of `ops`
+    int out;                 // the value between them
+    bool needs_grad;
+  };
+  std::vector<Fold> folds_;
+  void link_folds();             // offer each op the linear op behind it (Op::fold)
+  void undo_folds();
   bool owned = false;                // the cached graph came from prepare_graph and keeps its image indices
   std::vector<uint8_t> ishp;          // packed images (all in [-1, 1]): (n0+1)*9 + (n1+1)*3 + (n2+1), internal order
   std::vector<int8_t> ish8;           // [E,3] internal order

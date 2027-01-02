@@ -1299,6 +1299,73 @@ struct RadialOp : Op, RadialFn {
     if (ilv_stride) return ilv_rd() + size_t(row) * size_t(ilv_stride);
     return table_rd() + size_t(row) * 4 * size_t(n_out);
   }
+  void spline_rows(const Graph& g, const int64_t* e, int n, const void** rows, real* t, int64_t stride,
+                   real* inv_h) const override {
+    if (!bspl || !use_spline || xtab) return RadialFn::spline_rows(g, e, n, rows, t, stride, inv_h);
+    constexpr int W = 8;
+    typedef double vec __attribute__((vector_size(W * sizeof(double))));
+    for (int a = 0; a < n; a += W) {
+      const int m = std::min(W, n - a);
+      vec ts = {}, ih = {}, w[12];
+      for (int i = 0; i < m; ++i) {
+        const int64_t q = e[a + i];
+        const double r = g.r[q];
+        rows[a + i] = nullptr;
+        if (r >= cut_rmax) continue;
+        int64_t row;
+        double x, y;
+        spline_locate(pair_table[g.species[g.sender[q]] * n_el + g.species[g.receiver[q]]], r, row, x, y);
+        ts[i] = x, ih[i] = y;
+        rows[a + i] = table_rd() + size_t(row) * size_t(bs_stride);
+      }
+      w[5] = w[11] = vec{};
+      if constexpr (std::is_same_v<real, double>) bspline::weights(ts, w);
+      else bspline::value_weights(ts, w);
+      if (inv_h) {
+        if constexpr (std::is_same_v<real, double>) bspline::derivative_weights(ts, w + 6);
+        else bspline::slope_weights(ts, w + 6);
+        for (int k = 6; k < 12; ++k) w[k] *= ih;
+      }
+      for (int i = 0; i < m; ++i) {
+        for (int k = 0; k < (inv_h ? 12 : 6); ++k) t[(a + i) * stride + k] = real(w[k][i]);
+        if (inv_h) inv_h[(a + i) * stride] = 1;
+      }
+    }
+  }
+  void eval_column(const Graph& g, int64_t e, int64_t n, int64_t col, real* out, real* dout) const override {
+    if (!bspl || !use_spline || xtab) return RadialFn::eval_column(g, e, n, col, out, dout);
+    constexpr int M = 16, K = 12;
+    int64_t id[M];
+    const void* rows[M];
+    real t[M * K], inv_h[M * K];
+    const int64_t st = bs_stride;
+    for (int64_t a = 0; a < n; a += M) {
+      const int m = int(std::min<int64_t>(M, n - a));
+      for (int i = 0; i < m; ++i) id[i] = e + a + i;
+      spline_rows(g, id, m, rows, t, K, dout ? inv_h : nullptr);
+      for (int i = 0; i < m; ++i) {
+        real v = 0, d = 0;
+        if (rows[i]) {
+          const real* const T = static_cast<const real*>(rows[i]) + col;
+          const auto sum = [&](const real* w) {  // (the sums of bspline_eval)
+            if constexpr (std::is_same_v<real, double>) {
+              const real s = simd::madd<real>(w[3], T[3 * st], w[2] * T[2 * st]);
+              return simd::madd<real>(w[5], T[5 * st], simd::madd<real>(w[0], T[0], simd::madd<real>(w[4], T[4 * st], simd::madd<real>(w[1], T[st], s))));
+            } else {
+              const real* const D = T + bs_pitch;
+              const real s = simd::madd<real>(w[3], D[3 * st], simd::madd<real>(w[0], D[0], w[4] * D[4 * st]));
+              return simd::madd<real>(w[2], D[2 * st], simd::madd<real>(w[1], D[st], s));
+            }
+          };
+          v = sum(t + i * K);
+          if constexpr (!std::is_same_v<real, double>) v = T[2 * st] + v;
+          if (dout) d = sum(t + i * K + 6);
+        }
+        out[a + i] = v;
+        if (dout) dout[a + i] = d;
+      }
+    }
+  }
   // The row weights of layout 4: fp64 the six of c, fp32 the five of D. One copy out of line: inlined into bspline_eval
   // and spline_row the compiler may contract the polynomials differently, and the two must agree to the bit.
   __attribute__((noinline)) static void bspline_row_weights(double t, double* w) {

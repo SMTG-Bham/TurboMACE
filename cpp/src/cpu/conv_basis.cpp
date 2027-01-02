@@ -83,6 +83,37 @@ void dot_tail(int n, std::integer_sequence<int, I...>, const real* const* f, con
   ((n == I + 1 ? dot_tile<I + 1>(f, G, Lp, at, K, out) : void()), ...);
 }
 
+// G[k][l] = from[l][k], n columns (16 at most) and K rows
+inline void columns(const real* const* from, int n, int64_t K, real* G) {
+#if defined(__AVX512F__) && defined(TM_CONV_TILE_ZMM_BUILD)
+  if constexpr (sizeof(real) == 4)
+    if (n == 16 && K % 16 == 0) {
+      for (int64_t k = 0; k < K; k += 16, G += 256) {
+        __m512 a[16], b[16];
+        for (int l = 0; l < 16; ++l) a[l] = _mm512_loadu_ps((const float*)from[l] + k);
+        for (int l = 0; l < 16; l += 2) b[l] = _mm512_unpacklo_ps(a[l], a[l + 1]), b[l + 1] = _mm512_unpackhi_ps(a[l], a[l + 1]);
+        for (int l = 0; l < 16; l += 4)
+          for (int i = 0; i < 2; ++i) {
+            a[l + 2 * i] = _mm512_shuffle_ps(b[l + i], b[l + 2 + i], 0x44);
+            a[l + 2 * i + 1] = _mm512_shuffle_ps(b[l + i], b[l + 2 + i], 0xee);
+          }
+        for (int l = 0; l < 16; l += 8)
+          for (int i = 0; i < 4; ++i) {
+            b[l + i] = _mm512_shuffle_f32x4(a[l + i], a[l + 4 + i], 0x88);
+            b[l + 4 + i] = _mm512_shuffle_f32x4(a[l + i], a[l + 4 + i], 0xdd);
+          }
+        for (int i = 0; i < 8; ++i) {
+          _mm512_storeu_ps((float*)G + 16 * i, _mm512_shuffle_f32x4(b[i], b[8 + i], 0x88));
+          _mm512_storeu_ps((float*)G + 16 * (8 + i), _mm512_shuffle_f32x4(b[i], b[8 + i], 0xdd));
+        }
+      }
+      return;
+    }
+#endif
+  for (int64_t k = 0; k < K; ++k)
+    for (int l = 0; l < n; ++l) G[k * n + l] = from[l][k];
+}
+
 struct HiddenConv final : ConvBasis {
   ConvBasisSpec s;
   std::unique_ptr<RadialOp> phi;
@@ -92,8 +123,53 @@ struct HiddenConv final : ConvBasis {
   int n_lm = 0;
   std::vector<int> first;  // of each path: its first row of a node's n_lm
   std::vector<int> lm;     // of each row: the harmonic
-  // W_l[k][c] h_c(z) cg, packed for B -> A and for dE/dA -> dE/dB: [element][path]
+  // Where the channels of each path go: into the convolution's own output, or through the matrix L ([n_el,] C, mul) of the
+  // linear op behind it (fold), which then costs nothing.
+  struct To {
+    int64_t off, mul;
+    const std::vector<real>* L = nullptr;
+  };
+  std::vector<To> to_;
+  int value_ = -1;
+  int n_recv_ = 1;  // the receiver's elements with matrices of their own
+  // W_l[k][c] h_c(z) cg, or its product with L, packed for B -> A and for dE/dA -> dE/dB: [n_recv_][element][path]
   std::vector<std::vector<lin::Packed>> fwd_, bwd_;
+  const std::vector<lin::Packed>* of_node(const std::vector<std::vector<lin::Packed>>& P, const Graph& g, int64_t n) const {
+    return P.data() + (n_recv_ > 1 ? int64_t(g.species[size_t(n)]) * g.n_el : 0);
+  }
+  void unfold() override {
+    to_.clear();
+    for (const Path& p : s.paths) to_.push_back({s.ir_out.b[size_t(p.out)].off, s.C});
+    value_ = s.out;
+    n_recv_ = 1;
+    fwd_.clear(), bwd_.clear();
+  }
+  bool fold(const LinearPaths& p, int to) override {
+    static const bool on = env_on("TM_CONV_FOLD");
+    std::vector<To> t(s.paths.size());
+    std::vector<char> seen(p.out->b.size(), 0);
+    double size = 0;
+    if (!on || p.paths->size() != s.paths.size() || seen.size() != s.paths.size()) return false;
+    for (size_t q = 0; q < s.paths.size(); ++q)
+      for (size_t k = 0; k < p.paths->size(); ++k) {
+        const auto [from, into] = (*p.paths)[k];
+        if (from != s.paths[q].out) continue;
+        const Irreps::Block& b = p.out->b[size_t(into)];
+        if (t[q].L || seen[size_t(into)]) return false;
+        seen[size_t(into)] = 1;
+        t[q] = {b.off, b.mul, &(*p.W)[k]};
+        size += 2. * double(K) * double(b.mul) * std::max(p.n_el, 1) * std::max(p.n_el, 1);
+      }
+    for (const To& x : t)
+      if (!x.L) return false;
+    // (MACE-MPA-0 has a matrix for each pair of its 89 elements)
+    if (size > double(int64_t(1) << 24)) return false;
+    to_ = t;
+    value_ = to;
+    n_recv_ = std::max(p.n_el, 1);
+    fwd_.clear(), bwd_.clear();
+    return true;
+  }
 
   void prepare(Engine& eng, const Graph& g) override {
     const double err = eng.last_spline_error;
@@ -103,19 +179,38 @@ struct HiddenConv final : ConvBasis {
   // The matrices of the elements in the graph, from the features of one of their nodes.
   void weights(Engine& eng, const Graph& g) {
     const size_t ne = size_t(g.n_el);
-    if (fwd_.size() < ne) fwd_.resize(ne), bwd_.resize(ne);
-    for (size_t r = 0; r + 1 < g.elem_ptr.size(); ++r) {
-      const size_t z = r % ne;
-      if (g.elem_ptr[r] == g.elem_ptr[r + 1] || !fwd_[z].empty()) continue;
-      const real* h = eng.val(s.h).data.data() + g.elem_ptr[r] * s.C;
-      std::vector<real> w(size_t(K * s.C));
-      for (const Path& p : s.paths) {
+    if (fwd_.empty()) fwd_.resize(size_t(n_recv_) * ne), bwd_.resize(size_t(n_recv_) * ne);
+    std::vector<int64_t> node(ne, -1);
+    for (size_t r = 0; r + 1 < g.elem_ptr.size(); ++r)
+      if (g.elem_ptr[r] < g.elem_ptr[r + 1]) node[r % ne] = g.elem_ptr[r];
+    std::vector<double> w(size_t(K * s.C)), t;
+    std::vector<real> m;
+    for (size_t at = 0; at < fwd_.size(); ++at) {
+      const size_t zr = at / ne, z = at % ne;
+      if (!fwd_[at].empty() || node[z] < 0 || (n_recv_ > 1 && node[zr] < 0)) continue;
+      const real* const h = eng.val(s.h).data.data() + node[z] * s.C;
+      for (size_t q = 0; q < s.paths.size(); ++q) {
+        const Path& p = s.paths[q];
+        const int64_t M = to_[q].mul;
         for (int64_t k = 0; k < K; ++k)
           for (int64_t c = 0; c < s.C; ++c)
-            w[size_t(k * s.C + c)] = real(p.cg * W[size_t(k * s.wncol + p.w_off - s.wcol0 + c)] * double(h[c]));
-        fwd_[z].emplace_back(), bwd_[z].emplace_back();
-        lin::pack_panels(w.data(), K, s.C, s.C, 1, fwd_[z].back());
-        lin::pack_panels(w.data(), s.C, K, 1, s.C, bwd_[z].back());
+            w[size_t(k * s.C + c)] = p.cg * W[size_t(k * s.wncol + p.w_off - s.wcol0 + c)] * double(h[c]);
+        m.assign(size_t(K * M), real(0));
+        if (const std::vector<real>* const L = to_[q].L) {
+          const real* const l = L->data() + int64_t(zr) * s.C * M;
+          t.assign(size_t(M), 0);
+          for (int64_t k = 0; k < K; ++k) {
+            std::fill(t.begin(), t.end(), 0.);
+            for (int64_t c = 0; c < s.C; ++c)
+              for (int64_t u = 0; u < M; ++u) t[size_t(u)] += w[size_t(k * s.C + c)] * double(l[c * M + u]);
+            std::copy(t.begin(), t.end(), m.begin() + long(k * M));
+          }
+        } else {
+          std::copy(w.begin(), w.end(), m.begin());
+        }
+        fwd_[at].emplace_back(), bwd_[at].emplace_back();
+        lin::pack_panels(m.data(), K, M, M, 1, fwd_[at].back());
+        lin::pack_panels(m.data(), M, K, 1, M, bwd_[at].back());
       }
     }
   }
@@ -158,24 +253,33 @@ struct HiddenConv final : ConvBasis {
     for (int q = nz; q > 0; --q) x.ptr[size_t(q)] = x.ptr[size_t(q - 1)];
     x.ptr[0] = 0;
   }
-  // phi (and d phi/dr) of edge e
-  void radial(const Graph& g, int64_t e, int layout, int64_t st, real* f, real* df) const {
-    if (layout != 4) return phi->eval(g, e, 0, K, f, df);
-    RowRef a;
-    real inv_h;
-    a.row = df ? phi->spline_row_d(g, e, a.t, &inv_h) : phi->spline_row(g, e, a.t);
-    a.n_out = st;
-    a.woff = 0;
-    const BsplineRow<BV> row(a);
-    for (int64_t k = 0; k < Kp; k += BW) {
-      bvec w, dw;
-      if (df) {
-        row.eval(k, w, dw);
-        BV::store(df + k, dw);
-      } else {
-        w = value(a, k);
+  // phi of ne edges in the rows of f, or phi and d phi/dr in turns
+  void radial(const Graph& g, const int64_t* e, int ne, int layout, int64_t st, real* f, bool slope) const {
+    const int64_t step = slope ? 2 * Kp : Kp;
+    if (layout != 4) {
+      for (int j = 0; j < ne; ++j, f += step) phi->eval(g, e[j], 0, K, f, slope ? f + Kp : nullptr);
+      return;
+    }
+    RowRef a[kEdges];
+    constexpr int64_t stride = sizeof(RowRef) / sizeof(real);
+    const void* rows[kEdges];
+    real inv_h[kEdges * stride];
+    phi->spline_rows(g, e, ne, rows, a[0].t, stride, slope ? inv_h : nullptr);
+    for (int j = 0; j < ne; ++j, f += step) {
+      a[j].row = rows[j];
+      a[j].n_out = st;
+      a[j].woff = 0;
+      const BsplineRow<BV> row(a[j]);
+      for (int64_t k = 0; k < Kp; k += BW) {
+        bvec w, dw;
+        if (slope) {
+          row.eval(k, w, dw);
+          BV::store(f + Kp + k, dw);
+        } else {
+          w = value(a[j], k);
+        }
+        BV::store(f + k, w);
       }
-      BV::store(f + k, w);
     }
   }
   static __attribute__((always_inline)) inline bvec value(const RowRef& a, int64_t o) {
@@ -199,6 +303,7 @@ struct HiddenConv final : ConvBasis {
 
   void forward_block(Engine& eng, const Graph& g, int64_t lo, int64_t hi, const NodeRows& O) const {
     Scratch& x = scratch();
+    const std::vector<lin::Packed>* const P = of_node(fwd_, g, lo);
     const int64_t nb = hi - lo, nY = eng.val(s.y).cols;
     const real* const Y = eng.val(s.y).data.data();
     const int nz = elements(x, g, lo, hi);
@@ -223,11 +328,8 @@ struct HiddenConv final : ConvBasis {
           for (int r = 0; r < n_lm; ++r) std::fill_n(row[r], Kp, real(0));
         for (bool start = true; a < b; start = false) {
           const int ne = int(std::min<int64_t>(kEdges, b - a));
-          for (int j = 0; j < ne; ++j) {
-            const int64_t e = x.edges[size_t(a + j)];
-            radial(g, e, layout, st, x.phi.data() + j * Kp, nullptr);
-            y[j] = Y + e * nY;
-          }
+          radial(g, x.edges.data() + a, ne, layout, st, x.phi.data(), false);
+          for (int j = 0; j < ne; ++j) y[j] = Y + x.edges[size_t(a + j)] * nY;
           for (int r = 0; r < n_lm; r += kSumRows)
             for (int64_t k = 0; k < Kp; k += 2 * BW)
               sum_tail(std::min(kSumRows, n_lm - r), std::make_integer_sequence<int, kSumRows>(), row + r,
@@ -237,19 +339,19 @@ struct HiddenConv final : ConvBasis {
       }
     }
     for (size_t p = 0; p < s.paths.size(); ++p) {
-      const Irreps::Block& Bo = s.ir_out.b[size_t(s.paths[p].out)];
-      const int64_t d = 2 * Bo.l + 1;
-      real* const to = O.at(Bo.off, d * s.C, lo);
-      if (nz == 0) std::fill_n(to, nb * d * s.C, real(0));
+      const int64_t d = 2 * s.ir_out.b[size_t(s.paths[p].out)].l + 1, M = to_[p].mul;
+      real* const to = O.at(to_[p].off, d * M, lo);
+      if (nz == 0) std::fill_n(to, nb * d * M, real(0));
       for (int q = 0; q < nz; ++q) {
-        const lin::Src src{x.B.data() + (q * n_lm + first[p]) * nb * Kp, Kp, fwd_[size_t(x.el[size_t(q)])][p].data(), K};
-        lin::gemm(&src, 1, nb * d, s.C, nullptr, to, s.C, q > 0);
+        const lin::Src src{x.B.data() + (q * n_lm + first[p]) * nb * Kp, Kp, P[size_t(x.el[size_t(q)])][p].data(), K};
+        lin::gemm(&src, 1, nb * d, M, nullptr, to, M, q > 0);
       }
     }
   }
 
   void backward_block(Engine& eng, const Graph& g, int64_t lo, int64_t hi, const NodeRows& GO) const {
     Scratch& x = scratch();
+    const std::vector<lin::Packed>* const P = of_node(bwd_, g, lo);
     const int64_t nb = hi - lo, nY = eng.val(s.y).cols, Lp = (nY + BW - 1) / BW * BW;
     const real* const Y = eng.val(s.y).data.data();
     real* const GY = eng.val(s.y).grad.data();
@@ -261,14 +363,12 @@ struct HiddenConv final : ConvBasis {
     x.room(x.phi, 2 * kEdges * Kp);
     x.room(x.t, 2 * kEdges * Lp);
     x.room(x.G, Kp * Lp);
-    std::fill_n(x.G.data(), Kp * Lp, real(0));
+    alignas(64) static const real zeros[256] = {};
     for (size_t p = 0; p < s.paths.size(); ++p) {
-      const Irreps::Block& Bo = s.ir_out.b[size_t(s.paths[p].out)];
-      const int64_t d = 2 * Bo.l + 1;
-      const lin::Src src0{GO.at(Bo.off, d * s.C, lo), s.C, nullptr, s.C};
+      const int64_t d = 2 * s.ir_out.b[size_t(s.paths[p].out)].l + 1, M = to_[p].mul;
+      const real* const from = GO.at(to_[p].off, d * M, lo);
       for (int q = 0; q < nz; ++q) {
-        lin::Src src = src0;
-        src.P = bwd_[size_t(x.el[size_t(q)])][p].data();
+        const lin::Src src{from, M, P[size_t(x.el[size_t(q)])][p].data(), M};
         lin::gemm(&src, 1, nb * d, K, nullptr, x.B.data() + (q * n_lm + first[p]) * nb * Kp, Kp, false);
       }
     }
@@ -282,18 +382,18 @@ struct HiddenConv final : ConvBasis {
         const int64_t b = x.ptr[size_t(q + 1)];
         if (a == b) continue;
         const real* const B = x.B.data() + q * nb * n_lm * Kp;
+        const real* from[16];
+        std::fill_n(from, 16, zeros);
         for (size_t p = 0; p < s.paths.size(); ++p) {
           const int d = (p + 1 < first.size() ? first[p + 1] : n_lm) - first[p];
           for (int m = 0; m < d; ++m) {
-            const real* const from = B + (first[p] * nb + i * d + m) * Kp;
-            real* const g1 = x.G.data() + lm[size_t(first[p] + m)];
-            for (int64_t k = 0; k < K; ++k) g1[k * Lp] = from[k];
+            from[lm[size_t(first[p] + m)]] = B + (first[p] * nb + i * d + m) * Kp;
           }
         }
+        columns(from, int(Lp), K, x.G.data());
         for (; a < b;) {
           const int ne = int(std::min<int64_t>(kEdges, b - a));
-          for (int j = 0; j < ne; ++j)
-            radial(g, x.edges[size_t(a + j)], layout, st, x.phi.data() + 2 * j * Kp, x.phi.data() + (2 * j + 1) * Kp);
+          radial(g, x.edges.data() + a, ne, layout, st, x.phi.data(), true);
           for (int r = 0; r < 2 * ne; r += kDotRows)
             for (int64_t l = 0; l < nY; l += BW)
               dot_tail(std::min(kDotRows, 2 * ne - r), std::make_integer_sequence<int, kDotRows>(), f + r, x.G.data(),
@@ -302,8 +402,14 @@ struct HiddenConv final : ConvBasis {
             const int64_t e = x.edges[size_t(a + j)];
             const real *gy = to[2 * j], *u = to[2 * j + 1], *y = Y + e * nY;
             real* const t = GY + e * nY;
-            real sum = 0;
-            for (int64_t l = 0; l < nY; ++l) {
+            bvec s = BV::zero();
+            int64_t l = 0;
+            for (; l + BW <= nY; l += BW) {
+              BV::store(t + l, BV::load(t + l) + BV::load(gy + l));
+              s = simd::vmadd(BV::load(y + l), BV::load(u + l), s);
+            }
+            real sum = simd::hsum_inl<real>(s);
+            for (; l < nY; ++l) {
               t[l] += gy[l];
               sum += y[l] * u[l];
             }
@@ -319,13 +425,12 @@ struct HiddenConv final : ConvBasis {
   void blocks(Engine& eng, const Graph& g, bool forward, const F& f) const {
     const Engine::LedRun* const run = eng.led;
     tm_conv_numa::guided_rows(g.N, run ? run->most : 12, [&](int64_t a, int64_t b) {
-      if (!run) return f(a, b, forward ? eng.data_rows(s.out, g) : eng.grad_rows(s.out, g));
       ConvOp::node_ranges(g, a, b, [&](int64_t lo, int64_t hi, int64_t range) {
-        run->begin(lo, hi, range);
-        if (!forward) run->back();
-        f(lo, hi, forward ? eng.data_rows(s.out, g) : eng.grad_rows(s.out, g));
-        if (forward) run->after();
-        else run->done();
+        if (run) run->begin(lo, hi, range);
+        if (run && !forward) run->back();
+        f(lo, hi, forward ? eng.data_rows(value_, g) : eng.grad_rows(value_, g));
+        if (run && forward) run->after();
+        if (run && !forward) run->done();
       });
     });
   }
@@ -359,6 +464,7 @@ std::unique_ptr<ConvBasis> make_basis(Engine& eng, const ConvBasisSpec& s) {
     b->n_lm = int(b->lm.size());
   }
   if (b->n_lm > 16) return nullptr;
+  b->unfold();
   return b;
 }
 const bool registered = [] {
