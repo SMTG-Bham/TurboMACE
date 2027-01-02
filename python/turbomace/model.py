@@ -412,7 +412,8 @@ class TurboMACE:
     dispersion : Dispersion, optional
         Optional DFT-D2, D3 (BJ, zero, D3M) or D4 correction. Geometry and outputs
         remain in Angstrom/eV. CUDA adds the correction within its native call, in float64. The
-        terms of D2 and D3's atom pairs are float32 in larger structures, unless ``precision="fp64"`` (``TM_D3_FP32``).
+        terms of D2 and D3's atom pairs in larger structures and of the three-body term of D3 and D4 are float32, unless
+        ``precision="fp64"`` (``TM_D3_FP32``).
         CPU and Metal use float64 OpenMP. HIP defaults to a synchronous host
         correction for host arrays. Set ``TM_HIP_DISPERSION=1`` before loading
         to use AMD kernels for host arrays and resident tensors.
