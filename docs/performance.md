@@ -1138,8 +1138,10 @@ backward kernels use 64-byte vectors from 64 channels when a row fits
 whole pairs of vectors. Energy-only calls skip that work. Keep the forward
 kernel setting fixed. See the [r2SCAN measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cpu-conv-backward-avx512.md).
 
-The backward kernels evaluate an edge's radial spline in registers.
-Compare `TM_CONV_BWD_ROWS=0` and `TM_CONV_BWD_ROWS=1` in separate
+The AVX-512 backward kernels evaluate an edge's radial spline in
+registers. The kernels for AVX2 and older read the weights of a path,
+which are formed once just before them (`TM_ISA=v3` and `TM_ISA=base`
+select these kernels on an AVX-512 machine). Compare `TM_CONV_BWD_ROWS=0` and `TM_CONV_BWD_ROWS=1` in separate
 processes, first with `TM_BSPLINE=1` (quintic) and then with
 `TM_BSPLINE=0` (cubic). Use `engine.memory_report()` to check the table
 format. Request forces and stress, and change the coordinates between

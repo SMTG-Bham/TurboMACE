@@ -37,6 +37,8 @@
   model runs 1.8 to 2.5 times as fast in fp64 for 320 to 40,000 atoms, and the GPU memory at 40,000 atoms falls from
   5,228 to 4,082 MiB. In LAMMPS it runs 1.9 to 2.3 times as fast in fp32 and fp64 with 5 to 12% less GPU memory. The
   last layer's angular channels, whose weights are below 1e-96, are left out there too, as in Python in fp32.
+- CPUs without AVX-512 form the radial weights of a neighbour once for each path of a convolution, instead of in each of
+  its kernels. @@NUM@@ Results are unchanged.
 - B-spline radial tables meet `spline_tol` again after a run moves to structures with fewer elements. Relaxations, MD
   and path integrals with one loaded model kept rows that were searched for larger column scales: with MACE-OMAT-0 in
   fp64, relaxing O₂ after MgO left an error of 1.1e-7 in the tables instead of 1e-8, and of 1.6e-8 eV/Å in the forces.
