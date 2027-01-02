@@ -225,7 +225,7 @@ sums matter here because `tcgen05.mma` rounds towards zero, which would otherwis
 weights come from the fp64 model and keep more than the 24 bits of fp32, so that no rounding error of a weight repeats
 on every atom. An output depends on its own row of features alone.
 
-On a B200, against fp64 on the same eight frames per row (mean signed error of the energy ± its standard error):
+Only a B200 has been tested so far. Against fp64 on the same eight frames per row (mean signed error of the energy ± its standard error):
 
 | Model, system, atoms | Energy, mean error, neV/atom: fp32 | `tcgen05.mma` | Forces, rms, 10⁻⁷ eV/Å: fp32 | `tcgen05.mma` | Stress, rms, 10⁻⁹ eV/Å³: fp32 | `tcgen05.mma` |
 |---|---:|---:|---:|---:|---:|---:|
