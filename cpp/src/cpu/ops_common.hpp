@@ -153,13 +153,14 @@ TM_PREC_END
 // The contiguous [offset, length) segments of a value's data that hold its first `rows` nodes (block-major node
 // features: one per irreps block; node scalars: one; edge values: all of it).
 template <class V, class F>  // V: Value of either precision
-inline void row_segments(const V& v, int64_t N, int64_t rows, F&& f) {
+inline void row_segments(const V& v, int64_t rows, F&& f) {
+  const int64_t lo = tm_block.first(), n = tm_block.last(rows) - lo;
   if (v.kind == Kind::NodeFeat) {
-    for (size_t b = 0; b < v.ir.b.size(); ++b) f(N * v.ir.b[b].off, rows * v.ir.block_dim(int(b)));
+    for (size_t b = 0; b < v.ir.b.size(); ++b) f(v.ir.b[b].off, v.ir.block_dim(int(b)), lo, n * v.ir.block_dim(int(b)));
   } else if (v.kind == Kind::NodeScalar) {
-    f(int64_t(0), rows * v.cols);
+    f(int64_t(0), v.cols, lo, n * v.cols);
   } else {
-    f(int64_t(0), int64_t(v.data.size()));
+    f(int64_t(0), int64_t(1), int64_t(0), int64_t(v.data.size()));
   }
 }
 

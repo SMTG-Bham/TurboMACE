@@ -360,11 +360,10 @@ and stress directly to pinned host buffers on graph replay. The calculator
 waits for completion before returning. Switching buffers or using a different
 graph remains supported.
 
-For B200 fp32 calculations above 1,024 atoms, try `TM_LIN_TC=3` before
-starting Python. Load the model in fp32 as usual. Eligible linear layers
-then use split-fp16 tensor products with fp32 accumulation. Compare energy,
-forces and stress with fp64 on representative frames, including close
-contacts. Leave the variable unset for the usual fp32 calculation.
+On B200, GB200, B300 and GB300 the linear layers of fp32 calculations from
+512 atoms use the tensor cores' own instruction of these cards, with
+[smaller errors than the fp32 kernels of other cards](../accuracy.md#fp32-linear-layers-on-data-centre-blackwell).
+`TM_LIN_TC5=0` turns it off.
 
 `tm.load` defaults to CPU, fp64 features and spline radial functions. Select `device="cuda:0"` for NVIDIA, `device="metal", precision="fp32"` for Apple, or `device="hip:0"` for AMD. Set `elements=[...]` to prepare tables for known atomic numbers. CUDA selects first-layer basis columns from the current graph and caches products for up to three previous compositions. For numerical comparisons, `radial="exact"` evaluates the radial network on CPU, CUDA, HIP or Metal. Metal exact evaluation still uses fp32. Read [Options and environment variables](../reference/configuration.md) for table budgets and load options, and [Accuracy and validation](../accuracy.md) for measured tolerances.
 
@@ -1035,6 +1034,8 @@ internal coordinates or a changing composition, use `model.compute(atoms)`.
 ## Compare or combine potentials
 
 `Committee(["m0.tmace", "m1.tmace"])` from `turbomace.committee` evaluates several models on the same structures. `compute` returns the mean, individual predictions (`*_comm`), population variances (`*_var`), and the per-atom force deviation (`force_dev`) when forces are requested.
+
+On CUDA the members run one after the other and share one workspace: the features of the atoms, the geometry of the edges and the tile buffers. Each further member then adds only its radial tables and its copy of the neighbour list: three more MACE-MPA-0 models take 1.7 GiB more in MD of 40,000 atoms in fp32, where the first takes 4.3. `tm.SumModel` shares it too. `TM_SHARE_WORKSPACE=0` gives every model its own. Do not evaluate two members at the same time from different threads: the second waits for the first.
 
 Pass `affine=True` to let the committee evaluate a smaller set of members when their final scalar readouts share an exact affine relation. The constructor compares the programs and certifies the readout weights. All member predictions and variances remain available. Full-rank committees and members with different nonlinear features run directly. MD and relaxation compute the force variance from the selected forces. Setting `max_force_dev` uses every member for the stopping decision.
 

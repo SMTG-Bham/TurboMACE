@@ -93,6 +93,16 @@ struct SearchArrays {
   Buf sys, tab, bin, wrap, xw, order, start, counts, ghosts, status, inverse, extent;
 };
 
+// The send buffers of other processes, mapped into this one (turbomace_lammps_peer_open).
+struct PeerBuffers {
+  std::vector<void*> p;
+  void close() {
+    for (void* q : p) cudaIpcCloseMemHandle(q);
+    p.clear();
+  }
+  ~PeerBuffers() { close(); }
+};
+
 #endif  // TURBOMACE_CUDA
 
 struct State {
@@ -113,6 +123,7 @@ struct State {
 #ifdef TURBOMACE_CUDA
   Buf pos, species, system, energy, forces, virial, node_e, send_idx, recv_idx, sendbuf, recvbuf, cells, atom_vir;
   Pinned hsend, hrecv, hred;  // hred: the polar all-reduce staged through the host
+  PeerBuffers peers;
   // every ghost an image of an own row: the ghosts folded onto their owners (run_images)
   bool folded = false;  // the current graph is
   Buf f_sender, f_receiver, f_images, f_owner, f_ghost_images, f_flag;
@@ -634,7 +645,7 @@ void run(State& s, int flags, int64_t nlocal, int64_t nghost, int64_t E, const d
   tt.lap(TmStageTiming::Graph);
   s.exchange = exchange;  // this call's (the halo callback reads them)
   s.user = user;
-  s.device_exchange = dex;
+  s.device_exchange = dex || (flags & TM_PEER_EXCHANGE);
   struct Failed {  // a call that throws leaves no halo and no graph behind: the next one sets both again
     State& s;
     int n_exc = std::uncaught_exceptions();
@@ -698,7 +709,7 @@ void run(State& s, int flags, int64_t nlocal, int64_t nghost, int64_t E, const d
         }
         const int64_t out0 = kind == 0 ? s0 : r0, out1 = kind == 0 ? ns : nr;
         const int64_t in0 = kind == 0 ? r0 : s0, in1 = kind == 0 ? nr : ns;
-        if (s.device_exchange) {  // GPU-aware MPI: the peers' rows straight from and into the engine's buffers
+        if (s.device_exchange) {  // the peers' rows straight from and into the engine's buffers
           ck(cudaDeviceSynchronize(), "halo pack");
           s.exchange(s.user, kind, w, int(esz), sb + size_t(out0 * w) * esz, rb + size_t(in0 * w) * esz);
           ck(cudaDeviceSynchronize(), "image rows");
@@ -1520,6 +1531,92 @@ extern "C" __attribute__((visibility("default"))) int turbomace_lammps_search(vo
   (void)atoms, (void)cutoff, (void)periodic;
   return 0;
 #endif
+}
+
+namespace {
+std::string& peer_error() {
+  static thread_local std::string e;
+  return e;
+}
+
+// f on a CUDA state; -1 with a message if it throws.
+template <class F>
+int with_cuda_state(void* state, F&& f) {
+#ifdef TURBOMACE_CUDA
+  try {
+    if (!state) throw std::invalid_argument("no model");
+    State& s = *static_cast<State*>(state);
+    if (s.kind != kCuda64 && s.kind != kCuda32) throw std::invalid_argument("not a CUDA engine");
+    ck(cudaSetDevice(s.device), "cudaSetDevice");
+    return f(s);
+  } catch (const std::exception& e) {
+    peer_error() = e.what();
+  }
+#else
+  (void)state, (void)f;
+  peer_error() = "built without CUDA";
+#endif
+  return -1;
+}
+}  // namespace
+
+// the halo from GPU to GPU between processes, outside the table (see lammps_api.h)
+extern "C" __attribute__((visibility("default"))) const char* turbomace_lammps_peer_error(void) {
+  return peer_error().c_str();
+}
+
+extern "C" __attribute__((visibility("default"))) int turbomace_lammps_peer_export(
+    void* state, [[maybe_unused]] int64_t bytes, [[maybe_unused]] void* handle) {
+  return with_cuda_state(state, [&]([[maybe_unused]] auto& s) {
+#ifdef TURBOMACE_CUDA
+    static_assert(sizeof(cudaIpcMemHandle_t) == TM_PEER_HANDLE);
+    const bool moves = size_t(bytes) > s.sendbuf.n;
+    if (!handle) return int(moves);
+    if (moves) s.version = -1;  // the engine holds the old address
+    s.sendbuf.ensure_spare(size_t(bytes));
+    ck(cudaIpcGetMemHandle(static_cast<cudaIpcMemHandle_t*>(handle), s.sendbuf.p), "cudaIpcGetMemHandle");
+    return int(moves);
+#else
+    return 0;
+#endif
+  });
+}
+
+extern "C" __attribute__((visibility("default"))) int turbomace_lammps_peer_open(
+    void* state, [[maybe_unused]] int n, [[maybe_unused]] const void* handles) {
+  return with_cuda_state(state, [&]([[maybe_unused]] auto& s) {
+#ifdef TURBOMACE_CUDA
+    s.peers.close();
+    for (int k = 0; k < n; ++k) {
+      cudaIpcMemHandle_t h;
+      std::memcpy(&h, static_cast<const char*>(handles) + size_t(k) * sizeof(h), sizeof(h));
+      void* p = nullptr;
+      ck(cudaIpcOpenMemHandle(&p, h, cudaIpcMemLazyEnablePeerAccess), "cudaIpcOpenMemHandle");
+      s.peers.p.push_back(p);
+      s.recvbuf.ensure_spare(16);
+      ck(cudaMemcpy(s.recvbuf.p, p, 16, cudaMemcpyDeviceToDevice), "reading the memory of another GPU");
+      ck(cudaDeviceSynchronize(), "reading the memory of another GPU");
+    }
+#endif
+    return 0;
+  });
+}
+
+extern "C" __attribute__((visibility("default"))) int turbomace_lammps_peer_copy(
+    void* state, [[maybe_unused]] void* dst, [[maybe_unused]] int peer, [[maybe_unused]] int64_t offset,
+    [[maybe_unused]] int64_t bytes) {
+  return with_cuda_state(state, [&]([[maybe_unused]] auto& s) {
+#ifdef TURBOMACE_CUDA
+    if (!dst) {
+      ck(cudaDeviceSynchronize(), "halo rows of another GPU");
+      return 0;
+    }
+    ck(cudaMemcpyAsync(dst, static_cast<const char*>(s.peers.p.at(size_t(peer))) + offset, size_t(bytes),
+                       cudaMemcpyDeviceToDevice, 0),
+       "halo rows of another GPU");
+#endif
+    return 0;
+  });
 }
 
 extern "C" __attribute__((visibility("default"))) int turbomace_lammps_read_timing(void* state, double* out, int n) {

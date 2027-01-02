@@ -415,7 +415,8 @@ class TurboMACE:
         float64 on CPU/CUDA/HIP and the Metal host-array path; resident MPS tensors are float32.
     dispersion : Dispersion, optional
         Optional DFT-D2, D3 (BJ, zero, D3M) or D4 correction. Geometry and outputs
-        remain in Angstrom/eV. CUDA adds the correction within its native call.
+        remain in Angstrom/eV. CUDA adds the correction within its native call, in float64. The
+        terms of D2 and D3's atom pairs are float32 from 2,048 atoms, unless ``precision="fp64"`` (``TM_D3_FP32``).
         CPU and Metal use float64 OpenMP. HIP defaults to a synchronous host
         correction for host arrays. Set ``TM_HIP_DISPERSION=1`` before loading
         to use AMD kernels for host arrays and resident tensors.
@@ -685,7 +686,8 @@ class TurboMACE:
         if dispersion is not None:
             from .dispersion import _DispersionState
             target = self.device if self._hip_dispersion else (idx if self.is_cuda else "cpu")
-            self._dispersion_state = _DispersionState(dispersion, self.atomic_numbers, target)
+            self._dispersion_state = _DispersionState(dispersion, self.atomic_numbers, target,
+                                                      single=self.is_cuda and precision != "fp64")
             if self.device == "cpu" and (dispersion.atm or dispersion.model == "d4"):
                 self.engine.auto_threads = False  # the last bits of these sums depend on the thread count
         if elements is not None:
@@ -2668,6 +2670,12 @@ class TurboMACE:
             On HIP, ``turbomace._hip.OutOfMemoryError`` if a single structure cannot fit after
             workspace cleanup. Other native runtime errors propagate without retry.
         """
+        return self._compute(atoms_list, forces, stress, node_energy, max_atoms, skin, atom_virial, response)
+
+    def _compute(self, atoms_list, forces, stress, node_energy, max_atoms=None, skin=None, atom_virial=False,
+                 response=False, host_graph=None):
+        """:meth:`compute`. ``host_graph`` (:class:`~turbomace.Committee`): called for the graph of a call whose list comes
+        from the host, as :func:`~turbomace.neighbors.build_graph` returns it."""
         _check_pending_result(self)
         atoms_list, single = (atoms_list.copy(), False) if type(atoms_list) is list else _atoms_sequence(atoms_list)
         if response:
@@ -2727,7 +2735,8 @@ class TurboMACE:
         # CPU: keep the list's int32 indices and image indices, the engine forms the shifts (TM_NL_IMAGES=0: old path)
         images = not (self.is_cuda or self.is_metal) and os.environ.get("TM_NL_IMAGES", "") != "0"
         with omp_threads(self):  # the model's num_threads
-            g, cells, pbcs = build_graph(atoms_list, self.r_max, self.species_of, images=images)
+            g, cells, pbcs = (build_graph(atoms_list, self.r_max, self.species_of, images=images)
+                              if host_graph is None else host_graph())
         return self._compute_built(atoms_list, g, cells, pbcs, forces, stress, node_energy, single,
                                    atom_virial=atom_virial)
 

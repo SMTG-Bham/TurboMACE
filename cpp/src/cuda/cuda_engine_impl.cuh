@@ -20,6 +20,8 @@
 #include <array>
 #include <chrono>
 #include <memory>
+#include <mutex>
+#include <tuple>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -54,6 +56,7 @@ namespace cub = CUB_NS_QUALIFIER;
 #include "cuda_resources.hpp"
 #include "cuda_target.hpp"
 #include "cuda_compile.hpp"
+#include "cuda_tc5.hpp"
 #include "cuda_math.cuh"
 #include "cuda_math_source.hpp"
 #include "turbomace/env.hpp"
@@ -537,6 +540,23 @@ struct CudaEngineImpl {
   int n_sm = 108;
   bool sm80 = false, sm100 = false;
   bool blas_linears = false;  // pre-Ampere device or PTX image
+#if !defined(__HIPCC__)
+  // Products on tcgen05 (cuda_tc5.hpp): data-centre Blackwell, plain fp32 (tc5_wanted, tc5_on)
+  struct Tc5 {
+    // a matrix split and packed for the kernel (tc5_pack): k inputs to n outputs
+    struct Pack {
+      const unsigned char* w = nullptr;
+      const float* f = nullptr;
+      int64_t k = 0, n = 0;
+    };
+    std::string arch;  // NVRTC's target with the instruction (empty: the card has none, or TM_LIN_TC5=0)
+    bool tried = false, ready = false;
+    cuda_detail::DriverModule module[3];  // one term per output; several; one of 192 inputs
+    CUfunction kernel[3] = {};
+    // by the fp32 matrix a product names (LinGemm::B, lsm::Term::w), and whether the product transposes it
+    std::map<std::pair<const void*, bool>, Pack> packs;
+  } tc5;
+#endif
   // The opt-in search shares one set of compiled candidates. Graph executables
   // are invalidated separately on each change of launch configuration.
   struct ForwardSchedule {
@@ -1221,6 +1241,18 @@ struct CudaEngineImpl {
     plan_key[0] = -1;
     drop_graph();
   }
+  // One workspace for engines that compute one after the other (CudaEngineT::share_workspace): the buffers of
+  // each_workspace hold nothing that a later call needs, and move to the engine that computes (take_workspace)
+  struct SharedWorkspace {
+    std::mutex busy;                   // one engine's call at a time
+    CudaEngineImpl* holder = nullptr;  // the engine that has the buffers
+  };
+  std::shared_ptr<SharedWorkspace> shared_ws;
+  // when another engine took the buffers: their addresses and sizes, and the values that pointed into them
+  std::vector<std::pair<const void*, size_t>> ws_lent;
+  std::vector<std::tuple<Slot*, fp*, size_t>> ws_views;
+  void take_workspace();
+  void leave_workspace();
   const int32_t* cur_ishifts = nullptr;
   const double* cur_cells = nullptr;
   DBuf<double> st_cells;
@@ -1811,6 +1843,25 @@ struct LinGemm {
 };
 // (dry: only whether the call would take the products, nothing launched; sc: LinScale)
 bool lin_gemms(CudaEngineImpl& E, const std::vector<LinGemm>& g, const LinScale* sc = nullptr, bool dry = false, bool trim40 = false);
+#if defined(__HIPCC__)
+inline bool tc5_wanted(const CudaEngineImpl&) { return false; }
+inline void tc5_card(CudaEngineImpl&) {}
+inline void tc5_prefetch(CudaEngineImpl&) {}
+inline void tc5_prepare(CudaEngineImpl&) {}
+#else
+// cuda_node_ops.cu, products on tcgen05 (cuda_tc5.hpp). tc5_card: whether the card has the instruction. tc5_wanted: this
+// engine would use it. tc5_prefetch, tc5_prepare: compile the kernels. tc5_on: this call takes them. tc5_pack: nb
+// matrices B, [k][n] or (trans) [n][k], as the kernel's weights, tc5_bytes and tc5_factors each.
+void tc5_card(CudaEngineImpl& E);
+void tc5_prefetch(CudaEngineImpl& E);
+void tc5_prepare(CudaEngineImpl& E);
+bool tc5_wanted(const CudaEngineImpl& E);
+bool tc5_on(const CudaEngineImpl& E);
+inline int64_t tc5_bytes(int64_t k, int64_t n) { return (n + 127) / 128 * ((k + 63) / 64) * tc5::HALF; }
+inline int64_t tc5_factors(int64_t k, int64_t n) { return (n + 127) / 128 * k; }
+template <class T>
+void tc5_pack(CudaEngineImpl& E, const T* B, int64_t nb, int64_t k, int64_t n, bool trans, unsigned char* w, float* f);
+#endif
 // cuda_node_ops.cu, mixed precision (#746, fp32): mx_split_b writes B [k, n] (row-major) as split-fp16 weights for
 // k_lin_mx ([n][k] high halves at w, the low ones at w + hoff) and their exponent to *sh (amax: scratch), all on the
 // stream; mx_gemms: each distinct C (row stride n) = the sum of its entries' A B on k_lin_mx (B: such weights, their

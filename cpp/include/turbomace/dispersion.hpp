@@ -15,10 +15,11 @@ namespace turbomace {
 
 class DispersionContext {
  public:
+  // single_pairs: D3 and D2 without a neighbour list take the terms of a pair in fp32 and add them up in fp64.
   DispersionContext(std::vector<std::int32_t> numbers, std::string model,
                     std::map<std::string, double> parameters, int device,
                     double skin_angstrom, double charge, std::string ewald,
-                    std::vector<std::int32_t> indices = {});
+                    std::vector<std::int32_t> indices = {}, bool single_pairs = false);
   ~DispersionContext();
   DispersionContext(const DispersionContext&) = delete;
   DispersionContext& operator=(const DispersionContext&) = delete;

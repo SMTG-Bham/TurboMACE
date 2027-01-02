@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Linear layers in fp32 use the tensor-core instruction of data-centre Blackwell cards (`tcgen05.mma`) from 512 atoms,
+  on B200, GB200, B300 and GB300. On a B200, MACE-MPA-0 and MACE-OMAT-0 medium take 7 to 16% less time for 625 to
+  40,000 atoms of SrTiO₃, with 70 to 78 MiB more GPU memory, and MACE-OFF23 small 8 to 16% less for 1,029 to 5,184
+  atoms of water. Forces are closer to fp64 than before. The other three cards were not tested. Results change by
+  rounding, and `TM_LIN_TC5=0` returns to the earlier kernels.
+
+- LAMMPS on several GPUs of one machine copies the halo from GPU to GPU, also without a GPU-aware MPI, instead of
+  through host memory. On two B200s a step with MACE-MPA-0 medium takes 24 to 48% less time in fp32 and 31 to 57% less
+  in fp64 for 5,000 to 320,000 atoms, and from 40,000 atoms two GPUs are 1.4 to 1.55 times as fast as one. Results are
+  unchanged beyond rounding. Set `TM_LAMMPS_PEER=0` for the exchange through host memory.
+
 - CUDA LAMMPS runs of any size find their neighbours on the GPU, not only from 2^21 atoms per rank, and LAMMPS builds
   no neighbour list on the CPU. On one B200 with a new list every 20 steps, a step with MACE-MPA-0 medium takes 19 to
   37% less time in fp32 and 13 to 25% less in fp64 for 320 to 40,000 atoms, and 4 to 9% less beside eight CPU cores.
@@ -31,6 +42,20 @@
   time they act on a step. The matrix exponentials of `Melchionna` no longer
   make the host wait for the GPU. Results change by rounding.
 
+- CPU force calls take a block of 12 atoms through all operations between two convolutions before the next block, which
+  keeps what they write in the caches. With 72 cores the calls take 7 to 25% less time in MACE-MPA-0 for 135 to 40,000
+  atoms and 20 to 41% less in MACE-OFF23 small for 192 to 5,184 atoms of water. The values that only these operations
+  use exist for the blocks at hand alone. Results are the same with and without blocks (`TM_NODE_RUNS=0`), and change by
+  rounding against 0.1.1 in the virial and in models with a density.
+
+- Force calls on CPUs take up to 15% less time, because the backward pass of the convolution reads less memory and
+  forms the radial weights of an edge once. With 72 cores MACE-MPA-0 in fp32 takes 5% less time for 1,080 and 2,560
+  atoms, 9% less for 5,000 and 12% less for 8,640, and MACE-OFF23 small 12 to 15% less from 1,536 atoms. An edge's term
+  of the sender gradient is now formed next to its receiver's gradient and summed over blocks of atoms, unless a thread
+  has few atoms, and builds with AVX-512 take all pairs of an instruction in one kernel. The sums take memory during
+  the backward pass, at most 8,192 rows per thread (`TM_CONV_WAVE`). Results change by rounding.
+  `TM_CONV_SEND_ROWS=0` and `TM_CONV_PASS=0` turn the two off.
+
 - Noise from counters (`MD(..., noise="hash")`, `domains=`, `GLE`, `QTB` and
   path integrals) takes one kernel on CUDA and one loop on the CPU instead of
   20 to 150 tensor operations per draw, and `Langevin` steps with it run in
@@ -54,6 +79,14 @@
   closer to the exact network. Time per call is unchanged or slightly shorter. CUDA uses B-splines, built on the GPU,
   in place of cubic tables over `spline_mem_budget`. Set `TM_BSPLINE=0` for cubic tables or `TM_BSPLINE=1` for
   B-splines at any size.
+- D3 and D2 on CUDA take less time and hardly any memory from 2,048 atoms. The atoms are sorted into bins for every call
+  and the kernels find the pairs from the geometry, without a neighbour list out to 32 Å. An MD step of MACE-MPA-0 with
+  D3(BJ) takes 39 to 49% less time on a B200 and 36 to 41% less on an A100 (5,184 to 98,304 atoms), and 98,304 atoms of
+  water need 7.9 instead of 29.1 GiB. Beside a model in `fp32` or `mixed` the terms of the pairs are evaluated in single
+  precision and added up in double. That changes energies by about 1e-9 eV/atom and forces by up to 5e-8 eV/Å, and
+  `TM_D3_FP32=0` keeps double. Otherwise results change by rounding. `TM_D3_LIST=1` keeps the list.
+- MD with D2 or D3 uses the wide skin of the model's neighbour list, as MD without them does, and builds the list less
+  often.
 - Atoms need less memory: node arrays take 38.7 instead of 46.7 KB per atom for MACE-MPA-0 on CUDA in fp32 without
   tiles, and 45.8 instead of 51.9 KB for MACE-MP-0 medium on the CPU. CUDA builds its radial tables with a quarter of
   the temporary memory, which set the peak of small systems. Results are unchanged.
@@ -70,6 +103,13 @@
   change the tables. On SM80 results change by rounding. Models with other radial networks keep cuBLAS and its batches.
 - `TM_CUDA_STACK=0` starts with smaller stacks for the threads of the GPU, which otherwise take 296 MiB on a B200 and
   216 MiB on an A100 in every process. CUDA raises them for the kernels that need more.
+- The models of a `Committee` or a `SumModel` on CUDA share one workspace, as they run one after the other. Before, each
+  kept the features, the edge geometry and the tile buffers of its last call. MD of four
+  MACE-MPA-0 models with 40,000 atoms peaks at 5,959 instead of 12,325 MiB on a B200 in fp32, and at 9,393 instead of
+  21,219 MiB in fp64, in the same time. `TM_SHARE_WORKSPACE=0` gives each model its own again.
+- The members of `Committee.compute` on CUDA find their neighbours as in their own `compute`, on the GPU or from a list
+  that still holds. Before, the host made one list for all of them. Four MACE-MPA-0 models on a B200 take 1.26 instead
+  of 4.38 ms for 320 atoms in fp32, and 61 instead of 274 ms for 40,000.
 - LAMMPS runs on CPUs leave most of the pairs in LAMMPS's skin out of the model's graph: it takes those within the
   cutoff plus 0.5 Å from the LAMMPS list and chooses again when an atom has moved 0.25 Å. Ranks exchange only the ghost
   atoms of these pairs, about a third of all with 80 atoms per rank. With LAMMPS's default skin of 2 Å and 9 or 72
@@ -282,10 +322,16 @@
   takes 0.6 ms on the CPU instead of 3.5. Results can change in the last
   digits. Set `TM_BONDS_FUSED=0` to compare.
 
-- [D3 dispersion on the CPU](docs/guide/dispersion.md#cpu-performance) no longer
-  builds neighbour lists for periodic systems of up to about 4,700 atoms with
-  Becke-Johnson damping. It sums over atom pairs and their periodic images
-  instead. Energies and forces agree with the lists to rounding.
+- [D3 and D2 dispersion on the CPU](docs/guide/dispersion.md#cpu-performance)
+  no longer build neighbour lists, except for the three-body term. Periodic
+  systems of a few hundred atoms with Becke-Johnson damping sum over atom pairs
+  and their periodic images. Larger ones, molecules and the other forms of
+  damping sort the atoms into columns, where the neighbours of an atom lie next
+  to each other. On two Xeon Platinum 8568Y+ (96 cores), D3 takes 4.4 instead of
+  20.2 ms for 5,184 atoms of water, in 0.2 instead of 1.8 GB, and with zero
+  damping 3.6 instead of 22.5 ms for 2,560 atoms of SrTiO₃. Energies and forces
+  agree with the lists to rounding. Set `TM_D3_LIST=1` and `TM_D3_IMAGES=0` for
+  the lists.
 
 - CUDA models evaluate D3 dispersion with Becke-Johnson damping for a whole
   batch in one set of kernels, without neighbour lists, when no structure has
@@ -2410,6 +2456,12 @@
 
 ### Fixes
 
+- `domains=` over several ranks raises `NotImplementedError` for a model with a dispersion correction. Polar, MACELES
+  and MACEField models ran without an error and returned wrong energies and forces: each rank evaluated the correction
+  for its own atoms and ghosts as if they filled the whole cell. For 512 molecules of water on two ranks, D3 was off by
+  0.3 eV of 51 eV and forces by up to 0.02 eV/Å. Release 0.1.1 is affected with polar and MACELES models on CUDA: run
+  them on one GPU without `domains=` there, or without the correction. Other models raised an error about the
+  periodicity. With one rank, all models now give the result of `compute`.
 - A restarted PLUMED bias must reproduce the bias energy its checkpoint saved (1e-10 relative), or the PIMD driver
   raises at the restart. Before, a checkpoint whose HILLS snapshot had lost or repeated a hill, or held another
   walker's history, resumed silently. Walkers whose METAD deposits at the checkpoint step, or sets the HILLS `FMT=`,

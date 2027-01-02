@@ -1,7 +1,8 @@
 """A committee of models: the mean, each member's value and the variance.
 
-The members run back to back on one neighbour graph per structure set: the graph is built once at the largest
-cutoff, and each member drops the edges beyond its own (the engines skip an edge past ``r_max``). In the MD and
+The members run back to back. On the CPU, and in the MD and relaxation drivers, they use one neighbour graph per
+structure set: it is built once at the largest cutoff, and each member drops the edges beyond its own (the engines skip
+an edge past ``r_max``). :meth:`Committee.compute` on CUDA lets each member search on the GPU. In the MD and
 relaxation drivers the committee is a potential like :class:`~turbomace.SumModel` (the drivers run on the mean), and
 MD logs the largest force deviation of every structure in the column ``force_dev``.
 
@@ -15,6 +16,7 @@ import numpy as np
 from .composition import _SumEvaluator, _sum_outputs
 from ._evaluation import make_evaluator
 from ._committee_mean import CommitteeMergeError, mean_program
+from ._memory import share_workspace
 
 __all__ = ["Committee", "CommitteeCalculator", "CommitteeMergeError", "mean_model", "mean_program"]
 
@@ -75,6 +77,7 @@ class Committee:
             if not (np.isfinite(max_force_dev) and max_force_dev > 0):
                 raise ValueError("max_force_dev must be positive and finite, or None")
         self.max_force_dev = max_force_dev
+        share_workspace(self.models)
         self.r_max = max(m.r_max for m in self.models)
         self.precision = "fp32" if all(m.precision in ("fp32", "mixed") for m in self.models) else "fp64"
 
@@ -103,15 +106,21 @@ class Committee:
 
         atoms_list, single = _atoms_sequence(atoms_list)
         graphs = {}  # one graph per species mapping and position format, at the largest cutoff of its members
-        def evaluate(m):
+
+        def graph(m):
             images = not m.is_cuda
             key = (tuple(int(z) for z in m.meta["atomic_numbers"]), images)
             if key not in graphs:
                 cutoff = max(o.r_max for o in self.models
                              if (tuple(int(z) for z in o.meta["atomic_numbers"]), not o.is_cuda) == key)
                 graphs[key] = build_graph(atoms_list, cutoff, m.species_of, images=images)
-            g, cells, pbcs = graphs[key]
-            return m._compute_built(atoms_list, g, cells, pbcs, forces, stress, node_energy, single)
+            return graphs[key]
+
+        def evaluate(m):
+            if m.is_cuda:  # as its own compute(), which searches on the GPU or keeps a list. Otherwise one list for all
+                return m._compute(atoms_list[0] if single else atoms_list, forces, stress, node_energy,
+                                  host_graph=lambda: graph(m))
+            return m._compute_built(atoms_list, *graph(m), forces, stress, node_energy, single)
 
         basis = self._basis if self.max_force_dev is None else None
         if basis is None:

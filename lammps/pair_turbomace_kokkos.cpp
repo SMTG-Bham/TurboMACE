@@ -226,6 +226,7 @@ void PairTurboMACEKokkos<DeviceType>::compute(int eflag, int vflag)
 
   int flags = TM_DEVICE_INPUTS | TM_DEVICE_OUTPUTS;
   if (!on_hip && lmp->kokkos->gpu_aware_flag) flags |= TM_DEVICE_EXCHANGE;
+  else if (peer_gpus) flags |= TM_PEER_EXCHANGE;
   give_box();
   char err[1024] = {0};
   double vir[9] = {0};
