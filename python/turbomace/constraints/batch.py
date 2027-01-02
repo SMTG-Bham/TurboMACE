@@ -11,9 +11,8 @@ import numpy as np
 import torch
 
 from .ase import constraints_from_ase
-from .atoms import FixAtoms
+from .atoms import FixAtoms, _PackedFixAtoms
 from .base import Constraint
-from .bonds import FixBondLengths
 from .symmetry import FixSymmetry
 
 
@@ -62,11 +61,15 @@ class BatchConstraints:
         ordered = sorted(groups.items(), key=lambda kv: kv[0].order)
         self.packed = [cls.pack(entries, self) for cls, entries in ordered]
         self.proj = [p for p in self.packed if p.projects]
-        self.one_pass = _apart(bound, {cls for (cls, _), p in zip(ordered, self.packed) if p.projects})
-        if not self.one_pass and len(self.proj) == 2 and FixAtoms in groups and FixBondLengths in groups:
-            # the bonds do not move a fixed atom (zero weight), so after the fixed atoms they need no second pass
-            self.proj.reverse()
-            self.one_pass = True
+        kinds = {cls for (cls, _), p in zip(ordered, self.packed) if p.projects}
+        self.one_pass = _apart(bound, kinds)
+        if not self.one_pass and FixAtoms in kinds:
+            # bonds and internal coordinates do not move a fixed atom (zero weight), so after the fixed atoms they need
+            # no second pass
+            others = [p for p in self.proj if not isinstance(p, _PackedFixAtoms)]
+            if all(p.internal for p in others) and _apart(bound, kinds - {FixAtoms}):
+                self.proj = [p for p in self.proj if isinstance(p, _PackedFixAtoms)] + others
+                self.one_pass = True
         self.zero_drift = self.one_pass and all(p.zero_drift for p in self.proj)
         self.graph_safe = self.one_pass and all(p.graph_safe for p in self.packed)
         # a variable-cell relaxation moves the atoms with the cell and then applies these in Cartesian coordinates

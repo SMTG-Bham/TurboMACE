@@ -20,6 +20,15 @@
   Rounding can change. Set `TM_LAMMPS_SEARCH=0` for the LAMMPS list. `pair_style turbomace/kk` keeps the list of
   KOKKOS, which is built on the GPU.
 
+- `FixInternals`, and `FixBondLengths` with more than eight connected bonds (more than three on CUDA), are solved in one
+  native loop on the CPU and one kernel on CUDA instead of thousands of tensor operations per MD step. On one CPU core a
+  step of 13 atoms with a fixed bond and angle takes 0.4 ms instead of 7.8, and with 12 connected bonds 0.4 ms instead
+  of 47. Results agree within the tolerance. Set `TM_BONDS_FUSED=0` to compare.
+- MD on CUDA with `FixInternals`, `FixCom`, `Hookean` or `ExternalForce` and with any number of fixed bonds replays its
+  steps as CUDA graphs, at fixed cells and with a barostat. On a B200 with MACE-MPA-0 medium in fp32 an NVT step of 40
+  atoms with a fixed bond and angle takes 0.23 ms instead of 24, one with 12 connected bonds 0.24 ms instead of 45, and
+  one with `FixCom` 0.29 ms instead of 0.88.
+
 - CUDA calls of one structure that search their neighbours anew (`skin=0`, or a structure that changes) take less time
   again. Since 0.1.1 the engine had counted the pairs of lists that PyTorch searched, above 4,096 atoms, although all
   lie within the cutoff, and the stress of a single structure took the longer path of batches.
@@ -110,6 +119,10 @@
   atoms: 320 atoms now take 990 instead of 1,160 MiB on a B200. `TM_TABLE_SCRATCH_MB` sets the size. The products of
   these models use TurboMACE's own kernels on every CUDA device (before only on SM100), so the batch size does not
   change the tables. On SM80 results change by rounding. Models with other radial networks keep cuBLAS and its batches.
+- L-BFGS on CUDA updates its history in place from 100,000 instead of 1,048,576 atoms. Below that it replays its step as a
+  CUDA graph, which holds several copies of the history. On a B200 a relaxation with MACE-MPA-0 in fp32 peaks at 23,533
+  instead of 29,009 MiB with 486,680 atoms and at 9,119 instead of 11,189 MiB with 135,000, and a step takes at most 1%
+  longer. `TM_LBFGS_LEAN=0` keeps the graph at every size.
 - `TM_CUDA_STACK=0` starts with smaller stacks for the threads of the GPU, which otherwise take 296 MiB on a B200 and
   216 MiB on an A100 in every process. CUDA raises them for the kernels that need more.
 - The models of a `Committee` or a `SumModel` on CUDA share one workspace, as they run one after the other. Before, each
@@ -136,6 +149,10 @@
   `TM_CONV_BLOCKS` for another number of blocks. On a B200, SrTiO3 with 625,000 atoms takes 27.3 instead of 36.6 GiB
   with MACE-MPA-0 in fp32 and 46.0 instead of 64.6 GiB in fp64, and cells of up to 3.89 instead of 2.76 (fp32) and
   2.11 instead of 1.44 million atoms (fp64) run without tiles. Steps take up to 0.8% longer.
+- CUDA calls of 131,072 atoms and more that fit without tiles need less memory. The last layer runs forward and then
+  backward for one block of atoms after the other, so its features and their gradients take the memory of one block.
+  With MACE-MPA-0 on a B200, 486,680 atoms take 20.7 instead of 23.8 GiB in fp32 and 196,520 atoms 18.6 instead of
+  20.0 GiB in fp64, at most 0.5% slower. Energies per atom keep their bits. `TM_LAST_BLOCKS=0` runs the layer as before.
 - Cells that run in tiles on CUDA need less memory. With MACE-MPA-0 on a B200 the peak falls from 114 to 74 GiB for
   5,000,000 atoms of SrTiO₃ in fp32, and from 122 to 80 GiB for 2,560,000 atoms in fp64, with the same time per call.
   10,985,000 atoms in fp32 and 5,000,000 in fp64 no longer keep 74 GiB in host memory and take 13% less time. The last
@@ -172,6 +189,11 @@
   the memory of dE/dvec, which is free until the backward pass (`TM_EDGE_SHARE=0` for separate memory). Results are
   unchanged. With the smaller buffers SrTiO3 with 20,000 to 70,000 atoms takes 4 to 6% less memory with MACE-MPA-0 on a
   B200, and a step with a new list takes up to 21% less time (8,640 atoms, fp64).
+- MD of 100,000 atoms and more on CUDA needs less memory. It looks at the skin after every step, where it kept the state
+  of up to 16 steps before: 22,511 instead of 23,273 MiB for 486,680 atoms with MACE-MPA-0 in fp32 on a B200, in the same
+  time. In tiles `skin="auto"` also takes 0.1 instead of 0.5 Å: 9,869 instead of 10,795 MiB for the same cell and 37,189
+  instead of 40,985 for 2,560,000 atoms, with steps that take 1 to 1.5% less time. `TM_MD_SYNC=16` and `skin=0.5` restore
+  the former ways.
 - Cells that are 12 to 18% larger run without tiles on CUDA. Where a call would need tiles otherwise, the spherical
   harmonics stay in memory for one block of atoms at a time, and each pass of a convolution makes them again from the
   edge vectors (`TM_SPH_BLOCKS`). With MACE-MPA-0 and SrTiO3, 4.42 instead of 3.89 million atoms (fp32) and 2.37 instead
