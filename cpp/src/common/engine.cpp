@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <exception>
 #include <limits>
 
@@ -390,6 +391,11 @@ void Engine::build_graph_checked(int64_t N, int64_t E, int64_t S, const int32_t*
   bool split = skip_ghosts();
   for (int64_t i = 0; split && i < N; ++i) split = species[i] >= 0 && species[i] < n_elements;  // else: exact error
   for (int32_t r : halo.recv_user) split = split && r >= 0 && r < N;
+  static const int64_t min_n = [] {
+    const char* v = std::getenv("TM_MORTON_MIN");
+    return v && *v ? std::atoll(v) : int64_t(3072);
+  }();
+  g.spatial = (split || halo.on) && N >= min_n;
   if (!split) {
     // Without a halo the nodes follow a Morton curve of the positions within each system and species, so atoms
     // given in any order sit near their neighbours in memory. By default from TM_MORTON_MIN atoms (3072), counted over
@@ -399,16 +405,13 @@ void Engine::build_graph_checked(int64_t N, int64_t E, int64_t S, const int32_t*
       const char* v = std::getenv("TM_MORTON");
       return v && *v ? std::atoi(v) : -1;
     }();
-    static const int64_t min_n = [] {
-      const char* v = std::getenv("TM_MORTON_MIN");
-      return v && *v ? std::atoll(v) : int64_t(3072);
-    }();
     const bool morton = spatial_order_ && order_pos_ && !halo.on && mode != 0 && (mode == 1 || N >= min_n);
     bool valid = morton;  // an invalid system index: no order, the build reports it
     for (int64_t i = 0; valid && i < N; ++i) valid = system[i] >= 0 && system[i] < S;
     const std::vector<int64_t> order = valid ? morton_order(N, system, order_pos_) : std::vector<int64_t>();
     build_graph_host(g, node_perm, node_inv, edge_perm, n_elements, N, E, S, species, system, sender, receiver,
                      order.empty() ? nullptr : order.data());
+    g.spatial = g.spatial || !order.empty();
     return;
   }
   std::vector<int32_t> key(species, species + N);  // class 1: the halo's receive rows (each once), or the pure senders
@@ -521,10 +524,218 @@ void Engine::link_fusions() {
   }
 }
 
+// Runs of ops that work on each node by itself (Op::node_rows). A sum over edges that the model computes between a
+// convolution and such a run or inside the run (the density), and that reads nothing of theirs, moves before them.
+void Engine::link_runs() {
+  static const bool on = env_int("TM_NODE_RUNS", 1) != 0;
+  const auto joins = [&](size_t i) {
+    return ops[i]->node_rows() && !ops[i]->out_unstored && halo_values(i, true).empty();
+  };
+  for (size_t i = 1; i + 1 < ops.size(); ++i) {
+    if (joins(i) || !joins(i + 1) || ops[i]->name() != "edge_sum") continue;
+    size_t a = i;
+    const auto reads = [&](size_t j) {
+      const auto& in = ops[i]->in;
+      return std::find(in.begin(), in.end(), ops[j]->out) != in.end();
+    };
+    while (a > 0 && joins(a - 1) && !reads(a - 1)) --a;
+    if (a > 0 && ops[a - 1]->name() == "conv" && !reads(a - 1)) --a;
+    if (a < i) std::rotate(ops.begin() + long(a), ops.begin() + long(i), ops.begin() + long(i) + 1);
+  }
+  node_op_.assign(ops.size(), 0);
+  for (size_t i = 0; on && i < ops.size(); ++i) node_op_[i] = joins(i);
+  run_start_.resize(ops.size());
+  run_end_.resize(ops.size());
+  for (size_t i = 0; i < ops.size();) {
+    size_t e = i + 1;
+    if (node_op_[i])
+      while (e < ops.size() && node_op_[e]) ++e;
+    for (size_t k = i; k < e; ++k) run_start_[k] = i, run_end_[k] = e;
+    i = e;
+  }
+}
+// Per op, whether it can take the run after it along, forward (1) and backward (2).
+std::vector<char> Engine::can_lead() {
+  static const bool on = env_int("TM_NODE_LEAD", 1) != 0;
+  std::vector<char> can(ops.size(), 0);
+  for (size_t i = 0; on && i + 1 < ops.size(); ++i)
+    if (!node_op_[i] && node_op_[i + 1])
+      can[i] = char(ops[i]->leads(*this, g, true) + 2 * ops[i]->leads(*this, g, false));
+  return can;
+}
+
+// The thread's memory for the values of a block.
+static void* block_rows(int64_t n) {
+  thread_local std::vector<real, AlignedAlloc<real, true>> rows;
+  if (int64_t(rows.size()) < n) rows.resize(size_t(n));
+  return rows.data();
+}
+// f(offset, values per node) for the parts of a value's rows: its irreps blocks
+template <class F>
+static void row_parts(const Value& v, const F& f) {
+  if (v.kind == Kind::NodeFeat)
+    for (size_t c = 0; c < v.ir.b.size(); ++c) f(v.ir.b[c].off, v.ir.block_dim(int(c)));
+  else
+    f(int64_t(0), v.cols);
+}
+static void zero_grad(Value& v) {
+  real* gp = v.grad.data();
+  const int64_t n = int64_t(v.grad.size()), blk = int64_t(1) << 16;
+  const int64_t nblk = (n + blk - 1) / blk;
+  TM_PARALLEL_FOR_IF(tm_bytes_ns(sizeof(real) * n))  // gradient buffers are tens of MB: zero them with all threads
+  for (int64_t c = 0; c < nblk; ++c) std::fill(gp + c * blk, gp + std::min(n, (c + 1) * blk), real(0));
+}
+Engine::LedRun Engine::node_run(size_t a, size_t b, bool forward) {
+  const int64_t K2 = 2 * int64_t(ops.size());
+  LedRun run(*this, a, b, plan_.block);
+  const bool lists = a > 0 && plan_.start[forward ? 0 : 1][a] < a && ops[a - 1]->leads(*this, g, forward) == 2;
+  const auto place = [&](int v, bool grad) { return plan_.local[2 * size_t(v) + grad] >= 0; };
+  const auto copy = [&](int v, bool grad) -> LedRun::Copy* {
+    if (!lists || place(v, grad)) return nullptr;
+    for (auto& c : run.copies)
+      if (c.v == v && c.grad == grad) return &c;
+    run.copies.push_back({v, grad, false, false, false});
+    return &run.copies.back();
+  };
+  for (size_t i = b; i-- > a;) {
+    for (int k : ops[i]->in) run.runs[i - a] = run.runs[i - a] || values[size_t(k)].needs_grad;
+    if (!forward && run.runs[i - a]) {
+      for (int v : ops[i]->in)
+        if (values[size_t(v)].needs_grad) copy(v, true);
+      copy(ops[i]->out, true);
+      std::vector<int> read;
+      ops[i]->bwd_reads(read);
+      for (int v : read) copy(v, false);
+    }
+    if (forward || run.runs[i - a]) ops[i]->node_prepare(*this, g, forward);
+  }
+  if (forward) return run;
+  const auto zeroes = [&](size_t i, int v) {  // block by block where a block has the rows, else here
+    bool mine = values[size_t(v)].kind != Kind::Edge && !lists;
+    for (const auto& c : run.copies) mine = mine || (c.v == v && c.grad);
+    if (mine || place(v, true)) run.zero[i - a].push_back(v);
+    else zero_grad(values[size_t(v)]);
+  };
+  for (size_t i = b; i-- > a;)
+    for (int v : plan_.zero_at[size_t(K2 - 1 - int64_t(i))]) zeroes(i, v);
+  if (a > 0 && plan_.start[1][a] < a)
+    for (int v : plan_.zero_at[size_t(K2 - int64_t(a))]) zero_grad(values[size_t(v)]);  // (of the op that leads)
+  // what a block copies in: all that an op reads, or adds to, before the run wrote it
+  for (size_t i = b; i-- > a;) {
+    for (int v : run.zero[i - a])
+      if (LedRun::Copy* c = copy(v, true)) c->known = true;
+    if (!run.runs[i - a]) continue;
+    std::vector<int> read;
+    ops[i]->bwd_reads(read);
+    for (int v : read)
+      if (LedRun::Copy* c = copy(v, false)) c->in = c->known = true;
+    if (LedRun::Copy* c = copy(ops[i]->out, true); c && !c->known) c->in = c->known = true;
+    for (size_t q = 0; q < ops[i]->in.size(); ++q) {
+      const int v = ops[i]->in[q];
+      if (!values[size_t(v)].needs_grad) continue;
+      if (LedRun::Copy* c = copy(v, true)) {
+        if (!c->known && !(q < ops[i]->overwrite.size() && ops[i]->overwrite[q])) c->in = true;
+        c->known = c->out = true;
+      }
+    }
+  }
+  return run;
+}
+void Engine::LedRun::begin(int64_t lo, int64_t hi, int64_t range) const {
+  tm_block = NodeBlock{lo, hi, range, block_rows(eng.plan_.local_size), nullptr};
+}
+void Engine::LedRun::after() const {
+  for (size_t i = a; i < b; ++i) eng.ops[i]->forward(eng, eng.g);
+  done();
+}
+void Engine::LedRun::back() const {
+  const int64_t lo = tm_block.lo, n = tm_block.hi - lo;
+  for (size_t i = b; i-- > a;) {
+    for (int v : zero[i - a]) {
+      const NodeRows to = eng.grad_rows(v, eng.g);
+      row_parts(eng.values[size_t(v)], [&](int64_t off, int64_t w) { std::fill_n(to.at(off, w, lo), n * w, real(0)); });
+    }
+    if (runs[i - a]) eng.ops[i]->backward(eng, eng.g);
+  }
+}
+void Engine::LedRun::back(const int32_t* nodes, int64_t n) const {
+  tm_block = NodeBlock{0, n, eng.g.species[size_t(nodes[0])], block_rows(eng.plan_.local_size), nodes};
+  const auto move = [&](const Copy& c, bool in) {
+    Value& v = eng.values[size_t(c.v)];
+    const NodeRows own{(c.grad ? v.grad : v.data).data(), eng.g.N, 0};
+    const NodeRows here = eng.node_rows(c.v, c.grad, eng.g);
+    row_parts(v, [&](int64_t off, int64_t w) {
+      for (int64_t k = 0; k < n; ++k) {
+        real *x = own.at(off, w, nodes[k]), *y = here.at(off, w, k);
+        if (in) std::memcpy(y, x, size_t(w) * sizeof(real));
+        else std::memcpy(x, y, size_t(w) * sizeof(real));
+      }
+    });
+  };
+  for (const Copy& c : copies)
+    if (c.in) move(c, true);
+  back();
+  for (const Copy& c : copies)
+    if (c.out) move(c, false);
+}
+void Engine::run_nodes(size_t a, size_t b, bool forward) {
+  if (!node_op_[a]) {
+    const LedRun run = node_run(a + 1, b, forward);
+    const struct Lead {  // (also where the op throws)
+      const LedRun*& led;
+      ~Lead() { led = nullptr; }
+    } lead{led};
+    led = &run;
+    if (forward) ops[a]->forward(*this, g);
+    else ops[a]->backward(*this, g);
+    return;
+  }
+  const LedRun run = node_run(a, b, forward);
+  // Every thread has the same number of nodes, in blocks of one element.
+#ifdef TURBOMACE_OPENMP
+#pragma omp parallel
+#endif
+  {
+    int64_t t = 0, T = 1;
+#ifdef TURBOMACE_OPENMP
+    t = omp_get_thread_num(), T = omp_get_num_threads();
+#endif
+    int64_t lo = g.NA * t / T;
+    const int64_t end = g.NA * (t + 1) / T;
+    for (size_t r = 0; lo < end; ++r)
+      while (lo < std::min(end, g.elem_ptr[r + 1])) {
+        const int64_t hi = std::min({lo + run.most, end, g.elem_ptr[r + 1]});
+        run.begin(lo, hi, int64_t(r));
+        if (forward) {
+          run.after();
+        } else {
+          run.back();
+          run.done();
+        }
+        lo = hi;
+      }
+  }
+}
+
 // Lifetime-planned arena (F8). Every value's data and gradient gets an interval of times in which it must
 // keep its contents; buffers whose intervals intersect get disjoint arena ranges (first fit, largest first).
 void Engine::plan(int64_t N, int64_t E, bool backward) {
-  if (!fusions_linked_) link_fusions();
+  if (!fusions_linked_) {
+    link_fusions();
+    const auto order = [&] {
+      std::vector<const Op*> v;
+      for (const auto& op : ops) v.push_back(op.get());
+      return v;
+    };
+    const auto before = order();
+    link_runs();
+    if (order() != before) {
+      first_conv_ = size_t(-1);
+      for (size_t i = ops.size(); i-- > 0;)
+        if (ops[i]->name() == "conv") first_conv_ = i;
+      link_fusions();
+    }
+  }
   static const bool enabled = env_on("TM_PLAN");
   auto rows = [&](const Value& v) -> int64_t {
     if (v.provider) return 0;
@@ -546,7 +757,8 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
   const bool ghost_recv = halo.on && owned_rows >= 0 && size_t(owned_rows) < g.row_ptr.size() &&
                           g.row_ptr.back() > g.row_ptr[size_t(owned_rows)];
   if (plan_.on && plan_.N == N && plan_.E == E && plan_.backward == backward && plan_.halo == halo.on &&
-      plan_.owned_rows == owned_rows && plan_.ghost_recv == ghost_recv && int64_t(arena.size()) >= plan_.used)
+      plan_.owned_rows == owned_rows && plan_.ghost_recv == ghost_recv && int64_t(arena.size()) >= plan_.used &&
+      (!plan_.runs || plan_.leads == can_lead()))
     return;
   const int K = int(ops.size());
   const int64_t T_END = 2 * int64_t(K);  // dE/dvec, forces, virial
@@ -596,8 +808,7 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
       if (values[size_t(v)].needs_grad) ge[size_t(v)] = T_END;
   }
   // first writers that overwrite (O7): the gradient is then not zeroed. With a halo only where it is safe
-  // (below; TM_HALO_OVW=0: never). Never for dE/dr, dE/dY (several writers per element) or the
-  // seeded energy.
+  // (below; TM_HALO_OVW=0: never). Never for dE/dr (several writers per element) or the seeded energy.
   static const bool overwrite_on = env_on("TM_OVERWRITE");
   std::vector<char> no_zero(nv, 0);
   for (auto& op : ops) op->overwrite.assign(op->in.size(), 0);
@@ -633,7 +844,7 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
   }
   if (bwd && overwrite_on && (!halo.on || halo_ovw_on))
     for (size_t v = 0; v < nv; ++v) {
-      if (!values[v].needs_grad || int(v) == r_id || int(v) == Y_id || int(v) == E_id) continue;
+      if (!values[v].needs_grad || int(v) == r_id || int(v) == E_id) continue;
       int first = -1;
       for (int i = 0; i < K; ++i)
         if (runs_bwd[size_t(i)])
@@ -641,6 +852,7 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
             if (k == int(v)) first = i;
       if (first < 0) continue;
       Op& op = *ops[size_t(first)];
+      if (int(v) == Y_id && op.name() != "conv") continue;
       if (halo_unsafe[v] && size_t(first) >= first_conv && op.name() != "conv") continue;  // see above
       int slot = -1, uses = 0;
       for (size_t q = 0; q < op.in.size(); ++q)
@@ -650,28 +862,102 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
         no_zero[v] = 1;
       }
     }
+  // With fewer nodes than threads an op can share the work on a node. The choice is the plan's: in a run the threads are at different ops,
+  // so its buffers keep their contents from its first op to its last.
+  static const int64_t least = env_int("TM_NODE_RUN_MIN", 1);
+  static const int64_t block = std::max<int64_t>(env_int("TM_NODE_BLOCK", 12), 1);
+  plan_.runs = N >= least * tm_max_threads() && !halo.on;
+  plan_.block = block;
+  plan_.local.assign(2 * nv, -1);
+  plan_.copy.assign(2 * nv, -1);
+  plan_.local_size = 0;
+  std::vector<std::array<int64_t, 4>> own(nv);  // the lifetimes op by op
+  for (size_t v = 0; v < nv; ++v) own[v] = {ds[v], de[v], gs[v], ge[v]};
+  plan_.leads = plan_.runs ? can_lead() : std::vector<char>(ops.size(), 0);
+  for (int pass = 0; pass < 2; ++pass) {
+    auto &start = plan_.start[pass], &end = plan_.end[pass];
+    start = run_start_, end = run_end_;
+    for (size_t i = 0; i < ops.size(); ++i) {
+      if (!plan_.runs) start[i] = i, end[i] = i + 1;
+      if (pass == 1 && !bwd) continue;
+      if ((pass == 0 ? plan_.leads[i] & 1 : plan_.leads[i] >> 1) && ops[i]->lead_pays(g, pass == 0))
+        for (size_t k = i, e = run_end_[i + 1]; k < e; ++k) start[k] = i, end[k] = e;
+    }
+  }
+  // the first and the last time of the run that holds time t
+  const auto first = [&](int64_t t) {
+    return t < K ? int64_t(plan_.start[0][size_t(t)]) : tb(int(plan_.end[1][size_t(tb(int(t)))]) - 1);
+  };
+  const auto last = [&](int64_t t) {
+    return t < K ? int64_t(plan_.end[0][size_t(t)]) - 1 : tb(int(plan_.start[1][size_t(tb(int(t)))]));
+  };
+  for (size_t v = 0; plan_.runs && v < nv; ++v) {
+    const auto wide = [&](int64_t& lo, int64_t& hi) {
+      if (lo >= 0 && lo < T_END) lo = first(lo);
+      if (hi >= 0 && hi < T_END) hi = last(hi);
+    };
+    wide(ds[v], de[v]);
+    if (gs[v] >= 0) wide(gs[v], ge[v]);
+  }
   de[size_t(r_id)] = T_END;  // E elements: kept
   for (int v : out_values) de[size_t(v)] = T_END;  // read back after the call (node_output)
   struct B {
     int64_t size, lo, hi, off = -1;
     int v;
-    bool grad;
+    bool grad, copy = false;
   };
-  std::vector<B> bufs;
+  std::vector<B> bufs, local;
   std::vector<char> unstored(nv, 0);  // computed by their reader while it loads them (link_fusions): no data buffer
   for (const auto& op : ops)
     if (op->out_unstored && op->out >= 0) unstored[size_t(op->out)] = 1;
+  // whether only the ops of one run need a buffer with this lifetime, in one of its passes
+  const auto inside = [&](int64_t lo, int64_t hi) {
+    return lo >= 0 && hi < T_END && (lo < K) == (hi < K) && first(lo) == first(hi) && last(lo) > first(lo);
+  };
+  static const bool keep_local = env_on("TM_NODE_LOCAL");
   for (size_t v = 0; v < nv; ++v) {
     const int64_t n = rows(values[v]);
     if (n <= 0) continue;
-    if (!unstored[v]) bufs.push_back({n, ds[v], de[v], -1, int(v), false});
-    if (bwd && values[v].needs_grad) bufs.push_back({n, gs[v], ge[v], -1, int(v), true});
+    const bool nodes = plan_.runs && keep_local && values[v].kind != Kind::Edge;
+    const int64_t w = block * values[v].width();
+    if (!unstored[v]) {
+      if (nodes && inside(ds[v], de[v])) local.push_back({w, own[v][0], own[v][1], -1, int(v), false});
+      else bufs.push_back({n, ds[v], de[v], -1, int(v), false});
+    }
+    if (bwd && values[v].needs_grad) {
+      if (nodes && inside(gs[v], ge[v])) local.push_back({w, own[v][2], own[v][3], -1, int(v), true});
+      else bufs.push_back({n, gs[v], ge[v], -1, int(v), true});
+    }
+  }
+  // a led backward pass over lists of nodes keeps copies of the other rows that its node operations use
+  for (size_t i = 0; bwd && plan_.runs && i < ops.size(); ++i) {
+    if (plan_.start[1][i] != i || node_op_[i] || plan_.end[1][i] == i + 1 || ops[i]->leads(*this, g, false) != 2)
+      continue;
+    const int64_t lo = first(tb(int(i))), hi = last(tb(int(i)));
+    const auto copy = [&](int v, bool grad) {  // (one place for all such passes)
+      for (B& b : local)
+        if (b.v == v && b.grad == grad) {
+          if (b.copy) b.lo = std::min(b.lo, lo), b.hi = std::max(b.hi, hi);
+          return;
+        }
+      local.push_back({block * values[size_t(v)].width(), lo, hi, -1, v, grad, true});
+    };
+    for (size_t k = i + 1; k < plan_.end[1][i]; ++k) {
+      if (!runs_bwd[k]) continue;
+      std::vector<int> read;
+      ops[k]->bwd_reads(read);
+      for (int v : read) copy(v, false);
+      copy(ops[k]->out, true);
+      for (int v : ops[k]->in)
+        if (values[size_t(v)].needs_grad) copy(v, true);
+    }
   }
   constexpr int kDvec = -1;  // dE/dvec, [E,3] float64: written and read after the last op, where the node arrays are free
   if (bwd && E > 0) bufs.push_back({3 * E * int64_t(sizeof(double) / sizeof(real)), T_END, T_END, -1, kDvec, true});
   constexpr int64_t kAlign = 64 / int64_t(sizeof(real));  // 64-byte aligned views
   // First fit by size can leave a fifth of the arena unused. From 16 MiB, where the time does not count, a few
   // other orders are tried too.
+  plan_.local_size = detail::place_lifetimes(local, kAlign);
   int64_t used = detail::place_lifetimes(bufs, kAlign);
   if (used * int64_t(sizeof(real)) >= (int64_t(16) << 20)) used = detail::place_lifetimes_best(bufs, nullptr, kAlign);
   if (int64_t(arena.size()) < used) {
@@ -697,6 +983,10 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
     (b.grad ? v.grad : v.data).bind(arena.data() + b.off, size_t(b.size));
     if (b.grad && b.v != E_id && !no_zero[size_t(b.v)]) plan_.zero_at[size_t(b.lo)].push_back(b.v);
   }
+  for (const B& b : local) {
+    (b.copy ? plan_.copy : plan_.local)[2 * size_t(b.v) + b.grad] = b.off;
+    if (!b.copy && b.grad && !no_zero[size_t(b.v)]) plan_.zero_at[size_t(b.lo)].push_back(b.v);
+  }
   plan_.N = N;
   plan_.E = E;
   plan_.backward = backward;
@@ -710,6 +1000,9 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
     for (const B& b : bufs) total += b.size;
     fprintf(stderr, "[turbomace] plan: %zu buffers, %.1f MB unplanned -> arena %.1f MB\n", bufs.size(),
             double(total) * sizeof(real) / 1e6, double(used) * sizeof(real) / 1e6);
+    if (!local.empty())
+      fprintf(stderr, "[turbomace] plan: %zu buffers of %lld nodes for each thread, %.0f kB\n", local.size(),
+              (long long)block, double(plan_.local_size) * sizeof(real) / 1e3);
     fprintf(stderr, "[turbomace] arena base %p (mod 64 = %d)\n", (void*)arena.data(),
             int(reinterpret_cast<uintptr_t>(arena.data()) % 64));
   }
@@ -777,14 +1070,18 @@ std::map<std::string, int64_t> Engine::memory_report() const {
   int64_t owned_b = 0;
   for (size_t i = 0; i < values.size(); ++i) {
     const Value& v = values[i];
-    const int64_t b = int64_t((v.data.size() + v.grad.size()) * sizeof(real));
+    int64_t b = int64_t((v.data.size() + v.grad.size()) * sizeof(real));
+    for (int grad = 0; grad < 2; ++grad)  // (not in the arena: the threads keep the rows of a block)
+      if (plan_.on && plan_.local.size() > 2 * i + 1 && plan_.local[2 * i + grad] >= 0)
+        b += plan_.N * v.width() * int64_t(sizeof(real));
     owned_b += int64_t(v.data.owned_bytes() + v.grad.owned_bytes());
     m[v.kind == Kind::Edge ? "edge_values" : "node_values"] += b;
     if (b) m["value " + std::to_string(i) + " " + producer[i]] = b;
   }
   m["arena"] = bytes(arena);
   m["arena_used"] = plan_.used * int64_t(sizeof(real));
-  m["values_allocated"] = bytes(arena) + owned_b;
+  m["node_blocks"] = int64_t(tm_max_threads()) * plan_.local_size * int64_t(sizeof(real));
+  m["values_allocated"] = bytes(arena) + owned_b + m["node_blocks"];
   m["n_nodes"] = g.N;
   m["n_edges"] = g.E;
   m["graph"] = bytes(g.species) + bytes(g.system) + bytes(g.elem_ptr) + bytes(g.sender) + bytes(g.receiver) +
@@ -1135,6 +1432,14 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
   for (size_t i = 0; i < ops.size(); ++i) {
     auto& op = ops[i];
     g.NA = rows_for(i);
+    if (plan_.on && plan_.start[0][i] == i && plan_.end[0][i] > i + 1) {
+      lap.stage(ProfileRecord::Halo);
+      profile_op_ = int(i);
+      run_nodes(i, plan_.end[0][i], true);
+      if (lap.P) op_time("fwd", i, profile_.fwd_ms);
+      i = plan_.end[0][i] - 1;
+      continue;
+    }
     for (int hv : halo_values(i)) halo_exchange(hv, false);  // this layer's inputs at ghosts from their owners
     lap.stage(ProfileRecord::Halo);
     profile_op_ = int(i);
@@ -1156,13 +1461,6 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
   if (!need_forces && !need_virial) return;
 
   // ------------------------------------------------------------ backward
-  auto zero_grad = [](Value& v) {
-    real* gp = v.grad.data();
-    const int64_t n = int64_t(v.grad.size()), blk = int64_t(1) << 16;
-    const int64_t nblk = (n + blk - 1) / blk;
-    TM_PARALLEL_FOR_IF(tm_bytes_ns(sizeof(real) * n))  // gradient buffers are tens of MB: zero them with all threads
-    for (int64_t c = 0; c < nblk; ++c) std::fill(gp + c * blk, gp + std::min(n, (c + 1) * blk), real(0));
-  };
   if (!plan_.on)
     for (auto& v : values) {
       if (!v.needs_grad) continue;
@@ -1190,6 +1488,15 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
   for (size_t i = ops.size(); i-- > 0;) {
     auto& op = ops[i];
     g.NA = rows_for(i);
+    if (plan_.on && plan_.end[1][i] == i + 1 && plan_.start[1][i] < i) {
+      lap.stage(ProfileRecord::ZeroGrad);
+      const size_t a = plan_.start[1][i];
+      profile_op_ = int(a);
+      run_nodes(a, i + 1, false);
+      if (lap.P) op_time("bwd", a, profile_.bwd_ms);
+      i = a;
+      continue;
+    }
     if (plan_.on)  // gradients whose lifetime starts here (their first writer is this op's backward)
       for (int v : plan_.zero_at[size_t(K2 - 1 - int64_t(i))]) zero_grad(values[size_t(v)]);
     lap.stage(ProfileRecord::ZeroGrad);
@@ -1210,6 +1517,12 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
 
   // dE/dvec per edge from dE/dY and dE/dr
   double* const g_vec = dvec_rows(E);
+  // The virial's sum over the edges goes along, while an edge's vectors are in the caches. It has fixed parts, added in
+  // their order, so that it does not depend on the threads; a part has no cache line with another one's sums.
+  const bool sum_virial = need_virial && virial;
+  const int64_t nchunk = std::clamp<int64_t>(E / 128, 1, std::max<int64_t>(64, 4096 / std::max<int64_t>(S, 1)));
+  const int64_t stride = (9 * S + 15) / 8 * 8;
+  std::vector<double> part(sum_virial ? size_t(nchunk * stride) : 0, 0.0);
   {
     const Value& Y = values[Y_id];
     const int64_t nY = Y.cols;
@@ -1217,43 +1530,49 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
     const real* gr = values[r_id].grad.data();
     const int c0 = sh_yzx ? 1 : 0, c1 = sh_yzx ? 2 : 1, c2 = sh_yzx ? 0 : 2;  // as in the forward
     TM_PARALLEL_FOR_IF(20. * E)
-    for (int64_t e = 0; e < E; ++e) {
-      real Yb[(sph::kMaxL + 1) * (sph::kMaxL + 1)];
-      real G[3 * (sph::kMaxL + 1) * (sph::kMaxL + 1)];
-      const double r = g.r[e];
-      double out[3] = {0, 0, 0};  // accumulate dE/dvec in float64
-      if (r > 0) {
-        const double inv = 1.0 / r;
-        const double unit[3] = {g.vec[3 * e] * inv, g.vec[3 * e + 1] * inv, g.vec[3 * e + 2] * inv};
-        sph::eval_grad<real>(sh_lmax, real(unit[c0]), real(unit[c1]), real(unit[c2]), real(inv), Yb, G);
-        double o0 = 0, o1 = 0, o2 = 0;  // gradient in the harmonics' frame, permuted once below
-        if (alch) {  // gY is dE/d(w Y): dE/dY = w gY, and dE/dw = gY. Y
-          const double aw = alch_we[size_t(e)];
-          double ga = 0;
-          for (int64_t k = 0; k < nY; ++k) {
-            const double gy = gY[e * nY + k];
-            const double w = aw * gy;
-            ga += gy * double(Yb[k]);
-            o0 += w * G[3 * k];
-            o1 += w * G[3 * k + 1];
-            o2 += w * G[3 * k + 2];
+    for (int64_t c = 0; c < nchunk; ++c)
+      for (int64_t e = E * c / nchunk, end = E * (c + 1) / nchunk; e < end; ++e) {
+        real Yb[(sph::kMaxL + 1) * (sph::kMaxL + 1)];
+        real G[3 * (sph::kMaxL + 1) * (sph::kMaxL + 1)];
+        const double r = g.r[e];
+        double out[3] = {0, 0, 0};  // accumulate dE/dvec in float64
+        if (r > 0) {
+          const double inv = 1.0 / r;
+          const double unit[3] = {g.vec[3 * e] * inv, g.vec[3 * e + 1] * inv, g.vec[3 * e + 2] * inv};
+          sph::eval_grad<real>(sh_lmax, real(unit[c0]), real(unit[c1]), real(unit[c2]), real(inv), Yb, G);
+          double o0 = 0, o1 = 0, o2 = 0;  // gradient in the harmonics' frame, permuted once below
+          if (alch) {  // gY is dE/d(w Y): dE/dY = w gY, and dE/dw = gY. Y
+            const double aw = alch_we[size_t(e)];
+            double ga = 0;
+            for (int64_t k = 0; k < nY; ++k) {
+              const double gy = gY[e * nY + k];
+              const double w = aw * gy;
+              ga += gy * double(Yb[k]);
+              o0 += w * G[3 * k];
+              o1 += w * G[3 * k + 1];
+              o2 += w * G[3 * k + 2];
+            }
+            alch_ge[size_t(e)] += ga;
+          } else {
+            for (int64_t k = 0; k < nY; ++k) {
+              const double w = gY[e * nY + k];
+              o0 += w * G[3 * k];
+              o1 += w * G[3 * k + 1];
+              o2 += w * G[3 * k + 2];
+            }
           }
-          alch_ge[size_t(e)] += ga;
-        } else {
-          for (int64_t k = 0; k < nY; ++k) {
-            const double w = gY[e * nY + k];
-            o0 += w * G[3 * k];
-            o1 += w * G[3 * k + 1];
-            o2 += w * G[3 * k + 2];
-          }
+          out[c0] += o0;
+          out[c1] += o1;
+          out[c2] += o2;
+          for (int k = 0; k < 3; ++k) out[k] += double(gr[e]) * unit[k];
         }
-        out[c0] += o0;
-        out[c1] += o1;
-        out[c2] += o2;
-        for (int k = 0; k < 3; ++k) out[k] += double(gr[e]) * unit[k];
+        for (int k = 0; k < 3; ++k) g_vec[3 * e + k] = out[k];
+        if (sum_virial) {
+          double* W = part.data() + c * stride + 9 * g.system[g.receiver[e]];
+          for (int a = 0; a < 3; ++a)
+            for (int b = 0; b < 3; ++b) W[3 * a + b] += g.vec[3 * e + a] * out[b];
+        }
       }
-      for (int k = 0; k < 3; ++k) g_vec[3 * e + k] = out[k];
-    }
   }
   alch_grad_ready_ = alch;
   lap.stage(ProfileRecord::DEdVec);
@@ -1294,26 +1613,13 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
     }
   }
   lap.stage(ProfileRecord::Forces);
-  if (need_virial && virial) {
-    // deterministic: fixed static chunks, partials summed in chunk order
-    const int64_t nchunk = std::max<int64_t>(1, std::min<int64_t>(64, E / 4096));
-    std::vector<double> part(size_t(nchunk * S * 9), 0.0);
-    TM_PARALLEL_FOR_IF(5. * E)
-    for (int64_t c = 0; c < nchunk; ++c) {
-      const int64_t e0 = E * c / nchunk, e1 = E * (c + 1) / nchunk;
-      double* P = part.data() + c * S * 9;
-      for (int64_t e = e0; e < e1; ++e) {
-        double* W = P + 9 * g.system[g.receiver[e]];
-        for (int a = 0; a < 3; ++a)
-          for (int b = 0; b < 3; ++b) W[3 * a + b] += g.vec[3 * e + a] * g_vec[3 * e + b];
-      }
-    }
+  if (sum_virial) {
     std::fill(virial, virial + 9 * S, 0.0);
     for (int64_t c = 0; c < nchunk; ++c)
       for (int64_t s = 0; s < S; ++s)
         for (int a = 0; a < 3; ++a)
           for (int b = 0; b < 3; ++b) {
-            const double* W = part.data() + (c * S + s) * 9;
+            const double* W = part.data() + c * stride + 9 * s;
             virial[9 * s + 3 * a + b] += 0.5 * (W[3 * a + b] + W[3 * b + a]);
           }
     if (need_positions)  // the long-range ops' strain derivatives

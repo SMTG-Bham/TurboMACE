@@ -354,7 +354,8 @@ XPART_SWITCHES = ("TM_REX_BLOCK", "TM_REX_KERNEL", "TM_REX_ROWS", "TM_CONV_INPLA
 TILE_SWITCHES = ("TM_CONV_TILE", "TM_CONV_TILE_EDGES", "TM_CONV_FWD", "TM_CONV_SIMD", "TM_SPLINE_PACK", "TM_REX_BLOCK",
                  "TM_CONV_SKIP", "TM_DEBUG", "TM_CONV_TILE_ZMM", "TM_SPLINE_ILV", "TM_BSPLINE")
 PART_SWITCHES = ("TM_CONV_REVT", "TM_CONV_FUSE", "TM_CONV_FUSE_PART", "TM_CONV_ONEPASS", "TM_CONV_BWD_ZMM",
-                 "TM_CONV_BWD_ROWS", "TM_SKIP_GHOSTS", "TM_OVERWRITE") + \
+                 "TM_CONV_BWD_ROWS", "TM_CONV_SEND_ROWS", "TM_CONV_WAVE", "TM_CONV_PASS", "TM_SKIP_GHOSTS",
+                 "TM_OVERWRITE") + \
     XPART_SWITCHES + TILE_SWITCHES  # unset in every PART_SCRIPT run, then the run's own settings
 
 
@@ -418,8 +419,9 @@ def test_cpu_conv_partial_fusion(tmp_path, part_programs, isa):
       checked for the exact radial cases of test_cpu_exact_radial_partial_fusion too, which these runs compute (#740).
     Each ISA module this machine loads, both precisions (in one process), one engine over six calls. Also covers the
     fused sender against the two passes for residual, three_layers and agnesi_zbl, which test_cpu_fused_sender_matches
-    ran on the sample structures (#740)."""
-    env = {"TM_ISA": isa}
+    ran on the sample structures (#740). TM_CONV_SEND_ROWS=0: the default forms the sender term another way
+    (test_cpu_conv_sender_rows)."""
+    env = {"TM_ISA": isa, "TM_CONV_SEND_ROWS": "0"}
     run = lambda **kw: _only(_run_part(tmp_path, part_programs, dict(env, **kw))[0], PART_NAMES)  # noqa: E731
     packed = x86_packed_default(isa)
     two_pass = run(OMP_NUM_THREADS="4", TM_CONV_FUSE="0")
@@ -552,7 +554,7 @@ def test_cpu_conv_onepass(tmp_path, part_programs):
     - Unfused models (materialised weights, direction-dependent radials) are byte-identical to TM_CONV_ONEPASS=0.
     - The bytes do not depend on the thread count (test_cpu_conv_partial_fusion runs the default at 1, 4 and 16).
     The ISA module of the process, four threads, one engine over the calls of PART_SCRIPT, both precisions."""
-    env = {"OMP_NUM_THREADS": "4"}
+    env = {"OMP_NUM_THREADS": "4", "TM_CONV_SEND_ROWS": "0"}
     two, _ = _run_part(tmp_path, part_programs, dict(env, TM_CONV_ONEPASS="0"))
     one, _ = _run_part(tmp_path, part_programs, env)
     _close(one, two)
@@ -565,6 +567,85 @@ def test_cpu_conv_onepass(tmp_path, part_programs):
     for k in one:
         if k.split("/")[1] in ("att", "nonlinear"):
             assert same(one[k], two[k]), k
+
+
+@pytest.mark.parametrize("isa", isa_params())
+def test_cpu_conv_sender_rows(tmp_path, isa):
+    """TM_CONV_SEND_ROWS=1: each edge's sender term is formed next to its receiver's adjoint and added to the rows of a
+    block of receivers, which are summed per sender afterwards, at the end or after a part of the blocks (TM_CONV_WAVE).
+    2: a task per sender forms the same rows one by one. Unset: 1 or 2, by the atoms per thread. All give the same bytes.
+    - Against the paired edges' pass (TM_CONV_SEND_ROWS=0) and the two passes (TM_CONV_FUSE=0) the order of the sums
+      differs, so results agree to rounding. The forces do differ where the kernels read the spline rows: on a periodic
+      list, a domain halo and a list with missing and repeated edges.
+    - Energies come from the forward, and models with a row of weights per edge keep their kernels: the same bytes.
+    - The bytes depend neither on the thread count nor on the calls an engine has seen before.
+    - TM_CONV_PASS=0 (several blocks of pairs per instruction) agrees to rounding.
+    TM_CONV_BWD_ROWS=1: the kernels that read the spline rows are off by default on ARM and, in fp64, in the base
+    build."""
+    cases = _export_cases(tmp_path, [
+        ("residual", {}, {}),
+        ("wide", dict(hidden="64x0e+64x1o", max_ell=3, correlation=2), {}),
+        ("l2", dict(hidden="16x0e+16x1o+16x2e", max_ell=2), {}),
+        ("agnesi_zbl", dict(VARIANTS["agnesi_zbl"]), {}),
+        ("exact", {}, dict(radial="exact")),
+    ])
+    run = lambda threads="4", **kw: _run_part(  # noqa: E731
+        tmp_path, cases, dict(TM_ISA=isa, OMP_NUM_THREADS=threads, TM_CONV_BWD_ROWS="1", **kw))[0]
+    got, paired = run(), run(TM_CONV_SEND_ROWS="0")
+    _close(got, paired)
+    _close(got, run(TM_CONV_FUSE="0"))
+    _close(got, run(TM_CONV_PASS="0"))
+    threaded = [run("1"), run("16"), run(TM_CONV_SEND_ROWS="1"), run(TM_CONV_SEND_ROWS="2"),
+                run(TM_CONV_SEND_ROWS="1", TM_CONV_WAVE="40"), run(TM_CONV_SEND_ROWS="1", TM_CONV_WAVE="0")]
+    for k in got:
+        precision, name, graph, output = k.split("/")
+        for other in threaded:
+            assert got[k].tobytes() == other[k].tobytes(), k
+        if name == "exact" or output in ("energy", "node_energy"):
+            assert got[k].tobytes() == paired[k].tobytes(), k
+        if graph in ("halo_moved", "thin_moved"):
+            assert got[k].tobytes() == got[f"{precision}/{name}/fresh_{graph}/{output}"].tobytes(), k
+    for graph in ("sym", "halo", "thin"):
+        assert not np.array_equal(got[f"fp32/wide/{graph}/forces"], paired[f"fp32/wide/{graph}/forces"]), graph
+
+
+SAME_SUMS_SCRIPT = """
+import sys
+import numpy as np
+from ase.build import bulk, molecule
+from turbomace import load
+
+crystal = bulk("C", "diamond", a=3.57, cubic=True) * (3, 3, 3)
+rng = np.random.default_rng(0)
+crystal.numbers[:] = rng.choice((1, 6, 8), size=len(crystal))
+crystal.rattle(0.1, seed=1)
+ethanol = molecule("CH3CH2OH")
+ethanol.center(vacuum=5)
+ethanol.pbc = False
+cells = [crystal, ethanol, crystal[rng.permutation(len(crystal))[:150]]]
+for precision in ("fp32", "fp64"):
+    forces = lambda what, **kw: load(sys.argv[1], precision=precision).compute(what, **kw)["forces"]
+    alone = [forces(a) for a in cells]
+    for order in ((0, 1, 2), (2, 1, 0), (1, 0)):
+        batch = np.split(forces([cells[i] for i in order]), np.cumsum([len(cells[i]) for i in order])[:-1])
+        for i, f in zip(order, batch):
+            assert f.tobytes() == alone[i].tobytes(), (precision, order, i)
+    for i, a in enumerate(cells):
+        for skin in (0.3, 1.0):
+            assert forces(a, skin=skin).tobytes() == alone[i].tobytes(), (precision, skin, i)
+"""
+
+
+@pytest.mark.parametrize("rows", [None, "1", "2"])
+def test_cpu_sender_rows_follow_the_atoms(tmp_path, rows):
+    """Below the size from which atoms are put in spatial order, a structure's forces have the same bytes by itself, in
+    a batch at any place and with any skin of the neighbour list, so that a restarted run repeats the unbroken one.
+    This holds where the kernels read the spline rows and the linear layers use the packed weights, as in the AVX2 and
+    AVX-512 modules by default: a product of the BLAS may round a row by its place."""
+    (_, program, _), = _export_cases(tmp_path, [("residual", {}, {})])
+    env = python_env({"TM_CONV_BWD_ROWS": "1", "TM_LIN_KERNEL": "1", **({} if rows is None else {"TM_CONV_SEND_ROWS": rows})},
+                     remove=PART_SWITCHES)
+    run_python(SAME_SUMS_SCRIPT, program, cwd=ROOT, env=env)
 
 
 @pytest.mark.parametrize("isa", isa_params())
@@ -585,7 +666,7 @@ def test_cpu_exact_radial_partial_fusion(tmp_path, part_programs, isa):
     Each ISA module (the last layer on the packed-weight kernel in v3 and v4, through the BLAS in base), fp64 and fp32
     (in one process). The default, TM_CONV_FUSE=0 and TM_CONV_FUSE_PART=0 runs are those of the partial-fusion test;
     the other settings run the exact radial cases only."""
-    env = {"TM_ISA": isa, "OMP_NUM_THREADS": "4"}
+    env = {"TM_ISA": isa, "OMP_NUM_THREADS": "4", "TM_CONV_SEND_ROWS": "0"}
     shared = lambda **kw: _only(_run_part(tmp_path, part_programs, dict(env, **kw))[0], XPART_NAMES)  # noqa: E731
     own = lambda **kw: _run_part(tmp_path, part_programs, dict(env, **kw), names=XPART_NAMES)[0]  # noqa: E731
     same = lambda a, b: a.dtype == b.dtype and a.tobytes() == b.tobytes()  # noqa: E731
