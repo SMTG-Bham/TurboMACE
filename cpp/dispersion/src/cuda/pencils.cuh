@@ -20,6 +20,11 @@ struct PencilView {
   const int* atom;         // [n] the atom of each place in that order
   const int* bin_start;    // [bins + 1]
   std::int32_t n;
+  const int* rows;         // [count] the places of the atoms to evaluate; null for all
+  std::int32_t count;
+
+  // The place of the atom that a warp evaluates, or -1 beyond the last one.
+  __device__ __forceinline__ int place(int warp) const { return warp >= count ? -1 : rows == nullptr ? warp : rows[warp]; }
 };
 
 // What the evaluation found wrong with the positions, as bits of flags().
@@ -35,7 +40,9 @@ class PencilSearch {
   // ``single``: also the coordinates for the kernels in single precision.
   bool sort(const GeometryView& geometry, const Lattice& lattice, double cutoff, bool single);
 
+  // The view for the ``count`` atoms of ``atoms`` (on the device) alone, or for all without.
   PencilView view() const noexcept;
+  PencilView view_of(const int* atoms, std::int32_t count);
   unsigned long long* flags() noexcept { return scalars_.data(); }
 
   // Copy the flags at this point of the stream, and wait until they are there.
@@ -50,7 +57,7 @@ class PencilSearch {
   Event sent_;
   DeviceBuffer<unsigned long long> scalars_;  // the flags, and the ends of the open directions
   PinnedBuffer<unsigned long long> host_scalars_;
-  DeviceBuffer<int> key_, sorted_key_, index_, atom_, bin_start_;
+  DeviceBuffer<int> key_, sorted_key_, index_, atom_, bin_start_, rows_;
   DeviceBuffer<double4_32a> pos_;
   DeviceBuffer<int4> whole_;
   DeviceBuffer<unsigned char> sort_temp_;

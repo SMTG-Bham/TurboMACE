@@ -65,6 +65,14 @@
   time they act on a step. The matrix exponentials of `Melchionna` no longer
   make the host wait for the GPU. Results change by rounding.
 
+- CPU calls take less time with many threads, which wait for each other less often: a force call of MACE-MPA-0 has 7
+  parallel loops instead of 18. The distances, harmonics, density, short-range repulsion and edge gradients are formed
+  block by block in the passes of the convolutions (`TM_EDGE_RUNS`), and the sums over the senders where they are read
+  (`TM_CONV_SUM_LATE`). Each thread keeps its own share of the atoms from one pass to the next, which takes the place of
+  the shares of the sockets (`TM_CONV_NUMA` is gone). With fewer atoms than threads each atom has a thread of its own,
+  and a long run on such a structure uses no others. Results change by rounding in models with a density or a
+  short-range repulsion, and in the virial.
+
 - The convolutions take less time on CPUs. Nodes with 72 and 96 cores need 6 to 34% less time per call for MACE-MPA-0 in
   fp32 and 135 to 20,480 atoms, and 8 to 22% less for MACE-OFF23 small and 24 to 5,184 atoms of water. The first
   convolution, whose input depends on the element alone, sums the last hidden layer of the radial network over the
@@ -149,6 +157,9 @@
   D4 4 instead of 20: a site is its atom and the cell of its image in as few bits as they need. D3 with that term then
   holds 115 instead of 423 MiB for 12,288 atoms of water, in the same time. Atoms that drifted many cells away no longer
   make the search of small cells slower. Results change by rounding.
+- MD and relaxations with `domains=` over several ranks take models with D2, D3 or D4 on CPUs and on CUDA. On CUDA the
+  ranks share the pairs and the triangles of the three-body term, and each holds its own part of the neighbour list. Each
+  solves the charges of D4. On CPUs each rank evaluates the correction of the whole structure and keeps its own atoms.
 - MD with D2 or D3 uses the wide skin of the model's neighbour list, as MD without them does, and builds the list less
   often.
 - Atoms need less memory: node arrays take 38.7 instead of 46.7 KB per atom for MACE-MPA-0 on CUDA in fp32 without
@@ -2561,9 +2572,9 @@
 
 ### Fixes
 
-- `domains=` over several ranks raises `NotImplementedError` for a model with a dispersion correction. Polar, MACELES
-  and MACEField models ran without an error and returned wrong energies and forces: each rank evaluated the correction
-  for its own atoms and ghosts as if they filled the whole cell. For 512 molecules of water on two ranks, D3 was off by
+- `domains=` over several ranks evaluates a dispersion correction on the whole structure. Polar, MACELES and MACEField
+  models ran without an error and returned wrong energies and forces: each rank evaluated the correction for its own
+  atoms and ghosts as if they filled the whole cell. For 512 molecules of water on two ranks, D3 was off by
   0.3 eV of 51 eV and forces by up to 0.02 eV/Å. Release 0.1.1 is affected with polar and MACELES models on CUDA: run
   them on one GPU without `domains=` there, or without the correction. Other models raised an error about the
   periodicity. With one rank, all models now give the result of `compute`.

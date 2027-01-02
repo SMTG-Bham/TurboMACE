@@ -33,7 +33,7 @@ class _PairDomain:
     """``DomainSystem`` stand-in for one rank: the model on all atoms of the periodic structure (no ghosts). Its atoms
     are held in a shuffled order; ``builds`` and ``rebalances`` count the calls."""
 
-    def __init__(self, model, atoms, comm, skin=0.0, halo_buffer_mb=256.0, features=None, polar=None):
+    def __init__(self, model, atoms, comm, skin=0.0, halo_buffer_mb=256.0, features=None, polar=None, charge=None):
         self.tm, self.atoms, self.comm = model, atoms, comm
         self.grid, self.skin = atoms.grid, float(skin)
         self.features, self.polar = features, polar

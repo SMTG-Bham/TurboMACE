@@ -38,6 +38,7 @@ for name, head, prog in PROGRAMS:
         rep = tm.engine.memory_report()
         out[f"{tag}/allocated"] = np.array(rep["values_allocated"])
         out[f"{tag}/logical"] = np.array(rep["node_values"] + rep["edge_values"])
+        out[f"{tag}/edge_gradients"] = np.array(24 * rep["n_edges"])
         res = tm.compute_graph(g, forces=False, virial=False, features=feats)  # and back
         out[f"{tag}/energy_only2"] = res["energy"]
 np.savez(sys.argv[1], **out)
@@ -64,7 +65,8 @@ def _run(tmp_path, env_add):
     if key not in _RUNS:
         path = tmp_path / f"plan_{'_'.join(f'{k}{v}' for k, v in env_add.items()) or 'default'}.npz"
         env = python_env(env_add, remove=("TM_PLAN", "TM_OVERWRITE", "TM_ALIGN", "TM_NODE_RUNS", "TM_NODE_BLOCK",
-                                          "TM_NODE_RUN_MIN", "TM_NODE_LEAD", "TM_CONV_SEND_ROWS"))
+                                          "TM_NODE_LEAD", "TM_CONV_SEND_ROWS", "TM_EDGE_RUNS",
+                                          "TM_CONV_SUM_LATE", "TM_CONV_WAVE"))
         run_python(PLAN_SCRIPT.replace("PROGRAMS", repr(_programs())), path, cwd=ROOT, env=env, timeout=1800)
         _RUNS[key] = dict(np.load(path))
     return _RUNS[key]
@@ -77,7 +79,8 @@ def test_planned_arena_is_bit_identical(tmp_path, switch):
     for key in planned:
         if key.endswith("/allocated"):
             logical = planned[key.replace("allocated", "logical")]
-            assert 0 < planned[key] < logical, key  # buffers overlap by lifetime
+            # buffers overlap by lifetime, also with dE/dvec, which has an array of its own without the plan
+            assert 0 < planned[key] < logical + planned[key.replace("allocated", "edge_gradients")], key
             if switch == "TM_PLAN":
                 assert own[key] >= own[key.replace("allocated", "logical")], key
         elif key.endswith("/logical"):
@@ -90,6 +93,8 @@ def test_planned_arena_is_bit_identical(tmp_path, switch):
     {"TM_NODE_LEAD": "0"},  # the node operations alone
     {"TM_CONV_SEND_ROWS": "0"},  # the convolutions lead forward, and backward where no features are differentiated
     {"TM_CONV_SEND_ROWS": "1"},  # and the other way, by the blocks of receivers of their backward pass
+    {"TM_EDGE_RUNS": "0"},  # the loops over the edges alone
+    {"TM_CONV_SUM_LATE": "0", "TM_CONV_WAVE": "40"},  # the sender rows summed by themselves, in several waves
 ])
 def test_node_operations_by_blocks_are_bit_identical(tmp_path, switches):
     """Consecutive operations on the nodes alone, where each thread takes a block of nodes through all of them
@@ -97,7 +102,7 @@ def test_node_operations_by_blocks_are_bit_identical(tmp_path, switches):
     such a run uses are not in the arena. TM_LIN_KERNEL=1: a linear layer on the BLAS, the default on Apple CPUs, takes
     all nodes at once and ends the run."""
     switches = {**switches, "TM_LIN_KERNEL": "1"}
-    blocks = _run(tmp_path, {**switches, "TM_NODE_RUN_MIN": "0", "TM_NODE_BLOCK": "3"})
+    blocks = _run(tmp_path, {**switches, "TM_NODE_BLOCK": "3"})
     whole = _run(tmp_path, {**switches, "TM_NODE_LEAD": "1", "TM_NODE_RUNS": "0"})
     assert blocks.keys() == whole.keys()
     smaller = 0
@@ -135,14 +140,13 @@ np.savez(sys.argv[1], **out)
 '''
 
 
-@pytest.mark.parametrize("switches", [{}, {"TM_CONV_SEND_ROWS": "1", "TM_MORTON_MIN": "1", "TM_CONV_NUMA": "2"}])
+@pytest.mark.parametrize("switches", [{}, {"TM_CONV_SEND_ROWS": "1", "TM_MORTON_MIN": "1"}])
 def test_node_blocks_while_the_threads_change(tmp_path, switches):
-    """A call keeps the choice of its plan when the number of threads changes, as the buffers were placed for it. Here
-    it is for blocks with up to 2 threads. Also with the blocks of near receivers that large systems have, and the
-    threads in two shares."""
+    """A plan holds for any number of threads, which may change between two calls. Also with the blocks of near receivers
+    that large systems have."""
     got = []
     for runs in ("1", "0"):
-        env = python_env({"OMP_NUM_THREADS": "4", "TM_NODE_RUN_MIN": "12", "TM_NODE_RUNS": runs, **switches})
+        env = python_env({"OMP_NUM_THREADS": "4", "TM_NODE_RUNS": runs, **switches})
         run_python(THREADS_SCRIPT, tmp_path / f"{runs}.npz", cwd=ROOT, env=env, timeout=600)
         got.append(dict(np.load(tmp_path / f"{runs}.npz")))
     for name in got[0]:
@@ -253,7 +257,8 @@ def test_cpu_arena_regrows_with_headroom():
 
 
 def test_edge_gradients_lie_in_the_arena():
-    """The CPU engine keeps 32 bytes per edge, the vector and the distance; dE/dvec has a place in the arena."""
+    """The CPU engine keeps 32 bytes per edge, the vector and the distance, and the virial of each atom; dE/dvec has a
+    place in the arena."""
     from support.helpers import sample_structures
     from support.model_cases import variant_export
     from turbomace import load
@@ -262,4 +267,4 @@ def test_edge_gradients_lie_in_the_arena():
     tm = load(variant_export("residual"), precision="fp32")
     g, _, _ = build_graph(sample_structures(), tm.r_max, tm.species_of)
     tm.compute_graph(g)
-    assert tm.engine.memory_report()["edge_geometry"] == 32 * len(g.sender)
+    assert tm.engine.memory_report()["edge_geometry"] == 32 * len(g.sender) + 72 * len(g.species)
