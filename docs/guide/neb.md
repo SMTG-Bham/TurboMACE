@@ -74,6 +74,16 @@ invalidates the entire projection, including the forces on stationary
 neighbours. Reuse ends when the call returns or raises. The inference
 batch size, number of model calls and FIRE step rule stay the same.
 
+On CUDA `run_fire`, `run_anderson` and the unobserved stages of `AutoNEB` keep
+the images on the GPU. The forces of the band and the step of the optimiser run
+there, and the neighbour list is kept while the atoms move little. The steps are
+the same up to rounding. This needs `NEB` with improved tangents, at most 8,192
+atoms per image, a `batch_size` that holds all moving images and
+`spring_step=0`. Other bands run on the host. A path also runs on the host
+if an atom has two equally near images in the next structure or two interior
+images tie for the highest energy with climbing enabled. This preserves ASE's
+choice of climbing image. Set `TM_NEB_FUSED=0` to use the host for every band.
+
 Keep the model and images private during the call. Reuse applies to
 improved tangents on standard ASE images with TurboMACE calculators and
 either no constraints or `FixAtoms`. Other bands use ordinary force
