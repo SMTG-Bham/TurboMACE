@@ -2367,7 +2367,7 @@ struct ConvOp : Op {
       TileIns t;
       bool ex = false;
 #ifdef TM_CONV_TILE_ZMM_BUILD
-      if (tl_zmm && C % (2 * kTileNV * TileZ::W) == 0)
+      if (tl_zmm && C % (2 * kTileNV * TileZ::W) == 0 && env_int("TM_XNV", 4) == 4)
         tile_fns<TileZ, 2 * kTileNV>(I.d1, I.d2, mask, t.fn, &ex);
       else if (tl_zmm)
         tile_fns<TileZ, kTileNV>(I.d1, I.d2, mask, t.fn, &ex);
@@ -3065,6 +3065,8 @@ struct ConvOp : Op {
     for (size_t in = 0; in < ir_in.b.size(); ++in)
       for (const PassShape& s : pass_shapes())
         for (;;) {
+          const int64_t x = env_int("TM_XG", 2);  // 0: no groups, 1: all but the two to l = 2
+          if (s.n > 1 && (x == 0 || (x == 1 && s.n == 2))) break;
           PassGroup G{{s.fn[0], s.fn[1]}, 0, slots, {}, ir_in.b[in].off, s.d1 * C, {}, {}};
           for (size_t i = 0; i < ins.size() && G.n < s.n; ++i)
             if (is(i, in, s, G.n)) G.ins[G.n++] = int(i);
