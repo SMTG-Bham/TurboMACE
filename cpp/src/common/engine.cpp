@@ -14,6 +14,7 @@
 #include "turbomace/env.hpp"
 #include "turbomace/math/sph_harm_gen.hpp"
 #include "turbomace/parallel.hpp"
+#include "turbomace/thread_pool.hpp"
 #include "turbomace/subnormal.hpp"
 
 namespace turbomace {
@@ -861,17 +862,22 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
                           bool need_virial, double* energy, double* forces, double* virial, double* node_energy) {
   // the calls that decide how many threads are best: not those that build tables
   const bool tune = auto_threads() && num_threads_ == 0 && !halo.on && !need_positions;
-  chosen_threads_ = tune ? tuner_.choose(N + E, need_forces || need_virial, tm_max_threads()) : 0;
+  const int best = tune ? tuner_.choose(N + E, need_forces || need_virial, tm_max_threads(), empty_loop_ms) : 0;
+  chosen_threads_ = tune ? ThreadPool::mine().settle(best, tm_max_threads()) : 0;
   blas::ThreadScope threads(tune ? chosen_threads_ : num_threads_);  // the call's OpenMP count, the BLAS single-threaded
   struct Tuned {  // records the call's time, also where the function returns early, but not after an exception
     ThreadTuner* tuner;
+    const int64_t work;
+    bool known = true;
     const int exceptions = std::uncaught_exceptions();
     const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
     ~Tuned() {
-      if (tuner && std::uncaught_exceptions() == exceptions)
-        tuner->record(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+      if (std::uncaught_exceptions() != exceptions || !known) return;
+      const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+      if (tuner) tuner->record(ms);
+      ThreadPool::mine().note(ms / double(std::max<int64_t>(work, 1)));
     }
-  } tuned{tune && prepared ? &tuner_ : nullptr};
+  } tuned{tune && chosen_threads_ == best ? &tuner_ : nullptr, N + E, prepared};
   outputs_ready = false;
   // Time record: a lap clock charges each interval since the last mark to a stage or an op; nothing is
   // timed with profiling off. The destructor adds the call's wall time (read separately) and counts the call.
@@ -966,7 +972,7 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
   }
   ++call_id;
   if (detail::extend_present_elements(present, g.elem_ptr, n_elements)) prepared = false;
-  if (!prepared) tuned.tuner = nullptr;
+  if (!prepared) tuned.known = false;
   lap.stage(ProfileRecord::Graph);
   if (stage_hook_) stage_hook_(0);  // compute turbomace/timing: the graph is ready
   auto prepare_ops = [&] {
