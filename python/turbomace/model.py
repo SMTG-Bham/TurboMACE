@@ -411,7 +411,8 @@ class TurboMACE:
         float64 on CPU/CUDA/HIP and the Metal host-array path; resident MPS tensors are float32.
     dispersion : Dispersion, optional
         Optional DFT-D2, D3 (BJ, zero, D3M) or D4 correction. Geometry and outputs
-        remain in Angstrom/eV. CUDA adds the correction within its native call.
+        remain in Angstrom/eV. CUDA adds the correction within its native call, in float64. The
+        terms of D2 and D3's atom pairs are float32 from 2,048 atoms, unless ``precision="fp64"`` (``TM_D3_FP32``).
         CPU and Metal use float64 OpenMP. HIP defaults to a synchronous host
         correction for host arrays. Set ``TM_HIP_DISPERSION=1`` before loading
         to use AMD kernels for host arrays and resident tensors.
@@ -681,7 +682,8 @@ class TurboMACE:
         if dispersion is not None:
             from .dispersion import _DispersionState
             target = self.device if self._hip_dispersion else (idx if self.is_cuda else "cpu")
-            self._dispersion_state = _DispersionState(dispersion, self.atomic_numbers, target)
+            self._dispersion_state = _DispersionState(dispersion, self.atomic_numbers, target,
+                                                      single=self.is_cuda and precision != "fp64")
             if self.device == "cpu" and (dispersion.atm or dispersion.model == "d4"):
                 self.engine.auto_threads = False  # the last bits of these sums depend on the thread count
         if elements is not None:

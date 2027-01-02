@@ -47,10 +47,10 @@ bool prefer_pencils(std::size_t n) {
   return env::count("TM_D3_LIST", list, "0 or 1") ? list == 0 : n >= least;
 }
 
-// Whether those evaluations take the terms of a pair in single precision (TM_D3_FP32=1).
-bool pairs_in_single() {
+// Whether those evaluations take the terms of a pair in single precision: as TM_D3_FP32 says, else by the context's option.
+bool pairs_in_single(const ContextOptions& options) {
   unsigned long long single = 0;
-  return env::count("TM_D3_FP32", single, "0 or 1") && single != 0;
+  return env::count("TM_D3_FP32", single, "0 or 1") ? single != 0 : options.single_pairs;
 }
 
 }  // namespace
@@ -208,7 +208,7 @@ struct D3Context::Impl {
     timer.mark("upload");
 
     // The three-body term and the debugging output read a list.
-    const bool single = pairs_in_single();
+    const bool single = pairs_in_single(options);
     if (debug == nullptr && optimized() && !parameters.atm_active() && prefer_pencils(n) &&
         pencils.sort(g, lattice, std::max(pencil_cn_cutoff(), parameters.pair_active() ? parameters.cutoffs.disp2 : 0.0),
                      single)) {

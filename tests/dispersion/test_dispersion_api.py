@@ -1,5 +1,7 @@
 """Configuration, metadata and additive correctness of integrated dispersion."""
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
@@ -160,6 +162,17 @@ def test_batch_contexts_preserve_interleaved_systems_and_update_charge(monkeypat
     assert refreshed[0] is not reused[0]
     assert refreshed[0].charge == -1
     assert refreshed[1] is reused[1]
+
+
+def test_contexts_of_an_fp32_model_take_single_pairs(monkeypatch):
+    """Only D2 and D3 beside a model that is not in fp64 ask for the terms of the pairs in fp32."""
+    monkeypatch.setenv("TM_D3_IMAGES", "0")  # a context per system
+    made = lambda self, numbers, device, **kw: SimpleNamespace(single=kw.get("single_pairs", False), set_charge=lambda q: None)
+    monkeypatch.setattr(Dispersion, "create_context", made)
+    for form, single, expected in (("d3", True, True), ("d2", True, True), ("d4", True, False), ("d3", False, False)):
+        state = _DispersionState(Dispersion(model=form, method="pbe"), [1, 8], 0, single=single)
+        contexts, _, _ = state.prepare(np.array([0, 1]), np.array([0, 0]), 1, 1, np.eye(3), [True] * 3)
+        assert [context.single for context in contexts] == [expected], (form, single)
 
 
 def test_cuda_state_prefers_one_evaluator_for_the_batch(monkeypatch):
