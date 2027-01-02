@@ -3,7 +3,8 @@ forces after MD with neighbour-list rebuilds and migration, for every way the pl
 
 - plain: CUDA engine, the per-layer exchange with other ranks from device buffers (gpu_aware yes; OpenMPI
   with OMPI_MCA_pml=ucx, a CUDA-aware transport);
-- staged: CUDA engine, the exchange staged through pinned host memory (gpu_aware no, the default);
+- staged: CUDA engine without a GPU-aware MPI (gpu_aware no, the default): the exchange from GPU to GPU between the
+  ranks of one machine, else through pinned host memory (TM_LAMMPS_PEER=0);
 - kk / kk_staged: pair_style turbomace/kk (KOKKOS, device resident), gpu/aware on (with pml ucx) / off;
 - cpu: the CPU engine (device cpu), OpenMP threads per rank.
 
@@ -831,15 +832,17 @@ def _cuda_fold_case(tmp_path, case):
     return atoms
 
 
-def _compare_switch(tmp_path, monkeypatch, switch, ranks, script, run, precision):
+def _compare_switch(tmp_path, monkeypatch, switch, ranks, script, run, precision, logs=None):
     """Runs `script` with the environment variable `switch` at 0 and 1 and compares the thermo rows and the final dump
-    to rounding. Returns both error streams (the profile records)."""
+    to rounding. Returns both error streams (the profile records), and puts the outputs in `logs`."""
     rows, final, errs = {}, {}, {}
     monkeypatch.setenv("TM_LAMMPS_PROFILE", "1")
     monkeypatch.setenv("TM_DETERMINISTIC", "0")
     for on in ("0", "1"):
         monkeypatch.setenv(switch, on)
         out, errs[on] = run_lammps(tmp_path, ranks, script, run, stderr=True)
+        if logs is not None:
+            logs[on] = out
         lines = out.splitlines()
         i = next(k for k, l in enumerate(lines) if l.split()[:1] == ["Step"])
         rows[on] = np.array([[float(v) for v in l.split()] for l in lines[i + 1:]
@@ -902,6 +905,21 @@ def test_lammps_cuda_search_matches_lammps_lists(tmp_path, monkeypatch, model_pa
     assert all(("(images folded)" in l) == (ranks == 1) for l in recs["1"]), recs
     edges = {k: sum(int(l.split()[l.split().index("edges") + 1]) for l in v) for k, v in recs.items()}
     assert abs(edges["1"] - edges["0"]) <= 1e-3 * edges["0"], edges  # (the trajectories differ by rounding)
+
+
+@_variants("variant,ranks", [("staged", 2), ("kk_staged", 2), ("staged", 4)])
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_lammps_cuda_halo_from_gpu_to_gpu(tmp_path, monkeypatch, model_path, precision, variant, ranks):
+    """The ranks of one machine copy the halo from each other's GPU memory (TM_LAMMPS_PEER) as through host memory, over
+    NPT steps with rebuilds and a growing halo."""
+    PLUGIN, RUN, extra = lammps_variant(variant)
+    _cuda_fold_case(tmp_path, "box")
+    script = _cuda_fold_script(PLUGIN, model_path(), precision, extra, "box", atom_virials=variant == "staged")
+    logs = {}
+    _compare_switch(tmp_path, monkeypatch, "TM_LAMMPS_PEER", ranks, script, RUN, precision, logs)
+    assert "host-staged MPI exchange" in logs["0"]
+    if "GPU to GPU exchange" not in logs["1"]:
+        pytest.skip("the processes cannot map each other's GPU memory here")
 
 
 @_variants("variant", ["staged", "kk_staged"])
@@ -1035,11 +1053,12 @@ write_dump all custom f.dump id fx fy fz modify sort id format float %.17g
     assert np.abs(forces["auto"] - forces["base"]).max() <= 1e-10 * max(1.0, np.abs(forces["base"]).max())
 
 
-@_variants("variant", ALL)
-def test_lammps_md_with_rebuilds_matches_turbomace(tmp_path, model_path, variant):
+@_variants("variant,peer", [(v, "0") for v in ALL] + [("staged", "1")])
+def test_lammps_md_with_rebuilds_matches_turbomace(tmp_path, monkeypatch, model_path, variant, peer):
     """NVE with neighbour-list rebuilds every few steps on two ranks (atoms migrate, the ghosts and the exchanged
     rows, images of own rows and MPI peers, change): the final forces equal turbomace.compute on the final
-    positions."""
+    positions, through host memory and with the halo copied from GPU to GPU (``peer``)."""
+    monkeypatch.setenv("TM_LAMMPS_PEER", peer)
     PLUGIN, RUN, extra = lammps_variant(variant)
     from ase import Atoms
     from ase.io import write
@@ -1069,7 +1088,7 @@ write_dump all custom final.dump id type x y z fx fy fz modify sort id format fl
     assert builds and int(builds[-1].split("=")[1].split()[0]) >= 2, builds
     if variant == "plain":
         assert "GPU-aware MPI exchange" in out
-    if variant == "staged":
+    if variant == "staged" and peer == "0":
         assert "host-staged MPI exchange" in out
     d = np.loadtxt(tmp_path / "final.dump", skiprows=9)
     numbers = np.array([(1, 6, 8)[int(t) - 1] for t in d[:, 1]])

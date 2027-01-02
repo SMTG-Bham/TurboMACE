@@ -48,7 +48,7 @@ The log names the version and commit of the TurboMACE library that ran, for exam
 
 ## MPI, Metal and KOKKOS
 
-Run one MPI rank per CUDA GPU. Halo exchange stages through host memory by default. Use `gpu_aware yes` only with a verified CUDA-aware MPI transport. BlueBEAR's Open MPI needs UCX (`--mca pml ucx`) for device buffers. With conda-forge Open MPI, check that UCX has CUDA support and Open MPI's CUDA collectives are enabled. `ghbuf no` reduces CUDA backward-pass memory when needed. `chunk N` limits a halo message to N feature columns: by default the CPU sends each layer input in one message and a GPU at most 256 columns.
+Run one MPI rank per CUDA GPU. Ranks of one machine copy the halo from GPU to GPU if their processes can map each other's GPU memory (CUDA IPC). The start-up line then names the GPU to GPU exchange. This also works when each rank sees only its own GPU. Where a process cannot map the memory of another one, and across machines, the halo goes through host memory (`TM_LAMMPS_PEER=0` always). Use `gpu_aware yes` only with a verified CUDA-aware MPI transport. BlueBEAR's Open MPI needs UCX (`--mca pml ucx`) for device buffers. With conda-forge Open MPI, check that UCX has CUDA support and Open MPI's CUDA collectives are enabled. `ghbuf no` reduces CUDA backward-pass memory when needed. `chunk N` limits a halo message to N feature columns: by default the CPU sends each layer input in one message and a GPU at most 256 columns.
 
 Metal supports fp32 and exchanges halo features through host memory. Ranks on a single Mac share its GPU. Use the same MPI compiler as LAMMPS for the plugin (`-DMPI_CXX_COMPILER=...`). Multi-Mac runs are unqualified.
 
