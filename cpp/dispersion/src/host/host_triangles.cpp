@@ -1,6 +1,7 @@
 #include "host_triangles.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cfloat>
 #include <cmath>
 #include <memory>
@@ -437,6 +438,69 @@ int thread_id() {
 #endif
 }
 
+// Which thread takes which part of which centre. A thread copies the sites of a centre before its first part of it, and
+// that takes about as long as a part. So it stays with a centre until no part is left and then begins another one. With
+// none left, it helps where the most parts are left for each thread. The results do not depend on these choices.
+template <class Job>
+class Turns {
+ public:
+  static constexpr std::size_t kNone = SIZE_MAX;
+
+  Turns(const std::vector<Job>& jobs, std::size_t threads)
+      : jobs_(jobs), threads_(threads), taken_(jobs.size()), helpers_(jobs.size()) {
+    for (const Job& job : jobs) parts_ += job.parts;
+  }
+
+  // The next part for a thread at the centre ``job`` (kNone before its first one); false without any.
+  bool next(std::size_t thread, std::size_t& job, std::int32_t& part) {
+    if (job == kNone) go(job, jobs_.size() > threads_ ? another() : first(thread));
+    while (job != kNone) {
+      part = taken_[job].fetch_add(1, std::memory_order_relaxed);
+      if (part < jobs_[job].parts) return true;
+      helpers_[job].fetch_sub(1, std::memory_order_relaxed);
+      go(job, another());
+    }
+    return false;
+  }
+
+ private:
+  const std::vector<Job>& jobs_;
+  std::size_t threads_;
+  double parts_ = 0.0;
+  std::atomic<std::size_t> begun_{0};
+  std::vector<std::atomic<std::int32_t>> taken_, helpers_;  // parts of each centre, and threads at it
+
+  void go(std::size_t& job, std::size_t to) {
+    job = to;
+    if (to != kNone) helpers_[to].fetch_add(1, std::memory_order_relaxed);
+  }
+
+  // With at least as many threads as centres, each centre begins with its share of the threads.
+  std::size_t first(std::size_t thread) const {
+    const double place = (static_cast<double>(thread) + 0.5) / static_cast<double>(threads_) * parts_;
+    double before = 0.0;
+    for (std::size_t j = 0; j < jobs_.size(); ++j) {
+      before += jobs_[j].parts;
+      if (before > place) return j;
+    }
+    return kNone;
+  }
+
+  std::size_t another() {
+    for (std::size_t j; (j = begun_.fetch_add(1, std::memory_order_relaxed)) < jobs_.size();) {
+      if (taken_[j].load(std::memory_order_relaxed) == 0) return j;
+    }
+    std::size_t best = kNone;
+    double most = 1.0;  // fewer parts are done before the sites are copied
+    for (std::size_t j = jobs_.size() - std::min(jobs_.size(), 2 * threads_); j < jobs_.size(); ++j) {
+      const std::int32_t left = jobs_[j].parts - taken_[j].load(std::memory_order_relaxed);
+      const double each = static_cast<double>(left) / (1 + helpers_[j].load(std::memory_order_relaxed));
+      if (each > most) most = each, best = j;
+    }
+    return best;
+  }
+};
+
 }  // namespace
 
 bool HostTriangles::add(const AtomColumns& columns, const TriangleParameters& p, const TriangleWeights& weights,
@@ -474,10 +538,10 @@ bool HostTriangles::add(const AtomColumns& columns, const TriangleParameters& p,
   double total = 0.0;
   for (double value : work) total += value;
   const double most = std::max(total / 4096.0, 4.0e5);
-  parts_.clear();
+  jobs_.clear();
   for (std::int32_t i : columns.order()) {
     const auto parts = static_cast<std::int32_t>(std::ceil(work[static_cast<std::size_t>(i)] / most));
-    for (std::int32_t k = 0; k < parts; ++k) parts_.push_back({i, k, parts});
+    if (parts > 0) jobs_.push_back({i, parts});
   }
 
   // For each atom its gradient, dE/dCN and share of the energy, and the energy of the centres; then the virial.
@@ -490,6 +554,7 @@ bool HostTriangles::add(const AtomColumns& columns, const TriangleParameters& p,
 #endif
   if (sums_.size() < threads) sums_.resize(threads);
   for (auto& sum : sums_) sum.clear();
+  Turns<Job> turns(jobs_, threads);
   const bool split = out.split != nullptr;
   bool fits = true;
   std::uint64_t candidates = 0, accepted = 0, skipped = 0;
@@ -498,33 +563,32 @@ bool HostTriangles::add(const AtomColumns& columns, const TriangleParameters& p,
     std::vector<std::int64_t>& sum = sums_[static_cast<std::size_t>(thread_id())];
     sum.assign(size, 0);
     Centre centre;
-    std::int32_t ready = -1;  // the atom whose sites ``centre`` holds
     Whole whole;
     TriangleCounts found;
-#pragma omp for schedule(dynamic, 1)
-    for (std::int64_t k = 0; k < static_cast<std::int64_t>(parts_.size()); ++k) {
-      const Part& part = parts_[static_cast<std::size_t>(k)];
-      const auto i = static_cast<std::size_t>(part.atom);
-      if (ready != part.atom) {
-        ready = part.atom;
+    std::size_t at = Turns<Job>::kNone, ready = at;  // the centre of this thread, and the one whose sites it has
+    for (std::int32_t part; turns.next(static_cast<std::size_t>(thread_id()), at, part);) {
+      const auto i = static_cast<std::size_t>(jobs_[at].atom);
+      if (ready != at) {
+        ready = at;
         centre.collect(columns, i, p, reach);
         const double* radii = damp.data() + static_cast<std::size_t>(columns.species(i)) * S;
         if (usual) centre.prepare<true>(i, p, weights, radii, derivatives);
         else centre.prepare<false>(i, p, weights, radii, derivatives);
       }
       if (centre.sites == 0) continue;
-      for (std::size_t s = 0; s < kSums; ++s) std::fill_n(centre.sums[s], centre.sites, 0.0);
       // parts of about the same number of pairs of sites
       const std::size_t vectors = centre.sites / W;
-      const auto from = [&](std::int32_t q) {
-        return q == part.parts ? vectors
-                               : static_cast<std::size_t>(static_cast<double>(vectors) *
-                                                          (1.0 - std::sqrt(1.0 - static_cast<double>(q) / part.parts)));
+      const auto from = [&, parts = jobs_[at].parts](std::int32_t q) {
+        return q == parts ? vectors
+                          : static_cast<std::size_t>(static_cast<double>(vectors) *
+                                                     (1.0 - std::sqrt(1.0 - static_cast<double>(q) / parts)));
       };
+      const std::size_t begin = from(part), end = from(part + 1);
+      // both sites of a pair are at ``begin`` or behind it
+      for (std::size_t s = 0; s < kSums; ++s) std::fill_n(centre.sums[s] + begin * W, centre.sites - begin * W, 0.0);
       double energy = 0.0;
       const auto run = [&](auto level) {
         constexpr Level L = decltype(level)::value;
-        const std::size_t begin = from(part.part), end = from(part.part + 1);
         if (usual) run_centre<L, true>(centre, begin, end, p, weights, damp.data(), energy, found);
         else run_centre<L, false>(centre, begin, end, p, weights, damp.data(), energy, found);
       };
@@ -536,7 +600,7 @@ bool HostTriangles::add(const AtomColumns& columns, const TriangleParameters& p,
       whole.add(sum[kPerAtom * i + 5], energy, kUnit);
       if (split) whole.add(sum[kPerAtom * i + 4], energy / 3.0, kUnit);
       if (!derivatives && !split) continue;
-      for (std::size_t s = 0; s < centre.sites; ++s) {
+      for (std::size_t s = begin * W; s < centre.sites; ++s) {
         const double e = centre.sums[kShare][s];
         if (centre.atom[s] < 0 || e == 0.0) continue;
         std::int64_t* to = sum.data() + kPerAtom * static_cast<std::size_t>(centre.atom[s]);
