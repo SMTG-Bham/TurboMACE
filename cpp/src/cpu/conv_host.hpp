@@ -1501,10 +1501,17 @@ struct ConvSendMap {
   std::vector<int32_t> slot;    // [E] the edge's row among those of its block
   std::vector<int64_t> first;   // [blocks + 1] rows before each block
   std::vector<int64_t> ptr, rows;  // rows of sender s in block order: rows[ptr[s]..ptr[s + 1])
+  // The blocks run in waves, whose rows are summed before the next ones take their place: blocks waves[w]..waves[w + 1)
+  // and, in the same order as there, the senders with rows among them, who[who_ptr[w]..who_ptr[w + 1]).
+  std::vector<int64_t> waves, who_ptr;
+  std::vector<int32_t> name, who;  // (name: the sender of each row)
+  int64_t wave_rows = 0;           // the most rows of a wave
+  int64_t per_wave = -1;           // rows asked for
+  std::vector<int64_t> next;       // [N] the sender's next row, during the pass
   // The edges by sender, row by row in that order: those of rows[q] are edges[eptr[q]..eptr[q + 1]). Empty until
   // needed.
   std::vector<int64_t> eptr, edges;
-  std::vector<real> buf;
+  std::vector<real, AlignedAlloc<real, true>> buf;  // the rows of a wave: the threads that write them touch the pages first
 };
 // Partial fusion. TM_CONV_FUSE_PART=0: one edge without a unique reverse edge sends the whole graph to the
 // separate sender pass, as before (A/B). On a symmetric list both give the same fused pass, bit for bit.
@@ -1636,6 +1643,8 @@ struct ConvOp : Op {
   // Partial fusion: the partial map of this graph, or null when the op cannot fuse (weights that depend on
   // the direction, or no pair at all). `shared`: the engine's map, verified at most once per compute call.
   ConvSendMap smap_;
+  size_t workspace_bytes() const override { return smap_.buf.capacity() * sizeof(real); }
+  void release_workspace() override { decltype(smap_.buf)().swap(smap_.buf); }
   // Sizes of the blocks for n receivers, from the last block to the first: up to TM_CONV_BLOCK receivers, and the last
   // blocks are smaller, `each` of every size, so that threads finish together.
   static std::vector<int64_t> block_sizes(int64_t n, int each) {
@@ -1720,8 +1729,42 @@ struct ConvOp : Op {
       M.blocks.push_back(int64_t(M.nodes.size()));
     }
   }
+  // Rows of dE/dH in memory at a time (TM_CONV_WAVE per thread, 0: those of the whole graph). Enough for an even load
+  // of the threads, about 14 blocks of 32 receivers each in a solid. All rows would take as much as the rest of a large
+  // call, 40 to 60 KB per atom for MACE-MPA-0 in fp32. The sums do not depend on it.
+  static int64_t rows_per_wave() {
+    const int64_t v = env_int("TM_CONV_WAVE", 8192);
+    if (v <= 0) return INT64_MAX / 4;
+#ifdef TURBOMACE_OPENMP
+    return v * omp_get_max_threads();
+#else
+    return v;
+#endif
+  }
+  // Cuts the blocks into waves of at most that many rows (or one block). The sums of sum_rows do not depend on the cuts.
+  static void set_waves(ConvSendMap& M, int64_t per_wave) {
+    if (M.per_wave == per_wave) return;
+    M.per_wave = per_wave;
+    M.waves.assign(1, 0);
+    M.who_ptr.assign(1, 0);
+    M.who.clear();
+    M.wave_rows = 0;
+    const int64_t nb = int64_t(M.first.size()) - 1;
+    std::vector<int64_t> seen(size_t(M.N), -1);  // the last wave with rows of the sender
+    for (int64_t b0 = 0; b0 < nb; b0 = M.waves.back()) {
+      const int64_t r0 = M.first[size_t(b0)];
+      int64_t b1 = b0 + 1;
+      while (b1 < nb && M.first[size_t(b1 + 1)] - r0 <= per_wave) ++b1;
+      for (int64_t r = r0; r < M.first[size_t(b1)]; ++r)
+        if (int64_t& w = seen[size_t(M.name[size_t(r)])]; w != b0) w = b0, M.who.push_back(M.name[size_t(r)]);
+      std::sort(M.who.begin() + M.who_ptr.back(), M.who.end());
+      M.waves.push_back(b1);
+      M.who_ptr.push_back(int64_t(M.who.size()));
+      M.wave_rows = std::max(M.wave_rows, M.first[size_t(b1)] - r0);
+    }
+  }
   // The map of this graph, kept while its edges are the same, and its species and systems where the blocks follow them.
-  const ConvSendMap& send_map(const Graph& g) {
+  ConvSendMap& send_map(const Graph& g) {
     ConvSendMap& M = smap_;
     const int64_t N = g.N, E = g.E;
     if (M.N == N && M.E == E && M.spatial == g.spatial &&
@@ -1776,6 +1819,10 @@ struct ConvOp : Op {
     for (int64_t b = 0; b < nb; ++b)
       for (size_t k = 0; k < names[size_t(b)].size(); ++k)
         M.rows[size_t(cur[size_t(names[size_t(b)][k])]++)] = M.first[size_t(b)] + int64_t(k);
+    M.name.clear();
+    M.name.reserve(M.rows.size());
+    for (const auto& name : names) M.name.insert(M.name.end(), name.begin(), name.end());
+    M.per_wave = -1;
     if (env_flag("TM_DEBUG"))
       std::fprintf(stderr, "conv backward: %lld blocks of receivers, %.1f sender rows and %.1f edges per atom\n",
                    (long long)nb, double(M.rows.size()) / double(N), double(E) / double(N));
@@ -2981,26 +3028,35 @@ struct ConvOp : Op {
     gr[a.e] += sum * a.inv_h;
   }
 #endif
-  // dE/dH of each sender: the sum of its rows in the order of the blocks.
-  void sum_rows(const ConvSendMap& M, const real* buf, real* GH, int64_t N, bool set) {
+  // dE/dH of the senders of wave w, whose rows are in buf: the sum of each one's rows in the order of the blocks. With
+  // set, a sender's first row follows zeros.
+  void sum_rows(ConvSendMap& M, size_t w, const real* buf, real* GH, int64_t N, bool set) {
     const int64_t idim = ir_in.dim;
+    const int32_t* const who = M.who.data() + M.who_ptr[w];
+    const int64_t count = M.who_ptr[w + 1] - M.who_ptr[w];
+    const int64_t r0 = M.first[size_t(M.waves[w])], r1 = M.first[size_t(M.waves[w + 1])];
     TM_PC_REGION_BEGIN;
-    TM_CONV_LOOP(s, N, 16) {
+    TM_CONV_LOOP(i, count, 16) {
       TM_PC_BEGIN;
-      const int64_t* const q0 = M.rows.data() + M.ptr[size_t(s)];
-      const int64_t* const q1 = M.rows.data() + M.ptr[size_t(s + 1)];
+      const int64_t s = who[i];
+      const int64_t* const q0 = M.rows.data() + M.next[size_t(s)];
+      const int64_t* const end = M.rows.data() + M.ptr[size_t(s + 1)];
+      const int64_t* q1 = q0;
+      while (q1 < end && *q1 < r1) ++q1;
+      const bool fresh = set && M.next[size_t(s)] == M.ptr[size_t(s)];
       for (size_t b = 0; b < ir_in.b.size(); ++b) {
         const int64_t off = ir_in.b[b].off, w = ir_in.block_dim(int(b));
         real* __restrict dst = GH + N * off + s * w;
-        if (set) std::fill(dst, dst + w, real(0));
+        if (fresh) std::fill(dst, dst + w, real(0));
         for (const int64_t* q = q0; q < q1; ++q) {
-          const real* __restrict src = buf + *q * idim + off;
+          const real* __restrict src = buf + (*q - r0) * idim + off;
           for (int64_t k = 0; k < w; ++k) dst[k] += src[k];
         }
       }
+      M.next[size_t(s)] += q1 - q0;
       TM_PC(Sender);
     }
-    TM_CONV_LOOP_END(s)
+    TM_CONV_LOOP_END(i)
     TM_PC_REGION_END(false);
   }
   // The backward of edge a.e, which reads H of node a.s and dE/dout of node n: dE/dY and dE/dr of the edge and, with
@@ -3100,41 +3156,56 @@ struct ConvOp : Op {
     real* gr = eng.val(eng.r_id).grad.data();
     std::vector<int64_t> woff;
     for (const Instr& I : ins) woff.push_back(R.R->spline_slot(I.w_off));
-    const ConvSendMap& M = send_map(g);
+    ConvSendMap& M = send_map(g);
     if (by_sender(N)) {
       send_edges(g);
       backward_senders(M, g, R, layout, n_out, woff.data(), H, GO, Yd, Yg, nY, Hv.grad.data(), gr, ovw(0));
       return true;
     }
-    smap_.buf.resize(size_t(M.first.back() * idim) + 64);
-    real* const buf = reinterpret_cast<real*>((reinterpret_cast<uintptr_t>(smap_.buf.data()) + 63) & ~uintptr_t(63));
-    const int64_t nb = int64_t(M.first.size()) - 1;
-    TM_PC_REGION_BEGIN;
-    TM_CONV_LOOP(b, nb, 1) {
-      TM_PC_BEGIN;
-      thread_local ScratchBuf Tb, gT;
-      Tb.resize(size_t(n_pairs_total));
-      gT.resize(size_t(n_pairs_total));
-      real* const rows = buf + M.first[size_t(b)] * idim;
-      std::fill(rows, buf + M.first[size_t(b + 1)] * idim, real(0));
-      for (int64_t i = M.blocks[size_t(b)]; i < M.blocks[size_t(b + 1)]; ++i) {
-        const int64_t n = M.nodes[size_t(i)];
-        for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
-          if (!R.active(g, e)) continue;
-          RowEdge a;
-          a.plain = layout == 2;
-          a.n_out = n_out;
-          a.row = R.R->spline_row_d(g, e, a.t, &a.inv_h);
-          a.e = e, a.s = g.sender[e];
-          edge_backward(a, woff.data(), layout == 4, N, n, H, GO, Yd, Yg, nY, Tb.p, gT.p,
-                        rows + M.slot[size_t(e)] * idim, gr);
-        }
-      }
-      TM_PC(Recv);
+    set_waves(M, rows_per_wave());
+    const size_t need = size_t(M.wave_rows * idim) + 64;
+    if (M.buf.size() < need) {
+      decltype(M.buf)().swap(M.buf);  // (nothing to keep)
+      M.buf.resize(need);
     }
-    TM_CONV_LOOP_END(b)
-    TM_PC_REGION_END(false);
-    sum_rows(M, buf, Hv.grad.data(), N, ovw(0));
+    real* const buf = reinterpret_cast<real*>((reinterpret_cast<uintptr_t>(M.buf.data()) + 63) & ~uintptr_t(63));
+    M.next.assign(M.ptr.begin(), M.ptr.end() - 1);
+    for (size_t w = 0; w + 1 < M.waves.size(); ++w) {
+      const int64_t b0 = M.waves[w], nb = M.waves[w + 1] - b0;
+      real* const base = buf - M.first[size_t(b0)] * idim;
+      TM_PC_REGION_BEGIN;
+      TM_CONV_LOOP(k, nb, 1) {
+        TM_PC_BEGIN;
+        const int64_t b = b0 + k;
+        thread_local ScratchBuf Tb, gT;
+        Tb.resize(size_t(n_pairs_total));
+        gT.resize(size_t(n_pairs_total));
+        real* const rows = base + M.first[size_t(b)] * idim;
+        std::fill(rows, base + M.first[size_t(b + 1)] * idim, real(0));
+        for (int64_t i = M.blocks[size_t(b)]; i < M.blocks[size_t(b + 1)]; ++i) {
+          const int64_t n = M.nodes[size_t(i)];
+          for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
+            if (!R.active(g, e)) continue;
+            RowEdge a;
+            a.plain = layout == 2;
+            a.n_out = n_out;
+            a.row = R.R->spline_row_d(g, e, a.t, &a.inv_h);
+            a.e = e, a.s = g.sender[e];
+            edge_backward(a, woff.data(), layout == 4, N, n, H, GO, Yd, Yg, nY, Tb.p, gT.p,
+                          rows + M.slot[size_t(e)] * idim, gr);
+          }
+        }
+        TM_PC(Recv);
+      }
+      TM_CONV_LOOP_END(k)
+      TM_PC_REGION_END(false);
+      sum_rows(M, w, buf, Hv.grad.data(), N, ovw(0));
+    }
+    if (ovw(0))  // (atoms that send to none)
+      for (int64_t s = 0; s < N; ++s)
+        if (M.ptr[size_t(s)] == M.ptr[size_t(s + 1)])
+          for (size_t b = 0; b < ir_in.b.size(); ++b)
+            std::fill_n(Hv.grad.data() + N * ir_in.b[b].off + s * ir_in.block_dim(int(b)), ir_in.block_dim(int(b)), real(0));
     return true;
   }
   template <int CC>
