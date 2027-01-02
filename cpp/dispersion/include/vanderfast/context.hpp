@@ -100,6 +100,8 @@ struct ContextStats {
   std::int64_t allocations = 0;
   std::size_t device_bytes = 0;
   std::int64_t capacity_edges = 0;
+  std::int64_t charge_iterations = 0;  // of D4's last evaluation, for the charges
+  std::int64_t charge_waves = 0;       // 1 if it stored no matrix for them
 };
 
 struct DeviceInfo {
