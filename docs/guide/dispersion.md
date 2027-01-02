@@ -26,7 +26,7 @@ The corrected model returns total energies, forces and stress through the usual 
 
 Set `method` to a functional name from the bundled tables. BJ damping covers the most functionals; D2, zero and D3M damping cover fewer, and an unknown name raises `ValueError`. Otherwise give explicit damping `parameters` in atomic units, with `a2` in bohr. `resolved_parameters` shows the values in use.
 
-`atm=True` or `False` switches the three-body Axilrod–Teller–Muto term of D3 and D4. It costs much more than the pairwise term. Explicit `parameters` set it through their own `s9`, so do not combine them with `atm`.
+`atm=True` or `False` switches the three-body Axilrod–Teller–Muto term of D3 and D4. It costs much more than the pairwise term. In MD you can [evaluate it every few steps](md.md#evaluate-d4-or-the-three-body-term-every-few-steps). Explicit `parameters` set it through their own `s9`, so do not combine them with `atm`.
 
 `cutoff={"disp2": ..., "disp3": ..., "cn": ...}` overrides the pairwise, three-body and coordination-number cutoffs in Å. The defaults are 31.8 Å, 21.2 Å and 21.2 Å (15.9 Å for D4 coordination numbers). Shorter cutoffs change the energy and forces. `skin` (Å, default 0.5) is the dispersion neighbour-list skin, independent of the MACE skin.
 
