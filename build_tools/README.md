@@ -138,6 +138,9 @@ with a missing `libcublas.so.12` unless `torch` is imported first.
 
 Set `TURBOMACE_NATIVE=ON` only for machine-specific experiments and record it with
 the results. Avoid comparing portable and native builds as if their flags match.
+The extension and its host mesh, D3/D4 and FourierD3 libraries use the build
+machine's CPU instructions. LAMMPS keeps its own CPU target. Building both
+with this option compiles separate host libraries for LAMMPS.
 A native build may have a single `_core` module named `base` that uses AVX2
 and FMA. Check `extension.cpu_compile_features` in `turbomace doctor --json`
 for the selected module's vector features. These describe the compilation

@@ -28,6 +28,9 @@
   Rounding can change. Set `TM_LAMMPS_SEARCH=0` for the LAMMPS list. `pair_style turbomace/kk` keeps the list of
   KOKKOS, which is built on the GPU.
 
+- `TURBOMACE_NATIVE=ON` now targets the build machine's CPU for the Python extension's mesh, D3/D4 and FourierD3
+  libraries as well. This can change rounding. The default build and the LAMMPS CPU target are unchanged (#1418).
+
 - `FixInternals`, and `FixBondLengths` with more than eight connected bonds (more than three on CUDA), are solved in one
   native loop on the CPU and one kernel on CUDA instead of thousands of tensor operations per MD step. On one CPU core a
   step of 13 atoms with a fixed bond and angle takes 0.4 ms instead of 7.8, and with 12 connected bonds 0.4 ms instead
