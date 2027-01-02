@@ -1582,8 +1582,8 @@ int64_t CudaEngineImpl::tiled_need(int64_t N, int64_t Ne, bool grads, int64_t ro
 // materialise a counts-only graph's edges for this call (5 bytes per edge: senders and packed image shifts) instead of
 // regenerating them in each of the four passes, when the plan as chosen, the edges, the next call's counts-only
 // neighbour search (model._COUNTS_SEARCH_BYTES_PER_ATOM, 300 bytes per atom, so compute() keeps the workspace beside
-// it) and a 3 GiB reserve fit in free device memory plus what the engine holds. Never with the host offload, a domain
-// halo or a graph of 2^31 edges or more (those are tested with regenerated tiles only).
+// it) and a 3 GiB reserve fit in free device memory plus what the engine holds. Never with the host offload (memory is
+// short then) or a graph of 2^31 edges or more.
 // Whether the edges of a counts-only graph fit materialised beside the plan with the current tile_keep (the estimate
 // of choose_regen_once, also used by choose_keep under TM_KEEP_REGEN): the plan, the edges (5 bytes each), the next
 // call's counts-only search (300 bytes per atom) and a 3 GiB reserve within room = free + held, and the conv's
@@ -1608,10 +1608,10 @@ bool CudaEngineImpl::regen_once_fits(int64_t N, int64_t Ne, bool grads, int64_t 
   return on;
 }
 
-// regenerate once is possible at all this call (its mode, a tiled call with gradients, no host offload or halo, int32
-// edge ids; beyond them the tiles regenerate their edges)
+// regenerate once is possible at all this call (its mode, a tiled call with gradients, no host offload, int32 edge ids;
+// beyond them the tiles regenerate their edges)
 bool CudaEngineImpl::regen_once_possible(int64_t Ne, bool grads, int64_t rows) const {
-  return regen_once_mode != 0 && rows && grads && !h_offload && !halo.on && Ne < (int64_t(1) << 31);
+  return regen_once_mode != 0 && rows && grads && !h_offload && Ne < (int64_t(1) << 31);
 }
 
 int64_t CudaEngineImpl::made_edges_held() const {
@@ -1623,7 +1623,7 @@ int64_t CudaEngineImpl::made_edges_held() const {
 bool CudaEngineImpl::choose_regen_once(int64_t N, int64_t Ne, bool grads, int64_t rows) {
   if (regen_once_mode == 0 || !rows || !grads) return false;
   if (regen_once_mode == 2) return true;
-  if (!regen_once_possible(Ne, grads, rows)) return false;  // (memory is short with the offload or a halo)
+  if (!regen_once_possible(Ne, grads, rows)) return false;
   size_t free_b = 0, total_b = 0;
   CK(cudaMemGetInfo(&free_b, &total_b));
   const int64_t held = room_held("regen once", free_b) + made_edges_held();

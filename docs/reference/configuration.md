@@ -642,7 +642,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_NL_RELEASE=1` | Release engine workspace before large neighbour-list rebuilds (from 2²⁰ atoms). |
 | `TM_OPT_RELEASE=0` | Keep engine workspace during the first large CUDA optimiser step when engine reservation is disabled. |
 | `TM_REBUILD_LEARN=0` | Ignore prior post-rebuild allocation failures when choosing whether to release workspace. |
-| `TM_REGEN_ONCE=0/1/2` | Control CUDA edge materialisation on fully tiled counts-only graphs. Choose never (0), when memory permits (1, default), or always (2). |
+| `TM_REGEN_ONCE=0/1/2` | Control CUDA edge materialisation on fully tiled counts-only graphs. Choose never (0), when memory permits (1, default), or always (2). The edges take 5 bytes each and stay for the later calls on the same graph, such as the MD steps between two neighbour lists. |
 | `TM_TILE_DEV_KEEP=0` | Disable extra device retention of tiles outside the host-keep budget. |
 | `TM_TILE_GROW_SHARE=x`, `TM_TILE_REGROW_SHARE=x` | Set fractions of estimated and measured headroom for CUDA tile growth (both default 0.9). |
 | `TM_TILE_GROW=0` | Keep initial CUDA tile sizes within the planner's 15% margin. |
