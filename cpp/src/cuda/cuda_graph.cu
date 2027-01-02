@@ -411,6 +411,16 @@ bool CudaEngineImpl::owned_view() const {
          !checkpoint && !lr && !alch && !repeated_weights && !sender_chunk;
 }
 
+bool CudaEngineImpl::tiles_atomic(int64_t rows) {
+  // (read on every call: the tests change it. Explicit dE/dH rows or sender kernels keep theirs, as does a domain's
+  // one tile, which runs as an untiled graph)
+  if (rows <= 0 || env_int("TM_TILE_ATOMIC", 1) == 0 || gh_mode >= 0 || h_offload || checkpoint || hx > 0 || alch ||
+      repeated_weights || (halo.on && rows >= tile_cover()))
+    return false;
+  return conv_tiles_atomic(*this, rows) &&
+         std::none_of(ops.begin(), ops.end(), [](const auto& op) { return op->tag == "edge_mlp"; });
+}
+
 // node sort keys: species, ghosts (rows from owned on, input order) after the owned rows
 static __global__ void k_split_key(int64_t n, int64_t owned, int n_el, const int32_t* __restrict__ sp, int32_t* key) {
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -1014,8 +1024,9 @@ void CudaEngineImpl::build_tiles() {
   const int64_t NA = tile_cover();  // the owned rows only when the ghosts are skipped
   // One tile of all owned rows with graph-sized geometry, whose convs add dE/dH in their receiver pass: nothing
   // reads its sender lists (a conv that does after all builds them, whole_lists), so a new graph skips their sort.
-  const bool unread = geo_off && conv_whole_all(*this) &&
-                      std::none_of(ops.begin(), ops.end(), [](const auto& op) { return op->tag == "edge_mlp"; });
+  // Tiles whose convs and forces add to the senders directly read none either (tile_ga).
+  const bool unread = tile_ga || (geo_off && conv_whole_all(*this) &&
+                                  std::none_of(ops.begin(), ops.end(), [](const auto& op) { return op->tag == "edge_mlp"; }));
   const int64_t kind = lazy_lists ? 1 : unread ? 2 : 0;
   // A rebuild can change the maximum tile size even at the same N, edge count and public version.
   if (tile_key[0] == graph_epoch && tile_key[1] == active_tile_rows && tile_key[2] == kind && tile_key[3] == NA &&
@@ -1030,19 +1041,14 @@ void CudaEngineImpl::build_tiles() {
     tile_max_edges = std::max(tile_max_edges, row_ptr_h[size_t(std::min(NA, (t + 1) * R))] - seg[size_t(t)]);
   }
   seg[size_t(T)] = Ne;
-  if (lazy_lists) {  // only the ranges; each tile's lists are built when needed (tile_lists)
+  if (kind) {  // only the ranges; each tile's lists are built when needed (tile_lists)
     t_snodes = DBuf<int32_t>();
     t_sedges = DBuf<int32_t>();
     t_sptr = DBuf<int64_t>();
     for (int64_t t = 0; t < T; ++t) tiles.push_back({t * R, std::min(NA, (t + 1) * R), 0, 0, 0});
-    tile_key[0] = graph_epoch;
-    tile_key[1] = active_tile_rows;
-    tile_key[2] = 1;
-    tile_key[3] = NA;
-    return;
+  } else {
+    build_sender_lists(R, seg, tiles, t_snodes, t_sptr, t_sedges, NA);
   }
-  if (unread) tiles.push_back({0, NA, 0, 0, 0});
-  else build_sender_lists(R, seg, tiles, t_snodes, t_sptr, t_sedges, NA);
   tile_key[0] = graph_epoch;
   tile_key[1] = active_tile_rows;
   tile_key[2] = kind;
@@ -1632,8 +1638,8 @@ void CudaEngineImpl::materialise_edges() {
 
 // One tile's edges stable-sorted by sender (the same order build_tiles gives), its senders and where their
 // edges start, in tile-sized buffers; costs a sort and one host sync per tile and pass.
-void CudaEngineImpl::tile_lists(const Tile& t, int b, const int32_t* snd) {
-  if (!lazy_lists) return;
+void CudaEngineImpl::tile_lists(const Tile& t, int b, const int32_t* snd, bool now) {
+  if (!now && (!lazy_lists || tile_ga)) return;
   if (!snd) snd = gv.sender.p;
   DBuf<int32_t>& ts_sedges = b ? ts_sedges1 : this->ts_sedges;  // (the list set this call fills)
   DBuf<int32_t>& ts_snodes = b ? ts_snodes1 : this->ts_snodes;

@@ -431,6 +431,16 @@ __global__ void k_tile_send_forces(int64_t ns, const int32_t* __restrict__ snode
   const int64_t s = fperm ? fperm[snodes[b]] : snodes[b];
   for (int a = 0; a < 3; ++a) f[3 * s + a] += fs[a];
 }
+// the same without sender lists (tile_ga): every edge of the tile adds to its sender atomically
+__global__ void k_tile_send_forces_atomic(int64_t ne, const int32_t* __restrict__ sender, const double* __restrict__ dvec,
+                                          double* f, const int64_t* __restrict__ fperm) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i >= ne) return;
+  const double d[3] = {dvec[3 * i], dvec[3 * i + 1], dvec[3 * i + 2]};
+  if (d[0] == 0.0 && d[1] == 0.0 && d[2] == 0.0) return;  // (an edge of the skin)
+  const int64_t s = fperm ? fperm[sender[i]] : sender[i];
+  for (int a = 0; a < 3; ++a) atomicAdd(f + 3 * s + a, d[a]);
+}
 // Per-atom virial (set_atom_virial_output): half of each edge's symmetrised vec (x) dE/dvec to each end, summed
 // per atom in a fixed order (its receiver edges, then its sender edges)
 __device__ __forceinline__ void add_half_sym(double* W, const double* v, const double* g) {
@@ -479,6 +489,15 @@ __global__ void k_tile_atom_virial_send(int64_t ns, const int32_t* __restrict__ 
   }
   const int64_t s = snodes[b];
   for (int k = 0; k < 9; ++k) w[9 * s + k] += W[k];
+}
+// the same without sender lists (tile_ga)
+__global__ void k_tile_atom_virial_atomic(int64_t ne, const int32_t* __restrict__ sender, const double* __restrict__ vec,
+                                          const double* __restrict__ dvec, double* w) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i >= ne) return;
+  double W[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+  add_half_sym(W, vec + 3 * i, dvec + 3 * i);
+  for (int k = 0; k < 9; ++k) atomicAdd(w + 9 * int64_t(sender[i]) + k, W[k]);
 }
 __global__ void k_scatter9(int64_t N, const int64_t* __restrict__ perm, const double* __restrict__ w, double* out) {
   const int64_t j = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -2358,6 +2377,7 @@ template <class Impl> std::map<std::string, int64_t> CudaEngineT<Impl>::memory_r
   m["conv_order_shared"] = E.ord_shared ? 1 : 0;  // with their ordered records in dE/dvec's memory (TM_EDGE_SHARE)
   m["node_forces"] = bytes(E.f_int) + bytes(E.w_node) + bytes(E.tile_w) + bytes(E.vir_acc);
   m["tile_rows_active"] = E.active_tile_rows;
+  m["tile_atomic"] = E.tile_ga;
   m["tile_layers_once"] = std::count_if(E.tsegs.begin(), E.tsegs.end(), [](const auto& ts) { return ts.once; });
   m["domain_tiled"] = E.domain_tiled ? 1 : 0;  // a domain's owned rows did not run as one tile (DomainSystem)
   m["regen_active"] = E.regen_active ? 1 : 0;       // the last call regenerated its tiles' edges
@@ -3024,6 +3044,7 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
         E.choose_checkpoint(N, Ne, grads))
       E.checkpoint = true;
     if (E.checkpoint != ckpt_prev) E.stale_graph();  // a captured graph has the other schedule
+    E.tile_ga = grads && E.tiles_atomic(E.active_tile_rows);
     E.tile_keep = 0;
     const bool lazy = E.choose_lazy(N, Ne, grads, E.active_tile_rows);
     // a graph built counts-only regenerates even after materialise_edges filled its edges in for the host offload's
@@ -3070,8 +3091,8 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
     const size_t gh_n = size_t(std::max<int64_t>(E.gh_rows, 1)) * size_t(E.gh_cols);
     if (!E.gh_active || !E.gh_chunk || !E.active_tile_rows) E.gh_sub_free();  // (tiled receiver blocks only)
     if (env_flag("TM_DEBUG"))
-      fprintf(stderr, "choices: tile_rows %lld offload %d checkpoint %d lazy %d keep %u geo_off %d hkeep %d gh %d chunk %lld rows %lld fixed %d\n",
-              (long long)E.active_tile_rows, int(E.h_offload), int(E.checkpoint), int(E.lazy_lists), E.tile_keep,
+      fprintf(stderr, "choices: tile_rows %lld atomic %d offload %d checkpoint %d lazy %d keep %u geo_off %d hkeep %d gh %d chunk %lld rows %lld fixed %d\n",
+              (long long)E.active_tile_rows, int(E.tile_ga), int(E.h_offload), int(E.checkpoint), int(E.lazy_lists), E.tile_keep,
               int(E.geo_off), int(E.hk_plan), int(E.gh_active), (long long)E.gh_chunk, (long long)E.gh_rows, int(E.gx_plan));
     if (E.gh_edge.p && (!E.gh_active || E.gh_edge.n < gh_n)) {
       E.gh_edge = DBuf<fp>();
@@ -3818,7 +3839,11 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
           if (E.vir_per_sys && S && t.n1 > t.n0)
             k_tile_sys_virial<<<unsigned(S), 128, 9 * 128 * sizeof(double), E.stream>>>(t.n1 - t.n0, t.n0, g.system.p,
                                                                                     E.tile_w.p, E.vir_acc.p);
-          if (E.gv.n_snd)
+          if (E.tile_ga) {
+            if (ne)
+              k_tile_send_forces_atomic<<<nblocks(ne, 128), 128, 0, E.stream>>>(ne, E.gv.sender.p + e0, E.tile_dvec.p,
+                                                                                f_acc, f_perm);
+          } else if (E.gv.n_snd)
             k_tile_send_forces<<<nblocks(E.gv.n_snd, 128), 128, 0, E.stream>>>(
                 E.gv.n_snd, E.gv.snodes.p, E.gv.send_ptr.p, E.gv.send_edges32.p, e0 - E.gv.send_base, E.tile_dvec.p, f_acc,
                 f_perm);  // (row of id q: q + send_base - e0)
@@ -3826,7 +3851,11 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
             if (t.n1 > t.n0)
               k_tile_atom_virial_recv<<<nblocks(t.n1 - t.n0, 128), 128, 0, E.stream>>>(
                   t.n1 - t.n0, t.n0, g.row_ptr.p, e0, E.tile_vec.p, E.tile_dvec.p, E.atom_w.p);
-            if (E.gv.n_snd)
+            if (E.tile_ga) {
+              if (ne)
+                k_tile_atom_virial_atomic<<<nblocks(ne, 128), 128, 0, E.stream>>>(ne, E.gv.sender.p + e0, E.tile_vec.p,
+                                                                                  E.tile_dvec.p, E.atom_w.p);
+            } else if (E.gv.n_snd)
               k_tile_atom_virial_send<<<nblocks(E.gv.n_snd, 128), 128, 0, E.stream>>>(
                   E.gv.n_snd, E.gv.snodes.p, E.gv.send_ptr.p, E.gv.send_edges32.p, e0 - E.gv.send_base, E.tile_vec.p,
                   E.tile_dvec.p, E.atom_w.p);
