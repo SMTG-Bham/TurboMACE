@@ -1085,6 +1085,8 @@ default, `cubic`, `quintic`,
 `xtable` for a CPU transformed-distance spline, or `exact`). Exact evaluation
 has zero coefficient bytes. Shared tables count in each engine using them.
 These figures exclude metadata, temporary buffers and per-edge weights.
+On CPU `conv_basis_table` is a further table, that of the radial network's
+hidden layer, which the first convolution reads (`TM_CONV_BASIS`).
 
 ## CUDA table preparation
 
