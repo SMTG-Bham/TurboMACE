@@ -2276,11 +2276,11 @@ class TurboMACE:
             idx = self._cuda_device_index = int(self.device.split(":")[1]) if ":" in self.device else 0
         return idx
 
-    def _list_radius(self, version, ref):
-        """Name the radius of the next list: the CUDA engine keeps the order of a thin one without counting its edges
-        inside the cutoff (``TM_SKIN_ROWS``)."""
+    def _list_radius(self, version, radius):
+        """Name the radius of the next list (0: not known): the CUDA engine keeps the order of a thin one without
+        counting its edges inside the cutoff (``TM_SKIN_ROWS``)."""
         if not self.is_hip:
-            self.engine.set_list_cutoff(version, ref.get("radius", 0.0))
+            self.engine.set_list_cutoff(version, radius)
 
     def _compute_skin_cuda(self, atoms, ref, cell, pbc, pos, stress, node_energy, features=None, volume=None):
         """:meth:`_launch_skin_cuda` then :meth:`_collect_skin_cuda`: the result dict, or ``None`` when the fast path
@@ -2320,7 +2320,7 @@ class TurboMACE:
             sp, sy, *staged = io.stage([ref["species"], ref["system"]] + host, st, cached)
             sn, rc, sh = staged or edges
             sp, sy = sp.clone(), sy.clone()
-            self._list_radius(ver, ref)
+            self._list_radius(ver, ref.get("radius", 0.0))
             self.prepare_graph(sp, sy, sn, rc, sh, 1, ver)
             self._topo_dev = td = (ver, sp, sy)
         if features is None:
@@ -3040,6 +3040,7 @@ class TurboMACE:
             else:
                 # the engine keeps its own copy of the graph and image indices: free the list before the
                 # engine sizes its buffers
+                self._list_radius(version, self.r_max)
                 self.prepare_graph(species_t, system32, snd, rcv, sh, S, version, positions=pos)
             del snd, rcv, sh
             marks("prepare graph")
@@ -3158,9 +3159,15 @@ class TurboMACE:
             out["forces"] = res["forces"]
         if stress:
             # any cell with a positive volume
-            vol = stress_volumes(cells, pbcs, self.is_polar) if volumes is None else np.asarray(volumes)
-            virial, vol = np.asarray(res["dE_dstrain"]), vol.reshape(-1, 1, 1)
-            out["stress"] = np.divide(virial, vol.astype(virial.dtype), out=np.zeros((len(cells), 3, 3)), where=vol != 0)
+            virial, out["stress"] = np.asarray(res["dE_dstrain"]), np.zeros((len(cells), 3, 3))
+            if len(cells) == 1:  # the array operations below take longer than one structure
+                vol = stress_volume(cells[0], pbcs[0], self.is_polar) if volumes is None else volumes[0]
+                if vol:
+                    out["stress"][0] = virial[0] / vol
+            else:
+                vol = stress_volumes(cells, pbcs, self.is_polar) if volumes is None else np.asarray(volumes)
+                vol = vol.reshape(-1, 1, 1)
+                np.divide(virial, vol.astype(virial.dtype), out=out["stress"], where=vol != 0)
         for k in ("charges", "dipoles", "dipole", "spins", "spin_charge_density", "atom_virial",  # polar;
                   "latent_charges", "les_energy", "les_node_energy"):  # MACELES
             if k in res:

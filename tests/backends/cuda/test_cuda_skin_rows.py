@@ -226,6 +226,19 @@ def test_thin_lists_are_not_counted(lists, monkeypatch, capfd):
 
 
 @default_path
+def test_lists_without_a_skin_are_not_counted(monkeypatch, capfd):
+    """A call that searches anew names the cutoff as its list's radius, also where PyTorch searches."""
+    monkeypatch.delenv("TM_SKIN_ROWS")
+    monkeypatch.setenv("TM_DEBUG", "1")
+    monkeypatch.setenv("TM_NL_ENGINE", "0")  # the search of more than 4,096 atoms
+    m = load(variant_export("residual"), device="cuda", precision="fp32")
+    for a in frames(crystal((5, 5, 5)), 0.0, 3):
+        m.compute(a, skin=0.0)
+    assert "edges active" not in capfd.readouterr().err
+    assert not packed(m)
+
+
+@default_path
 def test_projected_first_layer(monkeypatch, capfd):
     """The projected table of fp64 three-element graphs from 4,096 atoms is set up from packed rows as from the list,
     whose inactive slots count as edges at the cutoff."""

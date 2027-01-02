@@ -396,7 +396,7 @@ def _direct(model, td, ref, atoms, pos, stress, volume, index):
     # A later change of layout can promote this same list to an engine-
     # owned graph. Its preparation must never alias the direct version.
     ref["direct"] = next_graph_version()
-    model._list_radius(ref["direct"], ref)
+    model._list_radius(ref["direct"], ref.get("radius", 0.0))
     model._prepared = None
     model._prepared_counts = False
     model._graph_cache.clear()
