@@ -51,6 +51,10 @@ def adapt(name, source):
         source = replace(source, "kWarpsPerBlock", "1", 6)
         source = replace(source, "kWarpBlock", "kWarpSize", 4)
         source = replace(source, "__syncwarp()", "__syncthreads()", 3)
+    elif name == "k_pencils.cu":
+        source = replace(source, "kWarpsPerBlock", "1", source.count("kWarpsPerBlock"))
+        source = replace(source, "kWarpBlock", "kWarpSize", source.count("kWarpBlock"))
+        source = replace(source, "__syncwarp()", "__syncthreads()", 2)
     elif name == "k_eeq_solver.cu":
         source = replace(source, "constexpr int kSmallThreads = 256;", "constexpr int kSmallThreads = kWarpSize;")
         source = replace(source, "__syncwarp()", "__syncthreads()", 3)
@@ -90,6 +94,7 @@ def adapt(name, source):
     source = re.sub(r"(?m)^[ \t]*#pragma unroll[ \t]*\n", "", source)
     source = source.replace('#include "../core/', '#include "core/')
     source = source.replace('../common/checked_math.hpp', 'common/checked_math.hpp')
+    source = source.replace('../common/env.hpp', 'common/env.hpp')
     if "__syncwarp" in source:
         raise ValueError(f"unaudited subgroup barrier in {name}")
     if "__shfl" in source or "__ballot" in source:
@@ -134,7 +139,8 @@ def generate(root: Path, output: Path):
         name = path.with_suffix(".hip").name if path.suffix == ".cu" else path.name
         emit(path, "src/hip/" + name)
     emit(base / "bridge.cu", "bridge.hip")
-    emit(base / "src/common/d3_math.hpp", "src/common/d3_math.hpp")
+    for name in ("d3_math.hpp", "pencils.hpp"):
+        emit(base / "src/common" / name, "src/common/" + name)
     emit(root / "cpp/include/turbomace/dispersion.hpp", "turbomace/hip_dispersion.hpp")
 
 

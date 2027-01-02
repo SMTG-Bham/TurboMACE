@@ -25,6 +25,10 @@ def test_generated_hip_dispersion_sources(tmp_path):
     assert "kWarpsPerBlock" not in atm and "kWarpBlock" not in atm
     assert atm.count("<<<blocks, kWarpSize,") == 3
     assert atm.count("__syncthreads();") == 3
+    pencils = (gpu / "k_pencils.hip").read_text()
+    assert "kWarpsPerBlock" not in pencils and "kWarpBlock" not in pencils
+    assert pencils.count("<<<blocks, kWarpSize,") == 3 and pencils.count("__syncthreads();") == 2
+    assert (tmp_path / "src/common/pencils.hpp").is_file()  # (beside the d3_math.hpp that it includes)
     solver = (gpu / "k_eeq_solver.hip").read_text()
     assert "DispersionProfile::charge(result.eeq)" in (gpu / "d4_context.hip").read_text()
     for stage in ("context", "d4_context"):
