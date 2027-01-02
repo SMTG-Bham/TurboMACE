@@ -1647,6 +1647,11 @@ inline int mx_fix() {
   static const int v = int(env_int("TM_MX_FIX", -1));
   return v < 0 ? -1 : v > 5 ? 1 : v;
 }
+// The correction of plain fp32's split products: +1 ulp where the last two bits are at least this (0: always, 4: never)
+inline int split_fix() {
+  static const int v = int(env_int("TM_LIN_SPLIT_FIX", 1));
+  return v;
+}
 inline bool mx_k32() {  // TM_MX_K32 (default 1): k_lin_mx's row scales and fragments per 32-wide K chunk (KS = 2); 0: per k16
   static const bool on = env_int("TM_MX_K32", 1) != 0;
   return on;
@@ -1674,8 +1679,11 @@ __device__ __forceinline__ int mx_shift(float m) {
 // Fixed K,N require complete channel tiles and masked accesses on partial
 // row tiles. Multi advances both the load and compute indices at each
 // term boundary so that each term reads its own weights and scale.
+// Separate: the leading products (hi*hi) and the cross terms of a chunk have a fragment each, added with one rounded
+// add at its end. 1, mixed precision: the leading one is corrected by +1 ulp. 2, plain fp32 (TM_LIN_TC=3): by +3/4 ulp on
+// average (+1 unless the last two bits are 0), which is what its two truncating MMAs lose, so the sums have no bias.
 template <int BN, int SC, int KS = 1, bool Full = false, int K = 0, int N = 0, bool Multi = false,
-          bool WideWarp = false, bool BasisTrim = false, bool Separate = false, bool Angular = false,
+          bool WideWarp = false, bool BasisTrim = false, int Separate = 0, bool Angular = false,
           int Rows = lsm::MXM, lsm::MxReadout Pair = lsm::MxReadout::None>
 __global__ void __launch_bounds__(2 * Rows, 2) k_lin_mx(const __grid_constant__ lsm::Args a) {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
@@ -1688,7 +1696,12 @@ __global__ void __launch_bounds__(2 * Rows, 2) k_lin_mx(const __grid_constant__ 
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 1000 && __CUDACC_VER_MAJOR__ >= 13
     constexpr bool wide = Full;
 #else
-    constexpr bool wide = WideWarp;
+    constexpr bool wide = WideWarp || Separate == 2;
+#endif
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1000
+    constexpr bool rolled = WideWarp;
+#else
+    constexpr bool rolled = wide;
 #endif
     constexpr int MT = wide ? 1 : 2, WN = wide ? BN : BN / 2, NT = WN / 8, ST = 2;
     static_assert(Rows == 128 || (Rows == 64 && Full && BN == 64));
@@ -1736,6 +1749,7 @@ __global__ void __launch_bounds__(2 * Rows, 2) k_lin_mx(const __grid_constant__ 
 #pragma unroll
         for (int q = 0; q < 4; ++q) acc[i][j][q] = 0.f;
     // the fragments' bias correction (Args::fix; -1: by KS): + (last bit & fodd) + fone ulp
+    static_assert(Separate != 2 || (Full && KS == 2));
     const int fx = Separate ? 3 : Full ? 4 : a.fix < 0 ? (KS == 2 ? 4 : 1) : a.fix;
     const unsigned fodd = fx == 1 || fx == 2 || fx == 5 ? 1u : 0u, fone = fx >= 4 ? 2u : fx >= 2 ? 1u : 0u;
     float rsc[MT][2];  // (SC == 2) the scales of this thread's A rows
@@ -1778,7 +1792,7 @@ __global__ void __launch_bounds__(2 * Rows, 2) k_lin_mx(const __grid_constant__ 
     }
     // A full-width SM80 warp accumulates 128 columns here. Keep one K32
     // chunk live to bound register use. Basis products still unroll two.
-#pragma unroll (BN == 128 && WideWarp ? 1 : (BasisTrim ? 2 : (K ? K / MXK : 1)))
+#pragma unroll (BN == 128 && rolled ? 1 : (BasisTrim ? 2 : (K ? K / MXK : 1)))
     for (int s = 0; s < nst; ++s) {
       asm volatile("cp.async.wait_group %0;" ::"n"(ST - 2));
       __syncthreads();  // stage s landed; every warp is done with the stage the next load overwrites
@@ -1867,7 +1881,8 @@ __global__ void __launch_bounds__(2 * Rows, 2) k_lin_mx(const __grid_constant__ 
 #pragma unroll
               for (int q = 0; q < 4; ++q) {
                 const unsigned b = __float_as_uint(Separate ? high[mt][q] : tmp[mt][q]);
-                const float corrected = __uint_as_float(b + (b & fodd) + fone);
+                const unsigned add = Separate == 2 ? unsigned((b & 3u) >= unsigned(a.fix)) : (b & fodd) + fone;
+                const float corrected = __uint_as_float(b + add);
                 tmp[mt][q] = Separate ? corrected + tmp[mt][q] : corrected;
               }
           }
@@ -2639,7 +2654,7 @@ struct CLinear : COp {
       big_max_n = 32768;
     }
     if (sizeof(fp) != 4 || !ls_ok) return;
-    if (!E.mixed && (!split_fp32 || !E.sm100 || E.tf32 || fp32_exact || !mid_linear ||
+    if (!E.mixed && (!split_fp32 || !(E.sm100 || E.sm80) || !auto_linear || E.tf32 || fp32_exact ||
                      big_mode >= 0 || std::getenv("TM_LIN_BIG_BN") || std::getenv("TM_LIN_BIG_N") ||
                      std::getenv("TM_LIN_BIG_SUM") || std::getenv("TM_MX_BN") || std::getenv("TM_MX_FIX") ||
                      std::getenv("TM_MX_K32"))) return;
@@ -2670,7 +2685,8 @@ struct CLinear : COp {
         if (op->out == in[0] && op->tag == "embed") mx_kind = 3;
     for (const Irreps* ir : {&ir_in, &ir_out})
       for (const auto& B : ir->b)
-        if (B.mul % 8) mx_kind = mx_kind == 1 ? 3 : mx_kind;  // (k_lin_mx loads its weights 8 halves at a time)
+        if (B.mul % (E.mixed ? 8 : lsm::MXK))  // (k_lin_mx loads its weights 8 halves at a time)
+          mx_kind = mx_kind == 1 ? 3 : mx_kind;
     if (!E.mixed && mx_kind != 1) {  // retain normal fp32 dispatch for embeddings and non-aligned channels
       mx_kind = 0;
       return;
@@ -3043,6 +3059,19 @@ struct CLinear : COp {
           kf = scf ? forward(std::true_type{}) : forward(std::false_type{});
           if (env_flag("TM_DEBUG"))
             fprintf(stderr, "SM80 mixed message tile, N=%lld, scale=%d\n", (long long)N, sc);
+        } else if (!E.mixed) {  // TM_LIN_TC=3: full chunks only (prepare)
+          A.fix = split_fix();
+          auto split = [&](auto columns) {
+            constexpr int BN = decltype(columns)::value;
+            return sc == 2 ? k_lin_mx<BN, 2, 2, true, 0, 0, false, false, false, 2>
+                   : sc    ? k_lin_mx<BN, 1, 2, true, 0, 0, false, false, false, 2>
+                           : k_lin_mx<BN, 0, 2, true, 0, 0, false, false, false, 2>;
+          };
+          if (fixed && mbn == 128 && sc == 0)
+            kf = single ? k_lin_mx<128, 0, 2, true, 128, 128, false, false, false, 2>
+                        : k_lin_mx<128, 0, 2, true, 128, 128, true, false, false, 2>;
+          else
+            kf = mbn == 128 ? split(std::integral_constant<int, 128>{}) : split(std::integral_constant<int, 64>{});
         } else if (separate && !short_tile) {
           // Sum the two cross terms separately from the leading product.
           // Mixing all three in the K32 accumulator magnifies energy errors.
@@ -3055,9 +3084,6 @@ struct CLinear : COp {
         } else if ((wide_mx || small_mx || rolled_mx) && sc == 0 && mx_full(A, nterm)) {
           if (fixed && rolled_mx)
             kf = k_lin_mx<128, 0, 2, true, 128, 128, true, true>;
-          else if (fixed && wide_mx && !E.mixed)
-            kf = single ? k_lin_mx<128, 0, 2, true, 128, 128, false, false, false, true>
-                        : k_lin_mx<128, 0, 2, true, 128, 128, true, false, false, true>;
           else if (fixed && wide_mx)
             kf = single ? k_lin_mx<128, 0, 2, true, 128, 128> : k_lin_mx<128, 0, 2, true, 128, 128, true>;
           else if (short_tile) {

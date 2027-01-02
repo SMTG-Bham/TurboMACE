@@ -147,8 +147,8 @@ def test_split_fp32_linear_crossover(tmp_path):
     """Split products should affect only eligible fp32 calls, including graph replay."""
     import torch
 
-    if torch.cuda.get_device_capability() != (10, 0):
-        pytest.skip("requires SM100")
+    if torch.cuda.get_device_capability() not in ((8, 0), (10, 0)):
+        pytest.skip("requires SM80 or SM100")
     remove = tuple(k for k in os.environ if k.startswith(("TM_LIN_", "TM_MX_", "TM_CONV_")))
     for name, mode in (("default", {}), ("split", {"TM_LIN_TC": "3"})):
         env = python_env({"TM_GRAPH": "1", "TM_DETERMINISTIC": "1", **mode}, remove=remove)
