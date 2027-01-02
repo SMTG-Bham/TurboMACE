@@ -43,6 +43,12 @@ def test_thread_tuner(tmp_path):
                     flags=("-O2", "-Wall", "-Wextra", "-Werror"), includes=("cpp/include",))
 
 
+def test_thread_pool(tmp_path):
+    """Keeps one number of threads for a program that goes back and forth, and separates threads on one core."""
+    run_native_test(tmp_path, "thread_pool_test.cpp", flags=("-O2", "-Wall", "-Wextra", "-DTURBOMACE_OPENMP"),
+                    openmp=True, includes=("cpp/include",))
+
+
 def test_polar_parameter_parser(tmp_path):
     run_native_test(tmp_path, "polar_params_test.cpp",
                     flags=("-O0", "-Wall", "-Wextra", "-Werror"), includes=("cpp/src",))
