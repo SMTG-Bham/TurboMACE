@@ -43,6 +43,26 @@ Near the limit, a tiled call keeps about 2.6 KB per atom in pinned host memory (
 - Alchemical composition scans run untiled.
 - To check or override the choice, use `auto_tile`, `tile_rows`, `keep_tiles` and `host_offload` in [Engine settings](../reference/configuration.md#engine-settings).
 
+### Leave GPU memory for other work
+
+A cell that fits on the GPU without tiles can run in tiles too. It then leaves most of the memory to other programs and takes 11 to 33% longer:
+
+```python
+model.engine.tile_rows = 32768  # atoms per tile
+model.engine.keep_tiles = 0     # compute the first layer again instead of keeping it
+```
+
+Measured on a B200 (SrTiO₃, MACE-MPA-0 medium, energy, forces and stress, a new neighbour list in every call):
+
+| Settings | fp32, 486,680 atoms | fp64, 196,520 atoms |
+| --- | --- | --- |
+| Default, without tiles | 195 ms, 19.9 GiB | 134 ms, 17.9 GiB |
+| `tile_rows = 32768` | 225 ms, 10.7 GiB | 149 ms, 10.2 GiB |
+| `tile_rows = 32768`, `keep_tiles = 0` | 236 ms, 6.8 GiB | 158 ms, 7.0 GiB |
+| `tile_rows = 8192`, `keep_tiles = 0` | 260 ms, 5.7 GiB | 166 ms, 5.0 GiB |
+
+The memory is the peak of the whole GPU, with what CUDA itself takes. Energies are equal, and forces differ by rounding: at most 1.2 × 10⁻⁶ eV/Å in fp32 and 7 × 10⁻¹⁵ eV/Å in fp64.
+
 ## Run distributed dynamics
 
 Domain decomposition runs MD or relaxation of one fully periodic structure on several NVIDIA GPUs. It divides the cell into a grid of regions called domains, one per GPU. Each GPU is driven by its own process, called a rank, which owns the atoms in its domain. A rank also holds ghost atoms: copies of the neighbouring domains' atoms within the cutoff. Ranks exchange ghost data through NCCL, NVIDIA's GPU-to-GPU communication library. Each rank's engine still tiles its own atoms automatically when they do not fit on its GPU.
