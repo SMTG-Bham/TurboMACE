@@ -16,6 +16,7 @@
 #include <cstring>
 #include <limits>
 #include <map>
+#include <stdexcept>
 #include <cstdlib>
 #include <string>
 #include <tuple>
@@ -1748,6 +1749,8 @@ struct ConvOp : Op {
     M.waves.assign(1, 0);
     M.who_ptr.assign(1, 0);
     M.who.clear();
+    std::vector<int32_t> at(size_t(M.N));  // where the blocks have each node
+    for (size_t i = 0; i < M.nodes.size(); ++i) at[size_t(M.nodes[i])] = int32_t(i);
     M.wave_rows = 0;
     const int64_t nb = int64_t(M.first.size()) - 1;
     std::vector<int64_t> seen(size_t(M.N), -1);  // the last wave with rows of the sender
@@ -1757,7 +1760,8 @@ struct ConvOp : Op {
       while (b1 < nb && M.first[size_t(b1 + 1)] - r0 <= per_wave) ++b1;
       for (int64_t r = r0; r < M.first[size_t(b1)]; ++r)
         if (int64_t& w = seen[size_t(M.name[size_t(r)])]; w != b0) w = b0, M.who.push_back(M.name[size_t(r)]);
-      std::sort(M.who.begin() + M.who_ptr.back(), M.who.end());
+      std::sort(M.who.begin() + M.who_ptr.back(), M.who.end(),  // near the rows that they sum
+                [&](int32_t x, int32_t y) { return at[size_t(x)] < at[size_t(y)]; });
       M.waves.push_back(b1);
       M.who_ptr.push_back(int64_t(M.who.size()));
       M.wave_rows = std::max(M.wave_rows, M.first[size_t(b1)] - r0);
@@ -1767,8 +1771,9 @@ struct ConvOp : Op {
   ConvSendMap& send_map(const Graph& g) {
     ConvSendMap& M = smap_;
     const int64_t N = g.N, E = g.E;
-    if (M.N == N && M.E == E && M.spatial == g.spatial &&
-        (g.spatial || (M.species == g.species && M.system == g.system)) && std::memcmp(M.sender.data(), g.sender.data(), size_t(E) * sizeof(int32_t)) == 0 &&
+    if (M.N == N && M.E == E && M.spatial == g.spatial && M.species == g.species &&
+        (g.spatial || M.system == g.system) &&
+        std::memcmp(M.sender.data(), g.sender.data(), size_t(E) * sizeof(int32_t)) == 0 &&
         std::memcmp(M.row_ptr.data(), g.row_ptr.data(), size_t(N + 1) * sizeof(int64_t)) == 0)
       return M;
     M.N = N, M.E = E;
@@ -1782,6 +1787,8 @@ struct ConvOp : Op {
     if (g.spatial) near_blocks(g, M);
     else order_blocks(g, M);
     const int64_t nb = int64_t(M.blocks.size()) - 1;
+    for (int64_t b = 0; b < nb; ++b)  // in the order of the nodes: element by element, for the node operations
+      std::sort(M.nodes.begin() + M.blocks[size_t(b)], M.nodes.begin() + M.blocks[size_t(b + 1)]);
     M.first.assign(size_t(nb + 1), 0);
     std::vector<std::vector<int32_t>> names(static_cast<size_t>(nb));
 #ifdef TURBOMACE_OPENMP
@@ -2451,6 +2458,7 @@ struct ConvOp : Op {
   std::string name() const override { return "conv"; }
   bool may_overwrite(int q) const override {
     if (q == 0) return in[0] != in[1] && in[0] != in[2];
+    if (q == 1) return in[1] != in[0] && in[1] != in[2];  // (it zeroes the rows of dE/dY itself)
     static const bool att_ovw = env_on("TM_ATT_OVW");
     if (q != 2 || !att_ovw || !eng_ || !w_cover || in[2] == in[0] || in[2] == in[1]) return false;
     const Value& v = eng_->val(in[2]);
@@ -2552,6 +2560,43 @@ struct ConvOp : Op {
     static const bool v = env_on_prefix("TM_CONV_CC");
     return v;
   }
+  int leads(Engine& eng, const Graph& g, bool forward) override {
+    if (forward) return 1;
+    lists_ = eng.val(in[0]).needs_grad;
+    return by_receiver(eng, WeightSource(eng, in[2], wcol0, wncol, &g)) ? (lists_ ? 2 : 1) : 0;
+  }
+  bool lead_pays(const Graph& g, bool forward) const override { return forward || !lists_ || !by_sender(g.N); }
+  bool lists_ = false;  // a led backward takes lists of nodes, the blocks of the map
+  // f(n, rows of the output) for every node n, on all threads. A run of node operations that this op leads follows for
+  // the same nodes (Engine::LedRun).
+  template <class F>
+  void each_receiver(Engine& eng, const Graph& g, const F& f) {
+    if (!eng.led) {
+      const NodeRows O = eng.data_rows(out, g);
+      TM_CONV_LOOP(n, g.N, conv_chunk(g.N)) f(n, O);
+      TM_CONV_LOOP_END(n)
+      return;
+    }
+    const Engine::LedRun& run = *eng.led;
+    tm_conv_numa::guided_rows(g.N, run.most, [&](int64_t a, int64_t b) {
+      node_ranges(g, a, b, [&](int64_t lo, int64_t hi, int64_t range) {
+        run.begin(lo, hi, range);
+        const NodeRows O = eng.data_rows(out, g);
+        for (int64_t n = lo; n < hi; ++n) f(n, O);
+        run.after();
+      });
+    });
+  }
+  // f(lo, hi, element range) for the parts of the nodes [a, b)
+  template <class F>
+  static void node_ranges(const Graph& g, int64_t a, int64_t b, const F& f) {
+    size_t r = size_t(std::upper_bound(g.elem_ptr.begin(), g.elem_ptr.end(), a) - g.elem_ptr.begin()) - 1;
+    for (; a < b; ++r)
+      if (const int64_t hi = std::min(b, g.elem_ptr[r + 1]); hi > a) {
+        f(a, hi, int64_t(r));
+        a = hi;
+      }
+  }
   void forward(Engine& eng, const Graph& g) override {
     if (rmap_first_) ++rmap_->call;  // a compute call starts: the shared reverse map is verified again
     switch (conv_cc() ? C : 0) {
@@ -2624,16 +2669,14 @@ struct ConvOp : Op {
     const Value& Yv = eng.val(in[1]);
     const real* Yd = Yv.data.data();
     const int64_t nY = Yv.cols;
-    real* O = eng.val(out).data.data();
     const int64_t odim = ir_out.dim;
     const int TE = conv_tile_edges();
     constexpr int W = simd::Vec<real>::W;
     const int TEP = (TE + W - 1) / W * W;
     const int nib = int(ir_in.b.size()), nob = int(ir_out.b.size());
     const size_t npair = tl_pt_dst.size();
-    [[maybe_unused]] const int chunk = conv_chunk(N);
     TM_PC_REGION_BEGIN;
-    TM_CONV_LOOP(n, N, chunk) {
+    each_receiver(eng, g, [&](const int64_t n, const NodeRows& O) {
       TM_PC_BEGIN;
       thread_local ScratchBuf acc, Ys, Tt, tfb, ws;
       thread_local std::vector<const real*> hp;
@@ -2708,11 +2751,10 @@ struct ConvOp : Op {
         const auto& Bo = ir_out.b[size_t(b)];
         const int64_t w_ = ir_out.block_dim(b);
         if (!seen[size_t(b)]) std::fill(acc.p + Bo.off, acc.p + Bo.off + w_, real(0));
-        std::memcpy(O + N * Bo.off + n * w_, acc.p + Bo.off, size_t(w_) * sizeof(real));
+        std::memcpy(O.at(Bo.off, w_, n), acc.p + Bo.off, size_t(w_) * sizeof(real));
       }
       TM_PC(FwdProducts);
-    }
-    TM_CONV_LOOP_END(n)
+    });
     TM_PC_REGION_END(true);
     return true;
   }
@@ -2726,7 +2768,6 @@ struct ConvOp : Op {
     const Value& Yv = eng.val(in[1]);
     const WeightSource R(eng, in[2], wcol0, wncol, &g);
     if (forward_tiled(eng, g, R)) return;  // edge-tiled kernel
-    real* O = eng.val(out).data.data();
     const int64_t nY = Yv.cols;
     const int64_t odim = ir_out.dim;
     // instruction-level forward kernel (TM_CONV_FWD=0 or TM_CONV_SIMD=0: the previous loops; bit-identical)
@@ -2736,9 +2777,8 @@ struct ConvOp : Op {
     const int32_t* const fbh = fb_hub.data();
     const int32_t* const fbq = fb_part.data();
     const int32_t* const fbi = fb_pid.data();
-    [[maybe_unused]] const int chunk = conv_chunk(N);
     TM_PC_REGION_BEGIN;
-    TM_CONV_LOOP(n, N, chunk) {
+    each_receiver(eng, g, [&](const int64_t n, const NodeRows& O) {
       TM_PC_BEGIN;
       thread_local ScratchBuf acc, w, hw, Tb;
       acc.resize(size_t(odim));
@@ -2818,11 +2858,10 @@ struct ConvOp : Op {
       for (size_t b = 0; b < ir_out.b.size(); ++b) {
         const auto& Bo = ir_out.b[b];
         const int64_t w_ = ir_out.block_dim(int(b));
-        std::memcpy(O + N * Bo.off + n * w_, acc.p + Bo.off, w_ * sizeof(real));
+        std::memcpy(O.at(Bo.off, w_, n), acc.p + Bo.off, w_ * sizeof(real));
       }
       TM_PC(FwdProducts);
-    }
-    TM_CONV_LOOP_END(n)
+    });
     TM_PC_REGION_END(true);
   }
 
@@ -2934,7 +2973,7 @@ struct ConvOp : Op {
   // term dE/dH into gacc. hn and gn: the nodes whose H and dE/dout rows it reads (e's sender and receiver).
   template <bool SEND, class V>
   __attribute__((noinline)) void rows_edge(RowArgs& a, bool bs, real inv_h, int64_t N, int64_t hn, int64_t gn, int64_t e,
-                                           const real* H, const real* GO, const real* Yd, real* Yg, int64_t nY,
+                                           const real* H, const NodeRows& GO, const real* Yd, real* Yg, int64_t nY,
                                            const int64_t* woff, real* Tb, real* gT, real* gacc, real* gr) const {
     const int64_t Cn = C;
     const real* Y = Yd + e * nY;
@@ -2945,7 +2984,7 @@ struct ConvOp : Op {
       const auto& Bi = ir_in.b[I.in_block];
       const auto& Bo = ir_out.b[I.out_block];
       const real* hb = H + N * Bi.off + hn * I.d1 * Cn;
-      const real* gob = GO + N * Bo.off + gn * I.d2 * Cn;
+      const real* gob = GO.at(Bo.off, I.d2 * Cn, gn);
       a.woff = woff[ii];
       real* gt = gT + t_off[ii];
       const real* T = Y + I.sh_off;
@@ -2999,7 +3038,7 @@ struct ConvOp : Op {
     return pass_ok_;
   }
   // The backward of edge a of receiver n. gh: the sender's row of the block, or null for no sender term.
-  void pass_edge(RowEdge& a, const int64_t* woff, bool bs, int64_t N, int64_t n, const real* H, const real* GO,
+  void pass_edge(RowEdge& a, const int64_t* woff, bool bs, int64_t N, int64_t n, const real* H, const NodeRows& GO,
                  const real* Yd, real* Yg, int64_t nY, real* Tb, real* gT, real* gh, real* gr) const {
     using V = TileZ;
     const int64_t Cn = C;
@@ -3017,7 +3056,7 @@ struct ConvOp : Op {
         T = Tb;
       }
       a.woff = woff[ii];
-      pass_[ii][bs][gh != nullptr](H + N * Bi.off + a.s * I.d1 * Cn, GO + N * Bo.off + n * I.d2 * Cn, T, a, gT,
+      pass_[ii][bs][gh != nullptr](H + N * Bi.off + a.s * I.d1 * Cn, GO.at(Bo.off, I.d2 * Cn, n), T, a, gT,
                                    gh ? gh + Bi.off : nullptr, Cn);
       sum += gT[q.np];
       if (I.direct_y)
@@ -3061,7 +3100,7 @@ struct ConvOp : Op {
   }
   // The backward of edge a.e, which reads H of node a.s and dE/dout of node n: dE/dY and dE/dr of the edge and, with
   // gh, its term of dE/dH.
-  void edge_backward(RowEdge& a, const int64_t* woff, bool bs, int64_t N, int64_t n, const real* H, const real* GO,
+  void edge_backward(RowEdge& a, const int64_t* woff, bool bs, int64_t N, int64_t n, const real* H, const NodeRows& GO,
                      const real* Yd, real* Yg, int64_t nY, real* Tb, real* gT, real* gh, real* gr) const {
     auto rows = gh ? &ConvOp::rows_edge<true, TileY> : &ConvOp::rows_edge<false, TileY>;
 #ifdef TM_CONV_TILE_ZMM_BUILD
@@ -3087,7 +3126,7 @@ struct ConvOp : Op {
   // The pass of backward_blocks with a task per sender, which forms the sender's rows one after the other and adds each
   // to dE/dH: the same sums in the same order.
   void backward_senders(const ConvSendMap& M, const Graph& g, const WeightSource& R, int layout, int64_t n_out,
-                        const int64_t* woff, const real* H, const real* GO, const real* Yd, real* Yg, int64_t nY,
+                        const int64_t* woff, const real* H, const NodeRows& GO, const real* Yd, real* Yg, int64_t nY,
                         real* GH, real* gr, bool set) const {
     const int64_t N = g.N, idim = ir_in.dim;
     [[maybe_unused]] const int chunk = conv_chunk(N);
@@ -3136,30 +3175,80 @@ struct ConvOp : Op {
     TM_CONV_LOOP_END(s)
     TM_PC_REGION_END(false);
   }
-  // The backward in one pass over the edges of each receiver, which reads dE/dout of the receiver alone (see
-  // ConvSendMap). False when the kernels cannot read the radial table's rows themselves.
-  bool backward_blocks(Engine& eng, const Graph& g, const WeightSource& R) {
+  // dE/dY as a whole, where this op is its first writer and does not zero the rows of each edge on its way
+  void zero_y(Value& Yv) const {
+    if (!ovw(1)) return;
+    const int64_t n = int64_t(Yv.grad.size()) / Yv.cols;
+    TM_PARALLEL_FOR_IF(tm_bytes_ns(sizeof(real) * n * Yv.cols))
+    for (int64_t e = 0; e < n; ++e) std::fill_n(Yv.grad.data() + e * Yv.cols, Yv.cols, real(0));
+  }
+  // Whether the backward can take the edges of each receiver in one pass that reads dE/dout of the receiver alone: the
+  // kernels read the radial table's rows themselves, and the sender term goes to rows of blocks (ConvSendMap) where H has
+  // a gradient.
+  bool by_receiver(Engine& eng, const WeightSource& R) {
     int64_t n_out = 0;
     const int layout = R.R ? R.R->spline_layout(&n_out) : 0;
-    if (!(conv_bwd_rows() && conv_simd() && conv_recv() && recv_ok && op_ok && C % (2 * TileY::W) == 0 && layout >= 1 &&
-          layout <= 4 && R.rcut <= R.R->cutoff() && (layout != 3 || ilv_aligned(*R.R))))
+    if (!(conv_send_rows() && conv_bwd_rows() && conv_simd() && conv_recv() && recv_ok && op_ok &&
+          C % (2 * TileY::W) == 0 && layout >= 1 && layout <= 4 && R.rcut <= R.R->cutoff() &&
+          (layout != 3 || ilv_aligned(*R.R))))
       return false;
+    return !eng.val(in[0]).needs_grad || conv_send_rows() > 0 || ir_out.dim > 2 * ir_in.dim;
+  }
+  bool backward_blocks(Engine& eng, const Graph& g, const WeightSource& R) {
     Value& Hv = eng.val(in[0]);
     Value& Yv = eng.val(in[1]);
-    if (!Hv.needs_grad || (conv_send_rows() < 0 && ir_out.dim <= 2 * ir_in.dim)) return false;
+    if (!by_receiver(eng, R) || (!Hv.needs_grad && !eng.led)) {
+      if (eng.led) throw std::logic_error("conv: a led backward pass needs the passes by receiver");  // (see leads)
+      return false;
+    }
+#ifdef TM_CONV_TILE_ZMM_BUILD
+    plan_pass();
+#endif
+    int64_t n_out = 0;
+    const int layout = R.R->spline_layout(&n_out);
     const int64_t N = g.N, idim = ir_in.dim;
     const real* H = Hv.data.data();
-    const real* GO = eng.val(out).grad.data();
     const real* Yd = Yv.data.data();
     real* Yg = Yv.grad.data();
     const int64_t nY = Yv.cols;
     real* gr = eng.val(eng.r_id).grad.data();
     std::vector<int64_t> woff;
     for (const Instr& I : ins) woff.push_back(R.R->spline_slot(I.w_off));
+    // the edges of node n, whose dE/dout is row k of GO; the row of sender s of edge e is row(e) of dE/dH
+    const auto edges = [&](int64_t n, const NodeRows& GO, int64_t k, auto&& row) {
+      thread_local ScratchBuf Tb, gT;
+      Tb.resize(size_t(n_pairs_total));
+      gT.resize(size_t(n_pairs_total));
+      if (ovw(1)) std::fill(Yg + g.row_ptr[n] * nY, Yg + g.row_ptr[n + 1] * nY, real(0));
+      for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
+        if (!R.active(g, e)) continue;
+        RowEdge a;
+        a.plain = layout == 2;
+        a.n_out = n_out;
+        a.row = R.R->spline_row_d(g, e, a.t, &a.inv_h);
+        a.e = e, a.s = g.sender[e];
+        edge_backward(a, woff.data(), layout == 4, N, k, H, GO, Yd, Yg, nY, Tb.p, gT.p, row(e), gr);
+      }
+    };
+    if (!Hv.needs_grad) {
+      const Engine::LedRun& run = *eng.led;
+      tm_conv_numa::guided_rows(N, run.most, [&](int64_t a, int64_t b) {
+        node_ranges(g, a, b, [&](int64_t lo, int64_t hi, int64_t range) {
+          run.begin(lo, hi, range);
+          run.back();
+          const NodeRows GO = eng.grad_rows(out, g);
+          for (int64_t n = lo; n < hi; ++n) edges(n, GO, n, [](int64_t) { return static_cast<real*>(nullptr); });
+          run.done();
+        });
+      });
+      return true;
+    }
     ConvSendMap& M = send_map(g);
-    if (by_sender(N)) {
+    if (!eng.led && by_sender(N)) {
+      zero_y(Yv);
       send_edges(g);
-      backward_senders(M, g, R, layout, n_out, woff.data(), H, GO, Yd, Yg, nY, Hv.grad.data(), gr, ovw(0));
+      backward_senders(M, g, R, layout, n_out, woff.data(), H, eng.grad_rows(out, g), Yd, Yg, nY, Hv.grad.data(), gr,
+                       ovw(0));
       return true;
     }
     set_waves(M, rows_per_wave());
@@ -3169,35 +3258,35 @@ struct ConvOp : Op {
       M.buf.resize(need);
     }
     real* const buf = reinterpret_cast<real*>((reinterpret_cast<uintptr_t>(M.buf.data()) + 63) & ~uintptr_t(63));
+    const int32_t* const nodes = M.nodes.data();
     M.next.assign(M.ptr.begin(), M.ptr.end() - 1);
     for (size_t w = 0; w + 1 < M.waves.size(); ++w) {
       const int64_t b0 = M.waves[w], nb = M.waves[w + 1] - b0;
       real* const base = buf - M.first[size_t(b0)] * idim;
       TM_PC_REGION_BEGIN;
-      TM_CONV_LOOP(k, nb, 1) {
+      TM_CONV_LOOP_WORK(q, nb, 1, M.blocks.data() + b0) {  // (a socket's share is half of the atoms, not of the blocks)
         TM_PC_BEGIN;
-        const int64_t b = b0 + k;
-        thread_local ScratchBuf Tb, gT;
-        Tb.resize(size_t(n_pairs_total));
-        gT.resize(size_t(n_pairs_total));
+        const int64_t b = b0 + q;
         real* const rows = base + M.first[size_t(b)] * idim;
         std::fill(rows, base + M.first[size_t(b + 1)] * idim, real(0));
-        for (int64_t i = M.blocks[size_t(b)]; i < M.blocks[size_t(b + 1)]; ++i) {
-          const int64_t n = M.nodes[size_t(i)];
-          for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
-            if (!R.active(g, e)) continue;
-            RowEdge a;
-            a.plain = layout == 2;
-            a.n_out = n_out;
-            a.row = R.R->spline_row_d(g, e, a.t, &a.inv_h);
-            a.e = e, a.s = g.sender[e];
-            edge_backward(a, woff.data(), layout == 4, N, n, H, GO, Yd, Yg, nY, Tb.p, gT.p,
-                          rows + M.slot[size_t(e)] * idim, gr);
+        const auto row = [&](int64_t e) { return rows + M.slot[size_t(e)] * idim; };
+        for (int64_t i = M.blocks[size_t(b)], end = M.blocks[size_t(b + 1)]; i < end;) {
+          if (!eng.led) {
+            edges(nodes[i], eng.grad_rows(out, g), nodes[i], row);
+            ++i;
+            continue;
           }
+          int64_t n = 1;  // nodes of one element
+          while (i + n < end && n < eng.led->most && g.species[size_t(nodes[i + n])] == g.species[size_t(nodes[i])]) ++n;
+          eng.led->back(nodes + i, n);
+          const NodeRows GO = eng.grad_rows(out, g);
+          for (int64_t k = 0; k < n; ++k) edges(nodes[i + k], GO, k, row);
+          eng.led->done();
+          i += n;
         }
         TM_PC(Recv);
       }
-      TM_CONV_LOOP_END(k)
+      TM_CONV_LOOP_END(q)
       TM_PC_REGION_END(false);
       sum_rows(M, w, buf, Hv.grad.data(), N, ovw(0));
     }
@@ -3215,6 +3304,8 @@ struct ConvOp : Op {
     Value& Hv = eng.val(in[0]);
     Value& Yv = eng.val(in[1]);
     const WeightSource R(eng, in[2], wcol0, wncol, &g);
+    if (backward_blocks(eng, g, R)) return;
+    zero_y(Yv);
     const bool gw_set = ovw(2);
     const real* H = Hv.data.data();
     const real* GO = eng.val(out).grad.data();
@@ -3223,7 +3314,6 @@ struct ConvOp : Op {
 #ifdef TM_CONV_TILE_ZMM_BUILD
     plan_pass();
 #endif
-    if (conv_send_rows() && backward_blocks(eng, g, R)) return;
     const bool revt = conv_revt() && rmap_;  // shared map and the reverse edge's T by parity
     // Partial fusion: every paired edge is fused, the unpaired ones (`resid`) take a residual sender pass
     const ConvRevPart* const part =
@@ -3309,8 +3399,8 @@ struct ConvOp : Op {
           const int64_t s = g.sender[e];
           a.e = fuse_e ? rv[size_t(e)] : e;  // e' = (s <- n), as onepass_edge below
           a.s = fuse_e ? n : s;
-          edge_backward(a, woff.data(), layout == 4, N, fuse_e ? s : n, H, GO, Yv.data.data(), Yv.grad.data(), nY, Tb.p,
-                        gT.p, fuse_e ? gacc.p : nullptr, gr);
+          edge_backward(a, woff.data(), layout == 4, N, fuse_e ? s : n, H, {const_cast<real*>(GO), N, 0}, Yv.data.data(),
+                        Yv.grad.data(), nY, Tb.p, gT.p, fuse_e ? gacc.p : nullptr, gr);
           TM_PC(Recv);
           continue;
         }

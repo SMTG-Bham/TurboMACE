@@ -63,7 +63,8 @@ def _run(tmp_path, env_add):
     key = tuple(sorted(env_add.items()))
     if key not in _RUNS:
         path = tmp_path / f"plan_{'_'.join(f'{k}{v}' for k, v in env_add.items()) or 'default'}.npz"
-        env = python_env(env_add, remove=("TM_PLAN", "TM_OVERWRITE", "TM_ALIGN"))
+        env = python_env(env_add, remove=("TM_PLAN", "TM_OVERWRITE", "TM_ALIGN", "TM_NODE_RUNS", "TM_NODE_BLOCK",
+                                          "TM_NODE_RUN_MIN", "TM_NODE_LEAD", "TM_CONV_SEND_ROWS"))
         run_python(PLAN_SCRIPT.replace("PROGRAMS", repr(_programs())), path, cwd=ROOT, env=env, timeout=1800)
         _RUNS[key] = dict(np.load(path))
     return _RUNS[key]
@@ -83,6 +84,69 @@ def test_planned_arena_is_bit_identical(tmp_path, switch):
             continue
         else:
             assert np.array_equal(planned[key], own[key]), key
+
+
+@pytest.mark.parametrize("switches", [
+    {"TM_NODE_LEAD": "0"},  # the node operations alone
+    {"TM_CONV_SEND_ROWS": "0"},  # the convolutions lead forward, and backward where no features are differentiated
+    {"TM_CONV_SEND_ROWS": "1"},  # and the other way, by the blocks of receivers of their backward pass
+])
+def test_node_operations_by_blocks_are_bit_identical(tmp_path, switches):
+    """Consecutive operations on the nodes alone, where each thread takes a block of nodes through all of them
+    (TM_NODE_RUNS), with the convolution before them where it can, also with fewer atoms than threads. Values that only
+    such a run uses are not in the arena. TM_LIN_KERNEL=1: a linear layer on the BLAS, the default on Apple CPUs, takes
+    all nodes at once and ends the run."""
+    switches = {**switches, "TM_LIN_KERNEL": "1"}
+    blocks = _run(tmp_path, {**switches, "TM_NODE_RUN_MIN": "0", "TM_NODE_BLOCK": "3"})
+    whole = _run(tmp_path, {**switches, "TM_NODE_LEAD": "1", "TM_NODE_RUNS": "0"})
+    assert blocks.keys() == whole.keys()
+    smaller = 0
+    for key in blocks:
+        if key.endswith("/allocated"):
+            smaller += int(blocks[key]) < int(whole[key])
+        elif not key.endswith("/logical"):
+            assert np.array_equal(blocks[key], whole[key]), key
+    assert smaller
+
+
+THREADS_SCRIPT = r'''
+import sys
+
+import numpy as np
+from support.helpers import sample_structures
+from support.model_cases import variant_export
+from turbomace import load
+
+atoms = sample_structures()[0]
+atoms = atoms * (1, 1, -(-24 // len(atoms)))
+out = {}
+for name in ("residual", "three_layers"):
+    got = []
+    for order in ((4, 1, 2), (1, 4, 2)):
+        tm = load(variant_export(name), precision="fp32")
+        for threads in order:
+            tm.num_threads = threads
+            r = tm.compute(atoms, stress=True)
+            got.append(np.concatenate([np.ravel(r[k]) for k in ("energy", "forces", "stress")]))
+    for other in got[1:]:
+        np.testing.assert_array_equal(other, got[0], err_msg=name)
+    out[name] = got[0]
+np.savez(sys.argv[1], **out)
+'''
+
+
+@pytest.mark.parametrize("switches", [{}, {"TM_CONV_SEND_ROWS": "1", "TM_MORTON_MIN": "1", "TM_CONV_NUMA": "2"}])
+def test_node_blocks_while_the_threads_change(tmp_path, switches):
+    """A call keeps the choice of its plan when the number of threads changes, as the buffers were placed for it. Here
+    it is for blocks with up to 2 threads. Also with the blocks of near receivers that large systems have, and the
+    threads in two shares."""
+    got = []
+    for runs in ("1", "0"):
+        env = python_env({"OMP_NUM_THREADS": "4", "TM_NODE_RUN_MIN": "12", "TM_NODE_RUNS": runs, **switches})
+        run_python(THREADS_SCRIPT, tmp_path / f"{runs}.npz", cwd=ROOT, env=env, timeout=600)
+        got.append(dict(np.load(tmp_path / f"{runs}.npz")))
+    for name in got[0]:
+        np.testing.assert_array_equal(got[0][name], got[1][name], err_msg=name)
 
 
 ALIGN_SCRIPT = r'''
