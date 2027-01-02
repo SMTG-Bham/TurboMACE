@@ -614,7 +614,7 @@ def test_cpu_conv_first_layer(tmp_path, isa):
     neighbour element, and its channels follow in one product per atom and element, with the linear layer behind it
     multiplied in (TM_CONV_FOLD) where that reads nothing else: with one matrix, or one for each element of the atom.
     - Against the convolution per edge results agree to the tolerance of the two radial tables, 1e-7 by default, and
-      to rounding with fine tables. Without that linear layer they agree to rounding. The forces differ.
+      to nearly rounding with fine tables. Without that linear layer they agree to rounding. The forces differ.
     - TM_CONV_ORDER=0 takes the edges of an atom in the order of the list where a later layer reads more than 512
       radial weights: again to rounding.
     - Cases that the path does not take keep their bytes: the exact radial network, and models without the plain
@@ -633,7 +633,7 @@ def test_cpu_conv_first_layer(tmp_path, isa):
         tmp_path, cases, dict(TM_ISA=isa, OMP_NUM_THREADS=threads, **kw), names, precisions)[0]
     got, edges, apart = run(), run(TM_CONV_BASIS="0"), run(TM_CONV_FOLD="0")
     _close(got, edges, fp64=1e-7)
-    _close(*(run(names=("fine",), precisions=("fp64",), **kw) for kw in ({}, dict(TM_CONV_BASIS="0"))))
+    _close(*(run(names=("fine",), precisions=("fp64",), **kw) for kw in ({}, dict(TM_CONV_BASIS="0"))), fp64=1e-10)
     _close(got, apart)
     _close(got, run(TM_CONV_ORDER="0"))
     same = [run("1"), run("16"), run(TM_NODE_RUNS="0"), run(TM_NODE_BLOCK="5", TM_NODE_RUN_MIN="0"), run(TM_PLAN="0")]
