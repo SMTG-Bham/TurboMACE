@@ -34,7 +34,7 @@ Measured on one 80 GB A100 (SrTiO₃, MACE-OMAT-0 medium, energy, forces and str
 | fp32 | 1.60 million atoms | 25.7 million atoms |
 | fp64 | 0.85 million atoms | 13.1 million atoms |
 
-Later versions run wide layers in blocks of atoms, which makes the largest untiled cell 41 to 47% larger than before on a B200 and on a 40 GB A100 with MACE-MPA-0. The table has the older numbers for untiled calls.
+Later versions run wide layers in blocks of atoms, and make the spherical harmonics block by block where memory is short. The largest untiled cell is then 60 to 67% larger than before on a B200 and on a 40 GB A100 with MACE-MPA-0. The table has the older numbers for untiled calls.
 
 Near the limit, a tiled call keeps about 2.6 KB per atom in pinned host memory (65.9 GB at 25.7 million atoms), so the node needs that much free RAM as well. See [Performance](../performance.md#single-gpu-capacity-and-multi-gpu-scaling) for the protocol.
 
