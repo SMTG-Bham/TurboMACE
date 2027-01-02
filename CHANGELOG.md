@@ -18,10 +18,10 @@
 - Force calls on CPUs take up to 15% less time, because the backward pass of the convolution reads less memory and
   forms the radial weights of an edge once. With 72 cores MACE-MPA-0 in fp32 takes 5% less time for 1,080 and 2,560
   atoms, 9% less for 5,000 and 12% less for 8,640, and MACE-OFF23 small 12 to 15% less from 1,536 atoms. An edge's term
-  of the sender gradient is now formed next to its receiver's gradient and summed over blocks of atoms, unless a thread
-  has few atoms, and builds with AVX-512 take all pairs of an instruction in one kernel. The sums take memory during
-  the backward pass, at most 8,192 rows per thread (`TM_CONV_WAVE`). Results change by rounding.
-  `TM_CONV_SEND_ROWS=0` and `TM_CONV_PASS=0` turn the two off.
+  of the sender gradient is now formed next to its receiver's gradient and summed over blocks of atoms, and builds with
+  AVX-512 take all pairs of an instruction in one kernel. The sums take memory during the backward pass, at most 8,192
+  rows per thread (`TM_CONV_WAVE`). Results change by rounding. `TM_CONV_SEND_ROWS=0` and `TM_CONV_PASS=0` turn the two
+  off.
 
 - CUDA calls of one structure that search their neighbours anew (`skin=0`, or a structure that changes) take less time
   again. Since 0.1.1 the engine had counted the pairs of lists that PyTorch searched, above 4,096 atoms, although all

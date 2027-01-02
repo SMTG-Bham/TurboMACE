@@ -986,7 +986,7 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
     for (size_t i = 0; i < ops.size(); ++i) {
       if (!plan_.runs) start[i] = i, end[i] = i + 1;
       if (pass == 1 && !bwd) continue;
-      if ((pass == 0 ? plan_.leads[i] & 1 : plan_.leads[i] >> 1) && ops[i]->lead_pays(g, pass == 0))
+      if (pass == 0 ? plan_.leads[i] & 1 : plan_.leads[i] >> 1)
         for (size_t k = i, e = run_end_[i + 1]; k < e; ++k) start[k] = i, end[k] = e;
     }
   }

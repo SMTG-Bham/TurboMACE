@@ -221,9 +221,7 @@ struct Op {
   virtual void node_prepare(Engine&, const Graph&, bool /*forward*/) {}
   // The op computes its output node by node (forward), or reads its output's gradient so (backward), and can take the
   // node operations next to it along: Engine::LedRun. 0: not for this graph, 1: over ranges of nodes, 2: over lists.
-  // lead_pays: whether that should take less time with the threads at hand.
   virtual int leads(Engine&, const Graph&, bool /*forward*/) { return 0; }
-  virtual bool lead_pays(const Graph&, bool /*forward*/) const { return true; }
   // Read-only table rows that processes may share (Engine::table_buffers): the op's rows and their size in bytes
   // (0: none). adopt_table_rows points the op's reads at an identical copy the caller keeps alive (compared byte for
   // byte; a copy that differs is refused) and frees the op's own; the op copies them back before it prepares again.
