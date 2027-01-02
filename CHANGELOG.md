@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- CUDA calls of one structure that search their neighbours anew (`skin=0`, or a structure that changes) take less time
+  again. Since 0.1.1 the engine had counted the pairs of lists that PyTorch searched, above 4,096 atoms, although all
+  lie within the cutoff, and the stress of a single structure took the longer path of batches.
+
 - MACE-MP-0 small and medium need less time and memory on CUDA in fp64, and in LAMMPS with CUDA. On a B200 the medium
   model runs 1.8 to 2.5 times as fast in fp64 for 320 to 40,000 atoms, and the GPU memory at 40,000 atoms falls from
   5,228 to 4,082 MiB. In LAMMPS it runs 1.9 to 2.3 times as fast in fp32 and fp64 with 5 to 12% less GPU memory. The
