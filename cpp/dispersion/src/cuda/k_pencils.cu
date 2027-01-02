@@ -579,6 +579,7 @@ PencilSearch::PencilSearch(cudaMemPool_t pool, cudaStream_t stream, AllocationCo
       index_(pool, stream, counters),
       atom_(pool, stream, counters),
       bin_start_(pool, stream, counters),
+      rows_(pool, stream, counters),
       pos_(pool, stream, counters),
       whole_(pool, stream, counters),
       sort_temp_(pool, stream, counters) {}
