@@ -1388,7 +1388,7 @@ See [Installation](../getting-started/installation.md) for prerequisites.
 | `TURBOMACE_HIP` | `OFF` | Build experimental Linux HIP support with ROCm, hipBLAS and hipCUB. Set `CMAKE_HIP_ARCHITECTURES` explicitly. |
 | `TURBOMACE_DISPERSION` | `ON` | Include D3/D4 dispersion. |
 | `TURBOMACE_OPENMP` | `ON` | Use OpenMP for CPU work and HIP host table preparation. |
-| `TURBOMACE_NATIVE` | `OFF` | Optimise for the build machine's CPU. |
+| `TURBOMACE_NATIVE` | `OFF` | Optimise the Python extension and its host mesh, D3/D4 and FourierD3 libraries for the build machine's CPU. LAMMPS keeps its own CPU target. |
 | `TURBOMACE_SIMD_BYTES` | Unset | Vector width of the CPU kernels in bytes, `16` or `32`. Unset: 32 on x86-64, 16 on other architectures. Applies to every file of the build; do not set `TM_SIMD_BYTES` through one language's compiler flags. |
 | `TURBOMACE_ISA_VARIANTS` | `AUTO` | Build additional AVX2 and AVX-512 modules for portable x86-64 builds outside macOS. |
 | `TURBOMACE_LAMMPS_LIB` | `ON` | Build the engine library for the LAMMPS plugin. |
