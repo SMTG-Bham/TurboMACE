@@ -232,7 +232,7 @@ copper, TiO₂ and water with MACE-MPA-0, MACE-MP-0 and MACE-OMAT-0 medium,
 and water with MACE-OFF23 small, 1,536 to 8,640 atoms. Each entry is a mean.
 The errors of the energy and of the stress's trace are the sizes of the
 mean signed errors of each system, and forces are RMS errors as a multiple
-of those of plain fp32.
+of those of plain fp32. An A100 has the same errors to within 5%.
 
 | | Energy (eV/atom) | Trace of the stress (eV/Å³) | Forces |
 | --- | ---: | ---: | ---: |

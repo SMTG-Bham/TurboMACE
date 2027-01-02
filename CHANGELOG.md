@@ -4,7 +4,7 @@
 
 - `TM_LIN_TC=3`, which computes fp32 linear layers from split fp16 products, works on A100 as well as B200, and its
   errors against fp64 are [as a mean smaller than those of plain fp32](docs/accuracy.md#split-fp16-linear-layers). Results
-  were pulled towards zero before. With MACE-MPA-0 and 1,080 to 40,000 atoms an A100 takes 9 to 12% less time per call
+  were pulled towards zero before. With MACE-MPA-0 and 1,080 to 40,000 atoms an A100 takes 9 to 10% less time per call
   and a B200 3 to 9% less. It stays off by default.
 
 - CUDA calls of one structure that search their neighbours anew (`skin=0`, or a structure that changes) take less time
