@@ -11,7 +11,10 @@ from turbomace import _core
 @pytest.mark.skipif(not getattr(_core, "has_host_dispersion", False), reason="needs integrated dispersion")
 @pytest.mark.parametrize("scope", ["short-range", "combined", "dispersion"])
 @pytest.mark.parametrize("kind,geometry,skin", [("d3", "cluster", .4), ("d4", "bulk", .5), ("d4", "slab", 0.)])
-def test_real_cpu_controls(scope, kind, geometry, skin):
+@pytest.mark.parametrize("listed", [False, True])
+def test_real_cpu_controls(monkeypatch, scope, kind, geometry, skin, listed):
+    if listed:  # the three-body term of the CPU over a neighbour list
+        monkeypatch.setenv("TM_ATM_SIMD", "2")
     args = SimpleNamespace(scope=scope, device="cpu", kind=kind, geometry=geometry, path="host", samples=2,
                            reps=1, skin=skin, charge=.5 if kind == "d4" else 0., profile=False, atm=True,
                            model=CHECKPOINT, precision="fp64")
@@ -22,7 +25,7 @@ def test_real_cpu_controls(scope, kind, geometry, skin):
     assert not report["profiles"] and report["timing"]["atom_steps_per_second"] > 0
     assert len(report["timing"]["samples_seconds"]) == 2
     assert (report["short_range_edges"] is None) == (scope == "dispersion")
-    assert report["timed_rebuilds"] == 0  # the correction on the CPU keeps no neighbour list
+    assert report["timed_rebuilds"] == (2 if listed and not skin and scope != "short-range" else 0)
     assert max(report["cpu_max_abs"].values()) < 2e-9
     assert max(report["repeat_max_abs"].values()) < 2e-9
 
