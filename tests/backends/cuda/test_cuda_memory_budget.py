@@ -49,14 +49,14 @@ def peak(kind, precision, n):
     return tuple(map(int, done.stdout.split("PEAK", 1)[1].split()))
 
 
-# KB per atom at the peak, of the calculation alone: measured on a B200 and an A100, plus a tenth of the larger one
+# KB per atom at the peak, of the calculation alone: a tenth above the larger of what a B200 (183 GB) and an A100 (40 GB) took at 72557224d
 LIMITS = {
-    ("call", "fp32", 20): 0,
-    ("call", "fp64", 20): 0,
-    ("call", "fp32", 40): 0,
-    ("batch", "fp32", 4): 0,
-    ("md", "fp32", 20): 0,
-    ("relax", "fp32", 30): 0,
+    ("call", "fp32", 20): 63,  # 55.0 and 56.5
+    ("call", "fp64", 20): 121,  # 102.1 and 109.3
+    ("call", "fp32", 40): 38,  # 33.9 and 33.9
+    ("batch", "fp32", 4): 65,  # 53.7 and 58.9
+    ("md", "fp32", 20): 86,  # 73.9 and 77.3
+    ("relax", "fp32", 30): 54,  # 48.8 and 49.0
 }
 
 
