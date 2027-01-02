@@ -1223,6 +1223,21 @@ def test_band_in_device_memory(program, monkeypatch, device, solver, options):
         assert fused[0] == host[0]
         np.testing.assert_allclose(fused[1], host[1], rtol=0, atol=1e-8)
 
+    # A tie after a tentative move must restart from the original images.
+    step, calls = _band._Run._step, []
+
+    def tie_on_second_step(state):
+        calls.append(1)
+        if len(calls) == 2:
+            state.energy.fill_(1.)
+        return step(state)
+
+    monkeypatch.setattr(_band._Run, "_step", tie_on_second_step)
+    host, fused = run("0", steps=3), run("1", steps=3)
+    assert len(calls) == 2 and finished[-1] is None
+    assert fused[0] == host[0]
+    np.testing.assert_allclose(fused[1], host[1], rtol=0, atol=1e-8)
+
 
 def test_managed_fire_cleanup_and_validation(model, monkeypatch):
     # Keep identical batch shapes for the exact comparison below. The interrupted band
