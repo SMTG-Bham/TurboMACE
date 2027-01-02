@@ -1546,6 +1546,7 @@ bool CudaEngineImpl::choose_ghbuf(int64_t N, int64_t Ne, bool grads) {
   if (!rows && conv_atomic_on() && !(halo.on && hx > 0)) return false;
   // nor in fp64 where every conv takes the fixed-point receiver pass (#766: gx_plan, set by compute for this call)
   if (!rows && gx_plan) return false;
+  if (tile_ga) return false;  // nor in tiles that add them so too
   if (rows && chosen_fallback) return false;  // near the limit: the tiles take the headroom (grow_tiles, regrow)
   // TM_CONV_GHBUF_SUB=R (tests, A/B): tiled calls always run in receiver blocks of R rows inside each tile
   const int64_t sub_force = [] {  // (read per call: the tests set it)
@@ -1652,7 +1653,7 @@ bool CudaEngineImpl::regen_once_fits(int64_t N, int64_t Ne, bool grads, int64_t 
   int64_t max_e = 0;  // edges of the largest tile
   if (row_ptr_h.size() == size_t(N + 1))
     for (int64_t n = 0; n < N; n += rows) max_e = std::max(max_e, row_ptr_h[size_t(std::min(N, n + rows))] - row_ptr_h[size_t(n)]);
-  const double gh = gh_mode != 0 && gh_cols > 0 ? double(max_e) * double(gh_cols) * sizeof(fp) : 0.0;
+  const double gh = gh_mode != 0 && gh_cols > 0 && !tile_ga ? double(max_e) * double(gh_cols) * sizeof(fp) : 0.0;
   const bool gh_ok = gh == 0 || plan_need + gh <= 0.85 * (room - edges);
   const bool on = need <= room && gh_ok;
   if (debug)
@@ -1693,7 +1694,7 @@ int64_t CudaEngineImpl::choose_hk_dev(int64_t N, int64_t Ne, bool grads, int64_t
   int64_t max_e = 0;  // edges of the largest tile
   if (row_ptr_h.size() == size_t(N + 1))
     for (int64_t n = 0; n < N; n += rows) max_e = std::max(max_e, row_ptr_h[size_t(std::min(N, n + rows))] - row_ptr_h[size_t(n)]);
-  const double gh = gh_mode != 0 && gh_cols > 0 ? double(max_e) * double(gh_cols) * sizeof(fp) : 0.0;
+  const double gh = gh_mode != 0 && gh_cols > 0 && !tile_ga ? double(max_e) * double(gh_cols) * sizeof(fp) : 0.0;
   const double room = double(int64_t(free_b) + held);
   const double budget = room - plan_need - gh - 300.0 * double(N) - 3.0 * 1073741824.0;
   if (env_flag("TM_DEBUG"))
@@ -1739,7 +1740,8 @@ bool CudaEngineImpl::choose_geo(int64_t N, int64_t Ne, bool grads, int64_t rows)
 
 // Lazy tile sender lists: forced, or (automatic) when the plan with every tile's sender lists kept would
 // not fit with a 2 GiB reserve. The lists take 4 bytes per edge plus 12 per sender and tile (a sender appears
-// in about two tiles).
+// in about two tiles). Tiles without lists (tiles_atomic) count none, and being short of memory then only decides
+// whether the edges are regenerated.
 bool CudaEngineImpl::choose_lazy(int64_t N, int64_t Ne, bool grads, int64_t rows, bool quiet) {
   if (!rows || !grads) return false;
   if (lazy_mode >= 0) return lazy_mode == 1;
@@ -1750,7 +1752,8 @@ bool CudaEngineImpl::choose_lazy(int64_t N, int64_t Ne, bool grads, int64_t rows
   const int64_t held = room_held(quiet ? nullptr : "lazy", free_b);
   const uint32_t keep0 = tile_keep;
   tile_keep = 0;
-  const double need = double(tiled_need(N, Ne, grads, rows)) + 4.0 * double(Ne) + 24.0 * double(N);
+  const double lists = tiles_atomic(rows) ? 0.0 : 4.0 * double(Ne) + 24.0 * double(N);
+  const double need = double(tiled_need(N, Ne, grads, rows)) + lists;
   tile_keep = keep0;
   const double room = double(int64_t(free_b) + held) - double(int64_t(2) << 30);
   if (env_flag("TM_DEBUG") && !quiet)

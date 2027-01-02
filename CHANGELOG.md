@@ -93,6 +93,12 @@
   layer runs once for each tile, its backward pass right after its forward pass, and every call holds the edge geometry
   of one tile. Results are the same bits. `TM_TILE_LAST=0` runs the last layer twice again, and
   `engine.tile_geometry = 0` holds the geometry of the whole graph.
+- Cells that run in tiles on CUDA take 13 to 37% less time. Each tile adds its gradients and forces to the sending atoms
+  directly, as calls without tiles do, and no longer writes them for every edge and sums them over sorted lists. With
+  MACE-MPA-0 and SrTiO₃ in fp32, 5,000,000 atoms take 2.74 instead of 3.22 s on a B200, and 2,560,000 atoms 3.95 instead
+  of 6.08 s on a 40 GB A100. The peak of the GPU falls by 1 to 11 GiB. Forces and stress then differ in the last
+  bits from run to run, as they do without tiles. `TM_DETERMINISTIC=1` keeps the sums over lists, and so does
+  `TM_TILE_ATOMIC=0`.
 - The CUDA backward of the symmetric contraction writes the gradient of its input over the input, in calls without tiles
   on more than 4,096 atoms (`TM_GRAD_IN_PLACE=0` for separate memory). Results are unchanged. Together with 8 blocks,
   node arrays for three elements in fp32 take 23.1 instead of 38.7 KB per atom for MACE-MPA-0 and 13.6 instead of

@@ -681,7 +681,7 @@ struct CudaEngineImpl {
   std::vector<Tile> tiles;
   DBuf<int32_t> t_snodes, t_sedges;  // per tile: senders of its edges and their edges, grouped by sender
   DBuf<int64_t> t_sptr;
-  // graph version, tile_rows, how the lists are held (0 kept, 1 lazy, 2 not built: owned_view) and covered rows
+  // graph version, tile_rows, how the lists are held (0 kept, 1 lazy, 2 not built: owned_view, tile_ga) and covered rows
   int64_t tile_key[4] = {-1, -1, -1, -1};
   // owned rows: when a graph of owned_total rows is built, the rows from owned_rows on (input order) are
   // ghosts: they sort after the owned rows, and when every interaction layer is tiled the tiles cover only the
@@ -693,6 +693,10 @@ struct CudaEngineImpl {
   // the current view is the one tile of a domain's owned rows and holds every edge of the graph (TM_HALO_WHOLE)
   bool owned_view() const;
   void whole_lists(int64_t rows);  // its sender lists, when build_tiles left them out
+  // TM_TILE_ATOMIC: every conv of a tiled call adds its tile's dE/dH to the senders in the receiver pass, and so do the
+  // tile's forces, as in an untiled call. No per-edge dE/dH rows (choose_ghbuf) and no sender lists of the tiles then
+  bool tiles_atomic(int64_t rows);  // for tiles of so many rows, with the offload chosen (h_offload)
+  bool tile_ga = false;             // this call
   bool whole_view = false;     // set by a conv while it runs that tile as an untiled graph
   DBuf<fp> tile_arena;
   struct TSeg {
@@ -935,7 +939,7 @@ struct CudaEngineImpl {
   DBuf<char> lz_tmp;
   // lazy_lists: this tile's sender lists into set b (0: ts_*, 1: ts_*1) and the view; senders of its edges by the
   // global edge id (nullptr: gv.sender)
-  void tile_lists(const Tile& t, int b = 0, const int32_t* snd = nullptr);
+  void tile_lists(const Tile& t, int b = 0, const int32_t* snd = nullptr, bool now = false);  // now: kept lists too
   void bind_lists(int b);  // the view's sender lists from set b
   bool choose_lazy(int64_t N, int64_t Ne, bool grads, int64_t rows, bool quiet = false);
   void tile_view(const Tile& t) {
@@ -1797,6 +1801,7 @@ bool conv_loc_env();
 bool conv_order_env();  // the conv forward walks each receiver's edges in spline-row order (TM_CONV_ORDER)
 bool edge_share_env();  // dE/dvec's buffer holds working memory until the backward pass (TM_EDGE_SHARE)
 bool conv_whole_all(CudaEngineImpl& E);  // every conv of a domain's owned_view adds dE/dH in its receiver pass
+bool conv_tiles_atomic(CudaEngineImpl& E, int64_t rows);  // every conv can in tiles of so many rows
 bool conv_atomic_on();   // conv dE/dH by atomics in the receiver pass (untiled; unless TM_DETERMINISTIC=1)
 bool conv_ghskip_env();  // TM_CONV_GHSKIP: no per-edge dE/dH rows past the cutoff (default on)
 int64_t conv_loc_bytes(const CudaEngineImpl& E, int64_t edges, bool untiled_grads = false);
