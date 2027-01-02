@@ -3,10 +3,10 @@
 ## Unreleased
 
 - CPU force calls take a block of 12 atoms through all operations between two convolutions before the next block, which
-  keeps what they write in the caches. With 72 cores the calls take 7 to 24% less time for 135 to 8,640 atoms. The
-  values that only these operations use exist for the blocks at hand alone, so the memory of a call falls too. Results
-  are the same with and without blocks (`TM_NODE_RUNS=0`), and change by rounding against 0.1.1 in the virial and in
-  models with a density.
+  keeps what they write in the caches. With 72 cores the calls take 7 to 25% less time in MACE-MPA-0 for 135 to 40,000
+  atoms and 20 to 41% less in MACE-OFF23 small for 192 to 5,184 atoms of water. The values that only these operations
+  use exist for the blocks at hand alone. Results are the same with and without blocks (`TM_NODE_RUNS=0`), and change by
+  rounding against 0.1.1 in the virial and in models with a density.
 
 - Force calls on CPUs take up to 15% less time, because the backward pass of the convolution reads less memory and
   forms the radial weights of an edge once. With 72 cores MACE-MPA-0 in fp32 takes 5% less time for 1,080 and 2,560
