@@ -595,6 +595,24 @@ def test_d4_cholesky_where_the_matrix_is_singular_for_a_uniform_charge(monkeypat
     assert min(solvers[:10]) == 1 and set(solvers) == {0, 1}  # the closest cells take the LU
 
 
+def test_d4_switches_solvers_when_the_cell_changes(monkeypatch):
+    """Reuse one context through a dense fallback and back to the packed factor."""
+    config = Dispersion(model="d4", method="pbe", atm=False, cutoff=SHORT)
+    numbers = np.array([6, 14], dtype=np.int32)
+    for key in ("TM_EEQ_CHOLESKY", "TM_EEQ_MAX_BYTES", "TM_EEQ_MINRES"):
+        monkeypatch.delenv(key, raising=False)
+    context = config.create_context(numbers, device="cpu", charge=-1.)
+    for side in (2.2, .7, 1.97002908555, .7, 2.2):
+        _, positions, cell, pbc = _two_atoms(numbers, side)
+        # Displace one atom to exercise the charge adjoint away from the symmetric sites.
+        positions[1, 0] += .017
+        got = context.evaluate(positions, cell, pbc, True, True, True)
+        ref, _ = _evaluate(monkeypatch, LU, config, numbers, positions, cell, pbc, charge=-1.)
+        assert context.info["eeq_cholesky"] == (side != .7)
+        _close(got, ref, KEYS + ("charges",), rtol=1e-11, atol=1e-12)
+        np.testing.assert_allclose(got["charges"].sum(), -1., rtol=0, atol=1e-12)
+
+
 def test_d4_without_a_definite_matrix_or_memory_for_it_takes_the_lu(monkeypatch):
     config = Dispersion(model="d4", method="pbe", atm=False, cutoff=SHORT)
     for env, side in (({}, 0.7), ({"TM_EEQ_MAX_BYTES": "72"}, 1.785)):
