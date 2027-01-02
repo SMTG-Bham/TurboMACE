@@ -516,3 +516,57 @@ def test_md_evaluates_the_dispersion_every_few_steps(program, config, tmp_path):
         assert 0 < a.log["fast_error"].max() < 0.5
         assert np.ptp(a.log["conserved"]) < 1e-4
     assert model.dispersion.model == config["model"]
+
+
+@pytest.mark.parametrize("config", [dict(model="d4"), dict(model="d3", atm=True)], ids=["d4", "d3-atm"])
+def test_committee_evaluates_a_shared_correction_once(program, config, monkeypatch):
+    """Calls, MD and relaxations of members with the same correction against members that each evaluate it."""
+    from support.helpers import make_model
+    from turbomace import Committee, committee
+    from turbomace.dispersion import _DispersionState
+    from turbomace.export.mace_export import export_model
+    from turbomace.md import MD, NVE
+    from turbomace.relax import FIRE, Relaxation
+
+    other = Dispersion(method="pbe", cutoff=dict(CUTOFFS, disp2=7.0), **config)
+    config = Dispersion(method="pbe", cutoff=CUTOFFS, **config)
+    programs = program, export_model(make_model(seed=1, zs=(1, 8), r_max=3.7))
+    models = [load(p, dispersion=config) for p in programs]
+    atoms = [_periodic_water(), _periodic_water()]
+    atoms[1].info["total_charge"] = 1.0
+    atoms[1].rattle(0.02, seed=3)
+    calls, add = [], _DispersionState.add_host
+    monkeypatch.setattr(_DispersionState, "add_host", lambda self, *args: (calls.append(self), add(self, *args)))
+
+    each = [[m.compute(x, node_energy=True) for m in models] for x in (atoms, atoms[1])]
+    del calls[:]
+    for x, members in zip((atoms, atoms[1]), each):
+        got = Committee(models).compute(x, node_energy=True)
+        for key in ("energy", "forces", "stress", "node_energy"):
+            values = np.stack([m[key] for m in members])
+            np.testing.assert_allclose(got[key + "_comm"], values, rtol=0, atol=1e-12)
+            np.testing.assert_allclose(got[key + "_var"], values.var(0), rtol=0, atol=1e-12)
+    assert [state is models[0]._dispersion_state for state in calls] == [True, True]
+    got = Committee(models).compute(atoms, forces=False, stress=False)
+    assert "forces" not in got
+    np.testing.assert_allclose(got["energy"], np.mean([m["energy"] for m in each[0]], 0), rtol=0, atol=1e-12)
+    assert Committee(models).compute([])["energy"].shape == (0,)
+    del calls[:]
+    Committee([models[0], load(programs[1], dispersion=other)]).compute(atoms)
+    assert len(calls) == 2  # two corrections
+
+    runs = []
+    for shared in (True, False):
+        if not shared:
+            monkeypatch.setattr(committee, "_same_correction", lambda models: False)
+        md, stats = MD(Committee(models), ensemble=NVE(), timestep=0.5, log_interval=4).run(atoms, steps=12, return_stats=True)
+        relaxed = Relaxation(Committee(models), optimizer=FIRE()).run(atoms, fmax=1e-9, steps=6)
+        runs.append((md, relaxed))
+    for one, two in zip(*(md for md, _ in runs)):
+        np.testing.assert_allclose(one.atoms.positions, two.atoms.positions, atol=1e-11)
+        for name in one.log.dtype.names:
+            np.testing.assert_allclose(one.log[name], two.log[name], rtol=1e-9, atol=1e-10, err_msg=name)
+    for one, two in zip(*(relaxed for _, relaxed in runs)):
+        np.testing.assert_allclose(one.atoms.positions, two.atoms.positions, atol=1e-10)
+        np.testing.assert_allclose(one.atoms.cell.array, two.atoms.cell.array, atol=1e-10)
+    assert all(m.dispersion is config and m._dispersion_state is not None for m in models)

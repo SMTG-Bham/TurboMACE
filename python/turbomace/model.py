@@ -687,14 +687,7 @@ class TurboMACE:
         self._prepared = None  # (version, N, E, S) of the graph the CUDA engine owns (prepare_graph)
         self._graph_cache = _cuda_io.GraphIndexCache()  # compute_graph's device index arrays (CUDA)
         self._prepared_counts = False  # it was prepare_graph_counts (may exceed 2^31 edges)
-        self._dispersion_state = None
-        if dispersion is not None:
-            from .dispersion import _DispersionState
-            target = self.device if self._hip_dispersion else (idx if self.is_cuda else "cpu")
-            self._dispersion_state = _DispersionState(dispersion, self.atomic_numbers, target,
-                                                      single=self.is_cuda and precision != "fp64")
-            if self.device == "cpu" and (dispersion.atm or dispersion.model == "d4"):
-                self.engine.auto_threads = False  # the last bits of these sums depend on the thread count
+        self._set_dispersion(dispersion)
         if elements is not None:
             self.engine.set_present_elements(self.species_of(elements).tolist())
             prepare = getattr(self.engine, "prepare", None) if self.is_cuda else None
@@ -2539,6 +2532,27 @@ class TurboMACE:
         names = {"e": "energy", "f": "forces", "w": "dE_dstrain"}
         return {names[k]: v for k, v in res.items()}
 
+    def _set_dispersion(self, dispersion):
+        """Evaluate the correction ``dispersion`` (``None``: none) with this model."""
+        self.dispersion, self._dispersion_state = dispersion, None
+        if dispersion is not None:
+            from .dispersion import _DispersionState
+
+            index = int(self.device.split(":")[1]) if self.is_cuda else None
+            self._dispersion_state = _DispersionState(
+                dispersion, self.atomic_numbers, self.device if self._hip_dispersion else "cpu" if index is None else index,
+                single=self.is_cuda and self.precision != "fp64")
+            if self.device == "cpu" and (dispersion.atm or dispersion.model == "d4"):
+                self.engine.auto_threads = False  # the last bits of these sums depend on the thread count
+
+    def _with_dispersion(self, dispersion):
+        """This model and ``dispersion`` on the same engine, for :meth:`_add_correction` beside the calls of the model."""
+        from copy import copy
+
+        both = copy(self)
+        both._set_dispersion(dispersion)
+        return both
+
     def _add_host_dispersion(self, positions, species, system, S, version, cells, pbc, atomic_numbers,
                              total_charges, energy, F, W, NE, start_cells=None):
         """CPU/HIP/Metal host-array models: add each system's correction to NumPy outputs in place."""
@@ -2553,28 +2567,60 @@ class TurboMACE:
         if add_call_ms is not None:
             add_call_ms(1e3 * (time.perf_counter() - start))
 
-    def _add_correction(self, positions, species, system, n_systems, version, cells, pbc, total_charges, energy, forces,
-                        virial=None):
+    def _add_correction(self, positions, species, system, n_systems, version, cells, pbc, total_charges, energy, forces=None,
+                        virial=None, node_energy=None):
         """Add the D2, D3 or D4 correction alone to the float64 outputs of :meth:`compute_torch` on the CPU or CUDA.
         ``cells`` and ``pbc`` are host arrays and the other arguments those of :meth:`compute_torch`."""
+        if not self.is_cuda:
+            outputs = (None if t is None else np.asarray(t) for t in (energy, forces, virial, node_energy))
+            self._add_host_dispersion(np.asarray(positions), species, system, n_systems, version, cells, pbc, None, total_charges,
+                                      *outputs)
+            return
         import torch
 
-        if not self.is_cuda:
-            self._add_host_dispersion(positions.numpy(), species, system, n_systems, version, cells, pbc, None, total_charges,
-                                      energy.numpy(), forces.numpy(), None if virial is None else virial.numpy(), None)
-            return
         stream = torch.cuda.current_stream(positions.device).cuda_stream
-        at, e, f, w = (0 if t is None else t.data_ptr() for t in (positions, energy, forces, virial))
+        at, e, f, w, ne = (0 if t is None else t.data_ptr() for t in (positions, energy, forces, virial, node_energy))
 
         def run():
             state = self._dispersion_state
             contexts, host_cells, host_pbc = state.prepare(species, system, n_systems, version, cells, pbc, None, total_charges)
             if state.batch is not None:
-                state.batch.compute_ptr(at, e, f, w, 0, stream)
+                state.batch.compute_ptr(at, e, f, w, ne, stream)
             for s, context in enumerate(contexts):
-                context.compute_ptr(at, host_cells[s], host_pbc[s].tolist(), e + 8 * s, f, w and w + 72 * s, 0, 0, stream, True)
+                context.compute_ptr(at, host_cells[s], host_pbc[s].tolist(), e + 8 * s, f, w and w + 72 * s, ne, 0, stream, True)
 
         self._cuda_launch((), 0, False, run)
+
+    def _compute_correction(self, atoms_list, forces, stress, node_energy, single):
+        """:meth:`compute` of the D2, D3 or D4 correction alone, for a list of structures on the CPU or CUDA."""
+        if self.is_cuda:
+            return self._compute_cuda(atoms_list, forces, stress, node_energy, single, None, chunk=self._correction_chunk)
+        cells = [np.asarray(a.cell.array, dtype=np.float64) for a in atoms_list]
+        pbcs = [np.asarray(a.pbc, dtype=bool) for a in atoms_list]
+        return self._finish(self._correction_chunk(atoms_list, forces, stress, node_energy), cells, pbcs, forces, stress,
+                            node_energy, single)
+
+    def _correction_chunk(self, atoms_list, forces, stress, node_energy, atom_virial=False):
+        """The correction alone in the layout of :meth:`_compute_chunk_cuda`."""
+        counts, S = [len(a) for a in atoms_list], len(atoms_list)
+        positions = np.ascontiguousarray(np.concatenate([a.positions for a in atoms_list]), dtype=np.float64)
+        shapes = dict(energy=(S,), forces=(len(positions), 3) if forces else None, dE_dstrain=(S, 3, 3) if stress else None,
+                      node_energy=(len(positions),) if node_energy else None)
+        if self.is_cuda:
+            import torch
+
+            positions = torch.as_tensor(positions, device=self.device)
+            out = {k: torch.zeros(v, dtype=torch.float64, device=self.device) for k, v in shapes.items() if v is not None}
+        else:
+            out = {k: np.zeros(v) for k, v in shapes.items() if v is not None}
+        self._add_correction(positions, self.species_of(np.concatenate([a.numbers for a in atoms_list])),
+                             np.repeat(np.arange(S, dtype=np.int32), counts), S, -1, np.stack([a.cell.array for a in atoms_list]),
+                             np.stack([a.pbc for a in atoms_list]).astype(bool), self.dispersion.charges_from_atoms(atoms_list),
+                             *(out.get(k) for k in shapes))
+        if self.is_cuda:
+            out = {k: v.cpu().numpy() for k, v in out.items()}
+            self._dispersion_state.check()
+        return out
 
     def autotune(self, atoms, *, cache_dir=None, refresh=False):
         """Choose a short-cell CUDA schedule for repeated native force and stress calls.
@@ -3008,13 +3054,14 @@ class TurboMACE:
                 result[key] = restored
         return result
 
-    def _compute_cuda(self, atoms_list, forces, stress, node_energy, single, max_atoms, atom_virial=False):
+    def _compute_cuda(self, atoms_list, forces, stress, node_energy, single, max_atoms, atom_virial=False, chunk=None):
         """:meth:`compute` on a CUDA model: GPU neighbour list, chunks under an atom budget.
 
         Consecutive structures are grouped into chunks of at most ``max_atoms`` atoms (a structure
         larger than the budget is a chunk on its own). On out-of-memory the budget is halved and the
         chunk retried; a single structure that does not fit runs in host tiles (:attr:`host_tiling`) or raises
-        ``torch.cuda.OutOfMemoryError``.
+        ``torch.cuda.OutOfMemoryError``. ``chunk`` evaluates one chunk, by default :meth:`_compute_chunk_cuda`, and then
+        without host tiles.
         """
         import torch
 
@@ -3032,13 +3079,13 @@ class TurboMACE:
             while stop < len(atoms_list) and n + len(atoms_list[stop]) <= budget:
                 n += len(atoms_list[stop])
                 stop += 1
-            may_cut = stop - start == 1 and not atom_virial and _host_tiling.may_cut(self, n)
+            may_cut = stop - start == 1 and not atom_virial and chunk is None and _host_tiling.may_cut(self, n)
             cut, refused = may_cut and _host_tiling.starts_cut(self, n), False
             if not cut:
                 try:
                     with _host_tiling.before_offload(self, n if may_cut else 0):
-                        parts.append(self._compute_chunk_cuda(atoms_list[start:stop], forces, stress, node_energy,
-                                                              atom_virial))
+                        parts.append((chunk or self._compute_chunk_cuda)(atoms_list[start:stop], forces, stress,
+                                                                         node_energy, atom_virial))
                 except (torch.cuda.OutOfMemoryError, RuntimeError) as exc:
                     if not _is_device_oom("cuda", exc) or stop - start == 1 and not may_cut:
                         raise
