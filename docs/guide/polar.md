@@ -80,6 +80,12 @@ found that the local-electron term alone exceeded the same scale on 104
 of 105 failed M and L cells. Keep checking the full stress. Separate
 backward calls can round differently.
 
+In a [CPU precision experiment](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/polar-stages-2027-01-02.md),
+promoting just the charge normalizations left 104 failures in the 303
+fixed cases. Keeping the geometry, features and charges through the first
+update in fp64 passed those cases and 192 fresh ones. This used two
+instrumented engines. Use fp64 for sensitive cells in ordinary runs.
+
 To isolate the first input lookup, add `--precision fp64 --round-embedding O`.
 This uses exact CPU evaluation and rounds only the oxygen row of `h0` to
 fp32 in a copy. The reference keeps the original weights. Use `H` for
@@ -104,6 +110,15 @@ Both precisions use the fp32 contract. Limits are 2 × 10⁻⁵ for energy per a
 eV/Å³, and 2 × 10⁻⁴ for forces in eV/Å. Each limit scales by the larger of
 one and the largest absolute reference component for that observable on
 that frame.
+
+## Check CPU domain results
+
+For a periodic cell, compare the total energy, each rank's owned forces
+and the stress with a single-process run at the same precision.
+The [two-rank water example](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/polar-domains-2027-01-02.md)
+shows how to check the sums in charge equilibration separately from the
+exchange of ghost atoms. Packing the spin sums reduces the number of
+collectives. It leaves the fp32 accuracy limits above unchanged.
 
 ## Choose the periodic convention
 

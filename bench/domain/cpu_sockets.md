@@ -16,6 +16,10 @@ increment of the Python side: `DomainSystem` (`turbomace.domain_decomposition`) 
   in fp64, and an NVE run with migrations to 1e-8 Å (`tests/domain_decomposition/test_domains_cpu.py`).
 - **Not yet:** Metal.
 
+For a model with long-range electrostatics, see the
+[two-rank POLAR measurements](../baselines/polar-domains-2027-01-02.md).
+They count the rank reductions separately from the exchange of ghost rows.
+
 ## Design
 - **Process per socket, not domains in one process.** The issue left this open. One process per socket reuses
   everything the CUDA path already has: `Grid`, `DistributedAtoms`, migration, rebalancing, checkpoints and the

@@ -921,6 +921,10 @@ The [CPU table comparison](baselines/polar-tables-2026-12-30.md) gives coefficie
 and failures for both precisions on the S, M and L exports across all 101 cells.
 Use [`--split-stress`](baselines/polar-channels-2026-12-30.md) on CPU with the default
 fp32 and exact settings to compare the separate energy terms and audit their fp64 sum.
+The [operator precision study](baselines/polar-stages-2027-01-02.md) checks which
+updates and preceding features need fp64 on those cells and 64 fresh displacements.
+The [two-rank CPU check](baselines/polar-domains-2027-01-02.md) counts reductions
+in both directions of each charge update and checks all eight output fields.
 The [weight precision comparison](baselines/polar-storage-2026-12-29.md) tests reduced storage with
 fp64 arithmetic and gives the model checksums and commands.
 

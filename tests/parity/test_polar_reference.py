@@ -11,7 +11,9 @@ def test_polar_reference_default_dtype():
 
     previous = torch.get_default_dtype()
     try:
+        torch.set_default_dtype(torch.float32)
         program = make_synthetic_polar_program(steps=1)
+        assert torch.get_default_dtype() == torch.float32
         # Open, slab and fully periodic branches. Use the same applied field twice.
         atoms = synthetic_polar_structures()
         atoms[0].set_cell(np.eye(3) * 10.0)  # finite strain normalization even without PBC
