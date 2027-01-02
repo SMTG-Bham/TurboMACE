@@ -398,6 +398,21 @@ def test_region_gap_uses_shortest_distance_across_cell_faces(tilt, full):
             assert len(list(layout.choose(np.random.default_rng(seed)))) == expected
 
 
+@pytest.mark.parametrize("periodic", [True, False])
+def test_region_spacing_keeps_boundary_and_shuffled_order(periodic):
+    from turbomace.md._swap_regions import _Regions
+
+    below, above = np.nextafter(5., [0., np.inf])
+    at = Atoms("Cu6", positions=[[0., 0., 0.], [below, 0., 0.], [above, 0., 0.], [0., 3., 4.],
+                                 [0., 0., 15.], [0., 0., 16.]], cell=[12., 14., 20.], pbc=periodic)
+    layout = _Regions(at, None, 1, None, radius=2., gap=1.)
+    candidates = np.array([4, 1, 3, 0, 5, 2])
+    expected = [4, 3, 2] if periodic else [4, 3, 5, 2]
+    np.testing.assert_array_equal(layout._spaced(0, candidates), expected)
+    np.testing.assert_array_equal(layout._spaced(0, candidates[:0]), [])
+    np.testing.assert_array_equal(layout._spaced(0, candidates[-1:]), [2])
+
+
 def test_shared_rows_join_regions_transitively_and_leave_other_decisions_independent():
     from turbomace.md._swap_regions import _partition
 
