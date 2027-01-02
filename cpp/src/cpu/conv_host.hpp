@@ -995,6 +995,13 @@ __attribute__((noinline)) void bspline_weights(const RowRef& a, int64_t at, real
     c[i] = VT::bcast(a.t[k]);
     if constexpr (DER) d[i] = VT::bcast(a.t[6 + k]);
   }
+  static const int64_t ahead = env_int("TM_XP", 0), which = env_int("TM_XPL", 3);  // reals ahead
+  if (ahead && which == 3)
+    for (int64_t o = 0; o < n; o += 64 / int64_t(sizeof(real)))
+      for (int i = 0; i < N; ++i) __builtin_prefetch(row[i] + o + ahead, 0, 3);
+  else if (ahead)
+    for (int64_t o = 0; o < n; o += 64 / int64_t(sizeof(real)))
+      for (int i = 0; i < N; ++i) __builtin_prefetch(row[i] + o + ahead, 0, 2);
   for (int64_t o = 0; o < n; o += VT::W) {
     vec v = simd::in_reg(VT::load(row[0] + o)), x = c[0] * v, y;
     if constexpr (DER) y = d[0] * v;
@@ -3305,7 +3312,7 @@ struct ConvOp : Op {
           for (int j = 0; j < na;) {
 #ifdef TM_CONV_TILE_ZMM_BUILD
             if (pass_ok_) {
-              const int most = ir_in.b.size() > 1 ? kPassEdges : 1;  // (nothing to share with a short row of scalars)
+              static const int xe = int(env_int("TM_XE", kPassEdges)); const int most = ir_in.b.size() > 1 ? xe : 1;  // (nothing to share with a short row of scalars)
               real* gh[kPassEdges];
               int m = 0;
               for (; m < most && j + m < na; ++m) {
