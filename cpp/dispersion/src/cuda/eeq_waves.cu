@@ -22,8 +22,8 @@ constexpr int kCorrections = 10;
 constexpr int kCoarse = 32, kCoarseMost = 160;  // longest waves in the preconditioner, and one for 50 atoms between
 constexpr int kRound = 1000;  // iterations between two corrections
 constexpr int kBatch = 8;  // iterations between two looks at the state
-// The images that upstream leaves out are in the split. The largest term of one, in 1 / bohr, for a cell whose longest side is
-// 1.5 times the shortest is 2e-15, and 6e-12 for twice, but then only between atoms in opposite corners of the cell.
+// The images that upstream leaves out are in the split. Their sum, in 1 / bohr, is at most 4e-12 for a cell whose longest side is
+// 1.5 times the shortest, 5e-12 for 1.85 times and 2e-10 for twice, and that only between atoms in opposite corners of the cell.
 constexpr double kTail = 5e-11;
 
 double largest(const std::vector<double>& v) { return *std::max_element(v.begin(), v.end()); }
@@ -38,7 +38,7 @@ double short_cutoff(double volume, int n, double width, double radius) {
 
 bool prefer_waves(std::size_t n) {
 #ifdef CUDART_VERSION
-  const std::size_t least = 3000;
+  const std::size_t least = 6000;
 #else
   const std::size_t least = ~std::size_t{0};  // measured on CUDA only
 #endif

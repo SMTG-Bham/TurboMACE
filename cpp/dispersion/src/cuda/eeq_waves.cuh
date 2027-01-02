@@ -134,7 +134,7 @@ void launch_waves_reverse(const GeometryView& g, const D4View& d, const GraphVie
                           const double* sums_q, const double* field_q, const double* sums_nu, const double* field_nu,
                           const double* q, const double* nu, double* partial, const AccumView& acc, cudaStream_t stream);
 
-// Whether the charge equations of ``n`` atoms are solved without a stored matrix: from 3,000 atoms, or as TM_D4_MATRIX says
+// Whether the charge equations of ``n`` atoms are solved without a stored matrix: from 6,000 atoms, or as TM_D4_MATRIX says
 // (0 never stores one where the waves give the same numbers, 1 always does).
 bool prefer_waves(std::size_t n);
 
