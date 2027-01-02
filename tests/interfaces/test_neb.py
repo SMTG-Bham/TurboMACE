@@ -1176,6 +1176,36 @@ def test_managed_fire_projects_once_per_state(model, steps, climb, skin):
     assert fast.run_fire(fmax=1.e6).converged
 
 
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=[pytest.mark.cuda, requires_cuda])])
+@pytest.mark.parametrize("solver,options", [("run_fire", {}), ("run_anderson", dict(memory=4))])
+def test_band_in_device_memory(program, monkeypatch, device, solver, options):
+    """Bands that stay in device memory (TM_NEB_FUSED, the default on CUDA) take the steps of the solvers on the host."""
+    from turbomace import _band
+
+    model = load(program, device=device, radial="exact")
+    finished, run_band = [], _band.run
+    monkeypatch.setattr(_band, "run", lambda *args: finished.append(run_band(*args)) or finished[-1])
+
+    def run(fused, steps=12, shift=None, climb=True, **kw):
+        monkeypatch.setenv("TM_NEB_FUSED", fused)
+        images = _images(6)
+        if shift:  # from the image before
+            images[3].positions[1] = images[2].positions[1] + shift @ images[3].cell.array
+        band = TurboNEB(images, model, k=[.1, .2, .15, .12, .3], climb=climb)
+        result = getattr(band, solver)(steps=steps, **{"fmax": 1e-9, **options, **kw})
+        group = images[0].calc._images
+        return (result.converged, result.steps, band.imax, group.calls, group.evaluations), np.concatenate(
+            [[result.fmax], band.energies, band.get_forces().ravel(), np.ravel([a.positions for a in images])])
+
+    # the last two: a step farther than half the shortest translation, and one of half a cell, which is left to ASE
+    for kw in (dict(), dict(climb=False, fmax=1.1, steps=40), dict(steps=0), dict(steps=2, shift=(.4, .43, .46)),
+               dict(steps=2, shift=(.5, 0., 0.))):
+        host, fused = run("0", **kw), run("1", **kw)
+        assert fused[0] == host[0], kw
+        np.testing.assert_allclose(fused[1], host[1], rtol=0, atol=1e-8, err_msg=str(kw))
+    assert finished[0] == 12 and 0 < finished[1] < 40 and finished[2:] == [2, None]
+
+
 def test_managed_fire_cleanup_and_validation(model, monkeypatch):
     # Keep identical batch shapes for the exact comparison below. The interrupted band
     # has cached endpoints, while the independent band must evaluate every image.

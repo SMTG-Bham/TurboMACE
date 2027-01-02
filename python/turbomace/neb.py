@@ -394,17 +394,42 @@ class NEB(ASENEB):
             fmax = self.fmax if isinstance(self, DyNEB) else .05
         target = number("fmax", fmax)
         limit = number("steps", steps, integer=True, positive=False, minimum=0)
-        if (type(self) in (NEB, DyNEB) and self._can_project()
-                and (self.precon is None or self.precon is self._identity_precon)):
-            group = self._plain_group()
-            self._managed = group is not None and type(group.model) is TurboMACE
+        group = self._private_group()
+        self._managed = group is not None
         try:
+            done = self._run_fused(solver, group, target, limit)
+            if done is not None:
+                residual = float(np.linalg.norm(self.get_forces(), axis=1).max())
+                return result_type(done < limit or residual < target, done, residual)
             converged = solver.run(fmax=target, steps=limit)
             residual = float(np.linalg.norm(self.get_forces(), axis=1).max())
             return result_type(bool(converged), solver.nsteps, residual)
         finally:
             self._managed = False
             self._saved_read = None
+
+    def _private_group(self):
+        """The group of the calculators if nothing but the band's own projection reads the images in a run, or ``None``."""
+        if (type(self) in (NEB, DyNEB) and self._can_project()
+                and (self.precon is None or self.precon is self._identity_precon)):
+            group = self._plain_group()
+            if group is not None and type(group.model) is TurboMACE:
+                return group
+        return None
+
+    def _run_fused(self, solver, group, target, steps):
+        """The run of a new ``solver`` without steps on the host (:mod:`._band`), or ``None`` to leave it to the solver."""
+        from ase.optimize import FIRE
+
+        from . import _band
+
+        if (group is None or not steps or type(self) is not NEB or not _band.enabled(group.model)
+                or not (type(solver) is FIRE or type(solver) is Anderson and not solver.spring_step)):
+            return None
+        # the first forces, which a run on the host would start from as well
+        if float(np.linalg.norm(self.get_forces(), axis=1).max()) < target:
+            return None
+        return _band.run(self, group, solver, target, steps)
 
     def set_positions(self, positions, *args, **kwargs):
         """Invalidate the entire projection before any attempted position change."""
@@ -440,13 +465,16 @@ class NEB(ASENEB):
         # Older ASE releases assign this array both at construction and during evaluation.
         self._legacy_forces = value
 
-    def _mic(self, segments, cell, pbc):
-        if not pbc.any():
-            return segments
+    def _window_of(self, cell, pbc):
         key = cell.tobytes(), pbc.tobytes()
         if self._window is None or self._window[0] != key:
             self._window = key, *_image_window(cell, pbc)
-        _, radius, reciprocal = self._window
+        return self._window[1:]
+
+    def _mic(self, segments, cell, pbc):
+        if not pbc.any():
+            return segments
+        radius, reciprocal = self._window_of(cell, pbc)
         max_sq = np.einsum("ijk,ijk->ij", segments, segments).max(axis=1)
         for i in np.flatnonzero(max_sq >= radius ** 2):
             d = segments[i]
@@ -768,7 +796,7 @@ class Anderson(_Optimizer):
             if not np.all(np.isfinite(k) & (k > 0)):
                 raise ValueError("spring_step needs finite positive spring constants")
         self.spring_step = float(spring_step)
-        self.scale, self.maxstep = float(scale), float(maxstep)
+        self.scale, self.maxstep, self.memory = float(scale), float(maxstep), int(memory)
         self._history = deque(maxlen=int(memory))
         self._previous = None
         super().__init__(band, logfile=logfile, trajectory=trajectory, append_trajectory=append_trajectory)
@@ -1060,6 +1088,9 @@ class AutoNEB:
                 result = band._run_solver(solver, target, steps, FIREResult)
                 return result.steps, result.fmax
             if type(solver) is Anderson and self.kwargs["logfile"] is None and not self.kwargs.get("trajectory"):
+                done = band._run_fused(solver, band._private_group(), target, steps)
+                if done is not None:
+                    return done, float(np.linalg.norm(band.get_forces(), axis=1).max())
                 for i in range(steps + 1):
                     f = band.get_forces()
                     residual = float(np.linalg.norm(f, axis=1).max())
