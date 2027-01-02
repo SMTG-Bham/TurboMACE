@@ -5,12 +5,13 @@
 // y = sum over terms of x w, closer to fp64 than an fp32 sum, from fp16 products.
 //
 // The split. Input k is multiplied by f[k] and row k of the weights divided by it, f a power of two that puts the
-// largest weight of each row in [2^10, 2^11). Each row of x is then scaled by a power of two that puts its largest
-// value there. Both are written as three fp16 numbers, a = a0 + a1 + a2: a0 the nearest whole number, a1 the nearest
+// largest weight of each row in [2^8, 2^9). Each row of x is then scaled by a power of two that puts its largest value
+// in [2^7, 2^8). Both are written as three fp16 numbers, a = a0 + a1 + a2: a0 the nearest whole number, a1 the nearest
 // multiple of 2^-12 to the rest (at most a half), a2 what is left (at most 2^-13, in fp16). Three sums per output:
 //     S0 = a0 b0,   S1 = a1 b0 + a0 b1,   S2 = a2 b0 + a1 b1 + a0 b2.
-// S0 adds whole numbers and stays below 2^24 (rare larger ones apart), so it has no rounding error, although tcgen05
-// rounds every sum towards zero. The errors of S1 and S2 are 2^-12 and 2^-24 of that size.
+// S0 adds at most 128 whole numbers of at most 2^17, so it has no rounding error. That matters, because tcgen05 rounds
+// every sum towards zero, an error of one sign that would add up over the atoms (with 192 inputs 2^24 could be passed,
+// but only by inputs and weights that are all as large as the largest). The errors of S1 and S2 are far below fp32's.
 //
 // The kernel. One block per SM. Its warps have three jobs, which run at the same time and hand tiles of rows on
 // through barriers:
@@ -29,6 +30,7 @@ namespace turbomace::tc5 {
 #define TM_TC5_TYPES                                                                                                    \
   constexpr int COLS = 128, MAXSEG = 32, MAXTERM = 64;                                                                  \
   constexpr int HALF = 3 * COLS * 128; /* bytes of the weights of 64 inputs */                                          \
+  constexpr int XTOP = 7, WTOP = 8;    /* the scaled inputs and weights are below 2^(TOP + 1) */                        \
   struct Term {                                                                                                         \
     const float* x;         /* rows of k inputs, stride floats apart */                                                 \
     const unsigned char* w; /* the weights as they lie in shared memory, k / 64 halves (k_tc5_pack) */                  \
@@ -42,7 +44,7 @@ namespace turbomace::tc5 {
     int rows, cols, stride, t0, nt, rd;                                                                                 \
   };                                                                                                                    \
   struct Args {                                                                                                         \
-    int nseg, ncta, acc, scaled; /* acc: add to y */                                                                    \
+    int nseg, ncta, acc, scaled; /* acc: add to y (TC5_MULTI or 192 inputs) */                                                                    \
     float sa, sb;                                                                                                       \
     Seg s[MAXSEG];                                                                                                      \
     Term t[MAXTERM];                                                                                                    \
@@ -113,6 +115,7 @@ DI unsigned half2(float lo, float hi) { unsigned r; asm("cvt.rn.f16x2.f32 %0, %1
 DI float abs4(float4 x) { return fmaxf(fmaxf(fabsf(x.x), fabsf(x.y)), fmaxf(fabsf(x.z), fabsf(x.w))); }
 DI float4 mul4(float4 x, float4 f) { return make_float4(x.x * f.x, x.y * f.y, x.z * f.z, x.w * f.w); }
 
+template <int N> struct Way { static constexpr int value = N; };
 // The tiles times terms of this block's share, in order
 struct Jobs {
   const Args& a;
@@ -189,27 +192,28 @@ extern "C" __global__ void __launch_bounds__((LW + SW + 1) * 32, 1) tc5_linear(c
     const float* fac[2] = {nullptr, nullptr};
     int kf[2] = {0, 0};
     bool live[2] = {false, false};
-    struct Src { const float* x; const float* rs; int r0, rows, stride, k, rd; } src = {};
+    struct Src { const float* x; const float* rs; int r0, rows, limit, limit2, stride, rd; } src = {};
     auto take = [&](int s) {  // the next job goes to registers s
       live[s] = q.ok;
       if (!q.ok) return false;
       const Term& T = q.t();
       const Seg& S = a.s[q.si];
-      src.x = T.x; src.stride = T.stride; src.k = T.k; src.r0 = q.tile * ROWS + warp * RW; src.rows = S.rows; src.rs = S.rs; src.rd = S.rd;
+      src.stride = T.stride; src.r0 = q.tile * ROWS + warp * RW; src.rs = S.rs; src.rd = S.rd;
+      src.x = T.x + i64(src.r0) * T.stride + lane * 4;
+      src.rows = S.rows - src.r0;
+      src.limit = lane * 4 < T.k ? src.rows : 0;  // this warp's rows that this lane reads
+      src.limit2 = T.k > 128 ? src.rows : 0;
       fac[s] = T.f; kf[s] = T.k;
       q.next();
       return true;
     };
-    auto row = [&](int i) {
-      const int r = src.r0 + i;
-      return r < src.rows && lane * 4 < src.k ? *reinterpret_cast<const float4*>(src.x + i64(r) * src.stride + lane * 4) : make_float4(0, 0, 0, 0);
-    };
+    auto row = [&](int i) { return i < src.limit ? *reinterpret_cast<const float4*>(src.x + i64(i) * src.stride) : make_float4(0, 0, 0, 0); };
     auto row2 = [&](int i) {
-      const int r = src.r0 + 2 * i + (lane >> 4);
-      return r < src.rows && src.k > 128 ? *reinterpret_cast<const float4*>(src.x + i64(r) * src.stride + 128 + (lane & 15) * 4) : make_float4(0, 0, 0, 0);
+      const int r = 2 * i + (lane >> 4);
+      return r < src.limit2 ? *reinterpret_cast<const float4*>(src.x + i64(r) * src.stride + 128 - (lane & 16) * 4) : make_float4(0, 0, 0, 0);
     };
     auto divisor = [&](int s) {
-      if (a.scaled && lane < RW) rho[s] = src.r0 + lane < src.rows ? src.rs[(src.r0 + lane) / src.rd] : 0.f;
+      if (a.scaled && lane < RW) rho[s] = lane < src.rows ? src.rs[(src.r0 + lane) / src.rd] : 0.f;
     };
     for (int s = 0; s < 2; ++s)
       if (take(s)) {
@@ -246,11 +250,11 @@ extern "C" __global__ void __launch_bounds__((LW + SW + 1) * 32, 1) tc5_linear(c
         }
         // the row's largest value is in [2^(e - 127), 2^(e - 126))
         const unsigned e = min(max(wmax(__float_as_uint(m)) >> 23, 40u), 250u);
-        const float g = __uint_as_float((264u - e) << 23);
+        const float g = __uint_as_float((254u + XTOP - e) << 23);
         const int r = warp * RW + i, o = r * 128 + (((lane & 15) * 8) ^ ((r & 7) << 4));
         split4(X + (lane >> 4) * 3 * XB + o, y, g);
         if (own) split4(X + 2 * 3 * XB + o, y2, g);
-        if (lane == i) u[i] = make_float2(__uint_as_float((e - 10u) << 23) * inv, inv);
+        if (lane == i) u[i] = make_float2(__uint_as_float((e - XTOP) << 23) * inv, inv);
       }
       if (more) divisor(s);
       fence_async();
@@ -266,45 +270,68 @@ extern "C" __global__ void __launch_bounds__((LW + SW + 1) * 32, 1) tc5_linear(c
   } else if (warp < LW + SW) {
     // ---------------- sums: tensor memory -> registers -> global memory
     const int out = (warp - LW) * 32 + lane;
-    float acc[TC5_MULTI ? ROWS : 1] = {};
+    constexpr bool SUM = TC5_MULTI || TC5_K == 192;  // outputs are sums over terms, or added to y
+    float acc[SUM ? ROWS : 1];
     for (int j = 0; q.ok; ++j, q.next()) {
       const int b = j & 1;
       const Seg& S = a.s[q.si];
-      const int r0 = q.tile * ROWS, rows = out < S.cols ? S.rows : 0;
-      const bool last = !TC5_MULTI || q.term == S.nt - 1;
-      const float keep = q.term ? 1.f : 0.f;
-      const float bias = S.bias && rows && last ? S.bias[out] : 0.f;
-      float* const y = S.y + out;
+      const int r0 = q.tile * ROWS, rows = out < S.cols ? min(S.rows - r0, ROWS) : 0;
+      const float bias = S.bias && rows > 0 ? S.bias[out] : 0.f;
+      float* const y = S.y + i64(r0) * S.stride + out;
+      const i64 stride = S.stride;
+      if constexpr (SUM) {
+        if (q.term == 0) {
+          if (a.acc && rows > 0) {  // (read before the sums are there: one wait for all rows)
+            const float* p = y;
+#pragma unroll
+            for (int r = 0; r < ROWS; ++r) {
+              acc[r] = *p;
+              if (r + 1 < rows) p += stride;
+            }
+          } else {
+#pragma unroll
+            for (int r = 0; r < ROWS; ++r) acc[r] = 0.f;
+          }
+        }
+      }
       mb_wait(done + b, (j >> 1) & 1);
       fence_after();
       const unsigned d = tm + b * TMC + (unsigned((warp - LW) * 32) << 16);
       const float4* const u = reinterpret_cast<const float4*>(us + (j & 7) * ROWS);
-      constexpr int G = TC5_MULTI ? 8 : 16;  // rows at a time
+      // (how: 0 only add a term, 1 write a full tile of 128 dense outputs, 2 any other tile)
+      auto pass = [&](auto how) {
+        constexpr int HOW = decltype(how)::value;
+        constexpr int G = TC5_MULTI ? 8 : 16;  // rows at a time
 #pragma unroll
-      for (int g = 0; g < ROWS; g += G) {
-        float s0[G], s1[G], s2[G];
-        if constexpr (TC5_MULTI) { tm_ld8(s0, d + g); tm_ld8(s1, d + g + ROWS); tm_ld8(s2, d + g + 2 * ROWS); }
-        else { tm_ld16(s0, d + g); tm_ld16(s1, d + g + ROWS); tm_ld16(s2, d + g + 2 * ROWS); }
-        tm_wait();
-        if (g == ROWS - G) { fence_before(); __syncwarp(); if (lane == 0) mb_arrive(read + b); }
+        for (int g = 0; g < ROWS; g += G) {
+          float s0[G], s1[G], s2[G];
+          if constexpr (TC5_MULTI) { tm_ld8(s0, d + g); tm_ld8(s1, d + g + ROWS); tm_ld8(s2, d + g + 2 * ROWS); }
+          else { tm_ld16(s0, d + g); tm_ld16(s1, d + g + ROWS); tm_ld16(s2, d + g + 2 * ROWS); }
+          tm_wait();
+          if (g == ROWS - G) { fence_before(); __syncwarp(); if (lane == 0) mb_arrive(read + b); }
 #pragma unroll
-        for (int n = 0; n < G; n += 2) {
-          const float4 w = u[(g + n) / 2];
-          const float c[2] = {w.x, w.z}, inv[2] = {w.y, w.w};
+          for (int n = 0; n < G; n += 2) {
+            const float4 w = u[(g + n) / 2];
+            const float c[2] = {w.x, w.z}, inv[2] = {w.y, w.w};
 #pragma unroll
-          for (int l = 0; l < 2; ++l) {
-            const int r = r0 + g + n + l;
-            float z = (s0[n + l] + (s1[n + l] + s2[n + l])) * c[l];
-            if constexpr (TC5_MULTI) z = acc[g + n + l] = fmaf(acc[g + n + l], keep, z);
-            if (last && r < rows) {
-              float* const p = y + i64(r) * S.stride;
-              if (S.bias) z = fmaf(bias, inv[l], z);
-              if (a.acc) z += *p;
-              *p = z;
+            for (int l = 0; l < 2; ++l) {
+              const int r = g + n + l;
+              const float s = s0[n + l] + (s1[n + l] + s2[n + l]);
+              float z;
+              if constexpr (SUM) z = acc[r] = fmaf(s, c[l], acc[r]);
+              else z = s * c[l];
+              if constexpr (HOW == 1) y[r * 128] = z;
+              if constexpr (HOW == 2) {
+                z = fmaf(bias, inv[l], z);
+                if (r < rows) y[r * stride] = z;
+              }
             }
           }
         }
-      }
+      };
+      if (TC5_MULTI && q.term < S.nt - 1) pass(Way<0>());
+      else if (S.rows - r0 >= ROWS && S.cols == 128 && stride == 128 && !S.bias) pass(Way<1>());
+      else pass(Way<2>());
     }
   } else if (lane == 0) {
     // ---------------- products

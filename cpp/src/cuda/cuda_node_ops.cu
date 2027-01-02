@@ -2102,7 +2102,7 @@ void tc5_prepare(CudaEngineImpl& E) {
 }
 
 // One block per input i of 128 outputs of a matrix: its weights over the factor, a power of two that puts the largest
-// in [2^10, 2^11), as three fp16 numbers
+// in [2^WTOP, 2 2^WTOP), as three fp16 numbers
 template <class T>
 __global__ void k_tc5_pack(const T* __restrict__ B, int k, int n, int trans, unsigned char* __restrict__ w,
                            float* __restrict__ f) {
@@ -2117,7 +2117,7 @@ __global__ void k_tc5_pack(const T* __restrict__ B, int k, int n, int trans, uns
   __syncthreads();
   if (v != 0) atomicMax(&top, ilogb(v));
   __syncthreads();
-  const int e = top == -10000 ? 0 : min(max(top - 10, -110), 110);
+  const int e = top == -10000 ? 0 : min(max(top - tc5::WTOP, -110), 110);
   if (o == 0) f[unit * k + i] = scalbnf(1.f, e);
   const double s = scalbn(v, -e), h = rint(s), t = rint((s - h) * 4096) / 4096;
   const float parts[3] = {float(h), float(t), float(s - h - t)};
@@ -2163,7 +2163,7 @@ static bool tc5_products(CudaEngineImpl& E, const lsm::Args& a) {
     }
     wide &= single;
     const int top = wide ? 192 : 128;  // inputs per term
-    const CUfunction kernel = E.tc5.kernel[wide ? 2 : single ? 0 : 1];
+    const CUfunction kernel = E.tc5.kernel[wide ? 2 : single && !a.acc ? 0 : 1];
     tc5::Args A{};
     int nterm = 0;
     int64_t tiles = 0;

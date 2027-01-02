@@ -364,6 +364,24 @@ def test_lin_tc_matches_cublas_fp32():
 BIG_VARIANTS = ("corr4", "hidden_l2", "bias_readout_multihead", "density")
 
 
+def test_tcgen05_linears_fp32():
+    """The tcgen05 kernel of data-centre Blackwell (TM_LIN_TC5, fp32), forced on a small graph: it agrees with the other
+    fp32 kernels to rounding, gives the same bits under graph replay, takes receiver tiles (views of 16 nodes), and
+    must have run."""
+    import torch
+
+    if torch.cuda.get_device_capability() not in ((10, 0), (10, 3)):
+        pytest.skip("requires tcgen05 (SM100 or SM103)")
+    on = {"TM_LIN_TC5": "2", "TM_GRAPH": "0", "TM_DETERMINISTIC": "1"}
+    ref = _run("fp32", {**on, "TM_LIN_TC5": "0"}, variants=BIG_VARIANTS)
+    eager = _run("fp32", on, variants=BIG_VARIANTS)
+    assert np.array_equal(eager, _run("fp32", {**on, "TM_GRAPH": "1"}, variants=BIG_VARIANTS))
+    assert (np.abs(eager - ref) / np.maximum(1.0, np.abs(ref))).max() <= 1e-4
+    assert not np.array_equal(eager, ref)
+    tiled = _run("fp32", on, tile_rows=16, variants=BIG_VARIANTS)
+    assert (np.abs(tiled - eager) / np.maximum(1.0, np.abs(eager))).max() <= 1e-5
+
+
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_lin_big_matches_cublas(precision):
     """Large-graph linears without TF32 (TM_LIN_BIG, #763: k_lin_dmma in fp64, k_lin_simt in fp32 with TM_LIN_TC=0),
