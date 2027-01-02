@@ -111,6 +111,15 @@ eV/Å³, and 2 × 10⁻⁴ for forces in eV/Å. Each limit scales by the larger 
 one and the largest absolute reference component for that observable on
 that frame.
 
+## Check CPU domain results
+
+For a periodic cell, compare the total energy, each rank's owned forces
+and the stress with a single-process run at the same precision.
+The [two-rank water example](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/polar-domains-2027-01-02.md)
+shows how to check the sums in charge equilibration separately from the
+exchange of ghost atoms. Packing the spin sums reduces the number of
+collectives. It leaves the fp32 accuracy limits above unchanged.
+
 ## Choose the periodic convention
 
 In the model's automatic mode, an isolated molecule uses the real-space pair sum. Periodic systems use a reciprocal-space sum. An xy slab with periodic flags `(True, True, False)` receives the slab dipole correction. Stress is available for fully periodic structures.
