@@ -96,5 +96,41 @@ int main() {
   auto by_size = layers;
   const int64_t full = 676 + 3 * 96 + 3 * 1536;  // in use at time 22
   assert(turbomace::detail::place_lifetimes(by_size) > full * 6 / 5);
+  const auto unplaced = layers;
   assert(turbomace::detail::place_lifetimes_best(layers) == full);
+
+  // PlacementCache: the same buffers get the offsets, total and order of a new search without one, others are searched
+  turbomace::detail::PlacementCache cache;
+  int searches = 0;
+  auto search = [&](std::vector<Buffer>& b, int* which) {
+    ++searches;
+    return turbomace::detail::place_lifetimes_best(b, which);
+  };
+  auto cached = [&](const std::vector<Buffer>& asked) {
+    auto placed = asked, expected = asked;
+    int which = -1, expected_which = -1;
+    const int64_t total = cache.place(placed, &which, search);
+    assert(total == turbomace::detail::place_lifetimes_best(expected, &expected_which) && which == expected_which);
+    for (std::size_t i = 0; i < placed.size(); ++i) assert(placed[i].off == expected[i].off);
+  };
+  cached(unplaced);
+  cached(unplaced);
+  assert(searches == 1);
+  auto changed = [&](auto&& change) {
+    auto other = unplaced;
+    change(other);
+    return other;
+  };
+  const std::vector<std::vector<Buffer>> others{
+      changed([](auto& b) { b[3].size += 64; }), changed([](auto& b) { b[3].hi += 1; }),
+      changed([](auto& b) { b[4].lo -= 1; }), changed([](auto& b) { b.pop_back(); }), {}};
+  for (const auto& other : others) cached(other);
+  assert(searches == 6);
+  for (const auto& other : others) cached(other);
+  cached(unplaced);
+  assert(searches == 6);
+  for (int64_t k = 1; k <= 8; ++k) cached(changed([&](auto& b) { b[0].size += k; }));
+  assert(searches == 14);
+  cached(unplaced);  // (its place was taken by then)
+  assert(searches == 15);
 }
