@@ -82,7 +82,9 @@ The pair term and the coordination numbers of D3 and D2 need no neighbour list, 
 - Periodic systems of fewer than 900 atoms (1,600 on CPUs without AVX-512) with Becke-Johnson damping (also the modified one) take sums over the periodic images of each atom pair. The geometry enters the terms only through these sums, so two passes over the pairs give the energy, forces and stress. Molecules and cells larger than about the cutoff do not use them.
 - Everything else sorts the atoms into columns in every evaluation. The neighbours of an atom are then a few runs of atoms that lie next to each other in memory.
 
-Results agree with those of neighbour lists to rounding and do not depend on the number of threads. `TM_D3_IMAGES=0` turns the first way off, and `TM_D3_LIST=1` the second one. The three-body term and D4 use lists.
+Results agree with those of neighbour lists to rounding and do not depend on the number of threads. `TM_D3_IMAGES=0` turns the first way off, and `TM_D3_LIST=1` the second one.
+
+The three-body term of D3 and D4 also takes its triangles from the sorted columns. An atom of SrTiO₃ has about 900,000 triangles within the default cutoff, a number that grows with the square of the density. This is why D4 takes much longer than D3. `TM_ATM_SIMD=2` uses a neighbour list instead. The coordination numbers and the pair term of D4 still use lists.
 
 The table gives warm-call timings for the correction and the underlying model, measured with neighbour lists.
 

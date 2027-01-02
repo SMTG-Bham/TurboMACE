@@ -1173,8 +1173,8 @@ can also increase fp32 errors.
 
 | Setting | Effect |
 | --- | --- |
-| `TM_ATM_SIMD=0` / `=1` | Select scalar (0) or first-generation vector (1) CPU three-body dispersion kernels. The default uses the newer vector kernel (2). |
-| `TM_C6_CACHE_MB=n` | Set the CPU three-body dispersion C6 cache in MiB (default 256). |
+| `TM_ATM_SIMD=0` / `=1` / `=2` | Evaluate the three-body term of D3 and D4 with a neighbour list on the CPU, in a scalar loop (0) or with the first (1) or second (2) vector kernel. By default the atoms are sorted into columns in every evaluation, and no list is built for this term. Results agree to rounding. |
+| `TM_C6_CACHE_MB=n` | Set the C6 cache of the CPU's three-body dispersion kernels with a neighbour list (`TM_ATM_SIMD=1` or `2`) in MiB (default 256). The default kernel has none. |
 | `TM_D3_IMAGES=0` | Evaluate D3(BJ) and D3M(BJ) without the sums over atom pairs and their periodic images. By default periodic systems of fewer than 900 atoms on the CPU (1,600 without AVX-512), and models on CUDA whose structures have at most 2,048 atoms, use them. Without them the CPU sums over sorted columns of atoms (`TM_D3_LIST`), and CUDA uses neighbour lists. |
 | `TM_D3_LIST=1` | Evaluate D3 and D2 with neighbour lists on the CPU where the sums over images do not apply. By default the atoms are sorted into columns in every evaluation, in which the neighbours of an atom are found from the geometry. Results agree to rounding. With lists, the sums over images take systems of up to about 4,700 atoms. |
 | `TM_EEQ_MAX_BYTES=n` | Limit the CPU D4 charge-model matrix in bytes (default half of physical memory). |
