@@ -790,6 +790,7 @@ def test_counts_graph_from_the_first_large_call(monkeypatch, regen, rows):
         tm = load(model, device="cuda", precision="fp32")
         e = tm.engine
         e.regen_edges, e.auto_tile, e.tile_rows, e.tile_geometry = regen, False, rows, 1
+        e.node_virial = 1  # (tiles that make their edges would sum the virial another way, test_node_virial_switch)
         taken, real = [], tm.prepare_graph_counts
         monkeypatch.setattr(tm, "prepare_graph_counts", lambda *a, **k: taken.append(1) or real(*a, **k))
         outs[env] = [tm.compute(atoms, forces=True, stress=True) for _ in range(3)]
