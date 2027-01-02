@@ -134,16 +134,15 @@ bool build_bspline_device(CudaEngineImpl& E, RadialOp& h, double tol, double& la
   // A batch holds whole runs with their test points, the coefficients of a third of its rows: mostly a quarter are data.
   constexpr int64_t kMostData = bs::kMaxPerSeg + bs::kDegree;
   static_assert(bs::kMaxRun <= bs::kMaxPerSeg);
-  // A run has at most kMostData rows and 102 points, or 261 rows and 5 points for each of 256 intervals. The search may
-  // take the memory that the tables need after it, about 200 rows per pair. Beside the tables 32 MiB do, as for cubic
-  // tables (try_build_tables_device).
-  constexpr int64_t kMostRows = 2048;
+  // The search may take the memory that the tables need after it, about 200 rows per pair. Beside the tables 32 MiB do,
+  // as for cubic tables (try_build_tables_device), if the longest run fits.
+  const int64_t run_rows = bs::most_run_rows(NS);
   const int64_t scratch = std::max<int64_t>(0, env_int("TM_TABLE_SCRATCH_MB", 0)) << 20;
   const int64_t fill_bytes = scratch ? scratch : int64_t(32) << 20;
   const int64_t table_bytes = P * 200 * stride * int64_t(sizeof(T));
   const int64_t search_bytes = scratch ? scratch : std::min(int64_t(128) << 20, fill_bytes + table_bytes);
-  const int64_t fill_cap = std::min<int64_t>(mlp.batch_rows(no / 3, kMostRows, fill_bytes), 1 << 18);
-  int64_t cap = mlp.cap = std::min<int64_t>(mlp.batch_rows(no / 3, kMostRows, search_bytes), 1 << 18);
+  const int64_t fill_cap = std::min<int64_t>(mlp.batch_rows(no / 3, run_rows, fill_bytes), 1 << 18);
+  int64_t cap = mlp.cap = std::min<int64_t>(mlp.batch_rows(no / 3, run_rows, search_bytes), 1 << 18);
   int64_t cap_coef = std::max(cap / 3, kMostData);
   mlp.reserve(cap);
   DBuf<double> dcolmax, coef, terr;
@@ -217,8 +216,9 @@ bool build_bspline_device(CudaEngineImpl& E, RadialOp& h, double tol, double& la
       const int64_t M = r.intervals(), n = r.rows();
       const auto points = bs::test_points(r.m);
       const double a = r.s0 * SL, hh = SL / r.m;
-      if (int64_t(rr.size()) + n + int64_t(points.size()) * (r.s1 - r.s0) > cap || int64_t(bw.size()) + n > cap_coef)
-        flush();
+      const int64_t all = n + int64_t(points.size()) * (r.s1 - r.s0);
+      if (all > cap || n > cap_coef) throw std::logic_error("B-spline tables: a run does not fit in a batch");
+      if (int64_t(rr.size()) + all > cap || int64_t(bw.size()) + n > cap_coef) flush();
       const int64_t row = int64_t(rr.size()), coef0 = int64_t(bw.size());
       const auto x = bs::data_points(M);
       auto push = [&](double at) {
