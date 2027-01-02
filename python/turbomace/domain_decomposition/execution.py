@@ -169,6 +169,14 @@ def _polar_inputs(tm, at):
     return out
 
 
+def _dispersion_charge(tm, at):
+    """The structure's total charge for a D4 correction, read from ``at.info`` as ``compute(at)`` reads it, else
+    ``None``."""
+    dispersion = getattr(tm, "dispersion", None)
+    charges = None if dispersion is None or at is None else dispersion.charges_from_atoms([at])
+    return None if charges is None else float(charges[0])
+
+
 def _embedding_features(tm, at):
     """Joint-embedding features (charge, spin) of the structure, one row each, read from ``at.info`` as
     ``compute(at)`` reads them and checked before the first evaluation; ``None`` when the model has no joint
@@ -290,7 +298,8 @@ def setup(
         if fix_com:
             _remove_com(da, comm)
     dom = DomainSystem(tm, da, comm, skin=skin, halo_buffer_mb=halo_buffer_mb,
-                       features=_embedding_features(tm, at), polar=_polar_inputs(tm, at))
+                       features=_embedding_features(tm, at), polar=_polar_inputs(tm, at),
+                       charge=_dispersion_charge(tm, at))
     return tm, dev, comm, dom, at, n_total, single, step0
 
 
