@@ -15,6 +15,7 @@ import numpy as np
 from .composition import _SumEvaluator, _sum_outputs
 from ._evaluation import make_evaluator
 from ._committee_mean import CommitteeMergeError, mean_program
+from ._memory import share_workspace
 
 __all__ = ["Committee", "CommitteeCalculator", "CommitteeMergeError", "mean_model", "mean_program"]
 
@@ -75,6 +76,7 @@ class Committee:
             if not (np.isfinite(max_force_dev) and max_force_dev > 0):
                 raise ValueError("max_force_dev must be positive and finite, or None")
         self.max_force_dev = max_force_dev
+        share_workspace(self.models)
         self.r_max = max(m.r_max for m in self.models)
         self.precision = "fp32" if all(m.precision in ("fp32", "mixed") for m in self.models) else "fp64"
 

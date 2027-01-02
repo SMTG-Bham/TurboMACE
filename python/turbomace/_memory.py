@@ -38,3 +38,18 @@ def _auto_max_atoms(dev, kind, tm):
 
     free, _ = torch.cuda.mem_get_info(dev)
     return int(max(256, min(1 << 17, 0.8 * free / _bytes_per_atom(tm))))
+
+
+def share_workspace(models):
+    """Let CUDA models that are evaluated one after the other keep one workspace between them: the node values, the edge
+    geometry and the tile buffers of the largest, instead of one for each (``TM_SHARE_WORKSPACE=0``). Engines of fp64 and
+    of fp32 (also mixed) share separately."""
+    if env_off("TM_SHARE_WORKSPACE"):
+        return
+    first = {}
+    for m in models:
+        engine = getattr(m, "engine", None)
+        if getattr(m, "is_cuda", False) and hasattr(engine, "share_workspace"):
+            other = first.setdefault(type(engine), engine)
+            if other is not engine:
+                engine.share_workspace(other)

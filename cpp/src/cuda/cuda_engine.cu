@@ -1719,6 +1719,7 @@ template <class Impl> CudaEngineT<Impl>::CudaEngineT(int n_values, int n_element
 template <class Impl> CudaEngineT<Impl>::~CudaEngineT() {
   int previous = -1;
   cudaGetDevice(&previous);
+  if (impl) impl->leave_workspace();
   impl.reset();
   if (previous >= 0) cudaSetDevice(previous);
 }
@@ -1972,7 +1973,26 @@ template <class Impl> void CudaEngineT<Impl>::set_static_io(bool on) { impl->sta
 template <class Impl> void CudaEngineT<Impl>::release_workspace() {
   CK(cudaSetDevice(impl->device));
   if (impl->stream) CK(cudaStreamSynchronize(impl->stream));  // no kernel may still use the buffers
+  if (impl->shared_ws) {  // (the buffers may be with another engine)
+    std::lock_guard<std::mutex> lock(impl->shared_ws->busy);
+    if (CudaEngineImpl* h = impl->shared_ws->holder; h && h != impl.get()) {
+      CK(cudaDeviceSynchronize());
+      h->release_workspace();
+    }
+  }
   impl->release_workspace();
+}
+template <class Impl> void CudaEngineT<Impl>::share_workspace(CudaEngineT& other) {
+  Impl &E = *impl, &O = *other.impl;
+  if (&E == &O || (E.shared_ws && E.shared_ws == O.shared_ws)) return;
+  if (E.device != O.device) throw std::invalid_argument("share_workspace: the engines are on different devices");
+  if (E.shared_ws && !O.shared_ws) return other.share_workspace(*this);
+  if (!O.shared_ws) {
+    O.shared_ws = std::make_shared<typename Impl::SharedWorkspace>();
+    O.shared_ws->holder = &O;
+  }
+  E.leave_workspace();
+  E.shared_ws = O.shared_ws;
 }
 template <class Impl> void CudaEngineT<Impl>::set_system_inputs(int64_t S, const double* cells, const double* pbc, const double* charge,
                                   const double* spin, const double* field) {
@@ -2646,12 +2666,15 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
       if (std::uncaught_exceptions() == n_exc && !e.graph_only) e.outputs_ready = true;
     }
   } ready{E};
+  std::unique_lock<std::mutex> alone;
+  if (E.shared_ws) alone = std::unique_lock<std::mutex>(E.shared_ws->busy);
   try {
   E.alch = false;  // this call's alchemical flag, set below once the graph is known
   E.alch_grad_ready = false;
   CK(cudaSetDevice(E.device));
   E.stream = user;
   CB(cublasSetStream(E.blas, E.stream));
+  if (E.shared_ws) E.take_workspace();
   DGraph& g = E.g;
   CudaProf prof(E.stream);
   if (prof.on) {

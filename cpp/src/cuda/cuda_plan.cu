@@ -1176,6 +1176,69 @@ void CudaEngineImpl::reorder_ops(bool tiled) {
   if (changed) stale_graph();
 }
 
+// The buffers that engines may keep between them, in a fixed order, with those of another engine beside them
+template <class Visit>
+static void each_workspace(CudaEngineImpl& E, CudaEngineImpl& o, Visit visit) {
+  visit(E.arena, o.arena);
+  visit(E.tile_arena, o.tile_arena);
+  visit(E.gx_sum, o.gx_sum);
+  visit(E.g.vec, o.g.vec);
+  visit(E.g.r, o.g.r);
+  visit(E.g_vec, o.g_vec);
+  visit(E.tile_y, o.tile_y);
+  visit(E.tile_gy, o.tile_gy);
+  visit(E.tile_vec, o.tile_vec);
+  visit(E.tile_r, o.tile_r);
+  visit(E.tile_dvec, o.tile_dvec);
+  visit(E.tile_gr, o.tile_gr);
+  for (size_t k = 0; k < std::min(E.values.size(), o.values.size()); ++k) {
+    DValue &v = E.values[k], &w = o.values[k];
+    if (v.kind != Kind::Edge || w.kind != Kind::Edge) continue;
+    visit(v.data.own, w.data.own);
+    visit(v.grad.own, w.grad.own);
+  }
+}
+
+// Take them from the engine that computed last, and keep the larger of two blocks. The plan and the captured graph of this
+// engine's last call hold while every block is where it was: engines with equal models and graphs hand the same blocks
+// round, and only the first calls plan twice.
+void CudaEngineImpl::take_workspace() {
+  CudaEngineImpl* const from = std::exchange(shared_ws->holder, this);
+  if (!from || from == this) return;
+  if (from->stream != stream) CK(cudaDeviceSynchronize());  // (its kernels may still run there)
+  from->ws_lent.clear();
+  each_workspace(*from, *from, [&](auto& b, auto&) { from->ws_lent.push_back(b.p); });
+  each_workspace(*this, *from, [](auto& mine, auto& theirs) {
+    if (theirs.n > mine.n) std::swap(mine, theirs);
+    std::decay_t<decltype(theirs)> smaller = std::move(theirs);  // freed here
+  });
+  // (blocks whose dead slots were zeroed: every engine leaves finite values there)
+  const void* const at[2] = {g.vec.p, values[size_t(Y_id)].data.own.p};
+  for (int k = 0; k < 2; ++k)
+    if (at[k] && from->dead_zeroed[k] == at[k]) {
+      dead_zeroed[k] = at[k];
+      dead_zeroed_n[k] = from->dead_zeroed_n[k];
+    }
+  g.loan = {};
+  from->g.loan = {};
+  from->outputs_ready = false;
+  std::vector<const void*> now;
+  each_workspace(*this, *this, [&](auto& b, auto&) { now.push_back(b.p); });
+  if (now != ws_lent) {
+    plan_key[0] = -1;
+    stale_graph();
+  }
+}
+
+void CudaEngineImpl::leave_workspace() {
+  if (!shared_ws) return;
+  {
+    std::lock_guard<std::mutex> lock(shared_ws->busy);
+    if (shared_ws->holder == this) shared_ws->holder = nullptr;
+  }
+  shared_ws.reset();
+}
+
 // Device bytes the choosers (tile size, checkpoint, offload, lazy lists, keep, geometry, host keep, gH buffer) may count
 // as room on top of cudaMemGetInfo's free memory: every buffer this engine holds between calls that a call frees,
 // reuses or finds missing again, so the estimates (which size those buffers afresh) see the same room on the second

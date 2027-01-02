@@ -20,6 +20,7 @@
 #include <array>
 #include <chrono>
 #include <memory>
+#include <mutex>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -1147,6 +1148,16 @@ struct CudaEngineImpl {
     plan_key[0] = -1;
     drop_graph();
   }
+  // One workspace for engines that compute one after the other (CudaEngineT::share_workspace): the buffers of
+  // each_workspace hold nothing that a later call needs, and move to the engine that computes (take_workspace)
+  struct SharedWorkspace {
+    std::mutex busy;                   // one engine's call at a time
+    CudaEngineImpl* holder = nullptr;  // the engine that has the buffers
+  };
+  std::shared_ptr<SharedWorkspace> shared_ws;
+  std::vector<const void*> ws_lent;  // the buffers' addresses when another engine took them
+  void take_workspace();
+  void leave_workspace();
   const int32_t* cur_ishifts = nullptr;
   const double* cur_cells = nullptr;
   DBuf<double> st_cells;
