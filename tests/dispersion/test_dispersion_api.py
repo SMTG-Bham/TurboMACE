@@ -102,6 +102,29 @@ def test_context_converts_valid_integer_indices_without_changing_values(monkeypa
     np.testing.assert_array_equal(kwargs["indices"], [1, 2**31 - 1])
 
 
+@pytest.mark.parametrize("device", ["cpu", "hip:0"])
+def test_molecules_require_cuda(device):
+    # Treating the two atoms as one system would include a spurious pair interaction.
+    with pytest.raises(ValueError, match="molecules.*CUDA"):
+        Dispersion(method="pbe").create_context([1, 1], device, molecules=[0, 1, 2])
+
+
+@pytest.mark.parametrize("first", [[], [0], [[0, 2]], [0, 1.7, 2], [1, 2], [0, 1], [0, 2, 1, 2],
+                                   np.array([0, 2**32 + 1, 2], dtype=np.uint64)])
+def test_molecule_boundaries_checked_before_native_conversion(monkeypatch, first):
+    monkeypatch.setattr(_core, "has_dispersion", True, raising=False)
+    monkeypatch.setattr(_core, "DispersionContext", lambda *a, **kw: pytest.fail("invalid molecules"), raising=False)
+    with pytest.raises(ValueError, match="molecules"):
+        Dispersion(method="pbe").create_context([1, 1], molecules=first)
+
+
+def test_molecule_boundaries_keep_empty_systems(monkeypatch):
+    monkeypatch.setattr(_core, "has_dispersion", True, raising=False)
+    monkeypatch.setattr(_core, "DispersionContext", lambda *a, **kw: kw["molecules"], raising=False)
+    first = np.array([0, 1, 1, 2], dtype=np.uint32)
+    assert Dispersion(method="pbe").create_context([1, 1], molecules=first) == [0, 1, 1, 2]
+
+
 def test_charge_contract_uses_atoms_info_and_rejects_conflicts():
     from ase import Atoms
     at = Atoms("HH", positions=[[0, 0, 0], [0, 0, 1]])

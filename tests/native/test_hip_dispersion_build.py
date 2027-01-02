@@ -20,6 +20,7 @@ def test_generated_hip_dispersion_sources(tmp_path):
             assert not re.search(r"\bcuda[A-Z]|::cuda\b|__syncwarp|__shfl|__ballot|__ldcg|<cub/|<cuda_runtime",
                                  source.read_text()), source
     assert "HipDispersionContext" in (tmp_path / "bridge.hip").read_text()
+    assert "(void)hipMemPoolDestroy(" in (gpu / "resources.cuh").read_text()
     assert "hip/hip_runtime.h" in (tmp_path / "src/common/d3_math.hpp").read_text()
     atm = (gpu / "k_atm.hip").read_text()
     assert "kWarpsPerBlock" not in atm and "kWarpBlock" not in atm
