@@ -68,6 +68,14 @@ class NeighborCache {
 
   void invalidate() noexcept { valid = false; }
 
+  // NeighborGraph::set_rows. New numbers in the same array need invalidate().
+  void set_rows(const int* own) noexcept {
+    if (own != own_) valid = false;
+    own_ = own;
+    graph.set_rows(own);
+  }
+  bool has_rows() const noexcept { return own_ != nullptr; }
+
   NeighborGraph graph;
   bool valid = false;
 
@@ -75,6 +83,7 @@ class NeighborCache {
   bool needs_rebuild(const Geometry& geometry, const Lattice& lattice,
                      const std::array<double, kViewCount>& radius, double skin) const;
 
+  const int* own_ = nullptr;
   std::vector<double> positions_;
   std::array<double, 9> cell_{};
   std::array<bool, 3> pbc_{};
@@ -89,6 +98,22 @@ class NeighborCache {
   PinnedBuffer<double> rebuild_positions_;
   std::vector<std::int32_t> shift_;
   bool device_reference_valid_ = false;
+};
+
+// One of several processes that share an evaluation.
+struct Share {
+  SumOverProcesses sum;     // null: no others
+  DeviceBuffer<int> atoms;  // those of this process
+  DeviceBuffer<int> own;    // [n] 1 for each of them, 0 for the others
+
+  explicit operator bool() const noexcept { return sum != nullptr; }
+  void set(const std::vector<std::int32_t>& mine, std::size_t n, SumOverProcesses over, const Stream& stream);
+  // Add ``values`` up over the processes.
+  template <class T>
+  void add_up(T* values, std::size_t count, const Stream& stream) const {
+    stream.synchronize();
+    sum(reinterpret_cast<std::uintptr_t>(values), count, sizeof(T) == sizeof(float));
+  }
 };
 
 // Whether an evaluation finds the sites of its pairs in pencils of bins (pencils.cuh) instead of in a neighbour list:
