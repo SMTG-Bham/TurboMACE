@@ -457,10 +457,9 @@ def _counts_worker(rank, size, port, model_path, out_dir):
         for rows in (0, 32):  # untiled: one tile of the owned rows; tiled: 32-row tiles; edges regenerated per tile
             # (one engine: each system's graph is the engine's from its build, so it is computed before the next; in
             # mode 1 the second call of each system overlaps, the first being the engine's warm-up in this order)
-            # in tiles, the counts-only graph regenerates its edges per tile, which makes the plan lazy (sender lists per
-            # tile) and its geometry per tile: the same bits as the stored edges in that plan (regen_edges 1); the default
-            # stored plan (kept lists, graph-sized geometry) sums the forces in another order, so agrees to rounding. One
-            # tile of the owned rows takes the default plan from either graph
+            # the counts-only graph regenerates its edges per tile, which makes the plan lazy (sender lists per tile)
+            # and its geometry per tile: the same bits as the stored edges in that plan (regen_edges 1); the default
+            # stored plan (kept lists, graph-sized geometry) sums the forces in another order, so agrees to rounding
             res, ran = {}, {}
             for name, counts, regen in (("default", "0", -1), ("stored", "0", 1), ("counted", "1", -1)):
                 dom = build(counts, overlap, rows, regen)
@@ -469,7 +468,7 @@ def _counts_worker(rank, size, port, model_path, out_dir):
                 res[name] = (dom, dom.compute())
                 c1 = overlap_counts()
                 ran[name] = [y - x for x, y in zip(c0, c1)]
-            (stored, a), (counted, b), (_, d) = res["stored" if rows else "default"], res["counted"], res["default"]
+            (stored, a), (counted, b), (_, d) = res["stored"], res["counted"], res["default"]
             key = f"overlap{overlap}-rows{rows}"
             fmax = float(d["forces"].abs().max())
             checks.update({
@@ -504,10 +503,10 @@ def _counts_worker(rank, size, port, model_path, out_dir):
 def test_counts_only_graph_matches_stored_edges(tmp_path):
     """A domain's counts-only graph (TM_DD_COUNTS): the search keeps only each atom's receiver degree (owned
     atoms' neighbours, ghosts none) and its ghost neighbours (boundary rows of the halo overlap's node order), and the
-    engine makes every edge from the cell list. Energy, forces, stress, per-atom edges, overlapped exchanges and an MD
-    trajectory across rebuilds equal those of the stored edges in the same plan bit for bit, for one tile of the owned
-    rows (the default plan) and 32-row tiles (edges regenerated per tile, regen_edges 1; the default stored plan to
-    rounding, as its forces are summed over the whole graph), without and with the overlap's (interior, boundary, ghost)
+    engine regenerates every edge from the cell list. Energy, forces, stress, per-atom edges, overlapped exchanges and
+    an MD trajectory across rebuilds equal those of the stored edges in the same plan (edges regenerated per tile,
+    regen_edges 1) bit for bit, and the default stored plan to rounding (its forces are summed over the whole graph),
+    for one tile of the owned rows and 32-row tiles, without and with the overlap's (interior, boundary, ghost)
     order; eight ranks on two GPUs."""
     import torch
     import torch.multiprocessing as mp

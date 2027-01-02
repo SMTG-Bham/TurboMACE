@@ -8,7 +8,8 @@
   10,795 MiB in tiles and from 24,363 to 23,267 MiB without, in fp32. MD in tiles makes that list once for all steps
   until the next search instead of every second step: 2.56 million atoms take 4% less time per step, and 10 million on
   two B200s 3 to 6% less. Above 262,144 atoms `compute(skin=...)` and the ASE calculator with an automatic skin search
-  anew for every call, as they did from 1,048,576. `TM_COUNTS_GRAPH=0` stores the list of the search as before.
+  anew for every call, as they did from 1,048,576. Runs on several GPUs take the list of the search up to 2,097,152
+  atoms on a GPU, as before. `TM_COUNTS_GRAPH=0` stores it for all.
 
 - CUDA calls of one structure that search their neighbours anew (`skin=0`, or a structure that changes) take less time
   again. Since 0.1.1 the engine had counted the pairs of lists that PyTorch searched, above 4,096 atoms, although all
