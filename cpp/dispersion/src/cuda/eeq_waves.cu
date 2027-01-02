@@ -22,7 +22,9 @@ constexpr int kCorrections = 10;
 constexpr int kCoarse = 32, kCoarseMost = 160;  // longest waves in the preconditioner, and one for 50 atoms between
 constexpr int kRound = 1000;  // iterations between two corrections
 constexpr int kBatch = 8;  // iterations between two looks at the state
-constexpr double kTail = 1e-15;  // of the images that upstream leaves out
+// The images that upstream leaves out are in the split. The largest term of one, in 1 / bohr, for a cell whose longest side is
+// 1.5 times the shortest is 2e-15, and 6e-12 for twice, but then only between atoms in opposite corners of the cell.
+constexpr double kTail = 5e-11;
 
 double largest(const std::vector<double>& v) { return *std::max_element(v.begin(), v.end()); }
 
@@ -77,11 +79,36 @@ WaveCharges::WaveCharges(cudaMemPool_t pool, cudaStream_t stream, AllocationCoun
   near_row_ = DeviceBuffer<long long>(pool, stream, counters);
   scan_ = DeviceBuffer<unsigned char>(pool, stream, counters);
   state_ = DeviceBuffer<ChargeState>(pool, stream, counters);
+  extent_ = DeviceBuffer<double>(pool, stream, counters);
 }
 
-bool WaveCharges::fits(const EwaldSetup& setup, const std::array<double, 9>& cell, const std::vector<double>& widths, double radius) {
-  return kWidthReach * std::sqrt(2.0) * largest(widths) <= radius &&
-         (setup.mode == EwaldMode::Converged || upstream_tail(cell, setup.alpha) <= kTail);
+double WaveCharges::cutoff(const EwaldSetup& setup, const std::array<double, 9>& cell, const std::vector<double>& widths,
+                           double radius, double vacuum) {
+  const double least = kWidthReach * std::sqrt(2.0) * largest(widths);
+  if (!(vacuum >= least && radius >= least)) return 0.0;
+  if (setup.mode == EwaldMode::Upstream && !(upstream_tail(cell, setup.alpha) <= kTail)) return 0.0;
+  // In steps, because every cutoff has its own waves.
+  while (radius > vacuum) radius *= 0.95;
+  return std::max(radius, least);
+}
+
+double WaveCharges::vacuum(const GeometryView& g, const std::array<double, 9>& cell, const std::array<bool, 3>& pbc) {
+  const std::array<double, 9> inverse = mctc_inverse(cell);
+  double axis[3][3];
+  for (std::size_t k = 0; k < 9; ++k) axis[k % 3][k / 3] = inverse[k];
+  extent_.resize(6 * kVectorBlocks);
+  host_extent_.reserve(6 * kVectorBlocks);
+  launch_extent(g, axis, extent_.data(), stream_);
+  copy_to_host_async(extent_.data(), host_extent_.data(), 6 * kVectorBlocks, stream_);
+  VF_CUDA_CHECK(cudaStreamSynchronize(stream_));
+  double gap = std::numeric_limits<double>::infinity();
+  for (std::size_t k = 0; k < 3; ++k) {
+    if (pbc[k]) continue;
+    const double* most = host_extent_.data() + 2 * k * kVectorBlocks;
+    const double extent = *std::max_element(most, most + kVectorBlocks) + *std::max_element(most + kVectorBlocks, most + 2 * kVectorBlocks);
+    gap = std::min(gap, (1.0 - extent) / std::sqrt(axis[k][0] * axis[k][0] + axis[k][1] * axis[k][1] + axis[k][2] * axis[k][2]));
+  }
+  return gap;
 }
 
 // True if the split changed.

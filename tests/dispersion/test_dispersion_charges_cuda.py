@@ -29,15 +29,16 @@ CELLS = {
     "cubic": lambda: _filled(np.diag([13.0, 13, 13]), 200, [1, 1, 8], 1, 1.3),
     "oblong": lambda: _filled(np.diag([14.2, 11.8, 12.6]), 180, [1, 6, 8, 79], 2, 1.4),
     "triclinic": lambda: _filled([[13, 0, 0], [1.1, 12.4, 0], [-1, 0.5, 12.8]], 150, [22, 38, 8, 8, 8], 3, 1.6),
+    "long": lambda: _filled([[10.8, 0, 0], [0.5, 11.2, 0], [0, 0, 21]], 180, [1, 6, 8], 5, 1.3),
     "left-handed": lambda: _filled([[0, 15, 0], [14, 0.5, 0], [0.5, 0, 16]], 300, [1, 6, 7, 8], 4, 1.3),
 }
 
 
-def _evaluate(monkeypatch, config, structure, matrix, **options):
+def _evaluate(monkeypatch, config, structure, matrix, pbc=(True, True, True), **options):
     monkeypatch.setenv("TM_D4_MATRIX", str(int(matrix)))
     numbers, positions, cell = structure
     context = config.create_context(numbers, device=0, **options)
-    return context.evaluate(positions, cell, [True] * 3, True, True, True), context
+    return context.evaluate(positions, cell, [bool(p) for p in pbc], True, True, True), context
 
 
 def _compare(actual, expected, loose=1.0):
@@ -70,6 +71,22 @@ def test_a_converged_sum_needs_no_matrix_in_a_long_cell(monkeypatch):
     _compare(actual, expected)
 
 
+@pytest.mark.parametrize("vacuum", [18.0, 11.5])
+@pytest.mark.parametrize("axis", [2, 0])
+def test_slabs_store_no_matrix(axis, vacuum, monkeypatch):
+    """The pairs have no images across the vacuum, so the near ones end before it."""
+    config = Dispersion(model="d4", method="pbe")
+    numbers, positions, cell = _filled([[14, 0, 0], [0.8, 13.5, 0], [0, 0, 8]], 130, [1, 6, 8], 9, 1.3)
+    positions[:, 2] -= 8 * np.floor(positions[:, 2] / 8) + 30  # not inside the cell
+    cell[2, 2] += vacuum
+    pbc = np.roll([True, True, False], axis + 1)
+    structure = numbers, np.roll(positions, axis + 1, axis=1), np.roll(cell, axis + 1, axis=(0, 1))
+    expected, stored = _evaluate(monkeypatch, config, structure, True, pbc, charge=1.0)
+    actual, waves = _evaluate(monkeypatch, config, structure, False, pbc, charge=1.0)
+    assert stored.stats["charge_waves"] == 0 and waves.stats["charge_waves"] == 1
+    _compare(actual, expected)
+
+
 def test_charges_follow_the_cell_the_atoms_and_the_list(monkeypatch):
     """One context whose cell, positions and charge change, with a list that outlives small steps."""
     monkeypatch.setenv("TM_D4_MATRIX", "0")
@@ -91,7 +108,8 @@ def test_charges_follow_the_cell_the_atoms_and_the_list(monkeypatch):
 @pytest.mark.parametrize("cell, pbc", [(np.diag([30.0, 11, 11]), [True] * 3), (np.diag([14.0, 14, 14]), [True, True, False]),
                                        (np.diag([14.0, 14, 14]), [False] * 3)])
 def test_other_cells_keep_the_matrix(cell, pbc, monkeypatch):
-    """dftd4's own sum over images has not converged in a long cell, and the charges of a slab and a cluster see fewer pairs."""
+    """dftd4's own sum over images is far from converged in a long cell, and atoms without vacuum between them and without images
+    have fewer pairs than the charges. A cluster has no waves."""
     numbers, positions, cell = _filled(cell, 150, [1, 6, 8], 6, 1.5)
     config, out = Dispersion(model="d4", method="pbe", atm=False), []
     if not all(pbc):
