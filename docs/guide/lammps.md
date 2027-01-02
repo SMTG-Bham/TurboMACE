@@ -56,6 +56,8 @@ CUDA runs from 2^21 atoms per rank find their neighbours in the engine, and LAMM
 
 On one A100 or B200, try `neighbor 2.0 bin`. Runs on one rank skip the neighbours in the skin there ([`TM_SKIN_ROWS`](../reference/configuration.md)), so a wide skin saves list builds at little cost. Several ranks read the whole list.
 
+On a CPU, the model gets only the pairs of the LAMMPS list within the cutoff plus 0.5 Å, chosen anew from the same list when an atom has moved 0.25 Å. Several ranks exchange only the ghost atoms of those pairs. A wide skin therefore costs the model little time, and LAMMPS's default of 2 Å suits most runs. `TM_LAMMPS_SKIN=n` sets another width in Å.
+
 On a CPU, one rank uses [as many of the `OMP_NUM_THREADS` threads as are fastest](../reference/configuration.md#threads) for the model. With several ranks, each uses all of its threads.
 
 LAMMPS builds neighbour lists on one thread per rank. With the OPENMP package (`-D PKG_OPENMP=ON`), `package omp N` builds them on N threads; pair turbomace needs no suffix and gives the same results.

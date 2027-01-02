@@ -101,7 +101,7 @@ to 0.65–1.32% faster with isolation. We count no moving-cell gain.
 
 ## Verification and profiling
 
-The [Lean proof](../../proofs/ReceiverLoads.lean) covers the scalar and
+The [Lean proof](https://github.com/SMTG-Bham/TurboMACE/blob/1d37e3a67/proofs/ReceiverLoads.lean) covers the scalar and
 vector offsets, uniqueness, alignment relative to aligned bases and
 bounds through the last partial 32-edge stage. Floating atomic updates
 may round differently. The largest absolute changes on the replays

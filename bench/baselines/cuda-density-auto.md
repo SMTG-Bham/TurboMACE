@@ -173,7 +173,7 @@ limits of 1e-6 eV/atom, 1e-5 eV/Å and 1e-7 eV/Å³. These are backend
 and path comparisons. Independent checkpoint validation and long-term
 trajectory stability are outside this measurement.
 
-[Verlet.lean](../../proofs/Verlet.lean) proves the omitted-pair bound
+[Verlet.lean](https://github.com/SMTG-Bham/TurboMACE/blob/1d37e3a67/proofs/Verlet.lean) proves the omitted-pair bound
 for fixed cells and for a bound on strain in exact rational arithmetic.
 The implementation still checks all positions, species, periodicity and
 cell changes. The proof assumes a valid displacement bound. It does
@@ -207,7 +207,7 @@ path for each arm.
 python -m bench.suite run --config bench/configs/cuda_density_auto.json \
   --model "$MODEL" --require-all --output "$REPORT"
 python -m bench.suite compare base.json trial.json
-lean proofs/Verlet.lean
+git show 1d37e3a67:proofs/Verlet.lean | lean --stdin
 python -m pytest -q tests/backends/cuda/test_cuda_auto_compute.py -k portable_auto
 ```
 

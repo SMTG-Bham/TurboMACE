@@ -63,7 +63,7 @@ maximum errors against CPU exact radial were below 1.17e-7 eV/atom,
 2.12e-6 eV/Å and 1.45e-8 eV/Å³.
 
 The bound and its floating-point margin are shared with the previous
-fixed-cell check. [Verlet.lean](../../proofs/Verlet.lean) checks the
+fixed-cell check. [Verlet.lean](https://github.com/SMTG-Bham/TurboMACE/blob/1d37e3a67/proofs/Verlet.lean) checks the
 fixed-cell inequality over exact rationals. The same double inputs
 reach the engine, including when returning to a reference cell after
 strain. CUDA fp32 atomic sums can still round differently. The full

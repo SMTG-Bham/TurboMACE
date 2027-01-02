@@ -4,7 +4,7 @@
 In Python CUDA exact fp32 and fp64, each sender contributes to one
 64-channel group. The four angular paths read the same 128 radial
 values. This removes 384 columns and their derivatives per edge.
-The [proof](../../proofs/RadialBasis.lean) covers the message and its
+The [proof](https://github.com/SMTG-Bham/TurboMACE/blob/1d37e3a67/proofs/RadialBasis.lean) covers the message and its
 directional derivative in exact arithmetic with a fixed species mask.
 
 ## Revisions and reproduction

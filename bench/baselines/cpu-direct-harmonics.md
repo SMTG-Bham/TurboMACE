@@ -49,7 +49,7 @@ exactly in both precisions. Job 1022164 passed 11 focused tests with two
 skipped and 39 deselected. It checked coefficients different from one,
 permutations and repeated entries against the general path, then checked
 five model widths in both precisions against mace-torch. The
-[Lean proof](../../proofs/DirectHarmonic.lean) establishes the algebra
+[Lean proof](https://github.com/SMTG-Bham/TurboMACE/blob/1d37e3a67/proofs/DirectHarmonic.lean) establishes the algebra
 of the read and the gradient accumulation under exact arithmetic.
 
 Job 1022171 compared the final build to the original `c60dfe13` CPU

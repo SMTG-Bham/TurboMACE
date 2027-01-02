@@ -36,7 +36,7 @@ times to the wall measurements.
 ## Scope and verification
 
 The existing projection groups first-layer radial basis values by
-sender species. [RadialBasis.lean](../../proofs/RadialBasis.lean)
+sender species. [RadialBasis.lean](https://github.com/SMTG-Bham/TurboMACE/blob/1d37e3a67/proofs/RadialBasis.lean)
 proves the binary identity and its tangent in exact arithmetic.
 Switching at 64 atoms for eligible dense graphs changes the grouping
 of floating-point sums. Preserve the full fit, validation and memory

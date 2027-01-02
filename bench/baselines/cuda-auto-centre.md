@@ -23,7 +23,7 @@ the existing all-atom displacement check against that reference before
 the new search. Later calls use the normal checks and expiry policy.
 The frame evaluated on the transition still uses the input coordinates.
 
-[Verlet.lean](../../proofs/Verlet.lean) proves the interval midpoint
+[Verlet.lean](https://github.com/SMTG-Bham/TurboMACE/blob/1d37e3a67/proofs/Verlet.lean) proves the interval midpoint
 property, the relative-displacement identity and the omitted-pair
 bound given the triangle inequality, over exact rationals. The stored
 centre and distances are floating point. The measured errors include
@@ -142,7 +142,7 @@ backward convolution. Use the unprofiled wall medians for decisions.
   the module function after the model had cached the original callback.
 - Rejected runs include `rtx-centrel`, 65143903 and 1023927 with source
   `d4e3f709db27b7aae81cfa28a9fe167492e274e159db0768b6ead27e06c2d804`.
-- Run `lean proofs/Verlet.lean` and
+- Run [`lean proofs/Verlet.lean`](https://github.com/SMTG-Bham/TurboMACE/blob/1d37e3a67/proofs/Verlet.lean) and
   `python -m pytest -q tests/backends/cuda/test_cuda_auto_compute.py -k "portable_centre or portable_bounded_motion or portable_width_after_expiry or portable_current_cell or portable_large_oom"`
   with MP-0, MPA-0 and OMAT-0 medium exports. All 21 selected tests
   passed on each device. Both bare structures and sequences still
