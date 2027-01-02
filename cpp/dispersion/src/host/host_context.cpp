@@ -3400,7 +3400,7 @@ ContextStats D4HostContext::stats() const {
 
 HostPathInfo D4HostContext::path_info() const { return impl_->path; }
 
-std::size_t HostOptions::default_minres_atoms() { return hsimd::W == 8 ? 8192 : 4096; }
+std::size_t HostOptions::default_minres_atoms() { return hsimd::W == 8 ? 12288 : 4096; }
 
 void host_testing_cbrt(const double* x, double* out, std::size_t n) {
   constexpr std::size_t W = static_cast<std::size_t>(hsimd::W);

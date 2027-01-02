@@ -7,6 +7,7 @@
 #include <limits>
 #include <mutex>
 #include <numeric>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 
@@ -106,9 +107,13 @@ struct HostDispersionContext::Impl {
   }
 
   // Native evaluation of bohr positions; returns the native result. Two threads that share a core are separated before.
+  // With threads on all cores they keep them during the call, unless it is as short as that takes.
   vanderfast::HostResult run(const vanderfast::Geometry& geometry, unsigned properties, std::vector<double>* charges) {
 #ifdef TURBOMACE_OPENMP
-    pool.start(omp_get_max_threads());
+    const int threads = omp_get_max_threads();
+    pool.start(threads);
+    std::optional<turbomace::HoldThreads> hold;
+    if (pool.usual() == 0.0 || pool.usual() > 0.3) hold.emplace(threads);
 #endif
     const auto start = std::chrono::steady_clock::now();
     auto result = evaluate(geometry, properties, charges);
