@@ -538,21 +538,31 @@ def test_copied_field_contribution_calculators_keep_their_own_inner_calculators(
     assert a.get_potential_energy() == ea
 
 
-def test_an_unused_calculator_frees_its_model():
+@pytest.mark.parametrize("use", ["calculator", "committee", "band"])
+def test_unused_calculators_free_their_model(use):
     """Without a garbage collection: no cycle of references holds the model, whose memory may be a GPU's."""
     import gc
     import weakref
 
+    from turbomace.committee import Committee, CommitteeCalculator
+    from turbomace.neb import NEB
+
+    def evaluate(model):
+        images = [sample_structures()[0] for _ in range(3)]
+        if use == "band":
+            NEB(images, model).get_forces()
+            return
+        calc = TurboMACECalculator(model) if use == "calculator" else CommitteeCalculator(Committee([model, model]))
+        images[0].calc = calc
+        images[0].get_forces()
+
     model = load(export_model(make_model()), radial="exact")
-    at = sample_structures()[0].copy()
+    gone = weakref.ref(model)
     enabled = gc.isenabled()
     gc.disable()
     try:
-        at.calc = TurboMACECalculator(model)
-        at.get_forces()
-        gone = weakref.ref(model)
+        evaluate(model)
         del model
-        at.calc = None
         assert gone() is None
     finally:
         if enabled:
