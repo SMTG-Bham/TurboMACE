@@ -454,49 +454,33 @@ __device__ __forceinline__ float pair_term(const ModelView& m, int pair, float r
   return fmaf(s6, t6, e8);
 }
 
-// The C6 coefficient of atom i with a site and its derivative with the coordination number of i, from the site's
-// contracted weights and the ``nref`` weights of i.
-template <int M, bool Derivatives>
-__device__ __forceinline__ void c6_of(const double* uj, const double* wi, const double* dwi, int nref, double& c6,
-                                      double& dc6) {
-  c6 = dc6 = 0.0;
-#pragma unroll
-  for (int a = 0; a < M; ++a) {
-    if (a >= nref) break;
-    const double value = uj[a];
-    c6 += value * wi[a];
-    if constexpr (Derivatives) dc6 += value * dwi[a];
+// The contracted weights of a site, up to 16 bytes in a load.
+template <int M>
+__device__ __forceinline__ void load_references(const double* from, double* value) {
+  for (int a = 0; a + 1 < M; a += 2) {
+    const double2 v = *reinterpret_cast<const double2*>(from + a);
+    value[a] = v.x;
+    value[a + 1] = v.y;
   }
+  if constexpr (M % 2 != 0) value[M - 1] = from[M - 1];
 }
 
-template <int M, bool Derivatives>
-__device__ __forceinline__ void c6_of(const float* uj, const float* wi, const float* dwi, int, float& c6, float& dc6) {
-  // the weights beyond ``nref`` are zero
-  float value[8];
-  if constexpr (M > 2) {
-    const float4 v = *reinterpret_cast<const float4*>(uj);
-    value[0] = v.x, value[1] = v.y, value[2] = v.z, value[3] = v.w;
-  } else if constexpr (M == 2) {
-    const float2 v = *reinterpret_cast<const float2*>(uj);
-    value[0] = v.x, value[1] = v.y;
-  } else {
-    value[0] = uj[0];
+template <int M>
+__device__ __forceinline__ void load_references(const float* from, float* value) {
+  int a = 0;
+  for (; a + 2 < M; a += 4) {
+    const float4 v = *reinterpret_cast<const float4*>(from + a);
+    value[a] = v.x;
+    value[a + 1] = v.y;
+    value[a + 2] = v.z;
+    if (a + 3 < M) value[a + 3] = v.w;
   }
-  if constexpr (M > 6) {
-    const float4 v = *reinterpret_cast<const float4*>(uj + 4);
-    value[4] = v.x, value[5] = v.y, value[6] = v.z;
-  } else if constexpr (M > 5) {
-    const float2 v = *reinterpret_cast<const float2*>(uj + 4);
-    value[4] = v.x, value[5] = v.y;
-  } else if constexpr (M > 4) {
-    value[4] = uj[4];
-  }
-  c6 = value[0] * wi[0];
-  dc6 = Derivatives ? value[0] * dwi[0] : 0.0f;
-#pragma unroll
-  for (int a = 1; a < M; ++a) {
-    c6 = fmaf(value[a], wi[a], c6);
-    if constexpr (Derivatives) dc6 = fmaf(value[a], dwi[a], dc6);
+  if (a + 2 == M) {
+    const float2 v = *reinterpret_cast<const float2*>(from + a);
+    value[a] = v.x;
+    value[a + 1] = v.y;
+  } else if (a + 1 == M) {
+    value[a] = from[a];
   }
 }
 
@@ -512,7 +496,6 @@ __global__ void pencil_pair_kernel(PencilView v, ModelView m, double cutoff, int
   const double4_32a p = v.pos[i];
   const math::Vec3 xi{p.x, p.y, p.z};
   const int si = static_cast<int>(p.w);
-  const int nref = m.nref[si];
   const int row = si * m.n_species;
   const Real* ui = u + static_cast<long long>(si) * v.n * stride;
   const Real unit = Centre<Real>::unit(v), unit2 = unit * unit;
@@ -533,8 +516,14 @@ __global__ void pencil_pair_kernel(PencilView v, ModelView m, double cutoff, int
                         if (r2 > cutoff2 || r2 < static_cast<Real>(DBL_EPSILON)) return;
                         Real gdisp;
                         const Real edisp = pair_term<Rational>(m, row + species, r2, gdisp);
-                        Real c6, dc6;
-                        c6_of<M, Derivatives>(ui + static_cast<long long>(j) * stride, wi, dwi, nref, c6, dc6);
+                        Real uj[M];
+                        load_references<M>(ui + static_cast<long long>(j) * stride, uj);
+                        Real c6 = uj[0] * wi[0], dc6 = uj[0] * dwi[0];  // (weights beyond an atom's references are zero)
+#pragma unroll
+                        for (int a = 1; a < M; ++a) {
+                          c6 = fma(uj[a], wi[a], c6);
+                          dc6 = fma(uj[a], dwi[a], dc6);
+                        }
                         energy.add(c6 * edisp);
                         if constexpr (Derivatives) {
                           by_cn.add(dc6 * edisp);
