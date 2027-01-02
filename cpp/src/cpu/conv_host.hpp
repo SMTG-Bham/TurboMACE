@@ -21,6 +21,7 @@
 #include <string>
 #include <tuple>
 #include <type_traits>
+#include <utility>
 #include <vector>
 #ifdef TM_PROFILE_CONV
 #include <chrono>
@@ -835,22 +836,17 @@ inline int conv_tile_edges() {
   return v;
 }
 
-enum { kTileRows = 0, kTileSpline = 1 };
 struct TileArgs {
   const real* const* hb;  // [ne] the sender's rows of the instruction's input block
-  const void* const* wp;  // [ne] kTileRows: the edge's weights; kTileSpline: its table row
-  const real* tf;         // [ne] kTileSpline: t in the edge's interval
-  int64_t woff;           // the instruction's first weight column from wp[j]
-  int64_t n_out;          // kTileSpline: columns of a table row
+  const real* const* wp;  // [ne] the edge's weights, the instruction's from woff
+  int64_t woff;
   const real* T;          // pair coefficients of the tile, T[(M * D1 + m1) * tep + j]
   int64_t tep;
   const int8_t* rows;     // run-time pattern (MASK 0): per output component M, rows[M * (D1 + 1)] pairs and their m1
   real* ab;               // the node's accumulator rows of the instruction's output block
   int64_t Cn;
   int ne;
-  bool first;   // the accumulators start from zero (the first instruction that writes the block)
-  bool packed;  // kTileSpline in fp64: packed rows, else rows of four real arrays (TM_SPLINE_PACK=0)
-  bool ilv;     // kTileSpline in fp32: interleaved rows (RadialOp::build_ilv), chunks [4][16] of columns
+  bool first;  // the accumulators start from zero (the first instruction that writes the block)
 };
 using TileFn = void (*)(const TileArgs&);
 
@@ -925,100 +921,6 @@ inline bool conv_tile_zmm() {
   return v;
 }
 
-// The weights of an edge at n channels (whole vectors) from its B-spline row p, whose six rows lie st apart: the sums
-// of RadialOp::bspline_eval with the interval's weights b. With DER also dR/dr, with the weights b + 6, into w + n. The
-// kernels then read the weights from w. In a loop of their own the interval's weights stay in registers, and the six
-// rows are read once for all components.
-template <bool DER, class VT>
-__attribute__((noinline)) void bspline_fill(const real* p, int64_t st, const real* b, real* w, int64_t n, const real* const* next = nullptr,
-                                            int count = 0) {
-  typedef typename VT::v vec;
-  constexpr bool fp64 = std::is_same_v<real, double>;
-  constexpr int W = VT::W, N = fp64 ? 6 : 5;
-  constexpr int order[2][6] = {{4, 0, 3, 1, 2, 0}, {2, 3, 1, 4, 0, 5}};
-  vec c[N], d[N];
-  TM_CONV_TILE_UNROLL
-  for (int i = 0; i < N; ++i) {
-    c[i] = VT::bcast(b[order[fp64][i]]);
-    if constexpr (DER) d[i] = VT::bcast(b[6 + order[fp64][i]]);
-  }
-  const real* row[N];  // fp32: the third row, plus the differences of the others from it
-  TM_CONV_TILE_UNROLL
-  for (int i = 0; i < N; ++i) row[i] = p + order[fp64][i] * st + (fp64 ? 0 : st / 2);
-  for (int64_t o = 0; o < n; o += W) {
-    for (int i = 0; i < count; ++i) __builtin_prefetch(next[i] + o);
-    vec v = simd::in_reg(VT::load(row[0] + o)), x = c[0] * v, y;
-    if constexpr (DER) y = d[0] * v;
-    TM_CONV_TILE_UNROLL
-    for (int i = 1; i < N; ++i) {
-      v = simd::in_reg(VT::load(row[i] + o));
-      x = simd::vmadd(c[i], v, x);
-      if constexpr (DER) y = simd::vmadd(d[i], v, y);
-    }
-    if constexpr (!fp64) x = VT::load(p + 2 * st + o) + x;
-    VT::store(w + o, x);
-    if constexpr (DER) VT::store(w + n + o, y);
-  }
-}
-using FillFn = void (*)(const real*, int64_t, const real*, real*, int64_t, const real* const*, int);
-inline int fill_pf() { static const int v = int(env_int("TM_PF", 0)); return v; }
-
-// the cubic from a packed fp64 row: double A, B; float C, D (only instantiated in fp64)
-template <int NV, class VT>
-__attribute__((always_inline)) inline void tile_w_packed(const TileArgs& a, int j, int64_t o, typename VT::v* w) {
-  constexpr int W = VT::W;
-  const typename VT::v tv = VT::bcast(a.tf[j]);
-  const int64_t n = a.n_out;
-  const unsigned char* P = static_cast<const unsigned char*>(a.wp[j]);
-  const real* A = reinterpret_cast<const real*>(P) + a.woff + o;
-  const float* Cf = reinterpret_cast<const float*>(P + 16 * n) + a.woff + o;
-  TM_CONV_TILE_UNROLL
-  for (int v = 0; v < NV; ++v)
-    w[v] = simd::vmadd(tv, simd::vmadd(tv, simd::vmadd(tv, VT::f2d(Cf + n + v * W), VT::f2d(Cf + v * W)),
-                                       VT::load(A + n + v * W)),
-                       VT::load(A + v * W));
-}
-
-// Edge j's weights at channel o of the instruction, NV vectors: loaded (kTileRows), or the cubic of spline_eval
-// from the table row, A + t (B + t (C + t D)) with the same explicit multiply-adds, so the same values
-template <int NV, int WSRC, class VT>
-__attribute__((always_inline)) inline void tile_w(const TileArgs& a, int j, int64_t o, typename VT::v* w) {
-  constexpr int W = VT::W;
-  if constexpr (WSRC == kTileSpline) {
-    bool packed = false;
-    if constexpr (std::is_same_v<real, double>) packed = a.packed;  // packed fp64 rows (else TM_SPLINE_PACK=0)
-    if (packed) {
-      if constexpr (std::is_same_v<real, double>) tile_w_packed<NV, VT>(a, j, o, w);
-    } else if (std::is_same_v<real, float> && a.ilv) {  // interleaved: column c's A at (c/16*4)*16 + c%16, B 16 on
-      constexpr int64_t Q = 16;
-      static_assert(Q % W == 0, "a vector must not straddle a chunk of the interleaved row");
-      const typename VT::v tv = VT::bcast(a.tf[j]);
-      const real* R = static_cast<const real*>(a.wp[j]);
-      TM_CONV_TILE_UNROLL
-      for (int v = 0; v < NV; ++v) {
-        const int64_t c = a.woff + o + v * W;
-        const real* A = R + (c / Q * 4) * Q + c % Q;
-        w[v] = simd::vmadd(tv, simd::vmadd(tv, simd::vmadd(tv, VT::load(A + 3 * Q), VT::load(A + 2 * Q)),
-                                           VT::load(A + Q)),
-                           VT::load(A));
-      }
-    } else {
-      const typename VT::v tv = VT::bcast(a.tf[j]);
-      const int64_t n = a.n_out;
-      const real* A = static_cast<const real*>(a.wp[j]) + a.woff + o;
-      TM_CONV_TILE_UNROLL
-      for (int v = 0; v < NV; ++v)
-        w[v] = simd::vmadd(tv, simd::vmadd(tv, simd::vmadd(tv, VT::load(A + 3 * n + v * W), VT::load(A + 2 * n + v * W)),
-                                           VT::load(A + n + v * W)),
-                           VT::load(A + v * W));
-    }
-  } else {
-    const real* q = static_cast<const real*>(a.wp[j]) + a.woff + o;
-    TM_CONV_TILE_UNROLL
-    for (int v = 0; v < NV; ++v) w[v] = VT::load(q + v * W);
-  }
-}
-
 // ---------------------------------------------------------------- backward kernel on the spline rows
 // One block of an instruction's backward with the weights and their derivatives evaluated from the edge's table row
 // in registers. TM_CONV_BWD_ROWS=0: both are first written to scratch rows, recv_block or op_block writes dE/dweights
@@ -1045,40 +947,20 @@ struct RowRef {
   const void* row;  // the edge's table row
   real t[12];  // cubic rows: t; B-spline rows: the weights of the value and of dR/dr, six each (spline_row_d)
   bool plain;  // a cubic row of four arrays of n_out reals, else the default layout of the precision
-  int64_t n_out, woff;  // columns of a cubic row, reals from one B-spline row to the next; the slot of the
-                        // instruction's first weight
+  int64_t n_out;  // columns of a cubic row, reals from one B-spline row to the next
 };
-struct RowArgs : RowRef {
-  alignas(64) real gr[64 / sizeof(real)];  // dE/dr in lanes (a kernel's vector)
-};
-// An edge in the backward: its row, and the node s whose features it reads.
-struct RowEdge : RowArgs {
-  real inv_h;
-  int64_t e, s;
-};
-// The same of an edge that waits for its passes, with its row of dE/dH (-1: none), and the number of edges from this one on
-// that go through the kernels together.
-struct PartEdge : RowRef {
-  real inv_h;
-  int64_t e, s;
-  int32_t slot, run;
-};
-template <class Edge>
-constexpr int64_t kEdgeStride = sizeof(Edge) / sizeof(real);  // from one edge's t to the next one's in an array
-static_assert(sizeof(RowEdge) % sizeof(real) == 0 && sizeof(PartEdge) % sizeof(real) == 0);
-// Value and derivative at channels [o, o + W). CubicRow: the derivative in t.
-template <class VT>
-struct CubicRow {
+// The weights of n channels (whole vectors) of an edge, from column `at` of its table row, and with DER the derivatives
+// after them: in t from a cubic row, in r from a quintic B-spline row. The kernels read them from w. In loops of their
+// own the numbers of the edge stay in registers, and the row is read once for all pairs.
+template <bool DER, class VT>
+__attribute__((noinline)) void cubic_weights(const RowRef& a, int64_t at, real* w, int64_t n) {
   typedef typename VT::v vec;
-  const RowRef& a;
-  const vec tv, t3, two;
-  explicit __attribute__((always_inline)) CubicRow(const RowRef& args)
-      : a(args), tv(VT::bcast(args.t[0])), t3(VT::bcast(3 * args.t[0])), two(VT::bcast(real(2))) {}
-  __attribute__((always_inline)) inline void eval(int64_t o, vec& w, vec& dw) const {
-    constexpr bool fp64 = std::is_same_v<real, double>;
-    constexpr uint64_t Q = 16;  // interleaved fp32 row: chunks of 16 columns, each [A, B, C, D][16]
-    const uint64_t c = uint64_t(a.woff + o);
-    const int64_t step = a.plain || fp64 ? a.n_out : int64_t(Q);  // from a column's A to its B
+  constexpr bool fp64 = std::is_same_v<real, double>;
+  constexpr uint64_t Q = 16;  // interleaved fp32 row: chunks of 16 columns, each [A, B, C, D][16]
+  const vec t = VT::bcast(a.t[0]), t3 = VT::bcast(3 * a.t[0]), two = VT::bcast(real(2));
+  const int64_t step = a.plain || fp64 ? a.n_out : int64_t(Q);  // from a column's A to its B
+  for (int64_t o = 0; o < n; o += VT::W) {
+    const uint64_t c = uint64_t(at + o);
     const real* p = static_cast<const real*>(a.row) + (a.plain || fp64 ? c : c / Q * 4 * Q + c % Q);
     const vec A = VT::load(p), B = VT::load(p + step);
     vec C, D;
@@ -1092,28 +974,67 @@ struct CubicRow {
       C = VT::load(p + 2 * step);
       D = VT::load(p + 3 * step);
     }
-    w = simd::vmadd(tv, simd::vmadd(tv, simd::vmadd(tv, D, C), B), A);
-    dw = simd::vmadd(tv, simd::vmadd(two, C, t3 * D), B);
+    VT::store(w + o, simd::vmadd(t, simd::vmadd(t, simd::vmadd(t, D, C), B), A));
+    if constexpr (DER) VT::store(w + n + o, simd::vmadd(t, simd::vmadd(two, C, t3 * D), B));
   }
-};
-// A row of n_out weights and after it their derivatives (bspline_fill).
-template <class VT>
-struct ReadyRow {
+}
+template <bool DER, class VT>  // (the sums of RadialOp::bspline_eval)
+__attribute__((noinline)) void bspline_weights(const RowRef& a, int64_t at, real* w, int64_t n) {
   typedef typename VT::v vec;
-  const real* const p;
-  const int64_t n;
-  explicit __attribute__((always_inline)) ReadyRow(const RowRef& a) : p(static_cast<const real*>(a.row)), n(a.n_out) {}
-  __attribute__((always_inline)) inline void eval(int64_t o, vec& w, vec& dw) const {
-    w = simd::in_reg(VT::load(p + o));
-    dw = VT::load(p + n + o);
+  constexpr bool fp64 = std::is_same_v<real, double>;
+  constexpr int N = fp64 ? 6 : 5;
+  constexpr int order[2][6] = {{4, 0, 3, 1, 2, 0}, {2, 3, 1, 4, 0, 5}};
+  const real* const p = static_cast<const real*>(a.row) + at;
+  const int64_t st = a.n_out;
+  const real* row[N];  // fp32: the third row, plus the differences of the others from it
+  vec c[N], d[N];
+  TM_CONV_TILE_UNROLL
+  for (int i = 0; i < N; ++i) {
+    const int k = order[fp64][i];
+    row[i] = p + k * st + (fp64 ? 0 : st / 2);
+    c[i] = VT::bcast(a.t[k]);
+    if constexpr (DER) d[i] = VT::bcast(a.t[6 + k]);
   }
+  for (int64_t o = 0; o < n; o += VT::W) {
+    vec v = simd::in_reg(VT::load(row[0] + o)), x = c[0] * v, y;
+    if constexpr (DER) y = d[0] * v;
+    TM_CONV_TILE_UNROLL
+    for (int i = 1; i < N; ++i) {
+      v = simd::in_reg(VT::load(row[i] + o));
+      x = simd::vmadd(c[i], v, x);
+      if constexpr (DER) y = simd::vmadd(d[i], v, y);
+    }
+    if constexpr (!fp64) x = VT::load(p + 2 * st + o) + x;
+    VT::store(w + o, x);
+    if constexpr (DER) VT::store(w + n + o, y);
+  }
+}
+using WeightFn = void (*)(const RowRef&, int64_t, real*, int64_t);
+template <bool DER, class VT>
+inline WeightFn weight_fn(bool bspline) {
+  return bspline ? &bspline_weights<DER, VT> : &cubic_weights<DER, VT>;
+}
+// An edge for row_block: its weights, and their derivatives n after them.
+struct RowArgs {
+  const real* w;
+  int64_t n;
+  alignas(64) real gr[64 / sizeof(real)];  // dE/dr in lanes (a kernel's vector)
 };
+constexpr int64_t kRowStride = sizeof(RowRef) / sizeof(real);  // from one edge's t to the next one's in an array
+static_assert(sizeof(RowRef) % sizeof(real) == 0);
+// An edge in the backward: its row, and the node s whose features it reads.
+struct RowEdge : RowRef {
+  real inv_h;
+  int64_t e, s;
+};
+constexpr int64_t kEdgeStride = sizeof(RowEdge) / sizeof(real);
+static_assert(sizeof(RowEdge) % sizeof(real) == 0);
 #if defined(__GNUC__) && !defined(__clang__) && !defined(__CUDACC__)
 #define TM_ROW_UNROLL _Pragma("GCC unroll 16")
 #else
 #define TM_ROW_UNROLL
 #endif
-template <int NH, int NP, bool SEND, class V, class Row>
+template <int NH, int NP, bool SEND, class V>
 void row_block(const real* xb, const real* yb, const int32_t* hub, const int32_t* part, const int32_t* pid,
                const real* T, RowArgs& a, real* gt, real* ghb, int64_t Cn) {
   typedef typename V::v vec;
@@ -1136,13 +1057,11 @@ void row_block(const real* xb, const real* yb, const int32_t* hub, const int32_t
   }
   TM_ROW_UNROLL
   for (int c = 0; c < NC; ++c) gr[c] = V::zero();
-  const Row row(a);
   for (int64_t u = 0; u < Cn; u += NC * W) {  // whole pairs of vectors
     TM_ROW_UNROLL
     for (int c = 0; c < NC; ++c) {
       const int64_t o = u + c * W;
-      vec w, dw;
-      row.eval(o, w, dw);
+      const vec w = simd::in_reg(V::load(a.w + o));
       vec gw;
       TM_ROW_UNROLL
       for (int h = 0; h < NH; ++h) {
@@ -1161,7 +1080,7 @@ void row_block(const real* xb, const real* yb, const int32_t* hub, const int32_t
         gw = h == 0 ? xv * s : simd::vmadd(xv, s, gw);
         if constexpr (SEND) V::store(gh[h] + o, simd::vmadd(w, s, V::load(gh[h] + o)));
       }
-      gr[c] = simd::vmadd(gw, dw, gr[c]);
+      gr[c] = simd::vmadd(gw, V::load(a.w + a.n + o), gr[c]);
     }
   }
   TM_ROW_UNROLL
@@ -1204,73 +1123,115 @@ __attribute__((always_inline)) inline void lane_sums(const TileZ::v* d, real* gt
     }
   }
 }
-// The backward of one edge and instruction (row_block) with all its pairs (M, m1) in one pass over the channels, so
-// that the radial weights are formed once: dE/dT and after it dE/dr into gt and, when SEND, the sender term into gh.
-// Bit M D1 + m1 of MASK: the instruction has that pair. The pairs are numbered by M, then m1.
-template <int D1, int D2, uint64_t MASK, bool SEND, class V, class Row>
-__attribute__((noinline)) void pass_instr(const real* h, const real* go, const real* T, const RowRef& a, real* gt,
+// The backward of one edge along a few paths with the same sender block, each with all of its pairs (M, m1), in one pass
+// over the channels: the sender's features and dE/dH are read and written once. Bit M D1 + m1 of a path's MASK: it has
+// that pair. The pairs are numbered path by path, by M, then m1. w: per path its weights and their derivatives, Cn each.
+// dE/dT goes into gt and, when SEND, the sender term into gh; returns dE/dr. gt has room for one number more.
+template <int D2_, uint64_t MASK_>
+struct Path {
+  static constexpr int D2 = D2_, NK = __builtin_popcountll(MASK_);
+  static constexpr uint64_t MASK = MASK_;
+};
+template <int D1, bool SEND, class V, int AT, class P, class... Rest>
+__attribute__((always_inline)) inline void path_sums(const real* const* go, const real* T, const real* w, int64_t Cn,
+                                                     const typename V::v* x, typename V::v* g, typename V::v* d,
+                                                     typename V::v& dr) {
+  typedef typename V::v vec;
+  const vec wv = simd::in_reg(V::load(w));
+  vec wx[D1], s[D1];
+  TM_ROW_UNROLL
+  for (int m = 0; m < D1; ++m) wx[m] = wv * x[m];
+  TM_ROW_UNROLL
+  for (int M = 0; M < P::D2; ++M) {
+    const vec y = simd::in_reg(V::load(go[0] + M * Cn));
+    TM_ROW_UNROLL
+    for (int m = 0; m < D1; ++m) {
+      if (!(P::MASK >> (M * D1 + m) & 1)) continue;
+      const int k = AT + __builtin_popcountll(P::MASK & ((uint64_t(1) << (M * D1 + m)) - 1));
+      bool first = true;
+      TM_ROW_UNROLL
+      for (int q = 0; q < M; ++q) first = first && !(P::MASK >> (q * D1 + m) & 1);
+      s[m] = first ? V::bcast(T[k]) * y : simd::vmadd(V::bcast(T[k]), y, s[m]);
+      d[k] = simd::vmadd(wx[m], y, d[k]);
+    }
+  }
+  vec gw = x[0] * s[0];
+  TM_ROW_UNROLL
+  for (int m = 1; m < D1; ++m) gw = simd::vmadd(x[m], s[m], gw);
+  dr = simd::vmadd(gw, V::load(w + Cn), dr);
+  if constexpr (SEND) {
+    TM_ROW_UNROLL
+    for (int m = 0; m < D1; ++m) g[m] = simd::vmadd(wv, s[m], g[m]);
+  }
+  if constexpr (sizeof...(Rest) > 0) path_sums<D1, SEND, V, AT + P::NK, Rest...>(go + 1, T, w + 2 * Cn, Cn, x, g, d, dr);
+}
+template <int D1, bool SEND, class V, class... P>
+__attribute__((noinline)) real pass_paths(const real* h, const real* const* out, const real* T, const real* w, real* gt,
                                           real* gh, int64_t Cn) {
   typedef typename V::v vec;
-  constexpr int W = V::W, NK = __builtin_popcountll(MASK);
+  constexpr int W = V::W, NK = (P::NK + ...), NP = sizeof...(P);
+  const real* go[NP];
+  TM_ROW_UNROLL
+  for (int p = 0; p < NP; ++p) go[p] = out[p];
   vec d[NK + 1];
   TM_ROW_UNROLL
   for (int k = 0; k <= NK; ++k) d[k] = V::zero();
-  const Row row(a);
   for (int64_t o = 0; o < Cn; o += W) {
-    vec w, dw, x[D1], wx[D1], s[D1];
-    row.eval(o, w, dw);
+    vec x[D1], g[D1];
     TM_ROW_UNROLL
     for (int m = 0; m < D1; ++m) {
       x[m] = simd::in_reg(V::load(h + m * Cn + o));
-      wx[m] = w * x[m];
+      if constexpr (SEND) g[m] = V::load(gh + m * Cn + o);
     }
-    TM_ROW_UNROLL
-    for (int M = 0; M < D2; ++M) {
-      const vec y = simd::in_reg(V::load(go + M * Cn + o));
-      TM_ROW_UNROLL
-      for (int m = 0; m < D1; ++m) {
-        if (!(MASK >> (M * D1 + m) & 1)) continue;
-        const int k = __builtin_popcountll(MASK & ((uint64_t(1) << (M * D1 + m)) - 1));
-        bool first = true;
-        TM_ROW_UNROLL
-        for (int q = 0; q < M; ++q) first = first && !(MASK >> (q * D1 + m) & 1);
-        s[m] = first ? V::bcast(T[k]) * y : simd::vmadd(V::bcast(T[k]), y, s[m]);
-        d[k] = simd::vmadd(wx[m], y, d[k]);
-      }
-    }
-    vec gw = x[0] * s[0];
-    TM_ROW_UNROLL
-    for (int m = 1; m < D1; ++m) gw = simd::vmadd(x[m], s[m], gw);
-    d[NK] = simd::vmadd(gw, dw, d[NK]);
+    path_sums<D1, SEND, V, 0, P...>(go, T, w + o, Cn, x, g, d, d[NK]);
     if constexpr (SEND) {
       TM_ROW_UNROLL
-      for (int m = 0; m < D1; ++m) V::store(gh + m * Cn + o, simd::vmadd(w, s[m], V::load(gh + m * Cn + o)));
+      for (int m = 0; m < D1; ++m) V::store(gh + m * Cn + o, g[m]);
     }
+    TM_ROW_UNROLL
+    for (int p = 0; p < NP; ++p) go[p] += W;
   }
   lane_sums<NK + 1>(d, gt);
+  return gt[NK];
 }
-using PassFn = void (*)(const real*, const real*, const real*, const RowRef&, real*, real*, int64_t);
-// The kernels [SEND] of a pattern of the foundation models (a scalar or vector sender), or null.
-template <class V, class Row>
-inline std::array<PassFn, 2> pass_fns(int d1, int d2, uint64_t mask) {
-#define TM_PASS(D1, D2, MASK)                  \
-  if (d1 == D1 && d2 == D2 && mask == MASK##ull) \
-    return {&pass_instr<D1, D2, MASK##ull, false, V, Row>, &pass_instr<D1, D2, MASK##ull, true, V, Row>};
-  TM_PASS(1, 1, 0x1) TM_PASS(1, 3, 0x7) TM_PASS(1, 5, 0x1F) TM_PASS(1, 7, 0x7F)
-  TM_PASS(3, 1, 0x7) TM_PASS(3, 3, 0x111) TM_PASS(3, 3, 0x1FF) TM_PASS(3, 5, 0x5DDD) TM_PASS(3, 5, 0x7FFF)
-  TM_PASS(3, 7, 0x17FFFD)
-#undef TM_PASS
-  return {nullptr, nullptr};
+using PassFn = real (*)(const real*, const real* const*, const real*, const real*, real*, real*, int64_t);
+// The kernels [SEND] of the foundation models' patterns (a scalar or vector sender): those of several paths first.
+struct PassShape {
+  static constexpr int most = 4;  // paths
+  int d1, n, d2[most];
+  uint64_t mask[most];
+  PassFn fn[2];
+};
+template <int D1, class... P>
+constexpr PassShape pass_shape() {
+  return {D1, int(sizeof...(P)), {P::D2...}, {P::MASK...}, {&pass_paths<D1, false, TileZ, P...>, &pass_paths<D1, true, TileZ, P...>}};
+}
+inline const std::array<PassShape, 13>& pass_shapes() {
+  using S0 = Path<1, 0x1>;  // from scalars
+  using S1 = Path<3, 0x7>;
+  using S2 = Path<5, 0x1F>;
+  using S3 = Path<7, 0x7F>;
+  using V0 = Path<1, 0x7>;  // from vectors, by the output's l and the number of pairs
+  using V1a = Path<3, 0x111>;
+  using V1b = Path<3, 0x1FF>;
+  using V2a = Path<5, 0x5DDD>;
+  using V2b = Path<5, 0x7FFF>;
+  using V3 = Path<7, 0x17FFFD>;
+  static constexpr std::array<PassShape, 13> shapes = {
+      pass_shape<1, S0, S1, S2, S3>(), pass_shape<3, V0, V1a, V1b>(), pass_shape<3, V2a, V2b>(),
+      pass_shape<1, S0>(), pass_shape<1, S1>(), pass_shape<1, S2>(), pass_shape<1, S3>(), pass_shape<3, V0>(),
+      pass_shape<3, V1a>(), pass_shape<3, V1b>(), pass_shape<3, V2a>(), pass_shape<3, V2b>(), pass_shape<3, V3>()};
+  return shapes;
 }
 #endif
 #undef TM_ROW_UNROLL
 using RowFn = void (*)(const real*, const real*, const int32_t*, const int32_t*, const int32_t*, const real*,
                        RowArgs&, real*, real*, int64_t);
-template <bool SEND, class V, class Row = CubicRow<V>>
+template <bool SEND, class V>
 inline RowFn row_block_fn(int nh, int np) {
   switch (nh * 16 + np) {
 #define TM_ROW_SHAPE(H, P) \
-  case H * 16 + P: return &row_block<H, P, SEND, V, Row>;
+  case H * 16 + P: return &row_block<H, P, SEND, V>;
     TM_ROW_SHAPE(1, 1) TM_ROW_SHAPE(2, 1) TM_ROW_SHAPE(3, 1) TM_ROW_SHAPE(4, 1) TM_ROW_SHAPE(5, 1)
     TM_ROW_SHAPE(6, 1) TM_ROW_SHAPE(7, 1) TM_ROW_SHAPE(8, 1) TM_ROW_SHAPE(9, 1) TM_ROW_SHAPE(10, 1)
     TM_ROW_SHAPE(1, 2) TM_ROW_SHAPE(2, 2) TM_ROW_SHAPE(3, 2) TM_ROW_SHAPE(4, 2) TM_ROW_SHAPE(5, 2)
@@ -1288,7 +1249,7 @@ inline RowFn row_block_fn(int nh, int np) {
 // sums (2-3 pairs of a row summed first). Per chunk the D2 accumulator rows stay in registers; per edge
 // x[m1] = h[m1] * w, then each row adds its pairs in pair order (ascending m1), so an output element sums over the
 // edges in order.
-template <int D1, int D2, uint64_t MASK, int NV, int WSRC, bool ORD, class VT>
+template <int D1, int D2, uint64_t MASK, int NV, bool ORD, class VT>
 __attribute__((noinline)) void tile_instr(const TileArgs& a) {
   typedef typename VT::v vec;
   constexpr int W = VT::W;
@@ -1306,7 +1267,8 @@ __attribute__((noinline)) void tile_instr(const TileArgs& a) {
     }
     for (int j = 0; j < ne; ++j) {
       vec w[NV];
-      tile_w<NV, WSRC, VT>(a, j, o, w);
+      TM_CONV_TILE_UNROLL
+      for (int v = 0; v < NV; ++v) w[v] = VT::load(a.wp[j] + a.woff + o + v * W);
       const real* const h = a.hb[j] + o;
       vec x[D1][NV];
       TM_CONV_TILE_UNROLL
@@ -1390,11 +1352,11 @@ __attribute__((noinline)) void tile_instr(const TileArgs& a) {
 // sparse patterns of MACE-OMAT-0 medium's second layer (l 1 x l 0 -> l 1, l 1 x l 1 -> l 2, l 1 x l 2 -> l 3), else
 // the run-time pattern kernel of the shape (*exact false). Null for other shapes. NV vectors of type VT per chunk.
 constexpr int kTileNV = 2;  // vectors per channel chunk (TileY)
-template <int WSRC, bool ORD, class VT = TileY, int NV = kTileNV>
+template <bool ORD, class VT = TileY, int NV = kTileNV>
 inline TileFn tile_fn(int d1, int d2, uint64_t mask, bool* exact) {
   *exact = true;
 #define TM_TILE_EXACT(D1, D2, MASK) \
-  if (d1 == D1 && d2 == D2 && mask == MASK##ull) return &tile_instr<D1, D2, MASK##ull, NV, WSRC, ORD, VT>;
+  if (d1 == D1 && d2 == D2 && mask == MASK##ull) return &tile_instr<D1, D2, MASK##ull, NV, ORD, VT>;
   TM_TILE_EXACT(3, 3, 0x111)
   TM_TILE_EXACT(3, 5, 0x5DDD)
   TM_TILE_EXACT(3, 7, 0x17FFFD)
@@ -1402,9 +1364,9 @@ inline TileFn tile_fn(int d1, int d2, uint64_t mask, bool* exact) {
 #define TM_TILE_SHAPE(D1, D2)                                                                    \
   if (d1 == D1 && d2 == D2) {                                                                    \
     constexpr uint64_t dense = (uint64_t(1) << (D1 * D2)) - 1;                                   \
-    if (mask == dense) return &tile_instr<D1, D2, dense, NV, WSRC, ORD, VT>;                     \
+    if (mask == dense) return &tile_instr<D1, D2, dense, NV, ORD, VT>;                           \
     *exact = false;                                                                              \
-    return &tile_instr<D1, D2, 0, NV, WSRC, ORD, VT>;                                            \
+    return &tile_instr<D1, D2, 0, NV, ORD, VT>;                                                  \
   }
   TM_TILE_SHAPE(1, 1) TM_TILE_SHAPE(1, 3) TM_TILE_SHAPE(1, 5) TM_TILE_SHAPE(1, 7)
   TM_TILE_SHAPE(3, 1) TM_TILE_SHAPE(3, 3) TM_TILE_SHAPE(3, 5) TM_TILE_SHAPE(3, 7)
@@ -2060,7 +2022,7 @@ struct ConvOp : Op {
   // Blocks of the instruction-level receiver kernel (recv_block; CPU schedule, built once per op).
   struct RecvBlock {
     RecvFn fn;
-    RowFn row_fn[2];            // the same block on the spline rows (row_block): cubic, B-spline
+    RowFn row_fn;  // the same block on ready weights (row_block)
     int32_t hub_off, pair_off;  // into rb_hub; into rb_part and rb_pid
     bool by_m1;                 // hubs are input components (partners: output components), else the reverse
   };
@@ -2139,14 +2101,12 @@ struct ConvOp : Op {
 #ifdef TM_CONV_TILE_ZMM_BUILD
           if (conv_bwd_zmm(C)) {
             B.fn = recv_store && first ? recv_block_fn<true, TileZ>(nh, np) : recv_block_fn<false, TileZ>(nh, np);
-            B.row_fn[0] = row_block_fn<false, TileZ>(nh, np);
-            B.row_fn[1] = row_block_fn<false, TileZ, ReadyRow<TileZ>>(nh, np);
+            B.row_fn = row_block_fn<false, TileZ>(nh, np);
           } else
 #endif
           {
             B.fn = recv_store && first ? recv_block_fn<true, TileY>(nh, np) : recv_block_fn<false, TileY>(nh, np);
-            B.row_fn[0] = row_block_fn<false, TileY>(nh, np);
-            B.row_fn[1] = row_block_fn<false, TileY, ReadyRow<TileY>>(nh, np);
+            B.row_fn = row_block_fn<false, TileY>(nh, np);
           }
           first = false;
           B.hub_off = int32_t(rb_hub.size());
@@ -2169,7 +2129,7 @@ struct ConvOp : Op {
   // Blocks of the one-pass kernel (op_block): as plan_recv with the hubs always the input components m1
   struct OpBlock {
     OpFn fn;
-    RowFn row_fn[2];  // the same block on the spline rows (row_block): cubic, B-spline
+    RowFn row_fn;  // the same block on ready weights (row_block)
     int32_t hub_off, pair_off;
   };
   std::vector<OpBlock> oblk;
@@ -2220,14 +2180,12 @@ struct ConvOp : Op {
 #ifdef TM_CONV_TILE_ZMM_BUILD
           if (conv_bwd_zmm(C)) {
             B.fn = recv_store && first ? op_block_fn<true, TileZ>(nh, np) : op_block_fn<false, TileZ>(nh, np);
-            B.row_fn[0] = row_block_fn<true, TileZ>(nh, np);
-            B.row_fn[1] = row_block_fn<true, TileZ, ReadyRow<TileZ>>(nh, np);
+            B.row_fn = row_block_fn<true, TileZ>(nh, np);
           } else
 #endif
           {
             B.fn = recv_store && first ? op_block_fn<true, TileY>(nh, np) : op_block_fn<false, TileY>(nh, np);
-            B.row_fn[0] = row_block_fn<true, TileY>(nh, np);
-            B.row_fn[1] = row_block_fn<true, TileY, ReadyRow<TileY>>(nh, np);
+            B.row_fn = row_block_fn<true, TileY>(nh, np);
           }
           first = false;
           B.hub_off = int32_t(ob_hub.size());
@@ -2360,36 +2318,12 @@ struct ConvOp : Op {
       fb_ptr.push_back(int32_t(fblk.size()));
     }
   }
-  // The instructions in parts, which a group of nodes takes one after the other. A node reads about a hundred rows of the
-  // radial table, nearly the same ones as the node of its element before it. Whole rows take 1 MB for MACE-MPA-0 in
-  // fp64, which with the features is more than the L2 cache of some processors holds until the next node. A part reads
-  // at most TM_CONV_PART bytes of a row and one block of the features. Short rows stay whole.
-  std::vector<std::vector<int>> parts;
-  std::vector<int> whole;  // all instructions
-  void plan_parts() {
-    if (!parts.empty()) return;
-    static const int64_t most = env_int("TM_CONV_PART", 3072), all = env_int("TM_CONV_WHOLE", 6144);
-    const int64_t width = C * int64_t(sizeof(real)), ni = int64_t(ins.size());
-    for (int i = 0; i < ni; ++i) whole.push_back(i);
-    parts.push_back(whole);
-    if (most <= 0 || ni * width <= all) return;
-    parts.clear();
-    for (size_t b = 0; b < ir_in.b.size(); ++b) {
-      std::vector<int> of;
-      for (int i = 0; i < ni; ++i)
-        if (size_t(ins[size_t(i)].in_block) == b) of.push_back(i);
-      const size_t each = size_t(std::max<int64_t>(most / width, 1)), n = (of.size() + each - 1) / each;
-      for (size_t k = 0; k < n; ++k)
-        parts.emplace_back(of.begin() + long(of.size() * k / n), of.begin() + long(of.size() * (k + 1) / n));
-    }
-  }
   // Plan of the edge-tiled forward kernel (CPU schedule, built once per op). Per instruction its kernels
-  // ([weight source][fused accumulation]), the offset of its D1 x D2 coefficients in the tile's T block and of its
+  // ([fused accumulation]), the offset of its D1 x D2 coefficients in the tile's T block and of its
   // run-time pattern in tl_rows; per pair of every instruction the T row it writes and its triples (tile pair_T).
   struct TileIns {
-    TileFn fn[2][2];
+    TileFn fn[2];
     int64_t doff;
-    size_t pair0;  // its first pair
     int32_t rows_off;
     bool exact;  // the kernel of the instruction's own pattern (else the run-time pattern kernel)
   };
@@ -2399,7 +2333,6 @@ struct ConvOp : Op {
   std::vector<int32_t> tl_pt_k, tl_ym;
   std::vector<real> tl_cg;
   int64_t tl_ndense = 0;
-  std::vector<char> tl_writes;  // [output block] an instruction writes it
   const char* tile_plan_why = nullptr;  // why this op keeps the per-edge path (null: it can be tiled)
 
   void plan_tile() {
@@ -2410,14 +2343,13 @@ struct ConvOp : Op {
     tl_ym.clear();
     tl_cg.clear();
     tl_ndense = 0;
-    tl_fill = &bspline_fill<false, TileY>;
+    tl_weights[0] = weight_fn<false, TileY>(false), tl_weights[1] = weight_fn<false, TileY>(true);
     tile_plan_why = nullptr;
 #ifdef TM_CONV_TILE_ZMM_BUILD
     tl_zmm = conv_tile_zmm() && C % (kTileNV * TileZ::W) == 0;
-    if (tl_zmm) tl_fill = &bspline_fill<false, TileZ>;
+    if (tl_zmm) tl_weights[0] = weight_fn<false, TileZ>(false), tl_weights[1] = weight_fn<false, TileZ>(true);
 #endif
-    std::vector<char>& out_used = tl_writes;
-    out_used.assign(ir_out.b.size(), 0);
+    std::vector<char> out_used(ir_out.b.size(), 0);
     for (const auto& I : ins) {
       if (I.d1 > 7 || I.d2 > 7) {
         tile_plan_why = "a block with l > 3";
@@ -2442,13 +2374,12 @@ struct ConvOp : Op {
       else
 #endif
         tile_fns<TileY, kTileNV>(I.d1, I.d2, mask, t.fn, &ex);
-      if (!t.fn[0][0]) {
+      if (!t.fn[0]) {
         tile_plan_why = "an instruction shape without a tiled kernel";
         return;
       }
       t.exact = ex;
       t.doff = tl_ndense;
-      t.pair0 = tl_pt_dst.size();
       t.rows_off = int32_t(tl_rows.size());
       // run-time pattern: per output component its pair count, then its input components in pair order
       for (int M = 0; M < I.d2; ++M) {
@@ -2473,14 +2404,12 @@ struct ConvOp : Op {
     if (C % (kTileNV * TileY::W) != 0) tile_plan_why = "channels not a multiple of two vectors";
   }
   template <class VT, int NV>
-  static void tile_fns(int d1, int d2, uint64_t mask, TileFn (&fn)[2][2], bool* ex) {
-    fn[kTileRows][0] = tile_fn<kTileRows, true, VT, NV>(d1, d2, mask, ex);
-    fn[kTileRows][1] = tile_fn<kTileRows, false, VT, NV>(d1, d2, mask, ex);
-    fn[kTileSpline][0] = tile_fn<kTileSpline, true, VT>(d1, d2, mask, ex);
-    fn[kTileSpline][1] = tile_fn<kTileSpline, false, VT>(d1, d2, mask, ex);
+  static void tile_fns(int d1, int d2, uint64_t mask, TileFn (&fn)[2], bool* ex) {
+    fn[0] = tile_fn<true, VT, NV>(d1, d2, mask, ex);
+    fn[1] = tile_fn<false, VT, NV>(d1, d2, mask, ex);
   }
   bool tl_zmm = false;  // this op's kernels use 64-byte vectors (TM_CONV_TILE_ZMM and whole 64-byte chunks)
-  FillFn tl_fill = nullptr;  // forms the weights of a B-spline row for them
+  WeightFn tl_weights[2] = {};  // form their weights from a cubic or a B-spline row
   int tile_dbg_ = -1;  // the path last reported under TM_DEBUG
 
   // materialised weights (Att block): the receiver pass writes every column of every edge when the paths cover
@@ -2722,7 +2651,7 @@ struct ConvOp : Op {
     const bool scratch = !spline && !R.W0;
     const int path = why ? 0 : spline ? 1 : scratch ? 2 : 3;
     if (path != tile_dbg_ && env_flag("TM_DEBUG")) {
-      static const char* const names[4] = {"per-edge path", "tiled, spline rows in the kernel",
+      static const char* const names[4] = {"per-edge path", "tiled, weights of each path from spline rows",
                                            "tiled, weights evaluated or copied into scratch", "tiled, weights in place"};
       std::fprintf(stderr, "conv tile: value %d: %s%s%s%s\n", out, names[path], why ? ": " : "", why ? why : "",
                    !why && tl_zmm ? " (64-byte vectors)" : "");
@@ -2730,7 +2659,7 @@ struct ConvOp : Op {
     }
     if (why) return false;
     const bool fused = mode == 2;
-    const int wsrc = spline && layout != 4 ? kTileSpline : kTileRows;
+    const WeightFn weights = tl_weights[layout == 4];
     const int64_t N = g.N, Cn = C;
     const real* H = eng.val(in[0]).data.data();
     const Value& Yv = eng.val(in[1]);
@@ -2740,127 +2669,95 @@ struct ConvOp : Op {
     constexpr int W = simd::Vec<real>::W;
     const int TEP = (TE + W - 1) / W * W;
     const int nib = int(ir_in.b.size()), nob = int(ir_out.b.size());
+    const size_t npair = tl_pt_dst.size();
     bool sort = false;
     const int32_t* const order = spline && by_length() ? rmap_->edge_order(g, &sort) : nullptr;
-    plan_parts();
-    static const std::vector<std::vector<int>> none;
-    const bool apart = spline && parts.size() > 1;  // (the other weights are formed tile by tile)
     TM_PC_REGION_BEGIN;
-    each_block(eng, g, [&](const int64_t lo, const int64_t hi, const NodeRows& O) {
+    each_receiver(eng, g, [&](const int64_t n, const NodeRows& O) {
       TM_PC_BEGIN;
-      // Tiles of up to TE edges of one node below the cutoff, in order: all of the group's with parts, else one at a time.
-      struct Tile {
-        int64_t n;
-        int ne;
-        bool first;  // of its node
-      };
-      thread_local ScratchBuf Ys, Tt, tfb, ws;
-      thread_local std::vector<const real*> hp;
-      thread_local std::vector<const void*> wp;
-      thread_local std::vector<Tile> tiles;
-      const size_t room = apart ? size_t((g.row_ptr[hi] - g.row_ptr[lo]) / TE + (hi - lo)) : 1;
-      const size_t nt = size_t(TEP) * (layout == 4 ? 6 : 1);  // of a tile in tfb
-      Ys.resize(room * size_t(nY * TEP));
+      thread_local ScratchBuf Ys, Tt, ws;
+      thread_local std::vector<const real*> hp, wp;
+      thread_local std::vector<char> seen;
+      Ys.resize(size_t(nY * TEP));
       Tt.resize(size_t(tl_ndense * TEP));
-      tfb.resize(room * nt);
-      if (scratch) ws.resize(size_t(TE * wncol));
-      if (layout == 4) ws.resize(size_t(TE * Cn));  // an instruction's weights of a tile
-      const void* ready[64];
-      for (int j = 0; j < TE; ++j) ready[j] = ws.p + j * Cn;
-      hp.resize(room * size_t(nib * TE));
-      wp.resize(room * size_t(TE));
-      tiles.clear();
+      if (spline || scratch) ws.resize(size_t(TE * (spline ? Cn : wncol)));
+      hp.resize(size_t(nib * TE));
+      wp.resize(size_t(TE));
+      seen.assign(size_t(nob), 0);
       TileArgs a;
-      a.n_out = n_out;
-      a.packed = layout == 1;
-      a.ilv = layout == 3;
+      a.wp = wp.data();
       a.tep = TEP;
       a.Cn = Cn;
-      const auto run = [&](size_t at, const Tile& t, const std::vector<int>& part) {
-        a.wp = wp.data() + at * size_t(TE);
-        a.tf = tfb.p + at * nt;
-        a.ne = t.ne;
-        a.first = t.first;
-        const real* const Yt = Ys.p + at * size_t(nY * TEP);
-        for (const int ii : part) {
-          const Instr& I = ins[size_t(ii)];
-          const TileIns& k = tl[size_t(ii)];
-          // the tile's pair coefficients T[pair row][edge], each as pair_T forms it for one edge
-          for (size_t p = k.pair0; p < k.pair0 + I.pM.size(); ++p) {
-            real* __restrict tr = Tt.p + tl_pt_dst[p] * TEP;
-            for (int j = 0; j < TEP; ++j) tr[j] = 0;
-            for (int q = tl_pt_k[p]; q < tl_pt_k[p + 1]; ++q) {
-              const real c = tl_cg[size_t(q)];
-              const real* __restrict yp = Yt + int64_t(tl_ym[size_t(q)]) * TEP;
-              for (int j = 0; j < TEP; ++j) tr[j] = simd::madd(c, yp[j], tr[j]);  // pair_T's multiply-adds
-            }
-          }
-          a.hb = hp.data() + at * size_t(nib * TE) + size_t(I.in_block) * size_t(TE);
-          a.woff = spline ? R.R->spline_slot(I.w_off) : I.w_off - wcol0;
-          if (layout == 4) {
-            for (int j = 0; j < t.ne; ++j) {
-              const real* nx[7];
-              int c = 0;
-              if (fill_pf() & 1)
-                for (; c < I.d1; ++c) nx[c] = a.hb[j] + c * Cn;
-              tl_fill(static_cast<const real*>(wp[at * size_t(TE) + size_t(j)]) + a.woff, n_out, a.tf + 6 * j, ws.p + j * Cn, Cn, nx, c);
-            }
-            a.wp = ready;
-            a.woff = 0;
-          }
-          a.T = Tt.p + k.doff * TEP;
-          a.rows = tl_rows.data() + k.rows_off;
-          a.ab = O.at(ir_out.b[I.out_block].off, ir_out.block_dim(I.out_block), t.n);
-          k.fn[wsrc][fused ? 1 : 0](a);
+      RowRef ref[64];
+      const void* table[64];
+      if (spline)
+        for (int j = 0; j < TE; ++j) {  // the weights of a path, all edges, are formed just before its kernel runs
+          ref[j].plain = layout == 2, ref[j].n_out = n_out;
+          wp[size_t(j)] = ws.p + j * Cn;
         }
-      };
-      for (int64_t n = lo; n < hi; ++n) {
-        int64_t tile[64];
-        int64_t i = g.row_ptr[n];
-        const int64_t i0 = i, i1 = g.row_ptr[n + 1];
-        if (sort) rmap_->order_node(g, n);
-        bool any = false;
-        while (i < i1) {
-          const size_t at = tiles.size();
-          const real** const hs = hp.data() + at * size_t(nib * TE);
-          const void** const ws_ = wp.data() + at * size_t(TE);
-          real* const Yt = Ys.p + at * size_t(nY * TEP);
-          int ne = 0;
-          for (; i < i1 && ne < TE; ++i) {
-            const int64_t e = order ? i0 + order[i] : i;
-            if (!R.active(g, e)) continue;
-            const int j = ne++;
-            const int64_t s = g.sender[e];
-            for (int b = 0; b < nib; ++b) hs[b * TE + j] = H + N * ir_in.b[b].off + s * ir_in.block_dim(b);
-            const real* y = Yd + e * nY;
-            for (int64_t m = 0; m < nY; ++m) Yt[m * TEP + j] = y[m];
-            if (spline) {
-              tile[j] = e;
-            } else if (!scratch) {
-              ws_[j] = R.W0 + e * R.ws;
-            } else {
-              real* buf = ws.p + int64_t(j) * wncol;
-              const real* p = R.row(g, e, buf);
-              if (p != buf) std::memcpy(buf, p, size_t(wncol) * sizeof(real));
-              ws_[j] = buf;
-            }
+      int64_t tile[64];
+      int64_t i = g.row_ptr[n];
+      const int64_t i0 = i, i1 = g.row_ptr[n + 1];
+      if (sort) rmap_->order_node(g, n);
+      while (i < i1) {
+        // the next tile: up to TE of the node's edges below the cutoff, in order
+        int ne = 0;
+        for (; i < i1 && ne < TE; ++i) {
+          const int64_t e = order ? i0 + order[i] : i;
+          if (!R.active(g, e)) continue;
+          const int j = ne++;
+          const int64_t s = g.sender[e];
+          for (int b = 0; b < nib; ++b)
+            hp[size_t(b * TE + j)] = H + N * ir_in.b[b].off + s * ir_in.block_dim(b);
+          const real* y = Yd + e * nY;
+          for (int64_t m = 0; m < nY; ++m) Ys.p[m * TEP + j] = y[m];
+          if (spline) {
+            tile[j] = e;
+          } else if (!scratch) {
+            wp[size_t(j)] = R.W0 + e * R.ws;
+          } else {
+            real* buf = ws.p + int64_t(j) * wncol;
+            const real* p = R.row(g, e, buf);
+            if (p != buf) std::memcpy(buf, p, size_t(wncol) * sizeof(real));
+            wp[size_t(j)] = buf;
           }
-          if (ne == 0) break;
-          if (spline) R.R->spline_rows(g, tile, ne, ws_, tfb.p + at * nt, layout == 4 ? 6 : 1, nullptr);
-          const Tile t{n, ne, !any};
-          any = true;
-          if (apart) tiles.push_back(t);
-          else
-            for (const std::vector<int>& part : parts) run(0, t, part);
         }
-        for (int b = 0; b < nob; ++b)  // blocks no instruction wrote (a node without edges: all of them) are zero
-          if (!any || !tl_writes[size_t(b)]) {
-            const int64_t w_ = ir_out.block_dim(b);
-            std::fill_n(O.at(ir_out.b[size_t(b)].off, w_, n), w_, real(0));
+        if (ne == 0) break;
+        if (spline) {
+          R.R->spline_rows(g, tile, ne, table, ref[0].t, kRowStride, nullptr);
+          for (int j = 0; j < ne; ++j) ref[j].row = table[j];
+        }
+        // the tile's pair coefficients T[pair row][edge], each as pair_T forms it for one edge
+        for (size_t p = 0; p < npair; ++p) {
+          real* __restrict tr = Tt.p + tl_pt_dst[p] * TEP;
+          for (int j = 0; j < TEP; ++j) tr[j] = 0;
+          for (int k = tl_pt_k[p]; k < tl_pt_k[p + 1]; ++k) {
+            const real c = tl_cg[size_t(k)];
+            const real* __restrict yp = Ys.p + int64_t(tl_ym[size_t(k)]) * TEP;
+            for (int j = 0; j < TEP; ++j) tr[j] = simd::madd(c, yp[j], tr[j]);  // pair_T's multiply-adds
           }
+        }
+        a.ne = ne;
+        for (size_t ii = 0; ii < ins.size(); ++ii) {
+          const Instr& I = ins[ii];
+          const TileIns& t = tl[ii];
+          a.hb = hp.data() + size_t(I.in_block) * size_t(TE);
+          if (spline) {
+            const int64_t at = R.R->spline_slot(I.w_off);
+            for (int j = 0; j < ne; ++j) weights(ref[j], at, ws.p + j * Cn, Cn);
+          }
+          a.woff = spline ? 0 : I.w_off - wcol0;
+          a.T = Tt.p + t.doff * TEP;
+          a.rows = tl_rows.data() + t.rows_off;
+          a.ab = O.at(ir_out.b[I.out_block].off, ir_out.block_dim(I.out_block), n);
+          a.first = !seen[size_t(I.out_block)];
+          seen[size_t(I.out_block)] = 1;
+          t.fn[fused ? 1 : 0](a);
+        }
       }
-      for (const std::vector<int>& part : apart ? parts : none)
-        for (size_t t = 0; t < tiles.size(); ++t) run(t, tiles[t], part);
+      for (int b = 0; b < nob; ++b)  // blocks no instruction wrote (a node without edges: all of them) are zero
+        if (const int64_t w_ = ir_out.block_dim(b); !seen[size_t(b)])
+          std::fill_n(O.at(ir_out.b[size_t(b)].off, w_, n), w_, real(0));
       TM_PC(FwdProducts);
     });
     TM_PC_REGION_END(true);
@@ -3080,15 +2977,17 @@ struct ConvOp : Op {
   // The backward of one edge on its spline row (row_block): dE/dY and dE/dr of edge e and, when SEND, its sender
   // term dE/dH into gacc. hn and gn: the nodes whose H and dE/dout rows it reads (e's sender and receiver).
   template <bool SEND, class V>
-  __attribute__((noinline)) void rows_edge(const RowArgs& a, bool bs, real inv_h, int64_t N, int64_t hn, int64_t gn, int64_t e,
+  __attribute__((noinline)) void rows_edge(const RowEdge& a, bool bs, real inv_h, int64_t N, int64_t hn, int64_t gn, int64_t e,
                                            const real* H, const NodeRows& GO, const real* Yd, real* Yg, int64_t nY,
                                            const int64_t* woff, real* Tb, real* gT, real* gacc, real* gr) const {
     const int64_t Cn = C;
     const real* Y = Yd + e * nY;
     real* gY = Yg + e * nY;
-    RowArgs r = a;
     thread_local ScratchBuf ws;
-    if (bs) ws.resize(size_t(2 * Cn)), r.row = ws.p, r.n_out = Cn;
+    ws.resize(size_t(2 * Cn));
+    const WeightFn weights = weight_fn<true, V>(bs);
+    RowArgs r;
+    r.w = ws.p, r.n = Cn;
     V::store(r.gr, V::zero());
     for (size_t ii = 0; ii < ins.size(); ++ii) {
       const Instr& I = ins[ii];
@@ -3096,10 +2995,7 @@ struct ConvOp : Op {
       const auto& Bo = ir_out.b[I.out_block];
       const real* hb = H + N * Bi.off + hn * I.d1 * Cn;
       const real* gob = GO.at(Bo.off, I.d2 * Cn, gn);
-      if (bs)
-        bspline_fill<true, V>(static_cast<const real*>(a.row) + woff[ii], a.n_out, a.t, ws.p, Cn);
-      else
-        r.woff = woff[ii];
+      weights(a, woff[ii], ws.p, Cn);
       real* gt = gT + t_off[ii];
       const real* T = Y + I.sh_off;
       if (!I.direct_y) {
@@ -3109,13 +3005,13 @@ struct ConvOp : Op {
       if constexpr (SEND) {
         for (int32_t bi = ob_ptr[ii]; bi < ob_ptr[ii + 1]; ++bi) {
           const OpBlock& B = oblk[size_t(bi)];
-          B.row_fn[bs](hb, gob, ob_hub.data() + B.hub_off, ob_part.data() + B.pair_off, ob_pid.data() + B.pair_off, T, r, gt,
+          B.row_fn(hb, gob, ob_hub.data() + B.hub_off, ob_part.data() + B.pair_off, ob_pid.data() + B.pair_off, T, r, gt,
                    gacc + Bi.off, Cn);
         }
       } else {
         for (int32_t bi = rb_ptr[ii]; bi < rb_ptr[ii + 1]; ++bi) {
           const RecvBlock& B = rblk[size_t(bi)];
-          B.row_fn[bs](B.by_m1 ? hb : gob, B.by_m1 ? gob : hb, rb_hub.data() + B.hub_off, rb_part.data() + B.pair_off,
+          B.row_fn(B.by_m1 ? hb : gob, B.by_m1 ? gob : hb, rb_hub.data() + B.hub_off, rb_part.data() + B.pair_off,
                    rb_pid.data() + B.pair_off, T, r, gt, nullptr, Cn);
         }
       }
@@ -3130,107 +3026,114 @@ struct ConvOp : Op {
     gr[e] += simd::hsum_inl<real>(V::load(r.gr)) * inv_h;
   }
 #ifdef TM_CONV_TILE_ZMM_BUILD
-  std::vector<std::array<std::array<PassFn, 2>, 2>> pass_;  // per instruction: [cubic, B-spline][SEND]
-  bool pass_ok_ = false;
+  bool pass_known_ = false, pass_ok_ = false;
   static constexpr int kPassSlots = 256, kPassY = 64;
-  // True when every instruction has a kernel that takes all its pairs at once.
-  bool plan_pass() {
-    static const bool on = env_on_prefix("TM_CONV_PASS");
-    if (!on || !conv_bwd_zmm(C) || C % TileZ::W) return false;
-    if (pass_.size() == ins.size()) return pass_ok_;
-    pass_.clear();
-    pass_ok_ = true;
-    size_t slots = 0;
-    for (const Instr& I : ins) {
-      uint64_t mask = 0;
-      pass_ok_ = pass_ok_ && I.d1 * I.d2 <= 64;
-      if (pass_ok_)
-        for (size_t p = 0; p < I.pM.size(); ++p) mask |= uint64_t(1) << (I.pM[p] * I.d1 + I.pm1[p]);
-      pass_.push_back({pass_fns<TileZ, CubicRow<TileZ>>(I.d1, I.d2, mask),
-                       pass_fns<TileZ, ReadyRow<TileZ>>(I.d1, I.d2, mask)});
-      pass_ok_ = pass_ok_ && pass_.back()[0][0];
-      slots += I.pM.size() + 1;
-    }
-    pass_ok_ = pass_ok_ && slots <= kPassSlots;
-    if (pass_ok_) plan_pass_pairs();
-    pass_ok_ = pass_ok_ && ps_ny <= kPassY;
-    return pass_ok_;
-  }
   // What the backward of an edge reads of an instruction. T of its pairs is a product of its d harmonics, a vector of pairs
-  // at a time, and dE/dY one of the pairs' dE/dT. The pairs have the slots from `slot`, and the instruction's part of
-  // dE/dr the one after them. direct: T are the harmonics themselves, at most 8.
+  // at a time, and dE/dY one of the pairs' dE/dT. The pairs have the slots from `slot`. direct: T are the harmonics
+  // themselves, at most 8.
   using PassY = std::conditional_t<sizeof(real) == 4, TileY, TileZ>;  // 8 harmonics
   struct PassIns {
     int slot, np, d, sh, tw, yw;  // tw, yw: np and d padded to vectors
     size_t t, y;                  // into ps_t: [d][tw], ps_y: [np][yw]
     bool direct;
-    int64_t in, in_w, out, out_w;  // the blocks of dE/dH and of dE/dout: offset and width
+  };
+  // Instructions with one input block that a kernel takes together. Their pairs have the slots from `slot`.
+  struct PassGroup {
+    PassFn fn[2];  // [SEND]
+    int n, slot, ins[PassShape::most];
+    int64_t in, in_w, out[PassShape::most], out_w[PassShape::most];  // blocks of H and of dE/dout: offset and width
   };
   std::vector<PassIns> ps;
+  std::vector<PassGroup> pg;
   std::vector<real, AlignedAlloc<real>> ps_t, ps_y;
   int ps_ny = 0;  // one more than the last harmonic read
-  void plan_pass_pairs() {
-    constexpr int W = TileZ::W, D = PassY::W;
-    ps.clear(), ps_t.clear(), ps_y.clear();
-    ps_ny = 0;
+  // True when every instruction belongs to a kernel that takes all its pairs at once.
+  bool plan_pass() {
+    static const bool on = env_on_prefix("TM_CONV_PASS");
+    if (!on || !conv_bwd_zmm(C) || C % TileZ::W) return false;
+    if (std::exchange(pass_known_, true)) return pass_ok_;
+    std::vector<char> left(ins.size(), 1);
+    size_t n_left = ins.size();
     int slots = 0;
-    for (const Instr& I : ins) {
-      const int np = int(I.pM.size()), d = pass_d(I), w = (np + W - 1) / W * W, h = (d + D - 1) / D * D;
-      ps.push_back({slots, np, d, int(I.sh_off), w, h, ps_t.size(), ps_y.size(), I.direct_y && np <= D,
-                    ir_in.b[size_t(I.in_block)].off, I.d1 * C, ir_out.b[size_t(I.out_block)].off, I.d2 * C});
-      ps_t.resize(ps_t.size() + size_t(d * w), real(0));
-      ps_y.resize(ps_y.size() + size_t(np * h), real(0));
-      for (int p = 0; p < np; ++p)
-        for (int k = I.pair_k[size_t(p)]; k < I.pair_k[size_t(p) + 1]; ++k) {
-          const int m = I.tm2[size_t(k)];
-          ps_t[ps.back().t + size_t(m * w + p)] += I.tcg[size_t(k)];
-          ps_y[ps.back().y + size_t(p * h + m)] += I.tcg[size_t(k)];
+    const auto is = [&](size_t i, size_t in, const PassShape& s, int p) {
+      const Instr& I = ins[i];
+      if (!left[i] || size_t(I.in_block) != in || I.d1 != s.d1 || I.d2 != s.d2[p]) return false;
+      uint64_t mask = 0;
+      for (size_t k = 0; k < I.pM.size(); ++k) mask |= uint64_t(1) << (I.pM[k] * I.d1 + I.pm1[k]);
+      return mask == s.mask[p];
+    };
+    for (size_t in = 0; in < ir_in.b.size(); ++in)
+      for (const PassShape& s : pass_shapes())
+        for (;;) {
+          PassGroup G{{s.fn[0], s.fn[1]}, 0, slots, {}, ir_in.b[in].off, s.d1 * C, {}, {}};
+          for (size_t i = 0; i < ins.size() && G.n < s.n; ++i)
+            if (is(i, in, s, G.n)) G.ins[G.n++] = int(i);
+          if (G.n < s.n) break;
+          for (int p = 0; p < G.n; ++p) {
+            const Instr& I = ins[size_t(G.ins[p])];
+            G.out[p] = ir_out.b[size_t(I.out_block)].off, G.out_w[p] = I.d2 * C;
+            left[size_t(G.ins[p])] = 0, --n_left;
+            plan_pass_pairs(I, slots);
+            slots += int(I.pM.size());
+          }
+          pg.push_back(G);
         }
-      slots += np + 1;
-      ps_ny = std::max(ps_ny, int(I.sh_off) + d);
-    }
+    return pass_ok_ = n_left == 0 && slots < kPassSlots && ps_ny <= kPassY;
+  }
+  void plan_pass_pairs(const Instr& I, int slot) {
+    constexpr int W = TileZ::W, D = PassY::W;
+    const int np = int(I.pM.size()), d = pass_d(I), w = (np + W - 1) / W * W, h = (d + D - 1) / D * D;
+    ps.push_back({slot, np, d, int(I.sh_off), w, h, ps_t.size(), ps_y.size(), I.direct_y && np <= D});
+    ps_t.resize(ps_t.size() + size_t(d * w), real(0));
+    ps_y.resize(ps_y.size() + size_t(np * h), real(0));
+    for (int p = 0; p < np; ++p)
+      for (int k = I.pair_k[size_t(p)]; k < I.pair_k[size_t(p) + 1]; ++k) {
+        const int m = I.tm2[size_t(k)];
+        ps_t[ps.back().t + size_t(m * w + p)] += I.tcg[size_t(k)];
+        ps_y[ps.back().y + size_t(p * h + m)] += I.tcg[size_t(k)];
+      }
+    ps_ny = std::max(ps_ny, int(I.sh_off) + d);
   }
   static int pass_d(const Instr& I) { return 1 + (I.tm2.empty() ? 0 : *std::max_element(I.tm2.begin(), I.tm2.end())); }
   // The backward of up to kPassEdges edges a of receiver n. gh: of each edge the sender's row of the block, no two alike,
-  // or null for no sender term. An instruction takes one edge after the other, so that they share its rows of dE/dout
-  // and, where their distances are alike, of the radial table.
+  // or null for no sender term. A kernel takes one edge after the other, so that they share its rows of dE/dout and, where
+  // their distances are alike, of the radial table.
   static constexpr int kPassEdges = 8;
-  template <class Edge>
-  void pass_edges(Edge* a, int count, const std::vector<int>& part, const int64_t* woff, bool bs, int64_t N, int64_t n,
-                  const real* H, const NodeRows& GO, const real* Yd, real* Yg, int64_t nY, real* const* gh, real* gr) const {
+  void pass_edges(const RowEdge* a, int count, const int64_t* woff, bool bs, int64_t N, int64_t n, const real* H,
+                  const NodeRows& GO, const real* Yd, real* Yg, int64_t nY, real* const* gh, real* gr) const {
     alignas(64) real T[kPassEdges][kPassSlots + TileZ::W], gT[kPassEdges][kPassSlots + TileZ::W];
-    const PassIns* const I = ps.data();
-    for (int k = 0; k < count; ++k) pass_T(Yd + a[k].e * nY, T[k], part);
+    real dr[kPassEdges] = {};
     thread_local ScratchBuf ws;
-    RowRef ready;
-    if (bs) ws.resize(size_t(2 * C)), ready.row = ws.p, ready.n_out = C;
-    for (const int i : part) {
-      const real* const go = GO.at(I[i].out, I[i].out_w, n);
-      const PassFn f = pass_[size_t(i)][bs][gh[0] != nullptr];
+    ws.resize(size_t(PassShape::most * 2 * C));
+    const WeightFn weights = weight_fn<true, TileZ>(bs);
+    for (int k = 0; k < count; ++k) pass_T(Yd + a[k].e * nY, T[k]);
+    for (const PassGroup& G : pg) {
+      const real* go[PassShape::most];
+      for (int p = 0; p < G.n; ++p) go[p] = GO.at(G.out[p], G.out_w[p], n);
       for (int k = 0; k < count; ++k) {
-        if (bs) {
-          const real* nx[14];
-          int c = 0;
-          const int d1 = int(I[i].in_w / C);
-          if (fill_pf() & 2)
-            for (int m = 0; m < d1; ++m) nx[c++] = H + N * I[i].in + a[k].s * I[i].in_w + m * C;
-          if (gh[k] && (fill_pf() & 4))
-            for (int m = 0; m < d1; ++m) nx[c++] = gh[k] + I[i].in + m * C;
-          bspline_fill<true, TileZ>(static_cast<const real*>(a[k].row) + woff[i], a[k].n_out, a[k].t, ws.p, C, nx, c);
-        }
-        else
-          a[k].woff = woff[i];
-        f(H + N * I[i].in + a[k].s * I[i].in_w, go, I[i].direct ? Yd + a[k].e * nY + I[i].sh : T[k] + I[i].slot, bs ? ready : a[k],
-          gT[k] + I[i].slot, gh[k] ? gh[k] + I[i].in : nullptr, C);
+        for (int p = 0; p < G.n; ++p) weights(a[k], woff[G.ins[p]], ws.p + p * 2 * C, C);
+        dr[k] += G.fn[gh[0] != nullptr](H + N * G.in + a[k].s * G.in_w, go, T[k] + G.slot, ws.p, gT[k] + G.slot,
+                                        gh[k] ? gh[k] + G.in : nullptr, C);
       }
     }
-    for (int k = 0; k < count; ++k) gr[a[k].e] += pass_Y(gT[k], Yg + a[k].e * nY, part) * a[k].inv_h;
+    for (int k = 0; k < count; ++k) {
+      pass_Y(gT[k], Yg + a[k].e * nY);
+      gr[a[k].e] += dr[k] * a[k].inv_h;
+    }
   }
-  void pass_T(const real* Y, real* T, const std::vector<int>& part) const {
+  template <class T>
+  static auto first_of(int n, const T* p) {  // p[0..n) and zeros, 8 in all
+    const __mmask8 m = __mmask8((1u << n) - 1);
+    if constexpr (sizeof(T) == 4) return _mm256_maskz_loadu_ps(m, p);
+    else return _mm512_maskz_loadu_pd(m, p);
+  }
+  void pass_T(const real* Y, real* T) const {
     using V = TileZ;
-    for (const int i : part) {  // in ascending order (a vector may reach into the slots of the next instruction)
-      const PassIns& I = ps[size_t(i)];
-      if (I.direct) continue;
+    for (const PassIns& I : ps) {  // (a vector may reach into the slots of the next instruction)
+      if (I.direct) {
+        PassY::store(T + I.slot, (PassY::v)first_of(I.np, Y + I.sh));
+        continue;
+      }
       const real* const c = ps_t.data() + I.t;
       for (int p = 0; p < I.np; p += V::W) {
         typename V::v t = V::bcast(Y[I.sh]) * V::load(c + p);
@@ -3239,26 +3142,15 @@ struct ConvOp : Op {
       }
     }
   }
-  // Adds the part's dE/dY and returns its dE/dr times the interval.
-  real pass_Y(const real* gT, real* gY, const std::vector<int>& part) const {
+  void pass_Y(const real* gT, real* gY) const {
     using P = PassY;
     constexpr int D = P::W;
     alignas(64) real sY[kPassY + D];
     bool any = false;
-    real sum = 0;
-    for (const int i : part) {
-      const PassIns& I = ps[size_t(i)];
+    for (const PassIns& I : ps) {
       const real* const t = gT + I.slot;
-      sum += t[I.np];
       if (I.direct) {
-        const __mmask8 m = __mmask8((1u << I.np) - 1);
-        if constexpr (sizeof(real) == 4) {
-          float* const to = reinterpret_cast<float*>(gY + I.sh);
-          _mm256_mask_storeu_ps(to, m, _mm256_add_ps(_mm256_maskz_loadu_ps(m, to), _mm256_maskz_loadu_ps(m, (const float*)t)));
-        } else {
-          double* const to = reinterpret_cast<double*>(gY + I.sh);
-          _mm512_mask_storeu_pd(to, m, _mm512_add_pd(_mm512_maskz_loadu_pd(m, to), _mm512_maskz_loadu_pd(m, (const double*)t)));
-        }
+        for (int p = 0; p < I.np; ++p) gY[I.sh + p] += t[p];
         continue;
       }
       if (!any) std::fill_n(sY, kPassY + D, real(0));
@@ -3279,7 +3171,6 @@ struct ConvOp : Op {
     }
     if (any)
       for (int m = 0; m < ps_ny; ++m) gY[m] += sY[m];
-    return sum;
   }
 #endif
   // dE/dH of the senders of wave w, whose rows are in buf: the sum of each one's rows in the order of the blocks. With
@@ -3332,7 +3223,7 @@ struct ConvOp : Op {
                      const real* Yd, real* Yg, int64_t nY, real* Tb, real* gT, real* gh, real* gr) const {
     auto rows = gh ? &ConvOp::rows_edge<true, TileY> : &ConvOp::rows_edge<false, TileY>;
 #ifdef TM_CONV_TILE_ZMM_BUILD
-    if (pass_ok_) return pass_edges(&a, 1, whole, woff, bs, N, n, H, GO, Yd, Yg, nY, &gh, gr);
+    if (pass_ok_) return pass_edges(&a, 1, woff, bs, N, n, H, GO, Yd, Yg, nY, &gh, gr);
     if (conv_bwd_zmm(C)) rows = gh ? &ConvOp::rows_edge<true, TileZ> : &ConvOp::rows_edge<false, TileZ>;
 #endif
     (this->*rows)(a, bs, a.inv_h, N, a.s, n, a.e, H, GO, Yd, Yg, nY, woff, Tb, gT, gh, gr);
@@ -3366,7 +3257,6 @@ struct ConvOp : Op {
 #ifdef TM_CONV_TILE_ZMM_BUILD
     plan_pass();
 #endif
-    plan_parts();
     int64_t n_out = 0;
     const int layout = R.R->spline_layout(&n_out);
     const int64_t N = g.N, idim = ir_in.dim;
@@ -3380,83 +3270,7 @@ struct ConvOp : Op {
     // the edges of the nodes node(0..count), where the dE/dout of node(k) is row at(k) of GO; the row of sender s of edge
     // e is row(e) of dE/dH
     const int32_t* const order = by_length() ? rmap_->edge_order(g) : nullptr;
-    // the senders' rows of dE/dH of a block. Each block of the features in a row is zeroed right before its first term, in
-    // the cache of its reader.
-    struct Rows {
-      const ConvOp* op;
-      const int32_t* slot;  // of each edge: its row, or null for no gradient of the features
-      real* p;
-      uint32_t* seen;  // [row] bit b: block b of the features is set
-      real* part(int64_t k, int b) const {
-        real* const r = p + k * op->ir_in.dim;
-        if (!(seen[k] >> b & 1)) {
-          seen[k] |= 1u << b;
-          std::fill_n(r + op->ir_in.b[size_t(b)].off, op->ir_in.block_dim(b), real(0));
-        }
-        return r;
-      }
-      real* operator()(int64_t e) const {  // a whole row
-        if (!slot) return nullptr;
-        for (int b = 0; b < int(op->ir_in.b.size()); ++b) part(slot[e], b);
-        return p + slot[e] * op->ir_in.dim;
-      }
-    };
-    const auto edges = [&](int count, auto&& node, const NodeRows& GO, auto&& at, const Rows& row) {
-#ifdef TM_CONV_TILE_ZMM_BUILD
-      static const bool back = env_on("TM_CONV_PART_BACK");  // (experiment)
-      if (back && pass_ok_ && parts.size() > 1) {
-        thread_local std::vector<PartEdge> list;
-        thread_local std::vector<size_t> first;
-        list.clear(), first.clear();
-        for (int k = 0; k < count; ++k) {
-          const int64_t n = node(k), i0 = g.row_ptr[n], i1 = g.row_ptr[n + 1];
-          if (ovw(1)) std::fill(Yg + i0 * nY, Yg + i1 * nY, real(0));
-          const size_t f = list.size();
-          first.push_back(f);
-          list.resize(f + size_t(i1 - i0));
-          PartEdge* const a = list.data() + f;
-          int na = 0;
-          for (int64_t i = i0; i < i1;) {
-            int64_t some[16];
-            const void* rows[16];
-            int m = 0;
-            for (; i < i1 && m < 16; ++i) {
-              const int64_t e = order ? i0 + order[i] : i;
-              if (R.active(g, e)) some[m++] = e;
-            }
-            PartEdge* const b = a + na;
-            if (m) R.R->spline_rows(g, some, m, rows, b->t, kEdgeStride<PartEdge>, &b->inv_h);
-            for (int j = 0; j < m; ++j) {
-              b[j].plain = layout == 2, b[j].n_out = n_out, b[j].row = rows[j];
-              b[j].e = some[j], b[j].s = g.sender[some[j]];
-              b[j].slot = row.slot ? row.slot[some[j]] : -1;
-            }
-            na += m;
-          }
-          list.resize(f + size_t(na));
-          for (int j = 0, m; j < na; j += m) {  // no two edges of a run with one sender
-            for (m = 1; m < kPassEdges && j + m < na; ++m) {
-              int same = 0;
-              while (same < m && (a[j].slot < 0 || a[j + same].slot != a[j + m].slot)) ++same;
-              if (same < m) break;
-            }
-            a[j].run = m;
-          }
-        }
-        first.push_back(list.size());
-        for (const std::vector<int>& part : parts) {
-          const int b = ins[size_t(part[0])].in_block;
-          for (int k = 0; k < count; ++k)
-            for (size_t j = first[size_t(k)]; j < first[size_t(k) + 1]; j += size_t(list[j].run)) {
-              PartEdge* const a = list.data() + j;
-              real* gh[kPassEdges];
-              for (int m = 0; m < a->run; ++m) gh[m] = row.slot ? row.part(a[m].slot, b) : nullptr;
-              pass_edges(a, a->run, part, woff.data(), layout == 4, N, at(k), H, GO, Yd, Yg, nY, gh, gr);
-            }
-        }
-        return;
-      }
-#endif
+    const auto edges = [&](int count, auto&& node, const NodeRows& GO, auto&& at, auto&& row) {
       thread_local ScratchBuf Tb, gT;
       Tb.resize(size_t(n_pairs_total));
       gT.resize(size_t(n_pairs_total));
@@ -3472,7 +3286,7 @@ struct ConvOp : Op {
             const int64_t e = order ? i0 + order[i] : i;
             if (R.active(g, e)) some[na++] = e;
           }
-          R.R->spline_rows(g, some, na, rows, a[0].t, kEdgeStride<RowEdge>, &a[0].inv_h);
+          R.R->spline_rows(g, some, na, rows, a[0].t, kEdgeStride, &a[0].inv_h);
           for (int j = 0; j < na; ++j) {
             const int64_t e = some[j];
             a[j].plain = layout == 2;
@@ -3498,7 +3312,7 @@ struct ConvOp : Op {
                 while (same < m && (!gh[m] || gh[same] != gh[m])) ++same;
                 if (same < m) break;
               }
-              pass_edges(a + j, m, whole, woff.data(), layout == 4, N, at(k), H, GO, Yd, Yg, nY, gh, gr);
+              pass_edges(a + j, m, woff.data(), layout == 4, N, at(k), H, GO, Yd, Yg, nY, gh, gr);
               j += m;
               continue;
             }
@@ -3517,7 +3331,7 @@ struct ConvOp : Op {
           run.back();
           const NodeRows GO = eng.grad_rows(out, g);
           const auto node = [&](int k) { return lo + k; };
-          edges(int(hi - lo), node, GO, node, Rows{});
+          edges(int(hi - lo), node, GO, node, [](int64_t) { return static_cast<real*>(nullptr); });
           run.done();
         });
       });
@@ -3543,9 +3357,15 @@ struct ConvOp : Op {
         TM_PC_BEGIN;
         const int64_t b = b0 + q;
         real* const rows = base + M.first[size_t(b)] * idim;
-        thread_local std::vector<uint32_t> seen;
+        // A row is zeroed right before its first term, in the cache of its reader.
+        thread_local std::vector<char> seen;
         seen.assign(size_t(M.first[size_t(b + 1)] - M.first[size_t(b)]), 0);
-        const Rows row{this, M.slot.data(), rows, seen.data()};
+        const auto row = [&](int64_t e) {
+          const size_t k = size_t(M.slot[size_t(e)]);
+          real* const p = rows + int64_t(k) * idim;
+          if (!seen[k]) seen[k] = 1, std::fill_n(p, idim, real(0));
+          return p;
+        };
         for (int64_t i = M.blocks[size_t(b)], end = M.blocks[size_t(b + 1)]; i < end;) {
           int64_t n = 1;  // nodes of one element
           const int64_t most = eng.led ? eng.led->most : 12;
@@ -3561,7 +3381,7 @@ struct ConvOp : Op {
           i += n;
         }
         for (size_t k = 0; k < seen.size(); ++k)  // named by edges beyond the cutoff alone
-          for (int f = 0; f < int(ir_in.b.size()); ++f) row.part(int64_t(k), f);
+          if (!seen[k]) std::fill_n(rows + int64_t(k) * idim, idim, real(0));
         TM_PC(Recv);
       }
       TM_PC_REGION_END(false);
@@ -3680,7 +3500,7 @@ struct ConvOp : Op {
           if (e >= known) {
             const int m = int(std::min<int64_t>(kAt, g.row_ptr[n + 1] - e));
             for (int i = 0; i < m; ++i) ids[i] = e + i;
-            R.R->spline_rows(g, ids, m, rows, at[0].t, kEdgeStride<RowEdge>, &at[0].inv_h);
+            R.R->spline_rows(g, ids, m, rows, at[0].t, kEdgeStride, &at[0].inv_h);
             known = e + m;
           }
           const int i = int(e - ids[0]);

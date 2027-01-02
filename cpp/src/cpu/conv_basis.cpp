@@ -282,12 +282,14 @@ struct HiddenConv final : ConvBasis {
       return;
     }
     RowRef a[kEdges];
-    constexpr int64_t stride = sizeof(RowRef) / sizeof(real);
     const void* rows[kEdges];
-    real inv_h[kEdges * stride];
-    phi->spline_rows(g, e, ne, rows, a[0].t, stride, slope ? inv_h : nullptr);
-    for (int j = 0; j < ne; ++j, f += step)
-      (slope ? &bspline_fill<true, BV> : &bspline_fill<false, BV>)(static_cast<const real*>(rows[j]), st, a[j].t, f, Kp);
+    real inv_h[kEdges * kRowStride];
+    phi->spline_rows(g, e, ne, rows, a[0].t, kRowStride, slope ? inv_h : nullptr);
+    const WeightFn weights = slope ? weight_fn<true, BV>(true) : weight_fn<false, BV>(true);
+    for (int j = 0; j < ne; ++j, f += step) {
+      a[j].row = rows[j], a[j].n_out = st;
+      weights(a[j], 0, f, Kp);
+    }
   }
 
   void forward_block(Engine& eng, const Graph& g, int64_t lo, int64_t hi, const NodeRows& O) const {
