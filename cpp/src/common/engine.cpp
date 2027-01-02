@@ -1072,14 +1072,18 @@ std::map<std::string, int64_t> Engine::memory_report() const {
   int64_t owned_b = 0;
   for (size_t i = 0; i < values.size(); ++i) {
     const Value& v = values[i];
-    const int64_t b = int64_t((v.data.size() + v.grad.size()) * sizeof(real));
+    int64_t b = int64_t((v.data.size() + v.grad.size()) * sizeof(real));
+    for (int grad = 0; grad < 2; ++grad)  // (not in the arena: the threads keep the rows of a block)
+      if (plan_.on && plan_.local.size() > 2 * i + 1 && plan_.local[2 * i + grad] >= 0)
+        b += plan_.N * v.width() * int64_t(sizeof(real));
     owned_b += int64_t(v.data.owned_bytes() + v.grad.owned_bytes());
     m[v.kind == Kind::Edge ? "edge_values" : "node_values"] += b;
     if (b) m["value " + std::to_string(i) + " " + producer[i]] = b;
   }
   m["arena"] = bytes(arena);
   m["arena_used"] = plan_.used * int64_t(sizeof(real));
-  m["values_allocated"] = bytes(arena) + owned_b;
+  m["node_blocks"] = int64_t(tm_max_threads()) * plan_.local_size * int64_t(sizeof(real));
+  m["values_allocated"] = bytes(arena) + owned_b + m["node_blocks"];
   m["n_nodes"] = g.N;
   m["n_edges"] = g.E;
   m["graph"] = bytes(g.species) + bytes(g.system) + bytes(g.elem_ptr) + bytes(g.sender) + bytes(g.receiver) +
