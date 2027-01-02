@@ -110,6 +110,7 @@ struct Graph {
   // are skipped after the first interaction layer; strides of the block-major layout stay N
   int64_t NA = 0;
   int n_el = 0;
+  bool spatial = false;  // a large graph, whose order may follow the positions and not the input alone
   std::vector<int32_t> species;     // internal node order
   std::vector<int32_t> system;      // internal node -> system
   std::vector<int64_t> elem_ptr;    // node ranges per element: [n_el+1], or [2 n_el+1] with ghosts sorted last

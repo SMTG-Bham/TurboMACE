@@ -390,6 +390,11 @@ void Engine::build_graph_checked(int64_t N, int64_t E, int64_t S, const int32_t*
   bool split = skip_ghosts();
   for (int64_t i = 0; split && i < N; ++i) split = species[i] >= 0 && species[i] < n_elements;  // else: exact error
   for (int32_t r : halo.recv_user) split = split && r >= 0 && r < N;
+  static const int64_t min_n = [] {
+    const char* v = std::getenv("TM_MORTON_MIN");
+    return v && *v ? std::atoll(v) : int64_t(3072);
+  }();
+  g.spatial = (split || halo.on) && N >= min_n;
   if (!split) {
     // Without a halo the nodes follow a Morton curve of the positions within each system and species, so atoms
     // given in any order sit near their neighbours in memory. By default from TM_MORTON_MIN atoms (3072), counted over
@@ -399,16 +404,13 @@ void Engine::build_graph_checked(int64_t N, int64_t E, int64_t S, const int32_t*
       const char* v = std::getenv("TM_MORTON");
       return v && *v ? std::atoi(v) : -1;
     }();
-    static const int64_t min_n = [] {
-      const char* v = std::getenv("TM_MORTON_MIN");
-      return v && *v ? std::atoll(v) : int64_t(3072);
-    }();
     const bool morton = spatial_order_ && order_pos_ && !halo.on && mode != 0 && (mode == 1 || N >= min_n);
     bool valid = morton;  // an invalid system index: no order, the build reports it
     for (int64_t i = 0; valid && i < N; ++i) valid = system[i] >= 0 && system[i] < S;
     const std::vector<int64_t> order = valid ? morton_order(N, system, order_pos_) : std::vector<int64_t>();
     build_graph_host(g, node_perm, node_inv, edge_perm, n_elements, N, E, S, species, system, sender, receiver,
                      order.empty() ? nullptr : order.data());
+    g.spatial = g.spatial || !order.empty();
     return;
   }
   std::vector<int32_t> key(species, species + N);  // class 1: the halo's receive rows (each once), or the pure senders
