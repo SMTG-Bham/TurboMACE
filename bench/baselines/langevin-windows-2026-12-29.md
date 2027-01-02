@@ -157,3 +157,5 @@ individual reference forces. The cheap CPU calls use the first nine
 measured frames. For a device study include replayed single steps and
 independent walkers at their longest validated steps, as in
 [#1279](https://github.com/SMTG-Bham/TurboMACE/issues/1279).
+The [CPU walker control](langevin-walkers-2026-12-30.md) measures
+independent batches at matched widths and accounts for unused slots.
