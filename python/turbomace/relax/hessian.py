@@ -329,6 +329,31 @@ class RFO(_HessianOptimizer):
         return dr
 
 
+def _shift(lam_b, gh, r, lmin, lmax, inside, iterations):
+    """The shifts ``lam > max(0, -lmin)`` with ``|s(lam)| = r`` of :meth:`TrustRegionQuasiNewton._subproblem`, for the
+    gradients ``gh`` in the eigenvectors of eigenvalues ``lam_b``. On the host: its 15 operations per iteration are on a
+    few numbers of each system, so a device spends its time on their launches. It stops early once every system is at a
+    fixed point or alternates between two values, with the value of the last iteration, or needs no shift (``inside``)."""
+    device = lam_b.device
+    lam_b, gh, r, lmin, lmax, inside = (t.cpu() for t in (lam_b, gh, r, lmin, lmax, inside))
+    floor = (-lmin).clamp_min(0)
+    lam = floor + 1e-6 * (1 + lmax)
+    before = lam
+    for left in reversed(range(0 if bool(inside.all()) else iterations)):
+        den = lam_b + lam[:, None]
+        s2 = (gh * gh / (den * den)).sum(-1)
+        sn = s2.sqrt().clamp_min(1e-300)
+        ds2 = -2 * (gh * gh / (den * den * den)).sum(-1)    # d|s|^2 / dlam
+        phi = 1 / r - 1 / sn
+        dphi = 0.5 * ds2 / (sn * s2.clamp_min(1e-300))      # d(1/r - 1/|s|)/dlam = (d|s|^2/dlam) / (2 |s|^3)
+        new = lam - phi / torch.where(dphi.abs() > 1e-300, dphi, torch.full_like(dphi, -1e-300))
+        new = torch.where(new > floor, new, 0.5 * (lam + floor))
+        before, lam, last = lam, new, before
+        if bool((inside | (lam == before) | (lam == last) & (left % 2 == 0)).all()):
+            break
+    return lam.to(device)
+
+
 class TrustRegionQuasiNewton(_HessianOptimizer):
     """Trust-region quasi-Newton (Nocedal and Wright, Algorithm 4.1) with BFGS Hessian updates and the nearly exact
     solution of the trust-region subproblem from the eigenvalues of ``B`` (their Algorithm 4.3, More and Sorensen
@@ -400,17 +425,7 @@ class TrustRegionQuasiNewton(_HessianOptimizer):
         newton = -gh / torch.where(lam_b.abs() > 1e-300, lam_b, torch.full_like(lam_b, 1e-300))
         inside = pos & (torch.linalg.vector_norm(newton, dim=-1) <= r)
         # boundary solution: lam > max(0, -lmin) with |s(lam)| = r (eq. 4.39, Newton on 1/r - 1/|s|)
-        lam = (-lmin).clamp_min(0) + 1e-6 * (1 + lmax)
-        for _ in range(self.hard_iterations):
-            den = lam_b + lam[:, None]
-            s2 = (gh * gh / (den * den)).sum(-1)
-            sn = s2.sqrt().clamp_min(1e-300)
-            ds2 = -2 * (gh * gh / (den * den * den)).sum(-1)    # d|s|^2 / dlam
-            phi = 1 / r - 1 / sn
-            dphi = 0.5 * ds2 / (sn * s2.clamp_min(1e-300))      # d(1/r - 1/|s|)/dlam = (d|s|^2/dlam) / (2 |s|^3)
-            lam_new = lam - phi / torch.where(dphi.abs() > 1e-300, dphi, torch.full_like(dphi, -1e-300))
-            floor = (-lmin).clamp_min(0)
-            lam = torch.where(lam_new > floor, lam_new, 0.5 * (lam + floor))
+        lam = _shift(lam_b, gh, r, lmin, lmax, inside, self.hard_iterations)
         boundary = -gh / (lam_b + lam[:, None])
         sh = torch.where(inside[:, None], newton, boundary)
         sh = sh * (r / torch.linalg.vector_norm(sh, dim=-1).clamp_min(1e-300)).clamp(max=1.0)[:, None]

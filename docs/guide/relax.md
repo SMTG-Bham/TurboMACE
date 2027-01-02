@@ -132,6 +132,8 @@ Import optimisers from `turbomace.relax` and pass an instance as `optimizer`. Ea
 
 `MDMin`, `GradientDescent`, `GPMin`, `RFO` and `TrustRegionQuasiNewton` are also available. See the [relaxation API](../reference/modules/relax.rst) for every parameter.
 
+`GPMin` amplifies rounding. On a GPU the last bits of a sum can vary between runs, so two runs of a structure that is still far from its minimum can differ by 1 eV after 80 steps, even in fp64. Set `TM_DETERMINISTIC=1` to repeat a run exactly.
+
 On CPU and distributed runs, `LBFGSLineSearch` skips the two loops when no system needs a new direction.
 On a single accelerator it keeps the batched calculation to avoid a host wait.
 `PreconLBFGS` with `Exp` skips the graph solve if every live system is probing or retrying its current line.

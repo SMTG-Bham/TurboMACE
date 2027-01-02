@@ -46,8 +46,14 @@
   Results are unchanged, also for `MinimumModeFollowing`.
 - CUDA relaxations with `BFGS`, `CellAwareBFGS`, `MDMin`, `GradientDescent`, `ConjugateGradient`, `LBFGSLineSearch` and
   `BFGSLineSearch`, and with any of the other first-order optimisers and a `UnitCell` or `StrainCell`, replay each step
-  as one CUDA graph instead of launching 100 to over 1,000 small kernels. Results keep their bits. Set
-  `TM_RELAX_GRAPH=0` to compare.
+  as one CUDA graph instead of launching 100 to over 1,000 small kernels. On a B200 with MACE-MPA-0 medium a step takes
+  17 to 78% less time in fp32 and 8 to 77% less in fp64 for 40 to 640 atoms. The results are those of the launched steps.
+  Set `TM_RELAX_GRAPH=0` to compare.
+- `PreconLBFGS`, `GPMin` and `TrustRegionQuasiNewton` spend less time beside the model on CUDA. The two-loop recursion
+  of the first and `GPMin`'s minimisation of its surrogate replay as CUDA graphs instead of hundreds to thousands of
+  launches per step, with the same bits. The iterations for the trust-region shift run on the host and stop once they
+  repeat, so those steps can change by rounding. On a B200 with MACE-MPA-0 medium a step takes 13 to 40%, 74 to 78% and
+  48 to 59% less time. `TM_PY_GRAPH=0` turns the graphs off.
 
 - CUDA calls of one structure that search their neighbours anew (`skin=0`, or a structure that changes) take less time
   again. Since 0.1.1 the engine had counted the pairs of lists that PyTorch searched, above 4,096 atoms, although all

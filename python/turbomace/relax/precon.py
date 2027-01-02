@@ -561,7 +561,7 @@ class PreconLBFGS(_Precon):
         """``-H gb``: the two-loop recursion with ``P^-1`` as the initial inverse Hessian (eq. 11), newest first
         per system."""
         return -_two_loop(lay, st["s"], st["y"], st["rho"], st["valid"], st["head"], gb,
-                          lambda q: self.precon.solve(st, lay, ctx, q))
+                          lambda q: self.precon.solve(st, lay, ctx, q), replay=True)
 
     @staticmethod
     def _trial(st, lay, x, act, probing, dr_probe):

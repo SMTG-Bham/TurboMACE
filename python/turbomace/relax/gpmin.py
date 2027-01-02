@@ -47,11 +47,69 @@ from __future__ import annotations
 
 import torch
 
+from .._graphed import graphed
 from .optimizers import Optimizer, _positive, cap_rows
 
 __all__ = ["GPMin"]
 
 GPMIN_BUDGET = 1 << 30  # bytes of kernel matrices per step
+
+_CHUNK = 10  # L-BFGS iterations on the surrogate per CUDA graph
+
+
+def _surrogate(sf2, x, X, prior, aE, aG, scale):
+    """Posterior mean and its gradient at points ``x`` ``[S, P, D]`` (prior variance ``sf2``, length scales ``[S]``)."""
+    l2 = (scale ** 2)[:, None, None]
+    d = x[:, :, None, :] - X[:, None, :, :]                  # [S, P, M, D]
+    e = sf2 * torch.exp(-(d * d).sum(-1) / (2 * l2))         # [S, P, M]
+    t = aE[:, None, :] + (d * aG[:, None]).sum(-1) / l2       # [S, P, M]
+    val = prior[:, None] + (e * t).sum(-1)
+    grad = ((e * t)[..., None] * (-d / l2[..., None]) + e[..., None] * aG[:, None] / l2[..., None]).sum(2)
+    return val, grad
+
+
+@graphed(max_entries=8)
+def _minimise_steps(steps, sf2, x, fx, gx, hs, hy, hrho, gam, X, prior, aE, aG, lsc):
+    """``steps`` L-BFGS iterations of :meth:`GPMin._minimise` on the state ``(x, fx, gx, hs, hy, hrho, gam)``. About 110
+    kernels each, so they are replayed as one CUDA graph (:mod:`turbomace._graphed`; the same bits)."""
+    ts = 0.5 ** torch.arange(10, dtype=x.dtype, device=x.device)
+    sysi = torch.arange(x.shape[0], device=x.device)
+    for _ in range(steps):
+        q = gx.clone()
+        alphas = []
+        for i in reversed(range(hs.shape[0])):
+            alphas.append(hrho[i] * (hs[i] * q).sum(-1))
+            q = q - alphas[-1][:, None] * hy[i]
+        # before the first pair: a step of length l along -g
+        first = lsc / torch.linalg.vector_norm(q, dim=-1).clamp_min(1e-300)
+        r = torch.where(gam > 0, gam, first)[:, None] * q
+        for i in range(hs.shape[0]):
+            b = hrho[i] * (hy[i] * r).sum(-1)
+            r = r + (alphas.pop() - b)[:, None] * hs[i]
+        p = -r
+        gp = (gx * p).sum(-1)
+        bad = ~(gp < 0)
+        p = torch.where(bad[:, None], -gx * (lsc / torch.linalg.vector_norm(gx, dim=-1).clamp_min(1e-300))[:, None], p)
+        gp = (gx * p).sum(-1)
+        trial = x[:, None] + ts[None, :, None] * p[:, None]  # [S, T, D]
+        ft, gt = _surrogate(sf2, trial, X, prior, aE, aG, lsc)
+        ok = ft <= fx[:, None] + 1e-4 * ts[None] * gp[:, None]
+        pick = torch.where(ok.any(1), ok.to(torch.int64).argmax(1), torch.full_like(fx, -1, dtype=torch.int64))
+        move = pick >= 0
+        idx = pick.clamp_min(0)
+        xn, fn, gn = trial[sysi, idx], ft[sysi, idx], gt[sysi, idx]
+        s_new = torch.where(move[:, None], xn - x, torch.zeros_like(x))
+        y_new = torch.where(move[:, None], gn - gx, torch.zeros_like(x))
+        sy, yy = (s_new * y_new).sum(-1), (y_new * y_new).sum(-1)
+        use = move & (sy > 1e-12)
+        x = torch.where(move[:, None], xn, x)
+        fx = torch.where(move, fn, fx)
+        gx = torch.where(move[:, None], gn, gx)
+        hs = torch.cat([hs[1:], torch.where(use[:, None], s_new, torch.zeros_like(s_new))[None]])
+        hy = torch.cat([hy[1:], torch.where(use[:, None], y_new, torch.zeros_like(y_new))[None]])
+        hrho = torch.cat([hrho[1:], torch.where(use, 1 / sy.clamp_min(1e-300), torch.zeros_like(sy))[None]])
+        gam = torch.where(use, sy / yy.clamp_min(1e-300), gam)
+    return x, fx, gx, hs, hy, hrho, gam
 
 
 class GPMin(Optimizer):
@@ -223,68 +281,20 @@ class GPMin(Optimizer):
 
     def _surrogate(self, x, X, prior, aE, aG, scale=None):
         """Posterior mean and its gradient at points ``x`` ``[S, P, D]``."""
-        l2 = (self._scales(X, scale) ** 2)[:, None, None]
-        sf2 = self.weight ** 2
-        d = x[:, :, None, :] - X[:, None, :, :]                  # [S, P, M, D]
-        e = sf2 * torch.exp(-(d * d).sum(-1) / (2 * l2))         # [S, P, M]
-        t = aE[:, None, :] + (d * aG[:, None]).sum(-1) / l2       # [S, P, M]
-        val = prior[:, None] + (e * t).sum(-1)
-        grad = ((e * t)[..., None] * (-d / l2[..., None]) + e[..., None] * aG[:, None] / l2[..., None]).sum(2)
-        return val, grad
+        return _surrogate(self.weight ** 2, x, X, prior, aE, aG, self._scales(X, scale))
 
     def _minimise(self, x0, X, prior, aE, aG, mem=10, scale=None):
         """Batched L-BFGS (Nocedal and Wright, Algorithm 7.4) on the surrogate from ``x0`` ``[S, D]``."""
-        S = x0.shape[0]
-        lsc = self._scales(X, scale)
-        ts = 0.5 ** torch.arange(10, dtype=x0.dtype, device=x0.device)
-        x = x0.clone()
-        fx, gx = self._surrogate(x[:, None], X, prior, aE, aG, lsc)
-        fx, gx = fx[:, 0], gx[:, 0]
-        hs, hy = [], []  # pairs; a pair a system did not use is zero there and contributes nothing
-        gam = torch.zeros_like(fx)  # s.y / y.y of the newest used pair; 0 before the first
-        for _ in range(self.inner_steps):
-            q = gx.clone()
-            alphas = []
-            for s_, y_ in reversed(list(zip(hs, hy))):
-                sy = (s_ * y_).sum(-1)
-                rho = torch.where(sy > 0, 1 / sy.clamp_min(1e-300), torch.zeros_like(sy))
-                a_ = rho * (s_ * q).sum(-1)
-                q = q - a_[:, None] * y_
-                alphas.append((a_, rho))
-            # before the first pair: a step of length l along -g
-            first = lsc / torch.linalg.vector_norm(q, dim=-1).clamp_min(1e-300)
-            r = torch.where(gam > 0, gam, first)[:, None] * q
-            for (s_, y_), (a_, rho) in zip(zip(hs, hy), reversed(alphas)):
-                b_ = rho * (y_ * r).sum(-1)
-                r = r + (a_ - b_)[:, None] * s_
-            p = -r
-            gp = (gx * p).sum(-1)
-            bad = ~(gp < 0)
-            p = torch.where(bad[:, None], -gx * (lsc / torch.linalg.vector_norm(gx, dim=-1).clamp_min(1e-300))
-                            [:, None], p)
-            gp = (gx * p).sum(-1)
-            trial = x[:, None] + ts[None, :, None] * p[:, None]  # [S, T, D]
-            ft, gt = self._surrogate(trial, X, prior, aE, aG, lsc)
-            ok = ft <= fx[:, None] + 1e-4 * ts[None] * gp[:, None]
-            pick = torch.where(ok.any(1), ok.to(torch.int64).argmax(1), torch.full_like(fx, -1, dtype=torch.int64))
-            move = pick >= 0
-            idx = pick.clamp_min(0)
-            xn = trial[torch.arange(S), idx]
-            fn, gn = ft[torch.arange(S), idx], gt[torch.arange(S), idx]
-            s_new = torch.where(move[:, None], xn - x, torch.zeros_like(x))
-            y_new = torch.where(move[:, None], gn - gx, torch.zeros_like(x))
-            use = move & ((s_new * y_new).sum(-1) > 1e-12)
-            x = torch.where(move[:, None], xn, x)
-            fx = torch.where(move, fn, fx)
-            gx = torch.where(move[:, None], gn, gx)
-            hs.append(torch.where(use[:, None], s_new, torch.zeros_like(s_new)))
-            hy.append(torch.where(use[:, None], y_new, torch.zeros_like(y_new)))
-            sy_n, yy_n = (s_new * y_new).sum(-1), (y_new * y_new).sum(-1)
-            gam = torch.where(use, sy_n / yy_n.clamp_min(1e-300), gam)
-            if len(hs) > mem:
-                hs.pop(0)
-                hy.pop(0)
-        return x
+        S, D = x0.shape
+        sf2, lsc = self.weight ** 2, self._scales(X, scale)
+        fx, gx = _surrogate(sf2, x0[:, None], X, prior, aE, aG, lsc)
+        # the pairs, oldest first (a pair a system did not use is zero and contributes nothing), 1 / s.y of each, and
+        # s.y / y.y of the newest used pair (0 before the first)
+        state = (x0, fx[:, 0], gx[:, 0], x0.new_zeros((mem, S, D)), x0.new_zeros((mem, S, D)), x0.new_zeros((mem, S)),
+                 x0.new_zeros(S))
+        for done in range(0, self.inner_steps, _CHUNK):
+            state = _minimise_steps(min(_CHUNK, self.inner_steps - done), sf2, *state, X, prior, aE, aG, lsc)
+        return state[0]
 
     # ---- the step
 
