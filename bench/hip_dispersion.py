@@ -101,6 +101,22 @@ def _errors(actual, reference, precision):
     return errors
 
 
+def _check_rebuilds(correction, before, after, skin, samples):
+    if correction == "none":
+        return 0
+    # The first two evaluations start from a fresh context on the same geometry.
+    # A host correction using only images and sorted columns never builds a list.
+    # Even one listed term (e.g. ATM) requires the normal skin checks. HIP always
+    # uses lists, including when a missed rebuild would leave both counters at zero.
+    if correction == "cpu" and after["evaluations"] - before["evaluations"] != samples:
+        raise RuntimeError("unexpected number of CPU dispersion evaluations")
+    listed = correction == "hip" or before["rebuilds"] > 0
+    rebuilds = after["rebuilds"] - before["rebuilds"]
+    if rebuilds != (samples if listed and not skin else 0):
+        raise RuntimeError(f"unexpected neighbour reuse, observed {rebuilds} rebuilds")
+    return rebuilds
+
+
 def measure(args):
     atoms, config = _inputs(args)
     hip = args.device != "cpu"
@@ -148,9 +164,7 @@ def measure(args):
                 raise RuntimeError("timing diagnostics unavailable, rebuild the HIP dispersion extension")
             profiles.append(profile)
     after = stats()
-    rebuilds = after.get("rebuilds", 0) - before.get("rebuilds", 0)
-    if args.scope != "short-range" and rebuilds != (0 if args.skin else args.samples):
-        raise RuntimeError(f"unexpected neighbour reuse, observed {rebuilds} rebuilds")
+    rebuilds = _check_rebuilds(correction, before, after, args.skin, args.samples)
     memory = dict(peak_rss_bytes=suite._peak_rss_bytes(), dispersion_bytes=after.get("device_bytes", 0))
     if hip:
         memory.update(owned=backend.memory_stats(index), torch_peak_bytes=torch.cuda.max_memory_allocated(index),
