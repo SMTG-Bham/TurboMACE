@@ -104,7 +104,10 @@ and the products of the third side's number with the vector of the other site, i
 the arrays of the centre, and the gradient and virial follow from them at the end.
 The loop over v goes through blocks that fit in the first caches, and through each
 triangle in short steps over 16 vectors: one long chain of dependent operations per
-vector would leave the processor waiting. What a centre adds to the atoms is rounded
+vector would leave the processor waiting. With `HostOptions::single_triangles` these
+loops take floats, twice as many per vector, from a copy of the arrays. Their sums
+over a block are added to those in double. Weights below `1e-18` count as zero there,
+because products of smaller ones would be subnormal numbers, which are very slow. What a centre adds to the atoms is rounded
 to multiples of `2^-60` atomic units (a larger power for the virial of more than 63
 atoms), so the sums are integers and their order does not matter.
 

@@ -299,6 +299,13 @@
   takes 0.6 ms on the CPU instead of 3.5. Results can change in the last
   digits. Set `TM_BONDS_FUSED=0` to compare.
 
+- Beside a model in `fp32` on the CPU, the
+  [three-body term of D3 and D4](docs/guide/dispersion.md#cpu-performance)
+  evaluates its triangles in single precision and adds them up in double. This
+  makes it 1.5 to 1.9 times as fast. Energies change by less than 1e-9 eV/atom
+  and forces by up to 6e-9 eV/Å, far less than the error of such a model. Set
+  `TM_ATM_FP32=0` for double precision. Models in `fp64` are not affected.
+
 - [D4 dispersion on the CPU](docs/guide/dispersion.md#cpu-performance) no longer
   builds neighbour lists, and its charge model takes the sums over atom pairs for
   whole vectors of pairs. On nodes with 72 and 96 Xeon cores, D4 of crystals and

@@ -930,7 +930,7 @@ OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python -m bench.polar_precision --model
 **Dispersion.** `bench.bench_dispersion` times MACE alone, host composition and resident composition of MACE plus
 D3/D4 on a CUDA build with dispersion (synthetic fp32 MACE, PBE, energy, forces and strain; `--atm` adds the
 three-body term). `bench.dispersion_cpu` times the host D3/D4 contexts alone on SrTiO3 cells; run one process per
-setting of `TM_ATM_SIMD`, `TM_C6_CACHE_MB`, `TM_D3_IMAGES`, `TM_D3_LIST`, `TM_EEQ_VECTORS` or `TM_EEQ_MINRES` to A/B the host paths. The scalar three-body loop
+setting of `TM_ATM_SIMD`, `TM_ATM_FP32`, `TM_C6_CACHE_MB`, `TM_D3_IMAGES`, `TM_D3_LIST`, `TM_EEQ_VECTORS` or `TM_EEQ_MINRES` to A/B the host paths. The scalar three-body loop
 takes minutes per call at 2560 atoms on one thread, so cap `--repeat` there.
 
 ```bash

@@ -30,44 +30,56 @@ double virial_unit(std::size_t atoms) {
 }
 
 // The powers of 1 / r that the term takes of a side.
+template <class L>
 struct Side {
-  V r2, r3;  // 1 / r^2 and 1 / r^3
-  V damp;    // 1 / r^(exponent / 3)
+  typename L::V r2, r3;  // 1 / r^2 and 1 / r^3
+  typename L::V damp;    // 1 / r^(exponent / 3)
 };
 
-template <bool Usual>
-__attribute__((always_inline)) inline Side side(V r2, V t, double exponent) {  // t = r^(-1/3)
-  const V t2 = t * t, t4 = t2 * t2, t8 = t4 * t4;
-  Side out{t4 * t2, t8 * t, t8 * t8};
+template <class L, bool Usual>
+__attribute__((always_inline)) inline Side<L> side(typename L::V r2, typename L::V t, double exponent) {  // r^(-1/3)
+  const auto t2 = t * t, t4 = t2 * t2, t8 = t4 * t4;
+  Side<L> out{t4 * t2, t8 * t, t8 * t8};
   if constexpr (!Usual) {
-    double lane[W];
-    Lanes::store(lane, r2);
-    for (double& value : lane) value = std::pow(value, -exponent / 6.0);
-    out.damp = Lanes::load(lane);
+    typename L::T lane[L::W];
+    L::store(lane, r2);
+    for (auto& value : lane) value = static_cast<typename L::T>(std::pow(value, -exponent / 6.0));
+    out.damp = L::load(lane);
   }
   return out;
 }
 
-// Arrays of doubles of one length, aligned to vectors.
+// Arrays of numbers of one length, aligned to vectors.
+template <class T>
 class Table {
  public:
   void reserve(std::size_t arrays, std::size_t length) {
-    length = (length + W - 1) / W * W;
+    constexpr std::size_t line = 64 / sizeof(T);
+    length = (length + line - 1) / line * line;
     if (arrays <= arrays_ && length <= stride_) return;
     arrays_ = std::max(arrays, arrays_);
-    stride_ = std::max(length + length / 4 / W * W, stride_);
-    stride_ += stride_ % 512 == 0 ? 2 * W : 0;  // no multiple of a page, whose arrays would share cache sets
-    memory_.reset(new double[arrays_ * stride_ + 8]);
+    stride_ = std::max(length + length / 4 / line * line, stride_);
+    stride_ += stride_ % (64 * line) == 0 ? 2 * line : 0;  // no multiple of a page, whose arrays would share cache sets
+    memory_.reset(new T[arrays_ * stride_ + line]);
     const auto at = reinterpret_cast<std::uintptr_t>(memory_.get());
-    base_ = memory_.get() + (64 - at % 64) % 64 / sizeof(double);
+    base_ = memory_.get() + (64 - at % 64) % 64 / sizeof(T);
   }
-  double* operator[](std::size_t k) const noexcept { return base_ + k * stride_; }
+  T* operator[](std::size_t k) const noexcept { return base_ + k * stride_; }
 
  private:
-  std::unique_ptr<double[]> memory_;
-  double* base_ = nullptr;
+  std::unique_ptr<T[]> memory_;
+  T* base_ = nullptr;
   std::size_t arrays_ = 0, stride_ = 0;
 };
+
+// Weights of references far from the coordination number are tiny. Single precision takes those below this as zero: a
+// product of two others is a normal number, where arithmetic with subnormal ones takes a hundred times as long.
+constexpr double kLeast = 1.0e-18;
+
+template <class T>
+double normal(double x) {
+  return sizeof(T) == 4 && std::fabs(x) < kLeast ? 0.0 : x;
+}
 
 // The sites of one species around a centre; ``end`` - ``first`` is a whole number of vectors.
 struct Section {
@@ -81,14 +93,17 @@ enum Sum : std::size_t { kA, kBx, kBy, kBz, kShare, kG, kSums };
 
 // The sites around a centre, with the sides from it and the sums over their triangles.
 struct Centre {
-  Table fields, sums;
+  Table<double> fields, sums;
+  Table<float> single, part;  // copies of the fields, and the sums over a block, for SingleLanes
   std::vector<std::int32_t> atom;  // of each site, -1 without one
   std::vector<Section> sections;
   std::vector<AtomColumns::Run> runs;
   std::size_t sites = 0;     // with the lanes that fill up vectors
   std::size_t capacity = 0;  // of the arrays
 
-  void collect(const AtomColumns& columns, std::size_t i, const TriangleParameters& p, double reach);
+  // ``lanes``: of the vectors that the loop over the triangles takes
+  void collect(const AtomColumns& columns, std::size_t i, const TriangleParameters& p, double reach, std::size_t lanes);
+  void copy(int references, bool derivatives);
   template <bool Usual>
   void prepare(std::size_t i, const TriangleParameters& p, const TriangleWeights& weights, const double* damp,
                bool derivatives);
@@ -113,7 +128,8 @@ void for_later_runs(const AtomColumns::Grid& g, const std::vector<AtomColumns::R
   }
 }
 
-void Centre::collect(const AtomColumns& columns, std::size_t i, const TriangleParameters& p, double reach) {
+void Centre::collect(const AtomColumns& columns, std::size_t i, const TriangleParameters& p, double reach,
+                     std::size_t lanes) {
   const int si = columns.species(i);
   sections.clear();
   sites = 0;
@@ -125,10 +141,10 @@ void Centre::collect(const AtomColumns& columns, std::size_t i, const TrianglePa
     std::size_t most = 0;
     for (const auto& run : runs) most += static_cast<std::size_t>(run.last - run.first);
     // room for these sites behind the ones there are
-    if (atom.size() < sites + most + W) atom.resize((sites + most + W) * 3 / 2);
-    if (sites + most + W > capacity) {
-      Table larger;
-      capacity = (sites + most + W) * 3 / 2;
+    if (atom.size() < sites + most + lanes) atom.resize((sites + most + lanes) * 3 / 2);
+    if (sites + most + lanes > capacity) {
+      Table<double> larger;
+      capacity = (sites + most + lanes) * 3 / 2;
       larger.reserve(kFields, capacity);
       for (std::size_t f : {kX, kY, kZ, kR2}) std::copy(fields[f], fields[f] + sites, larger[f]);
       fields = std::move(larger);
@@ -155,7 +171,7 @@ void Centre::collect(const AtomColumns& columns, std::size_t i, const TrianglePa
       }
     });
     if (k == sites) continue;
-    const std::size_t end = (k + W - 1) / W * W;
+    const std::size_t end = (k + lanes - 1) / lanes * lanes;
     for (std::size_t s = k; s < end; ++s) {
       x[s] = kFarAway, y[s] = z[s] = 0.0, r2[s] = 1.0;
       atom[s] = -1;
@@ -192,7 +208,7 @@ void Centre::prepare(std::size_t i, const TriangleParameters& p, const TriangleW
         by_site = Lanes::fma(Lanes::splat(u[b]), Lanes::load(fields[kSlopes + b] + s), by_site);
       }
       const V square = Lanes::load(fields[kR2] + s);
-      const Side from = side<Usual>(square, inverse_sixth_root(square), p.exponent);
+      const Side<Lanes> from = side<Lanes, Usual>(square, inverse_sixth_root<Lanes>(square), p.exponent);
       const M counts = Lanes::at_most(floor, c6);
       const V per_c6 = Lanes::inverse(Lanes::max(c6, floor));
       Lanes::store(fields[kInverse2] + s, from.r2);
@@ -202,6 +218,23 @@ void Centre::prepare(std::size_t i, const TriangleParameters& p, const TriangleW
       Lanes::store(fields[kBySite] + s, by_site * per_c6);
     }
   }
+}
+
+// The fields in single precision, and its sums of zero.
+void Centre::copy(int references, bool derivatives) {
+  single.reserve(kFields, sites);
+  part.reserve(kSums, sites);
+  const auto convert = [&](std::size_t field) {
+    const double* from = fields[field];
+    float* to = single[field];
+    for (std::size_t s = 0; s < sites; ++s) to[s] = static_cast<float>(normal<float>(from[s]));
+  };
+  for (std::size_t f = 0; f < kWeights; ++f) convert(f);
+  for (std::size_t b = 0; b < static_cast<std::size_t>(references); ++b) {
+    convert(kWeights + b);
+    if (derivatives) convert(kSlopes + b);
+  }
+  for (std::size_t f = 0; f < kSums; ++f) std::fill_n(part[f], sites, 0.0f);
 }
 
 // One site u of a centre, for the loop over the third sites v of one species.
@@ -223,7 +256,10 @@ enum class Level { kEnergy, kSplit, kDerivatives };
 // longer than what the processor sees ahead; short steps over several vectors keep it busy.
 constexpr std::size_t kBlockBytes = 40 * 1024;
 constexpr std::size_t kLargestBlock = 128, kBatch = 16;  // vectors
+template <class L>
 struct Batch {
+  using V = typename L::V;
+  using M = typename L::M;
   std::size_t at[kLargestBlock + 1];  // the vectors of the block within the cutoff of u
   M within[kLargestBlock + 1];
   V square[kLargestBlock + 1];
@@ -234,38 +270,43 @@ struct Batch {
 
 // The triangles of a centre and its site u with the vectors ``first`` to ``last`` of sites v, of which the first one
 // counts only in the lanes of ``mask``. R: the references of the species of v.
-template <int R, Level L, bool Usual>
-void triangles(const Centre& centre, std::size_t first, std::size_t last, M mask, const Partner& partner,
-               const TriangleParameters& p, Batch& q, Sums& out) {
-  constexpr bool D = L == Level::kDerivatives;
-  const auto c = [](double x) __attribute__((always_inline)) { return Lanes::splat(x); };
-  const double *x = centre.fields[kX], *y = centre.fields[kY], *z = centre.fields[kZ], *r2 = centre.fields[kR2];
-  const double *inverse2 = centre.fields[kInverse2], *strengths = centre.fields[kStrength];
-  const double *damps = centre.fields[kDamp], *weights = centre.fields[kWeights], *slopes = centre.fields[kSlopes];
-  const std::size_t stride = static_cast<std::size_t>(centre.fields[1] - centre.fields[0]);
-  double *of_a = centre.sums[kA], *of_x = centre.sums[kBx], *of_y = centre.sums[kBy], *of_z = centre.sums[kBz];
-  double *of_energy = centre.sums[kShare], *of_g = centre.sums[kG];
+template <class L, int R, Level What, bool Usual>
+void triangles(const Table<typename L::T>& fields, const Table<typename L::T>& sums, std::size_t first,
+               std::size_t last, typename L::M mask, const Partner& partner, const TriangleParameters& p, Batch<L>& q,
+               Sums& out) {
+  using T = typename L::T;
+  using V = typename L::V;
+  using M = typename L::M;
+  constexpr std::size_t W = L::W;
+  constexpr bool D = What == Level::kDerivatives;
+  const auto c = [](double x) __attribute__((always_inline)) { return L::splat(x); };
+  const T *x = fields[kX], *y = fields[kY], *z = fields[kZ], *r2 = fields[kR2];
+  const T *inverse2 = fields[kInverse2], *strengths = fields[kStrength];
+  const T *damps = fields[kDamp], *weights = fields[kWeights], *slopes = fields[kSlopes];
+  const std::size_t stride = static_cast<std::size_t>(fields[1] - fields[0]);
+  T *of_a = sums[kA], *of_x = sums[kBx], *of_y = sums[kBy], *of_z = sums[kBz];
+  T *of_energy = sums[kShare], *of_g = sums[kG];
   const V xu = c(partner.x), yu = c(partner.y), zu = c(partner.z), r2u = c(partner.r2);
-  const V one = c(1.0), floor = c(p.c6_floor);
+  const V one = c(1.0), floor = c(std::max(p.c6_floor, sizeof(T) == 4 ? 1.0e-30 : 0.0));
   V energy = c(0.0), a = energy, bx = energy, by = energy, bz = energy, g = energy;
   V u[R], du[R];
   for (int b = 0; b < R; ++b) {
-    u[b] = c(partner.u[b]);
-    du[b] = D ? c(partner.du[b]) : one;
+    u[b] = c(normal<T>(partner.u[b]));
+    du[b] = D ? c(normal<T>(partner.du[b])) : one;
   }
   std::uint64_t accepted = 0, skipped = 0;
   std::size_t found = 0;
   {
     const V cutoff2 = c(p.cutoff2), least2 = c(DBL_EPSILON);
     for (std::size_t v = first * W; v < last * W; v += W) {
-      const V dx = Lanes::load(x + v) - xu, dy = Lanes::load(y + v) - yu, dz = Lanes::load(z + v) - zu;
-      const V square = Lanes::fma(dx, dx, Lanes::fma(dy, dy, dz * dz));
-      const M within = Lanes::both(Lanes::both(mask, Lanes::at_most(square, cutoff2)), Lanes::at_most(least2, square));
-      mask = Lanes::first(W);
+      const V dx = L::load(x + v) - xu, dy = L::load(y + v) - yu, dz = L::load(z + v) - zu;
+      const V square = L::fma(dx, dx, L::fma(dy, dy, dz * dz));
+      const M within = L::both(L::both(mask, L::at_most(square, cutoff2)), L::at_most(least2, square));
+      mask = L::first(W);
       q.at[found] = v;
       q.within[found] = within;
-      q.square[found] = Lanes::pick(within, square, one);
-      const int count = Lanes::count(within);
+      q.square[found] = L::pick(within, square, one);
+      const int count = L::count(within);
       skipped += static_cast<std::uint64_t>(count);
       found += count != 0;
     }
@@ -277,24 +318,24 @@ void triangles(const Centre& centre, std::size_t first, std::size_t last, M mask
     const V* square = q.square + done;
     for (std::size_t k = 0; k < size; ++k) {
       const std::size_t v = at[k];
-      V c6 = u[0] * Lanes::load(weights + v);
+      V c6 = u[0] * L::load(weights + v);
       for (int b = 1; b < R; ++b) {
-        c6 = Lanes::fma(u[b], Lanes::load(weights + static_cast<std::size_t>(b) * stride + v), c6);
+        c6 = L::fma(u[b], L::load(weights + static_cast<std::size_t>(b) * stride + v), c6);
       }
-      q.counts[k] = Lanes::both(q.within[done + k], Lanes::at_most(floor, c6));
-      q.c6[k] = Lanes::pick(q.counts[k], c6, one);
-      accepted += static_cast<std::uint64_t>(Lanes::count(q.counts[k]));
+      q.counts[k] = L::both(q.within[done + k], L::at_most(floor, c6));
+      q.c6[k] = L::pick(q.counts[k], c6, one);
+      accepted += static_cast<std::uint64_t>(L::count(q.counts[k]));
     }
-    for (std::size_t k = 0; k < size; ++k) q.root[k] = inverse_sixth_root(square[k]);
+    for (std::size_t k = 0; k < size; ++k) q.root[k] = inverse_sixth_root<L>(square[k]);
     {
       const V strength_u = c(partner.strength), damp_u = c(partner.damp);
       for (std::size_t k = 0; k < size; ++k) {
         const std::size_t v = at[k];
-        const Side from = side<Usual>(square[k], q.root[k], p.exponent);
-        const V back = Lanes::inverse_sqrt(q.c6[k]);
-        const V damped = Lanes::inverse(Lanes::fma(damp_u * Lanes::load(damps + v), from.damp, one));
-        const V strength = ((strength_u * Lanes::load(strengths + v)) * (q.c6[k] * back)) * (from.r3 * damped);
-        q.strength[k] = Lanes::where(q.counts[k], strength);
+        const Side<L> from = side<L, Usual>(square[k], q.root[k], p.exponent);
+        const V back = L::inverse_sqrt(q.c6[k]);
+        const V damped = L::inverse(L::fma(damp_u * L::load(damps + v), from.damp, one));
+        const V strength = ((strength_u * L::load(strengths + v)) * (q.c6[k] * back)) * (from.r3 * damped);
+        q.strength[k] = L::where(q.counts[k], strength);
         q.damped[k] = damped;
         q.inverse2[k] = from.r2;
         q.per_c6[k] = back * back;
@@ -305,27 +346,27 @@ void triangles(const Centre& centre, std::size_t first, std::size_t last, M mask
       for (std::size_t k = 0; k < size; ++k) {
         const std::size_t v = at[k];
         const V strength = q.strength[k], inverse_uv = q.inverse2[k], r2uv = square[k];
-        const V inverse_v = Lanes::load(inverse2 + v), r2v = Lanes::load(r2 + v);
+        const V inverse_v = L::load(inverse2 + v), r2v = L::load(r2 + v);
         const V ratio = ratio_u * (inverse_v * inverse_uv);
         // with the squares i, j and k of the sides iu, iv and uv
         const V less = r2u - r2v;
         const V pa = r2uv + less, pb = (r2u + r2v) - r2uv, pc = r2uv - less;  // i - j + k, i + j - k and -i + j + k
         const V bc = pb * pc, ac = pa * pc, ab = pa * pb;
         const V angle = ratio * (bc * pa);
-        const V e = Lanes::fma(strength, angle, strength);
+        const V e = L::fma(strength, angle, strength);
         energy += e;
-        if constexpr (L != Level::kEnergy) Lanes::store(of_energy + v, Lanes::load(of_energy + v) + e);
+        if constexpr (What != Level::kEnergy) L::store(of_energy + v, L::load(of_energy + v) + e);
         if constexpr (D) {
           // dE/d(r^2) of a side is scale d(pa pb pc)/d(r^2) + rest / r^2; the gradient is twice that times its vector
           const V twice = strength + strength, scale = twice * ratio;
-          const V rest = twice * Lanes::fma(one + angle, sixth - sixth * q.damped[k],
-                                            Lanes::fma(c(-2.5), angle, c(-1.5)));
+          const V rest = twice * L::fma(one + angle, sixth - sixth * q.damped[k],
+                                            L::fma(c(-2.5), angle, c(-1.5)));
           const V total = bc + ac + ab, minus = c(-2.0);
-          const V s_iu = Lanes::fma(scale, Lanes::fma(minus, ab, total), rest * inverse_u);
-          const V s_iv = Lanes::fma(scale, Lanes::fma(minus, bc, total), rest * inverse_v);
-          const V s_uv = Lanes::fma(scale, Lanes::fma(minus, ac, total), rest * inverse_uv);
+          const V s_iu = L::fma(scale, L::fma(minus, ab, total), rest * inverse_u);
+          const V s_iv = L::fma(scale, L::fma(minus, bc, total), rest * inverse_v);
+          const V s_uv = L::fma(scale, L::fma(minus, ac, total), rest * inverse_uv);
           a += s_iu + s_uv;
-          Lanes::store(of_a + v, Lanes::load(of_a + v) + (s_iv + s_uv));
+          L::store(of_a + v, L::load(of_a + v) + (s_iv + s_uv));
           q.s_uv[k] = s_uv;
           q.e[k] = e * q.per_c6[k];
         }
@@ -335,30 +376,30 @@ void triangles(const Centre& centre, std::size_t first, std::size_t last, M mask
       for (std::size_t k = 0; k < size; ++k) {
         const std::size_t v = at[k];
         const V s_uv = q.s_uv[k], by_c6 = q.e[k];
-        bx = Lanes::fma(s_uv, Lanes::load(x + v), bx);
-        by = Lanes::fma(s_uv, Lanes::load(y + v), by);
-        bz = Lanes::fma(s_uv, Lanes::load(z + v), bz);
-        Lanes::store(of_x + v, Lanes::fma(s_uv, xu, Lanes::load(of_x + v)));
-        Lanes::store(of_y + v, Lanes::fma(s_uv, yu, Lanes::load(of_y + v)));
-        Lanes::store(of_z + v, Lanes::fma(s_uv, zu, Lanes::load(of_z + v)));
-        V of_u = du[0] * Lanes::load(weights + v), of_v = u[0] * Lanes::load(slopes + v);
+        bx = L::fma(s_uv, L::load(x + v), bx);
+        by = L::fma(s_uv, L::load(y + v), by);
+        bz = L::fma(s_uv, L::load(z + v), bz);
+        L::store(of_x + v, L::fma(s_uv, xu, L::load(of_x + v)));
+        L::store(of_y + v, L::fma(s_uv, yu, L::load(of_y + v)));
+        L::store(of_z + v, L::fma(s_uv, zu, L::load(of_z + v)));
+        V of_u = du[0] * L::load(weights + v), of_v = u[0] * L::load(slopes + v);
         for (int b = 1; b < R; ++b) {
           const std::size_t w = static_cast<std::size_t>(b) * stride + v;
-          of_u = Lanes::fma(du[b], Lanes::load(weights + w), of_u);
-          of_v = Lanes::fma(u[b], Lanes::load(slopes + w), of_v);
+          of_u = L::fma(du[b], L::load(weights + w), of_u);
+          of_v = L::fma(u[b], L::load(slopes + w), of_v);
         }
-        g = Lanes::fma(by_c6, of_u, g);
-        Lanes::store(of_g + v, Lanes::fma(by_c6, of_v, Lanes::load(of_g + v)));
+        g = L::fma(by_c6, of_u, g);
+        L::store(of_g + v, L::fma(by_c6, of_v, L::load(of_g + v)));
       }
     }
   }
-  out.energy += lane_sum(energy);
+  out.energy += L::sum(energy);
   if constexpr (D) {
-    out.a += lane_sum(a);
-    out.b[0] += lane_sum(bx);
-    out.b[1] += lane_sum(by);
-    out.b[2] += lane_sum(bz);
-    out.g += lane_sum(g);
+    out.a += L::sum(a);
+    out.b[0] += L::sum(bx);
+    out.b[1] += L::sum(by);
+    out.b[2] += L::sum(bz);
+    out.g += L::sum(g);
   }
   out.accepted += accepted;
   out.skipped += skipped - accepted;
@@ -366,17 +407,29 @@ void triangles(const Centre& centre, std::size_t first, std::size_t last, M mask
 
 // All triangles of a centre whose site u is in the vectors of sites from ``begin`` to ``end``: blocks of sites v, each
 // with every such u before it.
-template <Level L, bool Usual>
+template <class L, Level What, bool Usual>
 void run_centre(Centre& centre, std::size_t begin, std::size_t end, const TriangleParameters& p,
                 const TriangleWeights& weights, const double* damp, double& energy, TriangleCounts& counts) {
+  using T = typename L::T;
+  using M = typename L::M;
+  constexpr std::size_t W = L::W;
+  constexpr bool single = sizeof(T) == 4;
   const auto S = static_cast<std::size_t>(p.n_species);
-  const M all = Lanes::first(W);
-  Batch batch;
+  const M all = L::first(W);
+  Batch<L> batch;
+  const auto& fields = [&]() -> const Table<T>& {
+    if constexpr (single) return centre.single;
+    else return centre.fields;
+  }();
+  const auto& of_block = [&]() -> const Table<T>& {
+    if constexpr (single) return centre.part;
+    else return centre.sums;
+  }();
   for (std::size_t other = 0; other < centre.sections.size(); ++other) {
     const Section& of_v = centre.sections[other];
     const auto t = static_cast<std::size_t>(of_v.species);
     const std::size_t arrays = kWeights + 2 * static_cast<std::size_t>(p.nref[t]) + kSums;
-    const std::size_t block = std::min(kBlockBytes / (arrays * W * sizeof(double)) + 1, kLargestBlock);
+    const std::size_t block = std::min(kBlockBytes / (arrays * W * sizeof(T)) + 1, kLargestBlock);
     const std::size_t last = of_v.end / W;
     for (std::size_t from = std::max(of_v.first / W, begin), to; from < last; from = to) {
       to = from + block + 2 > last ? last : from + block;
@@ -387,7 +440,7 @@ void run_centre(Centre& centre, std::size_t begin, std::size_t end, const Triang
         for (std::size_t s = std::max(of_u.first, begin * W); s < stop; ++s) {
           // behind u: in its own vector only the lanes after it
           const std::size_t vector = s / W, first = std::max(from, vector);
-          const M mask = first == vector ? Lanes::except(all, Lanes::first(s - vector * W + 1)) : all;
+          const M mask = first == vector ? L::except(all, L::first(s - vector * W + 1)) : all;
           const auto j = static_cast<std::size_t>(centre.atom[s]);
           const Partner u{centre.fields[kX][s],
                           centre.fields[kY][s],
@@ -397,10 +450,10 @@ void run_centre(Centre& centre, std::size_t begin, std::size_t end, const Triang
                           p.s9 * centre.fields[kStrength][s],
                           6.0 * centre.fields[kDamp][s] * damp[s_u * S + t],
                           weights.u + (j * S + t) * weights.pad,
-                          L == Level::kDerivatives ? weights.du + (j * S + t) * weights.pad : nullptr};
+                          What == Level::kDerivatives ? weights.du + (j * S + t) * weights.pad : nullptr};
           Sums sums;
           with_references(p.nref[t], [&](auto references) {
-            triangles<decltype(references)::value, L, Usual>(centre, first, to, mask, u, p, batch, sums);
+            triangles<L, decltype(references)::value, What, Usual>(fields, of_block, first, to, mask, u, p, batch, sums);
           });
           energy += sums.energy;
           centre.sums[kShare][s] += sums.energy;
@@ -410,6 +463,14 @@ void run_centre(Centre& centre, std::size_t begin, std::size_t end, const Triang
           counts.candidates += (to - first) * W;
           counts.accepted += sums.accepted;
           counts.c6_skipped += sums.skipped;
+        }
+      }
+      for (std::size_t f = 0; single && f < kSums; ++f) {
+        double* whole = centre.sums[f];
+        T* part = of_block[f];
+        for (std::size_t s = from * W; s < to * W; ++s) {
+          whole[s] += static_cast<double>(part[s]);
+          part[s] = T(0);
         }
       }
     }
@@ -440,7 +501,8 @@ int thread_id() {
 }  // namespace
 
 bool HostTriangles::add(const AtomColumns& columns, const TriangleParameters& p, const TriangleWeights& weights,
-                        bool derivatives, const TriangleResults& out, TriangleCounts& counts) {
+                        bool derivatives, bool single, const TriangleResults& out, TriangleCounts& counts) {
+  const std::size_t lanes = single ? SingleLanes::W : Lanes::W;
   const std::size_t n = columns.atoms(), S = static_cast<std::size_t>(p.n_species);
   const double reach = std::sqrt(p.cutoff2) + 1.0e-6;
   const bool usual = p.exponent == kUsualExponent;
@@ -507,15 +569,16 @@ bool HostTriangles::add(const AtomColumns& columns, const TriangleParameters& p,
       const auto i = static_cast<std::size_t>(part.atom);
       if (ready != part.atom) {
         ready = part.atom;
-        centre.collect(columns, i, p, reach);
+        centre.collect(columns, i, p, reach, lanes);
         const double* radii = damp.data() + static_cast<std::size_t>(columns.species(i)) * S;
         if (usual) centre.prepare<true>(i, p, weights, radii, derivatives);
         else centre.prepare<false>(i, p, weights, radii, derivatives);
+        if (single) centre.copy(*std::max_element(p.nref, p.nref + S), derivatives);
       }
       if (centre.sites == 0) continue;
       for (std::size_t s = 0; s < kSums; ++s) std::fill_n(centre.sums[s], centre.sites, 0.0);
       // parts of about the same number of pairs of sites
-      const std::size_t vectors = centre.sites / W;
+      const std::size_t vectors = centre.sites / lanes;
       const auto from = [&](std::int32_t q) {
         return q == part.parts ? vectors
                                : static_cast<std::size_t>(static_cast<double>(vectors) *
@@ -523,10 +586,15 @@ bool HostTriangles::add(const AtomColumns& columns, const TriangleParameters& p,
       };
       double energy = 0.0;
       const auto run = [&](auto level) {
-        constexpr Level L = decltype(level)::value;
+        constexpr Level What = decltype(level)::value;
         const std::size_t begin = from(part.part), end = from(part.part + 1);
-        if (usual) run_centre<L, true>(centre, begin, end, p, weights, damp.data(), energy, found);
-        else run_centre<L, false>(centre, begin, end, p, weights, damp.data(), energy, found);
+        const auto with = [&](auto of) {
+          using L = decltype(of);
+          if (usual) run_centre<L, What, true>(centre, begin, end, p, weights, damp.data(), energy, found);
+          else run_centre<L, What, false>(centre, begin, end, p, weights, damp.data(), energy, found);
+        };
+        if (single) with(SingleLanes{});
+        else with(Lanes{});
       };
       if (derivatives) run(std::integral_constant<Level, Level::kDerivatives>{});
       else if (split) run(std::integral_constant<Level, Level::kSplit>{});

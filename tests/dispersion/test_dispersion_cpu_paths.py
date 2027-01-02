@@ -30,7 +30,7 @@ def _crystal(seed, n=27, box=8.0, numbers=(1, 6, 7, 8)):
 
 def _evaluate(monkeypatch, env, config, numbers, positions, cell, pbc, derivatives=True, charge=None):
     """One evaluation in a fresh context created under ``env``; returns the result and the context's info."""
-    for name in ("TM_ATM_SIMD", "TM_C6_CACHE_MB", "TM_D3_IMAGES", "TM_D3_LIST", "TM_EEQ_MINRES",
+    for name in ("TM_ATM_SIMD", "TM_ATM_FP32", "TM_C6_CACHE_MB", "TM_D3_IMAGES", "TM_D3_LIST", "TM_EEQ_MINRES",
                  "TM_EEQ_VECTORS", "TM_EEQ_MAX_BYTES"):
         monkeypatch.delenv(name, raising=False)
     for name, value in env.items():
@@ -142,6 +142,16 @@ def test_atm_vector_kernels_and_c6_table_against_scalar_loop(monkeypatch, model,
         _close(columns, old, keys, rtol=1e-12, atol=1e-12)
 
 
+_CELLS = {
+    "cubic": (np.eye(3) * 8.0, (True, True, True)),
+    "skewed": (np.array([[7.0, 0, 0], [5.5, 8.0, 0], [-4.0, 3.0, 9.0]]), (True, True, True)),
+    "left-handed": (np.array([[0, 7.5, 0], [8.0, 0, 0], [0, 0, 8.5]]), (True, True, True)),
+    "slab": (np.array([[8.0, 0, 0], [2.0, 7.5, 0], [0, 0, 30.0]]), (True, True, False)),
+    "wire": (np.array([[20.0, 0, 0], [0, 7.8, 0], [0, 0, 25.0]]), (False, True, False)),
+}
+
+
+
 @pytest.mark.parametrize("model", ["d3", "d4"])
 @pytest.mark.parametrize("shape", ["skewed", "slab", "wire", "long", "thin", "molecule"])
 def test_atm_over_columns_matches_the_list(monkeypatch, shape, model):
@@ -187,6 +197,34 @@ def test_atm_vector_kernel_default_cutoffs_and_other_exponent(monkeypatch):
     _close(new, old, KEYS, rtol=1e-12, atol=1e-12)
 
 
+@pytest.mark.parametrize("model", ["d3", "d4"])
+@pytest.mark.parametrize("shape", [*_CELLS, "molecule", "exponent"])
+def test_atm_in_single_precision(monkeypatch, shape, model):
+    """The terms of the triangles in fp32 and their sums in fp64, by the context's option or TM_ATM_FP32."""
+    numbers, positions, cell = _crystal(61, box=7.2, numbers=(1, 8, 22, 38))
+    cell, pbc = {"molecule": (np.eye(3), [False] * 3), "exponent": (cell, [True] * 3), **_CELLS}[shape]
+    config = Dispersion(model=model, method="pbe", atm=True, cutoff={"cn": 8, "disp2": 10, "disp3": 12})
+    if shape == "exponent":
+        parameters = {"s6": 1.0, "s8": 0.9, "a1": 0.4, "a2": 4.8, "s9": 1.0, "alp": 12.0}
+        parameters |= {"ga": 3.0, "gc": 2.0, "wf": 6.0} if model == "d4" else {}
+        config = Dispersion(model=model, parameters=parameters, cutoff=config.cutoff)
+    args = (positions, cell, pbc, True, True, True)
+    double, info = _evaluate(monkeypatch, {"TM_ATM_FP32": "0"}, config, numbers, positions, cell, pbc)
+    single, single_info = _evaluate(monkeypatch, {"TM_ATM_FP32": "1"}, config, numbers, positions, cell, pbc)
+    assert (info["atm_single"], single_info["atm_single"]) == (0, 1)
+    assert single_info["atm_accepted"] == pytest.approx(info["atm_accepted"], rel=1e-5)  # pairs at the cutoff round
+    assert np.any(single["forces"] != double["forces"])
+    assert abs(single["energy"] - double["energy"]) < 2e-9 * len(numbers)
+    np.testing.assert_allclose(single["forces"], double["forces"], rtol=0, atol=2e-8)
+    np.testing.assert_allclose(single["virial"], double["virial"], rtol=1e-6, atol=1e-8)
+    for value, option, expected in ((None, True, single), (None, False, double), ("0", True, double), ("1", False, single)):
+        monkeypatch.delenv("TM_ATM_FP32", raising=False)
+        if value is not None:
+            monkeypatch.setenv("TM_ATM_FP32", value)
+        context = config.create_context(numbers, device="cpu", single_triangles=option)
+        _same_bits(context.evaluate(*args), expected, KEYS)
+
+
 def test_c6_table_size_limit(monkeypatch):
     numbers, positions, cell = _crystal(53, n=216, box=16.0)
     config = Dispersion(model="d3", method="pbe", atm=True, cutoff={"cn": 6, "disp2": 8, "disp3": 6}, skin=0.0)
@@ -229,7 +267,11 @@ def _in_process(tmp_path, tag, model, atm, geometry, env):
     return np.load(out)
 
 
-@pytest.mark.parametrize("kernel", ["columns", "list"])
+_KERNELS = {"columns": {}, "single": {"TM_ATM_FP32": "1"}, "list": {"TM_ATM_SIMD": "2"}, "512": {"TM_ATM_SIMD": "2"},
+            "317": {"TM_ATM_SIMD": "1"}, "scalar": {"TM_ATM_SIMD": "0"}}
+
+
+@pytest.mark.parametrize("kernel", ["columns", "single", "list"])
 @pytest.mark.parametrize("model", ["d3", "d4"])
 def test_atm_vector_kernels_are_deterministic(model, kernel, tmp_path):
     """The kernel over columns gives the same bits for any thread count. The one over a list keeps the scalar loop's
@@ -240,7 +282,7 @@ def test_atm_vector_kernels_are_deterministic(model, kernel, tmp_path):
     np.savez(geometry, numbers=numbers, positions=positions, cell=cell)
     runs = {}
     for tag, threads in (("t1", 1), ("t1b", 1), ("t3", 3), ("t3b", 3), ("t16", 16)):
-        env = {"OMP_NUM_THREADS": str(threads), **({} if kernel == "columns" else {"TM_ATM_SIMD": "2"})}
+        env = {"OMP_NUM_THREADS": str(threads), **_KERNELS[kernel]}
         runs[tag] = _in_process(tmp_path, tag, model, True, geometry, env)
     _same_bits(runs["t1"], runs["t1b"], KEYS)
     _same_bits(runs["t3"], runs["t3b"], KEYS)
@@ -248,7 +290,7 @@ def test_atm_vector_kernels_are_deterministic(model, kernel, tmp_path):
     for run in runs.values():
         _same_bits(run, {key: run["again_" + key] for key in KEYS}, KEYS)
     for tag in ("t3", "t16"):
-        if kernel == "columns" and model == "d3":  # other terms of D4 add up by thread
+        if kernel != "list" and model == "d3":  # other terms of D4 add up by thread
             _same_bits(runs[tag], runs["t1"], KEYS)
         _close(runs[tag], runs["t1"], KEYS, rtol=1e-12, atol=1e-12)
         # the energy is summed per anchor, whichever thread takes it
@@ -278,7 +320,7 @@ np.savez(sys.argv[3], **res)
 """
 
 
-@pytest.mark.parametrize("kernel", ["columns", "512", "317", "scalar"])
+@pytest.mark.parametrize("kernel", ["columns", "single", "512", "317", "scalar"])
 @pytest.mark.parametrize("model", ["d3", "d4"])
 def test_atm_scatter_buffers_kept_by_the_context_give_the_bits_of_a_fresh_one(model, kernel, tmp_path):
     """The per-thread scatter buffers of the ATM term live in the context and are reset on every call.
@@ -286,8 +328,6 @@ def test_atm_scatter_buffers_kept_by_the_context_give_the_bits_of_a_fresh_one(mo
     the bits of the same call on a fresh context, whatever the thread count (also more threads than atoms: some
     threads own no anchor and their buffers must not add what an earlier call left)."""
     from support.process_helpers import python_env, run_python
-    env_kernel = {"columns": {}, "512": {"TM_ATM_SIMD": "2"}, "317": {"TM_ATM_SIMD": "1"},
-                  "scalar": {"TM_ATM_SIMD": "0"}}[kernel]
     for n, box in ((40, 9.0), (6, 6.0)):
         numbers, positions, cell = _crystal(59, n=n, box=box)
         geometry = tmp_path / f"geometry{n}.npz"
@@ -295,7 +335,7 @@ def test_atm_scatter_buffers_kept_by_the_context_give_the_bits_of_a_fresh_one(mo
         for threads in (1, 3, 16):
             out = tmp_path / f"reuse{n}_{threads}.npz"
             run_python(_REUSE_SCRIPT, geometry, model, out,
-                       env=python_env({"OMP_NUM_THREADS": str(threads), **env_kernel}), timeout=900)
+                       env=python_env({"OMP_NUM_THREADS": str(threads), **_KERNELS[kernel]}), timeout=900)
             got = np.load(out)
             keys = sorted(k[len("reused_"):] for k in got.files if k.startswith("reused_"))
             assert len(keys) >= 8 * 2
@@ -330,15 +370,6 @@ def test_atm_kernel_512_against_317_kernel(model, tmp_path):
 # --------------------------------------------------------------------------- D3 sums over atom pairs and images
 
 # cell (Å) and periodic directions
-_CELLS = {
-    "cubic": (np.eye(3) * 8.0, (True, True, True)),
-    "skewed": (np.array([[7.0, 0, 0], [5.5, 8.0, 0], [-4.0, 3.0, 9.0]]), (True, True, True)),
-    "left-handed": (np.array([[0, 7.5, 0], [8.0, 0, 0], [0, 0, 8.5]]), (True, True, True)),
-    "slab": (np.array([[8.0, 0, 0], [2.0, 7.5, 0], [0, 0, 30.0]]), (True, True, False)),
-    "wire": (np.array([[20.0, 0, 0], [0, 7.8, 0], [0, 0, 25.0]]), (False, True, False)),
-}
-
-
 @pytest.mark.parametrize("atm", [False, True])
 @pytest.mark.parametrize("shape", list(_CELLS))
 def test_d3_image_sums_match_the_neighbour_lists(monkeypatch, shape, atm):

@@ -1744,18 +1744,20 @@ bool sorted_triangles(const HostOptions& host) { return host.atm_simd && host.at
 // The ATM term on that path. False, with nothing added, if it cannot hold a result.
 bool run_triangles(const AtomColumns& columns, const Model& m, const std::vector<double>& w,
                    const std::vector<double>& dw, const std::vector<double>& u, const std::vector<double>& du,
-                   HostTriangles& triangles, HostPathInfo& path, bool derivatives, bool split, Accum& acc,
-                   AtmCounts& counts) {
+                   HostTriangles& triangles, HostPathInfo& path, bool derivatives, bool split, bool single,
+                   Accum& acc, AtmCounts& counts) {
   TriangleCounts found;
   const TriangleParameters p{m.pair.data(), m.nref.data(), m.S, m.s9, m.alp_eff, m.disp3_cutoff2, m.c6_floor};
   const TriangleResults out{acc.e_atm.data(), split ? acc.atm_split.data() : nullptr, acc.g.data(), acc.grad.data(),
                             acc.vir.data()};
-  if (!triangles.add(columns, p, {w.data(), dw.data(), u.data(), du.data(), kPad}, derivatives, out, found)) {
+  if (!triangles.add(columns, p, {w.data(), dw.data(), u.data(), du.data(), kPad}, derivatives, single, out,
+                     found)) {
     return false;
   }
   path = {};
   path.atm_simd = true;
   path.atm_kernel = 3;
+  path.atm_single = single;
   counts.candidates = found.candidates;
   counts.accepted = found.accepted;
   counts.c6_skipped = found.c6_skipped;
@@ -2405,7 +2407,7 @@ struct D3HostContext::Impl {
     if (parameters.atm_active()) {
       AtmCounts counts;
       if (!by_triangle || !run_triangles(columns, m, w, dw, u, du, triangles, path, derivatives,
-                                         result.has_atom_energies, acc, counts)) {
+                                         result.has_atom_energies, host.single_triangles, acc, counts)) {
         if (by_triangle) {
           radius[2] = parameters.cutoffs.disp3 + skin;
           neighbors.ensure(geometry, lattice, radius, skin, result.info, stats);
@@ -3153,7 +3155,7 @@ struct D4HostContext::Impl {
       else du0.clear();
       AtmCounts counts;
       if (!by_triangle || !run_triangles(columns, m, w0, dw0, u0, du0, triangles, path, derivatives,
-                                         result.has_atom_energies, acc, counts)) {
+                                         result.has_atom_energies, host.single_triangles, acc, counts)) {
         if (by_triangle) {
           radius[2] = parameters.cutoffs.disp3 + skin;
           neighbors.ensure(input, lattice, radius, skin, result.info, stats);

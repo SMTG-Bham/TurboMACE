@@ -223,14 +223,16 @@ class Dispersion:
         """A copy of the resolved native parameters, including cutoffs in bohr."""
         return dict(self._resolved)
 
-    def create_context(self, numbers, device=0, *, charge=None, indices=None, single_pairs=False):
+    def create_context(self, numbers, device=0, *, charge=None, indices=None, single_pairs=False,
+                       single_triangles=False):
         """Create a persistent native context for standalone checks or a batch system.
 
-        ``device`` is a CUDA device index, ``"cpu"`` for the host (OpenMP, float64)
+        ``device`` is a CUDA device index, ``"cpu"`` for the host (OpenMP)
         or ``"hip:N"`` for an experimental AMD context on device N. HIP host
         evaluations are synchronous. Resident calls use the caller's ROCm stream.
         ``single_pairs`` (CUDA): D3 and D2 without a neighbour list evaluate the terms of the atom pairs
-        in float32 and add them up in float64. ``TM_D3_FP32`` overrides it.
+        in float32 and add them up in float64. ``TM_D3_FP32`` overrides it. ``single_triangles`` (CPU): the same
+        for the triangles of the three-body term, which ``TM_ATM_FP32`` overrides.
         """
         from . import _core
 
@@ -288,7 +290,8 @@ class Dispersion:
         if host:
             return native.HostDispersionContext(
                 np.ascontiguousarray(numbers, dtype=np.int32), native_model, self.resolved_parameters,
-                self.skin, total_charge, self.ewald, indices=indices)
+                self.skin, total_charge, self.ewald, indices=indices,
+                single_triangles=bool(single_triangles))
         extra = {"single_pairs": True} if single_pairs and not hip else {}
         return native.DispersionContext(
             np.ascontiguousarray(numbers, dtype=np.int32), native_model, self.resolved_parameters,
@@ -349,11 +352,15 @@ class _DispersionState:
     On CUDA one native ``DispersionBatch`` takes all systems of a batch when it can: D3 with rational damping and no
     three-body term. :meth:`prepare` then leaves it in ``batch`` and returns no contexts. ``single``: the model beside
     the correction runs in fp32 or mixed precision, so the D2 and D3 contexts on CUDA may take the terms of the pairs
-    in fp32."""
+    in fp32, and those on the CPU the terms of the triangles."""
 
     def __init__(self, config, atomic_numbers, device, single=False):
         self.config = config
-        self._context_options = {"single_pairs": True} if single and config.model in ("d2", "d3") else {}
+        self._context_options = {}
+        if single and device == "cpu" and config.model in ("d3", "d4"):
+            self._context_options = {"single_triangles": True}
+        elif single and device != "cpu" and config.model in ("d2", "d3"):
+            self._context_options = {"single_pairs": True}
         self.element_numbers = np.asarray(atomic_numbers, dtype=np.int32)
         self.device = device
         self.contexts = []

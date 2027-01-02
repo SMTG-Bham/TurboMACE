@@ -54,9 +54,10 @@ struct TriangleResults {
 
 class HostTriangles {
  public:
-  // ``columns``: prepared for the cutoff. False, with nothing added, if a result is too large for the whole numbers.
+  // ``columns``: prepared for the cutoff. ``single``: the terms of the triangles in single precision, and the sums over
+  // more than a block of them in double. False, with nothing added, if a result is too large for the whole numbers.
   bool add(const AtomColumns& columns, const TriangleParameters& p, const TriangleWeights& weights, bool derivatives,
-           const TriangleResults& out, TriangleCounts& counts);
+           bool single, const TriangleResults& out, TriangleCounts& counts);
 
  private:
   struct Part {

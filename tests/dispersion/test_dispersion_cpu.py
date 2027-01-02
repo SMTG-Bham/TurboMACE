@@ -381,7 +381,7 @@ def _independent(base, config, atoms):
             "node_energy": result["node_energy"] + correction["node_energy"]}
 
 
-@pytest.mark.parametrize("kind,precision", [("d3", "fp64"), ("d4", "fp32")])
+@pytest.mark.parametrize("kind,precision", [("d3", "fp64"), ("d4", "fp64"), ("d4", "fp32")])
 def test_cpu_combined_outputs_equal_independent_correction(program, kind, precision):
     from turbomace.neighbors import build_graph
     from support.helpers import sample_structures
@@ -393,9 +393,11 @@ def test_cpu_combined_outputs_equal_independent_correction(program, kind, precis
     combined = load(program, precision=precision, dispersion=config)
     graph, cells, pbcs = build_graph([atoms], base.r_max, base.species_of)
     reference = base.compute_graph(graph, node_energy=True)
-    correction = config.create_context(atoms.numbers, device="cpu").evaluate(
-        atoms.positions, atoms.cell.array, atoms.pbc.tolist(), True, True, True)
+    context = config.create_context(atoms.numbers, device="cpu", single_triangles=precision == "fp32")
+    correction = context.evaluate(atoms.positions, atoms.cell.array, atoms.pbc.tolist(), True, True, True)
     actual = combined.compute_graph(graph, node_energy=True, cells=cells, pbc=pbcs)
+    if kind == "d4":  # the terms of the triangles in the model's precision
+        assert combined._dispersion_state.contexts[0].info["atm_single"] == (precision == "fp32")
     np.testing.assert_allclose(actual["energy"], reference["energy"] + correction["energy"], atol=1e-9)
     np.testing.assert_allclose(actual["forces"], reference["forces"] + correction["forces"], atol=1e-9)
     np.testing.assert_allclose(actual["dE_dstrain"], reference["dE_dstrain"] + correction["virial"], atol=1e-9)

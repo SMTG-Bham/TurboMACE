@@ -14,9 +14,11 @@ namespace turbomace {
 
 class HostDispersionContext {
  public:
+  // single_triangles: the three-body term takes the terms of a triangle in fp32 and adds them up in fp64, unless
+  // TM_ATM_FP32 is set.
   HostDispersionContext(std::vector<std::int32_t> numbers, std::string model,
                         std::map<std::string, double> parameters, double skin_angstrom, double charge,
-                        std::string ewald, std::vector<std::int32_t> indices = {});
+                        std::string ewald, std::vector<std::int32_t> indices = {}, bool single_triangles = false);
   ~HostDispersionContext();
   HostDispersionContext(const HostDispersionContext&) = delete;
   HostDispersionContext& operator=(const HostDispersionContext&) = delete;
@@ -35,7 +37,7 @@ class HostDispersionContext {
 
   std::map<std::string, std::int64_t> stats() const;
   // Diagnostics of the last evaluation: the ATM path (atm_simd, atm_kernel: 0 the scalar loop, 1 the
-  // plain vector kernel, 2 the rescheduled one; c6_cache_bytes, atm_candidates, atm_accepted, atm_c6_skipped)
+  // plain vector kernel, 2 the rescheduled one, 3 the one over sorted columns; atm_single: that one in fp32; c6_cache_bytes, atm_candidates, atm_accepted, atm_c6_skipped)
   // and, for D4, the charge solver (eeq_minres, eeq_iterations,
   // eeq_adjoint_iterations, eeq_restarts, eeq_backward_error, eeq_matrix_bytes). Empty before the first one.
   std::map<std::string, double> info() const;

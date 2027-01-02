@@ -172,15 +172,16 @@ void bind_host_dispersion(nb::module_& m) {
           "__init__",
           [](HostDispersionContext* self, DispersionI32 numbers, const std::string& model,
              std::map<std::string, double> parameters, double skin, double charge,
-             const std::string& ewald, nb::object indices) {
+             const std::string& ewald, nb::object indices, bool single_triangles) {
             auto idx = checked_indices(numbers, indices);
             std::vector<int32_t> z(numbers.data(), numbers.data() + numbers.size());
             nb::gil_scoped_release release;
             new (self) HostDispersionContext(std::move(z), model, std::move(parameters), skin, charge,
-                                            ewald, std::move(idx));
+                                            ewald, std::move(idx), single_triangles);
           },
           nb::arg("numbers"), nb::arg("model"), nb::arg("parameters"), nb::arg("skin") = 0.5,
-          nb::arg("charge") = 0., nb::arg("ewald") = "upstream", nb::arg("indices") = nb::none())
+          nb::arg("charge") = 0., nb::arg("ewald") = "upstream", nb::arg("indices") = nb::none(),
+          nb::arg("single_triangles") = false)
       .def_prop_ro("stats", &HostDispersionContext::stats)
       .def_prop_ro("info", &HostDispersionContext::info)
       .def_prop_ro("size", &HostDispersionContext::size)

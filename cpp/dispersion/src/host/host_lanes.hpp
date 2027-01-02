@@ -12,6 +12,7 @@ namespace vanderfast {
 
 #if defined(__AVX512F__) && defined(__AVX512DQ__) && TM_SIMD_BYTES == 32
 struct Lanes {
+  using T = double;
   using V = __m512d;
   using M = __mmask8;
   static constexpr std::size_t W = 8;
@@ -89,6 +90,7 @@ struct Lanes {
   static bool any(M m) { return m != 0; }
   static unsigned bits(M m) { return m; }
   static int count(M m) { return __builtin_popcount(m); }
+  static double sum(V x) { return hsimd::hsum(half(x)); }
   static hsimd::vd half(V x) {
     return (hsimd::vd)_mm256_add_pd(_mm512_castpd512_pd256(x), _mm512_extractf64x4_pd(x, 1));
   }
@@ -101,6 +103,7 @@ struct Lanes {
 };
 #else
 struct Lanes {
+  using T = double;
   using V = hsimd::vd;
   using M = hsimd::vu;
   static constexpr std::size_t W = hsimd::W;
@@ -170,28 +173,124 @@ struct Lanes {
   static bool any(M m) { return hsimd::lane_bits(m) != 0; }
   static unsigned bits(M m) { return static_cast<unsigned>(hsimd::lane_bits(m)); }
   static int count(M m) { return __builtin_popcount(bits(m)); }
+  static double sum(V x) { return hsimd::hsum(x); }
   static hsimd::vd half(V x) { return x; }
 };
 #endif
 
-inline double lane_sum(Lanes::V x) { return hsimd::hsum(Lanes::half(x)); }
+inline double lane_sum(Lanes::V x) { return Lanes::sum(x); }
+
+// The same for floats, twice as many of them. Reciprocals, inverse square roots and sixth roots are within two units in
+// the last place.
+#if defined(__AVX512F__) && defined(__AVX512DQ__) && TM_SIMD_BYTES == 32
+struct SingleLanes {
+  using T = float;
+  using V = __m512;
+  using M = __mmask16;
+  static constexpr std::size_t W = 16;
+  static V splat(double x) { return _mm512_set1_ps(static_cast<float>(x)); }
+  static V load(const float* p) { return _mm512_loadu_ps(p); }
+  static void store(float* p, V x) { _mm512_storeu_ps(p, x); }
+  static V fma(V a, V b, V c) { return _mm512_fmadd_ps(a, b, c); }
+  static V inverse(V x) {
+    const V y = _mm512_rcp14_ps(x);
+    return fma(y, _mm512_fnmadd_ps(x, y, splat(1.0)), y);
+  }
+  static V inverse_sqrt(V x) {
+    const V y = _mm512_rsqrt14_ps(x);
+    return fma(y * splat(0.5), _mm512_fnmadd_ps(x * y, y, splat(1.0)), y);
+  }
+  static V sixth_root_seed(V x) {  // the scheme of Lanes
+    const V bits = _mm512_cvtepi32_ps(_mm512_castps_si512(x));
+    return _mm512_castsi512_ps(_mm512_cvtps_epi32(fma(bits, splat(-1.0 / 6.0), splat(1242414667.0))));
+  }
+  static M first(std::size_t lanes) { return static_cast<M>((1u << lanes) - 1u); }  // at most W
+  static V pick(M m, V a, V b) { return _mm512_mask_blend_ps(m, b, a); }
+  static M except(M a, M b) { return static_cast<M>(a & ~b); }
+  static M at_most(V a, V b) { return _mm512_cmp_ps_mask(a, b, _CMP_LE_OQ); }
+  static M both(M a, M b) { return a & b; }
+  static V where(M m, V x) { return _mm512_maskz_mov_ps(m, x); }
+  static int count(M m) { return __builtin_popcount(m); }
+  static double sum(V x) {
+    return lane_sum(_mm512_cvtps_pd(_mm512_castps512_ps256(x)) + _mm512_cvtps_pd(_mm512_extractf32x8_ps(x, 1)));
+  }
+};
+#else
+struct SingleLanes {
+  using T = float;
+  using V = hsimd::sv::Vec<float>::v;
+  typedef std::int32_t M __attribute__((vector_size(TM_SIMD_BYTES)));
+  static constexpr std::size_t W = hsimd::sv::Vec<float>::W;
+  static V splat(double x) { return hsimd::sv::splat<float>(static_cast<float>(x)); }
+  static V load(const float* p) { return hsimd::sv::load<float>(p); }
+  static void store(float* p, V x) { hsimd::sv::store<float>(p, x); }
+  static V fma(V a, V b, V c) { return hsimd::sv::vmadd(a, b, c); }
+#if defined(__AVX2__) && defined(__FMA__)
+  static V inverse(V x) {
+    const V y = (V)_mm256_rcp_ps((__m256)x), e = fma(-x, y, splat(1.0));
+    return fma(y, fma(e, e, e), y);
+  }
+  static V inverse_sqrt(V x) {
+    const V y = (V)_mm256_rsqrt_ps((__m256)x), h = fma(-(x * y), y, splat(1.0));
+    return fma(y * h, fma(h, splat(3.0 / 8.0), splat(0.5)), y);
+  }
+#else
+  static V inverse(V x) { return splat(1.0) / x; }
+  static V inverse_sqrt(V x) {
+    V y;
+    for (std::size_t l = 0; l < W; ++l) y[l] = 1.0f / std::sqrt(x[l]);
+    return y;
+  }
+#endif
+  static V sixth_root_seed(V x) {
+    const V bits = __builtin_convertvector((M)x, V);
+    return (V)__builtin_convertvector(fma(bits, splat(-1.0 / 6.0), splat(1242414667.0)), M);
+  }
+  static M first(std::size_t lanes) {
+    M m;
+    for (std::size_t l = 0; l < W; ++l) m[l] = l < lanes ? -1 : 0;
+    return m;
+  }
+  static V pick(M m, V a, V b) { return (V)((m & (M)a) | (~m & (M)b)); }
+  static M except(M a, M b) { return a & ~b; }
+  static M at_most(V a, V b) { return (M)(a <= b); }
+  static M both(M a, M b) { return a & b; }
+  static V where(M m, V x) { return (V)(m & (M)x); }
+  static int count(M m) {
+#if defined(__AVX__) && TM_SIMD_BYTES == 32
+    return __builtin_popcount(static_cast<unsigned>(_mm256_movemask_ps((__m256)m)));
+#else
+    int lanes = 0;
+    for (std::size_t l = 0; l < W; ++l) lanes -= m[l];
+    return lanes;
+#endif
+  }
+  static double sum(V x) {
+    double total = 0.0;
+    for (std::size_t l = 0; l < W; ++l) total += static_cast<double>(x[l]);
+    return total;
+  }
+};
+#endif
 
 // x^(-1/6) within two units in the last place, for normal x > 0: two steps of the series of (1 - e)^(-1/6), where
 // e = 1 - x t^6 is the error of t^-6.
-inline Lanes::V inverse_sixth_root(Lanes::V x) {
-  using V = Lanes::V;
-  const auto c = [](double value) { return Lanes::splat(value); };
+template <class L>
+inline typename L::V inverse_sixth_root(typename L::V x) {
+  using V = typename L::V;
+  const auto c = [](double value) { return L::splat(value); };
   const auto error = [&](V t) {
     const V t2 = t * t;
-    return Lanes::fma(-(x * t2), t2 * t2, c(1.0));
+    return L::fma(-(x * t2), t2 * t2, c(1.0));
   };
-  V t = Lanes::sixth_root_seed(x);
+  V t = L::sixth_root_seed(x);
   V e = error(t);
-  V series = Lanes::fma(e, c(1729.0 / 31104.0), c(91.0 / 1296.0));
-  series = Lanes::fma(Lanes::fma(series, e, c(7.0 / 72.0)), e, c(1.0 / 6.0));
-  t = Lanes::fma(t * e, series, t);
+  V series = L::fma(e, c(1729.0 / 31104.0), c(91.0 / 1296.0));
+  series = L::fma(L::fma(series, e, c(7.0 / 72.0)), e, c(1.0 / 6.0));
+  t = L::fma(t * e, series, t);
   e = error(t);
-  return Lanes::fma(t * e, Lanes::fma(Lanes::fma(e, c(91.0 / 1296.0), c(7.0 / 72.0)), e, c(1.0 / 6.0)), t);
+  if constexpr (sizeof(typename L::T) == 4) return L::fma(t * e, c(1.0 / 6.0), t);
+  return L::fma(t * e, L::fma(L::fma(e, c(91.0 / 1296.0), c(7.0 / 72.0)), e, c(1.0 / 6.0)), t);
 }
 
 // f(M) with M references at least, which the loops over them are unrolled for.

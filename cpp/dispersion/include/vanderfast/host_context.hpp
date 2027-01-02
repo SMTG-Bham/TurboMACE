@@ -25,6 +25,8 @@ struct HostOptions {
   // 2 the rescheduled kernel and 1 the plain one (A/B; TM_ATM_SIMD). On one thread the last two give the same energies,
   // virials and atomic energies bit for bit, and forces to about 1e-15 of the largest.
   int atm_kernel = 3;
+  // Kernel 3 with the terms of the triangles in single precision and their sums in double (TM_ATM_FP32).
+  bool single_triangles = false;
   // Largest per-atom-pair C6 table of the vector ATM kernel in bytes (8 n^2 for energies, 24 n^2 with
   // derivatives); a larger system, or 0, forms each triangle's C6 from the reference weights.
   std::size_t c6_cache_bytes = kDefaultC6CacheBytes;
@@ -50,6 +52,7 @@ struct HostOptions {
 // What the host paths of the last evaluation did (diagnostics; see EeqInfo for the charge solver).
 struct HostPathInfo {
   bool atm_simd = false;
+  bool atm_single = false;         // with the terms in single precision
   int atm_kernel = 0;              // 0: the scalar loop, else HostOptions::atm_kernel
   std::size_t c6_cache_bytes = 0;  // 0: no table was used
   std::size_t images = 0;          // lattice translations of the sums over images; 0: they were not used

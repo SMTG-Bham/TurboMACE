@@ -28,18 +28,22 @@ inline void put(double* out, std::int64_t index, double value, bool accumulate) 
 // The A/B switches of the host paths, read when a context is created.
 //   TM_ATM_SIMD=n       the ATM term over a neighbour list instead of sorted columns of atoms: 0 the scalar loop over
 //                       triangles, 1 the plain vector kernel, 2 the rescheduled one
+//   TM_ATM_FP32=0 / 1   the terms of the triangles over sorted columns in double or single precision (default: as the caller
+//                       says)
 //   TM_C6_CACHE_MB=n    largest per-atom-pair C6 table of the kernels 1 and 2 in MiB (0: no table)
 //   TM_D3_IMAGES=0      D3 and D4: no sums over atom pairs and images
 //   TM_D3_LIST=1        D2, D3 and D4: neighbour lists instead of sorted columns of atoms
 //   TM_EEQ_MINRES=n     D4: MINRES on the packed charge-model matrix from n atoms (0: always the dense LU)
 //   TM_EEQ_VECTORS=0    D4: the pair sums of the charge model one pair at a time
-vanderfast::HostOptions host_options() {
+vanderfast::HostOptions host_options(bool single_triangles = false) {
   vanderfast::HostOptions options;
+  options.single_triangles = single_triangles;
   unsigned long long value = 0;
   if (vanderfast::env::count("TM_ATM_SIMD", value)) {
     options.atm_simd = value != 0;
     options.atm_kernel = value == 1 || value == 2 ? static_cast<int>(value) : 3;
   }
+  if (vanderfast::env::count("TM_ATM_FP32", value, "0 or 1")) options.single_triangles = value != 0;
   if (vanderfast::env::count("TM_C6_CACHE_MB", value)) {
     const unsigned long long limit = std::numeric_limits<std::size_t>::max() >> 20;
     options.c6_cache_bytes = static_cast<std::size_t>(std::min(value, limit)) << 20;
@@ -58,7 +62,8 @@ vanderfast::HostOptions host_options() {
 
 struct HostDispersionContext::Impl {
   Impl(std::vector<std::int32_t> numbers, const std::string& model, const std::map<std::string, double>& parameters,
-       double skin_angstrom, double charge, const std::string& ewald, std::vector<std::int32_t> idx)
+       double skin_angstrom, double charge, const std::string& ewald, std::vector<std::int32_t> idx,
+       bool single_triangles)
       : n(numbers.size()), is_d4(model == "d4") {
     validate_options(n, model, skin_angstrom, charge, ewald);
     largest_index = normalize_indices(n, idx);
@@ -78,10 +83,11 @@ struct HostDispersionContext::Impl {
         eeq.max_matrix_bytes = static_cast<std::size_t>(bytes);
       }
       d4 = std::make_unique<vanderfast::D4HostContext>(number_data, n, d4_parameters, skin, charge, eeq,
-                                                       vanderfast::D4ReferenceData::embedded(), host_options());
+                                                       vanderfast::D4ReferenceData::embedded(),
+                                                       host_options(single_triangles));
     } else {
       d3 = std::make_unique<vanderfast::D3HostContext>(number_data, n, d3_parameters, skin,
-                                                       vanderfast::ReferenceData::embedded(), host_options());
+                                                       vanderfast::ReferenceData::embedded(), host_options(single_triangles));
     }
   }
 
@@ -120,6 +126,7 @@ struct HostDispersionContext::Impl {
   void record(const vanderfast::EvalInfo& info, const vanderfast::HostPathInfo& path) {
     last.clear();
     last["atm_simd"] = path.atm_simd ? 1.0 : 0.0;
+    last["atm_single"] = static_cast<double>(path.atm_single);
     last["atm_kernel"] = static_cast<double>(path.atm_kernel);
     last["images"] = static_cast<double>(path.images);
     last["columns"] = static_cast<double>(path.columns);
@@ -145,9 +152,10 @@ struct HostDispersionContext::Impl {
 
 HostDispersionContext::HostDispersionContext(std::vector<std::int32_t> numbers, std::string model,
                                              std::map<std::string, double> parameters, double skin_angstrom,
-                                             double charge, std::string ewald, std::vector<std::int32_t> indices)
+                                             double charge, std::string ewald, std::vector<std::int32_t> indices,
+                                             bool single_triangles)
     : impl_(std::make_unique<Impl>(std::move(numbers), model, parameters, skin_angstrom, charge, ewald,
-                                   std::move(indices))) {}
+                                   std::move(indices), single_triangles)) {}
 
 HostDispersionContext::~HostDispersionContext() = default;
 
