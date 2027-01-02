@@ -1576,7 +1576,7 @@ struct ConvBasis {
   virtual void backward(Engine& eng, const Graph& g, bool set_y) = 0;  // set_y: dE/dY is not zeroed yet
   virtual bool fold(const Engine& eng, const LinearPaths& linear, int to) = 0;  // the linear op, whose output is value `to`
   virtual void unfold() = 0;
-  virtual const char* radial_mode(size_t& bytes) const = 0;  // of its own table
+  virtual size_t table_bytes() const = 0;
 };
 struct ConvBasisSpec {
   int h, y, r, out;  // the values read and written
@@ -2609,7 +2609,7 @@ struct ConvOp : Op {
   void unfold() override {
     if (basis_) basis_->unfold();
   }
-  const char* radial_mode(size_t& bytes) const override { return basis_ ? basis_->radial_mode(bytes) : nullptr; }
+  size_t basis_table_bytes() const override { return basis_ ? basis_->table_bytes() : 0; }
   void prepare(Engine& eng, const Graph& g) override {
     if (!eng.opt.spline) return basis_.reset();  // (the exact radial network)
     if (!basis_ && conv_basis_make()) {
