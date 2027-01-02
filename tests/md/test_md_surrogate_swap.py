@@ -427,7 +427,7 @@ def test_regional_blocks_with_several_swaps_agree_with_stored_sums(gap):
     from md.test_md_swap import chain
 
     at = chain(20)
-    model = load(variant_export("density"))
+    model = load(variant_export("density"), spline_tol=1e-10)  # the sums have radial tables of their own
     shell = ShellSurrogate(at, shells=1, cutoff=2.1)
     shell.J[0, 0, 1] = shell.J[0, 1, 0] = .01
     opts = dict(temperature=3000., blocks=30, steps=5, surrogate=shell, region_radius=2.4,
@@ -571,7 +571,7 @@ def test_separate_swaps_follow_serial_acceptances_on_the_same_draws(variant):
     from turbomace.md._swap_regions import _Regions
     from turbomace.md._swap_sums import SiteGraph
 
-    model = load(variant_export(variant))
+    model = load(variant_export(variant), spline_tol=1e-10)  # the sums have radial tables of their own
     at, seed, temperature = chain(24), 71, 850.
     zero = ShellSurrogate(at, shells=1, cutoff=2.1)
     kw = dict(surrogate=zero, temperature=temperature, blocks=24, steps=1,
@@ -610,7 +610,7 @@ def test_separate_swaps_follow_serial_acceptances_on_the_same_draws(variant):
         mixed += len(outcomes) == 2
         for out in (full, stored):
             np.testing.assert_array_equal(out.observations[b], state.numbers)
-            assert out.energies[b] == pytest.approx(initial, rel=0., abs=1.e-9)
+            assert out.energies[b] == pytest.approx(initial, rel=1.e-12, abs=1.e-9)
     assert 0 < accepted < proposed < attempts and mixed >= 1
     for out in (full, stored):
         assert (out.region_attempts, out.region_proposals, out.region_accepted) == (attempts, proposed, accepted)

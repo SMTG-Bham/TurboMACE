@@ -51,6 +51,15 @@
   time they act on a step. The matrix exponentials of `Melchionna` no longer
   make the host wait for the GPU. Results change by rounding.
 
+- The convolutions take less time on CPUs. Nodes with 72 and 96 cores need 6 to 34% less time per call for MACE-MPA-0 in
+  fp32 and 135 to 20,480 atoms, and 8 to 22% less for MACE-OFF23 small and 24 to 5,184 atoms of water. The first
+  convolution, whose input depends on the element alone, sums the last hidden layer of the radial network over the
+  edges of each neighbour element instead of forming the radial weights of every edge, and takes the linear layer behind
+  it along (`TM_CONV_BASIS`, `TM_CONV_FOLD`). In the later ones eight edges of an atom share the rows they read, and with
+  many radial weights, as in MACE-MPA-0, an atom takes its edges in the order of their lengths (`TM_CONV_ORDER`). The
+  places in the radial table, the spherical harmonics and the gradient of each edge are formed for 8 or 16 edges at a
+  time. On two sockets the threads of both finish the backward pass together. Results change by rounding.
+
 - CPU force calls take a block of 12 atoms through all operations between two convolutions before the next block, which
   keeps what they write in the caches. With 72 cores the calls take 7 to 25% less time in MACE-MPA-0 for 135 to 40,000
   atoms and 20 to 41% less in MACE-OFF23 small for 192 to 5,184 atoms of water. The values that only these operations
@@ -60,10 +69,10 @@
 - Force calls on CPUs take up to 15% less time, because the backward pass of the convolution reads less memory and
   forms the radial weights of an edge once. With 72 cores MACE-MPA-0 in fp32 takes 5% less time for 1,080 and 2,560
   atoms, 9% less for 5,000 and 12% less for 8,640, and MACE-OFF23 small 12 to 15% less from 1,536 atoms. An edge's term
-  of the sender gradient is now formed next to its receiver's gradient and summed over blocks of atoms, unless a thread
-  has few atoms, and builds with AVX-512 take all pairs of an instruction in one kernel. The sums take memory during
-  the backward pass, at most 8,192 rows per thread (`TM_CONV_WAVE`). Results change by rounding.
-  `TM_CONV_SEND_ROWS=0` and `TM_CONV_PASS=0` turn the two off.
+  of the sender gradient is now formed next to its receiver's gradient and summed over blocks of atoms, and builds with
+  AVX-512 take all pairs of an instruction in one kernel. The sums take memory during the backward pass, at most 8,192
+  rows per thread (`TM_CONV_WAVE`). Results change by rounding. `TM_CONV_SEND_ROWS=0` and `TM_CONV_PASS=0` turn the two
+  off.
 
 - Noise from counters (`MD(..., noise="hash")`, `domains=`, `GLE`, `QTB` and
   path integrals) takes one kernel on CUDA and one loop on the CPU instead of

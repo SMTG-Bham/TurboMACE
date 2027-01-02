@@ -181,8 +181,9 @@ def test_export_cli_writes_several_heads_with_fixed_features(case, tmp_path, cap
     for at in structures:
         at.info["total_charge"] = 1.0
         del at.info["total_spin"]
-    np.testing.assert_allclose(load(prog).compute(structures)["energy"],
-                               load(case["multi"]).compute(structures)["energy"], rtol=1e-12)
+    # fine tables: with fixed features the first convolution reads its input by element, from a table of its own
+    energy, multi = (load(p, spline_tol=1e-11).compute(structures)["energy"] for p in (prog, case["multi"]))
+    np.testing.assert_allclose(energy, multi, rtol=1e-12)
 
 
 def test_head_rows_reads_names_indices_and_integral_floats():

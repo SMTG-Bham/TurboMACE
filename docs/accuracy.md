@@ -351,6 +351,10 @@ column's maximum, as for cubic tables. When it fits `spline_mem_budget`, the
 grid is built to a tenth of `spline_tol` in fp64, for about 1.5 times the memory,
 and to half of it in fp32, where the rounding of the stored numbers comes on top.
 
+The first convolution on the CPU reads a table of the last hidden layer of the
+radial network instead of its weights, held to a quarter of these limits, which
+gives forces with the same errors.
+
 The table lists RMS errors against `radial="exact"` on the CPU over eight
 crystals, from 0.94 to 1.08 times the lattice constant (61 volumes each, 21 for
 MACE-MPA-0), at the default tolerance.
