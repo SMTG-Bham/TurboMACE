@@ -1081,12 +1081,17 @@ From 131,072 atoms, and before any tiles where memory is short, untiled calls ru
 linear map after it in blocks of atoms ([`TM_CONV_BLOCKS`](reference/configuration.md)). The largest SrTiO₃ cells
 that complete the three calls without tiles with MACE-MPA-0, measured on 1 January 2027:
 
-| GPU | Precision | Without blocks | With blocks |
-| --- | --- | --- | --- |
-| B200, 183 GB | fp32 | 2,756,840 atoms | 3,893,440 atoms |
-| B200, 183 GB | fp64 | 1,437,480 atoms | 2,109,375 atoms |
-| A100, 40 GB | fp32 | 552,960 atoms | 787,320 atoms |
-| A100, 40 GB | fp64 | 296,595 atoms | 425,920 atoms |
+| GPU | Precision | Without blocks | With blocks | With the harmonics in blocks too |
+| --- | --- | --- | --- | --- |
+| B200, 183 GB | fp32 | 2,756,840 atoms | 3,893,440 atoms | 4,423,680 atoms |
+| B200, 183 GB | fp64 | 1,437,480 atoms | 2,109,375 atoms | 2,372,760 atoms |
+| A100, 40 GB | fp32 | 552,960 atoms | 787,320 atoms | 925,965 atoms |
+| A100, 40 GB | fp64 | 296,595 atoms | 425,920 atoms | 486,680 atoms |
+
+Where a cell would need tiles even in blocks, the spherical harmonics of the edges stay in memory for one block at a time
+([`TM_SPH_BLOCKS`](reference/configuration.md), measured on 2 January 2027). Each pass of a convolution then makes them
+again, which costs 1 to 2% of a step but saves the tiles: 4,021,785 atoms in fp32 on the B200 take 1.68 instead of 2.51 s,
+and 455,625 atoms in fp64 on the A100 take 0.93 instead of 1.68 s.
 
 With 625,000 atoms on the B200, the peak of the whole GPU falls from 36.6 to 27.3 GiB in fp32 and from 64.6 to 46.0 GiB
 in fp64, and a step takes 229 instead of 228 ms and 402 instead of 401 ms. On the 40 GB A100 the fp32 cell fits without

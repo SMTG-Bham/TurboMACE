@@ -1022,7 +1022,7 @@ with both MBAR and WHAM after reading the COLVAR files.
 
 For repeated calls, use numerical tolerances where reductions can change summation order. For example, the CUDA D3 three-body force is reproducible to rounding, with reported differences up to 3 × 10⁻¹⁷ eV/Å.
 
-CUDA fp32 and fp64 results vary in the last bits between runs by default: the backward pass adds some gradients with atomic operations, whose order varies. Repeating a calculation, or an MD step, can then give forces that differ at the level of rounding, and long trajectories diverge from each other as any chaotic system does. Set `TM_DETERMINISTIC=1` before launching Python for runs that are identical bit for bit, at about 2 ms (fp32) or 3 ms (fp64) per call at 20,000 atoms. Model evaluations on CPU and on Metal are identical between runs by default.
+CUDA fp32 and fp64 results vary in the last bits between runs by default: the backward pass adds some gradients with atomic operations, whose order varies, in cells that run in [tiles](guide/large-systems.md) too. In tiles of MACE-MPA-0 on 200,000 to 11 million atoms, forces differed by up to 1.7 × 10⁻⁶ eV/Å in fp32 and 1.1 × 10⁻¹⁴ eV/Å in fp64. Repeating a calculation, or an MD step, can then give forces that differ at the level of rounding, and long trajectories diverge from each other as any chaotic system does. Set `TM_DETERMINISTIC=1` before launching Python for runs that are identical bit for bit, at about 2 ms (fp32) or 3 ms (fp64) per call at 20,000 atoms. Calls in tiles take 15 to 60% longer with it. Model evaluations on CPU and on Metal are identical between runs by default.
 
 SM80 graph replacement keeps the current geometry, neighbour list and
 output addresses for the eager call. Capture records the same operations
