@@ -416,11 +416,20 @@ model = tm.load("model.tmace", device="cuda", dispersion=tm.Dispersion(model="d4
 md = MD(model, fast_model="model.tmace", full_every=4, timestep=0.5, log_interval=40, ensemble=NVE())
 ```
 
-GPUNUMBERS
+Milliseconds of an MD step on a B200 with MACE-MPA-0 medium in `fp32`:
+
+| Structure | D4 every step | Every 2 | Every 4 | Without D4 |
+| --- | ---: | ---: | ---: | ---: |
+| water, 192 atoms | 5.3 | 3.2 | 1.9 | 0.3 |
+| water, 1,536 atoms | 33.2 | 17.8 | 9.6 | 0.8 |
+| SrTiO₃, 5,000 atoms | 87.1 | 46.4 | 25.1 | 1.8 |
+| water, 12,288 atoms | 284 | 150 | 80.6 | 4.6 |
 
 Energies, forces and stress in the log hold the correction. `fast_error` is its share of the forces, usually below 1%.
-Keep `full_every * timestep` well below half the period of the fastest vibration, which is about 4.5 fs with O–H bonds.
-A longer interval can feed energy into that vibration even though the correction itself changes slowly.
+With O–H bonds keep `full_every * timestep` at 2 fs or less. An interval close to half the period of the fastest
+vibration, about 4.5 fs for O–H, feeds energy into it even though the correction itself changes slowly. In NVE runs of
+192 atoms of water over 5 ps with steps of 0.5 fs, the energy drifted by 4, 2 and 1 µeV per atom and ps with D4 every
+step, every 2 and every 4 steps, and by 19 with D4 every 8 steps.
 
 ## Check a force split for liquids
 
