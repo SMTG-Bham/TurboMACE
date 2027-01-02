@@ -9303,6 +9303,7 @@ bool conv_whole_all(CudaEngineImpl& E) {
 }
 
 bool conv_tiles_atomic(CudaEngineImpl& E, int64_t rows) {
+  if (!conv_atomic_on()) return false;  // (also where no conv's input needs a gradient: the forces' sums follow)
   for (const auto& op : E.ops)
     if (auto* cv = dynamic_cast<CConv*>(op.get()); cv && E.val(cv->in[0]).needs_grad && !cv->tiles_planned(E, rows)) return false;
   return true;
