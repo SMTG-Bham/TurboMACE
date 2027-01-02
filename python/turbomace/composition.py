@@ -33,8 +33,8 @@ def without_correction(*models):
     try:
         yield
     finally:
-        for model, model.dispersion, model._dispersion_state in kept:
-            pass
+        for model, dispersion, state in kept:
+            model.dispersion, model._dispersion_state = dispersion, state
 
 
 class SumModel:
