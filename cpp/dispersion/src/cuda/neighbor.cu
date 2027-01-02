@@ -37,11 +37,17 @@ __device__ __forceinline__ void decode_image(long long m, const ImageBox& box, i
   c = static_cast<int>(rest - m1 * s2) - box.range[2];
 }
 
-// Canonical ATM anchor: site (j, n) is "upper" relative to centre (i, 0) when
-// j > i, or j == i and n is lexicographically positive. The order is
-// translation compatible, so each triangle has exactly one anchor at which
-// both other vertices are upper.
-__device__ __forceinline__ bool upper_site(int i, int j, int a, int b, int c) {
+// Canonical ATM anchor: site (j, n) is "upper" relative to centre (i, 0) when it lies further along the first cell
+// vector, in whole steps of 2^-36 of it, or else when j > i, or j == i and n is lexicographically positive. The order
+// is translation compatible, so each triangle has exactly one anchor at which both other vertices are upper. The upper
+// sites of every centre fill one half of its sphere, in which five of eight pairs of sites are within the cutoff of
+// each other. With j > i alone it would be fewer than half, as the sites of the first atoms fill the whole sphere.
+__device__ __forceinline__ long long along(const BandSpec& bands, math::Vec3 x) {
+  return llrint((x.x * bands.axis[0] + x.y * bands.axis[1] + x.z * bands.axis[2]) * 68719476736.0);
+}
+__device__ __forceinline__ bool upper_site(long long from, long long to, int i, int j, int a, int b, int c) {
+  const long long site = to + static_cast<long long>(a) * 68719476736LL;
+  if (site != from) return site > from;
   return j > i || (j == i && (a > 0 || (a == 0 && (b > 0 || (b == 0 && c > 0)))));
 }
 
@@ -76,18 +82,21 @@ __global__ void count_kernel(GeometryView g, ImageBox box, BandSpec bands, int* 
   if (warp >= g.n) return;
   const int i = warp;
   const math::Vec3 xi = load(g.pos, i);
+  const long long from = along(bands, xi);
   const long long total = box.images * g.n;
   int count0 = 0, count1 = 0, count2 = 0, count3 = 0;
   double min_r2 = DBL_MAX;
   for (long long t = lane; t < total; t += kWarp) {
     int j, a, b, c;
     double r2;
-    const int band = classify(g, box, bands, i, xi, t, j, a, b, c, r2);
+    int band = classify(g, box, bands, i, xi, t, j, a, b, c, r2);
     min_r2 = fmin(min_r2, r2);
+    const bool up = in_atm_view(band, bands) && upper_site(from, along(bands, load(g.pos, j)), i, j, a, b, c);
+    if (band > bands.whole && !up) band = -1;
     count0 += band == 0;
     count1 += band == 1;
     count2 += band == 2;
-    count3 += in_atm_view(band, bands) && upper_site(i, j, a, b, c);
+    count3 += up;
   }
   for (int offset = kWarp / 2; offset > 0; offset /= 2) {
     count0 += __shfl_down_sync(kFullMask, count0, offset);
@@ -140,7 +149,8 @@ __global__ void totals_kernel(const int* __restrict__ counts, int n, BandSpec ba
 }
 
 // Warp-aggregated append of one candidate per lane into its band, recording
-// upper ATM sites (row-relative edge offsets) in the canonical-anchor list.
+// upper ATM sites (row-relative edge offsets) in the canonical-anchor list,
+// unless ``upper`` is null because the row has no other sites.
 __device__ __forceinline__ void append(int band, int4 record, bool up, long long row, unsigned below,
                                        long long& cursor0, long long& cursor1, long long& cursor2,
                                        long long& cursor_up, int4* __restrict__ edges,
@@ -154,7 +164,7 @@ __device__ __forceinline__ void append(int band, int4 record, bool up, long long
   if (band == 1) position = cursor1 + __popc(mask1 & below);
   if (band == 2) position = cursor2 + __popc(mask2 & below);
   if (position >= 0) edges[position] = record;
-  if (up) upper[row + cursor_up + __popc(mask_up & below)] = static_cast<int>(position - row);
+  if (up && upper != nullptr) upper[row + cursor_up + __popc(mask_up & below)] = static_cast<int>(position - row);
   cursor0 += __popc(mask0);
   cursor1 += __popc(mask1);
   cursor2 += __popc(mask2);
@@ -169,6 +179,7 @@ __global__ void fill_kernel(GeometryView g, ImageBox box, BandSpec bands,
   if (warp >= g.n) return;
   const int i = warp;
   const math::Vec3 xi = load(g.pos, i);
+  const long long from = along(bands, xi);
   long long cursor0 = row_ptr[i];
   long long cursor1 = cursor0 + counts[4 * i];
   long long cursor2 = cursor1 + counts[4 * i + 1];
@@ -181,8 +192,8 @@ __global__ void fill_kernel(GeometryView g, ImageBox box, BandSpec bands,
     double r2;
     const int band = t < total ? classify(g, box, bands, i, xi, t, j, a, b, c, r2) : -1;
     const int4 record = make_int4(j, a, b, c);
-    append(band, record, in_atm_view(band, bands) && upper_site(i, j, a, b, c), row_ptr[i], below,
-           cursor0, cursor1, cursor2, cursor_up, edges, upper);
+    const bool up = in_atm_view(band, bands) && upper_site(from, along(bands, load(g.pos, j)), i, j, a, b, c);
+    append(band > bands.whole && !up ? -1 : band, record, up, row_ptr[i], below, cursor0, cursor1, cursor2, cursor_up, edges, upper);
   }
 }
 
@@ -272,6 +283,7 @@ __global__ void cell_count_kernel(GeometryView g, CellGrid grid, BandSpec bands,
   if (warp >= g.n) return;
   const int i = warp;
   const math::Vec3 xi = load(g.pos, i);
+  const long long from = along(bands, xi);
   const int4 wi = wrap[i];
   int count0 = 0, count1 = 0, count2 = 0, count3 = 0;
   double min_r2 = DBL_MAX;
@@ -285,11 +297,13 @@ __global__ void cell_count_kernel(GeometryView g, CellGrid grid, BandSpec bands,
       if (j == i && a == 0 && b == 0 && c == 0) continue;
       const double r2 = math::norm2(math::site_displacement(xi, load(g.pos, j), a, b, c, g.cell));
       min_r2 = fmin(min_r2, r2);
-      const int band = band_of(r2, bands);
+      int band = band_of(r2, bands);
+      const bool up = in_atm_view(band, bands) && upper_site(from, along(bands, load(g.pos, j)), i, j, a, b, c);
+      if (band > bands.whole && !up) band = -1;
       count0 += band == 0;
       count1 += band == 1;
       count2 += band == 2;
-      count3 += in_atm_view(band, bands) && upper_site(i, j, a, b, c);
+      count3 += up;
     }
   });
   for (int offset = kWarp / 2; offset > 0; offset /= 2) {
@@ -319,6 +333,7 @@ __global__ void cell_fill_kernel(GeometryView g, CellGrid grid, BandSpec bands,
   if (warp >= g.n) return;
   const int i = warp;
   const math::Vec3 xi = load(g.pos, i);
+  const long long from = along(bands, xi);
   const int4 wi = wrap[i];
   long long cursor0 = row_ptr[i];
   long long cursor1 = cursor0 + counts[4 * i];
@@ -343,8 +358,8 @@ __global__ void cell_fill_kernel(GeometryView g, CellGrid grid, BandSpec bands,
         }
       }
       const bool up = in_atm_view(band, bands) &&
-                      upper_site(i, record.x, record.y, record.z, record.w);
-      append(band, record, up, row_ptr[i], below, cursor0, cursor1, cursor2, cursor_up, edges, upper);
+                      upper_site(from, along(bands, load(g.pos, record.x)), i, record.x, record.y, record.z, record.w);
+      append(band > bands.whole && !up ? -1 : band, record, up, row_ptr[i], below, cursor0, cursor1, cursor2, cursor_up, edges, upper);
     }
   });
 }
@@ -460,7 +475,7 @@ double NeighborGraph::finish_build(const GeometryView& g, const BandSpec& bands)
   const long long bits = static_cast<long long>(scalars[3]);
   std::memcpy(&min_r2, &bits, sizeof(min_r2));
   edges_.resize(static_cast<std::size_t>(total_edges_));
-  upper_.resize(bands.view_band[kViewAtm] < 0 ? 0 : static_cast<std::size_t>(total_edges_));
+  upper_.resize(bands.view_band[kViewAtm] < 0 || bands.whole < 0 ? 0 : static_cast<std::size_t>(total_edges_));
   return min_r2;
 }
 
@@ -474,7 +489,7 @@ double NeighborGraph::build_brute_force(const GeometryView& g, const ImageBox& b
   if (total_edges_ > 0) {
     fill_kernel<<<warp_blocks(g.n), threads, 0, stream_>>>(g, box, bands, row_ptr_.data(),
                                                            counts_.data(), edges_.data(),
-                                                           upper_.data());
+                                                           upper());
     VF_LAUNCH_CHECK(stream_);
   }
   return min_r2;
@@ -517,7 +532,7 @@ double NeighborGraph::build_cell_bins(const GeometryView& g, const CellGrid& gri
   if (total_edges_ > 0) {
     cell_fill_kernel<<<warp_blocks(g.n), threads, 0, stream_>>>(
         g, grid, bands, bin_key_.data(), sorted_atom_.data(), wrap_.data(), bin_start_.data(),
-        row_ptr_.data(), counts_.data(), edges_.data(), upper_.data());
+        row_ptr_.data(), counts_.data(), edges_.data(), upper());
     VF_LAUNCH_CHECK(stream_);
   }
   return min_r2;
@@ -525,7 +540,7 @@ double NeighborGraph::build_cell_bins(const GeometryView& g, const CellGrid& gri
 
 GraphView NeighborGraph::view() const noexcept {
   return {row_ptr_.data(), edges_.data(), len_[kViewCn].data(), len_[kViewPair].data(),
-          len_[kViewAtm].data(), upper_.data(), counts_.data()};
+          len_[kViewAtm].data(), upper(), counts_.data()};
 }
 
 void NeighborGraph::download(std::vector<long long>& row_ptr, std::vector<int4>& edges) const {

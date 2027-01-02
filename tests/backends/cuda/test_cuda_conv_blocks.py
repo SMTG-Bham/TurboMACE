@@ -186,6 +186,60 @@ def test_harmonics_of_one_block_keep_the_bits(tmp_path, variant_cases, variant):
                     np.testing.assert_allclose(v[n], v[0], rtol=0, atol=tol, err_msg=key)
 
 
+_LAST = r"""
+import os
+import sys
+import numpy as np
+from turbomace import load
+from turbomace.neighbors import build_graph
+from support.halo_helpers import _cell
+from support.helpers import sample_structures
+
+out = {}
+for precision in ("fp32", "fp64", "mixed"):
+    model = load(sys.argv[2], device="cuda", precision=precision)
+    for name, frames in (("cell", [sample_structures()[0] * (7, 7, 7)]), ("batch", [_cell(reps=8), *sample_structures()])):
+        graph = build_graph(frames, model.r_max, model.species_of)[0]  # 5,488 atoms, and a batch of more than 4,096
+        os.environ["TM_CONV_BLOCKS"] = "7"
+        for last in (0, 1, 0, 1):
+            os.environ["TM_LAST_BLOCKS"] = str(last)
+            for _ in range(3):  # (the later calls replay a captured graph)
+                r = model.compute_graph(graph, node_energy=True)
+            report = model.engine.memory_report()
+            key = f"{precision}/{name}"
+            for k in ("energy", "node_energy", "forces", "dE_dstrain"):
+                out.setdefault(f"{key}/{k}", []).append(np.array(r[k]))
+            out.setdefault(f"{key}/info", []).append([report["last_blocks"], report["node_arena_used"]])
+            out.setdefault(f"{key}/alone", []).append(model.compute_graph(graph, forces=False, virial=False)["energy"])
+np.savez(sys.argv[1], **out)
+"""
+
+
+@pytest.mark.parametrize("variant, rounding", [
+    *((v, 0) for v in ("residual", "density", "agnesi_zbl", "hidden_l2", "nonlinear")),
+    *((v, 1) for v in ("three_layers", "bias_readout_multihead"))])  # (cuBLAS, whose last bits vary with the rows of a call)
+def test_last_layer_in_blocks_keeps_the_energies(tmp_path, variant_cases, variant, rounding):
+    """TM_LAST_BLOCKS: each block of the last layer runs forward and then backward. Every atom's energy keeps its bits where
+    the last readouts do not take cuBLAS, and the gradients change by the order of their atomic additions."""
+    variant_cases(variant)[0][0].save(str(tmp_path / "model.tmace"))
+    run_python(_LAST, tmp_path / "last.npz", tmp_path / "model.tmace", cwd=ROOT, timeout=900,
+               env=python_env({}, remove=["TM_CONV_BLOCKS", "TM_LAST_BLOCKS", "TM_DETERMINISTIC", "TM_CONV_ATOMIC"]))
+    with np.load(tmp_path / "last.npz") as f:
+        for key in f.files:
+            v = f[key]
+            if key.endswith("/info"):
+                assert v[0, 0] == v[2, 0] == 0 and v[1, 0] == v[3, 0] == 7, key
+                # (a little more where three small layers have their peak below the last one)
+                assert v[1, 1] <= v[0, 1] * (1.01 if variant == "three_layers" else 1) and v[0, 1] == v[2, 1], key
+                continue
+            fp64 = key.startswith("fp64")
+            tol = (1e-11 if fp64 else 2e-5) if key.endswith(("/forces", "/dE_dstrain")) else \
+                rounding * (1e-13 if fp64 else 1e-6)
+            tol *= max(1, np.abs(v[0]).max())
+            for n in (1, 2, 3):
+                np.testing.assert_allclose(v[n], v[0], rtol=0, atol=tol, err_msg=key)
+
+
 _SHORT = r"""
 import sys
 import numpy as np

@@ -79,6 +79,19 @@ template <class Real>
 void launch_pencil_pair(const PencilView& v, const ModelView& m, double cutoff, const double* w, const double* dw,
                         const Real* u, Real* dEdcn, const AccumView& acc, cudaStream_t stream);
 
+// The pair term of D4, whose weights also depend on the charges (``dwq`` is their derivative), in double precision. With
+// ``dw`` the derivatives by coordination number and charge are added to acc.g and acc.gq, in the order of the atoms.
+void launch_pencil_pair_d4(const PencilView& v, const ModelView& m, double cutoff, const double* w, const double* dw,
+                           const double* dwq, const double* u, const AccumView& acc, cudaStream_t stream);
+
+// ``values`` with ``kRefPad`` numbers for each atom in the grid's order, from ``by_atom``.
+void launch_to_grid(const PencilView& v, const double* by_atom, double* values, cudaStream_t stream);
+
+// ``by_atom`` from ``values`` in the grid's order, and the sum of both in that order.
+void launch_to_atoms(const PencilView& v, const double* values, double* by_atom, cudaStream_t stream);
+template <class Real>
+void launch_add_by_atom(const PencilView& v, const double* by_atom, Real* values, cudaStream_t stream);
+
 // The gradient and virial through the coordination numbers.
 template <class Real>
 void launch_pencil_cn_reverse(const PencilView& v, const ModelView& m, double cutoff, const Real* dEdcn,
