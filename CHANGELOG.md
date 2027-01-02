@@ -2449,6 +2449,12 @@
 
 ### Fixes
 
+- `domains=` over several ranks raises `NotImplementedError` for a model with a dispersion correction. Polar, MACELES
+  and MACEField models ran without an error and returned wrong energies and forces: each rank evaluated the correction
+  for its own atoms and ghosts as if they filled the whole cell. For 512 molecules of water on two ranks, D3 was off by
+  0.3 eV of 51 eV and forces by up to 0.02 eV/Å. Release 0.1.1 is affected with polar and MACELES models on CUDA: run
+  them on one GPU without `domains=` there, or without the correction. Other models raised an error about the
+  periodicity. With one rank, all models now give the result of `compute`.
 - A restarted PLUMED bias must reproduce the bias energy its checkpoint saved (1e-10 relative), or the PIMD driver
   raises at the restart. Before, a checkpoint whose HILLS snapshot had lost or repeated a hill, or held another
   walker's history, resumed silently. Walkers whose METAD deposits at the checkpoint step, or sets the HILLS `FMT=`,
