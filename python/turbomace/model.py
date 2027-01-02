@@ -689,7 +689,7 @@ class TurboMACE:
             self._dispersion_state = _DispersionState(dispersion, self.atomic_numbers, target,
                                                       single=self.is_cuda and precision != "fp64")
             if self.device == "cpu" and (dispersion.atm or dispersion.model == "d4"):
-                self.engine.auto_threads = False  # the last bits of these sums depend on the thread count
+                self.engine.auto_threads = False  # with lists the last bits depend on the thread count
         if elements is not None:
             self.engine.set_present_elements(self.species_of(elements).tolist())
             prepare = getattr(self.engine, "prepare", None) if self.is_cuda else None

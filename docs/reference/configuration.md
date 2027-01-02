@@ -457,7 +457,7 @@ structures or between two models, calls that take longer than 150 empty loops (a
 with 96 threads), models with long-range terms, domains of a decomposition, D4, and D3 with
 the three-body term. `model.engine.host_threads` gives the count of the last call.
 Energies, forces and stress have the same bits with any number of threads, apart from the
-last digits of D4 and the three-body term.
+last digits of D4 and the three-body term with a neighbour list (`TM_D3_LIST=1`, `TM_ATM_SIMD`).
 
 `model.num_threads = 8` sets a fixed OpenMP count for inference, host neighbour search and
 host dispersion. `0` returns to the default, and `TM_AUTO_THREADS=0` turns the search off
