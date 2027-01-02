@@ -3016,7 +3016,8 @@ struct ConvOp : Op {
   }
   // Whether the backward goes over the senders. Over the receivers a task reads its own nodes' dE/dout alone, where the
   // other way reads that of all neighbours, but writes rows of dE/dH that another thread may sum. Measured with 72
-  // threads, the rows pay off from about 50 atoms per thread for rows of 2 kB, and from 10 for rows of 384 bytes.
+  // threads, the rows pay off from about 50 atoms per thread for rows of 512 values, and from 10 for rows of 96, in
+  // fp32 and fp64.
   bool by_sender(int64_t N) const {
     const int mode = conv_send_rows();
     if (mode > 0) return mode == 2;
@@ -3025,7 +3026,7 @@ struct ConvOp : Op {
 #else
     const int64_t threads = 1;
 #endif
-    return 40 * N < threads * ir_in.dim * int64_t(sizeof(real));
+    return 10 * N < threads * ir_in.dim;
   }
   // The pass of backward_blocks with a task per sender, which forms the sender's rows one after the other and adds each
   // to dE/dH: the same sums in the same order.
