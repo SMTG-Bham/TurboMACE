@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Linear layers in fp32 use the tensor-core instruction of data-centre Blackwell cards (`tcgen05.mma`) from 512 atoms,
+  on B200, GB200, B300 and GB300. On a B200, MACE-MPA-0 and MACE-OMAT-0 medium take 7 to 16% less time for 625 to
+  40,000 atoms of SrTiO₃, with 70 to 78 MiB more GPU memory, and MACE-OFF23 small 8 to 16% less for 1,029 to 5,184
+  atoms of water. Forces are closer to fp64 than before. The other three cards were not tested. Results change by
+  rounding, and `TM_LIN_TC5=0` returns to the earlier kernels.
+
 - LAMMPS on several GPUs of one machine copies the halo from GPU to GPU, also without a GPU-aware MPI, instead of
   through host memory. On two B200s a step with MACE-MPA-0 medium takes 24 to 48% less time in fp32 and 31 to 57% less
   in fp64 for 5,000 to 320,000 atoms, and from 40,000 atoms two GPUs are 1.4 to 1.55 times as fast as one. Results are
@@ -98,6 +104,12 @@
   layer runs once for each tile, its backward pass right after its forward pass, and every call holds the edge geometry
   of one tile. Results are the same bits. `TM_TILE_LAST=0` runs the last layer twice again, and
   `engine.tile_geometry = 0` holds the geometry of the whole graph.
+- Cells that run in tiles on CUDA take 13 to 37% less time. Each tile adds its gradients and forces to the sending atoms
+  directly, as calls without tiles do, and no longer writes them for every edge and sums them over sorted lists. With
+  MACE-MPA-0 and SrTiO₃ in fp32, 5,000,000 atoms take 2.74 instead of 3.22 s on a B200, and 2,560,000 atoms 3.95 instead
+  of 6.08 s on a 40 GB A100. The peak of the GPU falls by 1 to 11 GiB. Forces and stress then differ in the last
+  bits from run to run, as they do without tiles. `TM_DETERMINISTIC=1` keeps the sums over lists, and so does
+  `TM_TILE_ATOMIC=0`.
 - The CUDA backward of the symmetric contraction writes the gradient of its input over the input, in calls without tiles
   on more than 4,096 atoms (`TM_GRAD_IN_PLACE=0` for separate memory). Results are unchanged. Together with 8 blocks,
   node arrays for three elements in fp32 take 23.1 instead of 38.7 KB per atom for MACE-MPA-0 and 13.6 instead of
@@ -108,6 +120,12 @@
   the memory of dE/dvec, which is free until the backward pass (`TM_EDGE_SHARE=0` for separate memory). Results are
   unchanged. With the smaller buffers SrTiO3 with 20,000 to 70,000 atoms takes 4 to 6% less memory with MACE-MPA-0 on a
   B200, and a step with a new list takes up to 21% less time (8,640 atoms, fp64).
+- Cells that are 12 to 18% larger run without tiles on CUDA. Where a call would need tiles otherwise, the spherical
+  harmonics stay in memory for one block of atoms at a time, and each pass of a convolution makes them again from the
+  edge vectors (`TM_SPH_BLOCKS`). With MACE-MPA-0 and SrTiO3, 4.42 instead of 3.89 million atoms (fp32) and 2.37 instead
+  of 2.11 million (fp64) fit on a B200, and 925,965 instead of 787,320 and 486,680 instead of 425,920 on a 40 GB A100.
+  Cells just above the old limit take 33 to 45% less time. The choice between tiles and none no longer alternates
+  between calls with new neighbour lists near the limit.
 - Element pairs whose covalent radii have the same sum to 2⁻⁴⁰ Å share a radial table. Sums that differed by
   rounding had separate tables. The CPU's search for cubic tables starts from the neighbouring segment and takes
   about half the time (`TM_GRID_NEIGHBOUR=0` for the previous search).

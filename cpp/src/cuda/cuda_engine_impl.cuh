@@ -54,6 +54,7 @@ namespace cub = CUB_NS_QUALIFIER;
 #include "cuda_resources.hpp"
 #include "cuda_target.hpp"
 #include "cuda_compile.hpp"
+#include "cuda_tc5.hpp"
 #include "cuda_math.cuh"
 #include "cuda_math_source.hpp"
 #include "turbomace/env.hpp"
@@ -383,6 +384,9 @@ struct COp {
   // products): its bytes (0: none), and freeing it. The op does without it, or allocates it again.
   virtual int64_t large_held() const { return 0; }
   virtual void release_large(CudaEngineImpl&) {}
+  // The op's own lists of the whole graph's edges, which only an untiled call reads (CConv's groups by sender element)
+  virtual int64_t lists_held() const { return 0; }
+  virtual void release_lists(CudaEngineImpl&) {}
   // A workspace of so many elements (0: none) for an untiled call of N nodes. The op fills it in its forward and it is
   // read up to the forward of `last` (set to this op by the caller). The backward of `last` fills it again, with nothing
   // kept from the first time, and it is read up to this op's. Node values are few at both ends of a call, so the plan
@@ -529,6 +533,23 @@ struct CudaEngineImpl {
   int n_sm = 108;
   bool sm80 = false, sm100 = false;
   bool blas_linears = false;  // pre-Ampere device or PTX image
+#if !defined(__HIPCC__)
+  // Products on tcgen05 (cuda_tc5.hpp): data-centre Blackwell, plain fp32 (tc5_wanted, tc5_on)
+  struct Tc5 {
+    // a matrix split and packed for the kernel (tc5_pack): k inputs to n outputs
+    struct Pack {
+      const unsigned char* w = nullptr;
+      const float* f = nullptr;
+      int64_t k = 0, n = 0;
+    };
+    std::string arch;  // NVRTC's target with the instruction (empty: the card has none, or TM_LIN_TC5=0)
+    bool tried = false, ready = false;
+    cuda_detail::DriverModule module[3];  // one term per output; several; one of 192 inputs
+    CUfunction kernel[3] = {};
+    // by the fp32 matrix a product names (LinGemm::B, lsm::Term::w), and whether the product transposes it
+    std::map<std::pair<const void*, bool>, Pack> packs;
+  } tc5;
+#endif
   // The opt-in search shares one set of compiled candidates. Graph executables
   // are invalidated separately on each change of launch configuration.
   struct ForwardSchedule {
@@ -627,7 +648,26 @@ struct CudaEngineImpl {
   bool block_short = false;
   int64_t blocks_planned = 0;  // in the current plan (memory_report: conv_blocks)
   int64_t block_size(int64_t N) const;
-  bool blocks_fit(const std::function<int64_t()>& need, double avail);
+  // Rows of receivers whose edges' harmonics are in memory at a time (TM_SPH_BLOCKS), 0: those of the whole graph. Where
+  // only convolutions in blocks read them, each pass of a convolution makes a block's harmonics anew from the edge
+  // vectors, with the arithmetic of k_geom. Unset, only where the graph would not fit otherwise (sph_short). Set by the
+  // plan; sph_dry: by the last plan or dry run, for the estimates.
+  int64_t sph_rows = 0, sph_dry = 0;
+  bool sph_short = false;
+  bool sph_whole = false;  // a convolution planned in blocks ran whole: the plans keep the whole graph's from then on
+  int64_t sph_slots(int64_t rows, int64_t N, int64_t Ne) const;  // edges whose harmonics are in memory
+  int64_t sph_need(int64_t N, int64_t Ne, bool grads) const;  // estimated bytes of the harmonics and their gradient
+  void sph_block(int64_t r0, int64_t r1);  // the harmonics of the rows [r0, r1), still indexed by the edge's number
+  void sph_all();  // those of the whole graph, for a convolution that cannot take its blocks
+  // `way`: which of them the last call took (0 plain, 1 more blocks, 2 the harmonics in blocks too, -1 none), then this
+  // one. That way may take 5% more, a third of the margin: the margin is for what the estimate leaves out, and the last
+  // call has allocated that. The free memory varies a little between calls (20 MiB with 27,648 atoms on a B200), and the
+  // choice must not change with it (every second call took tiles).
+  bool blocks_fit(const std::function<int64_t()>& need, double avail, int& way);
+  int untiled_way = -1, ckpt_way = -1;  // (of choose_tile_rows and choose_checkpoint)
+  // Bytes of the graph's edge arrays that an untiled call has yet to make: after a tiled call the next graph comes
+  // without them (counts_only)
+  int64_t edges_missing(int64_t Ne) const;
   std::vector<std::vector<std::pair<fp*, int64_t>>> zero_before;  // per op
   std::vector<std::pair<fp*, int64_t>> zero_init;
   bool checkpoint = false;                  // replay each layer's internals before its backward; this call
@@ -659,7 +699,7 @@ struct CudaEngineImpl {
   std::vector<Tile> tiles;
   DBuf<int32_t> t_snodes, t_sedges;  // per tile: senders of its edges and their edges, grouped by sender
   DBuf<int64_t> t_sptr;
-  // graph version, tile_rows, how the lists are held (0 kept, 1 lazy, 2 not built: owned_view) and covered rows
+  // graph version, tile_rows, how the lists are held (0 kept, 1 lazy, 2 not built: owned_view, tile_ga) and covered rows
   int64_t tile_key[4] = {-1, -1, -1, -1};
   // owned rows: when a graph of owned_total rows is built, the rows from owned_rows on (input order) are
   // ghosts: they sort after the owned rows, and when every interaction layer is tiled the tiles cover only the
@@ -671,6 +711,10 @@ struct CudaEngineImpl {
   // the current view is the one tile of a domain's owned rows and holds every edge of the graph (TM_HALO_WHOLE)
   bool owned_view() const;
   void whole_lists(int64_t rows);  // its sender lists, when build_tiles left them out
+  // TM_TILE_ATOMIC: every conv of a tiled call adds its tile's dE/dH to the senders in the receiver pass, and so do the
+  // tile's forces, as in an untiled call. No per-edge dE/dH rows (choose_ghbuf) and no sender lists of the tiles then
+  bool tiles_atomic(int64_t rows);  // for tiles of so many rows, with the offload chosen (h_offload)
+  bool tile_ga = false;             // this call
   bool whole_view = false;     // set by a conv while it runs that tile as an untiled graph
   DBuf<fp> tile_arena;
   struct TSeg {
@@ -913,7 +957,7 @@ struct CudaEngineImpl {
   DBuf<char> lz_tmp;
   // lazy_lists: this tile's sender lists into set b (0: ts_*, 1: ts_*1) and the view; senders of its edges by the
   // global edge id (nullptr: gv.sender)
-  void tile_lists(const Tile& t, int b = 0, const int32_t* snd = nullptr);
+  void tile_lists(const Tile& t, int b = 0, const int32_t* snd = nullptr, bool now = false);  // now: kept lists too
   void bind_lists(int b);  // the view's sender lists from set b
   bool choose_lazy(int64_t N, int64_t Ne, bool grads, int64_t rows, bool quiet = false);
   void tile_view(const Tile& t) {
@@ -1100,6 +1144,11 @@ struct CudaEngineImpl {
   int64_t large_held() const {
     int64_t b = 0;
     for (const auto& op : ops) b += op->large_held();
+    return b;
+  }
+  int64_t lists_held() const {
+    int64_t b = 0;
+    for (const auto& op : ops) b += op->lists_held();
     return b;
   }
   // The large optional buffers were sized beside the plan of a graph of about this size: a plan for a larger or a
@@ -1733,6 +1782,25 @@ struct LinGemm {
 };
 // (dry: only whether the call would take the products, nothing launched; sc: LinScale)
 bool lin_gemms(CudaEngineImpl& E, const std::vector<LinGemm>& g, const LinScale* sc = nullptr, bool dry = false, bool trim40 = false);
+#if defined(__HIPCC__)
+inline bool tc5_wanted(const CudaEngineImpl&) { return false; }
+inline void tc5_card(CudaEngineImpl&) {}
+inline void tc5_prefetch(CudaEngineImpl&) {}
+inline void tc5_prepare(CudaEngineImpl&) {}
+#else
+// cuda_node_ops.cu, products on tcgen05 (cuda_tc5.hpp). tc5_card: whether the card has the instruction. tc5_wanted: this
+// engine would use it. tc5_prefetch, tc5_prepare: compile the kernels. tc5_on: this call takes them. tc5_pack: nb
+// matrices B, [k][n] or (trans) [n][k], as the kernel's weights, tc5_bytes and tc5_factors each.
+void tc5_card(CudaEngineImpl& E);
+void tc5_prefetch(CudaEngineImpl& E);
+void tc5_prepare(CudaEngineImpl& E);
+bool tc5_wanted(const CudaEngineImpl& E);
+bool tc5_on(const CudaEngineImpl& E);
+inline int64_t tc5_bytes(int64_t k, int64_t n) { return (n + 127) / 128 * ((k + 63) / 64) * tc5::HALF; }
+inline int64_t tc5_factors(int64_t k, int64_t n) { return (n + 127) / 128 * k; }
+template <class T>
+void tc5_pack(CudaEngineImpl& E, const T* B, int64_t nb, int64_t k, int64_t n, bool trans, unsigned char* w, float* f);
+#endif
 // cuda_node_ops.cu, mixed precision (#746, fp32): mx_split_b writes B [k, n] (row-major) as split-fp16 weights for
 // k_lin_mx ([n][k] high halves at w, the low ones at w + hoff) and their exponent to *sh (amax: scratch), all on the
 // stream; mx_gemms: each distinct C (row stride n) = the sum of its entries' A B on k_lin_mx (B: such weights, their
@@ -1770,6 +1838,7 @@ bool conv_loc_env();
 bool conv_order_env();  // the conv forward walks each receiver's edges in spline-row order (TM_CONV_ORDER)
 bool edge_share_env();  // dE/dvec's buffer holds working memory until the backward pass (TM_EDGE_SHARE)
 bool conv_whole_all(CudaEngineImpl& E);  // every conv of a domain's owned_view adds dE/dH in its receiver pass
+bool conv_tiles_atomic(CudaEngineImpl& E, int64_t rows);  // every conv can in tiles of so many rows
 bool conv_atomic_on();   // conv dE/dH by atomics in the receiver pass (untiled; unless TM_DETERMINISTIC=1)
 bool conv_ghskip_env();  // TM_CONV_GHSKIP: no per-edge dE/dH rows past the cutoff (default on)
 int64_t conv_loc_bytes(const CudaEngineImpl& E, int64_t edges, bool untiled_grads = false);

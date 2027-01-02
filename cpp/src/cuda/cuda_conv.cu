@@ -1371,26 +1371,28 @@ __global__ void k_basis_hz(int64_t N, int C, const fp* __restrict__ H, const int
 }
 // per path p (columns w_off[p] - lo + [0, C)): Qf[p][z Kp + k][c] = cg[p] X[k][w_off[p] - lo + c] h_z[c] (X
 // unrounded, one rounding; zero for k >= K) and its transpose Qt[p][c][z Kp + k]
+template <class Out>
 __global__ void k_basis_q(int np, int Z, int K, int Kp, int64_t ncol, int C, const double* __restrict__ X,
                           const fp* __restrict__ hz, const int64_t* __restrict__ woff, const fp* __restrict__ cg,
-                          fp* __restrict__ Qf, fp* __restrict__ Qt) {
+                          Out* __restrict__ Qf, Out* __restrict__ Qt) {
   const int64_t ZK = int64_t(Z) * Kp;
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (i >= int64_t(np) * ZK * C) return;
   const int64_t p = i / (ZK * C), rem = i - p * ZK * C, zk = rem / C;
   const int c = int(rem - zk * C);
   const int z = int(zk / Kp), k = int(zk - int64_t(z) * Kp);
-  const fp v = k < K ? fp(double(cg[p]) * X[int64_t(k) * ncol + woff[p] + c] * double(hz[int64_t(z) * C + c])) : fp(0);
+  const Out v = k < K ? Out(double(cg[p]) * X[int64_t(k) * ncol + woff[p] + c] * double(hz[int64_t(z) * C + c])) : Out(0);
   Qf[i] = v;
-  Qt[p * ZK * C + int64_t(c) * ZK + zk] = v;
+  if (Qt) Qt[p * ZK * C + int64_t(c) * ZK + zk] = v;
 }
 
 // TM_CONV_BASIS_FOLD: per (conv path, linear path) pair, G[z Kp + k][o] = cg sum_c X[k][woff + c] h_z[c] W[c][o]
 // (double sums of X unrounded; zero for k >= K) and its transpose Gt[o][z Kp + k]: the linear after the conv inside
 // its products
+template <class Out>
 __global__ void k_basis_g(int Z, int K, int Kp, int64_t ncol, int C, int M, int zr, const double* __restrict__ X,
                           const fp* __restrict__ hz, int64_t woff, double cg, const fp* __restrict__ W,
-                          fp* __restrict__ G, fp* __restrict__ Gt) {
+                          Out* __restrict__ G, Out* __restrict__ Gt) {
   const int64_t ZK = int64_t(Z) * Kp;
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (i >= ZK * M) return;
@@ -1401,8 +1403,8 @@ __global__ void k_basis_g(int Z, int K, int Kp, int64_t ncol, int C, int M, int 
   if (k < K)
     for (int c = 0; c < C; ++c)
       v += X[(zr>=0 ? int64_t(zr*Z+z)*K + k : int64_t(k)) * ncol + woff + c] * double(hz[int64_t(z) * C + c]) * double(W[int64_t(c) * M + o]);
-  G[i] = fp(cg * v);
-  Gt[int64_t(o) * ZK + zk] = fp(cg * v);
+  G[i] = Out(cg * v);
+  if (Gt) Gt[int64_t(o) * ZK + zk] = Out(cg * v);
 }
 
 // ============================================================================ ops
@@ -1722,6 +1724,10 @@ struct CConv : COp {
     DBuf<fp> hz, Qf, Qt;  // [Z][C], [paths][Z Kp][C] and transposed
     std::vector<int64_t> goff;  // per pair: offset into G and Gt
     DBuf<fp> G, Gt;  // per pair and receiver element: [Z Kp][mul_out] and transposed
+    // the same matrices for the tcgen05 kernel (tc5_pack), made from unrounded ones (exact, one at a time)
+    DBuf<double> exact;
+    DBuf<unsigned char> tc5_w;
+    DBuf<float> tc5_f;
     // mixed precision (#746): the forward products on k_lin_mx (mx_basis_split, mx_basis_fwd): Qf per path (slot
     // i), then G per pair and receiver element as G holds them (at paths Z Kp C + goff, slot mx_gslot), as split-fp16
     // weights, the low halves mxoff later; their exponents mxs
@@ -2650,6 +2656,13 @@ struct CConv : COp {
     bs.P.view(nullptr, 0);
     E.stale_graph();  // (a captured graph holds the old address)
   }
+  int64_t lists_held() const override { return int64_t((bs.perm.n + bs.seg.n) * sizeof(int32_t)); }
+  void release_lists(CudaEngineImpl& E) override {
+    if (!lists_held()) return;
+    bs.perm = DBuf<int32_t>();
+    bs.seg = DBuf<int32_t>();
+    E.stale_graph();
+  }
   static int64_t basis_fixed_mb() {
     static const int64_t mb = env_int("TM_CONV_BASIS_MB", -1);
     return mb;
@@ -2667,9 +2680,11 @@ struct CConv : COp {
     auto listed = [&](const std::vector<int>& v) { return std::find(v.begin(), v.end(), out) != v.end(); };
     return bs.lin && !bs.lf.taken() && !listed(E.out_values) && !listed(E.grad_out_values);
   }
-  // P for the plan. basis_now decides later whether the call takes the basis path, and allocates where this said none
+  // P for the plan. basis_now decides later whether the call takes the basis path, and allocates where this said none.
+  // (A graph without edges yet counts like any other: after a call in tiles the choice between tiles and none is made
+  // before the edges, and an untiled call makes them before its plan.)
   int64_t arena_work(const CudaEngineImpl& E, int64_t N, const COp*& last) const override {
-    if (!bs.ok || !basis_folds(E) || basis_fixed_mb() == 0 || E.alch || E.halo.on || E.g.counts_only || N < basis_floor(E)) return 0;
+    if (!bs.ok || !basis_folds(E) || basis_fixed_mb() == 0 || E.alch || E.halo.on || N < basis_floor(E)) return 0;
     const auto& ep = E.g.elem_ptr_h;
     if (ep.size() != size_t(E.n_elements) + 1 || ep.back() != N) return 0;
     int64_t z = 0;
@@ -3132,6 +3147,51 @@ struct CConv : COp {
       fprintf(stderr, "conv basis: the folded node_div scaled in the products (%s)\n", mode == 1 ? "forward" : "backward");
     said[mode] = true;
   }
+  // Q and G for the products on tcgen05: from their float64 values, which three fp16 numbers keep to more than fp32
+  void tc5_basis(CudaEngineImpl& E) {
+    if (!tc5_wanted(E) || !E.tc5.ready) return;
+    const int64_t C = host.C, ZK = int64_t(bs.Z) * bs.Kp, np = int64_t(host.ins.size());
+    const int zn = (bs.lf.per_elem || bs.projected) ? bs.Z : 1;
+    auto width = [&](size_t q) { return int64_t(bs.lf.ir_out->b[size_t(bs.lf.paths[size_t(bs.fpairs[q][1])].second)].mul); };
+    int64_t bytes = np * (tc5_bytes(ZK, C) + tc5_bytes(C, ZK)), factors = np * (tc5_factors(ZK, C) + tc5_factors(C, ZK));
+    int64_t largest = np * ZK * C;
+    for (size_t q = 0; q < bs.fpairs.size(); ++q) {
+      const int64_t M = width(q);
+      bytes += zn * (tc5_bytes(ZK, M) + tc5_bytes(M, ZK));
+      factors += zn * (tc5_factors(ZK, M) + tc5_factors(M, ZK));
+      largest = std::max(largest, ZK * M);
+    }
+    bs.tc5_w.ensure_exact(size_t(bytes));
+    bs.tc5_f.ensure_exact(size_t(factors));
+    bs.exact.ensure_exact(size_t(largest));
+    unsigned char* w = bs.tc5_w.p;
+    float* f = bs.tc5_f.p;
+    auto pack = [&](const double* B, const fp* forward, const fp* backward, int64_t n) {  // B [ZK][n]
+      for (const bool back : {false, true}) {
+        const int64_t k = back ? n : ZK, m = back ? ZK : n;
+        tc5_pack(E, B, 1, k, m, back, w, f);
+        E.tc5.packs[{back ? backward : forward, false}] = {w, f, k, m};
+        w += tc5_bytes(k, m);
+        f += tc5_factors(k, m);
+      }
+    };
+    k_basis_q<double><<<nblocks(np * ZK * C, 256), 256, 0, E.stream>>>(int(np), bs.Z, bs.K, bs.Kp, bs.ncol, int(C), bs.X.p, bs.hz.p,
+                                                                       bs.woff.p, bs.cg.p, bs.exact.p, nullptr);
+    for (int64_t p = 0; p < np; ++p) pack(bs.exact.p + p * ZK * C, bs.Qf.p + p * ZK * C, bs.Qt.p + p * ZK * C, C);
+    for (size_t q = 0; q < bs.fpairs.size(); ++q) {
+      const auto [p, k] = bs.fpairs[q];
+      const int64_t M = width(q), Mi = bs.lf.ir_in->b[size_t(bs.lf.paths[size_t(k)].first)].mul;
+      for (int zr = 0; zr < zn; ++zr) {
+        const fp* W = bs.lf.W[size_t(k)] + (bs.lf.per_elem ? int64_t(bs.elements[zr]) * Mi * M : 0);
+        k_basis_g<double><<<nblocks(ZK * M, 256), 256, 0, E.stream>>>(bs.Z, bs.K, bs.Kp, bs.ncol, int(C), int(M), bs.projected ? zr : -1,
+                                                                      bs.X.p, bs.hz.p, host.ins[size_t(p)].w_off - bs.lo,
+                                                                      bs.cgh[size_t(p)], W, bs.exact.p, nullptr);
+        const int64_t go = bs.goff[q] + zr * ZK * M;
+        pack(bs.exact.p, bs.G.p + go, bs.Gt.p + go, M);
+      }
+    }
+    CK(cudaGetLastError());
+  }
   // h_z, Q and the folded G for the elements with nodes in this call, when one of them has none yet (h_z is a
   // per-element constant: the input is embed -> linear of the species)
   void basis_hzq(CudaEngineImpl& E) {
@@ -3159,6 +3219,7 @@ struct CConv : COp {
     }
     CK(cudaGetLastError());
     mx_basis_split(E);
+    tc5_basis(E);
     bs.ready = true;
   }
   // TM_CONV_BASIS_FOLD (default on in fp64 and with the hidden-layer basis; 0 off, 1 on): when this conv's output is read by one plain linear alone (and is no
@@ -3238,6 +3299,7 @@ struct CConv : COp {
     for (int64_t r0 = 0; r0 < E.gv.N; r0 += work_rows) {
       basis_r0 = r0;
       basis_rn = std::min<int64_t>(work_rows, E.gv.N - r0);
+      if (E.sph_rows) E.sph_block(r0, r0 + basis_rn);
       run();
     }
     basis_r0 = basis_rn = 0;
@@ -8082,8 +8144,21 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     WholeView& operator=(const WholeView&) = delete;
   };
   // the backward of such a view adds dE/dH in its receiver pass: no per-edge rows (conv_whole_all)
-  bool whole_planned(CudaEngineImpl& E) {
-    return conv_atomic_env() && conv_fuse_env() != 1 && k_recv_ga(E) && k_recv(E) && !split_on(E, 'r', E.active_tile_rows);
+  bool whole_planned(CudaEngineImpl& E) { return atomic_planned(E, E.active_tile_rows); }
+  bool atomic_planned(CudaEngineImpl& E, int64_t rows) {
+    return conv_atomic_env() && conv_fuse_env() != 1 && k_recv_ga(E) && k_recv(E) && !split_on(E, 'r', rows);
+  }
+  // and so does the backward of tiles of so many rows (CudaEngineImpl::tiles_atomic)
+  bool tiles_planned(CudaEngineImpl& E, int64_t rows) { return atomic_planned(E, rows) && !other_pitch(E); }
+  // fp64 tables whose physical pitch the paired receivers of SM100 cannot read
+  bool other_pitch(CudaEngineImpl& E) {
+    if constexpr (sizeof(fp) == 8) {
+      if (sm100 && spline_w(E) && paired_planes()) {
+        const DSpline table = spl(E);
+        return !table.paired_layout() && !table.bspline();
+      }
+    }
+    return false;
   }
   // no pass of this conv gathers over the senders' lists: H needs no gradient or the receiver pass adds it
   // (backward()'s test for an untiled call), and the weights come from the spline tables
@@ -8101,9 +8176,10 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       return false;
     return !grads || (E.val(in[0]).needs_grad && ga_take(E) && rows_only(E, E.g.N));
   }
-  // run(rows) for the whole view, or for each block with the kernels' row arguments moved to it
+  // run(rows) for the whole view, or for each block with the kernels' row arguments moved to it (Y: its harmonics)
   template <class Run>
-  void each_block(CudaEngineImpl& E, long long& Nn, RowRange& row, const void*& species, bool bwd, Run&& run) {
+  void each_block(CudaEngineImpl& E, long long& Nn, RowRange& row, const void*& species, const void*& Y, bool bwd,
+                  Run&& run) {
     if (!block_rows) return run();
     for (int64_t r0 = 0; r0 < E.gv.N; r0 += block_rows) {
       const int64_t r1 = std::min<int64_t>(E.gv.N, r0 + block_rows);
@@ -8113,6 +8189,10 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       row.begin += r0;
       row.end += r0;
       species = E.gv.species.p + r0;
+      if (E.sph_rows) {
+        E.sph_block(r0, r1);
+        Y = E.val(in[1]).data.p;
+      }
       run();
       if (!bwd) block_with->forward_rows(E, r0, r1);
     }
@@ -8143,6 +8223,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     }
     if (basis_forward(E, hx)) return;  // TM_CONV_BASIS
     if (work_rows) out_room(E);
+    if (work_rows || !block_rows) E.sph_all();
     const DValue& Yv = E.val(in[1]);
     const HIn hi = h_in(E);
     CUfunction kf = k_fwd(E);
@@ -8196,7 +8277,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       if (ordered_tile) {
         Ji = 1;
         if (env_flag("TM_DEBUG")) fprintf(stderr, "conv: SM100 shared ordered forward, N=%lld\n", Nn);
-        each_block(E, Nn, a_row, a_spr, false, [&] {
+        each_block(E, Nn, a_row, a_spr, a_Y, false, [&] {
           if (cuLaunchKernel(jit_fwd_tile, unsigned(Nn), 1, 1, 128, 1, 1, 0, E.stream, args, nullptr) != CUDA_SUCCESS)
             throw cuda_detail::RuntimeError("ordered forward tile launch failed");
         });
@@ -8271,7 +8352,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
                           !E.y_tiled && !E.repeated_weights && !E.fwd_schedule.enabled() && !split_on(E, 'f');
       if (slices && E.mixed && h16_jit && Nn >= 192 && Nn <= 512 && E.live() <= 64 * Nn) {
         Ji = 1;
-        each_block(E, Nn, a_row, a_spr, false, [&] {
+        each_block(E, Nn, a_row, a_spr, a_Y, false, [&] {
           if (cuLaunchKernel(jit_fwd_short, unsigned((Nn + 3) / 4), 4, 1, 128, 1, 1, 0, E.stream, args, nullptr) != CUDA_SUCCESS)
             throw cuda_detail::RuntimeError("NVRTC short mixed forward kernel launch failed");
         });
@@ -8330,7 +8411,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
           E.gv.n0 == 0 && E.gv.N == E.g.N && Nn >= 4096 && Nn <= 65536 && E.live() >= 32 * Nn &&
           E.live() <= 128 * Nn && !E.halo.on && !E.alch && !E.checkpoint && !E.active_tile_rows &&
           !E.geo_tiled && !E.y_tiled && !E.repeated_weights && !E.fwd_schedule.enabled() && !split_on(E, 'f')) {
-        each_block(E, Nn, a_row, a_spr, false, [&] {
+        each_block(E, Nn, a_row, a_spr, a_Y, false, [&] {
           if (cuLaunchKernel(jit_fwd_md, 32, 4, unsigned((Nn + 127) / 128), 128, 1, 1, 0, E.stream, args, nullptr)
               != CUDA_SUCCESS)
             throw cuda_detail::RuntimeError("SM80 MD forward kernel launch failed");
@@ -8400,7 +8481,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         launch(nI, E.gv.N);
         ++E.hx_calls[0];
       } else {
-        each_block(E, Nn, a_row, a_spr, false, [&] { launch(0, Nn); });
+        each_block(E, Nn, a_row, a_spr, a_Y, false, [&] { launch(0, Nn); });
       }
       return;
     }
@@ -8480,10 +8561,11 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     };
     std::vector<GhBlock> ghb;
     // atomic dE/dH (default; TM_DETERMINISTIC=1 off): one receiver pass that also adds dE/dH[sender] with
-    // atomics, for the whole untiled graph read from H itself; tiles, the host offload cache, halo overlap and the
-    // fused pass keep the deterministic passes (rows where planned, else the sender pass)
+    // atomics, for the whole untiled graph read from H itself or one of its tiles (tile_ga); the host offload cache,
+    // halo overlap and the fused pass keep the deterministic passes (rows where planned, else the sender pass)
+    const bool tile = E.tile_ga && !whole.on && E.active_tile_rows > 0;
     CUfunction kga = k_recv_ga(E);
-    if (kga && jit_recv_full && E.g.S == 1 && E.g.N <= 4 && E.live() <= 12 && !E.mixed &&
+    if (kga && jit_recv_full && E.g.S == 1 && E.g.N <= 4 && E.live() <= 12 && !E.mixed && !tile &&
         !E.halo.on && !E.alch && !E.repeated_weights && !gen_y00 && spline_w(E))
       kga = jit_recv_full;
     // The joint contraction saves work at moderate load, but can lose
@@ -8513,31 +8595,26 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
                                 (E.g.N <= 12LL * E.n_sm || sm80_receiver);
     const bool double_joint = sizeof(fp) == 8 && E.sm100 && auto_joint && pair_eligible() && paired_planes() &&
                               E.g.N >= 3LL * E.n_sm && E.live() >= 32 * E.g.N && E.live() <= 128 * E.g.N &&
-                              !E.active_tile_rows && !E.checkpoint && !E.geo_tiled;
+                              (tile || (!E.active_tile_rows && !E.geo_tiled)) && !E.checkpoint;
     const bool small_joint = (ordinary_short || compact_short || short_adjoint(E)) &&
                              E.live() >= 32 * E.g.N &&
                              !E.active_tile_rows && !E.checkpoint;
     if (kga && jit_recv_adjoint && E.single_schedules() &&
         (sizeof(fp) == 8 ? double_joint : (E.g.N >= 2048 || small_joint)) &&
-        !E.halo.on && !E.alch && !E.repeated_weights && !gen_y00 && spline_w(E))
+        (!E.halo.on || tile) && !E.alch && !E.repeated_weights && !gen_y00 && spline_w(E))
       kga = jit_recv_adjoint;
-    if constexpr (sizeof(fp) == 8) {
-      // A different physical pitch needs the general receiver and sender.
-      if (kga && sm100 && spline_w(E) && paired_planes()) {
-        const DSpline table = spl(E);
-        if (!table.paired_layout() && !table.bspline()) kga = nullptr;
-      }
-    }
+    if (kga && other_pitch(E)) kga = nullptr;  // (needs the general receiver and sender)
     const bool gx = ga_fixed(!spline_w(E));  // (fixed point; else float atomics)
     const bool ga = ga_take(E) && kga && Hv.needs_grad && !fz && !hx && k_recv(E) && !split_on(E, 'r') &&
-                    E.gv.n0 == 0 && E.gv.N == E.g.N && !E.geo_tiled && hi.H == Hv.data.p && Hv.grad.p;
+                    (tile || (E.gv.n0 == 0 && E.gv.N == E.g.N && !E.geo_tiled)) && hi.H == Hv.data.p && Hv.grad.p;
     if (whole.on && !ga && Hv.needs_grad) E.whole_lists(E.gv.NH);
+    if (tile && !ga && Hv.needs_grad) E.tile_lists(E.tiles[size_t(E.cur_tile)], 0, nullptr, true);  // (not planned)
     if (block_rows && !ga) not_blocked("backward");
     const bool joint_ga = ga && !gx && small_joint && kga == jit_recv_adjoint;
     // Keep the per-warp reduction throughout the two-block scheduling
     // range below. Choose on each launch because a model can change size.
-    if (ga && kga == jit_recv_adjoint && jit_recv_block && E.g.N > 12LL * E.n_sm &&
-        E.live() >= 32 * E.g.N && !E.active_tile_rows && !E.checkpoint) {
+    if (ga && kga == jit_recv_adjoint && jit_recv_block && (tile ? E.gv.N : E.g.N) > 12LL * E.n_sm &&
+        E.live() >= 32 * E.g.N && (tile || !E.active_tile_rows) && !E.checkpoint) {
       kga = jit_recv_block;
       if (env_flag("TM_DEBUG")) fprintf(stderr, "conv: SM80 joint block sums, N=%lld\n", (long long)E.g.N);
     }
@@ -8788,7 +8865,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       // Each fp64 block loads the same 40 output gradients per channel.
       // At high occupancy one block per row can do all the reductions.
       if (joint && double_joint) {
-        J = Ji = E.g.N > 8LL * E.n_sm ? 1 : E.live() > 64 * E.g.N ? 4 : 2;
+        J = Ji = (tile ? E.gv.N : E.g.N) > 8LL * E.n_sm ? 1 : E.live() > 64 * E.g.N ? 4 : 2;
         if (env_flag("TM_DEBUG")) fprintf(stderr, "conv: SM100 joint fp64 receiver, J=%d\n", J);
       }
       if (!a_gvec) {
@@ -8852,7 +8929,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         void* sum_arg = sizeof(fp) == 4 ? static_cast<void*>(&fp32_sum) : static_cast<void*>(&a_GX);
         void* args_gx[] = {&Nn, &NHn, &Ci, &Ji, &sp, &ws, &a_row, &a_snd, &a_sp, &a_spr, &a_r, &a_Y, &a_H, &a_GO, &a_gY,
                            &a_gr, &a_lq, &a_lt, sum_arg, &a_gxf, &a_vec, &a_gvec, &a_dvset};
-        each_block(E, Nn, a_row, a_spr, true, [&] { launch(kga, unsigned(Nn * J), args_gx); });
+        each_block(E, Nn, a_row, a_spr, a_Y, true, [&] { launch(kga, unsigned(Nn * J), args_gx); });
         k_conv_gx_fin<<<nblocks(n, 256), 256, 0, E.stream>>>(n, gxb.p, gxf.p, Hv.grad.p, std::ldexp(1.0, -gx_k()),
                                                              std::ldexp(1.0, -gx_k() - 52));
         if (ga_calls++ == 0 && env_flag("TM_DEBUG"))
@@ -8942,7 +9019,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         }
         void* args_ga[] = {&Nn, &NHn, &Ci, &Ji, &sp, &ws, &a_row, &a_snd, &a_sp, &a_spr, &a_r, &a_Y, &a_H, &a_GO, &a_gY,
                            &a_gr, &a_lq, &a_lt, &a_GH, &edge_arg, &a_gvec, &a_dvset};
-        each_block(E, Nn, a_row, a_spr, true, [&] { launch(kga, unsigned(Nn * J), args_ga); });
+        each_block(E, Nn, a_row, a_spr, a_Y, true, [&] { launch(kga, unsigned(Nn * J), args_ga); });
         if (short_compact && mode == Schedule::Compact && joint && kga == jit_recv_adjoint4)
           E.fwd_schedule.applied_epoch = E.graph_epoch;
         if (ga_calls++ == 0 && env_flag("TM_DEBUG"))
@@ -9149,6 +9226,12 @@ bool conv_whole_all(CudaEngineImpl& E) {
   if (E.gh_mode == 1 || !E.owned_view()) return false;
   for (const auto& op : E.ops)
     if (auto* cv = dynamic_cast<CConv*>(op.get()); cv && E.val(cv->in[0]).needs_grad && !cv->whole_planned(E)) return false;
+  return true;
+}
+
+bool conv_tiles_atomic(CudaEngineImpl& E, int64_t rows) {
+  for (const auto& op : E.ops)
+    if (auto* cv = dynamic_cast<CConv*>(op.get()); cv && E.val(cv->in[0]).needs_grad && !cv->tiles_planned(E, rows)) return false;
   return true;
 }
 
