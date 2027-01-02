@@ -2145,6 +2145,9 @@ static bool tc5_products(CudaEngineImpl& E, const lsm::Args& a) {
     return false;
   } else {
     if (!tc5_on(E) || !a.nseg) return false;
+    // back: y = x W^T with W as it is (a.wt: with the transposed copy); rows: the node_div scales the rows of x
+    const bool back = a.trans && !a.wt, rows = a.scale == 2 || (a.scale && a.trans);
+    if (a.scale && !rows && a.acc) return false;
     bool single = true, wide = false;
     for (int i = 0; i < a.nseg; ++i) {
       const auto& s = a.s[i];
@@ -2152,7 +2155,7 @@ static bool tc5_products(CudaEngineImpl& E, const lsm::Args& a) {
       int terms = 0;
       for (int j = s.t0; j < s.t0 + s.nt; ++j) {
         const auto& t = a.t[j];
-        const auto it = E.tc5.packs.find(t.w);
+        const auto it = E.tc5.packs.find({t.w, back});
         if (it == E.tc5.packs.end() || it->second.k != t.K || it->second.n != s.cols || t.K % 4 || (uintptr_t(t.x) & 15))
           return false;
         terms += (t.K + 127) / 128;
@@ -2171,7 +2174,7 @@ static bool tc5_products(CudaEngineImpl& E, const lsm::Args& a) {
       if (!A.nseg) return;
       A.ncta = int(std::min<int64_t>(E.n_sm, tiles));
       A.acc = a.acc;
-      A.scaled = a.scale;
+      A.scaled = rows ? 2 : a.scale;
       A.sa = a.sa;
       A.sb = a.sb;
       void* args[] = {&A};
@@ -2200,7 +2203,7 @@ static bool tc5_products(CudaEngineImpl& E, const lsm::Args& a) {
         tiles += (s.rows + tc5::rows_per_tile(top) - 1) / tc5::rows_per_tile(top);
         for (int j = s.t0; j < s.t0 + s.nt; ++j) {
           const auto& t = a.t[j];
-          const auto& P = E.tc5.packs.find(t.w)->second;
+          const auto& P = E.tc5.packs.find({t.w, back})->second;
           for (int k0 = 0; k0 < t.K; k0 += top) {
             auto& T = A.t[nterm++];
             T.x = reinterpret_cast<const float*>(t.x) + k0;
@@ -2265,7 +2268,7 @@ bool lin_gemms(CudaEngineImpl& E, const std::vector<LinGemm>& g, const LinScale*
     if (!a.nseg) return;
     if (!rex && tc5_on(E)) {
       if (sc) {
-        a.scale = 1;
+        a.scale = sc->mode;
         a.sa = sc->a;
         a.sb = sc->b;
       }
@@ -3548,7 +3551,12 @@ struct CLinear : COp {
     }
   }
   void prepare_tc5(CudaEngineImpl& E) {  // (from prepare, after prepare_wt)
-    if (!tc5_wanted(E) || !E.tc5.ready || !ls_ok || fp32_exact || Wt.size() != W.size()) {
+    bool whole = !W.empty();
+    for (size_t p = 0; p < W.size(); ++p) {
+      const int64_t n = tc5_blocks(E) * ir_in.b[size_t(paths[p].first)].mul * ir_out.b[size_t(paths[p].second)].mul;
+      whole = whole && n && int64_t(W[p].n) >= n;
+    }
+    if (!tc5_wanted(E) || !E.tc5.ready || !ls_ok || fp32_exact || !whole) {
       for (int d = 0; d < 2; ++d) tc5_w[d] = {}, tc5_f[d] = {};
       return;
     }
@@ -3559,9 +3567,12 @@ struct CLinear : COp {
     for (size_t p = 0; p < paths.size(); ++p)
       for (int d = 0; d < 2; ++d) {
         const auto a = tc5_at(E, paths, ir_in, ir_out, p, d);
-        for (int64_t e = 0; e < tc5_blocks(E); ++e)
-          E.tc5.packs[(d ? Wt[p].p : W[p].p) + e * a.k * a.n] = {
-              tc5_w[d].p + a.w + e * tc5_bytes(a.k, a.n), tc5_f[d].p + a.f + e * tc5_factors(a.k, a.n), a.k, a.n};
+        for (int64_t e = 0; e < tc5_blocks(E); ++e) {
+          const CudaEngineImpl::Tc5::Pack pack{tc5_w[d].p + a.w + e * tc5_bytes(a.k, a.n),
+                                               tc5_f[d].p + a.f + e * tc5_factors(a.k, a.n), a.k, a.n};
+          E.tc5.packs[{W[p].p + e * a.k * a.n, d == 1}] = pack;
+          if (d && Wt.size() == W.size()) E.tc5.packs[{Wt[p].p + e * a.k * a.n, false}] = pack;
+        }
       }
   }
   // TM_LIN_WT (#746; 0 off): W transposed once in prepare, so the backward of the small-row and large-tile kernels

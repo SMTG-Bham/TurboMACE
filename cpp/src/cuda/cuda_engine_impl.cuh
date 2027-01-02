@@ -540,7 +540,8 @@ struct CudaEngineImpl {
     bool tried = false, ready = false;
     cuda_detail::DriverModule module[3];  // one term per output; several; one of 192 inputs
     CUfunction kernel[3] = {};
-    std::map<const void*, Pack> packs;  // by the fp32 matrix a product names (LinGemm::B, lsm::Term::w)
+    // by the fp32 matrix a product names (LinGemm::B, lsm::Term::w), and whether the product transposes it
+    std::map<std::pair<const void*, bool>, Pack> packs;
   } tc5;
 #endif
   // The opt-in search shares one set of compiled candidates. Graph executables

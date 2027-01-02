@@ -40,11 +40,13 @@ namespace turbomace::tc5 {
   struct Seg {                                                                                                          \
     float* y;          /* rows of cols outputs, stride floats apart */                                                  \
     const float* bias; /* [cols] or null */                                                                             \
-    const float* rs;   /* Args::scaled: row r is multiplied by 1 / (sa rs[r / rd] + sb), with its bias */               \
+    const float* rs;   /* Args::scaled: the divisor of row r is sa rs[r / rd] + sb */                                   \
     int rows, cols, stride, t0, nt, rd;                                                                                 \
   };                                                                                                                    \
   struct Args {                                                                                                         \
-    int nseg, ncta, acc, scaled; /* acc: add to y (TC5_MULTI or 192 inputs) */                                                                    \
+    int nseg, ncta;                                                                                                     \
+    int acc;    /* add to y (TC5_MULTI or 192 inputs) */                                                                \
+    int scaled; /* a folded node_div, with its bits: 1 the sums and their bias (not with acc), 2 the rows of x */       \
     float sa, sb;                                                                                                       \
     Seg s[MAXSEG];                                                                                                      \
     Term t[MAXTERM];                                                                                                    \
@@ -113,6 +115,7 @@ DI void fence_async() { asm volatile("fence.proxy.async.shared::cta;" ::: "memor
 DI unsigned wmax(unsigned x) { unsigned r; asm volatile("redux.sync.max.u32 %0, %1, 0xffffffff;" : "=r"(r) : "r"(x)); return r; }
 DI unsigned half2(float lo, float hi) { unsigned r; asm("cvt.rn.f16x2.f32 %0, %1, %2;" : "=r"(r) : "f"(hi), "f"(lo)); return r; }
 DI float abs4(float4 x) { return fmaxf(fmaxf(fabsf(x.x), fabsf(x.y)), fmaxf(fabsf(x.z), fabsf(x.w))); }
+DI float4 all4(float x) { return make_float4(x, x, x, x); }
 DI float4 mul4(float4 x, float4 f) { return make_float4(x.x * f.x, x.y * f.y, x.z * f.z, x.w * f.w); }
 
 template <int N> struct Way { static constexpr int value = N; };
@@ -168,7 +171,7 @@ DI void split4(byte* p, float4 x, float g) {
 extern "C" __global__ void __launch_bounds__((LW + SW + 1) * 32, 1) tc5_linear(const __grid_constant__ Args a) {
   extern __shared__ __align__(1024) byte sm[];
   byte* const Xs = sm + H * HALF;
-  float2* const us = reinterpret_cast<float2*>(Xs + 2 * XBUF);  // [job % 8][row]: one over the row's scale (times its divisor), the divisor
+  float2* const us = reinterpret_cast<float2*>(Xs + 2 * XBUF);  // [job % 8][row]: one over the row's scale, what its sum is multiplied by
   u64* const mb = reinterpret_cast<u64*>(us + 8 * ROWS);
   u64 *const full = mb, *const done = mb + 2, *const read = mb + 4;  // per buffer: rows here, products done, sums read
   u64 *const half = mb + 6, *const here = mb + 6 + H;                // per half of the weights: no longer needed, arrived
@@ -229,7 +232,7 @@ extern "C" __global__ void __launch_bounds__((LW + SW + 1) * 32, 1) tc5_linear(c
       const float4* const ff = reinterpret_cast<const float4*>(fac[s]);
       const float4 f = lane * 4 < kf[s] ? ff[lane] : zero;
       const float4 f2 = H == 3 && kf[s] > 128 ? ff[32 + (lane & 15)] : zero;
-      const float inv = a.scaled ? 1.f / (a.sa * rho[s] + a.sb) : 1.f;
+      const float inv = a.scaled ? 1.f / (a.sa * rho[s] + a.sb) : 1.f;  // (lane i: of this warp's row i)
       const bool more = take(s);
       if (j > 1) mb_wait(done + s, ((j >> 1) - 1) & 1);  // the buffer is free
       byte* const X = Xs + s * XBUF;
@@ -237,13 +240,15 @@ extern "C" __global__ void __launch_bounds__((LW + SW + 1) * 32, 1) tc5_linear(c
       float4 y2 = zero;
 #pragma unroll
       for (int i = 0; i < RW; ++i) {
-        const float4 y = mul4(v[s][i], f);
+        float4 y = mul4(v[s][i], f);
+        if (a.scaled == 2) y = mul4(y, all4(__shfl_sync(~0u, inv, i)));
         v[s][i] = more ? row(i) : zero;
         float m = abs4(y);
         const bool own = H == 3 && (lane >> 4) == (i & 1);
         if (H == 3) {
           if (!(i & 1)) {
             y2 = mul4(v2[s][i / 2], f2);
+            if (a.scaled == 2) y2 = mul4(y2, all4(__shfl_sync(~0u, inv, i + (lane >> 4))));
             v2[s][i / 2] = more ? row2(i / 2) : zero;
           }
           if (own) m = fmaxf(m, abs4(y2));
@@ -254,7 +259,7 @@ extern "C" __global__ void __launch_bounds__((LW + SW + 1) * 32, 1) tc5_linear(c
         const int r = warp * RW + i, o = r * 128 + (((lane & 15) * 8) ^ ((r & 7) << 4));
         split4(X + (lane >> 4) * 3 * XB + o, y, g);
         if (own) split4(X + 2 * 3 * XB + o, y2, g);
-        if (lane == i) u[i] = make_float2(__uint_as_float((e - XTOP) << 23) * inv, inv);
+        if (lane == i) u[i] = make_float2(__uint_as_float((e - XTOP) << 23), a.scaled == 1 ? inv : 1.f);
       }
       if (more) divisor(s);
       fence_async();
@@ -320,9 +325,9 @@ extern "C" __global__ void __launch_bounds__((LW + SW + 1) * 32, 1) tc5_linear(c
               float z;
               if constexpr (SUM) z = acc[r] = fmaf(s, c[l], acc[r]);
               else z = s * c[l];
-              if constexpr (HOW == 1) y[r * 128] = z;
+              if constexpr (HOW == 1) y[r * 128] = z * inv[l];
               if constexpr (HOW == 2) {
-                z = fmaf(bias, inv[l], z);
+                z = (z + bias) * inv[l];
                 if (r < rows) y[r * stride] = z;
               }
             }

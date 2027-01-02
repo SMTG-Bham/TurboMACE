@@ -3161,7 +3161,7 @@ struct CConv : COp {
       for (const bool back : {false, true}) {
         const int64_t k = back ? n : ZK, m = back ? ZK : n;
         tc5_pack(E, B, 1, k, m, back, w, f);
-        E.tc5.packs[back ? backward : forward] = {w, f, k, m};
+        E.tc5.packs[{back ? backward : forward, false}] = {w, f, k, m};
         w += tc5_bytes(k, m);
         f += tc5_factors(k, m);
       }
