@@ -438,6 +438,8 @@ struct COp {
   // this call's backward adds dE/dvec itself somewhere (TM_CONV_BWD_FUSE; read after the forward): else the call
   // keeps the rows' path, unchanged
   virtual bool dv_will(CudaEngineImpl&) const { return false; }
+  // (TM_TILE_BASIS) the same in this call's tiles: the backward adds the tile's dE/dvec itself and writes no dE/dY
+  virtual bool tile_dv() const { return false; }
   // fold_node_divs: take over the node_div f that reads this op's output (true: taken, the caller rewires)
   virtual bool fold_node_div(std::unique_ptr<NodeDivFold>& /*f*/) { return false; }
   // the node_div folded into this op (fold_node_divs), if any
@@ -835,6 +837,13 @@ struct CudaEngineImpl {
   }
   void dv_zero_y() {  // (once per call, before the first backward that writes the rows)
     dv_pend_y = dv_pend_r = true;
+    if (y_tiled) {  // (the current tile's rows: tile_sph)
+      const int64_t e0 = tile_e0(), ne = row_ptr_h[size_t(gv.n0 + gv.N)] - e0;
+      values[size_t(Y_id)].grad.p = tile_gy.p - e0 * dv_y_stride;
+      if (!std::exchange(dv_y_zeroed, true) && ne)
+        CK(cudaMemsetAsync(tile_gy.p, 0, sizeof(fp) * size_t(ne) * dv_y_stride, stream));
+      return;
+    }
     if (dv_y_zeroed) return;
     dv_y_zeroed = true;
     if (dv_y_stride == int(values[size_t(Y_id)].cols)) gy_room();
@@ -1005,6 +1014,31 @@ struct CudaEngineImpl {
   bool vir_per_sys = false;
   DBuf<double> tile_w, vir_acc;
   DBuf<fp> tile_gr;
+  // The tiled layer whose backward pass runs: one of its convs adds dE/dvec to tile_dvec itself (tile_dv, as dv_on for an
+  // untiled call), the ops that read the harmonics (tile_y_reads), and whether each of them zeroes dE/dY before it writes
+  // there (tile_y_self, dv_zero_y for each tile)
+  bool tile_dv = false, tile_y_self = false;
+  int tile_y_reads = 0;
+  int64_t tile_dv_calls = 0, tile_compact_calls = 0;
+  void tile_dv_set(const TSeg& ts) {
+    static const bool on = env_int("TM_CONV_BWD_FUSE", 1) != 0;
+    bool any = false;
+    tile_y_reads = 0;
+    tile_y_self = true;
+    for (int j = ts.first; j <= ts.last; ++j) {
+      const COp& op = *ops[size_t(j)];
+      any = any || op.tile_dv();
+      const int reads = int(std::count(op.in.begin(), op.in.end(), Y_id)) + (op.bwd_grad_extra() == Y_id);
+      tile_y_reads += reads;
+      tile_y_self = tile_y_self && (!reads || op.dv_self());
+    }
+    tile_dv = on && any && geo_tiled && y_tiled && !alch && !halo.on && !sh_yzx && sh_lmax <= 4;
+    if (tile_dv) ++tile_dv_calls;
+  }
+  // displacement vectors and dE/dvec by global edge id: the whole graph's, or the current tile's
+  int64_t tile_e0() const { return row_ptr_h[size_t(gv.n0)]; }
+  const double* edge_vec() const { return geo_tiled ? tile_vec.p - 3 * tile_e0() : g.vec.p; }
+  double* edge_dvec() const { return geo_tiled ? tile_dvec.p - 3 * tile_e0() : g_vec.p; }
   // per-edge spline locations of the NVRTC conv passes (TM_CONV_LOC, cuda_conv.cu): row index and (t, 1/h) pairs of
   // the current view's edges; graph-sized untiled, tile-sized tiled (conv_loc_prepare)
   DBuf<double> zbl_dv;  // ZBL dV/dr per edge from the forward, read by its backward (TM_ZBL_DV)
