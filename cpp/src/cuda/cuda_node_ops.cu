@@ -2070,7 +2070,7 @@ bool tc5_wanted(const CudaEngineImpl& E) {
 }
 bool tc5_on(const CudaEngineImpl& E) {
   static const bool any = env_int("TM_LIN_TC5", 1) == 2;
-  static const int64_t from = env_int("TM_LIN_TC5_N", 1025);
+  static const int64_t from = env_int("TM_LIN_TC5_N", 512);
   return E.tc5.ready && tc5_wanted(E) && (any || E.g.N >= from);
 }
 static std::array<std::string, 3> tc5_programs() {
