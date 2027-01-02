@@ -640,9 +640,10 @@ for precision in ("fp32", "fp64"):
 def test_cpu_sender_rows_follow_the_atoms(tmp_path, rows):
     """Below the size from which atoms are put in spatial order, a structure's forces have the same bytes by itself, in
     a batch at any place and with any skin of the neighbour list, so that a restarted run repeats the unbroken one.
-    This holds where the kernels read the spline rows, as on x86 by default."""
+    This holds where the kernels read the spline rows and the linear layers use the packed weights, as in the AVX2 and
+    AVX-512 modules by default: a product of the BLAS may round a row by its place."""
     (_, program, _), = _export_cases(tmp_path, [("residual", {}, {})])
-    env = python_env({"TM_CONV_BWD_ROWS": "1", **({} if rows is None else {"TM_CONV_SEND_ROWS": rows})},
+    env = python_env({"TM_CONV_BWD_ROWS": "1", "TM_LIN_KERNEL": "1", **({} if rows is None else {"TM_CONV_SEND_ROWS": rows})},
                      remove=PART_SWITCHES)
     run_python(SAME_SUMS_SCRIPT, program, cwd=ROOT, env=env)
 
