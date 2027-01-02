@@ -327,8 +327,8 @@ FEATURES = (
                       "device='cpu')`), the halo through shared memory on one node; fully periodic structures, "
                       "dispersion corrections on every rank; polar and MACELES models with their long-range sums "
                       "all-reduced over the ranks"),
-        cuda=_c("yes", "fully periodic structures, dispersion corrections (the ranks share D2 and D3, and each evaluates "
-                       "all of D4 and the three-body term); polar and MACELES models with their long-range sums "
+        cuda=_c("yes", "fully periodic structures, dispersion corrections (the ranks share the pairs and the "
+                       "three-body term, and each solves the charges of D4); polar and MACELES models with their long-range sums "
                        "all-reduced over the ranks; MACEField models at the structure's field"),
         hip=_c("partial", "experimental `DomainSystem` with `TM_HIP_DOMAINS=1`, one ROCm device per rank, "
                "host-staged Gloo and short-range models without dispersion. Add `TM_HIP_SIMULATION=1` for "

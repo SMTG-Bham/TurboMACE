@@ -233,6 +233,19 @@ void NeighborCache::ensure_device(const Geometry& geometry, const Lattice& latti
   device_reference_valid_ = true;
 }
 
+void Share::set(const std::vector<std::int32_t>& mine, std::size_t n, SumOverProcesses over, const Stream& stream) {
+  std::vector<int> flags(n, 0);
+  for (const std::int32_t i : mine) {
+    if (i < 0 || static_cast<std::size_t>(i) >= n || flags[static_cast<std::size_t>(i)]++ != 0) {
+      fail(ErrorCode::InvalidArgument, "the atoms of a share must be different atoms of the context");
+    }
+  }
+  own.upload_async(flags.data(), n);
+  atoms.upload_async(mine.data(), mine.size());
+  stream.synchronize();
+  sum = std::move(over);
+}
+
 bool prefer_pencils(std::size_t n, bool atm) {
 #ifdef CUDART_VERSION
   const std::size_t least = atm ? 512 : 2048;

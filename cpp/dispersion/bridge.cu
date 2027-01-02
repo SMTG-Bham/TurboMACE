@@ -287,8 +287,11 @@ std::map<std::string, std::int64_t> DispersionContext::stats() const {
 void DispersionContext::share(const std::vector<std::int32_t>& atoms,
                               std::function<void(std::uintptr_t, std::size_t, bool)> sum) {
   auto lock = impl_->acquire();
-  if (impl_->is_d4) throw std::invalid_argument("D4 cannot share an evaluation between processes");
-  impl_->d3->share(atoms, std::move(sum));
+  if (impl_->is_d4) {
+    impl_->d4->share(atoms, std::move(sum));
+  } else {
+    impl_->d3->share(atoms, std::move(sum));
+  }
 }
 
 void DispersionContext::set_charge(double charge) {

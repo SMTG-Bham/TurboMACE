@@ -112,8 +112,8 @@
   D4 4 instead of 20: a site is its atom and the cell of its image in as few bits as they need. Atoms that drifted many
   cells away no longer make the search of small cells slower. Results change by rounding.
 - MD and relaxations with `domains=` over several ranks take models with D2, D3 or D4 on CPUs and on CUDA. On CUDA the
-  ranks share the work of D2 and D3 without the three-body term. Otherwise each rank evaluates the correction of the
-  whole structure and keeps its own atoms.
+  ranks share the pairs and the triangles of the three-body term, and each holds its own part of the neighbour list. Each
+  solves the charges of D4. On CPUs each rank evaluates the correction of the whole structure and keeps its own atoms.
 - MD with D2 or D3 uses the wide skin of the model's neighbour list, as MD without them does, and builds the list less
   often.
 - Atoms need less memory: node arrays take 38.7 instead of 46.7 KB per atom for MACE-MPA-0 on CUDA in fp32 without

@@ -2,10 +2,11 @@
 
 D2, D3 and D4 reach tens of Angstrom, far past a rank's ghosts, but take nothing of the atoms except their elements and
 positions. So every rank gathers the positions of the whole structure (24 bytes per atom) and evaluates the correction
-for its own atoms. On CUDA the ranks share the work of D2 and D3 without the three-body term: each goes through the
-pairs of its own atoms, and the coordination numbers and the derivatives of the energy by them are added up over the
-ranks. Otherwise (D4, the three-body term, CPU ranks) each rank evaluates the whole structure and keeps the rows of its own
-atoms, which takes as long as on one rank."""
+for its own atoms. On CUDA the ranks share the work: each goes through the pairs of its own atoms and the triangles whose
+first atom is one of them, and what an atom gets from the others (coordination numbers, the derivatives of the energy by
+them and by the charges, the forces of triangles) is added up over the ranks. The charges of D4 are solved on every rank.
+On the CPU, and below 512 atoms with D4 or the three-body term, each rank evaluates the whole structure and keeps the rows
+of its own atoms, which takes as long as on one rank."""
 
 from __future__ import annotations
 
@@ -37,7 +38,7 @@ class DomainDispersion:
             raise NotImplementedError("domains= supports Dispersion corrections over several ranks, not FourierD3")
         self.model, self.comm, self.config = model, comm, config
         self.charge = float(config.total_charges(1, charge if config.model == "d4" else None)[0])
-        self.shares = bool(getattr(model, "is_cuda", False)) and config.model != "d4"
+        self.shares = bool(getattr(model, "is_cuda", False))
         self.context = None
         self._version = None  # the build whose owned atoms the context has
 

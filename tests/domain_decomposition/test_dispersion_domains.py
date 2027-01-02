@@ -1,7 +1,7 @@
 """Dispersion corrections over several ranks (``turbomace/domain_decomposition/dispersion.py``) against one process.
 
-Two gloo processes, on the CPU or on the GPUs there are. On CUDA they share D2 and D3; with the three-body term, for D4
-and on the CPU each evaluates the whole structure and keeps its own atoms. The structure is then moved along the cell, so that
+Two gloo processes, on the CPU or on the GPUs there are. On CUDA they share the pairs and the triangles; on the CPU
+each evaluates the whole structure and keeps its own atoms. The structure is then moved along the cell, so that
 atoms change their ranks, and the last run is MD from ``turbomace.md`` on a charged structure with D4, whose charge comes
 from ``atoms.info``."""
 
@@ -69,7 +69,7 @@ def _worker(rank, size, port, model_path, kind, precision, out_dir):
                         f"{name}/{when}/stress": r["stress"].cpu().numpy()})
         out[f"{name}/only energy"] = dom.compute(forces=False, stress=False)["energy"]
         assert tm.dispersion is correction
-        assert dom._dispersion.shares == (kind == "cuda" and form["model"] != "d4")
+        assert dom._dispersion.shares == (kind == "cuda")
     tm = load(model_path, device=dev, precision=precision, dispersion=Dispersion(model="d4", method="pbe", cutoff=CUTOFF))
     r = MD(tm, ensemble=NVE(), domains="auto", **MD_KW).run(at, steps=STEPS)
     assert not r.failed
