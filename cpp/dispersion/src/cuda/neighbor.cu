@@ -475,7 +475,7 @@ order_kernel(GeometryView g, BandSpec bands, const long long* __restrict__ row_p
         const int own = bucket[lane];
         int sum = own;
         for (int offset = 1; offset < kWarp; offset *= 2) {
-          const int other = __shfl_up_sync(kFullMask, sum, offset);
+          const int other = __shfl_sync(kFullMask, sum, (lane - offset) & (kWarp - 1));
           if (lane >= offset) sum += other;
         }
         bucket[lane] = sum - own;
