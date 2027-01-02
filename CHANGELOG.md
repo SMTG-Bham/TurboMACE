@@ -8,6 +8,11 @@
   atoms of water. Forces are closer to fp64 than before. The other three cards were not tested. Results change by
   rounding, and `TM_LIN_TC5=0` returns to the earlier kernels.
 
+- LAMMPS on several GPUs of one machine copies the halo from GPU to GPU, also without a GPU-aware MPI, instead of
+  through host memory. On two B200s a step with MACE-MPA-0 medium takes 24 to 48% less time in fp32 and 31 to 57% less
+  in fp64 for 5,000 to 320,000 atoms, and from 40,000 atoms two GPUs are 1.4 to 1.55 times as fast as one. Results are
+  unchanged beyond rounding. Set `TM_LAMMPS_PEER=0` for the exchange through host memory.
+
 - CUDA LAMMPS runs of any size find their neighbours on the GPU, not only from 2^21 atoms per rank, and LAMMPS builds
   no neighbour list on the CPU. On one B200 with a new list every 20 steps, a step with MACE-MPA-0 medium takes 19 to
   37% less time in fp32 and 13 to 25% less in fp64 for 320 to 40,000 atoms, and 4 to 9% less beside eight CPU cores.
@@ -36,6 +41,20 @@
   thermostat and `MaskedMTK` take one loop on the CPU or one CUDA kernel each
   time they act on a step. The matrix exponentials of `Melchionna` no longer
   make the host wait for the GPU. Results change by rounding.
+
+- CPU force calls take a block of 12 atoms through all operations between two convolutions before the next block, which
+  keeps what they write in the caches. With 72 cores the calls take 7 to 25% less time in MACE-MPA-0 for 135 to 40,000
+  atoms and 20 to 41% less in MACE-OFF23 small for 192 to 5,184 atoms of water. The values that only these operations
+  use exist for the blocks at hand alone. Results are the same with and without blocks (`TM_NODE_RUNS=0`), and change by
+  rounding against 0.1.1 in the virial and in models with a density.
+
+- Force calls on CPUs take up to 15% less time, because the backward pass of the convolution reads less memory and
+  forms the radial weights of an edge once. With 72 cores MACE-MPA-0 in fp32 takes 5% less time for 1,080 and 2,560
+  atoms, 9% less for 5,000 and 12% less for 8,640, and MACE-OFF23 small 12 to 15% less from 1,536 atoms. An edge's term
+  of the sender gradient is now formed next to its receiver's gradient and summed over blocks of atoms, unless a thread
+  has few atoms, and builds with AVX-512 take all pairs of an instruction in one kernel. The sums take memory during
+  the backward pass, at most 8,192 rows per thread (`TM_CONV_WAVE`). Results change by rounding.
+  `TM_CONV_SEND_ROWS=0` and `TM_CONV_PASS=0` turn the two off.
 
 - Noise from counters (`MD(..., noise="hash")`, `domains=`, `GLE`, `QTB` and
   path integrals) takes one kernel on CUDA and one loop on the CPU instead of
