@@ -1182,6 +1182,7 @@ static void each_workspace(CudaEngineImpl& E, CudaEngineImpl& o, Visit visit) {
   visit(E.arena, o.arena);
   visit(E.tile_arena, o.tile_arena);
   visit(E.gx_sum, o.gx_sum);
+  visit(E.gh_edge, o.gh_edge);
   visit(E.g.vec, o.g.vec);
   visit(E.g.r, o.g.r);
   visit(E.g_vec, o.g_vec);
@@ -1211,11 +1212,17 @@ void CudaEngineImpl::take_workspace() {
       for (Slot* s : {&v.data, &v.grad})
         if (v.kind == Kind::Edge || s->p != s->own.p) visit(*s);  // (a node value may have memory of its own)
   };
+  // The spline locations go together: loc_q's size is the length of the others' parts (conv_loc_prepare)
+  auto locations = [](CudaEngineImpl& e) { return std::tie(e.loc_q, e.loc_o, e.loc_t, e.loc_ot); };
+  auto blocks = [&](CudaEngineImpl& e, auto&& visit) {
+    each_workspace(e, e, [&](auto& b, auto&) { visit(b); });
+    std::apply([&](auto&... b) { (visit(b), ...); }, locations(e));
+  };
   if (from) {
     if (from->stream != stream) CK(cudaDeviceSynchronize());  // (its kernels may still run there)
     from->ws_lent.clear();
     from->ws_views.clear();
-    each_workspace(*from, *from, [&](auto& b, auto&) { from->ws_lent.emplace_back(b.p, b.n); });
+    blocks(*from, [&](auto& b) { from->ws_lent.emplace_back(b.p, b.n); });
     each_lent(*from, [&](Slot& s) {
       from->ws_views.emplace_back(&s, s.p, s.n);
       s.view(nullptr, 0);
@@ -1224,6 +1231,13 @@ void CudaEngineImpl::take_workspace() {
       if (theirs.n > mine.n) std::swap(mine, theirs);
       std::decay_t<decltype(theirs)> smaller = std::move(theirs);  // freed here
     });
+    if (from->ord_shared == ord_shared && from->loc_q.n > loc_q.n) {
+      std::swap(loc_q, from->loc_q);
+      std::swap(loc_o, from->loc_o);
+      std::swap(loc_t, from->loc_t);
+      std::swap(loc_ot, from->loc_ot);
+    }
+    locations(*from) = std::tuple<DBuf<int32_t>, DBuf<int32_t>, DBuf<fp>, DBuf<fp>>();
     // (blocks whose dead slots were zeroed: every engine leaves finite values there)
     const void* const at[2] = {g.vec.p, values[size_t(Y_id)].data.own.p};
     for (int k = 0; k < 2; ++k)
@@ -1235,9 +1249,10 @@ void CudaEngineImpl::take_workspace() {
     from->outputs_ready = false;
   }
   g.loan = {};
+  loc_key.seq = -1;
   size_t i = 0;
   bool same = !ws_lent.empty();
-  each_workspace(*this, *this, [&](auto& b, auto&) {
+  blocks(*this, [&](auto& b) {
     same = same && i < ws_lent.size() && ws_lent[i].first == b.p && ws_lent[i].second <= b.n;
     ++i;
   });
