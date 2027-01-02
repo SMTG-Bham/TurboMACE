@@ -102,6 +102,29 @@ def test_native_and_resident_match_pinned_dispersion_oracles(model, group, name,
 
 
 @pytest.mark.parametrize("model", ["d3", "d4"])
+def test_contexts_of_small_molecules_share_their_memory(model, cuda):
+    """A memory pool takes 32 MiB at least, so the contexts of a batch have one together and give it back at the end."""
+    row = _fixture(model, "molecules", "water_dimer", "P2" if model == "d3" else "Q2")
+    positions, cell, pbc = _geometry(row)
+    config = _fixture_config(model, row)
+    first = config.create_context(row["numbers"], device=0)  # (the kernels are loaded with it)
+    expected = _resident(first, positions, cell, pbc)
+    torch.cuda.synchronize()
+    before = torch.cuda.mem_get_info()[0]
+    contexts = [config.create_context(row["numbers"], device=0) for _ in range(64)]
+    for context in contexts:
+        _assert_outputs(_resident(context, positions, cell, pbc), expected)
+    assert before - torch.cuda.mem_get_info()[0] < 256 << 20
+    large = config.create_context(np.tile(row["numbers"], 400), device=0)
+    places = np.concatenate([positions + [12.0 * k, 0.0, 0.0] for k in range(400)])
+    _resident(large, places, cell, pbc)
+    del large, context, contexts
+    torch.cuda.synchronize()
+    _assert_outputs(_resident(first, positions, cell, pbc), expected)
+    assert before - torch.cuda.mem_get_info()[0] < 64 << 20
+
+
+@pytest.mark.parametrize("model", ["d3", "d4"])
 def test_explicit_neighbor_invalidation_preserves_skin_capacity_and_outputs(model, gpu):
     row = _fixture(model, "molecules", "water_dimer", "P2" if model == "d3" else "Q2")
     positions, cell, pbc = _geometry(row)
