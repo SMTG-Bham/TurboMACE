@@ -163,8 +163,8 @@ def test_domains_refuse_dispersion_over_several_ranks(tmp_path, polar):
     from turbomace.domain_decomposition import DomainSystem
 
     with pytest.raises(NotImplementedError, match="dispersion correction over several ranks"):
-        DomainSystem(_with_dispersion(tmp_path), SimpleNamespace(grid=None), SimpleNamespace(nccl=False, size=2, rank=0),
-                     polar=polar)
+        DomainSystem(_with_dispersion(tmp_path), SimpleNamespace(grid=None),
+                     SimpleNamespace(nccl=False, size=2, rank=0), polar=polar)
 
 
 def test_one_domain_with_dispersion_matches_compute(tmp_path):
