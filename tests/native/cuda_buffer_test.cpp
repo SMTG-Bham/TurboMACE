@@ -154,6 +154,21 @@ int main() {
   assert(allocations.erase(leaked) == 1);     // only the injected failure kept the allocation
   std::free(leaked);
   assert(allocations.empty());
+  // Headroom: a quarter, at most 512 KiB up to 16 MiB, 1/32 above.
+  {
+    const size_t mib = size_t(1) << 20;
+    const size_t cases[][2] = {{mib, mib / 4}, {2 * mib, mib / 2}, {12 * mib, mib / 2}, {16 * mib, mib / 2},
+                               {96 * mib, 3 * mib}};
+    for (const auto& c : cases) {
+      DeviceBuffer<double> buffer;
+      buffer.ensure(c[0] / sizeof(double));
+      assert(buffer.n * sizeof(double) == c[0] + c[1]);
+      const size_t before_malloc = malloc_calls;
+      buffer.ensure((c[0] + c[1]) / sizeof(double));  // growth within the headroom keeps the block
+      assert(malloc_calls == before_malloc);
+    }
+  }
+  assert(allocations.empty());
   // Overflow in the requested byte count, growth headroom, or its byte count.
   const size_t maximum = std::numeric_limits<size_t>::max();
   check_overflow_preserves_buffer<int>(maximum / sizeof(int) + 1);

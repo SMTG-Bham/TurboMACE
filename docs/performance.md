@@ -483,8 +483,8 @@ Use unprofiled wall time for the overall speedup.
 
 In the [B200 projection measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-projection-929.md),
 MP-0 medium benefited from zero angular weights in fp32 and mixed precision.
-Report the model and precision separately, since MPA-0 and fp64 kept the
-full calculation.
+Report the model and precision separately, since MPA-0 keeps the full
+calculation, as fp64 did in these measurements.
 
 For [B200 angular packing](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-packing-929.md),
 alternate `TM_PACK_ANGULAR=1` and the default in separate model loads

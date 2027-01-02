@@ -35,14 +35,14 @@ This uses the same rule on every CUDA device.
 Setting `TM_LIN_FOLD=0` disables both the Python CPU radial rewrite and
 the usual CPU linear compositions. It cannot restore removed element rows.
 
-The loader automatically checks models on the CPU, and fp32 and mixed models on
-CUDA, for [zero angular projections](../guide/compute.md#choose-an-engine).
+The loader automatically checks models on the CPU and on CUDA for
+[zero angular projections](../guide/compute.md#choose-an-engine).
 In fp64 on the CPU, it also sets weights of at most 2⁻¹⁵⁰ to zero, unless
 `TM_FLUSH_SUBNORMAL=0` is set.
 In fp64 the loader keeps both the angular channels and the individual
 weights when the parameter scale check in the linked guide fails.
 `TM_ZERO_PROJECTION=0` disables both optimisations.
-The LAMMPS pair style makes these checks on the CPU.
+The LAMMPS pair style makes the same checks.
 With `precision="fp32"` and `radial="exact"`, this check can also remove
 unused trailing columns of the final radial projection at load time.
 With `precision="fp32"` and `radial="spline"`, CUDA can pack eligible
@@ -530,7 +530,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_DEVICE_GRAPH_EDGES=n` | Build the CUDA engine graph on device from n edges (default 1). Smaller graphs use the host. |
 | `TM_GRAPH_CHECK=0` | Read CUDA graph validation flags in a separate synchronisation. |
 | `TM_GRAPH_PREP=0` | Read image-index width in a separate synchronisation during CUDA graph preparation. |
-| `TM_GRAPH_SCRATCH=0` | Reallocate CUDA graph-build scratch on each rebuild. By default SM80 and SM100 also retain sort and scan storage for single-system FP32 and mixed graphs with 2,048–65,536 atoms and 524,289–8,388,608 directed edges. The free memory at rebuild, after subtracting `reserve_external`, must cover 2 GiB plus 64 bytes per edge. Counts-only and split-row graphs are excluded from this extension. |
+| `TM_GRAPH_SCRATCH=0` | Reallocate CUDA graph-build scratch on each rebuild. By default SM80 and SM100 also retain sort and scan storage for single-system FP32 and mixed graphs with 2,048–65,536 atoms and 524,289–8,388,608 directed edges. The free memory at rebuild, after subtracting `reserve_external`, must cover 2 GiB plus 64 bytes per edge. Counts-only and split-row graphs are excluded from this extension. Lists of more than 524,288 edges use the memory of dE/dvec first (`TM_EDGE_SHARE`). |
 | `TM_IO_VIEWS=0` | Recreate staging views for packed CUDA transfers on every call. |
 | `TM_MORTON=0/1`, `TM_MORTON_MIN=n` | Control Morton ordering of CPU and CUDA graphs without a halo. By default ordering starts at 3,072 atoms on the CPU and 16,384 on CUDA, counted over the whole batch. `TM_MORTON_MIN` changes that number for both. A value of 1 forces ordering and 0 keeps input order, which a continued CPU MD run needs to repeat an unbroken one bit for bit. Per-atom outputs still follow caller order. |
 | `TM_NL_ENGINE=0` | Search the neighbours of CUDA `compute` calls and fixed-cell MD rebuilds with up to 4,096 atoms outside the engine, then sort the edges into its graph. By default the engine does both in one step, on SM100 also in place of the host list below 128 atoms (with a non-periodic axis, from 64 to 255 atoms). The results are the same bits as the GPU list's. |
@@ -1092,6 +1092,7 @@ can also increase fp32 errors.
 | `TM_CONV_TILE_ZMM=0/1` | Select 32-byte (0) or 64-byte (1) vectors for eligible AVX-512 tiled forward convolutions. The default is 1 in fp64. In fp32 it is 1 on processors with AVX512-FP16 (Intel from Sapphire Rapids on) and 0 on others. |
 | `TM_CONV_TILE=0/1/2` | Select per-edge (0), order-preserving tiled (1) or reordered tiled (2) CPU convolution. Default 2 on v3/v4, 1 on base/arm64 for eligible layers. `TM_CONV_TILE_EDGES` sets edges per tile (1–64). |
 | `TM_FLUSH_SUBNORMAL=0` | Preserve subnormal operation parameters during export and load. The default flushes them to zero in engine precision, and on the CPU in fp64 also linear and contraction weights of at most 2⁻¹⁵⁰, whose products become subnormal. |
+| `TM_EDGE_SHARE=0` | Give the CUDA working arrays per edge memory of their own. By default, on lists of more than 524,288 edges, two of them use the buffer of the gradient dE/dvec (24 bytes per edge), which holds nothing between the end of a call and the backward pass of the next: the sort arrays of the device graph builds, and in untiled calls the ordered spline records of the convolutions (20 bytes per edge in fp32, 28 in fp64). The records keep their own buffer where the backward pass reads them again: up to 65,536 atoms on A100 in fp32 and mixed, and on SM86. Graphs of one system with more than 1,280 atoms also do without the list of their edges by system (4 bytes per edge). The results are the same. |
 | `TM_GRAD_IN_PLACE=0` | Give the gradient of a symmetric contraction's input memory of its own. By default the CUDA backward of an untiled call on more than 4,096 atoms writes it over the input, which nothing reads afterwards. The results are the same and the node arena is larger. |
 | `TM_LIN_FIXED=0` | Use thread-count-dependent tasks for CPU BLAS linears. |
 | `TM_LIN_KERNEL=0/1` | Use BLAS (0) or the packed CPU linear kernel (1). The default is packed on Linux arm64 and on x86-64 builds with FMA and either AVX2 or AVX-512F. Other builds use BLAS. |

@@ -964,6 +964,7 @@ void* tm_load_program(const char* path, const char* head, int fp32, int device, 
       ck(cudaGetDeviceProperties(&prop, device), "cudaGetDeviceProperties");
       budget = std::min<int64_t>(4096 * MiB, std::max<int64_t>(512 * MiB, int64_t(prop.totalGlobalMem / 16)));
     }
+    turbomace::tmace::drop_dead_weights(L, !fp32, false);
     s->kind = fp32 ? kCuda32 : kCuda64;
     s->engine = fp32 ? build<turbomace::CudaEngineF32>(L, device, tol, budget)
                      : build<turbomace::CudaEngine>(L, device, tol, budget);

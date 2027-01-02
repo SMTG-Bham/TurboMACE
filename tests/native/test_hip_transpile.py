@@ -946,6 +946,7 @@ template <class F> void launch(int blocks, F f) {
     for (threadIdx.x = 0; threadIdx.x < blockDim.x; ++threadIdx.x) f();
 }
 bool morton_wanted(const HipNativeEngineImpl&, int64_t) { return false; }
+bool edge_share_env() { return false; }
 template <class... T> void morton_order(T&&...) { assert(false); }
 """
     code += _function(graph, "void require_int32_edges(")
