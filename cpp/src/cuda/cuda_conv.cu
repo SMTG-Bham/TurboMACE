@@ -2973,12 +2973,12 @@ struct CConv : COp {
         for (const auto& op:E.ops) {
           if (op.get()==this) ahead=true;
           else if (auto* cv=dynamic_cast<CConv*>(op.get()); ahead && cv && cv->loc_able(E)) {
-            const int64_t os=E.loc_q.n;
-            bool ordered=conv_order_env() && int64_t(E.loc_o.n)>=3*os && int64_t(E.loc_ot.n)>=2*os;
+            const int64_t os=E.ord_n;
+            bool ordered=conv_order_env() && E.ord;
             k_basis_loc<NYT,KPL><<<2*nblocks(E.gv.N*32,128), 128, 0, E.stream>>>(E.gv.N, bs.Z, sp, E.gv.rows(), E.gv.sender.p, E.gv.species_all.p, E.gv.species.p,
                                     E.gv.r.p, Yv.data.p, bs.zmap.p, bs.bt.p, bs.Kp, bs.P.p, bs.seg.p, perm, bs.zel.p,
-            cv->spl(E),E.loc_q.p,reinterpret_cast<fp2*>(E.loc_t.p),ordered? E.loc_o.p:nullptr,os,
-            ordered?reinterpret_cast<fp2*>(E.loc_ot.p):nullptr);
+            cv->spl(E),E.loc_q.p,reinterpret_cast<fp2*>(E.loc_t.p),ordered? E.ord:nullptr,os,
+            ordered?reinterpret_cast<fp2*>(E.ord_t):nullptr);
             auto& K=E.loc_key;
             K.seq=E.loc_seq;
             K.R=E.val(cv->in[2]).provider;
@@ -7635,12 +7635,11 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     if (ne <= 0 || int64_t(E.loc_q.n) < ne || int64_t(E.loc_t.n) < 2 * ne) return {};
     int32_t* q = E.loc_q.p - e0;
     fp2* t = reinterpret_cast<fp2*>(E.loc_t.p) - e0;
-    const int64_t os = int64_t(E.loc_q.n);
+    const int64_t os = E.ord_n;
     // (the records hold int32 edge ids: views past them keep the list order)
-    const bool ordered = conv_order_env() && int64_t(E.loc_o.n) >= 3 * os && int64_t(E.loc_ot.n) >= 2 * os &&
-                         e0 + ne <= int64_t(INT32_MAX);
-    int32_t* o = ordered ? E.loc_o.p - e0 : nullptr;
-    fp2* ot = ordered ? reinterpret_cast<fp2*>(E.loc_ot.p) - e0 : nullptr;
+    const bool ordered = conv_order_env() && E.ord && e0 + ne <= int64_t(INT32_MAX);
+    int32_t* o = ordered ? E.ord - e0 : nullptr;
+    fp2* ot = ordered ? reinterpret_cast<fp2*>(E.ord_t) - e0 : nullptr;
     static const bool once_env = (env_int("TM_FUSE", 7) & 4) != 0;  // (#760) once per call on the full view
     if (once_env && full && !E.geo_tiled) {
       auto& K = E.loc_key;
@@ -8165,7 +8164,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       const void* a_lq = loc.first; const void* a_lt = loc.second; const void* a_lp = nullptr;
       const bool l0 = l0_fwd_on(E);  // the scalar-input kernel (TM_CONV_L0): one warp per (node, channel group)
       if (loc.order && !l0) {  // (TM_CONV_ORDER) positions in row order: senders and locations by position, Y by lp
-        const int64_t os = int64_t(E.loc_q.n);
+        const int64_t os = E.ord_n;
         a_lp = loc.order;
         a_snd = loc.order + os;
         a_lq = loc.order + 2 * os;
@@ -8932,7 +8931,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
               E.live() <= 128 * Nn && J == 1 && sh >= 5120)
             sorted = jit_recv_sorted_block4;
           if (sorted) {
-            const int64_t stride = int64_t(E.loc_q.n);
+            const int64_t stride = E.ord_n;
             edge_arg = loc.order;
             a_snd = loc.order + stride;
             a_lq = loc.order + 2 * stride;
@@ -9104,6 +9103,10 @@ bool conv_loc_env() {
   static const bool on = env_on("TM_CONV_LOC");
   return on;
 }
+bool edge_share_env() {
+  static const bool on = env_on("TM_EDGE_SHARE");
+  return on;
+}
 bool conv_order_env() {
   static const bool on = env_on("TM_CONV_ORDER");
   return on;
@@ -9240,21 +9243,41 @@ bool conv_gx_flags_read(CudaEngineImpl& E) {
   return any;
 }
 
-int64_t conv_loc_bytes(const CudaEngineImpl& E, int64_t edges) {
+// Whether an untiled call with gradients on a large list keeps the ordered records in the memory of dE/dvec, which the
+// backward pass overwrites: the receiver passes that read the records again run on at most 65,536 atoms, on SM80 and
+// SM86 (TM_EDGE_SHARE).
+static bool conv_order_shared(const CudaEngineImpl& E) {
+  static const bool on = edge_share_env();
+  if (!on || !conv_order_env() || E.g.E <= DGraph::scratch_limit || E.checkpoint || E.halo.on || E.alch) return false;
+  if (E.g.N > 65536) return true;
+  for (const auto& op : E.ops)
+    if (const auto* cv = dynamic_cast<const CConv*>(op.get());
+        cv && (cv->sm86_receiver || (cv->sm80_receiver && sizeof(fp) == 4))) return false;
+  return true;
+}
+
+// untiled_grads: an untiled call with gradients, which allocates dE/dvec anyway
+int64_t conv_loc_bytes(const CudaEngineImpl& E, int64_t edges, bool untiled_grads) {
   if (!conv_loc_env()) return 0;
   auto& Em = const_cast<CudaEngineImpl&>(E);
   for (const auto& op : E.ops)
-    if (const auto* cv = dynamic_cast<const CConv*>(op.get()); cv && cv->loc_able(Em))
-      return edges * int64_t((conv_order_env() ? 4 : 1) * sizeof(int32_t) + (conv_order_env() ? 4 : 2) * sizeof(fp));
+    if (const auto* cv = dynamic_cast<const CConv*>(op.get()); cv && cv->loc_able(Em)) {
+      const int64_t each = sizeof(int32_t) + 2 * sizeof(fp), order = 3 * sizeof(int32_t) + 2 * sizeof(fp);
+      if (!conv_order_env()) return edges * each;
+      if (untiled_grads && conv_order_shared(E)) return edges * (each + std::max<int64_t>(0, order - 24));
+      return edges * (each + order);
+    }
   return 0;
 }
 
 // One buffer for every conv: each pass locates its view's edges just before it runs. Alternating compositions
 // can change the edge count by more than 1.5x every call. Retain small untiled buffers across switches (under
 // 8 MiB including allocation slack, ordered locations and fp64). Larger and tiled buffers keep the 1.5x rule.
-void conv_loc_prepare(CudaEngineImpl& E, int64_t Ne, bool tiled) {
+void conv_loc_prepare(CudaEngineImpl& E, int64_t Ne, bool tiled, bool grads) {
   const int64_t need = tiled ? E.tile_max_edges : Ne;
-  if (need <= 0 || conv_loc_bytes(E, 1) == 0) {
+  const bool any = need > 0 && conv_loc_bytes(E, 1) != 0;
+  const bool was = std::exchange(E.ord_shared, any && !tiled && (grads || E.g_vec.p) && conv_order_shared(E));
+  if (!any) {
     if (E.loc_q.p) E.stale_graph();
     E.loc_q = DBuf<int32_t>();
     E.loc_t = DBuf<fp>();
@@ -9262,7 +9285,7 @@ void conv_loc_prepare(CudaEngineImpl& E, int64_t Ne, bool tiled) {
     E.loc_ot = DBuf<fp>();
     return;
   }
-  if (int64_t(E.loc_q.n) >= need &&
+  if (was == E.ord_shared && int64_t(E.loc_q.n) >= need &&
       ((!tiled && E.loc_q.n <= (size_t(1) << 17)) || int64_t(E.loc_q.n) <= need + need / 2))
     return;
   E.loc_q = DBuf<int32_t>();  // free before growing
@@ -9271,7 +9294,7 @@ void conv_loc_prepare(CudaEngineImpl& E, int64_t Ne, bool tiled) {
   E.loc_ot = DBuf<fp>();
   E.loc_q.ensure(size_t(need));
   E.loc_t.ensure_exact(size_t(2 * E.loc_q.n));  // (loc_q.n has the headroom already)
-  if (conv_order_env()) {
+  if (conv_order_env() && !E.ord_shared) {
     E.loc_o.ensure_exact(size_t(3 * E.loc_q.n));
     E.loc_ot.ensure_exact(size_t(2 * E.loc_q.n));
   }

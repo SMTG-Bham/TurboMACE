@@ -94,6 +94,9 @@ int main() {
     const size_t count = (size_t(64) << 20) + 32;
     large.ensure(count);
     assert(large.n == count + count / 32);
+    DeviceBuffer<char> medium(3);  // a quarter, but at most 512 KiB
+    medium.ensure(size_t(8) << 20);
+    assert(medium.n == size_t(17) << 19);
   }
   // A failing free relinquishes ownership once; destruction must not double-free it.
   void* orphan = nullptr;

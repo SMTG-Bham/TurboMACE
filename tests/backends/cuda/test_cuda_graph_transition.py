@@ -250,7 +250,7 @@ def test_wide_graph_scratch(tmp_path):
         path = tmp_path / f"wide-{keep}.npz"
         env = python_env({"TM_DEVICE_GRAPH_EDGES": "1", "TM_GRAPH_SCRATCH": keep, "TM_MORTON": "1",
                           "TM_DVEC_VIR": "0", "TM_TAIL_SMALL": "0", "TM_FORCES_WARP": "0",
-                          "TM_GRAPH": "0", "TM_DETERMINISTIC": "1"})
+                          "TM_GRAPH": "0", "TM_DETERMINISTIC": "1", "TM_EDGE_SHARE": "0"})
         run_python(_WIDE, path, cwd=ROOT, env=env, timeout=600)
         with np.load(path) as values:
             answers.append(dict(values))

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- MACE-MP-0 small and medium need less time and memory on CUDA in fp64, and in LAMMPS with CUDA. On a B200 the medium
+  model runs 1.8 to 2.5 times as fast in fp64 for 320 to 40,000 atoms, and the GPU memory at 40,000 atoms falls from
+  5,228 to 4,082 MiB. In LAMMPS it runs 1.9 to 2.3 times as fast in fp32 and fp64 with 5 to 12% less GPU memory. The
+  last layer's angular channels, whose weights are below 1e-96, are left out there too, as in Python in fp32.
 - B-spline radial tables meet `spline_tol` again after a run moves to structures with fewer elements. Relaxations, MD
   and path integrals with one loaded model kept rows that were searched for larger column scales: with MACE-OMAT-0 in
   fp64, relaxing O₂ after MgO left an error of 1.1e-7 in the tables instead of 1e-8, and of 1.6e-8 eV/Å in the forces.
@@ -46,7 +50,7 @@
   on one thread. With all cores of a node allowed, cells of up to 200 atoms take 7 to 55% less time on two Xeon 8360Y
   (72 cores) and cells of up to 320 atoms 4 to 71% less on two Xeon 8480CL (112 cores). Larger cells take about the
   same time. Results are unchanged. `model.num_threads` sets a fixed count, and `TM_AUTO_THREADS=0` turns the
-  [search](docs/reference/configuration.md#threads) off.
+  [search](docs/reference/configuration.md#threads) off. Two threads that the kernel leaves on one core are separated.
 - The loops of a CPU call share one set of threads that stay awake between them, instead of an OpenMP region each. With
   all cores of a node, cells of up to 320 atoms take less time. Results are unchanged, except that fp64 calls with
   `radial="exact"` change by rounding. `TM_THREAD_TEAM=0` returns to a region for every loop.
@@ -66,6 +70,12 @@
   on more than 4,096 atoms (`TM_GRAD_IN_PLACE=0` for separate memory). Results are unchanged. Together with 8 blocks,
   node arrays for three elements in fp32 take 23.1 instead of 38.7 KB per atom for MACE-MPA-0 and 13.6 instead of
   20.5 KB for MACE-MP-0 medium.
+- CUDA and HIP reserve less room for growth in their buffers: at most 512 KiB for 2 to 16 MiB and 1/32 above, instead
+  of a quarter up to 64 MiB.
+- On lists of more than 524,288 edges, CUDA sorts the graph and keeps the ordered spline records of the convolutions in
+  the memory of dE/dvec, which is free until the backward pass (`TM_EDGE_SHARE=0` for separate memory). Results are
+  unchanged. With the smaller buffers SrTiO3 with 20,000 to 70,000 atoms takes 4 to 6% less memory with MACE-MPA-0 on a
+  B200, and a step with a new list takes up to 21% less time (8,640 atoms, fp64).
 - Element pairs whose covalent radii have the same sum to 2⁻⁴⁰ Å share a radial table. Sums that differed by
   rounding had separate tables. The CPU's search for cubic tables starts from the neighbouring segment and takes
   about half the time (`TM_GRID_NEIGHBOUR=0` for the previous search).
@@ -90,9 +100,10 @@
 
 - MACE-MP-0 runs faster on the CPU: the medium model 2.0 to 2.7 times in fp32 and 3.4 to 4.7 times in fp64, the small
   one 1.3 to 1.6 and 1.7 to 3.0 times, and the large one 1.2 to 1.5 times in fp64. The weights of all angular components
-  in the last layer of the small and the medium model are below 1e-96. The loader leaves these components out, as CUDA
-  does in fp32, and node arrays take up to 41% less memory. In fp64 it also sets other weights of at most 2⁻¹⁵⁰ to zero,
-  whose products were subnormal. The tested MACE-MP-0 energies, forces and stresses kept all their bits.
+  in the last layer of the small and the medium model are below 1e-96. The loader leaves these components out, on
+  CUDA now in fp64 as well as in fp32, and node arrays take up to 41% less memory. In fp64 on the CPU it also sets
+  other weights of at most 2⁻¹⁵⁰ to zero, whose products were subnormal. The tested MACE-MP-0 energies, forces and
+  stresses kept all their bits on the CPU.
   Models with large compensating scales can need even tiny weights. The fp64 loader screens for large
   factors along the graph, including successive edge and radial layers
   and repeated inputs to a contraction. Set `TM_ZERO_PROJECTION=0` to retain the full calculation.

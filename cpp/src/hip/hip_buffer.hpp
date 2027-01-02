@@ -4,6 +4,7 @@
 #include "hip_errors.hpp"
 #include "hip_memory.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <limits>
 #include <stdexcept>
@@ -101,8 +102,8 @@ struct DeviceBuffer {
     if (count <= n) return;
     const size_t maximum = std::numeric_limits<size_t>::max() / sizeof(T);
     if (count > maximum) throw std::overflow_error("HIP buffer allocation size exceeds size_t");
-    // Match CUDA's grow-only capacity policy: 25% slack, reduced to 1/32 above 64 MiB.
-    const size_t extra = count * sizeof(T) > (size_t(64) << 20) ? count / 32 : count / 4;
+    // Match CUDA's grow-only capacity policy: 25% slack, at most 512 KiB up to 16 MiB and 1/32 above.
+    const size_t extra = std::max(count / 32, std::min(count / 4, (size_t(1) << 19) / sizeof(T)));
     if (extra > maximum - count) throw std::overflow_error("HIP buffer allocation size exceeds size_t");
     allocate(count + extra);
   }

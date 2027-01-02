@@ -120,7 +120,7 @@ run 0
     assert np.abs(start - end).min() > 1e-6  # the two meshes differ at every step
 
 
-@_variants("variant,precision", [("cpu", "fp32"), ("cpu", "fp64")])
+@_variants("variant,precision", [("cpu", "fp32"), ("cpu", "fp64"), ("plain", "fp32"), ("plain", "fp64"), ("kk", "fp32")])
 def test_lammps_leaves_out_dead_weights(tmp_path, monkeypatch, variant, precision):
     """With angular weights of 1e-97 in the last layer, as in MACE-MP-0, the pair style leaves these channels out:
     the numbers of the full calculation (TM_ZERO_PROJECTION=0) and of turbomace.compute, on one and two ranks. On the

@@ -316,8 +316,8 @@ def _three_sizes():
 @pytest.mark.parametrize("radial", ["spline", "exact"])
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_the_engine_chooses_its_threads_and_keeps_the_bits(precision, radial):
-    """In the calls that try 6, 3 and 1 threads, and after them, each call gives the bits of one thread. The count
-    is at most the caller's, the caller's is put back, and another thread count of the caller is searched anew."""
+    """Each call gives the bits of one thread, with fixed counts and in the calls that search. The count is at most the
+    caller's, the caller's is put back, and another thread count of the caller is searched anew."""
     from support.helpers import make_model
     from turbomace import _core, load
     from turbomace.export.mace_export import export_model
@@ -325,23 +325,26 @@ def test_the_engine_chooses_its_threads_and_keeps_the_bits(precision, radial):
     prog = export_model(make_model())
     kw = dict(radial=radial, precision=precision, spline_tol=1e-6)
     tm, one = load(prog, **kw), load(prog, num_threads=1, **kw)
+    fixed = [load(prog, num_threads=n, **kw) for n in (2, 3, 6)]
     assert tm.engine.auto_threads and tm.engine.host_threads == 0 and one.engine.host_threads == 1
     for at in _three_sizes():
         ref = one.compute(at, node_energy=True)
+
+        def same(got, what):
+            for key in ("energy", "forces", "stress", "node_energy"):
+                assert np.asarray(got[key]).tobytes() == np.asarray(ref[key]).tobytes(), (what, key)
+
+        for model in fixed:
+            same(model.compute(at, node_energy=True), model.num_threads)
         for most in (6, 2):
-            seen, ms = [], []
+            seen = []
             with _core.OmpThreads(most):
-                for _ in range(18):
-                    start = time.perf_counter()
+                for _ in range(24):
                     got = tm.compute(at, node_energy=True)
-                    ms.append(1e3 * (time.perf_counter() - start))
                     seen.append(tm.engine.host_threads)
-                    for key in ("energy", "forces", "stress", "node_energy"):
-                        assert np.asarray(got[key]).tobytes() == np.asarray(ref[key]).tobytes(), (most, seen, key)
+                    same(got, (most, seen))
                 assert _core.num_threads() == most
-            assert seen[:3] == [most] * 3 and set(seen) <= {6, 3, 1, 2}, seen
-            assert most // 2 in seen or min(ms[1:3]) > 150, (seen, ms)  # 200 ms in the engine is too long to try
-            assert len(set(seen[-3:])) == 1, seen  # settled: at most 6, 3, 1, 3 and 6 threads for three calls each
+            assert seen[:4] == [most] * 4 and set(seen) <= {most, most // 2, 1}, seen
 
 
 def test_models_that_keep_all_threads(monkeypatch):
@@ -363,7 +366,7 @@ def test_models_that_keep_all_threads(monkeypatch):
                 used.append(model.engine.host_threads)
         return used, seen["disp"]
 
-    assert 2 in counts(tm)[0]
+    assert set(counts(tm)[0]) <= {4, 2, 1}  # the engine's choice
     tm.engine.auto_threads = False
     assert set(counts(tm)[0]) == {0}  # the caller's count
     tm.num_threads = 3

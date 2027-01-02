@@ -1107,7 +1107,7 @@ bool rescaled(const Lowered& L) {
 }
 }  // namespace
 
-void drop_dead_weights(Lowered& L, bool fp64) {
+void drop_dead_weights(Lowered& L, bool fp64, bool flush) {
   if (!env_on("TM_ZERO_PROJECTION") || L.long_range || L.field_model || L.les) return;
   if (fp64 && rescaled(L)) return;
   std::map<int, int> uses;
@@ -1120,7 +1120,7 @@ void drop_dead_weights(Lowered& L, bool fp64) {
         prune_chain(c, l, s, fp64))
       break;
   }
-  if (!fp64 || !env_on_prefix("TM_FLUSH_SUBNORMAL")) return;
+  if (!fp64 || !flush || !env_on_prefix("TM_FLUSH_SUBNORMAL")) return;
   for (auto& op : L.ops)
     if (op.kind == "linear" || op.kind == "elem_linear" || op.kind == "symcon")
       for (auto& [key, v] : op.params.F)

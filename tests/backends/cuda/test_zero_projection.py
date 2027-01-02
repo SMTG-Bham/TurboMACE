@@ -150,7 +150,7 @@ def test_mp0_exact_radial_prefix(elements, monkeypatch):
 
 @pytest.mark.cuda
 @requires_cuda
-@pytest.mark.parametrize("precision", ["fp32", "mixed"])
+@pytest.mark.parametrize("precision", ["fp32", "mixed", "fp64"])
 def test_mp0_zero_projection(precision, monkeypatch, tmp_path):
     from ase.build import bulk
 
@@ -177,9 +177,10 @@ def test_mp0_zero_projection(precision, monkeypatch, tmp_path):
     for seed in (17, 20):
         atoms.rattle(.02, seed=seed)
         got, ref = model.compute(atoms), control.compute(atoms)
-        assert abs(got["energy"] - ref["energy"]) / len(atoms) < 1e-6
+        unit = 1e-6 if precision == "fp64" else 1.0  # other kernels take the smaller layer: the last bits differ
+        assert abs(got["energy"] - ref["energy"]) / len(atoms) < 1e-6 * unit
         for key, atol in (("forces", 1e-5), ("stress", 1e-7)):
-            np.testing.assert_allclose(got[key], ref[key], atol=atol, rtol=0)
+            np.testing.assert_allclose(got[key], ref[key], atol=atol * unit, rtol=0)
 
 
 @pytest.mark.cuda
@@ -297,20 +298,6 @@ np.savez(sys.argv[2], **out)
     for key, value in ref.items():
         tol = {"energy": 1e-6, "forces": 1e-5, "dE_dstrain": 1e-7}[key.split("/")[-1]]
         np.testing.assert_allclose(got[key], value, atol=tol, rtol=0, equal_nan=False, err_msg=key)
-
-
-@pytest.mark.cuda
-@requires_cuda
-def test_mp0_fp64_unmodified(monkeypatch):
-    path = os.getenv("TM_REPEATED_MP0")
-    if not path:
-        pytest.skip("requires TM_REPEATED_MP0")
-
-    def reject(_):
-        pytest.fail("fp64 attempted a float32 projection rewrite")
-
-    monkeypatch.setattr(zp, "prune_zero_projection", reject)
-    load(path, device="cuda", precision="fp64")
 
 
 @pytest.mark.cuda
