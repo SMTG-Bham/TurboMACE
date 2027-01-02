@@ -2585,8 +2585,15 @@ class TurboMACE:
             contexts, host_cells, host_pbc = state.prepare(species, system, n_systems, version, cells, pbc, None, total_charges)
             if state.batch is not None:
                 state.batch.compute_ptr(at, e, f, w, ne, stream)
-            for s, context in enumerate(contexts):
-                context.compute_ptr(at, host_cells[s], host_pbc[s].tolist(), e + 8 * s, f, w and w + 72 * s, ne, 0, stream, True)
+            # All evaluations are queued before the host waits for any (D4 checks its charges at the end).
+            geometry = [(host_cells[s], host_pbc[s].tolist()) for s in range(len(contexts))]
+            for context, (cell, periodic) in zip(contexts, geometry):
+                context.prepare_ptr(at, cell, periodic, stream)
+            for s, (context, (cell, periodic)) in enumerate(zip(contexts, geometry)):
+                context.compute_ptr(at, cell, periodic, e + 8 * s, f, w and w + 72 * s, ne, 0, stream, True, prepared=True,
+                                    deferred=True)
+            for context in contexts:
+                context.check()
 
         self._cuda_launch((), 0, False, run)
 
