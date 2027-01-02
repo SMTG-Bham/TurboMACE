@@ -87,7 +87,8 @@ species or periodic flags, a large displacement, or sufficient strain rebuilds
 the list. A list containing one structure preserves the batch axis. From
 1,048,576 atoms, or with dispersion, system inputs or disabled packed transfers,
 CUDA falls back to ordinary computation without a retained skin list. Above
-262,144 atoms it also does so when `engine.regen_edges = 1` forces edge regeneration.
+262,144 atoms it also does so when `engine.regen_edges = 1` forces edge regeneration
+or the cell runs in [tiles](large-systems.md).
 
 When you request both forces and stress on a small CUDA system, the engine may evaluate the force rows alongside the virial. A forces-only call follows a different schedule.
 

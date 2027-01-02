@@ -147,14 +147,30 @@ def _regen_cells(tm, n_atoms, gate=True):
 
     ``gate`` (the drivers): ``TM_MD_REGEN=0`` and anything but a CUDA or HIP :class:`TurboMACE` give ``False`` before the
     engine is read. :meth:`TurboMACE.compute` passes ``False`` for its own CUDA model: the plan's ``regen_edges``
-    alone decides (1 always, negative from ``_CUDA_RELEASE_CACHE_ATOMS`` atoms)."""
-    from .model import _CUDA_RELEASE_CACHE_ATOMS, TurboMACE
+    alone decides (1 always, negative from ``_CUDA_RELEASE_CACHE_ATOMS`` atoms, and from ``_TILED_LIST_ATOMS`` where the
+    call will run in tiles, :func:`_in_tiles`)."""
+    from .model import _CUDA_RELEASE_CACHE_ATOMS, _TILED_LIST_ATOMS, TurboMACE
 
     if gate and (env_off("TM_MD_REGEN") or not isinstance(tm, TurboMACE)
                  or not (tm.is_cuda or getattr(tm, "is_hip", False))):
         return False
     mode = int(getattr(tm.engine, "regen_edges", 0))
-    return mode == 1 or (mode < 0 and n_atoms >= _CUDA_RELEASE_CACHE_ATOMS)
+    if mode >= 0:
+        return mode == 1
+    return n_atoms >= _CUDA_RELEASE_CACHE_ATOMS or (n_atoms >= _TILED_LIST_ATOMS and _in_tiles(tm.engine, n_atoms))
+
+
+def _in_tiles(engine, n_atoms, rep=None):
+    """Whether a call with ``n_atoms`` atoms runs in tiles, as far as that is known before its neighbour list: the
+    caller has set ``engine.tile_rows``, or the last call was tiled and about this size. ``rep``: its memory report."""
+    rows = int(getattr(engine, "tile_rows", 0))
+    if rows > 0:
+        return rows < n_atoms
+    try:
+        rep = engine.memory_report() if rep is None else rep
+        return int(rep.get("tile_rows_active", 0)) > 0 and n_atoms // 2 <= int(rep.get("n_nodes", 0)) <= 2 * n_atoms
+    except Exception:  # noqa: BLE001 - no history
+        return False
 
 
 # From this many atoms the plan is always tiled (the untiled limit is about 1.2M atoms fp32), so the skin graph is
@@ -178,9 +194,9 @@ def _counts_only(tm, n_atoms):
 def _release_cached(tm, species):
     """Give torch's cached neighbour-search blocks back before a large engine sizes its buffers (cudaMalloc cannot
     use them), as :meth:`TurboMACE.compute` does; ``TM_MD_EMPTY_CACHE=0`` keeps them."""
-    from .model import _CUDA_RELEASE_CACHE_ATOMS, TurboMACE
+    from .model import _FREE_CACHE_ATOMS, TurboMACE
 
-    if (isinstance(tm, TurboMACE) and tm.is_cuda and len(species) >= _CUDA_RELEASE_CACHE_ATOMS
+    if (isinstance(tm, TurboMACE) and tm.is_cuda and len(species) >= _FREE_CACHE_ATOMS
             and os.environ.get("TM_MD_EMPTY_CACHE", "") != "0"):
         torch.cuda.empty_cache()
 

@@ -721,30 +721,33 @@ def test_counts_graph_matches_stored_regen(precision, opts, monkeypatch):
         assert rep["regen_active"] == 1 and rep["graph_shifts"] == 0
 
 
-def test_counts_graph_follows_the_last_call(monkeypatch):
-    """Without TM_COUNTS_GRAPH the first tiled regen call builds its graph from the list; the next call of about the
-    same size (its predecessor was tiled) takes the counts-only graph with the same bits; TM_COUNTS_GRAPH=0 never."""
+@pytest.mark.parametrize("regen", [1, -1])
+def test_counts_graph_from_the_first_tiled_call(monkeypatch, regen):
+    """With engine.tile_rows every call takes the counts-only graph, with the same bits as from the list: with
+    regen_edges 1, and by itself from _TILED_LIST_ATOMS atoms. TM_COUNTS_GRAPH=0 never."""
     skip_unless_cuda()
     from support.helpers import make_model, sample_structures
     from turbomace import load
+    from turbomace import model as model_module
     from turbomace.export.mace_export import export_model
 
     diamond, triclinic, _ = sample_structures()
     atoms = [diamond * (4, 4, 4), triclinic * (8, 8, 8)]
     model = export_model(make_model())
+    monkeypatch.setattr(model_module, "_TILED_LIST_ATOMS", 256)
     monkeypatch.setenv("TM_REGEN_ONCE", "0")  # (materialised edges would report no counts-only graph)
     flags, outs = {}, {}
     for env in ("", "0"):
         monkeypatch.setenv("TM_COUNTS_GRAPH", env)
         tm = load(model, device="cuda", precision="fp32")
         e = tm.engine
-        e.regen_edges, e.tile_rows, e.tile_geometry = 1, 128, 1
+        e.regen_edges, e.tile_rows, e.tile_geometry = regen, 128, 1
         res = []
         for _ in range(3):
             res.append(tm.compute(atoms, forces=True, stress=True))
             res[-1]["counts_only"] = e.memory_report()["graph_counts_only"]
         flags[env], outs[env] = [r.pop("counts_only") for r in res], res
-    assert flags[""] == [0, 1, 1] and flags["0"] == [0, 0, 0], flags
+    assert flags[""] == [1, 1, 1] and flags["0"] == [0, 0, 0], flags
     for a, b in zip(outs[""], outs["0"]):
         for k in a:
             assert np.array_equal(np.asarray(a[k]), np.asarray(b[k])), k

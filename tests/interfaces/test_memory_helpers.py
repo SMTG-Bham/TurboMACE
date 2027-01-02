@@ -36,6 +36,38 @@ def test_regen_cells_ungated_follows_the_plan(mode, n, expected):
     assert _driver_graph._regen_cells(SimpleNamespace(engine=_Engine(mode)), n, gate=False) is expected
 
 
+@pytest.mark.parametrize("rows, last, n, expected", [
+    (32768, {}, 1 << 18, True), (32768, {}, (1 << 17) - 1, False),  # engine.tile_rows is set: from the first call
+    (1 << 18, {}, 1 << 18, False),  # one tile is no tiling
+    (0, {"tile_rows_active": 32768, "n_nodes": 300000}, 1 << 18, True),  # chosen by the last call, about this size
+    (0, {"tile_rows_active": 32768, "n_nodes": 300000}, 140000, False),
+    (0, {"tile_rows_active": 0, "n_nodes": 300000}, 1 << 18, False), (0, {}, 1 << 18, False), (0, None, 1 << 18, False)])
+def test_calls_in_tiles_hold_no_edges_from_131072_atoms(monkeypatch, rows, last, n, expected):
+    class Engine(_Engine):
+        tile_rows = rows
+
+        def memory_report(self):
+            if last is None:
+                raise RuntimeError("no call yet")
+            return last
+
+    monkeypatch.delenv("TM_COUNTS_GRAPH", raising=False)
+    tm = model.TurboMACE.__new__(model.TurboMACE)
+    tm.is_cuda, tm.device, tm.engine = True, "cuda", Engine(-1)
+    assert _driver_graph._regen_cells(tm, n, gate=False) is expected
+    assert _driver_graph._regen_cells(tm, n) is expected  # the drivers
+    assert (tm._counts_graph(n, expected) is True) is expected
+    assert _driver_graph._counts_only(tm, n) is expected
+    tm.engine = Engine(0)
+    assert _driver_graph._regen_cells(tm, n, gate=False) is False  # regen_edges = 0 keeps the stored list
+    if expected and rows == 0:
+        last["host_offload_active"] = 1  # (the report has other keys too)
+        tm.engine = Engine(-1)
+        tm.engine.host_offload_active = True
+        monkeypatch.setenv("TM_COUNTS_OFFLOAD", "0")
+        assert callable(tm._counts_graph(n, True))  # decided after the count pass
+
+
 def test_regen_cells_gate_rejects_before_reading_the_engine(monkeypatch):
     class Boom:
         @property
