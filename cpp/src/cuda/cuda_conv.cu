@@ -9,6 +9,7 @@
 #include "cuda_conv_launch.hpp"
 #include "cuda_engine_impl.cuh"
 #include "cg_reuse.hpp"
+#include "conv_lean.hpp"
 #include "turbomace/cuda_preload.hpp"
 
 #include <cfenv>
@@ -4174,6 +4175,81 @@ struct CConv : COp {
     return cg_enabled && !cg_reuse::standard(in[1] == E.Y_id, E.sh_yzx, E.alch);
   }
 
+  // The forward with shared angular products (conv_lean.hpp). It needs the harmonics of unit vectors in the engine's
+  // order. Alchemical calls scale them per pair, so the first one replaces the module for good.
+  bool lean_jit = false, lean_off = false;
+  bool lean_possible(const CudaEngineImpl& E) const {
+    static const bool on = env_on("TM_CONV_LEAN");
+    return on && !lean_off && cg_reuse::standard(in[1] == E.Y_id, E.sh_yzx, E.alch);
+  }
+  // staged: each warp makes the pair constants once. Two more sums save two operations where registers allow.
+  conv_lean::Program lean_plan(int ny, bool wm, const std::vector<int>& sel, bool staged, bool more_sums = true) const {
+    if (wm || !lean_jit || sel.size() != host.ins.size()) return {};
+    return conv_lean::make(host, ny, staged, more_sums);
+  }
+  // The statements of path k (-1: all) for every channel of a lane. Weights are lw<k>_<cc>, features
+  // hv<block>_<m>_<cc><suffix>, pair constants e<i>. pair: two channels in one instruction where no term is negative.
+  void gen_lean(std::ostringstream& o, const conv_lean::Program& p, int k, int cpt, const std::string& ind,
+                const std::string& suffix, bool pair) const {
+    const int scalar = host.ir_in.b[0].l == 0 ? 0 : 1;
+    auto name = [&](const std::string& x, int cc) -> std::string {
+      const std::string c = "_" + std::to_string(cc);
+      if (x == "k") return "(fp)1.2909944487358056284";
+      if (x[0] == 'e') return x;
+      if (x[0] == 'h') {
+        const int i = x[1] - '0';
+        return "hv" + std::to_string(i ? 1 - scalar : scalar) + "_" + std::to_string(i ? i - 1 : 0) + c + suffix;
+      }
+      return (x[0] == 'w' ? "l" : "L") + x + c;
+    };
+    auto product = [&](const conv_lean::Product& t, int cc) {
+      return name(t.a, cc) + (t.b.empty() ? "" : " * " + name(t.b, cc));
+    };
+    for (const auto& l : p.lines) {
+      if (k >= 0 && l.path != k) continue;
+      const bool two = pair && cpt == 2 &&
+                       std::all_of(l.sum.begin(), l.sum.end(), [](const auto& t) { return t.sign > 0 && !t.b.empty(); });
+      auto paired = [&](const conv_lean::Product& t, const std::string& x, const std::string& y) {
+        o << ind << "mx_acc(" << x << ", " << y << ", " << name(t.a, 0) << ", " << name(t.a, 1) << ", " << name(t.b, 0) << ", "
+          << name(t.b, 1) << ");\n";
+      };
+      if (l.name.empty()) {
+        const std::string i = "[" + std::to_string(l.acc) + "]";
+        if (two) paired(l.sum[0], "sums[0]" + i, "sums[1]" + i);
+        else
+          for (int cc = 0; cc < cpt; ++cc)
+            o << ind << "sums[" << cc << "]" << i << (l.sum[0].sign < 0 ? " -= " : " += ") << product(l.sum[0], cc) << ";\n";
+        continue;
+      }
+      for (int cc = 0; cc < cpt; ++cc) {
+        o << ind << "fp L" << l.name << "_" << cc << " = ";
+        for (size_t i = 0; i < (two ? 1 : l.sum.size()); ++i)
+          o << (i ? l.sum[i].sign < 0 ? " - " : " + " : l.sum[i].sign < 0 ? "-" : "") << product(l.sum[i], cc);
+        o << ";\n";
+      }
+      for (size_t i = 1; two && i < l.sum.size(); ++i) paired(l.sum[i], "L" + l.name + "_0", "L" + l.name + "_1");
+    }
+  }
+  static void gen_lean_sums(std::ostringstream& o, const conv_lean::Program& p) {
+    o << "  fp sums[FCPT][" << p.sums << "];\n#pragma unroll\n  for (int cc = 0; cc < FCPT; ++cc)\n#pragma unroll\n"
+      << "    for (int k = 0; k < " << p.sums << "; ++k) sums[cc][k] = 0;\n";
+  }
+  // after the loop over the pairs: the output components from the sums
+  template <class Base>
+  void gen_lean_out(std::ostringstream& o, const conv_lean::Program& p, int cpt, Base base) const {
+    for (int k = 0; k < 10; ++k)
+      for (size_t m = 0; m < p.out[k].size(); ++m)
+        for (int cc = 0; cc < cpt; ++cc) {
+          o << "  acc[" << cc << "][" << base(host.ins[size_t(p.paths[size_t(k)])].out_block) + int(m) << "] = ";
+          bool first = true;
+          for (const auto& [i, f] : p.out[k][m]) {
+            o << (first ? "" : " + ") << "(fp)" << f << " * sums[" << cc << "][" << i << "]";
+            first = false;
+          }
+          o << ";\n";
+        }
+  }
+
   static std::string projection(int i, int m, int cc) {
     return "proj" + std::to_string(i) + "_" + std::to_string(m) + "_" + std::to_string(cc);
   }
@@ -5936,7 +6012,8 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     if (blocks.empty()) nco = full ? int(host.ir_out.dim / Cc) : 1;
     const bool split_pair = !f32 && gname == "_pair_split";
     const bool wide = !f32 && (gname == "_pair" || split_pair);
-    const int cpt = wide ? 2 : fwd_cpt(), sb = fwd_sb_eff(wide), vw = f32 ? 4 : 2;
+    const int cpt = wide ? 2 : fwd_cpt(), vw = f32 ? 4 : 2;
+    int sb = fwd_sb_eff(wide);
     const bool pf = fwd_pf();
     // The automatic two-channel variant keeps the compact mixed spline and
     // the same order of the midpoint polynomial. Prefetch stays on its own path.
@@ -5949,7 +6026,10 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     };
     std::vector<TV> tv;
     const auto cg = cg_plan(NY, sel);
+    const auto lean = lean_plan(NY, wm, sel, true, !wide);
+    for (const auto& [f, k] : lean.pair) tv.push_back({-1, 0, 0, {{f, k}}});
     for (int ii : sel) {
+      if (lean) break;
       const auto& I = host.ins[size_t(ii)];
       if (cg.high.count(ii)) {
         // One Y_l per output instead of the full (M, m1) matrix.
@@ -5972,6 +6052,8 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       tv.insert(tv.end(), mine.begin(), mine.end());
     }
     const int nt = int(tv.size()), ntp = fwd_ntp(nt), ng = (nt + vw - 1) / vw;
+    // fewer values per edge: more edges in the same shared memory
+    if (lean) sb = std::min(32, sb * fwd_ntp(fwd_nt(sel)) / ntp);
     std::set<std::pair<int, int>> hs;  // (input block, m1) read
     for (int ii : sel) {
       const auto& I = host.ins[size_t(ii)];
@@ -6016,7 +6098,9 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
   for (int cc = 0; cc < FCPT; ++cc)
 #pragma unroll
     for (int k = 0; k < NCO; ++k) acc[cc][k] = 0;
-  const long long e_end = valid ? rows.end[n] : 0;
+)SRC";
+    if (lean) gen_lean_sums(o, lean);
+    o << R"SRC(  const long long e_end = valid ? rows.end[n] : 0;
   for (long long e0 = valid ? rows.begin[n] + jj : 0; e0 < e_end; e0 += (long long)FSB * J) {
     const long long pk = e0 + (long long)lane * J;  // lane k: position pk (lp, TM_CONV_ORDER: records), edge ek
     long long ek = pk;
@@ -6140,11 +6224,15 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
           else
             o << ind << "const fp w" << nm << " = cfa" << nm << sfx << ".x + " << tvar << " * (cfa" << nm << sfx << ".y + " << tvar
               << " * (cfb" << nm << sfx << ".x + " << tvar << " * cfb" << nm << sfx << ".y));\n";
-          if (cg.uses(ii)) continue;
+          if (cg.uses(ii) || lean) continue;
           for (int m : m1s)
             o << ind << "const fp wh" << ii << "_" << m << c << " = w" << nm << " * hv" << I.in_block << "_" << m << c << sfx << ";\n";
         }
       }
+    };
+    auto lean_pair = [&](const std::string& ind) {
+      for (int t = 0; t < nt; ++t)
+        o << ind << "const fp e" << t << " = tg" << t / vw << "." << "xyzw"[t % vw] << ";\n";
     };
     auto staged_projection = [&](int ii, int cc, const std::string& weight) {
       auto coupling = [&](int m, int h) {
@@ -6159,6 +6247,13 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       o << ind << "const " << fv << "* trow = reinterpret_cast<const " << fv << "*>(Ts + i * FNTP);\n";
       const char* comp[] = {"x", "y", "z", "w"};
       for (int g = 0; g < ng; ++g) o << ind << "const " << fv << " tg" << g << " = trow[" << g << "];\n";
+      if (lean) {
+        lean_pair(ind);
+        for (int k = 0; k < 10; ++k)
+          for (int cc = 0; cc < cpt; ++cc) o << ind << "const fp lw" << k << "_" << cc << " = w" << lean.paths[k] << "_" << cc << ";\n";
+        gen_lean(o, lean, -1, cpt, ind, "_c", false);
+        return;
+      }
       for (int ii : sel)
         if (cg.uses(ii))
           for (int cc = 0; cc < cpt; ++cc) staged_projection(ii, cc, "w" + std::to_string(ii) + "_" + std::to_string(cc));
@@ -6204,14 +6299,17 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         }
         o << "      const double2* trow = reinterpret_cast<const double2*>(Ts + i * FNTP);\n";
         // Fetch the staged coupling vectors before issuing the spline reads.
-        for (int g = 0; g < ng; ++g) o << "      const double2 tg" << g << " = trow[" << g << "];\n";
+        for (int g = 0; g < ng && !lean; ++g) o << "      const double2 tg" << g << " = trow[" << g << "];\n";
         int first = 0;
-        for (int ii : sel) {
+        std::vector<char> read(size_t(ng), 0);
+        for (size_t at = 0; at < sel.size(); ++at) {
+          const int step = lean ? conv_lean::order[at] : 0;
+          const int ii = lean ? lean.paths[size_t(step)] : sel[at];
           const auto& I = host.ins[size_t(ii)];
           std::set<int> m1s(I.m1.begin(), I.m1.end());
           for (int cc = 0; cc < cpt; ++cc) {
-            const std::string weight = "cw" + std::to_string(ii) + "_" + std::to_string(cc);
-            if (cg.uses(ii)) o << "      fp " << weight << ";\n";
+            const std::string weight = (lean ? "lw" + std::to_string(step) : "cw" + std::to_string(ii)) + "_" + std::to_string(cc);
+            if (cg.uses(ii) || lean) o << "      fp " << weight << ";\n";
             // The launch checks the actual spline pitch. Each plane supplies
             // a contiguous pair of coefficients for every lane.
             if (bspl_jit)
@@ -6226,9 +6324,9 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
             else
               o << "      { fp a, b, c, d; sp.coef(row_c, " << I.w_off << "LL + u + " << 32 * cc << ", a, b, c, d);\n"
                 << "        const fp w = a + t_c * (b + t_c * (c + t_c * d));\n";
-            if (cg.uses(ii)) {
+            if (cg.uses(ii) || lean) {
               o << "        " << weight << " = w;\n      }\n";
-              staged_projection(ii, cc, weight);
+              if (!lean) staged_projection(ii, cc, weight);
               continue;
             }
             for (int m : m1s) o << "        const fp wh" << m << " = w * hv" << I.in_block << "_" << m << "_" << cc << "_c;\n";
@@ -6237,8 +6335,21 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
                 << "." << (t % 2 ? "y" : "x") << " * wh" << tv[size_t(t)].m1 << ";\n";
             o << "      }\n";
           }
+          if (lean) {
+            // Pair constants from the first path that needs one
+            for (const auto& l : lean.lines)
+              for (const auto& t : l.sum)
+                if (l.path == step && t.b[0] == 'e' && !read[size_t(std::stoi(t.b.substr(1)) / 2)]) {
+                  const int g = std::stoi(t.b.substr(1)) / 2;
+                  read[size_t(g)] = 1;
+                  o << "      const double2 tg" << g << " = trow[" << g << "];\n";
+                  for (int k = 2 * g; k < std::min(nt, 2 * g + 2); ++k)
+                    o << "      const fp e" << k << " = tg" << g << (k % 2 ? ".y" : ".x") << ";\n";
+                }
+            gen_lean(o, lean, step, cpt, "      ", "_c", false);
+          }
           while (first < nt && tv[size_t(first)].ii == ii) ++first;
-          if (ii == 4) o << "      asm volatile(\"\" ::: \"memory\");\n";
+          if (at == 4) o << "      asm volatile(\"\" ::: \"memory\");\n";
         }
       } else {
         loads("_c", "s_c", "q_c", "e_c", "      ", true);
@@ -6251,6 +6362,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       if (wm) o << "      e_c = e0 + (long long)src * J;\n";
     }
     o << "      rest = nxt;\n    }\n  }\n";
+    if (lean) gen_lean_out(o, lean, cpt, [&](int b) { return lbase.at(b); });
     // For a fixed pair only the odd warp stores a partial sum. Map
     // both warps to one slot, halving the reduction buffer to 40 KiB.
     o << R"SRC(  if (J > 1) {
@@ -6405,7 +6517,8 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     // scalar FMAs and with a four-way reduction. Each lane forms w*h
     // once for all outputs that use the same input component.
     const auto cg = cg_plan(NY, sel);
-    const bool scale_input = cg.high.empty() && (factor || (paired && !four && !wm && NY == 16 && ordered_pair() && pair_channels() &&
+    const auto lean = lean_plan(NY, wm, sel, false);
+    const bool scale_input = !lean && cg.high.empty() && (factor || (paired && !four && !wm && NY == 16 && ordered_pair() && pair_channels() &&
                              mixed_full_rows() && host.ins.size() == 10 && !std::getenv("TM_CONV_SPLIT")));
     // Leave room for the saved coefficient row and per-lane edge records.
     const int min_blocks = cache ? 3 : fwd_min_blocks();
@@ -6478,6 +6591,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
 #pragma unroll
     for (int k = 0; k < NCO; ++k) acc[cc][k] = 0;
 )SRC";
+    if (lean) gen_lean_sums(o, lean);
     // Each warp or half warp visits its own ordered edge list.
     // Cache only the coefficients. Even neighbours in one interval use
     // different local coordinates, so always recompute the polynomial.
@@ -6728,7 +6842,18 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         }
       }
     }
+    if (lean) {
+      for (size_t i = 0; i < lean.pair.size(); ++i) {
+        o << "    const fp e" << i << " = ";
+        if (lean.pair[i].first != 1) o << "(fp)" << lean.pair[i].first << " * ";
+        o << "y" << lean.pair[i].second << ";\n";
+      }
+      for (int k = 0; k < 10; ++k)
+        for (int cc = 0; cc < cpt; ++cc) o << "    const fp lw" << k << "_" << cc << " = pw" << lean.paths[k] << "_" << cc << ";\n";
+      gen_lean(o, lean, -1, cpt, "    ", "", paired && !four && pair_channels());
+    }
     for (int ii : sel) {
+      if (lean) break;
       const auto& I = host.ins[size_t(ii)];
       const int cbase = lbase.at(I.out_block);
       if (cg.uses(ii)) {
@@ -6760,6 +6885,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     }
     o << "  }\n";
     if (md || gather || tile) o << "  }\n";
+    if (lean) gen_lean_out(o, lean, cpt, [&](int b) { return lbase.at(b); });
     if (!md && !reuse && !tile) o << R"SRC(  if (J > 1) {
     extern __shared__ __align__(16) unsigned char tm_fwd_red[];
     fp* red = (fp*)tm_fwd_red;
@@ -7254,6 +7380,11 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
   std::string jit_src(CudaEngineImpl& E, bool wm) {
     cg_enabled = cg_requested && in[1] == E.Y_id &&
                  !cg_reuse::make_plan<fp>(host, int(E.values[E.Y_id].cols), all_paths()).high.empty();
+    if (!wm) {
+      lean_jit = !cg_enabled && lean_possible(E);
+      lean_jit = lean_jit && bool(lean_plan(int(E.values[0].cols), false, all_paths(), true));
+      if (lean_jit && env_flag("TM_DEBUG")) fprintf(stderr, "conv: forward with shared angular products\n");
+    }
     if (cg_enabled && env_flag("TM_DEBUG")) fprintf(stderr, "conv: generating guarded CG reuse\n");
     // Prefetch builds the NVRTC source before prepare(). Select the same
     // receiver for prefetch, synchronous compilation and the launch.
@@ -7956,6 +8087,10 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         new_rows();
         alternatives.reset();
       }
+    }
+    if (!wm && lean_jit && !lean_possible(E)) {
+      lean_off = true;
+      new_rows();
     }
     if (!wm && sizeof(fp) == 8) {
       const auto& s = static_cast<const CudaRadial*>(E.val(in[2]).provider)->sp;
