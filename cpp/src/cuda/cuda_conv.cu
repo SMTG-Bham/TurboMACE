@@ -1764,8 +1764,12 @@ struct CConv : COp {
   DBuf<float> pack_buf;                     // a row with the scale of each column, then the rows
   static int64_t pack_stride(int64_t ncol) { return (2 * ncol + 2 + 31) / 32 * 32; }
   bool pack_want(const CudaEngineImpl& E) const {
-    static const bool on = env_on("TM_CONV_PACK");
-    return on && !pack_off && sizeof(fp) == sizeof(float) && input_has_l() && one_path_blocks() && !bspl_jit && !E.mixed &&
+    // (not on sm_100: there the tables' reads do not limit the forward, B200)
+    static const bool on = env_on("TM_CONV_PACK"), set = std::getenv("TM_CONV_PACK");
+#if defined(__HIPCC__)
+    if (!set) return false;  // not timed on AMD cards
+#endif
+    return on && (set || !E.sm100) && !pack_off && sizeof(fp) == sizeof(float) && input_has_l() && one_path_blocks() && !bspl_jit && !E.mixed &&
            E.opt.spline_tol >= 1e-7;
   }
   // false: this table cannot be packed
@@ -4317,8 +4321,10 @@ struct CConv : COp {
   // order. Alchemical calls scale them per pair, so the first one replaces the module for good.
   bool lean_jit = false, lean_off = false;
   bool lean_possible(const CudaEngineImpl& E) const {
-    static const bool on = env_on("TM_CONV_LEAN");
-    return on && !lean_off && cg_reuse::standard(in[1] == E.Y_id, E.sh_yzx, E.alch);
+    // In fp32 the shared products gain only beside the half-size rows: with the cubic's an A100 takes up to 4% longer,
+    // and a B200, where they leave less to do in pairs (f32x2), up to 7%.
+    static const bool on = env_on("TM_CONV_LEAN"), set = std::getenv("TM_CONV_LEAN");
+    return on && (set || sizeof(fp) == 8 || pack_want(E)) && !lean_off && cg_reuse::standard(in[1] == E.Y_id, E.sh_yzx, E.alch);
   }
   // staged: each warp makes the pair constants once. Two more sums save two operations where registers allow.
   conv_lean::Program lean_plan(int ny, bool wm, const std::vector<int>& sel, bool staged, bool more_sums = true) const {

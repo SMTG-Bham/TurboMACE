@@ -10,6 +10,13 @@
   `Relaxation` switch by themselves. `model.bricks` turns this off or on for any cell, on the CPU too. Models with
   dispersion or long-range terms still need the whole cell on the GPU.
 
+- CUDA convolutions take less time in models with l > 0 features. With MACE-MPA-0 medium in fp64, a force call takes 2
+  to 7% less time on an A100 and up to 8% less on a B200, for SrTiO₃, water, diamond and silicon of 135 to 40,000
+  atoms. In fp32 it takes 1 to 7% less on an A100, and a B200 doesn't change. Kernels form the angular products that
+  several paths share once per edge, fp64 kernels read spline records of 16 bytes instead of 24, and fp32 forward
+  kernels read records of half the size. `TM_CONV_LEAN=0` and `TM_CONV_PACK=0` return to the earlier forward kernels.
+  Results change by rounding.
+
 - Linear layers in fp32 use the tensor-core instruction of data-centre Blackwell cards (`tcgen05.mma`) from 512 atoms,
   on B200, GB200, B300 and GB300. On a B200, MACE-MPA-0 and MACE-OMAT-0 medium take 7 to 16% less time for 625 to
   40,000 atoms of SrTiO₃, with 70 to 78 MiB more GPU memory, and MACE-OFF23 small 8 to 16% less for 1,029 to 5,184

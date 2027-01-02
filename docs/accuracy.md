@@ -74,7 +74,9 @@ the feature and share these products between paths. Constant factors are
 applied to the sums instead of every edge. Before use, the engine solves
 for the factors from the model's coefficients and requires a residual below
 1e-12. Results change by rounding, as they do with another summation order.
-Set `TM_CONV_LEAN=0` to compare with the general kernel.
+fp32 uses them together with the [half-size forward
+records](#half-size-forward-records). Set `TM_CONV_LEAN=0` to compare with
+the general kernel.
 
 Small fp32 and mixed projections can change the summation order. The
 engine tests for exact zeros in feature precision and accumulates the
@@ -128,7 +130,8 @@ on a three-atom Si₂O structure.
 ## Half-size forward records
 
 The fp32 forward kernels of layers with l > 0 features read a second copy
-of their radial columns. Each half of a cubic interval holds a quadratic
+of their radial columns, except on SM100 cards such as the B200, where it
+saves no time. Each half of a cubic interval holds a quadratic
 about its middle: the value as a float, and 20 bits of the slope and 12 of
 the curvature in one word. The cubic term is replaced by the multiple of
 the linear one that is closest to it. Columns are scaled by powers of two,
