@@ -2,15 +2,6 @@
 
 ## Unreleased
 
-- CUDA calls, MD and relaxations of 131,072 atoms and more need less memory, in the same time. The search only counts
-  the neighbours and the engine writes its list itself, in 5 instead of 36 bytes per pair, as calls in tiles already did
-  from 1,048,576 atoms. On a B200 the GPU memory of MD with MACE-MPA-0 and 486,680 atoms falls from 12,519 to
-  10,795 MiB in tiles and from 24,363 to 23,267 MiB without, in fp32. MD in tiles makes that list once for all steps
-  until the next search instead of every second step: 2.56 million atoms take 4% less time per step, and 10 million on
-  two B200s 3 to 6% less. Above 262,144 atoms `compute(skin=...)` and the ASE calculator with an automatic skin search
-  anew for every call, as they did from 1,048,576. Runs on several GPUs take the list of the search up to 2,097,152
-  atoms on a GPU, as before. `TM_COUNTS_GRAPH=0` stores it for all.
-
 - CUDA LAMMPS runs of any size find their neighbours on the GPU, not only from 2^21 atoms per rank, and LAMMPS builds
   no neighbour list on the CPU. On one B200 with a new list every 20 steps, a step with MACE-MPA-0 medium takes 19 to
   37% less time in fp32 and 13 to 25% less in fp64 for 320 to 40,000 atoms, and 4 to 9% less beside eight CPU cores.
@@ -112,6 +103,14 @@
   on more than 4,096 atoms (`TM_GRAD_IN_PLACE=0` for separate memory). Results are unchanged. Together with 8 blocks,
   node arrays for three elements in fp32 take 23.1 instead of 38.7 KB per atom for MACE-MPA-0 and 13.6 instead of
   20.5 KB for MACE-MP-0 medium.
+- CUDA calls, MD and relaxations of 131,072 atoms and more need less memory, in the same time. The search only counts
+  the neighbours and the engine writes its list itself, in 5 instead of 36 bytes per pair, as calls in tiles already did
+  from 1,048,576 atoms. On a B200 the GPU memory of MD with MACE-MPA-0 and 486,680 atoms falls from 12,519 to
+  10,795 MiB in tiles and from 24,363 to 23,267 MiB without, in fp32. MD in tiles makes that list once for all steps
+  until the next search instead of every second step: 2.56 million atoms take 4% less time per step, and 10 million on
+  two B200s 3 to 6% less. Above 262,144 atoms `compute(skin=...)` and the ASE calculator with an automatic skin search
+  anew for every call, as they did from 1,048,576. Runs on several GPUs take the list of the search up to 2,097,152
+  atoms on a GPU, as before. `TM_COUNTS_GRAPH=0` stores it for all.
 - CUDA and HIP reserve less room for growth in their buffers: at most 512 KiB for 2 to 16 MiB and 1/32 above, instead
   of a quarter up to 64 MiB.
 - On lists of more than 524,288 edges, CUDA sorts the graph and keeps the ordered spline records of the convolutions in
