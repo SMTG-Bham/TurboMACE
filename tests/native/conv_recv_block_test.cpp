@@ -204,7 +204,8 @@ static int check_lane_order() {
 #ifdef TM_CONV_TILE_ZMM_BUILD
 // pass_instr on a plain cubic or a B-spline row against the same sums in long double.
 static int check_pass(int d1, int d2, uint64_t mask, bool send, bool bs, int64_t C, std::mt19937& rng) {
-  const PassFn fn = (bs ? pass_fns<TileZ, BsplineRow<TileZ>>(d1, d2, mask) : pass_fns<TileZ, CubicRow<TileZ>>(d1, d2, mask))[send];
+  const PassFn fn = bs ? pass_fns<TileZ, BsplineRow<TileZ>>(d1, d2, mask)[send]
+                       : pass_fns<TileZ, CubicRow<TileZ>>(d1, d2, mask)[send];
   if (!fn) {
     std::printf("no kernel for %dx%d, pairs %llx\n", d1, d2, (unsigned long long)mask);
     return 1;
@@ -217,7 +218,8 @@ static int check_pass(int d1, int d2, uint64_t mask, bool send, bool bs, int64_t
   };
   const int nk = __builtin_popcountll(mask);
   const int64_t woff = 32, st = 2 * (woff + C);
-  const std::vector<real> h = fill(size_t(d1 * C)), go = fill(size_t(d2 * C)), T = fill(size_t(nk)), row = fill(size_t(6 * st));
+  const std::vector<real> h = fill(size_t(d1 * C)), go = fill(size_t(d2 * C)), T = fill(size_t(nk)),
+                          row = fill(size_t(6 * st));
   std::vector<real> gh = fill(size_t(d1 * C)), gt(size_t(nk + 3), real(-77));
   std::vector<long double> rgh(gh.begin(), gh.end()), rt(size_t(nk + 1));
   RowRef a;
@@ -252,7 +254,9 @@ static int check_pass(int d1, int d2, uint64_t mask, bool send, bool bs, int64_t
   for (int k = 0; k <= nk; ++k) bad += std::fabs(gt[size_t(k)] - rt[size_t(k)]) > tol;
   for (size_t i = 0; i < gh.size(); ++i) bad += std::fabs(gh[i] - rgh[i]) > tol;
   bad += gt[size_t(nk + 1)] != real(-77);
-  if (bad) std::printf("%dx%d, pairs %llx, sender %d, B-spline %d: %d wrong values\n", d1, d2, (unsigned long long)mask, send, bs, bad);
+  if (bad)
+    std::printf("%dx%d, pairs %llx, sender %d, B-spline %d: %d wrong values\n", d1, d2, (unsigned long long)mask,
+                send, bs, bad);
   return bad;
 }
 #endif

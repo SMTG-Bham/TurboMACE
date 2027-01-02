@@ -1236,8 +1236,8 @@ __attribute__((always_inline)) inline void lane_sums(const TileZ::v* d, real* gt
 // that the radial weights are formed once: dE/dT and after it dE/dr into gt and, when SEND, the sender term into gh.
 // Bit M D1 + m1 of MASK: the instruction has that pair. The pairs are numbered by M, then m1.
 template <int D1, int D2, uint64_t MASK, bool SEND, class V, class Row>
-__attribute__((noinline)) void pass_instr(const real* h, const real* go, const real* T, const RowRef& a, real* gt, real* gh,
-                                          int64_t Cn) {
+__attribute__((noinline)) void pass_instr(const real* h, const real* go, const real* T, const RowRef& a, real* gt,
+                                          real* gh, int64_t Cn) {
   typedef typename V::v vec;
   constexpr int W = V::W, NK = __builtin_popcountll(MASK);
   vec d[NK + 1];
@@ -2925,8 +2925,8 @@ struct ConvOp : Op {
     TM_CONV_LOOP_END(s)
     TM_PC_REGION_END(false);
   }
-  // The backward of edge a.e, which reads H of node a.s and dE/dout of node n: dE/dY and dE/dr of the edge and, with gh,
-  // its term of dE/dH.
+  // The backward of edge a.e, which reads H of node a.s and dE/dout of node n: dE/dY and dE/dr of the edge and, with
+  // gh, its term of dE/dH.
   void edge_backward(RowEdge& a, const int64_t* woff, bool bs, int64_t N, int64_t n, const real* H, const real* GO,
                      const real* Yd, real* Yg, int64_t nY, real* Tb, real* gT, real* gh, real* gr) const {
     auto rows = gh ? &ConvOp::rows_edge<true, TileY> : &ConvOp::rows_edge<false, TileY>;
