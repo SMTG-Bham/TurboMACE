@@ -91,10 +91,11 @@ evaluation before it records the next graph. The current call runs once.
 Measure the first capture, subsequent replacements and replay hits separately.
 Use `TM_GRAPH_OVERLAP=0` as the serial control in a fresh process.
 
-For SM80 fp32 density models, compare the default and `TM_LIN_TC=0` in
-separate processes. Check the number of padded edges per atom on rebuilds.
-Use a separate `TM_DEBUG=1` run to confirm `SM80 compensated density` in
-both passes. Profiling changes graph replay.
+For fp32 on an A100, compare the default and `TM_LIN_TC=0` in separate
+processes. On other SM80 cards do so for density models. Check the number of
+padded edges per atom on rebuilds there, and use a separate `TM_DEBUG=1` run
+to confirm `SM80 compensated density` in both passes. Profiling changes graph
+replay.
 
 On eligible 16–128 atom fp32 and mixed resident graphs, embedding can upload the pinned coordinates before geometry runs. The first list build and calls with device positions use different transfer paths.
 

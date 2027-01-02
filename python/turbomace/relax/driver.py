@@ -56,6 +56,7 @@ import torch
 
 from .._batching import (_atom_budget, _copy_atoms, _element_groups, _halved_budget,
                          _is_device_oom, _set_present_elements, _structure_list, _validate_batch_limits)
+from .._bricks import HostModel, may_cut, starts_cut
 from .._driver_graph import EngineReserve, _release_for_optimizer, optimizer_work_bytes
 from .._evaluation import BatchedEvaluator, make_evaluator
 from .._segsum import Segments
@@ -779,6 +780,9 @@ class Relaxation(_SimulationConfig):
         try:
             for elements, part in _element_groups(tm, dev, items):
                 _set_present_elements(tm, elements)  # spline tables for the group's elements, built once
+                cut = [it for it in part if starts_cut(tm, it.n)]  # (see TurboMACE.bricks)
+                if cut:
+                    part = [it for it in part if not starts_cut(tm, it.n)]
                 if batching == "serial":
                     groups = [(part, 1)]
                 elif batching == "batched" or serial_atoms is None:
@@ -790,7 +794,7 @@ class Relaxation(_SimulationConfig):
                     ]
                 for group, cap in groups:
                     if group:
-                        _BatchedRelaxRun(
+                        run = _BatchedRelaxRun(
                             group,
                             tm,
                             dev,
@@ -807,7 +811,12 @@ class Relaxation(_SimulationConfig):
                             structures,
                             results,
                             stats,
-                        ).run()
+                        )
+                        run.run()
+                        cut += run.cut
+                if cut:  # state in host memory, no list to keep
+                    _BatchedRelaxRun(cut, HostModel(tm), torch.device("cpu"), torch.float64, "cpu", optimizer, fmax, steps,
+                                     cell, 0.0, None, 1, refill, structures, results, stats).run()
         finally:
             EngineReserve(tm, dev).close()
         stats.wall = time.perf_counter() - t0
@@ -903,6 +912,7 @@ class _BatchedRelaxRun:
     structures: object
     results: list
     stats: RelaxStats
+    cut: list = field(default_factory=list)  # structures that do not fit on the device and go on in bricks
 
     def run(self):
         opt = self.optimizer.fresh()
@@ -1011,9 +1021,8 @@ class _BatchedRelaxRun:
                     bound, live_atoms = fused.read()  # the one sync per step
                     status = (self.skin <= 0 or not bound < self.skin, live_atoms)
                 else:
-                    bound = skin_bound(pos, cell, b.nl["ref"], r_list, fixed_cell=not self.relax_cell)
                     flag = (
-                        ~(bound < self.skin)
+                        ~(skin_bound(pos, cell, b.nl["ref"], r_list, fixed_cell=not self.relax_cell) < self.skin)
                         if self.skin > 0
                         else torch.ones((), dtype=torch.bool, device=self.dev)
                     )
@@ -1090,10 +1099,15 @@ class _BatchedRelaxRun:
                 self.stats.oom_retries += 1
                 if self.kind == "hip":
                     self.release(b.n_atoms, retry=b)
-                if len(b.counts) == 1:  # a single structure that does not fit: report it as failed
-                    b.failed[:] = True
-                    b.done[:] = True
-                    self.harvest(b, [0])
+                if len(b.counts) == 1:  # a single structure that does not fit: bricks go on, or report it as failed
+                    if may_cut(self.tm, b.n_atoms) and not bool(b.done[0]):
+                        it, (p_host, c_host) = b.items[0], (t.cpu().numpy() for t in _geometry(b))
+                        self.cut.append(_Item(it.index, it.numbers, p_host.copy(), c_host[0].copy(), it.pbc,
+                                              int(b.steps[0]), masses=it.masses, cons=it.cons))
+                    else:
+                        b.failed[:] = True
+                        b.done[:] = True
+                        self.harvest(b, [0])
                     batch, need_refill = None, True
                     continue
                 self.budget = _halved_budget(b.n_atoms)

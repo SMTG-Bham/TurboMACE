@@ -42,6 +42,8 @@ print("RESULT" + json.dumps(out))
 """
 
 STAGES = [(1, 6), (1, 6, 8), (1, 6, 7, 8), (1, 6, 7, 8, 9)]
+# on the CPU the hidden layer of the first convolution has a table of its own, where that reads features by element
+TABLES = {("cpu", "agnesi_zbl"): 2}
 GROUPS = [(1, 6, 7, 8, 9), (1, 8), (6, 9), (1, 6, 7, 8), (1, 6, 7, 8, 9)]  # sets that lose elements and grow again
 
 
@@ -89,7 +91,7 @@ def test_incremental_tables_bit_identical(device, tables, variant, precision):
     env = {"TM_BSPLINE": "1" if tables == "bspline" else "0"}
     ref, ref_hashes, ref_reused = run(device, variant, precision, dict(env, TM_TABLE_INCR="0"))
     new, new_hashes, new_reused = run(device, variant, precision, env)
-    assert len(new_hashes) == len(STAGES) and new_hashes == ref_hashes
+    assert len(new_hashes) == len(STAGES) * TABLES.get((device, variant), 1) and new_hashes == ref_hashes
     assert new == ref
     assert not any(ref_reused)
     assert any(new_reused)  # the reuse path ran (without it the comparison would be a rebuild against a rebuild)
@@ -105,7 +107,7 @@ def test_incremental_tables_with_fewer_elements(device, tables, variant, precisi
     env = {"TM_BSPLINE": "1" if tables == "bspline" else "0"}
     ref, ref_hashes, _ = run(device, variant, precision, dict(env, TM_TABLE_INCR="0"), GROUPS, replace=True)
     new, new_hashes, new_reused = run(device, variant, precision, env, GROUPS, replace=True)
-    assert len(new_hashes) == len(GROUPS) and new_hashes == ref_hashes
+    assert len(new_hashes) == len(GROUPS) * TABLES.get((device, variant), 1) and new_hashes == ref_hashes
     assert new == ref
     assert any(new_reused)  # the last set only adds an element and still keeps rows
 
@@ -117,7 +119,7 @@ def test_packed_fill_bit_identical(variant):
     hash covers the rows as the double table holds them, so both must give the same hashes and results."""
     ref, ref_hashes, ref_reused = run("cpu", variant, "fp64", {"TM_BSPLINE": "0", "TM_TABLE_PACK_FILL": "0"})
     new, new_hashes, new_reused = run("cpu", variant, "fp64", {"TM_BSPLINE": "0"})
-    assert len(new_hashes) == len(STAGES) and new_hashes == ref_hashes
+    assert len(new_hashes) == len(STAGES) * TABLES.get(("cpu", variant), 1) and new_hashes == ref_hashes
     assert new == ref
     assert new_reused == ref_reused and any(new_reused)
 

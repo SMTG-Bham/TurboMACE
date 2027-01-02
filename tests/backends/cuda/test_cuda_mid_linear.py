@@ -41,6 +41,8 @@ for prec in (("fp32", "fp64") if crossover else ("fp32", "fp64", "mixed")):
         counts += (896, 1024, 1025, 64, 128, 256, 640, 641)
         # Mask final row counts around a tile boundary in the 128-channel fp32 kernels.
         counts += (1151, 1152, 1153, 4095)
+    elif prec == "fp64":
+        counts += (1025, 1151, 1152, 1153, 4095)  # references of the split products of an A100
     for count in counts:
         a = bulk("Si", "diamond", a=5.43, cubic=True) * (4, 4, (count + 127) // 128)
         del a[count:]
@@ -63,7 +65,11 @@ np.savez(sys.argv[1], **outputs)
 
 
 def test_mid_linear_dispatch(tmp_path):
-    """Keep reduction order in full precision and the mixed output within its tolerance."""
+    """Keep reduction order in full precision, and mixed output and the split products of an A100 within tolerance."""
+    import torch
+
+    split = torch.cuda.get_device_capability() == (8, 0) and \
+        torch.cuda.get_device_properties(0).multi_processor_count == 108  # (TM_LIN_BIG_BN turns these off)
     for name, switches in (("auto", {}), ("original", {"TM_LIN_SMALL_CTA": "2", "TM_LIN_BIG_BN": "64"})):
         env = python_env(
             {"TM_GRAPH": "1", "TM_DETERMINISTIC": "1", "TM_LIN_TC5": "0", **switches},  # (the other kernels)
@@ -78,10 +84,12 @@ def test_mid_linear_dispatch(tmp_path):
             prec, index, _, output = key.split("/")
             # 648 nodes split into two partial species ranges of 216 and 432.
             count = int(index)
-            if prec != "mixed" or not 512 <= count <= 768:
+            if prec == "fp64" and count > 1024:  # only the reference of fp32
+                continue
+            if not (512 <= count <= 768 if prec == "mixed" else split and prec == "fp32" and count > 1024):
                 np.testing.assert_array_equal(got[key], ref[key], err_msg=key)
             else:
-                fp64 = ref[key.replace("mixed/", "fp64/")]
+                fp64 = ref[key.replace(f"{prec}/", "fp64/")]
                 if output == "energy":
                     assert abs(got[key][0] - fp64[0]) / count < 1e-6
                 else:
@@ -146,24 +154,30 @@ def test_sm80_small_graph_accuracy(tmp_path):
 
 
 def test_split_fp32_linear_crossover(tmp_path):
-    """Split products should affect only eligible fp32 calls, including graph replay."""
+    """Split products should affect only eligible fp32 calls, including graph replay. A whole A100 takes them by default,
+    and TM_LIN_TC=0 turns them off."""
     import torch
 
-    if torch.cuda.get_device_capability() != (10, 0):
-        pytest.skip("requires SM100")
+    if torch.cuda.get_device_capability() not in ((8, 0), (10, 0)):
+        pytest.skip("requires SM80 or SM100")
+    a100 = torch.cuda.get_device_capability() == (8, 0) and \
+        torch.cuda.get_device_properties(0).multi_processor_count == 108
     remove = tuple(k for k in os.environ if k.startswith(("TM_LIN_", "TM_MX_", "TM_CONV_")))
-    for name, mode in (("default", {"TM_LIN_TC5": "0"}), ("split", {"TM_LIN_TC": "3"})):
+    for name, mode in (("default", {"TM_LIN_TC5": "0"}), ("split", {"TM_LIN_TC": "3"}), ("off", {"TM_LIN_TC": "0"})):
         env = python_env({"TM_GRAPH": "1", "TM_DETERMINISTIC": "1", **mode}, remove=remove)
         run_python(_RUN, tmp_path / f"{name}.npz", "split", cwd=ROOT, env=env)
     changed = False
-    with np.load(tmp_path / "default.npz") as ref, np.load(tmp_path / "split.npz") as got:
-        assert got.files == ref.files
+    with (np.load(tmp_path / "default.npz") as ref, np.load(tmp_path / "split.npz") as got,
+          np.load(tmp_path / "off.npz") as off):
+        assert got.files == ref.files == off.files
         for key in ref.files:
             precision, n, _, output = key.split("/")
             if precision != "fp32" or int(n) <= 1024:
                 np.testing.assert_array_equal(got[key], ref[key], err_msg=key)
                 continue
-            changed |= not np.array_equal(got[key], ref[key])
+            if a100:
+                np.testing.assert_array_equal(got[key], ref[key], err_msg=key)
+            changed |= not np.array_equal(got[key], off[key] if a100 else ref[key])
             fp64 = ref[key.replace("fp32/", "fp64/")]
             if output == "energy":
                 assert abs(got[key][0] - fp64[0]) / int(n) < 1e-6, key

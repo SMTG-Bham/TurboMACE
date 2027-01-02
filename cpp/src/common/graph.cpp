@@ -2,6 +2,7 @@
 // Linked privately into each backend module; no dependency on CPU execution.
 #include "turbomace/engine.hpp"
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdlib>
 #include <limits>
@@ -367,6 +368,8 @@ void build_graph_host(Graph& g, std::vector<int64_t>& node_perm, std::vector<int
                       const int32_t* sender, const int32_t* receiver, const int64_t* order) {
   detail::build_graph_host_min(g, node_perm, node_inv, edge_perm, n_elements, N, E, S, species, system, sender,
                                receiver, detail::parallel_graph_min(), order);
+  static std::atomic<uint64_t> graphs{0};
+  g.built = ++graphs;
 }
 
 std::vector<int64_t> morton_order(int64_t N, const int32_t* system, const double* pos) {

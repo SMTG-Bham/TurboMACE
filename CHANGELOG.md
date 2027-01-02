@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Cells that do not fit on an NVIDIA GPU in tiles no longer stop with an out-of-memory error. From 131,072 atoms the
+  call cuts the cell into boxes ("bricks"), evaluates them one after another with the atoms around each, and keeps
+  everything else in host memory. Results agree with an ordinary call to rounding. On a 183 GB B200 with MACE-MPA-0
+  medium, energy, forces and stress of 253 million SrTiO₃ atoms take 153 s in fp32 with 16 GiB of host memory. 43.7
+  million atoms take 19.5 s with 5 GiB, and 27.9 s with 91 GiB in tiles. `compute`, the ASE calculator, `MD` and
+  `Relaxation` switch by themselves. `model.bricks` turns this off or on for any cell, on the CPU too. Models with
+  dispersion or long-range terms still need the whole cell on the GPU.
+
 - Linear layers in fp32 use the tensor-core instruction of data-centre Blackwell cards (`tcgen05.mma`) from 512 atoms,
   on B200, GB200, B300 and GB300. On a B200, MACE-MPA-0 and MACE-OMAT-0 medium take 7 to 16% less time for 625 to
   40,000 atoms of SrTiO₃, with 70 to 78 MiB more GPU memory, and MACE-OFF23 small 8 to 16% less for 1,029 to 5,184
@@ -42,6 +50,12 @@
   fp64, relaxing O₂ after MgO left an error of 1.1e-7 in the tables instead of 1e-8, and of 1.6e-8 eV/Å in the forces.
   Models with a table for each element pair were affected. Tables of calls to `compute` were not.
 
+- An A100 computes fp32 linear layers above 1,024 atoms from
+  [split fp16 products](docs/accuracy.md#split-fp16-linear-layers). With MACE-MPA-0 and 1,080 to 40,000 atoms of SrTiO₃
+  it takes 9 to 10% less time per call, and the errors against fp64 are as a mean smaller than before, though not in
+  every system. Results change by rounding. `TM_LIN_TC=0` turns the products off. Mixed precision is as before.
+  `TM_LIN_TC=3`, which asked for these products on a B200 before, no longer pulls its results towards zero.
+
 - Force calls in fp64 take 10 to 22% less time on B200 for 512 to 20,480 atoms (MACE-OMAT-0 and MACE-MPA-0 medium).
   The receiver that forms both gradients in one pass had been left out because its kernel keeps 8 bytes of local
   memory. Results are unchanged.
@@ -50,6 +64,15 @@
   thermostat and `MaskedMTK` take one loop on the CPU or one CUDA kernel each
   time they act on a step. The matrix exponentials of `Melchionna` no longer
   make the host wait for the GPU. Results change by rounding.
+
+- The convolutions take less time on CPUs. Nodes with 72 and 96 cores need 6 to 34% less time per call for MACE-MPA-0 in
+  fp32 and 135 to 20,480 atoms, and 8 to 22% less for MACE-OFF23 small and 24 to 5,184 atoms of water. The first
+  convolution, whose input depends on the element alone, sums the last hidden layer of the radial network over the
+  edges of each neighbour element instead of forming the radial weights of every edge, and takes the linear layer behind
+  it along (`TM_CONV_BASIS`, `TM_CONV_FOLD`). In the later ones eight edges of an atom share the rows they read, and with
+  many radial weights, as in MACE-MPA-0, an atom takes its edges in the order of their lengths (`TM_CONV_ORDER`). The
+  places in the radial table, the spherical harmonics and the gradient of each edge are formed for 8 or 16 edges at a
+  time. On two sockets the threads of both finish the backward pass together. Results change by rounding.
 
 - CPU force calls take a block of 12 atoms through all operations between two convolutions before the next block, which
   keeps what they write in the caches. With 72 cores the calls take 7 to 25% less time in MACE-MPA-0 for 135 to 40,000
@@ -60,10 +83,10 @@
 - Force calls on CPUs take up to 15% less time, because the backward pass of the convolution reads less memory and
   forms the radial weights of an edge once. With 72 cores MACE-MPA-0 in fp32 takes 5% less time for 1,080 and 2,560
   atoms, 9% less for 5,000 and 12% less for 8,640, and MACE-OFF23 small 12 to 15% less from 1,536 atoms. An edge's term
-  of the sender gradient is now formed next to its receiver's gradient and summed over blocks of atoms, unless a thread
-  has few atoms, and builds with AVX-512 take all pairs of an instruction in one kernel. The sums take memory during
-  the backward pass, at most 8,192 rows per thread (`TM_CONV_WAVE`). Results change by rounding.
-  `TM_CONV_SEND_ROWS=0` and `TM_CONV_PASS=0` turn the two off.
+  of the sender gradient is now formed next to its receiver's gradient and summed over blocks of atoms, and builds with
+  AVX-512 take all pairs of an instruction in one kernel. The sums take memory during the backward pass, at most 8,192
+  rows per thread (`TM_CONV_WAVE`). Results change by rounding. `TM_CONV_SEND_ROWS=0` and `TM_CONV_PASS=0` turn the two
+  off.
 
 - Noise from counters (`MD(..., noise="hash")`, `domains=`, `GLE`, `QTB` and
   path integrals) takes one kernel on CUDA and one loop on the CPU instead of
@@ -143,6 +166,8 @@
   kept the features, the edge geometry and the tile buffers of its last call. MD of four
   MACE-MPA-0 models with 40,000 atoms peaks at 5,959 instead of 12,325 MiB on a B200 in fp32, and at 9,393 instead of
   21,219 MiB in fp64, in the same time. `TM_SHARE_WORKSPACE=0` gives each model its own again.
+- An ASE calculator, `NEB` or `DomainSystem` that is no longer used frees its model and the model's GPU memory at once.
+  Each was part of a cycle of references, so the memory stayed until Python's next full garbage collection.
 - The members of `Committee.compute` on CUDA find their neighbours as in their own `compute`, on the GPU or from a list
   that still holds. Before, the host made one list for all of them. Four MACE-MPA-0 models on a B200 take 1.26 instead
   of 4.38 ms for 320 atoms in fp32, and 61 instead of 274 ms for 40,000.

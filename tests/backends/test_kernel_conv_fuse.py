@@ -66,11 +66,11 @@ def _run(tmp_path, names, device, env_extra, drop=(), precisions=BOTH):
     return dict(np.load(path))
 
 
-def _close(a, b):
+def _close(a, b, fp64=1e-11):
     """To rounding: 1e-11 (fp64) or 2e-5 (fp32) of the larger of 1 and the reference's largest value."""
     assert a.keys() == b.keys()
     for k in a:
-        rtol = 1e-11 if k.startswith("fp64/") else 2e-5
+        rtol = fp64 if k.startswith("fp64/") else 2e-5
         scale = max(1.0, float(np.abs(b[k]).max()))
         assert np.abs(a[k] - b[k]).max() <= rtol * scale, (k, float(np.abs(a[k] - b[k]).max()))
 
@@ -355,7 +355,7 @@ TILE_SWITCHES = ("TM_CONV_TILE", "TM_CONV_TILE_EDGES", "TM_CONV_FWD", "TM_CONV_S
                  "TM_CONV_SKIP", "TM_DEBUG", "TM_CONV_TILE_ZMM", "TM_SPLINE_ILV", "TM_BSPLINE")
 PART_SWITCHES = ("TM_CONV_REVT", "TM_CONV_FUSE", "TM_CONV_FUSE_PART", "TM_CONV_ONEPASS", "TM_CONV_BWD_ZMM",
                  "TM_CONV_BWD_ROWS", "TM_CONV_SEND_ROWS", "TM_CONV_WAVE", "TM_CONV_PASS", "TM_SKIP_GHOSTS",
-                 "TM_OVERWRITE") + \
+                 "TM_OVERWRITE", "TM_CONV_BASIS", "TM_CONV_FOLD", "TM_CONV_ORDER") + \
     XPART_SWITCHES + TILE_SWITCHES  # unset in every PART_SCRIPT run, then the run's own settings
 
 
@@ -505,7 +505,8 @@ def test_cpu_conv_backward_on_spline_rows(tmp_path, isa):
     - The same holds for cubic tables (TM_BSPLINE=0). Those in the plain layout (TM_SPLINE_ILV=0, TM_SPLINE_PACK=0)
       give the same bytes in fp32, where they hold the same numbers, and agree with TM_CONV_BWD_ROWS=0 in both
       precisions.
-    - The bytes do not depend on the thread count."""
+    - The bytes do not depend on the thread count.
+    TM_CONV_BASIS=0: the first convolution goes edge by edge as well."""
     applies = ("residual", "wide", "l2", "lmax4", "agnesi_zbl", "att")
     cases = _export_cases(tmp_path, [
         ("residual", {}, {}),
@@ -518,7 +519,7 @@ def test_cpu_conv_backward_on_spline_rows(tmp_path, isa):
         ("c10", dict(hidden="10x0e+10x1o"), {}),  # not whole pairs of vectors at any width: 2 doubles on arm64
     ])
     run = lambda threads="4", names=None, **kw: _run_part(  # noqa: E731
-        tmp_path, cases, dict(TM_ISA=isa, OMP_NUM_THREADS=threads, TM_XTABLE="0", **kw), names=names)[0]
+        tmp_path, cases, dict(TM_ISA=isa, OMP_NUM_THREADS=threads, TM_XTABLE="0", TM_CONV_BASIS="0", **kw), names=names)[0]
     for bspline in "10":
         env = dict(TM_BSPLINE=bspline)
         ref, got = run(TM_CONV_BWD_ROWS="0", **env), run(TM_CONV_BWD_ROWS="1", **env)
@@ -573,7 +574,6 @@ def test_cpu_conv_onepass(tmp_path, part_programs):
 def test_cpu_conv_sender_rows(tmp_path, isa):
     """TM_CONV_SEND_ROWS=1: each edge's sender term is formed next to its receiver's adjoint and added to the rows of a
     block of receivers, which are summed per sender afterwards, at the end or after a part of the blocks (TM_CONV_WAVE).
-    2: a task per sender forms the same rows one by one. Unset: 1 or 2, by the atoms per thread. All give the same bytes.
     - Against the paired edges' pass (TM_CONV_SEND_ROWS=0) and the two passes (TM_CONV_FUSE=0) the order of the sums
       differs, so results agree to rounding. The forces do differ where the kernels read the spline rows: on a periodic
       list, a domain halo and a list with missing and repeated edges.
@@ -595,8 +595,7 @@ def test_cpu_conv_sender_rows(tmp_path, isa):
     _close(got, paired)
     _close(got, run(TM_CONV_FUSE="0"))
     _close(got, run(TM_CONV_PASS="0"))
-    threaded = [run("1"), run("16"), run(TM_CONV_SEND_ROWS="1"), run(TM_CONV_SEND_ROWS="2"),
-                run(TM_CONV_SEND_ROWS="1", TM_CONV_WAVE="40"), run(TM_CONV_SEND_ROWS="1", TM_CONV_WAVE="0")]
+    threaded = [run("1"), run("16"), run(TM_CONV_WAVE="40"), run(TM_CONV_WAVE="0")]
     for k in got:
         precision, name, graph, output = k.split("/")
         for other in threaded:
@@ -607,6 +606,47 @@ def test_cpu_conv_sender_rows(tmp_path, isa):
             assert got[k].tobytes() == got[f"{precision}/{name}/fresh_{graph}/{output}"].tobytes(), k
     for graph in ("sym", "halo", "thin"):
         assert not np.array_equal(got[f"fp32/wide/{graph}/forces"], paired[f"fp32/wide/{graph}/forces"]), graph
+
+
+@pytest.mark.parametrize("isa", isa_params())
+def test_cpu_conv_first_layer(tmp_path, isa):
+    """TM_CONV_BASIS: the first convolution sums the last hidden layer of the radial network over the edges of each
+    neighbour element, and its channels follow in one product per atom and element, with the linear layer behind it
+    multiplied in (TM_CONV_FOLD) where that reads nothing else: with one matrix, or one for each element of the atom.
+    - Against the convolution per edge results agree to the tolerance of the two radial tables, 1e-7 by default, and
+      to nearly rounding with fine tables. Without that linear layer they agree to rounding. The forces differ.
+    - TM_CONV_ORDER=0 takes the edges of an atom in the order of the list where a later layer reads more than 512
+      radial weights: again to rounding.
+    - Cases that the path does not take keep their bytes: the exact radial network, and models without the plain
+      embedding of the element.
+    - The bytes depend neither on the threads, nor on the blocks of atoms, nor on the calls an engine has seen before.
+    On a periodic list, a domain halo, whose ghost atoms send, and a list with missing and repeated edges."""
+    cases = _export_cases(tmp_path, [
+        ("residual", {}, {}),
+        ("density", dict(VARIANTS["density"]), {}),
+        ("wide", dict(hidden="64x0e+64x1o", max_ell=3, correlation=2), {}),
+        ("agnesi_zbl", dict(VARIANTS["agnesi_zbl"]), {}),
+        ("exact", {}, dict(radial="exact")),
+        ("fine", {}, dict(spline_tol=1e-12)),
+    ])
+    run = lambda threads="4", names=[c[0] for c in cases[:-1]], precisions=BOTH, **kw: _run_part(  # noqa: E731
+        tmp_path, cases, dict(TM_ISA=isa, OMP_NUM_THREADS=threads, **kw), names, precisions)[0]
+    got, edges, apart = run(), run(TM_CONV_BASIS="0"), run(TM_CONV_FOLD="0")
+    _close(got, edges, fp64=1e-7)
+    _close(*(run(names=("fine",), precisions=("fp64",), **kw) for kw in ({}, dict(TM_CONV_BASIS="0"))), fp64=1e-10)
+    _close(got, apart)
+    _close(got, run(TM_CONV_ORDER="0"))
+    same = [run("1"), run("16"), run(TM_NODE_RUNS="0"), run(TM_NODE_BLOCK="5", TM_NODE_RUN_MIN="0"), run(TM_PLAN="0")]
+    for k in got:
+        precision, name, graph, output = k.split("/")
+        for other in same:
+            assert got[k].tobytes() == other[k].tobytes(), k
+        if name == "exact":
+            assert got[k].tobytes() == edges[k].tobytes(), k
+        elif output == "forces":
+            assert got[k].tobytes() != edges[k].tobytes() != apart[k].tobytes() != got[k].tobytes(), k
+        if graph in ("halo_moved", "thin_moved"):
+            assert got[k].tobytes() == got[f"{precision}/{name}/fresh_{graph}/{output}"].tobytes(), k
 
 
 SAME_SUMS_SCRIPT = """
@@ -636,7 +676,7 @@ for precision in ("fp32", "fp64"):
 """
 
 
-@pytest.mark.parametrize("rows", [None, "1", "2"])
+@pytest.mark.parametrize("rows", [None, "1"])
 def test_cpu_sender_rows_follow_the_atoms(tmp_path, rows):
     """Below the size from which atoms are put in spatial order, a structure's forces have the same bytes by itself, in
     a batch at any place and with any skin of the neighbour list, so that a restarted run repeats the unbroken one.
