@@ -126,7 +126,7 @@ def test_three_body_term_with_a_list_of_its_own(cell, single, monkeypatch):
 def test_d4_pairs_in_pencils(cell, atm, monkeypatch):
     """The pair term of D4 finds its sites in pencils too, so that the list ends with the coordination numbers."""
     numbers, positions, cell_vectors, pbc = CELLS[cell]()
-    config = Dispersion(model="d4", method="pbe", atm=atm, cutoff={"cn": 14, "disp2": 20, "disp3": 8})
+    config = Dispersion(model="d4", method="pbe", atm=atm, cutoff={"cn": 14, "disp2": 19.9, "disp3": 8})  # (no image on them)
     edges = []
     for listed in (False, True):
         monkeypatch.setenv("TM_D3_LIST", str(int(listed)))
