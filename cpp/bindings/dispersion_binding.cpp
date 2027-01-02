@@ -8,6 +8,7 @@
 #endif
 
 #include <array>
+#include <nanobind/stl/function.h>
 
 namespace {
 
@@ -87,6 +88,14 @@ void bind_dispersion(nb::module_& m) {
       .def("set_charge", &DispersionContext::set_charge, nb::call_guard<nb::gil_scoped_release>())
       .def("invalidate_neighbors", &DispersionContext::invalidate_neighbors,
            nb::call_guard<nb::gil_scoped_release>())
+#ifndef TURBOMACE_HIP_DISPERSION
+      .def(
+          "share",
+          [](DispersionContext& ctx, DispersionI32 atoms, std::function<void(uintptr_t, size_t, bool)> sum) {
+            ctx.share(std::vector<int32_t>(atoms.data(), atoms.data() + atoms.size()), std::move(sum));
+          },
+          nb::arg("atoms"), nb::arg("sum").none())
+#endif
       .def(
           "compute_ptr",
           [](DispersionContext& ctx, uintptr_t pos, DispersionF64 cell,

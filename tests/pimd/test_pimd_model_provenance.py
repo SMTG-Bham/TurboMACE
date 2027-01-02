@@ -148,7 +148,8 @@ def test_legacy_skew_cell_endpoint_replay_with_periodic_images(tmp_path, doctor)
 
 def _potential(budget, radial="spline"):
     program = files("turbomace_doctor").joinpath("data/doctor.tmace")
-    return load(program, device="cpu", radial=radial, spline_mem_budget=budget)
+    # coarse tables, so that the forces show whether the budget left room for them
+    return load(program, device="cpu", radial=radial, spline_mem_budget=budget, spline_tol=1e-6)
 
 
 @pytest.mark.parametrize("from_path", [False, True])

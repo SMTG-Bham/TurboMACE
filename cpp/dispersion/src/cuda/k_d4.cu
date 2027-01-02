@@ -41,7 +41,7 @@ __global__ void d4_cn_items_kernel(GeometryView g, ModelView m, D4View d, GraphV
   double cn = 0.0;
   double cn_eeq = 0.0;
   for (long long e = r.begin + lane; e < r.end; e += kWarpSize) {
-    const int4 edge = graph.edges[e];
+    const int4 edge = edge_site(graph, e);
     const double r2 = math::norm2(edge_displacement(g, xi, edge));
     if (r2 < math::kCnExclusionR2) continue;
     const bool in_cn = r2 <= d.cn_cutoff2;
@@ -185,7 +185,7 @@ __global__ void d4_cn_reverse_items_kernel(GeometryView g, ModelView m, D4View d
   math::Vec3 grad_i{0.0, 0.0, 0.0};
   Sym6 vir;
   for (long long e = r.begin + lane; e < r.end; e += kWarpSize) {
-    const int4 edge = graph.edges[e];
+    const int4 edge = edge_site(graph, e);
     const math::Vec3 dv = edge_displacement(g, xi, edge);
     const double r2 = math::norm2(dv);
     if (r2 < math::kCnExclusionR2) continue;

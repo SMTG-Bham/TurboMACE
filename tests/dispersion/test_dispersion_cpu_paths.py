@@ -225,7 +225,7 @@ def test_atm_in_single_precision(monkeypatch, shape, model):
         monkeypatch.delenv("TM_ATM_FP32", raising=False)
         if value is not None:
             monkeypatch.setenv("TM_ATM_FP32", value)
-        context = config.create_context(numbers, device="cpu", single_triangles=option)
+        context = config.create_context(numbers, device="cpu", single_pairs=option)
         _same_bits(context.evaluate(*args), expected, KEYS)
 
 

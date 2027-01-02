@@ -39,7 +39,8 @@ void DeviceModel::update_parameters(const ReferenceData& reference, const D3Para
   if ((parameters.damping == D3Parameters::kD2) != d2_tables_) {
     fail(ErrorCode::InvalidParameter, "the model was built for another damping family (D2 or D3); make a new context");
   }
-  host_.pair = device_pair_constants(make_d3_pair_constants(reference, host_.species_z, parameters));
+  host_.pair = device_pair_constants(make_d3_pair_constants(reference, host_.species_z, parameters),
+                                     parameters.atm_exponent() / 3.0);
   pair_.upload_async(host_.pair.data(), host_.pair.size());
   host_.single.clear();
   for (const PairConst& p : host_.pair) {

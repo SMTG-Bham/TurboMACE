@@ -242,6 +242,67 @@ def test_radial_path_requires_all_providers():
     assert not check._radial_path(model, "exact")["passed"]
 
 
+def _single_radial(device, method, size=48, total=48):
+    memory = {f"radial 2 {method}": size, "spline_tables": total}
+    return SimpleNamespace(device=device, engine=SimpleNamespace(memory_report=lambda: memory),
+                           program=SimpleNamespace(ops=[SimpleNamespace(op="radial", output="r")]),
+                           value_ids={"r": 2}, notices=[], spline_error=0.0, spline_tol=1e-7)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda:2", "hip:1", "metal"])
+@pytest.mark.parametrize("method", ["cubic", "quintic", "bspline", "xtable"])
+def test_radial_methods_by_device(device, method):
+    import re
+
+    from turbomace._capabilities import feature
+
+    note = feature("radial_spline")["cells"][device.partition(":")[0]]["note"]
+    expected = method in re.findall(r"`([^`]+)`", note)
+    model = _single_radial(device, method)
+    for required in (None, method):
+        path = check._radial_path(model, "spline", required)
+        assert path["device"] == device and path["passed"] is expected
+    assert check._radial_path(_single_radial(device, "exact", 0, 0), "exact")["passed"]
+
+
+@pytest.mark.parametrize("size,total", [(True, 1), (48.5, 48), ("48", 48), (48, 48.0), (1, True)])
+def test_radial_bytes_must_be_integers(size, total):
+    model = _single_radial("hip:0", "cubic", size, total)
+    result = check._radial_path(model, "spline")
+    assert not result["passed"]
+    assert result["operators"]["radial 2 cubic"] is size
+
+
+@pytest.mark.parametrize("device,method", [
+    ("cpu", "quintic"), ("hip:1", "bspline"), ("cuda:1", "xtable"), ("metal", "bspline"), ("hpu", "cubic"),
+])
+def test_impossible_table_request_precedes_model_load(monkeypatch, device, method):
+    import turbomace
+
+    monkeypatch.setattr(turbomace, "load", lambda *a, **k: pytest.fail("tried to load an unsupported backend"))
+    with pytest.raises(ValueError, match="--require-table"):
+        check.run(SimpleNamespace(meta={"polar": {}}), device, "spline", require_table=method)
+
+
+def test_torch_rocm_uses_hip_table_options(monkeypatch):
+    import sys
+
+    import turbomace
+
+    torch = SimpleNamespace(version=SimpleNamespace(hip="6.3"))
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    monkeypatch.setattr(turbomace, "load", lambda *a, **k: pytest.fail("tried to load CUDA on ROCm"))
+    with pytest.raises(ValueError, match="--require-table.*hip"):
+        check.run(SimpleNamespace(meta={"polar": {}}), "cuda:2", "spline", require_table="bspline")
+
+
+def test_repeated_radial_slot_cannot_certify_two_operators():
+    model = _single_radial("hip:0", "cubic")
+    model.program.ops.append(SimpleNamespace(op="radial", output="r2"))
+    model.value_ids["r2"] = 2
+    assert not check._radial_path(model, "spline")["passed"]
+
+
 def test_earlier_table_fallback_is_not_hidden(monkeypatch):
     import turbomace
     from turbomace.reference import executor
@@ -328,3 +389,79 @@ def test_cast_control_uses_unmodified_reference(tmp_path, capsys, monkeypatch):
     got = load(copy, device="cpu", precision="fp64", radial="exact").compute([atoms])
     assert data["frames"][name] == check.compare(got, compute_atoms(p, [atoms]), len(atoms))
     assert data["frames"][name]["energy_per_atom"]["absolute_error"] > 1e-12
+
+
+@pytest.mark.parametrize("local", [False, True])
+def test_split_stress_closes_on_the_unsplit_reference(tmp_path, monkeypatch, local):
+    from support.synthetic_polar import make_synthetic_polar_program
+    from turbomace.reference.executor import compute_atoms
+
+    p = make_synthetic_polar_program(local_energy=local)
+    source = tmp_path / "input.tmace"
+    output = tmp_path / "stress.json"
+    p.save(str(source))
+    label, atoms = next(check.compressed_cells())
+    monkeypatch.setattr(check, "compressed_cells", lambda: [(label, atoms)])
+    expected = compute_atoms(p, [atoms])["stress"][0]
+    status = check.main(["--model", str(source), "--output", str(output), "--split-stress"])
+    doc = json.loads(output.read_text())
+    row = doc["frames"][label]
+    assert status == int(not doc["passed"])
+    original = check.run(p, "cpu", "exact")
+    assert row["stress"] == original["frames"][label]["stress"]
+    split = doc["split_stress"]
+    assert split["passed"] and split["frames"][label]["passed"]
+    data = split["frames"][label]
+    names = {"short_range", "electrostatic"} | ({"local_electron"} if local else set())
+    assert set(data["fp32"]) == set(data["fp64"]) == names
+    np.testing.assert_allclose(sum(np.asarray(x) for x in data["fp64"].values()), expected, rtol=0, atol=1e-10)
+    np.testing.assert_allclose(data["reference"], expected, rtol=0, atol=1e-12)
+    residual = sum(np.asarray(x) for x in data["fp32"].values()) - data["total"]
+    assert data["fp32_residual"] == pytest.approx(np.abs(residual).max() / row["stress"]["scale"])
+    assert np.abs(data["fp64"]["electrostatic"]).max() > 0
+    assert "split_stress" not in original
+
+
+def test_split_stress_rejects_malformed_partitions_and_other_modes():
+    from support.synthetic_polar import make_synthetic_polar_program
+
+    p = make_synthetic_polar_program()
+    for device, precision, radial in [("cuda", "fp32", "exact"), ("cpu", "fp64", "exact"),
+                                       ("cpu", "fp32", "spline")]:
+        with pytest.raises(ValueError, match="--split-stress"):
+            check.run(p, device, radial, precision, split_stress=True)
+    total = p.ops[-1]
+    inputs, attrs = list(total.inputs), dict(total.attrs)
+    parts = dict(check._stress_programs(p))
+    assert total.inputs == inputs and total.attrs == attrs
+    assert all(probe.tensors is p.tensors for probe in parts.values())
+    assert parts["short_range"].ops[-1].attrs["n_scaled"] == attrs["n_scaled"]
+    assert parts["local_electron"].ops[-1].attrs["n_scaled"] == 0
+    for changes in ({"n_scaled": 0}, {"n_scaled": len(inputs)}, {"n_heads": 1}):
+        total.attrs = {**attrs, **changes}
+        with pytest.raises(ValueError, match="energy"):
+            dict(check._stress_programs(p))
+    total.attrs = attrs
+    total.inputs = inputs[:-1] + [inputs[0]]
+    with pytest.raises(ValueError, match="energy"):
+        dict(check._stress_programs(p))
+
+
+def test_split_stress_never_masks_a_missing_term_or_nonfinite_derivative():
+    eye = np.eye(3)
+    parts = {"short_range": (eye * 17).tolist(), "electrostatic": (-eye * 14).tolist()}
+    observed = (eye * 3.25).tolist()
+    expected = (eye * 3).tolist()
+    info = check._stress_residuals(parts, parts, observed, expected)
+    assert info["passed"] and info["fp32_residual"] == pytest.approx(.25 / 3)
+    assert info["fp64_residual"] == 0
+    # Compare to the full reference scale, even when the terms nearly cancel.
+    shifted = {**parts, "short_range": ((17 + 5e-8) * eye).tolist()}
+    assert not check._stress_residuals(parts, shifted, observed, expected)["passed"]
+    for bad in (None, [(np.nan * eye).tolist()], [[0.] * 3] * 2, (np.inf * np.ones((3, 3))).tolist()):
+        broken = {**parts, "short_range": bad}
+        for inputs in [(broken, parts, observed, expected), (parts, broken, observed, expected),
+                       (parts, parts, bad, expected), (parts, parts, observed, bad)]:
+            assert not check._stress_residuals(*inputs)["passed"]
+    assert not check._stress_residuals({}, {}, observed, expected)["passed"]
+    assert not check._stress_residuals(parts, {"short_range": expected}, observed, expected)["passed"]

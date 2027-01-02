@@ -15,7 +15,7 @@ For single-species fp32 spline models with density scaling, A100 can use
 compensated TF32 in eligible linear layers before tiling. A change in graph
 size or neighbour count can change rounding. See [accuracy](../accuracy.md).
 
-Tiling is automatic on CUDA. Before each call the engine estimates the memory the whole structure needs. If that does not fit on the device, it evaluates the interaction layers in blocks of atoms (tiles) and, when device memory is still short, keeps tiled inputs in pinned host memory. Your script does not change: `compute`, the ASE calculator, `MD` and `Relaxation` all use it.
+Tiling is automatic on CUDA. Before each call the engine estimates the memory the whole structure needs. If that does not fit on the device, it evaluates the interaction layers in blocks of atoms (tiles) and, when device memory is still short, keeps tiled inputs in pinned host memory. A cell that is too large for this too runs in [bricks](#cells-that-do-not-fit-in-tiles). Your script does not change: `compute`, the ASE calculator, `MD` and `Relaxation` all use it.
 
 ```python
 import turbomace as tm
@@ -63,6 +63,37 @@ Measured on a B200 (SrTiO₃, MACE-MPA-0 medium, energy, forces and stress, a ne
 
 The memory is the peak of the whole GPU, with what CUDA itself takes. Energies are equal, and forces differ by rounding: at most 1.2 × 10⁻⁶ eV/Å in fp32 and 7 × 10⁻¹⁵ eV/Å in fp64.
 
+### Cells that do not fit in tiles
+
+Tiles keep the features of every atom on the GPU, at least for the input of one layer. When a cell of 131,072 atoms or more does not fit even with the other inputs in host memory, or host memory is too short for them, the call cuts it into bricks. A brick is a box of the cell. It is evaluated on its own with the atoms around it, as many cutoffs deep as the model has layers, and its energy is that of its own atoms. The sums over all bricks are the energy, forces and stress of the whole cell. Nothing is approximated, and results agree with an ordinary call to rounding.
+
+Only the brick in work is on the GPU. Positions and forces stay in host memory with about 60 bytes per atom beside the structure, so host memory and time limit the size of the cell, not the GPU:
+
+```python
+atoms = bulk("Cu", cubic=True) * (292, 292, 292)  # 100 million atoms
+res = model.compute(atoms)                        # bricks, where a B200 cannot hold the tiles
+model.bricks = 0                                  # never: such a call raises the out-of-memory error
+model.bricks = 200_000                            # always, with at most 200,000 atoms in a brick and its surroundings
+model.bricks = "auto"                             # the default
+```
+
+`compute`, the ASE calculator, `MD` and `Relaxation` all do this. MD and relaxations then keep their state in host memory, take one structure at a time and use no skin, since every brick finds its neighbours anew. The model remembers the size that did not fit, so only the first call tries the tiles. Where not even the features of one layer would fit, the first call skips them too.
+
+Measured on a B200 (183 GB; SrTiO₃, MACE-MPA-0 medium, energy, forces and stress, a new neighbour list in every call):
+
+| Precision | Atoms | Bricks | Time per call | Peak GPU memory |
+| --- | --- | --- | --- | --- |
+| fp32 | 43.7 million | 24 | 19.5 s | 133 GiB |
+| fp32 | 100.6 million | 54 | 56.3 s | 134 GiB |
+| fp32 | 253.3 million | 240 | 153 s | 82 GiB |
+| fp64 | 43.7 million | 82 | 43.1 s | 128 GiB |
+
+They took 5, 10, 16 and 5 GiB of host memory. The first row had 12 CPU threads for the host work and the others one, which had made the first cell a quarter slower. In tiles, the 43.7 million atoms in fp32 take 27.9 s with 91 GiB of host memory. The largest cells that fit in tiles there are between 50 and 58 million atoms in fp32 and between 25 and 28 million in fp64. The 253 million atoms ran in bricks of 1.5 million, set by hand.
+
+- The atoms around a brick are computed again in other bricks. Small bricks therefore cost more. By default a brick takes the GPU memory that is free, which the first brick of a call measures.
+- The path needs a model without long-range terms, external fields, joint embeddings, several heads or dispersion.
+- It also runs on the CPU when `model.bricks` is a number, which saves memory there.
+
 ## Run distributed dynamics
 
 Domain decomposition runs MD or relaxation of one fully periodic structure on several NVIDIA GPUs. It divides the cell into a grid of regions called domains, one per GPU. Each GPU is driven by its own process, called a rank, which owns the atoms in its domain. A rank also holds ghost atoms: copies of the neighbouring domains' atoms within the cutoff. Ranks exchange ghost data through NCCL, NVIDIA's GPU-to-GPU communication library. Each rank's engine still tiles its own atoms automatically when they do not fit on its GPU.
@@ -88,7 +119,7 @@ On one four-GPU node, run `torchrun --standalone --nproc-per-node=4 run_md.py`. 
 
 `domains="auto"` chooses the grid with the fewest ghost atoms. To set it yourself, pass `(px, py, pz)` whose product equals the number of ranks. Each domain must be at least the model cutoff plus the neighbour-list skin (0.5 Å by default) thick along every split axis, so a small cell limits the number of ranks.
 
-Dispersion corrections do not run over several ranks, because a rank holds only its own atoms and the ghosts within the model's cutoff. A model with `dispersion=` raises `NotImplementedError` there. On one GPU, MD with D3 works without `domains`, also when the engine tiles the atoms.
+Models with `dispersion=Dispersion(...)` run over several ranks too. The correction reaches further than a rank's ghosts, so in every step each rank gathers the positions of all atoms (24 bytes per atom). On CUDA the ranks then share the work: each evaluates the pairs of its own atoms and, for the three-body term, the triangles that start at them, and its neighbour list holds these alone. The charges of D4 are solved on every rank. On the CPU, and below 512 atoms with D4 or the three-body term, every rank evaluates the whole structure and keeps its own atoms, which takes as long as in one process. `FourierD3` raises `NotImplementedError` over several ranks. On one GPU, MD with D3 works without `domains`, also when the engine tiles the atoms.
 
 Every rank returns a result with the same log. By default (`gather="auto"`) the final structure is also gathered into `result.atoms` on every rank when it has at most 20 million atoms.
 

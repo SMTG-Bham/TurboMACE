@@ -416,9 +416,10 @@ class TurboMACE:
     dispersion : Dispersion, optional
         Optional DFT-D2, D3 (BJ, zero, D3M) or D4 correction. Geometry and outputs
         remain in Angstrom/eV. CUDA adds the correction within its native call, in float64. The
-        terms of D2 and D3's atom pairs are float32 in larger structures, unless ``precision="fp64"`` (``TM_D3_FP32``).
-        CPU and Metal use OpenMP in float64. On the CPU the terms of the triangles of the three-body term are
-        float32 beside ``precision="fp32"`` (``TM_ATM_FP32``). HIP defaults to a synchronous host
+        terms of D2 and D3's atom pairs without a neighbour list and of the three-body term of D3 and D4 are float32,
+        unless ``precision="fp64"`` (``TM_D3_FP32``).
+        CPU and Metal use OpenMP in float64, but on the CPU the terms of the three-body term are float32 beside
+        ``precision="fp32"`` (``TM_ATM_FP32``). HIP defaults to a synchronous host
         correction for host arrays. Set ``TM_HIP_DISPERSION=1`` before loading
         to use AMD kernels for host arrays and resident tensors.
     num_threads : int, optional
@@ -478,6 +479,9 @@ class TurboMACE:
     takes_system_inputs = False  # is_polar or is_field: the engine reads per-system inputs (cells, charge, spin, field)
     is_hip = False
     dispersion = None
+    _bricks = "auto"  # see bricks
+    _brick_run = None
+    _brick_atoms = None  # a structure of this many atoms did not fit on the device in tiles
 
     def __init__(self, program: Program, device: str = "cpu", radial: str = "spline",
                  spline_tol: float = 1e-7, elements: Optional[Sequence[int]] = None,
@@ -710,6 +714,40 @@ class TurboMACE:
             self.num_threads = num_threads
 
     @property
+    def bricks(self):
+        """``"auto"``, ``0`` or int: when :meth:`compute` cuts a large structure into bricks.
+
+        A brick is a box of the cell. It is evaluated on its own with the atoms around it (as many cutoffs as the
+        model has layers), and the results of all bricks add up to those of the whole structure. Only the brick in
+        work is on the device, so its memory no longer limits the size of the structure. Host memory does, with about
+        60 bytes per atom beside the structure. Results equal those of an ordinary call to rounding.
+
+        ``"auto"`` (the default): a CUDA call cuts a structure of 131,072 atoms or more that does not fit on the GPU
+        in tiles with their inputs in host memory. The model remembers the size that did not fit. ``0``: never, such
+        a call raises. A positive number: always, with at most this many atoms in a brick with its surroundings (CPU
+        and CUDA).
+
+        For models without long-range terms, external fields, joint embeddings, several heads or dispersion.
+        """
+        return self._bricks
+
+    @bricks.setter
+    def bricks(self, value) -> None:
+        if isinstance(value, str) and value == "auto":
+            pass
+        elif isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value < 0:
+            raise ValueError("bricks must be 'auto', 0 or a positive number of atoms")
+        elif value:
+            from ._bricks import unsupported
+
+            reason = unsupported(self)
+            if reason or self.is_hip or self.is_metal:
+                raise NotImplementedError("bricks run on CPU and CUDA models" if not reason else
+                                          f"a structure in bricks cannot have {reason}")
+            value = int(value)
+        self._bricks, self._brick_run, self._brick_atoms = value, None, None
+
+    @property
     def _spline_budget_option(self) -> Optional[int]:
         # Keep the numeric upper limit public, but replay the original two-limit policy on copies.
         return None if self._metal_auto_budget else self.spline_mem_budget
@@ -718,11 +756,11 @@ class TurboMACE:
     def num_threads(self) -> int:
         """int: OpenMP threads of this model's CPU engine calls; ``0`` (the default) uses up to ``OMP_NUM_THREADS``.
 
-        By default calls use all threads. After 100 calls on one structure, as in MD, the model times half of them,
-        then a quarter and so on, as long as that is faster, and the run keeps the best count. Small cells on nodes
-        with many cores need this: starting 100 threads takes longer than their share of the work. Longer calls and
-        models with long-range terms, an ATM term or D4 always use all threads, and ``TM_AUTO_THREADS=0`` turns the
-        search off.
+        By default calls use all threads. After 100 calls on one structure, as in MD, the model takes at most one for
+        each atom, then times half of them, a quarter and so on, as long as that is faster, and the run keeps the best
+        count. Small cells on nodes with many cores need this: starting 100 threads takes longer than their share of
+        the work. Longer calls and models with long-range terms, an ATM term or D4 always use all threads, and
+        ``TM_AUTO_THREADS=0`` turns the search off.
 
         Set it (or pass ``num_threads=`` to :func:`load`) to run this model's engine calls with that many threads
         whatever ``OMP_NUM_THREADS`` says, for example several models in one process. The count is set on the
@@ -2513,6 +2551,29 @@ class TurboMACE:
         if add_call_ms is not None:
             add_call_ms(1e3 * (time.perf_counter() - start))
 
+    def _add_correction(self, positions, species, system, n_systems, version, cells, pbc, total_charges, energy, forces,
+                        virial=None):
+        """Add the D2, D3 or D4 correction alone to the float64 outputs of :meth:`compute_torch` on the CPU or CUDA.
+        ``cells`` and ``pbc`` are host arrays and the other arguments those of :meth:`compute_torch`."""
+        import torch
+
+        if not self.is_cuda:
+            self._add_host_dispersion(positions.numpy(), species, system, n_systems, version, cells, pbc, None, total_charges,
+                                      energy.numpy(), forces.numpy(), None if virial is None else virial.numpy(), None)
+            return
+        stream = torch.cuda.current_stream(positions.device).cuda_stream
+        at, e, f, w = (0 if t is None else t.data_ptr() for t in (positions, energy, forces, virial))
+
+        def run():
+            state = self._dispersion_state
+            contexts, host_cells, host_pbc = state.prepare(species, system, n_systems, version, cells, pbc, None, total_charges)
+            if state.batch is not None:
+                state.batch.compute_ptr(at, e, f, w, 0, stream)
+            for s, context in enumerate(contexts):
+                context.compute_ptr(at, host_cells[s], host_pbc[s].tolist(), e + 8 * s, f, w and w + 72 * s, 0, 0, stream, True)
+
+        self._cuda_launch((), 0, False, run)
+
     def autotune(self, atoms, *, cache_dir=None, refresh=False):
         """Choose a short-cell CUDA schedule for repeated native force and stress calls.
 
@@ -2667,7 +2728,8 @@ class TurboMACE:
         NotImplementedError
             ``atom_virial`` on a HIP model.
         torch.cuda.OutOfMemoryError
-            On a CUDA model, if a single structure does not fit in GPU memory.
+            On a CUDA model, if a single structure does not fit in GPU memory and cannot run in bricks
+            (:attr:`bricks`).
         RuntimeError
             On HIP, ``turbomace._hip.OutOfMemoryError`` if a single structure cannot fit after
             workspace cleanup. Other native runtime errors propagate without retry.
@@ -2700,6 +2762,8 @@ class TurboMACE:
 
                 _validate_batch_limits(max_atoms=max_atoms)
             return self._empty_batch(forces, stress, node_energy, atom_virial)
+        if self._bricks not in ("auto", 0) and not atom_virial and all(len(a) for a in atoms_list):
+            return self._compute_bricks(atoms_list, forces, stress, node_energy, single)
         if self.is_hip:
             return self._compute_hip(atoms_list, forces, stress, node_energy, single, max_atoms)
         if self.is_cuda:
@@ -2741,6 +2805,15 @@ class TurboMACE:
                               if host_graph is None else host_graph())
         return self._compute_built(atoms_list, g, cells, pbcs, forces, stress, node_energy, single,
                                    atom_virial=atom_virial)
+
+    def _compute_bricks(self, atoms_list, forces, stress, node_energy, single):
+        """:meth:`compute` with every structure cut into bricks (:attr:`bricks`)."""
+        from ._bricks import compute
+
+        parts = [compute(self, a, forces, stress, node_energy) for a in atoms_list]
+        res = parts[0] if len(parts) == 1 else {k: np.concatenate([p[k] for p in parts]) for k in parts[0]}
+        return self._finish(res, [np.asarray(a.cell.array, dtype=np.float64) for a in atoms_list],
+                            [np.asarray(a.pbc, dtype=bool) for a in atoms_list], forces, stress, node_energy, single)
 
     def _compute_skin(self, atoms_list, single, skin, forces, stress, node_energy, atom_virial=False):
         """:meth:`compute` with ``skin > 0``: one structure on CPU or CUDA, on a Verlet-skin list kept by the model."""
@@ -2902,10 +2975,12 @@ class TurboMACE:
 
         Consecutive structures are grouped into chunks of at most ``max_atoms`` atoms (a structure
         larger than the budget is a chunk on its own). On out-of-memory the budget is halved and the
-        chunk retried; a single structure that does not fit raises ``torch.cuda.OutOfMemoryError``.
+        chunk retried; a single structure that does not fit runs in bricks (:attr:`bricks`) or raises
+        ``torch.cuda.OutOfMemoryError``.
         """
         import torch
 
+        from . import _bricks
         from ._batching import _atom_budget, _halved_budget, _is_device_oom, _release_device_workspace
 
         dev = torch.device(self.device)
@@ -2913,23 +2988,33 @@ class TurboMACE:
         # drivers, max_atoms is not validated here (_validate_batch_limits), as before.
         budget = ((1 << 62) if not max_atoms and len(atoms_list) == 1 else
                   _atom_budget(max_atoms, dev, "cuda", self))
-        parts, start = [], 0
+        parts, start, cut = [], 0, False
         while start < len(atoms_list):
             stop, n = start + 1, len(atoms_list[start])
             while stop < len(atoms_list) and n + len(atoms_list[stop]) <= budget:
                 n += len(atoms_list[stop])
                 stop += 1
-            try:
-                parts.append(self._compute_chunk_cuda(atoms_list[start:stop], forces, stress, node_energy,
-                                                      atom_virial))
-            except (torch.cuda.OutOfMemoryError, RuntimeError) as exc:
-                if not _is_device_oom("cuda", exc) or stop - start == 1:
-                    raise
-                _release_device_workspace("cuda", self, workspace=False)  # torch's cache only: the engine keeps its arena
-                budget = _halved_budget(n)
-                continue
+            may_cut = stop - start == 1 and not atom_virial and _bricks.may_cut(self, n)
+            cut = may_cut and _bricks.starts_cut(self, n)
+            if not cut:
+                try:
+                    parts.append(self._compute_chunk_cuda(atoms_list[start:stop], forces, stress, node_energy,
+                                                          atom_virial))
+                except (torch.cuda.OutOfMemoryError, RuntimeError) as exc:
+                    if not _is_device_oom("cuda", exc) or stop - start == 1 and not may_cut:
+                        raise
+                    # torch's cache only: the engine keeps its arena
+                    _release_device_workspace("cuda", self, workspace=False)
+                    if may_cut:
+                        cut, self._brick_atoms = True, n
+                    else:
+                        budget = _halved_budget(n)
+                        continue
+            if cut:  # outside the handler, so the failed call's tensors are gone
+                parts.append(_bricks.compute(self, atoms_list[start], forces, stress, node_energy))
             start = stop
-        res = {k: np.concatenate([p[k] for p in parts]) for k in parts[0]}
+        res = (parts[0] if cut and len(parts) == 1 else
+               {k: np.concatenate([p[k] for p in parts]) for k in parts[0]})
         cells = [np.asarray(a.cell.array, dtype=np.float64) for a in atoms_list]
         pbcs = [np.asarray(a.pbc, dtype=bool) for a in atoms_list]
         return self._finish(res, cells, pbcs, forces, stress, node_energy, single)
