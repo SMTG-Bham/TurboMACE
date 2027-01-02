@@ -697,6 +697,7 @@ struct CudaEngineImpl {
   int64_t tile_cover() const;  // rows the tiles cover: g.n_active when the ghosts can be skipped, else g.N
   // the current view is the one tile of a domain's owned rows and holds every edge of the graph (TM_HALO_WHOLE)
   bool owned_view() const;
+  bool domain_tile(int64_t rows) const;
   void whole_lists(int64_t rows);  // its sender lists, when build_tiles left them out
   // TM_TILE_ATOMIC: every conv of a tiled call adds its tile's dE/dH to the senders in the receiver pass, and so do the
   // tile's forces, as in an untiled call. No per-edge dE/dH rows (choose_ghbuf) and no sender lists of the tiles then
@@ -1038,7 +1039,7 @@ struct CudaEngineImpl {
       tile_y_reads += reads;
       tile_y_self = tile_y_self && (!reads || op.dv_self());
     }
-    tile_dv = on && any && geo_tiled && y_tiled && !alch && !halo.on && !sh_yzx && sh_lmax <= 4;
+    tile_dv = on && any && geo_tiled && y_tiled && !alch && !sh_yzx && sh_lmax <= 4;
     if (tile_dv) ++tile_dv_calls;
   }
   // displacement vectors and dE/dvec by global edge id: the whole graph's, or the current tile's

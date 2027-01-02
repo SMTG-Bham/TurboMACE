@@ -262,6 +262,7 @@ template <class Impl> void CudaEngineT<Impl>::set_halo(const std::vector<int64_t
     }
   }
   if (E.fault == CudaEngineImpl::kFaultHalo) E.fault = CudaEngineImpl::kFaultNone;
+  E.plan_key[0] = -1;  // (the plan of a domain's tiles differs)
   E.drop_graph();  // a captured CUDA graph cannot call back into the host
 }
 template <class Impl> int64_t CudaEngineT<Impl>::halo_width() const {  // floats per row of the widest exchanged layer input
@@ -272,6 +273,7 @@ template <class Impl> int64_t CudaEngineT<Impl>::halo_width() const {  // floats
 }
 template <class Impl> void CudaEngineT<Impl>::clear_halo() {
   impl->halo = CudaEngineImpl::Halo{};
+  impl->plan_key[0] = -1;
   if (impl->fault == CudaEngineImpl::kFaultHalo) impl->fault = CudaEngineImpl::kFaultNone;
   impl->drop_graph();
 }
@@ -418,11 +420,16 @@ bool CudaEngineImpl::owned_view() const {
          !checkpoint && !lr && !alch && !repeated_weights && !sender_chunk;
 }
 
+// Whether tiles of so many rows are a domain's one tile, or what the halo overlap makes of it (tiles of its interior rows)
+bool CudaEngineImpl::domain_tile(int64_t rows) const {
+  return halo.on && (rows >= tile_cover() || (hx > 0 && g.split3 && rows == g.n_interior));
+}
+
 bool CudaEngineImpl::tiles_atomic(int64_t rows) {
   // (read on every call: the tests change it. Explicit dE/dH rows or sender kernels keep theirs, as does a domain's
   // one tile, which runs as an untiled graph)
-  if (rows <= 0 || env_int("TM_TILE_ATOMIC", 1) == 0 || gh_mode >= 0 || h_offload || checkpoint || hx > 0 || alch ||
-      repeated_weights || (halo.on && rows >= tile_cover()))
+  if (rows <= 0 || env_int("TM_TILE_ATOMIC", 1) == 0 || gh_mode >= 0 || h_offload || checkpoint || alch ||
+      repeated_weights || domain_tile(rows))
     return false;
   return conv_tiles_atomic(*this, rows) &&
          std::none_of(ops.begin(), ops.end(), [](const auto& op) { return op->tag == "edge_mlp"; });

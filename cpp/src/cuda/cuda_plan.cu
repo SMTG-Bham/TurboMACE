@@ -283,7 +283,7 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
         (local ? ts.local : ts.proxied).push_back(v);
       }
 #if !defined(__HIPCC__)  // (not measured)
-      ts.once = grads && b == n_ops - 1 && !halo.on && E_id < n_val && values[size_t(E_id)].needs_grad &&
+      ts.once = grads && b == n_ops - 1 && !domain_tile(tr) && E_id < n_val && values[size_t(E_id)].needs_grad &&
                 env_on("TM_TILE_LAST");
       for (int i = a; i <= b && ts.once; ++i)  // (every result is the layer's own, and dE/dE_node is seeded per tile)
         if (const int v = ops[size_t(i)]->out; v >= 0 && planned(v))

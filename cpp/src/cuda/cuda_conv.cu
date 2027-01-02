@@ -2404,11 +2404,15 @@ struct CConv : COp {
       return !short_mixed_basis || (z == 1 && E.live() <= 64 * E.g.N) || (z == 3 && E.live() >= 64 * E.g.N);
     };
     if (bs.epoch == E.graph_epoch) return eligible(bs.Z);
-    const auto& ep = tile_rows ? E.g.elem_ptr_h : E.gv.elem_ptr_h;
-    if (ep.size() != size_t(E.n_elements) + 1 || ep.back() != E.g.N) return false;
     std::vector<int32_t> active;
-    for (int e = 0; e < E.n_elements; ++e)
-      if (ep[e + 1] > ep[e]) active.push_back(e);
+    if (tile_rows) {
+      active = tile_elements(E);
+    } else {
+      const auto& ep = E.gv.elem_ptr_h;
+      if (ep.size() != size_t(E.n_elements) + 1 || ep.back() != E.g.N) return false;
+      for (int e = 0; e < E.n_elements; ++e)
+        if (ep[e + 1] > ep[e]) active.push_back(e);
+    }
     if (!eligible(int64_t(active.size()))) return false;
     if (active != bs.elements) {
       if (!bs.elements.empty()) {
@@ -2695,19 +2699,30 @@ struct CConv : COp {
   // depends on the call only: every tile takes the path or none does, and the backward pass follows the forward pass.
   int64_t tile_rows = 0;  // rows of P in the current tile's blocks, 0: not a tile on this path
   bool tile_on = false;   // this call's tiles take the path
+  // the elements of the graph, in a domain those of its ghosts too (range e of elem_ptr_h holds element e % n_elements)
+  std::vector<int32_t> tile_elements(const CudaEngineImpl& E) const {
+    const auto& ep = E.g.elem_ptr_h;
+    const size_t ne = size_t(std::max(E.n_elements, 1));
+    std::vector<int32_t> found;
+    if (ep.size() <= ne || (ep.size() - 1) % ne || ep.back() != E.g.N) return found;
+    for (size_t e = 0; e < ne; ++e)
+      for (size_t k = e; k + 1 < ep.size(); k += ne)
+        if (ep[k + 1] > ep[k]) {
+          found.push_back(int32_t(e));
+          break;
+        }
+    return found;
+  }
   bool tile_basis(const CudaEngineImpl& E, int64_t rows) const override {
     static const bool on = env_on("TM_TILE_BASIS");
-    if (!on || !bs.ok || E.tsegs.empty() || rows <= 0 || E.alch || E.halo.on || !basis_folds(E) ||
+    if (!on || !bs.ok || E.tsegs.empty() || rows <= 0 || E.alch || E.domain_tile(rows) || !basis_folds(E) ||
         basis_fixed_mb() == 0 || E.g.N < basis_floor(E)) return false;
     const bool local = std::any_of(E.tsegs.begin(), E.tsegs.end(), [&](const auto& ts) {
       return std::find(ts.local.begin(), ts.local.end(), out) != ts.local.end() &&
              std::find(ts.keep.begin(), ts.keep.end(), out) == ts.keep.end();
     });
     if (!local) return false;
-    const auto& ep = E.g.elem_ptr_h;
-    if (ep.size() != size_t(E.n_elements) + 1 || ep.back() != E.g.N) return false;
-    int64_t z = 0;
-    for (int e = 0; e < E.n_elements; ++e) z += ep[size_t(e) + 1] > ep[size_t(e)];
+    const int64_t z = int64_t(tile_elements(E).size());
     return z > 0 && z <= basis_zmax() && tile_block(rows, z) > 0;
   }
   // the rows of P that the output of the largest tile has room for
