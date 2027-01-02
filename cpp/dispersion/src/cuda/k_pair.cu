@@ -37,7 +37,7 @@ __global__ void pair_kernel(GeometryView g, ModelView m, GraphView graph,
   math::Vec3 grad_i{0.0, 0.0, 0.0};
   Sym6 vir;
   for (long long e = begin + lane; e < end; e += kWarpSize) {
-    const int4 edge = graph.edges[e];
+    const int4 edge = edge_site(graph, e);
     const int j = edge.x;
     const math::Vec3 d = edge_displacement(g, xi, edge);
     const double r2 = math::norm2(d);

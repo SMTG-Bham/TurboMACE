@@ -144,6 +144,25 @@ def test_d4_pairs_in_pencils(cell, atm, monkeypatch):
         assert edges[0] < 0.75 * edges[1]
 
 
+@pytest.mark.parametrize("listed", [False, True])
+@pytest.mark.parametrize("model", ["d3", "d4"])
+@pytest.mark.parametrize("cell", ["cubic", "sharp angles", "slab"])
+def test_atoms_many_cells_away(cell, model, listed, monkeypatch):
+    """Atoms that drifted out of the cell, each to another one, have the same results, also while the list stays."""
+    numbers, positions, cell_vectors, pbc = CELLS[cell]()
+    monkeypatch.setenv("TM_D3_LIST", str(int(listed)))
+    config = Dispersion(model=model, method="pbe", atm=True, cutoff={"cn": 12, "disp2": 14, "disp3": 8})
+    cells = np.random.default_rng(5).integers(-300, 301, positions.shape) * pbc
+    near, far = (config.create_context(numbers, device=0) for _ in range(2))
+    for step in range(3):
+        x = positions + 0.05 * step * np.sin(5 * positions)
+        expected, actual = (c.evaluate(y, cell_vectors, pbc.tolist(), True, True, True)
+                            for c, y in ((near, x), (far, x + cells @ cell_vectors)))
+        for key in ("energy", "forces", "virial", "node_energy"):
+            np.testing.assert_allclose(actual[key], expected[key], rtol=0, atol=1e-8 * (1 + np.abs(expected[key]).max()), err_msg=key)
+    assert far.stats["rebuilds"] == near.stats["rebuilds"] == 1
+
+
 @pytest.mark.parametrize("model", ["d3", "d4"])
 def test_forces_of_a_triangle_without_energy(model, monkeypatch):
     """The three-body energy of an isosceles triangle with the cosine (1 - sqrt(11 / 3)) / 2 is 0, in single precision often

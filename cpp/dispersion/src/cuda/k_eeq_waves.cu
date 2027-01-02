@@ -236,7 +236,7 @@ __global__ void near_full_kernel(GeometryView g, D4View d, GraphView graph, cons
   const int si = species(g, r.i);
   double sum = 0.0;
   for (long long e = r.begin + lane_id(); e < r.end; e += kWarpSize) {
-    const int4 edge = graph.edges[e];
+    const int4 edge = edge_site(graph, e);
     if (edge.x == r.i) continue;  // images of the atom itself are in the diagonal
     const double r2 = math::norm2(edge_displacement(g, xi, edge));
     if (r2 > cutoff2) continue;
@@ -265,7 +265,7 @@ __global__ void near_count_kernel(GeometryView g, GraphView graph, double cutoff
     const math::Vec3 xi = position(g, i);
     const long long begin = graph.row_ptr[i], end = begin + graph.len_cn[i];
     for (long long e = begin + lane; e < end; e += kWarpSize) {
-      const int4 edge = graph.edges[e];
+      const int4 edge = edge_site(graph, e);
       if (edge.x != i && math::norm2(edge_displacement(g, xi, edge)) <= cutoff2) found += 1;
     }
   }
@@ -287,7 +287,7 @@ __global__ void near_fill_kernel(GeometryView g, D4View d, GraphView graph, doub
     int j = -1;
     float a = 0.0f;
     if (e < end) {
-      const int4 edge = graph.edges[e];
+      const int4 edge = edge_site(graph, e);
       const double r2 = math::norm2(edge_displacement(g, xi, edge));
       if (edge.x != i && r2 <= cutoff2) {
         const double inverse = rsqrt(r2);
@@ -599,7 +599,7 @@ __global__ void near_reverse_kernel(GeometryView g, D4View d, GraphView graph, c
   math::Vec3 grad{0.0, 0.0, 0.0};
   Sym6 vir;
   for (long long e = r.begin + lane; e < r.end; e += kWarpSize) {
-    const int4 edge = graph.edges[e];
+    const int4 edge = edge_site(graph, e);
     const int j = edge.x;
     if (j == i) continue;
     const math::Vec3 dv = edge_displacement(g, xi, edge);

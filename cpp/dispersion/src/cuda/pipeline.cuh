@@ -55,15 +55,15 @@ class NeighborCache {
       : graph(pool, stream, counters), stream_(stream), reference_dev_(pool, stream, counters),
         movement_(pool, stream, counters) {}
 
-  // Rebuild the graph if needed and record the builder in ``info``.
+  // Rebuild the graph if needed and record the builder in ``info``. The ``positions``, those of ``g``, move into the cell.
   void ensure(const Geometry& geometry, const Lattice& lattice, const GeometryView& g,
-              const std::array<double, kViewCount>& radius, const ContextOptions& options,
+              double4_32a* positions, const std::array<double, kViewCount>& radius, const ContextOptions& options,
               bool canonical_atm, EvalInfo& info, ContextStats& stats);
 
   // Resident geometry: only a scalar reuse/validation check returns to the CPU
   // on warm calls. Positions are downloaded solely when rebuilding the list.
   void ensure_device(const Geometry& geometry, const Lattice& lattice, const GeometryView& g,
-                     const std::array<double, kViewCount>& radius, const ContextOptions& options,
+                     double4_32a* positions, const std::array<double, kViewCount>& radius, const ContextOptions& options,
                      bool canonical_atm, EvalInfo& info, ContextStats& stats);
 
   void invalidate() noexcept { valid = false; }
@@ -87,6 +87,7 @@ class NeighborCache {
   DeviceBuffer<unsigned long long> movement_;
   PinnedBuffer<unsigned long long> movement_host_;
   PinnedBuffer<double> rebuild_positions_;
+  std::vector<std::int32_t> shift_;
   bool device_reference_valid_ = false;
 };
 
