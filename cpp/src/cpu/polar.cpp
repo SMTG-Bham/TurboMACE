@@ -88,26 +88,30 @@ int64_t lr_budget(Engine& eng) {
   return mem / 4;
 }
 
-// deterministic per-system sums of ncol columns: fixed chunks (independent of the thread count), partials added
-// in chunk order. Over a domain decomposition (Engine::lr_domain): this rank's owned atoms (ghosts masked),
-// then summed over the ranks.
+// Two pairs of spin columns share one pass over owned atoms and one rank reduction.
+// Keep the atom order within each column and the thread-independent chunk boundaries.
 template <class F>
-void system_sums(const Engine& eng, const Graph& g, int ncol, F&& val, std::vector<double>& out) {
-  const int64_t N = g.N, S = g.S;
+void fukui_sums(const Engine& eng, const Graph& g, F&& add, std::vector<double>& out) {
+  const int64_t N = g.N, width = 4 * g.S;
   const int64_t nchunk = std::max<int64_t>(1, std::min<int64_t>(64, N / 4096));
-  std::vector<double> part(size_t(nchunk * S * ncol), 0.0);
-  TM_PARALLEL_FOR
-  for (int64_t c = 0; c < nchunk; ++c) {
-    double* P = part.data() + c * S * ncol;
+  auto sum_chunk = [&](int64_t c, double* p) {
     for (int64_t n = N * c / nchunk; n < N * (c + 1) / nchunk; ++n) {
       if (eng.lr_ghost(n)) continue;
-      for (int q = 0; q < ncol; ++q) P[g.system[size_t(n)] * ncol + q] += val(n, q);
+      const int64_t s = g.system[size_t(n)];
+      add(n, s, p + 4 * s);
     }
+  };
+  out.assign(size_t(width), 0.0);
+  if (nchunk == 1) {
+    sum_chunk(0, out.data());
+  } else {
+    std::vector<double> part(size_t(nchunk * width), 0.0);
+    TM_PARALLEL_FOR
+    for (int64_t c = 0; c < nchunk; ++c) sum_chunk(c, part.data() + c * width);
+    for (int64_t c = 0; c < nchunk; ++c)
+      for (int64_t i = 0; i < width; ++i) out[size_t(i)] += part[size_t(c * width + i)];
   }
-  out.assign(size_t(S * ncol), 0.0);
-  for (int64_t c = 0; c < nchunk; ++c)
-    for (int64_t i = 0; i < S * ncol; ++i) out[size_t(i)] += part[size_t(c * S * ncol + i)];
-  eng.lr_allreduce(out.data(), S * ncol);
+  eng.lr_allreduce(out.data(), width);
 }
 
 // The rows of system s (w doubles each, in its node order) with a domain decomposition's ghost rows zeroed: the
@@ -351,17 +355,16 @@ void gather_multipoles(const Irreps& ir, int ld, const real* x, int64_t N, const
 namespace {
 struct FukuiOp : Op {
   Irreps ir;
-  std::vector<double> fhat, R, A;  // [N, 2], [S, 2], [S, 2] (saved for backward)
+  std::vector<double> fhat, totals;  // [N, 2], [S, 4] (two denominators A, two residuals R)
   explicit FukuiOp(const Params& p) : ir(Irreps::from(p.ints("irreps"))) {
     if (ir.b.size() % 2 || ir.b.empty()) throw std::runtime_error("fukui: two spin channels expected");
   }
   std::string name() const override { return "fukui"; }
   void bwd_reads(std::vector<int>&) const override {}  // saved
-  size_t workspace_bytes() const override { return (fhat.capacity() + R.capacity() + A.capacity()) * sizeof(double); }
+  size_t workspace_bytes() const override { return (fhat.capacity() + totals.capacity()) * sizeof(double); }
   void release_workspace() override {
     std::vector<double>().swap(fhat);
-    std::vector<double>().swap(R);
-    std::vector<double>().swap(A);
+    std::vector<double>().swap(totals);
   }
   void declare(Engine& eng) override {
     auto& v = eng.val(out);
@@ -375,25 +378,28 @@ struct FukuiOp : Op {
     const real* f = eng.val(in[1]).data.data();  // [N, 2]
     real* o = eng.val(out).data.data();
     std::copy(x, x + N * ir.dim, o);
-    system_sums(eng, g, 2, [&](int64_t n, int c) { return double(f[2 * n + c]); }, A);
-    std::vector<double> D;
-    system_sums(eng, g, 2, [&](int64_t n, int c) { return double(x[N * ir.b[size_t(b0(c))].off + n]); }, D);
-    R.resize(size_t(2 * S));
+    fukui_sums(eng, g, [&](int64_t n, int64_t, double* p) {
+      for (int c = 0; c < 2; ++c) {
+        p[c] += double(f[2 * n + c]);
+        p[2 + c] += double(x[N * ir.b[size_t(b0(c))].off + n]);
+      }
+    }, totals);
     for (int64_t s = 0; s < S; ++s) {
       const double Q = sys_charge(eng, s), Sp = sys_spin(eng, s);
-      R[size_t(2 * s)] = 0.5 * (Q + Sp - 1) - D[size_t(2 * s)];
-      R[size_t(2 * s + 1)] = 0.5 * (Q - Sp + 1) - D[size_t(2 * s + 1)];
+      double* R = totals.data() + 4 * s + 2;
+      R[0] = 0.5 * (Q + Sp - 1) - R[0];
+      R[1] = 0.5 * (Q - Sp + 1) - R[1];
     }
     fhat.resize(size_t(2 * N));
     TM_PARALLEL_FOR
     for (int64_t n = 0; n < N; ++n) {
       const int64_t s = g.system[size_t(n)];
       for (int c = 0; c < 2; ++c) {
-        const double a = A[size_t(2 * s + c)];
+        const double a = totals[size_t(4 * s + c)];
         const double fh = double(f[2 * n + c]) / (a == 0 ? 1.0 : a);
         fhat[size_t(2 * n + c)] = fh;
         real& v = o[N * ir.b[size_t(b0(c))].off + n];
-        v = real(double(v) + fh * R[size_t(2 * s + c)]);
+        v = real(double(v) + fh * totals[size_t(4 * s + 2 + c)]);
       }
     }
   }
@@ -402,8 +408,17 @@ struct FukuiOp : Op {
     const real* go = eng.val(out).grad.data();
     Value& X = eng.val(in[0]);
     Value& F = eng.val(in[1]);
-    std::vector<double> H;  // sum over the system of g_c0 fhat_c
-    system_sums(eng, g, 2, [&](int64_t n, int c) { return double(go[N * ir.b[size_t(b0(c))].off + n]) * fhat[size_t(2 * n + c)]; }, H);
+    // H = sum(g fhat), T = sum((g R) fhat). Keep both products in their original
+    // order rather than reconstructing T from the rounded H after reduction.
+    std::vector<double> sums;
+    fukui_sums(eng, g, [&](int64_t n, int64_t s, double* p) {
+      for (int c = 0; c < 2; ++c) {
+        const double v = double(go[N * ir.b[size_t(b0(c))].off + n]);
+        const double fh = fhat[size_t(2 * n + c)];
+        p[c] += v * fh;
+        if (F.needs_grad) p[2 + c] += v * totals[size_t(4 * s + 2 + c)] * fh;
+      }
+    }, sums);
     if (X.needs_grad) {
       real* gx = X.grad.data();
       TM_PARALLEL_FOR
@@ -411,24 +426,21 @@ struct FukuiOp : Op {
       TM_PARALLEL_FOR
       for (int64_t n = 0; n < N; ++n) {
         if (eng.lr_ghost(n)) continue;  // a domain's ghost took no part in the sums
-        for (int c = 0; c < 2; ++c) gx[N * ir.b[size_t(b0(c))].off + n] -= real(H[size_t(2 * g.system[size_t(n)] + c)]);
+        const int64_t s = g.system[size_t(n)];
+        for (int c = 0; c < 2; ++c) gx[N * ir.b[size_t(b0(c))].off + n] -= real(sums[size_t(4 * s + c)]);
       }
     }
     if (F.needs_grad) {
       // dfhat = g_c0 R; df = (dfhat - sum(dfhat fhat)) / A (A != 0), else dfhat
-      std::vector<double> T;
-      system_sums(eng, g, 2, [&](int64_t n, int c) {
-        return double(go[N * ir.b[size_t(b0(c))].off + n]) * R[size_t(2 * g.system[size_t(n)] + c)] * fhat[size_t(2 * n + c)];
-      }, T);
       real* gf = F.grad.data();
       TM_PARALLEL_FOR
       for (int64_t n = 0; n < N; ++n) {
         if (eng.lr_ghost(n)) continue;
         const int64_t s = g.system[size_t(n)];
         for (int c = 0; c < 2; ++c) {
-          const double a = A[size_t(2 * s + c)];
-          const double d = double(go[N * ir.b[size_t(b0(c))].off + n]) * R[size_t(2 * s + c)];
-          gf[2 * n + c] += real(a == 0 ? d : (d - T[size_t(2 * s + c)]) / a);
+          const double a = totals[size_t(4 * s + c)];
+          const double d = double(go[N * ir.b[size_t(b0(c))].off + n]) * totals[size_t(4 * s + 2 + c)];
+          gf[2 * n + c] += real(a == 0 ? d : (d - sums[size_t(4 * s + 2 + c)]) / a);
         }
       }
     }
