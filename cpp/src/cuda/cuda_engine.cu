@@ -3562,6 +3562,7 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
   }
   if (E.hx > 0 && E.halo.on && g.split3) E.hx_ran = true;  // TM_HALO_OVERLAP warm-up: later calls may overlap
   E.grads_now = need_forces || need_virial;
+  bool late_halo = false;  // the last layer's input has no ghost rows yet
   for (int i = 0; i < int(E.ops.size());) {
     if (early_embed && i == emb_idx) {
       ++i;
@@ -3591,6 +3592,7 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
     }
     const auto& ts = E.tsegs[size_t(ti)];  // a tiled layer: all its ops, tile by tile
     if (ts.once) {  // (TSeg::once: the backward pass runs them)
+      late_halo = hx_t;  // (and its exchange is there then)
       if (!E.h_list.empty()) E.h_store(ts.last);
       i = ts.last + 1;
       continue;
@@ -4024,6 +4026,20 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
       if (E.hx_order(ts.first) && hk < 0 && !hkk) {
         std::vector<size_t> inner, outer;
         for (size_t u = 0; u < E.tiles.size(); ++u) (E.tiles[u].n1 <= g.n_interior ? inner : outer).push_back(u);
+        if (ts.once) {  // both exchanges of this layer are here: half of the interior tiles beside each
+          const auto half = inner.begin() + std::ptrdiff_t((inner.size() + 1) / 2);
+          const std::vector<size_t> head(inner.begin(), half);
+          inner.erase(inner.begin(), half);
+          auto run_head = [&] {
+            for (size_t u : head) tile_bwd(E.tiles[u]);
+          };
+          if (late_halo) {
+            E.halo_exchange(E.halo_values(ts.first)[0], false, run_head);
+            if (!head.empty()) ++E.hx_calls[0];
+          } else {
+            run_head();
+          }
+        }
         for (size_t u : outer) tile_bwd(E.tiles[u]);
         auto run_inner = [&] {
           for (size_t u : inner) tile_bwd(E.tiles[u]);
