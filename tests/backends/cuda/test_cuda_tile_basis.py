@@ -44,7 +44,8 @@ def call(model, graph, key):
         out[f"{key}/{k}"] = np.array(r[k])
     out[f"{key}/atom_virials"] = atom.cpu().numpy()
     report = model.engine.memory_report()
-    info[key] = {k: int(report[k]) for k in ("tile_basis", "tile_basis_backwards", "tile_rows_active")}
+    info[key] = {k: int(report[k]) for k in ("tile_basis", "tile_basis_backwards", "tile_layers_again",
+                                            "tile_rows_active")}
 
 
 one = _cell(reps=7)
@@ -95,13 +96,15 @@ def test_first_layer_of_tiles(tmp_path, variant_cases, variant, env):
     for key, i in info.items():
         way = key.split("/")[2]
         if way == "whole":
-            assert not i["tile_basis"] and not i["tile_basis_backwards"], (key, i)
+            assert not i["tile_basis"] and not i["tile_basis_backwards"] and not i["tile_layers_again"], (key, i)
             continue
         assert i["tile_rows_active"] == int(way.split()[-1]), key
         used = on and not way.startswith("offload")  # (its first layer's input lies in host memory)
         assert i["tile_basis"] == int(used), (key, i)
         itself = used and env.get("TM_CONV_BWD_FUSE") != "0" and not way.startswith("graph geometry")
         assert i["tile_basis_backwards"] == 2 * itself, (key, i)  # (the backward pass of one layer in each call)
+        # by default this layer's values are not kept but computed again
+        assert i["tile_layers_again"] == int(used and way.split()[0] not in ("kept", "replayed")), (key, i)
 
 
 def test_tiles_then_the_whole_cell(tmp_path, variant_cases):

@@ -652,7 +652,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_TILE_HOST_MB=n` | Set the automatic host-keep budget in MiB, bounded by available process memory. |
 | `TM_TILE_HOST_SHARE=f` | Set the share of available host memory budgeted for tile values (default 0.25). |
 | `TM_TILE_HOST=0/1` | Disable (0) or request (1) keeping tiled CUDA intermediate results in pinned host memory. On HIP set `engine.tile_host_keep`. Automatic mode follows the pinned-memory budget and safety margin. |
-| `TM_TILE_KEEP=0/1` | Force replay (0) or retention (1) of tiled CUDA layer values. The default is automatic. |
+| `TM_TILE_KEEP=0/1` | Force replay (0) or retention (1) of tiled CUDA layer values. The default is automatic: layers keep their values where memory allows, except a first layer on the fast path of `TM_TILE_BASIS`. Each of its tiles is computed again before its backward pass, which takes little time and saves the memory. `memory_report()["tile_layers_again"]` counts such layers. |
 | `TM_TILE_LAST=0` | Run a tiled CUDA call's last layer over all tiles in the forward pass and replay it in the backward pass, as the other layers. By default a call with gradients runs each tile of that layer forward right before its backward, because nothing else needs its values, and so computes them once without keeping them. Results are the same bits. `memory_report()["tile_layers_once"]` is 1 where this applies. It does not in domains or long-range models, or on HIP. |
 | `TM_TILE_LOCAL_IDS=0` | Store global edge IDs in lazy CUDA tile lists. |
 | `TM_TILE_RESERVE_GB=x` | Set the first-call tile growth reserve in GiB (default 1). |

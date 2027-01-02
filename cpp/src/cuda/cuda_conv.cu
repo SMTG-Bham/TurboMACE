@@ -2695,9 +2695,9 @@ struct CConv : COp {
   // depends on the call only: every tile takes the path or none does, and the backward pass follows the forward pass.
   int64_t tile_rows = 0;  // rows of P in the current tile's blocks, 0: not a tile on this path
   bool tile_on = false;   // this call's tiles take the path
-  bool tile_basis(CudaEngineImpl& E) {
+  bool tile_basis(const CudaEngineImpl& E, int64_t rows) const override {
     static const bool on = env_on("TM_TILE_BASIS");
-    if (!on || !bs.ok || E.tsegs.empty() || E.active_tile_rows <= 0 || E.alch || E.halo.on || !basis_folds(E) ||
+    if (!on || !bs.ok || E.tsegs.empty() || rows <= 0 || E.alch || E.halo.on || !basis_folds(E) ||
         basis_fixed_mb() == 0 || E.g.N < basis_floor(E) || E.h_bound == in[0] ||
         std::any_of(E.h_list.begin(), E.h_list.end(), [&](const auto& h) { return h.v == in[0]; })) return false;
     const bool local = std::any_of(E.tsegs.begin(), E.tsegs.end(), [&](const auto& ts) {
@@ -2709,15 +2709,15 @@ struct CConv : COp {
     if (ep.size() != size_t(E.n_elements) + 1 || ep.back() != E.g.N) return false;
     int64_t z = 0;
     for (int e = 0; e < E.n_elements; ++e) z += ep[size_t(e) + 1] > ep[size_t(e)];
-    return z > 0 && z <= basis_zmax() && tile_block(E, z) > 0;
+    return z > 0 && z <= basis_zmax() && tile_block(rows, z) > 0;
   }
   // the rows of P that the output of the largest tile has room for
-  int64_t tile_block(const CudaEngineImpl& E, int64_t Z) const {
-    return E.active_tile_rows * host.ir_out.dim / (bs.nY * Z * (bs.projected ? 64 : bs.Kp));
+  int64_t tile_block(int64_t rows, int64_t Z) const {
+    return rows * host.ir_out.dim / (bs.nY * Z * (bs.projected ? 64 : bs.Kp));
   }
   bool tile_now(CudaEngineImpl& E) {
     tile_rows = 0;
-    tile_on = tile_basis(E);
+    tile_on = tile_basis(E, E.active_tile_rows);
     if (!tile_on) return false;
 #if !defined(__HIPCC__)
     if (bs.projected) restore_basis(E);  // (the projection is that of a whole graph's distances)
@@ -2729,7 +2729,7 @@ struct CConv : COp {
     return true;
   }
   void tile_split(const CudaEngineImpl& E) {  // the current tile's rows in even blocks
-    const int64_t n = std::max<int64_t>(E.gv.N, 1), cap = tile_block(E, bs.Z), blocks = (n + cap - 1) / cap;
+    const int64_t n = std::max<int64_t>(E.gv.N, 1), cap = tile_block(E.active_tile_rows, bs.Z), blocks = (n + cap - 1) / cap;
     tile_rows = (n + blocks - 1) / blocks;
   }
   int64_t block_of_rows() const { return tile_rows ? tile_rows : work_rows; }  // (0: P holds all rows)

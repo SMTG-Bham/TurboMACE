@@ -2405,6 +2405,7 @@ template <class Impl> std::map<std::string, int64_t> CudaEngineT<Impl>::memory_r
   m["tile_basis_backwards"] = E.tile_dv_calls;  // tiled layers whose backward pass added dE/dvec themselves
   m["tile_compact"] = E.tile_compact_calls;  // tiles whose convolution wrote four gradient columns per edge
   m["tile_layers_once"] = std::count_if(E.tsegs.begin(), E.tsegs.end(), [](const auto& ts) { return ts.once; });
+  m["tile_layers_again"] = std::count_if(E.tsegs.begin(), E.tsegs.end(), [](const auto& ts) { return ts.again; });
   m["domain_tiled"] = E.domain_tiled ? 1 : 0;  // a domain's owned rows did not run as one tile (DomainSystem)
   m["regen_active"] = E.regen_active ? 1 : 0;       // the last call regenerated its tiles' edges
   m["graph_searches"] = E.srch.calls;            // graphs the engine searched itself (prepare_graph_search)

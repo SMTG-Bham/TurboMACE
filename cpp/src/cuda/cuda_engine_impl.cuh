@@ -440,6 +440,9 @@ struct COp {
   virtual bool dv_will(CudaEngineImpl&) const { return false; }
   // (TM_TILE_BASIS) the same in this call's tiles: the backward adds the tile's dE/dvec itself and writes no dE/dY
   virtual bool tile_dv() const { return false; }
+  // tiles of `rows` nodes take this op's fast path (CConv's radial basis): their layer is soon computed again, so the
+  // plan does not keep its values (TSeg::again)
+  virtual bool tile_basis(const CudaEngineImpl&, int64_t /*rows*/) const { return false; }
   // fold_node_divs: take over the node_div f that reads this op's output (true: taken, the caller rewires)
   virtual bool fold_node_div(std::unique_ptr<NodeDivFold>& /*f*/) { return false; }
   // the node_div folded into this op (fold_node_divs), if any
@@ -723,6 +726,8 @@ struct CudaEngineImpl {
     // the last layer of a call with gradients (TM_TILE_LAST): nothing after it reads its values, so a tile's backward
     // follows its forward. The forward pass leaves the layer out, and its replay runs every op, once per tile
     bool once = false;
+    // nothing of the layer is kept, as its tiles are soon computed again in the backward pass (COp::tile_basis)
+    bool again = false;
   };
   std::vector<TSeg> tsegs;
   std::vector<int> tseg_first, tseg_last;  // per op: tiled segment starting / ending at it, or -1

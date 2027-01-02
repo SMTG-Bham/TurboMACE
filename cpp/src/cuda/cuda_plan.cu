@@ -317,6 +317,9 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
     std::vector<char> rep(static_cast<size_t>(n_ops), 0);
     std::vector<int> stack;
     ts.keep.clear();
+    // (automatic only: a layer that the tiles soon compute again keeps nothing, neither here nor in host memory)
+    ts.again = grads && !ts.once && keep_mode < 0 && hk_mode < 0 && hk_frac < 0 && hk_budget_mb < 0 &&
+               ops[size_t(ts.first)]->tile_basis(*this, tr);
     if (ts.once) std::fill(rep.begin() + ts.first, rep.begin() + ts.last + 1, char(1));
     for (int i = ts.first; i <= ts.last && !ts.once; ++i)
       if (runs[size_t(i)])
@@ -324,7 +327,7 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
           if (is_local(i, v)) {
             // replaying: narrow values (a readout's hidden layer, edge sums) are kept anyway, so their producer
             // chains are not replayed and do not hold graph-sized inputs (a skip connection) alive
-            const bool keep_all = (tile_keep >> (&ts - tsegs.data())) & 1u;
+            const bool keep_all = !ts.again && ((tile_keep >> (&ts - tsegs.data())) & 1u);
             if (!keep_all && values[size_t(v)].width() > narrow_keep) stack.push_back(producer[size_t(v)]);
             else if (std::find(ts.keep.begin(), ts.keep.end(), v) == ts.keep.end()) ts.keep.push_back(v);
           }
@@ -347,7 +350,7 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
     close(rep, stack, {});
     // host keep (W2): a replaying layer whose replay includes its conv keeps the outputs of the replayed ops that
     // read the conv output (the linear after it) in host memory; tiles with a copy then skip the conv chain
-    if (hk_plan && grads && !ts.once && rep[size_t(ts.first)] && ops[size_t(ts.first)]->out >= 0) {
+    if (hk_plan && grads && !ts.once && !ts.again && rep[size_t(ts.first)] && ops[size_t(ts.first)]->out >= 0) {
       const int co = ops[size_t(ts.first)]->out;
       for (int i = ts.first + 1; i <= ts.last; ++i) {
         const COp& op = *ops[size_t(i)];
@@ -415,6 +418,7 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
       fprintf(stderr, " | replay");
       for (int j : ts.replay) fprintf(stderr, " %s", ops[size_t(j)]->tag.c_str());
       if (ts.once) fprintf(stderr, " (once)");
+      if (ts.again) fprintf(stderr, " (again)");
       if (!ts.hkeep.empty()) {
         fprintf(stderr, " | host keep");
         for (int v : ts.hkeep) fprintf(stderr, " %d", v);
@@ -490,7 +494,7 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
   if (grads && enabled && recompute_inputs)
     for (size_t ti = 0; ti < tsegs.size(); ++ti) {
       const TSeg& ts = tsegs[ti];
-      if (((tile_keep >> ti) & 1u) || ts.once) continue;  // (once: no layer runs in between)
+      if ((((tile_keep >> ti) & 1u) && !ts.again) || ts.once) continue;  // (once: no layer runs in between)
       std::set<int> want(ts.bwd_gather.begin(), ts.bwd_gather.end());
       if (const int in0 = ops[size_t(ts.first)]->in[0]; h_candidate(ti) != in0) want.insert(in0);
       std::set<int> chain;
