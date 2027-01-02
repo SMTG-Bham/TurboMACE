@@ -58,6 +58,7 @@
 #include "host_columns.hpp"
 #include "host_image_sums.hpp"
 #include "host_simd.hpp"
+#include "host_triangles.hpp"
 #include "vanderfast/error.hpp"
 
 namespace vanderfast {
@@ -1736,6 +1737,30 @@ AtmCounts run_atm(const HostOptions& host, const Model& m, const Graph& graph, c
                                                 derivatives, split, acc, timer);
 }
 
+// Whether the ATM term takes its triangles from sorted columns of atoms.
+bool sorted_triangles(const HostOptions& host) { return host.atm_simd && host.atm_kernel == 3; }
+
+// The ATM term on that path. False, with nothing added, if it cannot hold a result.
+bool run_triangles(const AtomColumns& columns, const Model& m, const std::vector<double>& w,
+                   const std::vector<double>& dw, const std::vector<double>& u, const std::vector<double>& du,
+                   HostTriangles& triangles, HostPathInfo& path, bool derivatives, bool split, Accum& acc,
+                   AtmCounts& counts) {
+  TriangleCounts found;
+  const TriangleParameters p{m.pair.data(), m.nref.data(), m.S, m.s9, m.alp_eff, m.disp3_cutoff2, m.c6_floor};
+  const TriangleResults out{acc.e_atm.data(), split ? acc.atm_split.data() : nullptr, acc.g.data(), acc.grad.data(),
+                            acc.vir.data()};
+  if (!triangles.add(columns, p, {w.data(), dw.data(), u.data(), du.data(), kPad}, derivatives, out, found)) {
+    return false;
+  }
+  path = {};
+  path.atm_simd = true;
+  path.atm_kernel = 3;
+  counts.candidates = found.candidates;
+  counts.accepted = found.accepted;
+  counts.c6_skipped = found.c6_skipped;
+  return true;
+}
+
 // Totals: energy (pair, atm), virial, gradient and atomic energies.
 template <class Result>
 void finish(const Accum& acc, unsigned properties, Result& result) {
@@ -2274,15 +2299,21 @@ struct D3HostContext::Impl {
     const bool images_apply = host.image_sums && m.damping == 0 && parameters.pair_active();
     const bool by_image = images_apply && (!host.columns || n < HostImageSums::few_atoms()) &&
                           images.prepare(lattice, n, cn_cutoff, disp2_cutoff);
-    const bool by_column = !by_image && host.columns && parameters.pair_active() &&
-                           columns.prepare(lattice, geometry.positions, species, m.S,
-                                           counted ? std::max(cn_cutoff, disp2_cutoff) : disp2_cutoff);
+    bool by_column = !by_image && host.columns && parameters.pair_active();
+    bool by_triangle = parameters.atm_active() && sorted_triangles(host);
+    if (by_column || by_triangle) {
+      double reach = by_triangle ? parameters.cutoffs.disp3 : 0.0;
+      if (by_column) reach = std::max({reach, disp2_cutoff, counted ? cn_cutoff : 0.0});
+      const bool sorted = columns.prepare(lattice, geometry.positions, species, m.S, reach);
+      by_column = by_column && sorted;
+      by_triangle = by_triangle && sorted;
+    }
     const bool listed = !by_image && !by_column;
-    const std::array<double, kViews> radius{
+    std::array<double, kViews> radius{
         listed && counted ? parameters.cutoffs.cn + skin : 0.0,
         listed && parameters.pair_active() ? parameters.cutoffs.disp2 + skin : 0.0,
-        parameters.atm_active() ? parameters.cutoffs.disp3 + skin : 0.0};
-    if (listed || parameters.atm_active()) {
+        parameters.atm_active() && !by_triangle ? parameters.cutoffs.disp3 + skin : 0.0};
+    if (listed || (parameters.atm_active() && !by_triangle)) {
       neighbors.ensure(geometry, lattice, radius, skin, result.info, stats);
     } else {
       neighbors.release();
@@ -2303,7 +2334,7 @@ struct D3HostContext::Impl {
     if (by_image && images.count(x, species, pairs, derivatives, result.has_virial, cn.data())) reject_coincident();
     const ColumnSumParameters sums{m.pair.data(),   m.S,       m.s6,     m.s8,     m.cn_cutoff2,
                                    m.disp2_cutoff2, m.damping, m.alpha6, m.alpha8, m.steep};
-    if (by_column && counted && columns.count(sums, cn.data())) reject_coincident();
+    if (by_column && counted && column_sums.count(columns, sums, cn.data())) reject_coincident();
 #pragma omp parallel for schedule(dynamic, 16)
     for (std::int64_t ii = 0; ii < static_cast<std::int64_t>(listed ? n : 0); ++ii) {
       const std::size_t i = static_cast<std::size_t>(ii);
@@ -2360,7 +2391,7 @@ struct D3HostContext::Impl {
       images.add_pair_term(species, pairs, {w.data(), u.data(), du.data(), m.nref.data(), kPad}, derivatives,
                            result.has_virial, acc.e_pair.data(), acc.g.data(), acc.grad.data(), tensor.data());
     } else if (by_column) {
-      if (columns.add_pair_term(sums, {w.data(), u.data(), du.data(), m.nref.data(), kPad}, derivatives,
+      if (column_sums.add_pair_term(columns, sums, {w.data(), u.data(), du.data(), m.nref.data(), kPad}, derivatives,
                                 result.has_virial, acc.e_pair.data(), acc.g.data(), acc.grad.data(), acc.vir.data())) {
         reject_coincident();
       }
@@ -2370,8 +2401,16 @@ struct D3HostContext::Impl {
     timer.mark("pair");
     path = {};
     if (parameters.atm_active()) {
-      const AtmCounts counts = run_atm(host, m, graph, x, cell, species, w, dw, u, du, c6, atm_plan, atm_scatter,
-                                       path, derivatives, result.has_atom_energies, acc, timer);
+      AtmCounts counts;
+      if (!by_triangle || !run_triangles(columns, m, w, dw, u, du, triangles, path, derivatives,
+                                         result.has_atom_energies, acc, counts)) {
+        if (by_triangle) {
+          radius[2] = parameters.cutoffs.disp3 + skin;
+          neighbors.ensure(geometry, lattice, radius, skin, result.info, stats);
+        }
+        counts = run_atm(host, m, graph, x, cell, species, w, dw, u, du, c6, atm_plan, atm_scatter, path,
+                         derivatives, result.has_atom_energies, acc, timer);
+      }
       result.info.atm_candidates = counts.candidates;
       result.info.atm_accepted = counts.accepted;
       result.info.atm_c6_skipped = counts.c6_skipped;
@@ -2386,7 +2425,7 @@ struct D3HostContext::Impl {
         for (std::size_t c = 0; c < 6; ++c) acc.vir[c * n] += tensor[c];
       }
     } else if (derivatives && by_column) {
-      if (counted) columns.add_counting_term(sums, acc.g.data(), result.has_virial, acc.grad.data(), acc.vir.data());
+      if (counted) column_sums.add_counting_term(columns, sums, acc.g.data(), result.has_virial, acc.grad.data(), acc.vir.data());
     } else if (derivatives) {
 #pragma omp parallel for schedule(dynamic, 16)
       for (std::int64_t ii = 0; ii < static_cast<std::int64_t>(n); ++ii) {
@@ -2429,7 +2468,9 @@ struct D3HostContext::Impl {
   Model m;
   NeighborCache neighbors;
   HostImageSums images;
-  HostColumnSums columns;
+  AtomColumns columns;
+  HostColumnSums column_sums;
+  HostTriangles triangles;
   Accum acc;
   std::vector<double> w, dw, u, du;
   HostOptions host;
@@ -2835,9 +2876,11 @@ struct D4HostContext::Impl {
       result.eeq.n_trans = static_cast<std::int64_t>(setup.n_trans());
       result.eeq.n_recip = static_cast<std::int64_t>(setup.n_recip());
     }
-    const std::array<double, kViews> radius{parameters.cn_radius() + skin,
-                                            parameters.pair_active() ? parameters.cutoffs.disp2 + skin : 0.0,
-                                            atm ? parameters.cutoffs.disp3 + skin : 0.0};
+    const bool by_triangle = atm && sorted_triangles(host) &&
+                             columns.prepare(lattice, geometry.positions, species, m.S, parameters.cutoffs.disp3);
+    std::array<double, kViews> radius{parameters.cn_radius() + skin,
+                                      parameters.pair_active() ? parameters.cutoffs.disp2 + skin : 0.0,
+                                      atm && !by_triangle ? parameters.cutoffs.disp3 + skin : 0.0};
     StageTimer timer("d4", n);
     neighbors.ensure(input, lattice, radius, skin, result.info, stats);
     timer.mark("neighbors");
@@ -3040,8 +3083,16 @@ struct D4HostContext::Impl {
       contract(m, species, w0, u0);
       if (derivatives) contract(m, species, dw0, du0);
       else du0.clear();
-      const AtmCounts counts = run_atm(host, m, graph, x, cell, species, w0, dw0, u0, du0, c6, atm_plan, atm_scatter,
-                                       path, derivatives, result.has_atom_energies, acc, timer);
+      AtmCounts counts;
+      if (!by_triangle || !run_triangles(columns, m, w0, dw0, u0, du0, triangles, path, derivatives,
+                                         result.has_atom_energies, acc, counts)) {
+        if (by_triangle) {
+          radius[2] = parameters.cutoffs.disp3 + skin;
+          neighbors.ensure(input, lattice, radius, skin, result.info, stats);
+        }
+        counts = run_atm(host, m, graph, x, cell, species, w0, dw0, u0, du0, c6, atm_plan, atm_scatter, path,
+                         derivatives, result.has_atom_energies, acc, timer);
+      }
       result.info.atm_candidates = counts.candidates;
       result.info.atm_accepted = counts.accepted;
       result.info.atm_c6_skipped = counts.c6_skipped;
@@ -3198,6 +3249,8 @@ struct D4HostContext::Impl {
   std::vector<double> w, dw, dwq, w0, dw0, u, du, duq, u0, du0;
   HostOptions host;
   C6Table c6;
+  AtomColumns columns;
+  HostTriangles triangles;
   AtmPlan atm_plan;  // the vector ATM kernel's anchors per thread, reused across calls
   AtmScatter atm_scatter;  // the ATM term's per-thread scatter buffers, reused across calls
   HostPathInfo path;

@@ -268,9 +268,9 @@ def test_d3_bj_results_are_bit_identical_to_before_the_damping_options():
     """The BJ branch is unchanged by the damping options: the stored results (hex floats recorded before they existed)
     are reproduced to 1e-14, far below any change to the branch. Not bit for bit: the CPU modules (x86-64 base, v3, v4;
     arm64) contract to FMA differently, a few ulp apart, and the bits were stored with one of them. Rows with the
-    three-body term are compared to 1e-12 only: its sum reduces per thread, so it also depends on the thread count of
-    the machine. Values that cancel to zero by symmetry are rounding noise, so 1e-15 absolute is allowed too (the
-    forces of the graphene slab, 1e-17 eV/A)."""
+    three-body term are compared to 1e-12 only: its kernels sum in different orders. Values that cancel to zero by
+    symmetry are rounding noise, so 1e-15 absolute is allowed too (the forces of the graphene slab, 1e-17 eV/A), and
+    1e-14 with the three-body term (those of primitive NaCl, 2e-15 eV/A from sums over 1e5 triangles)."""
     from support.dispersion_helpers import fixture_config, fixture_geometry
 
     stored = json.loads((FIXTURES / "bj_bits_cpu.json").read_text())
@@ -289,7 +289,7 @@ def test_d3_bj_results_are_bit_identical_to_before_the_damping_options():
         for name in ("energy", "forces", "virial", "node_energy"):
             got = np.asarray(result[name], dtype=np.float64).ravel()
             want = np.array([float.fromhex(v) for v in expected[name]])
-            rtol = 1e-14 if row["parameters"]["s9"] == 0 else 1e-12
-            np.testing.assert_allclose(got, want, rtol=rtol, atol=1e-15, err_msg=f"{key} {name}")
+            rtol, atol = (1e-14, 1e-15) if row["parameters"]["s9"] == 0 else (1e-12, 1e-14)
+            np.testing.assert_allclose(got, want, rtol=rtol, atol=atol, err_msg=f"{key} {name}")
         two_body += row["parameters"]["s9"] == 0
     assert two_body >= 2
