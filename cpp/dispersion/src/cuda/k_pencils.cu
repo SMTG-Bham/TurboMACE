@@ -9,6 +9,7 @@
 #include "cuda_check.cuh"
 #include "device_util.cuh"
 #include "pencils.cuh"
+#include "precision.cuh"
 #include "vanderfast/error.hpp"
 
 namespace vanderfast::cuda {
@@ -184,24 +185,6 @@ struct Total<float> {
     part = 0.0f;
   }
 };
-
-__device__ __forceinline__ double reciprocal(double x) { return 1.0 / x; }
-
-// Within a unit in the last place or two, for normal numbers.
-__device__ __forceinline__ float reciprocal(float x) {
-  const float root = rsqrtf(x);
-  const float y = root * root;
-  return fmaf(y, fmaf(-x, y, 1.0f), y);
-}
-
-__device__ __forceinline__ double inverse_root(double x) { return rsqrt(x); }
-__device__ __forceinline__ float inverse_root(float x) { return rsqrtf(x); }
-__device__ __forceinline__ double exponential(double x) { return exp(x); }
-__device__ __forceinline__ float exponential(float x) { return expf(x); }
-
-// kKcn times the radius of the counting function of a pair.
-__device__ __forceinline__ double counting_radius(const ModelView& m, int pair, double) { return math::kKcn * m.pair[pair].rc_cn; }
-__device__ __forceinline__ float counting_radius(const ModelView& m, int pair, float) { return m.single[pair].x; }
 
 // The warps of a block take ``parts`` of the pencils each of one atom after the other, so that systems of a few
 // thousand atoms also fill the GPU.
@@ -455,71 +438,13 @@ __global__ void pencil_contract_kernel(PencilView v, ModelView m, int stride, co
 }
 
 // The pair term at C6 = -1 and ``g``, its derivative with the distance divided by the distance.
-template <bool Rational>
-__device__ __forceinline__ double pair_term(const ModelView& m, int pair, double r2, double& g) {
-  const PairConst& pc = m.pair[pair];
-  if constexpr (!Rational) return damped_pair(m, pc, r2, g);
-  // one division for both terms: t6 = 1 / (r^6 + r0^6) and t8 = 1 / (r^8 + r0^8)
-  const double r4 = r2 * r2;
-  const double a = r4 * r2 + pc.r0_6;
-  const double b = r4 * r4 + pc.r0_8;
-  const double both = 1.0 / (a * b);
-  const double t6 = both * b;
-  const double t8 = both * a;
-  const double e8 = m.s8 * pc.kappa * t8;
-  g = -2.0 * r4 * (3.0 * m.s6 * t6 * t6 + 4.0 * e8 * (r2 * t8));
-  return m.s6 * t6 + e8;
-}
-
-template <bool Rational>
-__device__ __forceinline__ float pair_term(const ModelView& m, int pair, float r2, float& g) {
-  if constexpr (!Rational) {
-    double slope;
-    const double value = damped_pair(m, m.pair[pair], r2, slope);
-    g = static_cast<float>(slope);
-    return static_cast<float>(value);
-  }
-  const float4 pc = m.single[pair];
-  const float s6 = static_cast<float>(m.s6);
-  const float r4 = r2 * r2;
-  const float a = fmaf(r4, r2, pc.z);
-  const float b = fmaf(r4, r4, pc.w);
-  const float both = reciprocal(a * b);
-  const float t6 = both * b;
-  const float t8 = both * a;
-  const float e8 = pc.y * t8;
-  g = -2.0f * r4 * (3.0f * s6 * t6 * t6 + 4.0f * e8 * (r2 * t8));
-  return fmaf(s6, t6, e8);
-}
-
-// The contracted weights of a site, up to 16 bytes in a load.
-template <int M>
-__device__ __forceinline__ void load_references(const double* from, double* value) {
-  for (int a = 0; a + 1 < M; a += 2) {
-    const double2 v = *reinterpret_cast<const double2*>(from + a);
-    value[a] = v.x;
-    value[a + 1] = v.y;
-  }
-  if constexpr (M % 2 != 0) value[M - 1] = from[M - 1];
-}
-
-template <int M>
-__device__ __forceinline__ void load_references(const float* from, float* value) {
-  int a = 0;
-  for (; a + 2 < M; a += 4) {
-    const float4 v = *reinterpret_cast<const float4*>(from + a);
-    value[a] = v.x;
-    value[a + 1] = v.y;
-    value[a + 2] = v.z;
-    if (a + 3 < M) value[a + 3] = v.w;
-  }
-  if (a + 2 == M) {
-    const float2 v = *reinterpret_cast<const float2*>(from + a);
-    value[a] = v.x;
-    value[a + 1] = v.y;
-  } else if (a + 1 == M) {
-    value[a] = from[a];
-  }
+template <bool Rational, class Real>
+__device__ __forceinline__ Real pair_term(const ModelView& m, int pair, Real r2, Real& g) {
+  if constexpr (Rational) return rational_pair(damping(m, pair, Real{}), r2, g);
+  double slope;
+  const double value = damped_pair(m, m.pair[pair], r2, slope);
+  g = static_cast<Real>(slope);
+  return static_cast<Real>(value);
 }
 
 template <class Real, int M, bool Derivatives, bool Rational>
