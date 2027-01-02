@@ -134,12 +134,19 @@ bool build_bspline_device(CudaEngineImpl& E, RadialOp& h, double tol, double& la
   // A batch holds whole runs with their test points, the coefficients of a third of its rows: mostly a quarter are data.
   constexpr int64_t kMostData = bs::kMaxPerSeg + bs::kDegree;
   static_assert(bs::kMaxRun <= bs::kMaxPerSeg);
-  const int64_t cap = mlp.cap = std::min<int64_t>(mlp.batch_rows(no / 3, 4096), 1 << 18);
-  const int64_t cap_coef = std::max(cap / 3, kMostData);
+  // The search may take the memory that the tables need after it, about 200 rows per pair. Beside the tables 32 MiB do,
+  // as for cubic tables (try_build_tables_device), if the longest run fits.
+  const int64_t run_rows = bs::most_run_rows(NS);
+  const int64_t scratch = std::max<int64_t>(0, env_int("TM_TABLE_SCRATCH_MB", 0)) << 20;
+  const int64_t fill_bytes = scratch ? scratch : int64_t(32) << 20;
+  const int64_t table_bytes = P * 200 * stride * int64_t(sizeof(T));
+  const int64_t search_bytes = scratch ? scratch : std::min(int64_t(128) << 20, fill_bytes + table_bytes);
+  const int64_t fill_cap = std::min<int64_t>(mlp.batch_rows(no / 3, run_rows, fill_bytes), 1 << 18);
+  int64_t cap = mlp.cap = std::min<int64_t>(mlp.batch_rows(no / 3, run_rows, search_bytes), 1 << 18);
+  int64_t cap_coef = std::max(cap / 3, kMostData);
   mlp.reserve(cap);
   DBuf<double> dcolmax, coef, terr;
   coef.ensure_exact(size_t(cap_coef * no));
-  double* const C = coef.p;
   bs::Maps maps;
   std::map<int64_t, DBuf<double>> dmaps;
   auto map_of = [&](int64_t M) {
@@ -181,17 +188,17 @@ bool build_bspline_device(CudaEngineImpl& E, RadialOp& h, double tol, double& la
       CK(cudaMemcpyAsync(druns.p, br.data(), br.size() * sizeof(TbRun), cudaMemcpyHostToDevice, E.stream));
       CK(cudaMemcpyAsync(drows.p, bw.data(), bw.size() * sizeof(TbRunRow), cudaMemcpyHostToDevice, E.stream));
       CK(cudaMemcpyAsync(dtests.p, bt.data(), bt.size() * sizeof(TbRunTest), cudaMemcpyHostToDevice, E.stream));
-      k_tb_run_coef<<<unsigned(bw.size()), 256, 0, E.stream>>>(no, drows.p, druns.p, mlp.Y.p, mlp.D.p, C);
+      k_tb_run_coef<<<unsigned(bw.size()), 256, 0, E.stream>>>(no, drows.p, druns.p, mlp.Y.p, mlp.D.p, coef.p);
       if (store)
-        k_tb_run_store<T><<<unsigned(bw.size()), 256, 0, E.stream>>>(no, pitch, stride, drows.p, druns.p, C,
+        k_tb_run_store<T><<<unsigned(bw.size()), 256, 0, E.stream>>>(no, pitch, stride, drows.p, druns.p, coef.p,
                                                                       table.p + prefix);
       if (bt.empty()) {
       } else if (store) {
         k_tb_run_err<T><<<unsigned(bt.size()), 256, 0, E.stream>>>(no, pitch, stride, dtests.p, mlp.Y.p, mlp.D.p,
                                                                    table.p + prefix, nullptr, terr.p);
       } else {
-        k_tb_run_err<double><<<unsigned(bt.size()), 256, 0, E.stream>>>(no, 0, no, dtests.p, mlp.Y.p, mlp.D.p, C,
-                                                                        dcolmax.p, terr.p);
+        k_tb_run_err<double><<<unsigned(bt.size()), 256, 0, E.stream>>>(no, 0, no, dtests.p, mlp.Y.p, mlp.D.p,
+                                                                        coef.p, dcolmax.p, terr.p);
       }
       CK(cudaGetLastError());
       CK(cudaStreamSynchronize(E.stream));  // the host rows are refilled next
@@ -209,8 +216,9 @@ bool build_bspline_device(CudaEngineImpl& E, RadialOp& h, double tol, double& la
       const int64_t M = r.intervals(), n = r.rows();
       const auto points = bs::test_points(r.m);
       const double a = r.s0 * SL, hh = SL / r.m;
-      if (int64_t(rr.size()) + n + int64_t(points.size()) * (r.s1 - r.s0) > cap || int64_t(bw.size()) + n > cap_coef)
-        flush();
+      const int64_t all = n + int64_t(points.size()) * (r.s1 - r.s0);
+      if (all > cap || n > cap_coef) throw std::logic_error("B-spline tables: a run does not fit in a batch");
+      if (int64_t(rr.size()) + all > cap || int64_t(bw.size()) + n > cap_coef) flush();
       const int64_t row = int64_t(rr.size()), coef0 = int64_t(bw.size());
       const auto x = bs::data_points(M);
       auto push = [&](double at) {
@@ -281,6 +289,13 @@ bool build_bspline_device(CudaEngineImpl& E, RadialOp& h, double tol, double& la
   const auto t_fill = clk::now();
   decltype(h.table)().swap(h.table);
   if (!reused) old = DBuf<T>();
+  if (cap != fill_cap) {
+    cap = fill_cap;
+    cap_coef = std::max(cap / 3, kMostData);
+    mlp.resize(cap);
+    coef = DBuf<double>();
+    coef.ensure_exact(size_t(cap_coef * no));
+  }
   table.ensure_exact(size_t(values));
   if (prefix) CK(cudaMemsetAsync(table.p, 0, size_t(prefix) * sizeof(T), E.stream));
   for (const bs::PairTable& t : now.pairs)

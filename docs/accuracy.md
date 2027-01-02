@@ -215,25 +215,36 @@ on its fp16 tensor cores. Each operand is scaled and split into a leading
 fp16 number and the fp16 number nearest to the rest. The leading product and
 the two cross products go to two separate fp32 sums per 32 channels. The
 product of the two rests is left out, being about 2⁻²² of the whole.
-The scalar rows of a linear layer that is folded into the first convolution
-stay in fp32. Atoms of one element have nearly the same numbers there, and
-their equal rounding errors would add up.
 
 The tensor cores cut off the last bits of their sums instead of rounding
 them, which would pull every result towards zero. The leading sum is
 therefore raised by one unit in the last place unless its last two bits are
 zero. That gives back the three quarters of a unit that it loses on average.
 
-The table compares each setting to fp64 over twelve systems with
-MACE-MPA-0, MACE-MP-0 and MACE-OMAT-0 medium. Each entry is a mean: the
-size of the energy error, and the RMS error of the forces as a multiple of
-that of plain fp32.
+Atoms of one element have nearly the same scalar features, so the rounding
+errors of their products would be nearly the same too and would add up in
+the energy. A tile of 128 atoms therefore multiplies the scalars of its
+first atom in fp64, with the weights of the fp64 model, and those of the
+others as differences from it, which are small.
 
-| | Energy, B200 (eV/atom) | Energy, A100 (eV/atom) | Forces, B200 | Forces, A100 |
-| --- | ---: | ---: | ---: | ---: |
-| fp32 | 4.6 × 10⁻⁸ | 4.5 × 10⁻⁸ | 1.00 | 1.00 |
-| fp32, `TM_LIN_TC=3` | 4.5 × 10⁻⁸ | 3.8 × 10⁻⁸ | 0.90 | 0.89 |
-| mixed | 2.1 × 10⁻⁷ | 1.4 × 10⁻⁷ | 1.19 | 1.17 |
+The table compares each setting to fp64 on a B200 over twenty systems: SrTiO₃,
+copper, TiO₂ and water with MACE-MPA-0, MACE-MP-0 and MACE-OMAT-0 medium,
+and water with MACE-OFF23 small, 1,536 to 8,640 atoms. Each entry is a mean.
+The errors of the energy and of the stress's trace are the sizes of the
+mean signed errors of each system, and forces are RMS errors as a multiple
+of those of plain fp32.
+
+| | Energy (eV/atom) | Trace of the stress (eV/Å³) | Forces |
+| --- | ---: | ---: | ---: |
+| fp32 | 3.9 × 10⁻⁸ | 1.7 × 10⁻⁸ | 1.00 |
+| fp32, `TM_LIN_TC=3` | 3.6 × 10⁻⁸ | 1.2 × 10⁻⁸ | 0.80 |
+| mixed | 1.5 × 10⁻⁷ | 6.9 × 10⁻⁸ | 1.12 |
+
+Single systems can have larger errors than with plain fp32, whose errors
+cancel in part: the energy of MACE-OMAT-0 on SrTiO₃ was 7 × 10⁻⁸ instead of
+5 × 10⁻⁸ eV/atom from fp64. MACE-OFF23 small on water had an energy error of
+1.3 × 10⁻⁸ instead of 5 × 10⁻⁹ eV/atom, and twice the largest error in the
+stress, 5 × 10⁻⁹ eV/Å³.
 
 ## List reuse during collective motion
 

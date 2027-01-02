@@ -2453,8 +2453,7 @@ bool mx_gemms(CudaEngineImpl& E, const std::vector<MxGemm>& g, int64_t hoff, con
                       : k_lin_mx<64, 0, 2, true, 128, 64, false, true, true, false, false, 64>;
         if (env_flag("TM_DEBUG")) fprintf(stderr, "SM80 short mixed basis product, N=%lld\n", (long long)E.g.N);
       }
-      const bool precise = !E.mixed || (mx_ref_mixed() && full && E.g.N > 1024 && !half_rows && !angular);
-      for (int i = 0; i < a.nseg; ++i) a.s[i].ref = precise && a.s[i].ref;
+      const bool precise = !E.mixed;
       if (precise) kf = width == 128 ? k_lin_mx<128, 0, 2, true, 0, 0, false, false, false, 2>
                                       : k_lin_mx<64, 0, 2, true, 0, 0, false, false, false, 2>;
       const int sm = (half_rows ? lsm::mx_smem<64, 64>() : width == 128 ? lsm::mx_smem<128>() : lsm::mx_smem<64>()) +
@@ -2612,7 +2611,7 @@ struct CLinear : COp {
     const char* vr = std::getenv("TM_LIN_SMALL_RM");
     ls_rm = vr && std::atoi(vr) == 2 ? 2 : 4;
     const char* vt = std::getenv("TM_LIN_TC");
-    // TM_LIN_TC=3 opts into compensated split-fp16 on SM100 fp32 linears.
+    // TM_LIN_TC=3 opts into compensated split-fp16 on SM80 and SM100 fp32 linears.
     // Treat it as unset for the TF32 and mixed-precision policies.
     split_fp32 = vt && std::atoi(vt) == 3;
     if (split_fp32) vt = nullptr;
@@ -2657,7 +2656,7 @@ struct CLinear : COp {
   bool mx_ref = false;  // plain fp32: scalars with lsm::Seg::ref, the rests of their weights 2 mx_hoff after the high halves
   std::vector<std::vector<float>> W_rest;  // and what fp32 leaves of those weights, per path (keep_rest)
   void keep_rest() {  // (before W_h is freed)
-    if (sizeof(fp) != 4 || !(split_fp32 || mx_ref_mixed()) || W_h.size() != paths.size()) return;
+    if (sizeof(fp) != 4 || !split_fp32 || W_h.size() != paths.size()) return;
     W_rest.assign(paths.size(), {});
     for (size_t k = 0; k < paths.size(); ++k)
       if (!ir_in.b[size_t(paths[k].first)].l)
@@ -2807,7 +2806,7 @@ struct CLinear : COp {
       mx_kind = 0;
       return;
     }
-    mx_ref = !E.mixed || mx_ref_mixed();
+    mx_ref = !E.mixed;
     mx_bn = int(env_int("TM_MX_BN", 0));
     int optin = 0;  // (the 128-column tile takes 80 KB of shared memory: devices with less take the 64-column one)
     CK(cudaDeviceGetAttribute(&optin, cudaDevAttrMaxSharedMemoryPerBlockOptin, E.device));
@@ -3155,8 +3154,7 @@ struct CLinear : COp {
                                !E.checkpoint && auto_mx_basis();
         const bool separate = !bwd && (message || padded_mixed(E, false)) && mx_full(A, nterm);
         bool fixed = true, single = true;
-        const bool precise = !E.mixed || (mx_ref_mixed() && split_rows(E) && mx_full(A, nterm) && !extra);
-        for (int i = 0; i < A.nseg; ++i) A.s[i].ref = precise && A.s[i].ref;
+        const bool precise = !E.mixed;
         for (int i = 0; i < A.nseg; ++i) {
           fixed &= A.s[i].cols == 128;
           single &= A.s[i].nt == 1;

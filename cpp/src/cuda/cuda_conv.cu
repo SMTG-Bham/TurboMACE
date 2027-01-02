@@ -1813,7 +1813,7 @@ struct CConv : COp {
     int64_t total = int64_t(np) * ZK * C;
     for (int64_t m : gm) total += zr_n * ZK * m;
     // plain fp32: for rows of scalars what the two halves leave is kept too (lsm::Seg::ref), up to the last of them
-    const bool rests = !E.mixed || mx_ref_mixed();
+    const bool rests = !E.mixed;
     const int64_t g0 = int64_t(np) * ZK * C;
     int64_t end = 0;
     std::vector<char> low_q, low_g;

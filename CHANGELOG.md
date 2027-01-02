@@ -2,10 +2,15 @@
 
 ## Unreleased
 
-- `TM_LIN_TC=3`, which computes fp32 linear layers from split fp16 products, works on A100 as well as B200, and no longer
-  pulls results towards zero: the correction of the tensor cores' cut-off sums is right on average. With MACE-MPA-0 and
-  1,080 to 40,000 atoms an A100 takes 7 to 9% less time per call and a B200 3 to 9% less. The errors against fp64 are
-  [no larger than those of plain fp32](docs/accuracy.md#split-fp16-linear-layers). It stays off by default.
+- `TM_LIN_TC=3`, which computes fp32 linear layers from split fp16 products, works on A100 as well as B200, and its
+  errors against fp64 are [as a mean smaller than those of plain fp32](docs/accuracy.md#split-fp16-linear-layers). Results
+  were pulled towards zero before. With MACE-MPA-0 and 1,080 to 40,000 atoms an A100 takes 9 to 12% less time per call
+  and a B200 3 to 9% less. It stays off by default.
+
+- CUDA calls of one structure that search their neighbours anew (`skin=0`, or a structure that changes) take less time
+  again. Since 0.1.1 the engine had counted the pairs of lists that PyTorch searched, above 4,096 atoms, although all
+  lie within the cutoff, and the stress of a single structure took the longer path of batches.
+
 - MACE-MP-0 small and medium need less time and memory on CUDA in fp64, and in LAMMPS with CUDA. On a B200 the medium
   model runs 1.8 to 2.5 times as fast in fp64 for 320 to 40,000 atoms, and the GPU memory at 40,000 atoms falls from
   5,228 to 4,082 MiB. In LAMMPS it runs 1.9 to 2.3 times as fast in fp32 and fp64 with 5 to 12% less GPU memory. The
@@ -55,6 +60,13 @@
   (72 cores) and cells of up to 320 atoms 4 to 71% less on two Xeon 8480CL (112 cores). Larger cells take about the
   same time. Results are unchanged. `model.num_threads` sets a fixed count, and `TM_AUTO_THREADS=0` turns the
   [search](docs/reference/configuration.md#threads) off.
+- CUDA prepares the radial tables of small and medium MACE-MP-0 and MACE-MPA-0 in smaller batches, from 32 MiB beside
+  the tables instead of 240 for the 1,794 columns of MACE-MPA-0. This had set the peak of systems of a few hundred
+  atoms: 320 atoms now take 990 instead of 1,160 MiB on a B200. `TM_TABLE_SCRATCH_MB` sets the size. The products of
+  these models use TurboMACE's own kernels on every CUDA device (before only on SM100), so the batch size does not
+  change the tables. On SM80 results change by rounding. Models with other radial networks keep cuBLAS and its batches.
+- `TM_CUDA_STACK=0` starts with smaller stacks for the threads of the GPU, which otherwise take 296 MiB on a B200 and
+  216 MiB on an A100 in every process. CUDA raises them for the kernels that need more.
 - LAMMPS runs on CPUs leave most of the pairs in LAMMPS's skin out of the model's graph: it takes those within the
   cutoff plus 0.5 Å from the LAMMPS list and chooses again when an atom has moved 0.25 Å. Ranks exchange only the ghost
   atoms of these pairs, about a third of all with 80 atoms per rank. With LAMMPS's default skin of 2 Å and 9 or 72

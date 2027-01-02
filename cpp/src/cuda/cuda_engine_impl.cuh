@@ -617,6 +617,7 @@ struct CudaEngineImpl {
   DBuf<fp> arena;
   int64_t plan_key[11] = {-1, -1, -1, -1, -1, -1, -1, -1, 0, 0, 0};
   int64_t arena_used = 0;  // elements of the arena the current plan needs
+  detail::PlacementCache placements;  // offsets of the last plans, for new lists of as many atoms
   // Blocks of receivers (COp::block_rows). TM_CONV_BLOCKS: the number of blocks, 0 or 1 off; unset, one for every
   // 65,536 atoms, at most 8, so that the kernels' last, partly idle waves stay well under 1% of a call. Where the whole
   // graph would not fit in memory otherwise (block_short), 8 blocks of at least 4,096 atoms, before any tiles.
@@ -1738,11 +1739,6 @@ struct MxGemm {
   int slot;
   bool ref = false;  // plain fp32, rows of scalars: lsm::Seg::ref, with the rests of B hoff after its low halves
 };
-// TM_MX_REF=1, a prototype's switch: mixed precision takes plain fp32's split products above 1,024 atoms
-inline bool mx_ref_mixed() {
-  static const bool on = env_flag("TM_MX_REF");
-  return on;
-}
 void mx_split_b(CudaEngineImpl& E, const fp* B, int64_t k, int64_t n, uint16_t* w, int64_t hoff, unsigned* amax,
                 int* sh, bool rest = false);
 bool mx_gemms(CudaEngineImpl& E, const std::vector<MxGemm>& g, int64_t hoff, const int* dsh, bool trim40);
