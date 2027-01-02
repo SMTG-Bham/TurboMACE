@@ -872,6 +872,7 @@ def test_lammps_cuda_fold_matches_halo_path(tmp_path, monkeypatch, model_path, p
     atoms = _cuda_fold_case(tmp_path, case)
     script = _cuda_fold_script(PLUGIN, model, precision, extra, case, atom_virials=not variant.startswith("kk"))
     switch = "TM_LAMMPS_FOLD" if ranks == 1 else "TM_HALO_WHOLE"
+    monkeypatch.setenv("TM_LAMMPS_SEARCH", "0")
     errs = _compare_switch(tmp_path, monkeypatch, switch, ranks, script, RUN, precision)
     assert "(images folded)" not in errs["0"]
     rec = [l.split() for l in errs["1"].splitlines() if f"turbomace lammps profile] cuda-{precision}" in l]
@@ -887,7 +888,7 @@ def test_lammps_cuda_fold_matches_halo_path(tmp_path, monkeypatch, model_path, p
 @_variants("variant,ranks", [("staged", 1), ("kk_staged", 1), ("staged", 2), ("kk_staged", 2)])
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_lammps_cuda_search_matches_lammps_lists(tmp_path, monkeypatch, model_path, precision, variant, ranks, case):
-    """The engine's own neighbour search (TM_LAMMPS_SEARCH=1, the default from 2^21 atoms per rank) against the LAMMPS
+    """The engine's own neighbour search (TM_LAMMPS_SEARCH=1, the default) against the LAMMPS
     lists: the same energies, virials and forces to rounding over NPT steps with rebuilds, and the same number of
     pairs, with no list requested from LAMMPS."""
     PLUGIN, RUN, extra = lammps_variant(variant)
@@ -905,14 +906,17 @@ def test_lammps_cuda_search_matches_lammps_lists(tmp_path, monkeypatch, model_pa
 
 @_variants("variant", ["staged", "kk_staged"])
 def test_lammps_cuda_search_keeps_exclusions(tmp_path, monkeypatch, model_path, variant):
-    """A LAMMPS list that leaves pairs out (neigh_modify exclude) is used even with TM_LAMMPS_SEARCH=1, and the next
-    run without exclusions searches: each energy equals the one with TM_LAMMPS_SEARCH=0."""
+    """A LAMMPS list that leaves pairs out (neigh_modify exclude) is used by default too, and the next run without
+    exclusions searches: each energy equals the one with TM_LAMMPS_SEARCH=0."""
     PLUGIN, RUN, extra = lammps_variant(variant)
     _cuda_fold_case(tmp_path, "box")
     monkeypatch.setenv("TM_LAMMPS_PROFILE", "1")
     energies = {}
     for on in ("0", "1"):
-        monkeypatch.setenv("TM_LAMMPS_SEARCH", on)
+        if on == "0":
+            monkeypatch.setenv("TM_LAMMPS_SEARCH", "0")
+        else:
+            monkeypatch.delenv("TM_LAMMPS_SEARCH")
         out, err = run_lammps(tmp_path, 1, f"""units metal
 atom_style atomic
 boundary p p p
