@@ -35,7 +35,7 @@ struct BandStepArgs {
   uintptr_t state = 0;                 // double[12 + m (m + 1)], zero before the first step
   uintptr_t scratch = 0;               // double[S (6 + 3 m)]
   // written, double[3]: the largest force of the band on an atom of `x`, twice the largest distance of x_new from
-  // anchor, and the number of displacements that have two minimum images (the step is then void)
+  // anchor, and a nonzero count for ambiguous minimum images or a tied climbing maximum (the step is then void)
   uintptr_t status = 0;
   uintptr_t ticket = 0;                // uint32[1], zero between launches
 };

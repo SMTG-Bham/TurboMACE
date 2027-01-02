@@ -120,8 +120,13 @@ TM_HD inline void project(const BandStepArgs& a, int64_t s, const Team& team) {
   const double rise0 = e[s] - (s ? e[s - 1] : a.e_first), rise1 = (s + 1 < S ? e[s + 1] : a.e_last) - e[s];
   const double hi = rise0 > rise1 ? rise0 : rise1, lo = rise0 > rise1 ? rise1 : rise0;
   const double forward = lo > 0 ? 1.0 : hi > 0 ? hi : 0.0, backward = hi < 0 ? 1.0 : lo < 0 ? -lo : 0.0;
-  bool climbs = a.climb;
-  for (int64_t j = 0; climbs && j < S; ++j) climbs = j <= s ? e[j] <= e[s] : e[j] < e[s];  // the last of equal ones
+  // Only the last maximum can reach the end of this loop. If a previous
+  // image ties it, leave the choice to the host's NumPy argsort, as in ASE.
+  bool climbs = a.climb, tied = false;
+  for (int64_t j = 0; climbs && j < S; ++j) {
+    tied = tied || (j < s && e[j] == e[s]);
+    climbs = j <= s ? e[j] <= e[s] : e[j] < e[s];
+  }
 
   const auto* fixed = ptr<const unsigned char>(a.fixed);
   const double* F = ptr<const double>(a.forces) + 3 * n * s;
@@ -165,7 +170,7 @@ TM_HD inline void project(const BandStepArgs& a, int64_t s, const Team& team) {
   if (team.id == 0) {
     w[0] = part[0];
     w[1] = largest;
-    w[2] = sum[4];
+    w[2] = sum[4] + int(climbs && tied);
     w[3] = part[1];
     w[4] = part[2];
   }

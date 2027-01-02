@@ -158,7 +158,7 @@ class _Run:
         while True:
             largest, moved, void = self._step()
             if void or not np.isfinite(largest):
-                return None  # an atom half a cell from its next image (ASE's search chooses), or a diverged model
+                return None  # ambiguous minimum image, tied climbing maximum or a diverged model
             if largest < fmax or done == steps:
                 break
             self.x, self.x_new = self.x_new, self.x
