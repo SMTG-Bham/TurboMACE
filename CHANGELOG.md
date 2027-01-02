@@ -67,7 +67,8 @@
 - D3(BJ) of structures below 1,000 atoms on CUDA shares the periodic images of an atom pair among up to 32 threads, as
   many as keep the GPU busy, and evaluates them in single precision beside a model in `fp32` or `mixed`. An evaluation
   takes 5 to 52% less time on a B200 beside such a model and up to 51% less in `fp64`. Single precision changes forces
-  by up to 5e-6 of the largest dispersion force, and `TM_D3_FP32=0` keeps double. Otherwise results change by rounding.
+  by up to 2e-8 eV/Å and energies by up to 5e-8 eV/atom, and `TM_D3_FP32=0` keeps double. Otherwise results change by
+  rounding.
 - MD with D2 or D3 uses the wide skin of the model's neighbour list, as MD without them does, and builds the list less
   often.
 - Atoms need less memory: node arrays take 38.7 instead of 46.7 KB per atom for MACE-MPA-0 on CUDA in fp32 without
