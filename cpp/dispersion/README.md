@@ -125,6 +125,14 @@ of two matrices of phase factors. In the gradient the reciprocal sums of all pai
 follow from the structure factors of the charges and of their adjoint, in a time
 that grows with the number of atoms alone.
 
+Below 8,192 atoms (4,096 without AVX-512) the charge equations are solved by a Cholesky factorisation of
+the lower triangle of the matrix (`src/host/host_cholesky.hpp`), in blocks of 64
+rows and products of tiles that stay in registers. It starts at the last row, so
+every step runs along rows. The adjoint equations of the gradient use it again. Larger
+systems take MINRES, whose time grows with the square of the number of atoms. A dense
+LU remains for the rare matrix that is not positive definite, such as that of
+primitive diamond with the truncated sums of dftd4.
+
 `batch.cu` evaluates the same sums for all systems of a CUDA batch in one set of
 kernels (`turbomace::DispersionBatch`). Nothing in a call waits for the device:
 the tables follow from the cells, which the host knows. Coincident sites and

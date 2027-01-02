@@ -283,9 +283,8 @@ class Dispersion:
         if host and self.model == "d4" and numbers.size > _HOST_EEQ_WARN_ATOMS:
             warnings.warn(
                 f"CPU D4 dispersion of {numbers.size} atoms: the host charge model (EEQ) keeps an N x N "
-                f"matrix (O(N^2) memory: {4 * numbers.size ** 2 / 2**30:.1f} GiB packed for MINRES, twice "
-                "that for the dense LU of TM_EEQ_MINRES=0) and takes O(N^2) time per step to build it "
-                "(O(N^3) with the LU); use a CUDA model or D3 for large systems",
+                f"matrix (O(N^2) memory: {4 * numbers.size ** 2 / 2**30:.1f} GiB packed) and takes O(N^2) time per step to build it "
+                "(O(N^3) to factorise it with TM_EEQ_MINRES=0); use a CUDA model or D3 for large systems",
                 TurboMACEWarning, stacklevel=2)
         if host:
             return native.HostDispersionContext(

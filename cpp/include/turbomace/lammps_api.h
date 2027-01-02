@@ -36,6 +36,7 @@ extern "C" {
 #define TM_DEVICE_INPUTS 1   /* x, species, sender, receiver are device pointers (else host) */
 #define TM_DEVICE_OUTPUTS 2  /* node_energy and forces are device pointers (else host) */
 #define TM_DEVICE_EXCHANGE 4 /* exchange() gets device buffers (GPU-aware MPI) instead of pinned host ones */
+#define TM_PEER_EXCHANGE 8   /* so does it here, but not the all-reduce (turbomace_lammps_peer_copy) */
 
 /* load() device for the Metal GPU (v6). The Metal engine computes in float32 (fp32 only; geometry, energy sums,
    forces and the virial are float64 on the host) and has no halo exchange: it runs one MPI rank, whose ghosts are
@@ -225,6 +226,24 @@ int turbomace_lammps_set_box(void* state, const double* cell);
    limited to 2^31. Needs turbomace_lammps_set_box; `periodic` are the box's three flags. For CUDA engines and models
    without long-range sums. `atoms` is the number per rank, the same on every rank; 0 or TM_LAMMPS_SEARCH=0: never. */
 int turbomace_lammps_search(void* state, double atoms, double cutoff, const int* periodic);
+
+/* The halo from GPU to GPU between the ranks of one machine, without a GPU-aware MPI, outside the table too (the pair
+   styles declare them weak; CUDA engines). Each rank exports its send buffer (CUDA IPC), opens those of the others,
+   and in a call with TM_PEER_EXCHANGE exchange() copies the rows it needs from there. The ranks tell each other when a
+   buffer is packed and when it has been read.
+   turbomace_lammps_peer_export: a send buffer of at least `bytes`, as compute() takes for the same halo and chunk, and
+   its handle for the other ranks (TM_PEER_HANDLE bytes). Returns 1 if the buffer moves for it, which needs every
+   mapping of the old one closed first, else 0. With a null handle it only tells.
+   turbomace_lammps_peer_open: maps the n buffers of the handles in place of the earlier ones and reads from each.
+   n 0 closes them.
+   turbomace_lammps_peer_copy: queues a copy of `bytes` from `offset` in buffer `peer` to the device address dst, or,
+   with dst null, waits for the queued ones.
+   All return -1 on failure; the text is in turbomace_lammps_peer_error. */
+#define TM_PEER_HANDLE 64
+int turbomace_lammps_peer_export(void* state, int64_t bytes, void* handle);
+int turbomace_lammps_peer_open(void* state, int n, const void* handles);
+int turbomace_lammps_peer_copy(void* state, void* dst, int peer, int64_t offset, int64_t bytes);
+const char* turbomace_lammps_peer_error(void);
 
 #ifdef __cplusplus
 }
