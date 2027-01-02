@@ -48,8 +48,9 @@ def adapt(name, source):
     if name == "d3_math.hpp":
         source = '#include <hip/hip_runtime.h>\n' + source
     elif name == "k_atm.cu":
-        source = replace(source, "kWarpsPerBlock", "1", 6)
-        source = replace(source, "kWarpBlock", "kWarpSize", 4)
+        source = replace(source, "constexpr int kAtmWarps = 2,", "constexpr int kAtmWarps = 1,")
+        source = replace(source, "kWarpsPerBlock", "1", 2)
+        source = replace(source, "kWarpBlock", "kWarpSize", 2)
         source = replace(source, "__syncwarp()", "__syncthreads()", 3)
     elif name == "k_pencils.cu":
         source = replace(source, "kWarpsPerBlock", "1", source.count("kWarpsPerBlock"))

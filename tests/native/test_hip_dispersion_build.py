@@ -23,7 +23,8 @@ def test_generated_hip_dispersion_sources(tmp_path):
     assert "hip/hip_runtime.h" in (tmp_path / "src/common/d3_math.hpp").read_text()
     atm = (gpu / "k_atm.hip").read_text()
     assert "kWarpsPerBlock" not in atm and "kWarpBlock" not in atm
-    assert atm.count("<<<blocks, kWarpSize,") == 3
+    assert "kAtmWarps = 1, kAtmBlock = kAtmWarps * kWarpSize;" in atm
+    assert atm.count("<<<blocks, kWarpSize,") == 2 and atm.count("<<<blocks, kAtmBlock,") == 1
     assert atm.count("__syncthreads();") == 3
     pencils = (gpu / "k_pencils.hip").read_text()
     assert "kWarpsPerBlock" not in pencils and "kWarpBlock" not in pencils
