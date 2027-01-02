@@ -1,5 +1,7 @@
 """Memory-budget estimates and allocation-failure recognition shared by model and workflow drivers."""
 
+from ._env import env_off
+
 # CUDA working set per atom for the automatic ``max_atoms`` of batched relaxation and MD, measured on an A100-80 with
 # MACE-OMAT-0 medium and mixed 2-40 atom structures (~70 edges per atom with a 0.5 A skin): fp32 0.205 MB, fp64 about
 # 0.85 MB; 3.0e5 and 1.2e6 leave about 45% for denser neighbour lists.
@@ -38,3 +40,18 @@ def _auto_max_atoms(dev, kind, tm):
 
     free, _ = torch.cuda.mem_get_info(dev)
     return int(max(256, min(1 << 17, 0.8 * free / _bytes_per_atom(tm))))
+
+
+def share_workspace(models):
+    """Let CUDA models that are evaluated one after the other keep one workspace between them: the node values, the edge
+    geometry and the tile buffers of the largest, instead of one for each (``TM_SHARE_WORKSPACE=0``). Engines of fp64 and
+    of fp32 (also mixed) share separately, as do devices."""
+    if env_off("TM_SHARE_WORKSPACE"):
+        return
+    first = {}
+    for m in models:
+        engine = getattr(m, "engine", None)
+        if getattr(m, "is_cuda", False) and hasattr(engine, "share_workspace"):
+            other = first.setdefault((type(engine), str(m.device)), engine)
+            if other is not engine:
+                engine.share_workspace(other)
