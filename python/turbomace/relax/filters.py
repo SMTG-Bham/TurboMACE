@@ -32,7 +32,6 @@ forces do not enter the convergence test), and ``supports_domains = True`` only 
 
 from __future__ import annotations
 
-import functools
 import math
 
 import numpy as np
@@ -267,7 +266,7 @@ class ExpCell(_VariableCell):
         if not self._constrained:
             return g
         if self.mask is not None:
-            g = g * _mask_tensor(tuple(self.mask.flat), g.dtype, g.device)
+            g = g * torch.as_tensor(self.mask, dtype=g.dtype, device=g.device)
         eye = torch.eye(3, dtype=g.dtype, device=g.device)
         tr = torch.diagonal(g, dim1=-2, dim2=-1).sum(-1)[..., None, None] / 3
         if self.hydrostatic_strain:
@@ -404,7 +403,7 @@ class _LinearCell(_VariableCell):
         if self.symmetric:
             g = 0.5 * (g + g.transpose(-1, -2))
         if self.mask is not None:
-            g = g * _mask_tensor(tuple(self.mask.flat), g.dtype, g.device)
+            g = g * torch.as_tensor(self.mask, dtype=g.dtype, device=g.device)
         if self.hydrostatic_strain:
             tr = torch.diagonal(g, dim1=-2, dim2=-1).sum(-1)[..., None, None] / 3
             g = tr * torch.eye(3, dtype=g.dtype, device=g.device)
@@ -524,12 +523,6 @@ class StrainCell(_LinearCell):
 
     symmetric = True
     relax_positions = False
-
-
-@functools.lru_cache(maxsize=32)
-def _mask_tensor(values, dtype, device):
-    """A strain mask on the device, kept between steps (a CUDA graph cannot copy it from the host)."""
-    return torch.tensor(values, dtype=dtype, device=device).view(3, 3)
 
 
 def _mask_matrix(mask):

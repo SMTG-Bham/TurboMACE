@@ -67,6 +67,11 @@ class GraphStep:
         self.state = {k: t.clone(memory_format=torch.contiguous_format) for k, t in b.opt_state.items()}
         self.twin = copy.copy(b)  # the batch that the graph works on: the buffers, and the index tensors of ``b``
         vars(self.twin).update(self.fields)
+        if b.relax_cell and b.cellf.mask is not None:
+            # A graph records the mask's address. Own a copy before capture so another run
+            # cannot evict it, and leave the caller's NumPy filter alone.
+            self.twin.cellf = copy.copy(b.cellf)
+            self.twin.cellf.mask = torch.tensor(b.cellf.mask, dtype=b.s.dtype, device=dev)
         self.out = z(S), z(N, 3), z(S, 3, 3) if b.relax_cell else None  # the engine writes its results here
         self.status = z(2)
         #: the geometry to evaluate next
