@@ -3,8 +3,8 @@
 ## Unreleased
 
 - Linear layers in fp32 use the tensor-core instruction of data-centre Blackwell cards (`tcgen05.mma`) from 512 atoms,
-  on B200, GB200, B300 and GB300. On a B200, MACE-MPA-0 and MACE-OMAT-0 medium take 7 to 14% less time for 625 to
-  40,000 atoms of SrTiO₃, with 70 to 78 MiB more GPU memory, and MACE-OFF23 small 6 to 14% less for 1,029 to 5,184
+  on B200, GB200, B300 and GB300. On a B200, MACE-MPA-0 and MACE-OMAT-0 medium take 7 to 16% less time for 625 to
+  40,000 atoms of SrTiO₃, with 70 to 78 MiB more GPU memory, and MACE-OFF23 small 8 to 16% less for 1,029 to 5,184
   atoms of water. Forces are closer to fp64 than before. The other three cards were not tested. Results change by
   rounding, and `TM_LIN_TC5=0` returns to the earlier kernels.
 

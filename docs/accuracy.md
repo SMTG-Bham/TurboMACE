@@ -229,17 +229,17 @@ Only a B200 has been tested so far. Against fp64 on the same eight frames per ro
 
 | Model, system, atoms | Energy, mean error, neV/atom: fp32 | `tcgen05.mma` | Forces, rms, 10⁻⁷ eV/Å: fp32 | `tcgen05.mma` | Stress, rms, 10⁻⁹ eV/Å³: fp32 | `tcgen05.mma` |
 |---|---:|---:|---:|---:|---:|---:|
-| MPA-0 medium, SrTiO₃, 8,640 | −9.3 ± 5.0 | +1.2 ± 3.4 | 7.38 | 4.92 | 3.58 | 3.18 |
-| MPA-0 medium, Cu, 2,048 | +23.2 ± 4.0 | +26.1 ± 3.4 | 2.44 | 2.02 | 9.05 | 7.77 |
-| MPA-0 medium, TiO₂, 2,058 | −73.9 ± 67.1 | −75.2 ± 86.5 | 6.81 | 5.34 | 7.69 | 13.02 |
-| MPA-0 medium, water, 5,184 | +32.9 ± 9.2 | +48.5 ± 13.0 | 24.21 | 24.17 | 8.12 | 9.85 |
-| MP-0 medium, SrTiO₃, 8,640 | −57.6 ± 2.9 | −34.2 ± 1.7 | 9.14 | 6.36 | 1.58 | 0.93 |
-| MP-0 medium, water, 5,184 | −42.3 ± 2.0 | −35.7 ± 1.3 | 3.17 | 2.06 | 1.34 | 0.49 |
-| OMAT-0 medium, SrTiO₃, 8,640 | −49.5 ± 2.6 | −63.3 ± 2.0 | 8.77 | 6.02 | 7.45 | 5.13 |
-| OMAT-0 medium, Cu, 2,048 | −29.8 ± 2.9 | −34.2 ± 3.1 | 3.68 | 3.32 | 1.95 | 2.16 |
-| OMAT-0 medium, TiO₂, 2,058 | −70.4 ± 8.6 | −48.5 ± 54.8 | 8.59 | 6.49 | 11.28 | 5.24 |
-| OMAT-0 medium, water, 5,184 | +33.3 ± 1.9 | +27.5 ± 6.5 | 24.62 | 24.41 | 7.43 | 8.46 |
-| OFF23 small, water, 5,184 | −5.1 ± 2.7 | −18.5 ± 1.1 | 2.35 | 1.55 | 0.94 | 1.87 |
+| MPA-0 medium, SrTiO₃, 8,640 | −9.3 ± 5.0 | +1.2 ± 3.4 | 7.35 | 4.94 | 3.59 | 3.18 |
+| MPA-0 medium, Cu, 2,048 | +23.2 ± 4.0 | +26.1 ± 3.4 | 2.46 | 2.03 | 9.07 | 7.75 |
+| MPA-0 medium, TiO₂, 2,058 | −73.9 ± 67.1 | −75.2 ± 86.5 | 6.83 | 5.36 | 7.60 | 13.01 |
+| MPA-0 medium, water, 5,184 | +32.9 ± 9.2 | +48.5 ± 13.0 | 24.20 | 24.17 | 8.16 | 9.86 |
+| MP-0 medium, SrTiO₃, 8,640 | −57.6 ± 2.9 | −34.2 ± 1.7 | 9.08 | 6.39 | 1.58 | 0.95 |
+| MP-0 medium, water, 5,184 | −42.3 ± 2.0 | −35.7 ± 1.3 | 3.17 | 2.06 | 1.34 | 0.47 |
+| OMAT-0 medium, SrTiO₃, 8,640 | −49.5 ± 2.6 | −63.3 ± 2.0 | 8.77 | 6.02 | 7.41 | 5.10 |
+| OMAT-0 medium, Cu, 2,048 | −29.8 ± 2.9 | −34.2 ± 3.1 | 3.68 | 3.32 | 1.94 | 2.17 |
+| OMAT-0 medium, TiO₂, 2,058 | −70.4 ± 8.6 | −48.5 ± 54.8 | 8.59 | 6.49 | 11.33 | 5.31 |
+| OMAT-0 medium, water, 5,184 | +33.3 ± 1.9 | +27.5 ± 6.5 | 24.63 | 24.41 | 7.47 | 8.47 |
+| OFF23 small, water, 5,184 | −5.1 ± 2.7 | −18.5 ± 1.1 | 2.35 | 1.54 | 0.92 | 1.88 |
 
 Forces are closer to fp64 in every row, the energy in five of the eleven and the stress in six. What remains comes
 from the other operations, which stay in fp32. With the same products summed in fp64 and rounded once, the energy of
