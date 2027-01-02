@@ -2276,11 +2276,11 @@ class TurboMACE:
             idx = self._cuda_device_index = int(self.device.split(":")[1]) if ":" in self.device else 0
         return idx
 
-    def _list_radius(self, version, radius):
-        """Name the radius of the next list (0: not known): the CUDA engine keeps the order of a thin one without
-        counting its edges inside the cutoff (``TM_SKIN_ROWS``)."""
+    def _list_radius(self, version, ref):
+        """Name the radius of the next list: the CUDA engine keeps the order of a thin one without counting its edges
+        inside the cutoff (``TM_SKIN_ROWS``)."""
         if not self.is_hip:
-            self.engine.set_list_cutoff(version, radius)
+            self.engine.set_list_cutoff(version, ref.get("radius", 0.0))
 
     def _compute_skin_cuda(self, atoms, ref, cell, pbc, pos, stress, node_energy, features=None, volume=None):
         """:meth:`_launch_skin_cuda` then :meth:`_collect_skin_cuda`: the result dict, or ``None`` when the fast path
@@ -2320,7 +2320,7 @@ class TurboMACE:
             sp, sy, *staged = io.stage([ref["species"], ref["system"]] + host, st, cached)
             sn, rc, sh = staged or edges
             sp, sy = sp.clone(), sy.clone()
-            self._list_radius(ver, ref.get("radius", 0.0))
+            self._list_radius(ver, ref)
             self.prepare_graph(sp, sy, sn, rc, sh, 1, ver)
             self._topo_dev = td = (ver, sp, sy)
         if features is None:
@@ -3040,7 +3040,7 @@ class TurboMACE:
             else:
                 # the engine keeps its own copy of the graph and image indices: free the list before the
                 # engine sizes its buffers
-                self._list_radius(version, self.r_max)
+                self._list_radius(version, {"radius": self.r_max})
                 self.prepare_graph(species_t, system32, snd, rcv, sh, S, version, positions=pos)
             del snd, rcv, sh
             marks("prepare graph")
