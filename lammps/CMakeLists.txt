@@ -16,6 +16,9 @@
 # The plugin then compiles against that build's KOKKOS configuration and resolves Kokkos from the lmp binary.
 cmake_minimum_required(VERSION 3.16)
 project(turbomace_lammps LANGUAGES CXX)
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
@@ -42,6 +45,10 @@ target_include_directories(turbomaceplugin PRIVATE ${LAMMPS_HEADER_DIR}
 set(LAMMPS_SIZES "LAMMPS_SMALLBIG" CACHE STRING "LAMMPS integer sizes of the LAMMPS build")
 target_compile_definitions(turbomaceplugin PRIVATE ${LAMMPS_SIZES})
 target_link_libraries(turbomaceplugin PRIVATE MPI::MPI_CXX ${TURBOMACE_LAMMPS_LIBRARY})
+find_package(OpenMP COMPONENTS CXX)  # optional: a CPU run chooses its pairs with all threads
+if(OpenMP_CXX_FOUND AND NOT TURBOMACE_KOKKOS)
+  target_link_libraries(turbomaceplugin PRIVATE OpenMP::OpenMP_CXX)
+endif()
 get_filename_component(TM_LIB_DIR "${TURBOMACE_LAMMPS_LIBRARY}" DIRECTORY)
 set_target_properties(turbomaceplugin PROPERTIES PREFIX "" SUFFIX ".so" BUILD_RPATH "${TM_LIB_DIR}"
                       INSTALL_RPATH "${TM_LIB_DIR}")
