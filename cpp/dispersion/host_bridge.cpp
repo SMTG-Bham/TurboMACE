@@ -1,6 +1,7 @@
 // TurboMACE adapter of the host dispersion contexts: Angstrom/eV, atom
 // gathering by index and accumulation into the engine's output arrays.
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <limits>
@@ -10,6 +11,7 @@
 #include <utility>
 
 #include "turbomace/dispersion_host.hpp"
+#include "turbomace/thread_pool.hpp"
 #include "vanderfast/host_context.hpp"
 #include "vanderfast/reference_data.hpp"
 
@@ -97,8 +99,18 @@ struct HostDispersionContext::Impl {
     return lock;
   }
 
-  // Native evaluation of bohr positions; returns the native result.
+  // Native evaluation of bohr positions; returns the native result. Two threads that share a core are separated before.
   vanderfast::HostResult run(const vanderfast::Geometry& geometry, unsigned properties, std::vector<double>* charges) {
+#ifdef TURBOMACE_OPENMP
+    pool.start(omp_get_max_threads());
+#endif
+    const auto start = std::chrono::steady_clock::now();
+    auto result = evaluate(geometry, properties, charges);
+    pool.note(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+    return result;
+  }
+
+  vanderfast::HostResult evaluate(const vanderfast::Geometry& geometry, unsigned properties, std::vector<double>* charges) {
     vanderfast::HostPathInfo path;
     if (is_d4) {
       auto result = d4->evaluate(geometry, properties);
@@ -144,6 +156,7 @@ struct HostDispersionContext::Impl {
   std::unique_ptr<vanderfast::D4HostContext> d4;
   std::vector<double> local;
   std::map<std::string, double> last;
+  turbomace::ThreadPool pool;
 };
 
 HostDispersionContext::HostDispersionContext(std::vector<std::int32_t> numbers, std::string model,

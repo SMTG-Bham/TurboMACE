@@ -464,7 +464,7 @@ host dispersion. `0` returns to the default, and `TM_AUTO_THREADS=0` turns the s
 for all models. The calling thread's previous OpenMP settings are restored afterwards.
 
 On Linux the engine also looks where its threads run after their number has changed, after a
-slow call and once in 64 calls. Two threads on one core are separated, as the wait for the
+slow call and once in 64 calls, and so do D3 and D4 without a model. Two threads on one core are separated, as the wait for the
 second one can make a call take a hundred times as long, and the kernel may need seconds to
 move it. No thread is bound to a core by this, and threads that you bind, as with
 `OMP_PROC_BIND=close`, stay where they are. `TM_SEPARATE_THREADS=0` turns it off.

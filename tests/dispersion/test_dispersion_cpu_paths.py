@@ -1,7 +1,10 @@
 """Host dispersion paths against the paths they replace: the ATM kernels over sorted columns of atoms or a list and
 their roots (``TM_ATM_SIMD``), the per-atom-pair C6 table (``TM_C6_CACHE_MB``), the D3 sums over atom pairs and images
 (``TM_D3_IMAGES``) or sorted columns of atoms (``TM_D3_LIST``) and those of D4, the pair sums of its charge model
-(``TM_EEQ_VECTORS``), and MINRES on the packed charge-model matrix (``TM_EEQ_MINRES``). The switches are read when a context is created."""
+(``TM_EEQ_VECTORS``), and the solution for its charges by a Cholesky factorisation (``TM_EEQ_CHOLESKY``) or MINRES
+(``TM_EEQ_MINRES``). The switches are read when a context is created."""
+
+import sys
 
 import numpy as np
 import pytest
@@ -524,6 +527,30 @@ def test_d4_does_not_depend_on_the_thread_count(tmp_path, env, n):
             for threads in (1, 3, 16)]
     for run in runs[1:]:
         _same_bits(run, runs[0], KEYS + ("charges",))
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux keeps threads apart by their affinity")
+def test_threads_that_start_on_one_core_end_up_free():
+    """They are moved to cores of their own (tests/native/thread_pool_test.cpp) without staying bound."""
+    from support.process_helpers import python_env, run_python
+    code = """
+import os, numpy as np
+from turbomace.dispersion import Dispersion
+rng = np.random.default_rng(127)
+numbers, cell = np.full(60, 8, np.int32), np.eye(3) * 11.0
+grid = np.stack(np.meshgrid(*[np.arange(4)] * 3), -1).reshape(-1, 3)[:60]
+positions = 2.75 * grid + rng.uniform(0, 2, (60, 3))
+context = Dispersion(model="d4", method="pbe", atm=False).create_context(numbers, device="cpu")
+run = lambda: context.evaluate(positions, cell, [True] * 3, True, True, True)["forces"]
+first, cores = run(), os.sched_getaffinity(0)
+tasks = [int(t) for t in os.listdir("/proc/self/task")]
+for task in tasks:
+    os.sched_setaffinity(task, {min(cores)})
+    os.sched_setaffinity(task, cores)
+np.testing.assert_array_equal(run(), first)
+assert all(os.sched_getaffinity(t) == cores for t in map(int, os.listdir("/proc/self/task")))
+"""
+    run_python(code, env=python_env({"OMP_NUM_THREADS": "3"}), timeout=120)
 
 
 # --------------------------------------------------------------------------- the charge equations
