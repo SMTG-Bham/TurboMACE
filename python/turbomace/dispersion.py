@@ -223,12 +223,14 @@ class Dispersion:
         """A copy of the resolved native parameters, including cutoffs in bohr."""
         return dict(self._resolved)
 
-    def create_context(self, numbers, device=0, *, charge=None, indices=None):
+    def create_context(self, numbers, device=0, *, charge=None, indices=None, single_pairs=False):
         """Create a persistent native context for standalone checks or a batch system.
 
         ``device`` is a CUDA device index, ``"cpu"`` for the host (OpenMP, float64)
         or ``"hip:N"`` for an experimental AMD context on device N. HIP host
         evaluations are synchronous. Resident calls use the caller's ROCm stream.
+        ``single_pairs`` (CUDA): D3 and D2 without a neighbour list evaluate the terms of the atom pairs
+        in float32 and add them up in float64. ``TM_D3_FP32`` overrides it.
         """
         from . import _core
 
@@ -287,9 +289,10 @@ class Dispersion:
             return native.HostDispersionContext(
                 np.ascontiguousarray(numbers, dtype=np.int32), native_model, self.resolved_parameters,
                 self.skin, total_charge, self.ewald, indices=indices)
+        extra = {"single_pairs": True} if single_pairs and not hip else {}
         return native.DispersionContext(
             np.ascontiguousarray(numbers, dtype=np.int32), native_model, self.resolved_parameters,
-            device_index, self.skin, total_charge, self.ewald, indices=indices)
+            device_index, self.skin, total_charge, self.ewald, indices=indices, **extra)
 
     def total_charges(self, n_systems, supplied=None):
         """Validate per-system total charges without guessing from atomic charges."""
@@ -344,10 +347,13 @@ class _DispersionState:
     """Persistent contexts for each system; native code dispatches the batch.
 
     On CUDA one native ``DispersionBatch`` takes all systems of a batch when it can: D3 with rational damping and no
-    three-body term. :meth:`prepare` then leaves it in ``batch`` and returns no contexts."""
+    three-body term. :meth:`prepare` then leaves it in ``batch`` and returns no contexts. ``single``: the model beside
+    the correction runs in fp32 or mixed precision, so the D2 and D3 contexts on CUDA may take the terms of the pairs
+    in fp32."""
 
-    def __init__(self, config, atomic_numbers, device):
+    def __init__(self, config, atomic_numbers, device, single=False):
         self.config = config
+        self._context_options = {"single_pairs": True} if single and config.model in ("d2", "d3") else {}
         self.element_numbers = np.asarray(atomic_numbers, dtype=np.int32)
         self.device = device
         self.contexts = []
@@ -400,7 +406,7 @@ class _DispersionState:
                 and np.array_equal(kept[2], system)):
             return kept
         del kept  # frees its memory first
-        batch = native(numbers, system, n_systems, self.config.resolved_parameters, self.device)
+        batch = native(numbers, system, n_systems, self.config.resolved_parameters, self.device, **self._context_options)
         return batch, numbers, system, n_systems
 
     def check(self):
@@ -471,7 +477,8 @@ class _DispersionState:
                     context = self.contexts[s]
                 else:
                     context = self.config.create_context(
-                        atom_numbers, self.device, charge=float(charges[s]), indices=atom_indices)
+                        atom_numbers, self.device, charge=float(charges[s]), indices=atom_indices,
+                        **self._context_options)
                 contexts.append(context)
             self.contexts = contexts
             self._system_indices = indices

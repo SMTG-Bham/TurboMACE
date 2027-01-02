@@ -747,7 +747,7 @@ std::int64_t tile_atoms() {
 }
 
 // Warps that share each tile: enough to fill the GPU, but each has sums of its own to add to the atoms'.
-int warps_per_tile(std::int64_t tiles) { return tiles < 1400 ? 8 : 4; }
+int warps_per_tile(std::int64_t tiles) { return tiles < 1400 ? 8 : tiles < 6000 ? 4 : 2; }
 
 }  // namespace
 
@@ -758,9 +758,9 @@ struct DispersionBatch::Impl {
   };
 
   Impl(const std::vector<std::int32_t>& numbers, const std::vector<std::int32_t>& system_of, std::int64_t S,
-       const std::map<std::string, double>& values, int device)
+       const std::map<std::string, double>& values, int device, bool single)
       : device_index(device), n(static_cast<std::int64_t>(numbers.size())), parameters(d3_parameters(values)),
-        systems(static_cast<std::size_t>(S)), tables(static_cast<std::size_t>(S)) {
+        single_pairs(single), systems(static_cast<std::size_t>(S)), tables(static_cast<std::size_t>(S)) {
     if (!supports(values)) throw std::invalid_argument("a dispersion batch takes D3 with rational damping and no ATM");
     if (system_of.size() != numbers.size()) throw std::invalid_argument("one system index is required per atom");
     std::vector<int> count(static_cast<std::size_t>(S), 0);
@@ -1064,10 +1064,11 @@ struct DispersionBatch::Impl {
       v.dw = v.du + contracted_rows * kPad;
       v.tiles = d_tiles.data();
       v.parts = warps_per_tile(tiles);
-      unsigned long long single = 0;
+      unsigned long long single = single_pairs;
       v.counts = reinterpret_cast<unsigned long long*>(v.vir + 6 * n);
       v.grad = v.counts + n;
-      if (vanderfast::env::count("TM_D3_FP32", single, "0 or 1") && single != 0) sum_tiles<float>(v, energy, forces, virial, node_energy, caller);
+      vanderfast::env::count("TM_D3_FP32", single, "0 or 1");
+      if (single != 0) sum_tiles<float>(v, energy, forces, virial, node_energy, caller);
       else sum_tiles<double>(v, energy, forces, virial, node_energy, caller);
     }
     for (const Chunk& c : chunks) {
@@ -1096,6 +1097,7 @@ struct DispersionBatch::Impl {
   const int device_index;
   const std::int64_t n;
   const vanderfast::D3Parameters parameters;
+  const bool single_pairs;
   std::int64_t pairs = 0, stored = 0, smallest = 0, largest = 0, contracted_rows = 0;
   std::vector<Chunk> chunks;
   std::vector<System> systems;
@@ -1129,8 +1131,9 @@ struct DispersionBatch::Impl {
 };
 
 DispersionBatch::DispersionBatch(const std::vector<std::int32_t>& numbers, const std::vector<std::int32_t>& system,
-                                 std::int64_t n_systems, const std::map<std::string, double>& parameters, int device)
-    : impl_(std::make_unique<Impl>(numbers, system, n_systems, parameters, device)) {}
+                                 std::int64_t n_systems, const std::map<std::string, double>& parameters, int device,
+                                 bool single_pairs)
+    : impl_(std::make_unique<Impl>(numbers, system, n_systems, parameters, device, single_pairs)) {}
 
 DispersionBatch::~DispersionBatch() = default;
 

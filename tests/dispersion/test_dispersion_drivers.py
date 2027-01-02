@@ -50,6 +50,21 @@ def structures(kind):
     return [crystal(0), crystal(1, charge=1.0 if kind == "d4" else None), crystal(2), sample_structures()[2]]
 
 
+@pytest.mark.parametrize("precision", ["fp64", "fp32", "mixed"])
+def test_precision_of_the_pairs_of_d3(program, precision):
+    """2,096 atoms, which need no list: beside a model in fp64 the terms of D3's pairs are in fp64, else in fp32."""
+    at = (bulk("C", "diamond", a=3.57, cubic=True) * (2, 2, 66))[:2096]
+    at.rattle(0.05, seed=4)
+    config = Dispersion(method="pbe", cutoff={"cn": 6, "disp2": 8, "disp3": 6})
+    with_d3, without = (load(program, device="cuda", dispersion=d, precision=precision) for d in (config, None))
+    added = with_d3.compute(at)["forces"] - without.compute(at)["forces"]
+    options = with_d3._dispersion_state._context_options
+    assert options == ({} if precision == "fp64" else {"single_pairs": True})
+    context = config.create_context(at.numbers, device=0, **options)
+    reference = context.evaluate(at.positions, np.array(at.cell), [True] * 3, True, False, False)["forces"]
+    np.testing.assert_allclose(added, reference, rtol=0, atol=1e-10 if precision == "fp64" else 1e-4)
+
+
 @pytest.mark.parametrize("kind,max_atoms", [("d3", None), ("d4", 70)])
 def test_gpu_compute_includes_dispersion(program, kind, max_atoms):
     tm, base = models(program, kind)
