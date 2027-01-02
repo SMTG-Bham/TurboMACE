@@ -26,7 +26,9 @@ variable cell take the same steps to the same positions. The model is given as a
 the CPU. The structure is small for two CPU ranks, so rank 0 warns that one process is usually faster.
 """
 
+import gc
 import os
+import weakref
 
 import numpy as np
 import pytest
@@ -91,6 +93,10 @@ def _halo_worker(rank, size, port, model_path, precision, out_dir, transport):
         np.savez(os.path.join(out_dir, f"cpu-{precision}-{transport}.npz"), energy=first["energy"],
                  energy2=again["energy"], forces=F, forces2=F2, stress=np.asarray(first["stress"]),
                  other=other["energy"], x=X, v=V, ghosts=dom.stats["ghosts"])
+    gone = weakref.ref(dom)
+    gc.disable()
+    del dom
+    assert gone() is None  # (a cycle of references would hold the model's memory)
     dist.destroy_process_group()
 
 
