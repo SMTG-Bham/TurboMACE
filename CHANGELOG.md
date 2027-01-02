@@ -26,6 +26,10 @@
   The receiver that forms both gradients in one pass had been left out because its kernel keeps 8 bytes of local
   memory. Results are unchanged.
 
+- Calls and MD steps on small systems take less time outside the engine: about 25 of 130 µs less for a molecule of
+  three atoms. The test of whether the neighbour list still holds is compiled at any size now, and the volume of a cell
+  that does not change is kept. Results are unchanged.
+
 - The `Melchionna` barostat runs in the CUDA step graphs, and it, its
   thermostat and `MaskedMTK` take one loop on the CPU or one CUDA kernel each
   time they act on a step. The matrix exponentials of `Melchionna` no longer
