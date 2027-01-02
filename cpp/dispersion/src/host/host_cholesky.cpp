@@ -91,7 +91,12 @@ void PackedCholesky::resize(std::size_t n) {
   inverse_.resize(n);
 }
 
-bool PackedCholesky::factor_and_solve(double* x) {
+void PackedCholesky::release() {
+  n_ = 0;
+  memory_.reset();
+}
+
+bool PackedCholesky::factor(double shift) {
   bool definite = true;
   const auto blocks = static_cast<std::int64_t>((n_ + B - 1) / B);
   for (std::size_t i = 0; i < n_; ++i) std::fill(row(i) + i + 1, row(i) + (i / B + 1) * B, 0.0);  // only to be defined
@@ -119,20 +124,9 @@ bool PackedCholesky::factor_and_solve(double* x) {
       }
     }
   }
-  if (!definite) return false;
-  ones_.assign(n_, 1.0);
-  sweep<2>({x, ones_.data()});
-  total_ = 0.0;
-  for (double value : ones_) {
-    // A can be nearly singular even though the bordered system is well conditioned.
-    // A response above 2^10 already costs over 2e-13 per ulp for a unit potential.
-    // Check each entry: errors of opposite sign can leave the total charge exact.
-    if (!(std::abs(value) <= 1024.0)) return false;
-    total_ += value;
-  }
-  if (!(total_ > 0.0)) return false;
-  project(x);
-  return true;
+  ones_.clear();
+  shift_ = shift;
+  return definite;
 }
 
 // L' L x = b for K right sides in place. Parallel work is split into fixed parts of whole vectors.
@@ -223,18 +217,26 @@ void PackedCholesky::sweep(const std::array<double*, K>& x) const {
   }
 }
 
-void PackedCholesky::solve(double* x) const {
-  sweep<1>({x});
-  project(x);
-}
-
-void PackedCholesky::project(double* x) const {
+bool PackedCholesky::solve(double* x) {
   const double charge = x[n_];
+  if (ones_.empty()) {
+    ones_.assign(n_, 1.0);
+    sweep<2>({x, ones_.data()});
+    total_ = 0.0;
+    for (double value : ones_) total_ += value;
+  } else {
+    sweep<1>({x});
+  }
+  // 1 / total_ = shift_ + 1 / (1' A^-1 1). The solution is the difference of two vectors that grow with total_, so a sum
+  // close to zero here costs digits.
+  constexpr double kLoss = 100.0;
+  if (!(total_ > 0.0 && shift_ * total_ < kLoss)) return false;
   double sum = 0.0;
   for (std::size_t i = 0; i < n_; ++i) sum += x[i];
-  const double shift = (sum - charge) / total_;
-  for (std::size_t i = 0; i < n_; ++i) x[i] -= shift * ones_[i];
-  x[n_] = shift;
+  const double level = (sum - charge) / total_;
+  for (std::size_t i = 0; i < n_; ++i) x[i] -= level * ones_[i];
+  x[n_] = level + shift_ * charge;
+  return true;
 }
 
 }  // namespace vanderfast
