@@ -46,6 +46,7 @@ extern "C" __attribute__((visibility("default"), used)) const char tm_build_info
 using namespace turbomace;
 
 void bind_engine_f32(nb::module_& m);  // engine_f32_binding.cpp
+void bind_bricks(nb::module_& m);      // bricks_binding.cpp
 #ifdef TURBOMACE_METAL
 void bind_metal_engine(nb::module_& m);  // metal_binding.cpp
 #endif
@@ -1229,6 +1230,7 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
 
   bind_engine(m, "Engine");
   bind_engine_f32(m);
+  bind_bricks(m);
 #ifdef TURBOMACE_METAL
   bind_metal_engine(m);
 #endif

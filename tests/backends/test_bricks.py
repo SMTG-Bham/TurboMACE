@@ -1,0 +1,220 @@
+"""A structure cut into bricks (turbomace._bricks): the sums over the bricks are the results of the whole structure, and
+only a structure that does not fit on the device takes this path."""
+
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+import torch
+from ase import Atoms
+
+from support.devices import skip_unless_cuda
+from turbomace import _bricks, _core
+from turbomace.model import Graph, TurboMACE
+from turbomace.neighbors import batched_neighbor_list
+
+SHAPES = {  # atoms along the axes, shear, periodic axes
+    "crystal": ((6, 5, 5), 0.0, (1, 1, 1)),
+    "sheared": ((6, 5, 5), 0.3, (1, 1, 1)),
+    "slab": ((6, 6, 2), 0.0, (1, 1, 0)),
+    "wire": ((9, 2, 2), 0.2, (1, 0, 0)),
+    "cluster": ((7, 5, 4), 0.0, (0, 0, 0)),
+    "thin": ((1, 2, 11), 0.0, (1, 1, 1)),  # the halo holds many images of an atom
+}
+
+
+def structure(numbers, shape, seed=0):
+    dims, shear, pbc = SHAPES[shape]
+    rng = np.random.default_rng(seed)
+    x = (np.stack(np.meshgrid(*map(np.arange, dims), indexing="ij"), -1).reshape(-1, 3) + 0.5) * 2.4
+    cell = np.diag(np.array(dims) * 2.4)
+    skew = np.array([[1.0, 0, 0], [shear, 1.0, 0], [-shear, shear, 1.0]])
+    x, cell = (x + rng.normal(size=x.shape) * 0.1) @ skew, cell @ skew
+    x += (rng.integers(-1, 2, size=x.shape) * np.array(pbc)) @ cell  # outside the cell too
+    order = rng.permutation(len(x))
+    if 0 in pbc:
+        cell[pbc.index(0)] = 0.0  # no vector along an open axis
+    return Atoms(numbers=rng.choice(numbers, len(x)), positions=x[order], cell=cell, pbc=pbc)
+
+
+def whole(model, atoms):
+    zero = torch.zeros(len(atoms), dtype=torch.int64)
+    s, r, _, images = batched_neighbor_list(torch.from_numpy(atoms.positions), torch.from_numpy(atoms.cell.array[None]),
+                                            torch.from_numpy(atoms.pbc[None]), model.r_max, zero, 1)
+    g = Graph(atoms.positions, model.species_of(atoms.numbers), zero.numpy().astype(np.int32), s.numpy(), r.numpy(),
+              images.numpy() @ atoms.cell.array, 1)
+    return model.compute_graph(g, node_energy=True)
+
+
+def assert_same(got, ref, n, tol):
+    scale = max(1.0, np.abs(ref["forces"]).max())
+    assert abs(got["energy"][0] - ref["energy"][0]) < tol * scale * n
+    assert np.abs(got["forces"] - ref["forces"]).max() < tol * scale * 10
+    assert np.abs(got["dE_dstrain"] - ref["dE_dstrain"]).max() < tol * scale * n
+    assert np.abs(got["node_energy"] - ref["node_energy"]).max() < tol * scale * 10
+
+
+# a pair term, density scaling, three message-passing layers, weights of an edge network, a gate, one layer
+@pytest.mark.parametrize("name,precision", [("agnesi_zbl", "fp64"), ("density", "fp64"), ("three_layers", "fp64"),
+                                            ("att", "fp64"), ("nonlinear", "fp64"), ("one_layer", "fp64"),
+                                            ("agnesi_zbl", "fp32")])
+def test_bricks_match_the_whole_structure(name, precision, variant_cases):
+    model = TurboMACE(variant_cases(name)[0][0], device="cpu", precision=precision)
+    run = _bricks.BrickRun(model)
+    assert run.layers == {"three_layers": 3, "one_layer": 1}.get(name, 2)
+    shapes = ("sheared", "slab") if name != "agnesi_zbl" or precision == "fp32" else SHAPES
+    for shape in shapes:
+        atoms = structure(model.atomic_numbers, shape)
+        ref = whole(model, atoms)
+        counts = []
+        for rows in (1 << 20, 400, 1):
+            got = run.evaluate(atoms.positions, model.species_of(atoms.numbers), atoms.cell.array, atoms.pbc,
+                               node_energy=True, max_rows=rows)
+            counts.append(run.stats["bricks"])
+            assert_same(got, ref, len(atoms), 1e-13 if precision == "fp64" else 1e-6)
+        assert 1 == counts[0] <= counts[1] <= counts[2] > 1, (shape, counts)
+
+
+def test_bricks_hold_every_atom_once_and_a_complete_halo():
+    rng = np.random.default_rng(3)
+    lattice = np.array([[21.0, 0, 0], [4.0, 17.0, 0], [-3.0, 2.0, 25.0]])
+    x, species = rng.random((900, 3)) @ lattice, rng.integers(0, 5, 900).astype(np.int32)
+    bricks = _core.Bricks(x, lattice, [True, True, False], 3.0, 3.0, 2)
+    assert not bricks.cut(100) and bricks.cut(700) and len(bricks) > 1
+    owned = np.zeros(len(x), dtype=int)
+    for b in range(len(bricks)):
+        rows = bricks.rows(b)
+        assert rows == sorted(rows) and rows[-1] <= bricks.max_rows <= 700
+        pos, spec, ids = np.empty((rows[-1], 3)), np.empty(rows[-1], dtype=np.int32), np.empty(rows[-1], dtype=np.int64)
+        bricks.gather(b, x, species, pos, spec, ids)
+        owned[ids[:rows[0]]] += 1
+        assert np.array_equal(spec, species[ids])
+        moved = np.linalg.solve(lattice.T, (pos - x[ids]).T).T  # whole lattice vectors, none along the open axis
+        np.testing.assert_allclose(moved, np.round(moved), atol=1e-10)
+        assert np.abs(moved[:, 2]).max() < 1e-10 and len({(*i,) for i in np.c_[ids, np.round(moved)].astype(int)}) == rows[-1]
+        for k in (1, 2):  # the neighbours of shell k - 1 are in the rows up to shell k
+            for shift in np.stack(np.meshgrid([-1, 0, 1], [-1, 0, 1], [0]), -1).reshape(-1, 3) @ lattice:
+                near = np.linalg.norm(pos[:rows[k - 1], None] - (x + shift)[None], axis=-1) < 3.0
+                want = {(*np.round(p, 6),) for p in (x + shift)[near.any(0)]}
+                assert want <= {(*np.round(p, 6),) for p in pos[:rows[k]]}
+    assert (owned == 1).all()
+    with pytest.raises(ValueError, match="finite"):
+        _core.Bricks(np.full((2, 3), np.nan), lattice, [True] * 3, 3.0, 3.0, 1)
+
+
+def test_the_setting_and_the_models_it_refuses(variant_cases):
+    from turbomace.ase import TurboMACECalculator
+
+    model = TurboMACE(variant_cases("residual")[0][0], device="cpu")
+    atoms = structure(model.atomic_numbers, "crystal")
+    ref = model.compute([atoms, atoms[:40]], node_energy=True)
+    assert model.bricks == "auto" and model._brick_run is None
+    for bad in (-1, 1.5, True, "always"):
+        with pytest.raises(ValueError, match="bricks"):
+            model.bricks = bad
+    model.bricks = 300
+    got = model.compute([atoms, atoms[:40]], node_energy=True)
+    assert model._brick_run.stats["bricks"] > 1
+    for k in ref:
+        np.testing.assert_allclose(got[k], ref[k], atol=1e-12, rtol=1e-12)
+    atoms.calc = TurboMACECalculator(model)
+    np.testing.assert_allclose(atoms.get_forces(), ref["forces"][:len(atoms)], atol=1e-12)
+    model.bricks = 0
+    assert model._brick_run is None and not _bricks.starts_cut(model, 1 << 40)
+    with pytest.raises(NotImplementedError, match="heads|not known"):
+        TurboMACE(variant_cases("embedding")[0][0], device="cpu").bricks = 300
+
+
+def _device_stand_in(monkeypatch, free, used_per_row, slow_above=1 << 60):
+    """A CUDA model whose bricks take ``used_per_row`` bytes per row of ``free``: the calls it makes and the sizes."""
+    sizes = []
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda dev=None: (free, free))
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
+    engine = SimpleNamespace(release_workspace=lambda: None, checkpoint_active=False)
+    run = object.__new__(_bricks.BrickRun)
+    run.model = SimpleNamespace(is_cuda=True, device="cuda:0", precision="fp32", engine=engine)
+    run.rows, run.stats, run._low, run._staging = None, {}, None, None
+
+    def one_pass(*args):
+        rows, calibrate = (*args[8:], None)[:2]
+        sizes.append(rows)
+        run.stats = dict(bricks=100, max_rows=rows, fits=rows > 1000)
+        if rows * used_per_row > free:
+            raise torch.cuda.OutOfMemoryError("CUDA out of memory")
+        engine.checkpoint_active = rows > slow_above
+        if calibrate is not None:
+            run._low = free - rows * used_per_row
+            run._resize(rows, calibrate)
+        return {"rows": rows}
+
+    run._pass = one_pass
+    return run, sizes
+
+
+def test_brick_sizes_follow_the_device_memory(monkeypatch):
+    evaluate = lambda run, **kw: run.evaluate(None, None, None, None, **kw)["rows"]  # noqa: E731
+    free = 40 * 2**30
+    run, sizes = _device_stand_in(monkeypatch, free, 2e4)  # a small model: larger bricks than the first guess
+    assert evaluate(run) == pytest.approx(0.8 * free / 2e4, rel=0.01) and len(sizes) == 2
+    assert evaluate(run) == sizes[1] and len(sizes) == 3  # kept
+    assert evaluate(run, max_rows=5000) == 5000
+    run, sizes = _device_stand_in(monkeypatch, free, 3e5)  # a large one: the first brick does not fit
+    rows = evaluate(run)
+    assert 0.4 * free < rows * 3e5 < free and sizes == sorted(sizes, reverse=True)
+    run, sizes = _device_stand_in(monkeypatch, free, 5e4, slow_above=300_000)  # stays below the layers' second forward pass
+    assert evaluate(run) <= 300_000
+    run, sizes = _device_stand_in(monkeypatch, free, 1e9)  # not even the smallest boxes
+    with pytest.raises(torch.cuda.OutOfMemoryError):
+        evaluate(run)
+    assert sizes[-1] <= 1000
+
+
+def _on_cuda(variant_cases, monkeypatch, precision):
+    skip_unless_cuda()
+    monkeypatch.setattr(_bricks, "_FEWEST_ATOMS", 1)
+    return TurboMACE(variant_cases("agnesi_zbl")[0][0], device="cuda", precision=precision)
+
+
+@pytest.mark.cuda
+@pytest.mark.parametrize("precision", ["fp64", "fp32", "mixed"])
+def test_cuda_bricks_match_one_call(precision, variant_cases, monkeypatch):
+    """Against the whole structure on the same device: its radial tables are not those of the CPU, and the two differ by
+    1e-9 eV/A, less than either does from the exact radial functions."""
+    model = _on_cuda(variant_cases, monkeypatch, precision)
+    run = _bricks.BrickRun(model)
+    for shape in SHAPES:
+        atoms = structure(model.atomic_numbers, shape)
+        ref = whole(model, atoms)
+        for rows in (1 << 20, 400, None):
+            got = run.evaluate(atoms.positions, model.species_of(atoms.numbers), atoms.cell.array, atoms.pbc,
+                               node_energy=True, max_rows=rows)
+            assert_same(got, ref, len(atoms), 1e-12 if precision == "fp64" else 2e-6)
+
+
+@pytest.mark.cuda
+def test_cuda_call_that_does_not_fit_runs_in_bricks(variant_cases, monkeypatch):
+    from turbomace.md import MD, NVE
+
+    model = _on_cuda(variant_cases, monkeypatch, "fp64")
+    atoms = structure(model.atomic_numbers, "crystal")
+    ref = model.compute(atoms)
+    calls = []
+
+    def full(atoms_list, *args):
+        calls.append(len(atoms_list[0]))
+        raise torch.cuda.OutOfMemoryError("CUDA out of memory")
+
+    monkeypatch.setattr(model, "_compute_chunk_cuda", full)
+    for _ in range(2):
+        got = model.compute(atoms, skin=0.0)
+        for k in ref:
+            np.testing.assert_allclose(got[k], ref[k], atol=1e-11, rtol=1e-11)
+    assert calls == [len(atoms)]  # the second call knows
+    model.bricks = 0
+    with pytest.raises(torch.cuda.OutOfMemoryError):
+        model.compute(atoms, skin=0.0)
+    # the same model in dynamics: state on the host, each step in bricks
+    plain = MD(model, ensemble=NVE(), timestep=1.0, seed=1).run(atoms, temperature=300, steps=5)
+    model.bricks = 400
+    cut = MD(model, ensemble=NVE(), timestep=1.0, seed=1).run(atoms, temperature=300, steps=5)
+    np.testing.assert_allclose(cut.atoms.positions, plain.atoms.positions, atol=1e-11)

@@ -1090,3 +1090,41 @@ def test_out_of_memory_after_the_optimizer_step_repeats_the_whole_step(monkeypat
     assert got.steps == ref.steps and got.energy == ref.energy
     assert np.array_equal(got.atoms.positions, ref.atoms.positions)
     assert np.array_equal(got.atoms.cell.array, ref.atoms.cell.array)
+
+
+@pytest.mark.parametrize("cell", ["fixed", "exp"])
+def test_relaxation_in_bricks(cell, monkeypatch):
+    """Bricks (TurboMACE.bricks), chosen or after the structure did not fit on the device, give the ordinary steps."""
+    import importlib
+
+    from ase import Atoms
+
+    from support.model_cases import variant_export
+    from turbomace.model import TurboMACE
+    from turbomace.relax import FIRE, ExpCell, NoCell, Relaxation
+
+    model = TurboMACE(variant_export("agnesi_zbl"), device="cpu")
+    rng = np.random.default_rng(0)
+    x = (np.stack(np.meshgrid(*map(np.arange, (4, 3, 3)), indexing="ij"), -1).reshape(-1, 3) + 0.5) * 2.7
+    atoms = Atoms(numbers=rng.choice(model.atomic_numbers, 36), positions=x + rng.normal(size=x.shape) * 0.05,
+                  cell=np.array([4, 3, 3]) * 2.7, pbc=True)
+
+    def run():
+        relaxation = Relaxation(model, optimizer=FIRE(), cell=NoCell() if cell == "fixed" else ExpCell(), skin=0.0)
+        return relaxation.run(atoms, fmax=1e-3, steps=5)
+
+    ref = run()
+    model.bricks = 600
+    got = [run()]
+    assert model.bricks == 600
+    model.bricks = "auto"
+    driver = importlib.import_module("turbomace.relax.driver")
+    monkeypatch.setattr(driver, "may_cut", lambda model, n: n == len(atoms))
+    monkeypatch.setattr(driver, "_is_device_oom", lambda kind, exc: "out of memory" in str(exc))
+    monkeypatch.setattr(model, "compute_torch", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("out of memory")))
+    got.append(run())
+    for r in got:
+        assert not r.failed and r.steps == ref.steps
+        np.testing.assert_allclose(r.atoms.positions, ref.atoms.positions, atol=1e-11)
+        np.testing.assert_allclose(r.atoms.cell.array, ref.atoms.cell.array, atol=1e-11)
+        assert r.energy == pytest.approx(ref.energy, abs=1e-10)
