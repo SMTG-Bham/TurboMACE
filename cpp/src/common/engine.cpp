@@ -586,7 +586,7 @@ static void zero_grad(Value& v) {
 }
 Engine::LedRun Engine::node_run(size_t a, size_t b, bool forward) {
   const int64_t K2 = 2 * int64_t(ops.size());
-  LedRun run{*this, a, b, plan_.block, std::vector<std::vector<int>>(b - a), std::vector<char>(b - a, 0), {}};
+  LedRun run(*this, a, b, plan_.block);
   const bool lists = a > 0 && plan_.start[forward ? 0 : 1][a] < a && ops[a - 1]->leads(*this, g, forward) == 2;
   const auto place = [&](int v, bool grad) { return plan_.local[2 * size_t(v) + grad] >= 0; };
   const auto copy = [&](int v, bool grad) -> LedRun::Copy* {
