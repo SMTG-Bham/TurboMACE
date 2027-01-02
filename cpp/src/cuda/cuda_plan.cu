@@ -79,7 +79,7 @@ bool CudaEngineImpl::domain_fits(int64_t N, int64_t Ne, bool grads, double avail
   if (!halo.on || !grads || lr || rows >= N) return true;
   const uint32_t keep0 = tile_keep;
   tile_keep = 0;
-  const double need = double(tiled_need(N, Ne, grads, rows)) + (g.counts_only ? 9.3 * double(Ne) : 0.0);
+  const double need = double(tiled_need(N, Ne, grads, rows)) + double(edges_missing(Ne));
   const bool fits = need <= avail && !choose_lazy(N, Ne, grads, rows, true);
   tile_keep = keep0;
   if (env_flag("TM_DEBUG"))
