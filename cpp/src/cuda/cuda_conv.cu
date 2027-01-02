@@ -3238,6 +3238,7 @@ struct CConv : COp {
     for (int64_t r0 = 0; r0 < E.gv.N; r0 += work_rows) {
       basis_r0 = r0;
       basis_rn = std::min<int64_t>(work_rows, E.gv.N - r0);
+      if (E.sph_rows) E.sph_block(r0, r0 + basis_rn);
       run();
     }
     basis_r0 = basis_rn = 0;
@@ -8101,9 +8102,10 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       return false;
     return !grads || (E.val(in[0]).needs_grad && ga_take(E) && rows_only(E, E.g.N));
   }
-  // run(rows) for the whole view, or for each block with the kernels' row arguments moved to it
+  // run(rows) for the whole view, or for each block with the kernels' row arguments moved to it (Y: its harmonics)
   template <class Run>
-  void each_block(CudaEngineImpl& E, long long& Nn, RowRange& row, const void*& species, bool bwd, Run&& run) {
+  void each_block(CudaEngineImpl& E, long long& Nn, RowRange& row, const void*& species, const void*& Y, bool bwd,
+                  Run&& run) {
     if (!block_rows) return run();
     for (int64_t r0 = 0; r0 < E.gv.N; r0 += block_rows) {
       const int64_t r1 = std::min<int64_t>(E.gv.N, r0 + block_rows);
@@ -8113,6 +8115,10 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       row.begin += r0;
       row.end += r0;
       species = E.gv.species.p + r0;
+      if (E.sph_rows) {
+        E.sph_block(r0, r1);
+        Y = E.val(in[1]).data.p;
+      }
       run();
       if (!bwd) block_with->forward_rows(E, r0, r1);
     }
@@ -8143,6 +8149,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     }
     if (basis_forward(E, hx)) return;  // TM_CONV_BASIS
     if (work_rows) out_room(E);
+    if (work_rows || !block_rows) E.sph_all();
     const DValue& Yv = E.val(in[1]);
     const HIn hi = h_in(E);
     CUfunction kf = k_fwd(E);
@@ -8196,7 +8203,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       if (ordered_tile) {
         Ji = 1;
         if (env_flag("TM_DEBUG")) fprintf(stderr, "conv: SM100 shared ordered forward, N=%lld\n", Nn);
-        each_block(E, Nn, a_row, a_spr, false, [&] {
+        each_block(E, Nn, a_row, a_spr, a_Y, false, [&] {
           if (cuLaunchKernel(jit_fwd_tile, unsigned(Nn), 1, 1, 128, 1, 1, 0, E.stream, args, nullptr) != CUDA_SUCCESS)
             throw cuda_detail::RuntimeError("ordered forward tile launch failed");
         });
@@ -8271,7 +8278,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
                           !E.y_tiled && !E.repeated_weights && !E.fwd_schedule.enabled() && !split_on(E, 'f');
       if (slices && E.mixed && h16_jit && Nn >= 192 && Nn <= 512 && E.live() <= 64 * Nn) {
         Ji = 1;
-        each_block(E, Nn, a_row, a_spr, false, [&] {
+        each_block(E, Nn, a_row, a_spr, a_Y, false, [&] {
           if (cuLaunchKernel(jit_fwd_short, unsigned((Nn + 3) / 4), 4, 1, 128, 1, 1, 0, E.stream, args, nullptr) != CUDA_SUCCESS)
             throw cuda_detail::RuntimeError("NVRTC short mixed forward kernel launch failed");
         });
@@ -8330,7 +8337,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
           E.gv.n0 == 0 && E.gv.N == E.g.N && Nn >= 4096 && Nn <= 65536 && E.live() >= 32 * Nn &&
           E.live() <= 128 * Nn && !E.halo.on && !E.alch && !E.checkpoint && !E.active_tile_rows &&
           !E.geo_tiled && !E.y_tiled && !E.repeated_weights && !E.fwd_schedule.enabled() && !split_on(E, 'f')) {
-        each_block(E, Nn, a_row, a_spr, false, [&] {
+        each_block(E, Nn, a_row, a_spr, a_Y, false, [&] {
           if (cuLaunchKernel(jit_fwd_md, 32, 4, unsigned((Nn + 127) / 128), 128, 1, 1, 0, E.stream, args, nullptr)
               != CUDA_SUCCESS)
             throw cuda_detail::RuntimeError("SM80 MD forward kernel launch failed");
@@ -8400,7 +8407,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         launch(nI, E.gv.N);
         ++E.hx_calls[0];
       } else {
-        each_block(E, Nn, a_row, a_spr, false, [&] { launch(0, Nn); });
+        each_block(E, Nn, a_row, a_spr, a_Y, false, [&] { launch(0, Nn); });
       }
       return;
     }
@@ -8852,7 +8859,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         void* sum_arg = sizeof(fp) == 4 ? static_cast<void*>(&fp32_sum) : static_cast<void*>(&a_GX);
         void* args_gx[] = {&Nn, &NHn, &Ci, &Ji, &sp, &ws, &a_row, &a_snd, &a_sp, &a_spr, &a_r, &a_Y, &a_H, &a_GO, &a_gY,
                            &a_gr, &a_lq, &a_lt, sum_arg, &a_gxf, &a_vec, &a_gvec, &a_dvset};
-        each_block(E, Nn, a_row, a_spr, true, [&] { launch(kga, unsigned(Nn * J), args_gx); });
+        each_block(E, Nn, a_row, a_spr, a_Y, true, [&] { launch(kga, unsigned(Nn * J), args_gx); });
         k_conv_gx_fin<<<nblocks(n, 256), 256, 0, E.stream>>>(n, gxb.p, gxf.p, Hv.grad.p, std::ldexp(1.0, -gx_k()),
                                                              std::ldexp(1.0, -gx_k() - 52));
         if (ga_calls++ == 0 && env_flag("TM_DEBUG"))
@@ -8942,7 +8949,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         }
         void* args_ga[] = {&Nn, &NHn, &Ci, &Ji, &sp, &ws, &a_row, &a_snd, &a_sp, &a_spr, &a_r, &a_Y, &a_H, &a_GO, &a_gY,
                            &a_gr, &a_lq, &a_lt, &a_GH, &edge_arg, &a_gvec, &a_dvset};
-        each_block(E, Nn, a_row, a_spr, true, [&] { launch(kga, unsigned(Nn * J), args_ga); });
+        each_block(E, Nn, a_row, a_spr, a_Y, true, [&] { launch(kga, unsigned(Nn * J), args_ga); });
         if (short_compact && mode == Schedule::Compact && joint && kga == jit_recv_adjoint4)
           E.fwd_schedule.applied_epoch = E.graph_epoch;
         if (ga_calls++ == 0 && env_flag("TM_DEBUG"))

@@ -1,7 +1,8 @@
 """Convolutions in blocks of receivers (TM_CONV_BLOCKS): a convolution and the linear map after it run block by block, so
 that the values between them hold one block's rows: the output of a convolution on features with l > 0, and the basis
-products of the first layer. Energies keep their bits on graphs whose linear maps do not take cuBLAS. Gradients do too
-where the receiver pass adds them in fixed point, and change by rounding with atomic additions."""
+products of the first layer. Where memory is shorter still, so do the spherical harmonics (TM_SPH_BLOCKS). Energies keep
+their bits on graphs whose linear maps do not take cuBLAS. Gradients do too where the receiver pass adds them in fixed
+point, and change by rounding with atomic additions."""
 
 import numpy as np
 import pytest
@@ -138,6 +139,53 @@ def test_large_cells_take_less_memory_in_blocks(tmp_path, variant_cases, variant
                 np.testing.assert_allclose(v[n], v[0], rtol=0, atol=tol * max(1, np.abs(v[0]).max()), err_msg=key)
 
 
+_HARMONICS = r"""
+import os
+import sys
+import numpy as np
+from turbomace import load
+from turbomace.neighbors import build_graph
+from support.helpers import sample_structures
+
+out = {}
+for precision in sys.argv[3].split(","):
+    model = load(sys.argv[2], device="cuda", precision=precision)
+    graph = build_graph([sample_structures()[0] * (7, 7, 7)], model.r_max, model.species_of)[0]  # 5,488 atoms
+    os.environ["TM_CONV_BLOCKS"] = "7"
+    for sph in (0, 1, 0, 1):  # (and back to the whole graph's)
+        os.environ["TM_SPH_BLOCKS"] = str(sph)
+        for _ in range(3):  # (the later calls replay a captured graph)
+            r = model.compute_graph(graph, node_energy=True)
+        report = model.engine.memory_report()
+        for k in ("energy", "node_energy", "forces", "dE_dstrain"):
+            out.setdefault(f"{precision}/{k}", []).append(np.array(r[k]))
+        out.setdefault(f"{precision}/info", []).append([report["sph_blocks"], report["edge_values"]])
+        out.setdefault(f"{precision}/alone", []).append(model.compute_graph(graph, forces=False, virial=False)["energy"])
+np.savez(sys.argv[1], **out)
+"""
+
+
+@pytest.mark.parametrize("variant", ["residual", "density", "three_layers"])
+def test_harmonics_of_one_block_keep_the_bits(tmp_path, variant_cases, variant):
+    """TM_SPH_BLOCKS: the spherical harmonics made anew for each block from the edge vectors are those of the whole graph."""
+    variant_cases(variant)[0][0].save(str(tmp_path / "model.tmace"))
+    # (mixed precision has no fixed-point sums, so its gradients change by rounding)
+    for precisions, opts in (("fp32,fp64", {"TM_DETERMINISTIC": "1", "TM_CONV_FIXED": "1"}), ("mixed", {})):
+        run_python(_HARMONICS, tmp_path / "sph.npz", tmp_path / "model.tmace", precisions, cwd=ROOT, timeout=900,
+                   env=python_env(opts, remove=["TM_CONV_BLOCKS", "TM_SPH_BLOCKS", "TM_DETERMINISTIC", "TM_CONV_ATOMIC",
+                                                "TM_CONV_FIXED"]))
+        with np.load(tmp_path / "sph.npz") as f:
+            for key in f.files:
+                v = f[key]
+                if key.endswith("/info"):
+                    np.testing.assert_array_equal(v[:, 0], [0, 7, 0, 7], err_msg=key)
+                    assert v[1, 1] < v[0, 1], key
+                    continue
+                tol = 2e-5 * max(1, np.abs(v[0]).max()) if key in ("mixed/forces", "mixed/dE_dstrain") else 0
+                for n in (1, 2, 3):
+                    np.testing.assert_allclose(v[n], v[0], rtol=0, atol=tol, err_msg=key)
+
+
 _SHORT = r"""
 import sys
 import numpy as np
@@ -151,33 +199,41 @@ graph = build_graph([sample_structures()[0] * (12, 12, 12)], model.r_max, model.
 
 
 def call(reserve):
+    # 0: the call runs whole, 1: in blocks, 2: also with the harmonics of one block at a time, 3: in tiles
     engine.reserve_external = int(reserve)
     r = model.compute_graph(graph)
     report = engine.memory_report()
-    return report["conv_blocks"], report["tile_rows_active"], r
+    if report["tile_rows_active"]:
+        return 3, r
+    return 2 if report["sph_blocks"] else 1 if report["conv_blocks"] else 0, r
 
 
-blocks, tiles, ref = call(0)
-assert blocks == 0 and tiles == 0
-low, high = 0, engine.memory_report()["device_total"]
-while high - low > 1 << 20:  # the largest reserve that leaves the call whole
-    middle = (low + high) // 2
-    blocks, tiles, _ = call(middle)
-    if blocks == 0 and tiles == 0:
-        low = middle
-    else:
-        high = middle
-blocks, tiles, r = call(high + (1 << 20))
-np.savez(sys.argv[1], blocks=blocks, tiles=tiles, energy=[ref["energy"], r["energy"]], forces=[ref["forces"], r["forces"]])
+first, ref = call(0)
+ways, energy, forces = [first], [ref["energy"]], [ref["forces"]]
+for way in (0, 1):
+    low, high = 0, engine.memory_report()["device_total"]
+    while high - low > 1 << 20:  # the largest reserve that leaves the call this way
+        middle = (low + high) // 2
+        if call(middle)[0] <= way:
+            low = middle
+        else:
+            high = middle
+    now, r = call(high + (1 << 20))
+    ways.append(now)
+    energy.append(r["energy"])
+    forces.append(r["forces"])
+np.savez(sys.argv[1], ways=ways, energy=energy, forces=forces)
 """
 
 
 def test_blocks_come_before_tiles(tmp_path, variant_cases):
-    """A call that does not fit whole takes more blocks of receivers before it is cut into tiles."""
+    """A call that does not fit whole takes more blocks of receivers, and then the harmonics of one block at a time, before it
+    is cut into tiles."""
     variant_cases("residual")[0][0].save(str(tmp_path / "model.tmace"))
-    run_python(_SHORT, tmp_path / "short.npz", tmp_path / "model.tmace", cwd=ROOT,
-               env=python_env({}, remove=["TM_CONV_BLOCKS", "TM_DETERMINISTIC", "TM_CONV_ATOMIC"]), timeout=900)
+    run_python(_SHORT, tmp_path / "short.npz", tmp_path / "model.tmace", cwd=ROOT, timeout=900,
+               env=python_env({}, remove=["TM_CONV_BLOCKS", "TM_SPH_BLOCKS", "TM_DETERMINISTIC", "TM_CONV_ATOMIC"]))
     with np.load(tmp_path / "short.npz") as f:
-        assert f["blocks"] > 1 and f["tiles"] == 0
-        np.testing.assert_allclose(f["energy"][0], f["energy"][1], rtol=1e-7)
-        np.testing.assert_allclose(f["forces"][0], f["forces"][1], rtol=0, atol=2e-5)
+        np.testing.assert_array_equal(f["ways"], [0, 1, 2])
+        for k in (1, 2):
+            np.testing.assert_allclose(f["energy"][k], f["energy"][0], rtol=1e-7)
+            np.testing.assert_allclose(f["forces"][k], f["forces"][0], rtol=0, atol=2e-5)

@@ -46,6 +46,7 @@ struct HipNativeEngineImpl {
   void materialise_edges() { assert(false); }
   double tile_regrow_share() { return .9; }
   int64_t lr_need_new(int64_t) { return 0; }
+  int64_t sph_need(int64_t, int64_t Ne, bool grads) { return Ne * int64_t(sizeof(fp)) * (grads ? 2 : 1); }
   template <class F> bool blocks_fit(const F& need, double avail) { return double(need()) <= avail; }
   int64_t choose_tile_rows(int64_t, int64_t, bool);
 };

@@ -37,12 +37,27 @@ int64_t CudaEngineImpl::block_size(int64_t N) const {
 #endif
 }
 
+// The harmonics of the edges: in memory for one block of receivers at a time (sph_rows), or for the whole graph
+int64_t CudaEngineImpl::sph_slots(int64_t rows, int64_t N, int64_t Ne) const {
+  if (!rows) return Ne;
+  int64_t most = 0;
+  for (int64_t n = 0; n < N; n += rows)
+    most = std::max(most, row_ptr_h[size_t(std::min(N, n + rows))] - row_ptr_h[size_t(n)]);
+  return most;
+}
+int64_t CudaEngineImpl::sph_need(int64_t N, int64_t Ne, bool grads) const {
+  return (sph_slots(sph_dry, N, Ne) + (grads ? Ne : 0)) * values[size_t(Y_id)].cols * int64_t(sizeof(fp));
+}
+
 // Whether an untiled call whose memory `need` estimates fits in `avail` bytes, with more blocks of receivers if it does
-// not fit otherwise (they cost far less than tiles or a second forward pass)
+// not fit otherwise, then also with the harmonics of one block at a time (both cost far less than tiles or a second
+// forward pass)
 bool CudaEngineImpl::blocks_fit(const std::function<int64_t()>& need, double avail) {
-  block_short = false;
+  block_short = sph_short = false;
   if (double(need()) <= avail) return true;
   block_short = true;  // (also for a second forward pass, whose last layer can take blocks)
+  if (double(need()) <= avail) return true;
+  sph_short = true;
   return double(need()) <= avail;
 }
 
@@ -125,16 +140,43 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
   };
   find_blocked();
   int64_t blocked_rows = blocked.empty() && block_works.empty() ? 0 : rb;
+  // The harmonics in those blocks too, where nothing but convolutions in blocks reads them
+  auto find_sph = [&]() -> int64_t {
+#if defined(__HIPCC__)
+    return 0;
+#else
+    const int mode = int(env_int("TM_SPH_BLOCKS", -1));  // (read per call: the tests set it)
+    if (!mode || (mode < 0 && !sph_short) || sph_whole || !blocked_rows || tr || checkpoint || stage_hook || alch ||
+        lr || halo.on || row_ptr_h.size() != size_t(N + 1) || row_ptr_h[size_t(N)] != this->g.E)
+      return 0;
+    for (const auto* l : {&out_values, &grad_out_values})
+      if (std::find(l->begin(), l->end(), Y_id) != l->end()) return 0;
+    for (int i = 0; i < int(ops.size()); ++i) {
+      const COp& op = *ops[size_t(i)];
+      if (std::find(op.in.begin(), op.in.end(), Y_id) == op.in.end()) continue;
+      const bool in_blocks =
+          std::any_of(blocked.begin(), blocked.end(), [&](const auto& b) { return b.first == i; }) ||
+          std::any_of(block_works.begin(), block_works.end(), [&](const Work& w) { return w.op == &op; });
+      if (op.tag != "conv" || op.in[1] != Y_id || !in_blocks) return 0;
+    }
+    return blocked_rows;
+#endif
+  };
   if (!dry && plan_key[0] == N && plan_key[1] == int64_t(checkpoint) && plan_key[2] == int64_t(grads) &&
       plan_key[3] == tr && plan_key[4] == int64_t(tile_keep) && plan_key[5] == topology &&
       plan_key[6] == int64_t(h_offload) && plan_key[7] == int64_t(hk_plan) && plan_key[8] == div_taken &&
-      plan_key[9] == work_taken && plan_key[10] == blocked_rows)
+      plan_key[9] == work_taken && plan_key[10] == blocked_rows && sph_rows == find_sph())
     return arena_used;
   reorder_ops(tr > 0 && enabled);
   if (rb) {  // (the last plan may have left a tiled order)
     blocked.clear();
     find_blocked();
     blocked_rows = blocked.empty() && block_works.empty() ? 0 : rb;
+  }
+  sph_dry = find_sph();
+  if (!dry && sph_rows != sph_dry) {
+    sph_rows = sph_dry;
+    stale_graph();  // (a captured graph has the other launches)
   }
   if (!dry) {
     for (auto& op : ops) {
@@ -1262,8 +1304,7 @@ int64_t CudaEngineImpl::choose_tile_rows(int64_t N, int64_t Ne, bool grads) {
   last_free_after = -1;
   h_offload = false;
   auto bytes = [](const auto& b) { return int64_t(b.n * sizeof(*b.p)); };
-  const DValue& Yv = values[size_t(Y_id)];
-  const int64_t nY = Yv.cols, fsz = int64_t(sizeof(fp));
+  const int64_t fsz = int64_t(sizeof(fp));
   size_t free_b = 0, total_b = 0;
   CK(cudaMemGetInfo(&free_b, &total_b));
   const int64_t held = room_held("tiles", free_b);
@@ -1273,7 +1314,8 @@ int64_t CudaEngineImpl::choose_tile_rows(int64_t N, int64_t Ne, bool grads) {
   // graph-sized edge geometry (vec, r, dE/dvec, the r value and its gradient) unless the plan tiles it
   const int64_t geometry = Ne * (56 + 2 * fsz);
   auto untiled = [&] {
-    return plan(N, grads, 0, true) * fsz + Ne * nY * fsz * (grads ? 2 : 1) + geometry + rex_need(*this, Ne) +
+    const int64_t node = plan(N, grads, 0, true) * fsz;  // (first: sph_need reads its blocks)
+    return node + sph_need(N, Ne, grads) + geometry + rex_need(*this, Ne) +
            conv_loc_bytes(*this, Ne, grads) + zbl_dv_bytes(*this, N, Ne) + (grads ? conv_gx_bytes(*this, N) : 0) +
            lr_need_new(N);
   };
@@ -1406,8 +1448,7 @@ bool CudaEngineImpl::choose_checkpoint(int64_t N, int64_t Ne, bool grads) {
   if (ckpt_mode == 1) return true;
   if (ckpt_key[0] == N && ckpt_key[1] == Ne && ckpt_key[2] == int64_t(grads)) return ckpt_chosen;
   auto bytes = [](const auto& b) { return int64_t(b.n * sizeof(*b.p)); };
-  const DValue& Yv = values[size_t(Y_id)];
-  const int64_t nY = Yv.cols, fsz = int64_t(sizeof(fp));
+  const int64_t fsz = int64_t(sizeof(fp));
   size_t free_b = 0, total_b = 0;
   CK(cudaMemGetInfo(&free_b, &total_b));
   const int64_t held = room_held("checkpoint", free_b);
@@ -1417,7 +1458,8 @@ bool CudaEngineImpl::choose_checkpoint(int64_t N, int64_t Ne, bool grads) {
   int64_t untiled = 0;
   ckpt_chosen = !blocks_fit(
       [&] {
-        return untiled = plan(N, grads, 0, true) * fsz + Ne * nY * fsz * 2 + Ne * (56 + 2 * fsz) + rex_need(*this, Ne) +
+        const int64_t node = plan(N, grads, 0, true) * fsz;  // (first: sph_need reads its blocks)
+        return untiled = node + sph_need(N, Ne, true) + Ne * (56 + 2 * fsz) + rex_need(*this, Ne) +
                          conv_loc_bytes(*this, Ne, grads) + zbl_dv_bytes(*this, N, Ne) + conv_gx_bytes(*this, N) +
                          lr_need_new(N);
       },
@@ -1491,15 +1533,15 @@ bool CudaEngineImpl::choose_ghbuf(int64_t N, int64_t Ne, bool grads) {
     return gh_chosen;
   }
   auto bytes = [](const auto& b) { return int64_t(b.n * sizeof(*b.p)); };
-  const DValue& Yv = values[size_t(Y_id)];
-  const int64_t nY = Yv.cols, fsz = int64_t(sizeof(fp));
+  const int64_t fsz = int64_t(sizeof(fp));
   size_t free_b = 0, total_b = 0;
   CK(cudaMemGetInfo(&free_b, &total_b));
   const int64_t held = room_held("ghbuf", free_b, !rows);
   const double avail = 0.85 * double(int64_t(free_b) + held);
   gh_room = int64_t(free_b) + held;  // reported (memory_report: conv_gh_room)
+  const int64_t node = rows ? 0 : plan(N, grads, 0, true) * fsz;  // (first: sph_need reads its blocks)
   const int64_t need = rows ? tiled_need(N, Ne, grads, rows)
-                            : plan(N, grads, 0, true) * fsz + Ne * nY * fsz * 2 + Ne * (56 + 2 * fsz) + rex_need(*this, Ne) +
+                            : node + sph_need(N, Ne, true) + Ne * (56 + 2 * fsz) + rex_need(*this, Ne) +
                                   conv_loc_bytes(*this, Ne, grads) + zbl_dv_bytes(*this, N, Ne) + conv_gx_bytes(*this, N);
   gh_chosen = double(need + gh_rows * gh_cols * fsz) <= avail;
   if (!gh_chosen && !rows && !user_chunk && rp) {  // receiver blocks: one block's rows at a time
