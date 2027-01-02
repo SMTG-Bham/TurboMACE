@@ -91,6 +91,22 @@ void launch_lu_small_factor_solve(double* k, int n, int* pivots, double* b, int*
 // Solve with the factors of launch_lu_small_factor_solve (one warp).
 void launch_lu_small_solve(const double* lu, int n, const int* pivots, double* b, cudaStream_t stream);
 
+// EEQ of isolated molecules, one block each: assemble K of each in shared memory, factorise it and solve K [q; lambda] =
+// [X; charge]. ``x`` [n] holds X of each atom and then the charges q. The factors stay in ``k``, those of molecule m from
+// at[m] on, with first[m] + m pivots before its own, for the adjoint [nu; lambda] of [x; 0].
+struct MoleculesView {
+  int count;             // molecules
+  int largest;           // atoms of the largest one
+  const int* first;      // [count + 1] first atom of each, and the number of atoms
+  const long long* at;   // [count]
+  const double* charge;  // [count]
+};
+int largest_molecule(int device);  // the most atoms of a molecule: its K has to fit into shared memory
+void launch_molecule_charges(const GeometryView& g, const D4View& d, const MoleculesView& molecules, double* k,
+                             int* pivots, double* x, int* status, cudaStream_t stream);
+void launch_molecule_adjoint(const MoleculesView& molecules, const double* k, const int* pivots, double* x,
+                             cudaStream_t stream);
+
 // Preconditioned MINRES (Paige-Saunders) on the bordered system K x = b with
 // the Jacobi preconditioner diag(|A_ii|, sum_i 1/|A_ii|). Every block of one
 // cooperative launch evaluates the scalar recurrences from the same
@@ -167,7 +183,7 @@ void launch_eeq_reverse_tiles(const GeometryView& g, const D4View& d, const Ewal
                               cudaStream_t stream);
 
 // EEQ reverse: gradient and virial of -nu^T A q (owner rows, deterministic).
-void launch_eeq_reverse(const GeometryView& g, const D4View& d, const EwaldView& e,
+void launch_eeq_reverse(const GeometryView& g, const D4View& d, const EwaldView& e, const int2* partners,
                         const double* q, const double* nu, const AccumView& acc,
                         cudaStream_t stream);
 

@@ -94,6 +94,12 @@
   takes 5 to 52% less time on a B200 and 18 to 48% less on an A100 beside such a model, and up to 51 and 38% less in
   `fp64`. Single precision changes forces by up to 2e-8 eV/Å and energies by up to 5e-8 eV/atom, and `TM_D3_FP32=0`
   keeps double. Otherwise results change by rounding.
+- Batches of molecules on CUDA take D2, D4, zero damping and the three-body term in one evaluation, as D3(BJ), instead of
+  one evaluation for each molecule. This holds without periodic structures in the batch and for molecules of up to 511
+  atoms (about 110 to 127 with D4, depending on the card). Results change by rounding. `TM_D3_IMAGES=0` evaluates them
+  one by one.
+- Batches of structures with D4, the three-body term or zero damping on CUDA need less memory. Their evaluations share
+  one pool of GPU memory. Before, each structure held at least 32 MiB.
 - The three-body term of D3 and D4 on CUDA takes less time. The sites of each triangle are ordered along a cell vector,
   which leaves a quarter fewer candidates, each triangle takes about 40% fewer instructions, and the threads no longer
   wait for the same bank of shared memory. Beside a model in `fp32` or `mixed` the terms of the triangles are evaluated

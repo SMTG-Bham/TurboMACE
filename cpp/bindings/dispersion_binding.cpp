@@ -71,7 +71,8 @@ void bind_dispersion(nb::module_& m) {
           "__init__",
           [](DispersionContext* self, DispersionI32 numbers, const std::string& model,
              std::map<std::string, double> parameters, int device, double skin,
-             double charge, const std::string& ewald, nb::object indices, bool single_pairs) {
+             double charge, const std::string& ewald, nb::object indices, bool single_pairs,
+             const std::vector<int32_t>& molecules) {
             auto idx = checked_indices(numbers, indices);
             std::vector<int32_t> z(numbers.data(), numbers.data() + numbers.size());
             nb::gil_scoped_release release;
@@ -79,16 +80,19 @@ void bind_dispersion(nb::module_& m) {
             turbomace::hip_backend::check_device(device);
 #endif
             new (self) DispersionContext(std::move(z), model, std::move(parameters), device,
-                                        skin, charge, ewald, std::move(idx), single_pairs);
+                                        skin, charge, ewald, std::move(idx), single_pairs, molecules);
           },
           nb::arg("numbers"), nb::arg("model"), nb::arg("parameters"), nb::arg("device") = 0,
           nb::arg("skin") = 0.5, nb::arg("charge") = 0., nb::arg("ewald") = "upstream",
-          nb::arg("indices") = nb::none(), nb::arg("single_pairs") = false)
+          nb::arg("indices") = nb::none(), nb::arg("single_pairs") = false,
+          nb::arg("molecules") = std::vector<int32_t>())
       .def_prop_ro("stats", &DispersionContext::stats)
       .def("set_charge", &DispersionContext::set_charge, nb::call_guard<nb::gil_scoped_release>())
       .def("invalidate_neighbors", &DispersionContext::invalidate_neighbors,
            nb::call_guard<nb::gil_scoped_release>())
 #ifndef TURBOMACE_HIP_DISPERSION
+      .def("set_charges", &DispersionContext::set_charges, nb::call_guard<nb::gil_scoped_release>())
+      .def_static("largest_molecule", &DispersionContext::largest_molecule, nb::arg("model"), nb::arg("device"))
       .def(
           "share",
           [](DispersionContext& ctx, DispersionI32 atoms, std::function<void(uintptr_t, size_t, bool)> sum) {

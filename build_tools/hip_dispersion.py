@@ -62,8 +62,9 @@ def adapt(name, source):
         # The AMD shared-memory budget is per block and includes the pivot vector.
         source = replace(source, "cudaDevAttrMaxSharedMemoryPerBlockOptin", "hipDeviceAttributeMaxSharedMemoryPerBlock")
         source = replace(source, "sizeof(double)) <= optin;", "sizeof(double)) + sizeof(int) * kSmallMaxRows <= optin;")
-        source = replace(source, "  VF_CUDA_CHECK(cudaFuncSetAttribute(lu_small_kernel, "
-                                 "cudaFuncAttributeMaxDynamicSharedMemorySize, bytes));\n", "")
+        for kernel in ("lu_small_kernel", "molecule_charges_kernel"):
+            source = replace(source, f"  VF_CUDA_CHECK(cudaFuncSetAttribute({kernel}, "
+                                     "cudaFuncAttributeMaxDynamicSharedMemorySize, bytes));\n", "")
         source = source.replace("__ldcg(", "*(")
     elif name == "cuda_check.cu":
         source = replace(source, """    case cudaErrorMisalignedAddress:

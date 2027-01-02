@@ -143,11 +143,14 @@ struct D4Context::Impl {
           &w, &dw_cn, &dw_q, &w0, &dw0, &u, &du, &duq, &u0, &du0, &sorted_w,
           &row_partials, &atm_partials, &positions_dev, &eeq_positions_dev, &arena, &partials, &sums,
           &dtrans, &rtrans, &ws_candidates, &self_diag, &self_vir, &recip_e, &trans_sorted, &sf_c, &sf_s,
-          &reverse_scratch, &tile_scratch, &eeq_deriv}) {
+          &reverse_scratch, &tile_scratch, &eeq_deriv, &molecule_charges}) {
       make(*buffer);
     }
     make(share.atoms);
     make(share.own);
+    make(molecules.first);
+    make(molecules.partners);
+    make(matrix_at);
     make(atm_counters);
     make(species_dev);
     make(packed);
@@ -366,6 +369,9 @@ struct D4Context::Impl {
       fail(ErrorCode::InvalidArgument, "expected " + std::to_string(numbers.size()) +
                                            " positions, got " + std::to_string(input.n_atoms));
     }
+    if (molecules && (device_output == nullptr || !optimized() || input.pbc[0] || input.pbc[1] || input.pbc[2])) {
+      fail(ErrorCode::UnsupportedFeature, "molecules are evaluated in resident arrays and without periodic axes");
+    }
     // The charge model's Ewald sum: periodic in all three directions when any is (as dftd4). The neighbour
     // lattice of the coordination numbers, pair and three-body sums keeps the input's periodicity (TurboMACE).
     const Geometry geometry = promoted(input);
@@ -399,7 +405,7 @@ struct D4Context::Impl {
     DeviceGuard guard(device);
     cudaStream_t s = stream.get();
     const cuda::EwaldView ev = ewald_view(geometry, result.eeq);
-    const SolveMethod method = choose_method(n);
+    const SolveMethod method = molecules ? SolveMethod::SmallLu : choose_method(n);
     // Near pairs and waves instead of a stored matrix, where they give the same numbers.
     bool in_waves = debug == nullptr && optimized() && method != SolveMethod::SmallLu && eeq.solver != ChargeSolver::Direct &&
                     periodic && waves_cutoff > 0.0 && cuda::prefer_waves(n);
@@ -411,9 +417,13 @@ struct D4Context::Impl {
     std::size_t matrix_elements = 0, matrix_bytes = 0;
     auto size_matrix = [&] {
       result.eeq.solver = method == SolveMethod::Minres ? "minres" : "direct";
-      matrix_elements = packed_tiles > 0
-                            ? checked_mul(static_cast<std::size_t>(packed_tiles), std::size_t{1024}, "EEQ matrix size")
-                            : checked_mul(np, np, "EEQ matrix size");
+      if (molecules) {
+        matrix_elements = molecule_elements;
+      } else if (packed_tiles > 0) {
+        matrix_elements = checked_mul(static_cast<std::size_t>(packed_tiles), std::size_t{1024}, "EEQ matrix size");
+      } else {
+        matrix_elements = checked_mul(np, np, "EEQ matrix size");
+      }
       matrix_bytes = checked_mul(matrix_elements, sizeof(double), "EEQ matrix size");
       if (matrix_bytes > matrix_limit()) {
         fail(ErrorCode::OutOfDeviceMemory,
@@ -472,7 +482,7 @@ struct D4Context::Impl {
     }
 
     // The list ends where the coordination numbers and the triangles do if the pairs find their sites in pencils.
-    const bool in_pencils = debug == nullptr && optimized() && parameters.pair_active() && cuda::prefer_pencils(n, true) &&
+    const bool in_pencils = debug == nullptr && optimized() && !molecules && parameters.pair_active() && cuda::prefer_pencils(n, true) &&
                             pencils.sort(g, lattice, parameters.cutoffs.disp2, false);
     if (in_pencils) pencils.send_flags();
     const std::array<double, cuda::kViewCount> radius{
@@ -561,12 +571,19 @@ struct D4Context::Impl {
         size_matrix();
       }
     }
-    if (!in_waves) {
+    const cuda::MoleculesView mol{static_cast<int>(molecules.count), molecules.largest, molecules.first.data(),
+                                  matrix_at.data(), molecule_charges.data()};
+    if (molecules) {
+      kmat.resize(matrix_elements);
+      pivots.resize(n + molecules.count);
+    } else if (!in_waves) {
       assemble();
       timer.mark("eeq_setup");
     }
     result.eeq.warm_started = warm;
-    if (in_waves) {
+    if (molecules) {
+      cuda::launch_molecule_charges(ge, dv, mol, kmat.data(), pivots.data(), rhs.data(), status.data(), s);
+    } else if (in_waves) {
       q = qx.data();
     } else if (method == SolveMethod::Minres) {
       qx.resize(np);
@@ -676,7 +693,9 @@ struct D4Context::Impl {
       } else {
         nu.zero_async();
         VF_CUDA_CHECK(cudaMemcpyAsync(nu.data(), accum.gq, n * sizeof(double), cudaMemcpyDeviceToDevice, s));
-        if (method == SolveMethod::SmallLu) {
+        if (molecules) {
+          cuda::launch_molecule_adjoint(mol, kmat.data(), pivots.data(), nu.data(), s);
+        } else if (method == SolveMethod::SmallLu) {
           cuda::launch_lu_small_solve(kmat.data(), static_cast<int>(n), pivots.data(), nu.data(), s);
         } else {
           cuda::launch_lu_solve(kmat.data(), static_cast<int>(n), pivots.data(), nu.data(), s);
@@ -692,13 +711,13 @@ struct D4Context::Impl {
     if (derivatives) {
       if (in_waves) {
         waves.reverse(q, nu.data(), accum);
-      } else if (optimized()) {
+      } else if (optimized() && !molecules) {
         reverse_scratch.resize(cuda::eeq_reverse_tiles_scratch(static_cast<int>(n), ev.n_recip, slices));
         cuda::launch_eeq_reverse_tiles(ge, dv, ev, structure ? sf_c.data() : nullptr,
                                        structure ? sf_s.data() : nullptr, q, nu.data(), accum, slices,
                                        store ? eeq_deriv.data() : nullptr, reverse_scratch.data(), s);
       } else {
-        cuda::launch_eeq_reverse(ge, dv, ev, q, nu.data(), accum, s);
+        cuda::launch_eeq_reverse(ge, dv, ev, molecules ? molecules.partners.data() : nullptr, q, nu.data(), accum, s);
       }
       timer.mark("eeq_reverse");
       cuda::launch_d4_cn_reverse_items(g, mv, dv, gv, graph.cn_item_prefix(), graph.cn_items(), accum,
@@ -709,7 +728,7 @@ struct D4Context::Impl {
 
     // K8: reductions and transfers.
     const bool minres = method == SolveMethod::Minres && !(charge_waves && (adjoint_waves || !derivatives));
-    cuda::launch_column_sums(accum.e_pair, kSumColumns, n, n, partials.data(), sums.data(), s);
+    if (!molecules) cuda::launch_column_sums(accum.e_pair, kSumColumns, n, n, partials.data(), sums.data(), s);
     if (device_output != nullptr) {
       // Preserve the host API's singularity and convergence failures. Only
       // small diagnostic records cross to the CPU; all physical outputs stay
@@ -721,6 +740,10 @@ struct D4Context::Impl {
         fail(ErrorCode::ChargeSystemSingular, "the EEQ charge equations are singular");
       }
       if (charge_waves || method == SolveMethod::Minres) check_solver(result.eeq, derivatives, charge_waves, adjoint_waves, minres);
+      if (molecules) {
+        cuda::export_molecules(accum, molecules.first.data(), molecules.count, q, properties, *device_output, s);
+        return result;
+      }
       cuda::AccumView output_accum = accum;
       if (!optimized()) output_accum.atm_split = accum.e_atm;
       cuda::export_device_result(output_accum, sums.data(), q, properties, *device_output, s);
@@ -901,6 +924,10 @@ struct D4Context::Impl {
   DeviceBuffer<cuda::MinresState> minres_state;
   PinnedBuffer<cuda::MinresState> host_minres;
   cuda::Share share;
+  cuda::Molecules molecules;
+  std::size_t molecule_elements = 0;  // of the matrices of all molecules
+  DeviceBuffer<long long> matrix_at;  // [molecules] the first element of each
+  DeviceBuffer<double> molecule_charges;
   int minres_block_count = 0;
   std::size_t device_bytes = 0;  // total device memory
   std::size_t packed_min_atoms = kPackedMinAtoms;
@@ -974,6 +1001,46 @@ void D4Context::share(const std::vector<std::int32_t>& atoms, SumOverProcesses s
   impl_->share.set(atoms, impl_->numbers.size(), std::move(sum), impl_->stream);
   impl_->neighbors.invalidate();
 }
+
+void D4Context::set_molecules(const std::vector<std::int32_t>& first, const std::vector<double>& charges) {
+  {
+    std::unique_lock<std::mutex> lock(impl_->mutex, std::try_to_lock);
+    if (!lock.owns_lock()) fail(ErrorCode::ContextBusy, "this context is busy");
+    DeviceGuard guard(impl_->device);
+    impl_->molecules.set(first, impl_->numbers.size(), impl_->stream);
+    impl_->neighbors.graph.set_partners(impl_->molecules.partners.data());
+    impl_->neighbors.invalidate();
+    const int most = cuda::largest_molecule(impl_->device);
+    if (impl_->molecules.largest > most) {
+      fail(ErrorCode::UnsupportedFeature, "D4 takes molecules of at most " + std::to_string(most) + " atoms together");
+    }
+    std::vector<long long> at;
+    long long elements = 0;
+    for (std::size_t m = 0; m < impl_->molecules.count; ++m) {
+      const long long np = first[m + 1] - first[m] + 1;
+      at.push_back(elements);
+      elements += np * np;
+    }
+    impl_->molecule_elements = static_cast<std::size_t>(elements);
+    impl_->matrix_at.upload_async(at.data(), at.size());
+    impl_->stream.synchronize();
+  }
+  set_charges(charges);
+}
+
+void D4Context::set_charges(const std::vector<double>& charges) {
+  std::unique_lock<std::mutex> lock(impl_->mutex, std::try_to_lock);
+  if (!lock.owns_lock()) fail(ErrorCode::ContextBusy, "this context is busy");
+  if (charges.size() != impl_->molecules.count ||
+      !std::all_of(charges.begin(), charges.end(), [](double q) { return std::isfinite(q); })) {
+    fail(ErrorCode::InvalidArgument, "every molecule needs a finite total charge");
+  }
+  DeviceGuard guard(impl_->device);
+  impl_->molecule_charges.upload_async(charges.data(), charges.size());
+  impl_->stream.synchronize();
+}
+
+int D4Context::largest_molecule(int device) { return cuda::largest_molecule(cuda::checked_device(device)); }
 
 std::size_t D4Context::n_atoms() const noexcept { return impl_->numbers.size(); }
 const D4Parameters& D4Context::parameters() const noexcept { return impl_->parameters; }

@@ -82,6 +82,12 @@ class D4Context {
   void invalidate_neighbors() noexcept;
   void share(const std::vector<std::int32_t>& atoms, SumOverProcesses sum);  // see D3Context; the charges are those of all atoms
 
+  // See D3Context. ``charges`` has the total charge of each molecule, in the place of set_charge. No molecule may have more
+  // than largest_molecule atoms.
+  void set_molecules(const std::vector<std::int32_t>& first, const std::vector<double>& charges);
+  void set_charges(const std::vector<double>& charges);
+  static int largest_molecule(int device);
+
   std::size_t n_atoms() const noexcept;
   const D4Parameters& parameters() const noexcept;
   double charge() const noexcept;

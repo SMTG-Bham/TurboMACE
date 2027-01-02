@@ -32,4 +32,9 @@ class StreamBridge {
 void export_device_result(const AccumView& accum, const double* sums, const double* charges,
                           unsigned properties, const DeviceResult& output, cudaStream_t stream);
 
+// The same for ``count`` isolated molecules, whose first atoms are ``first`` [count + 1]: output.energy [count] and
+// output.virial [count, 9] hold one result for each, summed over its atoms.
+void export_molecules(const AccumView& accum, const int* first, std::size_t count, const double* charges,
+                      unsigned properties, const DeviceResult& output, cudaStream_t stream);
+
 }  // namespace vanderfast::cuda

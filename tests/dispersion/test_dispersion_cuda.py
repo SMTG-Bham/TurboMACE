@@ -547,3 +547,73 @@ def test_state_takes_one_evaluator_for_a_batch_of_d3(cuda, monkeypatch):
     monkeypatch.setenv("TM_D3_IMAGES", "0")
     state = _DispersionState(Dispersion(method="pbe"), [1, 8], cuda)
     assert len(state.prepare(*args)[0]) == 2 and state.batch is None
+
+
+# --------------------------------------------------------------------------- isolated molecules in one context
+
+
+@pytest.mark.parametrize("single", [False, True])
+@pytest.mark.parametrize("form", [{"model": "d4"}, {"atm": True}, {"damping": "zero"}, {"model": "d2"}], ids=str)
+def test_molecules_in_one_context_match_a_context_for_each(form, single, cuda):
+    """Interleaved atoms of molecules of several sizes and charges, moves within and beyond the skin, and every set of
+    outputs. The reference is a context for each, and the host's for the first geometry."""
+    from ase.build import molecule
+
+    from turbomace.dispersion import _Molecules
+
+    config, d4, rng = Dispersion(method="pbe", **form), form.get("model") == "d4", np.random.default_rng(4)
+    molecules = [molecule(name) for name in ("CH3CH2OH", "H2O", "C6H6", "CH4", "C60", "H2O", "bicyclobutane")]
+    sizes, charges = [len(m) for m in molecules], np.array([0.0, 1.0, -1.0, 0.0, 0.0, 0.5, 0.0]) * d4
+    order = rng.permutation(sum(sizes))
+    system = np.repeat(np.arange(len(sizes)), sizes)[order].astype(np.int32)
+    numbers = np.concatenate([m.numbers for m in molecules])[order].astype(np.int32)
+    options = {"single_pairs": True} if single else {}
+    together = _Molecules(config, numbers, system, len(sizes), cuda, options)
+    assert together.set_cells(np.zeros((len(sizes), 3, 3)), np.zeros((len(sizes), 3), dtype=bool))
+    if d4:
+        together.set_charges(charges)
+    batch = {"native": together, "n": len(sizes)}
+    places = [np.flatnonzero(system == s).astype(np.int32) for s in range(len(sizes))]
+    contexts = [config.create_context(numbers[at], cuda, charge=q if d4 else None, **options)
+                for at, q in zip(places, charges)]
+    start = np.concatenate([m.positions for m in molecules])[order]
+    for step, move in enumerate((0.0, 0.01, 0.2)):
+        x = np.ascontiguousarray(start + move * rng.normal(size=start.shape))
+        for device in (cuda, "cpu")[:1 + (step == 0 and not single)]:
+            each = contexts if device == cuda else [config.create_context(numbers[at], device, charge=q if d4 else None)
+                                                    for at, q in zip(places, charges)]
+            results = [c.evaluate(np.ascontiguousarray(x[at]), np.zeros((3, 3)), [False] * 3, True, True, True)
+                       for c, at in zip(each, places)]
+            reference = {"energy": np.array([r["energy"] for r in results]), "forces": np.zeros_like(x),
+                         "virial": np.array([r["virial"] for r in results]), "node_energy": np.zeros(len(x))}
+            for r, at in zip(results, places):
+                reference["forces"][at], reference["node_energy"][at] = r["forces"], r["node_energy"]
+            for wanted in ((True, True, True), (True, False, False), (False, False, True)):
+                actual = _batch_call(batch, x, *wanted)
+                _assert_outputs(actual, reference, keys=actual.keys())
+    assert together.stats["rebuilds"] == 2
+
+
+def test_molecules_in_one_context_report_their_errors(cuda):
+    from turbomace.dispersion import _Molecules
+
+    numbers, system = np.array([8, 1, 8, 1], dtype=np.int32), np.array([0, 0, 1, 1], dtype=np.int32)
+    batch = {"native": _Molecules(Dispersion(model="d4", method="pbe"), numbers, system, 2, cuda, {}), "n": 2}
+    batch["native"].set_charges(np.zeros(2))
+    x = np.array([[0.0, 0, 0], [1, 0, 0], [0, 0, 0], [0, 1.1, 0]])  # (sites of two molecules may coincide)
+    good = _batch_call(batch, x)
+    for broken, message in ((x[2], "closer than"), ([np.nan, 0, 0], "finite")):
+        y = x.copy()
+        y[3] = broken
+        with pytest.raises((ValueError, RuntimeError), match=message):
+            _batch_call(batch, y)
+    np.testing.assert_array_equal(_batch_call(batch, x)["energy"], good["energy"])
+    context = _core.DispersionContext(numbers, "d4", Dispersion(model="d4", method="pbe").resolved_parameters, cuda,
+                                      molecules=[0, 2, 4])
+    with pytest.raises((ValueError, RuntimeError), match="without periodic axes|resident"):
+        context.evaluate(x, np.zeros((3, 3)), [False] * 3)
+    with pytest.raises((ValueError, RuntimeError), match="total charge"):
+        context.set_charges([0.0])
+    with pytest.raises((ValueError, RuntimeError), match="first atoms"):
+        _core.DispersionContext(numbers, "d3", Dispersion(method="pbe", atm=True).resolved_parameters, cuda,
+                                molecules=[0, 3])

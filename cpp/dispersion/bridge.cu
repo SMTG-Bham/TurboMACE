@@ -39,15 +39,15 @@ __device__ void write_result(double* output, std::int64_t index, double value, b
 }
 
 template <bool D4>
-__global__ void scatter_results(std::int64_t n, const std::int32_t* indices,
+__global__ void scatter_results(std::int64_t n, std::int64_t systems, const std::int32_t* indices,
                                 const double* energy, const double* gradient,
                                 const double* virial, const double* node_energy,
                                 const double* charges, double* out_energy,
                                 double* out_forces, double* out_virial,
                                 double* out_node_energy, double* out_charges, bool accumulate) {
   const std::int64_t i = static_cast<std::int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-  if (i == 0) write_result(out_energy, 0, energy[0] * kHartree, accumulate);
-  if (i < 9 && out_virial != nullptr) {
+  if (i < systems) write_result(out_energy, i, energy[i] * kHartree, accumulate);
+  if (i < 9 * systems && out_virial != nullptr) {
     write_result(out_virial, i, virial[i] * kHartree, accumulate);
   }
   if (i >= n) return;
@@ -71,8 +71,9 @@ struct DispersionContext::Impl {
   Impl(std::vector<std::int32_t> numbers, const std::string& model,
        const std::map<std::string, double>& parameters, int device,
        double skin_angstrom, double charge, const std::string& ewald,
-       std::vector<std::int32_t> indices, bool single_pairs)
-      : n(numbers.size()), device_index(device), is_d4(model == "d4") {
+       std::vector<std::int32_t> indices, bool single_pairs, const std::vector<std::int32_t>& molecules)
+      : n(numbers.size()), systems(molecules.empty() ? 1 : molecules.size() - 1), device_index(device),
+        is_d4(model == "d4") {
     validate_options(n, model, skin_angstrom, charge, ewald);
     largest_index = normalize_indices(n, indices);
     vanderfast::ContextOptions options;
@@ -93,15 +94,22 @@ struct DispersionContext::Impl {
       } else {
         d3 = std::make_unique<vanderfast::D3Context>(number_data, n, d3_parameters, options);
       }
-      const std::size_t doubles = 10 + (is_d4 ? 8 : 7) * n;
+      if (!molecules.empty()) {
+        if (is_d4) {
+          d4->set_molecules(molecules, std::vector<double>(systems, charge));
+        } else {
+          d3->set_molecules(molecules);
+        }
+      }
+      const std::size_t doubles = 10 * systems + (is_d4 ? 8 : 7) * n;
       bridge_bytes = doubles * sizeof(double) + n * sizeof(std::int32_t);
       VF_CUDA_CHECK(cudaMalloc(reinterpret_cast<void**>(&storage), doubles * sizeof(double)));
       ++bridge_allocations;
       local_positions = storage;
       energy = local_positions + 3 * n;
-      gradient = energy + 1;
+      gradient = energy + systems;
       virial = gradient + 3 * n;
-      node_energy = virial + 9;
+      node_energy = virial + 9 * systems;
       charges = is_d4 ? node_energy + n : nullptr;
       if (n != 0) {
         VF_CUDA_CHECK(cudaMalloc(reinterpret_cast<void**>(&device_indices), n * sizeof(std::int32_t)));
@@ -147,6 +155,7 @@ struct DispersionContext::Impl {
   }
 
   const std::size_t n;
+  const std::size_t systems;
   const int device_index;
   const bool is_d4;
   std::int64_t largest_index = -1;
@@ -171,9 +180,10 @@ struct DispersionContext::Impl {
 DispersionContext::DispersionContext(std::vector<std::int32_t> numbers, std::string model,
                                      std::map<std::string, double> parameters, int device,
                                      double skin_angstrom, double charge, std::string ewald,
-                                     std::vector<std::int32_t> indices, bool single_pairs)
-    : impl_(std::make_unique<Impl>(std::move(numbers), model, parameters, device,
-                                   skin_angstrom, charge, ewald, std::move(indices), single_pairs)) {}
+                                     std::vector<std::int32_t> indices, bool single_pairs,
+                                     const std::vector<std::int32_t>& molecules)
+    : impl_(std::make_unique<Impl>(std::move(numbers), model, parameters, device, skin_angstrom, charge, ewald,
+                                   std::move(indices), single_pairs, molecules)) {}
 
 DispersionContext::~DispersionContext() = default;
 
@@ -222,15 +232,16 @@ void DispersionContext::compute_ptr(std::uintptr_t positions_A, const double* ce
       impl_->d3->evaluate_device(geometry, reinterpret_cast<std::uintptr_t>(impl_->local_positions),
                                  properties, native_output, stream);
     }
-    const auto blocks = static_cast<unsigned>((std::max<std::size_t>(9, impl_->n) + threads - 1) / threads);
+    const auto systems = static_cast<std::int64_t>(impl_->systems);
+    const auto blocks = static_cast<unsigned>((std::max<std::size_t>(9 * impl_->systems, impl_->n) + threads - 1) / threads);
     if (impl_->is_d4) {
-      scatter_results<true><<<blocks, threads, 0, caller>>>(static_cast<std::int64_t>(impl_->n), impl_->device_indices,
+      scatter_results<true><<<blocks, threads, 0, caller>>>(static_cast<std::int64_t>(impl_->n), systems, impl_->device_indices,
           impl_->energy, impl_->gradient, impl_->virial, impl_->node_energy, impl_->charges,
           reinterpret_cast<double*>(energy_eV), reinterpret_cast<double*>(forces_eVA),
           reinterpret_cast<double*>(virial_eV), reinterpret_cast<double*>(node_energy_eV),
           reinterpret_cast<double*>(charges), accumulate);
     } else {
-      scatter_results<false><<<blocks, threads, 0, caller>>>(static_cast<std::int64_t>(impl_->n), impl_->device_indices,
+      scatter_results<false><<<blocks, threads, 0, caller>>>(static_cast<std::int64_t>(impl_->n), systems, impl_->device_indices,
           impl_->energy, impl_->gradient, impl_->virial, impl_->node_energy, impl_->charges,
           reinterpret_cast<double*>(energy_eV), reinterpret_cast<double*>(forces_eVA),
           reinterpret_cast<double*>(virial_eV), reinterpret_cast<double*>(node_energy_eV),
@@ -302,6 +313,16 @@ void DispersionContext::set_charge(double charge) {
   // Native kernels receive charge by value; the previous queued evaluation
   // remains valid when only the next evaluation's host-side charge changes.
   impl_->d4->set_charge(charge);
+}
+
+void DispersionContext::set_charges(const std::vector<double>& charges) {
+  auto lock = impl_->acquire();
+  for (const double charge : charges) validate_charge(impl_->is_d4, charge);
+  if (impl_->is_d4) impl_->d4->set_charges(charges);
+}
+
+int DispersionContext::largest_molecule(const std::string& model, int device) {
+  return model == "d4" ? std::min(kMaxMolecule, vanderfast::D4Context::largest_molecule(device)) : kMaxMolecule;
 }
 
 void DispersionContext::invalidate_neighbors() {

@@ -77,6 +77,7 @@ struct HostResult {
 // Caller-owned CUDA buffers. All values are FP64 in native atomic units;
 // gradient is +dE/dx, and virial is the row-major 3x3 dE/dstrain tensor.
 // Energy is required; the other outputs may be null. Charges are D4-only.
+// Contexts of M molecules (set_molecules) give M energies and virials.
 struct DeviceResult {
   std::uintptr_t energy = 0;         // [1], hartree
   std::uintptr_t gradient = 0;       // [3N], hartree/bohr
@@ -152,6 +153,11 @@ class D3Context {
   // one process. ``sum`` is called with this context's stream idle, as often in every process, and must have finished its
   // work on the device when it returns. Without ``sum`` the context evaluates all atoms again.
   void share(const std::vector<std::int32_t>& atoms, SumOverProcesses sum);
+
+  // Take the atoms as isolated molecules, one after another: first[m] is the first atom of molecule m, and the last entry
+  // the number of atoms. No atom sees one of another molecule. evaluate_device, the only evaluation then, gives an energy
+  // and a virial for each molecule.
+  void set_molecules(const std::vector<std::int32_t>& first);
 
   std::size_t n_atoms() const noexcept;
   const D3Parameters& parameters() const noexcept;

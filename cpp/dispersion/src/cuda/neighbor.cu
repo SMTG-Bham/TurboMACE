@@ -89,6 +89,13 @@ struct SiteTarget {
   SiteCode code;
 };
 
+// The candidates of centre i: all atoms in every image, or the atoms of its own range.
+__device__ __forceinline__ void candidates(const GeometryView& g, const ImageBox& box, const int2* partners, int i,
+                                           long long& begin, long long& end) {
+  begin = partners != nullptr ? partners[i].x : 0;
+  end = partners != nullptr ? partners[i].y : box.images * g.n;
+}
+
 // Visit candidate (j, n) number t of centre i; returns its band or -1.
 __device__ __forceinline__ int classify(const GeometryView& g, const ImageBox& box,
                                         const BandSpec& bands, int i, math::Vec3 xi, long long t,
@@ -102,7 +109,8 @@ __device__ __forceinline__ int classify(const GeometryView& g, const ImageBox& b
   return band_of(r2, bands);
 }
 
-__global__ void count_kernel(GeometryView g, ImageBox box, BandSpec bands, const int* __restrict__ own, int* __restrict__ counts,
+__global__ void count_kernel(GeometryView g, ImageBox box, BandSpec bands, const int* __restrict__ own,
+                             const int2* __restrict__ partners, int* __restrict__ counts,
                              unsigned long long* __restrict__ scalars) {
   const int warp = static_cast<int>((blockIdx.x * blockDim.x + threadIdx.x) / kWarp);
   const int lane = static_cast<int>(threadIdx.x % kWarp);
@@ -111,10 +119,12 @@ __global__ void count_kernel(GeometryView g, ImageBox box, BandSpec bands, const
   const math::Vec3 xi = load(g.pos, i);
   const long long from = along(bands, xi);
   const bool others = left_out(own, i);
-  const long long total = others && bands.whole < 0 ? 0 : box.images * g.n;
+  long long first, total;
+  candidates(g, box, partners, i, first, total);
+  if (others && bands.whole < 0) total = first;
   int count0 = 0, count1 = 0, count2 = 0, count3 = 0;
   double min_r2 = DBL_MAX;
-  for (long long t = lane; t < total; t += kWarp) {
+  for (long long t = first + lane; t < total; t += kWarp) {
     int j, a, b, c;
     double r2;
     const int band = classify(g, box, bands, i, xi, t, j, a, b, c, r2);
@@ -204,6 +214,7 @@ __device__ __forceinline__ void append(int part, int4 record, bool up, long long
 }
 
 __global__ void fill_kernel(GeometryView g, ImageBox box, BandSpec bands, const int* __restrict__ own,
+                            const int2* __restrict__ partners,
                             const long long* __restrict__ row_ptr, const int* __restrict__ counts,
                             SiteTarget target, int* __restrict__ upper) {
   const int warp = static_cast<int>((blockIdx.x * blockDim.x + threadIdx.x) / kWarp);
@@ -218,9 +229,10 @@ __global__ void fill_kernel(GeometryView g, ImageBox box, BandSpec bands, const 
   long long cursor1 = cursor0 + counts[4 * i];
   long long cursor2 = cursor1 + counts[4 * i + 1];
   long long cursor_up = 0;
-  const long long total = box.images * g.n;
+  long long first, total;
+  candidates(g, box, partners, i, first, total);
   const unsigned below = (1u << lane) - 1u;
-  for (long long base = 0; base < total; base += kWarp) {
+  for (long long base = first; base < total; base += kWarp) {
     const long long t = base + lane;
     int j = 0, a = 0, b = 0, c = 0;
     double r2;
@@ -559,11 +571,12 @@ double NeighborGraph::build_brute_force(const GeometryView& g, const ImageBox& b
                                         const BandSpec& bands) {
   begin_build(g, box, bands);
   const int threads = kWarp * kWarpsPerBlock;
-  count_kernel<<<warp_blocks(g.n), threads, 0, stream_>>>(g, box, bands, own_, counts_.data(), scalars_.data());
+  count_kernel<<<warp_blocks(g.n), threads, 0, stream_>>>(g, box, bands, own_, partners_, counts_.data(),
+                                                          scalars_.data());
   VF_LAUNCH_CHECK(stream_);
   const double min_r2 = finish_build(g, bands);
   if (total_edges_ > 0) {
-    fill_kernel<<<warp_blocks(g.n), threads, 0, stream_>>>(g, box, bands, own_, row_ptr_.data(),
+    fill_kernel<<<warp_blocks(g.n), threads, 0, stream_>>>(g, box, bands, own_, partners_, row_ptr_.data(),
                                                            counts_.data(), {sites_.data(), code_bits(code_) > 32 ? high_.data() : nullptr, code_}, upper());
     VF_LAUNCH_CHECK(stream_);
   }

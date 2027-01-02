@@ -132,6 +132,7 @@ def test_batch_contexts_preserve_interleaved_systems_and_update_charge(monkeypat
             return {"n_atoms": len(self.numbers)}
     monkeypatch.setattr(_core, "DispersionContext", Context, raising=False)
     monkeypatch.setattr(_core, "has_dispersion", True, raising=False)
+    monkeypatch.setenv("TM_D3_IMAGES", "0")  # a context per system
     config = Dispersion(model="d4", method="pbe")
     state = _DispersionState(config, [1, 8], 0)
     species = np.array([0, 1, 1, 0], dtype=np.int32)
@@ -220,6 +221,68 @@ def test_cuda_state_prefers_one_evaluator_for_the_batch(monkeypatch):
         monkeypatch.setenv("TM_D3_IMAGES", value)
         state = _DispersionState(config, [1, 8], 0)
         assert len(state.prepare(species, system, 2, 1, cells, [True] * 3)[0]) == 2 and state.batch is None
+
+
+def test_cuda_state_takes_molecules_together(monkeypatch):
+    """Systems without periodic axes share one context with D2, D4, zero damping and the three-body term. A periodic one,
+    a single system, one that is too large or TM_D3_IMAGES=0 mean a context for each."""
+    made = []
+
+    class Context:
+        largest_molecule = staticmethod(lambda model, device: 3 if model == "d4" else 4)
+
+        def __init__(self, numbers, *args, indices=None, molecules=None, single_pairs=False, **kwargs):
+            self.numbers, self.indices, self.molecules = numbers.tolist(), indices.tolist(), molecules
+            self.single, self.charges, self.calls = single_pairs, [], []
+            self.stats = {"evaluations": 7}
+            made.append(self)
+
+        def set_charges(self, charges):
+            self.charges.append(charges)
+
+        def set_charge(self, charge):
+            pass
+
+        def compute_ptr(self, *args):
+            self.calls.append(args)
+
+    monkeypatch.setattr(_core, "DispersionBatch", type("Batch", (), {"supports": staticmethod(lambda parameters: False)}),
+                        raising=False)
+    monkeypatch.setattr(_core, "DispersionContext", Context, raising=False)
+    monkeypatch.setattr(_core, "has_dispersion", True, raising=False)
+    monkeypatch.delenv("TM_D3_IMAGES", raising=False)
+    species, system, cells = np.array([0, 1, 1, 0, 0]), np.array([1, 0, 1, 0, 1]), np.zeros((2, 3, 3))
+    args = (species, system, 2)
+    state = _DispersionState(Dispersion(model="d4", method="pbe"), [1, 8], 0, single=True)
+    assert state.prepare(*args, 1, cells, [False] * 3, total_charges=[1, 0])[0] == [] and len(made) == 1
+    context, batch = made[0], state.batch
+    assert context.numbers == [8, 1, 1, 8, 1] and context.indices == [1, 3, 0, 2, 4] and context.molecules == [0, 2, 5]
+    assert context.single and context.charges == [[1.0, 0.0]] and state.stats == [{"evaluations": 7}]
+    batch.compute_ptr(1, 2, 3, 4, 5, 6)
+    state.check()
+    assert context.calls[0][0] == 1 and not context.calls[0][1].any()
+    assert context.calls[0][2:] == ([False] * 3, 2, 3, 4, 5, 0, 6, True)
+    state.prepare(*args, 2, cells, [False] * 3, total_charges=[1, 0])
+    assert state.batch is batch and len(context.charges) == 1
+    state.prepare(*args, 2, cells, [False] * 3, total_charges=[1, 2])
+    assert state.batch is batch and context.charges[1:] == [[1.0, 2.0]]
+    flags = np.array([[False] * 3, [True, False, False]])
+    for version in (2, 3):  # the same atoms, and another graph
+        contexts = state.prepare(*args, version, np.stack([np.eye(3)] * 2), flags, total_charges=[1, 2])[0]
+        assert state.batch is None and [c.molecules for c in contexts] == [None, None]
+    for form in ({"model": "d2"}, {"damping": "zero"}, {"atm": True}):
+        state = _DispersionState(Dispersion(method="pbe", **form), [1, 8], 0)
+        state.prepare(*args, 1, cells, [False] * 3)
+        assert state.batch is not None and made[-1].molecules == [0, 2, 5] and made[-1].charges == []
+    large = (np.zeros(5, dtype=int), np.array([0, 0, 0, 0, 1]), 2)
+    for form, count in (({"atm": True}, None), ({"model": "d4"}, 2)):
+        state = _DispersionState(Dispersion(method="pbe", **form), [1, 8], 0)
+        contexts = state.prepare(*large, 1, cells, [False] * 3)[0]
+        assert (state.batch is None) == (count is not None) and len(contexts) == (count or 0)
+        assert len(state.prepare(species, np.zeros(5, dtype=int), 1, 2, cells[:1], [False] * 3)[0]) == 1
+    monkeypatch.setenv("TM_D3_IMAGES", "0")
+    state = _DispersionState(Dispersion(model="d4", method="pbe"), [1, 8], 0)
+    assert len(state.prepare(*args, 1, cells, [False] * 3)[0]) == 2 and state.batch is None
 
 
 def test_cuda_batch_replacement_releases_previous_evaluator_first(monkeypatch):

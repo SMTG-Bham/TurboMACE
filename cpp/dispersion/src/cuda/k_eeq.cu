@@ -305,9 +305,10 @@ __global__ void lu_solve_kernel(const double* __restrict__ lu, int np, const int
 }
 
 // Owner rows: warp i accumulates the derivative of -nu^T A q with respect to
-// r_i over every partner, and books the virial of its pairs with smaller partners.
-__global__ void eeq_reverse_kernel(GeometryView g, D4View d, EwaldView e, const double* __restrict__ q,
-                                   const double* __restrict__ nu, AccumView acc) {
+// r_i over every partner, or those of its range (NeighborGraph::set_partners), and books the virial of its pairs with
+// smaller partners.
+__global__ void eeq_reverse_kernel(GeometryView g, D4View d, EwaldView e, const int2* __restrict__ partners,
+                                   const double* __restrict__ q, const double* __restrict__ nu, AccumView acc) {
   const int i = global_warp();
   if (i >= g.n) return;
   const int lane = lane_id();
@@ -315,7 +316,8 @@ __global__ void eeq_reverse_kernel(GeometryView g, D4View d, EwaldView e, const 
   const V3 xi = pos3(g, i);
   math::Vec3 grad{0.0, 0.0, 0.0};
   Sym6 vir;
-  for (int j = lane; j < g.n; j += kWarpSize) {
+  const int begin = partners != nullptr ? partners[i].x : 0, end = partners != nullptr ? partners[i].y : g.n;
+  for (int j = begin + lane; j < end; j += kWarpSize) {
     if (j == i) continue;
     const int a = max(i, j);
     const int b = min(i, j);
@@ -399,11 +401,12 @@ void launch_lu_solve(const double* lu, int n, const int* pivots, double* b, cuda
   VF_LAUNCH_CHECK(stream);
 }
 
-void launch_eeq_reverse(const GeometryView& g, const D4View& d, const EwaldView& e,
+void launch_eeq_reverse(const GeometryView& g, const D4View& d, const EwaldView& e, const int2* partners,
                         const double* q, const double* nu, const AccumView& acc,
                         cudaStream_t stream) {
   if (g.n == 0) return;
-  eeq_reverse_kernel<<<static_cast<unsigned>(warp_grid(g.n)), kWarpBlock, 0, stream>>>(g, d, e, q, nu, acc);
+  eeq_reverse_kernel<<<static_cast<unsigned>(warp_grid(g.n)), kWarpBlock, 0, stream>>>(g, d, e, partners, q, nu,
+                                                                                    acc);
   VF_LAUNCH_CHECK(stream);
 }
 

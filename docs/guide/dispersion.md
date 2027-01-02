@@ -91,6 +91,8 @@ Milliseconds of an NVE step of 0.5 fs at 300 K with MACE-MPA-0 in fp32, without 
 
 Measured on 2 January 2027. With `TM_D3_FP32=0`, the way of models in `fp64`, a step with D3 takes 5 to 10% longer. The cost of D3 grows with the number of atoms and with the density, and D3 alone hardly needs memory.
 
+A batch of structures takes one evaluation with D3(BJ). So does a batch of molecules with D2, D4, zero damping or the three-body term, if none has more than 511 atoms (about 110 to 127 with D4, depending on the card). Batches with periodic structures take one evaluation after another with these forms.
+
 ## CPU performance
 
 The pair term and the coordination numbers of D3 and D2 need no neighbour list, which would hold about 14,000 neighbours of 16 bytes for each atom of water. They are evaluated in one of two ways:

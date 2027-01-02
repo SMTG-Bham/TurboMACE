@@ -16,11 +16,17 @@ namespace turbomace {
 
 class DispersionContext {
  public:
+  // Molecules of more atoms are faster on their own.
+  static constexpr int kMaxMolecule = 511;
+
   // single_pairs: D3 and D2 without a neighbour list take the terms of a pair in fp32 and add them up in fp64.
+  // molecules: the first atom of each of M isolated molecules, which follow one another, and the number of atoms.
+  // compute_ptr then gives M energies and virials and needs pbc false. Empty: the atoms are one structure.
   DispersionContext(std::vector<std::int32_t> numbers, std::string model,
                     std::map<std::string, double> parameters, int device,
                     double skin_angstrom, double charge, std::string ewald,
-                    std::vector<std::int32_t> indices = {}, bool single_pairs = false);
+                    std::vector<std::int32_t> indices = {}, bool single_pairs = false,
+                    const std::vector<std::int32_t>& molecules = {});
   ~DispersionContext();
   DispersionContext(const DispersionContext&) = delete;
   DispersionContext& operator=(const DispersionContext&) = delete;
@@ -43,6 +49,9 @@ class DispersionContext {
 
   std::map<std::string, std::int64_t> stats() const;
   void set_charge(double charge);
+  void set_charges(const std::vector<double>& charges);  // of the molecules
+  // The most atoms a molecule may have.
+  static int largest_molecule(const std::string& model, int device);
   // Share the evaluations with other processes that hold the same positions: this one gives the results of
   // ``atoms`` (their places in ``numbers``) and their part of the energy and the virial. ``sum`` adds an array on the
   // device up over the processes (address, length, whether of floats). Without it the context evaluates all atoms again.

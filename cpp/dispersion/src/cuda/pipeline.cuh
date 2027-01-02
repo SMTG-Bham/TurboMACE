@@ -100,6 +100,17 @@ class NeighborCache {
   bool device_reference_valid_ = false;
 };
 
+// Isolated molecules, one after another in the atoms of a context. An atom sees those of its own molecule only.
+struct Molecules {
+  std::size_t count = 0;  // 0: the atoms are one structure
+  int largest = 0;        // atoms of the largest one
+  DeviceBuffer<int> first;      // [count + 1] first atom of each, and the number of atoms
+  DeviceBuffer<int2> partners;  // [n] the first atom of the molecule of each atom, and the one behind its last atom
+
+  explicit operator bool() const noexcept { return count != 0; }
+  void set(const std::vector<std::int32_t>& first_atoms, std::size_t n, const Stream& stream);
+};
+
 // One of several processes that share an evaluation.
 struct Share {
   SumOverProcesses sum;     // null: no others

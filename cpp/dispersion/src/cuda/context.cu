@@ -100,6 +100,8 @@ struct D3Context::Impl {
     make(sums);
     make(share.atoms);
     make(share.own);
+    make(molecules.first);
+    make(molecules.partners);
     species_dev.upload_async(species.data(), species.size());
     partials.resize(static_cast<std::size_t>(cuda::kReduceBlocks) * kSumColumns);
     sums.resize(kSumColumns);
@@ -143,6 +145,9 @@ struct D3Context::Impl {
     if (geometry.n_atoms != numbers.size()) {
       fail(ErrorCode::InvalidArgument, "expected " + std::to_string(numbers.size()) +
                                            " positions, got " + std::to_string(geometry.n_atoms));
+    }
+    if (molecules && (!resident || !optimized() || geometry.pbc[0] || geometry.pbc[1] || geometry.pbc[2])) {
+      fail(ErrorCode::UnsupportedFeature, "molecules are evaluated in resident arrays and without periodic axes");
     }
     Geometry lattice_geometry = geometry;
     if (resident) {
@@ -194,7 +199,7 @@ struct D3Context::Impl {
 
     // The debugging output reads a list of all neighbours, the three-body term one of the upper sites within its cutoff.
     const bool single = cuda::pairs_in_single(options), atm = parameters.atm_active();
-    if (debug == nullptr && optimized() && cuda::prefer_pencils(n, atm) &&
+    if (debug == nullptr && optimized() && !molecules && cuda::prefer_pencils(n, atm) &&
         pencils.sort(g, lattice, std::max(pencil_cn_cutoff(), parameters.pair_active() ? parameters.cutoffs.disp2 : 0.0),
                      single)) {
       if (atm) {  // one of several processes takes the triangles of its own atoms
@@ -215,6 +220,10 @@ struct D3Context::Impl {
 
     timer.mark("cn_reverse");
     if (share) cuda::launch_keep(accum, share.own.data(), s);
+    if (molecules) {
+      cuda::export_molecules(accum, molecules.first.data(), molecules.count, nullptr, properties, *device_output, s);
+      return result;
+    }
     // K6: reductions and transfers.
     cuda::launch_column_sums(accum.e_pair, kSumColumns, n, n, partials.data(), sums.data(), s);
     if (resident) {
@@ -497,6 +506,7 @@ struct D3Context::Impl {
   DeviceBuffer<double> partials;
   DeviceBuffer<double> sums;
   cuda::Share share;
+  cuda::Molecules molecules;
   unsigned long long found_elsewhere = 0;
   PinnedBuffer<double> staging;
   PinnedBuffer<double> host_sums;
@@ -553,6 +563,15 @@ void D3Context::share(const std::vector<std::int32_t>& atoms, SumOverProcesses s
   if (!lock.owns_lock()) fail(ErrorCode::ContextBusy, "this context is busy");
   DeviceGuard guard(impl_->device);
   impl_->share.set(atoms, impl_->numbers.size(), std::move(sum), impl_->stream);
+  impl_->neighbors.invalidate();
+}
+
+void D3Context::set_molecules(const std::vector<std::int32_t>& first) {
+  std::unique_lock<std::mutex> lock(impl_->mutex, std::try_to_lock);
+  if (!lock.owns_lock()) fail(ErrorCode::ContextBusy, "this context is busy");
+  DeviceGuard guard(impl_->device);
+  impl_->molecules.set(first, impl_->numbers.size(), impl_->stream);
+  impl_->neighbors.graph.set_partners(impl_->molecules.partners.data());
   impl_->neighbors.invalidate();
 }
 

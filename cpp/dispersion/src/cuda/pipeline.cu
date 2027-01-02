@@ -149,7 +149,7 @@ void NeighborCache::ensure(const Geometry& geometry, const Lattice& lattice, con
   const long long candidates = checked_mul<long long>(
       checked_mul<long long>(box.images, static_cast<long long>(n), "candidate count"),
       static_cast<long long>(n), "candidate count");
-  const bool brute = options.builder == NeighborBuilder::BruteForce ||
+  const bool brute = graph.has_partners() || options.builder == NeighborBuilder::BruteForce ||
                      (options.builder == NeighborBuilder::Auto && candidates <= kBruteForceLimit);
   graph.set_shift(shift_.data(), n);
   graph.move(g, positions);
@@ -231,6 +231,25 @@ void NeighborCache::ensure_device(const Geometry& geometry, const Lattice& latti
   valid = false;
   ensure(host, lattice, g, positions, radius, options, canonical_atm, info, stats);
   device_reference_valid_ = true;
+}
+
+void Molecules::set(const std::vector<std::int32_t>& first_atoms, std::size_t n, const Stream& stream) {
+  const std::size_t m = first_atoms.empty() ? 0 : first_atoms.size() - 1;
+  if (m == 0 || first_atoms.front() != 0 || static_cast<std::size_t>(first_atoms.back()) != n ||
+      !std::is_sorted(first_atoms.begin(), first_atoms.end())) {
+    fail(ErrorCode::InvalidArgument, "the first atoms of the molecules must rise from 0 to the number of atoms");
+  }
+  std::vector<int2> ranges(n);
+  largest = 0;
+  for (std::size_t k = 0; k < m; ++k) {
+    const int2 range{first_atoms[k], first_atoms[k + 1]};
+    std::fill(ranges.begin() + range.x, ranges.begin() + range.y, range);
+    largest = std::max(largest, range.y - range.x);
+  }
+  first.upload_async(first_atoms.data(), m + 1);
+  partners.upload_async(ranges.data(), n);
+  stream.synchronize();
+  count = m;
 }
 
 void Share::set(const std::vector<std::int32_t>& mine, std::size_t n, SumOverProcesses over, const Stream& stream) {
