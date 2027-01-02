@@ -122,6 +122,9 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
   // Blocks of receivers
   int64_t rb = enabled && !tr && !lr ? block_size(N) : 0;
   if (rb >= N) rb = 0;
+  // Graphs too small for that, with core rows: the last layer alone, in one block of them
+  const bool core_block = core_on && !rb && enabled && !tr && !lr && N > 4096;
+  if (core_block) rb = g.n_active;
   // The ops' workspaces (COp::arena_work; TM_PLAN_WORK=0: each op has its own buffer). The dry runs of the tile choice
   // do not count them, as they are placed only beside the node values that an untiled plan has anyway.
   static const bool work_on = env_on("TM_PLAN_WORK");
@@ -136,7 +139,7 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
     for (auto& op : ops) {
       const COp* last = op.get();
       int64_t n = op->arena_work(*this, N, last);
-      const bool block = n && rb && N > 4096 && last != op.get() && op->basis_in_blocks();
+      const bool block = n && rb && !core_block && N > 4096 && last != op.get() && op->basis_in_blocks();
       if (block) n = n / N * rb;
       n = (n + 63) / 64 * 64;
       if (block) block_works.push_back({op.get(), last, n});
@@ -153,6 +156,7 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
       COp &cv = *ops[size_t(i)], &ln = *ops[size_t(i + 1)];
       const int v = cv.out;
       if (cv.tag != "conv" || v < 0 || ln.in.empty() || ln.in[0] != v || !ln.takes_rows()) continue;
+      if (core_block && std::any_of(ops.begin() + i + 1, ops.end(), [](const auto& op) { return op->tag == "conv"; })) continue;
       int uses = 0;
       for (const auto& op : ops) {
         uses += int(std::count(op->in.begin(), op->in.end(), v));
@@ -229,6 +233,7 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
     blocked_rows = blocked.empty() && block_works.empty() ? 0 : rb;
   }
   sph_dry = find_sph();
+  last_dry = last_first >= 0;
   if (!dry && sph_rows != sph_dry) {
     sph_rows = sph_dry;
     stale_graph();  // (a captured graph has the other launches)
@@ -246,7 +251,7 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
       ops[size_t(i)]->block_rows = ops[size_t(j)]->block_rows = rb;
       ops[size_t(i)]->block_last = ops[size_t(j)]->block_last = i == last_first;
     }
-    blocks_planned = blocked_rows ? (N + rb - 1) / rb : 0;
+    blocks_planned = blocked_rows ? core_block ? 1 : (N + rb - 1) / rb : 0;
     if (plan_key[10] != blocked_rows || plan_key[9] != work_taken || (last_rows > 0) != (last_first >= 0))
       stale_graph();  // (a captured graph has the other launches)
     last_rows = last_first >= 0 ? rb : 0;
@@ -1452,6 +1457,8 @@ int64_t CudaEngineImpl::room_held(const char* who, size_t free_b, bool graph_arr
 int64_t CudaEngineImpl::choose_tile_rows(int64_t N, int64_t Ne, bool grads) {
   int64_t* key = choose_key;
   int64_t& chosen = chosen_rows;
+  if (h_chosen && h_refuse != h_refuse_key) key[0] = -1;  // the offload was chosen under another rule
+  h_refuse_key = h_refuse;
   // The estimate of a tiled plan for these tile rows, with the per-atom virial buffer not counted when the plan will
   // not allocate it: per-system virial sums (vir_per_sys) whenever the tile lists will be lazy (choose_lazy, whose
   // room only shrinks until compute() asks it again) and the systems are few.
@@ -1550,6 +1557,11 @@ int64_t CudaEngineImpl::choose_tile_rows(int64_t N, int64_t Ne, bool grads) {
       }
     };
     pick();
+    if (!fit && h_mode < 0 && grads && h_refuse && est_S == 1) {
+      tile_keep = keep0;
+      key[0] = -1;
+      throw cuda_detail::OutOfMemory("CUDA out of memory: the tiles of this structure need host memory for their inputs");
+    }
     if (!fit && h_mode < 0 && grads) {  // no tile size fits: with the conv inputs in host memory (cuda_offload.cu)
       h_offload = true;
       if (g.counts_only && cells_version == version && cl_xw.p) {  // the offload counts senders per tile (h_senders): regenerate
@@ -1645,6 +1657,13 @@ int64_t CudaEngineImpl::lr_need_new(int64_t N) const {
   auto bytes = [](const auto& b) { return int64_t(b.n * sizeof(*b.p)); };
   // the k-space geometry is held from the call before, so it is not in free memory either
   return std::max<int64_t>(0, (6 * N + 9 * g.S) * 8 - bytes(lr_pos) - bytes(g_pos) - bytes(g_strain));
+}
+
+// Whether the plan of an untiled call, with the choices made so far, runs its last layer in blocks
+bool CudaEngineImpl::last_in_blocks(int64_t N, bool grads) {
+  if (!grads || checkpoint) return false;
+  plan(N, grads, 0, true);
+  return last_dry;
 }
 
 bool CudaEngineImpl::choose_checkpoint(int64_t N, int64_t Ne, bool grads) {

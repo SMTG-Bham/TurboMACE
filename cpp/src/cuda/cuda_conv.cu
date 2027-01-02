@@ -2424,6 +2424,16 @@ struct CConv : COp {
               "%d elements, fit %.0f ms%s\n",
               bs.K, (long long)bs.ncol, bs.err, bs.eloc, bs.xmax, int(E.present.size()), bs.fit_ms, bs.hidden ? " (hidden layer)" : "");
   }
+  // The elements of a graph of N atoms from its element ranges, those of the core rows and of the atoms around them taken
+  // together; none for other ranges (a domain's).
+  static std::vector<int32_t> elements_of(const CudaEngineImpl& E, const std::vector<int64_t>& ep, int64_t N) {
+    const size_t ne = size_t(E.n_elements);
+    std::vector<int32_t> active;
+    if (ep.size() != (E.core_on ? 2 * ne : ne) + 1 || ep.back() != N) return active;
+    for (size_t e = 0; e < ne; ++e)
+      if (ep[e + 1] > ep[e] || (E.core_on && ep[ne + e + 1] > ep[ne + e])) active.push_back(int32_t(e));
+    return active;
+  }
   // A new graph invalidates replay before its first (uncaptured) call. Read the already mirrored
   // element ranges once then. No device sync, host scan or allocation on subsequent calls.
   bool basis_select(CudaEngineImpl& E, int64_t zmax, bool short_mixed_basis) {
@@ -2434,11 +2444,7 @@ struct CConv : COp {
       return !short_mixed_basis || (z == 1 && E.live() <= 64 * E.g.N) || (z == 3 && E.live() >= 64 * E.g.N);
     };
     if (bs.epoch == E.graph_epoch) return eligible(bs.Z);
-    const auto& ep = tile_rows ? E.g.elem_ptr_h : E.gv.elem_ptr_h;
-    if (ep.size() != size_t(E.n_elements) + 1 || ep.back() != E.g.N) return false;
-    std::vector<int32_t> active;
-    for (int e = 0; e < E.n_elements; ++e)
-      if (ep[e + 1] > ep[e]) active.push_back(e);
+    std::vector<int32_t> active = elements_of(E, tile_rows ? E.g.elem_ptr_h : E.gv.elem_ptr_h, E.g.N);
     if (!eligible(int64_t(active.size()))) return false;
     if (active != bs.elements) {
       if (!bs.elements.empty()) {
@@ -2710,11 +2716,8 @@ struct CConv : COp {
   // before the edges, and an untiled call makes them before its plan.)
   int64_t arena_work(const CudaEngineImpl& E, int64_t N, const COp*& last) const override {
     if (!bs.ok || !basis_folds(E) || basis_fixed_mb() == 0 || E.alch || E.halo.on || N < basis_floor(E)) return 0;
-    const auto& ep = E.g.elem_ptr_h;
-    if (ep.size() != size_t(E.n_elements) + 1 || ep.back() != N) return 0;
-    int64_t z = 0;
-    for (int e = 0; e < E.n_elements; ++e) z += ep[size_t(e) + 1] > ep[size_t(e)];
-    if (z > basis_zmax()) return 0;
+    const int64_t z = int64_t(elements_of(E, E.g.elem_ptr_h, N).size());
+    if (!z || z > basis_zmax()) return 0;
     last = bs.lin;
     const int64_t n = N * bs.nY * z * bs.Kp;
     return basis_fixed_mb() > 0 && n * int64_t(sizeof(fp)) > (basis_fixed_mb() << 20) ? 0 : n;
@@ -2789,14 +2792,12 @@ struct CConv : COp {
          E.opt.spline_tol == 1e-7 && !env_flag("TM_DETERMINISTIC") && !env_flag("TM_GRAPH")))) {
       cudaStreamCaptureStatus cap;
       CK(cudaStreamIsCapturing(E.stream, &cap));
-      const auto& ep = E.gv.elem_ptr_h;
       const bool eligible = cap == cudaStreamCaptureStatusNone && bs.lin && !bs.lf.taken() &&
           E.present.size() == 3 && E.g.S == 1 && !E.gexec && E.gv.N <= projection_max && !E.repeated_weights &&
           E.gv.N >= 4096 && E.g.E < (int64_t(1) << 31) &&
           std::find(E.out_values.begin(), E.out_values.end(), out) == E.out_values.end() &&
           std::find(E.grad_out_values.begin(), E.grad_out_values.end(), out) == E.grad_out_values.end() &&
-          ep.size() == size_t(E.n_elements + 1) &&
-          std::all_of(E.present.begin(), E.present.end(), [&](int z){ return ep[z+1] > ep[z]; });
+          elements_of(E, E.gv.elem_ptr_h, E.gv.N).size() == 3;
       if (bs.projected && !eligible) return false;
       if (eligible && !bs.projection_tried) {
         bs.projection_tried = true;
@@ -8283,7 +8284,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
                   Run&& run) {
     if (!block_rows) return run();
     for (int64_t r0 = block_last ? block_at : 0; r0 < (block_last ? block_at + 1 : E.gv.N); r0 += block_rows) {
-      const int64_t r1 = std::min<int64_t>(E.gv.N, r0 + block_rows);
+      const int64_t r1 = std::min<int64_t>(block_last ? block_end : E.gv.N, r0 + block_rows);
       if (bwd) block_with->backward_rows(E, r0, r1);
       Nn = r1 - r0;
       row = E.gv.rows();
@@ -8958,7 +8959,8 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
           if (env_flag("TM_DEBUG")) fprintf(stderr, "conv: padded receiver, J=4, N=%lld\n", Nn);
         }
         E.dv_y_stride = 4;
-        if (kga == jit_recv_block) E.dv_y_zeroed = true;  // block overwrites the entire compact row
+        // block overwrites the entire compact row, but with core rows only some edges have a pass (dv_zero_y below)
+        if (kga == jit_recv_block && !E.core_on) E.dv_y_zeroed = true;
         if (E.y_tiled) ++E.tile_compact_calls;
         kga = compact;
         if (env_flag("TM_DEBUG")) {

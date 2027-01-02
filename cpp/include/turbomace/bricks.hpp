@@ -4,6 +4,7 @@
 // reads or writes the caller's arrays; only one brick's rows ever go to the device.
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 namespace turbomace {
@@ -52,6 +53,7 @@ class Bricks {
   };
   void measure(Box& box) const;
   void pieces(const Box& box, std::vector<Piece>& out) const;
+  template <class Key> void sort(const double* positions, int64_t nc, int threads);
   template <class F> void visit(const Box& box, F&& f) const;
   int64_t cell_of(const double* r, std::array<int32_t, 3>& image) const;
 
@@ -63,7 +65,7 @@ class Bricks {
   std::array<int64_t, 3> dim_{};                  // cells
   std::vector<std::array<int64_t, 3>> reach_;     // cells of shells 1 to k along each axis
   std::vector<int64_t> start_;                    // first entry of each cell in order_
-  std::vector<uint32_t> order_;                   // atoms by cell (low 32 bits)
+  std::unique_ptr<uint32_t[]> order_;             // atoms by cell (low 32 bits)
   std::vector<uint8_t> order_hi_;                 // and the bits above, from 2^32 atoms
   std::vector<Box> boxes_;
   int64_t atom(int64_t i) const {

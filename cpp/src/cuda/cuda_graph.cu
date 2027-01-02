@@ -535,7 +535,7 @@ static bool morton_wanted(const CudaEngineImpl& E, int64_t N) {
     const char* v = std::getenv("TM_MORTON_MIN");
     return v ? std::atoll(v) : int64_t(16384);
   }();
-  if (!E.order_pos || mode == 0 || E.split_rows(N) || E.halo.on) return false;
+  if (!E.order_pos || mode == 0 || (E.split_rows(N) && !E.core) || E.halo.on) return false;
   return mode == 1 || N >= min_n;
 }
 // The nodes in spatial order (perm0, from iota) and their species (sp0), the input of the stable species sort; both
@@ -619,8 +619,8 @@ bool build_graph_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t S, con
   }
   DBuf<char> mort_l;  // (spatial order within each species)
   int32_t *perm0 = nullptr, *sp0 = nullptr;
-  if (!split && morton_wanted(E, N)) morton_order(E, gs, mort_l, N, S, species, system, iota, perm0, sp0);
-  sort_pairs(st, N, n_keys - 1, split ? skey : (sp0 ? sp0 : species), g.species.p, perm0 ? perm0 : iota, perm, gs);
+  if (morton_wanted(E, N)) morton_order(E, gs, mort_l, N, S, split ? skey : species, system, iota, perm0, sp0);
+  sort_pairs(st, N, n_keys - 1, sp0 ? sp0 : split ? skey : species, g.species.p, perm0 ? perm0 : iota, perm, gs);
   g.node_perm.ensure(size_t(N));
   k_widen<<<nblocks(N, 256), 256, 0, st>>>(N, perm, g.node_perm.p);
   k_scatter_inv<<<nblocks(N, 256), 256, 0, st>>>(N, perm, inv);
@@ -877,10 +877,10 @@ bool build_graph_counts_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t
     skey = gs.get(5, skey_l, size_t(N));
     k_split_key<<<nblocks(N, 256), 256, 0, st>>>(N, E.owned_rows, E.n_elements, species, skey);
   }
-  DBuf<char> mort_l;  // (spatial order within each species; not with a domain's owned rows, morton_wanted)
+  DBuf<char> mort_l;  // (spatial order within each key; not with a domain's owned rows, morton_wanted)
   int32_t *perm0 = nullptr, *sp0 = nullptr;
-  if (!split && morton_wanted(E, N)) morton_order(E, gs, mort_l, N, S, species, system, iota, perm0, sp0);
-  sort_pairs(st, N, n_keys - 1, split ? skey : (sp0 ? sp0 : species), g.species.p, perm0 ? perm0 : iota, perm, gs);
+  if (morton_wanted(E, N)) morton_order(E, gs, mort_l, N, S, split ? skey : species, system, iota, perm0, sp0);
+  sort_pairs(st, N, n_keys - 1, sp0 ? sp0 : split ? skey : species, g.species.p, perm0 ? perm0 : iota, perm, gs);
   g.node_perm.ensure(size_t(N));
   k_widen<<<nblocks(N, 256), 256, 0, st>>>(N, perm, g.node_perm.p);
   g.system.ensure(size_t(N));

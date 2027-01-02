@@ -396,7 +396,7 @@ Change settings on `model.engine`. Inspect [Capability matrix](capabilities.md) 
 | `recompute_inputs` | CUDA `True`, HIP `False` | Rebuild graph-derived inputs just before a replaying tiled layer's backward pass. |
 | `keep_tiles` | Automatic | Keep (1) or recompute (0) intermediate values in tiled CUDA or HIP runs. |
 | `tile_host_keep` | HIP `0` | Copy replayable tile intermediates to host memory automatically (−1), never (0) or whenever eligible (1). |
-| `host_offload` | CUDA `-1`, HIP `0` | Move eligible tiled inputs to pinned host memory automatically (−1), never (0) or whenever eligible (1). |
+| `host_offload` | CUDA `-1`, HIP `0` | Move eligible tiled inputs to pinned host memory automatically (−1), never (0) or whenever eligible (1). With −1, cells that can run in [bricks](../guide/large-systems.md#cells-that-do-not-fit-in-tiles) do that instead. |
 | `memory_report()` | — | Inspect engine allocations by category. Some diagnostics overlap. |
 | `release_workspace()` | — | Release per-call buffers. The next evaluation allocates the buffers it needs. |
 | `set_options(spline, tol, budget, rmin=0.4)` | — | Change radial mode and table options after loading. |
@@ -469,6 +469,11 @@ slow call and once in 64 calls. Two threads on one core are separated, as the wa
 second one can make a call take a hundred times as long, and the kernel may need seconds to
 move it. No thread is bound to a core by this, and threads that you bind, as with
 `OMP_PROC_BIND=close`, stay where they are. `TM_SEPARATE_THREADS=0` turns it off.
+
+PyTorch with MKL sets the OpenMP count of the process to `MKL_NUM_THREADS`, whatever
+`OMP_NUM_THREADS` says, and many batch systems export `MKL_NUM_THREADS=1`. Unset it before
+Python starts. TurboMACE warns when a CPU model, or a CUDA model that evaluates a cell in
+bricks, would run on fewer threads than `OMP_NUM_THREADS` because of it.
 
 ## Warnings and fallbacks
 

@@ -142,6 +142,42 @@ def test_model_thread_count_matches_omp_num_threads():
         assert ref[precision, -1]["omp_before"] == ref[precision, -1]["omp_after"] == n, ref
 
 
+LOWERED = r"""
+import json, warnings
+import torch
+from support.helpers import make_model
+from turbomace import _core, load
+from turbomace.export.mace_export import export_model
+
+prog = export_model(make_model())
+found = []
+for options in (dict(num_threads=2), {}, {}):
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always")
+        load(prog, **options)
+    found.append([str(w.message) for w in seen if "MKL_NUM_THREADS" in str(w.message)])
+print(json.dumps(dict(threads=_core.num_threads(), found=found)))
+"""
+
+
+@pytest.mark.parametrize("omp,mkl,warns", [("3", "1", True), ("3", None, False), ("1", "3", False), (None, "1", False)])
+def test_warns_when_torch_lowers_the_thread_count(omp, mkl, warns):
+    """PyTorch with MKL replaces OMP_NUM_THREADS by MKL_NUM_THREADS. One warning per process, and none for a model with
+    its own count."""
+    import torch
+
+    if not torch.backends.mkl.is_available():
+        pytest.skip("this PyTorch does not use MKL")
+    env = {k: v for k, v in (("OMP_NUM_THREADS", omp), ("MKL_NUM_THREADS", mkl)) if v}
+    out = json.loads(run_python(LOWERED, env=python_env(env, remove=("OMP_NUM_THREADS", "MKL_NUM_THREADS"))
+                                ).stdout.splitlines()[-1])
+    own, first, second = out["found"]
+    if warns and out["threads"] != 1:
+        pytest.skip("this PyTorch leaves the OpenMP count alone")
+    assert own == [] and second == [] and len(first) == warns, out
+    assert not warns or "OMP_NUM_THREADS=3" in first[0]
+
+
 def test_num_threads_argument():
     from support.helpers import make_model
     from turbomace import load

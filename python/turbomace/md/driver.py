@@ -33,7 +33,7 @@ import torch
 from .. import _core
 from .._batching import (_atom_budget, _element_groups, _halved_budget,
                          _is_device_oom, _set_present_elements, _structure_list, _validate_batch_limits)
-from .._bricks import HostModel, may_cut, starts_cut
+from .._bricks import HostModel, before_offload, may_cut, starts_cut
 from .._driver_graph import EngineReserve
 from .._env import env_off, env_set
 from .._evaluation import BatchedEvaluator, make_evaluator
@@ -1049,6 +1049,7 @@ class MD(_SimulationConfig):
                     run.run()
                     cut += run.cut
                 if cut:  # state in host memory, no list to keep
+                    EngineReserve(tm, dev).close()  # (of a run on the device that did not fit)
                     _BatchedMDRun(cut, HostModel(tm), torch.device("cpu"), "cpu", dict(cfg, skin=0.0), None, 1,
                                   structures, results, stats).run()
         finally:
@@ -1276,7 +1277,8 @@ class _BatchedMDRun:
         if self.kind == "hip" and self.dev.type == "cuda":
             with torch.cuda.device(self.dev):
                 return self._run_batch(items)
-        return self._run_batch(items)
+        with before_offload(self.tm, 0 if len(items) > 1 or self.cfg.get("units") else items[0].n):
+            return self._run_batch(items)
 
     def _run_batch(self, items):
         steps = self.cfg["steps"]

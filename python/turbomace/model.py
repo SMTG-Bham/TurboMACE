@@ -29,7 +29,7 @@ from . import _cuda_io
 from ._env import env_get, env_is, env_off, env_set, env_str
 from ._graph_version import next_graph_version
 from ._memory import _is_oom
-from ._threads import omp_threads
+from ._threads import omp_threads, warn_if_lowered
 from ._stress import stress_volume, stress_volumes
 from ._hip_backend import serialized as _hip_serialized
 from .lowering import _f64, _lin_fold_enabled, lower
@@ -710,6 +710,8 @@ class TurboMACE:
             self._auto_compute = evaluate
         if num_threads is not None:
             self.num_threads = num_threads
+        elif self.device == "cpu":
+            warn_if_lowered()
 
     @property
     def bricks(self):
@@ -721,9 +723,10 @@ class TurboMACE:
         60 bytes per atom beside the structure. Results equal those of an ordinary call to rounding.
 
         ``"auto"`` (the default): a CUDA call cuts a structure of 131,072 atoms or more that does not fit on the GPU
-        in tiles with their inputs in host memory. The model remembers the size that did not fit. ``0``: never, such
-        a call raises. A positive number: always, with at most this many atoms in a brick with its surroundings (CPU
-        and CUDA).
+        in tiles. The model remembers the size that did not fit. With only a few GB of free GPU memory, where bricks
+        would be small and slow, the tiles first keep their inputs in host memory. ``0``: never, tiles always do that,
+        and a call that still does not fit raises. A positive number: always, with at most this many atoms in a brick
+        with its surroundings (CPU and CUDA).
 
         For models without long-range terms, external fields, joint embeddings, several heads or dispersion.
         """
@@ -2970,22 +2973,26 @@ class TurboMACE:
                 n += len(atoms_list[stop])
                 stop += 1
             may_cut = stop - start == 1 and not atom_virial and _bricks.may_cut(self, n)
-            cut = may_cut and _bricks.starts_cut(self, n)
+            cut, refused = may_cut and _bricks.starts_cut(self, n), False
             if not cut:
                 try:
-                    parts.append(self._compute_chunk_cuda(atoms_list[start:stop], forces, stress, node_energy,
-                                                          atom_virial))
+                    with _bricks.before_offload(self, n if may_cut else 0):
+                        parts.append(self._compute_chunk_cuda(atoms_list[start:stop], forces, stress, node_energy,
+                                                              atom_virial))
                 except (torch.cuda.OutOfMemoryError, RuntimeError) as exc:
                     if not _is_device_oom("cuda", exc) or stop - start == 1 and not may_cut:
                         raise
-                    # torch's cache only: the engine keeps its arena
-                    _release_device_workspace("cuda", self, workspace=False)
                     if may_cut:
-                        cut, self._brick_atoms = True, n
+                        cut = refused = True
+                        self._brick_atoms = n
                     else:
+                        # torch's cache only: the engine keeps its arena
+                        _release_device_workspace("cuda", self, workspace=False)
                         budget = _halved_budget(n)
                         continue
             if cut:  # outside the handler, so the failed call's tensors are gone
+                if refused:
+                    _bricks.make_room(self)
                 parts.append(_bricks.compute(self, atoms_list[start], forces, stress, node_energy))
             start = stop
         res = (parts[0] if cut and len(parts) == 1 else

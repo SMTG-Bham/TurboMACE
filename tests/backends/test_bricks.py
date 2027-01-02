@@ -1,6 +1,7 @@
 """A structure cut into bricks (turbomace._bricks): the sums over the bricks are the results of the whole structure, and
 only a structure that does not fit on the device takes this path."""
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -9,10 +10,14 @@ import torch
 from ase import Atoms
 
 from support.devices import skip_unless_cuda
+from support.helpers import make_model
+from support.process_helpers import python_env, run_python
 from turbomace import _bricks, _core
+from turbomace.export.mace_export import export_model
 from turbomace.model import Graph, TurboMACE
 from turbomace.neighbors import batched_neighbor_list
 
+ROOT = Path(__file__).resolve().parents[2]
 SHAPES = {  # atoms along the axes, shear, periodic axes
     "crystal": ((6, 5, 5), 0.0, (1, 1, 1)),
     "sheared": ((6, 5, 5), 0.3, (1, 1, 1)),
@@ -24,7 +29,7 @@ SHAPES = {  # atoms along the axes, shear, periodic axes
 
 
 def structure(numbers, shape, seed=0):
-    dims, shear, pbc = SHAPES[shape]
+    dims, shear, pbc = SHAPES.get(shape, shape)
     rng = np.random.default_rng(seed)
     x = (np.stack(np.meshgrid(*map(np.arange, dims), indexing="ij"), -1).reshape(-1, 3) + 0.5) * 2.4
     cell = np.diag(np.array(dims) * 2.4)
@@ -144,6 +149,12 @@ def test_when_a_call_starts_in_bricks(variant_cases, monkeypatch):
     model._brick_atoms = 200_000  # a cell of this size did not fit
     assert not _bricks.starts_cut(model, 199_999) and _bricks.starts_cut(model, 200_000)
     assert not _bricks.may_cut(model, 131_071)
+    model.engine = SimpleNamespace(_refuse_offload=False)
+    for atoms, refuses in ((200_000, True), (131_071, False)):
+        with pytest.raises(MemoryError), _bricks.before_offload(model, atoms):  # bricks come before the host offload
+            assert model.engine._refuse_offload == refuses
+            raise MemoryError
+        assert not model.engine._refuse_offload
     unknown = SimpleNamespace(ops=[SimpleNamespace(op="attention")])
     for change, reason in ((dict(dispersion="d3"), "dispersion"), (dict(takes_system_inputs=True), "long-range"),
                            (dict(_head_id=3), "heads"), (dict(program=unknown), "not known .attention")):
@@ -158,9 +169,10 @@ def _device_stand_in(monkeypatch, free, used_per_row, slow_above=1 << 60):
     sizes = []
     monkeypatch.setattr(torch.cuda, "mem_get_info", lambda dev=None: (free, free))
     monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
-    engine = SimpleNamespace(release_workspace=lambda: None, checkpoint_active=False)
+    engine = SimpleNamespace(_release_graph=lambda: None, checkpoint_active=False, reserve_external=0)
     run = object.__new__(_bricks.BrickRun)
-    run.model = SimpleNamespace(is_cuda=True, device="cuda:0", precision="fp32", engine=engine)
+    run.model = SimpleNamespace(is_cuda=True, device="cuda:0", precision="fp32", engine=engine,
+                                _discard_cuda_graph=lambda: None)
     run.rows, run.stats, run._low, run._staging = None, {}, None, None
 
     def one_pass(*args):
@@ -171,7 +183,7 @@ def _device_stand_in(monkeypatch, free, used_per_row, slow_above=1 << 60):
             raise torch.cuda.OutOfMemoryError("CUDA out of memory")
         engine.checkpoint_active = rows > slow_above
         if calibrate is not None:
-            run._low = free - rows * used_per_row
+            run._low = free - engine.reserve_external - rows * used_per_row
             run._resize(rows, calibrate)
         return {"rows": rows}
 
@@ -182,6 +194,12 @@ def _device_stand_in(monkeypatch, free, used_per_row, slow_above=1 << 60):
 def test_brick_sizes_follow_the_device_memory(monkeypatch):
     evaluate = lambda run, **kw: run.evaluate(None, None, None, None, **kw)["rows"]  # noqa: E731
     free = 40 * 2**30
+    run, sizes = _device_stand_in(monkeypatch, free, 6e4)
+    run.model.engine.reserve_external = free // 2  # the caller's
+    assert evaluate(run) == pytest.approx(0.4 * free / 6e4, rel=0.01) and len(sizes) == 1
+    run, sizes = _device_stand_in(monkeypatch, free, 6e4)
+    run.model.engine.reserve_external = 2 * free  # more than there is: the first guess stays
+    assert evaluate(run) == 4096 and len(sizes) == 1
     run, sizes = _device_stand_in(monkeypatch, free, 2e4)  # a small model: larger bricks than the first guess
     assert evaluate(run) == pytest.approx(0.8 * free / 2e4, rel=0.01) and len(sizes) == 2
     assert evaluate(run) == sizes[1] and len(sizes) == 3  # kept
@@ -225,6 +243,90 @@ def test_cuda_bricks_match_one_call(precision, variant_cases, monkeypatch):
             got = run.evaluate(atoms.positions, model.species_of(atoms.numbers), atoms.cell.array, atoms.pbc,
                                node_energy=True, max_rows=rows)
             assert_same(got, ref, len(atoms), 1e-12 if precision == "fp64" else 2e-6)
+
+
+@pytest.mark.cuda
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_cuda_bricks_come_before_the_host_offload(precision, variant_cases, monkeypatch):
+    model = _on_cuda(variant_cases, monkeypatch, precision)
+    atoms = structure(model.atomic_numbers, ((60, 60, 40), 0.0, (1, 1, 0)))
+    ref, engine = whole(model, atoms), model.engine
+    tol = (1e-11 if precision == "fp64" else 2e-5) * max(1.0, np.abs(ref["forces"]).max())  # as assert_same
+
+    def first_call(**kw):
+        engine.release_workspace()
+        torch.cuda.empty_cache()
+        return model.compute(atoms, **kw)
+
+    model.bricks = 0
+    low, high = 0, torch.cuda.mem_get_info()[1]  # what the plan may not use: the least with which no tiles fit
+    while high - low > 1 << 20:
+        engine.reserve_external = (low + high) // 2
+        first_call()
+        low, high = (low, (low + high) // 2) if engine.host_offload_active else ((low + high) // 2, high)
+    engine.reserve_external, graph = high + (8 << 20), engine.memory_report()["graph"]
+    for bricks, offloads in ((0, True), ("auto", False), (0, True)):
+        model.bricks = bricks
+        for call in (first_call, lambda **kw: model.compute(atoms, **kw)):  # (the second keeps the choice)
+            got = call(node_energy=True)
+            what = bricks, high >> 20, getattr(model._brick_run, "stats", None), engine.memory_report()
+            assert engine.host_offload_active == offloads == (model._brick_run is None), what
+            np.testing.assert_allclose(got["forces"], ref["forces"], atol=tol)
+            np.testing.assert_allclose(got["energy"], ref["energy"], rtol=1e-9)
+        assert offloads or engine.memory_report()["graph"] < graph / 2  # the whole structure's was given back
+        assert model._brick_atoms == (None if offloads else len(atoms)) and not engine._refuse_offload
+
+
+_CORE = r"""
+import os
+import sys
+from backends.test_bricks import assert_same, structure, whole
+from turbomace import _bricks, load
+
+reaches = sys.argv[2] == "1"
+for precision in ("fp64", "fp32", "mixed"):
+    model = load(sys.argv[1], device="cuda", precision=precision)
+    atoms = structure(model.atomic_numbers, ((22, 22, 22), 0.0, (1, 1, 0)))
+    args = atoms.positions, model.species_of(atoms.numbers), atoms.cell.array, atoms.pbc
+    ref = whole(model, atoms)
+    for blocks, last in (("", "1"), ("", "0"), ("7", "1"), ("7", "0"), ("", "1")):
+        os.environ["TM_CONV_BLOCKS"], os.environ["TM_LAST_BLOCKS"] = blocks, last
+        run = _bricks.BrickRun(model)
+        got = run.evaluate(*args, node_energy=True, max_rows=8000)
+        report = model.engine.memory_report()
+        what = precision, blocks, last, run.stats, report["core_rows"], report["last_blocks"]
+        assert run.stats["bricks"] > 1 and run.stats["max_rows"] > 4096, what
+        assert run.stats["skips"] == (last == "1" and reaches), what
+        assert report["last_blocks"] == (0 if not run.stats["skips"] else 7 if blocks else 1), what
+        assert_same(got, ref, len(atoms), 1e-12 if precision == "fp64" else 2e-6)
+    del os.environ["TM_CONV_BLOCKS"], os.environ["TM_LAST_BLOCKS"]
+    graph = whole(model, atoms)  # a whole graph afterwards keeps nothing of the bricks
+    assert_same(graph, ref, len(atoms), 1e-13 if precision == "fp64" else 1e-6)
+"""
+
+
+@pytest.mark.cuda
+@pytest.mark.parametrize("variant, deterministic", [
+    *((v, "0") for v in ("residual", "density", "agnesi_zbl", "hidden_l2", "nonlinear", "three_layers", "one_layer", "wide")),
+    ("residual", "1")])
+def test_cuda_last_layer_leaves_out_the_surroundings(tmp_path, variant_cases, variant, deterministic):
+    """The last layer of a brick runs for the brick's own atoms only: in one block of them, or in those of
+    TM_CONV_BLOCKS. Elsewhere (one layer, the fixed-point sums of deterministic runs) all rows run with weights. "wide"
+    has the channels and the cutoff of the published medium models. On SM80 in fp32 its last layer sets the gradients of
+    its edges instead of adding to zeros, and the edges of the other rows must get theirs zeroed."""
+    skip_unless_cuda()
+    if variant == "wide":
+        program = export_model(make_model(seed=9, hidden="128x0e+128x1o", zs=(8, 22, 38), r_max=6.0,
+                                          radial_MLP=(64, 64, 64)))
+    else:
+        program = variant_cases(variant)[0][0]
+    program.save(str(tmp_path / "model.tmace"))
+    reaches = variant != "one_layer" and deterministic == "0"
+    log = run_python(_CORE, tmp_path / "model.tmace", int(reaches), cwd=ROOT, timeout=900,
+                     env=python_env({"TM_DETERMINISTIC": deterministic, "TM_DEBUG": "1" if variant == "wide" else "0"},
+                                    remove=["TM_CONV_BLOCKS", "TM_LAST_BLOCKS", "TM_CONV_ATOMIC", "TM_CONV_FIXED"])).stderr
+    if variant == "wide" and torch.cuda.get_device_capability() == (8, 0):
+        assert "compact joint gradient (block)" in log, log[-2000:]
 
 
 @pytest.mark.cuda

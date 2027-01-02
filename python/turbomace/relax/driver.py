@@ -56,7 +56,7 @@ import torch
 
 from .._batching import (_atom_budget, _copy_atoms, _element_groups, _halved_budget,
                          _is_device_oom, _set_present_elements, _structure_list, _validate_batch_limits)
-from .._bricks import HostModel, may_cut, starts_cut
+from .._bricks import HostModel, before_offload, may_cut, starts_cut
 from .._driver_graph import EngineReserve, _release_for_optimizer, optimizer_work_bytes
 from .._evaluation import BatchedEvaluator, make_evaluator
 from .._segsum import Segments
@@ -815,6 +815,7 @@ class Relaxation(_SimulationConfig):
                         run.run()
                         cut += run.cut
                 if cut:  # state in host memory, no list to keep
+                    EngineReserve(tm, dev).close()  # (of a run on the device that did not fit)
                     _BatchedRelaxRun(cut, HostModel(tm), torch.device("cpu"), torch.float64, "cpu", optimizer, fmax, steps,
                                      cell, 0.0, None, 1, refill, structures, results, stats).run()
         finally:
@@ -1087,12 +1088,13 @@ class _BatchedRelaxRun:
                     fused, fuse = fused_step(b, opt, self.fmax, self.max_steps, r_list, restraint_virial), False
                     pos, cell = (pos, cell) if fused is None else (fused.pos, fused.cell)
                 rows = b.n_atoms + (3 * len(b.counts) if self.relax_cell else 0)
-                res = batch_evaluator.evaluate(
-                    b, pos, cell, rebuild=rebuild, virial=self.relax_cell, reserve=reserve,
-                    reserve_bytes=optimizer_work_bytes(opt, rows, len(b.counts), max(b.counts) + 3),
-                    node_energy=b.node_e is not None,
-                    **({"out": fused.out} if fused is not None and type(evaluator) is BatchedEvaluator else {}),
-                )
+                with before_offload(self.tm, b.n_atoms if len(b.counts) == 1 else 0):
+                    res = batch_evaluator.evaluate(
+                        b, pos, cell, rebuild=rebuild, virial=self.relax_cell, reserve=reserve,
+                        reserve_bytes=optimizer_work_bytes(opt, rows, len(b.counts), max(b.counts) + 3),
+                        node_energy=b.node_e is not None,
+                        **({"out": fused.out} if fused is not None and type(evaluator) is BatchedEvaluator else {}),
+                    )
             except RuntimeError as exc:
                 if not _is_device_oom(self.kind, exc):
                     raise

@@ -9,8 +9,8 @@ approximated: the sums are those of one call, in another order.
 Only one brick is on the device at a time. Positions, forces and the sorted atom list (about 4 bytes per atom) stay in
 host memory, so the size of the structure is limited by host memory and time alone.
 
-:attr:`TurboMACE.bricks <turbomace.TurboMACE.bricks>` decides when: by default a CUDA call takes this path after the tiles
-with their host offload ran out of memory.
+:attr:`TurboMACE.bricks <turbomace.TurboMACE.bricks>` decides when: by default a CUDA call takes this path where the tiles
+do not fit on the GPU. Keeping their inputs in host memory, the other way, takes longer and far more host memory.
 """
 
 from __future__ import annotations
@@ -23,16 +23,17 @@ from typing import NamedTuple
 import numpy as np
 
 from ._graph_version import next_graph_version
-from ._threads import omp_threads
+from ._threads import omp_threads, warn_if_lowered
 from .neighbors import _open_frame
 
-__all__ = ["BrickRun", "HostModel", "layers_of", "unsupported", "may_cut", "starts_cut", "compute"]
+__all__ = ["BrickRun", "HostModel", "layers_of", "unsupported", "may_cut", "starts_cut", "make_room", "compute"]
 
 # Bytes of device memory per atom of a brick, halo included, for the first guess of a brick's size. The first brick
 # measures it, and the size follows (BrickRun._resize).
 _ROW_BYTES = {"fp32": 6.0e4, "mixed": 6.0e4, "fp64": 1.2e5}
 _FILL = 0.8  # of the free device memory: lists and sorts need some for a moment
 _FEWEST_ATOMS = 1 << 17  # a smaller structure that does not fit on the GPU is not helped by bricks
+_FEWEST_ROWS = 1 << 12  # in the first guess: less only where that does not fit
 _MOST_ROWS = 1 << 23  # a larger brick saves less than 5% of the halo work, and its edges must fit in 31 bits
 
 
@@ -70,6 +71,43 @@ def may_cut(model, n_atoms: int) -> bool:
             and unsupported(model) is None)
 
 
+@contextlib.contextmanager
+def before_offload(model, n_atoms: int):
+    """Inside, a call on one structure of ``n_atoms`` raises the out-of-memory error where its tiles would need host
+    memory for their inputs, if bricks can take over."""
+    if not may_cut(model, n_atoms):
+        yield
+        return
+    model.engine._refuse_offload = True
+    try:
+        yield
+    finally:
+        model.engine._refuse_offload = False
+
+
+def make_room(model):
+    """Give back all that the engine keeps from the last structure, its graph too: the buffers only grow, and those of a
+    structure that did not fit would stay beside every brick."""
+    from ._batching import _release_device_workspace
+
+    model._discard_cuda_graph()
+    model.engine._release_graph()
+    _release_device_workspace("cuda", model, workspace=False)
+
+
+def _free(model) -> int:
+    """Free device memory, less what the caller keeps beside the engine."""
+    import torch
+
+    return torch.cuda.mem_get_info(torch.device(model.device))[0] - model.engine.reserve_external
+
+
+def _widest_input(model) -> int:
+    """Numbers per atom that enter the widest convolution."""
+    return max((sum(mul * (2 * l + 1) for mul, l, _ in op.attrs["irreps_in"]) for op in model.program.ops
+                if op.op == "conv" and "irreps_in" in op.attrs), default=0)
+
+
 def starts_cut(model, n_atoms: int) -> bool:
     """Whether a structure runs in bricks without trying the device first: ``model.bricks`` is a number, this many
     atoms did not fit before, or they cannot fit."""
@@ -84,10 +122,8 @@ def starts_cut(model, n_atoms: int) -> bool:
     # memory. A call that is known to fail would fill host memory first.
     import torch
 
-    width = max((sum(mul * (2 * l + 1) for mul, l, _ in op.attrs["irreps_in"]) for op in model.program.ops
-                 if op.op == "conv" and "irreps_in" in op.attrs), default=0)
     total = torch.cuda.mem_get_info(torch.device(model.device))[1]
-    return n_atoms * width * (8 if model.precision == "fp64" else 4) > total
+    return n_atoms * _widest_input(model) * (8 if model.precision == "fp64" else 4) > total
 
 
 def _run_of(model) -> "BrickRun":
@@ -117,6 +153,8 @@ class HostModel:
         self.model, self.r_max, self.precision = model, model.r_max, model.precision
         self.meta, self.species_of = model.meta, model.species_of
         self.run = _run_of(model)
+        if model.is_cuda:
+            make_room(model)
 
     def _batched_evaluator(self, structures, r_list, stats, *, fixed_cell=False):
         return _HostEvaluator(self, stats)
@@ -196,12 +234,14 @@ class BrickRun:
         reason = unsupported(model)
         if reason:
             raise NotImplementedError(f"a structure in bricks cannot have {reason}")
+        warn_if_lowered()  # the host sorts the atoms and cuts the bricks
         self.model = model
         self.layers = layers_of(model.program)
         self.profile = False  # time the parts of a CUDA brick (waits for the device after each)
         self.rows = None  # atoms per brick that fitted (automatic size)
         self.stats: dict = {}
         self._staging = None
+        self._grid = None  # the atoms of this evaluation, sorted
         self._most = _MOST_ROWS
         self._low = None  # least free device memory seen, while the size is being found
 
@@ -210,22 +250,25 @@ class BrickRun:
         """Energy, forces and ``dE_dstrain`` of one structure, as :meth:`TurboMACE.compute_graph` returns them for a
         batch of one. ``positions`` (float64) and ``species`` (int32) are host arrays; ``out`` is an optional float64
         array for the forces; ``max_rows`` the atoms of the largest brick, its halo included."""
-        args = positions, species, cell, pbc, forces, virial, node_energy, out
+        try:
+            return self._evaluate(max_rows, positions, species, cell, pbc, forces, virial, node_energy, out)
+        finally:
+            self._grid = None
+
+    def _evaluate(self, max_rows, *args):
         model = self.model
         if max_rows is not None or not model.is_cuda:
             return self._pass(*args, int(max_rows or _MOST_ROWS))
         import torch
 
-        from ._batching import _is_device_oom, _release_device_workspace
+        from ._batching import _is_device_oom
 
-        dev = torch.device(model.device)
-        kind = "cuda"
         found = self.rows is not None
         if not found:
-            _release_device_workspace(kind, model)
+            make_room(model)
             self._most = _MOST_ROWS
-            free = torch.cuda.mem_get_info(dev)[0]
-            self.rows = int(min(_MOST_ROWS, max(1 << 12, _FILL * free / _ROW_BYTES[model.precision])))
+            free = _free(model)
+            self.rows = int(min(_MOST_ROWS, max(_FEWEST_ROWS, _FILL * free / _ROW_BYTES[model.precision])))
         tries = 0
         while True:
             error = None
@@ -236,7 +279,7 @@ class BrickRun:
             except _Resize as again:
                 self.rows = again.rows
             except (torch.cuda.OutOfMemoryError, RuntimeError) as exc:
-                if not _is_device_oom(kind, exc):
+                if not _is_device_oom("cuda", exc):
                     self.rows = self.rows if found else None
                     raise
                 if not self.stats.get("fits", True):  # the smallest boxes
@@ -249,7 +292,7 @@ class BrickRun:
                 del error
                 self.rows, found = max(1, int(0.6 * min(self.rows, self.stats.get("max_rows", self.rows)))), True
             self._staging = None
-            _release_device_workspace(kind, model)
+            make_room(model)
 
     def _resize(self, rows, free):
         """After the first brick of ``rows`` atoms, with ``free`` bytes before it: a better size for the bricks, if they
@@ -257,7 +300,7 @@ class BrickRun:
         used = max(1, free - self._low) / rows
         if getattr(self.model.engine, "checkpoint_active", False):  # it runs its layers twice to save memory
             self._most = int(0.7 * rows)
-        best = int(min(self._most, _FILL * free / used))
+        best = int(min(self._most, max(_FEWEST_ROWS, _FILL * free / used)))
         if best < 0.8 * rows or best > 1.25 * rows and self.stats["bricks"] > 4:
             raise _Resize(best)
 
@@ -280,7 +323,10 @@ class BrickRun:
 
         self._lap = lap
         with omp_threads(self.model):
-            grid = _core.Bricks(positions, _lattice(cell, pbc), [bool(p) for p in pbc], r_max, r_max, self.layers)
+            grid = self._grid  # (sorted already, where the bricks get another size)
+            if grid is None:
+                grid = self._grid = _core.Bricks(positions, _lattice(cell, pbc), [bool(p) for p in pbc], r_max, r_max,
+                                                 self.layers)
             fits = grid.cut(max_rows)
         lap("sort")
         self.stats = dict(bricks=len(grid), rows=grid.total_rows, max_rows=grid.max_rows, fits=fits,
@@ -398,7 +444,7 @@ class BrickRun:
 
         def lap(name):
             if self._low is not None:
-                self._low = min(self._low, torch.cuda.mem_get_info(dev)[0])
+                self._low = min(self._low, _free(model))
             if self.profile:
                 torch.cuda.synchronize(dev)
             self._lap(name)
@@ -413,24 +459,25 @@ class BrickRun:
                                             receiver_limit=shells[-2], trusted_system=True, with_system=False,
                                             host_extent=(x.numpy(), np.array([n])))
         lap("list")
-        version = next_graph_version()
+        version, engine = next_graph_version(), model.engine
         system = system.to(torch.int32)
-        model.prepare_graph(species, system, s, r, sh, 1, version, positions=pos)
-        self.stats["edges"] = self.stats.get("edges", 0) + len(s)
-        del s, r, sh
-        if n >= _CUDA_RELEASE_CACHE_ATOMS:
-            torch.cuda.empty_cache()  # the list's blocks, for the engine's buffers
-        lap("graph")
-        weights = torch.zeros(n, dtype=torch.float64, device=dev)
-        weights[:shells[0]] = 1.0
-        tile_rows = model.engine.tile_rows
+        tile_rows = engine.tile_rows
         try:
-            model.engine.tile_rows = 0  # weighted calls run untiled
-            model.engine._set_repeated_weights(weights.data_ptr(), n)
+            engine.tile_rows = 0
+            engine._refuse_offload = self.stats["fits"]  # a smaller brick is faster
+            engine._set_core_rows(shells[0], n)  # the energy of these atoms, whose surroundings skip the last layer
+            model.prepare_graph(species, system, s, r, sh, 1, version, positions=pos)
+            self.stats["edges"] = self.stats.get("edges", 0) + len(s)
+            del s, r, sh
+            if n >= _CUDA_RELEASE_CACHE_ATOMS:
+                torch.cuda.empty_cache()  # the list's blocks, for the engine's buffers
+            lap("graph")
             res = model.compute_torch(pos, species, system, None, None, None, 1, version, forces=forces, virial=virial,
                                       node_energy=node_energy, cells=torch.as_tensor(cell, device=dev),
                                       check_geometry=True)
             lap("compute")
+            if shells[0] < n:
+                self.stats["skips"] = self.stats.get("skips", True) and engine.memory_report()["core_rows"] == 1
             if forces:
                 f = slot.forces[:n]
                 f.copy_(res.pop("forces"))
@@ -440,8 +487,9 @@ class BrickRun:
             lap("download")
             return res
         finally:
-            model.engine._set_repeated_weights(0, 0)
-            model.engine.tile_rows = tile_rows
+            engine._set_core_rows(-1, -1)
+            engine._refuse_offload = False
+            engine.tile_rows = tile_rows
 
 
 @contextlib.contextmanager

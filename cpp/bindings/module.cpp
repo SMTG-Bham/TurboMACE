@@ -93,6 +93,7 @@ void bind_cuda_engine(nb::module_& m, const char* name) {
       .def_prop_rw("host_offload", &Engine::host_offload, &Engine::set_host_offload)
       .def_prop_rw("reserve_external", &Engine::reserve_external, &Engine::set_reserve_external)
       .def_prop_ro("host_offload_active", &Engine::host_offload_active)
+      .def_prop_rw("_refuse_offload", &Engine::refuse_offload, &Engine::set_refuse_offload)
       .def_prop_rw("halo_overlap", &Engine::halo_overlap, &Engine::set_halo_overlap)
       .def_prop_rw("conv_ghbuf", &Engine::conv_ghbuf, &Engine::set_conv_ghbuf)
       .def_prop_ro("conv_ghbuf_active", &Engine::conv_ghbuf_active)
@@ -114,6 +115,7 @@ void bind_cuda_engine(nb::module_& m, const char* name) {
       .def_prop_rw("node_virial", &Engine::node_virial, &Engine::set_node_virial)
       .def_prop_rw("regen_edges", &Engine::regen_edges, &Engine::set_regen_edges)
       .def("set_owned_rows", &Engine::set_owned_rows, nb::arg("n_owned"), nb::arg("n_total"))
+      .def("_set_core_rows", &Engine::set_core_rows, nb::arg("n_core"), nb::arg("n_total"))
       // per-atom virials: [N][9] float64 at device address ptr (0: off), written by the calls while set
       .def("set_atom_virial_output", &Engine::set_atom_virial_output, nb::arg("ptr"))
       .def(
@@ -224,6 +226,7 @@ void bind_cuda_engine(nb::module_& m, const char* name) {
       .def_prop_ro("graph_owned", &Engine::graph_owned)
       .def("set_static_io", &Engine::set_static_io)
       .def("release_workspace", &Engine::release_workspace, nb::call_guard<nb::gil_scoped_release>())
+      .def("_release_graph", &Engine::release_graph, nb::call_guard<nb::gil_scoped_release>())
       .def("share_workspace", &Engine::share_workspace, nb::arg("other"), nb::call_guard<nb::gil_scoped_release>())
       .def("set_input_ptr", &Engine::set_input_ptr, nb::arg("value_id"), nb::arg("ptr"), nb::arg("n"),
            nb::arg("per_system") = false)

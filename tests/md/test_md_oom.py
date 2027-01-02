@@ -195,7 +195,11 @@ def test_a_run_that_does_not_fit_goes_on_in_bricks(zbl_model, monkeypatch, injec
     ref = MD._run_with_options([atoms], zbl_model, **kw)[0]
     injected_oom(zbl_model, at_call, repeat=True)
     monkeypatch.setattr(driver, "may_cut", lambda model, n: n == len(atoms))
+    order, host_model = [], driver.HostModel  # the bricks have the memory that the engine left for the first run
+    monkeypatch.setattr(driver.EngineReserve, "close", lambda self: order.append("reserve"))
+    monkeypatch.setattr(driver, "HostModel", lambda model: order.append("bricks") or host_model(model))
     got, stats = MD._run_with_options([atoms], zbl_model, return_stats=True, **kw)
+    assert order == ["reserve", "bricks", "reserve"]
     assert stats.oom_retries == 2 and not got[0].failed and got[0].steps == 6
     np.testing.assert_allclose(got[0].atoms.positions, ref.atoms.positions, rtol=1e-11, atol=1e-11)
     for name in ref.log.dtype.names:
