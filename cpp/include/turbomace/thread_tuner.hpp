@@ -24,8 +24,8 @@ class ThreadTuner {
   static constexpr double kGain = 0.95;      // fewer threads have to take less than this part of the time
   static constexpr double kNear = 1.15;      // about the same time: a quarter of the threads may still save some
   static constexpr double kLoops = 150;      // calls longer than this many empty loops keep all threads
-  static constexpr int kAgain = 32;          // calls until the neighbours of the chosen count are tried again, as the
-  static constexpr int kAgainMost = 4096;    // load of the machine changes: twice as many each time, up to this,
+  static constexpr int kAgain = 1024;        // calls until the neighbours of the chosen count are tried again, as the
+  static constexpr int kAgainMost = 65536;   // load of the machine changes: twice as many each time, up to this,
   static constexpr double kStalled = 3.0;    // or at once after kTimed + 1 calls in a row of this many times the best time
   static constexpr size_t kGraphs = 32;      // remembered graph sizes
 

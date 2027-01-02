@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
+#include <cstdlib>
 #include <vector>
 
 #ifdef TURBOMACE_OPENMP
@@ -90,7 +92,8 @@ inline double empty_loop_ms(int threads) {
 
 class ThreadPool {
  public:
-  static constexpr int kSettle = 8;       // calls that want fewer threads before they get them
+  static constexpr int kSteady = 100;     // calls on one structure before their number of threads is searched
+  static constexpr int kNewGraph = 8;     // such calls that a new neighbour list costs
   static constexpr int kLooks = 3;        // calls whose threads are looked at after a change of their number,
   static constexpr int kLookAgain = 64;   // and one in so many calls
   static constexpr double kSlow = 2.0;    // or after a call that took this many times as long as usual
@@ -102,21 +105,17 @@ class ThreadPool {
     return pool;
   }
 
-  // The number of threads, at most `most`, for a call that would be fastest with `want`. libgomp ends the threads that a
-  // loop leaves out and starts them again for the next larger loop, which takes milliseconds on a large node. So a call
-  // gets more threads at once, but fewer only after kSettle calls that want fewer: a program that goes back and forth
-  // between structures, models or kinds of calls keeps one number.
-  int settle(int want, int most) {
-    if (want > threads_ || threads_ > most) {
-      fewer_ = 0;
-    } else if (want == threads_) {
-      fewer_ = std::max(0, fewer_ - 1);
-    } else if (++fewer_ < kSettle) {
-      return threads_;
+  // Whether the calls of this thread are a long run on one structure, as in MD: kSteady calls of one engine on a graph
+  // of about the same size, with a new neighbour list in a few of them only. libgomp ends the threads that a loop leaves
+  // out and starts them again for the next larger loop, which takes milliseconds on a large node. A program that goes
+  // back and forth between structures, models or other loops therefore keeps one number of threads.
+  bool steady(const void* engine, int64_t work, bool new_graph) {
+    if (engine != engine_ || 4 * std::llabs(work - work_) > work_) {
+      engine_ = engine, work_ = work, steady_ = 0;
     } else {
-      fewer_ = 2 * kSettle;  // the search for the best number goes on at once
+      steady_ = std::clamp(steady_ + (new_graph ? -kNewGraph : 1), 0, 2 * kSteady);
     }
-    return want;
+    return steady_ >= kSteady;
   }
 
   // Before a call on `threads` threads: separates them if two share a core.
@@ -145,7 +144,9 @@ class ThreadPool {
     if (++again_ > kLooks) pause_ = std::min(kMostPause, 1 << std::min(again_ - kLooks, 10));  // it does not help
   }
 
-  int threads_ = 0, fewer_ = 0, looks_ = 0, pause_ = 0, again_ = 0;
+  const void* engine_ = nullptr;
+  int64_t work_ = 0;
+  int threads_ = 0, steady_ = 0, looks_ = 0, pause_ = 0, again_ = 0;
   unsigned calls_ = 0;
   double usual_ = 0;
 };

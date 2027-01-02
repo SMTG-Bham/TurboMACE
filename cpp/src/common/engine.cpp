@@ -862,8 +862,10 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
                           bool need_virial, double* energy, double* forces, double* virial, double* node_energy) {
   // the calls that decide how many threads are best: not those that build tables
   const bool tune = auto_threads() && num_threads_ == 0 && !halo.on && !need_positions;
-  const int best = tune ? tuner_.choose(N + E, need_forces || need_virial, tm_max_threads(), empty_loop_ms) : 0;
-  chosen_threads_ = tune ? ThreadPool::mine().settle(best, tm_max_threads()) : 0;
+  const bool search = tune && ThreadPool::mine().steady(this, N + E, nl_version < 0 || nl_version != graph_version);
+  chosen_threads_ = !tune    ? 0
+                    : search ? tuner_.choose(N + E, need_forces || need_virial, tm_max_threads(), empty_loop_ms)
+                             : tm_max_threads();
   blas::ThreadScope threads(tune ? chosen_threads_ : num_threads_);  // the call's OpenMP count, the BLAS single-threaded
   struct Tuned {  // records the call's time, also where the function returns early, but not after an exception
     ThreadTuner* tuner;
@@ -877,7 +879,7 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
       if (tuner) tuner->record(ms);
       ThreadPool::mine().note(ms / double(std::max<int64_t>(work, 1)));
     }
-  } tuned{tune && chosen_threads_ == best ? &tuner_ : nullptr, N + E, prepared};
+  } tuned{search ? &tuner_ : nullptr, N + E, prepared};
   outputs_ready = false;
   // Time record: a lap clock charges each interval since the last mark to a stage or an op; nothing is
   // timed with profiling off. The destructor adds the call's wall time (read separately) and counts the call.

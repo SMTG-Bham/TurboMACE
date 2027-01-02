@@ -7,24 +7,19 @@ using turbomace::ThreadPool;
 using turbomace::separate_threads;
 
 int main() {
-  // Runs a call that would be fastest with `want` of at most `most` threads; the number it gets.
-  const auto call = [](ThreadPool& p, int want, int most) {
-    const int n = p.settle(want, most);
-    p.start(n);
-    return n;
-  };
-  {  // more threads at once, fewer after a few calls, and then at once for the rest of a search
+  const int a = 0, b = 0;  // two engines
+  {  // a run on one structure, with a new list now and then
     ThreadPool p;
-    assert(call(p, 4, 4) == 4);
-    for (int i = 1; i < ThreadPool::kSettle; ++i) assert(call(p, 2, 4) == 4);
-    for (int i = 0; i < 3; ++i) assert(call(p, 2, 4) == 2);
-    assert(call(p, 1, 4) == 1);
-    assert(call(p, 4, 4) == 4);
-    assert(call(p, 2, 2) == 2);  // the caller's limit counts at once
+    for (int i = 0; i < ThreadPool::kSteady; ++i) assert(!p.steady(&a, 1000, false));
+    for (int i = 0; i < 1000; ++i) assert(p.steady(&a, 1000 + i % 7, i % 20 == 19));
+    assert(!p.steady(&a, 2000, false));  // another structure
+    assert(!p.steady(&a, 1000, false));
   }
-  {  // back and forth between structures: always the larger number
+  {  // new lists in every call, and back and forth between structures or engines
     ThreadPool p;
-    for (int i = 0; i < 200; ++i) assert(call(p, i % 2 ? 1 : 3, 4) == 3);
+    for (int i = 0; i < 1000; ++i) assert(!p.steady(&a, 1000, true));
+    for (int i = 0; i < 1000; ++i) assert(!p.steady(&a, i % 2 ? 1000 : 2000, false));
+    for (int i = 0; i < 1000; ++i) assert(!p.steady(i % 2 ? &a : &b, 1000, false));
   }
   assert(turbomace::empty_loop_ms(2) > 0);
 

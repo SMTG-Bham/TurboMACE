@@ -444,17 +444,18 @@ engine with a fresh engine and repeats the check after workspace release.
 
 ## Threads
 
-By default a CPU model uses up to `OMP_NUM_THREADS` threads and finds out how many are
-fastest. Waking the threads takes longer with each of them, so a cell of 24 atoms can run
-more than twice as fast on 8 threads as on all 112 cores of a node. The first calls run
-with all threads, then with half of them and so on, for up to three calls each, as long as
-that saves at least 5% of the time. Calls on graphs of about the same size then keep the best
-count. Twice and half as many threads are tried again after 32 calls, and then less and less
-often. `model.engine.host_threads` gives the count of the last call. Calls that take longer
-than 150 empty loops, which is about 3 ms with 96 threads, models with long-range terms,
-domains of a decomposition, D4 and D3 with the three-body term always use all threads. A
-program that goes back and forth between structures, or between two models, keeps the largest
-count that one of them needs, because ending and starting threads takes longer than it saves.
+By default a CPU model uses `OMP_NUM_THREADS` threads, and in a long run on one structure it
+finds out whether fewer are faster. Waking the threads takes longer with each of them, so a
+cell of 24 atoms can run more than twice as fast on 8 threads as on all 112 cores of a node.
+The search starts after 100 calls of one model on graphs of about the same size, as in MD,
+and a new neighbour list counts like 8 calls less. It times half of the threads, then a
+quarter and so on, for up to three calls each, as long as that saves at least 5% of the time.
+The run then keeps the best count, and the counts next to it are tried again after 1,024
+calls and then less and less often. All other calls use all threads, because ending and
+starting threads takes longer than it saves: a program that goes back and forth between
+structures or between two models, calls that take longer than 150 empty loops (about 3 ms
+with 96 threads), models with long-range terms, domains of a decomposition, D4, and D3 with
+the three-body term. `model.engine.host_threads` gives the count of the last call.
 Energies, forces and stress have the same bits with any number of threads, apart from the
 last digits of D4 and the three-body term.
 
