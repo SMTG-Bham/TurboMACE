@@ -127,8 +127,11 @@ Lattice make_lattice(const Geometry& geometry) {
   return lattice;
 }
 
-std::array<int, 3> image_ranges(const Lattice& lattice, const double* positions,
-                                std::size_t n_atoms, double cutoff) {
+namespace {
+
+// With ``shift`` [4 n] for the atoms after they moved by these whole cell vectors into the cell.
+std::array<int, 3> ranges_of(const Lattice& lattice, const double* positions, std::size_t n_atoms, double cutoff,
+                             std::int32_t* shift) {
   std::array<int, 3> ranges{0, 0, 0};
   if (lattice.n_active == 0 || n_atoms == 0) return ranges;
   for (int k = 0; k < 3; ++k) {
@@ -141,6 +144,14 @@ std::array<int, 3> image_ranges(const Lattice& lattice, const double* positions,
         f += positions[3 * i + static_cast<std::size_t>(c)] *
              lattice.inverse[static_cast<std::size_t>(3 * c + k)];
       }
+      if (shift != nullptr) {
+        const double whole = std::floor(f);
+        if (!(std::abs(whole) < (1 << 30))) {
+          fail(ErrorCode::InvalidGeometry, "an atom lies more than 2^30 cells away from the cell");
+        }
+        shift[4 * i + static_cast<std::size_t>(k)] = -static_cast<std::int32_t>(whole);
+        f -= whole;
+      }
       lo = std::min(lo, f);
       hi = std::max(hi, f);
     }
@@ -152,6 +163,18 @@ std::array<int, 3> image_ranges(const Lattice& lattice, const double* positions,
     ranges[static_cast<std::size_t>(k)] = static_cast<int>(bound);
   }
   return ranges;
+}
+
+}  // namespace
+
+std::array<int, 3> image_ranges(const Lattice& lattice, const double* positions, std::size_t n_atoms, double cutoff) {
+  return ranges_of(lattice, positions, n_atoms, cutoff, nullptr);
+}
+
+std::array<int, 3> move_into_cell(const Lattice& lattice, const double* positions, std::size_t n_atoms, double cutoff,
+                                  std::vector<std::int32_t>& shift) {
+  shift.assign(4 * n_atoms, 0);
+  return ranges_of(lattice, positions, n_atoms, cutoff, shift.data());
 }
 
 }  // namespace vanderfast

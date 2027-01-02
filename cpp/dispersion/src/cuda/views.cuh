@@ -58,16 +58,46 @@ struct GeometryView {
   double cell[9];      // lattice vectors as rows (bohr)
 };
 
+// The sites ``(j, n)`` of a graph as integers of as few bits as its atoms and images need: j, then n0, n1 and n2, each
+// from its bound on. The bits beyond 32, which few graphs need, lie in an array of their own.
+struct SiteCode {
+  int atom = 0;              // bits of j
+  int bits[3] = {0, 0, 0};   // of n0, n1 and n2
+  int at[3] = {0, 0, 0};     // their first bits
+  int range[3] = {0, 0, 0};  // bounds of |n0|, |n1| and |n2|
+
+  template <class Word>
+  __host__ __device__ int4 decode(Word word) const {
+    int4 site;
+    int n[3];
+    for (int k = 0; k < 3; ++k) n[k] = static_cast<int>((word >> at[k]) & ((Word(1) << bits[k]) - 1)) - range[k];
+    site.x = static_cast<int>(word & ((Word(1) << atom) - 1));
+    site.y = n[0];
+    site.z = n[1];
+    site.w = n[2];
+    return site;
+  }
+
+  __host__ __device__ unsigned long long encode(const int4& site) const {
+    const int n[3] = {site.y, site.z, site.w};
+    unsigned long long word = static_cast<unsigned long long>(site.x);
+    for (int k = 0; k < 3; ++k) word |= static_cast<unsigned long long>(n[k] + range[k]) << at[k];
+    return word;
+  }
+};
+
 // Directed edges ``(i -> j, n)`` in CSR form. Each row is ordered by radius
 // band so that the CN and ATM views are prefixes of the row.
 struct GraphView {
   const long long* row_ptr;  // [N + 1]
-  const int4* edges;         // {j, n0, n1, n2}
-  const int* len_cn;         // [N] row prefix length of the CN view
-  const int* len_pair;       // [N] row prefix length of the pair view
-  const int* len_atm;        // [N] row prefix length of the ATM view
-  const int* upper;          // [P] row-relative offsets of canonical upper ATM sites; null if the rows hold no others
-  const int* counts;         // [4N] per-row band counts; counts[4 i + 3] upper ATM sites
+  const unsigned* sites;     // {j, n0, n1, n2} in the bits of ``code``
+  const unsigned* high;      // their bits from 32 on; null if all are 0
+  SiteCode code;
+  const int* len_cn;    // [N] row prefix length of the CN view
+  const int* len_pair;  // [N] row prefix length of the pair view
+  const int* len_atm;   // [N] row prefix length of the ATM view
+  const int* upper;     // [P] row-relative offsets of canonical upper ATM sites; null if they are the end of the row
+  const int* counts;    // [4N] per-row band counts; counts[4 i + 3] upper ATM sites
 };
 
 // Per-atom accumulation arena, reset once per evaluation.

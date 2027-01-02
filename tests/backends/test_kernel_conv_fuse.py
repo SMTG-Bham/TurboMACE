@@ -636,7 +636,7 @@ def test_cpu_conv_first_layer(tmp_path, isa):
     _close(*(run(names=("fine",), precisions=("fp64",), **kw) for kw in ({}, dict(TM_CONV_BASIS="0"))), fp64=1e-10)
     _close(got, apart)
     _close(got, run(TM_CONV_ORDER="0"))
-    same = [run("1"), run("16"), run(TM_NODE_RUNS="0"), run(TM_NODE_BLOCK="5", TM_NODE_RUN_MIN="0"), run(TM_PLAN="0")]
+    same = [run("1"), run("16"), run(TM_NODE_RUNS="0"), run(TM_NODE_BLOCK="5"), run(TM_PLAN="0")]
     for k in got:
         precision, name, graph, output = k.split("/")
         for other in same:

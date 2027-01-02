@@ -122,12 +122,13 @@ bool NeighborCache::needs_rebuild(const Geometry& geometry, const Lattice& latti
   return neighbor_rebuild_needed(valid, positions_, pbc_, radius_, inverse_, geometry, lattice, radius, skin);
 }
 
-void NeighborCache::ensure(const Geometry& geometry, const Lattice& lattice, const GeometryView& g,
+void NeighborCache::ensure(const Geometry& geometry, const Lattice& lattice, const GeometryView& g, double4_32a* positions,
                            const std::array<double, kViewCount>& radius,
                            const ContextOptions& options, bool canonical_atm, EvalInfo& info,
                            ContextStats& stats) {
   if (!needs_rebuild(geometry, lattice, radius, options.skin)) {
     info.builder = builder_;
+    graph.move(g, positions);
     return;
   }
   const std::size_t n = geometry.n_atoms;
@@ -135,10 +136,11 @@ void NeighborCache::ensure(const Geometry& geometry, const Lattice& lattice, con
   BandSpec bands = make_bands(radius);
   bands.canonical_atm = canonical_atm ? 1 : 0;
   if (canonical_atm) bands.whole = std::max(bands.view_band[kViewCn], bands.view_band[kViewPair]);
+  if (canonical_atm && bands.whole == 0 && bands.view_band[kViewAtm] >= 0) bands.split = 1;
   for (int k = 0; k < 3; ++k) bands.axis[k] = lattice.inverse[static_cast<std::size_t>(3 * k)];
   const double rmax = std::max({radius[0], radius[1], radius[2]});
   ImageBox box;
-  const std::array<int, 3> range = image_ranges(lattice, geometry.positions, n, rmax);
+  const std::array<int, 3> range = move_into_cell(lattice, geometry.positions, n, rmax, shift_);
   box.images = 1;
   for (int k = 0; k < 3; ++k) {
     box.range[k] = range[static_cast<std::size_t>(k)];
@@ -149,9 +151,11 @@ void NeighborCache::ensure(const Geometry& geometry, const Lattice& lattice, con
       static_cast<long long>(n), "candidate count");
   const bool brute = options.builder == NeighborBuilder::BruteForce ||
                      (options.builder == NeighborBuilder::Auto && candidates <= kBruteForceLimit);
+  graph.set_shift(shift_.data(), n);
+  graph.move(g, positions);
   const double min_r2 =
       brute ? graph.build_brute_force(g, box, bands)
-            : graph.build_cell_bins(g, make_grid(lattice, geometry.positions, n, rmax), bands);
+            : graph.build_cell_bins(g, box, make_grid(lattice, geometry.positions, n, rmax), bands);
   builder_ = brute ? "brute_force" : "cell_bins";
   stats.rebuilds += 1;
   if (options.reject_coincident && min_r2 < math::kCnExclusionR2) {
@@ -171,7 +175,7 @@ void NeighborCache::ensure(const Geometry& geometry, const Lattice& lattice, con
 }
 
 void NeighborCache::ensure_device(const Geometry& geometry, const Lattice& lattice,
-                                  const GeometryView& g,
+                                  const GeometryView& g, double4_32a* positions,
                                   const std::array<double, kViewCount>& radius,
                                   const ContextOptions& options, bool canonical_atm,
                                   EvalInfo& info, ContextStats& stats) {
@@ -207,7 +211,11 @@ void NeighborCache::ensure_device(const Geometry& geometry, const Lattice& latti
   double max_d2 = 0;
   std::memcpy(&max_d2, movement_host_.data(), sizeof(double));
   if (movement_host_.data()[1] || !(2 * std::sqrt(max_d2) + eps * rmax < options.skin)) reuse = false;
-  if (reuse) { info.builder = builder_; return; }
+  if (reuse) {
+    info.builder = builder_;
+    graph.move(g, positions);
+    return;
+  }
   reference_dev_.resize(3*n);
   if (n) {
     unpack_reference<<<(n+127)/128,128,0,stream_>>>(g.pos, reference_dev_.data(), static_cast<int>(n));
@@ -221,8 +229,21 @@ void NeighborCache::ensure_device(const Geometry& geometry, const Lattice& latti
   // Force the existing builder: the device predicate has already made the
   // decision and the host positions also permit safe image/bin bounds.
   valid = false;
-  ensure(host, lattice, g, radius, options, canonical_atm, info, stats);
+  ensure(host, lattice, g, positions, radius, options, canonical_atm, info, stats);
   device_reference_valid_ = true;
+}
+
+void Share::set(const std::vector<std::int32_t>& mine, std::size_t n, SumOverProcesses over, const Stream& stream) {
+  std::vector<int> flags(n, 0);
+  for (const std::int32_t i : mine) {
+    if (i < 0 || static_cast<std::size_t>(i) >= n || flags[static_cast<std::size_t>(i)]++ != 0) {
+      fail(ErrorCode::InvalidArgument, "the atoms of a share must be different atoms of the context");
+    }
+  }
+  own.upload_async(flags.data(), n);
+  atoms.upload_async(mine.data(), mine.size());
+  stream.synchronize();
+  sum = std::move(over);
 }
 
 bool prefer_pencils(std::size_t n, bool atm) {

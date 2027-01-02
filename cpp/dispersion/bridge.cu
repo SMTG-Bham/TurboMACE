@@ -280,7 +280,18 @@ std::map<std::string, std::int64_t> DispersionContext::stats() const {
   return {{"evaluations", result.evaluations}, {"rebuilds", result.rebuilds},
           {"allocations", result.allocations + impl_->bridge_allocations},
           {"device_bytes", static_cast<std::int64_t>(result.device_bytes + impl_->bridge_bytes)},
+          {"charge_iterations", result.charge_iterations}, {"charge_waves", result.charge_waves},
           {"capacity_edges", result.capacity_edges}};
+}
+
+void DispersionContext::share(const std::vector<std::int32_t>& atoms,
+                              std::function<void(std::uintptr_t, std::size_t, bool)> sum) {
+  auto lock = impl_->acquire();
+  if (impl_->is_d4) {
+    impl_->d4->share(atoms, std::move(sum));
+  } else {
+    impl_->d3->share(atoms, std::move(sum));
+  }
 }
 
 void DispersionContext::set_charge(double charge) {

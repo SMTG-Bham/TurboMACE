@@ -62,6 +62,33 @@ __device__ __forceinline__ int band_of(double r2, const BandSpec& bands) {
   return -1;
 }
 
+// Whether an atom's triangles are left out (NeighborGraph::set_rows).
+__device__ __forceinline__ bool left_out(const int* own, int i) { return own != nullptr && own[i] == 0; }
+
+// The part of a row that holds a site, or -1 if it has none (parts_until). ``others``: of an atom without triangles.
+__device__ __forceinline__ int part_of(int band, bool up, bool others, const BandSpec& bands) {
+  if (band > bands.whole && (!up || others)) return -1;
+  return bands.split != 0 && (band > 0 || up) ? band + 1 : band;
+}
+
+__global__ void move_kernel(GeometryView g, const int4* __restrict__ shift, double4_32a* __restrict__ pos) {
+  const int i = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
+  if (i >= g.n) return;
+  const int4 s = shift[i];
+  double4_32a p = pos[i];
+  p.x += s.x * g.cell[0] + s.y * g.cell[3] + s.z * g.cell[6];
+  p.y += s.x * g.cell[1] + s.y * g.cell[4] + s.z * g.cell[7];
+  p.z += s.x * g.cell[2] + s.y * g.cell[5] + s.z * g.cell[8];
+  pos[i] = p;
+}
+
+// Where the edges go.
+struct SiteTarget {
+  unsigned* sites;
+  unsigned* high;
+  SiteCode code;
+};
+
 // Visit candidate (j, n) number t of centre i; returns its band or -1.
 __device__ __forceinline__ int classify(const GeometryView& g, const ImageBox& box,
                                         const BandSpec& bands, int i, math::Vec3 xi, long long t,
@@ -75,7 +102,7 @@ __device__ __forceinline__ int classify(const GeometryView& g, const ImageBox& b
   return band_of(r2, bands);
 }
 
-__global__ void count_kernel(GeometryView g, ImageBox box, BandSpec bands, int* __restrict__ counts,
+__global__ void count_kernel(GeometryView g, ImageBox box, BandSpec bands, const int* __restrict__ own, int* __restrict__ counts,
                              unsigned long long* __restrict__ scalars) {
   const int warp = static_cast<int>((blockIdx.x * blockDim.x + threadIdx.x) / kWarp);
   const int lane = static_cast<int>(threadIdx.x % kWarp);
@@ -83,20 +110,21 @@ __global__ void count_kernel(GeometryView g, ImageBox box, BandSpec bands, int* 
   const int i = warp;
   const math::Vec3 xi = load(g.pos, i);
   const long long from = along(bands, xi);
-  const long long total = box.images * g.n;
+  const bool others = left_out(own, i);
+  const long long total = others && bands.whole < 0 ? 0 : box.images * g.n;
   int count0 = 0, count1 = 0, count2 = 0, count3 = 0;
   double min_r2 = DBL_MAX;
   for (long long t = lane; t < total; t += kWarp) {
     int j, a, b, c;
     double r2;
-    int band = classify(g, box, bands, i, xi, t, j, a, b, c, r2);
+    const int band = classify(g, box, bands, i, xi, t, j, a, b, c, r2);
     min_r2 = fmin(min_r2, r2);
     const bool up = in_atm_view(band, bands) && upper_site(from, along(bands, load(g.pos, j)), i, j, a, b, c);
-    if (band > bands.whole && !up) band = -1;
-    count0 += band == 0;
-    count1 += band == 1;
-    count2 += band == 2;
-    count3 += up;
+    const int part = part_of(band, up, others, bands);
+    count0 += part == 0;
+    count1 += part == 1;
+    count2 += part == 2;
+    count3 += up && !others;
   }
   for (int offset = kWarp / 2; offset > 0; offset /= 2) {
     count0 += __shfl_down_sync(kFullMask, count0, offset);
@@ -134,7 +162,7 @@ __global__ void totals_kernel(const int* __restrict__ counts, int n, BandSpec ba
   totals[i] = prefix[3];
   int* lens[3] = {len_cn, len_pair, len_atm};
   for (int view = 0; view < 3; ++view) {
-    lens[view][i] = bands.view_band[view] < 0 ? 0 : prefix[bands.view_band[view] + 1];
+    lens[view][i] = bands.view_band[view] < 0 ? 0 : prefix[bands.split + bands.view_band[view] + 1];
   }
   const int outer = bands.canonical_atm ? counts[4 * i + 3] : len_atm[i];
   items[i] = (outer + kAtmItems - 1) / kAtmItems;
@@ -148,22 +176,26 @@ __global__ void totals_kernel(const int* __restrict__ counts, int n, BandSpec ba
   }
 }
 
-// Warp-aggregated append of one candidate per lane into its band, recording
+// Warp-aggregated append of one candidate per lane into its part of the row, recording
 // upper ATM sites (row-relative edge offsets) in the canonical-anchor list,
-// unless ``upper`` is null because the row has no other sites.
-__device__ __forceinline__ void append(int band, int4 record, bool up, long long row, unsigned below,
+// unless ``upper`` is null because they end the row.
+__device__ __forceinline__ void append(int part, int4 record, bool up, long long row, unsigned below,
                                        long long& cursor0, long long& cursor1, long long& cursor2,
-                                       long long& cursor_up, int4* __restrict__ edges,
+                                       long long& cursor_up, const SiteTarget& target,
                                        int* __restrict__ upper) {
-  const unsigned mask0 = __ballot_sync(kFullMask, band == 0);
-  const unsigned mask1 = __ballot_sync(kFullMask, band == 1);
-  const unsigned mask2 = __ballot_sync(kFullMask, band == 2);
+  const unsigned mask0 = __ballot_sync(kFullMask, part == 0);
+  const unsigned mask1 = __ballot_sync(kFullMask, part == 1);
+  const unsigned mask2 = __ballot_sync(kFullMask, part == 2);
   const unsigned mask_up = __ballot_sync(kFullMask, up);
   long long position = -1;
-  if (band == 0) position = cursor0 + __popc(mask0 & below);
-  if (band == 1) position = cursor1 + __popc(mask1 & below);
-  if (band == 2) position = cursor2 + __popc(mask2 & below);
-  if (position >= 0) edges[position] = record;
+  if (part == 0) position = cursor0 + __popc(mask0 & below);
+  if (part == 1) position = cursor1 + __popc(mask1 & below);
+  if (part == 2) position = cursor2 + __popc(mask2 & below);
+  if (position >= 0) {
+    const unsigned long long word = target.code.encode(record);
+    target.sites[position] = static_cast<unsigned>(word);
+    if (target.high != nullptr) target.high[position] = static_cast<unsigned>(word >> 32);
+  }
   if (up && upper != nullptr) upper[row + cursor_up + __popc(mask_up & below)] = static_cast<int>(position - row);
   cursor0 += __popc(mask0);
   cursor1 += __popc(mask1);
@@ -171,12 +203,14 @@ __device__ __forceinline__ void append(int band, int4 record, bool up, long long
   cursor_up += __popc(mask_up);
 }
 
-__global__ void fill_kernel(GeometryView g, ImageBox box, BandSpec bands,
+__global__ void fill_kernel(GeometryView g, ImageBox box, BandSpec bands, const int* __restrict__ own,
                             const long long* __restrict__ row_ptr, const int* __restrict__ counts,
-                            int4* __restrict__ edges, int* __restrict__ upper) {
+                            SiteTarget target, int* __restrict__ upper) {
   const int warp = static_cast<int>((blockIdx.x * blockDim.x + threadIdx.x) / kWarp);
   const int lane = static_cast<int>(threadIdx.x % kWarp);
   if (warp >= g.n) return;
+  const bool others = left_out(own, warp);
+  if (others && bands.whole < 0) return;
   const int i = warp;
   const math::Vec3 xi = load(g.pos, i);
   const long long from = along(bands, xi);
@@ -193,7 +227,7 @@ __global__ void fill_kernel(GeometryView g, ImageBox box, BandSpec bands,
     const int band = t < total ? classify(g, box, bands, i, xi, t, j, a, b, c, r2) : -1;
     const int4 record = make_int4(j, a, b, c);
     const bool up = in_atm_view(band, bands) && upper_site(from, along(bands, load(g.pos, j)), i, j, a, b, c);
-    append(band > bands.whole && !up ? -1 : band, record, up, row_ptr[i], below, cursor0, cursor1, cursor2, cursor_up, edges, upper);
+    append(part_of(band, up, others, bands), record, up, row_ptr[i], below, cursor0, cursor1, cursor2, cursor_up, target, upper);
   }
 }
 
@@ -274,7 +308,7 @@ __device__ __forceinline__ void walk_stencil(const CellGrid& grid, int key_i, Vi
   }
 }
 
-__global__ void cell_count_kernel(GeometryView g, CellGrid grid, BandSpec bands,
+__global__ void cell_count_kernel(GeometryView g, CellGrid grid, BandSpec bands, const int* __restrict__ own,
                                   const int* __restrict__ key, const int* __restrict__ sorted_atom,
                                   const int4* __restrict__ wrap, const int* __restrict__ bin_start,
                                   int* __restrict__ counts, unsigned long long* __restrict__ scalars) {
@@ -287,7 +321,9 @@ __global__ void cell_count_kernel(GeometryView g, CellGrid grid, BandSpec bands,
   const int4 wi = wrap[i];
   int count0 = 0, count1 = 0, count2 = 0, count3 = 0;
   double min_r2 = DBL_MAX;
+  const bool others = left_out(own, i);
   walk_stencil(grid, key[i], [&](int bin, int s0, int s1, int s2) {
+    if (others && bands.whole < 0) return;
     for (int t = bin_start[bin] + lane; t < bin_start[bin + 1]; t += kWarp) {
       const int j = sorted_atom[t];
       const int4 wj = wrap[j];
@@ -297,13 +333,13 @@ __global__ void cell_count_kernel(GeometryView g, CellGrid grid, BandSpec bands,
       if (j == i && a == 0 && b == 0 && c == 0) continue;
       const double r2 = math::norm2(math::site_displacement(xi, load(g.pos, j), a, b, c, g.cell));
       min_r2 = fmin(min_r2, r2);
-      int band = band_of(r2, bands);
+      const int band = band_of(r2, bands);
       const bool up = in_atm_view(band, bands) && upper_site(from, along(bands, load(g.pos, j)), i, j, a, b, c);
-      if (band > bands.whole && !up) band = -1;
-      count0 += band == 0;
-      count1 += band == 1;
-      count2 += band == 2;
-      count3 += up;
+      const int part = part_of(band, up, others, bands);
+      count0 += part == 0;
+      count1 += part == 1;
+      count2 += part == 2;
+      count3 += up && !others;
     }
   });
   for (int offset = kWarp / 2; offset > 0; offset /= 2) {
@@ -322,15 +358,16 @@ __global__ void cell_count_kernel(GeometryView g, CellGrid grid, BandSpec bands,
   }
 }
 
-__global__ void cell_fill_kernel(GeometryView g, CellGrid grid, BandSpec bands,
+__global__ void cell_fill_kernel(GeometryView g, CellGrid grid, BandSpec bands, const int* __restrict__ own,
                                  const int* __restrict__ key, const int* __restrict__ sorted_atom,
                                  const int4* __restrict__ wrap, const int* __restrict__ bin_start,
                                  const long long* __restrict__ row_ptr,
-                                 const int* __restrict__ counts, int4* __restrict__ edges,
-                                 int* __restrict__ upper) {
+                                 const int* __restrict__ counts, SiteTarget target, int* __restrict__ upper) {
   const int warp = static_cast<int>((blockIdx.x * blockDim.x + threadIdx.x) / kWarp);
   const int lane = static_cast<int>(threadIdx.x % kWarp);
   if (warp >= g.n) return;
+  const bool others = left_out(own, warp);
+  if (others && bands.whole < 0) return;
   const int i = warp;
   const math::Vec3 xi = load(g.pos, i);
   const long long from = along(bands, xi);
@@ -359,12 +396,34 @@ __global__ void cell_fill_kernel(GeometryView g, CellGrid grid, BandSpec bands,
       }
       const bool up = in_atm_view(band, bands) &&
                       upper_site(from, along(bands, load(g.pos, record.x)), i, record.x, record.y, record.z, record.w);
-      append(band > bands.whole && !up ? -1 : band, record, up, row_ptr[i], below, cursor0, cursor1, cursor2, cursor_up, edges, upper);
+      append(part_of(band, up, others, bands), record, up, row_ptr[i], below, cursor0, cursor1, cursor2, cursor_up, target, upper);
     }
   });
 }
 
 int warp_blocks(int n) { return (n + kWarpsPerBlock - 1) / kWarpsPerBlock; }
+
+int bits_of(unsigned long long values) {
+  int bits = 0;
+  while ((1ULL << bits) < values) ++bits;
+  return bits;
+}
+
+int code_bits(const SiteCode& code) { return code.atom + code.bits[0] + code.bits[1] + code.bits[2]; }
+
+SiteCode site_code(int atoms, const ImageBox& box) {
+  SiteCode code;
+  code.atom = bits_of(static_cast<unsigned long long>(atoms));
+  int at = code.atom;
+  for (int k = 0; k < 3; ++k) {
+    code.range[k] = box.range[k];
+    code.bits[k] = bits_of(2ULL * static_cast<unsigned long long>(box.range[k]) + 1);
+    code.at[k] = code.bits[k] > 0 ? at : 0;
+    at += code.bits[k];
+  }
+  if (at > 64) fail(ErrorCode::InvalidGeometry, "the cell is too thin for the cutoff (too many images of each atom)");
+  return code;
+}
 
 }  // namespace
 
@@ -390,7 +449,9 @@ NeighborGraph::NeighborGraph(cudaMemPool_t pool, cudaStream_t stream, Allocation
       cn_prefix_(pool, stream, counters),
       pair_items_(pool, stream, counters),
       pair_prefix_(pool, stream, counters),
-      edges_(pool, stream, counters),
+      sites_(pool, stream, counters),
+      high_(pool, stream, counters),
+      shift_(pool, stream, counters),
       len_{DeviceBuffer<int>(pool, stream, counters), DeviceBuffer<int>(pool, stream, counters),
            DeviceBuffer<int>(pool, stream, counters)},
       upper_(pool, stream, counters),
@@ -407,9 +468,21 @@ NeighborGraph::NeighborGraph(cudaMemPool_t pool, cudaStream_t stream, Allocation
   host_scalars_.reserve(8);
 }
 
-void NeighborGraph::begin_build(const GeometryView& g, const BandSpec& bands) {
+void NeighborGraph::set_shift(const std::int32_t* shift, std::size_t n) {
+  shift_.upload_async(reinterpret_cast<const int4*>(shift), n);
+  VF_CUDA_CHECK(cudaStreamSynchronize(stream_));
+}
+
+void NeighborGraph::move(const GeometryView& g, double4_32a* positions) {
+  if (g.n == 0) return;
+  move_kernel<<<(g.n + 255) / 256, 256, 0, stream_>>>(g, shift_.data(), positions);
+  VF_LAUNCH_CHECK(stream_);
+}
+
+void NeighborGraph::begin_build(const GeometryView& g, const ImageBox& box, const BandSpec& bands) {
   bands_ = bands;
   const auto n = static_cast<std::size_t>(g.n);
+  code_ = site_code(g.n, box);
   counts_.resize(4 * n);
   totals_.resize(n + 1);
   row_ptr_.resize(n + 1);
@@ -467,37 +540,39 @@ double NeighborGraph::finish_build(const GeometryView& g, const BandSpec& bands)
   pair_items_total_ = static_cast<std::int64_t>(scalars[7]);
   for (int v = 0; v < kViewCount; ++v) {
     view_edges_[v] = 0;
-    for (int band = 0; band <= bands.view_band[v]; ++band) {
-      view_edges_[v] += static_cast<std::int64_t>(scalars[band]);
+    if (bands.view_band[v] < 0) continue;
+    for (int part = 0; part < parts_until(bands, bands.view_band[v]); ++part) {
+      view_edges_[v] += static_cast<std::int64_t>(scalars[part]);
     }
   }
   double min_r2;
   const long long bits = static_cast<long long>(scalars[3]);
   std::memcpy(&min_r2, &bits, sizeof(min_r2));
-  edges_.resize(static_cast<std::size_t>(total_edges_));
-  upper_.resize(bands.view_band[kViewAtm] < 0 || bands.whole < 0 ? 0 : static_cast<std::size_t>(total_edges_));
+  sites_.resize(static_cast<std::size_t>(total_edges_));
+  high_.resize(code_bits(code_) > 32 ? static_cast<std::size_t>(total_edges_) : 0);
+  upper_.resize(bands.view_band[kViewAtm] < 0 || bands.whole < 0 || bands.split != 0 ? 0
+                                                                                     : static_cast<std::size_t>(total_edges_));
   return min_r2;
 }
 
 double NeighborGraph::build_brute_force(const GeometryView& g, const ImageBox& box,
                                         const BandSpec& bands) {
-  begin_build(g, bands);
+  begin_build(g, box, bands);
   const int threads = kWarp * kWarpsPerBlock;
-  count_kernel<<<warp_blocks(g.n), threads, 0, stream_>>>(g, box, bands, counts_.data(), scalars_.data());
+  count_kernel<<<warp_blocks(g.n), threads, 0, stream_>>>(g, box, bands, own_, counts_.data(), scalars_.data());
   VF_LAUNCH_CHECK(stream_);
   const double min_r2 = finish_build(g, bands);
   if (total_edges_ > 0) {
-    fill_kernel<<<warp_blocks(g.n), threads, 0, stream_>>>(g, box, bands, row_ptr_.data(),
-                                                           counts_.data(), edges_.data(),
-                                                           upper());
+    fill_kernel<<<warp_blocks(g.n), threads, 0, stream_>>>(g, box, bands, own_, row_ptr_.data(),
+                                                           counts_.data(), {sites_.data(), code_bits(code_) > 32 ? high_.data() : nullptr, code_}, upper());
     VF_LAUNCH_CHECK(stream_);
   }
   return min_r2;
 }
 
-double NeighborGraph::build_cell_bins(const GeometryView& g, const CellGrid& grid,
+double NeighborGraph::build_cell_bins(const GeometryView& g, const ImageBox& box, const CellGrid& grid,
                                       const BandSpec& bands) {
-  begin_build(g, bands);
+  begin_build(g, box, bands);
   const auto n = static_cast<std::size_t>(g.n);
   const long long bins = grid.bins();
   bin_key_.resize(n);
@@ -525,30 +600,44 @@ double NeighborGraph::build_cell_bins(const GeometryView& g, const CellGrid& gri
 
   const int threads = kWarp * kWarpsPerBlock;
   cell_count_kernel<<<warp_blocks(g.n), threads, 0, stream_>>>(
-      g, grid, bands, bin_key_.data(), sorted_atom_.data(), wrap_.data(), bin_start_.data(),
+      g, grid, bands, own_, bin_key_.data(), sorted_atom_.data(), wrap_.data(), bin_start_.data(),
       counts_.data(), scalars_.data());
   VF_LAUNCH_CHECK(stream_);
   const double min_r2 = finish_build(g, bands);
   if (total_edges_ > 0) {
     cell_fill_kernel<<<warp_blocks(g.n), threads, 0, stream_>>>(
-        g, grid, bands, bin_key_.data(), sorted_atom_.data(), wrap_.data(), bin_start_.data(),
-        row_ptr_.data(), counts_.data(), edges_.data(), upper());
+        g, grid, bands, own_, bin_key_.data(), sorted_atom_.data(), wrap_.data(), bin_start_.data(),
+        row_ptr_.data(), counts_.data(), {sites_.data(), code_bits(code_) > 32 ? high_.data() : nullptr, code_}, upper());
     VF_LAUNCH_CHECK(stream_);
   }
   return min_r2;
 }
 
 GraphView NeighborGraph::view() const noexcept {
-  return {row_ptr_.data(), edges_.data(), len_[kViewCn].data(), len_[kViewPair].data(),
-          len_[kViewAtm].data(), upper(), counts_.data()};
+  return {row_ptr_.data(), sites_.data(), code_bits(code_) > 32 ? high_.data() : nullptr, code_,
+          len_[kViewCn].data(), len_[kViewPair].data(), len_[kViewAtm].data(), upper(), counts_.data()};
 }
 
 void NeighborGraph::download(std::vector<long long>& row_ptr, std::vector<int4>& edges) const {
   row_ptr.resize(row_ptr_.size());
-  edges.resize(edges_.size());
+  edges.resize(sites_.size());
+  std::vector<unsigned> sites(sites_.size()), high(high_.size());
+  std::vector<int4> shift(shift_.size());
   row_ptr_.download_async(row_ptr.data(), row_ptr.size());
-  edges_.download_async(edges.data(), edges.size());
+  sites_.download_async(sites.data(), sites.size());
+  if (!high.empty()) high_.download_async(high.data(), high.size());
+  shift_.download_async(shift.data(), shift.size());
   VF_CUDA_CHECK(cudaStreamSynchronize(stream_));
+  for (std::size_t i = 0; i + 1 < row_ptr.size(); ++i) {
+    for (auto e = static_cast<std::size_t>(row_ptr[i]); e < static_cast<std::size_t>(row_ptr[i + 1]); ++e) {
+      int4 site = code_.decode(static_cast<unsigned long long>(high.empty() ? 0U : high[e]) << 32 | sites[e]);
+      const int4 from = shift[i], to = shift[static_cast<std::size_t>(site.x)];
+      site.y += to.x - from.x;
+      site.z += to.y - from.y;
+      site.w += to.z - from.z;
+      edges[e] = site;
+    }
+  }
 }
 
 }  // namespace vanderfast::cuda
