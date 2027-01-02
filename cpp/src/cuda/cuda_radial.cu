@@ -1492,6 +1492,7 @@ struct CRadial : COp {
     R.exact = exact || quintic;
     DSpline& s = R.sp;
     s = DSpline{};
+    ++R.filled;
     if (bspline) {
       prefix = bs_prefix;
       pitch = R.host.bs_stride / 4;

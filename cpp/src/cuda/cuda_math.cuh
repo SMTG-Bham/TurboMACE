@@ -35,6 +35,19 @@ struct Fixed32 {
 };
 #endif
 
+// A record of the half-size forward rows (k_pack_rows): the value at x = 0 as a float and a word with 20 bits of the
+// slope above 12 of the curvature. Both become floats in [1, 2) without a conversion, and the offset of an edge takes
+// the constants off again.
+__device__ __forceinline__ float pack_offset(float kb, float kc) { return fmaf(kb, -1.5f, kc * -0x1.001p0f); }
+__device__ __forceinline__ float pack_tail(unsigned w, float kb, float kc, float offset) {
+#if defined(__HIPCC__)
+  const unsigned slope = w >> 9 | 0x3f800000u;
+#else
+  const unsigned slope = __funnelshift_r(w, 0x7fu, 9);
+#endif
+  return fmaf(__uint_as_float((w & 0xfffu) | 0x3f800000u), kc, fmaf(__uint_as_float(slope), kb, offset));
+}
+
 // Interval location remains float64; coefficients and the polynomial use the
 // feature precision. These objects are also passed by value to JIT kernels.
 template <class Real, int Segments>

@@ -1791,6 +1791,7 @@ struct CudaRadial {
   DBuf<int32_t> pair_table;
   DBuf<double2> pseg;  // RadialOp::pseg_rec
   DSpline sp{};
+  int64_t filled = 0;  // preparations of sp, for copies of the table in another layout
   // exact radial MLP: radial="exact", or the spline tables over budget. Wm/dWm are [E, n_out] (untiled calls)
   bool exact = false;
   DBuf<fp> Wm, dWm;
