@@ -2498,6 +2498,21 @@ struct ConvOp : Op {
     return true;
   }
 
+  std::vector<int64_t> ord_;
+  void order_edges(const Graph& g, const WeightSource& R) {
+    ord_.resize(size_t(g.E));
+    static const bool on = env_int("TM_ORD", 0) != 0;
+#pragma omp parallel for schedule(static)
+    for (int64_t n = 0; n < g.N; ++n) {
+      thread_local std::vector<std::pair<const void*, int64_t>> k;
+      k.clear();
+      real t[12];
+      for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e)
+        k.emplace_back(on && R.active(g, e) ? R.R->spline_row(g, e, t) : nullptr, e);
+      if (on) std::sort(k.begin(), k.end());
+      for (size_t i = 0; i < k.size(); ++i) ord_[size_t(g.row_ptr[n]) + i] = k[i].second;
+    }
+  }
   // The edge-tiled forward pass. False when this call keeps the per-edge path; TM_DEBUG prints the path of
   // each op (and why it is not tiled) when it changes.
   bool forward_tiled(Engine& eng, const Graph& g, const WeightSource& R) {
@@ -2528,6 +2543,7 @@ struct ConvOp : Op {
     }
     if (why) return false;
     const bool fused = mode == 2;
+    if (spline) order_edges(g, R);
     const int wsrc = !spline ? kTileRows : layout == 4 ? kTileBspline : kTileSpline;
     const int64_t N = g.N, Cn = C;
     const real* H = eng.val(in[0]).data.data();
@@ -2571,6 +2587,8 @@ struct ConvOp : Op {
         // the next tile: up to TE of the node's edges below the cutoff, in order
         int ne = 0;
         for (; e < e1 && ne < TE; ++e) {
+          const int64_t e_ = e;
+          const int64_t e = spline ? ord_[size_t(e_)] : e_;
           if (!R.active(g, e)) continue;
           const int j = ne++;
           const int64_t s = g.sender[e];
@@ -3075,7 +3093,8 @@ struct ConvOp : Op {
       std::fill(rows, buf + M.first[size_t(b + 1)] * idim, real(0));
       for (int64_t i = M.blocks[size_t(b)]; i < M.blocks[size_t(b + 1)]; ++i) {
         const int64_t n = M.nodes[size_t(i)];
-        for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
+        for (int64_t e_ = g.row_ptr[n]; e_ < g.row_ptr[n + 1]; ++e_) {
+          const int64_t e = ord_[size_t(e_)];
           if (!R.active(g, e)) continue;
           RowEdge a;
           a.plain = layout == 2;

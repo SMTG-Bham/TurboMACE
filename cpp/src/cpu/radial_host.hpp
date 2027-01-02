@@ -1263,6 +1263,8 @@ struct RadialOp : Op, RadialFn {
         for (int k = 0; k < 6; ++k) t[6 + k] = real(w[k] * ih);
         *inv_h = 1;
       }
+      static const int64_t G = env_int("TM_GRP", 0);
+      if (G > 1) row -= row % G;
       return table_rd() + size_t(row) * size_t(bs_stride);
     }
     *t = real(ts);
