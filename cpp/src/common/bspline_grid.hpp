@@ -24,7 +24,11 @@
 #include <utility>
 #include <vector>
 
-#if defined(__CUDACC__) || defined(__HIPCC__)
+// The weights are templates for device code and for vectors of the host. nvcc refuses vectors in functions marked for the
+// device, and lets the device call constexpr ones (--expt-relaxed-constexpr).
+#if defined(__CUDACC__)
+#define TM_BSPLINE_FN constexpr
+#elif defined(__HIPCC__)
 #define TM_BSPLINE_FN __host__ __device__ inline
 #else
 #define TM_BSPLINE_FN inline
