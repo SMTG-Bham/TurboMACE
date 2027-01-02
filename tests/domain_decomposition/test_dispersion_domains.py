@@ -30,7 +30,8 @@ def _structure():
 
     a = sample_structures()[0] * (6, 3, 2)
     a.rattle(0.05, seed=3)
-    a.set_velocities(np.random.default_rng(7).normal(size=(len(a), 3)) * np.sqrt(units.kB * 1500 / a.get_masses())[:, None])
+    # No two atoms come closer than 0.9 Å in the MD. D4's charges diverge where two atoms of H are 0.41 Å apart.
+    a.set_velocities(np.random.default_rng(3).normal(size=(len(a), 3)) * np.sqrt(units.kB * 600 / a.get_masses())[:, None])
     a.info["total_charge"] = 1.0
     return a
 
@@ -110,7 +111,7 @@ def test_two_ranks_match_one_process(tmp_path, kind, precision):
         assert abs(got[f"{name}/only energy"] - ref["energy"]) <= tol * abs(ref["energy"]), name
     one = load(path, device=device, precision=precision, dispersion=Dispersion(model="d4", method="pbe", cutoff=CUTOFF))
     run = MD(one, ensemble=NVE(), **MD_KW).run(at, steps=STEPS)
-    close = 1e-8 if precision == "fp64" else 1e-3
+    close = 1e-8 if precision == "fp64" else 2e-6
     assert np.abs(got["x"] - run.atoms.positions).max() < close
     assert np.abs(got["v"] - run.atoms.get_velocities()).max() < close
 
