@@ -47,6 +47,7 @@ struct NodeBlock {
   bool on() const { return hi >= 0; }
   int64_t first() const { return on() ? lo : 0; }
   int64_t last(int64_t n) const { return on() ? hi : n; }
+  int64_t node(int64_t k) const { return list ? int64_t(list[k]) : k; }
 };
 inline thread_local NodeBlock tm_block;
 

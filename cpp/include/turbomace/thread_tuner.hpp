@@ -1,10 +1,10 @@
 #pragma once
 // How many OpenMP threads a CPU engine call should use when nobody asked for a number.
 //
-// A call has about 50 parallel regions. Starting and ending each of them costs more with every thread, so a small
+// A call has 7 to 50 parallel regions. Starting and ending each of them costs more with every thread, so a small
 // structure on a large node is slower on all cores than on a few, and how much depends on the machine and on what else
-// runs on it. The tuner therefore measures: the first calls on a graph run with all threads, then with half of them and
-// so on, as long as that saves time. Before it settles it times the next larger number again, because a program that
+// runs on it. The tuner therefore measures: the first calls on a graph run with all threads, but at most one for each
+// atom, as the atoms are what the threads share, then with half of them and so on, as long as that saves time. Before it settles it times the next larger number again, because a program that
 // held a core for a moment may have slowed the first attempt. Results have the same bits with any number of threads.
 //
 // Half of the threads need twice as long for the work itself, so they can only win where starting and ending the loops
@@ -29,9 +29,10 @@ class ThreadTuner {
   static constexpr double kStalled = 3.0;    // or at once after kTimed + 1 calls in a row of this many times the best time
   static constexpr size_t kGraphs = 32;      // remembered graph sizes
 
-  // Threads for a call on a graph with `work` atoms and edges; `kind` tells calls with other outputs apart.
+  // Threads for a call on a graph with `work` atoms and edges, `atoms` of them atoms; `kind` tells calls with other
+  // outputs apart.
   // loop_ms(n) is the time of an empty loop on n threads; without it graphs of any size are searched.
-  int choose(int64_t work, int kind, int most, double (*loop_ms)(int) = nullptr) {
+  int choose(int64_t work, int64_t atoms, int kind, int most, double (*loop_ms)(int) = nullptr) {
     settle(loop_ms);
     if (most < 2) return most;
     for (Size& s : sizes_)
@@ -39,7 +40,7 @@ class ThreadTuner {
     if (!now_) {
       if (sizes_.size() == kGraphs) sizes_.erase(sizes_.begin());
       if (sizes_.capacity() < kGraphs) sizes_.reserve(kGraphs);  // now_ stays valid
-      sizes_.push_back(Size{work, kind, most});
+      sizes_.push_back(Size{work, kind, most, int(std::clamp<int64_t>(atoms, 1, most))});
       now_ = &sizes_.back();
       now_->start(0);
     }
@@ -58,11 +59,12 @@ class ThreadTuner {
   struct Size {
     int64_t work;
     int kind, most;
-    int half = 0, best = -1;  // how often `most` is halved: now, and for the best time so far
+    int first;                // the count that the search starts from
+    int half = 0, best = -1;  // how often `first` is halved: now, and for the best time so far
     int left = 0, again = kAgain, stalled = 0;
     double ms = 0, best_ms = 0;
     enum { Fewer, More, Found } state = Fewer;
-    int threads() const { return std::max(1, most >> half); }
+    int threads() const { return std::max(1, first >> half); }
     void attempt(int h) {
       half = h;
       left = kTimed + 1;
@@ -93,7 +95,7 @@ class ThreadTuner {
     if (s.left-- > kTimed) return;  // the first call with another count starts or ends threads
     s.ms = std::min(s.ms, ms_);
     if (s.left > 0) return;
-    const bool worth = s.half > 0 || !loop_ms || s.ms < kLoops * loop_ms(s.most);
+    const bool worth = s.half > 0 || !loop_ms || s.ms < kLoops * loop_ms(s.first);
     const bool better = s.best < 0 || (s.state == Size::Fewer ? s.ms < kGain * s.best_ms : kGain * s.ms <= s.best_ms);
     if (better) s.best = s.half, s.best_ms = s.ms;
     const bool near = s.half == s.best + 1 && s.ms < kNear * s.best_ms;

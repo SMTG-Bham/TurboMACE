@@ -27,7 +27,7 @@
 #include <vector>
 #endif
 
-#include "conv_numa.hpp"
+#include "row_loops.hpp"
 #include "ops_common.hpp"
 #include "simd.hpp"
 #include "turbomace/env.hpp"
@@ -185,8 +185,6 @@ struct WeightSource {
 // 16 threads) take one node per grab, so no thread waits on a short tail (chunks of 4 left 40 nodes as 10 chunks
 // for 16 threads); large graphs keep 4, since one node per grab is slightly slower there. TM_CONV_CHUNK=n > 0
 // forces n nodes. The schedule never changes results.
-// The loops hand out the chunks with TM_CONV_LOOP (conv_numa.hpp): over several NUMA nodes each node's threads
-// take the chunks of their own node's share of the rows first.
 inline int conv_chunk(int64_t n_nodes) {
   static const int forced = [] {
     const int x = int(env_int("TM_CONV_CHUNK", 0));
@@ -1483,24 +1481,28 @@ struct ConvRevMap {
     std::memcpy(&bits, &r, 4);
     return bits >> 4;
   }
-  const int32_t* edge_order(const Graph& g) {
+  // later: the caller puts the edges of each node in order, by order_node, before it reads them; otherwise null.
+  const int32_t* edge_order(const Graph& g, bool* later = nullptr) {
+    if (later) *later = false;
     if (ordered == call && int64_t(order.size()) == g.E) return order.data();
     ordered = call;
     order.resize(size_t(g.E));
+    if (later) return *later = true, order.data();
 #ifdef TURBOMACE_OPENMP
 #pragma omp parallel for schedule(static) if (tm_worth(10. * double(g.E)))
 #endif
-    for (int64_t n = 0; n < g.N; ++n) {
-      thread_local std::vector<uint64_t> key;
-      const int64_t a = g.row_ptr[n], m = g.row_ptr[n + 1] - a;
-      key.resize(size_t(m));
-      for (int64_t i = 0; i < m; ++i)
-        key[size_t(i)] = uint64_t(g.species[size_t(g.sender[a + i])]) << 56 | uint64_t(length_key(g, a + i)) << 28 |
-                         uint64_t(i);
-      std::sort(key.begin(), key.end());
-      for (int64_t i = 0; i < m; ++i) order[size_t(a + i)] = int32_t(key[size_t(i)] & 0xFFFFFFF);
-    }
+    for (int64_t n = 0; n < g.N; ++n) order_node(g, n);
     return order.data();
+  }
+  void order_node(const Graph& g, int64_t n) {
+    thread_local std::vector<uint64_t> key;
+    const int64_t a = g.row_ptr[n], m = g.row_ptr[n + 1] - a;
+    key.resize(size_t(m));
+    for (int64_t i = 0; i < m; ++i)
+      key[size_t(i)] = uint64_t(g.species[size_t(g.sender[a + i])]) << 56 | uint64_t(length_key(g, a + i)) << 28 |
+                       uint64_t(i);
+    std::sort(key.begin(), key.end());
+    for (int64_t i = 0; i < m; ++i) order[size_t(a + i)] = int32_t(key[size_t(i)] & 0xFFFFFFF);
   }
 };
 // TM_CONV_ORDER=0: a receiver's edges in the order of the neighbour list
@@ -1526,8 +1528,6 @@ struct ConvSendMap {
   // The blocks run in waves, whose rows are summed before the next ones take their place: blocks waves[w]..waves[w + 1)
   // and, in the same order as there, the senders with rows among them, who[who_ptr[w]..who_ptr[w + 1]).
   std::vector<int64_t> waves, who_ptr;
-  // Those of a wave are handed out in the order turn[waves[w]..waves[w + 1]), and work[q] receivers come before turn[q].
-  std::vector<int64_t> turn, work;
   std::vector<int32_t> name, who;  // (name: the sender of each row)
   int64_t wave_rows = 0;           // the most rows of a wave
   int64_t per_wave = -1;           // rows asked for
@@ -1785,27 +1785,9 @@ struct ConvOp : Op {
     return v <= 0 ? INT64_MAX / 4 : v * threads;
   }
   // Cuts the blocks into waves of at most that many rows (or one block). The sums of sum_rows do not depend on the cuts.
-  // The sockets each take a part of a wave's blocks, one after the other. A structure's blocks become smaller towards
-  // the last ones, so that threads finish together. So each part has small blocks at its end: it is made of neighbours
-  // among the largest blocks, and of every second one (with two sockets) of the others.
-  static void take_turns(ConvSendMap& M, int64_t b0, int64_t b1) {
-    const int64_t parts = tm_conv_numa::split_mode().shares;
-    const auto size = [&](int64_t b) { return M.blocks[size_t(b + 1)] - M.blocks[size_t(b)]; };
-    int64_t large = b0;
-    while (large < b1 && size(large) >= size(b0)) ++large;
-    large -= (large - b0) % parts;
-    for (int64_t p = 0; p < parts; ++p) {
-      const int64_t n = (large - b0) / parts;
-      for (int64_t b = b0 + p * n; b < b0 + (p + 1) * n; ++b) M.turn.push_back(b);
-      for (int64_t b = large + p; b < b1; b += parts) M.turn.push_back(b);
-    }
-    for (int64_t q = b0; q < b1; ++q) M.work.push_back(M.work.back() + size(M.turn[size_t(q)]));
-  }
   static void set_waves(ConvSendMap& M, int64_t per_wave) {
     if (M.per_wave == per_wave) return;
     M.per_wave = per_wave;
-    M.turn.clear();
-    M.work.assign(1, 0);
     M.waves.assign(1, 0);
     M.who_ptr.assign(1, 0);
     M.who.clear();
@@ -1823,7 +1805,6 @@ struct ConvOp : Op {
       std::sort(M.who.begin() + M.who_ptr.back(), M.who.end(),  // near the rows that they sum
                 [&](int32_t x, int32_t y) { return at[size_t(x)] < at[size_t(y)]; });
       M.waves.push_back(b1);
-      take_turns(M, b0, b1);
       M.who_ptr.push_back(int64_t(M.who.size()));
       M.wave_rows = std::max(M.wave_rows, M.first[size_t(b1)] - r0);
     }
@@ -2644,11 +2625,10 @@ struct ConvOp : Op {
     if (!eng.led) {
       const NodeRows O = eng.data_rows(out, g);
       TM_CONV_LOOP(n, g.N, conv_chunk(g.N)) f(n, n + 1, O);
-      TM_CONV_LOOP_END(n)
       return;
     }
     const Engine::LedRun& run = *eng.led;
-    tm_conv_numa::guided_rows(g.N, run.most, [&](int64_t a, int64_t b) {
+    tm_rows::shared_rows(g.N, run.most, [&](int64_t a, int64_t b) {
       node_ranges(g, a, b, [&](int64_t lo, int64_t hi, int64_t range) {
         run.begin(lo, hi, range);
         f(lo, hi, eng.data_rows(out, g));
@@ -2745,7 +2725,8 @@ struct ConvOp : Op {
     const int TEP = (TE + W - 1) / W * W;
     const int nib = int(ir_in.b.size()), nob = int(ir_out.b.size());
     const size_t npair = tl_pt_dst.size();
-    const int32_t* const order = spline && by_length() ? rmap_->edge_order(g) : nullptr;
+    bool sort = false;
+    const int32_t* const order = spline && by_length() ? rmap_->edge_order(g, &sort) : nullptr;
     TM_PC_REGION_BEGIN;
     each_receiver(eng, g, [&](const int64_t n, const NodeRows& O) {
       TM_PC_BEGIN;
@@ -2771,6 +2752,7 @@ struct ConvOp : Op {
       int64_t tile[64];
       int64_t i = g.row_ptr[n];
       const int64_t i0 = i, i1 = g.row_ptr[n + 1];
+      if (sort) rmap_->order_node(g, n);
       while (i < i1) {
         // the next tile: up to TE of the node's edges below the cutoff, in order
         int ne = 0;
@@ -3250,8 +3232,20 @@ struct ConvOp : Op {
       M.next[size_t(s)] += q1 - q0;
       TM_PC(Sender);
     }
-    TM_CONV_LOOP_END(i)
     TM_PC_REGION_END(false);
+  }
+  // sum_rows for the nodes [lo, hi) from the rows of the whole graph
+  void sum_nodes(const ConvSendMap& M, const real* buf, real* GH, int64_t N, int64_t lo, int64_t hi) const {
+    for (int64_t s = lo; s < hi; ++s)
+      for (size_t b = 0; b < ir_in.b.size(); ++b) {
+        const int64_t off = ir_in.b[b].off, w = ir_in.block_dim(int(b));
+        real* __restrict dst = GH + N * off + s * w;
+        std::fill(dst, dst + w, real(0));
+        for (int64_t q = M.ptr[size_t(s)]; q < M.ptr[size_t(s + 1)]; ++q) {
+          const real* __restrict src = buf + M.rows[size_t(q)] * ir_in.dim + off;
+          for (int64_t k = 0; k < w; ++k) dst[k] += src[k];
+        }
+      }
   }
   // The backward of edge a.e, which reads H of node a.s and dE/dout of node n: dE/dY and dE/dr of the edge and, with
   // gh, its term of dE/dH.
@@ -3361,7 +3355,7 @@ struct ConvOp : Op {
     };
     if (!Hv.needs_grad) {
       const Engine::LedRun& run = *eng.led;
-      tm_conv_numa::guided_rows(N, run.most, [&](int64_t a, int64_t b) {
+      tm_rows::shared_rows(N, run.most, [&](int64_t a, int64_t b) {
         node_ranges(g, a, b, [&](int64_t lo, int64_t hi, int64_t range) {
           run.begin(lo, hi, range);
           run.back();
@@ -3375,6 +3369,8 @@ struct ConvOp : Op {
     }
     ConvSendMap& M = send_map(g);
     set_waves(M, rows_per_wave());
+    static const bool late = env_on("TM_CONV_SUM_LATE");
+    const bool owes = late && eng.may_owe && ovw(0) && M.waves.size() == 2;  // (all rows in memory at once)
     const size_t need = size_t(M.wave_rows * idim) + 64;
     if (M.buf.size() < need) {
       decltype(M.buf)().swap(M.buf);  // (nothing to keep)
@@ -3387,9 +3383,9 @@ struct ConvOp : Op {
       const int64_t b0 = M.waves[w], nb = M.waves[w + 1] - b0;
       real* const base = buf - M.first[size_t(b0)] * idim;
       TM_PC_REGION_BEGIN;
-      TM_CONV_LOOP_WORK(q, nb, 1, M.work.data() + b0) {  // (a socket's share is half of the atoms, not of the blocks)
+      TM_CONV_LOOP(q, nb, 1) {
         TM_PC_BEGIN;
-        const int64_t b = M.turn[size_t(b0 + q)];
+        const int64_t b = b0 + q;
         real* const rows = base + M.first[size_t(b)] * idim;
         // A row is zeroed right before its first term, in the cache of its reader.
         thread_local std::vector<char> seen;
@@ -3418,8 +3414,11 @@ struct ConvOp : Op {
           if (!seen[k]) std::fill_n(rows + int64_t(k) * idim, idim, real(0));
         TM_PC(Recv);
       }
-      TM_CONV_LOOP_END(q)
       TM_PC_REGION_END(false);
+      if (owes) {  // on the thread that reads the sums next, and without a wait for the last one
+        eng.owed = [this, &M, buf, GH = Hv.grad.data(), N](int64_t lo, int64_t hi) { sum_nodes(M, buf, GH, N, lo, hi); };
+        return true;
+      }
       sum_rows(M, w, buf, Hv.grad.data(), N, ovw(0));
     }
     if (ovw(0))  // (atoms that send to none)
@@ -3645,7 +3644,6 @@ struct ConvOp : Op {
         }
       TM_PC(Sender);
     }
-    TM_CONV_LOOP_END(n)
     TM_PC_REGION_END(false);
     if (fuse && !resid) return;
 
@@ -3703,7 +3701,6 @@ struct ConvOp : Op {
       }
       TM_PC(Sender);
     }
-    TM_CONV_LOOP_END(k)
     TM_PC_REGION_END(false);
   }
 };

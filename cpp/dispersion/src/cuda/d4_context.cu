@@ -146,6 +146,8 @@ struct D4Context::Impl {
           &reverse_scratch, &tile_scratch, &eeq_deriv}) {
       make(*buffer);
     }
+    make(share.atoms);
+    make(share.own);
     make(atm_counters);
     make(species_dev);
     make(packed);
@@ -477,6 +479,9 @@ struct D4Context::Impl {
         parameters.cn_radius() + options.skin,
         parameters.pair_active() && !in_pencils ? parameters.cutoffs.disp2 + options.skin : 0.0,
         atm ? parameters.cutoffs.disp3 + options.skin : 0.0};
+    // One of several processes takes the pairs and the triangles of its own atoms, and the charges of all.
+    const bool split = share && in_pencils;
+    neighbors.set_rows(split && atm ? share.own.data() : nullptr);
     timer.mark("upload");
     if (device_output != nullptr) {
       neighbors.ensure_device(input, lattice, g, packed.data(), radius, options, optimized(), result.info, stats);
@@ -608,7 +613,8 @@ struct D4Context::Impl {
 
     // K4: pair term with dE/dCN and dE/dq.
     if (in_pencils) {
-      const cuda::PencilView v = pencils.view();
+      const cuda::PencilView v =
+          split ? pencils.view_of(share.atoms.data(), static_cast<std::int32_t>(share.atoms.size())) : pencils.view();
       sorted_w.resize(derivatives ? 3 * wsize : wsize);
       double *ws = sorted_w.data(), *dws = derivatives ? ws + wsize : nullptr, *dwqs = derivatives ? dws + wsize : nullptr;
       cuda::launch_to_grid(v, w.data(), ws, s);
@@ -627,6 +633,20 @@ struct D4Context::Impl {
                               derivatives ? dw_cn.data() : nullptr, cv, accum, row_partials.data(), s);
     }
     timer.mark("pair");
+
+    // K6: ATM with neutral C6 (its charge derivative does not enter dftd4's gradient).
+    const auto triangles = [&] {
+      if (atm) run_atm(g, mv, gv, cv0, derivatives, want_atoms, accum, result.info, device_output == nullptr);
+      timer.mark("atm");
+    };
+    if (split) {  // before K5, for one sum over the processes: g, grad, atm_split and gq
+      triangles();
+      if (derivatives) {
+        share.add_up(accum.g, 6 * n, stream);
+      } else if (want_atoms && atm) {
+        share.add_up(accum.atm_split, n, stream);
+      }
+    }
 
     // K5: adjoint of the charge equations, K [nu; lambda] = [dE/dq; 0].
     if (derivatives) {
@@ -665,10 +685,8 @@ struct D4Context::Impl {
     }
     timer.mark("eeq_adjoint");
 
-    // K6: ATM with neutral C6 (its charge derivative does not enter dftd4's gradient).
-    if (atm) run_atm(g, mv, gv, cv0, derivatives, want_atoms, accum, result.info, device_output == nullptr);
+    if (!split) triangles();
     if (debug != nullptr) download_debug(*debug, derivatives, accum, q);
-    timer.mark("atm");
 
     // K7: charge and CN reverse passes.
     if (derivatives) {
@@ -687,6 +705,7 @@ struct D4Context::Impl {
                                        nu.data(), dxfac.data(), row_partials.data(), s);
     }
     timer.mark("cn_reverse");
+    if (share) cuda::launch_keep(accum, share.own.data(), s);
 
     // K8: reductions and transfers.
     const bool minres = method == SolveMethod::Minres && !(charge_waves && (adjoint_waves || !derivatives));
@@ -788,8 +807,8 @@ struct D4Context::Impl {
   void run_atm(const cuda::GeometryView& g, const cuda::ModelView& mv, const cuda::GraphView& gv,
                const cuda::ContractedView& cv0, bool derivatives, bool split_atoms,
                const cuda::AccumView& accum, EvalInfo& info, bool collect_counts) {
-    cuda::run_atm(neighbors.graph, numbers.size(), options.atm_items_per_launch, optimized(),
-                  cuda::pairs_in_single(options), g, mv, gv,
+    cuda::run_atm(neighbors.graph, neighbors.has_rows() ? share.atoms.size() : numbers.size(),
+                  options.atm_items_per_launch, optimized(), cuda::pairs_in_single(options), g, mv, gv,
                   w0.data(), derivatives ? dw0.data() : nullptr, cv0, split_atoms, accum, atm_partials,
                   atm_counters, host_counters, stream, info, collect_counts);
   }
@@ -881,6 +900,7 @@ struct D4Context::Impl {
   DeviceBuffer<double> qx, adjoint_rhs, minres_work, minres_partials, tile_partials;
   DeviceBuffer<cuda::MinresState> minres_state;
   PinnedBuffer<cuda::MinresState> host_minres;
+  cuda::Share share;
   int minres_block_count = 0;
   std::size_t device_bytes = 0;  // total device memory
   std::size_t packed_min_atoms = kPackedMinAtoms;
@@ -946,6 +966,14 @@ void D4Context::set_charge(double total_charge) {
 }
 
 void D4Context::invalidate_neighbors() noexcept { impl_->neighbors.invalidate(); }
+
+void D4Context::share(const std::vector<std::int32_t>& atoms, SumOverProcesses sum) {
+  std::unique_lock<std::mutex> lock(impl_->mutex, std::try_to_lock);
+  if (!lock.owns_lock()) fail(ErrorCode::ContextBusy, "this context is busy");
+  DeviceGuard guard(impl_->device);
+  impl_->share.set(atoms, impl_->numbers.size(), std::move(sum), impl_->stream);
+  impl_->neighbors.invalidate();
+}
 
 std::size_t D4Context::n_atoms() const noexcept { return impl_->numbers.size(); }
 const D4Parameters& D4Context::parameters() const noexcept { return impl_->parameters; }

@@ -21,6 +21,9 @@ constexpr int kReduceThreads = 256;
 void launch_column_sums(const double* columns, int n_columns, std::size_t stride, std::size_t n,
                         double* partials, double* sums, cudaStream_t stream);
 
+// Zero in all results of the atoms whose ``keep`` is 0.
+void launch_keep(const AccumView& acc, const int* keep, cudaStream_t stream);
+
 // K1: coordination numbers over the CN view.
 void launch_cn(const GeometryView& g, const ModelView& m, const GraphView& graph, double* cn,
                cudaStream_t stream);

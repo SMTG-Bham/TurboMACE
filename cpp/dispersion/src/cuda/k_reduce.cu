@@ -43,7 +43,21 @@ __global__ void column_finish_kernel(const double* __restrict__ partials, int n_
   if (threadIdx.x == 0) sums[column] = total;
 }
 
+__global__ void keep_kernel(AccumView acc, const int* __restrict__ keep) {
+  const long long n = acc.n, i = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i >= n || keep[i] != 0) return;
+  acc.e_pair[i] = acc.e_atm[i] = acc.atm_split[i] = 0.0;
+  for (int c = 0; c < 6; ++c) acc.vir[c * n + i] = 0.0;
+  for (int c = 0; c < 3; ++c) acc.grad[3 * i + c] = 0.0;
+}
+
 }  // namespace
+
+void launch_keep(const AccumView& acc, const int* keep, cudaStream_t stream) {
+  if (acc.n == 0) return;
+  keep_kernel<<<(acc.n + 255) / 256, 256, 0, stream>>>(acc, keep);
+  VF_LAUNCH_CHECK(stream);
+}
 
 void launch_column_sums(const double* columns, int n_columns, std::size_t stride, std::size_t n,
                         double* partials, double* sums, cudaStream_t stream) {

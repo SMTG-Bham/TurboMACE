@@ -225,6 +225,67 @@ def test_compute_skin_reuses_the_list_and_matches_fresh_lists(model):
     assert model.compute([tiny], skin=0.5)["energy"].shape == (1,)  # a list of one
 
 
+def test_repeated_calls_on_one_list_give_the_bits_of_the_ordinary_way(model):
+    """From the third call on a list, a CPU model takes the forces and the stress in one call into the engine, as long
+    as the cell, the numbers and the periodic directions are those of the list and no atom has moved by half the skin.
+    Same bits, types and keys as through the graph's arrays; anything else takes the ordinary way, which decides about
+    the list as before. Also without periodic directions, with a cell of volume zero and through the ASE calculator."""
+    if model.is_cuda or model.is_metal:
+        pytest.skip("CPU models only")
+    rng = np.random.default_rng(3)
+    slab = periodic_atoms()
+    slab.pbc = [True, True, False]
+    slab.cell[2] = 0.0
+    short, usual = load(model.program), load(model.program)
+    usual._keep_list = lambda *args: None
+    taken, inner = [], short._compute_kept
+    short._compute_kept = lambda *args: taken.append(inner(*args)) or taken[-1]
+
+    def same(at, **kw):
+        a, b = short.compute(at, skin=0.5, **kw), usual.compute(at, skin=0.5, **kw)
+        assert list(a) == list(b)
+        for k in a:
+            assert type(a[k]) is type(b[k]) and np.asarray(a[k]).tobytes() == np.asarray(b[k]).tobytes(), k
+        assert short._skin_nl.n_builds == usual._skin_nl.n_builds
+
+    for at in (periodic_atoms(), sample_structures()[2], slab):
+        cur = at.copy()
+        same(cur)
+        same(cur)
+        assert short._skin_nl._kept is not None and not taken
+        for k in range(4):
+            cur.positions = at.positions + rng.normal(scale=0.02, size=cur.positions.shape)
+            same(cur, stress=k % 2 == 0)
+        assert len(taken) == 4 and None not in taken
+        same([cur])
+        same(cur, node_energy=True)
+        same(cur, forces=False)
+        assert len(taken) == 4
+        changed = [cur.copy() for _ in range(4)]
+        changed[0].positions[0, 0] += 0.26  # past half the skin, where twice the relative motion may still fit
+        changed[1].set_cell(cur.cell.array * 1.001, scale_atoms=True)
+        changed[2].numbers[0] = 6 if cur.numbers[0] != 6 else 8
+        changed[3].pbc = ~cur.pbc if cur.cell.rank == 3 else [True, False, False]
+        for other in changed:
+            same(other)
+            same(cur)
+        same(cur[:-1])
+        taken.clear()
+    for m in (short, usual):
+        m._skin_nl = None
+
+    a, b = (TurboMACECalculator(m, skin=0.5) for m in (short, usual))
+    at = periodic_atoms()
+    for _ in range(5):
+        at.positions += rng.normal(scale=0.01, size=at.positions.shape)
+        for c in (a, b):
+            c.calculate(at, ["forces"])
+        assert a.results.keys() == b.results.keys()
+        for k in a.results:
+            assert np.asarray(a.results[k]).tobytes() == np.asarray(b.results[k]).tobytes(), k
+    assert len(taken) == 3 and None not in taken
+
+
 def test_compute_skin_zero_is_the_fresh_path_and_bad_skins_raise(model):
     at = periodic_atoms()
     a, b = model.compute(at), model.compute(at, skin=0.0)
