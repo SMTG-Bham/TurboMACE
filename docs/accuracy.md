@@ -68,6 +68,16 @@ including short contacts. Set `TM_SPLINE_PLANES=0` before loading to
 compare with interleaved coefficients. Deterministic execution, alchemical
 models and non-default tolerances skip this compression.
 
+In layers with l = 0 and 1 features, harmonics up to l = 3 and ten paths,
+the forward kernels read each coupling as a product of the unit vector with
+the feature and share these products between paths. Constant factors are
+applied to the sums instead of every edge. Before use, the engine solves
+for the factors from the model's coefficients and requires a residual below
+1e-12. Results change by rounding, as they do with another summation order.
+fp32 uses them together with the [half-size forward
+records](#half-size-forward-records). Set `TM_CONV_LEAN=0` to compare with
+the general kernel.
+
 Small fp32 and mixed projections can change the summation order. The
 engine tests for exact zeros in feature precision and accumulates the
 projected radial derivative in double precision. It never discards a
@@ -116,6 +126,26 @@ the engine keeps geometry and spline lookup separate. The sparse
 receiver also retains its full reduction on this path. Changing the
 summation order caused intermittent force errors above tolerance
 on a three-atom Si₂O structure.
+
+## Half-size forward records
+
+The fp32 forward kernels of layers with l > 0 features read a second copy
+of their radial columns, except on SM100 cards such as the B200, where it
+saves no time. Each half of a cubic interval holds a quadratic
+about its middle: the value as a float, and 20 bits of the slope and 12 of
+the curvature in one word. The cubic term is replaced by the multiple of
+the linear one that is closest to it. Columns are scaled by powers of two,
+and slope and curvature by the largest of their row.
+
+The GPU compares every record with the cubic at five points. All values
+must agree within 2e-7 of the largest value of their column, with the
+rounding of fp32 included, or the forward keeps the cubic. Distances below
+the table's shortest enforced distance are left out. The records double
+the intervals, so they take the same memory as the columns they replace
+and count against `spline_mem_budget`. The derivative of a quadratic is
+not accurate enough for forces, so the backward pass always reads the
+cubic. Forces are then the derivative of the cubic's energy, which differs
+from the forward's by the tolerance above. Set `TM_CONV_PACK=0` to compare.
 
 ## B200 density and basis derivatives
 

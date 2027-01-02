@@ -16,16 +16,19 @@ struct int2 { int x, y; };
 struct alignas(8) float2 { float x, y; };
 struct alignas(16) uint4 { unsigned x, y, z, w; };
 inline double2 make_double2(double x, double y) { return {x, y}; }
-inline double __hiloint2double(unsigned hi, unsigned lo) {
-  const uint64_t bits = (uint64_t(hi) << 32) | lo;
-  double value;
-  std::memcpy(&value, &bits, sizeof(value));
-  return value;
+inline float2 make_float2(float x, float y) { return {x, y}; }
+inline int __double2loint(double x) {
+  uint64_t bits;
+  std::memcpy(&bits, &x, sizeof(bits));
+  return int(unsigned(bits));
 }
 inline float __uint_as_float(unsigned bits) {
   float value;
   std::memcpy(&value, &bits, sizeof(value));
   return value;
+}
+inline unsigned __funnelshift_r(unsigned lo, unsigned hi, unsigned shift) {
+  return unsigned((uint64_t(hi) << 32 | lo) >> (shift & 31));
 }
 inline double2 __ldg(const double2* p) { return *p; }
 inline long long __float2ll_rn(float f) { return std::llrint(f); }
@@ -99,6 +102,22 @@ void check() {
       assert(planar.val(planes, Real(0.5), c) == spline.val(coefficients, Real(0.5), c));
       assert(planar.der(planes, Real(0.5), Real(2), c) == spline.der(coefficients, Real(0.5), Real(2), c));
     }
+    // A 16-byte record: c and d (here 0.75 and -0.375) in the low bits of b and a.
+    alignas(16) Real records[2 * 516] = {};
+    Spline short_rows{};
+    short_rows.cstride = 2;
+    short_rows.short_lo = 513;
+    short_rows.short_hi = 515;
+    short_rows.n_out = 516;
+    short_rows.cdoff = 2 * 516 + Spline::saved(513, 515) / 2;
+    assert(short_rows.paired_layout());
+    const uint64_t a = 0x3ff0000000000000u | (0xbec00000u >> 15), b = 0xc000000000000000u | (0x3f400000u >> 7);
+    std::memcpy(records + 2 * 514, &a, sizeof(a));
+    std::memcpy(records + 2 * 514 + 1, &b, sizeof(b));
+    const double2 ab = short_rows.pair_ab(records, 514);
+    const float2 cd = Spline::low_cd(ab);
+    assert(std::memcmp(&ab.x, &a, sizeof(a)) == 0 && std::memcmp(&ab.y, &b, sizeof(b)) == 0);
+    assert(cd.x == 0.75f && cd.y == -0.375f);
   }
 }
 template <class Index>
@@ -143,8 +162,27 @@ void test_fixed32() {
   }
 }
 
+// The word of a half-size forward row: 20 bits of the slope in units of the row's largest, 12 of the curvature.
+void test_pack_tail() {
+  using namespace turbomace::cuda_detail;
+  std::mt19937 rng(5);
+  std::uniform_real_distribution<double> unit(-1, 1);
+  for (int i = 0; i < 20000; ++i) {
+    const double slope = i < 4 ? (i & 1 ? 1 : -1) : unit(rng), curvature = i < 4 ? (i & 2 ? 1 : -1) : unit(rng);
+    const float x = float(0.5 * unit(rng)), sb = 0.02f, sc = 3e-5f;
+    const unsigned ic = unsigned(std::clamp(std::floor((curvature + 1) * 2048 + 0.5), 0., 4095.));
+    const unsigned ib = unsigned(std::clamp(std::floor(((slope + 1) * 4194304 - (ic >> 9)) / 8 + 0.5), 0., 1048575.));
+    const float kb = x * (2.f * sb), kc = x * x * (4096.f * sc);
+    const double want = x * double(sb) * slope + x * double(x) * double(sc) * (double(ic) / 2048 - 1);
+    const double got = pack_tail(ib << 12 | ic, kb, kc, pack_offset(kb, kc));
+    assert(std::fabs(got - want) < 2e-8);
+    assert(std::fabs(double(ic) / 2048 - 1 - curvature) <= 1. / 2048);
+  }
+}
+
 int main() {
   test_fixed32();
+  test_pack_tail();
   check<float>();
   check<double>();
   check_rows<int64_t>();

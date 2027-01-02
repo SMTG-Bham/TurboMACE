@@ -35,6 +35,19 @@ struct Fixed32 {
 };
 #endif
 
+// A record of the half-size forward rows (k_pack_rows): the value at x = 0 as a float and a word with 20 bits of the
+// slope above 12 of the curvature. Both become floats in [1, 2) without a conversion, and the offset of an edge takes
+// the constants off again.
+__device__ __forceinline__ float pack_offset(float kb, float kc) { return fmaf(kb, -1.5f, kc * -0x1.001p0f); }
+__device__ __forceinline__ float pack_tail(unsigned w, float kb, float kc, float offset) {
+#if defined(__HIPCC__)
+  const unsigned slope = w >> 9 | 0x3f800000u;
+#else
+  const unsigned slope = __funnelshift_r(w, 0x7fu, 9);
+#endif
+  return fmaf(__uint_as_float((w & 0xfffu) | 0x3f800000u), kc, fmaf(__uint_as_float(slope), kb, offset));
+}
+
 // Interval location remains float64; coefficients and the polynomial use the
 // feature precision. These objects are also passed by value to JIT kernels.
 template <class Real, int Segments>
@@ -183,15 +196,15 @@ struct DeviceSpline {
     return cstride == 2 && cdoff == 2 * n_out + saved(short_lo, short_hi) / 2;
   }
 #if !defined(__HIPCC__)
+  // A 16-byte record is the pair a, b. The lowest 17 bits of a are the upper bits of the float d, and the lowest 25 bits
+  // of b those of c. They stay in a and b, whose other bits the builder rounds with them in place.
+  __device__ __forceinline__ static float2 low_cd(const double2& ab) {
+    return make_float2(__uint_as_float(unsigned(__double2loint(ab.y)) << 7),
+                       __uint_as_float(unsigned(__double2loint(ab.x)) << 15));
+  }
   __device__ __forceinline__ double2 pair_ab(const Real* row, long long col) const {
-#if !defined(TM_FULL_CD) && (!defined(TM_COMPACT_CD) || TM_COMPACT_CD == 16)
-#if !defined(TM_COMPACT_CD)
-    if (record_bytes(short_lo) == 16 && col >= short_lo && col < short_hi)
-#endif
-    {
-      const uint4 v = reinterpret_cast<const uint4*>(row)[col];
-      return make_double2(__hiloint2double(v.x, v.z & 0xfffe0000u), __hiloint2double(v.y, v.w & 0xfe000000u));
-    }
+#if !defined(TM_FULL_CD) && !defined(TM_COMPACT_CD)
+    if (record_bytes(short_lo) == 16 && col >= short_lo && col < short_hi) return reinterpret_cast<const double2*>(row)[col];
 #endif
 #if defined(TM_COMPACT_CD) || defined(TM_FULL_CD)
     return reinterpret_cast<const double2*>(row)[col];
@@ -210,8 +223,8 @@ struct DeviceSpline {
       if (record_bytes(short_lo) == 16)
 #endif
       {
-        const uint4 v = reinterpret_cast<const uint4*>(row)[col];
-        return make_double2(__uint_as_float(v.w << 7), __uint_as_float(v.z << 15));
+        const float2 z = low_cd(reinterpret_cast<const double2*>(row)[col]);
+        return make_double2(z.x, z.y);
       }
 #endif
       const auto z = *reinterpret_cast<const float2*>(row + cdoff + short_lo + col);

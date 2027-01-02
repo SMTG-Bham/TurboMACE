@@ -277,14 +277,19 @@ template <bool Quintic>
 __device__ __forceinline__ double tb_meas(const double*, double, double, double, double);
 // Pack one cubic into 128 bits. Keep 47 and 39 high bits of the two
 // leading doubles, then 25 and 17 high bits of the two trailing floats.
+// Those of c take the place of the low bits of b, and those of d the low
+// bits of a (DSpline::low_cd). The kernels read a and b with them, so a
+// and b are rounded to the nearest doubles that end in these bits.
 // Round d first. With residual ed, c += 1.5 ed cancels the derivative's
 // odd part about t=1/2. The least-squares linear fit to ec t² + ed t³
 // on [0,1] has slope ec + 0.9 ed. After rounding this slope, transfer
 // the remaining mean residual to a. Check the stored polynomial below.
 __device__ __forceinline__ void tb_compact(double* cf) {
-  auto keep = [](double x, int discard) {
-    const auto n = (unsigned long long)__double_as_longlong(x) + (1ull << (discard - 1));
-    return __longlong_as_double((long long)(n & (~0ull << discard)));
+  auto keep = [](double x, int discard, double low) {
+    const long long bits = __double_as_longlong(x), sign = bits & (1ll << 63);
+    const long long end = __float_as_uint(float(low)) >> (32 - discard);
+    const long long n = (bits ^ sign) + (1ll << (discard - 1)) - end;
+    return __longlong_as_double(sign | (n > 0 ? n >> discard << discard : 0) | end);
   };
   auto keep_float = [](double x, int discard) {
     const unsigned n = __float_as_uint(float(x)) + (1u << (discard - 1));
@@ -292,8 +297,8 @@ __device__ __forceinline__ void tb_compact(double* cf) {
   };
   const double d = keep_float(cf[3], 15), ed = cf[3] - d;
   const double c = keep_float(cf[2] + 1.5 * ed, 7), ec = cf[2] - c;
-  const double b = keep(cf[1] + ec + 0.9 * ed, 25), eb = cf[1] - b;
-  cf[0] = keep(cf[0] + 0.5 * eb + ec / 3. + 0.25 * ed, 17);
+  const double b = keep(cf[1] + ec + 0.9 * ed, 25, c), eb = cf[1] - b;
+  cf[0] = keep(cf[0] + 0.5 * eb + ec / 3. + 0.25 * ed, 17, d);
   cf[1] = b;
   cf[2] = c;
   cf[3] = d;
@@ -399,10 +404,7 @@ __global__ void k_tb_fill(int64_t n_iv, int64_t n_out, int64_t pitch, const TbFi
         tb_compact(cf);
         if (!isfinite(cf[0]) || !isfinite(cf[1]) || !isfinite(cf[2]) || !isfinite(cf[3])) m = INFINITY;
         T* row = table + f.q * (4 * pitch - DSpline::saved(lo, hi));
-        auto* records = reinterpret_cast<uint4*>(row);
-        records[c] = make_uint4(__double2hiint(cf[0]), __double2hiint(cf[1]),
-                                __double2loint(cf[0]) | (__float_as_uint(float(cf[3])) >> 15),
-                                __double2loint(cf[1]) | (__float_as_uint(float(cf[2])) >> 7));
+        reinterpret_cast<double2*>(row)[c] = make_double2(cf[0], cf[1]);
       } else if (c >= lo && c < hi) {
         // Match the original derivative at t=3/4 before rounding d.
         // Since p'(t) = b + 2ct + 3dt^2, compensate the rounded c
@@ -449,11 +451,9 @@ __global__ void k_tb_test(int64_t n_pt, int64_t n_out, int64_t pitch, const TbTe
         for (int k = 0; k < 6; ++k) cf[k] = double(table[(t.q * pitch + c) * 6 + k]);
       } else if (DSpline::record_bytes(lo) == 16 && c >= lo && c < hi) {
         const T* row = table + t.q * (4 * pitch - DSpline::saved(lo, hi));
-        const uint4 v = reinterpret_cast<const uint4*>(row)[c];
-        cf[0] = __hiloint2double(v.x, v.z & 0xfffe0000u);
-        cf[1] = __hiloint2double(v.y, v.w & 0xfe000000u);
-        cf[2] = __uint_as_float(v.w << 7);
-        cf[3] = __uint_as_float(v.z << 15);
+        const double2 ab = reinterpret_cast<const double2*>(row)[c];
+        const float2 cd = DSpline::low_cd(ab);
+        cf[0] = ab.x; cf[1] = ab.y; cf[2] = cd.x; cf[3] = cd.y;
       } else if (c >= lo && c < hi) {
         const T* row = table + t.q * (4 * pitch - DSpline::saved(lo, hi));
         const auto cd = *reinterpret_cast<const float2*>(row + 2 * pitch + lo + c);
@@ -777,7 +777,7 @@ static cuda_detail::kernel_cache::Key tb_grid_key(const RadialOp& h, const CudaE
   if (E.sm80) hash.field("turbomace.cuda.sm80.v1");
   // Packed angular coefficients can require a finer grid. Keep the
   // compressed and ordinary interval hints separate across processes.
-  if (record_bytes == 16) hash.field("turbomace.cuda.angular16.v2-4-1.5");
+  if (record_bytes == 16) hash.field("turbomace.cuda.angular16.v3-4-1.5");
   if (store_float && E.mixed && h.n_out == 1792 && E.present.size() > 1 && !E.alch && !env_flag("TM_DETERMINISTIC"))
     hash.field("turbomace.cuda.mixed.cutoff.v1");
   auto add = [&](const auto&... x) { (hash.field(&x, sizeof(x)), ...); };
