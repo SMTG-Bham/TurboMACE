@@ -10,6 +10,7 @@
 #include <nanobind/stl/vector.h>
 
 #include <algorithm>
+#include <cstring>
 #include <initializer_list>
 #include <limits>
 
@@ -36,6 +37,53 @@ inline void require_shape(const Array& array, std::initializer_list<size_t> shap
   if (!matches)
     throw nb::value_error((std::string(name) + " must have shape " + expected).c_str());
 }
+
+// One structure on a neighbour list that Python keeps (SkinGraphBuilder): what a further call is compared with, and the
+// graph that the engine is given. A call with the same atoms, cell and periodic directions, in which no atom has moved
+// by half the skin, goes through Engine::compute_kept without any array of Python's but its results.
+struct KeptList {
+  using Flags = nb::ndarray<const bool, nb::c_contig, nb::device::cpu>;
+  std::vector<int64_t> numbers;
+  double cell[9];
+  bool pbc[3];
+  std::vector<double> reference;  // the positions that the list was searched at
+  double limit;                   // for twice the displacement of any atom
+  I32 species, system, sender, receiver;
+  F64 shifts;
+  int64_t version;
+  double volume;  // that the virial is divided by, or 0
+
+  KeptList(I64 z, F64 c, Flags p, F64 pos, double most, I32 spec, I32 sys, I32 send, I32 recv, F64 sh, int64_t ver,
+           double vol)
+      : numbers(z.data(), z.data() + z.size()), reference(pos.data(), pos.data() + pos.size()), limit(most),
+        species(spec), system(sys), sender(send), receiver(recv), shifts(sh), version(ver), volume(vol) {
+    const size_t n = z.size(), e = send.size();
+    require_shape(z, {n}, "numbers", "[N]");
+    require_shape(c, {3, 3}, "cell", "[3, 3]");
+    require_shape(p, {3}, "pbc", "[3]");
+    require_shape(pos, {n, 3}, "positions", "[N, 3]");
+    require_shape(spec, {n}, "species", "[N]");
+    require_shape(sys, {n}, "system", "[N]");
+    require_shape(send, {e}, "sender", "[E]");
+    require_shape(recv, {e}, "receiver", "[E]");
+    require_shape(sh, {e, 3}, "shifts", "[E, 3]");
+    std::copy_n(c.data(), 9, cell);
+    std::copy_n(p.data(), 3, pbc);
+  }
+  // Whether the list holds for these atoms, by the first bound of SkinGraphBuilder.reusable
+  bool holds(const int64_t* z, const double* c, const bool* p, const double* pos) const {
+    if (!(limit > 0 && limit < 1e150) || std::memcmp(c, cell, sizeof(cell)) || !std::equal(pbc, pbc + 3, p) ||
+        !std::equal(numbers.begin(), numbers.end(), z))
+      return false;
+    const double most = (0.25 - 1e-12) * limit * limit, *ref = reference.data();
+    int ok = 1;
+    for (size_t i = 0; i < reference.size(); i += 3) {
+      const double x = pos[i] - ref[i], y = pos[i + 1] - ref[i + 1], w = pos[i + 2] - ref[i + 2];
+      ok &= x * x + y * y + w * w < most;
+    }
+    return ok != 0;
+  }
+};
 
 template <class IntArray, class FloatArray>
 inline Params to_params(std::map<std::string, IntArray>& ints, std::map<std::string, FloatArray>& reals) {
@@ -490,6 +538,49 @@ inline void bind_engine(nb::module_& m, const char* name) {
           },
           nb::arg("species"), nb::arg("system"), nb::arg("sender"), nb::arg("receiver"), nb::arg("image_shifts"),
           nb::arg("n_systems"), nb::arg("nl_version"), nb::arg("positions").none() = nb::none())
+      .def("keep_list",
+           [](Engine&, I64 numbers, F64 cell, KeptList::Flags pbc, F64 reference, double limit, I32 species,
+              I32 system, I32 sender, I32 receiver, F64 shifts, int64_t version, double volume) {
+             return KeptList(numbers, cell, pbc, reference, limit, species, system, sender, receiver, shifts, version,
+                             volume);
+           },
+           nb::arg("numbers"), nb::arg("cell"), nb::arg("pbc"), nb::arg("reference"), nb::arg("limit"),
+           nb::arg("species"), nb::arg("system"), nb::arg("sender"), nb::arg("receiver"), nb::arg("shifts"),
+           nb::arg("version"), nb::arg("volume"))
+      .def(
+          "compute_kept",
+          [](Engine& e, const KeptList& k, nb::handle numbers, nb::handle cell, nb::handle pbc, nb::handle positions,
+             F64 forces, nb::object stress) -> nb::object {
+            // The energy, with the forces and the stress in their arrays, or None where the list may not hold.
+            I64 z;
+            F64 c, pos, w;
+            KeptList::Flags p;
+            const size_t n = k.numbers.size();
+            if (!nb::try_cast(numbers, z, false) || !nb::try_cast(cell, c, false) || !nb::try_cast(pbc, p, false) ||
+                !nb::try_cast(positions, pos, false) || z.ndim() != 1 || z.size() != n || c.size() != 9 ||
+                p.size() != 3 || pos.ndim() != 2 || pos.size() != 3 * n || pos.shape(0) != n ||
+                (reinterpret_cast<uintptr_t>(z.data()) | reinterpret_cast<uintptr_t>(c.data()) |
+                 reinterpret_cast<uintptr_t>(pos.data())) % alignof(double) ||
+                !k.holds(z.data(), c.data(), p.data(), pos.data()))
+              return nb::none();
+            require_shape(forces, {n, 3}, "forces", "[N, 3]");
+            if (!stress.is_none()) {
+              w = nb::cast<F64>(stress, false);
+              require_shape(w, {3, 3}, "stress", "[3, 3]");
+            }
+            double energy = 0, virial[9] = {};
+            {
+              nb::gil_scoped_release release;
+              e.set_image_cells(nullptr);
+              e.compute(int64_t(n), int64_t(k.sender.size()), 1, pos.data(), k.species.data(), k.system.data(),
+                        k.sender.data(), k.receiver.data(), k.shifts.data(), k.version, true, w.is_valid(), &energy,
+                        forces.data(), w.is_valid() ? virial : nullptr, nullptr);
+            }
+            for (int i = 0; w.is_valid() && i < 9; ++i) w.data()[i] = k.volume ? virial[i] / k.volume : 0.;
+            return nb::float_(energy);
+          },
+          nb::arg("list"), nb::arg("numbers"), nb::arg("cell"), nb::arg("pbc"), nb::arg("positions"),
+          nb::arg("forces").noconvert(), nb::arg("stress").none())
       .def(
           "compute",
           [](Engine& e, F64 pos, I32 species, I32 system, nb::object sender_o, nb::object receiver_o,
