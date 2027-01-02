@@ -37,6 +37,14 @@
   atoms with a fixed bond and angle takes 0.23 ms instead of 24, one with 12 connected bonds 0.24 ms instead of 45, and
   one with `FixCom` 0.29 ms instead of 0.88.
 
+- Nudged elastic bands stay on the GPU during `run_fire`, `run_anderson` and `AutoNEB`. Two or three CUDA kernels take
+  the step instead of NumPy, and the neighbour list is kept between steps. On a B200 with MACE-MPA-0 medium a step of 7
+  images takes 37 to 64% less time in fp32 and 32 to 56% less in fp64 for 40 to 5,000 atoms per image. Results change by
+  rounding. Set `TM_NEB_FUSED=0` for the steps on the host.
+- A step of `Dimer` takes 9 to 27% less time on a B200 for structures from a CIF file or with a space group in `info`. A
+  displaced probe shares everything but its positions with the centre, instead of a full copy of the `Atoms` object.
+  Results are unchanged, also for `MinimumModeFollowing`.
+
 - CUDA calls of one structure that search their neighbours anew (`skin=0`, or a structure that changes) take less time
   again. Since 0.1.1 the engine had counted the pairs of lists that PyTorch searched, above 4,096 atoms, although all
   lie within the cutoff, and the stress of a single structure took the longer path of batches.
@@ -149,11 +157,13 @@
   keeps double. Otherwise results change by rounding.
 - Batches of molecules on CUDA take D2, D4, zero damping and the three-body term in one evaluation, as D3(BJ), instead of
   one evaluation for each molecule. This holds without periodic structures in the batch and for molecules of up to 511
-  atoms (about 110 to 127 with D4, depending on the card). Results change by rounding. `TM_D3_IMAGES=0` evaluates them
-  one by one.
+  atoms (about 110 to 127 with D4, depending on the card). A call of MACE-MPA-0 medium in `fp32` for 256 ethanol
+  molecules takes 2.0 instead of 29.1 ms with the three-body term and 2.1 instead of 56.0 ms with D4 on a B200, and the
+  process holds 1.2 instead of 9.3 GiB. Results change by rounding. `TM_D3_IMAGES=0` evaluates them one by one.
 - Other batches with D4, the three-body term or zero damping on CUDA queue the evaluations of all structures below 512
   atoms at once. Before, the GPU waited for the CPU between two structures. The evaluations begin beside the model's, also
-  for a single structure. They share one pool of GPU memory, in which each structure held at least 32 MiB of its own.
+  for a single structure. They share one pool of GPU memory, in which each structure held at least 32 MiB of its own. A
+  call for 64 cells of SrTiO3 with 40 atoms and D4 takes 58 instead of 151 ms on a B200.
 - The three-body term of D3 and D4 on CUDA takes less time. The sites of each triangle are ordered along a cell vector,
   which leaves a quarter fewer candidates, each triangle takes about 40% fewer instructions, and the threads no longer
   wait for the same bank of shared memory. Beside a model in `fp32` or `mixed` the terms of the triangles are evaluated

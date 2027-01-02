@@ -218,3 +218,20 @@ def test_batches_like_single_runs():
     for at, c, rb in zip([a, b, d], per, rel_b):
         alone = Relaxation(LJModel(), cell=NoCell(), constraints=c or []).run(at, fmax=1e-4, steps=2000)
         assert alone.converged and rb.converged and abs(alone.energy - rb.energy) < 1e-8
+
+
+def test_tensor_operations_give_the_trajectories_of_the_native_loop(monkeypatch):
+    """``TM_BONDS_FUSED=0``, which HIP always takes, on a batch of different constraints."""
+    structures = [cluster13(seed=9), cluster13(seed=10)]
+    for s in structures:
+        MaxwellBoltzmannDistribution(s, temperature_K=30, rng=np.random.default_rng(3))
+    per = [[_cluster_constraints(structures[0])], [FixInternals(dihedrals_deg=[(None, (1, 2, 3, 4))]), FixAtoms([0])]]
+    runs = []
+    for fused in "0", "1":
+        monkeypatch.setenv("TM_BONDS_FUSED", fused)
+        runs.append(MD._run_with_options(structures, LJModel(), constraints=per, ensemble=NVE(), timestep=4.0, steps=60))
+    for at, c, tensors, native in zip(structures, per, *runs):
+        assert np.abs(tensors.atoms.positions - native.atoms.positions).max() < 1e-8
+        assert np.abs(tensors.atoms.get_velocities() - native.atoms.get_velocities()).max() < 1e-8
+        value = internal_coordinate(tensors.atoms, "dihedral", c[0].dihedrals_deg[0][1])
+        assert abs(value - internal_coordinate(at, "dihedral", c[0].dihedrals_deg[0][1])) < 1e-7
