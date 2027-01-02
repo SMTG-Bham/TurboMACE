@@ -134,7 +134,7 @@ void NeighborCache::ensure(const Geometry& geometry, const Lattice& lattice, con
   valid = false;
   BandSpec bands = make_bands(radius);
   bands.canonical_atm = canonical_atm ? 1 : 0;
-  bands.upper_only = canonical_atm && bands.view_band[kViewCn] < 0 && bands.view_band[kViewPair] < 0 ? 1 : 0;
+  if (canonical_atm) bands.whole = std::max(bands.view_band[kViewCn], bands.view_band[kViewPair]);
   for (int k = 0; k < 3; ++k) bands.axis[k] = lattice.inverse[static_cast<std::size_t>(3 * k)];
   const double rmax = std::max({radius[0], radius[1], radius[2]});
   ImageBox box;
@@ -223,6 +223,16 @@ void NeighborCache::ensure_device(const Geometry& geometry, const Lattice& latti
   valid = false;
   ensure(host, lattice, g, radius, options, canonical_atm, info, stats);
   device_reference_valid_ = true;
+}
+
+bool prefer_pencils(std::size_t n, bool atm) {
+#ifdef CUDART_VERSION
+  const std::size_t least = atm ? 512 : 2048;
+#else
+  const std::size_t least = ~std::size_t{0};  // measured on CUDA only
+#endif
+  unsigned long long list = 0;
+  return env::count("TM_D3_LIST", list, "0 or 1") ? list == 0 : n >= least;
 }
 
 // Whether the terms of pairs without a list and those of triangles are in single precision: as TM_D3_FP32 says, else by the context's option.

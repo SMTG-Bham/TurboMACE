@@ -316,6 +316,8 @@ template <class Real>
 struct alignas(16) VSums {
   Vector<Real> b{0, 0, 0};
   Real a = 0, e = 0, g = 0;
+  // Whether there is anything to add. Energies of both signs can cancel to exactly 0 where the gradient does not.
+  __device__ __forceinline__ bool any() const { return e != 0 || a != 0 || g != 0 || b.x != 0 || b.y != 0 || b.z != 0; }
 };
 
 // Shared memory gives a warp 128 bytes at a time, each from a bank of its own, so 32 threads that read at a distance of 128
@@ -549,7 +551,7 @@ atm_canonical_kernel(GeometryView g, ModelView m, GraphView graph, Limits<Real> 
       of_u.b.z += part.b.z;
       of_u.g += part.g;
     }
-    if (Sides && atom_v >= 0 && of_v(lane).e != 0) {
+    if (Sides && atom_v >= 0 && of_v(lane).any()) {
       const VSums<Real>& s = of_v(lane);
       VSums<double> sums;
       sums.b = {s.b.x, s.b.y, s.b.z};

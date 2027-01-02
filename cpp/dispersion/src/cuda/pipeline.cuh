@@ -90,6 +90,13 @@ class NeighborCache {
   bool device_reference_valid_ = false;
 };
 
+// Whether an evaluation finds the sites of its pairs in pencils of bins (pencils.cuh) instead of in a neighbour list:
+// TM_D3_LIST=0 for any number of atoms and 1 for none. At 2,187 atoms an evaluation of D3 takes 26% less time than one
+// with a list that is there already on a B200, and 41% less on an A100. Systems of a few hundred atoms are faster with
+// it. Beside the three-body term (``atm``) and the charges of D4 the pairs take little of the time, and a list without
+// them takes a fraction of the memory.
+bool prefer_pencils(std::size_t n, bool atm);
+
 // Whether D2 and D3 take the terms of pairs without a list, and D3 and D4 those of triangles, in fp32: as TM_D3_FP32 says,
 // else by the option.
 bool pairs_in_single(const ContextOptions& options);

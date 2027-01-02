@@ -34,20 +34,6 @@ namespace {
 
 constexpr int kSumColumns = 8;  // e_pair, e_atm, six virial components
 
-// Whether an evaluation finds its sites in pencils of bins (pencils.cuh) instead of in a neighbour list: TM_D3_LIST=0
-// for any number of atoms and 1 for none. At 2,187 atoms an evaluation takes 26% less time than one with a list that is
-// there already on a B200, and 41% less on an A100. Systems of a few hundred atoms are faster with it. Beside the
-// three-body term the pairs take little of the time, and without them its list takes an eighth of the memory.
-bool prefer_pencils(std::size_t n, bool atm) {
-#ifdef CUDART_VERSION
-  const std::size_t least = atm ? 512 : 2048;
-#else
-  const std::size_t least = ~std::size_t{0};  // measured on CUDA only
-#endif
-  unsigned long long list = 0;
-  return env::count("TM_D3_LIST", list, "0 or 1") ? list == 0 : n >= least;
-}
-
 }  // namespace
 
 struct D3Context::Impl {
@@ -206,7 +192,7 @@ struct D3Context::Impl {
 
     // The debugging output reads a list of all neighbours, the three-body term one of the upper sites within its cutoff.
     const bool single = cuda::pairs_in_single(options), atm = parameters.atm_active();
-    if (debug == nullptr && optimized() && prefer_pencils(n, atm) &&
+    if (debug == nullptr && optimized() && cuda::prefer_pencils(n, atm) &&
         pencils.sort(g, lattice, std::max(pencil_cn_cutoff(), parameters.pair_active() ? parameters.cutoffs.disp2 : 0.0),
                      single)) {
       if (atm) find_neighbors(geometry, lattice, g, {0.0, 0.0, parameters.cutoffs.disp3 + options.skin}, resident, result.info);

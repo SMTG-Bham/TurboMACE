@@ -1,4 +1,4 @@
-"""D3 and D2 on CUDA without a neighbour list (TM_D3_LIST=0): the same energies, forces, virials and atom energies as
+"""D3, D2 and the pairs of D4 on CUDA without a neighbour list (TM_D3_LIST=0): the same energies, forces, virials and atom energies as
 over the list, to rounding, in cells of every kind, and the same errors for geometries that make no sense."""
 
 import numpy as np
@@ -119,6 +119,49 @@ def test_three_body_term_with_a_list_of_its_own(cell, single, monkeypatch):
         contexts.append(context)
     if cell != "an atom":
         assert contexts[0].stats["capacity_edges"] < 0.3 * contexts[1].stats["capacity_edges"]
+
+
+@pytest.mark.parametrize("atm", [True, False])
+@pytest.mark.parametrize("cell", ["cubic", "sharp angles", "left-handed", "slab", "cluster", "an atom"])
+def test_d4_pairs_in_pencils(cell, atm, monkeypatch):
+    """The pair term of D4 finds its sites in pencils too, so that the list ends with the coordination numbers."""
+    numbers, positions, cell_vectors, pbc = CELLS[cell]()
+    config = Dispersion(model="d4", method="pbe", atm=atm, cutoff={"cn": 14, "disp2": 20, "disp3": 8})
+    edges = []
+    for listed in (False, True):
+        monkeypatch.setenv("TM_D3_LIST", str(int(listed)))
+        context = config.create_context(numbers, device=0)
+        for x in (positions, positions + 0.1 * np.sin(5 * positions)):  # within the skin, so the list stays
+            actual, host = (c.evaluate(x, cell_vectors, pbc.tolist(), True, True, True)
+                            for c in (context, config.create_context(numbers, device="cpu")))
+            for key in ("energy", "forces", "virial", "node_energy"):
+                np.testing.assert_allclose(actual[key], host[key], rtol=0, atol=1e-9 * (1 + np.abs(host[key]).max()), err_msg=key)
+        assert context.stats["rebuilds"] == 1
+        energy = context.evaluate(x, cell_vectors, pbc.tolist(), False, False, False)["energy"]
+        assert abs(energy - actual["energy"]) <= 1e-12 * abs(energy) + 1e-12
+        edges.append(context.stats["capacity_edges"])
+    if cell not in ("an atom", "cluster"):
+        assert edges[0] < 0.75 * edges[1]
+
+
+@pytest.mark.parametrize("model", ["d3", "d4"])
+def test_forces_of_a_triangle_without_energy(model, monkeypatch):
+    """The three-body energy of an isosceles triangle with the cosine (1 - sqrt(11 / 3)) / 2 is 0, in single precision often
+    exactly, but its forces are not."""
+    monkeypatch.setenv("TM_D3_FP32", "1")
+    monkeypatch.delenv("TM_D3_LIST", raising=False)
+    numbers, cell, cosine = np.array([8, 8, 8], dtype=np.int32), np.diag([50.0, 50, 50]), (1 - np.sqrt(11 / 3)) / 2
+    with_term, without = (Dispersion(model=model, method="pbe", atm=atm) for atm in (True, False))
+    exact = 0
+    for k in range(120):
+        half, side = (np.arccos(cosine) + (k % 11) * 1e-8) / 2, 4 + 0.005 * k
+        positions = side * np.array([[0, 0, 0], [np.cos(half), np.sin(half), 0], [np.cos(half), -np.sin(half), 0]])
+        device, host = ([c.create_context(numbers, device=d).evaluate(positions, cell, [False] * 3, True, False, False)
+                         for c in (with_term, without)] for d in (0, "cpu"))
+        actual, expected = (a["forces"] - b["forces"] for a, b in (device, host))
+        exact += abs(float(device[0]["energy"] - device[1]["energy"])) < 1e-14  # eV; the next number is about 1e-12
+        assert np.abs(actual - expected).max() <= 1e-4 * np.abs(expected).max() + 1e-15
+    assert exact  # otherwise the cases are not those that the test is for
 
 
 def test_sites_at_the_cutoff(monkeypatch):

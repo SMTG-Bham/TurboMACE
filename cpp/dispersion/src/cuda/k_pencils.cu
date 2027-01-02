@@ -414,10 +414,11 @@ __device__ __forceinline__ Real pair_term(const ModelView& m, int pair, Real r2,
   return static_cast<Real>(value);
 }
 
-template <class Real, int M, bool Derivatives, bool Rational>
+template <class Real, int M, bool Derivatives, bool Rational, bool Charges>
 __global__ void __launch_bounds__(kWarpBlock, (kHeld<Real, M>))
 pencil_pair_kernel(PencilView v, ModelView m, double cutoff, int first, const double* __restrict__ w,
-                   const double* __restrict__ dw, const Real* __restrict__ u, Real* __restrict__ dEdcn, AccumView acc) {
+                   const double* __restrict__ dw, const double* __restrict__ dwq, const Real* __restrict__ u,
+                   Real* __restrict__ dEdcn, AccumView acc) {
   __shared__ Runs runs[kWarpsPerBlock];
   __shared__ ForceSums sums[kWarpsPerBlock];
   const int i = first + global_warp();
@@ -430,13 +431,14 @@ pencil_pair_kernel(PencilView v, ModelView m, double cutoff, int first, const do
   const Real* ui = u + static_cast<long long>(si) * v.n * stride;
   const Real unit = Centre<Real>::unit(v), unit2 = unit * unit;
   const Real cutoff2 = static_cast<Real>(cutoff * cutoff);
-  Real wi[M], dwi[M];
+  Real wi[M], dwi[M], dwqi[Charges ? M : 1];
 #pragma unroll
   for (int a = 0; a < M; ++a) {
     wi[a] = static_cast<Real>(w[static_cast<long long>(i) * kRefPad + a]);
     dwi[a] = Derivatives ? static_cast<Real>(dw[static_cast<long long>(i) * kRefPad + a]) : Real{};
+    if constexpr (Charges) dwqi[a] = static_cast<Real>(dwq[static_cast<long long>(i) * kRefPad + a]);
   }
-  Total<Real> energy, by_cn;
+  Total<Real> energy, by_cn, by_q;
   Force<Real> force(sums[threadIdx.x / kWarpSize], unit);
   for_each_site<Real>(v, i, xi, pencil_reach(cutoff), runs[threadIdx.x / kWarpSize],
                       [&](int j, const Centre<Real>& x) {
@@ -459,6 +461,12 @@ pencil_pair_kernel(PencilView v, ModelView m, double cutoff, int first, const do
                           by_cn.add(dc6 * edisp);
                           force.add(c6 * gdisp, d);
                         }
+                        if constexpr (Charges) {
+                          Real dc6q = uj[0] * dwqi[0];
+#pragma unroll
+                          for (int a = 1; a < M; ++a) dc6q = fma(uj[a], dwqi[a], dc6q);
+                          by_q.add(dc6q * edisp);
+                        }
                       },
                       [&] {
                         energy.flush();
@@ -466,6 +474,7 @@ pencil_pair_kernel(PencilView v, ModelView m, double cutoff, int first, const do
                           by_cn.flush();
                           force.flush();
                         }
+                        if constexpr (Charges) by_q.flush();
                       },
                       [&](math::Vec3 shift) {
                         if constexpr (Derivatives) force.image(shift);
@@ -474,8 +483,15 @@ pencil_pair_kernel(PencilView v, ModelView m, double cutoff, int first, const do
   const double e = warp_sum(energy.value);
   if (lane_id() == 0) acc.e_pair[atom] = -0.5 * e;
   if constexpr (Derivatives) {
-    const double g = warp_sum(by_cn.value);
-    if (lane_id() == 0) dEdcn[i] = static_cast<Real>(-g);
+    const double g = warp_sum(by_cn.value), gq = Charges ? warp_sum(by_q.value) : 0.0;
+    if (lane_id() == 0) {
+      if constexpr (Charges) {
+        acc.g[atom] -= g;
+        acc.gq[atom] -= gq;
+      } else {
+        dEdcn[i] = static_cast<Real>(-g);
+      }
+    }
     force.finish(v.grid, xi, atom, acc);
   }
 }
@@ -511,6 +527,12 @@ pencil_cn_reverse_kernel(PencilView v, ModelView m, double cutoff, int first, co
                       },
                       [&] { force.flush(); }, [&](math::Vec3 shift) { force.image(shift); });
   force.finish(v.grid, xi, v.atom[i], acc);
+}
+
+__global__ void to_grid_kernel(const int* __restrict__ atom, long long total, const double* __restrict__ by_atom,
+                               double* __restrict__ values) {
+  const long long k = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (k < total) values[k] = by_atom[static_cast<long long>(atom[k / kRefPad]) * kRefPad + k % kRefPad];
 }
 
 __global__ void to_atoms_kernel(const int* __restrict__ atom, int n, const double* __restrict__ values,
@@ -649,7 +671,8 @@ void launch_pencil_pair(const PencilView& v, const ModelView& m, double cutoff, 
     const auto launch = [&](auto derivatives, auto rational) {
       constexpr bool D = decltype(derivatives)::value, R = decltype(rational)::value;
       launch_atoms(v.n, stream, [&](int first, unsigned blocks) {
-        pencil_pair_kernel<Real, M, D, R><<<blocks, kWarpBlock, 0, stream>>>(v, m, cutoff, first, w, dw, u, dEdcn, acc);
+        pencil_pair_kernel<Real, M, D, R, false><<<blocks, kWarpBlock, 0, stream>>>(v, m, cutoff, first, w, dw, nullptr, u,
+                                                                                    dEdcn, acc);
       });
     };
     if (m.damping != 0) {
@@ -658,6 +681,29 @@ void launch_pencil_pair(const PencilView& v, const ModelView& m, double cutoff, 
       dw != nullptr ? launch(std::true_type{}, std::true_type{}) : launch(std::false_type{}, std::true_type{});
     }
   });
+}
+
+void launch_pencil_pair_d4(const PencilView& v, const ModelView& m, double cutoff, const double* w, const double* dw,
+                           const double* dwq, const double* u, const AccumView& acc, cudaStream_t stream) {
+  dispatch_max_nref(m.max_nref, [&](auto max_nref) {
+    constexpr int M = decltype(max_nref)::value;
+    launch_atoms(v.n, stream, [&](int first, unsigned blocks) {
+      double* none = nullptr;
+      if (dw != nullptr) {
+        pencil_pair_kernel<double, M, true, true, true><<<blocks, kWarpBlock, 0, stream>>>(v, m, cutoff, first, w, dw, dwq, u,
+                                                                                           none, acc);
+      } else {
+        pencil_pair_kernel<double, M, false, true, false><<<blocks, kWarpBlock, 0, stream>>>(v, m, cutoff, first, w, dw, dwq,
+                                                                                             u, none, acc);
+      }
+    });
+  });
+}
+
+void launch_to_grid(const PencilView& v, const double* by_atom, double* values, cudaStream_t stream) {
+  const auto total = static_cast<long long>(v.n) * kRefPad;
+  to_grid_kernel<<<static_cast<unsigned>((total + 255) / 256), 256, 0, stream>>>(v.atom, total, by_atom, values);
+  VF_LAUNCH_CHECK(stream);
 }
 
 void launch_to_atoms(const PencilView& v, const double* values, double* by_atom, cudaStream_t stream) {

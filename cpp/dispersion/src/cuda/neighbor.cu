@@ -92,7 +92,7 @@ __global__ void count_kernel(GeometryView g, ImageBox box, BandSpec bands, int* 
     int band = classify(g, box, bands, i, xi, t, j, a, b, c, r2);
     min_r2 = fmin(min_r2, r2);
     const bool up = in_atm_view(band, bands) && upper_site(from, along(bands, load(g.pos, j)), i, j, a, b, c);
-    if (bands.upper_only && !up) band = -1;
+    if (band > bands.whole && !up) band = -1;
     count0 += band == 0;
     count1 += band == 1;
     count2 += band == 2;
@@ -193,7 +193,7 @@ __global__ void fill_kernel(GeometryView g, ImageBox box, BandSpec bands,
     const int band = t < total ? classify(g, box, bands, i, xi, t, j, a, b, c, r2) : -1;
     const int4 record = make_int4(j, a, b, c);
     const bool up = in_atm_view(band, bands) && upper_site(from, along(bands, load(g.pos, j)), i, j, a, b, c);
-    append(bands.upper_only && !up ? -1 : band, record, up, row_ptr[i], below, cursor0, cursor1, cursor2, cursor_up, edges, upper);
+    append(band > bands.whole && !up ? -1 : band, record, up, row_ptr[i], below, cursor0, cursor1, cursor2, cursor_up, edges, upper);
   }
 }
 
@@ -299,7 +299,7 @@ __global__ void cell_count_kernel(GeometryView g, CellGrid grid, BandSpec bands,
       min_r2 = fmin(min_r2, r2);
       int band = band_of(r2, bands);
       const bool up = in_atm_view(band, bands) && upper_site(from, along(bands, load(g.pos, j)), i, j, a, b, c);
-      if (bands.upper_only && !up) band = -1;
+      if (band > bands.whole && !up) band = -1;
       count0 += band == 0;
       count1 += band == 1;
       count2 += band == 2;
@@ -359,7 +359,7 @@ __global__ void cell_fill_kernel(GeometryView g, CellGrid grid, BandSpec bands,
       }
       const bool up = in_atm_view(band, bands) &&
                       upper_site(from, along(bands, load(g.pos, record.x)), i, record.x, record.y, record.z, record.w);
-      append(bands.upper_only && !up ? -1 : band, record, up, row_ptr[i], below, cursor0, cursor1, cursor2, cursor_up, edges, upper);
+      append(band > bands.whole && !up ? -1 : band, record, up, row_ptr[i], below, cursor0, cursor1, cursor2, cursor_up, edges, upper);
     }
   });
 }
@@ -475,7 +475,7 @@ double NeighborGraph::finish_build(const GeometryView& g, const BandSpec& bands)
   const long long bits = static_cast<long long>(scalars[3]);
   std::memcpy(&min_r2, &bits, sizeof(min_r2));
   edges_.resize(static_cast<std::size_t>(total_edges_));
-  upper_.resize(bands.view_band[kViewAtm] < 0 || bands.upper_only ? 0 : static_cast<std::size_t>(total_edges_));
+  upper_.resize(bands.view_band[kViewAtm] < 0 || bands.whole < 0 ? 0 : static_cast<std::size_t>(total_edges_));
   return min_r2;
 }
 

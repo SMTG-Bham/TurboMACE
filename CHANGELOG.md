@@ -75,10 +75,13 @@
   in single precision and added up in double. An evaluation of D3 with the term then takes 64 to 78% less time on a B200
   (135 to 12,288 atoms) and one of D4 58 to 74%. In `fp64` it is 50 to 62 and 46 to 59%. Single precision changes forces
   by up to 5e-8 eV/Å, and `TM_D3_FP32=0` keeps double. Otherwise results change by rounding.
-- D3 with the three-body term on CUDA needs an eighth of the memory from 512 atoms: 34 instead of 283 KB per atom of
+- D3 with the three-body term on CUDA needs an eighth of the memory from 512 atoms: 35 instead of 289 KB per atom of
   water. The pairs take no neighbour list, as without that term, and the list of the three-body term ends at its own
   cutoff and holds each pair once. Results change by rounding. `TM_D3_LIST=1` keeps one list for both. Lists of D3 and
   D4 that grow during MD no longer take half of their size on top.
+- The neighbour list of D4 on CUDA needs a quarter of the memory from 512 atoms: 62 instead of 283 KB per atom of water.
+  The pair term takes its sites from bins, as D3 does, so the list ends at the cutoffs of the coordination numbers and
+  the three-body term. Results change by rounding. `TM_D3_LIST=1` keeps the long list.
 - MD with D2 or D3 uses the wide skin of the model's neighbour list, as MD without them does, and builds the list less
   often.
 - Atoms need less memory: node arrays take 38.7 instead of 46.7 KB per atom for MACE-MPA-0 on CUDA in fp32 without
