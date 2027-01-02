@@ -479,9 +479,9 @@ struct D4Context::Impl {
         atm ? parameters.cutoffs.disp3 + options.skin : 0.0};
     timer.mark("upload");
     if (device_output != nullptr) {
-      neighbors.ensure_device(input, lattice, g, radius, options, optimized(), result.info, stats);
+      neighbors.ensure_device(input, lattice, g, packed.data(), radius, options, optimized(), result.info, stats);
     } else {
-      neighbors.ensure(input, lattice, g, radius, options, optimized(), result.info, stats);
+      neighbors.ensure(input, lattice, g, packed.data(), radius, options, optimized(), result.info, stats);
     }
     const cuda::NeighborGraph& graph = neighbors.graph;
     result.info.cn_edges = graph.edges(cuda::kViewCn);

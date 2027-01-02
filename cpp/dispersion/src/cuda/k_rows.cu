@@ -25,7 +25,7 @@ __global__ void cn_items_kernel(GeometryView g, ModelView m, GraphView graph,
   const int si = species(g, r.i);
   double sum = 0.0;
   for (long long e = r.begin + lane; e < r.end; e += kWarpSize) {
-    const int4 edge = graph.edges[e];
+    const int4 edge = edge_site(graph, e);
     const double r2 = math::norm2(edge_displacement(g, xi, edge));
     if (r2 > m.cn_cutoff2 || r2 < math::kCnExclusionR2) continue;
     const double rc = m.pair[si * m.n_species + species(g, edge.x)].rc_cn;
@@ -67,7 +67,7 @@ __global__ void pair_items_kernel(GeometryView g, ModelView m, GraphView graph,
   math::Vec3 grad_i{0.0, 0.0, 0.0};
   Sym6 vir;
   for (long long e = r.begin + lane; e < r.end; e += kWarpSize) {
-    const int4 edge = graph.edges[e];
+    const int4 edge = edge_site(graph, e);
     const int j = edge.x;
     const math::Vec3 d = edge_displacement(g, xi, edge);
     const double r2 = math::norm2(d);
@@ -168,7 +168,7 @@ __global__ void cn_reverse_items_kernel(GeometryView g, ModelView m, GraphView g
   math::Vec3 grad_i{0.0, 0.0, 0.0};
   Sym6 vir;
   for (long long e = r.begin + lane; e < r.end; e += kWarpSize) {
-    const int4 edge = graph.edges[e];
+    const int4 edge = edge_site(graph, e);
     const math::Vec3 d = edge_displacement(g, xi, edge);
     const double r2 = math::norm2(d);
     if (r2 > m.cn_cutoff2 || r2 < math::kCnExclusionR2) continue;
