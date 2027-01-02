@@ -119,6 +119,10 @@
   atoms: 320 atoms now take 990 instead of 1,160 MiB on a B200. `TM_TABLE_SCRATCH_MB` sets the size. The products of
   these models use TurboMACE's own kernels on every CUDA device (before only on SM100), so the batch size does not
   change the tables. On SM80 results change by rounding. Models with other radial networks keep cuBLAS and its batches.
+- L-BFGS on CUDA updates its history in place from 100,000 instead of 1,048,576 atoms. Below that it replays its step as a
+  CUDA graph, which holds several copies of the history. On a B200 a relaxation with MACE-MPA-0 in fp32 peaks at 23,533
+  instead of 29,009 MiB with 486,680 atoms and at 9,119 instead of 11,189 MiB with 135,000, and a step takes at most 1%
+  longer. `TM_LBFGS_LEAN=0` keeps the graph at every size.
 - `TM_CUDA_STACK=0` starts with smaller stacks for the threads of the GPU, which otherwise take 296 MiB on a B200 and
   216 MiB on an A100 in every process. CUDA raises them for the kernels that need more.
 - The models of a `Committee` or a `SumModel` on CUDA share one workspace, as they run one after the other. Before, each

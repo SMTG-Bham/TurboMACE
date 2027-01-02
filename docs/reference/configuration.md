@@ -645,7 +645,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_KEEP_REGEN=0` | Prioritise keeping extra layers over retaining regenerated edges. |
 | `TM_RELAX_FUSED=0` | Take L-BFGS, FIRE and FIRE2 steps of small CUDA systems, with a fixed cell or `ExpCell`, with tensor operations instead of one kernel. Runs with fixed bond lengths or internal coordinates always do. |
 | `TM_LBFGS_COMPACT=0` / `=1` | Compute L-BFGS steps from the two-loop recursion, or from the compact form at every precision and on every device. The compact form is the default for fp64 on CUDA. |
-| `TM_LBFGS_LEAN=0` / `=1` | Select the in-place L-BFGS history update. Its automatic threshold is 2²⁰ rows. |
+| `TM_LBFGS_LEAN=0` / `=1` | Select the in-place L-BFGS history update. Its automatic threshold is 100,000 rows. |
 | `TM_MD_EMPTY_CACHE=0` | Keep torch's cached neighbour-search blocks after large CUDA driver rebuilds. |
 | `TM_MD_REGEN=0/1` | Set regenerated-edge graphs for large CUDA MD and relaxation rebuilds. Default selection depends on atom count and memory. |
 | `TM_MD_RESERVE_STEPS=n` | Reserve memory for n speculative MD steps on large CUDA batches (default 0). |
