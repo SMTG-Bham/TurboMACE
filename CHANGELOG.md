@@ -374,6 +374,8 @@
 - [MD can evaluate D4 or the three-body term of D3 every few steps](docs/guide/md.md#evaluate-d4-or-the-three-body-term-every-few-steps):
   with the file of the model itself as `fast_model`, only the dispersion correction enters every `full_every` steps. One
   copy of the model in memory serves all steps.
+- A `Committee` whose members have the same D2, D3 or D4 correction evaluates it once instead of once for each member, on
+  the CPU and CUDA, in `compute`, MD and relaxations. Results are unchanged.
 - [Relaxed-ion scans](docs/guide/scans.md#relax-internal-coordinates)
   batch fixed-cell relaxations before fitting volumes or differentiating
   stress. The equilibrated volume series can feed a phonon calculation.

@@ -13,12 +13,11 @@ batch split and started again gets the same one.
 """
 
 import os
-from contextlib import contextmanager
 
 import numpy as np
 
 from .._evaluation import make_evaluator
-from ..composition import SumModel, _SumEvaluator
+from ..composition import SumModel, _SumEvaluator, without_correction
 
 
 def check_ensemble(ensemble):
@@ -146,16 +145,6 @@ class CorrectionSplit(SplitModel):
         return _CorrectionEvaluator([(model, 1, evaluator)], self.every, stats)
 
 
-@contextmanager
-def _without_correction(model):
-    kept = model.dispersion, model._dispersion_state
-    model.dispersion = model._dispersion_state = None
-    try:
-        yield
-    finally:
-        model.dispersion, model._dispersion_state = kept
-
-
 class _CorrectionEvaluator(_SumEvaluator):
     def __init__(self, terms, every, stats):
         super().__init__(terms)
@@ -167,7 +156,7 @@ class _CorrectionEvaluator(_SumEvaluator):
         rebuild = rebuild or batch.nl is None
         (model, _, evaluator), slot = self.terms[0], slots[0]
         full_step = batch.force_step % self.every == 0
-        with _without_correction(model):
+        with without_correction(model):
             result = evaluator.evaluate(slot, positions, cell, rebuild=rebuild, virial=virial and full_step, out=out)
         if full_step:
             fast = result["forces"]

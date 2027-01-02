@@ -1,5 +1,6 @@
 """Add independent potentials on the same structures in inference, MD and relaxation."""
 
+from contextlib import contextmanager
 from types import SimpleNamespace
 
 import numpy as np
@@ -21,6 +22,19 @@ def _sum_outputs(parts, keys):
             else:
                 total[key] += result[key] * count
     return total
+
+
+@contextmanager
+def without_correction(*models):
+    """The models without their dispersion correction, which the caller adds by :meth:`TurboMACE._add_correction`."""
+    kept = [(model, model.dispersion, model._dispersion_state) for model in models]
+    for model in models:
+        model.dispersion = model._dispersion_state = None
+    try:
+        yield
+    finally:
+        for model, model.dispersion, model._dispersion_state in kept:
+            pass
 
 
 class SumModel:
