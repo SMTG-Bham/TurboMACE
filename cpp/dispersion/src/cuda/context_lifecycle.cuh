@@ -26,6 +26,24 @@ auto evaluate_host(Impl& impl, const Geometry& geometry, unsigned properties) {
   }
 }
 
+// Queue work on the context's stream with ``queue``. If that fails, wait for what is queued already, before the caller can
+// release input or output storage while unwinding: no completion event is guaranteed then.
+template <class Impl, class Queue>
+void queue_or_drain(Impl& impl, Queue&& queue) {
+  try {
+    queue();
+  } catch (const Error& error) {
+    const cudaError_t status = cudaStreamSynchronize(impl.stream.get());
+    impl.neighbors.invalidate();
+    if (error.code() == ErrorCode::CudaRuntime || status != cudaSuccess) impl.poisoned = true;
+    throw;
+  } catch (...) {
+    if (cudaStreamSynchronize(impl.stream.get()) != cudaSuccess) impl.poisoned = true;
+    impl.neighbors.invalidate();
+    throw;
+  }
+}
+
 // Queue the first part of a resident evaluation: pack the positions and look how far the atoms moved. False if this
 // evaluation has no such part. Else evaluate_resident may continue it, without waiting for the caller's stream again.
 template <class Impl>
@@ -36,7 +54,7 @@ bool prepare_resident(Impl& impl, const Geometry& geometry, std::uintptr_t posit
   if (!impl.has_first_part() || geometry.n_atoms != impl.numbers.size() || positions == 0) return false;
   DeviceGuard guard(impl.device);
   impl.bridge.begin(reinterpret_cast<cudaStream_t>(caller_stream), impl.stream.get());
-  impl.first_part(geometry, reinterpret_cast<const double*>(positions));
+  queue_or_drain(impl, [&] { impl.first_part(geometry, reinterpret_cast<const double*>(positions)); });
   return true;
 }
 
@@ -56,21 +74,10 @@ void evaluate_resident(Impl& impl, const Geometry& geometry, std::uintptr_t posi
   DeviceGuard guard(impl.device);
   const auto caller = reinterpret_cast<cudaStream_t>(caller_stream);
   if (!prepared) impl.bridge.begin(caller, impl.stream.get());
-  try {
+  queue_or_drain(impl, [&] {
     impl.run(geometry, properties, nullptr, reinterpret_cast<const double*>(positions), &output, prepared);
     impl.bridge.finish(caller, impl.stream.get());
-  } catch (const Error& error) {
-    // On failure no completion event is guaranteed. Drain already queued work
-    // before the caller can release input/output storage while unwinding.
-    const cudaError_t status = cudaStreamSynchronize(impl.stream.get());
-    impl.neighbors.invalidate();
-    if (error.code() == ErrorCode::CudaRuntime || status != cudaSuccess) impl.poisoned = true;
-    throw;
-  } catch (...) {
-    if (cudaStreamSynchronize(impl.stream.get()) != cudaSuccess) impl.poisoned = true;
-    impl.neighbors.invalidate();
-    throw;
-  }
+  });
 }
 
 }  // namespace vanderfast::cuda
