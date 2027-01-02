@@ -14,6 +14,7 @@ import torch
 from .._validation import count
 from .base import Constraint, _Packed, _cat, _check_range, _mic_images, _number
 from .bonds import FixBondLengths
+from .native import CoordinateGroups, PackedGroups, colouring, native_on
 
 
 # ---------------------------------------------------------------- internal coordinates
@@ -95,10 +96,11 @@ class FixInternals(Constraint):
     Each constraint ``sigma_k(x) = s_k`` is holonomic, so the methods of :class:`FixBondLengths` carry over with the
     gradient ``grad sigma_k`` in place of the bond vector (the SHAKE iteration of Ryckaert, Ciccotti and Berendsen
     1977, Sec. 4, is written for any holonomic constraint; Andersen 1983 for the velocities): after each drift (or
-    relaxation step) the iteration ``x <- x + lambda_k W grad sigma_k(x_old)`` with ``lambda_k = (s_k - sigma_k(x)) /
-    (grad sigma_k(x) . W grad sigma_k(x_old))`` runs over the constraints colour by colour (no atom twice in a colour)
-    until every residual is within ``tolerance``; velocities, forces and steps lose their components along
-    ``W grad sigma_k`` the same way. ``W`` is the metric of the projections (inverse masses in MD, ones in a
+    relaxation step) the iteration ``x <- x + sum_k lambda_k W grad sigma_k(x_old)`` runs until every residual is within
+    ``tolerance``; velocities, forces and steps lose their components along ``W grad sigma_k`` the same way. The
+    multipliers of up to 32 connected constraints are solved together. Larger groups and failed solves take the
+    constraints one after another, ``lambda_k = (s_k - sigma_k(x)) / (grad sigma_k(x) . W grad sigma_k(x_old))``, colour
+    by colour (no atom twice in a colour). ``W`` is the metric of the projections (inverse masses in MD, ones in a
     relaxation; zero on :class:`FixAtoms` atoms). Gradients are analytic (angles: the derivative of ``arccos``;
     dihedrals: Blondel and Karplus, J. Comput. Chem. 17, 1132 (1996)). Removes one degree of freedom per constraint
     (they must be independent). With a variable cell (``relax``, not :class:`~turbomace.relax.StrainCell`) the
@@ -245,6 +247,9 @@ class FixInternals(Constraint):
 
     @classmethod
     def pack(cls, entries, ctx):
+        tol, maxiter = min(c.tolerance for c, _, _, _ in entries), max(c.maxiter for c, _, _, _ in entries)
+        if native_on(ctx.device):
+            return PackedGroups([cls._native(entries, ctx, tol, maxiter)])
         dev, f64, i64 = ctx.device, torch.float64, torch.int64
         n_con = 0
         parts = {k: ([], [], [], [], []) for k, _, _ in _IC_KINDS}
@@ -267,15 +272,7 @@ class FixInternals(Constraint):
             target.append(d["target"])
             periodic.append(d["periodic"])
             n_con += nc
-        colour = np.zeros(n_con, dtype=np.int64)
-        used: Dict[int, set] = {}
-        for k, s in enumerate(con_atoms):
-            c = 0
-            while any(c in used.get(a, ()) for a in s):
-                c += 1
-            colour[k] = c
-            for a in s:
-                used.setdefault(a, set()).add(c)
+        colour = np.asarray(colouring(con_atoms))
         kinds = {}
         for k, s, _ in _IC_KINDS:
             idx, img, coef, kk, ts = parts[k]
@@ -288,8 +285,22 @@ class FixInternals(Constraint):
         n_colours = int(colour.max()) + 1 if n_con else 0
         return _PackedInternals(kinds, torch.as_tensor(key_con, device=dev), torch.as_tensor(key_atom, device=dev),
                                 _cat(target, f64, dev), torch.as_tensor(np.concatenate(periodic), device=dev),
-                                [torch.as_tensor(colour == c, device=dev) for c in range(n_colours)],
-                                min(c.tolerance for c, _, _, _ in entries), max(c.maxiter for c, _, _, _ in entries))
+                                [torch.as_tensor(colour == c, device=dev) for c in range(n_colours)], tol, maxiter)
+
+    @staticmethod
+    def _native(entries, ctx, tol, maxiter):
+        first = np.concatenate([[0], np.cumsum([len(d["target"]) for _, d, _, _ in entries])])
+        terms = []
+        for k, _, _ in _IC_KINDS:
+            idx, img, coef, con = zip(*(d[k] for _, d, _, _ in entries))
+            terms.append((np.concatenate([c + n for c, n in zip(con, first)]),
+                          np.concatenate([i + off for i, (_, _, off, _) in zip(idx, entries)]),
+                          np.concatenate(img), np.concatenate(coef)))
+        period = np.where(np.concatenate([d["periodic"] for _, d, _, _ in entries]), 2 * math.pi, 0.0)
+        system = np.repeat([j for _, _, _, j in entries], np.diff(first))
+        return CoordinateGroups(np.concatenate([d["target"] for _, d, _, _ in entries]), period, np.ones(first[-1]), system,
+                                terms, ctx.w_bonds, tol, maxiter, "FixInternals",
+                                ("the position correction", "the projection"))
 
 
 class _PackedInternals(_Packed):

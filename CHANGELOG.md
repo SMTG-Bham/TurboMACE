@@ -20,6 +20,15 @@
   Rounding can change. Set `TM_LAMMPS_SEARCH=0` for the LAMMPS list. `pair_style turbomace/kk` keeps the list of
   KOKKOS, which is built on the GPU.
 
+- `FixInternals`, and `FixBondLengths` with more than eight connected bonds (more than three on CUDA), are solved in one
+  native loop on the CPU and one kernel on CUDA instead of thousands of tensor operations per MD step. On one CPU core a
+  step of 13 atoms with a fixed bond and angle takes 0.4 ms instead of 7.8, and with 12 connected bonds 0.4 ms instead
+  of 47. Results agree within the tolerance. Set `TM_BONDS_FUSED=0` to compare.
+- MD on CUDA with `FixInternals`, `FixCom`, `Hookean` or `ExternalForce` and with any number of fixed bonds replays its
+  steps as CUDA graphs, at fixed cells and with a barostat. On a B200 with MACE-MPA-0 medium in fp32 an NVT step of 40
+  atoms with a fixed bond and angle takes 0.23 ms instead of 24, one with 12 connected bonds 0.24 ms instead of 45, and
+  one with `FixCom` 0.29 ms instead of 0.88.
+
 - CUDA calls of one structure that search their neighbours anew (`skin=0`, or a structure that changes) take less time
   again. Since 0.1.1 the engine had counted the pairs of lists that PyTorch searched, above 4,096 atoms, although all
   lie within the cutoff, and the stress of a single structure took the longer path of batches.

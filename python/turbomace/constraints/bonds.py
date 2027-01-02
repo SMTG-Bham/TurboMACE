@@ -2,16 +2,13 @@
 
 from __future__ import annotations
 
-import warnings
-from typing import Dict, List
-
 import numpy as np
 import torch
 
 from .. import _core
-from .._env import env_off
 from .._validation import count
 from .base import Constraint, _Packed, _cat, _check_range, _mic_images, _number
+from .native import CoordinateGroups, NativeGroups, PackedGroups, colouring, native_on, warn_unconverged
 
 
 # ---------------------------------------------------------------- bond lengths (SHAKE / RATTLE)
@@ -29,8 +26,8 @@ class FixBondLengths(Constraint):
     not :class:`~turbomace.relax.StrainCell`) the atoms first move with the cell, which stretches the bonds, and SHAKE
     then restores the lengths in Cartesian coordinates at the new cell (ASE's cell filters).
 
-    For up to eight connected bonds, a batched Newton solve couples all lengths and a single
-    linear solve projects the velocities. Larger components and failed solves use coloured sweeps.
+    All lengths of up to 32 connected bonds are solved together by Newton steps, and a single linear solve projects
+    the velocities. Larger components and failed solves use coloured sweeps.
 
     Parameters
     ----------
@@ -104,53 +101,50 @@ class FixBondLengths(Constraint):
         maxiter = max(c.maxiter for c, _, _, _ in entries)
         image = _cat([d["image"] for _, d, _, _ in entries], f64, dev, (0, 3))
         d2 = _cat([d["d2"] for _, d, _, _ in entries], f64, dev)
-        psys = torch.as_tensor(psys, dtype=i64, device=dev)
-        fused = _fused_on(dev)
-        parts, rows_of_groups, sizes = [], [], []
-        for (size, _), (rows, atoms) in _components(pairs).items():
+        systems = torch.as_tensor(psys, dtype=i64, device=dev)
+        native = native_on(dev)
+        parts, groups, rows_of_groups, sizes = [], [], [], []
+        # on CUDA one thread solves a small group and a block a large one, which is faster from four bonds on
+        limit = min(_DIRECT_LIMIT, 3) if native and dev.type == "cuda" else _DIRECT_LIMIT
+        for (size, _), (rows, atoms) in _components(pairs, limit).items():
             idx = np.asarray(rows).ravel()
             p = pairs[idx]
-            colours = _colour(p)
-            if size and fused:  # a group's bonds in the order of a sweep
-                colour = np.empty(len(p), dtype=np.int64)
-                for k, members in enumerate(colours):
-                    colour[members] = k
+            take = torch.as_tensor(idx, dtype=i64, device=dev)
+            if native and not size:
+                length = np.sqrt(np.concatenate([d["d2"] for _, d, _, _ in entries])[idx])
+                of_i = np.concatenate([d["image"] for _, d, _, _ in entries])[idx]
+                groups.append(CoordinateGroups(
+                    length, np.zeros(len(p)), length, psys[idx],
+                    [(np.arange(len(p)), p, np.stack([of_i, np.zeros_like(of_i)], 1), np.ones(len(p)))], ctx.w_bonds, tol,
+                    maxiter, *_WARNINGS))
+                continue
+            colour = np.asarray(colouring(p))
+            if native:  # a group's bonds in the order of a sweep
                 rows_of_groups.append(idx[np.lexsort((colour, np.arange(len(p)) // size))])
                 sizes.append(np.full(len(p) // size, size))
                 continue
-            take = torch.as_tensor(idx, dtype=i64, device=dev)
-            colours = [torch.as_tensor(c, dtype=i64, device=dev) for c in colours]
-            sweep = _Sweeps(torch.as_tensor(p, dtype=i64, device=dev), image[take], d2[take], psys[take],
+            colours = [torch.as_tensor(np.flatnonzero(colour == c), dtype=i64, device=dev) for c in range(colour.max() + 1)]
+            sweep = _Sweeps(torch.as_tensor(p, dtype=i64, device=dev), image[take], d2[take], systems[take],
                             colours, tol, maxiter)
             if size:
                 nodes = torch.as_tensor(np.asarray(atoms), dtype=i64, device=dev)
                 parts.append(_CoupledBonds(sweep, size, nodes, ctx.w_bonds))
             else:
                 parts.append(sweep)
-        groups = None
         if sizes:
             order = np.concatenate(rows_of_groups)
             take = torch.as_tensor(order, dtype=i64, device=dev)
-            groups = _FusedGroups(np.concatenate(sizes), torch.as_tensor(pairs[order], dtype=i64, device=dev),
-                                  image[take], d2[take], psys[take], ctx.w_bonds, tol, maxiter)
-        return _PackedBonds(parts, groups)
+            groups.append(_small_groups(np.concatenate(sizes), torch.as_tensor(pairs[order], dtype=i64, device=dev),
+                                        image[take], d2[take], systems[take], ctx.w_bonds, tol, maxiter))
+        return PackedGroups(groups) if native else _PackedBonds(parts)
 
 
+_WARNINGS = "FixBondLengths", ("SHAKE", "RATTLE")
 _DIRECT_LIMIT = 8  # at most kMaxBonds of cpp/include/turbomace/math/bond_group.hpp
 
 
-def _fused_on(device):
-    """``TM_BONDS_FUSED``: the groups of up to eight bonds in one native loop or CUDA kernel per correction (default on;
-    ``0`` for the tensor operations, which HIP uses)."""
-    if env_off("TM_BONDS_FUSED"):
-        return False
-    if device.type == "cuda":
-        return torch.version.hip is None and hasattr(_core, "_bonds_cuda")
-    return device.type == "cpu"
-
-
-def _components(pairs):
-    """Group disconnected molecules by bond and atom count, leaving long chains in one sweep."""
+def _components(pairs, limit):
+    """Group disconnected molecules of up to ``limit`` bonds by bond and atom count, leaving longer chains in one sweep."""
     incident = {}
     for k, (a, b) in enumerate(pairs):
         incident.setdefault(a, []).append(k)
@@ -171,7 +165,7 @@ def _components(pairs):
                 if a in incident:
                     atoms.append(a)
                     stack.extend(incident.pop(a))
-        if len(edges) <= _DIRECT_LIMIT:
+        if len(edges) <= limit:
             rows, nodes = groups.setdefault((len(edges), len(atoms)), ([], []))
             rows.append(sorted(edges))
             nodes.append(atoms)
@@ -182,104 +176,33 @@ def _components(pairs):
     return groups
 
 
-def _colour(pairs):
-    """Greedy colouring of the pairs so that no atom appears twice in a colour: lists of pair indices."""
-    used: Dict[int, set] = {}
-    colours: List[List[int]] = []
-    for k, (a, b) in enumerate(pairs):
-        ua, ub = used.setdefault(int(a), set()), used.setdefault(int(b), set())
-        c = 0
-        while c in ua or c in ub:
-            c += 1
-        if c == len(colours):
-            colours.append([])
-        colours[c].append(k)
-        ua.add(c)
-        ub.add(c)
-    return colours
+def _small_groups(sizes, pairs, image, d2, psys, weights, tol, maxiter):
+    """The groups of up to eight bonds of a batch, each solved on its own by ``math/bond_group.hpp``. ``sizes``: the
+    bonds of each group, whose rows follow one another."""
+    first = torch.as_tensor(np.concatenate([[0], np.cumsum(sizes)]), dtype=torch.int64, device=pairs.device)
+    keep = (first, pairs, image, d2, psys, weights.contiguous())
+    a = _core.BondArgs()
+    a.n_groups = len(sizes)
+    a.first, a.pair, a.image, a.d2, a.system, a.weight = (t.data_ptr() for t in keep)
+    return NativeGroups(a, _core._bonds_host, getattr(_core, "_bonds_cuda", None), keep, maxiter, tol, pairs.device,
+                        *_WARNINGS)
 
 
 class _PackedBonds(_Packed):
+    """The tensor operations (``TM_BONDS_FUSED=0`` and HIP)."""
+
     internal = True  # internal constraint forces (sum and torque zero per bond): in a barostat's virial
 
-    def __init__(self, parts, groups=None):
-        self.parts, self.groups = parts, groups
-        self.zero_drift = self.graph_safe = groups is not None and not parts
+    def __init__(self, parts):
+        self.parts = parts
 
     def adjust_positions(self, ctx, x_old, x_new):
-        if self.groups is not None:
-            self.groups.correct(self.groups.POSITIONS, ctx, x_old, x_new)
         for part in self.parts:
             part.adjust_positions(ctx, x_old, x_new)
 
-    def adjust_velocities(self, ctx, x, v, h):
-        self.groups.correct(self.groups.DRIFT, ctx, x, v, h)
-
     def project(self, ctx, u, pos):
-        if self.groups is not None:
-            self.groups.correct(self.groups.VELOCITIES, ctx, pos, u)
         for part in self.parts:
             part.project(ctx, u, pos)
-
-    def project_forces(self, ctx, forces, pos):
-        if self.parts:
-            super().project_forces(ctx, forces, pos)
-        else:
-            self.groups.correct(self.groups.FORCES, ctx, pos, forces)
-
-    def check(self):
-        if self.groups is not None:
-            self.groups.check()
-
-
-class _FusedGroups:
-    """The groups of up to eight bonds of a batch, each solved on its own by ``math/bond_group.hpp``: in one loop on the
-    CPU, in one kernel on CUDA. A group whose direct solve fails takes the sweeps there and then, so no correction waits
-    for the host. ``sizes``: the bonds of each group, whose rows follow one another."""
-
-    POSITIONS, DRIFT, VELOCITIES, FORCES = range(4)  # BondField of turbomace/bonds.hpp
-
-    def __init__(self, sizes, pairs, image, d2, psys, weights, tol, maxiter):
-        first = torch.as_tensor(np.concatenate([[0], np.cumsum(sizes)]), dtype=torch.int64, device=pairs.device)
-        self.missed = torch.zeros(1, dtype=torch.float64, device=pairs.device)
-        self.warned = False
-        self._keep = (first, pairs, image, d2, psys, weights.contiguous())  # the addresses stay valid
-        a = self.args = _core.BondArgs()
-        a.n_groups, a.maxiter, a.tolerance = len(sizes), maxiter, tol
-        a.first, a.pair, a.image, a.d2, a.system, a.weight = (t.data_ptr() for t in self._keep)
-        a.missed = self.missed.data_ptr()
-
-    def correct(self, field, ctx, x, u, h=0.0):
-        """Correct ``u`` in place at the positions ``x`` (see ``BondField``)."""
-        x, cell, out = x.contiguous(), ctx.cell.contiguous(), u.contiguous()
-        self.args.cell = cell.data_ptr()
-        if u.device.type == "cpu":
-            missed = _core._bonds_host(self.args, field, x.data_ptr(), out.data_ptr(), h)
-            if missed != 0.0:
-                self._warn("SHAKE" if field in (self.POSITIONS, self.DRIFT) else "RATTLE", missed)
-        else:
-            with torch.cuda.device(u.device):
-                _core._bonds_cuda(self.args, field, x.data_ptr(), out.data_ptr(), h,
-                                  torch.cuda.current_stream().cuda_stream)
-        if out is not u:
-            u.copy_(out)
-
-    def check(self):
-        """Warn if a correction on CUDA has missed the tolerance (the drivers call this where they read results)."""
-        if self.missed.is_cuda and not self.warned:
-            missed = float(self.missed)
-            if missed != 0.0:
-                self._warn("SHAKE or RATTLE", missed)
-
-    def _warn(self, what, err):
-        if not self.warned:
-            _warn_unconverged(what, self.args.maxiter, err)
-            self.warned = True
-
-
-def _warn_unconverged(what, maxiter, err):
-    warnings.warn(f"FixBondLengths: {what} did not converge in {maxiter} sweeps (residual {err:.2e}); "
-                  "the time step may be too large", RuntimeWarning, stacklevel=5)
 
 
 class _CoupledBonds:
@@ -366,7 +289,7 @@ class _Sweeps:
 
     def _warn(self, what, err):
         if not self.warned:
-            _warn_unconverged(what, self.maxiter, err)
+            warn_unconverged(_WARNINGS[0], what, self.maxiter, err)
             self.warned = True
 
     def adjust_positions(self, ctx, x_old, x_new):
