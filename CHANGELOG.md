@@ -2,14 +2,6 @@
 
 ## Unreleased
 
-- The models of a `Committee` or a `SumModel` on CUDA share one workspace, as they run one after the other. Before, each
-  kept the features, the edge geometry and the tile buffers of its last call. MD of four
-  MACE-MPA-0 models with 40,000 atoms peaks at 5,959 instead of 12,325 MiB on a B200 in fp32, and at 9,393 instead of
-  21,219 MiB in fp64, in the same time. `TM_SHARE_WORKSPACE=0` gives each model its own again.
-- The members of `Committee.compute` on CUDA find their neighbours as in their own `compute`, on the GPU or from a list
-  that still holds. Before, the host made one list for all of them. Four MACE-MPA-0 models on a B200 take 1.26 instead
-  of 4.38 ms for 320 atoms in fp32, and 61 instead of 274 ms for 40,000.
-
 - CUDA LAMMPS runs of any size find their neighbours on the GPU, not only from 2^21 atoms per rank, and LAMMPS builds
   no neighbour list on the CPU. On one B200 with a new list every 20 steps, a step with MACE-MPA-0 medium takes 19 to
   37% less time in fp32 and 13 to 25% less in fp64 for 320 to 40,000 atoms, and 4 to 9% less beside eight CPU cores.
@@ -78,6 +70,13 @@
   change the tables. On SM80 results change by rounding. Models with other radial networks keep cuBLAS and its batches.
 - `TM_CUDA_STACK=0` starts with smaller stacks for the threads of the GPU, which otherwise take 296 MiB on a B200 and
   216 MiB on an A100 in every process. CUDA raises them for the kernels that need more.
+- The models of a `Committee` or a `SumModel` on CUDA share one workspace, as they run one after the other. Before, each
+  kept the features, the edge geometry and the tile buffers of its last call. MD of four
+  MACE-MPA-0 models with 40,000 atoms peaks at 5,959 instead of 12,325 MiB on a B200 in fp32, and at 9,393 instead of
+  21,219 MiB in fp64, in the same time. `TM_SHARE_WORKSPACE=0` gives each model its own again.
+- The members of `Committee.compute` on CUDA find their neighbours as in their own `compute`, on the GPU or from a list
+  that still holds. Before, the host made one list for all of them. Four MACE-MPA-0 models on a B200 take 1.26 instead
+  of 4.38 ms for 320 atoms in fp32, and 61 instead of 274 ms for 40,000.
 - LAMMPS runs on CPUs leave most of the pairs in LAMMPS's skin out of the model's graph: it takes those within the
   cutoff plus 0.5 Å from the LAMMPS list and chooses again when an atom has moved 0.25 Å. Ranks exchange only the ghost
   atoms of these pairs, about a third of all with 80 atoms per rank. With LAMMPS's default skin of 2 Å and 9 or 72
