@@ -149,7 +149,7 @@ void NeighborCache::ensure(const Geometry& geometry, const Lattice& lattice, con
   const long long candidates = checked_mul<long long>(
       checked_mul<long long>(box.images, static_cast<long long>(n), "candidate count"),
       static_cast<long long>(n), "candidate count");
-  const bool brute = options.builder == NeighborBuilder::BruteForce ||
+  const bool brute = graph.has_partners() || options.builder == NeighborBuilder::BruteForce ||
                      (options.builder == NeighborBuilder::Auto && candidates <= kBruteForceLimit);
   graph.set_shift(shift_.data(), n);
   graph.move(g, positions);
@@ -174,21 +174,17 @@ void NeighborCache::ensure(const Geometry& geometry, const Lattice& lattice, con
   info.builder = builder_;
 }
 
-void NeighborCache::ensure_device(const Geometry& geometry, const Lattice& lattice,
-                                  const GeometryView& g, double4_32a* positions,
-                                  const std::array<double, kViewCount>& radius,
-                                  const ContextOptions& options, bool canonical_atm,
-                                  EvalInfo& info, ContextStats& stats) {
+void NeighborCache::check_device(const Geometry& geometry, const Lattice& lattice, const GeometryView& g,
+                                 const std::array<double, kViewCount>& radius, double skin) {
   const std::size_t n = geometry.n_atoms;
-  bool reuse = valid && positions_.size() == 3*n && pbc_ == geometry.pbc &&
-               radius_ == radius && options.skin > 0;
+  may_reuse_ = valid && positions_.size() == 3*n && pbc_ == geometry.pbc && radius_ == radius && skin > 0;
   for (int k = 0; k < 3; ++k)
-    if (geometry.pbc[k] && options.skin >= 2 * lattice.spacing[k]) reuse = false;
+    if (geometry.pbc[k] && skin >= 2 * lattice.spacing[k]) may_reuse_ = false;
   const auto transform = affine_deformation(inverse_, lattice.basis);
-  const double eps = reuse ? strain_bound(transform) : 0;
+  strain_ = may_reuse_ ? strain_bound(transform) : 0;
   const double rmax = std::max({radius[0], radius[1], radius[2]});
-  if (!(eps * rmax < options.skin)) reuse = false;
-  if (reuse && !device_reference_valid_) {
+  if (!(strain_ * rmax < skin)) may_reuse_ = false;
+  if (may_reuse_ && !device_reference_valid_) {
     reference_dev_.upload_async(positions_.data(), 3*n);
     device_reference_valid_ = true;
   }
@@ -197,10 +193,19 @@ void NeighborCache::ensure_device(const Geometry& geometry, const Lattice& latti
   movement_host_.reserve(2);
   if (n) {
     check_movement<<<(n+127)/128,128,0,stream_>>>(g.pos, reference_dev_.data(),
-        static_cast<int>(n), transform, reuse, movement_.data());
+        static_cast<int>(n), transform, may_reuse_, movement_.data());
     VF_CUDA_CHECK(cudaGetLastError());
   }
   movement_.download_async(movement_host_.data(), 2);
+}
+
+void NeighborCache::ensure_device(const Geometry& geometry, const Lattice& lattice,
+                                  const GeometryView& g, double4_32a* positions,
+                                  const std::array<double, kViewCount>& radius,
+                                  const ContextOptions& options, bool canonical_atm,
+                                  EvalInfo& info, ContextStats& stats, bool checked) {
+  const std::size_t n = geometry.n_atoms;
+  if (!checked) check_device(geometry, lattice, g, radius, options.skin);
   // TODO(perf, #479): combine this 16-byte decision with the MACE adapter's Verlet
   // check. Keeping it native avoids downloading coordinates on every step.
   VF_CUDA_CHECK(cudaStreamSynchronize(stream_));
@@ -210,8 +215,8 @@ void NeighborCache::ensure_device(const Geometry& geometry, const Lattice& latti
   }
   double max_d2 = 0;
   std::memcpy(&max_d2, movement_host_.data(), sizeof(double));
-  if (movement_host_.data()[1] || !(2 * std::sqrt(max_d2) + eps * rmax < options.skin)) reuse = false;
-  if (reuse) {
+  const double rmax = std::max({radius[0], radius[1], radius[2]});
+  if (may_reuse_ && movement_host_.data()[1] == 0 && 2 * std::sqrt(max_d2) + strain_ * rmax < options.skin) {
     info.builder = builder_;
     graph.move(g, positions);
     return;
@@ -231,6 +236,25 @@ void NeighborCache::ensure_device(const Geometry& geometry, const Lattice& latti
   valid = false;
   ensure(host, lattice, g, positions, radius, options, canonical_atm, info, stats);
   device_reference_valid_ = true;
+}
+
+void Molecules::set(const std::vector<std::int32_t>& first_atoms, std::size_t n, const Stream& stream) {
+  const std::size_t m = first_atoms.empty() ? 0 : first_atoms.size() - 1;
+  if (m == 0 || first_atoms.front() != 0 || static_cast<std::size_t>(first_atoms.back()) != n ||
+      !std::is_sorted(first_atoms.begin(), first_atoms.end())) {
+    fail(ErrorCode::InvalidArgument, "the first atoms of the molecules must rise from 0 to the number of atoms");
+  }
+  std::vector<int2> ranges(n);
+  largest = 0;
+  for (std::size_t k = 0; k < m; ++k) {
+    const int2 range{first_atoms[k], first_atoms[k + 1]};
+    std::fill(ranges.begin() + range.x, ranges.begin() + range.y, range);
+    largest = std::max(largest, range.y - range.x);
+  }
+  first.upload_async(first_atoms.data(), m + 1);
+  partners.upload_async(ranges.data(), n);
+  stream.synchronize();
+  count = m;
 }
 
 void Share::set(const std::vector<std::int32_t>& mine, std::size_t n, SumOverProcesses over, const Stream& stream) {

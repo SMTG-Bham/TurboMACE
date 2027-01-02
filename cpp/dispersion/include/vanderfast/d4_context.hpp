@@ -72,7 +72,16 @@ class D4Context {
   // solver validation can synchronize, but no result arrays visit the host.
   // The energy output is required; other output pointers may be null.
   void evaluate_device(const Geometry& geometry, std::uintptr_t positions, unsigned properties,
-                       const DeviceResult& output, std::uintptr_t stream);
+                       const DeviceResult& output, std::uintptr_t stream, bool prepared = false, bool deferred = false);
+
+  // The same in two parts, so that several contexts can queue their work before the host waits for any of them: first
+  // prepare_device for each, which looks how far the atoms moved, then evaluate_device with ``prepared``. Between them
+  // neither the geometry nor the positions may change. prepare_device returns false if it has done nothing.
+  bool prepare_device(const Geometry& geometry, std::uintptr_t positions, std::uintptr_t stream);
+
+  // With ``deferred`` evaluate_device may return before the solution of the charge equations is checked. check() waits
+  // for it, and raises if they were singular.
+  void check();
 
   // Run the stages eagerly and return intermediate quantities.
   D4Debug debug(const Geometry& geometry, bool derivatives);
@@ -81,6 +90,12 @@ class D4Context {
   void set_charge(double total_charge);
   void invalidate_neighbors() noexcept;
   void share(const std::vector<std::int32_t>& atoms, SumOverProcesses sum);  // see D3Context; the charges are those of all atoms
+
+  // See D3Context. ``charges`` has the total charge of each molecule, in the place of set_charge. No molecule may have more
+  // than largest_molecule atoms.
+  void set_molecules(const std::vector<std::int32_t>& first, const std::vector<double>& charges);
+  void set_charges(const std::vector<double>& charges);
+  static int largest_molecule(int device);
 
   std::size_t n_atoms() const noexcept;
   const D4Parameters& parameters() const noexcept;

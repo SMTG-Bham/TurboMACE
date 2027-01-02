@@ -102,6 +102,29 @@ def test_native_and_resident_match_pinned_dispersion_oracles(model, group, name,
 
 
 @pytest.mark.parametrize("model", ["d3", "d4"])
+def test_contexts_of_small_molecules_share_their_memory(model, cuda):
+    """A memory pool takes 32 MiB at least, so the contexts of a batch have one together and give it back at the end."""
+    row = _fixture(model, "molecules", "water_dimer", "P2" if model == "d3" else "Q2")
+    positions, cell, pbc = _geometry(row)
+    config = _fixture_config(model, row)
+    first = config.create_context(row["numbers"], device=0)  # (the kernels are loaded with it)
+    expected = _resident(first, positions, cell, pbc)
+    torch.cuda.synchronize()
+    before = torch.cuda.mem_get_info()[0]
+    contexts = [config.create_context(row["numbers"], device=0) for _ in range(64)]
+    for context in contexts:
+        _assert_outputs(_resident(context, positions, cell, pbc), expected)
+    assert before - torch.cuda.mem_get_info()[0] < 256 << 20
+    large = config.create_context(np.tile(row["numbers"], 400), device=0)
+    places = np.concatenate([positions + [12.0 * k, 0.0, 0.0] for k in range(400)])
+    _resident(large, places, cell, pbc)
+    del large, context, contexts
+    torch.cuda.synchronize()
+    _assert_outputs(_resident(first, positions, cell, pbc), expected)
+    assert before - torch.cuda.mem_get_info()[0] < 64 << 20
+
+
+@pytest.mark.parametrize("model", ["d3", "d4"])
 def test_explicit_neighbor_invalidation_preserves_skin_capacity_and_outputs(model, gpu):
     row = _fixture(model, "molecules", "water_dimer", "P2" if model == "d3" else "Q2")
     positions, cell, pbc = _geometry(row)
@@ -524,3 +547,113 @@ def test_state_takes_one_evaluator_for_a_batch_of_d3(cuda, monkeypatch):
     monkeypatch.setenv("TM_D3_IMAGES", "0")
     state = _DispersionState(Dispersion(method="pbe"), [1, 8], cuda)
     assert len(state.prepare(*args)[0]) == 2 and state.batch is None
+
+
+# --------------------------------------------------------------------------- isolated molecules in one context
+
+
+@pytest.mark.parametrize("single", [False, True])
+@pytest.mark.parametrize("form", [{"model": "d4"}, {"atm": True}, {"damping": "zero"}, {"model": "d2"}], ids=str)
+def test_molecules_in_one_context_match_a_context_for_each(form, single, cuda):
+    """Interleaved atoms of molecules of several sizes and charges, moves within and beyond the skin, and every set of
+    outputs. The reference is a context for each, and the host's for the first geometry."""
+    from ase.build import molecule
+
+    from turbomace.dispersion import _Molecules
+
+    config, d4, rng = Dispersion(method="pbe", **form), form.get("model") == "d4", np.random.default_rng(4)
+    molecules = [molecule(name) for name in ("CH3CH2OH", "H2O", "C6H6", "CH4", "C60", "H2O", "bicyclobutane")]
+    sizes, charges = [len(m) for m in molecules], np.array([0.0, 1.0, -1.0, 0.0, 0.0, 0.5, 0.0]) * d4
+    order = rng.permutation(sum(sizes))
+    system = np.repeat(np.arange(len(sizes)), sizes)[order].astype(np.int32)
+    numbers = np.concatenate([m.numbers for m in molecules])[order].astype(np.int32)
+    options = {"single_pairs": True} if single else {}
+    together = _Molecules(config, numbers, system, len(sizes), cuda, options)
+    assert together.set_cells(np.zeros((len(sizes), 3, 3)), np.zeros((len(sizes), 3), dtype=bool))
+    if d4:
+        together.set_charges(charges)
+    batch = {"native": together, "n": len(sizes)}
+    places = [np.flatnonzero(system == s).astype(np.int32) for s in range(len(sizes))]
+    contexts = [config.create_context(numbers[at], cuda, charge=q if d4 else None, **options)
+                for at, q in zip(places, charges)]
+    start = np.concatenate([m.positions for m in molecules])[order]
+    for step, move in enumerate((0.0, 0.01, 0.2)):
+        x = np.ascontiguousarray(start + move * rng.normal(size=start.shape))
+        for device in (cuda, "cpu")[:1 + (step == 0 and not single)]:
+            each = contexts if device == cuda else [config.create_context(numbers[at], device, charge=q if d4 else None)
+                                                    for at, q in zip(places, charges)]
+            results = [c.evaluate(np.ascontiguousarray(x[at]), np.zeros((3, 3)), [False] * 3, True, True, True)
+                       for c, at in zip(each, places)]
+            reference = {"energy": np.array([r["energy"] for r in results]), "forces": np.zeros_like(x),
+                         "virial": np.array([r["virial"] for r in results]), "node_energy": np.zeros(len(x))}
+            for r, at in zip(results, places):
+                reference["forces"][at], reference["node_energy"][at] = r["forces"], r["node_energy"]
+            for wanted in ((True, True, True), (True, False, False), (False, False, True)):
+                actual = _batch_call(batch, x, *wanted)
+                _assert_outputs(actual, reference, keys=actual.keys())
+    assert together.stats["rebuilds"] == 2
+
+
+def test_molecules_in_one_context_report_their_errors(cuda):
+    from turbomace.dispersion import _Molecules
+
+    numbers, system = np.array([8, 1, 8, 1], dtype=np.int32), np.array([0, 0, 1, 1], dtype=np.int32)
+    batch = {"native": _Molecules(Dispersion(model="d4", method="pbe"), numbers, system, 2, cuda, {}), "n": 2}
+    batch["native"].set_charges(np.zeros(2))
+    x = np.array([[0.0, 0, 0], [1, 0, 0], [0, 0, 0], [0, 1.1, 0]])  # (sites of two molecules may coincide)
+    good = _batch_call(batch, x)
+    for broken, message in ((x[2], "closer than"), ([np.nan, 0, 0], "finite")):
+        y = x.copy()
+        y[3] = broken
+        with pytest.raises((ValueError, RuntimeError), match=message):
+            _batch_call(batch, y)
+    np.testing.assert_array_equal(_batch_call(batch, x)["energy"], good["energy"])
+    context = _core.DispersionContext(numbers, "d4", Dispersion(model="d4", method="pbe").resolved_parameters, cuda,
+                                      molecules=[0, 2, 4])
+    with pytest.raises((ValueError, RuntimeError), match="without periodic axes|resident"):
+        context.evaluate(x, np.zeros((3, 3)), [False] * 3)
+    with pytest.raises((ValueError, RuntimeError), match="total charge"):
+        context.set_charges([0.0])
+    with pytest.raises((ValueError, RuntimeError), match="first atoms"):
+        _core.DispersionContext(numbers, "d3", Dispersion(method="pbe", atm=True).resolved_parameters, cuda,
+                                molecules=[0, 3])
+
+
+@pytest.mark.parametrize("form", [{"model": "d4"}, {"atm": True}, {"damping": "zero"}, {"atm": True, "skin": 0.0}], ids=str)
+def test_contexts_of_a_batch_evaluate_in_parts(form, cuda):
+    """The first parts of all contexts, then the rest of each, and the checks at the end: the same results as one call for
+    each, with the list kept, built again or refused, and with positions that change before a call without its first part."""
+    config, rng = Dispersion(method="pbe", cutoff={"cn": 9, "disp2": 14, "disp3": 8}, **form), np.random.default_rng(6)
+    structures = [s for s in _structures() if len(s[0]) and (config.model != "d4" or not s[3].any() or np.linalg.det(s[2]))]
+    numbers, first = [s[0] for s in structures], np.cumsum([0] + [len(s[0]) for s in structures])
+    places = [np.arange(a, b, dtype=np.int32) for a, b in zip(first, first[1:])]
+    parts, whole = ([config.create_context(z, cuda, indices=at) for z, at in zip(numbers, places)] for _ in range(2))
+    cells, pbc = [np.ascontiguousarray(s[2]) for s in structures], [s[3].tolist() for s in structures]
+    start = np.concatenate([s[1] for s in structures])
+
+    class Batch:
+        def __init__(self, contexts, first_parts):
+            self.contexts, self.first_parts = contexts, first_parts
+
+        def compute_ptr(self, x, energy, forces, virial, node_energy, stream):
+            for c, cell, axes in zip(self.contexts, cells, pbc):
+                if self.first_parts:
+                    c.prepare_ptr(x, cell, axes, stream)
+            for s, (c, cell, axes) in enumerate(zip(self.contexts, cells, pbc)):
+                c.compute_ptr(x, cell, axes, energy + 8 * s, forces, virial + 72 * s if virial else 0, node_energy, 0, stream,
+                              True, prepared=self.first_parts, deferred=self.first_parts)
+            for c in self.contexts:
+                c.check()
+
+    for move in (0.0, 0.01, 0.01, 0.3, 0.0):
+        x = np.ascontiguousarray(start + move * rng.normal(size=start.shape))
+        new, old = (_batch_call({"native": Batch(c, c is parts), "n": len(structures)}, x) for c in (parts, whole))
+        _assert_outputs(new, old, atol=1e-11)
+    assert [c.stats["rebuilds"] for c in parts] == [c.stats["rebuilds"] for c in whole]
+    plain, moved = Batch(parts, False), x + 0.02
+    moved[::2] += 0.01
+    for c, cell, axes in zip(parts, cells, pbc):
+        device = torch.tensor(x, dtype=torch.float64, device="cuda")
+        c.prepare_ptr(device.data_ptr(), cell, axes, torch.cuda.current_stream().cuda_stream)
+    _assert_outputs(_batch_call({"native": plain, "n": len(structures)}, moved),
+                    _batch_call({"native": Batch(whole, False), "n": len(structures)}, moved), atol=1e-11)

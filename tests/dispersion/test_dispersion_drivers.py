@@ -314,3 +314,31 @@ def test_md_hands_dispersion_host_cells_and_pbc(program, ensemble, monkeypatch):
         assert np.array_equal(r.atoms.positions, b.atoms.positions)
         assert np.array_equal(r.atoms.get_velocities(), b.atoms.get_velocities())
         assert np.array_equal(np.asarray(r.atoms.cell), np.asarray(b.atoms.cell))
+
+
+@pytest.mark.parametrize("form", ["d4", "d3"])
+def test_molecules_of_a_batch_in_one_context_match_a_context_each(program, form, monkeypatch):
+    """Energies, forces and MD of molecules with D4 or the three-body term, all in one context (the default) or not."""
+    from turbomace.md import MD, NVT, Langevin
+
+    batch = []
+    for at in structures("d4" if form == "d4" else "d3")[:3]:
+        at = at.copy()
+        at.pbc, at.cell = False, None
+        batch.append(at)
+    dispersion = Dispersion(model=form, method="pbe", atm=True)
+    results = []
+    for images in ("1", "0"):
+        monkeypatch.setenv("TM_D3_IMAGES", images)
+        tm = load(program, device="cuda", dispersion=dispersion)
+        single = tm.compute(batch, stress=False, node_energy=True)
+        assert (tm._dispersion_state.batch is not None) == (images == "1")
+        assert len(tm.dispersion_stats) == (1 if images == "1" else 3)
+        results.append((single, MD(tm, ensemble=NVT(Langevin(friction=0.01)), timestep=0.5, seed=3).run(
+            batch, temperature=300, steps=20)))
+    for key in ("energy", "forces", "node_energy"):
+        np.testing.assert_allclose(results[0][0][key], results[1][0][key], rtol=0, atol=1e-10)
+    for new, old in zip(results[0][1], results[1][1]):
+        assert not new.failed and new.steps == 20
+        np.testing.assert_allclose(new.energy, old.energy, rtol=0, atol=1e-8)
+        np.testing.assert_allclose(new.atoms.positions, old.atoms.positions, rtol=0, atol=1e-8)

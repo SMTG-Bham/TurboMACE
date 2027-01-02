@@ -1580,9 +1580,12 @@ class TurboMACE:
                         total_charges, start_cells)
                     batch = state.batch
                     if batch is not None:  # the engine, then all systems in one set of kernels on the same stream
+                        begun = {}
                         if copied is None:
+                            if hasattr(batch, "prepare"):  # (its kernels run beside the engine's)
+                                begun = batch.prepare(ptr(positions), stream)
                             engine()
-                        batch.compute_ptr(ptr(positions), ptr(energy), ptr(F), ptr(W), ptr(NE), stream)
+                        batch.compute_ptr(ptr(positions), ptr(energy), ptr(F), ptr(W), ptr(NE), stream, **begun)
                     elif self.dispersion.model == "fourier_d3":  # the engine, then each system on the same stream
                         self.engine.compute_ptr(*args)
                         for s, context in enumerate(contexts):
@@ -2583,8 +2586,15 @@ class TurboMACE:
             contexts, host_cells, host_pbc = state.prepare(species, system, n_systems, version, cells, pbc, None, total_charges)
             if state.batch is not None:
                 state.batch.compute_ptr(at, e, f, w, ne, stream)
-            for s, context in enumerate(contexts):
-                context.compute_ptr(at, host_cells[s], host_pbc[s].tolist(), e + 8 * s, f, w and w + 72 * s, ne, 0, stream, True)
+            # All evaluations are queued before the host waits for any (D4 checks its charges at the end).
+            geometry = [(host_cells[s], host_pbc[s].tolist()) for s in range(len(contexts))]
+            for context, (cell, periodic) in zip(contexts, geometry):
+                context.prepare_ptr(at, cell, periodic, stream)
+            for s, (context, (cell, periodic)) in enumerate(zip(contexts, geometry)):
+                context.compute_ptr(at, cell, periodic, e + 8 * s, f, w and w + 72 * s, ne, 0, stream, True, prepared=True,
+                                    deferred=True)
+            for context in contexts:
+                context.check()
 
         self._cuda_launch((), 0, False, run)
 

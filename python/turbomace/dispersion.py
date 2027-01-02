@@ -223,7 +223,7 @@ class Dispersion:
         """A copy of the resolved native parameters, including cutoffs in bohr."""
         return dict(self._resolved)
 
-    def create_context(self, numbers, device=0, *, charge=None, indices=None, single_pairs=False):
+    def create_context(self, numbers, device=0, *, charge=None, indices=None, single_pairs=False, molecules=None):
         """Create a persistent native context for standalone checks or a batch system.
 
         ``device`` is a CUDA device index, ``"cpu"`` for the host (OpenMP, float64)
@@ -231,6 +231,8 @@ class Dispersion:
         evaluations are synchronous. Resident calls use the caller's ROCm stream.
         ``single_pairs`` (CUDA): D3 and D2 without a neighbour list evaluate the terms of the atom pairs, and D3 and D4
         those of the three-body term, in float32 and add them up in float64. ``TM_D3_FP32`` overrides it.
+        ``molecules`` (CUDA): the first atom of each of several isolated molecules that follow one another, and the
+        number of atoms. ``compute_ptr`` then gives an energy and a virial for each.
         """
         from . import _core
 
@@ -290,6 +292,8 @@ class Dispersion:
                 np.ascontiguousarray(numbers, dtype=np.int32), native_model, self.resolved_parameters,
                 self.skin, total_charge, self.ewald, indices=indices)
         extra = {"single_pairs": True} if single_pairs and not hip else {}
+        if molecules is not None:
+            extra["molecules"] = [int(first) for first in molecules]
         return native.DispersionContext(
             np.ascontiguousarray(numbers, dtype=np.int32), native_model, self.resolved_parameters,
             device_index, self.skin, total_charge, self.ewald, indices=indices, **extra)
@@ -343,11 +347,50 @@ def _host(value):
     return np.asarray(value)
 
 
+class _Molecules:
+    """All molecules of a CUDA batch in one native context, in the interface of the native ``DispersionBatch``."""
+
+    def __init__(self, config, numbers, system, n_systems, device, options):
+        order = np.argsort(system, kind="stable").astype(np.int32)
+        first = np.append(0, np.cumsum(np.bincount(system, minlength=n_systems)))
+        self._context = config.create_context(numbers[order], device, indices=order, molecules=first, **options)
+        self._cell = np.zeros((3, 3))
+        self._charges = None if config.model == "d4" else np.zeros(0)  # None: unknown to the context
+
+    def set_cells(self, cells, pbc):
+        return not pbc.any()
+
+    def set_charges(self, charges):
+        """The total charge of each molecule (D4)."""
+        if self._charges is None or (len(self._charges) and not np.array_equal(charges, self._charges)):
+            self._charges = None  # a failed call must set them again
+            self._context.set_charges(charges.tolist())
+            self._charges = charges.copy()
+
+    def prepare(self, positions, stream):
+        """Begin an evaluation, so that it runs beside what the caller queues next. Returns the keyword arguments with
+        which :meth:`compute_ptr` continues it."""
+        self._context.prepare_ptr(positions, self._cell, [False] * 3, stream)
+        return {"prepared": True}
+
+    def compute_ptr(self, positions, energy, forces, virial, node_energy, stream, **prepared):
+        self._context.compute_ptr(positions, self._cell, [False] * 3, energy, forces, virial, node_energy, 0, stream, True,
+                                  **prepared)
+
+    def check(self):
+        """Nothing to do: a context raises when it evaluates."""
+
+    @property
+    def stats(self):
+        return self._context.stats
+
+
 class _DispersionState:
     """Persistent contexts for each system; native code dispatches the batch.
 
-    On CUDA one native ``DispersionBatch`` takes all systems of a batch when it can: D3 with rational damping and no
-    three-body term. :meth:`prepare` then leaves it in ``batch`` and returns no contexts. ``single``: the model beside
+    On CUDA one evaluator takes all systems of a batch when it can: a native ``DispersionBatch`` for D3 with rational
+    damping and no three-body term, and :class:`_Molecules` for the other forms of D2, D3 and D4 if no system is periodic.
+    :meth:`prepare` then leaves it in ``batch`` and returns no contexts. ``single``: the model beside
     the correction runs in fp32 or mixed precision, so the contexts on CUDA may take the terms of D2 and D3's pairs and
     of D3 and D4's three-body term in fp32."""
 
@@ -389,24 +432,32 @@ class _DispersionState:
 
         return wait
 
-    def _make_batch(self, numbers, system, n_systems):
+    def _make_batch(self, numbers, system, n_systems, periodic):
         """The native evaluator of a whole CUDA batch (kept while its atoms are the same), or None where the systems
         need a context each."""
         from . import _core
 
         native = getattr(_core, "DispersionBatch", None)
+        if (native is None or isinstance(self.device, str) or self.config.model not in ("d2", "d3", "d4")
+                or os.environ.get("TM_D3_IMAGES", "").strip() == "0"):
+            return None
         sizes = np.bincount(system, minlength=1)
-        if (native is None or isinstance(self.device, str) or self.config.model != "d3"
-                or os.environ.get("TM_D3_IMAGES", "").strip() == "0"
-                or not native.supports(self.config.resolved_parameters)
-                or sizes.max() > native.max_atoms(int(sizes.min()))):
+        images = self.config.model == "d3" and native.supports(self.config.resolved_parameters)
+        if images:
+            if sizes.max() > native.max_atoms(int(sizes.min())):
+                return None
+        elif (n_systems < 2 or periodic.any() or sizes.max() > _core.DispersionContext.largest_molecule(
+                "d4" if self.config.model == "d4" else "d3", self.device)):
             return None
         kept, self._batch = self._batch, None
         if (kept is not None and kept[3] == n_systems and np.array_equal(kept[1], numbers)
                 and np.array_equal(kept[2], system)):
             return kept
         del kept  # frees its memory first
-        batch = native(numbers, system, n_systems, self.config.resolved_parameters, self.device, **self._context_options)
+        if images:
+            batch = native(numbers, system, n_systems, self.config.resolved_parameters, self.device, **self._context_options)
+        else:
+            batch = _Molecules(self.config, numbers, system, n_systems, self.device, self._context_options)
         return batch, numbers, system, n_systems
 
     def check(self):
@@ -456,11 +507,13 @@ class _DispersionState:
             self._input_numbers = np.ascontiguousarray(numbers, dtype=np.int32).copy()
             self._input_systems = np.ascontiguousarray(system_indices, dtype=np.int32).copy()
             self._matched = False
-            self._batch = self._make_batch(self._input_numbers, self._input_systems, n_systems)
+            self._batch = self._make_batch(self._input_numbers, self._input_systems, n_systems, periodic)
             self._graph_key = key
         cell, periodic = np.ascontiguousarray(cell), np.ascontiguousarray(periodic)
         if self._batch is not None and self._batch[0].set_cells(cell, periodic):
             self.batch = self._batch[0]
+            if self.config.model == "d4":
+                self.batch.set_charges(charges)
             self.contexts, self._system_indices, self._system_numbers, self._matched = [], [], [], False
             self._charges = charges.copy()
             return self.contexts, cell, periodic

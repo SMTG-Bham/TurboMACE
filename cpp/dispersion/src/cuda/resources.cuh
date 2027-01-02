@@ -6,6 +6,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <map>
+#include <memory>
+#include <mutex>
 #include <utility>
 
 #include "../common/checked_math.hpp"
@@ -79,36 +82,44 @@ class Event {
   cudaEvent_t handle_ = nullptr;
 };
 
-// A device memory pool owned by one context, so stream-ordered allocations
-// never interfere with other libraries using the device's default pool.
+// The device memory pool of the contexts, so stream-ordered allocations
+// never interfere with other libraries using the device's default pool. All
+// contexts of a device share it: a pool takes memory in blocks of 32 MiB,
+// and the context of a small molecule needs less than 0.1. Blocks without a
+// buffer go back to the device when a stream is next waited for.
 class MemoryPool {
  public:
   MemoryPool() = default;
   static MemoryPool create(int device) {
+    static std::mutex mutex;
+    static std::map<int, std::weak_ptr<Handle>> pools;
+    std::lock_guard<std::mutex> lock(mutex);
+    std::weak_ptr<Handle>& known = pools[device];
     MemoryPool pool;
-    cudaMemPoolProps props{};
-    props.allocType = cudaMemAllocationTypePinned;
-    props.location.type = cudaMemLocationTypeDevice;
-    props.location.id = device;
-    VF_CUDA_CHECK(cudaMemPoolCreate(&pool.handle_, &props));
-    std::uint64_t threshold = std::numeric_limits<std::uint64_t>::max();
-    VF_CUDA_CHECK(cudaMemPoolSetAttribute(pool.handle_, cudaMemPoolAttrReleaseThreshold, &threshold));
+    pool.handle_ = known.lock();
+    if (pool.handle_ == nullptr) {
+      pool.handle_ = std::make_shared<Handle>(device);
+      known = pool.handle_;
+    }
     return pool;
   }
-  ~MemoryPool() {
-    if (handle_ != nullptr) cudaMemPoolDestroy(handle_);
-  }
-  MemoryPool(MemoryPool&& other) noexcept : handle_(std::exchange(other.handle_, nullptr)) {}
-  MemoryPool& operator=(MemoryPool&& other) noexcept {
-    std::swap(handle_, other.handle_);
-    return *this;
-  }
-  MemoryPool(const MemoryPool&) = delete;
-  MemoryPool& operator=(const MemoryPool&) = delete;
-  cudaMemPool_t get() const noexcept { return handle_; }
+  cudaMemPool_t get() const noexcept { return handle_ != nullptr ? handle_->pool : nullptr; }
 
  private:
-  cudaMemPool_t handle_ = nullptr;
+  struct Handle {
+    explicit Handle(int device) {
+      cudaMemPoolProps props{};
+      props.allocType = cudaMemAllocationTypePinned;
+      props.location.type = cudaMemLocationTypeDevice;
+      props.location.id = device;
+      VF_CUDA_CHECK(cudaMemPoolCreate(&pool, &props));
+    }
+    ~Handle() { cudaMemPoolDestroy(pool); }
+    Handle(const Handle&) = delete;
+    Handle& operator=(const Handle&) = delete;
+    cudaMemPool_t pool = nullptr;
+  };
+  std::shared_ptr<Handle> handle_;
 };
 
 // Allocation bookkeeping shared by the buffers of one context.
@@ -118,7 +129,7 @@ struct AllocationCounters {
   std::size_t limit = std::numeric_limits<std::size_t>::max();  // testing hook
 };
 
-// Move-only device array with stream-ordered allocation from a context pool.
+// Move-only device array with stream-ordered allocation from the pool.
 // Capacity grows geometrically; growth discards the previous contents.
 template <class T>
 class DeviceBuffer {

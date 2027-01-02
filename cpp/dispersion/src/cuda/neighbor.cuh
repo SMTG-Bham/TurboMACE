@@ -62,6 +62,11 @@ class NeighborGraph {
   // of the others end with the last band that has all sites (``BandSpec::whole``).
   void set_rows(const int* own) noexcept { own_ = own; }
 
+  // The sites that each atom sees in the next brute-force builds: the atoms from partners[i].x up to partners[i].y. All for
+  // null. ``partners`` [n].
+  void set_partners(const int2* partners) noexcept { partners_ = partners; }
+  bool has_partners() const noexcept { return partners_ != nullptr; }
+
   // Brute-force build over all atoms and images. Synchronises once to size
   // the edge array. Returns the minimum squared distance between distinct sites.
   double build_brute_force(const GeometryView& geometry, const ImageBox& box, const BandSpec& bands);
@@ -89,6 +94,7 @@ class NeighborGraph {
   cudaStream_t stream_ = nullptr;
   BandSpec bands_{};
   const int* own_ = nullptr;
+  const int2* partners_ = nullptr;
   std::int64_t total_edges_ = 0;
   std::int64_t atm_items_total_ = 0;
   std::int64_t cn_items_total_ = 0;

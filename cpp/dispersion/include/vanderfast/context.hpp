@@ -77,6 +77,7 @@ struct HostResult {
 // Caller-owned CUDA buffers. All values are FP64 in native atomic units;
 // gradient is +dE/dx, and virial is the row-major 3x3 dE/dstrain tensor.
 // Energy is required; the other outputs may be null. Charges are D4-only.
+// Contexts of M molecules (set_molecules) give M energies and virials.
 struct DeviceResult {
   std::uintptr_t energy = 0;         // [1], hartree
   std::uintptr_t gradient = 0;       // [3N], hartree/bohr
@@ -139,7 +140,12 @@ class D3Context {
   // onto stream. Keep all input/output buffers alive until that stream finishes.
   // Cache checks/rebuilds can synchronize; this entry point is not capturable.
   void evaluate_device(const Geometry& geometry, std::uintptr_t positions, unsigned properties,
-                       const DeviceResult& output, std::uintptr_t stream);
+                       const DeviceResult& output, std::uintptr_t stream, bool prepared = false);
+
+  // The same in two parts, so that several contexts can queue their work before the host waits for any of them: first
+  // prepare_device for each, which looks how far the atoms moved, then evaluate_device with ``prepared``. Between them
+  // neither the geometry nor the positions may change. prepare_device returns false if it has done nothing.
+  bool prepare_device(const Geometry& geometry, std::uintptr_t positions, std::uintptr_t stream);
 
   // Run the stages eagerly and return intermediate quantities.
   DebugResult debug(const Geometry& geometry, bool derivatives);
@@ -152,6 +158,11 @@ class D3Context {
   // one process. ``sum`` is called with this context's stream idle, as often in every process, and must have finished its
   // work on the device when it returns. Without ``sum`` the context evaluates all atoms again.
   void share(const std::vector<std::int32_t>& atoms, SumOverProcesses sum);
+
+  // Take the atoms as isolated molecules, one after another: first[m] is the first atom of molecule m, and the last entry
+  // the number of atoms. No atom sees one of another molecule. evaluate_device, the only evaluation then, gives an energy
+  // and a virial for each molecule.
+  void set_molecules(const std::vector<std::int32_t>& first);
 
   std::size_t n_atoms() const noexcept;
   const D3Parameters& parameters() const noexcept;

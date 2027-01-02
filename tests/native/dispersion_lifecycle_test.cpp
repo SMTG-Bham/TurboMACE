@@ -34,13 +34,23 @@ struct State {
     void begin(cudaStream_t, cudaStream_t) { events.push_back(1); }
     void finish(cudaStream_t, cudaStream_t) { events.push_back(3); }
   } bridge;
-  int run(const Geometry&, unsigned, void*, const double* = nullptr, const DeviceResult* = nullptr) {
+  std::vector<int> numbers;
+  bool first = true;
+  bool has_first_part() const { return first; }
+  void first_part(const Geometry&, const double*) {
+    events.push_back(6);
+    inject();
+  }
+  int run(const Geometry&, unsigned, void*, const double* = nullptr, const DeviceResult* = nullptr, bool = false) {
     events.push_back(2);
+    inject();
+    return 11;
+  }
+  void inject() const {
     if (failure == 1) fail(ErrorCode::InvalidGeometry, "invalid");
     if (failure == 2) fail(ErrorCode::CudaRuntime, "runtime");
     if (failure == 3) throw std::bad_alloc();
     if (failure == 4) fail(ErrorCode::OutOfDeviceMemory, "allocation");
-    return 11;
   }
 };
 template<class Call> void error(Call&& call, ErrorCode expected) {
@@ -50,7 +60,7 @@ int main() {
   Geometry geometry;
   DeviceResult output;
   output.energy = 1;
-  auto evaluate = [&](State& state) { cuda::evaluate_resident(state, geometry, 0, kEnergy, output, 0); };
+  auto evaluate = [&](State& state) { cuda::evaluate_resident(state, geometry, 0, kEnergy, output, 0, false); };
   State state;
   evaluate(state);
   assert((events == std::vector<int>{1, 2, 3}) && current_device == 7);
@@ -70,7 +80,28 @@ int main() {
       else evaluate(failing); // invalid input/allocation errors leave the context reusable
     }
   }
+  // An evaluation in two parts waits for the caller's stream once, and drains what it queued if the first part fails.
+  geometry.n_atoms = 1;
+  auto prepare = [&](State& state) { return cuda::prepare_resident(state, geometry, 8, 0); };
+  state.numbers = {1};
   events.clear();
+  assert(prepare(state));
+  cuda::evaluate_resident(state, geometry, 8, kEnergy, output, 0, true);
+  assert((events == std::vector<int>{1, 6, 2, 3}) && current_device == 7);
+  for (int failure : {1, 2, 3, 4}) {
+    State failing;
+    failing.numbers = {1};
+    failing.failure = failure;
+    events.clear();
+    try { prepare(failing); assert(false); } catch (const std::exception&) {}
+    assert((events == std::vector<int>{1, 6, 4, 5}) && current_device == 7);
+    assert(failing.poisoned == (failure == 2));
+  }
+  state.first = false;
+  events.clear();
+  assert(!prepare(state) && events.empty());
+  state.numbers.clear();
+  geometry.n_atoms = 0;
   output.energy = 0;
   error([&] { evaluate(state); }, ErrorCode::InvalidArgument);
   output.energy = 1;

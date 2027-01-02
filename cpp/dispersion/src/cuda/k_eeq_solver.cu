@@ -22,6 +22,7 @@
 #include "cuda_check.cuh"
 #include "d4_kernels.cuh"
 #include "device_util.cuh"
+#include "eeq_device.cuh"
 
 namespace vanderfast::cuda {
 
@@ -87,16 +88,9 @@ __device__ void warp_lu_solve(const double* lu, int np, const int* piv, double* 
   }
 }
 
-// Partial pivoting as launch_lu_factor: the largest |value|, the lowest row on ties.
-__global__ void __launch_bounds__(kSmallThreads)
-    lu_small_kernel(double* __restrict__ k, int np, int* __restrict__ pivots, double* __restrict__ b,
-                    int* __restrict__ status) {
-  extern __shared__ double a[];
-  __shared__ int piv[kSmallMaxRows];
+// LU of ``a`` in shared memory by a block. Partial pivoting as launch_lu_factor: the largest |value|, the lowest row on ties.
+__device__ void block_lu(double* a, int np, int* piv, int* status) {
   const int tid = static_cast<int>(threadIdx.x);
-  const int count = np * np;
-  for (int e = tid; e < count; e += kSmallThreads) a[e] = k[e];
-  __syncthreads();
   for (int col = 0; col < np; ++col) {
     if (tid < kWarpSize) {
       double best = -1.0;
@@ -119,7 +113,6 @@ __global__ void __launch_bounds__(kSmallThreads)
       if (tid == 0) {
         if (row >= np) row = col;  // a column of NaN
         piv[col] = row;
-        pivots[col] = row;
         if (!(best > 0.0)) *status = 1;
       }
     }
@@ -146,13 +139,73 @@ __global__ void __launch_bounds__(kSmallThreads)
     }
     __syncthreads();
   }
+}
+
+__global__ void __launch_bounds__(kSmallThreads)
+    lu_small_kernel(double* __restrict__ k, int np, int* __restrict__ pivots, double* __restrict__ b,
+                    int* __restrict__ status) {
+  extern __shared__ double a[];
+  __shared__ int piv[kSmallMaxRows];
+  const int tid = static_cast<int>(threadIdx.x);
+  const int count = np * np;
+  for (int e = tid; e < count; e += kSmallThreads) a[e] = k[e];
+  __syncthreads();
+  block_lu(a, np, piv, status);
   for (int e = tid; e < count; e += kSmallThreads) k[e] = a[e];
+  for (int r = tid; r < np; r += kSmallThreads) pivots[r] = piv[r];
   if (tid < kWarpSize) warp_lu_solve(a, np, piv, b);
 }
 
 __global__ void lu_small_solve_kernel(const double* __restrict__ lu, int np, const int* __restrict__ pivots,
                                       double* __restrict__ b) {
   warp_lu_solve(lu, np, pivots, b);
+}
+
+// ------------------------------------------------------- small LU of molecules
+
+// Element (i, j) of K of the molecule with n atoms from ``first`` on, as eeq_assemble_kernel's.
+__device__ double coulomb(const GeometryView& g, const D4View& d, int first, int n, int i, int j) {
+  if (i == n || j == n) return i == j ? 0.0 : 1.0;
+  const int si = species(g, first + i);
+  if (i == j) return d.eta[si] + eeq::kSqrt2Pi / d.rad[si];
+  const int sj = species(g, first + j);
+  const eeq::V3 xi = eeq::pos3(g, first + i), xj = eeq::pos3(g, first + j);
+  const double dx = xj.x - xi.x, dy = xj.y - xi.y, dz = xj.z - xi.z;
+  const double r2 = dx * dx + dy * dy + dz * dz;
+  return erf(sqrt(r2 / (d.rad[si] * d.rad[si] + d.rad[sj] * d.rad[sj]))) / sqrt(r2);
+}
+
+__global__ void __launch_bounds__(kSmallThreads)
+    molecule_charges_kernel(GeometryView g, D4View d, MoleculesView molecules, double* __restrict__ k,
+                            int* __restrict__ pivots, double* __restrict__ x, int* __restrict__ status) {
+  extern __shared__ double a[];
+  __shared__ double b[kSmallMaxRows];
+  __shared__ int piv[kSmallMaxRows];
+  const int tid = static_cast<int>(threadIdx.x), m = static_cast<int>(blockIdx.x);
+  const int first = molecules.first[m], n = molecules.first[m + 1] - first, np = n + 1, count = np * np;
+  if (n == 0) return;
+  for (int e = tid; e < count; e += kSmallThreads) a[e] = coulomb(g, d, first, n, e / np, e % np);
+  for (int r = tid; r < np; r += kSmallThreads) b[r] = r < n ? x[first + r] : molecules.charge[m];
+  __syncthreads();
+  block_lu(a, np, piv, status);
+  for (int e = tid; e < count; e += kSmallThreads) k[molecules.at[m] + e] = a[e];
+  for (int r = tid; r < np; r += kSmallThreads) pivots[first + m + r] = piv[r];
+  if (tid < kWarpSize) warp_lu_solve(a, np, piv, b);
+  __syncthreads();
+  for (int r = tid; r < n; r += kSmallThreads) x[first + r] = b[r];
+}
+
+__global__ void molecule_adjoint_kernel(MoleculesView molecules, const double* __restrict__ k,
+                                        const int* __restrict__ pivots, double* __restrict__ x) {
+  __shared__ double b[kSmallMaxRows];
+  const int lane = static_cast<int>(threadIdx.x), m = static_cast<int>(blockIdx.x);
+  const int first = molecules.first[m], n = molecules.first[m + 1] - first;
+  if (n == 0) return;
+  for (int r = lane; r <= n; r += kWarpSize) b[r] = r < n ? x[first + r] : 0.0;
+  __syncthreads();
+  warp_lu_solve(k + molecules.at[m], n + 1, pivots + first + m, b);
+  __syncthreads();
+  for (int r = lane; r < n; r += kWarpSize) x[first + r] = b[r];
 }
 
 // ------------------------------------------------------------------ MINRES
@@ -618,13 +671,18 @@ __global__ void __launch_bounds__(kSolverThreads, 1) minres_kernel(MinresArgs a,
   if (blockIdx.x == 0 && threadIdx.x == 0) *a.state = st;
 }
 
+int shared_memory(int device) {
+  int optin = 0;
+  VF_CUDA_CHECK(cudaDeviceGetAttribute(&optin, cudaDevAttrMaxSharedMemoryPerBlockOptin, device));
+  return optin;
+}
+
 }  // namespace
 
 bool lu_small_fits(int n, int device) {
   const int np = n + 1;
   if (np > kSmallMaxRows) return false;
-  int optin = 0;
-  VF_CUDA_CHECK(cudaDeviceGetAttribute(&optin, cudaDevAttrMaxSharedMemoryPerBlockOptin, device));
+  const int optin = shared_memory(device);
   return static_cast<long long>(np) * np * static_cast<long long>(sizeof(double)) <= optin;
 }
 
@@ -638,6 +696,28 @@ void launch_lu_small_factor_solve(double* k, int n, int* pivots, double* b, int*
 
 void launch_lu_small_solve(const double* lu, int n, const int* pivots, double* b, cudaStream_t stream) {
   lu_small_solve_kernel<<<1, kWarpSize, 0, stream>>>(lu, n + 1, pivots, b);
+  VF_LAUNCH_CHECK(stream);
+}
+
+int largest_molecule(int device) {
+  const int bytes = shared_memory(device) - kSmallMaxRows * static_cast<int>(sizeof(double) + sizeof(int));
+  int np = kSmallMaxRows;
+  while (np > 1 && np * np * static_cast<int>(sizeof(double)) > bytes) --np;
+  return np - 1;
+}
+
+void launch_molecule_charges(const GeometryView& g, const D4View& d, const MoleculesView& molecules, double* k,
+                             int* pivots, double* x, int* status, cudaStream_t stream) {
+  const int np = molecules.largest + 1, bytes = np * np * static_cast<int>(sizeof(double));
+  VF_CUDA_CHECK(cudaFuncSetAttribute(molecule_charges_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, bytes));
+  molecule_charges_kernel<<<molecules.count, kSmallThreads, static_cast<std::size_t>(bytes), stream>>>(
+      g, d, molecules, k, pivots, x, status);
+  VF_LAUNCH_CHECK(stream);
+}
+
+void launch_molecule_adjoint(const MoleculesView& molecules, const double* k, const int* pivots, double* x,
+                             cudaStream_t stream) {
+  molecule_adjoint_kernel<<<molecules.count, kWarpSize, 0, stream>>>(molecules, k, pivots, x);
   VF_LAUNCH_CHECK(stream);
 }
 

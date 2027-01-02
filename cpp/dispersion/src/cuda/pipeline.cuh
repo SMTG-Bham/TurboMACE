@@ -62,9 +62,13 @@ class NeighborCache {
 
   // Resident geometry: only a scalar reuse/validation check returns to the CPU
   // on warm calls. Positions are downloaded solely when rebuilding the list.
+  // ``checked``: check_device has queued that check with the same arguments, and
+  // nothing has changed since.
+  void check_device(const Geometry& geometry, const Lattice& lattice, const GeometryView& g,
+                    const std::array<double, kViewCount>& radius, double skin);
   void ensure_device(const Geometry& geometry, const Lattice& lattice, const GeometryView& g,
                      double4_32a* positions, const std::array<double, kViewCount>& radius, const ContextOptions& options,
-                     bool canonical_atm, EvalInfo& info, ContextStats& stats);
+                     bool canonical_atm, EvalInfo& info, ContextStats& stats, bool checked = false);
 
   void invalidate() noexcept { valid = false; }
 
@@ -98,6 +102,19 @@ class NeighborCache {
   PinnedBuffer<double> rebuild_positions_;
   std::vector<std::int32_t> shift_;
   bool device_reference_valid_ = false;
+  bool may_reuse_ = false;  // of the last check: whether the movement alone decides, and the bound of the strain
+  double strain_ = 0.0;
+};
+
+// Isolated molecules, one after another in the atoms of a context. An atom sees those of its own molecule only.
+struct Molecules {
+  std::size_t count = 0;  // 0: the atoms are one structure
+  int largest = 0;        // atoms of the largest one
+  DeviceBuffer<int> first;      // [count + 1] first atom of each, and the number of atoms
+  DeviceBuffer<int2> partners;  // [n] the first atom of the molecule of each atom, and the one behind its last atom
+
+  explicit operator bool() const noexcept { return count != 0; }
+  void set(const std::vector<std::int32_t>& first_atoms, std::size_t n, const Stream& stream);
 };
 
 // One of several processes that share an evaluation.
