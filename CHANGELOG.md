@@ -95,10 +95,10 @@
   the memory of dE/dvec, which is free until the backward pass (`TM_EDGE_SHARE=0` for separate memory). Results are
   unchanged. With the smaller buffers SrTiO3 with 20,000 to 70,000 atoms takes 4 to 6% less memory with MACE-MPA-0 on a
   B200, and a step with a new list takes up to 21% less time (8,640 atoms, fp64).
-- Cells that are 10 to 14% larger run without tiles on CUDA. Where a call would need tiles otherwise, the spherical
+- Cells that are 12 to 18% larger run without tiles on CUDA. Where a call would need tiles otherwise, the spherical
   harmonics stay in memory for one block of atoms at a time, and each pass of a convolution makes them again from the
-  edge vectors (`TM_SPH_BLOCKS`). With MACE-MPA-0 and SrTiO3, 4.29 instead of 3.89 million atoms (fp32) and 2.37 instead
-  of 2.11 million (fp64) fit on a B200, and 878,080 instead of 787,320 and 486,680 instead of 425,920 on a 40 GB A100.
+  edge vectors (`TM_SPH_BLOCKS`). With MACE-MPA-0 and SrTiO3, 4.42 instead of 3.89 million atoms (fp32) and 2.37 instead
+  of 2.11 million (fp64) fit on a B200, and 925,965 instead of 787,320 and 486,680 instead of 425,920 on a 40 GB A100.
   Cells just above the old limit take 33 to 45% less time. The choice between tiles and none no longer alternates
   between calls with new neighbour lists near the limit.
 - Element pairs whose covalent radii have the same sum to 2⁻⁴⁰ Å share a radial table. Sums that differed by

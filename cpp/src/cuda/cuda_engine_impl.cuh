@@ -644,8 +644,9 @@ struct CudaEngineImpl {
   void sph_block(int64_t r0, int64_t r1);  // the harmonics of the rows [r0, r1), still indexed by the edge's number
   void sph_all();  // those of the whole graph, for a convolution that cannot take its blocks
   // `way`: which of them the last call took (0 plain, 1 more blocks, 2 the harmonics in blocks too, -1 none), then this
-  // one. That way may take 0.5% more: what the estimate leaves out changes a little between calls, and the choice must
-  // not change with it (every second call took tiles).
+  // one. That way may take 5% more, a third of the margin: the margin is for what the estimate leaves out, and the last
+  // call has allocated that. The free memory varies a little between calls (20 MiB with 27,648 atoms on a B200), and the
+  // choice must not change with it (every second call took tiles).
   bool blocks_fit(const std::function<int64_t()>& need, double avail, int& way);
   int untiled_way = -1, ckpt_way = -1;  // (of choose_tile_rows and choose_checkpoint)
   // Bytes of the graph's edge arrays that an untiled call has yet to make: after a tiled call the next graph comes

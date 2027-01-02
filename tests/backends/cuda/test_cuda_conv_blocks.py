@@ -269,8 +269,8 @@ while high - low > 1 << 20:  # the largest reserve without tiles
     else:
         low = (low + high) // 2
 ways = []
-for step in range(-10, 11):
-    engine.reserve_external = low + step * (4 << 20)  # (forgets the last choice)
+for step in (-64, *range(-10, 11), 64):
+    engine.reserve_external = max(0, low + step * (4 << 20))  # (forgets the last choice)
     ways.append([call() for _ in range(4)])
 np.save(sys.argv[1], ways)
 """
@@ -278,8 +278,8 @@ np.save(sys.argv[1], ways)
 
 @pytest.mark.parametrize("variant", ["residual", "agnesi_zbl"])
 def test_calls_near_the_limit_choose_alike(tmp_path, variant_cases, variant):
-    """Calls with new lists, 40 MiB below to 40 MiB above the memory from which a cell runs in tiles: each call chooses what
-    the one before it did, whether that ran whole, in blocks or in tiles."""
+    """Calls with new lists, 40 MiB below to 40 MiB above the memory from which a cell runs in tiles, and 256 MiB from it:
+    each call chooses what the one before it did, whether that ran whole, in blocks or in tiles."""
     variant_cases(variant)[0][0].save(str(tmp_path / "model.tmace"))
     run_python(_ALIKE, tmp_path / "ways.npy", tmp_path / "model.tmace", cwd=ROOT, timeout=900,
                env=python_env({}, remove=["TM_CONV_BLOCKS", "TM_SPH_BLOCKS", "TM_DETERMINISTIC", "TM_CONV_ATOMIC"]))
