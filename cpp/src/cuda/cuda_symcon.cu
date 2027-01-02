@@ -504,7 +504,8 @@ struct CSymcon : COp {
     static const int mode = env_int("TM_SYMLIN", 1);
     static const long long maxn = env_int("TM_SYMLIN_MAXN", 256);
     if (!ro_precision_ok) return false;
-    if (!ro_op || !tree_live || !E.tsegs.empty() || E.replaying || (mode == 1 && E.gv.N > maxn && !short_joint(E))) return false;
+    if (!ro_op || !tree_live || !E.tsegs.empty() || E.last_rows || E.replaying) return false;
+    if (mode == 1 && E.gv.N > maxn && !short_joint(E)) return false;
     if (!bwd) return jit_fwd_ro != nullptr;
     // A standalone normalized forward needs the matching standalone backward.
     if (fwd_div_now) return false;
