@@ -162,7 +162,8 @@ def test_host_derivatives_by_finite_difference(model, periodic):
 
 
 @pytest.mark.parametrize("model", ["d3", "d4"])
-def test_host_skin_reuse_matches_forced_rebuild(model):
+def test_host_skin_reuse_matches_forced_rebuild(monkeypatch, model):
+    monkeypatch.setenv("TM_ATM_SIMD", "2")  # the three-body term over a neighbour list, also in D3
     numbers, positions, cell = _crystal(11)
     config = Dispersion(model=model, method="pbe", atm=True, cutoff=CUTOFFS, skin=0.5)
     cached = config.create_context(numbers, device="cpu")

@@ -159,21 +159,6 @@ void select(bool derivatives, bool virial, F&& f) {
   else f(std::false_type{}, std::false_type{});
 }
 
-// f(M) with M references at least, which the loops over them are unrolled for.
-template <class F>
-void with_references(int nref, F&& f) {
-  switch (nref) {
-    case 1: f(std::integral_constant<int, 1>{}); break;
-    case 2: f(std::integral_constant<int, 2>{}); break;
-    case 3: f(std::integral_constant<int, 3>{}); break;
-    case 4: f(std::integral_constant<int, 4>{}); break;
-    case 5: f(std::integral_constant<int, 5>{}); break;
-    case 6: f(std::integral_constant<int, 6>{}); break;
-    case 7: f(std::integral_constant<int, 7>{}); break;
-    default: f(std::integral_constant<int, 8>{}); break;
-  }
-}
-
 // The square of the distance from the origin to the parallelogram with the corner (x, y) and the edges (a, 0) and
 // (b, c).
 double distance2(double x, double y, double a, double b, double c) {
@@ -218,7 +203,7 @@ void pair_runs(const std::vector<Run>& runs, const double* x, const double* y, c
     sum[b] = Lanes::splat(0.0);
   }
   Forces<Virial> forces;
-  for (const Run& run : runs) {
+  for (const auto& run : runs) {
     const V xi = Lanes::splat(run.x), yi = Lanes::splat(run.y), zi = Lanes::splat(run.z);
     over_sites(run.first, run.last, [&](std::int64_t t, auto sites) __attribute__((always_inline)) {
       const V dx = Lanes::load(x + t) - xi, dy = Lanes::load(y + t) - yi, dz = Lanes::load(z + t) - zi;
@@ -256,8 +241,8 @@ void pair_runs(const std::vector<Run>& runs, const double* x, const double* y, c
 
 // ------------------------------------------------------------------ the columns
 
-bool HostColumnSums::prepare(const Lattice& lattice, const double* x, const std::vector<int>& species, int n_species,
-                             double cutoff) {
+bool AtomColumns::prepare(const Lattice& lattice, const double* x, const std::vector<int>& species, int n_species,
+                          double cutoff) {
   const std::size_t n = species.size();
   if (n == 0 || n >= (std::size_t{1} << 31)) return false;
   // The box: a periodic direction has its lattice vector, and an open one a vector at right angles to the other two
@@ -332,6 +317,7 @@ bool HostColumnSums::prepare(const Lattice& lattice, const double* x, const std:
   }
 
   species_.assign(species.begin(), species.end());
+  place_.resize(n);
   std::vector<std::vector<std::int32_t>> members(static_cast<std::size_t>(n_species));
   for (std::size_t i = 0; i < n; ++i) {
     members[static_cast<std::size_t>(species[i])].push_back(static_cast<std::int32_t>(i));
@@ -342,10 +328,13 @@ bool HostColumnSums::prepare(const Lattice& lattice, const double* x, const std:
   const double volume = edge_u_[0] * edge_v_[1] * length_;
   double looked_at = 0.0;
   for (std::size_t t = 0; t < grid_.size(); ++t) {
-    Columns& g = grid_[t];
+    Grid& g = grid_[t];
     g.atoms = static_cast<std::int64_t>(members[t].size());
     if (g.atoms == 0) continue;
-    sort_species(g, members[t], std::cbrt(kAtomsPerWidth * volume / static_cast<double>(g.atoms)));
+    sort(g, members[t], std::cbrt(kAtomsPerWidth * volume / static_cast<double>(g.atoms)));
+    for (std::size_t m = 0; m < g.atom.size(); ++m) {
+      place_[static_cast<std::size_t>(g.atom[m])] = static_cast<std::int32_t>(m);
+    }
     order_.insert(order_.end(), g.atom.begin(), g.atom.end());
     columns_ += static_cast<std::size_t>(g.nu) * static_cast<std::size_t>(g.nv);
     const double across_u = volume / length_ / std::hypot(edge_v_[0], edge_v_[1]);
@@ -357,7 +346,7 @@ bool HostColumnSums::prepare(const Lattice& lattice, const double* x, const std:
   return looked_at <= kMostColumns;
 }
 
-void HostColumnSums::sort_species(Columns& g, const std::vector<std::int32_t>& members, double width) {
+void AtomColumns::sort(Grid& g, const std::vector<std::int32_t>& members, double width) {
   const std::size_t n = members.size();
   const double across_u = edge_u_[0] * edge_v_[1] / std::hypot(edge_v_[0], edge_v_[1]);
   const double most = std::min(4.0 * static_cast<double>(n), 32768.0);
@@ -426,9 +415,7 @@ void HostColumnSums::sort_species(Columns& g, const std::vector<std::int32_t>& m
   }
 }
 
-// Array ``array`` of g.value: values[stride * atom] of the atom of each site.
-void HostColumnSums::spread(Columns& g, std::size_t array, const double* values, std::size_t stride) {
-  double* out = g.value.data() + array * (static_cast<std::size_t>(g.atoms * copies_) + Lanes::W);
+void AtomColumns::spread(const Grid& g, const double* values, std::size_t stride, double* out) const {
   const std::int64_t columns = static_cast<std::int64_t>(g.nu) * g.nv;
 #pragma omp parallel for schedule(static) if (g.atoms > 2048)
   for (std::int64_t c = 0; c < columns; ++c) {
@@ -442,8 +429,7 @@ void HostColumnSums::spread(Columns& g, std::size_t array, const double* values,
   }
 }
 
-// The sites of ``g`` within ``reach`` of an atom, and a few beyond.
-void HostColumnSums::find_runs(const Atom& a, const Columns& g, double reach, std::vector<Run>& runs) const {
+void AtomColumns::find_runs(const Atom& a, const Grid& g, double reach, std::vector<Run>& runs) const {
   runs.clear();
   const double reach2 = reach * reach;
   const double eu = edge_u_[0] / g.nu, evx = edge_v_[0] / g.nv, evy = edge_v_[1] / g.nv;
@@ -474,7 +460,7 @@ void HostColumnSums::find_runs(const Atom& a, const Columns& g, double reach, st
       double along = a.along - static_cast<double>(of_a) * along_u_ - static_cast<double>(of_b) * along_v_;
       const double of_c = periodic_[2] ? std::floor(along / length_) : 0.0;
       along -= of_c * length_;
-      Run run{0, 0, a.x[0], a.x[1], a.x[2]};
+      Run run{0, 0, a.x[0], a.x[1], a.x[2], 0, v};
       double* to[3] = {&run.x, &run.y, &run.z};
       for (std::size_t d = 0; d < 3; ++d) {
         *to[d] -= static_cast<double>(of_a) * box_[d] + static_cast<double>(of_b) * box_[3 + d] + of_c * box_[6 + d];
@@ -493,6 +479,7 @@ void HostColumnSums::find_runs(const Atom& a, const Columns& g, double reach, st
         const std::int64_t* start = g.start.data() + begin * copies_ + c;
         run.first = start[static_cast<std::int64_t>(b0)];
         run.last = start[static_cast<std::int64_t>(b1)];
+        run.column = c;
         if (run.first < run.last) runs.push_back(run);
       }
       u0 = end;
@@ -502,27 +489,28 @@ void HostColumnSums::find_runs(const Atom& a, const Columns& g, double reach, st
 
 // ------------------------------------------------------------------ the sums
 
-bool HostColumnSums::count(const ColumnSumParameters& p, double* cn) {
+bool HostColumnSums::count(const AtomColumns& columns, const ColumnSumParameters& p, double* cn) {
   const double reach = std::sqrt(p.cn_cutoff2) + kSlack;
+  const std::vector<std::int32_t>& order = columns.order();
   bool coincident = false;
 #pragma omp parallel reduction(|| : coincident)
   {
-    std::vector<Run> runs;
+    std::vector<AtomColumns::Run> runs;
 #pragma omp for schedule(dynamic, 8)
-    for (std::int64_t k = 0; k < static_cast<std::int64_t>(order_.size()); ++k) {
-      const auto i = static_cast<std::size_t>(order_[static_cast<std::size_t>(k)]);
+    for (std::int64_t k = 0; k < static_cast<std::int64_t>(order.size()); ++k) {
+      const auto i = static_cast<std::size_t>(order[static_cast<std::size_t>(k)]);
       const V cutoff2 = Lanes::splat(p.cn_cutoff2), least2 = Lanes::splat(math::kCnExclusionR2);
       const V one = Lanes::splat(1.0), steep = Lanes::splat(math::kKcn);
       double total = 0.0;
       int close = 0;
-      for (std::size_t t = 0; t < grid_.size(); ++t) {
-        const Columns& g = grid_[t];
+      for (std::size_t t = 0; t < columns.grids().size(); ++t) {
+        const AtomColumns::Grid& g = columns.grids()[t];
         if (g.atoms == 0) continue;
-        find_runs(atom_[i], g, reach, runs);
-        const double rc = p.pair[static_cast<std::size_t>(species_[i] * p.n_species) + t].rc_cn;
+        columns.find_runs(columns.atom(i), g, reach, runs);
+        const double rc = p.pair[static_cast<std::size_t>(columns.species(i) * p.n_species) + t].rc_cn;
         const V krc = Lanes::splat(math::kKcn * rc);
         V sum = Lanes::splat(0.0);
-        for (const Run& run : runs) {
+        for (const auto& run : runs) {
           const V xi = Lanes::splat(run.x), yi = Lanes::splat(run.y), zi = Lanes::splat(run.z);
           over_sites(run.first, run.last, [&](std::int64_t at, auto sites) __attribute__((always_inline)) {
             const V dx = Lanes::load(g.x.data() + at) - xi, dy = Lanes::load(g.y.data() + at) - yi;
@@ -547,37 +535,41 @@ bool HostColumnSums::count(const ColumnSumParameters& p, double* cn) {
   return coincident;
 }
 
-bool HostColumnSums::add_pair_term(const ColumnSumParameters& p, const ContractedWeights& c, bool derivatives,
-                                   bool virial, double* energy, double* dedcn, double* gradient, double* tensors) {
-  const std::size_t n = species_.size();
-  for (std::size_t t = 0; t < grid_.size(); ++t) {
-    Columns& g = grid_[t];
+bool HostColumnSums::add_pair_term(const AtomColumns& columns, const ColumnSumParameters& p,
+                                   const ContractedWeights& c, bool derivatives, bool virial, double* energy,
+                                   double* dedcn, double* gradient, double* tensors) {
+  const std::size_t n = columns.atoms(), S = columns.grids().size();
+  value_.resize(S);
+  for (std::size_t t = 0; t < S; ++t) {
+    const AtomColumns::Grid& g = columns.grids()[t];
     if (g.atoms == 0) continue;
     const auto references = static_cast<std::size_t>(c.nref[t]);
-    g.value.resize(references * (static_cast<std::size_t>(g.atoms * copies_) + Lanes::W));
-    for (std::size_t b = 0; b < references; ++b) spread(g, b, c.w + b, c.pad);
+    const std::size_t stride = columns.sites(g) + Lanes::W;
+    value_[t].resize(references * stride);
+    for (std::size_t b = 0; b < references; ++b) columns.spread(g, c.w + b, c.pad, value_[t].data() + b * stride);
   }
   const double reach = std::sqrt(p.disp2_cutoff2) + kSlack;
+  const std::vector<std::int32_t>& order = columns.order();
   bool coincident = false;
   const auto sums = [&](auto with_derivatives, auto with_virial, auto damping_of) {
     constexpr bool D = decltype(with_derivatives)::value, Virial = decltype(with_virial)::value;
 #pragma omp parallel reduction(|| : coincident)
     {
-      std::vector<Run> runs;
+      std::vector<AtomColumns::Run> runs;
 #pragma omp for schedule(dynamic, 8)
-      for (std::int64_t k = 0; k < static_cast<std::int64_t>(order_.size()); ++k) {
-        const auto i = static_cast<std::size_t>(order_[static_cast<std::size_t>(k)]);
+      for (std::int64_t k = 0; k < static_cast<std::int64_t>(order.size()); ++k) {
+        const auto i = static_cast<std::size_t>(order[static_cast<std::size_t>(k)]);
         Sums out;
-        for (std::size_t t = 0; t < grid_.size(); ++t) {
-          const Columns& g = grid_[t];
+        for (std::size_t t = 0; t < columns.grids().size(); ++t) {
+          const AtomColumns::Grid& g = columns.grids()[t];
           if (g.atoms == 0) continue;
-          find_runs(atom_[i], g, reach, runs);
-          const auto damping = damping_of(p.pair[static_cast<std::size_t>(species_[i] * p.n_species) + t]);
-          const std::size_t row = (i * grid_.size() + t) * c.pad;
+          columns.find_runs(columns.atom(i), g, reach, runs);
+          const auto damping = damping_of(p.pair[static_cast<std::size_t>(columns.species(i) * p.n_species) + t]);
+          const std::size_t row = (i * S + t) * c.pad;
           with_references(c.nref[t], [&](auto m) {
-            pair_runs<decltype(m)::value, D, Virial>(runs, g.x.data(), g.y.data(), g.z.data(), g.value.data(),
-                                                     static_cast<std::size_t>(g.atoms * copies_) + Lanes::W, c.u + row,
-                                                     D ? c.du + row : nullptr, damping, p.disp2_cutoff2, out);
+            pair_runs<decltype(m)::value, D, Virial>(runs, g.x.data(), g.y.data(), g.z.data(), value_[t].data(),
+                                                     columns.sites(g) + Lanes::W, c.u + row, D ? c.du + row : nullptr,
+                                                     damping, p.disp2_cutoff2, out);
           });
         }
         energy[i] += out.energy;
@@ -600,35 +592,38 @@ bool HostColumnSums::add_pair_term(const ColumnSumParameters& p, const Contracte
   return coincident;
 }
 
-void HostColumnSums::add_counting_term(const ColumnSumParameters& p, const double* dedcn, bool virial, double* gradient,
-                                       double* tensors) {
-  const std::size_t n = species_.size();
-  for (Columns& g : grid_) {
+void HostColumnSums::add_counting_term(const AtomColumns& columns, const ColumnSumParameters& p, const double* dedcn,
+                                       bool virial, double* gradient, double* tensors) {
+  const std::size_t n = columns.atoms(), S = columns.grids().size();
+  value_.resize(S);
+  for (std::size_t t = 0; t < S; ++t) {
+    const AtomColumns::Grid& g = columns.grids()[t];
     if (g.atoms == 0) continue;
-    g.value.resize(std::max(g.value.size(), static_cast<std::size_t>(g.atoms * copies_) + Lanes::W));
-    spread(g, 0, dedcn, 1);
+    value_[t].resize(std::max(value_[t].size(), columns.sites(g) + Lanes::W));
+    columns.spread(g, dedcn, 1, value_[t].data());
   }
   const double reach = std::sqrt(p.cn_cutoff2) + kSlack;
+  const std::vector<std::int32_t>& order = columns.order();
   select(true, virial, [&](auto, auto with_virial) {
     constexpr bool Virial = decltype(with_virial)::value;
 #pragma omp parallel
     {
-      std::vector<Run> runs;
+      std::vector<AtomColumns::Run> runs;
 #pragma omp for schedule(dynamic, 8)
-      for (std::int64_t k = 0; k < static_cast<std::int64_t>(order_.size()); ++k) {
-        const auto i = static_cast<std::size_t>(order_[static_cast<std::size_t>(k)]);
+      for (std::int64_t k = 0; k < static_cast<std::int64_t>(order.size()); ++k) {
+        const auto i = static_cast<std::size_t>(order[static_cast<std::size_t>(k)]);
         const V cutoff2 = Lanes::splat(p.cn_cutoff2), least2 = Lanes::splat(math::kCnExclusionR2);
         const V one = Lanes::splat(1.0), steep = Lanes::splat(math::kKcn), own = Lanes::splat(dedcn[i]);
         Sums out;
-        for (std::size_t t = 0; t < grid_.size(); ++t) {
-          const Columns& g = grid_[t];
+        for (std::size_t t = 0; t < columns.grids().size(); ++t) {
+          const AtomColumns::Grid& g = columns.grids()[t];
           if (g.atoms == 0) continue;
-          find_runs(atom_[i], g, reach, runs);
-          const double rc = p.pair[static_cast<std::size_t>(species_[i] * p.n_species) + t].rc_cn;
+          columns.find_runs(columns.atom(i), g, reach, runs);
+          const double rc = p.pair[static_cast<std::size_t>(columns.species(i) * p.n_species) + t].rc_cn;
           const V krc = Lanes::splat(math::kKcn * rc);
-          const double* of_site = g.value.data();
+          const double* of_site = value_[t].data();
           Forces<Virial> forces;
-          for (const Run& run : runs) {
+          for (const auto& run : runs) {
             const V xi = Lanes::splat(run.x), yi = Lanes::splat(run.y), zi = Lanes::splat(run.z);
             over_sites(run.first, run.last, [&](std::int64_t at, auto sites) __attribute__((always_inline)) {
               const V dx = Lanes::load(g.x.data() + at) - xi, dy = Lanes::load(g.y.data() + at) - yi;

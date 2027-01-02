@@ -1,7 +1,7 @@
-"""Host dispersion paths against the paths they replace: the vector ATM kernel and its cube root
-(``TM_ATM_SIMD``), the per-atom-pair C6 table (``TM_C6_CACHE_MB``), the D3 sums over atom pairs and images
-(``TM_D3_IMAGES``) or sorted columns of atoms (``TM_D3_LIST``), and MINRES on the packed charge-model matrix (``TM_EEQ_MINRES``). The switches are read when a
-context is created."""
+"""Host dispersion paths against the paths they replace: the ATM kernels over sorted columns of atoms or a list and
+their roots (``TM_ATM_SIMD``), the per-atom-pair C6 table (``TM_C6_CACHE_MB``), the D3 sums over atom pairs and images
+(``TM_D3_IMAGES``) or sorted columns of atoms (``TM_D3_LIST``), and MINRES on the packed charge-model matrix
+(``TM_EEQ_MINRES``). The switches are read when a context is created."""
 
 import numpy as np
 import pytest
@@ -15,7 +15,8 @@ pytestmark = pytest.mark.skipif(not getattr(_core, "has_host_dispersion", False)
 KEYS = ("energy", "forces", "virial", "node_energy")
 SHORT = {"cn": 9, "disp2": 14, "disp3": 9}
 OLD = {"TM_ATM_SIMD": "0", "TM_EEQ_MINRES": "0"}
-LISTS = {"TM_D3_IMAGES": "0", "TM_D3_LIST": "1"}
+LISTED = {"TM_ATM_SIMD": "2"}
+LISTS = {"TM_D3_IMAGES": "0", "TM_D3_LIST": "1", **LISTED}
 
 
 def _crystal(seed, n=27, box=8.0, numbers=(1, 6, 7, 8)):
@@ -103,7 +104,7 @@ def test_vector_cbrt_non_finite_zero_and_subnormal_lanes():
 
 @pytest.mark.parametrize("model", ["d3", "d4"])
 @pytest.mark.parametrize("periodic", [False, True])
-def test_atm_vector_kernel_and_c6_table_against_scalar_loop(monkeypatch, model, periodic):
+def test_atm_vector_kernels_and_c6_table_against_scalar_loop(monkeypatch, model, periodic):
     numbers, positions, cell = _crystal(41)
     config = Dispersion(model=model, method="pbe", atm=True, cutoff=SHORT, skin=0.0)
     pbc = [periodic] * 3
@@ -113,26 +114,59 @@ def test_atm_vector_kernel_and_c6_table_against_scalar_loop(monkeypatch, model, 
         run = lambda env: _evaluate(monkeypatch, {"TM_EEQ_MINRES": "0", **env}, config, numbers,  # noqa: E731
                                     positions, cell, pbc, derivatives)
         old, old_info = run({"TM_ATM_SIMD": "0"})
-        vector, vector_info = run({"TM_C6_CACHE_MB": "0"})
-        both, both_info = run({})
+        vector, vector_info = run({**LISTED, "TM_C6_CACHE_MB": "0"})
+        both, both_info = run({"TM_ATM_SIMD": "2"})
         k317, k317_info = run({"TM_ATM_SIMD": "1"})
         # the scalar loop is the old path and takes no table
         assert old_info["atm_simd"] == 0 and old_info["c6_cache_bytes"] == 0 and old_info["atm_kernel"] == 0
         assert vector_info["atm_simd"] == 1 and vector_info["c6_cache_bytes"] == 0
         assert both_info["atm_simd"] == 1 and both_info["c6_cache_bytes"] == (24 if derivatives else 8) * n * n
-        # the newer vector kernel by default, the earlier one with TM_ATM_SIMD=1
+        # the newer vector kernel over a list with TM_ATM_SIMD=2, the earlier one with 1
         assert vector_info["atm_kernel"] == both_info["atm_kernel"] == 2 and k317_info["atm_kernel"] == 1
         # the table holds the products the kernel forms without it: the same bits
         _same_bits(both, vector, keys)
         # the vector kernel sums the scalar loop's terms in another order
         _close(both, old, keys, rtol=1e-12, atol=1e-12)
-        # the newer kernel sums those of the earlier one in the same order; this process's threads group them differently
-        # (test_atm_kernel_512_against_317_kernel compares the bits on one thread)
+        # the newer kernel sums those of the earlier one in the same order; this process's threads group them
+        # differently (test_atm_kernel_512_against_317_kernel compares the bits on one thread)
         _close(both, k317, keys, rtol=1e-12, atol=1e-12)
         # the same triangles
         for name in ("atm_candidates", "atm_accepted", "atm_c6_skipped"):
             assert old_info[name] == vector_info[name] == both_info[name] == k317_info[name], name
         assert both_info["atm_accepted"] > 0
+        # the default: the same triangles from sorted columns of atoms, without a table or a list
+        columns, columns_info = run({})
+        assert columns_info["atm_kernel"] == 3 and columns_info["c6_cache_bytes"] == 0
+        for name in ("atm_accepted", "atm_c6_skipped"):
+            assert columns_info[name] == old_info[name], name
+        _close(columns, old, keys, rtol=1e-12, atol=1e-12)
+
+
+@pytest.mark.parametrize("model", ["d3", "d4"])
+@pytest.mark.parametrize("shape", ["skewed", "slab", "wire", "long", "thin", "molecule"])
+def test_atm_over_columns_matches_the_list(monkeypatch, shape, model):
+    """Cells thinner than the cutoff and with several columns, atoms outside them, and one atom with its images."""
+    rng = np.random.default_rng(103)
+    base, pbc = {"long": (np.array([[7.3, 0, 0], [2.0, 31.0, 4.0], [11.0, 3.0, 24.0]]), (True, True, True)),
+                 "thin": (np.array([[2.9, 0, 0], [0.4, 3.1, 0], [0.2, 0.3, 2.8]]), (True, True, True)),
+                 "molecule": (np.eye(3), (False, False, False)), **_CELLS}[shape]
+    grid = np.stack(np.meshgrid(*[np.arange(3)] * 3, indexing="ij"), -1).reshape(-1, 3)[:1 if shape == "thin" else 20]
+    positions = 2.4 * grid + rng.normal(scale=0.15, size=grid.shape)
+    if shape == "long":
+        positions = np.concatenate([positions, positions + [0.0, 11.0, 0.0], positions + [9.0, 4.0, 12.0]])
+    positions += (rng.integers(-3, 4, size=positions.shape) * np.array(pbc)) @ base
+    numbers = rng.choice([1, 8, 17, 29, 47], size=len(positions)).astype(np.int32)
+    config = Dispersion(model=model, method="pbe", atm=True, cutoff={"cn": 8.3, "disp2": 9.7, "disp3": 9.7})
+    lists, info = _evaluate(monkeypatch, {"TM_ATM_SIMD": "2"}, config, numbers, positions, base, pbc)
+    got, got_info = _evaluate(monkeypatch, {}, config, numbers, positions, base, pbc)
+    assert (info["atm_kernel"], got_info["atm_kernel"]) == (2, 3)
+    assert got_info["atm_accepted"] == info["atm_accepted"] > 500
+    _close(got, lists, KEYS, rtol=1e-11, atol=1e-12)
+    for atoms in (False, True):
+        monkeypatch.delenv("TM_ATM_SIMD", raising=False)
+        context = config.create_context(numbers, device="cpu")
+        alone = context.evaluate(positions, base, pbc, False, False, atoms)
+        np.testing.assert_allclose(alone["energy"], got["energy"], rtol=1e-14)
 
 
 def test_atm_vector_kernel_default_cutoffs_and_other_exponent(monkeypatch):
@@ -159,13 +193,13 @@ def test_c6_table_size_limit(monkeypatch):
     n = len(numbers)
     assert 8 * n * n < 2 ** 20 < 24 * n * n
     # 1 MiB holds the energy-only table (8 n^2 bytes) but not the one with derivatives (24 n^2)
-    _, info = _evaluate(monkeypatch, {"TM_C6_CACHE_MB": "1"}, config, numbers, positions, cell, [True] * 3)
+    _, info = _evaluate(monkeypatch, {**LISTED, "TM_C6_CACHE_MB": "1"}, config, numbers, positions, cell, [True] * 3)
     assert info["c6_cache_bytes"] == 0
-    _, info = _evaluate(monkeypatch, {"TM_C6_CACHE_MB": "1"}, config, numbers, positions, cell, [True] * 3,
+    _, info = _evaluate(monkeypatch, {**LISTED, "TM_C6_CACHE_MB": "1"}, config, numbers, positions, cell, [True] * 3,
                         derivatives=False)
     assert info["c6_cache_bytes"] == 8 * n * n
-    limited, _ = _evaluate(monkeypatch, {"TM_C6_CACHE_MB": "1"}, config, numbers, positions, cell, [True] * 3)
-    full, info = _evaluate(monkeypatch, {"TM_C6_CACHE_MB": "2"}, config, numbers, positions, cell, [True] * 3)
+    limited, _ = _evaluate(monkeypatch, {**LISTED, "TM_C6_CACHE_MB": "1"}, config, numbers, positions, cell, [True] * 3)
+    full, info = _evaluate(monkeypatch, {**LISTED, "TM_C6_CACHE_MB": "2"}, config, numbers, positions, cell, [True] * 3)
     assert info["c6_cache_bytes"] == 24 * n * n
     _same_bits(limited, full, KEYS)
     monkeypatch.setenv("TM_C6_CACHE_MB", "many")
@@ -195,22 +229,27 @@ def _in_process(tmp_path, tag, model, atm, geometry, env):
     return np.load(out)
 
 
+@pytest.mark.parametrize("kernel", ["columns", "list"])
 @pytest.mark.parametrize("model", ["d3", "d4"])
-def test_atm_vector_kernel_is_deterministic_per_thread_count(model, tmp_path):
-    """The vector kernel keeps the scalar loop's schedule and per-thread reductions: a thread count gives the
-    same bits on every run, and different counts agree to rounding (the tolerance of the scalar loop's test)."""
+def test_atm_vector_kernels_are_deterministic(model, kernel, tmp_path):
+    """The kernel over columns gives the same bits for any thread count. The one over a list keeps the scalar loop's
+    schedule and per-thread reductions: a thread count gives the same bits on every run, and different counts agree to
+    rounding (the tolerance of the scalar loop's test)."""
     numbers, positions, cell = _crystal(59, n=40, box=9.0)
     geometry = tmp_path / "geometry.npz"
     np.savez(geometry, numbers=numbers, positions=positions, cell=cell)
     runs = {}
     for tag, threads in (("t1", 1), ("t1b", 1), ("t3", 3), ("t3b", 3), ("t16", 16)):
-        runs[tag] = _in_process(tmp_path, tag, model, True, geometry, {"OMP_NUM_THREADS": str(threads)})
+        env = {"OMP_NUM_THREADS": str(threads), **({} if kernel == "columns" else {"TM_ATM_SIMD": "2"})}
+        runs[tag] = _in_process(tmp_path, tag, model, True, geometry, env)
     _same_bits(runs["t1"], runs["t1b"], KEYS)
     _same_bits(runs["t3"], runs["t3b"], KEYS)
     # a second call of a context (the anchor plan kept from the first) gives the first call's bits
     for run in runs.values():
         _same_bits(run, {key: run["again_" + key] for key in KEYS}, KEYS)
     for tag in ("t3", "t16"):
+        if kernel == "columns" and model == "d3":  # other terms of D4 add up by thread
+            _same_bits(runs[tag], runs["t1"], KEYS)
         _close(runs[tag], runs["t1"], KEYS, rtol=1e-12, atol=1e-12)
         # the energy is summed per anchor, whichever thread takes it
         _same_bits(runs[tag], runs["t1"], ("energy",))
@@ -239,7 +278,7 @@ np.savez(sys.argv[3], **res)
 """
 
 
-@pytest.mark.parametrize("kernel", ["512", "317", "scalar"])
+@pytest.mark.parametrize("kernel", ["columns", "512", "317", "scalar"])
 @pytest.mark.parametrize("model", ["d3", "d4"])
 def test_atm_scatter_buffers_kept_by_the_context_give_the_bits_of_a_fresh_one(model, kernel, tmp_path):
     """The per-thread scatter buffers of the ATM term live in the context and are reset on every call.
@@ -247,7 +286,8 @@ def test_atm_scatter_buffers_kept_by_the_context_give_the_bits_of_a_fresh_one(mo
     the bits of the same call on a fresh context, whatever the thread count (also more threads than atoms: some
     threads own no anchor and their buffers must not add what an earlier call left)."""
     from support.process_helpers import python_env, run_python
-    env_kernel = {"512": {}, "317": {"TM_ATM_SIMD": "1"}, "scalar": {"TM_ATM_SIMD": "0"}}[kernel]
+    env_kernel = {"columns": {}, "512": {"TM_ATM_SIMD": "2"}, "317": {"TM_ATM_SIMD": "1"},
+                  "scalar": {"TM_ATM_SIMD": "0"}}[kernel]
     for n, box in ((40, 9.0), (6, 6.0)):
         numbers, positions, cell = _crystal(59, n=n, box=box)
         geometry = tmp_path / f"geometry{n}.npz"
@@ -265,7 +305,7 @@ def test_atm_scatter_buffers_kept_by_the_context_give_the_bits_of_a_fresh_one(mo
 
 @pytest.mark.parametrize("model", ["d3", "d4"])
 def test_atm_kernel_512_against_317_kernel(model, tmp_path):
-    """The vector kernel (default) against the earlier one (TM_ATM_SIMD=1). On one thread it forms the
+    """The vector kernel over a list (TM_ATM_SIMD=2) against the earlier one (1). On one thread it forms the
     same terms and sums them in the same order: energies, virials and atomic energies keep their bits. Its
     force sums add their products unfused; in the earlier kernel the compiler fused one of them into a fused
     multiply-add, so with hardware FMA the forces differ at the last bits (about 1e-15 of the largest force;
@@ -276,7 +316,7 @@ def test_atm_kernel_512_against_317_kernel(model, tmp_path):
     np.savez(geometry, numbers=numbers, positions=positions, cell=cell)
     for threads in (1, 3):
         env = {"OMP_NUM_THREADS": str(threads)}
-        new = _in_process(tmp_path, f"new{threads}", model, True, geometry, env)
+        new = _in_process(tmp_path, f"new{threads}", model, True, geometry, {**env, "TM_ATM_SIMD": "2"})
         old = _in_process(tmp_path, f"old{threads}", model, True, geometry, {**env, "TM_ATM_SIMD": "1"})
         if threads == 1:
             _same_bits(new, old, ("energy", "virial", "node_energy"))
@@ -305,7 +345,7 @@ def test_d3_image_sums_match_the_neighbour_lists(monkeypatch, shape, atm):
     """One context through moves within and beyond the margin of the table of images, atoms outside the cell."""
     rng = np.random.default_rng(83)
     base, pbc = _CELLS[shape]
-    config = Dispersion(model="d3", method="pbe", atm=atm, cutoff={"cn": 14, "disp2": 21, "disp3": 8})
+    config = Dispersion(model="d3", method="pbe", atm=atm, cutoff={"cn": 14, "disp2": 21, "disp3": 7.9})
     grid = np.stack(np.meshgrid(*[np.arange(3)] * 3, indexing="ij"), -1).reshape(-1, 3)[:20]
     positions = 2.6 * grid + rng.normal(scale=0.15, size=grid.shape)
     positions += (rng.integers(-3, 4, size=grid.shape) * np.array(pbc)) @ base
@@ -323,7 +363,7 @@ def test_d3_image_sums_match_the_neighbour_lists(monkeypatch, shape, atm):
         _close(got, lists, KEYS, rtol=1e-11, atol=1e-13)
         alone = context.evaluate(x, cell, pbc, False, False, False)
         np.testing.assert_allclose(alone["energy"], got["energy"], rtol=1e-14)
-    assert (context.stats["capacity_edges"] > 0) == atm  # only the three-body term still needs lists
+    assert context.stats["capacity_edges"] == 0
     x[1] = x[0] + cell[1]
     with pytest.raises(RuntimeError, match="closer than 1e-6 bohr"):
         context.evaluate(x, cell, pbc, True, True, True)
@@ -395,7 +435,7 @@ def test_d3_column_sums_match_the_neighbour_lists(monkeypatch, shape, form):
         _close(got, lists, KEYS, rtol=1e-11, atol=1e-12)
         alone = context.evaluate(x, cell, pbc, False, False, False)
         np.testing.assert_allclose(alone["energy"], got["energy"], rtol=1e-14)
-    assert (context.stats["capacity_edges"] > 0) == (form == "bj-atm")  # only the three-body term still needs lists
+    assert context.stats["capacity_edges"] == 0
     x[1] = x[0] + (cell[1] if pbc[1] else 0.0)
     with pytest.raises(RuntimeError, match="closer than 1e-6 bohr"):
         context.evaluate(x, cell, pbc, True, True, True)
