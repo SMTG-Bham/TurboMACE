@@ -34,9 +34,6 @@
 #if (defined(__AVX__) || defined(__SSE2__)) && !defined(__CUDACC__)
 #include <immintrin.h>
 #endif
-#if defined(__AVX512F__) && defined(__GNUC__) && !defined(__CUDACC__)
-#include <cpuid.h>
-#endif
 
 namespace turbomace::simd {
 // Helpers of the instruction-level receiver kernel (recv_block).
@@ -923,25 +920,11 @@ inline bool conv_bwd_zmm(int64_t channels) {
   return on && channels >= 64 && channels % (2 * TileZ::W) == 0;
 }
 #endif
-// Intel processors from Sapphire Rapids on (AVX512-FP16) run 64-byte vectors at about the clock of 32-byte ones.
-inline bool cpu_avx512_fp16() {
-#if defined(__AVX512F__) && defined(__GNUC__) && !defined(__CUDACC__)
-  static const bool v = [] {
-    unsigned a = 0, b = 0, c = 0, d = 0;
-    return __get_cpuid_count(7, 0, &a, &b, &c, &d) != 0 && (d >> 23 & 1) != 0;
-  }();
-  return v;
-#else
-  return false;
-#endif
-}
 // TM_CONV_TILE_ZMM (v4 module only): 1 the tiled forward on chunks of two 64-byte vectors, 0 two of the build's 32-byte
 // vectors. An op whose channel count is not a multiple of the 64-byte chunk (16 in fp64, 32 in fp32) keeps the 32-byte
-// kernel. Default 1 in fp64 (a few percent faster per call), and in fp32 on processors with AVX512-FP16 (the forward
-// took 12-15% less time on Sapphire Rapids). On Ice Lake in fp32 it was a little faster on many threads, slower on
-// one, so the default there is 0. One 64-byte vector per chunk is no faster than two.
+// kernel. One 64-byte vector per chunk is no faster than two.
 inline bool conv_tile_zmm() {
-  static const bool v = env_int("TM_CONV_TILE_ZMM", sizeof(real) == 8 || cpu_avx512_fp16() ? 1 : 0) != 0;
+  static const bool v = env_int("TM_CONV_TILE_ZMM", 1) != 0;
   return v;
 }
 

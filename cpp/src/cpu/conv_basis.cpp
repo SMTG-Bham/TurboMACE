@@ -172,9 +172,18 @@ struct HiddenConv final : ConvBasis {
     return true;
   }
 
+  // The table of h is four times as exact as that of the weights, relative to its columns: the sums over its columns
+  // would otherwise have up to twice the error of today's weights. It has few columns, so this costs little.
   void prepare(Engine& eng, const Graph& g) override {
-    const double err = eng.last_spline_error;
-    phi->prepare(eng, g);
+    const double err = eng.last_spline_error, tol = eng.opt.spline_tol;
+    eng.opt.spline_tol = tol / 4;
+    try {
+      phi->prepare(eng, g);
+    } catch (...) {
+      eng.opt.spline_tol = tol;
+      throw;
+    }
+    eng.opt.spline_tol = tol;
     eng.last_spline_error = std::max(err, eng.last_spline_error);
   }
   // The matrices of the elements in the graph, from the features of one of their nodes.
