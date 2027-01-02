@@ -45,6 +45,13 @@
   model runs 1.8 to 2.5 times as fast in fp64 for 320 to 40,000 atoms, and the GPU memory at 40,000 atoms falls from
   5,228 to 4,082 MiB. In LAMMPS it runs 1.9 to 2.3 times as fast in fp32 and fp64 with 5 to 12% less GPU memory. The
   last layer's angular channels, whose weights are below 1e-96, are left out there too, as in Python in fp32.
+- CPU convolutions read the radial table in an order that finds more of it in the cache: atoms of one element that lie
+  near each other take turns, eight neighbours at a time. On all cores of two Xeon 8568Y+ or 8360Y, MACE-MPA-0 medium
+  takes about 3% less time in fp64, and 6 to 7% less for 648 atoms of water. Energies are unchanged, and forces change by
+  rounding.
+- CPUs without AVX-512 form the radial weights of a neighbour once for each path of a convolution, instead of in each of
+  its kernels. With AVX2, MACE-MPA-0 medium takes 6 to 7% less time on all cores of two Xeon 8568Y+ or 8360Y, and 5 to
+  10% less on one core. Results are unchanged.
 - B-spline radial tables meet `spline_tol` again after a run moves to structures with fewer elements. Relaxations, MD
   and path integrals with one loaded model kept rows that were searched for larger column scales: with MACE-OMAT-0 in
   fp64, relaxing O₂ after MgO left an error of 1.1e-7 in the tables instead of 1e-8, and of 1.6e-8 eV/Å in the forces.
@@ -59,6 +66,12 @@
 - Force calls in fp64 take 10 to 22% less time on B200 for 512 to 20,480 atoms (MACE-OMAT-0 and MACE-MPA-0 medium).
   The receiver that forms both gradients in one pass had been left out because its kernel keeps 8 bytes of local
   memory. Results are unchanged.
+
+- Calls and MD steps on small systems take less time outside the engine. An ASE call for the forces and the stress of a
+  water molecule with MACE-OFF23 small takes 219 instead of 242 µs on one core. The test of whether the neighbour list
+  still holds is compiled at any size now, and the volume of a cell that does not change is kept. While a CPU model stays
+  on one neighbour list in a fixed cell, `compute(atoms, skin=...)` and the ASE calculator go through a single call into
+  the engine. Results are unchanged.
 
 - The `Melchionna` barostat runs in the CUDA step graphs, and it, its
   thermostat and `MaskedMTK` take one loop on the CPU or one CUDA kernel each
@@ -468,6 +481,11 @@
 - [MD can evaluate D4 or the three-body term of D3 every few steps](docs/guide/md.md#evaluate-d4-or-the-three-body-term-every-few-steps):
   with the file of the model itself as `fast_model`, only the dispersion correction enters every `full_every` steps. One
   copy of the model in memory serves all steps.
+- A `Committee` whose members have the same D2, D3 or D4 correction evaluates it once instead of once for each member, on
+  the CPU and CUDA, in `compute`, MD and relaxations. Results are unchanged.
+- `pimd(..., contraction=Contraction(Dispersion(...), beads=...))` evaluates D2, D3 or D4 on fewer beads without a second
+  model, on the CPU and CUDA. Passing the base model loaded with that correction now also evaluates the correction alone.
+  Before, the contracted beads evaluated the model twice and kept two more neighbour lists and graphs. Results are unchanged.
 - [Relaxed-ion scans](docs/guide/scans.md#relax-internal-coordinates)
   batch fixed-cell relaxations before fitting volumes or differentiating
   stress. The equilibrated volume series can feed a phonon calculation.
