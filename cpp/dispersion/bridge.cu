@@ -71,13 +71,14 @@ struct DispersionContext::Impl {
   Impl(std::vector<std::int32_t> numbers, const std::string& model,
        const std::map<std::string, double>& parameters, int device,
        double skin_angstrom, double charge, const std::string& ewald,
-       std::vector<std::int32_t> indices)
+       std::vector<std::int32_t> indices, bool single_pairs)
       : n(numbers.size()), device_index(device), is_d4(model == "d4") {
     validate_options(n, model, skin_angstrom, charge, ewald);
     largest_index = normalize_indices(n, indices);
     vanderfast::ContextOptions options;
     options.device = device;
     options.skin = skin_angstrom / kBohr;
+    options.single_pairs = single_pairs;
     vanderfast::D3Parameters d3_parameters;
     vanderfast::D4Parameters d4_parameters;
     assign_parameters(is_d4, parameters, d3_parameters, d4_parameters);
@@ -170,9 +171,9 @@ struct DispersionContext::Impl {
 DispersionContext::DispersionContext(std::vector<std::int32_t> numbers, std::string model,
                                      std::map<std::string, double> parameters, int device,
                                      double skin_angstrom, double charge, std::string ewald,
-                                     std::vector<std::int32_t> indices)
+                                     std::vector<std::int32_t> indices, bool single_pairs)
     : impl_(std::make_unique<Impl>(std::move(numbers), model, parameters, device,
-                                   skin_angstrom, charge, ewald, std::move(indices))) {}
+                                   skin_angstrom, charge, ewald, std::move(indices), single_pairs)) {}
 
 DispersionContext::~DispersionContext() = default;
 

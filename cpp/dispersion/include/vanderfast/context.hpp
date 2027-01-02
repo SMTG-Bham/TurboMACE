@@ -29,6 +29,8 @@ struct ContextOptions {
   bool collect_timings = false;
   long long atm_items_per_launch = 0;  // 0: choose automatically
   KernelVariant kernels = KernelVariant::Optimized;
+  // D3 on CUDA without a neighbour list: the terms of a pair in single precision, unless TM_D3_FP32 is set.
+  bool single_pairs = false;
 };
 
 enum Property : unsigned {

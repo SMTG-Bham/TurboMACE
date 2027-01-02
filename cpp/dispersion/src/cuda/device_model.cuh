@@ -21,6 +21,7 @@ class DeviceModel {
     std::vector<unsigned> maxmask;  // [S]
     std::vector<double> c6ref;      // [S * S * kC6Block]
     std::vector<PairConst> pair;    // [S * S]
+    std::vector<float4> single;     // [S * S] (ModelView::single)
     int max_nref = 1;
   };
 
@@ -43,6 +44,7 @@ class DeviceModel {
   DeviceBuffer<unsigned> maxmask_;
   DeviceBuffer<double> c6ref_;
   DeviceBuffer<PairConst> pair_;
+  DeviceBuffer<float4> single_;
 };
 
 }  // namespace vanderfast::cuda

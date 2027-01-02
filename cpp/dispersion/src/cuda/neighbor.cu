@@ -460,7 +460,7 @@ double NeighborGraph::finish_build(const GeometryView& g, const BandSpec& bands)
   const long long bits = static_cast<long long>(scalars[3]);
   std::memcpy(&min_r2, &bits, sizeof(min_r2));
   edges_.resize(static_cast<std::size_t>(total_edges_));
-  upper_.resize(static_cast<std::size_t>(total_edges_));
+  upper_.resize(bands.view_band[kViewAtm] < 0 ? 0 : static_cast<std::size_t>(total_edges_));
   return min_r2;
 }
 

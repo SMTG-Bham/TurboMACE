@@ -1791,6 +1791,7 @@ void CudaEngineImpl::tile_geom(const Tile& t, bool bwd) {
   gv.r.p = tile_r.p - e0;  // kernels index r by the global edge id
   if (bwd) {
     if (ne) CK(cudaMemsetAsync(tile_gr.p, 0, size_t(ne) * sizeof(fp), stream));
+    if (ne && tile_dv) CK(cudaMemsetAsync(tile_dvec.p, 0, size_t(3 * ne) * sizeof(double), stream));
     values[size_t(r_id)].grad.p = tile_gr.p - e0;
   }
 }
@@ -1808,7 +1809,9 @@ void CudaEngineImpl::tile_sph(const Tile& t, bool bwd) {
   // kernels index Y and dE/dY by the global edge id: shift the base so edge e0 is row 0
   values[size_t(Y_id)].data.p = tile_y.p - e0 * nY;
   if (bwd) {
-    if (ne) CK(cudaMemsetAsync(tile_gy.p, 0, size_t(ne * nY) * sizeof(fp), stream));
+    if (ne && !tile_y_self) CK(cudaMemsetAsync(tile_gy.p, 0, size_t(ne * nY) * sizeof(fp), stream));
+    dv_y_zeroed = dv_pend_y = !tile_y_self;  // (else zeroed by the first op that writes there, dv_zero_y)
+    dv_y_stride = nY;
     values[size_t(Y_id)].grad.p = tile_gy.p - e0 * nY;
   }
 }

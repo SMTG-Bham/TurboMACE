@@ -43,6 +43,20 @@
   time they act on a step. The matrix exponentials of `Melchionna` no longer
   make the host wait for the GPU. Results change by rounding.
 
+- CPU force calls take a block of 12 atoms through all operations between two convolutions before the next block, which
+  keeps what they write in the caches. With 72 cores the calls take 7 to 25% less time in MACE-MPA-0 for 135 to 40,000
+  atoms and 20 to 41% less in MACE-OFF23 small for 192 to 5,184 atoms of water. The values that only these operations
+  use exist for the blocks at hand alone. Results are the same with and without blocks (`TM_NODE_RUNS=0`), and change by
+  rounding against 0.1.1 in the virial and in models with a density.
+
+- Force calls on CPUs take up to 15% less time, because the backward pass of the convolution reads less memory and
+  forms the radial weights of an edge once. With 72 cores MACE-MPA-0 in fp32 takes 5% less time for 1,080 and 2,560
+  atoms, 9% less for 5,000 and 12% less for 8,640, and MACE-OFF23 small 12 to 15% less from 1,536 atoms. An edge's term
+  of the sender gradient is now formed next to its receiver's gradient and summed over blocks of atoms, unless a thread
+  has few atoms, and builds with AVX-512 take all pairs of an instruction in one kernel. The sums take memory during
+  the backward pass, at most 8,192 rows per thread (`TM_CONV_WAVE`). Results change by rounding.
+  `TM_CONV_SEND_ROWS=0` and `TM_CONV_PASS=0` turn the two off.
+
 - Noise from counters (`MD(..., noise="hash")`, `domains=`, `GLE`, `QTB` and
   path integrals) takes one kernel on CUDA and one loop on the CPU instead of
   20 to 150 tensor operations per draw, and `Langevin` steps with it run in
@@ -66,6 +80,14 @@
   closer to the exact network. Time per call is unchanged or slightly shorter. CUDA uses B-splines, built on the GPU,
   in place of cubic tables over `spline_mem_budget`. Set `TM_BSPLINE=0` for cubic tables or `TM_BSPLINE=1` for
   B-splines at any size.
+- D3 and D2 on CUDA take less time and hardly any memory from 2,048 atoms. The atoms are sorted into bins for every call
+  and the kernels find the pairs from the geometry, without a neighbour list out to 32 Å. An MD step of MACE-MPA-0 with
+  D3(BJ) takes 39 to 49% less time on a B200 and 36 to 41% less on an A100 (5,184 to 98,304 atoms), and 98,304 atoms of
+  water need 7.9 instead of 29.1 GiB. Beside a model in `fp32` or `mixed` the terms of the pairs are evaluated in single
+  precision and added up in double. That changes energies by about 1e-9 eV/atom and forces by up to 5e-8 eV/Å, and
+  `TM_D3_FP32=0` keeps double. Otherwise results change by rounding. `TM_D3_LIST=1` keeps the list.
+- MD with D2 or D3 uses the wide skin of the model's neighbour list, as MD without them does, and builds the list less
+  often.
 - Atoms need less memory: node arrays take 38.7 instead of 46.7 KB per atom for MACE-MPA-0 on CUDA in fp32 without
   tiles, and 45.8 instead of 51.9 KB for MACE-MP-0 medium on the CPU. CUDA builds its radial tables with a quarter of
   the temporary memory, which set the peak of small systems. Results are unchanged.
@@ -112,7 +134,13 @@
   layer runs once for each tile, its backward pass right after its forward pass, and every call holds the edge geometry
   of one tile. Results are the same bits. `TM_TILE_LAST=0` runs the last layer twice again, and
   `engine.tile_geometry = 0` holds the geometry of the whole graph.
-- Cells that run in tiles on CUDA take 13 to 37% less time. Each tile adds its gradients and forces to the sending atoms
+- The first layer of cells in tiles on CUDA runs over the few functions that span its radial weights, as it does without
+  tiles, and the last layer writes four gradients per edge in fp32 instead of one for each harmonic. With MACE-MPA-0 on a
+  B200 a call takes 12 to 19% less time in fp32 and 24 to 31% less in fp64, for 0.2 to 43 million atoms of SrTiO₃. Where
+  the first layer's features do not fit on the GPU, its tiles are computed again in the backward pass and do not go
+  through host memory. That takes 6 to 8% more time than keeping them and 60% less memory of the GPU. Results change by rounding.
+  `TM_TILE_BASIS=0` and `TM_RECV_COMPACT_GY=0` restore the former kernels.
+- Cells that run in tiles on CUDA take 13 to 35% less time. Each tile adds its gradients and forces to the sending atoms
   directly, as calls without tiles do, and no longer writes them for every edge and sums them over sorted lists. With
   MACE-MPA-0 and SrTiO₃ in fp32, 5,000,000 atoms take 2.74 instead of 3.22 s on a B200, and 2,560,000 atoms 3.95 instead
   of 6.08 s on a 40 GB A100. The peak of the GPU falls by 1 to 11 GiB. Forces and stress then differ in the last
