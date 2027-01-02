@@ -322,16 +322,17 @@
   builds neighbour lists, and its charge model takes the sums over atom pairs for
   whole vectors of pairs and solves for the charges with a Cholesky factorisation
   instead of an LU decomposition. On nodes with 72 and 96 Xeon cores, D4 of
-  crystals and water is 2.4 to 7.7 times as fast without the three-body term. With
-  it, D4 is 1.2 to 1.8 times as fast in addition to the gain of that term below.
+  crystals and water is 5 to 10 times as fast without the three-body term. With
+  it, D4 is 1.2 to 1.9 times as fast in addition to the gain of that term below.
   The process peaks at 217 instead of 1,775 MB for 5,184 atoms of water. Results
   agree with the previous ones to rounding and no longer depend on the number of
   threads. Set `TM_D3_LIST=1`, `TM_EEQ_VECTORS=0`, `TM_EEQ_CHOLESKY=0` and
   `TM_EEQ_MINRES=1024` for the previous code.
 
-- D3 and D4 on the CPU separate two threads that the kernel leaves on one core also
-  without a model, as models do. On a node with 96 cores such calls could take 20
-  times as long for some seconds. Set `TM_SEPARATE_THREADS=0` to turn it off.
+- D3 and D4 on the CPU separate two threads that the kernel leaves on one core, as
+  models do, and keep them apart during a call when there is a thread for every
+  core. On nodes with 72 and 96 cores a single call could take a second instead of
+  some milliseconds. Set `TM_SEPARATE_THREADS=0` to turn it off.
 
 - The [three-body term of D3 and D4 on the CPU](docs/guide/dispersion.md#cpu-performance)
   runs 2 to 4 times as fast for crystals and water on nodes with 72 and 96 Xeon

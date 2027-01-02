@@ -28,11 +28,24 @@ int main() {
   assert(sched_getaffinity(0, sizeof all, &all) == 0);
   const int n = std::min(4, CPU_COUNT(&all));
   if (n < 2) return 0;
-  const auto cores = [&] {
+  const auto places = [&] {
     std::vector<int> at(size_t(n), -1);
 #pragma omp parallel num_threads(n)
     at[size_t(omp_get_thread_num())] = sched_getcpu();
+    return at;
+  };
+  const auto cores = [&] {
+    const auto at = places();
     return std::set<int>(at.begin(), at.end()).size();
+  };
+  const auto bound = [&] {
+    int count = 0;
+#pragma omp parallel num_threads(n) reduction(+ : count)
+    {
+      cpu_set_t mine;
+      count += sched_getaffinity(0, sizeof mine, &mine) != 0 || !CPU_EQUAL(&mine, &all);
+    }
+    return count;
   };
   const auto pin = [&](const cpu_set_t& first, const cpu_set_t& then) {
 #pragma omp parallel num_threads(n)
@@ -50,13 +63,20 @@ int main() {
     separated = separate_threads(n) > 0 && cores() == size_t(n);
   }
   assert(separated);
-  int free = 0;
-#pragma omp parallel num_threads(n) reduction(+ : free)
-  {
-    cpu_set_t mine;
-    free += sched_getaffinity(0, sizeof mine, &mine) == 0 && CPU_EQUAL(&mine, &all);
+  assert(bound() == 0);  // no thread stays bound
+
+  if (n == CPU_COUNT(&all)) {
+    pin(one, all);
+    {
+      const turbomace::HoldThreads hold(n);
+      const auto before = places();
+      assert(std::set<int>(before.begin(), before.end()).size() == size_t(n));
+      for (int i = 0; i < 20; ++i) assert(places() == before);
+    }
+    assert(bound() == 0);
+    const turbomace::HoldThreads fewer(n - 1);  // does nothing: the kernel has a free core for them
+    assert(bound() == 0);
   }
-  assert(free == n);  // no thread stays bound
 
 #pragma omp parallel num_threads(n)
   if (omp_get_thread_num() > 0) sched_setaffinity(0, sizeof one, &one);
