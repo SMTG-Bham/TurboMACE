@@ -459,6 +459,8 @@ def test_editable_install_found_in_either_search_order(tmp_path, monkeypatch, re
     ("7.5", "75-virtual,80", "experimental source support"),
     ("7.5", "75-real,80", "experimental source support"),
     ("8.0", "75,80", None),
+    ("8.0", "75", "CMAKE_CUDA_ARCHITECTURES=80"),
+    ("10.0", "75-real", "CMAKE_CUDA_ARCHITECTURES=100"),
     ("10.0", "native", None),
     ("N/A", "75", None),
     (None, "75", None),

@@ -114,9 +114,12 @@ def _cuda_target_warning(device, targets):
         return None
     if cc < 7.5:
         return f"{device['name']} has compute capability {cc:g}. TurboMACE requires at least 7.5."
-    if cc != 7.5:
-        return None
     arches = {a.strip().split("-")[0] for a in (targets or "").replace(";", ",").split(",") if a.strip()}
+    if cc != 7.5:
+        if arches and all(a.isdigit() and int(a) < 80 for a in arches):
+            return (f"This build only has an SM75 target, so linear layers are slower than they could be on "
+                    f"{device['name']}. Rebuild with -Ccmake.define.CMAKE_CUDA_ARCHITECTURES={cc * 10:.0f}.")
+        return None
     sm75 = f"{device['name']} (SM75)"
     if "75" in arches:
         return f"{sm75} uses experimental source support. Verify energy, forces and stress before production."

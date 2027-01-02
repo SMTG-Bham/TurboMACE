@@ -1,5 +1,8 @@
 #pragma once
 
+#include <atomic>
+#include <cstdio>
+
 #include "cuda_buffer.hpp"
 
 namespace turbomace::cuda_detail {
@@ -24,7 +27,13 @@ inline bool ampere_image(Kernel kernel) {
 #endif
   cudaFuncAttributes attr{};
   check_buffer_cuda(cudaFuncGetAttributes(&attr, kernel), "cudaFuncGetAttributes");
-  return attr.ptxVersion >= 80;
+  if (attr.ptxVersion >= 80) return true;
+  static std::atomic<bool> told{false};
+  if (!told.exchange(true))
+    std::fprintf(stderr, "turbomace: this build has GPU code for compute capability 7.5 only, so linear layers use cuBLAS "
+                         "and take longer. Set CMAKE_CUDA_ARCHITECTURES for this card, e.g. 80 for an A100 or 100 for a "
+                         "B200, and build again.\n");
+  return false;
 }
 
 }  // namespace turbomace::cuda_detail

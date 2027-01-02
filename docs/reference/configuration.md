@@ -1381,7 +1381,7 @@ See [Installation](../getting-started/installation.md) for prerequisites.
 | Option | Default | Effect |
 | --- | --- | --- |
 | `TURBOMACE_CUDA` | `AUTO` | Build CUDA when nvcc is available. Set `ON` to require CUDA or `OFF` for a build without it. |
-| `CMAKE_CUDA_ARCHITECTURES` | Toolchain dependent | CUDA architecture list such as `80;90` for A100 and H100. |
+| `CMAKE_CUDA_ARCHITECTURES` | `native` | CUDA architecture list such as `80;90` for A100 and H100. `native` compiles for the visible GPU. Where none is visible, it means `80-real;86-real;89-real;90`, with `100-real` if the toolkit supports it. |
 | `TURBOMACE_METAL` | `AUTO` | Build Metal on macOS. Set `ON` or `OFF` to override detection. |
 | `TURBOMACE_GAUDI_HCCL` | `OFF` | Include the optional HCCL bridge for direct Gaudi2 feature exchange. Requires a Gaudi build, `hccl.h` and the HCCL entry points in `libSynapse`. |
 | `TURBOMACE_GAUDI` | `OFF` | Build the Intel Gaudi2 runtime libraries (`ON`, `OFF` or `AUTO`, which builds them when the Habana SDK is found). `TURBOMACE_SYNAPSE_INCLUDE` and `TURBOMACE_SYNAPSE_LIB` locate the SDK. |

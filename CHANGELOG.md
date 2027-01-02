@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Building for NVIDIA GPUs on a machine without one, such as a login node, compiles for SM80, SM86, SM89, SM90 and, with
+  a toolkit that has it, SM100. Before, nvcc only warned and compiled for SM75, whose linear layers go through cuBLAS.
+  Such a build now says so when it runs on a newer card, and `turbomace doctor` warns about it.
+
 - Cells that do not fit on an NVIDIA GPU in tiles no longer stop with an out-of-memory error. From 131,072 atoms the
   call cuts the cell into boxes ("bricks"), evaluates them one after another with the atoms around each, and keeps
   everything else in host memory. Results agree with an ordinary call to rounding. On a 183 GB B200 with MACE-MPA-0

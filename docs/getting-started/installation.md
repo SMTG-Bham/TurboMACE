@@ -60,7 +60,7 @@ TURBOMACE_CUDA=OFF TURBOMACE_HIP=ON pip install ".[export]" \
     -Ccmake.define.CMAKE_HIP_ARCHITECTURES=gfx90a
 ```
 
-On a CUDA login node, pass the compute-node target explicitly, for example `-Ccmake.define.CMAKE_CUDA_ARCHITECTURES="80;90"` for A100 and H100.
+On a CUDA login node without a GPU, the build covers every supported architecture from SM80 on. To save time, pass the compute-node target, for example `-Ccmake.define.CMAKE_CUDA_ARCHITECTURES="80;90"` for A100 and H100.
 
 For experiments on Turing (T4 or GeForce RTX 20 series), use a toolkit that can target SM75 and a compatible driver. The Linux wheels start at SM80. From the repository root run
 
