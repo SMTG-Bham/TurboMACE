@@ -93,14 +93,16 @@ Measured on 2 January 2027. With `TM_D3_FP32=0`, the way of models in `fp64`, a 
 
 ## CPU performance
 
-The pair term and the coordination numbers of D3 and D2 need no neighbour list, which would hold about 14,000 neighbours of 16 bytes for each atom of water. They are evaluated in one of two ways:
+The pair terms and the coordination numbers of D2, D3 and D4 need no neighbour list, which would hold about 14,000 neighbours of 16 bytes for each atom of water. They are evaluated in one of two ways:
 
-- Periodic systems of fewer than 900 atoms (1,600 on CPUs without AVX-512) with Becke-Johnson damping (also the modified one) take sums over the periodic images of each atom pair. The geometry enters the terms only through these sums, so two passes over the pairs give the energy, forces and stress. Molecules and cells larger than about the cutoff do not use them.
+- Periodic systems of fewer than 900 atoms (1,600 on CPUs without AVX-512) with Becke-Johnson damping (also the modified one) take sums over the periodic images of each atom pair. The geometry enters the terms only through these sums, so one or two passes over the pairs give the energy, forces and stress. Molecules and cells larger than about the cutoff do not use them.
 - Everything else sorts the atoms into columns in every evaluation. The neighbours of an atom are then a few runs of atoms that lie next to each other in memory.
 
 Results agree with those of neighbour lists to rounding and do not depend on the number of threads. `TM_D3_IMAGES=0` turns the first way off, and `TM_D3_LIST=1` the second one.
 
-The three-body term of D3 and D4 also takes its triangles from the sorted columns. An atom of SrTiO₃ has about 900,000 triangles within the default cutoff, a number that grows with the square of the density. This is why D4 takes much longer than D3. `TM_ATM_SIMD=2` uses a neighbour list instead. The coordination numbers and the pair term of D4 still use lists.
+The three-body term of D3 and D4 also takes its triangles from the sorted columns. An atom of SrTiO₃ has about 900,000 triangles within the default cutoff, a number that grows with the square of the density. This is why D4 takes much longer than D3. `TM_ATM_SIMD=2` uses a neighbour list instead.
+
+D4's charge model sums over all pairs of atoms and solves for the charges with a matrix of their interactions. Its time and its memory grow with the square of the number of atoms: 110 MB for 5,000 atoms. `TM_EEQ_VECTORS=0` takes these sums one pair at a time, as versions up to 0.1.1 did.
 
 The table gives warm-call timings for the correction and the underlying model, measured with neighbour lists.
 

@@ -29,8 +29,10 @@ inline void put(double* out, std::int64_t index, double value, bool accumulate) 
 //   TM_ATM_SIMD=n       the ATM term over a neighbour list instead of sorted columns of atoms: 0 the scalar loop over
 //                       triangles, 1 the plain vector kernel, 2 the rescheduled one
 //   TM_C6_CACHE_MB=n    largest per-atom-pair C6 table of the kernels 1 and 2 in MiB (0: no table)
-//   TM_D3_IMAGES=0      D3: neighbour lists instead of the sums over atom pairs and images
+//   TM_D3_IMAGES=0      D3 and D4: no sums over atom pairs and images
+//   TM_D3_LIST=1        D2, D3 and D4: neighbour lists instead of sorted columns of atoms
 //   TM_EEQ_MINRES=n     D4: MINRES on the packed charge-model matrix from n atoms (0: always the dense LU)
+//   TM_EEQ_VECTORS=0    D4: the pair sums of the charge model one pair at a time
 vanderfast::HostOptions host_options() {
   vanderfast::HostOptions options;
   unsigned long long value = 0;
@@ -44,6 +46,7 @@ vanderfast::HostOptions host_options() {
   }
   if (vanderfast::env::count("TM_D3_IMAGES", value)) options.image_sums = value != 0;
   if (vanderfast::env::count("TM_D3_LIST", value)) options.columns = value == 0;
+  if (vanderfast::env::count("TM_EEQ_VECTORS", value)) options.charge_sums = value != 0;
   if (vanderfast::env::count("TM_EEQ_MINRES", value)) {
     options.minres_min_atoms =
         static_cast<std::size_t>(std::min<unsigned long long>(value, std::numeric_limits<std::size_t>::max()));

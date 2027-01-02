@@ -30,11 +30,13 @@ struct ImageSumParameters {
   double cn_cutoff2, disp2_cutoff2;
 };
 
-// C6 = U_i^(s_j) . w_j, and its derivative with the CN of i from dU: see contract() in host_context.cpp.
+// C6 = U_i^(s_j) . w_j, and its derivatives with the CN of i from dU and with its charge (D4) from dUq: see contract()
+// in host_context.cpp.
 struct ContractedWeights {
   const double *w, *u, *du;  // [N * pad], [N * S * pad]
   const int* nref;           // [S]
   std::size_t pad;
+  const double* duq = nullptr;  // as du
 };
 
 class HostImageSums {
@@ -49,10 +51,13 @@ class HostImageSums {
   // Coordination numbers at the positions ``x`` (bohr). True if two distinct sites coincide.
   bool count(const double* x, const std::vector<int>& species, const ImageSumParameters& p, bool derivatives,
              bool virial, double* cn);
-  // Add the pair term at the same positions to the energy [N], dE/dCN [N], the gradient [3 N] and the virial
-  // (xx yy zz yz xz xy).
+  // Take the positions of add_pair_term() without counting.
+  void place(const double* x, std::size_t n);
+  // Add the pair term at the same positions to the energy [N], dE/dCN [N], dE/dq [N] (if the weights have derivatives
+  // with the charges), the gradient [3 N] and the virial (xx yy zz yz xz xy).
   void add_pair_term(const std::vector<int>& species, const ImageSumParameters& p, const ContractedWeights& c,
-                     bool derivatives, bool virial, double* energy, double* dedcn, double* gradient, double* tensor);
+                     bool derivatives, bool virial, double* energy, double* dedcn, double* dedq, double* gradient,
+                     double* tensor);
   // Add the gradient and virial that dE/dCN gives through the coordination numbers.
   void add_counting_term(std::size_t n, const double* dedcn, bool virial, double* gradient, double* tensor);
 

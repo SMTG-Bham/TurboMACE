@@ -1,7 +1,7 @@
 """Host dispersion paths against the paths they replace: the ATM kernels over sorted columns of atoms or a list and
 their roots (``TM_ATM_SIMD``), the per-atom-pair C6 table (``TM_C6_CACHE_MB``), the D3 sums over atom pairs and images
-(``TM_D3_IMAGES``) or sorted columns of atoms (``TM_D3_LIST``), and MINRES on the packed charge-model matrix
-(``TM_EEQ_MINRES``). The switches are read when a context is created."""
+(``TM_D3_IMAGES``) or sorted columns of atoms (``TM_D3_LIST``) and those of D4, the pair sums of its charge model
+(``TM_EEQ_VECTORS``), and MINRES on the packed charge-model matrix (``TM_EEQ_MINRES``). The switches are read when a context is created."""
 
 import numpy as np
 import pytest
@@ -31,7 +31,7 @@ def _crystal(seed, n=27, box=8.0, numbers=(1, 6, 7, 8)):
 def _evaluate(monkeypatch, env, config, numbers, positions, cell, pbc, derivatives=True, charge=None):
     """One evaluation in a fresh context created under ``env``; returns the result and the context's info."""
     for name in ("TM_ATM_SIMD", "TM_C6_CACHE_MB", "TM_D3_IMAGES", "TM_D3_LIST", "TM_EEQ_MINRES",
-                 "TM_EEQ_MAX_BYTES"):
+                 "TM_EEQ_VECTORS", "TM_EEQ_MAX_BYTES"):
         monkeypatch.delenv(name, raising=False)
     for name, value in env.items():
         monkeypatch.setenv(name, value)
@@ -450,6 +450,78 @@ def test_d3_column_sums_of_one_atom(monkeypatch, pbc):
     assert info["columns"] == 1
     _close(got, lists, KEYS, rtol=1e-12, atol=1e-15)
     assert (got["energy"] < 0) == pbc
+
+
+# --------------------------------------------------------------------------- D4 without lists, and its charge model
+
+
+@pytest.mark.parametrize("atm", [False, True])
+@pytest.mark.parametrize("shape", [*_CELLS, "long", "molecule"])
+def test_d4_sums_without_a_list_match_the_neighbour_lists(monkeypatch, shape, atm):
+    rng = np.random.default_rng(107)
+    base, pbc = {"long": (np.array([[7.3, 0, 0], [2.0, 31.0, 4.0], [11.0, 3.0, 24.0]]), (True, True, True)),
+                 "molecule": (np.eye(3), (False, False, False)), **_CELLS}[shape]
+    config = Dispersion(model="d4", method="pbe", atm=atm, cutoff={"cn": 9.1, "disp2": 20.3, "disp3": 7.9})
+    grid = np.stack(np.meshgrid(*[np.arange(3)] * 3, indexing="ij"), -1).reshape(-1, 3)[:20]
+    positions = 2.4 * grid + rng.normal(scale=0.15, size=grid.shape)
+    if shape == "long":
+        positions = np.concatenate([positions, positions + [0.0, 11.0, 0.0], positions + [9.0, 4.0, 12.0]])
+    positions += (rng.integers(-3, 4, size=positions.shape) * np.array(pbc)) @ base
+    numbers = rng.choice([1, 8, 17, 29, 55], size=len(positions)).astype(np.int32)
+    keys = KEYS + ("charges",)
+    lists, info = _evaluate(monkeypatch, LISTS, config, numbers, positions, base, pbc, charge=1.0)
+    assert info["columns"] == info["images"] == 0
+    for images in ("1", "0"):
+        for name in LISTS:
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setenv("TM_D3_IMAGES", images)
+        context = config.create_context(numbers, device="cpu", charge=1.0)
+        got = context.evaluate(positions, base, pbc, True, True, True)
+        assert context.info["columns"] > 0
+        assert (context.info["images"] > 0) == (images == "1" and shape != "molecule")
+        _close(got, lists, keys, rtol=1e-11, atol=1e-12)
+        alone = context.evaluate(positions, base, pbc, False, False, False)
+        np.testing.assert_allclose(alone["energy"], got["energy"], rtol=1e-14)
+        assert context.stats["capacity_edges"] == 0
+        close = positions.copy()
+        close[1] = close[0] + (base[1] if pbc[1] else 0.0)
+        with pytest.raises(RuntimeError, match="closer than 1e-6 bohr"):
+            context.evaluate(close, base, pbc, True, True, True)
+
+
+@pytest.mark.parametrize("ewald", ["upstream", "converged"])
+@pytest.mark.parametrize("shape", [*_CELLS, "small", "molecule"])
+def test_d4_charge_sums_match_the_loop_over_pairs(monkeypatch, shape, ewald):
+    """With atoms on the sites of a crystal, where pairs have several nearest images, and off them, outside the cell."""
+    if shape == "molecule" and ewald != "upstream":
+        pytest.skip("ewald applies to periodic systems")
+    rng = np.random.default_rng(109)
+    base, pbc = {"small": (np.array([[2.9, 0, 0], [0.4, 3.1, 0], [0.2, 0.3, 2.8]]), (True, True, True)),
+                 "molecule": (np.eye(3) * 8.0, (False, False, False)), **_CELLS}[shape]
+    grid = np.stack(np.meshgrid(*[np.arange(4)] * 3, indexing="ij"), -1).reshape(-1, 3)
+    grid = grid[:1] if shape == "small" else grid
+    numbers = rng.choice([1, 8, 17, 29, 55], size=len(grid)).astype(np.int32)
+    config = Dispersion(model="d4", method="pbe", atm=False, ewald=ewald, cutoff={"cn": 9.1, "disp2": 11.0})
+    for spread in (0.0, 0.1):
+        positions = (grid / 4 + (rng.integers(-3, 4, size=grid.shape) * np.array(pbc))) @ base
+        positions += rng.normal(scale=spread, size=grid.shape)
+        for minres in ("0", "1"):
+            env = {"TM_EEQ_MINRES": minres}
+            pairs, _ = _evaluate(monkeypatch, {**env, "TM_EEQ_VECTORS": "0"}, config, numbers, positions, base, pbc,
+                                 charge=-1.0)
+            got, _ = _evaluate(monkeypatch, env, config, numbers, positions, base, pbc, charge=-1.0)
+            _close(got, pairs, KEYS + ("charges",), rtol=1e-11, atol=1e-12)
+
+
+@pytest.mark.parametrize("env", [{}, {"TM_D3_IMAGES": "0"}, {"TM_EEQ_MINRES": "1"}], ids=["images", "columns", "minres"])
+def test_d4_does_not_depend_on_the_thread_count(tmp_path, env):
+    numbers, positions, cell = _crystal(113, n=90, box=12.0)
+    geometry = tmp_path / "geometry.npz"
+    np.savez(geometry, numbers=numbers, positions=positions, cell=cell)
+    runs = [_in_process(tmp_path, f"t{threads}", "d4", True, geometry, {"OMP_NUM_THREADS": str(threads), **env})
+            for threads in (1, 3, 16)]
+    for run in runs[1:]:
+        _same_bits(run, runs[0], KEYS + ("charges",))
 
 
 # --------------------------------------------------------------------------- MINRES on the packed matrix

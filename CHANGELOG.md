@@ -299,6 +299,14 @@
   takes 0.6 ms on the CPU instead of 3.5. Results can change in the last
   digits. Set `TM_BONDS_FUSED=0` to compare.
 
+- [D4 dispersion on the CPU](docs/guide/dispersion.md#cpu-performance) no longer
+  builds neighbour lists, and its charge model takes the sums over atom pairs for
+  whole vectors of pairs. Beside the three-body term, D4 takes a seventh to a
+  twentieth of the time. The process peaks at 217 instead of 1,775 MB for 5,184
+  atoms of water. Results agree with the previous ones to rounding and no longer
+  depend on the number of threads. Set `TM_D3_LIST=1` and `TM_EEQ_VECTORS=0` for
+  the previous code.
+
 - The [three-body term of D3 and D4 on the CPU](docs/guide/dispersion.md#cpu-performance)
   takes about half the time and no longer builds a neighbour list. That is most
   of the time of D4. Its results agree with the previous ones to rounding and no

@@ -6,6 +6,7 @@
 #include <type_traits>
 
 #include "../common/d3_math.hpp"
+#include "host_error_function.hpp"
 #include "host_lanes.hpp"
 
 namespace vanderfast {
@@ -117,7 +118,7 @@ struct Exponential {
 
 // What the runs of one atom give.
 struct Sums {
-  double energy = 0.0, dedcn = 0.0;
+  double energy = 0.0, dedcn = 0.0, dedq = 0.0;
   double f[3] = {0.0, 0.0, 0.0};
   double tensor[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};  // xx yy zz yz xz xy
   int close = 0;                                     // sites less than 1e-6 bohr away, the atom itself included
@@ -193,8 +194,8 @@ __attribute__((always_inline)) inline void over_sites(std::int64_t first, std::i
 // The pair term of an atom with the runs of one species. ``w``: the weights of the sites, M arrays of ``stride``.
 template <int M, bool Derivatives, bool Virial, class Damping, class Run>
 void pair_runs(const std::vector<Run>& runs, const double* x, const double* y, const double* z, const double* w,
-               std::size_t stride, const double* u, const double* du, const Damping& damping, double limit2,
-               Sums& out) {
+               std::size_t stride, const double* u, const double* du, const double* duq, const Damping& damping,
+               double limit2, Sums& out) {
   const V cutoff2 = Lanes::splat(limit2), least2 = Lanes::splat(math::kCnExclusionR2);
   V c[M], sum[M];
   int close = 0;
@@ -231,7 +232,10 @@ void pair_runs(const std::vector<Run>& runs, const double* x, const double* y, c
   for (int b = 0; b < M; ++b) {
     const double s = lane_sum(sum[b]);
     out.energy -= 0.5 * u[b] * s;
-    if constexpr (Derivatives) out.dedcn -= du[b] * s;
+    if constexpr (Derivatives) {
+      out.dedcn -= du[b] * s;
+      if (duq != nullptr) out.dedq -= duq[b] * s;
+    }
   }
   if constexpr (Derivatives) forces.add_to(out, 1.0, -0.5);
   out.close += close;
@@ -537,7 +541,7 @@ bool HostColumnSums::count(const AtomColumns& columns, const ColumnSumParameters
 
 bool HostColumnSums::add_pair_term(const AtomColumns& columns, const ColumnSumParameters& p,
                                    const ContractedWeights& c, bool derivatives, bool virial, double* energy,
-                                   double* dedcn, double* gradient, double* tensors) {
+                                   double* dedcn, double* dedq, double* gradient, double* tensors) {
   const std::size_t n = columns.atoms(), S = columns.grids().size();
   value_.resize(S);
   for (std::size_t t = 0; t < S; ++t) {
@@ -569,12 +573,14 @@ bool HostColumnSums::add_pair_term(const AtomColumns& columns, const ColumnSumPa
           with_references(c.nref[t], [&](auto m) {
             pair_runs<decltype(m)::value, D, Virial>(runs, g.x.data(), g.y.data(), g.z.data(), value_[t].data(),
                                                      columns.sites(g) + Lanes::W, c.u + row, D ? c.du + row : nullptr,
-                                                     damping, p.disp2_cutoff2, out);
+                                                     D && c.duq != nullptr ? c.duq + row : nullptr, damping,
+                                                     p.disp2_cutoff2, out);
           });
         }
         energy[i] += out.energy;
         if (D) {
           dedcn[i] += out.dedcn;
+          if (c.duq != nullptr) dedq[i] += out.dedq;
           for (std::size_t d = 0; d < 3; ++d) gradient[3 * i + d] += out.f[d];
         }
         if (Virial) {
@@ -636,6 +642,150 @@ void HostColumnSums::add_counting_term(const AtomColumns& columns, const ColumnS
               const V cf = Lanes::inverse(one + e);
               const V slope = (cf * cf) * e * (part * (back * back));  // -(dcf/dr) / r
               forces.add(Lanes::where(within, (own + Lanes::load(of_site + at)) * slope), dx, dy, dz);
+            });
+          }
+          forces.add_to(out, 1.0, -0.5);
+        }
+        for (std::size_t d = 0; d < 3; ++d) gradient[3 * i + d] += out.f[d];
+        if (Virial) {
+          for (std::size_t d = 0; d < 6; ++d) tensors[d * n + i] += out.tensor[d];
+        }
+      }
+    }
+  });
+}
+
+// ------------------------------------------------------------------ the coordination numbers of D4
+
+namespace {
+
+constexpr double kSqrtPi = 1.7724538509055159;
+constexpr double kSteep = 7.5;         // of erfc(kSteep (r / rc - 1)) / 2
+constexpr double kLastRadius = 1.853;  // in units of rc, beyond which this is less than 1e-19
+
+// The cutoff of the pairs of two species, and the largest of them all.
+double counted_reach(const ErfCountParameters& p, double rc) {
+  return std::min(kLastRadius * rc, std::sqrt(std::max(p.cn_cutoff2, p.raw_cutoff2)));
+}
+
+}  // namespace
+
+double HostColumnSums::erf_reach(const ErfCountParameters& p) {
+  double reach = 0.0;
+  for (int k = 0; k < p.n_species * p.n_species; ++k) reach = std::max(reach, counted_reach(p, p.pair[k].rc_cn));
+  return reach;
+}
+
+bool HostColumnSums::count_erf(const AtomColumns& columns, const ErfCountParameters& p, double* cn, double* raw) {
+  const ErrorFunctionTables& tables = ErrorFunctionTables::get();
+  const double *near = tables.near[0][0], *far = tables.far[0][0];
+  const std::vector<std::int32_t>& order = columns.order();
+  bool coincident = false;
+#pragma omp parallel reduction(|| : coincident)
+  {
+    std::vector<AtomColumns::Run> runs;
+#pragma omp for schedule(dynamic, 8)
+    for (std::int64_t k = 0; k < static_cast<std::int64_t>(order.size()); ++k) {
+      const auto i = static_cast<std::size_t>(order[static_cast<std::size_t>(k)]);
+      const V cn2 = Lanes::splat(p.cn_cutoff2), raw2 = Lanes::splat(p.raw_cutoff2);
+      const V least2 = Lanes::splat(math::kCnExclusionR2), half = Lanes::splat(0.5), one = Lanes::splat(1.0);
+      const V split = Lanes::splat(ErrorFunctionTables::kSplit), shift = Lanes::splat(ErrorFunctionTables::kShift);
+      const V last = Lanes::splat(ErrorFunctionTables::kEnd), steep = Lanes::splat(kSteep);
+      double weighted = 0.0, plain = 0.0;
+      int close = 0;
+      for (std::size_t t = 0; t < columns.grids().size(); ++t) {
+        const AtomColumns::Grid& g = columns.grids()[t];
+        if (g.atoms == 0) continue;
+        const PairConstants& pc = p.pair[static_cast<std::size_t>(columns.species(i) * p.n_species) + t];
+        const double reach = counted_reach(p, pc.rc_cn);
+        columns.find_runs(columns.atom(i), g, reach + kSlack, runs);
+        const V per_rc = Lanes::splat(kSteep / pc.rc_cn), reach2 = Lanes::splat(reach * reach);
+        V sum = Lanes::splat(0.0), sum_raw = Lanes::splat(0.0);
+        for (const auto& run : runs) {
+          const V xi = Lanes::splat(run.x), yi = Lanes::splat(run.y), zi = Lanes::splat(run.z);
+          over_sites(run.first, run.last, [&](std::int64_t at, auto sites) __attribute__((always_inline)) {
+            const V dx = Lanes::load(g.x.data() + at) - xi, dy = Lanes::load(g.y.data() + at) - yi;
+            const V dz = Lanes::load(g.z.data() + at) - zi;
+            const V r2 = Lanes::fma(dx, dx, Lanes::fma(dy, dy, dz * dz));
+            auto within = Lanes::both(sites, Lanes::at_most(r2, reach2));
+            const auto same = Lanes::both(within, Lanes::less(r2, least2));
+            if (__builtin_expect(Lanes::any(same), 0)) {
+              close += Lanes::count(same);
+              within = Lanes::except(within, same);
+            }
+            if (!Lanes::any(within)) return;
+            // erfc(y) / 2: 1 / 2 - y F(y^2) / 2 near zero, else |y| E(y^2) / 2, or what that leaves of one
+            const V y = Lanes::fma(per_rc, Lanes::sqrt(r2), -steep), u = y * y;
+            const V tail = half * Lanes::max(y, -y) *
+                           Lanes::far_polynomial<ErrorFunctionTables::kFar>(Lanes::min(u, last) - shift, far);
+            const V middle = half - half * y * Lanes::near_polynomial<ErrorFunctionTables::kNear>(u, near);
+            const V outside = Lanes::pick(Lanes::less(y, Lanes::splat(0.0)), one - tail, tail);
+            const V count = Lanes::where(within, Lanes::pick(Lanes::less(u, split), middle, outside));
+            sum += Lanes::where(Lanes::at_most(r2, cn2), count);
+            sum_raw += Lanes::where(Lanes::at_most(r2, raw2), count);
+          });
+        }
+        weighted += pc.aux * lane_sum(sum);
+        plain += lane_sum(sum_raw);
+      }
+      cn[i] = weighted;
+      raw[i] = plain;
+      if (close != 1) coincident = true;  // itself
+    }
+  }
+  return coincident;
+}
+
+void HostColumnSums::add_erf_counting_term(const AtomColumns& columns, const ErfCountParameters& p,
+                                           const double* dedcn, const double* dedraw, bool virial, double* gradient,
+                                           double* tensors) {
+  const std::size_t n = columns.atoms(), S = columns.grids().size();
+  value_.resize(S);
+  for (std::size_t t = 0; t < S; ++t) {
+    const AtomColumns::Grid& g = columns.grids()[t];
+    if (g.atoms == 0) continue;
+    const std::size_t stride = columns.sites(g) + Lanes::W;
+    value_[t].resize(std::max(value_[t].size(), 2 * stride));
+    columns.spread(g, dedcn, 1, value_[t].data());
+    columns.spread(g, dedraw, 1, value_[t].data() + stride);
+  }
+  const std::vector<std::int32_t>& order = columns.order();
+  select(true, virial, [&](auto, auto with_virial) {
+    constexpr bool Virial = decltype(with_virial)::value;
+#pragma omp parallel
+    {
+      std::vector<AtomColumns::Run> runs;
+#pragma omp for schedule(dynamic, 8)
+      for (std::int64_t k = 0; k < static_cast<std::int64_t>(order.size()); ++k) {
+        const auto i = static_cast<std::size_t>(order[static_cast<std::size_t>(k)]);
+        const V cn2 = Lanes::splat(p.cn_cutoff2), raw2 = Lanes::splat(p.raw_cutoff2);
+        const V least2 = Lanes::splat(math::kCnExclusionR2), steep = Lanes::splat(kSteep);
+        const V own = Lanes::splat(dedcn[i]), own_raw = Lanes::splat(dedraw[i]);
+        Sums out;
+        for (std::size_t t = 0; t < S; ++t) {
+          const AtomColumns::Grid& g = columns.grids()[t];
+          if (g.atoms == 0) continue;
+          const PairConstants& pc = p.pair[static_cast<std::size_t>(columns.species(i) * p.n_species) + t];
+          const double reach = counted_reach(p, pc.rc_cn);
+          columns.find_runs(columns.atom(i), g, reach + kSlack, runs);
+          const V per_rc = Lanes::splat(kSteep / pc.rc_cn), reach2 = Lanes::splat(reach * reach);
+          const V weight = Lanes::splat(pc.aux), height = Lanes::splat(kSteep / (kSqrtPi * pc.rc_cn));
+          const double *of_site = value_[t].data(), *of_site_raw = of_site + columns.sites(g) + Lanes::W;
+          Forces<Virial> forces;
+          for (const auto& run : runs) {
+            const V xi = Lanes::splat(run.x), yi = Lanes::splat(run.y), zi = Lanes::splat(run.z);
+            over_sites(run.first, run.last, [&](std::int64_t at, auto sites) __attribute__((always_inline)) {
+              const V dx = Lanes::load(g.x.data() + at) - xi, dy = Lanes::load(g.y.data() + at) - yi;
+              const V dz = Lanes::load(g.z.data() + at) - zi;
+              const V r2 = Lanes::fma(dx, dx, Lanes::fma(dy, dy, dz * dz));
+              const auto within =
+                  Lanes::both(Lanes::both(sites, Lanes::at_most(r2, reach2)), Lanes::at_most(least2, r2));
+              if (!Lanes::any(within)) return;
+              const V back = Lanes::inverse_sqrt(r2), y = Lanes::fma(per_rc, r2 * back, -steep);
+              const V slope = height * Lanes::exp(-(y * y)) * back;  // -(dcf/dr) / r
+              const V ends = Lanes::where(Lanes::at_most(r2, cn2), weight * (own + Lanes::load(of_site + at))) +
+                             Lanes::where(Lanes::at_most(r2, raw2), own_raw + Lanes::load(of_site_raw + at));
+              forces.add(Lanes::where(within, ends * slope), dx, dy, dz);
             });
           }
           forces.add_to(out, 1.0, -0.5);

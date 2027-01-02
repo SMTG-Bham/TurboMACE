@@ -32,11 +32,14 @@ struct HostOptions {
   // (about 4 n^2 bytes) instead of the dense LU (8 (n + 1)^2 bytes); 0: always the dense LU.
   // EeqOptions::solver overrides it (Direct: always LU, Iterative: always MINRES).
   std::size_t minres_min_atoms = kDefaultMinresAtoms;
+  // D4: the pair sums of the charge equations for whole vectors of pairs (src/host/host_charge_sums.hpp) instead of for
+  // one pair after the other (A/B; TM_EEQ_VECTORS).
+  bool charge_sums = true;
 
   // D3 with rational damping: the pair term and the coordination numbers as sums over atom pairs and periodic images
   // (src/host/host_image_sums.hpp) instead of over neighbour lists, while their tables stay small.
   bool image_sums = true;
-  // D3 and D2: the pair term and the coordination numbers over sorted columns of atoms
+  // D2, D3 and D4: the pair term and the coordination numbers over sorted columns of atoms
   // (src/host/host_columns.hpp) instead of over neighbour lists, where the sums over images do not apply.
   bool columns = true;
 
