@@ -3,8 +3,11 @@
 ## Unreleased
 
 - CUDA LAMMPS runs of any size find their neighbours on the GPU, not only from 2^21 atoms per rank, and LAMMPS builds
-  no neighbour list on the CPU. The arrays of the search stay on the GPU between two lists (about 90 bytes per atom,
-  up to 2^20 atoms per rank). Set `TM_LAMMPS_SEARCH=0` for the LAMMPS list. Rounding can change.
+  no neighbour list on the CPU. On one B200 with a new list every 20 steps, a step with MACE-MPA-0 medium takes 19 to
+  37% less time in fp32 and 13 to 25% less in fp64 for 320 to 40,000 atoms, and 4 to 9% less beside eight CPU cores.
+  The arrays of the search stay on the GPU between two lists (about 90 bytes per atom, up to 2^20 atoms per rank).
+  Rounding can change. Set `TM_LAMMPS_SEARCH=0` for the LAMMPS list. `pair_style turbomace/kk` keeps the list of
+  KOKKOS, which is built on the GPU.
 
 - CUDA calls of one structure that search their neighbours anew (`skin=0`, or a structure that changes) take less time
   again. Since 0.1.1 the engine had counted the pairs of lists that PyTorch searched, above 4,096 atoms, although all

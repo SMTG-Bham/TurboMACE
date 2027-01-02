@@ -588,9 +588,12 @@ void PairTurboMACE::init_style()
     bool all = force->pair == this && atom->molecular == Atom::ATOMIC && neighbor->nex_type == 0 &&
         neighbor->nex_group == 0 && neighbor->nex_mol == 0;
     for (int t = 1; t <= atom->ntypes; ++t) all = all && species_of_type[size_t(t)] >= 0;
+    const double rows = all ? double(atom->natoms) / comm->nprocs : 0.0;
+    // KOKKOS builds its list on the GPU: kept while the pairs of a rank fit in one
+    const char *e = std::getenv("TM_LAMMPS_SEARCH");
+    const bool listed = kokkos_variant && rows < double(1 << 21) && !(e && std::atoi(e) > 0);
     const int periodic[3] = {domain->xperiodic, domain->yperiodic, domain->zperiodic};
-    engine_search = turbomace_lammps_search(state, all ? double(atom->natoms) / comm->nprocs : 0.0,
-                                            r_max + neighbor->skin, periodic) == 1;
+    engine_search = turbomace_lammps_search(state, listed ? 0.0 : rows, r_max + neighbor->skin, periodic) == 1;
   }
   last_rows = -1;  // the first step takes a new graph, from the list or the search
   if (const char *e = std::getenv("TM_LAMMPS_SKIN")) near_skin = std::max(0.0, std::atof(e));
