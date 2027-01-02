@@ -25,6 +25,10 @@ struct EmbedOp : Op {
       : ir(Irreps::from(p.ints("irreps_out"))), table(cvt<real>(p.reals("table"))) {}
   std::string name() const override { return "embed"; }
   void bwd_reads(std::vector<int>&) const override {}  // backward reads no forward data
+  bool element_row(const Engine&, int64_t z, std::vector<double>& x) const override {
+    x.assign(table.begin() + z * ir.dim, table.begin() + (z + 1) * ir.dim);
+    return true;
+  }
   void declare(Engine& eng) override {
     auto& v = eng.val(out);
     v.kind = Kind::NodeFeat;
@@ -172,7 +176,17 @@ struct LinearOp : Op {
   void bwd_reads(std::vector<int>&) const override {}  // backward reads no forward data
   bool linear_paths(LinearPaths& p) const override {
     p = {&ir_in, &ir_out, &paths, &W, per_elem ? n_el : 0};
-    return in.size() == 1 && bias.empty();
+    return in.size() == 1 && bias.empty() && W.size() == paths.size();
+  }
+  bool element_row(const Engine& eng, int64_t z, std::vector<double>& x) const override {
+    const Op* const p = eng.producer(in[0]);
+    std::vector<double> a;
+    if (in.size() != 1 || per_elem || !bias.empty() || W.size() != 1 || !p || !p->element_row(eng, z, a)) return false;
+    const size_t mi = a.size(), mo = W[0].size() / mi;
+    x.assign(mo, 0);
+    for (size_t k = 0; k < mi; ++k)
+      for (size_t c = 0; c < mo; ++c) x[c] += a[k] * double(W[0][k * mo + c]);
+    return true;
   }
   void declare(Engine& eng) override {
     auto& v = eng.val(out);
