@@ -307,7 +307,7 @@ struct alignas(16) VSlot {
 template <int M, class Real>
 struct Outer {
   Vector<Real> d;
-  Real r2, inv_r2, strength, damp;
+  Real r2, inv_r2, angle, strength, damp;
   Real by_i, by_u;  // dC6/dCN over C6 of the side from the centre, for the centre and for u
   bool below;       // whether that C6 is below the floor
   const double *all_u, *all_du;  // for every species; null without a site
@@ -350,10 +350,10 @@ __host__ __device__ constexpr std::size_t lane_bytes() {
 }
 constexpr int kAtmWarps = 2, kAtmBlock = kAtmWarps * kWarpSize;
 // Outer sites of a lane, which share what the lane reads and writes for an inner site.
-template <class Real>
-constexpr int kAtmOuter = sizeof(Real) == 4 ? 2 : 1;
+constexpr int kAtmOuter = kAtmCanonicalWidth / kWarpSize;
 // Blocks that should fit an SM at once, which limits the registers of a lane to what the loop takes.
-constexpr int kAtmResident = 8;
+template <class Real>
+constexpr int kAtmResident = sizeof(Real) == 4 ? 8 : 6;
 
 // Every term of a triangle is a product of factors of its three sides, which are evaluated once for the two sides from
 // the centre. The gradient along a side is s d with a number s for each side, so the sums over the triangles of a site
@@ -365,7 +365,7 @@ constexpr int kAtmResident = 8;
 // What the outer sites have for a species of inner ones stays in registers, so the sites of a row should come in the
 // order of their species (NeighborGraph).
 template <int M, bool Derivatives, bool Split, class Real>
-__global__ void __launch_bounds__(kAtmBlock, kAtmResident)
+__global__ void __launch_bounds__(kAtmBlock, kAtmResident<Real>)
 atm_canonical_kernel(GeometryView g, ModelView m, GraphView graph, Limits<Real> limits,
                      const long long* __restrict__ item_prefix, long long item_begin,
                      long long item_count, const double* __restrict__ w,
@@ -373,7 +373,7 @@ atm_canonical_kernel(GeometryView g, ModelView m, GraphView graph, Limits<Real> 
                      double* __restrict__ partials, unsigned long long* __restrict__ counters) {
   using Slot = VSlot<M, Real>;
   using Sums = VSums<Real, Split>;
-  constexpr int K = kAtmOuter<Real>;
+  constexpr int K = kAtmOuter;
   constexpr bool Sides = Derivatives || Split;  // whether the sums of every inner site are needed
   extern __shared__ __align__(16) unsigned char shared_bytes[];
   const int warp_in_block = static_cast<int>(threadIdx.x / kWarpSize);
@@ -397,7 +397,7 @@ atm_canonical_kernel(GeometryView g, ModelView m, GraphView graph, Limits<Real> 
   }
   const int i = lo;
   const int lane = lane_id();
-  const int item_first = static_cast<int>(item - item_prefix[i]) * kAtmCanonicalWidth;
+  const int first = static_cast<int>(item - item_prefix[i]) * kAtmCanonicalWidth;
   const int k = graph.counts[4 * i + 3];
   const long long row = graph.upper == nullptr ? graph.row_ptr[i + 1] - k : graph.row_ptr[i];
   const int* upper = graph.upper == nullptr ? nullptr : graph.upper + row;
@@ -459,169 +459,168 @@ atm_canonical_kernel(GeometryView g, ModelView m, GraphView graph, Limits<Real> 
     if (Split) atomicAdd(acc.atm_split + atom, e / 6.0);
   };
 
-  for (int first = item_first; first < k && first < item_first + kAtmCanonicalWidth; first += K * kWarpSize) {
-    Outer<M, Real> outer[K];
-    USums<double> of_u[K];
-    int atom_u[K];
+  Outer<M, Real> outer[K];
+  USums<double> of_u[K];
+  int atom_u[K];
+#pragma unroll
+  for (int o = 0; o < K; ++o) {
+    Outer<M, Real>& u = outer[o];
+    Slot site;
+    atom_u[o] = prepare(first + o * kWarpSize + lane, site, u.by_u);
+    if (atom_u[o] < 0) continue;
+    u.d = site.d;
+    u.r2 = site.r2;
+    u.inv_r2 = site.inv_r2;
+    u.angle = static_cast<Real>(0.375) * site.inv_r2;
+    u.strength = site.strength * static_cast<Real>(2.0 * m.s9);
+    u.damp = 6 * site.damp;
+    u.by_i = site.by_i;
+    u.below = site.strength == 0;
+    u.all_u = cv.u + static_cast<long long>(atom_u[o]) * S * kRefPad;
+    u.all_du = Derivatives ? cv.du + static_cast<long long>(atom_u[o]) * S * kRefPad : nullptr;
+    u.pair = m.pair + static_cast<long long>(site.species) * S;
+  }
+  int row_species = -1;
+  const auto load_rows = [&](int species) {
+    row_species = species;
 #pragma unroll
     for (int o = 0; o < K; ++o) {
       Outer<M, Real>& u = outer[o];
-      Slot site;
-      atom_u[o] = prepare(first + o * kWarpSize + lane, site, u.by_u);
       if (atom_u[o] < 0) continue;
-      u.d = site.d;
-      u.r2 = site.r2;
-      u.inv_r2 = site.inv_r2;
-      u.strength = site.strength * static_cast<Real>(2.0 * m.s9);
-      u.damp = 6 * site.damp;
-      u.by_i = site.by_i;
-      u.below = site.strength == 0;
-      u.all_u = cv.u + static_cast<long long>(atom_u[o]) * S * kRefPad;
-      u.all_du = Derivatives ? cv.du + static_cast<long long>(atom_u[o]) * S * kRefPad : nullptr;
-      u.pair = m.pair + static_cast<long long>(site.species) * S;
+#pragma unroll
+      for (int b = 0; b < M; ++b) {
+        u.u[b] = u.below ? Real{} : static_cast<Real>(u.all_u[species * kRefPad + b]);
+        if (Derivatives) u.du[b] = static_cast<Real>(u.all_du[species * kRefPad + b]);
+      }
+      u.damp_v = u.damp * static_cast<Real>(u.pair[species].damp_atm);
     }
-    int row_species = -1;
-    const auto load_rows = [&](int species) {
-      row_species = species;
-#pragma unroll
-      for (int o = 0; o < K; ++o) {
-        Outer<M, Real>& u = outer[o];
-        if (atom_u[o] < 0) continue;
-#pragma unroll
-        for (int b = 0; b < M; ++b) {
-          u.u[b] = u.below ? Real{} : static_cast<Real>(u.all_u[species * kRefPad + b]);
-          if (Derivatives) u.du[b] = static_cast<Real>(u.all_du[species * kRefPad + b]);
-        }
-        u.damp_v = u.damp * static_cast<Real>(u.pair[species].damp_atm);
-      }
-    };
+  };
 
-    for (int base = first; base < k; base += kWarpSize) {
-      Real by_v;  // (the slope of an inner site has it already)
-      const int atom_v = prepare(base + lane, tile(lane), by_v);
-      of_v(lane) = Sums();
-      const unsigned sites = __ballot_sync(kAllLanes, atom_v >= 0);
-      if (sites == 0) continue;
-      const int species_v = atom_v >= 0 ? tile(lane).species : -1;
-      const int tile_species = __shfl_sync(kAllLanes, species_v, __ffs(static_cast<int>(sites)) - 1);
-      const bool mixed = __ballot_sync(kAllLanes, atom_v >= 0 && species_v != tile_species) != 0;
-      if (!mixed && row_species != tile_species) load_rows(tile_species);
-      // The sites of the tile that each outer site takes: each pair of sites once.
-      unsigned wanted[K], any = 0;
-      USums<Real> part[K];  // of the outer sites with the sites of this tile
-      Real centre = 0;
+  for (int base = first; base < k; base += kWarpSize) {
+    Real by_v;  // (the slope of an inner site has it already)
+    const int atom_v = prepare(base + lane, tile(lane), by_v);
+    of_v(lane) = Sums();
+    const unsigned sites = __ballot_sync(kAllLanes, atom_v >= 0);
+    if (sites == 0) continue;
+    const int species_v = atom_v >= 0 ? tile(lane).species : -1;
+    const int tile_species = __shfl_sync(kAllLanes, species_v, __ffs(static_cast<int>(sites)) - 1);
+    const bool mixed = __ballot_sync(kAllLanes, atom_v >= 0 && species_v != tile_species) != 0;
+    if (!mixed && row_species != tile_species) load_rows(tile_species);
+    // The sites of the tile that each outer site takes: each pair of sites once.
+    unsigned wanted[K], any = 0;
+    USums<Real> part[K];  // of the outer sites with the sites of this tile
+    Real centre = 0;
 #pragma unroll
-      for (int o = 0; o < K; ++o) {
-        const int own_tile = first + o * kWarpSize;
-        wanted[o] = atom_u[o] < 0 || base < own_tile ? 0 : base == own_tile ? sites & ~1u << lane : sites;
-        any |= wanted[o];
-        candidates += __popc(wanted[o]);
-      }
-      __syncwarp();
-      // Rotate: at step s, lane l works on slot (l + s) mod 32, so the lanes of
-      // a step touch distinct inner sites and can accumulate without atomics.
-      for (int step = 0, t = lane; step < kWarpSize; ++step, t = (t + 1) & (kWarpSize - 1)) {
-        if (any >> t & 1u) {
-          const Slot& at = tile(t);
-          const Vector<Real> dv = at.d;
-          const Real r2v = at.r2;
-          Real r2uv[K];
-          bool inside[K], some = false;
+    for (int o = 0; o < K; ++o) {
+      const int own_tile = first + o * kWarpSize;
+      wanted[o] = atom_u[o] < 0 || base < own_tile ? 0 : base == own_tile ? sites & ~1u << lane : sites;
+      any |= wanted[o];
+      candidates += __popc(wanted[o]);
+    }
+    __syncwarp();
+    // Rotate: at step s, lane l works on slot (l + s) mod 32, so the lanes of
+    // a step touch distinct inner sites and can accumulate without atomics.
+    for (int step = 0, t = lane; step < kWarpSize; ++step, t = (t + 1) & (kWarpSize - 1)) {
+      if (any >> t & 1u) {
+        const Slot& at = tile(t);
+        const Vector<Real> dv = at.d;
+        const Real r2v = at.r2;
+        Real r2uv[K];
+        bool inside[K], some = false;
+#pragma unroll
+        for (int o = 0; o < K; ++o) {
+          const Vector<Real> duv{dv.x - outer[o].d.x, dv.y - outer[o].d.y, dv.z - outer[o].d.z};
+          r2uv[o] = fma(duv.x, duv.x, fma(duv.y, duv.y, duv.z * duv.z));
+          inside[o] = (wanted[o] >> t & 1u) && r2uv[o] <= limits.cutoff2 && r2uv[o] >= limits.least2;
+          some = some || inside[o];
+        }
+        if (some) {
+          const Slot v = at;
+          if (mixed && at.species != row_species) load_rows(at.species);
+          Sums out;
+          if (Sides) out = of_v(t);
 #pragma unroll
           for (int o = 0; o < K; ++o) {
-            const Vector<Real> duv{dv.x - outer[o].d.x, dv.y - outer[o].d.y, dv.z - outer[o].d.z};
-            r2uv[o] = fma(duv.x, duv.x, fma(duv.y, duv.y, duv.z * duv.z));
-            inside[o] = (wanted[o] >> t & 1u) && r2uv[o] <= limits.cutoff2 && r2uv[o] >= limits.least2;
-            some = some || inside[o];
-          }
-          if (some) {
-            const Slot v = at;
-            if (mixed && at.species != row_species) load_rows(at.species);
-            Sums out;
-            if (Sides) out = of_v(t);
-#pragma unroll
-            for (int o = 0; o < K; ++o) {
-              if (!inside[o]) continue;
-              const Outer<M, Real>& u = outer[o];
-              const Real c6 = dot<M>(u.u, v.w);
-              if (fabs(c6) < limits.floor) {
-                c6_skipped += 1;
-                continue;
-              }
-              accepted += 1;
-              constexpr Real one = 1, two = 2;
-              const Side<Real> s = side(r2uv[o], limits);
-              const Real fdmp = reciprocal(fma(u.damp_v * v.damp, s.damp, one));
-              // Twice the energy without the angle, over this C6 and as it is.
-              const Real per_c6 = copysign(u.strength * v.strength * (s.r3 * fdmp) * inverse_root(fabs(c6)), c6);
-              const Real twice = per_c6 * c6;
-              const Real ratio = static_cast<Real>(0.375) * s.r2 * (u.inv_r2 * v.inv_r2);
-              // with x, y and z the squares of the sides iu, iv and uv
-              const Real less = u.r2 - r2v;
-              const Real pa = less + r2uv[o];          // x + z - y
-              const Real pb = (u.r2 + r2v) - r2uv[o];  // x - z + y
-              const Real pc = r2uv[o] - less;          // -x + z + y
-              const Real bc = pb * pc;
-              const Real angle = fma(ratio * bc, pa, one);
-              const Real e = twice * angle;
-              part[o].e += e;
-              out.add_energy(e);
-              if (Derivatives) {
-                // Twice dE/d(r^2) of a side is scale times the derivative of pa pb pc, plus rest / r^2. s_u and s_v are
-                // the sums of that over the two sides of a site, where more cancels.
-                const Real scale = twice * ratio, scale2 = two * scale;
-                const Real rest = fma(e, fma(-limits.half_alp3, fdmp, limits.rest), twice);
-                const Real rest_uv = rest * s.r2;
-                const Real ab = pa * pb;
-                const Real s_uv = fma(scale, fma(pc, pb - pa, ab), rest_uv);
-                const Real s_u = fma(scale2, bc, fma(rest, u.inv_r2, rest_uv));
-                const Real s_v = fma(scale2, ab, fma(rest, v.inv_r2, rest_uv));
-                part[o].a += s_u;
-                part[o].b.x = fma(s_uv, dv.x, part[o].b.x);
-                part[o].b.y = fma(s_uv, dv.y, part[o].b.y);
-                part[o].b.z = fma(s_uv, dv.z, part[o].b.z);
-                out.f.x = fma(s_v, dv.x, fma(-s_uv, u.d.x, out.f.x));
-                out.f.y = fma(s_v, dv.y, fma(-s_uv, u.d.y, out.f.y));
-                out.f.z = fma(s_v, dv.z, fma(-s_uv, u.d.z, out.f.z));
-                const Real by_c6 = per_c6 * angle;
-                part[o].g = fma(by_c6, dot<M>(u.du, v.w), part[o].g);
-                out.g = fma(by_c6, dot<M>(u.u, v.dw), out.g);
-                centre = fma(e, v.by_i, centre);
-              }
+            if (!inside[o]) continue;
+            const Outer<M, Real>& u = outer[o];
+            const Real c6 = dot<M>(u.u, v.w);
+            if (fabs(c6) < limits.floor) {
+              c6_skipped += 1;
+              continue;
             }
-            if (Sides) of_v(t) = out;
+            accepted += 1;
+            constexpr Real one = 1, two = 2;
+            const Side<Real> s = side(r2uv[o], limits);
+            const Real fdmp = reciprocal(fma(u.damp_v * v.damp, s.damp, one));
+            // Twice the energy without the angle, over this C6 and as it is.
+            const Real per_c6 = copysign(u.strength * v.strength * (s.r3 * fdmp) * inverse_root(fabs(c6)), c6);
+            const Real twice = per_c6 * c6;
+            const Real ratio = u.angle * v.inv_r2 * s.r2;
+            // with x, y and z the squares of the sides iu, iv and uv
+            const Real less = u.r2 - r2v;
+            const Real pa = less + r2uv[o];          // x + z - y
+            const Real pb = (u.r2 + r2v) - r2uv[o];  // x - z + y
+            const Real pc = r2uv[o] - less;          // -x + z + y
+            const Real bc = pb * pc;
+            const Real angle = fma(ratio * bc, pa, one);
+            const Real e = twice * angle;
+            part[o].e += e;
+            out.add_energy(e);
+            if (Derivatives) {
+              // Twice dE/d(r^2) of a side is scale times the derivative of pa pb pc, plus rest / r^2. s_u and s_v are
+              // the sums of that over the two sides of a site, where more cancels.
+              const Real scale = twice * ratio, scale2 = two * scale;
+              const Real rest = fma(e, fma(-limits.half_alp3, fdmp, limits.rest), twice);
+              const Real rest_uv = rest * s.r2;
+              const Real ab = pa * pb;
+              const Real s_uv = fma(scale, fma(pc, pb - pa, ab), rest_uv);
+              const Real s_u = fma(scale2, bc, fma(rest, u.inv_r2, rest_uv));
+              const Real s_v = fma(scale2, ab, fma(rest, v.inv_r2, rest_uv));
+              part[o].a += s_u;
+              part[o].b.x = fma(s_uv, dv.x, part[o].b.x);
+              part[o].b.y = fma(s_uv, dv.y, part[o].b.y);
+              part[o].b.z = fma(s_uv, dv.z, part[o].b.z);
+              out.f.x = fma(s_v, dv.x, fma(-s_uv, u.d.x, out.f.x));
+              out.f.y = fma(s_v, dv.y, fma(-s_uv, u.d.y, out.f.y));
+              out.f.z = fma(s_v, dv.z, fma(-s_uv, u.d.z, out.f.z));
+              const Real by_c6 = per_c6 * angle;
+              part[o].g = fma(by_c6, dot<M>(u.du, v.w), part[o].g);
+              out.g = fma(by_c6, dot<M>(u.u, v.dw), out.g);
+              centre = fma(e, v.by_i, centre);
+            }
           }
+          if (Sides) of_v(t) = out;
         }
-        __syncwarp();
-      }
-#pragma unroll
-      for (int o = 0; o < K; ++o) {
-        of_u[o].e += part[o].e;
-        if (!Derivatives) continue;
-        of_u[o].a += part[o].a;
-        of_u[o].b.x += part[o].b.x;
-        of_u[o].b.y += part[o].b.y;
-        of_u[o].b.z += part[o].b.z;
-        of_u[o].g += part[o].g;
-      }
-      g_i += centre;
-      const Sums& s = of_v(lane);
-      // Energies of both signs can cancel to exactly 0 where the gradient does not.
-      if (Sides && atom_v >= 0 && (s.energy() != 0 || s.g != 0 || s.f.x != 0 || s.f.y != 0 || s.f.z != 0)) {
-        finish(atom_v, tile(lane).d, {s.f.x, s.f.y, s.f.z}, s.g, s.energy());
       }
       __syncwarp();
     }
 #pragma unroll
     for (int o = 0; o < K; ++o) {
-      if (atom_u[o] < 0) continue;
-      const Outer<M, Real>& u = outer[o];
-      const USums<double>& s = of_u[o];
-      energy += 0.5 * s.e;
-      g_i += s.e * u.by_i;
-      if (Sides) {
-        finish(atom_u[o], u.d, {s.a * u.d.x - s.b.x, s.a * u.d.y - s.b.y, s.a * u.d.z - s.b.z}, s.g + s.e * u.by_u, s.e);
-      }
+      of_u[o].e += part[o].e;
+      if (!Derivatives) continue;
+      of_u[o].a += part[o].a;
+      of_u[o].b.x += part[o].b.x;
+      of_u[o].b.y += part[o].b.y;
+      of_u[o].b.z += part[o].b.z;
+      of_u[o].g += part[o].g;
+    }
+    g_i += centre;
+    const Sums& s = of_v(lane);
+    // Energies of both signs can cancel to exactly 0 where the gradient does not.
+    if (Sides && atom_v >= 0 && (s.energy() != 0 || s.g != 0 || s.f.x != 0 || s.f.y != 0 || s.f.z != 0)) {
+      finish(atom_v, tile(lane).d, {s.f.x, s.f.y, s.f.z}, s.g, s.energy());
+    }
+    __syncwarp();
+  }
+#pragma unroll
+  for (int o = 0; o < K; ++o) {
+    if (atom_u[o] < 0) continue;
+    const Outer<M, Real>& u = outer[o];
+    const USums<double>& s = of_u[o];
+    energy += 0.5 * s.e;
+    g_i += s.e * u.by_i;
+    if (Sides) {
+      finish(atom_u[o], u.d, {s.a * u.d.x - s.b.x, s.a * u.d.y - s.b.y, s.a * u.d.z - s.b.z}, s.g + s.e * u.by_u, s.e);
     }
   }
   energy = warp_sum(energy);
