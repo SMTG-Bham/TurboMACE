@@ -376,7 +376,7 @@ atm_canonical_kernel(GeometryView g, ModelView m, GraphView graph, Limits<Real> 
   const int first = static_cast<int>(item - item_prefix[i]) * kWarpSize;
   const long long row = graph.row_ptr[i];
   const int k = graph.counts[4 * i + 3];
-  const int* upper = graph.upper + row;
+  const int* upper = graph.upper == nullptr ? nullptr : graph.upper + row;  // null if the row has only upper sites
   const math::Vec3 xi = position(g, i);
   const int si = species(g, i);
   const double* ui = cv.u + static_cast<long long>(i) * S * kRefPad;
@@ -386,7 +386,7 @@ atm_canonical_kernel(GeometryView g, ModelView m, GraphView graph, Limits<Real> 
   // The site ``t`` of the row, with the side from the centre. Its atom, or -1 beyond the cutoff or the row.
   const auto prepare = [&](int t, Slot& v) {
     if (t >= k) return -1;
-    const int4 edge = graph.edges[row + upper[t]];
+    const int4 edge = graph.edges[row + (upper == nullptr ? t : upper[t])];
     const math::Vec3 d = edge_displacement(g, xi, edge);
     const double r2 = math::norm2(d);
     if (!screened(r2, m.disp3_cutoff2)) return -1;

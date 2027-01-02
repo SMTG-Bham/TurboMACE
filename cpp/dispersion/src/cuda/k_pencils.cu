@@ -513,6 +513,19 @@ pencil_cn_reverse_kernel(PencilView v, ModelView m, double cutoff, int first, co
   force.finish(v.grid, xi, v.atom[i], acc);
 }
 
+__global__ void to_atoms_kernel(const int* __restrict__ atom, int n, const double* __restrict__ values,
+                                double* __restrict__ by_atom) {
+  const int i = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
+  if (i < n) by_atom[atom[i]] = values[i];
+}
+
+template <class Real>
+__global__ void add_by_atom_kernel(const int* __restrict__ atom, int n, const double* __restrict__ by_atom,
+                                   Real* __restrict__ values) {
+  const int i = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
+  if (i < n) values[i] = static_cast<Real>(values[i] + by_atom[atom[i]]);
+}
+
 // Call ``launch(first, blocks)`` for groups of atoms, one warp for each atom.
 template <class Launch>
 void launch_atoms(int n, cudaStream_t stream, Launch&& launch) {
@@ -647,6 +660,17 @@ void launch_pencil_pair(const PencilView& v, const ModelView& m, double cutoff, 
   });
 }
 
+void launch_to_atoms(const PencilView& v, const double* values, double* by_atom, cudaStream_t stream) {
+  to_atoms_kernel<<<(v.n + 255) / 256, 256, 0, stream>>>(v.atom, v.n, values, by_atom);
+  VF_LAUNCH_CHECK(stream);
+}
+
+template <class Real>
+void launch_add_by_atom(const PencilView& v, const double* by_atom, Real* values, cudaStream_t stream) {
+  add_by_atom_kernel<Real><<<(v.n + 255) / 256, 256, 0, stream>>>(v.atom, v.n, by_atom, values);
+  VF_LAUNCH_CHECK(stream);
+}
+
 template <class Real>
 void launch_pencil_cn_reverse(const PencilView& v, const ModelView& m, double cutoff, const Real* dEdcn,
                               const AccumView& acc, cudaStream_t stream) {
@@ -661,6 +685,7 @@ void launch_pencil_cn_reverse(const PencilView& v, const ModelView& m, double cu
   template void launch_pencil_contract<Real>(const PencilView&, const ModelView&, const double*, Real*, cudaStream_t); \
   template void launch_pencil_pair<Real>(const PencilView&, const ModelView&, double, const double*, const double*,   \
                                          const Real*, Real*, const AccumView&, cudaStream_t);                         \
+  template void launch_add_by_atom<Real>(const PencilView&, const double*, Real*, cudaStream_t);                       \
   template void launch_pencil_cn_reverse<Real>(const PencilView&, const ModelView&, double, const Real*,              \
                                                const AccumView&, cudaStream_t);
 VF_PENCILS(double)

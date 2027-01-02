@@ -79,6 +79,11 @@ template <class Real>
 void launch_pencil_pair(const PencilView& v, const ModelView& m, double cutoff, const double* w, const double* dw,
                         const Real* u, Real* dEdcn, const AccumView& acc, cudaStream_t stream);
 
+// ``by_atom`` from ``values`` in the grid's order, and the sum of both in that order.
+void launch_to_atoms(const PencilView& v, const double* values, double* by_atom, cudaStream_t stream);
+template <class Real>
+void launch_add_by_atom(const PencilView& v, const double* by_atom, Real* values, cudaStream_t stream);
+
 // The gradient and virial through the coordination numbers.
 template <class Real>
 void launch_pencil_cn_reverse(const PencilView& v, const ModelView& m, double cutoff, const Real* dEdcn,

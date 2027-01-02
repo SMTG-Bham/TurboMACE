@@ -74,6 +74,10 @@
   `fp32` or `mixed` the terms of the triangles are evaluated in single precision and added up in double. An evaluation of
   D3 with the term takes ATMSINGLE% less time on a B200 (135 to 12,288 atoms), and ATMDOUBLE% less in double precision.
   Single precision changes forces by up to 5e-8 eV/Å. `TM_D3_FP32=0` keeps double. Otherwise results change by rounding.
+- D3 with the three-body term on CUDA needs an eighth of the memory from 512 atoms: 34 instead of 283 KB per atom of
+  water. The pairs take no neighbour list, as without that term, and the list of the three-body term ends at its own
+  cutoff and holds each pair once. Results change by rounding. `TM_D3_LIST=1` keeps one list for both. Lists of D3 and
+  D4 that grow during MD no longer take half of their size on top.
 - MD with D2 or D3 uses the wide skin of the model's neighbour list, as MD without them does, and builds the list less
   often.
 - Atoms need less memory: node arrays take 38.7 instead of 46.7 KB per atom for MACE-MPA-0 on CUDA in fp32 without

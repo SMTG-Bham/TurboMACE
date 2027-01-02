@@ -89,12 +89,14 @@ __global__ void count_kernel(GeometryView g, ImageBox box, BandSpec bands, int* 
   for (long long t = lane; t < total; t += kWarp) {
     int j, a, b, c;
     double r2;
-    const int band = classify(g, box, bands, i, xi, t, j, a, b, c, r2);
+    int band = classify(g, box, bands, i, xi, t, j, a, b, c, r2);
     min_r2 = fmin(min_r2, r2);
+    const bool up = in_atm_view(band, bands) && upper_site(from, along(bands, load(g.pos, j)), i, j, a, b, c);
+    if (bands.upper_only && !up) band = -1;
     count0 += band == 0;
     count1 += band == 1;
     count2 += band == 2;
-    count3 += in_atm_view(band, bands) && upper_site(from, along(bands, load(g.pos, j)), i, j, a, b, c);
+    count3 += up;
   }
   for (int offset = kWarp / 2; offset > 0; offset /= 2) {
     count0 += __shfl_down_sync(kFullMask, count0, offset);
@@ -147,7 +149,8 @@ __global__ void totals_kernel(const int* __restrict__ counts, int n, BandSpec ba
 }
 
 // Warp-aggregated append of one candidate per lane into its band, recording
-// upper ATM sites (row-relative edge offsets) in the canonical-anchor list.
+// upper ATM sites (row-relative edge offsets) in the canonical-anchor list,
+// unless ``upper`` is null because the row has no other sites.
 __device__ __forceinline__ void append(int band, int4 record, bool up, long long row, unsigned below,
                                        long long& cursor0, long long& cursor1, long long& cursor2,
                                        long long& cursor_up, int4* __restrict__ edges,
@@ -161,7 +164,7 @@ __device__ __forceinline__ void append(int band, int4 record, bool up, long long
   if (band == 1) position = cursor1 + __popc(mask1 & below);
   if (band == 2) position = cursor2 + __popc(mask2 & below);
   if (position >= 0) edges[position] = record;
-  if (up) upper[row + cursor_up + __popc(mask_up & below)] = static_cast<int>(position - row);
+  if (up && upper != nullptr) upper[row + cursor_up + __popc(mask_up & below)] = static_cast<int>(position - row);
   cursor0 += __popc(mask0);
   cursor1 += __popc(mask1);
   cursor2 += __popc(mask2);
@@ -189,8 +192,8 @@ __global__ void fill_kernel(GeometryView g, ImageBox box, BandSpec bands,
     double r2;
     const int band = t < total ? classify(g, box, bands, i, xi, t, j, a, b, c, r2) : -1;
     const int4 record = make_int4(j, a, b, c);
-    append(band, record, in_atm_view(band, bands) && upper_site(from, along(bands, load(g.pos, j)), i, j, a, b, c), row_ptr[i], below,
-           cursor0, cursor1, cursor2, cursor_up, edges, upper);
+    const bool up = in_atm_view(band, bands) && upper_site(from, along(bands, load(g.pos, j)), i, j, a, b, c);
+    append(bands.upper_only && !up ? -1 : band, record, up, row_ptr[i], below, cursor0, cursor1, cursor2, cursor_up, edges, upper);
   }
 }
 
@@ -294,11 +297,13 @@ __global__ void cell_count_kernel(GeometryView g, CellGrid grid, BandSpec bands,
       if (j == i && a == 0 && b == 0 && c == 0) continue;
       const double r2 = math::norm2(math::site_displacement(xi, load(g.pos, j), a, b, c, g.cell));
       min_r2 = fmin(min_r2, r2);
-      const int band = band_of(r2, bands);
+      int band = band_of(r2, bands);
+      const bool up = in_atm_view(band, bands) && upper_site(from, along(bands, load(g.pos, j)), i, j, a, b, c);
+      if (bands.upper_only && !up) band = -1;
       count0 += band == 0;
       count1 += band == 1;
       count2 += band == 2;
-      count3 += in_atm_view(band, bands) && upper_site(from, along(bands, load(g.pos, j)), i, j, a, b, c);
+      count3 += up;
     }
   });
   for (int offset = kWarp / 2; offset > 0; offset /= 2) {
@@ -354,7 +359,7 @@ __global__ void cell_fill_kernel(GeometryView g, CellGrid grid, BandSpec bands,
       }
       const bool up = in_atm_view(band, bands) &&
                       upper_site(from, along(bands, load(g.pos, record.x)), i, record.x, record.y, record.z, record.w);
-      append(band, record, up, row_ptr[i], below, cursor0, cursor1, cursor2, cursor_up, edges, upper);
+      append(bands.upper_only && !up ? -1 : band, record, up, row_ptr[i], below, cursor0, cursor1, cursor2, cursor_up, edges, upper);
     }
   });
 }
@@ -470,7 +475,7 @@ double NeighborGraph::finish_build(const GeometryView& g, const BandSpec& bands)
   const long long bits = static_cast<long long>(scalars[3]);
   std::memcpy(&min_r2, &bits, sizeof(min_r2));
   edges_.resize(static_cast<std::size_t>(total_edges_));
-  upper_.resize(bands.view_band[kViewAtm] < 0 ? 0 : static_cast<std::size_t>(total_edges_));
+  upper_.resize(bands.view_band[kViewAtm] < 0 || bands.upper_only ? 0 : static_cast<std::size_t>(total_edges_));
   return min_r2;
 }
 
@@ -484,7 +489,7 @@ double NeighborGraph::build_brute_force(const GeometryView& g, const ImageBox& b
   if (total_edges_ > 0) {
     fill_kernel<<<warp_blocks(g.n), threads, 0, stream_>>>(g, box, bands, row_ptr_.data(),
                                                            counts_.data(), edges_.data(),
-                                                           upper_.data());
+                                                           upper());
     VF_LAUNCH_CHECK(stream_);
   }
   return min_r2;
@@ -527,7 +532,7 @@ double NeighborGraph::build_cell_bins(const GeometryView& g, const CellGrid& gri
   if (total_edges_ > 0) {
     cell_fill_kernel<<<warp_blocks(g.n), threads, 0, stream_>>>(
         g, grid, bands, bin_key_.data(), sorted_atom_.data(), wrap_.data(), bin_start_.data(),
-        row_ptr_.data(), counts_.data(), edges_.data(), upper_.data());
+        row_ptr_.data(), counts_.data(), edges_.data(), upper());
     VF_LAUNCH_CHECK(stream_);
   }
   return min_r2;
@@ -535,7 +540,7 @@ double NeighborGraph::build_cell_bins(const GeometryView& g, const CellGrid& gri
 
 GraphView NeighborGraph::view() const noexcept {
   return {row_ptr_.data(), edges_.data(), len_[kViewCn].data(), len_[kViewPair].data(),
-          len_[kViewAtm].data(), upper_.data(), counts_.data()};
+          len_[kViewAtm].data(), upper(), counts_.data()};
 }
 
 void NeighborGraph::download(std::vector<long long>& row_ptr, std::vector<int4>& edges) const {

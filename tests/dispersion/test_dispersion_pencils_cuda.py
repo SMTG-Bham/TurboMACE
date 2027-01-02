@@ -94,6 +94,33 @@ def test_pairs_in_single_precision(form, cell, monkeypatch):
         assert not np.array_equal(actual["forces"], expected["forces"])
 
 
+@pytest.mark.parametrize("single", [False, True])
+@pytest.mark.parametrize("cell", ["cubic", "sharp angles", "left-handed", "slab", "cluster", "an atom"])
+def test_three_body_term_with_a_list_of_its_own(cell, single, monkeypatch):
+    """Beside pencils the list ends at the cutoff of the three-body term and holds each pair of sites once."""
+    numbers, positions, cell_vectors, pbc = CELLS[cell]()
+    cutoff = {"cn": 8, "disp2": 14, "disp3": 8}
+    config, pairs = (Dispersion(method="pbe", atm=atm, cutoff=cutoff) for atm in (True, False))
+    monkeypatch.setenv("TM_D3_FP32", str(int(single)))
+    contexts = []
+    for listed in (False, True):
+        monkeypatch.setenv("TM_D3_LIST", str(int(listed)))
+        context = config.create_context(numbers, device=0)
+        for x in (positions, positions + 0.1 * np.sin(5 * positions)):  # within the skin, so the list stays
+            actual = context.evaluate(x, cell_vectors, pbc.tolist(), True, True, True)
+            host, without = (c.create_context(numbers, device="cpu").evaluate(x, cell_vectors, pbc.tolist(), True, True, True)
+                             for c in (config, pairs))
+            for key in ("energy", "forces", "virial", "node_energy"):
+                scale = np.abs(without[key]).max() + np.abs(host[key] - without[key]).max()
+                np.testing.assert_allclose(actual[key], host[key], rtol=0, atol=(1e-5 if single else 1e-9) * scale + 1e-9, err_msg=key)
+        assert context.stats["rebuilds"] == 1
+        energy = context.evaluate(x, cell_vectors, pbc.tolist(), False, False, False)["energy"]
+        assert abs(energy - actual["energy"]) <= 1e-12 * abs(energy) + 1e-12
+        contexts.append(context)
+    if cell != "an atom":
+        assert contexts[0].stats["capacity_edges"] < 0.3 * contexts[1].stats["capacity_edges"]
+
+
 def test_sites_at_the_cutoff(monkeypatch):
     """Both ends of a pair agree on whether it is within the cutoff. Here images lie on it: 15 cells of 4 bohr."""
     bohr = 0.529177210903
@@ -106,7 +133,7 @@ def test_sites_at_the_cutoff(monkeypatch):
 
 
 def test_larger_cells_take_pencils_by_themselves(monkeypatch):
-    """From 2,048 atoms, and the list where the three-body term needs it. An MD-like sequence needs no state."""
+    """From 2,048 atoms, or from 512 with the three-body term, which has a short list. An MD-like sequence needs no state."""
     monkeypatch.delenv("TM_D3_LIST", raising=False)
     numbers, positions, cell, pbc = _filled(np.diag([30.0, 31, 32]), [True] * 3, 2100, [1, 1, 8], 11, least=1.0)
     config = Dispersion(method="pbe", cutoff={"cn": 9, "disp2": 14, "disp3": 6})
@@ -123,7 +150,7 @@ def test_larger_cells_take_pencils_by_themselves(monkeypatch):
     triples = Dispersion(method="pbe", atm=True, cutoff={"cn": 9, "disp2": 14, "disp3": 6})
     triples = triples.create_context(numbers, device=0)
     triples.evaluate(positions, cell, pbc.tolist(), True, True, True)
-    assert small.stats["capacity_edges"] > 0 and triples.stats["capacity_edges"] > 0
+    assert 0 < triples.stats["capacity_edges"] < small.stats["capacity_edges"] / 4
 
 
 @pytest.mark.parametrize("periodic", [True, False])

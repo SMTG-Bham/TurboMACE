@@ -66,7 +66,7 @@ struct GraphView {
   const int* len_cn;         // [N] row prefix length of the CN view
   const int* len_pair;       // [N] row prefix length of the pair view
   const int* len_atm;        // [N] row prefix length of the ATM view
-  const int* upper;          // [P] row-relative offsets of canonical upper ATM sites
+  const int* upper;          // [P] row-relative offsets of canonical upper ATM sites; null if the rows hold no others
   const int* counts;         // [4N] per-row band counts; counts[4 i + 3] upper ATM sites
 };
 
