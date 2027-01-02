@@ -19,7 +19,7 @@ namespace turbomace::conv_lean {
 //   Y2 h -> 1:  s r + h
 //   Y3 h -> 2:  s n n + (a multiple of S, which Y1 h -> 2 has formed)
 //   Y2 h -> 3:  the components share the products of h and Y2, which are summed apart
-// Constant factors and sums of fixed terms move behind the loop over the pairs (Program::out). make() finds them from
+// Constant factors and sums of fixed terms move behind the loop over the pairs (Program::out). make_program() finds them from
 // the coupling table of the model, and gives no program where the table or the harmonics differ.
 struct Product {
   int sign;
@@ -129,7 +129,7 @@ inline std::array<double, 16> harmonics(double x, double y, double z) {
 }
 
 // The sums of one pair with unit weights
-inline std::vector<double> evaluate(const Program& p, const std::array<double, 16>& y, const std::array<double, 4>& h) {
+inline std::vector<double> program_sums(const Program& p, const std::array<double, 16>& y, const std::array<double, 4>& h) {
   std::map<std::string, double> v{{"k", std::sqrt(5. / 3.)}};
   for (int i = 0; i < 10; ++i) v["w" + std::to_string(i)] = 1;
   for (int i = 0; i < 4; ++i) v["h" + std::to_string(i)] = h[size_t(i)];
@@ -147,7 +147,7 @@ inline std::vector<double> evaluate(const Program& p, const std::array<double, 1
 // conv: the host operation (ins, ir_in, ir_out, C). No program unless it has exactly the ten paths, each once, and its
 // coupling table gives the same results on random pairs to rounding.
 template <class Conv>
-Program make(const Conv& conv, int ny, bool folded, bool more_sums) {
+Program make_program(const Conv& conv, int ny, bool folded, bool more_sums) {
   Program p;
   if (ny != 16 || conv.ins.size() != 10 || conv.ir_in.b.size() != 2 || conv.ir_out.b.size() != 10) return {};
   for (const auto& b : conv.ir_in.b)
@@ -163,6 +163,11 @@ Program make(const Conv& conv, int ny, bool folded, bool more_sums) {
         if (p.paths[size_t(k)] >= 0) return {};
         p.paths[size_t(k)] = int(i);
       }
+    for (size_t q = 0; q < path.cg.size(); ++q) {
+      const int y = path.sh_off + path.m2[q];
+      if (path.M[q] < 0 || path.M[q] > 2 * out.l || path.m1[q] < 0 ||
+          path.m1[q] > 2 * conv.ir_in.b[size_t(path.in_block)].l || y < 0 || y >= ny) return {};
+    }
   }
   for (int i : p.paths)
     if (i < 0) return {};
@@ -183,7 +188,7 @@ Program make(const Conv& conv, int ny, bool folded, bool more_sums) {
     } while (n < .1 || n > 1);
     const auto Y = harmonics(x / n, y / n, z / n);
     const std::array<double, 4> h{next(), next(), next(), next()};
-    sums.push_back(evaluate(p, Y, h));
+    sums.push_back(program_sums(p, Y, h));
     for (int k = 0; k < 10; ++k) {
       const auto& path = conv.ins[size_t(p.paths[size_t(k)])];
       std::vector<double> t(size_t(2 * kinds[k][2] + 1), 0.);

@@ -4185,7 +4185,7 @@ struct CConv : COp {
   // staged: each warp makes the pair constants once. Two more sums save two operations where registers allow.
   conv_lean::Program lean_plan(int ny, bool wm, const std::vector<int>& sel, bool staged, bool more_sums = true) const {
     if (wm || !lean_jit || sel.size() != host.ins.size()) return {};
-    return conv_lean::make(host, ny, staged, more_sums);
+    return conv_lean::make_program(host, ny, staged, more_sums);
   }
   // The statements of path k (-1: all) for every channel of a lane. Weights are lw<k>_<cc>, features
   // hv<block>_<m>_<cc><suffix>, pair constants e<i>. pair: two channels in one instruction where no term is negative.

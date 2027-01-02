@@ -3,7 +3,8 @@ checks the CPU engine against the reference executor).
 
 fp64 with exact radial functions matches the CPU to rounding (the summation orders differ); fp64 with spline tables
 matches a CPU engine that reads the GPU's table; fp32 agrees to float32 rounding. Ordinary calls before and after a
-weighted call give the same bits (also when they replay a CUDA graph)."""
+weighted call give the same bits (also when they replay a CUDA graph). Where the forward convolution shares angular
+products, the first weighted call replaces it for good, and later ordinary calls agree to rounding."""
 
 import os
 
@@ -118,6 +119,24 @@ def test_cuda_spline_matches_cpu_on_the_gpu_table():
         for k in KEYS:
             np.testing.assert_allclose(got[k], want[k], rtol=0, atol=1e-9 * max(1.0, np.abs(want[k]).max()),
                                        err_msg=k)
+
+
+def test_cuda_weighted_call_after_shared_angular_products():
+    # lmax 3: an ordinary forward assumes the harmonics of unit vectors, which edge weights scale
+    program = export_model(make_model(seed=3))
+    gpu = Alchemical(TurboMACE(program, device="cuda"), ATOMS, **KW)
+    with gpu_spline_table():
+        cpu = Alchemical(TurboMACE(program), ATOMS, **KW)
+        cpu.compute([0.5, 0.5])
+    before = gpu.model.compute([ATOMS])
+    for fractions in FRACTIONS:
+        got, want = gpu.compute(fractions), cpu.compute(fractions)
+        for k in KEYS:
+            np.testing.assert_allclose(got[k], want[k], rtol=0, atol=1e-9 * max(1.0, np.abs(want[k]).max()),
+                                       err_msg=k)
+    after = gpu.model.compute([ATOMS])
+    for k in ("energy", "forces", "stress"):
+        np.testing.assert_allclose(after[k], before[k], rtol=0, atol=1e-10, err_msg=k)
 
 
 @pytest.mark.parametrize("radial", ["exact", "spline"])
