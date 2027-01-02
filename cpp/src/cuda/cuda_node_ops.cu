@@ -2574,6 +2574,15 @@ struct CLinear : COp {
     }
     return true;
   }
+  bool split_fp32 = false;
+  std::vector<std::vector<float>> W_rest;  // what fp32 leaves of the weights of scalars, per path (keep_rest)
+  void keep_rest() {  // (before W_h is freed)
+    if (sizeof(fp) != 4 || !split_fp32 || W_h.size() != paths.size()) return;
+    W_rest.assign(paths.size(), {});
+    for (size_t k = 0; k < paths.size(); ++k)
+      if (!ir_in.b[size_t(paths[k].first)].l)
+        for (double w : W_h[k]) W_rest[k].push_back(float(w - double(float(w))));
+  }
   bool fp32_exact = false;
   std::function<bool(CudaEngineImpl&, bool)> fold_hook;  // (linear_fold) true: a conv did this call's work
   std::vector<std::vector<double>> W_h;  // the program's float64 weights (compose_linears; then freed)
@@ -2654,14 +2663,6 @@ struct CLinear : COp {
   std::vector<std::vector<int>> mx_sh;  // [path][block]: the block's scale exponent
   int64_t mx_hoff = 0;
   bool mx_ref = false;  // plain fp32: scalars with lsm::Seg::ref, the rests of their weights 2 mx_hoff after the high halves
-  std::vector<std::vector<float>> W_rest;  // and what fp32 leaves of those weights, per path (keep_rest)
-  void keep_rest() {  // (before W_h is freed)
-    if (sizeof(fp) != 4 || !split_fp32 || W_h.size() != paths.size()) return;
-    W_rest.assign(paths.size(), {});
-    for (size_t k = 0; k < paths.size(); ++k)
-      if (!ir_in.b[size_t(paths[k].first)].l)
-        for (double w : W_h[k]) W_rest[k].push_back(float(w - double(float(w))));
-  }
   const float* rest_of(size_t k, int64_t n) const {
     return k < W_rest.size() && W_rest[k].size() == size_t(n) ? W_rest[k].data() : nullptr;
   }
@@ -2911,7 +2912,6 @@ struct CLinear : COp {
   // atoms, but their truncating MMA sums give MACE-MP-0 ~4x the energy and ~2x the stress error against fp64 there);
   // 2, forced at any size
   int tc_mode = 0;
-  bool split_fp32 = false;
   // mixed precision (#746) reads TM_LIN_TC as set, not plain fp32's default: tensor cores on unless it is 0, and 1
   // takes them on small graphs too (-1: unset). Mixed keeps its tensor cores whatever plain fp32's default is.
   int mx_tc = -1;
