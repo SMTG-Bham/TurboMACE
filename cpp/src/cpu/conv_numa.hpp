@@ -156,7 +156,7 @@ struct Split {
       int64_t lo = 0, cum = 0, q = 0;
       for (int g = 0; g < kMaxNodes; ++g) {
         cum += threads[g].load(std::memory_order_relaxed);
-        const int64_t h = cum == T ? n : before ? std::lower_bound(before, before + n, before[n] * cum / T) - before : n * cum / T;
+        const int64_t h = cum == T ? n : before ? std::lower_bound(before, before + n, before[0] + (before[n] - before[0]) * cum / T) - before : n * cum / T;
         next[g].store(lo, std::memory_order_relaxed);
         hi[g] = h;
         q += (h - lo + chunk - 1) / chunk;

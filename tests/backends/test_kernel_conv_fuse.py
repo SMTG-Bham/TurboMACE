@@ -354,7 +354,8 @@ XPART_SWITCHES = ("TM_REX_BLOCK", "TM_REX_KERNEL", "TM_REX_ROWS", "TM_CONV_INPLA
 TILE_SWITCHES = ("TM_CONV_TILE", "TM_CONV_TILE_EDGES", "TM_CONV_FWD", "TM_CONV_SIMD", "TM_SPLINE_PACK", "TM_REX_BLOCK",
                  "TM_CONV_SKIP", "TM_DEBUG", "TM_CONV_TILE_ZMM", "TM_SPLINE_ILV", "TM_BSPLINE")
 PART_SWITCHES = ("TM_CONV_REVT", "TM_CONV_FUSE", "TM_CONV_FUSE_PART", "TM_CONV_ONEPASS", "TM_CONV_BWD_ZMM",
-                 "TM_CONV_BWD_ROWS", "TM_CONV_SEND_ROWS", "TM_CONV_PASS", "TM_SKIP_GHOSTS", "TM_OVERWRITE") + \
+                 "TM_CONV_BWD_ROWS", "TM_CONV_SEND_ROWS", "TM_CONV_WAVE", "TM_CONV_PASS", "TM_SKIP_GHOSTS",
+                 "TM_OVERWRITE") + \
     XPART_SWITCHES + TILE_SWITCHES  # unset in every PART_SCRIPT run, then the run's own settings
 
 
@@ -571,8 +572,8 @@ def test_cpu_conv_onepass(tmp_path, part_programs):
 @pytest.mark.parametrize("isa", isa_params())
 def test_cpu_conv_sender_rows(tmp_path, isa):
     """TM_CONV_SEND_ROWS=1: each edge's sender term is formed next to its receiver's adjoint and added to the rows of a
-    block of receivers, which are summed per sender afterwards. 2: a task per sender forms the same rows one by one.
-    Unset: either of the two, by the atoms per thread. All three give the same bytes.
+    block of receivers, which are summed per sender afterwards, at the end or after a part of the blocks (TM_CONV_WAVE).
+    2: a task per sender forms the same rows one by one. Unset: 1 or 2, by the atoms per thread. All give the same bytes.
     - Against the paired edges' pass (TM_CONV_SEND_ROWS=0) and the two passes (TM_CONV_FUSE=0) the order of the sums
       differs, so results agree to rounding. The forces do differ where the kernels read the spline rows: on a periodic
       list, a domain halo and a list with missing and repeated edges.
@@ -592,7 +593,8 @@ def test_cpu_conv_sender_rows(tmp_path, isa):
     _close(got, paired)
     _close(got, run(TM_CONV_FUSE="0"))
     _close(got, run(TM_CONV_PASS="0"))
-    threaded = [run("1"), run("16"), run(TM_CONV_SEND_ROWS="1"), run(TM_CONV_SEND_ROWS="2")]
+    threaded = [run("1"), run("16"), run(TM_CONV_SEND_ROWS="1"), run(TM_CONV_SEND_ROWS="2"),
+                run(TM_CONV_SEND_ROWS="1", TM_CONV_WAVE="40"), run(TM_CONV_SEND_ROWS="1", TM_CONV_WAVE="0")]
     for k in got:
         precision, name, graph, output = k.split("/")
         for other in threaded:
