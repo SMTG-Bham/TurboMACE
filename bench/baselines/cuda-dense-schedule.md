@@ -214,7 +214,7 @@ only. The clean production builds above provide the acceptance tests.
   a reduction from eight to four receiver groups.
 - Both changes require automatic fp32 spline tuning on an eligible
   complete binary graph. See [configuration](../../docs/reference/configuration.md)
-  for restrictions. [Lean](../../proofs/DenseSchedule.lean) checks
+  for restrictions. [Lean](https://github.com/SMTG-Bham/TurboMACE/blob/1d37e3a67/proofs/DenseSchedule.lean) checks
   channel and row indexing and the interleaved sum over an exact ring.
   Atomic additions can round differently. The [CUDA test](../../tests/backends/cuda/test_cuda_dense_schedule.py)
   checks dispatch, fallback and position changes on a retained graph.

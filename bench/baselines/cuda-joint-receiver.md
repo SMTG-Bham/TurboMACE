@@ -3,7 +3,7 @@
 The final convolution of a compatible medium model can combine three
 angular gradient terms before multiplying by the sender vector. It also
 shares the scalar multiplying two vectors. See the
-[Lean checks](../../proofs/AngularReceiver.lean) for these identities.
+[Lean checks](https://github.com/SMTG-Bham/TurboMACE/blob/1d37e3a67/proofs/AngularReceiver.lean) for these identities.
 The existing joint kernel already handles large single systems. This
 change applies the smaller dense graph rule across CUDA architectures.
 The new range requires 2–12 atoms per SM and at least 32 edges per atom

@@ -676,6 +676,120 @@ write_dump all custom final.dump id fx fy fz c_sa[1] c_sa[2] c_sa[3] c_sa[4] c_s
         assert rec[rec.index("rows") + 1] == str(len(atoms)) and rec[rec.index("ghosts") + 1] == "0", rec
 
 
+@pytest.mark.parametrize("ranks", [1, 4])
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_lammps_cpu_near_pairs_match_the_whole_list(tmp_path, monkeypatch, model_path, precision, ranks):
+    """The CPU pair style gives the engine the pairs of the LAMMPS list within the cutoff plus 0.5 A and chooses them
+    anew when an atom has moved 0.25 A. Against all pairs of a list with a skin of 2 A (TM_LAMMPS_SKIN=2) over NPT steps
+    of a hot triclinic box: energies, virials and the final forces and per-atom virials, to rounding. The profile record
+    shows fewer edges, more graphs than list builds and, on several ranks, fewer ghosts to exchange."""
+    PLUGIN, RUN, extra = lammps_variant("cpu")
+    _fold_case(tmp_path, True)
+    script = f"""units metal
+atom_style atomic
+boundary p p p
+atom_modify map array
+read_data data.lmp
+change_box all triclinic
+plugin load {PLUGIN}
+pair_style turbomace {model_path()} precision {precision} {extra}
+pair_coeff * * H C O
+neighbor 2.0 bin
+neigh_modify every 1 delay 0 check yes
+velocity all create 3000.0 3 mom yes rot no
+timestep 0.0005
+fix npt all npt temp 3000.0 3000.0 0.05 tri 0.0 0.0 0.2
+compute vir all pressure NULL virial
+compute sa all stress/atom NULL virial
+thermo_style custom step pe c_vir[1] c_vir[2] c_vir[3] c_vir[4] c_vir[5] c_vir[6] xy
+thermo_modify format float %.17g
+thermo 1
+run 40
+write_dump all custom final.dump id fx fy fz c_sa[1] c_sa[2] c_sa[3] c_sa[4] c_sa[5] c_sa[6] modify sort id format float %.17g
+"""
+    monkeypatch.setenv("TM_LAMMPS_PROFILE", "1")
+    rows, final, graphs, edges, ghosts, lists = {}, {}, {}, {}, {}, {}
+    for skin in ("2", None):
+        monkeypatch.delenv("TM_LAMMPS_SKIN", raising=False) if skin is None else monkeypatch.setenv("TM_LAMMPS_SKIN", skin)
+        out, err = run_lammps(tmp_path, ranks, script, RUN, stderr=True)
+        rows[skin] = np.array([[float(v) for v in l.split()] for l in out.splitlines()
+                               if len(l.split()) == 9 and l.split()[0].isdigit()])
+        final[skin] = np.loadtxt(tmp_path / "final.dump", skiprows=9)
+        rec = [l.split() for l in err.splitlines() if "turbomace lammps profile" in l]
+        assert len(rec) == ranks, err[-2000:]
+        graphs[skin], edges[skin], ghosts[skin] = (sum(int(r[r.index(k) + 1]) for r in rec)
+                                                   for k in ("builds", "edges", "ghosts"))
+        lists[skin] = int([l for l in out.splitlines() if "Neighbor list builds" in l][-1].split("=")[1].split()[0])
+    assert lists["2"] == lists[None] and graphs[None] > graphs["2"] and edges[None] < 0.8 * edges["2"], (lists, graphs, edges)
+    assert ghosts[None] < 0.8 * ghosts["2"] if ranks > 1 else ghosts[None] == 0, ghosts
+    assert rows[None].shape == rows["2"].shape == (41, 9)
+    rel = 1e-9 if precision == "fp64" else 2e-4
+    for a, b in [*zip(rows["2"].T, rows[None].T), (final["2"][:, 1:4], final[None][:, 1:4]), (final["2"][:, 4:], final[None][:, 4:])]:
+        assert np.abs(a - b).max() <= rel * max(1.0, np.abs(a).max()), (np.abs(a - b).max(), np.abs(a).max())
+
+
+@pytest.mark.parametrize("ranks", [1, 4])
+def test_lammps_cpu_near_pairs_follow_the_atoms(tmp_path, monkeypatch, model_path, ranks):
+    """Atoms that fly 0.8 A in random directions through a box that shrinks and shears, in 50 steps under a list with a
+    skin of 5 A that LAMMPS never rebuilds: many pairs that the first choice left out come inside the cutoff, on several
+    ranks with ghosts that were not exchanged before. Energy, forces and virial equal turbomace.compute on the positions
+    and box of the step. On one rank the list has enough pairs for the threads to share them."""
+    PLUGIN, RUN, extra = lammps_variant("cpu")
+    from ase import Atoms, units
+    from ase.io import write
+    from ase.neighborlist import neighbor_list
+    from support.lammps_helpers import BAR
+    from turbomace import load
+
+    atoms = lammps_structure()
+    way = np.random.default_rng(3).normal(size=(len(atoms), 3))
+    atoms.set_velocities(way / np.linalg.norm(way, axis=1)[:, None] * 0.8 / (50 * units.fs))
+    write(tmp_path / "data.lmp", atoms, format="lammps-data", specorder=["H", "C", "O"], masses=True, velocities=True,
+          units="metal")
+    monkeypatch.setenv("TM_LAMMPS_PROFILE", "1")
+    out, err = run_lammps(tmp_path, ranks, f"""units metal
+atom_style atomic
+boundary p p p
+atom_modify map array
+read_data data.lmp
+change_box all triclinic
+plugin load {PLUGIN}
+pair_style turbomace {model_path()} precision fp64 {extra}
+pair_coeff * * H C O
+neighbor 5.0 bin
+neigh_modify every 1 delay 0 check yes one 20000 page 2000000
+timestep 0.001
+fix fly all nve/noforce
+fix box all deform 20 x scale 1.02 z scale 0.95 xy delta 0.4 remap x
+compute vir all pressure NULL virial
+thermo_style custom step pe c_vir[1] c_vir[2] c_vir[3] c_vir[4] c_vir[5] c_vir[6] lx ly lz xy xz yz
+thermo_modify format float %.17g
+thermo 10
+dump d all custom 10 f.*.dump id x y z fx fy fz
+dump_modify d sort id format float %.17g
+run 50
+""", RUN, stderr=True)
+    assert [l for l in out.splitlines() if "Neighbor list builds" in l][-1].split("=")[1].split()[0] == "0"
+    rec = [l.split() for l in err.splitlines() if "turbomace lammps profile" in l]
+    assert len(rec) == ranks and all(int(r[r.index("builds") + 1]) >= 3 for r in rec), err[-2000:]
+    model = load(model_path(), device="cpu", precision="fp64")
+    pairs = {}
+    for row in np.array([[float(v) for v in l.split()] for l in out.splitlines()
+                         if len(l.split()) == 14 and l.split()[0] in ("0", "10", "30", "50")]):  # the box changes after 20 and 40
+        d = np.loadtxt(tmp_path / f"f.{int(row[0])}.dump", skiprows=9)
+        lx, ly, lz, xy, xz, yz = row[8:]
+        at = Atoms(atoms.numbers, d[:, 1:4], cell=[[lx, 0, 0], [xy, ly, 0], [xz, yz, lz]], pbc=True)
+        i, j, S = neighbor_list("ijS", at, model.r_max + 0.5 * (row[0] == 0))  # the atoms keep their images
+        pairs[int(row[0])] = {*zip(i.tolist(), j.tolist(), map(tuple, S.tolist()))}
+        ref = model.compute(at)
+        F, S = np.asarray(ref["forces"]), np.asarray(ref["stress"]).reshape(3, 3)
+        p = -np.array([S[0, 0], S[1, 1], S[2, 2], S[0, 1], S[0, 2], S[1, 2]]) * BAR
+        assert abs(row[1] - float(np.sum(ref["energy"]))) < 1e-10 * len(at) * max(1.0, abs(row[1]) / len(at)), row[0]
+        assert np.abs(d[:, 4:7] - F).max() < 1e-10 * max(1.0, np.abs(F).max()), row[0]
+        assert np.abs(row[2:8] - p).max() < max(1e-6, 1e-11 * np.abs(p).max()), (row[0], row[2:8], p)
+    assert sorted(pairs) == [0, 10, 30, 50] and len(pairs[50] - pairs[0]) > 100
+
+
 def _cuda_fold_script(plugin, model, precision, extra, case, atom_virials):
     """NPT with rebuilds in the box of `case`; the thermo columns are the energy, the virial and the reduced sums."""
     slab = case == "slab"

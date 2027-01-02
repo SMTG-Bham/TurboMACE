@@ -59,7 +59,7 @@ Omit an edge only if its reference distance exceeds the cutoff plus
 both radii and an additional 1e-6 Å for rounding. Keep the original
 half-skin check. A later radius violation or cell change prevents reuse.
 
-[Verlet.prunePair](../../proofs/Verlet.lean) proves the bound in exact
+[Verlet.prunePair](https://github.com/SMTG-Bham/TurboMACE/blob/1d37e3a67/proofs/Verlet.lean) proves the bound in exact
 arithmetic given the displacement inequality. The reference positions
 and distances are rounded and the filtered graph can change floating-point
 reduction order. The cutoff, spline fitting and validation are unchanged.

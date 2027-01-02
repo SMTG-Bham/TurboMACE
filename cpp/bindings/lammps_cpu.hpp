@@ -228,29 +228,49 @@ inline void tm_fold_images(const tm_halo_spec* halo, int64_t nlocal, int64_t ngh
                        halo && ns < s.send_off.back() ? halo->send_rows + s.send_off.back() : nullptr);
   s.c_recv_rows.resize(size_t(r1 - r0));
   for (int64_t k = r0; k < r1; ++k) s.c_recv_rows[size_t(k - r0)] = crow[size_t(halo->recv_rows[k])];
+  // Blocks of edges on all threads: first the number of folded edges in each block, then the edges.
   s.c_sender.resize(size_t(E));
-  s.img_edge.clear();
-  s.img_ghost.clear();
-  s.img_owner.clear();
-  for (int64_t k = 0; k < E; ++k) {
-    const int32_t snd = sender[k], rcv = receiver[k];
-    if (snd < 0 || snd >= N || rcv < 0 || rcv >= nlocal)
-      throw std::runtime_error("edge rows out of range (senders are rows, receivers owned rows)");
-    if (crow[size_t(snd)] >= 0) {
-      s.c_sender[size_t(k)] = crow[size_t(snd)];
-    } else if (owner[size_t(snd)] >= 0) {
-      s.c_sender[size_t(k)] = owner[size_t(snd)];
-      s.img_edge.push_back(k);
-      s.img_ghost.push_back(snd);
-      s.img_owner.push_back(owner[size_t(snd)]);
-    } else {
-      throw std::runtime_error("ghost row " + std::to_string(snd) + " is a neighbour but not in the halo");
+  s.shifts.resize(size_t(std::max<int64_t>(E, 1)) * 3);
+  const int64_t width = 8192, blocks = (E + width - 1) / width;
+  std::vector<int64_t> images(size_t(blocks) + 1, 0), bad(size_t(blocks), -1);
+#ifdef TURBOMACE_OPENMP
+#pragma omp parallel for schedule(static) if (blocks > 4)
+#endif
+  for (int64_t b = 0; b < blocks; ++b)
+    for (int64_t k = b * width; k < std::min(E, (b + 1) * width); ++k) {
+      const int32_t snd = sender[k], rcv = receiver[k];
+      if (snd < 0 || snd >= N || rcv < 0 || rcv >= nlocal || (crow[size_t(snd)] < 0 && owner[size_t(snd)] < 0)) {
+        bad[size_t(b)] = k;
+        break;
+      }
+      s.c_sender[size_t(k)] = crow[size_t(snd)] >= 0 ? crow[size_t(snd)] : owner[size_t(snd)];
+      images[size_t(b) + 1] += crow[size_t(snd)] < 0;
+      for (int c = 0; c < 3; ++c) s.shifts[size_t(3 * k + c)] = 0.0;
     }
-  }
+  for (const int64_t k : bad)
+    if (k >= 0) {
+      if (sender[k] < 0 || sender[k] >= N || receiver[k] < 0 || receiver[k] >= nlocal)
+        throw std::runtime_error("edge rows out of range (senders are rows, receivers owned rows)");
+      throw std::runtime_error("ghost row " + std::to_string(sender[k]) + " is a neighbour but not in the halo");
+    }
+  for (int64_t b = 0; b < blocks; ++b) images[size_t(b) + 1] += images[size_t(b)];
+  s.img_edge.resize(size_t(images.back()));
+  s.img_ghost.resize(size_t(images.back()));
+  s.img_owner.resize(size_t(images.back()));
+#ifdef TURBOMACE_OPENMP
+#pragma omp parallel for schedule(static) if (blocks > 4)
+#endif
+  for (int64_t b = 0; b < blocks; ++b)
+    for (int64_t k = b * width, at = images[size_t(b)]; k < std::min(E, (b + 1) * width); ++k) {
+      const int32_t snd = sender[k];
+      if (crow[size_t(snd)] >= 0) continue;
+      s.img_edge[size_t(at)] = k;
+      s.img_ghost[size_t(at)] = snd;
+      s.img_owner[size_t(at++)] = owner[size_t(snd)];
+    }
   s.c_species.resize(size_t(s.n_crow));
   for (int64_t r = 0; r < s.n_crow; ++r) s.c_species[size_t(r)] = species[s.c_row[size_t(r)]];
   s.system.assign(size_t(std::max<int64_t>(s.n_crow, 1)), 0);
-  s.shifts.assign(size_t(std::max<int64_t>(E, 1)) * 3, 0.0);
 }
 
 inline void tm_fold_shifts(const std::vector<int32_t>& fold_sender, int64_t E, const double* x, const int32_t* sender,

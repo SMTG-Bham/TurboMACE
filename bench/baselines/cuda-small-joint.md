@@ -15,8 +15,8 @@ kernel. All previous dispatches remain available. Sparse inputs, explicit
 overrides, deterministic calls, halos, tiles and checkpointing retain
 their previous paths. Neither spline fitting nor validation changes.
 
-The exact algebra is in [AngularReceiver.lean](../../proofs/AngularReceiver.lean)
-and [ReceiverRadial.lean](../../proofs/ReceiverRadial.lean). The joint
+The exact algebra is in [AngularReceiver.lean](https://github.com/SMTG-Bham/TurboMACE/blob/1d37e3a67/proofs/AngularReceiver.lean)
+and [ReceiverRadial.lean](https://github.com/SMTG-Bham/TurboMACE/blob/1d37e3a67/proofs/ReceiverRadial.lean). The joint
 contraction distributes common factors over sums. Floating-point sums
 and atomic updates can round differently. Check both models with
 `python -m pytest -q tests/backends/cuda/test_cuda_sm80_joint.py -k dense`.

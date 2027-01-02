@@ -139,8 +139,8 @@ def flush_tiny_weights(program, *, enabled=None):
 
     Weight decay leaves weights of 1e-90 to 1e-130 behind channels that training did not use. Products of three
     of them are subnormal, which a CPU computes 10 to 100 times slower. Each weight of at most 2**-150 is 30 orders
-    of magnitude below the rounding of a sum with weights of one (proofs/TinyWeights.lean). TM_FLUSH_SUBNORMAL=0
-    keeps them, like the subnormal weights that an engine sets to zero itself.
+    of magnitude below the rounding of a sum with weights of one (docs/guide/compute.md links the proof).
+    TM_FLUSH_SUBNORMAL=0 keeps them, like the subnormal weights that an engine sets to zero itself.
     """
     if enabled is None:
         enabled = not env_str("TM_FLUSH_SUBNORMAL").startswith("0")
@@ -171,8 +171,8 @@ def prune_zero_projection(program, double=False):
     2**-150. Then also require two of the killed components in every dropped monomial,
     as a scalar has from rotations. Every dropped term of the energy and of its
     derivatives has two such weights as factors, so it is at most 2**-300 of what a term
-    with weights of one would be (proofs/TinyWeights.lean). The weights of MACE-MP-0 are
-    below 1e-96, and its energies, forces and stresses keep all their bits.
+    with weights of one would be (docs/guide/compute.md links the proof). The weights of
+    MACE-MP-0 are below 1e-96, and its energies, forces and stresses keep all their bits.
     """
     ops = program.ops
     for i in range(len(ops) - 2):

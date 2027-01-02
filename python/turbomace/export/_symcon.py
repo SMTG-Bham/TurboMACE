@@ -10,8 +10,8 @@ def compact_symcon(mono, uidx, weights):
     """Keep referenced rows and their parents, in original order.
 
     Input monomials are unique, prefix-closed and padded with -1. The two
-    selectors map new indices back to old ones (proofs/Symcon.lean). Never
-    inspect weight values or change the order of the coefficient stream.
+    selectors map new indices back to old ones (docs/accuracy.md links the proof).
+    Never inspect weight values or change the order of the coefficient stream.
     """
     used = np.unique(uidx[:, 1])
     ks = np.unique(uidx[:, 2])
