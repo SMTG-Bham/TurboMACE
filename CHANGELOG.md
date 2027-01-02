@@ -319,20 +319,21 @@
   digits. Set `TM_BONDS_FUSED=0` to compare.
 
 - The [three-body term of D3 and D4 on the CPU](docs/guide/dispersion.md#cpu-performance)
-  takes about half the time and no longer builds a neighbour list. That is most
-  of the time of D4. Its results agree with the previous ones to rounding and no
-  longer depend on the number of threads. Set `TM_ATM_SIMD=2` for the previous
-  kernel.
+  runs 2 to 4 times as fast for crystals and water on nodes with 72 and 96 Xeon
+  cores, and it no longer builds a neighbour list. It takes most of the time of
+  D4, which runs about twice as fast. Results agree with the previous ones to
+  rounding, and the term no longer depends on the number of threads. Set
+  `TM_ATM_SIMD=2` for the previous kernel.
 
 - [D3 and D2 dispersion on the CPU](docs/guide/dispersion.md#cpu-performance)
   no longer build neighbour lists. Periodic systems of a few hundred atoms with
   Becke-Johnson damping sum over atom pairs and their periodic images. Larger
   ones, molecules and the other forms of damping sort the atoms into columns,
-  where the neighbours of an atom lie next to each other. On two Xeon Platinum 8568Y+ (96 cores), D3 takes 4.4 instead of
-  20.2 ms for 5,184 atoms of water, in 0.2 instead of 1.8 GB, and with zero
-  damping 3.6 instead of 22.5 ms for 2,560 atoms of SrTiO₃. Energies and forces
-  agree with the lists to rounding. Set `TM_D3_LIST=1` and `TM_D3_IMAGES=0` for
-  the lists.
+  where the neighbours of an atom lie next to each other. On two Xeon Platinum
+  8568Y+ (96 cores), D3 takes 4.4 instead of 20.2 ms for 5,184 atoms of water, in
+  0.2 instead of 1.8 GB, and with zero damping 3.6 instead of 22.5 ms for 2,560
+  atoms of SrTiO₃. Energies and forces agree with the lists to rounding. Set
+  `TM_D3_LIST=1` and `TM_D3_IMAGES=0` for the lists.
 
 - CUDA models evaluate D3 dispersion with Becke-Johnson damping for a whole
   batch in one set of kernels, without neighbour lists, when no structure has
