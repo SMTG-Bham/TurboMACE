@@ -36,12 +36,32 @@ Measured on one 80 GB A100 (SrTiO₃, MACE-OMAT-0 medium, energy, forces and str
 
 Later versions run wide layers in blocks of atoms, and make the spherical harmonics block by block where memory is short. The largest untiled cell is then 60 to 67% larger than before on a B200 and on a 40 GB A100 with MACE-MPA-0. The table has the older numbers for untiled calls.
 
-Near the limit, a tiled call keeps about 2.6 KB per atom in pinned host memory (65.9 GB at 25.7 million atoms), so the node needs that much free RAM as well. See [Performance](../performance.md#single-gpu-capacity-and-multi-gpu-scaling) for the protocol.
+Near the limit, a tiled call keeps about 2.6 KB per atom in pinned host memory (65.9 GB at 25.7 million atoms), so the node needs that much free RAM as well. Smaller cells in tiles usually need none. With MACE-MPA-0 on a B200 (183 GB), these are cells of up to 34.3 million atoms in fp32 and 18.3 million in fp64. 43.1 and 22.5 million atoms then needed 88 and 92 GB of host memory. See [Performance](../performance.md#single-gpu-capacity-and-multi-gpu-scaling) for the protocol.
 
 - Only CUDA tiles automatically. On AMD GPUs, set a positive `model.engine.tile_rows`; see [Run on AMD GPUs with HIP](hip.md). CPU and Metal engines do not tile.
 - Polar models tile up to the long-range stage, which handles the whole structure at once.
 - Alchemical composition scans run untiled.
 - To check or override the choice, use `auto_tile`, `tile_rows`, `keep_tiles` and `host_offload` in [Engine settings](../reference/configuration.md#engine-settings).
+
+### Leave GPU memory for other work
+
+A cell that fits on the GPU without tiles can run in tiles too. It then leaves most of the memory to other programs and takes 11 to 33% longer:
+
+```python
+model.engine.tile_rows = 32768  # atoms per tile
+model.engine.keep_tiles = 0     # compute the first layer again instead of keeping it
+```
+
+Measured on a B200 (SrTiO₃, MACE-MPA-0 medium, energy, forces and stress, a new neighbour list in every call):
+
+| Settings | fp32, 486,680 atoms | fp64, 196,520 atoms |
+| --- | --- | --- |
+| Default, without tiles | 195 ms, 19.9 GiB | 134 ms, 17.9 GiB |
+| `tile_rows = 32768` | 225 ms, 10.7 GiB | 149 ms, 10.2 GiB |
+| `tile_rows = 32768`, `keep_tiles = 0` | 236 ms, 6.8 GiB | 158 ms, 7.0 GiB |
+| `tile_rows = 8192`, `keep_tiles = 0` | 260 ms, 5.7 GiB | 166 ms, 5.0 GiB |
+
+The memory is the peak of the whole GPU, with what CUDA itself takes. Energies are equal, and forces differ by rounding: at most 1.2 × 10⁻⁶ eV/Å in fp32 and 7 × 10⁻¹⁵ eV/Å in fp64.
 
 ## Run distributed dynamics
 

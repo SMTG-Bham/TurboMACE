@@ -2410,7 +2410,7 @@ struct CConv : COp {
       return !short_mixed_basis || (z == 1 && E.live() <= 64 * E.g.N) || (z == 3 && E.live() >= 64 * E.g.N);
     };
     if (bs.epoch == E.graph_epoch) return eligible(bs.Z);
-    const auto& ep = E.gv.elem_ptr_h;
+    const auto& ep = tile_rows ? E.g.elem_ptr_h : E.gv.elem_ptr_h;
     if (ep.size() != size_t(E.n_elements) + 1 || ep.back() != E.g.N) return false;
     std::vector<int32_t> active;
     for (int e = 0; e < E.n_elements; ++e)
@@ -2658,7 +2658,8 @@ struct CConv : COp {
   }
   int64_t lists_held() const override { return int64_t((bs.perm.n + bs.seg.n) * sizeof(int32_t)); }
   void release_lists(CudaEngineImpl& E) override {
-    if (!lists_held()) return;
+    // (tiles that group their own edges have lists of their size, basis_seg_now)
+    if (bs.perm.n <= size_t(E.tile_max_edges) && bs.seg.n <= size_t(E.active_tile_rows * (bs.Z + 1))) return;
     bs.perm = DBuf<int32_t>();
     bs.seg = DBuf<int32_t>();
     E.stale_graph();
@@ -2694,9 +2695,55 @@ struct CConv : COp {
     const int64_t n = N * bs.nY * z * bs.Kp;
     return basis_fixed_mb() > 0 && n * int64_t(sizeof(fp)) > (basis_fixed_mb() << 20) ? 0 : n;
   }
+  // Cells in tiles (TM_TILE_BASIS; 0 off): the path in every tile of the first layer. Its output and that output's
+  // gradient are unused when the linear makes the products, so their tile buffers hold P, a block of the tile's rows at a
+  // time (tile_rows). h_z, Q and G are those of the whole graph, as a tile may lack one of its elements. The choice
+  // depends on the call only: every tile takes the path or none does, and the backward pass follows the forward pass.
+  int64_t tile_rows = 0;  // rows of P in the current tile's blocks, 0: not a tile on this path
+  bool tile_on = false;   // this call's tiles take the path
+  bool tile_basis(const CudaEngineImpl& E, int64_t rows) const override {
+    static const bool on = env_on("TM_TILE_BASIS");
+    if (!on || !bs.ok || E.tsegs.empty() || rows <= 0 || E.alch || E.halo.on || !basis_folds(E) ||
+        basis_fixed_mb() == 0 || E.g.N < basis_floor(E)) return false;
+    const bool local = std::any_of(E.tsegs.begin(), E.tsegs.end(), [&](const auto& ts) {
+      return std::find(ts.local.begin(), ts.local.end(), out) != ts.local.end() &&
+             std::find(ts.keep.begin(), ts.keep.end(), out) == ts.keep.end();
+    });
+    if (!local) return false;
+    const auto& ep = E.g.elem_ptr_h;
+    if (ep.size() != size_t(E.n_elements) + 1 || ep.back() != E.g.N) return false;
+    int64_t z = 0;
+    for (int e = 0; e < E.n_elements; ++e) z += ep[size_t(e) + 1] > ep[size_t(e)];
+    return z > 0 && z <= basis_zmax() && tile_block(rows, z) > 0;
+  }
+  // the rows of P that the output of the largest tile has room for
+  int64_t tile_block(int64_t rows, int64_t Z) const {
+    return rows * host.ir_out.dim / (bs.nY * Z * (bs.projected ? 64 : bs.Kp));
+  }
+  bool tile_now(CudaEngineImpl& E) {
+    tile_rows = 0;
+    tile_on = tile_basis(E, E.active_tile_rows) && E.h_bound != in[0] &&
+              std::none_of(E.h_list.begin(), E.h_list.end(), [&](const auto& h) { return h.v == in[0]; });
+    if (!tile_on) return false;
+#if !defined(__HIPCC__)
+    if (bs.projected) restore_basis(E);  // (the projection is that of a whole graph's distances)
+#endif
+    tile_rows = E.active_tile_rows;
+    if (!basis_select(E, basis_zmax(), false)) return tile_rows = 0, tile_on = false;
+    tile_split(E);
+    bs.seg_now = basis_seg_now(E);
+    return true;
+  }
+  void tile_split(const CudaEngineImpl& E) {  // the current tile's rows in even blocks
+    const int64_t n = std::max<int64_t>(E.gv.N, 1), cap = tile_block(E.active_tile_rows, bs.Z), blocks = (n + cap - 1) / cap;
+    tile_rows = (n + blocks - 1) / blocks;
+  }
+  int64_t block_of_rows() const { return tile_rows ? tile_rows : work_rows; }  // (0: P holds all rows)
+  bool tile_dv() const override { return tile_on; }
   size_t workspace_bytes() const override { return bs.P.own.n * sizeof(fp); }
-  void basis_grad_room() {  // the backward's first use of P
-    if (!bs.arena) return;
+  void basis_grad_room(CudaEngineImpl& E) {  // the backward's first use of P
+    if (tile_rows) bs.P.view(E.val(out).grad.p, size_t(tile_rows * bs.nY * bs.Z * bs.Kp));
+    if (tile_rows || !bs.arena) return;
     if (!work_bwd) throw std::logic_error("conv basis: a backward without its workspace");
     bs.P.view(work_bwd, bs.P.n);
   }
@@ -2831,12 +2878,18 @@ struct CConv : COp {
   bool basis_seg_now(CudaEngineImpl& E) {
     const int env = basis_seg_env();
     if (env == 0 || bs.Z > 31 || E.g.E >= (int64_t(1) << 31)) return false;
-    if (env < 0 && (bs.Z < 2 || (E.gv.N < 2000 && !medium_basis(E)))) return false;
-    const size_t ns = size_t(E.gv.N) * size_t(bs.Z + 1);
-    if (bs.perm.n < size_t(E.g.E) || bs.seg.n < ns) {
+    if (env < 0 && (bs.Z < 2 || ((tile_rows ? E.active_tile_rows : E.gv.N) < 2000 && !medium_basis(E)))) return false;
+    const size_t ns = size_t(tile_rows ? E.active_tile_rows : E.gv.N) * size_t(bs.Z + 1);
+    const size_t ne = size_t(std::max<int64_t>(tile_rows ? E.tile_max_edges : E.g.E, 1));
+    if (bs.perm.n < ne || bs.seg.n < ns) {
       try {
-        bs.perm.ensure(size_t(std::max<int64_t>(E.g.E, 1)));
-        bs.seg.ensure(ns);
+        if (tile_rows) {
+          bs.perm.ensure_exact(ne);
+          bs.seg.ensure_exact(ns);
+        } else {
+          bs.perm.ensure(ne);
+          bs.seg.ensure(ns);
+        }
       } catch (const std::exception&) {
         cudaGetLastError();
         bs.perm = DBuf<int32_t>();
@@ -2866,11 +2919,13 @@ struct CConv : COp {
     const int32_t* const species = E.gv.species.p + basis_r0;
     const int64_t warps = Nn * bs.Z * J;
     const unsigned nb = unsigned((warps + 3) / 4);
-    const int32_t* perm = bs.seg_now ? bs.perm.p : nullptr;
-    if (!grad && perm && !basis_r0) {  // (all rows at once)
+    // (a tile's list starts at its first edge, and the next tile's takes its place: the backward pass makes it again)
+    int32_t* const edges = bs.seg_now ? bs.perm.p - (tile_rows ? E.row_ptr_h[size_t(E.gv.n0)] : 0) : nullptr;
+    const int32_t* perm = edges;
+    if ((!grad || tile_rows) && perm && !basis_r0) {  // (all rows at once)
       k_basis_seg<<<nblocks(E.gv.N * 32, 128), 128, 0, E.stream>>>(E.gv.N, bs.Z, sp, E.gv.rows(), E.gv.sender.p,
                                                                   E.gv.species_all.p, E.gv.species.p, E.gv.r.p,
-                                                                  bs.zmap.p, bs.seg.p, bs.perm.p);
+                                                                  bs.zmap.p, bs.seg.p, edges);
       if (bs.seg_calls++ == 0 && env_flag("TM_DEBUG"))
         fprintf(stderr, "conv basis: edges grouped by sender element (%d elements)\n", bs.Z);
     }
@@ -2878,7 +2933,9 @@ struct CConv : COp {
     // (the general backward reads the groups only in fp64. SM100 below uses them in both precisions.
     // On A100, the original grouped fp32 k_basis_bwd takes more registers, MACE-MP-0's
     // 77 -> 88, one block fewer per SM, and is 6-12% slower on Si 32 768 and BaTiO3 20 480 than the scan, A100)
-    const bool dv = grad && E.dv_on && NYT == bs.nY;  // (TM_CONV_BWD_FUSE: dE/dvec straight into the engine's)
+    const bool dv = grad && (tile_rows ? E.tile_dv : E.dv_on) && NYT == bs.nY;  // (TM_CONV_BWD_FUSE: dE/dvec straight into the engine's)
+    // every row of the graph, or a tile of them: the elements are those of the whole graph either way
+    const bool whole = tile_rows || (E.gv.N == E.g.N && !E.geo_tiled);
     using RD = std::conditional_t<std::is_same_v<fp, double>, double, float>;  // (dv_f64: double)
     auto bwd = perm && std::is_same_v<fp, double>
                    ? (dv ? k_basis_bwd<NYT, KPL, true, true> : k_basis_bwd<NYT, KPL, true>)
@@ -2886,7 +2943,7 @@ struct CConv : COp {
                          : k_basis_bwd<NYT, KPL, false>);
     dim3 grid(nb);
     const bool dmma = sizeof(fp) == 8 && E.sm100 && conv_atomic_env() && !jenv &&
-                      E.gv.N == E.g.N && !E.halo.on && !E.geo_tiled && !E.repeated_weights && !E.alch;
+                      whole && !E.halo.on && !E.repeated_weights && !E.alch;
     if constexpr (std::is_same_v<fp, float> && NYT == 16 && KPL == 2) {
       // Specialise the existing split for each (receiver, species) warp group.
       // The packed radial reduction also covers dense shells without a permutation.
@@ -2953,8 +3010,7 @@ struct CConv : COp {
       // basis_select counts the species in this complete view. A previous
       // graph can leave extra species in the prepared spline tables.
       const bool single = bs.Z == 1 && (sizeof(fp) == 4 || E.present.size() == 1);
-      if (E.sm100 && single && !perm && E.gv.N >= 4096 &&
-          E.gv.N == E.g.N && !E.halo.on && !E.geo_tiled && !E.repeated_weights && !E.alch) {
+      if (E.sm100 && single && !perm && E.gv.N >= 4096 && whole && !E.halo.on && !E.repeated_weights && !E.alch) {
         if (!grad) fwd = k_basis_fwd<NYT, KPL, false, false, true>;
         if constexpr (sizeof(fp) == 8) {
           if (dv && J == 1)
@@ -3092,7 +3148,7 @@ struct CConv : COp {
     else
       bwd<<<grid, 128, 0, E.stream>>>(Nn, bs.Z, J, sp, rows, E.gv.sender.p, E.gv.species_all.p,
                                     species, E.gv.r.p, Yv.data.p, bs.zmap.p, bs.bt.p, bs.Kp, bs.P.p, Yv.grad.p,
-                                    E.val(E.r_id).grad.p, seg, perm, bs.zel.p, E.g.vec.p, dv ? E.g_vec.p : nullptr, loc);
+                                    E.val(E.r_id).grad.p, seg, perm, bs.zel.p, E.edge_vec(), dv ? E.edge_dvec() : nullptr, loc);
     if (grad && dv) E.dv_first = false;  // (added to: a later fused writer must add too)
   }
   template <int NYT>
@@ -3196,10 +3252,11 @@ struct CConv : COp {
   // h_z, Q and the folded G for the elements with nodes in this call, when one of them has none yet (h_z is a
   // per-element constant: the input is embed -> linear of the species)
   void basis_hzq(CudaEngineImpl& E) {
-    const int64_t N = E.gv.N, C = host.C, ZK = int64_t(bs.Z) * bs.Kp;
+    const int64_t N = tile_rows ? E.g.N : E.gv.N, C = host.C, ZK = int64_t(bs.Z) * bs.Kp;
     if (bs.ready) return;
     const int np = int(host.ins.size());
-    k_basis_hz<<<unsigned((N + 7) / 8), 256, 0, E.stream>>>(N, int(C), E.val(in[0]).data.p, E.gv.species.p, bs.zmap.p,
+    k_basis_hz<<<unsigned((N + 7) / 8), 256, 0, E.stream>>>(N, int(C), E.val(in[0]).data.p,
+                                                           tile_rows ? E.g.species.p : E.gv.species.p, bs.zmap.p,
                                                            bs.hz.p);
     const int64_t nq = int64_t(np) * ZK * C;
     k_basis_q<<<unsigned((nq + 255) / 256), 256, 0, E.stream>>>(np, bs.Z, bs.K, bs.Kp, bs.ncol, int(C), bs.X.p,
@@ -3296,10 +3353,11 @@ struct CConv : COp {
   }
   template <class Run>
   void basis_blocks(CudaEngineImpl& E, Run&& run) {
-    if (!work_rows) return run();
-    for (int64_t r0 = 0; r0 < E.gv.N; r0 += work_rows) {
+    const int64_t rows = block_of_rows();
+    if (!rows) return run();
+    for (int64_t r0 = 0; r0 < E.gv.N; r0 += rows) {
       basis_r0 = r0;
-      basis_rn = std::min<int64_t>(work_rows, E.gv.N - r0);
+      basis_rn = std::min<int64_t>(rows, E.gv.N - r0);
       if (E.sph_rows) E.sph_block(r0, r0 + basis_rn);
       run();
     }
@@ -3323,7 +3381,7 @@ struct CConv : COp {
       if (write[b] == 1) CK(cudaMemsetAsync(Yo + N * io.b[b].off, 0, sizeof(fp) * size_t(N * io.block_dim(int(b))), E.stream));
     int scaled = 0;  // whether the products scaled by the node_div: 1 no, 2 yes
     basis_blocks(E, [&] {
-      if (work_rows) basis_edges(E, false);
+      if (block_of_rows()) basis_edges(E, false);
       std::vector<char> first = write;
       std::vector<LinGemm> lg;  // all products in one launch (#763), the pairs into one block summed in registers
       for (size_t q = 0; q < bs.fpairs.size(); ++q) {
@@ -3362,9 +3420,13 @@ struct CConv : COp {
   }
   // the linear's backward: dE/dP = dE/dout_linear Gt into P's buffer (harmonic blocks no pair reads: zero)
   bool basis_fold_bwd(CudaEngineImpl& E) {
+    if (tile_on) {  // (each tile's backward pass clears what the forward pass of all tiles set)
+      bs.fwd = bs.folded = true;
+      tile_split(E);
+    }
     if (!bs.fwd || !bs.folded) return false;
     if (projected_live) { projected_launch(E, true); return true; }
-    basis_grad_room();
+    basis_grad_room(E);
     const int64_t N = E.gv.N, ZK = int64_t(bs.Z) * bs.Kp;
     const Irreps& io = *bs.lf.ir_out;
     const fp* GY = E.val(bs.lin->out).grad.p;
@@ -3409,7 +3471,7 @@ struct CConv : COp {
                      basis_rows(E, I.sh_off, n0, d), !once);
         });
       }
-      if (work_rows) basis_edges(E, true);
+      if (block_of_rows()) basis_edges(E, true);
     });
     bs.dp_ready = true;
     return true;
@@ -3524,15 +3586,19 @@ struct CConv : COp {
   // forward: P from the edges, Q from this call's H, then out[block of path] = P[rows of l] Qf[path]
   bool basis_forward(CudaEngineImpl& E, bool hx) {
     bs.fwd = projected_live = false;
-    if (projected_forward(E, hx)) return true;
-    if (!basis_now(E, hx)) return false;
+    if (tile_now(E)) {
+      bs.P.view(E.val(out).data.p, size_t(tile_rows * bs.nY * bs.Z * bs.Kp));
+      if (!bs.P.p) throw std::logic_error("conv basis: a tile without room for its products");
+      bs.folded = true;
+    } else if (projected_forward(E, hx)) return true;
+    else if (!basis_now(E, hx)) return false;
     const int64_t N = E.gv.N, C = host.C, ZK = int64_t(bs.Z) * bs.Kp;
     int np = int(host.ins.size());
-    bs.folded = basis_folds(E);
+    if (!tile_rows) bs.folded = basis_folds(E);
     if (bs.projected && (!bs.folded || bs.elements != E.present)) return false;
     if (work_rows && !bs.folded) return false;
     basis_hzq(E);
-    if (!work_rows) basis_edges(E, false);
+    if (!block_of_rows()) basis_edges(E, false);
     if (bs.folded) {  // (the linear's hook does the products, into its output)
       bs.fwd = true;
       if (E.fwd_schedule.enabled() && E.fwd_schedule.select(E) == Schedule::Basis &&
@@ -3576,11 +3642,11 @@ struct CConv : COp {
     if (bs.folded) {  // dE/dP from the linear's hook
       if (!bs.dp_ready) throw std::runtime_error("conv basis: the folded linear's backward did not run");
       bs.dp_ready = false;
-      if (!work_rows) basis_edges(E, true);  // (else the linear's backward ran them, block by block)
+      if (!block_of_rows()) basis_edges(E, true);  // (else the linear's backward ran them, block by block)
       bs.fwd = false;
       return;
     }
-    basis_grad_room();
+    basis_grad_room(E);
     const int64_t N = E.gv.N, C = host.C, ZK = int64_t(bs.Z) * bs.Kp, nY = bs.nY;
     const fp* GO = E.val(out).grad.p;
     std::vector<LinGemm> lg;  // all products in one launch (#763), the paths into one harmonic block summed in registers
@@ -4000,6 +4066,11 @@ struct CConv : COp {
     // On small, very dense SM100 graphs the compact fp32 reduction
     // can shift stress by 1e-7 eV/A^3. Keep the full gradient there.
     if (automatic && E.sm100 && sizeof(fp) == 4 && E.g.N < 2048 && E.live() > 128 * E.g.N) return false;
+    // A tile of a layer where no other op reads the harmonics. Its own dE/dvec is made from the rows (k_tile_dvec)
+    if (E.y_tiled)
+      return E.geo_tiled && E.tile_y_reads == 1 && E.tile_y_self && !E.dv_y_zeroed && E.sh_lmax == 3 &&
+             E.dv_y_stride == 16 && (E.sm80 || E.sm100) && E.g.N >= 2048 && !E.sh_yzx && !E.checkpoint && !E.lr &&
+             E.grad_out_values.empty() && in[1] == E.Y_id;
     if (!E.dv_on || E.dv_y_zeroed || !E.dv_first || E.sh_lmax != 3 || E.dv_y_stride != 16 ||
         !(E.sm80 || E.sm100) || E.checkpoint || E.active_tile_rows || E.lr ||
         (E.g.N < 2048 && !ampere && !short_basis &&
@@ -8857,6 +8928,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         }
         E.dv_y_stride = 4;
         if (kga == jit_recv_block) E.dv_y_zeroed = true;  // block overwrites the entire compact row
+        if (E.y_tiled) ++E.tile_compact_calls;
         kga = compact;
         if (env_flag("TM_DEBUG")) {
           fprintf(stderr, "conv: compact joint gradient (%s), N=%lld\n", kga == jit_recv_block4 ? "block" : "warp", Nn);
