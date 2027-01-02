@@ -768,10 +768,11 @@ def test_counts_graph_matches_stored_regen(precision, opts, monkeypatch):
         assert rep["regen_active"] == 1 and rep["graph_shifts"] == 0
 
 
+@pytest.mark.parametrize("rows", [0, 128])
 @pytest.mark.parametrize("regen", [1, -1])
-def test_counts_graph_from_the_first_tiled_call(monkeypatch, regen):
-    """With engine.tile_rows every call takes the counts-only graph, with the same bits as from the list: with
-    regen_edges 1, and by itself from _TILED_LIST_ATOMS atoms. TM_COUNTS_GRAPH=0 never."""
+def test_counts_graph_from_the_first_large_call(monkeypatch, regen, rows):
+    """From _COUNTS_GRAPH_ATOMS atoms every call takes the counts-only graph, in tiles or not, with the same bits as from
+    the list. TM_COUNTS_GRAPH=0 never."""
     skip_unless_cuda()
     from support.helpers import make_model, sample_structures
     from turbomace import load
@@ -781,21 +782,18 @@ def test_counts_graph_from_the_first_tiled_call(monkeypatch, regen):
     diamond, triclinic, _ = sample_structures()
     atoms = [diamond * (4, 4, 4), triclinic * (8, 8, 8)]
     model = export_model(make_model())
-    monkeypatch.setattr(model_module, "_TILED_LIST_ATOMS", 256)
-    monkeypatch.setenv("TM_REGEN_ONCE", "0")  # (materialised edges would report no counts-only graph)
-    monkeypatch.setenv("TM_NL_ENGINE", "0")  # (nor would the engine's own search, which takes up to 4,096 atoms)
-    flags, outs = {}, {}
+    monkeypatch.setattr(model_module, "_COUNTS_GRAPH_ATOMS", 256)
+    monkeypatch.setenv("TM_NL_ENGINE", "0")  # (the engine searches up to 4,096 atoms itself)
+    outs = {}
     for env in ("", "0"):
         monkeypatch.setenv("TM_COUNTS_GRAPH", env)
         tm = load(model, device="cuda", precision="fp32")
         e = tm.engine
-        e.regen_edges, e.tile_rows, e.tile_geometry = regen, 128, 1
-        res = []
-        for _ in range(3):
-            res.append(tm.compute(atoms, forces=True, stress=True))
-            res[-1]["counts_only"] = e.memory_report()["graph_counts_only"]
-        flags[env], outs[env] = [r.pop("counts_only") for r in res], res
-    assert flags[""] == [1, 1, 1] and flags["0"] == [0, 0, 0], flags
+        e.regen_edges, e.auto_tile, e.tile_rows, e.tile_geometry = regen, False, rows, 1
+        taken, real = [], tm.prepare_graph_counts
+        monkeypatch.setattr(tm, "prepare_graph_counts", lambda *a, **k: taken.append(1) or real(*a, **k))
+        outs[env] = [tm.compute(atoms, forces=True, stress=True) for _ in range(3)]
+        assert len(taken) == (3 if env == "" else 0)
     for a, b in zip(outs[""], outs["0"]):
         for k in a:
             assert np.array_equal(np.asarray(a[k]), np.asarray(b[k])), k

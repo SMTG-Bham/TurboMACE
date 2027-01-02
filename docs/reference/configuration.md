@@ -617,7 +617,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | Setting | Effect |
 | --- | --- |
 | `TM_AUTO_CKPT=0/1` | Unset for automatic CUDA checkpointing. Use `0` to disable it. Any other set value, including an empty string, forces checkpointing when eligible. |
-| `TM_COUNTS_GRAPH=0/1` | Use stored (0) or counts-only (1) graphs in eligible large CUDA compute calls. By default a cell in tiles takes a counts-only graph from 131,072 atoms: each tile finds its own neighbours, and no list of the whole cell is stored. |
+| `TM_COUNTS_GRAPH=0/1` | Use stored (0) or counts-only (1) graphs in eligible large CUDA compute calls. By default a counts-only graph from 131,072 atoms: the search counts the neighbours and the engine finds them itself, without a stored list. |
 | `TM_COUNTS_OFFLOAD=0` | Ignore prior host offload when choosing a counts-only graph. |
 | `TM_COUNTS_REGEN=0` | Limit edge regeneration after offload materialisation to lazy tile lists. |
 | `TM_DD_COUNTS=0/1` | Use stored (0) or counts-only (1) graphs for CUDA domain decomposition. By default, ranks that keep a cell list for edge regeneration (from 2^20 rows) store their edges when every such rank has room for them (36 bytes per edge plus 2 GiB), and use counts-only graphs from 2^21 rows or when any rank lacks room. |

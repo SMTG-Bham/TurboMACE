@@ -142,48 +142,32 @@ class EngineReserve:
 
 
 def _regen_cells(tm, n_atoms, gate=True):
-    """True when the skin graph keeps the search's cell list for per-tile edge regeneration (large CUDA systems,
+    """True when the skin graph keeps the search's cell list, from which the engine makes the edges (large CUDA systems,
     as :meth:`TurboMACE.compute`); ``TM_MD_REGEN=0`` never. See :func:`_counts_only` for the counts-only graph.
 
     ``gate`` (the drivers): ``TM_MD_REGEN=0`` and anything but a CUDA or HIP :class:`TurboMACE` give ``False`` before the
     engine is read. :meth:`TurboMACE.compute` passes ``False`` for its own CUDA model: the plan's ``regen_edges``
-    alone decides (1 always, negative from ``_CUDA_RELEASE_CACHE_ATOMS`` atoms, and from ``_TILED_LIST_ATOMS`` where the
-    call will run in tiles, :func:`_in_tiles`)."""
-    from .model import _CUDA_RELEASE_CACHE_ATOMS, _TILED_LIST_ATOMS, TurboMACE
+    alone decides (1 always, negative from ``_COUNTS_GRAPH_ATOMS`` atoms, on HIP from ``_CUDA_RELEASE_CACHE_ATOMS``)."""
+    from .model import _COUNTS_GRAPH_ATOMS, _CUDA_RELEASE_CACHE_ATOMS, TurboMACE
 
-    if gate and (env_off("TM_MD_REGEN") or not isinstance(tm, TurboMACE)
-                 or not (tm.is_cuda or getattr(tm, "is_hip", False))):
+    hip = getattr(tm, "is_hip", False)
+    if gate and (env_off("TM_MD_REGEN") or not isinstance(tm, TurboMACE) or not (tm.is_cuda or hip)):
         return False
     mode = int(getattr(tm.engine, "regen_edges", 0))
-    if mode >= 0:
-        return mode == 1
-    return n_atoms >= _CUDA_RELEASE_CACHE_ATOMS or (n_atoms >= _TILED_LIST_ATOMS and _in_tiles(tm.engine, n_atoms))
+    return mode == 1 or (mode < 0 and n_atoms >= (_CUDA_RELEASE_CACHE_ATOMS if hip else _COUNTS_GRAPH_ATOMS))
 
 
-def _in_tiles(engine, n_atoms, rep=None):
-    """Whether a call with ``n_atoms`` atoms runs in tiles, as far as that is known before its neighbour list: the
-    caller has set ``engine.tile_rows``, or the last call was tiled and about this size. ``rep``: its memory report."""
-    rows = int(getattr(engine, "tile_rows", 0))
-    if rows > 0:
-        return rows < n_atoms
-    try:
-        rep = engine.memory_report() if rep is None else rep
-        return int(rep.get("tile_rows_active", 0)) > 0 and n_atoms // 2 <= int(rep.get("n_nodes", 0)) <= 2 * n_atoms
-    except Exception:  # noqa: BLE001 - no history
-        return False
-
-
-# From this many atoms the plan is always tiled (the untiled limit is about 1.2M atoms fp32), so the skin graph is
-# counts-only from the first rebuild: no edge arrays, the engine regenerates every tile's edges from the cell list.
+# From this many atoms the plan is always tiled (the untiled limit is about 1.2M atoms fp32): the domain decomposition
+# takes counts-only graphs without asking for room.
 _MD_COUNTS_ATOMS = 1 << 21
 
 
 def _counts_only(tm, n_atoms):
     """The ``counts_only`` argument of the skin search: ``False`` (stored edges), ``True`` or a callable of the edge
     count (decided after the count pass). ``TM_MD_REGEN=1`` always, ``0`` never, ``TM_COUNTS_GRAPH=0`` never;
-    HIP uses counts for all sizes when regeneration is enabled. CUDA default: from 2^21 atoms (always tiled) always, from 2^20 as :meth:`TurboMACE.compute` decides (the last call
-    was tiled, or the stored list and graph, 36 bytes per edge, would not fit). The stored list is no faster than
-    regenerating it, and its arena stays allocated beside the search; the stored path cannot run MD beyond about 16M atoms (W1)."""
+    HIP uses counts for all sizes when regeneration is enabled. CUDA default: as :meth:`TurboMACE.compute` decides
+    (from ``_COUNTS_GRAPH_ATOMS`` atoms). The stored list is no faster there, and the engine's arena stays allocated
+    beside its search; the stored path cannot run MD beyond about 16M atoms (W1)."""
     if not _regen_cells(tm, n_atoms) or env_off("TM_COUNTS_GRAPH"):
         return False
     if getattr(tm, "is_hip", False) or env_is("TM_MD_REGEN", "1") or n_atoms >= _MD_COUNTS_ATOMS:
@@ -194,14 +178,14 @@ def _counts_only(tm, n_atoms):
 def _release_cached(tm, species):
     """Give torch's cached neighbour-search blocks back before a large engine sizes its buffers (cudaMalloc cannot
     use them), as :meth:`TurboMACE.compute` does; ``TM_MD_EMPTY_CACHE=0`` keeps them."""
-    from .model import _FREE_CACHE_ATOMS, TurboMACE
+    from .model import _CUDA_RELEASE_CACHE_ATOMS, TurboMACE
 
-    if (isinstance(tm, TurboMACE) and tm.is_cuda and len(species) >= _FREE_CACHE_ATOMS
+    if (isinstance(tm, TurboMACE) and tm.is_cuda and len(species) >= _CUDA_RELEASE_CACHE_ATOMS
             and os.environ.get("TM_MD_EMPTY_CACHE", "") != "0"):
         torch.cuda.empty_cache()
 
 
-def build_graph(tm, pos, cell, pbc, system, n_systems, r_list, *, fixed_cell=False, cache=None, ws=None):
+def build_graph(tm, pos, cell, pbc, system, n_systems, r_list, *, fixed_cell=False, cache=None, ws=None, own=True):
     """Build a skin graph after its caller drops the old one. Preparation stays inside the caller's OOM guard.
 
     A fixed cell can cache Cartesian shift vectors; a moving one retains integer images. The engine-owned
@@ -212,6 +196,8 @@ def build_graph(tm, pos, cell, pbc, system, n_systems, r_list, *, fixed_cell=Fal
 
     ``ws`` (a dict; the drivers' :class:`~turbomace._evaluation.BatchedEvaluator` passes one): receives the search's
     uploaded bin table, so the skin reference keeps views of its frames and inverses instead of copies (round 2).
+
+    ``own=False``: the caller will keep the edges (:func:`graph_inputs`), so they are stored whatever the size.
     """
     from .model import _COUNTS_SEARCH_BYTES_PER_ATOM, TurboMACE
 
@@ -221,7 +207,7 @@ def build_graph(tm, pos, cell, pbc, system, n_systems, r_list, *, fixed_cell=Fal
                 "fixed_cell": fixed_cell,
                 "metal_search": (pos.detach().clone(), cell.detach().clone() if torch.is_tensor(cell) else cell, pbc,
                                  float(r_list))}
-    cells = {} if _regen_cells(tm, len(pos)) else None
+    cells = {} if own and _regen_cells(tm, len(pos)) else None
     held = _held_search(tm, pos, n_systems, r_list, cache, ws) if cells is None else None
     if held is not None:  # the engine searches when it takes the graph (graph_inputs knows the species)
         ws["tab_out"] = held[4]

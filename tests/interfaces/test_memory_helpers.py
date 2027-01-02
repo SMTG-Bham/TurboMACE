@@ -31,41 +31,42 @@ class _Engine:
 
 
 @pytest.mark.parametrize("mode, n, expected", [
-    (0, 1 << 22, False), (1, 1, True), (-1, (1 << 20) - 1, False), (-1, 1 << 20, True), (2, 1 << 22, False)])
+    (0, 1 << 22, False), (1, 1, True), (-1, (1 << 17) - 1, False), (-1, 1 << 17, True), (2, 1 << 22, False)])
 def test_regen_cells_ungated_follows_the_plan(mode, n, expected):
     assert _driver_graph._regen_cells(SimpleNamespace(engine=_Engine(mode)), n, gate=False) is expected
 
 
-@pytest.mark.parametrize("rows, last, n, expected", [
-    (32768, {}, 1 << 18, True), (32768, {}, (1 << 17) - 1, False),  # engine.tile_rows is set: from the first call
-    (1 << 18, {}, 1 << 18, False),  # one tile is no tiling
-    (0, {"tile_rows_active": 32768, "n_nodes": 300000}, 1 << 18, True),  # chosen by the last call, about this size
-    (0, {"tile_rows_active": 32768, "n_nodes": 300000}, 140000, False),
-    (0, {"tile_rows_active": 0, "n_nodes": 300000}, 1 << 18, False), (0, {}, 1 << 18, False), (0, None, 1 << 18, False)])
-def test_calls_in_tiles_hold_no_edges_from_131072_atoms(monkeypatch, rows, last, n, expected):
-    class Engine(_Engine):
-        tile_rows = rows
+def test_regen_cells_keeps_the_stored_list_longer_on_hip():
+    tm = SimpleNamespace(engine=_Engine(-1), is_hip=True)
+    assert [_driver_graph._regen_cells(tm, n, gate=False) for n in ((1 << 20) - 1, 1 << 20)] == [False, True]
 
+
+@pytest.mark.parametrize("mode, n, last, expected", [
+    (-1, 1 << 17, None, True), (-1, (1 << 17) - 1, None, False), (0, 1 << 20, None, False),
+    (1, 4096, {"tile_rows_active": 128, "n_nodes": 5000}, True),  # fewer atoms and regen_edges = 1: after a tiled call
+    (1, 4096, {"tile_rows_active": 128, "n_nodes": 9000}, None), (1, 4096, {"tile_rows_active": 0, "n_nodes": 4096}, None),
+    (1, 4096, None, None)])
+def test_calls_hold_no_list_from_131072_atoms(monkeypatch, mode, n, last, expected):
+    """Calls and drivers take a graph without edges (True), a stored list (False), or decide by its edges (None)."""
+    class Engine(_Engine):
         def memory_report(self):
             if last is None:
                 raise RuntimeError("no call yet")
             return last
 
-    monkeypatch.delenv("TM_COUNTS_GRAPH", raising=False)
+    for name in ("TM_COUNTS_GRAPH", "TM_COUNTS_OFFLOAD", "TM_MD_REGEN"):
+        monkeypatch.delenv(name, raising=False)
     tm = model.TurboMACE.__new__(model.TurboMACE)
-    tm.is_cuda, tm.device, tm.engine = True, "cuda", Engine(-1)
-    assert _driver_graph._regen_cells(tm, n, gate=False) is expected
-    assert _driver_graph._regen_cells(tm, n) is expected  # the drivers
-    assert (tm._counts_graph(n, expected) is True) is expected
-    assert _driver_graph._counts_only(tm, n) is expected
-    tm.engine = Engine(0)
-    assert _driver_graph._regen_cells(tm, n, gate=False) is False  # regen_edges = 0 keeps the stored list
-    if expected and rows == 0:
-        last["host_offload_active"] = 1  # (the report has other keys too)
-        tm.engine = Engine(-1)
+    tm.is_cuda, tm.device, tm.engine = True, "cuda", Engine(mode)
+    regen = _driver_graph._regen_cells(tm, n, gate=False)
+    assert regen is (expected is not False) is _driver_graph._regen_cells(tm, n)
+    for got in (tm._counts_graph(n, regen), _driver_graph._counts_only(tm, n)):
+        assert callable(got) if expected is None else got is expected
+    if expected:  # after a call with the host offload, unless that is switched off
         tm.engine.host_offload_active = True
+        assert tm._counts_graph(n, True) is True and tm._counts_after_offload
         monkeypatch.setenv("TM_COUNTS_OFFLOAD", "0")
-        assert callable(tm._counts_graph(n, True))  # decided after the count pass
+        assert callable(tm._counts_graph(n, True))
 
 
 def test_regen_cells_gate_rejects_before_reading_the_engine(monkeypatch):
