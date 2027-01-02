@@ -1703,6 +1703,7 @@ template <class Impl> CudaEngineT<Impl>::CudaEngineT(int n_values, int n_element
   E.blas_linears = arch == "--gpu-architecture=sm_75" || !ampere_linear_image();
   E.sm80 = arch == "--gpu-architecture=sm_80";
   E.sm100 = arch == "--gpu-architecture=sm_100";
+  tc5_card(E);
   E.sh_lmax = sh_lmax;
   E.n_elements = n_elements;
   E.r_max = r_max;
@@ -1774,6 +1775,7 @@ static void prepare_ops(CudaEngineImpl& E) {
   cuda_detail::NvrtcPrefetch::current_owner() = &E;  // compile_nvrtc takes this engine's prefetched programs
   try {
     const bool profile = env_flag("TM_PROFILE");
+    tc5_prepare(E);
     for (auto& op : E.ops) {
       if (!profile) {
         op->prepare(E);
@@ -1809,6 +1811,7 @@ template <class Impl> void CudaEngineT<Impl>::prepare() {
     fuse_edge_sums(E);
     if (cuda_detail::NvrtcPrefetch::threads() > 1) {  // compile the NVRTC programs beside the spline tables
       for (auto& op : E.ops) op->prefetch_jit(E, 0);
+      tc5_prefetch(E);
       cuda_detail::NvrtcPrefetch::get().flush();
     }
     prepare_ops(E);
@@ -2673,6 +2676,7 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
   // The evaluation still prefetches before constructing its spline tables.
   if (!E.prepared && !(E.sm100 && E.graph_only) && cuda_detail::NvrtcPrefetch::threads() > 1) {
     for (auto& op : E.ops) op->prefetch_jit(E, N);
+    tc5_prefetch(E);
     cuda_detail::NvrtcPrefetch::get().flush();
   }
   // ------------------------------------------------ graph (host sort on NL change)
