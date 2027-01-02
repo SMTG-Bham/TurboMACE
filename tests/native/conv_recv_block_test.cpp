@@ -1,9 +1,9 @@
 // Every shape of the instruction-level conv receiver kernel (recv_block in cpp/src/cpu/conv_host.hpp)
 // against a plain reference in long double: channel counts with whole vectors, an odd number of vectors and a
 // scalar tail, with and without the first-writer store. The same for the kernel that evaluates the weights from the
-// spline row itself (row_block), with and without the sender term, and for the one that takes all pairs of an
-// instruction at once (pass_instr). tests/backends/test_kernel_conv_fuse.py compiles it
-// per precision (-DTM_CPU_F32) and with the flags of each ISA build.
+// spline row itself, or reads them from a WeightFn with 32-byte vectors (row_block), with and without the sender term,
+// and for the one that takes all pairs of an instruction at once (pass_instr).
+// tests/backends/test_kernel_conv_fuse.py compiles it per precision (-DTM_CPU_F32) and with the flags of each ISA build.
 #include "conv_host.hpp"
 
 #include <algorithm>
@@ -79,10 +79,11 @@ enum RowKind { kPacked, kPlain, kBspline };
 // The reference of row_block from its table row: w and dw/dt per channel, then the sums of the block
 template <class V>
 static int check_row_shape(int nh, int np, bool send, RowKind kind, int64_t C, std::mt19937& rng) {
-  typedef BsplineRow<V> B;
+  typedef CubicSource<V> Cubic;
+  typedef BsplineSource<V> Bspline;
   const bool bs = kind == kBspline, plain = kind == kPlain;
-  const RowFn fn = send ? (bs ? row_block_fn<true, V, B>(nh, np) : row_block_fn<true, V>(nh, np))
-                        : (bs ? row_block_fn<false, V, B>(nh, np) : row_block_fn<false, V>(nh, np));
+  const RowFn fn = send ? (bs ? row_block_fn<true, V, Bspline>(nh, np) : row_block_fn<true, V, Cubic>(nh, np))
+                        : (bs ? row_block_fn<false, V, Bspline>(nh, np) : row_block_fn<false, V, Cubic>(nh, np));
   if (!fn) {
     std::printf("no row kernel for %d hubs x %d partners\n", nh, np);
     return 1;
@@ -138,6 +139,14 @@ static int check_row_shape(int nh, int np, bool send, RowKind kind, int64_t C, s
     a.row = table.data();
     a.n_out = stride;
   }
+  std::vector<real> formed(static_cast<size_t>(2 * C)), values(static_cast<size_t>(C));
+  int bad = 0;
+  if (kReadyWeights<V>) {
+    weight_fn<true, V>(bs)(a, formed.data(), C);
+    weight_fn<false, V>(bs)(a, values.data(), C);
+    bad += !std::equal(values.begin(), values.end(), formed.begin());
+    a.row = formed.data(), a.n_out = C, a.woff = 0;
+  }
   V::store(a.gr, V::bcast(real(0.5)));  // added to
   fn(xb.data(), yb.data(), hub.data(), part.data(), pid.data(), T.data(), a, gt.data(), send ? gh.data() : nullptr, C);
 
@@ -168,7 +177,6 @@ static int check_row_shape(int nh, int np, bool send, RowKind kind, int64_t C, s
       if (send) rgh[h] += w[size_t(u)] * tk * y;
     }
   }
-  int bad = 0;
   const auto wrong = [&](real got, long double ref) { return std::fabs((long double)got - ref) > tol * (std::sqrt((long double)C) * nk + 1); };
   for (int k = 0; k < nk; ++k) bad += wrong(gt[size_t(pid[size_t(k)])], rt[size_t(k)]);
   bad += wrong(simd::hsum_inl<real>(V::load(a.gr)), rgr);
@@ -291,7 +299,7 @@ static int run() {
 #endif
   // the schedule only forms blocks of these shapes; anything else has no kernel
   if (recv_block_fn<true, TileY>(kRecvMaxPairs + 1, 1) || recv_block_fn<false, TileY>(1, kRecvMaxPartners + 1) ||
-      recv_block_fn<false, TileY>(2, 6) || row_block_fn<true, TileY>(2, 6)) {
+      recv_block_fn<false, TileY>(2, 6) || row_block_fn<true, TileY, CubicSource<TileY>>(2, 6)) {
     std::printf("a kernel exists outside the block limits\n");
     ++bad;
   }
