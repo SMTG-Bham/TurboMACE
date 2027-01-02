@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -42,6 +43,10 @@ class DispersionContext {
 
   std::map<std::string, std::int64_t> stats() const;
   void set_charge(double charge);
+  // Share the evaluations with other processes that hold the same positions: this one gives the results of
+  // ``atoms`` (their places in ``numbers``) and their part of the energy and the virial. ``sum`` adds an array on the
+  // device up over the processes (address, length, whether of floats). Without it the context evaluates all atoms again.
+  void share(const std::vector<std::int32_t>& atoms, std::function<void(std::uintptr_t, std::size_t, bool)> sum);
   // Rebuild neighbors on the next evaluation, retaining skin and capacity.
   void invalidate_neighbors();
   std::size_t size() const noexcept;

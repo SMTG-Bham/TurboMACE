@@ -58,6 +58,10 @@ class NeighborGraph {
   void set_shift(const std::int32_t* shift, std::size_t n);
   void move(const GeometryView& geometry, double4_32a* positions);
 
+  // The atoms whose triangles the next builds hold, those with a number other than 0 in ``own`` [n]; all for null. The rows
+  // of the others end with the last band that has all sites (``BandSpec::whole``).
+  void set_rows(const int* own) noexcept { own_ = own; }
+
   // Brute-force build over all atoms and images. Synchronises once to size
   // the edge array. Returns the minimum squared distance between distinct sites.
   double build_brute_force(const GeometryView& geometry, const ImageBox& box, const BandSpec& bands);
@@ -84,6 +88,7 @@ class NeighborGraph {
  private:
   cudaStream_t stream_ = nullptr;
   BandSpec bands_{};
+  const int* own_ = nullptr;
   std::int64_t total_edges_ = 0;
   std::int64_t atm_items_total_ = 0;
   std::int64_t cn_items_total_ = 0;

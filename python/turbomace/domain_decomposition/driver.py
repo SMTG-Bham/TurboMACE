@@ -78,12 +78,16 @@ class DomainSystem:
         On Gaudi2, the default (``None`` or ``"host"``) stages feature rows through Gloo. ``"hccl"``
         uses the optional HCCL library for supported layers and keeps Gloo for the others and for
         reductions. Select the same transport on every rank and call :meth:`close` before teardown.
+    charge : float, optional
+        The structure's total charge for a model with a D4 correction. ``None``: the charge of the ``Dispersion``, or 0.
+        ``polar`` gives it for a polar model.
     """
 
     _hip = False
 
     def __init__(self, model, atoms, comm, skin: float = 0.0, halo_buffer_mb: float = 256.0, features=None,
-                 polar=None, halo_overlap: bool | None = None, halo_transport: str | None = None):
+                 polar=None, halo_overlap: bool | None = None, halo_transport: str | None = None,
+                 charge: float | None = None):
         if not getattr(model, "supports_domains", True):
             raise NotImplementedError(f"{type(model).__name__} does not support domain decomposition")
         self._hip = getattr(model, "is_hip", False)
@@ -95,11 +99,19 @@ class DomainSystem:
         self.cpu = str(getattr(model, "device", "")).split(":")[0] == "cpu" and not getattr(model, "is_metal", False)
         if getattr(model, "is_metal", False):
             raise NotImplementedError("Metal domain decomposition from Python is not implemented")
-        # the correction sums over all atoms within 32 Angstrom and their images in the cell: a rank holds fewer atoms
-        if getattr(model, "dispersion", None) is not None and (
-                comm.size > 1 or getattr(getattr(model, "engine", None), "halo_host", False)):
-            raise NotImplementedError("domains= does not support a dispersion correction over several ranks: load the "
-                                      "model without dispersion=, or run on one GPU without domains=")
+        self._dispersion = None  # the correction over several ranks; a single one adds it in the model's call
+        self._charge = None
+        if getattr(model, "dispersion", None) is not None:
+            if getattr(getattr(model, "engine", None), "halo_host", False):
+                raise NotImplementedError("domains= does not support a dispersion correction on Gaudi: load the model "
+                                          "without dispersion=")
+            if polar is not None and getattr(model, "is_polar", False):
+                charge = polar["total_charge"]
+            self._charge = charge
+            if comm.size > 1:
+                from .dispersion import DomainDispersion
+
+                self._dispersion = DomainDispersion(model, comm, charge)
         if self.cpu:
             if getattr(comm, "nccl", False):
                 raise ValueError("CPU domains need a gloo group (init_from_slurm('gloo', device='cpu'))")
@@ -596,11 +608,20 @@ class DomainSystem:
         a polar model, called with its stream synchronised."""
         import torch
 
-        t = torch.as_tensor(_DeviceDoubles(int(ptr), int(n)), device=self.pos.device)
+        t = torch.as_tensor(_DeviceArray(ptr, n), device=self.pos.device)
         w0 = time.perf_counter()
         self.comm.allreduce(t)
         torch.cuda.synchronize(self.pos.device)
         self._wait += time.perf_counter() - w0  # (waiting for the other ranks, as in the halo exchange)
+
+    def _dispersion_inputs(self) -> dict:
+        """What the model's call needs to add a dispersion correction itself: on one rank, which has no ghosts."""
+        if getattr(self.tm, "dispersion", None) is None:
+            return {}
+        inputs = dict(pbc=[True, True, True])
+        if self._charge is not None and self.tm.dispersion.model == "d4":
+            inputs["total_charges"] = [self._charge]
+        return inputs
 
     def _compute_cuda(self, forces: bool, stress: bool):
         """The engine call on this rank's GPU, with the halo (and a polar model's all-reduce) for this call only."""
@@ -622,7 +643,7 @@ class DomainSystem:
             tm.engine.set_halo(list(self.send_off), self._send_idx.data_ptr(), list(self.recv_off),
                                self._recv_idx.data_ptr(), sendbuf.data_ptr(), recvbuf.data_ptr(), int(self._halo_cap),
                                self._exchange)
-        polar = {} if getattr(tm, "dispersion", None) is None else dict(pbc=[True, True, True])  # (one rank: no ghosts)
+        polar = self._dispersion_inputs()
         if self.polar is not None:
             field_only = getattr(tm, "is_field", False) and not (getattr(tm, "is_polar", False)
                                                                  or getattr(tm, "is_les", False))
@@ -630,7 +651,7 @@ class DomainSystem:
                 tm.engine.set_halo_allreduce(self._allreduce, self.comm.rank == 0)
             polar = dict(pbc=[True, True, True], total_charges=[self.polar["total_charge"]],
                          total_spins=[self.polar["total_spin"]],
-                         external_fields=[list(self.polar.get("external_field", (0.0, 0.0, 0.0)))])
+                         external_fields=[list(self.polar.get("external_field", (0.0, 0.0, 0.0)))]) | polar
         dev = self.pos.device
         cuda = dev.type == "cuda"
         if cuda and not self._hip:
@@ -673,11 +694,11 @@ class DomainSystem:
         long-range terms over the ranks through the engine's all-reduce callback."""
         tm = self.tm
         self._install_halo()
-        polar = {} if getattr(tm, "dispersion", None) is None else dict(pbc=[True, True, True])  # (one rank: no ghosts)
+        polar = self._dispersion_inputs()
         if self.polar is not None:  # the long-range sums over the ranks
             tm.engine.set_halo_allreduce(self._allreduce_host, self.comm.rank == 0)
             polar = dict(pbc=[True, True, True], total_charges=[self.polar["total_charge"]],
-                         total_spins=[self.polar["total_spin"]], external_fields=[[0.0, 0.0, 0.0]])
+                         total_spins=[self.polar["total_spin"]], external_fields=[[0.0, 0.0, 0.0]]) | polar
         self._wait, t0 = 0.0, time.perf_counter()
         try:
             res = tm.compute_torch(self.pos, self.species, self.system32, None, None, None, 1, self.version,
@@ -694,12 +715,21 @@ class DomainSystem:
 
         if self.version is None:
             self.build()
-        if self.cpu:
-            res = self._compute_cpu(forces, stress)
-        else:
-            res = self._compute_cuda(forces, stress)
+        evaluate = self._compute_cpu if self.cpu else self._compute_cuda
+        extra = None
+        if self._dispersion is None:
+            res = evaluate(forces, stress)
+        else:  # the model without its correction on this rank's atoms and ghosts, then the correction of the whole structure
+            correction, self.tm.dispersion = self.tm.dispersion, None
+            try:
+                res = evaluate(forces, stress)
+            finally:
+                self.tm.dispersion = correction
+            extra = self._dispersion.compute(self, forces, stress)
         self._calls += 1
         energy = res["node_energy"][:self.n_own].sum().reshape(1)
+        if extra is not None:
+            energy += extra[0]
         self.comm.allreduce(energy)
         out = {"energy": float(energy.item())}
         if forces:
@@ -714,9 +744,13 @@ class DomainSystem:
             for d in range(nd):
                 if len(self.send_rows[d]):
                     fo.index_add_(0, self.send_rows[d], backs[d])
+            if extra is not None:
+                fo += extra[1]
             out["forces"] = fo
         if stress:
             vir = res["dE_dstrain"].reshape(3, 3).contiguous().clone()
+            if extra is not None:
+                vir += extra[2]
             self.comm.allreduce(vir)
             vol = abs(np.linalg.det(self.grid.cell))
             out["stress"] = vir / vol
@@ -864,9 +898,10 @@ def restart(directory: str, grid, rank: int, device):
     return DistributedAtoms.load(directory, grid, rank, device)
 
 
-class _DeviceDoubles:
-    """``n`` float64 values at a device address, for ``torch.as_tensor`` without a copy (__cuda_array_interface__)."""
+class _DeviceArray:
+    """``n`` values (float64 by default) at a device address, for ``torch.as_tensor`` without a copy
+    (__cuda_array_interface__)."""
 
-    def __init__(self, ptr: int, n: int):
-        self.__cuda_array_interface__ = {"shape": (n,), "typestr": "<f8", "data": (ptr, False), "version": 3,
+    def __init__(self, ptr: int, n: int, typestr: str = "<f8"):
+        self.__cuda_array_interface__ = {"shape": (int(n),), "typestr": typestr, "data": (int(ptr), False), "version": 3,
                                          "strides": None}

@@ -98,6 +98,8 @@ struct D3Context::Impl {
     make(arena);
     make(partials);
     make(sums);
+    make(share.atoms);
+    make(share.own);
     species_dev.upload_async(species.data(), species.size());
     partials.resize(static_cast<std::size_t>(cuda::kReduceBlocks) * kSumColumns);
     sums.resize(kSumColumns);
@@ -195,7 +197,10 @@ struct D3Context::Impl {
     if (debug == nullptr && optimized() && cuda::prefer_pencils(n, atm) &&
         pencils.sort(g, lattice, std::max(pencil_cn_cutoff(), parameters.pair_active() ? parameters.cutoffs.disp2 : 0.0),
                      single)) {
-      if (atm) find_neighbors(geometry, lattice, g, {0.0, 0.0, parameters.cutoffs.disp3 + options.skin}, resident, result.info);
+      if (atm) {  // one of several processes takes the triangles of its own atoms
+        neighbors.set_rows(share ? share.own.data() : nullptr);
+        find_neighbors(geometry, lattice, g, {0.0, 0.0, parameters.cutoffs.disp3 + options.skin}, resident, result.info);
+      }
       result.info.builder = "pencils";
       timer.mark("neighbors");
       if (single) {
@@ -209,6 +214,7 @@ struct D3Context::Impl {
     }
 
     timer.mark("cn_reverse");
+    if (share) cuda::launch_keep(accum, share.own.data(), s);
     // K6: reductions and transfers.
     cuda::launch_column_sums(accum.e_pair, kSumColumns, n, n, partials.data(), sums.data(), s);
     if (resident) {
@@ -251,10 +257,13 @@ struct D3Context::Impl {
   // each pair of sites once.
   void find_neighbors(const Geometry& geometry, const Lattice& lattice, const cuda::GeometryView& g,
                       const std::array<double, cuda::kViewCount>& radius, bool resident, EvalInfo& info) {
+    ContextOptions own_options = options;
+    // Each of several processes sees the sites next to its own atoms only. All of them learn it from add_up_counts.
+    if (neighbors.has_rows()) own_options.reject_coincident = false;
     if (resident) {
-      neighbors.ensure_device(geometry, lattice, g, packed.data(), radius, options, optimized(), info, stats);
+      neighbors.ensure_device(geometry, lattice, g, packed.data(), radius, own_options, optimized(), info, stats);
     } else {
-      neighbors.ensure(geometry, lattice, g, packed.data(), radius, options, optimized(), info, stats);
+      neighbors.ensure(geometry, lattice, g, packed.data(), radius, own_options, optimized(), info, stats);
     }
     info.cn_edges = neighbors.graph.edges(cuda::kViewCn);
     info.pair_edges = neighbors.graph.edges(cuda::kViewPair);
@@ -283,6 +292,7 @@ struct D3Context::Impl {
         parameters.damping == D3Parameters::kD2 ? 0.0 : parameters.cutoffs.cn + options.skin,
         parameters.pair_active() ? parameters.cutoffs.disp2 + options.skin : 0.0,
         parameters.atm_active() ? parameters.cutoffs.disp3 + options.skin : 0.0};
+    neighbors.set_rows(nullptr);
     find_neighbors(geometry, lattice, g, radius, resident, info);
     const cuda::NeighborGraph& graph = neighbors.graph;
     const cuda::GraphView gv = graph.view();
@@ -340,12 +350,15 @@ struct D3Context::Impl {
                    const cuda::AccumView& accum, DeviceBuffer<Real>& u, EvalInfo& info, StageTimer& timer) {
     const std::size_t n = numbers.size();
     cudaStream_t s = stream.get();
-    const cuda::PencilView v = pencils.view();
-    cn.resize(n);
+    const bool atm = parameters.atm_active();
+    // Processes that share the evaluation each take the sums of their own atoms, and the triangles in the rows of these.
+    const bool split = static_cast<bool>(share);
+    const cuda::PencilView v = split ? pencils.view_of(share.atoms.data(), static_cast<std::int32_t>(share.atoms.size())) : pencils.view();
+    cn.resize(split ? n + 1 : n);
+    if (split) cn.zero_async();
     weights.resize(cuda::kRefPad * n);
     dweights.resize(derivatives ? cuda::kRefPad * n : 0);
     u.resize(n * static_cast<std::size_t>(mv.n_species) * cuda::reference_stride<Real>(mv.max_nref));
-    const bool atm = parameters.atm_active();
     if (atm) {
       sorted_g.resize(n);
       sorted_g.zero_async();
@@ -353,6 +366,7 @@ struct D3Context::Impl {
     Real* dEdcn = reinterpret_cast<Real*>(atm ? sorted_g.data() : accum.g);  // (the results do not hold accum.g)
     cuda::launch_pencil_cn<Real>(v, mv, pencil_cn_cutoff(), cn.data(), pencils.flags(), s);
     pencils.send_flags();
+    if (split) add_up_counts();
     cuda::GeometryView sorted = g;
     sorted.pos = v.pos;
     const double* dw = derivatives ? dweights.data() : nullptr;
@@ -369,13 +383,21 @@ struct D3Context::Impl {
       cuda::launch_weights(mv, g, cn_by_atom.data(), weights.data(), derivatives ? dweights.data() : nullptr, s);
       run_atm(g, mv, neighbors.graph.view(), contract(g, mv, derivatives), derivatives, want_atoms, accum, info, !resident);
       if (derivatives) cuda::launch_add_by_atom<Real>(v, accum.g, dEdcn, s);
+      // A triangle gives its other atoms their parts too: the gradient, and the energies of the atoms behind it.
+      if (split && derivatives) {
+        share.add_up(accum.grad, (want_atoms ? 4 : 3) * n, stream);
+      } else if (split && want_atoms) {
+        share.add_up(accum.atm_split, n, stream);
+      }
     }
     timer.mark("atm");
     if (derivatives && parameters.damping != D3Parameters::kD2) {
+      if (split) share.add_up(dEdcn, n, stream);
       cuda::launch_pencil_cn_reverse<Real>(v, mv, parameters.cutoffs.cn, dEdcn, accum, s);
     }
     // The check of the positions ran first, so the wait for it costs no time on the GPU.
-    const unsigned long long flags = pencils.wait_flags();
+    const unsigned long long flags = pencils.wait_flags() | found_elsewhere;
+    found_elsewhere = 0;
     if ((flags & cuda::kNotFinite) != 0) fail(ErrorCode::InvalidGeometry, "positions must be finite");
     if ((flags & cuda::kFarOutside) != 0) {
       fail(ErrorCode::InvalidGeometry, "positions are too far outside the periodic cell");
@@ -386,11 +408,23 @@ struct D3Context::Impl {
     }
   }
 
+  // The coordination numbers, each from the process of its atom, and whether any of them has found coincident sites, so
+  // that all raise the same error.
+  void add_up_counts() {
+    const std::size_t n = numbers.size();
+    double found = (pencils.wait_flags() & cuda::kCoincident) != 0 ? 1.0 : 0.0;
+    VF_CUDA_CHECK(cudaMemcpyAsync(cn.data() + n, &found, sizeof(double), cudaMemcpyHostToDevice, stream.get()));
+    share.add_up(cn.data(), n + 1, stream);
+    cuda::copy_to_host_async(cn.data() + n, &found, 1, stream.get());
+    stream.synchronize();
+    found_elsewhere = found != 0.0 ? cuda::kCoincident : 0;
+  }
+
   void run_atm(const cuda::GeometryView& g, const cuda::ModelView& mv, const cuda::GraphView& gv,
                const cuda::ContractedView& cv, bool derivatives, bool split_atoms,
                const cuda::AccumView& accum, EvalInfo& info, bool collect_counts) {
-    cuda::run_atm(neighbors.graph, numbers.size(), options.atm_items_per_launch, optimized(),
-                  cuda::pairs_in_single(options), g, mv, gv,
+    cuda::run_atm(neighbors.graph, neighbors.has_rows() ? share.atoms.size() : numbers.size(),
+                  options.atm_items_per_launch, optimized(), cuda::pairs_in_single(options), g, mv, gv,
                   weights.data(), derivatives ? dweights.data() : nullptr, cv, split_atoms, accum,
                   atm_partials, atm_counters, host_counters, stream, info, collect_counts);
   }
@@ -462,6 +496,8 @@ struct D3Context::Impl {
   DeviceBuffer<double> arena;
   DeviceBuffer<double> partials;
   DeviceBuffer<double> sums;
+  cuda::Share share;
+  unsigned long long found_elsewhere = 0;
   PinnedBuffer<double> staging;
   PinnedBuffer<double> host_sums;
   PinnedBuffer<double> host_gradient;
@@ -510,6 +546,14 @@ void D3Context::set_parameters(const D3Parameters& parameters) {
   impl_->parameters = parameters;
   impl_->model.update_parameters(*impl_->reference, parameters);
   impl_->stream.synchronize();
+}
+
+void D3Context::share(const std::vector<std::int32_t>& atoms, SumOverProcesses sum) {
+  std::unique_lock<std::mutex> lock(impl_->mutex, std::try_to_lock);
+  if (!lock.owns_lock()) fail(ErrorCode::ContextBusy, "this context is busy");
+  DeviceGuard guard(impl_->device);
+  impl_->share.set(atoms, impl_->numbers.size(), std::move(sum), impl_->stream);
+  impl_->neighbors.invalidate();
 }
 
 void D3Context::invalidate_neighbors() noexcept { impl_->neighbors.invalidate(); }

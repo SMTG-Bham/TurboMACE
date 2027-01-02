@@ -149,6 +149,9 @@
   D4 4 instead of 20: a site is its atom and the cell of its image in as few bits as they need. D3 with that term then
   holds 115 instead of 423 MiB for 12,288 atoms of water, in the same time. Atoms that drifted many cells away no longer
   make the search of small cells slower. Results change by rounding.
+- MD and relaxations with `domains=` over several ranks take models with D2, D3 or D4 on CPUs and on CUDA. On CUDA the
+  ranks share the pairs and the triangles of the three-body term, and each holds its own part of the neighbour list. Each
+  solves the charges of D4. On CPUs each rank evaluates the correction of the whole structure and keeps its own atoms.
 - MD with D2 or D3 uses the wide skin of the model's neighbour list, as MD without them does, and builds the list less
   often.
 - Atoms need less memory: node arrays take 38.7 instead of 46.7 KB per atom for MACE-MPA-0 on CUDA in fp32 without
@@ -2538,9 +2541,9 @@
 
 ### Fixes
 
-- `domains=` over several ranks raises `NotImplementedError` for a model with a dispersion correction. Polar, MACELES
-  and MACEField models ran without an error and returned wrong energies and forces: each rank evaluated the correction
-  for its own atoms and ghosts as if they filled the whole cell. For 512 molecules of water on two ranks, D3 was off by
+- `domains=` over several ranks evaluates a dispersion correction on the whole structure. Polar, MACELES and MACEField
+  models ran without an error and returned wrong energies and forces: each rank evaluated the correction for its own
+  atoms and ghosts as if they filled the whole cell. For 512 molecules of water on two ranks, D3 was off by
   0.3 eV of 51 eV and forces by up to 0.02 eV/Å. Release 0.1.1 is affected with polar and MACELES models on CUDA: run
   them on one GPU without `domains=` there, or without the correction. Other models raised an error about the
   periodicity. With one rank, all models now give the result of `compute`.
