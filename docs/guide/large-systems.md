@@ -36,7 +36,7 @@ Measured on one 80 GB A100 (SrTiO₃, MACE-OMAT-0 medium, energy, forces and str
 
 Later versions run wide layers in blocks of atoms, and make the spherical harmonics block by block where memory is short. The largest untiled cell is then 60 to 67% larger than before on a B200 and on a 40 GB A100 with MACE-MPA-0. The table has the older numbers for untiled calls.
 
-Near the limit, a tiled call keeps about 2.6 KB per atom in pinned host memory (65.9 GB at 25.7 million atoms), so the node needs that much free RAM as well. See [Performance](../performance.md#single-gpu-capacity-and-multi-gpu-scaling) for the protocol.
+Near the limit, a tiled call keeps about 2.6 KB per atom in pinned host memory (65.9 GB at 25.7 million atoms), so the node needs that much free RAM as well. Smaller cells in tiles usually need none. With MACE-MPA-0 on a B200 (183 GB), these are cells of up to 34.3 million atoms in fp32 and 18.3 million in fp64. 43.1 and 22.5 million atoms then needed 88 and 92 GB of host memory. See [Performance](../performance.md#single-gpu-capacity-and-multi-gpu-scaling) for the protocol.
 
 - Only CUDA tiles automatically. On AMD GPUs, set a positive `model.engine.tile_rows`; see [Run on AMD GPUs with HIP](hip.md). CPU and Metal engines do not tile.
 - Polar models tile up to the long-range stage, which handles the whole structure at once.
