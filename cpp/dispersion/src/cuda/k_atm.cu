@@ -239,57 +239,70 @@ __global__ void atm_kernel(GeometryView g, ModelView m, GraphView graph,
 
 
 template <int M>
-__device__ __forceinline__ double dot(const double* x, const double* y, int n) {
-  double sum = 0.0;
+__device__ __forceinline__ double dot(const double* x, const double* y) {
+  double sum = x[0] * y[0];
 #pragma unroll
-  for (int b = 0; b < M; ++b) {
-    if (b >= n) break;
-    sum += x[b] * y[b];
-  }
+  for (int b = 1; b < M; ++b) sum = fma(x[b], y[b], sum);
   return sum;
 }
 
-// (r0 / r1)^(alp_eff / 3) from y = r0^2 / r1^2. For the default exponent 16 it
-// is y^(8/3) = y^2 cbrt(y^2), which avoids pow.
-__device__ __forceinline__ double atm_power(double y, const ModelView& m) {
-  if (m.alp_eff == 16.0) {
-    const double y2 = y * y;
-    return y2 * cbrt(y2);
-  }
-  return pow(y, 0.5 * m.alp3);
+// The powers of 1 / r that the term takes of each side of a triangle.
+struct Side {
+  double r2, r3;  // 1 / r^2 and 1 / r^3
+  double damp;    // 1 / r^(alp_eff / 3)
+};
+
+// From r^2, without a division or a root in double precision: t = r^(-1/3) in single precision, corrected by two terms of
+// (1 - h)^(-1/6) with h = 1 - r^2 t^6. Within 3e-15, for r above 1e-8.
+__device__ __forceinline__ Side side(double r2, const ModelView& m) {
+  double t = exp2f(log2f(static_cast<float>(r2)) * (-1.0f / 6.0f));
+  double t2 = t * t;
+  const double h = fma(-(r2 * t2), t2 * t2, 1.0);
+  t = fma(t * h, fma(h, 7.0 / 72.0, 1.0 / 6.0), t);
+  t2 = t * t;
+  const double t4 = t2 * t2;
+  const double t8 = t4 * t4;
+  // (the default exponent is 16)
+  return {t4 * t2, t8 * t, m.alp_eff == 16.0 ? t8 * t8 : pow(r2, -0.5 * m.alp3)};
 }
 
-// Inner sites of one tile, prepared once per warp.
+// An inner site v of a tile, prepared once per warp, with the side from the centre.
+template <int M>
 struct VSlot {
-  double dx, dy, dz, r2iv;
-  double c6iv, dc6iv_i, dc6iv_v, r0iv;
-  double w[kRefPad];
-  double dw[kRefPad];
-  int kv, sv, nref, valid;
+  math::Vec3 d;
+  double r2, inv_r2;
+  double strength;  // sqrt(C6) / r^3
+  double damp;      // (r0 / r)^(alp_eff / 3)
+  double by_i, by_v;  // dC6/dCN over C6, for the centre and for v
+  double w[M], dw[M];
+  int atom, species, valid, weak;
 };
 
-// Per-tile accumulators for the inner sites: dE/dx (3), dE/dCN, energy split.
-struct VAccum {
-  double gx, gy, gz, g, e;
+// Sums of an inner site over the lanes of a tile: dE/dx = a d - b, the energy, and dE/dCN from the side between the two
+// other sites.
+struct VSums {
+  math::Vec3 b;
+  double a, e, g;
 };
 
-// The minimum of two blocks per SM lifts ptxas's register target: with only
-// the block size, sm_100 and sm_120 cap the derivative kernels at the
-// occupancy their shared memory already allows (about 168 registers) and spill.
+// Every term of a triangle is a product of factors of its three sides, which are evaluated once for the two sides from
+// the centre. The gradient along a side is s d with a number s for each side, so the sums over the triangles of a site
+// are those of its numbers, and of the third side's numbers times the vectors of the other site. The virial and the
+// centre's gradient follow from them after the loop.
 template <int M, bool Derivatives, bool Split>
-__global__ void __launch_bounds__(kWarpBlock, 2)
+__global__ void __launch_bounds__(kWarpBlock, 4)
 atm_canonical_kernel(GeometryView g, ModelView m, GraphView graph,
                      const long long* __restrict__ item_prefix, long long item_begin,
                      long long item_count, const double* __restrict__ w,
                      const double* __restrict__ dw, ContractedView cv, AccumView acc,
                      double* __restrict__ partials, unsigned long long* __restrict__ counters) {
-  __shared__ VSlot tiles[kWarpsPerBlock][kWarpSize];
-  __shared__ VAccum vacc[kWarpsPerBlock][kWarpSize];
+  __shared__ VSlot<M> tiles[kWarpsPerBlock][kWarpSize];
+  __shared__ VSums sums[kWarpsPerBlock][kWarpSize];
   const long long local_item = global_warp();
   if (local_item >= item_count) return;
   const int warp_in_block = static_cast<int>(threadIdx.x / kWarpSize);
-  VSlot* tile = tiles[warp_in_block];
-  VAccum* va = vacc[warp_in_block];
+  VSlot<M>* tile = tiles[warp_in_block];
+  VSums* of_v = sums[warp_in_block];
   const long long item = item_begin + local_item;
   int lo = 0;
   int hi = g.n;
@@ -313,186 +326,141 @@ atm_canonical_kernel(GeometryView g, ModelView m, GraphView graph,
   const int S = m.n_species;
   const double* ui = cv.u + static_cast<long long>(i) * S * kRefPad;
   const double* dui = Derivatives ? cv.du + static_cast<long long>(i) * S * kRefPad : nullptr;
+  constexpr bool Sides = Derivatives || Split;  // whether the energy of every side is needed
 
-  double energy = 0.0;
+  // The site ``t`` of the row, with the side from the centre.
+  const auto prepare = [&](int t, VSlot<M>& v) {
+    v.valid = 0;
+    if (t >= k) return;
+    const int4 edge = graph.edges[row + upper[t]];
+    v.d = edge_displacement(g, xi, edge);
+    v.r2 = math::norm2(v.d);
+    if (!screened(v.r2, m.disp3_cutoff2)) return;
+    v.valid = 1;
+    v.atom = edge.x;
+    v.species = species(g, edge.x);
+    const double* from = w + static_cast<long long>(edge.x) * kRefPad;
+#pragma unroll
+    for (int b = 0; b < M; ++b) v.w[b] = from[b];  // (zero beyond an atom's references)
+    const double c6 = dot<M>(ui + v.species * kRefPad, v.w);
+    v.weak = fabs(c6) < m.atm_c6_floor;
+    const Side s = side(v.r2, m);
+    v.inv_r2 = s.r2;
+    v.strength = sqrt(fabs(c6)) * s.r3;
+    v.damp = m.pair[si * S + v.species].damp_atm * s.damp;
+    if (Derivatives) {
+      const double* slope = dw + static_cast<long long>(edge.x) * kRefPad;
+#pragma unroll
+      for (int b = 0; b < M; ++b) v.dw[b] = slope[b];
+      v.by_i = dot<M>(dui + v.species * kRefPad, v.w) / c6;
+      v.by_v = dot<M>(ui + v.species * kRefPad, v.dw) / c6;
+    }
+  };
+
+  // The outer site u of this lane.
+  VSlot<M> u;
+  prepare(a, u);
+  const double* uu = nullptr;
+  const double* duu = nullptr;
+  const PairConst* pair_u = nullptr;
+  if (u.valid) {
+    uu = cv.u + static_cast<long long>(u.atom) * S * kRefPad;
+    duu = Derivatives ? cv.du + static_cast<long long>(u.atom) * S * kRefPad : nullptr;
+    pair_u = m.pair + static_cast<long long>(u.species) * S;
+    u.strength *= m.s9;
+    u.damp *= 6.0;
+  }
+  const double half_alp3 = 0.5 * m.alp3;
+  VSums of_u{{0.0, 0.0, 0.0}, 0.0, 0.0, 0.0};
   double g_i = 0.0;
   math::Vec3 grad_i{0.0, 0.0, 0.0};
   Sym6 vir;
-  unsigned long long candidates = 0;
-  unsigned long long accepted = 0;
-  unsigned long long c6_skipped = 0;
+  unsigned candidates = 0, accepted = 0, c6_skipped = 0;
 
-  // Outer site u owned by this lane.
-  bool valid_u = false;
-  int ju = 0;
-  int su = 0;
-  int nref_u = 0;
-  math::Vec3 diu{0.0, 0.0, 0.0};
-  double r2iu = 0.0;
-  double c6iu = 0.0, dc6iu_i = 0.0, dc6iu_u = 0.0, inv_c6iu = 0.0, r0iu = 0.0;
-  const double* uu = nullptr;
-  const double* duu = nullptr;
-  if (a < k) {
-    const int4 edge = graph.edges[row + upper[a]];
-    ju = edge.x;
-    diu = edge_displacement(g, xi, edge);
-    r2iu = math::norm2(diu);
-    valid_u = screened(r2iu, m.disp3_cutoff2);
-    su = species(g, ju);
-    nref_u = m.nref[su];
-  }
-  if (valid_u) {
-    const double* wu = w + ju * kRefPad;
-    c6iu = dot<M>(ui + su * kRefPad, wu, nref_u);
+  // What a site's sums give for itself, the centre and the virial.
+  const auto finish = [&](const VSlot<M>& v, const VSums& s) {
     if (Derivatives) {
-      dc6iu_i = dot<M>(dui + su * kRefPad, wu, nref_u);
-      dc6iu_u = dot<M>(ui + su * kRefPad, dw + ju * kRefPad, nref_u);
+      const math::Vec3 grad{s.a * v.d.x - s.b.x, s.a * v.d.y - s.b.y, s.a * v.d.z - s.b.z};
+      atomic_add3(acc.grad + 3 * static_cast<long long>(v.atom), grad);
+      atomicAdd(acc.g + v.atom, 0.5 * (s.e * v.by_v + s.g));
+      vir.add_outer(v.d, grad);
+      grad_i.x -= grad.x;
+      grad_i.y -= grad.y;
+      grad_i.z -= grad.z;
+      g_i += 0.5 * s.e * v.by_i;
     }
-    inv_c6iu = 1.0 / c6iu;
-    r0iu = m.pair[si * S + su].r0_atm;
-    uu = cv.u + static_cast<long long>(ju) * S * kRefPad;
-    duu = Derivatives ? cv.du + static_cast<long long>(ju) * S * kRefPad : nullptr;
-  }
-  double g_u = 0.0;
-  double e_u = 0.0;
-  math::Vec3 grad_u{0.0, 0.0, 0.0};
+    if (Split) atomicAdd(acc.atm_split + v.atom, s.e / 3.0);
+  };
 
   for (int base = first; base < k; base += kWarpSize) {
-    // Prepare the inner sites of this tile (one per lane).
-    {
-      VSlot& slot = tile[lane];
-      const int t = base + lane;
-      slot.valid = 0;
-      if (t < k) {
-        const int4 edge = graph.edges[row + upper[t]];
-        const math::Vec3 div = edge_displacement(g, xi, edge);
-        const double r2iv = math::norm2(div);
-        if (screened(r2iv, m.disp3_cutoff2)) {
-          const int kv = edge.x;
-          const int sv = species(g, kv);
-          const int nref_v = m.nref[sv];
-          slot.dx = div.x;
-          slot.dy = div.y;
-          slot.dz = div.z;
-          slot.r2iv = r2iv;
-          slot.kv = kv;
-          slot.sv = sv;
-          slot.nref = nref_v;
-          slot.valid = 1;
-          slot.r0iv = m.pair[si * S + sv].r0_atm;
-#pragma unroll
-          for (int b = 0; b < kRefPad; ++b) {
-            slot.w[b] = w[kv * kRefPad + b];
-            slot.dw[b] = Derivatives ? dw[kv * kRefPad + b] : 0.0;
-          }
-          slot.c6iv = dot<M>(ui + sv * kRefPad, slot.w, nref_v);
-          slot.dc6iv_i = Derivatives ? dot<M>(dui + sv * kRefPad, slot.w, nref_v) : 0.0;
-          slot.dc6iv_v = Derivatives ? dot<M>(ui + sv * kRefPad, slot.dw, nref_v) : 0.0;
-        }
-      }
-      va[lane] = {0.0, 0.0, 0.0, 0.0, 0.0};
-    }
+    prepare(base + lane, tile[lane]);
+    of_v[lane] = {{0.0, 0.0, 0.0}, 0.0, 0.0, 0.0};
     __syncwarp();
     // Rotate: at step s, lane l works on slot (l + s) mod 32, so the lanes of
     // a step touch distinct inner sites and can accumulate without atomics.
     for (int step = 0; step < kWarpSize; ++step) {
       const int t = (lane + step) & (kWarpSize - 1);
-      const VSlot& v = tile[t];
-      if (valid_u && v.valid && base + t > a) {
+      const VSlot<M>& v = tile[t];
+      if (u.valid && v.valid && base + t > a) {
         candidates += 1;
-        const math::Vec3 div{v.dx, v.dy, v.dz};
-        const math::Vec3 duv{div.x - diu.x, div.y - diu.y, div.z - diu.z};
+        const math::Vec3 duv{v.d.x - u.d.x, v.d.y - u.d.y, v.d.z - u.d.z};
         const double r2uv = math::norm2(duv);
         if (screened(r2uv, m.disp3_cutoff2)) {
-          const double c6iv = v.c6iv;
-          const double c6uv = dot<M>(uu + v.sv * kRefPad, v.w, v.nref);
-          if (fabs(c6iu) < m.atm_c6_floor || fabs(c6iv) < m.atm_c6_floor || fabs(c6uv) < m.atm_c6_floor) {
+          const double c6 = dot<M>(uu + v.species * kRefPad, v.w);
+          if (u.weak || v.weak || fabs(c6) < m.atm_c6_floor) {
             c6_skipped += 1;
           } else {
             accepted += 1;
-            const double r2iv = v.r2iv;
-            const double r0 = r0iu * v.r0iv * m.pair[su * S + v.sv].r0_atm;
-            const double r2 = r2iu * r2iv * r2uv;
-            const double ir1 = rsqrt(r2);
-            const double ir2 = ir1 * ir1;
-            const double ir3 = ir2 * ir1;
-            const double ir5 = ir3 * ir2;
-            const double q = 6.0 * atm_power(r0 * r0 * ir2, m);
+            const Side s = side(r2uv, m);
+            const double back = rsqrt(fabs(c6));
+            const double q = u.damp * v.damp * (pair_u[v.species].damp_atm * s.damp);
             const double fdmp = 1.0 / (1.0 + q);
-            const double pa = r2iu + r2uv - r2iv;
-            const double pb = r2iu - r2uv + r2iv;
-            const double pc = -r2iu + r2uv + r2iv;
-            const double abc = pa * pb * pc;
-            const double ang = 0.375 * abc * ir5 + ir3;
-            const double pre = m.s9 * sqrt(fabs(c6iu * c6iv * c6uv));
-            const double e = pre * ang * fdmp;
-            energy += e;
-            if (Split) {
-              const double third = e / 3.0;
-              e_u += third;
-              va[t].e += third;
-            }
+            const double strength = u.strength * v.strength * (fabs(c6) * back * s.r3) * fdmp;
+            const double ratio = 0.375 * u.inv_r2 * v.inv_r2 * s.r2;
+            // with x, y and z the squares of the sides iu, iv and uv
+            const double less = u.r2 - v.r2;
+            const double pa = less + r2uv;            // x + z - y
+            const double pb = (u.r2 + v.r2) - r2uv;   // x - z + y
+            const double pc = r2uv - less;            // -x + z + y
+            const double bc = pb * pc, ac = pa * pc, ab = pa * pb;
+            const double angle = ratio * (bc * pa);
+            const double e = fma(strength, angle, strength);
+            of_u.e += e;
+            if (Sides) of_v[t].e += e;
             if (Derivatives) {
-              const double dc6uv_u = dot<M>(duu + v.sv * kRefPad, v.w, v.nref);
-              const double dc6uv_v = dot<M>(uu + v.sv * kRefPad, v.dw, v.nref);
-              const double dfac = fdmp * fdmp * (0.5 * m.alp3) * q;
-              const double base_ang = 0.375 * ir5;
-              const double tail = -2.5 * abc * base_ang - 1.5 * ir3;
-              auto partial = [&](double inv_x, double dp) {
-                return 2.0 * pre * ((base_ang * dp + tail * inv_x) * fdmp + ang * dfac * inv_x);
-              };
-              const double s_iu = partial(r2iv * r2uv * ir2, pb * pc + pa * pc - pa * pb);
-              const double s_iv = partial(r2iu * r2uv * ir2, -pb * pc + pa * pc + pa * pb);
-              const double s_uv = partial(r2iu * r2iv * ir2, pb * pc - pa * pc + pa * pb);
-              const math::Vec3 g_iu{s_iu * diu.x, s_iu * diu.y, s_iu * diu.z};
-              const math::Vec3 g_iv{s_iv * div.x, s_iv * div.y, s_iv * div.z};
-              const math::Vec3 g_uv{s_uv * duv.x, s_uv * duv.y, s_uv * duv.z};
-              grad_i.x -= g_iu.x + g_iv.x;
-              grad_i.y -= g_iu.y + g_iv.y;
-              grad_i.z -= g_iu.z + g_iv.z;
-              grad_u.x += g_iu.x - g_uv.x;
-              grad_u.y += g_iu.y - g_uv.y;
-              grad_u.z += g_iu.z - g_uv.z;
-              vir.add_outer(diu, g_iu);
-              vir.add_outer(div, g_iv);
-              vir.add_outer(duv, g_uv);
-              const double inv_pair = 1.0 / (c6iv * c6uv);
-              const double half = 0.5 * e;
-              g_i += half * (dc6iu_i * inv_c6iu + v.dc6iv_i * c6uv * inv_pair);
-              g_u += half * (dc6iu_u * inv_c6iu + dc6uv_u * c6iv * inv_pair);
-              VAccum& out = va[t];
-              out.gx += g_iv.x + g_uv.x;
-              out.gy += g_iv.y + g_uv.y;
-              out.gz += g_iv.z + g_uv.z;
-              out.g += half * (v.dc6iv_v * c6uv + dc6uv_v * c6iv) * inv_pair;
+              // dE/d(r^2) of a side is scale (dabc / d(r^2)) + rest / r^2; twice that is s
+              const double two = 2.0 * strength;
+              const double scale = two * ratio;
+              const double rest = two * fma(1.0 + angle, half_alp3 * (1.0 - fdmp), fma(-2.5, angle, -1.5));
+              const double all = bc + ac + ab;
+              const double s_iu = fma(scale, fma(-2.0, ab, all), rest * u.inv_r2);
+              const double s_iv = fma(scale, fma(-2.0, bc, all), rest * v.inv_r2);
+              const double s_uv = fma(scale, fma(-2.0, ac, all), rest * s.r2);
+              of_u.a += s_iu + s_uv;
+              of_u.b.x = fma(s_uv, v.d.x, of_u.b.x);
+              of_u.b.y = fma(s_uv, v.d.y, of_u.b.y);
+              of_u.b.z = fma(s_uv, v.d.z, of_u.b.z);
+              VSums& out = of_v[t];
+              out.a += s_iv + s_uv;
+              out.b.x = fma(s_uv, u.d.x, out.b.x);
+              out.b.y = fma(s_uv, u.d.y, out.b.y);
+              out.b.z = fma(s_uv, u.d.z, out.b.z);
+              const double by_c6 = copysign(e * (back * back), c6);
+              of_u.g = fma(by_c6, dot<M>(duu + v.species * kRefPad, v.w), of_u.g);
+              out.g = fma(by_c6, dot<M>(uu + v.species * kRefPad, v.dw), out.g);
             }
           }
         }
       }
       __syncwarp();
     }
-    // Flush the inner-site accumulators: one atomic per site and tile.
-    {
-      const VSlot& v = tile[lane];
-      const VAccum& out = va[lane];
-      if (v.valid && base + lane < k) {
-        if (Derivatives && (out.gx != 0.0 || out.gy != 0.0 || out.gz != 0.0 || out.g != 0.0)) {
-          atomic_add3(acc.grad + 3 * v.kv, {out.gx, out.gy, out.gz});
-          atomicAdd(acc.g + v.kv, out.g);
-        }
-        if (Split && out.e != 0.0) atomicAdd(acc.atm_split + v.kv, out.e);
-      }
-    }
+    if (Sides && tile[lane].valid && of_v[lane].e != 0.0) finish(tile[lane], of_v[lane]);
     __syncwarp();
   }
-  if (Derivatives && valid_u) {
-    atomic_add3(acc.grad + 3 * ju, grad_u);
-    atomicAdd(acc.g + ju, g_u);
-  }
-  if (Split && valid_u) atomicAdd(acc.atm_split + ju, e_u);
+  const double energy = warp_sum(of_u.e);
+  if (Sides && u.valid) finish(u, of_u);
 
   double* out = partials + 7 * local_item;
-  energy = warp_sum(energy);
   if (lane == 0) {
     out[0] = energy;
     if (Split) atomicAdd(acc.atm_split + i, energy / 3.0);
@@ -511,13 +479,11 @@ atm_canonical_kernel(GeometryView g, ModelView m, GraphView graph,
   } else if (lane == 0) {
     for (int c = 0; c < 6; ++c) out[1 + c] = 0.0;
   }
-  candidates = warp_sum_u64(candidates);
-  accepted = warp_sum_u64(accepted);
-  c6_skipped = warp_sum_u64(c6_skipped);
+  const unsigned long long counts[3] = {warp_sum_u64(candidates), warp_sum_u64(accepted), warp_sum_u64(c6_skipped)};
   if (lane == 0) {
-    if (candidates != 0) atomicAdd(counters, candidates);
-    if (accepted != 0) atomicAdd(counters + 1, accepted);
-    if (c6_skipped != 0) atomicAdd(counters + 2, c6_skipped);
+    for (int c = 0; c < 3; ++c) {
+      if (counts[c] != 0) atomicAdd(counters + c, counts[c]);
+    }
   }
 }
 

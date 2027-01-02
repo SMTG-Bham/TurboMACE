@@ -31,6 +31,7 @@ struct alignas(16) PairConst {
   double r0_8;    // (a1 sqrt(kappa) + a2)^8
   double r0_atm;  // ATM radius: rs9 rvdw_ij (D3) or a1 sqrt(kappa) + a2 (D4)
   double aux;     // model-specific: the D4 electronegativity factor of the CN; unused by D3
+  double damp_atm;  // r0_atm^(alp_eff / 3), the pair's factor in the damping of a triangle
 };
 
 struct ModelView {
