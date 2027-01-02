@@ -331,13 +331,14 @@ struct GS {
       local.ensure(n);
       return local.p;
     }
+    if (void* p = g->lent(slot, n * sizeof(T))) return static_cast<T*>(p);
     g->scr[slot].ensure(n * sizeof(T));
     return reinterpret_cast<T*>(g->scr[slot].p);
   }
 };
 GS graph_scratch(DGraph& g, int64_t N, int64_t Ne, cudaStream_t st) {
   static const bool on = env_on_prefix("TM_GRAPH_SCRATCH");
-  if (!on || (!g.wide_scratch && (N > g.scratch_limit || Ne > g.scratch_limit))) return GS{};
+  if (!on || (!g.wide_scratch && !g.loan.whole && (N > g.scratch_limit || Ne > g.scratch_limit))) return GS{};
   if (g.scr_ev) CK(cudaStreamWaitEvent(st, g.scr_ev, 0));  // its last user may have run on another stream
   return GS{&g};
 }
@@ -516,7 +517,7 @@ static bool morton_wanted(const CudaEngineImpl& E, int64_t N) {
   return mode == 1 || N >= min_n;
 }
 // The nodes in spatial order (perm0, from iota) and their species (sp0), the input of the stable species sort; both
-// in `local` (or the kept g.mscr with the kept build scratch), which must outlive their use.
+// in `local` (or the kept build scratch), which must outlive their use.
 static void morton_order(CudaEngineImpl& E, GS gs, DBuf<char>& local, int64_t N, int64_t S, const int32_t* species,
                          const int32_t* system, const int32_t* iota, int32_t*& perm0, int32_t*& sp0) {
   cudaStream_t st = E.stream;
@@ -528,9 +529,7 @@ static void morton_order(CudaEngineImpl& E, GS gs, DBuf<char>& local, int64_t N,
   auto al = [](size_t b) { return (b + 255) / 256 * 256; };
   const size_t o_k0 = al(6 * nb * sizeof(double)), o_k1 = o_k0 + al(N * 8), o_p = o_k1 + al(N * 8),
                o_s = o_p + al(N * 4), o_t = o_s + al(N * 4), total = o_t + al(tb);
-  DBuf<char>& buf = gs.g ? E.g.mscr : local;
-  buf.ensure(total);
-  char* base = buf.p;
+  char* base = gs.get(6, local, total);
   double* part = reinterpret_cast<double*>(base);
   uint64_t* k0 = reinterpret_cast<uint64_t*>(base + o_k0);
   uint64_t* k1 = reinterpret_cast<uint64_t*>(base + o_k1);
@@ -962,12 +961,33 @@ void ensure_transpose(CudaEngineImpl& E) {
   else scratch_done(g, E.stream);
   g.has_transpose = true;
 }
+// The sort keys, values and temporaries of a build take 16 to 20 bytes per edge, dE/dvec 24.
+void CudaEngineImpl::lend_scratch(int64_t N, int64_t Ne) {
+  static const bool on = edge_share_env();
+  g.loan = {};
+  if (!on || !g_vec.p || Ne <= DGraph::scratch_limit) return;
+  g.loan.p = reinterpret_cast<char*>(g_vec.p);
+  g.loan.n = g_vec.n * sizeof(double);
+  g.loan.whole = g.loan.n >= size_t(21 * Ne + 128 * N) + (size_t(1) << 20);
+  if (g.loan.whole)
+    for (auto& b : g.scr) b = DBuf<char>();  // (the first build had no dE/dvec to borrow)
+}
 // per-system edge lists of a device-built graph (internal edge ids stable by the receiver's system)
 void ensure_sys_edges(CudaEngineImpl& E) {
   DGraph& g = E.g;
   if (g.has_sys_edges) return;
   const int64_t Ne = g.E;
   require_int32_edges(Ne, "per-system edge lists (the virial of untiled calls)");
+  // One system: edge q of its list is edge q, so k_sys_virial_part takes no list. The one kernel for small graphs
+  // (k_forces_virial_small) reads it.
+  static const bool no_list = edge_share_env() && env_int("TM_TAIL_SMALL", -1) != 1;
+  if (no_list && g.S == 1 && g.N > 1280) {
+    g.sys_edge_ptr.ensure(2);
+    const int64_t ends[2] = {0, Ne};
+    CK(cudaMemcpyAsync(g.sys_edge_ptr.p, ends, sizeof ends, cudaMemcpyHostToDevice, E.stream));
+    g.has_sys_edges = true;
+    return;
+  }
   GS gs = graph_scratch(g, g.N, Ne, E.stream);
   if (single_system_list(E, gs, g.S, Ne, g.sys_edges, g.sys_edge_ptr)) {
     scratch_done(g, E.stream);

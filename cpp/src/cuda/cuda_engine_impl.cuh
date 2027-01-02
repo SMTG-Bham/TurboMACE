@@ -230,7 +230,6 @@ struct DGraph {
   bool wide_scratch = false;
   DBuf<char> scr[10];
   DBuf<int64_t> scr_elem;
-  DBuf<char> mscr;  // the spatial pre-sort's scratch (TM_MORTON), kept with scr
   // prepare_graph: edge_perm's buffer kept between small or wide device builds (g.edge_perm
   // itself must be empty once the shifts are internal: k_geom reads the caller's shifts through it when it is set), and
   // the width of the image indices the device build's check saw (0: all in [-1, 1], 1: int8, 2: int32, -1: not checked)
@@ -241,11 +240,34 @@ struct DGraph {
   DBuf<uint8_t> ishp_keep;
   int shift_width = -1;
   cudaEvent_t scr_ev = nullptr;  // recorded after the last stream-ordered use of scr (destroyed with the engine)
+  // Memory lent to the device builds of a large list in place of scr: the buffer of dE/dvec, which nothing reads from
+  // the end of a call to the backward pass of the next (CudaEngineImpl::lend_scratch). A slot keeps its place for the
+  // time of the loan. whole: the loan holds all that a build of this graph needs. loan_used: the bytes lent for the
+  // current graph (memory_report: graph_scratch_lent).
+  struct Loan {
+    char* p = nullptr;
+    size_t n = 0, used = 0;
+    bool whole = false;
+    size_t at[10] = {}, size[10] = {};
+  } loan;
+  size_t loan_used = 0;
+  void* lent(int slot, size_t bytes) {
+    if (!loan.p) return nullptr;
+    if (loan.size[slot] < bytes) {
+      bytes = (bytes + 255) / 256 * 256;
+      if (bytes > loan.n - loan.used) return nullptr;
+      loan.at[slot] = loan.used;
+      loan.size[slot] = bytes;
+      loan.used += bytes;
+      loan_used = std::max(loan_used, loan.used);
+    }
+    return loan.p + loan.at[slot];
+  }
 
   void release_scratch() {
+    loan = {};
     for (auto& b : scr) b = DBuf<char>();
     scr_elem = DBuf<int64_t>();
-    mscr = DBuf<char>();
     edge_perm_keep = DBuf<int32_t>();
     wide_scratch = false;
   }
@@ -960,6 +982,36 @@ struct CudaEngineImpl {
   // (edge, sender, row) and their (t, 1/h) pairs
   DBuf<int32_t> loc_o;
   DBuf<fp> loc_ot;
+  // This call's records: in those two buffers, or (TM_EDGE_SHARE) in dE/dvec's, for calls whose backward pass does not
+  // read them: [2 ord_n] (t, 1/h), then [3][ord_n]
+  bool ord_shared = false;
+  int64_t ord_n = 0;
+  int32_t* ord = nullptr;
+  fp* ord_t = nullptr;
+  static int64_t ord_rows(int64_t Ne) { return (Ne + 3) / 4 * 4; }
+  void bind_order() {
+    ord = nullptr;
+    ord_t = nullptr;
+    if (ord_shared) {
+      ord_n = ord_rows(g.E);
+      ord_t = reinterpret_cast<fp*>(g_vec.p);
+      ord = reinterpret_cast<int32_t*>(ord_t + 2 * ord_n);
+    } else if (loc_o.p && loc_ot.p) {
+      ord_n = int64_t(loc_q.n);
+      ord = loc_o.p;
+      ord_t = loc_ot.p;
+    }
+  }
+  // dE/dvec for this graph, with the slot inactive edges read and room for the records that share it
+  void gvec_room() {
+    const double* const p = g_vec.p;
+    g.loan = {};  // (a loan would outlive the old block)
+    size_t n = size_t(3 * (g.E + 1));
+    if (ord_shared) n = std::max(n, size_t(ord_rows(g.E)) * (2 * sizeof(fp) + 3 * sizeof(int32_t)) / sizeof(double));
+    g_vec.ensure(n);
+    if (p && g_vec.p != p) stale_graph();  // a captured graph holds the old address
+  }
+  void lend_scratch(int64_t N, int64_t Ne);
   // (#760, TM_FUSE bit 2) the full view's locations in loc_q/loc_t: pipeline run loc_seq (counted per pipeline), for
   // spline provider R and sender arrays snd/sp; a conv pass that finds them current skips k_conv_loc
   int64_t loc_seq = 0;
@@ -1706,10 +1758,11 @@ int conv_alias_input(CudaEngineImpl& E, const COp& op);
 // this model); size it for this call before the plan (graph-sized untiled, tile-sized with tile rows)
 bool conv_loc_env();
 bool conv_order_env();  // the conv forward walks each receiver's edges in spline-row order (TM_CONV_ORDER)
+bool edge_share_env();  // dE/dvec's buffer holds working memory until the backward pass (TM_EDGE_SHARE)
 bool conv_whole_all(CudaEngineImpl& E);  // every conv of a domain's owned_view adds dE/dH in its receiver pass
 bool conv_atomic_on();   // conv dE/dH by atomics in the receiver pass (untiled; unless TM_DETERMINISTIC=1)
 bool conv_ghskip_env();  // TM_CONV_GHSKIP: no per-edge dE/dH rows past the cutoff (default on)
-int64_t conv_loc_bytes(const CudaEngineImpl& E, int64_t edges);
+int64_t conv_loc_bytes(const CudaEngineImpl& E, int64_t edges, bool untiled_grads = false);
 // cuda_conv.cu, fixed-point dE/dH (#766): every conv that needs dE/dH takes the fixed-point receiver pass on an
 // untiled call (so no per-edge rows); the bytes of its sums for N rows (0 where not); size them for this call
 bool conv_fixed_all(CudaEngineImpl& E);
@@ -1721,7 +1774,7 @@ void conv_gx_prepare(CudaEngineImpl& E, int64_t N);
 bool conv_gx_overflow(CudaEngineImpl& E);  // after a call: a conv's fixed-point pass out of range (then the rows)
 int conv_gx_flags_enqueue(CudaEngineImpl& E);  // TM_GX_DEFER: the same flags to pinned memory, no synchronisation
 bool conv_gx_flags_read(CudaEngineImpl& E);    // after the caller's synchronisation: as conv_gx_overflow's result
-void conv_loc_prepare(CudaEngineImpl& E, int64_t Ne, bool tiled);
+void conv_loc_prepare(CudaEngineImpl& E, int64_t Ne, bool tiled, bool grads);
 void zbl_dv_prepare(CudaEngineImpl& E, int64_t N, int64_t Ne, bool tiled);  // (TM_ZBL_DV, cuda_radial.cu)
 int64_t zbl_dv_bytes(const CudaEngineImpl& E, int64_t N, int64_t Ne);       // its bytes for an untiled graph
 double edge_dead_radius(const CudaEngineImpl& E);  // cuda_radial.cu: skin slots from it are dead (#756)

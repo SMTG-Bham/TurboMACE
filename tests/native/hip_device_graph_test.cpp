@@ -4,6 +4,7 @@
 #include "hip_buffer.hpp"
 #include "hip_device_graph.hpp"
 #include "turbomace/engine.hpp"
+#include "turbomace/env.hpp"
 #include <algorithm>
 #include <cassert>
 #include <numeric>
@@ -12,6 +13,7 @@
 
 using std::max;
 using std::min;
+using turbomace::env_int;
 using turbomace::hip_detail::DeviceGraphPolicy;
 using turbomace::hip_detail::verify_device_graph;
 template <typename T> using DBuf = turbomace::hip_detail::DeviceBuffer<T>;

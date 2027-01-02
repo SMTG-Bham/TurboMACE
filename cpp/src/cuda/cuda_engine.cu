@@ -1015,7 +1015,7 @@ __global__ void k_sys_virial_part(const int64_t* __restrict__ ptr, const int32_t
     int32_t ix[U];
     double x[U][3], y[U][3];
 #pragma unroll
-    for (int u = 0; u < U; ++u) ix[u] = edges[q + u * step];
+    for (int u = 0; u < U; ++u) ix[u] = edges ? edges[q + u * step] : int32_t(q + u * step);
 #pragma unroll
     for (int u = 0; u < U; ++u)
       for (int a = 0; a < 3; ++a) {
@@ -1028,7 +1028,7 @@ __global__ void k_sys_virial_part(const int64_t* __restrict__ ptr, const int32_t
         for (int b = 0; b < 3; ++b) W[3 * a + b] += x[u][a] * y[u][b];
   }
   for (; q < q1; q += step) {
-    const int64_t e = edges[q];
+    const int64_t e = edges ? int64_t(edges[q]) : q;
     for (int a = 0; a < 3; ++a)
       for (int b = 0; b < 3; ++b) W[3 * a + b] += vec[3 * e + a] * gvec[3 * e + b];
   }
@@ -2297,9 +2297,10 @@ template <class Impl> std::map<std::string, int64_t> CudaEngineT<Impl>::memory_r
   const DGraph& g = E.g;
   m["n_nodes"] = g.N;
   m["n_edges"] = g.E;
-  m["graph_scratch"] = bytes(g.scr_elem) + bytes(g.mscr);
+  m["graph_scratch"] = bytes(g.scr_elem);
   for (const auto& b : g.scr) m["graph_scratch"] += bytes(b);
   m["graph_scratch_wide"] = g.wide_scratch ? 1 : 0;
+  m["graph_scratch_lent"] = int64_t(g.loan_used);  // in dE/dvec's memory instead (TM_EDGE_SHARE)
   m["graph_shifts"] = bytes(g.ishp) + bytes(g.ish8) + bytes(g.ish32);
   m["cell_list"] = bytes(E.cl_xw) + bytes(E.cl_sys) + bytes(E.cl_bin) + bytes(E.cl_order) +
                    bytes(E.cl_bstart) + bytes(E.cl_wrap) + bytes(E.cl_inv) + bytes(E.cl_tab) + bytes(E.rg_key) +
@@ -2354,6 +2355,7 @@ template <class Impl> std::map<std::string, int64_t> CudaEngineT<Impl>::memory_r
   m["tile_edges"] = bytes(E.tile_y) + bytes(E.tile_gy) + bytes(E.tile_vec) + bytes(E.tile_r) + bytes(E.tile_dvec) +
                     bytes(E.tile_gr);
   m["conv_spline_loc"] = E.loc_held();  // per-edge spline locations of the conv passes (TM_CONV_LOC)
+  m["conv_order_shared"] = E.ord_shared ? 1 : 0;  // with their ordered records in dE/dvec's memory (TM_EDGE_SHARE)
   m["node_forces"] = bytes(E.f_int) + bytes(E.w_node) + bytes(E.tile_w) + bytes(E.vir_acc);
   m["tile_rows_active"] = E.active_tile_rows;
   m["domain_tiled"] = E.domain_tiled ? 1 : 0;  // a domain's owned rows did not run as one tile (DomainSystem)
@@ -2733,9 +2735,13 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
     }
     if (g.wide_scratch && !wide) g.release_scratch();
     g.wide_scratch = wide;
+    g.loan = {};
+    g.loan_used = 0;
+    if (!counts_build) E.lend_scratch(N, Ne);
   }
   if (searched) {
     if (g.wide_scratch) g.release_scratch();
+    g.loan = {};
     built = true;
   } else if (counts_build) {
     built = build_graph_counts_device(E, N, Ne, S, reinterpret_cast<const int32_t*>(species),
@@ -3082,7 +3088,11 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
       E.chunk_key[0] = -1;
     }
     host_mark(2);
-    conv_loc_prepare(E, Ne, E.active_tile_rows > 0);  // per-edge spline locations (TM_CONV_LOC), before the arena
+    conv_loc_prepare(E, Ne, E.active_tile_rows > 0, grads);  // per-edge spline locations (TM_CONV_LOC), before the arena
+    if (!E.active_tile_rows && (grads || E.ord_shared)) {  // dE/dvec now: it lends its memory until the backward pass
+      E.gvec_room();
+      E.lend_scratch(N, Ne);
+    }
     conv_gx_prepare(E, N);  // the fixed-point dE/dH sums (#766), before the arena
     zbl_dv_prepare(E, N, Ne, E.active_tile_rows > 0);
     E.plan(N, grads, E.active_tile_rows);   // node values: arena offsets by lifetime
@@ -3198,6 +3208,7 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
     E.dead_zeroed[0] = nullptr;
     g.r = DBuf<double>();
     E.g_vec = DBuf<double>();
+    g.loan = {};
     double* const v0 = E.tile_vec.p;
     E.tile_vec.ensure_exact(size_t(std::max<int64_t>(3 * E.tile_max_edges, 1)));
     E.tile_r.ensure_exact(size_t(std::max<int64_t>(E.tile_max_edges, 1)));
@@ -3308,6 +3319,7 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
   E.stage_mark(0);  // compute turbomace/timing: the graph is ready
   E.full_view();
   ++E.loc_seq;  // (new positions: the conv passes locate their edges again)
+  E.bind_order();
   E.data_cur = E.data_fwd;
   for (size_t k = 0; k < E.data_fwd.size(); ++k)  // a replay left these on their replay buffers
     if (E.data_fwd[k]) E.values[k].data.p = E.data_fwd[k];
@@ -3327,15 +3339,15 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
   E.cur_ishifts = ishift ? (const int32_t*)shifts_p : nullptr;
   E.cur_cells = ishift ? (const double*)cells_p : nullptr;
   if (spline) {
-    const int64_t os = int64_t(E.loc_q.n);
-    const bool ordered = conv_order_env() && int64_t(E.loc_o.n) >= 3 * os && int64_t(E.loc_ot.n) >= 2 * os;
+    const int64_t os = E.ord_n;
+    const bool ordered = conv_order_env() && E.ord;
     k_geom_loc<<<unsigned(N), Ng <= 64 * N ? 64 : kGeomThreads, 0, E.stream>>>(
         (const double*)pos_p, (const double*)shifts_p, E.cur_ishifts, E.cur_cells, g.system.p,
         g.internal_shifts ? g.ishp.p : nullptr, g.internal_shifts ? g.ish8.p : nullptr,
         g.internal_shifts ? g.ish32.p : nullptr, g.node_perm.p, g.edge_perm.p, g.sender.p, g.receiver.p,
         g.vec.p, g.r.p, E.values[0].data.p, E.geometry_error.p, int(E.sh_yzx), E.r_dead, E.values[1].data.p,
         spline->sp, g.row_ptr.p, E.gv.species.p, E.loc_q.p, reinterpret_cast<GeomPair*>(E.loc_t.p),
-        ordered ? E.loc_o.p : nullptr, os, ordered ? reinterpret_cast<GeomPair*>(E.loc_ot.p) : nullptr);
+        ordered ? E.ord : nullptr, os, ordered ? reinterpret_cast<GeomPair*>(E.ord_t) : nullptr);
     auto& K = E.loc_key;
     K.seq = E.loc_seq;
     K.R = spline;
@@ -3582,6 +3594,8 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
       for (const auto& [p, n] : *fill) add(p, n, fp(1));
     flush();
   };
+  g.loan = {};  // from here on the memory is dE/dvec's
+  if (E.ord_shared) E.ord = nullptr;
   {  // TM_CONV_BWD_FUSE (#746): the convs add dE/dvec themselves (untiled calls of one process, degree <= 4); dE/dvec
     // is zeroed with the other gradients, dE/dY only before its first writer's backward (dv_zero_y)
     static const bool dv_env = env_int("TM_CONV_BWD_FUSE", 1) != 0;
@@ -4097,7 +4111,7 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
       fin = E.tail_fin.p;
     }
     k_sys_virial_part<<<unsigned(S * chunks), 128, 9 * 128 * sizeof(double), E.stream>>>(
-        g.sys_edge_ptr.p, g.sys_edges.p, g.vec.p, E.g_vec.p, chunks, E.vir_part.p, S, fin, (double*)vi_p);
+        g.sys_edge_ptr.p, S == 1 ? nullptr : g.sys_edges.p, g.vec.p, E.g_vec.p, chunks, E.vir_part.p, S, fin, (double*)vi_p);
     if (!fin)
       k_sys_virial_fin<<<unsigned(S), 32, 0, E.stream>>>(chunks, E.vir_part.p, (double*)vi_p,
                                                          E.lr ? E.g_strain.p : nullptr);
