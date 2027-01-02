@@ -1736,16 +1736,15 @@ struct MxGemm {
   fp* C;
   int64_t m, n, k;
   int slot;
-  bool third = false;  // B has third parts, hoff after the low halves (plain fp32)
+  bool ref = false;  // plain fp32, rows of scalars: lsm::Seg::ref, with the rests of B hoff after its low halves
 };
-// TM_MX_SCALARS, a prototype's switch. The scalar rows of fp32's split products: unset, with the weights' third parts;
-// 0, as the other rows; 1, those of the folded products in fp32 (in mixed precision too).
-inline int mx_scalars() {
-  static const int mode = int(env_int("TM_MX_SCALARS", -1));
-  return mode;
+// TM_MX_REF=1, a prototype's switch: mixed precision takes plain fp32's split products above 1,024 atoms
+inline bool mx_ref_mixed() {
+  static const bool on = env_flag("TM_MX_REF");
+  return on;
 }
 void mx_split_b(CudaEngineImpl& E, const fp* B, int64_t k, int64_t n, uint16_t* w, int64_t hoff, unsigned* amax,
-                int* sh, bool third = false);
+                int* sh, bool rest = false);
 bool mx_gemms(CudaEngineImpl& E, const std::vector<MxGemm>& g, int64_t hoff, const int* dsh, bool trim40);
 // exact radial MLP (cuda_radial.cu): is op an exact-mode radial; planned and held bytes (see rex_scratch)
 bool radial_exact(const COp& op);

@@ -318,7 +318,7 @@ struct Seg {
   const fp* bias;
   const fp* rs;  // scale (Args::scale): rho of the segment's first node; row r belongs to node r / rd
   int rows, cols, cta0, t0, nt, pad;
-  int rd, third;  // third (k_lin_mx): the weights' third parts are read too (Args::hoff)
+  int rd, ref;  // ref (k_lin_mx): the rows of a tile are multiplied as their differences from its first row
 };
 struct Args {
   // scale (a folded node_div): forward, the outputs times 1 / (sa rho + sb); backward (k_lin_tc2 only), the rows of
@@ -329,7 +329,7 @@ struct Args {
   Seg s[MAXSEG];
   Term t[MAXTERM];
   int64_t hoff;  // k_lin_mx: the weights' low halves, this many halves after the high ones (Term::w), and as many after
-                 // those the third parts (Seg::third)
+                 // those the rests of the weights of segments with Seg::ref
   const int* dsh;  // k_lin_mx: non-null, the weights' exponents on the device (Term::pad indexes it; mx_gemms)
   int fix;         // k_lin_mx: each fragment's bias correction (TM_MX_FIX, mx_fix; -1 by the kernel's KS)
 };
@@ -1640,6 +1640,7 @@ template <int BN, int Rows = MXM> constexpr int mx_stage() {
   return Rows * MXAS * 4 + 2 * BN * MXBS * 2;  // bytes per stage
 }
 template <int BN, int Rows = MXM> constexpr int mx_smem() { return 2 * mx_stage<BN, Rows>(); }
+constexpr int MXREF = 2 * MXM * 8;  // and bytes for Seg::ref after the stages
 }  // namespace lsm
 // TM_MX_FIX=0: no rounding correction of the fragments (k_lin_mx); 1 (default) +1 ulp where the last bit is odd
 // (+1/2 on average), 2 +1 ulp and +1 more where odd (+3/2), 3 +1, 4 +2, 5 +5/2 (fragments of more products,
@@ -1657,6 +1658,11 @@ __device__ __forceinline__ void mx_split(float x0, float x1, unsigned& hi, unsig
   float h0, h1;
   asm("{\n .reg .f16 l, h;\n mov.b32 {l, h}, %2;\n cvt.f32.f16 %0, l;\n cvt.f32.f16 %1, h;\n}" : "=f"(h0), "=f"(h1) : "r"(hi));
   asm("cvt.rn.f16x2.f32 %0, %1, %2;" : "=r"(lo) : "f"(x1 - h1), "f"(x0 - h0));
+}
+__device__ __forceinline__ float2 mx_floats(unsigned h) {  // the two fp16 values of a word
+  float2 f;
+  asm("{\n .reg .f16 l, h;\n mov.b32 {l, h}, %2;\n cvt.f32.f16 %0, l;\n cvt.f32.f16 %1, h;\n}" : "=f"(f.x), "=f"(f.y) : "r"(h));
+  return f;
 }
 __device__ __forceinline__ void mx_mma(float* c, const unsigned* a, unsigned b0, unsigned b1) {
   asm("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};"
@@ -1678,9 +1684,10 @@ __device__ __forceinline__ int mx_shift(float m) {
 // Separate: the leading products (hi*hi) and the cross terms of a chunk have a fragment each, added with one rounded
 // add at its end. 1, mixed precision: the leading one is corrected by +1 ulp. 2, plain fp32 (TM_LIN_TC=3): by +3/4 ulp on
 // average (+1 unless the last two bits are 0), which is what its two truncating MMAs lose, so the sums have no bias.
-// Two fp16 halves hold 23 of the 24 bits of a weight. Where the rows of many atoms are nearly the same, as the scalar
-// features of an element in a crystal are, the lost bits give each the same error, which adds up in the energy and the
-// pressure. Segments with Seg::third add the product of the high halves with that bit, read from global memory.
+// Seg::ref (with 2), the rows of scalars. The atoms of an element have nearly the same scalar features, in a crystal above
+// all, so a truncated product makes nearly the same error for each, which adds up in the energy and the pressure. Here
+// the first row of a tile is multiplied once, in fp64 and with the weights' rests (what their two halves leave), and the
+// other rows as their differences from it, which are small and no longer alike.
 template <int BN, int SC, int KS = 1, bool Full = false, int K = 0, int N = 0, bool Multi = false,
           bool WideWarp = false, bool BasisTrim = false, int Separate = 0, bool Angular = false,
           int Rows = lsm::MXM, lsm::MxReadout Pair = lsm::MxReadout::None>
@@ -1759,6 +1766,8 @@ __global__ void __launch_bounds__(2 * Rows, 2) k_lin_mx(const __grid_constant__ 
         const int row = r0 + (wm * MT + mt) * 16 + g + 8 * h;
         rsc[mt][h] = SC == 2 && row < S.rows ? float(1) / (a.sa * S.rs[row / S.rd] + a.sb) : 1.f;
       }
+    const float rs0 = Separate == 2 && SC == 2 ? float(1) / (a.sa * S.rs[r0 / S.rd] + a.sb) : 1.f;  // of row r0
+    double* part = reinterpret_cast<double*>(Bs + ST * 2 * B_STAGE);  // (Seg::ref) per thread, of the first row's product
     int lt = S.t0, lk = 0;  // the next chunk to load
     int ct = S.t0, ck = 0;  // the chunk being multiplied (its term's weight exponent)
     auto issue = [&](int buf) {
@@ -1790,7 +1799,7 @@ __global__ void __launch_bounds__(2 * Rows, 2) k_lin_mx(const __grid_constant__ 
       asm volatile("cp.async.commit_group;");
     }
     // A full-width SM80 warp accumulates 128 columns here. Keep one K32
-    // chunk live to bound register use, and so do the kernels with third parts. Basis products still unroll two.
+    // chunk live to bound register use, and so do the split products of plain fp32. Basis products still unroll two.
 #pragma unroll (Separate == 2 || (BN == 128 && rolled) ? 1 : (BasisTrim ? 2 : (K ? K / MXK : 1)))
     for (int s = 0; s < nst; ++s) {
       asm volatile("cp.async.wait_group %0;" ::"n"(ST - 2));
@@ -1800,11 +1809,27 @@ __global__ void __launch_bounds__(2 * Rows, 2) k_lin_mx(const __grid_constant__ 
       const float* A = As + (s % ST) * A_STAGE;
       const uint16_t* Bh = Bs + (s % ST) * 2 * B_STAGE;
       const int wsh = a.dsh ? a.dsh[a.t[ct].pad] : a.t[ct].pad, kc = a.t[ct].K - ck;  // (k past the term's K: zeros in both tiles)
-      const uint16_t* w3 = nullptr;  // the third parts of column c0 from k = ck
-      int k3 = 0;
       if constexpr (Separate == 2) {
-        k3 = a.t[ct].K;
-        w3 = reinterpret_cast<const uint16_t*>(a.t[ct].w) + 2 * a.hoff + int64_t(c0) * k3 + ck;
+        if (S.ref) {  // the first row's product: each thread takes Q channels of one column
+          constexpr int Q = MXK * BN / Threads;
+          const int n = tid % BN, k0 = tid / BN * Q;
+          const uint16_t* rest = reinterpret_cast<const uint16_t*>(a.t[ct].w) + 2 * a.hoff + int64_t(c0 + n) * a.t[ct].K + ck;
+          const float un = mx_pow2(-wsh);
+          double y = s ? part[tid] : 0.;
+          float yr = 0.f;
+#pragma unroll
+          for (int k = k0; k < k0 + Q; k += 2) {
+            const float2 x = *reinterpret_cast<const float2*>(A + k);
+            const float2 h = mx_floats(*reinterpret_cast<const unsigned*>(Bh + n * MXBS + k));
+            const float2 l = mx_floats(*reinterpret_cast<const unsigned*>(Bh + B_STAGE + n * MXBS + k));
+            const float2 d = mx_floats(c0 + n < S.cols ? *reinterpret_cast<const unsigned*>(rest + k) : 0u);
+            const float x0 = (SC == 2 ? x.x * rs0 : x.x) * un, x1 = (SC == 2 ? x.y * rs0 : x.y) * un;
+            y = fma(double(x0), double(h.x + l.x), y);  // (h + l is exact)
+            y = fma(double(x1), double(h.y + l.y), y);
+            yr = fmaf(x1, d.y, fmaf(x0, d.x, yr));
+          }
+          part[tid] = y + double(yr);
+        }
       }
       ck += MXK;
       if ((!K || Multi) && ck >= (K ? K : a.t[ct].K)) { ++ct; ck = 0; }
@@ -1830,6 +1855,18 @@ __global__ void __launch_bounds__(2 * Rows, 2) k_lin_mx(const __grid_constant__ 
             if constexpr (SC == 2) {  // the node_div's product first (its bits), then the exact power-of-two scale
               v[ks][0].x *= rsc[mt][0]; v[ks][0].y *= rsc[mt][0]; v[ks][2].x *= rsc[mt][0]; v[ks][2].y *= rsc[mt][0];
               v[ks][1].x *= rsc[mt][1]; v[ks][1].y *= rsc[mt][1]; v[ks][3].x *= rsc[mt][1]; v[ks][3].y *= rsc[mt][1];
+            }
+            if constexpr (Separate == 2) {
+              if (S.ref) {
+                const float* fr = A + kb + 16 * ks + 2 * t;
+#pragma unroll
+                for (int h = 0; h < 2; ++h) {
+                  float2 r = *reinterpret_cast<const float2*>(fr + 8 * h);
+                  if constexpr (SC == 2) r.x *= rs0, r.y *= rs0;
+#pragma unroll
+                  for (int q = 2 * h; q < 2 * h + 2; ++q) v[ks][q].x -= r.x, v[ks][q].y -= r.y;
+                }
+              }
             }
             const float a0 = fmaxf(fmaxf(fabsf(v[ks][0].x), fabsf(v[ks][0].y)), fmaxf(fabsf(v[ks][2].x), fabsf(v[ks][2].y)));
             const float a1 = fmaxf(fmaxf(fabsf(v[ks][1].x), fabsf(v[ks][1].y)), fmaxf(fabsf(v[ks][3].x), fabsf(v[ks][3].y)));
@@ -1874,14 +1911,6 @@ __global__ void __launch_bounds__(2 * Rows, 2) k_lin_mx(const __grid_constant__ 
             for (int mt = 0; mt < MT; ++mt) mx_mma(tmp[mt], al[ks][mt], bh0, bh1);
 #pragma unroll
             for (int mt = 0; mt < MT; ++mt) mx_mma(tmp[mt], ah[ks][mt], bl0, bl1);
-            if constexpr (Separate == 2) {
-              if (S.third && c0 + n < S.cols) {
-                const uint16_t* w = w3 + n * k3 + kb + 16 * ks + 2 * t;
-                const unsigned b0 = *reinterpret_cast<const unsigned*>(w), b1 = *reinterpret_cast<const unsigned*>(w + 8);
-#pragma unroll
-                for (int mt = 0; mt < MT; ++mt) mx_mma(tmp[mt], ah[ks][mt], b0, b1);
-              }
-            }
 #pragma unroll
             for (int mt = 0; mt < MT; ++mt) {
               if constexpr (Separate) mx_mma(high[mt], ah[ks][mt], bh0, bh1);
@@ -1924,6 +1953,22 @@ __global__ void __launch_bounds__(2 * Rows, 2) k_lin_mx(const __grid_constant__ 
       }
     }
     asm volatile("cp.async.wait_group 0;");
+    const float2* fy = nullptr;  // (Seg::ref) the first row's outputs, each as a sum of two floats
+    if constexpr (Separate == 2) {
+      if (S.ref) {
+        float2* sum = reinterpret_cast<float2*>(smx);
+        __syncthreads();
+        if (tid < BN) {
+          double y = part[tid];
+#pragma unroll
+          for (int p = 1; p < Threads / BN; ++p) y += part[tid + p * BN];
+          const float h = float(y);
+          sum[tid] = make_float2(h, float(y - double(h)));
+        }
+        __syncthreads();
+        fy = sum;
+      }
+    }
     if constexpr (Pair == MxReadout::Backward) {
       // Only the scalar feature receives both gradients. Finish the
       // 20-term FP32 dot product before adding it to the mixed product.
@@ -1971,6 +2016,13 @@ __global__ void __launch_bounds__(2 * Rows, 2) k_lin_mx(const __grid_constant__ 
           const int row = r0 + (wm * MT + mt) * 16 + g + 8 * h;
           if (row >= S.rows) continue;
           float v0 = acc[mt][nt][2 * h], v1 = acc[mt][nt][2 * h + 1];
+          if constexpr (Separate == 2) {
+            if (S.ref) {
+              const float2 f0 = fy[col - c0], f1 = fy[col - c0 + 1];
+              v0 = (v0 + f0.y) + f0.x;
+              v1 = (v1 + f1.y) + f1.x;
+            }
+          }
           if (S.bias) {
             v0 += S.bias[col];
             v1 += S.bias[col + 1];
@@ -1994,9 +2046,9 @@ __global__ void __launch_bounds__(2 * Rows, 2) k_lin_mx(const __grid_constant__ 
 }
 
 // One block per element. Split each weight once and populate both packed layouts.
-// third: the third parts too.
+// rest: what the two halves leave of the weights too, which may have a second fp32 part, w2.
 __global__ void k_mx_elem_pack(const float* w, int ki, int ko, int64_t hoff, uint16_t* hf, uint16_t* hb, int* shifts,
-                               bool third) {
+                               bool rest, const float* w2) {
   const int64_t n = int64_t(ki) * ko, base = blockIdx.x * n;
   const int t = threadIdx.x;
   __shared__ float maxima[256];
@@ -2020,17 +2072,18 @@ __global__ void k_mx_elem_pack(const float* w, int ki, int ko, int64_t hoff, uin
     const int64_t j = (i % ko) * ki + i / ko;
     hf[base + j] = hb[base + i] = h;
     hf[hoff + base + j] = hb[hoff + base + i] = l;
-    if (third) {
+    if (rest) {
       float g;
       asm("cvt.f32.f16 %0, %1;" : "=f"(g) : "h"(l));
-      asm("cvt.rn.f16.f32 %0, %1;" : "=h"(h) : "f"(v - f - g));
+      const float more = w2 ? w2[base + i] * mx_pow2(sh) : 0.f;
+      asm("cvt.rn.f16.f32 %0, %1;" : "=h"(h) : "f"(v - f - g + more));
       hf[2 * hoff + base + j] = hb[2 * hoff + base + i] = h;
     }
   }
 }
 
 // mx_split_b: a row-major B [k][n] as k_lin_mx's weights: [n][k] fp16 halves (high, then the low ones hoff halves
-// later, and with `third` the third parts after those), scaled by the power of two (*sh) that puts its largest |value|
+// later, and with `rest` what they leave after those), scaled by the power of two (*sh) that puts its largest |value|
 // in [2^14, 2^15). k_mx_bmax: the largest |B|
 // as float bits; k_mx_bsplit: the halves, and the exponent (from that maximum, in every thread; one writes it)
 __global__ void k_mx_bmax(int64_t n, const float* __restrict__ B, unsigned* __restrict__ m) {
@@ -2041,7 +2094,7 @@ __global__ void k_mx_bmax(int64_t n, const float* __restrict__ B, unsigned* __re
   if ((threadIdx.x & 31) == 0) atomicMax(m, v);
 }
 __global__ void k_mx_bsplit(int64_t k, int64_t n, const float* __restrict__ B, const unsigned* __restrict__ m,
-                            uint16_t* __restrict__ w, int64_t hoff, int* __restrict__ sh, bool third) {
+                            uint16_t* __restrict__ w, int64_t hoff, int* __restrict__ sh, bool rest) {
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;  // output index: column c, then k
   const float mf = __uint_as_float(*m);
   const int e = mf > 0 ? int((*m >> 23) & 0xffu) - 126 : 0;  // mf in [2^(e - 1), 2^e)
@@ -2057,7 +2110,7 @@ __global__ void k_mx_bsplit(int64_t k, int64_t n, const float* __restrict__ B, c
   asm("cvt.rn.f16.f32 %0, %1;" : "=h"(l) : "f"(v - hf));
   w[i] = h;
   w[hoff + i] = l;
-  if (third) {
+  if (rest) {
     float lf;
     asm("cvt.f32.f16 %0, %1;" : "=f"(lf) : "h"(l));
     asm("cvt.rn.f16.f32 %0, %1;" : "=h"(h) : "f"(v - hf - lf));
@@ -2267,13 +2320,13 @@ bool lin_gemms(CudaEngineImpl& E, const std::vector<LinGemm>& g, const LinScale*
 }
 
 void mx_split_b(CudaEngineImpl& E, const fp* B, int64_t k, int64_t n, uint16_t* w, int64_t hoff, unsigned* amax,
-                int* sh, bool third) {
+                int* sh, bool rest) {
   if constexpr (sizeof(fp) == 4) {
     CK(cudaMemsetAsync(amax, 0, sizeof(unsigned), E.stream));
     const int64_t kn = k * n;
     const float* Bf = reinterpret_cast<const float*>(B);  // (fp is float here; the fp64 engine compiles this too)
     k_mx_bmax<<<unsigned(std::min<int64_t>((kn + 255) / 256, 2 * int64_t(E.n_sm))), 256, 0, E.stream>>>(kn, Bf, amax);
-    k_mx_bsplit<<<unsigned((kn + 255) / 256), 256, 0, E.stream>>>(k, n, Bf, amax, w, hoff, sh, third);
+    k_mx_bsplit<<<unsigned((kn + 255) / 256), 256, 0, E.stream>>>(k, n, Bf, amax, w, hoff, sh, rest);
     CK(cudaGetLastError());
   }
 }
@@ -2400,9 +2453,12 @@ bool mx_gemms(CudaEngineImpl& E, const std::vector<MxGemm>& g, int64_t hoff, con
                       : k_lin_mx<64, 0, 2, true, 128, 64, false, true, true, false, false, 64>;
         if (env_flag("TM_DEBUG")) fprintf(stderr, "SM80 short mixed basis product, N=%lld\n", (long long)E.g.N);
       }
-      if (!E.mixed) kf = width == 128 ? k_lin_mx<128, 0, 2, true, 0, 0, false, false, false, 2>
+      const bool precise = !E.mixed || (mx_ref_mixed() && full && E.g.N > 1024 && !half_rows && !angular);
+      for (int i = 0; i < a.nseg; ++i) a.s[i].ref = precise && a.s[i].ref;
+      if (precise) kf = width == 128 ? k_lin_mx<128, 0, 2, true, 0, 0, false, false, false, 2>
                                       : k_lin_mx<64, 0, 2, true, 0, 0, false, false, false, 2>;
-      const int sm = half_rows ? lsm::mx_smem<64, 64>() : width == 128 ? lsm::mx_smem<128>() : lsm::mx_smem<64>();
+      const int sm = (half_rows ? lsm::mx_smem<64, 64>() : width == 128 ? lsm::mx_smem<128>() : lsm::mx_smem<64>()) +
+                     (precise ? lsm::MXREF : 0);
       CK(cudaFuncSetAttribute(kf, cudaFuncAttributeMaxDynamicSharedMemorySize, sm));
       kf<<<unsigned(ncta), 2 * rows, size_t(sm), E.stream>>>(a);
       a.nseg = 0;
@@ -2426,7 +2482,7 @@ bool mx_gemms(CudaEngineImpl& E, const std::vector<MxGemm>& g, int64_t hoff, con
       sg.t0 = nterm;
       sg.nt = nt;
       sg.rd = 1;
-      sg.third = f.third && !E.mixed;
+      sg.ref = f.ref;
       for (const auto& e : g)
         if (e.C == c) {
           lsm::Term& t = a.t[nterm++];
@@ -2598,11 +2654,22 @@ struct CLinear : COp {
   std::vector<int64_t> mx_off;        // per path: its first block's offset (halves); the low halves mx_hoff later
   std::vector<std::vector<int>> mx_sh;  // [path][block]: the block's scale exponent
   int64_t mx_hoff = 0;
-  bool mx_third = false;  // the weights of scalars have third parts (k_lin_mx), 2 mx_hoff after the high halves
+  bool mx_ref = false;  // plain fp32: scalars with lsm::Seg::ref, the rests of their weights 2 mx_hoff after the high halves
+  std::vector<std::vector<float>> W_rest;  // and what fp32 leaves of those weights, per path (keep_rest)
+  void keep_rest() {  // (before W_h is freed)
+    if (sizeof(fp) != 4 || !(split_fp32 || mx_ref_mixed()) || W_h.size() != paths.size()) return;
+    W_rest.assign(paths.size(), {});
+    for (size_t k = 0; k < paths.size(); ++k)
+      if (!ir_in.b[size_t(paths[k].first)].l)
+        for (double w : W_h[k]) W_rest[k].push_back(float(w - double(float(w))));
+  }
+  const float* rest_of(size_t k, int64_t n) const {
+    return k < W_rest.size() && W_rest[k].size() == size_t(n) ? W_rest[k].data() : nullptr;
+  }
   // the halves that these take, nb blocks of weights for each path: up to the last path of scalars
-  int64_t third_parts(int64_t nb) const {
+  int64_t rest_halves(int64_t nb) const {
     int64_t end = 0;
-    for (size_t k = 0; mx_third && k < paths.size(); ++k) {
+    for (size_t k = 0; mx_ref && k < paths.size(); ++k) {
       const auto &in = ir_in.b[size_t(paths[k].first)], &out = ir_out.b[size_t(paths[k].second)];
       if (!in.l) end = std::max(end, mx_off[k] + nb * in.mul * out.mul);
     }
@@ -2740,11 +2807,11 @@ struct CLinear : COp {
       mx_kind = 0;
       return;
     }
-    mx_third = !E.mixed && mx_scalars() < 0;
+    mx_ref = !E.mixed || mx_ref_mixed();
     mx_bn = int(env_int("TM_MX_BN", 0));
     int optin = 0;  // (the 128-column tile takes 80 KB of shared memory: devices with less take the 64-column one)
     CK(cudaDeviceGetAttribute(&optin, cudaDevAttrMaxSharedMemoryPerBlockOptin, E.device));
-    if (optin < lsm::mx_smem<128>()) mx_bn = 64;
+    if (optin < lsm::mx_smem<128>() + lsm::MXREF) mx_bn = 64;
     // A shared matrix is a single block of weights. Packing it here also
     // avoids copying the original weights back for each non-element path.
     if (mx_kind == 1 && E.sm100 && E.n_elements >= 8 && !paths.empty()) {
@@ -2755,15 +2822,19 @@ struct CLinear : COp {
         mx_off[k] = mx_hoff;
         mx_hoff += int64_t(nb) * ir_in.b[size_t(paths[k].first)].mul * ir_out.b[size_t(paths[k].second)].mul;
       }
-      mx_w[0].ensure_exact(size_t(2 * mx_hoff + third_parts(nb)));
-      mx_w[1].ensure_exact(size_t(2 * mx_hoff + third_parts(nb)));
+      mx_w[0].ensure_exact(size_t(2 * mx_hoff + rest_halves(nb)));
+      mx_w[1].ensure_exact(size_t(2 * mx_hoff + rest_halves(nb)));
       DBuf<int> shifts;
       shifts.ensure_exact(nb * paths.size());
+      std::vector<DBuf<float>> w2(paths.size());
       mx_sh.assign(paths.size(), std::vector<int>(nb));
       for (size_t k = 0; k < paths.size(); ++k) {
         const int ki = ir_in.b[size_t(paths[k].first)].mul, ko = ir_out.b[size_t(paths[k].second)].mul;
+        const bool rest = mx_ref && !ir_in.b[size_t(paths[k].first)].l;
+        const int64_t n = int64_t(nb) * ki * ko;
+        if (rest && rest_of(k, n)) w2[k].upload(rest_of(k, n), size_t(n));
         k_mx_elem_pack<<<nb, 256, 0, E.stream>>>(reinterpret_cast<const float*>(W[k].p), ki, ko, mx_hoff,
-            mx_w[0].p + mx_off[k], mx_w[1].p + mx_off[k], shifts.p + k * nb, mx_third && !ir_in.b[size_t(paths[k].first)].l);
+            mx_w[0].p + mx_off[k], mx_w[1].p + mx_off[k], shifts.p + k * nb, rest, w2[k].p);
         CK(cudaGetLastError());
         CK(cudaMemcpyAsync(mx_sh[k].data(), shifts.p + k * nb, nb * sizeof(int), cudaMemcpyDeviceToHost, E.stream));
       }
@@ -2781,12 +2852,13 @@ struct CLinear : COp {
         total += nb * blk;
       }
       mx_hoff = total;
-      std::vector<uint16_t> hf(size_t(2 * total + third_parts(nb))), hb(hf.size());
+      std::vector<uint16_t> hf(size_t(2 * total + rest_halves(nb))), hb(hf.size());
       mx_sh.assign(paths.size(), {});
       for (size_t k = 0; k < paths.size(); ++k) {
         const int ki = ir_in.b[size_t(paths[k].first)].mul, ko = ir_out.b[size_t(paths[k].second)].mul;
         const int64_t blk = int64_t(ki) * ko;
-        const bool third = mx_third && !ir_in.b[size_t(paths[k].first)].l;
+        const bool rest = mx_ref && !ir_in.b[size_t(paths[k].first)].l;
+        const float* w2 = rest ? rest_of(k, nb * blk) : nullptr;
         for (int64_t e = 0; e < nb; ++e) {
           const float* w = wv[k].data() + e * blk;
           double m = 0;
@@ -2804,9 +2876,10 @@ struct CLinear : COp {
               hf[size_t(total + base + int64_t(o) * ki + i)] = l;
               hb[size_t(base + int64_t(i) * ko + o)] = h;  // backward: [ki][ko] (k = output channel contiguous)
               hb[size_t(total + base + int64_t(i) * ko + o)] = l;
-              if (third)
+              if (rest)
                 hf[size_t(2 * total + base + int64_t(o) * ki + i)] = hb[size_t(2 * total + base + int64_t(i) * ko + o)] =
-                    mx_half(v - mx_float(h) - mx_float(l));
+                    mx_half(v - mx_float(h) - mx_float(l) +
+                            (w2 ? std::ldexp(w2[e * blk + int64_t(i) * ko + o], sh) : 0.f));
             }
         }
       }
@@ -3082,6 +3155,8 @@ struct CLinear : COp {
                                !E.checkpoint && auto_mx_basis();
         const bool separate = !bwd && (message || padded_mixed(E, false)) && mx_full(A, nterm);
         bool fixed = true, single = true;
+        const bool precise = !E.mixed || (mx_ref_mixed() && split_rows(E) && mx_full(A, nterm) && !extra);
+        for (int i = 0; i < A.nseg; ++i) A.s[i].ref = precise && A.s[i].ref;
         for (int i = 0; i < A.nseg; ++i) {
           fixed &= A.s[i].cols == 128;
           single &= A.s[i].nt == 1;
@@ -3113,7 +3188,7 @@ struct CLinear : COp {
           kf = scf ? forward(std::true_type{}) : forward(std::false_type{});
           if (env_flag("TM_DEBUG"))
             fprintf(stderr, "SM80 mixed message tile, N=%lld, scale=%d\n", (long long)N, sc);
-        } else if (!E.mixed) {  // TM_LIN_TC=3: full chunks only (prepare)
+        } else if (precise) {  // TM_LIN_TC=3: full chunks only (prepare)
           auto split = [&](auto columns) {
             constexpr int BN = decltype(columns)::value;
             return sc == 2 ? k_lin_mx<BN, 2, 2, true, 0, 0, false, false, false, 2>
@@ -3121,8 +3196,7 @@ struct CLinear : COp {
                            : k_lin_mx<BN, 0, 2, true, 0, 0, false, false, false, 2>;
           };
           if (fixed && mbn == 128 && sc == 0)
-            kf = single ? k_lin_mx<128, 0, 2, true, 128, 128, false, false, false, 2>
-                        : k_lin_mx<128, 0, 2, true, 128, 128, true, false, false, 2>;
+            kf = k_lin_mx<128, 0, 2, true, 128, 128, true, false, false, 2>;
           else
             kf = mbn == 128 ? split(std::integral_constant<int, 128>{}) : split(std::integral_constant<int, 64>{});
         } else if (separate && !short_tile) {
@@ -3165,8 +3239,8 @@ struct CLinear : COp {
             ncta += seg.cols == 20 ? (seg.rows + 7) / 8 : 2 * ((seg.rows + 63) / 64);
           }
         }
-        const int smem = half_rows ? lsm::mx_smem<64, 64>()
-                                    : mbn == 128 ? lsm::mx_smem<128>() : lsm::mx_smem<64>();
+        const int smem = (half_rows ? lsm::mx_smem<64, 64>()
+                                    : mbn == 128 ? lsm::mx_smem<128>() : lsm::mx_smem<64>()) + (precise ? lsm::MXREF : 0);
         CK(cudaFuncSetAttribute(kf, cudaFuncAttributeMaxDynamicSharedMemorySize, smem));  // (above 48 KB)
         kf<<<unsigned(ncta), half_rows ? 128 : 256, size_t(smem), E.stream>>>(A);
       } else if (A.nseg && ncta && bg) {
@@ -3325,7 +3399,7 @@ struct CLinear : COp {
         s.bias = !bwd && ebias.p && int(by) == ebias_block ? ebias.p + int64_t(rel[r]) * By.mul : bp;
         s.rs = rs ? rs + a0 : nullptr;
         s.rd = int(d);
-        s.third = mx && mx_third && d == 1;
+        s.ref = mx && mx_ref && d == 1 && np > 0;
         s.rows = int(rows);
         s.cols = By.mul;
         s.cta0 = narrow ? int(nout) : ncta;
@@ -5308,6 +5382,7 @@ void compose_linears(CudaEngineImpl& E) {
         // Graph-only calls can repeat this pass after releasing the host weights.
         if (!L->W_h.empty()) {
           L->projection_columns();
+          L->keep_rest();
           L->trim40 = E.sm100 && env_flag("TM_PACK_ANGULAR") && L->zero_tail();
         }
       }

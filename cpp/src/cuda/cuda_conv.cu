@@ -1812,17 +1812,17 @@ struct CConv : COp {
     for (const auto& pk : bs.fpairs) gm.push_back(bs.lf.ir_out->b[size_t(bs.lf.paths[size_t(pk[1])].second)].mul);
     int64_t total = int64_t(np) * ZK * C;
     for (int64_t m : gm) total += zr_n * ZK * m;
-    // plain fp32: the weights of scalars have third parts too (k_lin_mx), up to the last of them
-    const bool thirds = !E.mixed && mx_scalars() < 0;
+    // plain fp32: for rows of scalars what the two halves leave is kept too (lsm::Seg::ref), up to the last of them
+    const bool rests = !E.mixed || mx_ref_mixed();
     const int64_t g0 = int64_t(np) * ZK * C;
     int64_t end = 0;
     std::vector<char> low_q, low_g;
     for (int i = 0; i < np; ++i) {
-      low_q.push_back(thirds && host.ir_out.b[size_t(host.ins[size_t(i)].out_block)].l == 0);
+      low_q.push_back(rests && host.ir_out.b[size_t(host.ins[size_t(i)].out_block)].l == 0);
       if (low_q.back()) end = std::max(end, int64_t(i + 1) * ZK * C);
     }
     for (size_t q = 0; q < gm.size(); ++q) {
-      low_g.push_back(thirds && bs.lf.ir_out->b[size_t(bs.lf.paths[size_t(bs.fpairs[q][1])].second)].l == 0);
+      low_g.push_back(rests && bs.lf.ir_out->b[size_t(bs.lf.paths[size_t(bs.fpairs[q][1])].second)].l == 0);
       if (low_g.back()) end = std::max(end, g0 + bs.goff[q] + zr_n * ZK * gm[q]);
     }
     bs.mxoff = total;
@@ -1859,19 +1859,6 @@ struct CConv : COp {
   int mx_gslot(size_t q, int64_t zr) const {
     return int(int64_t(host.ins.size()) + int64_t(q) * (bs.lf.per_elem ? bs.Z : 1) + zr);
   }
-  // TM_MX_SCALARS=1: the rows of degree 0 stay in fp32, in mixed precision too
-  static bool scalars_fp32(const CudaEngineImpl& E) { return mx_scalars() == 1; }
-  bool split_products(CudaEngineImpl& E, const std::vector<MxGemm>& g, const std::vector<LinGemm>& scalars, int64_t hoff,
-                      const int* dsh, bool trim40) {
-    if (!g.empty() && !mx_gemms(E, g, hoff, dsh, trim40)) return false;
-    if (scalars.empty() || basis_fwd_gemms(E, scalars)) return true;
-    std::vector<const fp*> seen;
-    for (const auto& e : scalars) {
-      basis_gemm(E, e.m, e.n, e.k, e.A, e.B, e.C, std::find(seen.begin(), seen.end(), e.C) != seen.end(), true);
-      seen.push_back(e.C);
-    }
-    return true;
-  }
   // the backward products dE/dP = dE/dout Qt (dE/dy Gt: fold), into P's blocks (those of one harmonic block summed),
   // on k_lin_mx; false: not taken (nothing launched)
   bool mx_basis_bwd(CudaEngineImpl& E, bool fold, const fp* go) {
@@ -1879,8 +1866,6 @@ struct CConv : COp {
     const int64_t N = E.gv.N, C = host.C, ZK = int64_t(bs.Z) * bs.Kp;
     const int np = int(host.ins.size());
     std::vector<MxGemm> g;
-    std::vector<LinGemm> low;
-    const bool scalars = scalars_fp32(E);
     if (fold) {  // (per element range with that element's Gt, as basis_fold_bwd)
       const Irreps& io = *bs.lf.ir_out;
       const int64_t g0 = int64_t(np) * ZK * C;
@@ -1889,24 +1874,19 @@ struct CConv : COp {
         const auto& B = io.b[size_t(bs.lf.paths[size_t(bs.fpairs[q][1])].second)];
         const int64_t d = 2 * B.l + 1;
         basis_ranges(E, B.mul, [&](int64_t n0, int64_t nn, int64_t gs) {
-          if (scalars && d == 1)
-            low.push_back({go + N * B.off + n0 * B.mul, bs.Gt.p + bs.goff[q] + gs, basis_rows(E, I.sh_off, n0, d), nn, ZK,
-                           B.mul});
-          else g.push_back({go + N * B.off + n0 * d * B.mul, bs.mxbw.p + g0 + bs.goff[q] + gs,
-                       basis_rows(E, I.sh_off, n0, d), nn * d, ZK, B.mul, mx_gslot(q, gs / (ZK * B.mul)), d == 1 && mx_scalars() < 0});
+          g.push_back({go + N * B.off + n0 * d * B.mul, bs.mxbw.p + g0 + bs.goff[q] + gs,
+                       basis_rows(E, I.sh_off, n0, d), nn * d, ZK, B.mul, mx_gslot(q, gs / (ZK * B.mul)), d == 1});
         });
       }
     } else {
       for (int i = 0; i < np; ++i) {
         const auto& I = host.ins[size_t(i)];
         const auto& B = host.ir_out.b[size_t(I.out_block)];
-        if (scalars && B.l == 0)
-          low.push_back({go + N * B.off, bs.Qt.p + int64_t(i) * ZK * C, bs.P.p + int64_t(I.sh_off) * N * ZK, N, ZK, C});
-        else g.push_back({go + N * B.off, bs.mxbw.p + int64_t(i) * ZK * C, bs.P.p + int64_t(I.sh_off) * N * ZK,
-                     N * (2 * B.l + 1), ZK, C, i, B.l == 0 && mx_scalars() < 0});
+        g.push_back({go + N * B.off, bs.mxbw.p + int64_t(i) * ZK * C, bs.P.p + int64_t(I.sh_off) * N * ZK,
+                     N * (2 * B.l + 1), ZK, C, i, B.l == 0});
       }
     }
-    return split_products(E, g, low, bs.mxboff, bs.mxbs.p, fold && bs.lf.trim40);
+    return mx_gemms(E, g, bs.mxboff, bs.mxbs.p, fold && bs.lf.trim40);
   }
   // the forward products, out (C) = sum of P[rows of l] times Qf / G, on k_lin_mx; false: not taken (nothing launched)
   bool mx_basis_fwd(CudaEngineImpl& E, bool fold) {
@@ -1914,8 +1894,6 @@ struct CConv : COp {
     const int64_t N = E.gv.N, C = host.C, ZK = int64_t(bs.Z) * bs.Kp;
     const int np = int(host.ins.size());
     std::vector<MxGemm> g;
-    std::vector<LinGemm> low;
-    const bool scalars = scalars_fp32(E);
     if (fold) {  // (per element range with that element's G, as basis_fold_fwd)
       const Irreps& io = *bs.lf.ir_out;
       fp* Yo = E.val(bs.lin->out).data.p;
@@ -1925,12 +1903,9 @@ struct CConv : COp {
         const auto& B = io.b[size_t(bs.lf.paths[size_t(bs.fpairs[q][1])].second)];
         const int64_t d = 2 * B.l + 1;
         basis_ranges(E, B.mul, [&](int64_t n0, int64_t nn, int64_t gs) {
-          if (scalars && d == 1)
-            low.push_back({basis_rows(E, I.sh_off, n0, d), bs.G.p + bs.goff[q] + gs, Yo + N * B.off + n0 * B.mul, nn,
-                           B.mul, ZK});
-          else g.push_back({basis_rows(E, I.sh_off, n0, d), bs.mxw.p + g0 + bs.goff[q] + gs,
+          g.push_back({basis_rows(E, I.sh_off, n0, d), bs.mxw.p + g0 + bs.goff[q] + gs,
                        Yo + N * B.off + n0 * d * B.mul, nn * d, B.mul, ZK, mx_gslot(q, gs / (ZK * B.mul)),
-                       d == 1 && mx_scalars() < 0});
+                       d == 1});
         });
       }
     } else {
@@ -1938,13 +1913,11 @@ struct CConv : COp {
       for (int i = 0; i < np; ++i) {
         const auto& I = host.ins[size_t(i)];
         const auto& B = host.ir_out.b[size_t(I.out_block)];
-        if (scalars && B.l == 0)
-          low.push_back({bs.P.p + int64_t(I.sh_off) * N * ZK, bs.Qf.p + int64_t(i) * ZK * C, O + N * B.off, N, C, ZK});
-        else g.push_back({bs.P.p + int64_t(I.sh_off) * N * ZK, bs.mxw.p + int64_t(i) * ZK * C, O + N * B.off,
-                     N * (2 * B.l + 1), C, ZK, i, B.l == 0 && mx_scalars() < 0});
+        g.push_back({bs.P.p + int64_t(I.sh_off) * N * ZK, bs.mxw.p + int64_t(i) * ZK * C, O + N * B.off,
+                     N * (2 * B.l + 1), C, ZK, i, B.l == 0});
       }
     }
-    return split_products(E, g, low, bs.mxoff, bs.mxs.p, fold && bs.lf.trim40);
+    return mx_gemms(E, g, bs.mxoff, bs.mxs.p, fold && bs.lf.trim40);
   }
   // TM_CONV_BASIS=0 turns the path off; TM_CONV_BASIS_MIN (nodes) and TM_CONV_BASIS_ZMAX (present elements) bound
   // where it is used. On an A100 (MACE-MP-0 medium and MACE-MPA-0; Si and BaTiO3, each structure in its own process,
