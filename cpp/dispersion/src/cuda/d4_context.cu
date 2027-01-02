@@ -693,7 +693,8 @@ struct D4Context::Impl {
   void run_atm(const cuda::GeometryView& g, const cuda::ModelView& mv, const cuda::GraphView& gv,
                const cuda::ContractedView& cv0, bool derivatives, bool split_atoms,
                const cuda::AccumView& accum, EvalInfo& info, bool collect_counts) {
-    cuda::run_atm(neighbors.graph, numbers.size(), options.atm_items_per_launch, optimized(), g, mv, gv,
+    cuda::run_atm(neighbors.graph, numbers.size(), options.atm_items_per_launch, optimized(),
+                  cuda::pairs_in_single(options), g, mv, gv,
                   w0.data(), derivatives ? dw0.data() : nullptr, cv0, split_atoms, accum, atm_partials,
                   atm_counters, host_counters, stream, info, collect_counts);
   }

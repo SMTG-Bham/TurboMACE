@@ -6,6 +6,7 @@
 #include <string>
 
 #include "../common/d3_math.hpp"
+#include "../common/env.hpp"
 #include "../core/neighbor_reuse.hpp"
 #include "kernels.cuh"
 #include "vanderfast/error.hpp"
@@ -222,7 +223,13 @@ void NeighborCache::ensure_device(const Geometry& geometry, const Lattice& latti
   device_reference_valid_ = true;
 }
 
-void run_atm(const NeighborGraph& graph, std::size_t n_atoms, long long items_per_launch, bool optimized,
+// Whether the terms of pairs without a list and those of triangles are in single precision: as TM_D3_FP32 says, else by the context's option.
+bool pairs_in_single(const ContextOptions& options) {
+  unsigned long long single = 0;
+  return env::count("TM_D3_FP32", single, "0 or 1") ? single != 0 : options.single_pairs;
+}
+
+void run_atm(const NeighborGraph& graph, std::size_t n_atoms, long long items_per_launch, bool optimized, bool single,
              const GeometryView& g, const ModelView& mv, const GraphView& gv, const double* w,
              const double* dw, const ContractedView& cv, bool split_atoms, const AccumView& accum,
              DeviceBuffer<double>& partials, DeviceBuffer<unsigned long long>& counters,
@@ -246,7 +253,7 @@ void run_atm(const NeighborGraph& graph, std::size_t n_atoms, long long items_pe
     const long long count = std::min(chunk, items - begin);
     if (optimized) {
       launch_atm_canonical(g, mv, gv, graph.atm_item_prefix(), begin, count, w, dw, cv, accum,
-                           partials.data(), counters.data(), split_atoms, s);
+                           partials.data(), counters.data(), split_atoms, single, s);
     } else {
       launch_atm(g, mv, gv, graph.atm_item_prefix(), begin, count, w, dw, accum, partials.data(),
                  counters.data(), s);

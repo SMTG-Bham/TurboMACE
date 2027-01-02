@@ -47,12 +47,6 @@ bool prefer_pencils(std::size_t n) {
   return env::count("TM_D3_LIST", list, "0 or 1") ? list == 0 : n >= least;
 }
 
-// Whether those evaluations take the terms of a pair in single precision: as TM_D3_FP32 says, else by the context's option.
-bool pairs_in_single(const ContextOptions& options) {
-  unsigned long long single = 0;
-  return env::count("TM_D3_FP32", single, "0 or 1") ? single != 0 : options.single_pairs;
-}
-
 }  // namespace
 
 struct D3Context::Impl {
@@ -208,7 +202,7 @@ struct D3Context::Impl {
     timer.mark("upload");
 
     // The three-body term and the debugging output read a list.
-    const bool single = pairs_in_single(options);
+    const bool single = cuda::pairs_in_single(options);
     if (debug == nullptr && optimized() && !parameters.atm_active() && prefer_pencils(n) &&
         pencils.sort(g, lattice, std::max(pencil_cn_cutoff(), parameters.pair_active() ? parameters.cutoffs.disp2 : 0.0),
                      single)) {
@@ -383,7 +377,8 @@ struct D3Context::Impl {
   void run_atm(const cuda::GeometryView& g, const cuda::ModelView& mv, const cuda::GraphView& gv,
                const cuda::ContractedView& cv, bool derivatives, bool split_atoms,
                const cuda::AccumView& accum, EvalInfo& info, bool collect_counts) {
-    cuda::run_atm(neighbors.graph, numbers.size(), options.atm_items_per_launch, optimized(), g, mv, gv,
+    cuda::run_atm(neighbors.graph, numbers.size(), options.atm_items_per_launch, optimized(),
+                  cuda::pairs_in_single(options), g, mv, gv,
                   weights.data(), derivatives ? dweights.data() : nullptr, cv, split_atoms, accum,
                   atm_partials, atm_counters, host_counters, stream, info, collect_counts);
   }

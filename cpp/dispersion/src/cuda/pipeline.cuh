@@ -90,12 +90,16 @@ class NeighborCache {
   bool device_reference_valid_ = false;
 };
 
+// Whether D2 and D3 take the terms of pairs without a list, and D3 and D4 those of triangles, in fp32: as TM_D3_FP32 says,
+// else by the option.
+bool pairs_in_single(const ContextOptions& options);
+
 // ATM over the work items of ``graph`` in launches of at most ``items_per_launch`` items (0: about
 // 2^30 candidate triangles per launch, so a launch stays short even on display GPUs with a watchdog),
-// with the canonical kernel when ``optimized``. ``w`` / ``dw`` are the reference weights and their CN
+// with the canonical kernel when ``optimized``, and its terms in fp32 when ``single``. ``w`` / ``dw`` are the reference weights and their CN
 // derivatives (``dw`` null without derivatives). With ``collect_counts`` the triangle counters are
 // downloaded into ``info`` (one stream synchronisation).
-void run_atm(const NeighborGraph& graph, std::size_t n_atoms, long long items_per_launch, bool optimized,
+void run_atm(const NeighborGraph& graph, std::size_t n_atoms, long long items_per_launch, bool optimized, bool single,
              const GeometryView& g, const ModelView& mv, const GraphView& gv, const double* w,
              const double* dw, const ContractedView& cv, bool split_atoms, const AccumView& accum,
              DeviceBuffer<double>& partials, DeviceBuffer<unsigned long long>& counters,
