@@ -13,6 +13,7 @@
 // The split applies only when the OpenMP threads may run on CPUs of more than one NUMA node (read once; Linux
 // only). Otherwise, and with TM_CONV_NUMA=0, the loops hand out the chunks as before (schedule(dynamic) over the
 // rows, see TM_CONV_LOOP below).
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
@@ -129,8 +130,10 @@ struct Split {
   alignas(64) std::atomic<int64_t> next[kMaxNodes];
   alignas(64) std::atomic<int> threads[kMaxNodes];
   int64_t hi[kMaxNodes];
-  Split(int64_t rows, int c)
-      : n(rows), chunk(c < 1 ? 1 : c), mode(split_mode()), split(mode != 0), nq((rows + chunk - 1) / chunk) {
+  const int64_t* before;  // [n + 1] the work before each row, for shares of equal work; null: shares of equal length
+  Split(int64_t rows, int c, const int64_t* work_before = nullptr)
+      : n(rows), chunk(c < 1 ? 1 : c), mode(split_mode()), split(mode != 0), nq((rows + chunk - 1) / chunk),
+        before(work_before) {
     for (int g = 0; g < kMaxNodes; ++g) {
       next[g].store(g == 0 ? 0 : n, std::memory_order_relaxed);
       threads[g].store(0, std::memory_order_relaxed);
@@ -153,7 +156,7 @@ struct Split {
       int64_t lo = 0, cum = 0, q = 0;
       for (int g = 0; g < kMaxNodes; ++g) {
         cum += threads[g].load(std::memory_order_relaxed);
-        const int64_t h = cum == T ? n : n * cum / T;
+        const int64_t h = cum == T ? n : before ? std::lower_bound(before, before + n, before[n] * cum / T) - before : n * cum / T;
         next[g].store(lo, std::memory_order_relaxed);
         hi[g] = h;
         q += (h - lo + chunk - 1) / chunk;
@@ -197,10 +200,11 @@ struct Split {
 // loop as it always ran (schedule(dynamic, chunk) over the rows: chunk q is rows [q chunk, (q + 1) chunk)). With the
 // split, the thread that gets a chunk number takes its rows from its own node's share (Split::take; there are as many
 // numbers as chunks in all shares, so it always finds one). The body may `continue` (to the next row); it must not
-// `break` or `return`.
+// `break` or `return`. TM_CONV_LOOP_WORK: with the work before each row (Split::before), for rows of different sizes.
+#define TM_CONV_LOOP(var, count, c) TM_CONV_LOOP_WORK(var, count, c, nullptr)
 #ifdef TURBOMACE_OPENMP
-#define TM_CONV_LOOP(var, count, c)                                                    \
-  tm_conv_numa::Split tm_split_##var(count, c);                                        \
+#define TM_CONV_LOOP_WORK(var, count, c, work)                                         \
+  tm_conv_numa::Split tm_split_##var(count, c, work);                                  \
   TM_PRAGMA(omp parallel)                                                              \
   {                                                                                    \
     const int tm_share_##var = tm_split_##var.join();                                  \
@@ -214,6 +218,6 @@ struct Split {
   }                           \
   }
 #else
-#define TM_CONV_LOOP(var, count, c) for (int64_t var = 0; var < (count); ++var)
+#define TM_CONV_LOOP_WORK(var, count, c, work) for (int64_t var = 0; var < (count); ++var)
 #define TM_CONV_LOOP_END(var)
 #endif

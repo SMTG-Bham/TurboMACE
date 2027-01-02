@@ -1504,7 +1504,7 @@ struct ConvSendMap {
   // The edges by sender, row by row in that order: those of rows[q] are edges[eptr[q]..eptr[q + 1]). Empty until
   // needed.
   std::vector<int64_t> eptr, edges;
-  std::vector<real> buf;
+  std::vector<real, AlignedAlloc<real, true>> buf;  // the threads that write it touch its pages first
 };
 // Partial fusion. TM_CONV_FUSE_PART=0: one edge without a unique reverse edge sends the whole graph to the
 // separate sender pass, as before (A/B). On a symmetric list both give the same fused pass, bit for bit.
@@ -1679,7 +1679,7 @@ struct ConvOp : Op {
   // the edges alone, so only large graphs (Graph::spatial) use it: their order depends on the positions anyway.
   static void near_blocks(const Graph& g, ConvSendMap& M) {
     const int64_t N = g.N;
-    const std::vector<int64_t> sizes = block_sizes(N, 128);
+    const std::vector<int64_t> sizes = block_sizes(N, int(env_int("TM_CONV_NEAR", 128)));
     M.nodes.clear();
     M.nodes.reserve(size_t(N));
     M.blocks.assign(1, 0);
@@ -2981,12 +2981,29 @@ struct ConvOp : Op {
     gr[a.e] += sum * a.inv_h;
   }
 #endif
+  // Copies n values past the caches. Both sides are 64-byte aligned.
+  static void stream_copy(real* to, const real* from, int64_t n) {
+#if defined(__AVX512F__)
+    constexpr int64_t W = 64 / int64_t(sizeof(real));
+    for (int64_t i = 0; i < n; i += W)
+      _mm512_stream_si512(reinterpret_cast<__m512i*>(to + i), _mm512_load_si512(reinterpret_cast<const __m512i*>(from + i)));
+    _mm_sfence();
+#elif defined(__AVX__)
+    constexpr int64_t W = 32 / int64_t(sizeof(real));
+    for (int64_t i = 0; i < n; i += W)
+      _mm256_stream_si256(reinterpret_cast<__m256i*>(to + i), _mm256_load_si256(reinterpret_cast<const __m256i*>(from + i)));
+    _mm_sfence();
+#else
+    std::memcpy(to, from, size_t(n) * sizeof(real));
+#endif
+  }
   // dE/dH of each sender: the sum of its rows in the order of the blocks.
   void sum_rows(const ConvSendMap& M, const real* buf, real* GH, int64_t N, bool set) {
     const int64_t idim = ir_in.dim;
     TM_PC_REGION_BEGIN;
-    TM_CONV_LOOP(s, N, 16) {
+    TM_CONV_LOOP(i, N, 16) {  // in the order of the blocks, whose rows lie in that order too
       TM_PC_BEGIN;
+      const int64_t s = M.nodes[size_t(i)];
       const int64_t* const q0 = M.rows.data() + M.ptr[size_t(s)];
       const int64_t* const q1 = M.rows.data() + M.ptr[size_t(s + 1)];
       for (size_t b = 0; b < ir_in.b.size(); ++b) {
@@ -3000,7 +3017,7 @@ struct ConvOp : Op {
       }
       TM_PC(Sender);
     }
-    TM_CONV_LOOP_END(s)
+    TM_CONV_LOOP_END(i)
     TM_PC_REGION_END(false);
   }
   // The backward of edge a.e, which reads H of node a.s and dE/dout of node n: dE/dY and dE/dr of the edge and, with
@@ -3106,17 +3123,31 @@ struct ConvOp : Op {
       backward_senders(M, g, R, layout, n_out, woff.data(), H, GO, Yd, Yg, nY, Hv.grad.data(), gr, ovw(0));
       return true;
     }
-    smap_.buf.resize(size_t(M.first.back() * idim) + 64);
+    const size_t need = size_t(M.first.back() * idim) + 64;
+    static const int place = int(env_int("TM_CONV_PLACE", 1));  // prototype: 0 the pages of the rows on one thread
+    if (smap_.buf.size() < need) {
+      decltype(smap_.buf)().swap(smap_.buf);  // (nothing to copy)
+      smap_.buf.resize(need);
+      if (!place) std::fill(smap_.buf.begin(), smap_.buf.end(), real(0));
+    }
+    static const bool stream = env_flag("TM_CONV_STREAM");  // prototype: rows formed in the thread's own memory
     real* const buf = reinterpret_cast<real*>((reinterpret_cast<uintptr_t>(smap_.buf.data()) + 63) & ~uintptr_t(63));
     const int64_t nb = int64_t(M.first.size()) - 1;
     TM_PC_REGION_BEGIN;
-    TM_CONV_LOOP(b, nb, 1) {
+    static const bool even = env_int("TM_CONV_EVEN", 1) != 0;  // prototype: 0 shares of equal numbers of blocks
+    TM_CONV_LOOP_WORK(b, nb, 1, even ? M.blocks.data() : nullptr) {  // (a socket's share is half of the atoms, not of the blocks)
       TM_PC_BEGIN;
       thread_local ScratchBuf Tb, gT;
       Tb.resize(size_t(n_pairs_total));
       gT.resize(size_t(n_pairs_total));
-      real* const rows = buf + M.first[size_t(b)] * idim;
-      std::fill(rows, buf + M.first[size_t(b + 1)] * idim, real(0));
+      thread_local ScratchBuf own;
+      const int64_t nr = (M.first[size_t(b + 1)] - M.first[size_t(b)]) * idim;
+      real* rows = buf + M.first[size_t(b)] * idim;
+      if (stream) {
+        if (own.v.size() < size_t(nr) + 64) own.resize(size_t(nr));
+        rows = own.p;
+      }
+      std::fill(rows, rows + nr, real(0));
       for (int64_t i = M.blocks[size_t(b)]; i < M.blocks[size_t(b + 1)]; ++i) {
         const int64_t n = M.nodes[size_t(i)];
         for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
@@ -3130,6 +3161,7 @@ struct ConvOp : Op {
                         rows + M.slot[size_t(e)] * idim, gr);
         }
       }
+      if (stream) stream_copy(buf + M.first[size_t(b)] * idim, rows, nr);
       TM_PC(Recv);
     }
     TM_CONV_LOOP_END(b)
