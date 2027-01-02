@@ -9,6 +9,8 @@
 #define TM_PARALLEL_FOR TM_PRAGMA(omp parallel for schedule(static))
 // on the calling thread alone where `ns` nanoseconds of work are not worth waking the others (see tm_worth)
 #define TM_PARALLEL_FOR_IF(ns) TM_PRAGMA(omp parallel for schedule(static) if (tm_worth(ns)))
+// dynamic over the nodes, or the calling thread's block of them alone (NodeBlock)
+#define TM_NODES_DYN_GRAIN(grain) TM_PRAGMA(omp parallel for schedule(dynamic, grain) if (!tm_block.on()))
 #define TM_PARALLEL_FOR_DYN TM_PRAGMA(omp parallel for schedule(dynamic, 16))
 // dynamic schedule with a run-time grain (see tm_dyn_grain)
 #define TM_PARALLEL_FOR_DYN_GRAIN(grain) TM_PRAGMA(omp parallel for schedule(dynamic, grain))
@@ -18,6 +20,7 @@ inline int tm_max_threads() { return omp_get_max_threads(); }
 #else
 #define TM_PARALLEL_FOR
 #define TM_PARALLEL_FOR_IF(ns)
+#define TM_NODES_DYN_GRAIN(grain)
 #define TM_PARALLEL_FOR_DYN
 #define TM_PARALLEL_FOR_DYN_GRAIN(grain)
 #define TM_PARALLEL_FOR_DYN_GRAIN_IF(grain, ns)
@@ -33,12 +36,22 @@ static inline int64_t tm_dyn_grain(int64_t n, int64_t cap) {
   return g < 1 ? 1 : g > cap ? cap : g;
 }
 
+// A block of nodes that one thread takes through several ops (Engine::run_nodes). While it is set, the loops of these ops
+// cover the nodes [lo, hi) of it, on the calling thread. range: the element range (Graph::elem_ptr) the nodes are in.
+struct NodeBlock {
+  int64_t lo = 0, hi = -1, range = 0;
+  bool on() const { return hi >= 0; }
+  int64_t first() const { return on() ? lo : 0; }
+  int64_t last(int64_t n) const { return on() ? hi : n; }
+};
+inline thread_local NodeBlock tm_block;
+
 // Whether a loop of about `ns` nanoseconds on one thread gains from all of them. Waking them and waiting for the last one
 // takes 3 to 9 us with 8 threads, 10 to 40 us with 56 and 80 us with 112 (Xeon 8360Y and 8480CL, libgomp), more than
 // many loops over the atoms or edges of a small cell. The results are the same either way. static: as tm_dyn_grain.
 static inline bool tm_worth(double ns) {
   const int threads = tm_max_threads();
-  return threads > 1 && ns > 2000. + 400. * threads;
+  return threads > 1 && !tm_block.on() && ns > 2000. + 400. * threads;
 }
 // The time of one thread for a loop that mostly reads and writes `n` bytes. The last loop left them in the caches of all
 // cores, so one core gets 10 GB/s of them, a small part of what it gets from its own cache.

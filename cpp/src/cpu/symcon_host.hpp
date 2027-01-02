@@ -704,10 +704,12 @@ struct SymconOp : Op {
   // (a second call site, for a separate small-N loop, cost 8-15% of the forward symcon at one thread).
   struct WalkTasks {
     int64_t T, nch, per, grain;  // tasks, chunks per node, chunks per task (nch or 1), dynamic grain in tasks
+    int64_t first = 0;
   };
   template <int W>
   WalkTasks walk_tasks(const Graph& g) const {
     const int64_t nch = C / W;
+    if (tm_block.on()) return {tm_block.hi, nch, nch, 1, tm_block.lo};
     if (symcon_split_tasks(g.NA)) {
       const int64_t T = g.NA * nch;
       return {T, nch, 1, tm_dyn_grain(T, 16 * nch)};
@@ -739,8 +741,8 @@ struct SymconOp : Op {
       om[s] = slot_m[size_t(s)];
     }
     static const bool al = (symcon_align_env() & 1) != 0;
-    TM_PARALLEL_FOR_DYN_GRAIN(k.grain)
-    for (int64_t t = 0; t < k.T; ++t) {  // a domain's skipped ghost rows: not computed
+    TM_NODES_DYN_GRAIN(k.grain)
+    for (int64_t t = k.first; t < k.T; ++t) {  // a domain's skipped ghost rows: not computed
       thread_local std::vector<real> Xs, As;
       real* X = symcon_rows(Xs, size_t(n_comp * W), al);
       real* A = NOUT == 0 ? symcon_rows(As, size_t(n_out * W), al) : nullptr;
@@ -790,8 +792,8 @@ struct SymconOp : Op {
     const int64_t N = g.N;
     const WalkTasks k = walk_tasks<W>(g);
     static const bool al = (symcon_align_env() & 1) != 0;
-    TM_PARALLEL_FOR_DYN_GRAIN(k.grain)
-    for (int64_t t = 0; t < k.T; ++t) {  // a domain's skipped ghost rows: not computed
+    TM_NODES_DYN_GRAIN(k.grain)
+    for (int64_t t = k.first; t < k.T; ++t) {  // a domain's skipped ghost rows: not computed
       thread_local std::vector<real> Xs, GXs;
       thread_local std::vector<const real*> gop;
       real* X = symcon_rows(Xs, size_t(n_comp * W), al);
@@ -823,6 +825,9 @@ struct SymconOp : Op {
     }
   }
 
+  bool node_rows() const override {
+    return chunk_w() && symcon_dfs_env() && max_depth <= kWalkMaxDepth;
+  }
   void forward(Engine& eng, const Graph& g) override {
     static const bool dfs = symcon_dfs_env();
     if (const int w = chunk_w(); w && dfs && max_depth <= kWalkMaxDepth) {

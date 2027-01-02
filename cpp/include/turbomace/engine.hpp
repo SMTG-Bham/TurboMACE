@@ -19,6 +19,7 @@
 #include <string>
 #include <vector>
 
+#include "turbomace/parallel.hpp"
 #include "turbomace/aligned_alloc.hpp"
 #include "turbomace/precision.hpp"
 #include "turbomace/thread_tuner.hpp"
@@ -194,6 +195,10 @@ struct Op {
   // it (O7; as CUDA's COp::may_overwrite). The planner sets overwrite[q] when this op is that gradient's
   // first writer and then does not zero it; with the flag clear, backward must accumulate as usual.
   virtual bool may_overwrite(int /*q*/) const { return false; }
+  // The op works on each node by itself, and its passes cover the nodes of tm_block alone where that is set (after
+  // node_prepare, on the calling thread): see Engine::link_runs. The results have the same bits either way.
+  virtual bool node_rows() const { return false; }
+  virtual void node_prepare(Engine&, const Graph&, bool /*forward*/) {}
   // Read-only table rows that processes may share (Engine::table_buffers): the op's rows and their size in bytes
   // (0: none). adopt_table_rows points the op's reads at an identical copy the caller keeps alive (compared byte for
   // byte; a copy that differs is refused) and frees the op's own; the op copies them back before it prepares again.
@@ -555,6 +560,14 @@ class Engine {
   void plan(int64_t N, int64_t E, bool backward);
   double* dvec_rows(int64_t E);  // room for dE/dvec, after the last op
   bool fusions_linked_ = false;  // link_fusions ran for the current ops and outputs
+  // Runs of ops that work on each node by itself: run_end_[i] > i + 1 where the ops [i, run_end_[i]) form one. A thread
+  // takes a block of nodes through all of them, so that what one op writes is still in its caches for the next.
+  std::vector<size_t> run_end_, run_start_;  // (of each op: the run that holds it, [i, i + 1) for one alone)
+  std::vector<NodeBlock> node_blocks_;
+  void link_runs();
+  void cut_blocks();
+  bool take_run(size_t a, size_t b) const;
+  void run_nodes(size_t a, size_t b, bool forward);
   std::vector<int> fused_reader_;  // per op: the op that computes its output while loading it, or -1
   void link_fusions();           // offer each op its input's producer (Op::fuse_input)
   bool owned = false;                // the cached graph came from prepare_graph and keeps its image indices

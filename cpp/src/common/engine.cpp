@@ -522,10 +522,116 @@ void Engine::link_fusions() {
   }
 }
 
+// Runs of ops that work on each node by itself (Op::node_rows). Another op inside such a run that reads nothing the run
+// writes (the density of MACE-MPA-0's second layer) moves before it.
+void Engine::link_runs() {
+  static const bool on = env_int("TM_NODE_RUNS", 1) != 0;
+  const auto joins = [&](size_t i) {
+    return on && ops[i]->node_rows() && !ops[i]->out_unstored && halo_values(i, true).empty();
+  };
+  for (size_t i = 1; i < ops.size(); ++i) {
+    if (joins(i) || !joins(i - 1) || i + 1 == ops.size() || !joins(i + 1) || ops[i]->name() != "edge_sum") continue;
+    size_t a = i;
+    const auto reads = [&](size_t j) {
+      const auto& in = ops[i]->in;
+      return std::find(in.begin(), in.end(), ops[j]->out) != in.end();
+    };
+    while (a > 0 && joins(a - 1) && !reads(a - 1)) --a;
+    if (a < i) std::rotate(ops.begin() + long(a), ops.begin() + long(i), ops.begin() + long(i) + 1);
+  }
+  run_start_.resize(ops.size());
+  run_end_.resize(ops.size());
+  for (size_t i = 0; i < ops.size();) {
+    size_t e = i + 1;
+    if (joins(i))
+      while (e < ops.size() && joins(e)) ++e;
+    for (size_t k = i; k < e; ++k) run_start_[k] = i, run_end_[k] = e;
+    i = e;
+  }
+}
+
+// Blocks of the nodes [0, g.NA): of whole element ranges, and whole row tiles of the linear layers' kernel.
+void Engine::cut_blocks() {
+  static const int64_t most = std::max<int64_t>(env_int("TM_NODE_BLOCK", 24), 1);
+  node_blocks_.clear();
+  for (size_t r = 0; r + 1 < g.elem_ptr.size(); ++r)
+    for (int64_t a = g.elem_ptr[r], end = std::min(g.elem_ptr[r + 1], g.NA); a < end; a += most)
+      node_blocks_.push_back({a, std::min(a + most, end), int64_t(r)});
+}
+bool Engine::take_run(size_t a, size_t b) const {
+  static const int64_t least = env_int("TM_NODE_RUN_MIN", 12);
+  return plan_.on && b > a + 1 && !halo.on && g.NA == g.N && g.NA >= least * tm_max_threads();
+}
+void Engine::run_nodes(size_t a, size_t b, bool forward) {
+  const int64_t K2 = 2 * int64_t(ops.size());
+  std::vector<std::vector<int>> zero(b - a);  // gradients to zero before an op
+  std::vector<char> runs(b - a, 0);
+  for (size_t i = a; i < b; ++i) {
+    for (int k : ops[i]->in) runs[i - a] = runs[i - a] || values[size_t(k)].needs_grad;
+    if (!forward)
+      for (int v : plan_.zero_at[size_t(K2 - 1 - int64_t(i))]) {
+        Value& x = values[size_t(v)];
+        if (x.kind == Kind::Edge) std::fill(x.grad.begin(), x.grad.end(), real(0));
+        else zero[i - a].push_back(v);
+      }
+    if (forward || runs[i - a]) ops[i]->node_prepare(*this, g, forward);
+  }
+  cut_blocks();
+  const int64_t n = int64_t(node_blocks_.size());
+  const auto block = [&](int64_t k) {
+    tm_block = node_blocks_[size_t(k)];
+    if (forward) {
+      for (size_t i = a; i < b; ++i) ops[i]->forward(*this, g);
+    } else {
+      for (size_t i = b; i-- > a;) {
+        for (int v : zero[i - a]) {
+          Value& x = values[size_t(v)];
+          if (x.kind == Kind::NodeFeat)
+            for (size_t c = 0; c < x.ir.b.size(); ++c) {
+              const int64_t w = x.ir.block_dim(int(c));
+              std::fill_n(x.grad.data() + g.N * x.ir.b[c].off + tm_block.lo * w, (tm_block.hi - tm_block.lo) * w, real(0));
+            }
+          else
+            std::fill_n(x.grad.data() + tm_block.lo * x.cols, (tm_block.hi - tm_block.lo) * x.cols, real(0));
+        }
+        if (runs[i - a]) ops[i]->backward(*this, g);
+      }
+    }
+    tm_block = NodeBlock{};
+  };
+  static const bool dynamic = env_int("TM_NODE_RUNS", 1) == 2;
+  if (dynamic) {
+#ifdef TURBOMACE_OPENMP
+#pragma omp parallel for schedule(dynamic, 1)
+#endif
+    for (int64_t k = 0; k < n; ++k) block(k);
+  } else {
+#ifdef TURBOMACE_OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+    for (int64_t k = 0; k < n; ++k) block(k);
+  }
+}
+
 // Lifetime-planned arena (F8). Every value's data and gradient gets an interval of times in which it must
 // keep its contents; buffers whose intervals intersect get disjoint arena ranges (first fit, largest first).
 void Engine::plan(int64_t N, int64_t E, bool backward) {
-  if (!fusions_linked_) link_fusions();
+  if (!fusions_linked_) {
+    link_fusions();
+    const auto order = [&] {
+      std::vector<const Op*> v;
+      for (const auto& op : ops) v.push_back(op.get());
+      return v;
+    };
+    const auto before = order();
+    link_runs();
+    if (order() != before) {
+      first_conv_ = size_t(-1);
+      for (size_t i = ops.size(); i-- > 0;)
+        if (ops[i]->name() == "conv") first_conv_ = i;
+      link_fusions();
+    }
+  }
   static const bool enabled = env_on("TM_PLAN");
   auto rows = [&](const Value& v) -> int64_t {
     if (v.provider) return 0;
@@ -651,6 +757,22 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
         no_zero[v] = 1;
       }
     }
+  // the threads are at different ops of a run, so its buffers keep their contents from its first op to its last
+  const auto wide = [&](int64_t& lo, int64_t& hi) {
+    for (size_t i = 0; i < ops.size(); i = run_end_[i]) {
+      if (run_end_[i] <= i + 1) continue;
+      const int64_t a = int64_t(i), b = int64_t(run_end_[i]) - 1;
+      if (lo >= a && lo <= b) lo = a;
+      if (hi >= a && hi <= b) hi = b;
+      const int64_t c = tb(int(b)), d = tb(int(a));
+      if (lo >= c && lo <= d) lo = c;
+      if (hi >= c && hi <= d) hi = d;
+    }
+  };
+  for (size_t v = 0; v < nv; ++v) {
+    wide(ds[v], de[v]);
+    if (gs[v] >= 0) wide(gs[v], ge[v]);
+  }
   de[size_t(r_id)] = T_END;  // E elements: kept
   for (int v : out_values) de[size_t(v)] = T_END;  // read back after the call (node_output)
   struct B {
@@ -1129,6 +1251,14 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
   for (size_t i = 0; i < ops.size(); ++i) {
     auto& op = ops[i];
     g.NA = rows_for(i);
+    if (run_start_[i] == i && take_run(i, run_end_[i])) {
+      lap.stage(ProfileRecord::Halo);
+      profile_op_ = int(i);
+      run_nodes(i, run_end_[i], true);
+      if (lap.P) op_time("fwd", i, profile_.fwd_ms);
+      i = run_end_[i] - 1;
+      continue;
+    }
     for (int hv : halo_values(i)) halo_exchange(hv, false);  // this layer's inputs at ghosts from their owners
     lap.stage(ProfileRecord::Halo);
     profile_op_ = int(i);
@@ -1184,6 +1314,15 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
   for (size_t i = ops.size(); i-- > 0;) {
     auto& op = ops[i];
     g.NA = rows_for(i);
+    if (run_end_[i] == i + 1 && take_run(run_start_[i], i + 1)) {
+      lap.stage(ProfileRecord::ZeroGrad);
+      const size_t a = run_start_[i];
+      profile_op_ = int(a);
+      run_nodes(a, i + 1, false);
+      if (lap.P) op_time("bwd", a, profile_.bwd_ms);
+      i = a;
+      continue;
+    }
     if (plan_.on)  // gradients whose lifetime starts here (their first writer is this op's backward)
       for (int v : plan_.zero_at[size_t(K2 - 1 - int64_t(i))]) zero_grad(values[size_t(v)]);
     lap.stage(ProfileRecord::ZeroGrad);
