@@ -12,6 +12,8 @@
 //   A_ij = sum_{|v + T| < rc} [erfc(beta r) - erfc(g r)] / r + sum_{G != 0} w(G) cos(G.v) + c0,
 //   w(G) = e_beta(G) - [G is none of the 124] e_alpha(G),   c0 = pi / V (1 / alpha^2 - 1 / beta^2).
 //
+// converged_ewald leaves out no vector, so that w(G) = e_beta(G), and no image.
+//
 // The waves are kept as columns (n1, n2) of n3 = centre -+ m. With the phases f of the column's centre and m t of its steps,
 // the sums over atoms of q (cos f, sin f) x (cos m t, sin m t) hold both vectors of a pair. Half of the vectors are enough.
 #pragma once

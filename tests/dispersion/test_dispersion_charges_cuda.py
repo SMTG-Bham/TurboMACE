@@ -61,6 +61,15 @@ def test_charges_without_a_matrix(cell, charge, monkeypatch):
         assert np.array_equal(actual[key], again[key]), key  # no result depends on the order of the threads
 
 
+def test_a_converged_sum_needs_no_matrix_in_a_long_cell(monkeypatch):
+    config = Dispersion(model="d4", method="pbe", atm=False, ewald="converged")
+    structure = _filled([[10.5, 0, 0], [0.5, 11, 0], [0, 0, 21]], 150, [1, 6, 8], 8, 1.3)
+    expected, _ = _evaluate(monkeypatch, config, structure, True, charge=1.0)
+    actual, context = _evaluate(monkeypatch, config, structure, False, charge=1.0)
+    assert context.stats["charge_waves"] == 1
+    _compare(actual, expected)
+
+
 def test_charges_follow_the_cell_the_atoms_and_the_list(monkeypatch):
     """One context whose cell, positions and charge change, with a list that outlives small steps."""
     monkeypatch.setenv("TM_D4_MATRIX", "0")

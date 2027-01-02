@@ -400,8 +400,7 @@ struct D4Context::Impl {
     const SolveMethod method = choose_method(n);
     // Near pairs and waves instead of a stored matrix, where they give the same numbers.
     bool in_waves = debug == nullptr && optimized() && method != SolveMethod::SmallLu && eeq.solver != ChargeSolver::Direct &&
-                    input.pbc[0] && input.pbc[1] &&
-                    input.pbc[2] && eeq.ewald == EwaldMode::Upstream && waves_fit && cuda::prefer_waves(n);
+                    input.pbc[0] && input.pbc[1] && input.pbc[2] && waves_fit && cuda::prefer_waves(n);
     // MINRES with the optimised kernels stores A of large systems as packed
     // lower-triangle tiles.
     const bool packed_storage = optimized() && method == SolveMethod::Minres && n >= packed_min_atoms;

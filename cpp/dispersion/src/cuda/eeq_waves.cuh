@@ -140,7 +140,7 @@ class WaveCharges {
   WaveCharges() = default;
   WaveCharges(cudaMemPool_t pool, cudaStream_t stream, AllocationCounters* counters);
 
-  // Whether the waves give upstream's matrix to rounding in this cell with pairs up to ``radius``.
+  // Whether the waves give the matrix of ``setup`` to rounding in this cell with pairs up to ``radius``.
   static bool fits(const EwaldSetup& setup, const std::array<double, 9>& cell, const std::vector<double>& widths, double radius);
 
   // Tables and near pairs of a geometry; ``g`` belongs to the graph and ``wrapped`` lies in the cell.

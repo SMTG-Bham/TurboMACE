@@ -80,8 +80,8 @@ WaveCharges::WaveCharges(cudaMemPool_t pool, cudaStream_t stream, AllocationCoun
 }
 
 bool WaveCharges::fits(const EwaldSetup& setup, const std::array<double, 9>& cell, const std::vector<double>& widths, double radius) {
-  return setup.mode == EwaldMode::Upstream && kWidthReach * std::sqrt(2.0) * largest(widths) <= radius &&
-         upstream_tail(cell, setup.alpha) <= kTail;
+  return kWidthReach * std::sqrt(2.0) * largest(widths) <= radius &&
+         (setup.mode == EwaldMode::Converged || upstream_tail(cell, setup.alpha) <= kTail);
 }
 
 // True if the split changed.

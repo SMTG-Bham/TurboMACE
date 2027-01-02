@@ -90,6 +90,7 @@ EwaldSplit split_ewald(const EwaldSetup& setup, const std::array<double, 9>& cel
   out.weight.assign(2 * static_cast<std::size_t>(base), 0.0);
   out.stress.assign(2 * static_cast<std::size_t>(base), 0.0);
   const double fac = 4 * kPi / setup.volume;
+  const bool complete = setup.mode == EwaldMode::Converged;
   for (const WavePair& pair : out.pairs) {
     for (int column = 0; column < (pair.lone != 0 ? 1 : 2); ++column) {
       const int n1 = pair.n1[column], n2 = pair.n2[column];
@@ -104,7 +105,7 @@ EwaldSplit split_ewald(const EwaldSetup& setup, const std::array<double, 9>& cel
           const double v2 = dot(v, v);
           if (v2 > top2) continue;
           const double eb = fac * std::exp(-0.25 * v2 / b2) / v2;
-          const bool inside = std::max({std::abs(n1), std::abs(n2), std::abs(n3)}) <= 2;
+          const bool inside = complete || std::max({std::abs(n1), std::abs(n2), std::abs(n3)}) <= 2;
           const double ea = inside ? 0.0 : fac * std::exp(-0.25 * v2 / a2) / v2;
           w[side] = 2.0 * (eb - ea);
           s[side] = 2.0 * (eb * (2.0 / v2 + 0.5 / b2) - ea * (2.0 / v2 + 0.5 / a2));
