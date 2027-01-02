@@ -37,6 +37,8 @@
   model runs 1.8 to 2.5 times as fast in fp64 for 320 to 40,000 atoms, and the GPU memory at 40,000 atoms falls from
   5,228 to 4,082 MiB. In LAMMPS it runs 1.9 to 2.3 times as fast in fp32 and fp64 with 5 to 12% less GPU memory. The
   last layer's angular channels, whose weights are below 1e-96, are left out there too, as in Python in fp32.
+- CPU convolutions read the radial table in an order that finds more of it in the cache: atoms of one element that lie
+  near each other take turns, eight neighbours at a time. @@NUM@@ Forces change by rounding.
 - CPUs without AVX-512 form the radial weights of a neighbour once for each path of a convolution, instead of in each of
   its kernels. @@NUM@@ Results are unchanged.
 - B-spline radial tables meet `spline_tol` again after a run moves to structures with fewer elements. Relaxations, MD

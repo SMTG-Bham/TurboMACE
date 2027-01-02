@@ -662,17 +662,21 @@ crystal.rattle(0.1, seed=1)
 ethanol = molecule("CH3CH2OH")
 ethanol.center(vacuum=5)
 ethanol.pbc = False
-cells = [crystal, ethanol, crystal[rng.permutation(len(crystal))[:150]]]
+uneven = ethanol + ethanol[[3, 0, 4]]  # atoms of an element with many, few and no neighbours
+uneven.positions[-3:] += 40
+uneven.positions[-2] += 9
+cells = [crystal, ethanol, crystal[rng.permutation(len(crystal))[:150]], uneven]
 for precision in ("fp32", "fp64"):
     forces = lambda what, **kw: load(sys.argv[1], precision=precision).compute(what, **kw)["forces"]
     alone = [forces(a) for a in cells]
-    for order in ((0, 1, 2), (2, 1, 0), (1, 0)):
+    for order in ((0, 1, 2, 3), (3, 2, 1, 0), (1, 0)):
         batch = np.split(forces([cells[i] for i in order]), np.cumsum([len(cells[i]) for i in order])[:-1])
         for i, f in zip(order, batch):
             assert f.tobytes() == alone[i].tobytes(), (precision, order, i)
     for i, a in enumerate(cells):
         for skin in (0.3, 1.0):
             assert forces(a, skin=skin).tobytes() == alone[i].tobytes(), (precision, skin, i)
+    assert np.allclose(alone[3][:9], alone[1], atol=1e-5 if precision == "fp32" else 1e-12)
 """
 
 
