@@ -1571,11 +1571,12 @@ struct ConvBasis {
     double cg;
   };
   virtual ~ConvBasis() = default;
-  virtual void prepare(Engine& eng, const Graph& g) = 0;
+  virtual bool prepare(Engine& eng, const Graph& g) = 0;  // false: no table for it within the budget and the tolerance
   virtual void forward(Engine& eng, const Graph& g) = 0;
   virtual void backward(Engine& eng, const Graph& g, bool set_y) = 0;  // set_y: dE/dY is not zeroed yet
   virtual bool fold(const Engine& eng, const LinearPaths& linear, int to) = 0;  // the linear op, whose output is value `to`
   virtual void unfold() = 0;
+  virtual const char* radial_mode(size_t& bytes) const = 0;  // of its own table
 };
 struct ConvBasisSpec {
   int h, y, r, out;  // the values read and written
@@ -2601,7 +2602,6 @@ struct ConvOp : Op {
   // ConvRevMap's order pays where an edge reads many columns of the table: 1280 in MACE-MPA-0, not 128 or 384
   bool by_length() const { return conv_order() && rmap_ && wncol > 512; }
   std::unique_ptr<ConvBasis> basis_;
-  bool basis_asked_ = false;
   bool fold(Engine& eng, const Op& linear) override {
     LinearPaths p;
     return basis_ && linear.linear_paths(p) && basis_->fold(eng, p, linear.out);
@@ -2609,10 +2609,10 @@ struct ConvOp : Op {
   void unfold() override {
     if (basis_) basis_->unfold();
   }
+  const char* radial_mode(size_t& bytes) const override { return basis_ ? basis_->radial_mode(bytes) : nullptr; }
   void prepare(Engine& eng, const Graph& g) override {
-    if (!eng.opt.spline) return basis_.reset(), void(basis_asked_ = false);  // (the exact radial network)
-    if (!basis_asked_ && conv_basis_make()) {
-      basis_asked_ = true;
+    if (!eng.opt.spline) return basis_.reset();  // (the exact radial network)
+    if (!basis_ && conv_basis_make()) {
       ConvBasisSpec s{in[0], in[1], in[2], out, ir_out, C, wcol0, wncol, {}};
       bool ok = ir_in.b.size() == 1 && ir_in.b[0].l == 0 && ir_in.b[0].mul == C && ins.size() == ir_out.b.size();
       std::vector<char> seen(ir_out.b.size(), 0);
@@ -2626,7 +2626,7 @@ struct ConvOp : Op {
       }
       if (ok) basis_ = conv_basis_make()(eng, s);
     }
-    if (basis_) basis_->prepare(eng, g);
+    if (basis_ && !basis_->prepare(eng, g)) basis_.reset();
   }
   int leads(Engine& eng, const Graph& g, bool forward) override {
     if (forward) return 1;

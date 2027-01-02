@@ -52,7 +52,8 @@ def test_radial_memory_tracks_preparation_and_fallback(case, precision):
     report = engine.memory_report()
     rows = {k: v for k, v in report.items() if k.startswith("radial ")}
     assert rows and all(k.endswith(" bspline") and v > 0 for k, v in rows.items())
-    assert report["spline_tables"] == sum(rows.values()) == sum(engine._table_bytes())
+    # the first convolution may have a table of its own, which processes do not share
+    assert report["spline_tables"] == sum(rows.values()) >= sum(engine._table_bytes()) > 0
     engine.release_workspace()
     assert engine.memory_report()["spline_tables"] == sum(rows.values())
 
@@ -61,9 +62,35 @@ def test_radial_memory_tracks_preparation_and_fallback(case, precision):
         engine_on_oracle_graph(model, oracle, version=2)
     fallback = engine.memory_report()
     assert fallback["spline_tables"] == 0
-    assert {k: v for k, v in fallback.items() if k.startswith("radial ")} == {
-        k.replace(" bspline", " exact"): 0 for k in rows
-    }
+    left = {k.split()[1]: (k.split()[2], v) for k, v in fallback.items() if k.startswith("radial ")}
+    assert left and left.keys() <= {k.split()[1] for k in rows} and set(left.values()) == {("exact", 0)}
+
+
+def test_first_layer_without_room_for_its_table(case):
+    """A budget that the weights' table fits into, but not the larger one of the network's hidden layer: the first
+    convolution reads the weights as the others do, without a message, and takes the other way when there is room."""
+    prog, o = case
+    tm = load(prog)
+    engine = tm.engine
+
+    def run(budget, version):
+        engine.set_options(True, tm.spline_tol, budget)
+        out = engine_on_oracle_graph(tm, o, version=version)
+        return out, [v for k, v in engine.memory_report().items() if k.startswith("radial ")]
+
+    first, tables = run(1 << 30, 1)
+    if len(tables) == 1:
+        pytest.skip("this processor's build has one table")
+    weights = sum(engine._table_bytes())
+    assert max(tables) > weights
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", TurboMACEWarning)
+        small, left = run((weights + max(tables)) // 2, 2)
+        again, both = run(1 << 30, 3)
+    assert left == [weights] and both == tables and tm.notices == []
+    assert np.abs(small["forces"] - first["forces"]).max() < 1e-7
+    for key in ("energy", "forces"):
+        assert np.array_equal(again[key], first[key])
 
 
 def test_packed_spline_table_refusal_warns_once(case, monkeypatch):
@@ -82,11 +109,12 @@ def test_packed_spline_table_refusal_warns_once(case, monkeypatch):
         engine_on_oracle_graph(tm, o, version=2)
 
 
-def test_normal_run_is_silent(case):
+@pytest.mark.parametrize("precision", ["fp32", "fp64"])
+def test_normal_run_is_silent(case, precision):
     prog, o = case
     with warnings.catch_warnings():
         warnings.simplefilter("error", TurboMACEWarning)
-        tm = load(prog)
+        tm = load(prog, precision=precision)
         engine_on_oracle_graph(tm, o)
         assert tm.notices == []
 

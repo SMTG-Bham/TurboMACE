@@ -425,6 +425,8 @@ struct RadialOp : Op, RadialFn {
   std::string fallback_notice;  // set when the spline tables were dropped for the exact MLP
   std::string accuracy_notice;  // interpolation target not met at the interval cap
   std::string storage_notice;   // sampled error exceeds the target after coefficient storage
+  bool quiet = false;           // prepare() says nothing: the caller looks at as_asked() (last_hidden)
+  const char* label() const { return quiet ? "radial (hidden layer)" : "radial"; }  // in TM_DEBUG
 
   RadialOp(const Params& p) {
     basis = int(p.i("basis"));
@@ -508,6 +510,11 @@ struct RadialOp : Op, RadialFn {
       if (!G.layers.empty() && G.layers.back().n_out != G.ncol)  // not written straight into the output
         hidden_width = std::max(hidden_width, G.layers.back().n_out);
     }
+  }
+  // Whether prepare() built the tables it was asked for: within the memory budget, and with an interpolation error within
+  // the tolerance. Rounding may add more to float32 tables (storage_notice).
+  bool as_asked() const {
+    return use_spline && fallback_notice.empty() && xtab_notice.empty() && accuracy_notice.empty();
   }
   // The values that the last layer of the group with columns [col, col + ncol) multiplies, as a radial function of its
   // own, and that layer's weights [n_out, ncol]. Null where the group's columns are not such a product.
@@ -943,6 +950,7 @@ struct RadialOp : Op, RadialFn {
       if (pack && hi_float_used && !packed_stride) build_packed();  // not packed during the fill
       if (spline_ilv_enabled()) build_ilv();
     }
+    if (quiet) return;
     if (!fallback_notice.empty()) eng.notify(fallback_notice);
     if (!xtab_notice.empty()) eng.notify(xtab_notice);
     if (!bspl_notice.empty()) eng.notify(bspl_notice);
