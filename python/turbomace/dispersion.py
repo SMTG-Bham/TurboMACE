@@ -231,8 +231,8 @@ class Dispersion:
         evaluations are synchronous. Resident calls use the caller's ROCm stream.
         ``single_pairs`` (CUDA): D3 and D2 without a neighbour list evaluate the terms of the atom pairs, and D3 and D4
         those of the three-body term, in float32 and add them up in float64. ``TM_D3_FP32`` overrides it.
-        ``molecules`` (CUDA): the first atom of each of several isolated molecules that follow one another, and the
-        number of atoms. ``compute_ptr`` then gives an energy and a virial for each.
+        ``molecules`` is for CUDA ``compute_ptr`` only. Give the first atom of each isolated molecule followed by
+        the number of atoms, e.g. ``[0, 3, 5]`` for molecules of three and two atoms. Each gets its own energy and virial.
         """
         from . import _core
 
@@ -241,6 +241,8 @@ class Dispersion:
         native_model = "d4" if self.model == "d4" else "d3"  # DFT-D2 and the D3 dampings share the D3 context
         if host and device != "cpu":
             raise ValueError("device must be 'cpu', 'hip:N' or a nonnegative int32-sized CUDA device index")
+        if molecules is not None and (host or hip):
+            raise ValueError("molecules can only be used with a CUDA dispersion context")
         if hip:
             from ._hip_backend import initialize_loaded_torch, load_backend
 
@@ -293,7 +295,12 @@ class Dispersion:
                 self.skin, total_charge, self.ewald, indices=indices)
         extra = {"single_pairs": True} if single_pairs and not hip else {}
         if molecules is not None:
-            extra["molecules"] = [int(first) for first in molecules]
+            first = _host(molecules)
+            if (first.ndim != 1 or first.size < 2 or first.dtype.kind not in "iu"
+                    or first[0] != 0 or first[-1] != numbers.size or first[-1] > _INT32_MAX
+                    or np.any(first[1:] < first[:-1])):
+                raise ValueError("molecules must be nondecreasing integer offsets from 0 to the number of atoms")
+            extra["molecules"] = first.tolist()
         return native.DispersionContext(
             np.ascontiguousarray(numbers, dtype=np.int32), native_model, self.resolved_parameters,
             device_index, self.skin, total_charge, self.ewald, indices=indices, **extra)
