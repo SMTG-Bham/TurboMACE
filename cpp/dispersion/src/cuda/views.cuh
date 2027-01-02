@@ -41,6 +41,7 @@ struct ModelView {
   const unsigned* maxmask;     // [S] bit a set iff cnref[a] equals the maximum valid cnref
   const double* c6ref;         // [S * S * kC6Block], block (s, t) rows for s
   const PairConst* pair;       // [S * S]
+  const float4* single;        // [S * S] kKcn rc_cn, s8 kappa, r0_6 and r0_8 (D3 only)
   double s6, s8, s9;
   double alp_eff;              // ATM exponent: alp + 2 (D3) or alp (D4)
   double alp3;                 // alp_eff / 3

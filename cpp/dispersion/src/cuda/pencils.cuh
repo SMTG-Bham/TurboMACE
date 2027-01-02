@@ -16,6 +16,7 @@ namespace vanderfast::cuda {
 struct PencilView {
   PencilGrid grid;
   const double4_32a* pos;  // [n] in the grid's order, moved into the box; w is the species
+  const int4* whole;       // [n] the same as whole multiples of grid.unit, for pairs in single precision; null without
   const int* atom;         // [n] the atom of each place in that order
   const int* bin_start;    // [bins + 1]
   std::int32_t n;
@@ -31,7 +32,8 @@ class PencilSearch {
 
   // Sort the atoms for cutoffs up to ``cutoff`` (bohr). False if the cell is too thin for it. Waits for the stream only
   // where the cell has an open direction, whose grid depends on the positions.
-  bool sort(const GeometryView& geometry, const Lattice& lattice, double cutoff);
+  // ``single``: also the coordinates for the kernels in single precision.
+  bool sort(const GeometryView& geometry, const Lattice& lattice, double cutoff, bool single);
 
   PencilView view() const noexcept;
   unsigned long long* flags() noexcept { return scalars_.data(); }
@@ -44,30 +46,42 @@ class PencilSearch {
   cudaStream_t stream_ = nullptr;
   PencilGrid grid_{};
   std::int32_t n_ = 0;
+  bool single_ = false;
   Event sent_;
   DeviceBuffer<unsigned long long> scalars_;  // the flags, and the ends of the open directions
   PinnedBuffer<unsigned long long> host_scalars_;
   DeviceBuffer<int> key_, sorted_key_, index_, atom_, bin_start_;
   DeviceBuffer<double4_32a> pos_;
+  DeviceBuffer<int4> whole_;
   DeviceBuffer<unsigned char> sort_temp_;
 };
 
-// The stages of k_rows.cu. Arrays named here are in the grid's order, and ``acc`` is in the order of the atoms.
+// The stages of k_rows.cu. Arrays named here are in the grid's order, and ``acc`` is in the order of the atoms. With
+// ``Real`` = float the terms of a pair are in single precision, and their sums in double precision but for runs of 32.
 // Coordination numbers, and kCoincident in ``flags`` if two sites lie on each other.
+template <class Real>
 void launch_pencil_cn(const PencilView& v, const ModelView& m, double cutoff, double* cn, unsigned long long* flags,
                       cudaStream_t stream);
 
 // The references of species t for the C6 coefficient with each atom: u[(t n + j) stride + a] is the sum over the
 // references b of atom j of its weight times C6(t a, s_j b).
-VF_HD constexpr int reference_stride(int max_nref) { return max_nref < 2 ? max_nref : (max_nref + 1) / 2 * 2; }
-void launch_pencil_contract(const PencilView& v, const ModelView& m, const double* w, double* u, cudaStream_t stream);
+// Strides let one load take up to 16 bytes.
+template <class Real>
+VF_HD constexpr int reference_stride(int max_nref) {
+  if (sizeof(Real) == sizeof(double) || max_nref < 3) return max_nref < 2 ? max_nref : (max_nref + 1) / 2 * 2;
+  return max_nref <= 4 ? 4 : 8;
+}
+template <class Real>
+void launch_pencil_contract(const PencilView& v, const ModelView& m, const double* w, Real* u, cudaStream_t stream);
 
 // The pair term: e_pair, and with ``dw`` also grad, vir and ``dEdcn``.
+template <class Real>
 void launch_pencil_pair(const PencilView& v, const ModelView& m, double cutoff, const double* w, const double* dw,
-                        const double* u, double* dEdcn, const AccumView& acc, cudaStream_t stream);
+                        const Real* u, Real* dEdcn, const AccumView& acc, cudaStream_t stream);
 
 // The gradient and virial through the coordination numbers.
-void launch_pencil_cn_reverse(const PencilView& v, const ModelView& m, double cutoff, const double* dEdcn,
+template <class Real>
+void launch_pencil_cn_reverse(const PencilView& v, const ModelView& m, double cutoff, const Real* dEdcn,
                               const AccumView& acc, cudaStream_t stream);
 
 }  // namespace vanderfast::cuda

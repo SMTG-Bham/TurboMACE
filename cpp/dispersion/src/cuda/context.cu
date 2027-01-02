@@ -47,6 +47,12 @@ bool prefer_pencils(std::size_t n) {
   return env::count("TM_D3_LIST", list, "0 or 1") ? list == 0 : n >= least;
 }
 
+// Whether those evaluations take the terms of a pair in single precision (TM_D3_FP32=1).
+bool pairs_in_single() {
+  unsigned long long single = 0;
+  return env::count("TM_D3_FP32", single, "0 or 1") && single != 0;
+}
+
 }  // namespace
 
 struct D3Context::Impl {
@@ -99,6 +105,7 @@ struct D3Context::Impl {
     make(dweights);
     make(atm_partials);
     make(contracted);
+    make(contracted_single);
     make(row_partials);
     make(dcontracted);
     make(atm_counters);
@@ -201,11 +208,19 @@ struct D3Context::Impl {
     timer.mark("upload");
 
     // The three-body term and the debugging output read a list.
+    const bool single = pairs_in_single();
     if (debug == nullptr && optimized() && !parameters.atm_active() && prefer_pencils(n) &&
-        pencils.sort(g, lattice, std::max(pencil_cn_cutoff(), parameters.pair_active() ? parameters.cutoffs.disp2 : 0.0))) {
+        pencils.sort(g, lattice, std::max(pencil_cn_cutoff(), parameters.pair_active() ? parameters.cutoffs.disp2 : 0.0),
+                     single)) {
       result.info.builder = "pencils";
       timer.mark("neighbors");
-      run_pencils(g, mv, derivatives, accum, timer);
+      if (single) {
+        contracted.resize(0);
+        run_pencils<float>(g, mv, derivatives, accum, contracted_single, timer);
+      } else {
+        contracted_single.resize(0);
+        run_pencils<double>(g, mv, derivatives, accum, contracted, timer);
+      }
     } else {
       run_list(geometry, lattice, g, mv, derivatives, want_atoms, resident, accum, debug, result.info, timer);
     }
@@ -326,16 +341,18 @@ struct D3Context::Impl {
   double pencil_cn_cutoff() const { return parameters.damping == D3Parameters::kD2 ? 1.0e-5 : parameters.cutoffs.cn; }
 
   // The evaluation over pencils of bins. All arrays per atom are in their order until the results.
+  template <class Real>
   void run_pencils(const cuda::GeometryView& g, const cuda::ModelView& mv, bool derivatives, const cuda::AccumView& accum,
-                   StageTimer& timer) {
+                   DeviceBuffer<Real>& u, StageTimer& timer) {
     const std::size_t n = numbers.size();
     cudaStream_t s = stream.get();
     const cuda::PencilView v = pencils.view();
     cn.resize(n);
     weights.resize(cuda::kRefPad * n);
     dweights.resize(derivatives ? cuda::kRefPad * n : 0);
-    contracted.resize(n * static_cast<std::size_t>(mv.n_species) * cuda::reference_stride(mv.max_nref));
-    cuda::launch_pencil_cn(v, mv, pencil_cn_cutoff(), cn.data(), pencils.flags(), s);
+    u.resize(n * static_cast<std::size_t>(mv.n_species) * cuda::reference_stride<Real>(mv.max_nref));
+    Real* dEdcn = reinterpret_cast<Real*>(accum.g);  // (the results do not hold it)
+    cuda::launch_pencil_cn<Real>(v, mv, pencil_cn_cutoff(), cn.data(), pencils.flags(), s);
     pencils.send_flags();
     cuda::GeometryView sorted = g;
     sorted.pos = v.pos;
@@ -343,13 +360,13 @@ struct D3Context::Impl {
     cuda::launch_weights(mv, sorted, cn.data(), weights.data(), derivatives ? dweights.data() : nullptr, s);
     timer.mark("cn_weights");
     if (parameters.pair_active()) {
-      cuda::launch_pencil_contract(v, mv, weights.data(), contracted.data(), s);
-      cuda::launch_pencil_pair(v, mv, parameters.cutoffs.disp2, weights.data(), dw, contracted.data(), accum.g, accum, s);
+      cuda::launch_pencil_contract(v, mv, weights.data(), u.data(), s);
+      cuda::launch_pencil_pair<Real>(v, mv, parameters.cutoffs.disp2, weights.data(), dw, u.data(), dEdcn, accum, s);
     }
     timer.mark("pair");
     timer.mark("atm");
     if (derivatives && parameters.damping != D3Parameters::kD2) {
-      cuda::launch_pencil_cn_reverse(v, mv, parameters.cutoffs.cn, accum.g, accum, s);
+      cuda::launch_pencil_cn_reverse<Real>(v, mv, parameters.cutoffs.cn, dEdcn, accum, s);
     }
     // The check of the positions ran first, so the wait for it costs no time on the GPU.
     const unsigned long long flags = pencils.wait_flags();
@@ -425,6 +442,7 @@ struct D3Context::Impl {
   DeviceBuffer<double> dweights;
   DeviceBuffer<double> atm_partials;
   DeviceBuffer<double> contracted;
+  DeviceBuffer<float> contracted_single;
   DeviceBuffer<double> row_partials;
   DeviceBuffer<double> dcontracted;
   DeviceBuffer<unsigned long long> atm_counters;

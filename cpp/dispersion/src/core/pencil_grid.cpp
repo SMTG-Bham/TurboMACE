@@ -66,6 +66,13 @@ bool make_pencil_grid(const Lattice& lattice, const double* lo, const double* hi
 
   const double* box_w = grid.box + 6;
   const double length_w = std::sqrt(dot(box_w, box_w));
+  double farthest = reach;  // of the sites that a kernel looks at, and more
+  for (int k = 0; k < 3; ++k) {
+    const double* row = grid.box + 3 * k;
+    farthest += 3.0 * std::sqrt(dot(row, row)) / grid.bins[k];
+  }
+  grid.unit = std::exp2(std::ceil(std::log2(farthest)) - 31.0);
+  grid.per_bohr = 1.0 / grid.unit;
   double edge[2][3], along[2];
   for (int k = 0; k < 2; ++k) {
     for (int c = 0; c < 3; ++c) edge[k][c] = grid.box[3 * k + c] / grid.bins[k];

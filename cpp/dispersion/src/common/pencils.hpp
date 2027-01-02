@@ -17,6 +17,7 @@ struct PencilGrid {
   double inverse[9] = {};  // x inverse: the fractions along u, v and w
   double origin[3] = {};   // the lower end of the box along them, zero where it is periodic
   double rounding = 0;     // see on_grid
+  double unit = 0, per_bohr = 0;  // of whole_units, and its inverse
   int periodic[3] = {};
   int bins[3] = {1, 1, 1};
   int images[3] = {};        // the boxes at most this far away hold every site within the cutoffs
@@ -59,6 +60,16 @@ VF_HD bool pencil_chord(const PencilGrid& g, float reach, float a, float b, floa
 // images are then exact, so both ends of a pair see the same distance and agree on whether it is within a cutoff. The
 // rounding is that of the largest coordinate.
 VF_HD double on_grid(const PencilGrid& g, double x) { return (x + g.rounding) - g.rounding; }
+
+// A coordinate as a multiple of the grid's ``unit``, a power of two, for the pairs in single precision. The atoms within reach of each
+// other are less than 2^31 units apart, so the difference of two coordinates is exact although 32 bits hold neither.
+VF_HD unsigned whole_units(const PencilGrid& g, double x) {
+#if defined(__CUDA_ARCH__)
+  return static_cast<unsigned>(::llrint(x * g.per_bohr));
+#else
+  return static_cast<unsigned>(std::llrint(x * g.per_bohr));
+#endif
+}
 
 // A position relative to the lower corner of the box, and moved into it along the periodic directions. ``boxes`` are
 // the boxes that it was away.
