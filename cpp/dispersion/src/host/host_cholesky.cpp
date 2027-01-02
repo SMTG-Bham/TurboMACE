@@ -91,7 +91,7 @@ void PackedCholesky::resize(std::size_t n) {
   inverse_.resize(n);
 }
 
-bool PackedCholesky::factor() {
+bool PackedCholesky::factor_and_solve(double* x) {
   bool definite = true;
   const auto blocks = static_cast<std::int64_t>((n_ + B - 1) / B);
   for (std::size_t i = 0; i < n_; ++i) std::fill(row(i) + i + 1, row(i) + (i / B + 1) * B, 0.0);  // only to be defined
@@ -119,8 +119,20 @@ bool PackedCholesky::factor() {
       }
     }
   }
-  ones_.clear();
-  return definite;
+  if (!definite) return false;
+  ones_.assign(n_, 1.0);
+  sweep<2>({x, ones_.data()});
+  total_ = 0.0;
+  for (double value : ones_) {
+    // A can be nearly singular even though the bordered system is well conditioned.
+    // A response above 2^10 already costs over 2e-13 per ulp for a unit potential.
+    // Check each entry: errors of opposite sign can leave the total charge exact.
+    if (!(std::abs(value) <= 1024.0)) return false;
+    total_ += value;
+  }
+  if (!(total_ > 0.0)) return false;
+  project(x);
+  return true;
 }
 
 // L' L x = b for K right sides in place. Parallel work is split into fixed parts of whole vectors.
@@ -211,16 +223,13 @@ void PackedCholesky::sweep(const std::array<double*, K>& x) const {
   }
 }
 
-void PackedCholesky::solve(double* x) {
+void PackedCholesky::solve(double* x) const {
+  sweep<1>({x});
+  project(x);
+}
+
+void PackedCholesky::project(double* x) const {
   const double charge = x[n_];
-  if (ones_.empty()) {
-    ones_.assign(n_, 1.0);
-    sweep<2>({x, ones_.data()});
-    total_ = 0.0;
-    for (double value : ones_) total_ += value;
-  } else {
-    sweep<1>({x});
-  }
   double sum = 0.0;
   for (std::size_t i = 0; i < n_; ++i) sum += x[i];
   const double shift = (sum - charge) / total_;

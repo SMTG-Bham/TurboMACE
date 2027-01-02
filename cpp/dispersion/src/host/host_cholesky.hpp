@@ -18,10 +18,11 @@ class PackedCholesky {
   void resize(std::size_t n);
   double* row(std::size_t i) { return values_ + offset(i); }  // of A, columns 0 to i
 
-  // L in place of A; false if A is not positive definite.
-  bool factor();
-  // x = [q; l] in place of [b; c].
-  void solve(double* x);
+  // L in place of A and [q; l] in place of [b; c]. On failure solve the
+  // bordered system with the original right hand side instead.
+  bool factor_and_solve(double* x);
+  // A second right hand side with the same factor and uniform response.
+  void solve(double* x) const;
 
  private:
   std::size_t n_ = 0;
@@ -36,6 +37,7 @@ class PackedCholesky {
     return kBlock * (b + 1) * (kBlock * b / 2 + i % kBlock);
   }
   const double* row(std::size_t i) const { return values_ + offset(i); }
+  void project(double* x) const;
   template <std::size_t K>
   void sweep(const std::array<double*, K>& x) const;
 };

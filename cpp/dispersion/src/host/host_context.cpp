@@ -3004,14 +3004,19 @@ struct D4HostContext::Impl {
     };
     double* k = nullptr;
     if (cholesky) {
+      // Only one factorisation needs to be live, including across changes of cell.
+      std::vector<double>().swap(kmat);
       charge_matrix.resize(n);
       assemble([&](std::size_t i, std::size_t j, const double* values, std::size_t count) {
         std::copy(values, values + count, charge_matrix.row(i) + j);
       });
       timer.mark("eeq_assemble");
-      cholesky = charge_matrix.factor();
-      if (cholesky) charge_matrix.solve(q.data());
-      else matrix_bytes = dense_bytes();
+      cholesky = charge_matrix.factor_and_solve(q.data());
+      if (!cholesky) {
+        charge_matrix = PackedCholesky{};
+        matrix_bytes = dense_bytes();
+        q = rhs;  // the attempted solve may have overwritten the right hand side
+      }
     }
     if (iterative) {
       packed.resize(n);
