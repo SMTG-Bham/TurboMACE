@@ -98,8 +98,9 @@ def test_first_layer_of_tiles(tmp_path, variant_cases, variant, env):
             assert not i["tile_basis"] and not i["tile_basis_backwards"], (key, i)
             continue
         assert i["tile_rows_active"] == int(way.split()[-1]), key
-        assert i["tile_basis"] == int(on), (key, i)
-        itself = on and env.get("TM_CONV_BWD_FUSE") != "0" and not way.startswith("graph geometry")
+        used = on and not way.startswith("offload")  # (its first layer's input lies in host memory)
+        assert i["tile_basis"] == int(used), (key, i)
+        itself = used and env.get("TM_CONV_BWD_FUSE") != "0" and not way.startswith("graph geometry")
         assert i["tile_basis_backwards"] == 2 * itself, (key, i)  # (the backward pass of one layer in each call)
 
 
