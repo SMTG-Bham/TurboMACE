@@ -128,3 +128,19 @@ def test_blocks_come_back_smaller_or_not_at_all(programs):
     del second
     gc.collect()
     _same(first.compute(a, skin=0.5), ref.compute(a, skin=0.5))
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_large_calls_are_those_of_the_members(programs, precision, monkeypatch):
+    """From 128 atoms each member searches on the GPU, as in its own compute(): no list from the host."""
+    from turbomace import neighbors
+
+    structures = [a * n for a, n in zip(sample_structures(), ((3, 3, 2), (4, 4, 4)))]  # 288 and 128 atoms
+    alone = _load(programs[:3], precision)
+    committee = Committee(_load(programs[:3], precision))
+    monkeypatch.setattr(neighbors, "build_graph", None)
+    for arg in (structures[0], structures[:1], structures):
+        got, want = committee.compute(arg, node_energy=True), [m.compute(arg, node_energy=True) for m in alone]
+        for k in ("energy", "forces", "stress", "node_energy"):
+            comm = np.stack([np.asarray(r[k], dtype=np.float64) for r in want])
+            assert np.array_equal(got[k + "_comm"], comm) and np.array_equal(got[k], comm.mean(0))

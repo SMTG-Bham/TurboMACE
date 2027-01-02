@@ -100,12 +100,18 @@ class Committee:
             The means under the usual keys, the members' values under ``<key>_comm`` (members first), the population
             variances under ``<key>_var`` and, with ``forces``, the per-atom force deviation ``force_dev``.
         """
-        from .model import _atoms_sequence
+        from .model import _atoms_sequence, _cuda_gpu_list
         from .neighbors import build_graph
 
         atoms_list, single = _atoms_sequence(atoms_list)
+        # From this size a CUDA model searches on the GPU, which is faster for all members than one list from the host
+        on_gpu = self.is_cuda and len(atoms_list) > 0 and _cuda_gpu_list(atoms_list)
         graphs = {}  # one graph per species mapping and position format, at the largest cutoff of its members
+
         def evaluate(m):
+            if on_gpu:
+                return m.compute(atoms_list[0] if single else atoms_list, forces=forces, stress=stress,
+                                 node_energy=node_energy)
             images = not m.is_cuda
             key = (tuple(int(z) for z in m.meta["atomic_numbers"]), images)
             if key not in graphs:
