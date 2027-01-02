@@ -88,6 +88,8 @@ On one four-GPU node, run `torchrun --standalone --nproc-per-node=4 run_md.py`. 
 
 `domains="auto"` chooses the grid with the fewest ghost atoms. To set it yourself, pass `(px, py, pz)` whose product equals the number of ranks. Each domain must be at least the model cutoff plus the neighbour-list skin (0.5 Å by default) thick along every split axis, so a small cell limits the number of ranks.
 
+Dispersion corrections do not run over several ranks, because a rank holds only its own atoms and the ghosts within the model's cutoff. A model with `dispersion=` raises `NotImplementedError` there. On one GPU, MD with D3 works without `domains`, also when the engine tiles the atoms.
+
 Every rank returns a result with the same log. By default (`gather="auto"`) the final structure is also gathered into `result.atoms` on every rank when it has at most 20 million atoms.
 
 ## Relax across GPUs

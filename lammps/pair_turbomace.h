@@ -122,6 +122,12 @@ class PairTurboMACE : public Pair {
   std::vector<int64_t> send_off, recv_off;
   int64_t n_self = 0;
   MPI_Comm halo_comm = MPI_COMM_NULL;
+  // the exchange from GPU to GPU between the ranks of one machine (open_peers)
+  bool peer_gpus = false, peers_open = false;
+  std::vector<int64_t> far_off;  // per peer the first of its send rows and of its ghosts in its own buffer
+  void find_peers(bool able);
+  void open_peers(int64_t bytes);
+  void close_peers();
   // one copy of the CPU engine's spline tables per NUMA node (share_tables, after the first compute): an MPI
   // shared-memory window of the ranks of the node, which the engine reads in place of its own copy
   MPI_Win table_win = MPI_WIN_NULL;
