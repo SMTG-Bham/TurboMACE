@@ -137,6 +137,7 @@ struct HiddenConv final : ConvBasis {
   const std::vector<lin::Packed>* of_node(const std::vector<std::vector<lin::Packed>>& P, const Graph& g, int64_t n) const {
     return P.data() + (n_recv_ > 1 ? int64_t(g.species[size_t(n)]) * g.n_el : 0);
   }
+  const char* radial_mode(size_t& bytes) const override { return phi->radial_mode(bytes); }
   void unfold() override {
     to_.clear();
     for (const Path& p : s.paths) to_.push_back({s.ir_out.b[size_t(p.out)].off, s.C});
@@ -173,8 +174,10 @@ struct HiddenConv final : ConvBasis {
   }
 
   // The table of h is four times as exact as that of the weights, relative to its columns: the sums over its columns
-  // would otherwise have up to twice the error of today's weights. It has few columns, so this costs little.
-  void prepare(Engine& eng, const Graph& g) override {
+  // would otherwise have up to twice the error of the weights there. It has few columns, so this costs little. Where it
+  // does not fit into the budget or reach the tolerance, the convolution reads the weights, whose table has messages.
+  bool prepare(Engine& eng, const Graph& g) override {
+    if (!of->use_spline) return false;  // (the exact network, as the other convolutions then take)
     const double err = eng.last_spline_error, tol = eng.opt.spline_tol;
     eng.opt.spline_tol = tol / 4;
     try {
@@ -184,7 +187,9 @@ struct HiddenConv final : ConvBasis {
       throw;
     }
     eng.opt.spline_tol = tol;
-    eng.last_spline_error = std::max(err, eng.last_spline_error);
+    const bool good = phi->as_asked();
+    eng.last_spline_error = good ? std::max(err, eng.last_spline_error) : err;
+    return good;
   }
   // The matrices of the elements in the graph, from the features of one of their nodes.
   void weights(Engine& eng, const Graph& g) {
@@ -471,6 +476,7 @@ std::unique_ptr<ConvBasis> make_basis(Engine& eng, const ConvBasisSpec& s) {
   b->of = radial;
   b->phi = radial->last_hidden(s.wcol0, s.wncol, b->W);
   if (!b->phi) return nullptr;
+  b->phi->quiet = true;
   b->K = b->phi->n_out;
   b->Kp = (b->K + 2 * BW - 1) / (2 * BW) * (2 * BW);
   for (const ConvBasis::Path& q : s.paths) {

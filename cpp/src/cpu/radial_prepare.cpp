@@ -300,7 +300,7 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
       const int64_t count = std::count(covered.begin(), covered.end(), uint8_t(1));
       partial_grid = count > 0 && count * 8 < 7 * P * NS;
       if (partial_grid && env_flag("TM_DEBUG"))
-        fprintf(stderr, "radial: reachable segments %lld/%lld\n", (long long)count, (long long)(P * NS));
+        fprintf(stderr, "%s: reachable segments %lld/%lld\n", label(), (long long)count, (long long)(P * NS));
     }
   }
   if (partial_grid) {
@@ -1168,11 +1168,11 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
             (long long)rows_all, (long long)P, stored_err);
   }
   if (env_flag("TM_DEBUG"))
-    fprintf(stderr, "radial: %lld pair tables x %.0f intervals%s x %lld cols, err %.2e, %.1f MB\n",
+    fprintf(stderr, "%s: %lld pair tables x %.0f intervals%s x %lld cols, err %.2e, %.1f MB\n", label(),
             (long long)P, double(rows_all) / double(P), per_pair ? " (mean, per-pair grids)" : "",
             (long long)n_out, stored_err, bytes / 1048576.0);
   if (env_flag("TM_DEBUG"))
-    fprintf(stderr, "radial: table base %p (mod 64 = %d), row stride %lld bytes%s\n", (void*)rows_base,
+    fprintf(stderr, "%s: table base %p (mod 64 = %d), row stride %lld bytes%s\n", label(), (void*)rows_base,
             int(reinterpret_cast<uintptr_t>(rows_base) % 64), (long long)row_bytes, fill_packed ? " (packed)" : "");
 }
 
@@ -1522,7 +1522,7 @@ bool RadialOp::build_bspline(int n_elements, const Options& opt, double tol, con
       for (const bspline::Run& r : bs_build.pairs[size_t(pi)].runs) fprintf(stderr, " %dx%d", r.s1 - r.s0, r.m);
       fprintf(stderr, "\n");
     }
-    fprintf(stderr, "radial: %lld quintic B-spline tables x %.0f rows (mean) x %lld cols, err %.2e, %.1f MB\n",
+    fprintf(stderr, "%s: %lld quintic B-spline tables x %.0f rows (mean) x %lld cols, err %.2e, %.1f MB\n", label(),
             (long long)P, double(rows_all) / double(P), (long long)n_out, stored_err,
             double(table.size() * (store_float ? sizeof(float) : sizeof(real))) / 1048576.0);
   }
@@ -1938,8 +1938,8 @@ bool RadialOp::prepare_xtable(int n_elements, const Options& opt, const std::vec
   }
   if (stored_r > 1.5 * std::max(tol, stored_err)) {  // the error in r between the search's samples
     if (env_flag("TM_DEBUG"))
-      fprintf(stderr, "radial: x-table error in r %.2e above 1.5 x max(spline_tol %.2e, sampled error %.2e): per-pair "
-              "tables\n", stored_r, tol, stored_err);
+      fprintf(stderr, "%s: x-table error in r %.2e above 1.5 x max(spline_tol %.2e, sampled error %.2e): per-pair "
+              "tables\n", label(), stored_r, tol, stored_err);
     return give_up();
   }
   // float32 coefficients (the rounding floor): kept, with the per-pair tables' notice
@@ -1961,8 +1961,8 @@ bool RadialOp::prepare_xtable(int n_elements, const Options& opt, const std::vec
             stored_err);
   }
   if (env_flag("TM_DEBUG"))
-    fprintf(stderr, "radial: 1 x-table for %lld pair transform(s) x %lld intervals x %lld cols, x in [%.4g, %.4g], "
-            "err %.2e (sampled in x %.2e, in r %.2e), %.1f MB\n", (long long)P, (long long)rows_all, (long long)n_out,
+    fprintf(stderr, "%s: 1 x-table for %lld pair transform(s) x %lld intervals x %lld cols, x in [%.4g, %.4g], "
+            "err %.2e (sampled in x %.2e, in r %.2e), %.1f MB\n", label(), (long long)P, (long long)rows_all, (long long)n_out,
             xlo, xhi, stored_err, stored_w, stored_r, bytes / 1048576.0);
   return true;
 }
