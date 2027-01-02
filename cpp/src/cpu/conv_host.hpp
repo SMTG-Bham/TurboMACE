@@ -1531,6 +1531,7 @@ inline bool conv_order() {
 // follow from the graph alone, so the sums do not depend on the threads.
 struct ConvSendMap {
   int64_t N = -1, E = -1;
+  uint64_t built = 0;           // Graph::built of the last call
   std::vector<int32_t> nodes;   // [N] the receivers in the order of the blocks
   std::vector<int64_t> blocks;  // block b: nodes[blocks[b]..blocks[b + 1])
   std::vector<int32_t> sender, species, system;  // the graph the map was built for
@@ -1712,16 +1713,14 @@ struct ConvOp : Op {
   ConvSendMap smap_;
   size_t workspace_bytes() const override { return smap_.buf.capacity() * sizeof(real); }
   void release_workspace() override { decltype(smap_.buf)().swap(smap_.buf); }
-  // Sizes of the blocks for n receivers, from the last block to the first: up to TM_CONV_BLOCK receivers, and the last
-  // blocks are smaller, `each` of every size, so that threads finish together.
-  static std::vector<int64_t> block_sizes(int64_t n, int each) {
+  // Sizes of the blocks for n receivers: each takes a 96th of those that are left, at most TM_CONV_BLOCK, so that up to
+  // about as many threads finish together. Larger blocks have fewer rows to sum, but the sums of dE/dH follow the blocks,
+  // and a structure is to have the same bits with any number of threads: its own size alone decides.
+  static std::vector<int64_t> block_sizes(int64_t n) {
     static const int64_t most = std::max<int64_t>(env_int("TM_CONV_BLOCK", 32), 1);
+    static const int64_t shares = std::max<int64_t>(env_int("TM_CONV_SHARES", 96), 1);
     std::vector<int64_t> sizes;
-    for (int64_t left = n, size = 1; left > 0; size = std::min(2 * size, most))
-      for (int k = 0; k < each && left > 0; ++k) {
-        sizes.push_back(std::min(size, left));
-        left -= sizes.back();
-      }
+    for (; n > 0; n -= sizes.back()) sizes.push_back(std::min(most, (n + shares - 1) / shares));
     return sizes;
   }
   // Blocks that follow from the order of the atoms alone: a structure has the same sums with any neighbour list, and
@@ -1745,8 +1744,7 @@ struct ConvOp : Op {
     for (int64_t i = 0; i < N;) {
       int64_t end = i;
       while (end < N && std::get<0>(order[size_t(end)]) == std::get<0>(order[size_t(i)])) ++end;
-      const std::vector<int64_t> sizes = block_sizes(end - i, 16);
-      for (size_t b = sizes.size(); b-- > 0;) M.blocks.push_back(M.blocks.back() + sizes[b]);
+      for (int64_t size : block_sizes(end - i)) M.blocks.push_back(M.blocks.back() + size);
       for (; i < end; ++i) M.nodes.push_back(std::get<2>(order[size_t(i)]));
     }
   }
@@ -1755,7 +1753,6 @@ struct ConvOp : Op {
   // the edges alone, so only large graphs (Graph::spatial) use it: their order depends on the positions anyway.
   static void near_blocks(const Graph& g, ConvSendMap& M) {
     const int64_t N = g.N;
-    const std::vector<int64_t> sizes = block_sizes(N, 128);
     M.nodes.clear();
     M.nodes.reserve(size_t(N));
     M.blocks.assign(1, 0);
@@ -1779,11 +1776,11 @@ struct ConvOp : Op {
       while (links[size_t(low)] < 0) ++low;
       return low;
     };
-    for (size_t b = sizes.size(); b-- > 0;) {
+    for (int64_t size : block_sizes(N)) {
       int64_t n = pick();
       for (int32_t k : near) links[size_t(k)] = 0;
       near.clear();
-      for (int64_t k = 0; k < sizes[b]; ++k) {
+      for (int64_t k = 0; k < size; ++k) {
         if (k > 0) n = pick();
         M.nodes.push_back(int32_t(n));
         links[size_t(n)] = -1;
@@ -1798,15 +1795,11 @@ struct ConvOp : Op {
   }
   // Rows of dE/dH in memory at a time (TM_CONV_WAVE per thread, 0: those of the whole graph). Enough for an even load
   // of the threads, about 14 blocks of 32 receivers each in a solid. All rows would take as much as the rest of a large
-  // call, 40 to 60 KB per atom for MACE-MPA-0 in fp32. The sums do not depend on it.
+  // call, 40 to 60 KB per atom for MACE-MPA-0 in fp32. One thread has no load to even out, and keeps the rows in its L2
+  // cache. The sums do not depend on it.
   static int64_t rows_per_wave() {
-    const int64_t v = env_int("TM_CONV_WAVE", 8192);
-    if (v <= 0) return INT64_MAX / 4;
-#ifdef TURBOMACE_OPENMP
-    return v * omp_get_max_threads();
-#else
-    return v;
-#endif
+    const int64_t threads = tm_max_threads(), v = env_int("TM_CONV_WAVE", threads == 1 ? 1024 : 8192);
+    return v <= 0 ? INT64_MAX / 4 : v * threads;
   }
   // Cuts the blocks into waves of at most that many rows (or one block). The sums of sum_rows do not depend on the cuts.
   static void set_waves(ConvSendMap& M, int64_t per_wave) {
@@ -1837,6 +1830,8 @@ struct ConvOp : Op {
   ConvSendMap& send_map(const Graph& g) {
     ConvSendMap& M = smap_;
     const int64_t N = g.N, E = g.E;
+    if (M.built == g.built && g.built && M.N == N && M.E == E && M.spatial == g.spatial) return M;
+    M.built = g.built;
     if (M.N == N && M.E == E && M.spatial == g.spatial && M.species == g.species &&
         (g.spatial || M.system == g.system) &&
         std::memcmp(M.sender.data(), g.sender.data(), size_t(E) * sizeof(int32_t)) == 0 &&
@@ -3262,8 +3257,9 @@ struct ConvOp : Op {
     const int32_t* const who = M.who.data() + M.who_ptr[w];
     const int64_t count = M.who_ptr[w + 1] - M.who_ptr[w];
     const int64_t r0 = M.first[size_t(M.waves[w])], r1 = M.first[size_t(M.waves[w + 1])];
+    [[maybe_unused]] const int chunk = int(std::min<int64_t>(std::max<int64_t>(count / (16 * int64_t(tm_max_threads())), 1), 16));
     TM_PC_REGION_BEGIN;
-    TM_CONV_LOOP(i, count, 16) {
+    TM_CONV_LOOP(i, count, chunk) {
       TM_PC_BEGIN;
       const int64_t s = who[i];
       const int64_t* const q0 = M.rows.data() + M.next[size_t(s)];
@@ -3297,19 +3293,11 @@ struct ConvOp : Op {
 #endif
     (this->*rows)(a, bs, a.inv_h, N, a.s, n, a.e, H, GO, Yd, Yg, nY, woff, Tb, gT, gh, gr);
   }
-  // Whether the backward goes over the senders. Over the receivers a task reads its own nodes' dE/dout alone, where the
-  // other way reads that of all neighbours, but writes rows of dE/dH that another thread may sum. Measured with 72
-  // threads, the rows pay off from about 50 atoms per thread for rows of 512 values, and from 10 for rows of 96, in
-  // fp32 and fp64.
+  // Whether the backward goes over the senders: one parallel pass, whose tasks read the dE/dout of all neighbours. Over
+  // the receivers a task reads that of its own nodes alone, and a second pass sums the rows.
   bool by_sender(int64_t N) const {
     const int mode = conv_send_rows();
-    if (mode > 0) return mode == 2;
-#ifdef TURBOMACE_OPENMP
-    const int64_t threads = omp_get_max_threads();
-#else
-    const int64_t threads = 1;
-#endif
-    return 10 * N < threads * ir_in.dim;
+    return mode > 0 ? mode == 2 : 2 * N < tm_max_threads();
   }
   // The pass of backward_blocks with a task per sender, which forms the sender's rows one after the other and adds each
   // to dE/dH: the same sums in the same order.
