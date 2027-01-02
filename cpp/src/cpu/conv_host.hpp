@@ -16,6 +16,7 @@
 #include <cstring>
 #include <limits>
 #include <map>
+#include <stdexcept>
 #include <cstdlib>
 #include <string>
 #include <tuple>
@@ -2406,6 +2407,7 @@ struct ConvOp : Op {
   std::string name() const override { return "conv"; }
   bool may_overwrite(int q) const override {
     if (q == 0) return in[0] != in[1] && in[0] != in[2];
+    if (q == 1) return in[1] != in[0] && in[1] != in[2];  // (it zeroes the rows of dE/dY itself)
     static const bool att_ovw = env_on("TM_ATT_OVW");
     if (q != 2 || !att_ovw || !eng_ || !w_cover || in[2] == in[0] || in[2] == in[1]) return false;
     const Value& v = eng_->val(in[2]);
@@ -3130,6 +3132,13 @@ struct ConvOp : Op {
     TM_CONV_LOOP_END(s)
     TM_PC_REGION_END(false);
   }
+  // dE/dY as a whole, where this op is its first writer and does not zero the rows of each edge on its way
+  void zero_y(Value& Yv) const {
+    if (!ovw(1)) return;
+    const int64_t n = int64_t(Yv.grad.size()) / Yv.cols;
+    TM_PARALLEL_FOR_IF(tm_bytes_ns(sizeof(real) * n * Yv.cols))
+    for (int64_t e = 0; e < n; ++e) std::fill_n(Yv.grad.data() + e * Yv.cols, Yv.cols, real(0));
+  }
   // Whether the backward can take the edges of each receiver in one pass that reads dE/dout of the receiver alone: the
   // kernels read the radial table's rows themselves, and the sender term goes to rows of blocks (ConvSendMap) where H has
   // a gradient.
@@ -3145,7 +3154,10 @@ struct ConvOp : Op {
   bool backward_blocks(Engine& eng, const Graph& g, const WeightSource& R) {
     Value& Hv = eng.val(in[0]);
     Value& Yv = eng.val(in[1]);
-    if (!by_receiver(eng, R) || (!Hv.needs_grad && !eng.led)) return false;
+    if (!by_receiver(eng, R) || (!Hv.needs_grad && !eng.led)) {
+      if (eng.led) throw std::logic_error("conv: a led backward pass needs the passes by receiver");  // (see leads)
+      return false;
+    }
 #ifdef TM_CONV_TILE_ZMM_BUILD
     plan_pass();
 #endif
@@ -3164,6 +3176,7 @@ struct ConvOp : Op {
       thread_local ScratchBuf Tb, gT;
       Tb.resize(size_t(n_pairs_total));
       gT.resize(size_t(n_pairs_total));
+      if (ovw(1)) std::fill(Yg + g.row_ptr[n] * nY, Yg + g.row_ptr[n + 1] * nY, real(0));
       for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
         if (!R.active(g, e)) continue;
         RowEdge a;
@@ -3189,6 +3202,7 @@ struct ConvOp : Op {
     }
     const ConvSendMap& M = send_map(g);
     if (!eng.led && by_sender(N)) {
+      zero_y(Yv);
       send_edges(g);
       backward_senders(M, g, R, layout, n_out, woff.data(), H, eng.val(out).grad.data(), Yd, Yg, nY, Hv.grad.data(), gr,
                        ovw(0));
@@ -3248,6 +3262,7 @@ struct ConvOp : Op {
     Value& Yv = eng.val(in[1]);
     const WeightSource R(eng, in[2], wcol0, wncol, &g);
     if (backward_blocks(eng, g, R)) return;
+    zero_y(Yv);
     const bool gw_set = ovw(2);
     const real* H = Hv.data.data();
     const real* GO = eng.val(out).grad.data();

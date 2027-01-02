@@ -687,10 +687,13 @@ void Engine::LedRun::back(const int32_t* nodes, int64_t n) const {
 void Engine::run_nodes(size_t a, size_t b, bool forward) {
   if (!node_op_[a]) {
     const LedRun run = node_run(a + 1, b, forward);
+    const struct Lead {  // (also where the op throws)
+      const LedRun*& led;
+      ~Lead() { led = nullptr; }
+    } lead{led};
     led = &run;
     if (forward) ops[a]->forward(*this, g);
     else ops[a]->backward(*this, g);
-    led = nullptr;
     return;
   }
   const LedRun run = node_run(a, b, forward);
@@ -808,8 +811,7 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
       if (values[size_t(v)].needs_grad) ge[size_t(v)] = T_END;
   }
   // first writers that overwrite (O7): the gradient is then not zeroed. With a halo only where it is safe
-  // (below; TM_HALO_OVW=0: never). Never for dE/dr, dE/dY (several writers per element) or the
-  // seeded energy.
+  // (below; TM_HALO_OVW=0: never). Never for dE/dr (several writers per element) or the seeded energy.
   static const bool overwrite_on = env_on("TM_OVERWRITE");
   std::vector<char> no_zero(nv, 0);
   for (auto& op : ops) op->overwrite.assign(op->in.size(), 0);
@@ -845,7 +847,7 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
   }
   if (bwd && overwrite_on && (!halo.on || halo_ovw_on))
     for (size_t v = 0; v < nv; ++v) {
-      if (!values[v].needs_grad || int(v) == r_id || int(v) == Y_id || int(v) == E_id) continue;
+      if (!values[v].needs_grad || int(v) == r_id || int(v) == E_id) continue;
       int first = -1;
       for (int i = 0; i < K; ++i)
         if (runs_bwd[size_t(i)])
@@ -853,6 +855,7 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
             if (k == int(v)) first = i;
       if (first < 0) continue;
       Op& op = *ops[size_t(first)];
+      if (int(v) == Y_id && op.name() != "conv") continue;
       if (halo_unsafe[v] && size_t(first) >= first_conv && op.name() != "conv") continue;  // see above
       int slot = -1, uses = 0;
       for (size_t q = 0; q < op.in.size(); ++q)
@@ -932,13 +935,14 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
   // a led backward pass over lists of nodes keeps copies of the other rows that its node operations use
   for (size_t i = 0; bwd && plan_.runs && i < ops.size(); ++i) {
     if (plan_.start[1][i] != i || node_op_[i] || plan_.end[1][i] == i + 1 || ops[i]->leads(*this, g, false) != 2) continue;
-    std::vector<char> seen(2 * nv, 0);
     const int64_t lo = first(tb(int(i))), hi = last(tb(int(i)));
-    const auto copy = [&](int v, bool grad) {
-      char& s = seen[2 * size_t(v) + grad];
-      for (const B& b : local) s = s || (b.v == v && b.grad == grad && !b.copy);
-      if (!s) local.push_back({block * values[size_t(v)].width(), lo, hi, -1, v, grad, true});
-      s = 1;
+    const auto copy = [&](int v, bool grad) {  // (one place for all such passes)
+      for (B& b : local)
+        if (b.v == v && b.grad == grad) {
+          if (b.copy) b.lo = std::min(b.lo, lo), b.hi = std::max(b.hi, hi);
+          return;
+        }
+      local.push_back({block * values[size_t(v)].width(), lo, hi, -1, v, grad, true});
     };
     for (size_t k = i + 1; k < plan_.end[1][i]; ++k) {
       if (!runs_bwd[k]) continue;
@@ -1504,6 +1508,12 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
 
   // dE/dvec per edge from dE/dY and dE/dr
   double* const g_vec = dvec_rows(E);
+  // The virial's sum over the edges goes along, while an edge's vectors are in the caches. It has fixed parts, added in
+  // their order, so that it does not depend on the threads; a part has no cache line with another one's sums.
+  const bool sum_virial = need_virial && virial;
+  const int64_t nchunk = std::clamp<int64_t>(E / 512, 1, std::max<int64_t>(64, 16384 / std::max<int64_t>(S, 1)));
+  const int64_t stride = (9 * S + 15) / 8 * 8;
+  std::vector<double> part(sum_virial ? size_t(nchunk * stride) : 0, 0.0);
   {
     const Value& Y = values[Y_id];
     const int64_t nY = Y.cols;
@@ -1511,7 +1521,8 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
     const real* gr = values[r_id].grad.data();
     const int c0 = sh_yzx ? 1 : 0, c1 = sh_yzx ? 2 : 1, c2 = sh_yzx ? 0 : 2;  // as in the forward
     TM_PARALLEL_FOR_IF(20. * E)
-    for (int64_t e = 0; e < E; ++e) {
+    for (int64_t c = 0; c < nchunk; ++c)
+    for (int64_t e = E * c / nchunk, end = E * (c + 1) / nchunk; e < end; ++e) {
       real Yb[(sph::kMaxL + 1) * (sph::kMaxL + 1)];
       real G[3 * (sph::kMaxL + 1) * (sph::kMaxL + 1)];
       const double r = g.r[e];
@@ -1547,6 +1558,11 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
         for (int k = 0; k < 3; ++k) out[k] += double(gr[e]) * unit[k];
       }
       for (int k = 0; k < 3; ++k) g_vec[3 * e + k] = out[k];
+      if (sum_virial) {
+        double* W = part.data() + c * stride + 9 * g.system[g.receiver[e]];
+        for (int a = 0; a < 3; ++a)
+          for (int b = 0; b < 3; ++b) W[3 * a + b] += g.vec[3 * e + a] * out[b];
+      }
     }
   }
   alch_grad_ready_ = alch;
@@ -1588,26 +1604,13 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
     }
   }
   lap.stage(ProfileRecord::Forces);
-  if (need_virial && virial) {
-    // deterministic: fixed static chunks, partials summed in chunk order
-    const int64_t nchunk = std::max<int64_t>(1, std::min<int64_t>(64, E / 4096));
-    std::vector<double> part(size_t(nchunk * S * 9), 0.0);
-    TM_PARALLEL_FOR_IF(5. * E)
-    for (int64_t c = 0; c < nchunk; ++c) {
-      const int64_t e0 = E * c / nchunk, e1 = E * (c + 1) / nchunk;
-      double* P = part.data() + c * S * 9;
-      for (int64_t e = e0; e < e1; ++e) {
-        double* W = P + 9 * g.system[g.receiver[e]];
-        for (int a = 0; a < 3; ++a)
-          for (int b = 0; b < 3; ++b) W[3 * a + b] += g.vec[3 * e + a] * g_vec[3 * e + b];
-      }
-    }
+  if (sum_virial) {
     std::fill(virial, virial + 9 * S, 0.0);
     for (int64_t c = 0; c < nchunk; ++c)
       for (int64_t s = 0; s < S; ++s)
         for (int a = 0; a < 3; ++a)
           for (int b = 0; b < 3; ++b) {
-            const double* W = part.data() + (c * S + s) * 9;
+            const double* W = part.data() + c * stride + 9 * s;
             virial[9 * s + 3 * a + b] += 0.5 * (W[3 * a + b] + W[3 * b + a]);
           }
     if (need_positions)  // the long-range ops' strain derivatives
