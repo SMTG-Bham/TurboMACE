@@ -35,7 +35,7 @@ struct HostOptions {
   // EeqOptions::solver overrides it (Direct: always a factorisation, Iterative: always MINRES).
   std::size_t minres_min_atoms = default_minres_atoms();
   // D4: the factorisation is a Cholesky one in packed rows (about 4 n^2 bytes, src/host/host_cholesky.hpp), and the dense
-  // LU (8 (n + 1)^2 bytes) takes over where the matrix is not positive definite; false: always the LU (A/B;
+  // LU (8 (n + 1)^2 bytes) takes over where that one would lose digits or fail; false: always the LU (A/B;
   // TM_EEQ_CHOLESKY).
   bool cholesky = true;
   // D4: the pair sums of the charge equations for whole vectors of pairs (src/host/host_charge_sums.hpp) instead of for

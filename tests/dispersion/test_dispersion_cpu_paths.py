@@ -603,13 +603,35 @@ def test_d4_cholesky_matches_dense_lu(monkeypatch, n, periodic):
         np.testing.assert_allclose(got["charges"].sum(), charge, atol=1e-12)
 
 
+def _two_atoms(numbers, side):
+    """A cubic cell of this side with the second atom in its centre, by its primitive vectors."""
+    return (np.array(numbers, dtype=np.int32), np.array([[0.0] * 3, [side / 2] * 3]), side * (np.ones((3, 3)) - np.eye(3)),
+            [True] * 3)
+
+
+@pytest.mark.parametrize("ewald", ["upstream", "converged"])
+def test_d4_cholesky_where_the_matrix_is_singular_for_a_uniform_charge(monkeypatch, ewald):
+    """The matrix without the constraint on the total charge is singular near the first spacings, which are those of
+    "upstream", and not positive definite in closer cells. The solution with the constraint is regular in all of them."""
+    config = Dispersion(model="d4", method="pbe", atm=False, cutoff=SHORT, ewald=ewald)
+    solvers = []
+    for side in (1.97002908555, 1.9700290855405778, 1.97002909, 1.971, 1.785, *np.linspace(0.7, 0.9, 41)):
+        for charge in (0.0, 1.0):
+            args = (config, *_two_atoms([14, 6], side))
+            lu, _ = _evaluate(monkeypatch, LU, *args, charge=charge)
+            got, info = _evaluate(monkeypatch, {}, *args, charge=charge)
+            _close(got, lu, KEYS + ("charges",), rtol=1e-12, atol=1e-12)
+            np.testing.assert_allclose(got["charges"].sum(), charge, atol=1e-13)
+            solvers.append(info["eeq_cholesky"])
+    assert min(solvers[:10]) == 1 and set(solvers) == {0, 1}  # the closest cells take the LU
+
+
 def test_d4_without_a_definite_matrix_or_memory_for_it_takes_the_lu(monkeypatch):
-    cell = 1.785 * (np.ones((3, 3)) - np.eye(3))  # primitive diamond, where dftd4's sums have not converged
-    numbers, positions = np.array([6, 6], dtype=np.int32), np.array([[0.0] * 3, [0.8925] * 3])
     config = Dispersion(model="d4", method="pbe", atm=False, cutoff=SHORT)
-    lu, _ = _evaluate(monkeypatch, LU, config, numbers, positions, cell, [True] * 3)
-    for env in ({}, {"TM_EEQ_MAX_BYTES": "72"}):
-        got, info = _evaluate(monkeypatch, env, config, numbers, positions, cell, [True] * 3)
+    for env, side in (({}, 0.7), ({"TM_EEQ_MAX_BYTES": "72"}, 1.785)):
+        args = (config, *_two_atoms([6, 6], side))
+        lu, _ = _evaluate(monkeypatch, LU, *args)
+        got, info = _evaluate(monkeypatch, env, *args)
         assert info["eeq_cholesky"] == info["eeq_minres"] == 0 and info["eeq_matrix_bytes"] == 72
         _same_bits(got, lu, KEYS)
 

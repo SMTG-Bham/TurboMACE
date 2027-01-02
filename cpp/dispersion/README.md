@@ -129,9 +129,14 @@ Below 12,288 atoms (6,144 without AVX-512) the charge equations are solved by a 
 the lower triangle of the matrix (`src/host/host_cholesky.hpp`), in blocks of 64
 rows and products of tiles that stay in registers. It starts at the last row, so
 every step runs along rows. The adjoint equations of the gradient use it again. Larger
-systems take MINRES, whose time grows with the square of the number of atoms. A dense
-LU remains for the rare matrix that is not positive definite, such as that of
-primitive diamond with the truncated sums of dftd4.
+systems take MINRES, whose time grows with the square of the number of atoms.
+
+Without the constraint on the total charge the matrix of a dense crystal can be
+singular for a uniform charge, or not positive definite. The factorisation therefore
+takes the matrix with one constant added to all its elements. The constraint makes
+this constant irrelevant for the charges, and it moves the eigenvalue of a uniform
+charge away from zero. A dense LU of the equations with their constraint remains for
+crystals with less than some 3 Å³ per atom, where the constant does not suffice.
 
 `batch.cu` evaluates the same sums for all systems of a CUDA batch in one set of
 kernels (`turbomace::DispersionBatch`). Nothing in a call waits for the device:

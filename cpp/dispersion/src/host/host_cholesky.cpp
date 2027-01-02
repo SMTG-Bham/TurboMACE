@@ -91,7 +91,12 @@ void PackedCholesky::resize(std::size_t n) {
   inverse_.resize(n);
 }
 
-bool PackedCholesky::factor() {
+void PackedCholesky::release() {
+  n_ = 0;
+  memory_.reset();
+}
+
+bool PackedCholesky::factor(double shift) {
   bool definite = true;
   const auto blocks = static_cast<std::int64_t>((n_ + B - 1) / B);
   for (std::size_t i = 0; i < n_; ++i) std::fill(row(i) + i + 1, row(i) + (i / B + 1) * B, 0.0);  // only to be defined
@@ -120,6 +125,7 @@ bool PackedCholesky::factor() {
     }
   }
   ones_.clear();
+  shift_ = shift;
   return definite;
 }
 
@@ -211,7 +217,7 @@ void PackedCholesky::sweep(const std::array<double*, K>& x) const {
   }
 }
 
-void PackedCholesky::solve(double* x) {
+bool PackedCholesky::solve(double* x) {
   const double charge = x[n_];
   if (ones_.empty()) {
     ones_.assign(n_, 1.0);
@@ -221,11 +227,16 @@ void PackedCholesky::solve(double* x) {
   } else {
     sweep<1>({x});
   }
+  // 1 / total_ = shift_ + 1 / (1' A^-1 1). The solution is the difference of two vectors that grow with total_, so a sum
+  // close to zero here costs digits.
+  constexpr double kLoss = 100.0;
+  if (!(total_ > 0.0 && shift_ * total_ < kLoss)) return false;
   double sum = 0.0;
   for (std::size_t i = 0; i < n_; ++i) sum += x[i];
-  const double shift = (sum - charge) / total_;
-  for (std::size_t i = 0; i < n_; ++i) x[i] -= shift * ones_[i];
-  x[n_] = shift;
+  const double level = (sum - charge) / total_;
+  for (std::size_t i = 0; i < n_; ++i) x[i] -= level * ones_[i];
+  x[n_] = level + shift_ * charge;
+  return true;
 }
 
 }  // namespace vanderfast
