@@ -143,7 +143,7 @@ void bind_dispersion(nb::module_& m) {
           },
           nb::arg("numbers"), nb::arg("system"), nb::arg("n_systems"), nb::arg("parameters"), nb::arg("device") = 0)
       .def_static("supports", &DispersionBatch::supports, nb::arg("parameters"))
-      .def_ro_static("max_atoms", &DispersionBatch::kMaxAtoms)
+      .def_static("max_atoms", &DispersionBatch::max_atoms, nb::arg("smallest"))
       .def_prop_ro("stats", &DispersionBatch::stats)
       .def(
           "set_cells",

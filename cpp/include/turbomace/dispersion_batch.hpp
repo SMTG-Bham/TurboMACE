@@ -14,8 +14,9 @@ namespace turbomace {
 // lists: see cpp/dispersion/batch.cu. No call waits for the device.
 class DispersionBatch {
  public:
-  // Largest system: the work and memory per atom grow with the system, unlike those of the neighbour lists.
-  static constexpr std::int64_t kMaxAtoms = 2048;
+  // Largest system: the work per atom grows with the system, unlike that without these sums. The smaller limit holds
+  // where the sums of every pair are stored.
+  static constexpr std::int64_t kMaxAtoms = 2048, kMaxTileAtoms = 4096;
 
   // ``system`` gives the system of each atom, in [0, n_systems). ``parameters`` as for DispersionContext.
   DispersionBatch(const std::vector<std::int32_t>& numbers, const std::vector<std::int32_t>& system,
@@ -23,6 +24,9 @@ class DispersionBatch {
   ~DispersionBatch();
   DispersionBatch(const DispersionBatch&) = delete;
   DispersionBatch& operator=(const DispersionBatch&) = delete;
+
+  // The largest system of a batch whose smallest has ``smallest`` atoms.
+  static std::int64_t max_atoms(std::int64_t smallest);
 
   // Whether these parameters have the form the sums take: rational damping without the three-body term.
   static bool supports(const std::map<std::string, double>& parameters);

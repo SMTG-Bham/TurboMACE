@@ -345,9 +345,12 @@ def _new_batch(config, structures, order, device):
     return {"native": native, "n": len(structures)}
 
 
-def test_batch_of_d3_matches_the_host_lists(cuda, monkeypatch):
-    """Interleaved atoms, moving cells (within and beyond the margin of the tables of images) and every set of outputs."""
+@pytest.mark.parametrize("tiles", [1, 100000])
+def test_batch_of_d3_matches_the_host_lists(tiles, cuda, monkeypatch):
+    """Interleaved atoms, moving cells (within and beyond the margin of the tables of images) and every set of outputs,
+    with the pairs in tiles and with stored sums for each pair."""
     monkeypatch.setenv("TM_D3_IMAGES", "0")  # the host evaluates neighbour lists
+    monkeypatch.setenv("TM_D3_TILES", str(tiles))
     config = Dispersion(method="pbe", cutoff={"cn": 9, "disp2": 14, "disp3": 6})
     structures, rng = _structures(), np.random.default_rng(5)
     sizes = [len(s[0]) for s in structures]
@@ -375,6 +378,35 @@ def test_batch_of_d3_matches_the_host_lists(cuda, monkeypatch):
         batch["native"].check()
     stats = batch["native"].stats
     assert stats["evaluations"] == 16 and 2 <= stats["rebuilds"] <= 3  # none for the unchanged and the small strain
+
+
+@pytest.mark.parametrize("single", [0, 1])
+def test_batch_of_d3_in_tiles(single, cuda, monkeypatch):
+    """Without stored sums of the pairs: little memory, and results that repeat bit for bit."""
+    from ase.build import bulk
+
+    config = Dispersion(method="pbe")
+    rng = np.random.default_rng(9)
+    structures = []
+    for atoms in (bulk("MgO", "rocksalt", a=4.21, cubic=True) * (4, 4, 3), bulk("C", "diamond", a=3.57) * (6, 6, 4)):
+        x = atoms.positions + rng.normal(scale=0.1, size=atoms.positions.shape)
+        structures.append((atoms.numbers.astype(np.int32), x, np.array(atoms.cell), np.ones(3, dtype=bool)))
+    order = rng.permutation(sum(len(s[0]) for s in structures))
+    hosts = [config.create_context(s[0], device="cpu").evaluate(s[1], s[2], [True] * 3, True, True, True) for s in structures]
+    reference = {"energy": np.array([e["energy"] for e in hosts]), "virial": np.array([e["virial"] for e in hosts]),
+                 "forces": np.concatenate([e["forces"] for e in hosts])[order],
+                 "node_energy": np.concatenate([e["node_energy"] for e in hosts])[order]}
+    monkeypatch.setenv("TM_D3_TILES", "256")
+    monkeypatch.setenv("TM_D3_FP32", str(single))
+    batch = _new_batch(config, structures, order, cuda)
+    assert batch["native"].set_cells(np.array([s[2] for s in structures]), np.ones((2, 3), dtype=bool))
+    x, stream = np.concatenate([s[1] for s in structures])[order], torch.cuda.Stream()
+    first, again = (_batch_call(batch, x, True, True, True, stream=stream) for _ in range(2))
+    batch["native"].check()
+    for key, value in reference.items():
+        assert np.array_equal(first[key], again[key]), key
+        np.testing.assert_allclose(first[key], value, rtol=0, atol=(1e-5 if single else 1e-11) * np.abs(value).max(), err_msg=key)
+    assert batch["native"].stats["device_bytes"] < 4_000_000  # the sums of all pairs would take 118 MB
 
 
 def test_batch_of_d3_with_many_pairs(cuda, monkeypatch):
