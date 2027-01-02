@@ -199,13 +199,6 @@ the reverse basis kernel contracts the spline values and their derivatives
 with the same 16-by-64 gradient using fp64 tensor cores. These operations
 change summation order. Deterministic mode retains the previous reductions.
 
-With `TM_LIN_TC=3` on B200, eligible fp32 linear layers split operands into
-scaled high and residual fp16 components. Three tensor products contribute
-to an fp32 sum. The specialised 128-channel kernel accumulates the leading
-product separately from the two cross terms. This omits the product of
-the two residuals and can change numerical errors. Compare to fp64 over
-a representative range of forces before adopting the option.
-
 The automatic paired fp32 and mixed forward kernels can multiply the
 radial weight by the input before accumulating angular components.
 This changes rounding. Deterministic execution retains the previous
@@ -214,6 +207,30 @@ arithmetic and accumulation order. For a complete single-element view,
 the fused reverse basis kernel can store the radial derivative in the
 unused gradient slot of the constant spherical harmonic. Check energy,
 forces and stress against the same model with exact radial evaluation.
+
+## Split fp16 linear layers
+
+With `TM_LIN_TC=3` an A100 or B200 computes the eligible fp32 linear layers
+on its fp16 tensor cores. Each operand is scaled and split into a leading
+fp16 number and the fp16 number nearest to the rest. The leading product and
+the two cross products go to two separate fp32 sums per 32 channels. The
+product of the two rests is left out, being about 2⁻²² of the whole.
+
+The tensor cores cut off the last bits of their sums instead of rounding
+them, which would pull every result towards zero. The leading sum is
+therefore raised by one unit in the last place unless its last two bits are
+zero. That gives back the three quarters of a unit that it loses on average.
+
+The table compares each setting to fp64 over twelve systems with
+MACE-MPA-0, MACE-MP-0 and MACE-OMAT-0 medium. Each entry is a mean: the
+size of the energy error, and the RMS error of the forces as a multiple of
+that of plain fp32.
+
+| | Energy, B200 (eV/atom) | Energy, A100 (eV/atom) | Forces, B200 | Forces, A100 |
+| --- | ---: | ---: | ---: | ---: |
+| fp32 | 4.6 × 10⁻⁸ | 4.5 × 10⁻⁸ | 1.00 | 1.00 |
+| fp32, `TM_LIN_TC=3` | 4.5 × 10⁻⁸ | 3.8 × 10⁻⁸ | 0.90 | 0.89 |
+| mixed | 2.1 × 10⁻⁷ | 1.4 × 10⁻⁷ | 1.19 | 1.17 |
 
 ## List reuse during collective motion
 

@@ -1793,9 +1793,18 @@ struct CConv : COp {
     static const bool on = env_int("TM_MX_BFWD", 1) != 0 && env_int("TM_LIN_TC", -1) != 0;
     return on;
   }
+  // Plain fp32 with TM_LIN_TC=3: these products are split too, in the calls whose linears are (CLinear::split_rows)
+  static bool split_fp32(const CudaEngineImpl& E) {
+    static const bool on = env_int("TM_LIN_TC", -1) == 3;
+    return on && sizeof(fp) == 4 && !E.mixed && !E.tf32 && (E.sm80 || E.sm100);
+  }
+  static bool split_call(const CudaEngineImpl& E) {
+    return split_fp32(E) && E.g.N > 1024 && !E.halo.on && !E.alch && !E.repeated_weights && !E.active_tile_rows &&
+           !E.checkpoint;
+  }
   void mx_basis_split(CudaEngineImpl& E) {
     bs.mx = bs.mxb = false;
-    if (E.blas_linears || sizeof(fp) != 4 || !E.mixed || !mx_bfwd_on()) return;
+    if (E.blas_linears || sizeof(fp) != 4 || !mx_bfwd_on() || !(E.mixed || (split_fp32(E) && !bs.projected))) return;
     const int64_t C = host.C, ZK = int64_t(bs.Z) * bs.Kp;
     const int np = int(host.ins.size());
     const int64_t zr_n = bs.lf.per_elem ? bs.Z : 1;  // (an elem_linear folded in: G per receiver element)
@@ -1839,7 +1848,7 @@ struct CConv : COp {
   // the backward products dE/dP = dE/dout Qt (dE/dy Gt: fold), into P's blocks (those of one harmonic block summed),
   // on k_lin_mx; false: not taken (nothing launched)
   bool mx_basis_bwd(CudaEngineImpl& E, bool fold, const fp* go) {
-    if (!bs.mxb || !E.mixed) return false;
+    if (!bs.mxb || !(E.mixed || split_call(E))) return false;
     const int64_t N = E.gv.N, C = host.C, ZK = int64_t(bs.Z) * bs.Kp;
     const int np = int(host.ins.size());
     std::vector<MxGemm> g;
@@ -1867,7 +1876,7 @@ struct CConv : COp {
   }
   // the forward products, out (C) = sum of P[rows of l] times Qf / G, on k_lin_mx; false: not taken (nothing launched)
   bool mx_basis_fwd(CudaEngineImpl& E, bool fold) {
-    if (!bs.mx || !E.mixed) return false;
+    if (!bs.mx || !(E.mixed || split_call(E))) return false;
     const int64_t N = E.gv.N, C = host.C, ZK = int64_t(bs.Z) * bs.Kp;
     const int np = int(host.ins.size());
     std::vector<MxGemm> g;
@@ -3309,7 +3318,7 @@ struct CConv : COp {
     for (const auto& pk : bs.fpairs) ++hits[size_t(host.ins[size_t(pk[0])].sh_off)];
     LinScale sc;  // (TM_BASIS_DIV: the products scale dE/dy's rows as they read them, when they run in one launch;
                   // not the split-fp16 products of mixed precision, #746: dE/dy is scaled in place for them)
-    const bool mx = bs.mxb && E.mixed;
+    const bool mx = bs.mxb && (E.mixed || split_call(E));
     const bool div = !mx && basis_div(E, sc, 2);  // (before div_bwd, which clears what this reads)
     int divided = 0;  // the node_div's pass over the whole rows ran: 1 they are scaled, 2 the products scale them
     basis_blocks(E, [&] {

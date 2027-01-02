@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `TM_LIN_TC=3`, which computes fp32 linear layers from split fp16 products, works on A100 as well as B200, and no longer
+  pulls results towards zero: the correction of the tensor cores' cut-off sums is right on average. With MACE-MPA-0 and
+  1,080 to 40,000 atoms an A100 takes 7 to 9% less time per call and a B200 3 to 9% less. The errors against fp64 are
+  [no larger than those of plain fp32](docs/accuracy.md#split-fp16-linear-layers). It stays off by default.
 - MACE-MP-0 small and medium need less time and memory on CUDA in fp64, and in LAMMPS with CUDA. On a B200 the medium
   model runs 1.8 to 2.5 times as fast in fp64 for 320 to 40,000 atoms, and the GPU memory at 40,000 atoms falls from
   5,228 to 4,082 MiB. In LAMMPS it runs 1.9 to 2.3 times as fast in fp32 and fp64 with 5 to 12% less GPU memory. The

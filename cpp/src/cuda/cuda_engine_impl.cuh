@@ -66,7 +66,7 @@ namespace cub = CUB_NS_QUALIFIER;
 #endif
 
 namespace turbomace {
-// Mode 3 only opts into split fp32 products on eligible SM100 linears.
+// Mode 3 only opts into split fp32 products on eligible linears of SM80 and SM100.
 // Other dispatch decisions, particularly mixed-precision compensation,
 // must see the same tuning overrides as when TM_LIN_TC is unset.
 inline bool linear_tc_override() {

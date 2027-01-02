@@ -1647,11 +1647,6 @@ inline int mx_fix() {
   static const int v = int(env_int("TM_MX_FIX", -1));
   return v < 0 ? -1 : v > 5 ? 1 : v;
 }
-// The correction of plain fp32's split products: +1 ulp where the last two bits are at least this (0: always, 4: never)
-inline int split_fix() {
-  static const int v = int(env_int("TM_LIN_SPLIT_FIX", 1));
-  return v;
-}
 inline bool mx_k32() {  // TM_MX_K32 (default 1): k_lin_mx's row scales and fragments per 32-wide K chunk (KS = 2); 0: per k16
   static const bool on = env_int("TM_MX_K32", 1) != 0;
   return on;
@@ -1881,7 +1876,7 @@ __global__ void __launch_bounds__(2 * Rows, 2) k_lin_mx(const __grid_constant__ 
 #pragma unroll
               for (int q = 0; q < 4; ++q) {
                 const unsigned b = __float_as_uint(Separate ? high[mt][q] : tmp[mt][q]);
-                const unsigned add = Separate == 2 ? unsigned((b & 3u) >= unsigned(a.fix)) : (b & fodd) + fone;
+                const unsigned add = Separate == 2 ? unsigned((b & 3u) != 0) : (b & fodd) + fone;
                 const float corrected = __uint_as_float(b + add);
                 tmp[mt][q] = Separate ? corrected + tmp[mt][q] : corrected;
               }
@@ -2320,6 +2315,9 @@ bool mx_gemms(CudaEngineImpl& E, const std::vector<MxGemm>& g, int64_t hoff, con
       for (const auto& e : g) nt += e.C == c;
       if (nt > lsm::MAXTERM) return false;
     }
+    // plain fp32 (TM_LIN_TC=3) has the kernels of whole K32 chunks alone
+    if (!E.mixed && (!mx_k32() || std::any_of(g.begin(), g.end(), [](const auto& e) { return e.k % lsm::MXK != 0; })))
+      return false;
     // Only one term per output permits constant K traversal. Validate every
     // species segment. Wide output tiles need enough rows for occupancy.
     const int k0 = g.empty() ? 0 : int(g.front().k), n0 = g.empty() ? 0 : int(g.front().n);
@@ -2334,7 +2332,12 @@ bool mx_gemms(CudaEngineImpl& E, const std::vector<MxGemm>& g, int64_t hoff, con
     const int rows = half_rows ? 64 : lsm::MXM;
     const bool angular = trim40 && fixed && E.sm100 && E.mixed && cs.size() == 4;
     const bool wide = !angular && E.sm100 && fixed && E.gv.N >= 8192 && n0 == 128 && (k0 == 64 || k0 == 192);
-    const int width = wide ? 128 : 64;
+    int64_t full_tiles = 0;  // of 128 rows by 128 columns
+    for (fp* c : cs) {
+      const auto& f = *std::find_if(g.begin(), g.end(), [&](const MxGemm& e) { return e.C == c; });
+      full_tiles += f.n % 128 ? 0 : (f.m + 127) / 128 * (f.n / 128);
+    }
+    const int width = wide || (!E.mixed && n0 % 128 == 0 && full_tiles >= 2 * int64_t(E.n_sm)) ? 128 : 64;
     lsm::Args a{};
     a.hoff = hoff;
     a.dsh = dsh;
@@ -2364,7 +2367,9 @@ bool mx_gemms(CudaEngineImpl& E, const std::vector<MxGemm>& g, int64_t hoff, con
                       : k_lin_mx<64, 0, 2, true, 128, 64, false, true, true, false, false, 64>;
         if (env_flag("TM_DEBUG")) fprintf(stderr, "SM80 short mixed basis product, N=%lld\n", (long long)E.g.N);
       }
-      const int sm = half_rows ? lsm::mx_smem<64, 64>() : wide ? lsm::mx_smem<128>() : lsm::mx_smem<64>();
+      if (!E.mixed) kf = width == 128 ? k_lin_mx<128, 0, 2, true, 0, 0, false, false, false, 2>
+                                      : k_lin_mx<64, 0, 2, true, 0, 0, false, false, false, 2>;
+      const int sm = half_rows ? lsm::mx_smem<64, 64>() : width == 128 ? lsm::mx_smem<128>() : lsm::mx_smem<64>();
       CK(cudaFuncSetAttribute(kf, cudaFuncAttributeMaxDynamicSharedMemorySize, sm));
       kf<<<unsigned(ncta), 2 * rows, size_t(sm), E.stream>>>(a);
       a.nseg = 0;
@@ -3060,7 +3065,6 @@ struct CLinear : COp {
           if (env_flag("TM_DEBUG"))
             fprintf(stderr, "SM80 mixed message tile, N=%lld, scale=%d\n", (long long)N, sc);
         } else if (!E.mixed) {  // TM_LIN_TC=3: full chunks only (prepare)
-          A.fix = split_fix();
           auto split = [&](auto columns) {
             constexpr int BN = decltype(columns)::value;
             return sc == 2 ? k_lin_mx<BN, 2, 2, true, 0, 0, false, false, false, 2>

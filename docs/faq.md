@@ -137,10 +137,10 @@ to keep these products off. See [configuration](reference/configuration.md).
 
 ## Why can fp32 timings change with TM_LIN_TC=3?
 
-This setting opts into split-fp16 matrix products on eligible B200 fp32
-layers above 1,024 atoms. A smaller graph, a tiled calculation or a model
-with unsuitable channel dimensions can keep the usual kernels. The option
-can change rounding and uses extra storage for the packed weights.
+This setting opts into split-fp16 matrix products on eligible fp32 layers
+of an A100 or B200 above 1,024 atoms. A smaller graph, a tiled calculation or
+a model with unsuitable channel dimensions can keep the usual kernels. The
+option can change rounding and uses extra storage for the packed weights.
 Benchmark again with the variable unset in a fresh process.
 
 ## Why did CUDA MD rebuild less often during drift?
