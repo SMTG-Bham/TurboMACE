@@ -586,9 +586,13 @@ class TurboMACECalculator(Calculator):
         if large:
             res = self.model.compute(self.atoms, forces=derivatives, stress=want_stress,
                                      node_energy=want_energies, atom_virial=want_stresses)
+        if res is None and self.neighbors._kept is not None and derivatives and not want_energies and not want_stresses:
+            res = self.model._compute_kept(self.neighbors, self.atoms, want_stress)
         if res is None:
             with omp_threads(self.model):  # the model's num_threads
                 g, cells, pbcs = self.neighbors(self.atoms)
+            if getattr(self.model, "_keep_list", None) is not None:  # (the Gaudi model has none)
+                self.model._keep_list(self.neighbors, self.atoms, g)
             res = self.model._compute_built([self.atoms], g, cells, pbcs, derivatives, want_stress, want_energies, True,
                                             features=features, **({"atom_virial": True} if want_stresses else {}))
         self.results["energy"] = self.results["free_energy"] = float(res["energy"])

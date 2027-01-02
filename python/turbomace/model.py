@@ -472,6 +472,7 @@ class TurboMACE:
     takes_system_inputs = False  # is_polar or is_field: the engine reads per-system inputs (cells, charge, spin, field)
     is_hip = False
     dispersion = None
+    _skin_nl = None  # compute(skin=...): the kept neighbour list
 
     def __init__(self, program: Program, device: str = "cpu", radial: str = "spline",
                  spline_tol: float = 1e-7, elements: Optional[Sequence[int]] = None,
@@ -2663,6 +2664,13 @@ class TurboMACE:
             workspace cleanup. Other native runtime errors propagate without retry.
         """
         _check_pending_result(self)
+        nl = self._skin_nl
+        if (nl is not None and nl._kept is not None and skin == nl.skin and skin is not True and forces
+                and not (node_energy or atom_virial or response)
+                and type(atoms_list) is getattr(sys.modules.get("ase"), "Atoms", None)):
+            out = self._compute_kept(nl, atoms_list, stress)
+            if out is not None:
+                return out
         atoms_list, single = (atoms_list.copy(), False) if type(atoms_list) is list else _atoms_sequence(atoms_list)
         if response:
             from .response import compute_with_response
@@ -2747,7 +2755,7 @@ class TurboMACE:
                 # In particular, never force a full outer list on a counts-only workload.
                 return self.compute(atoms if single else atoms_list, forces=forces, stress=stress, skin=0.,
                                     node_energy=node_energy, atom_virial=atom_virial)
-        nl = getattr(self, "_skin_nl", None)
+        nl = self._skin_nl
         if nl is None or nl.skin != skin:
             nl = self._skin_nl = SkinGraphBuilder(self.r_max, _skin_species(self), skin=skin,
                                                   backend="cuda" if self.is_cuda else "native")
@@ -2768,8 +2776,37 @@ class TurboMACE:
                                            atom_virial=atom_virial)
         with omp_threads(self):  # the model's num_threads
             g, cells, pbcs = nl(atoms_list[0])
+        self._keep_list(nl, atoms_list[0], g)
         return self._compute_built(atoms_list, g, cells, pbcs, forces, stress, node_energy, single,
                                    atom_virial=atom_virial)
+
+    def _keep_list(self, nl, atoms, g):
+        """Set ``nl._kept`` for :meth:`_compute_kept` when ``nl`` has used its list again, for ``atoms`` and graph ``g``."""
+        if (nl._kept is not None or not nl._reused or self.device != "cpu" or self.takes_system_inputs
+                or self._hx_id is not None or self._head_id is not None or self.dispersion is not None):
+            return
+        bound = nl._fixed_cell_bound(atoms)
+        if bound is not None:
+            ref = nl._ref
+            nl._kept = self.engine, self.engine.keep_list(
+                ref["numbers"], ref["cell"], ref["pbc"], ref["pos"], bound, g.species, g.system, g.sender, g.receiver,
+                g.shifts, g.version, stress_volume(ref["cell"], ref["pbc"]))
+
+    def _compute_kept(self, nl, atoms, stress):
+        """:meth:`compute` of forces for one more frame on the list of ``nl``, with one call into the engine, or
+        ``None`` where the list may not hold."""
+        engine, kept = nl._kept
+        if engine is not self.engine or self.dispersion is not None:
+            return None
+        F, W = np.empty((len(atoms), 3)), np.empty((3, 3)) if stress else None
+        energy = engine.compute_kept(kept, atoms.numbers, atoms.cell.array, atoms.pbc, atoms.positions, F, W)
+        if energy is None:
+            return None
+        self._flush_notices()
+        out = {"energy": np.float64(energy), "forces": F}
+        if stress:
+            out["stress"] = W
+        return out
 
     def _empty_batch(self, forces, stress, node_energy, atom_virial):
         """No structures to dispatch. Match the output layout of a regular batch."""
