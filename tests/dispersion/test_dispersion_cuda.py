@@ -409,6 +409,29 @@ def test_batch_of_d3_in_tiles(single, cuda, monkeypatch):
     assert batch["native"].stats["device_bytes"] < 4_000_000  # the sums of all pairs would take 118 MB
 
 
+@pytest.mark.parametrize("single", [False, True])
+def test_tiles_match_the_kernels_of_large_cells(single, cuda):
+    """Systems above the limit of stored sums, next to each other in a batch."""
+    from ase.build import bulk
+
+    config, rng, structures = Dispersion(method="pbe"), np.random.default_rng(3), []
+    for atoms in (bulk("Cu", cubic=True) * (6, 6, 8), bulk("MgO", "rocksalt", a=4.21, cubic=True) * (8, 8, 7)):  # 1,152 and 3,584
+        x = atoms.positions + rng.normal(scale=0.1, size=atoms.positions.shape)
+        structures.append((atoms.numbers.astype(np.int32), x, np.array(atoms.cell), np.ones(3, dtype=bool)))
+    system = np.repeat([0, 1], [len(s[0]) for s in structures]).astype(np.int32)
+    native = _core.DispersionBatch(np.concatenate([s[0] for s in structures]), system, 2, config.resolved_parameters, cuda,
+                                   single_pairs=single)
+    assert native.max_atoms(1152) >= 3584 > native.max_atoms(100)
+    assert native.set_cells(np.array([s[2] for s in structures]), np.ones((2, 3), dtype=bool))
+    actual = _batch_call({"native": native, "n": 2}, np.concatenate([s[1] for s in structures]), True, True, True)
+    native.check()
+    expected = [config.create_context(s[0], device=cuda, single_pairs=single).evaluate(s[1], s[2], [True] * 3, True, True, True)
+                for s in structures]
+    for key, value in actual.items():
+        reference = np.array([e[key] for e in expected]) if key in ("energy", "virial") else np.concatenate([e[key] for e in expected])
+        np.testing.assert_allclose(value, reference, rtol=0, atol=(1e-5 if single else 1e-11) * np.abs(reference).max(), err_msg=key)
+
+
 def test_batch_of_d3_with_many_pairs(cuda, monkeypatch):
     """Systems that need the pair sums in parts, with a thread per pair instead of a warp."""
     from ase.build import bulk

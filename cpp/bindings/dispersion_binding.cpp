@@ -133,15 +133,16 @@ void bind_dispersion(nb::module_& m) {
       .def(
           "__init__",
           [](DispersionBatch* self, DispersionI32 numbers, DispersionI32 system, int64_t n_systems,
-             std::map<std::string, double> parameters, int device) {
+             std::map<std::string, double> parameters, int device, bool single_pairs) {
             if (numbers.ndim() != 1 || system.ndim() != 1 || numbers.size() != system.size())
               throw nb::value_error("numbers and system must have one entry per atom");
             std::vector<int32_t> z(numbers.data(), numbers.data() + numbers.size());
             std::vector<int32_t> s(system.data(), system.data() + system.size());
             nb::gil_scoped_release release;
-            new (self) DispersionBatch(z, s, n_systems, parameters, device);
+            new (self) DispersionBatch(z, s, n_systems, parameters, device, single_pairs);
           },
-          nb::arg("numbers"), nb::arg("system"), nb::arg("n_systems"), nb::arg("parameters"), nb::arg("device") = 0)
+          nb::arg("numbers"), nb::arg("system"), nb::arg("n_systems"), nb::arg("parameters"), nb::arg("device") = 0,
+          nb::arg("single_pairs") = false)
       .def_static("supports", &DispersionBatch::supports, nb::arg("parameters"))
       .def_static("max_atoms", &DispersionBatch::max_atoms, nb::arg("smallest"))
       .def_prop_ro("stats", &DispersionBatch::stats)

@@ -16,11 +16,13 @@ class DispersionBatch {
  public:
   // Largest system: the work per atom grows with the system, unlike that without these sums. The smaller limit holds
   // where the sums of every pair are stored.
-  static constexpr std::int64_t kMaxAtoms = 2048, kMaxTileAtoms = 4096;
+  static constexpr std::int64_t kMaxAtoms = 2048, kMaxTileAtoms = 5000;
 
-  // ``system`` gives the system of each atom, in [0, n_systems). ``parameters`` as for DispersionContext.
+  // ``system`` gives the system of each atom, in [0, n_systems). ``parameters`` and ``single_pairs`` as for
+  // DispersionContext; only pairs in tiles are ever taken in fp32.
   DispersionBatch(const std::vector<std::int32_t>& numbers, const std::vector<std::int32_t>& system,
-                  std::int64_t n_systems, const std::map<std::string, double>& parameters, int device);
+                  std::int64_t n_systems, const std::map<std::string, double>& parameters, int device,
+                  bool single_pairs = false);
   ~DispersionBatch();
   DispersionBatch(const DispersionBatch&) = delete;
   DispersionBatch& operator=(const DispersionBatch&) = delete;

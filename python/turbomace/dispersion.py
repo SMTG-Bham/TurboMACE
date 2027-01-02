@@ -406,7 +406,7 @@ class _DispersionState:
                 and np.array_equal(kept[2], system)):
             return kept
         del kept  # frees its memory first
-        batch = native(numbers, system, n_systems, self.config.resolved_parameters, self.device)
+        batch = native(numbers, system, n_systems, self.config.resolved_parameters, self.device, **self._context_options)
         return batch, numbers, system, n_systems
 
     def check(self):
