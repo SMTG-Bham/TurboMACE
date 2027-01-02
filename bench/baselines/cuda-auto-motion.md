@@ -10,7 +10,7 @@ The second applies to the existing 128–1,024 atom fixed-cell growth
 rule for widths from 0.64 Å up to but excluding 0.8 Å.
 
 Neither decision permits reuse. The old full-geometry test still controls
-every hit. The [Lean checks](../../proofs/Verlet.lean) show that common
+every hit. The [Lean checks](https://github.com/SMTG-Bham/TurboMACE/blob/1d37e3a67/proofs/Verlet.lean) show that common
 translation cancels and that two endpoint bounds with sum below the
 skin suffice given the triangle-inequality bound. The runtime computes
 centred residuals and uses floating-point margins. Atoms outside the
@@ -70,7 +70,7 @@ fresh search. Maximum absolute errors in eV/atom, eV/Å and eV/Å³
 
 - Parent `9bcd4c312a1a45b3adb3190ecb547c804d589e73`. The staged baseline used the [size extension](cuda-auto-limits.md). The only inference change is `python/turbomace/_auto_skin.py`, SHA-256 `571b26b4e3da23e53f865370ab95dc95a2e124de98f47f96d56ca29cc8ce1f17` → `6ccf76d370fb0566bc5d0ce3aad8e8b5788add811cff62d9944154be2ffc9243`. Native binaries are identical within each pair.
 - RTX 3060 WSL run `rtx-motion`, BlueBEAR A100 job 65140624 and Baskerville B200 job 1023908. Additional moving driver `motion_calls.py` SHA-256 `c83f1d67e3b9d8ec10b8633f1a2cbd23c3af65875c3246345ad6943534a0a4b2`.
-- Run `lean proofs/Verlet.lean` and `python -m pytest -q tests/backends/cuda/test_cuda_auto_compute.py -k portable` with all three exported model paths set. An initial test on the B200 incorrectly required a rebuild at 0.6 Å. The two largest centred residuals still fit. The corrected test covers both a valid 0.6 Å displacement and an invalid 0.9 Å displacement. B200 job 1023909 reran it on the identical engine. All 51 selected tests passed on each GPU.
+- Run [`lean proofs/Verlet.lean`](https://github.com/SMTG-Bham/TurboMACE/blob/1d37e3a67/proofs/Verlet.lean) and `python -m pytest -q tests/backends/cuda/test_cuda_auto_compute.py -k portable` with all three exported model paths set. An initial test on the B200 incorrectly required a rebuild at 0.6 Å. The two largest centred residuals still fit. The corrected test covers both a valid 0.6 Å displacement and an invalid 0.9 Å displacement. B200 job 1023909 reran it on the identical engine. All 51 selected tests passed on each GPU.
 
 ## Reproduce the motion gate
 

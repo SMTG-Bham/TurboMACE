@@ -17,7 +17,7 @@ def _tracked(*paths):
 
 def test_baselines_are_reports_linked_from_the_public_docs():
     linked = set()
-    for page in _tracked("README.md", "docs", "proofs/README.md"):
+    for page in _tracked("README.md", "docs"):
         if page.endswith((".md", ".rst")):
             linked.update(re.findall(r"bench/baselines/[\w./-]+?\.md", (ROOT / page).read_text(encoding="utf-8")))
     extra = sorted(_tracked("bench/baselines") - linked)

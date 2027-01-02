@@ -12,7 +12,7 @@ The two convolution ranges must be [0, 512) and [512, 768). Keep full
 rows when the 256 angular columns fit in L2, when the temporary copy
 would exceed the budget, or when its allocation fails. Mixed, fp64,
 host-built, per-pair grid and quintic paths retain their existing layouts.
-The [Lean check](../../proofs/RadialPrefix.lean) covers the address
+The [Lean check](https://github.com/SMTG-Bham/TurboMACE/blob/1d37e3a67/proofs/RadialPrefix.lean) covers the address
 mapping. The [focused test](../../tests/backends/cuda/test_zero_projection.py)
 compares normal and tight budgets, including the sampled error and
 deterministic energy, forces and stress on three geometries.
@@ -42,7 +42,7 @@ python -m bench.suite run --config bench/configs/cuda_zero_projection_spline.jso
     --model mp0_medium.tmace --require-all --output "$tag.json"
 python -m bench.suite compare baseline.json candidate.json
 TM_REPEATED_MP0=mp0_medium.tmace python -m pytest -q tests/backends/cuda/test_zero_projection.py
-lean proofs/RadialPrefix.lean
+git show 1d37e3a67:proofs/RadialPrefix.lean | lean --stdin
 ```
 
 ## Results

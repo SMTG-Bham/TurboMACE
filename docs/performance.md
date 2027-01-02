@@ -608,6 +608,11 @@ kernel can also run above 2,048 atoms. Compare against the previous
 build or use `TM_RECV_RADIAL=0` in a separate process. Profile
 `conv recv pass` separately from warmed wall time.
 
+Some changes to the CUDA convolution did not help enough to keep. Before trying a
+similar one, see the trials of [factored and fused kernels](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-convolution-trials.md),
+[shared spline locations](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-basis-location.md)
+and [reordered receivers and reused coefficients](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-portable-screen.md).
+
 On SM80, include 216–2,047 atom fp32 cells and graphs above 2,048
 atoms. Bracket 12 atoms per SM and check for `SM80 joint block sums`
 to identify the four-warp reduction in a separate debug run.

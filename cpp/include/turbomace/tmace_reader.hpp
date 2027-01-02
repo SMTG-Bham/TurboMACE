@@ -83,9 +83,9 @@ bool default_lin_fold();
 // round to zero in float32, as in MACE-MP-0 small and medium, and with flush, for fp64, set all other such weights to
 // zero (a CPU computes slowly with the subnormal products that they give). The Python loader does the same
 // (turbomace._zero_projection, which has the conditions and the reasons). Energies, forces and virials change by far
-// less than the rounding (proofs/TinyWeights.lean). An fp64 model with factors so large that they could undo such a
-// weight stays as it is. TM_ZERO_PROJECTION=0: nothing changes, TM_FLUSH_SUBNORMAL=0: the weights that stay are kept
-// as stored.
+// less than the rounding (docs/guide/compute.md links the proof). An fp64 model with factors so large that they could
+// undo such a weight stays as it is. TM_ZERO_PROJECTION=0: nothing changes, TM_FLUSH_SUBNORMAL=0: the weights that stay
+// are kept as stored.
 void drop_dead_weights(Lowered& lowered, bool fp64, bool flush = true);
 
 // Read and lower a .tmace file. Throws std::runtime_error on a malformed file, a newer format version or an

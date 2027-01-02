@@ -67,11 +67,11 @@ The same sufficient Verlet bounds apply at either size. A sample only
 selects a new list. Reuse checks all atoms, labels, periodicity and the
 cell. Integer images, stress volume and fallback to a tight list after
 a padded allocation fails are unchanged. The rational identities in
-[Verlet.lean](../../proofs/Verlet.lean) do not guarantee identical
+[Verlet.lean](https://github.com/SMTG-Bham/TurboMACE/blob/1d37e3a67/proofs/Verlet.lean) do not guarantee identical
 floating-point sums after the edge order changes.
 
 ## Revisions and tests
 
 - Parent `c3693cac251c7e7a4aff524fe5f508aa5b74c1cb`. The candidate applies only the following inference files to the parent. SHA-256 for `python/turbomace/model.py` changed from `2ed5eb3d11ea17740df6e8f6176407fe55b05e90ae96b868224c94bd63509eb6` to `0e2716ee00a2240d7982243125c2e7c952f4f9d8da94020f5b6608d25373f473`. For `python/turbomace/_auto_skin.py` it changed from `072c4828e94446ba6acb460bdb753929c60558d18d834ca1b11c54db6335ce1c` to `571b26b4e3da23e53f865370ab95dc95a2e124de98f47f96d56ca29cc8ce1f17`. The native extension was identical within each pair. These were staged packages, so the Git field alone cannot identify the trial.
 - RTX 3060 WSL run `rtx-limits` with `mpa-retry.json`, BlueBEAR A100 job 65140467 and Baskerville B200 job 1023899. The job logs record extension and export hashes. The separate moving driver `limits_calls.py` has SHA-256 `73e753c103baafa40cc6253b3173f2163a1fde15e0d03c70bd05a33416a05e8e`.
-- Run `lean proofs/Verlet.lean` and `python -m pytest -q tests/backends/cuda/test_cuda_auto_compute.py -k portable` with `TM_REPEATED_MP0`, `TM_REPEATED_MPA0` and `TM_OMAT_TMACE`. All 45 selected tests passed on each GPU.
+- Run [`lean proofs/Verlet.lean`](https://github.com/SMTG-Bham/TurboMACE/blob/1d37e3a67/proofs/Verlet.lean) and `python -m pytest -q tests/backends/cuda/test_cuda_auto_compute.py -k portable` with `TM_REPEATED_MP0`, `TM_REPEATED_MPA0` and `TM_OMAT_TMACE`. All 45 selected tests passed on each GPU.

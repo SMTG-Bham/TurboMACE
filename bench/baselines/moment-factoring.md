@@ -70,6 +70,6 @@ The pre-existing fp32 stored-table warning (1.25e-7 against 1e-7) remained.
 
 Jobs 1022085 and 1022089 passed 35 CPU comparisons against mace-torch
 with factoring applied to exports and 22 exporter tests, respectively.
-The [Lean checker](../../proofs/README.md#checking-factored-moment-products)
+The [Lean checker](https://github.com/SMTG-Bham/TurboMACE/blob/1d37e3a67/proofs/README.md#checking-factored-moment-products)
 accepted all 16 blocks from five existing programs (r2SCAN, OMAT, field,
 polar and a 96-channel model). The last model retained its original tree.

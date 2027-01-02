@@ -4,7 +4,7 @@ The production kernels stay unchanged. Across the three devices, none of
 the changes consistently reduced wall time for the existing medium exports.
 The [per-case CSV](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-convolution-trials.csv) includes controls, round
 medians, throughput, process RSS and sampled differences. The
-[Lean proofs](../../proofs/Convolution.lean) cover the mathematical
+[Lean proofs](https://github.com/SMTG-Bham/TurboMACE/blob/1d37e3a67/proofs/Convolution.lean) cover the mathematical
 identities and the assumptions on lookup and projection order.
 
 ## Results
