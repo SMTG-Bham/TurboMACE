@@ -65,7 +65,7 @@ The memory is the peak of the whole GPU, with what CUDA itself takes. Energies a
 
 ### Cells that do not fit in tiles
 
-Tiles keep the features of every atom on the GPU, at least for the input of one layer. When a cell of 131,072 atoms or more does not fit even with the other inputs in host memory, the call cuts it into bricks. A brick is a box of the cell. It is evaluated on its own with the atoms around it, as many cutoffs deep as the model has layers, and its energy is that of its own atoms. The sums over all bricks are the energy, forces and stress of the whole cell. Nothing is approximated, and results agree with an ordinary call to rounding.
+Tiles keep the features of every atom on the GPU, at least for the input of one layer. When a cell of 131,072 atoms or more does not fit even with the other inputs in host memory, or host memory is too short for them, the call cuts it into bricks. A brick is a box of the cell. It is evaluated on its own with the atoms around it, as many cutoffs deep as the model has layers, and its energy is that of its own atoms. The sums over all bricks are the energy, forces and stress of the whole cell. Nothing is approximated, and results agree with an ordinary call to rounding.
 
 Only the brick in work is on the GPU. Positions and forces stay in host memory with about 60 bytes per atom beside the structure, so host memory and time limit the size of the cell, not the GPU:
 
@@ -88,7 +88,7 @@ Measured on a B200 (183 GB; SrTiO₃, MACE-MPA-0 medium, energy, forces and stre
 | fp32 | 253.3 million | 240 | 153 s | 82 GiB |
 | fp64 | 43.7 million | 82 | 43.1 s | 128 GiB |
 
-Without bricks, 43.1 million atoms in fp32 and 22.5 million in fp64 were the largest cells. The 253 million atoms ran in bricks of 1.5 million, set by hand.
+They took 6, 10, 16 and 5 GiB of host memory. In tiles, the 43.7 million atoms in fp32 take 31 s with 89 GiB of host memory. 100.6 million do not fit in tiles, however large the host memory is. The 253 million atoms ran in bricks of 1.5 million, set by hand.
 
 - The atoms around a brick are computed again in other bricks. Small bricks therefore cost more. By default a brick takes the GPU memory that is free, which the first brick of a call measures.
 - The path needs a model without long-range terms, external fields, joint embeddings, several heads or dispersion.
