@@ -225,32 +225,6 @@ struct DeviceSpline {
     return *reinterpret_cast<const double2*>(row + col * cstride + cdoff - adjust);
 #endif
   }
-#if defined(TM_COMPACT_CD)
-  // The same polynomial with c + td in fp32, where it has a smaller error than the stored c: fewer fp64 operations
-  __device__ __forceinline__ void short_row(const Real* row, long long col, double2& ab, float2& cd) const {
-    ab = reinterpret_cast<const double2*>(row)[col];
-#if TM_COMPACT_CD == 16
-    cd = low_cd(ab);
-#else
-    cd = *reinterpret_cast<const float2*>(row + cdoff + short_lo + col);
-#endif
-  }
-  // f: t in fp32
-  __device__ __forceinline__ double short_value(const Real* row, long long col, double t, float f) const {
-    double2 ab;
-    float2 cd;
-    short_row(row, col, ab, cd);
-    return ab.x + t * (ab.y + t * double(cd.x + f * cd.y));
-  }
-  // and the slope in t, b + 2t (c + 3t/2 d)
-  __device__ __forceinline__ void short_both(const Real* row, long long col, double t, float f, double& w, double& dw) const {
-    double2 ab;
-    float2 cd;
-    short_row(row, col, ab, cd);
-    w = ab.x + t * (ab.y + t * double(cd.x + f * cd.y));
-    dw = ab.y + (t + t) * double(cd.x + 1.5f * f * cd.y);
-  }
-#endif
 #endif
 
   // q: the row's index in the table (row = table + q * 4 * n_out)
