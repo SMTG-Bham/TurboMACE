@@ -224,6 +224,7 @@ bool conv_rows_only(CudaEngineImpl&, int64_t) { return false; }  // (so packs_ro
 bool conv_fixed_all(CudaEngineImpl&) { return false; }
 // so a domain's owned rows keep their sender lists and run as a tile (TM_HALO_WHOLE).
 bool conv_whole_all(CudaEngineImpl&) { return false; }
+bool conv_tiles_atomic(CudaEngineImpl&, int64_t) { return false; }
 int64_t conv_gx_bytes(CudaEngineImpl&, int64_t) { return 0; }
 void conv_gx_prepare(CudaEngineImpl&, int64_t) {}
 bool conv_gx_overflow(CudaEngineImpl&) { return false; }  // (so no call is recomputed)
