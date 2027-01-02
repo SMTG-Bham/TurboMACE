@@ -264,15 +264,23 @@ def call(reserve):
 
 first, ref = call(0)
 ways, energy, forces = [first], [ref["energy"]], [ref["forces"]]
-for way in (0, 1):
-    low, high = 0, engine.memory_report()["device_total"]
-    while high - low > 1 << 20:  # the largest reserve that leaves the call this way
+low = 0
+for target in (1, 2):
+    # Keep the call that actually ran this way. Free memory can move by tens of MiB between calls,
+    # so probing again just past a measured boundary can pick the previous plan.
+    high = engine.memory_report()["device_total"]
+    while high - low > 1 << 20:
         middle = (low + high) // 2
-        if call(middle)[0] <= way:
+        now, r = call(middle)
+        if now == target:
+            low = middle  # the next plan must occur at a larger reserve
+            break
+        if now < target:
             low = middle
         else:
             high = middle
-    now, r = call(high + (1 << 20))
+    else:
+        raise AssertionError(f"missed block plan {target} at reserves {low} to {high}")
     ways.append(now)
     energy.append(r["energy"])
     forces.append(r["forces"])
