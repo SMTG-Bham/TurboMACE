@@ -163,6 +163,26 @@ def test_atoms_many_cells_away(cell, model, listed, monkeypatch):
     assert far.stats["rebuilds"] == near.stats["rebuilds"] == 1
 
 
+@pytest.mark.parametrize("single", [False, True])
+@pytest.mark.parametrize("model", ["d3", "d4"])
+def test_three_body_term_of_dense_cells(model, single, monkeypatch):
+    """Rows of thousands of sites, which are several pieces of work each. All of them add to the few atoms of the cell."""
+    monkeypatch.setenv("TM_D3_FP32", str(int(single)))
+    monkeypatch.delenv("TM_D3_LIST", raising=False)
+    cell = 3.567 / 2 * np.array([[0.0, 1, 1], [1, 0, 1], [1, 1, 0]])  # diamond, and 3C-SiC on its lattice
+    positions = np.array([[0.0, 0, 0], [0.95, 0.85, 0.93]])
+    for numbers in ([6, 6], [6, 14]):
+        numbers = np.array(numbers, dtype=np.int32)
+        device, host = (Dispersion(model=model, method="pbe", atm=True, cutoff={"disp2": 10.0}).create_context(numbers, device=d)
+                        for d in (0, "cpu"))
+        actual, expected = (c.evaluate(positions, cell, [True] * 3, True, True, True) for c in (device, host))
+        for key in ("energy", "forces", "virial", "node_energy"):
+            np.testing.assert_allclose(actual[key], expected[key], rtol=0, err_msg=key,
+                                       atol=(1e-6 if single else 1e-11) * np.abs(expected[key]).max() + single * 2e-8)
+        for wanted in ((False, False, False), (True, False, False), (False, False, True)):
+            assert device.evaluate(positions, cell, [True] * 3, *wanted)["energy"] == actual["energy"]
+
+
 @pytest.mark.parametrize("model", ["d3", "d4"])
 def test_forces_of_a_triangle_without_energy(model, monkeypatch):
     """The three-body energy of an isosceles triangle with the cosine (1 - sqrt(11 / 3)) / 2 is 0, in single precision often
