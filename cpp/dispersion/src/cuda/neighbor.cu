@@ -18,7 +18,6 @@ namespace {
 constexpr int kWarp = 32;
 constexpr int kWarpsPerBlock = 4;
 constexpr unsigned kFullMask = 0xffffffffu;
-constexpr int kAtmItems = 32;  // outer sites per ATM work item (kAtmItemWidth)
 constexpr int kRowItems = 256;  // edges per row work item (kRowChunk)
 
 __device__ __forceinline__ math::Vec3 load(const double4_32a* pos, int i) {
@@ -168,7 +167,8 @@ __global__ void totals_kernel(const int* __restrict__ counts, int n, BandSpec ba
     lens[view][i] = bands.view_band[view] < 0 ? 0 : prefix[bands.split + bands.view_band[view] + 1];
   }
   const int outer = bands.canonical_atm ? counts[4 * i + 3] : len_atm[i];
-  items[i] = (outer + kAtmItems - 1) / kAtmItems;
+  const int width = bands.canonical_atm ? kAtmCanonicalWidth : kAtmItemWidth;
+  items[i] = (outer + width - 1) / width;
   // Every centre gets at least one CN item so that its CN is always written.
   cn_items[i] = max(1, (len_cn[i] + kRowItems - 1) / kRowItems);
   pair_items[i] = (len_pair[i] + kRowItems - 1) / kRowItems;
@@ -670,8 +670,9 @@ double NeighborGraph::finish_build(const GeometryView& g, const BandSpec& bands)
 SiteTarget NeighborGraph::target() { return {sites_.data(), code_bits(code_) > 32 ? high_.data() : nullptr, code_}; }
 
 void NeighborGraph::order_rows(const GeometryView& g) {
-  // Rows of a single work item have little to gain.
-  if (bands_.canonical_atm == 0 || atm_items_total_ <= g.n) return;
+  // Each pair of atoms is in the rows of both, unless those have only upper sites. Rows of 32 have little to gain.
+  const std::int64_t others = bands_.whole < 0 ? 0 : view_edges_[kViewAtm] / 2;
+  if (bands_.canonical_atm == 0 || view_edges_[kViewAtm] - others <= 32LL * g.n) return;
   order_kernel<<<g.n, kWarp, 0, stream_>>>(g, bands_, row_ptr_.data(), counts_.data(), target(), upper());
   VF_LAUNCH_CHECK(stream_);
 }

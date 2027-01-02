@@ -299,7 +299,7 @@ void run_atm(const NeighborGraph& graph, std::size_t n_atoms, long long items_pe
   // launch stays short even on display GPUs with a watchdog.
   const double mean_row = static_cast<double>(graph.edges(kViewAtm)) /
                           static_cast<double>(std::max<std::size_t>(1, n_atoms));
-  const double work_per_item = 0.5 * kAtmItemWidth * std::max(1.0, mean_row);
+  const double work_per_item = 0.5 * (optimized ? kAtmCanonicalWidth : kAtmItemWidth) * std::max(1.0, mean_row);
   const long long per_launch = std::clamp<long long>(
       static_cast<long long>(1073741824.0 / work_per_item), 1024, 1 << 20);
   const long long chunk = std::min(items, items_per_launch > 0 ? items_per_launch : per_launch);

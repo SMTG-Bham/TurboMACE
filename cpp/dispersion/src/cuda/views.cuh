@@ -100,6 +100,9 @@ struct GraphView {
   const int* counts;    // [4N] per-row band counts; counts[4 i + 3] upper ATM sites
 };
 
+// Outer sites of a work item of the three-body term, without and with BandSpec::canonical_atm.
+constexpr int kAtmItemWidth = 32, kAtmCanonicalWidth = 64;
+
 // Per-atom accumulation arena, reset once per evaluation.
 struct AccumView {
   double* atm_split;  // [N] ATM energy split 1/3 per vertex (atomic energies only)

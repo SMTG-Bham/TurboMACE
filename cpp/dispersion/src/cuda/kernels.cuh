@@ -59,8 +59,7 @@ void launch_cn_reverse_items(const GeometryView& g, const ModelView& m, const Gr
 
 // K4: ATM triangles for the work items [item_begin, item_begin + item_count).
 // ``partials`` holds 7 doubles per item of the launch; ``counters`` three
-// uint64 (candidates, accepted, C6-skipped).
-constexpr int kAtmItemWidth = 32;  // outer sites per work item
+// uint64 (candidates, accepted, C6-skipped). An item has kAtmItemWidth outer sites, or kAtmCanonicalWidth (views.cuh).
 void launch_atm(const GeometryView& g, const ModelView& m, const GraphView& graph,
                 const long long* item_prefix, long long item_begin, long long item_count,
                 const double* w, const double* dw, const AccumView& acc, double* partials,
