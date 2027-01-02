@@ -136,6 +136,11 @@
   water. The pairs take no neighbour list, as without that term, and the list of the three-body term ends at its own
   cutoff and holds each pair once. Results change by rounding. `TM_D3_LIST=1` keeps one list for both. Lists of D3 and
   D4 that grow during MD no longer take half of their size on top.
+- D4 of periodic structures of 6,000 atoms and more on CUDA solves its charge equations without a stored matrix, which
+  held up to 40 bytes for every two atoms with its derivatives. Near pairs and sums over waves give its products
+  instead. On a B200 water with 12,288 atoms takes 276 instead of 386 ms and 0.9 instead of 6.5 GiB, and water with
+  41,472 atoms 1.1 instead of 2.0 s and 3.1 instead of 68 GiB. Charges, energies, forces and virials change by up to
+  6e-12 of their size. `TM_D4_MATRIX=1` keeps the matrix.
 - D4 on CUDA needs less memory from 512 atoms: 191 instead of 523 MiB for 1,536 atoms of water, and 6.5 instead of
   9.1 GiB for 12,288, where its charge equations hold most of the rest. The pair term takes its sites from bins, as D3
   does, so the list ends at the cutoffs of the coordination numbers and the three-body term. Results change by rounding.
