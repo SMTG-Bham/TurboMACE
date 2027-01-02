@@ -10,6 +10,7 @@ must equal the same engine on the periodic graph, untiled and with receiver tile
 multi-process path (tests/domain_decomposition/test_domain_decomposition.py) uses the default model only.
 """
 
+import json
 import os
 
 import numpy as np
@@ -73,7 +74,7 @@ def _run(tm, g, version, halo=None):
     return out, calls
 
 
-def _check(prog, precision, tile_rows, radial="spline", reps=2, engines=None):
+def _check(prog, precision, tile_rows, radial="spline", reps=2, engines=None, repeat=1, keep=-1):
     from turbomace import load
 
     ref_tm = load(prog, device="cuda", precision=precision, radial=radial)
@@ -82,8 +83,9 @@ def _check(prog, precision, tile_rows, radial="spline", reps=2, engines=None):
     ref, _ = _run(ref_tm, periodic, 1)
 
     tm = load(prog, device="cuda", precision=precision, radial=radial)
-    tm.engine.tile_rows = tile_rows
-    got, calls = _run(tm, dom, 1, halo=True)
+    tm.engine.tile_rows, tm.engine.keep_tiles = tile_rows, keep
+    for version in range(1, repeat + 1):
+        got, calls = _run(tm, dom, version, halo=True)
     if engines is not None:
         engines.append(tm.engine)
     n = dom["n_own"]
@@ -170,3 +172,44 @@ def test_cuda_halo_with_host_offload(precision, keep, variant_cases):
     for k in ("energy", "node_energy", "forces", "dE_dstrain"):
         np.testing.assert_array_equal(runs[1][k], runs[0][k], err_msg=k)
     _check(prog, precision, 32)  # (and the halo itself still matches the periodic graph)
+
+
+_TILES = r"""
+import json
+import sys
+from turbomace.program import Program
+from test_cuda_halo import _check
+
+prog = Program.load(sys.argv[1])
+for precision in ("fp64", "fp32", "mixed"):
+    for rows, keep in ((0, -1), (200, -1), (200, 0), (300, 0)):
+        engines = []
+        _check(prog, precision, rows, reps=4, engines=engines, repeat=3, keep=keep)  # (the second call on may overlap)
+        report = engines[0].memory_report()
+        keys = "tile_rows_active", "tile_basis", "tile_layers_again", "tile_layers_once", "halo_overlap_fwd"
+        print("tiles", json.dumps([rows, keep, *(int(report[k]) for k in keys)]))
+"""
+
+
+@pytest.mark.parametrize("env", [{}, {"TM_TILE_ATOMIC": "0"}, {"TM_TILE_BASIS": "0", "TM_TILE_LAST": "0"},
+                                 {"TM_HALO_OVERLAP": "1"}], ids=["default", "lists", "off", "overlap"])
+@pytest.mark.parametrize("name", ["three_layers", "density", "residual"])
+def test_cuda_halo_in_tiles(tmp_path, name, env, variant_cases):
+    """A domain of 512 owned atoms in tiles of 200 and 300: the first layer takes the radial basis, and the last layer
+    runs once, after the exchange of its input or beside it, as in a cell without ghosts. One tile of all owned rows
+    runs as an untiled graph and takes neither."""
+    if env and name != "three_layers":
+        pytest.skip("the other ways are the same code for every model")
+    variant_cases(name)[0][0].save(str(tmp_path / "model.tmace"))
+    env = python_env({"TM_DETERMINISTIC": "0", **env}, remove=["TM_CONV_ATOMIC", "TM_CONV_GHBUF"])
+    env["PYTHONPATH"] = os.path.dirname(__file__) + os.pathsep + env["PYTHONPATH"]
+    out = run_python(_TILES, tmp_path / "model.tmace", cwd=ROOT, env=env, timeout=1500).stdout
+    lines = [json.loads(line[6:]) for line in out.splitlines() if line.startswith("tiles ")]
+    assert len(lines) == 12, out
+    overlap = env.get("TM_HALO_OVERLAP") == "1"
+    for rows, keep, active, basis, again, once, hidden in lines:
+        first = int(rows > 0 and env.get("TM_TILE_BASIS") != "0")
+        last = int(rows > 0 and env.get("TM_TILE_LAST") != "0")
+        assert (basis, again, once) == (first, first * (keep == 0), last), lines
+        assert active == rows if rows else overlap or active == 512, lines
+        assert overlap or not hidden, lines

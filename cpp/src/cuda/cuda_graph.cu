@@ -262,6 +262,7 @@ template <class Impl> void CudaEngineT<Impl>::set_halo(const std::vector<int64_t
     }
   }
   if (E.fault == CudaEngineImpl::kFaultHalo) E.fault = CudaEngineImpl::kFaultNone;
+  E.plan_key[0] = -1;  // (the plan of a domain's tiles differs)
   E.drop_graph();  // a captured CUDA graph cannot call back into the host
 }
 template <class Impl> int64_t CudaEngineT<Impl>::halo_width() const {  // floats per row of the widest exchanged layer input
@@ -272,6 +273,7 @@ template <class Impl> int64_t CudaEngineT<Impl>::halo_width() const {  // floats
 }
 template <class Impl> void CudaEngineT<Impl>::clear_halo() {
   impl->halo = CudaEngineImpl::Halo{};
+  impl->plan_key[0] = -1;
   if (impl->fault == CudaEngineImpl::kFaultHalo) impl->fault = CudaEngineImpl::kFaultNone;
   impl->drop_graph();
 }
@@ -426,7 +428,7 @@ bool CudaEngineImpl::domain_tile(int64_t rows) const {
 bool CudaEngineImpl::tiles_atomic(int64_t rows) {
   // (read on every call: the tests change it. Explicit dE/dH rows or sender kernels keep theirs, as does a domain's
   // one tile, which runs as an untiled graph)
-  if (rows <= 0 || env_int("TM_TILE_ATOMIC", 1) == 0 || gh_mode >= 0 || h_offload || checkpoint || hx > 0 || alch ||
+  if (rows <= 0 || env_int("TM_TILE_ATOMIC", 1) == 0 || gh_mode >= 0 || h_offload || checkpoint || alch ||
       repeated_weights || domain_tile(rows))
     return false;
   return conv_tiles_atomic(*this, rows) &&
