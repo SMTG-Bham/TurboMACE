@@ -143,8 +143,10 @@ def test_cuda_exact_memory_is_reported_and_bounded(variant_cases):
     engine_on_oracle_graph(tm, o)
     rep = tm.engine.memory_report()
     n_e = rep["n_edges"]
-    assert n_e > 0 and rep["op_workspaces"] > 0
-    assert rep["op_workspaces"] % (2 * 8 * n_e) == 0  # Wm and dWm: 2 x n_out fp64 values per edge and radial op
+    n_out = sum(op.attrs["n_out"] for op in prog.ops if op.op == "radial")
+    weights = 2 * 8 * n_out * n_e  # Wm and dWm: 2 x n_out fp64 values per edge and radial op
+    assert n_e > 0 and weights > 0
+    assert weights <= rep["op_workspaces"] <= 1.25 * weights  # (buffers hold at most a quarter more, for growth)
     assert 0 < rep["radial_exact_scratch"] <= 1 << 30
 
 

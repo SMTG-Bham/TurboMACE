@@ -389,7 +389,7 @@ Change settings on `model.engine`. Inspect [Capability matrix](capabilities.md) 
 | `reserve_external` | `0` | Budget this many additional bytes for the caller outside the GPU engine. |
 | `regrow_tiles` | CUDA `True`, HIP `False` | Revisit automatic tile sizes using the memory left after a previous tiled call. |
 | `sender_chunk_rows` | `0` | Split an untiled CUDA or HIP convolution sender pass into receiver chunks of this many rows. Zero selects one pass. |
-| `tile_geometry` | CUDA `-1`, HIP `0` | Store geometry for the whole graph (0), recompute per tile if eligible (1), or choose from available memory (−1). |
+| `tile_geometry` | CUDA `-1`, HIP `0` | Store geometry for the whole graph (0) or recompute it per tile if eligible (1). Automatic (−1): per tile. For the owned atoms of a domain in one tile, available memory decides. |
 | `node_virial` | CUDA `-1`, HIP `1` | With tiled geometry, keep a virial per atom (1), reduce per system up to 64 systems (0), or reduce per system with lazy lists (−1). |
 | `keep_narrow` | CUDA `64`, HIP `0` | Retain local values with at most this many columns while replaying a tiled layer. Zero replays all widths. |
 | `recompute_inputs` | CUDA `True`, HIP `False` | Rebuild graph-derived inputs just before a replaying tiled layer's backward pass. |
@@ -651,6 +651,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_TILE_HOST_SHARE=f` | Set the share of available host memory budgeted for tile values (default 0.25). |
 | `TM_TILE_HOST=0/1` | Disable (0) or request (1) keeping tiled CUDA intermediate results in pinned host memory. On HIP set `engine.tile_host_keep`. Automatic mode follows the pinned-memory budget and safety margin. |
 | `TM_TILE_KEEP=0/1` | Force replay (0) or retention (1) of tiled CUDA layer values. The default is automatic. |
+| `TM_TILE_LAST=0` | Run a tiled CUDA call's last layer over all tiles in the forward pass and replay it in the backward pass, as the other layers. By default a call with gradients runs each tile of that layer forward right before its backward, because nothing else needs its values, and so computes them once without keeping them. Results are the same bits. `memory_report()["tile_layers_once"]` is 1 where this applies. It does not in domains or long-range models, or on HIP. |
 | `TM_TILE_LOCAL_IDS=0` | Store global edge IDs in lazy CUDA tile lists. |
 | `TM_TILE_RESERVE_GB=x` | Set the first-call tile growth reserve in GiB (default 1). |
 

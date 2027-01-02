@@ -425,6 +425,9 @@ struct COp {
   // the backward of an untiled call reads all it needs of a row of input q before it writes the row's gradient, and reads
   // no other rows then: the gradient may take the value's place, where nothing reads the value later (plan)
   virtual bool grad_in_place(int /*q*/) const { return false; }
+  // a tiled call's backward reads the op's output only before it first writes input 0's gradient (when it overwrites
+  // that gradient): the two may share memory (the tile arena)
+  virtual bool bwd_out_first() const { return false; }
   // Halo overlap (TM_HALO_OVERLAP): the op can run the halo exchange of its input 0 itself, overlapping it with
   // the work that does not need the ghost rows (CConv). The engine then leaves that exchange to it (hx_now).
   virtual bool halo_delegate() const { return false; }
@@ -711,6 +714,9 @@ struct CudaEngineImpl {
     int seed_at = -1;
     std::vector<std::pair<fp*, int64_t>> zero_block;  // graph-sized gradients first written in the block
     bool seed_energy = false;  // the energy value is local: seed its gradient per tile
+    // the last layer of a call with gradients (TM_TILE_LAST): nothing after it reads its values, so a tile's backward
+    // follows its forward. The forward pass leaves the layer out, and its replay runs every op, once per tile
+    bool once = false;
   };
   std::vector<TSeg> tsegs;
   std::vector<int> tseg_first, tseg_last;  // per op: tiled segment starting / ending at it, or -1
