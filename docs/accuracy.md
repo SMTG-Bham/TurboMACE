@@ -68,6 +68,14 @@ including short contacts. Set `TM_SPLINE_PLANES=0` before loading to
 compare with interleaved coefficients. Deterministic execution, alchemical
 models and non-default tolerances skip this compression.
 
+In layers with l = 0 and 1 features, harmonics up to l = 3 and ten paths,
+the forward kernels read each coupling as a product of the unit vector with
+the feature and share these products between paths. Constant factors are
+applied to the sums instead of every edge. Before use, the engine solves
+for the factors from the model's coefficients and requires a residual below
+1e-12. Results change by rounding, as they do with another summation order.
+Set `TM_CONV_LEAN=0` to compare with the general kernel.
+
 Small fp32 and mixed projections can change the summation order. The
 engine tests for exact zeros in feature precision and accumulates the
 projected radial derivative in double precision. It never discards a
